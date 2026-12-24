@@ -29,14 +29,23 @@ from vera_shared.db.engine import get_session
 from vera_shared.db.models_office_offers import OfficeOfferRow
 from vera_shared.db.models_office_registry import OfficeExecutorRow
 from vera_shared.db.models_room import RoomTaskRow
-from vera_shared.office import file_barrier, fitness, pm_access, pm_models
+from vera_shared.office import batch_quota, file_barrier, fitness, pm_access, pm_models
 from vera_shared.office.batch_claims import BATCH
+from vera_shared.office.batch_quota import REASONS, Left
+from vera_shared.office.batches import batch_mode
 from vera_shared.office.dispatch import offers_repo
 from vera_shared.office.dispatch.canary import accepts_offers
 from vera_shared.office.dispatch.offer_batches import on_accept
 from vera_shared.office.executors.broker_marks import BROKER_PREFIX, unresolved
+from vera_shared.office.executors.broker_reservations import take_turn
 from vera_shared.office.pick.rank import limits_exhausted
-from vera_shared.office.ports.executor import Accepted, DeclineReason, NotAllowed, OfferLost
+from vera_shared.office.ports.executor import (
+    Accepted,
+    DeclineReason,
+    NoQuota,
+    NotAllowed,
+    OfferLost,
+)
 from vera_shared.office.ports.router import DEFAULT_TASK_TYPE
 from vera_shared.office.registry import registry_repo
 from vera_shared.office.registry.directory import ProjectAccess
@@ -61,6 +70,7 @@ async def office_accept(principal: str, instance: str, offer_id: str, offer_epoc
                         batch: int | None = None, access: ProjectAccess | None = None) -> Accepted:
     """batch: сколько карточек взять из предложенной пачки, 1 — только саму карточку офера."""
     async with get_session() as s:
+        await take_turn(s)
         await file_barrier.enter(s)
         ident = await resolve_instance(s, principal, instance)
         if ident is None:
@@ -99,6 +109,7 @@ async def office_accept(principal: str, instance: str, offer_id: str, offer_epoc
         if reason := await file_barrier.refusal(
                 s, task, file_barrier.Taker(principal, ident.instance_id), via="offer"):
             raise OfferLost(reason)
+        left = await _quota(s, task, ident)
         companions = await on_accept(s, task, offer, principal, ident, batch)
         apply_claim(task, agent=principal, now=now, lease_seconds=ACCEPT_LEASE_S,
                     session=None, account=None, identity=ident)
@@ -113,11 +124,21 @@ async def office_accept(principal: str, instance: str, offer_id: str, offer_epoc
         await record_event(s, room=task.room, task_id=task.task_id, kind="offer_accepted",
                            agent=principal, fencing_token=task.fencing_token, data=data)
         await offers_repo.withdraw_open(s, task.room, task.task_id, now, "accepted")
-        if companions:
-            await companions.fill(s, task.room)
+        if companions and left:
+            await companions.fill(s, task.room, left)
         await s.commit()
         return Accepted(task.task_id, task.fencing_token, ident.instance_id, ident.epoch,
                         task.project, task.title)
+
+
+async def _quota(s: AsyncSession, task: RoomTaskRow, ident: LeaseIdentity) -> Left | None:
+    """The numbers may have changed since the offer. None: the batches are off, nothing is looked at."""
+    if batch_mode() != "on":
+        return None
+    left = await batch_quota.cards_left(s, ident.instance_id, (task.room, task.task_id))
+    if not left.cards:
+        raise NoQuota(REASONS[left.why])
+    return left
 
 
 def _replay(offer: OfficeOfferRow, offer_epoch: int, task: RoomTaskRow, ident: LeaseIdentity,

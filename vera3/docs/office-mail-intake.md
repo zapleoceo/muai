@@ -44,11 +44,18 @@
    статус, SHA, ветку, PR. `ci_rules.skip_reason` решает, будить ли:
    - `pending` — прогон ещё идёт (перезапуск);
    - `succeeded` (`SUCCEEDED`) — последняя попытка зелёная (перезапуск прошёл);
-   - `not_failure` — другой итог вне `failure`/`timed_out`: отмена, `startup_failure`, `stale` и т. п.;
+   - `not_failure` — другой итог вне `FAILED` (`failure`, `timed_out`, `startup_failure`), разработчику чинить нечего:
+     `cancelled` и `stale` — прогон снят новым коммитом, человеком или GitHub; `action_required` ждёт
+     разрешения владельца репозитория; `neutral` и `skipped` — не сбой;
    - `superseded_by_green` (`SUPERSEDED`) — `latest_on_branch` нашёл более новый завершённый зелёный прогон
      того же workflow на той же ветке: старый красный SHA после зелёного не будит.
    Для push-прогона без PR номер PR берётся из `prs_of_commit`, упавшие задания попытки — из
    `failed_jobs` (`/attempts/<n>/jobs`).
+   `startup_failure` (`STARTUP_FAILURE`, `RunFacts.never_started`) значит, что GitHub не создал ни одного
+   задания: сломан файл workflow, не найден общий workflow, отказ по оплате. Заданий и журнала у прогона нет, список
+   не запрашивается, в тексте и заголовке «CI не запустился» и путь файла. На 24.12.2026 таких прогонов
+   в `zapleoceo/muai` не было ни одного, поэтому настоящего письма о нём Вера не видела: тему
+   «Run failed at startup» `failure_repo` принимает на случай, если GitHub пишет её иначе.
 4. `_record` — **одна транзакция на письмо**: журнал сигнала, событие, побудка, сдвиг курсора.
    Первым делом `lock_cursor` берёт строку курсора под блокировку: если курсор уже за этим
    письмом (параллельный проход успел), ничего не пишется. Сбой посреди — откат всего,
@@ -59,7 +66,7 @@
 таймаут, странный ответ) — до `MAX_ATTEMPTS` (3) проходов подряд, затем письмо пропускается
 с записью `ignored`/`run_unavailable` (ключ `ci-unverified:<repo>:<run>`) и курсор идёт дальше:
 недоступный прогон не держит очередь. Счётчик попыток живёт в процессе (`_attempts`),
-рестарт его обнуляет — это лишь ещё три попытки. Без токена у адреса 60 запросов в час, их делит сторож карточек;
+рестарт его обнуляет — это лишь ещё три попытки. Без токена у адреса 60 запросов в час, их делят сторож карточек и ожидание CI ([agent-room.md](./agent-room.md));
 на одно письмо уходит до четырёх запросов, падений около 18 в сутки. `client` возьмёт
 `GITHUB_TOKEN` из окружения, если его когда-нибудь передадут контейнеру (сейчас не передаётся).
 
@@ -100,6 +107,11 @@ GitHub. Копия письма с тем же ключом даёт `duplicate`
 карточку ведёт обычная очередь Офиса: сейчас тень диспетчера, реестр — когда включат.
 Следующее падение того же PR найдёт её по ссылке на PR.
 
+Незапустившийся workflow падает на каждом коммите, поэтому его карточка получает ещё ссылку `start_ref`
+(файл workflow и ветка). `concerns` сверяет её целиком: пока карточка жива, новые прогоны той же поломки
+добавляют в неё событие (одно на попытку), а не открывают новую. Другая ветка или другой workflow — другая
+карточка. Обычных падений это не касается.
+
 Если проект или `task_id` новой карточки относится к IT STEP (`vera_shared.room.jira_only.is_jira_only`),
 `open_card` возвращает `None` и карточку не заводит: задачи IT STEP ведутся только в Jira.
 Проход записывает `decision = ignored`, `reason = jira_only` (`ci_service.JIRA_ONLY_REASON`),
@@ -130,8 +142,8 @@ GitHub. Копия письма с тем же ключом даёт `duplicate`
 - `ci_mail.py` — `CiMail`, `failure_repo`, `run_from_text`, `parse_ci_mail`.
 - `ci_github.py` — `RunFacts`, `GithubUnavailable`, `GithubRateLimited`, `client`, `fetch_run`,
   `latest_on_branch`, `prs_of_commit`, `failed_jobs`.
-- `ci_rules.py` — `skip_reason`, `ci_key`, `targets`, `refers_to`, `live_holder`,
-  `project_of`, `task_id_for`, `summary`, `card_title`, `card_refs`.
+- `ci_rules.py` — `skip_reason`, `ci_key`, `targets`, `refers_to`, `start_ref`, `concerns`, `live_holder`,
+  `project_of`, `task_id_for`, `next_action`, `summary`, `card_title`, `card_refs`.
 - `repository.py` — `cursor`, `lock_cursor`, `set_cursor`, `newest_event_id`, `Mail`, `events_after`, `mail_text`, `seen`,
   `add_item`, `live_cards`, `lock_card`, `mark_failure`, `open_card`.
 - `ci_service.py` — `Verified`, `mode`, `run_once`, `JIRA_ONLY_REASON`.

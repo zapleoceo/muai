@@ -13,8 +13,9 @@ from test_office_self_pickup import _card, _join, _next
 from test_office_self_pickup_broker import pickup  # noqa: F401
 from vera_shared.db import engine as engine_module
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
-from vera_shared.office import batch_queue, fitness
+from vera_shared.office import batch_queue, batch_quota, fitness, quota_order
 from vera_shared.office.batch_queue import BatchQueue
+from vera_shared.office.batch_quota import Left
 from vera_shared.office.files_in_work import MAX_LOOKS, RUN_LIMIT
 from vera_shared.office.waiting_cards import waiting_cards
 from vera_shared.room import task_queue, tasks
@@ -28,6 +29,12 @@ OTHER_PR = [{"kind": "url", "ref": "https://github.com/o/r/pull/2"}]
 
 @pytest.fixture
 def on(monkeypatch):
+    """The subscription has room for every batch. What it has is the subject of test_office_batch_quota."""
+    async def _plenty(*_args):
+        return Left(100, "reserve")
+
+    monkeypatch.setattr(batch_quota, "cards_left", _plenty)
+    monkeypatch.setattr(quota_order, "UNKNOWN", Left(100, "reserve"))  # of a caller without an instance
     monkeypatch.setenv("OFFICE_PM_BATCHES", "on")
 
 
@@ -254,7 +261,7 @@ async def test_a_long_queue_costs_a_fixed_number_of_queries(sqlite_db, monkeypat
         await s.execute(update(RoomTaskRow).where(RoomTaskRow.task_id != "held").values(
             status="open", lease_holder=None, lease_until=None))
     switched = await _statements(monkeypatch, await _join("On"), "on")
-    assert shadow <= off + 7 and switched <= 40 + 10 * MAX_LOOKS * bool(fields)
+    assert shadow <= off + 9 and switched <= 40 + 10 * MAX_LOOKS * bool(fields)
 
 
 async def test_a_relay_is_not_grouped(sqlite_db, on) -> None:

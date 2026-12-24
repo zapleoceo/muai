@@ -10,12 +10,16 @@ import asyncio
 import base64
 import logging
 import os
+from collections.abc import Awaitable, Callable
 
 import httpx
 from vera_shared.llm.agent_registry import get_agent
+from vera_shared.llm.broker_errors import BrokerJobCancelled, BrokerJobErrored
 from vera_shared.llm.client import LLMCallFailed, LLMJobPending, chat_async
 from vera_shared.llm.queue_route import MEDIA_VISION_QUEUE
 from vera_shared.llm.templates_core import TEMPLATES
+
+from media_worker.repository import LeaseLost, _keep_job, _submit_key
 
 log = logging.getLogger("media-worker")
 
@@ -89,8 +93,14 @@ def _broker_headers() -> dict[str, str]:
     return {"X-Project-Key": BROKER_PROJECT_KEY}
 
 
+class PhotoJobEnded(RuntimeError):
+    """The broker job is over without a text: only a new job can help."""
+
+
 async def _recognize_photo(image_b64: str, mime: str, event_id: int | None = None,
-                           resume_job_id: int | str | None = None) -> str:
+                           resume_job_id: int | str | None = None,
+                           on_submitted: Callable[[int | str, str], Awaitable[None]] | None = None,
+                           idempotency_key: str | None = None) -> str:
     """Vision via broker — async job (submit+poll /v1/jobs), multimodal content.
     Routed through the shared client so it's covered by usage_log mirroring
     like every other capability (vision calls used to bypass it entirely).
@@ -110,14 +120,17 @@ async def _recognize_photo(image_b64: str, mime: str, event_id: int | None = Non
             messages=messages, capability="vision", queue=MEDIA_VISION_QUEUE, max_tokens=400,
             temperature=0.1, workflow="media_vision", agent="media-vision", event_id=event_id,
             poll_deadline_s=VISION_DEADLINE_S, resume_job_id=resume_job_id,
+            long_poll=True,  # the dispatcher waits for this text
+            on_submitted=on_submitted, idempotency_key=idempotency_key,
         )
     except LLMJobPending:
         raise
     except LLMCallFailed as e:
-        raise RuntimeError(f"broker vision: {e}") from e
+        ended = isinstance(e.__cause__, (BrokerJobErrored, BrokerJobCancelled))
+        raise (PhotoJobEnded if ended else RuntimeError)(f"broker vision: {e}") from e
     txt = txt.strip()
     if not txt:
-        raise RuntimeError("broker vision returned empty text")
+        raise PhotoJobEnded("broker vision returned empty text")
     return txt
 
 
@@ -150,23 +163,35 @@ async def _process_one(row: dict) -> tuple[str, dict, str | None]:
     if not chat_id or not msg_id or not kind:
         return "", {}, "missing chat_id/msg_id/media_kind in metadata"
 
+    # Until the job is known to be over, the next attempt needs its id and key, or it would pay for a second one.
+    unsettled = {k: meta[k] for k in ("media_job_id", "media_submit_key") if k in meta}
     slot = meta.get("telegram_slot", "primary")
     raw, mime, err = (await _download(chat_id, msg_id) if slot == "primary"
                       else await _download(chat_id, msg_id, slot))
     if err:
-        return "", {}, f"download: {err}"
+        return "", unsettled, f"download: {err}"
 
     if kind in {"photo", "sticker"}:
+        async def keep(job_id: int | str, _version: str) -> None:
+            unsettled["media_job_id"] = job_id
+            await _keep_job(row, job_id)
+
         try:
+            unsettled["media_submit_key"] = key = await _submit_key(row)
             txt = await _recognize_photo(base64.b64encode(raw).decode("ascii"),
                                          mime or "image/jpeg", event_id=row.get("id"),
-                                         resume_job_id=meta.get("media_job_id"))
+                                         resume_job_id=meta.get("media_job_id"), on_submitted=keep,
+                                         idempotency_key=key)
         except LLMJobPending as e:
             # Брокер ещё считает — запоминаем джобу, следующая попытка
             # вернётся за результатом, а не отправит фото заново.
-            return "", {"media_job_id": e.job_id}, f"vision: {e}"
-        except Exception as e:
+            return "", {**unsettled, "media_job_id": e.job_id}, f"vision: {e}"
+        except LeaseLost:
+            raise
+        except PhotoJobEnded as e:
             return "", {}, f"vision: {e}"
+        except Exception as e:
+            return "", unsettled, f"vision: {e}"
         label = "recognized photo" if kind == "photo" else "recognized sticker"
         # Метка успеха и у фото, не только у голосовых: по ней доливка
         # (media_requeue.top_up) отличает провал от сделанного, а замер остатка

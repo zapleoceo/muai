@@ -14,8 +14,9 @@ from collections.abc import Awaitable, Callable
 from dataclasses import replace
 
 from vera_shared.inbox.policy import load_policy
+from vera_shared.office.batch_quota import room_for_new_run
 from vera_shared.office.executors.broker_alerts import alert_stopped
-from vera_shared.office.executors.broker_config import BrokerWorker
+from vera_shared.office.executors.broker_config import PROVIDERS, BrokerWorker
 from vera_shared.office.executors.broker_faults import (
     FAULT_LIMIT,
     SUBMIT_DENIED,
@@ -165,13 +166,16 @@ async def submit_run(who: LeaseHolder, w: BrokerWorker, broker: BrokerJobs, task
     recheck — последняя проверка перед постановкой: причина её не делать или None."""
     project = project_key_or_none(task.project) or ""
     run = ActiveRun(task.room, task.task_id, fencing, 0, project,
-                    f"office:{task.room}:{task.task_id}:{fencing}", card=card_of(task))
+                    f"office:{task.room}:{task.task_id}:{fencing}", card=card_of(task),
+                    provider=PROVIDERS.get(who.capability))
     placed = False  # след постановки записан: закрыть её может владелец
     try:
         if prior is not None and prior.run_id is not None:
             if (result := await _settle_earlier(who, broker, run, prior)) is not None:
                 return result
             prior = None
+            if may_start and not await room_for_new_run(who.instance_id, (task.room, task.task_id)):
+                return await _no_room(who, run, None, "quota")
         if prior is not None:
             run.key, run.adopted, run.retaken = prior.key, True, prior.retaken
             run.submitter, placed = prior.principal, True

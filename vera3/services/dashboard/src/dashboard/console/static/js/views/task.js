@@ -7,6 +7,7 @@ import { invalidate, taskData } from "../store.js";
 import { actorName, agentName, checkpointText, firstSentence, plain, statusPill } from "../ui.js";
 import { liveView, reasonForm } from "../view.js";
 import { estimateFacts, workFacts, estimateHistory } from "./task-estimate.js";
+import { amount } from "./accounting-parts.js";
 import { taskAccounting } from "./task-accounting.js";
 import { personalMark } from "./personal-mark.js";
 import { taskSource } from "./task-source.js";
@@ -83,7 +84,7 @@ function facts(card) {
     ["Выполняли", card.performers?.length > 1 && card.performers.join(", ")],
     ["Исполнитель", card.performers?.length === 1 && card.performers[0]],
     ...workFacts(card),
-    ["Токены по квитанциям", card.tokens != null && (card.tokens_uncertain ? "≈ " : "") + card.tokens.toLocaleString("ru-RU")],
+    ["Токены по квитанциям", card.tokens != null && amount(card.tokens, card.tokens_uncertain, card.tokens_partial)],
     ["Отвечает", card.responsible === "Server_Dispatcher" && !item.holder
       ? (item.waiting_until && !item.wait_elapsed ? "Диспетчер" : "Диспетчер подбирает исполнителя")
       : !card.performers?.includes(card.responsible) && (card.responsible || (checkpointText(item) && (item.holder ? actorName(item.holder) : "Не назначен")))],

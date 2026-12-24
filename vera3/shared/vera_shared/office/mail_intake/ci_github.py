@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import os
+import re
 from dataclasses import dataclass
 from typing import Any
 
@@ -16,8 +17,11 @@ import httpx
 
 API = "https://api.github.com"
 TIMEOUT_S = 10.0
-FAILED = ("failure", "timed_out")
+# GitHub не смог создать задания: сломан файл workflow, не найден общий workflow, отказ по оплате.
+STARTUP_FAILURE = "startup_failure"
+FAILED = ("failure", "timed_out", STARTUP_FAILURE)
 MAX_JOBS = 5
+SHA = re.compile("[0-9a-f]{40}")
 
 
 class GithubUnavailable(Exception):
@@ -41,6 +45,11 @@ class RunFacts:
     workflow_id: int
     pr_numbers: tuple[int, ...]
     name: str = ""
+    path: str = ""
+
+    @property
+    def never_started(self) -> bool:
+        return self.conclusion == STARTUP_FAILURE
 
     @property
     def url(self) -> str:
@@ -72,7 +81,10 @@ async def _get(http: httpx.AsyncClient, path: str, params: dict[str, Any] | None
         raise GithubRateLimited(f"{path}: rate limited")
     if resp.status_code != 200:
         raise GithubUnavailable(f"{path}: HTTP {resp.status_code}")
-    return resp.json()
+    try:
+        return resp.json()
+    except ValueError as e:
+        raise GithubUnavailable(f"{path}: not JSON") from e
 
 
 def _facts(repo: str, body: dict[str, Any]) -> RunFacts:
@@ -82,7 +94,8 @@ def _facts(repo: str, body: dict[str, Any]) -> RunFacts:
                     status=str(body["status"]), conclusion=body.get("conclusion"),
                     head_sha=str(body["head_sha"]).lower(), head_branch=body.get("head_branch"),
                     event=str(body["event"]), workflow_id=int(body["workflow_id"]),
-                    pr_numbers=prs, name=str(body.get("name") or "")[:120])
+                    pr_numbers=prs, name=str(body.get("name") or "")[:120],
+                    path=str(body.get("path") or "")[:200])
 
 
 async def fetch_run(http: httpx.AsyncClient, repo: str, run_id: int) -> RunFacts:
@@ -116,8 +129,21 @@ async def prs_of_commit(http: httpx.AsyncClient, repo: str, sha: str) -> tuple[i
 
 async def failed_jobs(http: httpx.AsyncClient, run: RunFacts) -> tuple[str, ...]:
     """Имена упавших заданий этой попытки — из API, не из письма."""
+    if run.never_started:
+        return ()  # заданий нет, а отказ на пустой запрос стоил бы карточки
     body = await _get(http, f"/repos/{run.repo}/actions/runs/{run.run_id}/attempts/"
                             f"{run.run_attempt}/jobs", {"per_page": 50})
     jobs = body.get("jobs") if isinstance(body, dict) else None
     return tuple(str(j.get("name"))[:120] for j in jobs or ()
                  if isinstance(j, dict) and j.get("conclusion") in FAILED)[:MAX_JOBS]
+
+
+async def pull_head(http: httpx.AsyncClient, repo: str, number: int) -> str:
+    """Полный SHA последнего коммита PR."""
+    try:
+        sha = str((await _get(http, f"/repos/{repo}/pulls/{number}"))["head"]["sha"]).lower()
+    except (KeyError, TypeError, ValueError) as e:
+        raise GithubUnavailable(f"pull {repo}#{number}: unexpected body") from e
+    if not SHA.fullmatch(sha):
+        raise GithubUnavailable(f"pull {repo}#{number}: unexpected head")
+    return sha

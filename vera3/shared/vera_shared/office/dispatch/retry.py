@@ -22,6 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.office import pm_models
+from vera_shared.office.batch_quota import first_with_quota
 from vera_shared.office.dispatch import offers_repo, retry_repo, waits_repo
 from vera_shared.office.dispatch.canary import canary_projects, is_canary, offers_missed
 from vera_shared.office.dispatch.give_up_summary import summarise_give_ups
@@ -181,7 +182,7 @@ async def _free_target(s: AsyncSession, row: RoomTaskRow, ranked: tuple[str, ...
     ranked = await offers_repo.submitter_first(
         s, row.room, row.task_id,
         tuple(e for e in ranked if e in brokers and e not in plan.barred))
-    return next((e for e in ranked if e not in offered), None)
+    return await first_with_quota(s, (row.room, row.task_id), [e for e in ranked if e not in offered])
 
 
 async def _give_up(s: AsyncSession, row: RoomTaskRow, plan: RetryPlan, now: datetime) -> None:

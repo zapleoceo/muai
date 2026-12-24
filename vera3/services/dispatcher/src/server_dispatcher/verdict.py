@@ -14,6 +14,24 @@ REASON_CHARS = 300
 TASK_FIELD_CHARS = 120
 RESULT_CHARS = 600
 
+_TEXT = {"type": ["string", "null"]}
+_FLAG = {"type": ["boolean", "null"]}
+# The Broker checks the answer against the schema, so a reaction outside the list goes to its next model
+# instead of coming back here. Only what every verdict needs is required: a short answer stays valid.
+RESPONSE_FORMAT: dict[str, Any] = {"type": "json_schema", "json_schema": {"name": "dispatcher_verdict", "schema": {
+    "type": "object",
+    "properties": {
+        "reaction": {"type": "string", "enum": list(REACTIONS)},
+        "summary": _TEXT, "reason": _TEXT, "needs_reply": _FLAG, "project": _TEXT,
+        "task": {"anyOf": [
+            {"type": "object", "properties": {"title": _TEXT, "project": _TEXT, "type": _TEXT}},
+            {"type": "null"}]},
+        "question": _TEXT, "same_task_id": _TEXT, "needs_executor": _FLAG, "result": _TEXT,
+        "confidence": {"type": "number"},
+    },
+    "required": ["reaction", "confidence"],
+}}}
+
 
 class BadVerdict(ValueError):
     """Ответ модели не разобран; текст ответа в сообщение не попадает."""

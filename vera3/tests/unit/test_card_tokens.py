@@ -4,14 +4,15 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 
+import pytest
 from dashboard.console.card_tokens import Receipt, token_rows, token_total
 
 NOW = datetime(2026, 12, 20, 9)
 
 
 def receipt(key: str, tokens_in: int = 0, tokens_out: int = 0, *, operation: str = "office-run", minutes: int = 0,
-            success: bool = True, account: str | None = None, **meter) -> Receipt:
-    return Receipt(key, NOW + timedelta(minutes=minutes), operation, "example", account, tokens_in, tokens_out,
+            success: bool = True, account: str | None = None, provider: str = "example", **meter) -> Receipt:
+    return Receipt(key, NOW + timedelta(minutes=minutes), operation, provider, account, tokens_in, tokens_out,
                    1500, success, {"agent": "broker-claude", "counted": True, **meter})
 
 
@@ -20,8 +21,31 @@ def test_cache_is_a_part_of_the_input_and_a_repeat_adds_nothing():
     [row] = token_rows([first, first])
     assert (row["calls"], row["input"], row["cache"], row["output"]) == (1, 100, 40, 10)
     assert token_total([row])["total"] == 110
-    [broken] = token_rows([receipt("run:2", 10, 1, cache=11)])
-    assert broken["cache"] is None and broken["input"] == 10
+
+
+def test_cache_reported_apart_from_the_input_is_added_to_it_once():
+    """A Claude run of the Broker: 32 fresh tokens and 732501 read from the cache."""
+    [row] = token_rows([receipt("run:1", 32, 10588, cache=732501)])
+    assert (row["input"], row["cache"], row["output"]) == (732533, 732501, 10588)
+    assert token_total([row])["total"] == 743121
+
+
+@pytest.mark.parametrize(("provider", "cache", "meter", "whole", "short"), [
+    ("claude-sub", 4000, {}, 9000, True),       # less than the input: the numbers alone would hide it
+    ("claude-sub", 5000, {}, 10000, True),
+    ("claude-sub", 0, {}, 5000, True),          # the writes are still not known
+    ("claude-sub", 4000, {"cache_write": 300}, 9300, False),
+    ("claude-sub", 4000, {"cache_write": 300, "cache_in_input": False}, 9300, False),
+    ("claude-sub", 4000, {"cache_in_input": True}, 5000, False),   # the mark of the Broker wins
+    ("claude-sub", 7000, {"cache_in_input": None}, 7000, True),    # attempts of both kinds in one sum
+    ("codex-sub", 5000, {}, 5000, False),
+    ("broker", 5000, {}, 5000, False),          # an older receipt has only the numbers
+    ("broker", 5001, {}, 10001, True),
+])
+def test_one_rule_for_the_input(provider, cache, meter, whole, short):
+    [row] = token_rows([receipt("run:1", 5000, 10, provider=provider, cache=cache, **meter)])
+    assert (row["input"], row["cache"], row["input_min"]) == (whole, cache, short)
+    assert (token_total([row])["total"], token_total([row])["input_min"]) == (whole + 10, short)
 
 
 def test_unknown_counters_are_not_zero():
@@ -31,7 +55,7 @@ def test_unknown_counters_are_not_zero():
     assert token_total([row])["total"] is None and token_total([])["total"] is None
     assert token_total(token_rows([lost, zero])) | {"model_ms": None} == {
         "calls": 2, "counted": 1, "failed": 0, "input": 0, "cache": None, "output": 0, "usd": None,
-        "model_ms": None, "uncertain": False, "total": 0}
+        "model_ms": None, "uncertain": False, "input_min": False, "total": 0}
 
 
 def test_models_accounts_and_billing_are_kept_apart():

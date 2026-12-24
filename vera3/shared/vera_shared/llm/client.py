@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 from vera_shared.llm.broker_client import (
@@ -146,6 +147,8 @@ async def chat_async(
     queue: str | None = None,
     require_queue: bool = False,
     no_shell: bool = False,
+    on_submitted: Callable[[int | str, str], Awaitable[None]] | None = None,
+    idempotency_key: str | None = None,
 ) -> tuple[str, dict[str, Any]]:
     """Same contract as chat(), submit+poll (/v1/jobs) instead of holding a
     connection open — a slow provider delays the poll loop, not the caller.
@@ -155,6 +158,8 @@ async def chat_async(
     `resume_job_id` — вернуться за результатом джобы из прошлого
     LLMJobPending вместо повторной отправки.
     `long_poll` — забрать ответ сразу, как он готов: Брокер держит запрос открытым, приоритет задания прежний.
+    `on_submitted` — сохранить id джобы сразу после отправки, до первого опроса.
+    `idempotency_key` — повтор отправки с тем же ключом вернёт прежнюю джобу, а не создаст вторую.
     `require_queue` — только эта очередь, без отката на capability; circuit тогда свой, у очереди.
     При открытом circuit breaker — мгновенный LLMCoolingDown."""
     _require_broker()
@@ -176,6 +181,8 @@ async def chat_async(
             queue=queue,
             **({"long_poll": True} if long_poll else {}),
             **({"no_shell": True} if no_shell else {}),
+            **({"on_submitted": on_submitted} if on_submitted else {}),
+            **({"idempotency_key": idempotency_key} if idempotency_key else {}),
             **({"require_queue": True} if require_queue else {}),
         )
     except BrokerJobPending as e:

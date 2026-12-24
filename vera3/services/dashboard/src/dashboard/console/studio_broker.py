@@ -265,6 +265,6 @@ async def job_detail(job_id: int, *, cancel: bool = False) -> dict[str, Any]:
     if cancel:
         return fields(await request(f"jobs/{job_id}/cancel", post={}), JOB_FIELDS)
     return {**brief(row), **fields(row, ("provider", "model", "model_served", "tokens_in", "tokens_out", "latency_ms", "run_ms",
-                                        "cache_read_tokens", "cache_write_tokens", "reasoning_tokens",
+                                        "cache_read_tokens", "cache_write_tokens", "cache_in_input", "reasoning_tokens",
                                         "billing_type", "key_tier", "billed_usd", "cost_usd", "error_code")),
             "text": redact_view(row["text"]) if row.get("text") else None}

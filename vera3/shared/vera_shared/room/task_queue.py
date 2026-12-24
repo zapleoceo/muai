@@ -18,7 +18,9 @@ from vera_shared.office import fitness, pm_models
 from vera_shared.office.batch_claims import BATCH, WAIT_LEASE, held_batch
 from vera_shared.office.batch_delivery import BatchDelivery, Fits
 from vera_shared.office.batch_queue import BatchQueue
+from vera_shared.office.batch_quota import REASONS, Gate
 from vera_shared.office.batches import Card, batch_mode
+from vera_shared.office.executors.broker_reservations import take_turn
 from vera_shared.office.self_pickup import in_self_pickup, is_self_pickup
 from vera_shared.room.claim_gate import answered_questions, check_new_lease
 from vera_shared.room.lease_instances import LeaseIdentity, resolve_instance
@@ -204,6 +206,7 @@ class Picker:
     query: Any
     batches: BatchQueue
     delivery: BatchDelivery | None
+    quota: Gate
     ready: Callable[[AsyncSession, RoomTaskRow], Awaitable[bool]]
     take: Callable[..., Awaitable[dict[str, Any] | None]]
 
@@ -256,6 +259,8 @@ async def picker(s: AsyncSession, *, room: str, agent: str, first: LeaseIdentity
     delivery = (BatchDelivery(batches, batch, room=room, instance_id=first.instance_id, spoken=spoken, joined=joined)
                 if batch and first and not probe_only and batches.mode == "on" else None)
 
+    quota = Gate(first.instance_id if first else None)
+
     async def ready(s: AsyncSession, row: RoomTaskRow) -> bool:
         return await _still_eligible(s, row, utc_naive_now(), agent, named=_named_for(row, label))
 
@@ -307,6 +312,9 @@ async def picker(s: AsyncSession, *, room: str, agent: str, first: LeaseIdentity
             return None
         if fits and not fits(Card.of(row)) or not await batches.allows(s, row):
             return None
+        # a companion fits into what was counted for the first card, a relay does not do the work
+        if fits is None and not relay and not await quota.opens(s, (room, task_id)):
+            return None
         if probe_only or peek:
             return {"available": True}
         answered = await answered_questions(s, row)
@@ -321,7 +329,7 @@ async def picker(s: AsyncSession, *, room: str, agent: str, first: LeaseIdentity
         await s.refresh(row)
         return {**task_dict(row), **({"answered_questions": answered} if answered else {})}
 
-    return Picker(q, batches, delivery, ready, take)
+    return Picker(q, batches, delivery, quota, ready, take)
 
 
 async def next_task(*, room: str, agent: str, project: str | None, lease_seconds: int,
@@ -333,13 +341,14 @@ async def next_task(*, room: str, agent: str, project: str | None, lease_seconds
                     skip_office_intake: bool = False,
                     instance: str | None = None, visit=None,
                     probe_only: bool = False, relay: bool = False,
-                    batch: int | None = None) -> dict[str, Any] | None:
+                    batch: int | None = None, held_back: dict[str, str] | None = None) -> dict[str, Any] | None:
     """Берёт одну подходящую задачу. Каждый кандидат блокируется FOR UPDATE SKIP LOCKED
     и перепроверяется под блокировкой: параллельный подбор не отдаст одну задачу двоим.
 
     relay: служба только передаёт карточку дальше и сама её не выполняет, пригодность не проверяется.
     batch: сколько смежных карточек экземпляр готов взять сразу (`office.batch_delivery`). Без визита не действует:
-    повтор запроса узнаётся только по карточкам, которые экземпляр уже держит."""
+    повтор запроса узнаётся только по карточкам, которые экземпляр уже держит.
+    held_back: сюда пишется, почему карточка есть, но подписка её не выдержит (`office.batch_quota`)."""
     async with get_session() as s:
         first = await resolve_instance(s, agent, instance)
         require_instance_if_canary(agent, first)
@@ -354,6 +363,8 @@ async def next_task(*, room: str, agent: str, project: str | None, lease_seconds
             pick.query, sqlite=sqlite, size=CANDIDATES if batches.mode == "off" else WHOLE_QUEUE), pick.ready):
         async with get_session() as s:
             if not probe_only:
+                if not relay:
+                    await take_turn(s)
                 await batches.enter(s)
             if visit:
                 identity = await visit.check(s)
@@ -362,13 +373,18 @@ async def next_task(*, room: str, agent: str, project: str | None, lease_seconds
             else:
                 identity = await resolve_instance(s, agent, instance)
             taken = await take(s, task_id, identity)
-            if taken and delivery and identity:
+            if taken and delivery and identity and pick.quota.left:
                 await delivery.fill(s, task_id, lambda key, fits, s=s, who=identity: take(
-                    s, key, who, int(WAIT_LEASE.total_seconds()), fits))
+                    s, key, who, int(WAIT_LEASE.total_seconds()), fits), pick.quota.left)
                 if row := await s.get(RoomTaskRow, (room, task_id)):
-                    taken[BATCH] = await held_batch(s, row, utc_naive_now())
+                    given = await held_batch(s, row, utc_naive_now())
+                    taken[BATCH] = given and {**given, **({"limited": delivery.limited} if delivery.limited else {})}
             if taken:
                 return taken
+        if why := pick.quota.shut:  # the same for every other card
+            if held_back is not None:
+                held_back.update(limited=why, reason=f"Карточка не выдана. {REASONS[why]}.")
+            return None
     if visit and batches.files_busy:
         visit.reasons.add(batches.files_busy)
     return None

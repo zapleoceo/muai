@@ -10,6 +10,7 @@ pytestmark = pytest.mark.asyncio
 
 @pytest.mark.parametrize("width", [375, 768, 1280])
 async def test_task_and_event_in_one_window(served, chromium, width):
+    shared = width == 375  # tokens that another card may hold too are an approximation, not a lower bound
     page, errors = await browser.open_console(chromium, served, width, "#tasks")
     try:
         await page.route("**/api/inbox/42/message", lambda route: route.fulfill(json={
@@ -23,7 +24,7 @@ async def test_task_and_event_in_one_window(served, chromium, width):
             await route.fulfill(json={**data, "task_number": 64677, "performers": ["Acer Demo"],
                                       "work_seconds": 3720, "work_partial": False, "work_paused": 600,
                                       "holding": {"seconds": 7320, "marked": 3720, "waited": 0, "unmarked": 3600, "at_least": True},
-                                      "tokens": 0, "tokens_uncertain": True})
+                                      "tokens": 0, "tokens_uncertain": shared, "tokens_partial": True})
 
         await page.route("**/api/tasks/main/T-held", measured)
         trigger = board.locator(".kcard[data-task='T-held']")
@@ -35,7 +36,7 @@ async def test_task_and_event_in_one_window(served, chromium, width):
                             ("Из них не отмечено", "не меньше 1 ч")):
             shown = await dialog.locator(f"dt:text-is('{name}') + dd").first.inner_text()
             assert shown.replace("\xa0", " ") == value, name
-        assert await dialog.locator("dt:has-text(\"Токены по квитанциям\") + dd").inner_text() == "≈ 0"
+        assert await dialog.locator("dt:has-text(\"Токены по квитанциям\") + dd").inner_text() == ("≈ 0" if shared else "≥ 0")
         draft = dialog.get_by_label("Ответ", exact=True)
         await draft.fill("Согласовать")
         await browser.shot(page, f"inspect-{width}")

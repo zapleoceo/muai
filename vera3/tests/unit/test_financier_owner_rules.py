@@ -100,6 +100,22 @@ async def test_answer_becomes_rule_and_old_operation_is_explained_without_model(
     assert await sql(rules_db, "SELECT count(*) FROM fin_explanations") == [(0,)]
 
 
+async def test_one_answer_covers_facebook_charges_whose_code_changes(rules_db, clock):  # noqa: F811
+    for ident, name in enumerate(("FACEBK *AB1CD2EF42", "FACEBK *XYZKLMNP42", "FACEBK *7Q8W9ERT42", "FACEBK SHOP"), 1):
+        await _add(rules_db, ident, name=name, amount=f"-{ident}", at=f"2026-01-0{ident} 09:00:00")
+    ask, _ = _model('{"tool": "owner.ask", "args": {"question": "Что это?"}}', DONE)
+    await backlog.backlog_pass(CTX, ask)
+    asked = [r["payload"]["similar"]["tx_ids"] for r in await suggestions.open_list() if r["payload"].get("similar")]
+    assert [1, 2, 3] in asked  # один вопрос на все списания
+    clock.now = NOW + HOUR
+    await _answer(rules_db, 1, "Реклама", clock.now)
+    clock.now = NOW + 2 * HOUR
+    await backlog.backlog_pass(CTX, ask)
+    (rule, pattern, *_), = await _rules(rules_db)
+    assert pattern == "facebk"
+    assert sorted(await _offers()) == [(f"owner_rule:{rule}:{i}", i, "Реклама", 1) for i in (2, 3)]
+
+
 async def _shop_named_later(db, *ids):
     """Как bybit_sync после повторного чтения: магазин в описании и получателе той же строки."""
     for ident in ids:

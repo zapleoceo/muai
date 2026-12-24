@@ -60,7 +60,8 @@ def test_broker_autoscale_is_off_by_default_and_only_on_bot() -> None:
     for key, default in defaults.items():
         name = f"OFFICE_BROKER_{key}"
         assert services["bot-telegram"]["environment"][name] == "${" + name + ":-" + default + "}"
-        assert all(name not in (s.get("environment") or {}) for k, s in services.items() if k != "bot-telegram")
+        others = {k for k, s in services.items() if name in (s.get("environment") or {})} - {"bot-telegram"}
+        assert others == ({"mcp"} if key == "RUN_QUOTA" else set())  # mcp gives cards by the same estimate
 
 
 def test_single_file_probe_is_only_exposed_to_dashboard_and_defaults_off() -> None:
@@ -104,3 +105,11 @@ def test_every_service_that_checks_the_telegram_grant_knows_the_client() -> None
     for key in ("ROOM_OAUTH_ENABLED", "TELEGRAM_DUET_CLIENT_ID"):
         values = {name: services[name]["environment"].get(key) for name in ("mcp", "bot-telegram", "ingestor-telegram")}
         assert None not in values.values() and len(set(values.values())) == 1, (key, values)
+
+
+def test_every_process_that_gives_cards_has_the_same_estimate_of_a_card() -> None:
+    services = yaml.safe_load(COMPOSE.read_text(encoding="utf-8"))["services"]
+    users = [name for name, one in services.items() if "OFFICE_PM_BATCHES" in (one.get("environment") or {})]
+    assert sorted(users) == ["bot-telegram", "mcp"]
+    for name in users:
+        assert services[name]["environment"]["OFFICE_BROKER_RUN_QUOTA"] == "${OFFICE_BROKER_RUN_QUOTA:-}"

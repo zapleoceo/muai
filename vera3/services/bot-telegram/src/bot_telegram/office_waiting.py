@@ -9,16 +9,20 @@ from html import escape
 from typing import Any
 
 from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.control import OFFICE_WAITING_SIGNAL, get_control
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
+from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.office.intake_common import office_room
-from vera_shared.office.waiting_cards import WaitingCard, waiting_cards
+from vera_shared.office.waiting_cards import NO_QUOTA, WaitingCard, waiting_cards
 from vera_shared.redact_view import redact_view
 from vera_shared.room.attention import humanize
 from vera_shared.room.office_report import task_link
+from vera_shared.room.source_kind import SERVICE
 from vera_shared.room.stall_rules import short
+from vera_shared.room.task_events import record_event
 from vera_shared.timeutil import owner_local, utc_naive_now
 from vera_shared.voice_help.delivery_claim import classify_send_error
 
@@ -66,6 +70,17 @@ def _general(state: dict[str, Any], now: datetime) -> bool:
     return now - datetime.fromisoformat(state["at"]) >= INTERVAL
 
 
+async def _mark_card(db: AsyncSession, room: str, card: WaitingCard) -> None:
+    """The reason stays on the card, once for each free period even if the message is sent again."""
+    if await db.scalar(select(Event.id).where(
+            Event.room == room, Event.task_id == card.task_id, Event.fencing_token == card.fence,
+            Event.kind == "watchdog_action", Event.data["action"].as_string() == "no_quota").limit(1)):
+        return
+    await record_event(db, room=room, task_id=card.task_id, kind="watchdog_action", agent="watchdog",
+                       source_kind=SERVICE, fencing_token=card.fence, data={"action": "no_quota"},
+                       text=f"Карточку никто не берёт: {NO_QUOTA}. Нужен свежий паспорт с лимитами")
+
+
 async def _claim(now: datetime) -> tuple[str, str] | None:
     """Mark the cards as announced before sending. An unknown outcome is never repeated."""
     room = office_room()
@@ -91,6 +106,9 @@ async def _claim(now: datetime) -> tuple[str, str] | None:
                      "at": now.isoformat() if general else item.body["at"],
                      "attempts": item.body.get("attempts", 0) + 1, "before": told,
                      "cards": told | {card.task_id: card.fence for card in fresh}}
+        for card in fresh:
+            if card.reason == NO_QUOTA:
+                await _mark_card(db, room, card)
         return _message(fresh, room, now)
 
 

@@ -201,6 +201,7 @@ class TaskCard(BaseModel):
     holding: HoldingView | None = None
     tokens: int | None = None
     tokens_uncertain: bool = False
+    tokens_partial: bool = False  # a part of the cache was not reported: a lower bound
     estimate_hours: float | None = None
     estimate: EstimateView = EstimateView()
     handoff: HandoffOptions | None = None

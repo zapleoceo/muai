@@ -304,3 +304,59 @@ async def test_replayed_event_is_skipped_but_new_attempt_gets_one_wake(
     msgs = await rows(sqlite_db, RoomMessageRow, RoomMessageRow.from_agent == "intake")
     assert len(msgs) == 2
     assert (await rows(sqlite_db, OfficeMailCursorRow))[0].last_event_id == last
+
+
+def never_started(run_id: int, **kw) -> dict:
+    return {**run_body(run_id, conclusion="startup_failure"), "event": "push", "pull_requests": [],
+            "head_branch": "master", "head_sha": f"{run_id:040x}", "path": ".github/workflows/deploy.yml", **kw}
+
+
+async def ci_events(db) -> list[tuple[str, int, int]]:
+    return [(e.task_id, e.data["run_id"], e.data["run_attempt"])
+            for e in await rows(db, RoomTaskEventRow, RoomTaskEventRow.kind == "ci_failed")]
+
+
+async def test_workflow_that_never_starts_keeps_one_card(sqlite_db, github):
+    """Every push fails to start: one card, one event per attempt, a new card only after the old one is closed."""
+    github.no_jobs = True
+    await start(sqlite_db, github)
+    for run_id in (31, 32, 33):
+        github.runs[run_id] = never_started(run_id)
+        await add_mail(sqlite_db, run_id, f"g{run_id}")
+        await add_mail(sqlite_db, run_id, f"g{run_id}-copy")
+    result = await ci_service.run_once(github.transport())
+    assert (result["card_opened"], result["notified"], result["duplicate"]) == (1, 2, 3)
+    first = "ci-muai-master-31"
+    assert await ci_events(sqlite_db) == [(first, 31, 1), (first, 32, 1), (first, 33, 1)]
+    assert await rows(sqlite_db, RoomMessageRow, RoomMessageRow.from_agent == "intake") == []
+    github.runs[33]["run_attempt"] = 2
+    github.runs[34] = never_started(34, path=".github/workflows/docs.yml")
+    for run_id in (33, 34):
+        await add_mail(sqlite_db, run_id, f"again{run_id}")
+    result = await ci_service.run_once(github.transport())
+    assert (result["notified"], result["card_opened"]) == (1, 1)
+    assert (await ci_events(sqlite_db))[-2:] == [(first, 33, 2), ("ci-muai-master-34", 34, 1)]
+    async with sqlite_db() as s:
+        (await s.get(RoomTaskRow, ("main", first))).status = "done"
+    github.runs[35] = never_started(35)
+    await add_mail(sqlite_db, 35, "g35")
+    assert (await ci_service.run_once(github.transport()))["card_opened"] == 1
+
+
+async def test_run_that_never_started_goes_to_the_card_of_its_pr(sqlite_db, github):
+    github.no_jobs = True
+    await start(sqlite_db, github)
+    await card("fix-191", holder="claude")
+    github.runs[36] = run_body(36, conclusion="startup_failure")
+    await add_mail(sqlite_db, 36, "g36")
+    assert (await ci_service.run_once(github.transport()))["notified"] == 1
+    [message] = await rows(sqlite_db, RoomMessageRow, RoomMessageRow.from_agent == "intake")
+    assert message.to_agent == "claude" and message.body.startswith("CI не запустился")
+
+
+async def test_never_started_run_is_closed_by_a_later_green_one(sqlite_db, github):
+    await start(sqlite_db, github)
+    github.runs[37], github.newest = never_started(37), run_body(38, conclusion="success")
+    await add_mail(sqlite_db, 37, "g37")
+    assert (await ci_service.run_once(github.transport()))["ignored"] == 1
+    assert [i.reason for i in await rows(sqlite_db, OfficeMailItemRow)] == ["superseded_by_green"]

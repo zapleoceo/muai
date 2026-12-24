@@ -1,0 +1,226 @@
+"""A merged pull request is reviewed like an open one, but only while its change is really in master."""
+import httpx
+import pytest
+from sqlalchemy import select
+from test_office_qa_engine import (  # noqa: F401
+    answer,
+    card,
+    drive,
+    engine,
+    events,
+    file,
+    github,
+    poll,
+    pull,
+    run,
+    state,
+    submit,
+)
+from vera_mcp import qa_worker
+from vera_shared.db.models_room import RoomTaskEventRow
+from vera_shared.room import qa, qa_landing, qa_source
+from vera_shared.room.task_errors import TaskBusy
+
+pytestmark = pytest.mark.asyncio
+SHA, MERGE, REVERT, OTHER = "a" * 40, "d" * 40, "e" * 40, "f" * 40
+OWN = "9" * 40  # a commit of the pull request before its head
+ITEM = {"repo": "muai", "pr": 7, "sha": SHA}
+
+
+def merged(**changes):
+    return pull(**{"number": 7, "state": "closed", "merged": True, "merge_commit_sha": MERGE, **changes})
+
+
+def commit(sha, message="feat: x"):
+    return {"sha": sha, "commit": {"message": message}}
+
+
+def undo(sha, by=REVERT, title='Revert "feat: x"'):
+    return commit(by, f"{title}\n\nThis reverts commit {sha}.")
+
+
+class Master:
+    """GitHub answers about the commits of master after the head of the pull request."""
+
+    def __init__(self, *commits, behind=0, total=None):
+        self.commits, self.behind, self.total, self.calls = list(commits), behind, total, []
+
+    async def get(self, path, params):
+        self.calls.append(path)
+        at = (params["page"] - 1) * params["per_page"]
+        if path == "/repos/zapleoceo/muai/pulls/7/commits":
+            return [commit(OWN), commit(SHA)][at:]
+        assert path in {f"/repos/zapleoceo/muai/compare/{sha}...master" for sha in (SHA, OTHER)}
+        return {"behind_by": self.behind, "total_commits": self.total or len(self.commits),
+                "commits": self.commits[at:at + params["per_page"]]}
+
+
+async def problem(master, item=ITEM, **changes):
+    return qa_source.pull_problem(item, await qa_landing.with_landing(master.get, "muai", merged(**changes)))
+
+
+@pytest.mark.parametrize("master", [
+    Master(commit(MERGE)),
+    # a package: "Merge PR #7" in the release branch, then the merge of release/*, which GitHub names for PR 7
+    Master(commit(OTHER, "Merge PR #7"), commit(MERGE, "Merge pull request #9 from zapleoceo/release/1")),
+    Master(commit(MERGE), behind=2),  # squash: the head itself never enters master
+    Master(commit(MERGE), undo(OTHER)),
+    Master(commit(MERGE), commit(OTHER, 'Revert "fix (#77)"\n\nReverts zapleoceo/muai#77')),
+    Master(commit(MERGE), undo(MERGE), undo(REVERT, OTHER, 'Revert "Revert "feat: x (#7)""')),
+    Master(*[commit(f"{n:040x}") for n in range(150)], commit(MERGE)),
+])
+async def test_a_merge_that_is_in_master_is_accepted(master):
+    assert await problem(master) is None
+
+
+async def test_fast_forward_needs_the_head_in_master():
+    assert await problem(Master(), merge_commit_sha=SHA) is None
+    assert "нет в master" in await problem(Master(behind=1), merge_commit_sha=SHA)
+
+
+@pytest.mark.parametrize("change", [
+    undo(MERGE), undo(SHA), undo(OWN), undo(MERGE[:12]),
+    commit(REVERT, 'Revert "Merge PR #7"\n\nno sha'), commit(REVERT, "undo\n\nReverts zapleoceo/muai#7"),
+])
+async def test_a_reverted_change_is_refused(change):
+    reason = await problem(Master(commit(MERGE), change))
+    assert "отменён" in reason and REVERT in reason
+
+
+async def test_a_revert_that_came_back_is_refused_again():
+    third = undo(OTHER, "1" * 40)
+    assert "отменён" in await problem(Master(commit(MERGE), undo(MERGE), undo(REVERT, OTHER), third))
+
+
+async def test_a_revert_inside_the_package_counts():
+    assert "отменён" in await problem(Master(commit(OTHER, "Merge PR #7"), undo(OTHER, title='Revert "Merge PR #7"'),
+                                             commit(MERGE)))
+
+
+async def test_a_merge_missing_from_master_is_refused():
+    assert "нет в master" in await problem(Master(commit(OTHER)))
+
+
+async def test_history_too_long_to_read_is_not_a_pass():
+    master = Master(*[commit(MERGE)] * 1000, total=1001)
+    assert "1000 коммитов" in await problem(master)
+    assert len(master.calls) == qa_landing.PAGES
+
+
+@pytest.mark.parametrize(("changes", "reason"), [
+    ({"merged": False}, "закрыт без слияния"),
+    ({"head": {"sha": OTHER, "repo": {"full_name": "zapleoceo/muai"}}}, f"Последний: {OTHER}"),
+    ({"base": {"ref": "release/1", "sha": "b" * 40, "repo": {"full_name": "zapleoceo/muai"}}}, "release/1"),
+    ({"head": {"sha": SHA, "repo": {"full_name": "fork/muai"}}}, "zapleoceo/muai"),
+])
+async def test_other_pull_requests_stay_refused_with_their_reason(changes, reason):
+    assert reason in await problem(Master(commit(MERGE)), **changes)
+
+
+async def test_merged_without_the_facts_of_master_is_refused():
+    assert "Не проверено" in qa_source.pull_problem(ITEM, merged())
+
+
+async def test_an_open_pull_request_costs_no_extra_request():
+    master = Master()
+    assert await qa_landing.with_landing(master.get, "muai", pull()) == pull() and not master.calls
+
+
+# ── the engine ─────────────────────────────────────────────────────────
+
+def _serve(github, *commits):  # noqa: F811
+    """The engine's fake GitHub plus the history of master."""
+    plain, github.pull = type(github).__call__, merged()
+
+    def handle(request):
+        path = request.url.path
+        if path.endswith("...master"):
+            return httpx.Response(200, json={"behind_by": 0, "total_commits": len(commits), "commits": list(commits)})
+        if path.endswith("/commits"):
+            return httpx.Response(200, json=[commit(SHA)])
+        return plain(github, request)
+    return handle
+
+
+@pytest.fixture
+def served(monkeypatch, github):  # noqa: F811
+    def use(*commits):
+        handle, make = _serve(github, *commits), httpx.AsyncClient
+        monkeypatch.setattr(qa_worker.ci_github, "client",
+                            lambda *_: make(base_url="https://api.github.com", transport=httpx.MockTransport(handle)))
+    return use
+
+
+async def test_the_engine_reviews_a_merged_revision_once(engine, github, served):  # noqa: F811
+    served(commit(MERGE))
+    await card(engine)
+    await submit()
+    await poll()
+    await drive([answer()])
+    [passed] = await events(engine, "qa_passed")
+    assert passed.data["sha"] == SHA and passed.data["ci"] == run()["id"]
+    assert (await submit())["status"] == "qa_passed"  # the same revision again starts nothing
+    await poll()
+    async with engine() as db:
+        kinds = [e.kind for e in await db.scalars(select(RoomTaskEventRow).where(RoomTaskEventRow.task_id == "code"))]
+    assert kinds.count("qa_running") == kinds.count("qa_passed") == 1 and "qa_deployed" not in kinds
+
+
+async def test_the_engine_waits_for_green_ci_of_a_merged_revision(engine, github, served):  # noqa: F811
+    served(commit(MERGE))
+    github.runs = [run(conclusion="failure")]
+    await card(engine)
+    await submit()
+    await poll()
+    assert await state() == "qa_submitted"
+
+
+async def test_a_revert_during_the_review_blocks_the_verdict(engine, github, served):  # noqa: F811
+    served(commit(MERGE))
+    await card(engine)
+    await submit()
+    await poll()
+    served(commit(MERGE), undo(MERGE))
+    await drive([answer()])
+    [refused] = await events(engine, "qa_rejected")
+    assert "отменён" in refused.text and not await events(engine, "qa_passed")
+
+
+# ── the server reviewer and a person ───────────────────────────────────
+
+async def test_the_server_reads_the_diff_of_a_merged_revision(github, served):  # noqa: F811
+    served(commit(MERGE))
+    async with qa_worker.ci_github.client() as http:
+        assert await qa_worker.review_diff(http, ITEM) == ("b" * 40, file("a.py"))
+        served(commit(MERGE), undo(MERGE))
+    async with qa_worker.ci_github.client() as http:
+        with pytest.raises(qa_worker.ReviewSourceMismatch, match="отменён"):
+            await qa_worker.review_diff(http, ITEM)
+
+
+async def test_a_person_accepts_a_merged_revision_but_never_the_own_one(engine, github, served, monkeypatch):  # noqa: F811
+    monkeypatch.setenv("OFFICE_QA_ENGINE", "0")
+    plain = _serve(github, commit(MERGE))
+    make = httpx.AsyncClient
+
+    def handle(request):
+        if request.url.path.endswith("/actions/runs/29"):
+            return httpx.Response(200, json=github.runs[0])
+        return plain(request)
+    monkeypatch.setattr(qa_worker.ci_github, "client",
+                        lambda *_: make(base_url="https://api.github.com", transport=httpx.MockTransport(handle)))
+    await card(engine)  # the developer is dot
+    revision = (await submit())["revision"]
+    with pytest.raises(TaskBusy):
+        await qa.take("main", "code", revision, SHA, "dot")
+    with pytest.raises(TaskBusy):
+        await qa.take("main", "code", revision, OTHER, "claude-duet")
+    taken = await qa.take("main", "code", revision, SHA, "claude-duet")
+    assigned = await qa.assignment("main", "code", taken["revision"], "claude-duet", SHA)
+    github.runs = [run(conclusion="failure")]
+    with pytest.raises(qa_worker.ReviewSourceMismatch, match="CI"):
+        await qa_worker.manual_proof(assigned, 29, True)
+    github.runs = [run()]
+    proof = await qa_worker.manual_proof(assigned, 29, True)
+    await qa.finish("main", "code", taken["revision"], True, "Проверено", reviewer="claude-duet", evidence=proof)
+    assert await state() == "qa_passed"

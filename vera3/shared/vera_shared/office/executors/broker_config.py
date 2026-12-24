@@ -30,6 +30,8 @@ _ENTRY_RE = re.compile(r"^(broker-[a-z0-9_-]{1,57})=(claude|codex)"
                        r"([A-Za-z0-9][A-Za-z0-9_.:-]{0,63})(?:/([1-9]))?$")
 
 BrokerCapability = Literal["agent:claude", "agent:codex"]
+#: чем платит исполнитель: так же Брокер называет провайдера подписочных заданий
+PROVIDERS: dict[str, str] = {"agent:claude": "claude-sub", "agent:codex": "codex-sub"}
 AccessMode = Literal["none", "attested"]
 ACCESS_ENV = "OFFICE_BROKER_PROJECT_ACCESS"
 ACCESS_MODULE = "vera_shared.office.registry.pg_project_access"

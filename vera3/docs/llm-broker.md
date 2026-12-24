@@ -103,7 +103,7 @@ Plain polling sleeps 5–10 s between polls (`poll_after_s` of the broker), so a
 next one. `chat_async(long_poll=True)` holds the poll open instead (`?wait=`, `LONG_POLL_S` = 10 s) and gets the
 answer as soon as the job ends. A job that is still pending, a network error or a 429 is polled again after
 `LONG_POLL_RETRY_S` = 2 s. The job priority does not change, unlike `interactive=True`, which is only for a first
-decision. brain-triage uses it for both its calls.
+decision. brain-triage uses it for both its calls, media-worker for photos: the dispatcher waits for their text.
 
 ### Resuming a job the broker is still working on (2026-09-12)
 
@@ -135,6 +135,17 @@ queue (its stale-running sweep) before finishing in 93–139 s. Vera gave up
 at 900 s, retried 2 minutes later with a fresh `POST`, and the broker
 computed each image twice. media-worker stores the id as
 `metadata.media_job_id` on the retry path and forgets it on success.
+
+### A submit whose answer was lost (2026-12-24)
+
+`chat_async(on_submitted=)` is awaited with the job id and the prompt version after the broker accepts the job and
+before the first poll, so a caller can save the id. `chat_async(idempotency_key=)` covers the time before that: it goes
+out as `Idempotency-Key`, with a queue or a capability, and a repeat with the same key and payload returns the same job
+in any state. The caller must save the key before the call. The broker keeps a key as long as its job. Two cases need another key,
+and the client derives it, the same for every repeat: the resumed job failed or was cancelled (`<key>.<job id>`), or the broker answers 409
+because the payload changed (`<key>.changed`). media-worker uses both for photos.
+A cancelled job raises `BrokerJobCancelled`. It is replaced only for a caller that passes a key and not `resume_only`;
+for the others it stays a plain failure, as before.
 
 ### A failed POLL is not a failed job (2026-09-13)
 

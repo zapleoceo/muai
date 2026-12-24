@@ -26,6 +26,7 @@ from vera_shared.db.models import UsageLogRow
 from vera_shared.llm.agent_registry import get_agent, prepare_payload
 from vera_shared.llm.broker_errors import (
     BrokerCallFailed,
+    BrokerJobCancelled,
     BrokerJobErrored,
     BrokerJobGone,
     BrokerJobPending,
@@ -37,6 +38,7 @@ from vera_shared.llm.usage_receipts import usage_fields, usage_meter
 
 __all__ = [
     "BrokerCallFailed",
+    "BrokerJobCancelled",
     "BrokerJobErrored",
     "BrokerJobGone",
     "BrokerJobPending",
@@ -251,8 +253,8 @@ async def chat_async_via_broker(
     on_submitted — сохранить ID и версию промпта после POST, до первого опроса.
     `require_queue` — использовать только указанный маршрут, без отката на capability.
     """
-    if idempotency_key is not None and (not idempotency_key or not require_queue):
-        raise ValueError("Idempotent submission requires a key and a fixed queue")
+    if idempotency_key is not None and not idempotency_key:
+        raise ValueError("Idempotent submission requires a key")
     if resume_only and resume_job_id is None:
         raise ValueError("A resume-only poll needs a broker job")
     if require_queue and (not queue or model):
@@ -282,10 +284,14 @@ async def chat_async_via_broker(
             return await _poll_job(c, resume_job_id, ceiling=ceiling, poll_after_s=2.0,
                                    workflow=workflow, event_id=event_id,
                                    capability=capability, agent=agent, long_poll=long_poll)
-        except (BrokerJobGone, BrokerJobErrored) as e:
-            if resume_only:
+        except (BrokerJobGone, BrokerJobErrored, BrokerJobCancelled) as e:
+            # Without a key the caller never asked for a replacement of a job somebody cancelled.
+            if resume_only or (isinstance(e, BrokerJobCancelled) and not idempotency_key):
                 raise
             log.info("job %s not resumable (%s) — resubmitting", resume_job_id, type(e).__name__)
+            if idempotency_key and not isinstance(e, BrokerJobGone):
+                # The old key would return the dead job. This one is the same for every worker that repeats the step.
+                idempotency_key = f"{idempotency_key}.{resume_job_id}"
 
     if not agent:
         raise ValueError("A named Vera agent is required")
@@ -296,7 +302,8 @@ async def chat_async_via_broker(
         options = {"idempotency_key": idempotency_key} if idempotency_key else {}
         job = await _post(c, "/v1/jobs", {"queue": queue}, payload, **options)
     else:
-        job = await _submit_job(c, capability, queue if not model else None, payload)
+        job = await _submit_job(c, capability, queue if not model else None, payload, **(
+            {"idempotency_key": idempotency_key} if idempotency_key else {}))
     if on_submitted is not None:
         await on_submitted(job["job_id"], payload["labels"]["prompt_version"])
     return await _poll_job(c, job["job_id"], ceiling=ceiling,
@@ -306,17 +313,29 @@ async def chat_async_via_broker(
 
 
 async def _submit_job(c: httpx.AsyncClient, capability: str, queue: str | None,
-                      payload: dict[str, Any]) -> dict[str, Any]:
+                      payload: dict[str, Any], *, idempotency_key: str | None = None) -> dict[str, Any]:
+    async def post(params: dict[str, str]) -> dict[str, Any]:
+        if not idempotency_key:
+            return await _post(c, "/v1/jobs", params, payload)
+        try:
+            return await _post(c, "/v1/jobs", params, payload, idempotency_key=idempotency_key)
+        except BrokerCallFailed as e:
+            if e.status != 409:
+                raise
+            # The prompt or the route changed since the first submit, so its job is not the answer to this request.
+            log.info("idempotency key already used for another payload — submitting under a derived key")
+            return await _post(c, "/v1/jobs", params, payload, idempotency_key=f"{idempotency_key}.changed")
+
     if queue and queue_usable(queue):
         try:
-            return await _post(c, "/v1/jobs", {"queue": queue}, payload)
+            return await post({"queue": queue})
         except BrokerCallFailed as e:
             if not is_queue_absent(e.status, str(e), e.refusal):
                 raise
             mark_absent(queue)
             log.info("queue %s absent on broker (HTTP %s) — falling back to %s", queue,
                      e.status, capability)
-    return await _post(c, "/v1/jobs", {"capability": capability}, payload)
+    return await post({"capability": capability})
 
 
 async def _poll_job(c: httpx.AsyncClient, job_id: int | str, *, ceiling: float,

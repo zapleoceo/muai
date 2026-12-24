@@ -149,6 +149,8 @@ services:
       OFFICE_SELF_PICKUP: ${OFFICE_SELF_PICKUP-muai}
       # related ready cards are offered together (docs/office-batches.md): off | shadow | on
       OFFICE_PM_BATCHES: ${OFFICE_PM_BATCHES:-off}
+      # the estimate of one card, the same as in bot-telegram
+      OFFICE_BROKER_RUN_QUOTA: ${OFFICE_BROKER_RUN_QUOTA:-}
       ROOM_OAUTH_REDIRECT_HOSTS: ${ROOM_OAUTH_REDIRECT_HOSTS:-chatgpt.com}
       ROOM_OAUTH_KEY: ${ROOM_OAUTH_KEY:-}
       # Кому владелец может выдать ЛИЧНУЮ ПАМЯТЬ по OAuth (ресурс /mcp/memory). Пусто — никому.

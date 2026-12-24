@@ -1,9 +1,16 @@
 """Общие типы аргументов и проверка комнаты для MCP-инструментов комнаты агентов."""
 from __future__ import annotations
 
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
-from pydantic import Field, ValidationError, ValidatorFunctionWrapHandler, WrapValidator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationError,
+    ValidatorFunctionWrapHandler,
+    WrapValidator,
+)
 from vera_shared.room.task_refs import MAX_REFS, InvalidRefs, validate_refs
 
 from vera_mcp.auth import allowed_rooms
@@ -21,6 +28,16 @@ Instance = Annotated[str | None, Field(max_length=200)]
 Batch = Annotated[int | None, Field(ge=1, le=100)]
 # имя, которое владелец дал исполнителю; пульт показывает его вместо составного
 DisplayName = Annotated[str | None, Field(max_length=128)]
+
+
+
+class WaitCi(BaseModel):
+    """Задание основного CI проекта на PR, которое ждёт карточка. SHA сервер берёт из GitHub, head_sha только сверяется."""
+    model_config = ConfigDict(extra="forbid")
+    repo: Literal["muai", "AIbroker", "sniffer"]
+    pr: Annotated[int, Field(ge=1)]
+    check: Annotated[str, Field(min_length=1, max_length=200)]
+    head_sha: Annotated[str | None, Field(pattern=r"^[0-9a-fA-F]{40}$")] = None
 
 
 def _explain_refs(value: Any, handler: ValidatorFunctionWrapHandler) -> Any:

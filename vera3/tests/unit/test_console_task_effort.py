@@ -9,7 +9,7 @@ from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
 pytestmark = pytest.mark.asyncio
 NOW = datetime(2026, 12, 21, 12)
 NOTHING = {"performers": [], "work_seconds": None, "work_partial": False, "work_paused": 0, "holding": None,
-           "tokens": None, "tokens_uncertain": False}
+           "tokens": None, "tokens_uncertain": False, "tokens_partial": False}
 
 
 def ago(seconds):
@@ -47,7 +47,7 @@ async def test_work_intervals_without_pauses_or_waits(sqlite_db):
         assert await task_effort(db, "main", "T", NOW) == {
             "performers": ["runner", "helper"], "work_seconds": None, "work_partial": True, "work_paused": 0,
             "holding": {"seconds": 80, "marked": None, "waited": 10, "unmarked": 70, "at_least": False},
-            "tokens": None, "tokens_uncertain": False,
+            "tokens": None, "tokens_uncertain": False, "tokens_partial": False,
         }
         assert (await task_effort(db, "other", "T", NOW))["holding"]["seconds"] == 3
 
@@ -83,7 +83,8 @@ async def test_tokens_match_exact_task_and_proven_single_event_workflows(sqlite_
         ])
         await db.flush()
         assert await task_effort(db, "main", "T", NOW) == {
-            **NOTHING, "tokens": 24,
+            # The cache of the first receipt was counted apart from its input, and its writes are not known.
+            **NOTHING, "tokens": 224, "tokens_partial": True,
         }
         assert (await task_effort(db, "other", "T", NOW))["tokens"] == 300
         db.add(usage(2, task="T", counted=False))

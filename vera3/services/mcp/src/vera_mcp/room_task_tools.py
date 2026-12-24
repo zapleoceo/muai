@@ -35,6 +35,7 @@ from vera_mcp.room_common import (
     Project,
     Refs,
     Room,
+    WaitCi,
     _room,
     check_session,
 )
@@ -163,15 +164,16 @@ async def room_task_wait(
     until_seconds: Annotated[int, Field(ge=60, le=604_800)],
     reason: Annotated[str, Field(min_length=1, max_length=4000)], room: Room = "main",
     decision_owner: Annotated[str | None, Field(max_length=64)] = None,
-    instance: Instance = None,
+    instance: Instance = None, ci: WaitCi | None = None,
 ) -> dict[str, Any]:
-    """Законно ждать внешнее событие до срока (until_seconds от сейчас): до срока задача — waiting, после — stale_progress. Любой room_task_progress ожидание снимает. Раньше срока ожидание кончит только метка в начале reason, если больше ничего не ждёте: depends_on=<id> (id есть и в depends_on карточки) или question=<qid>. Wait for an external event with a deadline."""
+    """Законно ждать внешнее событие до срока (until_seconds от сейчас): до срока задача — waiting, после — stale_progress. Любой room_task_progress ожидание снимает. Раньше срока ожидание кончит только метка в начале reason, если больше ничего не ждёте: depends_on=<id> (id есть и в depends_on карточки) или question=<qid>, либо ci: проверка PR закончилась на SHA, который записал сервер (repo, pr, check — точное имя задания основного CI проекта). Wait for an external event with a deadline."""
     if (decision_owner or "").strip().casefold() == "owner":
         raise ToolError("Для решения владельца задайте конкретный вопрос через room_task_ask. "
                         "Обычное ожидание остаётся на контроле исполнителя.")
     task = await task_wait.wait(
         room=_room(room), task_id=task_id, agent=client_of(ctx), fencing_token=fencing_token, instance=instance,
-        until_seconds=until_seconds, reason=reason, decision_owner=decision_owner)
+        until_seconds=until_seconds, reason=reason, decision_owner=decision_owner,
+        ci=ci.model_dump() if ci else None)
     return {"ok": True, "task": task_view(task)}
 
 
@@ -195,9 +197,11 @@ async def room_task_next(
         result = await visit_work(room=target_room, agent=actor, project=project, lease_seconds=lease_seconds,
                                   session=label, account=account, instance=instance, batch=batch)
     else:
+        held_back: dict[str, str] = {}
         result = {"task": await task_queue.next_task(
             room=target_room, agent=actor, project=project, lease_seconds=lease_seconds,
-            session=label, account=account, instance=instance)}
+            session=label, account=account, instance=instance, held_back=held_back)}
+        result |= held_back
     task = await assignment_view(task_view(result["task"]), actor)
     unestimated = task and task.get("estimate_hours") is None
     hint = estimate.hint_field(estimate.HINT_TAKE if unestimated else None)

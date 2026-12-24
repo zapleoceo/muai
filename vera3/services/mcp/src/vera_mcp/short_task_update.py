@@ -11,7 +11,7 @@ from vera_shared.room.passport_poll import after_write
 from vera_shared.room.session_runs import RunStage, RunState
 
 from vera_mcp.auth import client_of
-from vera_mcp.room_common import MAX_LEASE_S, Ident, Instance, Project, Refs
+from vera_mcp.room_common import MAX_LEASE_S, Ident, Instance, Project, Refs, WaitCi
 from vera_mcp.room_task_tools import room_task_state, room_task_update, room_task_wait
 from vera_mcp.session_usage import Usage
 from vera_mcp.short_access import short_tool
@@ -38,6 +38,7 @@ async def task_update(
     estimate_reason: Annotated[str | None, Field(max_length=500)] = None,
     extend_seconds: Annotated[int | None, Field(ge=60, le=MAX_LEASE_S)] = None,
     wait_seconds: Annotated[int | None, Field(ge=60, le=604_800)] = None, wait_reason: Text = None,
+    wait_ci: WaitCi | None = None,
     state: Literal["paused", "review", "resumed", "blocked", "unblocked"] | None = None,
     note: Text = None, next_action: Annotated[str | None, Field(max_length=2000)] = None,
     priority: Annotated[int | None, Field(ge=0, le=3)] = None, project: Project | None = None,
@@ -47,9 +48,11 @@ async def task_update(
     responsible: Annotated[str | None, Field(max_length=128)] = None,
     run: RunState | None = None, stage: RunStage | None = None, usage: Usage | None = None,
 ) -> dict[str, Any]:
-    """Ход работы: что сделано (progress), сколько часов твоей работы осталось (estimate_hours в начале, потом remaining_hours, причина роста в estimate_reason), продление, ожидание внешнего события. Для state причина пишется в note, остальное правит поля карточки, run отмечает начало и конец твоей работы, к run=stop приложи usage из журнала клиента (scripts/session_usage.sh)."""
+    """Ход работы: что сделано (progress), сколько часов твоей работы осталось (estimate_hours в начале, потом remaining_hours, причина роста в estimate_reason), продление, ожидание внешнего события (wait_ci вернёт карточку, когда закончится эта проверка PR). Для state причина пишется в note, остальное правит поля карточки, run отмечает начало и конец твоей работы, к run=stop приложи usage из журнала клиента (scripts/session_usage.sh)."""
     if (wait_seconds is None) != (wait_reason is None):
         raise ToolError("Для ожидания нужны оба поля: wait_seconds и wait_reason.")
+    if wait_ci and wait_seconds is None:
+        raise ToolError("К wait_ci нужны wait_seconds и wait_reason: срок страхует, если GitHub не ответит.")
     if state and not note:
         raise ToolError("Для state напиши причину в note.")
     if stage and run != "start" or usage and run != "stop":
@@ -78,7 +81,8 @@ async def task_update(
     if state:
         task = (await room_task_state(**held, ctx=ctx, state=state, reason=note))["task"]
     if wait_seconds is not None:  # последним: запись о ходе работы снимает ожидание
-        task = (await room_task_wait(**held, ctx=ctx, until_seconds=wait_seconds, reason=wait_reason))["task"]
+        task = (await room_task_wait(**held, ctx=ctx, until_seconds=wait_seconds, reason=wait_reason,
+                                     ci=wait_ci))["task"]
     if task is None:
         raise ToolError("Нечего менять: передай progress, оценку, ожидание, продление, run или поле карточки.")
     hint = NO_ESTIMATE if remaining is None and task.get("estimate_hours") is None else None
@@ -86,7 +90,7 @@ async def task_update(
         hint = estimate.HINT_REASON
     return {"ok": True, "status": task["status"], "lease_until": task["lease_until"],
             **filled({"waiting_until": task["waiting_until"], "estimate": hint, "run": marked.get("run"),
-                      "wait_hint": task.get("wait_hint")}),
+                      "wait_ci": task.get("wait_ci"), "wait_hint": task.get("wait_hint")}),
             **passport_hint(await after_write(client_of(ctx), instance))}
 
 

@@ -1,6 +1,8 @@
 """A stored GitHub "run failed" letter and its checked attempt, for the mark-read tests."""
 from __future__ import annotations
 
+from datetime import timedelta
+
 from ci_auth_headers import GITHUB_HEADERS
 from office_mail_fake import MAILBOX, REPO, mail_meta
 from vera_shared.db.engine import get_session
@@ -14,6 +16,7 @@ from vera_shared.timeutil import utc_naive_now
 RUN = 19
 KEY = f"ci:{REPO}:{RUN}:1"
 CARD = "ci-card"
+HELD = {"lease_holder": "dot", "lease_until": utc_naive_now() + timedelta(days=1)}
 PAYLOAD = {"mimeType": "text/plain", "filename": "", "headers": GITHUB_HEADERS}
 
 
@@ -46,7 +49,7 @@ async def card(task_id=CARD, **changes):
     await open_task(room="main", task_id=task_id, agent="author", title="Fix", paths=None, refs=[])
     async with get_session() as db:
         row = await db.get(RoomTaskRow, ("main", task_id))
-        for name, value in changes.items():
+        for name, value in {**HELD, **changes}.items():
             setattr(row, name, value)
 
 

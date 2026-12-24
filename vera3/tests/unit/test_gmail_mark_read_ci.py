@@ -1,6 +1,8 @@
 """The separate rule for GitHub "run failed" letters, each condition in both directions."""
 from __future__ import annotations
 
+from datetime import timedelta
+
 import pytest
 from ci_mail_kit import CARD, KEY, RUN, card, ci_env, ci_letter, journal
 from dashboard.console.inbox.mark_read_ci import admitted
@@ -9,6 +11,7 @@ from gmail_letter import letter
 from office_mail_fake import REPO
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskQuestionRow
+from vera_shared.timeutil import utc_naive_now
 
 pytestmark = pytest.mark.asyncio
 QUIET = {"receipt__decision": "memory", "receipt__task_id": None, "receipt__task_ids": []}
@@ -126,3 +129,15 @@ async def test_every_linked_card_is_checked(sqlite_db):
 
 async def test_general_rule_still_refuses_a_ci_text():
     assert not may_mark_read(*letter(content="Jobs: build failed"))
+
+
+@pytest.mark.parametrize("status", ["open", "in_progress", "blocked"])
+@pytest.mark.parametrize("held,expected", [
+    ({}, False), ({"responsible": "PM_Astra_Acer"}, False), ({"responsible": "author"}, False),
+    ({"lease_holder": "dot", "lease_until": utc_naive_now() + timedelta(hours=1)}, True),
+    ({"lease_holder": "dot", "lease_until": utc_naive_now() - timedelta(minutes=1)}, False),
+    ({"lease_holder": "dot", "lease_until": None}, False)])
+async def test_unfinished_card_needs_somebody(sqlite_db, status, held, expected):
+    await card(**{"status": status, "lease_holder": None, **held})
+    await journal()
+    assert await admitted(*ci_letter()) is expected

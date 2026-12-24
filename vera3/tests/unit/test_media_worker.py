@@ -20,6 +20,13 @@ import media_worker.recognize as rec  # noqa: E402
 import media_worker.repository as repo  # noqa: E402
 
 
+@pytest.fixture(autouse=True)
+def broker_notes(monkeypatch):
+    """The notes about the broker job go to the database, which most tests here do not have."""
+    monkeypatch.setattr(rec, "_submit_key", AsyncMock(return_value="key-1"))
+    monkeypatch.setattr(rec, "_keep_job", AsyncMock())
+
+
 def test_main_module_wires_up():
     # smoke: the glue module imports cleanly and carries the loop config
     assert mw.POLL_S >= 1
@@ -281,6 +288,8 @@ async def test_recognize_photo_sends_multimodal_and_returns_text():
     # без явного дедлайна chat_async взял бы 120с из broker_client и бросил
     # бы vision-джобу, которую брокер ещё считает
     assert captured["kw"]["poll_deadline_s"] == rec.VISION_DEADLINE_S
+    # Without it a ready answer waits for the end of a 5-10 s sleep between polls.
+    assert captured["kw"]["long_poll"] is True
     content = captured["messages"][0]["content"]
     assert content[0]["type"] == "text"
     assert content[1]["type"] == "image_url"
@@ -491,7 +500,7 @@ class _FakeSession:
 async def test_on_success_merges_extra_meta():
     sess = _FakeSession()
     with patch.object(repo, "get_session", lambda: sess):
-        await repo._on_success(9, "\n--- voice transcription ---\nтекст",
+        await repo._on_success(9, {}, "\n--- voice transcription ---\nтекст",
                                {"media_recognition": "ok_local"})
     sql, params = sess.calls[0]
     assert "content_text" in sql
@@ -503,18 +512,17 @@ async def test_on_success_merges_extra_meta():
 async def test_on_success_without_extra_meta_merges_empty():
     sess = _FakeSession()
     with patch.object(repo, "get_session", lambda: sess):
-        await repo._on_success(9, "text", {})
+        await repo._on_success(9, {}, "text", {})
     _sql, params = sess.calls[0]
     assert params["extra"] == "{}"
 
 
 @pytest.mark.asyncio
 async def test_on_success_guards_double_append():
-    # rowcount=0 = кто-то уже финализировал (пережитый lease) — не падаем,
-    # SQL держит guard по triage_status='media_pending'
+    # rowcount=0: the row is finished or belongs to another worker, the caller must stop.
     sess = _FakeSession(rowcount=0)
-    with patch.object(repo, "get_session", lambda: sess):
-        await repo._on_success(9, "text", {})
+    with patch.object(repo, "get_session", lambda: sess), pytest.raises(repo.LeaseLost):
+        await repo._on_success(9, {}, "text", {})
     sql, _params = sess.calls[0]
     assert "triage_status = 'media_pending'" in sql
 
@@ -638,7 +646,7 @@ async def test_process_one_carries_job_id_when_broker_is_still_working():
                       AsyncMock(side_effect=LLMJobPending(482778, "job 482778 still pending"))):
         seg, extra, err = await rec._process_one(row)
     assert seg == ""
-    assert extra == {"media_job_id": 482778}
+    assert extra == {"media_job_id": 482778, "media_submit_key": "key-1"}
     assert "still pending" in err
     assert not repo._is_permanent(err)
 
@@ -682,14 +690,22 @@ async def test_on_failure_retry_persists_carry_meta():
     assert "CAST(:carry AS jsonb)" in sql
     assert params["carry"] == '{"media_job_id": 5}'
     # старая ссылка стирается до слияния: жива, только если carry принёс её заново
-    assert "- 'media_job_id') || CAST(:carry AS jsonb)" in sql
+    assert "- 'media_job_id' - 'media_submit_key') || CAST(:carry AS jsonb)" in sql
+
+
+@pytest.mark.asyncio
+async def test_giving_up_forgets_the_broker_job():
+    sess = _FakeSession()
+    with patch.object(repo, "get_session", lambda: sess):
+        await repo._on_failure(9, {"media_retry_count": 2}, "vision: x", {"media_submit_key": "key-1"})
+    assert "- 'media_job_id' - 'media_submit_key'," in sess.calls[0][0]
 
 
 @pytest.mark.asyncio
 async def test_on_success_forgets_the_job_id():
     sess = _FakeSession()
     with patch.object(repo, "get_session", lambda: sess):
-        await repo._on_success(9, "text", {"media_recognition": "ok_broker"})
+        await repo._on_success(9, {}, "text", {"media_recognition": "ok_broker"})
     sql, _params = sess.calls[0]
     assert "- 'media_job_id'" in sql
 
@@ -836,19 +852,21 @@ async def test_voice_arriving_during_vision_cooldown_is_claimed_on_the_next_poll
                 return [{"id": row["id"], "metadata": {}}]
         return []
 
-    async def sleep(seconds):
+    async def pause(waiter, seconds):
         nonlocal clock
+        waiter.close()
         clock += seconds
         if not queue:
             raise asyncio.CancelledError
+        raise TimeoutError
 
     monkeypatch.setattr(mw, "llm_cooldown_remaining_s", cooldown)
     monkeypatch.setattr(mw, "_claim_limit", AsyncMock(return_value=1))
     monkeypatch.setattr(mw, "_claim_batch", claim)
     monkeypatch.setattr(mw, "_handle_row", AsyncMock())
-    monkeypatch.setattr(mw.asyncio, "sleep", sleep)
+    monkeypatch.setattr(mw.asyncio, "wait_for", pause)
     with pytest.raises(asyncio.CancelledError):
-        await mw._lane()
+        await mw._lane(asyncio.Event())
 
     assert claimed[2] == mw.POLL_S, "the voice message waited for the vision cooldown"
     assert cooldown_ends <= claimed[1] < cooldown_ends + mw.POLL_S, "the photo was claimed outside its time"
@@ -910,3 +928,159 @@ async def test_error_in_one_lane_does_not_interrupt_the_other(monkeypatch, broke
     finally:
         worker.cancel()
         await asyncio.gather(worker, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_photo_answer_is_taken_as_soon_as_the_broker_has_it(monkeypatch):
+    """Through the real client: the first poll goes at once and holds the request open, nothing sleeps."""
+    import httpx
+    from vera_shared.llm import broker_client as bc
+    from vera_shared.llm import broker_jobs, client
+
+    polls, pauses = [], []
+
+    async def submit(*_a, **_kw):
+        return {"job_id": 1, "poll_after_s": 5}
+
+    async def get(url, params=None):
+        polls.append(params)
+        return httpx.Response(200, json={"status": "done", "text": "чек", "provider": "gemini", "model": "m"})
+
+    async def sleep(seconds):
+        pauses.append(seconds)
+
+    monkeypatch.setattr(client, "_require_broker", lambda: None)
+    monkeypatch.setattr(client, "_circuit_precheck", AsyncMock())
+    monkeypatch.setattr(client, "_circuit_reset", AsyncMock())
+    monkeypatch.setattr(bc, "prepare_payload", AsyncMock(return_value={"labels": {"prompt_version": "1"}}))
+    monkeypatch.setattr(bc, "_submit_job", submit)
+    monkeypatch.setattr(bc, "_client", AsyncMock(return_value=AsyncMock(get=get)))
+    monkeypatch.setattr(bc, "_log_usage", AsyncMock())
+    monkeypatch.setattr(broker_jobs.asyncio, "sleep", sleep)
+    assert await rec._recognize_photo("b64", "image/jpeg") == "чек"
+    assert polls == [{"wait": broker_jobs.LONG_POLL_S}]
+    assert sum(pauses) == 0
+
+
+@pytest.mark.asyncio
+async def test_sigterm_lets_rows_finish_and_gives_back_the_rest(monkeypatch):
+    """Row 1 is answered within the grace, row 2 is stuck, row 3 waits for the next worker."""
+    import asyncio
+    import signal
+
+    queue, started, done, released = [1, 2, 3], [], [], []
+    answer = asyncio.Event()
+
+    async def claim(_limit, *, voice_only):
+        return [{"id": queue.pop(0), "metadata": {}}] if queue else []
+
+    async def process(row):
+        started.append(row["id"])
+        await (answer if row["id"] == 1 else asyncio.Event()).wait()
+        return "text", {}, None
+
+    async def success(ident, *_):
+        done.append(ident)
+
+    async def release(row):
+        released.append(row["id"])
+        raise RuntimeError("db")   # a failed release must not break the stop
+
+    monkeypatch.setattr(mw, "STOP_GRACE_S", 0.3)
+    monkeypatch.setattr(mw, "llm_cooldown_remaining_s", AsyncMock(return_value=0))
+    monkeypatch.setattr(mw, "_claim_limit", AsyncMock(return_value=1))
+    monkeypatch.setattr(mw, "_claim_batch", claim)
+    monkeypatch.setattr(mw, "_process_one", process)
+    monkeypatch.setattr(mw, "_on_success", success)
+    monkeypatch.setattr(mw, "_release", release)
+    for name in ("init_engine", "warm_entity_cache", "try_wake"):
+        monkeypatch.setattr(mw, name, AsyncMock())
+    worker = asyncio.create_task(mw.main_loop())
+    try:
+        async with asyncio.timeout(3):
+            while len(started) < 2:
+                await asyncio.sleep(0)
+            signal.raise_signal(signal.SIGTERM)
+            await asyncio.sleep(0.05)
+            signal.raise_signal(signal.SIGTERM)   # the second one does not shorten the grace
+            await asyncio.sleep(0.05)
+            assert not worker.done() and not released
+            answer.set()
+            await worker
+    finally:
+        worker.cancel()
+        asyncio.get_running_loop().remove_signal_handler(signal.SIGTERM)
+    assert (done, released, queue) == ([1], [2], [3])
+
+
+@pytest.mark.asyncio
+async def test_submitted_job_is_noted_before_the_first_poll(monkeypatch):
+    from vera_shared.llm import broker_client as bc
+    from vera_shared.llm import client
+
+    order = []
+
+    async def keep(row, job_id):
+        order.append(("kept", row["id"], job_id))
+
+    async def poll(*_a, **_kw):
+        order.append("poll")
+        return "чек", {}
+
+    monkeypatch.setattr(rec, "_download", AsyncMock(return_value=(b"img", "image/jpeg", None)))
+    monkeypatch.setattr(rec, "_keep_job", keep)
+    monkeypatch.setattr(client, "_require_broker", lambda: None)
+    monkeypatch.setattr(client, "_circuit_precheck", AsyncMock())
+    monkeypatch.setattr(client, "_circuit_reset", AsyncMock())
+    monkeypatch.setattr(bc, "prepare_payload", AsyncMock(return_value={"labels": {"prompt_version": "1"}}))
+    submit = AsyncMock(return_value={"job_id": 77})
+    monkeypatch.setattr(bc, "_submit_job", submit)
+    monkeypatch.setattr(bc, "_client", AsyncMock())
+    monkeypatch.setattr(bc, "_poll_job", poll)
+    _, _, err = await rec._process_one(
+        {"id": 5, "metadata": {"chat_id": 1, "msg_id": 2, "media_kind": "photo"}})
+    assert err is None and order == [("kept", 5, 77), "poll"]
+    assert submit.await_args.kwargs == {"idempotency_key": "key-1"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("accepted,cause,carry", [
+    (False, None, {"media_job_id": 7, "media_submit_key": "key-1"}),
+    (True, None, {"media_job_id": 77, "media_submit_key": "key-1"}),
+    (True, "errored", {}), (True, "cancelled", {}), (True, "empty", {})])
+async def test_only_a_job_known_to_be_over_gets_a_new_key(monkeypatch, accepted, cause, carry):
+    from vera_shared.llm import broker_errors as be
+    from vera_shared.llm.client import LLMCallFailed
+
+    async def chat(*_a, on_submitted, **_kw):
+        if accepted:
+            await on_submitted(77, "1")
+        if cause == "empty":
+            return " ", {}
+        reason = {None: be.BrokerCallFailed("broker poll 403"), "errored": be.BrokerJobErrored(77, "x"),
+                  "cancelled": be.BrokerJobCancelled(77)}[cause]
+        raise LLMCallFailed("broker") from reason
+
+    monkeypatch.setattr(rec, "_download", AsyncMock(return_value=(b"img", "image/jpeg", None)))
+    monkeypatch.setattr(rec, "chat_async", chat)
+    _, got, err = await rec._process_one(
+        {"id": 5, "metadata": {"chat_id": 1, "msg_id": 2, "media_kind": "photo", "media_job_id": 7}})
+    assert err and got == carry
+
+
+@pytest.mark.asyncio
+async def test_failed_download_keeps_the_broker_job(monkeypatch):
+    notes = {"media_job_id": 7, "media_submit_key": "key-1"}
+    monkeypatch.setattr(rec, "_download", AsyncMock(return_value=(None, None, "timeout")))
+    _, carry, err = await rec._process_one(
+        {"id": 5, "metadata": {"chat_id": 1, "msg_id": 2, "media_kind": "photo", **notes}})
+    assert err and carry == notes
+
+
+@pytest.mark.asyncio
+async def test_unsaved_job_id_does_not_break_the_recognition(monkeypatch):
+    def broken():
+        raise RuntimeError("db")
+
+    monkeypatch.setattr(repo, "get_session", broken)
+    await repo._keep_job({"id": 5, "metadata": {}}, 77)

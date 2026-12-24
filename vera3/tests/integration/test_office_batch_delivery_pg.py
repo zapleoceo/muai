@@ -226,7 +226,7 @@ async def test_the_cost_on_300_cards(pg_db, monkeypatch):  # noqa: F811
     event.remove(engine, "before_cursor_execute", _count)
     print(f"ms and queries: {found}")
     assert found["off"][1] == found["off, asked"][1]
-    assert found["on"][1] <= found["off"][1] + 8 and found["on, batch"][1] <= found["on"][1] * 5
+    assert found["on"][1] <= found["off"][1] + 10 and found["on, batch"][1] <= found["on"][1] * 5
 
 
 async def test_stages_for_the_board(pg_db, monkeypatch):  # noqa: F811

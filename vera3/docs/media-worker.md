@@ -64,6 +64,26 @@ Code layout (one responsibility per file):
    `test_batch_fits_the_container_memory_ceiling`); and *pressure* — free cloud
    keys answered 429 even under one-at-a-time submission. The lease does not
    scale with the number of lanes: it has to cover the worst single row.
+   **A stop gives the rows back.** On SIGTERM (every deploy) `main_loop` claims nothing
+   more and waits up to `STOP_GRACE_S` = 5.5 s for the rows in work: Docker kills after 10 s,
+   the rest is left for the release. Then the lanes are cancelled and `_release` drops the
+   lease, so the next worker takes the rows right after its start. The release has `STOP_RELEASE_S` = 2 s:
+   a row locked by somebody else, or a silent database, keeps its lease instead of holding the stop past 10 s. No attempt is spent, a second
+   SIGTERM changes nothing. A claim that is already running is finished first (`_claim`): cancelled
+   during its commit, it kept the lease in 81 of 1000 stops. Until 2026-12-24 the process, being
+   PID 1, ignored SIGTERM and was killed with the lease on: on 17–21.12.2026 five photos
+   without a failed attempt were claimed 3001–3011 s after arrival, which is one lease.
+   A kill without SIGTERM (SIGKILL, out of memory, power) still waits for the lease, up to 50 min;
+   the row is not lost.
+   **An interrupted photo is not paid for twice.** `_submit_key` writes `metadata.media_submit_key`
+   before the submit and sends it as the broker's `Idempotency-Key`; `_keep_job` writes
+   `media_job_id` as soon as the job is accepted. The next worker polls the noted job, or, when the
+   answer to the submit was lost, submits with the same key and gets the same job. A new job
+   is made only when the broker no longer has the old one, the old one failed or was cancelled, or the prompt or
+   route changed in between. While the outcome is unknown (a lost answer, a failed poll), both notes go to the
+   next attempt; only a job that is over without a text (`PhotoJobEnded`) drops them, so the retry gets a new one.
+   Both notes need the own lease: a worker that lost it (`LeaseLost`) submits nothing and writes no result.
+   Voice is recognised in one synchronous call without a job: an unfinished one is recognised again.
 5. For each: POST to ingestor-telegram `/media/download` → bytes + mime.
    That endpoint downloads through `ingestor_telegram.media_download.
    download_capped()`, which enforces the 25 MB cap **before** any bytes
@@ -90,13 +110,17 @@ Code layout (one responsibility per file):
    September 2026 for the broker's local model (median 120–180 s, 57 jobs a day
    over the earlier 420 s ceiling). That model was removed on 2026-12-23
    (AIbroker #327), and the ceiling has not been measured again since.
+   The answer is taken with `long_poll=True` ([`llm-broker.md`](llm-broker.md)). Until
+   2026-12-24 the worker slept between polls, and a ready text lay at the broker: over
+   16 photos of that day the model took 2.7 s (median), while claim to text took 5.7 s
+   longer than the model (p90 8.4 s): the download and the sleeps.
    And even past 900 s the job is no longer lost: the deadline surfaces as
    `LLMJobPending(job_id)`, `_process_one` hands the id back as
    `carry_meta={"media_job_id": …}`, `_on_failure` persists it on the retry
    path, and the next attempt calls `_recognize_photo(resume_job_id=…)` —
    which polls the *same* broker job instead of resubmitting the image
    (`chat_async(resume_job_id=)`, see [`llm-broker.md`](llm-broker.md)).
-   `_on_success` strips the key; the requeue's `top_up` drops it too, so a
+   `_on_success` strips both notes; the requeue's `top_up` drops them too, so a
    stale id can never leak into a refilled event. Measured 2026-09-12: three
    jobs waited 1 500 s in the broker's queue, were abandoned at 900 s and
    recomputed from scratch on retry.
@@ -115,8 +139,8 @@ Code layout (one responsibility per file):
    set `triage_status='pending'` so normal triage takes over. For
    voice/audio the source is recorded in
    `metadata.media_recognition='ok_broker'`. Finalize SQL guards on
-   `triage_status='media_pending'` so a worker that outlived its lease
-   can't append the text a second time.
+   `triage_status='media_pending'` and on the own lease, for success and failure: a worker
+   that outlived its lease changes nothing, wakes nobody and leaves the row to its new holder.
 9. After a final result (text or degrade, not a retry) `try_wake()` from
    `vera_shared.inbox.wake` makes the waiting inbox job due at once, so the
    dispatcher judges the photo by its text. A failed wake-up only logs a warning:

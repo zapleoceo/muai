@@ -16,10 +16,11 @@ from vera_shared.db.engine import get_session
 from vera_shared.db.models_office_offers import OfficeOfferRow
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow
-from vera_shared.office import batch_capacity, pm_access
+from vera_shared.office import batch_capacity, batch_quota, pm_access
 from vera_shared.office.batch_claims import WAIT_LEASE, declined_by, held_batch
 from vera_shared.office.batch_delivery import Fits, batch_limit
 from vera_shared.office.batch_queue import RECENT
+from vera_shared.office.batch_quota import Left
 from vera_shared.office.batches import URGENT, Card, batch_mode, related
 from vera_shared.office.dispatch import offers_repo
 from vera_shared.office.dispatch.retry_repo import with_open_offer
@@ -71,22 +72,22 @@ class OfferBatch:
     def id(self) -> str:
         return self._pick.delivery.id
 
-    async def priorities(self, s: AsyncSession) -> list[int]:
+    async def priorities(self, s: AsyncSession, left: Left) -> list[int]:
         """The same choice without a lease and without a lock."""
         async def look(key: str, fits: Fits) -> Any:
             return await self._pick.take(s, key, self._ident, 0, fits, peek=True)
 
-        return [card.priority for card in await self._pick.delivery.fill(s, self._lead, look)]
+        return [card.priority for card in await self._pick.delivery.fill(s, self._lead, look, left)]
 
-    async def fill(self, s: AsyncSession, room: str) -> None:
-        """After the lease of the lead, which stays whatever happens here."""
+    async def fill(self, s: AsyncSession, room: str, left: Left) -> None:
+        """After the lease of the lead, which stays whatever happens here. left: counted before that lease."""
         async def take(key: str, fits: Fits) -> Any:
             taken = await self._pick.take(s, key, self._ident, int(WAIT_LEASE.total_seconds()), fits)
             if taken:
                 await offers_repo.withdraw_open(s, room, key, utc_naive_now(), "accepted")
             return taken
 
-        await _or_alone(s, lambda: self._pick.delivery.fill(s, self._lead, take))
+        await _or_alone(s, lambda: self._pick.delivery.fill(s, self._lead, take, left))
 
 
 async def _or_alone(s: AsyncSession, step: Callable[[], Awaitable[Any]]) -> Any:
@@ -141,7 +142,9 @@ async def announce(s: AsyncSession, task: RoomTaskRow, target: str) -> dict[str,
             return []
         row = await s.get_one(RoomLeaseInstanceRow, target)
         batch = await OfferBatch.of(s, task, row.principal, LeaseIdentity(target, row.epoch), most)
-        return await batch.priorities(s) if batch else []
+        if batch is None:
+            return []
+        return await batch.priorities(s, await batch_quota.cards_left(s, target, (task.room, task.task_id)))
 
     found = await _or_alone(s, look) if batch_mode() == "on" else None
     return {KEY: found} if found and len(found) > 1 else {}

@@ -12,7 +12,7 @@ from typing import Any
 from vera_shared.projects.source_identity import GITHUB_NOTIFICATION_SENDER
 
 _SUBJECT = re.compile(
-    r"^\[(?P<repo>[A-Za-z0-9-]{1,39}/[A-Za-z0-9_.-]{1,100})\] (?:PR )?[Rr]un failed: .+$")
+    r"^\[(?P<repo>[A-Za-z0-9-]{1,39}/[A-Za-z0-9_.-]{1,100})\] (?:PR )?[Rr]un failed(?: at startup)?: .+$")
 _RUN_URL = re.compile(
     r"https://github\.com/(?P<repo>[A-Za-z0-9-]{1,39}/[A-Za-z0-9_.-]{1,100})/actions/runs/"
     r"(?P<run>\d{1,19})(?:/attempts/(?P<attempt>\d{1,9}))?")

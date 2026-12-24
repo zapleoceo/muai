@@ -41,12 +41,18 @@ async def _ask(instance):
 
 def _rule_on(monkeypatch):
     """Files and pull requests need a passport of a coder. That check is not the subject here."""
-    from vera_shared.office import fitness
+    from vera_shared.office import batch_quota, fitness, quota_order
+    from vera_shared.office.batch_quota import Left
 
     async def _fits(*_args):
         return fitness.Needs()
 
+    async def _plenty(*_args):
+        return Left(100, "reserve")
+
     monkeypatch.setattr(fitness, "withheld", _fits)
+    monkeypatch.setattr(batch_quota, "cards_left", _plenty)
+    monkeypatch.setattr(quota_order, "UNKNOWN", Left(100, "reserve"))  # of a caller without an instance
     monkeypatch.setenv("OFFICE_PM_BATCHES", "on")
 
 
@@ -162,5 +168,5 @@ async def test_a_queue_of_300_cards_stays_quick(pg_db, monkeypatch, busy):  # no
         found[mode] = (round(statistics.median(times) * 1000), len(seen))
     event.remove(engine, "before_cursor_execute", _count)
     print(f"busy={busy} ms and queries: {found}")
-    assert found["shadow"][1] <= found["off"][1] + 7 and found["on"][1] <= found["off"][1] + 20
+    assert found["shadow"][1] <= found["off"][1] + 9 and found["on"][1] <= found["off"][1] + 20
     assert found["on"][0] < found["off"][0] + 1000

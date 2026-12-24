@@ -176,8 +176,10 @@ async def _finish(who: LeaseHolder, broker: BrokerJobs, run: ActiveRun,
     unpublished = bool(pub and pub.get("error_class"))
     if run.room == "main":
         await save_receipt("office-run", run.run_id,
-                           {**run.usage, "latency_ms": round((time.monotonic() - run.started) * 1000)},
+                           {**run.usage, "provider": run.provider, "cache_in_input": True,
+                            "latency_ms": round((time.monotonic() - run.started) * 1000)},
                            agent=who.principal, task_id=run.task_id,
+                           note={"input_min": 1} if run.usage.get("input_min") else None,
                            success=outcome.kind == "completed" and not unpublished)
     # отправленная ветка идёт на ревью и после worker_lost или отмены: работа в ней сделана
     if outcome.kind != "mismatch" and not unpublished and pub and pub.get("branch"):
