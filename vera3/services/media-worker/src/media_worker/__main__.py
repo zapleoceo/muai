@@ -36,7 +36,7 @@ from media_worker.repository import (
 
 log = logging.getLogger("media-worker")
 POLL_S = int(os.environ.get("MEDIA_POLL_S", "3"))
-STOP_GRACE_S = 6.0  # Docker kills 10 s after SIGTERM, the rest is for giving the rows back
+STOP_GRACE_S = 5.5  # Docker kills 10 s after SIGTERM, the rest is for giving the rows back
 STOP_RELEASE_S = 2.0
 
 
@@ -136,25 +136,25 @@ async def _turn() -> float:
 async def _handle_row(row: dict) -> None:
     """Распознать одно событие и записать итог. Свои исключения не выпускает:
     соседние полосы не должны страдать друг за друга."""
+    meta, action = row.get("metadata") or {}, "recognized"
     try:
-        append, extra_meta, err = await _process_one(row)
-    except LeaseLost as e:
-        log.warning("%s", e)   # the row and its result belong to the other worker
-        return
-    except Exception as e:
-        append, extra_meta, err = "", {}, f"unexpected: {type(e).__name__}: {e}"
-
-    action = "recognized"
-    try:
+        try:
+            append, extra_meta, err = await _process_one(row)
+        except LeaseLost:
+            raise
+        except Exception as e:
+            append, extra_meta, err = "", {}, f"unexpected: {type(e).__name__}: {e}"
         if err:
-            action = await _on_failure(row["id"], row.get("metadata") or {}, err,
-                                       carry_meta=extra_meta)
+            action = await _on_failure(row["id"], meta, err, carry_meta=extra_meta)
             log.warning("event %s: %s → %s", row["id"], err, action)
         else:
-            await _on_success(row["id"], append, extra_meta)
+            await _on_success(row["id"], meta, append, extra_meta)
             log.info("event %s: recognized %d chars (%s) → pending",
                      row["id"], len(append),
                      extra_meta.get("media_recognition", "ok"))
+    except LeaseLost as e:
+        log.warning("%s", e)   # the row, its result and the wake-up belong to the other worker
+        return
     except Exception as e:
         log.exception("finalize event %s failed: %s", row["id"], e)
         return

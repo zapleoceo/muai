@@ -7,7 +7,7 @@ import os
 import re
 from uuid import uuid4
 
-from sqlalchemy import text
+from sqlalchemy import CursorResult, text
 from vera_shared.control import is_backfill_paused, reserve_backfill_allowance
 from vera_shared.db.engine import get_session
 
@@ -169,6 +169,11 @@ class LeaseLost(Exception):
     """Another worker has the row now: neither a submit nor a result may come from this one."""
 
 
+def _own(res: CursorResult, event_id: int) -> None:
+    if res.rowcount != 1:
+        raise LeaseLost(f"event {event_id}: the lease has passed to another worker")
+
+
 async def _note(row: dict, **facts: object) -> None:
     """Write facts about the broker job to the row, while the lease is still ours."""
     async with get_session() as s:
@@ -178,8 +183,7 @@ async def _note(row: dict, **facts: object) -> None:
               AND metadata->>'media_next_retry_at' = :lease
         """), {"id": row["id"], "facts": json.dumps(facts),
                "lease": (row.get("metadata") or {}).get("media_next_retry_at")})
-    if res.rowcount != 1:
-        raise LeaseLost(f"event {row['id']}: the lease has passed to another worker")
+    _own(res, row["id"])
 
 
 async def _submit_key(row: dict) -> str:
@@ -201,12 +205,12 @@ async def _keep_job(row: dict, job_id: int | str) -> None:
         log.warning("event %s: broker job not saved: %s", row["id"], type(e).__name__)
 
 
-async def _on_success(event_id: int, append: str, extra_meta: dict | None = None) -> None:
+async def _on_success(event_id: int, meta: dict, append: str, extra_meta: dict | None = None) -> None:
     """Append recognized text + merge extra metadata (how the media was
     recognized: media_recognition=ok_local|ok_broker — voice AND photo).
 
-    Guard triage_status: воркер, переживший lease (другой инстанс уже
-    обработал и перевёл в pending), не должен приклеить текст ВТОРОЙ раз."""
+    The status and the own lease in WHERE: a worker that outlived its lease must
+    not add the text for the one that has the row now, or add it a second time."""
     async with get_session() as s:
         res = await s.execute(text("""
             UPDATE events
@@ -216,10 +220,10 @@ async def _on_success(event_id: int, append: str, extra_meta: dict | None = None
                 metadata = (COALESCE(metadata, '{}'::jsonb) || CAST(:extra AS jsonb))
                            - 'media_job_id' - 'media_submit_key'
             WHERE id = :id AND source = 'telegram' AND triage_status = 'media_pending'
+              AND metadata->>'media_next_retry_at' IS NOT DISTINCT FROM CAST(:lease AS text)
         """), {"app": append, "extra": json.dumps(extra_meta or {}),
-               "id": event_id})
-    if (res.rowcount or 0) == 0:
-        log.warning("media %s: already finalized elsewhere — append skipped", event_id)
+               "id": event_id, "lease": meta.get("media_next_retry_at")})
+    _own(res, event_id)
 
 
 def _plan_failure(meta: dict | None, err: str) -> dict:
@@ -273,7 +277,7 @@ async def _on_failure(event_id: int, meta: dict, err: str,
         # каждые три часа бесконечно, съедая четверть пропускной способности.
         # Метаданные триаж не трогает.
         async with get_session() as s:
-            await s.execute(text("""
+            res = await s.execute(text("""
                 UPDATE events
                 SET triage_status = 'pending',
                     triage_error = :err,
@@ -285,15 +289,17 @@ async def _on_failure(event_id: int, meta: dict, err: str,
                       '{media_permanent}', CAST(:perm AS jsonb)
                     )
                 WHERE id = :id AND source = 'telegram' AND triage_status = 'media_pending'
-            """), {"err": err[:300], "id": event_id,
+                  AND metadata->>'media_next_retry_at' IS NOT DISTINCT FROM CAST(:lease AS text)
+            """), {"err": err[:300], "id": event_id, "lease": meta.get("media_next_retry_at"),
                    "perm": "true" if _is_permanent(err) else "false"})
+        _own(res, event_id)
         return plan["action"]
 
     # Backoff retry. retry_count bound as text → cast to int inside to_jsonb
     # via CAST() (NOT '::int' — SQLAlchemy text() mangles '::' next to a bind).
     # next_retry_at computed server-side with make_interval(mins => …).
     async with get_session() as s:
-        await s.execute(text("""
+        res = await s.execute(text("""
             UPDATE events
             SET triage_error = :err,
                 metadata = jsonb_set(
@@ -310,9 +316,12 @@ async def _on_failure(event_id: int, meta: dict, err: str,
                   )
                 )
             WHERE id = :id AND source = 'telegram' AND triage_status = 'media_pending'
+              AND metadata->>'media_next_retry_at' IS NOT DISTINCT FROM CAST(:lease AS text)
         """), {"err": err[:300], "cnt": plan["retry_count"],
                "backoff": plan["backoff_min"], "id": event_id,
+               "lease": meta.get("media_next_retry_at"),
                "carry": json.dumps(carry_meta or {})})
+    _own(res, event_id)
     return plan["action"]
 
 

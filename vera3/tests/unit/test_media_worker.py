@@ -500,7 +500,7 @@ class _FakeSession:
 async def test_on_success_merges_extra_meta():
     sess = _FakeSession()
     with patch.object(repo, "get_session", lambda: sess):
-        await repo._on_success(9, "\n--- voice transcription ---\nтекст",
+        await repo._on_success(9, {}, "\n--- voice transcription ---\nтекст",
                                {"media_recognition": "ok_local"})
     sql, params = sess.calls[0]
     assert "content_text" in sql
@@ -512,18 +512,17 @@ async def test_on_success_merges_extra_meta():
 async def test_on_success_without_extra_meta_merges_empty():
     sess = _FakeSession()
     with patch.object(repo, "get_session", lambda: sess):
-        await repo._on_success(9, "text", {})
+        await repo._on_success(9, {}, "text", {})
     _sql, params = sess.calls[0]
     assert params["extra"] == "{}"
 
 
 @pytest.mark.asyncio
 async def test_on_success_guards_double_append():
-    # rowcount=0 = кто-то уже финализировал (пережитый lease) — не падаем,
-    # SQL держит guard по triage_status='media_pending'
+    # rowcount=0: the row is finished or belongs to another worker, the caller must stop.
     sess = _FakeSession(rowcount=0)
-    with patch.object(repo, "get_session", lambda: sess):
-        await repo._on_success(9, "text", {})
+    with patch.object(repo, "get_session", lambda: sess), pytest.raises(repo.LeaseLost):
+        await repo._on_success(9, {}, "text", {})
     sql, _params = sess.calls[0]
     assert "triage_status = 'media_pending'" in sql
 
@@ -706,7 +705,7 @@ async def test_giving_up_forgets_the_broker_job():
 async def test_on_success_forgets_the_job_id():
     sess = _FakeSession()
     with patch.object(repo, "get_session", lambda: sess):
-        await repo._on_success(9, "text", {"media_recognition": "ok_broker"})
+        await repo._on_success(9, {}, "text", {"media_recognition": "ok_broker"})
     sql, _params = sess.calls[0]
     assert "- 'media_job_id'" in sql
 

@@ -1,6 +1,7 @@
 """An interrupted recognition returns to the queue at once on a live Postgres."""
 from __future__ import annotations
 
+import json
 import os
 
 import pytest
@@ -114,3 +115,64 @@ async def test_a_worker_that_lost_the_lease_submits_nothing(session, monkeypatch
     await mw._handle_row(new)
     assert submit.await_count == 1
     assert (await row_now())[:2] == ("[photo]\n--- recognized photo ---\nTOTAL", "pending")
+
+
+@pytest.mark.parametrize("kind", ["photo", "voice"])
+@pytest.mark.parametrize("fails", [False, True])
+@pytest.mark.parametrize("retries", [0, 2])
+async def test_a_lease_lost_during_the_recognition_leaves_the_row_alone(session, monkeypatch, kind, fails, retries):
+    """The row goes to another worker while the model works. The late result of the old one changes nothing."""
+    from unittest.mock import AsyncMock
+
+    from media_worker import __main__ as mw
+    from media_worker import recognize as rec
+    from media_worker import repository as repo
+    from sqlalchemy import text
+
+    taken = {}
+
+    async def row_now():
+        async with session() as s:
+            return tuple((await s.execute(text("SELECT content_text, triage_status, triage_error, metadata FROM events"))).one())
+
+    async def model(*_a, **_kw):
+        if not taken:
+            async with session.begin() as s:
+                await s.execute(text("UPDATE events SET metadata = metadata - 'media_next_retry_at'"))
+            [taken["row"]] = await repo._claim_batch(1)
+            taken["state"] = await row_now()
+        if fails:
+            raise RuntimeError("broker 503")
+        return "TOTAL"
+
+    async with session.begin() as s:
+        await s.execute(text("UPDATE events SET metadata = CAST(:meta AS jsonb)"), {"meta": json.dumps(
+            {"chat_id": 1, "msg_id": 2, "media_kind": kind, "media_retry_count": retries})})
+    monkeypatch.setattr(rec, "_download", AsyncMock(return_value=(b"data", None, None)))
+    monkeypatch.setattr(rec, "_recognize_photo", model)
+    monkeypatch.setattr(rec, "_recognize_audio", model)
+    monkeypatch.setattr(mw, "try_wake", wake := AsyncMock())
+    [old] = await repo._claim_batch(1)
+    await mw._handle_row(old)
+    assert await row_now() == taken["state"]
+    wake.assert_not_awaited()
+    await mw._handle_row(taken["row"])
+    content, status, _, meta = await row_now()
+    assert content.count("TOTAL") == (0 if fails else 1)
+    assert status == ("media_pending" if fails and not retries else "pending")
+    assert meta["media_retry_count"] == (1 if fails and not retries else retries)
+
+
+@pytest.mark.parametrize("err,status", [(None, "pending"), ("whisper: 503", "media_pending"), ("whisper: HTTP 403", "pending")])
+async def test_a_record_without_a_lease_is_still_finished(session, err, status):
+    from media_worker import repository as repo
+    from sqlalchemy import text
+
+    async with session() as s:
+        ident = await s.scalar(text("SELECT id FROM events"))
+    if err:
+        await repo._on_failure(ident, {}, err)
+    else:
+        await repo._on_success(ident, {}, "TOTAL", {})
+    async with session() as s:
+        assert await s.scalar(text("SELECT triage_status FROM events")) == status

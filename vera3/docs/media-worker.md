@@ -65,7 +65,7 @@ Code layout (one responsibility per file):
    keys answered 429 even under one-at-a-time submission. The lease does not
    scale with the number of lanes: it has to cover the worst single row.
    **A stop gives the rows back.** On SIGTERM (every deploy) `main_loop` claims nothing
-   more and waits up to `STOP_GRACE_S` = 6 s for the rows in work: Docker kills after 10 s,
+   more and waits up to `STOP_GRACE_S` = 5.5 s for the rows in work: Docker kills after 10 s,
    the rest is left for the release. Then the lanes are cancelled and `_release` drops the
    lease, so the next worker takes the rows right after its start. The release has `STOP_RELEASE_S` = 2 s:
    a row locked by somebody else, or a silent database, keeps its lease instead of holding the stop past 10 s. No attempt is spent, a second
@@ -139,8 +139,8 @@ Code layout (one responsibility per file):
    set `triage_status='pending'` so normal triage takes over. For
    voice/audio the source is recorded in
    `metadata.media_recognition='ok_broker'`. Finalize SQL guards on
-   `triage_status='media_pending'` so a worker that outlived its lease
-   can't append the text a second time.
+   `triage_status='media_pending'` and on the own lease, for success and failure: a worker
+   that outlived its lease changes nothing, wakes nobody and leaves the row to its new holder.
 9. After a final result (text or degrade, not a retry) `try_wake()` from
    `vera_shared.inbox.wake` makes the waiting inbox job due at once, so the
    dispatcher judges the photo by its text. A failed wake-up only logs a warning:
