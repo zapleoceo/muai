@@ -777,6 +777,28 @@ $RUN --undo /reports/rollback-2026-10-03.json
   дошёл ли коммит.
 - Случаи 3 и 4 без доказательства (миграция, `sender_id == chat_id`) попадают в
   план как `skip` с причиной — их разбирает владелец вручную.
+- **Служебные ящики (случай 6)** применяются отдельно от остального плана.
+  Меняются только `entities.type` и `entities.name`; связи, алиасы и события
+  остаются на месте. Список — JSON `{"адрес": "имя организации"}` в каталоге
+  отчётов, права 600, в репозиторий не кладётся; адреса только точные.
+
+  ```bash
+  # дамп двух таблиц и проверка, что он читается и полный
+  D=/var/lib/vera3-reports/entities-before-$(date +%F).dump
+  (umask 077; docker exec vera3-postgres pg_dump -U vera -d vera -Fc \
+    -t entities -t entity_aliases > "$D")
+  docker exec -i vera3-postgres pg_restore -a -t entities -f - < "$D" \
+    | awk '/^COPY /{on=1;next} /^\\\.$/{on=0} on{n++} END{print n+0}'
+  docker exec vera3-postgres psql -U vera -d vera -Atc 'select count(*) from entities'
+
+  $RUN --plan /reports/mailboxes.json --service-mailboxes /reports/service-mailboxes.json
+  jq '.actions[] | select(.case==6)' /var/lib/vera3-reports/mailboxes.json   # глазами
+  $RUN --apply /reports/mailboxes.json --case 6 --report /reports/mailboxes-rollback.json
+  $RUN --undo /reports/mailboxes-rollback.json                               # откат
+  ```
+
+  Без `--case 6` применится весь план. Старые упоминания по имени, уже
+  записанные в `event_entities`, уйдут только при пересчёте связей.
 - Не запускайте `--apply` по плану, составленному до деплоя фиксов
   первопричин: ингестор успеет завести новые дубли того же класса.
 
