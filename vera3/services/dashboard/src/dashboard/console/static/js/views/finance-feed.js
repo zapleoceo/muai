@@ -70,9 +70,9 @@ export function feedPanel({finance, onReview = () => {}}) {
     const free = h("input", {type:"text", maxlength:"300", placeholder:"Свой вариант", "aria-label":"Своё объяснение"});
     const send = text => text.trim() && classify(tx, text.trim());
     return h("div", {class:"fin-feed-choose", role:"group", "aria-label":"Что это за операция"},
-      ...st.presets.map(p => h("button", {type:"button", class:"fin-chip", onclick:() => send(p)}, p)),
+      ...st.presets.map(p => h("button", {type:"button", class:"plain fin-chip", onclick:() => send(p)}, p)),
       h("span", {class:"fin-feed-free"}, free,
-        h("button", {type:"button", onclick:() => send(free.value)}, "Готово")));
+        h("button", {type:"button", class:"plain", onclick:() => send(free.value)}, "Готово")));
   }
 
   function row(tx) {
@@ -103,7 +103,7 @@ export function feedPanel({finance, onReview = () => {}}) {
         select("Счёт", accounts, st.account, v => {st.account = Number(v); load(true);}),
         select("Знак", FILTERS.sign, st.sign, v => {st.sign = v; load(true);}),
         select("Статус", FILTERS.status, st.status, v => {st.status = v; load(true);}),
-        h("button", {type:"button", "aria-pressed":String(st.status === "unknown"),
+        h("button", {type:"button", class:"plain", "aria-pressed":String(st.status === "unknown"),
           onclick:() => {st.status = st.status === "unknown" ? "" : "unknown"; load(true);}},
           "Разбор" + (st.review ? " · " + st.review : "")))),
       st.error ? h("div", {class:"fin-warning"}, st.error) : null,
