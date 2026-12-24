@@ -24,7 +24,9 @@ case "$1" in
   -m)
     case "$2" in
       diff_cover.diff_cover_tool) [[ ",${STUB_MISSING:-}," == *,diff_cover,* ]] && exit 1; exit 0 ;;
-      ruff) [[ ",${STUB_MISSING:-}," == *,ruff,* ]] && exit 1; exit 0 ;;
+      pip) [[ ",${STUB_MISSING:-}," == *,ruff,* ]] && exit 1
+        while [ "$1" != --target ]; do shift; done
+        mkdir -p "$2/bin"; printf '#!/bin/sh\nexit "${STUB_RUFF_CODE:-0}"\n' > "$2/bin/ruff"; chmod +x "$2/bin/ruff"; exit 0 ;;
       pytest) for a in "$@"; do [[ "$a" == --cov-report=xml:* ]] && : > coverage.xml; done; exit 0 ;;
       *) exit 0 ;;
     esac ;;
@@ -49,7 +51,7 @@ def repo(tmp_path: Path) -> Path:
     _git(work, "checkout", "-q", "-b", "master")
     dest = work / "vera3" / "scripts"
     dest.mkdir(parents=True)
-    for name in ["preflight.sh", *[p.name for p in SCRIPTS.glob("ci_gate_*.sh")]]:
+    for name in ["preflight.sh", "ci_install.sh", *[p.name for p in SCRIPTS.glob("ci_gate_*.sh")]]:
         shutil.copy(SCRIPTS / name, dest / name)
     (work / "vera3" / "docs").mkdir()
     (work / "vera3" / "docs" / "a.md").write_text("a\n")
@@ -72,7 +74,7 @@ def stub_py(tmp_path: Path) -> Path:
 
 
 def _run(repo: Path, stub: Path, *args: str, **env: str) -> subprocess.CompletedProcess[str]:
-    full = {**os.environ, "PREFLIGHT_PY": stub.as_posix(), **env}
+    full = {**os.environ, "PREFLIGHT_PY": stub.as_posix(), "XDG_CACHE_HOME": (stub.parent / "cache").as_posix(), **env}
     for k in ("PREFLIGHT_PG_URL", "STUB_MISSING"):
         if k not in env:
             full.pop(k, None)
@@ -152,6 +154,21 @@ def test_quick_fails_on_a_symbol_missing_from_docs(repo: Path, stub_py: Path) ->
     assert done.returncode == 1
     assert "'Backoff' not mentioned" in done.stdout
     assert "RESULT: FAIL" in done.stdout
+
+
+def test_ruff_of_the_ci_version_comes_from_the_cache(repo: Path, stub_py: Path) -> None:
+    module = repo / "vera3" / "shared" / "module.py"
+    module.parent.mkdir()
+    module.write_text("import os\n")
+    (repo / "vera3" / "docs" / "b.md").write_text("module\n")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "module")
+    assert _run(repo, stub_py, "--quick").returncode == 0
+    again = _run(repo, stub_py, "--quick", STUB_MISSING="ruff", STUB_RUFF_CODE="1")
+    assert again.returncode == 1, "второй запуск берёт ruff из кэша, без установки"
+    version = next(line for line in (SCRIPTS / "ci_install.sh").read_text(encoding="utf-8").splitlines()
+                   if line.startswith("RUFF=")).split("==")[1].strip('"')
+    assert [p.name for p in (stub_py.parent / "cache" / "vera-ci").glob(f"ruff-{version}_*")]
 
 
 @pytest.mark.parametrize(("folder", "spare", "code"), [

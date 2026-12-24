@@ -18,17 +18,20 @@
 #     Не удался git fetch → блокер «stale base: fetch failed», код 1.
 #   --partial — диагностика, НЕ гейт: PASS не печатается никогда, итог
 #     RESULT: PARTIAL, код 0 только если выполненное зелёное.
-#   --fast — pytest только по затронутым тестам; подразумевает --partial.
-#   --quick — только быстрые гейты без pytest: документация, секреты, имена, а ruff и
-#     vulture, если установлены. Без ruff проверяется только длина импортов
-#     (ci_gate_imports.sh). Python не нужен. RESULT: QUICK или FAIL, секунды.
+#   --fast — гейты, а если они зелёные, тесты под изменённые файлы в пределах
+#     PREFLIGHT_TEST_LIMIT секунд (affected_tests.py); подразумевает --partial.
+#     Его запускает git-хук scripts/hooks/pre-push.
+#   --quick — только быстрые гейты без pytest. RESULT: QUICK или FAIL, секунды.
+#     Ruff и vulture версий CI ставятся сами в кэш пользователя (ci_install.sh tools).
+#     Нет Python или сети — проверяется только длина импортов (ci_gate_imports.sh).
 #   --base REF — база диффа вместо `git merge-base origin/master HEAD`.
-# Env: PREFLIGHT_PY (python, по умолчанию python),
+# Env: PREFLIGHT_PY (по умолчанию python, иначе python3),
 #      PREFLIGHT_PG_URL (postgresql+asyncpg://… → включает tests/pg и
 #      tests/integration, как RUN_INTEGRATION_TESTS=1 в CI).
 set -uo pipefail
 
 PY="${PREFLIGHT_PY:-python}"
+[ -n "${PREFLIGHT_PY:-}" ] || python -c '' 2>/dev/null || PY=python3
 export PYTHONIOENCODING=utf-8  # check_coverage.py печатает кириллицу; cp1252 на Windows падает
 FAST=0
 PARTIAL=0
@@ -66,8 +69,8 @@ echo "head=$HEAD_SHA"
 [ -z "$(git status --porcelain --untracked-files=no)" ] \
   || echo "WARN: есть незакоммиченные правки отслеживаемых файлов — гейты смотрят на коммиты (BASE..HEAD), CI тоже"
 
-RUFF_CMD="$PY -m ruff"; export RUFF_CMD
-VULTURE_CMD="$PY -m vulture"; export VULTURE_CMD
+TOOLS="$(PY="$PY" bash "$HERE/ci_install.sh" tools)" || TOOLS=""
+export RUFF_CMD=ruff VULTURE_CMD="$PY -m vulture"
 
 declare -a NAMES=() RESULTS=() MISSING=()
 FAILED=0
@@ -78,30 +81,33 @@ absent() {
   else record "$1" "MISSING($2)"; MISSING+=("$1: $2"); fi
 }
 
-run_gate() {
-  local name="$1"; shift
-  echo; echo "=== $name"
-  if "$@"; then record "$name" PASS; else record "$name" FAIL; fi
+# Гейты независимы, поэтому идут одновременно, а печатаются по порядку.
+LOGS="$(mktemp -d)"; trap 'rm -rf "$LOGS"' EXIT
+declare -a GATES=() PIDS=()
+start_gate() {
+  "${@:2}" > "$LOGS/${#GATES[@]}" 2>&1 &
+  PIDS+=($!); GATES+=("$1")
+}
+finish_gates() {
+  local i
+  for i in "${!GATES[@]}"; do
+    if wait "${PIDS[$i]}"; then record "${GATES[$i]}" PASS; else record "${GATES[$i]}" FAIL; fi
+    echo; echo "=== ${GATES[$i]}"; cat "$LOGS/$i"
+  done
 }
 
-# Инструменты, без которых набор неполон (CI ставит их через ci_install.sh).
-HAVE_COV=0;  "$PY" -c "import pytest_cov" 2>/dev/null && HAVE_COV=1
-HAVE_DC=0;   "$PY" -m diff_cover.diff_cover_tool --help >/dev/null 2>&1 && HAVE_DC=1
-HAVE_RUFF=0; "$PY" -m ruff --version >/dev/null 2>&1 && HAVE_RUFF=1
-HAVE_VUL=0;  "$PY" -m vulture --version >/dev/null 2>&1 && HAVE_VUL=1
-
-run_gate "docs gate"       bash "$HERE/ci_gate_docs.sh" "$BASE" "$HEAD_SHA"
-run_gate "secret scan"     bash "$HERE/ci_gate_secrets.sh" "$BASE" "$HEAD_SHA"
-if [ "$HAVE_RUFF" -eq 1 ]; then
-  run_gate "ruff (strict)" bash "$HERE/ci_gate_ruff.sh" "$BASE" "$HEAD_SHA"
+start_gate "docs gate"       bash "$HERE/ci_gate_docs.sh" "$BASE" "$HEAD_SHA"
+start_gate "secret scan"     bash "$HERE/ci_gate_secrets.sh" "$BASE" "$HEAD_SHA"
+if [ -n "$TOOLS" ]; then
+  PATH="$TOOLS/bin:$PATH" start_gate "ruff (strict)" bash "$HERE/ci_gate_ruff.sh" "$BASE" "$HEAD_SHA"
+  PYTHONPATH="$TOOLS" start_gate "vulture" bash "$HERE/ci_gate_vulture.sh" "$BASE" "$HEAD_SHA"
 else
   absent "ruff (strict)" "ruff не установлен"
-  run_gate "long imports" bash "$HERE/ci_gate_imports.sh" "$BASE" "$HEAD_SHA"
+  absent "vulture" "vulture не установлен"
+  start_gate "long imports" bash "$HERE/ci_gate_imports.sh" "$BASE" "$HEAD_SHA"
 fi
-if [ "$HAVE_VUL" -eq 1 ]; then
-  run_gate "vulture"       bash "$HERE/ci_gate_vulture.sh" "$BASE" "$HEAD_SHA"
-else absent "vulture" "vulture не установлен"; fi
-run_gate "docs name-sync"  bash "$HERE/ci_gate_docs_namesync.sh" "$BASE" "$HEAD_SHA"
+start_gate "docs name-sync"  bash "$HERE/ci_gate_docs_namesync.sh" "$BASE" "$HEAD_SHA"
+finish_gates
 
 if [ "$QUICK" -eq 1 ]; then
   echo
@@ -129,34 +135,24 @@ fi
 echo; echo "=== pytest"
 COV_ARGS=()
 if [ "$FAST" -eq 1 ]; then
-  TARGETS=()
-  while IFS= read -r f; do
-    [ -n "$f" ] && [ -e "$f" ] && TARGETS+=("${f#vera3/}")
-  done < <(git diff --name-only --diff-filter=AM "$BASE" "$HEAD_SHA" \
-             | grep -E '^vera3/tests/.*test_[^/]*\.py$' || true)
-  while IFS= read -r src; do
-    [ -z "$src" ] && continue
-    mod="$(basename "$src" .py)"
-    while IFS= read -r t; do
-      [ -n "$t" ] && TARGETS+=("${t#vera3/}")
-    done < <(grep -rlw --include='test_*.py' -- "$mod" vera3/tests 2>/dev/null || true)
-  done < <(git diff --name-only --diff-filter=AM "$BASE" "$HEAD_SHA" \
-             | grep -E '^vera3/(services|shared)/.*\.py$' | grep -v '__init__' || true)
-  mapfile -t TARGETS < <(printf '%s\n' "${TARGETS[@]}" | sort -u | grep -v '^$' || true)
-  if [ "${#TARGETS[@]}" -eq 0 ]; then
-    echo "--fast: нет затронутых тестов"
-    record "pytest (--fast)" "SKIP(нет тестов под изменения)"
+  LIMIT="${PREFLIGHT_TEST_LIMIT:-40}"
+  if [ "$FAILED" -ne 0 ]; then
+    record "pytest (--fast)" "SKIP(сначала исправьте ошибки выше)"
   else
-    printf 'fast targets:\n'; printf '  %s\n' "${TARGETS[@]}"
-    if (cd vera3 && "$PY" -m pytest -o asyncio_mode=strict --continue-on-collection-errors "${TARGETS[@]}"); then
-      record "pytest (--fast)" PASS
-    else
-      record "pytest (--fast)" FAIL
-    fi
+    # Второй, жёсткий предел — на случай зависшего теста. В нём есть запас на сверку падений с BASE.
+    timeout -k 5 $((LIMIT + 60)) "$PY" "$HERE/affected_tests.py" "$BASE" "$HEAD_SHA" --limit "$LIMIT"
+    case $? in
+      0) record "pytest (--fast)" PASS ;;
+      1) record "pytest (--fast)" FAIL ;;
+      3) record "pytest (--fast)" "НЕ ВСЁ" ;;
+      *) echo "НЕ ПРОВЕРЕНО: тесты зависли или не запустились"
+         record "pytest (--fast)" "НЕ ВСЁ" ;;
+    esac
   fi
-  record "coverage floors" "SKIP(--fast)"
-  record "diff-cover >=75%" "SKIP(--fast)"
 else
+  # Инструменты, без которых набор неполон (CI ставит их через ci_install.sh).
+  HAVE_COV=0;  "$PY" -c "import pytest_cov" 2>/dev/null && HAVE_COV=1
+  HAVE_DC=0;   "$PY" -m diff_cover.diff_cover_tool --help >/dev/null 2>&1 && HAVE_DC=1
   if [ "$HAVE_COV" -eq 1 ]; then
     COV_ARGS=(--cov=vera_shared --cov=gateway --cov=media_worker
       --cov=brain_search --cov=brain_triage --cov=dashboard

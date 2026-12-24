@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Единственное место со списком зависимостей CI. Режимы:
+#   tools — ruff и vulture тех же версий в кэш пользователя, печатает папку (preflight.sh);
 #   lint — только линтеры/сканеры (job quality, пакеты не нужны);
 #   monitor — только pytest для shell-проверок монитора (job quality);
 #   test — все пакеты проекта + инструменты покрытия (job test-shard);
@@ -20,6 +21,15 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 MODE="${1:-}"
 
 case "$MODE" in
+  tools)
+    DIR="${XDG_CACHE_HOME:-$HOME/.cache}/vera-ci/${RUFF/==/-}_${VULTURE/==/-}"
+    if [ ! -d "$DIR" ]; then
+      "${PY:-python}" -m pip install -q --disable-pip-version-check --target "$DIR.$$" "$RUFF" "$VULTURE" >&2 \
+        || { rm -rf "$DIR.$$"; exit 1; }
+      mv -T "$DIR.$$" "$DIR" 2>/dev/null || rm -rf "$DIR.$$"  # другой запуск успел раньше
+    fi
+    (cd "$DIR" && pwd)  # на Windows без буквы диска: двоеточие ломает PATH
+    ;;
   lint)
     pip install "$RUFF" "$VULTURE"
     ;;
@@ -47,7 +57,7 @@ case "$MODE" in
     python -m playwright install --with-deps chromium
     ;;
   *)
-    echo "usage: ci_install.sh lint|monitor|test|report|typecheck|e2e" >&2
+    echo "usage: ci_install.sh tools|lint|monitor|test|report|typecheck|e2e" >&2
     exit 2
     ;;
 esac
