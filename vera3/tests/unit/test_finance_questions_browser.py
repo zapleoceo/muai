@@ -74,7 +74,7 @@ LAYOUT = """list => {
     if (tick.right > words.left || tick.top > words.bottom || tick.bottom < words.top || tick.width > 20) bad.push(row.innerText);
     if (box(row).height < 44) bad.push('low row ' + row.innerText);
   }
-  for (const b of list.querySelectorAll('.fin-feed-choose button')) {
+  for (const b of list.querySelectorAll(':is(.fin-feed-choose, .fin-feed-bar) button')) {
     const s = getComputedStyle(b);
     if (box(b).height < 44 || parseFloat(s.borderTopWidth) < 1 || parseFloat(s.paddingLeft) < 8) bad.push(b.innerText);
   }
@@ -108,6 +108,10 @@ async def test_long_list_keeps_ticks_and_buttons_in_place(served, chromium, sqli
         assert await rows.locator("input[type=checkbox]").count() == 84
         assert await page.evaluate("matchMedia('(pointer: coarse)').matches")
         assert await rows.evaluate(LAYOUT) == []
+        await view.get_by_role("button", name="Разобрать").first.click()  # варианты ответа в ленте ниже
+        feed = view.locator(".fin-card", has=page.get_by_role("heading", name="Лента операций"))
+        assert await feed.get_by_role("button", name="Готово").count() == 1
+        assert await feed.evaluate(LAYOUT) == []
         assert await browser.no_sideways_scroll(page)
         assert not errors
     finally:
