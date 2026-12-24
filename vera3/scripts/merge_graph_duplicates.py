@@ -83,7 +83,12 @@ async def _run(args: argparse.Namespace) -> int:
               f"→ отчёт {args.report}")
     elif args.undo:
         await init_engine()
-        print(f"откатано {await undo_report(args.undo)}")
+        undone = await undo_report(args.undo)
+        entries = json.loads(Path(args.undo).read_text(encoding="utf-8"))["entries"]
+        conflicts = [e["conflict"] for e in entries if e.get("conflict")]
+        print("\n".join([f"откатано {undone}, не тронуто из-за правок {len(conflicts)}",
+                         *conflicts]))
+        return 1 if conflicts else 0
     else:
         await _plan(Path(args.plan or "merge_plan.json"), args.snapshot, args.service_mailboxes)
     return 0

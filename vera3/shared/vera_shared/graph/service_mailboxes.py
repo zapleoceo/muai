@@ -11,7 +11,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from vera_shared.graph.dupe_actions import Action, rename_action, retype_action, skip_action
+from vera_shared.graph.dupe_actions import Action, reclassify_action, skip_action
 from vera_shared.graph.dupe_snapshot import Ent, Snapshot
 from vera_shared.graph.identity_kind import tracker_brand
 
@@ -52,9 +52,7 @@ def detect_service_mailboxes(snap: Snapshot, confirmed: dict[str, str]) -> list[
                 out.append(skip_action(CASE, [e], "у сущности есть и другие адреса или каналы: "
                                        "внутри может быть живой человек — разобрать руками"))
             continue
-        if e.type == "person":
-            out.append(retype_action(CASE, e, "organization", "служебный ящик записан человеком"))
-        if e.name != name:
-            out.append(rename_action(CASE, e, name, "имя служебного ящика вместо имени "
-                                     "из заголовка письма"))
+        if e.type == "person" or e.name != name:
+            out.append(reclassify_action(CASE, e, "organization", name,
+                                         "служебный ящик записан человеком или его именем"))
     return out
