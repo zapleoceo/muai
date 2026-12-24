@@ -15,9 +15,11 @@ from vera_shared.office.dispatch.retry_repo import EXHAUSTED, _resets
 from vera_shared.office.executors.broker_decline import QUOTA_MAX
 from vera_shared.office.executors.broker_marks import BROKER_PREFIX
 from vera_shared.office.registry.registry_repo import add_event
+from vera_shared.room.owner_block import OWNER_LABELS
 
 QUOTA_PAUSE = "quota_pause"
-#: чем кончается ожидание держателя раньше срока; возврат в open его сохраняет
+#: чем кончается ожидание держателя раньше срока. unblocked сам срока не снимает: снятое вместе с ним
+#: ожидание пишет wait_resolved или progress, а иначе карточку до срока по-прежнему никому не дают
 _WAIT_ENDS = ("waiting", "claimed", "handoff_accept", "progress", "wait_resolved")
 Pauses = tuple[tuple[datetime, datetime], ...]
 
@@ -42,13 +44,20 @@ async def holder_waits(s: AsyncSession, room: str, task_id: str) -> Pauses:
     """Ожидания, которые поставил держатель: до срока карточку никому не предлагают, и это не нехватка исполнителя."""
     ev = RoomTaskEventRow
     found: list[tuple[datetime, datetime]] = []
+    of_owner = False
     for at, kind, data in await s.execute(select(ev.at, ev.kind, ev.data).where(
-            ev.room == room, ev.task_id == task_id, or_(ev.kind.in_(_WAIT_ENDS), and_(
-                ev.kind == "watchdog_action", ev.data["action"].as_string() == "pm_requeue"))).order_by(ev.id)):
+            ev.room == room, ev.task_id == task_id, or_(
+                ev.kind.in_(_WAIT_ENDS),
+                and_(ev.kind == "watchdog_action", ev.data["action"].as_string() == "pm_requeue"),
+                # возврат в open срок сохраняет
+                and_(ev.kind == "released", ev.data["status"].as_string() == "blocked"))).order_by(ev.id)):
+        if kind == "released" and of_owner:
+            continue  # ожидание владельца возврат не снимает
         if found and found[-1][1] > at:
             found[-1] = (found[-1][0], at)
         if kind == "waiting":
             found.append((at, at + timedelta(seconds=(data or {}).get("until_seconds") or 0)))
+            of_owner = (data or {}).get("decision_owner") in OWNER_LABELS
     return tuple(found)
 
 
