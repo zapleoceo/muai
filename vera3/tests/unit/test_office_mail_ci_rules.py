@@ -6,9 +6,12 @@ from datetime import timedelta
 from vera_shared.office.mail_intake.ci_github import RunFacts
 from vera_shared.office.mail_intake.ci_mail import CiMail, parse_ci_mail
 from vera_shared.office.mail_intake.ci_rules import (
+    card_refs,
     card_title,
     ci_key,
+    concerns,
     live_holder,
+    next_action,
     project_of,
     refers_to,
     skip_reason,
@@ -64,10 +67,12 @@ def test_skip_reasons():
     assert skip_reason(run(), None) is None
     assert skip_reason(run(status="in_progress"), None) == "pending"
     assert skip_reason(run(conclusion="success"), None) == "succeeded"
-    for other in ("cancelled", "startup_failure", "action_required", "stale", "neutral", "skipped", None):
+    for other in ("cancelled", "action_required", "stale", "neutral", "skipped", None):
         assert skip_reason(run(conclusion=other), None) == "not_failure"
     assert skip_reason(run(conclusion="timed_out"), None) is None
+    assert skip_reason(run(conclusion="startup_failure"), None) is None
     green = run(run_id=2, conclusion="success")
+    assert skip_reason(run(conclusion="startup_failure"), green) == "superseded_by_green"
     assert skip_reason(run(), green) == "superseded_by_green"
     assert skip_reason(run(), run()) is None
     assert skip_reason(run(), run(run_id=3, conclusion="failure")) is None
@@ -114,3 +119,35 @@ def test_trust_lists_come_from_env_with_office_repos_by_default(monkeypatch):
     monkeypatch.setenv("OFFICE_MAIL_REPOS", "a/b")
     monkeypatch.delenv("OFFICE_MAIL_ACCOUNTS")
     assert trust.office_repos() == {"a/b"} and not trust.trusted_mailbox("me@example.com")
+
+
+def test_run_that_never_started_is_described_without_jobs():
+    broken = run(conclusion="startup_failure", path=".github/workflows/deploy.yml")
+    text = summary(broken, (191,), ())
+    assert text.startswith("CI не запустился") and "startup_failure" in text
+    assert "Файл: .github/workflows/deploy.yml" in text and "Упавшие задания" not in text
+    assert card_title(broken, (191,)).startswith("CI не запустился: zapleoceo/muai PR #191")
+    assert "файл workflow" in next_action(broken) and "файл workflow" not in next_action(run())
+
+
+def test_same_workflow_and_branch_that_does_not_start_is_one_problem():
+    broken = run(conclusion="startup_failure", path=".github/workflows/deploy.yml", head_branch="fix/a b")
+    refs = card_refs(broken, ())
+    assert refs[-1]["ref"].endswith("/actions/workflows/deploy.yml?query=branch%3Afix%2Fa%20b")
+
+    def again(**kw):
+        return run(**{"run_id": 5, "head_sha": "c" * 40, "conclusion": "startup_failure",
+                      "path": broken.path, "head_branch": broken.head_branch, **kw})
+
+    assert concerns(refs, again(), set())
+    for other in ({"head_branch": "master"}, {"path": ".github/workflows/docs.yml"}, {"head_branch": None},
+                  {"repo": "zapleoceo/sim"}, {"conclusion": "failure"}):
+        assert not concerns(refs, again(**other), set()), other
+    assert not concerns(["junk", {"ref": 5}], again(), set())
+    assert not any("/workflows/" in ref["ref"] for ref in card_refs(run(path=broken.path), ()))
+
+
+def test_startup_wording_of_the_subject_is_accepted_only_as_a_run_failure():
+    subject = "[zapleoceo/muai] Run failed at startup: .github/workflows/deploy.yml - master (d8a8bd9)"
+    assert parse_ci_mail({**META, "subject": subject}, TEXT) == CiMail("zapleoceo/muai", 49178270406)
+    assert parse_ci_mail({**META, "subject": subject.replace("at startup", "at lunch")}, TEXT) is None

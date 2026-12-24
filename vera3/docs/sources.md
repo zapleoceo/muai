@@ -237,7 +237,7 @@ FROM sample
     владельца (вопрос, ожидание, пауза, `recovery_hold`, имя из `waits.OWNER_NAMES` в любой роли);
   - `ignored` с причиной `succeeded` (попытка зелёная) или `superseded_by_green`: делать нечего.
   Остаются непрочитанными: ожидание сверки, `pending` (прогон идёт), `not_failure` (отмена,
-  `startup_failure` и прочие итоги), `run_unavailable`,
+  `stale` и прочие итоги; `startup_failure` — обычный сбой с карточкой), `run_unavailable`,
   `jira_only`, приём выключен или сухой, нет подтверждения за сутки, любая пометка владельцу.
   Важность и `needs_action` триажа не учитываются: сбой уже проверен по GitHub.
   Вызов: `after_ci` из `mail_intake_pass` (`run_once(on_bound=…)`) после `bind_attempt`; решение
