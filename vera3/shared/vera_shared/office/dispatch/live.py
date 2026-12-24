@@ -22,7 +22,7 @@ from vera_shared.db.engine import get_session
 from vera_shared.db.models_office_offers import OfficeOfferRow
 from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.office import pm_models
-from vera_shared.office.dispatch import offers_repo, retry_repo
+from vera_shared.office.dispatch import offer_batches, offers_repo, retry_repo
 from vera_shared.office.dispatch.canary import canary_projects, is_canary
 from vera_shared.office.dispatch.issue import (
     LAST_OFFER_TTL,
@@ -122,6 +122,9 @@ async def _send(room: str, task_id: str, epoch: int, round_no: int, start: datet
                 or current_round(start, now) != round_no
                 or any(o.round == round_no or o.state == "sent" for o in offers)):
             return 0  # пока решали: задачу взяли, канарейку сняли, окно раунда прошло
+        # only in the first round: silence about the batch must not cost the companions all their offers
+        if round_no == 1 and await offer_batches.goes_with_another(s, row, now):
+            return 0
         # Кто уже принимал задачу и вернул её в open, в новой эпохе её не получает:
         # иначе тот же отказ (нет сессии, нет workspace) крутился бы каждый проход.
         # Исполнителю брокера, вернувшему её по временной причине, она вернётся повтором.
@@ -143,6 +146,7 @@ async def _send(room: str, task_id: str, epoch: int, round_no: int, start: datet
             eligible = [e for e in ranked if e not in past.barred and e not in tried]
         else:
             eligible = [e for e in ranked if e not in returned]
+        eligible = await offer_batches.other_sessions_first(s, row, eligible, now)
         if not await offers_repo.can_receive_offer(s, row, now, DISPATCHER_AGENT):
             return 0
         skipped = [e for e in busy if e not in returned]
