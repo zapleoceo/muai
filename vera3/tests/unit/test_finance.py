@@ -214,12 +214,13 @@ async def test_budget_agent_exact_scope_and_revocation(sqlite_db, monkeypatch):
 
 async def test_budget_agent_receipts_merge_without_losing_equal_payments(sqlite_db, monkeypatch):
     monkeypatch.setenv("VERA_FINANCE_SOURCES", '[["gmail","fixture"],["telegram","fixture"]]')
+    shop = {"from": "Shop <pay@shop.example>"}
     await seed_receipts([
-        {"content_text": "Receipt: charged 15 USD transaction ID A100"},
-        {"source": "telegram", "content_text": "Списано 15 USD", "metadata_": {"transaction_id": "A100"}},
-        {"content_text": "", "content_extra": {"attachments": [
-            {"ocr_text": "Receipt: charged 15 USD transaction ID A100"}]}},
-        {"content_text": "Receipt: charged 15 USD transaction ID B200"},
+        {"content_text": "Receipt: charged 15 USD transaction ID A1000000", "metadata_": shop},
+        {"content_text": "Receipt: charged  15 USD   transaction ID A1000000", "metadata_": shop},
+        {"content_text": "", "metadata_": shop, "content_extra": {"attachments": [
+            {"ocr_text": "Receipt: charged 15 USD transaction ID A1000000"}]}},
+        {"content_text": "Receipt: charged 15 USD transaction ID B2000000", "metadata_": shop},
         {"content_text": "Списано 15 USD"},
         {"content_text": "Списано 11 USD", "metadata_": {"media_kind": "photo"}},
     ])
@@ -227,7 +228,7 @@ async def test_budget_agent_receipts_merge_without_losing_equal_payments(sqlite_
         url = URL + "/suggestions" + MONTH
         items = (await c.get(url)).json()["items"]
         assert len(items) == 4
-        assert "A100" not in str(items)
+        assert "A1000000" not in str(items)
         merged = next(r for r in items if len(r["evidence"]) == 3)
         assert merged["preview"].startswith("Вложение")
         second = next(r for r in items if r["proof"] and r != merged)
@@ -305,21 +306,22 @@ async def test_source_scope_is_not_a_cartesian_product(sqlite_db, monkeypatch):
     monkeypatch.setenv("VERA_FINANCE_SOURCES", '[["gmail","one"],["telegram","two"]]')
     await seed_receipts([
         {"source": channel, "account": account, "content_extra": {
-            "attachments": [{"text": "Receipt charged 11 USD transaction ID R123"}]}}
+            "attachments": [{"text": "Receipt charged 11 USD transaction ID R1230000"}]}}
         for channel in ("gmail", "telegram") for account in ("one", "two")
     ])
     processed = []
     original = sources.extract
 
-    def trace(row, chats, own):
+    def trace(row, chats, own, **kwargs):
         processed.append((row["source"], row["account"]))
-        return original(row, chats, own)
+        return original(row, chats, own, **kwargs)
 
     monkeypatch.setattr(sources, "extract", trace)
     async with client(console_app()) as c:
         response = (await c.get(URL + "/suggestions" + MONTH)).json()
         assert sorted(processed) == [("gmail", "one"), ("telegram", "two")]
-        assert len(response["items"]) == 1 and len(response["items"][0]["evidence"]) == 2
+        assert len(response["items"]) == 2  # один номер у почты и Telegram не доказывает одну оплату
+        assert [i["possible_duplicate"] for i in response["items"]] == [False, True]
         processed.clear()
         monkeypatch.delenv("VERA_FINANCE_SOURCES")
         assert (await c.get(URL + "/suggestions" + MONTH)).json()["items"] == []
