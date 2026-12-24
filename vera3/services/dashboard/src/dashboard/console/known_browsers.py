@@ -1,9 +1,10 @@
-"""Address and browser of the owner's own verified Pult session. The pair is stored only as a hash."""
+"""Address and device of the owner's own verified Pult session. The pair is stored only as a hash."""
 from __future__ import annotations
 
 import hashlib
 import ipaddress
 import logging
+import re
 import time
 from datetime import datetime, timedelta
 
@@ -27,23 +28,36 @@ CLOUDFLARE = tuple(ipaddress.ip_network(net) for net in (
     "162.158.0.0/15", "104.16.0.0/13", "104.24.0.0/14", "172.64.0.0/13", "131.0.72.0/22",
     "2400:cb00::/32", "2606:4700::/32", "2803:f800::/32", "2405:b500::/32", "2405:8100::/32",
     "2a06:98c0::/29", "2c0f:f248::/32"))
+# The first match wins: Opera and Edge also call themselves Chrome, Android also calls itself Linux.
+_SYSTEMS = (("windows", r"windows|\bwin\b"), ("ios", r"iphone|ipad"), ("mac", r"mac ?os|macintosh"),
+            ("android", r"android|samsung"), ("linux", r"linux|x11"))
+_BROWSERS = (("app", r"instagram|threads|facebook|grokapp"), ("opera", r"opera|\bopr/"), ("edge", r"\bedge?\b"),
+             ("firefox", r"firefox"), ("electron", r"electron"), ("chrome", r"chrome"), ("safari", r"safari"))
 _written: dict[str, float] = {}
 
 
-def pair_id(address: str, browser: str) -> str | None:
-    """None when the address is malformed or belongs to the Cloudflare proxy, or the browser is unknown."""
+def device_of(text: str) -> str | None:
+    """`windows-chrome` from a browser line or a letter. No version: it changes and proves nothing."""
+    system, browser = (next((name for name, words in kinds if re.search(words, text, re.I)), None)
+                       for kinds in (_SYSTEMS, _BROWSERS))
+    return f"{system}-{browser}" if system and browser else None
+
+
+def pair_id(address: str, device: str | None) -> str | None:
+    """None when the address is malformed or belongs to the Cloudflare proxy, or the device is unknown."""
     try:
         ip = ipaddress.ip_address(address.strip())
     except ValueError:
         return None
-    if not browser.strip() or any(ip in net for net in CLOUDFLARE if net.version == ip.version):
+    if not device or any(ip in net for net in CLOUDFLARE if net.version == ip.version):
         return None
-    return hashlib.sha256(f"{ip}|{browser.strip()}".encode()).hexdigest()
+    return hashlib.sha256(f"{ip}|{device}".encode()).hexdigest()
 
 
 async def remember(request: Request) -> None:
     """Call only after the session check. The connection address is Cloudflare's, so only its header counts."""
-    key = pair_id(request.headers.get("cf-connecting-ip", ""), request.headers.get("user-agent", ""))
+    key = pair_id(request.headers.get("cf-connecting-ip", ""),
+                  device_of(request.headers.get("user-agent", "")))
     if key is None or time.monotonic() - _written.get(key, -REFRESH_S) < REFRESH_S:
         return
     try:
@@ -67,8 +81,8 @@ async def _save(key: str, now: datetime) -> None:
         await db.commit()
 
 
-async def last_seen(address: str, browser: str) -> datetime | None:
-    if (key := pair_id(address, browser)) is None:
+async def last_seen(address: str, device: str) -> datetime | None:
+    if (key := pair_id(address, device)) is None:
         return None
     async with get_session() as db:
         item = await db.get(Item, (KIND, key))

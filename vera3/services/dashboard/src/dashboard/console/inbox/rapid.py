@@ -169,7 +169,7 @@ async def _reaction(row: Row, budget: float, agent: DecisionAgent | None = None)
         return {"route": "memory", "save": True}
     if key := (await repo.existing([row["id"]])).get(row["id"]):
         return {"route": "linked", "linked": key}
-    if not row.get("owner_answer") and (reason := await own_login.own_login(row)):
+    if not row.get("owner_answer") and (reason := await own_login.known(row)):
         return {"route": "memory", "reaction": "notice", "save": True,
                 "_settled": {"decision": "memory", "reason": reason}}
     if ci.ci_notice(row):
@@ -649,7 +649,8 @@ async def process_event(ticket: Row, *, agent: DecisionAgent | None = None,
     # Пометка тратит только остаток общего срока после разбора.
     left = target_s - age - (utc_naive_now() - started).total_seconds()
     if result.get("project_rule") != "veranda_sepay":
-        await security.annotate(row, result, budget=left - 0.5)
+        login = own_login.notice(row) if handover.is_alarm(result) else None
+        await security.annotate(row, result, budget=left - 0.5, login=login)
     await _prepare(row, result)
     receipt = await _commit(ticket, row, result, target_ms=int(target_s * 1000))
     mark_read.after_decision(ticket, row)

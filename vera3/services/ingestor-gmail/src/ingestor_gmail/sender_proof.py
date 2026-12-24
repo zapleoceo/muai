@@ -33,7 +33,7 @@ def _authenticated(result: str, domain: str) -> bool:
     dmarc = [part for part in verdicts if "dmarc" in part.lower()]
     return (server.lower() == "mx.google.com" and len(dmarc) == 1
             and bool(re.fullmatch(rf"dmarc=pass\s+header\.from={host}", dmarc[0], re.I))
-            and any(re.fullmatch(rf"dkim=pass\s+header\.i=[^\s@]*@{host}(?:\s+header\.[sb]=\S+)*", part, re.I)
+            and any(re.fullmatch(rf"dkim=pass\s+header\.i=[^\s@]*@(?:[\w-]+\.)*{host}(?:\s+header\.[sb]=\S+)*", part, re.I)
                     for part in verdicts))
 
 
