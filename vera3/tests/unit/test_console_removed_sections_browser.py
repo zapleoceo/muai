@@ -52,8 +52,9 @@ async def test_watch_of_the_virtual_office_opens_problem_tasks(served, chromium,
     page, errors = await browser.open_console(chromium, served, width)
     try:
         office = page.locator("#launcher .vo-office")
-        await expect(office.locator("[data-vo-room=watch]")).to_have_attribute("data-state", "fresh")
-        await office.locator("[data-vo-open=watch]").click()
+        watch = office.locator("[data-vo-station=watch]")
+        await expect(watch.locator("strong")).to_have_text(re.compile(r"^\d+$"))
+        await watch.click()
         await browser.shot(page, f"{width}-virtual-office-watch")
         await office.locator("[data-vo-dept-window=watch]").click()
         await page.wait_for_url("**/#tasks")
