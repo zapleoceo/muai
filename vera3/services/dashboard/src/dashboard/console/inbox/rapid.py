@@ -36,6 +36,7 @@ from dashboard.console.inbox import (
     jobs,
     mark_read,
     markers,
+    own_login,
     payments,
     project_sources,
     repo,
@@ -168,6 +169,9 @@ async def _reaction(row: Row, budget: float, agent: DecisionAgent | None = None)
         return {"route": "memory", "save": True}
     if key := (await repo.existing([row["id"]])).get(row["id"]):
         return {"route": "linked", "linked": key}
+    if not row.get("owner_answer") and (reason := await own_login.own_login(row)):
+        return {"route": "memory", "reaction": "notice", "save": True,
+                "_settled": {"decision": "memory", "reason": reason}}
     if ci.ci_notice(row):
         return await _ci(row) if unified() else {"route": "specialist", "reaction": "ci"}
     if (not unified() and not row.get("owner_answer") and not row.get("_no_handler")

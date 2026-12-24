@@ -259,14 +259,16 @@ FROM sample
   `ingestor-gmail` под замком, поэтому два пульта дублей не дают.
 - GitHub повторно не спрашивают. После `WINDOW` (час с четвертью от письма) оно остаётся
   непрочитанным, даже если карточку возьмут позже.
-- Подлинность отправителя: приём не сохраняет `Authentication-Results`, DKIM и SPF, поэтому
-  пульт знает только текст `From`. Перед пометкой `ingestor-gmail` уже читает письмо целиком, и
+- Подлинность отправителя: приём сохраняет только домен `From` в `metadata.sender_verified`, если Gmail подтвердил и
+  DMARC, и DKIM этого домена (`verified_sender`). Сами `Authentication-Results`, DKIM и SPF не хранятся. По этому полю
+  диспетчер узнаёт настоящее письмо Cloudflare о входе. У писем, принятых раньше этого изменения, поля нет. Для пометки CI
+  поле не используется. Перед пометкой `ingestor-gmail` уже читает письмо целиком, и
   `ci_unproven` (`ingestor_gmail.sender_proof`) проверяет письма, идущие по правилу CI: один `From`,
   в верхнем `Authentication-Results` от `mx.google.com` и `dmarc=pass header.from=github.com`, и
   `dkim=pass` с `header.i=@github.com` (один SPF не годится: его диапазоны общие), а в `Cc` адрес
   `ci_activity@noreply.github.com`. Это причина уведомления по документации GitHub; у писем об
   issue, PR, обсуждениях и релизах она другая. Иначе 409 `sender_unproven`. Кавычки допустимы
-  только вокруг `header.b`. Ничего нового не хранится, на остальные письма проверка не действует.
+  только вокруг `header.b`. На остальные письма проверка не действует.
   Если Gmail сам поставил такому письму `IMPORTANT`, отказ `kept_for_owner` остаётся.
 - Вызов: `after_decision` (`dashboard.console.inbox.mark_read`) после сохранения решения в
   `rapid.process_event`, фоном. Только письма моложе часа; хвост истории, ручной повтор и ответы
