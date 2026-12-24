@@ -7,6 +7,7 @@ from datetime import timedelta
 
 import pytest
 import test_console_browser as browser_support
+from playwright.async_api import expect
 from sqlalchemy import update
 from test_console_browser import (  # noqa: F401
     chromium,
@@ -34,6 +35,23 @@ async def open_section(chromium, served, monkeypatch, section, width):
     screen = window(page, "office").locator(f"[data-view='{section}'] .jr-page")
     await screen.locator(".jr-table").wait_for(state="attached")
     return page, screen, problems
+
+
+async def reading(content, part: float) -> list:
+    """Прокрутить список и запомнить строку на экране: её ключ и место."""
+    return await content.evaluate("""(el, part) => {
+      el.scrollTop = el.scrollHeight * part;
+      const top = el.getBoundingClientRect().top;
+      const row = [...el.querySelectorAll('.jr-row')].find(n => n.getBoundingClientRect().top >= top);
+      return [row.dataset.key, row.getBoundingClientRect().top];
+    }""", part)
+
+
+async def stays(content, spot: list) -> None:
+    key, before = spot
+    now = await content.evaluate("""(el, key) => [...el.querySelectorAll('.jr-row')]
+      .find(n => n.dataset.key === key)?.getBoundingClientRect().top""", key)
+    assert now is not None and abs(now - before) <= 2, (now, before)
 
 
 async def fits(page, screen) -> bool:
@@ -101,6 +119,20 @@ async def test_work_journal_loads_a_thousand_rows_on_scroll(chromium, served, mo
     await page.evaluate("location.hash = 'office-journal'")
     await rows.first.filter(has_text="Задача выполнена").wait_for()
     assert await rows.count() == 1001
+
+    # «Обновить» посреди списка: новое встаёт сверху, больше страницы сразу, а читаемая строка не сдвигается
+    async with get_session() as db:
+        db.add_all([Event(room="main", task_id="card-2", kind="progress", agent=f"fresh-{n}", at=NOW) for n in range(300)])
+    spot = await reading(content, 0.5)
+    await window(page, "office").get_by_role("button", name="Обновить раздел").click()
+    await expect(rows).to_have_count(1301)
+    await stays(content, spot)
+    keys = await rows.evaluate_all("nodes => nodes.map(n => n.dataset.key)")
+    assert len(set(keys)) == 1301
+    assert await rows.first.locator(".jr-who").inner_text() == "fresh-299"
+    # другой поиск читается заново
+    await screen.get_by_label("Поиск по журналу работы").fill("fresh-29")
+    await expect(rows).to_have_count(11)
     assert problems == []
     await page.context.close()
 
@@ -210,5 +242,25 @@ async def test_rules_journal_loads_older_hits(chromium, served, monkeypatch):
         await page.wait_for_timeout(150)
     assert await rows.count() == 124
     await screen.get_by_role("button", name="Требуют внимания: 1", exact=True).wait_for()
+
+    # обновление: больше страницы новых записей сверху, дочитанные и место в списке остаются
+    async with get_session() as db:
+        db.add_all([Hit(guard_key="money_and_secrets", mode="observe", room="main", task_id=f"new-{n}", actor=f"new-{n}",
+                        action="payment", would_block=True, data={"reason": "x"}, at=utc_naive_now()) for n in range(70)])
+        await db.execute(update(Task).where(Task.task_id == LONG).values(status="done"))
+    spot = await reading(content, 0.4)
+    await window(page, "office").get_by_role("button", name="Обновить раздел").click()
+    await expect(rows).to_have_count(193)
+    await stays(content, spot)
+    assert await rows.first.locator(".jr-who").inner_text() == "new-69"
+    # итог дочитанной подсказки тоже свежий: она встала в одну строку с такими же закрытыми
+    await screen.get_by_role("button", name="Требуют внимания: 0", exact=True).wait_for()
+
+    # настройки правил раскрываются без потери записей
+    await content.evaluate("el => { el.scrollTop = 0; }")
+    await screen.get_by_role("button", name="Настроить правила").click()
+    await window(page, "office").get_by_role("button", name="Обновить раздел").click()
+    await expect(screen.get_by_role("button", name="Настроить правила")).to_have_attribute("aria-expanded", "true")
+    await expect(rows).to_have_count(193)
     assert problems == []
     await page.context.close()
