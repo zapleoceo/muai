@@ -30,7 +30,7 @@ async def test_owner_reads_and_answers_only_what_he_picked(served, chromium, sql
     try:
         await page.set_viewport_size({"width": width, "height": 740})
         view = browser.window(page, "finance").locator(".fin-page")
-        await view.get_by_role("button", name="Транзакции").click()
+        await view.get_by_role("button", name="На разбор", exact=True).click()
         panel = view.locator(".fin-questions")
         group = panel.locator("[data-kind=question]")
         await group.wait_for()
@@ -101,15 +101,18 @@ async def test_long_list_keeps_ticks_and_buttons_in_place(served, chromium, sqli
         cdp = await page.context.new_cdp_session(page)
         await cdp.send("Emulation.setTouchEmulationEnabled", {"enabled": True})  # палец: цель 44 px
         view = browser.window(page, "finance").locator(".fin-page")
-        await view.get_by_role("button", name="Транзакции").click()
+        await view.get_by_role("button", name="На разбор", exact=True).click()
         rows = view.locator(".fin-question-list")
         await rows.wait_for()
         assert await rows.locator(".fin-question").count() == len(groups)
         assert await rows.locator("input[type=checkbox]").count() == 84
         assert await page.evaluate("matchMedia('(pointer: coarse)').matches")
         assert await rows.evaluate(LAYOUT) == []
-        await view.get_by_role("button", name="Разобрать").first.click()  # варианты ответа в ленте ниже
-        feed = view.locator(".fin-card", has=page.get_by_role("heading", name="Лента операций"))
+        # Варианты ответа по одной операции — в ленте банка внутри истории на «Обзоре».
+        await view.get_by_role("button", name="Обзор", exact=True).click()
+        await view.get_by_role("group", name="Что показать в истории").get_by_role("button", name="Лента банка").click()
+        feed = view.locator(".fin-feed")
+        await feed.get_by_role("button", name="Разобрать").first.click()
         assert await feed.get_by_role("button", name="Готово").count() == 1
         assert await feed.evaluate(LAYOUT) == []
         assert await browser.no_sideways_scroll(page)
@@ -126,7 +129,7 @@ async def test_missing_journal_is_not_shown_as_no_questions(served, chromium, sq
     page, errors = await browser.open_console(chromium, served, 375, "#finance")
     try:
         view = browser.window(page, "finance").locator(".fin-page")
-        await view.get_by_role("button", name="Транзакции").click()
+        await view.get_by_role("button", name="На разбор", exact=True).click()
         await view.locator(".fin-questions").get_by_text("вопросы неизвестны").wait_for()
         assert not errors
     finally:
@@ -144,7 +147,7 @@ async def test_question_that_changed_on_the_server_is_not_closed_from_an_old_scr
     page, errors = await browser.open_console(chromium, served, 375, "#finance")
     try:
         view = browser.window(page, "finance").locator(".fin-page")
-        await view.get_by_role("button", name="Транзакции").click()
+        await view.get_by_role("button", name="На разбор", exact=True).click()
         panel = view.locator(".fin-questions")
         await panel.get_by_text("Прежний вопрос").wait_for()
         await suggestions.ask_owner(2, {"question": "Новый вопрос"})

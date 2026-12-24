@@ -375,3 +375,62 @@ body.dark {
 .fin-question-op .fin-plus { color: var(--fin-income); }
 .fin-question-op .fin-minus { color: var(--fin-expense); }
 .fin-question-refuse { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+
+/* «Обзор»: текущий баланс и счета под графиком. Только токены темы Пульта — светлая и тёмная одинаково. */
+.fin-now { display: grid; grid-template-columns: repeat(auto-fill,minmax(150px,1fr)); gap: 8px; min-width: 0; }
+.fin-now-tile { display: grid; gap: 2px; min-width: 0; padding: 10px 12px; border: 1px solid var(--line);
+  border-radius: var(--radius-control); background: var(--pane); }
+.fin-now-tile strong { font-size: clamp(17px,2.6cqw,22px); font-weight: var(--fw-semibold); letter-spacing: -.02em; overflow-wrap: anywhere; }
+.fin-source-row > :is(.fin-warning,.fin-source-cover,.fin-source-setup) { grid-column: 1/-1; }
+.fin-source-row > .fin-source-setup { justify-self: start; }
+.fin-source-cover { color: var(--text-2); }
+.fin-setup-wrap { border-block-start: 1px solid var(--separator); padding-block-start: 9px; }
+.fin-setup { display: grid; gap: 10px; min-width: 0; padding-block-start: 10px; }
+.fin-page .fin-setup > :is(.fin-mono,.fin-bybit) { padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius-control); background: var(--pane); }
+
+/* История: поиск во всю ширину, фильтры под ним; переключатель ленты банка в заголовке. */
+.fin-history-tools { display: grid; gap: 8px; min-width: 0; }
+.fin-history-tools > input[type=search] { min-height: 40px; }
+.fin-page .fin-ledger .fin-history-tools .fin-filters { grid-template-columns: repeat(auto-fit,minmax(150px,1fr)); }
+.fin-page .fin-history-tools .fin-filters select { min-height: 40px; min-width: 0; }
+.fin-history-switch { flex: 0 1 auto; }
+
+/* Календарь: итоги месяца, суммы внутри дня, легенда. */
+.fin-calendar-layout { grid-template-columns: minmax(300px,1.25fr) minmax(0,1fr); }
+.fin-cal-nav { display: flex; align-items: center; gap: 4px; }
+.fin-cal-nav button { min-width: 36px; min-height: 36px; padding: 0; font-size: var(--fs-l); line-height: 1; }
+.fin-cal-summary { display: grid; grid-template-columns: repeat(auto-fit,minmax(120px,1fr)); gap: 6px; min-width: 0; }
+.fin-cal-stat { display: grid; gap: 1px; min-width: 0; padding: 8px 10px; border-radius: var(--radius-control); background: var(--pane); }
+.fin-cal-stat strong { font-weight: var(--fw-semibold); overflow-wrap: anywhere; }
+.fin-cal-stat[data-kind=income] strong { color: var(--fin-income); }
+.fin-cal-stat[data-kind=expense] strong { color: var(--fin-expense); }
+.fin-page .fin-cal-grid { gap: 4px; }
+.fin-cal-weekday { padding-block: 2px; }
+.fin-page .fin-cal-day { display: flex; flex-direction: column; align-items: center; justify-content: flex-start; gap: 1px;
+  min-height: 62px; padding: 5px 2px 12px; border-color: var(--separator); background: var(--surface); overflow: hidden; }
+.fin-page .fin-cal-day[data-future=true] { background: transparent; }
+.fin-page .fin-cal-day[aria-current=date] { border-color: var(--accent); }
+.fin-cal-num { font-weight: var(--fw-semibold); }
+.fin-page .fin-cal-day small { display: block; max-width: 100%; font-size: var(--fs-xs); line-height: 1.2; white-space: nowrap;
+  overflow: hidden; text-overflow: ellipsis; }
+.fin-page .fin-cal-day .fin-cal-in { color: var(--fin-income); }
+.fin-page .fin-cal-day .fin-cal-out { color: var(--fin-expense); }
+.fin-cal-forecast { position: absolute; top: 5px; right: 5px; width: 6px; height: 6px; border-radius: 50%; border: 1.5px solid var(--fin-income); }
+.fin-cal-keys { display: flex; flex-wrap: wrap; gap: 4px 12px; color: var(--text-2); font-size: var(--fs-s); }
+.fin-cal-keys span::before { content: ""; display: inline-block; width: 7px; height: 7px; margin-right: 5px; border-radius: 50%; background: var(--accent); }
+.fin-cal-keys [data-kind=income]::before, .fin-cal-keys [data-kind=paid]::before { background: var(--fin-income); }
+.fin-cal-keys [data-kind=expense]::before, .fin-cal-keys [data-kind=late]::before { background: var(--fin-expense); }
+.fin-cal-keys [data-kind=income]::before, .fin-cal-keys [data-kind=expense]::before { border-radius: 2px; }
+.fin-cal-keys [data-kind=forecast]::before { background: none; border: 1.5px solid var(--fin-income); width: 5px; height: 5px; }
+.fin-cal-amount[data-sign="+"] { color: var(--fin-income); }
+.fin-cal-amount[data-sign="−"] { color: var(--fin-expense); }
+@container (max-width: 640px) {
+  .fin-calendar-layout { grid-template-columns: minmax(0,1fr); }
+}
+@container (max-width: 440px) {
+  .fin-page .fin-cal-grid { gap: 2px; }
+  .fin-page .fin-cal-day { min-height: 54px; padding-inline: 0; }
+  .fin-page .fin-cal-day small { font-size: 10px; letter-spacing: -.02em; }
+  .fin-cal-more { display: none !important; }
+  .fin-now { grid-template-columns: repeat(2,minmax(0,1fr)); }
+}

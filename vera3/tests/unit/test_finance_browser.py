@@ -34,7 +34,7 @@ async def test_finance_review_and_accounting(served, chromium, monkeypatch, widt
         assert "10,5 USD" in await view.locator(".fin-metric").inner_text()
         assert await view.locator("progress").count() == 1
         await browser.shot(page, f"finance-source-{width}")
-        await view.get_by_role("button", name="Источники", exact=True).click()
+        await view.get_by_role("button", name="Предложения", exact=True).click()
         await view.get_by_text("Проверить", exact=True).click()
         await view.get_by_label("Название", exact=True).fill("Кофе <b>без HTML</b>")
         await view.get_by_label("Счёт", exact=True).fill("Карта")

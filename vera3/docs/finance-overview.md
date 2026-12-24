@@ -20,7 +20,20 @@ that all preceding bank movements arrived.
 
 ## Balance lines
 
-The «История» tab opens with the balance chart: one chart per currency, switched in place
+## Section layout
+
+Three tabs: «Обзор», «Календарь», «На разбор». «Обзор» shows the balance chart, then the
+current balance per currency and every account with its balance date, source, last update
+and error, with the Mono and Bybit connection and setup panels beneath; then the transaction
+history with search, account / direction / status filters and editing. When the bank feed
+(F6) is enabled, the history has a «Лента банка» switch with its filters and explanations;
+owner questions live in «На разбор». The former «Транзакции» and «Источники» tabs are gone;
+`#finance:feed`, `#finance:transactions`, `#finance:sources` and `#finance:history` open the
+matching place of «Обзор», `#finance:calendar` and `#finance:unresolved` their tabs.
+The calendar was empty because it only read planned payments and income from the manual
+ledger; it now also marks each day's confirmed income and expense (`days`).
+
+The «Обзор» tab opens with the balance chart: one chart per currency, switched in place
 (amounts in different currencies are never added; no exchange rates are applied). `lines`
 in `balances.py` turns the existing daily series of one currency into runs of known values:
 one thin line per own account, plus the personal total as a separate, thicker line.
@@ -99,6 +112,13 @@ forecast still reads the current ledger even if nightly materialization is disab
   than inferring execution from the deployment or from the live forecast.
 - `lines` builds the per-account and total runs for the balance chart; `_runs` splits a
   series at every missing day and at estimate boundaries.
+- `collect` gathers every overview operation, account connection and balance chart without
+  paging; `overview.read` cuts it into 500-record keyset pages. Each connection carries
+  `error`: a failed Mono read (`retry`) or a Bybit sync with errors, shown at the account.
+- `movement_days` (calendar) sums, per day and currency, confirmed personal ledger movements
+  and own bank-statement lines of the month. Proposals, holds, possible transfers, Poster
+  reference rows and other owners' accounts stay out; `get_calendar` returns them as `days`
+  (or `null` when the overview cannot be read) next to the ledger forecast.
 - `posted_operations` materializes settled ledger movements for the overview. `statement_key`
   provides a stable opaque identity for an account-scoped provider transaction.
   `matches_statement` requires confirmed account, provider proof and matching facts before

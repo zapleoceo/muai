@@ -44,6 +44,31 @@ def test_three_closely_spaced_months_then_a_single_irregular_deposit():
     ]
     assert build_forecast([], "2026-01", date(2026, 3, 4))["incomes"] == []
 
+def test_movement_days_count_only_confirmed_personal_movements():
+    def op(day, kind, amount, origin="ledger", **kw):
+        return {"id": day + kind + origin + amount, "movement_day": day, "day": day, "kind": kind,
+                "amount": amount, "currency": kw.pop("currency", "USD"), "origin": origin, **kw}
+
+    rows = [op("2026-03-02", "income", "100"), op("2026-03-02", "expense", "30"),
+            op("2026-03-02", "expense", "2.50", "statement", status="bank", account_owner="self"),
+            op("2026-03-02", "income", "5", "statement", status="hold"),
+            op("2026-03-02", "expense", "7", "statement", status="transfer_hint"),
+            op("2026-03-02", "expense", "9", "statement", status="bank", outside_owner=True, account_owner="other"),
+            op("2026-03-02", "expense", "11", "candidate"),
+            op("2026-03-02", "deposit_charge", "13", "deposit"),
+            op("2026-03-02", "transfer", "17"),
+            op("2026-03-03", "bill", "20", settled="2026-03-03"),
+            op("2026-03-03", "income", "40", payer="other"),
+            op("2026-03-04", "income", "50000", currency="VND"),
+            op("2026-04-01", "income", "1")]
+    assert calendar_api.movement_days(rows, "2026-03") == [
+        {"day": "2026-03-02", "currency": "USD", "income": "100", "expense": "32.50", "count": 3},
+        {"day": "2026-03-03", "currency": "USD", "income": "0", "expense": "20", "count": 1},
+        {"day": "2026-03-04", "currency": "VND", "income": "50000", "expense": "0", "count": 1},
+    ]
+    assert calendar_api.movement_days(rows, "2026-02") == []
+
+
 @pytest.mark.asyncio
 async def test_nightly_gate_and_idempotent_derived_snapshot(monkeypatch):
     snapshots = {}
@@ -81,13 +106,25 @@ async def test_get_uses_current_data_without_replaying_nightly_snapshot(monkeypa
         return {"month": "2026-03", "as_of_day": "2026-03-10",
                 "incomes": [{"status": "forecast", "amount": None}]}
 
+    async def collect():
+        return {"items": [{"movement_day": "2026-03-11", "kind": "income", "amount": "138", "currency": "USD",
+                           "origin": "ledger"}]}
+
     monkeypatch.setattr(calendar_api.st, "rows", rows)
     monkeypatch.setattr(calendar_api.st, "find", find)
     monkeypatch.setattr(calendar_api.ledger, "today", lambda: date(2026, 3, 11))
+    monkeypatch.setattr(calendar_api.overview, "collect", collect)
     result = await calendar_api.get_calendar("2026-03")
     assert result["nightly_as_of_day"] == "2026-03-10"
     assert result["incomes"][0]["status"] == "received"
     assert result["incomes"][0]["amount"] == "138"
+    assert result["days"] == [{"day": "2026-03-11", "currency": "USD", "income": "138", "expense": "0", "count": 1}]
+
+    async def broken():
+        raise OSError
+
+    monkeypatch.setattr(calendar_api.overview, "collect", broken)
+    assert (await calendar_api.get_calendar("2026-03"))["days"] is None
 
 
 @pytest.mark.asyncio

@@ -190,7 +190,7 @@ export function inboxItem(row, source, actions) {
     }}, "Ответить на вопрос диспетчера"), path(row),
     /^[1-9][0-9]*$/.test(number || row.id) && row.decision !== "work" && (origin || row.source !== "office") &&
       h("a", {href:"#event:"+(number || row.id)}, "Открыть сообщение"),
-    row.mark?.tx_id && h("a", {class:"plain", "data-action":"transaction", href:"#finance"}, "Транзакция"),
+    row.mark?.tx_id && h("a", {class:"plain", "data-action":"transaction", href:"#finance:history"}, "Транзакция"),
     row.task ? h("button", {type:"button", class:"plain", onclick:() => actions.open(row.task)}, "Открыть карточку", icon("next", 15))
       : row.can_create && create,
     tools,

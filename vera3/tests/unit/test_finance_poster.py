@@ -869,7 +869,7 @@ async def test_owner_confirms_a_candidate_in_the_console(served, chromium, cafe,
             assert await browser.no_sideways_scroll(page)
         await row.get_by_role("button", name="Моя операция", exact=True).click()
         await row.wait_for(state="detached")
-        await view.get_by_role("button", name="История", exact=True).click()
+        await view.get_by_role("button", name="Обзор", exact=True).click()
         await row.get_by_role("button", name="Вернуть на проверку", exact=True).wait_for()
         assert await row.get_attribute("data-direction") == "income"
         assert (await rows_of(DIVIDEND))["6"]["account_owner"] == "self"
@@ -879,8 +879,9 @@ async def test_owner_confirms_a_candidate_in_the_console(served, chromium, cafe,
         await auto.get_by_role("button", name="Не моя", exact=True).click()
         await auto.get_by_role("button", name="Всё-таки моя", exact=True).click()
         await auto.get_by_role("button", name="Не моя", exact=True).wait_for()
-        await view.get_by_role("button", name="Источники", exact=True).click()
-        deposit = view.locator(".fin-source-row").filter(has_text=poster_sync.ACCOUNT)
+        # Счёт, источник и обновление — у счёта на той же вкладке «Обзор», отдельной вкладки нет.
+        deposit = view.get_by_role("region", name="Счета", exact=True).locator(".fin-source-row").filter(
+            has_text=poster_sync.ACCOUNT)
         assert "1 234 000 VND" in " ".join((await deposit.inner_text()).split())
         assert not errors
     finally:
@@ -896,8 +897,7 @@ async def test_zero_deposit_and_the_toggle(served, chromium, server):
         await view.get_by_text("в расходы не входит", exact=False).first.wait_for()
         assert await view.locator('.fin-entry[data-direction="deposit"]').count() == 1
         assert await view.locator('.fin-entry[data-direction="expense"]').get_by_text("Заказ оплачен: картой", exact=False).count() == 1
-        await view.get_by_role("button", name="Источники", exact=True).click()
-        sources = view.get_by_role("region", name="Источники счетов")
+        sources = view.get_by_role("region", name="Счета", exact=True)
         await sources.get_by_text(poster_sync.ACCOUNT, exact=True).wait_for()
         await sources.get_by_label("Показывать нулевые балансы", exact=True).click()
         await sources.get_by_text("Скрыто счетов с нулём: 1", exact=False).wait_for()

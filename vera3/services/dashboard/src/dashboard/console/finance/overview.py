@@ -62,7 +62,25 @@ def matches_statement(row: dict, key: str, account: dict, tx: dict) -> bool:
             and Decimal(row["amount"]) == abs(Decimal(tx["amount"])))
 
 
+MONO_RETRY = "Последнее чтение mono не удалось, Вера повторит автоматически. Если ключ отозван, обновите подключение."
+BYBIT_ERROR = "Последняя сверка Bybit завершилась с ошибкой. Откройте настройку и сверьте ещё раз."
+
+
 async def read(before_day: str = "", before_id: str = "") -> dict:
+    """Одна страница обзора: 500 операций по убыванию даты, курсор на более ранние."""
+    report = await collect()
+    operations = report.pop("items")
+    limit = 500
+    if before_day and before_id:
+        operations = [r for r in operations if (r["movement_day"], r["id"]) < (before_day, before_id)]
+    page = operations[:limit]
+    return {**report, "items": page,
+            "next": {"before_day": page[-1]["movement_day"], "before_id": page[-1]["id"]}
+            if len(operations) > limit else None}
+
+
+async def collect() -> dict:
+    """Все операции, счета и остатки обзора без разбиения на страницы; ничего не пишет."""
     rows = [row for row in await fr.rows(ledger.STORE) if row.get("kind")]
     settings = await st.rows(balances.STORE)
     today = ledger.today()
@@ -83,7 +101,8 @@ async def read(before_day: str = "", before_id: str = "") -> dict:
     coverage = [{"source": "Mono", "status": "Назначение счёта не подтверждено или выписка не загружена."}]
     if owned:
         connections.extend({"account": account["account"], "currency": account["currency"], "connection": "Mono",
-                            "contact": doc.get("last") or doc.get("profile")}
+                            "contact": doc.get("last") or doc.get("profile"),
+                            "error": MONO_RETRY if doc.get("retry") else None}
                            for doc in mono_docs if doc["id"] == "self"
                            for account in doc.get("accounts", {}).values())
         coverage = [
@@ -135,7 +154,8 @@ async def read(before_day: str = "", before_id: str = "") -> dict:
         status = await bybit_sync.status()
         connections.append({"account": "Bybit", "currency": "USD", "connection": "Bybit",
                             "contact": status.get("last_sync") if status.get("scope") == "all"
-                            and not status.get("errors") else None})
+                            and not status.get("errors") else None,
+                            "error": BYBIT_ERROR if status.get("errors") else None})
         for doc in await st.rows(bybit_sync.STORE):
             if not doc["id"].startswith(scope + "/"):
                 continue
@@ -168,15 +188,9 @@ async def read(before_day: str = "", before_id: str = "") -> dict:
             key = (account["account"].casefold(), currency)
             if key not in seen:
                 connections.append({"account": account["account"], "currency": currency,
-                                    "connection": None, "contact": None})
+                                    "connection": None, "contact": None, "error": None})
                 seen.add(key)
-    limit = 500
     names = sorted({r[k] for r in operations for k in ("account", "target") if r.get(k)})
     choices = account_options(operations)
-    if before_day and before_id:
-        operations = [r for r in operations if (r["movement_day"], r["id"]) < (before_day, before_id)]
-    page = operations[:limit]
-    return {"balances": chart, "items": page, "coverage": coverage,
-            "connections": connections, "accounts": names, "account_options": choices,
-            "next": {"before_day": page[-1]["movement_day"], "before_id": page[-1]["id"]}
-            if len(operations) > limit else None}
+    return {"balances": chart, "items": operations, "coverage": coverage,
+            "connections": connections, "accounts": names, "account_options": choices}

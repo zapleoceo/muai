@@ -197,6 +197,9 @@ export function parseRoute(key) {
     return { app: "team", section: "agents-live", params: { agent: "sniffer", routeKey: "agents-live" } };
   }
   if (sniffer) return { app: "vera", section: "sniffer", params: sniffer };
+  // `#finance:sources`, `#finance:feed`… — прежние вкладки Финансов; экран сам выберет их новое место.
+  const finance = /^finance:([a-z]{1,20})$/.exec(key);
+  if (finance) return { app: "finance", section: "finance", params: { tab: finance[1], routeKey: "finance" } };
   if (key === "agents-live:dispatcher")
     return { app: "team", section: "agents-live", params: { agent: "dispatcher", routeKey: key } };
   if (key.startsWith("task:")) {

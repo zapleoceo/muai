@@ -19,8 +19,10 @@ function select(label, values, current, onchange) {
     ...Object.entries(values).map(([v, name]) => h("option", {value:v, selected:String(v) === String(current)}, name)));
 }
 
-export function feedPanel({finance, onReview = () => {}}) {
-  const root = h("section", {class:"fin-card fin-ledger fin-feed", "aria-label":"Лента операций"});
+/** Лента банка внутри истории: `switcher` — переключатель «Журнал и выписки / Лента банка»,
+ * `questions:false` — вопросы владельцу показываются отдельно, во вкладке «На разбор». */
+export function feedPanel({finance, onReview = () => {}, switcher = null, questions = true}) {
+  const root = h("section", {class:"fin-card fin-ledger fin-feed", "aria-label":"Лента операций", "data-key":"finance-feed"});
 
   async function load(reset) {
     if (st.busy) return;
@@ -98,7 +100,8 @@ export function feedPanel({finance, onReview = () => {}}) {
     const accounts = {0:"Все счета", ...Object.fromEntries(st.accounts.map(a => [a.id, a.name + " · " + a.source]))};
     root.replaceChildren(...[
       h("header", {class:"fin-panel-header"},
-        h("h2", {}, "Лента операций"),
+        h("h2", {}, "История транзакций · лента банка"), switcher),
+      h("div", {class:"fin-history-tools"},
         h("div", {class:"fin-feed-bar"},
         select("Счёт", accounts, st.account, v => {st.account = Number(v); load(true);}),
         select("Знак", FILTERS.sign, st.sign, v => {st.sign = v; load(true);}),
@@ -116,8 +119,14 @@ export function feedPanel({finance, onReview = () => {}}) {
 
   render();
   if (!st.loaded) load(true);
+  if (!questions) return root;
   return h("div", {class:"fin-feed-stack"},
     questionsPanel({finance, presets:() => st.presets, onAnswered:() => load(true)}), root);
+}
+
+/** Вопросы владельцу по операциям ленты: живут во вкладке «На разбор». Ответ обновит ленту при следующем открытии. */
+export function feedQuestions({finance}) {
+  return questionsPanel({finance, presets:() => st.presets, onAnswered:() => { st.loaded = false; }});
 }
 
 /** Состояние флага и число операций в разборе: вкладка появляется, только если лента включена. */

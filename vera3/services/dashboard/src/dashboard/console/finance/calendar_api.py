@@ -1,4 +1,4 @@
-"""Owner calendar forecast from the confirmed personal ledger only."""
+"""Owner calendar: forecast from the confirmed personal ledger plus confirmed daily movements."""
 import logging
 import os
 import time
@@ -11,7 +11,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Query
 
-from dashboard.console.finance import ledger
+from dashboard.console.finance import ledger, overview
 from dashboard.console.studio_team import finance_read as fr
 from dashboard.console.studio_team import state as st
 
@@ -98,6 +98,41 @@ def build_forecast(rows: list[dict], month: str, today: date | None = None) -> d
             "incomes": sorted(incomes, key=lambda x: (x["day"], x["title"], x["key"]))}
 
 
+_INCOME = {"income", "refund", "receivable"}
+_EXPENSE = {"expense", "bill", "payable"}
+
+
+def _movement(row: dict) -> str | None:
+    """Direction of a confirmed personal movement; None for proposals, holds, transfers and others' money."""
+    if row.get("outside_owner") or row.get("account_owner", "self") != "self":
+        return None
+    if row.get("origin") == "statement":
+        return None if row.get("status") != "bank" else "income" if row["kind"] == "income" else "expense"
+    if row.get("origin") != "ledger" or row.get("payer", "self") != "self":
+        return None
+    return "income" if row["kind"] in _INCOME else "expense" if row["kind"] in _EXPENSE else None
+
+
+def movement_days(operations: list[dict], month: str) -> list[dict]:
+    """Per day and currency totals of confirmed journal and bank-statement movements of the month.
+
+    Proposals, holds, possible transfers, Poster reference rows and other owners stay out:
+    an empty day means no confirmed movement, not a proven absence of operations."""
+    totals: dict[tuple[str, str], dict] = {}
+    for row in operations:
+        day = row.get("movement_day") or row.get("day") or ""
+        if not day.startswith(month + "-") or not row.get("amount") or not row.get("currency"):
+            continue
+        if (side := _movement(row)) is None:
+            continue
+        entry = totals.setdefault((day, row["currency"]), {
+            "day": day, "currency": row["currency"], "income": Decimal(0), "expense": Decimal(0), "count": 0})
+        entry[side] += abs(Decimal(row["amount"]))
+        entry["count"] += 1
+    return [{**entry, "income": format(entry["income"], "f"), "expense": format(entry["expense"], "f")}
+            for _, entry in sorted(totals.items())]
+
+
 async def refresh_forecast(month: str = "") -> dict:
     """Callable for the scheduler; also refresh on read to avoid stale confirmations."""
     return build_forecast(await fr.rows(ledger.STORE), month)
@@ -110,6 +145,11 @@ async def get_calendar(month: Annotated[str, Query(pattern=r"^(?:[0-9]{4}-[0-9]{
     latest["nightly_as_of_day"] = (
         snapshot["as_of_day"] if snapshot and snapshot["month"] == latest["month"] else None
     )
+    try:
+        latest["days"] = movement_days((await overview.collect())["items"], latest["month"])
+    except Exception as exc:  # noqa: BLE001 - the forecast stays usable without daily movements
+        log.warning("Finance calendar movements: %s", type(exc).__name__)
+        latest["days"] = None
     return latest
 
 

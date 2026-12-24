@@ -1,4 +1,4 @@
-"""F6 в Chromium: вкладка «Транзакции» за флагом, фильтры, разбор неизвестной в два нажатия."""
+"""F6 в Chromium: лента банка внутри истории («Обзор → Лента банка») за флагом, фильтры, разбор в два нажатия."""
 import pytest
 import test_console_browser as browser
 from dashboard.console.finance import scope
@@ -31,7 +31,8 @@ async def test_feed_filters_and_two_tap_review(served, chromium, sqlite_db, monk
     page, errors = await browser.open_console(chromium, served, width, "#finance")
     try:
         view = browser.window(page, "finance").locator(".fin-page")
-        await view.get_by_role("button", name="Транзакции").click()
+        assert await view.get_by_role("button", name="Транзакции").count() == 0
+        await view.get_by_role("group", name="Что показать в истории").get_by_role("button", name="Лента банка").click()
         feed = view.locator(".fin-feed")
         await feed.locator(".fin-feed-row").first.wait_for()
         assert await feed.locator(".fin-feed-row").count() == 6
@@ -53,6 +54,12 @@ async def test_feed_filters_and_two_tap_review(served, chromium, sqlite_db, monk
             done = (await s.execute(text("SELECT id FROM fin_transactions WHERE explained_by='owner' ORDER BY id"))).scalars().all()
         assert list(done) == [2]
         assert await browser.no_sideways_scroll(page)
+        # Старая ссылка на вкладку «Транзакции» ведёт в ленту банка внутри истории.
+        await view.get_by_role("button", name="Календарь", exact=True).click()
+        await feed.wait_for(state="detached")
+        await page.evaluate("location.hash = '#finance:feed'")
+        await feed.wait_for()
+        assert await view.get_by_role("button", name="Обзор", exact=True).get_attribute("aria-pressed") == "true"
         assert not errors
     finally:
         await page.close()
