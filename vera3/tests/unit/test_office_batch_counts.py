@@ -226,7 +226,7 @@ async def test_ten_seconds_of_a_run_are_ten_seconds_of_work(sqlite_db, on, monke
     assert effort["work_seconds"] == 10 and effort["performers"]
     # the card and its accounting say the same, and the time in hand has a name of its own
     assert effort["holding"] == {"seconds": 60, "marked": 10, "waited": 0, "unmarked": 50, "at_least": False}
-    (row,) = [r for r in (await agent_usage(2, 0))["rows"] if r["task"] == "a1"]
+    (row,) = (r for r in (await agent_usage(2, 0))["rows"] if r["task"] == "a1")
     assert (row["work_ms"], row["held_ms"], row["unknown_ms"]) == (10_000, 60_000 if alone else 50_000, 0)
 
 

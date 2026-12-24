@@ -8,7 +8,6 @@ from types import SimpleNamespace
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.models_room import RoomTaskEventRow as Event
-from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.room.intervals import build_segments
 from vera_shared.room.owner_block import (
     BY_OWNER,
