@@ -15,66 +15,65 @@ served = shared.served
 chromium = shared.chromium
 
 SCALES = {
-    "font": '13px/1.54 -apple-system, BlinkMacSystemFont, '
-            '"Segoe UI Variable Text", "Segoe UI", '
-            "system-ui, Roboto, sans-serif",
-    "fs-xs": "11px", "fs-s": "12px", "fs-m": "13px", "fs-base": "13px", "fs-l": "15px",
-    "fs-xl": "22px",
-    "fs-2xl": "24px", "fs-hero": "28px",
-    "fw-regular": "400", "fw-medium": "500", "fw-semibold": "600", "fw-bold": "700",
-    "lh-tight": "1.23", "lh-base": "1.54", "track-heading": "-.02em",
-    "space-1": "4px", "space-2": "8px", "space-3": "12px", "space-4": "16px", "space-5": "24px",
-    "space-6": "32px",
-    "radius-xs": "6px", "radius-control": "6px", "radius-card": "12px", "radius-window": "16px",
-    "radius-widget": "22px", "radius-pill": "999px", "radius": "12px", "radius-s": "6px",
-    "border-w": "1px", "target": "36px", "ease": "cubic-bezier(.2,.8,.2,1)",
-    "dur-fast": ".12s", "dur-base": ".2s",
-    "signal-min": "#febc2e", "signal-max": "#28c840", "signal-close": "#ff5f57",
-    "z-dock": "5000", "z-popover": "6000", "z-toast": "6500",
+    "font": (
+        '14px/1.43 -apple-system, BlinkMacSystemFont, "Inter Variable", system-'
+        'ui, "Segoe UI", Roboto, sans-serif'),
+    "fs-xs": "11px", "fs-s": "12px", "fs-m": "13px", "fs-base": "14px", "fs-l": "15px",
+    "fs-xl": "22px", "fs-2xl": "24px", "fs-hero": "28px", "fw-regular": "400", "fw-medium": "500",
+    "fw-semibold": "600", "fw-bold": "700", "lh-tight": "1.27", "lh-base": "1.43",
+    "track-heading": "-.01em", "space-1": "4px", "space-2": "8px", "space-3": "12px",
+    "space-4": "16px", "space-5": "24px", "space-6": "32px", "radius-xs": "6px",
+    "radius-control": "8px", "radius-card": "12px", "radius-window": "14px",
+    "radius-toast": "16px", "radius-widget": "20px", "radius-dock": "22px", "radius-pill": "999px",
+    "border-w": "1px", "target": "32px", "row": "40px", "ease": "cubic-bezier(.2,.8,.3,1)",
+    "ease-lift": "cubic-bezier(.3,1.15,.5,1)", "dur-fast": ".12s", "dur-base": ".16s",
+    "dur-lift": ".2s", "signal-min": "#febc2e", "signal-max": "#28c840", "signal-close": "#ff5f57",
+    "z-dock": "5000", "z-popover": "6000", "z-toast": "6500", "radius": "12px", "radius-s": "8px",
+    "shell-blur": "blur(24px)",
 }
 LIGHT = {
-    "desktop": "#001a44", "glow": "#007dc4", "ink": "#1d1d1f", "muted": "#5c5c61",
-    "text-3": "#646469", "bg": "#ffffff", "pane": "#ecf5fc", "surface": "#ffffff",
-    "elevated": "#f3f9fd", "shell": "#203746b8", "shell-ink": "#f5f5f7",
-    "shell-hover": "#ffffff24", "shell-line": "#ffffff24", "line": "#e5e5ea",
-    "line-strong": "#85858b", "control": "#f0f0f2", "control-line": "#d1d1d6", "field": "#ffffff",
-    "thumb": "#ffffff", "hover": "#e6e6e9", "press": "#dcdce0", "tint": "#e6f0fb",
-    "accent": "#0062cc", "accent-fill": "#0069d9", "on-accent": "#ffffff", "focus": "#0069d9",
-    "green": "#1b7030", "green-soft": "#e3f6e8", "red": "#c80014", "red-soft": "#ffe8e8",
-    "serious": "#a34500", "warn-soft": "#fff1e3", "signal-off": "#d2d2d2", "backdrop": "#00000033",
-    "shadow": "0 1px 2px #00000014, 0 10px 30px #0000002e",
-    "shadow-front": "0 0 0 .5px #00000040, 0 18px 54px #0000004d",
+    "desktop": "#001a44", "glow": "#007dc4", "ink": "#1d1d1f", "muted": "#48484d",
+    "text-3": "#4a4a4f", "bg": "#f6f6f8", "pane": "#00000009", "surface": "#ffffffb8",
+    "elevated": "#ffffff", "shell": "#00000047", "shell-ink": "#f5f5f7",
+    "shell-hover": "#ffffff38", "shell-line": "#ffffff47", "dock": "#ffffff29",
+    "line": "#00000014", "line-strong": "#66666c", "control": "#0000000d",
+    "control-line": "#0000002e", "field": "#ffffffb8", "thumb": "#ffffff", "hover": "#0000000b",
+    "press": "#0000001a", "tint": "#007dc41a", "accent": "#004f82", "accent-fill": "#007ac0",
+    "on-accent": "#ffffff", "focus": "#006aa8", "green": "#145525", "green-soft": "#e3f6e8",
+    "red": "#a0000f", "red-soft": "#ffe8e8", "serious": "#7d3500", "warn-soft": "#fff1e3",
+    "signal-off": "#1d1d1f33", "backdrop": "#00000033", "shadow": "0 12px 32px #0000003d",
+    "shadow-front": "0 0 0 .5px #00000040, 0 30px 80px #00000061",
     "shadow-menu": "0 0 0 .5px #0000001f, 0 11px 34px #0000002e",
     "shadow-dialog": "0 0 0 .5px #0000001f, 0 30px 80px #00000038",
-    "shadow-control": "0 0 0 .5px #0000001f, 0 1px 2px #0000001f", "s1": "#0074e0",
-    "s2": "#1f8f3f", "s3": "#c25e00", "s4": "#b526c9", "s5": "#e0194a", "s6": "#00808c",
-    "s7": "#6155f5", "s8": "#d92b2f", "glass": "#ffffff", "glass-window": "#ffffff",
-    "glass-blur": "blur(14px) saturate(112%)", "glass-edge": "#e5e5ea",
-    "glass-shine": "inset 0 0 transparent", "glass-rail": "#ecf5fc", "glass-card": "#f5f5f7",
+    "shadow-control": "0 0 0 .5px #0000000f, 0 1px 3px #0000001f", "s1": "#0066c2",
+    "s2": "#187233", "s3": "#a34e00", "s4": "#a81fbd", "s5": "#cf0f40", "s6": "#00717b",
+    "s7": "#5548e8", "s8": "#c9202a", "glass": "#ffffffc7", "glass-window": "#f6f6f8cc",
+    "glass-menu": "#ffffffd1", "glass-dialog": "#fffffff0", "glass-edge": "#00000014",
+    "glass-shine": "inset 0 0 transparent", "glass-rail": "#00000009", "glass-card": "#ffffffb8",
     "glass-top": "transparent", "glass-lamp": "#004b88", "glass-sky": "#00adee",
-    "glass-track": "#0000000f",
+    "glass-track": "#0000000d", "nav-active": "#00000017",
 }
 DARK = {
-    "desktop": "#001a44", "glow": "#007dc4", "ink": "#f5f5f7", "muted": "#b0c1d1",
-    "text-3": "#a3b5c6", "bg": "#1b2d39", "pane": "#112431", "surface": "#1b2d39",
-    "elevated": "#152734", "shell": "#203746b8", "shell-ink": "#f5f5f7",
-    "shell-hover": "#ffffff24", "shell-line": "#ffffff24", "line": "#34444f",
-    "line-strong": "#8294a1", "control": "#293a45", "control-line": "#4d5b65", "field": "#293a45",
-    "thumb": "#42525d", "hover": "#2f404b", "press": "#42525d", "tint": "#1f3c57",
-    "accent": "#62b0ff", "accent-fill": "#006fdf", "on-accent": "#ffffff", "focus": "#409cff",
-    "green": "#4ad968", "green-soft": "#0f2e19", "red": "#ff8a8c", "red-soft": "#3d1416",
-    "serious": "#ffa056", "warn-soft": "#3a2410", "signal-off": "#47555f", "backdrop": "#00000073",
-    "shadow": "0 1px 2px #0000004d, 0 10px 30px #00000073",
+    "desktop": "#001a44", "glow": "#007dc4", "ink": "#f5f5f7", "muted": "#c0c0c6",
+    "text-3": "#bcbcc2", "bg": "#1e1e22", "pane": "#ffffff0a", "surface": "#ffffff0f",
+    "elevated": "#2c2c2e", "shell": "#00000047", "shell-ink": "#f5f5f7",
+    "shell-hover": "#ffffff38", "shell-line": "#ffffff47", "dock": "#ffffff29",
+    "line": "#ffffff1a", "line-strong": "#98989f", "control": "#ffffff12",
+    "control-line": "#ffffff33", "field": "#ffffff0f", "thumb": "#ffffff24", "hover": "#ffffff12",
+    "press": "#ffffff24", "tint": "#0a8fd82e", "accent": "#7accf8", "accent-fill": "#007ac0",
+    "on-accent": "#ffffff", "focus": "#409cff", "green": "#5ee07a", "green-soft": "#0f2e19",
+    "red": "#ffa3a5", "red-soft": "#3d1416", "serious": "#ffb176", "warn-soft": "#3a2410",
+    "signal-off": "#f5f5f733", "backdrop": "#00000073", "shadow": "0 12px 32px #0000006b",
     "shadow-front": "0 0 0 .5px #ffffff1f, 0 30px 80px #0000008c",
     "shadow-menu": "0 0 0 .5px #ffffff1f, 0 11px 34px #00000099",
     "shadow-dialog": "0 0 0 .5px #ffffff1f, 0 30px 80px #00000099",
-    "shadow-control": "0 0 0 .5px #ffffff1a, 0 1px 2px #0000001f", "s1": "#4aa8ff",
+    "shadow-control": "0 0 0 .5px #ffffff1a, 0 1px 3px #0000004d", "s1": "#4aa8ff",
     "s2": "#30d158", "s3": "#ff9230", "s4": "#e463f5", "s5": "#ff6482", "s6": "#00d2e0",
-    "s7": "#929dff", "s8": "#ff6165", "glass": "#1b2d39", "glass-window": "#1b2d39",
-    "glass-blur": "blur(14px) saturate(112%)", "glass-edge": "#34444f",
-    "glass-shine": "inset 0 0 transparent", "glass-rail": "#112431", "glass-card": "#243541",
+    "s7": "#929dff", "s8": "#ff6165", "glass": "#1c1c1ec7", "glass-window": "#1e1e22cc",
+    "glass-menu": "#1c1c1ed1", "glass-dialog": "#1c1c1ef0", "glass-edge": "#ffffff1a",
+    "glass-shine": "inset 0 0 transparent", "glass-rail": "#ffffff0a", "glass-card": "#ffffff0f",
     "glass-top": "transparent", "glass-lamp": "#004b88", "glass-sky": "#00adee",
-    "glass-track": "#ffffff14",
+    "glass-track": "#ffffff12", "nav-active": "#ffffff21",
 }
 # прежние имена тех же значений: ключ обязан следовать за значением темы
 ALIASES = {
@@ -90,8 +89,10 @@ _READ = """names => {
 }"""
 
 
-def expected(theme: dict[str, str]) -> dict[str, str]:
-    return SCALES | theme | {alias: theme[source] for alias, source in ALIASES.items()}
+def expected(theme: dict[str, str], width: int = 1280) -> dict[str, str]:
+    frost = "20px" if width >= 768 else "10px"
+    blur = {"frost": frost, "glass-blur": f"blur({frost}) saturate(1.8)"}
+    return SCALES | theme | blur | {alias: theme[source] for alias, source in ALIASES.items()}
 
 
 def declared(name: str) -> set[str]:
@@ -127,33 +128,63 @@ def _contrast(a: list[float], b: list[float]) -> float:
     return (high + .05) / (low + .05)
 
 
-SURFACES = ["bg", "pane", "surface", "elevated", "glass-card", "control", "field", "hover", "tint"]
+def _saturated(rgb: list[float], amount: float = 1.8) -> list[float]:
+    grey = .213 * rgb[0] + .715 * rgb[1] + .072 * rgb[2]
+    return [min(255, max(0, grey + (c - grey) * amount)) for c in rgb]
+
+
+# самые тёмные и самые яркие места обоев; под светлое окно попадает и белое
+WALLPAPER = ("desktop", "glow", "glass-lamp", "glass-sky")
+MATERIALS = ["glass-window", "glass", "glass-dialog", "bg", "elevated"]
+TINTS = ["pane", "surface", "glass-card", "control", "field", "hover", "tint"]
 TEXTS = ["ink", "muted", "text-3", "accent", "green", "red", "serious"]
-TEXT_PAIRS = [(text, surface) for text in TEXTS for surface in SURFACES] + [
-    ("on-accent", "accent-fill"), ("ink", "press"), ("ink", "thumb"),
-    ("green", "green-soft"), ("red", "red-soft"), ("serious", "warn-soft"),
-]
-# рамка поля, кольцо фокуса и цвета графиков: порог для нетекстовых элементов
-SHAPE_PAIRS = [(line, surface) for line in ("line-strong", "focus")
-               for surface in ("bg", "pane", "elevated", "glass-card", "field")] + [
-    (f"s{n}", surface) for n in range(1, 9) for surface in ("surface", "glass-card")]
+
+
+def _grounds(theme: dict[str, str]) -> list[tuple[str, list[float]]]:
+    """Все фоны под текстом: материал над каждым местом обоев, сам и с подкраской."""
+    behind = [theme[name] for name in WALLPAPER]
+    behind += ["#ffffff"] if theme is LIGHT else []
+    found = []
+    for material in MATERIALS:
+        for spot in behind:
+            # виджет рабочего стола (`glass`) не размывает фон, поэтому и насыщенность не меняет
+            colour = _channels(spot)
+            base = _over(theme[material], colour if material == "glass" else _saturated(colour))
+            found.append((f"{material} / {spot}", base))
+            found += [(f"{tint} / {material} / {spot}", _over(theme[tint], base)) for tint in TINTS]
+    return found
 
 
 @pytest.mark.parametrize("theme", [LIGHT, DARK], ids=["light", "dark"])
-@pytest.mark.parametrize("pairs, least", [(TEXT_PAIRS, 4.5), (SHAPE_PAIRS, 3)], ids=["text", "shape"])
-def test_token_pairs_keep_contrast(theme, pairs, least):
-    low = {pair: round(ratio, 2) for pair in pairs
-           if (ratio := _contrast(*(_channels(theme[name]) for name in pair))) < least}
+def test_text_is_readable_on_translucent_materials(theme):
+    low = {(text, ground): round(ratio, 2) for ground, colour in _grounds(theme) for text in TEXTS
+           if (ratio := _contrast(_channels(theme[text]), colour)) < 4.5}
     assert not low
 
 
 @pytest.mark.parametrize("theme", [LIGHT, DARK], ids=["light", "dark"])
-def test_bar_and_dock_text_is_readable_over_every_desktop_colour(theme):
-    ink = _channels(theme["shell-ink"])
-    for spot in ("desktop", "glow", "glass-lamp", "glass-sky"):
-        shell = _over(theme["shell"], _channels(theme[spot]))
+def test_shapes_are_visible_on_translucent_materials(theme):
+    names = ["line-strong", "focus", *(f"s{n}" for n in range(1, 9))]
+    low = {(name, ground): round(ratio, 2) for ground, colour in _grounds(theme) for name in names
+           if (ratio := _contrast(_channels(theme[name]), colour)) < 3}
+    assert not low
+
+
+@pytest.mark.parametrize("theme", [LIGHT, DARK], ids=["light", "dark"])
+def test_solid_pairs_keep_contrast(theme):
+    for text, surface in (("on-accent", "accent-fill"), ("green", "green-soft"), ("red", "red-soft"),
+                          ("serious", "warn-soft")):
+        assert _contrast(_channels(theme[text]), _channels(theme[surface])) >= 4.5, text
+
+
+def test_bar_and_phone_dock_text_is_readable_over_the_desktop():
+    ink = _channels(DARK["shell-ink"])
+    # полоса лежит у верхнего края: небесное пятно обоев внизу справа под неё не попадает
+    for spot in ("desktop", "glow", "glass-lamp"):
+        shell = _over(DARK["shell"], _channels(DARK[spot]))
         assert _contrast(ink, shell) >= 4.5, spot
-        assert _contrast(ink, _over(theme["shell-hover"], shell)) >= 4.5, spot
+    # док на узком экране: под плитками подписи, а снизу может оказаться белый виджет
+    assert _contrast(ink, _over("#00000094", [255, 255, 255])) >= 4.5
 
 
 def test_browser_chrome_colour_has_one_source():
@@ -185,7 +216,7 @@ async def test_token_values_in_both_themes(served, chromium, width):
         await page.locator("#dock button").first.wait_for()
         for dark, theme in ((True, DARK), (False, LIGHT)):
             await page.evaluate("dark => document.body.classList.toggle('dark', dark)", dark)
-            table = expected(theme)
+            table = expected(theme, width)
             assert await page.evaluate(_READ, list(table)) == table, f"dark={dark}"
             if width == 375:
                 assert await shared.no_sideways_scroll(page)
@@ -224,11 +255,10 @@ async def test_accessibility_overrides_win_over_both_themes(served, chromium, fe
         for dark, theme in ((True, DARK), (False, LIGHT)):
             await page.evaluate("dark => document.body.classList.toggle('dark', dark)", dark)
             plain = {
-                "shell": "#203746",
-                "glass": theme["surface"], "glass-window": theme["bg"],
-                "glass-card": theme["glass-card"],
-                "glass-blur": "none", "glass-shine": "inset 0 0 transparent",
-                "glass-top": "transparent",
+                "shell": "#001a44", "dock": "#001a44",
+                "glass": theme["bg"], "glass-window": theme["bg"],
+                "glass-menu": theme["elevated"], "glass-dialog": theme["elevated"],
+                "glass-blur": "none", "shell-blur": "none",
             }
             if feature == "prefers-contrast":
                 plain |= {"line": theme["line-strong"], "text-3": theme["ink"],

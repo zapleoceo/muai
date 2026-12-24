@@ -1,6 +1,6 @@
 import { inArea } from "../area.js";
 import { statusOf } from "../ui.js";
-import { buildNow, cardKey, utcMs } from "../views/agents-now-model.js";
+import { cardKey, utcMs } from "../views/agents-now-model.js";
 
 const held = i => i.holder && (i.holder.agent !== "vera" || i.holder.session) && !["done","cancelled"].includes(i.state);
 const ROUTED = new Set(["handoff_offer","handoff_accept","offer_sent","offer_accepted"]);
@@ -8,13 +8,21 @@ const STEPS = new Set(["claimed","blocked","unblocked","done"]);
 const ACTOR = new Map([
   ["dispatcher","dispatch"],["office-dispatcher","dispatch"],["pm","pm"],["finance","finance"],
   ["financier","finance"],["otk","otk"],["office_executor","dev"],["owner","owner"],["vera","vera"],
+  ["office-qa","otk"],["claude","dev"],["codex","dev"],["broker-claude","dev"],["broker-codex","dev"],
   ["dot","dot"],["duet","duet"],["claude-duet","duet"],["janitor","watch"],
 ]);
 export const zoneOf = actor => ACTOR.get(actor?.agent);
 export const keysOf = board => new Set((board?.items ?? []).map(i => cardKey(i.room,i.task_id)));
 
-export function dataState(record, now) {
-  if (!record?.data) return "unknown";
+// Без этих полей ответ неполный: пустой список из него означал бы «ничего нет».
+const WHOLE = {
+  board:d => Array.isArray(d.items), inbox:d => Number.isInteger(d.undecided) && d.undecided >= 0,
+  agents:d => Array.isArray(d.accounts), overview:d => Array.isArray(d.registrations) && Array.isArray(d.executors),
+  activity:d => Array.isArray(d.items) && Array.isArray(d.handoffs),
+};
+
+export function dataState(key, record, now) {
+  if (!record?.data || WHOLE[key] && !WHOLE[key](record.data)) return "unknown";
   const at = record.at ?? record.readAt;
   return record.failed || !Number.isFinite(at) || Math.abs(now - at) > 120_000 ? "stale" : "fresh";
 }
@@ -43,22 +51,6 @@ export function mapData(board, inbox, area) {
   metrics.inbox = Number.isInteger(inbox?.undecided) && inbox.undecided >= 0 ? inbox.undecided : null;
   metrics.questions = Number.isInteger(inbox?.questions) ? inbox.questions : null;
   return {scoped, metrics};
-}
-
-/** Join by room/task ID via the existing model, then verify principal and exact session against the lease. */
-export function linkedCards(board, agents, overview, now) {
-  const output = new Map();
-  if (!board || !agents || !overview) return output;
-  const refs = new Map((overview.registrations ?? []).map(r=>[r.reference,r]));
-  const cards = new Map(board.items.filter(i => held(i) && (utcMs(i.holder.lease_until) ?? 0) > now).map(i=>[cardKey(i.room,i.task_id),i]));
-  const result = buildNow({board,agents,overview},{now});
-  for (const row of Object.values(result.rows).flat(1).flatMap(r=>[r,...r.more])) {
-    const item = cards.get(row.key), r = refs.get(row.ref);
-    if (!item || !r || item.holder.agent !== r.principal || (item.holder.session ?? null) !== (r.session_name ?? null)) continue;
-    const list = output.get(r.reference) ?? [];
-    list.push(item); output.set(r.reference,list);
-  }
-  return output;
 }
 
 /** Historical rows do not animate on first load or after a reset. Unknown actors never gain a role. */
@@ -94,9 +86,11 @@ export function permitsOfficeSource(key, area) {
   return area !== "work" && ["agents","overview","activity","finance"].includes(key);
 }
 
+export const leased = (item, now) => Boolean(held(item)) && (utcMs(item.holder.lease_until) ?? 0) > now;
+
 /** Только точный принципал и действующая аренда. Имя, модель или проект роль не доказывают. */
 function roleOfLease(item, now) {
-  return held(item) && (utcMs(item.holder.lease_until) ?? 0) > now ? zoneOf(item.holder) ?? null : null;
+  return leased(item,now) ? zoneOf(item.holder) ?? null : null;
 }
 
 const DEPT_HOLDERS = new Set(["pm","finance","otk","dev","dispatch","vera"]);

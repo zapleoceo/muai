@@ -2,18 +2,18 @@
 .chart svg { display: block; width: 100%; overflow: visible; }
 .chart .grid { stroke: var(--line); stroke-width: 1; }
 .chart .axis { stroke: var(--line-strong); stroke-width: 1; }
-.chart .tick { fill: var(--text-3); font-size: 11px; font-variant-numeric: tabular-nums; }
-.chart .label { fill: var(--text-2); font-size: 12px; }
-.chart .value { fill: var(--text); font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.chart .tick { fill: var(--text-3); font-size: var(--fs-xs); font-variant-numeric: tabular-nums; }
+.chart .label { fill: var(--text-2); font-size: var(--fs-s); }
+.chart .value { fill: var(--text); font-size: var(--fs-s); font-weight: var(--fw-semibold); font-variant-numeric: tabular-nums; }
 .chart .ref { stroke: var(--text-2); stroke-width: 1.5; stroke-dasharray: 6 4; }
 .chart .mark { transition: opacity .12s; }
 .chart .hit { fill: transparent; cursor: default; }
 .chart .hit:hover + .mark, .chart g.hovered .mark { opacity: .8; }
-.legend { display: flex; gap: 16px; flex-wrap: wrap; margin-top: 8px; color: var(--text-2); font-size: 13px; }
+.legend { display: flex; gap: 16px; flex-wrap: wrap; margin-top: 8px; color: var(--text-2); font-size: var(--fs-m); }
 .legend span { display: inline-flex; align-items: center; gap: 6px; }
 .legend i { width: 10px; height: 10px; border-radius: 3px; display: inline-block; }
 .tip { position: fixed; z-index: 7000; pointer-events: none; background: var(--elevated); color: var(--ink);
-  border: 1px solid var(--line); border-radius: var(--radius-control); padding: 8px 10px; font-size: 13px;
+  border: 1px solid var(--line); border-radius: var(--radius-control); padding: 8px 10px; font-size: var(--fs-m);
   box-shadow: var(--shadow); min-width: 120px; }
 .tip .head, .tip .muted { color: var(--muted); }
 .tip .head { margin-bottom: 4px; }

@@ -1,15 +1,15 @@
 .home { max-width: 1080px; margin: 0 auto; padding: clamp(24px, 5vw, 56px) clamp(16px, 4vw, 40px) 40px;
   display: flex; flex-direction: column; gap: clamp(28px, 4vw, 44px); }
 .home .ghost { padding-left: 0; color: var(--text-2); }
-.home h2 { font-size: 17px; font-weight: 600; margin-bottom: 12px; }
+.home h2 { font-size: var(--fs-l); font-weight: var(--fw-semibold); margin-bottom: 12px; }
 .figures { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
 @container (max-width: 520px) {
   .figures { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 .bigfig { flex-direction: column; align-items: flex-start; text-align: left; gap: 2px; background: none; border: 0; padding: 4px 0; border-radius: 0; }
 .bigfig:hover { background: none; }
-.bigfig b { font-size: clamp(40px, 6vw, 64px); font-weight: 700; line-height: 1; font-variant-numeric: tabular-nums; }
-.bigfig span { color: var(--text-2); font-size: 15px; }
+.bigfig b { font-size: clamp(40px, 6vw, 64px); font-weight: var(--fw-semibold); line-height: 1; font-variant-numeric: tabular-nums; }
+.bigfig span { color: var(--text-2); font-size: var(--fs-l); }
 .bigfig:hover span { color: var(--text); text-decoration: underline; }
 /* поля уже даёт раздел окна (.ov) */
 .ov > .home { padding: 4px 0 16px; }
@@ -22,7 +22,7 @@
 .ov .figures .bigfig:hover { border-color: var(--accent); background: var(--tint); }
 .ov .figures .bigfig b { font-size: clamp(29px, 5cqw, 44px); }
 .ov .figures .bigfig span { font-size: clamp(13px, 2cqw, 15px); }
-.ov .segmented button, .ov button, .ov .kbar select { min-height: 40px; }
+.ov .segmented button, .ov button, .ov .kbar select { min-height: var(--target); }
 .ov .faint, .ov .kmeta .age, .ov .kcol-head .count { color: var(--text-2); }
 @container (max-width: 360px) {
   .ov .figures { gap: 5px; }
