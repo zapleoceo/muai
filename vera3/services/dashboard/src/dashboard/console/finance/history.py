@@ -134,7 +134,7 @@ async def _month(month: str, state: dict, rows=st.rows) -> tuple[list[dict], dic
     async with get_session() as db:
         result = await db.stream(stmt.order_by(E.occurred_at.desc(), E.id.desc()).execution_options(yield_per=200))
         async for row in result.mappings():
-            for item in sources.extract(dict(row), chats, own, saved=saved):
+            for item in await sources.entries(dict(row), chats, own, saved=saved):
                 item.pop("excerpt")
                 stored = existing.get(item["id"])
                 if stored:

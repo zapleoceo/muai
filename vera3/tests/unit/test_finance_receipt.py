@@ -183,8 +183,21 @@ REAL = {
     "long number in receipts of two shops": (2, [_letter(f"Receipt. Transaction ID {NUMBER} Amount paid $30.00"),
                                                  _letter(f"Receipt. Transaction ID {NUMBER} Amount paid $30.00",
                                                          shop="Other <pay@other.example>")]),
-    "two shops of one payment service": (2, [_letter(f"Charged 30 USD transaction ID {NUMBER}", **NOTE, shop="A <r@pay.example>"),
-                                             _letter(f"Charged 30 USD transaction ID {NUMBER}", **NOTE, shop="B <r@pay.example>")]),
+    "one mailbox with and without a name": (1, [_letter(f"Charged 30 USD transaction ID {NUMBER}", **NOTE, shop=shop)
+                                                for shop in (SHOP, "pay@shop.example", "Shop Ltd <PAY@shop.example>")]),
+    "forwarded copy under another name": (1, [
+        _letter(f"Charged 30 USD transaction ID {NUMBER}", **NOTE),
+        _letter(f"Look\nFrom: The Shop <pay@shop.example>\n\nCharged  30 USD transaction ID {NUMBER}\n",
+                subject="Fwd: Notice", shop="Me <me@home.example>")]),
+    "forged sender inside the text": (2, [
+        _letter(f"Your order. Charged 30 USD transaction ID {NUMBER}", **NOTE),
+        _letter(f"From: {SHOP}\nCharged 30 USD transaction ID {NUMBER}", subject="Fwd: Notice", shop="Me <me@home.example>")]),
+    "two senders inside the text": (2, [
+        _letter(f"Charged 30 USD transaction ID {NUMBER}", **NOTE),
+        _letter(f"From: {SHOP}\nFrom: Other <pay@other.example>\nCharged 30 USD transaction ID {NUMBER}",
+                subject="Fwd: Notice", shop="Me <me@home.example>")]),
+    "forwarded twice without the first letter": (2, [
+        _letter(f"From: {SHOP}\nCharged 30 USD transaction ID {NUMBER}", subject="Fwd: Notice", shop="Me <me@home.example>")] * 2),
     "one person forwards two shops": (2, [
         _letter(f"From: {shop}\nCharged 30 USD transaction ID {NUMBER}", subject="Fwd: Notice", shop="Me <me@home.example>")
         for shop in (SHOP, "Other <pay@other.example>")]),
