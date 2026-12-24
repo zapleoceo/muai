@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from datetime import timedelta
+from itertools import groupby
 
 from sqlalchemy import text
 from vera_shared.db.engine import get_session
@@ -10,6 +11,8 @@ from vera_shared.timeutil import utc_naive_now
 
 from brain_triage.config import (
     BATCH_SIZE,
+    BULK_BATCH_CHARS,
+    BULK_EVENT_OVERHEAD_CHARS,
     LIVE_WINDOW_S,
     TRIAGE_GROUP_BATCH_MAX_CHARS,
     TRIAGE_GROUP_BATCH_SIZE,
@@ -21,9 +24,14 @@ from brain_triage.config import (
 _LIVE_SQL = "AND occurred_at > :live_since AND NOT COALESCE(metadata ? 'bulk', FALSE)"
 
 
+def is_bulk(row: EventRow) -> bool:
+    """Письмо рассылки: признак ставит ingestor_gmail.message_parse.bulk_markers."""
+    return "bulk" in (row.metadata_ or {})
+
+
 def is_live(row: EventRow) -> bool:
     """Свежее и не рассылка. То же условие, что _LIVE_SQL."""
-    return (row.occurred_at is not None and "bulk" not in (row.metadata_ or {})
+    return (row.occurred_at is not None and not is_bulk(row)
             and row.occurred_at > utc_naive_now() - timedelta(seconds=LIVE_WINDOW_S))
 
 
@@ -106,6 +114,7 @@ def _chunk_group_rows(
     rows: list[EventRow],
     max_batch: int = TRIAGE_GROUP_BATCH_SIZE,
     max_chars: int = TRIAGE_GROUP_BATCH_MAX_CHARS,
+    overhead: int = 0,
 ) -> list[list[EventRow]]:
     """Пачки для группового батчинга: до max_batch событий, но не больше
     max_chars суммарного текста — один аномально длинный текст не должен
@@ -114,7 +123,7 @@ def _chunk_group_rows(
     current: list[EventRow] = []
     current_chars = 0
     for row in rows:
-        length = len(row.content_text or "")
+        length = len(row.content_text or "") + overhead
         if current and (len(current) >= max_batch or current_chars + length > max_chars):
             chunks.append(current)
             current, current_chars = [], 0
@@ -123,3 +132,13 @@ def _chunk_group_rows(
     if current:
         chunks.append(current)
     return chunks
+
+
+def chunk_bulk_rows(rows: list[EventRow]) -> list[list[EventRow]]:
+    """Пачки писем рассылки. Письма с одной прошлой ошибкой идут вместе и по порядку id: в ошибке
+    стоит номер ждущей джобы, и тот же состав вернёт её ответ вместо нового вызова. Что не вошло
+    в размер (BULK_BATCH_CHARS), идёт следующей пачкой."""
+    ordered = sorted(rows, key=lambda r: (r.triage_error or "", r.id))
+    return [chunk for _, same in groupby(ordered, key=lambda r: r.triage_error or "")
+            for chunk in _chunk_group_rows(
+                list(same), max_chars=BULK_BATCH_CHARS, overhead=BULK_EVENT_OVERHEAD_CHARS)]

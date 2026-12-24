@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+from collections import Counter
 from typing import Any
 
 from vera_shared.db.models import EventRow
@@ -130,12 +131,17 @@ async def triage_group_batch(rows: list[EventRow]) -> dict[int, dict[str, Any] |
 
     by_id: dict[int, dict[str, Any]] = {}
     row_by_id = {r.id: r for r in rows}
+    # Номер повторился: к какому событию относится запись, неизвестно. Оно разберётся одно.
+    ids = Counter(item["event_id"] for item in parsed["results"]
+                  if isinstance(item, dict) and type(item.get("event_id")) is int)
     for item in parsed["results"]:
         if not isinstance(item, dict):
             continue
         eid = item.get("event_id")
-        if not isinstance(eid, int) or eid not in row_by_id:
-            continue  # LLM выдумала event_id — игнорируем, не наше событие
+        if type(eid) is not int or eid not in row_by_id or ids[eid] > 1:
+            continue  # LLM выдумала или повторила event_id
+        if type(item.get("importance")) is not int:
+            continue  # негодная запись: событие разберётся одно, остальные из пачки не страдают
         item.pop("event_id", None)
         item = postprocess_triage(item, row_by_id[eid].source, row_by_id[eid].metadata_)
         item["triaged_by_provider"] = meta.get("provider")
