@@ -4,9 +4,8 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from vera_shared.office import pm_engine, pm_models
+from vera_shared.office import common_pool, pm_engine, pm_models
 from vera_shared.office.intake_create import NEXT_ACTION_MAX
-from vera_shared.office.self_pickup import is_self_pickup
 from vera_shared.redact_view import redact_view
 
 from dashboard.console import office_pm, pm_role
@@ -36,7 +35,12 @@ async def intake() -> None:
 async def _take(key: str) -> None:
     async with st.atomic():
         row = await st.require(office_pm.KIND, key)
-        if row["state"] not in office_pm.ACTIVE or old_pm_finishes(row) or row.get("until", "") > st.clock():
+        if row["state"] not in office_pm.ACTIVE:
+            return
+        async with st._use() as db:
+            if await office_pm.already_issued(db, row):
+                return
+        if old_pm_finishes(row) or row.get("until", "") > st.clock():
             return
         if row.get("engine"):
             await _follow(row)
@@ -74,9 +78,9 @@ async def _follow(row: Row) -> None:
 
 
 async def _quota_to_pool(row: Row, event: Row) -> bool:
-    """Trusted development work must not be held for one PM account."""
-    if (not row.get("trusted") or not is_self_pickup(row["project"])
-            or not pm_engine.takes_new()):
+    """Trusted work of any project must not be held for one PM account."""
+    if (not row.get("trusted") or not pm_engine.takes_new()
+            or common_pool.device_closed(row["project"], row["title"], row["goal"])):
         return False
     policy, basis = await _basis(row["project"])
     if not policy.allowed:
@@ -97,11 +101,7 @@ async def _quota_to_pool(row: Row, event: Row) -> bool:
     if not await _live(current):
         return False
     async with st._use() as db:
-        await office_pm.issue(db, {**row, **ready})
-    issued = await st.require(office_pm.KIND, row["id"])
-    issued = await st.put(office_pm.KIND, row["id"], dict(
-        issued, reason="Исходное поручение в общем пуле, контекст уточнит исполнитель"))
-    await office_pm.show_reason(issued)
+        await office_pm.issue(db, {**row, **ready}, unprepared=True)
     await routing.record(current, "done", "result", "Поручение передано в общий пул без ожидания квоты PM",
                          due=None, error=None, waits=None, answer="Исходное поручение, ОТК обязателен.")
     return True

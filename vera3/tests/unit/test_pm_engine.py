@@ -28,7 +28,8 @@ from vera_shared.db.models_room import RoomMessageRow, RoomTaskAnswerRow, RoomTa
 from vera_shared.llm.agent_registry import TEMPLATES
 from vera_shared.office import agent_answer, pm_engine
 from vera_shared.office.dispatcher_names import SERVER_DISPATCHER
-from vera_shared.room import messages, questions, tasks
+from vera_shared.room import messages, questions, task_queue, tasks
+from vera_shared.room.lease_instances import register_instance
 
 pytestmark = pytest.mark.asyncio
 ENDED = ("done", "failed", "cancelled")
@@ -100,9 +101,9 @@ async def answers():
         return [(a.answered_by, a.text) for a in await db.scalars(select(RoomTaskAnswerRow))]
 
 
-async def order(key="c", title="Пульт", trusted=True):
+async def order(key="c", title="Пульт", trusted=True, project="muai"):
     async with st.atomic():
-        await office_pm.enqueue(task_id=key, project="muai", title=title, goal=f"Добавить поле в {title}", trusted=trusted)
+        await office_pm.enqueue(task_id=key, project=project, title=title, goal=f"Добавить поле в {title}", trusted=trusted)
         await st.put(repo.RECEIPT, key, {"task_id": key, "pm_preparing": True})
 
 
@@ -533,3 +534,111 @@ async def test_trusted_brief_is_issued_to_pool_when_pm_quota_exhausted(broker):
         task = await db.get(RoomTaskRow, ("main", "c"))
         assert task.status == "open" and task.auto_pickup and task.lease_holder is None
         assert task.waiting_until is None
+
+
+async def _worker(session):
+    joined = await register_instance(principal="dot", label=session, session=session, client_info={
+        "session": session, "executor_model": "gpt-6.3-astra"})
+    return {"agent": "dot", "instance": joined["instance"], "session": session, "account": None}
+
+
+async def _next(who):
+    found = await task_queue.next_task(room="main", project=None, lease_seconds=600, **who)
+    return found and found["task_id"]
+
+
+@pytest.mark.parametrize("by_id", [False, True])
+@pytest.mark.parametrize("project", ["muai", "Vera", "aibroker", "sniffer", "personal"])
+async def test_a_trusted_brief_of_any_project_is_taken_from_the_pool(broker, project, by_id):
+    broker.replies = [SPENT]
+    await order(project=project)
+    for _ in range(4):
+        await worker.tick(schedule=False)
+    assert (await brief_doc())["reason"] == await receipt_reason() == office_pm.UNPREPARED
+    async with get_session() as db:
+        card = await db.get(RoomTaskRow, ("main", "c"))
+        assert (card.responsible, card.auto_pickup, card.status) == (SERVER_DISPATCHER, True, "open")
+        assert not list(await db.scalars(select(RoomMessageRow)))  # nobody is told to wait
+    who = await _worker("Free")
+    if project == "personal":
+        assert await _next(who) is None
+        with pytest.raises(tasks.TaskBusy):
+            await tasks.claim(room="main", task_id="c", lease_seconds=600, **who)
+        who = await _worker("DOT")
+    if by_id:
+        assert (await tasks.claim(room="main", task_id="c", lease_seconds=600, **who))["lease_holder"] == "dot"
+    else:
+        assert await _next(who) == "c"
+
+
+@pytest.mark.parametrize("project", ["muai", "Vera"])
+@pytest.mark.parametrize("fields", [{"trusted": False}, {"title": "Пульт на Acer"}])
+async def test_a_letter_and_a_named_device_wait_for_the_pm(broker, project, fields):
+    broker.replies = [SPENT]
+    await order(project=project, **fields)
+    for _ in range(4):
+        await worker.tick(schedule=False)
+    assert (await brief_doc())["state"] == "queued" and WAITS in await receipt_reason()
+    async with get_session() as db:
+        assert await db.get(RoomTaskRow, ("main", "c")) is None
+
+
+async def _own_card(status):
+    async with get_session() as db:
+        db.add(RoomTaskRow(room="main", task_id="c", title="Своя", created_by="dima", project="Vera", status=status,
+                           responsible="Acer_Vera", next_action="Свой шаг", fencing_token=3))
+
+
+async def _untouched(status):
+    async with get_session() as db:
+        card = await db.get(RoomTaskRow, ("main", "c"))
+        assert (card.title, card.status, card.responsible, card.next_action, card.fencing_token) == (
+            "Своя", status, "Acer_Vera", "Свой шаг", 3)
+        assert not [m for m in await db.scalars(select(RoomMessageRow)) if m.message_id.startswith("pm-brief-failed")]
+    doc, receipt = await brief_doc(), await st.require(repo.RECEIPT, "c")
+    assert (doc["state"], doc["reason"], doc["responsible"]) == ("ready", office_pm.EXISTS, "Acer_Vera")
+    assert (receipt["pm_preparing"], receipt["reason"]) == (False, office_pm.EXISTS) and await shown() == []
+
+
+@pytest.mark.parametrize("status", ["done", "in_progress"])
+@pytest.mark.parametrize("when", ["before", "waiting", "stopped"])
+async def test_an_existing_card_means_the_brief_is_issued(broker, status, when):
+    if when == "before":
+        await order()
+    else:
+        event = await quota_wait(broker, BRIEF)
+        if when == "stopped":
+            await department_api.stop_event(event["id"])
+    await _own_card(status)
+    asked = len(broker.bodies)
+    for _ in range(3):
+        await worker.tick(schedule=False)
+        for event in await store.rows():
+            await store.save({**event, "due": None})
+    await _untouched(status)
+    assert len(broker.bodies) == asked and all(e["state"] in ENDED for e in await store.rows())
+
+
+@pytest.mark.parametrize("status", ["done", "in_progress"])
+async def test_the_old_pm_does_not_prepare_an_existing_card(broker, monkeypatch, status):
+    monkeypatch.setenv("PM_ENGINE", "off")
+    model = AsyncMock()
+    monkeypatch.setattr(office_pm, "chat_async_via_broker", model)
+    await order()
+    await _own_card(status)
+    assert await office_pm.tick() and not await office_pm.tick()
+    await _untouched(status)
+    assert not model.await_count
+
+
+async def test_a_card_opened_while_the_brief_is_written_is_kept(broker):
+    await order()
+    await _own_card("in_progress")
+    with pytest.raises(RuntimeError):
+        async with st.atomic(), st._use() as db:
+            await office_pm.issue(db, await brief_doc())
+            raise RuntimeError
+    assert (await brief_doc())["state"] == "queued" and (await st.require(repo.RECEIPT, "c"))["pm_preparing"]
+    async with st.atomic(), st._use() as db:
+        await office_pm.issue(db, await brief_doc(), unprepared=True)
+    await _untouched("in_progress")

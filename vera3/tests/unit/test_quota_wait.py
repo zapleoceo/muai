@@ -99,7 +99,7 @@ async def test_the_brief_shows_one_wait_and_duet_and_dot_hear_it_once(broker, mo
     async with st.atomic():
         await st.put(office_pm.KIND, "studio-1", {
             "state": "queued", "project": "Vera", "title": "Пульт", "goal": "Добавить поле", "event_id": None,
-            "trusted": True, "priority": 0, "attempts": 0, "sources": ["studio-1"], "reason": "Готовится ТЗ PM"})
+            "trusted": False, "priority": 0, "attempts": 0, "sources": ["studio-1"], "reason": "Готовится ТЗ PM"})
         await st.put(repo.RECEIPT, "studio-1", {"task_id": "studio-1", "pm_preparing": True, "reason": "Готовится ТЗ PM"})
     seen = set()
 
