@@ -114,12 +114,12 @@ def _to(qid: int, to: str, reason: str, *, owner_only: bool = False) -> roles.Fa
     return roles.Fail(reason, effect)
 
 
-async def on_quota(event: Row) -> None:
+async def on_quota(event: Row, _message: str) -> roles.Done | roles.Fail:
     """The executor does not wait for the reset: Duet and DOT get the question now."""
     qid = event["data"]["payload"]["qid"]
-    async with st._use() as db:
-        if (found := await _open(db, qid)) and await _with_pm(qid):
-            await pass_on(db, found[1], pm_engine.WITH_PRIVATE)
+    if not await _pending(qid):
+        return roles.Done("Вопрос уже не ждёт PM")
+    return _to(qid, pm_engine.WITH_PRIVATE, f"{_DOWN}: лимит подписки исчерпан (quota_exhausted)")
 
 
 async def prepare(event: Row) -> roles.Request | roles.Done | roles.Fail:

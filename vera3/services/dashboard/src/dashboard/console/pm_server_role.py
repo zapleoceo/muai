@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 from dataclasses import replace
-from datetime import datetime
 from typing import Any, TypeVar
 
 from vera_shared.llm.agent_registry import CATALOG
@@ -39,9 +38,8 @@ async def apply(event: dict[str, Any], answer: roles.Answer) -> roles.Done | rol
     return _while_on(await _WORK[event["kind"]].apply(event, answer))
 
 
-async def _on_quota(event: dict[str, Any], _until: datetime) -> None:
-    if event["kind"] == pm_questions.QUESTION and pm_engine.enabled():
-        await pm_questions.on_quota(event)
+async def _on_quota(event: dict[str, Any], message: str) -> roles.Done | roles.Fail | roles.Wait:
+    return _while_on(await _WORK[event["kind"]].on_quota(event, message))
 
 
 async def intake() -> None:

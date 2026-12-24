@@ -249,10 +249,11 @@ async def apply(row: Row, answer: roles.Answer) -> Any:
     return await _with_card(row, _decide(answer))
 
 
-async def _hold(row: Row, until: datetime) -> None:
-    item = row["data"]["payload"]
-    async with st._use() as db:
-        await qa.hold(item["room"], item["task_id"], row["id"], until, session=db)
+async def _on_quota(row: Row, _message: str) -> Any:
+    """The card does not stand until the reset: Duet or DOT reviews it now."""
+    async def step(_row: Row, item: Row, revision: int, _data: Row, _goal: str) -> roles.Fail:
+        return _manual(item, revision, "Лимит подписки исчерпан")
+    return await _with_card(row, step)
 
 
-ROLE = roles.Role(ID, "ОТК", qa_broker.QUEUE, prepare, apply, qa.engine_works, _named, intake, on_quota=_hold)
+ROLE = roles.Role(ID, "ОТК", qa_broker.QUEUE, prepare, apply, qa.engine_works, _named, intake, on_quota=_on_quota)

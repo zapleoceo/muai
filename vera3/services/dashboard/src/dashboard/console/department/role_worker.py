@@ -28,7 +28,7 @@ KNOWN_CODES = (
     "model_rerouted", "no_terminal_event", "resume_unsupported", "sandbox_unavailable", "service_unavailable",
     "settings_refused", "tool_invalid", UNAVAILABLE)
 QUOTA_EXHAUSTED = "quota_exhausted"
-QUOTA_PAUSE = 1800  # the Broker does not know the reset
+QUOTA_PAUSE = 1800  # the longest sleep: a wrong or unknown reset must not stop the event for days
 
 
 def active(row: Row) -> roles.Role | None:
@@ -44,7 +44,7 @@ def _pause(failures: int) -> int:
 async def failed(row: Row, reason: str) -> None:
     """The same step again after a growing pause. The count and the reason stay in the event."""
     failures = row.get("failures", 0) + 1
-    await sending.postpone(row, reason, _pause(failures), failures=failures, error=reason)
+    await sending.postpone(row, reason, _pause(failures), failures=failures, error=reason, waits=None)
 
 
 async def _again(row: Row, reason: str, *, failure: bool = True, **updates: object) -> None:
@@ -53,7 +53,7 @@ async def _again(row: Row, reason: str, *, failure: bool = True, **updates: obje
     async with st.atomic():
         if current := await store.current(row):
             await routing.record(current, "queued", "agent", reason, failures=failures,
-                                 error=reason if failure else None,
+                                 error=reason if failure else None, waits=None,
                                  due=sending.after(_pause(failures)) if failure else None, **updates)
 
 
@@ -173,19 +173,22 @@ def _quota_reset(job: Row) -> datetime | None:
 
 
 async def _out_of_quota(role: roles.Role, row: Row, job: Row) -> None:
-    """Nothing has failed: the event stays in work without spending an attempt and asks again after the reset."""
+    """Nothing has failed: the event stays in work without spending an attempt and asks again by itself.
+
+    The text names the real reset, the sleep is short. The role may end the event instead of waiting."""
     now, reset = utc_naive_now(), _quota_reset(job)
     if reset:
         message = f"Ждёт лимита подписки до {owner_local(reset):%d.%m %H:%M}"
-        seconds = max(sending.PAUSE, int((reset - now) / timedelta(seconds=1)) + 1)
+        seconds = min(QUOTA_PAUSE, max(sending.PAUSE, int((reset - now) / timedelta(seconds=1)) + 1))
     else:
         message, seconds = "Ждёт лимита подписки, время сброса неизвестно", QUOTA_PAUSE
+    if role.on_quota and isinstance(end := await role.on_quota(row, message), (roles.Done, roles.Fail)):
+        await _finish(row, end)
+        return
     async with st.atomic():
         if current := await store.current(row):
             await routing.record(current, "queued", "agent", message, due=sending.after(seconds), error=None,
                                  failures=0, waits=message)
-            if role.on_quota:
-                await role.on_quota(row, now + timedelta(seconds=seconds))
 
 
 async def _broken(role: roles.Role, row: Row, job: Row) -> None:
@@ -196,7 +199,7 @@ async def _broken(role: roles.Role, row: Row, job: Row) -> None:
     code = _code(row, job)
     broken = row.get("broken", 0) + 1
     if job["status"] != "cancelled" and broken <= sending.REPAIRS:
-        await _again(row, f"Брокер не завершил запрос{code}", broken=broken, waits=None)
+        await _again(row, f"Брокер не завершил запрос{code}", broken=broken)
         return
     state, message = (("cancelled", "Запуск отменён у Брокера") if job["status"] == "cancelled" else
                       ("failed", f"Брокер не завершил запрос {broken} раза подряд{code}"))

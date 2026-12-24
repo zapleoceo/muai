@@ -7,7 +7,6 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
-from datetime import datetime
 from typing import Any, Literal
 
 from dashboard.console.department import routing, store
@@ -96,8 +95,9 @@ class Role:
     # True: requests, replies and `memo` are erased together with the final state. Model, spend and outcome stay,
     # so the role puts no personal data into the texts of `Done`, `Fail`, `Again` and `Wait`.
     private: bool = False
-    # The event waits for the subscription quota until this naive UTC time. Joins the transaction of the wait.
-    on_quota: Callable[[Row, datetime], Awaitable[object]] | None = None
+    # The subscriptions are out of quota, the text says until when. `Done` or `Fail` ends the event, anything else
+    # leaves it waiting.
+    on_quota: Callable[[Row, str], Awaitable[Done | Fail | Wait | None]] | None = None
 
 
 ROLES: dict[str, Role] = {}

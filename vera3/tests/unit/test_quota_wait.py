@@ -40,7 +40,7 @@ async def test_the_event_waits_for_the_reset_and_goes_on(broker, role):  # noqa:
     event = await add()
     await tick(4)
     row = await store.require(event["id"])
-    assert row["state"] == "queued" and abs(left(row) - 11 * 3600) < 60 and len(broker.posts) == 1
+    assert row["state"] == "queued" and abs(left(row) - role_worker.QUOTA_PAUSE) < 10 and len(broker.posts) == 1
     assert "error" not in row and not row.get("broken") and row["failures"] == 0
     said = f"Ждёт лимита подписки до {owner_local(reset):%d.%m %H:%M}"
     assert [step["message"] for step in row["trace"]].count(said) == 1 and row["trace"][-1]["message"] == said
@@ -52,7 +52,8 @@ async def test_the_event_waits_for_the_reset_and_goes_on(broker, role):  # noqa:
 
 @pytest.mark.parametrize("answer, pause", [
     (spent(None), role_worker.QUOTA_PAUSE), ({"status": "error", "error_code": "quota_exhausted"}, 1800),
-    (spent(None) | {"retry_at": "soon"}, 1800), (spent(datetime(2026, 1, 1, tzinfo=UTC)), 60)])
+    (spent(None) | {"retry_at": "soon"}, 1800), (spent(datetime(2026, 1, 1, tzinfo=UTC)), 60),
+    (spent(datetime(2099, 1, 1, tzinfo=UTC)), 1800)])
 async def test_an_unknown_or_past_reset_is_asked_again_rarely(broker, role, answer, pause):  # noqa: F811
     broker.status = answer
     event = await add()
