@@ -187,7 +187,7 @@ async def _attempt(task: dict[str, Any]) -> None:
     await tasks.update(room=room, task_id=task_id, agent=AGENT, fencing_token=token,
                        refs=refs, extend_seconds=pause + LEASE_S)
     await task_wait.wait(room=room, task_id=task_id, agent=AGENT, fencing_token=token,
-                         until_seconds=pause, reason=f"квитанция доставки, попытка {attempts}")
+                         until_seconds=max(task_wait.MIN_WAIT_S, pause), reason=f"квитанция доставки, попытка {attempts}")
     log.info("dispatcher: %s → %s, жду квитанцию %d с (попытка %d)", task_id,
              _dispatch_recipient(task), pause, attempts)
 
@@ -241,7 +241,7 @@ async def _offer(task: dict[str, Any]) -> bool:
     await tasks.update(room=room, task_id=task_id, agent=AGENT, fencing_token=token,
                        refs=refs, extend_seconds=pause + LEASE_S)
     await task_wait.wait(room=room, task_id=task_id, agent=AGENT, fencing_token=token,
-                         until_seconds=pause, reason=f"приём передачи агентом {to}")
+                         until_seconds=max(task_wait.MIN_WAIT_S, pause), reason=f"приём передачи агентом {to}")
     log.info("dispatcher: %s предложена %s, жду handoff_accept %d с", task_id, to, pause)
     return True
 
@@ -275,7 +275,7 @@ async def _offer_lapsed(task: dict[str, Any]) -> bool:
     await tasks.update(room=room, task_id=task_id, agent=AGENT, fencing_token=token,
                        refs=refs, extend_seconds=pause + LEASE_S)
     await task_wait.wait(room=room, task_id=task_id, agent=AGENT, fencing_token=token,
-                         until_seconds=pause, reason=f"повтор передачи, попытка {attempts}")
+                         until_seconds=max(task_wait.MIN_WAIT_S, pause), reason=f"повтор передачи, попытка {attempts}")
     return True
 
 
