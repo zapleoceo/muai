@@ -13,7 +13,7 @@ from vera_shared.db.models_department import DepartmentCallRow as Call
 from vera_shared.db.models_department import DepartmentRunRow as Run
 from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.llm.agent_registry import CATALOG
-from vera_shared.timeutil import parse_iso_naive
+from vera_shared.room.run_spans import work_spans
 
 from dashboard.console.financier.tables import runs_table
 from dashboard.console.office_telemetry_timing import agent_label
@@ -29,16 +29,6 @@ MAX_RUNS = 10_000
 LOOKBACK = timedelta(days=1)  # a run started before the period may end inside it
 _SENT = ("sent", "accepted", "unconfirmed", "done", "error")
 _PLACED = "broker: прогон % поставлен%"  # the submission itself, not a sign of work
-
-
-def work_spans(raw: Any) -> tuple[tuple[datetime, datetime], ...]:
-    """Stored work boundaries. Anything incomplete or out of order means that the time is unknown."""
-    try:
-        spans = tuple((parse_iso_naive(began), parse_iso_naive(end)) for began, end in raw or ())
-        points = [point for span in spans for point in span]
-        return spans if points == sorted(points) else ()
-    except (AttributeError, TypeError, ValueError):
-        return ()
 
 
 async def _broker(

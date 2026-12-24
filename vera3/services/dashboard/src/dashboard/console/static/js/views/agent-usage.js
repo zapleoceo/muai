@@ -5,7 +5,7 @@ const dimensions = { agent: "Агенты", task: "Карточки", operation:
 const tiles = { usd:"Списано", paid:"Платные токены", free:"Бесплатные токены",
   subscription:"По подписке", unknown:"Тариф неизвестен", calls:"Запросы" };
 const measures = { ...tiles, subscription:"Токены по подписке", unknown:"Токены без тарифа",
-  cache:"Токены из кэша", tokens:"Все токены", work_ms:"Владение карточками", latency_ms:"Время запросов", repeats:"Повторы" };
+  cache:"Токены из кэша", tokens:"Все токены", work_ms:"Подтверждённая работа", held_ms:"Владение карточками", latency_ms:"Время запросов", repeats:"Повторы" };
 const tariffs = ["paid","free","subscription","unknown"];
 const operations = {
   "office.draft":"Подготовка текста", "office.translate":"Перевод", "office.tool-choice":"Выбор инструмента", "office-work": "Владение карточками", "office-run": "Запуск исполнителя", "office-session": "Сессия в приложении", "server-dispatcher": "Разбор D1",
@@ -31,7 +31,7 @@ function duration(ms) {
   return min < 60 ? min + " мин " + Math.floor(ms%60000/1000) + " с" : number(Math.floor(min / 60)) + " ч " + min % 60 + " мин";
 }
 const counters = ["cache_hits","cache_input","cache_matched","calls","measured","timed","priced","cached","repeats","repeat_tokens","repeat_usd",
-  "repeat_priced","input","output","cache","usd","work_ms","latency_ms","failed"];
+  "repeat_priced","input","output","cache","usd","work_ms","held_ms","unknown_ms","latency_ms","failed"];
 // Older responses can include estimates. Accept amounts only for confirmed paid calls.
 function receipt(row) {
   const billing = tariffs.includes(row.billing) ? row.billing : "unknown";
@@ -53,7 +53,9 @@ function sum(rows) {
 }
 function format(total, metric) {
   if (!total) return "—";
-  if (metric === "work_ms") return total.work_ms ? duration(total.work_ms) : "—";
+  if (metric === "held_ms") return total.held_ms ? duration(total.held_ms) + (total.unknown_ms ? "*" : "") : "—";
+  // Without recorded runs the work is unknown, and a part of the holding without them makes it a lower bound.
+  if (metric === "work_ms") return total.work_ms ? duration(total.work_ms) + (total.work_ms < total.held_ms + total.unknown_ms ? "*" : "") : "—";
   if (!total.calls) return "—";
   if (metric === "usd") {
     if (!total.priced) return "—";
@@ -169,10 +171,11 @@ export function agentUsage(root) {
       return h("button",{type:"button",onclick:()=>{selected[field]=r.key;render();}},
         box("au-line",h("b",{},label(field,r.key)),h("strong",{},format(r,metric))),
         box("au-scale",h("i",{style:"width:"+width+"%"})),
-        h("small",{},[format(r,"tokens")+" ток.",format(r,"work_ms")+" владения",format(r,"latency_ms")+" запросов",
+        h("small",{},[format(r,"tokens")+" ток.",format(r,"work_ms")+" работы",format(r,"held_ms")+" владения",format(r,"latency_ms")+" запросов",
           format(r,"usd"),number(r.calls)+" выз."].join(" · ")));
     }));
     const coverage = [];
+    if (total.unknown_ms) coverage.push("Неизвестно, чем заняты карточки после молча кончившейся аренды · "+duration(total.unknown_ms));
     if (total.paidCalls > total.priced) coverage.push("Платных запросов без суммы · "+number(total.paidCalls-total.priced));
     if (total.unknownCalls) coverage.push("Без подтверждения тарифа · "+number(total.unknownCalls));
     if (total.measured < total.calls) coverage.push("Без полного счёта токенов · "+number(total.calls-total.measured));
@@ -191,7 +194,7 @@ export function agentUsage(root) {
         limit < group.length && button("Показать ещё",()=>{limit+=20;render();},"au-link"),
         h("h3",{},"Где проверить расходы"),reviews(rows)),
       h("small",{},"* Частичные данные. Прочерк означает отсутствие измерения. Кэш входит во входные токены. Доля учитывает только запросы с полными счётчиками вне сборных запусков Офиса. "+
-        "Владение: начатая карточка у исполнителя, без пауз и ожиданий. Это не доказанная работа. Время запросов показано отдельно. "+
+        "Подтверждённая работа: от отмеченного начала до отмеченного конца прогона. Владение: начатая карточка у исполнителя без пауз и ожиданий, это не доказанная работа. Время запросов показано отдельно. "+
         "Без точной связи с карточкой вызов остаётся в общей статистике. Для сеансов без квитанций токены неизвестны."));
   }
   async function load() {

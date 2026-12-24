@@ -18,7 +18,7 @@ from vera_shared.inbox.repo import event_task_links
 from vera_shared.llm.employee_roles import ROLES, role_for_tool
 from vera_shared.llm.usage_receipts import billing_evidence
 from vera_shared.office.intake_common import office_room
-from vera_shared.room.intervals import build_segments
+from vera_shared.room.intervals import UNKNOWN, WORK, build_segments
 from vera_shared.room.work_start import start_marks
 from vera_shared.timeutil import utc_naive_now
 
@@ -72,6 +72,8 @@ def _bucket(key: tuple[str, ...], billing: str = "unknown") -> Row:
         "cache": 0,
         "usd": 0.0,
         "work_ms": 0,
+        "held_ms": 0,
+        "unknown_ms": 0,
         "latency_ms": 0,
     }
 
@@ -136,7 +138,7 @@ class _Report:
     def work(self, task_id: str, events: list[Any], start: datetime, now: datetime,
              lease_until: datetime | None) -> None:
         for span in build_segments(events, now=now, lease_until=lease_until):
-            if not span.holding:
+            if not span.holding and span.kind != UNKNOWN:
                 continue
             at, stop = max(span.start, start), min(span.end, now)
             agent = self.label(span.session) or self.label(span.agent) or "Без агента"
@@ -144,7 +146,9 @@ class _Report:
                 tomorrow = (at + self.offset).date() + timedelta(days=1)
                 end = min(stop, datetime.combine(tomorrow, time.min) - self.offset)
                 row = self.row(at, agent, self.label(task_id), "office-work")
-                row["work_ms"] += round((end - at).total_seconds() * 1000)
+                spent = round((end - at).total_seconds() * 1000)
+                row["held_ms" if span.holding else "unknown_ms"] += spent
+                row["work_ms"] += spent * (span.kind == WORK)
                 at = end
 
 
@@ -171,14 +175,14 @@ async def _work(db: AsyncSession, report: _Report, start: datetime, now: datetim
     current = None
     lease = None
     async for batch in stream.partitions(2000):
-        for task_id, agent, session, kind, at, wait_s, until, fence, given, confirmed, run in batch:
+        for task_id, agent, session, kind, at, wait_s, until, fence, given, confirmed, run, work in batch:
             if group and task_id != current:
                 report.work(current, group, start, now, lease)
                 group = []
             current, lease = task_id, until
             data = {"until_seconds": wait_s} if wait_s is not None else None
             group.append(SimpleNamespace(agent=agent, session=session, kind=kind, at=at, data=data,
-                                         fencing_token=fence, batch=given, confirmed=confirmed, run=run))
+                                         fencing_token=fence, batch=given, confirmed=confirmed, run=run, work=work))
     if group:
         report.work(current, group, start, now, lease)
 

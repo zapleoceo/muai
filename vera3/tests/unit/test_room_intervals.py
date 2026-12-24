@@ -23,36 +23,36 @@ def spans(segs):
 
 def test_claim_progress_release():
     segs = build_segments([ev(0, "claimed"), ev(10, "progress"), ev(30, "released")], now=NOW)
-    assert spans(segs) == [("work", 0, 30)]
+    assert spans(segs) == [("held", 0, 30)]
 
 
 def test_rebind_opens_the_lane_of_the_new_session():
     segs = build_segments([ev(0, "claimed"), ev(10, "rebind", session="s2"),
                            ev(30, "released", session="s2")], now=NOW)
-    assert ("work", 10, 30) in spans([s for s in segs if s.session == "s2"])
+    assert ("held", 10, 30) in spans([s for s in segs if s.session == "s2"])
 
 
-def test_metadata_edit_does_not_open_work():
+def test_metadata_edit_does_not_open_a_lane():
     events = [ev(0, "claimed"), ev(10, "released"), ev(20, "metadata_updated")]
-    assert spans(build_segments(events, now=NOW)) == [("work", 0, 10)]
+    assert spans(build_segments(events, now=NOW)) == [("held", 0, 10)]
 
 
 def test_pause_resume():
     segs = build_segments([ev(0, "claimed"), ev(10, "paused"), ev(20, "progress"),
                            ev(30, "resumed"), ev(40, "done")], now=NOW)
-    assert spans(segs) == [("work", 0, 10), ("paused", 10, 30), ("work", 30, 40)]
+    assert spans(segs) == [("held", 0, 10), ("paused", 10, 30), ("held", 30, 40)]
 
 
 def test_question_until_ack():
     segs = build_segments([ev(0, "claimed"), ev(10, "question"), ev(15, "answered", agent=None),
                            ev(25, "ack_answer"), ev(25, "unblocked"), ev(30, "released")], now=NOW)
-    assert spans(segs) == [("work", 0, 10), ("blocked", 10, 25), ("work", 25, 30)]
+    assert spans(segs) == [("held", 0, 10), ("blocked", 10, 25), ("held", 25, 30)]
 
 
 def test_lease_expired_without_release():
     segs = build_segments([ev(0, "claimed"), ev(5, "heartbeat"),
                            ev(60, "lease_expired", agent=None)], now=NOW)
-    assert spans(segs) == [("work", 0, 60)]
+    assert spans(segs) == [("held", 0, 5), ("unknown", 5, 60)]
 
 
 def test_open_live_lease_ends_at_now():
@@ -63,8 +63,8 @@ def test_open_live_lease_ends_at_now():
 def test_open_dead_lease_ends_at_lease_until():
     events = [ev(0, "claimed"), ev(10, "heartbeat")]
     segs = build_segments(events, now=NOW, lease_until=T0 + timedelta(minutes=40))
-    assert spans(segs) == [("work", 0, 40)]
-    assert spans(build_segments(events, now=NOW)) == [("work", 0, 10)]
+    assert spans(segs) == [("held", 0, 10), ("unknown", 10, 40)]
+    assert spans(build_segments(events, now=NOW)) == [("held", 0, 10)]
 
 
 def test_no_events_no_bars():
@@ -74,8 +74,8 @@ def test_no_events_no_bars():
 def test_waiting_cap_then_unknown_gap():
     segs = build_segments([ev(0, "claimed"), ev(5, "waiting", data={"until_seconds": 600}),
                            ev(60, "progress"), ev(70, "released")], now=NOW)
-    assert spans(segs) == [("work", 0, 5), ("waiting", 5, 15), ("unknown", 15, 60),
-                           ("work", 60, 70)]
+    assert spans(segs) == [("held", 0, 5), ("waiting", 5, 15), ("unknown", 15, 60),
+                           ("held", 60, 70)]
 
 
 def test_new_claim_closes_other_lane():
@@ -86,10 +86,10 @@ def test_new_claim_closes_other_lane():
         ("codex", T0 + timedelta(minutes=20), T0 + timedelta(minutes=30))]
 
 
-def test_update_blocked_sequence_draws_block_not_work():
+def test_update_blocked_sequence_draws_block_not_holding():
     segs = build_segments([ev(0, "claimed"), ev(10, "blocked"), ev(10, "progress"),
                            ev(20, "unblocked"), ev(20, "progress"), ev(30, "released")], now=NOW)
-    assert spans(segs) == [("work", 0, 10), ("blocked", 10, 20), ("work", 20, 30)]
+    assert spans(segs) == [("held", 0, 10), ("blocked", 10, 20), ("held", 20, 30)]
 
 
 def given(minutes, kind="claimed", fence=1, batch="b1", session="s1"):
@@ -108,9 +108,9 @@ def test_a_card_of_a_batch_is_in_reserve_until_the_mark():
     for kind in ("progress", "metadata_updated"):
         assert spans(build_segments([given(0), ev(5, "heartbeat"), mark(20, kind), mark(50)], **LIVE)) == [
             ("reserved", 0, 20), ("held", 20, 240)]
-    # a mark under another lease, and the same events of a card taken alone
+    # a mark under another lease, and the same report about a card taken alone: in hand, no proof of work
     assert spans(build_segments([given(0), mark(20, "metadata_updated", fence=9)], **LIVE)) == [("reserved", 0, 240)]
-    assert spans(build_segments([given(0, batch=None), mark(20)], **LIVE)) == [("work", 0, 240)]
+    assert spans(build_segments([given(0, batch=None), mark(20)], **LIVE)) == [("held", 0, 240)]
 
 
 def test_a_pause_of_a_reserved_card_ends_in_reserve_and_of_a_started_one_in_work():
@@ -119,14 +119,14 @@ def test_a_pause_of_a_reserved_card_ends_in_reserve_and_of_a_started_one_in_work
     assert spans(build_segments([given(0), mark(5), *pause], **LIVE)) == [
         ("reserved", 0, 5), ("held", 5, 10), ("paused", 10, 30), ("held", 30, 240)]
     owner = [ev(10, "paused", agent="owner", session=""), ev(30, "resumed", agent="owner", session="")]
-    assert [s.agent for s in build_segments([given(0), mark(5), *owner], **LIVE) if s.kind in ("work", "held")] == ["claude"]
+    assert [s.agent for s in build_segments([given(0), mark(5), *owner], **LIVE) if s.kind in ("held", "held")] == ["claude"]
 
 
 def test_a_return_ends_the_bar_and_a_later_lease_is_judged_on_its_own():
     events = [given(0), mark(10), ev(20, "released"), given(60, fence=2, batch="b2", session="s2")]
     assert spans(build_segments(events, **LIVE)) == [("reserved", 0, 10), ("held", 10, 20), ("reserved", 60, 240)]
     events[-1] = given(60, fence=2, batch=None, session="s2")
-    assert spans(build_segments(events, **LIVE))[-1] == ("work", 60, 240)
+    assert spans(build_segments(events, **LIVE))[-1] == ("held", 60, 240)
 
 
 def test_a_reconnect_moves_the_card_to_the_new_session():
@@ -146,7 +146,7 @@ def test_an_unknown_end_of_work_is_not_drawn_as_work():
     assert spans(build_segments([*started, lost], now=NOW)) == silent
     assert spans(build_segments([*started, given(60, fence=2, batch="b2", session="s2")], **LIVE))[:3] == silent
     alone = [given(0, batch=None), mark(10), mark(40)]
-    assert spans(build_segments(alone, now=NOW, lease_until=T0 + timedelta(minutes=60))) == [("work", 0, 60)]
+    assert spans(build_segments(alone, now=NOW, lease_until=T0 + timedelta(minutes=60))) == [("held", 0, 40), ("unknown", 40, 60)]
 
 
 def run(minutes, state, fence=1, session="s1"):
@@ -173,7 +173,9 @@ def test_work_is_only_between_the_marks_of_a_run(batch, before):
 def test_a_run_without_an_end_is_unknown(batch):
     first = [given(0, batch=batch), run(10, "start")]
     segs = build_segments(first, **LIVE)
-    assert spans(segs)[1:] == [("unknown", 10, 240)] and segs[-1].unfinished and segs[-1].holding
+    assert spans(segs)[1:] == [("running", 10, 240)] and segs[-1].unfinished and segs[-1].holding
+    # the lease is over and nobody told the end
+    assert spans(build_segments(first, now=NOW, lease_until=T0 + timedelta(minutes=60)))[1:] == [("unknown", 10, 60)]
     assert spans(build_segments([*first, ev(60, "released")], now=NOW))[1:] == [("unknown", 10, 60)]
     # the next lease does not close it, whoever has it
     for session in ("s1", "s2"):
@@ -189,9 +191,8 @@ def test_a_run_without_an_end_is_unknown(batch):
 def test_a_stop_of_another_lease_ends_nothing(batch):
     late = [given(0, batch=batch), run(10, "start"), given(30, fence=2, batch=batch), run(40, "start", 2), run(50, "stop", 1)]
     assert "work" not in {kind for kind, *_ in spans(build_segments(late, **LIVE))}
-    # neither does a foreign mark make a card measured
-    alone = [given(0, batch=None), run(10, "start", 9), run(20, "stop", 9)]
-    assert spans(build_segments(alone, **LIVE)) == [("work", 0, 240)]
+    foreign = [given(0, batch=batch), run(10, "start", 9), run(20, "stop", 9)]
+    assert spans(build_segments(foreign, **LIVE)) == [("reserved" if batch else "held", 0, 240)]
 
 
 @pytest.mark.parametrize("batch", ["b1", None])
@@ -218,14 +219,61 @@ def test_the_owner_does_not_stretch_the_work_of_a_silent_card(kind, begin):
     owner = [ev(60, kind, agent="owner", session=""), ev(240, "metadata_updated", agent="owner", session="")]
     for batch in ("b1", None):
         first = [given(0, batch=batch), begin(10)]
-        if batch or getattr(first[1], "run", None):
-            for events in (owner[:1], owner):
-                segs = build_segments([*first, *events], now=NOW)
-                last = 240 if kind == "metadata_updated" and len(events) == 2 else 60
-                assert spans(segs)[1:] == [("unknown", 10, last)] and not segs[-1].holding
-    # a card without a batch and without runs is as it was
-    assert spans(build_segments([given(0, batch=None), mark(10), *owner], now=NOW)) == [("work", 0, 240)]
+        for events in (owner[:1], owner):
+            segs = build_segments([*first, *events], now=NOW)
+            last = 240 if kind == "metadata_updated" and len(events) == 2 else 60
+            assert spans(segs)[1:] == [("unknown", 10, last)] and not segs[-1].holding
+
+
+def test_without_marks_there_is_no_work_at_all():
+    """A claim, two idle hours and a report: nothing here proves work, in old records too."""
+    for events in ([ev(0, "claimed"), ev(120, "progress"), ev(130, "done")],
+                   [given(0, batch=None), mark(120), ev(125, "paused"), ev(128, "resumed"), ev(130, "released")]):
+        segs = build_segments(events, now=NOW)
+        assert "work" not in {s.kind for s in segs} and "held" in {s.kind for s in segs}
+
+
+def other(event):
+    return SimpleNamespace(**{**vars(event), "agent": "codex"})
+
+
+def test_a_run_does_not_cross_a_handoff():
+    first = [given(0, batch=None), run(10, "start")]
+    taken = other(given(30, "handoff_accept", 2, None, "s2"))
+    after = [other(run(40, "stop", 2, "s2")), other(ev(60, "released", session="s2"))]
+    segs = build_segments([*first, taken, *after], now=NOW)
+    assert spans(segs) == [("held", 0, 10), ("unknown", 10, 30), ("held", 30, 60)]
+    assert [s.agent for s in segs] == ["claude", "claude", "codex"]
+
+
+def test_a_run_of_another_agent_is_not_the_work_of_the_holder():
+    strange = [other(run(10, "start")), other(run(20, "stop"))]
+    assert spans(build_segments([given(0, batch=None), *strange, ev(60, "released")], now=NOW)) == [("held", 0, 60)]
+    # it does not end a run of the holder either
+    mixed = [given(0, batch=None), run(5, "start"), *strange, run(30, "stop"), ev(60, "released")]
+    assert spans(build_segments(mixed, now=NOW)) == [("held", 0, 5), ("work", 5, 30), ("held", 30, 60)]
+
+
+def test_the_pause_of_the_owner_does_not_become_work():
+    held = [given(0, batch=None), ev(5, "paused", agent="owner", session=""), run(10, "start"), run(20, "stop"), ev(60, "released")]
+    segs = build_segments(held, now=NOW)
+    assert [(s.agent, *spans([s])[0]) for s in segs if s.kind == "work"] == [("claude", "work", 10, 20)]
+    assert [spans([s])[0] for s in segs if s.agent == "owner"] == [("paused", 5, 60)]
+
+
+def broker(minutes, *work, fence=1):
+    """The result of a Broker run brings the boundaries of its work by the clock of the Broker."""
+    raw = [[f"{(T0 + timedelta(minutes=at)).isoformat()}+00:00" for at in span] for span in work]
+    return SimpleNamespace(**vars(mark(minutes, fence=fence)), work=raw or None)
+
+
+def test_a_broker_run_is_work_between_its_boundaries():
+    alone = given(0, batch=None)
+    assert spans(build_segments([alone, broker(2), broker(60, (10, 20), (40, 50)), ev(70, "done")], now=NOW)) == [
+        ("held", 0, 10), ("work", 10, 20), ("held", 20, 40), ("work", 40, 50), ("held", 50, 70)]
+    for bad in (broker(60, (20, 10)), broker(60, (10, 20), fence=7), broker(60)):
+        assert spans(build_segments([alone, bad, ev(70, "done")], now=NOW)) == [("held", 0, 70)]
 
 
 def test_kinds_are_known():
-    assert len(set(SEGMENT_KINDS)) == 8
+    assert len(set(SEGMENT_KINDS)) == 9

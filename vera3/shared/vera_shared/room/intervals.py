@@ -3,18 +3,18 @@
 Берутся только метки событий, `lease_until` и `now`; прошлое не достраивается.
 Дорожка (lane) — пара агент+сессия. Событие без агента (`lease_expired`) закрывает все
 открытые дорожки. `claimed` и `handoff_accept` закрывают чужие открытые дорожки.
-Состояние меняют: claimed/resumed/unblocked/handoff_accept/ack_answer -> work;
-paused, review, blocked/question, waiting; progress/heartbeat/rebind лишь открывают work, если
+Состояние меняют: claimed/resumed/unblocked/handoff_accept/ack_answer -> held (карточка на руках);
+paused, review, blocked/question, waiting; progress/heartbeat/rebind лишь открывают held, если
 дорожка пуста или срок waiting истёк, и не выводят из паузы, проверки и блока. released/done/lease_expired закрывают.
 Конец открытого отрезка: аренда жива (`lease_until > now`) — `now`, иначе `lease_until`,
 если он позже начала, иначе последнее событие (нулевой отрезок отбрасывается). `waiting`
 режется по `until_seconds` из `data`; провал между этим сроком и следующим событием той же
-дорожки — `unknown` (единственное место, где он рисуется).
-Владение и работа различаются, когда карточка выдана вместе с другими (`batch` у взятия) или за это владение сессия
-отметила начало своего прогона (`run_spans`). Тогда `work` только от записанного начала до записанного конца. Остальное
-время начатой карточки `held`, прогон без конца `unknown`. Карточка из пачки до первой отметки (`work_start`) `reserved`.
+дорожки — `unknown`.
+Аренда не доказывает работу. `work` это только записанные прогоны (`run_spans`): от начала до конца. Прогон без конца
+`running`, пока аренда жива, потом `unknown`. Без отметок о прогоне работы 0, это верно для любой карточки и старых записей.
+Карточка, выданная вместе с другими (`batch` у взятия), до первой отметки (`work_start`) `reserved`.
 Если аренда кончилась молча или её снял владелец, после последнего события исполнителя `unknown`.
-Без колонок `start_marks` правило не действует.
+События приходят с колонками `start_marks`.
 Пустые продления аренды в журнал не пишутся, `heartbeat` есть только у продления, которое меняет
 сессию держателя или приходит первым после срока waiting (`task_lease.renewal_note`).
 """
@@ -34,12 +34,12 @@ from vera_shared.room.run_spans import (
     read_runs,
 )
 
-WORK, PAUSED, REVIEW, BLOCKED, WAITING, UNKNOWN, RESERVED, HELD = (
-    "work", "paused", "review", "blocked", "waiting", "unknown", "reserved", "held")
-SEGMENT_KINDS = (WORK, PAUSED, REVIEW, BLOCKED, WAITING, UNKNOWN, RESERVED, HELD)
+WORK, PAUSED, REVIEW, BLOCKED, WAITING, UNKNOWN, RESERVED, HELD, RUNNING = (
+    "work", "paused", "review", "blocked", "waiting", "unknown", "reserved", "held", "running")
+SEGMENT_KINDS = (WORK, PAUSED, REVIEW, BLOCKED, WAITING, UNKNOWN, RESERVED, HELD, RUNNING)
 
-_TO_WORK = {"claimed", "resumed", "unblocked", "handoff_accept", "ack_answer"}
-_OPEN_WORK = {"progress", "heartbeat", "rebind"}
+_TO_HAND = {"claimed", "resumed", "unblocked", "handoff_accept", "ack_answer"}
+_OPEN_HAND = {"progress", "heartbeat", "rebind"}
 _STATE = {"paused": PAUSED, "review": REVIEW, "blocked": BLOCKED, "question": BLOCKED,
           "waiting": WAITING}
 
@@ -58,7 +58,7 @@ class Segment:
     @property
     def holding(self) -> bool:
         """Time a started card was in hand without a stop. Not a proof of work."""
-        return self.kind in (WORK, HELD) or self.unfinished
+        return self.kind in (WORK, HELD, RUNNING) or self.unfinished
 
 
 @dataclass
@@ -80,21 +80,16 @@ class _Builder:
         self.out: list[Segment] = []
         self.open: dict[_Lane, _Open] = {}
         self.gap_from: dict[_Lane, datetime] = {}
-        # the lease in force. Only a card of a batch or one with a recorded run is `tracked`
+        # the lease in force
         self.batch: str | None = None
-        self.measured = False
         self.fence: int | None = None
         self.holder: str | None = None
         self.seen: datetime | None = None  # the last event of the holder
         self.begun: set[str] = set()  # batches in which the start is confirmed
 
-    @property
-    def tracked(self) -> bool:
-        return self.measured or self.batch is not None
-
     def lease(self, lane: _Lane, e: Any) -> None:
         self.batch, self.fence, self.holder = getattr(e, "batch", None), getattr(e, "fencing_token", None), e.agent
-        if self.tracked and e.kind == "rebind":
+        if e.kind == "rebind":
             # the same work goes on under a new session, a pause included
             for other in [x for x in self.open if x != lane]:
                 cur = self.open[other]
@@ -102,12 +97,12 @@ class _Builder:
                 self.open.setdefault(lane, _Open(cur.kind, e.at, cur.cap))
 
     def confirms(self, e: Any) -> bool:
-        return bool(self.tracked and getattr(e, "confirmed", False) and e.fencing_token == self.fence)
+        return bool(self.holder and getattr(e, "confirmed", False) and e.fencing_token == self.fence)
 
     def lost(self, lane: _Lane, at: datetime) -> None:
         """The lease ran out in silence: what went on after the last sign of the holder is not known."""
         cur = self.open.get(lane)
-        if cur and self.tracked and cur.kind == HELD and self.seen and self.seen < at:
+        if cur and cur.kind == HELD and self.seen and self.seen < at:
             self.close(lane, max(self.seen, cur.start))
             self.add(lane, UNKNOWN, max(self.seen, cur.start), at)
         else:
@@ -133,16 +128,16 @@ class _Builder:
         self.open[lane] = _Open(kind, e.at, _cap(e) if kind == WAITING else None)
 
 
-def _apply(b: _Builder, e: Any, measured: bool) -> None:
-    if e.kind in TAKEN_AWAY and b.tracked:
+def _apply(b: _Builder, e: Any) -> None:
+    if e.kind in TAKEN_AWAY:
         for lane in list(b.open):
             (b.close if e.agent == b.holder else b.lost)(lane, e.at)
-        b.batch, b.measured = None, False
+        b.batch = b.fence = b.holder = None
         return
     if e.kind in LEFT:
         for lane in ([(e.agent, e.session or "")] if e.agent else list(b.open)):
             (b.lost if e.kind == "lease_expired" else b.close)(lane, e.at)
-        b.batch, b.measured = None, False
+        b.batch = b.fence = b.holder = None
         return
     if not e.agent:
         return
@@ -150,7 +145,6 @@ def _apply(b: _Builder, e: Any, measured: bool) -> None:
     if e.kind in TAKEN:
         for other in [x for x in b.open if x != lane]:
             (b.lost if e.kind == "claimed" else b.close)(other, e.at)
-        b.measured = measured
     if e.kind in LEASES:
         b.lease(lane, e)
     if e.agent == b.holder:
@@ -158,11 +152,11 @@ def _apply(b: _Builder, e: Any, measured: bool) -> None:
     if (confirmed := b.confirms(e)) and b.batch:
         b.begun.add(b.batch)
     cur = b.open.get(lane)
-    target = WORK if e.kind in _TO_WORK else _STATE.get(e.kind)
-    if target is None and (e.kind in _OPEN_WORK or confirmed) and (
+    target = HELD if e.kind in _TO_HAND else _STATE.get(e.kind)
+    if target is None and (e.kind in _OPEN_HAND or confirmed) and (
             cur is None or cur.kind == RESERVED or (cur.kind == WAITING and cur.cap and e.at >= cur.cap)):
-        target = WORK
-    if target == WORK and b.tracked:
+        target = HELD
+    if target == HELD:
         if e.agent != b.holder:  # the owner lets the card go on, he does not do the work
             b.close(lane, e.at)
             return
@@ -174,14 +168,15 @@ def _apply(b: _Builder, e: Any, measured: bool) -> None:
     b.start(lane, target, e)
 
 
-def _with_runs(seg: Segment, runs: list[RunSpan]) -> Iterable[Segment]:
+def _with_runs(seg: Segment, runs: list[RunSpan], live: bool) -> Iterable[Segment]:
     """Runs over the holding. The later fact wins: a run lifts an earlier pause, a pause noted during it stays."""
-    mine = [r for r in runs if r.agent == seg.agent and (seg.kind == HELD or seg.start < r.start)]
+    mine = [r for r in runs if r.agent == seg.agent and (seg.kind == HELD or seg.start < r.start
+                                                      or (r.stopped and seg.kind == UNKNOWN))]
     edges = {at for r in mine for at in (r.start, r.end) if at and seg.start < at < seg.end}
     at = seg.start
     for end in sorted({*edges, seg.end}):
         run = next((r for r in mine if r.covers(at)), None)
-        kind = seg.kind if run is None else WORK if run.stopped else UNKNOWN
+        kind = seg.kind if run is None else WORK if run.stopped else RUNNING if live and run.end is None else UNKNOWN
         yield replace(seg, kind=kind, start=at, end=end, unfinished=run is not None and not run.stopped)
         at = end
 
@@ -192,9 +187,9 @@ def build_segments(events: Iterable[Any], *, now: datetime,
     b = _Builder()
     last: datetime | None = None
     events = list(events)
-    runs, measured = read_runs(events)
-    for place, e in enumerate(events):
-        _apply(b, e, place in measured)
+    runs = read_runs(events)
+    for e in events:
+        _apply(b, e)
         last = e.at
     live = lease_until is not None and lease_until > now
     for lane, cur in list(b.open.items()):
@@ -204,5 +199,5 @@ def build_segments(events: Iterable[Any], *, now: datetime,
             b.lost(lane, lease_until)
         else:
             b.lost(lane, last or cur.start)
-    out = [part for seg in b.out for part in _with_runs(seg, runs)] if runs else b.out
+    out = [part for seg in b.out for part in _with_runs(seg, runs, live)] if runs else b.out
     return sorted(out, key=lambda s: (s.start, s.agent, s.session))

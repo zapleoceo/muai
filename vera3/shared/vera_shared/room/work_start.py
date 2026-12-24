@@ -22,4 +22,5 @@ def start_marks(event: Any) -> tuple[Any, ...]:
     """SQL columns `intervals` needs to tell reserve, holding and a recorded run apart."""
     return (event.fencing_token, case((event.kind.in_(CLAIMS), event.data[BATCH].as_string())).label("batch"),
             confirms_start(event).label("confirmed"),
-            case((event.kind == RUN_NOTE, event.data[RUN]["state"].as_string())).label("run"))
+            case((event.kind == RUN_NOTE, event.data[RUN]["state"].as_string())).label("run"),
+            case((event.kind == REPORT, event.data["broker_run"]["work"])).label("work"))

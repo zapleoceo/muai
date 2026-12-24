@@ -73,7 +73,15 @@ def card(status="in_progress", hours=1.0, **extra):
 def event(seconds, kind, **data):
     agent = "dot"
     return RoomTaskEventRow(room="main", task_id="est", kind=kind, agent=agent,
-                            session="s", data=data, at=ago(seconds))
+                            session="s", data=data, at=ago(seconds), fencing_token=1)
+
+
+def ran(began, ended, number=100):
+    """A finished run of the session: the only proof of work."""
+    marks = {"start": {"stage": "work"}, "stop": {"run_id": number, "usage": []}}
+    return [RoomTaskEventRow(id=number + place, room="main", task_id="est", kind="metadata_updated", agent="dot", session="s",
+                             at=ago(seconds), fencing_token=1, data={"session_run": {"state": state, "instance": "", **marks[state]}})
+            for place, (state, seconds) in enumerate((("start", began), ("stop", ended)))]
 
 
 async def view(sqlite_db, row, *events):
@@ -93,23 +101,54 @@ async def test_card_counts_work_and_keeps_waiting_apart(sqlite_db):
         event(1800, "handoff_offer", estimate_hours=9.0))
     assert result.first_hours == 2 and [p.hours for p in result.history] == [2, 1]
     assert result.history[1].reason == "half done"
-    assert result.remaining_seconds == 0 and result.ready_at is None
+    # an hour in hand without a run is not an hour of work: the estimate has nothing to be compared with
+    assert result.remaining_seconds is None and result.unmarked_seconds == 3600 and result.ready_at is None
     assert [(w.kind, w.seconds) for w in result.waits] == [("waiting", 1800)]
 
 
 async def test_ready_time_follows_the_remaining_work(sqlite_db):
     result = await view(
         sqlite_db, card(lease_until=NOW + timedelta(hours=1)),
-        event(900, "claimed", estimate_hours=1.0, previous_estimate_hours=None))
-    assert result.remaining_seconds == 2700
-    assert result.ready_at == NOW + timedelta(seconds=2700)
+        event(900, "claimed", estimate_hours=1.0, previous_estimate_hours=None), *ran(890, 10))
+    assert (result.remaining_seconds, result.unmarked_seconds) == (2720, 0)
+    assert result.ready_at == NOW + timedelta(seconds=2720)
+
+
+async def test_only_paired_runs_are_taken_off_the_estimate(sqlite_db):
+    """Two runs of ten minutes with a gap of twenty: 20 minutes of work and 20 unknown, so the rest is an upper bound."""
+    result = await view(
+        sqlite_db, card(lease_until=NOW + timedelta(hours=1)),
+        event(2400, "claimed", estimate_hours=1.0, previous_estimate_hours=None),
+        *ran(2400, 1800), *ran(600, 0, 200))
+    assert (result.remaining_seconds, result.unmarked_seconds, result.ready_at) == (2400, 1200, None)
+
+
+async def test_an_unfinished_run_is_not_taken_off_the_estimate(sqlite_db):
+    result = await view(
+        sqlite_db, card(lease_until=NOW + timedelta(hours=1)),
+        event(900, "claimed", estimate_hours=1.0, previous_estimate_hours=None), ran(890, 10)[0])
+    assert (result.remaining_seconds, result.unmarked_seconds, result.ready_at) == (None, 900, None)
+
+
+async def test_the_time_after_a_silent_lease_is_named_unknown(sqlite_db):
+    result = await view(
+        sqlite_db, card(lease_until=ago(1800)),
+        event(3600, "claimed", estimate_hours=1.0, previous_estimate_hours=None), *ran(3600, 3000))
+    assert (result.remaining_seconds, result.unmarked_seconds, result.ready_at) == (3000, 1200, None)
+
+
+async def test_a_fresh_estimate_is_the_whole_remainder(sqlite_db):
+    result = await view(
+        sqlite_db, card(lease_until=NOW + timedelta(hours=1)),
+        event(30, "claimed", estimate_hours=1.0, previous_estimate_hours=None))
+    assert result.remaining_seconds == 3600 and result.ready_at == NOW + timedelta(hours=1)
 
 
 async def test_ready_time_starts_after_a_known_wait(sqlite_db):
     until = NOW + timedelta(hours=2)
     result = await view(
         sqlite_db, card(lease_until=until, waiting_until=until),
-        event(900, "claimed", estimate_hours=1.0, previous_estimate_hours=None),
+        event(900, "claimed", estimate_hours=1.0, previous_estimate_hours=None), *ran(900, 1),
         event(0, "waiting", until_seconds=7200))
     assert result.ready_at == until + timedelta(seconds=result.remaining_seconds)
 

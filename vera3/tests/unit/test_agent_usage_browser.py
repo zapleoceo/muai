@@ -45,7 +45,7 @@ async def test_agent_usage_filters_and_charts(served, chromium, width, height):
                     "repeat_tokens": 270,
                 }
             )
-    rows.append({**_bucket((days[-1], "Review", "sample-15", "office-work", "")), "work_ms": 4500000})
+    rows.append({**_bucket((days[-1], "Review", "sample-15", "office-work", "")), "work_ms": 4500000, "held_ms": 9000000})
     for billing, tokens, agent, op in [
         ("free", 216, "Сортировка", "triage"),
         ("subscription", 380, "Embedding", "embed"),
@@ -106,7 +106,9 @@ async def test_agent_usage_filters_and_charts(served, chromium, width, height):
         await view.get_by_text("Сбросить", exact=True).click()
         await view.get_by_label("Агенты", exact=True).select_option("Review")
         await view.get_by_label("Показатель", exact=True).select_option("work_ms")
-        await expect(view.locator(".au-chart")).to_contain_text("1 ч 15 мин")
+        await expect(view.locator(".au-chart")).to_contain_text("1 ч 15 мин*")
+        await view.get_by_label("Показатель", exact=True).select_option("held_ms")
+        await expect(view.locator(".au-chart")).to_contain_text("2 ч 30 мин")
         await view.get_by_text("Сбросить", exact=True).click()
         await view.get_by_label("Карточки", exact=True).select_option("sample-12")
         await view.get_by_role("button", name="Операции", exact=True).click()

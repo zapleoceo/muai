@@ -176,16 +176,28 @@ class EstimateView(BaseModel):
     """Оценка собственной работы агента (docs/agent-room.md). Ожидание — отдельно."""
     closed: bool = False
     first_hours: float | None = None
-    remaining_seconds: int | None = None
+    remaining_seconds: int | None = None  # None: no recorded work to compare the estimate with
+    unmarked_seconds: int = 0  # in hand after the estimate without a record: the remainder is an upper bound
     ready_at: datetime | None = None
     waits: list[WaitTime] = []
     history: list[EstimatePoint] = []
 
 
+class HoldingView(BaseModel):
+    """`card_coverage.holding_row`: the time in hand, recorded work, waits and the rest. None is unknown."""
+    seconds: int
+    marked: int | None
+    waited: int
+    unmarked: int | None
+    at_least: bool
+
+
 class TaskCard(BaseModel):
     task_number: int | None = None
     performers: list[str] = []
-    work_seconds: int | None = None
+    work_seconds: int | None = None  # only recorded runs, None without one
+    work_partial: bool = False
+    holding: HoldingView | None = None
     tokens: int | None = None
     tokens_uncertain: bool = False
     estimate_hours: float | None = None
