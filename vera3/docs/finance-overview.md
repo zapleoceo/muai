@@ -7,8 +7,8 @@ posted to the ledger remain in history, including manually recorded accounts and
 A missing direct feed or unverified period is never treated as having no transactions.
 Mono's archive and Bybit candidates are flagged separately from postings. Mono can
 link to an existing ledger row only on verified provider/account/movement proof plus
-matching transaction facts. Amount alone never links. The other authorized Mono
-profile is shown in history but stays outside the personal chart. Use the older-history
+matching transaction facts. Amount alone never links. An authorized Mono
+connection that is not marked as the owner's money is shown in history but stays outside the personal chart. Use the older-history
 button for subsequent 500-record keyset pages; losing an old page on live refresh
 does not remove data. Partial extracts and exceptions remain in the review UI.
 
@@ -17,6 +17,14 @@ latest anchor or confirmed ledger movement; unanchored and estimated balances ca
 produce a certified total. The date of the balance and the latest successful source
 contact are separate fields. A balance shown as recorded is not independent evidence
 that all preceding bank movements arrived.
+
+## Transfers between own cards
+
+`own_transfers.fold` turns two statement rows into one `transfer` row (`account` → `target`, status `own_transfer`), so
+the history counts neither an expense nor an income. Each side is a `Leg`. The rule is the one the Financier uses,
+`explain_rules.own_transfer_pairs`: opposite sums in one currency on two own accounts, the only match within two hours, no more
+than five minutes apart, and no other purpose named by the bank. Held operations are not folded. A pair the owner
+refused (`own_transfer.refused`, found by `pair_key` and `deps_ledger.ids_by_hash`) stays two operations. Nothing is written.
 
 ## Balance lines
 
@@ -28,7 +36,7 @@ one thin line per own account, plus the personal total as a separate, thicker li
 Missing days break the line and are never interpolated; an estimated stretch is a separate
 dashed run, and the total has no value where any included account is unknown or estimated.
 An account the owner excluded from the total keeps its (dashed) line but is marked
-`in_total: false`. Accounts of the other Mono profile and ledger rows with another owner
+`in_total: false`. Accounts of a Mono connection that is not the owner's and ledger rows with another owner
 or payer never reach the chart. `overview.read` attaches `lines` to each currency group;
 it reads stored balances only and writes or syncs nothing.
 
