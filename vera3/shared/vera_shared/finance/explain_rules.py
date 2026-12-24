@@ -16,6 +16,7 @@ from decimal import Decimal
 from vera_shared.finance.recipient_name import identifies, recipient
 
 OWN_TRANSFER_WINDOW = timedelta(hours=2)
+CLOSE = timedelta(minutes=5)  # банк проводит обе стороны сразу; единственность проверяется шире, за два часа
 
 
 @dataclass(frozen=True)
@@ -95,6 +96,14 @@ def transfer_pairs(operations: Iterable[Tx]) -> dict[int, int]:
     found = {tx.id: pair.linked_tx_id for group in alike.values() for tx in group
              if (pair := transfer_candidate(tx, group))}
     return {one: other for one, other in found.items() if found.get(other) == one}
+
+
+def own_transfer_pairs(operations: Iterable[Tx]) -> dict[int, int]:
+    """Пары, похожие на перевод себе: взаимные, проведены почти сразу, другого смысла банк не назвал."""
+    known = {tx.id: tx for tx in operations}
+    return {one: other for one, other in transfer_pairs(known.values()).items()
+            if abs(known[one].at - known[other].at) <= CLOSE
+            and not any(names_other_purpose(known[side]) for side in (one, other))}
 
 
 def own_transfer(tx: Tx, others: Iterable[Tx], confirmed: Iterable[frozenset[int]] = ()) -> Explained | None:

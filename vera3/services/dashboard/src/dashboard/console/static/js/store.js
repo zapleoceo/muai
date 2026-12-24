@@ -262,7 +262,6 @@ function read(key, load, fresh = FRESH_MS) {
 export const invalidate = () => reads.clear();
 export const activeQueue = () => read("active", () => api.queue("active"));
 export const overviewData = () => read("overview", api.overview);
-export const pendingCancelData = () => read("pending-cancel", api.pendingCancellations);
 export const hubData = () => read("hub", api.hubStatus);
 export const daySla = () => read("sla", () => api.sla(1));
 export const ganttData = (period,offset=0) => read("desktop-gantt:" + period + ":" + offset, () => api.desktopGantt(period,offset), 20000);

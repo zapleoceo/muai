@@ -61,7 +61,7 @@ async def claim_incoming(db: AsyncSession, now: str) -> Delivery | None:
         item.body = {**item.body, "delivery": "manual"}
         item.body.pop("retry_at", None)
         return None
-    channel = {"gmail": "Gmail", "telegram": "Telegram", "whatsapp": "WhatsApp"}[event.source]
+    channel = {"gmail": "Gmail", "telegram": "Telegram", "whatsapp": "WhatsApp", "zalo": "Zalo"}[event.source]
     link = source_link(event)
     origin = f"Сообщение в Пульте — https://my.zapleo.com/#event:{ident}"
     if link:

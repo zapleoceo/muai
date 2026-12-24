@@ -20,7 +20,14 @@ from vera_shared.db.models_sources import (
 from vera_shared.events.visibility import HIDDEN_STATUS
 from vera_shared.telegram_accounts import SLOT, revoke_telegram_slot, telegram_slots
 
-from dashboard.console import direct_login, listener_devices, session, whatsapp, zalo
+from dashboard.console import (
+    direct_login,
+    listener_devices,
+    session,
+    whatsapp,
+    zalo,
+    zalo_personal,
+)
 from dashboard.console.cf_routes import require_console_origin
 from dashboard.console.inbox.sources import whatsapp_signal
 from dashboard.gmail_oauth_repo import list_gmail_mailboxes
@@ -30,6 +37,7 @@ from dashboard.source_state import can_disconnect, disconnect
 
 router = APIRouter(prefix="/console/api/connectors", dependencies=[Depends(session.require_console)])
 router.include_router(zalo.router)
+router.include_router(zalo_personal.router)
 _MODELS = {
     "telegram": TelegramSessionRow, "gmail": GmailAccountRow, "slack": SlackAuthRow,
     "instagram": InstagramSessionRow, "trello": TrelloBoardRow,
@@ -132,9 +140,11 @@ async def connector_list() -> list[dict]:
     # Источники независимы: ожидание приёмника WhatsApp (до 2 с) не должно складываться
     # с опросом таблиц остальных.
     catalog = [source for source in CATALOG if source.key in _MODELS]
-    *rows, wa, zalo_row, listeners = await asyncio.gather(
-        *map(_catalog_row, catalog), _whatsapp_row(), zalo.zalo_summary(), _listener_rows())
-    return listeners + [*rows, wa, zalo_row]
+    *rows, wa, zalo_row, personal, listeners = await asyncio.gather(
+        *map(_catalog_row, catalog), _whatsapp_row(), zalo.zalo_summary(), zalo_personal.rows(), _listener_rows())
+    if personal:
+        zalo_row = {**zalo_row, "personal": "separate"}
+    return listeners + [*rows, wa, *personal, zalo_row]
 
 
 class TelegramDisconnect(BaseModel):

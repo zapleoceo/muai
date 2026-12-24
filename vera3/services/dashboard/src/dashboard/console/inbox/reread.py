@@ -43,7 +43,7 @@ async def _examples(db, row, body, project, chats):
         Item.body["status"].as_string() == "answered",
         Event.source == row["source"], Event.account == row["account"], Event.triage_status != "hidden",
     ).order_by(Item.body["answered_at"].as_string().desc(), Item.id.desc())
-    if row["source"] in ("telegram", "whatsapp"):
+    if row["source"] in ("telegram", "whatsapp", "zalo"):
         query = query.where(cast(Event.metadata_["chat_id"].as_string(), String) == str(row["meta"]["chat_id"]))
     examples = []
     for old, meta in await db.execute(query):

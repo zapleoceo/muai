@@ -1,4 +1,4 @@
-"""Соседние сообщения найденного события — тот же чат telegram, slack или whatsapp,
+"""Соседние сообщения найденного события — тот же чат telegram, slack, whatsapp или zalo,
 та же цепочка письма gmail (`metadata.thread_id`).
 
 Поиск отдаёт отдельное сообщение, и на вопрос находится сам вопрос без ответа.
@@ -42,6 +42,9 @@ _SL_SOURCE = text("events.source = 'slack'")
 # Выражения совпадают с индексами 097: ix_events_wa_chat_time, ix_events_gmail_thread_time.
 _WA_SOURCE = text("events.source = 'whatsapp'")
 _WA_CHAT = "events.metadata->>'chat_id' = :wa_chat"
+# Личный Zalo — небольшой источник: хватает индекса (source, source_event_id).
+_ZL_SOURCE = text("events.source = 'zalo'")
+_ZL_CHAT = "events.metadata->>'chat_id' = :zl_chat"
 _GM_SOURCE = text("events.source = 'gmail'")
 _GM_THREAD = "events.metadata->>'thread_id' = :gm_thread"
 _SL_CHANNEL = "CAST(events.metadata->>'channel_id' AS TEXT) = :channel"
@@ -60,6 +63,8 @@ def chat_scope(source: str, meta: dict[str, Any]) -> list[ColumnElement] | None:
     """Условия «тот же чат» для события; None — у источника нет понятия чата."""
     if source == "whatsapp" and meta.get("chat_id"):
         return [_WA_SOURCE, text(_WA_CHAT).bindparams(wa_chat=str(meta["chat_id"]))]
+    if source == "zalo" and meta.get("chat_id"):
+        return [_ZL_SOURCE, text(_ZL_CHAT).bindparams(zl_chat=str(meta["chat_id"]))]
     if source == "gmail" and meta.get("thread_id"):
         return [_GM_SOURCE, text(_GM_THREAD).bindparams(gm_thread=str(meta["thread_id"]))]
     if source == "telegram" and meta.get("chat_id") is not None:

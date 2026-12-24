@@ -176,7 +176,7 @@ score, excerpt}], degraded}`. Скрытое событие для `/context/eve
 | `/api/sources/{key}/disconnect` | GET | owner cookie | Подтверждение отключения (`disconnect_confirm`): что именно погаснет и что события останутся |
 | `/api/sources/{key}/disconnect` | POST | owner cookie + same-origin | Погасить строки доступа источника (`disconnect_apply`). Секрет НЕ удаляется — шаг обратим. Требует `Sec-Fetch-Site: same-origin` или `Origin` = `Host` (`csrf.same_origin_or_403`); после гашения ведёт на `/sources#open={key}` |
 | `/entities/roster-sync` | POST | owner cookie + same-origin | Молчуны проектных групп → граф (`entities_roster_sync`): команда `sync_project_rosters` юзерботу. Кнопка — в пульте, «Дубли» |
-| `/office/hourly`, `/office/hourly/detail/{room}/{id}`, `/office/hourly/apply-cancellations` | GET, GET, POST | owner cookie (POST + same-origin) | Почасовая доска Офиса, см. `office-hourly.md` |
+| `/office/hourly`, `/office/hourly/detail/{room}/{id}` | GET | owner cookie | Почасовая доска Офиса, см. `office-hourly.md` |
 | `/tasks/{room}/{id}/{pause,resume,move/{action},broker-run/close,recover,start}` | POST | owner cookie + same-origin | Действия владельца (`tasks_owner_routes.py`): кнопки `/office/hourly` и ручное восстановление, см. `agent-room.md` |
 | `/ui/vera.css`, `/ui/vera.js` | GET | none | Статика дизайн-системы (`vera_css`, `vera_js`): адрес с `?v=<хэш>`, `Cache-Control: immutable`. Данных в них нет, поэтому без входа — ими оформлена и страница входа |
 | `/api/instagram/start` | GET | owner cookie | Instagram login form (`instagram_start_form`) |
