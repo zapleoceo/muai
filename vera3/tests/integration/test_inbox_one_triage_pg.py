@@ -8,6 +8,8 @@ from unittest.mock import AsyncMock
 import asyncpg
 import pytest
 import pytest_asyncio
+from ci_mail_kit import MAILBOX as CI_MAILBOX
+from ci_mail_kit import RUN, ci_letter
 from dashboard.console.inbox import (
     jobs,
     mark_read_permit,
@@ -20,6 +22,7 @@ from dashboard.console.inbox import (
 )
 from dashboard.console.studio_team import state as st
 from gmail_letter import MAILBOX, letter
+from office_mail_fake import FakeGithub, run_body
 from sqlalchemy.engine import make_url
 from vera_shared.db.engine import close_engine, init_engine
 from vera_shared.inbox.parity import mismatches
@@ -27,6 +30,7 @@ from vera_shared.inbox.wake import MEDIA, TRIAGE, wake
 from vera_shared.ingest import insert_events
 from vera_shared.ingest.gmail_ids import event_key
 from vera_shared.ingest.gmail_mark_read import MarkRead
+from vera_shared.office.mail_intake import ci_service
 from vera_shared.timeutil import utc_naive_now
 
 MIGRATIONS = Path(__file__).resolve().parents[2] / "infra/migrations"
@@ -126,6 +130,36 @@ async def test_mark_read_permit_reads_the_real_decision(one_triage, monkeypatch)
     await one_triage.execute("""UPDATE inbox_items SET reaction='needs_owner',
         kv_receipt = kv_receipt - 'dispatcher_reaction' WHERE source_ref=$1""", str(ident))
     assert await mark_read_permit.refusal(asked) == "decision_changed"
+
+
+@pytest.mark.asyncio
+async def test_mark_read_permit_after_a_checked_ci_failure(one_triage, monkeypatch):
+    """The mirror shows a linked failure as `assign`; the owner's reaction still withdraws the permit."""
+    monkeypatch.setenv("GMAIL_MARK_READ", "dry_run")
+    monkeypatch.setenv("OFFICE_MAIL_INTAKE", "on")
+    monkeypatch.setenv("OFFICE_MAIL_ACCOUNTS", CI_MAILBOX)
+    github, bound = FakeGithub(), []
+    github.runs[RUN] = run_body(RUN)
+    await ci_service.run_once(github.transport())
+    row, _ = ci_letter()
+    ident = await _event(event_key(CI_MAILBOX, "abc123"), source="gmail", account=CI_MAILBOX,
+                         content_text=row["content"], metadata=row["meta"], triage_status="done",
+                         importance=80, triage_metadata=row["triage"])
+    await rapid.process_event(await jobs.reserve(jobs.INPUT))
+
+    async def refusal():
+        receipt = await st.find(repo.RECEIPT, str(ident))
+        return await mark_read_permit.refusal(MarkRead(
+            event_id=ident, message_id="abc123", account=CI_MAILBOX,
+            decision=mark_read_permit.stamp(receipt)))
+
+    assert await refusal() == "not_admitted"  # still pending
+    await ci_service.run_once(github.transport(), on_bound=bound.append)
+    assert bound == [ident] and (await marks.marks([ident]))[ident]["reaction"] == "assign"
+    assert await refusal() is None
+    await one_triage.execute(
+        "UPDATE inbox_items SET reaction='needs_owner' WHERE source_ref=$1", str(ident))
+    assert await refusal() == "decision_changed"
 
 
 @pytest.mark.asyncio
