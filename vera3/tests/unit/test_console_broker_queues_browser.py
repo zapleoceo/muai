@@ -317,6 +317,61 @@ async def test_added_model_raises_a_full_deadline(served, chromium):
     await context.close()
 
 
+async def test_manual_subscription_step_and_raised_deadline_after_a_failed_save(served, chromium):
+    """Проверка #705: модель подписки, введённая вручную, получала 8 с, а поднятый дедлайн при отказе
+    сохранения молча оставался в поле."""
+    context = await chromium.new_context(viewport={"width": 1280, "height": 800}, reduced_motion="reduce")
+    await context.add_cookies([{"name": session.CONSOLE_COOKIE, "value": console_token(), "url": served}])
+    steps = [{"provider": "codex-sub", "model": "codex-sub/gpt-6.1-terra", "timeout_ms": 90000},
+             {"provider": "gemini", "model": "gemini/fixture", "tier": "free", "timeout_ms": 30000}]
+    haiku = {"provider": "claude-sub", "model": "claude-sub/claude-haiku-5-5"}
+    models = [{"id": step["model"], "name": step["model"], "owned_by": step["provider"],
+               "capabilities": ["chat:sales"]} for step in steps]
+    config = {"capability": "chat:sales", "json_required": False, "data_policy": "personal_ok"}
+    queue = {"name": "agent.sniffer", "kind": "agent", "active_version": 5, "owner_project_id": None,
+             "versions": [version(5, "active", steps=steps, deadline_ms=120000, **config)]}
+    requests = []
+
+    async def api(route):
+        path = route.request.url.split("/api/studio/", 1)[1].split("?")[0]
+        payload = [queue] if path == "broker/queues" else models if path == "models" else []
+        if path.endswith("/stats"):
+            payload = {"jobs": 0, "spend_usd": 0, "answered": []}
+        elif path.endswith("/save"):
+            requests.append(route.request.post_data_json)
+            if len(requests) == 1:
+                await route.fulfill(status=409, json={"detail": "Цепочку уже изменили."})
+                return
+            sent = {k: requests[-1][k] for k in ("steps", "deadline_ms")}
+            payload = {**queue, "active_version": 6, "versions": [version(6, "active", **sent, **config)]}
+        await route.fulfill(json=payload)
+
+    await context.route(re.compile(r"/console/api/studio/"), api)
+    page = await context.new_page()
+    errors = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    await page.goto(f"{served}/console/#queues")
+    view = page.locator(".bq-wrap").first
+    await view.get_by_role("button", name="Добавить шаг").click()
+    await view.get_by_text("Параметры", exact=True).click()
+    await view.get_by_text("Модели вручную", exact=True).click()
+    manual = view.locator(".bq-manual-step").nth(2)
+    await manual.get_by_label("Поставщик").fill(haiku["provider"])
+    await manual.get_by_label("ID модели").fill(haiku["model"])
+    assert await view.get_by_label("Таймаут шага 3, с").input_value() == "60"
+    await view.get_by_role("button", name=SAVE).click()
+    await view.get_by_text("Цепочку уже изменили. Дедлайн увеличен до 180 с по сумме таймаутов, "
+                           "но цепочка не сохранена.", exact=True).wait_for()
+    assert await view.get_by_label("Дедлайн, с").input_value() == "180"
+    await view.get_by_role("button", name=SAVE).click()
+    await view.get_by_text(SAVED, exact=True).wait_for()
+    assert len(requests) == 2
+    for body in requests:
+        assert_save(body, 5, steps=[*steps, {**haiku, "timeout_ms": 60000}], deadline_ms=180000, **config)
+    assert not errors
+    await context.close()
+
+
 async def test_legacy_id_and_structured_defaults(served, chromium):
     context = await chromium.new_context(viewport={"width": 375, "height": 800}, reduced_motion="reduce")
     await context.add_cookies([{"name": session.CONSOLE_COOKIE, "value": console_token(), "url": served}])

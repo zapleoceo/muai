@@ -240,10 +240,7 @@ export function brokerQueues(root, ctx) {
           if (video) s.tier = "paid";
           else {
             setModelTier(s, model);
-            if (subscription(s.provider) && s.timeout_ms === STEP_TIMEOUT_MS) {
-              s.timeout_ms = SUBSCRIPTION_TIMEOUT_MS;
-              drawTimeouts();
-            }
+            subscriptionTimeout();
             provider.value = s.provider;
             modelId.value = s.model;
             updateFollow();
@@ -261,6 +258,13 @@ export function brokerQueues(root, ctx) {
           } });
         const follow = h("label", { class: "bq-check-label bq-follow", hidden: !subscription(s.provider) },
           followInput, "Автообновление в рамках семейства");
+        function subscriptionTimeout() {
+          // подписочному CLI мало таймаута по умолчанию: и из каталога, и при вводе вручную
+          if (subscription(s.provider) && s.timeout_ms === STEP_TIMEOUT_MS) {
+            s.timeout_ms = SUBSCRIPTION_TIMEOUT_MS;
+            drawTimeouts();
+          }
+        }
         function updateFollow() {
           followInput.checked = Boolean(s.follow_latest);
           follow.hidden = !subscription(s.provider);
@@ -272,6 +276,7 @@ export function brokerQueues(root, ctx) {
           if (modelId.value.trim()) s.model = modelId.value.trim();
           else delete s.model;
           setModelTier(s, { id: s.model, owned_by: owner });
+          subscriptionTimeout();
           updateFollow();
           pick.update();
         }
@@ -337,13 +342,14 @@ export function brokerQueues(root, ctx) {
       if (video && needed > deadlineMs)
         return say("Сумма таймаутов шагов должна укладываться в дедлайн.", true);
       if (steps.some(step => !step.provider)) return say("Выберите модель или укажите поставщика для каждого шага.", true);
-      let savedText = "Цепочка сохранена и включена";
+      let savedText = "Цепочка сохранена и включена", raised = "";
       if (needed > deadlineMs) {
         if (needed > MAX_DEADLINE_MS)
           return say("Уменьшите таймауты в параметрах. Общий предел — 3600 с.", true);
         deadlineMs = Math.ceil(needed / 1000) * 1000;
         deadline.value = deadlineMs / 1000;
-        savedText += `. Дедлайн увеличен до ${deadline.value} с по сумме таймаутов.`;
+        raised = `Дедлайн увеличен до ${deadline.value} с по сумме таймаутов`;
+        savedText += `. ${raised}.`;
       }
       const body = {
         expected_current: queue?.active_version ?? null,
@@ -362,7 +368,16 @@ export function brokerQueues(root, ctx) {
       saveButton.disabled = true;
       try {
         await run("Проверяем и сохраняем цепочку…", async () => {
-          const saved = await api(`${base}/${enc(target)}/save`, { ...body, op: lastSave.op });
+          let saved;
+          try {
+            saved = await api(`${base}/${enc(target)}/save`, { ...body, op: lastSave.op });
+          } catch (err) {
+            // поле уже поднято: без пояснения новое значение выглядело бы сохранённым
+            if (!raised) throw err;
+            const reason = String(err?.message ?? err).replace(/[.\s]+$/, "");
+            throw Object.assign(new Error(`${reason}. ${raised}, но цепочка не сохранена.`, { cause: err }),
+              { status: err?.status });
+          }
           apply(saved, savedText, saveButton);
           ctx?.onQueueSaved?.(saved);
         }, saveButton);

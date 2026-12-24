@@ -34,7 +34,7 @@ from vera_shared.db.models_room import (  # noqa: E402
     RoomTaskEventRow,
     RoomTaskRow,
 )
-from vera_shared.office.dispatch import live, retry, retry_repo  # noqa: E402
+from vera_shared.office.dispatch import live, retry, retry_repo, waits_repo  # noqa: E402
 from vera_shared.office.dispatch.give_up_summary import summarise_give_ups  # noqa: E402
 from vera_shared.office.dispatch.waits_repo import QUOTA_PAUSE  # noqa: E402
 
@@ -436,11 +436,12 @@ async def test_named_quota_pause_is_not_counted_as_waiting(sqlite_db, env) -> No
 
     async def pass_time(by: timedelta) -> None:
         await _age(sqlite_db, by)
-        async with sqlite_db() as s:
-            for event in await s.scalars(select(OfficeExecutorEventRow).where(
-                    OfficeExecutorEventRow.kind == QUOTA_PAUSE)):
-                until = datetime.fromisoformat(event.data["until"]) - by
-                event.at, event.data = event.at - by, {"until": until.isoformat()}
+        async with sqlite_db() as s:  # весь журнал: заявки после паузы её кончают
+            for event in await s.scalars(select(OfficeExecutorEventRow)):
+                event.at -= by
+                if event.kind == QUOTA_PAUSE:
+                    until = datetime.fromisoformat(event.data["until"]) - by
+                    event.data = {"until": until.isoformat()}
             await s.commit()
 
     broker = FakeBroker()
@@ -471,6 +472,28 @@ async def test_overlapping_pauses_are_subtracted_once() -> None:
         (start - hour, start + 2 * hour), (start + hour, start + 4 * hour),
         (start + 2 * hour, start + 3 * hour), (start + 9 * hour, start + 90 * hour)))
     assert plan.waited(start + 10 * hour) == 5 * hour
+
+
+async def test_a_pause_lifted_early_is_subtracted_only_until_the_claim_returns(
+        sqlite_db, env) -> None:  # noqa: F811
+    from datetime import datetime
+
+    from vera_shared.office.registry.registry_repo import add_event
+
+    ex = await _ready(sqlite_db, FakeBroker())
+    who, start, hour = ex.holder.instance_id, datetime(2026, 12, 1), timedelta(hours=1)
+    async with sqlite_db() as s:
+        waits_repo.record_quota_pause(s, who, start, start + 72 * hour)
+        add_event(s, who, "hello", start + hour, {"claimed_projects": []})  # ещё на паузе
+        add_event(s, who, "hello", start + 3 * hour, {"claimed_projects": ["office"]})
+        add_event(s, who, "reconnect", start + 5 * hour, {"claimed_projects": ["office"]})
+        await s.commit()
+    async with sqlite_db() as s:
+        pauses = await waits_repo.quota_pauses(s, start - hour, NOTHING)
+        assert pauses == ((start, start + 3 * hour),)
+        assert await waits_repo.quota_pauses(s, start + 4 * hour, NOTHING) == ()
+    plan = retry.RetryPlan(1, start, 0, 0, NOTHING, pauses)
+    assert plan.waited(start + 24 * hour) == 21 * hour
 
 
 async def test_a_held_card_waits_without_using_up_attempts(sqlite_db, env) -> None:  # noqa: F811
