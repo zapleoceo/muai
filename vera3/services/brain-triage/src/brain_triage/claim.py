@@ -4,7 +4,8 @@ from __future__ import annotations
 from datetime import timedelta
 from itertools import groupby
 
-from sqlalchemy import text
+from sqlalchemy import RowMapping, text
+from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow
 from vera_shared.timeutil import utc_naive_now
@@ -22,6 +23,11 @@ from brain_triage.config import (
 # Два простых запроса, а не сортировка по признаку: каждый идёт по ix_events_pending_claim,
 # иначе при большом архиве в очереди каждый claim сортировал бы её целиком.
 _LIVE_SQL = "AND occurred_at > :live_since AND NOT COALESCE(metadata ? 'bulk', FALSE)"
+
+# Ошибка BrokerJobPending: Брокер ещё считает задание, его номер стоит в тексте. Прежнее задание
+# находится только по тому же составу пачки, поэтому такие события забираются все вместе.
+_WAITING_MARK = "still pending after"
+_CLAIM_LOCK_KEY = 716522401126
 
 
 def is_bulk(row: EventRow) -> bool:
@@ -53,22 +59,55 @@ def _claim_sql(only: str = "") -> str:
             """
 
 
+async def _claim_waiting(s: AsyncSession, taken: list[RowMapping]) -> tuple[list[RowMapping], list[str]]:
+    """Добрать ждущие пачки, начатые в `taken`. Чужая транзакция держит строку пачки: ждать её нельзя
+    (взаимная блокировка, и стоят все реплики), поэтому пачка возвращается целиком до следующего захвата."""
+    waiting = sorted({m["triage_error"] for m in taken if _WAITING_MARK in (m["triage_error"] or "")})
+    if not waiting:
+        return taken, []
+    rs = await s.execute(text(_claim_sql("AND triage_error = ANY(:waiting)")), {"waiting": waiting, "batch": None})
+    taken = [*taken, *rs.mappings().all()]
+    busy = list(await s.scalars(text(
+        "SELECT DISTINCT triage_error FROM events WHERE triage_status = 'pending' AND content_text != '' "
+        "AND triage_error = ANY(:waiting)"), {"waiting": waiting}))
+    if busy:
+        await s.execute(text("UPDATE events SET triage_status = 'pending', triage_started_at = NULL "
+                             "WHERE id = ANY(:ids)"),
+                        {"ids": [m["id"] for m in taken if m["triage_error"] in busy]})
+    return [m for m in taken if m["triage_error"] not in busy], busy
+
+
 async def _claim_batch(limit: int = BATCH_SIZE) -> list[EventRow]:
     """Захватить batch событий через UPDATE ... RETURNING *: живые сообщения, затем остальные.
 
     Старый код делал UPDATE + второй SELECT — между ними окно для гонки/потери
     видимости. Теперь всё в одной сессии, и `triage_started_at = NOW()` ставится
     атомарно вместе с claim'ом. `limit` урезается rate-лимитером бэкфилла.
+
+    События одного ждущего задания Брокера забираются целиком, даже сверх `limit`: это один вызов,
+    а часть пачки создала бы второе задание. Блокировка на время захвата не даёт двум репликам
+    поделить такую пачку между собой.
     """
     if limit <= 0:
         return []
     async with get_session() as s:
+        await s.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": _CLAIM_LOCK_KEY})
         since = utc_naive_now() - timedelta(seconds=LIVE_WINDOW_S)
-        rs = await s.execute(text(_claim_sql(_LIVE_SQL)), {"batch": limit, "live_since": since})
-        mappings = list(rs.mappings().all())
-        if len(mappings) < limit:
-            rs = await s.execute(text(_claim_sql()), {"batch": limit - len(mappings)})
-            mappings += rs.mappings().all()
+        mappings: list[RowMapping] = []
+        skipped: list[str] = []     # занятые пачки: их место в этом захвате достаётся другим событиям
+        while (room := limit - len(mappings)) > 0:
+            free = "AND COALESCE(triage_error, '') != ALL(CAST(:skipped AS text[]))"
+            rs = await s.execute(text(_claim_sql(f"{_LIVE_SQL} {free}")),
+                                 {"batch": room, "live_since": since, "skipped": skipped})
+            taken = list(rs.mappings().all())
+            if len(taken) < room:
+                rs = await s.execute(text(_claim_sql(free)), {"batch": room - len(taken), "skipped": skipped})
+                taken += rs.mappings().all()
+            taken, busy = await _claim_waiting(s, taken)
+            mappings += taken
+            if not busy:
+                break
+            skipped += busy
 
     if not mappings:
         return []
@@ -134,11 +173,15 @@ def _chunk_group_rows(
     return chunks
 
 
+def chunk_by_job(rows: list[EventRow], **caps: int) -> list[list[EventRow]]:
+    """Пачки, живые события первыми. События с одной прошлой ошибкой идут вместе и по порядку id:
+    в ошибке стоит номер ждущей джобы, и тот же состав вернёт её ответ вместо нового вызова."""
+    ordered = sorted(rows, key=lambda r: (r.triage_error or "", not is_live(r), r.id))
+    return [sorted(chunk, key=lambda r: r.id)
+            for _, same in groupby(ordered, key=lambda r: r.triage_error or "")
+            for chunk in _chunk_group_rows(list(same), **caps)]
+
+
 def chunk_bulk_rows(rows: list[EventRow]) -> list[list[EventRow]]:
-    """Пачки писем рассылки. Письма с одной прошлой ошибкой идут вместе и по порядку id: в ошибке
-    стоит номер ждущей джобы, и тот же состав вернёт её ответ вместо нового вызова. Что не вошло
-    в размер (BULK_BATCH_CHARS), идёт следующей пачкой."""
-    ordered = sorted(rows, key=lambda r: (r.triage_error or "", r.id))
-    return [chunk for _, same in groupby(ordered, key=lambda r: r.triage_error or "")
-            for chunk in _chunk_group_rows(
-                list(same), max_chars=BULK_BATCH_CHARS, overhead=BULK_EVENT_OVERHEAD_CHARS)]
+    """Пачки писем рассылки. Что не вошло в размер (BULK_BATCH_CHARS), идёт следующей пачкой."""
+    return chunk_by_job(rows, max_chars=BULK_BATCH_CHARS, overhead=BULK_EVENT_OVERHEAD_CHARS)

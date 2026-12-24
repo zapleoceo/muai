@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 from brain_triage import triage_calls, worker
-from brain_triage.claim import chunk_bulk_rows
+from brain_triage.claim import chunk_bulk_rows, chunk_by_job
 from brain_triage.concurrency import BATCH_MISS_ERROR
 from brain_triage.prompts import build_batch_prompt
 from sqlalchemy import select
@@ -174,6 +174,72 @@ def test_a_batch_fits_into_one_groq_minute(size):
     assert len(chunks[0]) > 1
     for chunk in chunks:
         assert len(build_batch_prompt(chunk)) / 2 + 350 * len(chunk) + 500 <= 8000
+
+
+@pytest.mark.asyncio
+async def test_live_events_start_first_single_or_grouped(triage, monkeypatch):
+    """Одно место в семафоре: живой чат не ждёт позади старых одиночных событий и рассылок."""
+    seed, run = triage
+    monkeypatch.setattr(worker, "CONCURRENCY", 1)
+    group = ("telegram", {"chat_kind": "group"}, "чат")
+    await seed(("gmail", {}, "архив"), ("gmail", BULK, "д" * 4001), ("gmail", BULK, "письмо"),
+               ("gmail", BULK, "письмо"), group, group, ("telegram", {"chat_kind": "private"}, "личное"))
+    order = []
+
+    class Ordered(Model):
+        async def __call__(self, **kw):
+            order.append((kw["agent"], kw["event_id"]))
+            return await super().__call__(**kw)
+
+    monkeypatch.setitem(globals(), "Model", Ordered)
+    monkeypatch.setattr(worker, "is_live", lambda r: r.source == "telegram", raising=False)
+    await run(_answer)
+    assert order[:2] == [("triage", 7), ("triage-batch", 5)]
+    assert sorted(order[2:]) == [("triage", 1), ("triage", 2), ("triage-batch", 3)]
+
+
+@pytest.mark.asyncio
+async def test_a_waiting_chat_batch_does_not_take_new_messages(triage, sqlite_db):
+    """Новые сообщения чата пришли, пока Брокер считал пачку: её состав прежний, задание то же."""
+    seed, run = triage
+    group = ("telegram", {"chat_kind": "group"}, "чат")
+    await seed(group, group, group)
+
+    def wait(_ids):
+        raise LLMJobPending(7, "broker async call failed: job 7 still pending after 120s")
+
+    first, _ = await run(wait)
+    async with sqlite_db() as s:
+        for n in (4, 5):
+            s.add(EventRow(id=n, source="telegram", source_event_id=str(n), account="a", content_text="новое",
+                           occurred_at=utc_naive_now(), triage_status="pending", metadata_=group[1]))
+    second, _ = await run(_answer)
+    assert first.groups == [[1, 2, 3]]
+    assert sorted(second.groups) == [[1, 2, 3], [4, 5]]
+
+
+@pytest.mark.asyncio
+async def test_a_missed_message_stays_single_while_its_job_waits(triage, monkeypatch):
+    seed, run = triage
+    await seed(*[("telegram", {"chat_kind": "group"}, "чат")] * 3)
+    await run(lambda ids: _answer(ids[:1]))
+
+    one = triage_calls.triage_one
+    waiting = AsyncMock(side_effect=LLMJobPending(8, "broker async call failed: job 8 still pending after 120s"))
+    monkeypatch.setattr("brain_triage.concurrency.triage_one", waiting)
+    await run(_answer)
+    monkeypatch.setattr("brain_triage.concurrency.triage_one", one)
+    model, rows = await run(_answer)
+    assert (model.groups, sorted(model.singles)) == ([], [2, 3])
+    assert {status for status, *_ in rows.values()} == {"done"}
+
+
+def test_chat_batches_put_live_messages_first():
+    now = utc_naive_now()
+    rows = [EventRow(id=n, content_text="x", metadata_={}, occurred_at=now - timedelta(days=5 * (n < 11)))
+            for n in range(1, 15)]
+    assert [[r.id for r in chunk] for chunk in chunk_by_job(rows)] == [
+        [1, 2, 3, 4, 5, 6, 11, 12, 13, 14], [7, 8, 9, 10]]
 
 
 def test_letters_of_a_waiting_job_keep_their_group():

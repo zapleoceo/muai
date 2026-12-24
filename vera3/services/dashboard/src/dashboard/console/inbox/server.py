@@ -51,6 +51,11 @@ async def run_one(kind: str, *, server_dispatcher: bool = False) -> bool:
                     await rapid.process_event(ticket)
             else:
                 await delivery.deliver(ticket, server_dispatcher=server_dispatcher)
+    except asyncio.CancelledError:
+        if kind == jobs.INPUT:
+            with suppress(Exception):
+                await jobs.give_back(ticket)
+        raise
     except Exception as exc:
         await jobs.retry(kind, ticket, exc)
         log.warning("inbox job retry: %s", type(exc).__name__)

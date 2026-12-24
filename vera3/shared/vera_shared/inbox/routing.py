@@ -11,6 +11,10 @@ class RuleHit:
     rule: str
 
 
+# Decisions that say nothing about the input: it is triaged again later.
+MODEL_OUTAGE = "rule:model_unavailable"
+CONTEXT_OUTAGE = "rule:context_unavailable"
+OUTAGES = frozenset({MODEL_OUTAGE, CONTEXT_OUTAGE})
 TRANSACTION_RULE = RuleHit("to_finance", "transaction")
 
 

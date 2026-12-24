@@ -1,10 +1,12 @@
 """K4: лента входящих дашборда — шаги из колонок и попыток, необязательный шаг диспетчера, ручка и тема."""
 from datetime import datetime, timedelta
+from types import SimpleNamespace
 
 import pytest
 from console_kit import client, console_app
 from dashboard.console import live_repo, live_topics
 from dashboard.console.inbox import dispatch, live_feed
+from dashboard.console.inbox.live_outcome import outcome
 from dashboard.console.inbox.served_model import confirmed_model
 from dashboard.console.studio_team import state as studio
 from test_inbox_dispatch import event
@@ -203,3 +205,11 @@ async def test_topic_cursor_moves_on_attempt_only(sqlite_db):
     await inbox_attempts.add_attempt(item, queue="q", step=1, provider="p", model="m", ms=10, outcome="ok")
     async with get_session() as s:
         assert await live_repo.inbox_items_version(s) != before
+
+
+@pytest.mark.parametrize(("by", "reason"), [
+    ("rule:context_unavailable", "Не удалось прочитать переписку"), ("rule:model_unavailable", "Модель не ответила")])
+async def test_an_outage_is_named_by_its_cause(by, reason):
+    item = SimpleNamespace(source_kind="event", source_ref="1", status="decided", reaction="needs_owner", reason=None,
+                           decision="memory", decided_by=by, decided_at=None, job_state="fallback")
+    assert outcome(item, None, {"dispatcher_by": by})["reason"] == reason
