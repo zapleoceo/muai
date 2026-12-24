@@ -30,7 +30,8 @@ def _view(row: Row, known: dict[int, Row]) -> Row:
     hidden = len(named) - len(operations)
     # Текст писался обо всей группе: при скрытых операциях он выдал бы их суммы и получателей
     return {"id": row["id"], "kind": row["kind"], "text": PARTLY_HIDDEN if hidden else _text(row),
-            "note": None if hidden else row["payload"].get("note"), "operations": operations, "hidden": hidden}
+            "note": None if hidden else row["payload"].get("note"), "operations": operations, "hidden": hidden,
+            "seen": None if hidden else suggestions.content_mark(row)}
 
 
 def _settled(item: Row) -> bool:
@@ -56,22 +57,25 @@ async def _hidden(rows: list[Row]) -> dict[int, int]:
 
 
 async def scoped_suggestions() -> list[Row] | Unavailable:
-    """Сырые строки журнала. Содержание строки, где названа операция вне личных счетов, заменено их числом."""
+    """Сырые строки журнала. От строки, где названа операция вне личных счетов, остаются вид, время и их число."""
     rows = await suggestions.open_list()
     if isinstance(rows, Unavailable):
         return rows
     hidden = await _hidden(rows)
-    return [{**row, "payload": {"hidden": hidden[row["id"]], "text": PARTLY_HIDDEN}} if hidden[row["id"]] else row
-            for row in rows]
+    return [{**{key: row[key] for key in ("id", "kind", "status", "created_at")},
+             "payload": {"hidden": hidden[row["id"]], "text": PARTLY_HIDDEN}} if hidden[row["id"]]
+            else {**row, "seen": suggestions.content_mark(row)} for row in rows]
 
 
 class NamesHidden(LookupError):
     """Отказ закрыл бы и то, чего владелец не видел."""
 
 
-async def refuse(suggestion_id: int) -> bool | Unavailable:
-    """Отказ владельца только от того, что проверено: строка, изменившаяся после проверки, остаётся открытой."""
-    row = await suggestions.open_one(suggestion_id)
-    if row is not None and (await _hidden([row]))[suggestion_id]:
-        raise NamesHidden(suggestion_id)
-    return await suggestions.reject(suggestion_id, seen=row["payload"] if row else None)
+async def _all_shown(row: Row) -> None:
+    if (await _hidden([row]))[row["id"]]:
+        raise NamesHidden(row["id"])
+
+
+async def refuse(suggestion_id: int, seen: str) -> bool | Unavailable:
+    """Отказ владельца только от прочитанного: личные счета и содержание сверяются под блокировкой строки."""
+    return await suggestions.reject(suggestion_id, seen=seen, check=_all_shown)

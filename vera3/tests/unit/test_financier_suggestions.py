@@ -27,14 +27,19 @@ async def test_reject_endpoint_before_and_after_journal_is_available(sqlite_db):
     app.dependency_overrides[actions.require_same_origin] = lambda: None
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         endpoint = "/financier/suggestions/1/reject"
-        missing = await client.post(endpoint)
+        unread = {"seen": "x"}
+        assert (await client.post(endpoint)).status_code == 422
+        missing = await client.post(endpoint, json=unread)
         assert missing.status_code == 503
         assert "после обновления хранилища" in missing.json()["detail"]
         await create_tables()
-        assert (await client.post(endpoint)).status_code == 404
+        assert (await client.post(endpoint, json=unread)).status_code == 404
         assert await suggestions.suggest("question", "1", {})
-        assert (await client.post(endpoint)).status_code == 200
-        assert (await client.post(endpoint)).status_code == 404
+        assert (await client.post(endpoint, json=unread)).status_code == 409
+        (row,) = await suggestions.open_list()
+        read = {"seen": suggestions.content_mark(row)}
+        assert (await client.post(endpoint, json=read)).status_code == 200
+        assert (await client.post(endpoint, json=read)).status_code == 404
 
 
 async def test_guards_and_owner_rejection(sqlite_db):

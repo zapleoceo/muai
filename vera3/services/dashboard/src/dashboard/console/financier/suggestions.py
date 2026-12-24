@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
@@ -78,27 +79,35 @@ async def apply(write: dict[str, Any]) -> None:
 
 
 class Changed(LookupError):
-    """Строка изменилась после чтения: решение относилось бы не к тому, что прочитано."""
+    """Решение относилось бы не к тому, что владелец прочитал."""
 
 
-async def reject(suggestion_id: int, by: str = "owner", *, seen: dict[str, Any] | None = None) -> bool | Unavailable:
+def content_mark(row: dict[str, Any]) -> str:
+    """Отпечаток всего, что владелец видит в предложении: о чём оно и что в нём сказано."""
+    return fingerprint(*(row[name] for name in ("kind", "key", "tx_id", "target_id", "payload")))
+
+
+async def reject(suggestion_id: int, by: str = "owner", *, seen: str | None = None,
+                 check: Callable[[dict[str, Any]], Awaitable[None]] | None = None) -> bool | Unavailable:
     """Решение владельца «нет»: строка остаётся с `rejected`, поэтому её не предложат снова.
 
-    `seen` — прочитанное содержание. Другое содержание под блокировкой строки — Changed, строка остаётся открытой."""
+    `check` и сверка с `seen` (`content_mark` прочитанного) идут под блокировкой строки: ошибка — строка открыта."""
     if not await has_table("financier_suggestions"):
         return NO_JOURNAL
     t = suggestions_table.c
     async with get_session() as s:
-        if seen is not None:
-            now = (await s.execute(select(t.payload).where(
-                t.id == suggestion_id, t.status == "open").with_for_update())).scalar_one_or_none()
-            if now is not None and now != seen:
-                raise Changed(suggestion_id)
-        result = await s.execute(update(suggestions_table).where(
-            suggestions_table.c.id == suggestion_id, suggestions_table.c.status == "open").values(
+        row = (await s.execute(select(suggestions_table).where(
+            t.id == suggestion_id, t.status == "open").with_for_update())).mappings().first()
+        if row is None:
+            return False
+        if check is not None:
+            await check(dict(row))
+        if seen is not None and content_mark(dict(row)) != seen:
+            raise Changed(suggestion_id)
+        await s.execute(update(suggestions_table).where(t.id == suggestion_id).values(
             status="rejected", decided_at=utc_naive_now(), decided_by=by[:64]))
         await s.commit()
-    return result.rowcount == 1
+    return True
 
 
 async def ask_owner(tx_id: int, payload: dict[str, Any]) -> bool | Unavailable:
@@ -257,16 +266,6 @@ async def open_list(limit: int = 100) -> list[dict[str, Any]] | Unavailable:
         rows = await s.execute(select(suggestions_table).where(suggestions_table.c.status == "open")
                                .order_by(suggestions_table.c.id.desc()).limit(limit))
         return [dict(r) for r in rows.mappings()]
-
-
-async def open_one(suggestion_id: int) -> dict[str, Any] | None:
-    if not await has_table("financier_suggestions"):
-        return None
-    t = suggestions_table.c
-    async with get_session() as s:
-        row = (await s.execute(select(suggestions_table).where(
-            t.id == suggestion_id, t.status == "open"))).mappings().first()
-    return dict(row) if row else None
 
 
 async def open_with(kind: str, prefix: str, *, after: int, limit: int) -> list[dict[str, Any]]:
