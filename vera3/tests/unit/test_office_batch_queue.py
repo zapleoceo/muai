@@ -53,8 +53,9 @@ async def _finish(key, agent, instance):
 
 
 def _two_batches():
-    return [_card("a1", priority=1, refs=PR), _card("b1", priority=2, refs=OTHER_PR),
-            _card("b2", priority=2, refs=OTHER_PR), _card("a2", priority=3, refs=PR), _card("c", priority=2)]
+    return [_card("a1", priority=1, refs=PR, paths=["a1.py"]), _card("b1", priority=2, refs=OTHER_PR),
+            _card("b2", priority=2, refs=OTHER_PR), _card("a2", priority=3, refs=PR, paths=["a2.py"]),
+            _card("c", priority=2)]
 
 
 async def test_two_executors_lead_two_batches_to_the_end(sqlite_db, on) -> None:
@@ -164,7 +165,7 @@ async def test_files_in_work_wait_and_nobody_is_alarmed(sqlite_db, on) -> None:
 
 
 async def test_a_taken_batch_is_better_than_no_work(sqlite_db, on) -> None:
-    await _add(sqlite_db, _card("a1", refs=PR), _card("a2", refs=PR))
+    await _add(sqlite_db, _card("a1", refs=PR, paths=["a.py"]), _card("a2", refs=PR))
     assert await _next(instance=await _join("One")) == "a1"
     assert await _next(instance=await _join("Two")) == "a2"
 
@@ -179,7 +180,8 @@ async def test_an_urgent_card_beats_the_batch_in_hand(sqlite_db, on) -> None:
 
 async def test_a_batch_taken_after_the_plan_goes_to_the_end(sqlite_db, on) -> None:
     """The second executor made its plan before the first claimed. The check at the claim corrects it."""
-    await _add(sqlite_db, _card("a1", priority=1, refs=PR), _card("a2", priority=1, refs=PR), _card("b1"))
+    await _add(sqlite_db, _card("a1", priority=1, refs=PR, paths=["a.py"]),
+               _card("a2", priority=1, refs=PR, paths=["b.py"]), _card("b1"))
     queue = BatchQueue(room="main", agent="dot", instance_id="late")
 
     async def _ids():
@@ -256,7 +258,7 @@ async def test_a_long_queue_costs_a_fixed_number_of_queries(sqlite_db, monkeypat
 
 
 async def test_a_relay_is_not_grouped(sqlite_db, on) -> None:
-    await _add(sqlite_db, _card("a1", priority=1, refs=PR), _card("a2", refs=PR), _card("c", priority=3))
+    await _add(sqlite_db, _card("a1", priority=1, refs=PR, paths=["a.py"]), _card("a2", refs=PR), _card("c", priority=3))
     assert await _next(instance=await _join("One")) == "a1"
     got = await task_queue.next_task(room="main", agent="vera", project=None, lease_seconds=60,
                                      session=None, account=None, relay=True)

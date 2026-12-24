@@ -1,5 +1,6 @@
 /** Очередь и ответы владельца на рабочем столе. */
 import { api } from "../api.js";
+import { waitingTitle } from "../batch-stage.js";
 import { areaSwitch, inArea, loadArea, saveArea } from "../area.js";
 import { h } from "../dom.js";
 import { hoursLabel } from "../format.js";
@@ -69,7 +70,7 @@ function pendingCancel(pending, reload) {
         h("button", { type: "button", class: "danger", "data-act": "apply-cancellations", onclick: apply }, "Применить")));
 }
 
-const NOT_STUCK = ["owner", "card", "paused", "blocked", "handoff", "progress"];
+const NOT_STUCK = ["owner", "card", "paused", "blocked", "handoff", "progress", "reserved"];
 
 /** Всё, что не вошло в «Застряли», названо своим именем: «ждут срока 2 · ждут другую карточку 1». */
 function waitingNote({ groups }) {
@@ -80,7 +81,7 @@ function waitingNote({ groups }) {
 function board(groups, closed, open, area, stuck) {
   const lanes = [
     ["new", "Новые"], ["work", "В работе"], ["me", "Ждут меня"],
-    ["waiting", "Ждут срока"], ["stuck", "Застряли"], ["done", "За 24 ч"],
+    ["waiting", waitingTitle(groups.waiting)], ["stuck", "Застряли"], ["done", "За 24 ч"],
   ];
   const count = group => group === "done" ? closed : group === "stuck" ? stuck?.areas[area].count : groups[group].length;
   const peak = Math.max(1, ...lanes.map(([group]) => count(group) || 0));

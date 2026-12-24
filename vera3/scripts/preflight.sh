@@ -20,7 +20,8 @@
 #     RESULT: PARTIAL, код 0 только если выполненное зелёное.
 #   --fast — pytest только по затронутым тестам; подразумевает --partial.
 #   --quick — только быстрые гейты без pytest: документация, секреты, имена, а ruff и
-#     vulture, если установлены. Python не нужен. RESULT: QUICK или FAIL, секунды.
+#     vulture, если установлены. Без ruff проверяется только длина импортов
+#     (ci_gate_imports.sh). Python не нужен. RESULT: QUICK или FAIL, секунды.
 #   --base REF — база диффа вместо `git merge-base origin/master HEAD`.
 # Env: PREFLIGHT_PY (python, по умолчанию python),
 #      PREFLIGHT_PG_URL (postgresql+asyncpg://… → включает tests/pg и
@@ -93,7 +94,10 @@ run_gate "docs gate"       bash "$HERE/ci_gate_docs.sh" "$BASE" "$HEAD_SHA"
 run_gate "secret scan"     bash "$HERE/ci_gate_secrets.sh" "$BASE" "$HEAD_SHA"
 if [ "$HAVE_RUFF" -eq 1 ]; then
   run_gate "ruff (strict)" bash "$HERE/ci_gate_ruff.sh" "$BASE" "$HEAD_SHA"
-else absent "ruff (strict)" "ruff не установлен"; fi
+else
+  absent "ruff (strict)" "ruff не установлен"
+  run_gate "long imports" bash "$HERE/ci_gate_imports.sh" "$BASE" "$HEAD_SHA"
+fi
 if [ "$HAVE_VUL" -eq 1 ]; then
   run_gate "vulture"       bash "$HERE/ci_gate_vulture.sh" "$BASE" "$HEAD_SHA"
 else absent "vulture" "vulture не установлен"; fi

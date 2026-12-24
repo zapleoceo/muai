@@ -26,6 +26,7 @@ from vera_shared.room.owner_block import OwnerBlock
 from vera_shared.room.questions import QuestionNotFound, QuestionState
 from vera_shared.room.recovery import UnresolvedQuestion
 from vera_shared.room.task_errors import (
+    NoOpenRun,
     PersonalCard,
     StaleLease,
     TaskBusy,
@@ -86,7 +87,7 @@ ROOM_REFUSALS: tuple[tuple[type[Exception], str], ...] = (
     (UnresolvedQuestion, "question_unresolved"), (MessageConflict, "message_conflict"),
     (RequestTaskRequired, "task_required"), (InvalidRefs, "invalid_refs"),
     (InvalidDependsOn, "invalid_depends_on"), (JiraOnly, "jira_only"),
-    (SendRefused, "send_refused"),
+    (SendRefused, "send_refused"), (NoOpenRun, "no_open_run"),
 )
 ROOM_TEXT_CHARS = 500
 _ROOM_KINDS = tuple(kind for kind, _ in ROOM_REFUSALS)

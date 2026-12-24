@@ -16,7 +16,7 @@ from vera_shared.office.batch_claims import WAIT_LEASE
 from vera_shared.office.batch_delivery import MAX_CARDS, BatchDelivery, batch_limit
 from vera_shared.office.batches import Card, bonds
 from vera_shared.office.waiting_cards import waiting_cards
-from vera_shared.room import task_progress, tasks, watchdog
+from vera_shared.room import privacy, task_progress, task_wait, tasks, watchdog
 from vera_shared.room.lease_instances import register_instance
 from vera_shared.room.owner_actions import pause_by_owner
 from vera_shared.room.task_errors import TaskBusy
@@ -139,7 +139,7 @@ async def test_the_retry_shows_the_same_batch(sqlite_db, on) -> None:  # noqa: F
     one = await _join("One")
     first, again = await _ask(one), await _ask(one)
     assert again["action"] == "continue" and again["batch"] == first["batch"] and len(_ids(again)) == 3
-    assert "batch" not in await _ask(one, batch=None)
+    assert (await _ask(one, batch=None))["batch"] == first["batch"]  # the number was named, so nothing is hidden
 
 
 @pytest.mark.parametrize("fields", [
@@ -247,14 +247,43 @@ async def test_cards_with_common_files_go_one_after_another(sqlite_db, on) -> No
 
 
 async def test_a_parked_card_lets_the_next_one_go_on(sqlite_db, on) -> None:  # noqa: F811
-    from vera_shared.room import task_wait
-
     await _add(sqlite_db, *_family(2, paths=["a.py"]))
     one = await _join("One")
     await _ask(one)
-    await task_wait.wait(room="main", task_id="a1", agent="dot", instance=one, fencing_token=1,
-                         until_seconds=900, reason="CI")
+    await _park(one, "a1", 900)
     await _progress(sqlite_db, one, "a2")
+
+
+async def test_a_card_hidden_after_the_claim_still_stands_first(sqlite_db, on) -> None:  # noqa: F811
+    await _add(sqlite_db, *_family(3, paths=["a.py"]))
+    one = await _join("One")
+    await _ask(one)
+    await _set(sqlite_db, "a1", personal=True)
+    with privacy.reading_as(False):
+        async with sqlite_db() as s:
+            seen = await batch_claims.held_batch(s, await s.get(RoomTaskRow, ("main", "a2")), utc_naive_now())
+        assert _order({"batch": seen}) == {"a2": ("waiting", [batch_claims.HIDDEN]),
+                                           "a3": ("waiting", [batch_claims.HIDDEN, "a2"])}
+        assert "'a1'" not in str(seen)  # quoted: the random id of the batch may contain a1
+        with pytest.raises(TaskBusy, match="сначала другая карточка") as refused:
+            await _progress(sqlite_db, one, "a2")
+    assert "a1" not in str(refused.value)
+    assert _order({"batch": (await _ask(one))["batch"]})["a2"] == ("waiting", ["a1"])
+
+
+@pytest.mark.parametrize(("files", "waits"), [(["a.py"], True), ([], True), (["z.py"], False)])
+async def test_a_card_taken_beside_the_batch_waits_for_it(sqlite_db, on, files, waits) -> None:  # noqa: F811
+    await _add(sqlite_db, *_family(2, paths=["a.py"]))
+    one = await _join("One")
+    await _ask(one)
+    await _add(sqlite_db, _card("z", paths=files))
+    await tasks.claim(room="main", task_id="z", agent="dot", instance=one, lease_seconds=900)
+    if waits:
+        with pytest.raises(TaskBusy, match="not_your_turn: сначала a1, a2"):
+            await _progress(sqlite_db, one, "z")
+        for key in ("a1", "a2"):
+            await _finish(key, "dot", one)
+    await _progress(sqlite_db, one, "z")
 
 
 async def test_cards_without_files_are_never_independent(sqlite_db, on) -> None:  # noqa: F811
@@ -328,6 +357,36 @@ async def _watch(db, minutes):
     await watchdog.run_once(utc_naive_now() + timedelta(minutes=minutes))
     async with db() as s:
         return [row.task_id for row in await s.scalars(select(RoomMessageRow)) if row.id not in before]
+
+
+async def _park(instance, key, seconds):
+    await task_wait.wait(room="main", task_id=key, agent="dot", instance=instance, fencing_token=1,
+                         until_seconds=seconds, reason="CI")
+
+
+async def test_a_parked_card_does_not_hold_the_rest_in_silence(sqlite_db, on) -> None:  # noqa: F811
+    await _add(sqlite_db, *_family(3))
+    one = await _join("One")
+    await _ask(one)
+    for key in ("a2", "a3"):
+        await _set(sqlite_db, key, lease_until=utc_naive_now() + timedelta(minutes=1))
+    await _park(one, "a1", 7 * 86400)
+    kept = (await _row(sqlite_db, "a2")).lease_until
+    assert kept - utc_naive_now() > timedelta(minutes=29)  # time to turn to the next card
+    await tasks.update(room="main", task_id="a1", agent="dot", instance=one, extend_seconds=14400, fencing_token=1)
+    assert (await _row(sqlite_db, "a2")).lease_until == kept
+    await _set(sqlite_db, "a2", lease_until=FAR)
+    await _park(one, "a1", 7 * 86400)
+    assert await _watch(sqlite_db, 25) == ["a2"]
+
+
+async def test_when_all_are_parked_nobody_is_asked(sqlite_db, on) -> None:  # noqa: F811
+    await _add(sqlite_db, *_family(2))
+    one = await _join("One")
+    await _ask(one)
+    for key in ("a1", "a2"):
+        await _park(one, key, 86400)
+    assert await _watch(sqlite_db, 25) == []
 
 
 async def test_a_dead_session_loses_the_waiting_cards_in_half_an_hour(sqlite_db, on) -> None:  # noqa: F811
@@ -473,9 +532,10 @@ async def test_two_sessions_lead_two_batches(sqlite_db, on) -> None:  # noqa: F8
 
 async def test_the_work_of_another_session_is_not_split_up(sqlite_db, on) -> None:  # noqa: F811
     """a2 is related to both, so it is left to the session that already leads its result."""
-    await _add(sqlite_db, _card("b1", priority=0, refs=OTHER_PR))
+    await _add(sqlite_db, _card("b1", priority=0, refs=OTHER_PR, paths=["b.py"]))
     await _ask(await _join("Other"), batch=None)
-    await _add(sqlite_db, _card("a1", refs=PR), _card("a2", refs=[*PR, *OTHER_PR]), _card("a3", refs=PR))
+    await _add(sqlite_db, _card("a1", refs=PR), _card("a2", refs=[*PR, *OTHER_PR], paths=["a.py"]),
+               _card("a3", refs=PR))
     assert _ids(await _ask(await _join("One"))) == ["a1", "a3"]
 
 

@@ -34,7 +34,7 @@ from vera_shared.voice_help.attest_state import attestation_for
 URGENT_AFTER, NORMAL_AFTER = timedelta(hours=1), timedelta(hours=4)
 SELF_PICKUP_AFTER = timedelta(minutes=15)  # nobody hands these cards out, so there is nothing to wait for
 _URGENT = 1
-FILES_BUSY = "срочная, но её файлы сейчас меняет другая карточка"  # nobody else would tell the owner
+FILES_BUSY = "срочная, но ждёт карточку в работе: файлы у них общие или не указаны"  # nobody else would tell the owner
 PER_PASS = 50  # each card takes several queries
 # After these the card is free again. Updates of the row do not count: every pickup request makes one.
 _FREED = ("claimed", "handoff_accept", "offer_accepted", "released", "lease_expired", "unblocked", "resumed",

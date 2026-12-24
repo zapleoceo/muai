@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock
 import pytest
 from bot_telegram import bot, brain, office_followup
 from bot_telegram import office_questions as office
+from question_kit import for_the_owner
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.room import messages, questions, tasks
@@ -29,6 +30,7 @@ async def ask(task_id="order", agent="dot", room="main", text="Какой <до�
     row = await tasks.claim(room=room, task_id=task_id, agent=agent, title="Запуск", lease_seconds=600)
     key = {"room": room, "task_id": task_id, "agent": agent, "fencing_token": row["fencing_token"]}
     question = await questions.ask(**key, question=text)
+    await for_the_owner()  # who gets a question is checked in test_pm_answers
     return {**key, "qid": question["qid"]}
 
 
@@ -77,6 +79,7 @@ async def test_multiple_questions_out_of_order_and_ack(sqlite_db):
     first = await ask()
     second = (await questions.ask(room="main", task_id="order", agent="dot",
                                   fencing_token=first["fencing_token"], question="Когда?"))["qid"]
+    await for_the_owner()
     other = await ask("billing", agent="claude")
     sender = AsyncMock(side_effect=[101, 102, 103])
     for _ in range(3):

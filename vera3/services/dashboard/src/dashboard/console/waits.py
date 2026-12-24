@@ -1,6 +1,7 @@
 """Кого или чего ждёт карточка доски: владельца, агента, срока или другой карточки. Только чтение.
 
 Правила и порядок описаны в docs/agents-now.md. Число запросов постоянно и не зависит от числа карточек.
+Этап карточек, выданных вместе с другими, считает `office.batch_stages`, здесь он только переводится в ответ.
 """
 from __future__ import annotations
 
@@ -12,17 +13,20 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import load_only
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomMessageRow, RoomTaskEventRow, RoomTaskRow
+from vera_shared.office.batch_claims import BATCH, HIDDEN
+from vera_shared.office.batch_stages import Stage, batch_stages
 from vera_shared.redact_view import redact_view
 from vera_shared.room.attention import (
     ANSWERED,
     CANCELLED,
     DONE,
+    JIRA,
     NEEDS_OWNER,
     RECOVERY_HOLD,
 )
 
 from dashboard.console.areas import AreaRules, area_of
-from dashboard.console.contracts import WaitsFor
+from dashboard.console.contracts import BatchStage, WaitsFor
 from dashboard.tasks_service import TaskItem
 
 FINAL = (DONE, CANCELLED)
@@ -40,6 +44,7 @@ class Waits:
     """Ответ для набора карточек; нет ключа — ожидания (или живого держателя) нет."""
     waits_for: dict[Key, WaitsFor] = field(default_factory=dict)
     held_since: dict[Key, datetime] = field(default_factory=dict)
+    batch: dict[Key, BatchStage] = field(default_factory=dict)
 
 
 def asks_owner(item: TaskItem) -> bool:
@@ -48,7 +53,7 @@ def asks_owner(item: TaskItem) -> bool:
     # Older clients recorded a decision request as wait(owner). It has a dedicated
     # wait_resolve action and must not trigger a second Telegram message.
     legacy = (row.status not in FINAL and row.waiting_decision_owner == "owner"
-              and row.waiting_until is not None and bool(row.waiting_reason))
+              and row.waiting_until is not None and bool(row.waiting_reason) and item.attention.question_with != JIRA)
     return (item.attention.state == NEEDS_OWNER or legacy) and item.voice_delivery is None
 
 
@@ -69,16 +74,19 @@ def _is_owner(name: str | None) -> bool:
     return (name or "").strip().casefold() in OWNER_NAMES
 
 
-async def _marks(s: AsyncSession, keys: set[Key]) -> Marks:
-    """Время последнего взятия, объявленного ожидания и предложенной передачи."""
+async def _marks(s: AsyncSession, keys: set[Key]) -> tuple[Marks, set[Key]]:
+    """Время последнего взятия, объявленного ожидания и предложенной передачи.
+    Второе значение: карточки, которые хоть раз выдавали вместе с другими."""
     e = RoomTaskEventRow
     offer = and_(e.kind == _OFFER, e.data["action"].as_string() == "offer")
     rows = (await s.execute(
-        select(e.room, e.task_id, e.kind, func.max(e.at))
+        select(e.room, e.task_id, e.kind, func.max(e.at), func.count(e.data[BATCH].as_string()))
         .where(e.room.in_({r for r, _ in keys}), e.task_id.in_({t for _, t in keys}),
                or_(e.kind.in_((*_HELD, _WAITING)), offer))
         .group_by(e.room, e.task_id, e.kind))).all()
-    return {(room, task_id, kind): at for room, task_id, kind, at in rows if (room, task_id) in keys}
+    rows = [row for row in rows if (row[0], row[1]) in keys]
+    return ({(room, task_id, kind): at for room, task_id, kind, at, _ in rows},
+            {(room, task_id) for room, task_id, _, _, batches in rows if batches})
 
 
 async def _open_dependencies(s: AsyncSession, rows: list[RoomTaskRow]) -> dict[Key, RoomTaskRow]:
@@ -185,16 +193,45 @@ def _wait(item: TaskItem, now: datetime, rules: AreaRules, marks: Marks,
     return _dependency(row, found, rules, now)
 
 
+def _batch(stage: Stage) -> BatchStage:
+    named = [name for key in stage.after if key != HIDDEN and (name := _name(key))]
+    return BatchStage(stage=stage.name, since=stage.since, reported=stage.reported, after=named,
+                      after_hidden=len(named) < len(stage.after), overdue=stage.overdue)
+
+
+async def _stages(s: AsyncSession, keys: set[Key], now: datetime) -> dict[Key, BatchStage]:
+    return {key: _batch(stage) for key, stage in (await batch_stages(s, keys, now)).items()} if keys else {}
+
+
+async def item_stages(items: list[TaskItem], now: datetime) -> dict[Key, BatchStage]:
+    """Этапы карточек из общего списка. Ни одной выданной вместе с другими нет — нет и запроса."""
+    keys = {_key(item.row) for item in items if item.attention.batched and item.row.status not in FINAL}
+    if not keys:
+        return {}
+    async with get_session() as s:
+        return await _stages(s, keys, now)
+
+
+async def card_batch(row: RoomTaskRow, events: list[RoomTaskEventRow], now: datetime) -> Waits | None:
+    """Этап одной открытой карточки. Журнал уже прочитан: без отметки в нём запросов нет."""
+    if row.status in FINAL or not any((event.data or {}).get(BATCH) for event in events):
+        return None
+    async with get_session() as s:
+        return Waits(batch=await _stages(s, {_key(row)}, now))
+
+
 async def board_waits(items: list[TaskItem], now: datetime, rules: AreaRules) -> Waits:
-    """Ожидания и время взятия для открытых карточек: не больше четырёх запросов на весь набор."""
+    """Ожидания и время взятия для открытых карточек: не больше четырёх запросов на весь набор,
+    ещё два, если среди карточек есть выданные вместе с другими."""
     opened = [item for item in items if item.row.status not in FINAL]
     if not opened:
         return Waits()
     rows = [item.row for item in opened]
     async with get_session() as s:
-        marks = await _marks(s, {_key(row) for row in rows})
+        marks, batched = await _marks(s, {_key(row) for row in rows})
         found = await _open_dependencies(s, rows)
         questions = await _agent_questions(s, rows, now)
+        batch = await _stages(s, batched, now)
     waits: dict[Key, WaitsFor] = {}
     held: dict[Key, datetime] = {}
     for item in opened:
@@ -205,4 +242,4 @@ async def board_waits(items: list[TaskItem], now: datetime, rules: AreaRules) ->
         taken = [at for kind in _HELD if (at := marks.get((*key, kind))) is not None]
         if taken and _live(item.row, now):
             held[key] = max(taken)
-    return Waits(waits, held)
+    return Waits(waits, held, batch)

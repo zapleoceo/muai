@@ -15,10 +15,13 @@ from html import escape
 from typing import Any
 
 import httpx
+from vera_shared.room.jira_only import JIRA_NOTICE
 from vera_shared.voice_help.delivery_claim import claim, classify_send_error, settle
+from vera_shared.voice_help.policy import in_work_window
 from vera_shared.voice_help.preliminary import (
     ANSWER,
     HANDOFF,
+    NEUTRAL_ACK,
     PRELIMINARY_KEY,
     TEXT_CHARS,
     handoff_text,
@@ -37,8 +40,11 @@ log = logging.getLogger(__name__)
 Send = Callable[[str, str], Awaitable[int]]
 
 
-async def compose_preliminary(instruction: str, owner_id: int) -> tuple[str, str]:
-    """→ (вид, текст): ответ по сути или «завела задачу для Dot»."""
+async def compose_preliminary(instruction: str, owner_id: int,
+                              source: dict[str, Any] | None = None) -> tuple[str, str]:
+    """→ (вид, текст): ответ по сути или «завела задачу для Dot»; при окне IT STEP нейтрально."""
+    if in_work_window(source):
+        return HANDOFF, NEUTRAL_ACK
     if quick_question(instruction):
         try:
             answer = await ask_brain(quick_text(instruction), owner_id, owner_id, quick=True)
@@ -50,10 +56,10 @@ async def compose_preliminary(instruction: str, owner_id: int) -> tuple[str, str
     return HANDOFF, handoff_text(instruction)
 
 
-async def reserve_preliminary(command_id: str, owner_id: int, instruction: str,
-                              now: datetime) -> tuple[dict[str, Any], bool]:
+async def reserve_preliminary(command_id: str, owner_id: int, instruction: str, now: datetime,
+                              source: dict[str, Any] | None = None) -> tuple[dict[str, Any], bool]:
     """→ (заявка, наша ли она). Чужая/старая — как есть, её не отправляем."""
-    kind, text = await compose_preliminary(instruction, owner_id)
+    kind, text = await compose_preliminary(instruction, owner_id, source)
     draft = {"kind": kind, "text": text}
     held = await claim(command_id, "vera", now, PRELIMINARY_KEY, draft)
     return (held, False) if held is not None else ({**draft, "state": "claimed"}, True)
@@ -80,3 +86,12 @@ async def send_preliminary(send: Send, command_id: str, draft: dict[str, Any]) -
                  key=PRELIMINARY_KEY)
     return {"kind": kind, "text": text, "state": state,
             **({"message_id": msg_id} if state == "sent" else {})}
+
+
+async def send_jira_notice(send: Send, command_id: str, now: datetime) -> bool:
+    """Поручение само про IT STEP: одна нейтральная строка. → False, если Telegram точно отказал."""
+    draft: dict[str, Any] = {"kind": HANDOFF, "text": JIRA_NOTICE}
+    held = await claim(command_id, "vera", now, PRELIMINARY_KEY, draft)
+    if held is None:
+        held = await send_preliminary(send, command_id, draft)
+    return held["state"] != "error"

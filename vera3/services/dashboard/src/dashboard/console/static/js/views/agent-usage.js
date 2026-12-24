@@ -8,7 +8,7 @@ const measures = { ...tiles, subscription:"Токены по подписке", 
   cache:"Токены из кэша", tokens:"Все токены", work_ms:"Работа в Офисе", latency_ms:"Время запросов", repeats:"Повторы" };
 const tariffs = ["paid","free","subscription","unknown"];
 const operations = {
-  "office.draft":"Подготовка текста", "office.translate":"Перевод", "office.tool-choice":"Выбор инструмента", "office-work": "Работа в Офисе", "office-run": "Запуск исполнителя", "server-dispatcher": "Разбор D1",
+  "office.draft":"Подготовка текста", "office.translate":"Перевод", "office.tool-choice":"Выбор инструмента", "office-work": "Работа в Офисе", "office-run": "Запуск исполнителя", "office-session": "Сессия в приложении", "server-dispatcher": "Разбор D1",
   "vera-studio": "Запуск Studio", "inbox-dispatch": "Разбор входящих", triage: "Разбор событий Веры",
   embed: "Индексация для поиска по смыслу · Embedding", embedding: "Индексация для поиска по смыслу · Embedding",
   search: "Поиск", agent_loop: "Цикл агента", media_vision: "Распознавание", voice_session: "Голосовая сессия",

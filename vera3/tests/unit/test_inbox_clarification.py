@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 from bot_telegram import office_questions as office
+from question_kit import for_the_owner
 from sqlalchemy import func, select
 from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow
@@ -117,6 +118,7 @@ async def test_room_retry_and_work_words(sqlite_db):
     args = {"room": "main", "task_id": "itstep", "agent": "dot", "fencing_token": row["fencing_token"], "question": "Когда?"}
     first = await questions.ask(**args)
     assert (await questions.ask(**args))["qid"] == first["qid"]
+    await for_the_owner()
     _, _, original, _ = await office._claim()
     assert await office.handle_reply(_reply(original, "IT STEP сегодня"), 123, 456)
     saved = await questions.questions_of("main", "itstep")

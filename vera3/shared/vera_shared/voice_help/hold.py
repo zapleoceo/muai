@@ -18,7 +18,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskAnswerRow, RoomTaskQuestionRow, RoomTaskRow
+from vera_shared.office.question_route import jira_only
 from vera_shared.redact import redact_secrets
+from vera_shared.room.attention import JIRA_QUESTION
 from vera_shared.room.messages import add_message
 from vera_shared.room.questions import OWNER, question_message_id
 from vera_shared.room.source_kind import SERVICE
@@ -50,10 +52,17 @@ async def awaits_owner(room: str, task_id: str) -> bool:
             RoomTaskQuestionRow.status == "open").limit(1))).first() is not None
 
 
+async def became_work(room: str, task_id: str) -> bool:
+    """Карточка сейчас рабочая: ни вопрос, ни название, ни результат владельцу не уходят."""
+    async with get_session() as s:
+        task = await s.get(RoomTaskRow, (room, task_id))
+    return task is not None and task.status != "cancelled" and jira_only(task)
+
+
 async def ask_owner_once(room: str, task_id: str, question: str = UNCERTAIN_QUESTION) -> bool:
     """→ задан ли вопрос сейчас (False — уже был)."""
     async with get_session() as s:
-        if await _locked(s, room, task_id) is None:
+        if (task := await _locked(s, room, task_id)) is None:
             raise TaskNotFound(room, task_id)
         if (await s.execute(_our_question(room, task_id).limit(1))).first():
             return False
@@ -61,12 +70,13 @@ async def ask_owner_once(room: str, task_id: str, question: str = UNCERTAIN_QUES
                                 question=question, status="open")
         s.add(q)
         await s.flush()
+        shown = JIRA_QUESTION if jira_only(task) else question
         await record_event(s, room=room, task_id=task_id, kind="question", agent=AGENT,
                            source_kind=SERVICE,
-                           text=question, data={"qid": q.qid})
+                           text=shown, data={"qid": q.qid})
         await add_message(s, room=room, message_id=question_message_id(q.qid),
                           from_agent=AGENT, task_id=task_id, status="question",
-                          body=f"[вопрос #{q.qid} по {task_id}] {question}")
+                          body=f"[вопрос #{q.qid} по {task_id}] {shown}")
         return True
 
 

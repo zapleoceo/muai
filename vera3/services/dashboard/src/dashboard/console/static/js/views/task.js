@@ -1,5 +1,6 @@
 /** Карточка задачи: суть сверху, решения владельца, вопросы, ход работы; служебное — в раскрытии. */
 import { api } from "../api.js";
+import { batchText } from "../batch-stage.js";
 import { h } from "../dom.js";
 import { duration, when } from "../format.js";
 import { invalidate, taskData } from "../store.js";
@@ -81,6 +82,7 @@ function workDuration(seconds) {
 function facts(card) {
   const item = card.item;
   const pairs = [
+    ["Этап", batchText(item)],
     // целиком текст прогресса есть в ходе работы; здесь — первая фраза
     ["Что сделано", item.progress_text && `${duration(item.progress_age_s)} назад: ${firstSentence(item.progress_text, 240)}`],
     ["Дальше", item.next_step && firstSentence(item.next_step, 200)],
@@ -89,7 +91,7 @@ function facts(card) {
     ["Выполняли", card.performers?.length > 1 && card.performers.join(", ")],
     ["Исполнитель", card.performers?.length === 1 && card.performers[0]],
     ["Владение без пауз", card.work_seconds != null && workDuration(card.work_seconds)],
-    ["Токены по квитанциям", card.tokens != null && card.tokens.toLocaleString("ru-RU")],
+    ["Токены по квитанциям", card.tokens != null && (card.tokens_uncertain ? "≈ " : "") + card.tokens.toLocaleString("ru-RU")],
     ["Отвечает", card.responsible === "Server_Dispatcher" && !item.holder
       ? (item.waiting_until && !item.wait_elapsed ? "Диспетчер" : "Диспетчер подбирает исполнителя")
       : !card.performers?.includes(card.responsible) && (card.responsible || (checkpointText(item) && (item.holder ? actorName(item.holder) : "Не назначен")))],
@@ -159,6 +161,7 @@ function eventLabel(event) {
     if (event.data?.action === "decline") return "передача отклонена";
     if (event.data?.action === "cancel") return "предложение отозвано";
   }
+  if (event.kind === "claimed" && event.data?.batch) return "выдана вместе с другими";
   return KIND[event.kind] ?? event.kind;
 }
 

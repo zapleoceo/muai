@@ -32,7 +32,7 @@ from vera_shared.llm.prompt_json import prompt_json
 from vera_shared.llm.templates_core import TEMPLATES
 from vera_shared.timeutil import utc_naive_now
 from vera_shared.voice_commands import EVENT_PREFIX
-from vera_shared.voice_help.policy import source_trusted, text_incomplete
+from vera_shared.voice_help.policy import DEFAULT_QUESTION, source_trusted, text_incomplete
 
 log = logging.getLogger(__name__)
 
@@ -52,7 +52,6 @@ MAX_BEFORE = 3
 JOINED_CHARS = 4000
 QUESTION_CHARS = 200
 DEADLINE_S = 8.0
-DEFAULT_QUESTION = "Что именно нужно сделать?"
 
 
 @dataclass(frozen=True)

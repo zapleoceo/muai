@@ -18,9 +18,22 @@ from dashboard.console.card_clock import (
     clip,
     first_plan,
     partition,
-    total,
     union,
     without,
+)
+from dashboard.console.card_coverage import (
+    WAITS,
+    Coverage,
+    cover,
+    holding_row,
+    holdings,
+)
+from dashboard.console.card_sessions import (
+    SessionRun,
+    WorkSpan,
+    dated,
+    session_runs,
+    without_tokens,
 )
 from dashboard.console.card_tokens import (
     PM,
@@ -32,7 +45,7 @@ from dashboard.console.card_tokens import (
     token_rows,
     token_total,
 )
-from dashboard.console.office_telemetry_timing import STARTS, agent_label, at_iso
+from dashboard.console.office_telemetry_timing import agent_label, at_iso
 from dashboard.console.office_telemetry_work import BrokerMark, WorkRun, broker_runs
 
 EARLY = timedelta(days=1)  # a picture is read before its input reaches the Inbox
@@ -56,16 +69,24 @@ def _rework_since(events: Iterable[Any], receipts: Iterable[Receipt]) -> datetim
     return min([*refused, *failed], default=None)
 
 
-def _work(runs: list[WorkRun], since: datetime | None, start: datetime, end: datetime) -> list[Row]:
+def _work(runs: list[WorkRun], since: datetime | None, start: datetime, end: datetime) -> list[WorkSpan]:
     """Overlapping runs of one agent are counted once, in the stage of the earlier run. Two agents are two works."""
     taken: dict[str, list[Span]] = defaultdict(list)
-    grouped: dict[tuple[str, str], timedelta] = defaultdict(timedelta)
+    found: list[WorkSpan] = []
     for run in sorted(runs, key=lambda r: r.start):
         if run.work:
-            agent = agent_label(run.agent)
+            agent, stage = agent_label(run.agent), stage_of(RUN, run.start, since, run.stage)
             own = without(union(clip(run.work, start, end)), taken[agent])
-            grouped[agent, stage_of(RUN, run.start, since)] += total(own)
+            # An empty piece keeps the row of a run without duration: a known zero is not an unknown.
+            found += [WorkSpan(agent, stage, run.session, *piece) for piece in own or [(start, start)]]
             taken[agent] = union([*taken[agent], *own])
+    return found
+
+
+def _work_rows(spans: Iterable[WorkSpan]) -> list[Row]:
+    grouped: dict[tuple[str, str], timedelta] = defaultdict(timedelta)
+    for span in spans:
+        grouped[span.agent, span.stage] += span.end - span.start
     return [{"agent": agent, "stage": stage, "seconds": round(spent.total_seconds())}
             for (agent, stage), spent in sorted(grouped.items())]
 
@@ -77,47 +98,65 @@ def _unpaid(stage: str, role: str, worked: bool, receipts: list[Receipt], turns:
     return lost or int(worked and not kept)
 
 
-def _missing(card: Any, events: list[Any], runs: list[WorkRun], receipts: list[Receipt], turns: list[Any]) -> list[Row]:
-    """What the records cannot tell. Each line makes the sums a lower bound, never a zero."""
-    seen = {agent_label(run.agent) for run in runs}
-    silent = {agent_label(e.agent) for e in events if e.kind in STARTS and e.agent} - seen
-    found: list[Row] = [{"kind": "session", "agent": agent} for agent in sorted(silent)]
+def _gaps(covers: list[Coverage], runs: list[WorkRun], sessions: list[SessionRun]) -> list[Row]:
+    """`session`: an unfinished run or a holding without any report. `unmarked`: a report that leaves a part of it."""
+    brokers = {agent_label(run.agent) for run in runs}
+    silent = {agent_label(run.agent) for run in sessions if run.end is None}
+    silent |= {c.holding.agent for c in covers if not c.reported} - brokers
+    partial = {c.holding.agent for c in covers if not c.full} - silent
+    return [{"kind": kind, "agent": agent} for kind, agents in (("session", silent), ("unmarked", partial))
+            for agent in sorted(agents)]
+
+
+def _missing(card: Any, events: list[Any], runs: list[WorkRun], sessions: list[SessionRun],
+             receipts: list[Receipt], turns: list[Any], shared: set[str], covers: list[Coverage]) -> list[Row]:
+    """What the records cannot tell. Each line makes the sums a lower bound, never a zero. `overlap` alone may
+    make the tokens too big: a part of them may be in the tokens of another card too."""
     numbers = {e.run_id for e in events if e.run_state in ("started", "settled") and e.run_id is not None}
     briefed = any(isinstance(ref, dict) and str(ref.get("ref")).startswith(PM_SOURCE) for ref in card.refs or ())
     counts = {
         "bounds": len(numbers) - sum(bool(run.work) for run in runs),
         "receipts": len({f"run:{number}" for number in numbers} - {r.key for r in receipts}),
+        "usage": without_tokens(sessions, receipts),
+        "overlap": sum(not shared.isdisjoint(run.keys) for run in sessions),
         "counters": sum(not r.counted for r in receipts),
         "pm": _unpaid(PM, "pm", briefed, receipts, turns),
         "review": _unpaid(QA, "otk", any(e.kind == "qa_running" for e in events), receipts, turns),
     }
-    return found + [{"kind": kind, "count": count} for kind, count in counts.items() if count > 0]
+    return _gaps(covers, runs, sessions) + [{"kind": kind, "count": count} for kind, count in counts.items() if count > 0]
 
 
 def measure(card: Any, events: list[Any], received: datetime | None, receipts: list[Receipt],
-            turns: list[Any], now: datetime) -> Row:
-    """`closed_at` is the last recorded closing. A card closed without a mark has an unknown term."""
+            turns: list[Any], now: datetime, shared: set[str]) -> Row:
+    """`closed_at` is the last recorded closing. A card closed without a mark has an unknown term. `spans` stay inside the server."""
     ended = next((e.at for e in reversed(events) if e.kind in FINAL), None) if card.status in FINAL else None
     end = ended if card.status in FINAL else now
     start = min(received or card.created_at, card.created_at)
-    runs, since = _runs(events), _rework_since(events, receipts)
+    broker, sessions, since = _runs(events), session_runs(events), _rework_since(events, receipts)
+    runs = [*broker, *(session.work for session in sessions)]
+    receipts = dated(receipts, sessions)
     known_end = end if end is not None and end >= start else None
     parts: Row = {}
+    waits: list[Span] = []
     if known_end is not None:
         spans = card_spans(events, card.created_at, known_end, card.lease_until)
+        waits = [span for layer in WAITS for span in spans.get(layer, ())]
         spans["work"] = [span for run in runs for span in run.work]
         parts = {name: round(value.total_seconds()) for name, value in partition(spans, start, known_end).items()}
         if card.created_at > start:  # nobody owns the time before the card, so no mark covers it
             intake = min(round((card.created_at - start).total_seconds()), parts.get("unknown", 0))
             parts["unknown"] = parts.get("unknown", 0) - intake
             parts["intake"] = intake
-    work = _work(runs, since, start, known_end or now)
-    missing = _missing(card, events, runs, receipts, turns)
+    done = _work(runs, since, start, known_end or now)
+    work = _work_rows(done)
+    held = holdings(events, known_end or now, card.lease_until if known_end else None)
+    covers = [cover(holding, runs, waits) for holding in held]
+    missing = _missing(card, events, broker, sessions, receipts, turns, shared, covers)
     kinds = {m["kind"] for m in missing}
     seconds = sum(row["seconds"] for row in work) if work else None
-    partial = bool(kinds & {"session", "bounds"})
+    partial = bool(kinds & {"session", "unmarked", "bounds"})
     plan = first_plan(events, card.estimate_hours)
-    tokens = token_rows(receipts, since)
+    tokens = token_rows(receipts, since, shared)
     return {
         "task_id": card.task_id, "project": card.project, "personal": is_personal(card), "status": card.status,
         "plan": plan and {"hours": plan.hours, "at": _iso(plan.at), "session": plan.session, "kind": plan.kind,
@@ -127,11 +166,13 @@ def measure(card: Any, events: list[Any], received: datetime | None, receipts: l
         "term_seconds": None if known_end is None else round((known_end - start).total_seconds()),
         "parts": [{"id": name, "seconds": value} for name, value in parts.items() if value],
         "work": {"seconds": seconds, "partial": partial, "rows": work},
+        "holding": holding_row(covers),
         "deviation_seconds": (seconds - round(plan.hours * 3600)
                               if plan and seconds is not None and not partial and card.status == "done" else None),
-        "tokens": {**token_total(tokens), "partial": bool(kinds - {"bounds"}),
+        "tokens": {**token_total(tokens), "partial": bool(kinds - {"bounds", "overlap"}), "uncertain": "overlap" in kinds,
                    "rows": sorted(tokens, key=lambda r: STAGES.index(r["stage"]))},
         "missing": missing,
+        "spans": done,
     }
 
 
@@ -148,10 +189,14 @@ async def measure_cards(db: AsyncSession, room: str, cards: list[Any], now: date
     since = min([*(card.created_at for card in cards), *received.values()]) - EARLY
     receipts = await repo.read_receipts(db, room, ids, inputs, now, since)
     turns = await repo.read_turns(db, room, ids, now, since)
+    shared = await repo.read_shared_receipts(db, room, marks, now)
     return [measure(card, marks.get(card.task_id, []), received.get(card.task_id),
-                    receipts.get(card.task_id, []), turns.get(card.task_id, []), now) for card in cards]
+                    receipts.get(card.task_id, []), turns.get(card.task_id, []), now, shared) for card in cards]
 
 
 async def card_accounting(db: AsyncSession, room: str, task_id: str, now: datetime) -> Row | None:
     card = await repo.read_card(db, room, task_id)
-    return (await measure_cards(db, room, [card], now))[0] if card else None
+    if card is None:
+        return None
+    [row] = await measure_cards(db, room, [card], now)
+    return {key: value for key, value in row.items() if key != "spans"}

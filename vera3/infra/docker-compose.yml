@@ -375,6 +375,12 @@ services:
       # broker-claude=claude:<model>@<account>[/n]: the exact model is required.
       OFFICE_BROKER_EXECUTORS: ${OFFICE_BROKER_EXECUTORS:-}
       OFFICE_BROKER_PROJECT_ACCESS: ${OFFICE_BROKER_PROJECT_ACCESS:-none}
+      # число серверных исполнителей по ресурсам и лимитам: off | shadow | on (broker_scale.py)
+      OFFICE_BROKER_AUTOSCALE: ${OFFICE_BROKER_AUTOSCALE:-off}
+      OFFICE_BROKER_SCALE_MAX: ${OFFICE_BROKER_SCALE_MAX:-4}
+      OFFICE_BROKER_RUN_QUOTA: ${OFFICE_BROKER_RUN_QUOTA:-}
+      OFFICE_BROKER_RUN_PEAK_MB: ${OFFICE_BROKER_RUN_PEAK_MB:-}
+      OFFICE_BROKER_HOST_RESERVE_MB: ${OFFICE_BROKER_HOST_RESERVE_MB:-}
       OFFICE_BROKER_URL: ${OFFICE_BROKER_URL:-}
       OFFICE_BROKER_EXECUTOR_KEY: ${OFFICE_BROKER_EXECUTOR_KEY:-}
       # PR for the branch the broker executor pushed (docs/office-broker-executors.md)

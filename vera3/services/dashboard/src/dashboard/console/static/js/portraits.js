@@ -67,7 +67,7 @@ const picture = src => h("img", {src, alt:"", draggable:false});
 
 /** Файл запрашивается один раз за жизнь страницы. Пока его нет, остаются инициалы. */
 function request(portrait) {
-  const src = `/console/library/avatars/${portrait}-128.webp`;
+  const src = `library/avatars/${portrait}-128.webp`;
   loaded.set(portrait, null);
   const probe = new Image();
   probe.onload = () => {

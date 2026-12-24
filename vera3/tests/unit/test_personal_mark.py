@@ -39,6 +39,7 @@ SHORT = {tool.__name__: tool for tool in (
 SHORT_NAMED = [
     ("task_get", {}), ("task_claim", {}), ("ask_owner", {}), ("post", {"body": "note"}),
     ("task_finish", {"fencing_token": 0}), ("task_update", {"fencing_token": 1, "progress": "x"}),
+    ("task_update", {"fencing_token": 1, "run": "start"}),
     ("task_open", {"title": "x", "project": "Vera", "responsible": "editor", "next_action": "x"})]
 
 

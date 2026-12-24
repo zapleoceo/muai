@@ -5,6 +5,7 @@ from datetime import datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
+from question_kit import for_the_owner
 from vera_mcp import room_question_tools as qt
 from vera_mcp import room_tools as r
 from vera_shared.db.engine import get_session
@@ -154,6 +155,7 @@ async def test_attention_needs_owner_then_answered_then_clear(sqlite_db):
             amap = await task_attention.attention_map(s, [row], utc_naive_now())
         return amap[("main", "T1")].state
 
+    await for_the_owner()
     assert await state() == NEEDS_OWNER
     await questions.answer(room="main", task_id="T1", qid=qid, text="ok")
     assert await state() == ANSWERED

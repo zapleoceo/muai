@@ -6,6 +6,7 @@ import pytest
 from dashboard import pm_supervision as pm
 from dashboard.watchdog_blocked import dispatch_blocked
 from office_pm_helpers import coordinator_on, listen
+from question_kit import for_the_owner
 from sqlalchemy import select
 from test_inbox_dispatch import add
 from test_inbox_routing import here
@@ -51,6 +52,7 @@ async def test_owner_decisions_are_not_agent_timeouts(sqlite_db):
     await pause_by_owner(room="main", task_id="paused", reason="owner decision")
     await snooze_by_owner(room="main", task_id="later", reason="owner delay", span=timedelta(hours=1))
     await questions.ask(room="main", task_id="ask", agent="claude", fencing_token=1, question="Which project?")
+    await for_the_owner()
     async with get_session() as db:
         row = await db.get(RoomTaskRow, ("main", "agent"))
         row.waiting_decision_owner = "owner"  # no actual owner question or pause
@@ -91,6 +93,7 @@ async def test_owner_review_repeats_without_reassigning_or_disclosing(sqlite_db)
     await tasks.claim(room="main", task_id="choice", agent="claude", lease_seconds=3600)
     await questions.ask(room="main", task_id="choice", agent="claude", fencing_token=1,
                         question="private detail")
+    await for_the_owner()
     now = utc_naive_now()
     assert not await pm.reconcile_office(now + timedelta(minutes=59))
     due = now + timedelta(hours=1, seconds=1)
@@ -188,6 +191,7 @@ async def test_partial_answer_triggers_single_early_review(sqlite_db):
     await tasks.claim(room="main", task_id="pair", agent="claude", lease_seconds=3600)
     for question in ("first?", "second?"):
         await questions.ask(room="main", task_id="pair", agent="claude", fencing_token=1, question=question)
+    await for_the_owner()
     first, second = await questions.questions_of("main", "pair")
     await questions.answer(room="main", task_id="pair", qid=first["qid"], text="Vera")
     now = utc_naive_now() + timedelta(minutes=3)

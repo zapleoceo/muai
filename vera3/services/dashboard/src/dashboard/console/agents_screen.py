@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+from collections.abc import Collection
 from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import quote
@@ -25,6 +26,7 @@ from vera_shared.llm.queue_route import (
     TRIAGE_QUEUE,
 )
 from vera_shared.office import pm_presence
+from vera_shared.office.batch_stages import batch_now, reserved
 from vera_shared.office.intake_common import office_room
 from vera_shared.office.registry.passport import RuntimeSettings
 from vera_shared.room.qa_broker import QUEUE as OFFICE_QA_QUEUE
@@ -50,11 +52,12 @@ SAME_RESET_S = 60
 BUSY = ("busy",)
 
 
-def _count(raw: Any) -> tuple[int, int]:
-    """(карточек в работе, субагентов) из самоотчёта work; чужой формат не роняет экран."""
+def _count(raw: Any, waiting: Collection[str] = ()) -> tuple[int, int]:
+    """(карточек в работе, субагентов) из самоотчёта work; чужой формат не роняет экран.
+    waiting: выданные вместе с другими и не начатые, их сессия называет, но не ведёт."""
     if not isinstance(raw, list):
         return 0, 0
-    items = [w for w in raw if isinstance(w, dict)]
+    items = [w for w in raw if isinstance(w, dict) and w.get("task_id") not in waiting]
     return len(items), sum(w["subagents"] for w in items
                            if isinstance(w.get("subagents"), int) and not isinstance(w["subagents"], bool)
                            and w["subagents"] > 0)
@@ -71,10 +74,10 @@ def missing_passport(r: RegisteredExecutor) -> list[str]:
 
 def _session(r: RegisteredExecutor, work: Any, reported_at: datetime | None,
              now: datetime, leases: list[RoomTaskRow] | None = None,
-             runtime_settings: RuntimeSettings | None = None) -> AgentSession:
+             runtime_settings: RuntimeSettings | None = None, waiting: Collection[str] = ()) -> AgentSession:
     stale = reported_at is None or not 0 <= (now - reported_at).total_seconds() <= STALE_AFTER_S
     # устаревший самоотчёт: «в работе» из него не считаем, иначе сессия вечно «занята»
-    cards, subagents = (0, 0) if stale else _count(work)
+    cards, subagents = (0, 0) if stale else _count(work, waiting)
     if leases:
         reported = {w.get("task_id") for w in work if isinstance(w, dict) and isinstance(w.get("task_id"), str)} \
             if not stale and isinstance(work, list) else set()
@@ -159,7 +162,8 @@ def _public_key(group: GroupId) -> str | None:
 def build_groups(rows: list[RegisteredExecutor], work: dict[str, Any],
                  reported: dict[str, datetime], now: datetime,
                  leases: dict[str, list[RoomTaskRow]] | None = None,
-                 settings: dict[str, RuntimeSettings] | None = None) -> list[AccountGroup]:
+                 settings: dict[str, RuntimeSettings] | None = None,
+                 waiting: Collection[str] = ()) -> list[AccountGroup]:
     grouped: dict[GroupId, list[RegisteredExecutor]] = {}
     heads: dict[GroupId, tuple[str | None, str | None]] = {}
     for r in rows:
@@ -169,7 +173,7 @@ def build_groups(rows: list[RegisteredExecutor], work: dict[str, Any],
     groups = []
     for key, members in grouped.items():
         sessions = sorted((_session(r, work.get(r.reference), reported.get(r.reference), now,
-                                    (leases or {}).get(r.reference), (settings or {}).get(r.reference))
+                                    (leases or {}).get(r.reference), (settings or {}).get(r.reference), waiting)
                            for r in members), key=lambda x: (not x.alive, x.label))
         plans = sorted({r.passport.plan for r in members if r.passport.plan})
         groups.append(AccountGroup(
@@ -224,27 +228,31 @@ async def _self_reports(s: AsyncSession) -> tuple[dict[str, Any], dict[str, date
     return work, reported, settings
 
 
-async def _live_tasks(s: AsyncSession, now: datetime) -> dict[str, list[RoomTaskRow]]:
-    """Only a live lease bound to this authenticated instance or its explicit Room session."""
+async def _live_tasks(s: AsyncSession, now: datetime) -> tuple[dict[str, list[RoomTaskRow]], set[str]]:
+    """Only a live lease bound to this authenticated instance or its explicit Room session.
+    The second value names the cards given in a batch whose work has not begun: they are not among the first."""
     task = RoomTaskRow
     binding = or_(
         and_(task.holder_instance == Instance.instance_id, task.holder_epoch == Instance.epoch),
         and_(task.holder_instance.is_(None), task.holder_session.is_not(None),
              task.holder_session == Instance.client_info["session"].as_string(),
              Instance.created_at <= task.updated_at))
-    query = select(Instance.instance_id, Instance.epoch, task).join(
+    query = select(Instance.instance_id, Instance.epoch, task, batch_now(task)).join(
         task, and_(task.lease_holder == Instance.principal, binding)).where(
             task.room == office_room(), task.status.in_(("in_progress", "blocked")), task.lease_until > now
         ).order_by(task.updated_at.desc(), task.task_id)
     matches: dict[str, list[tuple[str, RoomTaskRow]]] = {}
-    for ident, epoch, row in await s.execute(query):
+    held = []
+    for ident, epoch, row, batch in await s.execute(query):
+        held.append((row, batch))
         matches.setdefault(row.task_id, []).append((registration_reference(ident, epoch), row))
+    waiting = {task_id for _, task_id in await reserved(s, held, now)}
     leases: dict[str, list[RoomTaskRow]] = {}
-    for bindings in matches.values():
-        if len(bindings) == 1:
+    for task_id, bindings in matches.items():
+        if len(bindings) == 1 and task_id not in waiting:
             reference, row = bindings[0]
             leases.setdefault(reference, []).append(row)
-    return leases
+    return leases, waiting
 
 
 async def _unassigned(s: AsyncSession, now: datetime) -> int:
@@ -286,11 +294,11 @@ async def agents_screen() -> AgentsScreen:
     async with get_session() as s:
         rows = await registrations(s, now)
         work, reported, settings = await _self_reports(s)
-        leases = await _live_tasks(s, now)
+        leases, waiting = await _live_tasks(s, now)
         cards = await _unassigned(s, now)
         dispatcher = await _dispatcher(s, now)
     current = [r for r in rows if not r.archived]
-    groups = build_groups(current, work, reported, now, leases, settings)
+    groups = build_groups(current, work, reported, now, leases, settings, waiting)
     sessions = [x for g in groups for x in g.sessions]
     counters = AgentCounters(
         total=len(sessions), alive=sum(x.alive for x in sessions),

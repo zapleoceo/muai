@@ -23,6 +23,7 @@ from vera_shared.inbox.clarification import KIND as CLARIFICATION
 from vera_shared.inbox.project_rules import inbox_project_key
 from vera_shared.llm.employee_roles import ROLE_BY_TOOL, ROLES
 from vera_shared.office.intake_common import office_room
+from vera_shared.office.question_route import jira_only
 from vera_shared.pult_bridge import VIA_MCP
 from vera_shared.redact_view import MASK, redact_view
 from vera_shared.timeutil import utc_naive_now
@@ -210,13 +211,14 @@ async def _tasks(db, start, end):
         rows.append(_row(f"task-{ident}", at, kind, project, "pm",
                          _CHANGES[kind] + " · " + _topics(title or ""), text or _CHANGES[kind], _task_link(room, task)))
     query = (select(Answer.id, Answer.answered_at, Answer.text, Question.task_id, Question.question,
-                    Question.asked_by, Task.project, Task.refs)
+                    Question.asked_by, Task.project, Task.refs, Task.paths)
              .join(Question, Question.qid == Answer.qid)
              .join(Task, and_(Task.room == Question.room, Task.task_id == Question.task_id))
              .where(Question.room == room, Answer.answered_by == "owner",
                     Answer.answered_at >= start, Answer.answered_at < end))
-    for ident, at, text, task, question, asker, project, refs in await db.execute(query):
-        if ident in ignored or inbox_project_key(project) in {"sim", "veranda"} or asker == "nightly-analyst":
+    for row in await db.execute(query):
+        ident, at, text, task, question, asker, project, refs, _ = row
+        if ident in ignored or jira_only(row) or inbox_project_key(project) in {"sim", "veranda"} or asker == "nightly-analyst":
             continue
         agent = asker if asker in ROLES or asker in ROLE_BY_TOOL else "pm"
         links[f"answer-{ident}"] = _source_ids(task, refs)
