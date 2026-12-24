@@ -14,6 +14,8 @@ function getModels() {
 }
 
 function supportsCapability(model, capability) {
+  // Не для нового выбора: аккаунт подписки сейчас не предлагает модель. Сохранённый шаг остаётся.
+  if (model.offered === false) return false;
   if (!model.owned_by || !model.capabilities?.includes(capability)) return false;
   if (capability !== "video") return true;
   if (!model.output_modalities?.includes("video") || !model.id?.startsWith(model.owned_by + "/")) return false;
