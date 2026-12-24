@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import logging
 import os
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -154,7 +155,9 @@ async def _signal(mail: repo.Mail) -> CiMail | None:
     return run_from_text(repository, text) if text else None
 
 
-async def run_once(transport: httpx.AsyncBaseTransport | None = None) -> dict[str, Any]:
+async def run_once(transport: httpx.AsyncBaseTransport | None = None,
+                   on_bound: Callable[[int], object] | None = None) -> dict[str, Any]:
+    """on_bound получает id письма после сохранения его решения; в сухом прогоне решений нет."""
     current = mode()
     if current == "off":
         return {"mode": "off"}
@@ -190,4 +193,6 @@ async def run_once(transport: httpx.AsyncBaseTransport | None = None) -> dict[st
                                      "run_unavailable" if verified is None else None,
                                      dry=current == "dry")
             done[decision] = done.get(decision, 0) + 1
+            if on_bound and current == "on":
+                on_bound(event_id)
     return {"mode": current, **done}

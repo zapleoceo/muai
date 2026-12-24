@@ -36,7 +36,7 @@ export function bybitPanel({finance,month,status,refresh}){
   function results(data){
     const c=data.counts||{};
     if(data.last_sync)panel.append(text("Последняя сверка · "+new Date(data.last_sync).toLocaleString("ru-RU")+
-      ". Получено "+c.received+", новых "+c.added+", ожидают "+c.pending+", отклонено "+c.declined+", пропущено "+c.ignored+"."));
+      ". Получено "+c.received+", новых "+c.added+", удержаний "+(c.hold||0)+" (не расход), ожидают "+c.pending+", отклонено "+c.declined+", пропущено "+c.ignored+"."));
     if(data.snapshot_saved)panel.append(text("Общий баланс Bybit в USD сохранён за сегодня."));
     if(data.scope==="unified")panel.append(text("Виден только торговый счёт. Общий баланс не изменён."));
     if(data.errors?.length)panel.append(text(data.errors.map(k=>issues[k]||"Не удалось получить данные").join(". ")));

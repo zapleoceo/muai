@@ -63,8 +63,9 @@ def test_push_run_subject_and_foreign_or_spoofed_mail():
 def test_skip_reasons():
     assert skip_reason(run(), None) is None
     assert skip_reason(run(status="in_progress"), None) == "pending"
-    assert skip_reason(run(conclusion="success"), None) == "not_failure"
-    assert skip_reason(run(conclusion="cancelled"), None) == "not_failure"
+    assert skip_reason(run(conclusion="success"), None) == "succeeded"
+    for other in ("cancelled", "startup_failure", "action_required", "stale", "neutral", "skipped", None):
+        assert skip_reason(run(conclusion=other), None) == "not_failure"
     assert skip_reason(run(conclusion="timed_out"), None) is None
     green = run(run_id=2, conclusion="success")
     assert skip_reason(run(), green) == "superseded_by_green"
