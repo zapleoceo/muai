@@ -6,19 +6,34 @@ from __future__ import annotations
 
 import re
 
+#: Any agent but Duet and DOT, and PM: every word that may mean money. Never make it shorter.
+_MONEY_WIDE = (r"плат[иеёя]|плач[уе]|оплат|заплат|плат[её]ж|деньг|денеж|средств|переве[дс]|перевод|банк|реквизит|"
+               r"кошел|куп(?:и|л|ю)|покуп|приобре|подписк|тариф|бюджет|стоимост|сколько стоит|цен[аыуе]\b|расход|долг|кредит|"
+               r"возврат|возмест|списа|комисси|зарплат|налог|сч[её]т(?:а|у|ом|ов)?\b|инвойс|договор|"
+               r"\bpay|\bpaid|purchas|\bbuy|\bprice|\bcost|budget|billing|refund|invoice|subscri|salary|transfer|money|"
+               r"\bcharge|руб|грн|гривн|доллар|евро|\busd|\beur|\buah|\bidr|usdt|[$€₴₽]")
+#: Duet and DOT: only the words that mean money for sure, technical questions stay with them.
 _MONEY = (r"плат[иеёя]|платн|плач[уе]|оплат|заплат(?!к)|плат[её]ж|деньг|денеж|\bгрош|реквизит|\bбанк|баланс(?!ир)|попол?вн|пополн|"
           r"кошел|\b(?:до|за|от|вы|по)?куп(?:и|л|ю|а[етюл]|к|у[вєй])|приобре|придба|подписк|підписк|тариф|бюджет|стоимост|"
           r"сколько стоит|\bцен[аыуе]\b|расход|\bдолг(?:а|у|и|ом|ов|ами)?\b|кредит|возмест|списа|комисси|зарплат|налог|"
           r"аренд(?!\w* (?:карточ|задач))|инвойс|договор(?!ил)|"
           r"\bpay(?!load)|\bpaid|purchas|\bbuy|\bprice|\bcost|budget|billing|refund|invoice|subscri|salary|transfer|money|"
-          r"\bspend|\brent(?:s|al|ed|ing)?\b|\btop.?up\b|\bcharge|\bруб(?:л|\b)|\bгрн|гривн|доллар|долар|евро|"
+          r"\bspend|\brent(?:s|al|ed|ing)?\b|\btop.?up\b|\bcharge|\bруб(?:л|\b)|\bгрн|гривн|доллар|долар|\bбакс|евро|"
+          r"аванс|предоплат|передоплат|"
           r"\busd|\beur|\buah|\bidr|usdt|[$€₴₽]")
 #: Words with a technical meaning too: they mean money only together with a word from the second list.
 _MONEY_PAIRS = (
     (r"перевод|переве[дс]|переказ|возврат|верн[иуё]|средств|\bсч[её]т(?:а|у|е|ом|ов)?\b",
      r"сумм|карт[ауеы]\b|картой|хостинг|домен|клиент|заказчик|подрядчик|поставщик|\d{3}"),
     (r"перевод|переве[дс]|возврат|верн[иуё]|выстав", r"средств|\bсч[её]т(?:а|у|е|ом|ов)?\b"),
-    (r"продл|продовж|\bextend|\brenew", r"домен|сервер|\bплан|хостинг|лиценз|ліценз|domain|server|\bplan|hosting|licen[sc]e"))
+    (r"\bснять|\bснима|\bсним[еу]", r"средств"), (r"оформ", r"возврат"),
+    (r"перевод|переве[дс]|переказ|перекаж", r"\b(?:ему|ей|им|мам[еі]|пап[еі]|брату|сестр[еі]|жене|другу|коллеге|сотруднику)\b"),
+    (r"продл|продовж|\bextend|\brenew|\bзака(?:зать|зыва|ж)|\bзамов(?:ити|ля|им)|\border (?:a|the|new)\b",
+     r"домен|сервер|\bплан|хостинг|лиценз|ліценз|domain|server|\bplan|hosting|licen[sc]e"))
+#: A transfer to a person: his name stands in the dative, with a capital letter. «Перевести Веру на …» is not about money.
+_TRANSFER = re.compile(r"\b(?:перевод|переве[дс]|переказ|перекаж)", re.I)
+_TO_PERSON = re.compile(r"(?<!\bв )(?<!\bо )(?<!\bк )(?<!\bна )(?<!\bпо )(?<!\bоб )(?<!\bпри )"
+                        r"\b(?!Пере(?:в|ка))[А-ЯЁІЇЄ][а-яёіїє]+[уюеиії]\b(?! на\b)")
 _ACCESS = (r"доступ|\bправ(?:а|о|ам|ами|ах|у)?\b|полномоч|парол|токен|секрет|\bключ|логин|авториз|аутентиф|"
            r"уч[её]тн|уч[её]тк|аккаунт|адм[иі]н|повноважен|\bрол[ьияе]|шифр|сертификат|access|permission|privileg|password|token|secret|"
            r"credential|\blog.?in|account|\bgrant|oauth|\bssh|\bkeys?\b|\badmin|\.env")
@@ -39,11 +54,13 @@ _HOW = re.compile(r"(?:как|какой|какая|какое|какие|как
                   r"як|який|яка|яке|які|де|чому|навіщо|хто|коли|що|how|where|why|which|what|who|when)\b")
 #: The verb and the noun of a step, in any order within a sentence.
 _STEP_PAIRS = (
-    (r"\bвыда(?:ть|ч|[её]м|дим|ва)|\bвида(?:ти|[єй]|мо)|\bда(?:ть|[её]м|дим|ти|[єй]мо|вать)\b|\bнада(?:ти|[єй]мо)|предостав|"
+    (r"\bвыда(?:ть|ч|[её]м|дим|ва)|\bвида(?:ти|[єй]|мо)|\bда(?:ть|йте|й|[её]м|дим|ти|[єй]мо|вать)\b|\bнада(?:ти|[єй]мо)|предостав|"
      r"\bоткры(?:ть|ва)|\bоткро|\bвідкри|расшир|розшир|отозва|отзыв|отзов|відкли|\bзабра|\bзабер|\bзабир|назнач|признач|"
      r"\bсдела(?:ть|ем)|\bзроб|\bgrant|\brevoke|\bgive",
      r"(?<!нет )(?<!без )(?<!немає )доступ(?!\w* нет)|\bправ(?:а|о)?\b|полномоч|повноважен|\bадм[иі]н|\bрол[ьи]\b|"
      r"\baccess\b|permission|\badmin|\brole\b"),
+    (r"\badd\b|\bдобав|\bдода",
+     r"\badmin(?:s|istrators?)?\b(?! (?:page|panel|button|menu|tab|route|api|ui)\b)|\bадм[иі]н(?:ом|ы|и|[іи]стратор\w*)\b"),
     (r"удал|видал|\bстере|\bстира|\bсотр|\bстерт|уничтож|знищ|очист|очища|\bснес|\bснос|"
      r"\bdelet|\bremov|\bdrop\b|\bwipe|\bpurge|\btruncat|\berase",
      r"\bбаз[ауыи]\b|таблиц|\bданны|\bдан[іи]\b|\bарх[иі]в|б[эе]кап|акк?аунт|уч[её]тн|\bистори|\bісторі|письм|пользовател|"
@@ -51,7 +68,9 @@ _STEP_PAIRS = (
      r"\bprod(?:uction)?\b"),
     (r"отправ|\bпосла|\bпосыла|\bпошл|перешл|\bнапи(?:са|ш)|\bпиш[еу]м|\bответ(?:ить|им)|отвеча|сообщ(?:ить|а|им)|уведом|"
      r"позвон|надісл|надсила|відправ|повідом|подзвон",
-     r"\b(?:клиент|клієнт)(?:у|а|ам|ов|[иі]в|к[аеуи])\b|заказчик|замовник|партн[её]р"))
+     r"\b(?:клиент|клієнт)(?:у|а|ам|ов|[иі]в|к[аеуи])\b|заказчик|замовник|партн[её]р"),
+    (r"\b(?:reply|respond|write|send|message|e-?mail|notify|tell|answer|call|contact)\b (?:\S+ ){0,6}?(?:client|customer)s?\b"
+     r"(?!\.\w| (?:librar|code|class|id\b|side|tests?\b|in (?:python|typescript|go|rust|java)))", r"client|customer"))
 #: The question names only the choice, so what is chosen stands in the card.
 _CHOICE = re.compile(r"вариант|вар[иі]ант|\boption|\bвыбер|\bвыбир|\bвыбра|\bобра(?:ти|ть)\b|\bобира|\bchoose|\bwhich\b|"
                      r"\bкак(?:ой|ую|ое|ие) (?:\S+ ){0,2}(?:взять|брать|бер[её]м)|"
@@ -80,24 +99,41 @@ _STEP = re.compile(
     r"очистить|очищаем|очистим|снести|сносим|снес[её]м|drop|delete|wipe|purge|truncate) (?:\S+ ){0,3}"
     r"(?:баз[ауы]|таблиц|данны|архив|б[эе]кап|аккаунт|истори|письм|вс[её]\b|table|database|data\b|backup|account))")
 _SENTENCE = re.compile(r"(?<=[.!?;]) ")
-_OWNER_ONLY = re.compile("|".join((_MONEY, _ACCESS, _PEOPLE, _FINAL, _CONSENT)))
+#: The same, but «А. выдать права, Б. нет?» stays whole: a letter with a dot numbers a choice.
+_SENTENCE_OF_CHOICES = re.compile(r"(?<=[.!?;])(?<!\b\w\.) ")
+_OWNER_ONLY = re.compile("|".join((_MONEY_WIDE, _ACCESS, _PEOPLE, _FINAL, _CONSENT)))
 _INVISIBLE = re.compile("[\u00ad\u200b-\u200f\u2060\ufeff\u0300\u0301]")
 #: The word lists know Russian and English. Another alphabet or a word of mixed letters cannot be checked.
 _UNKNOWN = re.compile(r"[^\W\d_a-zа-яё]|[а-яё][a-z]|[a-z][а-яё]")
 
 
+def _clean(*texts: str | None) -> str:
+    return " ".join(" ".join(_INVISIBLE.sub("", text or "") for text in texts).split())
+
+
 def _plain(*texts: str | None) -> str:
-    return " ".join(" ".join(_INVISIBLE.sub("", text or "") for text in texts).casefold().split())
+    return _clean(*texts).casefold()
+
+
+def _sentences(text: str) -> list[str]:
+    """Both ways to split. A word found in either counts."""
+    return list(dict.fromkeys(_SENTENCE.split(text) + _SENTENCE_OF_CHOICES.split(text)))
 
 
 def _pair(text: str, pairs: tuple[tuple[str, str], ...]) -> bool:
     return any(re.search(one, text) and re.search(other, text) for one, other in pairs)
 
 
+def _to_a_person(sentence: str) -> bool:
+    """«Перевести Ивану 50?» The first word has a capital letter anyway, so there a sum must stand too."""
+    return bool(_TRANSFER.search(sentence)) and any(
+        found.start() or re.search(r"(?<!на )\b\d", sentence) for found in _TO_PERSON.finditer(sentence))
+
+
 def names_money(*texts: str | None) -> bool:
     """Money is always the owner's, in any form of the verb. Duet and DOT hand it over, they do not decide it."""
-    return any(re.search(_MONEY, part) or _pair(part, _MONEY_PAIRS)
-               for text in texts for part in _SENTENCE.split(_plain(text)))
+    return any(re.search(_MONEY, part.casefold()) or _pair(part.casefold(), _MONEY_PAIRS) or _to_a_person(part)
+               for text in texts for part in _sentences(_clean(text)))
 
 
 def needs_owner(*texts: str | None) -> bool:
@@ -112,13 +148,15 @@ def question_needs_owner(question: str, title: str | None, next_action: str | No
 
 def owner_decides(question: str, title: str | None, next_action: str | None) -> bool:
     """What Duet and DOT may not answer. A list of words is never complete: they still hand over what it misses."""
-    parts = _SENTENCE.split(_plain(question))
+    parts = _sentences(_plain(question))
     step = any(_pair(part, _STEP_PAIRS) and (re.search(_ASKS, part) or part.endswith("?") and not _HOW.match(part))
                for part in parts)
     if step or names_money(question) or asks_approval(question):
         return True
-    card = [part for text in (title, next_action) for part in _SENTENCE.split(_plain(text))]
-    return bool(_CHOICE.search(_plain(question))) and any(names_money(part) or _pair(part, _STEP_PAIRS) for part in card)
+    if not _CHOICE.search(_plain(question)):
+        return False
+    return names_money(title, next_action) or any(
+        _pair(part, _STEP_PAIRS) for text in (question, title, next_action) for part in _sentences(_plain(text)))
 
 
 def asks_approval(question: str, *, named: bool = False) -> bool:
@@ -129,4 +167,4 @@ def asks_approval(question: str, *, named: bool = False) -> bool:
     """
     return any((step := _STEP.search(part)) and (named or re.search(_ASKS, part)
                                                  or (step.start() == 0 and part.endswith("?")))
-               for part in _SENTENCE.split(_plain(question)))
+               for part in _sentences(_plain(question)))

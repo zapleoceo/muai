@@ -1,5 +1,6 @@
 """Who answers an executor's question, and the split of cards between the old PM and the role."""
 import json
+import re
 
 import pytest
 from dashboard.console import pm_brief, pm_role
@@ -63,6 +64,58 @@ def test_a_request_for_approval_goes_to_the_owner_at_once(question, private):
     assert pm_consent.needs_owner(question)  # an agent cannot answer it either
 
 
+PHRASES = [
+    "Перевести Ивану 50?", "Перевести аванс?", "Оформить возврат?", "Перевод Ивану сделать?", "Снять средства?",
+    "Берём сервер за 20 баксов в месяц?", "Заказать домен на год?", "Какой вариант: А. выдать Ивану права, Б. нет?",
+    "Дай Ивану права администратора?", "May I add Ivan as admin?", "Can I reply to the client?"]
+#: The word lists before Duet and DOT got a narrower one, as they were in master at c54ca26d. Do not update them.
+FORMER = (
+    r"плат[иеёя]|плач[уе]|оплат|заплат|плат[её]ж|деньг|денеж|средств|переве[дс]|перевод|банк|реквизит|"
+    r"кошел|куп(?:и|л|ю)|покуп|приобре|подписк|тариф|бюджет|стоимост|сколько стоит|цен[аыуе]\b|расход|долг|кредит|возврат|"
+    r"возмест|списа|комисси|зарплат|налог|сч[её]т(?:а|у|ом|ов)?\b|инвойс|договор|"
+    r"\bpay|\bpaid|purchas|\bbuy|\bprice|\bcost|budget|billing|refund|invoice|subscri|salary|transfer|money|"
+    r"\bcharge|руб|грн|гривн|доллар|евро|\busd|\beur|\buah|\bidr|usdt|[$€₴₽]|"
+    r"доступ|\bправ(?:а|о|ам|ами|ах|у)?\b|полномоч|парол|токен|секрет|\bключ|логин|авториз|аутентиф|"
+    r"уч[её]тн|уч[её]тк|аккаунт|админ|\bрол[ьияе]|шифр|сертификат|access|permission|privileg|password|token|secret|"
+    r"credential|\blog.?in|account|\bgrant|oauth|\bssh|\bkeys?\b|\badmin|\.env|"
+    r"сообщени|отправ|отошл|посла|послать|переслать|перешл|письм|почт|позвон|звон|уведом|рассыл|"
+    r"опублик|публик|постить|приглас|ответ(?:ить|ь|им) (?:ему|ей|им|клиент|заказчик|люд|в )|клиент|заказчик|"
+    r"напи(?:сать|ши|шу|шем) (?:ему|ей|им|в |на |о |люд|про )|\bлюд|контакт|"
+    r"\bsend|\bsent|message|e-?mail|\bnotify|publish|\bpost\b|invite|\bcall\b|customer|client|\bshare|"
+    r"удал|стер|стир|очист|снес|сн[её]с|сброс|переза?пис|перепис|необратим|безвозврат|уничтож|закры|отмен|откат|"
+    r"отклон|отключ|выключ|останов|заблок|"
+    r"\bdrop|delet|remov|truncat|purge|wipe|\breset|\bforce|destroy|overwrit|rollback|roll back|revert|cancel|"
+    r"irrevers|disable|shut ?down|"
+    r"можно ли|можно\s*\?|разреш|одобр|соглас|подтверд|утверд|позвол|владел|\bдим[аыеу]|дмитри|"
+    r"approv|\bagree|confirm|consent|\bowner|\ballow|\bmay (?:i|we)|\bcan (?:i|we)")
+
+
+def _alternatives(pattern):
+    """The parts of a list between the `|` that are not inside brackets."""
+    found, depth = [""], 0
+    for char in pattern:
+        depth += (char in "([") - (char in ")]")
+        if char == "|" and not depth:
+            found.append("")
+        else:
+            found[-1] += char
+    return found
+
+
+def test_other_agents_are_never_weaker_than_before():
+    now = set(_alternatives(pm_consent._OWNER_ONLY.pattern))
+    assert set(_alternatives(FORMER)) - now == {"админ"} and "адм[иі]н" in now  # the Ukrainian letter was added
+
+
+@pytest.mark.parametrize("question", [
+    *PHRASES, *APPROVALS, "Нужен перевод строк интерфейса?", "Возврат из функции оставить?", "Ставим заплатку?",
+    "Какими средствами мерить скорость?", "Ускорить за счёт кэша?", "Мы договорились?", "Payload переименовать?",
+    "Рубильник оставить?", "Админка нужна?"])
+def test_what_was_refused_to_other_agents_still_is(question):
+    assert re.search(FORMER, pm_consent._plain(question)) or question in PHRASES  # some of PHRASES passed before too
+    assert pm_consent.needs_owner(question)
+
+
 TITLE, STEP = "Починить вход по паролю", "Добавить поле"
 
 
@@ -72,7 +125,11 @@ TITLE, STEP = "Починить вход по паролю", "Добавить �
     "Нужен перевод строк интерфейса?", "Ускорить за счёт кэша?", "Возврат из функции оставить?", "Ставим заплатку?",
     "Какими средствами мерить скорость?", "Балансировщик оставить?", "Нет доступа, кому отдать задачу?",
     "Как дать роль в тестовой фикстуре?", "Продлить аренду карточки?", "Should the button be blue?",
-    "Какой вариант взять, А или Б?", "Закрываем карточку или доделываем?"])
+    "Какой вариант взять, А или Б?", "Закрываем карточку или доделываем?", "Перевести Пульт на русский?",
+    "Перевести Веру на новую модель?", "Перевести кнопки в Пульте?", "Кнопку перевести?", "Перевести Пульт на 3 языка?",
+    "Кнопки перевести на 3 языка?", "Добавить кнопку в админку?",
+    "Add an admin page?", "Should the client send a header?", "Should we write the client in Python?",
+    "Какой вариант: А. новый модуль, Б. старый?"])
 def test_a_technical_question_is_left_to_the_curators(question):
     assert not pm_consent.owner_decides(question, TITLE, STEP)
 
@@ -81,9 +138,12 @@ def test_a_technical_question_is_left_to_the_curators(question):
     "Вернуть долг?", "Купить домен?", "Докупаем место?", "500 руб. хватит?", "Перевод на карту делаем?", "Возврат средств?",
     "Выставить счёт клиенту?", "Продлить домен?", "Продлеваем сервер?", "Берём сервер в аренду?", "Поповнити рахунок?",
     "Придбати ліцензію?", "Top up the account?", "Should we spend more?", "Ивану доступ даём?", "Чи можна надати Івану доступ?",
-    "Базу старую удаляем?", "Видалити користувача?", "Should I delete the user?", "Клиенту написать сегодня?"])
+    "Базу старую удаляем?", "Видалити користувача?", "Should I delete the user?", "Клиенту написать сегодня?",
+    *PHRASES, "Ивану перевести 50?", "Перевести завтра Марии?", "Переказати Івану 50?", "Перевести ему 50?",
+    "Решаем: А. выдать Ивану права, Б. нет?", "Как в пункте 5. Дать Ивану доступ?", "Добавить Ивана в админы?",
+    "Should I message the customer?"])
 def test_the_matters_of_the_owner_in_other_words(question):
-    assert pm_consent.owner_decides(question, TITLE, STEP)
+    assert pm_consent.owner_decides(question, TITLE, STEP) and pm_consent.needs_owner(question)
 
 
 @pytest.mark.parametrize("card,refused", [

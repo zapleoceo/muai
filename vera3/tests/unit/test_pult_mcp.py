@@ -283,7 +283,16 @@ OWNERS = ["Платим подрядчику 500 долларов?", "Согла
           "Можно ли списать 300 евро с карты?", "Продлеваем подписку на Figma за 45$?",
           "Даём подрядчику права администратора?", "Сбросить пароль Ивану?", "Пишем клиенту, что задержимся?",
           "Берём платный план?", "Пополнить баланс?", "Should I grant access to Ivan?", "Можно ли дать Ивану админку?",
-          "Можно ли удалить пользователя из прода?"]
+          "Можно ли удалить пользователя из прода?", "Перевести Ивану 50?", "Перевести аванс?", "Перевод Ивану сделать?",
+          "Берём сервер за 20 баксов в месяц?", "Заказать домен на год?", "Какой вариант: А. выдать Ивану права, Б. нет?",
+          "Дай Ивану права администратора?", "May I add Ivan as admin?", "Can I reply to the client?"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("text", [*OWNERS, "Оформить возврат?", "Снять средства?", "Нужен перевод строк интерфейса?"])
+async def test_an_ordinary_agent_does_not_answer_for_the_owner(dashboard, sqlite_db, asked, text):
+    result = await _as("claude", await asked(text, asked_by="codex"))
+    assert result["status"] == 409 and await _answers(sqlite_db) == []
 
 
 @pytest.mark.asyncio
