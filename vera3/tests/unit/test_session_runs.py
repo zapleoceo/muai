@@ -1,6 +1,7 @@
 """An app session reports its own work: the bounds are the server's, a repeat changes nothing."""
 from __future__ import annotations
 
+from datetime import timedelta
 from typing import get_args
 
 import pytest
@@ -12,6 +13,7 @@ from vera_shared.db.models import UsageLogRow
 from vera_shared.room import session_runs, task_progress, tasks
 from vera_shared.room.lease_instances import register_instance
 from vera_shared.room.task_errors import NoOpenRun, StaleLease
+from vera_shared.timeutil import utc_naive_now
 
 pytestmark = pytest.mark.asyncio
 USED = {"model": "claude-opus-5-6", "input_tokens": 1000, "cache_read_tokens": 900, "output_tokens": 50,
@@ -95,6 +97,18 @@ async def test_a_lost_receipt_is_written_by_the_repeat(sqlite_db, monkeypatch):
     for _ in range(2):
         await session_runs.report_run(**held, state="stop")
     assert [r.tokens_in for r in await receipts()] == [1000]
+
+
+@pytest.mark.parametrize("shift", [timedelta(minutes=-1), timedelta(0), timedelta(minutes=1)])
+async def test_the_end_is_never_before_the_start(sqlite_db, monkeypatch, shift):
+    held = await take("a")
+    clock = utc_naive_now() + timedelta(minutes=5)
+    monkeypatch.setattr(session_runs, "utc_naive_now", lambda: clock)
+    began = (await session_runs.report_run(**held, state="start"))["run"]["started_at"]
+    monkeypatch.setattr(session_runs, "utc_naive_now", lambda: clock + shift)
+    ended = (await session_runs.report_run(**held, state="stop"))["run"]
+    assert (began, ended["started_at"]) == (f"{clock.isoformat()}Z",) * 2
+    assert ended["stopped_at"] == f"{max(clock, clock + shift).isoformat()}Z"
 
 
 async def test_only_the_instance_that_began_ends_the_run(sqlite_db):

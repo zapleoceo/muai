@@ -4,6 +4,7 @@ from __future__ import annotations
 import pytest
 from console_kit import client, console_app
 from dashboard.console.card_sessions import WorkSpan, agent_time
+from dashboard.console.task_effort import task_effort
 from test_office_accounting import (  # noqa: F401
     PATH,
     ago,
@@ -111,14 +112,16 @@ async def test_a_session_on_two_cards_is_one_union_and_a_personal_card_is_apart(
                 ("T-a", 50, 20, "li-1"), ("T-b", 40, 10, "li-1"), ("T-c", 50, 20, "li-2"),
                 ("T-home", 90, 60, "li-1")), 1):
             db.add_all([claimed(key, 95, instance), *session(key, number, began, ended, instance=instance),
-                        event(key, 5, "done"), paid(key, number, ended)])
+                        event(key, 5, "done"), paid(key, number, ended, (number * 100, 10))])
     async with client(console_app()) as owner:
         data = (await owner.get(PATH)).json()
         alone = (await owner.get(PATH, params={"project": "Личные карточки"})).json()
     assert (data["cards"], data["personal"]) == (3, 1)
     assert data["work"] == {"seconds": 4200, "partial_cards": 0, "agents": [{"agent": "DOT", "seconds": 4200}]}
     assert next(m for m in data["metrics"] if m["id"] == "work")["p50"] == 1800
-    assert data["tokens"]["input"] == 300
+    assert data["tokens"]["input"] == 600
+    assert next(m for m in data["metrics"] if m["id"] == "tokens") == {
+        "id": "tokens", "p50": 310, "p95": 310, "known": 1, "total": 3}  # only T-c is sure
     assert (data["tokens"]["uncertain_cards"], data["tokens"]["partial_cards"]) == (2, 0)
     assert told(alone) == [] and alone["work"] == {"seconds": None, "partial_cards": 0, "agents": []}
 
@@ -132,6 +135,33 @@ async def test_every_holding_needs_its_own_report(office, second, missing):  # n
                       claimed("T", 30), *reports, event("T", 0, "done")])
     assert data["missing"] == missing
     assert data["work"]["partial"] is data["tokens"]["partial"] is bool(missing)
+
+
+async def test_a_card_taken_through_office_accept_is_reported(office):  # noqa: F811
+    taken = event("T", 60, "claimed", "dot", via="office_accept", offer_id="offer-1", offer_epoch=1,
+                  executor_id="li-1", round=1)
+    data = await one([taken, *session("T", 1, 50, 20), paid("T", 1, 20), event("T", 0, "done")])
+    assert data["missing"] == [] and data["work"]["partial"] is False
+
+
+async def test_only_the_rows_with_shared_tokens_are_uncertain(office):  # noqa: F811
+    async with get_session() as db:
+        db.add_all([card("T-a"), card("T-b")])
+        await db.flush()
+        for number, (key, began, ended) in enumerate((("T-a", 50, 20), ("T-b", 40, 10)), 1):
+            db.add_all([claimed(key, 95), *session(key, number, began, ended), event(key, 5, "done"),
+                        paid(key, number, ended)])
+        db.add(usage("job:1", 90, "office.pm", agent="pm", room="main", task="T-a", counted=True, served="model-p",
+                     billing_type="paid", billed_usd=0.1))
+        await db.flush()
+        assert (await task_effort(db, "main", "T-a", ago(0)))["tokens_uncertain"] is True
+    async with client(console_app()) as owner:
+        tokens = (await owner.get(PATH)).json()["tokens"]
+        alone = (await owner.get(PATH, params={"stage": "pm"})).json()["tokens"]
+    assert {r["stage"]: r["uncertain"] for r in tokens["stages"]} == {"work": True, "pm": False}
+    assert {r["billing"]: r["uncertain"] for r in tokens["billing"]} == {"subscription": True, "paid": False}
+    assert {r["model"]: r["uncertain"] for r in tokens["models"]} == {"model-a": True, "model-p": False}
+    assert tokens["uncertain"] is True and alone["uncertain"] is False
 
 
 async def test_a_rebind_of_the_same_instance_is_the_same_holding(office):  # noqa: F811

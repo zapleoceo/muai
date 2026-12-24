@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from datetime import datetime
 from types import SimpleNamespace
 from typing import Any
@@ -24,7 +24,7 @@ from vera_shared.room.session_runs import FIELD as SESSION_RUN
 from vera_shared.room.session_runs import KIND as RUN_KIND
 
 from dashboard.console.card_clock import FINAL
-from dashboard.console.card_sessions import SpentRun
+from dashboard.console.card_sessions import SpentRun, session_runs, shared_runs
 from dashboard.console.card_tokens import OPERATIONS, RUN, Receipt
 from dashboard.console.office_telemetry_work_repo import work_spans
 
@@ -64,7 +64,8 @@ async def read_marks(db: AsyncSession, room: str, ids: Iterable[str], now: datet
                run["state"].as_string().label("run_state"), run["run_id"].as_integer().label("run_id"),
                run["principal"].as_string().label("principal"), run["work"].label("work"),
                session_run.label("session_run"),
-               func.coalesce(data["to_instance"].as_string(), data["instance_id"].as_string()).label("taker"))
+               func.coalesce(data["to_instance"].as_string(), data["instance_id"].as_string(),
+                             data["executor_id"].as_string()).label("taker"))  # office_accept names the instance so
         .where(Event.room == room, Event.task_id.in_(tuple(ids)), Event.at <= now, Event.kind != "heartbeat",
                or_(Event.kind != "metadata_updated", estimate.is_not(None),
                    session_run["state"].as_string().is_not(None)),
@@ -90,6 +91,17 @@ async def read_spent_runs(db: AsyncSession, room: str, agents: Iterable[str], si
         .where(Event.room == room, Event.kind == RUN_KIND, Event.agent.in_(tuple(agents)),
                mark["state"].as_string() == "stop", Event.at.between(since, now)))
     return [SpentRun(row.id, row.task_id, row.agent, row.instance, row.start, row.end) for row in rows if row.usage]
+
+
+async def read_shared_receipts(db: AsyncSession, room: str, marks: Mapping[str, list[Any]],
+                               now: datetime) -> set[str]:
+    """Receipt keys of the runs in `marks` whose tokens may be in the tokens of another card too."""
+    spent = [run for events in marks.values() for run in session_runs(events) if run.end and run.parts]
+    if not spent:
+        return set()
+    shared = shared_runs(await read_spent_runs(
+        db, room, {run.agent for run in spent}, min(run.start for run in spent), now))
+    return {key for run in spent if run.number in shared for key in run.keys}
 
 
 async def read_inputs(db: AsyncSession, room: str, ids: Iterable[str]) -> list[Any]:

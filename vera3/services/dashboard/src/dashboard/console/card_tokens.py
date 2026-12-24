@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -60,8 +60,11 @@ def _add(row: Row, field: str, value: float | None) -> None:
         row[field] = (row[field] or 0) + value
 
 
-def token_rows(receipts: Iterable[Receipt], rework_since: datetime | None = None) -> list[Row]:
-    """The same receipt read twice is counted once. Cache is a part of the input and is never added to it."""
+def token_rows(receipts: Iterable[Receipt], rework_since: datetime | None = None,
+               shared: Collection[str] = ()) -> list[Row]:
+    """The same receipt read twice is counted once. Cache is a part of the input and is never added to it.
+
+    A row is `uncertain` if one of its receipts is in `shared`: another card may hold the same tokens."""
     rows: dict[tuple[Any, ...], Row] = {}
     for receipt in {r.key: r for r in receipts}.values():
         meta = receipt.meter
@@ -71,8 +74,9 @@ def token_rows(receipts: Iterable[Receipt], rework_since: datetime | None = None
                  "account": receipt.account, "billing": billing}
         row = rows.setdefault(tuple(ident.values()), {
             **ident, "calls": 0, "counted": 0, "failed": 0, "input": None, "cache": None, "output": None,
-            "usd": None, "model_ms": None})
+            "usd": None, "model_ms": None, "uncertain": False})
         row["calls"] += 1
+        row["uncertain"] |= receipt.key in shared
         row["failed"] += int(not receipt.success)
         _add(row, "usd", billed)
         if receipt.operation != RUN and meta.get("timed"):  # a run is timed with its queue
@@ -94,7 +98,9 @@ def merge_rows(rows: Iterable[Row], *keys: str) -> list[Row]:
         ident = tuple(row[k] for k in keys)
         target = merged.setdefault(ident, {
             **dict(zip(keys, ident, strict=True)), "calls": 0, "counted": 0, "failed": 0, "input": None,
-            "cache": None, "output": None, "usd": None, "model_ms": None})
+            "cache": None, "output": None, "usd": None, "model_ms": None,
+            "uncertain": False})
+        target["uncertain"] |= row["uncertain"]
         for field in ("calls", "counted", "failed", "input", "cache", "output", "usd", "model_ms"):
             _add(target, field, row[field])
     for row in merged.values():
@@ -105,4 +111,4 @@ def merge_rows(rows: Iterable[Row], *keys: str) -> list[Row]:
 def token_total(rows: Iterable[Row]) -> Row:
     found = merge_rows(rows)
     return found[0] if found else {"calls": 0, "counted": 0, "failed": 0, "input": None, "cache": None,
-                                   "output": None, "usd": None, "model_ms": None, "total": None}
+                                   "output": None, "usd": None, "model_ms": None, "uncertain": False, "total": None}
