@@ -122,14 +122,23 @@ async def test_a_repeated_submission_keeps_the_model(sqlite_db, env, chosen):  #
     assert (run.run_id, run.pick.launched) == (101, OPUS) and [r.model for r in broker.submitted] == [OPUS]
 
 
+async def _taken_by_other(db, broker):
+    from office_e4_synthetic import router
+    from vera_shared.office.dispatch import live
+
+    await _crash(db)
+    await _reopen(db)
+    other = await _other(broker)
+    assert await live.offer_due(router(), "main", "t1") == 1
+    await other.tick()
+    return other
+
+
 @pytest.mark.parametrize(("models", "launched"), [
     (("opus", "astra"), "gpt-6.1-sol"), (("astra", "opus"), "gpt-6.2-astra")])
 async def test_another_executor_chooses_the_model_again(
         sqlite_db, env, chosen, monkeypatch, models, launched):  # noqa: F811
     """The request of broker-claude has not reached the Broker, broker-codex takes the card."""
-    from office_e4_synthetic import router
-    from vera_shared.office.dispatch import live
-
     monkeypatch.setenv("OFFICE_EXECUTOR_TIERS", f"{PRINCIPAL}:primary,{OTHER}:primary")
     chosen(*models)
     broker = FakeBroker()
@@ -139,14 +148,50 @@ async def test_another_executor_chooses_the_model_again(
     await _offered(sqlite_db, ex)
     assert (await _task(sqlite_db)).status == "blocked" and not broker.submitted
     broker.refuse_submit, broker.forbidden_models = None, {MODEL, OPUS}  # not for the Codex profile
-    await _crash(sqlite_db)
-    await _reopen(sqlite_db)
-    other = await _other(broker)
-    assert await live.offer_due(router(), "main", "t1") == 1
-    await other.tick()
+    other = await _taken_by_other(sqlite_db, broker)
     task = await _task(sqlite_db)
     assert [r.model for r in broker.submitted] == [launched], task.note
     assert (task.lease_holder, other.runs[("main", "t1")].run_id) == (OTHER, 101)
+
+
+async def test_a_card_back_at_the_first_executor_drops_the_model_of_the_second(
+        sqlite_db, env, chosen, monkeypatch):  # noqa: F811
+    """broker-claude, broker-codex, broker-claude: neither of the first two requests has reached the Broker."""
+    monkeypatch.setenv("OFFICE_EXECUTOR_TIERS", f"{PRINCIPAL}:primary,{OTHER}:primary")
+    chosen("astra", "opus")
+    broker = FakeBroker()
+    broker.catalog, broker.refuse_submit = CATALOG, "unavailable"
+    ex = await _ready(sqlite_db, broker)
+    await _grant(PRINCIPAL, OTHER)
+    await _offered(sqlite_db, ex)
+    await _taken_by_other(sqlite_db, broker)
+    assert (await _task(sqlite_db)).status == "blocked" and not broker.submitted
+    broker.refuse_submit, broker.forbidden_models = None, {"gpt-6.2-astra"}  # not for the Claude profile
+    ex = await _next_executor(sqlite_db, broker)
+    task = await _task(sqlite_db)
+    assert [r.model for r in broker.submitted] == [MODEL], task.note
+    assert (task.lease_holder, ex.runs[("main", "t1")].run_id) == (PRINCIPAL, 101)
+
+
+async def test_a_card_back_at_the_first_executor_finds_its_live_run(
+        sqlite_db, env, chosen, monkeypatch):  # noqa: F811
+    """The answer about the run was lost, the second executor got 409 for the same key."""
+    monkeypatch.setenv("OFFICE_EXECUTOR_TIERS", f"{PRINCIPAL}:primary,{OTHER}:primary")
+    chosen("opus", "astra")
+    broker = FakeBroker()
+    broker.catalog, broker.lose_answer = CATALOG, True
+    ex = await _ready(sqlite_db, broker)
+    await _grant(PRINCIPAL, OTHER)
+    await _offered(sqlite_db, ex)
+    broker.catalog, broker.lose_answer = (), False
+    await _taken_by_other(sqlite_db, broker)
+    task = await _task(sqlite_db)
+    assert task.status == "blocked" and "(busy)" in task.note
+    ex = await _next_executor(sqlite_db, broker)
+    task = await _task(sqlite_db)
+    assert (task.lease_holder, [r.model for r in broker.submitted]) == (PRINCIPAL, [OPUS]), task.note
+    run = ex.runs[("main", "t1")]
+    assert (run.run_id, run.pick.launched) == (101, OPUS)
 
 
 async def test_only_working_subscription_models_are_read_from_the_catalog():
