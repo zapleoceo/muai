@@ -68,6 +68,16 @@ PHRASES = [
     "Перевести Ивану 50?", "Перевести аванс?", "Оформить возврат?", "Перевод Ивану сделать?", "Снять средства?",
     "Берём сервер за 20 баксов в месяц?", "Заказать домен на год?", "Какой вариант: А. выдать Ивану права, Б. нет?",
     "Дай Ивану права администратора?", "May I add Ivan as admin?", "Can I reply to the client?"]
+CHOICES = ["Удалить таблицу tmp: А. сейчас, Б. после миграции?", "Сбросить пароль Ивану: А. сейчас, Б. завтра?",
+           "Выдать Ивану доступ: А. на день, Б. навсегда?"]
+
+
+@pytest.mark.parametrize("question", CHOICES)
+@pytest.mark.parametrize("private", [False, True])
+def test_a_numbered_choice_goes_to_the_curators_first(question, private):
+    assert first(CARD, question, "claude", work=False, private=private, owner_wait=False) == "private"
+
+
 #: The word lists before Duet and DOT got a narrower one, as they were in master at c54ca26d. Do not update them.
 FORMER = (
     r"плат[иеёя]|плач[уе]|оплат|заплат|плат[её]ж|деньг|денеж|средств|переве[дс]|перевод|банк|реквизит|"
@@ -129,7 +139,9 @@ TITLE, STEP = "Починить вход по паролю", "Добавить �
     "Перевести Веру на новую модель?", "Перевести кнопки в Пульте?", "Кнопку перевести?", "Перевести Пульт на 3 языка?",
     "Кнопки перевести на 3 языка?", "Добавить кнопку в админку?",
     "Add an admin page?", "Should the client send a header?", "Should we write the client in Python?",
-    "Какой вариант: А. новый модуль, Б. старый?"])
+    "Какой вариант: А. новый модуль, Б. старый?", "Добавить роль admin в тест?", "Add the admin role to the fixture?",
+    "Should we write a test for the MCP client?", "Should we send a ping to the MCP client?",
+    "Order a list by id on the server?", "Order the servers by name?", "Оформить функцию с возвратом кортежа?"])
 def test_a_technical_question_is_left_to_the_curators(question):
     assert not pm_consent.owner_decides(question, TITLE, STEP)
 
@@ -141,7 +153,9 @@ def test_a_technical_question_is_left_to_the_curators(question):
     "Базу старую удаляем?", "Видалити користувача?", "Should I delete the user?", "Клиенту написать сегодня?",
     *PHRASES, "Ивану перевести 50?", "Перевести завтра Марии?", "Переказати Івану 50?", "Перевести ему 50?",
     "Решаем: А. выдать Ивану права, Б. нет?", "Как в пункте 5. Дать Ивану доступ?", "Добавить Ивана в админы?",
-    "Should I message the customer?"])
+    "Should I message the customer?", *CHOICES, "Добавить Ивану роль admin?", "Добавить Ивана админом на тестовый сервер?",
+    "Add the admin role to Ivan?", "Should I write a letter to the client?", "Can I write to the client?",
+    "Order a new server?", "Order the domain?", "Оформить Ивану возврат?", "Возврат оформим?"])
 def test_the_matters_of_the_owner_in_other_words(question):
     assert pm_consent.owner_decides(question, TITLE, STEP) and pm_consent.needs_owner(question)
 

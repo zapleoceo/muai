@@ -193,7 +193,8 @@ def told(data: dict) -> list:
     """Every number of the report that could describe a card."""
     return [*(m[k] for m in data["metrics"] for k in ("p50", "p95", "known") if m[k]), *data["parts"],
             *data["deviations"], *data["tokens"]["models"], *data["tokens"]["stages"], *data["tokens"]["billing"],
-            *(data["tokens"][k] for k in ("total", "calls", "usd", "partial_cards") if data["tokens"][k])]
+            *(data["tokens"][k] for k in ("total", "calls", "usd", "partial_cards", "uncertain_cards")
+              if data["tokens"][k])]
 
 
 @pytest.mark.asyncio

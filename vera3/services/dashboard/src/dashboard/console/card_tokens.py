@@ -2,20 +2,21 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
 from vera_shared.llm.agent_registry import CATALOG
 from vera_shared.llm.usage_receipts import billing_evidence
+from vera_shared.room.session_runs import OPERATION as SESSION
 
 from dashboard.console.office_telemetry_timing import agent_label
 
 INTAKE, PM, WORK, REWORK, QA = STAGES = ("intake", "pm", "work", "rework", "qa")
 RUN = "office-run"
 OPERATIONS = {"server-dispatcher": INTAKE, "media_vision": INTAKE, "rel_verify": INTAKE,
-              "office.pm": PM, "office-qa": QA, RUN: WORK}
+              "office.pm": PM, "office-qa": QA, RUN: WORK, SESSION: WORK}
 Row = dict[str, Any]
 
 
@@ -39,9 +40,9 @@ class Receipt:
         return bool(self.meter.get("counted", bool(self.tokens_in or self.tokens_out)))
 
 
-def stage_of(operation: str, at: datetime, rework_since: datetime | None) -> str:
-    """Work after the first refusal of the reviewer or the first failed run is a repeat."""
-    stage = OPERATIONS[operation]
+def stage_of(operation: str, at: datetime, rework_since: datetime | None, named: str | None = None) -> str:
+    """Work after the first refusal of the reviewer or the first failed run is a repeat. A session names its stage itself."""
+    stage = named or OPERATIONS[operation]
     return REWORK if stage == WORK and rework_since is not None and at > rework_since else stage
 
 
@@ -59,19 +60,23 @@ def _add(row: Row, field: str, value: float | None) -> None:
         row[field] = (row[field] or 0) + value
 
 
-def token_rows(receipts: Iterable[Receipt], rework_since: datetime | None = None) -> list[Row]:
-    """The same receipt read twice is counted once. Cache is a part of the input and is never added to it."""
+def token_rows(receipts: Iterable[Receipt], rework_since: datetime | None = None,
+               shared: Collection[str] = ()) -> list[Row]:
+    """The same receipt read twice is counted once. Cache is a part of the input and is never added to it.
+
+    A row is `uncertain` if one of its receipts is in `shared`: another card may hold the same tokens."""
     rows: dict[tuple[Any, ...], Row] = {}
     for receipt in {r.key: r for r in receipts}.values():
         meta = receipt.meter
         billing, billed = billing_evidence(meta, receipt.provider)
-        ident = {"stage": stage_of(receipt.operation, receipt.at, rework_since),
+        ident = {"stage": stage_of(receipt.operation, receipt.at, rework_since, meta.get("stage")),
                  "agent": tool_name(meta.get("agent"), receipt.operation), "model": meta.get("served"),
                  "account": receipt.account, "billing": billing}
         row = rows.setdefault(tuple(ident.values()), {
             **ident, "calls": 0, "counted": 0, "failed": 0, "input": None, "cache": None, "output": None,
-            "usd": None, "model_ms": None})
+            "usd": None, "model_ms": None, "uncertain": False})
         row["calls"] += 1
+        row["uncertain"] |= receipt.key in shared
         row["failed"] += int(not receipt.success)
         _add(row, "usd", billed)
         if receipt.operation != RUN and meta.get("timed"):  # a run is timed with its queue
@@ -93,7 +98,9 @@ def merge_rows(rows: Iterable[Row], *keys: str) -> list[Row]:
         ident = tuple(row[k] for k in keys)
         target = merged.setdefault(ident, {
             **dict(zip(keys, ident, strict=True)), "calls": 0, "counted": 0, "failed": 0, "input": None,
-            "cache": None, "output": None, "usd": None, "model_ms": None})
+            "cache": None, "output": None, "usd": None, "model_ms": None,
+            "uncertain": False})
+        target["uncertain"] |= row["uncertain"]
         for field in ("calls", "counted", "failed", "input", "cache", "output", "usd", "model_ms"):
             _add(target, field, row[field])
     for row in merged.values():
@@ -104,4 +111,4 @@ def merge_rows(rows: Iterable[Row], *keys: str) -> list[Row]:
 def token_total(rows: Iterable[Row]) -> Row:
     found = merge_rows(rows)
     return found[0] if found else {"calls": 0, "counted": 0, "failed": 0, "input": None, "cache": None,
-                                   "output": None, "usd": None, "model_ms": None, "total": None}
+                                   "output": None, "usd": None, "model_ms": None, "uncertain": False, "total": None}

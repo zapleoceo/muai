@@ -79,10 +79,13 @@ async def test_offer_reaches_wait_and_is_accepted_with_one_lease(sqlite_db, cana
     assert [await accept_offer(handle, offer) for _ in range(2)] == [first, first]
     async with sqlite_db() as s:
         task = await s.get(RoomTaskRow, ("main", "t1"))
+        taken = await s.scalar(select(RoomTaskEventRow.data).where(
+            RoomTaskEventRow.task_id == "t1", RoomTaskEventRow.kind == "claimed"))
         kinds = (await s.execute(select(RoomTaskEventRow.kind).where(
             RoomTaskEventRow.task_id == "t1"))).scalars().all()
     assert (task.status, task.lease_holder, task.fencing_token) == ("in_progress", "claude", 1)
     assert task.holder_instance == handle.split("~")[0]
+    assert taken["executor_id"] == task.holder_instance  # the accounting reads the taker from here
     assert kinds.count("offer_sent") == 1 and kinds.count("offer_accepted") == 1
     assert (await probing.office_wait("claude", handle))["offers"] == []
 

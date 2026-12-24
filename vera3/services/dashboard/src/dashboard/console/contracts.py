@@ -167,6 +167,7 @@ class TaskCard(BaseModel):
     performers: list[str] = []
     work_seconds: int | None = None
     tokens: int | None = None
+    tokens_uncertain: bool = False
     estimate_hours: float | None = None
     estimate: EstimateView = EstimateView()
     handoff: HandoffOptions | None = None

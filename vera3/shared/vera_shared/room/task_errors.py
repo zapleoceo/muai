@@ -15,6 +15,10 @@ class StaleLease(RuntimeError):
     """Аренда не твоя, истекла или fencing_token устарел."""
 
 
+class NoOpenRun(RuntimeError):
+    """Конец работы без начала, записанного этим экземпляром под этой арендой."""
+
+
 class PersonalCard(PermissionError):
     """Личную карточку видят и берут только владелец, Дуэт и DOT."""
 
