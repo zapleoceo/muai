@@ -20,6 +20,8 @@ from vera_shared.timeutil import utc_naive_now
 
 KINDS = ", ".join(f"'{k}'" for k in POSTING_KINDS)
 STATUSES = ("explained", "unknown", "pending")  # unknown — вся очередь разбора; pending — ещё не разбиралась
+# На что владелец может ответить. Не разбиравшаяся тоже: автоматический разбор может быть выключен
+ANSWERABLE = ("unknown", "needs_owner", "pending")
 SIGNS = {"in": "t.amount > 0", "out": "t.amount < 0"}
 MAX_LIMIT = 200
 MAX_EXPLANATION = 300
@@ -57,6 +59,10 @@ _CONTOUR = f"a.provider_ref IN :refs AND t.op_type IN ({KINDS})"
 
 def _open(status: str) -> str:
     return f"({status}) IN ('unknown', 'needs_owner')"
+
+
+def _answerable(status: str) -> str:
+    return f"COALESCE({status}, 'pending') IN ({', '.join(repr(s) for s in ANSWERABLE)})"
 
 
 def _aware(s, moment: datetime) -> datetime:
@@ -190,7 +196,7 @@ class AlreadyDecided(LookupError):
 
 async def classify(refs: set[str], tx_id: int, explanation: str) -> None:
     """Владелец разобрал одну операцию: explained/owner/1.0. Проверка состояния и UPDATE — в одной транзакции:
-    границы (личный контур, статус unknown|needs_owner) стоят в самом UPDATE, поэтому ответ из устаревшей вкладки
+    границы (личный контур, статус из ANSWERABLE) стоят в самом UPDATE, поэтому ответ из устаревшей вкладки
     не затирает уже разобранную запись. Нет такой в контуре — NotFound, уже разобрана — AlreadyDecided
     (транзакция откатывается, ничего не меняется). Пакетный разбор «похожих» здесь намеренно отсутствует."""
     explanation = " ".join(explanation.split())[:MAX_EXPLANATION]
@@ -207,7 +213,7 @@ async def classify(refs: set[str], tx_id: int, explanation: str) -> None:
         done = await s.scalar(text(
             "UPDATE fin_transactions AS t SET status = 'explained', explanation = :text, explained_by = 'owner',"
             " confidence = 1.0, explained_at = :now, updated_at = :now"
-            f" WHERE t.id IN ({scoped} AND {_open(effective_status)})"
+            f" WHERE t.id IN ({scoped} AND {_answerable(effective_status)})"
             f" AND NOT COALESCE(({explain_repo.OWNER_ANSWER}), false) RETURNING id"
         ).bindparams(bindparam("refs", expanding=True)), args)
         if done:

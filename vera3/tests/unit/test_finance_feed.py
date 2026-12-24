@@ -105,6 +105,14 @@ async def test_already_closed_gives_conflict_and_changes_nothing(sqlite_db):
     assert rows == {2: ("unknown", None), 3: ("explained", "Подтверждено владельцем"), 8: ("unknown", None)}
 
 
+async def test_owner_may_answer_before_any_automatic_pass(sqlite_db):
+    await seed(sqlite_db, ROWS)
+    await feed.classify(REFS, 7, "Продукты")
+    assert (await feed.named(REFS, {7}))[7]["explained_by"] == "owner"
+    with pytest.raises(feed.AlreadyDecided):
+        await feed.classify(REFS, 7, "Другой ответ")
+
+
 async def test_classify_refuses_outside_contour_and_empty(sqlite_db):
     await seed(sqlite_db, ROWS)
     for bad in (5, 6, 999):  # чужой счёт, журнал биржи, нет такой

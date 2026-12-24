@@ -12,7 +12,6 @@ from dashboard.console.financier.journal import named_in
 
 LIMIT = 200
 ANSWERED = ("question", "explanation")  # на них отвечают объяснением операции, на остальные только отказом
-OPEN = ("unknown", "needs_owner")  # что принимает `feed.classify`
 PARTLY_HIDDEN = "Предложение касается и операций вне личных счетов, поэтому его текст здесь не показан."
 Row = dict[str, Any]
 
@@ -26,7 +25,7 @@ def _view(row: Row, known: dict[int, Row]) -> Row:
     named = named_in(row)
     operations = [{key: tx[key] for key in ("id", "at", "account", "amount", "currency", "sign", "counterparty",
                                             "description", "explanation")}
-                  | {"open": row["kind"] in ANSWERED and tx["status"] in OPEN}
+                  | {"open": row["kind"] in ANSWERED and tx["status"] in feed.ANSWERABLE}
                   for ident, tx in known.items() if ident in named]
     hidden = len(named) - len(operations)
     # Текст писался обо всей группе: при скрытых операциях он выдал бы их суммы и получателей
