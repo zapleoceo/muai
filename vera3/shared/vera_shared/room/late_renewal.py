@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta
+from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -42,6 +43,25 @@ async def _expiry(s: AsyncSession, row: RoomTaskRow) -> Event | None:
     return last if last and last.kind == "lease_expired" and last.fencing_token == row.fencing_token else None
 
 
+async def _left(s: AsyncSession, row: RoomTaskRow, expiry: Event,
+                identity: LeaseIdentity | None) -> dict[str, Any] | None:
+    """Кто держал истёкшую аренду. Прежние записи экземпляр не называют, его знает её последний захват.
+    None: экземпляр неизвестен."""
+    data = expiry.data or {}
+    if "holder_instance" in data:
+        return {**left_by(row), **data}
+    taken = await s.scalar(select(Event).where(
+        Event.room == row.room, Event.task_id == row.task_id, Event.kind.in_(_TAKEN),
+        Event.fencing_token == row.fencing_token, Event.id < expiry.id).order_by(Event.id.desc()).limit(1))
+    was = (taken.data or {}) if taken else {}
+    if not (instance := was.get("to_instance") or was.get("instance_id")):
+        return None
+    # захват эпоху не пишет: ручка прежней эпохи сюда уже не проходит, поэтому годится нынешняя
+    epoch = was.get("epoch") or row.holder_epoch or (identity.epoch if identity else None)
+    return {"holder_session": taken.session, "holder_account": taken.account,
+            "holder_instance": instance, "holder_epoch": epoch}
+
+
 def in_queue(row: RoomTaskRow) -> bool:
     return row.status == "open" and not row.lease_holder
 
@@ -62,11 +82,11 @@ async def regain(s: AsyncSession, row: RoomTaskRow, agent: str, identity: LeaseI
     if not in_queue(row):
         return None
     expiry = await _expiry(s, row)
-    left = (expiry.data or {}) if expiry else {}
-    if left.get("holder") != agent:
+    if expiry is None or (expiry.data or {}).get("holder") != agent:
         return None
-    # записи до единого сброса экземпляр не называют, он остался в карточке
-    was = {**left_by(row), **left}
+    was = await _left(s, row, expiry, identity)
+    if was is None:
+        return "журнал не называет экземпляр прежней аренды. Возьмите карточку заново через claim"
     if (was["holder_instance"], was["holder_epoch"]) != (
             (identity.instance_id, identity.epoch) if identity else (None, None)):
         return None
