@@ -8,7 +8,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
-from vera_shared.redact_view import redact_view
+from vera_shared.redact_cut import mask_then_cut
 from vera_shared.timeutil import utc_naive_now
 
 from brain_search.identifier_rows import IDENTIFIER_RANK
@@ -19,6 +19,8 @@ from brain_search.source_links import source_url
 
 FOCUS_BONUS = 1.0
 FOCUS_RECENCY_FACTOR = 3.0
+#: Длина `content_preview` в ответе /search.
+PREVIEW_CHARS = 400
 
 
 def row_similarity(row: Any, q_vec: list[float] | None) -> float:
@@ -72,15 +74,16 @@ def score_candidates(rows, q_vec: list[float] | None, acc_words: list[str],
 
 
 def score_rows(rows, q_vec: list[float] | None, acc_words: list[str],
-               *, recency: float = 0.0,
-               focus: frozenset[int] = frozenset()) -> list[tuple[float, dict[str, Any]]]:
-    """(score, превью) для ответа /search."""
+               *, recency: float = 0.0, focus: frozenset[int] = frozenset(),
+               limit: int | None = None) -> list[tuple[float, dict[str, Any]]]:
+    """(score, превью) для ответа /search: сначала первые `limit`, потом маска и вырезка
+    превью только у них (`mask_then_cut`), остальные кандидаты не маскируются зря."""
+    ranked = score_candidates(rows, q_vec, acc_words, recency=recency, focus=focus)
     return [(score, {
         "event_id": c.id,
         "source": c.source,
         "source_url": source_url(c.source, c.source_event_id, c.source_permalink),
         "occurred_at": str(c.occurred_at),
-        "content_preview": redact_view(c.content_text or "")[:400],
+        "content_preview": mask_then_cut(c.content_text, PREVIEW_CHARS),
         "importance": c.importance,
-    }) for score, c in score_candidates(rows, q_vec, acc_words, recency=recency,
-                                         focus=focus)]
+    }) for score, c in ranked[:limit]]

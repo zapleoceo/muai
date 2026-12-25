@@ -35,6 +35,8 @@ async def _setup(db, monkeypatch, numbers, **cards):
     from vera_shared.timeutil import utc_naive_now
 
     _rule_on(monkeypatch)
+    # the first round lasts 5 seconds in production, a slow runner needs more than that
+    monkeypatch.setattr("vera_shared.office.dispatch.schedule.ROUND_OFFSETS_S", (0, 600, 1200, 1800))
     await set_policy(db, ["claude"])
     who = {}
     for n, number in enumerate(numbers):
@@ -89,12 +91,19 @@ def _gather(*coros):
     return asyncio.wait_for(asyncio.gather(*map(outcome, coros)), 30)
 
 
+def _all_given(got):
+    """A refusal is shown with its reason."""
+    refused = [repr(one) for one in got if not isinstance(one, tuple)]
+    assert not refused, refused
+    return got
+
+
 @pytest.mark.parametrize("attempt", range(5))
 async def test_two_sessions_accept_two_batches_at_once(pg_db, monkeypatch, attempt):  # noqa: F811
     who = await _setup(pg_db, monkeypatch, [4, 4], a=3, b=3)
     offers = await _offers(pg_db, 2)
     assert {offer.executor_id for offer in offers} == set(who) and await _held(pg_db) == {}
-    one, two = await _gather(*(_accept(who, offer) for offer in offers))
+    one, two = _all_given(await _gather(*(_accept(who, offer) for offer in offers)))
     assert one[1] == {"a0": 1, "a1": 1, "a2": 1} and two[1] == {"b0": 1, "b1": 1, "b2": 1} and one[0] != two[0]
     assert await _held(pg_db) == {offers[0].executor_id: set(one[1]), offers[1].executor_id: set(two[1])}
 
@@ -116,7 +125,7 @@ async def test_companions_with_one_file_never_go_to_two_sessions(pg_db, monkeypa
     monkeypatch.setattr(OfferBatch, "fill", _hold)
     async with pg_db() as s:
         await s.execute(update(RoomTaskRow).where(RoomTaskRow.task_id.in_(("a1", "b1"))).values(paths=["same.py"]))
-    got = await _gather(*(_accept(who, offer) for offer in offers))
+    got = _all_given(await _gather(*(_accept(who, offer) for offer in offers)))
     assert sorted(len(cards) for _, cards in got) == [1, 2], got
 
 

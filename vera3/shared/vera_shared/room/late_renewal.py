@@ -15,6 +15,8 @@ from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.room.lease_instances import LeaseIdentity
 from vera_shared.room.task_errors import LateRefused
 from vera_shared.room.task_events import record_event
+from vera_shared.room.task_status import IN_PROGRESS
+from vera_shared.room.transitions import By, drop_lease, move
 from vera_shared.room.work_start import BATCH
 
 #: Поздняя запись продлевает аренду на столько же, на сколько её берёт обычный claim.
@@ -105,9 +107,9 @@ async def renew_late(s: AsyncSession, row: RoomTaskRow, agent: str, now: datetim
     """Держатель, экземпляр и fencing_token уже сверены, барьер файлов взят раньше строки."""
     if reason := await _stopped(s, row, agent, now, files):
         if row.status == "open":
-            row.lease_holder = None  # a caller may catch the refusal and go on in the same transaction
+            drop_lease(row, ("lease_holder",))  # a caller may catch the refusal and go on in the same transaction
         raise LateRefused(f"lease on {row.task_id!r} expired and the card may not be continued: {reason}")
     if row.status == "open":
-        row.status = "in_progress"
+        move(row, IN_PROGRESS, by=By.LATE)
     row.lease_until, row.updated_at, row.holder_seen_at = now + RENEWAL, now, now
     await journal_renewal(s, row)

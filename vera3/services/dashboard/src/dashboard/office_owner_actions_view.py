@@ -11,10 +11,11 @@ from urllib.parse import quote
 
 from vera_shared.room.attention import PAUSED
 from vera_shared.room.stall_rules import SNOOZE, days_word
+from vera_shared.room.task_status import FINAL_STATUSES
 
 from dashboard.render import esc
 
-FINAL = ("done", "cancelled")
+FINAL = FINAL_STATUSES
 
 
 def _form(url: str, label: str, reason: str, confirm: str = "", kind: str = "secondary") -> str:

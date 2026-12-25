@@ -5,17 +5,14 @@
 """
 from __future__ import annotations
 
-import re
 from typing import Any
 
+from vera_shared.login_codes import CODES
 from vera_shared.redact import MASK, redact_secrets
 from vera_shared.redact_view import redact_view
 
 LABEL = 80
 TEXT = 300
-# A text with a one-time code or a card check value is hidden whole.
-CODES = re.compile(r"\b(?:otp|pin|cvv2?|cvc2?|2fa)\b|одноразов|код\w* (?:подтвержд|из смс|доступ)|пин-?код"
-                   r"|(?:verification|security|one.time) (?:pass)?code|mã xác thực", re.I)
 
 
 def _day(row: dict[str, Any], *keys: str) -> Any:

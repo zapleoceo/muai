@@ -157,3 +157,59 @@ async def test_recover_start_claim_ack_flow_on_postgres(pg_db):
     async with get_session() as s:
         row = await s.get(RoomTaskRow, (R, "flow"))
         assert (row.status, row.recovery_hold) == ("in_progress", False)
+
+
+async def _racing(get_session, first, second) -> tuple[list, object]:
+    """Два перехода одной карточки разом. → (чем кончился каждый, строка карточки)."""
+    from vera_shared.db.models_room import RoomTaskRow
+
+    done = await asyncio.wait_for(asyncio.gather(first, second, return_exceptions=True), 20)
+    async with get_session() as s:
+        return done, await s.get(RoomTaskRow, (R, "race"))
+
+
+async def _held_card(get_session) -> int:
+    from vera_shared.room import tasks
+
+    await tasks.open_task(room=R, task_id="race", agent="claude", title="race", paths=None, auto_pickup=True)
+    return (await tasks.claim(room=R, task_id="race", agent="claude", lease_seconds=600))["fencing_token"]
+
+
+@pytest.mark.parametrize("finish", ["done", "cancelled"])
+async def test_a_finished_card_is_never_returned_to_the_queue(pg_db, finish):
+    from vera_shared.room import owner_task_actions, task_cancel, tasks
+    from vera_shared.room.task_errors import StaleLease, TaskBusy
+
+    token = await _held_card(pg_db)
+    await expire(pg_db, "race")
+    end = (tasks.release(room=R, task_id="race", agent="claude", fencing_token=token, status="done")
+           if finish == "done" else
+           task_cancel.cancel(room=R, task_id="race", agent="claude", fencing_token=token, reason="не нужно"))
+    done, row = await _racing(
+        pg_db, end, owner_task_actions.continue_by_owner(room=R, task_id="race", reason="дальше"))
+    assert row.lease_holder is None and row.lease_until is None
+    if isinstance(done[0], BaseException):  # владелец успел раньше: опоздавший держатель получил отказ
+        assert isinstance(done[0], (StaleLease, TaskBusy)) and row.status == "open"
+    else:  # закрыта она уже насовсем, в каком бы порядке ни прошли
+        assert row.status == finish
+
+
+async def test_a_new_holder_and_a_return_to_the_queue_do_not_mix(pg_db):
+    from vera_shared.db.models_room import RoomTaskRow
+    from vera_shared.room import tasks
+    from vera_shared.room.transitions import LEASE, By, return_to_queue
+
+    token = await _held_card(pg_db)
+    await expire(pg_db, "race")
+
+    async def back():
+        async with pg_db() as s:
+            row = await s.get(RoomTaskRow, (R, "race"), with_for_update=True)
+            if row.lease_until and row.lease_until > utc_naive_now():
+                return "занята"
+            return return_to_queue(row, by=By.WATCHDOG, reset=LEASE, now=utc_naive_now())
+
+    done, row = await _racing(
+        pg_db, tasks.claim(room=R, task_id="race", agent="codex", lease_seconds=600), back())
+    assert not isinstance(done[0], BaseException) and done[1] in ("in_progress", "занята")
+    assert (row.status, row.lease_holder, row.fencing_token) == ("in_progress", "codex", token + 1)

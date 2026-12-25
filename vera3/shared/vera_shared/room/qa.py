@@ -37,6 +37,7 @@ from vera_shared.room.task_attention import attention_map
 from vera_shared.room.task_errors import TaskBusy
 from vera_shared.room.task_events import record_event
 from vera_shared.room.task_lease import held_row
+from vera_shared.room.task_status import HELD_STATUSES
 from vera_shared.room.task_store import _locked
 from vera_shared.timeutil import utc_naive_now
 
@@ -222,7 +223,7 @@ async def confirm_no_code(*, room, task_id, reviewer, reason, instance=None):
         row = await _locked(db, room, task_id)
         if not row:
             raise TaskBusy("Карточка не найдена")
-        if (row.status not in ("in_progress", "blocked") or not row.lease_holder
+        if (row.status not in HELD_STATUSES or not row.lease_holder
                 or not row.lease_until or row.lease_until <= utc_naive_now()):
             raise TaskBusy("Нет действующей аренды разработчика по карточке")
         who = await reviewer_of(db, reviewer, instance)
@@ -265,7 +266,7 @@ async def pending(room: str, after: int = 0, *, review_only: bool = False, urgen
         q = select(Event, Task).join(Task, (Task.room == Event.room) & (Task.task_id == Event.task_id)).where(
             Event.id.in_(ids), Event.kind.in_(states), visible(Event.room, Event.task_id),
             Task.lease_until > now,
-            Task.status.in_(("in_progress", "blocked"))).order_by(Event.id).limit(30)
+            Task.status.in_(HELD_STATUSES)).order_by(Event.id).limit(30)
         if urgent_only:
             q = q.where((Task.priority == 0) | (Event.kind == "qa_running"))
         while rows := (await db.execute(q.where(Event.id > after))).all():
@@ -307,7 +308,7 @@ async def _current(db, room, task_id, revision, kinds):
         raise TaskBusy("По этой карточке нет сдачи в ОТК")
     if event.id != revision or event.kind not in kinds:
         raise TaskBusy(f"Состояние ОТК изменилось: сейчас {event.kind}, revision {event.id}")
-    if (row.status not in ("in_progress", "blocked") or not row.lease_holder or not row.lease_until
+    if (row.status not in HELD_STATUSES or not row.lease_holder or not row.lease_until
             or row.lease_until <= utc_naive_now()):
         raise TaskBusy("У карточки нет действующей аренды. Сдача сохранена: проверка продолжится, "
                        "когда исполнитель продлит карточку или её возьмёт другой")
@@ -403,7 +404,7 @@ async def running(room, task_id, run):
         row = await _locked(db, room, task_id)
         event = await latest(db, row) if row else None
         if (not event or event.kind != "qa_running" or event.data.get("run") != run
-                or row.status not in ("in_progress", "blocked") or not row.lease_holder
+                or row.status not in HELD_STATUSES or not row.lease_holder
                 or not row.lease_until or row.lease_until <= utc_naive_now() or row.project != event.data["project"]):
             return None
         await _guard(db, row)
