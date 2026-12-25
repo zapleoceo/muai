@@ -678,6 +678,24 @@ async def test_only_money_people_deletion_and_access_are_irreversible(text, fina
     assert irreversible_request(text) is final
 
 
+@pytest.mark.parametrize(("parts", "weak", "asked"), [
+    (("удали из базы", "всех старых гостей ресторана"), 0.7, 1),
+    (("найди из базы", "сколько было гостей ресторана"), 0.7, 0),
+    (("найди из базы", "сколько было гостей ресторана"), 0.4, 1),
+])
+async def test_fragments_from_a_call_join_before_the_threshold(monkeypatch, parts, weak, asked):
+    replies = [(json.dumps({"kind": kind}), {}) for kind in ("context", "task")]
+    monkeypatch.setattr(completeness, "chat_async", AsyncMock(side_effect=replies))
+    key = Ed25519PrivateKey.generate()
+    await pair(key)
+    for cid, text, at, sure in (("vc-a", parts[0], (5.0, 7.0), weak), ("vc-b", parts[1], (7.5, 9.0), 0.7)):
+        await send(cid, key, instruction=text, doubts=["mid_sentence"], confidence=sure, at=at)
+        await run(Recorder())
+    [task] = await tasks_in(ROOM)
+    assert " ".join(parts) in task.title and len(await owner_questions()) == asked
+    assert (await queue_row("vc-b")).confidence == weak
+
+
 @pytest.mark.parametrize(("instruction", "asked"), [("посмотри логи деплоя бота", 0), ("удали логи деплоя бота", 1)])
 async def test_a_request_from_a_call_is_asked_about_only_when_irreversible(model, instruction, asked):
     await send("vc-call", instruction=instruction, confidence=0.7)

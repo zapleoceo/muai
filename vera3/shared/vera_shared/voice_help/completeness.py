@@ -106,6 +106,11 @@ def waited(row: VoiceCommandRow) -> bool:
     return WAIT in (row.source or {})
 
 
+def _voice_known(row: VoiceCommandRow) -> bool:
+    """Доверие к голосу и устройству, без порога уверенности: порог зависит от целой просьбы."""
+    return source_trusted(1.0, row.source)
+
+
 async def _before(row: VoiceCommandRow) -> tuple[list[tuple[str, str]], VoiceCommandRow | None]:
     """Обрывки той же сессии вплотную перед этим.
 
@@ -125,12 +130,12 @@ async def _before(row: VoiceCommandRow) -> tuple[list[tuple[str, str]], VoiceCom
                             q.status.in_(("pending", "processing")))),
                    q.spoken_at <= row.spoken_at + timedelta(minutes=10),
                    q.spoken_at >= row.spoken_at - timedelta(minutes=10)))).all()
-    trusted = source_trusted(row.confidence, src)
+    known = _voice_known(row)
     near = [(prior, content) for prior, content in found
             if (prior.source or {}).get("session_id") == src["session_id"]
             and prior.source.get("start") is not None and prior.source.get("end") is not None
             and prior.source["start"] < start
-            and source_trusted(prior.confidence, prior.source) == trusted
+            and _voice_known(prior) == known
             and (prior.help_state == SAVED or undecided(prior))]
     parts: list[tuple[str, str]] = []
     for prior, content in sorted(near, key=lambda x: x[0].source["start"], reverse=True):
@@ -183,7 +188,7 @@ async def resolve(row: VoiceCommandRow, now: datetime) -> Verdict | None:
         fresh = await s.get(VoiceCommandRow, row.command_id, with_for_update=True)
         if fresh is None or not undecided(fresh):
             return None
-        # Вместе с соседними обрывками просьба могла стать необратимой: порог уже другой.
+        # Порог считается по целой просьбе, уверенность берётся у самого слабого обрывка.
         fresh.source = {**(fresh.source or {}), IRREVERSIBLE_KEY: irreversible_request(text),
                         KEY: {"kind": verdict.kind, "question": verdict.question,
                               "joined": [cid for cid, _ in before]}}
@@ -199,6 +204,7 @@ async def resolve(row: VoiceCommandRow, now: datetime) -> Verdict | None:
                 prior = await s.get(VoiceCommandRow, command_id)
                 if prior is not None:
                     prior.help_state = JOINED
+                    fresh.confidence = min(fresh.confidence or 0.0, prior.confidence or 0.0)
     log.info("voice-completeness: %s → %s, соседних обрывков %d",
              row.command_id, verdict.kind, len(before))
     return verdict
