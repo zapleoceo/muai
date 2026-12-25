@@ -1,26 +1,29 @@
-"""Сводка пульта без имён, ключей, текстов ошибок и обращений к внешним сервисам."""
+"""Сводка пульта без имён, ключей, текстов ошибок и обращений к внешним сервисам.
+
+Базу сводка читает по очереди, не больше одного сеанса за раз. Приёмники WhatsApp и личного
+Zalo опрашиваются параллельно с этим чтением и вне сеанса, каждый со своим сроком. Сбой
+источника даёт `unknown` только в его строке и пишется в журнал: имя источника, тип ошибки и
+код ответа, без текста ошибки, адресов и ключей.
+"""
 from __future__ import annotations
 
 import asyncio
+import logging
 import os
+from collections.abc import Awaitable, Callable
 from datetime import UTC
+from functools import partial
+from typing import Any
 
+import httpx
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field, StrictBool
-from sqlalchemy import false, func, select
+from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.engine import get_session
-from vera_shared.db.models import EventRow
-from vera_shared.db.models_sources import (
-    GmailAccountRow,
-    InstagramSessionRow,
-    SlackAuthRow,
-    TelegramSessionRow,
-    TrelloBoardRow,
-)
-from vera_shared.events.visibility import HIDDEN_STATUS
 from vera_shared.telegram_accounts import SLOT, revoke_telegram_slot, telegram_slots
 
 from dashboard.console import (
+    connectors_repo,
     direct_login,
     listener_devices,
     session,
@@ -35,13 +38,15 @@ from dashboard.gmail_oauth_service import gmail_oauth_configured
 from dashboard.source_registry import BY_KEY, CATALOG
 from dashboard.source_state import can_disconnect, disconnect
 
+log = logging.getLogger(__name__)
 router = APIRouter(prefix="/console/api/connectors", dependencies=[Depends(session.require_console)])
 router.include_router(zalo.router)
 router.include_router(zalo_personal.router)
-_MODELS = {
-    "telegram": TelegramSessionRow, "gmail": GmailAccountRow, "slack": SlackAuthRow,
-    "instagram": InstagramSessionRow, "trello": TrelloBoardRow,
-}
+_MODELS = connectors_repo.MODELS
+#: Срок приёмника в сводке. Сам сокет ждёт до 2 с, остальное — запас на разбор ответа.
+RECEIVER_DEADLINE = 3.0
+_FAILED = object()
+_UNKNOWN = {"state": "unknown", "active": 0, "usable": 0}
 
 
 def _ready(key: str) -> bool:
@@ -52,61 +57,61 @@ def _ready(key: str) -> bool:
     return True
 
 
-async def _summary(key: str) -> dict:
-    model = _MODELS[key]
-    # Не читаем сами аккаунты, last_error может содержать персональные данные.
-    expired = model.needs_reauth if key == "gmail" else false()
-    failed = model.last_error.is_not(None) if key in {"gmail", "slack", "trello"} else false()
-    last = model.last_ok_at if key in {"slack", "gmail"} else model.last_polled_at
-    async with get_session() as db:
-        rows = (await db.execute(select(model.is_active, expired, failed, last))).all()
-    seen = max((stamp for *_, stamp in rows if stamp), default=None)
-    active = sum(1 for enabled, _, _, _ in rows if enabled)
-    usable = sum(1 for enabled, stale, _, _ in rows if enabled and not stale)
-    if any(enabled and stale for enabled, stale, _, _ in rows):
-        status = "partial" if usable else "expired"
-    elif any(error and (enabled or (key == "slack" and not active)) for enabled, _, error, _ in rows):
-        status = "error" if usable else "expired"
-    elif key == "trello":
-        status = "boards" if usable else "manual"
-    elif usable:
-        status = "connected"
-    else:
-        status = "inactive" if rows else "new"
-    return {"state": status, "active": active, "usable": usable,
-            "last_seen": seen.replace(tzinfo=UTC).isoformat() if seen else None}
+def _report(source: str, exc: BaseException) -> None:
+    """Текст исключения в журнал не идёт: в нём бывают адрес сокета, почта или ключ."""
+    status = exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else getattr(
+        exc, "status_code", None)
+    log.warning("connector source failed source=%s error=%s status=%s",
+                source, type(exc).__name__, status if isinstance(status, int) else "-")
 
 
-async def _legacy_listener() -> dict:
-    """A queued delivery does not establish that a process is currently online."""
-    row = {"key": "listener", "title": "Listener", "state": "unlisted", "trusted": False}
-    async with get_session() as db:
-        stamp = await db.scalar(select(func.max(EventRow.received_at)).where(
-            EventRow.source == "voice", EventRow.category == "conversation",
-            EventRow.account == "laptop", EventRow.triage_status != HIDDEN_STATUS))
-    if stamp:
-        row["last_received"] = stamp.replace(tzinfo=UTC).isoformat()
-    return row
-
-
-async def _catalog_row(source) -> dict:
-    key = source.key
+async def _guarded(source: str, call: Callable[[], Awaitable[Any]], fallback: Any) -> Any:
     try:
-        state = await _summary(key)
-        if key == "gmail":
-            state["mailboxes"] = await list_gmail_mailboxes()
-        if key == "telegram":
-            accounts = [slot.public() for slot in await telegram_slots()]
-            state["accounts"] = accounts
-            if accounts:
-                state["active"] = sum(a["active"] for a in accounts)
-                state["usable"] = sum(a["state"] == "connected" for a in accounts)
-                if state["usable"]:
-                    state["state"] = "partial" if state["usable"] < state["active"] else "connected"
-                else:
-                    state["state"] = next((a["state"] for a in accounts if a["active"]), "inactive")
-    except Exception:
-        state = {"state": "unknown", "active": 0, "usable": 0}
+        return await call()
+    except Exception as exc:
+        _report(source, exc)
+        return fallback
+
+
+async def _receiver(source: str, call: Callable[[], Awaitable[Any]], fallback: Any) -> Any:
+    """Внешний вызов: свой срок, без сеанса базы."""
+    async def bounded() -> Any:
+        async with asyncio.timeout(RECEIVER_DEADLINE):
+            return await call()
+    return await _guarded(source, bounded, fallback)
+
+
+async def _read(db: AsyncSession, source: str, call: Callable[[], Awaitable[Any]], fallback: Any) -> Any:
+    """Свой SAVEPOINT: оборванный запрос одного источника не ломает транзакцию остальным."""
+    async def nested() -> Any:
+        async with db.begin_nested():
+            return await call()
+    return await _guarded(source, nested, fallback)
+
+
+def _with_telegram_accounts(state: dict, accounts: list[dict]) -> dict:
+    state["accounts"] = accounts
+    if accounts:
+        state["active"] = sum(a["active"] for a in accounts)
+        state["usable"] = sum(a["state"] == "connected" for a in accounts)
+        if state["usable"]:
+            state["state"] = "partial" if state["usable"] < state["active"] else "connected"
+        else:
+            state["state"] = next((a["state"] for a in accounts if a["active"]), "inactive")
+    return state
+
+
+async def _catalog_state(db: AsyncSession, key: str, mailboxes: list[dict] | None) -> dict:
+    state = await connectors_repo.catalog_summary(db, key)
+    if key == "gmail":
+        state["mailboxes"] = mailboxes
+    if key == "telegram":
+        _with_telegram_accounts(state, [slot.public() for slot in await telegram_slots(db)])
+    return state
+
+
+def _catalog_row(source, state: dict) -> dict:
+    key = source.key
     can_start = source.connect_url and _ready(key) and state["state"] != "unknown"
     # при входе только на my.zapleo.com сессию дашборда для формы подключения выдаёт мост пульта
     connect = (direct_login.dashboard_login_url(f"/sources/{key}/connect") if direct_login.login_hosts()
@@ -118,30 +123,61 @@ async def _catalog_row(source) -> dict:
     }
 
 
-async def _whatsapp_row() -> dict:
-    if whatsapp.enabled():
-        return {"key": "whatsapp", "title": "WhatsApp", **await whatsapp.summary()}
-    try:
-        state, _, seen = await whatsapp_signal()
-    except Exception:
-        state, seen = "unknown", None
+def _legacy_listener(stamp) -> dict:
+    """A queued delivery does not establish that a process is currently online."""
+    row = {"key": "listener", "title": "Listener", "state": "unlisted", "trusted": False}
+    if stamp:
+        row["last_received"] = stamp.replace(tzinfo=UTC).isoformat()
+    return row
+
+
+async def _stored_whatsapp() -> dict:
+    state, _, seen = await whatsapp_signal()
     return {"key": "whatsapp", "title": "WhatsApp", "state": state, "last_seen": seen}
 
 
-async def _listener_rows() -> list[dict]:
+async def _database(catalog: list, live_whatsapp: bool) -> tuple[list[dict], list[dict], dict | None, dict]:
+    """Все чтения базы по очереди, в каждый момент открыт не больше одного сеанса."""
+    # Помощники других модулей открывают свой короткий сеанс, поэтому идут до общего, а не внутри.
+    devices = await _guarded("listener", listener_devices.devices, None)
+    mailboxes = await _guarded("gmail", list_gmail_mailboxes, None)
+    zalo_row = await _guarded("zalo", zalo.zalo_summary,
+                              {"key": "zalo", "title": "Zalo", "state": "unknown", "personal": "unsupported"})
+    stored = None if live_whatsapp else await _guarded(
+        "whatsapp", _stored_whatsapp, {"key": "whatsapp", "title": "WhatsApp", "state": "unknown", "last_seen": None})
+    states: dict[str, dict | None] = {}
+    stamp: Any = _FAILED
     try:
-        return await listener_devices.devices() or [await _legacy_listener()]
-    except Exception:
-        return [{"key": "listener", "title": "Listener", "state": "unknown"}]
+        async with get_session() as db:
+            for source in catalog:
+                if source.key != "gmail" or mailboxes is not None:
+                    states[source.key] = await _read(
+                        db, source.key, partial(_catalog_state, db, source.key, mailboxes), None)
+            if devices == []:
+                stamp = await _read(db, "listener", partial(connectors_repo.legacy_listener_stamp, db), _FAILED)
+    except Exception as exc:
+        _report("database", exc)
+    rows = [_catalog_row(source, states.get(source.key) or dict(_UNKNOWN)) for source in catalog]
+    if devices is None or (not devices and stamp is _FAILED):
+        listeners = [{"key": "listener", "title": "Listener", "state": "unknown"}]
+    else:
+        listeners = devices or [_legacy_listener(stamp)]
+    return listeners, rows, stored, zalo_row
 
 
 @router.get("")
 async def connector_list() -> list[dict]:
-    # Источники независимы: ожидание приёмника WhatsApp (до 2 с) не должно складываться
-    # с опросом таблиц остальных.
     catalog = [source for source in CATALOG if source.key in _MODELS]
-    *rows, wa, zalo_row, personal, listeners = await asyncio.gather(
-        *map(_catalog_row, catalog), _whatsapp_row(), zalo.zalo_summary(), zalo_personal.rows(), _listener_rows())
+    live = whatsapp.enabled()
+    async with asyncio.TaskGroup() as group:
+        live_task = group.create_task(_receiver(
+            "whatsapp", whatsapp.summary, {"state": "unknown", "server": True})) if live else None
+        personal_task = group.create_task(_receiver("zalo_personal", zalo_personal.rows, [
+            {"key": zalo_personal.KEY, "title": zalo_personal.TITLE, "server": True, "state": "unknown"}]))
+        listeners, rows, wa, zalo_row = await _database(catalog, live)
+    if live_task is not None:
+        wa = {"key": "whatsapp", "title": "WhatsApp", **live_task.result()}
+    personal = personal_task.result()
     if personal:
         zalo_row = {**zalo_row, "personal": "separate"}
     return listeners + [*rows, wa, *personal, zalo_row]
