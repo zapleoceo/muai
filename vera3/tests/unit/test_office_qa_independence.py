@@ -1,0 +1,154 @@
+"""The verdict belongs to the SHA, and any registered agent but the author may give it."""
+from __future__ import annotations
+
+from datetime import timedelta
+
+import pytest
+from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
+from vera_shared.room import qa, tasks
+from vera_shared.room.lease_instances import StaleInstance, register_instance
+from vera_shared.room.qa_independence import LEASE, RESERVE, same_worker
+from vera_shared.room.task_events import record_event
+
+pytestmark = pytest.mark.asyncio
+KEY = {"room": "main", "task_id": "indep"}
+SHA, NEW, BASE = "a" * 40, "e" * 40, "b" * 40
+PROOF = {"sha": SHA, "ci": 2, "ci_status": "success", "base": BASE}
+
+
+async def hello(principal="claude"):
+    return (await register_instance(principal=principal))["instance"]
+
+
+async def claimed(instance, agent="claude"):
+    return (await tasks.claim(**KEY, agent=agent, lease_seconds=14400, instance=instance))["fencing_token"]
+
+
+async def developer(sqlite_db):
+    author = await hello()
+    await claimed(author)
+    async with sqlite_db() as db:
+        await record_event(db, **KEY, kind="qa_required", data={"role": "developer"})
+    return author
+
+
+async def submit(instance, token=1, agent="claude", sha=SHA):
+    return await qa.submit(**KEY, agent=agent, fencing_token=token, repo="muai", pr=12, sha=sha, instance=instance)
+
+
+async def take(revision, instance, agent="claude"):
+    return (await qa.take(**KEY, revision=revision, sha=SHA, reviewer=agent, instance=instance))["revision"]
+
+
+async def verdict(revision, instance, agent="claude", approved=True):
+    return await qa.finish(**KEY, revision=revision, approved=approved, reason="Проверено", reviewer=agent,
+                           instance=instance, evidence=PROOF)
+
+
+async def close(instance, token, agent="claude"):
+    return (await tasks.release(**KEY, agent=agent, fencing_token=token, status="done", instance=instance))["status"]
+
+
+async def expire(sqlite_db):
+    async with sqlite_db() as db:
+        (await db.get(RoomTaskRow, ("main", "indep"))).lease_until = qa.utc_naive_now() - timedelta(seconds=1)
+
+
+async def older(sqlite_db, revision, by):
+    async with sqlite_db() as db:
+        (await db.get(RoomTaskEventRow, revision)).at -= by
+
+
+async def test_same_account_is_told_apart_by_the_instance():
+    assert same_worker(("claude", "a"), ("claude", "a"))
+    assert not same_worker(("claude", "a"), ("claude", "b"))
+    assert same_worker(("claude", None), ("claude", "b"))  # not proven to be another session
+    assert not same_worker(("codex", None), ("claude", None))
+
+
+async def test_another_session_of_the_same_account_reviews(sqlite_db):
+    author, peer, third = await developer(sqlite_db), await hello(), await hello()
+    revision = (await submit(author))["revision"]
+    for own in (author, None):
+        assert not await qa.pending("main", reviewer="claude", instance=own)
+        with pytest.raises(tasks.TaskBusy, match="Свою работу"):
+            await take(revision, own)
+    assert [i["revision"] for i in await qa.pending("main", reviewer="claude", instance=peer)] == [revision]
+    with pytest.raises(StaleInstance):
+        await take(revision, "li_x~forged")
+    taken = await take(revision, peer)
+    assert not await qa.pending("main", reviewer="claude", instance=third)
+    with pytest.raises(tasks.TaskBusy, match="записана на claude"):
+        await verdict(taken, third)
+    assert (await verdict(taken, peer))["status"] == "qa_passed"
+    async with sqlite_db() as db:
+        data = (await db.get(RoomTaskEventRow, taken)).data
+    assert data["recipient_instance"] == peer.split("~")[0]  # the id only, never the secret of the handle
+    assert await close(author, 1) == "done"
+
+
+async def test_new_lease_number_and_new_holder_keep_the_verdict_and_new_sha_drops_it(sqlite_db):
+    author, codex = await developer(sqlite_db), await hello("codex")
+    passed = await verdict(await take((await submit(author))["revision"], codex, "codex"), codex, "codex")
+    await expire(sqlite_db)
+    other = await hello()
+    assert await claimed(other) == 2
+    assert await submit(other, 2) == passed
+    await submit(other, 2, sha=NEW)
+    with pytest.raises(tasks.TaskBusy, match="room_task_qa_submit"):
+        await close(other, 2)
+
+
+async def test_reviewer_who_took_the_card_cannot_close_it_on_his_own_word(sqlite_db):
+    author, codex = await developer(sqlite_db), await hello("codex")
+    passed = await verdict(await take((await submit(author))["revision"], codex, "codex"), codex, "codex")
+    await expire(sqlite_db)
+    assert await claimed(codex, "codex") == 2
+    with pytest.raises(tasks.TaskBusy, match="заключение дал сам держатель"):
+        await close(codex, 2, "codex")
+    again = await submit(codex, 2, "codex")
+    assert again["status"] == "qa_submitted" and again["revision"] != passed["revision"]
+    # the first author wrote this code too
+    with pytest.raises(tasks.TaskBusy, match="Свою работу"):
+        await take(again["revision"], author)
+
+
+async def test_review_waits_for_the_next_holder_instead_of_being_lost(sqlite_db):
+    author, codex = await developer(sqlite_db), await hello("codex")
+    taken = await take((await submit(author))["revision"], codex, "codex")
+    await expire(sqlite_db)
+    with pytest.raises(tasks.TaskBusy, match="Сдача сохранена"):
+        await verdict(taken, codex, "codex")
+    other = await hello()
+    token = await claimed(other)
+    assert (await verdict(taken, codex, "codex"))["status"] == "qa_passed"
+    assert await close(other, token) == "done"
+
+
+async def test_reserve_of_a_person_ends_and_another_takes_the_review(sqlite_db):
+    author, first, second = await developer(sqlite_db), await hello("codex"), await hello("dot")
+    taken = await take((await submit(author))["revision"], first, "codex")
+    with pytest.raises(tasks.TaskBusy, match="уже взял codex"):
+        await take(taken, second, "dot")
+    await older(sqlite_db, taken, RESERVE)
+    item, = await qa.pending("main", reviewer="dot", instance=second)
+    assert "manual_until" not in item
+    again = await take(taken, second, "dot")
+    with pytest.raises(tasks.TaskBusy, match="Состояние ОТК изменилось"):
+        await verdict(taken, first, "codex")
+    assert (await verdict(again, second, "dot"))["status"] == "qa_passed"
+
+
+async def test_silent_automatic_review_and_technical_offer_do_not_hold_the_card(sqlite_db):
+    author, peer = await developer(sqlite_db), await hello()
+    revision, _, _ = await qa.start(**KEY, revision=(await submit(author))["revision"], ci=1, base=BASE, tree=NEW)
+    with pytest.raises(tasks.TaskBusy, match="уже взял office-qa"):
+        await take(revision, peer)
+    with pytest.raises(tasks.TaskBusy, match="ОТК уже проверяет версию"):
+        await submit(author, sha=NEW)
+    await older(sqlite_db, revision, LEASE)
+    assert [i["revision"] for i in await qa.pending("main", reviewer="claude", instance=peer)] == [revision]
+    offer = (await qa.finish(**KEY, revision=revision, approved=None, reason="Лимит"))["revision"]
+    await older(sqlite_db, offer, RESERVE)
+    assert not await qa.pending("main", review_only=True)  # the model would fail again, a person decides
+    assert (await submit(author, sha=NEW))["status"] == "qa_submitted"
