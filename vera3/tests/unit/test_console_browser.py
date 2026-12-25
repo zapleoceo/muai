@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import os
 import re
@@ -72,6 +73,17 @@ STUDIO_SECTIONS = {
     "team": ["agents-live", "schedule", "approvals", "access", "policy", "log"],
 }
 OFFICE_SECTIONS = ["inbox", "tasks", "connectors", "agent-access", "office-journal"]
+# Счётчик fetch без ответа: `fetch` возвращает ответ, когда сервер уже проверил вход.
+# Поток `api/stream` идёт через EventSource и сюда не входит.
+PENDING_FETCHES = """(() => {
+  const send = window.fetch;
+  window.pendingFetches = 0;
+  window.fetch = (...args) => {
+    window.pendingFetches++;
+    return send(...args).finally(() => { window.pendingFetches--; });
+  };
+})();"""
+CONNECTOR_READS = re.compile(r"/console/api/(connectors|sites|duet-wake)(/|\?|$)")
 
 
 @pytest_asyncio.fixture
@@ -146,6 +158,7 @@ async def open_console(browser, base: str, width: int, fragment: str = "#summary
                                         reduced_motion="reduce")
     await context.add_cookies([{"name": session.CONSOLE_COOKIE, "value": console_token(),
                                 "url": base}])
+    await context.add_init_script(PENDING_FETCHES)
     await context.route(re.compile(r"/console/api/studio/"), studio_api)
     page = await context.new_page()
     problems: list[str] = []
@@ -159,6 +172,60 @@ async def open_console(browser, base: str, width: int, fragment: str = "#summary
 async def shot(page, name: str) -> None:
     if folder := os.environ.get("CONSOLE_SHOTS"):
         await page.screenshot(path=str(Path(folder) / f"{name}.png"))
+
+
+async def answered(page) -> None:
+    """Сервер ответил на всё, что страница уже спросила (кроме потока)."""
+    await page.wait_for_function("() => window.pendingFetches === 0")
+
+
+async def sign_out(page) -> None:
+    """«Выйти» на загруженном экране.
+
+    Выход сразу отзывает вход. Запрос, который дошёл до сервера позже, получает 401, а браузер
+    пишет его в консоль как ошибку. Рамка экрана появляется раньше его данных: «Коннекторы»
+    в этот момент ещё ждут четыре ответа. Поэтому сначала ждём ответы, потом выходим.
+    """
+    await answered(page)
+    await page.locator("#bar .brand").click()
+    await page.locator("#popover").get_by_role("button", name="Выйти").click()
+
+
+async def answer_after_sign_out(page, reads: re.Pattern[str], *, at_most: float = 2.0) -> None:
+    """GET по `reads` уходят на сервер после выхода, если выход начался в первые `at_most` с.
+
+    Так гонка «экран ещё грузится, а вход уже отозван» случается в каждом прогоне, а не
+    изредка. Ответ на выход браузер получает только после ответов на задержанные запросы:
+    иначе перезагрузка страницы оборвала бы их раньше сервера.
+    """
+    revoked = asyncio.Event()
+    held: list[asyncio.Future] = []
+
+    async def late(route) -> None:
+        if route.request.method != "GET":
+            await route.fallback()
+            return
+        done = asyncio.get_running_loop().create_future()
+        held.append(done)
+        try:
+            waiting = asyncio.ensure_future(revoked.wait())
+            await asyncio.wait({waiting}, timeout=at_most)
+            waiting.cancel()
+            await route.fulfill(response=await route.fetch())
+        except playwright.Error:
+            pass  # страница уже ушла на вход и отменила запрос
+        finally:
+            done.set_result(None)
+
+    async def logout(route) -> None:
+        response = await route.fetch()
+        revoked.set()
+        await asyncio.gather(*held)
+        with contextlib.suppress(playwright.Error):
+            await route.fulfill(response=response)
+
+    await page.route(reads, late)
+    await page.route(re.compile(r"/console/logout$"), logout)
 
 
 async def no_sideways_scroll(page) -> bool:
@@ -940,16 +1007,18 @@ async def test_desktop_window_minimizes_maximizes_moves_and_remembers(served, ch
     await view(page, "tasks").wait_for()
     assert abs((await office.bounding_box())["x"] - adjusted["x"]) < 2
 
+    # pult-r0-flaky-browser-test-20261225: выход, пока «Коннекторы» ждут ответов, давал 401
+    await answer_after_sign_out(page, CONNECTOR_READS)
     await page.keyboard.press("Control+k")
     search = office.locator(".inspector")
     await search.get_by_role("searchbox").fill("Коннекторы")
     await search.get_by_role("button", name="Офис · Коннекторы").click()
     await view(page, "connectors").wait_for()
     assert page.url.endswith("#connectors")
+    await answered(page)
     await shot(page, "1280-desktop")
 
-    await page.locator("#bar .brand").click()
-    await page.locator("#popover").get_by_role("button", name="Выйти").click()
+    await sign_out(page)
     await page.get_by_text("Войти через Telegram").wait_for()
     assert problems == []
 
@@ -1002,8 +1071,8 @@ async def test_sign_out_closes_the_stream_here_and_in_other_tabs(served, chromiu
     await other.goto(f"{served}/console/")
     for tab in (page, other):
         await tab.locator('html[data-live="online"]').wait_for(state="attached")
-    await page.locator("#bar .brand").click()
-    await page.locator("#popover").get_by_role("button", name="Выйти").click()
+    await answered(other)  # её запросы после выхода тоже получили бы 401
+    await sign_out(page)
     # другая вкладка узнаёт о выходе сама, без действий пользователя
     for tab in (page, other):
         await tab.get_by_text("Войти через Telegram").wait_for()
