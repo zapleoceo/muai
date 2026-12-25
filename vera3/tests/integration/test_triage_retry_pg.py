@@ -143,3 +143,28 @@ async def test_batch_miss_and_bad_answer_in_turn_do_not_double_the_calls(pg_db, 
     assert (row.triage_status, row.triage_retry_count) == ("dead", 9)
     # Девять попыток и самый первый промах общей пачки.
     assert batch.await_count > 1 and model.await_count + batch.await_count == 10
+
+
+@pytest.mark.asyncio
+async def test_event_the_broker_always_fails_on_dies(pg_db, model, monkeypatch):  # noqa: F811
+    """Остальные события Брокер разбирает, значит это не простой."""
+    from brain_triage import server_fault
+    from brain_triage.worker import process_pending
+    monkeypatch.setattr(server_fault, "_answered_at", float("-inf"))
+    bad = await _add(pg_db)
+
+    async def answer(row):
+        if row.id == bad:
+            raise LLMCallFailed("broker call failed: broker 500: boom")
+        return {"importance": 1}
+
+    model.side_effect = answer
+    await process_pending()
+    assert (await _get(pg_db, bad)).triage_retry_count == 0      # больше никто не ответил: простой
+    for _ in range(6):
+        async with pg_db() as s:
+            await s.execute(update(EventRow).values(triage_next_retry_at=None))
+        await _add(pg_db)
+        await process_pending()
+    row = await _get(pg_db, bad)
+    assert (row.triage_status, row.triage_retry_count) == ("dead", 6)
