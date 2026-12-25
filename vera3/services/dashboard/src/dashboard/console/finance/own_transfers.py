@@ -39,11 +39,12 @@ def _pairs(legs: list[Leg]) -> list[tuple[Leg, Leg, bool]]:
 async def fold(operations: list[dict[str, Any]], legs: list[Leg]) -> list[dict[str, Any]]:
     """Сворачивает пары в переводы, если их назвал банк или подтвердил владелец. Решает последнее слово владельца: ответ
     хотя бы об одной половине, если вторая не объяснена иначе, либо отказ или отмена. Остальные остаются расходом и
-    доходом, иначе покупка и чужое поступление той же суммы пропали бы. В прогноз такая догадка не идёт (`maybe_transfer`)."""
+    доходом, иначе покупка и чужое поступление той же суммы пропали бы. Пока владелец молчит, такая догадка в прогноз не
+    идёт (`maybe_transfer`); назвал другое, отказал или отменил — это обычные расход и доход."""
     pairs = _pairs(legs)
     if not pairs:
         return operations
-    said = await repo.explained(await scope.confirmed_refs(), [leg.key for out, into, _ in pairs for leg in (out, into)])
+    said = await repo.owner_answers(await scope.confirmed_refs(), [leg.key for out, into, _ in pairs for leg in (out, into)])
     refused = await own_transfer.refused([(out.key, into.key) for out, into, _ in pairs])
     folded = set()
     for out, into, named in pairs:
@@ -52,7 +53,7 @@ async def fold(operations: list[dict[str, Any]], legs: list[Leg]) -> list[dict[s
         confirmed = bool(answers) and all(says_own(words) for words, _ in answers)
         sure = named or confirmed if no is None else confirmed and max(at for _, at in answers) > no
         if not sure:
-            for leg in (out, into) if no is None else ():
+            for leg in (out, into) if no is None and not answers else ():
                 leg.row["maybe_transfer"] = True
             continue
         out.row.update(kind="transfer", title=own_transfer.TEXT, status=STATUS, target=into.row["account"],

@@ -25,9 +25,10 @@ the history counts neither an expense nor an income. Each side is a `Leg`. The r
 `explain_rules.own_transfer_pairs`: opposite sums in one currency on two own accounts, the only match within two hours, no more
 than five minutes apart, and no other purpose named by the bank. The bank must also name both sides a transfer between own
 accounts (`explain_rules.named_own`), or the owner must have
-confirmed it: at least one side is explained as a transfer to himself (`repo.explained`, `explain_rules.says_own`, the ready
+confirmed it: at least one side is explained by him as a transfer to himself (`repo.owner_answers`, `explain_rules.says_own`, the ready
 answer `TO_SELF` included) and the other is not explained otherwise. The later decision wins: an answer after a refusal or an undo
-folds the pair again. A pair nobody confirmed carries `maybe_transfer` and stays out of the calendar forecast. A purchase and
+folds the pair again. While the owner is silent, a guessed pair carries `maybe_transfer` and stays
+out of the calendar forecast. Once he names another purpose, refuses or undoes the pair, both sides are ordinary money for it. A purchase and
 somebody's payment of the same sum stay an expense and an income. Held operations are not folded. A pair the owner refused or
 undid (`own_transfer.refused`, found by `pair_key` and `deps_ledger.ids_by_hash`) stays two operations. Nothing is written.
 

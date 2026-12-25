@@ -1,14 +1,13 @@
 """FIN-10: проход читает журнал операций один раз, решения от этого не меняются. Данные выдуманные."""
 from __future__ import annotations
 
-import json
-import os
 import re
 from collections import Counter
 from contextlib import contextmanager
 
 import pytest
-from financier_support import NOW, sql
+from dashboard.console.financier import backlog_queue, suggestions
+from financier_support import NOW
 from sqlalchemy import event
 from test_financier_auto_rules import auto_db  # noqa: F401 — фикстура
 from test_financier_backlog import (  # noqa: F401 — фикстура clock
@@ -69,25 +68,33 @@ def _counted():
         event.remove(engine, "before_cursor_execute", on)
 
 
-async def _result(db):
-    tables = {"financier_suggestions": "kind, key, tx_id, payload, status, decided_by",
-              "financier_seen": "subject, fingerprint, attempts, outcome", "fin_auto_journal": "tx_id, rule, action, explanation",
-              "fin_explanations": "tx_id, status, explanation, explained_by, rule, linked_tx_id"}
-    return {name: sorted(map(repr, await sql(db, f"SELECT {columns} FROM {name}"))) for name, columns in tables.items()}
-
-
-async def _run(db, clock, passes=3):  # noqa: F811
-    ask, calls = _model(DONE)
-    found = []
-    with _counted() as seen:
-        for _ in range(passes):
-            body = await _pass(clock, ask)
-            found.append([{k: v for k, v in body.items() if k != "at"}, await _result(db), len(calls), dict(seen)])
-    return found
-
-
-async def test_dump(code_db, clock):  # noqa: F811
+async def test_each_decision_sees_the_ledger_as_it_is(code_db, clock, monkeypatch):  # noqa: F811
+    """Запомненные группы дают то же, что новое чтение журнала, и после решений самого прохода: второго решения нет."""
     await _ledger(code_db)
-    found = await _run(code_db, clock)
-    with open(os.environ["DUMP"], "w", encoding="utf-8") as f:
-        json.dump(found, f, ensure_ascii=False, indent=1, default=str)
+    remembered, checked = backlog_queue._group, []
+
+    async def both(refs, tx):
+        found = await remembered(refs, tx)
+        token = backlog_queue._members.set(None)
+        try:
+            assert found == await remembered(refs, tx)
+        finally:
+            backlog_queue._members.reset(token)
+        checked.append(tx["id"])
+        return found
+    monkeypatch.setattr(backlog_queue, "_group", both)
+    ask, calls = _model(DONE)
+    body = await _pass(clock, ask)
+    assert len(checked) > 15 and "failed" not in body["result"] and len(calls) == 2
+    asked = [i for r in await suggestions.open_list() if r["kind"] == "question"
+             for i in (r["payload"].get("similar") or {"tx_ids": [r["tx_id"]]})["tx_ids"]]
+    assert asked and len(asked) == len(set(asked))
+
+
+async def test_a_pass_reads_the_ledger_a_fixed_number_of_times(code_db, clock):  # noqa: F811
+    """До FIN-10 журнал целиком читался 22 раза, до FIN-09 на проход уходило 2752 запроса."""
+    await _ledger(code_db)
+    ask, _ = _model(DONE)
+    with _counted() as seen:
+        await _pass(clock, ask)
+    assert seen["journal"] <= 6 and seen["all"] <= 1700

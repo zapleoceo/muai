@@ -112,33 +112,21 @@ async def owner_answered(s: AsyncSession, keys: list[Any], by: Literal["external
 
 async def owner_explanations(refs: set[str], keys: list[str]) -> dict[str, str]:
     """Операции этих счетов, которые владелец объяснил сам: `external_hash` -> его слова. Только чтение."""
+    return {key: words for key, (words, _) in (await owner_answers(refs, keys)).items()}
+
+
+async def owner_answers(refs: set[str], keys: list[str]) -> dict[str, tuple[str, datetime]]:
+    """То же и когда он ответил. Записанное кодом, в том числе по его правилу, ответом не считается."""
     if not refs or not keys:
         return {}
     async with get_session() as s:
         if not await _has(s, "fin_transactions"):
             return {}
         edited = await _has(s, "fin_explanations")
-        words = explanation_field("explanation", edited)
-        stmt = text(f"SELECT t.external_hash, {words} AS said FROM fin_transactions t"
+        words, at = explanation_field("explanation", edited), explanation_field("explained_at", edited)
+        stmt = text(f"SELECT t.external_hash, {words} AS said, {at} AS at FROM fin_transactions t"
                     f" JOIN fin_accounts a ON a.id = t.account_id{explanation_join(edited)}"
                     f" WHERE a.provider_ref IN :refs AND t.external_hash IN :keys AND {await _answered(s)}")
-        rows = (await s.execute(stmt.bindparams(bindparam("refs", expanding=True), bindparam("keys", expanding=True)),
-                                {"refs": sorted(refs), "keys": keys})).all()
-    return {row.external_hash: row.said or "" for row in rows}
-
-
-async def explained(refs: set[str], keys: list[str]) -> dict[str, tuple[str, datetime]]:
-    """Готовые объяснения операций этих счетов, чьи бы ни были: `external_hash` -> слова и когда они записаны."""
-    if not refs or not keys:
-        return {}
-    async with get_session() as s:
-        if not await _has(s, "fin_transactions"):
-            return {}
-        f5 = await _has(s, "fin_explanations")
-        words, at, state = (explanation_field(name, f5) for name in ("explanation", "explained_at", "status"))
-        stmt = text(f"SELECT t.external_hash, {words} AS said, {at} AS at FROM fin_transactions t"
-                    f" JOIN fin_accounts a ON a.id = t.account_id{explanation_join(f5)}"
-                    f" WHERE a.provider_ref IN :refs AND t.external_hash IN :keys AND {state} = 'explained'")
         rows = (await s.execute(stmt.bindparams(bindparam("refs", expanding=True), bindparam("keys", expanding=True))
                                 .columns(at=DateTime()), {"refs": sorted(refs), "keys": keys})).all()
     return {row.external_hash: (row.said or "", row.at or datetime.min) for row in rows}
