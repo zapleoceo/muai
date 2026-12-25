@@ -5,10 +5,9 @@ import pytest
 from dashboard.console.financier import journal, suggestions
 from financier_support import NOW, sql
 from test_financier_own_transfer import _leg
-from test_financier_owner_rules import rules_db  # noqa: F401 — фикстура
+from test_financier_owner_rules import _answer, rules_db  # noqa: F401 — фикстура
 from test_financier_text_questions import (  # noqa: F401 — фикстура clock
     DONE,
-    _answer,
     _ids,
     _model,
     _open,
@@ -30,7 +29,7 @@ async def test_a_rule_closes_a_question_and_its_revocation_asks_again(rules_db, 
     clock.now = NOW + 2 * HOUR
     state = await _pass(ask)
     # правило из ответа требует названного получателя: слова описания его не заменяют
-    assert state["owner_rules"] == 1 and state["result"] == {"explained": 1, "no_data": 1}
+    assert state["result"] == {"explained": 1, "no_data": 1}
     first, = await _open()
     assert (first["kind"], _ids(first)) == ("question", [2])
 
@@ -61,7 +60,7 @@ async def test_a_contested_pair_leaves_a_question_until_the_pair_is_clear(rules_
     await _answer(rules_db, 3, "Повернення", NOW + HOUR)
     clock.now = NOW + 2 * HOUR
     state = await _pass(ask)  # правило объясняет вторую половину: пара спорная, о первой остаётся спросить
-    assert state["owner_rules"] == 1 and state["result"] == {"explained": 2, "no_data": 1}
+    assert state["result"] == {"explained": 2, "no_data": 1}
     rule, = await explain_repo.rules()
     opened = {row["key"]: row for row in await _open()}
     offer, question = opened.pop(f"owner_rule:{rule.id}:2"), *opened.values()

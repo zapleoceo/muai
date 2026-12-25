@@ -151,7 +151,7 @@ Opera, Grok, Instagram, Threads, Link, OpenAI. Тревоги и карточк�
 ```bash
 # контейнер ingestor-gmail: спросить у Gmail подпись старых писем, правило то же, что для новых (sender_backfill.verify)
 python -m ingestor_gmail.sender_backfill 2026-12-24T17:35 --write
-# контейнер dashboard: запомнить устройства (own_login_past.learn)
+# контейнер dashboard: запомнить устройства (own_login_past)
 python -m dashboard.console.inbox.own_login_past 2026-12-24T17:35
 python -m dashboard.console.inbox.own_login_past 2026-12-24T17:35 --write
 ```
