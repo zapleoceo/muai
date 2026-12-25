@@ -146,6 +146,7 @@ export const api = {
   setAgentConnector: (payload, signal) => post("api/agents/connectors", payload, signal),
   assignAgent: payload => post("api/agents/assign", payload, AbortSignal.timeout(30000)),
   assignments: signal => request("api/agents/assignments", {signal, cache:"no-store"}),
+  assignment: (id, signal) => request("api/agents/assignments/" + enc(id), {signal, cache:"no-store"}),
   setDispatcherMode: mode => put("api/agents/dispatcher-mode", { mode }),
   agentQueueChain: signal => request("api/studio/broker/queues", {signal}),
   sla: (days) => request(`api/sla?days=${enc(days)}`),

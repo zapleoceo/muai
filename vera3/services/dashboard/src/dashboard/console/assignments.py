@@ -1,18 +1,20 @@
 """Assignments that outlive their request: start by key, run in the background, read by number.
 
 Rows live in the Studio documents (kind `assignment`). The dashboard is a single process, so an
-unfinished row without a task in `_running` was cut short by a restart.
+unfinished row that is absent from `_live` was cut short by a restart.
 """
 from __future__ import annotations
 
 import asyncio
 import logging
-from datetime import UTC, datetime
-from typing import Literal
+from collections.abc import Coroutine
+from datetime import UTC, datetime, timedelta
+from typing import Any, Literal, TypeVar
 from uuid import uuid4
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
+from sqlalchemy.exc import SQLAlchemyError
 from vera_shared.pult_bridge import ACTOR
 from vera_shared.redact_view import redact_view
 
@@ -22,10 +24,16 @@ from dashboard.console.studio_team import state
 
 KIND = "assignment"
 RECENT = 5
-LOST = "Работа прервалась: Пульт перезапустился или не сохранил ответ. Результата нет, поручите ещё раз."
+KEEP = timedelta(days=90)
+SAVE_PAUSES_S = (1, 5, 15, 60)
+LOST = ("Работа прервалась: Пульт перезапустился до записи результата. Обращение к модели могло быть уже оплачено, "
+        "новое поручение оплачивается отдельно.")
+T = TypeVar("T")
 router = APIRouter()
 log = logging.getLogger(__name__)
-_running: dict[str, asyncio.Task[state.Row] | None] = {}
+#: rows that run now, and finished ones until the database has them
+_live: dict[str, state.Row] = {}
+_tasks: set[asyncio.Task[Any]] = set()
 
 
 class NewAssignment(Assignment):
@@ -54,10 +62,38 @@ class AssignmentList(BaseModel):
     items: list[AssignmentView]
 
 
-def _view(row: state.Row) -> AssignmentView:
-    if row["state"] == "running" and row["id"] not in _running:
-        row = {**row, "state": "failed", "error": LOST}
+async def _view(row: state.Row) -> AssignmentView:
+    key = row["id"]
+    if key in _live:
+        row = _live[key]
+    elif row["state"] == "running":
+        # Leaving `_live` follows the commit of the outcome, so a second read sees it. Still running: a restart.
+        row = await state.find(KIND, key) or row
+        if row["state"] == "running":
+            row = {**row, "state": "failed", "error": LOST}
     return AssignmentView(**{**row, "task": row["job"]["task"], "read_only": row["job"]["read_only"]})
+
+
+def _spawn(work: Coroutine[Any, Any, T]) -> asyncio.Task[T]:
+    task = asyncio.create_task(work, name="assignment")
+    _tasks.add(task)
+    task.add_done_callback(_tasks.discard)
+    return task
+
+
+async def _save(row: state.Row) -> None:
+    """Without the database the paid answer stays readable from memory until a restart."""
+    for pause in (*SAVE_PAUSES_S, None):
+        try:
+            await state.put(KIND, row["id"], row)
+        except Exception as exc:
+            # The type only: the text of a database error carries the task and the answer.
+            log.error("Assignment outcome is not saved: %s", type(exc).__name__)
+        else:
+            _live.pop(row["id"], None)
+            return
+        if pause is not None:
+            await asyncio.sleep(pause)
 
 
 async def _run(row: state.Row, job: Assignment) -> state.Row:
@@ -68,33 +104,37 @@ async def _run(row: state.Row, job: Assignment) -> state.Row:
     except Exception as exc:
         log.error("Assignment failed: %s", type(exc).__name__)
         end = {"state": "failed", "error": "Внутренняя ошибка Пульта. Результата нет.", "status": 500}
-    return await state.put(KIND, row["id"], {**row, **end})
+    row = _live[row["id"]] = {**row, **end}
+    _spawn(_save(row))
+    return row
 
 
 async def _start(job: NewAssignment) -> tuple[state.Row, asyncio.Task[state.Row] | None]:
     """The row of this key. The task comes only with the call that created it."""
     key, body = job.request_id or str(uuid4()), job.model_dump(exclude={"request_id"})
-    created = False
+    now, created = datetime.now(UTC), False
     try:
         async with state.atomic():
             row = await state.find(KIND, key)
             if row is None:
+                await state.drop_older(KIND, (now - KEEP).isoformat())
                 row = await state.put(KIND, key, {
-                    "at": datetime.now(UTC).isoformat(timespec="milliseconds"),
+                    "at": now.isoformat(timespec="milliseconds"),
                     "state": "running", "job": body, "role": job.role, "by": ACTOR.get()})
                 # Marked before the commit: a reader must not take the new row for an interrupted one.
-                _running[key], created = None, True
-    except BaseException:
+                _live[key], created = row, True
+    except BaseException as exc:
         if created:
-            _running.pop(key, None)
+            _live.pop(key, None)
+        if isinstance(exc, SQLAlchemyError):
+            log.error("Assignment is not stored: %s", type(exc).__name__)
+            raise HTTPException(503, "Пульт не записал поручение, работа не начата. Повторите.") from None
         raise
     if not created:
         if row["job"] != body:
             raise HTTPException(409, "Этот ключ уже занят другим поручением.")
         return row, None
-    task = _running[key] = asyncio.create_task(_run(row, job), name="assignment")
-    task.add_done_callback(lambda _: _running.pop(key, None))
-    return row, task
+    return row, _spawn(_run(row, job))
 
 
 @router.post("/agents/assign", dependencies=WRITE)
@@ -104,7 +144,7 @@ async def assign(job: NewAssignment) -> dict:
         raise HTTPException(422, "Удалите из поручения секреты и данные доступа.")
     row, task = await _start(job)
     if job.request_id or task is None:
-        return _view(row).model_dump(mode="json")
+        return (await _view(row)).model_dump(mode="json")
     row = await asyncio.shield(task)
     if row["state"] == "failed":
         raise HTTPException(row["status"], row["error"])
@@ -113,8 +153,11 @@ async def assign(job: NewAssignment) -> dict:
 
 @router.get("/agents/assignments")
 async def recent_assignments() -> AssignmentList:
-    """Последние поручения с ходом и результатом."""
-    return AssignmentList(items=[_view(row) for row in await state.rows(KIND, RECENT)])
+    """Все идущие и пять последних поручений с ходом и результатом."""
+    live = dict(_live)
+    rows = {**live, **{row["id"]: row for row in await state.rows(KIND, RECENT)}}
+    views = [await _view(row) for row in rows.values()]
+    return AssignmentList(items=sorted(views, key=lambda view: (view.at, view.id), reverse=True))
 
 
 @router.get("/agents/assignments/{assignment_id}")
@@ -123,4 +166,4 @@ async def assignment(assignment_id: str) -> AssignmentView:
     row = await state.find(KIND, assignment_id)
     if row is None:
         raise HTTPException(404, "Поручения с таким номером нет.")
-    return _view(row)
+    return await _view(row)

@@ -54,7 +54,12 @@ export function assignmentLog(roles, onfail) {
   async function refresh() {
     const current = ++version;
     try {
-      const {items} = await http.assignments(AbortSignal.timeout(15000));
+      const signal = AbortSignal.timeout(15000);
+      const {items} = await http.assignments(signal);
+      // Показанное поручение не пропадает, когда его вытеснили новые: идущее дочитываем по номеру.
+      const pushed = rows.filter(row=>!items.some(item=>item.id===row.id));
+      items.push(...await Promise.all(pushed.map(row=>row.state==="running" ? http.assignment(row.id,signal) : row)));
+      items.sort((a,b)=>b.at.localeCompare(a.at));
       if (current!==version) return;
       status.replaceChildren();
       paint(items);

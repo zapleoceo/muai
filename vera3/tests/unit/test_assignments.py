@@ -1,10 +1,13 @@
 """Background assignments: one paid run per key, a readable outcome in every case. No model calls."""
 import asyncio
+import gc
 from unittest.mock import AsyncMock
 
 import pytest
 from console_kit import client, console_app
 from dashboard.console import assignments, employee_tasks
+from dashboard.console.studio_team import state
+from sqlalchemy.exc import OperationalError
 from test_pult_mcp import _open_client, _tool, dashboard, signed
 
 __all__ = ["dashboard", "signed"]
@@ -27,11 +30,13 @@ def model(monkeypatch):
     call = AsyncMock(side_effect=answer)
     monkeypatch.setattr(employee_tasks, "chat_async_via_broker", call)
     call.gate = gate
-    return call
+    yield call
+    assignments._live.clear()
 
 
 async def _settle():
-    await asyncio.gather(*[t for t in assignments._running.values() if t])
+    while assignments._tasks:
+        await asyncio.gather(*assignments._tasks)
 
 
 async def test_number_comes_before_the_result(sqlite_db, model):
@@ -86,9 +91,10 @@ async def test_run_survives_a_dropped_caller(sqlite_db, model):
 async def test_restart_is_not_running_forever(sqlite_db, model):
     async with client(console_app()) as owner:
         await owner.post(URL, json={**JOB, "request_id": KEY})
-        task = assignments._running[KEY]
-        task.cancel()  # what the event loop does to the task when the service stops
-        await asyncio.gather(task, return_exceptions=True)
+        for task in list(assignments._tasks):  # what is left after the service stops: the stored row only
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+        assignments._live.clear()
         row = (await owner.get(f"{LIST}/{KEY}")).json()
         assert (row["state"], row["error"]) == ("failed", assignments.LOST)
         # The repeated request of the browser reports the loss and pays for nothing.
@@ -110,6 +116,103 @@ async def test_deadline_and_failures_are_explained(sqlite_db, model, monkeypatch
         rows = (await owner.get(LIST)).json()["items"]
         assert [r["state"] for r in rows] == ["failed"] * 3
         assert "Внутренняя ошибка" in rows[0]["error"] and "private" not in str(rows)
+
+
+def _full(message="disk is full"):
+    return OperationalError("INSERT ...", {"body": "Привет Hello"}, Exception(message))
+
+
+async def test_paid_answer_survives_a_failed_write(sqlite_db, model, monkeypatch, caplog):
+    monkeypatch.setattr(assignments, "SAVE_PAUSES_S", (0, 0), raising=False)
+    put, broken = state.put, True
+
+    async def flaky(kind, key, body):
+        if broken and kind == assignments.KIND and body["state"] != "running":
+            raise _full()
+        return await put(kind, key, body)
+
+    monkeypatch.setattr(state, "put", flaky)
+    model.gate.set()
+    async with client(console_app()) as owner:
+        await owner.post(URL, json={**JOB, "request_id": KEY})
+        while len(asyncio.all_tasks()) > 1:
+            await asyncio.wait(asyncio.all_tasks() - {asyncio.current_task()})
+        gc.collect()  # an unhandled task error is logged here
+        row = (await owner.get(f"{LIST}/{KEY}")).json()
+        assert (row["state"], row["result"]) == ("done", "Привет")
+        assert (await owner.post(URL, json={**JOB, "request_id": KEY})).json()["result"] == "Привет"
+        assert (await owner.post(URL, json=JOB)).json()["result"] == "Привет"
+        await _settle()
+    assert "OperationalError" in caplog.text and "Hello" not in caplog.text and "Привет" not in caplog.text
+    # The same write goes through once the database is back.
+    broken = False
+    await assignments._save(assignments._live[KEY])
+    assert KEY not in assignments._live and (await state.find(assignments.KIND, KEY))["result"] == "Привет"
+
+
+async def test_unstored_start_runs_nothing_and_logs_no_text(sqlite_db, model, monkeypatch, caplog):
+    monkeypatch.setattr(state, "put", AsyncMock(side_effect=_full()))
+    async with client(console_app()) as owner:
+        reply = await owner.post(URL, json={**JOB, "request_id": KEY})
+        assert reply.status_code == 503 and "не начата" in reply.json()["detail"]
+    assert "Hello" not in caplog.text
+    model.assert_not_awaited()
+
+
+@pytest.mark.parametrize("path", ["", f"/{KEY}", "retry"])
+async def test_reading_while_the_work_ends_is_not_a_failure(sqlite_db, model, monkeypatch, path):
+    async with client(console_app()) as owner:
+        await owner.post(URL, json={**JOB, "request_id": KEY})
+        ended = False
+
+        def late(read):
+            async def wrapped(*args, **kwargs):
+                nonlocal ended
+                found = await read(*args, **kwargs)
+                if not ended and args[0] == assignments.KIND and state._tx.get() is None:
+                    ended = True  # the row was read as running, the work ends before the answer
+                    model.gate.set()
+                    while len(asyncio.all_tasks()) > baseline:
+                        await asyncio.sleep(0.01)
+                return found
+            return wrapped
+
+        baseline = len(asyncio.all_tasks()) - 1
+        monkeypatch.setattr(state, "find", late(state.find))
+        monkeypatch.setattr(state, "rows", late(state.rows))
+        if path == "retry":
+            start = assignments._start
+
+            async def slow(job):
+                nonlocal ended
+                found = await start(job)
+                ended = True
+                model.gate.set()
+                while len(asyncio.all_tasks()) > baseline:
+                    await asyncio.sleep(0.01)
+                return found
+
+            monkeypatch.setattr(assignments, "_start", slow)
+            row = (await owner.post(URL, json={**JOB, "request_id": KEY})).json()
+        else:
+            row = (await owner.get(LIST + path)).json()
+            row = row["items"][0] if not path else row
+        assert ended and row["state"] == "done" and row["result"] == "Привет"
+
+
+async def test_running_stay_listed_and_old_ones_go(sqlite_db, model):
+    async with client(console_app()) as owner:
+        await state.put(assignments.KIND, "ancient-row", {"at": "2020-01-01T00:00:00.000+00:00", "state": "done",
+                                                          "job": {**JOB, "read_only": False}, "role": "translator"})
+        await owner.post(URL, json={**JOB, "request_id": KEY})
+        for n in range(6):
+            await owner.post(URL, json={**JOB, "request_id": f"other-key-{n}"})
+        listed = [r["id"] for r in (await owner.get(LIST)).json()["items"]]
+        assert len(listed) == 7 and listed[-1] == KEY
+        model.gate.set()
+        await _settle()
+        assert len((await owner.get(LIST)).json()["items"]) == assignments.RECENT
+        assert (await owner.get(f"{LIST}/ancient-row")).status_code == 404
 
 
 async def test_secrets_are_refused_before_anything_is_stored(sqlite_db, model):

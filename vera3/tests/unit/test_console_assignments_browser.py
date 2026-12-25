@@ -1,4 +1,6 @@
 """Progress of an assignment in the console: retries, reopening, reload, failures. The server side is faked."""
+import re
+
 import pytest
 import test_console_browser as browser
 from playwright.async_api import expect
@@ -12,7 +14,7 @@ class Server:
     """Rows by key, like the real store. `lose` drops the answer after the row is saved."""
 
     def __init__(self):
-        self.rows, self.keys, self.reads, self.lose = {}, [], 0, False
+        self.rows, self.keys, self.reads, self.lose, self.pushed = {}, [], 0, False, None
 
     async def post(self, route):
         body = route.request.post_data_json
@@ -28,7 +30,11 @@ class Server:
 
     async def get(self, route):
         self.reads += 1
-        await route.fulfill(json={"items": sorted(self.rows.values(), key=lambda r: r["at"], reverse=True)})
+        if (key := route.request.url.rsplit("/", 1)[-1]) in self.rows:
+            await route.fulfill(json=self.rows[key])
+            return
+        await route.fulfill(json={"items": sorted(
+            (r for r in self.rows.values() if r["id"] != self.pushed), key=lambda r: r["at"], reverse=True)})
 
 
 async def _open(page):
@@ -43,7 +49,7 @@ async def test_progress_survives_closing_and_reload(served, chromium, width):
     server = Server()
     try:
         await page.route("**/agents/assign", server.post)
-        await page.route("**/agents/assignments", server.get)
+        await page.route(re.compile(r"/agents/assignments"), server.get)
         await page.evaluate("location.hash='agents-live'")
         dialog = await _open(page)
         await dialog.get_by_label("Задача", exact=True).fill("Переведи доброе утро")
@@ -83,6 +89,7 @@ async def test_progress_survives_closing_and_reload(served, chromium, width):
         await dialog.get_by_label("Задача", exact=True).fill("Найди запись")
         await dialog.get_by_role("button", name="Поручить", exact=True).click()
         await expect(card).to_have_count(2)
+        server.pushed = server.keys[-1]  # newer rows of agents pushed it out of the list: read by its number
         server.rows[server.keys[-1]].update(state="failed", error="Работа прервалась. Поручите ещё раз.")
         await expect(card.first).to_contain_text("Работа прервалась", timeout=9000)
         await expect(dialog.get_by_role("button", name="Поручить", exact=True)).to_be_enabled()

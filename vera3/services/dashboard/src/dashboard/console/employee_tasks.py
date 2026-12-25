@@ -3,12 +3,14 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 from datetime import UTC, datetime
 
 import httpx
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field, model_validator
+from sqlalchemy.exc import SQLAlchemyError
 from vera_shared.hub.connector_reads import read_context
 from vera_shared.llm.agent_registry import TEMPLATES
 from vera_shared.llm.broker_client import BrokerCallFailed, chat_async_via_broker
@@ -19,6 +21,7 @@ from vera_shared.voice_help.quick_route import QUICK_DECLINE
 
 from dashboard.console.studio_team import state
 
+log = logging.getLogger(__name__)
 _TOOLS = {
     "draft": "Составить черновик, сократить или отредактировать переданный текст без отправки.",
     "translate": "Перевести переданный текст на другой язык.",
@@ -93,12 +96,15 @@ async def _execute(tool: str, task: str) -> str:
 
 async def _remember(tool: str, ok: bool) -> None:
     # Retain only the tool's purpose. The model's wording may contain names or private content.
-    async with state.atomic():
-        old = await state.find(_KIND, "recent") or {}
-        count = old.get("n", 0) + 1
-        row = {"id": f"choice:{count}", "at": datetime.now(UTC).isoformat(),
-               "agent": tool, "success": ok, "role": role_for_tool(tool), "reason": _TOOLS[tool]}
-        await state.put(_KIND, "recent", {"n": count, "choices": [row, *old.get("choices", [])[:23]]})
+    try:
+        async with state.atomic():
+            old = await state.find(_KIND, "recent") or {}
+            count = old.get("n", 0) + 1
+            row = {"id": f"choice:{count}", "at": datetime.now(UTC).isoformat(),
+                   "agent": tool, "success": ok, "role": role_for_tool(tool), "reason": _TOOLS[tool]}
+            await state.put(_KIND, "recent", {"n": count, "choices": [row, *old.get("choices", [])[:23]]})
+    except SQLAlchemyError as exc:  # the journal of choices must not cost the paid answer
+        log.warning("Choice is not recorded: %s", type(exc).__name__)
 
 
 async def recent_choices(since: datetime) -> list[dict]:
