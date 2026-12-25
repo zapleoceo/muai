@@ -22,11 +22,10 @@
 .ov .figures .bigfig:hover { border-color: var(--accent); background: var(--tint); }
 .ov .figures .bigfig b { font-size: clamp(29px, 5cqw, 44px); }
 .ov .figures .bigfig span { font-size: clamp(13px, 2cqw, 15px); }
-.ov .segmented button, .ov button, .ov .kbar select { min-height: var(--target); }
+.ov button, .ov .kbar select { min-height: var(--target); }
 .ov .faint, .ov .kmeta .age, .ov .kcol-head .count { color: var(--text-2); }
 @container (max-width: 360px) {
   .ov .figures { gap: 5px; }
   .ov .figures .bigfig { padding: 9px 6px; }
-  .ov .segmented button { padding-inline: 7px; }
 }
 .ov .figures .bigfig span { text-wrap: balance; }

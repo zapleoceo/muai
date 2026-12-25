@@ -1,8 +1,7 @@
-/** Область «Работа / Личное»: один выбор на сводку и канбан. Только фильтр показа, не права. */
-import { h } from "./dom.js";
+/** Область «Работа / Личное» у виртуального офиса и канбана. Только фильтр показа, не права. */
 
 export const AREAS = [["all", "Все"], ["work", "Работа"], ["personal", "Личное"]];
-// ключ доски: проект там же; сводка читает и пишет только поле area
+// ключ доски: проект там же
 const STORE = "console.kanban";
 export const AREA_EVENT = "console-area";
 
@@ -27,11 +26,3 @@ export function saveArea(area) {
 }
 
 export const inArea = (item, area) => area === "all" || item.area === area;
-
-export function areaSwitch(current, change) {
-  return h("div", { class: "segmented", role: "group", "aria-label": "Область" },
-    ...AREAS.map(([id, label]) => h("button", {
-      type: "button", "data-area": id, "aria-pressed": String(current === id),
-      onclick: () => change(id),
-    }, label)));
-}
