@@ -11,7 +11,8 @@ from datetime import datetime
 from typing import Any
 
 from vera_shared.db.engine import get_session
-from vera_shared.finance import auto_journal, explain_rules
+from vera_shared.finance import auto_journal, explain_rules, repo
+from vera_shared.finance.explain_rules import PRESETS, TO_SELF
 from vera_shared.timeutil import utc_naive_now
 
 from dashboard.console.financier import deps_ledger, pair_questions, suggestions
@@ -19,6 +20,7 @@ from dashboard.console.financier.deps_plan import as_tx
 from dashboard.console.studio_team import state as st
 
 TEXT = "Перевод между своими счетами"
+OWN = {TO_SELF, TEXT}  # готовые ответы «это перевод»
 CONFIDENCE = 0.8
 PAGE = 200
 Row = dict[str, Any]
@@ -78,14 +80,33 @@ async def pair_of(tx: dict[str, Any], refs: set[str]) -> Pair | None:
     return pair if pair and not await suggestions.rejections([pair.key]) else None
 
 
-async def refused(pairs: list[tuple[str, str]]) -> dict[tuple[str, str], datetime]:
-    """Какие из пар, названных ключами операций (`external_hash`), владелец отклонил или отменил и когда последний раз."""
-    ids = await deps_ledger.ids_by_hash({key for pair in pairs for key in pair})
-    keys = {pair_key(ids[one], ids[other]): (one, other) for one, other in pairs if one in ids and other in ids}
+def answered(words: list[str]) -> bool | None:
+    """Что владелец сказал о паре ответами на её половины. Засчитываются только готовые ответы, свои слова не толкуются.
+
+    True: перевод. False: обе половины названы чем-то другим. None: неясно, в том числе когда «не перевод» сказано
+    лишь об одной половине или ответы расходятся."""
+    said = set(words)
+    if said and said <= OWN:
+        return True
+    return False if len(words) == 2 and not said & OWN and said <= set(PRESETS) else None
+
+
+async def refused(pairs: dict[str, list[int]], refs: set[str]) -> set[str]:
+    """Ключи пар, о которых последнее ясное слово владельца — «не перевод»: отклонил предложение, отменил запись кода
+    или ответил так об обеих половинах. Неясный ответ прежнего слова не меняет."""
+    said = await repo.owner_answers(refs, sorted({ident for ids in pairs.values() for ident in ids}), by="id")
     async with get_session() as s:
-        undone = await auto_journal.undone_at(s, list(keys))
-    rejected = await suggestions.rejections(list(keys))
-    return {keys[key]: max(found[key] for found in (undone, rejected) if key in found) for key in {*undone, *rejected}}
+        undone = await auto_journal.undone_at(s, list(pairs))
+    rejected = await suggestions.rejections(list(pairs))
+    found = set()
+    for key, ids in pairs.items():
+        answers = [said[ident] for ident in ids if ident in said]
+        clear = [(at[key], False) for at in (undone, rejected) if key in at]
+        if (word := answered([words for words, _ in answers])) is not None:
+            clear.append((max(at for _, at in answers), word))
+        if clear and not max(clear)[1]:
+            found.add(key)
+    return found
 
 
 async def waiting(operations: list[Row], refs: set[str]) -> list[int]:

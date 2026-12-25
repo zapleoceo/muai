@@ -83,9 +83,8 @@ async def test_the_only_pair_is_written_for_both_halves(code_db, clock):  # noqa
 
 
 @pytest.mark.parametrize("bank", [True, False])
-async def test_a_pair_explained_by_a_rule_is_one_transfer_again(code_db, clock, bank):  # noqa: F811
-    """Слова правила пару не подтверждают, разбор их снимает и спрашивает владельца. Пару, названную банком, история
-    всё время показывает одним переводом, остальные до ответа владельца идут расходом и доходом."""
+async def test_a_pair_explained_by_a_rule_stays_one_transfer(code_db, clock, bank):  # noqa: F811
+    """Слова правила разбор снимает и спрашивает владельца, а в истории пара всё время остаётся одним переводом."""
     if bank:
         await _half(code_db, 1, "-100")
         await _half(code_db, 2, "100", 2, "09:01:00")
@@ -106,11 +105,10 @@ async def test_a_pair_explained_by_a_rule_is_one_transfer_again(code_db, clock, 
                                                              "counterparty": name, "description": said})
                 for row, (amount, name, said) in zip(rows, found, strict=True)]
         return [row["kind"] for row in await own_transfers.fold(rows, legs)]
-    apart = ["expense", "income"]
-    assert await kinds() == (["transfer"] if bank else apart)
+    assert await kinds() == ["transfer"]
     await _pass(clock)
     await _pass(clock)
-    assert await kinds() == (["transfer"] if bank else apart)
+    assert await kinds() == ["transfer"]
     assert await _written(1, 2) == [None, None]  # слова правила сняты
     assert {r["tx_id"] for r in await suggestions.open_list() if r["kind"] == "question"} == {1, 2}
     await feed.classify(CTX.refs, 1, feed.TO_SELF)

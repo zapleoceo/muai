@@ -6,16 +6,10 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
 
-from vera_shared.finance import repo
-from vera_shared.finance.explain_rules import (
-    Tx,
-    named_own,
-    own_transfer_pairs,
-    says_own,
-)
+from vera_shared.finance.explain_rules import Tx, own_transfer_pairs
 
 from dashboard.console.finance import scope
-from dashboard.console.financier import own_transfer
+from dashboard.console.financier import deps_ledger, own_transfer
 
 STATUS = "own_transfer"
 
@@ -27,34 +21,35 @@ class Leg:
     tx: dict[str, Any]  # операция выписки
 
 
-def _pairs(legs: list[Leg]) -> list[tuple[Leg, Leg, bool]]:
-    """Списание и зачисление по тем же правилам, что у Финансиста, и назвал ли сам банк пару переводом себе."""
+def _pairs(legs: list[Leg]) -> list[tuple[Leg, Leg]]:
+    """Списание и зачисление по тем же правилам, что у Финансиста."""
     accounts = {name: n for n, name in enumerate({leg.row["account_id"] for leg in legs})}
-    txs = [Tx(n, accounts[leg.row["account_id"]], datetime.fromtimestamp(leg.tx["at"], UTC), Decimal(leg.tx["amount"]),
-           leg.row["currency"], leg.tx.get("counterparty"), leg.tx.get("description")) for n, leg in enumerate(legs)]
-    found = own_transfer_pairs(txs)
-    return [(legs[one], legs[other], named_own(txs[one], txs[other])) for one, other in found.items() if legs[one].tx["amount"].startswith("-")]
+    found = own_transfer_pairs(
+        Tx(n, accounts[leg.row["account_id"]], datetime.fromtimestamp(leg.tx["at"], UTC), Decimal(leg.tx["amount"]),
+           leg.row["currency"], leg.tx.get("counterparty"), leg.tx.get("description")) for n, leg in enumerate(legs))
+    return [(legs[one], legs[other]) for one, other in found.items() if legs[one].tx["amount"].startswith("-")]
+
+
+async def _parted(pairs: list[tuple[Leg, Leg]]) -> set[tuple[str, str]]:
+    """Пары, о которых владелец прямо сказал, что это не перевод."""
+    ids = await deps_ledger.ids_by_hash({leg.key for pair in pairs for leg in pair})
+    known = {own_transfer.pair_key(ids[out.key], ids[into.key]): (out, into) for out, into in pairs
+             if out.key in ids and into.key in ids}
+    parted = await own_transfer.refused({key: [ids[leg.key] for leg in pair] for key, pair in known.items()},
+                                       await scope.confirmed_refs())
+    return {(known[key][0].key, known[key][1].key) for key in parted}
 
 
 async def fold(operations: list[dict[str, Any]], legs: list[Leg]) -> list[dict[str, Any]]:
-    """Сворачивает пары в переводы, если их назвал банк или подтвердил владелец. Решает последнее слово владельца: ответ
-    хотя бы об одной половине, если вторая не объяснена иначе, либо отказ или отмена. Остальные остаются расходом и
-    доходом, иначе покупка и чужое поступление той же суммы пропали бы. Пока владелец молчит, такая догадка в прогноз не
-    идёт (`maybe_transfer`); назвал другое, отказал или отменил — это обычные расход и доход."""
+    """Сворачивает пары в переводы. Двумя операциями остаётся только пара, о которой владелец прямо сказал «не перевод»
+    (`own_transfer.refused`): неясный ответ и половина без ответа расходом или доходом сами не становятся."""
     pairs = _pairs(legs)
     if not pairs:
         return operations
-    said = await repo.owner_answers(await scope.confirmed_refs(), [leg.key for out, into, _ in pairs for leg in (out, into)])
-    refused = await own_transfer.refused([(out.key, into.key) for out, into, _ in pairs])
+    parted = await _parted(pairs)
     folded = set()
-    for out, into, named in pairs:
-        answers = [said[leg.key] for leg in (out, into) if leg.key in said]
-        no = refused.get((out.key, into.key))
-        confirmed = bool(answers) and all(says_own(words) for words, _ in answers)
-        sure = named or confirmed if no is None else confirmed and max(at for _, at in answers) > no
-        if not sure:
-            for leg in (out, into) if no is None and not answers else ():
-                leg.row["maybe_transfer"] = True
+    for out, into in pairs:
+        if (out.key, into.key) in parted:
             continue
         out.row.update(kind="transfer", title=own_transfer.TEXT, status=STATUS, target=into.row["account"],
                        target_id=into.row["account_id"], target_currency=into.row["currency"],
