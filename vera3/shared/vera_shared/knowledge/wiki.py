@@ -69,7 +69,8 @@ class Topic:
 
 @dataclass(frozen=True)
 class Wiki:
-    """`unsourced` — у факта нет события, `closed` — событие скрыто, изменилось или его источник закрыт."""
+    """`unsourced` — у факта нет события, `closed` — событие скрыто, изменилось, его источник закрыт
+    или карточки, о которой факт, больше нет."""
     topics: tuple[Topic, ...]
     titles: dict[str, str]
     unsourced: int = 0
@@ -112,6 +113,7 @@ async def _names(s: AsyncSession, keys: Iterable[str]) -> dict[str, tuple[str, s
 
 
 async def _statements(s: AsyncSession, reader: Reader) -> tuple[list[Statement], int, int]:
+    """→ доступные факты, сколько связей без события и сколько всего фактов с событием."""
     relations = (await s.execute(text(_RELATIONS))).mappings().all()
     facts = (await s.execute(text(_FACTS).bindparams(bindparam("live", expanding=True)),
                              {"live": sorted(map(str, LIVE))})).mappings().all()
@@ -121,22 +123,22 @@ async def _statements(s: AsyncSession, reader: Reader) -> tuple[list[Statement],
     found = [st for row in known for st in (_relation(row) if "predicate" in row else [_fact(row)])]
     registry = (await load_accounts()).registry((st.origin.source, st.origin.account or "") for st in found)
     visible = filter_visible(found, lambda st: [st.origin], reader, registry)
-    closed = len(relations) + len(facts) - unsourced - len({st.key for st in visible})
-    return visible, unsourced, closed
+    return visible, unsourced, len(relations) + len(facts) - unsourced
 
 
 async def load_wiki(reader: Reader = Reader.OWNER) -> Wiki:
     """Все темы, по которым есть хотя бы один факт с доступным источником; свежие первыми."""
     async with get_session() as s:
-        statements, unsourced, closed = await _statements(s, reader)
-        names = await _names(s, (key for st in statements for key in (st.topic, st.other) if key))
+        found, unsourced, sourced = await _statements(s, reader)
+        names = await _names(s, (key for st in found for key in (st.topic, st.other) if key))
+    statements = [st for st in found if st.topic in names and (st.other is None or st.other in names)]
     grouped: dict[str, list[Statement]] = {}
     for st in sorted(statements, key=lambda st: (st.occurred_at, st.key), reverse=True):
-        if st.topic in names and (st.other is None or st.other in names):
-            grouped.setdefault(st.topic, []).append(st)
+        grouped.setdefault(st.topic, []).append(st)
     topics = [Topic(key, *names[key], tuple(items)) for key, items in grouped.items()]
     topics.sort(key=lambda t: (-t.updated_at.timestamp(), t.title.casefold()))
-    return Wiki(tuple(topics), {key: name for key, (name, _) in names.items()}, unsourced, closed)
+    return Wiki(tuple(topics), {key: name for key, (name, _) in names.items()}, unsourced,
+                sourced - len({st.key for st in statements}))
 
 
 def matching(wiki: Wiki, query: str, kind: str = "") -> list[tuple[Topic, Statement | None]]:

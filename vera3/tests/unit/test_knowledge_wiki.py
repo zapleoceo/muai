@@ -68,12 +68,13 @@ async def test_knowledge_facts_need_the_same_revision_and_no_retraction(base):
     await add_fact(topic, await add_event("gone"), "отозвано", key="gone", retracted=True)
     await add_fact(topic, await add_event("sup"), "заменено", key="sup", status="superseded")
     await add_fact(topic, await add_event("derived"), "вывод", key="derived", derived='[{"fact_id": "x"}]')
+    await add_fact(entity_key(999), await add_event("merged"), "о карточке, которой нет", key="merged")
     async with client(console_app()) as owner:
         listing = (await owner.get(URL)).json()
         [item] = (await owner.get(f"{URL}/{topic}")).json()["items"]
     assert (item["text"], item["status"], item["other"]) == ("120 USD", "подтверждён", None)
     assert {t["title"] for t in listing["topics"]} == {"Кафе «Волна»", "veranda"}
-    assert listing["closed"] == 2
+    assert listing["closed"] == 3
 
 
 async def test_other_readers_get_nothing_from_a_page_built_for_the_owner(base):
