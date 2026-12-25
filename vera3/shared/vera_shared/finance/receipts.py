@@ -15,7 +15,6 @@
 """
 from __future__ import annotations
 
-import os
 import re
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
@@ -25,6 +24,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from vera_shared import flags
 from vera_shared.events.visibility import not_hidden_sql
 from vera_shared.projects.source_identity import veranda_mail_pattern, veranda_mail_sql
 from vera_shared.timeutil import utc_naive_now
@@ -47,7 +47,7 @@ _NOISE = frozenset({"payment", "transfer", "card", "purchase", "online", "visa",
 
 def enabled() -> bool:
     """Запись связей включается явно: `D3_RECEIPTS=on`."""
-    return os.environ.get("D3_RECEIPTS", "off").strip().lower() == "on"
+    return flags.on("D3_RECEIPTS")
 
 
 @dataclass(frozen=True)

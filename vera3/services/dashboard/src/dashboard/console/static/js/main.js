@@ -78,7 +78,7 @@ async function refreshCard() {
   return !results.includes(false);
 }
 
-/** `#tasks`, `#settings`, `#hub`, `#broker`, `#task:main:T-1`; старые ссылки на рабочий стол. */
+/** `#tasks`, `#hub`, `#broker`, `#task:main:T-1`; старые ссылки на рабочий стол. */
 function route(hash) {
   let key;
   try {

@@ -8,9 +8,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import os
 from datetime import UTC, date, datetime
 
+from vera_shared import flags
 from vera_shared.timeutil import OWNER_TZ, utc_naive_now
 from zoneinfo import ZoneInfo
 
@@ -29,10 +29,7 @@ NIGHTLY_CAPABILITY = "chat:smart"
 
 
 def night_hour() -> int:
-    try:
-        return int(os.environ.get("FINANCIER_NIGHT_HOUR", "3")) % 24
-    except ValueError:
-        return 3
+    return int(flags.number("FINANCIER_NIGHT_HOUR")) % 24
 
 
 async def _nightly_done(day: date) -> bool:

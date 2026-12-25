@@ -106,10 +106,10 @@ async def test_migration_mirror_and_parity(pg_schema_reset, monkeypatch):
 
         # Пульт читает TOKEN_SECRET при импорте; в интеграционном прогоне его задаём сами.
         monkeypatch.setenv("TOKEN_SECRET", os.environ.get("TOKEN_SECRET") or "x" * 64)
-        from dashboard.console.inbox import feed, live_feed, store
+        from dashboard.console.inbox import feed, live_feed
 
         answers, desktop = [], []
-        for mode in store.MODES:
+        for mode in ("kv", "tables"):
             monkeypatch.setenv("INBOX_STORE", mode)
             page = await feed.inbox("", "", "", "")
             answers.append({k: v for k, v in page.items() if k != "sources"})

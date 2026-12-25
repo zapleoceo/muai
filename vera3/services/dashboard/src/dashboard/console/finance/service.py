@@ -6,6 +6,7 @@ import logging
 import os
 from pathlib import Path
 
+from vera_shared import flags
 from vera_shared.db.engine import close_engine, init_engine
 
 from dashboard.console.finance import (
@@ -24,7 +25,7 @@ HEARTBEAT_EVERY = 60
 
 def runs_in_console() -> bool:
     """FINANCE_SYNC=inproc (default) keeps the loops in the console; service moves them here."""
-    return os.getenv("FINANCE_SYNC", "inproc") != "service"
+    return flags.mode("FINANCE_SYNC") != "service"
 
 
 async def _heartbeat() -> None:

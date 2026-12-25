@@ -202,7 +202,7 @@ async def test_a_failed_trial_is_not_repeated_by_the_engine(engine, github, monk
     assert len(await store.rows()) == 1 and await state() == "qa_fallback"
 
 
-@pytest.mark.parametrize("value", ["0", "", "code", f"other@{SHA}", f"code@{SHA[:7]}", "code@" + "f" * 40, "on"])
+@pytest.mark.parametrize("value", ["0", "", "code", f"other@{SHA}", f"code@{SHA[:7]}", "code@" + "f" * 40, "maybe"])
 async def test_the_engine_leaves_other_submissions(engine, github, monkeypatch, value):
     monkeypatch.setenv("OFFICE_QA_ENGINE", value)
     await card(engine)

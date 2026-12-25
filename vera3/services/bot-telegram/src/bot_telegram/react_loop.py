@@ -8,11 +8,11 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import os
 from collections.abc import Awaitable, Callable
 from datetime import timedelta
 
 from aiogram import Bot
+from vera_shared import flags
 from vera_shared.db import react_context, react_feed, react_log, react_rules
 from vera_shared.db.models import EventRow
 from vera_shared.db.react_rules import Rule
@@ -32,7 +32,7 @@ DraftHook = Callable[[Bot, int, Incoming, Rule], Awaitable[str]]
 
 def max_age() -> timedelta:
     """Older messages are history (a backfill, a long outage): stored, never reacted to."""
-    return timedelta(minutes=int(os.getenv("TELEGRAM_REACT_MAX_AGE_MINUTES", "60")))
+    return timedelta(minutes=flags.number("TELEGRAM_REACT_MAX_AGE_MINUTES"))
 
 
 async def _react(bot: Bot, owner_id: int, event: EventRow, rules: list[Rule],

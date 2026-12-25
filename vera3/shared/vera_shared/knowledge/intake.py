@@ -15,7 +15,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.engine import get_session
 from vera_shared.knowledge import intake_repo as repo
 from vera_shared.knowledge.accounts import SourceAccounts, load_accounts
+from vera_shared.knowledge.answers import answering_rows
 from vera_shared.knowledge.journal import last_change, recover_losses
+from vera_shared.knowledge.mode import FactsMode, facts_mode
 from vera_shared.knowledge.planner import Plan, plan_batch
 from vera_shared.knowledge.queue import advance
 from vera_shared.timeutil import utc_naive_now
@@ -40,8 +42,10 @@ async def _take(s: AsyncSession, row_ids: list[int], accounts: SourceAccounts, n
         return Plan()
     views = await repo.load_views(s, row_ids, accounts.is_open)
     known = await repo.load_tracked(s, row_ids, views)
+    # Без разбора фактов отсев остаётся прежним: лишний запрос к событиям тени не нужен.
+    answers = frozenset() if facts_mode() is FactsMode.OFF else await answering_rows(s, views)
     # Длинные тексты разбираются секунды: в потоке цикл событий свободен для разбора входящих.
-    plan = await asyncio.to_thread(plan_batch, row_ids, views, known, accounts.is_open, now)
+    plan = await asyncio.to_thread(plan_batch, row_ids, views, known, accounts.is_open, now, answers)
     await repo.write_plan(s, plan, now)
     return plan
 

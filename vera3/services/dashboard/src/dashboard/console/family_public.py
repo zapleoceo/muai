@@ -13,7 +13,7 @@ from vera_shared import control, family
 
 from dashboard.console import actions, session
 from dashboard.console.family_public_projection import public_projection
-from dashboard.console.pages import STATIC_DIR
+from dashboard.console.pages import static_page
 
 router = APIRouter()
 _FLAG = "family_public_read"
@@ -48,7 +48,7 @@ def _review_digest(tree: dict[str, Any]) -> str:
 
 
 def _page(*, preview: bool) -> HTMLResponse:
-    page = (STATIC_DIR / "family-public.html").read_text(encoding="utf-8")
+    page = static_page("family-public.html")
     return HTMLResponse(page.replace("data-preview=\"0\"", f"data-preview=\"{int(preview)}\""), headers=_HEADERS)
 
 

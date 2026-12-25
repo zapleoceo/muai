@@ -41,13 +41,12 @@ def test_dispatch_mode(monkeypatch, raw, mode):
     assert dispatch_mode() == mode
 
 
-def test_dispatch_mode_refuses_new_and_garbage(monkeypatch):
+def test_dispatch_mode_refuses_new_and_ignores_garbage(monkeypatch):
     monkeypatch.setenv("OFFICE_DISPATCH", "new")
     with pytest.raises(DispatchModeUnsupported):
         dispatch_mode()
     monkeypatch.setenv("OFFICE_DISPATCH", "live")
-    with pytest.raises(ValueError):
-        dispatch_mode()
+    assert dispatch_mode() == "old"
 
 
 def test_sla_report_counts_uncaptured_as_misses():

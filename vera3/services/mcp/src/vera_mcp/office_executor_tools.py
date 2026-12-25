@@ -7,12 +7,12 @@
 OFFICE_DISPATCH_CANARY, задачу выдаёт только CAS office_accept."""
 from __future__ import annotations
 
-import os
 from datetime import datetime
 from typing import Annotated, Any, Literal
 
 from mcp.server.mcpserver import Context
 from pydantic import Field
+from vera_shared import flags
 from vera_shared.office.access_library import access_guide
 from vera_shared.office.dispatch import accept, offer_batches
 from vera_shared.office.registry import enrollment, passport, probing
@@ -43,7 +43,7 @@ ENV = "OFFICE_EXECUTOR_TOOLS"
 
 
 def allowed_principals() -> frozenset[str]:
-    return frozenset(p.strip() for p in os.environ.get(ENV, "").split(",") if p.strip())
+    return frozenset(p.strip() for p in flags.text(ENV).split(",") if p.strip())
 
 
 def enabled() -> bool:

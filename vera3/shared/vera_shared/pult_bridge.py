@@ -10,6 +10,7 @@ import time
 from contextvars import ContextVar
 from typing import Any
 
+from vera_shared import flags
 from vera_shared.redact_view import redact_tree
 
 VIA_MCP: ContextVar[bool] = ContextVar("via_pult_mcp", default=False)
@@ -23,7 +24,7 @@ WINDOW = 30
 
 
 def permitted(actor: str) -> bool:
-    names = {s.strip() for s in os.getenv("PULT_MCP_CLIENTS", "").split(",")}
+    names = {s.strip() for s in flags.text("PULT_MCP_CLIENTS").split(",")}
     return (isinstance(actor, str) and actor not in {"unknown", "hub"}
             and re.fullmatch(r"(?:hub/)?[a-zA-Z0-9_.-]{1,64}", actor) is not None
             and actor in names)

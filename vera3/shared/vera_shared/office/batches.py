@@ -4,12 +4,12 @@ A batch is the cards related to one that an executor holds or has just finished.
 in which cards are offered and holds back a card whose files are in work. The cards stay as they are."""
 from __future__ import annotations
 
-import os
 from collections.abc import Collection, Iterable, Iterator
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Literal
 
+from vera_shared import flags
 from vera_shared.office.dispatch.canary import accepts_offers
 from vera_shared.office.routing.project_key import project_key_or_none
 from vera_shared.office.self_pickup import is_self_pickup
@@ -26,8 +26,7 @@ OWN, FREE, TAKEN = range(3)
 
 def batch_mode() -> BatchMode:
     """Anything unknown is off: a typo must not stop the queue or switch the rule on."""
-    value = (os.environ.get(ENV) or "").strip().lower()
-    return value if value in ("shadow", "on") else "off"  # type: ignore[return-value]
+    return flags.mode(ENV)  # type: ignore[return-value]
 
 
 def clean_path(path: Any) -> str:

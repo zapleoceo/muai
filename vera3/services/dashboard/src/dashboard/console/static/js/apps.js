@@ -2,7 +2,7 @@
  * Разделы Офиса — наши экраны (`views/`): монтируются один раз и живут, пока открыто окно,
  * поэтому набранный текст не теряется при переключении. Разделы Брокера, Веры и Агентов
  * рисуются заново модулями Vera Studio (`static/js/views/`). Ключ раздела уникален на всё
- * приложение: он же адрес в `#hash` (`#tasks`, `#settings`, `#hub`). */
+ * приложение: он же адрес в `#hash` (`#tasks`, `#hub`). */
 import { snifferRoute } from "./sniffer-route.js";
 
 // Окно загружает код только выбранного раздела. Пока модуль в пути,
@@ -14,7 +14,7 @@ export function style(name) {
   if (sheets.has(name)) return sheets.get(name);
   const link = document.createElement("link");
   link.rel = "stylesheet";
-  link.href = "static/css/" + name + ".css";
+  link.href = new URL("../css/" + name + ".css", import.meta.url).href;
   const ready = new Promise((resolve, reject) => {
     link.onload = resolve;
     link.onerror = () => { sheets.delete(name); link.remove(); reject(new Error("Не удалось загрузить оформление")); };
@@ -24,19 +24,35 @@ export function style(name) {
   return ready;
 }
 
+/** Код раздела не загрузился: сборка на сервере сменилась или нет сети. Повтор того же импорта браузер
+ * берёт из памяти и снова отвечает ошибкой, поэтому помогает только новая страница. Раздел сохраняется в адресе. */
+export function reloadPage() {
+  const again = document.createElement("button");
+  again.type = "button";
+  again.className = "plain";
+  again.textContent = "Обновить страницу";
+  again.onclick = () => location.reload();
+  const said = document.createElement("p");
+  said.textContent = "Раздел не загрузился.";
+  const panel = document.createElement("div");
+  panel.className = "empty";
+  panel.append(said, again);
+  return panel;
+}
+
+/** Раздел без своего экрана: рисуется заново. `stale` у ошибки — не загрузился сам код. */
+const drawn = (load, key, css) => async (...args) => {
+  const [mod] = await Promise.all([load(), style(css)]).catch(error => { throw Object.assign(error, { stale: true }); });
+  return mod[key](...args);
+};
+
 function lazy(load, key, css) {
   return (root, ctx) => {
     let ready;
     function mount() {
       if (!ready) {
         root.textContent = "Загрузка…";
-        ready = Promise.all([load(), style(css)]).then(([mod]) => mod[key](root, ctx)).catch(() => {
-          ready = null;
-          const retry = document.createElement("button");
-          retry.textContent = "Повторить загрузку";
-          retry.onclick = mount;
-          root.replaceChildren(retry);
-        });
+        ready = Promise.all([load(), style(css)]).then(([mod]) => mod[key](root, ctx)).catch(() => root.replaceChildren(reloadPage()));
       }
       return ready;
     }
@@ -52,7 +68,6 @@ function lazy(load, key, css) {
 const connectorsView = lazy(() => import("./views/connectors.js"), "connectorsView", "connectors");
 const inboxView = lazy(() => import("./views/inbox.js"), "inboxView", "inbox");
 const proposalsView = lazy(() => import("./views/prompt-proposals.js"), "proposalsView", "prompt-proposals");
-const guardLogView = lazy(() => import("./views/rules-journal.js"), "guardLogView", "journal");
 const agentUsageView = lazy(() => import("./views/agent-usage.js"), "agentUsage", "agent-usage");
 const agentsScreenView = lazy(() => import("./views/agents-screen.js"), "agentsView", ["agents-screen", "agents-orbit", "agents-settings"]);
 const slaView = lazy(() => import("./views/sla.js"), "slaView");
@@ -60,18 +75,16 @@ const projectsView = lazy(() => import("./views/office-projects.js"), "projectsV
 const tasksView = lazy(() => import("./views/tasks.js"), "tasksView", "kanban");
 const officeJournalView = lazy(() => import("./views/office-journal.js"), "officeJournalView", "journal");
 const financeView = lazy(() => import("./views/finance.js"), "financeView", "finance");
-const teamView = async (...args) => {
-  const [mod] = await Promise.all([import("./views/staff.js"), style("agents")]);
-  return mod.teamView(...args);
-};
+const teamView = drawn(() => import("./views/staff.js"), "teamView", "agents");
 const brokerAdmin = lazy(() => import("./views/broker-admin.js"), "brokerAdmin", "broker-admin");
 const brokerQueues = lazy(() => import("./views/broker-queues.js"), "brokerQueues", "broker-queues");
 const brokerRequests = lazy(() => import("./views/broker-requests.js"), "brokerRequests", "broker-requests");
 const brokerProviders = lazy(() => import("./views/broker-providers.js"), "brokerProviders");
 const brokerModels = lazy(() => import("./views/broker-models.js"), "brokerModels", "broker-models");
 const brokerSubscriptions = lazy(() => import("./views/broker-subscriptions.js"), "brokerSubscriptions", "broker-subscriptions");
-const brokerView = async (...args) => (await import("./views/broker.js")).brokerView(...args);
+const brokerView = drawn(() => import("./views/broker.js"), "brokerView");
 const searchView = lazy(() => import("./views/vera-search.js"), "searchView", "vera");
+const wikiView = lazy(() => import("./views/vera-wiki.js"), "wikiView", "vera");
 const eventsView = lazy(() => import("./views/vera-events.js"), "eventsView", "vera");
 const familyView = lazy(() => import("./views/family.js"), "familyView", "family");
 const peopleView = lazy(() => import("./views/vera-people.js"), "peopleView", "vera-map");
@@ -81,7 +94,7 @@ const progressView = lazy(() => import("./views/vera-progress.js"), "progressVie
 const hubEditView = lazy(() => import("./views/vera-hub-edit.js"), "hubEditView", "vera");
 const connectView = lazy(() => import("./views/vera-connect.js"), "connectView", "vera");
 const snifferView = lazy(() => import("./views/sniffer.js"), "snifferView", "sniffer");
-const veraView = async (...args) => (await import("./views/vera.js")).veraView(...args);
+const veraView = drawn(() => import("./views/vera.js"), "veraView");
 
 export const APPS = {
   office: {
@@ -95,7 +108,6 @@ export const APPS = {
       ["connectors", "Коннекторы", "links", connectorsView],
       ["sla", "SLA", "gauge", slaView],
       ["office-journal", "Журнал работы", "clock", officeJournalView],
-      ["events", "Журнал правил", "jobs", guardLogView],
     ],
   },
   team: {
@@ -136,7 +148,8 @@ export const APPS = {
     sections: [
       ["sources", "Источники", "links"], ["processing", "Оповещения и очередь", "settings"],
       ["vera-progress", "Ход разбора", "gauge", progressView], ["vera-connect", "Подключить источник", "plus", connectView],
-      ["vera-search", "Поиск", "search", searchView], ["vera-events", "События", "jobs", eventsView],
+      ["vera-search", "Поиск", "search", searchView], ["vera-wiki", "Wiki", "zones", wikiView],
+      ["vera-events", "События", "jobs", eventsView],
       ["family-tree", "Семейное дерево", "team", familyView],
       ["vera-people", "Люди", "team", peopleView], ["vera-dupes", "Дубли", "overview", dupesView],
       ["vera-approvals", "Согласования", "check", approvalsView],
@@ -183,7 +196,7 @@ export function parseRoute(key) {
   // «Сайты» — блок внутри «Коннекторов»: ссылка ведёт прямо к нему.
   if (key === "sites" || key === "cloudflare") return { app: "office", section: "connectors", params: { key: "sites" } };
   key = MOVED.get(key) ?? key;
-  if (key === "settings") key = "events";
+  if (key === "settings" || key === "events") key = "office";  // убранный раздел
   if (["broker-holds", "broker-audit", "broker-settings", "jobs"].includes(key)) key = "broker-requests";
   const inbox = /^inbox:([1-9][0-9]{0,18})$/.exec(key);
   if (inbox && BigInt(inbox[1]) <= 9223372036854775807n)

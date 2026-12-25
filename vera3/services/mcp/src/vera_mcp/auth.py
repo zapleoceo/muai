@@ -21,6 +21,7 @@ from typing import Any
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Receive, Scope, Send
 from starlette.websockets import WebSocketClose
+from vera_shared import flags
 from vera_shared import telegram_duet as duet
 from vera_shared.hub import google as google_hub
 from vera_shared.office.acl import (
@@ -142,7 +143,7 @@ def validate_office_tokens(env: Mapping[str, str] | None = None) -> dict[str, Of
 def allowed_rooms(env: Mapping[str, str] | None = None) -> frozenset[str]:
     """Комнаты, открытые токенам комнаты (ROOM_NAMES, по умолчанию только main).
     Пока доступ общий для всех ROOM_TOKENS: привязки токена к комнате нет."""
-    raw = (os.environ if env is None else env).get("ROOM_NAMES") or "main"
+    raw = flags.text("ROOM_NAMES", env) or "main"
     return frozenset(filter(None, (r.strip() for r in raw.split(","))))
 
 

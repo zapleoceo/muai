@@ -10,6 +10,8 @@ from datetime import UTC, datetime, timedelta
 from functools import cache
 from typing import Any
 
+from vera_shared import flags
+
 from dashboard.office_card_details import HIDDEN_DEPENDENCY
 from dashboard.office_status import StatusInfo
 
@@ -40,30 +42,21 @@ class ScopeSplit:
     hidden_keys: frozenset[tuple[str, str]] = frozenset()
 
 
-def _csv(raw: str | None, default: tuple[str, ...]) -> tuple[str, ...]:
-    if raw is None:
-        return default
+def _csv(raw: str) -> tuple[str, ...]:
     return tuple(x.strip() for x in raw.split(",") if x.strip())
 
 
 def config_from_env(environ: Mapping[str, str]) -> ScopeConfig:
-    hours = environ.get("OFFICE_ACTIVE_WINDOW_HOURS")
-    window = None
-    if hours not in (None, ""):
-        try:
-            window = timedelta(hours=float(hours))
-        except ValueError:
-            log.warning("OFFICE_ACTIVE_WINDOW_HOURS=%r invalid, using %s",
-                        hours, DEFAULT_ACTIVE_WINDOW_HOURS)
+    window = timedelta(hours=flags.number("OFFICE_ACTIVE_WINDOW_HOURS", environ))
     return ScopeConfig(
         exclude_prefixes=tuple(p.upper() for p in _csv(
-            environ.get("OFFICE_EXCLUDE_PREFIXES"), DEFAULT_EXCLUDE_PREFIXES)),
+            flags.text("OFFICE_EXCLUDE_PREFIXES", environ))),
         exclude_projects=frozenset(p.casefold() for p in _csv(
-            environ.get("OFFICE_EXCLUDE_PROJECTS"), DEFAULT_EXCLUDE_PROJECTS)),
+            flags.text("OFFICE_EXCLUDE_PROJECTS", environ))),
         active_only_projects=frozenset(p.casefold() for p in _csv(
-            environ.get("OFFICE_ACTIVE_ONLY_PROJECTS"), DEFAULT_ACTIVE_ONLY_PROJECTS)),
+            flags.text("OFFICE_ACTIVE_ONLY_PROJECTS", environ))),
         active_only_names=_csv(
-            environ.get("OFFICE_ACTIVE_ONLY_PROJECTS"), DEFAULT_ACTIVE_ONLY_PROJECTS),
+            flags.text("OFFICE_ACTIVE_ONLY_PROJECTS", environ)),
         active_window=window or timedelta(hours=DEFAULT_ACTIVE_WINDOW_HOURS))
 
 

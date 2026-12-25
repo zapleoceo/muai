@@ -19,6 +19,7 @@ import re
 from dataclasses import dataclass
 from typing import Literal
 
+from vera_shared import flags
 from vera_shared.office.agent_names import model_title
 from vera_shared.office.ports.executor_directory import ProjectAccess
 from vera_shared.office.registry.directory import NoVerifiedAccess
@@ -32,7 +33,6 @@ _ENTRY_RE = re.compile(r"^(broker-[a-z0-9_-]{1,57})=(claude|codex)"
 BrokerCapability = Literal["agent:claude", "agent:codex"]
 #: чем платит исполнитель: так же Брокер называет провайдера подписочных заданий
 PROVIDERS: dict[str, str] = {"agent:claude": "claude-sub", "agent:codex": "codex-sub"}
-AccessMode = Literal["none", "attested"]
 ACCESS_ENV = "OFFICE_BROKER_PROJECT_ACCESS"
 ACCESS_MODULE = "vera_shared.office.registry.pg_project_access"
 ACCESS_CLASS = "PgProjectAccess"
@@ -82,15 +82,8 @@ def configured_workers() -> tuple[BrokerWorker, ...]:
     return parse_workers(os.environ.get(ENV))
 
 
-def parse_access_mode(raw: str | None) -> AccessMode:
-    mode = (raw or "").strip().lower() or "none"
-    if mode not in ("none", "attested"):
-        raise ValueError(f"{ACCESS_ENV} is none or attested, got {raw!r}")
-    return "attested" if mode == "attested" else "none"
-
-
 def configured_access() -> ProjectAccess:
-    if parse_access_mode(os.environ.get(ACCESS_ENV)) == "none":
+    if flags.mode(ACCESS_ENV) == "none":
         return NoVerifiedAccess()
     try:
         access_cls = getattr(importlib.import_module(ACCESS_MODULE), ACCESS_CLASS)

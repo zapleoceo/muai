@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 
+from vera_shared import flags
 from vera_shared.projects.rules import chat_id_canon_sql
 
 POLL_INTERVAL_S = float(os.environ.get("TRIAGE_POLL_INTERVAL_S", "5"))
@@ -37,7 +38,7 @@ LINKS_MAX_BATCHES = int(os.environ.get("TRIAGE_LINKS_MAX_BATCHES", "5"))
 # Роли пар по истории переписки (pair_roles_loop.py): до BATCH пар за проход, раз в 30 минут,
 # пары владельца первыми. Выключено по умолчанию — первый проход тратит бюджет брокера на всю
 # очередь устоявшихся пар; включать после просмотра dry-run (scripts/infer_pair_roles.py).
-PAIR_ROLES_ENABLED = os.environ.get("TRIAGE_PAIR_ROLES_ENABLED", "0") == "1"
+PAIR_ROLES_ENABLED = flags.on("TRIAGE_PAIR_ROLES_ENABLED")
 PAIR_ROLES_INTERVAL_S = float(os.environ.get("TRIAGE_PAIR_ROLES_INTERVAL_S", "1800"))
 PAIR_ROLES_BATCH = int(os.environ.get("TRIAGE_PAIR_ROLES_BATCH", "20"))
 PAIR_ROLES_START_DELAY_S = float(os.environ.get("TRIAGE_PAIR_ROLES_START_DELAY_S", "600"))
@@ -47,6 +48,8 @@ PAIR_ROLES_START_DELAY_S = float(os.environ.get("TRIAGE_PAIR_ROLES_START_DELAY_S
 KNOWLEDGE_INTERVAL_S = max(1.0, float(os.environ.get("KNOWLEDGE_QUEUE_INTERVAL_S", "10")))
 KNOWLEDGE_BATCH = min(1000, max(1, int(os.environ.get("KNOWLEDGE_QUEUE_BATCH", "200"))))
 KNOWLEDGE_START_DELAY_S = float(os.environ.get("KNOWLEDGE_QUEUE_START_DELAY_S", "180"))
+# Разбор фактов (facts_loop.py, KNOWLEDGE_FACTS): строк за проход каждой реплики.
+KNOWLEDGE_FACTS_BATCH = min(200, max(1, int(os.environ.get("KNOWLEDGE_FACTS_BATCH", "20"))))
 
 # ─── Групповой батчинг ───────────────────────────────────────────────────────
 # Rate limiter (backfill_max_per_hour) считает LLM-ВЫЗОВЫ, не события. Группы

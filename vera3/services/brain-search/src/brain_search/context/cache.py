@@ -12,20 +12,20 @@
 """
 from __future__ import annotations
 
-import os
 import time
 from collections import OrderedDict
 from collections.abc import Callable, Hashable
 from typing import Generic, TypeVar
 
+from vera_shared import flags
+
 V = TypeVar("V")
 CONTEXT_TTL_S = 300.0
 VECTOR_TTL_S = 86400.0
-_ON = ("1", "on", "true", "yes")
 
 
 def context_cache_on() -> bool:
-    return os.environ.get("CONTEXT_CACHE", "off").strip().lower() in _ON
+    return flags.on("CONTEXT_CACHE")
 
 
 class TtlCache(Generic[V]):

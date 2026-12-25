@@ -8,19 +8,18 @@
 """
 from __future__ import annotations
 
-import os
 import re
 from collections.abc import Iterable, Mapping
 from typing import Any
 
-DEFAULT_EXCLUDE_PROJECTS = ("Lamas", "Sintegrum", "SinHRM", "ИИ-звонилка")
+from vera_shared import flags
+
 _JIRA_KEY = re.compile(r"^[A-Z][A-Z0-9]+-\d+$")
 _JIRA_URL = re.compile(r"atlassian\.net|/browse/[A-Z][A-Z0-9]+-\d+")
 
 
 def excluded_projects(environ: Mapping[str, str] | None = None) -> frozenset[str]:
-    raw = (environ if environ is not None else os.environ).get("STALL_EXCLUDE_PROJECTS")
-    names = DEFAULT_EXCLUDE_PROJECTS if raw is None else raw.split(",")
+    names = flags.text("STALL_EXCLUDE_PROJECTS", environ).split(",")
     return frozenset(n.strip().casefold() for n in names if n.strip())
 
 

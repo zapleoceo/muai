@@ -7,6 +7,7 @@ import os
 from urllib.parse import urlsplit
 
 from sqlalchemy import text
+from vera_shared import flags
 from vera_shared.db.engine import get_engine, get_session
 from vera_shared.office.dispatch.canary import executor_projects
 from vera_shared.office.dispatch.mode import dispatch_mode
@@ -47,7 +48,7 @@ def configured() -> bool:
         return bool(
             workers and dispatch_mode() == "shadow" and office_room() == config.ACCESS_ROOM
             and projects and not projects.intersection({"personal", "family"})
-            and config.parse_access_mode(os.getenv(config.ACCESS_ENV)) == "attested"
+            and flags.mode(config.ACCESS_ENV) == "attested"
             and all(tier_of(w.principal) != UNRANKED for w in workers)
             and len({(w.capability, w.account_id) for w in workers}) == len(workers)
             and key and key != os.getenv("BROKER_PROJECT_KEY", "").strip()

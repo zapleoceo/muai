@@ -15,7 +15,7 @@ from typing import Any
 from sqlalchemy import bindparam, text
 from sqlalchemy.exc import DBAPIError
 
-from vera_shared.db.engine import get_session
+from vera_shared.db.engine import allow_longer, get_session
 from vera_shared.graph.pair_stats_sql import PAIR_STATS_COLUMNS, PAIR_STATS_SELECT
 
 log = logging.getLogger(__name__)
@@ -27,6 +27,8 @@ MAX_CHAT_AUTHORS = 60
 #: Чаты этих проектов (`project_membership`) считаются рабочими. Slack — всегда.
 WORK_PROJECTS = ("itstep", "veranda")
 REFRESH_LOCK_KEY = 7_340_040
+#: Пересборка целиком — дольше общего statement_timeout (`engine.allow_longer`).
+REFRESH_STATEMENT_S = 120
 
 _FIELDS = ("dm_msgs", "dm_days", "mail_msgs", "mail_days", "co_days", "work_co_days",
            "co_chats", "shared_groups", "active_days")
@@ -111,7 +113,7 @@ async def refresh_pair_stats(owner_tg_id: int | None = None) -> int | None:
         if not (await s.execute(text("SELECT pg_try_advisory_xact_lock(:k)"),
                                 {"k": REFRESH_LOCK_KEY})).scalar_one():
             return None
-        await s.execute(text("SET LOCAL statement_timeout = '120s'"))
+        await allow_longer(s, statement_s=REFRESH_STATEMENT_S)
         # Кэш, не правда: пересобирается целиком и атомарно — DELETE и INSERT в одной транзакции.
         await s.execute(text("DELETE FROM pair_stats"))
         res = await s.execute(text(

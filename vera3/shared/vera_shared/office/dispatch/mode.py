@@ -4,12 +4,12 @@
 полурежим."""
 from __future__ import annotations
 
-import os
 from typing import Literal
+
+from vera_shared import flags
 
 DispatchMode = Literal["old", "shadow"]
 ENV = "OFFICE_DISPATCH"
-_KNOWN = ("old", "shadow", "new")
 
 
 class DispatchModeUnsupported(NotImplementedError):
@@ -17,9 +17,7 @@ class DispatchModeUnsupported(NotImplementedError):
 
 
 def dispatch_mode() -> DispatchMode:
-    value = (os.environ.get(ENV) or "old").strip().lower() or "old"
-    if value not in _KNOWN:
-        raise ValueError(f"{ENV} must be one of {', '.join(_KNOWN)}, got {value!r}")
+    value = flags.mode(ENV)
     if value == "new":
         raise DispatchModeUnsupported(f"{ENV}=new needs live offers (E4); use shadow")
     return value  # type: ignore[return-value]

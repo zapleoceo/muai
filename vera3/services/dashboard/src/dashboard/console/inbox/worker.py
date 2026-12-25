@@ -3,10 +3,10 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import os
 from datetime import datetime, timedelta
 from uuid import uuid4
 
+from vera_shared import flags
 from vera_shared.inbox import live_dispatcher
 from vera_shared.inbox.policy import load_policy
 from vera_shared.llm.client import LLMJobPending
@@ -41,7 +41,6 @@ from dashboard.console.studio_team import state as st
 
 log = logging.getLogger(__name__)
 BATCH = 20
-OFF = frozenset({"off", "0", "false", "no"})
 
 
 async def configure(enabled: bool, days: int = 7) -> Row:
@@ -215,5 +214,5 @@ async def loop() -> None:
         group.create_task(serve())
         if unified():
             group.create_task(_watch())
-        elif os.environ.get("INBOX_LEGACY_TICK", "on").lower() not in OFF:
+        elif flags.on("INBOX_LEGACY_TICK"):
             group.create_task(_legacy())

@@ -6,9 +6,9 @@
 from __future__ import annotations
 
 import logging
-import os
 from collections.abc import Mapping
 
+from vera_shared import flags
 from vera_shared.room.source_kind import AGENT, check_source_kind
 from vera_shared.token_lists import split_token_entries
 
@@ -25,7 +25,7 @@ def parse_source_kinds(raw: str | None) -> dict[str, str]:
 
 
 def validate_source_kinds(env: Mapping[str, str] | None = None) -> dict[str, str]:
-    return parse_source_kinds((os.environ if env is None else env).get("ROOM_SOURCE_KINDS"))
+    return parse_source_kinds(flags.text("ROOM_SOURCE_KINDS", env))
 
 
 def static_source_kind(client: str, env: Mapping[str, str] | None = None) -> str:

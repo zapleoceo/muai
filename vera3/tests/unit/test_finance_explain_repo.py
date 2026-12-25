@@ -134,9 +134,8 @@ async def test_flag_default_off_and_validated(monkeypatch):
     assert explain_repo.enabled() is False
     monkeypatch.setenv("FINANCE_EXPLAIN", "on")
     assert explain_repo.enabled() is True
-    monkeypatch.setenv("FINANCE_EXPLAIN", "yes")
-    with pytest.raises(ValueError, match="FINANCE_EXPLAIN"):
-        explain_repo.enabled()
+    monkeypatch.setenv("FINANCE_EXPLAIN", "both")
+    assert explain_repo.enabled() is False
 
 
 async def test_archived_rule_is_ignored(sqlite_db):

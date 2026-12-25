@@ -69,7 +69,7 @@ def test_the_finance_service_starts_without_dashboard_login_settings():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("mode", "flag", "runs"), [
-    ("inproc", None, False), ("inproc", "yes", False), ("inproc", "on", True), ("service", "on", False),
+    ("inproc", None, False), ("inproc", "maybe", False), ("inproc", "on", True), ("service", "on", False),
 ])
 async def test_console_reads_bybit_history_only_by_its_flag(monkeypatch, mode, flag, runs):
     monkeypatch.setenv("FINANCE_SYNC", mode)

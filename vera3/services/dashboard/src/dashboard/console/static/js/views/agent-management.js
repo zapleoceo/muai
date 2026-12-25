@@ -1,8 +1,8 @@
 /** Управление агентами внутри окна «Агенты». Редакторы монтируются только при раскрытии. */
 import { fullPersona } from "./agent-fields.js";
-import { style } from "../apps.js";
+import { reloadPage, style } from "../apps.js";
 import { h } from "../dom.js";
-import { button, icon, modal, sub, toast } from "../kit.js";
+import { button, icon, modal, loadFailed, sub, toast } from "../kit.js";
 import { agentForm, rotateHubToken } from "./vera-hub-edit.js";
 import { snifferChainState } from "./sniffer-overview.js";
 import { chainTitle } from "./broker-labels.js";
@@ -13,8 +13,7 @@ function editor(node, load) {
   node.dataset.mounted = "1";
   node.textContent = "Загрузка…";
   load(node).catch(() => {
-    delete node.dataset.mounted;
-    node.replaceChildren(button("Повторить загрузку", () => editor(node, load), "plain"));
+    node.replaceChildren(reloadPage());
   });
 }
 
@@ -112,9 +111,13 @@ export function connectedAgents(data, ctx, reload, saved, mounted, finance, regi
     cards.push(agentCard("hub:" + a.id, a.name, [a.enabled ? "Включён" : "Выключен", "Хаб", scope].join(" · "),
       [hubActions(a, reload)]));
   }
+  // Сбой загрузки кода или стилей разбирает loadFailed; ошибки самого действия показываются как есть.
   async function studio(path, action) {
+    let mod;
     try {
-      const [mod] = await Promise.all([import(path), style("agents")]);
+      [mod] = await Promise.all([import(path), style("agents")]);
+    } catch { loadFailed(); return; }
+    try {
       action(mod);
     } catch (error) { toast(error.message); }
   }

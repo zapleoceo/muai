@@ -16,7 +16,7 @@ import logging
 import os
 
 from sqlalchemy import text
-from vera_shared.db.engine import get_session, init_engine
+from vera_shared.db.engine import allow_longer, get_session, init_engine
 from vera_shared.graph.rel_extract import extract_and_store
 from vera_shared.graph.rel_policy import should_extract_relations
 from vera_shared.llm.broker_client import BrokerCallFailed
@@ -28,11 +28,14 @@ log = logging.getLogger("reindex")
 THRESHOLD = int(os.environ.get("REINDEX_IMPORTANCE", "70"))
 CONCURRENCY = int(os.environ.get("REINDEX_CONCURRENCY", "2"))
 PAGE = 500
+#: Проход по тексту всех событий, дольше общего срока запроса.
+SCAN_S = 300
 MAX_BACKOFF_S = 120.0
 
 
 async def _fetch_page(after_id: int) -> tuple[list[tuple[int, str]], int | None]:
     async with get_session() as s:
+        await allow_longer(s, statement_s=SCAN_S)
         rows = (await s.execute(text("""
             SELECT e.id, e.content_text, e.source, e.metadata
             FROM events e

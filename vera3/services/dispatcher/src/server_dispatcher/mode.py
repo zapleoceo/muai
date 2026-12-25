@@ -6,17 +6,13 @@ shadow — решает каждое новое входящее и пишет �
 """
 from __future__ import annotations
 
-import os
 from typing import Literal
+
+from vera_shared import flags
 
 DispatcherMode = Literal["off", "shadow", "live"]
 ENV = "DISPATCHER_MODE"
-_KNOWN: tuple[DispatcherMode, ...] = ("off", "shadow", "live")
 
 
 def dispatcher_mode() -> DispatcherMode:
-    value = (os.environ.get(ENV) or "off").strip().lower()
-    for known in _KNOWN:
-        if value == known:
-            return known
-    return "off"
+    return flags.mode(ENV)  # type: ignore[return-value]

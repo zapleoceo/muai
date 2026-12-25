@@ -4,10 +4,11 @@
 """
 from __future__ import annotations
 
-import os
 import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
+
+from vera_shared import flags
 
 ENV_REPOS = "OFFICE_JANITOR_REPOS"
 DEFAULT_REPOS = "zapleoceo/muai,zapleoceo/sim"
@@ -41,7 +42,7 @@ class PrStatus:
 
 def known_repos(raw: str | None = None) -> dict[str, str]:
     """{короткое имя: owner/name} из OFFICE_JANITOR_REPOS."""
-    value = raw if raw is not None else os.environ.get(ENV_REPOS, DEFAULT_REPOS)
+    value = raw if raw is not None else flags.text(ENV_REPOS).strip() or DEFAULT_REPOS
     repos = [r.strip() for r in value.split(",") if r.strip().count("/") == 1]
     return {r.split("/", 1)[1].lower(): r for r in repos}
 

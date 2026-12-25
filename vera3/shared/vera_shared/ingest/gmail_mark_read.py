@@ -1,10 +1,11 @@
 """Contract of the only Gmail write, removing UNREAD: switch, addresses, request, bulk reasons."""
 from __future__ import annotations
 
-import os
 from typing import Annotated
 
 from pydantic import BaseModel, Field
+
+from vera_shared import flags
 
 INGESTOR_URL = "http://ingestor-gmail:8000"
 PATH = "/internal/mark_read"
@@ -30,5 +31,4 @@ class MarkRead(BaseModel):
 
 def mode() -> str:
     """GMAIL_MARK_READ: off (default and any unknown value), dry_run or on."""
-    value = os.environ.get("GMAIL_MARK_READ", "").strip().lower()
-    return value if value in ("dry_run", "on") else "off"
+    return flags.mode("GMAIL_MARK_READ")

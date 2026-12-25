@@ -94,12 +94,16 @@ def _has_money(text: str) -> bool:
                for found in _CURRENCY_END.finditer(text))
 
 
+def mentions_decision(text: str) -> bool:
+    return _DECISION.search(text) is not None
+
+
 def _signal(item: SiftInput, text: str) -> str | None:
     if item.signal is not None:
         return item.signal.value
     if item.answers_question:
         return "answer"
-    if _DECISION.search(text):
+    if mentions_decision(text):
         return "decision"
     if _has_money(text):
         return "money"
@@ -140,5 +144,5 @@ def sift(item: SiftInput, seen: SeenMutations) -> Verdict:
         return Verdict(route, reason)
     if signal == "money" and (item.list_unsubscribe or _PROMO.search(text)):
         return Verdict(Route.REVIEW, "promo_money")
-    decision = signal == Signal.DECISION or bool(_DECISION.search(text))
+    decision = signal == Signal.DECISION or mentions_decision(text)
     return Verdict(Route.MODEL if len(text) >= COMPLEX_CHARS else Route.RULES, signal, decision)

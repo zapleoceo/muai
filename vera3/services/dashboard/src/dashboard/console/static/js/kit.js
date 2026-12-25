@@ -51,7 +51,7 @@ export function icon(name,size=18,art=""){
 }
 export const button=(text,fn,cls="",symbol="",art="")=>h("button",{type:"button",class:cls,onclick:fn},symbol&&icon(symbol,art?20:18,art),text);
 export const tool=(label,symbol,fn)=>h("button",{type:"button","aria-label":label,title:label,class:"tool",onclick:fn},icon(symbol,17));
-export const mark=()=>h("img",{src:"static/img/mark.svg",alt:""});
+export const mark=()=>h("img",{src:new URL("../img/mark.svg",import.meta.url).href,alt:""});
 export const empty=msg=>box("empty",msg);
 const TONES=["neutral","accent","good","warning","serious","critical"];
 export const tag=(text,tone="neutral")=>span(text,"tag tone-"+(TONES.includes(tone)?tone:"neutral"));
@@ -99,8 +99,22 @@ let timer;
 export function toast(msg,tone="info"){
   const el=$("#toast");
   el.setAttribute("role",tone==="error"?"alert":"status");el.dataset.tone=tone==="error"||tone==="success"?tone:"info";
-  el.textContent=msg;el.hidden=false;clearTimeout(timer);
+  delete el.dataset.stale;el.textContent=msg;el.hidden=false;clearTimeout(timer);
   timer=setTimeout(()=>el.hidden=true,3300);
+}
+/** Незаписанный ввод: обновление страницы его сотрёт. */
+const typed=()=>[...document.querySelectorAll("textarea,input:not([type=checkbox],[type=radio],[type=hidden],[type=button],[type=submit])")].some(f=>f.value!==f.defaultValue);
+/** Код или оформление действия не загрузились. «Пульт обновился» говорим, только когда это доказано:
+ * код чужой сборки сервер не отдаёт (404); метка в адресе обходит копию в Cloudflare. Без связи и при прочих сбоях сообщение нейтральное.
+ * Браузер помнит неудачный импорт, поэтому в обоих случаях помогает новая страница; действие не повторяется.
+ * Подсказка не исчезает сама, её сменит следующее сообщение или перезагрузка. */
+export async function loadFailed(){
+  const foreign=await fetch(new URL("./kit.js?check="+Date.now(),import.meta.url),{cache:"no-store"}).then(r=>r.status===404,()=>false);
+  const el=$("#toast");
+  el.setAttribute("role","alert");el.dataset.tone=foreign?"info":"error";el.dataset.stale="";
+  el.replaceChildren(h("span",{},foreign?"Пульт обновился. Обновите страницу":"Не удалось загрузить. Обновите страницу"),
+    button("Обновить страницу",()=>{if(!typed()||confirm("Незаписанный ввод пропадёт. Обновить страницу?"))location.reload();},"plain"));
+  el.hidden=false;clearTimeout(timer);
 }
 const activePanel=()=>$(".win.front:not([hidden]) .inspector");
 export function back(){

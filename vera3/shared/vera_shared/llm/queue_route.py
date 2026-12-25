@@ -8,12 +8,14 @@
 """
 from __future__ import annotations
 
-import os
 import time
+
+from vera_shared import flags
 
 TRIAGE_QUEUE = "agent.triage"
 MEDIA_VISION_QUEUE = "agent.media-vision"
 SESSION_PARSER_QUEUE = "agent.session-parser"
+KNOWLEDGE_FACTS_QUEUE = "agent.knowledge-facts"
 # Системные очереди Брокера повторяют цепочки этих capability (встроены в Брокер).
 SYSTEM_QUEUES = {"chat:fast": "chat-fast", "chat:smart": "chat-smart"}
 
@@ -29,7 +31,7 @@ _absent_until: dict[str, float] = {}
 
 def queue_enabled(queue: str) -> bool:
     """Включена ли очередь: `on` — любая, иначе только названная в списке `AGENT_QUEUES`."""
-    names = {name.strip().lower() for name in os.environ.get("AGENT_QUEUES", "off").split(",")}
+    names = {name.strip().lower() for name in flags.text("AGENT_QUEUES").split(",")}
     return names == {"on"} or queue.lower() in names
 
 
