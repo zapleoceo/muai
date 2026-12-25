@@ -4,6 +4,8 @@ from __future__ import annotations
 from datetime import timedelta
 
 import pytest
+from sqlalchemy import event as sa_event
+from vera_shared.db import engine as engine_mod
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskRow, WatchdogStateRow
 from vera_shared.room import messages, task_progress, tasks, watchdog
@@ -300,7 +302,20 @@ async def test_reminder_waits_ten_minutes_after_the_deadline(sqlite_db):
     assert (await watchdog.run_once(now + timedelta(minutes=15)))["actions"] == [("main", "t", "watchdog_action")]
 
 
-async def test_failed_reminder_of_one_session_is_repeated_and_does_not_stop_others(sqlite_db, monkeypatch):
+@pytest.fixture
+def real_begin(sqlite_db):
+    """The SQLite driver opens no transaction before a savepoint and commits with it. Postgres does not."""
+    target = engine_mod._engine.sync_engine
+
+    def begin(conn):
+        conn.exec_driver_sql("BEGIN")
+
+    sa_event.listen(target, "begin", begin)
+    yield
+    sa_event.remove(target, "begin", begin)
+
+
+async def test_failed_reminder_of_one_session_is_repeated_and_does_not_stop_others(sqlite_db, real_begin, monkeypatch):
     for key, session in (("a1", "Panel"), ("a2", "Panel"), ("b1", "Office")):
         await held(key, session)
     send, late = watchdog.add_message, utc_naive_now() + timedelta(minutes=26)
@@ -336,14 +351,38 @@ async def test_card_changed_before_the_message_leaves_the_list(sqlite_db, monkey
     assert only["task_id"] == "a2" and "a1" not in only["body"]
 
 
-async def test_list_with_a_personal_card_is_hidden_like_the_card(sqlite_db):
-    await held("a1", "DOT", agent="dot")
-    await held("z-private", "DOT", agent="dot", personal=True)
+async def test_personal_card_does_not_hide_the_reminder_about_the_others(sqlite_db):
+    for key in ("a1", "a2"):
+        await held(key, "DOT", agent="dot")
+    await held("a-private", "DOT", agent="dot", personal=True)
     await watchdog.run_once(utc_naive_now() + timedelta(minutes=26))
     with reading_as(False):
-        assert await sent() == []
+        [seen] = await sent()
+    assert seen["task_id"] == "a1" and "a2" in seen["body"] and "a-private" not in seen["body"]
+    [hidden] = [m for m in await sent() if m["id"] != seen["id"]]
+    assert hidden["task_id"] == "a-private" and "a1" not in hidden["body"]
+
+
+async def test_failed_card_does_not_take_the_reminder_from_its_session(sqlite_db, real_begin, monkeypatch):
+    for key in ("a1", "a2", "a3"):
+        await held(key, "Panel")
+    record, late = watchdog.record_event, utc_naive_now() + timedelta(minutes=26)
+
+    async def fail(s, **event):
+        made = await record(s, **event)
+        if event["task_id"] == "a2":
+            raise RuntimeError("no luck")
+        return made
+
+    with monkeypatch.context() as patch:
+        patch.setattr(watchdog, "record_event", fail)
+        out = await watchdog.run_once(late)
+    assert [key for _, key, _ in out["actions"]] == ["a1", "a3"] and "main/a2" in out["error"]
     [only] = await sent()
-    assert only["task_id"] == "z-private" and "a1" in only["body"]
+    assert "a1" in only["body"] and "a3" in only["body"] and "a2" not in only["body"]
+    assert "watchdog_action" not in await kinds("a2")
+    out = await watchdog.run_once(late + timedelta(minutes=1))
+    assert out["actions"] == [("main", "a2", "watchdog_action")] and out["error"] is None
 
 
 async def test_lease_end_is_not_moved_by_the_reminder_margin(sqlite_db):

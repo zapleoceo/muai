@@ -126,43 +126,58 @@ def _reminder_text(sent: list[Reminder], now: datetime) -> str:
             "Запишите прогресс в каждой или укажите, какая нужна помощь.")
 
 
-async def _remind(group: list[Reminder], now: datetime) -> list[tuple[str, str, str]]:
-    """Одно сообщение сессии и событие в каждой карточке, в одной транзакции. Изменившаяся карточка выпадает."""
+async def _note(s: AsyncSession, one: Reminder) -> Reminder | None:
+    """Событие в карточке. None: с момента прохода она изменилась, или её уже спросили."""
+    row = await s.get(RoomTaskRow, (one.row.room, one.row.task_id), with_for_update={"skip_locked": True})
+    if (row is None or not _same_silence(one.row, row)
+            or one.action.data["checkpoint"] in (await _context(s, row))[3]):
+        return None
+    await record_event(s, room=row.room, task_id=row.task_id, kind=one.action.kind,
+                       fencing_token=row.fencing_token, text=one.action.text, data=one.action.data,
+                       source_kind=SERVICE)
+    return Reminder(row, one.action)
+
+
+async def _remind(group: list[Reminder], now: datetime, errors: list[str]) -> list[tuple[str, str, str]]:
+    """Одно сообщение сессии и событие в каждой карточке, в одной транзакции. Сбойная карточка ждёт следующего прохода."""
     sent: list[Reminder] = []
     async with get_session() as s:
         for one in sorted(group, key=lambda one: one.row.task_id):
-            row = await s.get(RoomTaskRow, (one.row.room, one.row.task_id), with_for_update={"skip_locked": True})
-            if (row is None or not _same_silence(one.row, row)
-                    or one.action.data["checkpoint"] in (await _context(s, row))[3]):
+            try:
+                async with s.begin_nested():
+                    noted = await _note(s, one)
+            except Exception as e:
+                errors.append(_failed(one.row.room, one.row.task_id, e))
                 continue
-            await record_event(s, room=row.room, task_id=row.task_id, kind=one.action.kind,
-                               fencing_token=row.fencing_token, text=one.action.text, data=one.action.data,
-                               source_kind=SERVICE)
-            sent.append(Reminder(row, one.action))
+            if noted:
+                sent.append(noted)
         if sent:
-            # список с личной карточкой виден только тем, кому видна она сама
-            about = next((one.row for one in sent if is_personal(one.row)), sent[0].row)
-            await add_message(s, room=about.room, message_id=f"watchdog-{uuid.uuid4().hex[:16]}", from_agent=AGENT,
-                              to_agent=about.lease_holder, task_id=about.task_id, body=_reminder_text(sent, now),
+            first = sent[0].row
+            await add_message(s, room=first.room, message_id=f"watchdog-{uuid.uuid4().hex[:16]}", from_agent=AGENT,
+                              to_agent=first.lease_holder, task_id=first.task_id, body=_reminder_text(sent, now),
                               status="request")
     return [(one.row.room, one.row.task_id, one.action.kind) for one in sent]
 
 
+def _failed(room: str, cards: str, e: Exception) -> str:
+    log.warning("watchdog: reminder about %s/%s failed: %s", room, cards, e)
+    return f"{room}/{cards}: {type(e).__name__}: {e}"
+
+
 async def _remind_sessions(reminders: list[Reminder], now: datetime) -> tuple[list[tuple[str, str, str]], list[str]]:
-    """По сообщению на сессию. Сбой одной сессии не мешает другим: её карточки спросят на следующем проходе."""
-    groups: dict[tuple[str | None, ...], list[Reminder]] = {}
+    """По сообщению на сессию, о личных карточках отдельно: их сообщение видно не всем. Сбой одной сессии не мешает другим."""
+    groups: dict[tuple[str | bool | None, ...], list[Reminder]] = {}
     for one in reminders:
         row = one.row
-        groups.setdefault((row.room, row.lease_holder, row.holder_session or row.holder_instance), []).append(one)
+        key = (row.room, row.lease_holder, row.holder_session or row.holder_instance, is_personal(row))
+        groups.setdefault(key, []).append(one)
     done: list[tuple[str, str, str]] = []
     errors: list[str] = []
-    for (room, holder, _), group in groups.items():
+    for group in groups.values():
         try:
-            done += await _remind(group, now)
+            done += await _remind(group, now, errors)
         except Exception as e:
-            cards = ", ".join(one.row.task_id for one in group)
-            log.warning("watchdog: reminder to %s about %s/%s failed: %s", holder, room, cards, e)
-            errors.append(f"{room}/{cards}: {type(e).__name__}: {e}")
+            errors.append(_failed(group[0].row.room, ", ".join(one.row.task_id for one in group), e))
     return done, errors
 
 
