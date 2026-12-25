@@ -14,7 +14,6 @@ PROJECTS = {"zapleoceo/muai": "Vera", "zapleoceo/sim": "SIM", "zapleoceo/aibroke
 # cancelled и stale — прогон снят (новым коммитом, человеком, GitHub), код не проверен и не сломан;
 # action_required ждёт разрешения владельца репозитория; neutral и skipped — не сбой.
 SUCCEEDED, SUPERSEDED = "succeeded", "superseded_by_green"
-LIVE_STATUSES = ("open", "in_progress", "blocked")
 
 
 def skip_reason(run: RunFacts, newest: RunFacts | None) -> str | None:
