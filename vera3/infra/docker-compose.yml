@@ -851,6 +851,8 @@ services:
       BROKER_PROJECT_KEY: ${BROKER_PROJECT_KEY:-}
       SEARCH_URL: http://brain-search:8000
       INTERNAL_SECRET: ${INTERNAL_SECRET:?INTERNAL_SECRET must be set}
+      # Кого назвали по нику в группе (docs/server-dispatcher.md)
+      OWNER_TELEGRAM_ID: ${OWNER_TELEGRAM_ID:-0}
       DB_POOL_SIZE: "2"
       DB_MAX_OVERFLOW: "2"
     mem_limit: 128m

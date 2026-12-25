@@ -8,7 +8,7 @@ from contextlib import suppress
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from dashboard.console.inbox import dispatch, doubts, jobs, rapid
+from dashboard.console.inbox import addressing, dispatch, doubts, jobs, rapid
 from dashboard.console.inbox.handover import JIRA_ONLY, PRIVATE
 from dashboard.console.inbox.policy import Row
 from dashboard.console.studio_team import state as studio
@@ -170,9 +170,10 @@ async def decide_row(ports: Ports, ticket: Row, row: Row, budget: float) -> tupl
         decision = await decide(item, ports, idem_prefix=prefix, live=True, project=project, unplaced=unplaced,
                                 policy=policy, owner_answer=answer, renew_budget=bool(row.get("_renew_budget")), **extra)
     result = {**(_route_unplaced if unplaced else _route)(decision), "evidence": choice.evidence}
-    return doubts.settle(
+    result = doubts.settle(
         result, row, decision.verdict, decision.second,
-        confirmed=choice.reason == "verified", waits=ticket.get("triage_waits", 0)), decision
+        confirmed=choice.reason == "verified", waits=ticket.get("triage_waits", 0))
+    return await addressing.apply(result, row), decision
 
 
 async def _handle(ports: Ports, ticket: Row) -> tuple[rapid.DispatcherReceipt | None, datetime, str | None]:

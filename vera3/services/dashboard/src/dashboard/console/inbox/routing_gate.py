@@ -54,14 +54,18 @@ def important(row: Row) -> bool:
                 or any(s.get("type") in {"task", "anomaly", "question"} for s in signals(row)))
 
 
+def is_request(row: Row) -> bool:
+    """The words ask for something: a question, a request or a term."""
+    return bool(_REQUEST.search(f"{(row.get('meta') or {}).get('subject') or ''} {row.get('content') or ''}"))
+
+
 def is_simple(row: Row) -> bool:
     """Triaged, unimportant, without a request, a task or a dated fact."""
     triage = row.get("triage") or {}
-    meta = row.get("meta") or {}
     return (row.get("status") == "done" and triage.get("needs_action") is False
             and not important(row) and (row.get("importance") or 0) < 50
             and all(s.get("type") in {"news", "offer", "event"} and not s.get("date") for s in signals(row))
-            and not _REQUEST.search(f"{meta.get('subject') or ''} {row.get('content') or ''}"))
+            and not is_request(row))
 
 
 def _delivery(row: Row, item: Row, text: str) -> Row:
