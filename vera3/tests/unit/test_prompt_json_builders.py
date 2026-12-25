@@ -58,7 +58,7 @@ def _dispatcher(**kwargs) -> list[dict]:
 
 def _pm(**kwargs) -> list[dict]:
     row = {"project": "vera", "title": "t", "goal": TEXT, "event_id": 1, "trusted": True}
-    return pm_brief.messages(row, "правила", [], **kwargs)
+    return pm_brief.messages(row, "правила", **kwargs)
 
 
 def _question() -> list[dict]:
