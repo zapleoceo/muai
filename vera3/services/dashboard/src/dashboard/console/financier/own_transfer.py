@@ -11,8 +11,8 @@ from datetime import datetime
 from typing import Any
 
 from vera_shared.db.engine import get_session
-from vera_shared.finance import auto_journal, explain_rules, feed, repo
-from vera_shared.finance.explain_rules import TO_SELF
+from vera_shared.finance import auto_journal, explain_rules, repo
+from vera_shared.finance.explain_rules import PRESETS, TO_SELF
 from vera_shared.timeutil import utc_naive_now
 
 from dashboard.console.financier import deps_ledger, pair_questions, suggestions
@@ -96,10 +96,10 @@ def answered(words: list[str]) -> bool | None:
     said = set(words)
     if said and said <= OWN:
         return True
-    return False if len(words) == 2 and not said & OWN and said <= set(feed.PRESETS) else None
+    return False if len(words) == 2 and not said & OWN and said <= set(PRESETS) else None
 
 
-async def parted(pairs: dict[str, list[int]], refs: set[str]) -> set[str]:
+async def refused(pairs: dict[str, list[int]], refs: set[str]) -> set[str]:
     """Ключи пар, о которых последнее ясное слово владельца — «не перевод»: отклонил предложение, отменил запись кода
     или ответил так об обеих половинах. Неясный ответ прежнего слова не меняет."""
     said = await repo.owner_answers(refs, sorted({ident for ids in pairs.values() for ident in ids}), by="id")

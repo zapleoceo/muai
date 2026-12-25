@@ -35,14 +35,14 @@ async def _parted(pairs: list[tuple[Leg, Leg]]) -> set[tuple[str, str]]:
     ids = await deps_ledger.ids_by_hash({leg.key for pair in pairs for leg in pair})
     known = {own_transfer.pair_key(ids[out.key], ids[into.key]): (out, into) for out, into in pairs
              if out.key in ids and into.key in ids}
-    parted = await own_transfer.parted({key: [ids[leg.key] for leg in pair] for key, pair in known.items()},
+    parted = await own_transfer.refused({key: [ids[leg.key] for leg in pair] for key, pair in known.items()},
                                        await scope.confirmed_refs())
     return {(known[key][0].key, known[key][1].key) for key in parted}
 
 
 async def fold(operations: list[dict[str, Any]], legs: list[Leg]) -> list[dict[str, Any]]:
     """Сворачивает пары в переводы. Двумя операциями остаётся только пара, о которой владелец прямо сказал «не перевод»
-    (`own_transfer.parted`): неясный ответ и половина без ответа расходом или доходом сами не становятся."""
+    (`own_transfer.refused`): неясный ответ и половина без ответа расходом или доходом сами не становятся."""
     pairs = _pairs(legs)
     if not pairs:
         return operations
