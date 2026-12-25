@@ -137,13 +137,16 @@ async def test_urgent_passes_the_hourly_limit_at_night_but_the_same_words_come_o
         return await tick(bot, OWNER)
 
     assert await write(1, "Срочно! Перезвони") == ["notified"]
-    for number in range(2, 5):
-        assert await write(number, "Срочно! Перезвони") == ["grouped"]
+    for number, text in enumerate(("Срочно! Перезвони", "СРОЧНО!  перезвони"), 2):
+        assert await write(number, text) == ["grouped"]
     assert bot.send_message.await_count == 1
-    assert await write(5, "Срочно! Ответь") == ["notified"]
+    # The owner sees the same notice for these two, but they are different calls for help.
+    assert await write(4, "Срочно! Помоги, потеряла ключи") == ["notified"]
+    assert await write(5, "Срочно! Мне плохо, помоги") == ["notified"]
+    assert len({call.args[1] for call in bot.send_message.await_args_list}) == 2
     now += timedelta(hours=1)
     assert await write(6, "Срочно! Перезвони") == ["notified"]
-    assert bot.send_message.await_count == 3
+    assert bot.send_message.await_count == 4
 
 
 @pytest.mark.asyncio

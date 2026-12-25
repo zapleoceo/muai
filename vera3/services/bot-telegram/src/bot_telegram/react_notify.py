@@ -54,13 +54,14 @@ def urgent_html(item: Incoming, answer: str | None) -> str:
 async def notify(item: Incoming, rule: Rule, *, answer: str | None = None) -> tuple[str, list[Letter]]:
     """Outcome and letters: one per message within the hourly limit; over it, one note per hour.
 
-    An urgent private message has no limit, only the same words about the same chat come once an hour."""
+    An urgent private message has no limit, only the same words from the same chat come once a clock hour."""
     now = utc_naive_now()
     if rule.instructions == settings.URGENT_PRIVATE:
-        html = urgent_html(item, answer)
-        key = f"react-urgent:{item.chat_id}:{sha256(html.encode()).hexdigest()[:16]}:{now:%Y-%m-%dT%H}"
+        # The notice does not quote the message, so the words are compared, not the notices.
+        words = " ".join(f"{item.text} {answer or ''}".casefold().split())
+        key = f"react-urgent:{item.chat_id}:{sha256(words.encode()).hexdigest()[:16]}:{now:%Y-%m-%dT%H}"
         return (react_feed.GROUPED, []) if await posted(key) else (
-            NOTIFIED, [Letter(key, Topic.CLOSE_URGENT, html)])
+            NOTIFIED, [Letter(key, Topic.CLOSE_URGENT, urgent_html(item, answer))])
     since = now - timedelta(hours=1)
     if await react_log.count_since("notify", since, (NOTIFIED,)) >= settings.notify_per_hour():
         silent = await react_feed.outcomes_since(RATE_LIMITED, since)
