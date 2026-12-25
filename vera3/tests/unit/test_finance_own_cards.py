@@ -7,6 +7,7 @@ import pytest_asyncio
 from console_kit import client, console_app
 from dashboard.console.finance import (
     balances,
+    calendar_facts,
     ledger,
     mono_owner,
     mono_sync,
