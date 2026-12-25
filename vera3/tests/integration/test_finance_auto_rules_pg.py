@@ -87,7 +87,7 @@ async def test_139_keeps_old_rules_in_place_and_rollback_keeps_the_owner_decisio
     await _migrate(conn, schema, "rollback/139_fin_auto_journal.down.sql")
     assert await conn.fetchval("SELECT count(*) FROM fin_explanations") == 0
     assert [tuple(r) for r in await conn.fetch("SELECT tx_id, action FROM fin_auto_journal ORDER BY id DESC LIMIT 2")] == [
-        (12, "revoked"), (11, "undone")]
+        (12, "rolled_back"), (11, "undone")]
     assert await explain_repo.run_rules(_refs) == 0  # без auto_from ничего не пишется
     plain = await conn.fetchval(RULE, 2, "tx:4@a", now, "card")  # правило прежнего кода
 

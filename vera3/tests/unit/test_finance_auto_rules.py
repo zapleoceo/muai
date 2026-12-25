@@ -304,3 +304,22 @@ async def test_half_of_an_own_transfer_is_not_explained_by_a_rule(sqlite_db):
                           " SELECT 11, 2, 'statement', at, 7, 'USD', 'Зачисление' FROM fin_transactions WHERE id = 4")
     assert await explain_repo.run_rules(fixed(REFS)) == 1
     assert await explain_repo.explanation_of(4) is None and await explain_repo.explanation_of(7) is not None
+
+
+async def test_migration_rollback_is_not_an_owner_decision(sqlite_db):
+    await _seed(sqlite_db)
+    assert await explain_repo.run_rules(fixed(REFS)) == 2
+    assert await auto_journal.undo(7)
+    await _set(sqlite_db, "INSERT INTO fin_auto_journal (tx_id, rule, action, at)"  # как `rollback/139_…down.sql`
+                          " SELECT tx_id, rule, 'rolled_back', :at FROM fin_explanations", at=utc_naive_now())
+    await _set(sqlite_db, "DELETE FROM fin_explanations")
+    assert await explain_repo.run_rules(fixed(REFS)) == 1  # 4 записана снова, отмена 7 не забыта
+    assert await explain_repo.explanation_of(7) is None and await explain_repo.explanation_of(4) is not None
+
+
+async def test_narrowing_survives_a_revocation_and_a_new_answer(sqlite_db):
+    rule = await _seed(sqlite_db)
+    assert await explain_repo.narrow_rule(rule) and await explain_repo.revoke_rule(rule)
+    newer = await _answer(sqlite_db, 4, "Подарки", utc_naive_now() + timedelta(seconds=1))
+    live, = await explain_repo.rules()
+    assert (live.id, live.narrowed) == (newer, True)

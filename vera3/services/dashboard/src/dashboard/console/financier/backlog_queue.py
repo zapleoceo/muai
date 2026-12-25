@@ -132,7 +132,8 @@ async def _due(s: Any) -> str:
         cases.append("WHEN EXISTS (SELECT 1 FROM fin_explanations x WHERE x.tx_id = t.id"
                      " AND x.explained_at > s.updated_at) THEN 'explained'")
     if await auto_journal.ready(s):
-        cases.append("WHEN EXISTS (SELECT 1 FROM fin_auto_journal j WHERE j.tx_id = t.id AND j.action <> 'applied'"
+        cases.append("WHEN EXISTS (SELECT 1 FROM fin_auto_journal j WHERE j.tx_id = t.id"
+                     f" AND j.action IN {auto_journal.BY_OWNER}"
                      " AND j.at > s.updated_at) THEN 'undone'")
     cases += ["WHEN t.id IN :renewed THEN 'owner_rule'", "WHEN t.id IN :paired THEN 'transfer'"]
     if await has_table("fin_tx_links"):

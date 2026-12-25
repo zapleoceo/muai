@@ -211,8 +211,10 @@ async def _add_answer(s, name: str, words: str, direction: str | None, currency:
     for row in replaced:
         await s.execute(text("UPDATE fin_explain_rules SET archived = true WHERE id = :i"), {"i": row.id})
     more = {"op_type": op_type} if op_type else {}
-    if auto:  # решение владельца «только для счёта ответа» новая версия правила сохраняет
-        more.update(auto_from=utc_naive_now(), narrowed=bool(live and live.narrowed))
+    if auto:  # решение «только для счёта ответа» новая версия сохраняет, и после отзыва тоже
+        gone = [r for r in rows if r.rule_key == key and r.revoked_at]
+        last = live or max(gone, key=lambda r: r.revoked_at, default=None)
+        more.update(auto_from=utc_naive_now(), narrowed=bool(last and last.narrowed))
     names, values = ("".join(f", {mark}{name}" for name in more) for mark in ("", ":"))
     ident = await s.scalar(text(
         "INSERT INTO fin_explain_rules (pattern, explanation, direction, currency, archived, created_at, exact,"

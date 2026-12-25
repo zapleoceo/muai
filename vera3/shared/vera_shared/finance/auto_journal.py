@@ -18,6 +18,7 @@ from vera_shared.timeutil import utc_naive_now
 TABLE = "fin_auto_journal"
 BY_RULE = "owner_rule"  # explained_by строки, которую записал код по правилу из ответа владельца
 APPLIED, UNDONE, REVOKED = "applied", "undone", "revoked"
+BY_OWNER = f"('{UNDONE}', '{REVOKED}')"  # решения владельца; снятое откатом миграции (`rolled_back`) к ним не относится
 
 
 async def columns(s, table: str) -> set[str]:
@@ -51,11 +52,13 @@ async def record(s, tx_id: int, rule: str, action: str, explanation: str | None 
 
 
 async def undone(s, tx_ids: list[int] | None = None) -> set[tuple[int, str]]:
-    """Операции и правила, запись которых снята: отменой владельца, отзывом или сужением правила. Без списка — все."""
+    """Операции и правила, запись которых снята: отменой владельца, отзывом или сужением правила. Без списка — все.
+
+    Откат миграции сюда не входит: владелец ничего не отменял."""
     if tx_ids == []:
         return set()
-    stmt, args = text(f"SELECT tx_id, rule FROM {TABLE} WHERE action <> :a{'' if tx_ids is None else ' AND tx_id IN :ids'}"
-                      ), {"a": APPLIED}
+    stmt, args = text(f"SELECT tx_id, rule FROM {TABLE} WHERE action IN {BY_OWNER}{'' if tx_ids is None else ' AND tx_id IN :ids'}"
+                      ), {}
     if tx_ids is not None:
         stmt, args = stmt.bindparams(bindparam("ids", expanding=True)), {**args, "ids": sorted(tx_ids)}
     return {(r.tx_id, r.rule) for r in (await s.execute(stmt, args)).all()}
