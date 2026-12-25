@@ -181,6 +181,16 @@ async def send_to_owner(html: str, plain: str, *, question: bool = False, previe
     return sent.message_id
 
 
+async def edit_to_owner(message_id: int, html: str) -> None:
+    """Дописать уже отправленное сообщение. Telegram сообщает, что текст уже такой: значит, дописано раньше."""
+    try:
+        await bot.edit_message_text(html, chat_id=OWNER_ID, message_id=message_id,
+                                    link_preview_options=LinkPreviewOptions(is_disabled=True))
+    except TelegramBadRequest as e:
+        if "message is not modified" not in str(e):
+            raise
+
+
 @dp.callback_query(F.data.startswith(CALLBACK_PREFIX))
 async def on_help_confirmation(callback: CallbackQuery):
     # Ничего не меняет ни для кого; владельцу — пояснение, чужому — пустой ответ.
@@ -237,7 +247,7 @@ async def main():
                                            name="owner-mail"))
         workers.append(asyncio.create_task(office_waiting.waiting_loop(),
                                            name="office-waiting-cards"))
-        workers.append(asyncio.create_task(office_alarms.alarm_loop(), name="office-alarms"))
+        workers.append(asyncio.create_task(office_alarms.alarm_loop(edit_to_owner), name="office-alarms"))
         since = office_notice_worker.notice_cutover()
         workers.append(asyncio.create_task(office_closures.closures_loop(since), name="office-closures"))
     if OWNER_ID and since is not None:

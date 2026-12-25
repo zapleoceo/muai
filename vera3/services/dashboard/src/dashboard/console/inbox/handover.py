@@ -1,12 +1,13 @@
 """Inputs that no department takes go to DOT and Claude Duet as a private card, not to the owner as a question."""
 from __future__ import annotations
 
+import re
 from datetime import timedelta
 from hashlib import sha256
 
 from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
-from vera_shared.inbox.alarm import alarm_since, raise_alarm
+from vera_shared.inbox.alarm import already_raised, raise_alarm
 from vera_shared.inbox.answer_intent import is_no_task_answer
 from vera_shared.inbox.clarification import KIND as QUESTION
 from vera_shared.inbox.routing import JIRA_ONLY as JIRA_ONLY
@@ -27,7 +28,6 @@ NOTE = "отдел не нашёлся"
 # Only DOT and Duet may take a card of this project (room.personal.private_recipient).
 PRIVATE = "personal"
 ALARM_WINDOW = timedelta(days=1)
-URGENT_PAUSE = timedelta(hours=1)
 _TITLES = {OWNER: "Нужно решение", ALARM: "Тревога", ALARM_REVIEW: "Проверка сигнала",
            NO_DEPARTMENT: "Отдел не нашёлся"}
 _STEPS = {
@@ -53,14 +53,20 @@ def is_alarm(result: Row) -> bool:
 
 
 def is_urgent(row: Row, result: Row) -> bool:
-    """The model says that the owner has to know now. A channel or a mailing never addresses him personally."""
+    """The model says that the owner has to know now. A channel never addresses him personally."""
     meta = row.get("meta") or {}
     return (bool((result.get("_dispatcher") or {}).get("urgent"))
-            and not (meta.get("bulk") or meta.get("is_channel") is True or meta.get("chat_kind") == "channel"))
+            and not (meta.get("is_channel") is True or meta.get("chat_kind") == "channel"))
 
 
 def _talk(row: Row) -> str:
     return sha256(repr(context.thread({"account": None, "meta": {}, **row})).encode()).hexdigest()
+
+
+def _text(row: Row) -> str:
+    """A digest of the words. Empty for a bare attachment: two photos are not a repeat."""
+    words = " ".join(parse_content(row.get("content")).body.split())
+    return sha256(words.encode()).hexdigest() if re.sub(r"\[[^\]]*\]", "", words).strip() else ""
 
 
 def public_news_alarm(row: Row, result: Row) -> bool:
@@ -158,10 +164,11 @@ async def announce(db: AsyncSession, row: Row, result: Row, task: str | None) ->
     if (not (alarm or is_urgent(row, result)) or public_news_alarm(row, result) or _photo_alarm_needs_review(row, result)
             or row["received_at"] < utc_naive_now() - ALARM_WINDOW):
         return False
-    talk = _talk(row)
-    if not alarm and await alarm_since(db, talk, utc_naive_now() - URGENT_PAUSE):
-        return False  # The owner already looks at this conversation. A threat is never held back.
+    talk, text = _talk(row), _text(row)
+    if not alarm and text and await already_raised(db, talk, text):
+        return False  # The same message once more. A threat is never held back.
     explained = describe_alarm(row, result) if alarm else AlarmContext(None, None, URGENT_TEXT)
     description = explained.description + (" Услышано в разговоре." if context.heard(row) else "")
     return await raise_alarm(db, row["id"], channel=NAMES[channel(row["source"])], system=explained.system,
-                             action=explained.action, task_id=task, description=description, urgent=not alarm, talk=talk)
+                             action=explained.action, task_id=task, description=description, urgent=not alarm,
+                             talk=talk, text=text)
