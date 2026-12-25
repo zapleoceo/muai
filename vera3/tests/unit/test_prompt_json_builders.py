@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import ast
+import contextlib
 import json
 import re
 from pathlib import Path
@@ -39,10 +40,8 @@ async def _sent(monkeypatch, module, name, call) -> dict:
         raise Stop
 
     monkeypatch.setattr(module, name, model)
-    try:
+    with contextlib.suppress(Stop):
         await call()
-    except Stop:
-        pass
     return seen
 
 
