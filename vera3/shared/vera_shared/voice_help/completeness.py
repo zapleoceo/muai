@@ -28,7 +28,7 @@ from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow
 from vera_shared.db.models_voice import VoiceCommandRow
 from vera_shared.llm.client import chat_async
-from vera_shared.llm.prompt_json import prompt_json
+from vera_shared.llm.redact_boundary import masked_json
 from vera_shared.llm.templates_core import TEMPLATES
 from vera_shared.timeutil import utc_naive_now
 from vera_shared.voice_commands import EVENT_PREFIX
@@ -77,7 +77,7 @@ async def judge(text: str, event_id: int | None = None) -> Verdict | None:
     try:
         raw, _ = await asyncio.wait_for(chat_async(
             messages=[{"role": "system", "content": TEMPLATES["voice-completeness"]},
-                      {"role": "user", "content": prompt_json({"fragment": text})}],
+                      {"role": "user", "content": masked_json({"fragment": text})}],
             capability="chat:fast", max_tokens=200, temperature=0.0,
             workflow="voice_command", agent="voice-completeness", event_id=event_id,
             poll_deadline_s=DEADLINE_S), timeout=DEADLINE_S + 2)
