@@ -88,6 +88,20 @@ Discovery `/.well-known/oauth-protected-resource/hub/mcp` отдаёт `vera3-mc
 вернёт 400, а доступ истечёт сам: access-токен живёт час, refresh — до 30 дней
 (отозвать вручную — удалить семейство в `room_oauth_grants`).
 
+Просроченные строки `room_oauth_grants` чистит `purge_expired_grants` (`room_oauth.py`)
+после `authorize` и после выдачи ключа по коду или refresh — отдельной короткой
+транзакцией, когда ключ уже записан. За раз берётся не больше `PURGE_BATCH` (500) строк в
+постоянном порядке (`expires_at`, `token_hash`) с `FOR UPDATE SKIP LOCKED`: одновременные
+входы пропускают чужие строки, а не ждут друг друга (deadlock на `POST /token` 25.12).
+Ошибка чистки не роняет вход: в журнал пишется только тип ошибки, без значений ключей;
+не дочищенное заберёт следующий вход. Проверки — `tests/unit/test_room_oauth_cleanup.py`
+и `tests/integration/test_room_oauth_cleanup_pg.py`.
+
+Отказ в обмене (`invalid_grant`, `invalid_scope`) решается внутри транзакции, а
+`TokenError` бросается уже после выхода из `get_session()`: он заморожен (dataclass SDK),
+и повторный проброс через contextlib давал 500 вместо 400. Отказ ничего не удаляет —
+код или refresh-ключ остаются как были.
+
 Подключение владельцем: Settings → Connectors → Add custom connector → имя и URL
 из таблицы → Add → Connect. Откроется страница Vera: войти через Telegram, если
 сессии нет, выбрать актора `claude-duet`, нажать Allow. Так для каждого из двух

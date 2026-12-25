@@ -205,7 +205,7 @@ TOOLS: tuple[Tool, ...] = (
          {"origin_ref": "ключ против дублей", "direction": "i_owe|owed_to_me",
           "kind": "debt|subscription|salary|project|bill|compensation|other", "title": "строка", "currency": "код",
           "total_amount": "число", "terms": "словами", "schedule": "правило повторения"}, _suggest_obligation),
-    Tool("owner.ask", "вопрос владельцу о текущей операции, когда данных не хватает", {"question": "строка"},
+    Tool("owner.ask", "вопрос владельцу о текущей операции", {"question": "строка"},
          _owner_ask),
 )
 BY_NAME = {t.name: t for t in TOOLS}
