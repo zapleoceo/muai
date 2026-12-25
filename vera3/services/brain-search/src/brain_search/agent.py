@@ -29,6 +29,7 @@ from vera_shared.llm.prompt_json import prompt_json
 from vera_shared.llm.redact_boundary import MaskedText, masked_json
 from vera_shared.llm.templates_search import TEMPLATES
 from vera_shared.memory.model import memory_chat
+from vera_shared.redact_view import redact_tree
 from vera_shared.search_client import SEARCH_DEADLINE_S
 from vera_shared.timeutil import utc_naive_now
 
@@ -85,6 +86,7 @@ SYSTEM_PROMPT = TEMPLATES["agent-loop"] + "\n"
 
 def _observation_text(name: str, obs: Any) -> str:
     """Send complete, attributable search cards within the observation budget."""
+    obs = redact_tree(obs)  # маска до любых вырезок ниже
     if name == "search_events" and isinstance(obs, dict) and isinstance(obs.get("events"), list):
         events = obs["events"]
         obs_src = obs

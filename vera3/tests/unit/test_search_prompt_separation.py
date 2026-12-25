@@ -11,7 +11,7 @@ import json
 import re
 from datetime import datetime, timezone
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 import pytest
 from bot_telegram import react_prompt
@@ -259,3 +259,45 @@ async def test_identity_dossiers_are_masked_apart(monkeypatch):
     await identity.judge_pair(1, 2, "signal")
     user = redact_messages(model.await_args.kwargs["messages"])[0]["content"]
     assert "Сущность B (#2):" in user
+
+
+async def test_excerpts_are_cut_after_masking():
+    from brain_search import agent, scoring
+    from brain_search.evidence import OMISSION_MARKER, PRIMARY_CHARS
+    from vera_shared.graph.dedup import _msg_snippet
+
+    secret = "Zk9synthetic77" * 2
+
+    def split_by_tail(limit: int, after: int = 0) -> str:
+        """Метка «password:» остаётся в вырезанной середине, значение начинает хвост."""
+        room = limit - len(OMISSION_MARKER)
+        tail = room - room * 2 // 3
+        return "x " * limit + "password: " + secret + " " + "y" * (tail - len(secret) - 1 - after)
+
+    text = split_by_tail(PRIMARY_CHARS)
+    candidate = SimpleNamespace(content_text=text, source="gmail", author_role=None, author_label=None,
+                                direction=None, chat_title=None, source_url=None)
+    result = SimpleNamespace(event_id=1, occurred_at="2026-12-25 10:00", source="gmail", source_url=None)
+    assert secret not in synthesis.build_context([result], {1: candidate})
+    assert secret not in agent._observation_text("other", {"body": split_by_tail(3000, after=2)})
+    # токен без метки, разрезанный концом превью, после вырезки не узнаётся
+    token = "sk-" + "Zk9synthetic77" * 3
+    assert "sk-Zk9" not in _msg_snippet("z" * 150 + " " + token)
+    row = SimpleNamespace(id=1, source="gmail", source_event_id="1", source_permalink=None,
+                          occurred_at="2026-12-25", content_text="z" * 390 + " " + token, importance=1)
+    with patch.object(scoring, "score_candidates", return_value=[(1.0, row)]):
+        assert "sk-Zk9" not in scoring.score_rows([row], None, [])[0][1]["content_preview"]
+
+
+async def test_search_tool_preview_is_cut_after_masking(monkeypatch):
+    from brain_search import agent_tools
+    from brain_search.evidence import OMISSION_MARKER, PRIMARY_CHARS
+
+    secret = "Zk9synthetic77" * 2
+    room = PRIMARY_CHARS - len(OMISSION_MARKER)
+    text = "x " * PRIMARY_CHARS + "password: " + secret + " " + "y" * (room - room * 2 // 3 - len(secret) - 1)
+    row = SimpleNamespace(id=1, source="gmail", source_event_id="1", source_permalink=None, occurred_at="2026-12-25",
+                          author_role=None, author_label=None, direction=None, chat_title=None, content_text=text)
+    monkeypatch.setattr(agent_tools, "search_ranked", AsyncMock(return_value=([], [(1.0, row)])))
+    found = await agent_tools._exec_search_events(agent_tools.SearchEventsArgs(q="q"))
+    assert secret not in found["events"][0]["preview"]

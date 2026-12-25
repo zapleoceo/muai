@@ -109,7 +109,7 @@ def build_context(results: list[SearchResult], by_id: dict[int, Candidate],
             f"[event:{r.event_id} | {r.occurred_at[:16]} UTC | {r.source} | "
             f"{redact_view(r.source_url or 'original link unavailable')}"
             f"{' | ' + redact_view(tag) if tag else ''}] "
-            f"{redact_view(evidence_excerpt(c.content_text, limit, terms))}")
+            f"{evidence_excerpt(redact_view(c.content_text or ''), limit, terms)}")  # маска до вырезки
     return MaskedText("\n\n".join(blocks) if blocks else "(нет данных)")
 
 
