@@ -1,6 +1,7 @@
 """MCP Events: доставка из outbox (повторы, 410/413, рестарт, отзыв, подпись на попытку)."""
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import os
@@ -19,11 +20,12 @@ from mcp_events_support import (
 )
 from room_kit import ROUTING
 from sqlalchemy import select
+from sqlalchemy.event import listen, remove
 from vera_mcp import events_deliver, events_net, room_tools
 from vera_mcp.events_catalog import is_stale_event
 from vera_mcp.events_deliver import MAX_ATTEMPTS, backoff_delay, deliver_due
 from vera_shared.crypto import encrypt
-from vera_shared.db.engine import get_session
+from vera_shared.db.engine import get_engine, get_session
 from vera_shared.db.models_room import RoomMessageRow, RoomTaskEventRow
 from vera_shared.db.models_room_events import (
     RoomEventOutboxRow,
@@ -432,6 +434,101 @@ async def test_dot_hears_about_personal_messages_addressed_to_it_and_nothing_els
     assert event["headers"]["x-mcp-subscription-id"] == "sub_dot"
     assert (data["revision"], data["kind"]) == (message["id"], "message")
     assert "личный текст" not in event["body"].decode()
+
+
+def _slow_post(monkeypatch: pytest.MonkeyPatch, suffix: str, seen: list[int] | None = None) -> None:
+    """Адрес, оканчивающийся на suffix, не отвечает; остальные идут к FakeReceiver."""
+    real = events_deliver.post_pinned
+
+    async def post(url: str, addresses: list[str], **kw):
+        if url.endswith(suffix):
+            if seen is not None:
+                seen.extend(r.attempts for r in await rows())
+            await asyncio.sleep(30)
+        return await real(url, addresses, **kw)
+
+    monkeypatch.setattr(events_deliver, "post_pinned", post)
+    monkeypatch.setattr(events_deliver, "SUBSCRIBER_DEADLINE_S", 0.3)
+
+
+async def test_deadline_cut_counts_as_attempt_and_waits_before_retry(receiver, monkeypatch):
+    await subscribed(receiver)
+    await new_task()
+    during: list[int] = []
+    _slow_post(monkeypatch, "/cb", during)
+    assert await deliver_due() == 1
+    assert during == [1]  # засчитано до запроса, отдельным коммитом
+    row, = await rows()
+    assert (row.status, row.attempts, row.last_error) == ("pending", 1, "timeout")
+    assert row.next_attempt_at > utc_naive_now()
+    assert await deliver_due() == 0  # пауза, а не повтор сразу
+
+
+async def test_slow_subscriber_does_not_hold_the_fast_one(receiver, monkeypatch):
+    monkeypatch.setenv("ROOM_TOKENS", "claude:room-claude-0123456789-0123456789,"
+                                      "claude-duet:room-duet-0123456789-0123456789-0")
+    for principal in ("claude", "claude-duet"):
+        await _subscription(principal, receiver.secret)
+    await new_task("T1")
+    await new_task("T2")
+    _slow_post(monkeypatch, "/claude")
+    started = asyncio.get_running_loop().time()
+    assert await deliver_due() == 3
+    assert asyncio.get_running_loop().time() - started < 5
+    state = {(r.subscription_id, r.task_id): (r.status, r.attempts, r.last_error) for r in await rows()}
+    assert state == {
+        ("sub_claude-duet", "T1"): ("delivered", 1, None),
+        ("sub_claude-duet", "T2"): ("delivered", 1, None),
+        ("sub_claude", "T1"): ("pending", 1, "timeout"),
+        ("sub_claude", "T2"): ("pending", 0, None)}  # проход до неё не дошёл: попытка не засчитана
+    assert [r["json"]["data"]["task_id"] for r in receiver.events] == ["T1", "T2"]
+
+
+async def test_last_attempt_cut_by_deadline_fails_with_reason(receiver, monkeypatch):
+    await subscribed(receiver)
+    await new_task()
+    async with get_session() as s:
+        (await s.get(RoomEventOutboxRow, (await rows())[0].id)).attempts = MAX_ATTEMPTS - 1
+    _slow_post(monkeypatch, "/cb")
+    await deliver_due()
+    row, = await rows()
+    assert (row.status, row.attempts, row.last_error) == ("failed", MAX_ATTEMPTS, "timeout")
+    assert await deliver_due(now=utc_naive_now() + LATER) == 0
+
+
+async def test_attempt_lost_with_the_service_is_closed_not_repeated(receiver):
+    await subscribed(receiver)
+    await new_task()
+    async with get_session() as s:
+        (await s.get(RoomEventOutboxRow, (await rows())[0].id)).attempts = MAX_ATTEMPTS
+    assert await deliver_due() == 0
+    row, = await rows()
+    assert (row.status, row.last_error) == ("failed", events_deliver.NO_OUTCOME)
+    assert receiver.events == []
+
+
+async def test_enqueue_reads_once_for_all_subscribers(receiver):
+    selects: list[str] = []
+
+    def count(_conn, _cursor, statement, *_rest) -> None:
+        if statement.lstrip().upper().startswith("SELECT"):
+            selects.append(statement)
+
+    engine = get_engine().sync_engine
+    await _subscription("p0", receiver.secret)
+    await new_task("warm")  # кэши процесса не должны попасть в счёт
+    listen(engine, "before_cursor_execute", count)
+    try:
+        await new_task("one")
+        alone = len(selects)
+        for n in range(1, 5):
+            await _subscription(f"p{n}", receiver.secret)
+        selects.clear()
+        await new_task("many")
+    finally:
+        remove(engine, "before_cursor_execute", count)
+    assert len(selects) == alone
+    assert sum(r.task_id == "many" for r in await rows()) == 5
 
 
 async def test_task_event_queued_before_the_mark_stays_closed_to_dot(receiver, monkeypatch):

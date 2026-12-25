@@ -1,6 +1,8 @@
 """Доставка MCP Events из outbox: подпись на каждую попытку, backoff, 410/413 без повторов.
 
 Функция `deliver_due` вызывается из существующего poll-цикла; сама ничего не запускает.
+Попытка засчитывается до отправки отдельным коммитом (FOR UPDATE SKIP LOCKED), запрос
+наружу идёт вне транзакции, итог пишется ещё одним коммитом.
 """
 from __future__ import annotations
 
@@ -9,6 +11,7 @@ import logging
 import os
 import random
 from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 
 import httpx
@@ -39,7 +42,10 @@ MAX_ATTEMPTS = 6
 BASE_DELAY_S = 5.0
 MAX_DELAY_S = 900.0
 MAX_CONCURRENCY = 5
-ATTEMPT_DEADLINE_S = 20.0
+# предел времени одного подписчика за проход: дольше его строки ждут следующего прохода
+SUBSCRIBER_DEADLINE_S = 20.0
+# итог строки, у которой последняя попытка оборвалась без ответа (падение службы)
+NO_OUTCOME = "no_outcome"
 
 
 def backoff_delay(attempt: int, rand: Callable[[], float] = random.random) -> float:
@@ -47,9 +53,24 @@ def backoff_delay(attempt: int, rand: Callable[[], float] = random.random) -> fl
     return exp_backoff(attempt, BASE_DELAY_S, cap=MAX_DELAY_S, jitter=0.5 + rand() / 2)
 
 
+@dataclass(frozen=True)
+class _Ready:
+    """То, что нужно для запроса наружу, без открытой сессии."""
+    row_id: int
+    event_id: str
+    body: str
+    sub_id: str
+    callback_url: str
+    encrypted_secret: str
+
+
 def _close(row: RoomEventOutboxRow, status: str, error: str | None, now: datetime) -> None:
     row.status, row.last_error = status, error
     row.delivered_at = now if status == "delivered" else None
+
+
+def _reason(outcome: int | str) -> str:
+    return f"http_{outcome}" if isinstance(outcome, int) else str(outcome)
 
 
 async def _revoke_all(sub_id: str) -> None:
@@ -66,13 +87,75 @@ def principal_still_authorised(principal: str, room: str) -> bool:
     return principal in configured_agents(include_internal=False) and room in allowed_rooms()
 
 
-async def _post(sub: RoomEventSubscriptionRow, row: RoomEventOutboxRow,
-                addresses: list[str]) -> int | str:
+async def _claim(row_ids: list[int], moment: datetime) -> list[int]:
+    """Забирает порцию подписчика и сразу коммитит attempts+1 и срок следующей попытки.
+
+    Срок берёт с запасом на сам проход: вторая копия службы не возьмёт строку, пока эта
+    её отправляет. Строка, у которой попытки уже кончились, закрывается без отправки.
+    """
+    claimed: list[int] = []
+    async with get_session() as s:
+        q = (select(RoomEventOutboxRow)
+             .where(RoomEventOutboxRow.id.in_(row_ids), RoomEventOutboxRow.status == "pending",
+                    RoomEventOutboxRow.next_attempt_at <= moment)
+             .order_by(RoomEventOutboxRow.id).with_for_update(skip_locked=True))
+        for row in (await s.execute(q)).scalars():
+            if row.attempts >= MAX_ATTEMPTS:
+                _close(row, "failed", NO_OUTCOME, moment)
+                log.warning("mcp event %s sub=%s failed: %s", row.event_id, row.subscription_id,
+                            NO_OUTCOME)
+                continue
+            row.attempts += 1
+            pause = SUBSCRIBER_DEADLINE_S + backoff_delay(row.attempts)
+            row.next_attempt_at = moment + timedelta(seconds=pause)
+            claimed.append(row.id)
+    return claimed
+
+
+async def _release(row_ids: list[int], moment: datetime) -> None:
+    """Строки, до которых проход не дошёл: попытка не засчитана, ждут следующего прохода."""
+    if not row_ids:
+        return
+    async with get_session() as s:
+        await s.execute(update(RoomEventOutboxRow)
+                        .where(RoomEventOutboxRow.id.in_(row_ids),
+                               RoomEventOutboxRow.status == "pending")
+                        .values(attempts=RoomEventOutboxRow.attempts - 1, next_attempt_at=moment))
+
+
+async def _prepare(row_id: int, now: datetime) -> _Ready | None:
+    """Проверки до отправки; закрытая строка или чужой статус дают None."""
+    async with get_session() as s:
+        row = await s.get(RoomEventOutboxRow, row_id)
+        if row is None or row.status != "pending":
+            return None
+        sub = await s.get(RoomEventSubscriptionRow, row.subscription_id)
+        if sub is None or sub.status != "active" or (sub.expires_at and sub.expires_at <= now):
+            _close(row, "revoked", "subscription_inactive", now)
+            return None
+        if len(row.body.encode()) > MAX_BODY_BYTES:
+            _close(row, "dropped", "body_too_large", now)
+            return None
+        if not principal_still_authorised(sub.principal, sub.room):
+            sub.status = "revoked"
+            _close(row, "revoked", "principal_not_authorised", now)
+            await s.execute(update(RoomEventOutboxRow).where(
+                RoomEventOutboxRow.subscription_id == sub.id, RoomEventOutboxRow.status == "pending",
+                RoomEventOutboxRow.id != row.id).values(status="revoked"))
+            return None
+        if not await may_notify(s, sub.principal, sub.room, row.task_id,
+                                message=announces_message(row, sub.room)):
+            _close(row, "dropped", "personal_card", now)
+            return None
+        return _Ready(row.id, row.event_id, row.body, sub.id, sub.callback_url, sub.encrypted_secret)
+
+
+async def _post(ready: _Ready, addresses: list[str]) -> int | str:
     """HTTP-статус или короткий код сетевой ошибки; тела и URL в логи не попадают."""
-    secret = decrypt(sub.encrypted_secret, secret=os.environ["ROOM_OAUTH_KEY"])
-    headers = signed_headers(secret, row.event_id, row.body, sub.id)
+    secret = decrypt(ready.encrypted_secret, secret=os.environ["ROOM_OAUTH_KEY"])
+    headers = signed_headers(secret, ready.event_id, ready.body, ready.sub_id)
     try:
-        resp = await post_pinned(sub.callback_url, addresses, content=row.body.encode(),
+        resp = await post_pinned(ready.callback_url, addresses, content=ready.body.encode(),
                                  headers=headers)
     except httpx.TimeoutException:
         return "timeout"
@@ -81,73 +164,85 @@ async def _post(sub: RoomEventSubscriptionRow, row: RoomEventOutboxRow,
     return resp.status_code
 
 
-async def _attempt(row_id: int, now: datetime) -> None:
-    outcome: int | str | None = None
-    sub_id = ""
+async def _settle(row_id: int, outcome: int | str, now: datetime) -> None:
+    """Итог попытки отдельным коммитом. Пауза до повтора считается от конца попытки."""
     async with get_session() as s:
         row = await s.get(RoomEventOutboxRow, row_id)
         if row is None or row.status != "pending":
             return
-        sub_id = row.subscription_id
-        sub = await s.get(RoomEventSubscriptionRow, sub_id)
-        if sub is None or sub.status != "active" or (sub.expires_at and sub.expires_at <= now):
-            _close(row, "revoked", "subscription_inactive", now)
-            return
-        if len(row.body.encode()) > MAX_BODY_BYTES:
-            _close(row, "dropped", "body_too_large", now)
-            return
-        if not principal_still_authorised(sub.principal, sub.room):
-            sub.status = "revoked"
-            _close(row, "revoked", "principal_not_authorised", now)
-            await s.execute(update(RoomEventOutboxRow).where(
-                RoomEventOutboxRow.subscription_id == sub.id, RoomEventOutboxRow.status == "pending",
-                RoomEventOutboxRow.id != row.id).values(status="revoked"))
-            return
-        if not await may_notify(s, sub.principal, sub.room, row.task_id,
-                                message=announces_message(row, sub.room)):
-            _close(row, "dropped", "personal_card", now)
-            return
-        try:
-            addresses = await check_callback_url(sub.callback_url)
-        except CallbackRejected as exc:
-            _close(row, "dropped", exc.reason, now)
-            return
-        outcome = await _post(sub, row, addresses)
-        row.attempts += 1
         if isinstance(outcome, int) and 200 <= outcome < 300:
             _close(row, "delivered", None, now)
         elif outcome == 413:
             _close(row, "dropped", "http_413", now)
         elif outcome == 410:
             _close(row, "revoked", "http_410", now)
+        elif isinstance(outcome, str) and outcome.startswith("rejected:"):
+            _close(row, "dropped", outcome.removeprefix("rejected:"), now)
         elif row.attempts >= MAX_ATTEMPTS:
-            _close(row, "failed", f"http_{outcome}" if isinstance(outcome, int) else str(outcome), now)
+            _close(row, "failed", _reason(outcome), now)
         else:
-            row.last_error = f"http_{outcome}" if isinstance(outcome, int) else str(outcome)
-            row.next_attempt_at = now + timedelta(seconds=backoff_delay(row.attempts))
-        log.info("mcp event %s sub=%s attempt=%s outcome=%s", row.event_id, sub.id, row.attempts, outcome)
+            row.last_error = _reason(outcome)
+            later = max(now, utc_naive_now()) + timedelta(seconds=backoff_delay(row.attempts))
+            row.next_attempt_at = later
+        log.info("mcp event %s sub=%s attempt=%s outcome=%s", row.event_id, row.subscription_id,
+                 row.attempts, outcome)
+
+
+async def _attempt(row_id: int, now: datetime) -> None:
+    """Одна засчитанная попытка: проверки, запрос вне транзакции, итог."""
+    ready = await _prepare(row_id, now)
+    if ready is None:
+        return
+    try:
+        addresses = await check_callback_url(ready.callback_url)
+    except CallbackRejected as exc:
+        await _settle(row_id, f"rejected:{exc.reason}", now)
+        return
+    outcome = await _post(ready, addresses)
+    await _settle(row_id, outcome, now)
     if outcome == 410:
-        await _revoke_all(sub_id)
+        await _revoke_all(ready.sub_id)
+
+
+async def _deliver_subscriber(row_ids: list[int], moment: datetime) -> int:
+    """Строки одного подписчика строго по очереди, не дольше SUBSCRIBER_DEADLINE_S."""
+    claimed = await _claim(row_ids, moment)
+    left = list(claimed)
+
+    async def run() -> None:
+        while left:
+            await _attempt(left[0], moment)
+            left.pop(0)
+
+    try:
+        await asyncio.wait_for(run(), SUBSCRIBER_DEADLINE_S)
+    except TimeoutError:
+        log.warning("mcp event delivery: subscriber exceeded %ss deadline", SUBSCRIBER_DEADLINE_S)
+        if left:
+            await _settle(left[0], "timeout", moment)
+            await _release(left[1:], moment)
+            return len(claimed) - len(left[1:])
+    return len(claimed)
 
 
 async def deliver_due(*, now: datetime | None = None, limit: int = 50) -> int:
-    """Одна итерация: берёт созревшие pending-строки и делает по одной попытке. Возвращает число попыток."""
+    """Одна итерация: созревшие pending-строки, по одной попытке. Возвращает число засчитанных попыток.
+
+    Подписчики идут параллельно (не больше MAX_CONCURRENCY), строки одного — по очереди.
+    """
     moment = now or utc_naive_now()
     async with get_session() as s:
         q = (select(RoomEventOutboxRow.id, RoomEventOutboxRow.subscription_id)
              .where(RoomEventOutboxRow.status == "pending", RoomEventOutboxRow.next_attempt_at <= moment)
              .order_by(RoomEventOutboxRow.id).limit(limit))
         due = [(r[0], r[1]) for r in (await s.execute(q)).all()]
+    per_sub: dict[str, list[int]] = {}
+    for row_id, sub_id in due:
+        per_sub.setdefault(sub_id, []).append(row_id)
     gate = asyncio.Semaphore(MAX_CONCURRENCY)
-    # строки одной подписки идут строго по очереди: 410 на первой гасит остальные до их попытки
-    per_sub = {sub_id: asyncio.Lock() for _, sub_id in due}
 
-    async def bounded(row_id: int, sub_id: str) -> None:
-        async with per_sub[sub_id], gate:
-            try:
-                await asyncio.wait_for(_attempt(row_id, moment), ATTEMPT_DEADLINE_S)
-            except TimeoutError:
-                log.warning("mcp event delivery row=%s exceeded %ss deadline", row_id, ATTEMPT_DEADLINE_S)
+    async def bounded(row_ids: list[int]) -> int:
+        async with gate:
+            return await _deliver_subscriber(row_ids, moment)
 
-    await asyncio.gather(*(bounded(i, sub_id) for i, sub_id in due))
-    return len(due)
+    return sum(await asyncio.gather(*(bounded(ids) for ids in per_sub.values())))

@@ -206,10 +206,13 @@ async def test_slow_endpoint_does_not_stall_others(receiver, monkeypatch):
             running -= 1
 
     monkeypatch.setattr(events_deliver, "_attempt", fake_attempt)
-    monkeypatch.setattr(events_deliver, "ATTEMPT_DEADLINE_S", 0.3)
+    monkeypatch.setattr(events_deliver, "SUBSCRIBER_DEADLINE_S", 0.3)
     assert await deliver_due() == 8
     assert 1 not in done and len(done) == 7
     assert peak == events_deliver.MAX_CONCURRENCY
+    async with get_session() as s:
+        slow = await s.get(RoomEventOutboxRow, 1)
+    assert (slow.status, slow.attempts, slow.last_error) == ("pending", 1, "timeout")
 
 
 async def test_task_id_length_is_capped(monkeypatch):
