@@ -125,6 +125,15 @@ async def ro_env(sqlite_db, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _generic_triage_context(monkeypatch):
+    """Разбор читает личный контекст из базы на каждый вызов; тестам разбора база не нужна.
+    Настоящее чтение проверяет test_triage_owner_context.py."""
+    async def _none():
+        return None
+    monkeypatch.setattr("brain_triage.triage_calls.load_owner_context", _none)
+
+
+@pytest.fixture(autouse=True)
 def _no_mcp_request_log_db(monkeypatch):
     """Журнал /mcp пишет в БД фоновой задачей; юнит-тестам middleware база не нужна."""
     async def _noop(row):
