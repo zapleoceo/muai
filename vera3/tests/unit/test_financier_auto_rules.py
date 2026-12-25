@@ -39,6 +39,7 @@ pytestmark = pytest.mark.asyncio
 async def auto_db(rules_db, monkeypatch, clock):  # noqa: F811
     monkeypatch.setenv("FINANCE_EXPLAIN", "on")
     monkeypatch.setattr(auto_journal, "utc_naive_now", clock)
+    await sql(rules_db, "DROP TABLE fin_auto_journal")
     for statement in M139:
         await sql(rules_db, statement)
     async with rules_db() as s:

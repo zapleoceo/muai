@@ -14,7 +14,6 @@ from typing import Any
 from sqlalchemy import func, or_, select, update
 
 from dashboard.console.financier import flag, suggestions, text_scan
-from dashboard.console.financier.deps import has_table
 from dashboard.console.financier.journal import named_in
 from dashboard.console.financier.tables import REVISION, suggestions_table
 from dashboard.console.financier.text_groups import (
@@ -28,7 +27,6 @@ from dashboard.console.financier.text_groups import (
 )
 from dashboard.console.studio_team import state as st
 
-NEEDS = ("fin_transactions", "financier_seen", "financier_suggestions")
 NEW_QUESTIONS = 5  # новых вопросов за проход, остальные задаст следующий
 SIZE = 20  # операций в одном вопросе: текст называет каждую, остальные ждут решения по этим
 SEEN = ("marks", "question")  # что видел владелец
@@ -54,7 +52,7 @@ def base_of(row: Row) -> str:
 
 async def settles(tx: Row) -> bool:
     """Модель не нужна: магазина нет вовсе или об операциях с таким текстом владельца уже спросили."""
-    if not flag.backlog_enabled() or not wording(tx) or not await has_table("financier_suggestions"):
+    if not flag.backlog_enabled() or not wording(tx):
         return False
     if without_merchant(tx):
         return True
@@ -135,10 +133,10 @@ async def _save(wanted: dict[str, Want], opened: list[Row], now: datetime) -> tu
 async def refresh(refs: set[str], version: str, now: datetime, saved: Row | None = None, *,
                   touched: Iterable[int] = (), paired: Iterable[int] = ()) -> Outcome:
     """Привести вопросы к нынешним операциям. `saved` — место прошлого прохода, `touched` — только что разобранные,
-    `paired` ждут разбора пары. Источник недоступен: место прежнее.
+    `paired` ждут разбора пары.
     """
     saved = saved or {}
-    if not refs or not all([await has_table(name) for name in NEEDS]):
+    if not refs:
         return Outcome(0, saved)
     # Чтение открытых вопросов и запись под одним замком: второй проход видит уже заданное первым. Внутри только база.
     async with st.atomic():

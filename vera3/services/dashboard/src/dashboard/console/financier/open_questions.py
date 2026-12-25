@@ -9,7 +9,6 @@ from vera_shared.finance import feed
 
 from dashboard.console.finance import scope
 from dashboard.console.financier import suggestions
-from dashboard.console.financier.deps import Unavailable
 from dashboard.console.financier.journal import named_in
 from dashboard.console.financier.question_text import Operation, question
 from dashboard.console.financier.text_groups import PREFIX
@@ -53,10 +52,8 @@ def _settled(item: Row) -> bool:
             and not any(tx["open"] for tx in item["operations"]))
 
 
-async def open_questions() -> Row | Unavailable:
+async def open_questions() -> Row:
     rows = await suggestions.open_list(LIMIT + 1)
-    if isinstance(rows, Unavailable):
-        return rows
     shown = rows[:LIMIT]
     known = await feed.named(await scope.confirmed_refs(), {ident for row in shown for ident in named_in(row)})
     return {"items": [item for row in shown if not _settled(item := _view(row, known))],
@@ -69,11 +66,9 @@ async def _hidden(rows: list[Row]) -> dict[int, int]:
     return {row["id"]: len(named_in(row) - known.keys()) for row in rows}
 
 
-async def scoped_suggestions() -> list[Row] | Unavailable:
+async def scoped_suggestions() -> list[Row]:
     """Сырые строки журнала. От строки, где названа операция вне личных счетов, остаются вид, время и их число."""
     rows = await suggestions.open_list()
-    if isinstance(rows, Unavailable):
-        return rows
     hidden = await _hidden(rows)
     return [{**{key: row[key] for key in ("id", "kind", "status", "created_at")},
              "payload": {"hidden": hidden[row["id"]], "text": PARTLY_HIDDEN}} if hidden[row["id"]]
@@ -89,6 +84,6 @@ async def _all_shown(row: Row) -> None:
         raise NamesHidden(row["id"])
 
 
-async def refuse(suggestion_id: int, seen: str) -> bool | Unavailable:
+async def refuse(suggestion_id: int, seen: str) -> bool:
     """Отказ владельца только от прочитанного: личные счета и содержание сверяются под блокировкой строки."""
     return await suggestions.reject(suggestion_id, seen=seen, check=_all_shown)

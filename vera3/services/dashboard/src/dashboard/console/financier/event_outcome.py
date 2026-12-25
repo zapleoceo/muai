@@ -23,7 +23,7 @@ from vera_shared.timeutil import utc_naive_now
 
 from dashboard.console.finance import scope
 from dashboard.console.financier import media_wait, owner_evidence, statement_coverage
-from dashboard.console.financier.deps import Unavailable, naive
+from dashboard.console.financier.deps import naive
 from dashboard.console.financier.event_queue import KIND, NO_OPERATION
 from dashboard.console.financier.owner_evidence import MATCH
 from dashboard.console.inbox.store import RECEIPT
@@ -60,8 +60,6 @@ async def reopen_matched(refs: set[str]) -> int:
     except Exception as exc:  # noqa: BLE001 — the rest of the pass goes on, the next one tries again
         log.warning("financier: late operations unavailable: %s", type(exc).__name__)
         return 0
-    if isinstance(found, Unavailable):
-        return 0
     count = 0
     for ident, tx_id in found.items():
         async with st.atomic(), st._use() as db:
@@ -90,7 +88,7 @@ async def _operation_possible(row: Row) -> bool:
             log.info("financier: statements not read in full: %s", ", ".join(missing))
             return True
         found = await owner_evidence.same_sum(refs, [{**m, "event_id": row["event_id"]} for m in row["money"]])
-        return isinstance(found, Unavailable) or bool(found)
+        return bool(found)
     except Exception as exc:  # noqa: BLE001 — without the ledger the question stays
         log.warning("financier: operations unavailable: %s", type(exc).__name__)
         return True
@@ -102,10 +100,9 @@ async def _posting(row: Row, message: Row) -> int | None:
     Without the ledger or a confirmed account this fails, so the review is repeated: nothing is closed, nobody is asked.
     """
     refs = await scope.confirmed_refs()
-    found = await owner_evidence.matched(refs, [{**message, "money": row["money"]}]) if refs else Unavailable("F1")
-    if isinstance(found, Unavailable):
+    if not refs:
         raise LookupError("no ledger")
-    return found.get(message["id"])
+    return (await owner_evidence.matched(refs, [{**message, "money": row["money"]}])).get(message["id"])
 
 
 async def _posted(row: Row, message: Row) -> bool:

@@ -28,7 +28,6 @@ from dashboard.console.financier import (
     text_questions,
     tools,
 )
-from dashboard.console.financier.deps import Unavailable
 from dashboard.console.financier.gate import KNOWN as GROUP
 from dashboard.console.financier.gate import by_group, rules_version
 from dashboard.console.financier.handoff import ATTEMPT, EVENT, ID
@@ -54,8 +53,6 @@ async def intake() -> None:
 
 async def _operation(ctx: tools.Ctx, tx_id: int) -> Row | None:
     found = await deps_ledger.transactions(ctx.refs, tx_id=tx_id, limit=1)
-    if isinstance(found, Unavailable):
-        raise RuntimeError("ledger unavailable")
     return found[0] if found else None
 
 

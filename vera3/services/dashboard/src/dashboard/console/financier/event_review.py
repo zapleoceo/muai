@@ -16,7 +16,6 @@ from vera_shared.redact_view import redact_view
 from vera_shared.timeutil import utc_naive_now
 
 from dashboard.console.financier import agent, deps_ledger, event_outcome, resume
-from dashboard.console.financier.deps import Unavailable
 from dashboard.console.financier.event_queue import (
     KIND,
     LABELS,
@@ -57,7 +56,7 @@ async def question(row: dict, policy: Policy, ctx: Ctx) -> tuple[str, str] | lis
     tx = None
     if row["tx_id"] is not None:
         found = await deps_ledger.transactions(ctx.refs, tx_id=row["tx_id"], limit=1)
-        if isinstance(found, Unavailable) or not found:
+        if not found:
             return None
         tx = tx_fields(found[0], receipt=True)
     answer = await owner_answer(row["event_id"])
@@ -68,7 +67,7 @@ async def question(row: dict, policy: Policy, ctx: Ctx) -> tuple[str, str] | lis
                "owner_answer": redact_view(answer)[:500] if answer else None}
     if not tx and operation:
         found = await deps_ledger.transactions(ctx.refs, tx_id=operation, limit=1)
-        if not isinstance(found, Unavailable) and found:
+        if found:
             # The same sum near the date. The link is not confirmed.
             payload["possible_transaction"] = tx_fields(found[0], receipt=False)
     return [{"role": "system", "content": f"{_PROMPT}\n{policy.prompt}"},

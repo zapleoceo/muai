@@ -1,10 +1,9 @@
-"""F8: адаптеры только читают — честное «пока недоступно», личный контур, скрытые события и чеки D3."""
+"""F8: адаптеры только читают — личный контур, скрытые события и чеки D3."""
 from datetime import timedelta
 from decimal import Decimal
 
 import pytest
 from dashboard.console.financier import deps, deps_io, deps_ledger, deps_plan
-from dashboard.console.financier.deps import NOT_YET, Unavailable
 from financier_support import (
     F5_DDL,
     NOW,
@@ -14,7 +13,6 @@ from financier_support import (
     FakeF7,
     Rule,
     ddl,
-    drop,
     fake_f5,
     install,
     seed_ledger,
@@ -22,21 +20,6 @@ from financier_support import (
 )
 
 pytestmark = pytest.mark.asyncio
-
-
-async def test_everything_unavailable_without_tables_and_modules(sqlite_db, monkeypatch):
-    await drop(sqlite_db, "fin_transactions", "fin_balances", "fx_rates", "event_money", "fin_plan_items")
-    install(monkeypatch)
-    assert await deps_ledger.transactions(REFS) == Unavailable("F1")
-    assert await deps_ledger.balances(REFS) == Unavailable("F1")
-    assert await deps_ledger.fx_rate("EUR", "USD") == Unavailable("F1")
-    assert await deps.money_near(Decimal(1), "USD", NOW) == Unavailable("V2")
-    for call in (deps_plan.obligations(REFS), deps_plan.open_plan(REFS, TODAY, TODAY), deps_plan.rebuild_plan(1, TODAY)):
-        assert await call == Unavailable("F7")
-    assert await deps_plan.rule_explanation({"id": 1}) == Unavailable("F5")
-    assert Unavailable("F7").as_dict() == {"available": False, "dep": "F7", "reason": NOT_YET}
-    assert await deps.linked_receipts(1) == Unavailable("V2")
-    assert deps.module("vera_shared.no_such_module") is None
 
 
 async def test_ledger_reads_only_personal_postings(sqlite_db):
@@ -80,8 +63,6 @@ async def test_plan_through_f7_and_explanation_through_f5(sqlite_db, monkeypatch
                                                     "rule": "owner_rule:3"}
     assert await deps_plan.rule_explanation({**tx, "counterparty_raw": "shop"}) is None
     assert await deps_plan.rule_explanation({**tx, "id": 9}) == {"status": "explained"}  # уже объяснена в F5
-    await drop(sqlite_db, "fin_explain_rules", "fin_explanations")  # шага 2 F5 нет — правил владельца нет
-    assert await deps_plan.rule_explanation(tx) is None
 
 
 async def test_inbox_reads_by_cursor(sqlite_db):

@@ -19,7 +19,6 @@ from vera_shared.db.engine import get_session
 from vera_shared.finance import auto_journal
 from vera_shared.timeutil import utc_naive_now
 
-from dashboard.console.financier.deps import Unavailable, has_table
 from dashboard.console.financier.journal import naming
 from dashboard.console.financier.tables import (
     refused_by_owner,
@@ -31,7 +30,6 @@ from dashboard.console.studio_team import state as st
 KINDS = ("plan_paid", "event_link", "explanation", "obligation", "question")
 MAX_ATTEMPTS = 3
 RETRY_AFTER = timedelta(hours=24)
-NO_JOURNAL = Unavailable("F8", "миграция 108 не накатана")
 
 
 def fingerprint(*parts: Any) -> str:
@@ -43,12 +41,10 @@ def _insert(s: Any) -> Any:
 
 
 async def suggest(kind: str, key: str, payload: dict[str, Any], *, tx_id: int | None = None,
-                  target_id: int | None = None, confidence: float | None = None) -> bool | Unavailable:
+                  target_id: int | None = None, confidence: float | None = None) -> bool:
     """True — новое предложение. Повтор, отклонённое владельцем и занятые операция/платёж/чек — False."""
     if kind not in KINDS:
         raise ValueError(f"неизвестный вид предложения {kind!r}")
-    if not await has_table("financier_suggestions"):
-        return NO_JOURNAL
     async with st._use() as s:
         stmt = _insert(s).values(kind=kind, key=key[:200], tx_id=tx_id, target_id=target_id,
                                  payload=json.loads(json.dumps(payload, default=str)),
@@ -58,10 +54,8 @@ async def suggest(kind: str, key: str, payload: dict[str, Any], *, tx_id: int | 
 
 
 async def available(kind: str, key: str, *, tx_id: int | None = None, target_id: int | None = None,
-                    **_: Any) -> bool | Unavailable:
+                    **_: Any) -> bool:
     """Примет ли хранилище такое предложение сейчас. Те же условия, что у `suggest` и `ask_owner`."""
-    if not await has_table("financier_suggestions"):
-        return NO_JOURNAL
     t = suggestions_table.c
     taken = (t.kind == kind) & (t.key == key[:200])
     if kind == "question":
@@ -103,12 +97,10 @@ def content_mark(row: dict[str, Any]) -> str:
 
 
 async def reject(suggestion_id: int, by: str = "owner", *, seen: str | None = None,
-                 check: Callable[[dict[str, Any]], Awaitable[None]] | None = None) -> bool | Unavailable:
+                 check: Callable[[dict[str, Any]], Awaitable[None]] | None = None) -> bool:
     """Решение владельца «нет»: строка остаётся с `rejected`, поэтому её не предложат снова.
 
     `check` и сверка с `seen` (`content_mark` прочитанного) идут под блокировкой строки: ошибка — строка открыта."""
-    if not await has_table("financier_suggestions"):
-        return NO_JOURNAL
     t = suggestions_table.c
     async with get_session() as s:
         row = (await s.execute(select(suggestions_table).where(
@@ -132,10 +124,8 @@ async def reject(suggestion_id: int, by: str = "owner", *, seen: str | None = No
     return True
 
 
-async def ask_owner(tx_id: int, payload: dict[str, Any]) -> bool | Unavailable:
+async def ask_owner(tx_id: int, payload: dict[str, Any]) -> bool:
     """Keep one open question per transaction and preserve owner decisions."""
-    if not await has_table("financier_suggestions"):
-        return NO_JOURNAL
     async with st._use() as s:
         stmt = _insert(s).values(kind="question", key=str(tx_id), tx_id=tx_id, payload=payload,
                                  status="open", created_at=utc_naive_now())
@@ -152,8 +142,6 @@ async def widen_group(similar: dict[str, Any], kinds: tuple[str, ...] = ("questi
     Получатель не назван: `kinds` только вопрос, объяснение остаётся своей операции. False: открытого нет.
     """
     widened = False
-    if not await has_table("financier_suggestions"):
-        return widened
     t, ids = suggestions_table.c, set(similar["tx_ids"])
     async with st.atomic(), st._use() as s:  # строк несколько: общий замок вместо порядка их блокировки
         open_rows = (await s.execute(select(t.id, t.tx_id, t.payload).where(
@@ -196,7 +184,7 @@ async def withdraw(kind: str, key: str) -> bool:
 
 async def rejections(keys: list[str]) -> dict[str, datetime]:
     """Какие из общих предложений владелец отклонил и когда. Отмена записи кода с тем же ключом — тоже отказ."""
-    if not keys or not await has_table("financier_suggestions"):
+    if not keys:
         return {}
     t = suggestions_table.c
     async with get_session() as s:
@@ -212,8 +200,6 @@ async def share_answer(group: str, answer: GroupAnswer) -> bool:
     После отказа владельца предложения нет, а новый вопрос о группе остаётся. Решённые предложения не меняются.
     True: что-то снято.
     """
-    if not await has_table("financier_suggestions"):
-        return False
     t, key = suggestions_table.c, answer_key(group, answer.explanation)
     similar = answer.rest if answer.spreads else None
     async with st.atomic(), st._use() as s:  # как в `widen_group`
@@ -248,8 +234,6 @@ async def rule_offer(tx_id: int, rule: dict[str, Any] | None) -> bool:
     сменилось или отозвано — прежнее открытое предложение этой операции снимается. Решённые не меняются.
     True — создано новое.
     """
-    if not await has_table("financier_suggestions"):
-        return False
     t = suggestions_table.c
     key = f"{RULE_PREFIX}{rule['rule_id']}:{tx_id}" if rule and rule.get("source_ref") else ""
     async with st._use() as s:  # внутри записи движка — в той же транзакции, что и отметка разбора
@@ -270,7 +254,7 @@ async def rule_offer(tx_id: int, rule: dict[str, Any] | None) -> bool:
 
 
 async def remember_receipts(tx_id: int, event_ids: set[int], print_: str) -> None:
-    if not event_ids or not await has_table("financier_seen"):
+    if not event_ids:
         return
     async with st._use() as s:
         factory = pg_insert if s.bind.dialect.name == "postgresql" else sqlite_insert
@@ -281,9 +265,7 @@ async def remember_receipts(tx_id: int, event_ids: set[int], print_: str) -> Non
         await s.execute(stmt.on_conflict_do_nothing(index_elements=["subject"]))
 
 
-async def open_list(limit: int = 100) -> list[dict[str, Any]] | Unavailable:
-    if not await has_table("financier_suggestions"):
-        return NO_JOURNAL
+async def open_list(limit: int = 100) -> list[dict[str, Any]]:
     async with get_session() as s:
         rows = await s.execute(select(suggestions_table).where(suggestions_table.c.status == "open")
                                .order_by(suggestions_table.c.id.desc()).limit(limit))
@@ -309,12 +291,10 @@ async def reviewed_by_code(subjects: list[str]) -> list[str]:
 
 async def count(kind: str | None = None) -> int:
     found = await open_list(1000)
-    return 0 if isinstance(found, Unavailable) else sum(1 for r in found if kind in (None, r["kind"]))
+    return sum(1 for r in found if kind in (None, r["kind"]))
 
 
 async def seen(subject: str) -> dict[str, Any] | None:
-    if not await has_table("financier_seen"):
-        return None
     async with st._use() as s:
         row = (await s.execute(select(seen_table).where(seen_table.c.subject == subject))).mappings().first()
     return dict(row) if row else None
@@ -322,7 +302,7 @@ async def seen(subject: str) -> dict[str, Any] | None:
 
 async def seen_at(subjects: list[str]) -> dict[str, datetime]:
     """Когда разобрано каждое из перечисленного."""
-    if not subjects or not await has_table("financier_seen"):
+    if not subjects:
         return {}
     t = seen_table.c
     async with get_session() as s:
@@ -338,8 +318,6 @@ async def failure_subject(tx_id: int) -> str:
 
 async def settled_before(subjects: list[str], moment: datetime) -> list[str]:
     """Что из перечисленного разобрано раньше указанного времени."""
-    if not await has_table("financier_seen"):
-        return []
     t = seen_table.c
     async with get_session() as s:
         return list((await s.execute(select(t.subject).where(
@@ -367,8 +345,6 @@ def settled(memory: dict[str, Any] | None, print_: str) -> bool:
 
 async def remember(subject: str, print_: str, outcome: str, *, at: datetime | None = None) -> None:
     """`at` — начало разбора: сведения, пришедшие во время него, остаются поводом для пересмотра."""
-    if not await has_table("financier_seen"):
-        return
     before = await seen(subject)
     attempts = 0 if outcome == "done" else (before["attempts"] if before and before["fingerprint"] == print_ else 0) + 1
     values = {"fingerprint": print_, "attempts": attempts, "outcome": outcome,

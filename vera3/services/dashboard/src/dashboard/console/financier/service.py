@@ -15,8 +15,15 @@ from vera_shared.timeutil import OWNER_TZ, utc_naive_now
 from zoneinfo import ZoneInfo
 
 from dashboard.console.finance import scope
-from dashboard.console.financier import agent, backlog, flag, passes, resume, runs
-from dashboard.console.financier.deps import Unavailable
+from dashboard.console.financier import (
+    agent,
+    backlog,
+    flag,
+    passes,
+    resume,
+    runs,
+    schema,
+)
 from dashboard.console.financier.handoff import Handoff
 from dashboard.console.financier.tools import Ctx
 
@@ -34,7 +41,7 @@ def night_hour() -> int:
 
 async def _nightly_done(day: date) -> bool:
     last = await runs.recent("nightly", 1)
-    if isinstance(last, Unavailable) or not last:
+    if not last:
         return False
     return last[0]["finished_at"].replace(tzinfo=UTC).astimezone(ZONE).date() == day
 
@@ -68,6 +75,7 @@ async def cycle(now: datetime) -> list[str]:
     """Дневной проход, очередь старых и ночной пересчёт; возвращает, какие прогоны сделаны."""
     if not flag.enabled():
         return []
+    await schema.require()
     local, ctx = now.astimezone(ZONE), await context(now)
     await _guarded("daily", passes.daily_pass, ctx, _ask(DAILY_CAPABILITY, "financier"))
     done = ["daily"]

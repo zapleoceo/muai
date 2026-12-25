@@ -4,7 +4,6 @@ import json
 
 import pytest
 from dashboard.console.financier import agent, passes, review, runs, suggestions
-from dashboard.console.financier.deps import Unavailable
 from dashboard.console.financier.tools import Ctx
 from financier_support import (
     F5_DDL,
@@ -17,7 +16,6 @@ from financier_support import (
     Rule,
     create_tables,
     ddl,
-    drop,
     fake_f5,
     install,
     seed_ledger,
@@ -228,23 +226,6 @@ async def test_vera_month_matches_use_exact_scope_and_never_propose_links(sqlite
         "matches": 2, "confirmed": 0,
     }
     assert ("event_link", 1) not in await _kinds(sqlite_db)
-
-
-async def test_missing_dependencies_make_partial_run_not_failure(sqlite_db, monkeypatch):
-    await create_tables()
-    await drop(sqlite_db, "fin_transactions", "fin_plan_items")
-    install(monkeypatch)
-    daily = await passes.daily_pass(CTX)
-    nightly = await passes.nightly_pass(CTX)
-    assert daily["status"] == nightly["status"] == "partial"
-    assert set(nightly["missing"]) == {"F1", "F7"}
-    assert nightly["net_usd_30d"] is None
-
-
-async def test_runs_without_journal_are_unavailable(sqlite_db):
-    assert isinstance(await runs.record("daily", TODAY, TODAY, "ok", {}), Unavailable)
-    assert isinstance(await runs.recent(), Unavailable)
-    assert await runs.last_value("daily", "cursor") == 0
 
 
 async def test_model_once_per_input_and_only_suggestion_tools(sqlite_db, monkeypatch):

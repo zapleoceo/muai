@@ -38,7 +38,9 @@ F5 = ("CREATE TABLE fin_explain_rules (id INTEGER PRIMARY KEY, pattern TEXT, exp
       " direction TEXT, currency TEXT, archived BOOLEAN DEFAULT 0, created_at TIMESTAMP)",
       "CREATE TABLE fin_explanations (tx_id INTEGER PRIMARY KEY, status TEXT DEFAULT 'explained', explanation TEXT,"
       " explained_by TEXT, rule TEXT, confidence REAL, linked_tx_id INTEGER, explained_at TIMESTAMP,"
-      " edited_by_owner BOOLEAN NOT NULL DEFAULT 0)")
+      " edited_by_owner BOOLEAN NOT NULL DEFAULT 0)",
+      "CREATE TABLE fin_auto_journal (id INTEGER PRIMARY KEY AUTOINCREMENT, tx_id INTEGER, rule TEXT, action TEXT,"
+      " explanation TEXT, run_id TEXT, at TIMESTAMP)")
 
 
 class Clock:

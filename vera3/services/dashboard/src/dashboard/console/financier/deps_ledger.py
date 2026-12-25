@@ -11,13 +11,8 @@ from vera_shared.events.visibility import not_hidden_sql
 from vera_shared.inbox.finance_source import POSTINGS
 from vera_shared.projects.source_identity import veranda_mail_pattern
 
-from dashboard.console.financier.deps import (
-    Unavailable,
-    has_table,
-    module,
-    personal_event_sql,
-    rows,
-)
+from dashboard.console.finance import fx_repo
+from dashboard.console.financier.deps import personal_event_sql, rows
 from dashboard.console.financier.suggestions import MAX_ATTEMPTS
 
 # --- F1: операции, остатки, связи (094 на master) ---------------------------------------------
@@ -30,10 +25,8 @@ _TX = ("SELECT t.id, t.account_id, t.at, t.day, t.amount, t.currency, t.counterp
 async def transactions(refs: set[str], *, after_id: int = 0, since: datetime | None = None,
                        tx_id: int | None = None, amount: Decimal | None = None, currency: str | None = None,
                        counterparty: str | None = None, ids: list[int] | None = None,
-                       limit: int = 50) -> list[dict[str, Any]] | Unavailable:
+                       limit: int = 50) -> list[dict[str, Any]]:
     """Проводки личного контура по фильтрам; новые — по возрастанию id (курсор дневного разбора)."""
-    if not await has_table("fin_transactions"):
-        return Unavailable("F1")
     if not refs:
         return []
     if since is not None and since.tzinfo is None:
@@ -57,14 +50,12 @@ async def transactions(refs: set[str], *, after_id: int = 0, since: datetime | N
         return rows(await s.execute(stmt, params))
 
 
-async def opposite(refs: set[str], ids: list[int], window: timedelta) -> list[dict[str, Any]] | Unavailable:
+async def opposite(refs: set[str], ids: list[int], window: timedelta) -> list[dict[str, Any]]:
     """Для каждой операции `for_id` не больше двух встречных: та же сумма с обратным знаком и валюта, другой счёт, время рядом.
 
     Двух достаточно, чтобы пара стала неоднозначной, поэтому число строк ограничено при любой истории.
     Решает `explain_rules.transfer_pairs`, здесь только отбор по тем же признакам.
     """
-    if not await has_table("fin_transactions"):
-        return Unavailable("F1")
     if not refs or not ids:
         return []
     seconds = int(window.total_seconds())
@@ -87,10 +78,8 @@ async def opposite(refs: set[str], ids: list[int], window: timedelta) -> list[di
         return rows(await s.execute(stmt, {"ids": ids, "refs": sorted(refs), "kinds": list(POSTINGS)}))
 
 
-async def with_amounts(refs: set[str], amounts: set[Decimal]) -> list[dict[str, Any]] | Unavailable:
+async def with_amounts(refs: set[str], amounts: set[Decimal]) -> list[dict[str, Any]]:
     """Every posting of these accounts with one of the sums, whatever its sign and date."""
-    if not await has_table("fin_transactions"):
-        return Unavailable("F1")
     if not refs or not amounts:
         return []
     stmt = text(_TX + " AND abs(t.amount) IN :amounts ORDER BY t.id").columns(at=DateTime(timezone=True)).bindparams(
@@ -100,10 +89,8 @@ async def with_amounts(refs: set[str], amounts: set[Decimal]) -> list[dict[str, 
         return rows(await s.execute(stmt, {"refs": sorted(refs), "kinds": list(POSTINGS), "amounts": sorted(amounts)}))
 
 
-async def since(refs: set[str], day: date) -> list[dict[str, Any]] | Unavailable:
+async def since(refs: set[str], day: date) -> list[dict[str, Any]]:
     """Every posting of these accounts from this day on."""
-    if not await has_table("fin_transactions"):
-        return Unavailable("F1")
     if not refs:
         return []
     stmt = text(_TX + " AND t.day >= :day ORDER BY t.id").columns(at=DateTime(timezone=True)).bindparams(
@@ -113,8 +100,8 @@ async def since(refs: set[str], day: date) -> list[dict[str, Any]] | Unavailable
 
 
 async def ids_by_hash(hashes: set[str]) -> dict[str, int]:
-    """Номера операций по ключу провайдера; без таблицы ответ пуст."""
-    if not hashes or not await has_table("fin_transactions"):
+    """Номера операций по ключу провайдера."""
+    if not hashes:
         return {}
     stmt = text("SELECT external_hash, id FROM fin_transactions WHERE external_hash IN :hashes").bindparams(
         bindparam("hashes", expanding=True))
@@ -122,10 +109,8 @@ async def ids_by_hash(hashes: set[str]) -> dict[str, int]:
         return dict((await s.execute(stmt, {"hashes": sorted(hashes)})).tuples().all())
 
 
-async def account_names(refs: set[str]) -> list[str] | Unavailable:
+async def account_names(refs: set[str]) -> list[str]:
     """Names of these accounts. A bank account is named by the last digits of its cards."""
-    if not await has_table("fin_accounts"):
-        return Unavailable("F1")
     stmt = text("SELECT name FROM fin_accounts WHERE provider_ref IN :refs").bindparams(bindparam("refs", expanding=True))
     async with get_session() as s:
         return [str(name) for name in await s.scalars(stmt, {"refs": sorted(refs)})]
@@ -133,9 +118,7 @@ async def account_names(refs: set[str]) -> list[str] | Unavailable:
 
 async def transactions_with_new_receipts(refs: set[str], since: date, limit: int) -> list[int]:
     """Find reviewed postings with confirmed Vera receipts that have yet to be reviewed."""
-    if not refs or not all([await has_table(name) for name in (
-        "fin_transactions", "financier_seen", "fin_tx_links", "events", "event_money",
-    )]):
+    if not refs:
         return []
     async with get_session() as s:
         stmt = text(
@@ -158,9 +141,7 @@ async def transactions_with_new_receipts(refs: set[str], since: date, limit: int
         })).scalars())
 
 
-async def balances(refs: set[str]) -> list[dict[str, Any]] | Unavailable:
-    if not await has_table("fin_balances"):
-        return Unavailable("F1")
+async def balances(refs: set[str]) -> list[dict[str, Any]]:
     if not refs:
         return []
     stmt = text(
@@ -172,8 +153,5 @@ async def balances(refs: set[str]) -> list[dict[str, Any]] | Unavailable:
         return rows(await s.execute(stmt, {"refs": sorted(refs)}))
 
 
-async def fx_rate(base: str, quote: str) -> dict[str, Any] | Unavailable:
-    fx = module("dashboard.console.finance.fx_repo")
-    if fx is None or not await has_table("fx_rates"):
-        return Unavailable("F1")
-    return await fx.lookup(base, quote)
+async def fx_rate(base: str, quote: str) -> dict[str, Any]:
+    return await fx_repo.lookup(base, quote)
