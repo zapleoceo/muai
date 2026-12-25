@@ -108,16 +108,20 @@ async def poll_threads(client: SlackClient, row: SlackConversationRow,
                 row.conversation_id, thread.thread_ts,
                 oldest=thread.last_reply_ts, max_pages=MAX_PAGES,
             )
+            # Первый элемент ответа — корневое сообщение; оно уже пришло историей.
+            replies = [m for m in messages if str(m.get("ts")) != thread.thread_ts]
+            fresh = await store.save_events(
+                await _events_from(replies, row, me_id, account, names, client, budget),
+                profiles=names)
         except SlackAuthError:
             raise
         except Exception as e:  # noqa: BLE001 — один тред не должен рвать прогон канала
-            log.warning("slack/%s: тред %s не забрал: %s", row.name, thread.thread_ts, e)
+            log.warning("slack/%s: тред %s не забрал: %s", row.name, thread.thread_ts,
+                        type(e).__name__)
+            # Курсор на месте, но тред уходит в конец очереди: иначе двадцать
+            # сбойных заняли бы её целиком и остальные не проверялись бы никогда.
+            await store.save_thread_cursor(thread.id, None, None)
             continue
-        # Первый элемент ответа — корневое сообщение; оно уже пришло историей.
-        replies = [m for m in messages if str(m.get("ts")) != thread.thread_ts]
-        fresh = await store.save_events(
-            await _events_from(replies, row, me_id, account, names, client, budget),
-            profiles=names)
         saved += len(fresh)
         cursor = newest_ts(replies) if complete else None
         await store.save_thread_cursor(
@@ -216,8 +220,15 @@ async def poll_once(session: _Session) -> None:
                 continue
             if skip_unreadable(row.last_error, row.last_polled_at, utc_naive_now()):
                 continue
-            await poll_conversation(client, row, session.me_id,
-                                    session.account, names, permalink_budget)
+            try:
+                await poll_conversation(client, row, session.me_id,
+                                        session.account, names, permalink_budget)
+            except SlackAuthError:
+                raise
+            except Exception as e:  # noqa: BLE001 — остальные каналы читаются дальше
+                # Только имя ошибки: в тексте ошибки базы лежат сами сообщения.
+                log.error("slack/%s: канал не сохранён: %s", row.name, type(e).__name__)
+                await store.save_cursor(row.conversation_id, None, type(e).__name__)
             await asyncio.sleep(1)
     except SlackAuthError as e:
         # Токен отозван или прав не хватает — гасим строку, чтобы дашборд

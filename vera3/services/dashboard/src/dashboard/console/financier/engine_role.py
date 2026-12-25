@@ -85,7 +85,7 @@ async def _begin(data: Row, ctx: tools.Ctx) -> Row | roles.Done:
         return roles.Done(KNOWN)
     if found.out["explained"] or found.transfer:
         return roles.Done(KNOWN, _reviewed(tx, found, "d", at))
-    if found.out["bank_rule"]:
+    if found.out["bank_rule"] or found.undone:
         return roles.Done(KNOWN, _reviewed(tx, found, "d", at))
     if not found.evidence and await text_questions.settles(tx):
         return roles.Done(KNOWN, _reviewed(tx, found, "d", at))

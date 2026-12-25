@@ -80,7 +80,7 @@ export function questionsPanel({finance, presets, onAnswered, onShown, proposals
       }
     }
     if (saved) {
-      st.said = "Записано операций: " + saved + (rule ? ". Следующие такие же Вера предложит разобрать так же" : "");
+      st.said = "Записано операций: " + saved + (rule ? ". Следующие такие же Вера разберёт так же" : "");
       if (!failed.length) { st.draft.delete(item.id); st.future.delete(item.id); }
       onAnswered();
     }

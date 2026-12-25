@@ -1,6 +1,6 @@
 import { h } from "../dom.js";
 import { accountName } from "./finance-chart-kit.js";
-import { STATUS, answerable, chooser, hasStatus, spoken, txNotes, unclear } from "./finance-feed.js";
+import { STATUS, answerable, autoPanel, chooser, hasStatus, spoken, txNotes, unclear } from "./finance-feed.js";
 
 const money = new Intl.NumberFormat("ru-RU", {maximumFractionDigits:8});
 const dateHeading = new Intl.DateTimeFormat("ru-RU", {day:"numeric", month:"long", year:"numeric", timeZone:"UTC"});
@@ -115,7 +115,7 @@ export function nested(row, open) {
 
 /** Строка истории. Та же строка стоит в очереди «На разбор» и в дне календаря, с теми же действиями. */
 export function historyRow(row, actions, state) {
-  const {edit, review, redraw, decide, classify}=actions;
+  const {edit, review, redraw, decide, classify, auto}=actions;
   const verdict=(label,mine)=>h("button",{type:"button",class:"plain",onclick:async event=>{
     event.target.disabled=true;
     try { await decide(row,mine); }
@@ -140,14 +140,15 @@ export function historyRow(row, actions, state) {
     h("button",{type:"button",class:"ghost","aria-expanded":String(open),"data-key":"explain:"+key,
       onclick:()=>{state.open=open?"":key;redraw();}},unclear(row)?"Разобрать":"Объяснить"),
     open?chooser((text,future)=>classify(row,text,future),row):null) : null;
+  const undo=autoPanel(row,auto);
   if (["statement","feed"].includes(row.origin)) return [h("details",props,h("summary",{},label),
     note(row.origin==="feed" ? `Операция по счёту, в журнале её нет. ${account}, ${row.movement_day}, ${amount}.` :
       `Источник: выписка ${row.account_source || "банка"}. ${account}, ${row.movement_day}, ${amount}.`),
-    unclear(row)?null:explain),unclear(row)?explain:null,twins].filter(Boolean);
+    undo,unclear(row)?null:explain),unclear(row)?explain:null,twins].filter(Boolean);
   if (row.origin==="deposit") return [h("div",props,label,
     CHOICES[row.review] ? h("div",{class:"fin-feed-choose"},...CHOICES[row.review].map(([label,mine])=>verdict(label,mine))) :
     row.review==="decided" ? h("div",{class:"fin-feed-choose"},verdict("Вернуть на проверку",null)) : null)];
-  return [h("button",{...props,type:"button",onclick:()=>row.origin==="ledger"?edit(row):review(row)},label),explain,twins,...nested(row,review)].filter(Boolean);
+  return [h("button",{...props,type:"button",onclick:()=>row.origin==="ledger"?edit(row):review(row)},label),undo,explain,twins,...nested(row,review)].filter(Boolean);
 }
 
 const words=row=>[row.title,row.account,row.target,row.source,row.account_source,row.category,row.amount,row.currency,row.explanation,...spoken(row)]

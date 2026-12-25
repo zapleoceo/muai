@@ -182,12 +182,25 @@ An `event_id` that came back twice is retried singly too: the records cannot be 
 A hallucinated `event_id` not in the request is ignored rather than
 corrupting an unrelated event.
 
-**Retry backoff (two-phase, 2026-07-17)**: `_retry_failed_loop()` first
+**Retry backoff (two-phase, 2026-07-17)**: `_retry_failed_loop()` (`retry_errors`) first
 *schedules* a fresh `error` event (`triage_next_retry_at = NOW() +
 BACKOFF_MINUTES[retry_count]`, or straight to `dead` after
 `MAX_RETRIES`), then *releases* ripened ones back to `pending` and bumps
 the counter. The old single-UPDATE re-pended the first failure instantly
 and indexed the array off by one (1m step unused, ladder shifted).
+
+**One retry counter (2026-12-25, `retry_policy.py`)**: an event returned to `pending` used to have no counter, so one that
+always timed out was paid for forever. Now a timeout, a refusal or an unusable answer adds 1 to `triage_retry_count`
+and sets `triage_next_retry_at` (`after_failure`: 1, 5, 30, 120, 720 min, then `dead`); the claim skips an event until
+that time. The first batch miss is free and is retried singly at once. An outage (`NO_CAPACITY`: cap, cooldown, 429,
+Broker down) spends no attempt: `after_outage` waits a tenth of the event's age, 30 s to 30 min. `JOB_RUNNING` waits 15 s.
+Success resets the counter. An exception (`error`) is counted the same way by `retry_errors`. `dead` is no longer
+a trap: `dead_until` gives one more try a day, exactly 3 times, 9 calls in all
+(`release_dead`, events received within 14 days), then it is final with the reason in `triage_error`. Editing the text
+(`events/edit.py`) requeues a dead event with a clean counter. Events that were dead before this change stay dead.
+
+**Empty events (2026-12-25)**: the claim never takes an event without text. `close_empty` (`retry_loop.py`) closes such an
+event 10 minutes after it arrived: `done`, importance 0, `triage_metadata.empty = true`, and wakes the waiting inbox job.
 
 **Contentless events are not embedded (2026-10)**: `is_contentless(text,
 source)` (`vera_shared/text_quality.py`) applies only to the chat sources

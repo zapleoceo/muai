@@ -37,6 +37,17 @@ def _insert_for(session: Any):
     return sqlite_insert if dialect == "sqlite" else pg_insert
 
 
+def storable(value: Any) -> Any:
+    """Без NUL и одиночных суррогатов: Postgres отвергает из-за них всю пачку."""
+    if isinstance(value, str):
+        return value.replace("\x00", "").encode("utf-8", "replace").decode("utf-8")
+    if isinstance(value, dict):
+        return {storable(key): storable(item) for key, item in value.items()}
+    if isinstance(value, list | tuple):
+        return [storable(item) for item in value]
+    return value
+
+
 def valid_spec(spec: dict[str, Any]) -> bool:
     missing = [key for key in REQUIRED_FIELDS if not spec.get(key)]
     if missing:
@@ -56,7 +67,7 @@ async def insert_events(specs: list[dict[str, Any]]) -> list[dict[str, Any]]:
     событие. Поллер gmail тянет до MAX_PER_RUN=500 писем за прогон, то есть
     раньше это были 500 отдельных обращений к базе внутри одной транзакции.
     """
-    usable = [spec for spec in specs if valid_spec(spec)]
+    usable = [storable(spec) for spec in specs if valid_spec(spec)]
     if not usable:
         return []
 
