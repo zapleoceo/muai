@@ -258,7 +258,8 @@ async def test_duplicates_manual_refresh_keeps_selected_pair_and_primary_record(
         ids = [int(params["a"]), int(params["b"])]
         people = [{"id": ident, "name": f"Лицо {ident}", "type": "person"} for ident in ids]
         await route.fulfill(json={"people": people, "keep": int(params.get("keep", ids[0])),
-                                  "blockers": [], "dossiers": {}})
+                                  "blockers": [], "dossiers": {},
+                                  "counts": {"relationships_moved": 5, "inbox_items_moved": 2}})
 
     try:
         await page.route("**/api/vera/duplicates", duplicates)
@@ -267,6 +268,7 @@ async def test_duplicates_manual_refresh_keeps_selected_pair_and_primary_record(
         view = pane(page, "vera-dupes")
         await view.get_by_role("button", name="Пропустить", exact=True).click()
         await view.get_by_text("Лицо 3", exact=True).wait_for()
+        await view.get_by_text("Переедет: связей: 5, входящих: 2").wait_for()
         assert await no_stray_words(page)
         async with page.expect_response(lambda r: filtered_get(r, "duplicates/pair", a="3", b="4", keep="4")):
             await view.get_by_role("button", name="Поменять местами", exact=True).click()

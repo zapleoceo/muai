@@ -37,9 +37,12 @@ name. Returns groups of ≥2 candidates ordered by size.
 
 **Ссылки вне графа** (`merge_outside.move_outside_refs`, `return_outside_refs`). Любое слияние переносит на
 победителя `inbox_items.counterparty_entity_id`, `fin_parties.entity_id` (только номер карточки, суммы и имена
-не меняются) и факты: у них вместе с карточкой пересчитывается `fact_id` и ссылки на него в `derived_from`.
+не меняются), автора фактов (`knowledge_facts.author`) и сами факты: у них вместе с карточкой пересчитывается
+`fact_id` и ссылки на него в `derived_from`. Предпросмотр показывает, сколько строк переедет.
 Откат возвращает всё обратно. Если у обеих карточек есть один и тот же факт из одного события, слияние
-отказывает (`MergeError`).
+отказывает (`MergeError`); отмена отказывает, если прежний факт записан заново.
+Слияние и запись фактов разводит замок `knowledge.facts_lock` (`lock_fact_moves`, `lock_fact_writes`).
+Индексов по этим колонкам нет: на 25.12.2026 строк в фактах и контрагентах 0, во входящих около 11 тысяч.
 Таблиц, которых в базе ещё нет, шаг не касается (`outside_refs.existing_tables`).
 
 Цепочка «B в A, затем A в D» отменяется с конца: отмена первого слияния называет номер второго.
@@ -60,7 +63,7 @@ name. Returns groups of ≥2 candidates ordered by size.
 
 Группы из трёх и более, решённые пары и пары, чьё слияние отменили (`merge_actions.settled_pairs`),
 не трогаются. Владелец и узлы личности остаются за `merge_guard`. Пара пропускается (`referenced` в отчёте),
-если на удаляемую карточку ссылаются вне графа (`outside_refs.referenced_outside`): `knowledge_facts.entity_id`,
+если на удаляемую карточку ссылаются вне графа (`outside_refs.referenced_outside`): `knowledge_facts.entity_id` и `author`,
 `fin_parties.entity_id`, `inbox_items.counterparty_entity_id`: такую пару решает агент или человек.
 
 `run()` по умолчанию только считает и отдаёт числа без имён. `run(apply=True)` сливает за проход не

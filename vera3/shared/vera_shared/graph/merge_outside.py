@@ -1,13 +1,14 @@
 """Слияние и ссылки на карточку вне графа: факты, входящие, контрагенты Финансов.
 
-Внешнего ключа у них нет, поэтому без переноса они остались бы на удалённом номере. У входящих и
-контрагентов меняется только номер карточки. У факта от карточки зависит и `fact_id`, поэтому он
+Внешнего ключа у них нет, поэтому без переноса они остались бы на удалённом номере. У входящих,
+контрагентов и автора факта меняется только номер карточки. От темы факта зависит и `fact_id`, поэтому он
 пересчитывается вместе с ней, иначе новая ревизия события не нашла бы прежнюю версию. В отчёт
 идут только номера и хэши, без содержимого.
 """
 from __future__ import annotations
 
 import json
+from collections.abc import Iterable
 from typing import Any
 
 from sqlalchemy import bindparam, text
@@ -17,6 +18,7 @@ from vera_shared.graph.merge_errors import MergeError
 from vera_shared.graph.merge_report import MergeReport, Recorder
 from vera_shared.graph.outside_refs import existing_tables
 from vera_shared.knowledge.entity_keys import entity_key
+from vera_shared.knowledge.facts_lock import lock_fact_moves
 from vera_shared.knowledge.queue import digest
 
 _LINKS = {"inbox_items": "counterparty_entity_id", "fin_parties": "entity_id"}
@@ -26,6 +28,8 @@ CHUNK = 1000
 async def move_outside_refs(s: AsyncSession, rec: Recorder, keep_id: int,
                             drop_ids: list[int]) -> None:
     tables = await existing_tables(s)
+    if "knowledge_facts" in tables:
+        await lock_fact_moves(s)
     for drop_id in drop_ids:
         for table, column in _LINKS.items():
             if table in tables and (ids := list((await s.execute(text(
@@ -34,6 +38,7 @@ async def move_outside_refs(s: AsyncSession, rec: Recorder, keep_id: int,
                 rec.report.outside.append({"table": table, "entity_id": drop_id, "ids": ids})
         if "knowledge_facts" in tables:
             await _move_facts(s, rec.report, keep_id, drop_id)
+            await _move_authors(s, rec.report, keep_id, drop_id)
 
 
 async def _move_facts(s: AsyncSession, report: MergeReport, keep_id: int, drop_id: int) -> None:
@@ -44,13 +49,44 @@ async def _move_facts(s: AsyncSession, report: MergeReport, keep_id: int, drop_i
     if not rows:
         return
     renamed = {old: digest(entity_key(keep_id), *claim)[:20] for old, *claim in rows}
-    for new in renamed.values():
-        if (await s.execute(text("SELECT 1 FROM knowledge_facts WHERE fact_id = :id LIMIT 1"),
-                            {"id": new})).first():
-            raise MergeError(f"у карточек {keep_id} и {drop_id} есть один и тот же факт из одного события: "
-                             "слияние смешало бы его версии")
+    if await _taken(s, renamed.values()):
+        raise MergeError(f"у карточек {keep_id} и {drop_id} есть один и тот же факт из одного события: "
+                         "слияние смешало бы его версии")
     await _rename_facts(s, renamed, keep_id)
     report.outside.append({"table": "knowledge_facts", "entity_id": drop_id, "renamed": renamed})
+
+
+async def _taken(s: AsyncSession, fact_ids: Iterable[str]) -> bool:
+    query = text("SELECT 1 FROM knowledge_facts WHERE fact_id = :id LIMIT 1")
+    for fact_id in fact_ids:
+        if (await s.execute(query, {"id": fact_id})).first():
+            return True
+    return False
+
+
+async def _move_authors(s: AsyncSession, report: MergeReport, keep_id: int, drop_id: int) -> None:
+    """Номера фактов здесь уже новые: `_move_facts` прошёл раньше."""
+    rows = (await s.execute(text(
+        "UPDATE knowledge_facts SET author = :keep WHERE author = :drop RETURNING fact_id, version, current"),
+        {"keep": entity_key(keep_id), "drop": entity_key(drop_id)})).all()
+    if not rows:
+        return
+    authors: dict[str, list[int]] = {}
+    for fact_id, version, _ in rows:
+        authors.setdefault(fact_id, []).append(version)
+    report.outside.append({"table": "knowledge_facts", "entity_id": drop_id, "authors": authors,
+                           "current": [fact_id for fact_id, _, current in rows if current]})
+
+
+async def _return_authors(s: AsyncSession, keep_id: int, entry: dict[str, Any]) -> None:
+    """Перенесённые версии и более поздние версии тех же фактов: их событие тоже вернулось прежнему автору."""
+    for fact_id, versions in entry["authors"].items():
+        later = max(versions) if fact_id in entry["current"] else None
+        await s.execute(text(
+            "UPDATE knowledge_facts SET author = :drop WHERE author = :keep AND fact_id = :id AND (version IN :versions"
+            f"{'' if later is None else ' OR version > :later'})").bindparams(bindparam("versions", expanding=True)),
+            {"drop": entity_key(entry["entity_id"]), "keep": entity_key(keep_id), "id": fact_id, "versions": versions,
+             **({} if later is None else {"later": later})})
 
 
 async def _rename_facts(s: AsyncSession, renamed: dict[str, str], entity_id: int) -> None:
@@ -74,8 +110,17 @@ async def _rename_facts(s: AsyncSession, renamed: dict[str, str], entity_id: int
 
 async def return_outside_refs(s: AsyncSession, report: MergeReport) -> None:
     """Обратно к прежней карточке; строка, которую с тех пор отдали другой, остаётся у неё."""
-    for entry in report.outside:
+    if any(entry["table"] == "knowledge_facts" for entry in report.outside):
+        await lock_fact_moves(s)
+    # С конца: номера фактов в записи верны на её момент.
+    for entry in reversed(report.outside):
+        if "authors" in entry:
+            await _return_authors(s, report.keep_id, entry)
+            continue
         if entry["table"] == "knowledge_facts":
+            if await _taken(s, entry["renamed"]):
+                raise MergeError(f"факт карточки {entry['entity_id']} после слияния записан заново: "
+                                 "отмена смешала бы его версии")
             await _rename_facts(s, {new: old for old, new in entry["renamed"].items()}, entry["entity_id"])
             continue
         column = _LINKS[entry["table"]]

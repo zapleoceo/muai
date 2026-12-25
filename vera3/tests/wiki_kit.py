@@ -73,7 +73,7 @@ def fact_id(entity: int, event: str) -> str:
     return digest(entity_key(entity), "срок", "vera_chat", "me", event)[:20]
 
 
-async def add_facts(*facts: tuple[int, str, str]) -> None:
+async def add_facts(*facts: tuple[int, str, str], author: str = "x") -> None:
     """Факты с настоящими номерами: (карточка, событие, derived_from)."""
     await knowledge_tables()
     async with get_session() as s:
@@ -82,5 +82,6 @@ async def add_facts(*facts: tuple[int, str, str]) -> None:
             await s.execute(text("INSERT OR IGNORE INTO knowledge_events VALUES"
                                  " (:k, 'vera_chat', 'me', :e, 1, 'r', 1, false)"), {"k": key, "e": event})
             await s.execute(text("INSERT INTO knowledge_facts VALUES (:id, 1, true, :k, 'r', 1, :topic, 'срок', 'v',"
-                                 " NULL, 'x', 'proposed', :d)"),
-                            {"id": fact_id(entity, event), "k": key, "topic": entity_key(entity), "d": derived})
+                                 " NULL, :author, 'proposed', :d)"),
+                            {"id": fact_id(entity, event), "k": key, "topic": entity_key(entity), "d": derived,
+                             "author": author})
