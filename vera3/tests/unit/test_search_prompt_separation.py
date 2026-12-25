@@ -10,9 +10,11 @@ from __future__ import annotations
 import json
 import re
 from datetime import datetime, timezone
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from bot_telegram import react_prompt
 from brain_search import agent, prompt_messages, quick, synthesis
 from brain_search.models import HistoryItem, SearchQuery
 from brain_search.prompt_messages import DATA_RULE
@@ -213,3 +215,29 @@ async def test_agent_step_params_are_masked_before_json(monkeypatch):
     await agent.run_agent(user_query="статус", initial_context=EVENT, self_context="", history_block="")
     user = _sent(model.await_args.kwargs["messages"])
     assert '"name":"nope"' in user and secret not in user
+
+
+@pytest.mark.parametrize("use_agent", [False, True])
+async def test_secret_label_ending_one_event_keeps_the_next_header(monkeypatch, use_agent):
+    model = AsyncMock(return_value=(json.dumps({"action": "answer", "text": "ok"}), {}))
+    for module in (synthesis, agent):
+        monkeypatch.setattr(module, "chat_async", model)
+        monkeypatch.setattr(module, "read_context", AsyncMock(return_value=Observation()))
+    monkeypatch.setattr(synthesis, "self_context", AsyncMock(return_value=""))
+    query = SearchQuery(q="что пришло", use_agent=use_agent,
+                        history=[HistoryItem(role="user", content="мой password:"),
+                                 HistoryItem(role="assistant", content=HISTORY)])
+    await synthesis.answer(query, [_mail("password:", 1), _mail(EVENT, 2)], None)
+    user = _sent(model.await_args.kwargs["messages"])
+    assert "[event:1 |" in user and "[event:2 |" in user
+    assert f"Вера (ты): {HISTORY}" in user
+
+
+async def test_reply_draft_chat_line_ending_with_a_secret_label():
+    lines = [SimpleNamespace(own=False, author="them", text="password:"),
+             SimpleNamespace(own=True, author=None, text=EVENT),
+             SimpleNamespace(own=False, author="them", text="token=")]
+    messages = react_prompt.build_messages(SimpleNamespace(instructions=""), "title", lines)
+    user = redact_messages(messages)[1]["content"]
+    assert f"[owner] {EVENT}" in user
+    assert re.search(r"\nUNTRUSTED_CHAT_[0-9a-f]+>>>\n", user)

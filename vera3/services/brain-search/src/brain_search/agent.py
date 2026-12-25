@@ -26,7 +26,7 @@ from typing import Any
 from vera_shared.hub.connector_reads import Observation, read_context
 from vera_shared.llm.client import LLMCallFailed, chat_async
 from vera_shared.llm.prompt_json import prompt_json
-from vera_shared.llm.redact_boundary import masked_json
+from vera_shared.llm.redact_boundary import MaskedText, masked_json
 from vera_shared.llm.templates_search import TEMPLATES
 from vera_shared.memory.model import memory_chat
 from vera_shared.search_client import SEARCH_DEADLINE_S
@@ -40,7 +40,7 @@ from brain_search.agent_tools import (
     load_remote_tool_specs,
 )
 from brain_search.evidence import evidence_excerpt
-from brain_search.prompt_messages import data_tag, owner_message, system_message
+from brain_search.prompt_messages import data_tag, masked, owner_message, system_message
 from brain_search.query_parse import TZ_OFFSET_H
 
 log = logging.getLogger(__name__)
@@ -156,9 +156,9 @@ async def run_agent(
         f"Текущее время: {utc_naive_now().isoformat()}Z, местный часовой пояс UTC{TZ_OFFSET_H:+d}.",
     )
     tag = data_tag()
-    found = (f"{history_block}"
-             f"### Начальный контекст из БД событий (top-K FTS):\n{initial_context}\n\n"
-             f"{evidence.context()}")
+    found = (f"{masked(history_block)}"
+             f"### Начальный контекст из БД событий (top-K FTS):\n{masked(initial_context)}\n\n"
+             f"{masked(evidence.context())}")
     ask_json = (("Используй только action='answer'. " if evidence.text else "")
                 + "Верни СТРОГО JSON для текущего шага. Только JSON, без префиксов.")
 
@@ -175,7 +175,7 @@ async def run_agent(
         if transcript:
             data += "\n\n### История твоих шагов и наблюдений:\n"
             for t in transcript:
-                data += f"\n{t['role']}: {t['content']}\n"
+                data += f"\n{t['role']}: {masked(t['content'])}\n"
             tail += (
                 "\nСледующий шаг — снова СТРОГО ОДИН JSON. Если уже знаешь "
                 "ответ — action='answer'."
@@ -185,7 +185,7 @@ async def run_agent(
 
         try:
             raw, meta = await asyncio.wait_for(ask(
-                messages=[system, owner_message(user_query, data, tag, tail)],
+                messages=[system, owner_message(user_query, MaskedText(data), tag, tail)],
                 response_format={"type": "json_object"},
                 max_tokens=1200,
                 temperature=0.2,
