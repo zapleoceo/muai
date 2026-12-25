@@ -13,9 +13,11 @@ from __future__ import annotations
 
 from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal
+from types import ModuleType
 from typing import Any
 
 from sqlalchemy import Numeric, bindparam, text
+from vera_shared.agent_runtime import prompt
 from vera_shared.db.engine import get_session
 from vera_shared.events.visibility import not_hidden_sql
 from vera_shared.money.finance_scope import finance_scope
@@ -34,6 +36,10 @@ def naive(at: Any) -> Any:
 
 def rows(result: Any) -> list[dict[str, Any]]:
     return [{k: naive(v) for k, v in dict(r).items()} for r in result.mappings()]
+
+
+def prompt_runtime() -> ModuleType:
+    return prompt
 
 
 # --- V2: денежные факты событий (098) ---------------------------------------------------------
