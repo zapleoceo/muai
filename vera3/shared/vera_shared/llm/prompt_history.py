@@ -26,7 +26,9 @@ def template_state(body: dict | None, template: str) -> str:
 
 def inherited_base(body: dict | None, prompt: str, template: str) -> str | None:
     """An ordinary edit keeps its origin, so saving a typo fix does not hide a newer template."""
-    return fingerprint(template) if body is None or prompt == template else body.get("base")
+    if body is None or template in (prompt, body["prompt"]):
+        return fingerprint(template)
+    return body.get("base")
 
 
 async def record(db: AsyncSession, kind: str, key: str, body: dict, template: str, action: str) -> None:

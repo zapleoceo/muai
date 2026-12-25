@@ -128,7 +128,7 @@ async def save_combined(role: str, agent: str, text: str, role_version: int, too
     async with get_session() as db:
         rows = await db.execute(select(Document.kind, Document.body).where(
             ((Document.kind == KIND) & (Document.id == agent))
-            | ((Document.kind == ROLE_KIND) & (Document.id == role))).with_for_update())
+            | ((Document.kind == ROLE_KIND) & (Document.id == role))).order_by(Document.kind).with_for_update())
         current = dict(rows.all())
         common = _role(role, current.get(ROLE_KIND))
         tool = _entry(agent, current.get(KIND))
@@ -215,7 +215,9 @@ async def _save(kind: str, agent: str, prompt: str, expected_version: int, sessi
         raise ValueError("Invalid prompt")
     template = template_of(kind, agent)
     async with (nullcontext(session) if session is not None else get_session()) as db:
-        stored = await db.scalar(select(Document.body).where(Document.kind == kind, Document.id == agent))
+        # Always the prompt row first, then its history: save_combined already holds the row here.
+        stored = await db.scalar(select(Document.body).where(
+            Document.kind == kind, Document.id == agent).with_for_update())
         if (stored["version"] if stored else 0) != expected_version:
             raise RuntimeError("Prompt changed")
         if base == INHERIT:

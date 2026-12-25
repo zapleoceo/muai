@@ -40,6 +40,14 @@ async def test_new_template_is_reported_but_changes_nothing_until_the_choice(sql
     assert (await ar.get_agent("translate"))["template_state"] == "changed"
 
 
+async def test_text_adopted_by_the_code_becomes_the_base_of_the_next_edit(sqlite_db, monkeypatch):
+    _release(monkeypatch, "Код 1")
+    await ar.save_prompt("translate", "Моё", 0)
+    _release(monkeypatch, "Моё")
+    assert (await ar.save_prompt("translate", "Моё, точнее", 1))["template_state"] == "current"
+    assert (await choice.compare_prompt("tool", "translate"))["base"] == "Моё"
+
+
 async def test_keeping_the_text_accepts_the_template_until_the_next_one(sqlite_db, monkeypatch):
     _release(monkeypatch, "Код 1")
     await ar.save_prompt("translate", "Моё", 0)
