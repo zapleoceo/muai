@@ -1,5 +1,6 @@
-/** «Wiki»: темы, страница темы и поиск. У каждого факта есть кнопка источника, она открывает событие. */
-import { api, box, button, errorPanel, fill, h, number, stamp, sub, tag } from "../kit.js";
+/** «Wiki»: темы, страница темы, поиск и отдельный список непроверенного. У каждого факта есть кнопка источника, она открывает событие. */
+import { api, box, button, errorPanel, fill, h, number, stamp, sub, tag, toast } from "../kit.js";
+import { candidatesView } from "./vera-wiki-candidates.js";
 import { eventWindow } from "./vera-event.js";
 
 /** «1 факт», «3 факта», «7 фактов». */
@@ -16,7 +17,8 @@ export function wikiView(root, { open } = {}) {
   const list = h("ul", { class: "rows wiki-topics" });
   const more = h("div", {});
   const left = h("p", { class: "muted wiki-left" });
-  const contents = box("stack", box("toolbar wiki-find", text, kind), note, list, more, left);
+  const unverified = button("Непроверенные", () => review(), "plain");
+  const contents = box("stack", box("toolbar wiki-find", text, kind, unverified), note, list, more, left);
   const page = box("stack wiki-page");
   page.hidden = true;
   const rest = box("wiki-more");
@@ -24,14 +26,26 @@ export function wikiView(root, { open } = {}) {
   let listTurn = 0;
   let topicTurn = 0;
   let topicKey = null;
+  let candidates = null;
 
   const sourceButton = (source) => button(`${source.title}, ${stamp(source.occurred_at)}`,
     () => eventWindow(source.event_id, (entity) => open?.("vera-people", { focus: entity })), "text wiki-source", "links");
 
+  /** Ошибочно подтверждённое уходит со страницы в «Непроверенные» → «Отклонённые». */
+  const recall = (item) => button("Отозвать", async (event) => {
+    const line = event.target.closest("li");
+    try {
+      await api("vera/wiki-candidates", { fact: item.fact, version: item.version, confirm: false });
+      toast("Факт отозван, он в отклонённых");
+      line.remove();
+      if (!page.querySelector(".wiki-facts > li")) { back(); load(); }
+    } catch (error) { toast(error.message); }
+  }, "plain");
+
   const fact = (item) => h("li", {},
     box("wiki-head", h("b", {}, item.label), item.other && button(item.other.title, () => show(item.other.key), "text"),
       item.status && tag(item.status, item.status === "подтверждён" ? "good" : "neutral")),
-    item.text && h("p", {}, item.text), sourceButton(item.source));
+    item.text && h("p", {}, item.text), sourceButton(item.source), item.fact && recall(item));
 
   const topicRow = (topic) => h("li", {},
     h("button", { type: "button", class: "row-link", onclick: () => show(topic.key) },
@@ -74,10 +88,21 @@ export function wikiView(root, { open } = {}) {
 
   function back() {
     topicKey = null;
+    candidates = null;
     topicTurn += 1;
     page.hidden = true;
     contents.hidden = false;
     text.focus({ preventScroll: true });
+  }
+
+  function review() {
+    topicTurn += 1;
+    contents.hidden = true;
+    page.hidden = false;
+    const leave = button("Все темы", () => { back(); load(); }, "plain wiki-back");
+    candidates = candidatesView(leave, sourceButton);
+    page.replaceChildren(...candidates.nodes);
+    candidates.load();
   }
 
   async function show(key, offset = 0) {
@@ -116,7 +141,7 @@ export function wikiView(root, { open } = {}) {
   root.replaceChildren(h("div", { class: "page vera-page" }, h("h1", {}, "Wiki"), contents, page));
   load();
   return {
-    refresh: ({ keepInput = true } = {}) => keepInput ? true : topicKey ? show(topicKey) : load(),
+    refresh: ({ keepInput = true } = {}) => keepInput ? true : candidates ? candidates.load() : topicKey ? show(topicKey) : load(),
     dispose: () => clearTimeout(timer),
   };
 }
