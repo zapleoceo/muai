@@ -37,11 +37,12 @@ async def _seed() -> None:
 async def test_topics_topic_source_and_search(served, chromium, width, dark):
     await _seed()
     page, problems = await open_console(chromium, served, width)
-    await page.evaluate("dark => document.body.classList.toggle('dark', dark)", dark)
     theme = "dark" if dark else "light"
     await go(page, "vera", "vera-wiki")
     view = pane(page, "vera-wiki")
     await view.get_by_text("3 темы", exact=True).wait_for()
+    await page.evaluate("dark => document.body.classList.toggle('dark', dark)", dark)
+    assert await page.evaluate("getComputedStyle(document.body).colorScheme") == theme
     await view.get_by_text("Без исходного события: 1.").wait_for()
     await shot(page, f"wiki-list-{width}-{theme}")
     await view.get_by_role("button", name=re.compile("^Анна Примерова")).click()
