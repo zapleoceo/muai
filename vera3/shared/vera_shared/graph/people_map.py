@@ -1,7 +1,7 @@
-"""Карта людей вокруг одного человека: кольцо — насколько близок, круг — откуда знакомы.
+"""Карта людей вокруг одного человека: кольцо — как часто и недавно общаются, круг — что у них общего.
 
-Близость считается по дням общения из `pair_stats`, а не по числу упоминаний: чужое имя в
-новости человека не приближает. Ничего не пишет.
+Близость — расчёт по дням общения из `pair_stats`, а не факт отношений и не число упоминаний:
+чужое имя в новости человека не приближает. Ничего не пишет.
 """
 from __future__ import annotations
 
@@ -19,7 +19,7 @@ from vera_shared.timeutil import utc_naive_now
 #: Слои личной сети по Данбару: место в списке и сколько дней общения нужно не меньше.
 RINGS: tuple[tuple[int, float], ...] = ((5, 10.0), (15, 5.0), (50, 2.0), (150, 0.5))
 OUTER_RING = len(RINGS)
-#: Родные не дальше третьего кольца, даже если переписываетесь редко.
+#: Родные не дальше третьего кольца, даже если переписываетесь редко; место тогда не по общению (`lifted`).
 FAMILY_RING = 2
 #: День в общем чате — половина дня личного разговора; год молчания делит близость пополам.
 SHARED_DAY = 0.5
@@ -27,7 +27,7 @@ HALF_LIFE_DAYS = 365.0
 MAX_CIRCLES = 8
 #: Столько близости должно набраться у ещё не распределённых людей группы.
 MIN_CIRCLE = 3
-FAMILY, COLLEAGUES, FRIENDS, OTHER = "Семья", "Коллеги", "Друзья", "Остальные"
+FAMILY, COLLEAGUES, FRIENDS, OTHER = "Семья", "Коллеги", "Друзья", "Другие люди"
 PROJECT_NAMES = {"itstep": "IT STEP", "veranda": "Veranda"}
 _FAMILY_ROLES = frozenset({"spouse_of", "parent_of"})
 _ROLE_CIRCLES = ((COLLEAGUES, frozenset({"coworker_of", "boss_of", "co_founder_of"})),
@@ -60,7 +60,7 @@ def assign_circles(rings: Mapping[int, int], roles: Mapping[int, set[str]],
     """Названия кругов и номер круга у каждого человека; один человек — один круг.
 
     Порядок: семья, рабочие проекты, общие группы (сначала та, что объясняет больше близких),
-    затем роль. Не попавшие никуда — последний круг «Остальные»."""
+    затем роль. Не попавшие никуда — последний круг «Другие люди»."""
     free, names = set(rings), []
     assign: dict[int, int] = {}
 
@@ -95,20 +95,20 @@ def assign_circles(rings: Mapping[int, int], roles: Mapping[int, set[str]],
     return names, assign
 
 
-async def people_map(center_id: int) -> dict[str, Any]:
-    """Люди, с кем `center_id` общался или связан ролью, самые близкие первыми."""
+async def people_map(center_id: int, owner_id: int | None = None) -> dict[str, Any]:
+    """Люди, с кем `center_id` общался или связан ролью; первыми те, с кем общение чаще и недавнее."""
     now = utc_naive_now()
     stats, conns = await asyncio.gather(partner_stats(center_id), connections_by_partner(center_id))
     ids = sorted({i for i, st in stats.items() if st.active_days > 0} | set(conns))
-    people, projects, groups = await asyncio.gather(map_people(ids), project_people(ids), group_people(ids))
+    people, projects, groups = await asyncio.gather(
+        map_people(ids), project_people(ids, center_id, owner_id), group_people(ids, center_id))
     empty = PairStats()
     score = {i: closeness(stats.get(i, empty), now) for i in people}
     order = sorted(people, key=lambda i: (-score[i], i))
     roles = {i: _roles(conns.get(i)) for i in people}
     rings = {i: ring_of(place, score[i]) for place, i in enumerate(order)}
-    for i in people:
-        if roles[i] & _FAMILY_ROLES:
-            rings[i] = min(rings[i], FAMILY_RING)
+    lifted = {i for i in people if roles[i] & _FAMILY_ROLES and rings[i] > FAMILY_RING}
+    rings.update(dict.fromkeys(lifted, FAMILY_RING))
     known = set(people)
     names, circle = assign_circles(rings, roles, {k: v & known for k, v in projects.items()},
                                    {k: v & known for k, v in groups.items()})
@@ -116,7 +116,7 @@ async def people_map(center_id: int) -> dict[str, Any]:
     for i in sorted(order, key=lambda i: rings[i]):
         st, conn = stats.get(i, empty), conns.get(i)
         rows.append({"id": i, "name": people[i].name, "username": people[i].username,
-                     "ring": rings[i], "circle": circle[i], "days": st.active_days,
+                     "ring": rings[i], "lifted": i in lifted, "circle": circle[i], "days": st.active_days,
                      "first_at": st.first_at.date().isoformat() if st.first_at else None,
                      "last_at": st.last_at.date().isoformat() if st.last_at else None,
                      "role": _role(conn, center_id)})

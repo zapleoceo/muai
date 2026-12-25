@@ -97,8 +97,9 @@ async def test_map_answers_who_is_close_and_from_where(served, chromium, width):
     assert int(await area.get_attribute("data-people")) == len(data["people"])
     assert int(await area.get_attribute("data-named")) >= 5
     assert await view.locator(".vera-map-chip").count() == len(data["circles"])
-    await view.get_by_role("heading", name="Кто ближе всех").wait_for()
+    await view.get_by_role("heading", name="Ближе всех по общению").wait_for()
     await view.locator(".vera-map-near", has_text=data["people"][0]["name"]).first.wait_for()
+    await view.get_by_text("Это расчёт, а не оценка отношений").wait_for()
     assert await no_sideways_scroll(page)
     content = window(page, "vera").locator(".content")
     assert await content.evaluate("e => e.scrollWidth <= e.clientWidth + 2")
@@ -128,7 +129,7 @@ async def test_click_neighbour_and_return(served, chromium):
         await view.get_by_role("button", name="Назад", exact=True).click()
         await view.get_by_role("heading", name=name, level=2).wait_for()
     await view.get_by_role("button", name="Назад", exact=True).click()
-    await view.get_by_role("heading", name="Кто ближе всех").wait_for()
+    await view.get_by_role("heading", name="Ближе всех по общению").wait_for()
     assert await view.get_by_role("button", name="Назад", exact=True).is_hidden()
     assert problems == []
 
@@ -150,7 +151,7 @@ async def test_keyboard_walks_opens_and_returns(served, chromium):
     await view.get_by_role("heading", name=second, level=1).wait_for()
     await page.keyboard.press("Escape")
     await page.keyboard.press("Escape")
-    await view.get_by_role("heading", name="Кто ближе всех").wait_for()
+    await view.get_by_role("heading", name="Ближе всех по общению").wait_for()
     assert await window(page, "vera").is_visible() and len(centers) == 3
     await page.keyboard.press("0")  # показ выбранного мог приблизить карту: отсчёт — от всей карты
     await still(page)
@@ -195,7 +196,7 @@ async def test_two_quick_steps_back_while_the_map_is_on_its_way(served, chromium
         await (back.click() if by == "button" else page.keyboard.press("Escape"))
     await view.get_by_text("Загрузка…").first.wait_for()
     held[""].set()
-    await view.get_by_role("heading", name="Кто ближе всех").wait_for()
+    await view.get_by_role("heading", name="Ближе всех по общению").wait_for()
     await owner_map_is_whole(page, view, data)
     assert await back.is_hidden() and centers == ["", str(person["id"]), ""]
     assert problems == []
@@ -279,7 +280,7 @@ async def test_back_passes_a_merged_person_at_the_first_press(served, chromium):
     merge_away(first, data, merged)
     await back.click()  # позади второго человека только шаги первого, которого больше нет
     await owner_map_is_whole(page, view, data)
-    await view.get_by_role("heading", name="Кто ближе всех").wait_for()
+    await view.get_by_role("heading", name="Ближе всех по общению").wait_for()
     assert await back.is_hidden() and centers[-2:] == [str(first["id"]), ""]
 
 
@@ -292,7 +293,7 @@ async def test_merged_centre_returns_to_the_owner(served, chromium):
     merge_away(person, data, merged)
     await window(page, "vera").get_by_role("button", name="Обновить раздел", exact=True).click()
     await owner_map_is_whole(page, view, data)
-    await view.get_by_role("heading", name="Кто ближе всех").wait_for()
+    await view.get_by_role("heading", name="Ближе всех по общению").wait_for()
     assert await view.get_by_role("button", name="Назад", exact=True).is_hidden()
     assert centers == ["", str(person["id"]), str(person["id"]), ""]
 

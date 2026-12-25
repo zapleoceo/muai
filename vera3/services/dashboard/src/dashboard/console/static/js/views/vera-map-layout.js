@@ -82,7 +82,7 @@ function fillRows(sector, members, ring, start, place, even = false) {
 }
 
 /** @param {{id:number, ring:number, circle:number}[]} people по убыванию близости
-    @param {number} [other] номер круга «Остальные» */
+    @param {number} [other] номер круга «Другие люди» */
 export function orbitLayout(people, other = -1) {
   const isDust = p => p.ring === FAR && p.circle === other;
   const placed = people.filter(p => !isDust(p)), dust = people.filter(isDust);

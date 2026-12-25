@@ -82,7 +82,7 @@ async def vera_people_map(center: EntityId | None = None) -> dict[str, Any]:
         if center:
             raise HTTPException(404, "Человек не найден")
         return {"center": None, "owner_id": None, "people": [], "circles": []}
-    data = await people_map(person.id)
+    data = await people_map(person.id, owner["owner_id"])
     photos = await available_avatar_ids([person.id, *(p["id"] for p in data["people"])])
     for row in data["people"]:
         row["has_avatar"] = row["id"] in photos

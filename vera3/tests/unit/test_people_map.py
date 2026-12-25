@@ -9,6 +9,7 @@ from dashboard.auth import OWNER_ID
 from dashboard.console.vera.gate import PREFIX
 from vera_shared.db.engine import get_session
 from vera_shared.db.models import ProjectMembershipRow
+from vera_shared.db.models_graph_entities import MembershipRow
 from vera_shared.db.models_graph_relations import PairStatsRow
 from vera_shared.graph import repo
 from vera_shared.graph.pair_stats import PairStats, ordered
@@ -82,6 +83,7 @@ async def test_map_endpoint_centers_on_owner_and_on_anyone(sqlite_db):
     await repo.upsert_relationship(subject_entity_id=owner, object_entity_id=role, predicate="coworker_of", confidence=0.9)
     await repo.upsert_relationship(subject_entity_id=owner, object_entity_id=group, predicate="works_at", confidence=0.9)
     async with get_session() as s:
+        s.add(ProjectMembershipRow(project="veranda", kind="chat", key="500", source="test"))
         s.add(ProjectMembershipRow(project="veranda", kind="person", key="11", source="test"))
         await s.commit()
     async with client(console_app()) as c:
@@ -95,6 +97,53 @@ async def test_map_endpoint_centers_on_owner_and_on_anyone(sqlite_db):
         around = (await c.get(f"{PREFIX}/people/map", params={"center": far})).json()
         assert around["center"]["id"] == far and {p["id"] for p in around["people"]} == {owner, near}
         assert (await c.get(f"{PREFIX}/people/map", params={"center": 999})).status_code == 404
+
+
+async def _circles(center: int, owner: int) -> dict[str, set[str]]:
+    data = await people_map(center, owner)
+    return {c["name"]: {p["name"] for p in data["people"] if p["circle"] == n} for n, c in enumerate(data["circles"])}
+
+
+@pytest.mark.asyncio
+async def test_circle_is_a_chat_or_project_only_when_the_centre_is_in_it(sqlite_db):
+    """Трое пишут центру порознь и сидят в чате и проекте, где центра нет: общим это называть нельзя."""
+    owner, center = await _person("Лев Примеров", str(OWNER_ID)), await _person("Арва Ветров", "11")
+    names = {"Орсо Лунёв", "Нелла Норкин", "Мирон Уткин"}
+    friends = [await _person(name, str(20 + n)) for n, name in enumerate(sorted(names))]
+    group = await repo.upsert_entity(type="group", name="Двор", source="telegram", identifier="chat:5")
+
+    async def join(*rows) -> None:
+        async with get_session() as s:
+            s.add_all(rows)
+            await s.commit()
+
+    for friend in friends:
+        await _contact(center, friend, 30)
+        await _contact(owner, friend, 30)
+    await join(*(MembershipRow(parent_entity_id=group, child_entity_id=f, source="telegram") for f in friends))
+    assert await _circles(center, owner) == await _circles(owner, owner) == {OTHER: names}
+    await join(MembershipRow(parent_entity_id=group, child_entity_id=center, source="telegram", is_current=False))
+    assert await _circles(center, owner) == {OTHER: names}  # вышел из чата
+    await join(MembershipRow(parent_entity_id=group, child_entity_id=owner, source="telegram"))
+    assert await _circles(owner, owner) == {"Двор": names} and await _circles(center, owner) == {OTHER: names}
+
+    await join(*(ProjectMembershipRow(project="veranda", kind="person", key=str(20 + n), source="test") for n in range(3)),
+               ProjectMembershipRow(project="veranda", kind="chat", key="500", source="test"))
+    assert await _circles(owner, owner) == {"Veranda": names}  # чаты проектов — из диалогов владельца
+    assert await _circles(center, owner) == {OTHER: names}
+    await join(ProjectMembershipRow(project="veranda", kind="person", key="11", source="test"))
+    assert await _circles(center, owner) == {"Veranda": names}
+
+
+@pytest.mark.asyncio
+async def test_relatives_stay_near_and_are_marked_as_not_ranked_by_contact(sqlite_db):
+    owner, kin = await _person("Лев Примеров", str(OWNER_ID)), await _person("Арва Ветров", "11")
+    await repo.upsert_relationship(subject_entity_id=owner, object_entity_id=kin, predicate="spouse_of", confidence=0.9)
+    row = (await people_map(owner, owner))["people"][0]
+    assert (row["ring"], row["lifted"]) == (2, True)
+    await _contact(owner, kin, 40)
+    row = (await people_map(owner, owner))["people"][0]
+    assert (row["ring"], row["lifted"]) == (0, False)
 
 
 @pytest.mark.asyncio

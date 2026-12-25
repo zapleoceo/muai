@@ -1,4 +1,7 @@
-"""Чтение для карты людей (`people_map`): имена, рабочие проекты и небольшие общие группы. Только SELECT."""
+"""Чтение для карты людей (`people_map`): имена, рабочие проекты и небольшие группы. Только SELECT.
+
+Проект и группа берутся, только если в них есть сам центр карты: чужой чат трёх собеседников
+не говорит, что их что-то связывает с центром."""
 from __future__ import annotations
 
 from typing import NamedTuple
@@ -28,8 +31,11 @@ async def map_people(ids: list[int]) -> dict[int, MapPerson]:
     return {r[0]: MapPerson(r[1], r[2]) for r in rows}
 
 
-async def project_people(ids: list[int]) -> dict[str, set[int]]:
-    """Рабочий проект → люди из `ids`, писавшие в его чатах (`project_membership`)."""
+async def project_people(ids: list[int], center_id: int, owner_id: int | None) -> dict[str, set[int]]:
+    """Рабочий проект центра → люди из `ids`, писавшие в его чатах (`project_membership`).
+
+    Владельца среди людей проекта нет намеренно: чаты проектов взяты из его собственных диалогов,
+    поэтому он участвует в каждом проекте, у которого есть чат."""
     if not ids:
         return {}
     async with get_session() as s:
@@ -37,16 +43,20 @@ async def project_people(ids: list[int]) -> dict[str, set[int]]:
             text("SELECT pm.project, a.entity_id FROM entity_aliases a "
                  "JOIN project_membership pm ON pm.kind = 'person' "
                  "AND a.identifier = 'user:' || pm.key "
-                 "WHERE a.source = 'telegram' AND a.entity_id IN :ids")
-            .bindparams(bindparam("ids", expanding=True)), {"ids": ids})).all()
+                 "WHERE a.source = 'telegram' AND a.entity_id IN :ids AND pm.project IN ("
+                 "  SELECT own.project FROM project_membership own "
+                 "  WHERE (:is_owner AND own.kind = 'chat') OR (own.kind = 'person' AND 'user:' || own.key IN ("
+                 "    SELECT identifier FROM entity_aliases WHERE source = 'telegram' AND entity_id = :center)))")
+            .bindparams(bindparam("ids", expanding=True)),
+            {"ids": ids, "center": center_id, "is_owner": center_id == owner_id})).all()
     out: dict[str, set[int]] = {}
     for project, entity_id in rows:
         out.setdefault(project, set()).add(entity_id)
     return out
 
 
-async def group_people(ids: list[int]) -> dict[tuple[int, str], set[int]]:
-    """Небольшая группа (номер, название) → её текущие участники из `ids`."""
+async def group_people(ids: list[int], center_id: int) -> dict[tuple[int, str], set[int]]:
+    """Небольшая группа центра (номер, название) → её текущие участники из `ids`."""
     if not ids:
         return {}
     async with get_session() as s:
@@ -54,10 +64,11 @@ async def group_people(ids: list[int]) -> dict[tuple[int, str], set[int]]:
             text("SELECT g.id, g.name, m.child_entity_id FROM memberships m "
                  "JOIN entities g ON g.id = m.parent_entity_id "
                  "WHERE m.is_current AND m.child_entity_id IN :ids AND m.parent_entity_id IN ("
-                 "  SELECT parent_entity_id FROM memberships WHERE is_current "
+                 "  SELECT parent_entity_id FROM memberships WHERE is_current AND parent_entity_id IN ("
+                 "    SELECT parent_entity_id FROM memberships WHERE is_current AND child_entity_id = :center) "
                  "  GROUP BY parent_entity_id HAVING COUNT(*) BETWEEN :low AND :high)")
             .bindparams(bindparam("ids", expanding=True)),
-            {"ids": ids, "low": GROUP_MIN, "high": GROUP_MAX})).all()
+            {"ids": ids, "center": center_id, "low": GROUP_MIN, "high": GROUP_MAX})).all()
     out: dict[tuple[int, str], set[int]] = {}
     for group_id, name, entity_id in rows:
         out.setdefault((group_id, name), set()).add(entity_id)

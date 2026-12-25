@@ -1,7 +1,10 @@
-/** Слова для карты людей: кольца, давность, краткое имя. */
+/** Слова для карты людей: кольца, давность, краткое имя. Кольцо — расчёт по общению, а не оценка отношений. */
 import { plural } from "../ui.js";
 
-export const RING_NAMES = ["Самые близкие", "Близкие", "Хорошо знакомы", "Знакомы", "Редко общаетесь"];
+export const RING_NAMES = ["Чаще всего", "Часто", "Регулярно", "Иногда", "Редко"];
+/** Родных карта держит ближе, чем вышло бы по переписке: о частоте общения их место не говорит. */
+export const KIN_NAME = "Родные, переписки мало";
+export const ringText = person => person.lifted ? KIN_NAME : `Общение: ${RING_NAMES[person.ring].toLowerCase()}`;
 export const typeNames = { person: "Человек", group: "Группа", supergroup: "Группа", channel: "Канал",
   organization: "Организация", project: "Проект" };
 const DAY = 86400000;
@@ -33,5 +36,5 @@ export function shortName(name) {
 }
 
 /** Одна строка о человеке для подсказки и для чтения с экрана. */
-export const summary = (person, circle) => [RING_NAMES[person.ring], circle,
+export const summary = (person, circle) => [ringText(person), circle,
   person.days > 0 && daysText(person.days), agoText(person.last_at)].filter(Boolean).join(" · ");

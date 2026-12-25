@@ -11,7 +11,7 @@ FIRST = ("Арва Белан Вирта Гальт Дорея Ельмо Жан
          "Рунар Селия Тарен Ульма Фарид Хелин Цвета Шанти Эйвар Юнона Ярис").split()
 LAST = ("Абрикосов Березняк Ветров Горицвет Дубравин Ежевикин Журавель Зимородок Иволгин Кедров Лунёв "
         "Мятный Норкин Облаков Перелесок Рябинин Снегирь Тополёв Уткин Филинов").split()
-CIRCLES = ("Семья", "Кафе у моря", "Академия", "Йога по утрам", "Старый двор", "Коллеги", "Друзья", "Остальные")
+CIRCLES = ("Семья", "Кафе у моря", "Академия", "Йога по утрам", "Старый двор", "Коллеги", "Друзья", "Другие люди")
 #: Сколько людей каждого круга в каждом кольце; порядок колонок — `CIRCLES`.
 RINGS = ((1, 3, 1, 0, 0, 0, 0, 0), (1, 4, 3, 0, 0, 1, 1, 0), (3, 8, 15, 1, 1, 4, 2, 6),
          (0, 22, 21, 3, 5, 13, 2, 34), (0, 67, 58, 2, 1, 145, 55, 686))
@@ -30,11 +30,11 @@ def people_map() -> dict[str, Any]:
             last = today - timedelta(days=int(rng.random() ** 2 * AGE[ring]))
             people.append({
                 "id": n + 1, "name": f"{FIRST[n * 7 % 26]} {LAST[(n * 11 + n // 20) % 20]}", "username": None,
-                "ring": ring, "circle": circle, "days": max(1, int(DAYS[ring] * (0.6 + rng.random() * 0.8))),
+                "ring": ring, "lifted": False, "circle": circle, "days": max(1, int(DAYS[ring] * (0.6 + rng.random() * 0.8))),
                 "first_at": (last - timedelta(days=400)).isoformat(), "last_at": last.isoformat(),
                 "role": "работает с" if circle in (1, 2, 5) else None, "has_avatar": n < 40 and n % 3 != 1})
     return {"owner_id": OWNER, "center": {"id": OWNER, "name": "Лев Примеров", "has_avatar": False}, "people": people,
-            "circles": [{"name": name, "count": sum(p["circle"] == i for p in people), "other": name == "Остальные"}
+            "circles": [{"name": name, "count": sum(p["circle"] == i for p in people), "other": name == "Другие люди"}
                         for i, name in enumerate(CIRCLES)]}
 
 

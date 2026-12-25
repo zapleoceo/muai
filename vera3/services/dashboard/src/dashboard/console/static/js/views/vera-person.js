@@ -2,7 +2,7 @@
 import { api, box, button, fill, form, h, label, modal, select, span, stamp, sub, tool } from "../kit.js";
 import { eventWindow } from "./vera-event.js";
 import { finished, mergeDialog } from "./vera-merge.js";
-import { agoText, dateText, daysText, RING_NAMES, typeNames } from "./vera-map-text.js";
+import { agoText, dateText, daysText, ringText, typeNames } from "./vera-map-text.js";
 
 const roleName = (r) => `${r.label || r.predicate}${r.source === "history" ? " (из переписки)"
   : r.inferred ? (r.support ? " (+ общение)" : " (выведено)") : ""}`;
@@ -54,7 +54,7 @@ function connection(card, conn, focus, done) {
 /** Когда общались: сводка из карты, без чтения событий. */
 function contact(known) {
   return box("vera-person-contact",
-    box("toolbar", span(known.circleName, "tag"), span(RING_NAMES[known.ring], "tag"), known.role && span(known.role, "tag")),
+    box("toolbar", span(known.circleName, "tag"), span(ringText(known), "tag"), known.role && span(known.role, "tag")),
     known.last_at ? h("p", {}, h("b", {}, "Последний раз " + agoText(known.last_at)), sub(
       `${daysText(known.days)}, с ${dateText(known.first_at || known.last_at)} по ${dateText(known.last_at)}`))
       : sub("Прямой переписки нет, связь известна из упоминаний."));

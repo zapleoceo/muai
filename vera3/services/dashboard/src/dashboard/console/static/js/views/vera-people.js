@@ -3,7 +3,7 @@ import { api, box, button, h, sub, tabs } from "../kit.js";
 import { plural } from "../ui.js";
 import { createMap } from "./vera-map.js";
 import { circleTokens } from "./vera-map-paint.js";
-import { agoText, RING_NAMES } from "./vera-map-text.js";
+import { agoText, KIN_NAME, RING_NAMES } from "./vera-map-text.js";
 import { peopleSearch } from "./vera-people-search.js";
 import { showPerson } from "./vera-person.js";
 
@@ -161,11 +161,11 @@ export function peopleView(root) {
   /** Никто не выбран: те же близкие словами — ответ без карты и для чтения с экрана. */
   function overview({ circle }) {
     const shown = data.people.filter(p => circle === null || p.circle === circle).slice(0, NEAREST_SHOWN);
-    const parts = RING_NAMES.flatMap((name, ring) => {
-      const near = shown.filter(p => p.ring === ring);
+    const parts = [...RING_NAMES, KIN_NAME].flatMap((name, ring) => {
+      const near = shown.filter(p => (p.lifted ? RING_NAMES.length : p.ring) === ring);
       return near.length ? [h("h3", {}, name), h("ul", { class: "rows" }, ...near.map(personButton))] : [];
     });
-    return box("vera-person", h("h2", {}, circle === null ? "Кто ближе всех" : data.circles[circle].name), ...parts);
+    return box("vera-person", h("h2", {}, circle === null ? "Ближе всех по общению" : data.circles[circle].name), ...parts);
   }
 
   function paintPanel(next) {
@@ -193,7 +193,7 @@ export function peopleView(root) {
   const stage = box("vera-map-frame", map.element, note);
   const blank = box("vera-map-empty", "Здесь появятся люди, с которыми есть переписка или записанная связь.");
   blank.hidden = true;
-  note.append(periods, h("span", {}, "Чем ближе к центру, тем чаще и недавнее общение. Бледные точки — давно не общались."));
+  note.append(periods, h("span", {}, "Чем ближе к центру, тем чаще и недавнее переписка. Это расчёт, а не оценка отношений. Бледные точки — давно не общались."));
   root.replaceChildren(h("div", { class: "page vera-map-page" },
     box("vera-map-header", back, box("vera-map-title", title, status), home, search),
     circles,
