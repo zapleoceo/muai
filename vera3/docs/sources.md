@@ -1,6 +1,21 @@
 # Sources (ingestors)
 
-Each source has its own container and writes to the same `events` table.
+Every source writes to the same `events` table. Telegram, Gmail, Slack,
+WhatsApp and Zalo have their own container (`infra/docker-compose.yml`);
+`voice`, `dot`, `claude_chat`, `vera_chat` and `vera_memory` have none and
+arrive through the gateway.
+
+| Source | Container | Path into `events` |
+|---|---|---|
+| telegram | `vera3-ingestor-telegram` | `insert_events()` (`ingestor_telegram/userbot.py`) |
+| gmail | `vera3-ingestor-gmail` | `insert_events()` (`ingestor_gmail/poller.py`) |
+| slack | `vera3-ingestor-slack` | `insert_events()` (`ingestor_slack/store.py`) |
+| whatsapp | `vera3-ingestor-whatsapp` | `POST /event/whatsapp` (`ingestor-whatsapp/delivery.mjs`) |
+| zalo | `vera3-ingestor-zalo` | `POST /event/zalo` (`ingestor-zalo/delivery.mjs`) |
+| vera_chat | `vera3-bot-telegram` | `POST /event/vera_chat` (`bot_telegram/brain.py`) |
+| voice | — (listener on the laptop) | `POST /v1/voice/session` |
+| dot, claude_chat | — | `POST /event/<source>` |
+| vera_memory, claude | — | only `POST /v1/memory/remember`; `/event/…` refuses them |
 
 ## Ядро ингестора — `vera_shared.ingest`
 
@@ -21,8 +36,10 @@ Each source has its own container and writes to the same `events` table.
 них не реализовывал ни один ингестор; этот же файл при этом велел новому
 источнику реализовать первую. Все три удалены (миграция 023).
 
-**Записывают событие через ядро, а не через шлюз.** `gateway /event/<source>`
-остаётся для вебхуков и записей бота (`vera_chat`); ингесторы пишут
+**Python-ингесторы записывают событие через ядро, а не через шлюз.**
+`gateway /event/<source>` остаётся для вебхуков, записей бота (`vera_chat`),
+Node-ингесторов WhatsApp и Zalo (у них нет доступа к базе) и внешних
+отправителей (`dot`, `claude_chat`); telegram, gmail и slack пишут
 `insert_events()`. Раньше каждый носил свою копию дедупа — `SELECT … IN (:ids)`
 плюс `s.add()`, то есть check-then-insert. У gmail это была реальная гонка:
 `scripts/gmail_backfill.py` вставляет тем же способом и ходит параллельно
@@ -516,6 +533,13 @@ FROM sample
 Ключ дедупликации — хэш аккаунта, чата и номера сообщения. Автор — алиас `(zalo, user:<id>)`.
 Подробности, риск и отключение: [zalo-personal.md](zalo-personal.md).
 
+## whatsapp
+
+Личный WhatsApp: `vera3-ingestor-whatsapp` на Baileys (Node), события через
+`POST /event/whatsapp`, состояние подключения — `POST /event/whatsapp/status`
+(`gateway/events.py`). Медиа media-worker читает через сокет `wa_control`.
+Подробности: [owner-inbox.md](owner-inbox.md), [event-money.md](event-money.md).
+
 ## voice (ноутбук)
 
 - Контейнера нет: приём в gateway — `POST /v1/voice/session` (см. `api.md`).
@@ -747,8 +771,9 @@ Migration that backfills both fields + the content_text prefix:
 6. `vera3/scripts/ci_install.sh` — `pip install -e` (единственный список
    зависимостей CI; `PYTHONPATH` у тестов задаёт `tests/unit/conftest.py`). Забудешь — тесты источника не запустятся, а гейт покрытия при
    этом пройдёт.
-7. `docs/sources.md` (этот файл), `architecture.md`, `domain-model.md` —
-   иначе docs-гейт блокирует деплой.
+7. `docs/sources.md` (этот файл), `architecture.md`, `domain-model.md`.
+   Новые переменные окружения и таблицы источника docs-гейт без упоминания
+   в доке не пропустит (`docs/README.md`, «Docs gate»).
 
 **Контракт события:** `author_role` + `author_label` в metadata и префикс
 `Author:` первой строкой `content_text` (см. «Authorship contract» выше);

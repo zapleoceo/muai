@@ -53,16 +53,18 @@ only did dashboard, triage, search, the bot and every ingestor have no floor
 at all; a single average also hides zeroes *inside* what it does measure —
 `vera_shared/tools` sat at 0% and rode along on well-tested neighbours.
 
-Measured properly the repo is at **70.8%**, not the 88% the old gate
-reported.
+When per-package floors were introduced the repo measured **70.8%**, not
+the 88% the old gate reported. The current numbers live only in
+`check_coverage.py` (`FLOORS`, `TOTAL_FLOOR`; on 25.12.2026 the repo-wide
+floor is 92% and the lowest package floor is 79%) — this doc does not copy
+them.
 
 The floors are a ratchet: set from the actual numbers with a few points of
 slack, so ordinary churn doesn't turn them red. Raising one is routine;
 lowering one has to be its own line in a diff, with a reason.
 
-`ingestor-telegram` sits lowest (15%) on purpose — most of that module is
-live telethon plumbing that a unit test cannot reach. Lift it by extracting
-pure logic, not by mocking half the file.
+Live telethon/Gmail plumbing that a unit test cannot reach is lifted by
+extracting pure logic, not by mocking half the file.
 
 ## Tests: SQLite for logic, Postgres for SQL
 
@@ -108,7 +110,7 @@ TEST_DATABASE_URL=postgresql+asyncpg://postgres:test@localhost:5433/postgres \
 - Pytest-asyncio mode "auto".
 - In-memory SQLite for unit tests via `conftest.py` fixture.
 - Integration tests in `tests/integration/` — they boot real services.
-- Coverage gate currently **40%**, target 70%.
+- Coverage gate: per-package floors above (`check_coverage.py`).
 
 ## SQLAlchemy
 
@@ -149,21 +151,22 @@ C416). Коммит без изменений файлов (`--allow-empty`) к�
 - One logical change per commit.
 - Commit message starts with `feat:` / `fix:` / `refactor:` / `chore:` / `docs:` / `test:`.
 - Push to `master` runs the single `deploy.yml` workflow (docs → quality →
-  test → build → deploy); PRs run it without deploy. If the docs gate blocks
-  you, update the right `vera3/docs/*.md` file.
+  test → build → deploy); PRs run it without deploy. The docs gate asks for a
+  doc only when the change adds an MCP tool, an environment variable or a
+  migration (`vera3/scripts/ci_gate_docs.sh`, see [README](README.md#docs-gate)).
 
 ### Объём проверки по риску (0–3)
 
 Риск задаёт, сколько шагов нужно сверх обязательного минимума. Минимум общий для
-всех уровней и не снимается: CI (docs → quality → test), docs-гейт для правок в
-`vera3/services/` и `vera3/shared/`, независимое ревью не-автором перед merge,
-merge по точному head.
+всех уровней и не снимается: CI (docs → quality → test), docs-гейт (новые
+инструменты MCP, переменные окружения, миграции), независимое ревью не-автором
+перед merge, merge по точному head.
 
 | Риск | Что это | Сверх минимума |
 |---|---|---|
 | 0 | текст, CSS, конфиг без логики | ничего: правка, ruff, PR |
 | 1 | условие или лимит, известный баг | тест на изменённое условие и весь `tests/unit` модуля |
-| 2 | endpoint, поле, миграция, новый инструмент комнаты | план в PR, тесты нового (PG — если трогает SQL), короткая дока; миграция — через `apply_migration.sh` до деплоя |
+| 2 | endpoint, поле, миграция, новый инструмент комнаты | план в PR, тесты нового (PG — если трогает SQL), короткая дока; миграцию накатывает сама выкладка (`infra/deploy.sh` → `apply_pending_migrations.sh`), опасной нужна метка `destructive-ok` / `breaks-previous-ok` ([deploy-ops.md](deploy-ops.md#миграции-учёт-и-дрейф)) |
 | 3 | общий код (`vera_shared`), секреты/доступы/деньги, несколько сервисов или репо | плюс тесты всех потребителей и полный прогон `tests/` в CI с проверкой лога |
 
 - Ревью — не больше 2 кругов на одну правку; не сошлось — эскалация владельцу или

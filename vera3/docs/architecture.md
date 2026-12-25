@@ -3,16 +3,22 @@
 ## Services
 
 ```
-              ┌───────────── ingestors ─────────────┐
-              │  ingestor-telegram (userbot+tools)  │
-              │  ingestor-gmail    (OAuth polling)  │
-              │  ingestor-slack    (Web API poll)   │
-              └────────────────┬────────────────────┘
-                               │ POST /event/<source>
-                               ▼
-                       ┌───────────────┐
-                       │   gateway     │  events table (Postgres + pgvector)
-                       └───┬───────────┘
+  ┌──── Python ingestors ────────────┐   ┌── through gateway ───────────────┐
+  │ ingestor-telegram (userbot+tools)│   │ ingestor-whatsapp, ingestor-zalo │
+  │ ingestor-gmail    (OAuth polling)│   │ bot-telegram (vera_chat), dot,   │
+  │ ingestor-slack    (Web API poll) │   │ claude_chat, listener (voice)    │
+  └───────────────┬──────────────────┘   └───────────────┬──────────────────┘
+                  │ vera_shared.ingest                   │ POST /event/<source>,
+                  │ .insert_events()                     │ /v1/voice/session …
+                  │ (straight into Postgres)             ▼
+                  │                              ┌───────────────┐
+                  │                              │    gateway    │
+                  │                              └───────┬───────┘
+                  ▼                                      ▼
+  ┌────────────────────── events (Postgres + pgvector) ──────────────────────┐
+  └──────────────────────────────────┬───────────────────────────────────────┘
+                                     │
+          media_pending ──► media-worker (vision/ASR) ──► pending
                            │
                   triage queue (FOR UPDATE SKIP LOCKED)
                            │
@@ -41,18 +47,22 @@
 | Container | Purpose |
 |---|---|
 | `vera3-postgres` | All state. pgvector 0.8.2: embeddings as `halfvec(1024)` (migration 030) as the only vector column (the legacy JSONB column was dropped by migrations 038/039); ANN via HNSW over binary quantization, rerank by halfvec (see `brain.md`). Long events (>4000 chars) also get chunk vectors in `event_chunk_embeddings` (migration 032, same index shape); search takes the best of event and chunk similarity per event. |
-| `vera3-gateway` | `POST /event/<source>` — single ingest endpoint with X-Internal-Secret |
+| `vera3-gateway` | 127.0.0.1:8001. Ingest for senders without their own DB access, all behind X-Internal-Secret: `POST /event/<source>` (WhatsApp, Zalo, `vera_chat` from the bot, `dot`, `claude_chat`, webhooks), `/v1/voice/session` and `/v1/voice/command` (listener), `/v1/claude/session`, `/v1/memory/remember`, `/v1/location/*`. Telegram, Gmail and Slack ingestors do **not** use it — they write through `vera_shared.ingest.insert_events()` (`sources.md`) |
 | `vera3-mcp-hub` | MCP hub on 127.0.0.1:8008, public as `https://dima.veranda.my/hub/mcp`: one endpoint for agents, upstream MCP servers grouped by project, per-agent tokens and grants, admin at dashboard `/hub` (`mcp-hub.md`) |
 | `vera3-mcp` | MCP server on 127.0.0.1:8007, public as `https://dima.veranda.my/mcp` (`mcp-claude.md`); also the agent room (`agent-room.md`) and office intake `/office/v1` (`office-intake.md`) |
 | `vera3-brain-triage-N` | Scalable workers: `deploy.replicas: ${BRAIN_TRIAGE_REPLICAS:-2}` in compose. SELECT FOR UPDATE SKIP LOCKED → atomic claim. |
-| `vera3-brain-search` | FastAPI `/search` — ReAct agent loop, calls AIbroker. |
+| `vera3-brain-search` | FastAPI `/search` on 127.0.0.1:8002 — ReAct agent loop, calls AIbroker. |
+| `vera3-media-worker` | Takes Telegram events in `media_pending`, recognizes photo/voice through the broker, returns them to `pending` (`media-worker.md`); also reads WhatsApp media through the `wa_control` socket |
 | `vera3-bot-telegram` | aiogram polling — DM to owner; плюс воркер голосовых поручений: забирает `voice_command_queue` и пишет владельцу первым (см. `api.md`, «Ответ на голосовое поручение») |
 | `vera3-ingestor-telegram` | Telethon userbot + FastAPI tools server on :8000 |
 | `vera3-ingestor-gmail` | OAuth refresh + Gmail API polling |
 | `vera3-ingestor-slack` | Slack: сообщения каналов, личек и тредов (треды опрашиваются отдельно — history их не отдаёт) |
+| `vera3-ingestor-whatsapp` | Личный WhatsApp на Baileys (Node): реплики в `POST /event/whatsapp`, статус в `POST /event/whatsapp/status` (`owner-inbox.md`) |
 | `vera3-ingestor-zalo` | Личный Zalo через zca-js: приём и отправка по проверенной карточке (`zalo-personal.md`). Без входа владельца по QR бездействует |
-| `vera3-dashboard` | HTMX UI on :8003 |
-| `vera3-prune` | daily `image prune -f` (dangling only) + `builder prune --filter until=72h`. Never `system prune -a` — the daemon is shared with aibroker/stepan2 and `-a` would delete their tagged images |
+| `vera3-dashboard` | Пульт on 127.0.0.1:8003 |
+| `vera3-dispatcher` | Сервер-диспетчер (`server-dispatcher.md`). Профиль `dispatcher`, без него не стартует; `DISPATCHER_MODE=off` по умолчанию |
+| `vera3-finance` | Синхронизация Mono и Bybit вне пульта (`finance-store.md`). Профиль `finance`, без него не стартует |
+| `vera3-prune` | hourly `image prune -f` (dangling only), every 24th pass `builder prune --filter until=72h`. Never `system prune -a` — the daemon is shared with aibroker/stepan2 and `-a` would delete their tagged images |
 
 ## Dashboard modules
 
@@ -139,9 +149,16 @@ no per-viewer zone available) and the fixed-UTC+7 month labels in
 
 ## Event lifecycle
 
-1. Source pushes an envelope to `gateway /event/<source>` with internal secret.
-2. Gateway dedupes by `source_event_id`, inserts row in `events` with
-   `triage_status='pending'`.
+1. The event reaches `events` one of two ways: Telegram, Gmail and Slack
+   ingestors call `vera_shared.ingest.insert_events()` straight into
+   Postgres; everyone else sends an envelope to `gateway /event/<source>`
+   (or `/v1/voice/session`) with the internal secret.
+2. Both paths dedupe atomically by `(source, source_event_id)`
+   (`ON CONFLICT DO NOTHING`). The gateway always writes `pending`
+   (`gateway/events_service.py:26`); the Telegram ingestor writes
+   `media_pending` when a photo/voice needs recognition
+   (`ingestor_telegram/userbot.py:196`), and media-worker moves it to
+   `pending` after recognition (`media_worker/repository.py`).
 3. `brain-triage` claims a batch (`UPDATE … FOR UPDATE SKIP LOCKED RETURNING`).
 4. For each event: build prompt → `chat_async()` submit+poll AIbroker
    `chat:fast` (`/v1/jobs`, see `llm-broker.md`) → parse JSON metadata
@@ -151,11 +168,29 @@ no per-viewer zone available) and the fixed-UTC+7 month labels in
    no embedding column anymore).
 6. `brain-search` queries events via FTS + vector similarity on demand.
 
+### `events.triage_status`
+
+| Status | Who sets it | Next |
+|---|---|---|
+| `media_pending` | Telegram ingestor, media waits for recognition | media-worker → `pending` |
+| `pending` | gateway, ingestors, media-worker, retry release | brain-triage claims → `processing` |
+| `processing` | brain-triage claim (`brain_triage/claim.py`) | `done` or `error`; the watchdog returns stuck rows to `pending` (`background_loops.py`) |
+| `done` | brain-triage (`worker.py`); empty text is closed as `done` (`retry_loop.py`) | — |
+| `error` | brain-triage on a failed call (`worker.py`) | retry with backoff → `pending`, after the limit `dead` (`retry_loop.py`) |
+| `dead` | retry limit reached (`retry_loop.py`) | a recent `dead` row gets one more try a day later (`retry_loop.py`, `_RELEASE_DEAD`) |
+| `hidden` | owner hides an event (`vera_shared/events/visibility.py`, `events/edit.py`); no worker takes it | unhide → the previous status |
+| `superseded` | legacy semantic dedup (`domain-model.md`); only a label in `dashboard/events_view.py`, no writer found in `services/` or `shared/` | — |
+
+The comment next to `EventRow.triage_status` in `vera_shared/db/models.py`
+lists only four of them; this table is the full list.
+
 ## Triage queue scaling
 
 `UPDATE … FOR UPDATE SKIP LOCKED` makes N workers race-safe. Default is
-`BRAIN_TRIAGE_REPLICAS=5` × `TRIAGE_CONCURRENCY=10` (see `brain.md` for the
-current tuning history). Override per-deploy via `.env` or
+`BRAIN_TRIAGE_REPLICAS=2` × `TRIAGE_CONCURRENCY=10`
+(`infra/docker-compose.yml`: `replicas: ${BRAIN_TRIAGE_REPLICAS:-2}`,
+`TRIAGE_CONCURRENCY: ${TRIAGE_CONCURRENCY:-10}`; see `brain.md` for the
+tuning history). Override per-deploy via `.env` or
 `docker compose up -d --scale brain-triage=N`. `events` needs a partial
 index for every `triage_status` the claim query filters on (`pending`,
 `processing`, `error`) — see `brain.md`'s `ix_events_pending_claim` note
