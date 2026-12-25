@@ -19,6 +19,7 @@ SPREAD = Decimal("0.01")  # курс списания банка отличае�
 IN, OUT = ("income", "refund", "receivable"), ("expense", "bill", "payable")
 LETTER, RECEIPT, CHARGE, STATEMENT = "letter", "receipt", "charge", "statement"
 BANK = "bank"
+ID = "id:"
 Row = dict[str, Any]
 
 
@@ -63,9 +64,17 @@ def days_apart(one: Row, two: Row) -> int:
     return (date.fromisoformat(moved_on(two)) - date.fromisoformat(moved_on(one))).days
 
 
+def account_ref(row: Row) -> str:
+    """Счёт записи: отпечаток из письма банка или счёт выписки, их переименование не меняет. Нет ни того ни другого — название."""
+    if stable := row.get("account_key") or row.get("origin") == "statement" and row.get("account_id"):
+        return ID + stable
+    return "name:" + (row.get("account") or "").strip().casefold()
+
+
 def facts(row: Row) -> list[str]:
     """Что подтверждали. Изменилось — прежний ответ не действует."""
-    return ["in" if row["kind"] in IN else "out", format(Decimal(row["amount"]).normalize(), "f"), row["currency"], moved_on(row)]
+    return ["in" if row["kind"] in IN else "out", format(Decimal(row["amount"]).normalize(), "f"), row["currency"], moved_on(row),
+            row.get("account_ref") or account_ref(row)]
 
 
 def equal(one: Row, two: Row) -> bool:
@@ -73,7 +82,10 @@ def equal(one: Row, two: Row) -> bool:
 
 
 def same_account(one: Row, two: Row) -> bool:
-    return bool(one.get("account")) and one["account"].casefold() == (two.get("account") or "").casefold()
+    refs = facts(one)[4], facts(two)[4]
+    if all(r.startswith(ID) for r in refs):
+        return refs[0] == refs[1]
+    return bool(one.get("account")) and one["account"].strip().casefold() == (two.get("account") or "").strip().casefold()
 
 
 def exchanged(note: Row, charge: Row, days: fx_days.Days) -> bool:
@@ -108,7 +120,7 @@ class Groups:
         for side, seen in (item for doc in docs for item in doc["seen"].items()):
             if side.startswith("statement:") and side not in self.rows:  # журнал читают и без выписок, а связь через них есть
                 self.rows[side] = {"id": side, "origin": "statement", "kind": "income" if seen[0] == "in" else "expense",
-                                   "amount": seen[1], "currency": seen[2], "day": seen[3], "stub": True}
+                                   "amount": seen[1], "currency": seen[2], "day": seen[3], "account_ref": seen[4], "stub": True}
         self.of = {side: [row] for side, row in self.rows.items()}
         for doc in docs:
             if all(side in self.rows and facts(self.rows[side]) == seen for side, seen in doc["seen"].items()):
@@ -128,7 +140,8 @@ class Groups:
     def joinable(self, one: str, two: str) -> bool:
         mine, theirs = self.of[one], self.of[two]
         sorts = [s for s in map(sort, [*mine, *theirs]) if s != RECEIPT]
-        return (mine is not theirs and len(sorts) == len(set(sorts)) and facts(mine[0])[0] == facts(theirs[0])[0]
+        accounts = {account for row in (*mine, *theirs) if (account := facts(row)[4]).startswith(ID)}
+        return (mine is not theirs and len(sorts) == len(set(sorts)) and len(accounts) < 2 and facts(mine[0])[0] == facts(theirs[0])[0]
                 and not any(key(ref(a), ref(b)) in self.refused for a in mine for b in theirs))
 
     def _join(self, one: str, two: str, by: str, basis: str) -> None:

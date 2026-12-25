@@ -35,7 +35,7 @@ def _day(monkeypatch):
 def row(key, amount, currency, day, **extra):
     """Проведённая запись журнала; письмо `evt-` по умолчанию от банка и с номером операции."""
     return {"id": key, "kind": "expense", "title": key, "amount": amount, "currency": currency, "account": "Карта", "origin": "ledger",
-            "day": f"2026-12-{day:02}", "movement_day": f"2026-12-{day:02}", "proof": f"issuer:v1:{key}" if key.startswith("evt-") else "", "account_key": "card", **extra}
+            "day": f"2026-12-{day:02}", "movement_day": f"2026-12-{day:02}", "proof": f"issuer:v1:{key}" if key.startswith("evt-") else "", "account_key": "card" if key.startswith("evt-") else "", **extra}
 
 
 def found(*rows, refused=()):
@@ -165,7 +165,7 @@ def said(one, two, same=True, by="owner"):
 
 
 @pytest.mark.parametrize("changed", [{"archived": True}, {"amount": "300000"}, {"currency": "EUR"}, {"day": "2026-12-07"},
-                                     {"kind": "income"}, {"payer": "other"}])
+                                     {"kind": "income"}, {"payer": "other"}, {"account": "Другой счёт"}, {"account_key": "other"}])
 def test_changed_record_is_no_longer_linked(changed):
     """Подтверждали другие данные: обе суммы снова считаются, пока пару не сверят заново."""
     note, charge = ({k: v for k, v in r.items() if k != "movement_day"} for r in (row("evt-1-0", "10", "USD", 5), row("c", "251000", "VND", 6)))
@@ -256,6 +256,8 @@ CODE = {"bank_code": "A1B2C3", "card": "2222"}
     ({}, {"card": "3333"}, False, True),
     ({"account": ""}, {"account": ""}, False, True),
     ({}, {"account": "Другая"}, False, True),
+    ({}, {"account_key": "card", "account": "Новое имя"}, True, False),
+    ({}, {"account_key": "other"}, False, False),  # названы одинаково, а счета разные
     ({}, {"amount": "300000"}, False, True),
     ({"amount": "250000", "currency": "VND"}, {}, False, True),
     ({"currency": "GBP"}, {}, False, True),  # курса нет
@@ -384,3 +386,44 @@ def test_letters_about_different_operations_are_never_the_only_option(fields, on
     rows = [row("evt-1-0", "60000", "VND", 5, category="Еда", classification="receipt"), row("evt-2-0", "60000", "VND", 6, proof="", **fields)]
     [(_, _, alone)] = statement_twins.suggested(same_purchase.Groups(rows, same_purchase.Known([], DAYS)), DAYS).values()
     assert alone is only
+
+
+STATED = {"origin": "statement", "account_key": "", "status": "bank"}
+
+
+@pytest.mark.parametrize(("one", "two", "alike"), [
+    ({"account_key": "a"}, {"account_id": "a", **STATED}, True),
+    ({"account_key": "a"}, {"account_id": "b", **STATED}, False),
+    ({"account_key": "a", "account": "Имя"}, {"account_id": "a", "account": "Другое имя", **STATED}, True),
+    ({"account_key": "", "proof": ""}, {"account_id": "b", **STATED}, True)])
+def test_accounts_are_compared_by_identity_not_by_name(one, two, alike):
+    """Два счёта с одной подписью — разные; один счёт под двумя именами — тот же. Чек счёта не знает."""
+    rows = [row("evt-1-0", "10", "USD", 5, **one), row("statement:1", "10", "USD", 5, **two)]
+    assert bool(found(*rows)) is alike
+
+
+@pytest.mark.parametrize("side", [0, 1])
+@pytest.mark.parametrize(("change", "holds"), [({"account": "Новое имя"}, True), ({"account_key": "b", "account_id": "b"}, False)])
+def test_rename_keeps_the_link_and_another_account_breaks_it(side, change, holds):
+    rows = [row("evt-1-0", "10", "USD", 5, account_key="a"), row("statement:1", "10", "USD", 5, **{**STATED, "account_id": "a"})]
+    known = same_purchase.Known([said(*rows)], DAYS)
+    if side:
+        change = {k: v for k, v in change.items() if k != "account_key"}
+    rows[side] = {**rows[side], **change}
+    assert bool(same_purchase.Groups(rows, known).silent()) is holds
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("same", [True, False])
+async def test_only_the_owner_answers_when_there_is_a_choice(sqlite_db, same):
+    await purchase()
+    await post("again", amount="251000", currency="VND", title="Ещё списание", day="2026-12-06")
+    body = {"pairs": [{"one": "evt-1-0", "two": "charge", "same": same, "basis": "Похоже"}]}
+    async with client(console_app()) as c:
+        mark = VIA_MCP.set(True)
+        try:
+            assert (await c.post(URL + "/pairs", json=body)).status_code == 409
+        finally:
+            VIA_MCP.reset(mark)
+        assert await st.rows(same_purchase.STORE) == []
+        assert (await c.post(URL + "/pairs", json=body)).json() == {"saved": 1}

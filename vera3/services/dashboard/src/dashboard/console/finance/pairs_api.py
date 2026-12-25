@@ -54,7 +54,7 @@ async def get_pairs() -> dict:
 
 
 def _check(item: Decision, old: dict, groups: same_purchase.Groups, days: fx_days.Days, agent: bool) -> bool:
-    """Нужна ли запись. Связать или развести можно только пару, которую предложил подбор; прежнее решение — снять."""
+    """Нужна ли запись. Связать или развести можно только пару, которую предложил подбор, а агенту — только единственный вариант."""
     link = groups.linked(item.one, item.two)
     said = old.get("same")
     repeated = item.same == said and (link is not None or not said)
@@ -66,7 +66,9 @@ def _check(item: Decision, old: dict, groups: same_purchase.Groups, days: fx_day
         return True
     if item.one in groups.of and item.two in groups.of:
         mains = (same_purchase.ref(groups.main(side)) for side in (item.one, item.two))
-        if same_purchase.key(*mains) in statement_twins.suggested(groups, days):
+        if offer := statement_twins.suggested(groups, days).get(same_purchase.key(*mains)):
+            if agent and not offer[2]:
+                raise HTTPException(409, "У этих операций есть другие варианты или они разного вида, решает владелец в Пульте")
             return True
     raise HTTPException(409, "Эти операции не предложены как одна покупка: их нет, они уже связаны или не похожи. Обновите страницу")
 
