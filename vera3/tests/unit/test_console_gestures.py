@@ -84,8 +84,8 @@ async def test_gestures(served, chromium, width):
             if await menu.is_visible():
                 await swipe(ctx,p,side)
                 assert await side.evaluate("e=>e.scrollLeft>0")
-                await menu.select_option("events")
-                await p.wait_for_url("**/#events")
+                await menu.select_option("office-journal")
+                await p.wait_for_url("**/#office-journal")
                 await menu.select_option("tasks")
             else:
                 await win.locator("[data-section=tasks]").tap()
@@ -113,13 +113,11 @@ async def test_gestures(served, chromium, width):
             assert (await win.bounding_box())["width"] == pytest.approx(stage["width"], abs=1)
             await title.dblclick()
             assert (await win.bounding_box())==dragged
-            await go(p,"office","events")
-            # The window shell opens before the guard log and its data load.
-            # The journal of a fresh base is short: the open rule settings make it taller than the window.
-            await win.locator("[data-view=events]").get_by_role("button", name="Настроить правила").click()
-            await win.locator("[data-view=events] [data-guard]").first.wait_for()
+            await go(p,"office","connectors")
+            # The window shell opens before the section and its data load.
+            await win.locator("[data-view=connectors] [data-section=sites]").wait_for()
             content = win.locator(".content")
-            assert await content.evaluate("el => el.scrollHeight > el.clientHeight"), "Guard log must scroll"
+            assert await content.evaluate("el => el.scrollHeight > el.clientHeight"), "Connectors must scroll"
             await content.hover()
             await p.mouse.wheel(0,570)
             for _ in range(40):

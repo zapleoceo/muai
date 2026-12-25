@@ -31,7 +31,7 @@ from typing import Any
 
 from sqlalchemy import text
 from vera_shared.backoff import exp_backoff
-from vera_shared.db.engine import get_session
+from vera_shared.db.engine import allow_longer, get_session
 from vera_shared.db.models_office import RoomTaskOriginRow
 from vera_shared.db.models_voice import VoiceCommandRow
 from vera_shared.office.dispatcher_names import SERVER_DISPATCHER
@@ -71,6 +71,7 @@ REPLY_SEEN_PREFIX = "voice_reply_seen:"
 RECIPIENT_PREFIX = RESULT_RECIPIENT_REF.split(":")[0] + ":"
 MAX_ATTEMPTS = 3
 LEASE_S = 60
+PASS_IDLE_S = 300  # замок прохода держит своя транзакция, пока карточки доставляются в других
 RECEIPT_WAIT_S = 600  # срок первой квитанции; дальше удваивается
 # Больше часа: Duet обходит комнату раз в час, DOT раз в 10 минут. Столько же ждут без резерва (10+20+40 минут).
 FALLBACK_WAIT_S = 4200
@@ -412,6 +413,8 @@ async def dispatch_one() -> bool:
                                      signed=True)
                 if not await db.scalar(text("SELECT pg_try_advisory_xact_lock(:key)"), {"key": key}):
                     return False
+                # The pass works in other sessions, and losing this one would release the key early.
+                await allow_longer(db, idle_s=PASS_IDLE_S)
             return await _dispatch_one()
 
 

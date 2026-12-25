@@ -15,7 +15,8 @@ from vera_shared.db.models_room import RoomMessageRow, RoomTaskRow
 from vera_shared.inbox.clarification import answer_clarification, request_clarification
 from vera_shared.timeutil import utc_naive_now
 
-pytestmark = pytest.mark.asyncio
+# Путь отката: ожидания записаны для INBOX_TRIAGE=legacy (пакетный разбор, прежние вопросы владельцу).
+pytestmark = [pytest.mark.asyncio, pytest.mark.inbox_legacy]
 
 
 async def configure():

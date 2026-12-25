@@ -11,7 +11,7 @@ from contextlib import asynccontextmanager
 
 from sqlalchemy import text
 
-from vera_shared.db.engine import get_engine
+from vera_shared.db.engine import allow_longer, get_engine
 
 #: Произвольная константа: «backfill писем Gmail».
 GMAIL_BACKFILL_KEY = 7_203_098
@@ -27,6 +27,9 @@ async def exclusive_backfill(key: int = GMAIL_BACKFILL_KEY) -> AsyncIterator[Non
         got = (await conn.execute(text("SELECT pg_try_advisory_lock(:k)"), {"k": key})).scalar()
         if not got:
             raise BackfillBusy("уже идёт другое дозаполнение писем (advisory lock)")
+        # Соединение с замком стоит в открытой транзакции весь прогон (часы):
+        # общий idle_in_transaction_session_timeout оборвал бы его и снял замок.
+        await allow_longer(conn, idle_s=0)
         try:
             yield
         finally:
