@@ -54,7 +54,7 @@ async def world(sqlite_db):
     get_session = sqlite_db
     w = {"gs": get_session}
     w["owner"] = await person("Dmitry Testov", OWNER_TG, "owner@mine.example")
-    w["lisa"] = await person("Лиза Ветрова", "200", "lisa@corp.example")
+    w["sonya"] = await person("Соня Ветрова", "200", "sonya@corp.example")
     w["director"] = await person("Виктор Корчагин", "300")
     w["namesake"] = await person("Дима", "999")
     async with get_session() as s:
@@ -71,14 +71,14 @@ async def world(sqlite_db):
     w["public"] = await event(get_session, 4, "telegram", "ВП нужен для поездки", day=4,
                               meta={"chat_type": "chat", "chat_id": "-1009", "sender_id": "200"})
     w["mail"] = await event(get_session, 5, "gmail", "Subject: план\n---\nтекст", day=5,
-                            meta={"from": "Лиза <lisa@corp.example>", "to": "owner@mine.example",
+                            meta={"from": "Соня <sonya@corp.example>", "to": "owner@mine.example",
                                   "direction": "received"})
     w["dima"] = await event(get_session, 6, "telegram", "Дима, пришли файл", day=6,
                             meta={"chat_type": "chat", "chat_id": "-1005001", "sender_id": "200"})
     w["call"] = await event(
         get_session, 7, "voice", "Выжимка созвона", day=7,
-        meta={"voices": ["Лиза Ветрова", "Собеседник 2"], "counterparts": [], "author_role": "self"},
-        content_extra={"utterances": [{"speaker": "Лиза Ветрова", "text": "я"},
+        meta={"voices": ["Соня Ветрова", "Собеседник 2"], "counterparts": [], "author_role": "self"},
+        content_extra={"utterances": [{"speaker": "Соня Ветрова", "text": "я"},
                                       {"speaker": "Собеседник 2", "text": "мы"}]},
         transcript_text="Арчагин просил подготовить отчёт")
     w["hidden"] = await event(get_session, 8, "telegram", "ВП скрыто", day=8, status="hidden",
@@ -103,15 +103,15 @@ async def links_of(w, event_id: int) -> set[tuple[int, str, str]]:
 
 async def test_dm_has_author_and_recipient_in_both_directions(world):
     await build_all(world)
-    o, lisa = world["owner"], world["lisa"]
-    assert await links_of(world, world["dm_in"]) == {(lisa, "author", "alias"), (o, "recipient", "alias")}
-    assert await links_of(world, world["dm_out"]) == {(o, "author", "alias"), (lisa, "recipient", "alias")}
+    o, sonya = world["owner"], world["sonya"]
+    assert await links_of(world, world["dm_in"]) == {(sonya, "author", "alias"), (o, "recipient", "alias")}
+    assert await links_of(world, world["dm_out"]) == {(o, "author", "alias"), (sonya, "recipient", "alias")}
 
 
 async def test_mail_has_author_and_to_recipient(world):
     await build_all(world)
     assert await links_of(world, world["mail"]) == {
-        (world["lisa"], "author", "alias"), (world["owner"], "recipient", "alias")}
+        (world["sonya"], "author", "alias"), (world["owner"], "recipient", "alias")}
 
 
 async def test_nickname_counts_in_the_work_chat_and_is_kept_out_of_scope_in_the_public_one(world):
@@ -142,7 +142,7 @@ async def test_call_participants_owner_named_voice_and_asr_guess(world):
     await build_all(world)
     linked = await links_of(world, world["call"])
     assert (world["owner"], "author", "alias") in linked
-    assert (world["lisa"], "participant", "voiceprint") in linked
+    assert (world["sonya"], "participant", "voiceprint") in linked
     assert (world["director"], "mentioned", "name_match") in linked      # «Арчагин» → Корчагин
     people = await read.event_participants(world["call"])
     assert [u["label"] for u in people["unresolved_speakers"]] == ["Собеседник 2"]
@@ -171,8 +171,8 @@ async def test_manual_speaker_survives_a_rebuild(world):
 
 async def test_co_occurrence_and_filters(world):
     await build_all(world)
-    o, lisa, d = world["owner"], world["lisa"], world["director"]
-    both = await read.co_occurrence(o, lisa)
+    o, sonya, d = world["owner"], world["sonya"], world["director"]
+    both = await read.co_occurrence(o, sonya)
     assert {e["id"] for e in both["events"]} == {world["dm_in"], world["dm_out"], world["mail"],
                                                  world["work"], world["public"], world["dima"],
                                                  world["call"]} - {world["work"], world["public"],
@@ -182,7 +182,7 @@ async def test_co_occurrence_and_filters(world):
     assert [e["id"] for e in calls] == [world["call"]]
     said, _ = await read.filtered_events(EventFilter(mentioned_ids=(d,)))
     assert {e["id"] for e in said} == {world["work"], world["call"]}
-    mine, _ = await read.filtered_events(EventFilter(author_ids=(lisa,), kind="message"))
+    mine, _ = await read.filtered_events(EventFilter(author_ids=(sonya,), kind="message"))
     assert {e["id"] for e in mine} == {world["dm_in"], world["work"], world["public"], world["dima"]}
 
 
@@ -219,7 +219,7 @@ async def test_backfill_resumes_and_forward_picks_up_new_events(world):
 async def test_first_name_and_patronymic_phrase_links_mail_and_calls_through_a_global_nickname(world):
     await add_nickname(world["director"], "Виктор Павлович", scope_kind="global")
     mail = await event(world["gs"], 40, "gmail", "Subject: план\n---\nСогласовано с Виктором Павловичем",
-                       day=9, meta={"from": "Лиза <lisa@corp.example>", "to": "owner@mine.example"})
+                       day=9, meta={"from": "Соня <sonya@corp.example>", "to": "owner@mine.example"})
     await build_all(world)
     assert (world["director"], "mentioned", "nickname") in await links_of(world, mail)
     # в расшифровке звонка работает только область global; инициалы «ВП» (work) — нет

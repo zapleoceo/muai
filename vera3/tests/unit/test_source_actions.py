@@ -50,14 +50,14 @@ class TestConfirmation:
     def test_get_shows_what_exactly_will_stop_and_does_not_disconnect(self):
         """GET обязан только спрашивать. Если он гасит — источник отключится от
         любого превью ссылки."""
-        state = source_state.State(True, "Sintegrum Team · dimondra",
+        state = source_state.State(True, "Example Team · owner",
                                    "опрос каналов и тредов остановится")
         with patch("dashboard.source_actions.state_of", AsyncMock(return_value=state)), \
              patch("dashboard.source_actions.disconnect", AsyncMock()) as killed:
             r = client.get("/api/sources/slack/disconnect",
                            cookies={COOKIE_NAME: _owner_cookie()})
         assert r.status_code == 200
-        assert "Sintegrum Team · dimondra" in r.text
+        assert "Example Team · owner" in r.text
         assert "опрос каналов и тредов остановится" in r.text
         assert "останутся" in r.text          # про сохранность событий сказано
         killed.assert_not_awaited()
@@ -91,7 +91,7 @@ class TestDisconnect:
         from vera_shared.db.engine import get_session
         async with get_session() as s:
             s.add(SlackAuthRow(team_id="T1", team_name="Sintegrum Team",
-                               username="dimondra", token_enc=encrypt("xoxp-live"),
+                               username="owner", token_enc=encrypt("xoxp-live"),
                                is_active=True))
             s.add(EventRow(source="slack", source_event_id="C1:1.1",
                            occurred_at=__import__("datetime").datetime(2026, 8, 26),
@@ -140,14 +140,14 @@ class TestDisconnect:
 
     @pytest.mark.asyncio
     async def test_source_without_secret_disconnects_nothing(self):
-        assert await source_state.disconnect("trello") == 0
+        assert await source_state.disconnect("voice") == 0
         assert await source_state.disconnect("nope") == 0
 
 
 @pytest.mark.usefixtures("sqlite_db")
 class TestStateReadsTheRealTable:
     """Состояние обязано приходить из таблицы доступа, а не из числа событий:
-    Instagram с 353 событиями и мёртвой сессией подключённым не является."""
+    события без живого доступа подключением не являются."""
 
     @pytest.mark.asyncio
     async def test_no_row_is_not_connected(self):
@@ -160,7 +160,7 @@ class TestStateReadsTheRealTable:
         from vera_shared.db.engine import get_session
         async with get_session() as s:
             s.add(SlackAuthRow(team_id="T1", team_name="Sintegrum Team",
-                               username="dimondra", token_enc=encrypt("x"),
+                               username="owner", token_enc=encrypt("x"),
                                is_active=True))
         state = await source_state.state_of("slack")
         assert state.connected is True
@@ -193,8 +193,8 @@ class TestBrokenSourceDoesNotKillThePage:
         async def boom():
             raise RuntimeError('relation "trello_boards" does not exist')
 
-        monkeypatch.setitem(source_state.PROVIDERS, "trello", boom)
-        state = await source_state.state_of("trello")
+        monkeypatch.setitem(source_state.PROVIDERS, "slack", boom)
+        state = await source_state.state_of("slack")
         assert state.connected is False
         assert "миграция не накатана" in state.label
 
