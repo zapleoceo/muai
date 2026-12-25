@@ -84,7 +84,7 @@ Each source has its own container and writes to the same `events` table.
   reconnects. Lagging chats that are due are tried after it.
   A caught-up message older than `TELEGRAM_REACT_MAX_AGE_MINUTES` is stored and triaged but gets no reaction.
 - Unsaved messages (2026-12-25, `message_spool.py`): when `save_message` fails (database restart, chat not resolved),
-  `MessageSpool` keeps the message as an encrypted file (`pack_message` / `unpack_message`, key `TOKEN_SECRET`) in
+  `MessageSpool` keeps the message as an encrypted file (`pack_message` / `unpack_message`, storage key, `security.md`) in
   `/sessions/unsaved/<slot>/` on the `vera3_tg_sessions` volume and retries after 5, 10, 20 s and so on up to 15 minutes
   until it is stored. A changed session raises `SessionChanged`, so the file waits for the next connection.
   After 10 attempts and 3 days the file moves to `stuck/` next to the others with an ERROR; it is never deleted. Moved
@@ -470,7 +470,7 @@ FROM sample
 - Сбой одного канала (2026-12-25) не обрывает обход: `poll_once` пишет в `slack_conversations.last_error` имя ошибки,
   курсор этого канала не двигается, остальные каналы читаются. То же с тредом в `poll_threads`: сбойный уходит в конец
   очереди со своим курсором. Отказ в доступе (`SlackAuthError`) по-прежнему останавливает весь прогон.
-- **Контейнеру нужен `TOKEN_SECRET`** — тем же ключом дашборд шифрует токен при
+- **Контейнеру нужны `TOKEN_SECRET` и ключи хранения** (`security.md`) — тем же ключом дашборд шифрует токен при
   подключении. Пропустишь в compose — строка в `slack_auth` есть, а поллер
   пишет «нечем расшифровать токен». Такую ошибку он НЕ считает порчей строки и
   подключение не гасит: это настройка, а гашение заставило бы вводить токен

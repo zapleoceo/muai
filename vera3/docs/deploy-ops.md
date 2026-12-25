@@ -921,7 +921,8 @@ Server `.env` at `/var/www/vera3/infra/.env` (mode 600):
 | Var | Purpose |
 |---|---|
 | `POSTGRES_PASSWORD` | postgres root; обязателен: compose пишет `${POSTGRES_PASSWORD:?...}`, дефолта `vera` больше нет, без него `docker compose` не стартует |
-| `TOKEN_SECRET` | Fernet for Gmail refresh tokens & session cookies (no `tokens` table) |
+| `TOKEN_SECRET` | signature of session cookies; also Fernet for saved tokens until `TOKEN_STORAGE_KEY` is set (no `tokens` table) |
+| `TOKEN_STORAGE_KEY` / `TOKEN_STORAGE_KEY_READ` | separate key of saved tokens, `<version>:<secret>`; empty = `TOKEN_SECRET`. Enable only in the order of [security.md](security.md#encryption-key-rotation) |
 | `INTERNAL_SECRET` | `X-Internal-Secret` для gateway, brain-search и tools-сервера юзербота; обязан быть у каждого, кто их зовёт, в том числе у дашборда (без него «Спросить Веру» отвечала 502, 03.10.2026; держит `test_compose_internal_secret.py`) |
 | `OWNER_TELEGRAM_ID` | `169510539` |
 | `TELEGRAM_BOT_TOKEN` / `_USERNAME` | `@Dimondra_Ai_Bot`; `TOKEN_SECRET` и `TELEGRAM_BOT_TOKEN` в compose тоже через `:?` - пустое значение роняет запуск |

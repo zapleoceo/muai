@@ -3,7 +3,13 @@ from __future__ import annotations
 
 import pytest
 from cryptography.fernet import InvalidToken
-from vera_shared.crypto import ENCRYPTED_PREFIX, decrypt, encrypt, is_encrypted
+from vera_shared.crypto import (
+    ENCRYPTED_PREFIX,
+    StorageKeyError,
+    decrypt,
+    encrypt,
+    is_encrypted,
+)
 
 SECRET = "test-secret-key-for-encryption-32bytes-long-enough"
 
@@ -71,3 +77,89 @@ def test_decrypt_modified_payload_fails():
     bad = encrypted[:-5] + "XXXXX"
     with pytest.raises(InvalidToken):
         decrypt(bad, secret=SECRET)
+
+
+KEY_1 = "1:" + "a1" * 32
+KEY_2 = "2:" + "b2" * 32
+#: Записан прежним кодом: Fernet с ключом sha256(SECRET). Открытый текст: old-row
+OLD_ROW = "enc1:gAAAAABrLmWYSBEFqQi3jZrGb8MwfpzXuNr0aKrQ_6IlNqOaWgwqLGmDYp54nMc4L2kmhmvA0AiSdE5sGOCTyQFryMFsRqTHAQ=="
+
+
+@pytest.fixture
+def storage(monkeypatch):
+    def set_keys(write: str = "", read: str = "", token_secret: str = SECRET) -> None:
+        monkeypatch.setenv("TOKEN_SECRET", token_secret)
+        monkeypatch.setenv("TOKEN_STORAGE_KEY", write)
+        monkeypatch.setenv("TOKEN_STORAGE_KEY_READ", read)
+    set_keys()
+    return set_keys
+
+
+def test_an_old_row_is_read_with_and_without_the_storage_key(storage):
+    assert decrypt(OLD_ROW) == "old-row"
+    storage(KEY_1, KEY_2)
+    assert decrypt(OLD_ROW) == "old-row"
+
+
+def test_the_new_format_is_written_only_with_the_writing_key(storage):
+    storage(read=KEY_1)
+    assert encrypt("token").startswith("enc1:")
+    storage(KEY_1)
+    value = encrypt("token")
+    assert value.startswith("enc2:1:") and is_encrypted(value)
+    storage(read=KEY_1, token_secret="unrelated")
+    assert decrypt(value) == "token"
+
+
+def test_two_keys_are_read_and_the_current_one_writes(storage):
+    storage(KEY_1)
+    first = encrypt("token")
+    storage(KEY_2, KEY_1)
+    assert decrypt(first) == "token" and encrypt("token").startswith("enc2:2:")
+
+
+def test_the_storage_key_is_not_the_plain_hash_of_its_secret(storage):
+    storage(KEY_1)
+    payload = encrypt("token").split(":", 2)[2]
+    with pytest.raises(InvalidToken):
+        decrypt("enc1:" + payload, secret=KEY_1[2:])
+
+
+def test_an_explicit_secret_ignores_the_storage_keys(storage):
+    """Ключи хаба, комнаты и будильника Duet свои; колонка хаба принимает только enc1."""
+    storage(KEY_1)
+    value = encrypt("token", secret="hub-key")
+    assert value.startswith("enc1:") and decrypt(value, secret="hub-key") == "token"
+    with pytest.raises(InvalidToken, match="storage key"):
+        decrypt(encrypt("token"), secret="hub-key")
+
+
+def test_a_missing_or_malformed_key_is_a_setup_fault(storage):
+    """ValueError, а не InvalidToken: по InvalidToken приём Slack гасит подключение."""
+    storage(KEY_1)
+    value = encrypt("token")
+    storage(KEY_2)
+    with pytest.raises(StorageKeyError, match="version 1 is not set"):
+        decrypt(value)
+    for raw in ("a1" * 32, "1:short-synthetic", "0:" + "a1" * 32):
+        storage(raw)
+        with pytest.raises(StorageKeyError) as error:
+            encrypt("token")
+        assert raw not in str(error.value) and "TOKEN_STORAGE_KEY" in str(error.value)
+    storage(KEY_1, "1:" + "c3" * 32)
+    with pytest.raises(StorageKeyError, match="share a version"):
+        decrypt(value)
+
+
+def test_a_wrong_key_says_which_one_without_values(storage):
+    storage(KEY_1)
+    value = encrypt("token")
+    storage("1:" + "c3" * 32, token_secret="unrelated")
+    with pytest.raises(InvalidToken, match="version 1 does not open") as sealed:
+        decrypt(value)
+    with pytest.raises(InvalidToken, match="does not open this enc1") as old:
+        decrypt(OLD_ROW)
+    text = str(sealed.value) + str(old.value)
+    assert "c3c3" not in text and "unrelated" not in text and value[7:] not in text
+    with pytest.raises(InvalidToken, match="Damaged"):
+        decrypt("enc2:1")
