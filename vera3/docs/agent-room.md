@@ -163,7 +163,7 @@ Console получает доступных адресатов и версию �
 | `room_ack` | Подтвердить обработку до `up_to_id` включительно. Курсор только растёт и не уходит дальше последнего сообщения комнаты |
 | `room_history` | По умолчанию полный прежний ответ. `compact=true` ограничивает текст 500 символами и скрывает runtime-снимки, если явно не указано `exclude_system=false`; фильтры `before_id`, `after_id`, `to`, `kind`, `task_id`. |
 | `room_message_get` | Полный текст одного сообщения по числовому id в разрешённой комнате, с прежней маскировкой секретов. |
-| `room_inbox_event` | Входящее по номеру из карточки `vera-inbox-NNN` (`room_event_tools.py`): текст, источник, отправитель, время и до 50 прежних сообщений того же диалога за 90 дней (`events/dialog.py`: `same_dialog`, `dialog_before`). Только чтение. Личное читают `claude-duet` и сессия `DOT`, имя которой берётся из проверенного instance. Остальным отказ `not_allowed`, пока отметка не снята, а после снятия текст без прежних сообщений диалога. Скрытое событие отвечает так же, как отсутствующее, секреты замаскированы. |
+| `room_inbox_event` | Входящее по номеру из карточки `vera-inbox-NNN` (`room_event_tools.py`): текст, источник, отправитель, время и до 50 прежних сообщений того же диалога за 90 дней (`events/dialog.py`: `same_dialog`, `dialog_before`). Только чтение. Личное читают `claude-duet` и сессия `DOT`, имя которой берётся из проверенного instance. Остальным отказ `not_allowed`, пока отметка не снята, а после снятия текст без прежних сообщений диалога. Так же читает обычное входящее держатель его карточки со своим instance, пока держит её (`holds_card_of`). Скрытое событие отвечает так же, как отсутствующее, секреты замаскированы. |
 | `room_task_personal` | Поставить или снять отметку «личное» у карточки `task_id` или входящего `event_id`. Только Дуэт и DOT, см. «Отметка «личное»». |
 | `room_task_intake` | Идемпотентный приём поручения из чата агента через office intake (`room_intake_tool.py`): создатель — сам актор комнаты, `client_task_id` — id исходного сообщения; повтор того же содержимого — `created=false`, другое — `payload_mismatch`. См. [office-intake.md](office-intake.md#приём-из-чата-dot-room_task_intake). |
 | `room_task_open` | Для новой карточки передайте project, responsible и next_action. Автоподбор включён по умолчанию. Для ручного назначения или ожидания укажите auto_pickup=false и waiting_reason. Повтор существующего ID возвращает исходную карточку. Новую карточку IT STEP не заводит: отказ `jira_only` (см. «Задачи IT STEP только в Jira»). |
@@ -712,7 +712,7 @@ bearer_token_env_var = "VERA_ROOM_TOKEN"
 остаётся в «В работе» с видимой подписью. Открытый вопрос перекрывает `answered`.
 
 **MCP** (`room_question_tools.py`, `QUESTION_TOOLS`): `room_task_ask(task_id, fencing_token, question,
-refs=None)`, `room_task_answer_ack(task_id, fencing_token, qid, withdraw=False)`,
+refs=None, matter=None)`, `room_task_answer_ack(task_id, fencing_token, qid, withdraw=False)`,
 `room_task_questions(task_id)` — вопросы с историей ответов, только чтение.
 
 **Пульт.** Карточка задачи показывает вопросы с историей; ответ — `POST /console/api/tasks/{room}/{id}/answer`

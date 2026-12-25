@@ -110,6 +110,7 @@ _SENTENCE = re.compile(r"(?<=[.!?;]) ")
 #: The same, but «А. выдать права, Б. нет?» stays whole: a letter with a dot numbers a choice.
 _SENTENCE_OF_CHOICES = re.compile(r"(?<=[.!?;])(?<!\b\w\.) ")
 _OWNER_ONLY = re.compile("|".join((_MONEY_WIDE, _ACCESS, _PEOPLE, _FINAL, _CONSENT)))
+_MATTER = re.compile("|".join((_MONEY_WIDE, _ACCESS, _PEOPLE, _FINAL)))
 _INVISIBLE = re.compile("[\u00ad\u200b-\u200f\u2060\ufeff\u0300\u0301]")
 #: The word lists know Russian and English. Another alphabet or a word of mixed letters cannot be checked.
 _UNKNOWN = re.compile(r"[^\W\d_a-zа-яё]|[а-яё][a-z]|[a-z][а-яё]")
@@ -148,6 +149,11 @@ def needs_owner(*texts: str | None) -> bool:
     """Money, access, a message to other people, an irreversible step, a request for consent or unknown letters."""
     joined = _plain(*texts)
     return bool(_OWNER_ONLY.search(joined) or _UNKNOWN.search(joined)) or names_money(*texts)
+
+
+def names_matter(question: str) -> bool:
+    """Any word about money, access, other people or a step without return. For a card from an outsider."""
+    return bool(_MATTER.search(_plain(question))) or names_money(question)
 
 
 def question_needs_owner(question: str, title: str | None, next_action: str | None) -> bool:

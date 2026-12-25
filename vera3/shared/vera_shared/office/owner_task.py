@@ -6,6 +6,7 @@
 """
 from __future__ import annotations
 
+import re
 from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -38,6 +39,7 @@ CONSOLE = "office_dashboard"
 CONSOLE_CHANNEL = "console"
 OWNER = "owner"
 MAX_WORDS = 4000
+_INBOX_CARD = re.compile(r"vera-inbox-([1-9][0-9]{0,18})")
 REQUEST = "owner_request"  # запись в истории карточки с дословной просьбой
 
 
@@ -112,11 +114,23 @@ async def _said(db: AsyncSession, event_id: int) -> str | None:
     if event.source == VOICE_COMMAND:
         command = await db.get(VoiceCommandRow, event.source_event_id)
         return command.instruction if command and _sure(command) else None
-    # Текст и отметки события агент может поправить через `update_event`: это уже не слова владельца.
-    edited = await db.scalar(select(McpAuditRow.id).where(
+    return None if await _edited(db, event_id) else event.content_text
+
+
+async def _edited(db: AsyncSession, event_id: int) -> bool:
+    """Текст и отметки события агент может поправить через `update_event`: это уже не слова владельца."""
+    return await db.scalar(select(McpAuditRow.id).where(
         McpAuditRow.target_kind == "event", McpAuditRow.target_id == event_id,
-        McpAuditRow.tool == "update_event").limit(1))
-    return None if edited else event.content_text
+        McpAuditRow.tool == "update_event").limit(1)) is not None
+
+
+async def from_outsider(db: AsyncSession, row: RoomTaskRow) -> bool:
+    """Карточку сервер завёл по входящему, которое написал не владелец."""
+    found = _INBOX_CARD.fullmatch(row.task_id)
+    if row.created_by != CONSOLE or not found:
+        return False
+    event = await db.get(EventRow, int(found[1]))
+    return event is None or not from_owner(event.source, event.metadata_) or await _edited(db, event.id)
 
 
 async def _kept(db: AsyncSession, row: RoomTaskRow) -> str | None:

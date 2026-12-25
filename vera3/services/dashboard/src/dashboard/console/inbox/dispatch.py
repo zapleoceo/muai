@@ -6,7 +6,6 @@ import json
 
 from fastapi import HTTPException
 from vera_shared import flags
-from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow
 from vera_shared.inbox import business, live_dispatcher
 from vera_shared.inbox.clarification import KIND as CLARIFICATION
@@ -19,8 +18,6 @@ from vera_shared.office import fitness
 from vera_shared.office.acl import OfficePrincipal
 from vera_shared.office.dispatcher_names import SERVER_DISPATCHER
 from vera_shared.office.intake_common import office_room
-from vera_shared.office.owner_task import keep_request
-from vera_shared.office.request_terms import terms
 from vera_shared.office.task_intake import submit
 from vera_shared.room.jira_only import is_jira_only
 from vera_shared.room.messages import post_message
@@ -307,7 +304,7 @@ async def enqueue(ident: int, role: str = "ops", same: str | None = None, *, aut
     else:
         key = f"vera-inbox-{ident}"
         source = NAMES[channel(row["source"])]
-        goal = context.brief(summary)
+        goal = context.goal(summary)
         if not facts:
             if await gate.prepare(row, automatic=automatic):
                 raise HTTPException(409, "Сначала уточните проект входящего")
@@ -337,13 +334,8 @@ async def enqueue(ident: int, role: str = "ops", same: str | None = None, *, aut
                         title=title, origin={"channel": "inbox", "message": str(ident)},
                         result_recipient={"channel": "console"}, task_id=key,
                         suggested=target, refs=[{"kind": "event", "ref": str(ident)}],
-                        body=f"{goal} Сделать, о чём просят в https://my.zapleo.com/#event:{ident} (входящие Офиса). "
-                                    f"Профиль «{ROLES[role]}». {terms(owner=gate.by_owner(row))} "
-                                    "Зафиксировать результат в этой карточке.")
+                        body=context.work_step(ident, ROLES[role], goal, owner=gate.by_owner(row)), event_id=ident)
         created = made["created"]
-        if created:
-            async with get_session() as db:
-                await keep_request(db, room, key, ident)
         reason = ("Агент" if automatic else "Владелец") + f" · {project} · {ROLES[role]} → {target}. {why}"
         reason += f" {note}" if note else ""
         if created and recipient:

@@ -17,6 +17,7 @@ from vera_mcp.room_common import (
     Batch,
     Ident,
     Instance,
+    Matter,
     Project,
     Refs,
 )
@@ -121,8 +122,9 @@ async def ask_owner(
     task_id: Ident, ctx: Context, instance: Instance = None,
     question: Annotated[str | None, Field(min_length=1, max_length=4000)] = None,
     fencing_token: Token | None = None, ack_qid: Qid = None, withdraw_qid: Qid = None, refs: Refs = None,
+    matter: Matter = None,
 ) -> dict[str, Any]:
-    """Вопрос владельцу по карточке, обычно его задают DOT и Claude Duet. Без question покажет вопросы с ответами, ack_qid отмечает ответ прочитанным, withdraw_qid снимает свой вопрос."""
+    """Вопрос владельцу по карточке, обычно его задают DOT и Claude Duet. Без question покажет вопросы с ответами, ack_qid отмечает ответ прочитанным, withdraw_qid снимает свой вопрос, matter обязателен для вопроса о платеже, сообщении новому человеку, удалении без возврата, доступе или секрете."""
     asked = [value for value in (question, ack_qid, withdraw_qid) if value is not None]
     if not asked:
         listed = await room_task_questions(task_id)
@@ -131,7 +133,7 @@ async def ask_owner(
         raise ToolError("Передай fencing_token и что-то одно: question, ack_qid или withdraw_qid.")
     if question is not None:
         result = await room_task_ask(task_id, fencing_token, ctx, question=question, refs=refs,
-                                     instance=instance)
+                                     instance=instance, matter=matter)
     else:
         result = await room_task_answer_ack(task_id, fencing_token, ack_qid or withdraw_qid, ctx,
                                             withdraw=withdraw_qid is not None, instance=instance)
