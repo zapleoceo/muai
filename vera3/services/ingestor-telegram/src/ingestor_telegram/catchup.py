@@ -102,7 +102,7 @@ class Catchup:
             try:
                 stored += await read_missed(
                     self._client, self._slot.id, lambda chat: None if chat in self._lagging else floor,
-                    floor, self._save, done, sweep=sweep)
+                    floor, self._save, done)
                 break
             except ChatsUnread as exc:
                 failures.update(exc.reasons.keys())

@@ -82,8 +82,9 @@ Each source has its own container and writes to the same `events` table.
   and each failure is an ERROR in the log. The reading itself is in `catchup_read.py`. Service messages (joined, pinned)
   are skipped, as in live updates. The mark moves only after a complete pass, then once a minute while connected, so an
   interrupted pass starts over. Every 30 minutes a sweep repeats the listing from the start of the previous complete pass
-  minus 20 minutes and opens only dialogs whose newest message is not stored: this covers Telethon's own silent
-  reconnects. Lagging chats that are due are tried after it.
+  minus 20 minutes and reads every dialog active since then, one request a second. A stored newest message proves nothing
+  about the ones before it, and this way Telethon's own silent reconnects leave no hole. Lagging chats that are due are
+  tried after it.
   A caught-up message older than `TELEGRAM_REACT_MAX_AGE_MINUTES` is stored and triaged but gets no reaction.
 - Unsaved messages (2026-12-25, `message_spool.py`): when `save_message` fails (database restart, chat not resolved),
   `MessageSpool` keeps the message as an encrypted file (`pack_message` / `unpack_message`, key `TOKEN_SECRET`) in

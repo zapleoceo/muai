@@ -71,12 +71,6 @@ async def _read_chunk(client: Any, dialog: Any, floor: datetime, after: int) -> 
         dialog.input_entity, limit=CHUNK, reverse=True, wait_time=PAUSE_S, **start)]
 
 
-async def _without_stored_top(slot_id: str, dialogs: list[Any]) -> list[Any]:
-    tops = {d.id: telegram_event_key(slot_id, d.id, d.message.id) for d in dialogs if d.message}
-    known = await known_keys(list(tops.values()))
-    return [d for d in dialogs if tops.get(d.id) not in known]
-
-
 async def telegram_answers(client: Any, failed: Collection[int]) -> bool:
     """Whether the history of some other chat can be read now, even with nothing new in it."""
     others = []
@@ -113,17 +107,15 @@ async def _save_unknown(slot_id: str, chat_id: int, batch: list[Any], save: Save
 
 
 async def read_missed(client: Any, slot_id: str, floors: Callable[[int], datetime | None], floor: datetime,
-                      save: Save, done: set[int], *, sweep: bool = False) -> int:
+                      save: Save, done: set[int]) -> int:
     """Read every chat active since `floor` and not in `done`; the number of stored messages.
 
-    `floors` gives the moment to read a chat from, None to leave it alone. A sweep opens only
-    chats whose newest message is unknown. A closed chat is dropped. Any other failure of a
+    `floors` gives the moment to read a chat from, None to leave it alone. A stored newest
+    message proves nothing about those before it, so every active chat is read. A closed chat is dropped. Any other failure of a
     chat lets the rest finish and is raised at the end. A broken connection is raised at once.
     """
     dialogs = [d for d in await active_dialogs(client, floor) if d.id not in done
                and (start := floors(d.id)) and d.date.replace(tzinfo=None) >= start]
-    if sweep:
-        dialogs = await _without_stored_top(slot_id, dialogs)
     queue = deque((dialog, 0) for dialog in dialogs)
     stored, failed = 0, {}
     while queue:

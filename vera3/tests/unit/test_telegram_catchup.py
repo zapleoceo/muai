@@ -95,9 +95,9 @@ def _saver(stored: list):
     return save
 
 
-async def _read(client, stored, *, sweep=False, **ago):
+async def _read(client, stored, **ago):
     floor = utc_naive_now() - timedelta(**(ago or {"hours": 1}))
-    return await catchup_read.read_missed(client, "primary", lambda _c: floor, floor, _saver(stored), set(), sweep=sweep)
+    return await catchup_read.read_missed(client, "primary", lambda _c: floor, floor, _saver(stored), set())
 
 
 async def _event(key: str, **ago) -> None:
@@ -145,12 +145,14 @@ async def test_service_chat_with_login_codes_is_never_opened():
     assert await catchup_read.active_dialogs(client, utc_naive_now() - timedelta(hours=1)) == []
 
 
-async def test_sweep_opens_only_dialogs_with_unknown_top():
-    await _event("tg:5:2", minutes=5)
-    client = Client({5: [_message(2, minutes=5)], 6: [_message(3, minutes=5)]})
+async def test_hole_before_a_stored_top_is_found():
+    """Связь молча пропала, потом живое сообщение пришло и сохранилось: дыра перед ним не видна по верхнему."""
+    await _event("tg:5:1", minutes=9)
+    await _event("tg:5:3", minutes=5)
+    client = Client({5: [_message(1, minutes=9), _message(2, minutes=7), _message(3, minutes=5)]})
     stored = []
-    await _read(client, stored, sweep=True)
-    assert (stored, client.reads) == ([3], [6])
+    await catchup.Catchup(client, SLOT, _saver(stored))._pass(utc_naive_now() - timedelta(hours=1), sweep=True)
+    assert stored == [2]
 
 
 async def test_first_start_continues_from_the_last_stored_message():
