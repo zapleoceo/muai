@@ -183,14 +183,17 @@ bump_ok()      { local f="$STATE_DIR/${1}.ok" n=0
                  n=$(( n + 1 )); echo "$n" > "$f"; echo "$n"; }
 clear_ok()     { rm -f "$STATE_DIR/${1}.ok"; }
 
+# Текст простой, без parse_mode: угловая скобка в имени ящика или контейнера
+# роняла бы отправку. Адрес с токеном уходит в curl через stdin (-K -), чтобы
+# его не было ни в списке процессов, ни в журнале. Успех — только ok:true.
 post_telegram() {
-    local title="$1" msg="$2" text
+    local title="$1" msg="$2" text reply
     printf -v text '%s\n%s' "$title" "$msg"
-    curl -s -m 10 "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" \
-         -d "chat_id=${OWNER_TELEGRAM_ID}" \
-         -d "parse_mode=HTML" \
-         --data-urlencode "text=$text" \
-         -o /dev/null || true
+    reply=$(printf 'url = "https://api.telegram.org/bot%s/sendMessage"\n' "$TELEGRAM_BOT_TOKEN" |
+        curl -s -m 10 -K - \
+             --data-urlencode "chat_id=${OWNER_TELEGRAM_ID}" \
+             --data-urlencode "text=$text" 2>/dev/null)
+    [[ "$reply" == *'"ok":true'* ]]
 }
 
 # ─── post_office(key, событие, текст) ───────────────────────────────────────
@@ -238,9 +241,16 @@ alert() {
             read -r sent_at < "$state_file.last"
             if [[ "$sent_at" =~ ^[0-9]+$ ]] && (( now - sent_at < 3600 )); then return; fi
         fi
-        if [ "$key" = migrations_drift ]; then
-            post_office "$key" "$(head -c 16 "$state_file.signature")" "$msg" || return
-        fi
+    fi
+    # Отметки ставятся только после подтверждённой доставки, иначе повтор на
+    # следующем проходе.
+    if [ "$key" = migrations_drift ]; then
+        post_office "$key" "$(head -c 16 "$state_file.signature")" "$msg" || return
+    elif ! post_telegram "⚠️ Вера" "$msg"; then
+        logger -t "$LOG_TAG" "OWNER not delivered ($key), will retry: $msg"
+        return
+    fi
+    if [[ "$key" == disk_warn || "$key" == migrations_drift ]]; then
         echo "$now" > "$state_file.last"
     fi
     echo "$now" > "$state_file"
@@ -251,8 +261,6 @@ alert() {
             mv "$state_file.history.tmp" "$state_file.history"
     fi
     logger -t "$LOG_TAG" "ALERT $key: $msg"
-    [ "$key" = migrations_drift ] && return
-    post_telegram "⚠️ <b>Вера</b>" "$msg"
 }
 
 # ─── recover(key) ────────────────────────────────────────────────────────────
@@ -274,12 +282,12 @@ recover() {
     fi
     if [ "$key" = migrations_drift ]; then
         post_office "$key" ok "$msg" || return
-        quiet=quiet
+    elif [ -z "$quiet" ] && ! post_telegram "✅ Вера · восстановление" "$msg"; then
+        logger -t "$LOG_TAG" "OWNER not delivered ($key recovery), will retry: $msg"
+        return
     fi
     rm -f "$state_file"; clear_ok "$key"
     logger -t "$LOG_TAG" "RECOVER $key: $msg"
-    [ -n "$quiet" ] && return
-    post_telegram "✅ <b>Вера · восстановление</b>" "$msg"
 }
 
 # Usage and projected runway describe one disk incident. Keep the previous
@@ -306,7 +314,7 @@ check_disk_pressure() {
         if (( pct >= 97 )) && [ ! -f "$critical.full" ]; then
             repeat=0
         fi
-        alert disk_critical "Диск / заполнен на <b>$pct%</b>. Критически мало места." "$repeat" 1
+        alert disk_critical "Диск / заполнен на $pct%. Критически мало места." "$repeat" 1
         if (( pct >= 97 )) && [ -f "$critical" ]; then touch "$critical.full"; fi
         return
     fi
@@ -447,17 +455,17 @@ check_backup_pending() {
     # silently; use a separate key so only verified manifest recovery is sent.
     recover "backup_pending" "Legacy combined backup alert retired." quiet
     if [ "$mstate" = error ]; then
-        alert "backup_manifest" "Backup manifest <b>unreadable/invalid</b> (${RETAINED_MANIFEST}: ${err}). Pending volume UNKNOWN, retained archive not verified; all files on disk: ${pending_gb} GB in ${BACKUP_ROOT}."
+        alert "backup_manifest" "Backup manifest unreadable/invalid (${RETAINED_MANIFEST}: ${err}). Pending volume UNKNOWN, retained archive not verified; all files on disk: ${pending_gb} GB in ${BACKUP_ROOT}."
     elif [ "$mstate" = ok ]; then
         recover "backup_manifest" "Backup manifest is readable and valid again."
     fi
     if [ "$mstate" = ok ] && [ "$missing" -gt 0 ]; then
-        alert "backup_retained_missing" "Retained backup archive: <b>${missing}</b> file(s) listed in ${RETAINED_MANIFEST} are missing on disk: ${missing_list}" "$RETAINED_ALERT_THROTTLE_MIN"
+        alert "backup_retained_missing" "Retained backup archive: ${missing} file(s) listed in ${RETAINED_MANIFEST} are missing on disk: ${missing_list}" "$RETAINED_ALERT_THROTTLE_MIN"
     else
         recover "backup_retained_missing" "Retained archive: no missing files."
     fi
     if [ "$mstate" = ok ] && [ $(( changed + unverified )) -gt 0 ]; then
-        alert "backup_retained_changed" "Retained file changed/unverified: <b>${changed}</b> differ from ${RETAINED_MANIFEST} in size/mtime (${changed_list}); <b>${unverified}</b> not verified by full sha256 (${unverified_list}; verify cache: ${cstate}). Counted as pending until <code>vera-retained-manifest.sh verify</code> passes." "$RETAINED_ALERT_THROTTLE_MIN"
+        alert "backup_retained_changed" "Retained file changed/unverified: ${changed} differ from ${RETAINED_MANIFEST} in size/mtime (${changed_list}); ${unverified} not verified by full sha256 (${unverified_list}; verify cache: ${cstate}). Counted as pending until vera-retained-manifest.sh verify passes." "$RETAINED_ALERT_THROTTLE_MIN"
     else
         recover "backup_retained_changed" "Retained archive: no changed files."
     fi
@@ -577,7 +585,7 @@ if [ -n "$mem_total" ] && [ "$mem_total" -gt 0 ]; then
     mem_used_pct=$(( (mem_total - mem_avail) * 100 / mem_total ))
     mem_avail_mb=$(( mem_avail / 1024 ))
     if [ "$mem_used_pct" -ge "$MEM_CRIT_PCT" ]; then
-        alert "mem_critical" "RAM <b>${mem_used_pct}%</b> занято, свободно ${mem_avail_mb} МБ. OOM-killer близко."
+        alert "mem_critical" "RAM ${mem_used_pct}% занято, свободно ${mem_avail_mb} МБ. OOM-killer близко."
     elif [ "$mem_used_pct" -ge "$MEM_WARN_PCT" ]; then
         alert "mem_warn" "RAM ${mem_used_pct}% занято, свободно ${mem_avail_mb} МБ."
     else
@@ -637,7 +645,7 @@ stale_gmail=$(docker exec vera3-postgres psql -U vera -d vera -tAc \
     "SELECT email FROM gmail_accounts WHERE is_active AND NOT needs_reauth AND (last_polled_at IS NULL OR last_polled_at < now() - interval '30 minutes')" \
     2>/dev/null | tr '\n' ',' | sed 's/,$//' )
 if [ -n "$stale_gmail" ]; then
-    alert "gmail_stale" "Gmail accounts not polled &gt;30 min: $stale_gmail"
+    alert "gmail_stale" "Gmail accounts not polled >30 min: $stale_gmail"
 else
     recover "gmail_stale" "Gmail polling fresh."
 fi
@@ -649,7 +657,8 @@ reauth_gmail=$(docker exec vera3-postgres psql -U vera -d vera -tAc \
     "SELECT email FROM gmail_accounts WHERE is_active AND needs_reauth" \
     2>/dev/null | tr '\n' ',' | sed 's/,$//' )
 if [ -n "$reauth_gmail" ]; then
-    alert "gmail_reauth" "Gmail ящики ждут переподключения: ${reauth_gmail}%0AОткрой https://dima.veranda.my/sources → «Переподключить Gmail» (оставь все галки)." 720
+    alert "gmail_reauth" "Gmail ящики ждут переподключения: ${reauth_gmail}
+Открой https://dima.veranda.my/sources → «Переподключить Gmail» (оставь все галки)." 720
 else
     recover "gmail_reauth" "Все Gmail ящики переподключены."
 fi

@@ -26,14 +26,15 @@ MONITOR = Path(__file__).resolve().parents[2] / "scripts" / "vera3-monitor.sh"
 pytestmark = pytest.mark.skipif(shutil.which("bash") is None, reason="нужен bash")
 
 
-def _run(tmp_path: Path, steps: list[str], *, office_rc: int = 0) -> list[str]:
+def _run(tmp_path: Path, steps: list[str], *, office_rc: int = 0,
+         reply: str = '{"ok":true}') -> list[str]:
     """Прогнать последовательность проверок; вернуть ушедшие в TG сообщения."""
     sent = tmp_path / "sent.txt"
     # Git Bash prepends its own curl to PATH. Stub commands inside the shell
     # before sourcing the real monitor, so no platform can reach Telegram.
     stub = r"""
-        curl() { printf '%s\0' "$@" >> "$TRACE_FILE"; }
-        logger() { :; }
+        curl() { printf '%s\0' "$@" >> "$TRACE_FILE"; cat >> "$TRACE_FILE.stdin"; printf '%s' "$REPLY_BODY"; }
+        logger() { printf '%s\n' "$*" >> "$TRACE_FILE.log"; }
         docker() {
             case "$*" in *monitor_notice*)
                 printf '%s\0' "${@: -2}" >> "$TRACE_FILE.office"
@@ -43,11 +44,12 @@ def _run(tmp_path: Path, steps: list[str], *, office_rc: int = 0) -> list[str]:
         source "$0" "$@"
     """
     env_file = tmp_path / "env"
-    env_file.write_text("TELEGRAM_BOT_TOKEN=t\nOWNER_TELEGRAM_ID=1\n", encoding="utf-8")
+    env_file.write_text("TELEGRAM_BOT_TOKEN=sekret-token\nOWNER_TELEGRAM_ID=1\n", encoding="utf-8")
 
     env = dict(os.environ)
     env["TRACE_FILE"] = sent.as_posix()
     env["OFFICE_RC"] = str(office_rc)
+    env["REPLY_BODY"] = reply
     env["ENV_FILE"] = env_file.as_posix()
     env["STATE_DIR"] = (tmp_path / "state").as_posix()
     subprocess.run(["bash", "-c", stub, MONITOR.as_posix(), "--selftest-notify", *steps],
@@ -59,9 +61,9 @@ def _run(tmp_path: Path, steps: list[str], *, office_rc: int = 0) -> list[str]:
         if not argument.startswith("text="):
             continue
         assert "%0A" not in argument
-        if argument.startswith("text=⚠️ <b>Вера</b>\n"):
+        if argument.startswith("text=⚠️ Вера\n"):
             out.append("alert")
-        elif argument.startswith("text=✅ <b>Вера · восстановление</b>\n"):
+        elif argument.startswith("text=✅ Вера · восстановление\n"):
             out.append("recover")
         else:
             pytest.fail("Неизвестный формат уведомления монитора")
@@ -158,3 +160,26 @@ def test_undelivered_migration_notice_is_retried_not_lost(tmp_path):
     assert _run(tmp_path, ["drift-"] * 7, office_rc=1) == []
     assert _run(tmp_path, ["drift-"] * 2) == []
     assert [event for event, _ in _office(tmp_path)[3:]] == ["ok"] * 3
+
+
+@pytest.mark.parametrize("reply", ['{"ok":false}', ""])
+def test_unconfirmed_owner_message_is_retried_until_confirmed(tmp_path, reply):
+    assert len(_run(tmp_path, ["fail"] * 4, reply=reply)) == 3  # по разу на проход
+    assert not (tmp_path / "state" / "selftest").exists()
+    (tmp_path / "sent.txt").unlink()
+    assert _run(tmp_path, ["fail"] * 3) == ["alert"]
+
+
+def test_unconfirmed_recovery_keeps_the_incident_open(tmp_path):
+    assert _run(tmp_path, ["fail", "fail"]) == ["alert"]
+    _run(tmp_path, ["ok"] * 3, reply="")
+    assert (tmp_path / "state" / "selftest").exists()
+    _run(tmp_path, ["ok"])
+    assert not (tmp_path / "state" / "selftest").exists()
+
+
+def test_token_stays_out_of_argv_and_log(tmp_path):
+    _run(tmp_path, ["fail", "fail"], reply="")
+    assert "sekret-token" in (tmp_path / "sent.txt.stdin").read_text(encoding="utf-8")
+    for name in ("sent.txt", "sent.txt.log"):
+        assert "sekret-token" not in (tmp_path / name).read_text(encoding="utf-8")
