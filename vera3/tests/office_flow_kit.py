@@ -20,6 +20,7 @@ from server_dispatcher.owner_rules import OwnerRules
 from server_dispatcher.queue_client import QueueResult
 from sqlalchemy import func, select, update
 from vera_shared.db.engine import get_session
+from vera_shared.db.models import EventRow
 from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.ingest import insert_events
@@ -62,17 +63,23 @@ class Model:
 
     def __init__(self, answer: QueueResult) -> None:
         self.answer = answer
+        self.asked = 0
 
     async def readiness_error(self) -> str | None:
         return None
 
     async def ask(self, messages: list[dict[str, str]], deadline_s: float, idem_key: str) -> QueueResult:
+        self.asked += 1
         return self.answer
 
 
 class Context:
+    """The text of the stored event. Without a text the dispatcher never asks the model."""
+
     async def event(self, event_id: int, budget_ms: int) -> ContextResult:
-        return ContextResult({"thread": []}, "ok")
+        async with get_session() as db:
+            text = await db.scalar(select(EventRow.content_text).where(EventRow.id == event_id))
+        return ContextResult({"thread": [{"text": text}]}, "ok")
 
 
 async def _rules() -> OwnerRules:
@@ -93,8 +100,9 @@ async def triage(answer: QueueResult = ASSIGN) -> bool:
     ticket = await jobs.reserve(jobs.INPUT)
     if ticket is None:
         return False
-    _, _, fault = await live._handle(Ports(Context(), Model(answer), _rules), ticket)
-    assert fault is None
+    model = Model(answer)
+    _, _, fault = await live._handle(Ports(Context(), model, _rules), ticket)
+    assert (fault, model.asked) == (None, 1)
     return True
 
 

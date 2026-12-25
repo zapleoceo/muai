@@ -88,7 +88,9 @@ async def test_owner_request_ends_with_one_message():
     assert await triage()
     made = await card(task_id)
     assert (made.status, made.lease_holder) == ("open", None)
-    assert {"kind": "event", "ref": task_id.removeprefix("vera-inbox-")} in made.refs
+    ident = task_id.removeprefix("vera-inbox-")
+    assert [(ref["kind"], ref["ref"]) for ref in made.refs] == [("event", ident)]
+    assert (await st.find(store.RECEIPT, ident))["dispatcher_by"].startswith("queue:agent.office")
     await require_code_review(task_id)
 
     worker = await Worker.enter("Duet")
