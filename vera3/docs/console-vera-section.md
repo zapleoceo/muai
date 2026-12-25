@@ -56,7 +56,7 @@
 - На страницах, в поиске и счётчиках только подтверждённые факты из `knowledge_facts` и связи. У связей отметки нет.
 - «Непроверенные» (`static/js/views/vera-wiki-candidates.js`: `candidatesView`, `knowledge/candidates.py`: `load_candidates`, `decide`) —
   кандидаты с источником и кнопками «Подтвердить» и «Отклонить». `GET /wiki-candidates` (`rejected=true` — отклонённые),
-  `POST /wiki-candidates` с `fact`, `version`, `confirm`: вход владельца и тот же источник запроса. Решили раньше или источник
+  `POST /wiki-candidates` с `fact`, `version`, `confirm` (`vera_wiki_candidates`, `vera_wiki_verdict`, `VerdictBody`; имена тем — `topic_names`): вход владельца и тот же источник запроса. Решили раньше или источник
   изменился — 409. Подробно — `knowledge-wiki.md`, «Пилот правил».
 - Поиск сначала даёт темы по имени, потом по словам факта, его названию и единице, и показывает найденный факт. Модель не вызывается.
 - Замер на проде 25.12.2026: 591 тема, 1817 фактов, 0,26 с; `knowledge_facts` пуста, показаны связи. Каждый запрос

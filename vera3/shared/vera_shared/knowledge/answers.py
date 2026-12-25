@@ -16,7 +16,6 @@ from vera_shared.knowledge.events_view import WITHDRAWN_STATUSES, EventHead, Eve
 from vera_shared.knowledge.extraction import EventContext, Question
 from vera_shared.knowledge.intake_repo import load_views
 
-
 _REPLY = ("reply_to_msg_id", "external_reply", "in_thread", "in_reply_to")
 
 

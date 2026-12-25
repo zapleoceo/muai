@@ -7,6 +7,8 @@ from pathlib import Path
 import pytest
 import pytest_asyncio
 from console_kit import client, console_app
+from dashboard.console.pult_operations import OPERATIONS
+from dashboard.console.vera import wiki as routes
 from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow
 from vera_shared.db.models_inbox import InboxItemRow
@@ -16,9 +18,6 @@ from vera_shared.knowledge.facts import FactStatus
 from vera_shared.knowledge.scope import Reader
 from vera_shared.knowledge.wiki import load_wiki
 from wiki_kit import NOW, add_entity, add_event, add_fact, knowledge_tables
-
-from dashboard.console.pult_operations import OPERATIONS
-from dashboard.console.vera import wiki as routes
 
 URL = "/console/api/vera/wiki"
 LIST = f"{URL}-candidates"

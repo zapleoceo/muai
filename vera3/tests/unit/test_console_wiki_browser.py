@@ -80,10 +80,11 @@ async def test_the_unverified_are_apart_and_wait_for_a_verdict(served, chromium,
     sent = []
 
     async def verdict(route):
-        if route.request.method != "POST":
-            return await route.continue_()
-        sent.append(route.request.post_data_json)
-        await route.fulfill(json={"ok": True, "status": "подтверждён"})
+        if route.request.method == "POST":
+            sent.append(route.request.post_data_json)
+            await route.fulfill(json={"ok": True, "status": "подтверждён"})
+        else:
+            await route.continue_()
 
     await page.route(re.compile("/api/vera/wiki-candidates"), verdict)
     await go(page, "vera", "vera-wiki")

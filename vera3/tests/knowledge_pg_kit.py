@@ -49,7 +49,6 @@ async def knowledge_base(monkeypatch: Any, reset: Any) -> AsyncIterator[Any]:
         await run_sql(db, DOWN)
         await run_sql(db, UP)
         await run_sql(db, FACTS_INDEX)
-        await db.execute("DROP TABLE IF EXISTS knowledge_fact_runs")
         await run_sql(db, FACTS_PASS)
         yield db
     finally:

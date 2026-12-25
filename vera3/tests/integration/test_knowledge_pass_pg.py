@@ -4,6 +4,8 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import runpy
+from pathlib import Path
 
 import pytest
 import pytest_asyncio
@@ -37,6 +39,7 @@ pytestmark = [
     pytest.mark.asyncio,
 ]
 VALUE = "Новый поставщик"
+SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "knowledge_facts_pilot.py"
 
 
 @pytest_asyncio.fixture
@@ -292,3 +295,19 @@ async def test_the_migration_goes_back_and_forth(db):
     await run_sql(db, FACTS_PASS)
     assert not await db.fetchval("SELECT has_table_privilege('vera_ro', 'knowledge_fact_runs', 'SELECT')"
                                  " FROM pg_roles WHERE rolname = 'vera_ro'")
+
+
+async def test_the_command_runs_reports_and_undoes(db, capsys):
+    await _said(db, 1)
+    await drain()
+    main = runpy.run_path(str(SCRIPT))["main"]
+    assert [await main(args.split()) for args in ("run --events 5", "report", "undo --run 1", "undo --run 1")] == [
+        0, 0, 0, 1]
+    out = capsys.readouterr().out
+    assert "Кандидатов 1." in out and "ждут 1, подтверждено 0" in out and "снято кандидатов 1" in out
+    assert VALUE not in out
+    for wrong in ("run", "run --events 0", "run --events 5000"):
+        with pytest.raises(SystemExit):
+            await main(wrong.split())
+    await run_sql(db, FACTS_PASS_DOWN)
+    assert await main(["report"]) == 1

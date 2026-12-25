@@ -5,7 +5,12 @@ from typing import Annotated, Any
 
 from fastapi import HTTPException, Path, Query
 from pydantic import BaseModel, ConfigDict, Field
-from vera_shared.knowledge.candidates import FactMoved, NoSuchFact, decide, load_candidates
+from vera_shared.knowledge.candidates import (
+    FactMoved,
+    NoSuchFact,
+    decide,
+    load_candidates,
+)
 from vera_shared.knowledge.entity_keys import is_topic_key
 from vera_shared.knowledge.wiki import Statement, Topic, Wiki, load_wiki, matching
 from vera_shared.redact_view import redact_tree

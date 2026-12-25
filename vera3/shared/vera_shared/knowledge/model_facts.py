@@ -11,7 +11,14 @@ from dataclasses import replace
 from typing import Any
 
 from vera_shared.knowledge.events_view import EventView
-from vera_shared.knowledge.extraction import MAX_VALUE, EventContext, body_of, make_fact, numbered, numbers
+from vera_shared.knowledge.extraction import (
+    MAX_VALUE,
+    EventContext,
+    body_of,
+    make_fact,
+    numbered,
+    numbers,
+)
 from vera_shared.knowledge.facts import FACT_KINDS, Fact, NotAFact
 from vera_shared.knowledge.queue import Mutation
 from vera_shared.llm.client import chat_async
