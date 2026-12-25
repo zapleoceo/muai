@@ -1,6 +1,7 @@
 """Статика пульта: адрес с отпечатком сборки хранится год, прежние адреса живы, новая сборка меняет адрес."""
 import re
 import shutil
+from pathlib import Path
 
 import pytest
 import test_console_browser as browser
@@ -41,6 +42,7 @@ def test_any_changed_file_gives_a_new_address(tmp_path, monkeypatch):
     copy = tmp_path / "static"
     shutil.copytree(pages.STATIC_DIR, copy)
     monkeypatch.setattr(pages, "STATIC_DIR", copy)
+    pages.start_styles.cache_clear()
     assert pages._fingerprint() == pages.STATIC_VERSION  # перезапуск и вторая копия той же сборки
     (copy / "img" / "mark.svg").write_text("<svg/>", encoding="utf-8")
     assert pages._fingerprint() != pages.STATIC_VERSION
@@ -50,6 +52,55 @@ def test_every_page_links_only_to_this_build():
     for page in (pages.shell_page(), pages.login_page(), pages.callback_page(), pages.refused_page("x"), pages.static_page("family-public.html")):
         links = re.findall(r'(?:src|href)="[^"]*?static/([^/"]+)/', page)
         assert links and set(links) == {pages.STATIC_VERSION}
+
+
+@pytest.mark.asyncio
+async def test_every_file_the_page_asks_for_exists_and_is_kept():
+    page = pages.shell_page()
+    links = re.findall(r'<(?:link|script)[^>]*(?:href|src)="([^"]+)"', page)
+    preloaded = re.findall(r'<link rel="modulepreload" href="static/[0-9a-f]{12}/([^"]+)">', page)
+    assert preloaded == list(pages.start_modules()) and "js/main.js" in preloaded
+    assert re.findall(r'<link rel="stylesheet" href="([^"]+)">', page) == [f"static/{pages.STATIC_VERSION}/{pages.START_CSS}"]
+    async with AsyncClient(transport=ASGITransport(app=console_app()), base_url="http://t") as c:
+        for link in links:
+            got = await c.get(f"/console/{link}")
+            assert (got.status_code, got.headers["cache-control"]) == (200, YEAR), link
+        css = await c.get(f"{BASE}{pages.STATIC_VERSION}/{pages.START_CSS}")
+        stale = await c.get(f"{BASE}0123456789ab/{pages.START_CSS}")
+    assert css.headers["content-type"].startswith("text/css")
+    assert (stale.status_code, stale.headers["cache-control"]) == (404, "no-cache")
+
+
+def test_nginx_packs_code_and_styles_but_never_the_event_stream():
+    conf = (Path(__file__).parents[2] / "infra" / "nginx" / "my.zapleo.com.conf").read_text(encoding="utf-8")
+    pult = conf[conf.index("listen 8443"):]
+    packed = re.search(r"^\s*gzip_types ([^;]+);", pult, re.MULTILINE)[1].split()
+    assert "gzip on;" in pult and {"text/css", "text/javascript", "application/json"} <= set(packed)
+    assert not {"*", "text/event-stream"} & set(packed)  # поток событий сжатие задержало бы
+
+
+@pytest.mark.asyncio
+async def test_one_start_sheet_has_the_same_rules_in_the_same_order(served, chromium):
+    """Правила, как их прочёл браузер: общий файл против списка `index.html` со всеми вложенными `@import`."""
+    page = await chromium.new_page()
+    await page.goto(f"{served}/console/static/img/mark.svg")
+    rules = """async addresses => {
+      const flat = sheet => [...sheet.cssRules].flatMap(r => r instanceof CSSImportRule ? flat(r.styleSheet) : [r.cssText.replace(/\\r/g, "")]);
+      const found = [];
+      for (const href of addresses) {
+        const link = document.createElementNS("http://www.w3.org/1999/xhtml", "link");
+        link.rel = "stylesheet"; link.href = href;
+        const ready = new Promise((ok, fail) => { link.onload = ok; link.onerror = () => fail(new Error(href)); });
+        document.documentElement.append(link); await ready;
+        found.push(...flat(link.sheet));
+      }
+      return found;
+    }"""
+    names = re.findall(r'<link rel="stylesheet" href="static/([^"]+)">', (pages.STATIC_DIR / "index.html").read_text(encoding="utf-8"))
+    apart = await page.evaluate(rules, [BASE + name for name in names])
+    whole = await page.evaluate(rules, [f"{BASE}{pages.STATIC_VERSION}/{pages.START_CSS}"])
+    assert len(names) > 20 and len(apart) > 500
+    assert whole == apart
 
 
 @pytest.mark.asyncio
@@ -71,7 +122,8 @@ async def test_second_opening_asks_for_no_static_at_all(served, chromium):
         prefix = f"{BASE}{pages.STATIC_VERSION}/"
         assert all(name.startswith(prefix) and size for name, size in first)
         modules = {name.removeprefix(prefix) for name, _ in first if name.endswith(".js")}
-        assert modules == {*pages.start_modules(), "js/appearance.js"}  # предзагрузка совпадает с настоящим набором
+        assert modules == {*pages.start_modules(), "js/appearance.js"}  # забытый в предзагрузке модуль виден здесь
+        assert [name.removeprefix(prefix) for name, _ in first if name.endswith(".css")] == [pages.START_CSS]
         await page.goto("about:blank")
         await page.goto(f"{served}/console/")
         assert {size for _, size in await loaded()} == {0}
@@ -87,8 +139,10 @@ def site(tmp_path, monkeypatch):
     for module in (pages, mount):
         monkeypatch.setattr(module, "STATIC_DIR", copy)
     pages.start_modules.cache_clear()
+    pages.start_styles.cache_clear()
     yield copy
     pages.start_modules.cache_clear()
+    pages.start_styles.cache_clear()
 
 
 def _deploy(site, monkeypatch, file, key, *, same_exports):
@@ -102,6 +156,7 @@ def _deploy(site, monkeypatch, file, key, *, same_exports):
     monkeypatch.setattr(pages, "STATIC_VERSION", pages._fingerprint())
     monkeypatch.setattr(headers, "_CURRENT", f"{BASE}{pages.STATIC_VERSION}/")
     pages.start_modules.cache_clear()
+    pages.start_styles.cache_clear()
 
 
 async def _works(page, section, app):
