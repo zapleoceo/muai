@@ -57,6 +57,16 @@ class MergeReport:
             for item in items:
                 key = f"{item['table']}_{kind}"
                 out[key] = out.get(key, 0) + 1
+        for table, moved in self._outside_ids().items():
+            out[f"{table}_moved"] = len(moved)
+        return out
+
+    def _outside_ids(self) -> dict[str, set[Any]]:
+        """Перенесённое вне графа по таблицам; факт, где карточка и тема, и автор, считается один раз."""
+        out: dict[str, set[Any]] = {}
+        for entry in self.outside:
+            out.setdefault(entry["table"], set()).update(
+                entry.get("ids", ()), entry.get("renamed", {}).values(), entry.get("authors", ()))
         return out
 
 

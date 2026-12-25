@@ -8,7 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.knowledge.entity_keys import entity_key
 
 _QUERIES = {
-    "knowledge_facts": "SELECT 1 FROM knowledge_facts WHERE entity_id = :key LIMIT 1",
+    "knowledge_facts": "SELECT 1 FROM knowledge_facts WHERE entity_id = :key OR author = :key LIMIT 1",
     "fin_parties": "SELECT 1 FROM fin_parties WHERE entity_id = :id LIMIT 1",
     "inbox_items": "SELECT 1 FROM inbox_items WHERE counterparty_entity_id = :id LIMIT 1",
 }
