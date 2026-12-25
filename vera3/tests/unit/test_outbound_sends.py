@@ -141,6 +141,7 @@ async def test_a_department_agent_does_not_speak_for_the_owner(sqlite_db, monkey
     key = (await adapters.create_task(request_id="r1", title="Исправить пульт", project="Vera",
                                       goal="Проверить на телефоне"))["task_id"]
     await pm_turn()
+    assert (await pm.st.require(pm.KIND, key))["state"] == "ready"
     assert await outbound.words_of(ROOM, key) is None
     assert "from_id" not in console_origin()
 
