@@ -21,17 +21,20 @@ log = logging.getLogger(__name__)
 
 QUICK_DEADLINE_S = float(os.environ.get("QUICK_ANSWER_DEADLINE_S", "8"))
 
-QUICK_PROMPT = TEMPLATES["search-quick"] + "\n\nВопрос: "
-
-
 def _declined() -> AnswerResponse:
     return AnswerResponse(answer=QUICK_DECLINE, results=[], provider=None, cost_usd=0.0)
+
+
+def quick_messages(question: str) -> list[dict[str, str]]:
+    """Шаблон — системным сообщением, вопрос — отдельным. Найденного нет: поиск не идёт."""
+    return [{"role": "system", "content": TEMPLATES["search-quick"]},
+            {"role": "user", "content": f"Вопрос: {question}"}]
 
 
 async def quick_answer(question: str) -> AnswerResponse:
     try:
         text, meta = await asyncio.wait_for(
-            chat_async(messages=[{"role": "user", "content": QUICK_PROMPT + question}],
+            chat_async(messages=quick_messages(question),
                        capability="chat:fast", max_tokens=300, temperature=0.2,
                        workflow="search", agent="search-quick", poll_deadline_s=QUICK_DEADLINE_S),
             timeout=QUICK_DEADLINE_S + 2)
