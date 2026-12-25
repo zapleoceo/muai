@@ -104,7 +104,8 @@ def test_personal_gives_no_fact_at_all(context, question):
 
 
 @pytest.mark.parametrize("text", ["Решили: код входа 482 913", "Решили, пароль: Qwerty-98765", "482913 — решили, это code",
-                                  "Решили, код: AB12CD"])
+                                  "Решили, код: AB12CD",
+                                  "Решили: коди входу 4821 9912", "Решили, codes: 4821", "Решили, пароль від wifi qwerty12"])
 def test_a_decision_with_a_sign_in_code_gives_no_fact(text):
     view = _view(text, ("decision", "Вход открыт"))
     assert rule_facts(view, WORK, _mutation(view)) == [] and kept_out(view, WORK) == "code"
@@ -114,6 +115,8 @@ def test_an_answer_to_a_question_with_a_code_gives_no_fact():
     view = _view("Да")
     assert rule_facts(view, WORK, _mutation(view), _asked("Код 482913 подошёл?")) == []
     assert rule_facts(view, WORK, _mutation(view), _asked("Стол на 14 человек?"))
+    split = _view("Решили, 482913", ("decision", "482913"))
+    assert rule_facts(split, WORK, _mutation(split), _asked("Какие коды?")) == []
 
 
 @pytest.mark.asyncio

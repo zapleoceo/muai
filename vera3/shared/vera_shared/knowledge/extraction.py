@@ -15,7 +15,7 @@ from vera_shared.knowledge.events_view import EventView
 from vera_shared.knowledge.facts import Fact, require_fact
 from vera_shared.knowledge.queue import Mutation, SourceRef
 from vera_shared.knowledge.sift import is_yes_no, mentions_decision
-from vera_shared.login_codes import holds_code
+from vera_shared.login_codes import may_hold_code
 from vera_shared.projects.rules import VALID_PROJECTS
 from vera_shared.room.personal import private_project
 
@@ -102,7 +102,8 @@ def kept_out(view: EventView, context: EventContext, question: Question | None =
     if _with_question(context, question).private:
         return "personal"
     texts = (view.text, view.transcript or "", question.text if question else "")
-    return "code" if any(holds_code(text) for text in texts) else None
+    # Вместе: слово «код» может стоять в вопросе, а сам код в ответе.
+    return "code" if may_hold_code("\n".join(texts)) else None
 
 
 def rule_facts(view: EventView, context: EventContext, mutation: Mutation, question: Question | None = None,
