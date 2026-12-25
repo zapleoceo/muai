@@ -80,7 +80,7 @@ Ruslan Kovtiukh (gmail + slack) и Yevhenii Pavlenko (gmail + slack, а след
 вручную и telegram — там ключа нет, совпадение по полному имени, компании и
 уменьшительному в username). Стало 4 сущности вместо 9.
 
-### merge_entities терял атрибуты (2026-08-26)
+### Слияние теряло атрибуты (2026-08-26)
 
 Слияние переносило алиасы, членства и связи, но НЕ атрибуты: строка merged
 удалялась вместе с ними. Поймано на этом же прогоне — у Igor, Olga и Ruslan
@@ -89,8 +89,8 @@ Ruslan Kovtiukh (gmail + slack) и Yevhenii Pavlenko (gmail + slack, а след
 `slack_link_profiles.py`.
 
 Теперь атрибуты сливаются: значения keeper'а приоритетнее (он выбран как более
-полная сторона), merged дозаполняет пустые места. Сколько добавилось — в
-`attributes_gained`.
+полная сторона), merged дозаполняет пустые места. Расхождения
+остаются в `merged_from`.
 
 До 2026-07-19 сущности создавал только telegram — почта и IG шли в события,
 но не в граф идентичности.
@@ -143,11 +143,11 @@ status pending|accepted|rejected, UNIQUE(entity_a, entity_b).
 ## 3. UI («Вера» → «Дубли»)
 
 Кнопка «Проанализировать» запускает раунд в фоне процесса дашборда; каждое
-предложение — два досье, улика Веры и решение: объединить (→ `merge_entities`) или «разные люди».
+предложение — два досье, улика Веры и решение: объединить (→ `apply_merge`) или «разные люди».
 
-### merge_entities — без самопетель и дублей связей (2026-07-17)
+### Слияние — без самопетель и дублей связей (2026-07-17)
 
-`graph.merge.merge_entities` переносит связи с guard'ами: связь merged↔keeper
+`graph/merge.py` переносит связи с guard'ами: связь merged↔keeper
 удаляется (иначе стала бы самопетлёй keeper→keeper), дубли уже
 существующих у keeper'а связей — отбрасываются, а не переносятся.
 Миграция `017_relationships_dedupe_unique.sql` чистит накопленные
@@ -349,7 +349,7 @@ reports_to — он». Удалены; 278 сущностей с такими и
 
 ### Слияние и откат (`graph/merge.py`, `graph/unmerge.py`)
 
-`merge_entities(keep_id, drop_ids, reason)` — одна транзакция, возвращает
+`graph/merge.py` (keep_id, drop_ids, reason) — одна транзакция, возвращает
 `MergeReport`. Переносит алиасы, членства, связи, аватары, узлы идентичности
 (`identity_nodes.listener_entity_id`) и предложения (`merge_suggestions`).
 Пошаговые функции — `merge_aliases`, `merge_memberships`,

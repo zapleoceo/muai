@@ -242,7 +242,7 @@ joined `entity_aliases` with `entities` in the worker — both now call
 SQL against a graph table again. Routes only shape JSON / HTML.
 
 Within the `graph/` package itself raw SQL is fine and deliberate:
-`merge_entities`, collision handling and dossiers are not expressible as
+entity merging (`graph/merge.py`), collision handling and dossiers are not expressible as
 repository CRUD, and wrapping them would hide transactional logic. The
 point of the boundary is that swapping the store is an edit to one package. `IN` clauses use expanding bindparams
 so the queries run on both Postgres (prod) and SQLite (tests).
