@@ -50,11 +50,6 @@ async def pm_turn() -> None:
     await pm_server_role.intake()  # what the event waits for becomes the reason of the brief
 
 
-async def _tick():
-    await pm_turn()
-    return True
-
-
 def subscription(monkeypatch, *, registered=True):
     """The PM role is on. The returned mock stands for its model: arguments of the request, (text, meta) in reply."""
     if registered:
@@ -88,6 +83,4 @@ def subscription(monkeypatch, *, registered=True):
     monkeypatch.setattr(roles, "ROLES", {})
     roles.register(pm_server_role.ROLE)
     monkeypatch.setattr(studio_broker, "request", request)
-    # test_outbound_sends still calls it by the old name: the open PR 532 changes that file.
-    monkeypatch.setattr(office_pm, "tick", _tick, raising=False)
     return broker
