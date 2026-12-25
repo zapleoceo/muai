@@ -159,7 +159,8 @@ class Registry:
                      if u.project == project and u.slug == slug), None)
 
     async def _close_retired(self) -> None:
-        for client in [c for c in self._retired if not self._busy[c]]:
+        # выбор и изъятие без await между ними: закрывать могут сразу несколько вызовов
+        while (client := next((c for c in self._retired if not self._busy[c]), None)) is not None:
             self._retired.remove(client)
             try:
                 await client.close()

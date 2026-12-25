@@ -132,6 +132,42 @@ async def test_a_call_in_progress_finishes_before_its_client_closes(command, cha
     await reg.close()
 
 
+async def test_two_closing_connectors_do_not_break_a_finishing_call():
+    """Обновление реестра закрывает два клиента, а рядом кончается вызов: каждый закрыт один раз."""
+    closing = asyncio.Event()
+
+    class Client:
+        def __init__(self, broken: bool = False) -> None:
+            self.closed, self.broken, self.answer = 0, broken, asyncio.Event()
+
+        async def request(self, *_):
+            await self.answer.wait()
+            return {"done": True}
+
+        async def close(self) -> None:
+            self.closed += 1
+            closing.set()
+            await asyncio.sleep(0.05)
+            if self.broken:
+                raise OSError("already gone")
+
+    rows = Rows(*(row(i, "aib", f"c{i}", "https://c.example/") for i in (1, 2, 3)))
+    reg = _registry(rows)
+    ups = await reg.upstreams()
+    clients = [Client(broken=True), Client(), Client()]
+    reg._clients = {up.id: (up, client) for up, client in zip(ups, clients, strict=True)}
+    call = asyncio.create_task(reg.call(ups[2], "tools/call", {"name": "x"}))
+    await asyncio.sleep(0)
+    rows.rows = rows.rows[2:]
+    refresh = asyncio.create_task(reg.upstreams(fresh=True))
+    await closing.wait()
+    clients[2].answer.set()
+    assert await call == {"done": True}
+    assert [up.id for up in await refresh] == [3]
+    assert [client.closed for client in clients] == [1, 1, 0] and not reg._retired
+    await reg.close()
+
+
 async def test_an_oversized_body_is_refused_while_it_is_read():
     class Gate:
         async def resolve(self, _header):
