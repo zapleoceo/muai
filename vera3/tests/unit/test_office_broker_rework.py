@@ -191,11 +191,13 @@ async def test_temporary_return_keeps_the_rework_after_a_pause(sqlite_db, pickup
     assert len(broker.submitted) == 1 and REVIEW in broker.submitted[0].prompt
 
 
-async def test_refused_work_of_another_agent_comes_with_the_remarks(sqlite_db, pickup) -> None:  # noqa: F811
+async def test_returned_work_of_another_agent_comes_with_the_remarks(sqlite_db, pickup) -> None:  # noqa: F811
     broker = FakeBroker()
     ex = await _ready(sqlite_db, broker)
     await open_task(sqlite_db, "t1")
     await _write(sqlite_db, TAKE, SUBMIT, REJECT, FREE)
+    assert await _runs(ex, broker) == 0
+    await _write(sqlite_db, TAKE, BACK)
     assert await _runs(ex, broker) == 1 and REVIEW in broker.submitted[0].prompt
 
 
