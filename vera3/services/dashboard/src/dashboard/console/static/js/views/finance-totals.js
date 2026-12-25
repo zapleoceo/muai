@@ -1,6 +1,6 @@
 /**
  * Общий баланс: все валюты на одном графике. Шкала одна — изменение остатка в процентах от начала периода,
- * потому что сами суммы отличаются на порядки. Настоящие остатки стоят в легенде, подсказке и таблице.
+ * потому что сами суммы отличаются на порядки. Под графиком только изменение; остатки стоят в «Текущем балансе», подсказке и таблице.
  */
 import { h } from "../dom.js";
 import { SLOTS, carriedOn, carriedText, clipRuns, dateTicks, day, mark, money, niceTicks, runPath, shortDay,
@@ -52,7 +52,7 @@ function plural(n, one, few, many) {
 }
 
 /** Почему сумма неполная или приблизительная: одной строкой, счета перечислены в таблице. */
-function totalNotes(usd, d, days) {
+export function totalNotes(usd, d, days) {
   if (!usd) return ["Общая сумма недоступна."];
   const notes = [];
   if (usd.gaps.length) notes.push("Нет курса: "+usd.gaps.map(g => g.currency).join(", ")+". Общая сумма не посчитана.");
@@ -79,18 +79,22 @@ export function totalsChart(report, period) {
   if (!view) {
     const known = all.flatMap(s => s.runs), first = Math.min(...known.map(r => r.start));
     return h("p", {class:"fin-note", role:"status"}, known.length ?
-      "За этот период остатков нет. Первый известный день: "+day(days[first])+"." : "Подтверждённых остатков пока нет.");
+      "За этот период остатков нет. Первый известный день: "+day(days[first]) : "Подтверждённых остатков пока нет.");
   }
   const {a, b} = view, n = b-a+1, span = days.slice(a, b+1);
-  const x = i => n > 1 ? W*i/(n-1) : W/2;
+  const x = i => W*i/(n-1);
   const series = all.map(s => {
     const runs = clipRuns(s.runs, a, b);
     return {...s, runs, change:indexed(runs), ever:s.runs.length > 0};
   });
+  if (!series.some(s => s.runs.reduce((sum, r) => sum+r.values.length, 0) > 1)) {
+    const longer = all.some(s => s.runs.some(r => r.start < a || r.start+r.values.length-1 > b));
+    return h("p", {class:"fin-note", role:"status"}, (n === 1 ? "За этот период остатки известны только за "+day(span[0])+" " : "")+
+      (longer ? "Для графика выберите период длиннее." : "График появится, когда остатки будут хотя бы за два дня."));
+  }
   const changeAt = (s, d) => valueAt(s.change.runs, d)?.[0] ?? null;
 
-  const total = h("span", {class:"fin-lines-total"}), shownDay = h("time", {class:"fin-lines-day"});
-  const notes = h("div", {class:"fin-totals-notes", role:"status"});
+  const shownDay = h("time", {class:"fin-lines-day"});
   const plot = h("div", {class:"fin-lines-plot", tabIndex:0, role:"slider", "aria-label":"Остатки по дням, все валюты",
     "aria-valuemin":"1", "aria-valuemax":String(n)});
   const scale = h("div", {class:"fin-lines-scale", "aria-hidden":"true"});
@@ -102,10 +106,10 @@ export function totalsChart(report, period) {
   if (current < 0) current = n-1;
 
   const keys = series.map(s => {
-    const value = h("strong", {}), change = h("small", {});
+    const change = h("small", {});
     const key = h("button", {type:"button", class:"fin-totals-key", "data-key":s.code, disabled:!s.runs.length,
-      onclick:() => { if (!hidden.delete(s.code)) hidden.add(s.code); draw(); }}, h("span", {}, mark(s.slot), s.code), value, change);
-    return {s, key, value, change};
+      onclick:() => { if (!hidden.delete(s.code)) hidden.add(s.code); draw(); }}, h("span", {}, mark(s.slot), s.code), change);
+    return {s, key, change};
   });
   legend.append(...keys.map(k => k.key));
 
@@ -160,7 +164,7 @@ export function totalsChart(report, period) {
       t.style.top = top+"%";
       return [t];
     }));
-    /** Наведение мышью меняет только сам график: шапка и легенда не прыгают и держат выбранный день. */
+    /** Наведение мышью меняет только сам график: подписи линий не прыгают и держат выбранный день. */
     plot.move = (d, open, preview = false) => {
       d = Math.max(0, Math.min(n-1, d));
       cursor.setAttribute("x1", x(d)); cursor.setAttribute("x2", x(d));
@@ -175,17 +179,14 @@ export function totalsChart(report, period) {
         const point = valueAt(s.runs, d), v = changeAt(s, d);
         return h("div", {class:"fin-lines-row"}, mark(s.slot), h("strong", {}, (point ? approx(point) : "—")+" "+s.code),
           h("span", {}, v === null ? "" : percent(v)));
-      }), h("div", {class:"fin-lines-row total"}, h("span", {}, "Всего"), h("strong", {}, sumText+" USD")));
+      }), h("div", {class:"fin-lines-row total"}, h("span", {}, "Всего"), h("strong", {}, sumText+" USD")),
+        ...totalNotes(usd, a+d, days).map(t => h("p", {class:"fin-note"}, t)));
       tip.hidden = !open;
       tip.classList.toggle("left", x(d) > W/2);
       if (preview) return;
       current = d;
-      total.textContent = sumText;
       shownDay.dateTime = iso; shownDay.textContent = day(iso);
-      notes.replaceChildren(...totalNotes(usd, a+d, days).map(t => h("p", {class:"fin-note"}, t)));
-      for (const {s, key, value, change} of keys) {
-        const point = valueAt(s.runs, d);
-        value.textContent = point ? approx(point) : "—";
+      for (const {s, key, change} of keys) {
         change.textContent = changeText(s, d);
         key.setAttribute("aria-pressed", String(s.runs.length > 0 && !hidden.has(s.code)));
       }
@@ -217,9 +218,7 @@ export function totalsChart(report, period) {
   const reach = [view.late ? "с "+shortDay(span[0]) : "", view.early ? "по "+shortDay(span[n-1]) : ""].filter(Boolean).join(" ");
   const debt = series.some(s => s.runs.length && s.change.base < 0);
   return h("figure", {class:"fin-lines-chart", "aria-label":"Общий баланс по валютам"},
-    h("div", {class:"fin-lines-head"}, h("div", {class:"fin-lines-balance"}, total, h("span", {class:"fin-lines-unit"}, "USD всего")), shownDay),
-    notes,
-    h("div", {class:"fin-totals-caption"}, h("small", {}, "Изменение остатка от начала периода"),
+    h("div", {class:"fin-totals-caption"}, h("small", {}, "Изменение остатка от начала периода на ", shownDay),
       reach ? h("small", {class:"fin-totals-reach", role:"status"}, "Данные есть только "+reach+" · "+plural(n, "день", "дня", "дней")) : null),
     h("div", {class:"fin-lines-body fin-totals-body"}, scale, plot, ends), dateTicks(span, i => x(i)/W), legend,
     debt ? h("p", {class:"fin-note"}, "Остаток с минусом — долг: линия идёт вверх, когда он уменьшается.") : null);

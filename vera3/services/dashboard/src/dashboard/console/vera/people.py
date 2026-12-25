@@ -13,6 +13,7 @@ from vera_shared.graph.manual_roles import MANUAL_ROLES
 from vera_shared.graph.merge_candidates import entity_summaries
 from vera_shared.graph.panel import entity_aliases, entity_panel
 from vera_shared.graph.panel_events import recent_events_status
+from vera_shared.graph.people_map import people_map
 from vera_shared.graph.rel_canon import INVERSE
 from vera_shared.graph.rel_extract import PREDICATES
 from vera_shared.graph.repo import (
@@ -69,6 +70,25 @@ async def vera_graph(min_degree: Annotated[int, Query(ge=1, le=50)] = 2,
         snap["clusters_at"] = clusters.get("computed_at")
     snap["predicates"] = [{"key": key, "label": predicate_label(key)} for key in _PREDICATES]
     return redact_tree(snap)
+
+
+@router.get("/people/map")
+async def vera_people_map(center: EntityId | None = None) -> dict[str, Any]:
+    """Карта людей вокруг `center`; без него — вокруг владельца."""
+    owner = await _owner_fields()
+    center_id = center or owner["owner_id"]
+    person = await get_entity(int(center_id)) if center_id else None
+    if person is None:
+        if center:
+            raise HTTPException(404, "Человек не найден")
+        return {"center": None, "owner_id": None, "people": [], "circles": []}
+    data = await people_map(person.id, owner["owner_id"])
+    photos = await available_avatar_ids([person.id, *(p["id"] for p in data["people"])])
+    for row in data["people"]:
+        row["has_avatar"] = row["id"] in photos
+        row["role"] = role_label(*row["role"]) if row["role"] else None
+    return redact_tree({**data, "owner_id": owner["owner_id"], "center": {
+        "id": person.id, "name": person.name, "has_avatar": person.id in photos}})
 
 
 @router.get("/people/roles")

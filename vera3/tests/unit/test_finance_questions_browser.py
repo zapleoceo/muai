@@ -110,9 +110,9 @@ async def test_long_list_keeps_ticks_and_buttons_in_place(served, chromium, sqli
         assert await rows.locator("input[type=checkbox]").count() == 84
         assert await page.evaluate("matchMedia('(pointer: coarse)').matches")
         assert await rows.evaluate(LAYOUT) == []
-        await view.get_by_role("button", name="Транзакции").click()
-        await view.get_by_role("button", name="Разобрать").first.click()  # варианты ответа в ленте ниже
-        feed = view.locator(".fin-card", has=page.get_by_role("heading", name="Лента операций"))
+        await view.get_by_role("button", name="Баланс", exact=True).click()
+        await view.get_by_role("button", name="Разобрать").first.click()  # варианты ответа под строкой
+        feed = view.get_by_role("region", name="История транзакций")
         assert await feed.get_by_role("button", name="Готово").count() == 1
         assert await feed.evaluate(LAYOUT) == []
         assert await browser.no_sideways_scroll(page)
@@ -143,18 +143,19 @@ async def test_question_that_changed_on_the_server_is_not_closed_from_an_old_scr
     monkeypatch.setattr(scope, "confirmed_refs", refs)
     await seed(sqlite_db, ROWS)
     await create_tables()
-    await suggestions.ask_owner(2, {"question": "Прежний вопрос"})
+    await suggestions.ask_owner(2, {"question": "Слова модели", "similar": {"tx_ids": [2]}})
     page, errors = await browser.open_console(chromium, served, 375, "#finance")
     try:
         view = browser.window(page, "finance").locator(".fin-page")
         await view.get_by_role("button", name="Вопросы", exact=True).click()
         panel = view.locator(".fin-questions")
-        await panel.get_by_text("Прежний вопрос").wait_for()
-        await suggestions.ask_owner(2, {"question": "Новый вопрос"})
+        await panel.get_by_text("За что это?").wait_for()
+        await suggestions.ask_owner(2, {"question": "Слова модели", "similar": {"tx_ids": [2, 3]}})
         await panel.get_by_role("button", name="Не отвечать").click()
         await panel.get_by_role("button", name="Закрыть без ответа").click()
-        await panel.get_by_text("Новый вопрос").wait_for()
+        await panel.get_by_text("2 списания").wait_for()
         await panel.get_by_text("изменился, пока вы его читали").wait_for()
+        assert await panel.get_by_text("Слова модели").count() == 0
         assert await suggestions.count("question") == 1
         assert len(errors) <= 1  # сам ответ 409 браузер пишет в консоль
     finally:

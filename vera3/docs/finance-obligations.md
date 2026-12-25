@@ -95,6 +95,8 @@ Bybit из `fin_accounts` (`repo.account_refs()`), его `provider_ref` дол�
 - `list_obligations(refs, direction)` — действующие обязательства в контуре,
   со следующим платежом (`next_*`) и списком полей, поправленных владельцем
   (`edited`).
+- `live_titles(refs)` и `paid_txs(refs)` — названия действующих обязательств и операции, которыми закрыты
+  платежи. По ним календарь не показывает погашение второй раз как регулярный доход.
 - `plan_feed(refs, start, end)` — лента. Сортировка — по дате или крайнему
   сроку, у плавающих `floating = true`.
 - `undo_import(batch)` → `{"deleted": n, "kept": [id, …]}` — откат одной

@@ -323,6 +323,8 @@ async def test_rebuild_keeps_owner_edit_mark_paid_idempotent_and_feed(pg_schema_
         assert await obligations.mark_paid(items["2026-12"], 501, Decimal(30))
         assert not await obligations.mark_paid(items["2026-12"], 502, Decimal(30))
         assert await conn.fetchval("SELECT remaining_amount FROM fin_obligations WHERE id = $1", ident) == 70
+        assert await obligations.paid_txs(REFS) == {501: (ident, True)}
+        assert await obligations.live_titles(REFS) == [{"id": ident, "title": "долг", "kind": "debt", "direction": "i_owe", "currency": "USD"}]
         assert await obligations.add_source(ident, 77, "договорились")
         assert not await obligations.add_source(ident, 77, "договорились")
         floating = (await obligations.upsert_obligation(ObligationDraft(

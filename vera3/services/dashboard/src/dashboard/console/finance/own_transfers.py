@@ -41,6 +41,6 @@ async def fold(operations: list[dict[str, Any]], legs: list[Leg]) -> list[dict[s
             continue
         out.row.update(kind="transfer", title=own_transfer.TEXT, status=STATUS, target=into.row["account"],
                        target_id=into.row["account_id"], target_currency=into.row["currency"],
-                       target_amount=into.row["amount"])
+                       target_amount=into.row["amount"], keys=[out.key, into.key])
         folded.add(into.row["id"])
     return [row for row in operations if row["id"] not in folded]

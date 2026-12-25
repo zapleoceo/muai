@@ -112,6 +112,12 @@ async def entity_connections(entity_id: int, limit: int = CONNECTIONS_LIMIT) -> 
     return out
 
 
+async def connections_by_partner(entity_id: int) -> dict[int, Connection]:
+    """Собеседник → связь с ним; для карты людей, которой нужны все сразу и без подсказок."""
+    conns, _ = await _connections_of(entity_id)
+    return {(c.b if c.a == entity_id else c.a): c for c in conns}
+
+
 async def inferred_partner_ids(entity_id: int) -> list[int]:
     """Собеседники, связь с которыми держится ТОЛЬКО на общении (без записанных ролей):
     у них нет строки в `relationships`, и без этого списка граф их не нашёл бы."""
