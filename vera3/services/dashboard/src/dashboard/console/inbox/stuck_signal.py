@@ -11,7 +11,7 @@ from vera_shared.office.intake_common import office_room
 from vera_shared.room import task_open
 from vera_shared.timeutil import utc_naive_now
 
-from dashboard.console.inbox import failed, handover, jobs, stuck
+from dashboard.console.inbox import failed, handover, jobs, owner_question, stuck
 from dashboard.console.inbox.policy import Row
 from dashboard.console.studio_team import state as st
 
@@ -32,6 +32,8 @@ LABELS = {
     "failed": "автоматические повторы исчерпаны",
     "delivery_failed": "доставка карточки прекращена после сбоев",
     "media_stalled": "распознавание фото или голоса не завершилось",
+    owner_question.STAGE: "вопрос владельцу не отправлен, решить самим и ответить операцией "
+                          "POST inbox/{номер}/clarification",
 }
 
 
@@ -107,4 +109,5 @@ async def check() -> str | None:
     if checked and datetime.fromisoformat(checked) > now - EVERY:
         return None
     waiting = [item for item in await stuck.find_stuck(SCAN) if item["stage"] != FAILED]
-    return await signal([*await failed.find_failed(now, SCAN), *waiting], now)
+    unasked = await owner_question.find_unasked(now, SCAN)
+    return await signal([*await failed.find_failed(now, SCAN), *unasked, *waiting], now)

@@ -11,7 +11,11 @@ from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
 from vera_shared.inbox.clarification import KIND as INBOX
-from vera_shared.inbox.clarification import decision_context, telegram_allowed
+from vera_shared.inbox.clarification import (
+    UNASKED,
+    decision_context,
+    telegram_allowed,
+)
 from vera_shared.inbox.source_link import source_link, visible_source
 from vera_shared.office.intake_common import office_room
 from vera_shared.office.pm_engine import DELIVERY
@@ -57,9 +61,11 @@ async def claim_incoming(db: AsyncSession, now: str) -> Delivery | None:
     prompt = item.body["question"]
     summary = decision_context(item.body.get("owner_context"), prompt)
     if (not summary or not event or not visible_source(event) or not await telegram_allowed(
-            db, event, prompt, item.body.get("project"), utc_naive_now())):
-        item.body = {**item.body, "delivery": "manual"}
-        item.body.pop("retry_at", None)
+            db, event, prompt, item.body.get("project"), utc_naive_now(),
+            required=item.body.get("required") is True)):
+        # Nobody would see it otherwise: the question stays open and Telegram never tries it again.
+        item.body = {**{key: value for key, value in item.body.items() if key != "retry_at"},
+                     "delivery": "manual", UNASKED: True}
         return None
     channel = {"gmail": "Gmail", "telegram": "Telegram", "whatsapp": "WhatsApp", "zalo": "Zalo"}[event.source]
     link = source_link(event)

@@ -76,9 +76,10 @@ def _route(decision: Decision) -> Row:
     linked, outcome, own = None, "", False
     if reaction == "needs_owner":
         route = "memory"
-    elif decision.project == "itstep" and decision.project_confirmed:
+    elif decision.project == "itstep" and (decision.project_confirmed or reaction == "security_alert"):
+        # A threat stays a threat when the project is only a guess: the owner gets the alarm, not a question.
         route = "work"
-    elif decision.project == "itstep" and reaction in ("assign", "reply_needed", "security_alert", "to_finance"):
+    elif decision.project == "itstep" and reaction in ("assign", "reply_needed", "to_finance"):
         route, reaction = "memory", "needs_owner"
     elif reaction == "assign":
         if decision.linked_task:
@@ -108,7 +109,7 @@ def _route(decision: Decision) -> Row:
     brief = dispatch.context.brief((verdict.task or {}).get("title")) if verdict and reaction == "assign" else ""
     return {"question": question, "brief": brief, "outcome": outcome, "policy": decision.policy.receipt if decision.policy else None,
             "route": route, "own": own, "linked": linked, "review": reaction == "needs_owner", "save": reaction != "spam",
-            "project": decision.project,
+            "project": decision.project, "owner_context": verdict.summary if verdict and question else None,
             "_dispatcher": {"item_id": decision.item_id, "by": decision.decided_by,
                             "confidence": verdict.confidence if verdict else None,
                             "reaction": reaction, "attempts": decision.attempts,

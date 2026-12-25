@@ -18,6 +18,12 @@ from vera_shared.redact_view import redact_view
 from vera_shared.timeutil import utc_naive_now
 
 KIND = "inbox_clarification"
+# The question did not reach the owner, so the coordinators must learn about it.
+UNASKED = "unasked"
+# Where an input belongs and what to do with it is the work of the assistants.
+_ROUTE = (r"что сделать|как поступить|к чему отнести|куда отнести|кому передать|что изображено"
+          r"|что именно .*потребовал|что делать|уточни(?:те)? по входящему|что с этим|входящему №"
+          r"|как(?:ому|ой) проект")
 _INBOX_CARD = re.compile(r"vera-inbox-([1-9][0-9]{0,18})")
 
 
@@ -54,8 +60,11 @@ def decision_context(value: object, question: str) -> str:
 
 
 async def telegram_allowed(db: AsyncSession, event: EventRow, question: str, project: str | None,
-                           now: datetime) -> bool:
-    """Check both at enqueue and immediately before claiming a delivery, including retries."""
+                           now: datetime, *, required: bool = False) -> bool:
+    """Check both at enqueue and immediately before claiming a delivery, including retries.
+
+    `required`: the dispatcher itself said that only the owner can decide. The marks of the first triage
+    do not overrule it."""
     meta = event.metadata_ or {}
     flags = ("bulk", "notification", "summary", "from_me", "is_bot", "sender_is_bot")
     # Telegram auto-links domains and usernames even in escaped plain text.
@@ -65,18 +74,17 @@ async def telegram_allowed(db: AsyncSession, event: EventRow, question: str, pro
         return False
     if (not project or project in {"other", "unknown", "news"}
             or event.source not in {"telegram", "whatsapp", "zalo", "gmail"}
-            or event.triage_status != "done" or (event.importance or 0) < 70
-            or (event.triage_metadata or {}).get("needs_action") is not True
-            or event.nature in ("noise", "derived_fact")
+            or not required and (
+                event.triage_status != "done" or (event.importance or 0) < 70
+                or (event.triage_metadata or {}).get("needs_action") is not True
+                or event.nature in ("noise", "derived_fact"))
             or any(meta.get(k) for k in flags)
             or meta.get("kind") in ("notification", "digest", "summary", "service")
             or meta.get("direction") in ("sent", "outgoing") or meta.get("author_role") == "self"
-            or not 10 <= len(question) <= 220
-            or not question.endswith("?") or question.count("?") != 1
-            or re.search(r"проект|карточк|исполнител|project|https?://|что сделать"
-                         r"|как поступить|к чему отнести|куда отнести|кому передать|что изображено|что именно .*потребовал"
-                         r"|что делать|уточни(?:те)? по входящему|что с этим|входящему №",
-                         question, re.I)):
+            or not 10 <= len(question) <= (300 if required else 220)
+            or not required and (not question.endswith("?") or question.count("?") != 1
+                                 or re.search(r"проект|карточк|исполнител|project", question, re.I))
+            or re.search(_ROUTE, question, re.I)):
         return False
     cutoff = await db.get(Item, ("inbox", "recovery"))
     if not _recent(event, cutoff.body.get("since") if cutoff else None, now):
@@ -92,8 +100,10 @@ async def telegram_allowed(db: AsyncSession, event: EventRow, question: str, pro
 async def request_clarification(db: AsyncSession, event_id: int, question: str,
                                 project: str | None = None, *, signal_group: str | None = None,
                                 owner_decision: bool = False, owner_context: str | None = None,
-                                manual_only: bool = False) -> bool:
-    """Keep the backlog visible without sending historical questions."""
+                                manual_only: bool = False, required: bool = False) -> bool:
+    """Keep the backlog visible without sending historical questions.
+
+    A `required` question that Telegram may not carry is marked for the coordinators."""
     event = await db.get(EventRow, event_id, with_for_update=True)
     if not event or event.triage_status == "hidden" or not question.strip():
         return False
@@ -105,7 +115,7 @@ async def request_clarification(db: AsyncSession, event_id: int, question: str,
     prompt = redact_view(question.strip())[:3000]
     summary = decision_context(owner_context, prompt)
     eligible = (owner_decision is True and summary and signal_group and not manual_only
-                and await telegram_allowed(db, event, prompt, project, now))
+                and await telegram_allowed(db, event, prompt, project, now, required=required))
     related = None
     if eligible:
         # Dispatcher callers hold the cross-process Studio lock. Only coalesce
@@ -123,6 +133,8 @@ async def request_clarification(db: AsyncSession, event_id: int, question: str,
         "delivery": "pending" if eligible and not related else "manual",
         **({"signal_group": signal_group} if signal_group else {}),
         **({"grouped_with": related} if related else {}),
+        **({"required": True} if required else {}),
+        **({UNASKED: True} if required and not eligible else {}),
     }))
     await db.flush()
     return True

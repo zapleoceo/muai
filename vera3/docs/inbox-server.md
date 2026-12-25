@@ -204,6 +204,7 @@ asyncio.run(run_report())
 | `delivery_failed` | доставка карточки прекращена после сбоев (только в карточке, не в отчёте) |
 | `media_stalled` | распознавание не завершилось за час |
 | `answer_unresolved` | ответ владельца получен, но применить его не удалось |
+| `question_unasked` | вопрос открыт, но в Telegram не отправлен (только в карточке), см. [office-telegram-answers.md](office-telegram-answers.md) |
 
 `stuck_signal.check` в цикле `catchup.loop` раз в 2 минуты смотрит последние двое суток. О новых номерах
 `stuck_signal.signal` открывает одну личную карточку `vera-inflow-stuck-<время>`, её берут только DOT и Duet.
