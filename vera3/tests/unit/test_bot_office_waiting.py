@@ -175,10 +175,10 @@ async def test_restart_between_the_mark_and_the_send_loses_and_repeats_nothing(s
     assert await deliver_due(send, NOW + 3 * HOUR) == 1 and not await deliver_due(send, NOW + 3 * HOUR)
 
 
-async def test_night_pause_and_switch_keep_silent(sqlite_db):
+async def test_list_has_its_hours_its_pause_and_its_switch(sqlite_db):
     await _add(sqlite_db, _card("c"), _card("d", hours=3))
     send = AsyncMock(return_value=11)
-    assert not await _send(send, NOW + 11 * HOUR)
+    assert not await _send(send, NOW - 10 * HOUR) and not await _send(send, NOW + 11 * HOUR)  # 02:00, 23:00
     assert await _send(send, NOW)
     assert not await _send(send, NOW + 1.5 * HOUR)
     async with sqlite_db() as db:
