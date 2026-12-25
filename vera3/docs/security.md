@@ -196,7 +196,9 @@ writing key it converts back to `enc1`), check that the preview has no `enc2`, t
 
 Rotation protects against the old key, not against tokens somebody has already decrypted: after
 a leak reconnect the accounts too. A new column with ciphertext must be added to `PLACES` or
-`OTHER_KEYS` of the script; `test_reencrypt_tokens.py` checks it.
+`OTHER_KEYS` of the script; `test_reencrypt_tokens.py` checks it. Code asks `is_encrypted`
+and never looks at the prefix itself (`test_crypto.py`): a check for `enc1` hides `enc2` records.
+The one exception is the CHECK of `hub_upstreams`, whose own key always writes `enc1`.
 
 ## Redaction of search output (`redact_view`)
 

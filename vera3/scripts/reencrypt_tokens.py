@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import ctypes
 import os
 import sys
 from collections import Counter
@@ -162,6 +163,16 @@ async def _table(place: Place, apply: bool) -> Counter[str]:
     return tally
 
 
+def _swap(draft: Path, path: Path) -> None:
+    """Обмен файлов одним действием (Linux, RENAME_EXCHANGE). Нет `path` — FileNotFoundError:
+    обычная замена вернула бы на диск сообщение, которое служба уже сохранила и удалила."""
+    here, exchange = -100, 2
+    libc = ctypes.CDLL(None, use_errno=True)
+    if libc.renameat2(here, os.fsencode(draft), here, os.fsencode(path), exchange):
+        code = ctypes.get_errno()
+        raise OSError(code, os.strerror(code))
+
+
 def _replace(path: Path, value: str) -> None:
     before, draft = path.stat(), path.with_name(path.name + DRAFT)
     with draft.open("w", encoding="ascii") as file:
@@ -169,10 +180,10 @@ def _replace(path: Path, value: str) -> None:
         file.flush()
         os.fsync(file.fileno())
     os.utime(draft, ns=(before.st_atime_ns, before.st_mtime_ns))  # по возрасту файла служба сдаётся
-    if path.exists():
-        draft.replace(path)
-    else:                                                         # сообщение уже дошло до базы
-        draft.unlink()
+    try:
+        _swap(draft, path)
+    finally:
+        draft.unlink()  # после обмена здесь прежний шифртекст
 
 
 def _files(folder: Path, apply: bool) -> Counter[str]:

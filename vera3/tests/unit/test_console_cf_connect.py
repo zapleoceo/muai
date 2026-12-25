@@ -9,6 +9,7 @@ import pytest
 from console_kit import client, console_app
 from dashboard.console import cf_connect, cf_routes, cloudflare_verify
 from sqlalchemy import select
+from vera_shared.crypto import is_encrypted
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_console import ConsoleSecretRow
 
@@ -87,7 +88,7 @@ async def test_a_good_token_is_checked_stored_encrypted_and_never_returned(
     assert status.json()["verified_at"]
     assert calls[0].endswith("/user/tokens/verify") and calls[-1].endswith("/graphql")
     [row] = await stored()
-    assert row.value_enc.startswith("enc1:") and TOKEN not in row.value_enc
+    assert is_encrypted(row.value_enc) and TOKEN not in row.value_enc
     assert await cf_connect.current_token() == TOKEN
     for text in (connected.text, status.text, caplog.text):
         assert TOKEN not in text

@@ -1,6 +1,13 @@
 """Тесты encryption токенов."""
 from __future__ import annotations
 
+import asyncio
+import re
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
+
 import pytest
 from cryptography.fernet import InvalidToken
 from vera_shared.crypto import (
@@ -163,3 +170,45 @@ def test_a_wrong_key_says_which_one_without_values(storage):
     assert "c3c3" not in text and "unrelated" not in text and value[7:] not in text
     with pytest.raises(InvalidToken, match="Damaged"):
         decrypt("enc2:1")
+
+
+ROOT = Path(__file__).resolve().parents[2]
+#: Кто вправе знать вид шифртекста. Остальные спрашивают crypto.is_encrypted.
+PREFIX_OWNERS = {
+    "shared/vera_shared/crypto.py",
+    "scripts/reencrypt_tokens.py",
+    "scripts/migrate_gmail_accounts.py",     # формат Vera 2
+    "infra/migrations/064_mcp_hub.sql",      # ключ хаба, всегда enc1
+}
+
+
+def test_nobody_else_checks_the_prefix():
+    """Проверка на enc1 прятала Bybit после включения ключа хранения."""
+    prefix = re.compile(r"\benc\d\b|(ENCRYPTED|STORAGE)_PREFIX")
+    found = {path.relative_to(ROOT).as_posix()
+             for base in ("shared", "services", "scripts", "infra") for path in (ROOT / base).rglob("*")
+             if path.suffix in {".py", ".sql", ".sh", ".js", ".mjs", ".yml"} and "node_modules" not in path.parts
+             and prefix.search(path.read_text(encoding="utf-8", errors="replace"))}
+    assert found == PREFIX_OWNERS
+
+
+def test_the_gmail_check_prints_no_token(monkeypatch, capsys):
+    monkeypatch.syspath_prepend(str(ROOT / "scripts"))
+    sys.modules.pop("verify_gmail_token", None)
+    import verify_gmail_token as check
+
+    monkeypatch.setenv("GMAIL_CLIENT_ID", "id")
+    monkeypatch.setenv("GMAIL_CLIENT_SECRET", "synthetic")
+    row = SimpleNamespace(email="box@mine.example", refresh_token_enc=encrypt("refresh-synthetic"))
+    session, http = MagicMock(), MagicMock()
+    result = MagicMock()
+    result.scalars.return_value.all.return_value = [row]
+    session.return_value.__aenter__.return_value.execute = AsyncMock(return_value=result)
+    http.return_value.__aenter__.return_value.post = AsyncMock(
+        return_value=SimpleNamespace(status_code=200, text='{"access_token": "access-synthetic"}'))
+    monkeypatch.setattr(check, "init_engine", AsyncMock())
+    monkeypatch.setattr(check, "get_session", session)
+    monkeypatch.setattr(check.httpx, "AsyncClient", http)
+    asyncio.run(check.main())
+    out = capsys.readouterr().out
+    assert "HTTP 200" in out and "refresh-" not in out and "access" not in out

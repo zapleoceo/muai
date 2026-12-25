@@ -6,7 +6,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
-import reencrypt_tokens as script  # noqa: F401
+import reencrypt_tokens as script
 from sqlalchemy import select
 from vera_shared import crypto
 from vera_shared.db.engine import get_session
@@ -26,6 +26,17 @@ KEY_2 = "2:" + "b2" * 32
 PLAIN = ("gmail-refresh", "gmail-access", "tg-session", "ig-session", "slack-token", "cf-token", "mono-token",
          "spooled", "stuck")
 FILES = ("unsaved/primary/1_1.msg", "unsaved/primary/stuck/1_2.msg")
+
+
+def _swap_elsewhere(draft: Path, path: Path) -> None:
+    """Вне Linux нет renameat2: замена с проверкой, гонку проверяет только Linux."""
+    path.stat()
+    draft.replace(path)
+    draft.touch()
+
+
+if sys.platform != "linux":
+    script._swap = _swap_elsewhere
 
 
 def keys(monkeypatch, write: str = "", read: str = "", token_secret: str = OLD) -> None:

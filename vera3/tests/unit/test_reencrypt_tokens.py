@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import sys
 
 import pytest
 import pytest_asyncio
@@ -122,6 +123,22 @@ async def test_a_delivered_message_does_not_come_back(sessions, monkeypatch) -> 
         patch.setattr(script.os, "fsync", lambda _fd: path.unlink(missing_ok=True))
         assert await script.run(True, sessions) == 0
     assert not path.exists() and not list(sessions.rglob("*.rekey"))
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="renameat2")
+@pytest.mark.asyncio
+async def test_a_message_deleted_right_before_the_swap_stays_deleted(sessions, monkeypatch) -> None:
+    keys(monkeypatch, KEY_1)
+    path, swap = sessions / kit.FILES[0], script._swap
+
+    def deleted_first(draft, target) -> None:
+        path.unlink(missing_ok=True)
+        swap(draft, target)
+
+    monkeypatch.setattr(script, "_swap", deleted_first)
+    assert await script.run(True, sessions) == 0
+    assert not path.exists() and not list(sessions.rglob("*.rekey"))
+    assert crypto.decrypt((sessions / kit.FILES[1]).read_text("ascii")) == "stuck"
 
 
 @pytest.mark.asyncio
