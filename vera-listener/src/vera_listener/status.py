@@ -40,6 +40,9 @@ class Status:
     started_at: float = field(default_factory=time.monotonic)
     last_sent_at: float | None = None
     last_error: str | None = None
+    #: Неисправности, которых в журнале владелец не увидит: ключ установки, часы.
+    #: Имя → понятная причина; уходит, как только проверка прошла.
+    problems: dict[str, str] = field(default_factory=dict)
     pause: Pause = field(default_factory=Pause)
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
 
@@ -64,6 +67,14 @@ class Status:
         with self._lock:
             self.last_error = text[:200]
 
+    def note_problem(self, name: str, reason: str | None) -> None:
+        """Причина — показать её; None — проверка прошла, причину убрать."""
+        with self._lock:
+            if reason:
+                self.problems[name] = reason[:200]
+            else:
+                self.problems.pop(name, None)
+
     def snapshot(self) -> dict:
         paused = self.pause.active()
         with self._lock:
@@ -71,6 +82,7 @@ class Status:
                 "state": PAUSED if paused else self.state,
                 "pause_label": self.pause.label() if paused else "", "queued": self.queued, "sent": self.sent,
                 "dropped": self.dropped, "last_error": self.last_error,
+                "problems": [self.problems[k] for k in sorted(self.problems)],
                 "uptime_s": time.monotonic() - self.started_at,
                 "since_sent_s": (None if self.last_sent_at is None
                                  else time.monotonic() - self.last_sent_at),

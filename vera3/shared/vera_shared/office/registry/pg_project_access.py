@@ -34,13 +34,14 @@ class PgProjectAccess:
 
     async def proven(self, epochs: Mapping[str, int], now: datetime
                      ) -> dict[str, frozenset[str]]:
-        """Один запрос на всех: в реестре сотни старых экземпляров, живых результатов единицы."""
+        """Один запрос на всех вместе с проверкой привязок (access_repo.proven_results):
+        в реестре сотни старых экземпляров, живых результатов единицы."""
         found: defaultdict[str, set[str]] = defaultdict(set)
         async with get_session() as s:
-            for row in await repo.live_results(s, self._room, naive_at(now)):
-                if (epochs.get(row.instance_id) == row.epoch
-                        and await binding_holds(s, binding_of(row))):
-                    found[row.instance_id].add(row.project_key)
+            for instance_id, epoch, project in await repo.proven_results(
+                    s, self._room, naive_at(now)):
+                if epochs.get(instance_id) == epoch:
+                    found[instance_id].add(project)
         return {executor_id: frozenset(projects) for executor_id, projects in found.items()}
 
     async def _verified(self, s: AsyncSession, executor_id: str, epoch: int, now: datetime, *,

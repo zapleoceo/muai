@@ -30,17 +30,19 @@ _BODY = ("Проверь пары карточек графа: один это �
          "Пары (suggestion_id: a, b):\n")
 
 
-async def handed_ids() -> set[int]:
-    """Номера предложений, отданных в Офис."""
+async def handed_ids() -> tuple[set[int], int]:
+    """Номера предложений, отданных в Офис, и граница старых записей: в них списка нет, отдано всё до `target_id`."""
     async with get_session() as s:
-        rows = (await s.execute(select(McpAuditRow.args).where(McpAuditRow.tool == TOOL))).scalars()
-        return {i for args in rows for i in args["ids"]}
+        rows = (await s.execute(select(McpAuditRow.args, McpAuditRow.target_id).where(
+            McpAuditRow.tool == TOOL))).all()
+    return ({i for args, _ in rows for i in args.get("ids", ())},
+            max((last for args, last in rows if "ids" not in args), default=0))
 
 
 async def waiting_guesses() -> list[dict[str, Any]]:
     """Нерешённые предложения, которых в Офисе ещё нет, по порядку номеров."""
-    handed = await handed_ids()
-    return sorted((g for g in await list_pending_suggestions() if g["id"] not in handed),
+    handed, up_to = await handed_ids()
+    return sorted((g for g in await list_pending_suggestions() if g["id"] > up_to and g["id"] not in handed),
                   key=lambda g: g["id"])
 
 

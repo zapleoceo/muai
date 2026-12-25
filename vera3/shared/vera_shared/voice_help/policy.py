@@ -20,6 +20,13 @@ from vera_shared.projects.rules import match_context, project_from_query
 from vera_shared.room.jira_only import is_jira_only
 
 CONFIRM_BELOW = 0.75
+#: Порог обратимой просьбы. На звонке динамики звучат всегда, и слушатель даёт за голос 0,2
+#: вместо 0,5: максимум 0,7. Закрытая фраза в тишине всегда набирает 0,7, поэтому порог действует
+#: только для явно безобидного. Чужой голос из динамиков слушатель отсекает раньше (вердикт ECHO).
+REVERSIBLE_CONFIRM_BELOW = 0.45
+#: Ключ в `source`: просьба не явно безобидна (`reversible.irreversible_request`), пишется при приёме.
+#: У строк без ключа порог прежний.
+IRREVERSIBLE_KEY = "irreversible"
 #: Версия протокола guard, с которой `guard` — настоящий вердикт. Старые
 #: слушатели слали литерал "own" для любой команды, включая слепые.
 GUARD_VERSION = 2
@@ -118,11 +125,12 @@ def routes_to_dot(clean: str) -> bool:
     return any(re.search(rf"(?<!\w){re.escape(n)}", low) for n in DOT_NEEDLES)
 
 
-def source_uncertain(confidence: float | None, doubts: list[str]) -> bool:
+def source_uncertain(confidence: float | None, doubts: list[str],
+                     threshold: float = CONFIRM_BELOW) -> bool:
     """Любое сомнение слушателя — даже незнакомое серверу — делает источник
     неподтверждённым: новый слушатель может прислать признак раньше, чем
     сервер его узнает."""
-    return confidence is None or confidence < CONFIRM_BELOW or bool(doubts)
+    return confidence is None or confidence < threshold or bool(doubts)
 
 
 def source_trusted(confidence: float | None, source: dict[str, Any] | None) -> bool:
@@ -130,6 +138,8 @@ def source_trusted(confidence: float | None, source: dict[str, Any] | None) -> b
 
     С доказанным устройством сомнения в полноте текста авторства не касаются: текстом
     занимается `voice_help.completeness`. Без доказательства — прежнее строгое правило.
+    Порог уверенности зависит от просьбы: обратимая исполняется и при звучавших динамиках,
+    об авторстве необратимой (деньги, письмо человеку, удаление, доступы) владельца спросят.
     """
     src = source if isinstance(source, dict) else {}
     if src.get("guard") != "own" or src.get("guard_version") != GUARD_VERSION:
@@ -140,7 +150,8 @@ def source_trusted(confidence: float | None, source: dict[str, Any] | None) -> b
         doubts = [d for d in doubts if d not in TEXT_DOUBTS]
     elif device != UNPAIRED:
         return False
-    return not source_uncertain(confidence, doubts)
+    threshold = REVERSIBLE_CONFIRM_BELOW if src.get(IRREVERSIBLE_KEY) is False else CONFIRM_BELOW
+    return not source_uncertain(confidence, doubts, threshold)
 
 
 def text_incomplete(source: dict[str, Any] | None) -> bool:

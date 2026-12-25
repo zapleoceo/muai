@@ -86,6 +86,9 @@ backup_project() {  # project container db user env_path [pg_dump extra...]
   ( cd "$out" && sha256sum ./* > SHA256SUMS ) 2>/dev/null || true
 }
 
+# pre_migration_backup.sh берёт отсюда только функции и VERA_EXCLUDE.
+[ "${BASH_SOURCE[0]}" = "$0" ] || return 0
+
 echo "[$(date)] backup -> $DEST (per-project)"
 backup_project aibroker aibroker-postgres aibroker aibroker "$WWW_ROOT/aibroker/.env"
 backup_project stepan2  stepan2-postgres  stepan2  stepan2  "$WWW_ROOT/stepan2/infra/.env"

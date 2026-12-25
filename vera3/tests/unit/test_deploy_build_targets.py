@@ -30,7 +30,7 @@ def test_build_targets_respect_compose_profiles(tmp_path, plan, profile, targets
                 printf '%s\n' "$*"
             fi
         }
-        build_and_up "$TEST_PLAN"
+        build_images "$TEST_PLAN"
         """
     result = subprocess.run(
         ["bash", "-c", script], capture_output=True, text=True, timeout=30,
@@ -45,7 +45,7 @@ def test_build_targets_respect_compose_profiles(tmp_path, plan, profile, targets
     calls = result.stdout.splitlines()
     expected = [] if targets is None else [f"compose build --quiet {targets}".strip()]
     assert [call for call in calls if call.startswith("compose build")] == expected
-    assert "compose up -d --remove-orphans" in calls
+    assert not [call for call in calls if call.startswith("compose up")]
 
 
 def test_old_entrypoint_requests_full_build_without_a_base():

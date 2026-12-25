@@ -24,6 +24,7 @@ in the commit message (for cosmetic refactors only).
 | [domain-model.md](./domain-model.md) | Postgres schema (events, usage_log, gmail_accounts, …) |
 | [security.md](./security.md) | OAuth permanence, owner gate, encryption at rest |
 | [conventions.md](./conventions.md) | File layout, async, types, comments |
+| [pinned-versions.md](./pinned-versions.md) | Закреплённые версии библиотек для образов и CI: файлы, проверка, порядок обновления |
 | [links.md](./links.md) | Связи событий с людьми (`event_entities`): автор, получатель, участники созвона, упомянутые; прозвища в области; круг разговора; фильтры поиска и MCP |
 | [office-panel.md](./office-panel.md) | Пульт my.zapleo.com: вход, API, экраны, что настоящее и что ждёт этапов Офиса v2 |
 | [console-library.md](./console-library.md) | Значки и портреты Пульта вне git: адрес, папка на сервере, список соответствий |

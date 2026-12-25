@@ -122,16 +122,27 @@ async def _exercise(conn, monkeypatch):
     await _event("two", source="gmail", triage_metadata={"needs_action": True})
     assert await server.run_one(jobs.INPUT)
     two = await conn.fetchval("SELECT id FROM events WHERE source_event_id='two'")
-    assert (await st.find(repo.RECEIPT, str(two)))["fallback"] == "TimeoutError"
-    assert await server.run_one(jobs.DELIVERY)
     private_key = f"vera-inbox-{two}"
+    receipt = await st.find(repo.RECEIPT, str(two))
+    assert (receipt["fallback"], receipt["decision"]) == ("TimeoutError", "pending")
+    # Without a judgement there is no card, only a repeat.
+    assert not await conn.fetchval("SELECT count(*) FROM room_tasks WHERE task_id=$1", private_key)
+
+    async def recovered(rows, **kw):
+        return {rows[0]["id"]: {"route": "ops"}}
+
+    monkeypatch.setattr(dispatch, "decide", recovered)
+    job = await st.find(jobs.INPUT, str(two))
+    await st.put(jobs.INPUT, str(two), {**job, "due": "2000-01-01"})
+    assert await server.run_one(jobs.INPUT)
+    assert await server.run_one(jobs.DELIVERY)
     assert await conn.fetchval(
         "SELECT responsible FROM room_tasks WHERE task_id=$1", private_key
     ) == "Server_Dispatcher"
     assert not await conn.fetchval(
         "SELECT count(*) FROM room_messages WHERE task_id=$1", private_key
     )
-    print("PASS model outage, internal check only", flush=True)
+    print("PASS model outage, repeat, internal check only", flush=True)
 
     await _checks(conn, monkeypatch)
 
@@ -400,7 +411,6 @@ async def _server_checks(conn):
     assert (await rapid._reaction({"id": -1, "meta": {}, "content": "", "source": "telegram"}, 6))[
         "reaction"
     ] == "media"
-    assert rapid._fallback({"nature": None, "triage": {}})["route"] == "fallback"
     await open_task(
         room=ROOM,
         task_id="waiting",

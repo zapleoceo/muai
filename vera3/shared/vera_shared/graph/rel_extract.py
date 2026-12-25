@@ -29,6 +29,7 @@ from vera_shared.graph.rel_extract_schema import (
     SELF_TOKENS,
     RelExtractOutcome,
     parse_relationships,
+    rel_extract_messages,
 )
 from vera_shared.graph.rel_judge import Candidate, judge_batch
 from vera_shared.graph.rel_text import End, Evidence, has_self_marker, single_token_name
@@ -66,12 +67,11 @@ async def extract_and_store(event_id: int, body: str) -> RelExtractOutcome:
     out = RelExtractOutcome()
     if not body or not body.strip():
         return out
-    template_vars = {"preds": ", ".join(PREDICATES), "body": body[:2000]}
-    prompt = PROMPT.format(**template_vars)
+    messages, template_vars = rel_extract_messages(body)
     try:
         raw, _meta = await chat_async(
             agent="rel-extract", template_vars=template_vars,
-            messages=[{"role": "user", "content": prompt}],
+            messages=messages,
             capability="structured",
             response_format=REL_EXTRACT_JSON_SCHEMA,
             max_tokens=300,

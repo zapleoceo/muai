@@ -53,3 +53,9 @@ for _gid, _group in enumerate(_GROUPS):
 def name_group(key: str) -> int | None:
     """Группа имени по ключу слова (`word_key`); None — слово не из таблицы."""
     return _FORM_TO_GROUP.get(key)
+
+
+def group_forms(key: str) -> frozenset[str]:
+    """Все формы того же имени по ключу слова; слово не из таблицы форм не имеет."""
+    group = name_group(key)
+    return frozenset() if group is None else frozenset(map(word_key, _GROUPS[group].split()))

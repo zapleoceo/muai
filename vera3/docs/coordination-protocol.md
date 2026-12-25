@@ -157,7 +157,7 @@ task/request/result refs, base/head SHA и вопросом ревью. При �
 - Голосовой путь: `delivery.state=sent` и message_id, а для результата исполнителя
   `source.result_message_id`/`result_sent_at` и `help_state=closed`;
   `claimed`, пустой message_id, `result_pending`/`result_unknown` не финальная квитанция.
-  Неизвестный исход не повторять автоматически.
+  Неизвестный исход вручную не повторять: бот сам сверяет чат и делает один повтор с пометкой.
 - Office `mark_delivered` / delivered_revision означает, что источник подтвердил
   ревизию. API не проверяет внешнюю отправку пользователю. Нужен отдельный receipt
   от источника; монотонная отметка сама по себе его не создаёт.

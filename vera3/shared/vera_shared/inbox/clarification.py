@@ -11,12 +11,16 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
+from vera_shared.inbox.routing import JIRA_ONLY
+from vera_shared.inbox.wake import COUNTERS
 from vera_shared.office.intake_common import office_room
 from vera_shared.pult_bridge import VIA_MCP
 from vera_shared.redact_view import redact_view
 from vera_shared.timeutil import utc_naive_now
 
 KIND = "inbox_clarification"
+# The question did not reach the owner, so the coordinators must learn about it.
+UNASKED = "unasked"
 _INBOX_CARD = re.compile(r"vera-inbox-([1-9][0-9]{0,18})")
 
 
@@ -62,7 +66,7 @@ async def telegram_allowed(db: AsyncSession, event: EventRow, question: str, pro
     if (re.search(r"@|://|[^\W_][.。｡][^\W\d_]|[<>\r\n]", normalized)
             or any(unicodedata.category(c) == "Cf" for c in normalized)):
         return False
-    if (not project or project in {"other", "unknown", "news"}
+    if (not project or project in {"other", "unknown", "news"} | JIRA_ONLY
             or event.source not in {"telegram", "whatsapp", "zalo", "gmail"}
             or event.triage_status != "done" or (event.importance or 0) < 70
             or (event.triage_metadata or {}).get("needs_action") is not True
@@ -91,8 +95,10 @@ async def telegram_allowed(db: AsyncSession, event: EventRow, question: str, pro
 async def request_clarification(db: AsyncSession, event_id: int, question: str,
                                 project: str | None = None, *, signal_group: str | None = None,
                                 owner_decision: bool = False, owner_context: str | None = None,
-                                manual_only: bool = False) -> bool:
-    """Keep the backlog visible without sending historical questions."""
+                                manual_only: bool = False, required: bool = False) -> bool:
+    """Keep the backlog visible without sending historical questions.
+
+    A `required` question that Telegram may not carry is marked for the coordinators."""
     event = await db.get(EventRow, event_id, with_for_update=True)
     if not event or event.triage_status == "hidden" or not question.strip():
         return False
@@ -122,6 +128,7 @@ async def request_clarification(db: AsyncSession, event_id: int, question: str,
         "delivery": "pending" if eligible and not related else "manual",
         **({"signal_group": signal_group} if signal_group else {}),
         **({"grouped_with": related} if related else {}),
+        **({UNASKED: True} if required and not eligible else {}),
     }))
     await db.flush()
     return True
@@ -163,7 +170,8 @@ async def answer_clarification(db: AsyncSession, event_id: int, text: str) -> bo
         db.add(job)
     # The owner's answer is an owner action, not automatic history replay: it must not
     # inherit the tail flag, or protected projects park the answered message forever.
-    job.body = {k: v for k, v in job.body.items() if k not in {"fence", "revisit", "tail", "manual_review"}}
+    # An answer is a new fact: the attempts spent before it do not count.
+    job.body = {k: v for k, v in job.body.items() if k not in {"fence", "revisit", "tail"} | COUNTERS}
     job.body = {**job.body, "state": "queued", "due": now, "clarification": True}
     receipt = await db.get(Item, ("inbox_receipt", key), with_for_update=True)
     if receipt:

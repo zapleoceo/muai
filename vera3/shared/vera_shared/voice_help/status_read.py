@@ -59,6 +59,7 @@ async def voice_status_for_task(room: str, task_id: str) -> dict[str, Any] | Non
         reason = source.get("result_review_reason")
         if reason not in ("delivery_cutoff", "missing_final_text", "legacy_brain_final", "source_unverified",
                           "execution_ended_without_delivery", "unverified_external_result", "stale_unopened",
+                          "delivery_expired",
                           "confirm_without_preliminary", "internal_marker_in_result"):
             reason = None
         verified = source_trusted(row.confidence, source)
