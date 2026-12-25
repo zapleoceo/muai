@@ -23,7 +23,7 @@ def _model(monkeypatch, *replies: tuple[float, str]):
     queue = list(replies)
 
     async def chat(**kwargs):
-        prompts.append(kwargs["messages"][0]["content"])
+        prompts.append(kwargs["messages"][-1]["content"])
         delay, reply = queue.pop(0)
         await asyncio.sleep(delay)
         return reply, {"provider": "x", "cost_usd": 0.0}

@@ -179,9 +179,10 @@ def test_event_without_metadata_has_no_author_tag():
 
 def test_prompt_keeps_modality_and_authorship_rules_before_variable_data():
     context = build_context([_result(510732)], {510732: _jira_author()})
-    prompt = build_prompt(question="Q-UNIQUE", self_ctx="CFG", context=context,
-                          history_block="", notes="\nNOTE-TAIL")
-    assert AUTHORSHIP_RULES in prompt
+    system, user = build_prompt(question="Q-UNIQUE", self_ctx="CFG", context=context,
+                                history_block="", notes="\nNOTE-TAIL")
+    assert AUTHORSHIP_RULES in system["content"] and "[event:510732" not in system["content"]
+    prompt = system["content"] + "\n" + user["content"]
     assert "не превращай в установленный факт" in prompt
     stable_end = prompt.index("### Твоя конфигурация")
     assert prompt.index(AUTHORSHIP_RULES) < stable_end
