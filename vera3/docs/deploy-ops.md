@@ -54,7 +54,8 @@ edits under `vera3/docs/` skip this workflow on pushes and pull requests.
    (`continue-on-error`, not in `deploy`'s `needs`).
 3c. **`console-e2e` jobs** — browser tests in Chromium, three shards the same way,
    one process each: under xdist a shard once ran past its 20 minute limit
-   (23.12.2026).
+   (23.12.2026). The job takes every `tests/unit/test_*.py` that mentions the
+   `chromium` fixture, whatever the file is called.
    The docs, quality and typecheck jobs start together. Both test matrices
    begin after docs and quality pass.
 4. **`image-plan` and `build` jobs** — on pull requests only, the exact
