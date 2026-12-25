@@ -52,6 +52,10 @@ def _git(cwd: Path, *args: str) -> str:
                           cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
 
 
+#: Чужие плагины из окружения (aiogram, hypothesis) удваивают запуск pytest, а проверяемый скрипт их не касается.
+BARE = {"PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1", "PYTEST_PLUGINS": "pytest_asyncio.plugin"}
+
+
 @pytest.mark.parametrize(("body", "limit", "code", "said"), [
     ("from pkg.mod import value\ndef test_v():\n    assert value == 2\n", 60, 0, "проверено 1"),
     ("from pkg.mod import value\ndef test_v():\n    assert value == 1\n", 60, 1, "УПАЛ: tests/unit/test_mod.py::test_v"),
@@ -75,7 +79,7 @@ def test_verdict(tmp_path: Path, body: str, limit: int, code: int, said: str) ->
     module.write_text("value = 2\n")
     _git(tmp_path, "commit", "-qam", "change")
     done = subprocess.run([sys.executable, str(SCRIPT), base, "HEAD", "--limit", str(limit)], cwd=tmp_path,
-                          env={**os.environ, "PYTHONIOENCODING": "utf-8"},
+                          env={**os.environ, **BARE, "PYTHONIOENCODING": "utf-8"},
                           capture_output=True, text=True, encoding="utf-8", timeout=120)
     assert done.returncode == code, done.stdout + done.stderr
     assert said in done.stdout

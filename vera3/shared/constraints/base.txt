@@ -1,4 +1,4 @@
-# Версии для всех служб, включая транзитивные. Ставить через default.txt или instagrapi.txt:
+# Версии для всех служб, включая транзитивные. Ставить через default.txt:
 # pydantic здесь нет. Порядок обновления: docs/pinned-versions.md
 aiofiles==25.1.0
 aiogram==3.34.0
@@ -27,7 +27,6 @@ httptools==0.9.0
 httpx2==2.18.2
 httpx==0.29.0
 idna==3.22
-instagrapi==3.1.0
 jinja2==3.1.6
 jsonschema-specifications==2025.9.1
 jsonschema==4.26.0

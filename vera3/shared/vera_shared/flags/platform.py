@@ -7,7 +7,7 @@ _HUB = ("mcp-hub",)
 _BOT = ("bot-telegram",)
 #: службы с DATABASE_URL
 _DB = ("gateway", "mcp", "mcp-hub", "brain-triage", "brain-search", "bot-telegram", "ingestor-gmail", "ingestor-telegram",
-       "ingestor-instagram", "ingestor-trello", "ingestor-slack", "media-worker", "dashboard", "dispatcher", "finance")
+       "ingestor-slack", "media-worker", "dashboard", "dispatcher", "finance")
 _BY_CAPABILITY = "вызовы идут по capability, названные на проде очереди она не зовёт"
 
 FLAGS = (

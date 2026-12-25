@@ -43,7 +43,7 @@ _TELL = re.compile(
     r"|переведи(?:те)? (?:мне )?(?:(?:этот|эту|это|текст|фразу|слово|статью|абзац) ){1,2}на \w+(?:ский|цкий)$)")
 #: Запись для себя: содержание записи — не приказ.
 _MEMO = re.compile(
-    rf"{_LEAD}(?:напомни(?:те)? (?:мне\b|про |о |об |что |завтра |через |в )"
+    rf"{_LEAD}(?:напомни(?:те)? (?:мне\b|про |о |об |что |завтра |через |в |(?=[а-яё-]+(?:ть|ти|чь)(?:ся)?\b))"
     rf"|(?:запиши|запомни)(?:те)? (?:{_SELF} )?(?:\w+(?:ую|юю) )?(?:идею|мысль|заметку|что|в заметки)\b"
     rf"|добавь(?:те)? (?:{_SELF} )?в (?:мой )?(?:список (?:покупок|дел|задач)|заметки)\b)")
 _SPLIT = re.compile(r"[,.;:!?\n—–]+|\s(?:и|а|но|или|потом|затем|после чего|plus|and)\s")
@@ -57,6 +57,16 @@ _INTO = re.compile(r"\b(?:в|на) (?:общий |рабочий )?(?:чат|г�
 _GIVEN = re.compile(r"(?:клиент|сотрудник|поставщик|стоматолог|врач|мастер|гост|работник|собак|кот"
                     r"|конкурент|банк|магазин|отел|ресторан|склад|школ|аптек|кухн|гостиниц|веранд)(?:у|ю|е|ам|ям)")
 _DATIVE = re.compile(r"[А-ЯЁ][а-яё]+(?:е|у|ю|ии|ому)")
+#: Место, где запись прочтут другие: «в чат», «в общей группе», «на канал». «Про чат» — тема, не место.
+_ROOM = re.compile(r"(?:[a-zа-яё]+-)?(?:чат|чатик|групп|канал|бесед|конф)(?:а|у|е|ы|и|ой|ом|ам|ах|ами)?")
+#: Комната в дательном падеже без предлога — адресат: «напомни завтра группе».
+_ROOM_GIVEN = re.compile(r"(?:[a-zа-яё]+-)?(?:(?:чат|чатик|канал)(?:у|ам)|(?:групп|бесед|конф)(?:е|ам))")
+#: Куда: «в чат», «в группы», а не где: «в чате».
+_ROOM_TARGET = re.compile(r"(?:[a-zа-яё]+-)?(?:(?:чат|чатик|канал)[ыи]?|(?:групп|бесед|конф)[уы])")
+#: Мессенджер или личка: «напомни в телеграме» — может быть, другому, «напомни мне в телеграме» — себе.
+_MESSENGER = re.compile(r"(?:телеграмм?|в[ао](?:тс|цс)апп?|вайбер|слак|инстаграмм?|директ|мессенджер)[ае]?|(?:телег|личк)[уие]"
+                        r"|тг|лс|зало|telegram|whatsapp|viber|zalo|slack|instagram")
+_INTO_PLACE = frozenset(("в", "во", "на", "через"))
 
 #: Действие, названное существительным. Безобидно, только когда о нём спрашивают.
 _ACTION = re.compile(r"(?:деплой|рестарт|перезапуск|откат|заказы?|бронь|переводы?|возврат|запуск"
@@ -141,24 +151,46 @@ def _all_harmless(raw: str, skip: int = 0) -> bool:
 def _addressee(word: str, before: str) -> bool:
     """Похоже на того, кому напомнить: «клиентам», «всем», «Олегу». Неоднозначное считается адресатом."""
     low = word.casefold()
-    if before in _GOVERNS or low in ("мне", "там", "сам", "все", "кому", "чему") or (low[-1] in "ую" and before[-2:] in ("ую", "юю")):
+    if before in _GOVERNS or _MESSENGER.fullmatch(low) or low in ("мне", "там", "сам", "все", "кому", "чему") or (low[-1] in "ую" and before[-2:] in ("ую", "юю")):
         return False
-    if low in ("всем", "нам", "вам", "им", "ей", "тебе", "ему", "каждому") or _GIVEN.fullmatch(low) or re.fullmatch(r"[а-яё]+[ая]м", low):
+    if (low in ("всем", "нам", "вам", "им", "ей", "тебе", "ему", "каждому") or _GIVEN.fullmatch(low) or _ROOM_GIVEN.fullmatch(low)
+            or re.fullmatch(r"[а-яё]+[ая]м", low)):
         return True
-    return not _known(low) and not _KIND.fullmatch(low) and bool(re.fullmatch(r"[а-яё]+(?:у|ю|е|ии)", low))
+    return (not _known(low) and not _KIND.fullmatch(low) and not _ROOM.fullmatch(low)
+            and bool(re.fullmatch(r"[а-яё]+(?:у|ю|е|ии)", low)))
+
+
+def _read_by_others(room: str, place: str, *, mine: bool, doing: bool, themed: bool, attached: bool) -> bool:
+    """Комната после «в», «на», «через»: место самого напоминания или часть дела владельца. Неясное — место."""
+    if _MESSENGER.fullmatch(room):
+        return not mine and not (doing and attached and place != "через" and room[-1] != "е")
+    target = place != "через" and bool(_ROOM_TARGET.fullmatch(room))
+    if doing:
+        return not mine and not (attached and target)  # «заглянуть в группу», но «сдать отчёт в чате»
+    return not (mine and themed and place != "через" and not target)  # «напомни мне про встречу в группе»
 
 
 def _note(raw: str, *, reminder: bool, before: str, mine: bool) -> bool:
     """Содержание записи для себя: незнакомое слово допустимо, похожее на приказ нет.
 
     `mine` — «напомни мне»: только тогда адресат после дела относится к делу («позвонить маме»).
-    В напоминании есть одно дело неопределённой формой, если до него сказано только когда: «завтра оплатить хостинг»."""
-    timely, doing = before not in _THEME, False
+    В напоминании есть одно дело неопределённой формой, если до него сказано только когда: «завтра оплатить хостинг».
+    Напоминание, где названо место с чатом, группой или мессенджером, прочтут другие (`_read_by_others`)."""
+    timely, doing, themed = before not in _THEME, False, before in _THEME or before == "что"
+    place, attached = before if before in _INTO_PLACE else "", False
     for word in re.findall(r"[\w-]+", raw):
         low = word.casefold()
         mine = mine or low == "мне"
-        if reminder and not (mine and doing) and _addressee(word, before):
+        if place and (_ROOM.fullmatch(low) or _MESSENGER.fullmatch(low)):
+            if reminder and _read_by_others(low, place, mine=mine, doing=doing, themed=themed, attached=attached):
+                return False
+        elif reminder and not (mine and doing) and _addressee(word, before):
             return False
+        if low in _INTO_PLACE:
+            place, attached = low, _doing(before)
+        elif low in _GOVERNS or low == "что" or _doing(low) or TIME.fullmatch(low) or _ROOM.fullmatch(low):
+            place = ""  # «в пять про чат», «в пятницу проверить группу»: чат уже не место
+        themed = themed or low in _THEME or low == "что"
         if _doing(low):
             if not reminder or doing or not timely:
                 return False
@@ -178,7 +210,8 @@ def _detail(low: str, kind: str) -> bool:
     words = low.split()
     return bool(kind) and len(words) <= 3 and all(
         TOPIC.fullmatch(word) or TIME.fullmatch(word) or _KIND.fullmatch(word) or word in ("сегодня", "завтра", "вчера", "за", "на", "по")
-        or (kind == "memo" and _thing(word) and not _addressee(word, "")) for word in words)
+        or (kind == "memo" and _thing(word) and not _addressee(word, "")) for word in words) and not (
+        kind == "memo" and any(word in _INTO_PLACE and any(map(_ROOM.fullmatch, words[n:])) for n, word in enumerate(words)))
 
 
 def irreversible_request(instruction: str) -> bool:

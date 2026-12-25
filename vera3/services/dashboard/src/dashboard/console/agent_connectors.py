@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
 from vera_shared.db.models_hub import HubUpstreamRow as Upstream
 from vera_shared.hub import agent_access as access
+from vera_shared.hub.access_log import note_access
 from vera_shared.hub.status import connector_view
 from vera_shared.llm.agent_registry import CATALOG
 from vera_shared.llm.employee_roles import ROLES
@@ -156,4 +157,6 @@ async def change_connector(body: Change, response: Response) -> dict:
         doc = docs.get(subject, {})
         data = _change(subject, connector, body.grant, doc, inventory[connector])
         docs[subject] = await st.edit(access.KIND, subject, doc.get("rev", 0), data)
-        return {"subject": _subject(subject, subjects[subject], docs, inventory)}
+        saved = _subject(subject, subjects[subject], docs, inventory)
+        await note_access(db, subject, subjects[subject], current["allow"], saved["allow"])
+        return {"subject": saved}

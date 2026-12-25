@@ -2,7 +2,7 @@
 
 Почему это вообще есть: `upsert_entity` заводил новую сущность, если своего
 алиаса ещё нет, поэтому один человек множился по записи на канал. Замер
-2026-08-26: Ivan Petrov, Olga Kryachko, Ruslan Kovtiukh — по две сущности
+2026-08-26: Ivan Petrov, Olga Smyachko, Ruslan Kolpiukh — по две сущности
 (gmail + slack) с буквально одинаковым адресом `*@itstep.org`.
 """
 from __future__ import annotations

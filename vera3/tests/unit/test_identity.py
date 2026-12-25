@@ -16,19 +16,28 @@ from vera_shared.graph.identity import canonical_name_parts
 
 
 def test_diminutive_and_translit_fold_to_same_first():
-    assert canonical_name_parts("Маша")[0] == "мария"
-    assert canonical_name_parts("Мария Иванова")[0] == "мария"
-    assert canonical_name_parts("Masha")[0] == "мария"
+    assert canonical_name_parts("Катя")[0] == "екатерина"
+    assert canonical_name_parts("Екатерина Иванова")[0] == "екатерина"
+    assert canonical_name_parts("Katya")[0] == "екатерина"
     assert canonical_name_parts("Оля")[0] == "олга"
     assert canonical_name_parts("Ольга Олеговая")[0] == "олга"
     assert canonical_name_parts("Olga")[0] == "олга"
     assert canonical_name_parts("Дима 🏝️")[0] == "дмитрии"
-    assert canonical_name_parts("Dima Zaporozhets")[0] == "дмитрии"
+    assert canonical_name_parts("Dima Testov")[0] == "дмитрии"
+
+
+@pytest.mark.parametrize(("name", "first"), [
+    ("Миша", "михаил"), ("Misha", "михаил"), ("Саша", "александр"), ("Sasha", "александр"),
+    ("Мария", "мария"), ("Мари", "мария"), ("Маруся", "мария"), ("Maria", "мария"), ("Mariia", "мария"),
+    ("Mariiya", "мария"), ("Мариа", "мария"),
+])
+def test_sh_and_the_forms_of_maria_fold(name, first):
+    assert canonical_name_parts(name)[0] == first
 
 
 def test_last_name_translit_fold():
-    _, last_cyr = canonical_name_parts("Мария Иванова")
-    _, last_lat = canonical_name_parts("Maria Ivanova")
+    _, last_cyr = canonical_name_parts("Екатерина Иванова")
+    _, last_lat = canonical_name_parts("Ekaterina Ivanova")
     assert last_cyr == last_lat == "иванова"
 
 
@@ -68,8 +77,8 @@ async def _person(name, ident, source="telegram", **attrs):
 @pytest.mark.asyncio
 async def test_candidates_cross_source_pair_found(db):
     from vera_shared.graph.identity import find_identity_candidates
-    a = await _person("Маша", "user:1", source="telegram", tg_id=1)
-    b = await _person("Maria Ivanova", "maria@x.com", source="gmail")
+    a = await _person("Катя", "user:1", source="telegram", tg_id=1)
+    b = await _person("Ekaterina Ivanova", "ekaterina@x.com", source="gmail")
     await _person("Пётр", "user:9", source="telegram", tg_id=9)   # not a match
 
     pairs = await find_identity_candidates(limit=10)
@@ -103,8 +112,8 @@ async def test_judged_pairs_never_reasked_and_status_flow(db):
         save_suggestion,
         set_suggestion_status,
     )
-    a = await _person("Маша", "user:1", source="telegram", tg_id=1)
-    b = await _person("Masha", "m@x.com", source="gmail")
+    a = await _person("Катя", "user:1", source="telegram", tg_id=1)
+    b = await _person("Katya", "m@x.com", source="gmail")
 
     await save_suggestion(a, b, {"verdict": "same", "confidence": 0.9,
                                  "reason": "одинаковый стиль"})
@@ -181,8 +190,8 @@ async def test_judge_pair_parses_verdict(db):
     from unittest.mock import AsyncMock, patch
 
     from vera_shared.graph.identity import judge_pair
-    a = await _person("Маша", "user:1", tg_id=1)
-    b = await _person("Masha", "m@x.com", source="gmail")
+    a = await _person("Катя", "user:1", tg_id=1)
+    b = await _person("Katya", "m@x.com", source="gmail")
     reply = json.dumps({"verdict": "same", "confidence": 0.87,
                         "reason": "стиль и чаты совпадают"})
     with patch("vera_shared.llm.client.chat_async",
@@ -214,8 +223,8 @@ async def test_run_identity_analysis_stats_and_resilience(db):
         list_pending_suggestions,
         run_identity_analysis,
     )
-    await _person("Маша", "user:1", tg_id=1)
-    await _person("Masha", "m@x.com", source="gmail")
+    await _person("Катя", "user:1", tg_id=1)
+    await _person("Katya", "m@x.com", source="gmail")
     await _person("Оля", "user:2", tg_id=2)
     await _person("Olga", "o@x.com", source="gmail")
 
@@ -412,31 +421,31 @@ async def test_graph_snapshot_includes_membership_edges(db):
 async def test_upsert_entity_upgrades_fallback_name(db):
     from vera_shared.graph import repo
     eid = await repo.upsert_entity(
-        type="person", name="dkorchevskyi", source="telegram",
+        type="person", name="dborzhevskyi", source="telegram",
         identifier="user:217", attributes={"tg_id": 217,
-                                           "username": "dkorchevskyi"})
+                                           "username": "dborzhevskyi"})
     # live-путь увидел настоящее имя → фолбэк обновился
     same = await repo.upsert_entity(
-        type="person", name="Дмитрий Корчевский", source="telegram",
+        type="person", name="Дмитрий Боржевский", source="telegram",
         identifier="user:217", attributes={"tg_id": 217,
-                                           "username": "dkorchevskyi"})
+                                           "username": "dborzhevskyi"})
     assert same == eid
     async with __import__("vera_shared.db.engine", fromlist=["get_session"]).get_session() as s:
         from sqlalchemy import text as _t
         name = (await s.execute(_t(
             "SELECT name FROM entities WHERE id=:i"), {"i": eid})).scalar_one()
-    assert name == "Дмитрий Корчевский"
+    assert name == "Дмитрий Боржевский"
 
     # обратно настоящее имя фолбэком НЕ перетирается
     await repo.upsert_entity(
-        type="person", name="dkorchevskyi", source="telegram",
+        type="person", name="dborzhevskyi", source="telegram",
         identifier="user:217", attributes={"tg_id": 217,
-                                           "username": "dkorchevskyi"})
+                                           "username": "dborzhevskyi"})
     async with __import__("vera_shared.db.engine", fromlist=["get_session"]).get_session() as s:
         from sqlalchemy import text as _t
         name2 = (await s.execute(_t(
             "SELECT name FROM entities WHERE id=:i"), {"i": eid})).scalar_one()
-    assert name2 == "Дмитрий Корчевский"
+    assert name2 == "Дмитрий Боржевский"
 
 
 # ─── clusters: исключение сверх-хабов ───────────────────────────────────────
@@ -478,11 +487,11 @@ def test_split_hubs_disabled_at_100_or_tiny_graph():
 
 
 def test_canonical_soft_sign_translit_surname():
-    """«Aleksandr Maltsev» и «Александр Мальцев» — один канон (мягкий знак
+    """«Aleksandr Koltsov» и «Александр Кольцов» — один канон (мягкий знак
     не передаётся транслитом, фолдим его с обеих сторон)."""
     from vera_shared.graph.identity import canonical_name_parts
-    lat = canonical_name_parts("Aleksandr Maltsev")
-    cyr = canonical_name_parts("Александр Мальцев")
+    lat = canonical_name_parts("Aleksandr Koltsov")
+    cyr = canonical_name_parts("Александр Кольцов")
     assert lat == cyr
     assert lat[0] == "александр"
 
