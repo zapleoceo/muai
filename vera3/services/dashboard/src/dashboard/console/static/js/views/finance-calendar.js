@@ -158,6 +158,7 @@ export function financeCalendar(ctx) {
   const actions = {...ctx.rowActions, redraw:() => preserve(root, draw),
     decide:async (row, mine) => { await ctx.rowActions.decide(row, mine); await load(); },
     pair:async (row, two, same) => { await ctx.rowActions.pair(row, two, same); state.open = ""; await load(); },
+    auto:async (path, body) => { await ctx.rowActions.auto(path, body); await load(); },
     classify:async (row, text, future) => { await ctx.rowActions.classify(row, text, future); state.open = ""; await load(); }};
 
   function draw() {
