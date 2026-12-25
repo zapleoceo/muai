@@ -94,6 +94,10 @@ def _has_money(text: str) -> bool:
                for found in _CURRENCY_END.finditer(text))
 
 
+def is_yes_no(text: str) -> bool:
+    return _YES_NO.match(text) is not None
+
+
 def mentions_decision(text: str) -> bool:
     return _DECISION.search(text) is not None
 

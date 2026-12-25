@@ -51,7 +51,7 @@ Compose передаёт флаг, час ночного пересчёта, `FI
 ## Роль на движке департамента
 
 Код: `engine_role` (`intake`, `prepare`, `apply`, `ROLE`), `handoff` (`Handoff`, `unfinished`). Роль
-зарегистрирована в `dashboard/app.py` и по умолчанию выключена.
+зарегистрирована в `dashboard/background.py` и по умолчанию выключена.
 
 Условия включения `FINANCIER_ENGINE=on`:
 

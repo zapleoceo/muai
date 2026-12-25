@@ -17,8 +17,12 @@ _TABLES = (
     " event_id TEXT, event_row_id INTEGER, revision TEXT, seq INTEGER, retracted BOOLEAN DEFAULT false)",
     "CREATE TABLE IF NOT EXISTS knowledge_facts (fact_id TEXT, version INTEGER, current BOOLEAN, event_key TEXT,"
     " revision TEXT, seq INTEGER, entity_id TEXT, attribute TEXT, value TEXT, unit TEXT, author TEXT,"
-    " status TEXT, derived_from TEXT DEFAULT '[]')",
+    " status TEXT, derived_from TEXT DEFAULT '[]', rule TEXT, run_id INTEGER, question_key TEXT,"
+    " question_revision TEXT, verdict TEXT, reviewed_by TEXT, reviewed_at TEXT)",
 )
+
+_FACT_COLUMNS = ("fact_id, version, current, event_key, revision, seq, entity_id, attribute, value, unit, author,"
+                 " status, derived_from")
 
 
 async def knowledge_tables() -> None:
@@ -55,17 +59,20 @@ async def add_relation(subject: int, object_: int, event: int | None, fact: str,
 
 async def add_fact(topic: str, event: int, value: str, *, key: str, attribute: str = "сумма", unit: str | None = None,
                    status: str = "proposed", revision: str = "r1", event_revision: str = "r1",
-                   retracted: bool = False, derived: str = "[]") -> None:
+                   retracted: bool = False, derived: str = "[]", question: str | None = None) -> None:
+    """`question` — ключ события с вопросом: на его ревизию «r1» и отвечает факт."""
     ident = event_key("vera_chat", "me", key)
     async with get_session() as s:
         await s.execute(text(
             "INSERT OR IGNORE INTO knowledge_events VALUES (:k, 'vera_chat', 'me', :id, :row, :rev, 1, :gone)"),
             {"k": ident, "id": key, "row": event, "rev": event_revision, "gone": retracted})
         await s.execute(text(
-            "INSERT INTO knowledge_facts VALUES (:id, 1, true, :k, :rev, 1, :topic, :attribute, :value, :unit, 'Вера',"
-            " :status, :derived)"),
+            f"INSERT INTO knowledge_facts ({_FACT_COLUMNS}, question_key, question_revision) VALUES"
+            " (:id, 1, true, :k, :rev, 1, :topic, :attribute, :value, :unit, 'Вера', :status, :derived, :asked,"
+            " CASE WHEN :asked IS NULL THEN NULL ELSE 'r1' END)"),
             {"id": f"{key}-{attribute}", "k": ident, "rev": revision, "topic": topic, "attribute": attribute,
-             "value": value, "unit": unit, "status": status, "derived": derived})
+             "value": value, "unit": unit, "status": status, "derived": derived,
+             "asked": event_key("vera_chat", "me", question) if question else None})
 
 
 def fact_id(entity: int, event: str) -> str:
@@ -81,7 +88,7 @@ async def add_facts(*facts: tuple[int, str, str], author: str = "x") -> None:
             key = event_key("vera_chat", "me", event)
             await s.execute(text("INSERT OR IGNORE INTO knowledge_events VALUES"
                                  " (:k, 'vera_chat', 'me', :e, 1, 'r', 1, false)"), {"k": key, "e": event})
-            await s.execute(text("INSERT INTO knowledge_facts VALUES (:id, 1, true, :k, 'r', 1, :topic, 'срок', 'v',"
+            await s.execute(text(f"INSERT INTO knowledge_facts ({_FACT_COLUMNS}) VALUES (:id, 1, true, :k, 'r', 1, :topic, 'срок', 'v',"
                                  " NULL, :author, 'proposed', :d)"),
                             {"id": fact_id(entity, event), "k": key, "topic": entity_key(entity), "d": derived,
                              "author": author})

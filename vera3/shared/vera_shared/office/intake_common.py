@@ -9,9 +9,10 @@ from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.office import repository as repo
 from vera_shared.office.acl import OfficeForbidden, OfficePrincipal, require_own
 from vera_shared.office.intake_input import ID_RE
+from vera_shared.room.task_status import FINAL_STATUSES
 
 TASK_PREFIX = "vb-"
-CLOSED = ("done", "cancelled")
+CLOSED = FINAL_STATUSES
 
 
 class IntakeNotFound(LookupError):

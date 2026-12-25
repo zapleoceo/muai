@@ -31,6 +31,7 @@ from vera_shared.db.engine import get_session, init_engine
 from vera_shared.db.models import EventRow
 from vera_shared.graph.rel_policy import rel_extract_skip_reason
 from vera_shared.inbox.wake import TRIAGE, try_wake
+from vera_shared.redact_cut import mask_then_cut
 from vera_shared.text_chunks import llm_excerpt
 from vera_shared.text_quality import is_contentless
 from vera_shared.timeutil import utc_naive_now
@@ -113,7 +114,7 @@ async def process_pending() -> int:
     embed_idx = [i for i, r in enumerate(rows)
                  if r.source not in SKIP_EMBED_SOURCES
                  and not is_contentless(r.content_text, r.source)]
-    embed_texts = [llm_excerpt(rows[i].content_text or "") for i in embed_idx]
+    embed_texts = [mask_then_cut(rows[i].content_text, llm_excerpt) for i in embed_idx]
     embed_vectors = await _embed_batch(embed_texts)
     # by event_id, НЕ by position — группировка ниже переупорядочивает rows
     # (single_rows + group-chunks), positional zip() с embeddings был бы багом:
