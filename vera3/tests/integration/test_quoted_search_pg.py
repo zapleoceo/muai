@@ -60,6 +60,13 @@ async def quote_pg_events(monkeypatch):
                                + "Then the cobalt heron lantern appeared after lunch"},
                 {"id": 900406, "body": "Another unrelated summary",
                  "transcript": "The managers called clients"},
+                # словоформа внутри секрета: вырезка не должна начинаться с неё
+                {"id": 900407, "body": "Third unrelated summary",
+                 "transcript": "other words " * 300 + "the password: falcons-Zk9synthetic77 was sent"},
+                # длинный ключ между меткой и фразой сжимается маской
+                {"id": 900408, "body": "Fourth unrelated summary",
+                 "transcript": "other words " * 300 + "password: Zk9synthetic88 eyJ" + "a1B2" * 400
+                               + ".eyJ" + "c3D4" * 100 + ".sign12345 the walrus compass arrived"},
             ]
             await conn.execute(text("""
                 INSERT INTO events
@@ -158,3 +165,20 @@ async def test_transcript_only_phrase_reaches_synthesis_context(quote_pg_events)
     assert fallback.mode == "phrase" and [row.id for _, row in fallback_ranked] == [900406]
     # служебные знаки ts_headline в выдачу не попадают
     assert fallback_ranked[0][1].content_text == "Transcript: The managers called clients"
+
+
+@pytest.mark.parametrize(("phrase", "event_id", "seen"), [
+    ("falcon", 900407, "password: [скрыто] was sent"),
+    ("walrus compass", 900408, "[скрыто] the walrus compass arrived"),
+])
+@pytest.mark.asyncio
+async def test_transcript_is_masked_whole_before_the_excerpt(quote_pg_events, phrase, event_id, seen):
+    from brain_search.pipeline import search_ranked
+    from brain_search.retrieval import LinkScope
+    from vera_shared.links.filters import EventFilter
+
+    scope = LinkScope(EventFilter(source="telegram", account="test-account"))
+    _found, ranked = await search_ranked(f'Find phrase "{phrase}"', limit=3, source="telegram", links=scope)
+    assert [row.id for _, row in ranked] == [event_id]
+    content = ranked[0][1].content_text
+    assert seen in content and "Zk9synthetic" not in content
