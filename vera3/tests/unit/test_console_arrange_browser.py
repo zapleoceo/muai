@@ -103,6 +103,69 @@ async def test_desktop_blocks_are_reordered_and_stay(served, chromium, sqlite_db
     await page.context.close()
 
 
+async def test_keyboard_moves_icons_and_tab_follows_the_screen(served, chromium, sqlite_db):
+    page, errors = await open_console(chromium, served, 1280)
+    await page.locator("#dock [data-id='vera']").wait_for()
+    before = await page.evaluate(DOCK)
+    await page.locator(f"#dock [data-id='{before[0]}']").focus()
+    async with page.expect_response("**/api/prefs/dock"):
+        await page.keyboard.press("Control+Shift+ArrowRight")
+    after = [before[1], before[0], *before[2:]]
+    assert await page.evaluate(DOCK) == after
+    await page.locator(f"#dock [data-id='{after[0]}']").focus()
+    seen = [after[0]]
+    for _ in after[1:]:
+        await page.keyboard.press("Tab")
+        seen.append(await page.evaluate("document.activeElement.dataset.id"))
+    assert seen == after  # обход как на экране
+    header = page.locator(".inbox-feed header")
+    await header.focus()
+    async with page.expect_response("**/api/prefs/desk"):
+        await page.keyboard.press("Control+Shift+ArrowUp")
+    await page.locator(".desk-grid.arranged").wait_for()
+    assert not errors
+    await page.context.close()
+
+
+async def test_a_late_reading_does_not_undo_a_newer_move(served, chromium, sqlite_db):
+    page, errors = await open_console(chromium, served, 1280)
+    await page.locator("#dock [data-id='vera']").wait_for()
+    await page.wait_for_load_state("networkidle")
+    before = await page.evaluate(DOCK)
+    held = []
+
+    async def hold(route):
+        held.append((route, await route.fetch()))  # ответ снят до перестановки, отдан после
+
+    await page.route("**/api/prefs", hold)
+    await page.evaluate("import('./static/js/shell/arrange.js').then(m => { m.reloadArrangement(); })")
+    while not held:
+        await page.wait_for_timeout(50)
+    await page.locator(f"#dock [data-id='{before[0]}']").focus()
+    async with page.expect_response("**/api/prefs/dock"):
+        await page.keyboard.press("Control+Shift+ArrowRight")
+    moved = await page.evaluate(DOCK)
+    assert moved != before
+    route, response = held[0]
+    await route.fulfill(response=response)
+    await page.wait_for_timeout(300)
+    assert await page.evaluate(DOCK) == moved
+    assert not errors
+    await page.context.close()
+
+
+async def test_a_failed_reset_is_shown(served, chromium, sqlite_db):
+    page, _ = await open_console(chromium, served, 1280)
+    await page.locator("#dock [data-id='vera']").wait_for()
+    await page.locator("#dock [data-id='vera']").focus()
+    async with page.expect_response("**/api/prefs/dock"):
+        await page.keyboard.press("Control+Shift+ArrowLeft")
+    await page.route("**/api/prefs/dock", lambda route: route.fulfill(status=500, json={"detail": "нет"}))
+    await page.evaluate("import('./static/js/shell/arrange.js').then(m => m.resetArrangement())")
+    await page.locator("#toast").get_by_text("Порядок не сбросился.").wait_for()
+    await page.context.close()
+
+
 async def test_long_press_reorders_on_a_phone(served, chromium, sqlite_db):
     original = chromium.new_context
 
