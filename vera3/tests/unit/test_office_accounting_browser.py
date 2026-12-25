@@ -52,7 +52,7 @@ async def test_a_silent_tail_is_shown_next_to_the_holding(chromium, served, monk
         block = page.locator("[data-key='accounting']")
         await page.locator("[data-key='service'] > summary").click()
         await block.locator("summary").click()
-        await block.get_by_text("DOT: отмечено не всё время", exact=False).wait_for()
+        await block.get_by_text("Дот: отмечено не всё время", exact=False).wait_for()
         shown = dict(zip(await block.locator("dt").all_inner_texts(), await block.locator("dd").all_inner_texts(),
                          strict=True))
         assert {name: text.replace("\u00a0", " ") for name, text in shown.items()}.items() >= {

@@ -75,7 +75,7 @@ def test_stages_and_a_repeat_after_a_refusal():
         receipt("run:1", 1, 1, success=False), receipt("run:2", 1, 1, minutes=9),
         receipt("job:3", 1, 1, operation="office-qa", agent="otk", timed=True)], NOW)
     assert [(r["stage"], r["agent"]) for r in rows] == [
-        ("intake", "Анализ изображений"), ("pm", "Менеджер проекта"), ("work", "broker-claude"),
-        ("rework", "broker-claude"), ("qa", "ОТК")]
+        ("intake", "Анализ изображений"), ("pm", "Менеджер проекта"), ("work", "Claude, сервер"),
+        ("rework", "Claude, сервер"), ("qa", "ОТК")]
     assert [r["failed"] for r in rows] == [0, 0, 1, 0, 0]
     assert [r["model_ms"] for r in rows] == [None, None, None, None, 1500]  # a run is timed with its queue

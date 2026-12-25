@@ -30,7 +30,7 @@ async def test_task_and_event_in_one_window(served, chromium, width):
         trigger = board.locator(".kcard[data-task='T-held']")
         await trigger.press("Enter")
         dialog = app.get_by_role("dialog", name="Задача №64677")
-        await dialog.locator(".task-person").get_by_text("Acer Demo", exact=True).wait_for()
+        await dialog.locator(".task-person").get_by_text("Codex", exact=True).wait_for()
         time = dialog.locator(".task-time")
         assert (await time.locator("[role=img]").get_attribute("aria-label")).replace("\xa0", " ") == (
             "Время с карточкой: работа 1 ч 2 мин, нет данных от 1 ч")

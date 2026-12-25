@@ -2,6 +2,7 @@
 import { api } from "../api.js";
 import { h } from "../dom.js";
 import { parseUtc } from "../format.js";
+import { agentName } from "../ui.js";
 import { fileView } from "./inbox-message.js";
 
 function link(text) {
@@ -94,7 +95,7 @@ export function taskSource(card) {
     } else if (data.message) message(box, data.message);
     else {
       const created = card.events.find(entry => entry.kind === "created");
-      message(box, {source:"Постановка в Офисе", at:card.created_at, sender:card.created_by,
+      message(box, {source:"Постановка в Офисе", at:card.created_at, sender:agentName(card.created_by),
         text:created?.text || card.item.title, attachments:[]});
       if (!data.links.length) box.append(h("p", {class:"muted"}, "Отдельное исходное сообщение не привязано."));
     }

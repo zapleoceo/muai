@@ -29,6 +29,11 @@ pytestmark = pytest.mark.asyncio
 LONG = "ochen-dlinnyy-nomer-kartochki-" * 4 + "20261225"
 
 
+def letters(word: str, n: int) -> str:
+    """Разные имена без номеров: номер человеку не показывается, и строки слились бы в одну."""
+    return f"{word}{chr(97 + n // 26)}{chr(97 + n % 26)}"
+
+
 async def open_section(chromium, served, monkeypatch, section, width):
     monkeypatch.setitem(browser_support.WIDTHS, width, 800)
     page, problems = await open_console(chromium, served, width, f"#{section}")
@@ -122,17 +127,17 @@ async def test_work_journal_loads_a_thousand_rows_on_scroll(chromium, served, mo
 
     # «Обновить» посреди списка: новое встаёт сверху, больше страницы сразу, а читаемая строка не сдвигается
     async with get_session() as db:
-        db.add_all([Event(room="main", task_id="card-2", kind="progress", agent=f"fresh-{n}", at=NOW) for n in range(300)])
+        db.add_all([Event(room="main", task_id="card-2", kind="progress", agent=letters("fresh", n), at=NOW) for n in range(300)])
     spot = await reading(content, 0.5)
     await window(page, "office").get_by_role("button", name="Обновить раздел").click()
     await expect(rows).to_have_count(1301)
     await stays(content, spot)
     keys = await rows.evaluate_all("nodes => nodes.map(n => n.dataset.key)")
     assert len(set(keys)) == 1301
-    assert await rows.first.locator(".jr-who").inner_text() == "fresh-299"
+    assert await rows.first.locator(".jr-who").inner_text() == "Freshln"
     # другой поиск читается заново
-    await screen.get_by_label("Поиск по журналу работы").fill("fresh-29")
-    await expect(rows).to_have_count(11)
+    await screen.get_by_label("Поиск по журналу работы").fill("freshl")
+    await expect(rows).to_have_count(14)
     assert problems == []
     await page.context.close()
 
@@ -230,7 +235,7 @@ async def test_rules_journal_empty_and_without_the_board(chromium, served, monke
 async def test_rules_journal_loads_older_hits(chromium, served, monkeypatch):
     await seed_hints()
     async with get_session() as db:
-        db.add_all([Hit(guard_key="money_and_secrets", mode="observe", room="main", task_id=f"old-{n}", actor=f"bot-{n}",
+        db.add_all([Hit(guard_key="money_and_secrets", mode="observe", room="main", task_id=f"old-{n}", actor=letters("bot", n),
                         action="payment", would_block=True, data={"reason": "x"}, at=utc_naive_now()) for n in range(120)])
     page, screen, problems = await open_section(chromium, served, monkeypatch, "events", 1280)
     content = window(page, "office").locator(".content")
@@ -245,14 +250,14 @@ async def test_rules_journal_loads_older_hits(chromium, served, monkeypatch):
 
     # обновление: больше страницы новых записей сверху, дочитанные и место в списке остаются
     async with get_session() as db:
-        db.add_all([Hit(guard_key="money_and_secrets", mode="observe", room="main", task_id=f"new-{n}", actor=f"new-{n}",
+        db.add_all([Hit(guard_key="money_and_secrets", mode="observe", room="main", task_id=f"new-{n}", actor=letters("new", n),
                         action="payment", would_block=True, data={"reason": "x"}, at=utc_naive_now()) for n in range(70)])
         await db.execute(update(Task).where(Task.task_id == LONG).values(status="done"))
     spot = await reading(content, 0.4)
     await window(page, "office").get_by_role("button", name="Обновить раздел").click()
     await expect(rows).to_have_count(193)
     await stays(content, spot)
-    assert await rows.first.locator(".jr-who").inner_text() == "new-69"
+    assert await rows.first.locator(".jr-who").inner_text() == "Newcr"
     # итог дочитанной подсказки тоже свежий: она встала в одну строку с такими же закрытыми
     await screen.get_by_role("button", name="Требуют внимания: 0", exact=True).wait_for()
 

@@ -19,7 +19,7 @@ import re
 from dataclasses import dataclass
 from typing import Literal
 
-from vera_shared.office.agent_names import agent_name
+from vera_shared.office.agent_names import model_title
 from vera_shared.office.ports.executor_directory import ProjectAccess
 from vera_shared.office.registry.directory import NoVerifiedAccess
 
@@ -57,7 +57,7 @@ class BrokerWorker:
     @property
     def display_name(self) -> str:
         """Подпись для людей: модель и место. Права и допуски по-прежнему у principal."""
-        return agent_name(None, self.model, HOST_NAME)
+        return f"{model_title(self.model)} · {HOST_NAME}"
 
 
 def parse_workers(raw: str | None) -> tuple[BrokerWorker, ...]:
