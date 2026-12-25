@@ -4,7 +4,7 @@ from __future__ import annotations
 import os
 import re
 
-from fastapi import APIRouter, FastAPI
+from fastapi import APIRouter, FastAPI, HTTPException
 from fastapi.responses import RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.types import Scope
@@ -29,6 +29,7 @@ from dashboard.console import (
     listener_devices,
     office_journal,
     office_telemetry,
+    pages,
     prefs,
     routes,
     session_release,
@@ -64,13 +65,17 @@ def moved_studio_file(name: str) -> RedirectResponse:
 class BuildStatic(StaticFiles):
     """`/console/static/<сборка>/<файл>` и прежний адрес без сборки ведут на один файл.
 
-    Сборка в адресе любая: вкладка, открытая до выкладки, получает по прежней нынешние файлы.
-    Если они не подходят к уже загруженным, раздел предлагает обновить страницу (`apps.js`)."""
+    Код и стили чужой сборки не отдаются: вкладка, открытая до выкладки, иначе молча смешала бы новый раздел
+    с прежними модулями. Получив 404, раздел предлагает обновить страницу (`apps.js`). Картинки отдаются любые."""
 
     def get_path(self, scope: Scope) -> str:
         path = super().get_path(scope)
         build, _, rest = path.partition(os.sep)
-        return rest if rest and re.fullmatch("[0-9a-f]{12}", build) else path
+        if not rest or not re.fullmatch("[0-9a-f]{12}", build):
+            return path
+        if build != pages.STATIC_VERSION and rest.endswith((".js", ".css")):
+            raise HTTPException(404)
+        return rest
 
 
 def mount_console(app: FastAPI) -> None:

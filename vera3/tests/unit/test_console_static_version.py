@@ -21,10 +21,12 @@ async def test_only_this_build_is_kept_and_older_addresses_still_work(name):
         now, plain, other = [await c.get(BASE + build + name) for build in (pages.STATIC_VERSION + "/", "", "0123456789ab/")]
         again = await c.get(str(now.url), headers={"if-none-match": now.headers["etag"]})
         missing = await c.get(f"{BASE}{pages.STATIC_VERSION}/js/none.js")
-    assert now.status_code == plain.status_code == other.status_code == 200
-    assert now.content == plain.content == other.content
+    assert now.status_code == plain.status_code == 200
+    assert now.content == plain.content
+    # код чужой сборки не отдаётся: он смешался бы с уже загруженными модулями; картинка безвредна
+    assert other.status_code == (200 if name.startswith("img/") else 404)
     assert (now.headers["cache-control"], again.status_code, again.headers["cache-control"]) == (YEAR, 304, YEAR)
-    # вкладка прежней сборки получает нынешний файл, запомнить его под чужим адресом навсегда нельзя
+    # запомнить файл под чужим адресом навсегда нельзя
     assert plain.headers["cache-control"] == other.headers["cache-control"] == "no-cache"
     assert (missing.status_code, missing.headers["cache-control"]) == (404, "no-cache")
 
@@ -89,14 +91,14 @@ def site(tmp_path, monkeypatch):
     pages.start_modules.cache_clear()
 
 
-def _deploy(site, monkeypatch, file, key):
-    """Новая сборка: раздел зовёт функцию, которой в общем модуле прежней сборки не было."""
+def _deploy(site, monkeypatch, file, key, *, same_exports):
+    """Новая сборка: раздел зовёт новую функцию общего модуля либо обходится прежними, но работает иначе."""
     assert f"js/{file}" not in pages.start_modules() and "js/kit.js" in pages.start_modules()
     with (site / "js" / "kit.js").open("a", encoding="utf-8") as kit:
         kit.write('\nexport const newborn = () => "новая сборка";\n')
     view = site / "js" / file
-    view.write_text('import {newborn} from "../kit.js";\n' + view.read_text(encoding="utf-8")
-                    + f'\ndocument.documentElement.dataset.{key} = newborn();\n', encoding="utf-8")
+    head, value = ("", '"новая сборка"') if same_exports else ('import {newborn} from "../kit.js";\n', "newborn()")
+    view.write_text(head + view.read_text(encoding="utf-8") + f"\ndocument.documentElement.dataset.{key} = {value};\n", encoding="utf-8")
     monkeypatch.setattr(pages, "STATIC_VERSION", pages._fingerprint())
     monkeypatch.setattr(headers, "_CURRENT", f"{BASE}{pages.STATIC_VERSION}/")
     pages.start_modules.cache_clear()
@@ -114,16 +116,18 @@ SECTIONS = [("sla", "views/sla.js", "office"), ("usage", "views/broker.js", "bro
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("same_exports", [False, True])
 @pytest.mark.parametrize(("section", "file", "app"), SECTIONS)
-async def test_a_tab_opened_before_the_release_offers_a_new_page(site, served, chromium, monkeypatch, section, file, app):
+async def test_a_tab_opened_before_the_release_offers_a_new_page(site, served, chromium, monkeypatch, section, file, app, same_exports):
     page, _ = await browser.open_console(chromium, served, 1280)
     await page.locator("#dock button").first.wait_for()
     old = pages.STATIC_VERSION
-    _deploy(site, monkeypatch, file, "build")
+    _deploy(site, monkeypatch, file, "build", same_exports=same_exports)
     assert old != pages.STATIC_VERSION
     await page.evaluate("key => { location.hash = key; }", section)
     again = browser.window(page, app).get_by_role("button", name="Обновить страницу")
-    await again.wait_for()  # прежний kit.js новой функции не знает
+    await again.wait_for()
+    assert await page.evaluate("document.documentElement.dataset.build") is None  # новый раздел поверх прежних модулей не запускался
     await browser.shot(page, f"stale-{section}")
     await again.click()
     await _works(page, section, app)
