@@ -58,14 +58,14 @@ function applyDelta(r, data) {
   publish(r, diff, metaChanged);
 }
 
-/** Полное чтение не ждёт предыдущего: зависший ответ не держит экран, а опоздавший отбрасывается. */
+/** Полное чтение не ждёт предыдущего: зависший ответ не держит экран, а опоздавший отбрасывается (null вместо true). */
 function full(r) {
   const gen = ++generation;
   r.fullGen = gen;
   const asked = r.params;
   const promise = r.spec.load(asked, r.state.ready ? r.state.cursor : null).then((data) => {
     // Ответ на прежние параметры (фильтр уже сменили) или опередивший более новое чтение — не нужен.
-    if (gen < r.applied || asked !== r.params) return true;
+    if (gen < r.applied || asked !== r.params) return null;
     r.applied = gen;
     if (data?.unchanged) r.state = { ...r.state, cursor: data.cursor ?? r.state.cursor };
     else applyFull(r, data);

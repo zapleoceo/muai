@@ -96,9 +96,14 @@ body.dark .vo-office {
 .vo-person:not([data-state="work"]) .vo-laptop .glow { stroke:#6fd0ff44; }
 .vo-person[data-state="stuck"] .vo-laptop .glow { stroke:#ff9d6a; }
 
+/* Кто с кем работает: линия идёт по полу, под лицами и подписями. */
+.vo-links { position:absolute; inset:0; z-index:0; width:100%; height:100%; overflow:hidden; pointer-events:none; }
+.vo-links path { fill:none; stroke:color-mix(in srgb,var(--accent) 55%,transparent); stroke-width:1.5; }
+.vo-scene :is(.vo-station,.vo-desks,.vo-hall h3) { position:relative; z-index:1; }
+
 /* Прибытие и полёт листа. */
 .vo-scene [data-arrived] { outline:2px solid var(--accent); outline-offset:2px; }
-.vo-flights { position:absolute; inset:0; overflow:hidden; pointer-events:none; }
+.vo-flights { position:absolute; z-index:2; inset:0; overflow:hidden; pointer-events:none; }
 .vo-sheet {
   position:absolute; left:0; top:0; display:inline-flex; gap:5px; align-items:center; max-width:230px; padding:4px 9px; border-radius:5px;
   background:var(--vo-paper); color:#26303a; font-size:var(--fs-xs); box-shadow:0 5px 14px #0005; white-space:nowrap;
