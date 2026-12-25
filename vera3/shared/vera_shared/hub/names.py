@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterable
+from typing import Literal
 
 PROJECTS: dict[str, str] = {
     "vera": "Vera",
@@ -56,6 +57,7 @@ def split_tool_name(name: str) -> tuple[str, str, str] | None:
     return project, upstream, tool
 
 
+Level = Literal["none", "read", "write"]
 ALL = "*"
 EXACT_GRANT_UPSTREAMS = frozenset({"sniffer/owner"})
 # Коннекторы, где чтение и запись выдаются отдельно, и их инструменты чтения. Любой другой их
@@ -93,6 +95,19 @@ def allowed(allow: Iterable[str], project: str, upstream: str) -> bool:
     if scope in EXACT_GRANT_UPSTREAMS:
         return scope in grants
     return bool(grants & {ALL, project, scope, scope + WRITE})
+
+
+def split_connector(connector: str) -> tuple[str, str]:
+    project, _, slug = connector.partition("/")
+    return project, slug
+
+
+def access_level(allow: Iterable[str], connector: str) -> Level:
+    """«write» бывает только там, где запись выдаётся отдельно от чтения."""
+    grants = set(allow)
+    if connector in WRITE_GRANT_UPSTREAMS and connector + WRITE in grants:
+        return "write"
+    return "read" if allowed(grants, *split_connector(connector)) else "none"
 
 
 def needs_write(project: str, upstream: str, tool: str) -> bool:

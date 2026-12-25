@@ -135,6 +135,7 @@ export const api = {
   hubStatus: () => request("api/hub/status"),
   hubCheck: (project, slug) => post("api/hub/check", { project, slug }),
   hubAccess: signal => request("api/vera/hub/access", { signal, cache:"no-store" }),
+  hubAccessLog: signal => request("api/vera/hub/access/log", { signal, cache:"no-store" }),
   setHubAccess: (change, signal) => post("api/vera/hub/access", change, signal),
   grantAllHubAccess: (target, signal) => post("api/vera/hub/access/all", target, signal),
   agents: signal => request("api/agents", { signal }),
