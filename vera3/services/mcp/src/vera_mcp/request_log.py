@@ -14,7 +14,6 @@ import uuid
 from typing import Any
 
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
-
 from vera_shared import telegram_duet as duet
 from vera_shared.hub import google as google_hub
 
