@@ -74,7 +74,7 @@ async def test_reading_shows_effective_access_and_changes_nothing(sqlite_db):
     assert [key for key, row in rows.items() if row["exact_only"]] == ["sniffer/owner"]
     assert rows["aib/video"]["state"] == "off"
     probe = body["clients"][0]
-    assert set(probe) == {"id", "name", "token_prefix", "enabled", "rev", "access"}
+    assert set(probe) == {"id", "name", "token_prefix", "enabled", "rev", "access", "last_seen_at"}
     assert probe["access"]["aib/broker"] == {"level": "write", "via": "all"}
     assert probe["access"]["vera/memory"] == {"level": "read", "via": "all"}
     assert probe["access"]["sniffer/owner"] == {"level": "none", "via": ""}
@@ -179,9 +179,11 @@ async def test_the_settings_form_does_not_touch_rights(sqlite_db):
         assert reply.status_code == 200
         missing = await api.post("/console/api/vera/hub/agent", json={"id": 9, "enabled": False})
         assert missing.status_code == 404
+        noted = await api.post("/console/api/vera/hub/agent", json={"id": 1, "note": "new"})
+        assert noted.status_code == 200
     async with sqlite_db() as db:
         row = await db.get(HubAgentRow, 1)
-        assert (row.enabled, row.note, row.allow) == (False, "private-note", ["*", "sniffer/owner"])
+        assert (row.enabled, row.note, row.allow) == (False, "new", ["*", "sniffer/owner"])
 
 
 @pytest.mark.parametrize("allow", [["*"], ["aib"], ["*", "aib/broker:write"], ["aib", "aib/broker:write", "sniffer"],

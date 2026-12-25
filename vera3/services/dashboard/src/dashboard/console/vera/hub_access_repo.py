@@ -41,7 +41,7 @@ def client_view(row: HubAgentRow, inventory: Inventory) -> dict[str, Any]:
     access = {key: {"level": access_level(allow, key), "via": access_via(allow, key)}
               for key in shown(inventory)}
     return {"id": row.id, "name": row.name, "token_prefix": row.token_prefix, "enabled": row.enabled,
-            "rev": rev, "access": access}
+            "rev": rev, "access": access, "last_seen_at": row.last_seen_at}
 
 
 async def read_access() -> tuple[list[dict[str, Any]], Inventory]:
@@ -79,11 +79,12 @@ async def edit_access(client_id: int, expected_rev: int,
         return view
 
 
-async def save_client(client_id: int, enabled: bool, note: str | None) -> None:
+async def save_client(client_id: int, enabled: bool | None, note: str | None) -> None:
     """Включение и заметка без прав: форма не может затереть право, выданное на другом экране."""
     async with get_session() as session:
         row = await _locked(session, client_id)
-        row.enabled = enabled
+        if enabled is not None:
+            row.enabled = enabled
         if note is not None:
             row.note = note
         await session.commit()

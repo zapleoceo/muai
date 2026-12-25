@@ -1,6 +1,6 @@
 /** «Доступ агентов»: кто каким коннектором пользуется. Нажатие меняет одно право на сервере сразу. */
 import { api } from "../api.js";
-import { box, button, h, input, sub, toast } from "../kit.js";
+import { box, button, h, input, stamp, sub, toast } from "../kit.js";
 import { patchChildren } from "../patch.js";
 import { GROUPS, accessModel, accessOf, hasAccess, missing } from "./agent-access-model.js";
 import { accessRow, confirmAll, pickList, stateTag, warnBroad } from "./agent-access-parts.js";
@@ -129,6 +129,7 @@ export function agentAccessView(host, ctx) {
   function agentDetail(who) {
     return [head(who.label, who.kind === "client" && !who.enabled && sub("Агент выключен: права сохранены, но подключиться он не может."),
       who.kind === "role" && sub("Доступ получают все инструменты этой должности, кроме явных исключений."),
+      who.kind === "client" && sub(who.last_seen_at ? "Последнее подключение " + stamp(who.last_seen_at) : "Ещё не подключался"),
       who.kind === "client" && clientTools(who)),
     ...model.categories.filter(group => group.connectors.length).map(group => h("section", {"data-key":"group:" + group.id},
       h("h3", {}, group.title), h("ul", {class:"bare"}, ...group.connectors.map(what => row(who, what, what.title, stateTag(what))))))];
@@ -136,7 +137,7 @@ export function agentAccessView(host, ctx) {
 
   function connectorDetail(what) {
     const allowed = model.subjects.filter(who => hasAccess(model, who, what));
-    return [head(what.title, stateTag(what), what.error && sub(what.error),
+    return [head(what.title, sub(what.id), stateTag(what), what.error && sub(what.error),
       sub(allowed.length ? "Есть доступ: " + allowed.map(who => who.label).join(", ") : "Доступа нет ни у кого.")),
     ...GROUPS.map(([kind, title]) => [kind, title, model.subjects.filter(who => who.kind === kind)])
       .filter(([, , rows]) => rows.length).map(([kind, title, rows]) => h("section", {"data-key":"group:" + kind},

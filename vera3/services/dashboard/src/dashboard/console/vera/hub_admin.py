@@ -60,7 +60,7 @@ class AgentBody(BaseModel):
     id: _Id | None = None
     name: str = Field(default="", max_length=32)
     allow: list[Annotated[str, Field(max_length=100)]] | None = Field(default=None, max_length=200)
-    enabled: bool = True
+    enabled: bool | None = None
     note: str | None = Field(default=None, max_length=500)
 
 
@@ -213,7 +213,8 @@ async def vera_hub_agent(body: AgentBody, response: Response) -> dict[str, Any]:
         agent = next((a for a in await list_agents() if a.id == body.id), None)
         if agent is None:
             raise LookupError(f"agent {body.id} not found")
-        await update_agent(body.id, grants, body.enabled, agent.note if body.note is None else body.note)
+        await update_agent(body.id, grants, agent.enabled if body.enabled is None else body.enabled,
+                           agent.note if body.note is None else body.note)
     except LookupError as error:
         raise HTTPException(404, NOT_FOUND) from error
     except HubNameError as error:
