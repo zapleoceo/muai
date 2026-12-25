@@ -21,16 +21,18 @@ from ingestor_gmail.gmail_api import HistoryExpired, ScopeInsufficient, TokenRev
 MAX_ATTEMPTS = 5
 FIRST_PAUSE_S = 30.0
 MAX_PAUSE_S = 900.0
-#: A refusal from Google or a slow query may be an outage, so it needs this much time besides the attempts.
+#: A refusal from Google, a broken download or a slow query may be an outage, so it needs this much time besides the attempts.
 PATIENCE_S = 6 * 3600.0
 _MAILBOX_CODES = (401, 403, 429)
+#: No connection at all. A download that breaks off or cannot be unpacked may be this letter alone.
+_NO_CONNECTION = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout, httpx.ProxyError)
 
 
 def is_letter_fault(error: Exception) -> bool:
     """False when the whole mailbox or the network is at fault: the caller backs off instead."""
     if isinstance(error, httpx.HTTPStatusError):
         return error.response.status_code not in _MAILBOX_CODES
-    return not isinstance(error, (httpx.HTTPError, TokenRevoked, ScopeInsufficient, HistoryExpired))
+    return not isinstance(error, (*_NO_CONNECTION, TokenRevoked, ScopeInsufficient, HistoryExpired))
 
 
 def fault_reason(error: Exception) -> str:
@@ -59,7 +61,7 @@ class BadLetter:
         self.attempts += 1
         if self.attempts == 1:
             self.first_at = monotonic()
-        unsure = fault is Fault.UNCLEAR or isinstance(error, httpx.HTTPStatusError)
+        unsure = fault is Fault.UNCLEAR or isinstance(error, httpx.HTTPError)
         patient = unsure and monotonic() - self.first_at < PATIENCE_S
         return self.attempts >= MAX_ATTEMPTS and not patient
 

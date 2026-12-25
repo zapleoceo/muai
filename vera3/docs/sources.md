@@ -146,7 +146,8 @@ telegram/slack/trello свои `[:8000]` сохранили: у них до по
   SQLSTATE) spends it too, but like an HTTP refusal it must also last 6 hours. While a letter waits, the full listing runs
   when that letter is due, not
   on every tick; if the stored cursor is absent or expired, history is read from a cursor kept in memory.
-  Network errors, 401, 403, 429 and a silent database still back off the whole mailbox. `fault_reason` names
+  A download that breaks off or cannot be unpacked is counted the same way, with the same 6 hours; the second one in a
+  row, a missing connection, 401, 403, 429 and a silent database still back off the whole mailbox. `fault_reason` names
   only the error type. Find the stubs with `SELECT id, metadata->'quarantine' FROM events WHERE source='gmail' AND metadata ? 'quarantine'`.
 - Charset (2026-12-25, `charset.py`): `decode_text` tries UTF-8, then the charset of the part (`declared_charset`:
   windows-1251, koi8-r, utf-16), then UTF-8 with replacement marks, or cp1251 when the bytes are clearly not UTF-8.

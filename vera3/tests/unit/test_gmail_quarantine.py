@@ -4,6 +4,7 @@ from __future__ import annotations
 import base64
 import os
 
+import httpx
 import pytest
 from sqlalchemy import select
 from sqlalchemy.exc import DBAPIError
@@ -220,3 +221,53 @@ async def test_letter_gone_from_the_mailbox_releases_the_cursor(api, sqlite_db, 
     api.queue = [{"historyId": "105"}, {"messages": []}]
     await poller.poll_account(row, box)
     assert not box.letters and (await reload(sqlite_db, row)).history_id == "105"
+
+
+@pytest.fixture
+def broken_download(monkeypatch):
+    """Письма из набора не скачиваются никогда: заданная ошибка на каждом."""
+    real, bad = poller.fetch_full_messages, {}
+
+    async def fetch(token, ids):
+        if ids[0] in bad:
+            raise bad[ids[0]]
+        return await real(token, ids)
+
+    monkeypatch.setattr(poller, "fetch_full_messages", fetch)
+    return bad
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("error", [httpx.ReadTimeout("slow"), httpx.DecodingError("gzip"),
+                                   httpx.RemoteProtocolError("cut")], ids=lambda e: type(e).__name__)
+async def test_letter_that_never_downloads_does_not_hold_the_mailbox(
+        api, sqlite_db, monkeypatch, broken_download, error):  # noqa: F811
+    monkeypatch.setattr(quarantine, "FIRST_PAUSE_S", 0.0)
+    broken_download["bad"] = error
+    row, box = await account(sqlite_db), ready()
+    page = {"history": [added("bad", "good")], "historyId": "105"}
+    api.queue = [page, msg("good")]
+    assert await poller.poll_account(row, box) == 1            # соседнее письмо сохранено
+    for _ in range(quarantine.MAX_ATTEMPTS + 1):
+        api.queue = [page]
+        await poller.poll_account(row, box)
+    assert len(await _rows(sqlite_db)) == 1 and (await reload(sqlite_db, row)).history_id == "100"
+    box.letters["bad"].first_at -= quarantine.PATIENCE_S
+    api.queue = [page]
+    await poller.poll_account(row, box)
+    assert len(await _rows(sqlite_db)) == 2 and (await reload(sqlite_db, row)).history_id == "105"
+
+
+@pytest.mark.asyncio
+async def test_broken_network_backs_off_the_mailbox(api, sqlite_db, broken_download):  # noqa: F811
+    row, box = await account(sqlite_db), ready()
+    broken_download.update({mid: httpx.ReadTimeout("slow") for mid in "abcdef"})
+    api.queue = [{"history": [added(*"abcdef")], "historyId": "105"}]
+    await poller.poll_account(row, box)
+    assert sorted(box.letters) == ["a", "b"] and box.failures == 1      # два обрыва подряд, дальше не пробуем
+    box.retry_at = 0
+    broken_download.update({mid: httpx.ConnectError("down") for mid in "cdef"})
+    api.queue = [{"history": [added(*"abcdef")], "historyId": "105"}]
+    await poller.poll_account(row, box)
+    assert sorted(box.letters) == ["a", "b"] and box.failures == 2      # нет связи: письма ни при чём
+    assert (await reload(sqlite_db, row)).history_id == "100"
