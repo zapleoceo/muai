@@ -179,7 +179,7 @@ alerts by DM to the owner. Backup: `/usr/local/bin/vera-backup.sh`, cron
 |---|---|
 | Server | `ssh hetzner-root` — full root. Key `D:\Projects\hetzner\hetzner_195.201.31.49_ed25519`, alias in `~/.ssh/config`. |
 | CI deploy | Restricted key pinned to `command="/usr/local/bin/vera3-deploy"` in `/root/.ssh/authorized_keys`. GH secret `HETZNER_SSH_KEY_VERA3`. If it leaks, the worst it can do is re-run the wrapper. |
-| Git | Remote is SSH `git@github.com:zapleoceo/muai.git`. Write access via a repo deploy key (`~/.ssh/muai_github_ed25519`). The Git Credential Manager entry belongs to account `dimondra`, which has **no write access** — HTTPS pushes return 403. |
+| Git | Remote is SSH `git@github.com:zapleoceo/muai.git`. Write access via a repo deploy key (`~/.ssh/muai_github_ed25519`). The Git Credential Manager entry belongs to a separate GitHub account, which has **no write access** — HTTPS pushes return 403. |
 
 Secrets never enter the repo: `.env`, `infra/.env`, and `*.session` are
 gitignored and excluded from the deploy rsync. The secret scan runs

@@ -138,7 +138,7 @@ def _author_of(spec: dict[str, Any], profiles: Any = None) -> dict[str, Any] | N
 
     Рабочий email из профиля Slack — это же алиас gmail, поэтому человек
     прицепляется к УЖЕ существующей сущности вместо новой. До этого 25
-    slack-сущностей были не связаны ни с чем, а Yevhenii Pavlenko лежал в графе
+    slack-сущностей были не связаны ни с чем, а Yevhenii Vishnenko лежал в графе
     тремя записями: по одной на канал.
     """
     meta = spec.get("metadata_") or {}

@@ -59,7 +59,7 @@ Each source has its own container and writes to the same `events` table.
 ## telegram
 
 - Container: `vera3-ingestor-telegram`
-- Mechanism: Telethon userbot (MTProto), single StringSession for `@zapleosoft` stored encrypted in `telegram_sessions`.
+- Mechanism: Telethon userbot (MTProto), single StringSession for the owner's account, stored encrypted in `telegram_sessions`.
 - What it captures: every incoming + outgoing message in every dialog (DM, groups, supergroups, channels where the user is a member).
 - Format: every message saved. Pure-text — as-is. Media — placeholder `[photo]` / `[voice:12s]` / `[video]` / `[sticker:😀]` etc. + `metadata.media_kind` + `media_meta`. Photo/voice/audio get `triage_status='media_pending'` so the media-worker (PR2) can download and run vision/whisper, then move to normal triage.
 - Write path: both `userbot.save_message()` (live) and `backfill.backfill_dialog()` (manual `python -m ingestor_telegram.backfill`) write through `insert_events()` with the shared dedup key `(source, source_event_id)` = `("telegram", "tg:<chat_id>:<msg_id>")`. Until 2026-11 both did check-then-insert (SELECT, then `s.add()`), so a live message and a parallel backfill of the same dialog could race into an `IntegrityError` or a second decision on one trigger (rule 4). The live path skips `sync_message_entities()` when the row already existed; the backfill collects one dialog into a batch and still writes what it read before a mid-dialog failure.
@@ -202,7 +202,7 @@ FROM sample
 - Identity graph: собеседник каждого нового письма становится person-сущностью
   с alias `(gmail, email)` — см. `docs/identity.md`. Кросс-канальное слияние
   с telegram-сущностями — через LLM-предложения Веры в «Вера» → «Дубли».
-- Accounts: 3 (`demoniwwwe@gmail.com`, `zaporozec_d@itstep.org`, `zapleosoft@gmail.com`).
+- Accounts: 3 (два личных ящика Gmail и рабочий).
 - Code layout (2026-11-12): `poller.py` — курсор (`build_query`), дедуп по БД
   (`filter_new_ids`), прогон `poll_account` и `main_loop`; HTTP к Google —
   `gmail_api.py` (`refresh_access`, `fetch_message_ids`, `fetch_full_messages`,
