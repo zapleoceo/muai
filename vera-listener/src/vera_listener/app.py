@@ -25,7 +25,7 @@ from vera_listener.dedup import mark_echo
 from vera_listener.diagnostics import CaptureActivity, command_stage
 from vera_listener.gate import judge, system_audio_allowed
 from vera_listener.hold import BYTES_PER_S, Hold
-from vera_listener.outbox import Outbox, read_payload
+from vera_listener.outbox import BrokenQueueFile, Outbox, load_payload
 from vera_listener.preroll import PreRoll
 from vera_listener.recorder import PAUSE_FLUSH_S, TrackRecorder
 from vera_listener.segmenter import Closed, Segmenter
@@ -60,6 +60,8 @@ PUMP_EXIT_S = 2.0
 #: Имена строк в меню слушателя (`Status.note_problem`).
 SESSIONS_REJECTED = "sessions_rejected"
 FAILED_UNKNOWN = "sessions_failed_unknown"
+#: Метка конца очереди распознавания: её кладёт `stop()` после хвоста записи.
+STOP_JOB: tuple = ("stop",)
 
 
 class Listener:
@@ -129,8 +131,13 @@ class Listener:
     def run(self) -> None:
         from vera_listener.device import report
 
-        self.outbox.recover()
-        self.requeue_failed()
+        # Ни подбор, ни возврат из failed не имеют права сорвать запуск:
+        # ошибку файла они ловят сами, а это — последний рубеж.
+        for step in (self.outbox.recover, self.requeue_failed):
+            try:
+                step()
+            except Exception as e:                      # noqa: BLE001
+                log.exception("разбор очереди при запуске споткнулся: %s", e)
         self.capture.start()
         threading.Thread(target=report, args=(self.config.root, self._stop, self.config),
                          kwargs={"status": self.status},
@@ -184,9 +191,16 @@ class Listener:
             if self._stopped:
                 return
             self._stopped = True
-            closed = self.segmenter.flush(time.monotonic())
-            if closed:
-                self._finish(closed)
+            try:
+                closed = self.segmenter.flush(time.monotonic())
+                if closed:
+                    self._finish(closed)
+            finally:
+                # Метка — после хвоста записи: поток распознавания разбирает
+                # очередь до неё и только потом выходит. По одному `_stop` он
+                # видел «стоп и пусто» раньше, чем хвост попадал в очередь, и
+                # последняя фраза терялась.
+                self.jobs.put(STOP_JOB)
             self.capture.stop()
             self._drain(STOP_DRAIN_S)
 
@@ -196,10 +210,18 @@ class Listener:
             worker.join(timeout=limit_s)
             if worker.is_alive():
                 log.warning("остановка: распознавание не уложилось в %.0fс, "
-                            "заданий осталось %d", limit_s, self.jobs.qsize())
+                            "заданий осталось %d — их звук теряется", limit_s,
+                            self.jobs.qsize())
         # Уложилось — слежений уже нет, закрытие сессии их сняло. Нет —
         # поручение сохраняется, а не ждёт процесса, которого сейчас не станет.
-        saved = sum(watch.suspend() for watch in list(self._watches.values()))
+        saved = 0
+        for watch in list(self._watches.values()):
+            try:
+                saved += watch.suspend()
+            except Exception as e:                      # noqa: BLE001
+                # Одно слежение не должно утащить остальные и сорвать выход.
+                log.error("остановка: поручения сессии %s не сохранились (%s)",
+                          watch.session_id, type(e).__name__)
         if saved:
             log.info("остановка: %d поручений ждут на диске следующего запуска", saved)
 
@@ -553,12 +575,16 @@ class Listener:
         return named
 
     def _work(self) -> None:
-        while not self._stop.is_set() or not self.jobs.empty():
+        """До метки `STOP_JOB`, а не до `_stop`: всё, что легло в очередь до
+        метки, — в том числе хвост последней сессии — будет разобрано."""
+        while True:
             try:
                 job = self.jobs.get(timeout=1.0)
             except queue.Empty:
                 self._tick_watches()
                 continue
+            if job is STOP_JOB:
+                return
             try:
                 self._run_job(job)
             except Exception as e:
@@ -634,7 +660,12 @@ class Listener:
             self._transcribe_into(path, SYSTEM, offset, pcm, speakers)
         watch = self._close_watch(path)
         self._log_diagnostics(path, watch, verdict.reason)
-        payload = read_payload(path)
+        try:
+            payload = load_payload(path)
+        except BrokenQueueFile as e:
+            # Повреждённый файл не удаляется: в failed/ с причиной, для разбора.
+            self.outbox.park(path, f"файл повреждён ({e})")
+            return
         if payload is None:
             self.outbox.drop(path)
             return

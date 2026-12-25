@@ -4,19 +4,26 @@
 """
 from __future__ import annotations
 
+import http.client
 import io
 import json
+import os
+import queue
 import threading
+import time
 import urllib.error
+from datetime import datetime
 
 import numpy as np
 import pytest
 
 import vera_listener.app as app_mod
+import vera_listener.outbox as outbox_mod
 import vera_listener.sender as snd
 from vera_listener.app import Listener
 from vera_listener.capture import MIC, SYSTEM
 from vera_listener.command_outbox import REJECTED_NOTICE, CommandOutbox
+from vera_listener.commands import CommandWatch
 from vera_listener.config import Config
 from vera_listener.outbox import Outbox
 from vera_listener.sender import ACCESS_CODES, Sender
@@ -296,3 +303,288 @@ class TestRejectedBodyIsVisible:
         box.put(CMD)
         box.flush()
         assert status.snapshot()["problems"] == []
+
+
+# --- Доработка №1 после проверки PR #956: замечания 1–6 и «заодно» ----------
+
+
+class TestPassesTakeSessionsByDueTime:
+    """Замечание 2: сбойная сессия не встаёт первой в каждом проходе."""
+
+    def test_a_slow_timeout_does_not_starve_the_rest(self, tmp_path, monkeypatch):
+        now = [1000.0]
+        monkeypatch.setattr(snd.time, "monotonic", lambda: now[0])
+        calls: list[str] = []
+
+        def post(payload):
+            calls.append(payload["meeting_id"])
+            now[0] += 60.0                          # таймаут длится минуту
+            if calls[-1] == "a":
+                return (False, True, "TimeoutError: timed out")
+            return (True, True, "HTTP 200")
+
+        sender, box = _sender(tmp_path, post)
+        for name in ("a", "b", "c"):
+            _ready(box, name)
+        for _ in range(12):
+            sender.flush()
+            now[0] += sender.config.send_interval_s
+        assert "b" in calls and "c" in calls
+        assert calls.index("b") == 1 and calls.index("c") == 2
+        assert [p.stem for p in box.ready()] == ["a"]
+
+    def test_all_timing_out_take_turns(self, tmp_path, monkeypatch):
+        now = [1000.0]
+        monkeypatch.setattr(snd.time, "monotonic", lambda: now[0])
+        calls: list[str] = []
+
+        def post(payload):
+            calls.append(payload["meeting_id"])
+            now[0] += 60.0
+            return (False, True, "TimeoutError: timed out")
+
+        sender, box = _sender(tmp_path, post)
+        for name in ("a", "b", "c"):
+            _ready(box, name)
+        for _ in range(3):
+            sender.flush()
+            now[0] += sender.config.send_backoff_max_s
+        assert calls == ["a", "b", "c"]
+
+    def test_bad_status_line_is_the_network(self, monkeypatch):
+        def broken(request, timeout):
+            raise http.client.BadStatusLine("garbage")
+
+        monkeypatch.setattr(snd.urllib.request, "urlopen", broken)
+        ok, retryable, info = snd.post_json("https://gw.invalid/v1/voice/session",
+                                            {"Authorization": "Bearer k"}, {})
+        assert (ok, retryable) == (False, True)
+        assert snd.http_code(info) is None and not snd.is_poison(info)
+
+
+BROKEN = {
+    "not-utf8": b'{"kind": "header", "started_at": "\xff\xfe"}\n',
+    "list": b"[]\n",
+    "number": b"5\n",
+    "no-started-at": (b'{"kind": "header"}\n'
+                      b'{"kind": "u", "at": 1.0, "stream": "mic", "text": "x"}\n'),
+    "bad-part": (b'{"kind": "header", "started_at": "2026-12-25T10:00:00", '
+                 b'"part": "x"}\n'
+                 b'{"kind": "u", "at": 1.0, "stream": "mic", "text": "x"}\n'),
+}
+
+
+class TestBrokenFileIsSetAside:
+    """Замечание 3: повреждённый файл — в failed/ с причиной, очередь идёт."""
+
+    @pytest.mark.parametrize("kind", sorted(BROKEN))
+    def test_broken_ready_file_does_not_stop_the_queue(self, tmp_path, kind):
+        posted: list[str] = []
+        sender, box = _sender(
+            tmp_path, lambda p: posted.append(p["meeting_id"]) or (True, True, "HTTP 200"))
+        (box.ready_dir / "a.jsonl").write_bytes(BROKEN[kind])
+        _ready(box, "b")
+        assert sender.flush() == (1, 0) and posted == ["b"]
+        assert (box.failed_dir / "a.jsonl").read_bytes() == BROKEN[kind]
+        reason = json.loads((box.failed_dir / "a.jsonl.reason").read_text("utf-8"))
+        assert reason["code"] is None and "повреждён" in reason["kind"]
+        # Причина есть — это не «без причины», и обратно файл не едет.
+        assert box.requeue_failed(ACCESS_CODES) == (0, 0)
+        assert (box.failed_dir / "a.jsonl").exists()
+
+    @pytest.mark.parametrize("kind", sorted(BROKEN))
+    def test_broken_open_file_does_not_stop_recover(self, tmp_path, kind):
+        dead = Outbox(tmp_path / "queue")
+        orphan = dead.start("b", "2026-12-25T10:00:00", app=None,
+                            window_title=None, device_hint=None)
+        dead.append(orphan, 1.0, "mic", "брошенная сессия")
+        broken = dead.open_dir / "a.jsonl"
+        broken.write_bytes(BROKEN[kind])
+        for path in (orphan, broken):
+            os.utime(path, (time.time() - 600, time.time() - 600))
+
+        fresh = Outbox(tmp_path / "queue")
+        assert [p.name for p in fresh.recover()] == ["b.jsonl"]
+        assert (fresh.failed_dir / "a.jsonl").read_bytes() == BROKEN[kind]
+        assert list(fresh.open_dir.iterdir()) == []
+
+    def test_unreadable_ready_file_waits_and_the_rest_go(self, tmp_path, monkeypatch):
+        posted: list[str] = []
+        sender, box = _sender(
+            tmp_path, lambda p: posted.append(p["meeting_id"]) or (True, True, "HTTP 200"))
+        _ready(box, "a")
+        _ready(box, "b")
+        real = outbox_mod.load_payload
+
+        def locked(path):
+            if path.stem == "a":
+                raise PermissionError(13, "занят")
+            return real(path)
+
+        monkeypatch.setattr(snd, "load_payload", locked)
+        assert sender.flush() == (1, 1) and posted == ["b"]
+        assert [p.stem for p in box.ready()] == ["a"]        # не удалён, не отложен
+        assert list(box.failed_dir.iterdir()) == []
+
+    def test_startup_survives_a_failing_recover(self, tmp_path):
+        class Started(Exception):
+            pass
+
+        listener = Listener(Config(root=tmp_path, internal_secret="x"))
+        steps: list[str] = []
+
+        def recover():
+            raise RuntimeError("сломалось")
+
+        def capture_start():
+            raise Started
+
+        listener.outbox.recover = recover
+        listener.requeue_failed = lambda: steps.append("requeue")
+        listener.capture.start = capture_start
+        with pytest.raises(Started):
+            listener.run()
+        assert steps == ["requeue"]
+
+    def test_park_does_not_overwrite_a_namesake(self, tmp_path):
+        box = Outbox(tmp_path / "queue")
+        _ready(box, "a")
+        box.park(box.ready_dir / "a.jsonl", "HTTP 422: x", code=422)
+        _ready(box, "a")
+        second = box.park(box.ready_dir / "a.jsonl", "HTTP 401: x", code=401)
+        assert second.name == "a-2.jsonl"
+        assert sorted(p.name for p in box.failed_dir.iterdir()) == [
+            "a-2.jsonl", "a-2.jsonl.reason", "a.jsonl", "a.jsonl.reason"]
+        assert box.requeue_failed(ACCESS_CODES) == (1, 0)
+        assert [p.name for p in box.ready()] == ["a-2.jsonl"]
+
+
+class TestRequeueSkipsOnlyTheBadFile:
+    """Замечание 4: ошибка одного файла в failed/ не срывает запуск."""
+
+    def _park(self, box: Outbox, name: str, code: int) -> None:
+        _ready(box, name)
+        box.park(box.ready_dir / f"{name}.jsonl", f"HTTP {code}: x", code=code)
+
+    def test_locked_file_is_skipped(self, tmp_path, monkeypatch):
+        box = Outbox(tmp_path / "queue")
+        self._park(box, "a", 401)
+        self._park(box, "b", 403)
+        real = os.replace
+
+        def replace(src, dst):
+            if os.path.basename(str(src)) == "a.jsonl":
+                raise PermissionError(13, "занят")
+            return real(src, dst)
+
+        monkeypatch.setattr(outbox_mod.os, "replace", replace)
+        assert box.requeue_failed(ACCESS_CODES) == (1, 0)
+        assert [p.stem for p in box.ready()] == ["b"]
+        assert (box.failed_dir / "a.jsonl").exists()
+        assert (box.failed_dir / "a.jsonl.reason").exists()
+
+    @pytest.mark.parametrize("reason", ['{"code": []}', '{"code": "401"}', "[]",
+                                        '{"code": true}'])
+    def test_bad_reason_is_not_guessed(self, tmp_path, reason):
+        box = Outbox(tmp_path / "queue")
+        self._park(box, "a", 401)
+        self._park(box, "b", 404)
+        (box.failed_dir / "a.jsonl.reason").write_text(reason, encoding="utf-8")
+        assert box.requeue_failed(ACCESS_CODES) == (1, 1)
+        assert (box.failed_dir / "a.jsonl").exists()
+        assert [p.stem for p in box.ready()] == ["b"]
+
+
+class _FastQueue(queue.Queue):
+    """Поток распознавания просыпается раз в 50 мс, а не раз в секунду."""
+
+    def get(self, block=True, timeout=None):
+        return super().get(block, None if timeout is None else min(timeout, 0.05))
+
+
+class TestStopKeepsTheLastPhrase:
+    """Замечание 5: хвост записи попадает в очередь до того, как поток выйдет."""
+
+    def test_tail_of_the_recording_is_recognised(self, tmp_path):
+        heard: list[int] = []
+
+        class Transcriber(_Transcriber):
+            def transcribe(self, pcm, track=""):
+                heard.append(len(pcm))
+                return super().transcribe(pcm, track)
+
+        listener = _listener(tmp_path, Transcriber(PHRASE), system_speech=False)
+        listener.jobs = _FastQueue()
+        listener.start_worker()
+        listener.recorders[MIC].add(_pcm(), True, 20.0)   # хвост ещё в памяти
+        # Стоп уже поднят, очередь пуста: прежний поток здесь выходил.
+        listener._stop.set()
+        time.sleep(0.3)
+        assert listener._worker.is_alive()
+        listener.stop()
+        assert not listener._worker.is_alive()
+        assert heard, "хвост записи распознан"
+        [command] = _saved(listener)
+        assert command["instruction"] == "срочно напиши мне"
+
+    def test_worker_ends_on_the_mark(self, tmp_path):
+        listener = _listener(tmp_path, _Transcriber(PHRASE), system_speech=False)
+        listener.jobs = _FastQueue()
+        listener.start_worker()
+        listener.jobs.put(app_mod.STOP_JOB)
+        listener._worker.join(2)
+        assert not listener._worker.is_alive()
+
+
+def _full_disk_once():
+    fails = [OSError(28, "No space left on device")]
+
+    def maybe_fail() -> None:
+        if fails:
+            raise fails.pop()
+
+    return maybe_fail
+
+
+class TestFullDisk:
+    """Замечание 6: ошибка записи одного поручения не теряет другие."""
+
+    def test_suspend_keeps_trying_the_rest(self, tmp_path):
+        listener = _listener(tmp_path, _Transcriber(PHRASE), system_speech=True)
+        watch = listener._watches[listener.session]
+        watch.on_segment(MIC, 10.0, 14.0, PHRASE)
+        watch.on_segment(MIC, 30.0, 34.0, "Вера, мне нужна помощь, позвони Ане")
+        watch.chunk_done(MIC, 35.0)
+        assert listener.commands.ready() == []           # оба ждут вердикта
+        fail = _full_disk_once()
+        real = listener.commands.put
+
+        def put(command, wav=None):
+            fail()
+            return real(command, wav)
+
+        listener.commands.put = put
+        listener.stop()                                  # исключение не выходит
+        [command] = _saved(listener)
+        assert command["instruction"] == "позвони Ане"
+        assert watch.unsaved == 1
+
+    def test_failed_write_is_not_taken_for_a_duplicate(self):
+        delivered: list[dict] = []
+        fail = _full_disk_once()
+
+        def deliver(command):
+            fail()
+            delivered.append(command)
+
+        watch = CommandWatch("s-1", datetime.now().astimezone(), deliver)
+        for i in range(80):
+            watch.hear(MIC, i * 0.5, 0.5, False)
+            watch.hear(SYSTEM, i * 0.5, 0.5, False)
+        watch.on_segment(MIC, 10.0, 14.0, PHRASE)
+        watch.chunk_done(MIC, 15.0)                      # запись не удалась
+        assert delivered == [] and watch.commands_queued == 0
+        watch.tick()                                     # следующий такт
+        assert [c["instruction"] for c in delivered] == ["срочно напиши мне"]
+        watch.tick()
+        assert len(delivered) == 1 and watch.commands_queued == 1

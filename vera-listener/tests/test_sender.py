@@ -93,13 +93,16 @@ def test_everything_refused_keeps_everything(tmp_path):
     assert _names(box) == ["a", "b"] and not list(box.failed_dir.iterdir())
 
 
-def test_backoff_resets_once_the_queue_drains(tmp_path):
+def test_backoff_resets_once_the_queue_drains(tmp_path, monkeypatch):
+    now = [1000.0]
+    monkeypatch.setattr(snd.time, "monotonic", lambda: now[0])
     sender, box = _sender(tmp_path, (False, True, "URLError"))
     _ready(box, "a")
     sender.flush()
     assert sender.backoff_s > 0
+    now[0] += sender.config.send_backoff_max_s      # пауза сессии истекла
     sender.post = lambda payload: (True, True, "HTTP 200")  # noqa: ARG005
-    sender.flush()
+    assert sender.flush() == (1, 0)
     assert sender.backoff_s == 0.0
 
 

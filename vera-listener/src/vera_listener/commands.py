@@ -73,6 +73,8 @@ class CommandWatch:
         #: поручение могло бы уйти и проверенным, и неподтверждённым.
         self._lock = threading.RLock()
         self._suspended = False
+        #: Поручений, которые `suspend` не смог записать на диск.
+        self.unsaved = 0
 
     def hear(self, track: str, at: float, duration: float, speech: bool) -> None:
         # Микрофон двигает только часы: речь в нём эхом не бывает источником.
@@ -194,7 +196,8 @@ class CommandWatch:
             if ECHO in verdicts:
                 log.warning("кодовая фраза на %.1fс похожа на голос собеседника "
                             "из динамиков — не исполняю", pending.at)
-            elif verdicts <= {OWN, BLIND} and BLIND in verdicts:
+                continue
+            if verdicts <= {OWN, BLIND} and BLIND in verdicts:
                 if CODEWORD_IS_OWNER:
                     log.info("кодовая фраза на %.1fс: системную дорожку не проверить, "
                              "но источник — владелец (кодовая фраза) — принимаю",
@@ -207,12 +210,29 @@ class CommandWatch:
                              "— уйдёт как неподтверждённое", pending.at)
                     if "blind" not in pending.doubts:
                         pending.doubts.append("blind")
-                self._accept(pending)
+                if not self._try_accept(pending):
+                    still.append(pending)
             elif verdicts == {OWN}:
-                self._accept(pending)
+                if not self._try_accept(pending):
+                    still.append(pending)
             else:
                 still.append(pending)
         self._pending = still
+
+    def _try_accept(self, pending: Pending) -> bool:
+        """`_accept`, не роняющий остальные поручения. → записано ли (или дубль).
+
+        Не записалось (полный диск) — поручение остаётся ждать и пробуется
+        снова на следующем такте: отметка «отправлено» ставится только после
+        успешной записи, так что повтор дублем не считается.
+        """
+        try:
+            self._accept(pending)
+        except Exception as e:                              # noqa: BLE001
+            log.error("поручение на %.1fс не записалось в очередь (%s) — "
+                      "попробую снова", pending.at, type(e).__name__)
+            return False
+        return True
 
     def wants_system_text(self) -> bool:
         """Есть ли поручение, которому для решения нужен распознанный системный звук."""
@@ -231,6 +251,9 @@ class CommandWatch:
         Уже доказанное эхо отбрасывается, как и в `tick`; уже решённое «свой
         голос» уходит как обычно. После вызова слежение молчит: поток
         распознавания, ещё дорабатывающий кусок, второй копии не отправит.
+        Не записалось одно (полный диск) — остальные всё равно пробуются, а
+        исключение наружу не выходит: `stop()` обязан дойти до конца.
+        Незаписанные остаются в `_pending` и считаются в `unsaved`.
         → сколько поручений сохранено.
         """
         with self._lock:
@@ -251,11 +274,17 @@ class CommandWatch:
                 if verdicts != {OWN} and "blind" not in item.doubts:
                     item.doubts.append("blind")
                 before = self.commands_queued
-                self._accept(item)
+                if not self._try_accept(item):
+                    self._pending.append(item)
+                    self.unsaved += 1
+                    continue
                 saved += self.commands_queued - before
             if saved:
                 log.info("остановка: поручений без решения по эху сохранено "
                          "неподтверждёнными: %d", saved)
+            if self.unsaved:
+                log.error("остановка: поручений не записано на диск: %d",
+                          self.unsaved)
             return saved
 
     def _accept(self, pending: Pending) -> None:
@@ -266,7 +295,6 @@ class CommandWatch:
                 log.info("поручение на %.1fс — повтор предыдущего, второй раз "
                          "не отправляю", pending.at)
                 return
-        self._sent.append((pending.at, norm))
         digest = hashlib.sha1(
             f"{self.session_id}|{round(pending.at, 1)}".encode()).hexdigest()[:16]
         silent = "blind" not in pending.doubts and all(
@@ -285,4 +313,7 @@ class CommandWatch:
                  command["command_id"], (pending.detected_at - phrase_end) * 1000,
                  (now - phrase_end) * 1000)
         self.deliver(command)
+        # Отметка — только после успешной записи: иначе поручение, которое не
+        # легло на диск, при повторе отбрасывалось бы как собственный дубль.
+        self._sent.append((pending.at, norm))
         self.commands_queued += 1

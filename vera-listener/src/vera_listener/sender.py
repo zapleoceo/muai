@@ -8,13 +8,17 @@
 
 Любой ответ шлюза, кроме негодного тела, ставит паузу ТОЛЬКО этой сессии:
 остальные идут мимо, к ней отправщик вернётся после её паузы. Сбой сети (ответа
-нет вовсе) — тоже пауза этой сессии, но проход на нём кончается: следующим
-досталось бы то же самое. Следующий проход начнёт со следующей сессии, так что
-одна тяжёлая сессия с таймаутом не держит остальные. 2xx с `accepted` без
-`event_id`/`deduped` — тоже повтор (сессия ещё обрабатывается).
+нет вовсе, таймаут, `http.client.BadStatusLine`) — тоже пауза этой сессии, но
+проход на нём кончается: следующим досталось бы то же самое. Сессии берутся по
+сроку повтора, новые первыми, а срок считается от момента сбоя: одна тяжёлая
+сессия с таймаутом не держит остальные. 2xx с `accepted` без
+`event_id`/`deduped` — тоже повтор (сессия ещё обрабатывается). Повреждённый
+файл уезжает в failed/ с причиной; файл, который не прочитать (занят), ждёт
+своей паузы — ни то, ни другое проход не останавливает.
 """
 from __future__ import annotations
 
+import http.client
 import json
 import logging
 import re
@@ -22,9 +26,10 @@ import time
 import urllib.error
 import urllib.request
 from collections.abc import Callable, Mapping
+from pathlib import Path
 
 from vera_listener.config import Config
-from vera_listener.outbox import Outbox, read_payload
+from vera_listener.outbox import BrokenQueueFile, Outbox, load_payload
 
 log = logging.getLogger("listener.sender")
 
@@ -123,7 +128,8 @@ def post_json_body(url: str, auth: Auth,
     except urllib.error.HTTPError as e:
         body = e.read().decode("utf-8", errors="ignore")[:200]
         return (False, e.code not in POISON_CODES, f"HTTP {e.code}: {body}", body)
-    except OSError as e:
+    except (OSError, http.client.HTTPException) as e:
+        # BadStatusLine и прочие обрывы ответа — сеть, а не отказ шлюза.
         return (False, True, f"{type(e).__name__}: {e}", "")
 
 
@@ -143,7 +149,7 @@ def put_bytes(url: str, token: str, body: bytes,
         detail = e.read().decode("utf-8", errors="ignore")[:200]
         poison = 400 <= e.code < 500 and e.code not in (404, 408, 429)
         return (False, not poison, f"HTTP {e.code}: {detail}")
-    except OSError as e:
+    except (OSError, http.client.HTTPException) as e:
         return (False, True, f"{type(e).__name__}: {e}")
 
 
@@ -176,41 +182,36 @@ class Sender:
         return (ok, retryable, info)
 
     def flush(self) -> tuple[int, int]:
-        """Отправить всё готовое. → (отправлено, осталось)."""
+        """Отправить всё готовое. → (отправлено, осталось).
+
+        Порядок — по сроку повтора: сначала новые (ещё не пробованные), потом
+        те, чья пауза истекла раньше. Срок считается от момента сбоя, а не от
+        начала прохода: минутный таймаут иначе съедал бы паузу, и сбойная
+        сессия к следующему проходу снова оказывалась бы первой.
+        """
         sent = 0
         offline = False
-        now = time.monotonic()
-        for path in self.outbox.ready():
+        order = sorted(self.outbox.ready(),
+                       key=lambda p: (self._retry.get(p.name, (0.0, 0.0))[0], p.name))
+        for path in order:
             due, delay = self._retry.get(path.name, (0.0, 0.0))
-            if due > now:
+            if due > time.monotonic():
                 continue
-            payload = read_payload(path)
-            if payload is None:
-                self._retry.pop(path.name, None)
-                self.outbox.park(path, "файл нечитаем или пуст")
+            try:
+                outcome = self._send_one(path, delay)
+            except Exception as e:                          # noqa: BLE001
+                # Файл, который не удалось ни прочитать, ни отложить (занят,
+                # нет прав), ждёт своей паузы; остальные идут дальше.
+                self._pause(path, delay, type(e).__name__)
                 continue
-            ok, _retryable, info = self.post(payload)
-            if ok:
-                self._retry.pop(path.name, None)
-                self.outbox.drop(path)
+            if outcome == "sent":
                 sent += 1
-                continue
-            if is_poison(info):
-                self._retry.pop(path.name, None)
-                self.outbox.park(path, info, code=http_code(info))
-                self.rejected += 1
-                self.rejected_kind = reply_kind(info)
-                continue
-            delay = self._next_pause(delay)
-            self._retry[path.name] = (now + delay, delay)
-            log.warning("сессия %s не ушла (%s) — повторю через %.0fс",
-                        path.name, reply_kind(info), delay)
-            log.debug("сессия %s: ответ шлюза %s", path.name, info)
-            if http_code(info) is None:
+            elif outcome == "offline":
                 # Ответа нет вовсе — сеть. Остальным сейчас достанется то же.
                 offline = True
                 break
 
+        now = time.monotonic()
         ready = self.outbox.ready()
         left = len(ready)
         names = {path.name for path in ready}
@@ -226,6 +227,40 @@ class Sender:
             self.backoff_s = max(0.0, min(
                 (due for due, _ in self._retry.values()), default=now) - now)
         return sent, left
+
+    def _send_one(self, path: Path, delay: float) -> str:
+        """Одна сессия. → "sent", "parked", "paused" или "offline"."""
+        try:
+            payload = load_payload(path)
+        except BrokenQueueFile as e:
+            self._retry.pop(path.name, None)
+            self.outbox.park(path, f"файл повреждён ({e})")
+            return "parked"
+        if payload is None:
+            self._retry.pop(path.name, None)
+            self.outbox.park(path, "файл пуст")
+            return "parked"
+        ok, _retryable, info = self.post(payload)
+        if ok:
+            self._retry.pop(path.name, None)
+            self.outbox.drop(path)
+            return "sent"
+        if is_poison(info):
+            self._retry.pop(path.name, None)
+            self.outbox.park(path, info, code=http_code(info))
+            self.rejected += 1
+            self.rejected_kind = reply_kind(info)
+            return "parked"
+        self._pause(path, delay, reply_kind(info))
+        log.debug("сессия %s: ответ шлюза %s", path.name, info)
+        return "offline" if http_code(info) is None else "paused"
+
+    def _pause(self, path: Path, delay: float, kind: str) -> None:
+        """Пауза только этой сессии — от момента сбоя, а не от начала прохода."""
+        delay = self._next_pause(delay)
+        self._retry[path.name] = (time.monotonic() + delay, delay)
+        log.warning("сессия %s не ушла (%s) — повторю через %.0fс",
+                    path.name, kind, delay)
 
     def _next_pause(self, pause_s: float) -> float:
         return min(max(self.config.send_interval_s, pause_s * 2),
