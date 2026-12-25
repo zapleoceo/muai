@@ -110,9 +110,9 @@ async def test_long_list_keeps_ticks_and_buttons_in_place(served, chromium, sqli
         assert await rows.locator("input[type=checkbox]").count() == 84
         assert await page.evaluate("matchMedia('(pointer: coarse)').matches")
         assert await rows.evaluate(LAYOUT) == []
-        await view.get_by_role("button", name="Транзакции").click()
-        await view.get_by_role("button", name="Разобрать").first.click()  # варианты ответа в ленте ниже
-        feed = view.locator(".fin-card", has=page.get_by_role("heading", name="Лента операций"))
+        await view.get_by_role("button", name="Баланс", exact=True).click()
+        await view.get_by_role("button", name="Разобрать").first.click()  # варианты ответа под строкой
+        feed = view.get_by_role("region", name="История транзакций")
         assert await feed.get_by_role("button", name="Готово").count() == 1
         assert await feed.evaluate(LAYOUT) == []
         assert await browser.no_sideways_scroll(page)

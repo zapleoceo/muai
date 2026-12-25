@@ -19,6 +19,7 @@ GET finance/balances
 GET finance/broker
 GET finance/bybit/status
 GET finance/calendar
+GET finance/calendar/month
 GET finance/evidence/{key}
 GET finance/feed
 GET finance/feed/state

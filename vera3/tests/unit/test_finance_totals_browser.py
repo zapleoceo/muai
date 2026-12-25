@@ -51,13 +51,18 @@ async def test_all_currencies_open_on_one_honest_scale(served, chromium, width):
         assert await view.get_by_role("group", name="Валюта счетов").count() == 0
         codes = [await k.get_attribute("data-key") for k in await figure.locator(".fin-totals-key").all()]
         assert codes == ["VND", "USD", "UAH", "EUR", "GBP"]
-        assert "25 000 000" in await key(figure, "VND") and "+25 % с" in await key(figure, "VND")
-        assert "1 200" in await key(figure, "USD") and "+20 %" in await key(figure, "USD")
+        assert "+25 % с" in await key(figure, "VND")
+        assert "+20 %" in await key(figure, "USD")
         debt = await key(figure, "UAH")
-        assert "-600" in debt and "+40 %" in debt  # долг уменьшился: линия вверх
+        assert "+40 %" in debt  # долг уменьшился: линия вверх
         euro = await key(figure, "EUR")
         assert "-50 % с" in euro and "до этого 0" in euro
-        assert NOTHING in await key(figure, "GBP") and "—" in await key(figure, "GBP")
+        assert NOTHING in await key(figure, "GBP")
+        # Суммы стоят один раз, в «Текущем балансе»: под графиком только изменение.
+        shown = (await figure.inner_text()).replace("\xa0", " ")
+        assert "25 000 000" not in shown and "1 200" not in shown and "USD всего" not in shown
+        now = (await view.get_by_role("region", name="Текущий баланс").inner_text()).replace("\xa0", " ")
+        assert "25 000 000" in now and "1 200" in now
         assert await figure.locator('.fin-lines-path[data-slot="4"]').count() == 0
         assert await figure.locator(".fin-lines-path").count() == 4
         # Ось начинается с первого дня, где остаток известен, и об этом сказано.
@@ -99,6 +104,11 @@ async def test_period_scopes_the_axis_and_is_remembered(served, chromium):
         await page.wait_for_load_state("networkidle")
         assert await plot.get_attribute("aria-valuemax") == "3"
         assert await view.get_by_label("Начало периода").input_value() == ago(5)
+        await view.get_by_label("Начало периода").fill(ago(3))
+        chart = view.locator(".fin-totals")
+        text = await chart.inner_text()
+        assert "остатки известны только за" in text and "выберите период длиннее" in text and ".." not in text
+        assert await figure.count() == 0 and (await chart.bounding_box())["height"] < 80
         await view.get_by_label("Начало периода").fill(ago(60))
         await view.get_by_label("Конец периода").fill(ago(40))
         assert "За этот период остатков нет" in await view.locator(".fin-totals").inner_text()
@@ -112,7 +122,7 @@ async def test_tooltip_by_mouse_touch_and_keys_and_hidden_currency(served, chrom
     await seed()
     page, errors, view, figure = await opened(chromium, served)
     try:
-        plot, tip, head = figure.locator(".fin-lines-plot"), figure.locator(".fin-totals-tip"), figure.locator(".fin-lines-head")
+        plot, tip, head = figure.locator(".fin-lines-plot"), figure.locator(".fin-totals-tip"), figure.locator(".fin-totals-caption")
         box, latest = await plot.bounding_box(), await head.inner_text()
         await page.mouse.move(box["x"] + box["width"]*.5, box["y"] + 20)
         text = (await tip.inner_text()).replace("\xa0", " ")
@@ -129,7 +139,7 @@ async def test_tooltip_by_mouse_touch_and_keys_and_hidden_currency(served, chrom
         await uah.click()
         assert await uah.get_attribute("aria-pressed") == "false"
         assert await figure.locator('.fin-lines-path[data-slot="2"]').count() == 0
-        await view.get_by_role("button", name="Обновить финансы").click()
+        await browser.window(page, "finance").get_by_role("button", name="Обновить раздел", exact=True).click()
         await page.wait_for_load_state("networkidle")
         assert await uah.get_attribute("aria-pressed") == "false"
         await view.get_by_role("button", name="Таблица и курсы").click()
