@@ -8,6 +8,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
+from vera_shared.redact_view import redact_view
 from vera_shared.timeutil import utc_naive_now
 
 from brain_search.identifier_rows import IDENTIFIER_RANK
@@ -79,7 +80,7 @@ def score_rows(rows, q_vec: list[float] | None, acc_words: list[str],
         "source": c.source,
         "source_url": source_url(c.source, c.source_event_id, c.source_permalink),
         "occurred_at": str(c.occurred_at),
-        "content_preview": (c.content_text or "")[:400],
+        "content_preview": redact_view(c.content_text or "")[:400],
         "importance": c.importance,
     }) for score, c in score_candidates(rows, q_vec, acc_words, recency=recency,
                                          focus=focus)]

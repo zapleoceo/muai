@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field
 from vera_shared.office import agent_answer
 from vera_shared.room import privacy
 from vera_shared.room.handoff import HandoffError
+from vera_shared.room.owner_actions import OWNER_DEFAULT_REASON
 from vera_shared.room.questions import QuestionNotFound, QuestionState
 from vera_shared.room.source_kind import HUMAN
 from vera_shared.room.tasks import StaleLease, TaskBusy, TaskNotFound
@@ -74,6 +75,11 @@ class ReasonBody(BaseModel):
     reason: str = Field(min_length=1, max_length=2000)
 
 
+# Кнопки задачи в Пульте: владельцу причина по желанию; агенту через MCP (ACTOR) — по-прежнему обязательна.
+class TaskActionBody(BaseModel):
+    reason: str = Field(default="", max_length=2000)
+
+
 class AnswerBody(BaseModel):
     qid: int = Field(ge=1, le=2**31 - 1)
     text: str = Field(min_length=1, max_length=8000)
@@ -104,13 +110,15 @@ class DispatcherModeBody(BaseModel):
 
 async def _run(call: Callable[[], Awaitable[Any]]) -> dict[str, bool]:
     try:
-        await call()
+        result = await call()
     except (TaskNotFound, QuestionNotFound, GuardNotFound) as e:
         raise HTTPException(404, str(e)) from e
     except (TaskBusy, StaleLease, HandoffError, QuestionState, GuardConflict, NotAvailable) as e:
         raise HTTPException(409, str(e)) from e
     except ValueError as e:
         raise HTTPException(422, str(e)) from e
+    if isinstance(result, dict) and result.get("changed") is False:
+        return {"ok": True, "changed": False}  # Пульт не пишет об успехе
     return {"ok": True}
 
 
@@ -154,14 +162,19 @@ async def close_question(room: str, task_id: str, body: CloseQuestionBody) -> di
 
 
 @router.post("/tasks/{room}/{task_id}/actions/{action}")
-async def task_action(room: str, task_id: str, action: str, body: ReasonBody) -> dict[str, bool]:
+async def task_action(room: str, task_id: str, action: str,
+                      body: TaskActionBody | None = None) -> dict[str, bool]:
+    reason = body.reason.strip() if body else ""
+    if not reason and agent_answer.caller():
+        raise HTTPException(422, "agent must give a reason")
+    reason = reason or OWNER_DEFAULT_REASON
     calls: dict[str, Callable[[], Awaitable[Any]]] = {
-        "pause": lambda: owner_pause(room, task_id, body.reason, paused=True),
-        "resume": lambda: owner_pause(room, task_id, body.reason, paused=False),
-        "wait_resolve": lambda: owner_resolve_wait(room, task_id, body.reason),
-        "continue": lambda: owner_move(room, task_id, body.reason, action="continue"),
-        "snooze": lambda: owner_move(room, task_id, body.reason, action="snooze"),
-        "cancel": lambda: owner_move(room, task_id, body.reason, action="cancel"),
+        "pause": lambda: owner_pause(room, task_id, reason, paused=True),
+        "resume": lambda: owner_pause(room, task_id, reason, paused=False),
+        "wait_resolve": lambda: owner_resolve_wait(room, task_id, reason),
+        "continue": lambda: owner_move(room, task_id, reason, action="continue"),
+        "snooze": lambda: owner_move(room, task_id, reason, action="snooze"),
+        "cancel": lambda: owner_move(room, task_id, reason, action="cancel"),
     }
     if action not in calls:
         raise HTTPException(404, "unknown action")

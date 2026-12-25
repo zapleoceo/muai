@@ -17,6 +17,8 @@ MAX_FINAL_CHARS = 1500
 MAX_BROKER_SAID = 300
 PATH_REFUSED = "workspace_path_refused"
 UNCONFIRMED = "workspace_publish_unconfirmed"
+#: ветка, которую продолжал прогон, удалена или уже на другом коммите: до запуска модели или при отправке
+BASE_MOVED = "workspace_base_moved"
 #: прогон кончился на лимите подписки, до сброса которого брокер ждать не стал
 QUOTA_EXHAUSTED = "quota_exhausted"
 _PR_REFUSED = {
@@ -131,6 +133,9 @@ def publication_line(published: dict[str, Any] | None, pr_url: str | None,
         found = _LOOKED_UP.get(looked_up or "", "проверить GitHub не удалось, ветка может там быть")
         return (f"ОТПРАВКА ПРАВОК НЕ ПОДТВЕРЖДЕНА: ветка {published.get('branch')}, "
                 f"SHA {full_sha(published) or 'неизвестен'}. Итог: {found}. PR не открыт")
+    if published.get("error_class") == BASE_MOVED:
+        return ("ПРАВКИ НЕ ОТПРАВЛЕНЫ: ветка прошлого PR изменилась, пока шёл прогон. Коммит остался в "
+                f"хранилище брокера.{_broker_said(published)}")
     if error := published.get("error_class"):
         why = (" Брокер отказал: правки затронули служебные файлы (.github/, .claude/, .codex/, "
                ".vscode/, git hooks и подобные), инструкции агентов (CLAUDE.md, AGENTS.md, "
