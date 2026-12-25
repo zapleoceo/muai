@@ -71,9 +71,8 @@ class Config:
     #: Узкий ключ слушателя (`VERA_LISTENER_TOKEN`; на сервере VOICE_LISTENER_TOKEN):
     #: открывает только адреса слушателя. Задан — общий секрет не отправляется вовсе.
     listener_token: str = field(default="", repr=False)
-    #: Токен для PUT клипа поручения (`Authorization: Bearer`). Прежняя
-    #: VERA_LISTENER_AUDIO_TOKEN; не задана — берётся `listener_token`. Пусто —
-    #: клипы не режутся вовсе.
+    #: Токен для PUT клипа поручения (`Authorization: Bearer`): `listener_token`, а
+    #: пока он пуст — прежняя VERA_LISTENER_AUDIO_TOKEN. Пусто — клипы не режутся вовсе.
     audio_token: str = field(default="", repr=False)
     root: Path = DEFAULT_ROOT
     #: Модель под OpenVINO — уже сконвертированная, качается один раз.
@@ -214,7 +213,7 @@ def load_config() -> Config:
         gateway_url=get("VERA_GATEWAY_URL", Config.gateway_url).rstrip("/"),
         internal_secret=get("INTERNAL_SECRET", ""),
         listener_token=listener_token,
-        audio_token=get("VERA_LISTENER_AUDIO_TOKEN", "").strip() or listener_token,
+        audio_token=listener_token or get("VERA_LISTENER_AUDIO_TOKEN", "").strip(),
         root=Path(get("VERA_LISTENER_ROOT", str(DEFAULT_ROOT))),
         model_id=get("VERA_MODEL_ID", Config.model_id),
         stt_device=get("VERA_STT_DEVICE", Config.stt_device),

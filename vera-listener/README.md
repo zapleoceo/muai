@@ -44,7 +44,9 @@ cd muai\vera-listener
 на сервере то же значение — `VOICE_LISTENER_TOKEN` в
 `hetzner-root:/var/www/vera3/infra/.env`. Он открывает только адреса
 слушателя (сессии, поручения, клип, присутствие), а не весь шлюз. Задан —
-`INTERNAL_SECRET` слушателю не нужен и не отправляется.
+`INTERNAL_SECRET` слушатель не отправляет. Но не спеши удалять секрет из
+`listener.env`: оттуда его берёт синхронизация сессий Claude, сначала перенеси
+его в `~\.claude\vera_sync.env` (порядок — в `listener.md`, ссылка ниже).
 
 Пока ключа нет, слушатель входит прежним общим секретом `INTERNAL_SECRET`
 (тот же файл на сервере) — так работают установки до 25.12.2026, и
@@ -190,8 +192,8 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1 -Uninstall
   в само поручение добавляется поле `audio` (`format`, `bytes`,
   `duration_ms`, `sha256`, `lead_ms`, `tail_ms`).
 - После 200 на поручение клип уходит `PUT /v1/voice/command/<id>/audio`
-  (`audio/wav`, `Authorization: Bearer <VERA_LISTENER_AUDIO_TOKEN>`, а без
-  неё — `VERA_LISTENER_TOKEN`) и удаляется с диска. Это отдельный токен слушателя, не `INTERNAL_SECRET`
+  (`audio/wav`, `Authorization: Bearer <VERA_LISTENER_TOKEN>`, а пока он
+  пуст — прежний `VERA_LISTENER_AUDIO_TOKEN`) и удаляется с диска. Это отдельный токен слушателя, не `INTERNAL_SECRET`
   (на сервере — `VOICE_LISTENER_TOKEN` в `infra/.env`) и вписывается в `~\.vera\listener.env`. 401/404/503, 5xx и сбой
   сети — повтор с той же паузой, что у поручений (2 → 60 с);
   400/409/410/413/422 — клип перемещается в `queue/commands-failed/`.

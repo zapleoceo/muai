@@ -2,13 +2,16 @@
 
 Ответ 4xx (кроме 429) — это не «сеть моргнула», а негодное тело: такой файл
 уезжает в failed/, иначе он бесконечно держал бы очередь и заслонял живые
-сессии. Всё остальное — ретрай с нарастающей паузой; 2xx с `accepted` без
-`event_id`/`deduped` тоже (сессия ещё обрабатывается).
+сессии. 401 и сбой сети останавливают проход: ждёт вся очередь. 403 бывает и на
+одну сессию, поэтому она ждёт со своей паузой, а остальные идут мимо. Прочее —
+ретрай с нарастающей паузой; 2xx с `accepted` без `event_id`/`deduped` тоже
+(сессия ещё обрабатывается).
 """
 from __future__ import annotations
 
 import json
 import logging
+import time
 import urllib.error
 import urllib.request
 from collections.abc import Callable, Mapping
@@ -114,6 +117,8 @@ class Sender:
         self.config = config
         self.outbox = outbox
         self.backoff_s = 0.0
+        #: Файл с отказом 403 → (когда можно снова, текущая пауза).
+        self._refused: dict[str, tuple[float, float]] = {}
 
     @property
     def endpoint(self) -> str:
@@ -135,13 +140,18 @@ class Sender:
     def flush(self) -> tuple[int, int]:
         """Отправить всё готовое. → (отправлено, осталось)."""
         sent = 0
+        now = time.monotonic()
         pending = self.outbox.ready()
         for path in pending:
+            due, delay = self._refused.get(path.name, (0.0, 0.0))
+            if due > now:
+                continue
             payload = read_payload(path)
             if payload is None:
                 self.outbox.park(path, "файл нечитаем или пуст")
                 continue
             ok, retryable, info = self.post(payload)
+            self._refused.pop(path.name, None)
             if ok:
                 self.outbox.drop(path)
                 sent += 1
@@ -151,12 +161,21 @@ class Sender:
                 continue
             log.warning("сессия %s не ушла (%s) — остаётся в очереди",
                         path.name, info)
+            if info.startswith("HTTP 403"):
+                delay = self._next_pause(delay)
+                self._refused[path.name] = (now + delay, delay)
+                continue
             break
 
-        left = len(self.outbox.ready())
+        ready = self.outbox.ready()
+        left = len(ready)
         if sent:
             log.info("отправлено сессий: %d, в очереди: %d", sent, left)
-        self.backoff_s = (0.0 if not left else
-                          min(max(self.config.send_interval_s, self.backoff_s * 2),
-                              self.config.send_backoff_max_s))
+        # Отказанные ждут по своим паузам и не задерживают новые сессии.
+        waiting = any(path.name not in self._refused for path in ready)
+        self.backoff_s = self._next_pause(self.backoff_s) if waiting else 0.0
         return sent, left
+
+    def _next_pause(self, pause_s: float) -> float:
+        return min(max(self.config.send_interval_s, pause_s * 2),
+                   self.config.send_backoff_max_s)

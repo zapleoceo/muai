@@ -2,14 +2,15 @@
 from __future__ import annotations
 
 import inspect
+from collections.abc import Iterator
 from datetime import UTC, datetime
 
 import httpx
 import pytest
-from fastapi.routing import APIRoute
+from fastapi import APIRouter, Depends, FastAPI, Header
 from gateway import voice
 from gateway.app import create_app
-from gateway.auth import LISTENER_ROUTES
+from gateway.auth import LISTENER_ROUTES, check_listener_key
 from gateway.config import get_settings
 
 SECRET = "test-internal-secret"
@@ -34,29 +35,76 @@ def command(command_id: str = "vc-key1") -> dict[str, str]:
             "spoken_at": datetime.now(UTC).isoformat()}
 
 
-def _routes() -> dict[tuple[str, str], str]:
+KEY_CHECKS = ("check_listener_key", "check_voice_listener_token", "voice_listener_token")
+
+
+def _flat(routes) -> Iterator:
+    """Новый FastAPI держит подключённый роутер одним элементом, прежний — раскрывал сам."""
+    for route in routes:
+        inner = getattr(route, "original_router", None)
+        if inner is None:
+            yield route
+        else:
+            yield from _flat(inner.routes)
+
+
+def _calls(dependant) -> Iterator:
+    yield dependant.call
+    for child in dependant.dependencies:
+        yield from _calls(child)
+
+
+def _routes(app: FastAPI) -> dict[tuple[str, str], str]:
+    """(метод, адрес) → исходник обработчика и его зависимостей."""
     found = {}
-    for route in create_app().routes:
-        if isinstance(route, APIRoute):
-            source = inspect.getsource(route.endpoint)
+    for route in _flat(app.routes):
+        dependant = getattr(route, "dependant", None)
+        if dependant is not None:
+            source = "\n".join(inspect.getsource(call) for call in _calls(dependant))
             for method in route.methods:
-                found[(method, route.path)] = source
+                found[method, route.path] = source
     return found
 
 
-def test_the_listener_routes_are_exactly_where_the_listener_goes():
+def _takes_key(app: FastAPI) -> set[tuple[str, str]]:
+    return {key for key, source in _routes(app).items()
+            if any(name in source for name in KEY_CHECKS)}
+
+
+def test_every_route_of_the_gateway_is_seen():
+    """Схема API собирается самим FastAPI: обход маршрутов обязан видеть не меньше."""
+    app = create_app()
+    schema = {(method.upper(), path) for path, item in app.openapi()["paths"].items()
+              for method in item}
+    assert ("POST", "/v1/memory/find") in schema
+    assert schema <= set(_routes(app))
+
+
+def test_the_listener_key_is_taken_only_where_the_listener_goes():
     """Список закреплён по коду слушателя: sender, command_outbox, device._presence."""
-    routes = _routes()
-    takes_key = {key for key, src in routes.items()
-                 if "check_listener_key" in src or "check_voice_listener_token" in src}
-    assert takes_key == LISTENER_ROUTES
-    assert LISTENER_ROUTES <= set(routes)
+    assert _takes_key(create_app()) == LISTENER_ROUTES == {
+        ("POST", "/v1/voice/session"), ("POST", "/v1/voice/command"),
+        ("PUT", "/v1/voice/command/{command_id}/audio"), ("POST", "/v1/voice/status")}
 
 
-def test_no_other_route_reads_the_listener_key():
-    for key, source in _routes().items():
-        if key not in LISTENER_ROUTES:
-            assert "voice_listener_token" not in source and "check_listener_key" not in source, key
+def test_an_extra_route_with_the_key_is_noticed():
+    inner, outer, app = APIRouter(), APIRouter(), create_app()
+
+    @inner.get("/extra/body")
+    async def in_body(authorization: str | None = Header(default=None)) -> bool:
+        return check_listener_key(authorization)
+
+    def dependency(authorization: str | None = Header(default=None)) -> bool:
+        return check_listener_key(authorization)
+
+    @inner.get("/extra/dependency")
+    async def in_dependency(ok: bool = Depends(dependency)) -> bool:
+        return ok
+
+    outer.include_router(inner)
+    app.include_router(outer)
+    assert _takes_key(app) - LISTENER_ROUTES == {
+        ("GET", "/extra/body"), ("GET", "/extra/dependency")}
 
 
 @pytest.mark.asyncio
@@ -64,7 +112,7 @@ def test_no_other_route_reads_the_listener_key():
     ("POST", "/v1/memory/find", {"q": "что обещал"}),
     ("POST", "/v1/search", {"q": "что обещал"}),
     ("GET", "/v1/events/recent", None),
-    ("GET", "/v1/entity/context?name=Вадим", None),
+    ("GET", "/v1/entity/context?name=Анна", None),
     ("GET", "/api/events/1", None),
     ("POST", "/v1/memory/remember", {"text": "чужой факт"}),
     ("POST", "/v1/claude/remember", {"text": "чужой факт"}),

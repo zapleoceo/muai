@@ -29,6 +29,8 @@ from vera_listener.status import DEAF, IDLE, OFFLINE, PAUSED, TALKING, Status
 log = logging.getLogger("listener.tray")
 
 REFRESH_S = 2.0
+#: Подсказка Windows — 128 знаков вместе с нулём; длиннее pystray не принимает.
+TOOLTIP_MAX = 127
 
 _COLORS = {
     IDLE: (110, 118, 129),      # серый — жив, тишина
@@ -77,7 +79,10 @@ def _human(seconds: float | None) -> str:
 
 
 def tooltip(snap: dict) -> str:
-    """Всё главное — в подсказке: трей показывает её на наведении."""
+    """Всё главное — в подсказке: трей показывает её на наведении.
+
+    Неисправность — сразу после счётчиков, чтобы её не отрезал предел длины;
+    целиком она в меню."""
     head = {
         IDLE: "Вера слушает",
         TALKING: "Вера пишет разговор",
@@ -87,14 +92,15 @@ def tooltip(snap: dict) -> str:
     }.get(snap["state"], "Вера слушает")
     lines = [head,
              f"отправлено: {snap['sent']}, в очереди: {snap['queued']}",
+             *(f"внимание: {problem}" for problem in snap.get("problems") or ()),
              f"последняя отправка: {_human(snap['since_sent_s'])}"]
     if snap["dropped"]:
         lines.append(f"отсеяно как «не разговор»: {snap['dropped']}")
-    for problem in snap.get("problems") or ():
-        lines.append(f"внимание: {problem}")
     if snap["last_error"]:
         lines.append(f"последняя ошибка: {snap['last_error'][:80]}")
-    return "\n".join(lines)
+    # Windows считает знаки в UTF-16: эмодзи занимает два.
+    raw = "\n".join(lines).encode("utf-16-le")[:TOOLTIP_MAX * 2]
+    return raw.decode("utf-16-le", errors="ignore")
 
 
 def _open(path: Path) -> None:
@@ -146,7 +152,7 @@ def run(status: Status, *, log_file: Path, queue_dir: Path,
             cursor.set_enabled(False)
 
     def _problem_text(_item=None) -> str:
-        # Подсказка Windows обрезается на 128 знаках, пункт меню — нет.
+        # Подсказка обрезается (TOOLTIP_MAX), пункт меню — нет.
         return "внимание: " + "; ".join(status.snapshot()["problems"])
 
     icon.menu = pystray.Menu(
@@ -170,11 +176,18 @@ def run(status: Status, *, log_file: Path, queue_dir: Path,
     stop = threading.Event()
 
     def _refresh() -> None:
+        shown = None
         while not stop.wait(REFRESH_S):
             snap = status.snapshot()
             try:
                 icon.icon = _icon_image(snap["state"])
                 icon.title = tooltip(snap)
+                # Меню собирается заранее; пересобираем, только когда текст сменился:
+                # иначе открытое меню портилось бы каждые две секунды.
+                texts = (_status_text(), _problem_text())
+                if texts != shown:
+                    icon.update_menu()
+                    shown = texts
             except Exception as e:  # noqa: BLE001 — трей не должен ронять слушателя
                 log.debug("иконка не обновилась: %s", e)
             if cursor is not None:

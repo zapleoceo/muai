@@ -12,6 +12,7 @@ import re
 import sys
 import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
@@ -146,12 +147,17 @@ def _presence(config: Config) -> str | None:
 
 
 def _signal(key: Ed25519PrivateKey) -> str | None:
+    """→ заголовок `Date`. И у отказа тоже: сбитые часы сервер отвергает 403."""
     req = urllib.request.Request(
         ENDPOINT, data=json.dumps(signed_signal(key)).encode(),
         headers={"User-Agent": f"VeraListener/{VERSION}", "Content-Type": "application/json"})
-    with urllib.request.urlopen(req, timeout=8) as response:
-        headers = getattr(response, "headers", None)
-        date = headers.get("Date") if headers is not None else None
+    try:
+        with urllib.request.urlopen(req, timeout=8) as response:
+            headers = getattr(response, "headers", None)
+    except urllib.error.HTTPError as e:
+        headers = e.headers
+        e.close()
+    date = headers.get("Date") if headers is not None else None
     return date if isinstance(date, str) else None
 
 

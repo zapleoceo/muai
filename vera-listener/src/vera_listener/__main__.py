@@ -27,10 +27,12 @@ from vera_listener.winctx import active_audio_app, foreground_window_title
 
 TEMPLATE = """VERA_GATEWAY_URL=https://dima.veranda.my
 # Свой ключ слушателя: открывает только его адреса (на сервере VOICE_LISTENER_TOKEN).
-# Задан — INTERNAL_SECRET не нужен и не отправляется; строку с ним можно удалить.
+# Задан — INTERNAL_SECRET слушатель не отправляет.
 VERA_LISTENER_TOKEN=
-# Прежний общий секрет — пока VERA_LISTENER_TOKEN пуст.
-INTERNAL_SECRET=<взять из /var/www/vera3/infra/.env на hetzner-root>
+# Прежний общий секрет (/var/www/vera3/infra/.env на hetzner-root) — пока ключ выше пуст.
+# Отсюда его берёт и claude_chat_sync.py. Сначала перенеси INTERNAL_SECRET в
+# ~/.claude/vera_sync.env и проверь синхронизацию, только потом удаляй здесь.
+# INTERNAL_SECRET=
 # VERA_STT_DEVICE=NPU          # NPU | GPU | CPU, откатится сам (NPU→GPU→CPU)
 # VERA_MODEL_ID=OpenVINO/whisper-large-v3-turbo-int8-ov
 # VERA_ALLOW_APPS=zoom.exe,telegram.exe,discord.exe

@@ -13,6 +13,7 @@ import pytest
 
 import vera_listener.config as config_mod
 import vera_listener.sender as snd
+from vera_listener import __main__ as entry
 from vera_listener import device, tray
 from vera_listener.command_outbox import gateway_post
 from vera_listener.config import Config
@@ -69,10 +70,21 @@ class TestConfig:
         assert config.gateway_auth == {"X-Internal-Secret": SECRET}
         assert config.listener_token == "" and config.audio_token == ""
 
-    def test_old_audio_token_name_still_wins_for_the_clip(self, tmp_path, monkeypatch):
+    def test_the_key_wins_over_the_old_audio_token(self, tmp_path, monkeypatch):
         config = _load(tmp_path, monkeypatch,
                        f"VERA_LISTENER_TOKEN={KEY}\nVERA_LISTENER_AUDIO_TOKEN=clip\n")
-        assert config.audio_token == "clip" and config.gateway_auth == {"Authorization": f"Bearer {KEY}"}
+        assert config.audio_token == KEY
+
+    def test_old_audio_token_alone_still_serves_the_clip(self, tmp_path, monkeypatch):
+        config = _load(tmp_path, monkeypatch,
+                       f"INTERNAL_SECRET={SECRET}\nVERA_LISTENER_AUDIO_TOKEN=clip\n")
+        assert config.audio_token == "clip" and config.gateway_auth == {"X-Internal-Secret": SECRET}
+
+    def test_template_moves_the_secret_before_deleting_it(self, tmp_path, monkeypatch):
+        """Секрет из listener.env берёт claude_chat_sync: удалить раньше переноса — 401."""
+        text = entry.TEMPLATE
+        assert 0 < text.index("vera_sync.env") < text.index("удаляй")
+        assert _load(tmp_path, monkeypatch, text).gateway_auth == {}
 
     def test_nothing_configured_means_no_access(self):
         assert Config().gateway_auth == {}
@@ -164,6 +176,19 @@ class TestProblems:
         response.getheader.return_value = email.utils.formatdate(time.time() + 30, usegmt=True)
         device.report(tmp_path, _once(monkeypatch), config, status=status)
         assert status.snapshot()["problems"] == []
+
+    def test_a_refused_signal_still_tells_the_time(self, tmp_path, monkeypatch):
+        """Сервер отвергает сигнал со сбитыми часами 403 — причина видна именно тогда."""
+        def refuse(request, timeout):
+            headers = {"Date": email.utils.formatdate(time.time() - 500, usegmt=True)}
+            raise urllib.error.HTTPError(request.full_url, 403, "refused", headers, io.BytesIO())
+
+        monkeypatch.setattr(device.urllib.request, "urlopen", refuse)
+        device.approval_code(tmp_path)
+        status = Status()
+        device.report(tmp_path, _once(monkeypatch), status=status)
+        [reason] = status.snapshot()["problems"]
+        assert "спешат" in reason
 
     def test_signed_signal_date_is_checked_too(self, tmp_path, monkeypatch):
         class Signal(nullcontext):
