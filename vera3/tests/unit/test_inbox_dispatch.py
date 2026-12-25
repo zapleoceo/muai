@@ -15,7 +15,8 @@ from vera_shared.llm.client import LLMJobPending
 from vera_shared.room.task_open import open_task
 from vera_shared.timeutil import utc_naive_now
 
-pytestmark = pytest.mark.asyncio
+# Путь отката: пакетный разбор worker.tick (INBOX_TRIAGE=legacy).
+pytestmark = [pytest.mark.asyncio, pytest.mark.inbox_legacy]
 
 
 def event(n, *, action=True, source="telegram", meta=None, **kw):

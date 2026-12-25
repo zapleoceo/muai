@@ -16,7 +16,8 @@ def mailbox(monkeypatch):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("mode", ["rapid", "live", "worker"])
+# worker — пакетный разбор, есть только на пути отката.
+@pytest.mark.parametrize("mode", ["rapid", "live", pytest.param("worker", marks=pytest.mark.inbox_legacy)])
 @pytest.mark.parametrize("security", [False, True])
 async def test_veranda_before_model_and_security_kept(sqlite_db, monkeypatch, mode, security):
     async def unexpected(*args, **kw):
@@ -53,6 +54,7 @@ async def test_veranda_before_model_and_security_kept(sqlite_db, monkeypatch, mo
 
 
 @pytest.mark.asyncio
+@pytest.mark.inbox_legacy  # dispatch.decide — модель пакетного разбора
 async def test_veranda_cannot_resume_a_finance_job():
     row = {"id": 1, "source": "gmail", "account": ADDRESS, "meta": {}}
     assert known_inbox_project(row) == "veranda"
