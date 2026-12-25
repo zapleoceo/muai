@@ -26,6 +26,7 @@ from vera_shared.llm.queue_route import (
     TRIAGE_QUEUE,
 )
 from vera_shared.office import live_signal, pm_presence
+from vera_shared.office.agent_names import UNKNOWN_MODEL_TITLE, shown_model
 from vera_shared.office.batch_stages import batch_now, reserved
 from vera_shared.office.intake_common import office_room
 from vera_shared.office.registry.passport import RuntimeSettings
@@ -61,10 +62,14 @@ def _count(raw: Any, waiting: Collection[str] = ()) -> tuple[int, int]:
                            and w["subagents"] > 0)
 
 
+def _model(r: RegisteredExecutor) -> str | None:
+    return shown_model(r.passport.declared_model, r.configured_model)
+
+
 def missing_passport(r: RegisteredExecutor) -> list[str]:
     """Каких обязательных данных нет: модель, компьютер, аккаунт подписки, лимиты."""
     p = r.passport
-    checks = {"model": p.declared_model or r.configured_model,
+    checks = {"model": _model(r) not in (None, UNKNOWN_MODEL_TITLE),
               "hardware": p.hardware.get("name") or r.machine,
               "account": p.account_label or p.broker_account, "limits": p.limits}
     return [name for name, value in checks.items() if not value]
@@ -84,7 +89,7 @@ def _session(r: RegisteredExecutor, work: Any, reported_at: datetime | None,
     missing = missing_passport(r)
     return AgentSession(
         reference=r.reference, label=r.label, session_name=r.session_name, machine=r.machine, runtime=r.runtime,
-        model=r.passport.declared_model or r.configured_model, effort=r.passport.model_effort,
+        model=_model(r), effort=r.passport.model_effort,
         status=status, alive=r.alive, presence=r.presence, presence_until=r.presence_until,
         reported_at=reported_at, runtime_settings=None if stale else runtime_settings,
         stale=stale, cards_in_work=cards, current_task=task_brief(leases[0]) if leases else None,

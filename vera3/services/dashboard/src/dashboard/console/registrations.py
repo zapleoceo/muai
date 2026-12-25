@@ -14,7 +14,7 @@ from vera_shared.db.models_office_registry import OfficeExecutorRow as Reg
 from vera_shared.db.models_office_routing import OfficeProjectGrantRow as Grant
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
 from vera_shared.office import pm_presence
-from vera_shared.office.agent_names import agent_name
+from vera_shared.office.agent_names import agent_name, shown_model
 from vera_shared.office.intake_common import office_room
 from vera_shared.redact_view import redact_view
 from vera_shared.room.lease_instances import RECOVERY_KEY
@@ -116,7 +116,7 @@ async def registrations(s: AsyncSession, now: datetime) -> list[RegisteredExecut
             found = presence_now(principal, epoch, info, seen, reg, held_until, work_until, now)
             result[ident] = RegisteredExecutor(
                 reference=registration_reference(ident, epoch),
-                configured_model=display_text((info or {}).get("executor_model")) or passport.declared_model,
+                configured_model=shown_model(display_text((info or {}).get("executor_model")), passport.declared_model),
                 recovery_bound=bool((info or {}).get(RECOVERY_KEY)),
                 label=visible_name(principal, own, info, reg if current else None, passport), raw_label=own,
                 session_name=display_text((info or {}).get("session")),

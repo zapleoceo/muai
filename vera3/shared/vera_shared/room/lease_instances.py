@@ -34,8 +34,10 @@ MAX_CLIENT_INFO_KEYS = 20
 RECOVERY_AUDIT = "session_recovered"
 #: One item per withdrawn key, id = its sha256. Such a key is never bound or accepted again, for any session.
 REVOKED_KEY = "recovery_key_revoked"
+#: The public id of the OAuth client whose token made the last entry. A record for the owner, it proves no session.
+OAUTH_CLIENT_KEY = "_oauth_client"
 _SERVER_KEYS = (SESSION_KEY, RECOVERY_KEY, "_passport_poll", "_pm_presence", "_office_listener",
-                "_broker_account", "_signal")
+                "_broker_account", "_signal", OAUTH_CLIENT_KEY)
 _HEX = frozenset("0123456789abcdef")
 
 
@@ -352,7 +354,8 @@ async def register_instance(*, principal: str, label: str | None = None,
                             session: str | None = None,
                             recovery: str | None = None,
                             recovery_sha256: str | None = None,
-                            issue_recovery: bool = False) -> dict[str, Any]:
+                            issue_recovery: bool = False,
+                            oauth_client: str | None = None) -> dict[str, Any]:
     """label — чем занят исполнитель, словами. Как его показать, решает `agent_names.agent_name`.
 
     recovery_sha256 binds (or, with a live handle, rotates) the session's recovery key.
@@ -416,6 +419,8 @@ async def register_instance(*, principal: str, label: str | None = None,
                 secret_sha256=_digest(secret), label=label,
                 client_info=info, created_at=now, last_seen_at=now)
             s.add(row)
+        info = {k: v for k, v in (row.client_info or {}).items() if k != OAUTH_CLIENT_KEY}
+        row.client_info = {**info, OAUTH_CLIENT_KEY: oauth_client} if oauth_client else info
         await remember_name(s, principal, _stored_session(row.client_info), label=row.label)
         issued = {"instance_id": row.instance_id, "epoch": row.epoch, "principal": principal,
                   "label": row.label, "resumed": resume is not None or recovered,

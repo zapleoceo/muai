@@ -18,7 +18,7 @@ from vera_shared.db.models_office_registry import OfficeExecutorRow as Reg
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
 from vera_shared.office import device_route, pm_access, pm_models
-from vera_shared.office.agent_names import place_title
+from vera_shared.office.agent_names import UNKNOWN, place_title, stated_model
 from vera_shared.office.device_places import places
 from vera_shared.office.executors.broker_marks import unresolved
 from vera_shared.office.intake_common import office_room
@@ -39,7 +39,7 @@ _CODERS = {"claude-code", "codex-cli", "codex-desktop"}
 _NEGATED = re.compile(r"\b(?:не|not)\s+[\w-]+", re.I)
 WARNING = ("Карточка ваша, но паспорт этой сессии не подтверждает: {}. Если работа здесь не выполнима, "
            "верните карточку в очередь. Если паспорт неполный, дополните его через room_executor_report "
-           "(hardware.os, hardware.name, runtime_settings.client).")
+           "(model.declared, hardware.os, hardware.name, runtime_settings.client).")
 
 
 @dataclass(frozen=True)
@@ -48,17 +48,19 @@ class Needs:
     windows: bool = False
     devices: frozenset[str] = frozenset()
     either: bool = False  # any of the devices will do, otherwise every one is needed
+    model: bool = False  # a complex card, not for a session that says it does not know its model
     project: str | None = field(default=None, compare=False)
 
     def __bool__(self) -> bool:
-        return bool(self.code or self.windows or self.devices)
+        return bool(self.code or self.windows or self.devices or self.model)
 
     @property
     def names(self) -> str:
         every = len(self.devices) > 1 and not self.either
         found = ("устройства " if every else "устройство ") + (" и " if every else " или ").join(sorted(self.devices))
         return ", ".join([*(["среду для работы с кодом"] if self.code else []), *(["Windows"] if self.windows else []),
-                          *([found] if self.devices else [])])
+                          *([found] if self.devices else []),
+                          *(["точную модель"] if self.model else [])])
 
     def __str__(self) -> str:
         if not self:
@@ -101,8 +103,13 @@ async def card_needs(db: AsyncSession, task: Task) -> Needs:
     if task.room != office_room() or task.task_id.startswith(VOICE) or is_personal(task):
         return Needs()
     text = "\n".join(part for part in await device_route.owner_text(db, task) if part)
-    return text_needs(text, inbox_profile(task) or direct_role(text), refs=task.refs, paths=task.paths,
-                      project=task.project)
+    needs = text_needs(text, inbox_profile(task) or direct_role(text), refs=task.refs, paths=task.paths,
+                       project=task.project)
+    return with_level(needs, (await pm_models.policy_for(db, task) or {}).get("complexity"))
+
+
+def with_level(needs: Needs, complexity: str | None) -> Needs:
+    return replace(needs, model=complexity == "complex")
 
 
 def computer(reg: Reg) -> str:
@@ -132,7 +139,12 @@ async def missing(db: AsyncSession, instance_id: str | None, needs: Needs) -> Ne
         return needs
     inst = await db.get(Instance, instance_id) if instance_id else None
     reg = await db.get(Reg, instance_id) if inst else None
-    if not inst or not reg or reg.epoch != inst.epoch or reg.principal != inst.principal:
+    if reg and (reg.epoch != inst.epoch or reg.principal != inst.principal):
+        reg = None
+    needs = replace(needs, model=needs.model and stated_model(
+        ((reg and reg.model) or {}).get("declared"),
+        ((inst and inst.client_info) or {}).get("executor_model")) == UNKNOWN)
+    if not reg:
         return needs
     declared = await _declared(db, reg)
     client = declared.get("client") or reg.runtime  # office_hello names the client in runtime
