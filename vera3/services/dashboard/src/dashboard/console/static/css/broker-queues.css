@@ -1,6 +1,6 @@
 .bq-stats { overflow-wrap: anywhere; }
 .bq-wrap { display: flex; flex-direction: column; height: 100%; min-width: 0; color: var(--ink); container-type: inline-size; }
-.bq-bar { display: flex; align-items: center; gap: 10px; padding: 9px 15px; border-bottom: 1px solid var(--separator); }
+.bq-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 9px 15px; border-bottom: 1px solid var(--separator); }
 .bq-bar > svg { flex: none; color: var(--accent); }
 .bq-bar h2 { margin: 0; font-size: var(--fs-l); flex: 1; }
 .bq-status { padding: 0 15px; min-height: 1.4em; font-size: var(--fs-m); }

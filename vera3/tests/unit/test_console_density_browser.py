@@ -6,6 +6,7 @@ import re
 
 import pytest
 from test_console_browser import (  # noqa: F401
+    WIDTHS,
     chromium,
     open_console,
     pytestmark,
@@ -77,6 +78,17 @@ async def test_waiting_text_is_readable_in_light(served, chromium, route, host, 
       return (light("rgb(192, 192, 192)") + .05) / (light(getComputedStyle(el).color) + .05);
     }""", [host, tag, attrs])
     assert ratio >= 4.5, ratio
+    await page.context.close()
+
+
+async def test_narrow_chains_header_wraps_instead_of_overflowing(served, chromium, monkeypatch):
+    monkeypatch.setitem(WIDTHS, 320, 700)
+    page, _ = await open_console(chromium, served, 320, "#queues")
+    view = page.locator(".bq-wrap").first
+    await view.locator(".bq-bar h2").wait_for()
+    # На сервере сборки шрифт шире, чем на ноутбуке: задаём запас разрядкой.
+    await view.evaluate("e => e.querySelectorAll('.bq-bar *').forEach(n => n.style.letterSpacing = '.12em')")
+    assert await view.evaluate("e => e.scrollWidth <= e.clientWidth + 1")
     await page.context.close()
 
 
