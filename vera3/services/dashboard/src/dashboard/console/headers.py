@@ -1,12 +1,16 @@
-"""`no-store` и `no-referrer` на всё приватное; статика — с перепроверкой при каждой загрузке.
+"""`no-store` и `no-referrer` на всё приватное; статика этой сборки — навсегда, остальная с перепроверкой.
 Файлы библиотеки (`library.py`) сами задают срок хранения, отказы по ним не кэшируются."""
 from __future__ import annotations
 
 from starlette.datastructures import MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from dashboard.console.pages import STATIC_VERSION
+
 _PRIVATE = ("/console", "/api/tg_login")
 _PUBLIC = "/console/static/"
+_CURRENT = f"{_PUBLIC}{STATIC_VERSION}/"
+_FOREVER = "public, max-age=31536000, immutable"
 _LIBRARY = "/console/library/"
 
 
@@ -31,6 +35,9 @@ class PrivateNoStore:
                 headers = MutableHeaders(scope=message)
                 kept = headers.get("Cache-Control") if scope["path"].startswith(_LIBRARY) else None
                 headers.update(headers_to_set)
+                # Адрес другой сборки отдаёт нынешний файл, поэтому навсегда его запоминать нельзя, как и отказ.
+                if scope["path"].startswith(_CURRENT) and message["status"] in (200, 206, 304):
+                    kept = _FOREVER
                 if kept:
                     headers["Cache-Control"] = kept
             await send(message)

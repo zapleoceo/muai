@@ -9,6 +9,7 @@ from urllib.parse import parse_qs, urlsplit
 import pytest
 import test_console_browser as browser
 from dashboard.console import session
+from dashboard.console.pages import STATIC_VERSION
 from playwright.async_api import Error, expect
 
 served = browser.served
@@ -247,7 +248,7 @@ async def test_an_extended_lease_never_looks_like_a_move(served, chromium):
         for step in range(1, 9):
             tick["s"] = 12 * step
             await page.clock.run_for(12_000)
-            await page.evaluate("n => import('/console/static/js/store.js').then(m => m.store.topic('tasks', n))", tick["s"])
+            await page.evaluate(f"n => import('/console/static/{STATIC_VERSION}/js/store.js').then(m => m.store.topic('tasks', n))", tick["s"])
             await expect(office.locator(".vo-person", has_text=f"Соседняя, правка {tick['s']}")).to_have_count(1)
             await expect(desk).to_have_count(1)
             await expect(office.locator(".vo-news")).to_have_text("")

@@ -1,6 +1,6 @@
 /** Управление агентами внутри окна «Агенты». Редакторы монтируются только при раскрытии. */
 import { fullPersona } from "./agent-fields.js";
-import { style } from "../apps.js";
+import { reloadPage, style } from "../apps.js";
 import { h } from "../dom.js";
 import { button, icon, modal, staleBuild, sub, toast } from "../kit.js";
 import { agentForm, rotateHubToken } from "./vera-hub-edit.js";
@@ -13,8 +13,7 @@ function editor(node, load) {
   node.dataset.mounted = "1";
   node.textContent = "Загрузка…";
   load(node).catch(() => {
-    delete node.dataset.mounted;
-    node.replaceChildren(button("Повторить загрузку", () => editor(node, load), "plain"));
+    node.replaceChildren(reloadPage());
   });
 }
 

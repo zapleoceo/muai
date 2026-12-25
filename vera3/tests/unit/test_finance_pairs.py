@@ -230,8 +230,8 @@ def test_letters_keep_the_code_and_the_card():
 
 
 @pytest.mark.asyncio
-async def test_statement_line_with_the_code_is_linked_by_itself(sqlite_db):
-    """Код и карта сохраняются при записи строки выписки и переживают обычную правку."""
+async def test_a_line_without_the_account_identity_is_only_hinted_by_the_code(sqlite_db):
+    """Код и карта сохраняются при записи строки и переживают правку, но у внесённой вручную строки счёт — только название."""
     key = "11111111-1111-4111-8111-111111111111"
     note = row("evt-1-0", "10", "USD", 5, account="Банк", **CODE)
     async with client(console_app()) as c:
@@ -242,29 +242,35 @@ async def test_statement_line_with_the_code_is_linked_by_itself(sqlite_db):
         assert (await c.post(f"{URL}/{key}", json={**line, "rev": 2, "card": "11112222"})).status_code == 422
     [saved] = await st.rows(ledger.STORE)
     assert (saved["title"], saved["bank_code"], saved["card"]) == ("Новое имя", "a1b2c3", "2222")
-    assert same_purchase.uncounted([note, saved], same_purchase.Known([], DAYS)) == {"evt-1-0"}
+    assert not same_purchase.uncounted([note, saved], same_purchase.Known([], DAYS))
+    assert found(note, saved)
+    proven = {**saved, "account_key": note["account_key"]}
+    assert same_purchase.uncounted([note, proven], same_purchase.Known([], DAYS)) == {"evt-1-0"}
 
 
 CODE = {"bank_code": "A1B2C3", "card": "2222"}
 
 
 @pytest.mark.parametrize(("note", "charge", "linked", "hinted"), [
-    ({}, {}, True, False),
-    ({"amount": "251000", "currency": "VND"}, {}, True, False),
-    ({"card": ""}, {"card": ""}, False, True),
-    ({}, {"card": ""}, False, True),
-    ({}, {"card": "3333"}, False, True),
+    ({}, {"account_key": "card"}, True, False),
+    ({"amount": "251000", "currency": "VND"}, {"account_key": "card"}, True, False),
+    ({}, {}, False, True),  # счёт списания известен только по названию
+    ({"account_key": ""}, {"account_key": "card"}, False, True),
+    ({"account_key": ""}, {}, False, True),
+    ({"card": ""}, {"account_key": "card", "card": ""}, False, True),
+    ({}, {"account_key": "card", "card": ""}, False, True),
+    ({}, {"account_key": "card", "card": "3333"}, False, True),
     ({"account": ""}, {"account": ""}, False, True),
     ({}, {"account": "Другая"}, False, True),
     ({}, {"account_key": "card", "account": "Новое имя"}, True, False),
     ({}, {"account_key": "other"}, False, False),  # названы одинаково, а счета разные
-    ({}, {"amount": "300000"}, False, True),
-    ({"amount": "250000", "currency": "VND"}, {}, False, True),
-    ({"currency": "GBP"}, {}, False, True),  # курса нет
-    ({}, {"kind": "income"}, False, False),
-    ({}, {"day": 9}, False, False),
-    ({}, {"day": 4}, False, False),
-    ({}, {"bank_code": "ZZZ999"}, False, True)])
+    ({}, {"account_key": "card", "amount": "300000"}, False, True),
+    ({"amount": "250000", "currency": "VND"}, {"account_key": "card"}, False, True),
+    ({"currency": "GBP"}, {"account_key": "card"}, False, True),  # курса нет
+    ({}, {"account_key": "card", "kind": "income"}, False, False),
+    ({}, {"account_key": "card", "day": 9}, False, False),
+    ({}, {"account_key": "card", "day": 4}, False, False),
+    ({}, {"account_key": "card", "bank_code": "ZZZ999"}, False, True)])
 def test_bank_code_links_by_itself_only_when_everything_agrees(note, charge, linked, hinted):
     """Короткий код повторяется: без карты, счёта, направления, дня и суммы это только подсказка."""
     rows = [row("evt-1-0", **{"amount": "10", "currency": "USD", "day": 5, **CODE, **note}),
