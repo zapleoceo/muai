@@ -54,7 +54,8 @@ _SECRET = re.compile(r"парол|токен|секрет|\bключ(?:и|а|е�
 _INTO = re.compile(r"\b(?:в|на) (?:общий |рабочий )?(?:чат|группу|канал|телегу|директ|сайт|почту|прод|корзину|диск|сервер|"
                    r"бан|мусор|архив|ребут)\b|\bдля всех\b")
 #: Дательный падеж: кому, а не о чём.
-_GIVEN = re.compile(r"(?:клиент|сотрудник|поставщик|стоматолог|врач|мастер|гост|работник|собак|кот)(?:у|ю|е|ам|ям)")
+_GIVEN = re.compile(r"(?:клиент|сотрудник|поставщик|стоматолог|врач|мастер|гост|работник|собак|кот"
+                    r"|конкурент|банк|магазин|отел|ресторан|склад|школ|аптек|кухн|гостиниц|веранд)(?:у|ю|е|ам|ям)")
 _DATIVE = re.compile(r"[А-ЯЁ][а-яё]+(?:е|у|ю|ии|ому)")
 
 #: Действие, названное существительным. Безобидно, только когда о нём спрашивают.
@@ -65,6 +66,7 @@ _MINE = {**dict.fromkeys(("мой", "наш", "этот"), re.compile(r"депл
          **dict.fromkeys(("моя", "наша", "эта"), re.compile(r"[а-яё]+[акт]а|бронь"))}
 #: После них стоит предмет, а не приказ. «В» и «на» сюда не входят: «бота в бан».
 _ABOUT_WHAT = frozenset("о об обо про от у из для с со по за без до после при к ко".split())
+_GOVERNS = _ABOUT_WHAT | {"в", "во", "на", "через", "над", "под", "между", "перед", "около"}
 _THEME = frozenset("о об обо про".split())
 #: Вопрос о том, как сделать: «где купить», «что можно приготовить». Только в самом начале части.
 _HOW = re.compile(r"(?:что|чего|где|куда|когда|как|(?:во )?сколько|чем|зачем)(?: можно)?")
@@ -117,7 +119,7 @@ def _harmless(word: str, before: str, after: str, start: str) -> bool:
                 or bool(_telling(before) and _HAPPENED.fullmatch(f"{start.rpartition(' ')[0]} "))
                 or bool(_telling(after) and _HAPPENED.fullmatch(f"{start} ")))
     if _known(low):
-        return not _GIVEN.fullmatch(low) or before in _ABOUT_WHAT
+        return not _GIVEN.fullmatch(low) or before in _GOVERNS
     if _doing(low) and _HOW.fullmatch(start):
         return True
     if _after(word, before) or (word != low and before and NAMES.fullmatch(low) and not _DATIVE.fullmatch(word)):
@@ -136,13 +138,27 @@ def _all_harmless(raw: str, skip: int = 0) -> bool:
         for n in range(known, len(words)))
 
 
-def _note(raw: str, *, reminder: bool) -> bool:
+def _addressee(word: str, before: str) -> bool:
+    """Похоже на того, кому напомнить: «клиентам», «всем», «Олегу». Неоднозначное считается адресатом."""
+    low = word.casefold()
+    if before in _GOVERNS or low in ("мне", "там", "сам", "все", "кому", "чему") or (low[-1] in "ую" and before[-2:] in ("ую", "юю")):
+        return False
+    if low in ("всем", "нам", "вам", "им", "ей", "тебе", "ему", "каждому") or _GIVEN.fullmatch(low) or re.fullmatch(r"[а-яё]+[ая]м", low):
+        return True
+    return not _known(low) and not _KIND.fullmatch(low) and bool(re.fullmatch(r"[а-яё]+(?:у|ю|е|ии)", low))
+
+
+def _note(raw: str, *, reminder: bool, before: str, mine: bool) -> bool:
     """Содержание записи для себя: незнакомое слово допустимо, похожее на приказ нет.
 
+    `mine` — «напомни мне»: только тогда адресат после дела относится к делу («позвонить маме»).
     В напоминании есть одно дело неопределённой формой, если до него сказано только когда: «завтра оплатить хостинг»."""
-    before, timely, doing = "", True, False
+    timely, doing = before not in _THEME, False
     for word in re.findall(r"[\w-]+", raw):
         low = word.casefold()
+        mine = mine or low == "мне"
+        if reminder and not (mine and doing) and _addressee(word, before):
+            return False
         if _doing(low):
             if not reminder or doing or not timely:
                 return False
@@ -152,7 +168,7 @@ def _note(raw: str, *, reminder: bool) -> bool:
                 return False
         elif _ORDERLIKE.fullmatch(low) and not _known(low) and not _KIND.fullmatch(low) and not _after(word, before):
             return False
-        timely = timely and (low in PLAIN or bool(_WHEN.fullmatch(low) or TIME.fullmatch(low)))
+        timely = timely and low not in _THEME and (low in PLAIN or bool(_WHEN.fullmatch(low) or TIME.fullmatch(low)))
         before = low
     return True
 
@@ -162,7 +178,7 @@ def _detail(low: str, kind: str) -> bool:
     words = low.split()
     return bool(kind) and len(words) <= 3 and all(
         TOPIC.fullmatch(word) or TIME.fullmatch(word) or _KIND.fullmatch(word) or word in ("сегодня", "завтра", "вчера", "за", "на", "по")
-        or (kind == "memo" and _thing(word)) for word in words)
+        or (kind == "memo" and _thing(word) and not _addressee(word, "")) for word in words)
 
 
 def irreversible_request(instruction: str) -> bool:
@@ -176,7 +192,8 @@ def irreversible_request(instruction: str) -> bool:
         low = raw.casefold()
         if match := _MEMO.match(low):
             kind = "memo"
-            if not _note(raw[match.end():], reminder="напомни" in match.group()):
+            said = match.group().split()
+            if not _note(raw[match.end():], reminder="напомни" in match.group(), before=said[-1], mine="мне" in said):
                 return True
         elif match := _READ.match(low) or _TELL.match(low):
             kind = "read"

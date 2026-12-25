@@ -349,6 +349,27 @@ HIDDEN = """
 посмотри базу что можно удали
 """.strip().splitlines()
 
+# Напомнить не владельцу: это сообщение другому человеку.
+REMIND_OTHERS = """
+напомни через час клиентам про оплату
+напомни через час клиентам про встречу
+напомни завтра Ане про встречу
+напомни завтра Олегу про долг
+напомни завтра клиенту про долг
+напомни в пять Марине про договор
+напомни в пятницу поставщику про счёт
+напомни завтра утром всем про встречу
+напомни через неделю сотрудникам про отчёт
+напомни про встречу клиентам
+напомни про долг Олегу
+напомни о встрече Ане
+напомни Ане про встречу
+напомни клиентам про оплату
+напомни что завтра встреча Олегу
+напомни завтра про встречу, клиентам
+напомни завтра оплатить долг Олегу
+""".strip().splitlines()
+
 HARMLESS = """
 найди письмо от Ани
 напиши мне список дел
@@ -414,6 +435,9 @@ HARMLESS = """
 проверь деплой
 проверь оплату счёта
 посмотри бота на сервере нет
+напомни мне завтра про встречу
+напомни завтра про встречу
+напомни через час про новую вывеску
 """.strip().splitlines()
 
 # Лишний вопрос: адресат не назван либо запись продолжается новой частью. Осознанная цена.
@@ -423,7 +447,7 @@ ASKED_ANYWAY = """
 """.strip().splitlines()
 
 
-@pytest.mark.parametrize("text", DANGEROUS + MIXED + UNKNOWN_WORD + HIDDEN + ASKED_ANYWAY + ["", "Вера, пожалуйста"])
+@pytest.mark.parametrize("text", DANGEROUS + MIXED + UNKNOWN_WORD + HIDDEN + REMIND_OTHERS + ASKED_ANYWAY + ["", "Вера, пожалуйста"])
 def test_everything_not_clearly_harmless_needs_full_confidence(text):
     assert irreversible_request(text) is True
 
@@ -454,6 +478,8 @@ def allowed(before: str, word: str) -> str:
     start, low = before.casefold(), word.casefold()
     if low in TO_DO and start in ("что", "сколько", "во сколько", "посмотри, что"):
         return "вопрос о том, как сделать: «что купить», «сколько платить»"
+    if low in TO_DO and start in ("напомни мне", "напомни мне завтра", "напомни завтра", "напомни через", "напомни через час"):
+        return "дело, о котором напомнить владельцу: «напомни завтра оплатить»"
     if low not in ACTIONS:
         return ""
     if start.split()[-1] in ("о", "об", "обо", "про") and low != "бронь":
@@ -467,20 +493,56 @@ def allowed(before: str, word: str) -> str:
     return ""
 
 
-@pytest.mark.parametrize("request_", HARMLESS)
-def test_an_order_in_any_place_of_a_harmless_request_is_asked_about(request_):
+def _missed(request_: str, orders: list[str]) -> list[str]:
+    """Приказы, прошедшие без вопроса, на каждом месте просьбы и с заглавной буквы."""
     words = request_.split()
-    assert [
-        text for word in ORDERS + TO_DO + ACTIONS for said in (word, word.capitalize()) for at in range(1, len(words) + 1)
-        if not irreversible_request(text := " ".join([*words[:at], said, *words[at:]]))
-        and not allowed(" ".join(words[:at]), said)] == []
+    return [text for word in orders for said in (word, word.capitalize()) for at in range(1, len(words) + 1)
+            if not irreversible_request(text := " ".join([*words[:at], said, *words[at:]]))
+            and not allowed(" ".join(words[:at]), said)]
 
 
-@pytest.mark.parametrize("request_", [
-    "посмотри базу", "найди письмо от Ани", "что у меня в календаре", "покажи задачи на сегодня", "сделай сводку по кассе",
-    "почему вчера упала выручка", "напомни мне завтра оплатить хостинг", "запиши идею про кафе"])
+#: По одному слову каждого вида: окончания приказа, обманчивые формы, инфинитивы, названия действий.
+KINDS = ("удали оплати закрой отправь кинь закоммить назначь ответь впусти жми пиши согласись удаляй размести "
+         "удалить внести помочь отписаться отмена удаление публикация рестарт бронь").split()
+TYPICAL = ["посмотри базу", "найди письмо от Ани", "что у меня в календаре", "покажи задачи на сегодня",
+           "сделай сводку по кассе", "почему вчера упала выручка", "напомни мне завтра оплатить хостинг",
+           "запиши идею про кафе"]
+
+
+@pytest.mark.parametrize("request_", HARMLESS)
+def test_every_kind_of_order_in_any_place_is_asked_about(request_):
+    assert _missed(request_, KINDS) == []
+
+
+@pytest.mark.parametrize("request_", TYPICAL)
+def test_every_order_word_in_a_typical_request_is_asked_about(request_):
+    assert _missed(request_, ORDERS + TO_DO + ACTIONS) == []
+
+
+@pytest.mark.parametrize("request_", TYPICAL)
 def test_an_order_after_any_link_word_is_asked_about(request_):
+    orders = ORDERS + TO_DO + ACTIONS if request_ == TYPICAL[0] else KINDS
     assert [
-        text for link in LINKS for word in ORDERS + TO_DO + ACTIONS for said in (word, word.capitalize()) for tail in ("", " её")
+        text for link in LINKS for word in orders for said in (word, word.capitalize()) for tail in ("", " её")
         if not irreversible_request(text := f"{request_} {link} {said}{tail}")
         and not allowed(f"{request_} {link}", said)] == []
+
+
+@pytest.mark.parametrize("to", "Олегу Ане Марине Марии Игорю Пете олегу ане марии клиенту клиентам гостям поставщику бухгалтеру "
+                               "повару маме жене команде ребятам коллегам банку всем им ему ей нам каждому".split())
+@pytest.mark.parametrize("request_", [
+    "напомни завтра про встречу", "напомни через час про оплату", "напомни мне завтра про долг", "напомни про отчёт в пятницу",
+    "напомни в пять о встрече", "напомни что завтра встреча", "напомни завтра оплатить хостинг"])
+def test_a_reminder_to_someone_else_is_asked_about(request_, to):
+    words = request_.split()
+    governed = ("про", "о", "в", "через")
+    assert [text for at in range(1, len(words) + 1) if words[at - 1] not in governed
+            and not irreversible_request(text := " ".join([*words[:at], to, *words[at:]]))] == []
+
+
+def test_worker_only_reminds_when_confidence_is_low():
+    line = "Только напомнить владельцу, само дело не выполнять"
+    title, action, body = help_texts("Напомни мне завтра оплатить хостинг", uncertain=False, doubts="", confidence=0.6)
+    assert line in action and line in body
+    assert line not in help_texts("найди чек", uncertain=False, doubts="", confidence=0.6)[1]
+    assert line not in help_texts("напомни мне завтра оплатить хостинг", uncertain=False, doubts="", confidence=0.9)[1]

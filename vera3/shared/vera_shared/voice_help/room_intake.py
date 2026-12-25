@@ -67,6 +67,9 @@ def listed_doubts(source: dict[str, Any] | None) -> str:
     return redact_secrets(", ".join(doubts) or "низкая уверенность")
 
 
+REMIND_ONLY = "Только напомнить владельцу, само дело не выполнять."
+
+
 def _route(clean: str) -> str:
     return f"\n{DOT_RESULT_NOTE}" if routes_to_dot(clean) else ""
 
@@ -78,9 +81,16 @@ def _confidence_note(confidence: float | None) -> str:
     return f"\nУверенность, что это голос владельца: {confidence:.2f} (обычно от {CONFIRM_BELOW})."
 
 
+def _reminder_note(clean: str, confidence: float | None) -> str:
+    """Напоминание прошло без вопроса как безобидное: само дело («оплатить») владелец не поручал."""
+    low = confidence is not None and confidence < CONFIRM_BELOW
+    return f"\n{REMIND_ONLY}" if low and "напомни" in clean.casefold() else ""
+
+
 def normal_action(clean: str, *, reference_at: datetime | None = None, confidence: float | None = None) -> str:
     """next_action без удержания: при открытии и когда владелец подтвердил источник."""
-    suffix = f"\n\n{SAFETY_NOTE}{_confidence_note(confidence)}{_route(clean)}{fresh_facts_action(clean, reference_at)}"
+    suffix = (f"\n\n{SAFETY_NOTE}{_confidence_note(confidence)}{_reminder_note(clean, confidence)}"
+              f"{_route(clean)}{fresh_facts_action(clean, reference_at)}")
     budget = min(ACTION_CHARS, NEXT_ACTION_CHARS - len(suffix))
     pointer = "Read the complete original request in this task's opening Room message before acting. Preview:\n"
     if len(clean) <= budget:
