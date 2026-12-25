@@ -1,13 +1,13 @@
 """The live dispatcher's last successful pass, shared with the dashboard workers."""
 from __future__ import annotations
 
-import os
 from datetime import datetime
 from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from vera_shared import flags
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_console import ConsoleStudioItemRow
 from vera_shared.timeutil import utc_naive_now
@@ -20,7 +20,7 @@ FRESH_SECONDS = 60
 
 
 def configured_live() -> bool:
-    return os.getenv("DISPATCHER_MODE", "off").strip().lower() == "live"
+    return flags.mode("DISPATCHER_MODE") == "live"
 
 
 def owner_control_available(state: dict[str, Any], now: datetime) -> bool:

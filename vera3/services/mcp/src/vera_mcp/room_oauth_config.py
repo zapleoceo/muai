@@ -11,6 +11,7 @@ from mcp.server.auth.settings import (
     RevocationOptions,
 )
 from pydantic import AnyHttpUrl
+from vera_shared import flags
 from vera_shared import telegram_duet as duet
 from vera_shared.hub.oauth import HUB_SCOPES, hub_actors
 
@@ -28,13 +29,13 @@ INTERNAL_AGENTS = ("vera", "watchdog")
 
 
 def enabled() -> bool:
-    return os.environ.get("ROOM_OAUTH_ENABLED") == "1"
+    return flags.on("ROOM_OAUTH_ENABLED")
 
 
 def allowed_actors() -> frozenset[str]:
     # New identities require a separately approved config change.
     return frozenset(filter(None, (x.strip() for x in
-                     os.environ.get("ROOM_OAUTH_ACTORS", "dot").split(","))))
+                     flags.text("ROOM_OAUTH_ACTORS").split(","))))
 
 
 def configured_agents(include_internal: bool = True) -> frozenset[str]:
@@ -46,7 +47,7 @@ def configured_agents(include_internal: bool = True) -> frozenset[str]:
 
 def allowed_redirect_hosts() -> frozenset[str]:
     return frozenset(filter(None, (x.strip().lower() for x in
-                     os.environ.get("ROOM_OAUTH_REDIRECT_HOSTS", "chatgpt.com").split(","))))
+                     flags.text("ROOM_OAUTH_REDIRECT_HOSTS").split(","))))
 
 
 def validate_config() -> None:
@@ -62,7 +63,7 @@ def validate_config() -> None:
     # бы как он, и история, курсоры и аренды перестали бы их различать.
     static = set(load_room_tokens().values()) | set(load_tokens().values())
     memory = frozenset(filter(None, (x.strip() for x in
-                       os.environ.get("MEMORY_OAUTH_ACTORS", "").split(","))))
+                       flags.text("MEMORY_OAUTH_ACTORS").split(","))))
     for variable, actors in (("ROOM_OAUTH_ACTORS", allowed_actors()),
                              ("MEMORY_OAUTH_ACTORS", memory),
                              ("HUB_OAUTH_ACTORS", hub_actors())):

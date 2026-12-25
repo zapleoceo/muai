@@ -8,12 +8,12 @@
 from __future__ import annotations
 
 import logging
-import os
 import re
 from typing import Any
 
 from sqlalchemy.exc import SQLAlchemyError
 
+from vera_shared import flags
 from vera_shared.hub.names import PROJECTS, valid_slug
 from vera_shared.hub.repo_sources import helps_with, record_source_call, report_useful
 
@@ -22,11 +22,10 @@ log = logging.getLogger(__name__)
 MAX_PURPOSE = 64
 MAX_ITEMS = 20
 _RUN_ID = re.compile(r"[A-Za-z0-9._:-]{1,64}")
-_ON = ("1", "on", "true", "yes")
 
 
 def source_stats_on() -> bool:
-    return os.environ.get("HUB_SOURCE_STATS", "off").strip().lower() in _ON
+    return flags.on("HUB_SOURCE_STATS")
 
 
 def clean_purpose(value: Any) -> str:

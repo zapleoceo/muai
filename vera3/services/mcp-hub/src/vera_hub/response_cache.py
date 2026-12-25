@@ -12,24 +12,24 @@
 from __future__ import annotations
 
 import json
-import os
 import time
 from collections import OrderedDict
 from collections.abc import Callable
 from datetime import datetime
 from typing import Any
 
+from vera_shared import flags
+
 #: личные данные владельца и свои коннекторы Веры — не кешируются никогда
 PRIVATE_PROJECTS = frozenset({"vera", "personal"})
 MAX_ENTRIES = 512
 MAX_ENTRY_BYTES = 256 * 1024
-_ON = ("1", "on", "true", "yes")
 
 Key = tuple[str, int, str, str, str]
 
 
 def response_cache_on() -> bool:
-    return os.environ.get("HUB_RESPONSE_CACHE", "off").strip().lower() in _ON
+    return flags.on("HUB_RESPONSE_CACHE")
 
 
 def read_only(tool: dict[str, Any] | None) -> bool:

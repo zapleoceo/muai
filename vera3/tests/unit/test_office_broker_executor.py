@@ -101,10 +101,8 @@ async def test_project_access_flag_defaults_to_no_verified_access(monkeypatch) -
     from vera_shared.office.executors.broker_adapter import BrokerExecutor
     from vera_shared.office.registry.directory import NoVerifiedAccess
 
-    assert [cfg.parse_access_mode(v) for v in (None, "", " none ", "Attested")] == [
-        "none", "none", "none", "attested"]
-    with pytest.raises(ValueError):
-        cfg.parse_access_mode("pg")
+    monkeypatch.setenv(cfg.ACCESS_ENV, "pg")
+    assert isinstance(cfg.configured_access(), NoVerifiedAccess)
     monkeypatch.delenv(cfg.ACCESS_ENV, raising=False)
     assert isinstance(cfg.configured_access(), NoVerifiedAccess)
     (worker,) = parse_workers(f"{PRINCIPAL}=claude:{MODEL}@acc-main")

@@ -116,9 +116,10 @@ def test_settings_default_to_off_and_reject_nonsense(monkeypatch) -> None:
         monkeypatch.delenv(env, raising=False)
     s = sc.configured_settings()
     assert (s.mode, s.max_total, s.run_quota) == ("off", 4, {"5h": 10.0, "week": 2.0})
-    assert [sc.parse_mode(v) for v in (None, "", " Shadow ", "ON")] == ["off", "off", "shadow", "on"]
+    monkeypatch.setenv(sc.MODE_ENV, "auto")
+    assert sc.configured_settings().mode == "off"
     assert sc.parse_max("10") == 10 and sc.parse_run_quota("5h:5") == {"5h": 5.0, "week": 2.0}
-    for bad in (lambda: sc.parse_mode("auto"), lambda: sc.parse_max("11"),
+    for bad in (lambda: sc.parse_max("11"),
                 lambda: sc.parse_max("2.5"), lambda: sc.parse_max("0"),
                 lambda: sc.parse_run_quota("day:5"), lambda: sc.parse_run_quota("5h:0"),
                 lambda: sc.parse_run_quota("5h:"), lambda: sc.parse_run_quota("5h:101")):

@@ -1,8 +1,9 @@
 """Выключатель очереди знаний `KNOWLEDGE_QUEUE`: off (по умолчанию) или shadow. Незнакомое значение — off."""
 from __future__ import annotations
 
-import os
 from enum import StrEnum
+
+from vera_shared import flags
 
 
 class QueueMode(StrEnum):
@@ -11,5 +12,4 @@ class QueueMode(StrEnum):
 
 
 def queue_mode() -> QueueMode:
-    raw = os.environ.get("KNOWLEDGE_QUEUE", "").strip().lower()
-    return QueueMode.SHADOW if raw == QueueMode.SHADOW else QueueMode.OFF
+    return QueueMode(flags.mode("KNOWLEDGE_QUEUE"))

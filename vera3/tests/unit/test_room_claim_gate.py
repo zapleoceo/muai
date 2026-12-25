@@ -1,8 +1,4 @@
-"""Ворота новой аренды (PR-B1, дизайн §3): G1, G2, ST16-ST19, ST21 и режим флага.
-
-Режим `off` (в проде сейчас) — статус-кво для истёкших аренд; режимы `on`/`freeze` проверяются
-чистой функцией с явным `mode`: достичь их через окружение в B1 нельзя (нужен PR-C1).
-"""
+"""Ворота новой аренды (PR-B1, дизайн §3): G1, G2, ST16-ST19 и ST21."""
 from __future__ import annotations
 
 from datetime import timedelta
@@ -19,7 +15,6 @@ from vera_shared.room import (
     task_queue,
     tasks,
 )
-from vera_shared.room import single_executor as se
 from vera_shared.room.claim_gate import check_new_lease
 from vera_shared.room.owner_block import OwnerBlock
 from vera_shared.room.task_wait import wait
@@ -44,14 +39,12 @@ async def expire() -> None:
     await mutate(lease_until=utc_naive_now() - timedelta(seconds=5))
 
 
-async def gate(agent: str = "codex", via: str = "claim", mode: str = "off",
-               sender: str | None = None, **attrs):
+async def gate(agent: str = "codex", via: str = "claim", **attrs):
     async with get_session() as s:
         row = await s.get(RoomTaskRow, (R, T))
         for k, v in attrs.items():
-            setattr(row, k, v)  # lease_key_hash и т.п. — вне ORM, только на этом экземпляре
-        got = await check_new_lease(s, row, utc_naive_now(), agent=agent, via=via,
-                                    sender=sender, mode=mode)
+            setattr(row, k, v)
+        got = await check_new_lease(s, row, utc_naive_now(), agent=agent, via=via)
         s.expunge(row)
         return got.code if got else None
 
@@ -68,45 +61,39 @@ async def history_kinds() -> list[str]:
 
 # ---- G1: claim ----------------------------------------------------------------------
 
-async def test_g1_expired_lease_off_is_status_quo_on_is_recovery_pending(sqlite_db):
+async def test_g1_an_expired_lease_is_given_at_once(sqlite_db):
     tok = (await claim())["fencing_token"]
     await expire()
-    assert await gate(mode="off") is None  # F2: истёкшая аренда сразу выдаётся
-    assert await gate(mode="on") == "recovery_pending"
-    assert await gate(mode="on", lease_key_hash="a" * 64) == "held_expired"
+    assert await gate() is None
     assert (await claim("codex"))["fencing_token"] == tok + 1
 
 
-async def test_g1_live_foreign_lease_is_held_in_every_mode(sqlite_db):
+async def test_g1_live_foreign_lease_is_held(sqlite_db):
     await claim()
-    for mode in ("off", "on", "freeze"):
-        assert await gate(mode=mode) == "held"
+    assert await gate() == "held"
     with pytest.raises(tasks.TaskBusy, match="held by claude"):
         await claim("codex")
 
 
-async def test_g1_recovery_hold_blocks_in_every_mode(sqlite_db):
+async def test_g1_recovery_hold_blocks(sqlite_db):
     await claim()
     await expire()
     await mutate(lease_holder=None, lease_until=None, recovery_hold=True)
-    for mode in ("off", "on"):
-        assert await gate(mode=mode) == "recovery_hold"
+    assert await gate() == "recovery_hold"
     with pytest.raises(tasks.TaskBusy, match="recovery_hold"):
         await claim("codex")
 
 
-async def test_g1_paused_owner_always_holder_only_outside_off_for_claim(sqlite_db):
+async def test_g1_the_owners_pause_stops_everyone_the_holders_only_next(sqlite_db):
     tok = (await claim())["fencing_token"]
     await task_progress.set_state(room=R, task_id=T, agent="claude", fencing_token=tok,
                                   state="paused", reason="x")
     await expire()
-    assert await gate(mode="off") is None  # claim чужой после паузы держателя — статус-кво
-    assert await gate(mode="on") == "recovery_pending"
+    assert await gate() is None
     await mutate(lease_holder=None, lease_until=None)
-    assert await gate(mode="on") == "paused"
-    assert await gate(mode="off", via="next") == "paused"  # next/accept отказывали и раньше
+    assert await gate(via="next") == "paused"
     await owner_actions.pause_by_owner(room=R, task_id=T, reason="r")
-    assert await gate(mode="off") == "paused"
+    assert await gate() == "paused"
     with pytest.raises(tasks.TaskBusy, match="paused by the owner"):
         await claim("codex")
 
@@ -160,7 +147,7 @@ async def test_answered_unacked_claim_passes_with_answers_next_accept_refuse(sql
     await expire()
     assert await gate(via="claim") is None
     assert await gate(via="next") == "answer_unacked"
-    assert await gate(via="accept", sender="claude", pending_handoff_to="codex") \
+    assert await gate(via="accept", pending_handoff_to="codex") \
         == "answer_unacked"
     got = await claim("codex")
     [aq] = got["answered_questions"]
@@ -192,15 +179,13 @@ async def offer(tok: int) -> None:
     await handoff.offer(room=R, task_id=T, agent="claude", fencing_token=tok, to_agent="codex")
 
 
-async def test_g2_accept_matrix_off_and_on(sqlite_db):
+async def test_g2_accept_matrix(sqlite_db):
     tok = (await claim())["fencing_token"]
     await offer(tok)
-    for mode in ("off", "on"):
-        assert await gate("codex", "accept", mode, sender="claude") is None
+    assert await gate("codex", "accept") is None
     await expire()
-    assert await gate("codex", "accept", "off", sender="claude") is None  # F7 статус-кво
-    assert await gate("codex", "accept", "on", sender="claude") == "held_expired"
-    assert await gate("other", "accept", "off", sender="claude") == "held"  # не ему предложено
+    assert await gate("codex", "accept") is None
+    assert await gate("other", "accept") == "held"  # не ему предложено
 
 
 async def test_st18_accept_refused_until_sender_acks_and_unblocks(sqlite_db):
@@ -278,38 +263,6 @@ async def test_closed_question_lets_next_pick_the_task_again(sqlite_db):
     await mutate(auto_pickup=True)
     assert (await task_queue.next_task(**PICK))["task_id"] == T
 
-
-# ---- флаг -------------------------------------------------------------------------------
-
-def test_parse_mode_accepts_known_values_and_rejects_others():
-    assert se.parse_mode(None) == "off" and se.parse_mode("") == "off"
-    assert se.parse_mode(" ON ") == "on" and se.parse_mode("freeze") == "freeze"
-    with pytest.raises(ValueError, match="ROOM_SINGLE_EXECUTOR"):
-        se.parse_mode("maybe")
-
-
-def test_mode_is_read_once_and_on_freeze_are_unsupported_in_b1(monkeypatch):
-    se.single_executor_mode.cache_clear()
-    monkeypatch.delenv(se.ENV, raising=False)
-    assert se.single_executor_mode() == "off"
-    monkeypatch.setenv(se.ENV, "on")
-    assert se.single_executor_mode() == "off"  # прочитано один раз
-    se.single_executor_mode.cache_clear()
-    for value in ("on", "freeze"):
-        monkeypatch.setenv(se.ENV, value)
-        with pytest.raises(se.SingleExecutorUnsupported, match="PR-C1"):
-            se.single_executor_mode()
-        se.single_executor_mode.cache_clear()
-
-
-async def test_entry_points_fail_loudly_when_flag_is_on(sqlite_db, monkeypatch):
-    se.single_executor_mode.cache_clear()
-    monkeypatch.setenv(se.ENV, "on")
-    try:
-        with pytest.raises(NotImplementedError):
-            await claim()
-    finally:
-        se.single_executor_mode.cache_clear()
 
 async def test_owner_snooze_survives_watchdog_and_question_wins(sqlite_db):
     from dashboard.console.queue_view import queue_item

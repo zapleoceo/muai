@@ -19,6 +19,7 @@ in the commit message (for cosmetic refactors only).
 | [brain.md](./brain.md) | Triage worker, agent loop, search synthesis, memory |
 | [knowledge-wiki.md](./knowledge-wiki.md) | Единый слой знаний (LLM Wiki): очередь фактов, отсев, факты и версии, доступ по источникам; этап 2 — таблицы и постоянное наполнение очереди в тени (`KNOWLEDGE_QUEUE=shadow`) |
 | [api.md](./api.md) | Gateway endpoints, dashboard routes |
+| [flags.md](./flags.md) | Переключатели поведения: значения, умолчания, сроки, какие службы читают |
 | [deploy-ops.md](./deploy-ops.md) | rsync deploy, secrets, monitor, runbook |
 | [domain-model.md](./domain-model.md) | Postgres schema (events, usage_log, gmail_accounts, …) |
 | [security.md](./security.md) | OAuth permanence, owner gate, encryption at rest |

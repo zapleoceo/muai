@@ -43,6 +43,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Literal, Protocol
 
+from vera_shared import flags
 from vera_shared.office.executors.broker_port import BrokerCapacity
 from vera_shared.office.executors.broker_quota import (
     CAPACITY_FRESH,
@@ -103,13 +104,6 @@ HOST_FRESH = timedelta(minutes=2)
 LOAD_EVERY_S = 10.0
 
 
-def parse_mode(raw: str | None) -> Mode:
-    mode = (raw or "").strip().lower() or "off"
-    if mode not in ("off", "shadow", "on"):
-        raise ValueError(f"{MODE_ENV} is off, shadow or on, got {raw!r}")
-    return mode  # type: ignore[return-value]
-
-
 def _positive(raw: str | None, env: str, default: float) -> float:
     if raw is None or not raw.strip():
         return default
@@ -155,12 +149,12 @@ class ScaleSettings:
 
 
 def configured_settings() -> ScaleSettings:
-    """Флаги читаются при создании цикла: неверное значение роняет старт, а не такт."""
-    env = os.environ.get
-    return ScaleSettings(parse_mode(env(MODE_ENV)), parse_max(env(MAX_ENV)),
-                         parse_run_quota(env(RUN_QUOTA_ENV)),
-                         _positive(env(RUN_PEAK_ENV), RUN_PEAK_ENV, DEFAULT_RUN_PEAK_MB),
-                         _positive(env(RESERVE_ENV), RESERVE_ENV, DEFAULT_RESERVE_MB))
+    """Флаги читаются при создании цикла: неверное число роняет старт, а не такт."""
+    return ScaleSettings(flags.mode(MODE_ENV),  # type: ignore[arg-type]
+                         parse_max(flags.text(MAX_ENV)),
+                         parse_run_quota(flags.text(RUN_QUOTA_ENV)),
+                         _positive(flags.text(RUN_PEAK_ENV), RUN_PEAK_ENV, DEFAULT_RUN_PEAK_MB),
+                         _positive(flags.text(RESERVE_ENV), RESERVE_ENV, DEFAULT_RESERVE_MB))
 
 
 # --- ресурсы сервера ---------------------------------------------------------------------

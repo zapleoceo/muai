@@ -7,8 +7,8 @@ QA and merges it. Nothing here merges, claims or skips QA.
 from __future__ import annotations
 
 import logging
-import os
 
+from vera_shared import flags
 from vera_shared.db.engine import get_session
 from vera_shared.office import pm_models
 from vera_shared.office.executors.broker_config import ACCESS_ROOM
@@ -27,7 +27,7 @@ MAX_NOTE = 4000
 
 def release_owner(raw: str | None = None) -> str | None:
     """Room principal, or None. Another broker executor cannot own a release."""
-    name = (raw if raw is not None else os.environ.get(OWNER_ENV, "")).strip()
+    name = (raw if raw is not None else flags.text(OWNER_ENV)).strip()
     return name if name and len(name) <= 64 and not name.startswith("broker-") else None
 
 

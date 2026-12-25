@@ -39,6 +39,44 @@ x-logging: &default-logging
 # ровно ту аварию, которую предотвращает. Первый же спокойный час на проде:
 # `docker stats --no-stream` и подтянуть вниз по факту.
 
+# ─── Настройки, общие для нескольких служб ───────────────────────────────────
+# Код Офиса и Входящих работает в нескольких контейнерах: переключатель, переданный одному из них,
+# в остальных молча равнялся бы умолчанию. Здесь только переключатели, секретов нет.
+# Что значит каждый и кто его читает: docs/flags.md. Новый общий переключатель добавляется сюда.
+x-office-env: &office-env
+  OFFICE_ROOM: ${OFFICE_ROOM:-main}
+  OFFICE_AUTO_PICKUP: ${OFFICE_AUTO_PICKUP:-1}
+  # projects whose executors take cards themselves; an empty value returns the old hand-out
+  OFFICE_SELF_PICKUP: ${OFFICE_SELF_PICKUP-muai}
+  OFFICE_EXECUTOR_TIERS: ${OFFICE_EXECUTOR_TIERS:-}
+  OFFICE_DISPATCH_CANARY: ${OFFICE_DISPATCH_CANARY:-}
+  # related ready cards are offered together (docs/office-batches.md): off | shadow | on
+  OFFICE_PM_BATCHES: ${OFFICE_PM_BATCHES:-off}
+  OFFICE_BROKER_RUN_QUOTA: ${OFFICE_BROKER_RUN_QUOTA:-}
+  DISPATCHER_NAME: ${DISPATCHER_NAME:-Acer_Dispatcher}
+  DISPATCHER_MIN_CONFIDENCE: "${DISPATCHER_MIN_CONFIDENCE:-0.7}"
+  INBOX_OWNER_RULES: "${INBOX_OWNER_RULES:-}"
+  # пустое значение: не исключать ни одного проекта
+  STALL_EXCLUDE_PROJECTS: "${STALL_EXCLUDE_PROJECTS-Lamas,Sintegrum,SinHRM,ИИ-звонилка}"
+  ROOM_LEASE_INSTANCE_REQUIRED: ${ROOM_LEASE_INSTANCE_REQUIRED:-}
+  VOICE_HELP_ROOM: ${VOICE_HELP_ROOM:-main}
+  CONSOLE_WORK_PROJECTS: "${CONSOLE_WORK_PROJECTS:-}"
+  CONSOLE_WORK_HOSTS: ${CONSOLE_WORK_HOSTS:-}
+
+x-inbox-env: &inbox-env
+  # Входящие (docs/server-dispatcher.md): one — один разбор, legacy — откат на прежний пакетный.
+  INBOX_TRIAGE: "${INBOX_TRIAGE:-one}"
+  # Пусто — по INBOX_TRIAGE: one читает inbox_items, legacy читает KV (docs/inbox-store.md).
+  INBOX_STORE: "${INBOX_STORE:-}"
+  OFFICE_MAIL_INTAKE: ${OFFICE_MAIL_INTAKE:-off}
+  OFFICE_MAIL_ACCOUNTS: ${OFFICE_MAIL_ACCOUNTS:-}
+  OFFICE_MAIL_REPOS: ${OFFICE_MAIL_REPOS:-}
+  # Пометка прочитанным (docs/sources.md): off | dry_run | on. То же значение у ingestor-gmail.
+  GMAIL_MARK_READ: "${GMAIL_MARK_READ:-off}"
+  # Числовые id других наших ботов через запятую: их сообщения не становятся карточками (docs/owner-inbox.md).
+  # У диспетчера токена бота нет: номер основного бота тоже должен быть в списке.
+  OWN_BOT_IDS: ${OWN_BOT_IDS:-}
+
 services:
   # ─── Storage ─────────────────────────────────────────────────────────────
   postgres:
@@ -120,6 +158,7 @@ services:
       postgres:
         condition: service_healthy
     environment:
+      <<: *office-env
       ZALO_SEND_SOCKET: /run/zalo-send/send.sock
       MEMORY_MODELS: ${MEMORY_MODELS:-off}
       AGENT_QUEUES: ${AGENT_QUEUES:-off}
@@ -148,14 +187,6 @@ services:
       OFFICE_EXECUTOR_TOOLS: ${OFFICE_EXECUTOR_TOOLS:-}
       OFFICE_ACCESS_TOOLS: ${OFFICE_ACCESS_TOOLS:-}
       OFFICE_PROBE_BINDING: ${OFFICE_PROBE_BINDING:-}
-      OFFICE_EXECUTOR_TIERS: ${OFFICE_EXECUTOR_TIERS:-}
-      OFFICE_DISPATCH_CANARY: ${OFFICE_DISPATCH_CANARY:-}
-      # projects whose executors take cards themselves; an empty value returns the old hand-out
-      OFFICE_SELF_PICKUP: ${OFFICE_SELF_PICKUP-muai}
-      # related ready cards are offered together (docs/office-batches.md): off | shadow | on
-      OFFICE_PM_BATCHES: ${OFFICE_PM_BATCHES:-off}
-      # the estimate of one card, the same as in bot-telegram
-      OFFICE_BROKER_RUN_QUOTA: ${OFFICE_BROKER_RUN_QUOTA:-}
       ROOM_OAUTH_REDIRECT_HOSTS: ${ROOM_OAUTH_REDIRECT_HOSTS:-chatgpt.com}
       ROOM_OAUTH_KEY: ${ROOM_OAUTH_KEY:-}
       # Кому владелец может выдать ЛИЧНУЮ ПАМЯТЬ по OAuth (ресурс /mcp/memory). Пусто — никому.
@@ -168,12 +199,9 @@ services:
       OAUTH_PUBLIC_CLIENT_HOSTS: ${OAUTH_PUBLIC_CLIENT_HOSTS:-claude.ai,chatgpt.com}
       # office intake (docs/office-intake.md): "имя:проект:токен,…"; пусто = реестр пуст, /office/v1 отвечает 401
       OFFICE_SERVICE_TOKENS: ${OFFICE_SERVICE_TOKENS:-}
-      OFFICE_ROOM: ${OFFICE_ROOM:-main}
-      OFFICE_AUTO_PICKUP: ${OFFICE_AUTO_PICKUP:-1}
       # ОТК: 0 — цикл в mcp, 1 — роль движка в dashboard. Один ключ на обе службы.
       OFFICE_QA_ENGINE: ${OFFICE_QA_ENGINE:-0}
       PM_ENGINE: "${PM_ENGINE:-off}"
-      DISPATCHER_NAME: ${DISPATCHER_NAME:-Acer_Dispatcher}
       OWNER_TELEGRAM_ID: ${OWNER_TELEGRAM_ID:-0}
       OFFICE_OWNER_DISPATCH_CHATS: ${OFFICE_OWNER_DISPATCH_CHATS:--1002884053196}
       # sql_query: роль vera_ro (миграция 037), НЕ суперпользователь vera.
@@ -186,6 +214,10 @@ services:
       BROKER_PROJECT_KEY: ${BROKER_PROJECT_KEY:-}
       DB_POOL_SIZE: "2"
       LOG_LEVEL: INFO
+      HUB_OAUTH_ACTORS: ${HUB_OAUTH_ACTORS-claude-duet,dot}
+      HUB_DELEGATE_CLIENTS: ${HUB_DELEGATE_CLIENTS-hub}
+      OFFICE_OWNER_VOICE_PRINCIPALS: ${OFFICE_OWNER_VOICE_PRINCIPALS-sim}
+      MCP_EVENTS_DELIVERY: ${MCP_EVENTS_DELIVERY:-1}
     ports:
       - "127.0.0.1:8007:8000"
     # starlette + mcp SDK + пул на 2 соединения
@@ -219,6 +251,10 @@ services:
       HUB_HEALTH_INTERVAL_S: "60"
       DB_POOL_SIZE: "2"
       LOG_LEVEL: INFO
+      HUB_OAUTH_ACTORS: ${HUB_OAUTH_ACTORS-claude-duet,dot}
+      HUB_CATALOG_MODE: ${HUB_CATALOG_MODE:-off}
+      HUB_RESPONSE_CACHE: ${HUB_RESPONSE_CACHE:-off}
+      HUB_SOURCE_STATS: ${HUB_SOURCE_STATS:-off}
     ports:
       - "127.0.0.1:8008:8000"
     # starlette + httpx + пул на 2 соединения, без mcp SDK
@@ -292,6 +328,7 @@ services:
       VERA_DAILY_GLOBAL_CAP_USD: ${VERA_DAILY_GLOBAL_CAP_USD:-2.0}
       BROKER_URL: ${BROKER_URL:-}
       BROKER_PROJECT_KEY: ${BROKER_PROJECT_KEY:-}
+      TRIAGE_PAIR_ROLES_ENABLED: ${TRIAGE_PAIR_ROLES_ENABLED:-0}
     # ×5 реплик = 1.25 ГБ потолка; держит батч из 16 событий и до 10 ответов LLM
     mem_limit: 256m
     restart: unless-stopped
@@ -324,6 +361,7 @@ services:
       OWNER_TELEGRAM_ID: ${OWNER_TELEGRAM_ID}
       # те же личные каналы, что у Финансов пульта: граница /context/transaction
       VERA_FINANCE_SOURCES: "${VERA_FINANCE_SOURCES:-}"
+      CONTEXT_CACHE: ${CONTEXT_CACHE:-off}
     ports:
       - "127.0.0.1:8002:8000"
     # до 200 строк с векторами по 1024 float из JSONB на запрос
@@ -343,6 +381,7 @@ services:
       gateway:
         condition: service_started
     environment:
+      <<: *office-env
       DATABASE_URL: postgresql+asyncpg://vera:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}@postgres:5432/vera
       TOKEN_SECRET: ${TOKEN_SECRET:?TOKEN_SECRET must be set}
       TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:?TELEGRAM_BOT_TOKEN must be set}
@@ -372,12 +411,6 @@ services:
       OFFICE_DISPATCH: ${OFFICE_DISPATCH:-old}
       # on — предлагать и старые карточки, которых исполнителям ни разу не предлагали (docs/office-dispatch.md)
       OFFICE_OFFER_MISSED: ${OFFICE_OFFER_MISSED:-off}
-      OFFICE_EXECUTOR_TIERS: ${OFFICE_EXECUTOR_TIERS:-}
-      OFFICE_DISPATCH_CANARY: ${OFFICE_DISPATCH_CANARY:-}
-      # projects whose executors take cards themselves; an empty value returns the old hand-out
-      OFFICE_SELF_PICKUP: ${OFFICE_SELF_PICKUP-muai}
-      # related ready cards are offered together (docs/office-batches.md): off | shadow | on
-      OFFICE_PM_BATCHES: ${OFFICE_PM_BATCHES:-off}
       # Dedicated Office executor profile, disabled until explicitly provisioned.
       # broker-claude=claude:<model>@<account>[/n]: the exact model is required.
       OFFICE_BROKER_EXECUTORS: ${OFFICE_BROKER_EXECUTORS:-}
@@ -385,7 +418,6 @@ services:
       # число серверных исполнителей по ресурсам и лимитам: off | shadow | on (broker_scale.py)
       OFFICE_BROKER_AUTOSCALE: ${OFFICE_BROKER_AUTOSCALE:-off}
       OFFICE_BROKER_SCALE_MAX: ${OFFICE_BROKER_SCALE_MAX:-4}
-      OFFICE_BROKER_RUN_QUOTA: ${OFFICE_BROKER_RUN_QUOTA:-}
       OFFICE_BROKER_RUN_PEAK_MB: ${OFFICE_BROKER_RUN_PEAK_MB:-}
       OFFICE_BROKER_HOST_RESERVE_MB: ${OFFICE_BROKER_HOST_RESERVE_MB:-}
       OFFICE_BROKER_URL: ${OFFICE_BROKER_URL:-}
@@ -395,8 +427,6 @@ services:
       OFFICE_GITHUB_TOKEN_FILE: ${OFFICE_GITHUB_TOKEN_FILE:-/run/secrets/vera/office-github-token}
       # Room principal that gets the release request for that PR
       OFFICE_BROKER_RELEASE_OWNER: ${OFFICE_BROKER_RELEASE_OWNER:-}
-      # пульт зависших задач; включать только после миграции 063_stall_board
-      STALL_BOARD_ENABLED: ${STALL_BOARD_ENABLED:-0}
     # aiogram, лонг-поллинг
     volumes:
       # office-github-token (0400, uid of the bot user): PR of the broker executor branch.
@@ -471,6 +501,7 @@ services:
       # Чья карточка: отправка по карточке владельца идёт после проверки DOT или Дуэта (docs/office-outbound.md)
       OFFICE_OWNER_DISPATCH_CHATS: ${OFFICE_OWNER_DISPATCH_CHATS:--1002884053196}
       OFFICE_ROOM: ${OFFICE_ROOM:-main}
+      AVATAR_BACKFILL_ENABLED: ${AVATAR_BACKFILL_ENABLED:-true}
     volumes:
       - vera3_tg_sessions:/sessions
     expose:
@@ -675,6 +706,7 @@ services:
       postgres:
         condition: service_healthy
     environment:
+      <<: [*office-env, *inbox-env]
       CONSOLE_LIBRARY_DIR: /run/library
       PULT_MCP_CLIENTS: "${PULT_MCP_CLIENTS:-}"
       PULT_MCP_KEY: "${PULT_MCP_KEY:-}"
@@ -685,19 +717,11 @@ services:
       # Recompute the derived finance calendar after 02:00 ICT; 0 disables it.
       VERA_FINANCE_CALENDAR_NIGHTLY: "${VERA_FINANCE_CALENDAR_NIGHTLY:-1}"
       FINANCE_FEED: "${FINANCE_FEED:-off}"
-      GMAIL_MARK_READ: "${GMAIL_MARK_READ:-off}"
-      # Входящие (docs/server-dispatcher.md): one — один разбор, legacy — откат на прежний пакетный.
-      INBOX_TRIAGE: "${INBOX_TRIAGE:-one}"
-      OFFICE_ROOM: ${OFFICE_ROOM:-main}
-      OFFICE_AUTO_PICKUP: ${OFFICE_AUTO_PICKUP:-1}
       # ОТК: 0 — цикл в mcp, 1 — роль движка в dashboard. Один ключ на обе службы.
       OFFICE_QA_ENGINE: ${OFFICE_QA_ENGINE:-0}
       # Удаление молчащих регистраций (docs/office-lease-identity.md): off | dry_run (только числа в журнал) | on.
       OFFICE_FORGET_SESSIONS: "${OFFICE_FORGET_SESSIONS:-off}"
       PM_ENGINE: "${PM_ENGINE:-off}"
-      DISPATCHER_NAME: ${DISPATCHER_NAME:-Acer_Dispatcher}
-      # Пусто — по INBOX_TRIAGE: one читает inbox_items, legacy читает KV (docs/inbox-store.md).
-      INBOX_STORE: "${INBOX_STORE:-}"
       DISPATCHER_MODE: "${DISPATCHER_MODE:-off}"
       # Финансы (docs/finance-store.md): service — синхронизация Mono/Bybit в vera3-finance, inproc — в пульте.
       FINANCE_SYNC: "${FINANCE_SYNC:-inproc}"
@@ -724,8 +748,6 @@ services:
       TOKEN_SECRET: ${TOKEN_SECRET:?TOKEN_SECRET must be set}
       TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:?TELEGRAM_BOT_TOKEN must be set}
       TELEGRAM_BOT_USERNAME: ${TELEGRAM_BOT_USERNAME:-Dimondra_Ai_Bot}
-      # Числовые id других наших ботов через запятую: их сообщения не становятся карточками (docs/owner-inbox.md).
-      OWN_BOT_IDS: ${OWN_BOT_IDS:-}
       OWNER_TELEGRAM_ID: ${OWNER_TELEGRAM_ID}
       # userbot re-auth flow (/api/telegram/*) — StringSession login
       TELEGRAM_API_ID: ${TELEGRAM_API_ID}
@@ -737,10 +759,6 @@ services:
       INTERNAL_SECRET: ${INTERNAL_SECRET:?INTERNAL_SECRET must be set}
       ROOM_OAUTH_ENABLED: ${ROOM_OAUTH_ENABLED:-0}
       ROOM_OAUTH_INTERNAL_URL: http://mcp:8000
-      OFFICE_EXECUTOR_TIERS: ${OFFICE_EXECUTOR_TIERS:-}
-      OFFICE_DISPATCH_CANARY: ${OFFICE_DISPATCH_CANARY:-}
-      # projects whose executors take cards themselves; an empty value returns the old hand-out
-      OFFICE_SELF_PICKUP: ${OFFICE_SELF_PICKUP-muai}
       GMAIL_CLIENT_ID: ${GMAIL_CLIENT_ID}
       GMAIL_CLIENT_SECRET: ${GMAIL_CLIENT_SECRET}
       # «Параметры развёртывания» пульта (только показ): те же значения, что у brain-triage и ingestor-gmail
@@ -761,9 +779,6 @@ services:
       # окно «Сайты»: право Account Analytics: Read; пусто = «не подключено»
       CF_ANALYTICS_TOKEN: ${CF_ANALYTICS_TOKEN:-}
       OFFICE_DASHBOARD_FIXED_FILE_PROBE: ${OFFICE_DASHBOARD_FIXED_FILE_PROBE:-0}
-      OFFICE_MAIL_INTAKE: ${OFFICE_MAIL_INTAKE:-off}
-      OFFICE_MAIL_ACCOUNTS: ${OFFICE_MAIL_ACCOUNTS:-}
-      OFFICE_MAIL_REPOS: ${OFFICE_MAIL_REPOS:-}
       # identity-судья и ярлыки кластеров зовут LLM из процесса дашборда
       BROKER_URL: ${BROKER_URL:-}
       BROKER_PROJECT_KEY: ${BROKER_PROJECT_KEY:-}
@@ -774,6 +789,14 @@ services:
       SNIFFER_OWNER_HUB_TOKEN: ${SNIFFER_OWNER_HUB_TOKEN:-}
       # админка MCP-хаба шифрует секреты апстримов при сохранении (docs/mcp-hub.md)
       HUB_SECRET_KEY: ${HUB_SECRET_KEY:-}
+      INBOX_LEGACY_TICK: ${INBOX_LEGACY_TICK:-on}
+      FINANCE_OBLIGATIONS_IMPORT: ${FINANCE_OBLIGATIONS_IMPORT:-dry-run}
+      # отчёт Офиса: что в нём не показывать; пустой список ничего не прячет
+      OFFICE_EXCLUDE_PREFIXES: "${OFFICE_EXCLUDE_PREFIXES-SIN-,STEP-}"
+      OFFICE_EXCLUDE_PROJECTS: "${OFFICE_EXCLUDE_PROJECTS-Sintegrum,ИИ-звонилка,SIN,STEP}"
+      OFFICE_ACTIVE_ONLY_PROJECTS: "${OFFICE_ACTIVE_ONLY_PROJECTS-Orchestra,Lamas,SinHRM}"
+      OFFICE_ACTIVE_WINDOW_HOURS: ${OFFICE_ACTIVE_WINDOW_HOURS:-72}
+      OFFICE_JANITOR_REPOS: ${OFFICE_JANITOR_REPOS:-}
     ports:
       - "127.0.0.1:8003:8000"
     # пульт + кэш статистики
@@ -795,24 +818,13 @@ services:
       postgres:
         condition: service_healthy
     environment:
+      <<: [*office-env, *inbox-env]
       VERANDA_PAYMENT_MAILBOX: "${VERANDA_PAYMENT_MAILBOX:-}"
       DISPATCHER_MODE: "${DISPATCHER_MODE:-off}"
       # Единая очередь Офиса (B2, решение владельца #13630). Пока её нет на Брокере, диспетчер выключен.
       DISPATCHER_QUEUE: "${DISPATCHER_QUEUE:-agent.office}"
       # Второй взгляд, когда первая модель не уверена; off — сразу DOT и Claude Duet.
       DISPATCHER_SECOND_QUEUE: "${DISPATCHER_SECOND_QUEUE:-agent.office.qa}"
-      INBOX_TRIAGE: "${INBOX_TRIAGE:-one}"
-      INBOX_STORE: "${INBOX_STORE:-}"
-      OFFICE_ROOM: ${OFFICE_ROOM:-main}
-      OFFICE_AUTO_PICKUP: ${OFFICE_AUTO_PICKUP:-1}
-      OFFICE_SELF_PICKUP: ${OFFICE_SELF_PICKUP-muai}
-      # Повторный подбор в dashboard.console.inbox.delivery читает оба списка и в этом процессе.
-      OFFICE_EXECUTOR_TIERS: ${OFFICE_EXECUTOR_TIERS:-}
-      OFFICE_DISPATCH_CANARY: ${OFFICE_DISPATCH_CANARY:-}
-      DISPATCHER_NAME: ${DISPATCHER_NAME:-Acer_Dispatcher}
-      # Токена бота здесь нет: номер основного бота тоже должен быть в списке (docs/owner-inbox.md).
-      OWN_BOT_IDS: ${OWN_BOT_IDS:-}
-      GMAIL_MARK_READ: "${GMAIL_MARK_READ:-off}"
       DATABASE_URL: postgresql+asyncpg://vera:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}@postgres:5432/vera
       BROKER_URL: ${BROKER_URL:-}
       # Ключ проекта Веры, общий лимит Веры (#13630). Тень тратит деньги на модели. Пусто = простой.
@@ -839,6 +851,7 @@ services:
       postgres:
         condition: service_healthy
     environment:
+      <<: [*office-env, *inbox-env]
       FINANCE_EXPLAIN: "${FINANCE_EXPLAIN:-off}"
       VERANDA_PAYMENT_MAILBOX: "${VERANDA_PAYMENT_MAILBOX:-}"
       DATABASE_URL: postgresql+asyncpg://vera:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}@postgres:5432/vera

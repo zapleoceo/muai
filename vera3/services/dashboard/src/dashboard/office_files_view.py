@@ -1,6 +1,6 @@
 """Owner-only private document submission form."""
-import os
 
+from vera_shared import flags
 from vera_shared.office.acl import DASHBOARD_UPLOAD_RECEIVER
 
 from dashboard.render import esc
@@ -8,7 +8,7 @@ from dashboard.render import esc
 
 def office_upload_enabled() -> bool:
     # Leave off until every byte-serving process has the dashboard recipient ACL.
-    return os.getenv("OFFICE_DASHBOARD_FILE_UPLOADS", "0") == "1"
+    return flags.on("OFFICE_DASHBOARD_FILE_UPLOADS")
 
 
 def office_upload_body() -> str:
@@ -72,7 +72,7 @@ def office_upload_body() -> str:
 
 
 def fixed_probe_enabled() -> bool:
-    return os.getenv("OFFICE_DASHBOARD_FIXED_FILE_PROBE", "0") == "1"
+    return flags.on("OFFICE_DASHBOARD_FIXED_FILE_PROBE")
 
 
 def fixed_probe_body() -> str:

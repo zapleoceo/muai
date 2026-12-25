@@ -1,12 +1,12 @@
 """MCP-инструменты задач комнаты. Автор и держатель — имя токена, не аргумент."""
 from __future__ import annotations
 
-import os
 from typing import Annotated, Any, Literal
 
 from mcp.server.mcpserver import Context
 from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import Field
+from vera_shared import flags
 from vera_shared.office.access_library import assignment_view
 from vera_shared.room import (
     estimate,
@@ -120,7 +120,7 @@ async def room_task_metadata_correct(
     next_action: Annotated[str | None, Field(max_length=2000)] = None,
 ) -> dict[str, Any]:
     """Correct responsible/next_action without claiming or reporting progress; dot only, no active hold."""
-    if os.environ.get("ROOM_METADATA_ENABLED", "").strip() != "1":
+    if not flags.on("ROOM_METADATA_ENABLED"):
         raise ValueError("metadata correction is disabled")
     result = await task_metadata.correct_metadata(
         room=_room(room), task_id=task_id, agent=client_of(ctx),

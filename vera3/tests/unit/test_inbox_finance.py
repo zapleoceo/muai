@@ -217,8 +217,7 @@ async def test_flag_validation_and_off_tick(sqlite_db, monkeypatch):
     monkeypatch.delenv("FINANCE_INBOX", raising=False)
     assert enabled() is False and await finance_worker.tick() == 0
     monkeypatch.setenv("FINANCE_INBOX", "both")
-    with pytest.raises(ValueError, match="FINANCE_INBOX"):
-        enabled()
+    assert enabled() is False
 
 
 def test_summary_sign():

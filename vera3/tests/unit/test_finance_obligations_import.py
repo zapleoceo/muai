@@ -4,7 +4,6 @@ from __future__ import annotations
 from datetime import date
 from decimal import Decimal
 
-import pytest
 from vera_shared.finance import obligations_import as importer
 from vera_shared.finance.obligations import MANUAL_SELF
 
@@ -23,8 +22,7 @@ def test_flag_off_by_default_is_dry_run(monkeypatch):
     monkeypatch.setenv(importer.FLAG, "apply")
     assert importer.mode() == "apply"
     monkeypatch.setenv(importer.FLAG, "yes")
-    with pytest.raises(ValueError):
-        importer.mode()
+    assert importer.mode() == "dry-run"
 
 
 def test_scope_is_an_explicit_allowlist():

@@ -6,7 +6,7 @@
 """
 from __future__ import annotations
 
-import os
+from vera_shared import flags
 
 ACCOUNTS_ENV = "OFFICE_MAIL_ACCOUNTS"
 REPOS_ENV = "OFFICE_MAIL_REPOS"
@@ -18,11 +18,11 @@ def _items(raw: str) -> frozenset[str]:
 
 
 def personal_accounts() -> frozenset[str]:
-    return _items(os.environ.get(ACCOUNTS_ENV, ""))
+    return _items(flags.text(ACCOUNTS_ENV))
 
 
 def office_repos() -> frozenset[str]:
-    return _items(os.environ.get(REPOS_ENV, "").strip() or DEFAULT_REPOS)
+    return _items(flags.text(REPOS_ENV).strip() or DEFAULT_REPOS)
 
 
 def trusted_mailbox(account: str | None) -> bool:

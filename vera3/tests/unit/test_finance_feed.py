@@ -132,9 +132,7 @@ async def test_flag_off_by_default(monkeypatch, sqlite_db):
         feed_api._on()
     assert err.value.status_code == 404
     monkeypatch.setenv("FINANCE_FEED", "bogus")
-    assert feed.shown() is False
-    with pytest.raises(ValueError):
-        feed.enabled()
+    assert feed.enabled() is False
 
 
 async def test_api_on(monkeypatch, sqlite_db):

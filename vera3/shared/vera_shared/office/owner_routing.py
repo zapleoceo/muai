@@ -5,6 +5,7 @@ import logging
 import os
 from typing import Any
 
+from vera_shared import flags
 from vera_shared.db.engine import get_session
 from vera_shared.office import repository as repo
 from vera_shared.office.acl import OfficePrincipal
@@ -29,7 +30,7 @@ def log_owner_promotion(principal: OfficePrincipal, task_id: str) -> None:
 def is_owner_message(principal: OfficePrincipal, origin: dict[str, Any],
                      recipient: dict[str, Any]) -> bool:
     owner = os.environ.get("OWNER_TELEGRAM_ID", "")
-    allowed_groups = set(os.environ.get("OFFICE_OWNER_DISPATCH_CHATS", "").split(","))
+    allowed_groups = set(flags.text("OFFICE_OWNER_DISPATCH_CHATS").split(","))
     chat = str(origin.get("chat"))
     return (owner.isdecimal() and int(owner) > 0
             and principal.name == "veranda_bot" and principal.project == "Veranda"

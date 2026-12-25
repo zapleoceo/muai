@@ -15,6 +15,7 @@ from typing import Any
 
 import httpx
 
+from vera_shared import flags
 from vera_shared.office.executors.broker_instructions import UNCHECKED, review_notice
 from vera_shared.office.executors.broker_public import (
     public_ref,
@@ -45,7 +46,7 @@ class PullRequest:
 def github_repos(raw: str | None = None) -> dict[str, str]:
     """`vera3=owner/repo,aibroker=owner/other` → {project_key: owner/repo}; bad entries are dropped."""
     out: dict[str, str] = {}
-    for part in (raw if raw is not None else os.environ.get(REPOS_ENV, "")).split(","):
+    for part in (raw if raw is not None else flags.text(REPOS_ENV)).split(","):
         key, _, repo = part.strip().partition("=")
         if key and repo.count("/") == 1 and all(repo.split("/")):
             out[key.strip()] = repo.strip()

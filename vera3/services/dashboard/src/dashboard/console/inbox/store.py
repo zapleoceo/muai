@@ -5,7 +5,6 @@ INBOX_STORE задаёт источник явно. Документ KV и ст�
 """
 from __future__ import annotations
 
-import os
 from dataclasses import dataclass
 from typing import Any
 
@@ -13,6 +12,7 @@ from sqlalchemy import String, and_, cast, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 from sqlalchemy.sql import ColumnElement
+from vera_shared import flags
 from vera_shared.db.models import EventRow as E
 from vera_shared.db.models_console import ConsoleStudioItemRow as Kv
 from vera_shared.db.models_inbox import InboxItemRow as Table
@@ -21,7 +21,6 @@ from dashboard.console.inbox.triage_mode import unified
 
 RECEIPT = "inbox_receipt"
 JOB = "inbox_job"
-MODES = ("kv", "tables")
 DELEGATED = ("specialist", "fallback")
 
 
@@ -30,10 +29,7 @@ class MirrorGap(RuntimeError):
 
 
 def mode() -> str:
-    value = os.getenv("INBOX_STORE", "").strip().lower() or ("tables" if unified() else "kv")
-    if value not in MODES:
-        raise ValueError(f"INBOX_STORE={value!r}: ожидается kv или tables")
-    return value
+    return flags.mode("INBOX_STORE") or ("tables" if unified() else "kv")
 
 
 async def confirm(db: AsyncSession, ident: int, receipt: dict[str, Any]) -> None:

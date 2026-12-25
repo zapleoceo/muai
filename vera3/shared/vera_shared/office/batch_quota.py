@@ -6,7 +6,6 @@ one for all. The address of a session is only its own word and cannot be compare
 from __future__ import annotations
 
 import logging
-import os
 from collections.abc import Collection, Iterable
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
@@ -16,6 +15,7 @@ from typing import Any, Literal
 from sqlalchemy import and_, exists, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from vera_shared import flags
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_office_registry import OfficeExecutorReportRow, OfficeExecutorRow
 from vera_shared.db.models_room import RoomTaskEventRow
@@ -164,7 +164,7 @@ async def _finishes_run(s: AsyncSession, principal: str | None, card: CardKey) -
 
 
 def _judge(known: _Known) -> Left:
-    cost = parse_run_quota(os.environ.get(RUN_QUOTA_ENV))
+    cost = parse_run_quota(flags.text(RUN_QUOTA_ENV))
 
     def room(view: QuotaView, held: int) -> int | None:
         return quota_room(view, held, cost)[0]

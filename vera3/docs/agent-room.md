@@ -883,61 +883,39 @@ pause / resume / wait-resolve / question close с причиной. Без ми�
 ## Трекер задач — ворота новой аренды, recover/start, закрытие вопроса (PR-B1)
 
 Дизайн `room-stage1b-design-v10` §2.3–2.8, §3, §8. Код: `vera_shared/room/claim_gate.py`,
-`recovery.py`, `owner_actions.py`, `single_executor.py`; маршруты — `dashboard/tasks_owner_routes.py`.
+`recovery.py`, `owner_actions.py`; маршруты — `dashboard/tasks_owner_routes.py`.
 Схема — миграция 060 (применена на проде): `room_tasks.recovery_hold`, таблица `room_singletons`
 (модель `RoomSingletonRow`, в B1 не пишется), 6 новых видов событий (`EVENT_KINDS` = 28).
 Решения владельца 23.10: правило состояния; защищённые действия `pause`/`resume`/`wait/resolve`/
 закрытие вопроса с причиной/`recover`/`start`; наследование `ack` нового держателя
 (`ack_answer{inherited}`); `OWNER_LABELS={"owner"}`; ручное восстановление при смене запуска.
-**Не одобрено и не включено:** флаг `ROOM_SINGLE_EXECUTOR=on`, ключи аренды и прокси (C1/C2),
-лидерство диспетчера (B2).
+**Не одобрено и не сделано:** ключи аренды и прокси (C1/C2), лидерство диспетчера (B2).
 
-### Флаг ROOM_SINGLE_EXECUTOR
-
-`single_executor_mode()` читает окружение один раз за процесс (`off` по умолчанию, значения
-`off|on|freeze`, разбор — `parse_mode`). Значение проверяется на старте каждого сервиса, который
-берёт аренды или гоняет сторожа: `vera_mcp.__main__.main`, lifespan дашборда, `bot_telegram.bot.main`;
-неверное или неподдерживаемое значение валит запуск, а не каждый вызов (`lru_cache` исключения не
-кэширует, поэтому без старта ошибка повторялась бы на каждом `claim`/`next`/`accept` и проходе сторожа). В B1 достижим только `off`: `on` и `freeze` требуют ключа K
-и прокси (PR-C1/C2), поэтому любое значение, кроме `off`, при первом чтении поднимает
-`SingleExecutorUnsupported` (`NotImplementedError`): `claim`, `next`, `accept` и проход сторожа
-падают громко, а не работают в полурежиме. Чистая логика для `on` (ворота `check_new_lease(mode=)`,
-`watchdog_rules.decide(mode=)`) принимает режим аргументом и покрыта тестами; поведение
-`freeze` («новые аренды и recover строк без хеша отклоняются») и все проверки по `lease_key_hash`
-(столбца ещё нет) относятся к C1.
-
-### Ворота `check_new_lease(session, row, now, agent=, via=claim|next|accept, sender=)`
+### Ворота `check_new_lease(session, row, now, agent=, via=claim|next|accept)`
 
 Под блокировкой строки; первый отказ возвращается как `GateRefusal(code, detail)`, вызывающий
 превращает его в `TaskBusy` (claim), `HandoffError` (accept) или пропускает кандидата (next).
-Продление своей живой аренды ворота не проходит (S1). Что действует при `off` (прод сейчас) и `on`:
+Продление своей живой аренды ворота не проходит (S1). Истёкшая аренда выдаётся сразу:
 
-| Код | Условие | claim | next | accept | `off` | `on` |
-|---|---|---|---|---|---|---|
-| `final` | `done`/`cancelled` | отказ | отказ | отказ | как раньше | да |
-| `held` | живая аренда другого / предложено не этому агенту | отказ | отказ | отказ | как раньше | да |
-| `held_expired` | истёкшая аренда с хешем (accept: аренда отправителя истекла) | отказ | отказ | отказ | **нет** (F2/F7: истёкшая аренда выдаётся сразу) | да |
-| `recovery_pending` | истёкшая аренда без хеша | отказ | отказ | — | **нет** | да |
-| `recovery_hold` | после `recover`, до `start` | отказ | отказ | отказ | **да** (возникает только по действию владельца) | да |
-| `paused` (владелец) | последнее `paused{by:owner}` | отказ | отказ | отказ | **да** (B0b) | да |
-| `paused` (держатель) | последнее `paused{by:holder}` | нет | отказ | отказ | как раньше (claim не проверял) | да |
-| `owner_question` | вопрос в `open` | отказ | отказ | отказ | **да** | да |
-| `answer_unacked` | вопрос в `answered` без `ack` | **проходит** | отказ, кроме возвращённой ответом владельца; офер диспетчера — отказ | отказ | **да** | да |
-| `owner_wait` | `waiting_decision_owner` из `OWNER_LABELS` | отказ | отказ | отказ | **да** | да |
-| `broker_run_open` | прежний прогон брокера не закрыт (`broker_marks.open_mark`) | отказ | отказ (офер диспетчера, `broker_offer=True`, проходит) | отказ | **да** | да |
-| `attested`, `voice_hold` | как раньше | как раньше | как раньше | как раньше | как раньше | как раньше |
+| Код | Условие | claim | next | accept |
+|---|---|---|---|---|
+| `final` | `done`/`cancelled` | отказ | отказ | отказ |
+| `held` | живая аренда другого / предложено не этому агенту | отказ | отказ | отказ |
+| `recovery_hold` | после `recover`, до `start` | отказ | отказ | отказ |
+| `paused` (владелец) | последнее `paused{by:owner}` | отказ | отказ | отказ |
+| `paused` (держатель) | последнее `paused{by:holder}` | нет | отказ | отказ |
+| `owner_question` | вопрос в `open` | отказ | отказ | отказ |
+| `answer_unacked` | вопрос в `answered` без `ack` | **проходит** | отказ, кроме возвращённой ответом владельца; офер диспетчера — отказ | отказ |
+| `owner_wait` | `waiting_decision_owner` из `OWNER_LABELS` | отказ | отказ | отказ |
+| `broker_run_open` | прежний прогон брокера не закрыт (`broker_marks.open_mark`) | отказ | отказ (офер диспетчера, `broker_offer=True`, проходит) | отказ |
+| `attested`, `voice_hold` | как раньше | как раньше | как раньше | как раньше |
 
 После этих ворот каждый путь спрашивает барьер по файлам `file_barrier.refusal` (код `files_busy`, выключен
 по умолчанию): [office-batches.md](./office-batches.md#барьер-по-файлам).
 
 `claim` отказывает `owner_question` любому агенту, включая задавшего вопрос, после истечения его аренды
-(решение о смягчении — за владельцем; сейчас не меняется). «**да**» в колонке `off` — новое поведение, одобренное владельцем; «**нет**» — статус-кво, не
-меняется до `on`. Сторож при `off` по-прежнему переоткрывает задачу после двух длин аренды (F8);
-`watchdog_rules.decide(mode="on")` вместо reopen пишет `lease_expired` и
-`watchdog_action{action: recovery_pending}`. Дедуп в `on` упрощён: по последнему событию задачи
-(`lease_expired`/`watchdog_action` с тем же `fencing_token`), поэтому любое более позднее событие с тем же
-токеном допускает повтор записи; уведомление держателю (§2.2) в `on` не шлётся. Оба пункта — TODO для C1,
-режим `on` до него недостижим.
+(решение о смягчении — за владельцем; сейчас не меняется). Сторож переоткрывает задачу
+после двух длин аренды (F8).
 
 `claim` при ответе без `ack`: аренда выдаётся, статус остаётся `blocked`, в ответе
 `answered_questions: [{qid, question, answers: [{text, by, at}]}]` (функция `answered_questions`; форма `answers` та же, что у `room_task_questions`; MCP-вид `task_view` маскирует текст вопроса и ответов как остальной свободный текст), событие `claimed`
@@ -985,11 +963,10 @@ pause / resume / wait-resolve / question close с причиной. Без ми�
 
 ### Остаток до C1
 
-Столбца `lease_key_hash` и журнала K нет: `recover` их не трогает, «no-reopen для хеша» в сторожe и
-`held_expired` по настоящему хешу — C1 (в тесте хеш подставлен атрибутом). Кнопок в `/tasks` нет,
+Столбца `lease_key_hash` и журнала K нет: `recover` их не трогает. Кнопок в `/tasks` нет,
 в B1 только маршруты.
 
-Тесты: `tests/unit/test_room_claim_gate.py` (G1, G2, ST16–ST19, ST21, флаг),
+Тесты: `tests/unit/test_room_claim_gate.py` (G1, G2, ST16–ST19, ST21),
 `tests/unit/test_room_recover_start.py` (G3–G5, ST9, ST10, ST13–ST15, ST20, ST22),
 `tests/unit/test_dashboard_task_owner_routes.py`, `tests/unit/test_dashboard_task_owner_flow.py`
 (реальные запросы без моков), `tests/unit/test_room_watchdog.py` (G6),
@@ -1128,7 +1105,6 @@ watchdog.py`): кандидаты — задачи `in_progress`/`blocked` с д
   держателя — ответственному) на каждую точку.
 - Пауза, открытый вопрос владельцу, `done`, `cancelled`, ожидание (`waiting`) в правила не
   попадают, ничего не удаляется. Строка после `recover` (держателя нет) не кандидат сторожа.
-  Режим `on` (недоступен до C1) не переоткрывает задачу, а пишет `recovery_pending`.
 
 `run_once` каждый раз пишет `watchdog_state('room', last_run_at, last_error)`
 (`write_state`, имя — `STATE_NAME`). Ошибка по задаче пишется в `last_error`, логируется
