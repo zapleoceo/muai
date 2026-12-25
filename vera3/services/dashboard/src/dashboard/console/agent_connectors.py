@@ -30,7 +30,7 @@ _LOCAL = {
     **{"role:vera:" + key: row[0] for key, row in ROLES.items()},
     "tool:sniffer:sniffer": "SnifferBot",
 }
-_SOURCES = {key: BY_KEY[key].title for key in connectors._MODELS}
+_SOURCES = {key: BY_KEY[key].title for key in connectors._MODELS if key in BY_KEY}
 _SOURCES.update({"listener": "Listener", "whatsapp": "WhatsApp", "zalo": "Zalo"})
 
 

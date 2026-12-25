@@ -50,20 +50,6 @@ CATALOG: tuple[Source, ...] = (
         note="Ответы в тредах приходят отдельным обходом — history их не отдаёт.",
     ),
     Source(
-        key="instagram", title="Instagram", icon="📸",
-        how="instagrapi, опрос личных сообщений",
-        live_min=10, warn_min=120,
-        connect_url="/api/instagram/start", connect_label="Подключить",
-        optional=True, off_label="выключен",
-    ),
-    Source(
-        key="trello", title="Trello", icon="📋",
-        how="REST-опрос действий досок + суточный дайджест сроков",
-        live_min=15, warn_min=2880,
-        optional=True, off_label="не настроен",
-        note="Ключ и токен — в infra/.env, в БД их нет.",
-    ),
-    Source(
         key="voice", title="Разговоры у ноутбука", icon="🎙",
         how="vera-listener на ноутбуке → POST /v1/voice/session",
         note="В мозг уходит выжимка и дословная расшифровка — её видно в карточке события.",
@@ -99,12 +85,19 @@ CATALOG: tuple[Source, ...] = (
 BY_KEY: dict[str, Source] = {s.key: s for s in CATALOG}
 
 
+#: приём удалён, события остались в памяти: (название, значок)
+_RETIRED = {"instagram": ("Instagram", "📸"), "trello": ("Trello", "📋")}
+
+
 def unlisted(key: str) -> Source:
     """Источник, которого нет в каталоге, но события от него в базе есть.
 
     Показывать его надо: скрыть — значит соврать про содержимое мозга. Такие
     строки в списке и есть сигнал «пора добавить запись в каталог».
     """
+    if key in _RETIRED:
+        title, icon = _RETIRED[key]
+        return Source(key=key, title=title, icon=icon, how="приём удалён, события из истории")
     return Source(key=key, title=key, icon="•", how="нет записи в каталоге")
 
 

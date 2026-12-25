@@ -79,8 +79,6 @@
 | Gmail | Увидеть число активных ящиков и частичный отказ. У каждого ящика виден полный адрес, «Только чтение» или «Может помечать прочитанными» и есть «Переподключить» для входа в этот же ящик (`gmailMailboxes`, [правила](sources.md#gmail-пометка-прочитанным)). «Добавить ящик» подключает новый. |
 | Telegram | «Добавить ещё Telegram» открывает отдельную форму входа. В деталях каждого аккаунта видны состояние и действие отключения. |
 | Slack | Задать доступ пользователя. Отдельная серверная настройка может продолжать действовать. |
-| Instagram | Пройти вход и проверку. Для получения сообщений нужен включённый сервис опроса. |
-| Trello | Сверить состояние досок последнего опроса. Настройка выполняется на сервере. |
 | WhatsApp | «Добавить ещё WhatsApp» открывает форму имени. Владелец отдельно запрашивает QR-код. `whatsapp_signal` проверяет приёмник без привязки. Каждая строка показывает состояние, очередь и границы истории. В деталях можно отключить выбранный аккаунт. |
 | Личный Zalo | Вход по QR с телефона, состояние приёма, «Отключить» со стиранием входа. Неофициальное подключение, есть риск блокировки. [Подробнее](zalo-personal.md). |
 | Zalo | Администратор может вручную проверить и сохранить доступ к сведениям Zalo Official Account (OA). [Подключение и отзыв](zalo-oa.md). |
@@ -204,7 +202,7 @@
 - `/auth/tg` (`/console/auth/tg`) требует cookie и совпавший `state`, потом проверяет hash
   Telegram (`verify_telegram_auth`), что id владельца, и хост запроса из списка; ставит host-only
   cookie пульта и стирает nonce. На другом хосте 404, без попытки 403.
-- Сессия дашборда (`/sources/…/connect`, OAuth, Gmail, Instagram) больше не зависит от
+- Сессия дашборда (`/sources/…/connect`, OAuth, Gmail) больше не зависит от
   виджета на dima.veranda.my: `console_dashboard_login` (`/dashboard-login?next=…`, нужна
   сессия пульта) выдаёт подписанный код на минуту, `dashboard_sso` (`dima.veranda.my/dashboard-sso`)
   гасит его один раз (`sso_repo.redeem`) и ставит cookie дашборда. Допустимы только `next` из
@@ -791,7 +789,7 @@ data: {"topic":"tasks","cursor":43}
 
 На исходном домене остаются: вход и выход, SSO, OAuth, MCP, отчёты и файлы Офиса
 (`/office/hourly`, `/office/files`, `/office/agents`, `/office/guards`), голосовые просьбы,
-формы подключения и отключения источников, вход по коду Telegram и Instagram и
+формы подключения и отключения источников, вход по коду Telegram и
 `POST /entities/roster-sync`. Меню таких страниц ведёт в пульт. `/office/hourly` остаётся,
 потому что закрыть сверенный прогон брокера («Прогон сверен, закрыть») можно только там.
 В Брокере для общего отчёта остаётся отдельная сессия AIbroker.
@@ -805,7 +803,7 @@ data: {"topic":"tasks","cursor":43}
 
 ## Проверки
 
-`tests/unit/test_service_pages_browser.py` — Chromium на 320 и 1280: вход, формы Telegram, Instagram
+`tests/unit/test_service_pages_browser.py` — Chromium на 320 и 1280: вход, формы Telegram
 и Slack, отключение источника, согласие OAuth, `/office/hourly`, файлы, голосовая просьба, число переходов закладок;
 `tests/unit/test_console_legacy_pages.py`, `tests/unit/test_console_no_dangling_references.py`, `tests/unit/test_console_auth.py`, `test_console_api.py`, `test_console_overview.py`,
 `test_console_sites.py`, `test_console_cf_connect.py`, `test_console_session_revoke.py` (отзыв

@@ -61,9 +61,8 @@ comes from `infra/.env`), `vera3-brain-search`, `vera3-bot-telegram`,
 `vera3-ingestor-gmail`, `vera3-ingestor-telegram`, `vera3-ingestor-slack`,
 `vera3-media-worker`, `vera3-dashboard`, `vera3-prune`.
 
-Under `profiles: ["optional"]`, so NOT started by default and not watched
-by the monitor: `vera3-ingestor-instagram` (off by owner decision
-2026-08-28) and `vera3-ingestor-trello` (no keys).
+Instagram and Trello intake was removed on 2026-12-25; their stored events stay
+readable and searchable. The code is in git history.
 
 Host ports (loopback only): gateway `8001`, brain-search `8002`,
 dashboard `8003`, mcp `8007`, mcp-hub `8008`, postgres `5433`.
@@ -87,7 +86,7 @@ vera3/
 │   ├── brain-search/     # ReAct agent + embedding search
 │   ├── mcp/              # MCP server (/mcp) + agent room + office intake
 │   ├── mcp-hub/          # MCP hub (/hub/mcp): one endpoint, upstreams by project
-│   ├── ingestor-{gmail,telegram,slack,trello,instagram}/
+│   ├── ingestor-{gmail,telegram,slack,whatsapp,zalo}/
 │   ├── bot-telegram/     # aiogram, owner-only
 │   ├── dashboard/        # HTMX UI
 │   └── media-worker/     # vision / OCR on attachments

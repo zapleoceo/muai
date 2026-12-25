@@ -30,7 +30,7 @@ ssh hetzner-root "cd /var/www/vera3/infra && docker compose up -d --build --no-d
 
 Valid services: `gateway`, `dashboard`, `brain-search`, `brain-triage`,
 `bot-telegram`, `ingestor-gmail`, `ingestor-telegram`,
-`ingestor-instagram`, `media-worker`, `postgres`, `prune`.
+`media-worker`, `postgres`, `prune`.
 
 ## Verify
 

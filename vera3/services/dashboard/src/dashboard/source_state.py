@@ -1,12 +1,10 @@
 """Подключён источник или нет — один ответ на источник, из его таблицы.
 
-Раньше подпись кнопки выбиралась по числу событий. Это врало дважды: Instagram
-с 353 событиями и мёртвой сессией предлагал «Переподключить», как будто всё в
-порядке, а свежеподключённый Slack — «Подключить», как будто ещё нет. Число
-событий говорит про историю, а не про доступ.
+Раньше подпись кнопки выбиралась по числу событий и врала: число событий говорит про
+историю, а не про доступ.
 
 Состояние берётся оттуда, где оно на самом деле лежит: `gmail_accounts`,
-`telegram_sessions`, `instagram_sessions`, `slack_auth`, `trello_boards`.
+`telegram_sessions`, `slack_auth`.
 
 `connected=None` — у источника нет понятия подключения (внутренние, разовый
 импорт). Кнопки у него тоже нет.
@@ -21,7 +19,6 @@ from sqlalchemy import func, select, update
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_sources import (
     GmailAccountRow,
-    InstagramSessionRow,
     SlackAuthRow,
     TelegramSessionRow,
 )
@@ -77,17 +74,6 @@ async def _telegram() -> State:
     return State(True, "userbot активен", "поток сообщений остановится")
 
 
-async def _instagram() -> State:
-    async with get_session() as s:
-        rows = (await s.execute(select(InstagramSessionRow))).scalars().all()
-    live = [r for r in rows if r.is_active]
-    if not rows:
-        return State(False, "сессии нет")
-    if not live:
-        return State(False, "сессия неактивна — нужен повторный вход")
-    return State(True, f"@{live[0].username}", "опрос личных сообщений остановится")
-
-
 async def _slack() -> State:
     async with get_session() as s:
         rows = (await s.execute(select(SlackAuthRow))).scalars().all()
@@ -102,24 +88,10 @@ async def _slack() -> State:
                  "опрос каналов и тредов остановится")
 
 
-async def _trello() -> State:
-    """У Trello секрета в БД нет — ключ в infra/.env, отключать из UI нечего.
-    Судим по тому, добрался ли опрос хоть до одной доски."""
-    from vera_shared.db.models_sources import TrelloBoardRow
-    async with get_session() as s:
-        rows = (await s.execute(select(TrelloBoardRow))).scalars().all()
-    live = [r for r in rows if r.is_active]
-    if not rows:
-        return State(False, "ключ не задан — досок не видно")
-    return State(True, f"{len(live)} досок")
-
-
 PROVIDERS: dict[str, Callable[[], Awaitable[State]]] = {
     "gmail": _gmail,
     "telegram": _telegram,
-    "instagram": _instagram,
     "slack": _slack,
-    "trello": _trello,
 }
 
 
@@ -156,7 +128,6 @@ def _why(error: Exception) -> str:
 _DEACTIVATE: dict[str, tuple] = {
     "gmail": (GmailAccountRow, GmailAccountRow.is_active),
     "telegram": (TelegramSessionRow, TelegramSessionRow.is_active),
-    "instagram": (InstagramSessionRow, InstagramSessionRow.is_active),
     "slack": (SlackAuthRow, SlackAuthRow.is_active),
 }
 

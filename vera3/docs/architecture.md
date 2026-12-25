@@ -6,8 +6,6 @@
               ┌───────────── ingestors ─────────────┐
               │  ingestor-telegram (userbot+tools)  │
               │  ingestor-gmail    (OAuth polling)  │
-              │  ingestor-instagram (instagrapi)    │
-              │  ingestor-trello   (REST polling)   │
               │  ingestor-slack    (Web API poll)   │
               └────────────────┬────────────────────┘
                                │ POST /event/<source>
@@ -51,8 +49,6 @@
 | `vera3-bot-telegram` | aiogram polling — DM to owner; плюс воркер голосовых поручений: забирает `voice_command_queue` и пишет владельцу первым (см. `api.md`, «Ответ на голосовое поручение») |
 | `vera3-ingestor-telegram` | Telethon userbot + FastAPI tools server on :8000 |
 | `vera3-ingestor-gmail` | OAuth refresh + Gmail API polling |
-| `vera3-ingestor-instagram` | instagrapi inbox polling. Profile `optional`: off since 2026-08-28, not started by the deploy |
-| `vera3-ingestor-trello` | Trello actions-фид всех досок + суточный дайджест сроков. Профиль `optional`: ключей нет, деплой не поднимает |
 | `vera3-ingestor-slack` | Slack: сообщения каналов, личек и тредов (треды опрашиваются отдельно — history их не отдаёт) |
 | `vera3-ingestor-zalo` | Личный Zalo через zca-js: приём и отправка по проверенной карточке (`zalo-personal.md`). Без входа владельца по QR бездействует |
 | `vera3-dashboard` | HTMX UI on :8003 |
@@ -72,7 +68,7 @@ this project's own "~200 lines, one responsibility per file" convention):
 | `events_repo.py` | SQL «Входящего»: `fetch_event_page` (текстовый поиск ограничен `statement_timeout` 5с на Postgres; таймаут — `None`, а не 500) и `get_event_card_row` |
 | `events_view.py` | Постраничный курсор событий: `cursor_of`, `parse_cursor` |
 | `ui/` | Тема служебных страниц (вход, подключение источников, `/office/*`) без внешнего CSS-фреймворка: `ui/css_base.py` (токены, сброс, типографика, навигация), `ui/css_controls.py` (кнопки, поля, карточки, таблицы, `dialog.dlg`), `ui/js_core.py` (подтверждение формы с `data-confirm`), `ui/tz.py` (`<time data-utc>` в поясе браузера), `ui/components.py`, `ui/shell.py` (`page`, `standalone_html`, `nav`), `ui/theme.py` (версия статики) |
-| `source_registry.py` | Каталог источников данными: ключ, название, как получаем, порог свежести, ссылка на подключение. `optional` + `off_label` — источник по желанию (Instagram — compose-профиль, Trello — ключ в `.env`) |
+| `source_registry.py` | Каталог источников данными: ключ, название, как получаем, порог свежести, ссылка на подключение. `optional` + `off_label` — источник по желанию |
 | `event_text.py` | `parse_content` / `describe` / `clean_name` / `one_line` / `snippet_of` — `content_text` → заголовок + тело → «кто, где, что» |
 | `event_view.py` | `mail_addresses` — адреса из From/To/Cc события |
 | `people_undo.py` | Отмена последней правки людей. `remember_edit` выдаёт подписанную cookie на пять минут, `matches_edit` сверяет время, маршрут и весь набор записей. После отмены `forget_edit` удаляет cookie. |
@@ -106,7 +102,7 @@ this project's own "~200 lines, one responsibility per file" convention):
 | `roster_sync.py` | `start_roster_sync`: команда юзерботу опросить группы, общая для старого адреса и пульта; юзербот не ответил или отказал — `RosterSyncUnavailable`, опрос не запущен |
 | `duplicates_repo.py` | `load_queue` → `QueueItem`, `pair_dossiers`: очередь проверки дублей (предложения Веры + точные совпадения email/@username), досье пары. SQL остаётся в `vera_shared.graph` |
 | `gmail_oauth_service.py` / `gmail_oauth_repo.py` | Gmail re-connect без HTTP: `gmail_oauth_configured`, `gmail_scopes`, `complete_gmail_oauth` (code → refresh-токен → email) возвращает `GmailOAuthOutcome` с видом исхода (`exchange_failed`, `no_refresh_token`, `no_gmail_scope`, `userinfo_failed`, `google_unavailable`, `wrong_mailbox`, `work_mailbox`, `superseded`, `connected`); токен без нужного Gmail-scope не сохраняется, `gmail_scope_for` выбирает право по ящику. SQL — `save_gmail_refresh_token` (токен и его право вместе, снять `needs_reauth`), `load_gmail_mailbox`, `list_gmail_mailboxes`. Маршрут `gmail_oauth.py` принимает ответ через `google_consent` (сессия, PKCE, одноразовый `state`: класс `Consent`, `forget_consent`) и рисует страницу по исходу |
-| `gmail_oauth.py`, `instagram_login.py`, `telegram_login.py` | OAuth/login flows — the pattern the above split follows. `telegram_login.py` re-auths the userbot StringSession when a revoked session crash-loops the ingestor: `telegram_start_form` (GET `/api/telegram/start`) shows the phone form, `telegram_start` (POST) sends the code, `telegram_verify` (POST `/api/telegram/verify`) takes the code and — if cloud 2FA is on — the password, then saves the new encrypted session |
+| `gmail_oauth.py`, `telegram_login.py` | OAuth/login flows — the pattern the above split follows. `telegram_login.py` re-auths the userbot StringSession when a revoked session crash-loops the ingestor: `telegram_start_form` (GET `/api/telegram/start`) shows the phone form, `telegram_start` (POST) sends the code, `telegram_verify` (POST `/api/telegram/verify`) takes the code and — if cloud 2FA is on — the password, then saves the new encrypted session |
 | `stats.py` | Cached (TTL 60s) DB aggregation feeding the console progress screen. Темп распознавания берётся из `usage_log` как `COUNT(*) FILTER (WHERE workflow='media_vision' AND success …)`. Колонка именно `success` (boolean): у Веры своя `usage_log`, а у брокера — своя, и там на этом месте текстовый `status`. Перепутанная схема ловится только интеграционным тестом на живом Postgres (`tests/integration/test_postgres_sql.py`), потому что весь этот SQL на SQLite не исполняется |
 | `auth.py` | Telegram Login Widget verification + signed session cookies |
 | `app.py` | Just `FastAPI()` + `lifespan` + favicon routes + `include_router()` for all of the above |

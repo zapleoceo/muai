@@ -140,14 +140,14 @@ class TestDisconnect:
 
     @pytest.mark.asyncio
     async def test_source_without_secret_disconnects_nothing(self):
-        assert await source_state.disconnect("trello") == 0
+        assert await source_state.disconnect("voice") == 0
         assert await source_state.disconnect("nope") == 0
 
 
 @pytest.mark.usefixtures("sqlite_db")
 class TestStateReadsTheRealTable:
     """Состояние обязано приходить из таблицы доступа, а не из числа событий:
-    Instagram с 353 событиями и мёртвой сессией подключённым не является."""
+    события без живого доступа подключением не являются."""
 
     @pytest.mark.asyncio
     async def test_no_row_is_not_connected(self):
@@ -193,8 +193,8 @@ class TestBrokenSourceDoesNotKillThePage:
         async def boom():
             raise RuntimeError('relation "trello_boards" does not exist')
 
-        monkeypatch.setitem(source_state.PROVIDERS, "trello", boom)
-        state = await source_state.state_of("trello")
+        monkeypatch.setitem(source_state.PROVIDERS, "slack", boom)
+        state = await source_state.state_of("slack")
         assert state.connected is False
         assert "миграция не накатана" in state.label
 

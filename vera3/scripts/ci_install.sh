@@ -40,7 +40,7 @@ case "$MODE" in
     pip install -e "$ROOT/shared[dev]" aiosqlite "$XDIST"
     pip install -e "$ROOT/services/gateway[dev]"
     for svc in dashboard media-worker ingestor-telegram ingestor-gmail \
-               ingestor-trello ingestor-slack brain-search bot-telegram mcp mcp-hub dispatcher; do
+               ingestor-slack brain-search bot-telegram mcp mcp-hub dispatcher; do
       pip install -e "$ROOT/services/$svc"
     done
     pip install "$RUFF" "$DIFF_COVER"

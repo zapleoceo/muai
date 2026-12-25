@@ -179,9 +179,6 @@ score, excerpt}], degraded}`. Скрытое событие для `/context/eve
 | `/office/hourly`, `/office/hourly/detail/{room}/{id}` | GET | owner cookie | Почасовая доска Офиса, см. `office-hourly.md` |
 | `/tasks/{room}/{id}/{pause,resume,move/{action},broker-run/close,recover,start}` | POST | owner cookie + same-origin | Действия владельца (`tasks_owner_routes.py`): кнопки `/office/hourly` и ручное восстановление, см. `agent-room.md` |
 | `/ui/vera.css`, `/ui/vera.js` | GET | none | Статика дизайн-системы (`vera_css`, `vera_js`): адрес с `?v=<хэш>`, `Cache-Control: immutable`. Данных в них нет, поэтому без входа — ими оформлена и страница входа |
-| `/api/instagram/start` | GET | owner cookie | Instagram login form (`instagram_start_form`) |
-| `/api/instagram/start` | POST | owner cookie | Submit username/password (`instagram_start`) — may return a 2FA/challenge code form |
-| `/api/instagram/verify` | POST | owner cookie | Submit 2FA/challenge code (`instagram_verify`) → saves encrypted session |
 | `/tokens` | GET | owner cookie | Now redirects to AIbroker — see `llm-broker.md` |
 
 Старые страницы Веры и Офиса удалены: GET на них отвечает 303 в раздел пульта, список — `console/legacy_pages.py` и `office-panel.md`. Их данные и правки — `/console/api/vera/*` (`console-vera-section.md`) и `/console/api/tasks/*` (`office-panel.md`).
