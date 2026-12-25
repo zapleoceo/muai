@@ -11,6 +11,7 @@ from typing import Literal
 import httpx
 from vera_shared.crypto import encrypt
 from vera_shared.hub.google_calendar import personal_calendar_account
+from vera_shared.inbox.own_grants import remember_grant
 
 from dashboard import google_consent as consent
 from dashboard.gmail_oauth_repo import (
@@ -100,4 +101,5 @@ async def _complete(client: httpx.AsyncClient, code: str, granted: consent.Conse
     if ident is None:
         return GmailOAuthOutcome("superseded")
     log.info("Gmail re-auth OK: account %s", ident)
+    await remember_grant(email, "gmail")
     return GmailOAuthOutcome("connected", mask_address(email))

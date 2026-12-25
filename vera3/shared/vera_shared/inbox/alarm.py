@@ -20,6 +20,7 @@ ACTION_NAMES = {
     "api_key_created": "создан API-ключ", "api_settings_changed": "изменены настройки API",
     "withdrawal_whitelist_changed": "изменён белый список вывода", "login_new_device": "вход с нового устройства",
     "password_changed": "изменён пароль", "two_factor_changed": "изменена двухфакторная защита",
+    "app_access_granted": "выдан доступ приложению",
 }
 
 

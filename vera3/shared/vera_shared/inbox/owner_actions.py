@@ -30,14 +30,15 @@ LOGIN_SENDERS = {"notify.cloudflare.com": "cloudflare", "vercel.com": "vercel", 
                  "auth.opera.com": "opera", "x.ai": "grok", "mail.instagram.com": "instagram",
                  "mail.threads.net": "threads", "link.com": "link", "tm.openai.com": "openai"}
 LOGIN_SYSTEMS = frozenset(LOGIN_SENDERS.values())
-SYSTEMS = frozenset({"bybit", "binance", "okx"}) | LOGIN_SYSTEMS
+SYSTEMS = frozenset({"bybit", "binance", "okx", "google"}) | LOGIN_SYSTEMS
 LOGIN = "login_new_device"
 # Only Dmitry himself: the Pult button, a Telegram reply, his words of 25.12.2026 about past letters.
 # An agent may press the button over MCP ("pult-mcp"), but that teaches nothing.
 BY_OWNER = frozenset({"owner", "telegram", "past_letters"})
 ADDRESS_KEEP = timedelta(days=30)
 ACTIONS = frozenset({"api_settings_changed", "api_key_created", "login_new_device",
-                     "password_changed", "two_factor_changed", "withdrawal_whitelist_changed"})
+                     "password_changed", "two_factor_changed", "withdrawal_whitelist_changed",
+                     "app_access_granted"})
 _ACCOUNT = re.compile(r"[\w.@+-]{1,255}")
 # Токен короче цельного ключа: серия из 12+ букв и цифр (ключ Bybit — 18) не проходит.
 _TOKEN = re.compile(r"(?![\w.-]*[A-Za-z0-9]{12})[A-Za-z0-9_.-]{1,16}")

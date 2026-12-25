@@ -17,6 +17,7 @@ from dashboard.gmail_oauth_repo import list_gmail_mailboxes
 from sqlalchemy import select
 from vera_shared.crypto import decrypt, encrypt
 from vera_shared.db.models_sources import GmailAccountRow
+from vera_shared.inbox import owner_actions
 
 pytestmark = pytest.mark.asyncio
 _REAL = httpx.AsyncClient
@@ -110,6 +111,8 @@ async def test_success_swaps_one_token_and_keeps_the_cursor(sqlite_db, boxes, go
     async with sqlite_db() as db:
         row = await db.get(GmailAccountRow, boxes[0])
         assert row.history_id == "5" and row.last_polled_at == SEEN
+    [made] = await owner_actions.recent()
+    assert (made.account, made.action, made.params) == (OWN, "app_access_granted", {"scope": "gmail"})
     seen = await shown()
     assert seen[boxes[0]]["can_mark"] and not seen[boxes[1]]["can_mark"]
     async with sqlite_db() as db:  # a token written past this flow has no known right
@@ -172,6 +175,7 @@ async def test_refusal_keeps_every_token(sqlite_db, boxes, google, email, scope,
         denied = await tab.get(CALLBACK, params={"state": (await start(tab, boxes[0]))["state"],
                                                  "error": "access_denied"})
     assert denied.status_code == 400 and "Доступ не изменён" in denied.text
+    assert not await owner_actions.recent()
     assert await tokens(sqlite_db) == UNCHANGED
 
 
