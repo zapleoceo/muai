@@ -18,7 +18,6 @@ from vera_shared.redact import redact_secrets
 from vera_shared.room.jira_only import JIRA_NOTICE
 from vera_shared.room.task_number import task_number
 from vera_shared.timeutil import utc_naive_now
-from vera_shared.voice_help.chat_echo import seen_in_chat, visible_text
 from vera_shared.voice_help.delivery_claim import KEY, classify_send_error, settle
 from vera_shared.voice_help.fact_route import PREFIX as FRESH_PREFIX
 from vera_shared.voice_help.fact_route import external_facts, fresh_answer, fresh_result
@@ -54,8 +53,8 @@ from vera_shared.voice_help.send_policy import (
     REPEAT_NOTE,
     due,
     retry_delay,
-    stamp,
 )
+from vera_shared.voice_help.sent_echo import remember_sent, seen_sent
 
 from bot_telegram.formatting import TELEGRAM_MAX_CHARS
 from bot_telegram.office_links import numbered_message
@@ -162,8 +161,7 @@ async def send_final(send: Send, row: VoiceCommandRow, html: str, text: str, now
         if held.get("owner") == "brain":
             await review_result(row.command_id, "legacy_brain_final", now)
         return False
-    if repeat and (since := stamp((source.get(KEY) or {}).get("at"))) is not None and (
-            found := await seen_in_chat((visible_text(html), text, JIRA_NOTICE), since)):
+    if repeat and (found := await seen_sent(row.command_id, (source.get(KEY) or {}).get("at"))):
         return await record_receipt(row.command_id, found, now)
     if await became_work(help_room(), row.task_id or ""):
         html = text = JIRA_NOTICE
@@ -171,6 +169,7 @@ async def send_final(send: Send, row: VoiceCommandRow, html: str, text: str, now
         html, text = await _about(row.task_id or "", "", "готова, но Telegram не принял текст итога. Он в карточке.")
     if repeat or source.get("result_repeated"):
         html, text = REPEAT_NOTE + html, REPEAT_NOTE + text
+    await remember_sent(row.command_id, html, text, now)
     try:
         message_id = await send(html, text)
     except Exception as e:

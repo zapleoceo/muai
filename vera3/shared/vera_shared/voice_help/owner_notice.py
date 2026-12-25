@@ -32,15 +32,15 @@ DUE, CLAIMED, SENT, ERROR, UNKNOWN, LOST = "due", "claimed", "sent", "error", "u
 Notice = dict[str, Any]
 
 
-async def queue_notice(command_id: str, text: str, now: datetime, *, sent_blind: bool = False) -> bool:
-    """→ поставлено ли сейчас. `sent_blind` — текст уже уходил, исход неизвестен: остался повтор."""
+async def queue_notice(command_id: str, text: str, now: datetime, *, sent_at: str | None = None) -> bool:
+    """→ поставлено ли сейчас. `sent_at` — текст уже уходил тогда, исход неизвестен: остался повтор."""
     def put(current: Notice | None) -> Notice | None:
         if current is not None:
             return None
         notice: Notice = {"text": text, "state": DUE, "queued_at": now.isoformat(),
                           "at": now.isoformat(), "tries": 0}
-        if sent_blind:
-            notice |= {"state": UNKNOWN, "next_at": (now + REPEAT_AFTER).isoformat()}
+        if sent_at is not None:
+            notice |= {"state": UNKNOWN, "at": sent_at, "next_at": (now + REPEAT_AFTER).isoformat()}
         return notice
 
     return await _swap(command_id, put, KEY) is not None

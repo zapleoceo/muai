@@ -6,7 +6,6 @@ from collections.abc import Awaitable, Callable
 from datetime import datetime
 from html import escape
 
-from vera_shared.voice_help.chat_echo import seen_in_chat
 from vera_shared.voice_help.delivery_claim import classify_send_error
 from vera_shared.voice_help.owner_notice import (
     CLAIMED,
@@ -19,7 +18,8 @@ from vera_shared.voice_help.owner_notice import (
     settle_notice,
     take_notice,
 )
-from vera_shared.voice_help.send_policy import REPEAT_NOTE, stamp
+from vera_shared.voice_help.send_policy import REPEAT_NOTE
+from vera_shared.voice_help.sent_echo import remember_sent, seen_sent
 
 from bot_telegram.formatting import TELEGRAM_MAX_CHARS
 
@@ -45,17 +45,19 @@ async def tell_owner(send: Send, command_id: str, text: str, now: datetime) -> i
 
 
 async def _deliver(send: Send, command_id: str, seen: Notice, now: datetime) -> bool:
-    blind, since = seen["state"] in (CLAIMED, UNKNOWN), stamp(seen.get("at"))
+    blind = seen["state"] in (CLAIMED, UNKNOWN)
     mine = await take_notice(command_id, seen, now)
     if mine is None:
         return False
     text = str(mine["text"])
-    if blind and since is not None and (found := await seen_in_chat((text, REPEAT_NOTE + text), since)):
+    if blind and (found := await seen_sent(command_id, seen.get("at"))):
         return await settle_notice(command_id, mine, SENT, now, message_id=found)
     if mine["repeated"]:
         text = (REPEAT_NOTE + text)[:TELEGRAM_MAX_CHARS]
+    html = escape(text, quote=False)
+    await remember_sent(command_id, html, text, now)
     try:
-        message_id = await send(escape(text, quote=False), text)
+        message_id = await send(html, text)
     except Exception as e:
         state = ERROR if classify_send_error(e) == "error" else UNKNOWN
         log.warning("voice-notice: %s, попытка %d: %s (%s)", command_id, mine["tries"], state, type(e).__name__)

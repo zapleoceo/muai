@@ -243,3 +243,35 @@ async def test_two_bots_make_one_repeat_and_one_notice(pg_db):
     assert await queue_notice("vc-race1", "Текст", now)
     await asyncio.gather(*(deliver_notices(send, now) for _ in range(2)))
     assert sent[1:] == ["Текст"]
+
+
+async def test_a_delivered_message_is_found_by_the_real_json_queries(pg_db):
+    """Номер бота длиннее int4, одинаковый текст двух просьб различается счётом."""
+    from vera_shared.db.engine import get_session
+    from vera_shared.db.models import EventRow
+    from vera_shared.db.models_voice import VoiceCommandRow
+    from vera_shared.voice_help.sent_echo import remember_sent, seen_sent
+
+    with pytest.MonkeyPatch.context() as env:
+        env.setenv("TELEGRAM_BOT_TOKEN", "8123456789:x")
+        at = datetime(2026, 1, 1, 12)
+
+        async def shown(number: int, sender: int) -> None:
+            async with get_session() as s:
+                s.add(EventRow(source="telegram", source_event_id=f"m{number}", occurred_at=at, received_at=at,
+                               content_text="Vera\n---\nПовтори & жди.",
+                               metadata_={"direction": "received", "chat_kind": "private",
+                                          "sender_id": sender, "msg_id": number}))
+
+        async with get_session() as s:
+            s.add_all([VoiceCommandRow(command_id=f"vc-{n}", spoken_at=at, source={}, instruction="x") for n in "ab"])
+        assert await seen_sent("vc-a", at.isoformat()) is None
+        await remember_sent("vc-a", "Повтори &amp; <b>жди</b>.", "Повтори", at)
+        await shown(1, 555)
+        assert await seen_sent("vc-a", at.isoformat()) is None
+        await shown(2, 8123456789)
+        assert await seen_sent("vc-a", at.isoformat()) == 2
+        await remember_sent("vc-b", "Повтори &amp; жди.", "Повтори", at - timedelta(minutes=1))
+        assert await seen_sent("vc-a", at.isoformat()) is None
+        await shown(3, 8123456789)
+        assert await seen_sent("vc-a", at.isoformat()) in (2, 3)

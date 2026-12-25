@@ -18,6 +18,7 @@ from vera_shared.db.models import EventRow
 from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.room import messages, questions, tasks
 from vera_shared.timeutil import utc_naive_now
+from vera_shared.voice_help.chat_echo import VERA_BOT
 from vera_shared.voice_help.send_policy import REPEAT_NOTE
 
 pytestmark = pytest.mark.asyncio
@@ -400,7 +401,7 @@ async def test_a_question_seen_in_the_chat_is_not_repeated(sqlite_db):
         db.add(EventRow(source="telegram", source_event_id="m1", occurred_at=now, received_at=now,
                         content_text=f"Vera\n---\n{unescape(visible)}",
                         metadata_={"direction": "received", "chat_kind": "private",
-                                   "sender_username": "VeraBot", "msg_id": 9001}))
+                                   "sender_username": VERA_BOT, "msg_id": 9001}))
     await patch_receipt(asked["qid"], repeat_at=PAST)
     send = AsyncMock(return_value=105)
     assert not await office.send_next(send, OWNER, BOT)
