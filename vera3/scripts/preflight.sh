@@ -156,7 +156,7 @@ else
   if [ "$HAVE_COV" -eq 1 ]; then
     COV_ARGS=(--cov=vera_shared --cov=gateway --cov=media_worker
       --cov=brain_search --cov=brain_triage --cov=dashboard
-      --cov=ingestor_gmail --cov=ingestor_slack --cov=ingestor_trello
+      --cov=ingestor_gmail --cov=ingestor_slack
       --cov=ingestor_telegram --cov=bot_telegram --cov=vera_mcp
       --cov-report=term-missing --cov-report=xml:coverage.xml)
   fi

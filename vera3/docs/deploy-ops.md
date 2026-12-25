@@ -588,8 +588,7 @@ i.e. always after the fact.
 
 Every service now carries `mem_limit`. Two things to keep straight:
 
-- It is a **ceiling, not a reservation**. The sum (4.8 GiB, or 4.6 without
-  the profile-disabled `ingestor-instagram`) deliberately exceeds physical
+- It is a **ceiling, not a reservation**. The sum (4.6 GiB) deliberately exceeds physical
   RAM. The point is to kill a *runaway* container instead of a random
   neighbour; slow collective growth is still the host's problem, which is
   what dimensions 4b/4c are for.
@@ -637,7 +636,7 @@ compose, нет `jq`) — это тревога, а не тишина: пром�
 
 Что этой проверкой ПОКА не покрыто — чтобы не выглядело закрытым:
 
-* Сервисы за `profiles:` (сейчас только `ingestor-instagram`) в вывод
+* Сервисы за `profiles:` в вывод
   `docker compose config` не попадают и потому не охраняются — это и нужно.
   Проверено на compose `2.40.3`; поведение профилей между версиями менялось,
   так что при апгрейде стоит перепроверить, что выключенный сервис не
@@ -986,7 +985,8 @@ Server `.env` at `/var/www/vera3/infra/.env` (mode 600):
 | Var | Purpose |
 |---|---|
 | `POSTGRES_PASSWORD` | postgres root; обязателен: compose пишет `${POSTGRES_PASSWORD:?...}`, дефолта `vera` больше нет, без него `docker compose` не стартует |
-| `TOKEN_SECRET` | Fernet for Gmail refresh tokens & session cookies (no `tokens` table) |
+| `TOKEN_SECRET` | signature of session cookies; also Fernet for saved tokens until `TOKEN_STORAGE_KEY` is set (no `tokens` table) |
+| `TOKEN_STORAGE_KEY` / `TOKEN_STORAGE_KEY_READ` | separate key of saved tokens, `<version>:<secret>`; empty = `TOKEN_SECRET`. Enable only in the order of [security.md](security.md#encryption-key-rotation) |
 | `INTERNAL_SECRET` | `X-Internal-Secret` для gateway, brain-search и tools-сервера юзербота; обязан быть у каждого, кто их зовёт, в том числе у дашборда (без него «Спросить Веру» отвечала 502, 03.10.2026; держит `test_compose_internal_secret.py`) |
 | `OWNER_TELEGRAM_ID` | `169510539` |
 | `TELEGRAM_BOT_TOKEN` / `_USERNAME` | `@Dimondra_Ai_Bot`; `TOKEN_SECRET` и `TELEGRAM_BOT_TOKEN` в compose тоже через `:?` - пустое значение роняет запуск |
