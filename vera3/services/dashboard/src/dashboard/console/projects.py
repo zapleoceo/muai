@@ -9,6 +9,7 @@ from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.inbox.policy import DEFAULT_PROJECT, WORK_RULE
 from vera_shared.inbox.project_rules import PROJECT_RULES_KIND, inbox_project_key
 from vera_shared.office.intake_common import office_room
+from vera_shared.room.task_status import FINAL_STATUSES
 
 from dashboard.console import actions
 from dashboard.console.areas import Area, load_rules
@@ -60,7 +61,7 @@ async def _catalog() -> dict[str, Group]:
 async def _counts() -> dict[str, int]:
     async with get_session() as db:
         rows = await db.execute(select(Task.project, func.count()).where(
-            Task.room == office_room(), Task.status.not_in(("done", "cancelled"))).group_by(Task.project))
+            Task.room == office_room(), Task.status.not_in(FINAL_STATUSES)).group_by(Task.project))
         counts: dict[str, int] = {}
         for name, count in rows:
             key = (name or "").strip().casefold()

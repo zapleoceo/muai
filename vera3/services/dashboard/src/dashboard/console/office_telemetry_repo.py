@@ -26,6 +26,7 @@ from vera_shared.room.owner_block import (
     snooze_event,
 )
 from vera_shared.room.stall_scope import excluded_projects, off_board
+from vera_shared.room.task_status import FINAL_STATUSES
 
 from dashboard.console.office_telemetry_timing import (
     BOUNDARIES,
@@ -51,7 +52,7 @@ INBOX_SOURCE = {
     "office": "office",
     "chatgpt": "office",
 }
-_FINAL = ("done", "cancelled")
+_FINAL = FINAL_STATUSES
 _MAX_FLOW = 70_000
 _MAX_LEASE_EVENTS = 25_000
 
