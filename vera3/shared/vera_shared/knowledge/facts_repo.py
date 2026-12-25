@@ -21,22 +21,28 @@ from vera_shared.knowledge.facts import (
     revise,
 )
 from vera_shared.knowledge.queue import Change, Mutation, SourceRef
+from vera_shared.timeutil import utc_naive_now
 
 _COLUMNS = (
     "SELECT f.entity_id, f.attribute, f.value, f.author, e.source, e.account, e.event_id, f.revision, f.unit,"
-    " f.valid_from, f.valid_to, f.status, f.version, CAST(f.derived_from AS text), f.seq FROM ")
-_SELECT = _COLUMNS + "knowledge_facts f JOIN knowledge_events e ON e.event_key = f.event_key WHERE "
+    " f.valid_from, f.valid_to, f.status, f.version, CAST(f.derived_from AS text), f.seq, f.rule, f.run_id,"
+    " qe.source, qe.account, qe.event_id, f.question_revision FROM ")
+_QUESTION = " LEFT JOIN knowledge_events qe ON qe.event_key = f.question_key "
+_SELECT = _COLUMNS + "knowledge_facts f JOIN knowledge_events e ON e.event_key = f.event_key" + _QUESTION + "WHERE "
 _DERIVED = _COLUMNS + (
     "unnest(CAST(:ids AS varchar[])) AS basis(id) JOIN knowledge_facts f ON f.current"
     " AND f.derived_from @> jsonb_build_array(jsonb_build_object('fact_id', basis.id))"
-    " JOIN knowledge_events e ON e.event_key = f.event_key WHERE f.status = ANY(CAST(:live AS varchar[]))")
+    " JOIN knowledge_events e ON e.event_key = f.event_key" + _QUESTION
+    + "WHERE f.status = ANY(CAST(:live AS varchar[]))")
+_ENDED = frozenset({FactStatus.SUPERSEDED, FactStatus.RETRACTED})
 _LIVE = sorted(str(status) for status in LIVE)
 
 
 def _fact(row: Any) -> Fact:
     basis = tuple(Evidence(e["fact_id"], SourceRef(*e["source"])) for e in json.loads(row[13]))
     return Fact(row[0], row[1], row[2], row[3], SourceRef(row[4], row[5], row[6], row[7]), row[8], row[9],
-                row[10], FactStatus(row[11]), row[12], basis, row[14])
+                row[10], FactStatus(row[11]), row[12], basis, row[14], row[15], row[16],
+                SourceRef(*row[17:21]) if row[17] else None)
 
 
 def _params(fact: Fact) -> dict[str, Any]:
@@ -46,6 +52,9 @@ def _params(fact: Fact) -> dict[str, Any]:
             "revision": fact.source.revision, "seq": fact.seq, "entity": fact.entity_id,
             "attribute": fact.attribute, "value": fact.value, "unit": fact.unit, "author": fact.author,
             "valid_from": fact.valid_from, "valid_to": fact.valid_to, "status": fact.status,
+            "rule": fact.rule, "run": fact.run_id,
+            "question": event_key(*fact.question.event) if fact.question else None,
+            "asked": fact.question.revision if fact.question else None,
             "basis": json.dumps(basis, ensure_ascii=False)}
 
 
@@ -54,11 +63,15 @@ async def load_history(s: AsyncSession, fact_id: str) -> list[Fact]:
     return [_fact(row) for row in rows]
 
 
+async def current_facts(s: AsyncSession, where: str, params: dict[str, Any]) -> list[Fact]:
+    """Действующие версии живых фактов по условию на `f`, `e` (событие) и `qe` (вопрос)."""
+    rows = await s.execute(text(_SELECT + "f.current AND f.status = ANY(CAST(:live AS varchar[])) AND " + where),
+                           {**params, "live": _LIVE})
+    return [_fact(row) for row in rows]
+
+
 async def _event_facts(s: AsyncSession, key: str) -> dict[str, Fact]:
-    rows = await s.execute(text(
-        _SELECT + "f.current AND f.event_key = :key AND f.status = ANY(CAST(:live AS varchar[]))"),
-        {"key": key, "live": _LIVE})
-    return {fact.fact_id: fact for fact in map(_fact, rows)}
+    return {fact.fact_id: fact for fact in await current_facts(s, "f.event_key = :key", {"key": key})}
 
 
 async def _with_derived(s: AsyncSession, facts: dict[str, Fact]) -> dict[str, Fact]:
@@ -71,7 +84,7 @@ async def _with_derived(s: AsyncSession, facts: dict[str, Fact]) -> dict[str, Fa
     return found
 
 
-async def _save(s: AsyncSession, versions: list[Fact]) -> None:
+async def save_versions(s: AsyncSession, versions: list[Fact]) -> None:
     """Последняя в списке версия факта становится действующей."""
     if not versions:
         return
@@ -80,11 +93,33 @@ async def _save(s: AsyncSession, versions: list[Fact]) -> None:
                          " WHERE current AND fact_id = ANY(CAST(:ids AS varchar[]))"), {"ids": list(last)})
     await s.execute(text(
         "INSERT INTO knowledge_facts (fact_id, version, current, event_key, revision, seq, entity_id, attribute,"
-        " value, unit, author, valid_from, valid_to, status, derived_from) VALUES (:id, :version, :current,"
+        " value, unit, author, valid_from, valid_to, status, derived_from, rule, run_id, question_key,"
+        " question_revision) VALUES (:id, :version, :current,"
         " :event, :revision, :seq, :entity, :attribute, :value, :unit, :author, :valid_from, :valid_to, :status,"
-        " CAST(:basis AS jsonb)) ON CONFLICT (fact_id, version) DO UPDATE SET"
+        " CAST(:basis AS jsonb), :rule, :run, :question, :asked) ON CONFLICT (fact_id, version) DO UPDATE SET"
         " status = EXCLUDED.status, current = EXCLUDED.current"),
         [{**_params(fact), "current": fact.version == last[fact.fact_id]} for fact in versions])
+
+
+async def save_verdict(s: AsyncSession, fact: Fact, reviewer: str) -> None:
+    """Решение человека пишется в саму версию: состояние потом сменит правка события, а решение останется."""
+    await save_versions(s, [fact])
+    await s.execute(text(
+        "UPDATE knowledge_facts SET verdict = :verdict, reviewed_by = :who, reviewed_at = :now"
+        " WHERE fact_id = :id AND version = :version"),
+        {"verdict": fact.status, "who": reviewer, "now": utc_naive_now(), "id": fact.fact_id,
+         "version": fact.version})
+
+
+def _read_again(last: Fact, fresh: Fact) -> list[Fact]:
+    """Ту же ревизию разобрали снова, например новым правилом. Решение человека о ней остаётся в силе."""
+    same = (last.value, last.unit, last.question) == (fresh.value, fresh.unit, fresh.question)
+    if last.status is FactStatus.PROPOSED:
+        # У нового правила своя точность, поэтому и кандидат у него свой.
+        return [] if same and last.rule == fresh.rule else [replace(last, status=FactStatus.SUPERSEDED), fresh]
+    if same:
+        return []
+    return [fresh] if last.status is FactStatus.REJECTED else []
 
 
 def next_versions(history: list[Fact], fact: Fact, mutation: Mutation) -> list[Fact]:
@@ -94,6 +129,8 @@ def next_versions(history: list[Fact], fact: Fact, mutation: Mutation) -> list[F
         return [fresh]
     last = history[-1]
     fresh = replace(fresh, version=last.version + 1)
+    if (last.seq, last.source) == (mutation.seq, mutation.ref) and last.status not in _ENDED:
+        return _read_again(last, fresh)
     if last.status not in LIVE:
         return [fresh]
     *_, old, _ = revise(history, fact.value, mutation)
@@ -101,22 +138,25 @@ def next_versions(history: list[Fact], fact: Fact, mutation: Mutation) -> list[F
 
 
 async def store_facts(s: AsyncSession, mutation: Mutation, facts: Iterable[Fact]) -> None:
-    """Полный набор фактов этой ревизии: чего в нём больше нет, становится superseded."""
+    """Полный набор фактов этой ревизии: чего в нём больше нет, становится superseded.
+
+    Подтверждённое на этой же ревизии остаётся: повторный разбор решение человека не отменяет."""
     found = {fact.fact_id: fact for fact in facts}
     if any(fact.source.event != mutation.ref.event for fact in found.values()):
         raise WrongEvent("a fact of another event")
     versions = [move(old, FactStatus.SUPERSEDED)
                 for fact_id, old in (await _event_facts(s, event_key(*mutation.ref.event))).items()
-                if fact_id not in found]
+                if fact_id not in found
+                and not (old.status is FactStatus.CONFIRMED and old.seq == mutation.seq)]
     for fact_id, fact in found.items():
         versions += next_versions(await load_history(s, fact_id), fact, mutation)
-    await _save(s, versions)
+    await save_versions(s, versions)
 
 
 async def supersede_before(s: AsyncSession, key: str, seq: int) -> int:
     """Факты события из ревизий старше `seq` больше не действуют. → сколько снято. Строку события держит вызывающий."""
     old = [fact for fact in (await _event_facts(s, key)).values() if fact.seq < seq]
-    await _save(s, [move(fact, FactStatus.SUPERSEDED) for fact in old])
+    await save_versions(s, [move(fact, FactStatus.SUPERSEDED) for fact in old])
     return len(old)
 
 
@@ -126,5 +166,5 @@ async def retract_facts(s: AsyncSession, mutation: Mutation) -> set[str]:
         raise ValueError("retract_facts needs a retraction")
     facts = await _with_derived(s, await _event_facts(s, event_key(*mutation.ref.event)))
     after, hit = retract_source(facts, mutation)
-    await _save(s, [after[fact_id] for fact_id in sorted(hit)])
+    await save_versions(s, [after[fact_id] for fact_id in sorted(hit)])
     return hit

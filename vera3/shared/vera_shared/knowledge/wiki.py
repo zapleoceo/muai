@@ -1,7 +1,7 @@
 """Wiki: темы и факты с источниками. Только чтение: своей копии фактов у неё нет.
 
-Факты берутся из двух мест, где они уже лежат: `knowledge_facts` (слой знаний) и `relationships`
-(связи людей и организаций с событием-основанием). Факт без события-источника не показывается, а считается.
+Факты берутся из двух мест, где они уже лежат: `knowledge_facts` (слой знаний, только подтверждённые) и
+`relationships` (связи людей и организаций с событием-основанием). Непроверенное читает `candidates`. Факт без события-источника не показывается, а считается.
 Право читать проверяется по источнику при каждой выдаче, правило общее — `scope.filter_visible`.
 """
 from __future__ import annotations
@@ -17,6 +17,8 @@ from vera_shared.db.engine import get_session
 from vera_shared.knowledge.accounts import load_accounts
 from vera_shared.knowledge.entity_keys import entity_key, entity_of
 from vera_shared.knowledge.events_view import WITHDRAWN_STATUSES, scope_account
+from vera_shared.knowledge.facts import FactStatus
+from vera_shared.knowledge.origins import personal_mark
 from vera_shared.knowledge.scope import Origin, Reader, filter_visible
 from vera_shared.knowledge.wiki_repo import load_cards, load_facts, load_relations
 
@@ -38,6 +40,14 @@ class Statement:
     unit: str | None = None
     other: str | None = None
     direction: str | None = None
+    version: int = 0
+    #: Событие с вопросом, на который это ответ.
+    question_id: int | None = None
+    question: Origin | None = None
+
+    @property
+    def origins(self) -> list[Origin]:
+        return [self.origin, *([self.question] if self.question else [])]
 
 
 @dataclass(frozen=True)
@@ -86,11 +96,36 @@ def _relation(row: Any) -> list[Statement]:
 
 
 def _fact(row: Any) -> Statement:
+    board = scope_account(row["question_source"] or "", row["question_account"], row["question_board"])
+    question = Origin(row["question_source"], board, None) if row["asked"] else None
     return Statement(key=f"fact:{row['fact_id']}", topic=row["entity_id"], label=row["attribute"],
-                     text=row["value"], status=row["status"], unit=row["unit"], **_source(row))
+                     text=row["value"], status=row["status"], unit=row["unit"], version=row["version"],
+                     question_id=row["question_id"], question=question, **_source(row))
 
 
-async def _names(s: AsyncSession, keys: Iterable[str]) -> dict[str, tuple[str, str]]:
+def _supported(row: Any) -> bool:
+    """Источник факта на месте: событие, а у ответа и вопрос. Ставшее личным со страницы проекта уходит."""
+    if row["event_id"] is None or row["event_status"] in WITHDRAWN_STATUSES:
+        return False
+    if row["asked"] and (row["question_id"] is None or row["question_status"] in WITHDRAWN_STATUSES):
+        return False
+    private = (personal_mark(row["project"], row["personal"])
+               or personal_mark(row["question_project"], row["question_personal"]))
+    return not (private and entity_of(row["entity_id"]) is None)
+
+
+async def open_facts(s: AsyncSession, reader: Reader, *statuses: FactStatus) -> tuple[list[Statement], int]:
+    """Факты в этих состояниях с доступным источником и сколько их всего."""
+    rows = await load_facts(s, *statuses)
+    return await _visible([_fact(row) for row in rows if _supported(row)], reader), len(rows)
+
+
+async def _visible(found: list[Statement], reader: Reader) -> list[Statement]:
+    registry = (await load_accounts()).registry((o.source, o.account or "") for st in found for o in st.origins)
+    return filter_visible(found, lambda st: st.origins, reader, registry)
+
+
+async def topic_names(s: AsyncSession, keys: Iterable[str]) -> dict[str, tuple[str, str]]:
     """Ключ темы → (имя, вид). Карточки, которой уже нет, в ответе не будет."""
     wanted = set(keys)
     found = {key: (key.removeprefix("project:"), "project") for key in wanted if key.startswith("project:")}
@@ -103,21 +138,19 @@ async def _names(s: AsyncSession, keys: Iterable[str]) -> dict[str, tuple[str, s
 
 async def _statements(s: AsyncSession, reader: Reader) -> tuple[list[Statement], int, int]:
     """→ доступные факты, сколько связей без события и сколько всего фактов с событием."""
-    relations, facts = await load_relations(s), await load_facts(s)
+    relations = await load_relations(s)
+    facts, total = await open_facts(s, reader, FactStatus.CONFIRMED)
     unsourced = sum(row["event_id"] is None for row in relations)
-    known = [row for row in (*relations, *facts)
-             if row["event_id"] is not None and row["event_status"] not in WITHDRAWN_STATUSES]
-    found = [st for row in known for st in (_relation(row) if "predicate" in row else [_fact(row)])]
-    registry = (await load_accounts()).registry((st.origin.source, st.origin.account or "") for st in found)
-    visible = filter_visible(found, lambda st: [st.origin], reader, registry)
-    return visible, unsourced, len(relations) + len(facts) - unsourced
+    known = [st for row in relations if row["event_id"] is not None and row["event_status"] not in WITHDRAWN_STATUSES
+             for st in _relation(row)]
+    return [*await _visible(known, reader), *facts], unsourced, len(relations) + total - unsourced
 
 
 async def load_wiki(reader: Reader = Reader.OWNER) -> Wiki:
     """Все темы, по которым есть хотя бы один факт с доступным источником; свежие первыми."""
     async with get_session() as s:
         found, unsourced, sourced = await _statements(s, reader)
-        names = await _names(s, (key for st in found for key in (st.topic, st.other) if key))
+        names = await topic_names(s, (key for st in found for key in (st.topic, st.other) if key))
     statements = [st for st in found if st.topic in names and (st.other is None or st.other in names)]
     grouped: dict[str, list[Statement]] = {}
     for st in sorted(statements, key=lambda st: (st.occurred_at, st.key), reverse=True):

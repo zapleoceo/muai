@@ -6,10 +6,17 @@ from datetime import datetime
 
 import pytest
 from vera_shared.knowledge.events_view import EventView
-from vera_shared.knowledge.extraction import EventContext, rule_facts
+from vera_shared.knowledge.extraction import (
+    MAX_QUESTION,
+    MAX_VALUE,
+    RULE,
+    EventContext,
+    Question,
+    rule_facts,
+)
 from vera_shared.knowledge.facts import FactStatus
 from vera_shared.knowledge.model_facts import BadAnswer, model_facts, parse_facts
-from vera_shared.knowledge.queue import Change, Mutation
+from vera_shared.knowledge.queue import Change, Mutation, SourceRef
 
 DAY = datetime(2026, 12, 24, 10)
 WORK, HOME = EventContext("veranda", 5), EventContext("family", 5)
@@ -53,6 +60,45 @@ def test_no_fact_without_the_signal_the_word_or_a_topic():
                           (_view("Может, сменим поставщика", ("decision", "Новый поставщик")), WORK),
                           (said, EventContext())):
         assert rule_facts(view, context, _mutation(view)) == []
+
+
+def test_a_summary_with_a_number_the_event_does_not_have_is_dropped():
+    view = _view("Решили поднять цену до 1 200 000", ("decision", "Цена 1200000"), ("decision", "Цена 1300000"),
+                 ("decision", "Цена 1200000 " + "а" * (MAX_VALUE - 15) + " 1200000"))
+    assert [f.value for f in rule_facts(view, WORK, _mutation(view))] == ["Цена 1200000"], "и обрезанное число тоже"
+
+
+def _asked(text: str, context: EventContext = WORK) -> Question:
+    return Question(SourceRef("vera_chat", "me", "tg:1:0", "q1"), text, context)
+
+
+@pytest.mark.parametrize(("said", "word"), [("Да", "да"), ("нет!", "нет"), ("ага", "да"), ("No", "нет")])
+def test_yes_or_no_is_a_fact_only_together_with_its_question(said, word):
+    view, asked = _view(said), _asked("Привет. Едем в четверг?")
+    [fact] = rule_facts(view, WORK, _mutation(view), asked, 9)
+    assert (fact.attribute, fact.value) == ("ответ", f"Едем в четверг? — {word}")
+    assert (fact.question, fact.rule, fact.run_id, fact.source) == (asked.ref, RULE, 9, view.ref)
+    assert rule_facts(view, WORK, _mutation(view)) == []
+
+
+def test_an_unclear_answer_is_not_recorded():
+    for said, question in (("Да", "Едем? Или остаёмся?"), ("Может быть", "Едем?"), ("Да", "Едем.")):
+        view = _view(said)
+        assert rule_facts(view, WORK, _mutation(view), _asked(question)) == []
+
+
+def test_a_long_question_is_cut_between_words():
+    view = _view("Да")
+    [fact] = rule_facts(view, WORK, _mutation(view), _asked("9" * 9 + " а" * (MAX_QUESTION // 2 - 1) + "б?"))
+    assert "9" not in fact.value and fact.value.startswith("…") and fact.value.endswith("б? — да")
+
+
+@pytest.mark.parametrize(("context", "question"), [
+    (EventContext("veranda", 5, personal=True), None), (HOME, None),
+    (WORK, _asked("Едем?", EventContext("veranda", 5, personal=True))), (WORK, _asked("Едем?", HOME))])
+def test_personal_never_reaches_a_project_page(context, question):
+    view = _view("Решили ехать", ("decision", "Едем"))
+    assert [f.entity_id for f in rule_facts(view, context, _mutation(view), question)] == ["entity:5"]
 
 
 def test_the_model_answer_is_kept_only_with_a_real_quote_and_a_known_kind():

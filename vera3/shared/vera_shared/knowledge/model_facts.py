@@ -6,13 +6,12 @@
 from __future__ import annotations
 
 import json
-import re
 from collections.abc import Awaitable, Callable
 from dataclasses import replace
 from typing import Any
 
 from vera_shared.knowledge.events_view import EventView
-from vera_shared.knowledge.extraction import MAX_VALUE, EventContext, body_of, make_fact, numbered
+from vera_shared.knowledge.extraction import MAX_VALUE, EventContext, body_of, make_fact, numbered, numbers
 from vera_shared.knowledge.facts import FACT_KINDS, Fact, NotAFact
 from vera_shared.knowledge.queue import Mutation
 from vera_shared.llm.client import chat_async
@@ -53,11 +52,6 @@ def _plain(text: str) -> str:
     return " ".join(text.split()).casefold()
 
 
-def _numbers(text: str) -> set[str]:
-    """Числа без разделителей тысяч: «1 200 000» и «1200000» — одно число."""
-    return set(re.findall(r"\d+", re.sub(r"(?<=\d)[\s.,](?=\d{3}(?!\d))", "", text)))
-
-
 def _items(answer: str) -> list[Any]:
     try:
         items = json.loads(unfenced(answer))["facts"]
@@ -76,7 +70,7 @@ def parse_facts(answer: str, view: EventView, context: EventContext, mutation: M
         value, quote = str(item.get("value") or "").strip(), _plain(str(item.get("quote") or ""))
         attribute, unit = item.get("attribute"), str(item.get("unit") or "").strip()[:40] or None
         if (not value or not quote or quote not in source or attribute not in ATTRIBUTES
-                or not _numbers(value) <= _numbers(quote)):
+                or not numbers(value) <= numbers(quote)):
             continue
         try:
             fact = make_fact(str(item.get("kind")), attribute, value[:MAX_VALUE], view, context, mutation, unit)

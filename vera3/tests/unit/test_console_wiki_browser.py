@@ -31,7 +31,8 @@ async def _seed() -> None:
                        "Анна руководит Борисом на смене", predicate="boss_of")
     await add_relation(anna, cafe, await add_event("b", days=2), "Анна работает в кафе", predicate="works_at")
     await add_relation(boris, cafe, None, "без события", predicate="works_at")
-    await add_fact(entity_key(cafe), await add_event("c", days=1), "1 200 000", key="c", unit="VND", attribute="сумма")
+    await add_fact(entity_key(cafe), await add_event("c", days=1), "1 200 000", key="c", unit="VND", attribute="сумма",
+                   status="confirmed")
 
 
 @pytest.mark.parametrize(("width", "dark"), [(375, False), (375, True), (1280, False), (1280, True)])
@@ -59,12 +60,49 @@ async def test_topics_topic_source_and_search(served, chromium, width, dark):
     await card.get_by_role("button", name="Закрыть карточку").click()
     await view.get_by_role("button", name="Кафе «Волна»").click()
     await view.get_by_text("1 200 000 VND").wait_for()
-    await view.get_by_text("не проверен", exact=True).wait_for()
+    await view.get_by_text("подтверждён", exact=True).wait_for()
     await view.get_by_role("button", name="Все темы").click()
     await view.get_by_label("Поиск по Wiki").fill("смене")
     await view.get_by_text("2 темы", exact=True).wait_for()
     await view.get_by_label("Поиск по Wiki").fill("ничего такого")
     await view.get_by_text("Ничего не нашлось.").wait_for()
+    assert problems == []
+
+
+@pytest.mark.parametrize("width", [375, 1280])
+async def test_the_unverified_are_apart_and_wait_for_a_verdict(served, chromium, width):
+    await knowledge_tables()
+    cafe = await add_entity("Кафе «Волна»", "organization")
+    for n, status in enumerate(("proposed", "proposed", "rejected")):
+        await add_fact(entity_key(cafe), await add_event(f"k{n}", f"Событие {n}", days=n), f"кандидат {n}", key=f"k{n}",
+                       attribute="решение", status=status)
+    page, problems = await open_console(chromium, served, width)
+    sent = []
+
+    async def verdict(route):
+        if route.request.method != "POST":
+            return await route.continue_()
+        sent.append(route.request.post_data_json)
+        await route.fulfill(json={"ok": True, "status": "подтверждён"})
+
+    await page.route(re.compile("/api/vera/wiki-candidates"), verdict)
+    await go(page, "vera", "vera-wiki")
+    view = pane(page, "vera-wiki")
+    await view.get_by_text("Фактов с источниками пока нет.").wait_for()
+    await view.get_by_role("button", name="Непроверенные").click()
+    rows = view.locator(".wiki-facts > li")
+    await rows.nth(1).wait_for()
+    assert await rows.count() == await view.locator(".wiki-source").count() == 2
+    assert await no_sideways_scroll(page) and await no_stray_words(page)
+    await shot(page, f"wiki-candidates-{width}")
+    await rows.nth(0).get_by_role("button", name="Подтвердить").click()
+    await rows.nth(1).wait_for(state="detached")
+    assert [(b["version"], b["confirm"]) for b in sent] == [(1, True)] and await rows.count() == 1
+    await view.get_by_label("Какие показать").select_option("1")
+    await view.get_by_text("кандидат 2", exact=True).wait_for()
+    assert await view.get_by_role("button", name="Отклонить").count() == 0
+    await view.get_by_role("button", name="Все темы").click()
+    await view.get_by_label("Поиск по Wiki").wait_for()
     assert problems == []
 
 
