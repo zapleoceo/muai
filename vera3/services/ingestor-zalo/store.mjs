@@ -10,6 +10,10 @@ export function store(file, key) {
     CREATE TABLE IF NOT EXISTS queue (id TEXT PRIMARY KEY, payload BLOB, at TEXT, retry INTEGER DEFAULT 0, due INTEGER DEFAULT 0);
     CREATE INDEX IF NOT EXISTS pending_queue ON queue(due) WHERE payload IS NOT NULL;
   `)
+  // An event the gateway refused keeps its payload and records the HTTP code and time instead.
+  if (!db.prepare('PRAGMA table_info(queue)').all().some(column=>column.name==='rejected')) {
+    db.exec('ALTER TABLE queue ADD COLUMN rejected INTEGER; ALTER TABLE queue ADD COLUMN rejected_at INTEGER')
+  }
   const code=id=>createHmac('sha256',key).update(id).digest('hex')
   function seal(context,value) {
     const iv=randomBytes(12), cipher=createCipheriv('aes-256-gcm',key,iv)
@@ -52,13 +56,18 @@ export function store(file, key) {
       return added
     },
     next(now=Date.now()) {
-      const row=db.prepare('SELECT id,payload,retry FROM queue WHERE payload IS NOT NULL AND due<=? ORDER BY due,rowid LIMIT 1').get(now)
+      const row=db.prepare('SELECT id,payload,retry FROM queue WHERE payload IS NOT NULL AND rejected IS NULL AND due<=? ORDER BY due,rowid LIMIT 1').get(now)
       return row && {id:row.id,retry:row.retry,event:open(row.id,row.payload)}
     },
     sent(id){db.prepare('UPDATE queue SET payload=NULL WHERE id=?').run(id)},
     retry(id,at){db.prepare('UPDATE queue SET retry=retry+1,due=? WHERE id=?').run(at,id)},
+    reject(id,status,at){db.prepare('UPDATE queue SET rejected=?,rejected_at=? WHERE id=?').run(status,at,id)},
+    refusal(id){
+      const row=db.prepare('SELECT rejected,rejected_at FROM queue WHERE id=? AND rejected IS NOT NULL').get(id)
+      return row && {status:row.rejected,at:row.rejected_at}
+    },
     stats(){
-      return {...db.prepare('SELECT count(payload) pending, count(*)-count(payload) delivered, min(at) earliest, max(at) latest FROM queue').get()}
+      return {...db.prepare('SELECT count(payload)-count(rejected) pending, count(rejected) rejected, count(*)-count(payload) delivered, min(at) earliest, max(at) latest FROM queue').get()}
     },
     close(){db.close()},
   }

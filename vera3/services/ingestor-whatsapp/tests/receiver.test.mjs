@@ -11,6 +11,7 @@ import {receiver} from '../events.mjs'
 import {client} from '../client.mjs'
 import {accounts} from '../accounts.mjs'
 import {drain,deliver,media} from '../delivery.mjs'
+import {refused} from '../outbox.mjs'
 
 const now=1800000000000
 const self='101:2@s.whatsapp.net', peer='202@s.whatsapp.net'
@@ -297,4 +298,122 @@ test('a cancelled or replaced QR is dead: late events of the old socket change n
   assert.notEqual(next.image.pixels,oldImage)
   assert.equal(next.linked,false)
   assert.equal(hub.status().accounts[1].linked,false)
+})
+
+// The gateway is a fake: a status per event id, or a thrown error for a broken network.
+const REFUSED=[400,402,405,409,410,413,415,422,451,499]
+const TRANSIENT=[401,403,404,408,429,500,502,503,504]
+const fill=(db,ids)=>db.ingest(ids.map(id=>({data:{source_event_id:'wa:'+id,occurred_at:new Date(now).toISOString(),
+  content_text:'fixture-text '+id}})))
+function queue(t, ids, file=':memory:', key=randomBytes(32)) {
+  t.mock.timers.enable({apis:['Date'],now})
+  const db=store(file,key)
+  t.after(()=>{try {db.close()} catch {}})
+  fill(db,ids)
+  return db
+}
+function gateway(answer) {
+  const calls=[]
+  const send=e=>deliver(e,async(url,options)=>{
+    assert.equal(url,'http://gateway:8000/event/whatsapp')
+    const id=JSON.parse(options.body).source_event_id.slice(3)
+    calls.push(id)
+    const status=answer(id)
+    if (typeof status!=='number') throw status
+    return status===200 ? Response.json({ok:true,event_id:1}) : new Response('fixture-body',{status})
+  })
+  return {send,calls}
+}
+
+test('the gateway codes are sorted into final refusals and passing faults',()=>{
+  for (const status of REFUSED) assert.equal(refused(status),true,String(status))
+  for (const status of [...TRANSIENT,200,undefined]) assert.equal(refused(status),false,String(status))
+})
+
+for (const status of REFUSED) {
+  test(`HTTP ${status}: refused once, kept on disk, not repeated, no delivery error`,async t=>{
+    const db=queue(t,['1']), lines=[], {send,calls}=gateway(()=>status)
+    assert.equal(await drain(db,send,line=>lines.push(line)),true)
+    assert.deepEqual([db.stats().pending,db.stats().rejected,db.stats().delivered],[0,1,0])
+    assert.deepEqual(db.refusal('wa:1'),{status,at:now})
+    t.mock.timers.tick(24*3600000)
+    assert.equal(await drain(db,send,line=>lines.push(line)),true)
+    assert.deepEqual(calls,['1'])
+    assert.deepEqual(lines,['Gateway refused an event: HTTP '+status])
+  })
+}
+
+for (const [name,answer] of [...TRANSIENT.map(status=>['HTTP '+status,status]),
+  ['a broken network',TypeError('fetch failed')],['a timeout',new DOMException('fixture','TimeoutError')]]) {
+  test(name+': repeated with a growing pause, never lost, delivery error raised',async t=>{
+    const db=queue(t,['1']), {send,calls}=gateway(()=>answer)
+    for (const wait of [3000,6000,12000,24000,48000,96000,192000,300000,300000]) {
+      assert.equal(await drain(db,send),false)
+      t.mock.timers.tick(wait-1)
+      assert.equal(await drain(db,send),true) // not due yet: nothing is sent
+      t.mock.timers.tick(1)
+    }
+    assert.equal(calls.length,9)
+    assert.deepEqual([db.stats().pending,db.stats().rejected,db.refusal('wa:1')],[1,0,undefined])
+    assert.equal(await drain(db,gateway(()=>200).send),true)
+    assert.deepEqual([db.stats().pending,db.stats().delivered],[0,1])
+  })
+}
+
+test('a refused and a delayed event do not hold up the rest of the line',async t=>{
+  const db=queue(t,['1','2','3','4']), answers={1:422,2:503,3:200,4:200}
+  const {send,calls}=gateway(id=>answers[id])
+  assert.equal(await drain(db,send,()=>{}),false)
+  assert.deepEqual(calls,['1','2','3','4'])
+  assert.deepEqual([db.stats().pending,db.stats().rejected,db.stats().delivered],[1,1,2])
+  answers[2]=200
+  t.mock.timers.tick(3000)
+  assert.equal(await drain(db,send,()=>{}),true)
+  assert.deepEqual(calls,['1','2','3','4','2'])
+  assert.deepEqual([db.stats().pending,db.stats().rejected,db.stats().delivered],[0,1,3])
+})
+
+test('the account status counts refusals apart and keeps the error flag for faults only',async t=>{
+  const folder=mkdtempSync(join(tmpdir(),'wa-refused-')), key=randomBytes(32)
+  const seed=store(join(folder,'receiver.sqlite'),key)
+  fill(seed,['1','2'])
+  seed.close()
+  const hub=accounts(folder,key,()=>{throw Error('no WhatsApp in tests')})
+  t.after(async()=>{await hub.close();rmSync(folder,{recursive:true,force:true})})
+  let answer=422
+  const pass=async()=>{
+    hub.tick(e=>deliver(e,async()=>new Response(null,{status:answer})))
+    for (let i=0;i<30;i++) await new Promise(setImmediate)
+  }
+  await pass()
+  let status=hub.status()
+  assert.deepEqual([status.rejected,status.pending,status.delivery_error,status.accounts[0].rejected],[2,0,false,2])
+  answer=503
+  await pass()
+  assert.equal(hub.status().delivery_error,false) // nothing is waiting: refusals are not retried
+})
+
+test('a refused event survives a restart encrypted and stays out of the line',async t=>{
+  const folder=mkdtempSync(join(tmpdir(),'wa-refused-disk-')), path=join(folder,'t.sqlite'), key=randomBytes(32)
+  t.after(()=>rmSync(folder,{recursive:true,force:true}))
+  let db=queue(t,['1'],path,key)
+  await drain(db,gateway(()=>422).send,()=>{})
+  db.close()
+  assert.equal(readFileSync(path).toString('latin1').includes('fixture-text'),false)
+  db=store(path,key)
+  assert.deepEqual([db.stats().rejected,db.stats().delivered,db.next()],[1,0,undefined])
+  assert.deepEqual(db.refusal('wa:1'),{status:422,at:now})
+  db.close()
+})
+
+test('a store from before refusals gains the new columns and keeps its line',async t=>{
+  const folder=mkdtempSync(join(tmpdir(),'wa-old-')), path=join(folder,'t.sqlite'), key=randomBytes(32)
+  t.after(()=>rmSync(folder,{recursive:true,force:true}))
+  const {DatabaseSync}=await import('node:sqlite')
+  const old=new DatabaseSync(path)
+  old.exec('CREATE TABLE queue (id TEXT PRIMARY KEY, payload BLOB, at TEXT, retry INTEGER DEFAULT 0, due INTEGER DEFAULT 0)')
+  old.close()
+  const db=queue(t,['1'],path,key)
+  assert.deepEqual([db.stats().pending,db.stats().rejected],[1,0])
+  db.close()
 })

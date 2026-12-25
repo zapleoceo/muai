@@ -8,6 +8,7 @@ import {join} from 'node:path'
 import {GroupMessage,UserMessage} from 'zca-js'
 import {client} from '../client.mjs'
 import {deliver,drain} from '../delivery.mjs'
+import {refused} from '../outbox.mjs'
 import {store} from '../store.mjs'
 
 const NOW=1800000000000, SELF='100', PEER='202', GROUP='777', owner='a'.repeat(64)
@@ -370,4 +371,107 @@ test('an event leaves the queue only after a valid answer of the gateway',async 
   t.mock.timers.tick(5000)
   assert.equal(await drain(db,send({ok:true,event_id:5})),true)
   assert.equal(db.stats().pending,0)
+})
+
+// The gateway is a fake: a status per event id, or a thrown error for a broken network.
+const REFUSED=[400,402,405,409,410,413,415,422,451,499]
+const TRANSIENT=[401,403,404,408,429,500,502,503,504]
+function queue(t, ids, file=':memory:', key=randomBytes(32)) {
+  t.mock.timers.enable({apis:['Date'],now:NOW})
+  const db=store(file,key)
+  t.after(()=>{try {db.close()} catch {}})
+  db.ingest(ids.map(id=>({source_event_id:'zalo:'+id,occurred_at:new Date(NOW).toISOString(),content_text:'fixture-text '+id})))
+  return db
+}
+function gateway(answer) {
+  const calls=[]
+  const send=e=>deliver(e,async(url,options)=>{
+    const id=JSON.parse(options.body).source_event_id.slice(5)
+    calls.push(id)
+    const status=answer(id)
+    if (typeof status!=='number') throw status
+    return status===200 ? Response.json({ok:true,event_id:1}) : new Response('fixture-body',{status})
+  })
+  return {send,calls}
+}
+
+test('the gateway codes are sorted into final refusals and passing faults',()=>{
+  for (const status of REFUSED) assert.equal(refused(status),true,String(status))
+  for (const status of [...TRANSIENT,200,undefined]) assert.equal(refused(status),false,String(status))
+})
+
+for (const status of REFUSED) {
+  test(`HTTP ${status}: refused once, kept on disk, not repeated, no delivery error`,async t=>{
+    const db=queue(t,['1']), lines=[], {send,calls}=gateway(()=>status)
+    assert.equal(await drain(db,send,line=>lines.push(line)),true)
+    assert.deepEqual([db.stats().pending,db.stats().rejected,db.stats().delivered],[0,1,0])
+    assert.deepEqual(db.refusal('zalo:1'),{status,at:NOW})
+    t.mock.timers.tick(24*3600000)
+    assert.equal(await drain(db,send,line=>lines.push(line)),true)
+    assert.deepEqual(calls,['1'])
+    assert.deepEqual(lines,['Gateway refused an event: HTTP '+status])
+  })
+}
+
+for (const [name,answer] of [...TRANSIENT.map(status=>['HTTP '+status,status]),
+  ['a broken network',TypeError('fetch failed')],['a timeout',new DOMException('fixture','TimeoutError')]]) {
+  test(name+': repeated with a growing pause, never lost, delivery error raised',async t=>{
+    const db=queue(t,['1']), {send,calls}=gateway(()=>answer)
+    for (const wait of [3000,6000,12000,24000,48000,96000,192000,300000,300000]) {
+      assert.equal(await drain(db,send),false)
+      t.mock.timers.tick(wait-1)
+      assert.equal(await drain(db,send),true) // not due yet: nothing is sent
+      t.mock.timers.tick(1)
+    }
+    assert.equal(calls.length,9)
+    assert.deepEqual([db.stats().pending,db.stats().rejected,db.refusal('zalo:1')],[1,0,undefined])
+    const ok=gateway(()=>200)
+    assert.equal(await drain(db,ok.send),true)
+    assert.deepEqual([db.stats().pending,db.stats().delivered],[0,1])
+  })
+}
+
+test('a refused and a delayed event do not hold up the rest of the line',async t=>{
+  const db=queue(t,['1','2','3','4']), answers={1:422,2:503,3:200,4:200}
+  const {send,calls}=gateway(id=>answers[id])
+  assert.equal(await drain(db,send,()=>{}),false)
+  assert.deepEqual(calls,['1','2','3','4'])
+  assert.deepEqual([db.stats().pending,db.stats().rejected,db.stats().delivered],[1,1,2])
+  answers[2]=200
+  t.mock.timers.tick(3000)
+  assert.equal(await drain(db,send,()=>{}),true)
+  assert.deepEqual(calls,['1','2','3','4','2'])
+  assert.deepEqual([db.stats().pending,db.stats().rejected,db.stats().delivered],[0,1,3])
+})
+
+test('the status counts refusals apart and keeps the error flag for faults only',async t=>{
+  const {db,receiver,apis}=await link(t)
+  apis[0].listener.emit('message',direct(1))
+  apis[0].listener.emit('message',direct(2))
+  await settle()
+  let answer=422
+  const send=e=>deliver(e,async()=>new Response(null,{status:answer}))
+  const pass=async()=>receiver.deliveryError(!(await drain(db,send,()=>{})))
+  await pass()
+  let status=receiver.status()
+  assert.deepEqual([status.rejected,status.pending,status.delivery_error],[2,0,false])
+  apis[0].listener.emit('message',direct(3))
+  await settle()
+  answer=500
+  await pass()
+  status=receiver.status()
+  assert.deepEqual([status.rejected,status.pending,status.delivery_error],[2,1,true])
+})
+
+test('a refused event survives a restart encrypted and stays out of the line',async t=>{
+  const folder=mkdtempSync(join(tmpdir(),'zalo-refused-')), path=join(folder,'t.sqlite'), key=randomBytes(32)
+  t.after(()=>rmSync(folder,{recursive:true,force:true}))
+  let db=queue(t,['1'],path,key)
+  await drain(db,gateway(()=>422).send,()=>{})
+  db.close()
+  assert.equal(readFileSync(path).toString('latin1').includes('fixture-text'),false)
+  db=store(path,key)
+  assert.deepEqual([db.stats().rejected,db.stats().delivered,db.next()],[1,0,undefined])
+  assert.deepEqual(db.refusal('zalo:1'),{status:422,at:NOW})
+  db.close()
 })
