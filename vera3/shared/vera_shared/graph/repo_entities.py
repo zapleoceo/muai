@@ -98,7 +98,7 @@ async def upsert_entity_linked(
     `new` — не нашли никого, создали.
 
     Слияние уже существующих сущностей здесь НЕ делается: это отдельная,
-    разрушительная операция (`graph.dedup.merge_entities`) и решать её должен
+    разрушительная операция (`merge_actions.apply_merge`) и решать её должен
     владелец, а не ингестор.
     """
     known = [(s, i) for s, i in known_as if s and i and (s, i) != (source, identifier)]

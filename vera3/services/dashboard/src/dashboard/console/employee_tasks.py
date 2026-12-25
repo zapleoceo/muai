@@ -14,6 +14,7 @@ from vera_shared.llm.agent_registry import TEMPLATES
 from vera_shared.llm.broker_client import BrokerCallFailed, chat_async_via_broker
 from vera_shared.llm.employee_roles import ROLES, role_for_tool
 from vera_shared.redact_view import redact_view
+from vera_shared.search_client import SEARCH_TIMEOUT_S
 from vera_shared.voice_help.quick_route import QUICK_DECLINE
 
 from dashboard.console.studio_team import state
@@ -79,7 +80,7 @@ async def _choose(job: Assignment) -> tuple[str, str]:
 async def _execute(tool: str, task: str) -> str:
     if tool in {"draft", "translate"}:
         return await _generate(tool, task)
-    async with httpx.AsyncClient(timeout=80) as client:
+    async with httpx.AsyncClient(timeout=SEARCH_TIMEOUT_S) as client:
         result = await client.post(f"{_SEARCH_URL}/search", headers={"X-Internal-Secret": _INTERNAL_SECRET},
                                    json={"q": task, "use_agent": tool == "agent-loop", "quick": tool == "search-quick"})
         result.raise_for_status()

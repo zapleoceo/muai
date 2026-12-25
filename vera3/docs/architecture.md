@@ -195,7 +195,8 @@ events LEFT JOIN event_embeddings`, скоринг, кэш самоописан�
 |---|---|
 | `app.py` | только маршрут: секрет → `run_search` → ответ; `InvalidSearchFilters` → 422 |
 | `search_service.py` | ветки `/search`: `try_report` (точный помесячный отчёт по чату), точные id событий, цитата, время, эмбеддинг; `link_scope` проверяет фильтр до тяжёлой выборки; при точном запросе без точного попадания — честный отказ вместо синтеза по шуму. `run_search` — вся маршрутизация вопроса |
-| `models.py` | `SearchQuery` / `AnswerResponse` / `SearchResult` |
+| `models.py` | `SearchQuery` / `AnswerResponse` / `SearchResult`; остаток общего срока запроса |
+| `disconnect.py` | клиент ушёл — отмена работы над его запросом (`cancel_on_disconnect`, маршрут `search_route`) |
 | `retrieval.py` | `fetch_candidates()` — ОДНА форма запроса и явные режимы (`project`/`fts`/`time`/`vector`/`recent`) вместо шести копий |
 | `ann.py` | смысловые кандидаты из всего корпуса: HNSW по битам → точный пересчёт по halfvec, объединение с основным режимом (`fetch_ann_rows`, `merge_candidates`); включается только при валидном индексе — см. `brain.md`, «pgvector и смысловой поиск» |
 | `scoring.py` | `row_similarity()` (косинус из БД `vec_sim`; без него 0), `score_rows()` |
@@ -302,8 +303,8 @@ Postgres считает частью запроса, поэтому `lock_s` б�
 
 ## Self-healing
 
-- `vera3-monitor.sh` (cron `*/5`) — 11 dimensions, alerts to TG with
-  state-file throttle. See `deploy-ops.md`.
+- `vera3-monitor.sh` (cron `*/5`) — technical alerts go to the Office, the owner
+  gets only what needs him (`monitor-notifications.md`). See `deploy-ops.md`.
 - `vera3-prune` — docker housekeeping.
 - Each service has `restart: unless-stopped`.
 - `usage_log` is append-only — never lost.

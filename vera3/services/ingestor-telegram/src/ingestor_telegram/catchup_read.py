@@ -4,19 +4,22 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections import deque
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Collection
 from datetime import datetime
 from typing import Any
 
 from telethon.errors import (
+    ChannelBannedError,
+    ChannelIdInvalidError,
     ChannelInvalidError,
     ChannelPrivateError,
+    ChannelPublicGroupNaError,
+    ChatAdminRequiredError,
     ChatForbiddenError,
     ChatIdInvalidError,
     FloodPremiumWaitError,
     FloodWaitError,
     PeerIdInvalidError,
-    UserBannedInChannelError,
 )
 from vera_shared.ingest_policy import is_ignored_chat
 
@@ -30,10 +33,13 @@ CHUNK = 200
 PAUSE_S = 1.0
 #: Dialogs come newest first, but a pinned or a drafted one can stand above its date.
 STALE_STREAK = 20
+PROBES = 3
 SERVICE_CHAT = 777000
-#: The owner is out of the chat or it no longer exists. Every other refusal may pass.
-CLOSED = (ChannelInvalidError, ChannelPrivateError, ChatForbiddenError, ChatIdInvalidError,
-          PeerIdInvalidError, UserBannedInChannelError)
+#: Reading is refused for good: no such chat, or the owner has no access to it. A refusal to write
+#: (UserBannedInChannelError) is not here. What is missing here only lags, nothing is lost.
+CLOSED = (ChannelBannedError, ChannelIdInvalidError, ChannelInvalidError, ChannelPrivateError,
+          ChannelPublicGroupNaError, ChatAdminRequiredError, ChatForbiddenError, ChatIdInvalidError,
+          PeerIdInvalidError)
 
 Save = Callable[[Any], Awaitable[bool]]
 
@@ -65,10 +71,24 @@ async def _read_chunk(client: Any, dialog: Any, floor: datetime, after: int) -> 
         dialog.input_entity, limit=CHUNK, reverse=True, wait_time=PAUSE_S, **start)]
 
 
-async def _without_stored_top(slot_id: str, dialogs: list[Any]) -> list[Any]:
-    tops = {d.id: telegram_event_key(slot_id, d.id, d.message.id) for d in dialogs if d.message}
-    known = await known_keys(list(tops.values()))
-    return [d for d in dialogs if tops.get(d.id) not in known]
+async def telegram_answers(client: Any, failed: Collection[int]) -> bool:
+    """Whether the history of some other chat can be read now, even with nothing new in it."""
+    others = []
+    try:
+        async for dialog in client.iter_dialogs():
+            if dialog.id not in failed:
+                others.append(dialog)
+                if len(others) == PROBES:
+                    break
+    except Exception:  # noqa: BLE001 — Telegram itself does not answer
+        return False
+    for dialog in others:
+        try:
+            async for _ in client.iter_messages(dialog.input_entity, limit=1):
+                return True
+        except Exception as exc:  # noqa: BLE001 — not a proof, try the next chat
+            log.info("Telegram probe of chat %s failed (%s)", dialog.id, type(exc).__name__)
+    return False
 
 
 class ChatsUnread(Exception):
@@ -79,31 +99,32 @@ class ChatsUnread(Exception):
         self.reasons = reasons
 
 
-async def _save_unknown(slot_id: str, chat_id: int, batch: list[Any], save: Save) -> int:
+async def _save_unknown(slot_id: str, chat_id: int, batch: list[Any], floor: datetime, save: Save) -> int:
+    # The date is checked here too: history older than the floor must never be stored as new.
     # A live connection does not deliver service messages (joined, pinned) either.
-    by_key = {telegram_event_key(slot_id, chat_id, m.id): m for m in batch if not getattr(m, "action", None)}
+    by_key = {telegram_event_key(slot_id, chat_id, m.id): m for m in batch
+              if m.date.replace(tzinfo=None) >= floor and not getattr(m, "action", None)}
     known = await known_keys(list(by_key))
     return sum([bool(await save(message)) for key, message in by_key.items() if key not in known])
 
 
 async def read_missed(client: Any, slot_id: str, floors: Callable[[int], datetime | None], floor: datetime,
-                      save: Save, done: set[int], *, sweep: bool = False) -> int:
+                      save: Save, done: set[int]) -> int:
     """Read every chat active since `floor` and not in `done`; the number of stored messages.
 
-    `floors` gives the moment to read a chat from, None to leave it alone. A sweep opens only
-    chats whose newest message is unknown. A closed chat is dropped. Any other failure of a
+    `floors` gives the moment to read a chat from, None to leave it alone. A stored newest
+    message proves nothing about those before it, so every active chat is read. A closed chat is dropped. Any other failure of a
     chat lets the rest finish and is raised at the end. A broken connection is raised at once.
     """
     dialogs = [d for d in await active_dialogs(client, floor) if d.id not in done
                and (start := floors(d.id)) and d.date.replace(tzinfo=None) >= start]
-    if sweep:
-        dialogs = await _without_stored_top(slot_id, dialogs)
     queue = deque((dialog, 0) for dialog in dialogs)
     stored, failed = 0, {}
     while queue:
         dialog, after = queue.popleft()
+        start = floors(dialog.id) or floor
         try:
-            batch = await _read_chunk(client, dialog, floors(dialog.id) or floor, after)
+            batch = await _read_chunk(client, dialog, start, after)
         except (FloodWaitError, FloodPremiumWaitError) as exc:
             log.warning("Telegram catch-up told to wait %d s", exc.seconds)
             queue.appendleft((dialog, after))
@@ -118,7 +139,7 @@ async def read_missed(client: Any, slot_id: str, floors: Callable[[int], datetim
             log.warning("Telegram catch-up: chat %s not read (%s)", dialog.id, type(exc).__name__)
             failed[dialog.id] = type(exc).__name__
         else:
-            stored += await _save_unknown(slot_id, dialog.id, batch, save)
+            stored += await _save_unknown(slot_id, dialog.id, batch, start, save)
             if len(batch) >= CHUNK:
                 queue.append((dialog, batch[-1].id))
             else:

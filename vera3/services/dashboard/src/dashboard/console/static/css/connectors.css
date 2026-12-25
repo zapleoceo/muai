@@ -74,3 +74,5 @@
   .connector-page .connector-grid article { padding: 12px; }
   .connector-page .connector-form input { max-width: 100%; min-width: 0; }
 }
+.connections-top { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; margin-bottom: var(--space-4); }
+.ov .connections-top h3 { margin: 0; font-size: var(--fs-m); color: var(--muted); font-weight: var(--fw-medium); }

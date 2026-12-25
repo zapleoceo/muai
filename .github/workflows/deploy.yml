@@ -118,7 +118,7 @@ jobs:
           echo "Diff base: $BASE → $CI_HEAD (event: $CI_EVENT)"
           CHANGED="$(git diff --name-only --no-renames "$BASE" "$CI_HEAD" -- \
             .github/workflows/deploy.yml vera3/scripts/ci_install.sh \
-            vera3/scripts/vera3-monitor.sh 'vera3/tests/unit/test_monitor*.py')"
+            'vera3/scripts/vera3-monitor*.sh' 'vera3/tests/unit/test_monitor*.py')"
           if [ -n "$CHANGED" ]; then
             echo "monitor=true" >> "$GITHUB_OUTPUT"
           fi

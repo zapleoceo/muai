@@ -6,6 +6,7 @@
 """
 from __future__ import annotations
 
+import logging
 import os
 import re
 import secrets
@@ -14,6 +15,7 @@ from html import escape
 
 from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
+from sqlalchemy.exc import SQLAlchemyError
 
 from dashboard.auth import (
     OWNER_ID,
@@ -22,9 +24,10 @@ from dashboard.auth import (
     sign,
     verify_telegram_auth,
 )
-from dashboard.console import session
+from dashboard.console import session, sso_repo
 
 router = APIRouter()
+log = logging.getLogger(__name__)
 TG_NONCE_COOKIE = "vera3_console_tg"
 DASHBOARD_CODE_TTL_S = 60
 # куда мост может вести на дашборде: страницы подключения источников и главная
@@ -78,20 +81,43 @@ def widget_page() -> HTMLResponse:
     return resp
 
 
-@router.get("/console/auth/tg", response_model=None)
-async def console_tg_login(request: Request) -> Response:
-    """Возврат виджета: подпись Telegram и владелец → сессия пульта, host-only cookie."""
-    if not is_direct_host(request):
-        return JSONResponse({"error": "not found"}, status_code=404)
+async def _login_refusal(request: Request) -> tuple[str, int] | None:
+    """Почему вход не принят (текст и код ответа) или None; принятая подпись гасится."""
     fields = dict(request.query_params)
     state = fields.pop("state", "")
     nonce = request.cookies.get(TG_NONCE_COOKIE)
     if not nonce or not session.is_state(state) or not secrets.compare_digest(
             session.state_of(nonce), state):
-        return JSONResponse({"error": "login attempt not started in this browser"}, status_code=403)
+        return "login attempt not started in this browser", 403
     user_id = verify_telegram_auth(fields)
     if user_id is None or user_id != OWNER_ID:
-        return JSONResponse({"error": "forbidden"}, status_code=403)
+        return "forbidden", 403
+    try:
+        first = await sso_repo.redeem_signature(fields["hash"])
+    except (SQLAlchemyError, OSError):
+        log.exception("telegram login redemption failed")
+        return "login unavailable", 503
+    return None if first else ("login already used", 403)
+
+
+async def _signed_in(request: Request) -> bool:
+    return await session.active_session(request.cookies.get(session.CONSOLE_COOKIE)) is not None
+
+
+@router.get("/console/auth/tg", response_model=None)
+async def console_tg_login(request: Request) -> Response:
+    """Возврат виджета: подпись Telegram и владелец → сессия пульта, host-only cookie."""
+    if not is_direct_host(request):
+        return JSONResponse({"error": "not found"}, status_code=404)
+    if (refusal := await _login_refusal(request)) is not None:
+        message, status = refusal
+        # обновление страницы после входа: работает уже выданная сессия, новая не выдаётся
+        try:
+            if await _signed_in(request):
+                return RedirectResponse("/", status_code=303)
+        except session.SessionCheckUnavailable:
+            message, status = "login check unavailable", 503
+        return JSONResponse({"error": message}, status_code=status)
     resp = RedirectResponse("/", status_code=303)
     session.set_session(resp)
     resp.delete_cookie(TG_NONCE_COOKIE, path="/")
@@ -105,7 +131,7 @@ async def console_dashboard_login(request: Request, next: str = "/") -> Response
     Нужен, когда виджет живёт только на my.zapleo.com: страницам `/sources/.../connect` и
     OAuth на dima.veranda.my тоже нужна сессия дашборда."""
     try:
-        signed_in = await session.active_session(request.cookies.get(session.CONSOLE_COOKIE)) is not None
+        signed_in = await _signed_in(request)
     except session.SessionCheckUnavailable:
         return JSONResponse({"error": "login check unavailable"}, status_code=503)
     if not signed_in:

@@ -17,21 +17,36 @@ import logging
 import re
 import time
 
+from vera_shared.llm.broker_errors import LOCAL_POOL, NETWORK, UNREACHABLE
+
 log = logging.getLogger(__name__)
 
 OUTAGE_THRESHOLD = 3
 BASE_PAUSE_S = 30.0
 MAX_PAUSE_S = 300.0
 
-_OUTAGE_MESSAGE = re.compile(r"broker (?:poll )?5\d\d\b|broker network")
+_SERVER_MESSAGE = re.compile(r"broker (?:poll )?5\d\d\b")
+_OUTAGE_MESSAGE = re.compile(_SERVER_MESSAGE.pattern + "|broker network")
 
 _failures = 0
 _level = 0
 _open_until = 0.0
 
 
-def is_outage_error(message: str) -> bool:
+def is_outage_error(message: str, *, code: str | None = None, status: int | None = None) -> bool:
+    """Сбой самого Брокера: обрыв связи или HTTP 5xx. Сначала код и статус ответа, текст — запасной путь."""
+    if code in (NETWORK, UNREACHABLE):
+        return True
+    if code == LOCAL_POOL:
+        return False
+    if status is not None:
+        return status >= 500
     return bool(_OUTAGE_MESSAGE.search(message or ""))
+
+
+def is_server_error(message: str) -> bool:
+    """Брокер ответил 5xx, то есть он на связи. Сеть сюда не входит."""
+    return bool(_SERVER_MESSAGE.search(message or ""))
 
 
 def pause_for(level: int) -> float:
