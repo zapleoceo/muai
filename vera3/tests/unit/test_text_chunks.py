@@ -166,7 +166,7 @@ async def test_claude_session_keeps_summary_past_8000():
         turn_count = 3
 
     sess = _Sess()
-    with patch("gateway.claude_session_repo.get_session", lambda: sess):
+    with patch("vera_shared.ingest.writer.get_session", lambda: sess):
         await cs.store_summary(_Row(), _LONG, {})
     body = sess.params["content_text"]
     assert len(body) > 8000 and "ПОСЛЕДНИЙ-ШАГ" in body
@@ -185,7 +185,7 @@ async def test_voice_keeps_summary_past_8000():
     sess = _Sess()
     with patch.object(fold_mod, "chat_async",
                       AsyncMock(return_value=(json.dumps(_LONG), {}))), \
-         patch("gateway.voice.get_session", lambda: sess), \
+         patch("vera_shared.ingest.writer.get_session", lambda: sess), \
          patch("gateway.voice.find_voice_event", AsyncMock(return_value=None)), \
          patch("gateway.voice.check_internal_secret", lambda s: None):
         await v.ingest_voice_session(body, x_internal_secret="ok")
