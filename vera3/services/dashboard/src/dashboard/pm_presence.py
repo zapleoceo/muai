@@ -27,6 +27,7 @@ from vera_shared.room.messages import add_message
 from vera_shared.room.personal import PERMANENT_NAMES
 from vera_shared.room.review_guard import under_review
 from vera_shared.room.task_attention import attention_map
+from vera_shared.room.task_status import FINAL_STATUSES
 from vera_shared.timeutil import utc_naive_now
 from vera_shared.voice_help.attest_state import attestation_for
 
@@ -167,7 +168,7 @@ async def _ask(db, client, reg, seen, now, key=None):
 def _has_work():
     # Taskless polling must never bypass a pause, review, owner wait or a live task binding.
     return exists().where(
-        Task.room == office_room(), Task.status.not_in(("done", "cancelled")),
+        Task.room == office_room(), Task.status.not_in(FINAL_STATUSES),
         Task.lease_holder == Instance.principal,
         or_(Task.holder_instance == Instance.instance_id,
             and_(Task.holder_instance.is_(None), Task.holder_session.is_not(None),

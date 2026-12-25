@@ -15,10 +15,10 @@ from vera_shared.room.question_view import load_questions, question_dict
 from vera_shared.room.questions import QuestionNotFound, QuestionState
 from vera_shared.room.source_kind import HUMAN
 from vera_shared.room.task_events import record_event
+from vera_shared.room.task_status import FINAL_STATUSES
 from vera_shared.room.tasks import StaleLease, TaskBusy, TaskNotFound, _locked, task_dict
 from vera_shared.timeutil import utc_naive_now
 
-FINAL_STATUSES = ("done", "cancelled")
 OWNER_AGENT = "owner"
 MAX_REASON = 2000
 
