@@ -80,6 +80,7 @@ async def _merge(s: AsyncSession, keep_id: int, drop_ids: list[int],
     for drop in drops:
         await s.delete(drop)
     await s.flush()
+    await rec.finish(s)
     return report
 
 

@@ -3,7 +3,7 @@
 Три вида следов, и этого хватает на любую таблицу:
 
 * `moved`   — строка осталась, но поменяла внешний ключ (колонка и старое значение);
-* `updated` — строка-победитель получила новые поля при склейке дубля (старые поля);
+* `updated` — строка-победитель получила новые поля при склейке дубля (`before` и `after`);
 * `deleted` — строка удалена целиком (вся строка, чтобы вставить обратно с тем же id).
 
 `event_links` — производные связи с событиями, перешедшие к победителю: только ключи.
@@ -14,6 +14,8 @@ from collections.abc import Iterable
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
+from sqlalchemy import inspect
+from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import DeclarativeBase
 
 from vera_shared.graph.merge_codec import row_dict
@@ -63,6 +65,7 @@ class Recorder:
     def __init__(self, report: MergeReport) -> None:
         self.report = report
         self._updated: set[tuple[str, Any]] = set()
+        self._rows: list[tuple[dict[str, Any], DeclarativeBase]] = []
 
     def moved(self, row: DeclarativeBase, column: str, old: Any) -> None:
         pk = _pk(row)
@@ -99,7 +102,16 @@ class Recorder:
         if marker in self._updated:
             return
         self._updated.add(marker)
-        self.report.updated.append({
+        entry = {
             "table": row.__tablename__, "pk": pk, "pk_value": getattr(row, pk),
             "before": {k: v for k, v in row_dict(row).items() if k in set(fields)},
-        })
+        }
+        self.report.updated.append(entry)
+        self._rows.append((entry, row))
+
+    async def finish(self, s: AsyncSession) -> None:
+        """Записать `after`: по нему откат отличит свою правку от более поздней."""
+        for entry, row in self._rows:
+            if inspect(row).persistent:
+                await s.refresh(row)
+                entry["after"] = {k: v for k, v in row_dict(row).items() if k in entry["before"]}

@@ -25,6 +25,7 @@ from vera_shared.graph.guess_handover import hand_over, waiting_guesses
 from vera_shared.graph.merge_actions import apply_merge, settled_pairs
 from vera_shared.graph.merge_errors import MergeError
 from vera_shared.graph.merge_guard import MergeBlocked, merge_blockers
+from vera_shared.graph.outside_refs import referenced_outside
 
 log = logging.getLogger(__name__)
 
@@ -40,13 +41,10 @@ class Pair:
     reason: str
 
 
-def _different_accounts(a: Ent, b: Ent) -> bool:
-    """@username переходит из рук в руки: разные номера Telegram — разные владельцы имени."""
-    for prefix in ("user:", "chat:"):
-        ours, theirs = ({i for i in e.identifiers("telegram") if i.startswith(prefix)} for e in (a, b))
-        if ours and theirs and not ours & theirs:
-            return True
-    return False
+def _telegram_ids(e: Ent) -> set[str]:
+    """Номера Telegram сущности: из алиасов и `attributes.tg_id`, без приставки каналов `-100`."""
+    raw = [i.partition(":")[2] for i in e.identifiers("telegram")] + [e.tg_id or ""]
+    return {n for n in (i.removeprefix("-100").lstrip("-") for i in raw) if n.isdigit()}
 
 
 def _pair(kind: str, ents: list[Ent], reason: str) -> Pair:
@@ -61,14 +59,18 @@ def find_pairs(snap: Snapshot, emails: list[dict], usernames: list[dict],
     for kind, groups in (("email", emails), ("username", usernames)):
         for group in groups:
             ents = [snap.entities[c["id"]] for c in group["candidates"] if c["id"] in snap.entities]
-            if len(ents) != 2 or group["size"] != 2:
+            if kind == "username":   # ник переходит из рук в руки, доказательство — общий номер
+                ents = [e for e in ents if _telegram_ids(e)]
+            elif group["size"] != 2:
+                continue
+            if len(ents) != 2:
                 continue
             a, b = ents
             if kind == "email":
                 if org_domain(group["email"]) and name_key(a.name) and name_key(a.name) == name_key(b.name):
                     found.append(_pair(kind, ents, "один рабочий email и одно имя"))
-            elif not _different_accounts(a, b):
-                found.append(_pair(kind, ents, "один @username"))
+            elif _telegram_ids(a) & _telegram_ids(b):
+                found.append(_pair(kind, ents, "один @username и один номер Telegram"))
     # Случай 1 (только имя) доказательством не считается, это догадка.
     found += [Pair("telegram", a["keep"], a["drop"][0], a["reason"])
               for a in (*detect_placeholders(snap), *detect_migrated_chats(snap))
@@ -84,20 +86,29 @@ def find_pairs(snap: Snapshot, emails: list[dict], usernames: list[dict],
     return out
 
 
-async def _split_protected(pairs: list[Pair]) -> tuple[list[Pair], int]:
+async def _split(pairs: list[Pair]) -> tuple[list[Pair], int, int]:
+    """(можно слить, под защитой, на удаляемую карточку ссылаются вне графа)."""
+    free: list[Pair] = []
+    protected = referenced = 0
     async with get_session() as s:
-        free = [p for p in pairs if not await merge_blockers(s, [p.keep, p.drop])]
-    return free, len(pairs) - len(free)
+        for pair in pairs:
+            if await merge_blockers(s, [pair.keep, pair.drop]):
+                protected += 1
+            elif await referenced_outside(s, pair.drop):
+                referenced += 1
+            else:
+                free.append(pair)
+    return free, protected, referenced
 
 
 async def run(apply: bool = False, limit: int = MAX_PER_PASS) -> dict[str, Any]:
     """Один проход. Без `apply` считает и ничего не пишет. В отчёте нет имён."""
-    pairs, protected = await _split_protected(find_pairs(
+    pairs, protected, referenced = await _split(find_pairs(
         await load_snapshot(), await find_email_collisions(), await find_alias_collisions(),
         await settled_pairs()))
     report: dict[str, Any] = {
         "applied": apply, "would_merge": len(pairs), "by_kind": dict(Counter(p.kind for p in pairs)),
-        "protected": protected, "limit": limit, "guesses": len(await waiting_guesses()),
+        "protected": protected, "referenced": referenced, "limit": limit, "guesses": len(await waiting_guesses()),
         "audit_ids": [], "failed": 0, "guess_task": None}
     if not apply:
         return report

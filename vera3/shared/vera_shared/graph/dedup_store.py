@@ -35,9 +35,11 @@ async def load_entity_names() -> list[tuple[int, str]]:
 async def load_entity_handles(
     session_factory: Callable[[], AbstractAsyncContextManager[AsyncSession]] = get_session,
 ) -> list[dict]:
+    """Только сущности Telegram: в другой сети тот же ник бывает у другого человека."""
     async with session_factory() as s:
         return [dict(r) for r in (await s.execute(text(
-            "SELECT id, name, type, attributes FROM entities"
+            "SELECT id, name, type, attributes FROM entities e WHERE EXISTS (SELECT 1 "
+            "FROM entity_aliases a WHERE a.entity_id = e.id AND a.source = 'telegram')"
         ))).mappings().all()]
 
 

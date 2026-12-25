@@ -5,7 +5,7 @@ from datetime import datetime
 
 import pytest
 from dashboard import duplicates_repo
-from sqlalchemy import select
+from sqlalchemy import select, text
 from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow
 from vera_shared.db.models_graph import (
@@ -13,6 +13,7 @@ from vera_shared.db.models_graph import (
     EntityRow,
     RelationshipRow,
 )
+from vera_shared.db.models_inbox import InboxItemRow
 from vera_shared.db.models_links import (
     EntityNicknameRow,
     EventEntityRow,
@@ -21,8 +22,9 @@ from vera_shared.db.models_links import (
 from vera_shared.db.models_mcp import McpAuditRow
 from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.graph import auto_merge, collisions, guess_handover
+from vera_shared.graph.merge_actions import apply_merge
 from vera_shared.graph.suggestions import propose_merge, reject_pair
-from vera_shared.journal.undo import undo_entry
+from vera_shared.journal.undo import UndoRefused, undo_entry
 from vera_shared.projects.rules import OWNER_TG_ID
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("sqlite_db")]
@@ -131,8 +133,8 @@ async def test_email_needs_the_same_name_and_a_work_address():
 
 
 async def test_username_pair_merges_into_the_chat_but_not_two_accounts():
-    chat = await add("News", ("telegram", "chat:-100"), type_="channel", username="news")
-    person = await add("news", ("telegram", "user:5"), username="News")
+    chat = await add("News", ("telegram", "chat:777"), type_="channel", username="news", tg_id=777)
+    person = await add("news", ("telegram", "user:777"), username="News", tg_id=777)
     await add("A", ("telegram", "user:6"), username="moved")
     await add("B", ("telegram", "user:7"), username="moved")
     report = await auto_merge.run(apply=True)
@@ -181,3 +183,76 @@ async def test_guesses_go_to_one_office_card_and_leave_the_owner_queue():
         [card] = (await s.execute(select(RoomTaskRow))).scalars().all()
     assert card.task_id == task_id and card.personal
     assert f"{a}, {b}" in card.next_action and "Testov" not in card.next_action
+
+
+async def test_the_same_username_in_another_network_is_another_person():
+    await add("Anna", ("telegram", "user:5"), username="anna", tg_id=5)
+    await add("Anna Other", ("instagram", "user:77"), username="anna")
+    assert (await auto_merge.run())["would_merge"] == 0
+    assert await duplicates_repo.load_queue() == []
+
+
+async def test_a_person_whose_username_went_to_a_channel_is_not_merged_into_it():
+    await add("News", ("telegram", "chat:100"), type_="channel", username="news", tg_id=100)
+    await add("Ivan", ("telegram", "user:5"), username="news", tg_id=5)
+    assert (await auto_merge.run())["would_merge"] == 0
+
+
+async def attributes(entity_id: int) -> dict:
+    async with get_session() as s:
+        return dict((await s.get(EntityRow, entity_id)).attributes)
+
+
+async def test_undo_waits_for_the_later_merge_and_then_restores_both():
+    keep = await add("K", email="k@corp.example")
+    first, second = await add("A", phone="1"), await add("B", title="dev")
+    one = await apply_merge(keep, [first], "x", "test")
+    two = await apply_merge(keep, [second], "x", "test")
+    with pytest.raises(UndoRefused, match="сначала отмените более позднее слияние"):
+        await undo(one["audit_id"])
+    assert await alive() == {keep}
+    await undo(two["audit_id"])
+    await undo(one["audit_id"])
+    assert await alive() == {keep, first, second}
+    assert await attributes(keep) == {"email": "k@corp.example"}
+
+
+async def test_undo_keeps_edits_made_after_the_merge():
+    keep, drop, other = await add("K", city="old"), await add("D", phone="1", title="dev"), await add("X")
+    async with get_session() as s:
+        s.add_all([RelationshipRow(subject_entity_id=keep, predicate="friend_of", object_entity_id=other,
+                                   confidence=0.5),
+                   RelationshipRow(subject_entity_id=drop, predicate="friend_of", object_entity_id=other,
+                                   confidence=0.9),
+                   VoiceSpeakerMapRow(kind="voiceprint", key="vp-1", entity_id=drop)])
+    done = await apply_merge(keep, [drop], "x", "test")
+    async with get_session() as s:
+        row = await s.get(EntityRow, keep)
+        row.attributes = {**row.attributes, "phone": "2", "city": "new", "note": "added"}
+        [edge] = (await s.execute(select(RelationshipRow))).scalars().all()
+        edge.fact = "поправлено"
+        (await s.execute(select(VoiceSpeakerMapRow))).scalar_one().entity_id = other
+    await undo(done["audit_id"])
+    assert await attributes(keep) == {"phone": "2", "city": "new", "note": "added"}
+    assert await attributes(drop) == {"phone": "1", "title": "dev"}
+    async with get_session() as s:
+        edge = (await s.execute(select(RelationshipRow).where(
+            RelationshipRow.subject_entity_id == keep))).scalar_one()
+        assert (edge.fact, edge.confidence) == ("поправлено", 0.5)
+        assert (await s.execute(select(VoiceSpeakerMapRow))).scalar_one().entity_id == other
+
+
+@pytest.mark.parametrize("table", ["knowledge_facts", "fin_parties", "inbox_items"])
+async def test_a_card_referenced_outside_the_graph_is_not_merged_away(table):
+    _, drop = await twins(1)
+    async with get_session() as s:
+        if table == "inbox_items":
+            s.add(InboxItemRow(source_kind="event", source_ref="1", counterparty_entity_id=drop))
+        else:
+            await s.execute(text(f"CREATE TABLE {table} (entity_id {'TEXT' if table == 'knowledge_facts' else 'BIGINT'})"))
+            await s.execute(text(f"INSERT INTO {table} VALUES (:v)"),
+                            {"v": f"entity:{drop}" if table == "knowledge_facts" else drop})
+    before = await alive()
+    report = await auto_merge.run(apply=True)
+    assert (report["would_merge"], report["referenced"]) == (0, 1)
+    assert await alive() == before
