@@ -14,6 +14,7 @@ from dashboard.console.areas import area_of, load_rules
 from dashboard.console.office_telemetry_snapshot import Snapshots
 from dashboard.console.queue_filter import canonical_project
 from dashboard.console.waits import item_stages
+from dashboard.office_voice_delivery import CHECK
 from fastapi import HTTPException
 from sqlalchemy import event
 from sqlalchemy.engine import Engine
@@ -125,6 +126,41 @@ async def test_queue_and_stuck_do_not_build_the_archive(sqlite_db, monkeypatch):
     items = [*tabs["me"], *tabs["work"]]
     groups = [g for _, g in stuck.assign(items, NOW, await item_stages(items, NOW))]
     assert {g.key: g.count for g in view.areas["all"].groups if g.count} == {g: groups.count(g) for g in set(groups)}
+
+
+async def _deliver(monkeypatch, keys: list[str]) -> None:
+    found = {("main", key) for key in keys}
+
+    async def delivery(_s, rows, _now):
+        return {k: CHECK for k in ((r.room, r.task_id) for r in rows) if k in found}
+
+    monkeypatch.setattr(tasks_service, "load_voice_delivery", delivery)
+    monkeypatch.setattr(tasks_service.tasks_repo, "closed_times", AsyncMock(return_value=dict.fromkeys(found, NOW)))
+
+
+async def test_delivering_cards_outside_the_archive_do_not_shrink_its_count(sqlite_db, monkeypatch):
+    async with sqlite_db() as s:
+        s.add_all([_card(f"day-{n}", "done", timedelta(minutes=n)) for n in range(6)])
+    monkeypatch.setattr(tasks_service.tasks_repo, "CLOSED_LIMIT", 4)
+    await _deliver(monkeypatch, ["day-1", "day-5"])
+    view = await queue_view.queue_view("done", NOW)
+    assert view.counts["done"] == 3                # 4 последних закрытия без доставляемой day-1
+
+
+async def test_card_closed_during_the_request_waits_for_its_delivery(sqlite_db, monkeypatch):
+    async with sqlite_db() as s:
+        s.add(_card("ahead", "done", timedelta(seconds=-5)))
+    await _deliver(monkeypatch, ["ahead"])
+    view = await queue_view.queue_view("done", NOW)
+    assert (view.items, view.counts["done"], view.counts["work"]) == ([], 0, 1)
+
+
+async def test_stuck_keeps_the_priority_order_of_equal_cards(sqlite_db):
+    async with sqlite_db() as s:
+        s.add_all([_card(f"open-{n}", "open", timedelta(hours=1), priority=3 - n) for n in range(4)])
+    tabs = await tasks_service.load_tabs(NOW)
+    assert ([i.row.task_id for i in await tasks_service.load_open(NOW)]
+            == [i.row.task_id for i in [*tabs["me"], *tabs["work"]]] == ["open-3", "open-2", "open-1", "open-0"])
 
 
 async def test_write_checks_the_card_with_one_query(sqlite_db):

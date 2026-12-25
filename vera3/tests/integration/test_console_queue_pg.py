@@ -1,12 +1,14 @@
 """Очередь пульта на живом Postgres: фильтр в SQL и проверка карточки по ключу."""
 from __future__ import annotations
 
+import json
 import os
 from datetime import timedelta
 
 import pytest
 import pytest_asyncio
-from sqlalchemy import text
+from sqlalchemy import event, text
+from sqlalchemy.engine import Engine
 from vera_shared.timeutil import utc_naive_now
 
 TEST_DB_URL = os.environ.get("TEST_DATABASE_URL", "postgresql+asyncpg://vera:test@localhost:5433/vera_test")
@@ -65,6 +67,29 @@ async def test_queue_filters_in_postgres(pg_db):
     assert sorted(both) == ["open-other", "open-vera"]
 
 
+async def _plans(db, call) -> list[str]:
+    """Планы тех запросов к карточкам, которые на самом деле отправил `call`."""
+    sent = []
+
+    def keep(_conn, _cursor, statement, parameters, *_):
+        if "FROM room_tasks" in statement:
+            sent.append((statement, parameters))
+
+    event.listen(Engine, "after_cursor_execute", keep)
+    try:
+        await call()
+    finally:
+        event.remove(Engine, "after_cursor_execute", keep)
+    plans = []
+    async with db() as s:
+        await s.execute(text("SET LOCAL enable_seqscan = off"))
+        conn = await s.connection()
+        for statement, parameters in sent:
+            rows = await conn.exec_driver_sql(f"EXPLAIN (ANALYZE, FORMAT JSON) {statement}", parameters)
+            plans.append(json.dumps(rows.scalar_one()))
+    return plans
+
+
 @pytest.mark.asyncio
 async def test_card_check_reads_only_the_primary_key(pg_db):
     from dashboard.tasks_service import task_exists
@@ -72,8 +97,19 @@ async def test_card_check_reads_only_the_primary_key(pg_db):
     await _seed(pg_db, utc_naive_now())
     assert await task_exists("main", "open-vera")
     assert not await task_exists("other", "open-vera")
-    async with pg_db() as s:
-        await s.execute(text("SET LOCAL enable_seqscan = off"))
-        plan = "\n".join(await s.scalars(text(
-            "EXPLAIN SELECT 1 FROM room_tasks WHERE room = 'main' AND task_id = 'open-vera'")))
+    [plan] = await _plans(pg_db, lambda: task_exists("main", "open-vera"))
     assert "room_tasks_pkey" in plan
+
+
+@pytest.mark.asyncio
+async def test_plans_of_the_queue_queries(pg_db, monkeypatch):
+    from dashboard import tasks_repo
+    from dashboard.console.queue_view import queue_view
+
+    now = utc_naive_now()
+    await _seed(pg_db, now)
+    monkeypatch.setattr(tasks_repo, "CLOSED_LIMIT", 1)
+    plans = await _plans(pg_db, lambda: queue_view("done", now, project="vera", ignore_project_case=True))
+    assert sum('"Limit"' in plan for plan in plans) == 2      # число архива и его страница
+    assert len(plans) > 2                                     # открытые карточки архив не читают
+    assert await _plans(pg_db, lambda: queue_view("work", now, "personal"))

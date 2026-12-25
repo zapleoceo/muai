@@ -49,8 +49,10 @@ async def board_rows(s: AsyncSession, since: datetime, *, predicate=True) -> lis
     return list(await s.scalars(q))
 
 
-async def count_archive(s: AsyncSession, *, predicate=True) -> int:
-    return (await s.scalar(select(func.count()).select_from(RoomTaskRow).where(_in_archive(), predicate))) or 0
+async def count_archive(s: AsyncSession, *, skip: Sequence[tuple[str, str]] = (), predicate=True) -> int:
+    t = RoomTaskRow
+    return (await s.scalar(select(func.count()).select_from(t).where(
+        _in_archive(), tuple_(t.room, t.task_id).notin_(skip), predicate))) or 0
 
 
 async def archive_rows(s: AsyncSession, now: datetime, since: datetime, limit: int, *,
