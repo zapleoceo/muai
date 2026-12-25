@@ -30,8 +30,7 @@ def model(monkeypatch):
     call = AsyncMock(side_effect=answer)
     monkeypatch.setattr(employee_tasks, "chat_async_via_broker", call)
     call.gate = gate
-    yield call
-    assignments._live.clear()
+    return call
 
 
 async def _settle():
@@ -103,9 +102,10 @@ async def test_restart_is_not_running_forever(sqlite_db, model):
 
 
 async def test_deadline_and_failures_are_explained(sqlite_db, model, monkeypatch):
-    monkeypatch.setattr(employee_tasks, "WAIT_S", 0.05)
     async with client(console_app()) as owner:
-        late = await owner.post(URL, json=JOB)
+        with monkeypatch.context() as short:  # only this call waits for the deadline
+            short.setattr(employee_tasks, "WAIT_S", 0.05)
+            late = await owner.post(URL, json=JOB)
         assert late.status_code == 503 and "не ответил за" in late.json()["detail"]
         model.side_effect = ValueError("private text")
         broken = await owner.post(URL, json=JOB)

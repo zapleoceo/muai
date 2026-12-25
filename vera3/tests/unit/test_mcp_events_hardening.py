@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from contextlib import nullcontext
 from datetime import timedelta
 
 import httpx
@@ -54,10 +55,10 @@ def receiver(monkeypatch, sqlite_db):
     return fake
 
 
-async def subscribe(fake: FakeReceiver, **params) -> dict:
+async def subscribe(fake: FakeReceiver, client: httpx.AsyncClient | None = None, **params) -> dict:
     p = subscribe_params(fake.secret)
     p.update(params)
-    async with open_client() as c:
+    async with nullcontext(client) if client else open_client() as c:
         return await rpc(c, "claude", "events/subscribe", p)
 
 
@@ -187,9 +188,10 @@ async def test_prune_outbox_only_old_terminal_rows(receiver):
 
 
 async def test_slow_endpoint_does_not_stall_others(receiver, monkeypatch):
-    for n in range(8):
-        await subscribe(receiver, arguments={"room": "main", "task_id": f"T{n}"})
-        await open_task(f"T{n}")
+    async with open_client() as client:
+        for n in range(8):
+            await subscribe(receiver, client, arguments={"room": "main", "task_id": f"T{n}"})
+            await open_task(f"T{n}")
     done: list[int] = []
     running = peak = 0
 

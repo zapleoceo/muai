@@ -21,7 +21,7 @@ from ingestor_gmail.html_text import (  # noqa: E402
 )
 from ingestor_gmail.poller import _extract_text  # noqa: E402
 
-JIRA_FROM = '"Igor Gladkyi (JIRA)" <jira@itstep.atlassian.net>'
+JIRA_FROM = '"Igor Ploskyi (JIRA)" <jira@itstep.atlassian.net>'
 R = '<span class="diff-removed">'
 A = '<span class="diff-added">'
 

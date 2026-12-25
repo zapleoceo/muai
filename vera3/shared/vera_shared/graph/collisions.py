@@ -7,9 +7,9 @@
 
 Откуда берутся. `upsert_entity` заводит НОВУЮ сущность, если своего алиаса ещё
 нет, поэтому до появления `upsert_entity_linked` человек множился по записи на
-канал. Замер 2026-08-26: Igor Nerozya, Olga Kryachko, Ruslan Kovtiukh —
+канал. Замер 2026-08-26: Igor Burozya, Olga Smyachko, Ruslan Kolpiukh —
 по две сущности (gmail + slack) с буквально одинаковым адресом
-`*@itstep.org`; Yevhenii Pavlenko — три.
+`*@itstep.org`; Yevhenii Vishnenko — три.
 
 Претендовать на адрес можно двумя способами, и оба считаются:
 

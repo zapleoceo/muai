@@ -35,3 +35,6 @@
 ## Проверки
 
 `tests/unit/test_console_dashboard.py` (правило, права, пустые данные, очистка ошибок), `tests/unit/test_console_dashboard_browser.py` (плитка, лимиты, лента событий).
+Стоимость чтения (Пульт, этап 6): `tests/unit/test_console_queue_cost.py` — очередь и «Застряли» не собирают архив, ответ
+тот же, что при всех карточках в памяти; `tests/integration/test_console_queue_pg.py` — на живом Postgres фильтр идёт в SQL,
+проверка карточки читает только первичный ключ, открытые карточки архив не читают.

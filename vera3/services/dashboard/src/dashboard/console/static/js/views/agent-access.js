@@ -4,6 +4,7 @@ import { box, button, h, input, stamp, sub, toast } from "../kit.js";
 import { patchChildren } from "../patch.js";
 import { GROUPS, accessModel, accessOf, hasAccess, missing } from "./agent-access-model.js";
 import { accessRow, confirmAll, pickList, stateTag, warnBroad } from "./agent-access-parts.js";
+import { accessLog } from "./agent-access-log.js";
 import { agentForm, rotateHubToken } from "./vera-hub-edit.js";
 
 const READ_MS = 15000, WRITE_MS = 25000;
@@ -21,9 +22,10 @@ export function agentAccessView(host, ctx) {
   const list = h("nav", {class:"aa-list"});
   const detail = h("section", {class:"aa-detail", "aria-label":"Права"});
   const warning = h("p", {class:"note", role:"status", hidden:true});
+  const log = accessLog();
   const root = h("div", {class:"page vera-page aa-page", "data-hub-live":""}, h("h1", {}, "Доступ агентов"),
     sub("Переключатель сразу меняет право на сервере."), box("aa-tools", modes, search), warning,
-    box("aa-columns", list, detail));
+    box("aa-columns", list, detail), log.node);
 
   const subject = () => model?.subjects.find(row => row.key === chosen.agents);
   const connector = () => model?.connectors.find(row => row.id === chosen.connectors);
@@ -59,6 +61,7 @@ export function agentAccessView(host, ctx) {
         : "Сервер не подтвердил изменение.");
     }
     busy = false;
+    void log.refresh();
     if (fresh?.client && !wanted) {
       model.subjects = model.subjects.map(row => row.key === "client:" + fresh.client.id ? {...row, ...fresh.client} : row);
       paint();
@@ -201,9 +204,9 @@ export function agentAccessView(host, ctx) {
   }
 
   search.oninput = paint;
-  root.addEventListener("hubchange", () => reload());
+  root.addEventListener("hubchange", () => { void reload(); void log.refresh(); });
   host.replaceChildren(root);
   paint();
   void aim(ctx.params ?? {});
-  return {refresh:() => reload(), aim};
+  return {refresh:() => Promise.all([reload(), log.refresh()]), aim};
 }
