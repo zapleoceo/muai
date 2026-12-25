@@ -7,6 +7,9 @@ RUN pip install --no-cache-dir /tmp/shared && rm -rf /tmp/shared
 COPY services/dispatcher/ /tmp/dispatcher/
 RUN pip install --no-cache-dir /tmp/dispatcher && rm -rf /tmp/dispatcher
 COPY services/dashboard/pyproject.toml ./
+# Правила триажа из кода пульт показывает только для чтения (prompt_code_rules.py).
+COPY services/brain-triage/ /tmp/brain-triage/
+RUN pip install --no-cache-dir --no-deps /tmp/brain-triage && rm -rf /tmp/brain-triage
 COPY services/dashboard/src/ ./src/
 RUN pip install --no-cache-dir -e .
 EXPOSE 8000

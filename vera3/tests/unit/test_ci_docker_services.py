@@ -15,7 +15,7 @@ VERA = Path(__file__).resolve().parents[2]
 PLANNER = VERA / "scripts" / "ci_docker_services.py"
 select = runpy.run_path(str(PLANNER))["_selected_services"]
 early = runpy.run_path(str(PLANNER))["_early_build_needed"]
-SERVICES = {"dashboard", "dispatcher", "gateway", "ingestor-whatsapp", "ingestor-zalo"}
+SERVICES = {"brain-triage", "dashboard", "dispatcher", "gateway", "ingestor-whatsapp", "ingestor-zalo"}
 
 
 @pytest.mark.parametrize(("paths", "expected"), [
@@ -33,6 +33,7 @@ SERVICES = {"dashboard", "dispatcher", "gateway", "ingestor-whatsapp", "ingestor
         {"dashboard", "dispatcher"},
     ),
     (["vera3/services/dispatcher/src/server_dispatcher/decide.py"], {"dashboard", "dispatcher"}),
+    (["vera3/services/brain-triage/src/brain_triage/prompts.py"], {"brain-triage", "dashboard"}),
     (["vera3/services/ingestor-whatsapp/package-lock.json"], {"ingestor-whatsapp"}),
     (["vera3/services/ingestor-zalo/client.mjs"], {"ingestor-zalo"}),
     (["vera3/shared/pyproject.toml"], SERVICES - {"ingestor-whatsapp", "ingestor-zalo"}),

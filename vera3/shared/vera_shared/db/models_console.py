@@ -1,4 +1,5 @@
-"""Таблицы пульта: вход (072), секреты (078), отзывы входа (081), Студия (084), настройки (100)."""
+"""Таблицы пульта: вход (072), секреты (078), отзывы входа (081), Студия (084), настройки (100),
+история промптов (142)."""
 from __future__ import annotations
 
 from datetime import datetime
@@ -58,6 +59,20 @@ class ConsoleStudioItemRow(Base):
     kind: Mapped[str] = mapped_column(String(32), primary_key=True)
     id: Mapped[str] = mapped_column(String(128), primary_key=True)
     body: Mapped[dict[str, Any]] = mapped_column(JsonType, nullable=False)
+
+
+class ConsolePromptHistoryRow(Base):
+    """Версия промпта Пульта (миграция 142); base — отпечаток шаблона кода, от которого её правили."""
+    __tablename__ = "console_prompt_history"
+
+    kind: Mapped[str] = mapped_column(String(32), primary_key=True)
+    id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    version: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=False)
+    prompt: Mapped[str] = mapped_column(Text, nullable=False)
+    base: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    template: Mapped[str | None] = mapped_column(Text, nullable=True)
+    action: Mapped[str] = mapped_column(String(8), nullable=False)
+    at: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=func.now())
 
 
 class ConsolePrefRow(Base):
