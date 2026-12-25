@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -13,7 +14,7 @@ from dashboard.duplicates_repo import QueueItem
 from sqlalchemy import select
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_graph import EntityRow, MergeSuggestionRow
-from vera_shared.graph import repo
+from vera_shared.graph import merge_outside, repo, unmerge
 from vera_shared.graph.avatars import upsert_avatar
 from vera_shared.graph.suggestions import propose_merge
 from wiki_kit import add_facts
@@ -200,3 +201,10 @@ async def test_the_console_names_the_reason_when_facts_prevent_a_merge(sqlite_db
                    await owner.post(f"{PREFIX}/people/merge/apply", json={"keep_id": a, "drop_id": b})]
     for answer in answers:
         assert answer.status_code == 409 and "один и тот же факт" in answer.json()["detail"]
+
+
+async def test_the_merge_preview_names_everything_that_moves():
+    """Ключ без подписи пропал бы из предпросмотра, и он сказал бы «ничего, кроме карточки»."""
+    script = (Path(people_edit.__file__).parents[1] / "static/js/views/vera-merge.js").read_text(encoding="utf-8")
+    moving = {t for t in unmerge._TABLES if not t.startswith("pair_role_")} | {*merge_outside._LINKS, "knowledge_facts"}
+    assert [t for t in sorted(moving) if f"{t}_moved:" not in script] == []
