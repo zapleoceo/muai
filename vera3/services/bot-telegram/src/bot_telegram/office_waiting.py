@@ -17,7 +17,7 @@ from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.office.intake_common import office_room
 from vera_shared.office.waiting_cards import NO_QUOTA, WaitingCard, waiting_cards
 from vera_shared.owner_mail import box
-from vera_shared.owner_mail.policy import Topic, may_send
+from vera_shared.owner_mail.policy import Topic, digest_time
 from vera_shared.redact_view import redact_view
 from vera_shared.room.attention import humanize
 from vera_shared.room.office_report import task_link
@@ -82,7 +82,7 @@ async def _announce(now: datetime) -> bool:
         if item is None:
             db.add(Item(kind=KIND, id=room, body={"state": "started", "at": now.isoformat(), "cards": {}}))
             return False
-        if not may_send(Topic.WAITING_CARDS, now):  # composed in the morning, so the list is fresh
+        if not digest_time(now):  # a list on a schedule, composed fresh in the morning
             return False
         general = _general(item.body, now)
         told, cursor = item.body["cards"], "after" if general else "quick_after"

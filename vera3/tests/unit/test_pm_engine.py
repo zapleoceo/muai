@@ -40,7 +40,7 @@ from vera_shared.room.lease_instances import register_instance
 from vera_shared.room.task_card import read_card
 from vera_shared.room.task_events import record_event
 
-pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("owner_awake")]
+pytestmark = pytest.mark.asyncio
 ENDED = ("done", "failed", "cancelled")
 BRIEF = json.dumps({**dict.fromkeys(pm_brief.FIELDS, "Проверить пульт"), "complexity": "standard", "model": "sonnet",
                     "qa_required": True, "decision_reason": "Обычная доработка"})

@@ -22,7 +22,7 @@ from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.room import questions, tasks
 
 URL = os.environ.get("TEST_DATABASE_URL")
-pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("owner_awake"),
+pytestmark = [pytest.mark.asyncio,
               pytest.mark.skipif(not URL, reason="requires local PostgreSQL test database")]
 GATE = 25122026
 SLOW: ContextVar[bool] = ContextVar("slow_bot", default=False)  # one value per task, as in two processes

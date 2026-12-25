@@ -1,7 +1,6 @@
 """One durable pre-Room queue for Office development briefs."""
 from __future__ import annotations
 
-import asyncio
 import hashlib
 import logging
 import re
@@ -36,6 +35,7 @@ from vera_shared.timeutil import utc_naive_now
 from dashboard.console.inbox import delivery, repo, selection
 from dashboard.console.pm_brief import InvalidBrief, brief, messages, old_pm_finishes
 from dashboard.console.studio_team import state as st
+from dashboard.loops import pause
 
 KIND = "office_pm"
 ACTIVE = ("queued", "running", "retry")
@@ -406,7 +406,8 @@ async def loop() -> None:
     while True:
         try:
             if await tick():
+                await pause(0)
                 continue
         except Exception:
             log.exception("Office PM worker unavailable")
-        await asyncio.sleep(5)
+        await pause(5)
