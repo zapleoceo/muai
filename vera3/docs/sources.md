@@ -62,6 +62,32 @@ Each source has its own container and writes to the same `events` table.
 - What it captures: every incoming + outgoing message in every dialog (DM, groups, supergroups, channels where the user is a member).
 - Format: every message saved. Pure-text — as-is. Media — placeholder `[photo]` / `[voice:12s]` / `[video]` / `[sticker:😀]` etc. + `metadata.media_kind` + `media_meta`. Photo/voice/audio get `triage_status='media_pending'` so the media-worker (PR2) can download and run vision/whisper, then move to normal triage.
 - Write path: both `userbot.save_message()` (live) and `backfill.backfill_dialog()` (manual `python -m ingestor_telegram.backfill`) write through `insert_events()` with the shared dedup key `(source, source_event_id)` = `("telegram", "tg:<chat_id>:<msg_id>")`. Until 2026-11 both did check-then-insert (SELECT, then `s.add()`), so a live message and a parallel backfill of the same dialog could race into an `IntegrityError` or a second decision on one trigger (rule 4). The live path skips `sync_message_entities()` when the row already existed; the backfill collects one dialog into a batch and still writes what it read before a mid-dialog failure.
+- **Дочитка и буфер на диске (25.12.2026, Пульт, этап 1)** — модуль
+  `catch_up.py`. Сессия хранится как `StringSession`, а она не помнит
+  состояние обновлений: после рестарта контейнера или переподключения
+  Telegram не досылал пропущенное, и оно терялось.
+  - После **каждого** подключения `listen` запускает `recover_forever`.
+    `catch_up_since` берёт время приёма последнего события аккаунта
+    (`last_received`) минус `TG_CATCHUP_OVERLAP_MIN` (10 мин), но не глубже
+    `TG_CATCHUP_MAX_H` (72 ч; событий в окне нет — от края окна).
+    `catch_up_missed` идёт по диалогам (`TG_CATCHUP_DIALOGS`, 500) с
+    сообщениями новее этой точки и читает в каждом до `TG_CATCHUP_PER_CHAT`
+    (300) сообщений через тот же `save_message`. Дубли отсекает дедуп
+    `insert_events`. Упёрлись в потолок диалога — WARNING в журнале. Простой
+    дольше окна дочиткой не покрывается: это уже бэкфилл.
+  - `CachedMe` — обёртка клиента для дочитки: профиль владельца
+    запрашивается один раз, а не на каждое сообщение.
+  - Живой путь после двух неудачных попыток пишет номер сообщения на диск
+    (`remember_unsaved`): `<TELEGRAM_SESSION_DIR>/pending/<слот>.jsonl`
+    (`pending_dir`, переопределяется `TG_PENDING_DIR`), том
+    `vera3_tg_sessions`. В строке только номер чата, номер сообщения и время,
+    без текста. `drain_unsaved` (`load_unsaved` читает буфер) после дочитки и
+    затем раз в `TG_PENDING_RETRY_S` (60 с) заново читает сообщение из
+    Telegram и сохраняет; удалённое в Telegram уходит из буфера с WARNING.
+    Сбой чтения чата или автора в `save_message` теперь поднимается, а не
+    глушится — иначе сообщение пропадало молча.
+  - Пауза бэкфилла владельца (`is_backfill_paused`) дочитку не
+    останавливает: дочитка — часть живого приёма.
 - Tools server: same container exposes `:8000/tools/*` for the agent loop (`list_dialogs`, `get_participants`, `get_chat_info`, etc.).
 - Avatar backfill: `avatar_backfill.run_avatar_backfill(client)` runs as a slow background task on the same session — downloads entity profile photos (highest-degree first) into `entity_avatars` for the graph/dedup UI. Anti-ban: ~1 photo / `AVATAR_FETCH_INTERVAL_S` (default 4s), backs off on FloodWait, pauses with the owner's backfill switch (`is_backfill_paused`), and marks unresolvable/photoless entities `missing` so they're never retried. Env knobs: `AVATAR_BACKFILL_ENABLED`, `AVATAR_BATCH`, `AVATAR_FETCH_INTERVAL_S`, `AVATAR_IDLE_SLEEP_S`.
 - History backfill: a one-shot queue walked every dialog back to 2025-06-01 (6067 dialogs, ~323k messages), completed 2026-06-29. The `backfill_jobs` queue, its worker, the seeder, and the dashboard `/backfill` page were retired afterwards (migration 009). Live ingestion covers everything since; to backfill again, re-apply migration 007 and restore the worker from git history.
@@ -107,6 +133,31 @@ telegram/slack/trello свои `[:8000]` сохранили: у них до по
   minutes after bootstrap, on worker restart and every six hours thereafter.
   Keep both cursors on errors or truncation. Each run writes at most
   `GMAIL_MAX_PER_RUN` new messages (default 500). A retry skips committed rows.
+- **Карантин битых писем (25.12.2026, Пульт, этап 1).** Раньше исключение
+  разбора одного письма роняло прогон ящика: курсор не двигался, и это письмо
+  при каждом опросе снова останавливало приём всего ящика. Теперь `Sync`
+  ловит сбой `_format_event` (этап `parse`) и отказ базы принять данные
+  письма, `DataError` (этап `insert`), и пишет письмо в `gmail_quarantine`
+  (`GmailQuarantineRow`, миграция 136) через `gmail_store.quarantine_message`:
+  номер ящика, id письма в Gmail, этап, тип ошибки, счётчик `attempts`,
+  первая и последняя встреча. Ни текста, ни темы, ни адресов. Журнал — ERROR
+  с id ящика и письма. Остальные письма и курсор идут дальше. Сбой связи с
+  базой или Gmail в карантин не попадает и, как раньше, держит курсор. Нет
+  таблицы (миграция не накачена) — исходная ошибка поднимается, письмо держит
+  курсор, как до 136: не теряется, но ящик стоит. Само письмо остаётся в Gmail;
+  вернуть его в приём после исправления разбора — по id из карантина.
+  Посмотреть: `SELECT account_id, message_id, stage, reason, attempts,
+  last_seen_at FROM gmail_quarantine ORDER BY last_seen_at DESC;`.
+- **Кодировка части (25.12.2026).** Gmail API отдаёт тело MIME-части в
+  исходной кодировке письма. Раньше всё читалось как UTF-8 с
+  `errors="ignore"`, и письмо в windows-1251 или koi8-r теряло кириллицу
+  целиком. Теперь `message_parse.part_charset` берёт `charset` из
+  `Content-Type` части, а `decode_body` декодирует: заявленная кодировка
+  строго, затем UTF-8 строго, затем с заменой битых байт на «�» (повреждение
+  видно, а не исчезает). Неизвестная кодировка считается неуказанной. NUL
+  убирается из тела и заголовков: PostgreSQL не принимает его ни в тексте, ни
+  в JSONB, и такое письмо не записалось бы вовсе. Уже принятые письма не
+  перечитываются.
 - New event keys include the mailbox scope. Old unscoped IDs still deduplicate
   within their mailbox. Attachment lookup accepts both formats. Backfill uses
   the same keys and does not advance the live cursor.
@@ -469,6 +520,15 @@ FROM sample
 - Бэклог глубже страницы разбирается пагинацией по `next_cursor` в том же
   прогоне, до `SLACK_MAX_PAGES` (20). Не хватило — курсор **не двигается**,
   прогон помечается неполным и добирается в следующий раз.
+- **Ошибка канала не обрывает обход (25.12.2026, Пульт, этап 1).** Раньше
+  исключение из разбора или записи канала (а не из чтения истории) выходило из
+  цикла `poll_once`, и каналы после сломанного не опрашивались — при
+  постоянной ошибке никогда. Теперь `poll_once` зовёт каждый канал через
+  `poll_channel_safely`: сбой пишется ERROR и в `last_error` как
+  `poll_failed: <тип ошибки>`, курсор канала не двигается, обход идёт дальше.
+  То же внутри канала: сбой разбора или записи одного треда в `poll_threads`
+  не мешает остальным тредам, курсор сломанного треда стоит. `SlackAuthError`
+  по-прежнему обрывает прогон: токен общий на весь воркспейс.
 
 ### Треды — обязательная часть, а не тонкость
 
@@ -526,7 +586,7 @@ FROM sample
 | `client.py` | `SlackClient` — только транспорт: токен, ретраи, 429 по `Retry-After`, пагинация. `SlackAuthError` на `invalid_auth`/`token_revoked`/`missing_scope` (ретраить бессмысленно), `SlackApiError` на остальное. Slack отвечает 200 даже на ошибку, поэтому разбирается тело, а не статус |
 | `mapper.py` | `message_to_event()` — упаковка в контракт `events`; `unwrap()` — разметка Slack → текст; `is_noise()` — служебное и ботовое; `parse_ts()` — `ts` → наивный UTC |
 | `store.py` | Состояние обхода: `upsert_conversations()`, `save_cursor()`, `watch_thread()`, `due_threads()`, `save_thread_cursor()`, `save_events()`; `kind_of()` — тип канала |
-| `poller.py` | `poll_conversation()` — прогон по каналу и решение о курсоре; `poll_threads()` — догон ответов в наблюдаемых тредах; `PermalinkBudget`; `bootstrap_ts()`; `main_loop()`. Реэкспортирует имена из трёх модулей ниже |
+| `poller.py` | `poll_conversation()` — прогон по каналу и решение о курсоре; `poll_channel_safely()` — тот же прогон, сбой которого не обрывает обход; `poll_threads()` — догон ответов в наблюдаемых тредах; `PermalinkBudget`; `bootstrap_ts()`; `main_loop()`. Реэкспортирует имена из трёх модулей ниже |
 | `slack_profiles.py` | `Profiles` — кэш профилей (имя плюс email/телефон/должность для связывания каналов) |
 | `slack_events.py` | `events_from()` — сообщения канала → спеки событий плюс permalink в пределах `PermalinkBudget` |
 | `slack_cursor.py` | `newest_ts()`, `skip_unreadable()` — чистые решения о курсоре и нечитаемом канале |

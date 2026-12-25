@@ -32,6 +32,7 @@ from vera_shared.telegram_accounts import (
 from vera_shared.telegram_peer import marked_chat_id, reply_metadata
 from vera_shared.timeutil import utc_naive_now
 
+from ingestor_telegram.catch_up import CachedMe, recover_forever, remember_unsaved
 from ingestor_telegram.entity_sync import sync_message_entities
 from ingestor_telegram.react_private import private_proof
 from ingestor_telegram.tools_http import build_app
@@ -57,13 +58,17 @@ async def load_session_string() -> str:
 
 
 async def save_message(client: TelegramClient, msg, slot: TelegramSlot | None = None) -> None:
-    """Сохранить одно сообщение как event source='telegram'."""
+    """Сохранить одно сообщение как event source='telegram'.
+
+    Сбой чтения чата или автора поднимается наверх, а не глушится: иначе
+    сообщение пропадало молча, а так оно уходит в буфер на диске (`catch_up`).
+    """
     try:
         chat = await msg.get_chat()
         sender = await msg.get_sender()
     except Exception as e:
-        log.warning("get_chat/sender failed: %s", e)
-        return
+        log.warning("get_chat/sender failed: %s", type(e).__name__)
+        raise
 
     # Telegram's service chat can contain account login codes.
     if getattr(sender, "id", None) == 777000 or getattr(chat, "id", None) == 777000:
@@ -277,6 +282,14 @@ class TelegramReceivers:
                     return
                 except Exception as exc:
                     log.warning("Telegram ingest attempt %d failed (%s)", attempt + 1, type(exc).__name__)
+            # Обе попытки не прошли — номер сообщения на диск, запишем позже.
+            remember_unsaved(slot.id, getattr(event, "chat_id", None),
+                             getattr(event.message, "id", None))
+
+        reader = CachedMe(client)
+
+        async def save_caught(msg):
+            await save_message(reader, msg, slot)
 
         try:
             async with asyncio.timeout(45):
@@ -289,6 +302,9 @@ class TelegramReceivers:
                 self.app = build_app(client, media_client=self.media)
                 background.append(asyncio.create_task(run_avatar_backfill(client)))
             background.append(asyncio.create_task(self._heartbeat(slot)))
+            # Дочитка пропущенного и разбор буфера — после КАЖДОГО подключения.
+            background.append(asyncio.create_task(recover_forever(
+                reader, slot.id, telegram_account(slot.id), save_caught)))
             log.info("Telegram listener connected (primary=%s)", slot.id == "primary")
             await client.run_until_disconnected()
         finally:

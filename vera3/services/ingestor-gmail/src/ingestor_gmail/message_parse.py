@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import base64
+import codecs
 import logging
 from datetime import UTC
+from email.message import Message
 from email.utils import getaddresses, parseaddr, parsedate_to_datetime
 from typing import Any
 
@@ -22,6 +24,47 @@ from ingestor_gmail.sender_proof import verified_sender
 log = logging.getLogger("gmail")
 
 
+def part_charset(payload: dict) -> str | None:
+    """Кодировка MIME-части из её `Content-Type` (`charset=`), None — не указана.
+
+    Gmail API отдаёт тело части в исходной кодировке письма, а не в UTF-8.
+    """
+    for header in payload.get("headers") or []:
+        if str(header.get("name", "")).lower() == "content-type":
+            probe = Message()
+            probe["Content-Type"] = str(header.get("value") or "")
+            return probe.get_content_charset()
+    return None
+
+
+def decode_body(raw: bytes, charset: str | None) -> str:
+    """Байты части → текст по заявленной кодировке.
+
+    До 25.12.2026 всё читалось как UTF-8 с `errors="ignore"`: письма в
+    windows-1251, koi8-r и подобных теряли кириллицу целиком. Порядок:
+    заявленная кодировка строго, затем UTF-8 строго, затем заявленная (или
+    UTF-8) с заменой битых байт на «�» — видно, что текст повреждён.
+    Неизвестная кодировка считается неуказанной. NUL убирается: PostgreSQL
+    не принимает его в тексте, и такое письмо не записалось бы вовсе.
+    """
+    known = None
+    if charset:
+        try:
+            known = codecs.lookup(charset).name
+        except LookupError:
+            known = None
+    text = None
+    for codec in dict.fromkeys(c for c in (known, "utf-8") if c):
+        try:
+            text = raw.decode(codec)
+            break
+        except UnicodeDecodeError:
+            continue
+    if text is None:
+        text = raw.decode(known or "utf-8", errors="replace")
+    return text.replace("\x00", "")
+
+
 def _decode_part(payload: dict, message_id: str) -> str | None:
     """Тело MIME-части из base64url; None — часть пустая или не декодируется
     (тогда в журнал уходит id письма, а тело остаётся пустым: событие с
@@ -30,11 +73,12 @@ def _decode_part(payload: dict, message_id: str) -> str | None:
     if not data:
         return None
     try:
-        return base64.urlsafe_b64decode(data + "===").decode("utf-8", errors="ignore")
+        raw = base64.urlsafe_b64decode(data + "===")
     except ValueError as e:
         log.warning("gmail message %s: часть %s не декодируется: %s",
                     message_id or "?", payload.get("mimeType"), e)
         return None
+    return decode_body(raw, part_charset(payload))
 
 
 def _find_diff_html(payload: dict, message_id: str) -> str | None:
@@ -128,7 +172,9 @@ def bulk_markers(headers: dict[str, str], labels: object) -> list[str]:
 
 
 def _format_event(account_email: str, msg: dict) -> dict[str, Any]:
-    headers = {h["name"].lower(): h["value"] for h in msg.get("payload", {}).get("headers", [])}
+    # NUL в заголовке не примут ни текст, ни JSONB PostgreSQL.
+    headers = {h["name"].lower(): str(h["value"]).replace("\x00", "")
+               for h in msg.get("payload", {}).get("headers", [])}
     from_ = headers.get("from", "")
     to_ = headers.get("to", "")
     # Only retain the configured alias from extra envelope headers, not other recipients.

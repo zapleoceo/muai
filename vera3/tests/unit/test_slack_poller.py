@@ -542,3 +542,89 @@ async def test_poll_once_skips_the_unreadable_channel_and_polls_the_rest():
 
     names = [c.args[1].name for c in polled.await_args_list]
     assert names == ["general", "old"], "Slackbot должен быть пропущен, «old» — перепробован"
+
+
+# ─── ошибка канала не обрывает обход ──────────────────────────────────────
+
+
+def _session_for(rows):
+    from unittest.mock import AsyncMock
+    return SimpleNamespace(
+        me_id="U1", account="w/me",
+        connect=AsyncMock(return_value=(
+            SimpleNamespace(list_conversations=AsyncMock(return_value=[])),
+            SimpleNamespace(resolve=AsyncMock(), known={}))),
+        auth_row=None, reset=lambda: None)
+
+
+@pytest.mark.asyncio
+async def test_failing_channel_does_not_stop_the_walk():
+    """До 25.12.2026 исключение из разбора или записи канала выходило из
+    `poll_once`, и каналы после него не опрашивались вовсе."""
+    from unittest.mock import AsyncMock, patch
+
+    rows = [SimpleNamespace(conversation_id=c, name=c, kind="channel",
+                            last_error=None, last_polled_at=None)
+            for c in ("C1", "C2", "C3")]
+    polled: list[str] = []
+
+    async def poll(_client, row, *_a):
+        polled.append(row.name)
+        if row.name == "C2":
+            raise RuntimeError("bad payload")
+        return 1
+
+    cursor = AsyncMock()
+    with patch.object(poller.store, "upsert_conversations", AsyncMock(return_value=rows)), \
+         patch.object(poller.store, "save_cursor", cursor), \
+         patch.object(poller, "poll_conversation", poll), \
+         patch.object(poller.asyncio, "sleep", AsyncMock()):
+        await poller.poll_once(_session_for(rows))
+
+    assert polled == ["C1", "C2", "C3"]
+    # Ошибка записана у канала, курсор не тронут (None — не двигать).
+    cursor.assert_awaited_once_with("C2", None, "poll_failed: RuntimeError")
+
+
+@pytest.mark.asyncio
+async def test_auth_error_in_channel_still_stops_the_walk():
+    from unittest.mock import AsyncMock, patch
+
+    from ingestor_slack import auth as auth_mod
+    from ingestor_slack.client import SlackAuthError
+
+    rows = [SimpleNamespace(conversation_id=c, name=c, kind="channel",
+                            last_error=None, last_polled_at=None) for c in ("C1", "C2")]
+    poll = AsyncMock(side_effect=SlackAuthError("token_revoked"))
+    with patch.object(poller.store, "upsert_conversations", AsyncMock(return_value=rows)), \
+         patch.object(poller, "poll_conversation", poll), \
+         patch.object(auth_mod, "mark_dead", AsyncMock()), \
+         patch.object(poller.asyncio, "sleep", AsyncMock()), \
+         pytest.raises(SlackAuthError):
+        await poller.poll_once(_session_for(rows))
+    assert poll.await_count == 1
+
+
+@pytest.mark.usefixtures("sqlite_db")
+@pytest.mark.asyncio
+async def test_failing_thread_does_not_stop_other_threads(monkeypatch):
+    row = await _conversation(cid="T9", cursor="old")
+    bad_ts, good_ts = _ts(-4000), _ts(-3000)
+    for ts in (bad_ts, good_ts):
+        await store.watch_thread("T9", ts, None, poller.parse_ts(ts))
+    client = _FakeClient(
+        history={"T9": ([], True)},
+        replies={("T9", bad_ts): ([_msg(_ts(-20), "битый")], True),
+                 ("T9", good_ts): ([_msg(_ts(-10), "ответ")], True)})
+    real_events_from = poller._events_from
+
+    async def events_from(messages, *args):
+        if any(m.get("text") == "битый" for m in messages):
+            raise ValueError("bad message")
+        return await real_events_from(messages, *args)
+
+    monkeypatch.setattr(poller, "_events_from", events_from)
+    assert await _run(client, row) == 1
+    cursors = {t.thread_ts: t.last_reply_ts for t in await _watched("T9")}
+    # Сломанный тред курсор не двигает — его ответ заберётся позже.
+    assert cursors == {bad_ts: None, good_ts: _ts(-10)}

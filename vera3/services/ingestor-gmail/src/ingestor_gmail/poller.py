@@ -18,6 +18,7 @@ from datetime import UTC, datetime, timedelta
 from time import monotonic
 
 import httpx
+from sqlalchemy.exc import DataError
 from vera_shared.crypto import decrypt
 from vera_shared.db.engine import init_engine
 from vera_shared.db.models_sources import GmailAccountRow
@@ -43,6 +44,7 @@ from ingestor_gmail.gmail_store import (
     load_pollable_accounts,
     mark_account_failed,
     mark_account_polled,
+    quarantine_message,
     still_current,
 )
 from ingestor_gmail.message_parse import (
@@ -145,8 +147,13 @@ class Sync:
                 return False
             self.next_full = monotonic() + gmail_api.FULL_INTERVAL
             messages = await fetch_full_messages(self.token, [mid])
-            specs = [_format_event(acc.email, m) for m in messages
-                     if not {"SPAM", "TRASH", "DRAFT"}.intersection(m.get("labelIds", []))]
+            try:
+                specs = [_format_event(acc.email, m) for m in messages
+                         if not {"SPAM", "TRASH", "DRAFT"}.intersection(m.get("labelIds") or [])]
+            except Exception as error:  # noqa: BLE001 — битое письмо не держит ящик
+                del messages
+                await self.quarantine(mid, "parse", error)
+                continue
             if specs:
                 await self.add_attachments(messages[0], specs[0])
             del messages  # release MIME parts before fetching another message
@@ -154,12 +161,33 @@ class Sync:
                 continue
             if not await still_current(acc):
                 return False
-            fresh = await insert_events(specs)
+            try:
+                fresh = await insert_events(specs)
+            except DataError as error:
+                # База отвергла сами данные письма; сбой связи сюда не попадает.
+                await self.quarantine(mid, "insert", error)
+                continue
             self.processed += len(specs)
             self.inserted += len(fresh)
             await sync_author_entities(fresh, source="gmail",
                                        author_of=_correspondent_entity_of(acc.email))
         return True
+
+    async def quarantine(self, mid: str, stage: str, error: Exception) -> None:
+        """Битое письмо — в `gmail_quarantine`, приём ящика идёт дальше.
+
+        Нет таблицы или базы — исходная ошибка поднимается, и курсор ящика
+        стоит, как до карантина: письмо задерживается, но не теряется.
+        """
+        reason = type(error).__name__
+        try:
+            await quarantine_message(self.account, mid, stage, reason)
+        except Exception as fault:
+            log.error("Gmail account %s: карантин недоступен (%s), письмо держит курсор",
+                      self.account.id, type(fault).__name__)
+            raise error from None
+        log.error("Gmail account %s: письмо %s в карантине (%s, %s)",
+                  self.account.id, mid, stage, reason)
 
     async def add_attachments(self, msg: dict, spec: dict) -> None:
         """Текст вложений в событие; сбой чтения вложений не мешает сохранить письмо.

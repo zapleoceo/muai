@@ -51,6 +51,7 @@ __all__ = [
     "main_loop",
     "newest_ts",
     "parse_ts",
+    "poll_channel_safely",
     "poll_conversation",
     "poll_once",
     "poll_threads",
@@ -103,25 +104,27 @@ async def poll_threads(client: SlackClient, row: SlackConversationRow,
     for thread in await store.due_threads(
         row.conversation_id, limit=THREADS_PER_RUN, watch_days=THREAD_WATCH_DAYS,
     ):
+        # Сбой разбора или записи одного треда не рвёт остальные: курсор этого
+        # треда не двигается, ответы заберутся в следующий прогон.
         try:
             messages, complete = await client.replies(
                 row.conversation_id, thread.thread_ts,
                 oldest=thread.last_reply_ts, max_pages=MAX_PAGES,
             )
+            # Первый элемент ответа — корневое сообщение; оно уже пришло историей.
+            replies = [m for m in messages if str(m.get("ts")) != thread.thread_ts]
+            fresh = await store.save_events(
+                await _events_from(replies, row, me_id, account, names, client, budget),
+                profiles=names)
+            saved += len(fresh)
+            cursor = newest_ts(replies) if complete else None
+            await store.save_thread_cursor(
+                thread.id, cursor, parse_ts(cursor) if cursor else None)
         except SlackAuthError:
             raise
         except Exception as e:  # noqa: BLE001 — один тред не должен рвать прогон канала
             log.warning("slack/%s: тред %s не забрал: %s", row.name, thread.thread_ts, e)
             continue
-        # Первый элемент ответа — корневое сообщение; оно уже пришло историей.
-        replies = [m for m in messages if str(m.get("ts")) != thread.thread_ts]
-        fresh = await store.save_events(
-            await _events_from(replies, row, me_id, account, names, client, budget),
-            profiles=names)
-        saved += len(fresh)
-        cursor = newest_ts(replies) if complete else None
-        await store.save_thread_cursor(
-            thread.id, cursor, parse_ts(cursor) if cursor else None)
     return saved
 
 
@@ -167,6 +170,33 @@ async def poll_conversation(client: SlackClient, row: SlackConversationRow,
     if saved:
         log.info("slack/%s: %d новых событий", row.name, saved)
     return saved
+
+
+async def poll_channel_safely(client: SlackClient, row: SlackConversationRow,
+                              me_id: str, account: str, names: Profiles,
+                              budget: PermalinkBudget) -> int:
+    """Опрос канала, сбой которого не обрывает обход остальных.
+
+    Раньше исключение из разбора или записи (не из чтения истории) выходило
+    из цикла `poll_once`, и каналы после сломанного не опрашивались до
+    следующего прогона — при постоянной ошибке никогда. Курсор сломанного
+    канала не двигается: сообщения заберутся, когда ошибка уйдёт. Отказ в
+    доступе по-прежнему поднимается — он общий на весь воркспейс.
+    """
+    try:
+        return await poll_conversation(client, row, me_id, account, names, budget)
+    except SlackAuthError:
+        raise
+    except Exception as e:  # noqa: BLE001 — один канал не должен рвать обход
+        log.error("slack/%s: канал пропущен до следующего прогона: %s",
+                  row.name, type(e).__name__)
+        try:
+            await store.save_cursor(row.conversation_id, None,
+                                    f"poll_failed: {type(e).__name__}"[:500])
+        except Exception as mark:  # noqa: BLE001 — отметка вторична, обход важнее
+            log.warning("slack/%s: ошибку канала не записал: %s",
+                        row.name, type(mark).__name__)
+        return 0
 
 
 class _Session:
@@ -216,8 +246,8 @@ async def poll_once(session: _Session) -> None:
                 continue
             if skip_unreadable(row.last_error, row.last_polled_at, utc_naive_now()):
                 continue
-            await poll_conversation(client, row, session.me_id,
-                                    session.account, names, permalink_budget)
+            await poll_channel_safely(client, row, session.me_id,
+                                      session.account, names, permalink_budget)
             await asyncio.sleep(1)
     except SlackAuthError as e:
         # Токен отозван или прав не хватает — гасим строку, чтобы дашборд

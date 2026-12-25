@@ -34,6 +34,29 @@ class GmailAccountRow(Base):
     )
 
 
+class GmailQuarantineRow(Base):
+    """Письмо Gmail, которое приём не смог разобрать или записать (миграция 136).
+
+    Битое письмо раньше роняло прогон ящика целиком: курсор не двигался, и
+    одно письмо навсегда останавливало приём всего ящика. Теперь оно ложится
+    сюда, а приём идёт дальше. Ни текста, ни адресов: только номер письма в
+    Gmail, ящик и тип ошибки. Повторная встреча увеличивает `attempts`.
+    """
+    __tablename__ = "gmail_quarantine"
+    __table_args__ = (
+        UniqueConstraint("account_id", "message_id", name="uq_gmail_quarantine_message"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    account_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    message_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    stage: Mapped[str] = mapped_column(String(16), nullable=False)
+    reason: Mapped[str] = mapped_column(String(255), nullable=False)
+    attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    first_seen_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    last_seen_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+
+
 class TelegramSessionRow(Base):
     """Telegram MTProto session info (one userbot)."""
     __tablename__ = "telegram_sessions"
