@@ -16,6 +16,7 @@ from dashboard.console import actions, prompt_feedback, session, whatsapp
 from dashboard.console.areas import Area
 from dashboard.console.inbox import (
     clarifications,
+    delivery_retry,
     feed,
     flow,
     live_feed,
@@ -36,6 +37,8 @@ router = APIRouter(prefix="/console/api/inbox", dependencies=[Depends(session.re
 router.add_api_route("/clarifications/revisit", reread.revisit_open, methods=["POST"],
                      dependencies=[Depends(actions.require_same_origin)])
 router.add_api_route("/{event_id}/clarification", clarifications.answer, methods=["POST"],
+                     dependencies=[Depends(actions.require_same_origin)])
+router.add_api_route("/delivery/{task_id}/retry", delivery_retry.retry_delivery, methods=["POST"],
                      dependencies=[Depends(actions.require_same_origin)])
 router.add_api_route("/flow", flow.flow_report, methods=["GET"])
 router.add_api_route("/{event_id}/message", message.detail, methods=["GET"])

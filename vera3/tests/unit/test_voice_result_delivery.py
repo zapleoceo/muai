@@ -1,13 +1,12 @@
 """Результат исполнителя срочной задачи → владельцу: один раз, с квитанцией."""
 from __future__ import annotations
 
-import logging
 import re
 from datetime import datetime, timedelta
 from unittest.mock import AsyncMock, patch
 
 import pytest
-from bot_telegram import help_worker, voice_worker
+from bot_telegram import help_worker, result_sender, voice_worker
 from dashboard.console.inbox import markers
 from gateway.voice_command import accept_voice_command
 from vera_shared.db.engine import get_session
@@ -16,6 +15,7 @@ from vera_shared.room import tasks
 from vera_shared.voice_help import delivery_claim, result_state
 from vera_shared.voice_help.preliminary import handoff_text
 from vera_shared.voice_help.result_state import PENDING, RESULT_MAX_ERRORS
+from vera_shared.voice_help.send_policy import REPEAT_NOTE
 from voice_help_kit import (
     INSTRUCTION,
     OWNER,
@@ -38,7 +38,6 @@ def uses_db(test):
 @pytest.fixture(autouse=True)
 def _test_room(monkeypatch):
     monkeypatch.setenv("VOICE_HELP_ROOM", ROOM)
-    monkeypatch.setenv(result_state.SINCE_ENV, "2000-01-01T00:00:00Z")
 
 
 class TelegramBadRequest(Exception):  # имя класса = признак точного отказа Telegram
@@ -174,21 +173,36 @@ async def test_no_receipt_means_not_closed():
     for i in range(1, 4):
         await help_worker.track_help(rec, opened + timedelta(minutes=i))
     row = await queue_row("vc-help1")
-    # пустой message_id — не доказательство недоставки: unknown, без автоповтора
-    assert row.help_state == "result_unknown" and rec.calls == 1
+    # пустой message_id — не доказательство недоставки: один повтор с пометкой, и всё
+    assert row.help_state == "result_unknown" and rec.calls == 2
     assert "result_message_id" not in (row.source or {})
 
 
 @uses_db
-async def test_attempts_are_bounded_and_never_closed_without_receipt():
+async def test_definite_refusals_are_retried_with_growing_pauses_until_a_day_passes():
     opened, _ = await _opened()
     await _finish("итог")
     rec = Flaky(fail=999)
-    for i in range(RESULT_MAX_ERRORS + 3):
-        await help_worker.track_help(rec, opened + timedelta(minutes=1 + i))
-    assert rec.calls == RESULT_MAX_ERRORS
+    for i in range(60):  # десять минут проходов каждые 10 секунд
+        await help_worker.track_help(rec, opened + timedelta(seconds=10 * i))
+    assert rec.calls == 5  # 0, 30 с, 1,5 мин, 3,5 мин, 7,5 мин
     row = await queue_row("vc-help1")
-    assert row.help_state in ("result_error", "result_pending") and not (row.source or {}).get("result_message_id")
+    assert row.help_state == "result_error" and not row.source.get("result_message_id")
+    await help_worker.track_help(rec, opened + timedelta(hours=25))
+    row = await queue_row("vc-help1")
+    assert (rec.calls, row.help_state, row.source["result_review_reason"]) == (5, "result_review", "delivery_expired")
+
+
+@uses_db
+async def test_a_text_telegram_refuses_is_replaced_by_a_short_line():
+    opened, _ = await _opened()
+    await _finish("итог", owner_result="Странный текст.")
+    rec = Flaky(fail=RESULT_MAX_ERRORS)
+    for hour in range(8):
+        await help_worker.track_help(rec, opened + timedelta(hours=hour))
+    [text] = rec.sent
+    assert "Telegram не принял текст итога" in text and "Странный" not in text
+    assert (await queue_row("vc-help1")).help_state == "closed"
 
 
 @uses_db
@@ -206,14 +220,14 @@ async def test_owner_unset_send_raises_fail_closed():
 
 @uses_db
 @pytest.mark.parametrize("note", [None, "   "])
-async def test_empty_result_not_sent_and_closed(note):
+async def test_empty_result_is_told_honestly(note):
     opened, _ = await _opened()
     await _finish(note)
     rec = Recorder()
     await help_worker.track_help(rec, opened + timedelta(minutes=1))
-    assert rec.sent == []
-    row = await queue_row("vc-help1")
-    assert row.help_state == "result_review" and "result_message_id" not in (row.source or {})
+    [plain] = rec.sent
+    assert "закрыта, но ответа исполнитель не оставил" in plain
+    assert (await queue_row("vc-help1")).help_state == "closed"
 
 
 @uses_db
@@ -235,7 +249,7 @@ async def test_secret_is_redacted_in_result():
     rec = Recorder()
     await help_worker.track_help(rec, opened + timedelta(minutes=1))
     assert len(rec.sent) == 1 and "sk-ant-api03" not in rec.sent[0]
-    assert "secret" not in help_worker.result_text("https://user:secret@host/")
+    assert "secret" not in result_sender.result_text("https://user:secret@host/")
 
 
 @uses_db
@@ -279,35 +293,17 @@ async def test_ambiguous_claim_is_never_resent():
 
 
 @uses_db
-async def test_command_before_cutoff_and_unset_env_send_nothing(monkeypatch):
-    opened, _ = await _opened()
-    await _finish("итог")
-    monkeypatch.setenv(result_state.SINCE_ENV, "2999-01-01T00:00:00Z")
-    rec = Recorder()
-    await help_worker.track_help(rec, opened + timedelta(minutes=1))
-    assert rec.sent == [] and (await queue_row("vc-help1")).help_state == "result_review"
-
-
-@uses_db
-async def test_unset_env_disables_feature(monkeypatch):
-    opened, _ = await _opened()
-    await _finish("итог")
-    monkeypatch.delenv(result_state.SINCE_ENV)
-    rec = Recorder()
-    await help_worker.track_help(rec, opened + timedelta(minutes=1))
-    assert rec.sent == [] and (await queue_row("vc-help1")).help_state == "result_review"
-
-
-@uses_db
-async def test_crash_after_send_is_unknown_and_never_resent():
+async def test_crash_after_send_is_repeated_once_with_a_note():
     opened, _ = await _opened()
     await _finish("итог")
     await result_state.move("vc-help1", ("opened",), PENDING, opened)  # упали после намерения
     rec = Recorder()
     await help_worker.track_help(rec, opened + timedelta(minutes=1))
     await help_worker.track_help(rec, opened + timedelta(minutes=2))
-    assert rec.sent == []
-    assert (await queue_row("vc-help1")).help_state == "result_unknown"
+    await help_worker.track_help(rec, opened + timedelta(minutes=3))
+    [plain] = rec.sent
+    assert plain.startswith(REPEAT_NOTE + "✅ ")
+    assert (await queue_row("vc-help1")).help_state == "closed"
 
 
 @uses_db
@@ -326,17 +322,6 @@ async def test_intent_is_committed_before_send():
 
 
 @uses_db
-async def test_results_before_rollout_are_not_resent(monkeypatch):
-    opened, _ = await _opened()
-    await _finish("старый итог")
-    monkeypatch.setenv(result_state.SINCE_ENV, "2999-01-01T00:00:00Z")
-    rec = Recorder()
-    await help_worker.track_help(rec, opened + timedelta(minutes=1))
-    assert rec.sent == []
-    assert (await queue_row("vc-help1")).help_state == "result_review"
-
-
-@uses_db
 async def test_already_closed_row_is_untouched():
     opened, _ = await _opened()
     await _finish("итог")
@@ -349,7 +334,7 @@ async def test_already_closed_row_is_untouched():
 
 def test_result_text_is_bounded():
     from bot_telegram.formatting import TELEGRAM_MAX_CHARS
-    assert len(help_worker.result_text("я" * 9000)) <= TELEGRAM_MAX_CHARS
+    assert len(result_sender.result_text("я" * 9000)) <= TELEGRAM_MAX_CHARS
 
 
 @pytest.mark.parametrize("raw,expected", [
@@ -360,22 +345,6 @@ def test_result_text_is_bounded():
 ])
 def test_parse_since(raw, expected):
     assert result_state.parse_since(raw) == expected
-
-
-@pytest.mark.parametrize("raw,level,text", [
-    (None, logging.INFO, "disabled (VOICE_RESULT_DELIVERY_SINCE not set)"),
-    ("bad", logging.WARNING, "disabled"),
-    ("2026-10-27T20:00:00Z", logging.INFO, "enabled since 2026-10-27T20:00:00"),
-])
-def test_startup_log(monkeypatch, caplog, raw, level, text):
-    if raw is None:
-        monkeypatch.delenv(result_state.SINCE_ENV, raising=False)
-    else:
-        monkeypatch.setenv(result_state.SINCE_ENV, raw)
-    with caplog.at_level(logging.INFO):
-        result_state.log_delivery_mode(logging.getLogger("t"))
-    rec = caplog.records[-1]
-    assert rec.levelno == level and text in rec.getMessage()
 
 
 async def _brain_failed() -> None:
@@ -468,14 +437,14 @@ class ReadTimeout(Exception):
 
 
 @uses_db
-async def test_ambiguous_timeout_on_result_is_unknown_not_retried():
+async def test_ambiguous_timeout_is_repeated_once_and_no_more():
     opened, _ = await _opened()
     await _finish("итог")
     rec = Flaky(fail=99, exc=ReadTimeout)
-    for i in range(1, 4):
+    for i in range(1, 9):
         await help_worker.track_help(rec, opened + timedelta(minutes=i))
     row = await queue_row("vc-help1")
-    assert rec.calls == 1 and row.help_state == "result_unknown"
+    assert rec.calls == 2 and row.help_state == "result_unknown"
     assert row.source["delivery"]["state"] == "unknown"
 
 
@@ -518,17 +487,6 @@ async def test_help_answer_boundary_cannot_send_a_late_brain_final():
     out = Recorder()
     assert await deliver_answer(out, row, answer()) is None
     assert out.sent == [] and "delivery" not in (await queue_row("vc-help1")).source
-
-
-def test_compose_has_result_since_in_bot_telegram_only():
-    from pathlib import Path
-
-    import yaml
-    compose = yaml.safe_load(
-        (Path(__file__).parents[2] / "infra" / "docker-compose.yml").read_text(encoding="utf-8"))
-    holders = [n for n, svc in compose["services"].items()
-               if "VOICE_RESULT_DELIVERY_SINCE" in (svc.get("environment") or {})]
-    assert holders == ["bot-telegram"]
 
 
 async def _set_delivery(state_row_help: str | None = None, **source) -> None:

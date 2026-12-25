@@ -124,7 +124,7 @@ async def test_legacy_question_repaired_once(sqlite_db, case):
         assert receipt["decision"] == "pending" and not receipt.get("dispatcher_reaction")
     elif case == "repaired":
         assert ticket == {**job, "id": "1"} and receipt["answer_unresolved"] and receipt["review"]
-        assert receipt["dispatcher_reaction"] == "needs_owner" and "Создайте карточку вручную" in receipt["reason"]
+        assert receipt["dispatcher_reaction"] == "needs_owner" and "разбирают DOT и Claude Duet" in receipt["reason"]
         assert [item["event_id"] for item in (await recovery.backlog())["items"]] == [1]
         await continuity.restore_pending()
         assert await st.find(jobs.INPUT, "1") == ticket and await st.find(repo.RECEIPT, "1") == receipt
