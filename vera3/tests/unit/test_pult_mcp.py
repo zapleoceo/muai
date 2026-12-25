@@ -1,6 +1,7 @@
 """Owner bearer to signed transport to ordinary console APIs, using SQLite and ASGI."""
 import json
 import secrets
+from contextlib import nullcontext
 from datetime import timedelta
 from unittest.mock import AsyncMock
 
@@ -269,10 +270,11 @@ async def _seat(principal, session):
     return (await register_instance(principal=principal, session=session))["instance"]
 
 
-async def _as(agent, qid, text="Да", instance=None):
-    """Through the hub, which names the agent, or with the shared token of `claude`."""
+async def _as(agent, qid, text="Да", instance=None, client=None):
+    """Through the hub, which names the agent, or with the shared token of `claude`. Building the server takes
+    most of the time, so a test with several calls opens one `client` for them."""
     token, hub = (OWNER_TOKEN, "") if agent == "claude" else (CODEX_TOKEN + "h", agent)
-    async with _open_client() as c:
+    async with nullcontext(client) if client else _open_client() as c:
         return (await _tool(c, "POST tasks/{room}/{task_id}/answer", token=token, hub=hub,
                             path={"room": "main", "task_id": "t"}, body={"qid": qid, "text": text},
                             **({"instance": instance} if instance else {})))["structuredContent"]
@@ -305,10 +307,11 @@ async def test_an_ordinary_agent_does_not_answer_for_the_owner(dashboard, sqlite
 async def test_a_curator_closes_what_only_sounds_like_the_owners(dashboard, sqlite_db, asked, agent, text, by_owner):
     qid = await asked(text)
     instance = await _seat("dot", "DOT") if agent == "dot" else None
-    if agent == "dot":  # a developer on the same account keeps the wide list of words
-        assert (await _as("dot", qid, instance=await _seat("dot", "SintOS")))["status"] == 409
-        assert (await _as("dot", qid))["status"] == 409
-    result = await _as(agent, qid, instance=instance)
+    async with _open_client() as client:
+        if agent == "dot":  # a developer on the same account keeps the wide list of words
+            assert (await _as("dot", qid, instance=await _seat("dot", "SintOS"), client=client))["status"] == 409
+            assert (await _as("dot", qid, client=client))["status"] == 409
+        result = await _as(agent, qid, instance=instance, client=client)
     assert result["ok"] is not by_owner and await _answers(sqlite_db) == ([] if by_owner else [agent])
     async with sqlite_db() as db:
         assert (await db.get(RoomTaskQuestionRow, qid)).status == ("open" if by_owner else "answered")
@@ -334,12 +337,13 @@ async def test_the_author_does_not_answer_himself(dashboard, sqlite_db):
     lease = await tasks.claim(room="main", task_id="t", agent="claude", title="Отчёт", lease_seconds=600, instance=mine)
     qid = (await questions.ask(room="main", task_id="t", agent="claude", fencing_token=lease["fencing_token"],
                                question="Какой формат даты?", instance=mine))["qid"]
-    for instance in (mine, None):
-        result = await _as("claude", qid, instance=instance)
-        assert result["status"] == 409 and "Автор не отвечает" in json.dumps(result, ensure_ascii=False)
     async with _open_client() as c:
+        for instance in (mine, None):
+            result = await _as("claude", qid, instance=instance, client=c)
+            assert result["status"] == 409 and "Автор не отвечает" in json.dumps(result, ensure_ascii=False)
         assert (await _tool(c, "GET agents", instance="made-up~handle"))["isError"]
-    assert (await _as("claude", qid, instance=other))["ok"] and await _answers(sqlite_db) == ["claude"]
+        accepted = await _as("claude", qid, instance=other, client=c)
+    assert accepted["ok"] and await _answers(sqlite_db) == ["claude"]
 
 
 @pytest.mark.asyncio

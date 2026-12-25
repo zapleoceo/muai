@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import ast
 import logging
+import re
+import unicodedata
 from datetime import timedelta
 from pathlib import Path
 
@@ -446,11 +448,7 @@ async def test_no_code_writes_a_holder_past_the_barrier() -> None:
     takes, enters = {}, set()
     root = SHARED.parents[1]
     for path in (*SHARED.rglob("*.py"), *root.glob("services/*/src/**/*.py")):
-        text = path.read_text(encoding="utf-8")
-        # Every name judged below is written in the source as is: a file without any of them is not parsed.
-        if not any(word in text for word in ("lease_holder", "apply_claim", "enter")):
-            continue
-        for fn in _outer_functions(ast.parse(text)):
+        for fn in _outer_functions(_judged(path.read_text(encoding="utf-8"))):
             calls = {node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, "id", "")
                      for node in ast.walk(fn) if isinstance(node, ast.Call)}
             if "enter" in calls:
@@ -466,6 +464,19 @@ async def test_no_code_writes_a_holder_past_the_barrier() -> None:
         ("task_lifecycle.claim", "task_queue.picker", "broker_pickup._take", "accept.office_accept",
          "handoff.accept"), True)
     assert "task_queue.next_task" in enters  # it leases through the picker and has to lock before it reads the visit
+
+
+@pytest.mark.parametrize("write", ["row.lease_holder = name", "row.\uff4cease_holder = name", "apply_cl\uff41im(row)"])
+async def test_a_holder_written_in_lookalike_letters_is_judged_too(write) -> None:
+    """Python reads such letters as the plain ones."""
+    fn, = _outer_functions(_judged(f"def take(row, name):\n    {write}\n"))
+    assert {"lease_holder", "apply_claim"} & {getattr(node, "attr", getattr(node, "id", "")) for node in ast.walk(fn)}
+
+
+def _judged(text: str) -> ast.Module:
+    """The source without parsing it when it has none of the names that decide something in the test above."""
+    named = re.search(r"\b(?:lease_holder|apply_claim|enter)\b", unicodedata.normalize("NFKC", text))
+    return ast.parse(text if named else "")
 
 
 def _outer_functions(node: ast.AST):
