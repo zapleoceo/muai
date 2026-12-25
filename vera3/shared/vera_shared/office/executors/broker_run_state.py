@@ -12,6 +12,7 @@ from vera_shared.office.executors.broker_config import PROVIDERS
 from vera_shared.office.executors.broker_port import TERMINAL_EVENTS, BrokerEvent
 from vera_shared.office.executors.broker_pr import PullRequest, github_repos
 from vera_shared.office.executors.broker_progress import (
+    BASE_MOVED,
     UNCONFIRMED,
     RunOutcome,
     checkpoint_note,
@@ -103,6 +104,12 @@ class ActiveRun:
         return pub
 
     @property
+    def base_moved(self) -> bool:
+        """Продолжить ветку прошлого PR не вышло: следующий прогон начнёт с основной ветки."""
+        return BASE_MOVED in (self.outcome and self.outcome.error_class,
+                              (self.published or {}).get("error_class"))
+
+    @property
     def may_have_branch(self) -> bool:
         pub = self.publication
         return bool(pub and pub.get("branch")) and self.branch_state != "absent"
@@ -182,4 +189,6 @@ def settled(run: ActiveRun, outcome: RunOutcome) -> tuple[str, str]:
     Ветка, которая есть или может быть на GitHub, ждёт человека: повтор сделал бы вторую."""
     note = checkpoint_note(run.run_id, run.after_seq, outcome)
     status = "blocked" if run.may_have_branch else RELEASE_STATUS.get(outcome.kind, "open")
+    if run.base_moved and outcome.kind == "completed":
+        status = "open"
     return status, with_publication(run, outcome.kind, note)

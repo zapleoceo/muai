@@ -17,6 +17,7 @@ from vera_shared.inbox.policy import load_policy
 from vera_shared.office.batch_quota import room_for_new_run
 from vera_shared.office.executors.broker_alerts import alert_stopped
 from vera_shared.office.executors.broker_config import PROVIDERS, BrokerWorker
+from vera_shared.office.executors.broker_continue import continue_previous
 from vera_shared.office.executors.broker_faults import (
     FAULT_LIMIT,
     SUBMIT_DENIED,
@@ -215,6 +216,8 @@ async def submit_run(who: LeaseHolder, w: BrokerWorker, broker: BrokerJobs, task
         if recheck is not None and (
                 why := await recheck(task, project, prior is not None)) is not None:
             return await _no_room(who, run, prior, why)
+        if prior is None and task.rework is not None:  # повтор идёт с той же веткой, что и постановка
+            task = replace(task, rework=await continue_previous(project, task.rework))
         run.rework = task.rework
         await journal(who, run, "submitting")
         placed = True
@@ -223,7 +226,9 @@ async def submit_run(who: LeaseHolder, w: BrokerWorker, broker: BrokerJobs, task
             capability=w.capability, account_id=w.account_id, project_key=project,
             task_id=task.task_id, prompt="\n\n".join(p for p in parts if p),
             idempotency_key=run.key, model=run.pick.launched,
-            publish_message=publish_message(task.task_id)), again=own)
+            publish_message=publish_message(task.task_id),
+            base_branch=run.rework.branch if run.rework else None,
+            base_sha=run.rework.sha if run.rework else None), again=own)
     except (StaleLease, TaskNotFound):
         return "lost", None
     except BrokerRefused as exc:

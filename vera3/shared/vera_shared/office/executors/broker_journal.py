@@ -59,6 +59,8 @@ async def journal(who: LeaseHolder, run: ActiveRun,
         mark["work"] = work
     if state == "settled" and (handed := _handed(run)):
         mark["handed"] = handed
+    if state == "settled" and run.base_moved:
+        mark["base_moved"] = True
     async with get_session() as s:
         await held_row(s, run.room, run.task_id, who.principal, run.fencing, who.instance)
         await record_event(s, room=run.room, task_id=run.task_id, kind="progress",

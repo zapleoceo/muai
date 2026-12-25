@@ -17,8 +17,13 @@ from test_office_broker_executor import (  # noqa: F401
 from test_office_self_pickup_broker import pickup  # noqa: F401
 from vera_mcp import room_task_tools, short_task_tools
 from vera_shared.db.models_room import RoomMessageRow, RoomTaskEventRow, RoomTaskRow
-from vera_shared.office.executors import broker_queue, broker_returns, broker_runs
-from vera_shared.office.executors.broker_pr import PullRequest
+from vera_shared.office.executors import (
+    broker_continue,
+    broker_queue,
+    broker_returns,
+    broker_runs,
+)
+from vera_shared.office.executors.broker_pr import OwnPull, PullRequest
 from vera_shared.office.executors.broker_prompt import PROMPT_MAX, task_prompt
 from vera_shared.office.executors.broker_repo import OfferedTask
 from vera_shared.office.executors.broker_returns import (
@@ -513,3 +518,125 @@ async def test_new_pull_request_is_told_which_one_it_replaces(sqlite_db, pickup,
     broker.emit(run.run_id, "run.completed", final_text="done")
     await ex.tick()
     assert asked == [PR]
+
+
+BRANCH, HEAD = "office/office/run-7", "e" * 40
+NEW_PR = "https://github.com/zapleoceo/muai/pull/900"
+
+
+@pytest.fixture
+def pulls(monkeypatch) -> list[tuple]:
+    """Прошлый PR открыт, его ветка — исполнителя. Список — какие PR просил Офис: (ветка, основа, прежний)."""
+    asked: list[tuple] = []
+
+    async def previous(project, url):
+        assert (project, url) == ("office", PR)
+        return OwnPull(True, BRANCH, HEAD, "master", "c" * 40)
+
+    async def opened(published, base, task_id, replaces):
+        asked.append((published["branch"], base, replaces))
+        return PullRequest(replaces if published["branch"] == BRANCH else NEW_PR)
+
+    async def fine(*_) -> None:
+        return None
+
+    monkeypatch.setattr(broker_continue, "previous_pull", previous)
+    monkeypatch.setattr(broker_runs, "open_pull_request", opened)
+    monkeypatch.setattr(broker_runs, "handover_problem", fine)
+    return asked
+
+
+async def _rework(db) -> tuple:
+    ex, broker = await _submitted_card(db)
+    await _write(db, TAKE, SUBMIT, REJECT, FREE)
+    await ex.tick()
+    return ex, broker
+
+
+async def _note(db) -> tuple[str, str]:
+    async with db() as s:
+        task = await s.get(RoomTaskRow, ("main", "t1"))
+        return task.status, task.note
+
+
+async def test_rework_continues_the_branch_and_updates_its_pull_request(sqlite_db, pickup, pulls) -> None:  # noqa: F811
+    ex, broker = await _rework(sqlite_db)
+    (req,) = broker.submitted
+    assert (req.base_branch, req.base_sha) == (BRANCH, HEAD)
+    assert broker_continue.CONTINUED in req.prompt and broker_returns.FROM_BASE not in req.prompt
+    broker.emit(101, "workspace.ready", project_key="office", head_sha=HEAD, branch=BRANCH)
+    broker.emit(101, "workspace.published", project_key="office", branch=BRANCH, head_sha="d" * 40, files=1)
+    broker.emit(101, "run.completed", final_text="done")
+    await ex.tick()
+    assert pulls == [(BRANCH, BRANCH, PR)]
+    status, note = await _note(sqlite_db)
+    assert status == "blocked" and note.startswith(f"PR {PR}, ветка {BRANCH}, SHA {'d' * 40}")
+    handed = (await _past(sqlite_db)).handed
+    assert (handed.pr, handed.branch, handed.sha) == (PR, BRANCH, "d" * 40)
+
+
+async def test_an_older_broker_still_gets_a_new_pull_request(sqlite_db, pickup, pulls) -> None:  # noqa: F811
+    ex, broker = await _rework(sqlite_db)
+    broker.emit(101, "workspace.ready", project_key="office", head_sha="a" * 40, branch="master")
+    broker.emit(101, "workspace.published", project_key="office", branch="office/office/run-101",
+                head_sha="d" * 40, files=1)
+    broker.emit(101, "run.completed", final_text="done")
+    await ex.tick()
+    assert pulls == [("office/office/run-101", "master", PR)]
+    assert (await _past(sqlite_db)).handed.pr == NEW_PR
+
+
+@pytest.mark.parametrize("at", ["start", "push"])
+async def test_a_moved_branch_gives_one_run_from_the_base(sqlite_db, pickup, pulls, at) -> None:  # noqa: F811
+    """Ветку удалили или сдвинули: доработка не теряется, следующий прогон идёт как раньше, с новым PR."""
+    ex, broker = await _rework(sqlite_db)
+    if at == "start":
+        broker.emit(101, "run.failed", error_class="workspace_base_moved", message=f"{BRANCH} is not on the remote")
+    else:
+        broker.emit(101, "workspace.ready", project_key="office", head_sha=HEAD, branch=BRANCH)
+        broker.emit(101, "workspace.published", project_key="office", branch=None, head_sha=None, files=0,
+                    error_class="workspace_base_moved", message=f"{BRANCH} is not on the remote")
+        broker.emit(101, "run.completed", final_text="done")
+    await ex.tick()
+    status, note = await _note(sqlite_db)
+    assert status == "open" and "начнёт с основной ветки" in note and not pulls
+    async with sqlite_db() as s:  # пауза после временного возврата прошла
+        await s.execute(update(RoomTaskEventRow).values(at=utc_naive_now() - timedelta(minutes=2)))
+        await s.commit()
+    await ex.tick()
+    assert len(broker.submitted) == 2
+    again = broker.submitted[1]
+    assert (again.base_branch, again.base_sha) == (None, None)
+    assert "доработка №1" in again.prompt and broker_returns.FROM_BASE in again.prompt and REVIEW in again.prompt
+    broker.emit(102, "workspace.published", project_key="office", branch="office/office/run-102",
+                head_sha="d" * 40, files=1)
+    broker.emit(102, "run.completed", final_text="done")
+    await ex.tick()
+    assert [(branch, old) for branch, _, old in pulls] == [("office/office/run-102", PR)]
+    assert not (await _past(sqlite_db)).base_moved  # следующая доработка снова продолжит ветку
+
+
+async def test_unclear_submission_repeats_the_same_branch(sqlite_db, pickup, pulls, monkeypatch) -> None:  # noqa: F811
+    """Повтор с тем же ключом: ветка с тех пор ушла вперёд, но задание и коммит остаются прежними."""
+    ex, broker = await _submitted_card(sqlite_db)
+    await _write(sqlite_db, TAKE, SUBMIT, REJECT, FREE)
+    broker.lose_answer = True
+    await ex.tick()
+    broker.lose_answer = False
+
+    async def moved(*_):
+        return OwnPull(True, BRANCH, "f" * 40, "master", "c" * 40)
+
+    monkeypatch.setattr(broker_continue, "previous_pull", moved)
+    await _reopen(sqlite_db)
+    await ex.tick()
+    assert [req.base_sha for req in broker.submitted] == [HEAD]
+    assert [run.run_id for run in ex.runs.values()] == [101]
+
+
+async def test_first_run_of_a_card_names_no_branch(sqlite_db, pickup, pulls) -> None:  # noqa: F811
+    broker = FakeBroker()
+    ex = await _ready(sqlite_db, broker)
+    await open_task(sqlite_db, "t1")
+    await ex.tick()
+    assert [(req.base_branch, req.base_sha) for req in broker.submitted] == [(None, None)]

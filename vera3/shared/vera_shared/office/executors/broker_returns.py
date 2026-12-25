@@ -58,6 +58,11 @@ UNCONFIRMED_LINE = "ОТПРАВКА ПРАВОК НЕ ПОДТВЕРЖДЕНА"
 _HANDED = re.compile(r"(?:PR (\S+), )?ветка (\S+), SHA ([0-9a-f]{40})")
 
 
+FROM_BASE = ("Каталог прогона начат с master, прошлых правок в нём нет: сверь их по PR и перенеси нужное. "
+             "Офис откроет новый PR и сошлётся в нём на прошлый. Если прошлый PR прочитать нельзя, "
+             "напиши об этом в итоге.")
+
+
 @dataclass(frozen=True)
 class Handed:
     """Последняя сданная версия: ветка, её SHA и PR, если его открыли."""
@@ -76,6 +81,9 @@ class Rework:
     brief: str
     remarks: tuple[str, ...] = ()
     replaces: str | None = None  # прежний PR: новый на него сошлётся
+    from_base: bool = False  # прошлая ветка уже изменилась под прогоном: начать с основной
+    branch: str | None = None  # ветка и коммит прежнего PR, с которых прогон продолжает
+    sha: str | None = None
 
 
 @dataclass
@@ -84,7 +92,8 @@ class PickupReturns:
     barred — чей прогон сорвался, by_broker — последнюю версию сдал серверный
     исполнитель, submitted — работа сдана и не возвращена, returned_id — событие последнего возврата,
     rework — доработка открыта и ещё не сдана, reworks — которая она у карточки,
-    remarks — её замечания, handed — последняя сданная версия."""
+    remarks — её замечания, handed — последняя сданная версия,
+    base_moved — ветка прошлого PR изменилась под прогоном этой доработки."""
     codes: dict[int, str] = field(default_factory=dict)
     barred: frozenset[str] = frozenset()
     paused_until: dict[str, datetime] = field(default_factory=dict)
@@ -95,6 +104,7 @@ class PickupReturns:
     reworks: int = 0
     remarks: tuple[str, ...] = ()
     handed: Handed | None = None
+    base_moved: bool = False
 
     @property
     def over_limit(self) -> bool:
@@ -126,12 +136,9 @@ class PickupReturns:
             return None
         past = ("Ветка и PR прошлой сдачи не записаны: сверь сделанное по истории карточки."
                 if self.handed is None else
-                f"Прошлая сдача: {self.handed.line}. Каталог прогона начат с master, прошлых правок "
-                "в нём нет: сверь их по PR и перенеси нужное. Офис откроет новый PR и сошлётся в нём "
-                "на прошлый. Если прошлый PR прочитать нельзя, напиши об этом "
-                "в итоге.")
+                f"Прошлая сдача: {self.handed.line}. {FROM_BASE}")
         return Rework(f"Это доработка №{self.reworks} после проверки. {past}", self.remarks,
-                      self.handed.pr if self.handed else None)
+                      self.handed.pr if self.handed else None, self.base_moved)
 
 
 async def record_return(s: AsyncSession, room: str, task_id: str, principal: str, fencing: int,
@@ -207,11 +214,13 @@ async def pickup_returns(s: AsyncSession, room: str, task_id: str) -> PickupRetu
     def hand_in(version: Handed | None, *, qa: bool) -> None:
         nonlocal in_qa
         past.submitted, past.rework, past.remarks, in_qa = True, False, (), qa
+        past.base_moved = False
         past.handed = version or past.handed
 
     def give_back(remarks: tuple[str, ...], *, again: bool) -> None:
         past.reworks += again
         past.submitted, past.rework, past.returned_id = False, True, event_id
+        past.base_moved = False
         past.remarks = (*past.remarks, *remarks)[-REMARKS_MAX:]
         failed.clear()
 
@@ -229,6 +238,7 @@ async def pickup_returns(s: AsyncSession, room: str, task_id: str) -> PickupRetu
         elif kind == "watchdog_action":
             past.codes[fence] = data["code"]
         elif kind == "progress":
+            past.base_moved = past.base_moved or bool(data["broker_run"].get("base_moved"))
             if (last := _handed_of(data, None)) is not None:
                 settled[fence] = last
         elif kind in _HANDED_IN:
