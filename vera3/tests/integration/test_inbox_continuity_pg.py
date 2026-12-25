@@ -6,7 +6,7 @@ from datetime import timedelta
 
 import pytest
 import pytest_asyncio
-from dashboard.console.inbox import continuity, jobs, recovery, repo
+from dashboard.console.inbox import continuity, jobs, recovery_query, repo
 from dashboard.console.studio_team import state as st
 from sqlalchemy.engine import make_url
 from vera_shared.db.engine import close_engine, get_session, init_engine
@@ -79,7 +79,7 @@ async def test_same_page_as_the_text_join(schema, monkeypatch, name, receipt, an
     cursors = [LOW, -6, -5, 0, 3, continuity.PAGE, FOREIGN, HIGH - 1, HIGH]
     fresh = {after: await _ids(page(after)) for after in cursors}
     # Without the numeric condition this is exactly the previous query.
-    monkeypatch.setattr(recovery, "item_event_id", lambda item: Event.id)
+    monkeypatch.setattr(recovery_query, "item_event_id", lambda item: Event.id)
     assert fresh == {after: await _ids(page(after)) for after in cursors}
     assert fresh == {after: [i for i in expected if i > after][:continuity.PAGE] for after in cursors}
     assert len(fresh[0]) == continuity.PAGE and fresh[HIGH] == []
