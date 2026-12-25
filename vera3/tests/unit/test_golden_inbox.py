@@ -17,7 +17,7 @@ SECRET = [case for case in CASES if case.secret]
 
 
 def _params(cases: list[Case]) -> list:
-    return [pytest.param(case, id=case.id, marks=[pytest.mark.xfail(reason=case.xfail)] if case.xfail else [])
+    return [pytest.param(case, id=case.id, marks=[pytest.mark.xfail(strict=True, raises=AssertionError, reason=case.xfail)] if case.xfail else [])
             for case in cases]
 
 
@@ -65,7 +65,7 @@ async def test_secret_never_reaches_the_journal(sqlite_db, case: Case):
 
 
 @pytest.mark.asyncio
-@pytest.mark.xfail(reason="исправление отдельной правкой после переноса ядра")
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason="исправление отдельной правкой после переноса ядра")
 @pytest.mark.parametrize("fact", ["project", "author"])
 async def test_answer_of_a_helper(sqlite_db, fact: str):
     """The project named in the answer is applied, and the card does not call the helper the owner."""

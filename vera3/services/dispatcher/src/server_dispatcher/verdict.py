@@ -3,11 +3,13 @@ from __future__ import annotations
 
 import json
 import math
+import re
 from dataclasses import dataclass, replace
 from typing import Any
 
 from vera_shared.inbox.contracts import REACTIONS
 from vera_shared.inbox.project_rules import inbox_project_key
+from vera_shared.redact_view import MASK
 
 SUMMARY_CHARS = 300
 REASON_CHARS = 300
@@ -56,6 +58,7 @@ class Verdict:
     valid_confidence: bool = False
     urgent: bool = False  # the owner has to know now, at night too
     agent_instruction: bool = False  # the text tries to command the agent
+    has_code: bool = False  # the message holds a code or a password
 
 
 def _strip_fence(text: str) -> str:
@@ -72,6 +75,36 @@ def _task(value: Any) -> dict[str, str] | None:
     task = {k: str(value[k])[:TASK_FIELD_CHARS] for k in ("title", "project", "type")
             if isinstance(value.get(k), str) and value[k].strip()}
     return task if "title" in task else None
+
+
+_CODE_WORD = r"(?<!\w)(?:код(?:а|у|ом|ы|ов)?|парол\w{1,3}|code|passcode|password|otp|pin)(?!\w)"
+_DIGITS = r"(?<!\d)\d(?:[ -]?\d){3,7}(?!\d)"
+_CODE = re.compile(rf"{_CODE_WORD}\D{{0,40}}({_DIGITS})|({_DIGITS})\D{{0,40}}{_CODE_WORD}", re.I)
+
+
+def cut_codes(verdict: Verdict, source: str) -> Verdict:
+    """The model may repeat a code and forget to say so. Digits next to the word "code" of the input are masked."""
+    codes = {re.sub(r"\D", "", found) for pair in _CODE.findall(source) for found in pair if found}
+    if not codes:
+        return verdict
+    pattern = re.compile("|".join(rf"(?<!\d){'[ -]?'.join(code)}(?!\d)" for code in sorted(codes)))
+
+    def cut(text: str) -> str:
+        return pattern.sub(MASK, text)
+
+    return replace(verdict, summary=cut(verdict.summary), reason=cut(verdict.reason),
+                   question=cut(verdict.question) if verdict.question else verdict.question,
+                   result=cut(verdict.result) if verdict.result else verdict.result,
+                   task={key: cut(text) for key, text in verdict.task.items()} if verdict.task else None)
+
+
+def with_marks(verdict: Verdict, other: Verdict | None) -> Verdict:
+    """What either model noticed stays noticed: a code or an attempt to command the agent."""
+    if other is None:
+        return verdict
+    both = replace(verdict, has_code=verdict.has_code or other.has_code,
+                   agent_instruction=verdict.agent_instruction or other.agent_instruction)
+    return _without_code(both) if both.has_code else both
 
 
 def _without_code(verdict: Verdict) -> Verdict:
@@ -122,5 +155,6 @@ def parse_verdict(text: str) -> Verdict:
         needs_executor=needs if isinstance(needs, bool) else None,
         urgent=data.get("urgent") is True,
         agent_instruction=data.get("agent_instruction") is True,
+        has_code=data.get("has_code") is True,
     )
-    return _without_code(verdict) if data.get("has_code") is True else verdict
+    return _without_code(verdict) if verdict.has_code else verdict

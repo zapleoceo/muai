@@ -19,14 +19,12 @@ def guessed(choice: ProjectChoice) -> bool:
 def apply(result: Row, row: Row, choice: ProjectChoice, decision: Decision) -> Row:
     """Work named in the text gets no card and no question. A threat in it still alarms the owner.
 
-    When the model names no project or is not sure, the word stays the only sign, as it was before."""
+    Only another project named by the model makes it personal: a chat or the first triage may bring a wrong one."""
     if row.get("owner_answer") or not policy.names_work(row):
         return result
     verdict, by = decision.verdict, decision.decided_by
     unsure = by in (*UNSURE, NO_TEXT)
-    hinted = choice.project if guessed(choice) else None
-    if not hinted and (unsure or choice.reason == "unknown_project"):
-        hinted = "itstep"
+    hinted = choice.project if choice.project in JIRA_ONLY else "itstep"
     project = verdict.project if verdict and verdict.project else hinted
     if project not in JIRA_ONLY:
         return {**result, "project": project} if guessed(choice) else result

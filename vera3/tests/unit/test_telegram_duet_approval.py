@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import re
-from datetime import timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -24,9 +24,10 @@ from vera_shared.db import duet_pending
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_duet_pending import DuetPendingSend
 from vera_shared.office.policy.action import Decision
+from vera_shared.owner_mail import policy
 from vera_shared.timeutil import utc_naive_now
 
-pytestmark = pytest.mark.asyncio
+pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("owner_awake")]
 OWNER = 123456
 
 
@@ -282,3 +283,31 @@ async def test_refused_preview_waits_and_is_shown_later(monkeypatch, sqlite_db):
         duet_approval._refused[pending_id] = (1, utc_naive_now())
         await duet_approval.sync(bot, OWNER)
         assert len(bot.sent) == 1 and pending_id not in duet_approval._refused
+
+
+async def test_preview_made_at_night_is_shown_in_the_morning_with_its_full_time(monkeypatch, sqlite_db):
+    monkeypatch.setattr(policy, "MORNING", 8)
+    monkeypatch.setattr(policy, "EVENING", 22)
+    clock = datetime(2026, 12, 22, 16, 0)  # 23:00 for the owner
+    for module in (duet_pending, duet_approval):
+        monkeypatch.setattr(module, "utc_naive_now", lambda: clock)
+    bot = BotDouble()
+    async with in_process_apps(monkeypatch) as apps:
+        pending_id = await prepared(apps, bearer((await connect(apps.public, apps.client_id))["access_token"]))
+        await duet_approval.sync(bot, OWNER)
+        assert not bot.sent
+        clock = datetime(2026, 12, 23, 1, 0)
+        await duet_approval.sync(bot, OWNER)
+        assert len(bot.sent) == 1
+        assert (await duet_pending.get(pending_id)).expires_at == clock + duet_pending.TTL
+
+
+async def test_failed_step_does_not_stop_the_others(monkeypatch, sqlite_db):
+    async def broken(_bot, _owner):
+        raise RuntimeError("synthetic")
+
+    monkeypatch.setattr(duet_approval, "_strike_expired", broken)
+    async with in_process_apps(monkeypatch) as apps:
+        bot = BotDouble()
+        await _prepared_and_shown(apps, bot)
+        assert len(bot.sent) == 1

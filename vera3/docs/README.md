@@ -48,6 +48,7 @@ in the commit message (for cosmetic refactors only).
 | [agent-room.md](./agent-room.md) | Комната агентов: Claude, Codex и другие переписываются и делят задачи (аренда + fencing) через MCP без доступа к памяти |
 | [duet-wake.md](./duet-wake.md) | Связь DOT и Claude Duet без ноутбуков: Вера запускает облачную задачу Duet, когда DOT ждёт ответа |
 | [office-short-tools.md](./office-short-tools.md) | Короткий набор Офиса: 12 инструментов, соответствие прежним именам, кто ещё зовёт прежние |
+| [owner-mail.md](./owner-mail.md) | Сообщения владельцу от бота: сразу, в рабочее окно или в сводке; тихие часы, исходящие, общая пауза Telegram (миграция 144) |
 | [office-outbound.md](./office-outbound.md) | Отправка людям от имени владельца: проверка DOT или Дуэта по карточке владельца, журнал, когда нужна его кнопка |
 | [zalo-personal.md](./zalo-personal.md) | Личный Zalo: вход по QR, риск блокировки, чтение, отправка по проверенной карточке, отключение |
 | [office-guards.md](./office-guards.md) | Офис v2 E7: ограничители off/observe/enforce (по умолчанию observe), журнал «сработал бы», версии настроек с откатом, MCP `office_guard_check`, API пульта `/office/guards` |

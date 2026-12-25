@@ -1,4 +1,4 @@
-"""Single owner sender for verified Office closure reports."""
+"""A closure report that the owner asked for: released by the coordinator, sent as an answer, at once."""
 from __future__ import annotations
 
 import asyncio

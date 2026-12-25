@@ -11,7 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared import flags
 from vera_shared.db.engine import get_session
-from vera_shared.room.office_notice import _report
+from vera_shared.room.office_notice import OPEN_STATES, _report
 from vera_shared.room.office_room_attestation import parse_room_permit
 
 
@@ -89,7 +89,7 @@ async def _write_permit(since: datetime, task_id: str, message_id: str, body: st
         now = (await db.scalar(text("SELECT clock_timestamp()"))).astimezone(UTC)
         ready_and_expired = (row["state"] == "ready" and row["permit_until"] is not None
                              and row["permit_until"] <= now)
-        if (not ready_and_expired and row["state"] not in {"pending", "rejected"}):
+        if (not ready_and_expired and row["state"] not in OPEN_STATES - {"ready"}):
             raise ValueError("closure already permitted or not eligible for retry")
         if (row["attempts"] >= 3 or permit.attempt != row["attempts"] + 1
                 or permit.allow_until <= now):

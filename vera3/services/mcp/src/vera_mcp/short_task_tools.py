@@ -104,7 +104,7 @@ async def task_finish(
     owner_result: Annotated[str | None, Field(max_length=500)] = None,
     note: Annotated[str | None, Field(max_length=4000)] = None,
 ) -> dict[str, Any]:
-    """Отпустить карточку: done готово, open вернуть в очередь, blocked нужна помощь, cancelled отменить с причиной в note. Для done напиши владельцу в owner_result 1–3 простых предложения, доказательства оставь в note."""
+    """Отпустить карточку: done готово, open вернуть в очередь (сданную работу на доработку — с note «Возврат на доработку: …»), blocked нужна помощь, cancelled отменить с причиной в note. Для done напиши владельцу в owner_result 1–3 простых предложения, доказательства оставь в note."""
     if status == "cancelled":
         if not note:
             raise ToolError("Для отмены напиши причину в note.")
@@ -115,7 +115,8 @@ async def task_finish(
                                              owner_result=owner_result, instance=instance)
         except ValueError as exc:  # без текста агент не узнает, что не так с owner_result
             raise ToolError(str(exc)) from exc
-    return {"ok": True, "status": result["task"]["status"], "next": "task_next"}
+    return {"ok": True, "status": result["task"]["status"], **filled({"hint": result.get("hint")}),
+            "next": "task_next"}
 
 
 async def ask_owner(

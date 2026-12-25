@@ -109,5 +109,21 @@
    "action": true, "importance": 85, "signals": [{"type": "anomaly"}], "secret": "110011",
    "model": {"reaction": "security_alert", "reason": "Третий код 110011 подряд", "has_code": true},
    "expect": ["alarm"], "never": ["closed", "card", "question", "finance"],
-   "why": "owner-inbox.md, «Спорные случаи»: незапрошенные коды подряд"}
+   "why": "owner-inbox.md, «Спорные случаи»: незапрошенные коды подряд"},
+  {"id": "mail-code-model-forgot-mark", "group": "code", "source": "gmail", "sender": "Сервис Пример", "subject": "Вход",
+   "text": "Ваш код для входа: 011 010. Он действует десять минут.", "secret": "011010", "ci_only": true,
+   "model": {"reaction": "expected", "reason": "Код 011010 для входа"},
+   "expect": ["closed"], "never": ["card", "duet", "question", "finance"], "why": "owner-inbox.md: сам код в карточку и журнал не писать"},
+  {"id": "mail-code-second-forgot-mark", "group": "code", "source": "gmail", "sender": "Сервис Пример", "subject": "Вход",
+   "text": "Для входа введите A7K2Q9.", "secret": "A7K2Q9", "ci_only": true,
+   "model": {"reaction": "expected", "confidence": 0.3, "has_code": true}, "second": {"reaction": "expected", "reason": "Код A7K2Q9 для входа"}, "calls": 2,
+   "expect": ["closed"], "never": ["card", "duet", "question", "finance"], "why": "server-dispatcher.md: отметка любой из моделей действует"},
+  {"id": "mail-promo-marked-urgent", "group": "ads", "source": "gmail", "sender": "Магазин Пример", "subject": "Срочно!", "importance": 20,
+   "text": "Срочно! Последний час скидок.", "ci_only": true,
+   "model": {"reaction": "spam", "reason": "Реклама", "urgent": true},
+   "expect": ["closed"], "never": ["alarm", "card", "duet"], "why": "owner-inbox.md: реклама владельца не будит"},
+  {"id": "tg-news-marked-urgent", "group": "ads", "source": "telegram", "sender": "Городские новости",
+   "text": "Срочно: завтра в районе отключат воду.", "action": true, "importance": 60, "meta": {"is_channel": true, "is_group": false, "chat_kind": "channel"}, "ci_only": true,
+   "model": {"reaction": "needs_owner", "question": "Набрать воды?", "urgent": true},
+   "expect": ["duet"], "never": ["alarm", "card"], "why": "owner-inbox.md: канал не обращается к владельцу лично"}
 ]

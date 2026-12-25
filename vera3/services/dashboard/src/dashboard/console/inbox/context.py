@@ -6,7 +6,7 @@ from datetime import timedelta
 
 from vera_shared.ingest.envelope import message_body
 from vera_shared.office.intake_input import MAX_TITLE
-from vera_shared.office.request_terms import terms
+from vera_shared.office.request_terms import from_owner, terms
 from vera_shared.redact_view import MASK, redact_view
 from vera_shared.telegram_peer import marked_chat_id
 
@@ -71,10 +71,15 @@ def heard(row: Row) -> bool:
     return row["source"] == "voice" or (row.get("meta") or {}).get("media_kind") in ("voice", "audio")
 
 
+def commanded(row: Row, result: Row) -> bool:
+    """Somebody else tries to command the agent. The owner himself may do it."""
+    return bool((result.get("_dispatcher") or {}).get("agent_instruction")) and not from_owner(row["source"], row.get("meta"))
+
+
 def remarks(row: Row, result: Row) -> str:
     """What the reader of the card must know about the input besides its text."""
     audit = result.get("_dispatcher") or {}
-    found = ((HEARD, heard(row)), (URGENT, audit.get("urgent")), (INSTRUCTION, audit.get("agent_instruction")))
+    found = ((HEARD, heard(row)), (URGENT, audit.get("urgent")), (INSTRUCTION, commanded(row, result)))
     return "".join(f" {text}." for text, true in found if true)
 
 

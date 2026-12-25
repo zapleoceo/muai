@@ -63,6 +63,7 @@ dl.facts dd { margin: 0; overflow-wrap: anywhere; }
 .form .field { display: flex; flex-direction: column; gap: 6px; flex: 1; min-width: min(100%, 13rem); }
 .form :is(input,textarea) { width: 100%; min-width: 0; }
 .form input::placeholder { color: var(--text-3); }
+.form > .done { flex-basis: 100%; margin: 0; }
 .timeline { list-style: none; margin: 0 0 0 5px; padding: 0; border-inline-start: 1px solid var(--separator); }
 .timeline li { padding: 0 0 12px 15px; position: relative; }
 .timeline li::before { content: ""; position: absolute; inset-inline-start: -4px; top: 6px; width: 7px; height: 7px;

@@ -12,9 +12,9 @@ async def room_closure_notice(
     task_id: str, event_id: int, ctx: Context, action: Literal["status", "allow", "hold"] = "status",
     result: str = "", check: str = "", start: str = "невідомо", spent: str = "невідомо",
 ) -> dict:
-    """Dot only. Allow one explicitly requested report after verifying evidence, prior delivery
-    and quiet hours. Copy the executor's owner_result verbatim to result. For older cards without
-    it, provide a short verified description of the change and its purpose in the owner's language.
+    """Dot only. Allow one report the owner asked for after verifying evidence and prior delivery.
+    Ordinary closures are reported by the bot itself: hold keeps one out of the morning digest.
+    Copy the executor's owner_result verbatim to result. For older cards without it, provide a short verified description of the change and its purpose in the owner's language.
     Add a check only if needed, in the result itself. Never replay unknown deliveries."""
     if action == "allow" and private_permit_cutover() is not None:
         raise ValueError("use the active private closure permit command")

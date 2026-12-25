@@ -8,8 +8,10 @@ from unittest.mock import AsyncMock
 
 import pytest
 from bot_telegram import office_alarms
+from bot_telegram.owner_mail_worker import deliver_due
 from dashboard.console.inbox import (
     alarm_context,
+    context,
     handover,
     jobs,
     message,
@@ -37,6 +39,7 @@ from vera_shared.inbox.clarification import KIND as QUESTION
 from vera_shared.inbox.wake import MEDIA, TRIAGE, wake
 from vera_shared.llm.client import LLMJobPending
 from vera_shared.office.intake_common import office_room
+from vera_shared.owner_mail import box
 from vera_shared.timeutil import utc_naive_now
 
 
@@ -224,12 +227,13 @@ async def test_alarm_goes_to_the_owner_exactly_once(sqlite_db, one):
     async with get_session() as db:
         assert not await alarm.raise_alarm(db, 1, channel="Telegram")
     send = AsyncMock(return_value=77)
-    assert await office_alarms.send_alarm(send)
-    assert not await office_alarms.send_alarm(send)
+    assert await office_alarms.post_alarm() and not await office_alarms.post_alarm()
+    for _ in range(2):
+        await deliver_due(send, utc_naive_now())
     send.assert_awaited_once()
     html, plain = send.await_args.args
     assert "#event:1" in html and "#event:1" in plain and "private 1" not in html + plain
-    assert (await st.find(alarm.KIND, "1"))["state"] == "sent"
+    assert (await st.find(box.KIND, "alarm:1"))["state"] == "sent"
 
 
 @pytest.mark.asyncio
@@ -237,12 +241,33 @@ async def test_urgent_input_reaches_the_owner_and_is_not_called_a_threat(sqlite_
     await incoming(sqlite_db)
     result = said("reply_needed", outcome="Перезвоню сейчас")
     result["_dispatcher"] |= {"urgent": True, "agent_instruction": True}
-    receipt = await run(result)
+    receipt, notices = await run(result), []
     assert receipt["reason"] == "Агент: Перезвоню сейчас" and receipt["agent_instruction"]
-    send = AsyncMock(return_value=77)
-    assert await office_alarms.send_alarm(send)
-    for text in send.await_args.args:
+    assert await alarm.mail_alarm(utc_naive_now(), lambda found: notices.append(office_alarms._message(found)) or notices[0])
+    for text in notices[0]:
         assert "Срочное сообщение" in text and "Тревога" not in text
+
+
+@pytest.mark.asyncio
+async def test_a_conversation_gives_one_urgent_notice_but_a_threat_is_never_held_back(sqlite_db):
+    async def announce(ident, reaction, chat=5):
+        result = said(reaction, route="reply")
+        result["_dispatcher"]["urgent"] = True
+        async with get_session() as db:
+            return await handover.announce(db, {"id": ident, "source": "telegram", "account": None, "content": "",
+                                                "received_at": utc_naive_now(),
+                                                "meta": {"chat_id": chat, "chat_type": "user"}}, result, None)
+
+    assert [await announce(n, "reply_needed") for n in (1, 2, 3)] == [True, False, False]
+    assert await announce(4, "reply_needed", chat=6)
+    assert await announce(5, "security_alert")
+
+
+def test_the_owner_may_command_the_agent():
+    result = said("assign")
+    result["_dispatcher"]["agent_instruction"] = True
+    own = {"source": "voice_command", "meta": {"author_role": "self"}}
+    assert not context.remarks(own, result) and "указание агенту" in context.remarks({"source": "gmail", "meta": {}}, result)
 
 
 @pytest.mark.asyncio
@@ -298,7 +323,7 @@ async def test_withdrawal_notice_has_context_without_secrets(sqlite_db):
     recorded = await st.find(alarm.KIND, "42")
     assert "123 USDT" in recorded["description"]
     send = AsyncMock(return_value=88)
-    assert await office_alarms.send_alarm(send)
+    assert await office_alarms.post_alarm() and await deliver_due(send, utc_naive_now()) == 1
     for output in send.await_args.args:
         assert "bybit: запрошен вывод средств" in output and "123 USDT" in output
         assert "не подтверждение исполнения" in output and "#event:42" in output
@@ -322,13 +347,12 @@ async def test_only_a_sure_refusal_is_sent_again(sqlite_db, monkeypatch):
     async with get_session() as db:
         assert await alarm.raise_alarm(db, 3, channel="Gmail", system="bybit", action="api_key_created")
     send = AsyncMock(side_effect=[refused(), TimeoutError()])
-    assert await office_alarms.send_alarm(send)
-    assert not await office_alarms.send_alarm(send)
-    now += timedelta(seconds=41)
-    assert await office_alarms.send_alarm(send)
-    assert (await st.find(alarm.KIND, "3"))["state"] == "unknown"
-    now += timedelta(days=1)
-    assert not await office_alarms.send_alarm(send)
+    assert await office_alarms.post_alarm()
+    for seconds, calls in ((0, 1), (0, 1), (41, 2), (30, 2)):
+        now += timedelta(seconds=seconds)
+        await deliver_due(send, now)
+        assert send.await_count == calls
+    assert (await st.find(box.KIND, "alarm:3"))["state"] == "unknown"
     assert "bybit: создан API-ключ" in send.await_args.args[1]
 
 

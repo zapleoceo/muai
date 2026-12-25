@@ -363,7 +363,7 @@ async def _commit(ticket: Row, row: Row, result: Row, *, target_ms: int = DECISI
         rules = load_rules()
         # The first triage called it work during this pass. A guess known before was already judged by the model.
         work_project = bool(fresh) and rules.is_work_project(fresh.project) and not rules.is_work_project(row["project"])
-        if work_project and (handover.is_alarm(result) or handover.is_urgent(result)):
+        if work_project and (handover.is_alarm(result) or handover.is_urgent(row, result)):
             work_project = False
             result.update(route="work", project="itstep", review=False, question=None, linked=None, own=False)
         if not fresh or fresh.triage_status == "hidden" or work_project:
@@ -452,10 +452,11 @@ async def _commit(ticket: Row, row: Row, result: Row, *, target_ms: int = DECISI
             extra.update(handover.marks(hand))
         if result.get("pm_preparing"):
             reason = "Готовится ТЗ PM"
-        said = result.get("_dispatcher") or {}
-        extra.update({key: True for key in ("urgent", "agent_instruction") if said.get(key)})
+        said, commanded = result.get("_dispatcher") or {}, dispatch.context.commanded(row, result)
+        extra.update({key: True for key, on in (("urgent", handover.is_urgent(row, result)),
+                                                ("agent_instruction", commanded)) if on})
         # A draft of the answer stays clean, it is sent as it is.
-        if said.get("agent_instruction") and decision in dispatch.SKIP and route != "ask" and said["reaction"] != "reply_needed":
+        if commanded and decision in dispatch.SKIP and route != "ask" and said["reaction"] != "reply_needed":
             reason += ". " + dispatch.context.INSTRUCTION
         if route == "memory" and result.get("dispatcher_reaction") == "reply_needed":
             extra["dispatcher_reaction"] = "reply_needed"

@@ -26,7 +26,8 @@ VERA = ("manual", "vera_memory", "vera_chat", "vera")
 # Технические события доступны в потоке, но не попадают в выборку автопостановки.
 SYSTEM = ("deploy", "health", "monitor")
 CHANNELS = (*VERA, *(k for k in NAMES if k not in ("office", "vera", "system")))
-STEP = re.compile(r"(?<!\w)(?:it[ ._-]?step|sintegrum|sinhrm|sintos|sinos|sin-\d+|step-\d+)(?!\w)", re.I)
+STEP = re.compile(r"(?<!\w)(?:it[ ._-]?step|sintegrum|sinhrm|sintos|sinos|sin-\d+|step-\d+"
+                  r"|ит[ ._-]?степ|айтистеп\w{0,2}|синос\w{0,2})(?!\w)", re.I)
 MESSENGERS = ("telegram", "whatsapp", "zalo", "instagram", "slack", "gmail")
 # Приёмники, которые при подключении отдают прежнюю переписку с пометкой history.
 LINKED = ("whatsapp", "zalo")
