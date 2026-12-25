@@ -151,7 +151,8 @@ async def test_agents_grouped_by_account_with_model_limits_state(sqlite_db):
     assert (s["model"], s["effort"], s["machine"], s["cards_in_work"], s["subagents"]) == (
         "opus-5.5", "high", "acer", 2, 4)
     assert s["passport_complete"] is True and s["stale"] is False and s["alive"] is True
-    assert body["counters"] == {"total": 3, "alive": 3, "busy": 3, "unassigned_cards": 0, "archived": 0}
+    # Рассказ сессии о своих карточках без аренды и сигнала работой не считается.
+    assert body["counters"] == {"total": 3, "alive": 3, "busy": 0, "unassigned_cards": 0}
 
 
 async def test_reset_mismatch_between_sessions_of_one_account(sqlite_db):
@@ -208,7 +209,7 @@ async def test_malformed_self_report_does_not_break(sqlite_db):
     assert row["cards_in_work"] == 0 and row["subagents"] == 0
 
 
-async def test_lost_pulse_means_not_alive_after_three_minutes(sqlite_db):
+async def test_a_silent_client_is_offline_after_three_minutes(sqlite_db):
     issued = await _session("A", "ok@example.invalid")
 
     async def age(seconds):
@@ -222,12 +223,11 @@ async def test_lost_pulse_means_not_alive_after_three_minutes(sqlite_db):
         return (await _get()).json()
 
     session = (await age(170))["accounts"][0]["sessions"][0]
-    assert session["alive"] is True and session["active_until"]
+    assert session["alive"] is True and session["presence_until"]
     body = await age(181)
     session = body["accounts"][0]["sessions"][0]
-    assert session["alive"] is False and session["active_until"] is None
+    assert session["alive"] is False and session["presence_until"] is None
     assert body["counters"]["alive"] == 0 and body["counters"]["busy"] == 0
-    assert body["pulse_ttl_s"] == 180
 
 
 async def test_report_older_than_30_minutes_is_stale(sqlite_db):
@@ -325,7 +325,7 @@ async def test_stale_report_does_not_count_cards_in_work(sqlite_db):
     body = (await _get()).json()
     row = body["accounts"][0]["sessions"][0]
     assert row["stale"] is True and row["cards_in_work"] == 0 and row["subagents"] == 0
-    assert body["counters"]["busy"] == 0
+    assert row["presence"] == "free" and body["counters"]["busy"] == 0
 
 
 async def test_report_of_previous_epoch_is_not_used(sqlite_db):

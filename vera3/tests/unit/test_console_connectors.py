@@ -23,6 +23,7 @@ PATH = "/console/api/connectors"
 STOP = PATH + "/gmail/disconnect"
 CONFIRM = {"confirmed": True, "active": 1}
 PRIVATE = "fixture-private"
+MAILBOX = "owner.mailbox@example.test"  # the owner sees the whole address, never the token or the error
 
 
 async def _rows(c):
@@ -64,7 +65,7 @@ async def test_registry_and_access(sqlite_db, monkeypatch):
 async def test_no_identifiers_or_errors_and_partial_reauth(sqlite_db):
     async with sqlite_db() as s:
         s.add_all([
-            GmailAccountRow(email=PRIVATE, refresh_token_enc=PRIVATE, needs_reauth=True, last_error=PRIVATE),
+            GmailAccountRow(email=MAILBOX, refresh_token_enc=PRIVATE, needs_reauth=True, last_error=PRIVATE),
             GmailAccountRow(email="second", refresh_token_enc=PRIVATE),
             SlackAuthRow(team_id=PRIVATE, token_enc=PRIVATE, username=PRIVATE, last_error=PRIVATE, is_active=False),
             InstagramSessionRow(username=PRIVATE, session_json_enc=PRIVATE),
@@ -75,17 +76,18 @@ async def test_no_identifiers_or_errors_and_partial_reauth(sqlite_db):
         rows = await _rows(c)
         assert rows["gmail"]["state"] == "partial" and rows["gmail"]["usable"] == 1
         assert rows["gmail"]["active"] == 2 and rows["gmail"]["disconnect"]
+        assert [box["name"] for box in rows["gmail"]["mailboxes"]] == [MAILBOX, "second"]
         assert rows["trello"]["state"] == "error" and not rows["trello"]["disconnect"]
         assert rows["slack"]["state"] == "expired"
         assert all(rows[key]["state"] == "connected" for key in ("telegram", "instagram"))
-        assert PRIVATE not in str(await inputs())
-        assert PRIVATE not in str(await sources.tiles({}, {}))
+        for text in (str(await inputs()), str(await sources.tiles({}, {}))):
+            assert PRIVATE not in text and MAILBOX not in text
 
 
 async def test_confirm_scope_and_history(sqlite_db, monkeypatch):
     monkeypatch.setenv("CONSOLE_BASE_URL", BASE)
     async with sqlite_db() as s:
-        s.add(GmailAccountRow(email=PRIVATE, refresh_token_enc=PRIVATE, needs_reauth=True))
+        s.add(GmailAccountRow(email=MAILBOX, refresh_token_enc=PRIVATE, needs_reauth=True))
         s.add(TrelloBoardRow(board_id=PRIVATE))
     async with client(console_app()) as c:
         assert (await _rows(c))["trello"]["state"] == "boards"

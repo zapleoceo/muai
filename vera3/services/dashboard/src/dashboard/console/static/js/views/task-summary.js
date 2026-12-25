@@ -3,7 +3,7 @@ import { batchText, notStarted } from "../batch-stage.js";
 import { h } from "../dom.js";
 import { executorOf, executorPill, otherResponsible } from "../executor.js";
 import { duration, parseUtc, when } from "../format.js";
-import { avatar, claimPortraits } from "../portraits.js";
+import { avatar, modelOf, ownFace } from "../portraits.js";
 import { actorName, checkpointText, plain, since } from "../ui.js";
 import { estimateFacts, pauseFact, timeBlock } from "./task-estimate.js";
 import { finished, headline, path } from "./task-state.js";
@@ -59,18 +59,19 @@ function worked(span, holding) {
   return parseUtc(span.since).toDateString() === parseUtc(span.until).toDateString() ? `${from} – ${to.slice(6)}` : `${from.slice(0, 5)} – ${to.slice(0, 5)}`;
 }
 
-const portrait = (face, name) => h("span", {"data-local": face}, avatar(face, name));
+/** Лицо своё у DOT и Duet, у остальных по модели; без записанной модели силуэт. */
+const portrait = (face, model) => h("span", {"data-local": [face, model].join(":")}, avatar(face, model));
 
 /** Кто за карточкой сейчас: роль, плашка и с какого времени карточка на руках. */
 function current(who, time) {
-  return h("div", {class: "task-now", "data-key": who.id}, label(who.role), executorPill(who, portrait(who.face, who.name)),
+  return h("div", {class: "task-now", "data-key": who.id}, label(who.role), executorPill(who, portrait(who.face, who.model)),
     time ? h("small", {}, time) : null);
 }
 
-/** Кто держал карточку раньше. Модель тех дней не записана. */
+/** Кто держал карточку раньше. Модель тех дней не записана, поэтому словами её нет, а лицо берётся по нынешней модели сессии. */
 function former(span) {
   const name = actorName({agent: span.agent, session: span.name});
-  return h("div", {class: "task-person", "data-key": span.name}, portrait(span.name.toLowerCase(), name),
+  return h("div", {class: "task-person", "data-key": span.name}, portrait(ownFace(span.agent), modelOf({agent: span.agent, session: span.name})),
     h("span", {}, h("b", {}, name), h("small", {}, worked(span))));
 }
 
@@ -78,7 +79,6 @@ function people(card, item) {
   const now = executorOf({...item, responsible: card.responsible}), spans = new Map((card.performed ?? []).map((span) => [span.name, span]));
   const past = [...spans.values()].filter(({name}) => now?.id !== name).sort((a, b) => parseUtc(b.until) - parseUtc(a.until));
   if (!now && !past.length) return null;
-  claimPortraits([...(now ? [now.face] : []), ...past.map(({name}) => name.toLowerCase())]);
   const cards = past.map(former), rest = cards.splice(RECENT);
   return h("div", {class: "task-people", "data-key": "people"},
     now && current(now, notStarted(item) ? null : worked(spans.get(now.id), Boolean(now.agent))),

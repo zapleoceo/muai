@@ -465,7 +465,7 @@ def extract(row: dict, chats: set[str], own: frozenset[str] = frozenset()) -> li
                           "paid_on": paid.date().isoformat() if paid else "",
                           "issuer": address[0] if len(address := MAILBOX.findall(header)) == 1 else "" if cited else seller,
                           "received_at": when.isoformat(), "fee": str(fee[1]) if fee else "",
-                          "account_key": account_key,
+                          "account_key": account_key, "bank_code": bank.code if bank else "", "card": bank.card if bank else "",
                           "excerpt": _shown(nearby)[:180]})
     return found
 
@@ -631,7 +631,7 @@ def fold(items: list[dict], decided: Mapping[str, bool]) -> list[dict]:
 
 
 def _public(item: dict) -> dict:
-    return {k: v for k, v in item.items() if k not in ("group", "lead", "inner", "cited", "numbers", "quote", "header", "letter", "paid_on", "issuer", "account_key", "excerpt")}
+    return {k: v for k, v in item.items() if k not in ("group", "lead", "inner", "cited", "numbers", "quote", "header", "letter", "paid_on", "issuer", "account_key", "bank_code", "card", "excerpt")}
 
 
 async def posted_proofs(rows: list[dict]) -> dict[str, str]:

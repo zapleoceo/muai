@@ -1,24 +1,18 @@
 /** Витрина активности. Окна не задают TTL готовности, доступа или аренды. */
 import { ARCHIVE_DAYS, UNKNOWN_FAMILY, archived, details, groupAccounts, utc } from "./agent-data.js";
 import { agentName, executorName } from "../ui.js";
+import { PRESENCE, presenceWord } from "./agent-presence.js";
 import { passport, placement, quotaReport, registrationPassport } from "./executors.js";
 import { box, button, empty, face, h, icon, span, stamp, sub } from "../kit.js";
-
-const LOST_MIN = 2, OFF_MIN = 5;
 
 function roster(sessions, registrations, now) {
   const registry = new Map(registrations.map(r => [r.reference, r]));
   const linked = new Set();
-  const groups = { live: [], lost: [], offline: [] };
+  const groups = { live: [], offline: [], unknown: [] };
   function add(session, reg) {
     const marks = [session?.last_seen_at, reg?.last_seen_at].filter(t => utc(t) <= now);
     const last = marks.sort((a, b) => utc(b) - utc(a))[0];
-    const age = last ? (now - utc(last)) / 60000 : Infinity;
-    const deadline = utc(reg?.presence_until);
-    const ended = ["offline", "disabled", "sleeping", "archived", "reconnect"].includes(reg?.status);
-    const state = ended ? "offline" : Number.isFinite(deadline)
-      ? now < deadline ? "live" : now < deadline + (OFF_MIN - LOST_MIN) * 60000 ? "lost" : "offline"
-      : (reg && "presence_until" in reg) || age >= OFF_MIN ? "offline" : age >= LOST_MIN ? "lost" : "live";
+    const state = (reg ? reg.alive !== false : session.online) ? "live" : reg?.presence === "unknown" ? "unknown" : "offline";
     groups[state].push({ session, reg, state, last });
   }
   // Только подтверждённая сервером привязка действующей аренды к эпохе.
@@ -45,8 +39,7 @@ function agentCard(ctx, row) {
   const principal = agentName(session?.agent || reg.principal);
   const tasks = session?.tasks || [];
   const report = quotaReport(reg);
-  const stateName = state === "offline" ? "Вне сети" : state === "lost" ? "Связь потеряна" :
-    tasks.length ? "В работе" : "На связи";
+  const stateName = presenceWord(reg || { presence: state === "offline" ? "offline" : tasks.length ? "working" : "free" });
   const open = () => session ? passport(ctx, session, reg, stateName) : registrationPassport(reg);
   // В реестре подтверждается учётка подключения, но нет данных о тарифе.
   // Не подставлять runtime или провайдера вместо ответа модели конкретного запуска.
@@ -66,8 +59,6 @@ function agentCard(ctx, row) {
         reg?.account && "учётка подтверждена"].filter(Boolean).join(" · "))),
       span(stateName, "ag-presence"), icon("next", 15)),
     box("ag-reading", icon("clock", 14), last ? "Последняя отметка · " + stamp(last) : "Нет отметки"),
-    reg?.next_sync_at && state === "live" && box("ag-reading", icon("clock", 14),
-      "Плановый отчёт · " + stamp(reg.next_sync_at)),
     spec.length > 0 && h("dl", { class: "ag-spec" }, ...spec.map(([key, value, changed]) =>
       box("", h("dt", {}, key), h("dd", { class: changed ? "ag-changed" : "" }, value)))),
     report && sub("Самоотчёт о квоте · " + report),
@@ -110,23 +101,23 @@ function archiveToggle(ctx, hidden) {
 export function activity(ctx, office, sessions, disconnected) {
   const now = utc(office.generated_at);
   const all = roster(sessions, office.registrations || [], now);
-  const stale = row => row.reg?.archived || archived(row.reg ? row.reg.raw_label || row.reg.label : row.session?.session, row.last, now);
-  const { live, lost, offline } = Object.fromEntries(Object.entries(all).map(([k, list]) =>
+  const stale = row => archived(row.reg ? row.reg.raw_label || row.reg.label : row.session?.session, row.last, now);
+  const { live, offline, unknown } = Object.fromEntries(Object.entries(all).map(([k, list]) =>
     [k, ctx.showArchive ? list : list.filter(row => !stale(row))]));
-  const shown = disconnected ? all.offline : [...all.live, ...all.lost];
+  const shown = disconnected ? [...all.offline, ...all.unknown] : all.live;
   const hidden = shown.filter(stale).length;
-  const rows = disconnected ? offline : [...live, ...lost];
-  const { families, low, measured } = groupAccounts(rows, now);
+  const { low, measured } = groupAccounts(live, now);
+  const lists = disconnected ? [[PRESENCE.offline, offline], [PRESENCE.unknown, unknown]] : [["", live]];
+  const away = (word, list) => button(word + " · " + list.length, () => ctx.open("team", "disconnected"), "text");
   return box("stack ag-activity",
     box("ag-pulse-line", span("На связи · " + live.length, "ag-online"),
-      span("Связь потеряна · " + lost.length, lost.length ? "ag-changed" : ""),
-      button("Вне сети · " + offline.length, () => ctx.open("team", "disconnected"), "text"),
+      away(PRESENCE.offline, offline), unknown.length > 0 && away(PRESENCE.unknown, unknown),
       !disconnected && measured > 0 && span("Лимит меньше 15% · " + low, low ? "ag-changed" : "")),
-    box("ag-rule", icon("clock", 17), span("После отчёта ждём следующую связь по плану и даём 2 минуты на задержку. " +
-      "Без регистрации после 2 минут тишины связь считается потерянной, после 5 минут сессия уходит во «Вне сети».")),
     archiveToggle(ctx, hidden),
-    ...Array.from(families, ([family, groups]) =>
-      h("section", { class: "ag-family", "data-key": family }, h("h2", {}, family),
-        ...Array.from(groups.values(), group => accountBlock(ctx, group, family)))),
-    !rows.length && empty(disconnected ? (hidden ? "Все отключившиеся — в архиве." : "Отключившихся нет") : "Сейчас нет активных сессий."));
+    ...lists.filter(([, rows]) => rows.length).map(([word, rows]) =>
+      h("section", { class: "stack", "data-key": word || "live", "aria-label": word || null }, word && h("h2", {}, word),
+        ...Array.from(groupAccounts(rows, now).families, ([family, groups]) =>
+          h("section", { class: "ag-family", "data-key": family }, h("h2", {}, family),
+            ...Array.from(groups.values(), group => accountBlock(ctx, group, family)))))),
+    lists.every(([, rows]) => !rows.length) && empty(disconnected ? (hidden ? "Все отключившиеся — в архиве." : "Отключившихся нет") : "Сейчас нет активных сессий."));
 }

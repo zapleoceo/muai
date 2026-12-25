@@ -117,12 +117,12 @@ async def reserve(kind: str) -> Row | None:
         return dict(job.body)
 
 
-async def give_back(ticket: Row) -> None:
-    """A planned stop of an attempt is not a failure: the input is due again at once, its counters stay."""
+async def give_back(ticket: Row, *, due: datetime | None = None, **facts: object) -> None:
+    """A planned stop of an attempt is not a failure: the input is due again, at once by default, its counters stay."""
     async with get_session() as db:
         item = await db.get(Item, (INPUT, ticket["id"]), with_for_update=True)
         if item and item.body.get("fence") == ticket["fence"]:
-            finish(item, item.body["state"], due=utc_naive_now())
+            finish(item, item.body["state"], due=due or utc_naive_now(), **facts)
 
 
 async def held(db: AsyncSession, kind: str, ticket: Row) -> Item | None:

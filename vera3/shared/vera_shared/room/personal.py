@@ -9,6 +9,9 @@ PRIVATE_PROJECTS = frozenset({
     "personal", "личные дела", "личное", "личные проекты", "личные интеграции", "устройства",
     "personal-travel", "dot-pc", "family", "семья"})
 
+#: Session names that carry rights, lower case. Their registration never expires, so nobody else takes the name.
+PERMANENT_NAMES = frozenset({"dot", "claude-duet", "claude duet", "duet", "owner", "dima"})
+
 
 def private_project(project: str | None) -> bool:
     return (project or "").strip().casefold() in PRIVATE_PROJECTS

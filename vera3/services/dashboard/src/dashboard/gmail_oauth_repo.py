@@ -18,12 +18,6 @@ def _print(refresh_enc: str) -> str:
     return hashlib.sha256(refresh_enc.encode()).hexdigest()[:24]
 
 
-def mask_address(email: str) -> str:
-    """Владелец узнаёт свой ящик, полного адреса в ответе пульта нет."""
-    local, at, domain = email.partition("@")
-    return f"{local[:2]}…{local[-1:]}{at}{domain}"
-
-
 async def load_gmail_mailbox(mailbox: int) -> GmailAccountRow | None:
     async with get_session() as s:
         return await s.get(GmailAccountRow, mailbox)
@@ -53,7 +47,7 @@ async def save_gmail_refresh_token(email: str, refresh_enc: str, *, can_mark: bo
 
 
 async def list_gmail_mailboxes() -> list[dict]:
-    """Строки ящиков для «Коннекторов»: без полного адреса, токена и текста ошибки."""
+    """Строки ящиков для «Коннекторов»: без токена и текста ошибки."""
     async with get_session() as s:
         rows = list(await s.scalars(select(GmailAccountRow).order_by(GmailAccountRow.id)))
         grants = {g.id: g.body.get("token") for g in await s.scalars(
@@ -63,7 +57,7 @@ async def list_gmail_mailboxes() -> list[dict]:
         usable = row.is_active and not row.needs_reauth
         personal = await personal_calendar_account(row.email)
         result.append({
-            "id": row.id, "name": mask_address(row.email), "work": not personal,
+            "id": row.id, "name": row.email, "work": not personal,
             "state": "connected" if usable else "expired" if row.is_active else "inactive",
             "can_mark": grants.get(str(row.id)) == _print(row.refresh_token_enc),
             # Рабочему ящику новый вход нужен, только если старый доступ больше не действует.

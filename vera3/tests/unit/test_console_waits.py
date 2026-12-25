@@ -197,6 +197,24 @@ async def test_secret_like_names_are_dropped(sqlite_db):
     assert _wait(board["masked"]) == {"kind": "task"}
 
 
+@pytest.mark.parametrize("kinds,place", [
+    (["qa_required"], None), (["qa_required", "qa_submitted"], "check"), (["qa_submitted", "qa_running"], "check"),
+    (["qa_running", "qa_fallback"], "check"), (["qa_running", "qa_rejected"], None),
+    (["qa_running", "qa_passed"], "passed"), (["qa_passed", "qa_submitted"], "check"),
+])
+async def test_review_place_is_the_last_word_of_the_reviewer(sqlite_db, kinds, place):
+    now = utc_naive_now()
+    await _seed(sqlite_db, _card("T", now, fencing_token=7), _card("old", now, fencing_token=8), _card("none", now),
+                *(_event(key, kind, now - timedelta(minutes=9 - n), fencing_token=7)
+                  for key in ("T", "old") for n, kind in enumerate(kinds)))
+    board = await _board(now)
+    # Вердикт прошлой аренды нынешнюю работу не описывает.
+    assert (board["T"].review, board["old"].review, board["none"].review) == (place, None, None)
+    assert "review" not in board["none"].model_dump()
+    changed = next(i for i in (await queue_changes(0, now, active_only=True)).items if i.task_id == "T")
+    assert changed.review == place
+
+
 async def test_delta_agrees_with_the_board(sqlite_db):
     now = utc_naive_now()
     await _seed(sqlite_db, _card("T", now, pending_handoff_to="dot"), _event("T", "claimed", now),

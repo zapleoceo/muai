@@ -2,7 +2,7 @@
 .inbox-feed { display: flex; flex-direction: column; gap: 8px; min-height: 260px; }
 .inbox-feed .feed-list { list-style: none; margin: 0; padding: 0; max-height: 360px; min-height: 200px; overflow-y: auto; overscroll-behavior: contain; display: flex; flex-direction: column; gap: 6px; }
 .feed-row { flex: none; min-width: 0; border: 1px solid var(--line); border-radius: var(--radius-card); background: var(--surface); }
-.home .inbox-feed .feed-row > details > summary { list-style: none; display: flex; align-items: center; justify-content: space-between;
+.inbox-feed .feed-row > details > summary { list-style: none; display: flex; align-items: center; justify-content: space-between;
   gap: 8px; min-height: max(42px,var(--target)); padding: 8px 10px; cursor: pointer; border-radius: var(--radius-card); }
 .home .feed-row > details > summary:hover { background:var(--hover); }
 .home .feed-row > details > summary:focus-visible { outline:2px solid var(--focus); outline-offset:-2px; }

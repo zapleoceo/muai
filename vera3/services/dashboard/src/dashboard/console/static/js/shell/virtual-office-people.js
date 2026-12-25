@@ -1,16 +1,15 @@
 /** Кто сейчас в Офисе: сессии и карточки в одной строке на участника. Чистые функции, время приходит параметром. */
-import { lasting, utcMs } from "../format.js";
+import { lasting, utcMs, when } from "../format.js";
 import { executorName } from "../ui.js";
-import { sessionKey } from "../portraits.js";
+import { ownFace } from "../portraits.js";
 import { accountView } from "../views/agent-accounts.js";
 import { workers } from "../views/agent-directory.js";
+import { PRESENCE } from "../views/agent-presence.js";
 import { identity } from "../views/agents-participants.js";
-import { registryStatus } from "../views/executors.js";
 import { cardKey, cardLoad, cardView, keysOf, leased, openCards, zoneOf } from "./virtual-office-model.js";
 
 const HOUR = 3600_000, BINS = 12;
 const LOW_LIMIT = 85;
-const ORDER = ["stuck", "asks", "work", "waiting", "free", "unknown"];
 const ROLE_ZONE = {secretary:"dispatch", pm:"pm", developer:"dev", otk:"otk", finance:"finance",
   transcriber:"vera", investigator:"vera", translator:"vera", analyst:"vera"};
 const SENT = new Set(["handoff_offer", "offer_sent"]), ACCEPTED = new Set(["handoff_accept", "offer_accepted"]);
@@ -26,10 +25,6 @@ function moves(events, taken) {
   const ids = [...new Set(events.map(e => e.offer_id).filter(Boolean))], done = ids.filter(id => taken.has(id)).length;
   return {done, offered:ids.length - done, loose:events.filter(e => !e.offer_id).length};
 }
-
-/** Чем запись не дотягивает до состоявшейся передачи; у принятия с номером и у прочих событий — пусто. */
-export const doubtOf = e => transfer(e)
-  ? [SENT.has(e.kind) && "предложено", !e.offer_id && "без номера"].filter(Boolean).join(", ") : "";
 
 /** Повторный вход без возобновления оставляет две живые регистрации одной сессии: остаётся последняя. */
 function latest(rows) {
@@ -61,17 +56,14 @@ export function pulse(points, now) {
   return bins.some(Boolean) ? bins : null;
 }
 
-/** «Свободен» только при свежих данных, живой связи и паспорте сессии. */
-export function stateOf({cards, alive, reported, busy, status, sources}) {
-  if (cards?.length) {
-    const main = mainCard(cards);
-    return {state:main.stage, word:main.stage === "work" ? "в работе" : main.word.replace(/^[^\p{L}]+/u, "")};
-  }
-  if (sources !== "fresh") return {state:"unknown", word:"неизвестно"};
-  if (status === "quota") return {state:"stuck", word:"пауза по квоте"};
-  if (busy) return {state:"work", word:"занят"};
-  if (["sleeping", "disabled"].includes(status)) return {state:"waiting", word:registryStatus[status].toLowerCase()};
-  return alive && reported ? {state:"free", word:"свободен"} : {state:"unknown", word:"неизвестно"};
+/** Слово — только живой сигнал: `presence` считает сервер. Цвет добавляет, что с карточкой.
+ * Без сигнала или при неполных данных состояние неизвестно: по карточкам оно не угадывается. */
+export function stateOf({cards, presence, status, sources}) {
+  const word = PRESENCE[sources === "fresh" && presence || "unknown"].toLowerCase();
+  if (sources !== "fresh" || !["working", "free"].includes(presence)) return {state:"unknown", word};
+  const stage = cards.length ? mainCard(cards).stage : "work";
+  if (stage !== "work") return {state:stage, word};
+  return {state:status === "quota" ? "stuck" : presence === "working" ? "work" : "free", word};
 }
 
 /** Главная карточка: сначала работа, затем вопрос владельцу, проблема и ожидание. */
@@ -84,7 +76,7 @@ function sessionsOf(agents) {
 
 /** Держателя называет только доска: его регистрация, иначе точная пара «агент + сессия».
  * Карточки участников из сводки не учитываются: сводка могла устареть после передачи. */
-function holdings(board, rows, now) {
+function holdings(board, rows) {
   const byReference = new Map(), byName = new Map(), held = new Map(), loose = new Map();
   for (const row of rows) {
     const r = row.registration;
@@ -96,7 +88,7 @@ function holdings(board, rows, now) {
     else if (alive) known.id = undefined;
   }
   for (const item of openCards(board)) {
-    if (!leased(item, now)) continue;
+    if (!leased(item)) continue;
     const {reference, session} = item.holder, name = identity(item.holder);
     // Без имени сессии чужую регистрацию того же агента от своей не отличить.
     const id = byReference.get(reference) ?? (reference && !session ? undefined : byName.get(name)?.id);
@@ -107,6 +99,22 @@ function holdings(board, rows, now) {
   return {held, loose};
 }
 
+/** Исчерпанный лимит и время последнего сброса. Прошедший сброс лимитом уже не считается. */
+function spentOf(windows, now) {
+  const full = windows.filter(w => w.percent_used >= 100 && (utcMs(w.resets_at) ?? Infinity) > now);
+  if (!full.length) return null;
+  const last = full.map(w => utcMs(w.resets_at)).filter(at => at !== null).sort((a, b) => b - a)[0];
+  return last ? "лимит до " + when(new Date(last).toISOString()) : "лимит исчерпан";
+}
+
+/** С кем участник связан работой: от кого взял текущую карточку, иначе кому последнему передал. */
+export function linkOf(person, transfers) {
+  const me = identity(person.actor), card = person.cards.length ? mainCard(person.cards) : null;
+  const took = card && transfers.find(t => t.room === card.room && t.task_id === card.id && identity(t.target) === me);
+  const event = took || transfers.find(t => identity(t.source) === me);
+  return event ? {event, took:Boolean(took), other:took ? event.source : event.target} : null;
+}
+
 function lastEvent(events, actor) {
   const name = identity(actor);
   return events.find(e => e.source && identity(e.source) === name) ?? null;
@@ -114,13 +122,13 @@ function lastEvent(events, actor) {
 
 /**
  * Все участники на связи или с действующей арендой. Без сводки сессий остаются держатели карточек с доски.
- * @param {{board?, agents?, overview?}} data свежие и полные ответы текущей области; без ответа — undefined
+ * @param {{board?, agents?, overview?}} data свежие и полные ответы по одному чтению; без ответа — undefined
  * @param {{now:number, sources:"fresh"|"stale"|"unknown", events:object[]}} context
  */
 export function officePeople({board, agents, overview}, {now, sources, events}) {
   const sessions = sessionsOf(agents);
   const rows = latest(workers({people:overview?.executors, registrations:overview?.registrations}));
-  const {held, loose} = holdings(board, rows, now), onBoard = keysOf(board);
+  const {held, loose} = holdings(board, rows), onBoard = keysOf(board);
   const people = [];
   for (const {id, registration:r, person:e, label} of rows) {
     const cards = held.get(id) ?? [], session = sessions.get(r?.reference);
@@ -128,17 +136,17 @@ export function officePeople({board, agents, overview}, {now, sources, events}) 
     if (!alive && !cards.length) continue;
     const actor = r ? {agent:r.principal, session:r.session_name} : {agent:e.agent, session:e.session};
     people.push(person({
-      id, actor, name:label, face:sessionKey(r ?? e), cards, alive, reported:Boolean(session), link:r ? {reference:r.reference} : {actor},
+      id, actor, name:label, face:ownFace(actor.agent), cards, alive, presence:r?.presence, link:r ? {reference:r.reference} : {actor},
       busy:session?.status === "busy" || e?.tasks?.some(t => !onBoard.has(cardKey(t.room, t.task_id))), status:session?.status ?? r?.status,
       model:session?.model ?? r?.configured_model, effort:session?.effort,
       runtime:r?.runtime ?? e?.runtime, machine:r?.machine ?? e?.machine,
       seenAt:utcMs(r?.last_seen_at ?? e?.last_seen_at), reportedAt:utcMs(session?.reported_at),
-      oldReport:Boolean(session?.stale && session.reported_at), windows:session?.windows ?? [],
+      windows:session?.windows ?? [],
       done7d:e?.done_7d, activity:pulse(r?.activity, now), points:r?.activity,
     }));
   }
   for (const {holder, cards} of loose.values()) {
-    people.push(person({id:"holder:" + identity(holder), actor:holder, name:executorName(holder), face:sessionKey(holder), cards,
+    people.push(person({id:"holder:" + identity(holder), actor:holder, name:holder.passport?.name ?? executorName(holder), face:ownFace(holder.agent), cards,
       alive:null, windows:[]}));
   }
   function person(p) {
@@ -147,14 +155,14 @@ export function officePeople({board, agents, overview}, {now, sources, events}) 
     const load = cardLoad(p.cards);
     const problems = [
       load.stuck > 0 && "проблемных карточек: " + load.stuck,
-      p.alive === false && "нет сигнала связи",
+      p.status === "quota" && "пауза по квоте",
       limit?.percent_used >= LOW_LIMIT && "лимит использован на " + Math.round(limit.percent_used) + "%",
-      p.oldReport && "отчёт сессии устарел",
     ].filter(Boolean);
     const known = {board:Boolean(board), agents:Boolean(agents), overview:Boolean(overview)};
-    return {...p, known, ...stateOf({...p, sources}), zone:zoneOf(p.actor) ?? "dev", last, problems, limit};
+    const shown = stateOf({...p, sources}), spent = shown.word === "свободен" && ["free", "stuck"].includes(shown.state) ? spentOf(p.windows, now) : null;
+    return {...p, known, ...shown, ...spent && {state:"stuck", word:spent}, spent, zone:zoneOf(p.actor) ?? "dev", last, problems, limit};
   }
-  return people.sort((a, b) => ORDER.indexOf(a.state) - ORDER.indexOf(b.state) || a.name.localeCompare(b.name, "ru") || a.id.localeCompare(b.id));
+  return people.sort((a, b) => a.name.localeCompare(b.name, "ru") || a.id.localeCompare(b.id));
 }
 
 /** Последнее обращение роли к модели: у серверных ролей это единственный след работы. */
@@ -170,25 +178,9 @@ export function roleCalls(overview) {
   return calls;
 }
 
-/** Передачи за час по парам отделов: последняя запись и счётчик в каждую сторону. */
-export function handoffs(events, now) {
-  const pairs = new Map(), taken = accepted(events);
-  for (const e of events.filter(transfer)) {
-    const from = zoneOf(e.source), to = zoneOf(e.target), at = utcMs(e.at);
-    if (!from || !to || from === to || at === null || now - at > HOUR || at > now) continue;
-    const key = from + ">" + to, pair = pairs.get(key) ?? {from, to, all:[]};
-    pair.all.push(e);
-    pairs.set(key, pair);
-  }
-  return [...pairs.values()].map(({from, to, all}) => ({from, to, ...moves(all, taken), last:all[0]}));
-}
-
 /** Передачи участника за час: отдал и получил, у каждой стороны состоявшиеся, предложенные и без номера. */
 export function exchanged(events, actor, now) {
   const name = identity(actor), taken = accepted(events), recent = events.filter(e => transfer(e) && e.target && now - utcMs(e.at) <= HOUR);
   return {sent:moves(recent.filter(e => identity(e.source) === name), taken),
     got:moves(recent.filter(e => identity(e.target) === name), taken)};
 }
-
-export const eventText = (e, name) => [SENT.has(e.kind) && e.target ? "Предлагает → " + name(e.target) : e.label, brief(e.title)]
-  .filter(Boolean).join(": ");

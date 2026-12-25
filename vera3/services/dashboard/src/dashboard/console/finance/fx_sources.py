@@ -53,6 +53,12 @@ async def usd_vnd() -> list[Rate]:
             ("USD", "USDT", _positive(body["usd"]["usdt"]), CURRENCY_API, at)]
 
 
+async def usd_on(day: str) -> dict[str, str]:
+    """Рыночный курс доллара к гривне, евро и донгу за этот день (тот же currency-api, файл дня)."""
+    body = await _get(f"https://cdn.jsdelivr.net/npm/@fawazahmed0/currency-api@{day}/v1/currencies/usd.json")
+    return {code: str(_positive(body["usd"][code.lower()])) for code in ("VND", "UAH", "EUR")}
+
+
 async def bybit(coins: tuple[str, ...] = CRYPTO) -> list[Rate]:
     """Последняя цена <монета>USDT на споте одним запросом; время — time ответа биржи."""
     body = await _get("https://api.bybit.com/v5/market/tickers", category="spot")

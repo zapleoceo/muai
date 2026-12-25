@@ -20,6 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow
 from vera_shared.office.name_book import remember_name
+from vera_shared.room.personal import PERMANENT_NAMES
 from vera_shared.room.task_errors import StaleLease
 from vera_shared.timeutil import utc_naive_now
 
@@ -33,8 +34,8 @@ MAX_CLIENT_INFO_KEYS = 20
 RECOVERY_AUDIT = "session_recovered"
 #: One item per withdrawn key, id = its sha256. Such a key is never bound or accepted again, for any session.
 REVOKED_KEY = "recovery_key_revoked"
-_SERVER_KEYS = (SESSION_KEY, RECOVERY_KEY, "_archived", "_passport_poll", "_pm_presence", "_office_listener",
-                "_broker_account")
+_SERVER_KEYS = (SESSION_KEY, RECOVERY_KEY, "_passport_poll", "_pm_presence", "_office_listener",
+                "_broker_account", "_signal")
 _HEX = frozenset("0123456789abcdef")
 
 
@@ -111,7 +112,7 @@ async def _label_taken(s: AsyncSession, principal: str, label: str, own: str | N
             info = row.client_info or {}
             seen = max(row.last_seen_at, registered_at) if registered_at else row.last_seen_at
             due = sync_due(info, row.epoch, seen)
-            if due and now < due + SYNC_GRACE and not detached(info, row.epoch, seen):
+            if due and now < due + SYNC_GRACE and not detached(info, row.epoch, seen, now):
                 return True
     return bool(matches and await s.scalar(select(i.instance_id).where(i.instance_id.in_(matches), live).limit(1)))
 
@@ -145,6 +146,16 @@ async def _verified(s: Any, principal: str, handle: str, *,
         raise StaleInstance("instance handle is stale or not yours; call room_instance_hello "
                             "(pass resume=<your last handle> after a reconnect)")
     return row
+
+
+async def _is_forgotten(s: AsyncSession, handle: str) -> bool:
+    """The registration was removed after a long silence. A live row with another secret is not that."""
+    return await s.get(RoomLeaseInstanceRow, _split(handle)[0]) is None
+
+
+async def forgotten(handle: str) -> bool:
+    async with get_session() as s:
+        return await _is_forgotten(s, handle)
 
 
 def handle_owner(principal: str, handle: str) -> ColumnElement[bool]:
@@ -265,12 +276,13 @@ async def _foreign_leases(s: AsyncSession, principal: str, own: str, session: st
 
 async def _recover(s: AsyncSession, *, principal: str, session: str | None, recovery: str,
                    label: str | None, client_info: dict[str, Any] | None, rotate: str | None,
-                   secret: str, now: Any) -> RoomLeaseInstanceRow:
+                   secret: str, now: Any) -> RoomLeaseInstanceRow | None:
     """The registered client proves its own session with its recovery key, not with principal or label.
 
     One transaction: the session lock, the only instance bound to the session, the key, the absence of
     a foreign live lease and of an owner's ban, then an epoch step guarded by the old epoch. The old handle
-    dies; leases of this instance stay and pass to the new epoch only by a claim (rebind, fencing +1)."""
+    dies; leases of this instance stay and pass to the new epoch only by a claim (rebind, fencing +1).
+    None: nobody holds the session, its registration was removed. The key opens nothing then."""
     from sqlalchemy import update
 
     from vera_shared.db.models_console import ConsoleStudioItemRow as Item
@@ -286,16 +298,22 @@ async def _recover(s: AsyncSession, *, principal: str, session: str | None, reco
                                                    i.client_info[SESSION_KEY].as_string().is_not(None))
     owners = [ident for ident, info in await s.execute(q)
               if (bound := _stored_session(info)) is not None and bound.casefold() == key]
+    if not owners:
+        # A name with rights is never removed, so a key for a free one is wrong.
+        if key in PERMANENT_NAMES or await _not_revoked(s, _digest(recovery)) is None:
+            raise RegistrationConflict("recovery key does not match this session")
+        return None
     if len(owners) != 1:
-        raise RegistrationConflict("session label is ambiguous or not bound; ask the owner")
+        raise RegistrationConflict("session label is ambiguous; ask the owner")
     # The row first, then the names: the same order as a resume and as the owner's release.
     row = await s.scalar(select(i).where(i.instance_id == owners[0]).with_for_update()
                          .execution_options(populate_existing=True))
     await _lock_session(s, principal, key)
-    if row is not None:
-        await s.refresh(row)  # The name may have been freed while we waited for the lock.
-    bound = _stored_session(row.client_info) if row is not None else None
-    stored = (row.client_info or {}).get(RECOVERY_KEY) if row is not None else None
+    if row is None:  # Removed while we waited for it.
+        return None
+    await s.refresh(row)  # The name may have been freed while we waited for the lock.
+    bound = _stored_session(row.client_info)
+    stored = (row.client_info or {}).get(RECOVERY_KEY)
     if (bound is None or bound.casefold() != key or not isinstance(stored, dict)
             or not isinstance(stored.get("sha256"), str)
             or not hmac.compare_digest(stored["sha256"], _digest(recovery))
@@ -341,22 +359,35 @@ async def register_instance(*, principal: str, label: str | None = None,
     recovery — the key itself, used only when the handle is lost: returns the same instance with a new epoch.
     A withdrawn key is not bound again.
     issue_recovery — make a key for a named session that has none and brought no usable digest.
-    The answer carries it once as recovery_key; only its sha256 is stored."""
+    The answer carries it once as recovery_key; only its sha256 is stored.
+    A handle or a key of a removed registration gives nothing old: the caller gets a new instance at once."""
     rotate = recovery_digest(recovery_sha256)
     fresh_key = None
     secret = secrets.token_urlsafe(24)
     now = utc_naive_now()
     async with get_session() as s:
-        recovered = False
+        row, recovered = None, False
         if resume is not None:
-            row = await _verified(s, principal, resume, for_update=True)
-            now = utc_naive_now()  # After the lock: later than an archive mark set while we waited.
+            try:
+                row = await _verified(s, principal, resume, for_update=True)
+            except StaleInstance:
+                if not await _is_forgotten(s, resume):
+                    raise
+                resume = None
+        elif recovery is not None:
+            row = await _recover(s, principal=principal, session=session, recovery=recovery, label=label,
+                                 client_info=client_info, rotate=rotate, secret=secret, now=now)
+            recovered = row is not None
+            issue_recovery = issue_recovery or not recovered
+        if row is not None and not recovered:
+            now = utc_naive_now()  # After the lock: later than any contact written while we waited.
             bound = await _bind_session(s, principal, session, _stored_session(row.client_info))
             if label != row.label:
                 label = await _own_label(s, principal, label, bound, row.instance_id)
             info = _clean_info(client_info) if client_info is not None else row.client_info
             kept = _kept_recovery(row.client_info)
             info = {**info, **kept}
+            info.pop("_signal", None)  # The mark belongs to the replaced handle.
             rotate = await _not_revoked(s, rotate)
             if issue_recovery and bound and not rotate and not kept:
                 fresh_key = secrets.token_urlsafe(32)
@@ -367,11 +398,7 @@ async def register_instance(*, principal: str, label: str | None = None,
             row.secret_sha256, row.last_seen_at = _digest(secret), now
             if label is not None:
                 row.label = label
-        elif recovery is not None:
-            row = await _recover(s, principal=principal, session=session, recovery=recovery, label=label,
-                                 client_info=client_info, rotate=rotate, secret=secret, now=now)
-            recovered = True
-        else:
+        elif row is None:
             bound = await _bind_session(s, principal, session)
             named = bool(session or (client_info or {}).get("executor_model"))
             if check_display_name or named:

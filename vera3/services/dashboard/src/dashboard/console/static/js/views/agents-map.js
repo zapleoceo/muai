@@ -1,11 +1,10 @@
 ﻿/** A map of observed Room events. Membership and connectivity use independent evidence. */
 import { h } from "../dom.js";
-import { duration, when } from "../format.js";
+import { when } from "../format.js";
 import { icon, svg } from "../kit.js";
 import { avatar } from "../portraits.js";
 import { faceOf, identity, orderedNodes, participants, registeredId, veraId } from "./agents-participants.js";
 import { accountGeometry, accountMap } from "./agent-accounts.js";
-import { presenceClock } from "./agent-presence.js";
 
 function layout(stage) {
   const nodes = [...stage.querySelectorAll(".am-node")];
@@ -167,11 +166,11 @@ function nodeButton(actor, selected, choose, centerId) {
     "data-primary":(actor.pinned || center) ? "true" : null,
     "aria-label":actor.label, "aria-pressed":String(actor.id === selected),
     title:[actor.title || actor.label, actor.detail, team && `На связи: ${size}`,
-      actor.alive === true ? "На связи" : actor.alive === false ? "Вне сети" : ""]
+      actor.alive === true ? "На связи" : actor.alive === false ? "Не на связи" : ""]
       .filter(Boolean).join(" · "),
     onclick:() => choose(actor.id) },
-  h("span", { class:"am-node-icon" }, face ? avatar(face, actor.label) : icon(actor.symbol || "team", center ? 25 : 19),
-    size != null && h("small", { class:"am-size" }, String(size)), presenceClock(actor.person)),
+  h("span", { class:"am-node-icon" }, face ? avatar(face.id, face.model) : icon(actor.symbol || "team", center ? 25 : 19),
+    size != null && h("small", { class:"am-size" }, String(size))),
   h("span", { class:"am-node-label" }, actor.label),
   actor.person?.currentTask && h("small", {class:"am-work-brief"}, actor.person.currentTask.label));
 }
@@ -236,8 +235,6 @@ export function agentMap(data, people, selected, choose, open, passport, control
           "data-events":JSON.stringify(data.activity ? events.map(e => e.id) : null) },
           connections(routes, nodes, selected, group), ...(development ? accountMap(nodes,make) : nodes.map(make)))),
       h("div", { class:"am-legend" }, h("small", {}, "Стрелки показывают передачи"),
-        group && data.pulse_interval_s && data.pulse_ttl_s && h("small", {},
-          "Без плана ждём сигнал " + duration(data.pulse_ttl_s) + ". После отчёта — до следующего срока и ещё 2 минуты."),
         h("small", {}, group ? `Узлов в группе: ${ordered.length}` : `Узлов: ${nodes.length}`))),
     h("div", { class:"am-panel", "data-focus":outside ? "record" : current?.kind },
       !current && directory?.view(),

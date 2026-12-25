@@ -2,7 +2,7 @@
 import { notStarted } from "./batch-stage.js";
 import { h } from "./dom.js";
 import { knownName } from "./names.js";
-import { sessionKey } from "./portraits.js";
+import { ownFace } from "./portraits.js";
 import { actorName, agentName } from "./ui.js";
 
 const DISPATCHER = "server_dispatcher", FINAL = ["done", "cancelled"];
@@ -18,14 +18,14 @@ function who(id, role, holder, passport, face) {
 
 const low = (id) => id?.trim().toLowerCase();
 const byName = (item, role) => who(item.responsible.trim(), role, null, item.assignee,
-  low(item.responsible) === DISPATCHER ? "dispatcher" : low(item.responsible));
+  low(item.responsible) === DISPATCHER ? "dispatcher" : ownFace(low(item.responsible)));
 // Аренда Веры без сессии это доставка, а не работа.
 const heldBy = ({holder}) => holder && (holder.agent !== "vera" || holder.session) ? holder.session || holder.agent : null;
 
 /** Один человек за карточкой: держатель, а если её никто не держит, назначенный. */
 export function executorOf(item) {
   const id = heldBy(item), closed = FINAL.includes(item.state);
-  if (id) return who(id, notStarted(item) ? "Назначен" : "Исполнитель", item.holder, item.holder.passport, sessionKey(item.holder));
+  if (id) return who(id, notStarted(item) ? "Назначен" : "Исполнитель", item.holder, item.holder.passport, ownFace(item.holder.agent));
   if (!low(item.responsible)) return null;
   if (low(item.responsible) === DISPATCHER) return closed ? null : byName(item, "Исполнителя подбирает");
   return byName(item, closed ? "Исполнитель" : "Назначен");

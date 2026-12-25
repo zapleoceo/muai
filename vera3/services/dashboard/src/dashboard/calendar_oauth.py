@@ -9,6 +9,7 @@ from fastapi import Request
 from fastapi.responses import HTMLResponse
 from vera_shared.crypto import encrypt
 from vera_shared.hub import google_calendar as cal
+from vera_shared.inbox.own_grants import remember_grant
 from vera_shared.timeutil import utc_naive_now
 
 from dashboard import auth
@@ -78,7 +79,8 @@ def _client() -> httpx.AsyncClient:
     return httpx.AsyncClient(timeout=20, trust_env=False, follow_redirects=False)
 
 
-async def _exchange(client: httpx.AsyncClient, code: str, verifier: str) -> str:
+async def _exchange(client: httpx.AsyncClient, code: str, verifier: str) -> tuple[str, str]:
+    """The encrypted grant and the account it belongs to."""
     token = await consent.exchange_code(client, code, verifier)
     if token.status_code != 200:
         provider_error = _error(token).get("error")
@@ -106,7 +108,7 @@ async def _exchange(client: httpx.AsyncClient, code: str, verifier: str) -> str:
     if probe.status_code != 200:
         reason = "calendar_api_disabled" if _calendar_api_disabled(probe) else "calendar_probe"
         raise _GrantRejected(reason, probe.status_code)
-    return encrypt(json.dumps({"refresh": refresh, "email": email}))
+    return encrypt(json.dumps({"refresh": refresh, "email": email})), email
 
 
 async def calendar_callback(request: Request) -> HTMLResponse:
@@ -118,7 +120,7 @@ async def calendar_callback(request: Request) -> HTMLResponse:
         return _page("Разрешение на чтение не получено. Gmail сохранён.", 400)
     try:
         async with _client() as client:
-            encrypted = await _exchange(client, qp["code"], granted.verifier)
+            encrypted, email = await _exchange(client, qp["code"], granted.verifier)
     except _GrantRejected as rejected:
         log.warning("Calendar OAuth rejected: %s (upstream HTTP %s)", rejected.reason, rejected.upstream_status)
         status = 502 if rejected.upstream_status == 429 or (rejected.upstream_status or 0) >= 500 else 400
@@ -128,6 +130,7 @@ async def calendar_callback(request: Request) -> HTMLResponse:
         return _page("Сервис Google временно недоступен. Повторите подключение позже.", 502)
     if not await secrets_repo.write_if(cal.SECRET_NAME, encrypted, utc_naive_now(), granted.generation):
         return _page("Календарь уже переподключён в другой вкладке.", 409)
+    await remember_grant(email, "calendar")
     response = _page("Чтение основного календаря подключено. Можно закрыть вкладку.", 200)
     consent.forget_consent(response, consent.CALENDAR)
     return response

@@ -13,10 +13,11 @@ from contextlib import suppress
 
 from vera_shared.office.janitor.service import run_once as janitor_once
 from vera_shared.office.mail_intake.ci_service import run_once as mail_intake_once
-from vera_shared.room.registration_cleanup import cleanup_step
+from vera_shared.room.session_forget import forget_step
 from vera_shared.room.watchdog import run_once
 from vera_shared.voice_clip_retention import purge_expired_clips
 
+from dashboard.absent_responsible import replace_absent
 from dashboard.console.inbox.mark_read import after_ci
 from dashboard.console.inbox.mark_read_later import ask_later
 from dashboard.pm_presence import check_presence
@@ -45,6 +46,10 @@ async def watchdog_loop(interval_s: float = INTERVAL_S,
         except Exception:
             log.exception("watchdog pass crashed")
         try:
+            await replace_absent()
+        except Exception:
+            log.exception("absent responsible pass failed")
+        try:
             await dispatch_blocked()
         except Exception:
             log.exception("blocked task dispatch failed")
@@ -55,9 +60,9 @@ async def watchdog_loop(interval_s: float = INTERVAL_S,
         if tick % janitor_every == 0:
             await janitor_pass()
         await mail_intake_pass()
+        await forget_pass()
         if tick % clip_retention_every == 0:
             await clip_retention_pass()
-            await registration_cleanup_pass()
         tick += 1
         await asyncio.sleep(interval_s)
 
@@ -92,15 +97,14 @@ async def clip_retention_pass() -> None:
         log.exception("voice clip retention pass crashed")
 
 
-async def registration_cleanup_pass() -> None:
-    """Архив неактивных регистраций, одна пачка за проход. По умолчанию выключен."""
+async def forget_pass() -> None:
+    """Давно молчащие исполнители удаляются, их карточки возвращаются в очередь (OFFICE_FORGET_SESSIONS)."""
     try:
-        if archived := await cleanup_step():
-            log.info("registrations archived: %s", archived)
+        await forget_step()
     except asyncio.CancelledError:
         raise
     except Exception:
-        log.exception("registration cleanup pass crashed")
+        log.exception("forgetting silent sessions crashed")
 
 
 def start_watchdog() -> asyncio.Task[None]:

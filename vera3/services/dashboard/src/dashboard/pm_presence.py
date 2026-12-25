@@ -14,6 +14,7 @@ from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
 from vera_shared.office import pm_models
 from vera_shared.office.intake_common import office_room
+from vera_shared.office.live_signal import WORKING, signal_of
 from vera_shared.office.pm_presence import (
     KEY,
     REPORT_INTERVAL,
@@ -23,6 +24,7 @@ from vera_shared.office.pm_presence import (
 )
 from vera_shared.office.self_pickup import is_self_pickup
 from vera_shared.room.messages import add_message
+from vera_shared.room.personal import PERMANENT_NAMES
 from vera_shared.room.review_guard import under_review
 from vera_shared.room.task_attention import attention_map
 from vera_shared.timeutil import utc_naive_now
@@ -74,7 +76,10 @@ async def _pulse(db, client):
     reg = await db.get(Reg, client.instance_id, with_for_update={"read": True})
     if reg and (reg.epoch, reg.principal) != (client.epoch, client.principal):
         reg = None
-    return reg, max(reg.last_seen_at, client.last_seen_at) if reg else client.last_seen_at
+    seen = max(reg.last_seen_at, client.last_seen_at) if reg else client.last_seen_at
+    signal = signal_of(client.client_info)
+    # A working program is not silent. An idle one that holds a card is, as before.
+    return reg, max(seen, signal.beat) if signal and signal.state == WORKING else seen
 
 
 async def _answer(db, client, now):
@@ -141,7 +146,7 @@ async def _ask(db, client, reg, seen, now, key=None):
     manager = _manager(info, reg)
     session = info.get("session") or client.label
     if (not manager or not isinstance(session, str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", session)
-            or session.casefold() in {"dot", "claude-duet", "duet", "owner", "dima"}):
+            or session.casefold() in PERMANENT_NAMES):
         return False
     previous = info.get(KEY) or {}
     if previous.get("epoch") == client.epoch and previous.get("seen") == seen.isoformat():

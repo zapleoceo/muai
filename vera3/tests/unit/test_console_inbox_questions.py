@@ -68,7 +68,7 @@ async def test_inbox_answer_browser(chromium, served):
         await page.evaluate("id => location.hash='inbox:'+id", str(ident))
         panel = view(page, "inbox")
         await panel.get_by_text("PM готовит ТЗ · Сборка").wait_for()
-        await panel.get_by_text("ТЗ не готово, повторите поручение · Отчёт · Лимит").wait_for()
+        await panel.get_by_text("ТЗ не готово, Дуэт и DOT уже знают · Отчёт · Лимит").wait_for()
         await panel.get_by_label("Ответ диспетчеру").wait_for(state="visible")
         await panel.get_by_role("button", name="Ждут решения · 1", exact=True).wait_for()
         message = panel.locator(f'[data-id="{ident}"]')

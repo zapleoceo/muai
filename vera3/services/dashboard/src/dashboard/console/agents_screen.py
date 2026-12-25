@@ -25,7 +25,7 @@ from vera_shared.llm.queue_route import (
     SESSION_PARSER_QUEUE,
     TRIAGE_QUEUE,
 )
-from vera_shared.office import pm_presence
+from vera_shared.office import live_signal, pm_presence
 from vera_shared.office.batch_stages import batch_now, reserved
 from vera_shared.office.intake_common import office_room
 from vera_shared.office.registry.passport import RuntimeSettings
@@ -46,10 +46,8 @@ from dashboard.console.overview_contracts import RegisteredExecutor
 from dashboard.console.overview_repo import task_brief
 from dashboard.console.registrations import registration_reference, registrations
 
-PULSE_TTL_S = pm_presence.PULSE_TTL_S
 STALE_AFTER_S = int(pm_presence.REPORT_INTERVAL.total_seconds())
 SAME_RESET_S = 60
-BUSY = ("busy",)
 
 
 def _count(raw: Any, waiting: Collection[str] = ()) -> tuple[int, int]:
@@ -82,14 +80,12 @@ def _session(r: RegisteredExecutor, work: Any, reported_at: datetime | None,
         reported = {w.get("task_id") for w in work if isinstance(w, dict) and isinstance(w.get("task_id"), str)} \
             if not stale and isinstance(work, list) else set()
         cards += len({task.task_id for task in leases} - reported)
-    active_until = pm_presence.active_until(r.status, r.last_seen_at, now, r.ready_until, r.next_sync_at)
-    alive = active_until is not None
-    status = "busy" if alive and cards and r.status in ("enrolling", "instance_only", "ready") else r.status
+    status = "busy" if r.alive and cards and r.status in ("enrolling", "instance_only", "ready") else r.status
     missing = missing_passport(r)
     return AgentSession(
         reference=r.reference, label=r.label, session_name=r.session_name, machine=r.machine, runtime=r.runtime,
         model=r.passport.declared_model or r.configured_model, effort=r.passport.model_effort,
-        status=status, alive=alive, active_until=active_until, next_sync_at=r.next_sync_at,
+        status=status, alive=r.alive, presence=r.presence, presence_until=r.presence_until,
         reported_at=reported_at, runtime_settings=None if stale else runtime_settings,
         stale=stale, cards_in_work=cards, current_task=task_brief(leases[0]) if leases else None,
         subagents=subagents, passport_complete=not missing,
@@ -297,15 +293,13 @@ async def agents_screen() -> AgentsScreen:
         leases, waiting = await _live_tasks(s, now)
         cards = await _unassigned(s, now)
         dispatcher = await _dispatcher(s, now)
-    current = [r for r in rows if not r.archived]
-    groups = build_groups(current, work, reported, now, leases, settings, waiting)
+    groups = build_groups(rows, work, reported, now, leases, settings, waiting)
     sessions = [x for g in groups for x in g.sessions]
     counters = AgentCounters(
         total=len(sessions), alive=sum(x.alive for x in sessions),
-        busy=sum(x.alive and (x.status in BUSY or x.cards_in_work > 0) for x in sessions),
-        unassigned_cards=cards, archived=len(rows) - len(current))
-    return AgentsScreen(generated_at=now, pulse_ttl_s=PULSE_TTL_S,
-                        pulse_interval_s=pm_presence.PULSE_INTERVAL_S, stale_after_s=STALE_AFTER_S,
+        busy=sum(x.presence == live_signal.WORKING for x in sessions),
+        unassigned_cards=cards)
+    return AgentsScreen(generated_at=now, stale_after_s=STALE_AFTER_S,
                         counters=counters, dispatcher=dispatcher, accounts=groups, managed=_managed())
 
 

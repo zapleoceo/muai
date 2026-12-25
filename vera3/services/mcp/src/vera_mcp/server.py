@@ -10,7 +10,7 @@ from mcp.server.transport_security import TransportSecuritySettings
 from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.responses import JSONResponse
-from starlette.routing import Mount
+from starlette.routing import Mount, Route
 from starlette.types import ASGIApp, Receive, Scope, Send
 from vera_shared import telegram_duet as duet
 from vera_shared.auth import internal_secret_ok
@@ -39,6 +39,7 @@ from vera_mcp.office_guard_tool import GUARD_TOOLS
 from vera_mcp.office_notice_tool import room_closure_notice
 from vera_mcp.office_probe_binding import configured as probe_binding
 from vera_mcp.office_routes import office_app
+from vera_mcp.presence_route import PRESENCE_PATH, presence
 from vera_mcp.pult_tools import pult_call, pult_catalog
 from vera_mcp.qa_tools import QA_ROOM_TOOLS, QA_WORKER_TOOLS
 from vera_mcp.qa_worker import review_running
@@ -233,6 +234,7 @@ def build_app() -> Starlette:
             yield
 
     app = Starlette(routes=[Mount("/office/v1", app=office_app()),
+                            Route(PRESENCE_PATH, presence, methods=["POST"]),
                             Mount("/", app=_RealmDispatch(vera_app, room_app, telegram_app, telegram_hub_app, google_app, qa_app))],
                     lifespan=lifespan)
     app.add_middleware(BearerAuthMiddleware, room_oauth=oauth)

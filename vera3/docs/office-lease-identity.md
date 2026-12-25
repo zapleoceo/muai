@@ -40,7 +40,7 @@
 | Чат с закрытым хранилищем секретов | сам просит `issue_recovery=true` в `hello` или `room_executor_register`; сервер создаёт ключ и один раз отдаёт его в `recovery_key` | в этом хранилище |
 | Чат без закрытого хранилища (сейчас ChatGPT DOT, облачный Claude) | ключ не запрашивает, сервер его не выдаёт | — |
 | Слушатель (`room_registration.recovery_key`) | создаёт сам до первого вызова, на сервер уходит только `recovery_sha256` | `~/.vera/room-sessions/<hash>.recovery.json`, 0600 |
-| Серверный исполнитель брокера | ключа нет: session не закреплена, после перезапуска создаётся новая запись, прежняя уходит в архив | — |
+| Серверный исполнитель брокера | ключа нет: session не закреплена, после перезапуска создаётся новая запись, прежняя удаляется, см. «Удаление молчащих сессий» | — |
 
 Ключ нельзя хранить в инструкциях проекта, видимых сообщениях, Git и журналах. Самовосстановление чата без закрытого
 хранилища не доказано: переменные чата не переживают новый фоновый запуск. Оно считается доказанным только после
@@ -132,47 +132,131 @@ ChatGPT по документации OpenAI передаёт с вызовом 
 
 ### Архив неактивных регистраций
 
-`room/registration_cleanup.py`, раз в час из цикла сторожа дашборда (`registration_cleanup_pass`,
-`cleanup_step`, `archive_inactive`), не больше 50 записей за проход. По умолчанию выключен. Архив — отметка `client_info._archived`
-(`pm_presence.is_archived`). Ничего не удаляется; handle, epoch, имя, session и ключ остаются прежними.
-Отметка убирает запись только из списка по умолчанию и действует, пока экземпляр молчит. Инструменты комнаты за
-`require_executor` (`room_task_*`, `room_tasks`, `room_post`, `room_inbox`, `room_history` и короткие) отмечают обращение с
-живым handle в `last_seen_at` (`passport_poll.touch`, строка по `handle_owner`, не чаще раза в минуту на строку), и запись возвращается в список.
-Время берётся после блокировки строки, поэтому вызов, который ждал уборку, позже её отметки. Отметка обращения пишется и при
-выключенном архиве: после одного такого вызова давно молчавшая session снова считается недавней и видна раздаче карточек.
-Кого держит аренда, незакрытая карточка, передача или офер (`obligations`), тот виден и с отметкой: это проверяется при чтении.
-Имя архивной сессии занято, другой сессии оно не достаётся; освобождает его владелец.
+Архива больше нет: давно молчащая регистрация удаляется, когда удаление включено.
 
-| Решение `build_plan` | Условие |
-|---|---|
-| остаётся `live_lease`, `open_card` | экземпляр или его session держит аренду или незакрытую карточку (в том числе с вопросом), либо session назначена ответственной. Если ответственной названа учётка (`responsible="dot"`) и живой аренды на карточке нет, остаются все её session: взять карточку может любая |
-| остаётся `pending_handoff`, `pending_offer` | передача ждёт эту учётку; офер ждёт этот экземпляр |
-| остаётся `disabled` | решение владельца |
-| архив `revoked` | владелец освободил имя, эпоха с тех пор не менялась |
-| архив `superseded` | молчит больше часа, под той же session или тем же именем есть запись новее |
-| архив `expired` | молчит больше суток |
+### Удаление молчащих сессий
 
-Решение принимается второй раз, когда строки уже заблокированы. Строка, занятая обращением экземпляра,
-пропускается до следующего прохода. Аудит — `console_studio_items`, kind `registration_archived`.
-`GET /console/api/agents` архив не показывает и отдаёт его размер в `counters.archived`. В обзоре
-у регистрации есть поле `archived`, «Показать архив» в поиске на карте открывает такие записи.
+Отработавшая сессия не хранится. Сторож дашборда раз в минуту (`forget_pass` → `forget_step` → `forget_silent`,
+`room/session_forget.py`) удаляет регистрацию, которая молчит дольше `SILENT_AFTER` (48 часов).
 
-Включает одна настройка `registration_archive` (`app_control`) в Пульте: «Вера» → «Оповещения и очередь» →
-«Архив неактивных регистраций», без выкладки:
+**Переключатель.** `OFFICE_FORGET_SESSIONS` у `dashboard`, читает `forget_mode`:
 
-1. `0` — выключен. Отчёт перед первой пачкой: `docker exec -i vera3-dashboard python - [--rows] < scripts/registration_cleanup.py`
-   (`plan_summary`, транзакция только для чтения). `protected` — сколько записей держат аренда, карточка, передача и офер,
-   каждая запись посчитана один раз по первой причине; `to_archive` — кандидаты.
-2. `1` — одна проверочная пачка до 50 записей и остановка. Её отчёт хранится в `console_studio_items` (`FIRST_BATCH`).
-   Тот же скрипт показывает его в `first_batch` (`first_batch_readback`): что было до пачки и что с её записями сейчас.
-3. `2` — после сверки: пачка в час. Без проверочной пачки это значение ничего не делает.
+- `off` (по умолчанию и при незнакомом значении): ничего не удаляется;
+- `dry_run`: каждый проход пишет в журнал одну строку с числами (`count_silent`): сколько строк ушло бы из каждой
+  таблицы, сколько карточек вернулось бы в очередь (`cards`, считает `count_cards`) и сколько регистраций осталось бы
+  (`kept`). База не меняется;
+- `on`: удаление.
 
-Если данным нельзя верить (`source_gap`), отчёт (`cleanup_report`) пишет «неизвестно» вместо каждого числа и причину в
-`unknown`, а архив не делает ничего ни в одном режиме: `no_data` (нет регистраций или карточек), `stale_data` (сутки никто
-не отмечался или не менялась ни одна карточка), `partial_data` (карточку держит экземпляр, которого нет в реестре, или
-живая аренда без экземпляра и session), `source_error` (запрос к базе не прошёл).
+Он касается только удаления. Правила присутствия и ответственного (`presence_of`, `replace_absent`) работают всегда.
 
-Возврат к `0` останавливает архив, уже поставленные отметки остаются.
+**Срок.** Считается от последнего обращения экземпляра, последнего сигнала его программы, отчёта исполнителя, сообщения
+в Room или конца его последней аренды, что позже. Живая аренда, неотвеченный офер и карточка, предложенная другому
+(`pending_handoff_to`), держат запись. 48 часов взяты из журнала 24.12.2026: ежедневные сессии молчат чуть больше
+суток, а дольше двух суток молчал и вернулся один экземпляр из 303.
+
+**Старый клиент** пишет в Room без instance. Его сообщение узнаёт `not_writing_since` (`office/absence.py`), одно правило
+для удаления и для `presence_of`: та же учётка и подпись, равная session, а без session метке. Сообщение без подписи
+относится к последней регистрации учётки без session.
+
+**Что удаляется.** Одной короткой транзакцией: `room_lease_instances`, `office_executors`, его события, отчёты,
+пробы, оферы и результаты проверок доступа (`office_access_probes`, `office_access_results`). История карточек
+остаётся: в `room_task_events` записаны agent и session, поэтому имя исполнителя видно и без регистрации.
+Событие о возврате карточки называет его так же, как экраны (`registered_name`, office-panel.md), а не кодом сессии.
+
+**Кто не удаляется** (условие `forgettable`, такие записи не попадают в выборку):
+
+- имена с правами `PERMANENT_NAMES` (`room/personal.py`): DOT, Duet, claude-duet, Claude Duet, owner, dima. Имя остаётся занятым,
+  чужая сессия его не получает;
+- `disabled`, решение владельца.
+
+**Открытая карточка не держит запись.** `return_cards` (`room/forgotten_cards.py`) снимает её с ушедшего (`held_by`) и
+возвращает в общую очередь с автоподбором. Назначение на имя (`responsible`) снимается, если этого имени больше ни у
+кого нет. Личные карточки (`is_personal`), живую аренду и карточку, предложенную другому,
+возврат не трогает.
+Вопрос, ожидание, пауза владельца, блокировка, проверка результата и `recovery_hold` остаются. Автоподбор не
+включается, если его выключил человек или карточка живёт в Jira. Что уже сделано (`done_so_far`: PR, ветка,
+последний прогресс), записывается в `last_progress_text` и в событие `watchdog_action` с `action=executor_forgotten`.
+
+**Серверный исполнитель** (`broker-*`) получает новую запись при каждом запуске бота. Прежняя удаляется через
+три минуты тишины, если у неё нет живой аренды, незакрытой карточки и оферов по такой карточке: по оферам считаются
+повторы. Время замеров учётки сначала должна перенять новая запись. Остальные случаи ждут общего срока.
+
+**Блокировки.** За проход не больше `BATCH` (20) записей, самые давние первыми (`candidates`). Замки те же и в том же порядке, что
+при входе: строка экземпляра, потом имя. Занятая строка или карточка не ждётся, её возьмёт следующий проход; условие
+проверяется второй раз под замком, поэтому обращение, успевшее раньше, сохраняет запись. Инструменты комнаты за
+`require_executor` отмечают обращение с живым handle в `last_seen_at` (`passport_poll.touch`, не чаще раза в минуту).
+
+**Возврат.** Обычный `hello` или `room_executor_register` с прежним `resume` сразу даёт новую регистрацию с новым
+`instance_id` (`forgotten` проверяет, что записи нет). Так же действует `recovery` прежней session: ответ содержит новый
+`recovery_key`. Старые handle, ключ и fencing не открывают ничего. Если запись есть, а секрет не тот, отказ прежний;
+отозванный ключ и ключ к свободному имени с правами тоже не принимаются.
+
+**Копия и включение.** Порядок: выпуск с `off`, копия девяти таблиц, репетиция восстановления на временной базе,
+`dry_run` и сверка чисел, потом `on`. Команды этого раздела целиком проходит `test_session_forget_restore_pg.py`.
+
+```bash
+D=/var/backups/vera-adhoc/office-sessions-pre761-$(date +%F).dump
+(umask 077; docker exec vera3-postgres pg_dump -U vera -d vera -Fc -t room_lease_instances -t office_executors \
+  -t office_executor_events -t office_executor_reports -t office_probes -t office_offers -t office_access_probes \
+  -t office_access_results -t room_tasks > "$D")
+test "$(docker exec -i vera3-postgres pg_restore --list < "$D" | grep -c 'TABLE DATA')" = 9
+```
+
+**Восстановление.** Обычно не нужно: вернувшийся получает регистрацию одним `hello`. Если строки всё же нужны:
+
+1. `OFFICE_FORGET_SESSIONS=off` в `.env` и перезапуск пульта. Иначе первый же проход удалит восстановленное:
+
+   ```bash
+   docker compose up -d --no-deps dashboard
+   ```
+
+2. Загрузить копию в отдельную базу. Рабочие таблицы эта команда не меняет:
+
+   ```bash
+   docker exec vera3-postgres createdb -U vera -T template0 vera_restore
+   docker exec -i vera3-postgres pg_restore -U vera -d vera_restore --section=pre-data --section=data --no-owner < "$D"
+   ```
+
+3. Дописать недостающие строки одной транзакцией. Порядок задан внешними ключами. Строки, которые есть сейчас, не
+   меняются. `setval` убирается нарочно: он откатил бы счётчики событий и отчётов назад:
+
+   ```bash
+   (set -e; echo 'BEGIN;'; for T in room_lease_instances office_executors office_executor_events office_executor_reports \
+      office_probes office_offers office_access_probes office_access_results; do
+     docker exec vera3-postgres pg_dump -U vera -d vera_restore -a -t $T --column-inserts --on-conflict-do-nothing
+   done; echo 'COMMIT;') | grep -av '^SELECT pg_catalog.setval(' \
+     | docker exec -i vera3-postgres psql -U vera -d vera -v ON_ERROR_STOP=1 -q
+   ```
+
+4. Сессия могла успеть вернуться под тем же именем. Тогда её старая строка лишняя: с двумя строками на одно имя
+   самовосстановление отказывает. Удалить старые, зависимые таблицы раньше:
+
+   ```bash
+   docker exec -i vera3-postgres psql -U vera -d vera -v ON_ERROR_STOP=1 <<'SQL'
+   BEGIN;
+   CREATE TEMP TABLE doubles ON COMMIT DROP AS
+     SELECT old.instance_id FROM room_lease_instances old WHERE EXISTS (
+       SELECT 1 FROM room_lease_instances new WHERE new.principal = old.principal AND new.created_at > old.created_at
+         AND lower(new.client_info->>'session') = lower(old.client_info->>'session'));
+   DELETE FROM office_executor_events WHERE executor_id IN (SELECT instance_id FROM doubles);
+   DELETE FROM office_executor_reports WHERE executor_id IN (SELECT instance_id FROM doubles);
+   DELETE FROM office_probes WHERE executor_id IN (SELECT instance_id FROM doubles);
+   DELETE FROM office_offers WHERE executor_id IN (SELECT instance_id FROM doubles);
+   DELETE FROM office_access_probes WHERE instance_id IN (SELECT instance_id FROM doubles);
+   DELETE FROM office_access_results WHERE instance_id IN (SELECT instance_id FROM doubles);
+   DELETE FROM office_executors WHERE executor_id IN (SELECT instance_id FROM doubles);
+   DELETE FROM room_lease_instances WHERE instance_id IN (SELECT instance_id FROM doubles);
+   COMMIT;
+   SQL
+   ```
+
+5. `room_tasks` целиком не возвращать: карточки за это время изменились. Прежнего держателя показывает событие
+   `executor_forgotten`, остальные поля смотреть в `room_tasks` базы `vera_restore` и править по одной карточке.
+6. Убрать временную базу:
+
+   ```bash
+   docker exec vera3-postgres dropdb -U vera vera_restore
+   ```
 
 - **principal** — имя токена (как раньше, `client_of(ctx)`).
 - **instance** — экземпляр клиента. Выдаёт сервер (`register_instance` в
@@ -262,7 +346,7 @@ legacy-захват перечисленным principal (`instance_required`,
   legacy↔instance, канарейка, `room_task_next`.
 - `tests/integration/test_office_contract_ddl_pg.py` — миграция 067 добавляющая и
   идемпотентная.
-- `tests/integration/test_registration_recovery_pg.py` — гонки восстановления, освобождения имени и архива.
+- `tests/integration/test_registration_recovery_pg.py` — гонки восстановления, освобождения имени и удаления молчащих сессий.
 - `tests/unit/test_room_lease_identity.py` — те же правила через MCP-инструменты.
 
 ## Выкатка (порядок проверяемый, деплой миграции не катит)

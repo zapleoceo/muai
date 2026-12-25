@@ -108,7 +108,7 @@ class BatchDelivery:
                 task.holder_instance.is_not(None), task.lease_until > now,
                 task.status.not_in(("done", "cancelled"))))))
         asking = [ident for ident, epoch, info, seen in rows
-                  if pool_ready(info, epoch, self._room, now) and not detached(info, epoch, seen)]
+                  if pool_ready(info, epoch, self._room, now) and not detached(info, epoch, seen, now)]
         row = await s.get(RoomTaskRow, (self._room, first))
         found = 0
         for ident in asking[:MAX_LOOKS]:

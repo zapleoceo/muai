@@ -9,6 +9,8 @@ from html import escape
 
 from aiogram.types import Message
 from sqlalchemy import String, and_, cast, or_, select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 from vera_shared.db.engine import get_session
@@ -74,6 +76,22 @@ def _body(question: Question, title: str | None, *, reminder: bool = False, reas
     return f"{heading}\n\n{note}{prompt}"
 
 
+async def _new_receipt(db: AsyncSession, qid: int) -> Item | None:
+    """None: another bot has claimed this question since our read."""
+    insert = pg_insert if db.get_bind().dialect.name == "postgresql" else sqlite_insert
+    made = await db.scalar(insert(Item).values(kind=KIND, id=str(qid), body={})
+                           .on_conflict_do_nothing(index_elements=["kind", "id"]).returning(Item.id))
+    return await db.get(Item, (KIND, made)) if made is not None else None
+
+
+async def _unchanged(db: AsyncSession, receipt: Item) -> bool:
+    """Lock the receipt and read it again. The lock of the question does not cover it: a bot whose query began before
+    the other one committed gets the question with the old receipt."""
+    seen = receipt.body
+    await db.refresh(receipt, with_for_update=True)
+    return bool(receipt.body == seen)
+
+
 async def _claim() -> Delivery | None:
     """Commit a unique claim before sending. Never resend ambiguous Telegram outcomes."""
     now = utc_naive_now().isoformat()
@@ -94,8 +112,11 @@ async def _claim() -> Delivery | None:
             return await _claim_reminder(db, jira) or await claim_incoming(db, now)
         question, title, refs, claim, reply_id = found
         if claim is None:
-            claim = Item(kind=KIND, id=str(question.qid), body={})
-            db.add(claim)
+            claim = await _new_receipt(db, question.qid)
+        elif not await _unchanged(db, claim):
+            return None
+        if claim is None:
+            return None
         reminded = claim.body.get(REMINDED)
         claim.body = {"room": question.room, "task_id": question.task_id, "state": "sending",
                       "at": now, "attempts": claim.body.get("attempts", 0),
@@ -120,6 +141,8 @@ async def _claim_reminder(db: AsyncSession, jira: list[int]) -> Delivery | None:
     if not found:
         return None
     question, title, refs, claim = found
+    if not await _unchanged(db, claim):
+        return None
     # Marked before sending, so an unknown outcome never makes a second reminder.
     claim.body = {**claim.body, REMINDED: now.isoformat(), "attempts": 0}
     return await _compose(db, question, title, refs, claim, reminder=True)

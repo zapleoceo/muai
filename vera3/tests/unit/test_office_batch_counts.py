@@ -8,10 +8,12 @@ from console_kit import client, console_app
 from dashboard.console.agent_usage import agent_usage
 from dashboard.console.agents_screen import _count
 from dashboard.console.inbox.feed import _summary
+from dashboard.console.presence import lease_ends
 from dashboard.console.task_effort import task_effort
 from dashboard.console.waits import item_stages
 from dashboard.tasks_service import load_tabs
 from sqlalchemy import select, update
+from test_office_batch_delivery import OTHER_PR
 from test_office_batch_stages import (
     SAME,
     _add,
@@ -32,6 +34,7 @@ from test_office_batch_stages import (
 )
 from test_office_self_pickup import _card
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
+from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
 from vera_shared.office.batch_claims import turn_began
 from vera_shared.office.batch_stages import reserved
 from vera_shared.room import (
@@ -48,8 +51,8 @@ from vera_shared.timeutil import utc_naive_now
 
 pytestmark = pytest.mark.asyncio
 HOUR = timedelta(hours=1)
-# queries of one request, counted on master c3639435, without this rule
-PLAIN = {"overview": 20, "agents": 19, "stuck": 8, "office/telemetry": 18, "desktop/gantt": 5}
+# queries of one request, counted on master c3639435, without this rule and without the archive of registrations
+PLAIN = {"overview": 18, "agents": 17, "stuck": 8, "office/telemetry": 18, "desktop/gantt": 5}
 
 
 async def _run(db, key, state="start", **fields):
@@ -115,6 +118,21 @@ async def test_the_mark_the_office_writes_is_a_start_and_its_end_undoes_nothing(
         await report_run(room="main", task_id="a1", agent="dot", instance=one, state=state,
                          fencing_token=(await _row(sqlite_db, "a1")).fencing_token)
         _agree(await _numbers(sqlite_db), 1, 3)
+
+
+async def test_the_batch_of_another_session_hides_no_work(sqlite_db, on) -> None:  # noqa: F811
+    one = await _taken(sqlite_db, *_family(2))
+    await _run(sqlite_db, "a1")
+    two = await _taken(sqlite_db, *(_card(key, refs=OTHER_PR, paths=[key]) for key in ("b1", "b2")),
+                       who="Two")  # the newest batch of the Office
+    async with sqlite_db() as s:
+        ends = {ident: (held, work) for ident, held, work in await s.execute(
+            select(Instance.instance_id, *lease_ends(utc_naive_now())))}
+    (held, work), (other, idle) = (ends[handle.split("~")[0]] for handle in (one, two))
+    assert held and work and other and idle is None
+    async with client(console_app()) as api:
+        found = (await api.get("/console/api/overview")).json()["registrations"]
+    assert {r["session_name"]: r["presence"] for r in found} == {"One": "working", "Two": "free"}
 
 
 async def test_a_start_out_of_turn_is_still_a_start(sqlite_db, on) -> None:  # noqa: F811

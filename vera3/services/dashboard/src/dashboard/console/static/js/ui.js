@@ -81,7 +81,7 @@ function hash(text) {
 }
 
 /** Цвет следует за сущностью: один проект или исполнитель — всегда один цвет. */
-export const colorOf = (name) => `var(${SERIES[hash(name) % SERIES.length]})`;
+const colorOf = (name) => `var(${SERIES[hash(name) % SERIES.length]})`;
 export const agentColor = (agent) => (AGENT_SLOTS[agent] ? `var(${AGENT_SLOTS[agent]})` : colorOf(agent));
 
 export function since(value) {

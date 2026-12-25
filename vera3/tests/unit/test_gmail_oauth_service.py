@@ -38,7 +38,7 @@ async def test_connected_saves_encrypted_token(sqlite_db):
     save = AsyncMock()
     with _google(), patch.object(svc, "save_gmail_refresh_token", save):
         out = await svc.complete_gmail_oauth("c", GRANTED)
-    assert out.kind == "connected" and out.detail == "bo…x@example.com"
+    assert out.kind == "connected" and out.detail == "box@example.com"
     email, enc = save.await_args.args
     assert email == "box@example.com" and enc != "r1" and save.await_args.kwargs == {"can_mark": True, "generation": 1}
 
@@ -68,11 +68,11 @@ async def test_failures_never_save(google, kind, sqlite_db):
     (svc.GmailOAuthOutcome("no_refresh_token"), 400, "нет refresh_token"),
     (svc.GmailOAuthOutcome("no_gmail_scope"), 400, "Не выдан доступ к Gmail"),
     (svc.GmailOAuthOutcome("userinfo_failed", status=401), 400, "не подтвердил адрес"),
-    (svc.GmailOAuthOutcome("wrong_mailbox", "bo…x@example.com"), 400, "bo…x@example.com"),
+    (svc.GmailOAuthOutcome("wrong_mailbox", "box@example.com"), 400, "box@example.com"),
     (svc.GmailOAuthOutcome("work_mailbox"), 400, "рабочий ящик IT STEP"),
     (svc.GmailOAuthOutcome("google_unavailable"), 502, "Google не ответил"),
     (svc.GmailOAuthOutcome("superseded"), 403, "уже не действует"),
-    (svc.GmailOAuthOutcome("connected", "bo…x@example.com"), 200, "bo…x@example.com"),
+    (svc.GmailOAuthOutcome("connected", "box@example.com"), 200, "box@example.com"),
 ])
 def test_each_outcome_has_a_page(outcome, status, needle):
     page = _outcome_page(outcome)

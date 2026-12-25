@@ -36,6 +36,7 @@ from dashboard.console.inbox import (
     jobs,
     mark_read,
     markers,
+    own_grant,
     own_login,
     payments,
     project_sources,
@@ -169,7 +170,7 @@ async def _reaction(row: Row, budget: float, agent: DecisionAgent | None = None)
         return {"route": "memory", "save": True}
     if key := (await repo.existing([row["id"]])).get(row["id"]):
         return {"route": "linked", "linked": key}
-    if not row.get("owner_answer") and (reason := await own_login.known(row)):
+    if not row.get("owner_answer") and (reason := await own_login.known(row) or await own_grant.known(row)):
         return {"route": "memory", "reaction": "notice", "save": True,
                 "_settled": {"decision": "memory", "reason": reason}}
     if ci.ci_notice(row):
@@ -626,13 +627,17 @@ async def process_event(ticket: Row, *, agent: DecisionAgent | None = None,
         await _commit(ticket, row, archived,
                       target_ms=int(target_s * 1000))
         return None
+    again = retrying or ticket.get("rechecks") or ticket.get("waited")
+    if not again and (until := await own_grant.wait_until(row)):
+        await jobs.give_back(ticket, due=until, waited=True)
+        return None
     if ticket.get("manual_retry") or ticket.get("tail"):
         # The queued handler never reads pre-cutover inputs, so delegating to it would loop forever.
         boundary = (await st.find("inbox", "recovery") or {}).get("since")
         row["_no_handler"] = bool(boundary) and jobs.stamp(row["received_at"]) < boundary
     started = utc_naive_now()
     age = (started - row["received_at"]).total_seconds()
-    if retrying or ticket.get("rechecks") or age >= target_s - 3:
+    if again or age >= target_s - 3:
         row["_renew_budget"] = True
         age = 0
     budget = target_s - 3 - age

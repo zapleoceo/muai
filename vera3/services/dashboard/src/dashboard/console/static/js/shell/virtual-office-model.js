@@ -1,10 +1,8 @@
-import { inArea } from "../area.js";
 import { utcMs } from "../format.js";
 import { statusOf } from "../ui.js";
+import { identity } from "../views/agents-participants.js";
 
 const held = i => i.holder && (i.holder.agent !== "vera" || i.holder.session) && !["done","cancelled"].includes(i.state);
-const ROUTED = new Set(["handoff_offer","handoff_accept","offer_sent","offer_accepted"]);
-const STEPS = new Set(["claimed","blocked","unblocked","done"]);
 const ACTOR = new Map([
   ["dispatcher","dispatch"],["office-dispatcher","dispatch"],["pm","pm"],["finance","finance"],
   ["financier","finance"],["otk","otk"],["office_executor","dev"],["vera","vera"],
@@ -28,78 +26,62 @@ export function dataState(key, record, now) {
   return record.failed || !Number.isFinite(at) || Math.abs(now - at) > 120_000 ? "stale" : "fresh";
 }
 
-/** Место открытой карточки в потоке. Одно правило для чисел сводки и для списков за ними. */
+/** Чем занята открытая карточка. Одно правило для чисел сводки и для списков за ними. */
 export function flowStage(item) {
   const {group} = statusOf(item);
-  if (group === "new") return "new";
   if (group === "stuck") return "problems";
-  if (group === "waiting" || ["waiting","handoff_pending","paused"].includes(item.state)) return "wait";
-  return group === "work" && item.state === "in_progress" && item.holder ? "work" : null;
+  return group === "waiting" || ["waiting","handoff_pending","paused"].includes(item.state) ? "wait" : null;
 }
 
-export function mapData(board, inbox, area) {
-  const scoped = Array.isArray(board?.items) ? {...board, items:board.items.filter(i => inArea(i,area))} : null;
-  const keys = ["total","work","new","wait","problems"];
-  const metrics = Object.fromEntries(keys.map(k=>[k,scoped ? 0 : null]));
-  for (const item of scoped?.items ?? []) {
-    if (["done","cancelled"].includes(item.state)) continue;
-    metrics.total++;
-    const stage = flowStage(item);
-    if (stage) metrics[stage]++;
-  }
-  metrics.closed = Number.isInteger(board?.done_day?.[area]) ? board.done_day[area] : null;
-  metrics.inbox = Number.isInteger(inbox?.undecided) && inbox.undecided >= 0 ? inbox.undecided : null;
-  metrics.questions = Number.isInteger(inbox?.questions) ? inbox.questions : null;
-  return {scoped, metrics};
+export function mapData(board, inbox) {
+  const whole = Array.isArray(board?.items), open = whole ? openCards(board) : [];
+  const count = n => Number.isInteger(n) && n >= 0 ? n : null, stage = key => whole ? open.filter(i => flowStage(i) === key).length : null;
+  return {total:whole ? open.length : null, wait:stage("wait"), problems:stage("problems"),
+    closed:count(board?.done_day?.all), inbox:count(inbox?.undecided), questions:count(inbox?.questions)};
 }
 
-/** Historical rows do not animate on first load or after a reset. Unknown actors never gain a role. */
-export function routeTracker() {
+/** Обращения агентов друг к другу и закрытие: закрытая карточка с доски просто исчезает.
+ * Остальные переходы показывает сама доска, поэтому принятий здесь нет. */
+const TALK = new Set(["request","question","offer_sent","handoff_offer"]);
+const told = e => e.source && (e.kind === "done" || TALK.has(e.kind) && e.target);
+
+/** Только новые записи журнала: то, что было до открытия экрана или пока он был скрыт, не повторяется. */
+export function talkTracker() {
   let started = false, newest = 0;
   const seen = new Set();
   return {
     reset() { started = false; newest = 0; seen.clear(); },
-    next(items, scope, now) {
-      const valid = (items ?? []).flatMap(e => {
-        const at = utcMs(e.at);
-        return typeof e.id === "string" && e.id && at !== null && at <= now ? [{...e, ms:at}] : [];
-      }).sort((a,b)=>b.ms-a.ms);
-      const match = started && valid.find(e => {
-        const from = zoneOf(e.source), to = zoneOf(e.target);
-        const moved = ROUTED.has(e.kind) ? to && from !== to : STEPS.has(e.kind);
-        return moved && from && !seen.has(e.id) && e.ms >= newest && now - e.ms <= 90_000 &&
-          e.room && e.task_id && scope.has(cardKey(e.room,e.task_id));
-      });
+    next(items, now) {
+      const valid = (items ?? []).filter(e => typeof e.id === "string" && e.id && utcMs(e.at) !== null && utcMs(e.at) <= now);
+      const fresh = started ? valid.filter(e => told(e) && !seen.has(e.id)
+        && utcMs(e.at) >= newest && now - utcMs(e.at) <= 90_000) : [];
       started = true;
-      newest = Math.max(newest,valid[0]?.ms ?? 0);
-      for (const e of valid) seen.add(e.id);
+      for (const e of valid) { seen.add(e.id); newest = Math.max(newest, utcMs(e.at)); }
       while (seen.size > 128) seen.delete(seen.values().next().value);
-      return match ? {...match, from:zoneOf(match.source), to:ROUTED.has(match.kind) ? zoneOf(match.target) : null} : null;
+      return fresh;
     },
   };
 }
 
-/** Cross-area or personal sources never enter the Work model, even if a late response exists. */
-export function permitsOfficeSource(key, area) {
-  if (key === "inbox" || key === "board") return true;
-  if (key === "hub") return area === "all";
-  return area !== "work" && ["agents","overview","activity","finance"].includes(key);
+/** Сравнивает два ответа доски: карточка, сменившая место, переходит между столами. */
+export function moveTracker() {
+  let before = null;
+  return {
+    reset() { before = null; },
+    next(places) {
+      const moves = before ? [...places].flatMap(([key, now]) => {
+        const old = before.get(key);
+        return old?.place === now.place && old.who === now.who ? [] : [{...now, key, from:old?.place ?? null, to:now.place}];
+      }) : [];
+      before = places;
+      return moves;
+    },
+  };
 }
 
-export const leased = (item, now) => Boolean(held(item)) && (utcMs(item.holder.lease_until) ?? 0) > now;
-
-/** Только точный принципал и действующая аренда. Имя, модель или проект роль не доказывают. */
-function roleOfLease(item, now) {
-  return leased(item,now) ? zoneOf(item.holder) ?? null : null;
-}
-
-const DEPT_HOLDERS = new Set(["pm","finance","otk","dev","dispatch","vera"]);
-
-/** Отдел карточки для суженного канбана. */
-export function departmentOfLease(item, now) {
-  const role = roleOfLease(item,now);
-  return DEPT_HOLDERS.has(role) ? role : null;
-}
+/** Держателя называет сервер: у истёкшей аренды он отдаёт карточку без него. Срок аренды по часам браузера не сверяется:
+ * её продление событием доски не считается, и живая карточка казалась бы брошенной. */
+export const leased = item => Boolean(held(item));
 
 const STAGE_OF_GROUP = {me:"asks", work:"work", stuck:"stuck", done:"done"};
 export function cardView(item) {
@@ -109,10 +91,31 @@ export function cardView(item) {
 }
 export const openCards = board => (board?.items ?? []).filter(i => !["done","cancelled"].includes(i.state));
 
-/** Карточки агента: у Сторожа все проблемные, у остальных действующие аренды. */
-export function agentCards(board, id, now) {
-  const mine = id === "watch" ? i=>statusOf(i).group === "stuck" : i=>roleOfLease(i,now) === id;
-  return openCards(board).filter(mine).map(cardView);
+// Участки, где работает сам Пульт. Остальные держатели сидят за столами исполнителей.
+const AT = {dispatch:"dispatch", pm:"pm", otk:"check", finance:"finance", vera:"vera", watch:"watch"};
+export const stationOf = actor => AT[zoneOf(actor)] ?? null;
+export const seatOf = actor => stationOf(actor) ?? "person:" + identity(actor);
+
+/** Где карточка сейчас, только по доске: сдана на проверку, принята, у держателя или ни у кого. */
+export function placeOf(item) {
+  if (["done","cancelled"].includes(item.state)) return null;
+  if (item.review) return item.review === "passed" ? "release" : "check";
+  return leased(item) ? seatOf(item.holder) : "queue";
+}
+
+export function placesOf(board) {
+  return new Map((board?.items ?? []).flatMap(i => {
+    const place = placeOf(i);
+    // Аренда без имени сессии: одного держателя от другого отличает только номер регистрации.
+    const who = i.holder?.session ? null : i.holder?.reference ?? null;
+    return place ? [[cardKey(i.room, i.task_id), {place, who, title:i.title || i.task_id, room:i.room, id:i.task_id}]] : [];
+  }));
+}
+
+/** Карточки участка. Сторож показывает все проблемные, поэтому они видны и у него, и на своём месте. */
+export function cardsAt(board, place) {
+  const here = place === "watch" ? i => statusOf(i).group === "stuck" : i => placeOf(i) === place;
+  return openCards(board).filter(here).map(cardView);
 }
 
 export function cardLoad(cards) {

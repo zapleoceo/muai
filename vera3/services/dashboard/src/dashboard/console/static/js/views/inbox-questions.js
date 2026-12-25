@@ -141,7 +141,7 @@ export function preparations(root) {
       if (mine !== sequence) return;
       root.hidden = !items.length;
       root.replaceChildren(...items.map(item => h("p", {class:"muted"},
-        (item.status === "failed" ? "ТЗ не готово, повторите поручение · " : "PM готовит ТЗ · ") + item.title + (item.status === "retry" ? " · Повторная попытка" : ""),
+        (item.status === "failed" ? "ТЗ не готово, Дуэт и DOT уже знают · " : "PM готовит ТЗ · ") + item.title + (item.status === "retry" ? " · Повторная попытка" : ""),
         item.executor_model ? " · " + item.executor_model :
           item.models?.length ? " · Подойдут " + item.models.join(" или ") : "",
         item.qa_required === true ? " · Нужен ОТК" : item.qa_required === false ? " · Без ОТК" : "",

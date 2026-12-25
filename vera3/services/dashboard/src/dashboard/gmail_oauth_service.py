@@ -11,11 +11,11 @@ from typing import Literal
 import httpx
 from vera_shared.crypto import encrypt
 from vera_shared.hub.google_calendar import personal_calendar_account
+from vera_shared.inbox.own_grants import remember_grant
 
 from dashboard import google_consent as consent
 from dashboard.gmail_oauth_repo import (
     load_gmail_mailbox,
-    mask_address,
     save_gmail_refresh_token,
 )
 
@@ -33,8 +33,8 @@ GmailOAuthKind = Literal["exchange_failed", "no_refresh_token", "no_gmail_scope"
 @dataclass(frozen=True)
 class GmailOAuthOutcome:
     kind: GmailOAuthKind
-    # exchange_failed — обрезок ответа Google; connected — сокращённый адрес;
-    # wrong_mailbox — сокращённый адрес ящика, который нужно выбрать.
+    # exchange_failed — обрезок ответа Google; connected — адрес;
+    # wrong_mailbox — адрес ящика, который нужно выбрать.
     detail: str = ""
     status: int | None = None
 
@@ -88,7 +88,7 @@ async def _complete(client: httpx.AsyncClient, code: str, granted: consent.Conse
     if granted.subject:
         row = await load_gmail_mailbox(granted.subject)
         if row is None or row.email.casefold() != email.casefold():
-            return GmailOAuthOutcome("wrong_mailbox", mask_address(row.email) if row else "")
+            return GmailOAuthOutcome("wrong_mailbox", row.email if row else "")
     if await personal_calendar_account(email):
         if MODIFY not in rights:
             return GmailOAuthOutcome("no_gmail_scope")
@@ -100,4 +100,5 @@ async def _complete(client: httpx.AsyncClient, code: str, granted: consent.Conse
     if ident is None:
         return GmailOAuthOutcome("superseded")
     log.info("Gmail re-auth OK: account %s", ident)
-    return GmailOAuthOutcome("connected", mask_address(email))
+    await remember_grant(email, "gmail")
+    return GmailOAuthOutcome("connected", email)

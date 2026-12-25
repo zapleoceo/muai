@@ -10,6 +10,7 @@ import pytest
 from bot_telegram import bot, brain, office_followup
 from bot_telegram import office_questions as office
 from question_kit import for_the_owner
+from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.room import messages, questions, tasks
@@ -189,6 +190,41 @@ async def test_positive_rejection_retries_only_open_questions(sqlite_db):
     assert await office.send_next(send, OWNER, BOT)
     assert len(send.await_args.args[1]) <= 550
     assert not await office.send_next(send, OWNER, BOT)
+
+
+@pytest.mark.parametrize("case", ["new", "refused", "reminder"])
+async def test_a_bot_with_an_old_read_sends_nothing(sqlite_db, monkeypatch, case):
+    """The second bot reads the question, then the first one does its whole pass, then the second one goes on."""
+    monkeypatch.setattr(office, "awake", lambda now: case == "reminder")
+    q = await ask()
+    first, second = AsyncMock(return_value=55), AsyncMock(return_value=56)
+    if case != "new":
+        await office.send_next(AsyncMock(side_effect=[ConnectionRefusedError() if case == "refused" else 54]), OWNER, BOT)
+        async with get_session() as db:
+            claim = await db.get(office.Item, (office.KIND, str(q["qid"])))
+            claim.body = {**claim.body, **({"retry_at": "2000-01-01"} if case == "refused" else {})}
+            (await db.get(RoomTaskRow, ("main", "order"))).project = "muai"
+            question = await db.get(office.Question, q["qid"])
+            question.asked_at = question.asked_at - office.REMIND_AFTER
+    execute, passes = AsyncSession.execute, []
+
+    async def slow(self, statement, *args, **kwargs):
+        result = await execute(self, statement, *args, **kwargs)
+        columns = [c["name"] for c in getattr(statement, "column_descriptions", [])]
+        if not passes and columns[:4] == ["RoomTaskQuestionRow", "title", "refs", "ConsoleStudioItemRow"]:
+            rows = result.freeze()
+            if rows().first():
+                passes.append(None)
+                passes[0] = await office.send_next(first, OWNER, BOT)
+            return rows()
+        return result
+
+    monkeypatch.setattr(AsyncSession, "execute", slow)
+    assert not await office.send_next(second, OWNER, BOT)
+    assert passes == [True] and first.await_count == 1 and not second.await_count
+    assert not await office.send_next(second, OWNER, BOT)
+    async with get_session() as db:
+        assert (await db.get(office.Item, (office.KIND, str(q["qid"])))).body["message_id"] == 55
 
 
 async def test_second_answer_then_clarification_after_ack_and_old_replay(sqlite_db):

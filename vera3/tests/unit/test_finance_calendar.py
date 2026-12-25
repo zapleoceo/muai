@@ -56,8 +56,7 @@ async def test_nightly_gate_and_idempotent_derived_snapshot(monkeypatch):
         return snapshots.get((store, key))
 
     async def rows(store):
-        assert store == calendar_api.ledger.STORE
-        return [credit("2026-03-08", title="Зарплата")]
+        return [credit("2026-03-08", title="Зарплата")] if store == calendar_api.ledger.STORE else []
 
     async def put(store, key, snapshot):
         assert store != calendar_api.ledger.STORE
@@ -75,7 +74,7 @@ async def test_nightly_gate_and_idempotent_derived_snapshot(monkeypatch):
 @pytest.mark.asyncio
 async def test_get_uses_current_data_without_replaying_nightly_snapshot(monkeypatch):
     async def rows(store):
-        return [credit("2026-03-11", "138", "Зарплата")]
+        return [credit("2026-03-11", "138", "Зарплата")] if store == calendar_api.ledger.STORE else []
 
     async def find(store, key):
         return {"month": "2026-03", "as_of_day": "2026-03-10",

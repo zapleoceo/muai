@@ -3,7 +3,6 @@ import { studioContext } from "./views/context.js";
 import { newTask } from "./views/office.js";
 import { back, modal, toast } from "./kit.js";
 import { APPS, appOf, parseRoute } from "./apps.js";
-import { AREA_EVENT } from "./area.js";
 import { startLive } from "./live.js";
 import { topBar } from "./shell/bar.js";
 import { widgets } from "./shell/desktop.js";
@@ -15,6 +14,7 @@ import { watchSignOut } from "./signout.js";
 import { refreshNames } from "./names.js";
 import { invalidate, store } from "./store.js";
 import { eventView } from "./views/inbox-message.js";
+import { PRESENCE_EVENT } from "./views/agent-presence.js";
 import { taskView } from "./views/task.js";
 import { returnCard } from "./return-card.js";
 
@@ -133,7 +133,6 @@ if (!route(location.hash || loginDestination)) desk.reveal();
 addEventListener("hashchange", () => { if (!location.hash || !route(location.hash)) desk.reveal(); });
 store.subscribe("tasks", badge);
 watchSignOut();
-addEventListener(AREA_EVENT, () => board.areaChanged());
 /** Тема `tasks` (или все темы) — ещё и экраны вне хранилища: сводка, SLA, открытая карточка. */
 startLive(async (topics) => {
   if (topics === null || topics.has("tasks")) await refreshNames();
@@ -148,6 +147,11 @@ startLive(async (topics) => {
   if (topics === null || topics.has("tasks")) {
     invalidate();
     jobs.push(desk.refreshVisible(), refreshCard(), board.changed());
+  }
+  if (topics?.has("presence")) {
+    invalidate();
+    jobs.push(board.presenceChanged());
+    dispatchEvent(new Event(PRESENCE_EVENT));
   }
   return Promise.all(jobs).then((results) => !results.includes(false));
 }, (cursors) => {

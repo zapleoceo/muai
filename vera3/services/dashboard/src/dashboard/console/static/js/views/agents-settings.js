@@ -3,6 +3,7 @@ import { h } from "../dom.js";
 import { icon } from "../kit.js";
 import { avatar } from "../portraits.js";
 import { developmentGroups, limits, missingLine } from "./agent-accounts.js";
+import { presenceWord } from "./agent-presence.js";
 
 const responsibilities = {
   secretary:"Разбирает входящие и готовит ответы",
@@ -19,7 +20,7 @@ const responsibilities = {
 export function staffHeading(actor, group) {
   return h("div", {class:"am-staff"},
     h("div", {class:"am-person"},
-      avatar(actor.role.id, actor.label),
+      avatar(actor.role.id, actor.model),
       h("div", {}, h("h2", {}, actor.label), h("small", {}, responsibilities[actor.role.id] || actor.detail))),
     group);
 }
@@ -146,7 +147,7 @@ export function revealSettings(root) {
   } else panel.closest(".am-shell")?.querySelector("select")?.focus({preventScroll:true});
 }
 
-export function groupPassport(actor, data, choose, open, status) {
+export function groupPassport(actor, data, choose, open) {
   const children = actor.children || [];
   const people = children.filter(a => a.person?.alive);
   const services = children.filter(a => a.profile || a.service || a.hub);
@@ -158,7 +159,7 @@ export function groupPassport(actor, data, choose, open, status) {
       i===0 && h("div",{class:"am-account-head"},h("strong",{},family),h("span",{},account?.label || "Аккаунт не подтверждён")),
       i===0 && !!account?.windows?.length && h("div",{class:"am-limits"},...limits(account)),
       button(a),
-      h("small", {}, [status[p.status] || "На связи", p.model || "Модель не сообщена", p.effort].filter(Boolean).join(" · ")),
+      h("small", {}, [presenceWord(p), p.model || "Модель не сообщена", p.effort].filter(Boolean).join(" · ")),
       h("small", {}, [p.runtime, p.machine].filter(Boolean).join(" · ") || "Окружение не указано"),
       missingLine(p),
       h("small", {}, "Задач в работе · " + (p.cards_in_work ?? 0)),

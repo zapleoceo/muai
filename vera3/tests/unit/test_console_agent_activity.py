@@ -80,6 +80,35 @@ async def test_agent_activity_proves_direction_from_room_metadata(sqlite_db):
     assert not any(value in response.text for value in ("hidden-", "abcdefghijklmnop", "fake"))
 
 
+async def test_stations_without_a_session_report_their_last_real_trace(sqlite_db):
+    now = datetime.now(UTC).replace(tzinfo=None)
+
+    def request(message_id, minutes, sender, session, to="codex", status="request"):
+        return Message(room="main", task_id="A", message_id=message_id, from_agent=sender, from_session=session, to_agent=to,
+                       status=status, body="hidden-body", created_at=now - timedelta(minutes=minutes))
+
+    async with client(console_app()) as owner:
+        assert (await owner.get(URL)).json()["stations"] == {}
+        async with get_session() as db:
+            db.add_all([
+                Event(room="main", task_id="A", kind="watchdog_action", at=now - timedelta(minutes=9), data={"action": "escalate"}),
+                Event(room="main", task_id="A", kind="watchdog_action", at=now - timedelta(minutes=4), text="hidden-text",
+                      data={"action": "pm_requeue"}),
+                Event(room="main", task_id="A", kind="watchdog_action", at=now - timedelta(days=2), data={"action": "checkpoint"}),
+                Event(room="main", task_id="A", kind="qa_rejected", at=now - timedelta(hours=9), agent="office-qa"),
+                Event(room="main", task_id="A", kind="qa_passed", at=now - timedelta(days=8), agent="office-qa"),
+                request("old", 30, "claude", "first"), request("lead", 12, "claude", "lead"),
+                # Программа без сессии, ответ и письмо самому себе координацией не считаются.
+                request("program", 1, "watchdog", None), request("info", 2, "dot", "DOT", status="info"),
+                request("self", 3, "codex", "loop"),
+            ])
+        response = await owner.get(URL)
+    found = response.json()["stations"]
+    assert {key: (row["what"], row["agent"], row["session"]) for key, row in found.items()} == {
+        "watch": ("вернул карточку в очередь", None, None), "check": ("вернул на доработку", None, None), "pm": ("дал поручение", "claude", "lead")}
+    assert "hidden" not in response.text
+
+
 async def test_handoff_acceptance_uses_one_exact_prior_offer(sqlite_db):
     now = datetime.now(UTC).replace(tzinfo=None)
     older = now - timedelta(hours=7)
@@ -109,7 +138,7 @@ async def test_handoff_acceptance_uses_one_exact_prior_offer(sqlite_db):
     assert rows[0]["target"] == {"agent": "codex", "session": "recipient", "reference": None}
 
 
-async def test_agent_activity_bounds_the_window_and_personal_scope(sqlite_db, monkeypatch):
+async def test_agent_activity_bounds_the_window_and_keeps_work_cards(sqlite_db, monkeypatch):
     monkeypatch.setenv("OFFICE_ROOM", "office-room")
     time = datetime.now(UTC).replace(tzinfo=None) - timedelta(minutes=10)
 
@@ -122,7 +151,7 @@ async def test_agent_activity_bounds_the_window_and_personal_scope(sqlite_db, mo
             Task(room="office-room", task_id="job", project="IT STEP", created_by="codex"),
             Task(room="office-room", task_id="old", created_by="codex"),
             Task(room="main", task_id="mine", title="Другая комната", created_by="codex"),
-            event("job"), event("missing"), event("old", at=time - timedelta(days=1)), event("mine", room="main"),
+            event("job", at=time + timedelta(minutes=1)), event("missing"), event("old", at=time - timedelta(days=1)), event("mine", room="main"),
             *(event("mine", at=time + timedelta(seconds=i)) for i in range(40)),
         ])
     async with client(console_app()) as owner:
@@ -130,7 +159,8 @@ async def test_agent_activity_bounds_the_window_and_personal_scope(sqlite_db, mo
         repeat = (await owner.get(URL)).json()["items"]
     assert len(initial) == 35
     assert repeat == initial
-    assert {(r["room"], r["task_id"], r["title"]) for r in initial} == {("office-room", "mine", "Личное")}
+    assert {(r["room"], r["task_id"], r["title"]) for r in initial} == {
+        ("office-room", "mine", "Личное"), ("office-room", "job", "job")}
     assert [r["at"] for r in initial] == sorted((r["at"] for r in initial), reverse=True)
 
 
@@ -151,7 +181,34 @@ async def test_handoffs_of_the_hour_survive_a_busy_journal(sqlite_db):
     async with client(console_app()) as owner:
         view = (await owner.get(URL)).json()
     assert [r["kind"] for r in view["items"]] == ["progress"] * 35
-    assert [(r["kind"], r["task_id"], r["offer_id"]) for r in view["handoffs"]] == [("handoff_offer", "A", "handoff-a")]
+    # Рабочая карточка в журнале наравне с личной.
+    assert sorted((r["kind"], r["task_id"], r["offer_id"]) for r in view["handoffs"]) == [
+        ("handoff_offer", "A", "handoff-a"), ("handoff_offer", "job", "handoff-a")]
+    assert view["transfers"] == []
+
+
+async def test_transfers_of_the_week_keep_every_giver_and_open_card(sqlite_db):
+    now = datetime.now(UTC).replace(tzinfo=None)
+
+    def accepted(task, hours, giver, taker="codex"):
+        return Event(room="main", task_id=task, kind="handoff_accept", at=now - timedelta(hours=hours), agent=taker, session="S",
+                     data={"from": giver, "offer_id": f"{task}-{hours}"})
+
+    async with get_session() as db:
+        db.add_all([
+            Task(room="main", task_id="busy", title="Частая", created_by="claude", status="done"),
+            Task(room="main", task_id="open", project="IT STEP", created_by="claude", status="in_progress"),
+            Task(room="main", task_id="closed", created_by="claude", status="done"),
+            *(accepted("busy", hours, "claude") for hours in range(1, 11)),
+            accepted("open", 30, "claude"), accepted("closed", 40, "claude"), accepted("closed", 50, "dot"),
+            accepted("open", 60, "claude"), accepted("open", 24 * 8, "pm"),
+            Event(room="main", task_id="open", kind="handoff_offer", at=now - timedelta(hours=2), agent="claude",
+                  data={"action": "offer", "to": "codex", "offer_id": "x"}),
+        ])
+    async with client(console_app()) as owner:
+        found = (await owner.get(URL)).json()["transfers"]
+    assert [(r["task_id"], r["source"]["agent"]) for r in found] == [("busy", "claude")] * 8 + [("open", "claude"), ("closed", "dot")]
+    assert {r["kind"] for r in found} == {"handoff_accept"}
 
 
 async def test_two_offers_of_one_card_at_the_edge_of_the_hour_keep_their_ids(sqlite_db):

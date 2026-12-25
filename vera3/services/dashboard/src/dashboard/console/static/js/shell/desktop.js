@@ -6,10 +6,12 @@ import { openSpending } from "../views/broker-usage.js";
 import { patchChildren } from "../patch.js";
 import { daySla, hubData, overviewData } from "../store.js";
 import { actorName } from "../ui.js";
-import { duration, when } from "../format.js";
+import { duration } from "../format.js";
+import { presenceWord } from "../views/agent-presence.js";
 import { virtualOffice } from "./virtual-office.js";
 import { gantt } from "./gantt.js";
 import { homeView } from "../views/home.js";
+import { inboxFeedWidget } from "../views/inbox-feed.js";
 import { accountHeader, accountOf, confirmedExecutors, connectedSession, linkedExecutors } from "./accounts.js";
 
 const clock = new Intl.DateTimeFormat("ru-RU", { hour: "2-digit", minute: "2-digit" });
@@ -49,11 +51,6 @@ function entry(event, ctx) {
       icon("next", 15)));
 }
 
-const STATE = {
-  ready:"На связи", busy:"В работе", offline:"Не в сети", instance_only:"Паспорт не завершён",
-  enrolling:"Проверяется", reconnect:"Нужна регистрация", expired:"Давно не было сигнала",
-  sleeping:"На паузе", quota:"Пауза по квоте", disabled:"Отключён",
-};
 const STATE_WORD = { down: "не отвечает", off: "выключен", no_secret: "нет ключа", pending: "ещё не проверен" };
 const QUOTA = { exhausted:"Исчерпана (самоотчёт)", low:"На исходе (самоотчёт)" };
 function executorGroups(entries, generatedAt, openExecutor, people) {
@@ -73,12 +70,11 @@ function executorGroups(entries, generatedAt, openExecutor, people) {
     ...members.sort((a,b) => a.label.localeCompare(b.label, "ru") || a.reference.localeCompare(b.reference))
       .map(r => {
         const tasks = linked.get(r.reference)?.tasks || [];
-        const state = STATE[r.status] || "Нет статуса";
         return h("button", {type:"button", "data-key":r.reference, "data-state":"online",
           class:"desk-executor", onclick:() => openExecutor(r)},
         h("strong", {}, r.label),
         h("small", {}, [r.machine, r.runtime, r.configured_model].filter(Boolean).join(" · ") || "Паспорт неполный"),
-        h("small", {}, state, r.last_seen_at ? " · " + when(r.last_seen_at) : ""),
+        h("small", {}, presenceWord(r)),
         ...tasks.map(t => h("small", { class:"desk-work", "data-key":JSON.stringify([t.room, t.task_id]) },
           t.title || t.task_id, t.last_progress_at
             ? " · отметка " + duration(Math.max(0, now - stamp(t.last_progress_at)) / 1000) + " назад"
@@ -111,20 +107,21 @@ export function widgets(ctx) {
     "Исполнители по аккаунтам ↗"), groups);
   const events = h("ol", { class: "desk-timeline", "aria-label": "События задач" });
   const hint = h("small", { role: "status" });
-  const queue = h("div", { class: "ov", "data-view": "summary" });
+  const asks = h("div", { class: "ov desk-asks", "data-view": "summary" });
   const feed = h("section", { class: "now" },
     h("header", {}, h("h2", {}, "Сейчас в Офисе"), hint), events);
-  const side = h("section", { class: "desk-side" }, schedule.root, queue);
+  const side = h("section", { class: "desk-side" }, schedule.root);
   const officeMap = virtualOffice(ctx, () => visible() && !ctx.focus());
   const unified=h("div", { id: "vo-unified-dashboard", class: "desk-grid" },
     h("div", { class: "desk-metrics" }, inboxSla.node, devSla.node, cost.node, people.node, health.node, names, connectorDetails), feed, side);
   arrange({ name: "desk", container: unified, key: el => el.classList[0],
-    handle: "header, .lead, summary, .desk-metric", halves: ".now, .inbox-feed", fail: toast,
-    items: () => [...unified.querySelectorAll(".desk-metrics, .inbox-feed, .desk-actions, .now")] });
-  root.append(officeMap.root, unified);
+    handle: "header, summary, .desk-metric", halves: ".now, .inbox-feed", fail: toast,
+    items: () => [...unified.querySelectorAll(".desk-metrics, .inbox-feed, .now")] });
+  root.append(asks, officeMap.root, unified);
 
   let version = 0;
   let lastStats = 0;
+  let rosterVersion = 0;
   let home;
   function visible() { return !document.hidden && !root.hidden; }
   let serviceVersion = 0;
@@ -202,7 +199,11 @@ export function widgets(ctx) {
     if (!visible()) return;
     officeMap.refresh();
     const current = ++version;
-    if (!home) home = homeView(queue);
+    if (!home) {
+      // Лента читает входящие сама, поэтому появляется вместе с первым показом стола.
+      side.append(inboxFeedWidget());
+      home = homeView(asks);
+    }
     else home.refresh({ keepInput: true });
     if (Date.now() - lastStats > 5000) {
       lastStats = Date.now();
@@ -210,10 +211,15 @@ export function widgets(ctx) {
     }
     return updateFeed(current);
   }
+  /** У исполнителей свой счётчик: их перечитывают чаще, чем плитки сводки, и ответ плиток не должен пропасть. */
+  function refreshRoster() {
+    const current = ++rosterVersion;
+    return overviewData().then(data => { if (rosterVersion === current) roster(data); },
+      error => { if (rosterVersion === current) throw error; });
+  }
   function updateStats(id) {
     schedule.refresh();
-    overviewData().then(data => { if (lastStats === id) roster(data); })
-      .catch(() => { if (lastStats === id) roster(null); });
+    refreshRoster().catch(() => roster(null));
     daySla().then(day => {
       if (lastStats !== id) return;
       for (const [tile, stage, label, goal] of [
@@ -252,5 +258,10 @@ export function widgets(ctx) {
   }
   document.addEventListener("visibilitychange", show);
   setInterval(show, 60000);
-  return {show,changed,refreshHub,inboxChanged:()=>officeMap.refresh(),areaChanged:officeMap.areaChanged};
+  /** Сменилось присутствие: перечитать только исполнителей, без паузы между обновлениями сводки. */
+  function presenceChanged() {
+    if (!visible()) return;
+    return Promise.all([officeMap.presenceChanged(), refreshRoster().catch(() => {})]);
+  }
+  return {show,changed,presenceChanged,refreshHub,inboxChanged:()=>officeMap.refresh()};
 }

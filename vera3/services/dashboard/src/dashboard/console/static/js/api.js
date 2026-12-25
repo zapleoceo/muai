@@ -132,7 +132,6 @@ export const api = {
   snifferSessionStart: phone => post("api/sniffer/session/start", { phone }),
   snifferSessionVerify: (flowId, code, password) =>
     post("api/sniffer/session/verify", { flow_id: flowId, code, password }),
-  stuck: () => request("api/stuck"),
   hubStatus: () => request("api/hub/status"),
   agents: signal => request("api/agents", { signal }),
   financier: signal => request("api/finance/financier", {signal}),

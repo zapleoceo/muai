@@ -59,6 +59,10 @@ class BatchStage(BaseModel):
     overdue: bool = False  # очередь подошла давно, а начало ничем не подтверждено
 
 
+# check: у проверяющего; passed: принята и ждёт выпуска
+ReviewPlace = Literal["check", "passed"]
+
+
 class QueueItem(BaseModel):
     room: str
     task_id: str
@@ -98,12 +102,15 @@ class QueueItem(BaseModel):
     held_since: datetime | None = None
     # Только у карточек, выданных вместе с другими. У остальных поля в ответе нет.
     batch: BatchStage | None = None
+    # Где работа, сданная на проверку. У остальных поля в ответе нет.
+    review: ReviewPlace | None = None
 
     @model_serializer(mode="wrap")
-    def _without_empty_batch(self, dump: SerializerFunctionWrapHandler) -> dict[str, Any]:
+    def _without_empty(self, dump: SerializerFunctionWrapHandler) -> dict[str, Any]:
         data = dump(self)
-        if data.get("batch") is None:
-            data.pop("batch", None)
+        for key in ("batch", "review"):
+            if data.get(key) is None:
+                data.pop(key, None)
         return data
 
 

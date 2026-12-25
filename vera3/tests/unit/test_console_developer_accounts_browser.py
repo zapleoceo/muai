@@ -16,7 +16,7 @@ async def test_developer_accounts(served, chromium):
     def member(ref, name, model="GPT-5", machine="Acer"):
         task = {"room": "main", "task_id": "sample", "label": "Сверка карточек Офиса",
                 "lease_until": "2026-12-20T03:30:00"} if ref == "a" else None
-        return {"reference": ref, "label": name, "model": model, "alive": True, "status": "ready", "current_task": task,
+        return {"reference": ref, "label": name, "model": model, "alive": True, "presence": "working" if task else "free", "status": "ready", "current_task": task,
                 "machine": machine, "runtime": "Windows", "stale": False, "cards_in_work": 0,
                 "reported_at": "2026-12-20T03:18:15"}
 
@@ -90,7 +90,8 @@ async def test_seven_separate_developers_fit_on_map(served, chromium):
              "Сессия 2", "Проверка интерфейса", "Поддержка"]
     accounts = [{"key": None, "provider": None, "label": None, "windows": [], "sessions": [{
         "reference": f"member-{i}", "label": name, "model": "GPT-6", "machine": "Asus",
-        "alive": True, "status": "ready", "stale": False, "cards_in_work": int(i == 2),
+        "alive": True, "presence": "working" if i == 2 else "free", "status": "ready", "stale": False,
+        "cards_in_work": int(i == 2),
         "current_task": {"room": "main", "task_id": "sample", "label": "Исправить остановку обхода",
                          "lease_until": "2026-12-20T03:30:00"} if i == 2 else None,
         "runtime": "Windows", "reported_at": "2026-12-20T03:18:15"}]} for i, name in enumerate(names)]

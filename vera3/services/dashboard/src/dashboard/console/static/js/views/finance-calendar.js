@@ -128,7 +128,7 @@ export function financeCalendar(ctx) {
         some(d.fact.in) ? h("span", {class:"fin-plus"}, "+ " + exact(d.fact.in)) : null) : null,
       part("Проведено", "fact"),
       part("На разбор", "review", "Ещё не подтверждены и в суммы дня не входят."),
-      part("Переводы и справочные", "other", "Свои переводы, удержания, депозит и чужие счета. В потраченное и полученное не входят."),
+      part("Переводы и справочные", "other", "Свои переводы, удержания, депозит, чужие счета и вторые строки уже посчитанных покупок. В потраченное и полученное не входят."),
       ahead("Ожидается", sure), ahead(DOUBT, entries.filter(e => e.unconfirmed)),
       rows.length || entries.length ? null : note("В этот день операций и ожидаемых платежей нет."));
   }
@@ -157,6 +157,7 @@ export function financeCalendar(ctx) {
   /** Действия строк те же, что в истории, но после них перечитывается и календарь. */
   const actions = {...ctx.rowActions, redraw:() => preserve(root, draw),
     decide:async (row, mine) => { await ctx.rowActions.decide(row, mine); await load(); },
+    pair:async (row, two, same) => { await ctx.rowActions.pair(row, two, same); state.open = ""; await load(); },
     classify:async (row, text, future) => { await ctx.rowActions.classify(row, text, future); state.open = ""; await load(); }};
 
   function draw() {
