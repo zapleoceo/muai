@@ -16,17 +16,22 @@ from vera_shared.timeutil import utc_naive_now
 
 from dashboard.console.inbox import context
 from dashboard.console.inbox.policy import NAMES, Row, channel
+from dashboard.event_text import parse_content
 
-OWNER, ALARM, NO_DEPARTMENT = "owner", "alarm", "no_department"
+OWNER, ALARM, ALARM_REVIEW, NO_DEPARTMENT = "owner", "alarm", "alarm_review", "no_department"
 NOTE = "отдел не нашёлся"
 JIRA_ONLY = frozenset({"itstep", "sinos"})
 # Only DOT and Duet may take a card of this project (room.personal.private_recipient).
 PRIVATE = "personal"
 ALARM_WINDOW = timedelta(days=1)
-_TITLES = {OWNER: "Нужно решение", ALARM: "Тревога", NO_DEPARTMENT: "Отдел не нашёлся"}
+_TITLES = {OWNER: "Нужно решение", ALARM: "Тревога", ALARM_REVIEW: "Проверка сигнала",
+           NO_DEPARTMENT: "Отдел не нашёлся"}
 _STEPS = {
     OWNER: "Решить, что делать. Если без владельца нельзя, задать ему один вопрос в этой карточке.",
     ALARM: "Проверить тревогу. Владелец уже получил сообщение в Telegram. Записать, что это было.",
+    ALARM_REVIEW: "Проверить исходное сообщение. Модель заметила возможную угрозу, подтверждения нет. "
+                  "Владельца не уведомляли; при подтверждении реальной угрозы сообщить немедленно, "
+                  "иначе закрыть как ложное срабатывание.",
     NO_DEPARTMENT: "Определить отдел. Рабочее передать отдельной карточкой с проектом, остальное решить самим. "
                    "Если проект чата знает только владелец, спросить его здесь один раз. Его ответ "
                    "«Всегда проект: название» закрепит чат, и новые сообщения оттуда придут уже с проектом.",
@@ -42,13 +47,26 @@ def is_alarm(result: Row) -> bool:
     return bool(mark) and not mark.get("hint")
 
 
+def _photo_alarm_needs_review(row: Row, result: Row) -> bool:
+    """A model-only alarm on captionless, machine-described Telegram media is not evidence of a threat."""
+    if (row.get("source") != "telegram" or result.get("security")
+            or (result.get("_dispatcher") or {}).get("reaction") != "security_alert"):
+        return False
+    triage = row.get("triage") or {}
+    if triage.get("needs_action") is True or triage.get("signals"):
+        return False
+    body = parse_content(row.get("content")).body
+    original, marker, _description = body.partition("\n--- recognized photo ---")
+    return bool(marker) and original.strip() == "[photo]"
+
+
 async def outcome(db: AsyncSession, ticket: Row, row: Row, result: Row, route: str) -> str | None:
     """Why DOT and Duet get this input, or None when the ordinary route stays."""
     if (result.get("project") in JIRA_ONLY or route == "work" or ticket.get("revisit")
             or is_no_task_answer(row.get("owner_answer"))):
         return None
     if is_alarm(result) and route != "linked":
-        return ALARM
+        return ALARM_REVIEW if _photo_alarm_needs_review(row, result) else ALARM
     # An open question still waits for the owner. After an answer nobody asks the owner again.
     if route != "ask" or not row.get("owner_answer") and await db.get(Item, (QUESTION, str(row["id"]))):
         return None
@@ -69,12 +87,12 @@ async def open_card(db: AsyncSession, row: Row, result: Row, kind: str) -> str:
         step += f" Проект: {project}."
     if row.get("owner_answer"):
         step += " Владелец уже ответил, ответ записан во входящем."
-    if brief and kind != ALARM:
+    if brief and kind not in (ALARM, ALARM_REVIEW):
         step += f" Суть: {brief}"
     card, created = await task_open.open_in_session(
         db, room=room, task_id=key, agent="office_dashboard",
         title=f"{_TITLES[kind]} · {NAMES[channel(row['source'])]} · №{ident}", project=PRIVATE,
-        priority=1 if kind == ALARM or result["importance"] >= 70 else 2, auto_pickup=True,
+        priority=1 if kind in (ALARM, ALARM_REVIEW) or result["importance"] >= 70 else 2, auto_pickup=True,
         responsible=SERVER_DISPATCHER, next_action=step, refs=[{"kind": "event", "ref": str(ident)}])
     if created:
         await record_event(db, room=room, task_id=key, kind="metadata_updated", agent="office_dashboard",
@@ -100,7 +118,8 @@ def reason(kind: str) -> str:
 
 async def announce(db: AsyncSession, row: Row, result: Row, task: str | None) -> bool:
     """Queue the one Telegram notice. Old or repeated inputs never raise it again."""
-    if not is_alarm(result) or row["received_at"] < utc_naive_now() - ALARM_WINDOW:
+    if (not is_alarm(result) or _photo_alarm_needs_review(row, result)
+            or row["received_at"] < utc_naive_now() - ALARM_WINDOW):
         return False
     mark = result.get("security") or {}
     return await raise_alarm(db, row["id"], channel=NAMES[channel(row["source"])], system=mark.get("system"),

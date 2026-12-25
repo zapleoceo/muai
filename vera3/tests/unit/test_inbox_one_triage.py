@@ -194,6 +194,28 @@ async def test_alarm_goes_to_the_owner_exactly_once(sqlite_db, one):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("caption,triage,security,expected", [
+    ("", {"needs_action": False, "signals": []}, None, handover.ALARM_REVIEW),
+    ("", {}, None, handover.ALARM_REVIEW),
+    ("Срочно: мой аккаунт взломан", {"needs_action": False}, None, handover.ALARM),
+    ("", {"needs_action": True, "signals": [{"type": "security_alert"}]}, None, handover.ALARM),
+    ("", {"needs_action": False}, {"system": "bybit", "action": "login", "hint": None}, handover.ALARM),
+])
+async def test_photo_alarm_requires_evidence_before_owner_notice(monkeypatch, caption, triage, security, expected):
+    row = {"id": 42, "source": "telegram", "received_at": utc_naive_now(), "triage": triage,
+           "content": f"Author: Contact\nDirection: received\n---\n[photo]{caption and ' ' + caption}"
+                      "\n--- recognized photo ---\nНа фото несколько предметов."}
+    result = said("security_alert", route="ops", security=security)
+    db, send = AsyncMock(), AsyncMock(return_value=True)
+    monkeypatch.setattr(handover, "raise_alarm", send)
+    assert await handover.outcome(db, {}, row, result, "ops") == expected
+    assert await handover.announce(db, row, result, "vera-inbox-42") is (expected == handover.ALARM)
+    assert send.await_count == (1 if expected == handover.ALARM else 0)
+    if expected == handover.ALARM_REVIEW:
+        assert handover.marks(expected)["dispatcher_reaction"] == "assign"
+
+
+@pytest.mark.asyncio
 async def test_only_a_sure_refusal_is_sent_again(sqlite_db, monkeypatch):
     refused = type("TelegramRetryAfter", (Exception,), {"retry_after": 40})
     now = utc_naive_now()
