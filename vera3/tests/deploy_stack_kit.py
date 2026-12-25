@@ -16,7 +16,8 @@ VERA3 = Path(__file__).resolve().parents[1]
 SCRIPTS = ("infra/deploy.sh", "infra/deploy_verify.sh", "infra/deploy_cleanup.sh", "infra/deploy_rollback.sh",
            "infra/deploy_detached.sh", "infra/deploy_lock.sh", "scripts/private_log.sh", "scripts/migration_scan.py",
            "scripts/migration_lib.sh", "scripts/apply_migration.sh", "scripts/apply_pending_migrations.sh",
-           "scripts/check_migrations.sh", "scripts/rollback_release.sh")
+           "scripts/check_migrations.sh", "scripts/rollback_release.sh",
+           "scripts/pre_migration_backup.sh", "scripts/vera-backup.sh")
 MIGRATIONS = "vera3/infra/migrations"
 
 _DOCKER = r"""#!/bin/bash
@@ -29,6 +30,7 @@ case "$*" in
   "compose build"*)
     fail build && exit 1
     if fail hang; then echo $$ > "$S/hung"; while :; do sleep 0.2; done; fi
+    fail big_build && echo 3221225472 > "$S/free"
     for s in gateway worker; do cat "$S/next" > "$S/tags/vera3-$s@latest"; done ;;
   "compose up"*)
     fail hang_up && kill -HUP $PPID
@@ -38,6 +40,18 @@ case "$*" in
     for s in gateway worker; do cat "$S/tags/vera3-$s@latest" > "$S/containers/$s"; done ;;
   "compose ps -aq "*) echo "${@: -1}" ;;
   "compose ps -a "*) for s in gateway worker; do printf '%s\t%s\trunning\timg\n' $s $s; done ;;
+  "ps --format "*) echo vera3-postgres ;;
+  *pg_table_size*) cat "$S/db_size" ;;
+  "exec vera3-postgres pg_dump "*)
+    fail slow_dump && sleep 60
+    fail empty_dump && exit 0
+    echo "PGDMP row-of-a-table"
+    if fail dump; then echo "row-of-a-table" >&2; exit 1; fi
+    fail cut_dump || echo END ;;
+  "exec -i vera3-postgres pg_restore -l") cat > /dev/null
+    fail toc && exit 1
+    echo "4; 0 5 TABLE DATA public schema_migrations vera" ;;
+  "exec -i vera3-postgres pg_restore -f /dev/null") grep -qx END ;;
   "ps -q "*) ls "$S/containers" ;;
   "inspect -f "*com.docker.compose.oneoff*) echo False ;;
   "inspect -f "*com.docker.compose.service*) printf '%s\t%s\tvera3-%s\n' "$4" "$(cat "$S/containers/$4")" "$4" ;;
@@ -95,6 +109,7 @@ class Stack:
         shutil.copytree(self.checkout / "vera3", self.target, dirs_exist_ok=True)
         self.set("ledger", "001_base")
         self.set("free", str(17 * 1024**3))
+        self.set("db_size", str(3 * 1024**3))
         for service in ("gateway", "worker"):
             self.set(f"tags/vera3-{service}@latest", "img-v1")
             self.set(f"containers/{service}", "img-v1")
@@ -123,7 +138,8 @@ class Stack:
                "CHECKOUT_DIR": self.checkout.as_posix(), "TARGET_DIR": self.target.as_posix(),
                "LOCK_FILE": (self.state / "lock").as_posix(), "SETTLE_S": "0", "GATEWAY_TRIES": "1",
                "TODAY": "2026-12-25",
-               "PYTHON": Path(sys.executable).as_posix(), "DEPLOY_LOG_DIR": (self.state / "logs").as_posix(), **extra}
+               "PYTHON": Path(sys.executable).as_posix(), "DEPLOY_LOG_DIR": (self.state / "logs").as_posix(),
+               "PRE_MIGRATION_DIR": (self.state / "copies").as_posix(), **extra}
 
     def _bash(self, script: str, *args: str, **extra: str) -> subprocess.CompletedProcess[str]:
         return subprocess.run(["bash", "-c", script, "bash", *args], cwd=self.checkout, env=self._env(**extra),

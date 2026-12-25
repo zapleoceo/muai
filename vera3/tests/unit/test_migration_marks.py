@@ -21,6 +21,7 @@ def _apply(tmp_path: Path, files: dict[str, str], ledger: str = "001_base") -> t
     shutil.copy(SCRIPTS.parent / "infra" / "deploy_lock.sh", tmp_path / "infra")
     for name in ("apply_pending_migrations.sh", "migration_lib.sh", "migration_scan.py"):
         shutil.copy(SCRIPTS / name, scripts / name)
+    (scripts / "pre_migration_backup.sh").write_bytes(b'echo "copy before $# files"\n')
     (scripts / "apply_migration.sh").write_bytes(b'echo "applied $(basename "$1" .sql)"\n')
     (bindir / "docker").write_bytes(f"#!/bin/bash\necho '{ledger}'\n".encode())
     (bindir / "docker").chmod(0o755)
@@ -67,7 +68,7 @@ def test_unreadable_file_is_not_applied(tmp_path):
 
 def test_marked_removal_is_applied(tmp_path):
     code, out = _apply(tmp_path, {"002_drop": "-- destructive-ok: таблица пуста с 01.12\nDROP TABLE a;"})
-    assert (code, out.strip()) == (0, "applied 002_drop")
+    assert (code, out.strip()) == (0, "copy before 1 files\napplied 002_drop")
 
 
 def test_nothing_pending_and_empty_ledger(tmp_path):

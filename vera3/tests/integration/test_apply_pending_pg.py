@@ -49,6 +49,7 @@ async def dsn():
 async def _run(root: Path, dsn: str) -> tuple[int, str]:
     env = {**os.environ, "PATH": f"{(root / 'bin').as_posix()}{os.pathsep}{os.environ['PATH']}",
            "MIGRATION_LOCK_TIMEOUT": "300ms", "VERA3_DEPLOY_LOCK_HELD": "1",
+           "PRE_MIGRATION_DIR": (root / "copies").as_posix(), "PRE_MIGRATION_RESERVE_GB": "0",
            "PYTHON": Path(sys.executable).as_posix(), "DEPLOY_LOG_DIR": (root / "logs").as_posix()}
     proc = await asyncio.create_subprocess_exec(
         "bash", str(root / "scripts" / "apply_pending_migrations.sh"), env=env,
@@ -60,12 +61,17 @@ async def _run(root: Path, dsn: str) -> tuple[int, str]:
 def _tree(root: Path, dsn: str, files: dict[str, str] | None = None) -> None:
     for name in ("scripts", "bin", "infra/migrations"):
         (root / name).mkdir(parents=True)
-    for name in ("apply_pending_migrations.sh", "apply_migration.sh", "migration_lib.sh", "migration_scan.py", "private_log.sh"):
+    for name in ("apply_pending_migrations.sh", "apply_migration.sh", "migration_lib.sh", "migration_scan.py", "private_log.sh",
+                 "pre_migration_backup.sh", "vera-backup.sh"):
         shutil.copy(SCRIPTS / name, root / "scripts" / name)
     shutil.copy(SCRIPTS.parent / "infra" / "deploy_lock.sh", root / "infra")
-    # docker exec [-i] vera3-postgres psql -U vera -d vera …: адрес контейнера отбрасываем.
-    stub = ('#!/bin/bash\nwhile [ "$1" != "-d" ]; do shift; done; shift 2\n'
-            f'exec "{Path(PSQL or "psql").as_posix()}" -X -d "{dsn}" "$@"\n')
+    # docker exec [-i] vera3-postgres psql|pg_dump -U vera -d vera …: адрес контейнера отбрасываем.
+    tools = Path(PSQL or "psql").parent.as_posix()
+    stub = ('#!/bin/bash\n[ "$1" != ps ] || { echo vera3-postgres; exit; }\n'
+            'while [[ "$1" != psql && "$1" != pg_* ]]; do shift; done; tool=$1; shift\n'
+            f'[ "$tool" != pg_restore ] || exec "{tools}/pg_restore" "$@"\n'
+            'while [ "$1" != "-d" ]; do shift; done; shift 2\n[ "$tool" != psql ] || set -- -X "$@"\n'
+            f'exec "{tools}/$tool" -d "{dsn}" "$@"\n')
     (root / "bin" / "docker").write_bytes(stub.encode())
     (root / "bin" / "docker").chmod(0o755)
     for name, sql in (files or {"001_base": "SELECT 1/0;", "002_table": "CREATE TABLE added (id int);",
@@ -103,7 +109,7 @@ SECRET = "zapiska-4417"
 
 
 @pytest.mark.parametrize(("sql", "state"), [
-    ("CREATE UNIQUE INDEX ux ON private (note);", "23505"),
+    ("-- breaks-previous-ok: test\nCREATE UNIQUE INDEX ux ON private (note);", "23505"),
     ("CREATE TABLE strict (note text CHECK (length(note) < 3)); INSERT INTO strict SELECT note FROM private;", "23514"),
     ("SELECT note FROM private; SELECT 1/0;", "22012"),
     ("DO $$ DECLARE n text; BEGIN SELECT note INTO n FROM private LIMIT 1; RAISE WARNING 'w %', n;"
@@ -121,10 +127,70 @@ async def test_no_row_value_reaches_the_public_log(dsn, tmp_path, sql, state):
     code, out = await _run(tmp_path, dsn)
     assert SECRET not in out
     assert code == (1 if state else 0), out
-    [log] = (tmp_path / "logs").iterdir()
+    [log] = (tmp_path / "logs").glob("migration-*")
     assert SECRET in log.read_text(encoding="utf-8")   # для разбора на сервере текст сохранён
     if state:
         assert f"002_rows, код {state}" in out
         assert log.name in out
     if os.name != "nt":
         assert (log.stat().st_mode & 0o777, log.parent.stat().st_mode & 0o777) == (0o600, 0o700)
+
+
+async def test_the_copy_brings_back_what_a_migration_spoiled(dsn, tmp_path):
+    """Порядок из docs/deploy-ops.md: копия в новую базу, данные event_embeddings из испорченной."""
+    import asyncpg
+
+    _tree(tmp_path, dsn, {"001_base": "SELECT 1;", "002_bad": "UPDATE notes SET note = 'lost' WHERE id > 0;"})
+    url = make_url(dsn)
+    restored = f"{url.database}_restored"
+    db = await asyncpg.connect(dsn)
+    try:
+        await db.execute(f"CREATE TABLE notes (id int PRIMARY KEY, note text); INSERT INTO notes VALUES (1, '{SECRET}');"
+                         " CREATE TABLE event_embeddings (id int REFERENCES notes); INSERT INTO event_embeddings VALUES (1)")
+        code, out = await _run(tmp_path, dsn)
+        assert code == 0, out
+        assert SECRET not in out
+        assert "в копии НЕТ данных event_embeddings" in out
+        assert await db.fetchval("SELECT note FROM notes") == "lost"
+
+        [copy] = (tmp_path / "copies").glob("vera-pre-migration-*.dump")
+        target = url.set(database=restored).render_as_string(hide_password=False)
+        await db.execute(f'DROP DATABASE IF EXISTS "{restored}" WITH (FORCE)')
+        await db.execute(f'CREATE DATABASE "{restored}"')
+        tools = Path(PSQL or "psql").parent.as_posix()
+        script = ('set -eo pipefail; "$1/pg_restore" --exit-on-error -d "$2" < "$3"\n'
+                  '"$1/pg_dump" -a -t event_embeddings -d "$4" | "$1/psql" -X -q -v ON_ERROR_STOP=1 -d "$2" > /dev/null')
+        proc = await asyncio.create_subprocess_exec("bash", "-c", script, "x", tools, target, copy.as_posix(), dsn)
+        assert await asyncio.wait_for(proc.wait(), timeout=60) == 0
+        back = await asyncpg.connect(target)
+        try:
+            assert await back.fetchval("SELECT note FROM notes") == SECRET
+            assert await back.fetchval("SELECT count(*) FROM event_embeddings") == 1
+            assert await back.fetchval("SELECT array_agg(version) FROM schema_migrations") == ["001_base"]
+        finally:
+            await back.close()
+    finally:
+        await db.execute(f'DROP DATABASE IF EXISTS "{restored}" WITH (FORCE)')
+        await db.close()
+
+
+async def test_a_cut_copy_is_not_accepted(dsn, tmp_path):
+    """Оглавление в начале файла цело, данные оборваны: pg_restore -l такого не видит."""
+    import asyncpg
+
+    _tree(tmp_path, dsn, {"001_base": "SELECT 1;", "002_a": "CREATE TABLE added (id int);"})
+    db = await asyncpg.connect(dsn)
+    try:
+        await db.execute("CREATE TABLE notes AS SELECT md5(i::text) AS note FROM generate_series(1, 20000) i")
+        stub = tmp_path / "bin" / "docker"
+        whole = stub.read_text(encoding="utf-8")
+        stub.write_bytes(whole.replace(
+            "#!/bin/bash\n", '#!/bin/bash\nif [[ "$*" == *pg_dump* && -z "$CUT" ]]; then CUT=1 "$0" "$@" | head -c 100000; exit 0; fi\n',
+            1).encode())
+        code, out = await _run(tmp_path, dsn)
+        assert code == 1, out
+        assert "копия оборвана" in out
+        assert await db.fetchval("SELECT to_regclass('added')") is None
+        assert not list((tmp_path / "copies").iterdir())
+    finally:
+        await db.close()

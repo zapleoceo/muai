@@ -8,6 +8,7 @@ Add a SQL migration to Vera 3. The deploy applies it: the author does not run an
   `schema_migrations` table, so never rename an applied file and never edit it.
 - `vera3-deploy` runs `scripts/apply_pending_migrations.sh` after the build and before the new
   containers start. A failed migration stops the release, the old version keeps running.
+  Before the first migration it takes and checks a copy of the database; no good copy, no migrations (code 22).
 - Rules, marks and the reasons: `vera3/docs/deploy-ops.md`, section «Миграции: учёт и дрейф».
 
 ## Steps
@@ -33,6 +34,9 @@ Only for a deferred migration or a repair, from the deployed tree and under its 
 ```bash
 ssh hetzner-root "bash /var/www/vera3/scripts/apply_migration.sh /var/www/vera3/infra/migrations/NNN_name.sql"
 ```
+
+Take a checked copy of the database first: the same path with `pre_migration_backup.sh` and the file.
+Both scripts take the deploy lock: exit code 15 means that a deploy is running.
 
 Never pipe a file into bare `psql`: it leaves no record, and the next release runs the file again.
 The output of `psql` stays on the server in `/var/log/vera3-deploy/`: it can contain table rows, so
