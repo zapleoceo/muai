@@ -194,3 +194,15 @@ async def test_a_card_freed_before_the_full_reset_goes_back_too(sqlite_db):
         gone = await db.scalar(select(RoomTaskEventRow).where(RoomTaskEventRow.kind == "lease_expired"))
         gone.data = {key: value for key, value in gone.data.items() if key not in before}
     assert (await write(mine))["status"] == "in_progress"
+
+
+async def test_a_card_returned_by_pm_after_the_term_goes_back_too(sqlite_db):
+    mine = await hello()
+    await take(mine)
+    await expire(sqlite_db)
+    await watchdog.run_once(utc_naive_now())  # срок вышел, но карточка ещё за держателем
+    async with sqlite_db() as db:
+        row = await db.get(RoomTaskRow, ("main", "late"))
+        assert row.lease_holder == "claude"
+        transitions.return_to_queue(row, by=transitions.By.PM, now=utc_naive_now())
+    assert (await write(mine))["fencing_token"] == 1
