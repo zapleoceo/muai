@@ -4,7 +4,6 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from contextlib import suppress
 from datetime import timedelta
 
 from vera_shared import flags
@@ -18,6 +17,7 @@ from dashboard.console.finance import (
     ledger,
 )
 from dashboard.console.studio_team import state as st
+from dashboard.loops import pause
 
 log = logging.getLogger(__name__)
 STORE = "finance_bybit_schedule"
@@ -83,13 +83,13 @@ def ledger_enabled() -> bool:
 
 async def ledger_loop() -> None:
     """History reads of the console in their own task: a long backfill must not delay the card or Mono loops."""
-    await asyncio.sleep(LEDGER_DELAY)  # the card read goes first: Bybit limits the rate per key
+    await pause(LEDGER_DELAY)  # the card read goes first: Bybit limits the rate per key
     while True:
         try:
             await ledger_tick()
         except Exception as exc:
             log.warning("Bybit ledger: %s", type(exc).__name__)
-        await asyncio.sleep(LEDGER_EVERY)
+        await pause(LEDGER_EVERY)
 
 
 async def loop(wake: asyncio.Event, ledger: bool = False) -> None:
@@ -109,5 +109,4 @@ async def loop(wake: asyncio.Event, ledger: bool = False) -> None:
             except Exception as exc:
                 log.warning("Bybit ledger: %s", type(exc).__name__)
             delay = min(delay, LEDGER_EVERY)
-        with suppress(TimeoutError):
-            await asyncio.wait_for(wake.wait(), timeout=delay)
+        await pause(delay, wake)
