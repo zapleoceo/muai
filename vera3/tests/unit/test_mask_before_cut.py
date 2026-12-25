@@ -61,3 +61,39 @@ async def test_transcript_excerpt_is_cut_after_masking():
 async def test_full_text_hit_is_left_whole():
     row = Row(1, "gmail", "1", utc_naive_now(), "Transcript: " + "x" * 2000, None, None, 1.0, None, False)
     assert retrieval._clip_transcript(row, PHRASE).content_text == row.content_text
+
+
+def _clipped(transcript: str) -> str:
+    return retrieval._phrase_rows(_Transcripts(transcript), PHRASE, None, None)
+
+
+@pytest.mark.parametrize("before", [0, 50, 200, 900, 5000])
+async def test_clean_excerpt_keeps_the_former_edges(before):
+    transcript = ("слово " * 1000)[:before] + PHRASE + " дальше" * 1000
+    [found] = await _clipped(transcript)
+    start = max(before - 200, 0)
+    assert found.content_text == "Transcript: " + transcript[start:start + len(PHRASE) + 400]
+
+
+#: 1688 знаков: длиннее прежнего запаса
+JWT = "eyJ" + "a1B2" * 140 + ".eyJ" + "c3D4" * 140 + "." + "Zk9synthetic77" * 39
+
+
+@pytest.mark.parametrize("transcript", [
+    "x " * 2000 + JWT + " " + PHRASE + " z" * 2000,
+    "x " * 2000 + PHRASE + " " + JWT + " z" * 2000,
+    "x " * 2000 + JWT * 3 + PHRASE + JWT * 3 + " z" * 2000,
+], ids=["left", "right", "glued"])
+async def test_long_token_next_to_the_phrase_stays_hidden(transcript):
+    [found] = await _clipped(transcript)
+    assert PHRASE in found.content_text
+    assert "Zk9synthetic" not in found.content_text and "a1B2a1B2" not in found.content_text
+    assert "c3D4c3D4" not in found.content_text
+
+
+async def test_word_form_hit_keeps_at_most_eighty_words():
+    text = "Transcript: " + "до " * 100 + "[встречу] password: " + SECRET + " после" * 100
+    row = Row(1, "telegram", "1", utc_naive_now(), text, None, None, 1.0, None, True)
+    found = retrieval._clip_transcript(row, PHRASE).content_text.removeprefix("Transcript: ")
+    assert "[встречу]" in found and SECRET not in found
+    assert len(found.split()) <= 80

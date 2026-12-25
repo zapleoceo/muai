@@ -221,8 +221,23 @@ async def _exact_rows(s, event_ids: list[int], source: str | None,
 
 #: Знаков расшифровки по обе стороны фразы в выдаче.
 TRANSCRIPT_AROUND = 200
-#: Запас вырезки из БД: секрет на его краю не доходит до выдачи.
-TRANSCRIPT_SPARE = 600
+#: Запас вырезки из БД: секрет рядом с фразой приходит целиком и маскируется.
+TRANSCRIPT_SPARE = 2000
+#: Слова до и после совпавшей словоформы: вместе не больше прежних 80.
+HEADLINE_BEFORE, HEADLINE_AFTER = 30, 50
+
+
+def _drop_torn_words(excerpt: str, at: int, end: int) -> str:
+    """Оборванное краем запаса слово отбрасывается до маски: его начало уже не узнать.
+    Совпадение excerpt[at:end] остаётся всегда."""
+    head, tail = excerpt[:at], excerpt[end:]
+    if at >= TRANSCRIPT_AROUND + TRANSCRIPT_SPARE:  # слева есть непрочитанный текст
+        space = re.search(r"\s", head)
+        head = head[space.start():] if space else ""
+    if len(excerpt) >= end - at + 2 * (TRANSCRIPT_AROUND + TRANSCRIPT_SPARE):  # и справа
+        spaces = list(re.finditer(r"\s", tail))
+        tail = tail[:spaces[-1].end()] if spaces else ""
+    return head + excerpt[at:end] + tail
 
 
 def _clip_transcript(row: Any, phrase: str) -> Candidate:
@@ -230,12 +245,18 @@ def _clip_transcript(row: Any, phrase: str) -> Candidate:
     found = Candidate.of(row)
     if not row.is_excerpt:
         return found
-    masked = redact_view(found.content_text.removeprefix("Transcript: "))
-    at = masked.lower().find(phrase.lower())
-    if at < 0:  # совпала словоформа: ts_headline отметил её «[»
-        mark = re.search(r"\[(?!скрыто\])", masked)
-        at = mark.start() if mark else 0
-    clipped = masked[max(at - TRANSCRIPT_AROUND, 0):at + len(phrase) + TRANSCRIPT_AROUND]
+    excerpt = found.content_text.removeprefix("Transcript: ")
+    at = excerpt.lower().find(phrase.lower())
+    if at >= 0:
+        masked = redact_view(_drop_torn_words(excerpt, at, at + len(phrase)))
+        start = max(masked.lower().find(phrase.lower()) - TRANSCRIPT_AROUND, 0)
+        clipped = masked[start:start + len(phrase) + 2 * TRANSCRIPT_AROUND]
+    else:  # совпала словоформа: ts_headline отметил её «[»
+        masked = redact_view(excerpt)
+        words = list(re.finditer(r"\S+", masked))
+        hit = next((n for n, w in enumerate(words) if re.search(r"\[(?!скрыто\])", w[0])), 0)
+        kept = words[max(hit - HEADLINE_BEFORE, 0):hit + HEADLINE_AFTER]
+        clipped = masked[kept[0].start():kept[-1].end()] if kept else ""
     return found._replace(content_text="Transcript: " + clipped)
 
 
