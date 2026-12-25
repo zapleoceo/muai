@@ -13,9 +13,8 @@ from sqlalchemy import exists, or_, select
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskQuestionRow as Question
 from vera_shared.db.models_room import RoomTaskRow as Task
-from vera_shared.office import fitness
+from vera_shared.office import fitness, pm_engine
 from vera_shared.office.acl import OfficePrincipal
-from vera_shared.office import pm_engine
 from vera_shared.office.intake_common import IntakeConflict, office_room
 from vera_shared.office.owner_task import console_origin, owner_acts
 from vera_shared.office.task_intake import submit
