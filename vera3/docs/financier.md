@@ -720,6 +720,7 @@ WHERE q.kind='inbox_clarification' AND f.body->>'project'='veranda' GROUP BY 1, 
   Ночной итог выбирается отдельно от частых дневных прогонов через `runs.recent(with_summary=True)`.
   Ответ также включает ошибки (`FinancierError`). Карточка Финансиста на экране
   «Агенты» показывает период и итог плана, если доступен ночной прогноз.
+  Журнал прогонов не читается: `available=false`, очередь и предложения видны, ошибка остаётся в журнале службы.
 - `GET /console/api/finance/financier/suggestions` (`api.get_suggestions`) — открытые предложения
   (`open_questions.scoped_suggestions`). Если строка называет операцию вне личных счетов, от неё остаются вид, время,
   `hidden` и фраза, без номеров операции и цели.

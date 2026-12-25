@@ -13,7 +13,7 @@ from dashboard.console.financier import (
     suggestions,
 )
 from fastapi import HTTPException
-from financier_support import NOW, create_tables
+from financier_support import NOW, create_tables, sql
 
 pytestmark = pytest.mark.asyncio
 
@@ -27,6 +27,15 @@ async def test_card_without_runs_says_no_data(sqlite_db, monkeypatch):
     assert await financier_api.get_suggestions() == {"items": []}
     assert any(str(getattr(r, "path", "")).endswith("/financier") or getattr(r, "original_router", None) is financier_api.router
                for r in finance_api.router.routes)
+
+
+async def test_card_without_the_journal_of_runs_shows_the_rest(sqlite_db, caplog):
+    await create_tables()
+    await suggestions.suggest("question", "1", {"question": "что это?"})
+    await sql(sqlite_db, "DROP TABLE financier_runs")
+    got = await financier_api.get_financier()
+    assert (got.available, got.alive, got.last_daily_at, got.open_suggestions) == (False, None, None, 1)
+    assert "журнал прогонов Финансиста не прочитан" in caplog.text
 
 
 async def test_card_shows_last_nightly_summary_and_errors(sqlite_db, monkeypatch):
