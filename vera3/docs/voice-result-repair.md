@@ -72,6 +72,7 @@ A late real receipt may resolve unknown. A sent receipt cannot be downgraded.
 не уходят, потому что новые попытки начинаются только по новым отметкам:
 
 - `result_review`, `cancelled`, `closed` не выбирает `watched_help`;
+- `stalled` (сутки без движения) выбирается, только когда карточку закрыли;
 - `result_unknown` выбирается только со сроком `result_repeat_at`, у прежних строк его нет;
 - `result_error` с исчерпанными попытками без `result_retry_at` закрывается с причиной
   `delivery_expired`;
