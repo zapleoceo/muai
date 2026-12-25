@@ -24,7 +24,7 @@ def mark(operations: list[dict[str, Any]]) -> None:
     """Ставит `twin: maybe` обеим строкам: и записи журнала, и операции выписки. Доказанную пару (`proof`) раньше сводит `overview.matches_statement`."""
     bank = [r for r in operations if r["origin"] == "statement" and r["status"] == "bank" and _personal(r)]
     book = [r for r in operations if r["origin"] == "ledger" and r["kind"] in (*_IN, *_OUT)
-            and not r.get("statement_verified") and _personal(r)]
+            and not r.get("statement_verified") and not r.get("copy") and _personal(r)]
     for record in book:
         for tx in bank:
             if _alike(record, tx):

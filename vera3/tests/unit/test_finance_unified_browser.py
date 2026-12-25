@@ -140,7 +140,8 @@ async def test_empty_and_unknown_accounts_are_folded_below_the_money(served, chr
     await st.put(mono_sync.STORE, "self", {"since": 1, "retry": 1, "accounts": {
         "m1": {"account": "mono · Мои · 1111 · a1b2c3", "currency": "USD", "cursor": 0},
         "m2": {"account": "mono · Мои · Счёт · d4e5f6", "currency": "USD", "cursor": 0},
-        "m3": {"account": "mono · Мои · Счёт · 0a1b2c", "currency": "UAH", "cursor": 0}}})
+        "m3": {"account": "mono · Мои · Счёт · 0a1b2c", "currency": "UAH", "cursor": 0},
+        "m4": {"account": "mono · Мои · Счёт · 3c4d5e", "currency": "EUR", "cursor": 0}}})
     for name, currency, value in (("Пустая", "EUR", "0"), ("С деньгами", "VND", "10000"), ("Долг", "UAH", "-5"),
                                   ("mono · Мои · 1111 · a1b2c3", "USD", "7")):
         await balances.save(balances.Snapshot(month=now.isoformat()[:7], currency=currency, rev=0, account=name, day=now, balance=value))
@@ -153,15 +154,15 @@ async def test_empty_and_unknown_accounts_are_folded_below_the_money(served, chr
         top = sources.locator(":scope > ul .fin-source-account strong")
         assert await top.all_inner_texts() == ["С деньгами", "mono · Мои · 1111", "Долг"]
         rest = sources.locator("details")
-        assert await rest.locator("summary").inner_text() == "Ещё 3 счёта: ноль или остаток неизвестен · с ошибкой чтения: 2"
+        assert await rest.locator("summary").inner_text() == "Ещё 4 счёта: ноль или остаток неизвестен · с ошибкой чтения: 3"
         now_card = view.get_by_role("region", name="Текущий баланс")
-        assert await now_card.locator("details summary").inner_text() == "Ещё 1 валюта: ноль или остаток неизвестен"
+        assert await now_card.locator("details summary").inner_text() == "Ещё 1 валюта: ноль или остаток неизвестен · с ошибкой чтения: 1"
         assert await now_card.locator('[data-key="tile:EUR"]').is_hidden()
         await browser.shot(page, f"synthetic-finance-accounts-folded-{width}")
         await rest.locator("summary").click()
         # Хвост остаётся только там, где без него счета не различить.
         assert sorted(await rest.locator(".fin-source-account strong").all_inner_texts()) == [
-            "mono · Мои · Счёт · 0a1b2c", "mono · Мои · Счёт · d4e5f6", "Пустая"]
+            "mono · Мои · Счёт · 0a1b2c", "mono · Мои · Счёт · 3c4d5e", "mono · Мои · Счёт · d4e5f6", "Пустая"]
         await rest.get_by_role("button", name="Указать остаток: Пустая").click()  # перерисовка не сворачивает список
         await rest.get_by_label("Остаток Пустая", exact=True).wait_for()
         assert await view.evaluate("el => el.scrollWidth <= el.clientWidth + 1")

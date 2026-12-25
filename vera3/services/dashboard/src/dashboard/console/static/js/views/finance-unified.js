@@ -63,6 +63,7 @@ function evidenceLabel(row) {
   if(direction(row)==="unknown") return "Направление не подтверждено";
   if(row.confirmed) return ["Подтверждено вами",row.explanation].filter(Boolean).join(" · ");
   if(row.origin==="candidate") return "Требует подтверждения";
+  if(row.copy) return "В журнале · ещё одна запись той же операции банка, в суммы не входит";
   if(row.twin==="maybe") return "В журнале · возможно, те же деньги, что в выписке, посчитаны обе строки";
   return row.statement_verified ? "В журнале · сверено с выпиской" : "В журнале";
 }
