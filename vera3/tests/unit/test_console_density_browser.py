@@ -1,0 +1,55 @@
+"""Общий вид элементов: одна высота и одно скругление кнопок, полей и списков."""
+# ruff: noqa: F811
+from __future__ import annotations
+
+import pytest
+from test_console_browser import (  # noqa: F401
+    chromium,
+    open_console,
+    pytestmark,
+    served,
+    window,
+)
+
+COMMON = ".primary, .plain, select, input:not([type=checkbox],[type=radio],[type=search],[type=hidden])"
+
+
+@pytest.mark.parametrize(("app", "route"), [("broker", "broker-requests"), ("team", "access"),
+                                            ("vera", "vera-connect"), ("office", "inbox")])
+async def test_controls_share_height_and_radius(served, chromium, app, route):
+    page, problems = await open_console(chromium, served, 1280, f"#{route}")
+    if route == "inbox":  # вкладки — «пилюли», они появляются после загрузки счётчиков
+        await window(page, app).locator(".inbox-modes button").nth(2).wait_for()
+    controls = window(page, app).locator(f":is({COMMON}):not(.inbox-modes *, .tabs *):visible")
+    await controls.first.wait_for()
+    shapes = await controls.evaluate_all(
+        "all => all.map(e => [Math.round(e.getBoundingClientRect().height), getComputedStyle(e).borderTopLeftRadius])")
+    assert shapes and all(shape == [24, "6px"] for shape in shapes), shapes
+    assert problems == []
+    await page.context.close()
+
+
+async def test_stacked_sort_buttons_do_not_overlap(served, chromium):
+    page, _ = await open_console(chromium, served, 375, "#broker-requests")
+    buttons = window(page, "broker").locator("thead .breq-sort")
+    await buttons.first.wait_for()
+    boxes = await buttons.evaluate_all(
+        "all => all.map(e => e.getBoundingClientRect()).map(r => [r.left, r.top, r.right, r.bottom])")
+    assert not [(a, b) for i, a in enumerate(boxes) for b in boxes[i + 1:]
+                if a[0] < b[2] and b[0] < a[2] and a[1] < b[3] and b[1] < a[3]], boxes
+    await page.context.close()
+
+
+async def test_touch_keeps_large_targets(served, chromium):
+    context = await chromium.new_context(viewport={"width": 375, "height": 740}, has_touch=True, is_mobile=True,
+                                         reduced_motion="reduce")
+    page, _ = await open_console(chromium, served, 375, "#broker-requests")
+    cookies = await page.context.cookies()
+    await page.context.close()
+    await context.add_cookies(cookies)
+    page = await context.new_page()
+    await page.goto(f"{served}/console/#broker-requests")
+    apply = window(page, "broker").get_by_role("button", name="Применить")
+    await apply.wait_for()
+    assert (await apply.bounding_box())["height"] >= 44
+    await context.close()

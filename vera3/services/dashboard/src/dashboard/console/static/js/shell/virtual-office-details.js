@@ -1,14 +1,18 @@
 /** Как участник выглядит в списке и в правой панели. Неизвестное названо словами, а не пустым местом. */
 import { h } from "../dom.js";
 import { duration, utcMs, when } from "../format.js";
-import { svg } from "../kit.js";
+import { icon, svg } from "../kit.js";
 import { AGENTS, avatar } from "../portraits.js";
 import { agentName, plural } from "../ui.js";
 import { cardLoad, zoneOf } from "./virtual-office-model.js";
-import { ago, brief, eventText, exchanged, mainCard } from "./virtual-office-people.js";
+import { brief, eventText, exchanged, mainCard } from "./virtual-office-people.js";
 
-export const LOAD = [["work","в работе"],["waiting","ждут"],["stuck","проблемы"]];
-export const ZONE_FACE = {owner:"owner", dispatch:"dispatcher", pm:"pm", dev:"developer", otk:"otk", finance:"finance",
+// Знак, слово и пояснение: цвет один ничего не сообщает.
+export const LOAD = [["work","play","в работе","исполнитель делает их сейчас"],["waiting","clock","ждут","срока, другой карточки или исполнителя"],
+  ["asks","?","ждут вашего ответа","вопрос записан в карточке"],
+  ["stuck","!","проблемы","заблокированы или давно без отметки"]];
+export const loadMark = (key, sign) => h("i", {"data-s":key, "aria-hidden":"true"}, sign.length === 1 ? sign : icon(sign, 9));
+export const ZONE_FACE = {dispatch:"dispatcher", pm:"pm", dev:"developer", otk:"otk", finance:"finance",
   vera:"vera", watch:"watch", duet:"duet", dot:"dot"};
 export const zoneName = id => AGENTS[ZONE_FACE[id]]?.name;
 export const actorLabel = actor => actor.session || zoneName(zoneOf(actor)) || agentName(actor.agent);
@@ -28,8 +32,8 @@ export function chart(bins) {
 
 export const loadDots = cards => {
   const load = cardLoad(cards);
-  return LOAD.filter(([key]) => load[key]).map(([key, word]) =>
-    h("span", {title:word + ": " + load[key]}, h("i", {"data-s":key}), h("b", {}, load[key])));
+  return LOAD.filter(([key]) => load[key]).map(([key, sign, word, why]) =>
+    h("span", {title:`${word}: ${load[key]} — ${why}`}, loadMark(key, sign), h("b", {}, load[key])));
 };
 
 export function doingOf(person, area) {
@@ -43,22 +47,17 @@ export const toolOf = (person, area) => area === "work" ? "модель " + HIDD
   : joined(person.model || (person.known.agents ? "модель не сообщена" : "модель неизвестна"),
     person.runtime || person.machine || (person.known.overview ? "среда не сообщена" : "среда неизвестна"));
 
-const lastOf = (person, now) => person.last
-  && joined(eventText({...person.last, title:""}, actorLabel), ago(utcMs(person.last.at), now));
+/** Под портретом: цветная точка состояния и счётчики карточек. Слово остаётся в подсказке и для чтения с экрана. */
+const underFace = person => h("span", {class:"vo-under"},
+  h("em", {class:"vo-state", title:joined(person.word, ...person.problems)}, h("span", {}, joined(person.word, ...person.problems))),
+  h("span", {class:"vo-tasks"}, ...loadDots(person.cards)));
 
-/** Строка списка «Кто чем занят». */
-export function personRow(person, {area, now, open, selected}) {
-  const last = lastOf(person, now);
+/** Строка списка «Кто чем занят»: справа только имя и текущая карточка, остальное в панели. */
+export function personRow(person, {area, open, selected}) {
   return h("li", {"data-key":person.id}, h("button", {type:"button", class:"vo-person", "data-vo-person":person.id,
     "data-state":person.state, "aria-expanded":String(selected), onclick:open},
-  avatar(person.face, person.name),
-  h("span", {class:"vo-person-text"},
-    h("span", {class:"vo-person-name"}, h("b", {}, person.name), h("em", {class:"vo-state"}, person.word)),
-    h("span", {class:"vo-person-doing"}, doingOf(person, area)),
-    h("small", {}, toolOf(person, area)),
-    h("span", {class:"vo-person-foot"}, h("span", {class:"vo-tasks"}, ...loadDots(person.cards)), chart(person.activity),
-      last ? h("small", {}, last) : null),
-    person.problems.length ? h("small", {class:"vo-warn"}, person.problems.join(" · ")) : null)));
+  h("span", {class:"vo-person-face"}, avatar(person.face, person.name), underFace(person)),
+  h("span", {class:"vo-person-text"}, h("b", {}, person.name), h("span", {class:"vo-person-doing"}, doingOf(person, area)))));
 }
 
 function movesFact(sent, got) {

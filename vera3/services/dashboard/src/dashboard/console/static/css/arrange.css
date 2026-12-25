@@ -1,11 +1,13 @@
 /* Перестановка значков дока и блоков рабочего стола (`js/shell/arrange.js`). */
-.desktop .desk-grid.arranged :is(.desk-metrics, .desk-kanban, .desk-actions, .pending-cancel) { grid-row:auto; grid-column:1/-1; }
+.desktop .desk-grid.arranged :is(.desk-metrics, .desk-actions) { grid-row:auto; grid-column:1/-1; }
 .desktop .desk-grid.arranged :is(.now, .inbox-feed) { grid-row:auto; grid-column:auto; }
 .desktop .desk-grid.arranged .alone { grid-column:1/-1; }
-.desk-grid :is(header, .desk-toolbar, .lead, summary, .desk-metric) { cursor:grab; }
+.desk-grid :is(header, .lead, summary, .desk-metric) { cursor:grab; }
 @media (max-width:850px) {
   .desktop .desk-grid.arranged :is(.now, .inbox-feed) { grid-column:1/-1; }
 }
 .lifted { position:relative; z-index:5; cursor:grabbing; user-select:none; }
-.desk-grid .lifted { box-shadow:0 12px 32px #0000002e; }
+.desk-grid .lifted { z-index:20; box-shadow:0 12px 32px #0000002e; }
+/* Переносимый блок лежит поверх соседей: подложка плотнее, чтобы их текст не проступал, стекло остаётся. */
+.desktop .desk-grid .lifted { background-color:color-mix(in srgb, var(--bg) 88%, transparent); backdrop-filter:var(--glass-blur); }
 .lifted * { cursor:grabbing; }
