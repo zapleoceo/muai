@@ -259,12 +259,12 @@ async def test_work_row_reads_only_recorded_runs(sqlite_db, monkeypatch):
         reply = await owner.get(PATH)
     data = reply.json()
     rows = {row["agent"]: row for row in data["work"]["agents"]}
-    assert set(rows) == {"broker-claude", "broker-codex", "Менеджер проекта", "ОТК", "Финансист"}
-    assert "DOT" in {s["agent"] for s in data["leases"]["spans"]}  # a lease alone is not work
-    server = rows["broker-claude"]
+    assert set(rows) == {"Claude, сервер", "Codex, сервер", "Менеджер проекта", "ОТК", "Финансист"}
+    assert "Дот" in {s["agent"] for s in data["leases"]["spans"]}  # a lease alone is not work
+    server = rows["Claude, сервер"]
     assert (server["busy_ms"], server["observed_ms"]) == (60 * MINUTE, 14 * MINUTE)
-    assert [s["state"] for s in rows["broker-claude"]["spans"]] == ["confirmed", "observed"]
-    old = rows["broker-codex"]  # no boundaries in the journal
+    assert [s["state"] for s in rows["Claude, сервер"]["spans"]] == ["confirmed", "observed"]
+    old = rows["Codex, сервер"]  # no boundaries in the journal
     assert (old["busy_ms"], old["waited_ms"], old["unknown"]) == (None, 40 * MINUTE, 2)
     assert [s["state"] for s in old["spans"]] == ["unknown", "waited"]
     manager, review = rows["Менеджер проекта"], rows["ОТК"]

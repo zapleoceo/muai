@@ -1,8 +1,7 @@
 /** Что с карточкой сейчас и какие этапы записаны в её журнале. Чистые функции, без DOM. */
 import { batchStatus, batchText } from "../batch-stage.js";
 import { duration, parseUtc, when } from "../format.js";
-import { humanName } from "../executor.js";
-import { plain, since, statusOf } from "../ui.js";
+import { actorName, plain, since, statusOf } from "../ui.js";
 import { gist, lead } from "./task-words.js";
 
 const FINAL = ["done", "cancelled"];
@@ -42,7 +41,7 @@ function why(card, item, ...texts) {
 
 /** Кто и когда записал причину. Чужой записи автора не приписываем. */
 function author(event) {
-  return event?.agent ? `Записал ${humanName(event.session || event.agent)}, ${moment(event.at)}` : null;
+  return event?.agent ? `Записал ${actorName(event)}, ${moment(event.at)}` : null;
 }
 
 function blockedBy(card) {

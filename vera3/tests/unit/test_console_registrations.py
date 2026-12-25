@@ -83,7 +83,7 @@ async def test_lease_changed_after_read_only_hides_affected_environment(sqlite_d
             snapshot = (await api.get("/console/api/overview")).json()
             board = (await api.get("/console/api/queue/board")).json()
         refs = {r["raw_label"]: r["reference"] for r in snapshot["registrations"]}
-        assert {r["label"] for r in snapshot["registrations"]} == {"device · A", "device · B"}
+        assert {r["label"] for r in snapshot["registrations"]} == {"Fixture, device"}
         assert len(set(refs.values())) == 2
         assert {e["session"]: e["registration_reference"] for e in snapshot["executors"]} == refs
         assert {t["holder"]["session"]: t["holder"]["reference"] for t in board["items"]} == refs

@@ -19,6 +19,7 @@ from vera_shared.office.batches import URGENT, batch_mode
 from vera_shared.office.dispatch import quota_waits
 from vera_shared.office.executors.broker_returns import RETURNED
 from vera_shared.office.files_in_work import files_free_since, files_wait
+from vera_shared.office.name_book import shown_name
 from vera_shared.office.self_pickup import in_self_pickup, is_self_pickup
 from vera_shared.room.claim_gate import answered_questions, broker_run_refusal, check_new_lease
 from vera_shared.room.owner_block import snooze_until
@@ -100,9 +101,9 @@ async def _reason(db: AsyncSession, task: Task, answered: bool) -> str | None:
         Item.kind == "inbox_delivery", body["room"].as_string() == task.room,
         body["task"].as_string() == task.task_id).order_by(body["at"].as_string().desc()).limit(1)) or {}
     if warning := ticket.get("warning"):
-        return f"назначен {task.responsible}, но задачу не берёт. {warning.rstrip('.')}"
+        return f"назначен {await shown_name(db, task.responsible)}, но задачу не берёт. {warning.rstrip('.')}"
     if task.waiting_reason == ASSIGNED and task.responsible:
-        return f"назначен {task.responsible}, но задачу не берёт"
+        return f"назначен {await shown_name(db, task.responsible)}, но задачу не берёт"
     if machine := await device_route.requested_machine(db, task):
         return ("работа нужна на нескольких устройствах, а одна сессия подтверждает только одно. Разделите карточку"
                 if machine == "?" else f"нужен исполнитель на устройстве {machine.replace('|', ' или ')}")
