@@ -168,3 +168,11 @@ async def telegram_pulse(slot: TelegramSlot, ok: bool) -> None:
             doc = await db.get(Item, (_KIND, str(slot.row_id)))
             body = doc.body if doc else {"id": slot.id, "name": slot.name}
             await db.merge(Item(kind=_KIND, id=str(slot.row_id), body={**body, "error": True}))
+
+
+async def foreign_accounts(ids: list[str]) -> bool:
+    """Whether some connected account has a Telegram id that is not among these."""
+    known = {hashlib.sha256(ident.encode()).hexdigest() for ident in ids}
+    async with get_session() as db:
+        bodies = await db.scalars(select(Item.body).where(Item.kind == _KIND))
+        return any(body.get("identity") and body["identity"] not in known for body in bodies)

@@ -1,5 +1,6 @@
 """Two messages of a group in a row: the question belongs to the one that names the owner. All names are invented."""
 import asyncio
+import hashlib
 import json
 
 import pytest
@@ -31,7 +32,7 @@ async def owner(sqlite_db, monkeypatch):
         db.add(EntityRow(id=3, type="person", name="Максим Пробный", attributes={"username": "Zeta_Owner"}))
         await db.flush()
         db.add(EntityAliasRow(entity_id=3, source="telegram", identifier="user:77"))
-        db.add(EntityNicknameRow(entity_id=3, token="шефа", scope_kind="global", status="active", source="owner"))
+        db.add(EntityNicknameRow(entity_id=3, token="Капитан", scope_kind="global", status="active", source="owner"))
 
 
 def row(text, **over):
@@ -56,7 +57,13 @@ def row(text, **over):
     ("@kappa_guest и Макс, приезжайте завтра", {}, None), ("@kappa_guest и остальные, будете?", {}, None),
     ("@kappa_guest, Максу передай?", {}, None), ("@kappa_guest, а Максимка будет?", {}, None),
     ("@kappa_guest, Maksym будет?", {}, None), ("@kappa_guest, Пробного ждём?", {}, None),
-    ("@kappa_guest, спроси шефа?", {}, None), ("@kappa_guest, а @zeta_owner будет?", {}, None),
+    ("@everyone кто глянет макет", {}, None), ("@channel скиньте свои планы", {}, None),
+    ("@here отпишитесь кто едет", {}, None), ("@all отпишитесь кто едет", {}, None), ("@все кто едет?", {}, None),
+    ("@kappa_guest @everyone кто едет?", {}, None), ("@kappa_guest спасибо! Остальные, скиньте планы", {}, None),
+    ("@kappa_guest, вы с хозяином едете", {}, None), ("@kappa_guest, все едут?", {}, None),
+    ("@kappa_guest, скажи всем", {}, None), ("@kappa_guest привет. Ребята, кто едет?", {}, None),
+    ("@kappa_guest и @lambda_guest, коллеги, едете?", {}, None),
+    ("@kappa_guest, спроси Капитан будет?", {}, None), ("@kappa_guest, а @zeta_owner будет?", {}, None),
     ("Макс, будешь завтра?", {}, None), ("Бот @some_helper_bot упал, Макс почини", {}, None),
     ("Макс, @kappa_guest спрашивает, приедешь ли ты", {}, None), ("zeta_owner, будешь?", {}, None),
     ("https://example.com/@author_x/post Макс, глянь", {}, None), ("https://example.com/@author_x/post глянь?", {}, None)])
@@ -66,7 +73,9 @@ async def test_the_name_in_the_text_decides(owner, text, over, to):
 
 async def test_a_second_account_of_the_owner_is_known_by_his_own_messages(owner):
     async with get_session() as db:
-        db.add(event(9, meta={**GROUP, "direction": "sent", "author_role": "self", "sender_username": "Zeta_Second"}))
+        db.add(event(9, meta={**GROUP, "direction": "sent", "author_role": "self", "sender_username": "Zeta_Second",
+                                     "sender_id": "78"}))
+        db.add(EntityAliasRow(entity_id=3, source="telegram", identifier="user:78"))
     assert await addressing.addressee(row("@zeta_second, будешь завтра?")) == "owner"
 
 
@@ -101,8 +110,15 @@ async def test_a_question_to_the_owner_is_not_closed_silently(owner):
     assert await addressing.apply(waiting, row("@zeta_owner, будешь?")) is waiting
 
 
+@pytest.mark.parametrize("known", [True, False])
+async def test_an_account_unknown_to_the_graph_may_be_the_one_addressed(owner, known):
+    identity = hashlib.sha256(b"77" if known else b"99").hexdigest()
+    await st.put("telegram_account", "1", {"id": "primary", "name": "Основной", "identity": identity})
+    assert await addressing.addressee(row("@kappa_guest, будешь?")) == ("other" if known else None)
+
+
 async def test_a_slow_read_is_a_doubt(owner, monkeypatch):
-    async def slow(_named):
+    async def slow(_ids, _named):
         await asyncio.sleep(5)
 
     monkeypatch.setattr(addressing, "READ_S", 0.05)

@@ -9,7 +9,14 @@ from dashboard.console.studio_team import state as st
 from server_dispatcher import live
 from server_dispatcher.decide import Ports
 from server_dispatcher.queue_client import QueueResult
-from test_inbox_live_path_pg import Context, Queue, conn, rules  # noqa: F401
+from sqlalchemy.dialects.postgresql import asyncpg
+from test_inbox_live_path_pg import (  # noqa: F401
+    MIGRATIONS,
+    Context,
+    Queue,
+    conn,
+    rules,
+)
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_graph import EntityAliasRow, EntityRow
 from vera_shared.inbox.clarification import KIND
@@ -92,3 +99,31 @@ async def test_a_question_to_another_waits_for_the_triage_and_names_its_reason(c
     else:
         assert receipt["decision"] == "memory" and receipt["reason"] == f"Агент: {addressing.TO_OTHER}"
         assert not await conn.fetch("SELECT 1 FROM room_tasks") and not await st.find(KIND, key)
+
+
+async def test_the_former_names_are_read_by_the_sender_index(conn):  # noqa: F811
+    sql = (MIGRATIONS / "046_events_tg_person_time_indexes.sql").read_text(encoding="utf-8")
+    [index] = [part[part.index("CREATE"):] for part in sql.split(";") if "ix_events_tg_sender_time" in part]
+    await conn.execute(index)
+    key = await _arrive("@kappa_guest, будешь?")
+    await conn.execute("ALTER TABLE events DISABLE TRIGGER USER")
+    await conn.execute("""INSERT INTO events SELECT (jsonb_populate_record(e, jsonb_build_object(
+        'id', 1000000 + g, 'source_event_id', 'p' || g, 'metadata', jsonb_build_object('sender_id', g % 500)))).*
+        FROM events e, generate_series(1, 5000) g WHERE e.id = $1""", int(key))
+    await conn.execute("ANALYZE events")
+    await conn.execute("SET enable_seqscan = off")
+    query = addressing.own_query(["77", "78"], {"kappa_guest"}).compile(
+        dialect=asyncpg.dialect(), compile_kwargs={"render_postcompile": True})
+    # The very statement and parameters of the service, with the casts of its driver.
+    plan = "\n".join(line[0] for line in await conn.fetch(f"EXPLAIN {query}", *(query.params[k] for k in query.positiontup)))
+    condition = next(line for line in plan.splitlines() if "Index Cond" in line)
+    assert "ix_events_tg_sender_time" in plan and "sender_id" in condition and "occurred_at" in condition, plan
+
+
+async def test_a_former_name_is_found_by_the_number_of_the_owner(conn, monkeypatch):  # noqa: F811
+    monkeypatch.setenv("OWNER_TELEGRAM_ID", "77")
+    key = await _arrive("@kappa_guest, будешь?")
+    await conn.execute("UPDATE events SET metadata = metadata || '{\"sender_id\": 77, \"sender_username\": \"Zeta_Former\"}'"
+                       " WHERE id = $1", int(key))
+    assert await addressing._own_messages(["77"], {"zeta_former"})
+    assert not await addressing._own_messages(["78"], {"zeta_former"})
