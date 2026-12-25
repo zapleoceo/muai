@@ -58,6 +58,7 @@ class BrokerExecutors:
     async def tick(self) -> None:
         self.board.sample()
         await self.board.refresh()
+        await self.board.flush_log()
         for principal, ex in list((await self.reconcile()).items()):
             try:
                 await ex.tick()
