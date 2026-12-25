@@ -13,7 +13,7 @@ import os
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from pathlib import Path
-from time import monotonic
+from time import monotonic, time
 from typing import Any
 
 from telethon.extensions import BinaryReader
@@ -23,6 +23,10 @@ log = logging.getLogger("tg")
 
 RETRY_FIRST_S = 5.0
 RETRY_MAX_S = 900.0
+#: Both limits must pass: a long outage alone or a few quick failures alone are no reason.
+GIVE_UP_AFTER_S = 3 * 86400.0
+GIVE_UP_ATTEMPTS = 10
+STUCK = "stuck"
 
 
 def pack_message(message: Any) -> str:
@@ -97,6 +101,22 @@ class MessageSpool:
             except TimeoutError:
                 continue
 
+    def _give_up(self, name: str, item: _Waiting, error: Exception) -> None:
+        """Set a hopeless file apart, never delete it. Moved back, it is retried after a restart."""
+        if not item.on_disk or item.attempts < GIVE_UP_ATTEMPTS:
+            return
+        try:
+            if time() - item.path.stat().st_mtime < GIVE_UP_AFTER_S:
+                return
+            (self._folder / STUCK).mkdir(exist_ok=True)
+            item.path.replace(self._folder / STUCK / name)
+        except OSError as exc:
+            log.error("Telegram message cannot be set apart (%s)", type(exc).__name__)
+            return
+        del self._waiting[name]
+        log.error("Telegram message %s given up after %d attempts (%s), file moved to %s",
+                  name, item.attempts, type(error).__name__, STUCK)
+
     async def retry_due(self) -> None:
         now, saved = monotonic(), 0
         for name, item in [(n, i) for n, i in self._waiting.items() if i.due <= now]:
@@ -109,6 +129,7 @@ class MessageSpool:
                 item.due = monotonic() + min(RETRY_MAX_S, RETRY_FIRST_S * 2 ** min(item.attempts, 10))
                 log.warning("Telegram message still not saved, attempt %d (%s)",
                             item.attempts, type(exc).__name__)
+                self._give_up(name, item, exc)
                 continue
             if self._waiting.get(name) is item:
                 del self._waiting[name]

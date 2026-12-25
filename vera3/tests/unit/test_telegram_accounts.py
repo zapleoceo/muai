@@ -167,7 +167,8 @@ async def test_same_peer_and_message_ids_are_scoped(sqlite_db, monkeypatch):
     service = User(id=777000)
     await userbot.save_message(tg, _msg(890, service, service), first)
     assert await accounts.revoke_telegram_slot(second.id, second.revision)
-    await userbot.save_message(tg, _msg(124, peer, peer), second)
+    with pytest.raises(userbot.SessionChanged):   # не «сохранено»: сообщение остаётся в буфере
+        await userbot.save_message(tg, _msg(124, peer, peer), second)
     async with sqlite_db() as db:
         rows = list(await db.scalars(select(EventRow).order_by(EventRow.id)))
         assert [r.source_event_id for r in rows] == ["tg:42:123", f"tg:{second.id}:42:123"]

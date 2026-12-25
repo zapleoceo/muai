@@ -86,8 +86,11 @@ Each source has its own container and writes to the same `events` table.
 - Unsaved messages (2026-12-25, `message_spool.py`): when `save_message` fails (database restart, chat not resolved),
   `MessageSpool` keeps the message as an encrypted file (`pack_message` / `unpack_message`, key `TOKEN_SECRET`) in
   `/sessions/unsaved/<slot>/` on the `vera3_tg_sessions` volume and retries after 5, 10, 20 s and so on up to 15 minutes
-  until it is stored. Files survive a deploy. If the disk refuses the file, the message stays in memory and the covered
-  mark stands still, so the catch-up reads it again after a restart. Logs name only the error type and the count.
+  until it is stored. A changed session raises `SessionChanged`, so the file waits for the next connection.
+  After 10 attempts and 3 days the file moves to `stuck/` next to the others with an ERROR; it is never deleted. Moved
+  back, it is retried after a restart. Files survive a deploy. If the disk refuses the file, the message stays in memory
+  and the covered mark stands still, so the catch-up reads it again after a restart. Logs name only the error type and
+  the count.
 - Shared parts of the live path and the backfill are in `message_parts.py`: `media_of`, `body_text`, `sender_label`,
   `telegram_event_key`.
 - Tools server: same container exposes `:8000/tools/*` for the agent loop (`list_dialogs`, `get_participants`, `get_chat_info`, etc.).

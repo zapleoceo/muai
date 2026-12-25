@@ -66,6 +66,10 @@ async def load_session_string() -> str:
     return decrypt(row.session_string_enc)
 
 
+class SessionChanged(Exception):
+    """Аккаунт отключён или вошёл заново: сообщение сохранит следующее подключение."""
+
+
 async def save_message(client: TelegramClient, msg, slot: TelegramSlot | None = None,
                        me_id: int | None = None) -> bool:
     """Сохранить одно сообщение как event source='telegram'. True — появилось новое событие.
@@ -147,7 +151,7 @@ async def save_message(client: TelegramClient, msg, slot: TelegramSlot | None = 
     source_event_id = telegram_event_key(slot_id, chat_id, msg.id)
     proof = await private_proof(client, msg, chat, sender, owner_id) if slot_id == "primary" else {}
     if slot and not await telegram_active(slot):
-        return False
+        raise SessionChanged   # не успех: буфер удалил бы файл
 
     # Дедуп атомарный (ON CONFLICT) — общий с остальными источниками; повтор
     # того же сообщения (live + backfill) не вставляется и не синкает граф.

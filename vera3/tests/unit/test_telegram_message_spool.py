@@ -99,3 +99,17 @@ async def test_pause_grows_and_runner_wakes_up_for_a_new_message(tmp_path, monke
         while not db.saved:
             await asyncio.sleep(0.01)
     job.cancel()
+
+
+async def test_hopeless_file_is_set_apart_with_an_error(tmp_path, monkeypatch, caplog):
+    spool = MessageSpool(tmp_path, CLIENT, Database(poison=5).save)
+    await spool.store(_message())
+    for _ in range(message_spool.GIVE_UP_ATTEMPTS + 2):
+        await spool.retry_due()
+    assert (tmp_path / "42_5.msg").exists()                 # попыток много, но файл свежий
+    old = message_spool.time() + message_spool.GIVE_UP_AFTER_S + 1
+    monkeypatch.setattr(message_spool, "time", lambda: old)
+    await spool.retry_due()
+    assert (tmp_path / "stuck" / "42_5.msg").exists() and not (tmp_path / "42_5.msg").exists()
+    assert not spool._waiting and "given up" in caplog.text
+    assert not MessageSpool(tmp_path, CLIENT, Database().save)._waiting
