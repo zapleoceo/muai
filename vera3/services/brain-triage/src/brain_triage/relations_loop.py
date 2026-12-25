@@ -77,7 +77,7 @@ async def claim(limit: int) -> list[Claimed]:
     now, taken = utc_naive_now(), []
     async with get_session() as s:
         items = await s.scalars(
-            select(Item).where(Item.kind == KIND, _DUE <= _stamp(now)).order_by(_DUE, Item.id)
+            select(Item).where(Item.kind == KIND, _stamp(now) >= _DUE).order_by(_DUE, Item.id)
             .limit(limit).with_for_update(skip_locked=True))
         for item in items.all():
             if item.body["attempts"] >= MAX_ATTEMPTS:
@@ -117,7 +117,8 @@ async def _again(one: Claimed, reason: str, *, spent: bool, keep_job: bool) -> N
     async def change(_: AsyncSession, item: Item) -> None:
         now, attempts = utc_naive_now(), item.body["attempts"]
         if spent and attempts >= MAX_ATTEMPTS:
-            return _fail(item, reason, now)
+            _fail(item, reason, now)
+            return
         if spent:
             pause = BACKOFF[attempts - 1]
         else:
@@ -145,22 +146,27 @@ async def process(one: Claimed) -> None:
     try:
         async with asyncio.timeout(REL_EXTRACT_TIMEOUT_S):
             if not (body := await _text(one.event_id)):
-                return await _done(one)
+                await _done(one)
+                return
             out = await rel_extract.extract_and_store(
                 one.event_id, body, resume_job_id=one.job_id, on_submitted=submitted)
     except TimeoutError:
-        return await _again(one, "timeout", spent=True, keep_job=True)
+        await _again(one, "timeout", spent=True, keep_job=True)
+        return
     except Exception as e:
         # Текст ошибки базы содержит параметры запроса, то есть факты из переписки.
         log.warning("rel-extract event=%s: %s", one.event_id, type(e).__name__)
-        return await _again(one, f"error:{type(e).__name__}", spent=True, keep_job=True)
+        await _again(one, f"error:{type(e).__name__}", spent=True, keep_job=True)
+        return
     failures = [out.error] if out.llm_failed else out.unjudged
     if not failures:
-        return await _done(one)
+        await _done(one)
+        return
     # Задание с годным ответом остаётся: повтор переспросит только проверку связей.
     keep_job = not out.llm_failed or isinstance(out.error, LLMJobPending)
     if any(e is not None and _no_capacity(e) for e in failures):
-        return await _again(one, "no_model", spent=False, keep_job=keep_job)
+        await _again(one, "no_model", spent=False, keep_job=keep_job)
+        return
     reason = "judge_failed" if not out.llm_failed else "refused" if out.error else "bad_answer"
     await _again(one, reason, spent=True, keep_job=keep_job)
 
