@@ -51,7 +51,7 @@ async def results(items: list[InboxItem], visible: dict[int, dict], refs: set[st
         for item in selected.values():
             details = explanations.get(item.tx_id) if item.tx_id is not None else None
             if details and details["status"] == "explained" and details["explanation"]:
-                author = {"owner": "Владелец", "rule": "Правило"}.get(details["explained_by"], "Финансы")
+                author = {"owner": "Владелец", "rule": "Правило", "owner_rule": "Ваше правило"}.get(details["explained_by"], "Финансы")
                 description = one_line(details["explanation"], 240)
                 found[item.id] = " · ".join(filter(None, (found.get(item.id), f"{author} — {description}")))
     return found

@@ -37,6 +37,7 @@ from dashboard.console.financier.gate import (
     MODEL,
     NO_DATA,
     OWN_TRANSFER,
+    UNDONE,
     WAIT,
     Gate,
     exhausted,
@@ -45,6 +46,7 @@ from dashboard.console.financier.gate import (
 from dashboard.console.financier.handoff import TRANSACTION, Handoff
 from dashboard.console.financier.matching import plan_item_for
 from dashboard.console.financier.minimal import plan_fields, tx_fields
+from dashboard.console.financier.question_text import Operation, question
 from dashboard.console.financier.tools import Ctx, plain
 
 PLAN_HORIZON = timedelta(days=45)
@@ -140,6 +142,7 @@ class Assessment:
     pair: own_transfer.Pair | None = None  # перевод между своими счетами, половиной которого может быть операция
     contested: bool = False  # у одной из половин есть объяснение, платёж плана, чек или платёж назвал сам банк
     unsure: bool = False  # вторую половину проверить не удалось: пару пока не предлагаем, но и не снимаем
+    refs: frozenset[str] = frozenset()  # контур разбора: по нему правило владельца записывается само
 
     @property
     def transfer(self) -> own_transfer.Pair | None:
@@ -149,6 +152,11 @@ class Assessment:
     @property
     def evidence(self) -> bool:
         return bool(self.item or self.linked or self.events)
+
+    @property
+    def undone(self) -> bool:
+        """Владелец отменил запись по правилу, другого основания у операции нет: спрашивает код, а не модель."""
+        return bool(self.out.get("undone")) and not (self.evidence or self.out["bank_rule"] or self.transfer)
 
     @property
     def searched(self) -> bool:
@@ -198,6 +206,9 @@ async def assess(tx: dict[str, Any], ctx: Ctx) -> Assessment:
         full = suggestions.fingerprint(full, out["bank_rule"])
     if out["explained"]:
         full = suggestions.fingerprint(full, rule.get("rule"), rule.get("explanation"))
+    elif undone := await deps_plan.undone_rules([tx["id"]]):
+        out["undone"] = True
+        full = suggestions.fingerprint(full, sorted(undone))
     pair = await own_transfer.pair_of(tx, ctx.refs)
     if isinstance(pair, Unavailable):
         out["missing"].append(pair.dep)
@@ -211,7 +222,7 @@ async def assess(tx: dict[str, Any], ctx: Ctx) -> Assessment:
     if pair:
         full = suggestions.fingerprint(full, pair.key, contested)
     return Assessment(out, policy, item, linked, events, vera, full, rule if out["explained"] else None,
-                      pair, contested, unsure)
+                      pair, contested, unsure, frozenset(ctx.refs))
 
 
 def model_event(tx: dict[str, Any], found: Assessment, similar: dict[str, Any] | None, *,
@@ -249,7 +260,13 @@ async def propose(tx: dict[str, Any], found: Assessment) -> int:
     по правилу из ответа владельца (`suggestions.rule_offer`, сама операция не меняется) и пара перевода."""
     near = found.events if found.vera.get("window") == "operation" else []
     made = await _suggest(tx, found.item, near, found.out["explained"])
-    made += await suggestions.rule_offer(tx["id"], found.rule)
+    rule = found.rule
+    # Половину пары, похожей на перевод себе, правило само не объясняет: оно только предлагается, решает владелец.
+    if rule and rule.get("source_ref") and not found.pair and await deps_plan.apply_rule(tx["id"], found.refs):
+        rule, found.out["auto"] = None, rule["rule_id"]  # записано кодом: прежнее открытое предложение снимается
+    made += await suggestions.rule_offer(tx["id"], rule)
+    if found.undone:
+        made += await _ask_undone(tx)
     if found.transfer:
         return made + await own_transfer.propose(found.transfer)
     if found.pair and not found.unsure:
@@ -293,6 +310,14 @@ async def _join_group(tx: dict[str, Any], refs: set[str], similar: dict[str, Any
     await pair_questions.close_covered(tx["id"], utc_naive_now())
 
 
+async def _ask_undone(tx: dict[str, Any]) -> int:
+    """Владелец отменил запись по своему правилу: операция снова видна ему вопросом, модель для этого не нужна."""
+    about = question([Operation(tx.get("counterparty_raw"), tx.get("description"), Decimal(str(tx["amount"])),
+                                tx.get("currency"), _tx_day(tx))])
+    return int(await suggestions.ask_owner(tx["id"], {
+        "question": f"Прежнее объяснение снято. {about}", "source": UNDONE}) is True)
+
+
 async def review_tx(tx: dict[str, Any], ctx: Ctx, ask: agent.Ask | Handoff | None = None,
                     gate: Gate | None = None) -> dict[str, Any]:
     started = utc_naive_now()
@@ -315,6 +340,8 @@ async def review_tx(tx: dict[str, Any], ctx: Ctx, ask: agent.Ask | Handoff | Non
     mark = "d"
     if found.transfer:
         out["reason"] = OWN_TRANSFER
+    elif found.undone:
+        out["reason"] = UNDONE
     elif not out["explained"] and ask is not None:
         resumed = isinstance(ask, resume.Broker) and bool(ask.steps)
         decision, similar = await gate.decide(tx, ctx.refs, found, resumed=resumed) if gate else (MODEL, None)
