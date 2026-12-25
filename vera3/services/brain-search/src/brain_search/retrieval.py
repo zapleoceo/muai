@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -19,6 +20,7 @@ from sqlalchemy.exc import DBAPIError
 from vera_shared.db import vectors
 from vera_shared.db.engine import get_session
 from vera_shared.db.vectors import as_pg_vector
+from vera_shared.redact_view import redact_view
 
 from brain_search.accounts import fetch_matching_accounts
 from brain_search.ann import merge_candidates, vec_sim_column
@@ -217,6 +219,26 @@ async def _exact_rows(s, event_ids: list[int], source: str | None,
     return [by_id[event_id] for event_id in event_ids if event_id in by_id]
 
 
+#: Знаков расшифровки по обе стороны фразы в выдаче.
+TRANSCRIPT_AROUND = 200
+#: Запас вырезки из БД: секрет на его краю не доходит до выдачи.
+TRANSCRIPT_SPARE = 600
+
+
+def _clip_transcript(row: Any, phrase: str) -> Candidate:
+    """Вырезка с запасом сначала маскируется, потом обрезается вокруг фразы."""
+    found = Candidate.of(row)
+    if not row.is_excerpt:
+        return found
+    masked = redact_view(found.content_text.removeprefix("Transcript: "))
+    at = masked.lower().find(phrase.lower())
+    if at < 0:  # совпала словоформа: ts_headline отметил её «[»
+        mark = re.search(r"\[(?!скрыто\])", masked)
+        at = mark.start() if mark else 0
+    clipped = masked[max(at - TRANSCRIPT_AROUND, 0):at + len(phrase) + TRANSCRIPT_AROUND]
+    return found._replace(content_text="Transcript: " + clipped)
+
+
 async def _phrase_rows(s, phrase: str, source: str | None,
                        links: LinkScope | None, *, time_range=None, project=None) -> list[Any]:
     """Return contiguous quoted matches within the same access and scope filters."""
@@ -228,25 +250,26 @@ async def _phrase_rows(s, phrase: str, source: str | None,
     phrase_at = "strpos(lower(transcript_text), lower(:phrase))"
     transcript_excerpt = (
         f"CASE WHEN {phrase_at} > 0 THEN "
-        f"substring(transcript_text FROM greatest({phrase_at} - 200, 1) "
-        "FOR char_length(:phrase) + 400) "
+        f"substring(transcript_text FROM greatest({phrase_at} - {TRANSCRIPT_AROUND + TRANSCRIPT_SPARE}, 1) "
+        f"FOR char_length(:phrase) + {2 * (TRANSCRIPT_AROUND + TRANSCRIPT_SPARE)}) "
         "WHEN to_tsvector('russian', transcript_text) "
         "@@ phraseto_tsquery('russian', :phrase) THEN "
         "ts_headline('russian', transcript_text, phraseto_tsquery('russian', :phrase), "
-        "'MaxWords=80, MinWords=30, StartSel=[, StopSel=]') "
+        "'MaxWords=240, MinWords=200, StartSel=[, StopSel=]') "
         "ELSE ts_headline('indonesian', transcript_text, "
         "phraseto_tsquery('indonesian', :phrase), "
-        "'MaxWords=80, MinWords=30, StartSel=[, StopSel=]') END"
+        "'MaxWords=240, MinWords=200, StartSel=[, StopSel=]') END"
     )
     content_expr = (f"CASE WHEN ({content_match}) THEN content_text "
                     f"ELSE 'Transcript: ' || ({transcript_excerpt}) END")
     stmt = _select(
-        extra_cols=f"{IDENTIFIER_RANK} AS rank, account", join="LEFT JOIN",
-        where=f"({scope_sql}) AND {fts_phrase_match_sql('phrase')}",
+        extra_cols=f"{IDENTIFIER_RANK} AS rank, account, ({content_match}) IS NOT TRUE AS is_excerpt",
+        join="LEFT JOIN", where=f"({scope_sql}) AND {fts_phrase_match_sql('phrase')}",
         order="occurred_at DESC", limit_sql=str(CANDIDATE_POOL),
         content_expr=content_expr,
     )
-    return list((await s.execute(stmt, {**scope_params, "phrase": phrase})).all())
+    rows = (await s.execute(stmt, {**scope_params, "phrase": phrase})).all()
+    return [_clip_transcript(row, phrase) for row in rows]
 
 
 def _fenced_rank(link_sql: str) -> bool:

@@ -897,7 +897,9 @@ quotation uses the same path. The quotation uses indexed PostgreSQL phrase
 matching (`phraseto_tsquery`) on `content_text` and `transcript_text`;
 only contiguous lexical matches enter the bounded candidate set. For a
 transcript-only hit, the candidate carries a bounded excerpt around the phrase
-into the synthesis context instead of an unrelated call summary. Matched
+into the synthesis context instead of an unrelated call summary. The excerpt is
+read with a margin, masked and only then trimmed to the phrase; event and link
+previews are likewise masked before they are cut. Matched
 phrases are ordered by event recency, including bot-authored events, before
 synthesis. This path does not request an embedding or run the agent's broader
 search loop. Ordinary unquoted queries keep their FTS OR terms, ANN candidates,
