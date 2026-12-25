@@ -1,8 +1,8 @@
 """Будильник потоков пульта: Postgres LISTEN на канале `console_live`.
 
-NOTIFY шлют триггеры миграции 100 (полезная нагрузка — имя темы). Сигнал только будит
-потоки: что изменилось, они читают пробами курсоров. Без Postgres (SQLite в тестах) или при
-обрыве соединения потоки просыпаются по таймауту, как раньше — раз в `POLL_S`.
+NOTIFY шлют триггеры миграции 100 (полезная нагрузка — имя темы). Сигнал будит тикер и
+говорит, какие темы перечитать (`topic_versions`). Без Postgres (SQLite в тестах) или при
+обрыве соединения (`listening` ложно) тикер на каждом тике читает всё, как раньше — раз в `POLL_S`.
 """
 from __future__ import annotations
 
@@ -62,6 +62,15 @@ def reconnects() -> int:
 def topic_versions() -> dict[str, int]:
     """Счётчики NOTIFY по темам: поток сравнивает их со своим снимком."""
     return dict(_topics)
+
+
+def listening() -> bool:
+    """LISTEN на связи в этом цикле: сигналы тем доходят, тикер читает только темы с NOTIFY."""
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return False
+    return _conn is not None and _loop is loop and not _conn.is_closed()
 
 
 def _on_notify(_c: Any, _pid: int, _channel: str, payload: str) -> None:

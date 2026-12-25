@@ -1,7 +1,6 @@
 """One durable pre-Room queue for Office development briefs."""
 from __future__ import annotations
 
-import asyncio
 import hashlib
 import logging
 import re
@@ -23,18 +22,20 @@ from vera_shared.office import common_pool, fitness, pm_engine, pm_models
 from vera_shared.office.dispatcher_names import SERVER_DISPATCHER
 from vera_shared.office.full_brief import ACTION, WRITER, card_step
 from vera_shared.office.intake_common import office_room
-from vera_shared.office.owner_task import by_owner
+from vera_shared.office.owner_task import by_owner, keep_request
 from vera_shared.office.self_pickup import is_self_pickup
 from vera_shared.redact_view import redact_view
 from vera_shared.room.messages import add_message
 from vera_shared.room.personal import private_project
 from vera_shared.room.task_events import record_event
 from vera_shared.room.task_open import open_in_session
+from vera_shared.room.task_status import LIVE_STATUSES
 from vera_shared.timeutil import utc_naive_now
 
 from dashboard.console.inbox import delivery, repo, selection
 from dashboard.console.pm_brief import InvalidBrief, brief, messages, old_pm_finishes
 from dashboard.console.studio_team import state as st
+from dashboard.loops import pause
 
 KIND = "office_pm"
 ACTIVE = ("queued", "running", "retry")
@@ -116,7 +117,7 @@ async def _version() -> dict:
 async def related(db, row: dict) -> list[dict]:
     """Open cards of the project with the same title."""
     tasks = await db.execute(select(Task.task_id, Task.title).where(
-        Task.room == office_room(), Task.project == row["project"], Task.status.in_(("open", "in_progress", "blocked")),
+        Task.room == office_room(), Task.project == row["project"], Task.status.in_(LIVE_STATUSES),
         Task.title == row["title"]).order_by(Task.task_id).limit(5))
     return [{"id": key, "title": redact_view(title)} for key, title in tasks]
 
@@ -264,6 +265,8 @@ async def issue(db, live: dict, *, unprepared: bool = False) -> None:
     if step != live["brief"]:
         await record_event(db, room=room, task_id=key, kind="metadata_updated", agent=WRITER,
                            source_kind="service", text=live["brief"], data={"action": ACTION})
+    if live["event_id"] is not None:
+        await keep_request(db, room, key, live["event_id"])
     if live["qa_required"]:
         await record_event(db, room=room, task_id=key, kind="qa_required", agent="office_dashboard",
                            source_kind="service", data={"role": "developer", **{k: live[k] for k in (
@@ -279,7 +282,7 @@ async def issue(db, live: dict, *, unprepared: bool = False) -> None:
                 from dashboard.console.inbox.routing_gate import notify
                 if not await notify(db, task, int(source)):
                     raise ValueError("PM fact does not match the task")
-            label = "Прямое поручение" if live["trusted"] else "Внутренняя оценка"
+            label = "Прямое поручение" if live["trusted"] else "Просьба из входящих"
             await st.put(repo.RECEIPT, source, dict(receipt, pm_preparing=False,
                                                     reason=UNPREPARED if unprepared else f"{label} · ТЗ готово"))
     await st.put(KIND, key, dict(live, state="ready", reason=UNPREPARED if unprepared else "ТЗ выдано",
@@ -405,7 +408,8 @@ async def loop() -> None:
     while True:
         try:
             if await tick():
+                await pause(0)
                 continue
         except Exception:
             log.exception("Office PM worker unavailable")
-        await asyncio.sleep(5)
+        await pause(5)

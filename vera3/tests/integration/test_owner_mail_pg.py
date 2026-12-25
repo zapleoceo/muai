@@ -24,7 +24,7 @@ from vera_shared.timeutil import utc_naive_now
 pytestmark = pytest.mark.asyncio
 UP = "144_office_notice_digest.sql"
 DOWN = "rollback/144_office_notice_digest.down.sql"
-NOW = last_morning(utc_naive_now())  # the owner is awake at this moment, and it is never in the future
+NOW = last_morning(utc_naive_now())  # 08:00 for the owner, never in the future
 YESTERDAY = NOW - timedelta(hours=2)
 SINCE = datetime.now(UTC) - timedelta(days=9)
 
@@ -121,6 +121,9 @@ async def test_order_comes_apart_and_the_rest_is_one_digest(conn):
     assert not await sent()
     status = await notice_status("order")
     assert (status["event_id"], status["state"], status["message_id"]) == (order, "sent", 100)
+    for hours in (15, 18):  # 23:00 and 02:00: the digest keeps its schedule
+        await pass_once(SINCE, NOW + timedelta(hours=hours))
+        assert not await sent(NOW + timedelta(hours=hours))
     tomorrow = NOW + timedelta(days=1)
     await pass_once(SINCE, tomorrow)
     assert ["Это завтра" in letter for letter in await sent(tomorrow)] == [True]

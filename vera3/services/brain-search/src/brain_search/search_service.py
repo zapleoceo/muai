@@ -40,7 +40,13 @@ from brain_search.reports import (
     render_report_markdown,
     render_simple_markdown,
 )
-from brain_search.retrieval import Candidates, LinkScope, fetch_candidates
+from brain_search.retrieval import (
+    Candidates,
+    LinkScope,
+    fetch_candidates,
+    fill_transcripts,
+)
+from brain_search.scoring import score_candidates
 from brain_search.synthesis import answer as synthesize
 from brain_search.synthesis import ranked_results
 
@@ -172,6 +178,9 @@ async def run_search(query: SearchQuery) -> AnswerResponse:
                             title=title, time_range=time_range, phrase=phrase)
     if refusal is not None:
         return refusal
+    if phrase:  # текст расшифровки нужен только тем строкам, что пойдут в выдачу
+        top = score_candidates(found.rows, q_vec, found.acc_words, recency=recency_weight(query.q))
+        await fill_transcripts(found, top[:eff_limit], phrase)
     if query.retrieve_only:
         return AnswerResponse(answer="", provider=None, cost_usd=0.0, results=ranked_results(
             found.rows, q_vec, found.acc_words, eff_limit, recency=recency_weight(query.q),

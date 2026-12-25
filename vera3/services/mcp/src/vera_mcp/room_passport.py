@@ -11,6 +11,7 @@ from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.office.registry import passport
 from vera_shared.room.lease_instances import instance_profile
 from vera_shared.room.passport_poll import is_executor
+from vera_shared.room.task_status import FINAL_STATUSES
 from vera_shared.timeutil import utc_naive_now
 
 from vera_mcp import office_rules
@@ -34,7 +35,7 @@ async def _work_check(principal: str, result: dict[str, Any], work: list[WorkIte
         held = set(await db.scalars(select(RoomTaskRow.task_id).where(
             RoomTaskRow.room == "main", RoomTaskRow.lease_holder == principal,
             RoomTaskRow.holder_instance == result["executor_id"], RoomTaskRow.holder_epoch == result["epoch"],
-            RoomTaskRow.lease_until > utc_naive_now(), RoomTaskRow.status.not_in(("done", "cancelled")),
+            RoomTaskRow.lease_until > utc_naive_now(), RoomTaskRow.status.not_in(FINAL_STATUSES),
         )))
     declared = {item.task_id for item in work or ()}
     return {

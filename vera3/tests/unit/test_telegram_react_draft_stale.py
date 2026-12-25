@@ -8,7 +8,7 @@ from test_telegram_react_draft import run, stage
 from vera_shared.db import react_context, react_rules
 from vera_shared.db.duet_usage import Denied
 
-pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("owner_awake")]
+pytestmark = pytest.mark.asyncio
 
 
 async def test_allow_llm_removed_before_handle_no_model(monkeypatch, sqlite_db):

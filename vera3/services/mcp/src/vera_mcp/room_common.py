@@ -52,6 +52,9 @@ def _explain_refs(value: Any, handler: ValidatorFunctionWrapHandler) -> Any:
         raise
 
 
+#: Вид шага, который ждёт владельца
+Matter = Annotated[Literal["payment", "new_person", "deletion", "access"] | None, Field(
+    description="О чём вопрос: платёж, сообщение новому человеку, удаление без возврата, доступ или секрет")]
 Refs = Annotated[list[dict[str, Any]] | None, Field(max_length=MAX_REFS), WrapValidator(_explain_refs)]
 MAX_BODY_CHARS = 20_000
 DEFAULT_LEASE_S = 900

@@ -68,7 +68,7 @@ def _projection(source: str, kind: str):
         if kind in ("blocked", "cancelled"):
             match = or_(match, and_(row.kind == "released", row.data["status"].as_string() == kind))
         stmt = select(row.id, row.at, row.room, row.task_id, row.agent, row.session,
-                      func.substr(row.text, 1, PREVIEW * 4).label("text")).where(
+                      row.text.label("text")).where(
             row.room == office_room(), match, ~row.task_id.startswith(TASK_PREFIX),
             or_(row.source_kind.is_(None), row.source_kind != "test"))
         return stmt, row.at, row.id
@@ -76,7 +76,7 @@ def _projection(source: str, kind: str):
         e = EventRow
         stmt = select(
             e.id, e.received_at.label("at"), e.source, e.category, e.occurred_at,
-            func.substr(e.content_text, 1, PREVIEW * 4).label("content_text"),
+            e.content_text.label("content_text"),  # целиком: маска до вырезки в listener
             *(e.metadata_[key].as_string().label(key) for key in
               ("sender_username", "chat_username", "chat_title", "channel_name", "channel_kind")),
         ).where(e.source == kind, e.triage_status != HIDDEN_STATUS)

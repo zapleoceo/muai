@@ -6,7 +6,6 @@ FINANCIER_ENGINE=on — тот же проход вызывает роль дв�
 """
 from __future__ import annotations
 
-import asyncio
 import logging
 from datetime import UTC, date, datetime
 
@@ -26,6 +25,7 @@ from dashboard.console.financier import (
 )
 from dashboard.console.financier.handoff import Handoff
 from dashboard.console.financier.tools import Ctx
+from dashboard.loops import pause
 
 log = logging.getLogger(__name__)
 
@@ -92,4 +92,4 @@ async def loop() -> None:
             await tick(datetime.now(UTC))
         except Exception as exc:  # noqa: BLE001 — воркер не должен падать; тип ошибки виден в журнале
             log.warning("financier: %s", type(exc).__name__)
-        await asyncio.sleep(DAILY_EVERY_S)
+        await pause(DAILY_EVERY_S)

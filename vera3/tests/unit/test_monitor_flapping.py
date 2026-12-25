@@ -41,6 +41,7 @@ def _run(tmp_path: Path, steps: list[str], *, office_rc: int = 0,
             printf 'owner\0%s\0' "${@: -1}" >> "$TRACE_FILE"
             printf '%s' "$REPLY_BODY"
         }
+        date() { [[ "$*" == +%H ]] && echo "$HOUR" || command date "$@"; }
         logger() { printf '%s\n' "$*" >> "$TRACE_FILE.log"; }
         docker() {
             case "$*" in *monitor_notice*)
@@ -59,7 +60,7 @@ def _run(tmp_path: Path, steps: list[str], *, office_rc: int = 0,
     env_file.write_text("TELEGRAM_BOT_TOKEN=sekret-token\nOWNER_TELEGRAM_ID=1\n",
                         encoding="utf-8")
     env = dict(os.environ, TRACE_FILE=trace.as_posix(), OFFICE_RC=str(office_rc),
-               REPLY_BODY=reply, OWNER_HOUR=f"{hour:02d}", OFFICE_GRACE_MIN=str(grace),
+               REPLY_BODY=reply, HOUR=f"{hour:02d}", OFFICE_GRACE_MIN=str(grace),
                SYSTEM_DOWN_MIN="30", ENV_FILE=env_file.as_posix(),
                STATE_DIR=(tmp_path / "state").as_posix())
     subprocess.run(["bash", runner.as_posix(), MONITOR.as_posix(), "--selftest-notify", *steps],
@@ -239,15 +240,12 @@ def test_unconfirmed_fallback_is_retried(tmp_path):
     assert OWNER in _run(tmp_path, ["fail", "flush"], office_rc=1, grace=0)
 
 
-@pytest.mark.parametrize("hour", [22, 0, 7])
-def test_night_wakes_the_owner_only_for_outage_and_full_disk(tmp_path, hour):
-    waiting = [f"fail:{k}" for k in OWNER_KEYS if k not in ("system_down", "disk_critical")]
-    assert _run(tmp_path, waiting * 2, hour=hour) == []
-    urgent = ["fail:system_down", "fail:disk_critical"]
-    assert _run(tmp_path, urgent * 2, hour=hour) == [OWNER] * 2
-    assert _run(tmp_path, ["fail", "fail", "flush"], office_rc=1, grace=0, hour=hour) == [ALERT]
-    morning = _run(tmp_path, [*waiting, "fail", "flush"], office_rc=1, grace=0, hour=8)
-    assert morning.count(OWNER) == len(waiting) + 1
+@pytest.mark.parametrize("hour", [2, 23])
+def test_owner_gets_his_alarms_and_the_fallback_at_any_hour_once(tmp_path, hour):
+    failures = [f"fail:{key}" for key in OWNER_KEYS]
+    assert _run(tmp_path, failures * 3, hour=hour) == [OWNER] * len(failures)
+    fallback = _run(tmp_path, ["fail", "fail", "flush", "fail", "flush"], office_rc=1, grace=0, hour=hour)
+    assert fallback.count(OWNER) == 1
 
 
 def _outage(tmp_path: Path, passes: str, since_min: int = 31) -> None:
