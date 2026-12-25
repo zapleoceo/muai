@@ -26,6 +26,8 @@ from vera_shared.room.lease_instances import LeaseIdentity
 from vera_shared.timeutil import utc_naive_now
 
 OPUS = "claude-opus-5-6"
+FABLE = "claude-fable-5"
+HAIKU = "claude-haiku-5-5"
 ODD = "Claude Opus 4.1 (1M context)"  # an unusual spelling of a known family
 SIMPLE, STANDARD, COMPLEX = (pm_models.CLASSES[level] for level in ("simple", "standard", "complex"))
 SHARED = "team@example.test"
@@ -38,9 +40,21 @@ F, S, W, U = pm_models.FAMILY, pm_models.STRONGER, pm_models.WEAKER, pm_models.U
     (SOL, COMPLEX, W), (TERRA, STANDARD, W),
     (OPUS, STANDARD, S), (SONNET, SIMPLE, S), (OPUS, SIMPLE, S),
     ("unknown-model", SIMPLE, U), (None, SIMPLE, U), ("claude-sonnet-5-5-opus", COMPLEX, U), (ASTRA, (), F),
+    # Fable stands above every class: a stronger reserve, never below Haiku.
+    (FABLE, COMPLEX, S), ("claude-fable-5-2", COMPLEX, S), (FABLE, SIMPLE, S), ("Claude Fable 5.2", STANDARD, S),
+    # A bare gpt-6.1 ranks as the weakest family it may be, Terra, and not as an unknown model.
+    ("gpt-6.1", SIMPLE, F), ("gpt-6.1", STANDARD, W), ("codex-sub/gpt-6.1", COMPLEX, W),
+    ("gpt-6.10", SIMPLE, U), ("gpt-6.1-sol-opus", COMPLEX, U),
 ])
 def test_the_model_only_ranks(model, models, fit):
     assert pm_models.model_fit(model, models) == fit
+
+
+def test_fable_is_a_family_and_a_bare_gpt_is_not():
+    """family is read by others too (pm_presence): it names only what the ID names."""
+    assert pm_models.family("claude-fable-5") == pm_models.family("claude-fable-5-2") == "fable"
+    assert pm_models.family("gpt-6.1") is None and pm_models.family("gpt-6.1-sol") == "sol"
+    assert "fable" not in {name for names in pm_models.CLASSES.values() for name in names}
 
 
 async def _session(sqlite_db, name, model, *rows):
@@ -71,13 +85,14 @@ async def _as_in_life(sqlite_db):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("models", [SIMPLE, STANDARD, COMPLEX])
-async def test_a_card_of_every_complexity_gets_an_executor(sqlite_db, models):
+@pytest.mark.parametrize(("models", "first"), [(SIMPLE, "Odd"), (STANDARD, "NoMeasure"), (COMPLEX, "Odd")])
+async def test_a_card_of_every_complexity_gets_an_executor(sqlite_db, models, first):
     await _as_in_life(sqlite_db)
     lacking = Counter()
     routes = await _routes(sqlite_db, models=models, lacking=lacking)
-    # A known quota first, the unusual name is read. Nobody with access and a connection is left out but Low.
-    assert list(routes)[0] == "Odd" and routes["Odd"].quota == 70.0
+    # The model first, then a known quota: the unusual name is read, the recommended family without a
+    # measurement goes before a stronger reserve with one. Nobody with access and a connection is left out but Low.
+    assert list(routes)[0] == first and routes["Odd"].quota == 70.0
     assert set(routes) == {"Odd", "NoMeasure", "Stale", "Plain"}
     assert list(routes)[-1] == "Plain" and routes["Plain"].model is None
     assert lacking == Counter({pm_models.QUOTA_LOW: 1})
@@ -183,7 +198,7 @@ async def test_a_server_executor_without_limits_in_its_passport_has_the_quota_of
         assert await batch_quota.share_left(db, ident, ("main", "card")) == 50.0
         # Without a declared model it is ranked last, and still a candidate.
         verdict = await pm_models.judge(db, ident, None, COMPLEX, ("main", "card"))
-    assert verdict.ok and verdict.quota == 50.0 and verdict.rank == (False, U)
+    assert verdict.ok and verdict.quota == 50.0 and verdict.rank == (U, False)
 
 
 @pytest.mark.asyncio
@@ -191,7 +206,7 @@ async def test_without_an_answer_of_the_broker_the_server_quota_is_unknown_and_s
     one, _ = await _servers(sqlite_db, answered=120)
     async with sqlite_db() as db:
         verdict = await pm_models.judge(db, one.split("~")[0], OPUS, COMPLEX, ("main", "card"))
-    assert verdict.ok and verdict.lack == (pm_models.QUOTA_UNKNOWN,) and verdict.rank == (True, F)
+    assert verdict.ok and verdict.lack == (pm_models.QUOTA_UNKNOWN,) and verdict.rank == (F, True)
 
 
 def test_the_reason_of_a_wait_without_sessions_and_with_busy_ones():
@@ -255,6 +270,51 @@ async def test_a_card_without_a_better_free_session_goes_to_anybody_with_access(
                               status="in_progress", lease_holder="dot", holder_session="Strong",
                               holder_instance="Strong", holder_epoch=1, lease_until=now + timedelta(hours=1)))
     assert (await _refusal(sqlite_db, "alone", "Weak"))[0] is None
+
+
+@pytest.mark.asyncio
+async def test_the_model_goes_before_a_fresh_measurement(sqlite_db):
+    """Haiku with a fresh measurement does not take a complex card before Opus whose measurement is old."""
+    await add(sqlite_db, _grant(1, "dot"), *_card("hard"))
+    await _session(sqlite_db, "Haiku", HAIKU, quota("Haiku", used=0))
+    await _session(sqlite_db, "Opus", OPUS, quota("Opus", used=0, age=45))
+    routes = await _routes(sqlite_db)
+    assert list(routes) == ["Opus", "Haiku"] and routes["Opus"].quota is None
+    refused, offered = await _refusal(sqlite_db, "hard", "Haiku", offered=("Haiku", "Opus"))
+    assert refused.startswith("pm_requirements") and "лучше подходит" in refused
+    assert offered == ("Opus", "Haiku")
+    assert (await _refusal(sqlite_db, "hard", "Opus"))[0] is None
+
+
+@pytest.mark.asyncio
+async def test_fable_is_not_left_below_haiku(sqlite_db):
+    await add(sqlite_db, _grant(1, "dot"), *_card("fable"))
+    await _session(sqlite_db, "Haiku", HAIKU, quota("Haiku", used=0))
+    await _session(sqlite_db, "Fable", "claude-fable-5-2", quota("Fable", used=0))
+    assert list(await _routes(sqlite_db)) == ["Fable", "Haiku"]
+    assert (await _refusal(sqlite_db, "fable", "Fable"))[0] is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("check", ["screen", "withheld"])
+async def test_a_better_session_that_would_not_get_the_card_does_not_make_it_wait(sqlite_db, monkeypatch, check):
+    """The rule of eligible (`pm_models.admitted`) decides who is better and free, not a copy of it."""
+    from vera_shared.office import common_pool, fitness
+
+    async def screen(db, task, ranked, now):
+        return tuple(one for one in ranked if one != "Strong")
+
+    async def withheld(db, task, ident):
+        return fitness.Needs(code=ident == "Strong")
+
+    if check == "screen":
+        monkeypatch.setattr(common_pool, "screen", screen)
+    else:
+        monkeypatch.setattr(fitness, "withheld", withheld)
+    await add(sqlite_db, *_card("fresh"))
+    await _session(sqlite_db, "Weak", SOL, quota("Weak", used=0))
+    await _session(sqlite_db, "Strong", OPUS, quota("Strong", used=0))
+    assert await _refusal(sqlite_db, "fresh", "Weak", offered=("Weak", "Strong")) == (None, ("Weak",))
 
 
 @pytest.mark.asyncio

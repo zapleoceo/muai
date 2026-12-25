@@ -255,8 +255,8 @@ async def pm_routes(db, now, project, goal, *, private=None, skip_task=None, man
     account is the one to keep for DOT while its sessions under both accounts listen, avoid is left out.
     needs comes from the card, without it from the words of the goal. A manual or a private choice is not checked.
     models are the families recommended by the PM brief, judged by `pm_models.judge` as on every other hand-out.
-    They only order: a known quota before an unknown one, then the family, a stronger reserve, a weaker one and
-    an unknown model, then the earliest finish (the share of busy slots), then the price. Only a quota that is
+    They only order: the family, a stronger reserve, a weaker one and an unknown model, within each a known quota
+    before an unknown one, then the earliest finish (the share of busy slots), then the price. Only a quota that is
     surely below QUOTA_FLOOR leaves a session with access out. A session without a declared model takes part.
     lacking counts the sessions with access that are left out (pm_models.QUOTA_LOW, BUSY)."""
     room = office_room()
@@ -346,7 +346,7 @@ async def pm_routes(db, now, project, goal, *, private=None, skip_task=None, man
             continue
         quality = label not in specialists
         price = price_class(reg.runtime) if reg else 0
-        # With a brief: the quota and the model, then the earliest finish, the share of busy slots, then the price.
+        # With a brief: the model and the quota, then the earliest finish, the share of busy slots, then the price.
         cost = (*verdict.rank, load / slots, price) if models else (price, load / slots)
         ranked.append((not own, pooled, quality, *cost, now - at, label,
                        _Route(principal, model, at, ident, pooled, verdict.quota, verdict.fit)))

@@ -29,15 +29,26 @@ CLASSES = {
 }
 
 
-_FAMILY = re.compile(r"(?<![a-z])(terra|sol|astra|haiku|sonnet|opus)(?![a-z])")
+_FAMILY = re.compile(r"(?<![a-z])(terra|sol|astra|haiku|sonnet|opus|fable)(?![a-z])")
+# A model ID without a family word, as the session declared it. It ranks as the weakest family
+# it may be, so it never claims more than it is.
+_BARE = ((re.compile(r"(?<![\w.])gpt-6\.1(?![\w.])"), "terra"),)
 
 
 def family(model: str) -> str | None:
     """The family a model ID names, also in an unusual spelling: `gpt-6.1-terra`,
-    `claude-sonnet-5-5`, `opus`, `Claude Opus 5.6`, `codex-sub/gpt-6.2-sol-high`.
-    None: no family, or two of them."""
+    `claude-sonnet-5-5`, `opus`, `Claude Opus 5.6`, `codex-sub/gpt-6.2-sol-high`,
+    `claude-fable-5-2`. None: no family, or two of them."""
     found = set(_FAMILY.findall(model.casefold()))
     return found.pop() if len(found) == 1 else None
+
+
+def _ranked_family(model: str) -> str | None:
+    """family, and for a bare ID of _BARE the weakest family it may be."""
+    found = family(model)
+    if found is None and not _FAMILY.search(model.casefold()):
+        found = next((name for pattern, name in _BARE if pattern.search(model.casefold())), None)
+    return found
 
 
 # A session whose subscription surely keeps less than this share after the card does not get it.
@@ -49,6 +60,8 @@ FAMILY, STRONGER, WEAKER, UNKNOWN_MODEL = 0, 1, 2, 3
 # What a session lacks: QUOTA_LOW leaves it out, MODEL and QUOTA_UNKNOWN only put it lower.
 MODEL, QUOTA_UNKNOWN, QUOTA_LOW = "model", "quota_unknown", "quota_low"
 _LEVELS = {name: level for level, names in enumerate(CLASSES.values()) for name in names}
+# Fable is no class of a brief. It stands above complex: a stronger reserve for every card.
+_LEVELS["fable"] = len(CLASSES)
 
 
 def model_fit(model: str | None, models: Collection[str]) -> int:
@@ -57,7 +70,7 @@ def model_fit(model: str | None, models: Collection[str]) -> int:
     levels = [_LEVELS[name] for name in models if name in _LEVELS]
     if not levels:
         return FAMILY
-    found = family(model) if model else None
+    found = _ranked_family(model) if model else None
     if found is None:
         return UNKNOWN_MODEL
     if found in models:
@@ -87,9 +100,9 @@ class Verdict:
         return self.quota is None or self.quota >= QUOTA_FLOOR
 
     @property
-    def rank(self) -> tuple[bool, int]:
-        """Lower is better: a known quota before an unknown one, then the model."""
-        return self.quota is None, self.fit
+    def rank(self) -> tuple[int, bool]:
+        """Lower is better: the model first, then a known quota before an unknown one."""
+        return self.fit, self.quota is None
 
     @property
     def lack(self) -> tuple[str, ...]:
@@ -101,7 +114,7 @@ class Verdict:
         return tuple(found)
 
 
-BEST = (False, FAMILY)
+BEST = (FAMILY, False)
 
 
 async def judge(db: Any, ident: str, model: str | None, models: Collection[str],
@@ -136,26 +149,44 @@ async def _requested(db: Any, labels: Collection[str], skip: tuple[str, str]) ->
     return {label: int(count) for label, count in rows}
 
 
-async def _better_free(db: Any, known: dict[str, tuple[str, str, str | None]], ident: str,
-                       rank: tuple[bool, int], models: Collection[str], card: tuple[str, str],
-                       project: str | None, now: datetime) -> bool:
-    """Another free session with access suits the brief better, so this one leaves the card to it.
+async def admitted(db: Any, task: Any, ranked: Iterable[str], now: datetime) -> tuple[str, ...]:
+    """The sessions of `ranked` that an automatic hand-out of this card may reach, in their order:
+    the device rule of the common pool, the owner's choice and what the card needs.
 
-    Free: its leases and the cards it was asked to take leave a slot of its registration."""
+    One check for `eligible` and for `_better_free`: a session that would not get the card
+    does not make another one wait for it."""
+    from vera_shared.office import common_pool, fitness
+
+    ranked = await common_pool.screen(db, task, tuple(ranked), now)
+    return tuple([ident for ident in ranked if not (
+        await owner_chose_other(db, task, ident) or await fitness.withheld(db, task, ident))])
+
+
+async def _better_free(db: Any, known: dict[str, tuple[str, str, str | None]], ident: str,
+                       rank: tuple[int, bool], models: Collection[str], task: Any,
+                       now: datetime) -> bool:
+    """Another free session that would get this card suits the brief better, so this one leaves
+    the card to it.
+
+    Free: its leases and the cards it was asked to take leave a slot of its registration.
+    Would get it: `admitted`, and a server executor only in a project it is set up for."""
     from vera_shared.office.registry import registry_repo
 
+    card = (task.room, task.task_id)
     others = [one for one in known if one != ident]
     if not others:
         return False
     leases = await registry_repo.live_leases(db, others, now)
     asked = await _requested(db, [known[one][1] for one in others], card)
+    free = []
     for one in others:
-        principal, label, model = known[one]
         reg = await db.get(Reg, one)
         slots = reg.max_parallel if reg else 1
-        if leases.get(one, 0) + asked.get(label.casefold(), 0) >= slots:
-            continue
-        if await pm_access.server_barred(db, project, principal, one, now):
+        if leases.get(one, 0) + asked.get(known[one][1].casefold(), 0) < slots:
+            free.append(one)
+    for one in await admitted(db, task, free, now):
+        principal, _, model = known[one]
+        if await pm_access.server_barred(db, task.project, principal, one, now):
             continue
         verdict = await judge(db, one, model, models, card)
         if verdict.ok and verdict.rank < rank:
@@ -257,13 +288,9 @@ def waiting(private: bool = False) -> str:
 
 
 async def eligible(db, task, now, ranked):
-    from vera_shared.office import common_pool, fitness
-
     if await device_route.requested_machine(db, task):
         return ()
-    ranked = await common_pool.screen(db, task, ranked, now)
-    ranked = tuple([ident for ident in ranked if not (
-        await owner_chose_other(db, task, ident) or await fitness.withheld(db, task, ident))])
+    ranked = await admitted(db, task, ranked, now)
     policy = await policy_for(db, task)
     private = is_personal(task)
     if not policy and not private:
@@ -367,8 +394,7 @@ async def refusal(db, task, now, agent, session, identity, *, chosen: bool = Fal
             # The session the card was handed to keeps it: it was chosen by the same order.
             handed = known[ident][1] == task.responsible
             if (verdict.rank == BEST or handed or waited(task.created_at, now)
-                    or not await _better_free(db, known, ident, verdict.rank, models, card,
-                                              task.project, now)):
+                    or not await _better_free(db, known, ident, verdict.rank, models, task, now)):
                 return None
             deferred = True
         if not deferred:
