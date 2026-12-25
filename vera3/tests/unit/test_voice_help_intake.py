@@ -93,7 +93,7 @@ async def test_owner_verified_opens_urgent_task_without_mark():
 
 
 @pytest.mark.parametrize("why", [
-    {"confidence": 0.7}, {"doubts": ["blind"]}, {"doubts": ["mid_sentence"]},
+    {"confidence": 0.4}, {"doubts": ["blind"]}, {"doubts": ["mid_sentence"]},
     {"doubts": ["x-unknown"]}, {"doubts": ["quoted", "blind"]},
 ])
 @uses_db
@@ -157,7 +157,7 @@ async def test_owner_notice_goes_without_keyboard(monkeypatch):
 
 @uses_db
 async def test_legacy_confirm_row_is_opened_not_left_waiting():
-    await accept_voice_command(help_cmd("vc-old-c", confidence=0.5), x_internal_secret=SECRET)
+    await accept_voice_command(help_cmd("vc-old-c", confidence=0.4), x_internal_secret=SECRET)
     async with get_session() as s:
         await s.execute(update(VoiceCommandRow).values(help_state="confirm"))
     await _run(Recorder())
@@ -171,7 +171,7 @@ async def test_reprompt_asks_again_without_task():
                                x_internal_secret=SECRET)
     rec = Recorder()
     await _run(rec)
-    assert rec.sent == [help_worker.REPROMPT_TEXT]
+    assert rec.sent == [voice_worker.REPROMPT_TEXT]
     assert await tasks_in(ROOM) == []
     assert (await queue_row("vc-r")).status == "done"
 

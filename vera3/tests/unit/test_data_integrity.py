@@ -7,7 +7,7 @@ import pytest
 import pytest_asyncio
 from sqlalchemy import text
 from vera_shared.db import models, models_graph  # noqa: F401 — register tables
-from vera_shared.graph.dedup import merge_entities
+from vera_shared.graph.merge import merge_entities
 
 
 @pytest_asyncio.fixture
@@ -51,7 +51,7 @@ async def _all_rels(get_session) -> list[tuple]:
 async def test_merge_does_not_create_self_loop(db):
     a, b = await _seed_entities(db, 2)
     await _rel(db, b, a)                 # merged → keeper
-    await merge_entities(keeper_id=a, merged_id=b)
+    await merge_entities(a, [b], "test")
     rels = await _all_rels(db)
     assert rels == []                    # петля a→a не создана, связь удалена
 
@@ -61,7 +61,7 @@ async def test_merge_dedupes_parallel_relationships(db):
     a, b, c = await _seed_entities(db, 3)
     await _rel(db, a, c)                 # у keeper уже есть a→c
     await _rel(db, b, c)                 # у merged такая же связь b→c
-    await merge_entities(keeper_id=a, merged_id=b)
+    await merge_entities(a, [b], "test")
     assert await _all_rels(db) == [(a, "coworker_of", c)]   # одна, не две
 
 
@@ -70,7 +70,7 @@ async def test_merge_moves_unique_relationships_both_sides(db):
     a, b, c, d = await _seed_entities(db, 4)
     await _rel(db, b, c)                 # subject-сторона
     await _rel(db, d, b, "works_at")     # object-сторона
-    await merge_entities(keeper_id=a, merged_id=b)
+    await merge_entities(a, [b], "test")
     assert await _all_rels(db) == [(a, "coworker_of", c), (d, "works_at", a)]
 
 

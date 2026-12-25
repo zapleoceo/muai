@@ -70,6 +70,7 @@ from brain_triage.heartbeat import beat
 from brain_triage.postprocess import NATURE_BY_SOURCE, SKIP_EMBED_SOURCES
 from brain_triage.project_override import apply_project_override
 from brain_triage.retry_policy import after_failure, after_outage
+from brain_triage.server_fault import settle
 from brain_triage.triage_calls import _embed_batch
 
 log = logging.getLogger(__name__)
@@ -81,9 +82,12 @@ def _returned_values(row: EventRow, status: str, error: str | None) -> dict[str,
     now = utc_naive_now()
     if status != "pending":
         return after_outage(row.received_at, now, job_running=status == JOB_RUNNING)
-    if error == BATCH_MISS_ERROR and row.triage_error != BATCH_MISS_ERROR:
-        return {"triage_status": "pending"}   # первый промах пачки: сразу повтор поодиночке
-    return after_failure(row.triage_retry_count or 0, now)
+    failures = row.triage_retry_count or 0
+    if error == BATCH_MISS_ERROR and row.triage_error != BATCH_MISS_ERROR and not failures:
+        # Самый первый промах пачки: сразу повтор поодиночке. После другого сбоя промах уже попытка,
+        # иначе чередование сбоев удваивало бы число вызовов.
+        return {"triage_status": "pending"}
+    return after_failure(failures, now)
 
 
 async def process_pending() -> int:
@@ -147,7 +151,7 @@ async def process_pending() -> int:
               for chunk in chunk_by_job(group_rows) + bulk_chunks]
     units.sort(key=lambda unit: not unit[0])
     nested_results = await asyncio.gather(*(task for _, task in units), return_exceptions=False)
-    results = [item for sub in nested_results for item in sub]
+    results = settle([item for sub in nested_results for item in sub], group_ids)
 
     src_by_id = {r.id: r.source for r in rows}
     row_by_id = {r.id: r for r in rows}

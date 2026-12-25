@@ -65,7 +65,7 @@ class Listener:
         self.transcriber = Transcriber(config)
         self.sender = Sender(config, self.outbox)
         self.commands = CommandOutbox(
-            config.queue_dir, gateway_post(config.gateway_url, config.internal_secret, config.root),
+            config.queue_dir, gateway_post(config.gateway_url, config.gateway_auth, config.root),
             upload=(gateway_upload(config.gateway_url, config.audio_token)
                     if config.audio_token else None))
         # Звук поручения режется отсюда, а не из `TrackRecorder`: тот теряет
@@ -116,6 +116,7 @@ class Listener:
         self.outbox.recover()
         self.capture.start()
         threading.Thread(target=report, args=(self.config.root, self._stop, self.config),
+                         kwargs={"status": self.status},
                          name="device-status", daemon=True).start()
         threading.Thread(target=self._work, name="stt", daemon=True).start()
         threading.Thread(target=self._send, name="sender", daemon=True).start()

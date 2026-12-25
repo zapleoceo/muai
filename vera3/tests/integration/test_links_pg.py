@@ -34,6 +34,7 @@ async def pg_db(monkeypatch, pg_schema_reset):
         models,
         models_graph,
         models_links,
+        models_pair_roles,
         models_sources,
     )
     from vera_shared.db.engine import close_engine, get_session, init_engine
@@ -192,6 +193,12 @@ async def test_merge_moves_link_data_and_unmerge_restores_on_postgres(pg_db):
     async with pg_db() as s:      # производные связи у дубля
         await s.execute(sa_text("UPDATE event_entities SET entity_id = :d WHERE entity_id = :l AND role = 'author'"),
                         {"d": dup, "l": w["lisa"]})
+    async def links():
+        async with pg_db() as s:
+            return sorted((r.event_id, r.entity_id, r.role, r.token, r.source_of_link)
+                          for r in (await s.execute(select(EventEntityRow))).scalars())
+
+    before = await links()
     report = await merge.merge_entities(w["boss"], [dup], "дубль")
     async with pg_db() as s:
         rows = (await s.execute(select(EventEntityRow))).scalars().all()
@@ -200,6 +207,7 @@ async def test_merge_moves_link_data_and_unmerge_restores_on_postgres(pg_db):
         assert {r.entity_id for r in (await s.execute(select(EntityNicknameRow))).scalars()} == {w["boss"]}
         assert {r.entity_id for r in (await s.execute(select(VoiceSpeakerMapRow))).scalars()} == {w["boss"]}
     await unmerge.unmerge(report)
+    assert await links() == before
     async with pg_db() as s:
         manual = (await s.execute(select(EventEntityRow).where(
             EventEntityRow.source_of_link == "manual"))).scalars().all()

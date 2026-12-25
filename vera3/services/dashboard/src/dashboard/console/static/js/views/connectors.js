@@ -207,6 +207,7 @@ export function connectorsView(host, ctx) {
     },
   };
   function render() {
+    ctx.editing?.(Boolean(view.editing));
     if (view.editing) {
       sites.node.remove();
       wake.remove();
@@ -217,7 +218,7 @@ export function connectorsView(host, ctx) {
       return;
     }
     if (!wake.parentNode) host.append(sites.node, wake);
-    const heading = line(h("h1", {}, "Коннекторы"), line(
+    const heading = line(h("h2", {}, "Источники данных"), line(
       btn("Добавить Listener", () => view.edit("approve")), btn("Обновить статус", () => refresh())));
     const visible = rows.filter(s => filter === "all" || (filter === "attention" ? attention(s) : connected(s)));
     const filters = line(...[["all","Все",rows.length], ["attention","Проверить",rows.filter(attention).length],
@@ -287,7 +288,7 @@ export function connectorsView(host, ctx) {
   }
   root.replaceChildren(note("Проверяем подключения…"));
   refresh();
-  return {refresh(options) {
+  return {reveal, refresh(options) {
     sites.refresh(options);
     return refresh(options);
   }, aim(params) {

@@ -26,7 +26,13 @@ from vera_listener.vad import FRAME_S, SpeechDetector
 from vera_listener.winctx import active_audio_app, foreground_window_title
 
 TEMPLATE = """VERA_GATEWAY_URL=https://dima.veranda.my
-INTERNAL_SECRET=<взять из /var/www/vera3/infra/.env на hetzner-root>
+# Свой ключ слушателя: открывает только его адреса (на сервере VOICE_LISTENER_TOKEN).
+# Задан — INTERNAL_SECRET слушатель не отправляет.
+VERA_LISTENER_TOKEN=
+# Прежний общий секрет (/var/www/vera3/infra/.env на hetzner-root) — пока ключ выше пуст.
+# Отсюда его берёт и claude_chat_sync.py. Сначала перенеси INTERNAL_SECRET в
+# ~/.claude/vera_sync.env и проверь синхронизацию, только потом удаляй здесь.
+# INTERNAL_SECRET=
 # VERA_STT_DEVICE=NPU          # NPU | GPU | CPU, откатится сам (NPU→GPU→CPU)
 # VERA_MODEL_ID=OpenVINO/whisper-large-v3-turbo-int8-ov
 # VERA_ALLOW_APPS=zoom.exe,telegram.exe,discord.exe
@@ -40,7 +46,8 @@ def setup() -> None:
         print(f"{ENV_FILE} уже есть — не трогаю")
         return
     ENV_FILE.write_text(TEMPLATE, encoding="utf-8")
-    print(f"Создал {ENV_FILE} — впиши INTERNAL_SECRET и запусти без --setup")
+    print(f"Создал {ENV_FILE} — впиши VERA_LISTENER_TOKEN (или INTERNAL_SECRET) "
+          "и запусти без --setup")
 
 
 def warmup() -> int:
@@ -148,9 +155,13 @@ def main() -> int:
         return probe(args.probe)
 
     config = load_config()
-    if not config.internal_secret:
-        print("INTERNAL_SECRET пуст. Запусти --setup и заполни конфиг.", file=sys.stderr)
+    if not config.gateway_auth:
+        print("Нет ключа слушателя: ни VERA_LISTENER_TOKEN, ни INTERNAL_SECRET. "
+              "Запусти --setup и заполни конфиг.", file=sys.stderr)
         return 1
+    logging.getLogger("listener").info(
+        "доступ к шлюзу: %s", "ключ слушателя" if config.listener_token
+        else "общий секрет (VERA_LISTENER_TOKEN не задан)")
     config.root.mkdir(parents=True, exist_ok=True)
 
     status = Status(pause=Pause(config.root / "pause.json"))

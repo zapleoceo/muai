@@ -18,6 +18,7 @@ os.environ.setdefault("TELEGRAM_API_HASH", "test")
 os.environ.setdefault("TELEGRAM_PHONE", "+10000000000")
 
 from sqlalchemy import func, select  # noqa: E402
+from telethon.errors import ChannelPrivateError, NotFoundError  # noqa: E402
 from vera_shared.db.models import EventRow  # noqa: E402
 
 DATE = datetime(2026, 11, 1, 10, 0, tzinfo=UTC)
@@ -175,3 +176,31 @@ async def test_unresolved_sender_is_saved_and_unresolved_chat_is_reported():
             await userbot.save_message(SimpleNamespace(), lost, me_id=1)
     [row] = await _rows()
     assert row.source_event_id == "tg:2:9" and "(unknown)" in row.content_text
+
+
+@pytest.mark.usefixtures("sqlite_db")
+@pytest.mark.asyncio
+@pytest.mark.parametrize("refusal", [ChannelPrivateError(None), NotFoundError(None, "PEER_NOT_FOUND", 404)],
+                         ids=lambda e: type(e).__name__)
+async def test_hidden_sender_costs_only_the_name(refusal):
+    """Отказ назвать отправителя не повод терять сообщение. Сбой самого Telegram — повод повторить."""
+    from ingestor_telegram import userbot
+    from telethon.errors import ServerError
+
+    client = SimpleNamespace(get_me=AsyncMock(return_value=User(id=1)))
+    chat = User(id=2, first_name="Группа", username=None)
+    with patch.object(userbot, "own_message_count", AsyncMock(return_value=3)), \
+         patch.object(userbot, "min_own_messages", AsyncMock(return_value=1)), \
+         patch.object(userbot, "sync_message_entities", AsyncMock()):
+        msg = _msg(7, chat, None)
+        msg.get_sender = AsyncMock(side_effect=ServerError(None, "INTERNAL", 500))
+        with pytest.raises(ServerError):
+            await userbot.save_message(client, msg)
+        msg.get_sender = AsyncMock(side_effect=refusal)
+        assert await userbot.save_message(client, msg)
+        codes = _msg(8, chat, None, "Login code: 12345")
+        codes.sender_id = 777000
+        codes.get_sender = msg.get_sender
+        assert not await userbot.save_message(client, codes)
+    [row] = await _rows()
+    assert "(unknown)" in row.content_text and "привет" in row.content_text

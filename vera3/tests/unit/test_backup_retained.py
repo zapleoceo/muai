@@ -7,10 +7,12 @@
 from __future__ import annotations
 
 import errno
+import functools
 import os
 import shutil
 import subprocess
 import time
+from datetime import datetime
 from pathlib import Path
 
 import pytest
@@ -42,8 +44,14 @@ def _sh(cmd: list[str], env: dict[str, str] | None = None, check: bool = False) 
     return subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", timeout=60, env=env, check=check)
 
 
-def _uid(path: Path) -> str:
+@functools.cache
+def _uid_of_this_user(path: Path) -> str:
     return _sh(["bash", "-c", f'stat -c %u "{path.as_posix()}"'], check=True).stdout.strip()
+
+
+def _uid(path: Path) -> str:
+    """uid у всех временных каталогов прогона один: спрашиваем bash один раз."""
+    return _uid_of_this_user(path.parent.parent)
 
 
 def _env(tmp: Path, **extra: str) -> dict[str, str]:
@@ -52,9 +60,10 @@ def _env(tmp: Path, **extra: str) -> dict[str, str]:
     sent = tmp / "sent.txt"
     logs = tmp / "log.txt"
     for name, body in (
-        ("curl", f'echo "$@" >> "{sent.as_posix()}"\nexit 0\n'),
+        ("curl", f'echo "$@" >> "{sent.as_posix()}"\necho \'{{"ok":true}}\'\nexit 0\n'),
         ("logger", f'echo "$@" >> "{logs.as_posix()}"\nexit 0\n'),
-        ("docker", 'if [ "$1" = ps ]; then exit 0; fi\nexit 1\n'),
+        ("docker", f'case "$*" in *monitor_notice*) echo "${{@: -1}}" >> "{sent.as_posix()}"; exit 0;; esac\n'
+                   'if [ "$1" = ps ]; then exit 0; fi\nexit 1\n'),
     ):
         path = bindir / name
         path.write_bytes(f"#!/bin/bash\n{body}".encode())
@@ -93,12 +102,14 @@ def _file(root: Path, rel: str, data: bytes = b"data", when: str | None = None) 
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_bytes(data)
     if when:
-        _sh(["touch", "-d", when, str(p)], check=True)
+        _age(p, when)
     return p
 
 
 def _age(path: Path, when: str = "2026-01-01") -> None:
-    _sh(["touch", "-d", when, str(path)], check=True)
+    """Как touch -d по местному времени, но без отдельного процесса на файл."""
+    at = datetime.fromisoformat(when).timestamp()
+    os.utime(path, (at, at))
 
 
 def _archive(root: Path) -> Path:
@@ -126,7 +137,7 @@ def _verified(tmp: Path, env: dict[str, str], lst: Path) -> None:
 
 
 def _monitor(tmp: Path, env: dict[str, str], runs: int = 2) -> tuple[str, str]:
-    """Два прогона (FAIL_STREAK=2) → stdout последнего и тексты, ушедшие в TG."""
+    """Два прогона (FAIL_STREAK=2) → stdout последнего и тексты тревог (эти ключи идут в Офис)."""
     out = ""
     for _ in range(runs):
         r = _sh(["bash", str(MONITOR), "--check-backup-pending"], env=env, check=True)

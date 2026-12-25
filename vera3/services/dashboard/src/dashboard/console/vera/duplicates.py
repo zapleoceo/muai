@@ -56,7 +56,10 @@ async def vera_duplicate_pair(a: EntityId, b: EntityId, keep: EntityId | None = 
         raise HTTPException(404, "Одной из карточек уже нет: пара устарела")
     recommended = recommend_keep(summaries[a], summaries[b])
     chosen = keep if keep in (a, b) else recommended
-    plan = await preview_merge(chosen, [b if chosen == a else a], "пульт: предпросмотр очереди")
+    try:
+        plan = await preview_merge(chosen, [b if chosen == a else a], "пульт: предпросмотр очереди")
+    except MergeError as error:
+        raise HTTPException(409, f"Эти карточки объединить нельзя: {error}.") from error
     return redact_tree({"people": [summaries[a], summaries[b]], "keep": chosen, "recommended_keep": recommended,
                         "dossiers": {str(k): v for k, v in (await pair_dossiers(a, b)).items()},
                         "counts": plan["counts"], "blockers": plan["blockers"],
@@ -79,7 +82,7 @@ async def vera_duplicate_merge(body: PairBody, response: Response) -> dict[str, 
         if isinstance(error, MergeBlocked):
             raise HTTPException(409, "Объединение не выполнено: в паре владелец или карточка с узлами личности. "
                                      "Такое делается только вручную.") from error
-        raise HTTPException(409, "Объединение не выполнено: одной из карточек уже нет.") from error
+        raise HTTPException(409, f"Объединение не выполнено: {error}.") from error
     remember_edit(response, [result["audit_id"]], CONSOLE_UNDO)
     return {"ok": True, "audit_ids": [result["audit_id"]]}
 

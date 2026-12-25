@@ -92,8 +92,16 @@ def _parse_until(raw: str) -> datetime | None:
     return until.replace(tzinfo=UTC) if until.tzinfo is None else until
 
 
-def classify_broker_error(message: str) -> str:
-    """'budget_cap' | 'no_provider' | 'other' — по тексту ошибки джобы."""
+# Машинный код отказа Брокера (`error_code` джобы, `error.code`/`error.type` HTTP-отказа) → класс.
+# Код из этого словаря решает сам; неизвестный или пустой — разбор текста, как раньше.
+# budget_exhausted — из словаря кодов Брокера (AIbroker docs/api.md, см. department/role_worker.py).
+BROKER_CODE_KINDS = {"budget_exhausted": "budget_cap"}
+
+
+def classify_broker_error(message: str, code: str | None = None) -> str:
+    """'budget_cap' | 'no_provider' | 'other' — по коду Брокера, без кода — по тексту ошибки джобы."""
+    if code in BROKER_CODE_KINDS:
+        return BROKER_CODE_KINDS[code]
     m = (message or "").lower()
     if "daily budget cap reached" in m:
         return "budget_cap"
@@ -108,9 +116,12 @@ def next_utc_midnight(now: datetime) -> datetime:
     return (base + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
 
 
-async def note_llm_failure(capability: str, error_message: str) -> str:
-    """Записать кулдаун, если ошибка фатального класса. Возвращает класс."""
-    kind = classify_broker_error(error_message)
+async def note_llm_failure(capability: str, error_message: str, *, code: str | None = None,
+                           status: int | None = None) -> str:
+    """Записать кулдаун, если ошибка фатального класса. Возвращает класс.
+
+    `code` и `status` — из BrokerCallFailed: причина по ним, текст — запасной путь."""
+    kind = classify_broker_error(error_message, code)
     now = datetime.now(UTC)
     if kind == "budget_cap":
         # Короткая проба, но не дальше сброса капа в 00:00 UTC (если полночь
@@ -121,7 +132,7 @@ async def note_llm_failure(capability: str, error_message: str) -> str:
         minutes = await get_int_setting(NO_PROVIDER_COOLDOWN_MIN, 30)
         until = now + timedelta(minutes=minutes)
     else:
-        if is_outage_error(error_message):
+        if is_outage_error(error_message, code=code, status=status):
             note_broker_outage(error_message)
             return "outage"
         return kind

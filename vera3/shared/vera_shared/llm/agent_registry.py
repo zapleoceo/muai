@@ -1,6 +1,7 @@
 """Vera's broker agents. Only static instructions are editable; inputs are never stored here."""
 from __future__ import annotations
 
+import time
 from contextlib import nullcontext
 from string import Formatter
 from typing import Any
@@ -14,6 +15,7 @@ from vera_shared.db.engine import get_session
 from vera_shared.db.models_console import ConsoleStudioItemRow as Document
 from vera_shared.llm.employee_roles import ROLE_BY_TOOL, ROLES
 from vera_shared.llm.queue_route import KNOWLEDGE_FACTS_QUEUE
+from vera_shared.llm.redact_boundary import MaskedText
 from vera_shared.llm.templates_core import TEMPLATES as CORE
 from vera_shared.llm.templates_dashboard import TEMPLATES as DASHBOARD
 from vera_shared.llm.templates_graph import TEMPLATES as GRAPH
@@ -59,6 +61,19 @@ CATALOG = {
     "rel-verify": ("Проверка связей", "rel_verify", None),
 }
 DYNAMIC = {"voice-session", "voice-merge", "claude-session", "claude-merge", "triage-batch", *GRAPH}
+# Рабочая запись агента (get_agent(runtime=True)) читалась из базы на каждый вызов модели.
+# Теперь живёт в процессе столько секунд: правка в Пульте доходит до других процессов
+# не позже этого срока, а в своём процессе — сразу (сохранение сбрасывает кэш).
+RUNTIME_CACHE_TTL_S = 30.0
+_runtime_cache: dict[str, tuple[float, dict]] = {}
+_generation = 0  # растёт при сбросе: чтение, начатое до сохранения, не кладёт старую запись в кэш
+
+
+def forget_agents() -> None:
+    """Сбросить кэш рабочих записей агентов: после сохранения и в тестах."""
+    global _generation
+    _generation += 1
+    _runtime_cache.clear()
 
 
 def _fields(template: str) -> list[str]:
@@ -143,6 +158,7 @@ async def save_combined(role: str, agent: str, text: str, role_version: int, too
             await _save(ROLE_KIND, role, prefix, role_version, db, allow_empty=not shared)
         if template != tool["prompt"]:
             await save_prompt(agent, template, tool_version, session=db)
+    forget_agents()  # общая сессия зафиксирована только здесь
 
 
 def _runtime(tool: dict, role: dict) -> dict:
@@ -154,8 +170,13 @@ def _runtime(tool: dict, role: dict) -> dict:
 
 
 async def get_agent(agent: str, *, runtime: bool = False) -> dict:
+    """Запись агента. `runtime` — готовая к отправке (роль + инструмент), из кэша процесса
+    не старше RUNTIME_CACHE_TTL_S. Без `runtime` (редактор Пульта) — всегда из базы."""
     if agent not in CATALOG:
         raise KeyError(agent)
+    if runtime and (hit := _runtime_cache.get(agent)) and time.monotonic() - hit[0] < RUNTIME_CACHE_TTL_S:
+        return {**hit[1], "fields": list(hit[1]["fields"])}
+    generation = _generation
     async with get_session() as db:
         if not runtime:
             row = await db.get(Document, (KIND, agent))
@@ -166,7 +187,10 @@ async def get_agent(agent: str, *, runtime: bool = False) -> dict:
             ((Document.kind == KIND) & (Document.id == agent))
             | ((Document.kind == ROLE_KIND) & (Document.id == role))))
         by_kind = dict(rows.all())
-        return _runtime(_entry(agent, by_kind.get(KIND)), _role(role, by_kind.get(ROLE_KIND)))
+    entry = _runtime(_entry(agent, by_kind.get(KIND)), _role(role, by_kind.get(ROLE_KIND)))
+    if generation == _generation:
+        _runtime_cache[agent] = (time.monotonic(), entry)
+    return {**entry, "fields": list(entry["fields"])}
 
 
 async def save_role(role: str, prompt: str, expected_version: int, *, session: AsyncSession | None = None) -> dict:
@@ -198,6 +222,10 @@ async def _save(kind: str, agent: str, prompt: str, expected_version: int,
                                           Document.body["version"].as_integer() == expected_version).values(body=body)
         if not await db.scalar(stmt.returning(Document.id)):
             raise RuntimeError("Prompt changed")
+        forget_agents()
+    # Ещё раз после своей сессии: чтение между записью и COMMIT могло положить старую версию.
+    # Общую сессию save_combined фиксирует позже и сбрасывает кэш сам.
+    forget_agents()
     return body
 
 
@@ -234,15 +262,19 @@ async def prepare_payload(agent: str, payload: dict, *,
         messages = [{"role": "system", "content": entry["prompt"]}, *messages]
     else:
         labels["agent"] = agent
-        old, new = TEMPLATES[agent], entry["tool_prompt"]
+        old, new, role = TEMPLATES[agent], entry["tool_prompt"], entry["role_prompt"]
+        # The caller has masked the values and the client left the message alone: mask only the saved texts.
+        ready = isinstance(messages[0].get("content"), MaskedText)
+        if redact_input and ready:
+            new, role = redact_view(new), redact_view(role)
         if agent in DYNAMIC:
             fields = entry["fields"]
             values = template_vars or {}
             if not all(k in values for k in fields):
                 raise ValueError("Missing agent context")
             old, new = old.format_map(values), new.format_map(values)
-        new = _compose(entry["role_prompt"], new)
-        if redact_input:
+        new = _compose(role, new)
+        if redact_input and not ready:
             old, new = redact_view(old), redact_view(new)
         messages = _replace_first(messages, old, new)
     return {**payload, "messages": messages, "labels": labels}

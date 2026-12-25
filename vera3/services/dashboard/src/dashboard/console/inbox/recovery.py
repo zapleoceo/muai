@@ -11,6 +11,8 @@ from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow as E
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
 from vera_shared.db.models_room import RoomTaskRow as Task
+from vera_shared.inbox.clarification import is_answered
+from vera_shared.inbox.wake import FAILED
 from vera_shared.office.intake_common import office_room
 from vera_shared.timeutil import utc_naive_now
 
@@ -46,12 +48,14 @@ def _reason(received: datetime, receipt: Row, job: Row, cutoff: str, status: str
     if job.get("fence") and job.get("due", "") > jobs.stamp(utc_naive_now()):
         return ""
     if receipt.get("answer_unresolved"):
-        return "Ответ получен, но применить его не удалось. Откройте входящее и создайте карточку"
+        return "Ответ получен, но применить его не удалось. Дальше разбирают DOT и Claude Duet"
     if (cutoff and received < datetime.fromisoformat(cutoff) and _review(receipt)
             and not receipt.get("clarification") and not job.get("tail") and not job.get("due")):
         return "Вопрос старого диспетчера остался без ответа"
     if receipt and receipt.get("decision") != "pending":
         return ""
+    if job.get("state") == FAILED:
+        return f"Автоматические повторы закончились: {job.get('failed_why') or 'причина не записана'}"
     if job.get("manual_review"):
         return "Разбор задержан. Проверьте источник или обработчик"
     if job.get("due") or job.get("state") in {"excluded", "existing", "decided"}:
@@ -168,7 +172,8 @@ async def retry_one(event_id: int, *, tail: bool = False) -> Row:
             taken = await db.scalar(select(protected(key)))
             if tail and await history_scope.excluded(db, [event_id], lock=True):
                 raise HTTPException(409, "Проект исключён из автоматического разбора истории")
-        if (taken or await _has_card(event_id) or await st.find("inbox_clarification", key)
+        question = await st.find("inbox_clarification", key) or {}
+        if (taken or await _has_card(event_id) or question and job.get("state") != FAILED
                 or (tail and (not cutoff or row["received_at"] >= datetime.fromisoformat(cutoff)
                               or job.get("tail") or job.get("manual_review")))):
             raise HTTPException(409, "Повтор недоступен")
@@ -183,7 +188,8 @@ async def retry_one(event_id: int, *, tail: bool = False) -> Row:
         if _review(receipt):
             await st.put(repo.RECEIPT, key, {**receipt, "decision": "pending", "review": False})
         await st.put(jobs.INPUT, key, {"state": "queued", "manual_retry": not tail, "tail": tail,
-                                       "at": job.get("at", now), "due": now})
+                                       "at": job.get("at", now), "due": now,
+                                       **({"clarification": True} if is_answered(question, event_id) else {})})
         if not tail:
             await note_edit("retry", event_id=event_id)
     return {"queued": True}
@@ -239,7 +245,7 @@ async def settle_skipped(before: str = "") -> str:
     r, j = aliased(Item), aliased(Item)
     query = (select(j.id).join(r, (r.kind == repo.RECEIPT) & (r.id == j.id))
              .where(j.kind == jobs.INPUT, j.body["due"].as_string().is_(None),
-                    j.body["state"].as_string().in_(("specialist", "fallback", "excluded")),
+                    j.body["state"].as_string().in_(("specialist", "fallback", "excluded", FAILED)),
                     r.body["decision"].as_string() == "pending", r.body["task_id"].as_string().is_(None))
              .order_by(j.id.desc()).limit(SETTLE_PAGE + 1))
     if before:
