@@ -120,6 +120,14 @@ async def last_call(run_id: str) -> Row | None:
         return {c.name: getattr(call, c.name) for c in Call.__table__.columns} if call else None
 
 
+async def last_answer(run_id: str) -> str | None:
+    """The text of the last turn the model has finished. A turn that failed at the Broker does not hide it."""
+    async with st._use() as s:
+        reply = await s.scalar(select(Call.reply).where(Call.run_id == run_id, Call.state == "done")
+                               .order_by(Call.n.desc()).limit(1))
+    return (reply or {}).get("text")
+
+
 async def save_call(call: Row) -> Row:
     async with st._use() as s:
         await _write(s, Call, call)

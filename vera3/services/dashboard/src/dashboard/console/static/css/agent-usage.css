@@ -8,10 +8,6 @@
 .au-line { justify-content:space-between; }
 .au-content,.au-stack,.au-ranks,.au-review { display:grid; gap:14px; grid-template-columns:minmax(0,1fr); }
 .au-content { margin-top:16px; }
-.au-controls button,.au-refresh { background:transparent; border:1px solid var(--control-line);
-  min-height:var(--target); border-radius:var(--radius-control); padding:1px 12px; color:inherit; }
-.au-controls button:hover,.au-refresh:hover { background:var(--hover); border-color:var(--line-strong); }
-.au-refresh { display:flex; gap:6px; align-items:center; }
 .au-filters select { flex:1 1 140px; max-width:100%; min-width:0; }
 .au-screen .au-line select { min-width:0; max-width:100%; }
 .au-screen .au-coverage { border-left:3px solid var(--accent); padding-left:10px; color:var(--ink); }
@@ -55,7 +51,6 @@
   .au-screen .au-filters select {min-width:0;flex-basis:110px;}
   .au-screen .au-track {height:94px;}
   .au-reviews { grid-template-columns:minmax(0,1fr); }
-  .au-controls button { padding:6px 8px; font-size:var(--fs-m); }
   .au-bars { gap:1px; }
   .au-screen h2 { font-size:var(--fs-l); }
 }
