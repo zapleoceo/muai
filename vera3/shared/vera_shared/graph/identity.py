@@ -1,8 +1,8 @@
-"""Cross-name identity resolution — «Маша» и «Matia Ivanova» это один человек?
+"""Cross-name identity resolution — «Оля» и «Olga Ivanova» это один человек?
 
 Three layers, all owner-approved (nothing merges automatically):
 
-1. Name canonicalisation (`identity_names`) — diminutives (Маша→мария) +
+1. Name canonicalisation (`identity_names`) — diminutives (Оля→ольга) +
    RU↔LAT transliteration fold, so «Оля», «Ольга Олеговая» и «Olga» land in
    one bucket.
 2. Candidate pairs (`identity_candidates`) — same canonical first name AND a
