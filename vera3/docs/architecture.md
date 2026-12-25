@@ -262,7 +262,9 @@ for SQLite, which is what the test suite runs on.
 ## Сроки запросов к Postgres
 
 Каждое соединение `init_engine` получает сроки через `server_settings` asyncpg
-(`_server_settings`, `_connect_args`; на SQLite их нет). `0` снимает срок.
+(`_server_settings`, `_connect_args`; на SQLite их нет). `0` снимает срок. Все
+службы получают эти переменные из `.env` через блок `x-db-limits` в `docker-compose.yml`:
+сменить срок можно без выкладки кода, пересозданием контейнера.
 
 | Настройка Postgres | Env | По умолчанию |
 |---|---|---|

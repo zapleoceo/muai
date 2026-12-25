@@ -9,9 +9,11 @@ Postgres — tests/integration/test_db_limits_pg.py.
 from __future__ import annotations
 
 import os
+from pathlib import Path
 from unittest.mock import patch
 
 import pytest
+import yaml
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine
 from vera_shared.db.engine import (
@@ -117,3 +119,14 @@ async def test_allow_longer_sets_local_only_what_is_asked():
     (sql, params), = conn.calls
     assert sql.count(", true)") == 3  # все три — set_config(..., is_local=true), т.е. SET LOCAL
     assert params == {"statement": None, "lock": "60000ms", "idle": None}
+
+
+def test_every_database_service_can_change_the_limits():
+    compose = Path(__file__).resolve().parents[2] / "infra" / "docker-compose.yml"
+    services = yaml.safe_load(compose.read_text(encoding="utf-8"))["services"]
+    with_db = {name: s["environment"] for name, s in services.items()
+               if "DATABASE_URL" in (s.get("environment") or {})}
+    assert with_db
+    for name, env in with_db.items():
+        assert {"DB_STATEMENT_TIMEOUT_S", "DB_LOCK_TIMEOUT_S",
+                "DB_IDLE_IN_TRANSACTION_TIMEOUT_S"} <= set(env), name
