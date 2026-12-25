@@ -6,6 +6,7 @@ select:not([multiple]):not([size]) {
   background-image:url("../img/chevrons.svg");
   background-repeat:no-repeat; background-position:right 9px center;
 }
+input[type=date], input[type=month] { height:var(--target); padding-block:0; }
 input[type=date]:not(:disabled), input[type=month]:not(:disabled) {
   padding-right:30px;
   background-image:url("../img/calendar.svg");

@@ -91,10 +91,11 @@ async def test_deploy_params_are_shown_read_only(served, chromium, monkeypatch, 
          "default": "3"}])
     page, problems = await open_console(chromium, served, width, "#processing")
     block = window(page, "vera").locator(".control-group", has=page.get_by_role("heading", name="Параметры развёртывания"))
-    await block.get_by_text("GMAIL_POLL_S", exact=True).wait_for()
+    await block.locator(".control-row[title=GMAIL_POLL_S]").wait_for()
+    assert not await block.get_by_text("GMAIL_POLL_S").is_visible()
     assert await block.locator(".control-row").count() == 12
     assert await block.locator("button, input, select").count() == 0
-    assert "Не задано" in await block.locator(".control-row", has_text="GRAPH_HUB_PERCENTILE").inner_text()
+    assert "Не задано" in await block.locator(".control-row[title=GRAPH_HUB_PERCENTILE]").inner_text()
     await block.get_by_role("heading").scroll_into_view_if_needed()
     assert await no_sideways_scroll(page) and problems == []
     await shot(page, f"params-{width}")
