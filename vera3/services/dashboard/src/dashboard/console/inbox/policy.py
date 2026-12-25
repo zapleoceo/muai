@@ -12,6 +12,7 @@ from vera_shared.ingest_policy import (
 )
 from vera_shared.projects.rules import ACCOUNT_RULES, chat_key, is_owner
 from vera_shared.projects.source_identity import is_veranda_mail
+from vera_shared.redact_cut import masked_position
 from vera_shared.redact_view import redact_view
 
 from dashboard.console.areas import AreaRules, load_rules
@@ -128,9 +129,17 @@ def _sender(who: str, venue: str) -> str:
     return who
 
 
+def shown_text(row: Row) -> str:
+    """Маска по целому письму, затем только та часть, которую прочли разборщики."""
+    content = row["content"] or ""
+    raw = row.get("full") or content
+    masked = redact_view(raw)
+    return masked if raw is content else masked[:masked_position(raw, masked, len(content))]
+
+
 def describe_preview(row: Row) -> tuple[str, str, str]:
     # Заголовок ингестора («Author: … From: … Chat: …») в ленте не показываем: только кто, где и текст.
-    parsed = parse_content(redact_view(row["content"] or "")[:2400])
+    parsed = parse_content(shown_text(row)[:2400])
     line = describe(parsed, row["meta"] or {})
     body = parsed.body
     summary = next((s["summary"] for s in signals(row) if isinstance(s.get("summary"), str)), "")

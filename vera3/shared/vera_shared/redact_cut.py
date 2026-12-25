@@ -23,6 +23,12 @@ def mask_then_cut(text: str | None, cut: int | Callable[[str], str], *,
     return masked[:cut] if isinstance(cut, int) else cut(masked)
 
 
+def masked_line(text: str | None) -> str:
+    """Одна строка под маской. Второй проход видит метку и значение с разных строк,
+    первый — ключ PEM, который узнаётся только по переносам."""
+    return redact_view(" ".join(redact_view(text or "").split()))
+
+
 def masked_position(raw: str, masked: str, at: int) -> int:
     """Где в замаскированном тексте место raw[at]; закрытое маской — сама маска."""
     end = shift = 0

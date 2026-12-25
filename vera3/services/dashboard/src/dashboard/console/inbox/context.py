@@ -1,6 +1,7 @@
 """Контекст для различения поручения, продолжения, ответа и фонового уведомления."""
 from __future__ import annotations
 
+import asyncio
 import re
 from datetime import timedelta
 
@@ -61,6 +62,10 @@ def _reply_parent(row: Row, group: list[Row], rows: list[Row], chats: set[str]) 
     return parents.pop() if len(parents) == 1 else None
 
 
+def _texts(rows: list[Row]) -> list[str]:
+    return [preview(row)[1][:150] for row in rows]
+
+
 _ALWAYS = ("id", "channel", "dialog", "reply_to", "summary", "excerpt", "context")
 
 
@@ -94,10 +99,11 @@ async def packet(rows: list[Row]) -> tuple[dict, dict[int, str]]:
         group = [e for e in nearby if thread(e) == key]
         close = sorted(group, key=lambda e: abs(current - e["at"]))
         context = []
-        for e in close[:5]:
+        texts = await asyncio.to_thread(_texts, close[:5])
+        for e, text in zip(close[:5], texts, strict=True):
             meta = e["meta"] or {}
             owner = e["source"] == "vera_chat" or meta.get("author_role") == "self" or meta.get("direction") == "sent"
-            context.append({"at": e["at"].isoformat(), "owner": owner, "text": preview(e)[1][:150]})
+            context.append({"at": e["at"].isoformat(), "owner": owner, "text": text})
         for e in group:
             ticket = (e["receipt"] or {}).get("task_id")
             if ticket and abs(current - e["at"]) <= timedelta(days=7):

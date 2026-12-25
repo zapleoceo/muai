@@ -300,7 +300,7 @@ async def _messages(source: str, decision: str, q: str, before: str, chats: set[
                 label, reason = "memory", VERANDA_REASON
             if decision and not history and decision != label:
                 continue
-            title, body, party = describe_preview(row)
+            title, body, party = await asyncio.to_thread(describe_preview, row)
             topics = (row["triage"] or {}).get("topics") or []
             out.append({"id": f"{row['id']:019}", "at": _iso(row["at"]), "source": channel(row["source"]),
                         "event_number": str(row["id"]), "origin": _origin(row, party),

@@ -291,9 +291,26 @@ def test_plural_labels_with_extra_words_are_masked(text):
     "Пароли обновили, подробности: https://example.org/a1",
     "Пароли прислать на адрес: user1@example.org",
     "Secrets of the trade: patience.",
+    "Расход токенов: input=1200",
+    "Расход токенов: input=1200, output=300; cached=5",
+    "Расход токенов: input_tokens=1200 output_tokens=300.",
+    "tokens per run: prompt=1200 completion=300 total=1.5k",
+    "token usage: input=1200, output=300",
 ])
 def test_plain_phrases_with_plural_labels_stay(text):
     assert redact_view(text) == text
+
+
+@pytest.mark.parametrize("text", [
+    "Расход токенов: input=1200, Zk9synthetic77",
+    "Токены: input=Zk9synthetic77",
+    "Токены: input=1200:AAZk9synthetic77",
+    "Пароли: admin=Zk9synthetic77",
+    "token usage: output=Zk9synthetic77",
+])
+def test_usage_numbers_do_not_open_real_keys(text):
+    out = redact_view(text)
+    assert MASK in out and "synthetic" not in out
 
 
 _LONG = "Zk9synthetic77" * 700  # длиннее любых прежних пределов
