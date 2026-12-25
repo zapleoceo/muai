@@ -48,7 +48,7 @@ def _named(rows: list[Row]) -> set[int]:
 
 async def _merge(refs: set[str], rows: list[Row], members: dict[int, Row], gone: set[int], version: str,
                  now: datetime) -> None:
-    """`gone` — операции, о которых отвечать отказались или у которых остаётся своё объяснение."""
+    """`gone` — операции, о которых отвечать отказались или которые остаются в своей строке."""
     first = members[rows[0]["tx_id"]]
     rest, _ = await backlog_queue.remainder(refs, first)
     fresh = {ident for ident in (rest or {}).get("tx_ids", ()) if not members[ident]["known"]}
@@ -79,7 +79,10 @@ async def _release(refs: set[str], now: datetime) -> None:
     offered = _named([row for row in rows if row["kind"] == "explanation" and not row["key"].startswith(("transfer:", "bank:"))])
     for row in rows:
         if row["kind"] == "question" and (twice := named_in(row) & offered):
-            left = await pair_questions.operations(refs, named_in(row) - twice)
+            found = await pair_questions.whole(refs, row)
+            if found is None:
+                continue
+            left = {ident: tx for ident, tx in found.items() if ident not in twice}
             async with st._use() as s:
                 possible = not left or await pair_questions.askable(s, left, [row["id"]])
             if possible:
@@ -106,10 +109,13 @@ async def refresh(refs: set[str], version: str, now: datetime) -> None:
         gone = set(refused)
         for row in opened:
             group, tx = home.get(row["tx_id"], ("", None))
-            if _joins(row, tx) and (row["kind"] == "question" or not named_in(row) & refused):
+            named = named_in(row)
+            # Операция другого счёта или скрытая в общий вопрос группы не войдёт: такая строка остаётся целиком.
+            inside = all(home.get(ident, ("", None))[0] == group for ident in named)
+            if inside and _joins(row, tx) and (row["kind"] == "question" or not named & refused):
                 alike.setdefault(group, []).append(row)
-            elif row["kind"] == "explanation":
-                gone |= named_in(row)
+            else:
+                gone |= named
         for group, rows in alike.items():
             await _merge(refs, rows, {tx["id"]: tx for tx in known[group]}, gone, version, now)
         await _release(refs, now)

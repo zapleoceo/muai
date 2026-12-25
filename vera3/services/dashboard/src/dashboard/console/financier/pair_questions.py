@@ -50,6 +50,15 @@ async def operations(refs: set[str], ids: Iterable[int]) -> dict[int, Row]:
     return {tx["id"]: tx for tx in sorted(found, key=lambda tx: tx["id"])}
 
 
+async def whole(refs: set[str], row: Row) -> dict[int, Row] | None:
+    """Все операции строки. None: часть сейчас не видна, например счёт на время выпал из личного контура.
+
+    Такую строку проход не меняет: скрытая операция не вошла бы в новую ревизию и потерялась."""
+    named = named_in(row)
+    found = await operations(refs, named)
+    return found if found.keys() == named else None
+
+
 async def askable(s: Any, tx_ids: Iterable[int], closing: Iterable[int] = ()) -> bool:
     """Останется ли для вопроса ключ, когда строки `closing` закроются. Иначе `ask` вернёт None."""
     t = suggestions_table.c
@@ -125,10 +134,10 @@ async def _release(refs: set[str], now: datetime) -> None:
         moved = named_in(row) & (held | alone if "similar" in row["payload"] else held)
         if not moved:
             continue
-        left = named_in(row) - moved
-        found = await operations(refs, left)
-        if found or not left:
-            await revise(row, found, moved, now, "transfer" if moved & held else "settled")
+        found = await whole(refs, row)
+        if found is not None:
+            left = {ident: tx for ident, tx in found.items() if ident not in moved}
+            await revise(row, left, moved, now, "transfer" if moved & held else "settled")
 
 
 async def _covered(ids: list[int]) -> set[int]:
@@ -140,8 +149,8 @@ async def _covered(ids: list[int]) -> set[int]:
 async def _give_back(refs: set[str], row: Row, back: dict[int, Row], now: datetime) -> None:
     """Операции возвращаются в открытый вопрос, где остались их соседи, иначе вопрос задаётся снова."""
     home = next((one for one in await _opened() if "similar" in one["payload"] and named_in(one) & named_in(row)), None)
-    if home:
-        await revise(home, await operations(refs, named_in(home) | back.keys()), set(), now, "revision")
+    if home and (found := await whole(refs, home)) is not None:
+        await revise(home, dict(sorted((found | back).items())), set(), now, "revision")
         return
     payload = {k: v for k, v in row["payload"].items() if k != "closed"}
     if "similar" in payload:

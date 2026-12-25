@@ -1,5 +1,6 @@
 """Один продавец с меняющимся номером заказа: один вопрос на все операции. Данные выдуманы."""
 import json
+from dataclasses import replace
 from datetime import timedelta
 from decimal import Decimal
 
@@ -9,6 +10,7 @@ from dashboard.console.financier import (
     journal,
     one_question,
     open_questions,
+    pair_questions,
     suggestions,
 )
 from dashboard.console.financier.matching import account_group
@@ -225,6 +227,68 @@ async def test_a_question_that_cannot_be_asked_again_stays(rules_db):  # noqa: F
                         " SELECT 'question', id, '{}', 'rejected', 'owner', :now FROM fin_transactions", {"now": NOW})
     await one_question.refresh(CTX.refs, "v", NOW)
     assert await _open() == [("question", (1,)), ("question", (2,))]
+
+
+WIDE = replace(CTX, refs={*CTX.refs, "mono:k2"})
+
+
+async def _two_accounts(db, name="Shop One"):
+    """Операции 1, 2 на своём счёте, 3 на втором, который может выпасть из личного контура."""
+    for ident in (1, 2, 3):
+        await _add(db, ident, name=name.format(ident))
+    await sql(db, "UPDATE fin_transactions SET account_id=2 WHERE id=3")
+    await suggestions.ask_owner(1, {"question": "?", "similar": {"tx_ids": [1, 3]}})
+
+
+async def _rows(db):
+    return await sql(db, "SELECT * FROM financier_suggestions ORDER BY id")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("narrow", [CTX.refs, {"mono:k2"}])
+async def test_a_hidden_operation_stays_when_its_neighbour_is_explained(rules_db, narrow):  # noqa: F811
+    await _two_accounts(rules_db)
+    await suggestions.suggest("explanation", "plan", {"explanation": "План", "source": "plan_candidate"}, tx_id=1)
+    before = await _rows(rules_db)
+    await one_question.refresh(narrow, "v", NOW)
+    assert await _rows(rules_db) == before  # видны не все операции вопроса
+    await one_question.refresh(WIDE.refs, "v", NOW)
+    assert await _open() == [("explanation", (1,)), ("question", (3,))]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", ["Shop One", RIDE])
+async def test_a_merge_never_loses_an_operation_of_another_account(rules_db, name):  # noqa: F811
+    await _two_accounts(rules_db, name)
+    await suggestions.ask_owner(2, {"question": "?"})
+    for refs in (CTX.refs, {"mono:k2"}, WIDE.refs, WIDE.refs):
+        await one_question.refresh(refs, "v", NOW)
+        assert await _open() == [("question", (1, 3)), ("question", (2,))]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", ["Shop One", RIDE])
+async def test_a_whole_account_out_of_sight_keeps_its_questions(rules_db, name):  # noqa: F811
+    for ident in (1, 2):
+        await _add(rules_db, ident, name=name.format(ident))
+        await suggestions.ask_owner(ident, {"question": "?"})
+    before = await _rows(rules_db)
+    await one_question.refresh({"mono:k2"}, "v", NOW)
+    assert await _rows(rules_db) == before
+    await one_question.refresh(WIDE.refs, "v", NOW)
+    assert await _open() == [("question", (1, 2))]
+
+
+@pytest.mark.asyncio
+async def test_a_pair_leaves_a_question_only_when_all_of_it_is_seen(rules_db):  # noqa: F811
+    await _two_accounts(rules_db)
+    await suggestions.ask_owner(1, {"question": "?", "similar": {"tx_ids": [1, 2, 3]}})
+    await suggestions.suggest("explanation", "transfer:1:9", {"explanation": "Перевод", "tx_ids": [1, 9]}, tx_id=1)
+    before = await _rows(rules_db)
+    await pair_questions.refresh(CTX.refs, "v", NOW)
+    assert await _rows(rules_db) == before
+    await pair_questions.refresh(WIDE.refs, "v", NOW)
+    assert await _open() == [("explanation", (1, 9)), ("question", (2, 3))]
 
 
 def test_the_text_names_who_how_many_the_sum_and_the_period():
