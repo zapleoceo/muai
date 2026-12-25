@@ -18,7 +18,7 @@ pytestmark = pytest.mark.asyncio
 
 STALE = "Пульт обновился. Обновите страницу"
 LOST = "Не удалось загрузить. Обновите страницу"
-KIT = re.compile(r"/static/js/kit\.js$")
+KIT = re.compile(r"/static/js/kit\.js\?check=\d+$")  # только проверка сборки, не сам модуль
 BROKER = re.compile(r"/static/js/views/broker\.js(\?|$)")
 AGENTS = re.compile(r"/static/js/views/agents\.js(\?|$)")
 JOB = """async () => {
