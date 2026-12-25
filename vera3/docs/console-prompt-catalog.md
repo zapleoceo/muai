@@ -32,8 +32,8 @@
 
 Выбор делают `compare_prompt` и `choose_prompt` из `vera_shared.llm.prompt_choice`. В реестре им нужны `template_of` (шаблон из кода), `check_fields` (обязательные переменные) и `save_version` (запись с явным отпечатком).
 
-- GET `/console/api/agents/prompts/compare?kind=tool|role&id=…` возвращает сохранённый текст `prompt`, исходный шаблон `base` (пусто, если неизвестен), нынешний `template` и `template_sha`.
-- POST `/console/api/agents/prompts/choice` принимает `kind`, `id`, `action`, `expected_version` и `template_sha`. `take` ставит текст из кода, `keep` оставляет свой и считает новую версию просмотренной, `undo` возвращает предыдущий текст вместе с его отпечатком. Повторный `undo` возвращает отменённое. Если текст или шаблон сменился после сравнения, ответ 409. Если предыдущий текст не записан (`NothingToUndo`), тоже 409.
+- GET `/console/api/agents/prompts/compare?kind=tool|role&id=…` (`compare`) возвращает сохранённый текст `prompt`, исходный шаблон `base` (пусто, если неизвестен), нынешний `template` и `template_sha`.
+- POST `/console/api/agents/prompts/choice` (`choose`, тело `Choice`) принимает `kind`, `id`, `action`, `expected_version` и `template_sha`. `take` ставит текст из кода, `keep` оставляет свой и считает новую версию просмотренной, `undo` возвращает предыдущий текст вместе с его отпечатком. Повторный `undo` возвращает отменённое. Если текст или шаблон сменился после сравнения, ответ 409. Если предыдущий текст не записан (`NothingToUndo`), тоже 409.
 
 После `take` текст остаётся сохранённым: следующее изменение шаблона снова потребует выбора. Агентам владельца эти операции доступны через `pult_catalog` и `pult_call`.
 
