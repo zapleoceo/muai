@@ -5,6 +5,7 @@ from datetime import timedelta
 
 import pytest
 from dashboard import pm_recovery
+from dashboard.console import queue_view
 from sqlalchemy import update
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskRow
@@ -145,3 +146,21 @@ async def test_fields_erased_by(act, status, cleared):
     await act()
     assert await erased() == (status, cleared)
 
+
+
+async def test_the_board_names_the_same_reason_after_the_return():
+    """Второй причины у переходов нет: доска читает её из полей ожидания, возврат их не трогает."""
+    until = utc_naive_now() + timedelta(days=1)
+    await held(waiting_until=until, waiting_reason="Ждёт: ответ поставщика", depends_on=["dep"])
+    async with get_session() as s:
+        s.add(RoomTaskRow(room="main", task_id="dep", title="d", created_by="claude", project="Vera", paths=[]))
+
+    async def shown():
+        [item] = [i for i in (await queue_view.queue_view("active")).items if i.task_id == "x"]
+        return item.attention_reason, item.waiting_until, item.waits_for and item.waits_for.kind
+
+    before = await shown()
+    assert before[0] == "Ждёт: ответ поставщика"
+    await under_lock(lambda s, row, now: return_to_pool(s, row, Verdict("reopen", "r", "k"), now))
+    assert await erased() == ("open", LEASE | HANDOFF)
+    assert await shown() == before
