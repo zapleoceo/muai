@@ -62,6 +62,24 @@ def test_wrong_or_missing_charset_has_a_safe_fallback():
     assert decode_text(b"\xff\x00\x81") and "\x00" not in decode_text(b"a\x00b")
 
 
+@pytest.mark.parametrize(("charset", "text"), [
+    ("gb2312", "请在星期五之前付款"), ("shift_jis", "金曜日までにお支払いください"), ("iso-2022-jp", "日本")])
+def test_broken_byte_keeps_the_declared_foreign_charset(charset, text):
+    decoded = decode_text(text.encode(charset) + b" \xff", charset)
+    assert decoded.startswith(text) and "\ufffd" in decoded
+
+
+def test_broken_byte_in_mostly_latin_foreign_letter():
+    text = "Invoice " * 40 + "付款"
+    assert decode_text(text.encode("gb2312") + b" \xff", "gb2312") == text + " \ufffd"
+
+
+def test_broken_byte_does_not_change_cyrillic_letters():
+    for declared in ("", "us-ascii", "utf-8", "x-unknown", "windows-1251"):
+        assert decode_text(TEXT.encode("cp1251") + b" \x98", declared) == TEXT + " \ufffd"
+    assert decode_text(TEXT.encode() * 9 + b"\xd0", "gb2312") == TEXT * 9 + "\ufffd"   # заголовок устарел
+
+
 def test_writer_drops_what_postgres_refuses():
     assert storable({"a": "x\x00y", "b": ["\ud800"], "n": 1}) == {"a": "xy", "b": ["?"], "n": 1}
 

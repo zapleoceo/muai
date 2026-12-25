@@ -153,6 +153,7 @@ telegram/slack/trello свои `[:8000]` сохранили: у них до по
   only the error type. Find the stubs with `SELECT id, metadata->'quarantine' FROM events WHERE source='gmail' AND metadata ? 'quarantine'`.
 - Charset (2026-12-25, `charset.py`): `decode_text` tries UTF-8, then the charset of the part (`declared_charset`:
   windows-1251, koi8-r, utf-16), then UTF-8 with replacement marks, or cp1251 when the bytes are clearly not UTF-8.
+  A broken byte in a declared non-Cyrillic charset (gb2312, shift_jis) becomes a replacement mark, the rest stays readable.
 - On first connection, reconnection or a 404 on history, take a profile watermark
   **before** listing. Scan seven days for a new connection or the last completed
   scan with a 24-hour overlap (`GMAIL_CURSOR_OVERLAP_H`). A change during the
