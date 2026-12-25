@@ -4,7 +4,7 @@
 Запись создаётся в одной транзакции с тем, о чём она сообщает: перезапуск её не теряет и не повторяет.
 
 pending → sending → sent | rejected (точный отказ, повтор по времени) | unknown (исход неясен: сверка
-с чатом, затем один повтор с пометкой) | failed (сутки отказов).
+с чатом, затем один повтор с пометкой, а тревога раз в час) | failed (сутки отказов).
 """
 from __future__ import annotations
 
@@ -34,6 +34,7 @@ from vera_shared.voice_help.send_policy import (
 
 KIND = "owner_mail"
 KEEP = timedelta(days=90)
+ALARM_EVERY = timedelta(hours=1)  # редкий дубль тревоги лучше её потери
 _TEXT = ("html", "plain")
 
 
@@ -106,7 +107,8 @@ async def settle(key: str, receipt: int | None, error: Exception | None, now: da
         if type(receipt) is int and receipt > 0:
             item.body = _closed(body, "sent", message_id=receipt)
         elif error is None or classify_send_error(error) != "error":
-            item.body = {**body, "state": "unknown", "repeat_at": (now + REPEAT_AFTER).isoformat()}
+            wait = ALARM_EVERY if body["topic"] == Topic.ALARM and body.get("repeated") else REPEAT_AFTER
+            item.body = {**body, "state": "unknown", "repeat_at": (now + wait).isoformat()}
         elif now - (stamp(body["at"]) or now) > MAX_RESULT_AGE:
             item.body = _closed(body, "failed", reason=f"Telegram отказывал сутки: {type(error).__name__}")
         else:
@@ -115,7 +117,7 @@ async def settle(key: str, receipt: int | None, error: Exception | None, now: da
 
 
 async def settle_unclear(now: datetime) -> None:
-    """Отправки без исхода: дошедшие закрыть по чату, остальные вернуть в очередь один раз с пометкой."""
+    """Отправки без исхода: дошедшие закрыть по чату, остальные вернуть в очередь с пометкой: один раз, тревогу раз в час."""
     body = Item.body
     state = body["state"].as_string()
     async with get_session() as db:
@@ -125,9 +127,13 @@ async def settle_unclear(now: datetime) -> None:
         )).with_for_update(skip_locked=True))
         for item in rows.all():
             claimed = stamp(item.body["claimed_at"]) or now
-            if await shown_since(claimed, visible_text(item.body["html"]), item.body["plain"]):
+            texts = (visible_text(item.body["html"]), item.body["plain"])
+            alarm = item.body["topic"] == Topic.ALARM
+            # A late echo of any earlier attempt also ends the repeats of an alarm.
+            since = (stamp(item.body["at"]) or claimed) if alarm else claimed
+            if await shown_since(since, *texts, *(REPEAT_NOTE + each for each in texts)):
                 item.body = _closed(item.body, "sent")
-            elif item.body.get("repeated") or now - claimed > MAX_RESULT_AGE:
+            elif not alarm and (item.body.get("repeated") or now - claimed > MAX_RESULT_AGE):
                 item.body = _closed(item.body, "unknown", reason="Telegram не подтвердил доставку")
             else:
                 item.body = {**item.body, "state": "pending", "repeated": True}

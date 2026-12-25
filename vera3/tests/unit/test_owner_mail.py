@@ -127,6 +127,32 @@ async def test_lost_answer_of_telegram_is_repeated_once(sqlite_db):
 
 
 @pytest.mark.asyncio
+async def test_alarm_survives_a_lost_connection_and_is_repeated_hourly(sqlite_db):
+    await post("alarm", Topic.ALARM)
+    lost, tries = AsyncMock(side_effect=TimeoutError()), []
+    for minute in range(0, 185):
+        await deliver_due(lost, DAY + timedelta(minutes=minute))
+        tries.append(lost.await_count)
+    assert (tries[0], tries[5], tries[60], tries[184]) == (1, 2, 2, 5)
+    send = AsyncMock(return_value=9)
+    assert await deliver_due(send, DAY + timedelta(hours=30)) == 1
+    assert (await body("alarm"))["state"] == "sent"
+
+
+@pytest.mark.asyncio
+async def test_alarm_seen_in_the_chat_is_not_repeated_again(sqlite_db, monkeypatch):
+    await post("alarm", Topic.ALARM)
+    lost = AsyncMock(side_effect=TimeoutError())
+    for minute in range(3):
+        await deliver_due(lost, DAY + timedelta(minutes=minute))
+    seen = AsyncMock(return_value=41)
+    monkeypatch.setattr(box, "shown_since", seen)
+    await deliver_due(lost, DAY + timedelta(hours=2))
+    assert (await body("alarm"))["state"] == "sent" and lost.await_count == 2
+    assert seen.await_args.args[0] == DAY and f"{REPEAT_NOTE}alarm" in seen.await_args.args
+
+
+@pytest.mark.asyncio
 async def test_refusal_of_one_message_does_not_hold_the_others(sqlite_db):
     await post("bad")
     await post("good", now=DAY + timedelta(seconds=1))
