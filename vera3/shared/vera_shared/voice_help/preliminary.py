@@ -89,8 +89,9 @@ def preliminary_note(prelim: dict[str, Any] | None) -> str:
             f"{CONFIRM_MARK} здесь не годится.")
 
 
-async def confirm_preliminary(command_id: str, state: str, now: datetime) -> bool:
-    """Исполнитель подтвердил ответ: закрыть строку без второй отправки и без delivery."""
-    return await update_source(command_id, {"execution_outcome": CONFIRMED_OUTCOME},
+async def confirm_preliminary(command_id: str, state: str, now: datetime,
+                              outcome: str = CONFIRMED_OUTCOME) -> bool:
+    """Владелец ответ уже получил: закрыть строку без второй отправки и без delivery."""
+    return await update_source(command_id, {"execution_outcome": outcome},
                                only_state=state, help_state="closed", status="done",
                                answered_at=now, instruction="", updated_at=now)

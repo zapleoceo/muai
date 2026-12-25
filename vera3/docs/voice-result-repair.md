@@ -38,6 +38,7 @@ A late real receipt may resolve unknown. A sent receipt cannot be downgraded.
 | служебная метка в тексте | текст без неё (`clean_protocol`) |
 | `FRESH_FACTS_V1` прошёл проверку | ответ и источник |
 | `FRESH_FACTS_V1` не прошёл | ответ с пометкой `NOT_FRESH`; если ответа нет, «свежие данные проверить не удалось» |
+| dot уже ответил сам (`complete_attested`) | ничего: строка закрывается с `execution_outcome=attested_reply` |
 | источник не подтверждён | `UNTRUSTED_TEXT`: ни итога, ни цитаты просьбы |
 | отменил исполнитель или Офис | `CANCELLED_TEXT` с причиной (`tell_cancelled`) |
 | отменил сам владелец или ответил «это не я» | ничего |

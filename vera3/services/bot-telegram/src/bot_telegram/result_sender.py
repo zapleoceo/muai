@@ -126,6 +126,9 @@ async def deliver_result(send: Send, row: VoiceCommandRow, now: datetime) -> boo
     Двухфазно (см. result_state): намерение пишется ДО отправки; квитанция — после.
     Уходит owner_result либо проверенный ответ FRESH_FACTS_V1, сырой note — никогда."""
     ending = await task_ending(help_room(), row.task_id or "")
+    if ending is not None and ending.answered:
+        # dot уже ответил сам и привязал квитанцию: второе сообщение было бы лишним.
+        return await confirm_preliminary(row.command_id, row.help_state or "", now, "attested_reply")
     if ending is not None and now - ending.at > MAX_RESULT_AGE:
         await review_result(row.command_id, "delivery_expired", now)
         log.warning("help-worker: итог %s готов больше суток назад, не рассылаю", row.command_id)

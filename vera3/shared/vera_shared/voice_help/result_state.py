@@ -68,6 +68,8 @@ class Ending:
     text: str
     reason: str
     at: datetime
+    #: Ответ уже отправлен самим dot и привязан к квитанции (`complete_attested`).
+    answered: bool = False
 
 
 async def task_ending(room: str, task_id: str) -> Ending | None:
@@ -77,8 +79,10 @@ async def task_ending(room: str, task_id: str) -> Ending | None:
             select(ev.kind, ev.agent, ev.text, ev.data, ev.at).where(
                 ev.room == room, ev.task_id == task_id, ev.kind.in_(("done", "cancelled")))
             .order_by(ev.id.desc()).limit(1))).first()
+    data = (row.data or {}) if row else {}
     return row and Ending(row.kind, row.agent or "", (row.text or "").strip(),
-                          str((row.data or {}).get("reason") or ""), row.at)
+                          str(data.get("reason") or ""), row.at,
+                          bool(data.get("receipt_id") and data.get("attestation_event_id")))
 
 
 async def move(command_id: str, from_states: tuple[str, ...], to: str, now: datetime) -> bool:
