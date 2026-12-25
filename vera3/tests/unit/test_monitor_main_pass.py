@@ -26,12 +26,19 @@ case "$args" in
   *pg_isready*) [ ! -f "$STUB/pg_down" ] ;;
   *psql*)
       [ -f "$STUB/pg_down" ] && exit 2
+      sql="${@: -1}"
+      [[ -f "$STUB/sql_fails" && "$sql" != *app_control* && "$sql" != *schema_migrations* ]] && exit 1
+      if [ -f "$STUB/garbage" ]; then
+        case "$sql" in *app_control*|*"source='telegram'"*|*triage_status*|*usage_log*) echo oops ;; esac
+        [[ "$sql" == *schema_migrations* ]] || exit 0
+      fi
       case "${@: -1}" in
         *"to_regclass('public.schema_migrations')"*) echo t ;;
         *"needs_reauth"*"last_polled_at"*) ;;
         *"AND needs_reauth"*) [ -f "$STUB/reauth" ] && echo box@example.test ;;
         *"source='telegram'"*) echo 5 ;;
-        *"triage_status"*|*usage_log*) echo 0 ;;
+        *triage_status*) echo 0 ;;
+        *usage_log*) if [ -f "$STUB/spend" ]; then cat "$STUB/spend"; else echo 0.00; fi ;;
       esac ;;
 esac
 """,
@@ -45,7 +52,8 @@ case "$*" in
 esac
 """,
     "jq": "cat > /dev/null; printf 'gateway 1\\nbot-telegram 1\\n'",
-    "df": r"""printf 'H\n/dev/x 100000000 40000000 60000000 40%% /\n'""",
+    "df": r"""[ -f "$STUB/df_broken" ] && exit 1
+printf 'H\n/dev/x 100000000 40000000 60000000 40%% /\n'""",
     "journalctl": ":",
     "logger": ":",
 }
@@ -53,6 +61,7 @@ esac
 
 class Box:
     def __init__(self, tmp: Path) -> None:
+        self.tmp = tmp
         self.stub = tmp / "stub"
         self.state = tmp / "state"
         for directory in (self.stub, self.state, tmp / "migrations"):
@@ -91,7 +100,8 @@ class Box:
                               capture_output=True, text=True, encoding="utf-8",
                               timeout=120, check=False)
         assert done.returncode == 0, done.stderr
-        assert "syntax error" not in done.stderr and "unbound" not in done.stderr, done.stderr
+        for sign in ("syntax error", "unbound", "awk:", "integer", "operand", "command not found"):
+            assert sign not in done.stderr, done.stderr
         return sent.read_text(encoding="utf-8") if sent.exists() else ""
 
 
@@ -138,3 +148,44 @@ def test_refused_telegram_message_is_sent_again(box: Box) -> None:
     assert "box@example.test" in box.run()
     assert (box.state / "gmail_reauth").exists()
     assert box.run() == ""
+
+
+@pytest.mark.parametrize("cap", [None, "", "2.0", '"2.0"\r'])
+def test_spend_is_judged_with_or_without_a_cap_in_env(box: Box, cap: str | None) -> None:
+    """На Linux пустой лимит ронял awk, и расход молча считался нормой."""
+    if cap is not None:
+        with (box.tmp / "env").open("ab") as env_file:
+            env_file.write(f"VERA_DAILY_GLOBAL_CAP_USD={cap}\n".encode())
+    (box.stub / "spend").write_bytes(b"1.90\n")
+    box.seed("llm_cap_warn.streak", 1)
+    assert "из лимита $2.0." in box.run()
+
+
+def test_unreadable_values_are_reported_and_close_nothing(box: Box) -> None:
+    box.flag("garbage")
+    box.flag("df_broken")
+    (box.tmp / "meminfo").write_bytes(b"")
+    with (box.tmp / "env").open("ab") as env_file:
+        env_file.write(b"VERA_DAILY_GLOBAL_CAP_USD=two\n")
+    names = ("disk", "memory", "swap", "telegram", "backlog", "llm")
+    for name in names:
+        box.seed(f"check_{name}.streak", 1)
+    for incident in ("disk_critical", "mem_critical", "telegram_silent", "llm_cap_warn"):
+        box.seed(incident, 1)
+        box.seed(f"{incident}.ok", 5)
+    sent = box.run()
+    for name in names:
+        assert f"office monitor:check_{name}:alert:" in sent
+    assert "owner " not in sent and ":ok:" not in sent
+    assert (box.state / "disk_critical").exists() and (box.state / "llm_cap_warn").exists()
+
+
+def test_failed_query_is_not_an_empty_answer(box: Box) -> None:
+    box.flag("sql_fails")
+    for name in ("gmail_poll", "gmail_auth", "telegram", "backlog", "llm"):
+        box.seed(f"check_{name}.streak", 1)
+    box.seed("gmail_reauth", 1)
+    box.seed("gmail_reauth.ok", 5)
+    sent = box.run()
+    assert sent.count("office monitor:check_") == 5
+    assert (box.state / "gmail_reauth").exists()

@@ -5,6 +5,7 @@ OWNER_TZ="${OWNER_TZ:-Asia/Ho_Chi_Minh}"
 # Сколько Офис может не принимать тревогу, прежде чем о ней узнает владелец:
 # перезапуск бота при выкладке не должен его дёргать.
 OFFICE_GRACE_MIN="${OFFICE_GRACE_MIN:-15}"
+is_int "$OFFICE_GRACE_MIN" || OFFICE_GRACE_MIN=15
 
 # ─── кому какой ключ ────────────────────────────────────────────────────────
 # Владельцу — только то, что без него не решить. Всё, чего здесь нет, и все
@@ -30,9 +31,24 @@ is_night() {
 }
 
 # ─── streak-счётчики ────────────────────────────────────────────────────────
+# Прочитать проверку не вышло — это не «норма»: Офис узнаёт, а значения не
+# участвуют в сравнениях (пустое в (( )) равно нулю, слово роняет set -u).
+readable() {   # имя чего значения… ; не 0 — проверку пропустить
+    local name="$1" what="$2" value
+    shift 2
+    for value; do
+        if ! is_int "$value"; then
+            alert "check_$name" "Монитор не может прочитать ${what}: получено «${value}», проверка пропущена."
+            return 1
+        fi
+    done
+    recover "check_$name" "Монитор снова читает ${what}."
+}
+
 bump() {   # файл счётчика → REPLY = новое значение
     local n=0
     [ -f "$1" ] && read -r n < "$1"
+    is_int "$n" || n=0
     REPLY=$(( n + 1 ))
     echo "$REPLY" > "$1"
 }
@@ -92,6 +108,7 @@ FAILED_KEYS=" "
 mark_undelivered() {   # key msg — время первой неудачи сохраняется
     local f="$STATE_DIR/$1.undelivered" since=""
     [ -f "$f" ] && read -r since < "$f"
+    is_int "$since" || since=""
     printf '%s\n%s\n' "${since:-$EPOCHSECONDS}" "$2" > "$f"
     FAILED_KEYS+="$1 "
 }
@@ -118,6 +135,7 @@ flush_office_fallback() {
     [ -f "$sent" ] && return
     for f in "$STATE_DIR"/*.undelivered; do
         read -r since < "$f"
+        is_int "$since" || since=0
         (( now - since >= OFFICE_GRACE_MIN * 60 )) && aged=1
         body+=$'\n'"— $(tail -n +2 "$f")"
     done
@@ -168,6 +186,7 @@ alert() {
     if [ -f "$state_file" ]; then
         local last
         read -r last < "$state_file"
+        is_int "$last" || last=0
         local diff=$(( (now - last) / 60 ))
         if [ "$diff" -lt "$throttle" ]; then
             logger -t "$LOG_TAG" "ALERT throttled ($key, $diff min ago): $msg"

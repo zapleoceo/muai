@@ -358,3 +358,16 @@ def test_lost_incident_file_never_gives_a_constant_id(tmp_path, left):
     [first] = _ids(tmp_path)
     assert first.split(":")[3].split("-")[0]
     assert (state / "selftest.incident").read_bytes().strip()
+
+
+def test_flapping_notice_waits_until_it_is_sent(tmp_path):
+    """Офис лежит, а проходы уже удачные: запись не забывается и доходит до владельца."""
+    _outage(tmp_path, "..x..", since_min=90)
+    assert _run(tmp_path, ["down", "flush"], office_rc=1) == [ALERT]
+    pending = tmp_path / "state" / "system_flapping.undelivered"
+    assert OWNER in _run(tmp_path, ["up", "flush"], office_rc=1, grace=0)
+    assert pending.exists()
+    _run(tmp_path, ["up"] * 4 + ["flush"], office_rc=1)
+    assert pending.exists()  # отсчёт сброшен, сообщение всё ещё не ушло в Офис
+    assert _run(tmp_path, ["up", "flush"]) == [ALERT]
+    assert not pending.exists()
