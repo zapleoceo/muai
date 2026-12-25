@@ -136,7 +136,10 @@ telegram/slack/trello свои `[:8000]` сохранили: у них до по
   the other letters are saved and the cursor stands still. Attempts repeat after 30, 60, 120, 240 s. After the fifth
   `quarantine_event` writes a stub with the letter's own key: sender, subject, reason, `metadata.quarantine`
   (`reason`, `attempts`, `message_id`), and the cursor moves. An HTTP refusal must also last 6 hours, because it may be
-  an outage. Network errors, 401, 403, 429 and a silent database still back off the whole mailbox. `fault_reason` names
+  an outage. A database fault (`is_database_fault`: connection, lock, timeout) never spends an attempt, the letter only
+  waits; refused data (SQLSTATE 22, 23, 54) does. While a letter waits, the full listing runs when that letter is due, not
+  on every tick; if the stored cursor is absent or expired, history is read from a cursor kept in memory.
+  Network errors, 401, 403, 429 and a silent database still back off the whole mailbox. `fault_reason` names
   only the error type. Find the stubs with `SELECT id, metadata->'quarantine' FROM events WHERE source='gmail' AND metadata ? 'quarantine'`.
 - Charset (2026-12-25, `charset.py`): `decode_text` tries UTF-8, then the charset of the part (`declared_charset`:
   windows-1251, koi8-r, utf-16), then UTF-8 with replacement marks, or cp1251 when the bytes are clearly not UTF-8.

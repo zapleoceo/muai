@@ -121,6 +121,8 @@ class Mailbox:
     reconcile_at: float = 0
     task: asyncio.Task | None = None
     letters: dict[str, BadLetter] = field(default_factory=dict)
+    #: Where to read history from while a letter holds the stored cursor after a full listing.
+    cursor: str = ""
 
 
 async def _access_token(acc: GmailAccountRow, box: Mailbox) -> str:
@@ -142,11 +144,13 @@ class Sync:
     letters: dict[str, BadLetter] = field(default_factory=dict)
     fetched: dict | None = field(default=None, repr=False)
     postponed: str = ""   # why the cursor must stay: a letter still has attempts left
+    seen: set[str] = field(default_factory=set)
 
     async def save_page(self, ids: list[str]) -> bool:
         """Commit each arrival promptly and pace full reads across page boundaries."""
         acc = self.account
         new, _ = await filter_new_ids(ids, MAX_PER_RUN - self.processed, acc.email)
+        self.seen.update(new)
         for mid in new:
             if self.processed >= MAX_PER_RUN:
                 return False
@@ -163,7 +167,7 @@ class Sync:
             except Exception as error:
                 if not is_letter_fault(error):
                     raise
-                # The database answers here, so the failure belongs to this letter alone.
+                # The database answers here, so the mailbox can go on without this letter.
                 if not await still_current(acc):
                     return False
                 await self.set_aside(mid, error)
@@ -227,9 +231,10 @@ class Sync:
 
     async def run(self, box: Mailbox) -> str | None:
         acc = self.account
-        if acc.history_id and acc.last_polled_at:
+        start = box.cursor or (acc.history_id if acc.last_polled_at else None)
+        if start:
             try:
-                async for ids, end in history_pages(self.token, acc.history_id):
+                async for ids, end in history_pages(self.token, start):
                     if not await self.save_page(ids):
                         return None
                     if end is not None:
@@ -237,19 +242,33 @@ class Sync:
                         if monotonic() >= box.reconcile_at:
                             if not await self.reconcile():
                                 return None
-                            if not self.postponed:
-                                box.reconcile_at = monotonic() + 6 * 3600
-                        return None if self.postponed else end
+                            self.after_listing(box, 6 * 3600)
+                        return None if self.held() else end
             except HistoryExpired:
+                box.cursor = ""
                 log.info("Gmail history expired, reconciling account %s", acc.id)
         # Snapshot BEFORE scanning. Changes during pagination will be replayed.
         cursor = await snapshot_id(self.token)
         if not await self.reconcile():
             return None
-        if self.postponed:
+        self.after_listing(box, 300)
+        if self.held():
+            box.cursor = cursor   # in memory only: a restart lists again from the stored cursor
             return None
-        box.reconcile_at = monotonic() + 300
         return cursor
+
+    def held(self) -> bool:
+        """A waiting letter keeps the cursor even when this run has not met it: only a full listing may find it."""
+        if self.letters and not self.postponed:
+            self.postponed = next(iter(self.letters.values())).reason
+        return bool(self.postponed)
+
+    def after_listing(self, box: Mailbox, pause: float) -> None:
+        """The next full listing: when the first waiting letter is due, otherwise after `pause`."""
+        for mid in self.letters.keys() - self.seen:
+            del self.letters[mid]   # no longer in the mailbox
+        due = min((letter.retry_at for letter in self.letters.values()), default=float("inf"))
+        box.reconcile_at = min(due, monotonic() + pause)
 
     async def reconcile(self) -> bool:
         async for ids in list_pages(self.token, build_query(self.account.last_polled_at)):
@@ -274,7 +293,7 @@ async def poll_account(acc: GmailAccountRow, box: Mailbox | None = None) -> int:
     box = box or Mailbox()
     if box.credential != acc.refresh_token_enc:
         box.credential = acc.refresh_token_enc
-        box.access = ""
+        box.access = box.cursor = ""
         box.retry_at = box.failures = box.reconcile_at = 0
     if monotonic() < box.retry_at:
         return 0
@@ -284,6 +303,7 @@ async def poll_account(acc: GmailAccountRow, box: Mailbox | None = None) -> int:
         for attempt in range(2):
             sync.token = await _access_token(acc, box)
             sync.postponed = ""
+            sync.seen.clear()
             try:
                 cursor = await sync.run(box)
                 break
@@ -294,6 +314,8 @@ async def poll_account(acc: GmailAccountRow, box: Mailbox | None = None) -> int:
                 if attempt:
                     raise
         await mark_account_polled(acc, started, cursor=cursor)
+        if cursor is not None:
+            box.cursor = ""
         if sync.postponed:
             await mark_account_failed(acc, sync.postponed, needs_reauth=False)
         box.failures = 0

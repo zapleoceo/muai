@@ -6,6 +6,7 @@ import os
 
 import pytest
 from sqlalchemy import select
+from sqlalchemy.exc import DBAPIError, OperationalError
 from vera_shared.db.models import EventRow
 from vera_shared.ingest.writer import storable
 
@@ -49,6 +50,7 @@ def test_wrong_or_missing_charset_has_a_safe_fallback():
     assert decode_text(TEXT.encode("cp1251"), "x-unknown") == TEXT
     assert decode_text(TEXT.encode() * 9 + b"\xd0") == TEXT * 9 + "\ufffd"
     assert decode_text("日本".encode("iso-2022-jp"), "iso-2022-jp") == "日本"
+    assert decode_text(TEXT.encode("cp1251"), "windows\x001251") == TEXT
     assert decode_text(b"\xff\x00\x81") and "\x00" not in decode_text(b"a\x00b")
 
 
@@ -124,3 +126,76 @@ async def test_google_refusal_is_not_quarantined_quickly(api, sqlite_db, monkeyp
     api.queue = [{"history": [added("a")], "historyId": "105"}, 500]
     await poller.poll_account(row, box)
     assert len(await _rows(sqlite_db)) == 1 and (await reload(sqlite_db, row)).history_id == "105"
+
+
+@pytest.mark.asyncio
+async def test_database_fault_spends_no_attempt(api, sqlite_db, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(quarantine, "FIRST_PAUSE_S", 0.0)
+    real, faults = poller.insert_events, [OperationalError("INSERT", {}, Exception())] * 9 + [ConnectionResetError()]
+
+    async def insert(specs):
+        if specs[0]["source_event_id"].endswith("a") and faults:
+            raise faults.pop()
+        return await real(specs)
+
+    monkeypatch.setattr(poller, "insert_events", insert)
+    row, box = await account(sqlite_db), ready()
+    page = {"history": [added("a", "b")], "historyId": "105"}
+    api.queue = [page, msg("a"), msg("b")]
+    assert await poller.poll_account(row, box) == 1        # соседнее письмо не ждёт
+    while faults:
+        api.queue = [page, msg("a")]
+        await poller.poll_account(row, box)
+        assert box.letters["a"].attempts == 0
+    assert (await reload(sqlite_db, row)).history_id == "100"
+    api.queue = [page, msg("a")]
+    assert await poller.poll_account(row, box) == 1        # база ожила: письмо целиком, не заглушка
+    rows = await _rows(sqlite_db)
+    assert len(rows) == 2 and not any((r.metadata_ or {}).get("quarantine") for r in rows.values())
+    assert (await reload(sqlite_db, row)).history_id == "105"
+
+
+def test_refused_data_is_the_letters_fault():
+    def error(code):
+        orig = Exception()
+        orig.sqlstate = code
+        return DBAPIError("INSERT", {}, orig)
+
+    assert [quarantine.is_database_fault(error(c)) for c in ("22021", "23505", "54000")] == [False] * 3
+    assert [quarantine.is_database_fault(error(c)) for c in ("57P01", "08006", "40P01", None)] == [True] * 4
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stored", ["100", None], ids=["history", "first listing"])
+async def test_waiting_letter_does_not_repeat_the_full_listing(stored, api, sqlite_db, poison, monkeypatch):  # noqa: F811
+    """Письмо находит только полный листинг. Он идёт к сроку письма, а курсор стоит."""
+    clock = [1000.0]
+    monkeypatch.setattr(poller, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(quarantine, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(quarantine, "FIRST_PAUSE_S", 30.0)
+    row, box = await account(sqlite_db, cursor=stored), poller.Mailbox(credential="a")
+    quiet, listing = {"historyId": "105"}, {"messages": [{"id": "bad"}]}
+    api.queue = [quiet, listing, msg("bad")]
+    await poller.poll_account(row, box)
+    for pause in (30, 60, 120, 240):
+        for _ in range(2):
+            clock[0] += 10
+            api.queue = [quiet]                            # только дешёвая история
+            await poller.poll_account(row, box)
+            held = await reload(sqlite_db, row)
+            assert not api.queue and held.history_id == stored and held.last_error == "RecursionError"
+        clock[0] += pause - 20
+        api.queue = [quiet, listing, msg("bad")]
+        await poller.poll_account(row, box)
+        assert not api.queue
+    assert (await reload(sqlite_db, row)).history_id == "105" and len(await _rows(sqlite_db)) == 1
+
+
+@pytest.mark.asyncio
+async def test_letter_gone_from_the_mailbox_releases_the_cursor(api, sqlite_db, poison):  # noqa: F811
+    row, box = await account(sqlite_db), poller.Mailbox(credential="a")
+    api.queue = [{"historyId": "105"}, {"messages": [{"id": "bad"}]}, msg("bad")]
+    await poller.poll_account(row, box)
+    api.queue = [{"historyId": "105"}, {"messages": []}]
+    await poller.poll_account(row, box)
+    assert not box.letters and (await reload(sqlite_db, row)).history_id == "105"

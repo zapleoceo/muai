@@ -21,7 +21,7 @@ def declared_charset(part: dict) -> str:
 def _strict(data: bytes, charset: str) -> str | None:
     try:
         return data.decode(charset)
-    except (LookupError, UnicodeError):
+    except (LookupError, ValueError):   # UnicodeError too; a NUL in the name is a plain ValueError
         return None
 
 
