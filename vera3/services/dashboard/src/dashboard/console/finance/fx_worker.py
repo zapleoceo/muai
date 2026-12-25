@@ -1,7 +1,6 @@
 """По расписанию обновляет текущие курсы."""
 from __future__ import annotations
 
-import asyncio
 import logging
 
 from dashboard.console.finance import fx_days, fx_service, ledger, same_purchase

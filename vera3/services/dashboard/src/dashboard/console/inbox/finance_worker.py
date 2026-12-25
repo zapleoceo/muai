@@ -1,7 +1,6 @@
 """Раз в минуту переносит новые операции Финансов во Входящие, пока включён FINANCE_INBOX=on."""
 from __future__ import annotations
 
-import asyncio
 import logging
 
 from vera_shared.inbox import finance_intake

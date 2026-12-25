@@ -6,7 +6,6 @@ FINANCIER_ENGINE=on — тот же проход вызывает роль дв�
 """
 from __future__ import annotations
 
-import asyncio
 import logging
 from datetime import UTC, date, datetime
 

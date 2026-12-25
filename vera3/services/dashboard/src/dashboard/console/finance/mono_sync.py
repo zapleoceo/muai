@@ -1,7 +1,6 @@
 """One short transaction per reservation and per result. I/O outside transactions."""
 from __future__ import annotations
 
-import asyncio
 import json
 import time
 from contextlib import suppress
