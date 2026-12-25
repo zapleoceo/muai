@@ -136,6 +136,14 @@ async def test_every_pair_of_events_gives_the_same_signals(sqlite_db, monkeypatc
     assert short == whole and len(whole) > 900
 
 
+async def test_a_red_check_of_another_commit_does_not_hide_the_submitted_one(sqlite_db, monkeypatch) -> None:
+    monkeypatch.setattr(pm.pm_review_wait, "engine_on", lambda: True)
+    await store([card("t"), event("t", "qa_submitted", 90, {"sha": SHA}), event("t", "ci_failed", 80, {"sha": SHA}, WORKER),
+                 event("t", "ci_failed", 70, {"sha": OLD_SHA}, WORKER)])
+    async with engine_mod.get_session() as db:
+        assert (await pm._signals(db, "main", ["t"]))["t"][pm.pm_review_wait.RED_CI]
+
+
 async def test_every_three_events_give_the_same_episode(sqlite_db, monkeypatch) -> None:
     """Which block or restart opened the episode, not only whether there is one."""
     rows = await _histories(EPISODE, 3)
@@ -144,11 +152,12 @@ async def test_every_three_events_give_the_same_episode(sqlite_db, monkeypatch) 
 
 
 async def test_the_first_block_after_the_last_restart_opens_the_episode(sqlite_db) -> None:
-    rows = [card("t", status="blocked"), event("t", "blocked", 90), event("t", "resumed", 80), event("t", "blocked", 70),
-            event("t", "blocked", 60), event("t", "released", 50, {"status": "blocked"})]
+    rows = [card("t", status="blocked"), event("t", "claimed", 95), event("t", "blocked", 90), event("t", "resumed", 80),
+            event("t", "blocked", 70), event("t", "blocked", 60), event("t", "released", 50, {"status": "blocked"})]
     await store(rows)
     async with engine_mod.get_session() as db:
-        assert await wd._episodes(db, rows[:1]) == {"t": (3, ago(70))}
+        assert await wd._episodes(db, rows[:1]) == {"t": (4, ago(70))}
+        assert [row.id for row in await db.execute(wd._history("main", ["t"]))] == [3, 4, 5, 6]  # nothing older is read
 
 
 async def test_skipped_cards_are_never_due() -> None:
