@@ -8,19 +8,23 @@ from vera_shared.text_chunks import llm_excerpt
 
 from brain_triage.claim import is_bulk
 from brain_triage.config import BATCH_EVENT_CHARS
+from brain_triage.owner_context import OwnerContext
 
 _PROJECT_ENUM = "|".join(PROJECTS)
 
+# Общий текст для открытого репозитория. Имена близких и рабочие адреса
+# владельца подставляет personalize_prompt() из базы (owner_context.py).
 _TRIAGE_CONTEXT = (
     "Контекст Димы: Branch Director IT STEP Academy Jakarta (апрель 2026, "
     "проект itstep), переезд в Индонезию/виза, совладелец бара Veranda во "
-    "Вьетнаме (проект veranda), жена Маша и дочь Лиза (family), босс "
-    "Дмитрий Егоров (yegorov@itstep.org)."
+    "Вьетнаме (проект veranda), семья (family)."
 )
+_FAMILY_MEMBERS = "семья/родители"
+_FAMILY_RULE = "family — " + _FAMILY_MEMBERS + ";"
 _TRIAGE_RULES = (
     "Правила project: itstep — академия в Джакарте (группы/студенты/"
     "должники/лиды/команда); veranda — бар во Вьетнаме (смены/заказы/"
-    "выручка/поставки); family — Маша/Лиза/родители; personal — личные "
+    "выручка/поставки); " + _FAMILY_RULE + " personal — личные "
     "дела Димы; news — новости/рассылки; other — всё прочее.\n"
     "Правила nature: world_event — факт мира; my_intent — Дима сам "
     "формулирует запрос/идею.\n"
@@ -93,9 +97,27 @@ def _event_block(row: EventRow) -> str:
     )
 
 
-def build_single_prompt(row: EventRow) -> str:
+def _literal(value: str) -> str:
+    # Значения владельца подставляются до .format(): скобки в них — текст, не поля.
+    return value.replace("{", "{{").replace("}", "}}")
+
+
+def personalize_prompt(template: str, owner: OwnerContext | None) -> str:
+    """Общий контекст и состав семьи → значения владельца из базы.
+
+    Меняется только статичная часть шаблона, до подстановки события: текст
+    письма сюда не попадает. Без записи в базе шаблон остаётся общим."""
+    if owner is None:
+        return template
+    return (
+        template.replace(_TRIAGE_CONTEXT, _literal(owner.context), 1)
+        .replace(_FAMILY_RULE, "family — " + _literal(owner.family) + ";", 1)
+    )
+
+
+def build_single_prompt(row: EventRow, owner: OwnerContext | None = None) -> str:
     template = VOICE_TRIAGE_PROMPT_TEMPLATE if row.source == "voice" else TRIAGE_PROMPT_TEMPLATE
-    return template.format(
+    return personalize_prompt(template, owner).format(
         source=row.source,
         account=row.account or "—",
         occurred_at=row.occurred_at.isoformat() if row.occurred_at else "—",
@@ -103,8 +125,9 @@ def build_single_prompt(row: EventRow) -> str:
     )
 
 
-def build_batch_prompt(rows: list[EventRow]) -> str:
+def build_batch_prompt(rows: list[EventRow], owner: OwnerContext | None = None) -> str:
     events_block = "\n\n".join(_event_block(r) for r in rows)
     if all(is_bulk(r) for r in rows):
         events_block = f"{_BULK_NOTE}\n{events_block}"
-    return TRIAGE_BATCH_PROMPT_HEADER.format(n=len(rows), events_block=events_block)
+    header = personalize_prompt(TRIAGE_BATCH_PROMPT_HEADER, owner)
+    return header.format(n=len(rows), events_block=events_block)

@@ -20,6 +20,7 @@ from vera_shared.llm.queue_route import TRIAGE_QUEUE
 from vera_shared.timeutil import utc_naive_now
 
 from brain_triage.claim import is_live
+from brain_triage.owner_context import load_owner_context
 from brain_triage.postprocess import postprocess_triage
 from brain_triage.prompts import build_batch_prompt, build_single_prompt
 from brain_triage.schemas import TRIAGE_BATCH_JSON_SCHEMA, TRIAGE_JSON_SCHEMA
@@ -63,7 +64,7 @@ def _parse_json_object(response_text: str) -> dict[str, Any]:
 
 async def triage_one(event_row: EventRow) -> dict[str, Any] | None:
     """Триаж одного события. Возвращает metadata."""
-    prompt = build_single_prompt(event_row)
+    prompt = build_single_prompt(event_row, await load_owner_context())
 
     response_text, meta = await chat_async(
         messages=[{"role": "user", "content": prompt}],
@@ -104,7 +105,7 @@ async def triage_group_batch(rows: list[EventRow]) -> dict[int, dict[str, Any] |
     """
     if not rows:
         return {}
-    prompt = build_batch_prompt(rows)
+    prompt = build_batch_prompt(rows, await load_owner_context())
 
     response_text, meta = await chat_async(
         messages=[{"role": "user", "content": prompt}],

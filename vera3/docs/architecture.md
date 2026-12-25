@@ -173,7 +173,8 @@ until 2026-07-11 — split for the same reason as the dashboard above):
 | Module | Owns |
 |---|---|
 | `config.py` | Env-configurable tuning constants (poll/batch/concurrency/pace, group-batch size/char cap, canonical chat_id SQL fragment) |
-| `prompts.py` | Single-event + group-batch prompt templates; `build_single_prompt()` adds the microphone project note for `voice`, `build_batch_prompt()` builds groups; the project enum is built from `vera_shared.projects.rules.PROJECTS` |
+| `prompts.py` | Single-event + group-batch prompt templates; `build_single_prompt()` adds the microphone project note for `voice`, `build_batch_prompt()` builds groups; the project enum is built from `vera_shared.projects.rules.PROJECTS`; `personalize_prompt()` puts the owner's private context from the database into the generic text (see brain.md, «Личный контекст разбора в базе») |
+| `owner_context.py` | `OwnerContext`, `load_owner_context()`/`save_owner_context()`/`parse_owner_context()` — the owner's family names and work addresses for the triage prompt, stored in `console_studio_items` (`triage_owner`/`context`), not in the public code |
 | `schemas.py` | `TRIAGE_JSON_SCHEMA` / `TRIAGE_BATCH_JSON_SCHEMA` (strict json_schema defs) |
 | `postprocess.py` | `NATURE_BY_SOURCE`/`PROJECT_VOCAB`/`postprocess_triage()` — validates the LLM's output against the closed vocab. `PROJECT_VOCAB` is `vera_shared.projects.rules.VALID_PROJECTS` (one project vocabulary for triage, search and the voice route); the project is normalised with `project_key()`. The model's `ready_subtype` is dropped - nothing read it, the `events.ready_subtype` column stays NULL |
 | `claim.py` | `_claim_batch()` (the `FOR UPDATE SKIP LOCKED` query), `chat_kind()`, group-batch chunking |

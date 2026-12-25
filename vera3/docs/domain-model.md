@@ -135,8 +135,8 @@ LLM can no longer silently misclassify a chat as itstep/veranda that
 membership doesn't recognize).
 
 The `account` rule applies to **any** source, not just Gmail. Account values
-don't overlap across sources (`zaporozec_d@itstep.org` for gmail,
-`Sintegrum Team/dimondra` for slack, `userbot` for telegram), so a membership
+don't overlap across sources (a work mailbox `…@itstep.org` for gmail,
+`<workspace>/<user>` for slack, `userbot` for telegram), so a membership
 pattern hits exactly what it was written for.
 
 Slack is covered by an owner's explicit rule: everything in the work workspace

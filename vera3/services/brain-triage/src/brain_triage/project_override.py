@@ -36,8 +36,8 @@ async def apply_project_override(batch_ids: list[int]) -> None:
               AND e.project IS DISTINCT FROM pm.project
         """), {"ids": batch_ids})
         # Аккаунт — ключ на любой источник, не только на почту. Значения по
-        # источникам не пересекаются (`zaporozec_d@itstep.org` у gmail,
-        # `Sintegrum Team/dimondra` у slack, `userbot` у telegram), поэтому
+        # источникам не пересекаются (рабочий ящик `…@itstep.org` у gmail,
+        # `<пространство>/<пользователь>` у slack, `userbot` у telegram), поэтому
         # шаблон membership бьёт ровно туда, куда заведён.
         #
         # Slack сюда попал по прямому правилу владельца: вся переписка в

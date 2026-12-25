@@ -80,6 +80,31 @@ number is lost and the retry makes a second job.
 The order does not bring back free-model quota that a mailing has already spent: on 2026-12-24, 374 Jira letters took
 one `chat:fast` call each within 20 minutes, and live messages that arrived afterwards waited for the keys to recover.
 
+### Личный контекст разбора в базе (2026-12-25)
+
+Репозиторий открытый, поэтому в коде правил разбора (`prompts.py`, `project_override.py`) нет имён близких
+и рабочих адресов. В `_TRIAGE_CONTEXT` и в правиле `family` стоит общий текст. Точные значения владельца хранятся
+в `console_studio_items`, kind=`triage_owner`, id=`context`, body `{"context": …, "family": …}`
+(`brain_triage/owner_context.py`: `OwnerContext`, `load_owner_context`, `save_owner_context`, `parse_owner_context`).
+`triage_one()` и `triage_group_batch()` читают запись на каждый вызов. `personalize_prompt()` подставляет её в
+статичную часть шаблона до подстановки события: текст письма не затрагивается, а фигурные скобки из значений
+остаются текстом. Когда в записи прежние значения, промпт побайтно совпадает с прежним. Без записи разбор идёт
+по общему тексту, в журнал один раз пишется предупреждение. Испорченная запись (нет поля, пустое поле, длиннее
+2000 знаков) вызывает ошибку вызова. Событие тогда уходит на повтор, а не разбирается молча по другому промпту.
+
+Выкладка. До выката на сервере Веры:
+
+1. Сохранить прежний `prompts.py` из истории (коммит до переноса) во временный файл вне репозитория.
+2. `python vera3/scripts/triage_owner_context.py --legacy /tmp/prompts_legacy.py`: скрипт достаёт значения из
+   прежних констант и проверяет, что новый код с ними даёт прежний промпт во всех трёх шаблонах (`legacy: prompt
+   identical`). Он также показывает состояние записи в базе и ищет значения в коде правил (`RULE_FILES`).
+3. Повторить с `--apply`, чтобы записать значения. Затем удалить временный файл.
+4. Без `--legacy` скрипт берёт значения из базы и проверяет, что ни одно имя и ни один адрес оттуда не встречается
+   в коде правил (`rule files clean`; при совпадении код выхода 1).
+
+Скрипт не печатает значения, только состояние и число совпадений. Прошлые версии файлов остаются в истории git.
+Переписывать её можно только по решению владельца.
+
 ## Structured output: json_schema, not json_object
 
 2026-07-02: both `worker.py::triage_one` (workflow=`triage`) and
