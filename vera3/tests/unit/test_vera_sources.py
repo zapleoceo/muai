@@ -11,7 +11,7 @@ CONNECTORS = [
     {"key": "gmail", "title": "Gmail", "state": "partial", "active": 2, "usable": 1,
      "connect": "https://dashboard.invalid/sources/gmail/connect", "disconnect": True},
     {"key": "slack", "title": "Slack", "state": "expired"},
-    {"key": "trello", "title": "Trello", "state": "manual"},
+    {"key": "telegram", "title": "Telegram", "state": "new"},
     {"key": "whatsapp", "title": "WhatsApp", "state": "new"},
     {"key": "zalo", "title": "Zalo", "state": None},
 ]
@@ -29,7 +29,7 @@ async def test_inputs_are_the_connector_list_without_controls(monkeypatch):
     assert rows["listener"]["last_seen"] == "2026-12-17T08:00:00+00:00" and rows["listener"]["id"] == "abc"
     assert rows["gmail"]["connected"] and not rows["gmail"]["broken"]
     assert rows["slack"]["broken"] and not rows["slack"]["connected"]
-    assert not rows["trello"]["connected"] and not rows["trello"]["broken"]
+    assert not rows["telegram"]["connected"] and not rows["telegram"]["broken"]
     assert rows["zalo"]["state"] == "unknown" and rows["zalo"]["broken"]
     assert rows["gmail"]["how"].startswith("OAuth") and rows["zalo"]["how"]
     assert all({"connect", "disconnect", "active", "usable", "model"}.isdisjoint(row) for row in rows.values())

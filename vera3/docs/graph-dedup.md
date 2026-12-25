@@ -2,8 +2,8 @@
 
 ## The problem we had
 
-2499 entity rows, only 2159 distinct names → ~340 duplicates (15 Alex,
-12 Александр, 11 Сергей). 0 relationships. The graph layer existed but
+2499 entity rows, only 2159 distinct names → ~340 duplicates (groups of
+15, 12 and 11 namesakes). 0 relationships. The graph layer existed but
 nothing wrote to it.
 
 Root cause: `entity_sync` upserts by `(source, sender_id)`. One person
@@ -92,7 +92,7 @@ docker compose run --rm --no-deps brain-triage python -m vera_shared.graph.auto_
 Подробности — `api.md`, «Объединение людей».
 
 Name-only merges stay manual: auto-merge would be reckless given name collisions
-("Алексей" the brother vs "Алексей" @mastermiks the colleague).
+("Олег" the brother vs "Олег" the colleague).
 
 ### Relationship extraction — `vera_shared.graph.rel_extract.extract_and_store`
 Called from brain-triage after successful triage, only for events with
@@ -124,9 +124,9 @@ the triage transaction commits.
 ### Validation before write — `vera_shared.graph.rel_validate` (2026-09-13)
 
 Until 2026-09-03 structured calls were served mostly by mistral-small, and
-it wrote a lot of junk that breaks on endpoint types: «Olga Kryachko /
-Sintegrum works_at Olga Kryachko», «Ольга Крячко (JIRA) reports_to Vadim
-Kudryavtsev», «Link works_at OpenRouter, Inc», «OpenRouter Team works_at
+it wrote a lot of junk that breaks on endpoint types: «Olga Smyachko /
+Sintegrum works_at Olga Smyachko», «Ольга Смячко (JIRA) reports_to Vadim
+Rumyantsev», «Link works_at OpenRouter, Inc», «OpenRouter Team works_at
 OpenRouter». Entity types that actually exist in `entities` (prod
 2026-09-13): person 11519, organization 218, supergroup 56, bot 50, group
 44, channel 27 — there is no «place» type.
@@ -150,7 +150,7 @@ to the author, and only an entity has a type. Reasons:
   service word (team, jira, noreply, support, `_bot`...) in either name.
 
 Known limit: a structurally valid but semantically invented edge («Дима
-friend_of Дарья | спасибо, Дарья») still passes — types can't catch it;
+friend_of Инна | спасибо, Инна») still passes — types can't catch it;
 the data gate upstream is what reduces those.
 
 ### Quarantine of old junk — `scripts/quarantine_junk_rels.py`
@@ -197,7 +197,7 @@ accordingly.
 
 ## Honest note on auto-merge
 
-Each "Alex"/"Сергей" duplicate group is N distinct Telegram user_ids, so
+Each same-name duplicate group is N distinct Telegram user_ids, so
 auto-merge by name alone is wrong. UNIQUE(source,sender_id) on aliases
 already prevents the trivial case (same TG-id → same entity row).
 

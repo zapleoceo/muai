@@ -162,7 +162,6 @@ ALLOWED = {
     (SEARCH, "obs"): "execute_tool отдаёт скрытое",
     (SEARCH, "candidate"): "execute_tool отдаёт скрытое",
     (SEARCH, "t.params_schema"): "схема из кода",
-    (SEARCH, "parsed"): "ответ модели на уже скрытый текст",
     (CONSOLE + "employee_tasks.py", "{'role': job.role, 'tools': tools, 'task': job.task}"): "с секретом не идёт",
     (CONSOLE + "department/decision.py", "[payload.get('room'), payload['task_id']]"): "ключ",
     (CONSOLE + "department/decision.py", "parts"): "ключ",

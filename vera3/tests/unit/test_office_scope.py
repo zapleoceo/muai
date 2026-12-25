@@ -91,7 +91,7 @@ CASES = [
     ("responsible Claude / Lamas",
      row(project="Lamas", progress=H, responsible="Claude / Lamas"), True),
     ("human responsible", row(project="SinHRM", progress=H,
-                              responsible="Дмитрий Запорожец — Jira"), False),
+                              responsible="Дмитрий Тестов — Jira"), False),
     ("agent substring not word", row(project="SinHRM", progress=H, holder="dotty"), False),
     ("progress but no agent", row(project="Orchestra", progress=H), False),
     ("agent but no progress", row(project="Orchestra", holder="claude"), False),

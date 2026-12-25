@@ -79,7 +79,7 @@ async def rebuild_links(gs) -> None:
 async def world(sqlite_db):
     gs = sqlite_db
     w = {"gs": gs, "owner": await person("Игорь Тестов", OWNER_TG),
-         "boss": await person("Виктор Кронов", "300"), "lisa": await person("Лиза Ветрова", "200")}
+         "boss": await person("Виктор Кронов", "300"), "sonya": await person("Соня Ветрова", "200")}
     async with gs() as s:
         s.add(PairStatsRow(entity_a=w["owner"], entity_b=w["boss"], dm_msgs=8, dm_days=8, active_days=20))
     for n in range(4):
@@ -132,11 +132,11 @@ async def test_role_is_stored_with_quotes_and_shown_in_the_card(world):
     assert {edge["source"], edge["target"]} == {world["owner"], world["boss"]}
 
 
-async def link_through_lisa(world) -> None:
+async def link_through_sonya(world) -> None:
     """В ядро графа попадают люди с записанными связями: как на проде, где роль из переписки
     стоит между двумя уже известными людьми."""
     for who in (world["owner"], world["boss"]):
-        await repo.upsert_relationship(subject_entity_id=who, object_entity_id=world["lisa"],
+        await repo.upsert_relationship(subject_entity_id=who, object_entity_id=world["sonya"],
                                        predicate="works_with", confidence=0.8)
 
 
@@ -144,7 +144,7 @@ async def test_graph_snapshot_with_a_history_role_keeps_numeric_edge_ends(world)
     """Раньше метка «из переписки» затирала `source` строкой, и граф падал на сравнении str с int."""
     with fake_llm(reply(boss_role())):
         await infer_pair(world["boss"], world["owner"])
-    await link_through_lisa(world)
+    await link_through_sonya(world)
     snap = await graph_snapshot(min_degree=1, limit=300)
     assert snap["edges"], "ребро с ролью из переписки должно попасть в граф"
     for edge in snap["edges"]:
@@ -156,7 +156,7 @@ async def test_console_people_graph_opens_with_a_history_role(world):
     """Прод 19.12: `GET /console/api/vera/people/graph` отвечал 500 из-за такого ребра."""
     with fake_llm(reply(boss_role())):
         await infer_pair(world["boss"], world["owner"])
-    await link_through_lisa(world)
+    await link_through_sonya(world)
     async with client(console_app()) as owner:
         reply_ = await owner.get("/console/api/vera/people/graph", params={"min_degree": 1})
     assert reply_.status_code == 200
@@ -214,7 +214,7 @@ async def test_broker_failure_stores_nothing_and_a_bad_format_pauses_only_that_p
 
 
 async def test_too_little_evidence_is_skipped_without_calling_the_model(sqlite_db):
-    a, b = await person("Игорь Тестов", OWNER_TG), await person("Лиза Ветрова", "200")
+    a, b = await person("Игорь Тестов", OWNER_TG), await person("Соня Ветрова", "200")
     await message(sqlite_db, 1, "привет", chat="200", sender="200", direction="received")
     await rebuild_links(sqlite_db)
     with fake_llm() as llm:
@@ -225,7 +225,7 @@ async def test_too_little_evidence_is_skipped_without_calling_the_model(sqlite_d
 async def test_cycle_judges_owner_pairs_first_and_stops_at_the_first_broker_failure(world):
     other = await person("Олег Громов", "400")
     async with world["gs"]() as s:
-        s.add(PairStatsRow(entity_a=world["lisa"], entity_b=other, dm_msgs=500, active_days=300))
+        s.add(PairStatsRow(entity_a=world["sonya"], entity_b=other, dm_msgs=500, active_days=300))
     with fake_llm(reply(boss_role())) as llm:
         done = await run_cycle(1)
     assert llm.await_count == 1 and [(r.entity_a, r.entity_b) for r in done] == [

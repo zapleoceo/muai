@@ -2,6 +2,9 @@
 from __future__ import annotations
 
 import ast
+import gc
+from collections.abc import Iterator
+from contextlib import contextmanager
 from functools import cache
 from pathlib import Path
 
@@ -11,15 +14,28 @@ READERS = {"on", "mode", "text", "number"}
 PACKAGES = {
     "gateway": ("gateway",), "mcp": ("vera_mcp",), "mcp-hub": ("vera_hub",), "brain-triage": ("brain_triage",),
     "brain-search": ("brain_search",), "bot-telegram": ("bot_telegram",), "ingestor-gmail": ("ingestor_gmail",),
-    "ingestor-telegram": ("ingestor_telegram",), "ingestor-instagram": ("ingestor_instagram",),
-    "ingestor-trello": ("ingestor_trello",), "ingestor-slack": ("ingestor_slack",),
+    "ingestor-telegram": ("ingestor_telegram",),
+    "ingestor-slack": ("ingestor_slack",),
     "ingestor-whatsapp": ("ingestor_whatsapp",), "ingestor-zalo": ("ingestor_zalo",),
     "media-worker": ("media_worker",), "dashboard": ("dashboard",), "dispatcher": ("server_dispatcher",),
     "finance": (),
 }
 
 
+@contextmanager
+def _no_gc() -> Iterator[None]:
+    """Деревья живут до конца: сборщик мусора обходил их снова и снова и занимал большую часть времени разбора."""
+    was = gc.isenabled()
+    gc.disable()
+    try:
+        yield
+    finally:
+        if was:
+            gc.enable()
+
+
 @cache
+@_no_gc()
 def modules() -> dict[str, ast.Module]:
     """Имя модуля → дерево. Сам пакет переключателей не входит: читать окружение можно только ему."""
     found = {}
@@ -32,6 +48,11 @@ def modules() -> dict[str, ast.Module]:
 
 
 @cache
+def _nodes(tree: ast.Module) -> tuple[ast.AST, ...]:
+    return tuple(ast.walk(tree))
+
+
+@cache
 def constants() -> dict[str, dict[str, str]]:
     return {name: {node.targets[0].id: node.value.value for node in tree.body
                    if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name)
@@ -41,7 +62,7 @@ def constants() -> dict[str, dict[str, str]]:
 
 @cache
 def _imported(module: str) -> dict[str, tuple[str, str]]:
-    return {alias.asname or alias.name: (node.module, alias.name) for node in ast.walk(modules()[module])
+    return {alias.asname or alias.name: (node.module, alias.name) for node in _nodes(modules()[module])
             if isinstance(node, ast.ImportFrom) and node.module for alias in node.names}
 
 
@@ -68,7 +89,7 @@ def _is_environ(node: ast.AST, aliases: frozenset[str] = frozenset()) -> bool:
 def aliases(tree: ast.Module) -> frozenset[str]:
     """Другие имена окружения: `from os import getenv as g`, `env = os.environ`, `read = os.environ.get`."""
     found = set()
-    for node in ast.walk(tree):
+    for node in _nodes(tree):
         if isinstance(node, ast.ImportFrom) and node.module == "os":
             found.update(a.asname or a.name for a in node.names if a.name in ("environ", "getenv"))
         elif isinstance(node, ast.Assign) and isinstance(node.value, ast.Attribute) and (
@@ -78,6 +99,7 @@ def aliases(tree: ast.Module) -> frozenset[str]:
 
 
 @cache
+@_no_gc()
 def scan() -> tuple[dict[str, set[tuple[str, str]]], dict[str, set[str]], dict[str, set[str]]]:
     """(чтения через flags: модуль → {(функция, имя)}, прямые чтения окружения, любые обращения по ключу)."""
     through: dict[str, set[tuple[str, str]]] = {}
@@ -85,7 +107,7 @@ def scan() -> tuple[dict[str, set[tuple[str, str]]], dict[str, set[str]], dict[s
     keyed: dict[str, set[str]] = {}
     for module, tree in modules().items():
         known = aliases(tree)
-        for node in ast.walk(tree):
+        for node in _nodes(tree):
             if isinstance(node, ast.Call) and node.args and isinstance(node.func, ast.Name) and node.func.id in known:
                 names = _names(module, node.args[0])
                 direct.setdefault(module, set()).update(names)
@@ -104,6 +126,8 @@ def scan() -> tuple[dict[str, set[tuple[str, str]]], dict[str, set[str]], dict[s
                     continue
             else:
                 continue
+            if not names:
+                continue
             keyed.setdefault(module, set()).update(names)
             if _is_environ(owner, known):
                 direct.setdefault(module, set()).update(names)
@@ -113,7 +137,7 @@ def scan() -> tuple[dict[str, set[tuple[str, str]]], dict[str, set[str]], dict[s
 @cache
 def _imports(module: str) -> frozenset[str]:
     found = set()
-    for node in ast.walk(modules()[module]):
+    for node in _nodes(modules()[module]):
         if isinstance(node, ast.Import):
             found.update(a.name for a in node.names)
         elif isinstance(node, ast.ImportFrom) and node.module and not node.level:

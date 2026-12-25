@@ -64,9 +64,9 @@ def test_truncated_excerpts_do_not_license_absence_or_reversed_causality():
     excerpt = evidence_excerpt("header " + "x" * 4500 + " cause at end", 900)
     assert "cause at end" in excerpt
     assert "middle of stored event omitted" in excerpt
-    prompt = synthesis.build_prompt(question="why", self_ctx="", context=excerpt,
-                                    history_block="", notes="")
-    assert EVIDENCE_RULES in prompt
+    system, user = synthesis.build_prompt(question="why", self_ctx="", context=excerpt,
+                                          history_block="", notes="")
+    assert EVIDENCE_RULES in system["content"] and excerpt in user["content"]
     assert EVIDENCE_RULES in SYSTEM_PROMPT
     assert "идентификаторы аккаунта, платежа и транзакции" in EVIDENCE_RULES
 
@@ -79,21 +79,23 @@ def test_adjacent_login_alert_is_not_a_payment_cause_in_answer_prompts():
         "Advertising paused because the payment was declined. "
         "Account 00000000000000 is an advertising account identifier."
     )
-    prompt = synthesis.build_prompt(
+    system, user = synthesis.build_prompt(
         question="Why were ads paused, and what is the number?",
         self_ctx="", context=context, history_block="", notes="",
     )
-    assert context in prompt
+    assert context in user["content"] and context not in system["content"]
+    prompt = system["content"]
     assert "причиной ограничения платежей или рекламы только при прямом указании в источнике" in prompt
     assert "без собственных догадок" in prompt
     assert "Если попросили гипотезы, отдели их" in prompt
     assert "При расхождении дат укажи часовые пояса" in prompt
     assert EVIDENCE_RULES in SYSTEM_PROMPT
 
-    hypothesis_prompt = synthesis.build_prompt(
+    hypothesis_prompt, _user = synthesis.build_prompt(
         question="What hypotheses could explain these two alerts?",
         self_ctx="", context=context, history_block="", notes="",
     )
+    hypothesis_prompt = hypothesis_prompt["content"]
     assert "отметь как непроверенные и назови недостающие доказательства" in hypothesis_prompt
 
 
@@ -133,7 +135,7 @@ async def test_agent_next_step_receives_tail_of_search_observation(monkeypatch):
 
     result = await agent.run_agent(user_query="Why?", initial_context="",
                                    self_context="", history_block="")
-    next_prompt = chat.call_args_list[1].kwargs["messages"][0]["content"]
+    next_prompt = chat.call_args_list[1].kwargs["messages"][-1]["content"]
     assert result.answer == "ok"
     assert cause in next_prompt
     assert "middle of stored event omitted" in next_prompt
