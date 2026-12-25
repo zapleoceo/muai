@@ -59,21 +59,62 @@ def test_failed_or_empty_copy_leaves_old_mark(tmp_path: Path) -> None:
     marks.mkdir()
     assert _tool(_env(marks), "run", "vera", "db", "--", "cat", stdin=b"old").returncode == 0
     before = (marks / "vera.db.mark").read_text(encoding="utf-8")
-    r = _tool(_env(marks, BACKUP_MARK_NOW=str(NOW + 99)), "run", "vera", "db", "--",
-              "bash", "-c", "echo partial; exit 3")
-    assert r.returncode == 3 and b"partial" in r.stdout
-    r = _tool(_env(marks, BACKUP_MARK_NOW=str(NOW + 99)), "run", "vera", "db", "--", "true")
-    assert r.returncode == 1
+    later = _env(marks, BACKUP_MARK_NOW=str(NOW + 99))
+    r = _tool(later, "run", "vera", "db", "--", "bash", "-c", "echo partial; exit 3")
+    assert r.returncode == 3 and r.stdout == b"partial\n"
+    # Пустую копию команда сочла успешной: код её, отметки нет.
+    assert _tool(later, "run", "vera", "db", "--", "true").returncode == 0
     assert (marks / "vera.db.mark").read_text(encoding="utf-8") == before
     assert sorted(p.name for p in marks.iterdir()) == ["vera.db.mark"]
 
 
-def test_no_mark_dir_does_not_break_copy(tmp_path: Path) -> None:
-    r = _tool(_env(tmp_path / "absent"), "run", "vera", "db", "--", "cat", stdin=b"x")
-    assert r.returncode == 0 and r.stdout == b"x"
-    assert b"WARN" in r.stderr
-    assert not (tmp_path / "absent").exists()
-    assert _tool(_env(tmp_path / "absent"), "check").returncode == 0
+def test_broken_reader_is_not_marked(tmp_path: Path) -> None:
+    marks = tmp_path / "marks"
+    marks.mkdir()
+    r = subprocess.run(
+        ["bash", "-c", 'bash "$0" run vera db -- head -c 5000000 /dev/zero | head -c 10 >/dev/null; '
+                       'exit "${PIPESTATUS[0]}"', str(MARK)],
+        env=_env(marks), capture_output=True, timeout=30)
+    assert r.returncode != 0
+    assert not list(marks.iterdir())
+
+
+@pytest.mark.parametrize("broken", ["no_dir", "bad_name", "dir_is_file", "no_counters", "no_tmp",
+                                    "no_mktemp"])
+def test_mark_failure_never_changes_the_copy(tmp_path: Path, broken: str) -> None:
+    marks, bindir = tmp_path / "marks", tmp_path / "bin"
+    bindir.mkdir()
+    if broken == "dir_is_file":
+        marks.write_text("x")
+    elif broken != "no_dir":
+        marks.mkdir()
+    fakes = {"no_counters": ("sha256sum", "wc"), "no_mktemp": ("mktemp",)}.get(broken, ())
+    for name in fakes:
+        fake = bindir / name
+        fake.write_text("#!/bin/sh\nexit 1\n", newline="\n")
+        fake.chmod(0o755)
+    env = _env(marks, PATH=f"{bindir}{os.pathsep}{os.environ['PATH']}")
+    if broken == "no_tmp":
+        env["TMPDIR"] = str(tmp_path / "absent")
+    payload = b"PGDMP" + bytes(range(256)) * 4000   # больше буфера канала
+    project = "Bad Name" if broken == "bad_name" else "vera"
+    r = _tool(env, "run", project, "db", "--", "cat", stdin=payload)
+    assert r.returncode == 0, r.stderr
+    assert r.stdout == payload
+    r = _tool(env, "run", project, "db", "--", "bash", "-c", "echo part; exit 5")
+    assert r.returncode == 5 and r.stdout == b"part\n"
+    if marks.is_dir():
+        assert bool(list(marks.iterdir())) == (broken == "no_tmp")
+
+
+def test_nothing_is_on_until_expect_list_is_written(tmp_path: Path) -> None:
+    marks = tmp_path / "marks"
+    assert _tool(_env(marks), "check").returncode == 0
+    marks.mkdir()
+    r = _tool(_env(marks), "check")
+    assert r.returncode == 0 and r.stdout == b""
+    (marks / "expect").write_text("\n", newline="\n")
+    assert _tool(_env(marks), "check").returncode == 1
 
 
 def test_check_reports_stale_missing_and_broken(tmp_path: Path) -> None:
@@ -81,8 +122,9 @@ def test_check_reports_stale_missing_and_broken(tmp_path: Path) -> None:
     marks.mkdir()
     copy = tmp_path / "secrets.tar.gz"
     copy.write_bytes(b"secret-archive")
-    expect = "vera.db vera.secrets aibroker.db"
-    env = _env(marks, BACKUP_MARK_EXPECT=expect)
+    expect = marks / "expect"
+    expect.write_text("vera.db vera.secrets\naibroker.db\n", newline="\n")
+    env = _env(marks)
     assert _tool(env, "file", "vera", "secrets", str(copy)).returncode == 0
     assert _tool(env, "run", "vera", "db", "--", "cat", stdin=b"dump").returncode == 0
     (marks / "aibroker.db.mark").write_text("# vera-backup-mark v1\nsize_bytes=x\n")
@@ -93,10 +135,11 @@ def test_check_reports_stale_missing_and_broken(tmp_path: Path) -> None:
     assert "aibroker.db: отметка не читается" in out
     assert "vera.db" not in out and "vera.secrets" not in out
 
-    later = _env(marks, BACKUP_MARK_EXPECT="vera.db", BACKUP_MARK_NOW=str(NOW + 26 * 3600))
+    expect.write_text("vera.db\n", newline="\n")
+    later = _env(marks, BACKUP_MARK_NOW=str(NOW + 26 * 3600))
     assert _tool(later, "check").returncode == 0
-    stale = _env(marks, BACKUP_MARK_EXPECT="vera.db stepan2.db",
-                 BACKUP_MARK_NOW=str(NOW + 27 * 3600))
+    expect.write_text("vera.db stepan2.db\n", newline="\n")
+    stale = _env(marks, BACKUP_MARK_NOW=str(NOW + 27 * 3600))
     out = _tool(stale, "check").stdout.decode()
     assert "vera.db: последней копии 27 ч (порог 26 ч)" in out
     assert "stepan2.db: отметки нет" in out
@@ -121,7 +164,7 @@ def test_monitor_sends_stale_backup_to_office(tmp_path: Path) -> None:
         fake.write_text("#!/bin/bash\n" + body + "\n")
         fake.chmod(0o700)
     env = _env(marks, PATH=f"{bindir}:/usr/bin:/bin", ENV_FILE=str(env_file),
-               STATE_DIR=str(state), CAPTURE=str(sent), BACKUP_MARK_EXPECT="vera.db",
+               STATE_DIR=str(state), CAPTURE=str(sent),
                BACKUP_MARK_TOOL=str(MARK))
 
     def tick(times: int = 1) -> str:
@@ -131,6 +174,8 @@ def test_monitor_sends_stale_backup_to_office(tmp_path: Path) -> None:
                            capture_output=True, timeout=30, check=True)
         return sent.read_text()
 
+    assert tick(2) == ""   # каталог есть, список не записан: монитор молчит
+    (marks / "expect").write_text("vera.db\n", newline="\n")
     out = tick(2)
     assert out.startswith("office Резервные копии несвежие: vera.db: отметки нет")
     assert "owner" not in out

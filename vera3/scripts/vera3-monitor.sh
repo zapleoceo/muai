@@ -465,10 +465,11 @@ fi
 # После каждой копии vera-backup-mark.sh пишет отметку (время, размер, sha256).
 # Отметке больше BACKUP_MARK_MAX_AGE_H часов (26: суточная копия плюс запас),
 # её нет или она битая — тревога backup_stale в Офис (route_of: не владельцу).
-# Каталога отметок нет — проверка ещё не включена установкой, молчим.
+# Включает проверку список $BACKUP_MARK_DIR/expect; выкладка его не создаёт, без него молчим.
 BACKUP_MARK_TOOL="${BACKUP_MARK_TOOL:-$(dirname "$0")/vera-backup-mark.sh}"
 check_backup_freshness() {
     local out
+    [ -e "${BACKUP_MARK_DIR:-/var/lib/vera-backup/marks}/expect" ] || return 0
     if [ ! -f "$BACKUP_MARK_TOOL" ]; then
         alert "backup_stale" "Монитор не может проверить свежесть копий: нет утилиты ${BACKUP_MARK_TOOL}." 360
         return
