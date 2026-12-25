@@ -1,6 +1,6 @@
 .bq-stats { overflow-wrap: anywhere; }
 .bq-wrap { display: flex; flex-direction: column; height: 100%; min-width: 0; color: var(--ink); container-type: inline-size; }
-.bq-bar { display: flex; align-items: center; gap: 10px; padding: 9px 15px; border-bottom: 1px solid var(--separator); }
+.bq-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 9px 15px; border-bottom: 1px solid var(--separator); }
 .bq-bar > svg { flex: none; color: var(--accent); }
 .bq-bar h2 { margin: 0; font-size: var(--fs-l); flex: 1; }
 .bq-status { padding: 0 15px; min-height: 1.4em; font-size: var(--fs-m); }
@@ -38,7 +38,7 @@
 .bq-timeouts { grid-template-columns: repeat(auto-fit, minmax(min(100%, 6rem), 1fr)); }
 .bq-help { margin: 5px 0; font-size: var(--fs-m); }
 .bq-add, .bq-save { justify-self: start; }
-.bq-edit-step > :is(.bq-grip, .bq-del), .bq-bar > .bq-reload { min-width: 40px; min-height: 40px; padding: 0 8px; }
+.bq-edit-step > :is(.bq-grip, .bq-del) { min-width: 40px; min-height: 40px; padding: 0 8px; }
 .bq-edit [hidden] { display: none; }
 .bq-video-state {grid-column:1 / -1; padding:0 6px 4px; color:var(--muted); overflow-wrap:anywhere}
 .bq-grip { display: flex; align-items: center; justify-content: center; gap: 3px; cursor: grab; touch-action: none; }

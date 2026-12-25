@@ -10,14 +10,16 @@ const groups = new Set();
 
 /** Заново прочитать порядок: его поменяли на другом устройстве. */
 export async function reloadArrangement() {
+  // Ответ, прочитанный до нашей новой перестановки, устарел: его порядок не берём.
+  const asked = [...groups].map(group => [group, group.stamp()]);
   let prefs;
   try { ({ prefs } = await api.prefs()); } catch { return; }
-  for (const group of groups) group.adopt(prefs?.[group.name]?.order);
+  for (const [group, stamp] of asked) group.adopt(prefs?.[group.name]?.order, stamp);
 }
 
 /** «Сбросить размеры»: вернуть порядок по умолчанию и убрать настройку. */
-export function resetArrangement(fail) {
-  for (const group of groups) group.reset(fail);
+export function resetArrangement() {
+  for (const group of groups) group.reset();
 }
 
 /**
@@ -29,6 +31,7 @@ export function resetArrangement(fail) {
 export function arrange({ name, container, items, key, handle, halves, fail }) {
   let saved = [];
   let active = null;
+  let changes = 0, writing = 0, queue = Promise.resolve();
 
   /** Ключи в показанном порядке; новых в сохранённом списке ставим на их обычные места. */
   function order() {
@@ -42,6 +45,7 @@ export function arrange({ name, container, items, key, handle, halves, fail }) {
     container.classList.toggle("arranged", saved.length > 0);
     for (const el of items()) el.style.order = saved.length ? String(ids.indexOf(key(el)) + 1) : "";
     fill();
+    reachable();
   }
 
   /** Половинный блок без пары в своей строке растягивается, чтобы не оставалось пустоты. */
@@ -55,8 +59,35 @@ export function arrange({ name, container, items, key, handle, halves, fail }) {
     for (const el of half) el.classList.toggle("alone", tops.filter(top => top === el.offsetTop).length === 1);
   }
 
-  function store(value) {
-    api.setPref(name, value).catch(() => fail?.("Порядок не сохранился."));
+  /** Записи идут по очереди: поздняя не может обогнать раннюю. */
+  function store(value, problem = "Порядок не сохранился.") {
+    changes++;
+    writing++;
+    queue = queue.then(() => api.setPref(name, value)).catch(() => fail?.(problem)).finally(() => writing--);
+  }
+
+  /** Перестановка с клавиатуры: элемент меняется местами с соседним видимым. */
+  function step(el, by) {
+    const shown = items().filter(item => item.getClientRects().length);
+    const ids = order();
+    const row = ids.filter(id => shown.some(item => key(item) === id));
+    const other = row[row.indexOf(key(el)) + by];
+    if (other === undefined) return;
+    const from = ids.indexOf(key(el)), to = ids.indexOf(other);
+    ids.splice(to, 0, ...ids.splice(from, 1));
+    slide(() => { saved = ids; apply(ids); });
+    el.scrollIntoView({ block: "nearest", inline: "nearest" });
+    store({ order: saved });
+  }
+
+  /** Заголовок без своих кнопок тоже должен получать фокус, иначе блок с клавиатуры не взять. */
+  function reachable() {
+    for (const el of items()) {
+      const grip = !handle || el.matches(handle) ? el : el.querySelector(handle);
+      if (!grip) continue;
+      if (!grip.matches("button, summary, [tabindex]")) grip.tabIndex = 0;
+      grip.setAttribute("aria-keyshortcuts", "Control+Shift+ArrowUp Control+Shift+ArrowDown");
+    }
   }
 
   function slide(change, skip) {
@@ -173,18 +204,29 @@ export function arrange({ name, container, items, key, handle, halves, fail }) {
     addEventListener("contextmenu", menu => { if (active.lifted) menu.preventDefault(); }, options);
   });
 
+  container.addEventListener("keydown", pressed => {
+    if (!(pressed.ctrlKey || pressed.metaKey) || !pressed.shiftKey || active) return;
+    const by = { ArrowUp: -1, ArrowLeft: -1, ArrowDown: 1, ArrowRight: 1 }[pressed.key];
+    if (!by || pressed.target.closest(KEEPS_POINTER)) return;
+    const el = items().find(item => item.contains(pressed.target));
+    if (!el || (handle && !el.contains(pressed.target.closest(handle)))) return;
+    pressed.preventDefault();
+    step(el, by);
+  });
+
   const group = {
     name,
-    adopt(next) {
-      if (active) return;
+    stamp: () => changes,
+    adopt(next, stamp) {
+      if (active || writing || stamp !== changes) return;
       saved = Array.isArray(next) ? next.filter(id => typeof id === "string") : [];
       apply();
     },
-    reset(report) {
+    reset() {
       if (!saved.length) return;
       saved = [];
       apply();
-      api.setPref(name, null).catch(() => report?.("Порядок не сбросился."));
+      store(null, "Порядок не сбросился.");
     },
   };
   groups.add(group);

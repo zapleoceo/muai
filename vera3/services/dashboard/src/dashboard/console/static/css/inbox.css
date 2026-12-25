@@ -91,7 +91,7 @@
 .inbox-stage { border-radius:var(--radius-control); padding:2px 7px; font-weight:var(--fw-medium); color:var(--accent); background:color-mix(in srgb,currentColor 9%,transparent) }
 .inbox-stage[data-tone=stop] { color:var(--red) }
 .inbox-stage[data-tone=wait] { color:var(--warning) }
-.inbox-stage[data-tone=until] { color:var(--s4) }
+.inbox-stage[data-tone=until] { color:var(--s4-text) }
 .inbox-stage[data-tone=done],.inbox-stage[data-tone=work] { color:var(--green) }
 .inbox-person, .inbox-problem-owner { font-weight:var(--fw-medium); color:var(--ink) }
 .inbox-problem { font-size:var(--fs-s); line-height:1.4; color:var(--muted) }
