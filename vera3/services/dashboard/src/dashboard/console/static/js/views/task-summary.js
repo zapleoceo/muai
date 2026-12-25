@@ -1,10 +1,10 @@
 /** Верх карточки задачи: только то, из чего можно сделать вывод. Остальное лежит в «Служебном». */
 import { batchText, notStarted } from "../batch-stage.js";
 import { h } from "../dom.js";
-import { aboutExecutor, executorOf, executorPill, humanName, otherResponsible } from "../executor.js";
+import { executorOf, executorPill, otherResponsible } from "../executor.js";
 import { duration, parseUtc, when } from "../format.js";
-import { avatar, ownFace } from "../portraits.js";
-import { agentName, checkpointText, plain, since } from "../ui.js";
+import { avatar, modelOf, ownFace } from "../portraits.js";
+import { actorName, checkpointText, plain, since } from "../ui.js";
 import { estimateFacts, pauseFact, timeBlock } from "./task-estimate.js";
 import { finished, headline, path } from "./task-state.js";
 import { gist, lastDone, lead, repeats } from "./task-words.js";
@@ -68,11 +68,11 @@ function current(who, time) {
     time ? h("small", {}, time) : null);
 }
 
-/** Кто держал карточку раньше. Модель тех дней не записана, поэтому названа только программа. */
+/** Кто держал карточку раньше. Модель тех дней не записана, поэтому словами её нет, а лицо берётся по нынешней модели сессии. */
 function former(span) {
-  const name = humanName(span.name), program = span.agent && agentName(span.agent);
-  return h("div", {class: "task-person", "data-key": span.name}, portrait(ownFace(span.agent)),
-    h("span", {}, h("b", {}, name), h("small", {}, [program !== name && program, worked(span)].filter(Boolean).join(" · "))));
+  const name = actorName({agent: span.agent, session: span.name});
+  return h("div", {class: "task-person", "data-key": span.name}, portrait(ownFace(span.agent), modelOf({agent: span.agent, session: span.name})),
+    h("span", {}, h("b", {}, name), h("small", {}, worked(span))));
 }
 
 function people(card, item) {
@@ -95,7 +95,7 @@ export function serviceFacts(card, item) {
     ["Причина ожидания", item.waiting_until && unseen(card.waiting_reason)],
     ["Причина", unseen(item.attention_reason)],
     ["Последняя запись", unseen(item.progress_text)],
-    ["Отвечает", other && [other.name, aboutExecutor(other)].filter(Boolean).join(" · ")],
+    ["Отвечает", other && [other.name, other.model].filter(Boolean).join(" · ")],
     ["Ответственный", card.responsible || (checkpointText(item) && "Не назначен")],
     ["Следующая проверка", checkpointText(item) && (item.next_checkpoint_at ? when(item.next_checkpoint_at) : "Не назначена")],
     pauseFact(card),

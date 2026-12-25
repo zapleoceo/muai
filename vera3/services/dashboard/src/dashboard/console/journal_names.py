@@ -2,27 +2,21 @@
 from __future__ import annotations
 
 from sqlalchemy import ColumnElement, case, func, literal, or_
+from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.redact_view import redact_view
 
 from dashboard.console.areas import PERSONAL, AreaRules, area_of
 
-# NAMES in static/js/ui.js repeats a part of this: other screens draw it without a server name. A test compares them.
-AGENT_NAMES = {
-    "claude": "Claude", "claude-duet": "Duet", "dot": "Dot", "codex": "Codex", "vera": "Вера", "owner": "Дима",
-    "dispatcher": "Диспетчер", "watchdog": "Сторож", "janitor": "Сторож карточек", "system": "Система", "office_dashboard": "Пульт",
-    "office-qa": "ОТК", "broker-claude": "Claude (брокер)", "broker-codex": "Codex (брокер)",
-}
 _INBOX = "vera-inbox-"
 _INBOX_NAME = "Входящее "
 
 
-def agent_name(agent: str | None) -> str | None:
-    return AGENT_NAMES.get(agent, agent) if agent else None
-
-
-def agents_named(text: str) -> list[str]:
-    return [agent for agent, name in AGENT_NAMES.items() if text.casefold() in name.casefold()]
+def named_like(names: dict[str, str], text: str) -> ColumnElement[bool]:
+    """SQL condition: the name of the one who acted has the text. `names` is the book of names the rows are drawn from."""
+    found = [key for key, name in names.items() if text.casefold() in name.casefold()]
+    key = case((func.coalesce(Event.session, "") == "", Event.agent), else_=Event.agent + "/" + Event.session)
+    return func.lower(key).in_(found)
 
 
 def card_title(task: RoomTaskRow, rules: AreaRules) -> str | None:

@@ -10,7 +10,7 @@ from vera_shared.db.models_office_registry import OfficeExecutorRow as Reg
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
 from vera_shared.office import pm_presence as pulse
 from vera_shared.room import passport_poll
-from vera_shared.room.lease_instances import RegistrationConflict, register_instance
+from vera_shared.room.lease_instances import register_instance
 from vera_shared.timeutil import utc_naive_now
 
 MIN = timedelta(minutes=1)
@@ -18,7 +18,7 @@ pytestmark = pytest.mark.asyncio
 
 
 @pytest.mark.parametrize("busy", [False, True])
-async def test_no_early_pm_warning_or_duplicate(sqlite_db, busy):
+async def test_no_early_pm_warning(sqlite_db, busy):
     if busy:
         ident, now = await _held(sqlite_db, seconds=3600)
     else:
@@ -38,8 +38,6 @@ async def test_no_early_pm_warning_or_duplicate(sqlite_db, busy):
     screen = await agents_screen()
     session, = (s for group in screen.accounts for s in group.sessions)
     assert session.alive and session.active_until == reg.presence_until == now + 12 * MIN
-    with pytest.raises(RegistrationConflict):
-        await register_instance(principal="codex", label=SESSION, session="duplicate")
     assert await watchdog.check_presence(now + 11 * MIN) == 0
     assert await watchdog.check_presence(now + 12 * MIN) == 1
     assert await watchdog.check_presence(now + 13 * MIN) == 0

@@ -191,7 +191,7 @@ async def test_virtual_office_moves_only_on_a_new_journal_entry(served, chromium
         fixtures["new_event"] = {"id": "synthetic-question", "kind": "question", "label": "Вопрос агенту",
                                  "source": {"agent": "claude-duet", "session": "fixture-duet"}, "target": {"agent": "finance"}}
         await refresh.click()
-        await expect(news).to_contain_text("fixture-duet → Финансист: вопрос агенту")
+        await expect(news).to_contain_text("Claude → Финансист: вопрос агенту")
         await expect(office.locator(".vo-sheet[data-talk]")).to_have_count(1)
         await expect(office.locator("[data-seat=finance][data-arrived]")).to_have_count(1)
         await expect(office.locator(".vo-sheet, [data-arrived]")).to_have_count(0)
@@ -236,7 +236,7 @@ async def test_every_open_card_stands_in_one_place(served, chromium):
         for name, number in (("finance", "1"), ("vera", "0"), ("pm", "0"), ("queue", "2"), ("check", "0"), ("release", "0")):
             await expect(_station(office, name).locator("strong")).to_have_text(number)
         await expect(office.locator(".vo-hall h3 strong")).to_have_text("2")
-        await expect(office.locator(".vo-person", has_text="fixture-duet").locator(".vo-person-doing")).to_have_text("DUET_ROW_SENTINEL")
+        await expect(office.locator(".vo-person", has_text="DUET_ROW_SENTINEL").locator(".vo-person-doing")).to_have_text("DUET_ROW_SENTINEL")
         await _station(office, "queue").click()
         panel = office.locator("#vo-dept-detail")
         await expect(panel.locator(".vo-card")).to_have_count(2)
@@ -369,7 +369,7 @@ async def test_virtual_office_shows_card_path_from_its_journal(served, chromium,
 
         await page.route("**/console/api/tasks/main/FIXTURE-DUET", task)
         await page.route("**/console/api/tasks/main/FIXTURE-DUET/origin", origin)
-        await office.locator(".vo-person", has_text="fixture-duet").click()
+        await office.locator(".vo-person", has_text="DUET_ROW_SENTINEL").click()
         panel = office.locator("#vo-dept-detail")
         card = panel.locator(".vo-card")
         await expect(card).to_have_count(1)

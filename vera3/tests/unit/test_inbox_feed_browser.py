@@ -88,7 +88,7 @@ async def test_feed_summary_shows_real_outcomes_in_action_order(served, chromium
     summary = first.locator("summary")
     moment = await page.evaluate("""() => new Date('2026-12-19T08:06:00Z').toLocaleTimeString(
         'ru-RU', { hour: '2-digit', minute: '2-digit' })""")
-    await expect(summary.locator(".feed-summary")).to_have_text("Ошибка при импортеСоздана задача №123Dot" + moment)
+    await expect(summary.locator(".feed-summary")).to_have_text("Ошибка при импортеСоздана задача №123Дот" + moment)
     await expect(summary.locator("time")).to_have_attribute("datetime", "2026-12-19T08:06:00Z")
     await expect(summary).to_have_css("padding-left", "10px")
     await expect(first.get_by_text("2,4 с", exact=True)).to_be_hidden()

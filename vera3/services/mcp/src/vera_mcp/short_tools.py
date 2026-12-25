@@ -32,6 +32,7 @@ from vera_mcp.room_enrollment import (
     RecoveryDigest,
     RecoveryKey,
     room_executor_register,
+    shown,
 )
 from vera_mcp.room_event_tools import room_inbox_event
 from vera_mcp.room_inbox_wait import MAX_WAIT_S, room_inbox_wait
@@ -93,7 +94,7 @@ async def hello(
     recovery_sha256: RecoveryDigest = None, recovery: RecoveryKey = None,
     issue_recovery: bool = False,
 ) -> dict[str, Any]:
-    """Вход в Офис: выдаёт instance, правила и твои карточки. model это точная модель с версией, label имя от владельца, session постоянная метка, при повторном входе передай resume с последним instance, ключ возврата запрашивай через issue_recovery=true, только если есть закрытое хранилище секретов: если instance потерян, передай recovery=<ключ> и прежнюю session без resume."""
+    """Вход в Офис: выдаёт instance, правила и твои карточки. model это точная модель с версией, label коротко по-русски, чем занят (например «Финансы»), имя «Claude, Acer: Финансы» сервер соберёт сам, session постоянная метка, при повторном входе передай resume с последним instance, ключ возврата запрашивай через issue_recovery=true, только если есть закрытое хранилище секретов: если instance потерян, передай recovery=<ключ> и прежнюю session без resume."""
     principal = client_of(ctx)
     known = await _rules_known(principal, resume)
     issued = await room_executor_register(ctx, model=model, label=label, resume=resume, session=session,
@@ -104,7 +105,8 @@ async def hello(
     with privacy.reading_as(await privacy.reader(principal, instance)):
         cards = await own_cards(principal, instance, await session_of(principal, instance))
         passport = await _report_passport(ctx, instance, computer, cards)
-    return {"ok": True, "instance": instance, **filled({"recovery_key": issued.get("recovery_key")}),
+    name = await shown(principal, await session_of(principal, instance), label)
+    return {"ok": True, "instance": instance, "name": name, **filled({"recovery_key": issued.get("recovery_key")}),
             "rules_version": office_rules.VERSION,
             **({} if known else {"rules": office_rules.TEXT}), "my_tasks": [card_line(card) for card in cards],
             **passport, "next": "task_claim по своим карточкам" if cards else new_names(invited("inbox, затем task_next"))}

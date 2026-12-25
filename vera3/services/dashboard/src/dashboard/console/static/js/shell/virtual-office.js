@@ -3,14 +3,13 @@ import { api } from "../api.js";
 import { h } from "../dom.js";
 import { utcMs } from "../format.js";
 import { patchChildren } from "../patch.js";
-import { avatar } from "../portraits.js";
+import { avatar, learnModels } from "../portraits.js";
 import { hubData, overviewData, store } from "../store.js";
-import { agentName } from "../ui.js";
 import { identity } from "../views/agents-participants.js";
 import { cardKey, cardsAt, dataState, mapData, moveTracker, placesOf, seatOf, stationOf, talkTracker } from "./virtual-office-model.js";
 import { cardsPanel } from "./virtual-office-cards.js";
 import { actorLabel, chart, LOAD, loadMark, personFacts, stationFacts, STATIONS, stationName } from "./virtual-office-details.js";
-import { ago, brief, doubtOf, namesOf, officePeople, pulse as activityOf, roleCalls } from "./virtual-office-people.js";
+import { ago, brief, doubtOf, officePeople, pulse as activityOf, roleCalls } from "./virtual-office-people.js";
 import { closedCards, FLOW, flowCards, inboxEntries, inboxList } from "./virtual-office-flow.js";
 import { flights } from "./virtual-office-flight.js";
 import { sceneView } from "./virtual-office-scene.js";
@@ -58,7 +57,6 @@ export function virtualOffice(ctx,visible) {
   let selected=null, returnTo=null, people=[], stations={}, calls={}, events=[], handed=[], lastSeen=null;
   // Источник, который хотя бы раз ответил или сорвался. До этого на его месте заготовка, а не «неизвестно».
   const settled=new Set();
-  let names=new Map();
   let data={}, state, requestRun=0, busy=false, last=-Infinity, activeRequest=null, unsub=null, retry=null;
 
   const collapse=control("Свернуть","collapse",()=>{
@@ -91,7 +89,7 @@ export function virtualOffice(ctx,visible) {
   function settle() {moved.reset();talked.reset();air.stop();}
 
   const personOf=actor=>people.find(p=>identity(p.actor)===identity(actor));
-  const nameOf=actor=>stationOf(actor)?actorLabel(actor):personOf(actor)?.name??names.get(identity(actor))??agentName(actor.agent);
+  const nameOf=actor=>stationOf(actor)?actorLabel(actor):personOf(actor)?.name??actorLabel(actor);
   const seatName=(place,key)=>STATIONS[place]?stationName(place):(holderOf(place,key)?.name??"исполнитель");
   const holderOf=(place,key)=>people.find(p=>PERSON+identity(p.actor)===place)
     ??people.find(p=>p.cards.some(c=>cardKey(c.room,c.id)===key));
@@ -170,7 +168,9 @@ export function virtualOffice(ctx,visible) {
     const now=Date.now(), overview=safeData("overview"), sources=peopleSources(now);
     state=mapData(safeData("board"),safeData("inbox"));
     events=safeData("activity")?.items??null; handed=safeData("activity")?.handoffs??null;
-    calls=roleCalls(overview); names=namesOf(overview);
+    calls=roleCalls(overview);
+    learnModels((overview?.registrations??[]).map(r=>({actor:{agent:r.principal,session:r.session_name},model:r.configured_model})));
+    learnModels(people.map(p=>({actor:p.actor,model:p.model})));
     people=officePeople({board:safeData("board"),agents:safeData("agents"),overview},{now,sources,events:events??[]})
       .filter(p=>!stationOf(p.actor));
     // Ответ реестра меняет строку держателя на строку сессии: участник тот же, панель остаётся на нём.

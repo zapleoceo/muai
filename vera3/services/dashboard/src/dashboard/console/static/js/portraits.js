@@ -11,8 +11,8 @@ export const AGENTS = {
   finance:{name:"Финансист", role:"Разбирает финансовые операции"},
   vera:{name:"Вера", role:"Хранит память и источники"},
   watch:{name:"Сторож", role:"Следит за сроками и проблемными карточками"},
-  duet:{portrait:"mentor", name:"Duet", role:"Сессии Claude Duet"},
-  dot:{portrait:"stik", name:"DOT", role:"Сессии DOT"},
+  duet:{portrait:"mentor", name:"Дуэт", role:"Сессии Дуэта"},
+  dot:{portrait:"stik", name:"Дот", role:"Сессии Дота"},
   secretary:{name:"Секретарь", role:"Разбирает входящие и готовит ответы"},
   translator:{name:"Переводчик", role:"Переводит тексты"},
   transcriber:{name:"Расшифровщик", role:"Распознаёт речь и изображения"},
@@ -23,6 +23,14 @@ export const AGENTS = {
 const OWN = {dot:"dot", duet:"duet", "claude-duet":"duet"};
 /** У сессий DOT и Duet лицо своё при любой модели. */
 export const ownFace = agent => OWN[agent] ?? null;
+
+const models = new Map();
+const sessionOf = ({agent, session}) => JSON.stringify([agent, session]);
+/** Модели сессий называет реестр. Журнал и Гант их не хранят и берут отсюда; о незнакомой сессии ответ null. */
+export function learnModels(seen) {
+  for (const {actor, model} of seen) if (actor.session && model) models.set(sessionOf(actor), model);
+}
+export const modelOf = actor => models.get(sessionOf(actor)) ?? null;
 
 const loaded = new Map();
 const picture = src => h("img", {src, alt:"", draggable:false});

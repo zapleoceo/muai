@@ -2,17 +2,17 @@
  * Архив читается страницами при нажатии кнопки в колонке «Готово». */
 import { api } from "../api.js";
 import { h } from "../dom.js";
-import { humanName } from "../executor.js";
 import { whenFree } from "../keyed.js";
 import { patchChildren } from "../patch.js";
 import { daySla, groupTasks, store, taskKey } from "../store.js";
+import { actorName, agentName } from "../ui.js";
 import { kanbanBoard } from "./kanban.js";
 import { projectFilter } from "./project-filter.js";
 
-/** Кто ведёт карточку: сессия исполнителя, иначе ответственный. Аренда Веры без сессии — это доставка. */
+/** Кто ведёт карточку, по-человечески: исполнитель, иначе ответственный. Аренда Веры без сессии — это доставка. */
 function executorOf({ holder, responsible }) {
-  const held = holder && (holder.agent !== "vera" || holder.session) ? holder.session || holder.agent : "";
-  return held || responsible || "-";
+  const held = holder && (holder.agent !== "vera" || holder.session) ? actorName(holder) : "";
+  return held || (responsible ? agentName(responsible) : "-");
 }
 
 export function tasksView(root, ctx) {
@@ -74,7 +74,7 @@ export function tasksView(root, ctx) {
     for (const item of items) totals.set(executorOf(item), (totals.get(executorOf(item)) || 0) + 1);
     const selected = executor.value;
     if (selected && !totals.has(selected)) totals.set(selected, 0);
-    const name = id => id === "-" ? "Не назначен" : humanName(id);
+    const name = id => id === "-" ? "Не назначен" : id;
     patchChildren(executor, [h("option", {value:""}, "Все исполнители · " + items.length),
       ...[...totals].sort((a, b) => b[1] - a[1]).map(([id, count]) =>
         h("option", {value:id}, name(id) + " · " + count))]);

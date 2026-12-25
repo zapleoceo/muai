@@ -17,7 +17,6 @@ class Availability(BaseModel):
 class ExecutorView(BaseModel):
     """Исполнитель для показа; None означает, что в паспорте этого нет."""
     name: str | None = None
-    place: str | None = None
     model: str | None = None
 
 

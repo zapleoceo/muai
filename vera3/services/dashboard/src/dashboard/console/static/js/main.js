@@ -11,6 +11,7 @@ import { api } from "./api.js";
 import { createLayout } from "./shell/layout.js";
 import { arrange, reloadArrangement } from "./shell/arrange.js";
 import { watchSignOut } from "./signout.js";
+import { refreshNames } from "./names.js";
 import { invalidate, store } from "./store.js";
 import { eventView } from "./views/inbox-message.js";
 import { taskView } from "./views/task.js";
@@ -101,7 +102,7 @@ function badge(state) {
   desk.badge("office", "tasks", asks);
 }
 
-/** Положение окон — на сервере. Не прочиталось за 2 с — стол встаёт по умолчанию, без ошибок. */
+/** Положение окон и имена исполнителей — на сервере. Не прочиталось за 2 с — стол встаёт по умолчанию, без ошибок. */
 const layout = createLayout({
   read: api.prefs,
   write: (value) => api.setPref("windows", value, { keepalive: true }),
@@ -110,7 +111,7 @@ const layout = createLayout({
   fail: toast,
 });
 addEventListener("pagehide", () => { layout.flush(); });
-await Promise.race([layout.load(), new Promise((resolve) => setTimeout(resolve, 2000))]);
+await Promise.race([Promise.all([layout.load(), refreshNames()]), new Promise((resolve) => setTimeout(resolve, 2000))]);
 
 const desk = desktop({
   layout,
@@ -132,7 +133,8 @@ addEventListener("hashchange", () => { if (!location.hash || !route(location.has
 store.subscribe("tasks", badge);
 watchSignOut();
 /** Тема `tasks` (или все темы) — ещё и экраны вне хранилища: сводка, SLA, открытая карточка. */
-startLive((topics) => {
+startLive(async (topics) => {
+  if (topics === null || topics.has("tasks")) await refreshNames();
   const jobs = topics === null ? [store.topic("*")] : [...topics].map(([topic, cursor]) => store.topic(topic, cursor));
   if (topics === null || topics.has("prefs")) jobs.push(layout.remote(), reloadArrangement());
   if (topics === null || topics.has("hub")) {

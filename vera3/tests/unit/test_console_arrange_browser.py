@@ -3,8 +3,7 @@
 from __future__ import annotations
 
 import pytest
-from playwright.async_api import expect
-from test_console_browser import chromium, open_console, served, shot  # noqa: F401
+from test_console_browser import chromium, open_console, playwright, served, shot  # noqa: F401
 
 pytestmark = pytest.mark.asyncio
 DOCK = "() => [...document.querySelectorAll('#dock > button[data-id]')]" \
@@ -76,7 +75,7 @@ async def test_desktop_blocks_are_reordered_and_stay(served, chromium, sqlite_db
     empty = inbox.locator(".feed-empty")
     await empty.evaluate("el => el.scrollIntoView({block: 'center'})")
     # Сцена и вопросы над блоком догружаются и сдвигают его: жать можно, когда место перестало меняться. По центру его не закрывает док.
-    await expect(page.locator(".vo-hall:not([aria-busy])")).to_have_count(1, timeout=15000)
+    await playwright.expect(page.locator(".vo-hall:not([aria-busy])")).to_have_count(1, timeout=15000)
     box, before = await empty.bounding_box(), None
     while box != before:
         await page.wait_for_timeout(400)

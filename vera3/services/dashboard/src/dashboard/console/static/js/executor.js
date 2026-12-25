@@ -1,24 +1,19 @@
 /** Исполнитель карточки: одни и те же слова и одна плашка во всём Пульте. */
 import { notStarted } from "./batch-stage.js";
 import { h } from "./dom.js";
-import { AGENTS, ownFace } from "./portraits.js";
-import { agentName } from "./ui.js";
+import { knownName } from "./names.js";
+import { ownFace } from "./portraits.js";
+import { actorName, agentName } from "./ui.js";
 
 const DISPATCHER = "server_dispatcher", FINAL = ["done", "cancelled"];
 // Владелец и диспетчер не модели: спрашивать у них паспорт незачем.
-const PLAIN = {[DISPATCHER]: AGENTS.dispatcher.name, owner: "Дмитрий", dima: "Дмитрий"};
+const PLAIN = new Set([DISPATCHER, "owner", "dima"]);
 
-// Так же сервер называет брокерного исполнителя в паспорте (executor_passports.py).
-const SERVER_AGENT = "Серверный агент";
-
-/** Имя для человека: без подчёркиваний и служебных меток. */
-export const humanName = (id) => PLAIN[id.toLowerCase()]
-  ?? (/^broker-/i.test(id) ? SERVER_AGENT : agentName(id).replaceAll("_", " "));
-
-function who(id, role, agent, passport, face) {
-  const plain = PLAIN[id.toLowerCase()], name = plain ?? passport?.name ?? humanName(id), program = agent && agentName(agent);
-  return {id, role, agent, face, name, program: passport?.model || program === name ? null : program, place: passport?.place ?? null,
-    model: plain ? null : passport?.model ?? "модель неизвестна"};
+/** Имя из книги, а пока она не прочитана, из паспорта. Место и занятие уже в имени. */
+function who(id, role, holder, passport, face) {
+  const known = knownName(holder?.session ? holder.agent + "/" + holder.session : id);
+  return {id, role, agent: holder?.agent ?? null, face, name: known ?? passport?.name ?? (holder ? actorName(holder) : agentName(id)),
+    model: PLAIN.has(id.toLowerCase()) ? null : passport?.model ?? "модель неизвестна"};
 }
 
 const low = (id) => id?.trim().toLowerCase();
@@ -30,7 +25,7 @@ const heldBy = ({holder}) => holder && (holder.agent !== "vera" || holder.sessio
 /** Один человек за карточкой: держатель, а если её никто не держит, назначенный. */
 export function executorOf(item) {
   const id = heldBy(item), closed = FINAL.includes(item.state);
-  if (id) return who(id, notStarted(item) ? "Назначен" : "Исполнитель", item.holder.agent, item.holder.passport, ownFace(item.holder.agent));
+  if (id) return who(id, notStarted(item) ? "Назначен" : "Исполнитель", item.holder, item.holder.passport, ownFace(item.holder.agent));
   if (!low(item.responsible)) return null;
   if (low(item.responsible) === DISPATCHER) return closed ? null : byName(item, "Исполнителя подбирает");
   return byName(item, closed ? "Исполнитель" : "Назначен");
@@ -42,13 +37,9 @@ export function otherResponsible(item) {
   return id && owner && owner !== low(id) && owner !== DISPATCHER ? byName(item, "Отвечает") : null;
 }
 
-export const aboutExecutor = ({place, program, model}) => [place, program, model].filter(Boolean).join(" · ");
-
-/** Плашка: имя, место и модель. `face` это портрет, если для него есть место. */
-export function executorPill(person, face = null) {
-  const {name} = person, about = aboutExecutor(person);
-  return h("span", {class: "executor-pill"}, face, h("span", {}, h("b", {}, name), about ? " " + about : null));
-}
+/** Плашка: имя и модель. `face` это портрет, если для него есть место. */
+export const executorPill = ({name, model}, face = null) =>
+  h("span", {class: "executor-pill"}, face, h("span", {}, h("b", {}, name), model ? " " + model : null));
 
 /** Роль словом и плашка. */
 export const executorLine = (person) => h("span", {class: "executor-line"}, person.role, " ", executorPill(person));
