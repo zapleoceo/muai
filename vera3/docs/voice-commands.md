@@ -407,7 +407,11 @@ WAV, заголовок `Authorization: Bearer <VOICE_LISTENER_TOKEN>`
 сравнивает через `hmac.compare_digest`; `X-Internal-Secret` на этом пути больше
 не принимается (401). Токен на сервере не задан — 503
 `{"detail":"voice clip upload disabled"}`: fail-closed, без запасного пути через
-внутренний секрет. `POST /v1/voice/command` — по-прежнему `X-Internal-Secret`.
+внутренний секрет. С 25.12.2026 (VOI-11) тот же токен — общий ключ слушателя:
+`POST /v1/voice/command`, `/v1/voice/session` и `/v1/voice/status` принимают его
+как `Authorization: Bearer` (`check_listener_key`), а без этого заголовка —
+прежний `X-Internal-Secret`. Остальные адреса шлюза ключ слушателя не принимают;
+подробности и порядок перехода — [listener.md](listener.md), «Ключ слушателя».
 Токен PUT нужен только для загрузки. Для чтения действуют права вложений Офиса.
 
 | Код | Когда |
