@@ -26,7 +26,7 @@ FLAGS = (
     Flag("CONSOLE_WORK_HOSTS", "text", "", "Рабочие хосты через запятую; пусто — список в коде", OFFICE),
     Flag("PM_ENGINE", "mode", "off", "Кто PM: прежняя очередь, роль движка или доделать начатое",
          ("dashboard", "mcp", "bot-telegram"), ("off", "on", "drain"), until="2027-03-31",
-         gaps={"dispatcher": "меняет только подпись, у кого открытый вопрос; решает владелец"}),
+         gaps={"dispatcher": "сейчас ни на что не влияет: карточку с открытым вопросом диспетчер отсеивает раньше; решает владелец"}),
     Flag("OFFICE_QA_ENGINE", "mode", "off", "ОТК: цикл в mcp, роль движка в dashboard или одна проба",
          ("dashboard", "mcp"), ("off", "on"), pattern=r"\S+@[0-9a-f]{40}", until="2027-03-31"),
     Flag("OFFICE_DISPATCH", "mode", "old", "Диспетчер раундов; new пока останавливает запуск", _BOT,
