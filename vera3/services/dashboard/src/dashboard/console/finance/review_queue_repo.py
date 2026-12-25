@@ -14,18 +14,20 @@ from dashboard.console.finance import sources
 
 
 async def documents_mark(kinds: Iterable[str]) -> str:
-    """Документы Финансов не всегда несут номер правки, поэтому отпечаток берётся со всего содержания."""
-    stmt = select(Item.kind, Item.id, cast(Item.body, String)).where(Item.kind.in_(sorted(kinds))).order_by(Item.kind, Item.id)
+    """Документы Финансов не всегда несут номер правки. Любую правку строки в Postgres выдаёт xmin, в SQLite (тесты) — содержание."""
     async with get_session() as s:
-        found = (await s.execute(stmt)).all()
+        postgres = s.bind.dialect.name == "postgresql"
+        edits = cast(literal_column("console_studio_items.xmin"), String) if postgres else cast(Item.body, String)
+        found = (await s.execute(select(Item.kind, Item.id, edits).where(
+            Item.kind.in_(sorted(kinds))).order_by(Item.kind, Item.id))).all()
     return hashlib.sha256(repr([tuple(row) for row in found]).encode()).hexdigest()
 
 
 async def letters_mark(left: datetime, right: datetime) -> tuple[str, ...]:
-    """Письма личных источников за срок. В Postgres любую правку строки выдаёт xmin, в SQLite (тесты) — длина текста."""
+    """Письма личных источников с суммой за срок. В Postgres любую правку строки выдаёт xmin, в SQLite (тесты) — длина текста."""
     async with get_session() as s:
         postgres = s.bind.dialect.name == "postgresql"
         edits = cast(cast(literal_column("events.xmin"), String), BigInteger) if postgres else func.length(E.content_text)
         stmt = select(func.count(), func.max(E.id), func.sum(edits)).select_from(E).where(
-            E.triage_status == "done", *sources.permitted(), E.occurred_at >= left, E.occurred_at < right)
+            E.triage_status == "done", *sources.permitted(), E.occurred_at >= left, E.occurred_at < right, sources.with_money())
         return tuple(str(value) for value in (await s.execute(stmt)).one())

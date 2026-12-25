@@ -12,6 +12,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass, replace
 from datetime import date, timedelta
 from decimal import Decimal
+from functools import cached_property
 
 from vera_shared.finance.recipient_name import identifies, recipient
 
@@ -45,9 +46,14 @@ class Move:
     link: Link | None = None
     bank: bool = False  # видна в выписке, а не только записана в журнал или найдена в письме
 
-    @property
+    @cached_property
     def purpose(self) -> str:
         return purpose.of(f"{self.name} {self.topic}")
+
+    @cached_property
+    def group(self) -> str:
+        """Имя, по которому операции складываются в ряд. Пусто, если получатель не назван."""
+        return key(self.name) if identifies(self.name) else ""
 
 
 @dataclass(frozen=True)
@@ -124,7 +130,7 @@ def find(moves: Iterable[Move], today: date) -> list[Series]:
     """Живые ряды: следующая операция ещё впереди или задержалась не больше чем на `LATE`."""
     groups: dict[tuple[str, str, str], list[Move]] = defaultdict(list)
     for move in moves:
-        if move.day <= today and move.amount > 0 and identifies(move.name):
-            groups[key(move.name), move.currency, move.direction].append(move)
+        if move.day <= today and move.amount > 0 and move.group:
+            groups[move.group, move.currency, move.direction].append(move)
     found = [s for group in groups.values() for s in _parts(group) if s.alive(today)]
     return sorted(found, key=lambda s: (s.last.day, s.last.name))

@@ -3,12 +3,12 @@ from datetime import timedelta
 
 import pytest
 import test_console_browser as browser
-from dashboard.console.finance import balances, ledger
+from dashboard.console.finance import balances, fx_repo, ledger
 from dashboard.console.studio_team import state as st
 
 chromium = browser.chromium
 served = browser.served
-NOTHING = "нет подтверждённого остатка"
+NOTHING = "Без подтверждённого остатка: GBP"
 
 
 def ago(n: int) -> str:
@@ -50,14 +50,14 @@ async def test_all_currencies_open_on_one_honest_scale(served, chromium, width):
     try:
         assert await view.get_by_role("group", name="Валюта счетов").count() == 0
         codes = [await k.get_attribute("data-key") for k in await figure.locator(".fin-totals-key").all()]
-        assert codes == ["VND", "USD", "UAH", "EUR", "GBP"]
+        assert codes == ["VND", "USD", "UAH", "EUR"]
         assert "+25 % с" in await key(figure, "VND")
         assert "+20 %" in await key(figure, "USD")
         debt = await key(figure, "UAH")
         assert "+40 %" in debt  # долг уменьшился: линия вверх
         euro = await key(figure, "EUR")
         assert "-50 % с" in euro and "до этого 0" in euro
-        assert NOTHING in await key(figure, "GBP")
+        assert NOTHING in await figure.inner_text()
         # Суммы стоят один раз, в «Текущем балансе»: под графиком только изменение.
         shown = (await figure.inner_text()).replace("\xa0", " ")
         assert "25 000 000" not in shown and "1 200" not in shown and "USD всего" not in shown
@@ -145,6 +145,30 @@ async def test_tooltip_by_mouse_touch_and_keys_and_hidden_currency(served, chrom
         await view.get_by_role("button", name="Таблица и курсы").click()
         table = view.get_by_role("region", name="Остатки по дням таблицей")
         assert await table.locator("tbody tr").count() == 9
+        assert not errors
+    finally:
+        await page.context.close()
+
+
+@pytest.mark.asyncio
+async def test_small_change_does_not_flatten_the_other_lines(served, chromium, monkeypatch):
+    async def lookup(base: str, quote: str) -> dict:
+        return {"base": base, "quote": quote, "rate": {"USD": "1", "EUR": "1.1", "UAH": "0.025"}.get(base), "gap": False, "reason": None,
+                "source": "fixture", "quoted_at": None, "stale": False, "approximate": False}
+
+    monkeypatch.setattr(fx_repo, "lookup", lookup)
+    await put("USD", "Карта A", [(n, str(9000 + n)) for n in range(5)])
+    await put("UAH", "Чёрная", [(4, "400"), (0, "400000")])  # была мелочью, стала деньгами
+    await put("EUR", "Конверт", [(4, "50"), (1, "0")])
+    page, errors, view, figure = await opened(chromium, served)
+    try:
+        euro = figure.locator('.fin-totals-key[data-key="EUR"]')
+        assert await euro.get_attribute("aria-pressed") == "false" and "меньше 1 % всех денег" in await key(figure, "EUR")
+        assert await figure.locator('.fin-totals-key[data-key="UAH"]').get_attribute("aria-pressed") == "true"
+        assert await figure.locator('.fin-lines-path[data-slot="3"]').count() == 0
+        await browser.shot(page, "fin-totals-small")
+        await euro.click()
+        assert await euro.get_attribute("aria-pressed") == "true" and "-100 %" in await key(figure, "EUR")
         assert not errors
     finally:
         await page.context.close()

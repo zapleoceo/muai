@@ -9,6 +9,26 @@ export const day = iso => utc(iso, {day:"numeric", month:"short", year:"numeric"
 export const shortDay = iso => utc(iso, {day:"numeric", month:"short"}).replace(".", "");
 const monthName = (iso, year) => utc(iso, {month:"short", ...(year ? {year:"2-digit"} : {})}).replace(/\.| г\./g, "");
 
+/**
+ * Имя счёта без служебного хвоста: «mono · Мои · 1234 · a1b2c3» → «mono · Мои · 1234». Хвост остаётся, если без него
+ * два счёта назывались бы одинаково. Это только подпись: адресует счёт по-прежнему полное имя.
+ */
+const TAIL = / · [0-9a-f]{6}$/;
+let shared = new Set();
+export function nameAccounts(names) {
+  const seen = new Set();
+  shared = new Set();
+  for (const name of new Set(names.filter(Boolean))) {
+    const plain = name.replace(TAIL, "");
+    if (seen.has(plain)) shared.add(plain);
+    seen.add(plain);
+  }
+}
+export const accountName = name => {
+  const plain = name?.replace(TAIL, "");
+  return shared.has(plain) ? name : plain;
+};
+
 export function svg(tag, props) {
   const el = document.createElementNS("http://www.w3.org/2000/svg", tag);
   for (const [k, v] of Object.entries(props)) el.setAttribute(k, String(v));
