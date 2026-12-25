@@ -1,23 +1,30 @@
 """Факты из события по правилам, без модели и без базы.
 
-Правило пишет только то, что прямо следует из события. Сейчас это решения: их уже назвал разбор входящих,
-а слово о решении есть в самом тексте. Сумма без смысла фактом не становится — такие строки ждут модель.
+Правило пишет только то, что прямо следует из события: решения (их уже назвал разбор входящих, а слово о решении
+есть в самом тексте) и «да/нет» на единственный вопрос. Сумма без смысла фактом не становится — такие строки ждут
+модель. Поменял правило — поменяй `RULE`: по нему проход находит, что разобрать заново.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+import re
+from dataclasses import dataclass, field, replace
 
 from vera_shared.ingest.envelope import message_body
 from vera_shared.knowledge.entity_keys import entity_key, project_topic
 from vera_shared.knowledge.events_view import EventView
 from vera_shared.knowledge.facts import Fact, require_fact
-from vera_shared.knowledge.queue import Mutation
-from vera_shared.knowledge.sift import mentions_decision
+from vera_shared.knowledge.queue import Mutation, SourceRef
+from vera_shared.knowledge.sift import is_yes_no, mentions_decision
+from vera_shared.login_codes import may_hold_code
 from vera_shared.projects.rules import VALID_PROJECTS
 from vera_shared.room.personal import private_project
 
-DECISION = "решение"
+RULE = "rules-1"
+DECISION, ANSWER = "решение", "ответ"
 MAX_VALUE = 500
+MAX_QUESTION = 300
+_QUESTION = re.compile(r"[^.!?\n]*\?+")
+_NO = ("нет", "no")
 #: Не темы: «прочее» и «новости» собирают несвязанное.
 _NOT_TOPICS = frozenset({"other", "news"})
 
@@ -27,14 +34,35 @@ class EventContext:
     """О ком событие: проект и карточка единственного автора. Двух авторов у сообщения не бывает — это ошибка связи."""
     project: str | None = None
     author: int | None = None
+    #: Отметка «личное» во Входящих, в том числе ещё не решённая.
+    personal: bool = False
+
+    @property
+    def private(self) -> bool:
+        return self.personal or private_project(self.project)
 
     @property
     def topic(self) -> str | None:
-        """Рабочий проект, иначе автор. Личные дела — на странице человека, а не «проекта»."""
+        """Рабочий проект, иначе автор. У личного темы нет, поэтому нет и фактов."""
+        if self.private:
+            return None
         name = (self.project or "").strip().casefold()
-        if name in VALID_PROJECTS - _NOT_TOPICS and not private_project(name):
+        if name in VALID_PROJECTS - _NOT_TOPICS:
             return project_topic(name)
         return entity_key(self.author) if self.author else None
+
+
+@dataclass(frozen=True)
+class Question:
+    """Сообщение с вопросом, на которое отвечает событие."""
+    ref: SourceRef
+    text: str = field(repr=False)
+    context: EventContext
+
+
+def numbers(text: str) -> set[str]:
+    """Числа без разделителей тысяч: «1 200 000» и «1200000» — одно число."""
+    return set(re.findall(r"\d+", re.sub(r"(?<=\d)[\s.,](?=\d{3}(?!\d))", "", text)))
 
 
 def body_of(view: EventView) -> str:
@@ -61,14 +89,57 @@ def make_fact(kind: str, attribute: str, value: str, view: EventView, context: E
                 seq=mutation.seq)
 
 
-def rule_facts(view: EventView, context: EventContext, mutation: Mutation) -> list[Fact]:
-    signals = view.triage.get("signals")
-    if context.topic is None or not isinstance(signals, list) or not mentions_decision(body_of(view)):
+def _with_question(context: EventContext, question: Question | None) -> EventContext:
+    return replace(context, personal=True) if question and question.context.private else context
+
+
+def topic_of(context: EventContext, question: Question | None) -> str | None:
+    return _with_question(context, question).topic
+
+
+def kept_out(view: EventView, context: EventContext, question: Question | None = None) -> str | None:
+    """Почему событие не даёт фактов вообще: `personal` или `code`. Вопрос проверяется вместе с ответом."""
+    if _with_question(context, question).private:
+        return "personal"
+    texts = (view.text, view.transcript or "", question.text if question else "")
+    # Вместе: слово «код» может стоять в вопросе, а сам код в ответе.
+    return "code" if may_hold_code("\n".join(texts)) else None
+
+
+def rule_facts(view: EventView, context: EventContext, mutation: Mutation, question: Question | None = None,
+               run_id: int | None = None) -> list[Fact]:
+    """`question` — на что отвечает событие. Личное и коды входа фактов не дают."""
+    if context.topic is None or kept_out(view, context, question):
+        return []
+    found = _decisions(view, context, mutation) or _answer(view, context, mutation, question)
+    asked = question.ref if question else None
+    return [replace(fact, rule=RULE, run_id=run_id, question=asked) for fact in found]
+
+
+def _answer(view: EventView, context: EventContext, mutation: Mutation, question: Question | None) -> list[Fact]:
+    """«Да» на сообщение с двумя вопросами непонятно, к какому относится."""
+    said = body_of(view).strip()
+    asked = [q.strip() for q in _QUESTION.findall(question.text)] if question else []
+    if len(asked) != 1 or not is_yes_no(said):
+        return []
+    word = "нет" if said.casefold().startswith(_NO) else "да"
+    return [make_fact("statement", ANSWER, f"{_tail(asked[0])} — {word}", view, context, mutation)]
+
+
+def _tail(question: str) -> str:
+    """Конец длинного вопроса. Режется по пробелу: от числа не должна остаться его половина."""
+    return question if len(question) <= MAX_QUESTION else "…" + question[-MAX_QUESTION:].partition(" ")[2]
+
+
+def _decisions(view: EventView, context: EventContext, mutation: Mutation) -> list[Fact]:
+    """Изложение пишет разбор входящих, то есть модель: число, которого нет в событии, фактом не станет."""
+    signals, body = view.triage.get("signals"), body_of(view)
+    if not isinstance(signals, list) or not mentions_decision(body):
         return []
     taken: set[str] = set()
     facts = []
     for signal in signals:
-        summary = str(signal.get("summary") or "").strip() if isinstance(signal, dict) else ""
-        if summary and signal.get("type") == "decision":
-            facts.append(make_fact("decision", numbered(DECISION, taken), summary[:MAX_VALUE], view, context, mutation))
+        summary = str(signal.get("summary") or "").strip()[:MAX_VALUE] if isinstance(signal, dict) else ""
+        if summary and signal.get("type") == "decision" and numbers(summary) <= numbers(body):
+            facts.append(make_fact("decision", numbered(DECISION, taken), summary, view, context, mutation))
     return facts

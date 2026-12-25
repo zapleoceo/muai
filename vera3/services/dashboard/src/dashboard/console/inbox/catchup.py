@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import logging
 from datetime import UTC, datetime, timedelta
 
@@ -23,6 +22,7 @@ from dashboard.console.inbox import (
 )
 from dashboard.console.inbox.policy import Row, linked_history, visible, work
 from dashboard.console.studio_team import state as st
+from dashboard.loops import pause
 
 log = logging.getLogger(__name__)
 PAGE = 256
@@ -162,4 +162,4 @@ async def loop() -> None:
         except Exception as exc:
             log.warning("inbox reconciliation unavailable: %s", type(exc).__name__)
         first = False
-        await asyncio.sleep(INTERVAL)
+        await pause(INTERVAL)

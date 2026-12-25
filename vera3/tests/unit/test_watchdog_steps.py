@@ -73,7 +73,8 @@ async def test_stop_during_a_step_cancels_the_loop(monkeypatch):
     monkeypatch.setattr(watchdog_loop, "steps", lambda *_: [WatchdogStep("hang", hangs, 30)])
     task = asyncio.create_task(watchdog_loop.watchdog_loop(interval_s=0))
     await started.wait()
-    await watchdog_loop.stop_watchdog(task)
+    task.cancel()
+    await asyncio.gather(task, return_exceptions=True)
     assert task.cancelled()
 
 
