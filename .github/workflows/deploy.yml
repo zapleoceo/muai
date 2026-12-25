@@ -47,7 +47,8 @@ env:
 jobs:
   # ─── 1. Docs gate ────────────────────────────────────────────────────────
   # Blocks the run if vera3/services or vera3/shared changed without
-  # vera3/docs being updated. Opt-out per commit: `docs-not-needed`.
+  # vera3/docs being updated, or if a new MCP tool, environment variable or table
+  # is not named there. Opt-out per commit: `docs-not-needed`.
   # On master it also asks whether this exact tree already passed the full CI as a
   # release/* pull request. A step, not a job: a skipped job would skip its dependants.
   docs:

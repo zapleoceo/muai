@@ -4,14 +4,19 @@
 """
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 
-from sqlalchemy import and_, or_, select
+from sqlalchemy import and_, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db.models import EventRow
 from vera_shared.ingest.envelope import message_body
-from vera_shared.knowledge.events_view import WITHDRAWN_STATUSES, EventHead, EventView
+from vera_shared.knowledge.event_context import load_contexts
+from vera_shared.knowledge.events_view import WITHDRAWN_STATUSES, EventHead, EventView, event_key
+from vera_shared.knowledge.extraction import EventContext, Question
+from vera_shared.knowledge.intake_repo import load_views
+
+_REPLY = ("reply_to_msg_id", "external_reply", "in_thread", "in_reply_to")
 
 
 def parent_event_id(view: EventView) -> str | None:
@@ -38,3 +43,28 @@ async def answering_rows(s: AsyncSession, views: Iterable[EventHead]) -> frozens
     asked = {(r[0], r[1], r[2]) for r in rows if "?" in message_body(r[3] or "")}
     return frozenset(v.row_id for v in views
                      if (v.source, v.account, parent_event_id(v)) in asked)
+
+
+async def load_questions(s: AsyncSession, views: Iterable[EventView],
+                         is_open: Callable[[str, str], bool]) -> dict[int, Question | None]:
+    """На что отвечает событие: вопрос или None, если исходного сообщения не видно. Не ответов в словаре нет.
+
+    Ветка Slack и письмо-ответ точного исходного сообщения не называют, поэтому у них тоже None."""
+    replies = {v.row_id: event_key(v.source, v.account, parent) if (parent := parent_event_id(v)) else None
+               for v in views if any(v.metadata.get(mark) for mark in _REPLY)}
+    rows = (await s.execute(text(
+        "SELECT event_key, event_row_id, revision FROM knowledge_events WHERE NOT retracted"
+        " AND event_row_id IS NOT NULL AND event_key = ANY(CAST(:keys AS varchar[]))"),
+        {"keys": sorted({key for key in replies.values() if key})})).all()
+    known = {row[0]: (row[1], row[2]) for row in rows}
+    parents = {v.row_id: v for v in await load_views(s, [row[1] for row in rows], is_open) if isinstance(v, EventView)}
+    contexts = await load_contexts(s, parents)
+    found: dict[int, Question | None] = {}
+    for row_id, key in replies.items():
+        parent_row, revision = known.get(key or "", (None, None))
+        parent = parents.get(parent_row) if parent_row else None
+        if parent is None or parent.ref.revision != revision:
+            found[row_id] = None
+        elif "?" in (body := message_body(parent.text)):
+            found[row_id] = Question(parent.ref, body, contexts.get(parent.row_id, EventContext()))
+    return found

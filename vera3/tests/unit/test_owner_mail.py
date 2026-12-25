@@ -14,12 +14,14 @@ from bot_telegram.owner_mail_worker import SharedPause, deliver_due
 from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
+from vera_shared.db.models_inbox import OwnerActionRow
 from vera_shared.db.models_room import (
     RoomTaskEventRow,
     RoomTaskQuestionRow,
     RoomTaskRow,
 )
 from vera_shared.inbox import alarm
+from vera_shared.inbox.owner_actions import RETRO_SOURCE
 from vera_shared.office import owner_task
 from vera_shared.office.intake_common import office_room
 from vera_shared.owner_mail import box, policy
@@ -38,6 +40,7 @@ DAY = datetime(2026, 12, 25, 5)  # noon for the owner
 NIGHT = datetime(2026, 12, 25, 16)  # 23:00 for the owner
 LATE_NIGHT = datetime(2026, 12, 25, 19)  # 02:00 for the owner
 MORNING = datetime(2026, 12, 26, 1)  # 08:00 for the owner
+DIGESTS = [Topic.CLOSURE, Topic.WAITING_CARDS, Topic.INCOMING_DIGEST]
 
 
 async def post(key, topic=Topic.ORDER_DONE, now=DAY, **extra):
@@ -56,11 +59,26 @@ def test_every_topic_has_an_outcome():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("now", [LATE_NIGHT, NIGHT])
-@pytest.mark.parametrize("topic", Topic)
-async def test_ready_mail_of_every_topic_goes_at_any_hour_once(sqlite_db, topic, now):
+@pytest.mark.parametrize("topic", [topic for topic in Topic if topic not in DIGESTS])
+async def test_personal_mail_of_every_topic_goes_at_any_hour_once(sqlite_db, topic, now):
     await post("k", topic, now)
     send = AsyncMock(return_value=1)
     assert await deliver_due(send, now) == 1 and await deliver_due(send, now) == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("topic", DIGESTS)
+async def test_refused_digest_is_repeated_only_in_its_hours(sqlite_db, topic):
+    before = datetime(2026, 12, 25, 14, 59)  # 21:59 for the owner
+    await post("digest", topic, before)
+    refuse = AsyncMock(side_effect=TelegramBadRequest(method=None, message="synthetic"))
+    await deliver_due(refuse, before)
+    await post("alarm", Topic.ALARM, NIGHT)
+    send = AsyncMock(side_effect=[1, 2])
+    for now in (before + timedelta(minutes=21), NIGHT, LATE_NIGHT, MORNING - timedelta(seconds=1)):
+        await deliver_due(send, now)
+    assert refuse.await_count == 1 and [call.args[1] for call in send.await_args_list] == ["alarm"]
+    assert await deliver_due(send, MORNING) == 1 and await deliver_due(send, MORNING) == 0
 
 
 @pytest.mark.parametrize("utc, open_", [
@@ -347,6 +365,68 @@ async def test_question_right_after_the_stop_comes_alone(sqlite_db, monkeypatch)
     assert await office_closures.post_failures(DAY + timedelta(seconds=10), view.failed_html) == 0
 
 
+async def _expected(event, by):
+    async with get_session() as db:
+        db.add(OwnerActionRow(system="google", account="a", action="password_changed", params={}, at=DAY,
+                              source=RETRO_SOURCE, recorded_by=by, confirmed=True, used_event_id=event))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("error, came", [
+    (TimeoutError(), True), (TelegramBadRequest(method=None, message="synthetic"), False),
+    (TelegramRetryAfter(method=None, message="synthetic", retry_after=5), False)])
+async def test_alarm_stops_when_settled_but_a_closed_card_never_hides_what_was_refused(sqlite_db, error, came):
+    """5: marked by the owner, 6: its card is closed, 7: marked by an agent, 8: still open."""
+    async with get_session() as db:
+        for event in (5, 6, 7, 8):
+            await alarm.raise_alarm(db, event, channel=f"Почта {event}", task_id=f"t{event}")
+        db.add(RoomTaskRow(room=office_room(), task_id="t6", title="x", created_by="claude", status="done"))
+    for _ in range(4):
+        assert await alarm.mail_alarm(DAY, lambda found: (found.title, found.title))
+    lost = AsyncMock(side_effect=error)
+    await deliver_due(lost, DAY)
+    assert lost.await_count == 4  # a closed card does not hide the first attempt
+    await _expected(5, "owner")
+    await _expected(7, "pult-mcp")
+    send = AsyncMock(side_effect=[1, 2, 3, 4])
+    later = DAY + timedelta(days=3)
+    await deliver_due(send, later)
+    assert sorted(call.args[1][-7:] for call in send.await_args_list) == [
+        *([] if came else ["Почта 6"]), "Почта 7", "Почта 8"]
+    assert [(await body(f"alarm:{event}"))["state"] for event in (5, 6)] == ["dropped", "dropped" if came else "sent"]
+    left = await alarm.undelivered_alarms(later)
+    assert [(found.event_id, found.may_have_come) for found in left] == ([(6, True)] if came else [])
+    await _expected(6, "owner")
+    assert "html" not in await body("alarm:5") and not await alarm.undelivered_alarms(later)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("came", [True, False])
+async def test_unclear_alarm_of_a_closed_card_is_not_repeated_and_stays_in_the_pult(sqlite_db, came):
+    async with get_session() as db:
+        await alarm.raise_alarm(db, 5, channel="Почта", task_id="t")
+        db.add(RoomTaskRow(room=office_room(), task_id="t", title="x", created_by="claude", status="done"))
+    await alarm.mail_alarm(DAY, lambda found: ("<b>Тревога</b>", "Тревога"))
+    send = AsyncMock(side_effect=TimeoutError)
+    await deliver_due(send, DAY)
+    if came:
+        await _in_chat(90210, DAY + timedelta(seconds=1))
+    for seconds in (2, 62, 64, 9000):
+        await deliver_due(send, DAY + timedelta(seconds=seconds))
+    assert send.await_count == 1
+    assert [found.may_have_come for found in await alarm.undelivered_alarms(DAY + timedelta(seconds=9000))] == (
+        [] if came else [True])
+
+@pytest.mark.asyncio
+async def test_alarm_expected_before_the_first_attempt_is_not_sent(sqlite_db):
+    async with get_session() as db:
+        await alarm.raise_alarm(db, 5, channel="Почта")
+    await alarm.mail_alarm(DAY, lambda found: (found.title, found.title))
+    await _expected(5, "telegram")
+    send = AsyncMock(return_value=1)
+    assert await deliver_due(send, DAY) == 0 and not send.await_count
+
+
 @pytest.mark.asyncio
 async def test_alarm_undelivered_for_a_day_is_shown_in_the_pult_and_still_repeated(sqlite_db):
     async with get_session() as db:
@@ -360,6 +440,6 @@ async def test_alarm_undelivered_for_a_day_is_shown_in_the_pult_and_still_repeat
     assert not await alarm.undelivered_alarms(DAY + MAX_RESULT_AGE - timedelta(seconds=1))
     late = DAY + MAX_RESULT_AGE + timedelta(minutes=5)
     await deliver_due(refuse, late)
-    assert [found.event_id for found in await alarm.undelivered_alarms(late)] == [5]
+    assert [found.event_id for found in await alarm.undelivered_alarms(late)] == [5, 6]
     assert await deliver_due(AsyncMock(side_effect=[1, 2]), late + timedelta(hours=2)) == 2
     assert not await alarm.undelivered_alarms(late + timedelta(hours=2))

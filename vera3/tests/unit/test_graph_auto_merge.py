@@ -400,7 +400,8 @@ async def test_what_the_target_card_got_after_the_merge_stays_with_it():
         s.add(InboxItemRow(source_kind="event", source_ref="2", counterparty_entity_id=keep))
         # Новая версия перенесённого факта: её событие при отмене вернётся прежнему автору.
         await s.execute(text("UPDATE knowledge_facts SET current = false WHERE fact_id = :id"), {"id": fact_id(keep, "e1")})
-        await s.execute(text("INSERT INTO knowledge_facts SELECT fact_id, 2, true, event_key, 'r2', 2, entity_id, attribute,"
+        await s.execute(text("INSERT INTO knowledge_facts (fact_id, version, current, event_key, revision, seq, entity_id,"
+                             " attribute, value, unit, author, status, derived_from) SELECT fact_id, 2, true, event_key, 'r2', 2, entity_id, attribute,"
                              " 'v2', unit, author, status, derived_from FROM knowledge_facts WHERE fact_id = :id"),
                         {"id": fact_id(keep, "e1")})
     await undo(done["audit_id"])

@@ -220,6 +220,7 @@ _MB = 1_000_000
     (lambda: broker_projects.project_options(), 10, 128_000),
     (lambda: broker_projects.project_edit(1, {}), 10, 128_000),
     (lambda: broker_resources.providers(), 10, 2 * _MB),
+    (lambda: broker_resources.subscription_sign_out("owner"), 60, 2 * _MB),
     (lambda: broker_management.broker_projects(), 10, 2 * _MB),
     (lambda: broker_management.broker_usage(Response(), None, None), 10, 2 * _MB),
     (lambda: broker_management.broker_project_limits(

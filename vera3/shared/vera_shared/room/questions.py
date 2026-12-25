@@ -23,6 +23,7 @@ from vera_shared.db.models_room import (
 )
 from vera_shared.inbox.clarification import learn_from_card
 from vera_shared.office.pm_engine import PM, stand_in
+from vera_shared.office.question_matter import MATTERS, named
 from vera_shared.office.question_route import jira_only
 from vera_shared.pult_bridge import VIA_MCP
 from vera_shared.room.answer_requeue import requeue_after_answer
@@ -36,7 +37,9 @@ from vera_shared.room.task_errors import StaleLease
 from vera_shared.room.task_events import record_event
 from vera_shared.room.task_lease import held_row
 from vera_shared.room.task_refs import validate_refs
+from vera_shared.room.task_status import BLOCKED, FINAL_STATUSES, IN_PROGRESS
 from vera_shared.room.task_store import _locked
+from vera_shared.room.transitions import By, move
 from vera_shared.timeutil import utc_naive_now
 from vera_shared.voice_help.attest_state import attestation_for
 
@@ -93,8 +96,12 @@ async def _answers_of(s: AsyncSession, q: RoomTaskQuestionRow) -> list[RoomTaskA
 
 
 async def ask(*, room: str, task_id: str, agent: str, fencing_token: int, question: str,
-              refs: list[dict[str, Any]] | None = None, instance: str | None = None) -> dict[str, Any]:
+              refs: list[dict[str, Any]] | None = None, instance: str | None = None,
+              matter: str | None = None) -> dict[str, Any]:
+    """matter: the kind of a step that needs the owner (`question_matter`)."""
     question = question.strip()
+    if matter is not None and matter not in MATTERS:
+        raise ValueError(f"matter must be one of {', '.join(MATTERS)}")
     if not question or len(question) > MAX_QUESTION_CHARS:
         raise ValueError(f"question must be 1..{MAX_QUESTION_CHARS} characters")
     clean_refs = validate_refs(refs) if refs is not None else None
@@ -113,17 +120,21 @@ async def ask(*, room: str, task_id: str, agent: str, fencing_token: int, questi
             RoomTaskQuestionRow.status.in_(("open", "answered")),
         ).order_by(RoomTaskQuestionRow.qid))
         if existing:
+            if matter and not await named(s, existing):
+                await record_event(s, room=room, task_id=task_id, kind="metadata_updated", agent=agent,
+                                   data={"qid": existing.qid, "matter": matter})
             return question_dict(existing, await _answers_of(s, existing))
         q = RoomTaskQuestionRow(room=room, task_id=task_id, asked_by=agent,
                                 question=question, status="open")
         s.add(q)
         await s.flush()
-        row.status, row.owner, row.updated_at = "blocked", OWNER, utc_naive_now()
+        move(row, BLOCKED, by=By.QUESTION)
+        row.owner, row.updated_at = OWNER, utc_naive_now()
         shown = JIRA_QUESTION if jira_only(row) else question  # the text of a work question stays in its record
         await record_event(s, room=room, task_id=task_id, kind="question", agent=agent,
                            session=row.holder_session, account=row.holder_account,
                            fencing_token=fencing_token, text=shown,
-                           data={"qid": q.qid, "refs": clean_refs,
+                           data={"qid": q.qid, "refs": clean_refs, **({"matter": matter} if matter else {}),
                                  **({"instance_id": row.holder_instance} if row.holder_instance else {})})
         await add_message(s, room=room, message_id=question_message_id(q.qid),
                           from_agent=agent, task_id=task_id, status="question",
@@ -159,7 +170,7 @@ async def _answer_in(s: AsyncSession, room: str, task_id: str, qid: int, text: s
     if q.status not in ("open", "answered"):
         raise QuestionState(f"question {qid} is {q.status}; answers are closed")
     task = await s.get(RoomTaskRow, (room, task_id))
-    if task is not None and task.status in ("done", "cancelled"):
+    if task is not None and task.status in FINAL_STATUSES:
         raise QuestionState(f"task {task_id!r} is {task.status}; answers are closed")
     prior = await _answers_of(s, q)
     instead = stand_in(by)
@@ -197,7 +208,8 @@ async def _close(s: AsyncSession, task: RoomTaskRow, q: RoomTaskQuestionRow, age
                        fencing_token=token, text=text, data=data)
     # S5/S7: статус снимается, только когда исчез ВЕСЬ блок владельца, не один вопрос
     if task.status == "blocked" and not (await owner_block(s, task)).active:
-        task.status, task.owner, task.updated_at = "in_progress", None, utc_naive_now()
+        move(task, IN_PROGRESS, by=By.ANSWER_ACK)
+        task.owner, task.updated_at = None, utc_naive_now()
         await record_event(s, room=q.room, task_id=q.task_id, kind="unblocked", agent=agent,
                            session=task.holder_session, account=task.holder_account,
                            fencing_token=token, data={"qid": q.qid})

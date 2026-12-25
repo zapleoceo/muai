@@ -17,15 +17,18 @@ class FactStatus(StrEnum):
     PROPOSED = "proposed"
     CONFIRMED = "confirmed"
     DISPUTED = "disputed"
+    REJECTED = "rejected"
     SUPERSEDED = "superseded"
     RETRACTED = "retracted"
 
 
 FACT_KINDS = frozenset({"observation", "statement", "measurement", "transaction", "decision", "agreement"})
 _ALLOWED = {
-    FactStatus.PROPOSED: {FactStatus.CONFIRMED, FactStatus.DISPUTED, FactStatus.SUPERSEDED, FactStatus.RETRACTED},
-    FactStatus.CONFIRMED: {FactStatus.DISPUTED, FactStatus.SUPERSEDED, FactStatus.RETRACTED},
-    FactStatus.DISPUTED: {FactStatus.CONFIRMED, FactStatus.SUPERSEDED, FactStatus.RETRACTED},
+    FactStatus.PROPOSED: {FactStatus.CONFIRMED, FactStatus.DISPUTED, FactStatus.REJECTED, FactStatus.SUPERSEDED,
+                          FactStatus.RETRACTED},
+    FactStatus.CONFIRMED: {FactStatus.DISPUTED, FactStatus.REJECTED, FactStatus.SUPERSEDED, FactStatus.RETRACTED},
+    FactStatus.DISPUTED: {FactStatus.CONFIRMED, FactStatus.REJECTED, FactStatus.SUPERSEDED, FactStatus.RETRACTED},
+    FactStatus.REJECTED: {FactStatus.CONFIRMED},
     FactStatus.SUPERSEDED: set(),
     FactStatus.RETRACTED: set(),
 }
@@ -75,6 +78,11 @@ class Fact:
     version: int = 1
     derived_from: tuple[Evidence, ...] = ()
     seq: int = 1
+    #: Каким правилом и в каком запуске прохода получен; у фактов модели пусто.
+    rule: str | None = None
+    run_id: int | None = None
+    #: Вопрос, на который отвечает событие: без него короткий ответ ничего не утверждает.
+    question: SourceRef | None = None
 
     @property
     def fact_id(self) -> str:
