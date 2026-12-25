@@ -45,7 +45,8 @@ def numbers(texts: Iterable[str | None], repo: str | None) -> frozenset[int]:
 
 
 async def _named(room: str, task_id: str) -> tuple[str, frozenset[int]]:
-    """(проект, номера PR, названные живыми агентами после последнего возврата карточки)."""
+    """(проект, номера PR, названные живыми агентами после последнего возврата карточки, кроме PR самой
+    возвращённой сдачи)."""
     ev = RoomTaskEventRow
     async with get_session() as s:
         task = await s.get(RoomTaskRow, (room, task_id))
@@ -60,7 +61,10 @@ async def _named(room: str, task_id: str) -> tuple[str, frozenset[int]]:
         if not past.returned_id and not past.submitted:  # после возврата ссылка карточки уже не препятствие
             texts += [ref.get("ref") for ref in task.refs or [] if "/pull/" in str(ref.get("ref"))]
         project = project_key_or_none(task.project) or ""
-    return project, numbers(texts, github_repos().get(project))
+    repo = github_repos().get(project)
+    # возвращённая сдача — сама доработка: сколько бы о её PR ни писали, он не чужая работа
+    returned = numbers([past.handed.pr], repo) if past.rework and past.handed else frozenset()
+    return project, numbers(texts, repo) - returned
 
 
 async def open_numbers(repo: str, *, transport: httpx.AsyncBaseTransport | None = None,

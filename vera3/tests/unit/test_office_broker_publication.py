@@ -560,15 +560,16 @@ async def test_branch_lookup_needs_a_repo_a_token_and_a_plain_name(github, monke
                                               transport=transport) == "unknown"
 
 
-OLD = {"state": "open", "head": {"ref": "office/vera3/run-4", "repo": {"full_name": "zapleo/muai"}}}
+OLD = {"state": "open", "title": f"office {public_ref('t1')}", "body": None, "head": {"ref": "office/vera3/run-4", "repo": {"full_name": "zapleo/muai"}}}
 
 
-@pytest.mark.parametrize(("old", "closed"), [
-    (OLD, True), ({**OLD, "state": "closed"}, False),
-    ({**OLD, "head": {**OLD["head"], "ref": "claude/fix"}}, False),
-    ({**OLD, "head": {**OLD["head"], "repo": {"full_name": "someone/muai"}}}, False),
+@pytest.mark.parametrize(("old", "closed", "left"), [
+    (OLD, True, None), ({**OLD, "state": "closed"}, False, None),
+    ({**OLD, "title": f"office {public_ref('t2')}"}, False, 8),
+    ({**OLD, "head": {**OLD["head"], "ref": "claude/fix"}}, False, 8),
+    ({**OLD, "head": {**OLD["head"], "repo": {"full_name": "someone/muai"}}}, False, 8),
 ])
-async def test_rework_names_the_previous_pull_request_and_closes_its_own(github, old, closed) -> None:
+async def test_rework_names_the_previous_pull_request_and_closes_its_own(github, old, closed, left) -> None:
     import json
 
     sent: list[tuple] = []
@@ -584,6 +585,7 @@ async def test_rework_names_the_previous_pull_request_and_closes_its_own(github,
                                            "https://github.com/zapleo/muai/pull/8",
                                            transport=httpx.MockTransport(handler))
     assert pr.url == "https://github.com/zapleo/muai/pull/9"
+    assert pr.left_open == left
     assert sent[0][1] == "/pulls" and "доработка #8" in sent[0][2]["body"]
     assert sent[1:] == ([("POST", "/issues/8/comments", {"body": "Заменён на #9."}),
                          ("PATCH", "/pulls/8", {"state": "closed"})] if closed else [])
@@ -600,3 +602,26 @@ async def test_previous_pull_request_stays_when_the_new_one_failed(github) -> No
                                            "https://github.com/zapleo/muai/pull/8",
                                            transport=httpx.MockTransport(handler))
     assert pr.url is None and "PATCH" not in methods
+
+
+async def test_card_says_that_the_previous_pull_request_is_still_open(sqlite_db, env, monkeypatch) -> None:  # noqa: F811
+    async def kept(*_) -> PullRequest:
+        return PullRequest(PR_URL, left_open=8)
+
+    monkeypatch.setattr(broker_runs, "open_pull_request", kept)
+    ex, _ = await _completed(sqlite_db)
+    await ex.pump()
+    assert "Прежний PR #8 остался открытым" in (await _task(sqlite_db)).note
+
+
+async def test_a_refused_close_is_reported(github) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET":
+            return httpx.Response(200, json=OLD if request.url.path.endswith("/pulls/8") else {})
+        return httpx.Response(403 if request.method == "PATCH" else 201,
+                              json={"html_url": "https://github.com/zapleo/muai/pull/9"})
+
+    pr = await broker_pr.open_pull_request({**PUBLISHED, "project_key": "vera3"}, "master", "t1",
+                                           "https://github.com/zapleo/muai/pull/8",
+                                           transport=httpx.MockTransport(handler))
+    assert (pr.url, pr.left_open) == ("https://github.com/zapleo/muai/pull/9", 8)

@@ -40,10 +40,12 @@ LOOKUP_REASONS = frozenset({"github_unavailable", "github_bad_answer", "github_h
 
 @dataclass(frozen=True)
 class PullRequest:
-    """notice — what a person must read before the merge (broker_instructions.py)."""
+    """notice — what a person must read before the merge (broker_instructions.py),
+    left_open — the previous PR that a person has to close."""
     url: str | None
     reason: str | None = None
     notice: str | None = None
+    left_open: int | None = None
 
 
 def github_repos(raw: str | None = None) -> dict[str, str]:
@@ -105,21 +107,28 @@ def _number(url: str | None, repo: str) -> int | None:
     return int(found[2]) if found and found[1].casefold() == repo.casefold() else None
 
 
-async def _close_replaced(client: httpx.AsyncClient, repo: str, project: str, old: int, new: int) -> None:
-    """The new PR is already open, so a failure here only leaves the old one for a person."""
+async def _close_replaced(client: httpx.AsyncClient, repo: str, project: str, task_id: str, old: int,
+                          new: int) -> bool:
+    """False: the previous PR is still open. The new one exists already, so a person closes the old one."""
     try:
         r = await client.get(f"{API}/repos/{repo}/pulls/{old}")
         pull = r.raise_for_status().json()
         head = pull["head"]
-        if (pull["state"] != "open" or (head["repo"] or {}).get("full_name", "").casefold() != repo.casefold()
-                or not re.fullmatch(rf"office/{re.escape(project)}/run-\d+", head["ref"])):
-            return
+        if pull["state"] != "open":
+            return True
+        if ((head["repo"] or {}).get("full_name", "").casefold() != repo.casefold()
+                or not re.fullmatch(rf"office/{re.escape(project)}/run-\d+", head["ref"])
+                or public_ref(task_id) not in f"{pull['title']} {pull.get('body') or ''}"):
+            log.warning("office PR #%s is not a run of this card, left open", old)
+            return False
         r = await client.post(f"{API}/repos/{repo}/issues/{old}/comments", json={"body": f"Заменён на #{new}."})
         r.raise_for_status()
         r = await client.patch(f"{API}/repos/{repo}/pulls/{old}", json={"state": "closed"})
         r.raise_for_status()
     except (httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError) as exc:
         log.warning("office PR #%s replaced by #%s is not closed: %s", old, new, type(exc).__name__)
+        return False
+    return True
 
 
 async def open_pull_request(published: dict, base_branch: str, task_id: str,
@@ -134,7 +143,7 @@ async def open_pull_request(published: dict, base_branch: str, task_id: str,
         return PullRequest(None, "repo_unmapped", UNCHECKED)
     if token is None:
         return PullRequest(None, "token_missing", UNCHECKED)
-    old = _number(replaces, repo)
+    old, left_open = _number(replaces, repo), None
     pr = PullRequest(None, "github_unavailable")
     notice: str | None = UNCHECKED
     try:
@@ -148,11 +157,12 @@ async def open_pull_request(published: dict, base_branch: str, task_id: str,
             if pr.url is None and pr.reason in LOOKUP_REASONS:
                 pr = PullRequest(await _find_open(client, repo, str(branch)), pr.reason)
             new = _number(pr.url, repo)
-            if old is not None and new is not None and old != new:
-                await _close_replaced(client, repo, str(published["project_key"]), old, new)
+            if old is not None and new is not None and old != new and not await _close_replaced(
+                    client, repo, str(published["project_key"]), task_id, old, new):
+                left_open = old
     except (httpx.HTTPError, httpx.InvalidURL, ValueError) as exc:
         log.warning("office PR lookup failed: %s", type(exc).__name__)
     if pr.url:
-        return PullRequest(pr.url, notice=notice)
+        return PullRequest(pr.url, notice=notice, left_open=left_open)
     log.warning("office PR for %s not opened: %s", public_ref(task_id), pr.reason)
     return PullRequest(None, pr.reason, notice)

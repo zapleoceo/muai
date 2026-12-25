@@ -174,6 +174,8 @@ def with_publication(run: ActiveRun, kind: str, note: str) -> str:
     line = publication_line(run.publication, run.pr.url if run.pr else None, reason,
                             run.release_request, run.branch_state,
                             run.pr.notice if run.pr else None)
+    if line and run.pr and run.pr.left_open:
+        line += f". Прежний PR #{run.pr.left_open} остался открытым, закрой его вручную"
     return (f"{line} — {note}" if line else note)[:4000]
 
 
