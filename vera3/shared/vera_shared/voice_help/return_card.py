@@ -6,7 +6,12 @@ from sqlalchemy.orm import aliased
 
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_console import ConsoleStudioItemRow
-from vera_shared.db.models_room import RoomMessageRow, RoomTaskAnswerRow, RoomTaskQuestionRow, RoomTaskRow
+from vera_shared.db.models_room import (
+    RoomMessageRow,
+    RoomTaskAnswerRow,
+    RoomTaskQuestionRow,
+    RoomTaskRow,
+)
 from vera_shared.office import pm_engine, pm_models
 from vera_shared.room.messages import add_message
 from vera_shared.room.owner_block import BY_OWNER, owner_wait, pause_state
