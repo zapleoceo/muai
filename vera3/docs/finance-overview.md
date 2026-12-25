@@ -113,7 +113,7 @@ forecast still reads the current ledger even if nightly materialization is disab
   than inferring execution from the deployment or from the live forecast.
 - `lines` builds the per-account and total runs for the balance chart; `_runs` splits a
   series at every missing day and at estimate boundaries.
-- `posted_operations` materializes settled ledger movements for the overview. `statement_key`
+- `posted` materializes settled ledger movements for the overview. `statement_key`
   provides a stable opaque identity for an account-scoped provider transaction.
   `matches_statement` requires confirmed account, provider proof and matching facts before
   treating a statement line and an existing ledger entry as one operation.
