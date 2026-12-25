@@ -15,7 +15,7 @@ from datetime import datetime, timedelta
 
 from sqlalchemy import text
 
-from vera_shared.db.engine import get_session
+from vera_shared.db.engine import allow_longer, get_session
 from vera_shared.events.visibility import NOT_HIDDEN_SQL
 from vera_shared.money.fact_store import save_facts
 from vera_shared.money.facts import extract_facts
@@ -24,6 +24,9 @@ from vera_shared.projects.source_identity import veranda_mail_pattern, veranda_m
 from vera_shared.timeutil import utc_naive_now
 
 log = logging.getLogger("event-money-backfill")
+
+#: Проход по тексту всех событий, дольше общего срока запроса.
+SCAN_S = 300
 
 
 @dataclass
@@ -64,6 +67,7 @@ async def run(apply: bool, months: int = 12, batch: int = 500, pause: float = 0.
     while limit is None or report.scanned < limit:
         size = batch if limit is None else min(batch, limit - report.scanned)
         async with get_session() as s:
+            await allow_longer(s, statement_s=SCAN_S)
             rows = (await s.execute(sql, {**params, "after": report.last_id, "start": start,
                                           "project": PERSONAL_PROJECT, "lim": size})).all()
             if not rows:

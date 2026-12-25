@@ -71,7 +71,7 @@ export function liveView(root, load, draw) {
       return;
     }
     const background = keepInput && previous !== undefined;
-    const editable = root.matches("[data-view=events], [data-view=sites]");
+    const editable = root.matches("[data-view=sites]");
     if (background && editable && isEditing(root)) return;
     const current = ++sequence;
     opening = board && previous === undefined;

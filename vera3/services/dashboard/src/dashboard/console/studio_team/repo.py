@@ -7,6 +7,7 @@ from sqlalchemy import ColumnElement, func, literal_column, select, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
+from vera_shared.db.engine import allow_longer
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
 from vera_shared.db.models_department import DepartmentRunRow as Run
 from vera_shared.db.models_hub import HubAgentRow, HubCallRow, HubUpstreamRow
@@ -14,6 +15,7 @@ from vera_shared.db.models_hub import HubAgentRow, HubCallRow, HubUpstreamRow
 # BEGIN IMMEDIATE of the old SQLite file serialised every Studio transaction; one advisory key
 # does the same across connections and processes.
 LOCK_KEY = 0x5653_5455_4449_4F
+LOCK_WAIT_S = 60
 FIELDS = frozenset({"at", "agent", "state", "plan"})
 
 
@@ -26,7 +28,9 @@ def field(name: str) -> ColumnElement[Any]:
 
 
 async def lock_all(s: AsyncSession) -> None:
+    """Очередь за замком Студии может быть дольше общего lock_timeout (10 с) — ждём до LOCK_WAIT_S."""
     if s.bind.dialect.name == "postgresql":
+        await allow_longer(s, lock_s=LOCK_WAIT_S)
         await s.execute(text("SELECT pg_advisory_xact_lock(:k)"), {"k": LOCK_KEY})
 
 

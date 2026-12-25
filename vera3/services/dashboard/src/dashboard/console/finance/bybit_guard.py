@@ -10,9 +10,10 @@ from contextlib import asynccontextmanager
 
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
-from vera_shared.db.engine import get_session
+from vera_shared.db.engine import allow_longer, get_session
 
 LOCK_TIMEOUT = "55P03"
+HOLD_IDLE_S = 300  # the read (bybit_sync.CARD_BUDGET) and then the wait for the Studio lock
 
 
 class Busy(RuntimeError):
@@ -30,8 +31,7 @@ async def hold(scope: str, *, wait_s: float = 0) -> AsyncIterator[None]:
         if s.bind.dialect.name == "postgresql":  # unit tests run on SQLite in one process
             key = {"key": lock_key(scope)}
             if wait_s:
-                await s.execute(text("SELECT set_config('lock_timeout', :limit, true)"),
-                                {"limit": f"{int(wait_s * 1000)}ms"})
+                await allow_longer(s, lock_s=wait_s)
                 try:
                     await s.execute(text("SELECT pg_advisory_xact_lock(:key)"), key)
                 except DBAPIError as exc:
@@ -40,4 +40,6 @@ async def hold(scope: str, *, wait_s: float = 0) -> AsyncIterator[None]:
                     raise Busy from None
             elif not await s.scalar(text("SELECT pg_try_advisory_xact_lock(:key)"), key):
                 raise Busy
+            # The reader works in other sessions meanwhile, so this transaction stands idle with the key.
+            await allow_longer(s, idle_s=HOLD_IDLE_S)
         yield

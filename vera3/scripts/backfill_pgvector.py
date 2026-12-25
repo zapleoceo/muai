@@ -17,7 +17,7 @@ import time
 from typing import Any
 
 from sqlalchemy import text
-from vera_shared.db.engine import get_session, init_engine
+from vera_shared.db.engine import allow_longer, get_session, init_engine
 from vera_shared.db.vectors import (
     ANN_INDEX,
     ANN_SETTINGS_SQL,
@@ -35,6 +35,8 @@ log = logging.getLogger("backfill-pgvector")
 #: падает, а достраивает медленнее на диске (NOTICE в логе). Параллельные
 #: воркеры выключены: их граф живёт в /dev/shm (shm_size 256mb).
 INDEX_MEM_MB = 192
+#: Счёт и точный перебор идут по всей таблице векторов.
+SCAN_S = 300
 
 def index_build_statements(dims: int, mem_mb: int) -> list[str]:
     return [
@@ -50,6 +52,7 @@ def recall_at_k(exact: list[int], approx: list[int]) -> float:
 
 async def status(dims: int) -> dict[str, Any]:
     async with get_session() as s:
+        await allow_longer(s, statement_s=SCAN_S)
         total, filled = (await s.execute(text(
             "SELECT COUNT(*), COUNT(embedding_vec) FROM event_embeddings"))).one()
         index = (await s.execute(text("""
@@ -69,6 +72,11 @@ async def build_index(dims: int, mem_mb: int) -> None:
     engine = await init_engine()
     async with engine.connect() as conn:
         await conn.execution_options(isolation_level="AUTOCOMMIT")
+        # Постройка идёт минуты, CONCURRENTLY ждёт старые транзакции: общие сроки
+        # engine (30 с запрос, 10 с замок) снимаем на этом соединении. Оно в AUTOCOMMIT,
+        # SET LOCAL (`allow_longer`) тут не действует — только SET на сессию.
+        await conn.execute(text("SET statement_timeout = 0"))
+        await conn.execute(text("SET lock_timeout = 0"))
         valid = (await conn.execute(text("""
             SELECT i.indisvalid FROM pg_index i
             JOIN pg_class c ON c.oid = i.indexrelid WHERE c.relname = :name
@@ -87,6 +95,7 @@ async def recall(samples: int, oversample: int, dims: int, k: int = 10) -> float
     против точного перебора по всему корпусу. Запросы — векторы случайных
     событий, само событие из обоих ответов исключено."""
     async with get_session() as s:
+        await allow_longer(s, statement_s=SCAN_S)
         queries = (await s.execute(text("""
             SELECT event_id, embedding_vec::text FROM event_embeddings
             WHERE embedding_vec IS NOT NULL ORDER BY random() LIMIT :n
@@ -94,6 +103,7 @@ async def recall(samples: int, oversample: int, dims: int, k: int = 10) -> float
     scores: list[float] = []
     for self_id, q in queries:
         async with get_session() as s:
+            await allow_longer(s, statement_s=SCAN_S)
             exact = list((await s.execute(text(f"""
                 SELECT event_id FROM event_embeddings
                 WHERE embedding_vec IS NOT NULL AND event_id <> :self

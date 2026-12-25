@@ -22,7 +22,7 @@ from sqlalchemy import text
 from telethon import TelegramClient
 from telethon.sessions import StringSession
 from telethon.tl.functions.messages import GetDialogFiltersRequest
-from vera_shared.db.engine import get_session, init_engine
+from vera_shared.db.engine import allow_longer, get_session, init_engine
 from vera_shared.projects.rules import (
     ACCOUNT_RULES, NAME_RULES, OWNER_TG_ID, chat_id_canon_sql, chat_key,
     folder_to_project,
@@ -31,6 +31,10 @@ from vera_shared.projects.rules import (
 logging.basicConfig(level=logging.INFO,
                     format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("sync-projects")
+
+#: Правка и обход событий целиком. Строки, занятые триажем, ждут дольше обычного.
+BULK_STATEMENT_S = 1800
+BULK_LOCK_S = 120
 
 
 async def _upsert_chat(project: str, key: int, label: str | None, source: str) -> None:
@@ -76,6 +80,7 @@ async def sync_name_rules() -> int:
     """Чаты с проектным словом в названии → project_membership(kind=chat)."""
     total = 0
     async with get_session() as s:
+        await allow_longer(s, statement_s=BULK_STATEMENT_S)
         for project, subs in NAME_RULES.items():
             like = " OR ".join([f"LOWER(metadata->>'chat_title') LIKE :s{i}"
                                 for i in range(len(subs))])
@@ -111,6 +116,7 @@ async def sync_accounts() -> None:
 async def assign_events() -> None:
     """events.project ← project_membership (chat + account)."""
     async with get_session() as s:
+        await allow_longer(s, statement_s=BULK_STATEMENT_S, lock_s=BULK_LOCK_S)
         r1 = await s.execute(text(f"""
             UPDATE events e SET project = pm.project
             FROM project_membership pm
@@ -147,6 +153,7 @@ async def derive_people() -> None:
     очистки ложных проектов остались бы устаревшие привязки), потом заново.
     """
     async with get_session() as s:
+        await allow_longer(s, statement_s=BULK_STATEMENT_S)
         await s.execute(text("DELETE FROM project_membership WHERE kind='person'"))
         r = await s.execute(text("""
             INSERT INTO project_membership (project, kind, key, label, source, updated_at)

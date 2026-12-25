@@ -13,7 +13,8 @@ from test_inbox_dispatch import add, event
 from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.telegram_peer import reply_metadata
 
-pytestmark = pytest.mark.asyncio
+# Путь отката: пакетный разбор worker.tick (INBOX_TRIAGE=legacy).
+pytestmark = [pytest.mark.asyncio, pytest.mark.inbox_legacy]
 
 
 def telegram(ident, mid, *, account="userbot", project="personal", **meta):

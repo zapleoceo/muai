@@ -18,6 +18,8 @@ from vera_shared.inbox.clarification import (
 )
 from vera_shared.office.intake_common import office_room
 
+# Путь отката: прежние вопросы владельцу и модель dispatch.decide (INBOX_TRIAGE=legacy).
+pytestmark = pytest.mark.inbox_legacy
 CLEAR = "информация Veranda без задачи"
 UNCLEAR = "информация, но проверь оплату"
 
