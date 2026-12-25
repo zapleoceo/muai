@@ -15,8 +15,10 @@ from vera_shared.office.executors.broker_marks import (
     open_mark,
     submitted_card,
     submitted_model,
+    submitted_rework,
     submitter_of,
 )
+from vera_shared.office.executors.broker_returns import Rework, pickup_returns
 from vera_shared.office.executors.broker_run_state import ModelPick
 from vera_shared.office.full_brief import whole_step
 
@@ -36,7 +38,7 @@ class OfferedTask:
     next_action: str | None = None
     personal: bool | None = None
     #: доработка после проверки: прошлая сдача (broker_returns.PickupReturns.rework_brief)
-    rework: str | None = None
+    rework: Rework | None = None
 
 
 @dataclass(frozen=True)
@@ -44,7 +46,7 @@ class Submission:
     """Незакрытая постановка; run_id нет — ответ брокера не записан.
 
     changed — текст карточки с тех пор правил не Офис; retaken — её брал другой держатель;
-    principal — кто её поставил; pick — с какой моделью."""
+    principal — кто её поставил; pick — с какой моделью; rework — с какой доработкой."""
     state: str
     key: str
     run_id: int | None
@@ -54,6 +56,7 @@ class Submission:
     retaken: bool = False
     principal: str | None = None
     pick: ModelPick | None = None
+    rework: Rework | None = None
 
 
 def card_of(task: OfferedTask) -> dict[str, Any]:
@@ -90,11 +93,13 @@ async def open_submission(s: AsyncSession, task: OfferedTask) -> Submission | No
     card = await submitted_card(s, row)
     submitter = submitter_of(row)
     model = await submitted_model(s, row)
+    rework = await submitted_rework(s, row)
     return Submission(mark["state"], mark["key"], mark.get("run_id"), mark.get("repo"), card,
                       changed=not await _same_text(s, task, card),
                       retaken=bool(mark.get("retaken")) or await _taken_since(s, row),
                       principal=submitter,
-                      pick=ModelPick(**model) if model else None)
+                      pick=ModelPick(**model) if model else None,
+                      rework=Rework(rework["brief"], tuple(rework["remarks"])) if rework else None)
 
 
 async def offered_task(s: AsyncSession, executor_id: str, offer_id: str) -> OfferedTask | None:
@@ -109,4 +114,5 @@ async def offered_task(s: AsyncSession, executor_id: str, offer_id: str) -> Offe
     if row is None:
         return None
     found = OfferedTask(offer_id, *row)
-    return replace(found, next_action=await whole_step(s, found.room, found.task_id, found.next_action))
+    return replace(found, next_action=await whole_step(s, found.room, found.task_id, found.next_action),
+                   rework=(await pickup_returns(s, found.room, found.task_id)).rework_brief())

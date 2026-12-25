@@ -32,11 +32,14 @@ _TEXT = {"submitting": "broker: ставлю прогон", "refused": "broker: 
 
 
 def _handed(run: ActiveRun) -> dict[str, str | None] | None:
-    """Сданная ветка: по ней доработка находит прошлый PR, а ОТК — проверенный SHA."""
-    pub = run.publication
-    if not pub or not pub.get("branch") or pub.get("error_class"):
+    """Что прогон сдал: по ветке доработка находит прошлый PR. Прогон, законченный без правок, тоже
+    сдан. None — прогон сорвался или правки не отправлены."""
+    pub = run.publication or {}
+    if pub.get("error_class"):
         return None
-    return {"branch": str(pub["branch"]), "sha": full_sha(pub),
+    if not pub.get("branch") and (run.outcome is None or run.outcome.kind != "completed"):
+        return None
+    return {"branch": pub.get("branch"), "sha": full_sha(pub),
             "pr": run.pr.url if run.pr else None}
 
 
@@ -50,6 +53,8 @@ async def journal(who: LeaseHolder, run: ActiveRun,
         mark["model"] = asdict(run.pick)
     if state == "submitting":
         mark["card"] = run.card
+        if run.rework:
+            mark["rework"] = asdict(run.rework)
     if state == "settled" and (work := run.work()):
         mark["work"] = work
     if state == "settled" and (handed := _handed(run)):

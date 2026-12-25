@@ -5,12 +5,12 @@
 экземпляру (после перезапуска экземпляр новый) и начинается заново, когда карточку вернул
 человек или владелец закрыл сверенный прогон.
 
-Возврат без временной причины — сдача: серверный исполнитель карточку больше не берёт, пока её не
-вернут на доработку. Доработку открывает отказ ОТК с замечаниями или другой агент, который отпустил
-карточку в очередь с заметкой «На доработку: …» (REWORK_NOTE). Открытая доработка — один прогон на
-всю карточку: сдача любого серверного исполнителя, новая сдача в ОТК или приёмка её закрывают.
-Возврат по квоте, обычное освобождение, смена следующего шага и записи сторожа её не открывают.
-Доработок у карточки не больше REWORK_LIMIT, дальше решает координатор."""
+Сданная работа — ветка серверного исполнителя, сдача в ОТК или ручная проверка, кто бы её ни сдал. Её не
+берёт ни один серверный исполнитель, пока её не вернут на доработку: отказом ОТК с замечаниями, заметкой
+«На доработку: …» другого агента (REWORK_NOTE) или кнопкой человека. Технический отказ ОТК, квота,
+обычное освобождение, смена следующего шага и записи сторожа работу не возвращают.
+Доработку закрывает только новая сдача. Сорванный прогон ничего не сдал: замечания остаются, а сам
+исполнитель ждёт нового возврата. Доработок у карточки не больше REWORK_LIMIT, дальше решает координатор."""
 from __future__ import annotations
 
 import re
@@ -22,7 +22,8 @@ from typing import Any
 from sqlalchemy import and_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from vera_shared.db.models_room import RoomTaskEventRow
+from vera_shared.db.models_office_registry import OfficeExecutorRow
+from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
 from vera_shared.office.dispatch.retry_repo import HUMAN_REOPEN
 from vera_shared.office.executors.broker_marks import BROKER_PREFIX, CHECKED, mark_state
 from vera_shared.room.source_kind import HUMAN, SERVICE
@@ -36,12 +37,18 @@ REWORK_LIMIT = 3
 #: агент сторожа (room/watchdog.py): его записи — не возврат на доработку
 WATCHDOG = "watchdog"
 #: явный признак доработки в начале заметки: «На доработку: …», «Возврат в очередь на доработку …»
-REWORK_NOTE = re.compile(r"\s*(?:возвра\w+\s+(?:в очередь\s+)?)?на доработку\b", re.IGNORECASE)
-#: версия снова у проверяющего или принята: прежние замечания больше не ждут исполнителя
-_CLOSES = ("qa_submitted", "qa_passed", "qa_deployed", "review")
-SUBMITTED = "сдал карточку: снова её вернёт отказ ОТК, возврат на доработку или человек"
+REWORK_NOTE = re.compile(
+    r"\s*(?:возвра\w+\s+(?:в очередь\s+)?)?на доработку\b"
+    r"(?![^.:\n]*\bне\s+(?:нуж|над|треб|возвращ|отправ|буд|стоит))", re.IGNORECASE)
+#: столько последних замечаний получает прогон
+REMARKS_MAX = 5
+#: работа у проверяющего или принята
+_HANDED_IN = ("qa_submitted", "qa_passed", "qa_deployed", "review")
+SUBMITTED = "работа сдана: её вернёт отказ ОТК с замечаниями, возврат на доработку или человек"
+FAILED = "прогон этого исполнителя уже сорвался: ждёт нового возврата или человека"
 OVER_LIMIT = f"доработок больше {REWORK_LIMIT}: карточка у координатора"
 #: та же строка, что пишет broker_progress.publication_line: след сдачи до поля handed
+UNCONFIRMED_LINE = "ОТПРАВКА ПРАВОК НЕ ПОДТВЕРЖДЕНА"
 _HANDED = re.compile(r"(?:PR (\S+), )?ветка (\S+), SHA ([0-9a-f]{40})")
 
 
@@ -57,14 +64,23 @@ class Handed:
         return f"PR {self.pr or 'не открыт'}, ветка {self.branch or 'неизвестна'}, SHA {self.sha or 'неизвестен'}"
 
 
+@dataclass(frozen=True)
+class Rework:
+    """Задание прогону-доработке: brief пишет Офис, remarks — чужой текст, он идёт блоком данных."""
+    brief: str
+    remarks: tuple[str, ...] = ()
+
+
 @dataclass
 class PickupReturns:
     """После последнего возврата карточки человеком. codes: fencing аренды → причина.
-    rework — доработка открыта и ещё не сдана, reworks — которая она у карточки, remarks — её
-    замечания, handed — последняя сданная версия."""
+    barred — чей прогон сорвался, submitted — работа сдана и не возвращена, rework — доработка открыта
+    и ещё не сдана, reworks — которая она у карточки, remarks — её замечания, handed — последняя
+    сданная версия."""
     codes: dict[int, str] = field(default_factory=dict)
     barred: frozenset[str] = frozenset()
     paused_until: dict[str, datetime] = field(default_factory=dict)
+    submitted: bool = False
     rework: bool = False
     reworks: int = 0
     remarks: tuple[str, ...] = ()
@@ -80,10 +96,12 @@ class PickupReturns:
 
     def refusal(self, principal: str, now: datetime) -> str | None:
         """Почему исполнитель не берёт карточку сейчас, одной строкой; None — берёт."""
-        if principal in self.barred:
+        if self.submitted:
             return SUBMITTED
         if self.over_limit:
             return OVER_LIMIT
+        if principal in self.barred:
+            return FAILED
         until = self.paused_until.get(principal)
         if until is not None and now < until:
             return f"пауза после временного возврата до {until:%d.%m %H:%M} UTC"
@@ -92,8 +110,8 @@ class PickupReturns:
     def refuses(self, principal: str, now: datetime) -> bool:
         return self.refusal(principal, now) is not None
 
-    def rework_brief(self) -> str | None:
-        """Строка задания прогону-доработке; None — это не доработка."""
+    def rework_brief(self) -> Rework | None:
+        """Что прогон-доработка узнаёт о прошлой сдаче; None — это не доработка."""
         if not self.rework:
             return None
         past = ("Ветка и PR прошлой сдачи не записаны: сверь сделанное по истории карточки."
@@ -102,8 +120,7 @@ class PickupReturns:
                 "в нём нет: сверь их по PR и перенеси нужное. Брокер откроет новый PR: в итоге "
                 "напиши, что он заменяет прошлый. Если прошлый PR прочитать нельзя, напиши об этом "
                 "в итоге.")
-        return "\n".join((f"Это доработка №{self.reworks} после проверки. {past}",
-                          "Исправь замечания проверки:", *self.remarks))
+        return Rework(f"Это доработка №{self.reworks} после проверки. {past}", self.remarks)
 
 
 async def record_return(s: AsyncSession, room: str, task_id: str, principal: str, fencing: int,
@@ -144,9 +161,9 @@ def _checked(data: dict[str, Any], last: Handed | None) -> Handed:
 
 def _handed_of(data: dict[str, Any] | None, note: str | None) -> Handed | None:
     mark = ((data or {}).get("broker_run") or {}).get("handed")
-    if mark and mark.get("branch"):
-        return Handed(mark["branch"], mark.get("sha"), mark.get("pr"))
-    found = _HANDED.search(note or "")
+    if mark:
+        return Handed(mark.get("branch"), mark.get("sha"), mark.get("pr"))
+    found = _HANDED.search(note or "") if UNCONFIRMED_LINE not in (note or "") else None
     return Handed(found[2], found[3], found[1]) if found else None
 
 
@@ -158,20 +175,36 @@ async def pickup_returns(s: AsyncSession, room: str, task_id: str) -> PickupRetu
         _reopened_by_person().label("reset"),
     ).where(
         ev.room == room, ev.task_id == task_id,
-        or_(ev.kind.in_(("claimed", "released", "qa_rejected", *_CLOSES)), _reopened_by_person(),
+        or_(ev.kind.in_(("claimed", "released", "qa_rejected", *_HANDED_IN)), _reopened_by_person(),
             and_(ev.kind == "watchdog_action", ev.data["action"].as_string() == RETURNED),
             and_(ev.kind == "progress", mark_state(ev) == "settled")),
     ).order_by(ev.id))
     past = PickupReturns()
     taken: dict[int, str] = {}
     settled: dict[int, Handed] = {}
-    submitters: set[str] = set()
+    failed: set[str] = set()
     streak: dict[str, int] = {}
+    in_qa = False  # версию судит ОТК: кнопка человека её проверку не отменяет
+
+    def hand_in(version: Handed | None, *, qa: bool) -> None:
+        nonlocal in_qa
+        past.submitted, past.rework, past.remarks, in_qa = True, False, (), qa
+        past.handed = version or past.handed
+
+    def give_back(remarks: tuple[str, ...], *, again: bool) -> None:
+        past.reworks += again
+        past.submitted, past.rework = False, True
+        past.remarks = (*past.remarks, *remarks)[-REMARKS_MAX:]
+        failed.clear()
+
     for at, kind, agent, fence, text, raw, reset in rows:
         data = raw or {}
         if reset:  # замечания, которых ещё никто не исправил, человек не отменяет
             past.codes, past.paused_until, past.reworks = {}, {}, int(past.rework)
-            taken, submitters, streak = {}, set(), {}
+            taken, streak = {}, {}
+            failed.clear()
+            if past.submitted and not in_qa:
+                give_back((), again=True)
         elif kind == "claimed":
             if data.get("via") == "next":
                 taken[fence] = agent
@@ -180,20 +213,28 @@ async def pickup_returns(s: AsyncSession, room: str, task_id: str) -> PickupRetu
         elif kind == "progress":
             if (last := _handed_of(data, None)) is not None:
                 settled[fence] = last
-        elif kind in _CLOSES:
-            past.rework, past.remarks = False, ()
-            if kind == "qa_submitted":
-                past.handed = _checked(data, past.handed)
+        elif kind in _HANDED_IN:
+            hand_in(_checked(data, past.handed) if kind == "qa_submitted" else None, qa=kind != "review")
         elif (remarks := _remarks(kind, agent, text, data)) is not None:
-            past.reworks += not past.rework
-            past.rework, past.remarks = True, (*past.remarks, remarks)
-        elif kind == "released" and taken.get(fence) == agent:
-            if fence in past.codes:
+            # сорванный прогон доработку не закрыл, но новый возврат после него — следующая попытка
+            give_back((remarks,), again=not past.rework or bool(failed))
+        elif kind == "released" and (agent or "").startswith(BROKER_PREFIX):
+            if (last := settled.get(fence) or _handed_of(None, text)) is not None:
+                hand_in(last if last.branch else None, qa=False)
+            elif taken.get(fence) == agent and fence in past.codes:
                 streak[agent] = streak.get(agent, 0) + 1
                 past.paused_until[agent] = at + PAUSES[min(streak[agent], len(PAUSES)) - 1]
-            else:
-                submitters.add(agent)
-                past.rework, past.remarks = False, ()
-                past.handed = settled.get(fence) or _handed_of(None, text) or past.handed
-    past.barred = frozenset() if past.rework else frozenset(submitters)
+            elif taken.get(fence) == agent:
+                failed.add(agent)
+    past.barred = frozenset(failed)
     return past
+
+
+async def without_brokers(s: AsyncSession, task: RoomTaskRow, ranked: tuple[str, ...]) -> tuple[str, ...]:
+    """Кому можно предложить карточку: сданную работу серверные исполнители не получают."""
+    if not (await pickup_returns(s, task.room, task.task_id)).submitted:
+        return ranked
+    ex = OfficeExecutorRow
+    brokers = set(await s.scalars(select(ex.executor_id).where(
+        ex.executor_id.in_(ranked), ex.principal.startswith(BROKER_PREFIX))))
+    return tuple(one for one in ranked if one not in brokers)

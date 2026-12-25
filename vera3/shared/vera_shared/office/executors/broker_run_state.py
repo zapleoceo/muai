@@ -17,6 +17,7 @@ from vera_shared.office.executors.broker_progress import (
     checkpoint_note,
     publication_line,
 )
+from vera_shared.office.executors.broker_returns import Rework
 from vera_shared.office.executors.broker_usage import add_usage
 
 #: completed — не done: ветка и PR ждут проверки получателем запроса на выпуск, слияние — отдельный шаг
@@ -77,6 +78,7 @@ class ActiveRun:
     cancelled: bool = False
     stop_asked: bool = False
     card: dict[str, Any] | None = None
+    rework: Rework | None = None
     retaken: bool = False
     pick: ModelPick | None = None  # модель новой постановки
     submitter: str | None = None  # чья это постановка, если её доводит другой исполнитель

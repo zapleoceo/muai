@@ -196,7 +196,7 @@ async def submit_run(who: LeaseHolder, w: BrokerWorker, broker: BrokerJobs, task
             run.submitter, placed = prior.principal, True
             if prior.card and not prior.changed and not prior.retaken:
                 run.card = {name: prior.card.get(name) for name in CARD_FIELDS}
-                task = replace(task, **run.card)
+                task = replace(task, **run.card, rework=prior.rework)
         if not may_start:
             return await _no_room(who, run, prior, "busy")
         policy = await load_policy(task.project, w.principal)
@@ -214,6 +214,7 @@ async def submit_run(who: LeaseHolder, w: BrokerWorker, broker: BrokerJobs, task
         if recheck is not None and (
                 why := await recheck(task, project, prior is not None)) is not None:
             return await _no_room(who, run, prior, why)
+        run.rework = task.rework
         await journal(who, run, "submitting")
         placed = True
         parts = (policy.prompt, RETAKEN if run.retaken else "", task_prompt(task))
