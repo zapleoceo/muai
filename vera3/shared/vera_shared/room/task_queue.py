@@ -32,6 +32,7 @@ from vera_shared.room.task_attention import tasks_with_attention
 from vera_shared.room.task_events import record_event
 from vera_shared.room.task_fields import ASSIGNED
 from vera_shared.room.task_lease import require_instance_if_canary
+from vera_shared.room.task_status import FINAL_STATUSES
 from vera_shared.room.task_view import task_dict
 from vera_shared.room.tasks import _unconfirmed_voice, apply_claim
 from vera_shared.timeutil import utc_naive_now
@@ -51,7 +52,6 @@ def _not_waiting(now: Any) -> Any:
     return or_(RoomTaskRow.waiting_until.is_(None), RoomTaskRow.waiting_until <= now)
 
 
-FINAL_STATUSES = ("done", "cancelled")
 
 
 def _unresolved_question() -> Any:

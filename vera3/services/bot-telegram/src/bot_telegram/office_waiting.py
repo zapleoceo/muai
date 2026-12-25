@@ -24,6 +24,7 @@ from vera_shared.room.office_report import task_link
 from vera_shared.room.source_kind import SERVICE
 from vera_shared.room.stall_rules import short
 from vera_shared.room.task_events import record_event
+from vera_shared.room.task_status import FINAL_STATUSES
 from vera_shared.timeutil import utc_naive_now
 
 from bot_telegram.message_style import card as styled
@@ -92,7 +93,7 @@ async def _announce(now: datetime) -> bool:
                 item.body = {**item.body, cursor: after}
             return False
         unfinished = set(await db.scalars(select(Task.task_id).where(
-            Task.room == room, Task.task_id.in_(list(told)), Task.status.not_in(("done", "cancelled")))))
+            Task.room == room, Task.task_id.in_(list(told)), Task.status.not_in(FINAL_STATUSES))))
         told = {key: fence for key, fence in told.items() if key in unfinished}
         item.body = {**item.body, "state": "sent", cursor: after,
                      "at": now.isoformat() if general else item.body["at"],

@@ -9,6 +9,7 @@ from vera_shared.room.lease_instances import resolve_instance
 from vera_shared.room.task_errors import TaskBusy, TaskNotFound
 from vera_shared.room.task_events import record_event
 from vera_shared.room.task_lease import require_lease
+from vera_shared.room.task_status import DONE
 from vera_shared.room.task_store import (
     _locked,
     last_done_event,
@@ -16,6 +17,7 @@ from vera_shared.room.task_store import (
     receipt_already_used,
 )
 from vera_shared.room.task_view import task_dict
+from vera_shared.room.transitions import HANDOFF, LEASE, By, drop_lease, move
 from vera_shared.timeutil import utc_naive_now
 from vera_shared.voice_help.attest_state import attestation_for
 
@@ -47,12 +49,10 @@ async def complete_attested(*, room: str, task_id: str, agent: str, fencing_toke
         await lock_receipt(s, receipt_id)
         if await receipt_already_used(s, receipt_id):
             raise TaskBusy("receipt is already bound to another completed task")
-        row.status = "done"
-        row.lease_holder = None
-        row.lease_until = None
+        move(row, DONE, by=By.RECEIPT)
+        drop_lease(row, (*LEASE, *HANDOFF))
         row.waiting_until, row.waiting_reason = None, None
         row.waiting_decision_owner = None
-        row.pending_handoff_to = None
         row.note = f"Existing reply receipt: {receipt_id}"
         row.updated_at = utc_naive_now()
         await record_event(s, room=room, task_id=task_id, kind="done", agent=agent,
