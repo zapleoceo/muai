@@ -112,6 +112,11 @@ its calls, media-worker for photos: the dispatcher waits for their text. brain-t
 messages (`claim.is_live`), so the Broker claims them before mailings and the archive; with both flags the pause
 between polls stays 2 s.
 
+`interactive=True` alone (urgent poll) used to repeat a failed poll every 0.25 s for the whole deadline — four
+requests a second per waiting answer against a broker that is down. Now the first repeat waits
+`INTERACTIVE_RETRY_S` = 0.25 s and every next failure in a row doubles it up to `LONG_POLL_RETRY_S` (0.25 → 0.5 → 1
+→ 2 s); an answer of the broker (`pending`) starts the series again from 0.25 s.
+
 ### Resuming a job the broker is still working on (2026-09-12)
 
 When the client's poll ceiling (`poll_deadline_s`) passes while the job is
@@ -154,6 +159,22 @@ because the payload changed (`<key>.changed`). media-worker uses both for photos
 A cancelled job raises `BrokerJobCancelled`. It is replaced only for a caller that passes a key and not `resume_only`;
 for the others it stays a plain failure, as before.
 
+The key goes out only when the caller gave one (2026-12-25, DB-08). Without a key the broker itself returns an identical
+job that is still pending or running (30-minute window); a request with `Idempotency-Key` is excluded from that. So a
+random key made by the client would turn every repeat of a caller after `LLMJobPending` (brain-triage) into a new paid job.
+
+A connection lost after the request may have reached the broker (`BrokerCallFailed.code == NETWORK`: reset, protocol
+error, write timeout) is repeated **once** by `_send_job` (`SUBMIT_RETRIES`, pause `SUBMIT_RETRY_PAUSE_S` = 0.5 s), with
+the same key or, without one, as the same request. With a key the broker returns the accepted job in any state. Without
+a key it does so while the job is unfinished; a job that finished within the pause is computed a second time. A **read
+timeout without a key is not repeated**: after `BROKER_TIMEOUT_S` the job has most likely finished, and the repeat would
+be billed again. Also not repeated: a connect timeout (`UNREACHABLE`) and a full local connection pool (`LOCAL_POOL`),
+where nothing was sent, any HTTP answer of the broker (5xx and 429 stay the caller's decision) and a 409 after such a
+repeat (the first attempt may have created the job, a derived key would create another). The caller still sees one call
+and one failure, its own attempt count does not grow. Only the exception class goes to the INFO log, never the request
+content. `_send_job` is shared by the capability/queue route and `require_queue`; `nightly_analyst` posts directly,
+without a key and without the repeat.
+
 ### A failed POLL is not a failed job (2026-09-13)
 
 `_poll_job` treats network errors and `429/500/502/503/504` on
@@ -195,6 +216,15 @@ of doomed jobs clogging the queue and delaying live ones by 4-5 minutes.
 - «no provider available» → cooldown for `no_provider_cooldown_min`
   minutes (Settings UI, default 30) — the pool may recover sooner.
 - anything else → no cooldown (transient, retry as before).
+
+The reason comes from the broker's **code**, the text is the fallback (2026-12-25, DB-08). `BrokerCallFailed.code`
+holds `error_code` of a failed job (`BrokerJobErrored`), `error.code`/`error.type` of a refused request, or
+`NETWORK`/`UNREACHABLE`/`LOCAL_POOL` for a connection failure; `status` holds the HTTP status. `client._circuit_note` passes both to
+`note_llm_failure(capability, message, code=, status=)`. `classify_broker_error(message, code)` maps codes from
+`BROKER_CODE_KINDS` (`budget_exhausted` → `budget_cap`); an unknown or missing code falls back to the old text match.
+`is_outage_error(message, code=, status=)` is true for `NETWORK`/`UNREACHABLE` or a 5xx status, false for `LOCAL_POOL`
+(no free connection in our own pool says nothing about the broker) and for any other status, and only without both looks at the text. brain-triage still calls both with the text alone — that path is
+unchanged.
 
 `client.chat()/chat_async()/embed()` call `_circuit_precheck()` before
 submitting: an open circuit raises `LLMCoolingDown` **instantly, without
@@ -303,7 +333,14 @@ database and would otherwise leak an open circuit into the next test.
 |---|---|
 | `BROKER_URL` | `https://aib.zapleo.com` |
 | `BROKER_PROJECT_KEY` | `aib_prj_…` (one-shot from broker `/admin/projects`) |
-| `BROKER_TIMEOUT_S` | default `120` |
+| `BROKER_TIMEOUT_S` | HTTP **read** timeout, default `60` (was one `120` for everything); `/v1/embed` waits at least `120` |
+
+HTTP timeouts are separate (2026-12-25, DB-08): connect `BROKER_CONNECT_TIMEOUT_S` = 5 s, read
+`BROKER_TIMEOUT_S`, write `BROKER_WRITE_TIMEOUT_S` = 30 s, pool `BROKER_POOL_TIMEOUT_S` = 10 s (constants in
+`broker_client`, built by `_timeouts()`). One 120 s limit for all of them kept a call to an unreachable host waiting
+two minutes; now it fails after 5 s with `BrokerCallFailed.code == UNREACHABLE` and opens the outage breaker as before.
+The read timeout stays above `LONG_POLL_S` (10 s), so a long poll is never cut by it. `/v1/embed` answers in the same
+request while the broker may try up to five keys for 60 s each, so it keeps the former 120 s (`BROKER_EMBED_TIMEOUT_S`).
 
 Set in `docker-compose.yml` for `brain-triage`, `brain-search`,
 `bot-telegram`, `dashboard`. If either `BROKER_URL` or
@@ -315,9 +352,9 @@ immediately at first call — fail-fast.
 `vera3-monitor.sh` (cron `*/5 * * * *`) probes `${BROKER_URL}/healthz`.
 Logic:
 - 1 failed probe → silent (transient — maybe deploy in progress).
-- 2 consecutive failures (≥10 min down) → Telegram alert
-  `broker_offline` with throttle 60 min.
-- First successful probe after a streak → `recover` Telegram message.
+- 2 consecutive failures, then the common alert streak → `broker_offline`
+  alert to the Office with throttle 60 min.
+- `monitor_ok_streak` successful probes in a row → recovery notice to the Office.
 
 State counter: `/var/lib/vera3-monitor/broker_fail_streak`.
 
@@ -337,8 +374,8 @@ events pile up in `triage_status='pending'` and drain once the broker is
 back. There is no local fallback by design (Vera has no keys). The fix is
 always "restore the broker", not "fail over inside Vera". The broker
 itself has the redundancy: many keys across many providers, free-first
-chains, health monitoring. `vera3-monitor.sh` alerts on Telegram if the
-broker's `/healthz` is unreachable for ~10 min.
+chains, health monitoring. `vera3-monitor.sh` alerts the Office if the
+broker's `/healthz` stays unreachable (see `monitor-notifications.md`).
 
 ## Verifying it's working
 

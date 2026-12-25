@@ -15,6 +15,8 @@ from vera_shared.db.models_sources import SlackConversationRow, SlackThreadRow
 from vera_shared.ingest import insert_events, sync_author_entities
 from vera_shared.timeutil import utc_naive_now
 
+from ingestor_slack.slack_cursor import has_unread_replies
+
 log = logging.getLogger("slack")
 
 
@@ -95,23 +97,27 @@ async def watch_thread(conversation_id: str, thread_ts: str,
             row.last_activity_at = activity
 
 
-async def due_threads(conversation_id: str, *, limit: int,
-                      watch_days: int) -> list[SlackThreadRow]:
+async def due_threads(conversation_id: str, *, limit: int, watch_days: int,
+                      latest: dict[str, str] | None = None) -> list[SlackThreadRow]:
     """Треды к проверке: сначала те, что дольше всех не проверялись.
 
     Ограничение по числу за прогон — сознательное: следить за КАЖДЫМ тредом
     каждые пять минут значило бы сотни лишних вызовов. Ответ в двухнедельном
     треде приходит с задержкой, а не теряется.
+
+    `latest` — `latest_reply` корней из только что прочитанной истории: тред, чей последний
+    ответ уже записан, не читается и места в прогоне не занимает.
     """
+    latest = latest or {}
     since = utc_naive_now() - timedelta(days=watch_days)
     async with get_session() as s:
-        return list((await s.execute(
+        watched = (await s.execute(
             select(SlackThreadRow)
             .where(SlackThreadRow.conversation_id == conversation_id)
             .where(SlackThreadRow.last_activity_at >= since)
             .order_by(SlackThreadRow.last_polled_at.asc().nullsfirst())
-            .limit(limit)
-        )).scalars().all())
+        )).scalars().all()
+    return [t for t in watched if has_unread_replies(t.last_reply_ts, latest.get(t.thread_ts))][:limit]
 
 
 async def save_thread_cursor(thread_id: int, last_reply_ts: str | None,

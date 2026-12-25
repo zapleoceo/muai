@@ -23,6 +23,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections import Counter
+from typing import Any
 
 from sqlalchemy import update
 from vera_shared.control import is_backfill_paused, reserve_backfill_allowance
@@ -32,6 +33,7 @@ from vera_shared.graph.rel_policy import rel_extract_skip_reason
 from vera_shared.inbox.wake import TRIAGE, try_wake
 from vera_shared.text_chunks import llm_excerpt
 from vera_shared.text_quality import is_contentless
+from vera_shared.timeutil import utc_naive_now
 
 from brain_triage.background_loops import (
     _safe_rel_extract,
@@ -49,6 +51,8 @@ from brain_triage.claim import (
 )
 from brain_triage.concurrency import (
     BATCH_MISS_ERROR,
+    JOB_RUNNING,
+    NO_CAPACITY,
     _process_group_chunk_with_sem,
     _process_one_with_sem,
 )
@@ -65,9 +69,25 @@ from brain_triage.embeddings import write_embeddings
 from brain_triage.heartbeat import beat
 from brain_triage.postprocess import NATURE_BY_SOURCE, SKIP_EMBED_SOURCES
 from brain_triage.project_override import apply_project_override
+from brain_triage.retry_policy import after_failure, after_outage
+from brain_triage.server_fault import settle
 from brain_triage.triage_calls import _embed_batch
 
 log = logging.getLogger(__name__)
+RETURNED = ("pending", NO_CAPACITY, JOB_RUNNING)
+
+
+def _returned_values(row: EventRow, status: str, error: str | None) -> dict[str, Any]:
+    """Статус, счётчик и пауза события, на которое нет ответа."""
+    now = utc_naive_now()
+    if status != "pending":
+        return after_outage(row.received_at, now, job_running=status == JOB_RUNNING)
+    failures = row.triage_retry_count or 0
+    if error == BATCH_MISS_ERROR and row.triage_error != BATCH_MISS_ERROR and not failures:
+        # Самый первый промах пачки: сразу повтор поодиночке. После другого сбоя промах уже попытка,
+        # иначе чередование сбоев удваивало бы число вызовов.
+        return {"triage_status": "pending"}
+    return after_failure(failures, now)
 
 
 async def process_pending() -> int:
@@ -131,9 +151,10 @@ async def process_pending() -> int:
               for chunk in chunk_by_job(group_rows) + bulk_chunks]
     units.sort(key=lambda unit: not unit[0])
     nested_results = await asyncio.gather(*(task for _, task in units), return_exceptions=False)
-    results = [item for sub in nested_results for item in sub]
+    results = settle([item for sub in nested_results for item in sub], group_ids)
 
     src_by_id = {r.id: r.source for r in rows}
+    row_by_id = {r.id: r for r in rows}
     # Fence: финальный UPDATE матчит только НАШ claim (triage_started_at из
     # RETURNING). Если watchdog вернул событие в pending (и его уже забрала
     # другая реплика) — обработка длилась > STUCK_AFTER_S — наш стейл-результат
@@ -151,12 +172,12 @@ async def process_pending() -> int:
         for event_id, status, metadata, error in results:
             fence = (EventRow.id == event_id,
                      EventRow.triage_started_at == started_by_id[event_id])
-            if status == "pending":
+            if status in RETURNED:
                 # LLM пул занят / batch-miss — вернём в pending; ошибку пишем,
                 # чтобы batch-miss ретраился одиночно (см. group_ids выше)
                 res = await s.execute(
                     update(EventRow).where(*fence).values(
-                        triage_status="pending",
+                        **_returned_values(row_by_id[event_id], status, error),
                         triage_started_at=None,
                         triage_error=error,
                     )
@@ -171,6 +192,7 @@ async def process_pending() -> int:
                         project=metadata.get("project") if metadata else None,
                         triage_started_at=None,
                         triage_error=None,
+                        triage_retry_count=0,
                     )
                 )
                 # Собираем кандидатов на rel-extract — запускаем ПОСЛЕ коммита
@@ -204,7 +226,7 @@ async def process_pending() -> int:
                 continue
             # Только победитель UPDATE может менять производные данные и счётчики.
             accepted_ids.append(event_id)
-            if status == "pending":
+            if status in RETURNED:
                 llm_exhausted += 1
             elif status == "done":
                 processed += 1

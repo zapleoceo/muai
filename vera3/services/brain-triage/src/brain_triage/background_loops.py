@@ -1,6 +1,5 @@
 """Long-running background loops started once from main_loop():
-watchdog (recover stuck 'processing' events) and retry-with-backoff
-(recover 'error' events until MAX_RETRIES, then 'dead')."""
+watchdog (recover stuck 'processing' events); retry-with-backoff lives in retry_loop.py."""
 from __future__ import annotations
 
 import asyncio
@@ -20,6 +19,7 @@ from brain_triage.links_loop import links_loop
 from brain_triage.pair_roles_loop import pair_roles_loop
 from brain_triage.pair_stats_loop import pair_stats_loop
 from brain_triage.reembed import reembed_loop
+from brain_triage.retry_loop import _retry_failed_loop
 
 log = logging.getLogger(__name__)
 
@@ -121,66 +121,3 @@ async def _watchdog_loop() -> None:
                             len(stuck), stuck[:5])
         except Exception as e:
             log.warning("Watchdog error: %s", e)
-
-
-BACKOFF_MINUTES = [1, 5, 30, 120, 720]   # 1m, 5m, 30m, 2h, 12h → then dead
-MAX_RETRIES = len(BACKOFF_MINUTES)
-
-
-async def _retry_failed_loop() -> None:
-    """Pick up 'error' events whose backoff window expired, re-pend them.
-
-    Counter prevents flapping: each retry pushes next attempt further out.
-    After MAX_RETRIES attempts, status='dead' — drops out of the loop and
-    becomes visible in the dashboard as 'truly stuck, needs manual review'.
-    """
-    # Two-phase, чтобы КАЖДАЯ попытка ждала свой backoff (старый одношаговый
-    # UPDATE ре-пендил первую ошибку мгновенно и брал [rc+2] — 1m не
-    # использовался, счёт съезжал на один).
-    # Phase 1 (schedule): свежий 'error' получает next_retry_at = NOW() +
-    #   BACKOFF[rc] (rc уже сделанных попыток; SQL-массив 1-индексный → [rc+1]);
-    #   исчерпал MAX_RETRIES — сразу 'dead'.
-    # Phase 2 (release): дозревшие по next_retry_at → 'pending', rc+1.
-    schedule_sql = text("""
-        UPDATE events SET
-          triage_status = CASE
-            WHEN triage_retry_count >= :max_retries THEN 'dead'
-            ELSE triage_status
-          END,
-          triage_next_retry_at = CASE
-            WHEN triage_retry_count >= :max_retries THEN NULL
-            ELSE NOW() + (
-              (CAST(:backoff AS int[]))[triage_retry_count + 1]
-              || ' minutes'
-            )::interval
-          END
-        WHERE triage_status = 'error'
-          AND triage_next_retry_at IS NULL
-        RETURNING id, triage_status
-    """)
-    release_sql = text("""
-        UPDATE events SET
-          triage_status = 'pending',
-          triage_retry_count = triage_retry_count + 1,
-          triage_started_at = NULL,
-          triage_next_retry_at = NULL
-        WHERE triage_status = 'error'
-          AND triage_next_retry_at IS NOT NULL
-          AND triage_next_retry_at < NOW()
-        RETURNING id, triage_retry_count
-    """)
-    while True:
-        await asyncio.sleep(120)
-        try:
-            async with get_session() as s:
-                scheduled = list((await s.execute(
-                    schedule_sql,
-                    {"max_retries": MAX_RETRIES, "backoff": BACKOFF_MINUTES},
-                )).mappings().all())
-                released = list((await s.execute(release_sql)).mappings().all())
-            dead = [r for r in scheduled if r["triage_status"] == "dead"]
-            if scheduled or released:
-                log.info("retry-loop: scheduled %d, re-pended %d, dead %d",
-                         len(scheduled) - len(dead), len(released), len(dead))
-        except Exception as e:
-            log.warning("retry-loop error: %s", e)

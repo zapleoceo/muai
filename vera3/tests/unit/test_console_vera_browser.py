@@ -30,7 +30,7 @@ from vera_shared.hub.repo_agents import list_agents
 pytestmark = pytest.mark.asyncio
 NOW = datetime(2026, 12, 19, 10, 0)
 SECTIONS = ["vera-search", "vera-events", "vera-people", "vera-dupes", "vera-approvals",
-            "vera-progress", "vera-connect", "vera-hub-edit"]
+            "vera-progress", "vera-connect"]
 STATS = {"pending": 3, "error": 1, "dead": 0, "done": 9, "media_pending": 0, "media_backlog_left": 0,
          "media_backlog_total": 0, "vision_24h": 0, "triage_1h": 6, "triage_24h": 100, "ingest_1h": 4,
          "ingest_24h": 50, "per_source_1h": [("gmail", 4)], "sources_all": [("gmail", 12)]}
@@ -41,6 +41,21 @@ ROW = {"id": 41, "source": "gmail", "triage_status": "done", "importance": 5, "o
 
 def pane(page, section: str):
     return window(page, "vera").locator(f"[data-view='{section}']")
+
+
+def office_pane(page, section: str):
+    return window(page, "office").locator(f"[data-view='{section}']")
+
+
+async def hub_status_of(page, rows: list[dict]) -> None:
+    """Состояние хаба для экрана «Подключения» из тех же строк, что и ответ админки."""
+    async def respond(route):
+        connectors = [{"id": f"{r['project']}/{r['slug']}", **{key: r[key] for key in (
+            "title", "enabled", "state", "login", "error")}} for r in rows]
+        await route.fulfill(json={"categories": [{"id": "work", "title": "Работа", "connectors": connectors}]})
+
+    await page.route("**/api/hub/status", respond)
+    await page.reload()
 
 
 async def no_stray_words(page) -> bool:
@@ -197,21 +212,26 @@ async def test_progress_pause_and_hub_agent_token(served, chromium, monkeypatch)
         view = pane(page, "vera-progress")
         await view.get_by_text("Разбор идёт").wait_for()
         await view.get_by_text("в очереди", exact=False).first.wait_for()
-        await go(page, "vera", "vera-hub-edit")
-        hub = pane(page, "vera-hub-edit")
+        await go(page, "office", "connectors")
+        hub = office_pane(page, "connectors")
+        await hub.get_by_text("Внешние агенты и токены", exact=True).click()
         await hub.get_by_role("button", name="Добавить агента").click()
-        dialog = window(page, "vera").locator(".inspector")
+        dialog = window(page, "office").locator(".inspector")
         await dialog.get_by_label("Имя").fill("duet")
-        await dialog.get_by_label("Разрешённые серверы через запятую").fill("aib")
+        assert await dialog.get_by_role("textbox").count() == 2  # имя и заметка, прав текстом нет
         await dialog.get_by_role("button", name="Сохранить").click()
         token = dialog.get_by_label("Токен")
         await token.wait_for()
         shown = await token.input_value()
         assert shown.startswith("vh_") or len(shown) > 20
         await dialog.get_by_role("button", name="Готово").click()
+        access = office_pane(page, "agent-access")
+        await access.get_by_role("heading", name="duet", exact=True).wait_for()
+        assert shown not in await access.inner_text()
+        assert [(a.name, a.allow) for a in await list_agents()] == [("duet", [])]
+        await page.locator(".win[data-win='office'] [data-tab='connectors']").click()
         await hub.get_by_text(shown[:9], exact=False).wait_for()
         assert shown not in await hub.inner_text()
-        assert [a.name for a in await list_agents()] == ["duet"]
         assert problems == []
 
 
@@ -227,17 +247,18 @@ async def test_hub_settings_manual_refresh_keeps_open_draft(served, chromium):
 
     try:
         await page.route("**/api/vera/hub/admin", hub_admin)
-        await go(page, "vera", "vera-hub-edit")
-        view = pane(page, "vera-hub-edit")
+        await go(page, "office", "connectors")
+        view = office_pane(page, "connectors")
+        await view.get_by_text("Внешние агенты и токены", exact=True).click()
         await view.get_by_role("button", name="Добавить агента", exact=True).click()
-        dialog = window(page, "vera").locator(".inspector")
+        dialog = window(page, "office").locator(".inspector")
         name = dialog.get_by_label("Имя", exact=True)
         await name.fill("Набранный черновик")
         async with page.expect_response(lambda r: filtered_get(r, "hub/admin")):
-            await window(page, "vera").get_by_role("button", name="Обновить раздел", exact=True).click()
+            await window(page, "office").get_by_role("button", name="Обновить раздел", exact=True).click()
         assert await name.input_value() == "Набранный черновик"
         await page.keyboard.press("Escape")
-        await view.get_by_role("button", name=re.compile("Получено после обновления")).wait_for()
+        await view.get_by_text("Получено после обновления", exact=True).wait_for()
         assert not problems
     finally:
         await page.context.close()
@@ -323,8 +344,9 @@ async def test_hub_connector_browser_login(served, chromium, width):
     try:
         await page.route("**/api/vera/hub/admin", hub_admin)
         await page.route("**/api/vera/hub/oauth/start", start)
-        await go(page, "vera", "vera-hub-edit")
-        view = pane(page, "vera-hub-edit")
+        await hub_status_of(page, rows)
+        await go(page, "office", "connectors")
+        view = office_pane(page, "connectors")
         await view.get_by_text("Нужно войти заново", exact=True).wait_for()
         login = view.get_by_role("button", name="Войти через браузер", exact=True)
         assert await login.count() == 1  # только у коннектора со входом
@@ -335,8 +357,8 @@ async def test_hub_connector_browser_login(served, chromium, width):
         tab = await opened.value
         await tab.wait_for_url("**/mark.svg?login")
         assert asked == [{"id": 7}] and await tab.evaluate("opener === null")
-        await view.locator("li", has_text="Cloudflare").get_by_role("button", name="Подключить", exact=True).click()
-        dialog = window(page, "vera").locator(".inspector")
+        await view.get_by_role("button", name="Подключить Cloudflare", exact=True).click()
+        dialog = window(page, "office").locator(".inspector")
         await dialog.get_by_role("button", name="Войти через браузер", exact=True).wait_for()
         assert await dialog.get_by_label("Секрет", exact=True).count() == 0
         await shot(page, f"hub-login-card-{width}")
@@ -371,10 +393,12 @@ async def test_hub_connector_new_key_is_checked_and_erased_separately(served, ch
         await page.route("**/api/vera/hub/admin", hub_admin)
         for path in ("vera/hub/upstream", "vera/hub/upstream/forget", "hub/check"):
             await page.route(f"**/api/{path}", write)
-        await go(page, "vera", "vera-hub-edit")
-        item = pane(page, "vera-hub-edit").locator("li", has_text="С ключом")
-        await item.get_by_role("button", name="Подключить", exact=True).click()
-        dialog = window(page, "vera").locator(".inspector")
+        await hub_status_of(page, [row])
+        await go(page, "office", "connectors")
+        item = office_pane(page, "connectors").locator("[data-key='vera/keyed']")
+        await item.get_by_role("button", name="Подключить С ключом", exact=True).click()
+        dialog = window(page, "office").locator(".inspector")
+        await dialog.get_by_label("Секрет", exact=True).wait_for()
         assert await dialog.get_by_role("checkbox").count() == 1  # только «Включён»
         for key, text in (("weak-key", f"Сохранено, но не работает: {lacks}."),
                           ("good-key", "Сохранено. Коннектор работает.")):
