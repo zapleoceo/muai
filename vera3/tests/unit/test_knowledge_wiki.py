@@ -141,3 +141,11 @@ async def test_a_secret_in_a_fact_is_masked(base):
     async with client(console_app()) as owner:
         body = (await owner.get(f"{URL}/{entity_key(base.anna)}")).text
     assert "Qwerty-98765" not in body
+
+
+async def test_groups_and_supergroups_are_one_kind(base):
+    group, big = await add_entity("Чат смены", "group"), await add_entity("Большой чат", "supergroup")
+    await add_relation(group, big, await add_event("a"), "видно")
+    async with client(console_app()) as owner:
+        body = (await owner.get(URL, params={"kind": "group"})).json()
+    assert body["found"] == 2 and body["kinds"] == [{"key": "group", "label": "Группы"}]

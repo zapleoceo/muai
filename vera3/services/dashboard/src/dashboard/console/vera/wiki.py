@@ -15,9 +15,9 @@ from dashboard.source_registry import resolve_source
 router = section_router()
 PAGE = 50
 KINDS = {"person": "Люди", "organization": "Организации", "project": "Проекты", "group": "Группы",
-         "supergroup": "Группы", "channel": "Каналы", "bot": "Боты"}
+         "channel": "Каналы", "bot": "Боты"}
 KIND_OF_ONE = {"person": "человек", "organization": "организация", "project": "проект", "group": "группа",
-               "supergroup": "группа", "channel": "канал", "bot": "бот"}
+               "channel": "канал", "bot": "бот"}
 STATUS = {"proposed": "не проверен", "confirmed": "подтверждён", "disputed": "оспорен"}
 _Offset = Annotated[int, Query(ge=0, le=1_000_000)]
 

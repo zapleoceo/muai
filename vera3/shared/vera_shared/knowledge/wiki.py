@@ -20,6 +20,9 @@ from vera_shared.knowledge.events_view import WITHDRAWN_STATUSES, scope_account
 from vera_shared.knowledge.scope import Origin, Reader, filter_visible
 from vera_shared.knowledge.wiki_repo import load_cards, load_facts, load_relations
 
+#: Супергруппа для владельца — та же группа.
+_ONE_KIND = {"supergroup": "group"}
+
 
 @dataclass(frozen=True)
 class Statement:
@@ -92,7 +95,9 @@ async def _names(s: AsyncSession, keys: Iterable[str]) -> dict[str, tuple[str, s
     wanted = set(keys)
     found = {key: (key.removeprefix("project:"), "project") for key in wanted if key.startswith("project:")}
     ids = {entity for key in wanted if (entity := entity_of(key)) is not None}
-    found |= {entity_key(row[0]): (row[1], row[2]) for row in await load_cards(s) if row[0] in ids} if ids else {}
+    for number, name, kind in await load_cards(s) if ids else ():
+        if number in ids:
+            found[entity_key(number)] = (name, _ONE_KIND.get(kind, kind))
     return found
 
 

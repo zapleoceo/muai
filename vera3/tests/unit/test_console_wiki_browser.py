@@ -141,3 +141,18 @@ async def test_a_search_still_running_finishes_behind_the_topic(served, chromium
     await view.get_by_role("button", name="Все темы").click()
     await view.get_by_text("2 темы", exact=True).wait_for()
     assert await view.locator(".wiki-topics > li").count() == 2
+
+
+async def test_the_next_page_button_goes_away_with_the_old_query(served, chromium):
+    await _many(51)
+    page, _ = await open_console(chromium, served, 1280)
+    await go(page, "vera", "vera-wiki")
+    view = pane(page, "vera-wiki")
+    more = view.get_by_role("button", name="Показать ещё")
+    await more.wait_for()
+    await _slow(page, 0.8)
+    async with page.expect_request(re.compile("vera/wiki\\?q=%D0")):
+        await view.get_by_label("Поиск по Wiki").fill("Человек 01")
+    assert await more.count() == 0
+    await view.get_by_text("2 темы", exact=True).wait_for()
+    assert await view.locator(".wiki-topics > li").count() == 2

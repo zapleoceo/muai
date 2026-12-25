@@ -53,7 +53,8 @@ export function wikiView(root, { open } = {}) {
   async function load(offset = 0) {
     const current = ++listTurn;
     const query = new URLSearchParams({ q: text.value.trim(), kind: kind.value, offset });
-    if (!offset) note.textContent = "Загрузка…";
+    // Прежняя «Показать ещё» дописала бы к старому списку страницу нового запроса.
+    if (!offset) { note.textContent = "Загрузка…"; more.replaceChildren(); }
     try {
       const data = await api(`vera/wiki?${query}`);
       if (current !== listTurn) return;
