@@ -4,7 +4,7 @@ from __future__ import annotations
 import re
 import unicodedata
 from contextvars import ContextVar
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from urllib.parse import quote
 from uuid import uuid4
 
@@ -27,6 +27,7 @@ from vera_shared.office.question_route import jira_only
 from vera_shared.pult_bridge import VIA_MCP
 from vera_shared.redact_view import MASK, redact_view
 from vera_shared.room.owner_actions import OWNER_DEFAULT_REASON
+from vera_shared.room.personal import is_personal
 from vera_shared.timeutil import utc_naive_now
 
 from dashboard.console.studio_team import state
@@ -56,7 +57,17 @@ _EDITS = {
     "agent_rule": "Правила агента", "prompt": "Промпт инструмента",
     "role_prompt": "Промпт должности", "retry": "Владелец запросил повторный разбор",
     "create_task": "Владелец запросил постановку задачи",
+    "nightly_accepted": "Владелец принял ночное предложение",
 }
+QA_REJECTED, OVERRIDE, ACCEPTED = "qa_rejected", "dispatcher_override", "nightly_accepted"
+_QA_LABEL = "ОТК отклонил работу"
+_OVERRIDE_LABEL = "Владелец изменил решение диспетчера"
+# Cards the dispatcher opened itself. Its later choices are service events; a human change is the owner's.
+_DISPATCHER_AUTHOR = "office_dashboard"
+_OVERRIDES = ("cancelled", "metadata_updated")
+EFFECT_WINDOW = timedelta(days=7)
+EFFECT_MIN = 5
+LITTLE = "Мало данных: вывода нет"
 _PRIVATE = re.compile(
     r"(?i)(?:\S*[@＠]\S+|(?:https?://|tg://|www\.)\S+|(?:[A-Z]:[\\/]|/home/|/Users/)\S+|"
     r"\+?\d(?:[\s.()\-]*\d){3,}|[a-z0-9_-]{24,}|"
@@ -108,6 +119,32 @@ async def note_edit(kind: str, *, agent="dispatcher", project=None, text="", rev
     })
 
 
+def _prompt_owner(key: str) -> tuple[str, str | None]:
+    """Agent and project of a catalog key, without reading the prompt."""
+    scope, _, rest = key.partition(":")
+    if scope == "project":
+        return "dispatcher", rest
+    service, _, name = rest.partition(":")
+    if scope in ("tool", "role") and service == "sniffer":
+        return "sniffer", None
+    return (name if scope in ("tool", "role") and name else "dispatcher"), None
+
+
+async def note_accepted(proposal: dict, *, edited: bool) -> None:
+    """The owner's approval of a nightly proposal. Its save runs as AUTOMATIC, so note_edit stays silent."""
+    if VIA_MCP.get():
+        return
+    key = "accepted-" + proposal["id"]
+    if await state.find(JOURNAL, key):
+        return
+    agent, project = _prompt_owner(proposal["key"])
+    await state.put(JOURNAL, key, {
+        "at": utc_naive_now().isoformat(), "room": office_room(), "kind": ACCEPTED,
+        "project": inbox_project_key(project), "agent": agent, "event_id": None,
+        "topics": _topics(proposal.get("reason") or ""), "revert": False, "edited": edited,
+    })
+
+
 async def _notes(db, start, end):
     rows, pending = [], []
     docs = await db.scalars(select(Doc.body).where(
@@ -121,6 +158,14 @@ async def _notes(db, start, end):
         key = "edit-" + doc["id"]
         if kind in {"retry", "create_task"}:
             pending.append((doc["event_id"], key, at, kind, _EDITS[kind]))
+            continue
+        if kind == ACCEPTED:
+            how = "с правкой владельца" if doc.get("edited") else "без изменений"
+            row = _row(key, at, kind, doc["project"], doc["agent"], _EDITS[kind],
+                       f"{_EDITS[kind]} · {how} · {doc['topics']}".strip(" ·"), "#prompt-proposals")
+            if doc["agent"] == "sniffer":
+                row["agents"] = ["sniffer"]
+            rows.append(row)
             continue
         link = "#agents-live" if kind in {"prompt", "role_prompt"} else "#projects" if kind == "project_rule" else "#inbox"
         action = "Возвращена предыдущая версия" if doc["revert"] else "Ручная правка"
@@ -190,13 +235,15 @@ async def _tasks(db, start, end):
     rows = []
     links = {}
     changes = await db.execute(select(Change.id, Change.task_id, Change.at, Change.kind,
-                                       Change.text, Change.data, Task.project, Task.title, Task.refs)
+                                       Change.text, Change.data, Task.project, Task.title, Task.refs,
+                                       Task.created_by, Task.personal)
         .join(Task, and_(Task.room == Change.room, Task.task_id == Change.task_id))
         .where(Change.room == room, Change.agent == "owner", Change.at >= start, Change.at < end,
                Change.kind.in_((*_CHANGES, "answered")),
                (Change.source_kind == "human") | (Change.kind == "answered")).order_by(Change.id))
     ignored, seen = set(), set()
-    for ident, task, at, kind, text, data, project, title, refs in changes:
+    for change in changes:
+        ident, task, at, kind, text, data, project, title, refs, creator, _ = change
         if (data or {}).get("via_mcp"):
             ignored.add(data.get("answer_id"))
             continue
@@ -210,6 +257,16 @@ async def _tasks(db, start, end):
             seen.add(signature)
         links[f"task-{ident}"] = _source_ids(task, refs)
         said = "" if text == OWNER_DEFAULT_REASON else text
+        if creator == _DISPATCHER_AUTHOR and kind in _OVERRIDES:
+            if is_personal(change):
+                del links[f"task-{ident}"]
+                continue
+            # Only the kind of change and a topic from the closed list: never the owner's words.
+            rows.append(_row(f"task-{ident}", at, OVERRIDE, project, "dispatcher",
+                             f"{_OVERRIDE_LABEL} · {_topics(title or '')}".strip(" ·"),
+                             f"{_OVERRIDE_LABEL} · {_CHANGES[kind]} · {_topics(said or '')}".strip(" ·"),
+                             _task_link(room, task)))
+            continue
         rows.append(_row(f"task-{ident}", at, kind, project, "pm",
                          _CHANGES[kind] + " · " + _topics(title or ""), said or _CHANGES[kind], _task_link(room, task)))
     query = (select(Answer.id, Answer.answered_at, Answer.text, Question.task_id, Question.question,
@@ -226,9 +283,35 @@ async def _tasks(db, start, end):
         links[f"answer-{ident}"] = _source_ids(task, refs)
         rows.append(_row(f"answer-{ident}", at, "answer", project, agent,
                          "Вопрос по задаче · " + _topics(question), text, _task_link(room, task)))
+    rows.extend(await _refusals(db, room, start, end, links))
     ids = sorted({i for refs in links.values() for i in refs if i})
     eligible = await _eligible(db, ids)
     return [row for row in rows if links[row["id"]] <= eligible.keys()]
+
+
+async def _refusals(db, room, start, end, links):
+    """Verdicts of ОТК that returned the work. A technical refusal judged nothing and is left out."""
+    rows = []
+    verdicts = await db.execute(select(Change.id, Change.task_id, Change.at, Change.data,
+                                        Task.project, Task.personal, Task.title, Task.refs)
+        .join(Task, and_(Task.room == Change.room, Task.task_id == Change.task_id))
+        .where(Change.room == room, Change.kind == QA_REJECTED, Change.at >= start, Change.at < end)
+        .order_by(Change.id))
+    for verdict in verdicts:
+        data = verdict.data or {}
+        review = data.get("review")
+        if (not isinstance(review, str) or not review.strip() or is_personal(verdict)
+                or inbox_project_key(verdict.project) in {"sim", "veranda"}):
+            continue
+        developer = data.get("developer")
+        agent = developer if developer in ROLES or developer in ROLE_BY_TOOL else "pm"
+        key = f"qa-{verdict.id}"
+        links[key] = _source_ids(verdict.task_id, verdict.refs)
+        # The review may quote code, paths or the card. Only the topics of its reason leave the card.
+        rows.append(_row(key, verdict.at, QA_REJECTED, verdict.project, agent,
+                         f"{_QA_LABEL} · {_topics(verdict.title or '')}".strip(" ·"),
+                         f"{_QA_LABEL} · {_topics(review)}".strip(" ·"), _task_link(room, verdict.task_id)))
+    return rows
 
 
 def _source_ids(task, refs):
@@ -243,6 +326,56 @@ def _task_link(room, key):
     if not all(redact_view(s) == s and re.fullmatch(r"[\w.-]{1,128}", s) for s in (room, key)):
         return "#tasks"
     return f"#task:{quote(room, safe='')}:{quote(key, safe='')}"
+
+
+async def _shares(db, start, end, project):
+    """Counts only: active Office cards, the ones with an owner-answered question, ОТК verdicts."""
+    room = office_room()
+
+    def scoped(value):
+        key = inbox_project_key(value)
+        return key not in {"sim", "veranda"} and (project is None or key == project)
+
+    on_card = and_(Task.room == Change.room, Task.task_id == Change.task_id)
+    active = await db.execute(select(Change.task_id, Task.project).distinct().join(Task, on_card).where(
+        Change.room == room, Change.at >= start, Change.at < end, Change.kind != "heartbeat"))
+    cards = {task for task, value in active if scoped(value)}
+    asked = await db.execute(select(Question.task_id, Task.project).distinct()
+        .join(Answer, Answer.qid == Question.qid)
+        .join(Task, and_(Task.room == Question.room, Task.task_id == Question.task_id))
+        .where(Question.room == room, Question.asked_at >= start, Question.asked_at < end,
+               Question.asked_by != "nightly-analyst", Answer.answered_by == "owner"))
+    questions = {task for task, value in asked if scoped(value)}
+    cards |= questions
+    verdicts = await db.execute(select(Change.kind, Change.data, Task.project).join(Task, on_card).where(
+        Change.room == room, Change.at >= start, Change.at < end, Change.kind.in_(("qa_passed", QA_REJECTED))))
+    judged = [kind for kind, data, value in verdicts if (data or {}).get("review") and scoped(value)]
+    return {"cards": len(cards), "asked": len(questions),
+            "reviews": len(judged), "rejected": judged.count(QA_REJECTED)}
+
+
+def _compare(before, after, part, whole):
+    if before[whole] < EFFECT_MIN or after[whole] < EFFECT_MIN:
+        return {"before": None, "after": None, "text": LITTLE}
+    shares = [round(side[part] / side[whole], 3) for side in (before, after)]
+    return {"before": shares[0], "after": shares[1],
+            "text": f"До {shares[0]:.0%} из {before[whole]}, после {shares[1]:.0%} из {after[whole]}"}
+
+
+async def effect(at: datetime, *, project: str | None = None, now: datetime | None = None) -> dict:
+    """Equal windows before and after an accepted change. It measures the whole scope, not the cause."""
+    at, now = _utc(at), _utc(now or utc_naive_now())
+    span = min(EFFECT_WINDOW, max(now - at, timedelta(0)))
+    key = inbox_project_key(project) if project else None
+    empty = {"cards": 0, "asked": 0, "reviews": 0, "rejected": 0}
+    before = after = empty
+    if span > timedelta(0):
+        async with get_session() as db:
+            before = await _shares(db, at - span, at, key)
+            after = await _shares(db, at, at + span, key)
+    return {"days": round(span / timedelta(days=1), 1), "project": key, "before": before, "after": after,
+            "questions": _compare(before, after, "asked", "cards"),
+            "rejections": _compare(before, after, "rejected", "reviews")}
 
 
 async def collect_feedback(start: datetime, end: datetime) -> list[dict]:

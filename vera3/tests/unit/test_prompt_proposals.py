@@ -1,12 +1,15 @@
 """Explicit approval, conflicts, duplicate and external recovery paths."""
+from datetime import timedelta
 from unittest.mock import AsyncMock
 
 import pytest
 from console_kit import client, console_app
 from dashboard.console import prompt_catalog as catalog
+from dashboard.console import prompt_feedback as feedback
 from dashboard.console import prompt_proposals as review
 from dashboard.console.studio_team import state
 from fastapi import HTTPException
+from vera_shared.timeutil import utc_naive_now
 
 pytestmark = pytest.mark.asyncio
 URL = "/console/api/prompt-proposals"
@@ -71,3 +74,34 @@ async def test_external_retry_checks_actual_result_before_resending(sqlite_db, m
         await review.decide(ident, review.Decision(action="accept"))
     assert await review.decide(ident, review.Decision(action="accept")) == {"status": "accepted"}
     save.assert_awaited_once()
+    now = utc_naive_now()
+    rows = await feedback.collect_feedback(now - timedelta(minutes=2), now + timedelta(minutes=2))
+    assert [(r["kind"], r["agents"]) for r in rows] == [("nightly_accepted", ["sniffer"])]
+
+
+async def test_accepted_proposal_returns_as_a_signal_with_before_and_after(sqlite_db, monkeypatch):
+    monkeypatch.setattr(catalog, "save_prompt", AsyncMock())
+    start = utc_naive_now() - timedelta(minutes=1)
+    accepted, edited, declined = await _proposal(), await _proposal("project:office"), await _proposal("role:vera:pm")
+    assert await review.decide(accepted, review.Decision(action="accept")) == {"status": "accepted"}
+    assert await review.decide(edited, review.Decision(action="accept", text="Своё")) == {"status": "accepted"}
+    assert await review.decide(declined, review.Decision(action="reject")) == {"status": "rejected"}
+    await review.note_accepted(await state.require(review.KIND, accepted), edited=False)  # a repeat adds nothing
+    rows = await feedback.collect_feedback(start, utc_naive_now() + timedelta(minutes=1))
+    assert sorted(r["feedback"] for r in rows) == [
+        "Владелец принял ночное предложение · без изменений · обработка входящих",
+        "Владелец принял ночное предложение · с правкой владельца · обработка входящих"]
+    assert {r["kind"] for r in rows} == {"nightly_accepted"}
+    assert {r["evidence"] for r in rows} == {"#prompt-proposals"}
+    assert "Своё" not in str(rows) and "Новое" not in str(rows)
+    app = console_app()
+    async with client(app, signed_in=False) as guest:
+        assert (await guest.get(f"{URL}/accepted")).status_code in (401, 403)
+    async with client(app) as owner:
+        items = (await owner.get(f"{URL}/accepted")).json()["items"]
+    assert {item["id"] for item in items} == {accepted, edited}
+    for item in items:
+        assert item["status"] == "accepted" and "after" not in item
+        assert item["effect"]["questions"]["text"] == feedback.LITTLE
+        assert item["effect"]["rejections"]["text"] == feedback.LITTLE
+    assert next(i for i in items if i["id"] == edited)["effect"]["project"] == "office"

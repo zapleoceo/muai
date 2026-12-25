@@ -12,12 +12,14 @@ from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel, ConfigDict
 
 from dashboard.console import actions, prompt_catalog
-from dashboard.console.prompt_feedback import AUTOMATIC
+from dashboard.console.prompt_feedback import AUTOMATIC, effect, note_accepted
 from dashboard.console.studio_team import state
 
 router = APIRouter(prefix="/prompt-proposals")
 KIND = "prompt_proposal"
 PUBLIC = ("id", "key", "label", "before", "after", "reason", "evidence", "created_at")
+DECIDED = ("id", "key", "label", "reason", "decided_at")
+RECENT = 20
 LINK = re.compile(r"#[A-Za-z0-9_.:-]{1,320}")
 
 
@@ -60,9 +62,26 @@ async def proposals(response: Response) -> dict:
     return {"items": [{**{k: row[k] for k in PUBLIC}, "status": "pending"} for row in rows]}
 
 
+@router.get("/accepted")
+async def accepted(response: Response) -> dict:
+    """Recent accepted changes with equal windows before and after. Read only, nothing is rolled back."""
+    response.headers["Cache-Control"] = "no-store"
+    rows = sorted(await state.rows(KIND, states=("accepted",)),
+                  key=lambda row: row.get("decided_at") or "", reverse=True)[:RECENT]
+    items = []
+    for row in rows:
+        key = row["key"]
+        project = key.removeprefix("project:") if key.startswith("project:") else None
+        items.append({**{k: row.get(k) for k in DECIDED}, "status": "accepted",
+                      "effect": await effect(datetime.fromisoformat(row["decided_at"]), project=project)})
+    return {"items": items}
+
+
 async def _finish(row: dict, status: str, text: str | None = None) -> dict:
     await state.put(KIND, row["id"], {**row, "state": status, "decided_at": state.clock(),
                                       "applied": text, "until": None, "attempt": None})
+    if status == "accepted":
+        await note_accepted(row, edited=text != row["after"])
     return {"status": status}
 
 

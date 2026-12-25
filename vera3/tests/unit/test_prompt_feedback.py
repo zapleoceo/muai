@@ -152,3 +152,79 @@ async def test_default_console_reason_is_not_quoted_as_the_owner(sqlite_db):
                 for kind, text in (("paused", OWNER_DEFAULT_REASON), ("cancelled", "Это дубль"))))
     rows = {r["kind"]: r["feedback"] for r in await feedback.collect_feedback(START, END)}
     assert rows == {"paused": "Пауза", "cancelled": "Это дубль"}
+
+
+PRIVATE = "user@example.invalid /home/dima/notes.txt password: dummy12345 Иван Петров"
+
+
+def _verdict(task, kind, at=START, **data):
+    return Change(room="main", task_id=task, agent="office-qa", at=at, kind=kind, source_kind="service",
+                  text=f"ОТК {PRIVATE}", data=data)
+
+
+async def test_qa_refusals_and_dispatcher_overrides_carry_only_kind_and_topics(sqlite_db):
+    inbox, own, home = _task("vera-inbox-77", "Vera", "open"), _task("dev", "Vera", "open"), _task("p", "Vera")
+    inbox.created_by = "office_dashboard"
+    home.personal = True
+    await add(sqlite_db, inbox, own, home, event(77),
+              Change(room="main", task_id="vera-inbox-77", agent="owner", at=START, kind="cancelled",
+                     source_kind="human", text=f"Это дубль {PRIVATE}", data={}),
+              Change(room="main", task_id="dev", agent="owner", at=START, kind="cancelled",
+                     source_kind="human", text="Не нужно", data={}),
+              _verdict("dev", "qa_rejected", review=f"Нет теста. {PRIVATE}", developer="someone"),
+              _verdict("dev", "qa_rejected"),  # technical: nobody judged the code
+              _verdict("p", "qa_rejected", review="Нет теста"),
+              _verdict("dev", "qa_passed", review="Принято"))
+    rows = await feedback.collect_feedback(START, END)
+    kinds = {row["kind"]: row for row in rows}
+    assert sorted(kinds) == ["cancelled", "dispatcher_override", "qa_rejected"] and len(rows) == 3
+    override, refusal = kinds["dispatcher_override"], kinds["qa_rejected"]
+    assert override["feedback"] == "Владелец изменил решение диспетчера · Отмена · дубликаты"
+    assert override["agents"] == feedback._agents("dispatcher")
+    assert refusal["feedback"] == "ОТК отклонил работу · проверка"
+    assert refusal["agents"] == feedback._agents("pm") and refusal["evidence"] == "#task:main:dev"
+    assert kinds["cancelled"]["feedback"] == "Не нужно"
+    text = json.dumps(rows, ensure_ascii=False)
+    for marker in ("example.invalid", "/home", "dummy12345", "Иван", "Петров"):
+        assert marker not in text
+
+
+async def test_override_of_a_card_with_hidden_source_is_excluded(sqlite_db):
+    task = _task("vera-inbox-19", "office", "open")
+    task.created_by = "office_dashboard"
+    await add(sqlite_db, task, event(19, status="hidden"),
+              Change(room="main", task_id="vera-inbox-19", agent="owner", at=START, kind="cancelled",
+                     source_kind="human", text="Отмена"),
+              _verdict("vera-inbox-19", "qa_rejected", review="Нет теста"))
+    assert not await feedback.collect_feedback(START, END)
+
+
+async def test_effect_compares_equal_windows_and_admits_little_data(sqlite_db):
+    at = START + timedelta(days=7)
+    rows = []
+    for side, moment in (("b", START + timedelta(hours=1)), ("a", at + timedelta(hours=1))):
+        for n in range(5):
+            key = f"{side}{n}"
+            rows += [_task(key, "Vera", "open"),
+                     Change(room="main", task_id=key, agent="pm", at=moment, kind="progress", data={})]
+            judged = "qa_rejected" if side == "b" and n < 3 else "qa_passed"
+            rows.append(_verdict(key, judged, moment, review="Проверено"))
+        rows.append(_verdict(f"{side}0", "qa_rejected", moment))  # technical, not counted
+    rows += [Question(qid=n, room="main", task_id=f"b{n}", asked_by="pm", question="?", status="answered",
+                      asked_at=START + timedelta(hours=1)) for n in (1, 2, 3)]
+    await add(sqlite_db, *rows)
+    await add(sqlite_db, Answer(qid=1, id=1, answered_by="owner", text="да", answered_at=at),
+              Answer(qid=2, id=2, answered_by="owner", text="да", answered_at=at),
+              Answer(qid=3, id=3, answered_by="pm", text="да", answered_at=at))
+    result = await feedback.effect(at, now=at + timedelta(days=30))
+    assert result["days"] == 7
+    assert result["before"] == {"cards": 5, "asked": 2, "reviews": 5, "rejected": 3}
+    assert result["after"] == {"cards": 5, "asked": 0, "reviews": 5, "rejected": 0}
+    assert (result["questions"]["before"], result["questions"]["after"]) == (0.4, 0.0)
+    assert (result["rejections"]["before"], result["rejections"]["after"]) == (0.6, 0.0)
+    assert result["rejections"]["text"] == "До 60% из 5, после 0% из 5"
+    assert (await feedback.effect(at, project="itstep", now=at + timedelta(days=30)))["questions"] == {
+        "before": None, "after": None, "text": feedback.LITTLE}
+    short = await feedback.effect(at, now=at + timedelta(days=1))
+    assert short["days"] == 1 and short["rejections"]["text"] == feedback.LITTLE
+    assert (await feedback.effect(at, now=at))["questions"]["text"] == feedback.LITTLE
