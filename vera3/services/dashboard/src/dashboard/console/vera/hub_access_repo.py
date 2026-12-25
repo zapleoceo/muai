@@ -10,8 +10,10 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_hub import HubAgentRow, HubUpstreamRow
+from vera_shared.hub.access_log import note_access
+from vera_shared.hub.names import access_level
 
-from dashboard.console.vera.hub_access_rules import access_level, access_via
+from dashboard.console.vera.hub_access_rules import access_via
 from dashboard.console.vera.hub_catalog import visible_in_personal_hub
 
 Inventory = dict[str, HubUpstreamRow]
@@ -70,6 +72,7 @@ async def edit_access(client_id: int, expected_rev: int,
         allow = change(list(row.allow or []), inventory)
         if set(allow) == set(row.allow or []):
             return before
+        await note_access(session, f"client:{row.id}", row.name, row.allow or [], allow)
         row.allow = allow
         await session.flush()
         # Поколение прав меняет триггер БД: без повторного чтения отметка сразу была бы устаревшей.
@@ -77,14 +80,3 @@ async def edit_access(client_id: int, expected_rev: int,
         view = client_view(row, inventory)
         await session.commit()
         return view
-
-
-async def save_client(client_id: int, enabled: bool | None, note: str | None) -> None:
-    """Включение и заметка без прав: форма не может затереть право, выданное на другом экране."""
-    async with get_session() as session:
-        row = await _locked(session, client_id)
-        if enabled is not None:
-            row.enabled = enabled
-        if note is not None:
-            row.note = note
-        await session.commit()
