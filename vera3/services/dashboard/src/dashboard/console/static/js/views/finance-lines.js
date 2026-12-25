@@ -3,7 +3,7 @@
  * Серии и разрывы готовит сервер (`lines`); пропуски не дорисовываются.
  */
 import { h } from "../dom.js";
-import { SLOTS, carriedOn, carriedText, clipRuns, compact, dateTicks, day, mark, money, niceTicks, runPath, svg,
+import { SLOTS, accountName, carriedOn, carriedText, clipRuns, compact, dateTicks, day, mark, money, niceTicks, runPath, svg,
   valueAt as pointAt } from "./finance-chart-kit.js";
 import { periodBar, visible } from "./finance-period.js";
 import { totalsChart, totalsTable } from "./finance-totals.js";
@@ -17,7 +17,7 @@ function chart(code, days, group, ctx = {}) {
   const n = days.length;
   const x = i => n > 1 ? W*i/(n-1) : W/2;
   const series = [
-    ...group.lines.accounts.map((a, i) => ({key:a.account, name:a.account, slot:i, runs:a.runs, inTotal:a.in_total,
+    ...group.lines.accounts.map((a, i) => ({key:a.account, name:accountName(a.account), slot:i, runs:a.runs, inTotal:a.in_total,
       color:a.color, off:Boolean(a.hidden), ref:a.source || a}))
       .filter(s => s.runs.length),
     ...(group.lines.total.length ? [{key:"\u0000total", name:"Итог", slot:-1, runs:group.lines.total, inTotal:true}] : []),
@@ -143,7 +143,7 @@ function chart(code, days, group, ctx = {}) {
         s.off = !before;
         if (ctx.finance) {
           sync();
-          if (!await saving("shown", {account:s.name, shown:!s.off})) { s.off = before; sync(); }
+          if (!await saving("shown", {account:s.key, shown:!s.off})) { s.off = before; sync(); }
           return;
         }
       }
@@ -153,7 +153,7 @@ function chart(code, days, group, ctx = {}) {
     const color = s.color || palette.getPropertyValue("--fin-s"+(s.slot % SLOTS)).trim();
     const pick = h("input", {type:"color", class:"fin-centres-color", "aria-label":"Цвет счёта "+s.name, value:color});
     const was = pick.value;
-    pick.onchange = async () => { if (!await saving("color", {account:s.name, color:pick.value})) pick.value = was; };
+    pick.onchange = async () => { if (!await saving("color", {account:s.key, color:pick.value})) pick.value = was; };
     return h("span", {class:"fin-lines-keywrap"}, button, pick);
   }), error);
   const at = e => {

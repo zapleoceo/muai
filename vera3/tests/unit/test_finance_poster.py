@@ -886,7 +886,7 @@ async def test_owner_confirms_a_candidate_in_the_console(served, chromium, cafe,
         await page.context.close()
 
 
-async def test_zero_deposit_and_the_toggle(served, chromium, server):
+async def test_zero_deposit_is_folded(served, chromium, server):
     server.answers[poster.CLIENT]["response"][0]["ewallet"] = "0"
     await poster_sync.tick()
     page, errors = await browser.open_console(chromium, served, 1280, "#finance")
@@ -896,12 +896,9 @@ async def test_zero_deposit_and_the_toggle(served, chromium, server):
         assert await view.locator('.fin-entry[data-direction="deposit"]').count() == 1
         assert await view.locator('.fin-entry[data-direction="expense"]').get_by_text("Заказ оплачен: картой", exact=False).count() == 1
         sources = view.get_by_role("region", name="Счета")
-        await sources.get_by_text(poster_sync.ACCOUNT, exact=True).wait_for()
-        await sources.get_by_label("Показывать нулевые балансы", exact=True).click()
-        await sources.get_by_text("Скрыто счетов с нулём: 1", exact=False).wait_for()
-        # Последнее удачное чтение остатка устарело: ноль больше не подтверждён и счёт виден.
-        server.state[poster.CLIENT]["last_ok_at"] = datetime(2026, 1, 1)
-        await browser.window(page, "finance").get_by_role("button", name="Обновить раздел", exact=True).click()
+        await sources.locator("summary").wait_for()
+        assert await sources.get_by_text(poster_sync.ACCOUNT, exact=True).is_hidden()
+        await sources.locator("summary").click()
         await sources.get_by_text(poster_sync.ACCOUNT, exact=True).wait_for()
         assert not errors
     finally:

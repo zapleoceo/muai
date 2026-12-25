@@ -186,8 +186,6 @@
 .fin-ledger-day [data-direction=income] .fin-value { color: var(--fin-income); }
 .fin-ledger-day [data-direction=expense] .fin-value { color: var(--fin-expense); }
 .fin-coverage { border-block-start: 1px solid var(--separator); padding-block-start: 7px; }
-.fin-page .fin-zero-toggle { display: flex; align-items: center; gap: 8px; min-height: var(--target); cursor: pointer; }
-.fin-page .fin-zero-toggle input { flex: none; width: auto; min-height: 0; margin: 0; }
 .fin-results .fin-entry { width: 100%; }
 .fin-results .fin-entry > summary { display: block; cursor: pointer; }
 .fin-results .fin-entry > summary:focus-visible { outline: 2px solid var(--accent); border-radius: var(--radius-xs); }

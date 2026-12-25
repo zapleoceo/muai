@@ -9,8 +9,9 @@ import { visible } from "./finance-period.js";
 
 const W = 1000, H = 200, PAD = 10;
 const MIN_SPAN = 2;  // проценты: копеечное движение не растягивается на всю высоту
+const SMALL = .01;  // доля всех денег, меньше которой линия валюты по умолчанию выключена
 const MAIN = ["VND", "USD", "UAH", "EUR"];
-const hidden = new Set();
+const choice = new Map();  // валюта → показана ли; без выбора решает её доля
 let picked = "";  // выбранный день; пусто — последний
 
 const percentFmt = new Intl.NumberFormat("ru-RU", {maximumFractionDigits:1, signDisplay:"exceptZero"});
@@ -44,6 +45,18 @@ export function indexed(runs) {
   if (base === null) return {base:0, start:runs[0]?.start ?? -1, runs:runs.map(r => ({...r, values:r.values.map(() => 0)}))};
   return {base, start, runs:clipRuns(runs, start, Infinity).map(r => ({...r, start:r.start+start,
     values:r.values.map(v => (Number(v)-base)/Math.abs(base)*100)}))};
+}
+
+/** Валюты, которых и в начале периода, и в конце меньше 1 % всех денег: проценты от мелочи сплющивают остальные линии. */
+export function smallOnes(series, usd) {
+  const sized = series.filter(s => s.runs.length).map(s => {
+    const last = Number(s.runs.at(-1).values.at(-1)), most = Math.max(Math.abs(s.change.base), Math.abs(last));
+    const rate = s.code === "USD" ? 1 : usd?.rates?.[s.code]?.rate;
+    return {code:s.code, size:most && (rate ? most*Number(rate) : Infinity)};  // без курса доли не знаем, линия остаётся
+  });
+  const all = sized.reduce((sum, s) => sum+(s.size === Infinity ? 0 : s.size), 0);
+  const small = sized.filter(s => s.size < all*SMALL || s.size === 0).map(s => s.code);
+  return new Set(small.length < sized.length ? small : []);
 }
 
 function plural(n, one, few, many) {
@@ -92,6 +105,8 @@ export function totalsChart(report, period) {
     return h("p", {class:"fin-note", role:"status"}, (n === 1 ? "За этот период остатки известны только за "+day(span[0])+" " : "")+
       (longer ? "Для графика выберите период длиннее." : "График появится, когда остатки будут хотя бы за два дня."));
   }
+  const small = smallOnes(series, usd);
+  const isShown = s => s.runs.length > 0 && (choice.get(s.code) ?? !small.has(s.code));
   const changeAt = (s, d) => valueAt(s.change.runs, d)?.[0] ?? null;
 
   const shownDay = h("time", {class:"fin-lines-day"});
@@ -105,17 +120,18 @@ export function totalsChart(report, period) {
   let current = span.indexOf(picked);
   if (current < 0) current = n-1;
 
-  const keys = series.map(s => {
+  const keys = series.filter(s => s.ever).map(s => {
     const change = h("small", {});
     const key = h("button", {type:"button", class:"fin-totals-key", "data-key":s.code, disabled:!s.runs.length,
-      onclick:() => { if (!hidden.delete(s.code)) hidden.add(s.code); draw(); }}, h("span", {}, mark(s.slot), s.code), change);
+      onclick:() => { choice.set(s.code, !isShown(s)); draw(); }}, h("span", {}, mark(s.slot), s.code), change);
     return {s, key, change};
   });
   legend.append(...keys.map(k => k.key));
 
   /** Подпись изменения: от какого дня считается, если не от начала графика. */
   function changeText(s, d) {
-    if (!s.runs.length) return s.ever ? "нет данных за период" : "нет подтверждённого остатка";
+    if (!s.runs.length) return "нет данных за период";
+    if (s.change.base && small.has(s.code) && !isShown(s)) return "меньше 1 % всех денег";
     const v = changeAt(s, d);
     if (v === null) return valueAt(s.runs, d) ? "ноль, процента нет" : "остаток неизвестен";
     if (!s.change.base) return "без изменений";
@@ -123,7 +139,7 @@ export function totalsChart(report, period) {
   }
 
   function draw() {
-    const shown = series.filter(s => s.runs.length && !hidden.has(s.code));
+    const shown = series.filter(isShown);
     const values = shown.flatMap(s => s.change.runs.flatMap(r => r.values));
     let lo = Math.min(0, ...values), hi = Math.max(0, ...values);
     if (hi-lo < MIN_SPAN) { const add = (MIN_SPAN-(hi-lo))/2; lo -= add; hi += add; }
@@ -188,7 +204,7 @@ export function totalsChart(report, period) {
       shownDay.dateTime = iso; shownDay.textContent = day(iso);
       for (const {s, key, change} of keys) {
         change.textContent = changeText(s, d);
-        key.setAttribute("aria-pressed", String(s.runs.length > 0 && !hidden.has(s.code)));
+        key.setAttribute("aria-pressed", String(isShown(s)));
       }
       plot.setAttribute("aria-valuenow", String(d+1));
       plot.setAttribute("aria-valuetext", day(iso)+". Всего "+sumText+" USD. "+shown.map(s => {
@@ -216,11 +232,13 @@ export function totalsChart(report, period) {
   draw();
 
   const reach = [view.late ? "с "+shortDay(span[0]) : "", view.early ? "по "+shortDay(span[n-1]) : ""].filter(Boolean).join(" ");
+  const unknown = series.filter(s => !s.ever).map(s => s.code);
   const debt = series.some(s => s.runs.length && s.change.base < 0);
   return h("figure", {class:"fin-lines-chart", "aria-label":"Общий баланс по валютам"},
     h("div", {class:"fin-totals-caption"}, h("small", {}, "Изменение остатка от начала периода на ", shownDay),
       reach ? h("small", {class:"fin-totals-reach", role:"status"}, "Данные есть только "+reach+" · "+plural(n, "день", "дня", "дней")) : null),
     h("div", {class:"fin-lines-body fin-totals-body"}, scale, plot, ends), dateTicks(span, i => x(i)/W), legend,
+    unknown.length ? h("p", {class:"fin-note"}, "Без подтверждённого остатка: "+unknown.join(", ")) : null,
     debt ? h("p", {class:"fin-note"}, "Остаток с минусом — долг: линия идёт вверх, когда он уменьшается.") : null);
 }
 

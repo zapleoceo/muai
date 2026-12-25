@@ -1,4 +1,5 @@
 import { h } from "../dom.js";
+import { accountName } from "./finance-chart-kit.js";
 import { STATUS, answerable, chooser, hasStatus, spoken, txNotes, unclear } from "./finance-feed.js";
 
 const money = new Intl.NumberFormat("ru-RU", {maximumFractionDigits:8});
@@ -36,11 +37,12 @@ function missingFields(row) {
 
 function accountChoices(accounts) {
   const counts = new Map();
-  for (const a of accounts) counts.set(a.name, (counts.get(a.name) || 0) + 1);
+  for (const a of accounts) counts.set(accountName(a.name), (counts.get(accountName(a.name)) || 0) + 1);
   const labels = new Map();
   return accounts.map(a => {
-    const label = counts.get(a.name)===1 ? a.name :
-      [a.name, a.currency, a.source, a.owner==="other" ? "другой владелец" : ""].filter(Boolean).join(" · ");
+    const name = accountName(a.name);
+    const label = counts.get(name)===1 ? name :
+      [name, a.currency, a.source, a.owner==="other" ? "другой владелец" : ""].filter(Boolean).join(" · ");
     const ordinal=(labels.get(label)||0)+1;
     labels.set(label,ordinal);
     return [a.id, ordinal===1 ? label : `${label} · ${ordinal}`];
@@ -53,7 +55,8 @@ function evidenceLabel(row) {
   if(row.origin==="statement") {
     if(row.status==="hold") return "Удержание из выписки";
     if(row.status==="transfer_hint") return "Выписка · возможный перевод";
-    return "Только выписка";
+    if(row.conflict) return "Выписка · связанная запись журнала расходится с ней, сверьте";
+    return row.twin==="maybe" ? "Выписка · возможно, те же деньги, что в журнале, посчитаны обе строки" : "Только выписка";
   }
   if(nonMovement(row)) return {declined:"Отклонено · деньги не списаны",hold:"Удержание · списание не подтверждено",bill:"Счёт к оплате · не расход",offer:"Предложение или условие · не операция"}[row.classification];
   if(row.possible_duplicate) return "Возможный повтор";
@@ -61,6 +64,9 @@ function evidenceLabel(row) {
   if(direction(row)==="unknown") return "Направление не подтверждено";
   if(row.confirmed) return ["Подтверждено вами",row.explanation].filter(Boolean).join(" · ");
   if(row.origin==="candidate") return "Требует подтверждения";
+  if(row.conflict) return "В журнале · связана с операцией банка, но данные расходятся, сверьте";
+  if(row.copy) return "В журнале · ещё одна запись той же операции банка, в суммы не входит";
+  if(row.twin==="maybe") return "В журнале · возможно, те же деньги, что в выписке, посчитаны обе строки";
   return row.statement_verified ? "В журнале · сверено с выпиской" : "В журнале";
 }
 
@@ -86,7 +92,7 @@ export function historyRow(row, {edit, review, redraw, decide, classify}, state)
   const type=direction(row);
   const sign=row.origin==="deposit" ? row.sign&&row.sign+" " : type==="income" ? "+ " : type==="expense" ? "− " : "";
   const missing=missingFields(row);
-  const account=[row.account,row.target].filter(Boolean).join(" → ");
+  const account=[row.account,row.target].filter(Boolean).map(accountName).join(" → ");
   const amount=row.amount&&row.currency ? sign+money.format(row.amount)+" "+row.currency : "Сумма не указана";
   const label=h("div",{class:"fin-line"},
     h("div",{class:"fin-label"},h("strong",{},row.title),h("small",{},[row.category,account,row.account_source||row.source].filter(Boolean).join(" · ")),
