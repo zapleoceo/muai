@@ -16,6 +16,7 @@ from vera_shared import flags
 from vera_shared.db.engine import get_session
 from vera_shared.finance import auto_journal, explain_repo
 from vera_shared.finance.explain_rules import PRESETS as PRESETS
+from vera_shared.finance.explain_rules import TO_SELF as TO_SELF
 from vera_shared.finance.scope import POSTING_KINDS
 from vera_shared.timeutil import utc_naive_now
 
