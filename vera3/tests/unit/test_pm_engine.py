@@ -517,8 +517,25 @@ async def test_a_constant_failure_stops_and_shows_the_reason(broker, monkeypatch
     assert [m.to_agent for m in sent] == ["claude-duet", "dot"]
     assert all("ТЗ c " in m.body and "muai" in m.body and reason in m.body for m in sent)
     assert not any("Пульт" in m.body or "Добавить поле" in m.body for m in sent)  # no text of the assignment
+    assert all(("нужно повторить" in m.body) == (fault == "effect") for m in sent)
+    assert all(("Источник не доверенный" in m.body) == (fault != "effect") for m in sent)
     await order("again", trusted=fault == "effect")  # the owner repeats the assignment
     assert [(k, s) for k, s, _ in await shown()] == [("again", "queued")]
+
+
+@pytest.mark.parametrize("after", ["", "\n\nПояснение после ответа."])
+async def test_a_brief_inside_an_object_of_its_own_is_accepted(broker, after):
+    """vera-inbox-635688: all the fields were there, six times, under `tz`."""
+    data = json.loads(BRIEF)
+    top = {k: data.pop(k) for k in ("complexity", "model", "qa_required", "decision_reason")}
+    reply = {**top, "tz": {"title": "Проверка", **data}, "blocker": {"options": ["Закрыть"]}}
+    broker.replies = ["```json\n" + json.dumps(reply, ensure_ascii=False) + "\n```" + after]
+    await order(trusted=False)
+    await drive()
+    assert len(broker.bodies) == 1
+    async with get_session() as db:
+        card, = await db.scalars(select(RoomTaskRow))
+    assert "Только внутренняя оценка" in card.next_action and data["Критерии"] in card.next_action
 
 
 async def test_the_stop_and_its_messages_are_one_transaction(broker, monkeypatch):
