@@ -31,8 +31,8 @@ async def test_previews_are_cut_after_masking(sqlite_db, limit, preview):
     assert "sk-Zk9" not in preview(row)
 
 
-def _excerpt(transcript: str, marked: str | None = None) -> str:
-    row = SimpleNamespace(transcript_text=transcript, russian=marked, indonesian=None)
+def _excerpt(transcript: str, fragment: str | None = None) -> str:
+    row = SimpleNamespace(transcript_text=transcript, fragment=fragment)
     return retrieval._transcript_excerpt(row, PHRASE).removeprefix("Transcript: ")
 
 
@@ -62,14 +62,23 @@ def test_excerpt_is_taken_from_the_masked_text(transcript):
 def test_word_form_inside_a_secret_shows_the_mask_and_its_surroundings():
     transcript = "x " * 2000 + "ключ password: встречу-" + SECRET + " отправили" + " z" * 2000
     marked = transcript.replace("встречу", retrieval.START_SEL + "встречу" + retrieval.STOP_SEL)
+    marked = marked[marked.index(retrieval.START_SEL) - 20:][:80]
     found = _excerpt(transcript, marked)
     assert "password: [скрыто] отправили" in found and SECRET not in found
 
 
 def test_position_follows_text_shortened_by_masks():
     transcript = ("password: " + SECRET + " ") * 200 + "рядом встречу сейчас" + " z" * 2000
-    marked = transcript.replace("встречу", retrieval.START_SEL + "встречу")
-    assert "рядом встречу сейчас" in _excerpt(transcript, marked)
+    fragment = "рядом " + retrieval.START_SEL + "встречу" + retrieval.STOP_SEL + " сейчас"
+    assert "рядом встречу сейчас" in _excerpt(transcript, fragment)
+
+
+@pytest.mark.parametrize("tail", ["позвонили клиенту", "<br> позвонили клиенту"], ids=["plain", "markup"])
+def test_the_fragment_wins_over_an_earlier_query_word(tail):
+    transcript = "Менеджер пришёл. " + "слово " * 300 + "менеджеры " + tail
+    word = retrieval.START_SEL + "менеджеры" + retrieval.STOP_SEL
+    fragment = "слово слово " + word + " " + tail.replace("<br>", "")
+    assert "менеджеры" in _excerpt(transcript, fragment) and "пришёл" not in _excerpt(transcript, fragment)
 
 
 @pytest.mark.asyncio
@@ -85,7 +94,7 @@ async def test_only_rows_without_text_get_an_excerpt(monkeypatch):
 
         async def execute(self, _stmt, params):
             asked.append(params["ids"])
-            rows = [SimpleNamespace(id=1, transcript_text="да " + PHRASE, russian=None, indonesian=None)]
+            rows = [SimpleNamespace(id=1, transcript_text="да " + PHRASE, fragment=None)]
             return SimpleNamespace(all=lambda: rows)
 
     monkeypatch.setattr(retrieval, "get_session", Session)
