@@ -1,0 +1,74 @@
+"""Страница Wiki в Chromium: список, тема, источник, поиск и пустое состояние на выдуманных данных."""
+# ruff: noqa: F811
+from __future__ import annotations
+
+import re
+
+import pytest
+from test_console_browser import (  # noqa: F401
+    chromium,
+    go,
+    no_sideways_scroll,
+    open_console,
+    served,
+    shot,
+    window,
+)
+from test_console_vera_browser import no_stray_words, pane
+from vera_shared.knowledge.entity_keys import entity_key
+from wiki_kit import add_entity, add_event, add_fact, add_relation, knowledge_tables
+
+pytestmark = pytest.mark.asyncio
+
+
+async def _seed() -> None:
+    await knowledge_tables()
+    anna = await add_entity("Анна Примерова")
+    boris = await add_entity("Борис Константинопольский-Образцов")
+    cafe = await add_entity("Кафе «Волна»", "organization")
+    await add_relation(anna, boris, await add_event("a", "Анна назначила Бориса старшим смены"),
+                       "Анна руководит Борисом на смене", predicate="boss_of")
+    await add_relation(anna, cafe, await add_event("b", days=2), "Анна работает в кафе", predicate="works_at")
+    await add_relation(boris, cafe, None, "без события", predicate="works_at")
+    await add_fact(entity_key(cafe), await add_event("c", days=1), "1 200 000", key="c", unit="VND", attribute="сумма")
+
+
+@pytest.mark.parametrize(("width", "dark"), [(375, False), (375, True), (1280, False), (1280, True)])
+async def test_topics_topic_source_and_search(served, chromium, width, dark):
+    await _seed()
+    page, problems = await open_console(chromium, served, width)
+    await page.evaluate("dark => document.body.classList.toggle('dark', dark)", dark)
+    theme = "dark" if dark else "light"
+    await go(page, "vera", "vera-wiki")
+    view = pane(page, "vera-wiki")
+    await view.get_by_text("3 темы", exact=True).wait_for()
+    await view.get_by_text("Без исходного события: 1.").wait_for()
+    await shot(page, f"wiki-list-{width}-{theme}")
+    await view.get_by_role("button", name=re.compile("^Анна Примерова")).click()
+    await view.get_by_role("heading", name="Анна Примерова").wait_for()
+    assert await view.locator(".wiki-facts > li").count() == await view.locator(".wiki-source").count() == 2
+    assert await no_sideways_scroll(page) and await no_stray_words(page)
+    content = window(page, "vera").locator(".content")
+    assert await content.evaluate("e => e.scrollWidth <= e.clientWidth + 2")
+    await shot(page, f"wiki-topic-{width}-{theme}")
+    await view.locator(".wiki-source").first.click()
+    card = window(page, "vera").locator(".inspector")
+    await card.get_by_text("Анна назначила Бориса старшим смены").wait_for()
+    await card.get_by_role("button", name="Закрыть карточку").click()
+    await view.get_by_role("button", name="Кафе «Волна»").click()
+    await view.get_by_text("1 200 000 VND").wait_for()
+    await view.get_by_text("не проверен", exact=True).wait_for()
+    await view.get_by_role("button", name="Все темы").click()
+    await view.get_by_label("Поиск по Wiki").fill("смене")
+    await view.get_by_text("2 темы", exact=True).wait_for()
+    await view.get_by_label("Поиск по Wiki").fill("ничего такого")
+    await view.get_by_text("Ничего не нашлось.").wait_for()
+    assert problems == []
+
+
+async def test_empty_wiki_says_so(served, chromium):
+    await knowledge_tables()
+    page, problems = await open_console(chromium, served, 375)
+    await go(page, "vera", "vera-wiki")
+    await pane(page, "vera-wiki").get_by_text("Фактов с источниками пока нет.").wait_for()
+    assert await no_stray_words(page) and problems == []

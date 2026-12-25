@@ -19,6 +19,7 @@
 | Старый экран | Новый раздел «Вера» | Ручки |
 |---|---|---|
 | `/search-ui` | «Поиск» | `POST /search` (`vera_search`, `SearchBody`) |
+| — (новый экран) | «Wiki» | `GET /wiki` (`vera_wiki`), `GET /wiki/{key}` (`vera_wiki_topic`), см. ниже |
 | `/events`, `/events/{id}` | «События» и окно события | `GET /events` (`vera_events`), `GET /events/{id}` (`vera_event`) |
 | `/graph`, `/api/graph*` | «Люди» | `vera_graph`, `vera_person`, `vera_person_events`, `vera_avatar`, `vera_people_search`, `vera_roles` |
 | слияние, перенос, роли | «Люди», карточка | `vera_merge_preview`, `vera_merge_apply`, `vera_move_preview`, `vera_move_apply`, `vera_connection_break`, `vera_connection_reject`, `vera_connection_set`, `vera_people_undo`, `vera_recluster` |
@@ -28,7 +29,7 @@
 | `/hub` (запись) | «Настройка хаба» | `vera_hub_admin`, `vera_hub_upstream`, `vera_hub_forget` (стереть ключ), `vera_hub_agent`, `vera_hub_rotate`, `vera_hub_login` (вход коннектора через браузер, `mcp-hub.md`) (`UpstreamBody`, `ForgetBody`, `AgentBody`, `RotateBody`) |
 | `/api/slack/start` | «Подключить источник» | `vera_connect_slack` (`SlackToken`) |
 
-Ключи разделов в адресе: `#vera-search`, `#vera-events`, `#vera-people`, `#vera-dupes`, `#vera-approvals`, `#vera-progress`, `#vera-connect`, `#vera-hub-edit`. Тела запросов: `PairBody` (дубли), `RolePair` (отклонить выведенную роль), `UndoBody` (откат последней правки). Пакетные `merge-email-dupes`, `merge-collisions` остаются машинными адресами, кнопок для них нет.
+Ключи разделов в адресе: `#vera-search`, `#vera-wiki`, `#vera-events`, `#vera-people`, `#vera-dupes`, `#vera-approvals`, `#vera-progress`, `#vera-connect`, `#vera-hub-edit`. Тела запросов: `PairBody` (дубли), `RolePair` (отклонить выведенную роль), `UndoBody` (откат последней правки). Пакетные `merge-email-dupes`, `merge-collisions` остаются машинными адресами, кнопок для них нет.
 
 «Подтянуть участников групп» в «Дублях» после подтверждения вызывает `POST duplicates/roster-sync` (`vera_roster_sync`) и запускает опрос. «Состояние опроса» только читает (`GET` того же адреса, `vera_roster_sync_status`): идёт ли опрос и числа последнего. Нет итога, он старше суток, неполон или юзербот не ответил — «Состояние опроса неизвестно», без нулей. Непонятный ответ юзербота (`RosterSyncUnavailable`) — ошибка 502, а не успех. Обе команды — `start_roster_sync` и `roster_sync_status` в `roster_sync.py`.
 
@@ -36,6 +37,26 @@
 
 Кнопка «Обновить раздел» перечитывает События, Людей, Дубли и Настройку хаба.
 Текущие фильтры, выбранная пара в Дублях и открытый черновик настроек хаба сохраняются.
+
+## Wiki
+
+Список тем, страница темы и поиск. Тема — человек, организация, чат или проект, о котором есть хотя бы один факт.
+Экран — `static/js/views/vera-wiki.js`, сборка — `vera_shared/knowledge/wiki.py`: `load_wiki`, `matching` (`Topic`, `Statement`, `Wiki`).
+
+- **Своих данных у Wiki нет.** Она читает `relationships` (связи с событием-основанием) и `knowledge_facts`. Связь видна на
+  страницах обеих сторон. Ключ темы — `entity:<номер карточки>` или `project:<ключ>` (`knowledge/entity_keys.py`:
+  `entity_key`, `project_topic`, `is_topic_key`, `entity_of`).
+- **У каждого факта есть кнопка источника**, она открывает само событие. Факт без события не показывается, под списком
+  написано, сколько таких и сколько закрыто. Закрыт факт, если событие скрыто или удалено, источник выключен или
+  отозван, либо текст события изменился после разбора. Выводы (`derived_from`) не показываются, пока нет проверки всех их оснований.
+- Право читать проверяется при каждом запросе правилом слоя знаний (`filter_visible`), читатель — владелец. Агентам
+  через `pult_call` ручки не открыты.
+- Факт из `knowledge_facts` подписан «не проверен», «подтверждён» или «оспорен». У связей отметки нет.
+- Поиск сначала даёт темы по имени, потом по словам факта, и показывает найденный факт. Модель не вызывается.
+- Замер на проде 25.12.2026: 591 тема, 1817 фактов, 0,26 с; `knowledge_facts` пуста, показаны связи. Каждый запрос
+  читает все факты, поэтому перед массовым разбором нужны готовые страницы (этап 4, `knowledge-wiki.md`).
+
+Тесты: `test_knowledge_wiki.py`, `test_console_wiki_browser.py`, данные — `wiki_kit.py`.
 
 ## Фильтр источников в «Событиях»
 
