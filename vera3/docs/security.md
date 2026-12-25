@@ -42,6 +42,7 @@ Two formats (`vera_shared/crypto.py`), both always readable:
 - `enc1:<payload>`: Fernet, key is sha256 of `TOKEN_SECRET` or of a service's own key.
 - `enc2:<version>:<payload>`: Fernet, key is HKDF-SHA256 of the storage secret with the
   purpose label `vera/token-storage`. Written only when `TOKEN_STORAGE_KEY` is set.
+  `write_prefix` tells the format used now.
 
 `TOKEN_STORAGE_KEY` writes and reads, `TOKEN_STORAGE_KEY_READ` only reads. The value of both is
 `<version>:<secret>`, for example `1:` and `openssl rand -hex 32`. A new secret always takes a new

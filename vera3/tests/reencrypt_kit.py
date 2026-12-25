@@ -6,6 +6,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
+import reencrypt_tokens as script  # noqa: F401
 from sqlalchemy import select
 from vera_shared import crypto
 from vera_shared.db.engine import get_session

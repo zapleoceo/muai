@@ -6,7 +6,17 @@ import os
 import pytest
 import pytest_asyncio
 import reencrypt_kit as kit
-from reencrypt_kit import KEY_1, KEY_2, KEPT, keys, readable, seed, stored, untouched
+from reencrypt_kit import (
+    KEPT,
+    KEY_1,
+    KEY_2,
+    keys,
+    readable,
+    script,
+    seed,
+    stored,
+    untouched,
+)
 from vera_shared import crypto
 from vera_shared.db import (  # noqa: F401
     models_console,
@@ -16,8 +26,6 @@ from vera_shared.db import (  # noqa: F401
 )
 from vera_shared.db.engine import Base, get_session
 from vera_shared.db.models_sources import SlackAuthRow
-
-import reencrypt_tokens as script  # isort: skip
 
 
 @pytest_asyncio.fixture

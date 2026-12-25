@@ -6,11 +6,19 @@ import os
 
 import pytest
 import pytest_asyncio
-from reencrypt_kit import KEPT, KEY_1, KEY_2, keys, readable, seed, stored, untouched
+from reencrypt_kit import (
+    KEPT,
+    KEY_1,
+    KEY_2,
+    keys,
+    readable,
+    script,
+    seed,
+    stored,
+    untouched,
+)
 from vera_shared import crypto
 from vera_shared.db.models_sources import SlackAuthRow
-
-import reencrypt_tokens as script  # isort: skip
 
 TEST_DB_URL = os.environ.get("TEST_DATABASE_URL", "postgresql+asyncpg://vera:test@localhost:5433/vera_test")
 
