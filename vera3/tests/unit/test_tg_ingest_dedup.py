@@ -18,6 +18,7 @@ os.environ.setdefault("TELEGRAM_API_HASH", "test")
 os.environ.setdefault("TELEGRAM_PHONE", "+10000000000")
 
 from sqlalchemy import func, select  # noqa: E402
+from telethon.errors import ChannelPrivateError, NotFoundError  # noqa: E402
 from vera_shared.db.models import EventRow  # noqa: E402
 
 DATE = datetime(2026, 11, 1, 10, 0, tzinfo=UTC)
@@ -179,10 +180,12 @@ async def test_unresolved_sender_is_saved_and_unresolved_chat_is_reported():
 
 @pytest.mark.usefixtures("sqlite_db")
 @pytest.mark.asyncio
-async def test_hidden_sender_costs_only_the_name():
+@pytest.mark.parametrize("refusal", [ChannelPrivateError(None), NotFoundError(None, "PEER_NOT_FOUND", 404)],
+                         ids=lambda e: type(e).__name__)
+async def test_hidden_sender_costs_only_the_name(refusal):
     """Отказ назвать отправителя не повод терять сообщение. Сбой самого Telegram — повод повторить."""
     from ingestor_telegram import userbot
-    from telethon.errors import ChannelPrivateError, ServerError
+    from telethon.errors import ServerError
 
     client = SimpleNamespace(get_me=AsyncMock(return_value=User(id=1)))
     chat = User(id=2, first_name="Группа", username=None)
@@ -193,7 +196,7 @@ async def test_hidden_sender_costs_only_the_name():
         msg.get_sender = AsyncMock(side_effect=ServerError(None, "INTERNAL", 500))
         with pytest.raises(ServerError):
             await userbot.save_message(client, msg)
-        msg.get_sender = AsyncMock(side_effect=ChannelPrivateError(None))
+        msg.get_sender = AsyncMock(side_effect=refusal)
         assert await userbot.save_message(client, msg)
         codes = _msg(8, chat, None, "Login code: 12345")
         codes.sender_id = 777000
