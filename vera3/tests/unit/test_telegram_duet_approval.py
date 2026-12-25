@@ -221,3 +221,61 @@ async def test_last_gate_right_before_telegram(monkeypatch, sqlite_db, void):
         item = await duet_pending.get(pending_id)
         assert item.status == void and item.text is None
         assert not apps.telegram.sends
+
+
+class RefusingBot(BotDouble):
+    def __init__(self, *errors):
+        super().__init__()
+        self.errors, self.tries = list(errors), 0
+
+    async def send_message(self, chat_id, text, **options):
+        self.tries += 1
+        if self.errors and (error := self.errors.pop(0)):
+            raise error
+        return await super().send_message(chat_id, text, **options)
+
+
+async def _older(pending_id):
+    async with get_session() as db:
+        await db.execute(update(DuetPendingSend).where(DuetPendingSend.id == pending_id).values(
+            created_at=utc_naive_now() - timedelta(seconds=61)))
+
+
+async def test_preview_without_a_receipt_is_repeated_once_and_the_button_works(monkeypatch, sqlite_db):
+    async with in_process_apps(monkeypatch) as apps:
+        bot = RefusingBot(TimeoutError(), TimeoutError())
+        pending_id = await prepared(apps, bearer((await connect(apps.public, apps.client_id))["access_token"]))
+        for _ in range(3):
+            await duet_approval.sync(bot, OWNER)
+        assert bot.tries == 1
+        await _older(pending_id)
+        for _ in range(3):
+            await duet_approval.sync(bot, OWNER)
+        assert bot.tries == 2 and not bot.sent
+        # Either message may have reached the owner: the button on it still decides.
+        assert await duet_pending.decide(pending_id, 77, approve=False) == "cancelled"
+
+
+async def test_repeated_preview_says_so(monkeypatch, sqlite_db):
+    async with in_process_apps(monkeypatch) as apps:
+        bot = RefusingBot(TimeoutError())
+        pending_id = await prepared(apps, bearer((await connect(apps.public, apps.client_id))["access_token"]))
+        await duet_approval.sync(bot, OWNER)
+        await _older(pending_id)
+        await duet_approval.sync(bot, OWNER)
+        await duet_approval.sync(bot, OWNER)
+        [(_, html, _)] = bot.sent
+        assert duet_approval.REPEAT_NOTE in html
+        assert (await duet_pending.get(pending_id)).notice_message_id == bot.next_id
+
+
+async def test_refused_preview_waits_and_is_shown_later(monkeypatch, sqlite_db):
+    async with in_process_apps(monkeypatch) as apps:
+        bot = RefusingBot(ConnectionRefusedError())
+        pending_id = await prepared(apps, bearer((await connect(apps.public, apps.client_id))["access_token"]))
+        for _ in range(3):
+            await duet_approval.sync(bot, OWNER)
+        assert bot.tries == 1 and (await duet_pending.get(pending_id)).notice_message_id is None
+        duet_approval._refused[pending_id] = (1, utc_naive_now())
+        await duet_approval.sync(bot, OWNER)
+        assert len(bot.sent) == 1 and pending_id not in duet_approval._refused

@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 
 from cryptography.fernet import InvalidToken
-from sqlalchemy import select, update
+from sqlalchemy import and_, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -32,6 +32,9 @@ TTL = timedelta(minutes=10)
 # A coordinator checks on his next round, not on a phone: the wait is longer than the owner's.
 CHECK_TTL = timedelta(hours=24)
 CHECKING = "checking"
+# `notice_message_id` before the preview has a receipt: being sent (or the outcome is unknown), then repeated.
+SHOWING, SHOWN_AGAIN = 0, -1
+REPEAT_AFTER = timedelta(seconds=60)
 # Messages to the owner himself, see duet_own.
 OWN_QUEUED, OWN_SENDING = "own_queued", "own_sending"
 # Hub and button sends, then the statuses of direct sends (duet_direct).
@@ -165,12 +168,33 @@ async def expire_overdue() -> list[Pending]:
 
 
 async def unannounced() -> list[Pending]:
+    """Previews to show: never sent, or sent a minute ago without a receipt (one repeat)."""
+    now, notice = utc_naive_now(), DuetPendingSend.notice_message_id
     async with get_session() as db:
         rows = (await db.scalars(select(DuetPendingSend).where(
-            DuetPendingSend.status == "pending", DuetPendingSend.notice_message_id.is_(None),
-            DuetPendingSend.expires_at > utc_naive_now()).order_by(
+            DuetPendingSend.status == "pending", DuetPendingSend.expires_at > now,
+            or_(notice.is_(None), and_(notice == SHOWING, DuetPendingSend.created_at <= now - REPEAT_AFTER))).order_by(
             DuetPendingSend.created_at))).all()
         return [_snapshot(r) for r in rows]
+
+
+async def take_preview(item: Pending) -> bool:
+    """Claim the preview before sending, once: a repeated pass must not show it every few seconds."""
+    return await _mark(item, item.notice_message_id, SHOWING if item.notice_message_id is None else SHOWN_AGAIN)
+
+
+async def untake_preview(item: Pending) -> bool:
+    """Telegram refused it, nothing was shown: `item` is the snapshot from before the claim."""
+    return await _mark(item, SHOWING if item.notice_message_id is None else SHOWN_AGAIN, item.notice_message_id)
+
+
+async def _mark(item: Pending, frm: int | None, to: int | None) -> bool:
+    notice = DuetPendingSend.notice_message_id
+    async with get_session() as db:
+        done = await db.execute(update(DuetPendingSend).where(
+            DuetPendingSend.id == item.id, DuetPendingSend.status == "pending",
+            notice.is_(None) if frm is None else notice == frm).values(notice_message_id=to))
+        return done.rowcount == 1
 
 
 async def announced(pending_id: str, notice_message_id: int) -> None:
@@ -192,7 +216,8 @@ async def decide(pending_id: str, notice_message_id: int, approve: bool) -> str:
     """One owner decision on the preview message: "approved", "cancelled", "revoked" or "stale"."""
     async with get_session() as db:
         row = await db.get(DuetPendingSend, pending_id)
-        if (row is None or row.status != "pending" or row.notice_message_id != notice_message_id
+        if (row is None or row.status != "pending"
+                or row.notice_message_id not in (notice_message_id, SHOWING, SHOWN_AGAIN)
                 or row.expires_at <= utc_naive_now()):
             return "stale"
         if approve and not await family_may_send(db, row.grant_family):
