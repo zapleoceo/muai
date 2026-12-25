@@ -44,7 +44,8 @@ async def _screens(db, *marks) -> tuple[dict, dict, dict]:
     for lane in (await desktop_gantt()).items:
         for bar in lane.bars:
             if bar.kind == "work":
-                gantt[bar.actor] = gantt.get(bar.actor, 0) + round((bar.end - bar.start).total_seconds() / 60)
+                name = bar.session or bar.agent
+                gantt[name] = gantt.get(name, 0) + round((bar.end - bar.start).total_seconds() / 60)
     usage: dict[str, int] = {}
     for spent in (await agent_usage(2, 0))["rows"]:
         if spent["work_ms"]:

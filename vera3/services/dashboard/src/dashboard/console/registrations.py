@@ -41,9 +41,9 @@ def _anonymous(kind: str | None, ident: str) -> str:
     return f"{kind or 'Экземпляр'} · {hashlib.sha256(ident.encode()).hexdigest()[:6]}"
 
 
-def visible_name(own: str, info: dict | None, reg: Reg | None, passport: PassportView) -> str:
+def visible_name(principal: str, own: str, info: dict | None, reg: Reg | None, passport: PassportView) -> str:
     """Имя для показа. reg — только запись текущей эпохи; для сверок остаётся исходная подпись."""
-    return agent_name(own, passport.declared_model or display_text((info or {}).get("executor_model")),
+    return agent_name(principal, display_text((info or {}).get("session")), own,
                       display_text(passport.hardware.get("name")),
                       display_text(reg.machine) if reg else None)
 
@@ -121,7 +121,7 @@ async def registrations(s: AsyncSession, now: datetime) -> list[RegisteredExecut
                 configured_model=display_text((info or {}).get("executor_model")) or passport.declared_model,
                 archived=pm_presence.is_archived(info, pulse) and not held_by(held, ident, info, principal),
                 recovery_bound=bool((info or {}).get(RECOVERY_KEY)),
-                label=visible_name(own, info, reg if current else None, passport), raw_label=own,
+                label=visible_name(principal, own, info, reg if current else None, passport), raw_label=own,
                 session_name=display_text((info or {}).get("session")),
                 principal=display_text(principal) or "Не указано",
                 account=display_text(principal) if checked else None,

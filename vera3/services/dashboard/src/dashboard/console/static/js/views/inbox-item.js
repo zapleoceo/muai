@@ -1,9 +1,9 @@
 /** Одна запись входящих. Текст письма, контекст и объяснение открываются по запросу. */
 import { h } from "../dom.js";
-import { executorOf, humanName, otherResponsible } from "../executor.js";
+import { executorOf, otherResponsible } from "../executor.js";
 import { bindMessage } from "./inbox-message.js";
 import { when } from "../format.js";
-import { checkpointText, statusText } from "../ui.js";
+import { agentName, checkpointText, statusText } from "../ui.js";
 import { icon } from "../kit.js";
 
 export const decisions = {
@@ -15,9 +15,9 @@ export const reactions = {
   security_alert: "Безопасность", to_finance: "В финансы", needs_owner: "Нужны вы",
 };
 
-const person = id => id && humanName(id);
+const person = id => id && agentName(id);
 /** Во входящих известны только имена: роли те же, что на доске. */
-const known = task => ({...task, holder: task.holder ? {agent:task.holder, session:task.holder} : null});
+const known = task => ({...task, holder: task.holder ? {agent:task.holder, session:null} : null});
 const executor = task => executorOf(known(task)) ?? {role:"Исполнитель", name:"Не назначен"};
 const annotation = (label, ...values) => h("div", {class:"inbox-step"}, h("dt", {}, label), h("dd", {}, ...values));
 const note = text => h("div", {class:"inbox-text"}, text);

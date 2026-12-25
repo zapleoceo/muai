@@ -122,7 +122,9 @@ def codex_homes(extra: list[str]) -> list[Path]:
 
 def warn_without_key(kind: str, folder: Path) -> None:
     if access(kind, folder) is None:
-        print(f"  В этой программе нет ключа подключения {SERVER}: сигнал не уйдёт, статус её сессий будет «Неизвестно».")
+        settings = folder / "config.toml" if kind == "codex" else "~/.claude.json"
+        print(f"  Статус будет «Неизвестно», пока вы не добавите в {settings} подключение {SERVER} с ключом: "
+              "пример в vera3/docs/agent-room.md, раздел «Подключение».")
 
 
 def main(argv: list[str] | None = None) -> None:

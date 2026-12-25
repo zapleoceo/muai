@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from vera_shared.db.engine import get_session
+from vera_shared.office.agent_names import agent_name
 from vera_shared.office.policy import settings
 from vera_shared.office.policy.catalog import UnknownGuard
 
@@ -17,7 +18,7 @@ from dashboard.console.contracts import (
     GuardMode,
     GuardsView,
 )
-from dashboard.console.journal_names import agent_name, card_title
+from dashboard.console.journal_names import card_title
 from dashboard.console.ports import GuardConflict, GuardNotFound
 
 OWNER = "owner"
@@ -35,7 +36,7 @@ async def _titles(rows: list[dict[str, Any]]) -> dict[tuple[str, str], str | Non
 def _hit(row: dict[str, Any], titles: dict[tuple[str, str], str | None]) -> GuardHit:
     data = row["data"] or {}
     return GuardHit(guard_key=row["guard_key"], actor=row["actor"], action=row["action"],
-                    room=row["room"], task_id=row["task_id"], who=agent_name(row["actor"]),
+                    room=row["room"], task_id=row["task_id"], who=agent_name(row["actor"]) if row["actor"] else None,
                     title=titles.get((row["room"], row["task_id"])),
                     reason=str(data.get("reason") or ""), at=row["at"])
 

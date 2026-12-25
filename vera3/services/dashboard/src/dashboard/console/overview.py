@@ -10,6 +10,7 @@ from typing import Any
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.office.batch_stages import Key, reserved
+from vera_shared.office.name_book import executor_names, name_key
 from vera_shared.redact_view import redact_view
 from vera_shared.timeutil import utc_naive_now
 
@@ -135,7 +136,7 @@ async def overview() -> Overview:
         _read(overview_repo.created_since, day), _read(overview_repo.done_since, week),
         _read(overview_repo.last_seen, week), _read(overview_repo.writer_kinds, now - KIND_WINDOW),
         _read(registrations, now), _read(repo.created_and_first_claim, now - timedelta(days=SLA_DAYS)),
-        _read(overview_repo.display_names, week), _read(overview_repo.current_sessions),
+        _read(executor_names, now), _read(overview_repo.current_sessions),
         _read(role_activity, now), _tasks(now))
     leases = [(actor(r.lease_holder, r.holder_session),
                ActiveTask(room=r.room, task_id=r.task_id, title=redact_view(r.title or r.task_id),
@@ -150,7 +151,7 @@ async def overview() -> Overview:
     people = executors(leases, done, seen, now, kinds, assigned, waiting)
     alive = {r.reference: r for r in registered if r.alive}
     for person in people:
-        person.name = names.get(overview_repo.name_key(person.agent, person.session))
+        person.name = names.get(name_key(person.agent, person.session))
         env = environments.get(actor(person.agent, person.session))
         if env:
             person.runtime, person.machine = redact_view(env[0]), redact_view(env[1])
@@ -163,6 +164,8 @@ async def overview() -> Overview:
             person.online = True
             if person.state == "offline":
                 person.state = "online"
+    for row in registered:
+        row.label = names.get(name_key(row.principal, row.session_name), row.label) if row.session_name else row.label
     await populate_timeline(registered, sessions, now)
     return Overview(
         generated_at=now, flow=flow(created, [at for _, at in done if at >= day], now),

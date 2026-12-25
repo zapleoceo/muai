@@ -90,8 +90,7 @@ async def check_desktop(page, width):
     desk = page.locator("#launcher")
     await desk.locator(".desk-metric.has-share").get_by_text("96%", exact=True).wait_for()
     await desk.locator(".desk-metric[data-tone=warn]").get_by_text("80%", exact=True).wait_for()
-    await desk.locator(".desk-agent-history summary").click()
-    await desk.locator(".desk-timeline-panel").get_by_text("Сборка", exact=True).wait_for()
+    await desk.locator(".desk-gantt .gantt-lane").first.wait_for()
     assert await desk.locator(".desk-metric").count() == 5
     assert await desk.locator(".desk-gauge").count() == 5
     assert await desk.locator("#desk-people").is_hidden()

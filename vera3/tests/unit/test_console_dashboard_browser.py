@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import re
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import pytest
 import test_console_browser as browser
@@ -14,11 +14,13 @@ from test_console_browser import open_console
 from test_office_passport import _ctx
 from vera_mcp import office_executor_tools as tools
 from vera_mcp.office_passport_types import AccountClaim, LimitWindow, ModelClaim
+from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
 from vera_shared.hub.repo_categories import save_category
 from vera_shared.hub.repo_upstreams import save_upstream, set_health
 from vera_shared.hub.spec import UpstreamSpec
 from vera_shared.office import live_signal
 from vera_shared.room.lease_instances import register_instance
+from vera_shared.timeutil import utc_naive_now
 
 served = browser.served
 chromium = browser.chromium
@@ -103,6 +105,23 @@ async def test_a_presence_change_does_not_drop_the_answer_of_the_other_tiles(ser
     finally:
         release.set()
         await context.close()
+
+
+async def test_an_unknown_session_is_not_listed_as_gone(served, chromium, sqlite_db):
+    quiet = await register_instance(principal="codex", session="Quiet", client_info={"executor_model": "gpt-6.2-sol"})
+    closed = await register_instance(principal="claude", session="Closed", client_info={"executor_model": "opus-5.5"})
+    async with sqlite_db() as db:
+        for one in (quiet, closed):
+            (await db.get(Instance, one["instance_id"])).last_seen_at = utc_naive_now() - timedelta(hours=1)
+    await live_signal.record({signal_key(closed): "closed"}, "claude")
+    page, problems = await open_console(chromium, served, 1280, "#disconnected")
+    for word in ("Неизвестно", "Не на связи"):
+        section = page.get_by_role("region", name=word, exact=True)
+        await expect(section.locator(".ag-presence")).to_have_text([word])
+        await expect(page.get_by_role("button", name=f"{word} · 1", exact=True)).to_be_visible()
+    await browser.shot(page, "unknown-sessions-1280")
+    assert problems == []
+    await page.context.close()
 
 
 async def test_connector_tile_groups_missing_setup_and_waiting_without_an_outage(served, chromium, sqlite_db):

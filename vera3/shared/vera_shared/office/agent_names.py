@@ -1,19 +1,30 @@
-"""Видимое имя агента: «модель · место · своя подпись». Только показ.
+"""Видимое имя исполнителя: «кто, где: чем занят», например «Claude, Acer: Финансы». Только показ.
 
 Ключами остаются исходные label, session и principal: по ним сверяются имена, допуски, аренды и адреса."""
 from __future__ import annotations
 
 import re
-from itertools import dropwhile
+
+from vera_shared.office.agent_topics import from_label, from_session
 
 _UNKNOWN = {"unknown", "none", "n/a", "неизвестно"}
-_PLACES = (("Acer", re.compile(r"\bacer", re.I)), ("Asus", re.compile(r"\basus", re.I)),
-           ("Hetzner", re.compile(r"\bhetzner|^server$", re.I)),
-           ("Облако", re.compile(r"\bcloud\b|\bоблак", re.I)))
+# «Облачный контейнер (не Acer)» — облако, поэтому оно первое
+_PLACES = (("Облако", re.compile(r"\bcloud\b|\bобла[кч]", re.I)),
+           ("Acer", re.compile(r"\bacer", re.I)), ("Asus", re.compile(r"\basus", re.I)),
+           ("Hetzner", re.compile(r"\bhetzner|^server$", re.I)))
 _CLAUDE = {"opus", "sonnet", "haiku"}
-_BRANDS = {"claude", "codex", "gpt"}
 _SNAPSHOT = re.compile(r"-(?:\d{8}|\d{4}-\d{2}-\d{2})$")
-_SEPARATOR = re.compile(r"\s+[·|–—-]\s+|:\s+")
+#: у этих участников одно имя: они не сессии
+SERVICES = {"vera": "Вера", "owner": "Дима", "system": "Система", "watchdog": "Сторож", "janitor": "Сторож карточек",
+            "office_dashboard": "Пульт", "office-qa": "ОТК", "server_dispatcher": "Диспетчер", "dispatcher": "Диспетчер",
+            "e2e-script": "Автопроверка"}
+PRINCIPALS = ("claude", "claude-duet", "dot", "codex", "broker-claude", "broker-codex", *SERVICES)
+_PROGRAMS = (("Claude", re.compile(r"claude|opus|sonnet|haiku|fable", re.I)),
+             ("Codex", re.compile(r"codex|gpt|astra|\bdot|(?:^|[^a-z])sol(?:$|[^a-z])|acer_|fork10", re.I)),
+             ("Gemini", re.compile(r"gemini", re.I)))
+_SPOKEN = {"Hetzner": "сервер", "Облако": "облако"}
+_MARKS = (("Облако", "облак"), ("Облако", "облач"), ("Asus", "asus"), ("Acer", "acer"), ("Облако", "cloud"))
+_PLAIN_PLACE = re.compile(r"[^\W\d_][^\W\d_ -]{1,19}(?: [^\W\d_]{2,12})?")
 
 
 def _known(text: str | None) -> str:
@@ -49,39 +60,52 @@ def place_title(*sources: str | None) -> str:
     return texts[0] if texts else ""
 
 
-def _words(text: str) -> set[str]:
-    return set(re.findall(r"[\w.]+", text.casefold()))
+def _program(principal: str, text: str) -> str:
+    for source in (principal, text):
+        for name, pattern in _PROGRAMS:
+            if pattern.search(source):
+                return name
+    return ""
 
 
-def _own_label(label: str, title: str, place: str) -> str:
-    """Подпись без начала, которое повторяет модель и место. При сомнении — целиком."""
-    known = _words(title) | _words(place)
-
-    def extra(text: str) -> set[str]:
-        return {word for word in _words(text)
-                if word not in known and not (place and place_title(word) == place)}
-
-    rest = label.strip()
-    while rest and not rest[0].isdigit():
-        head, *tail = _SEPARATOR.split(rest, maxsplit=1)
-        new = extra(head)
-        # «Claude Acer · …»: марку убираем только вместе с совпавшим словом и при остатке
-        if new == _words(head) or new - (_BRANDS if tail else set()):
-            break
-        rest = tail[0].strip() if tail else ""
-    if rest[:1].isdigit():
-        return rest
-    kept = list(dropwhile(lambda word: _words(word) and not extra(word), rest.split()))
-    # одно оставшееся слово («Duet», «Broker») без начала не узнать
-    return " ".join(kept) if len(kept) > 1 and kept[0][0].isalnum() else rest
+def _place(principal: str, places: tuple[str | None, ...], texts: tuple[str, ...]) -> str:
+    """Место из паспорта, без него — слово в подписи или метке. Код компьютера местом не становится."""
+    if principal.startswith("broker-"):
+        return "сервер"
+    place = place_title(*places)
+    if place in _SPOKEN or any(place == name for name, _ in _PLACES) or _PLAIN_PLACE.fullmatch(place):
+        return _SPOKEN.get(place, place)
+    for text in texts:
+        for name, mark in _MARKS:
+            if mark in text.casefold():
+                return _SPOKEN.get(name, name)
+    return ""
 
 
-def agent_parts(label: str | None, model: str | None, *places: str | None) -> tuple[str, str, str]:
-    """Модель, место и своя подпись по отдельности; неизвестное пусто."""
-    title, place = model_title(_known(model)), place_title(*places)
-    return title, place, _own_label(label or "", title, place)
+def _permanent(principal: str, session: str) -> str:
+    """Дот и Дуэт — участники с правами. Другие сессии под их учёткой ими не называются."""
+    if principal in ("dot", "codex") and (session == "dot" or not session and principal == "dot"):
+        return "Дот"
+    if principal == "claude-duet" and (not session or session.startswith(("claude-duet", "duet"))):
+        return "Дуэт"
+    return ""
 
 
-def agent_name(label: str | None, model: str | None, *places: str | None) -> str:
-    """Неизвестная часть пропускается, а не выдумывается."""
-    return " · ".join(part for part in agent_parts(label, model, *places) if part)
+def agent_name(principal: str | None, session: str | None = None, label: str | None = None,
+               *places: str | None) -> str:
+    """Одно правило для экранов, уведомлений и истории. Коды, даты и номера сессий в имя не попадают."""
+    who = (principal or "").strip().casefold().removeprefix("hub/")
+    mark, own = (session or "").strip(), (label or "").strip()
+    if not mark and who in SERVICES:
+        return SERVICES[who]
+    if not who and mark and (known := SERVICES.get(mark.casefold()) or
+                    _permanent("dot", mark.casefold()) or _permanent("claude-duet", mark.casefold())):
+        return known
+    topic = from_label(own) or from_session(mark) or from_label(mark)
+    if permanent := _permanent(who, mark.casefold()):
+        return f"{permanent}: {topic}" if topic else permanent
+    program = _program(who, f"{mark} {own}") or (who.capitalize() if re.fullmatch("[a-z]{3,20}", who) else "")
+    if not program:
+        return topic or (mark.capitalize() if re.fullmatch(r"[^\W\d_]{3,20}", mark) else "Исполнитель")
+    place = _place(who, places, (own, mark))
+    return f"{program}{', ' + place if place else ''}{': ' + topic if topic else ''}"

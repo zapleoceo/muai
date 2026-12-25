@@ -147,7 +147,7 @@ async def test_v3_empty_passport_is_accepted_but_incomplete(sqlite_db, monkeypat
     assert all(getattr(got["row"], name) is None for name in PASSPORT_COLUMNS)
     async with client(console_app()) as api:
         response = await api.get("/console/api/overview")
-    row = next(r for r in response.json()["registrations"] if r["label"] == "Acer · E")
+    row = next(r for r in response.json()["registrations"] if r["raw_label"] == "E")
     assert row["account"] == "claude" and row["status"] == "enrolling"
     assert row["passport"]["account_key"] is None and row["passport"]["limits"] is None
 
@@ -159,7 +159,7 @@ async def test_overview_groups_two_accounts_with_limits(sqlite_db, monkeypatch):
     async with client(console_app()) as api:
         response = await api.get("/console/api/overview")
     rows = response.json()["registrations"]
-    assert {r["label"] for r in rows} == {"Claude Opus 5.5 · Acer · A", "Claude Opus 5.5 · Acer · B"}
+    assert [r["label"] for r in rows] == ["Claude, Acer"] * 2
     labels = {r["raw_label"]: r["passport"] for r in rows}
     assert labels["A"]["account_label"] == "first@example.invalid"
     assert labels["B"]["account_label"] == "second@example.invalid"

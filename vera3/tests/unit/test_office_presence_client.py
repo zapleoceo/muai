@@ -290,7 +290,8 @@ def test_the_installer_says_which_program_has_no_key(tmp_path, monkeypatch, caps
     install.warn_without_key("claude", tmp_path / ".claude")
     assert not capsys.readouterr().out
     install.warn_without_key("codex", tmp_path / ".codex")
-    assert "Неизвестно" in capsys.readouterr().out
+    hint = capsys.readouterr().out
+    assert "Неизвестно" in hint and "config.toml" in hint and watch.SERVER in hint and hint.count("\n") == 1
 
 
 def test_install_keeps_foreign_settings_and_repeats_cleanly(tmp_path, monkeypatch):

@@ -3,7 +3,7 @@ import { h } from "../dom.js";
 import { duration, utcMs, when } from "../format.js";
 import { icon, svg } from "../kit.js";
 import { AGENTS, avatar } from "../portraits.js";
-import { agentName, plural } from "../ui.js";
+import { actorName, agentName, plural } from "../ui.js";
 import { cardLoad, zoneOf } from "./virtual-office-model.js";
 import { brief, eventText, exchanged, mainCard } from "./virtual-office-people.js";
 
@@ -15,7 +15,7 @@ export const loadMark = (key, sign) => h("i", {"data-s":key, "aria-hidden":"true
 export const ZONE_FACE = {dispatch:"dispatcher", pm:"pm", dev:"developer", otk:"otk", finance:"finance",
   vera:"vera", watch:"watch", duet:"duet", dot:"dot"};
 export const zoneName = id => AGENTS[ZONE_FACE[id]]?.name;
-export const actorLabel = actor => actor.session || zoneName(zoneOf(actor)) || agentName(actor.agent);
+export const actorLabel = actor => (actor.session && actorName(actor)) || zoneName(zoneOf(actor)) || agentName(actor.agent);
 
 const time = at => at === null || at === undefined ? "нет отметки" : when(new Date(at).toISOString());
 const joined = (...parts) => parts.filter(Boolean).join(" · ");
