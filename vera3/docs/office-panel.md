@@ -284,8 +284,17 @@ AIbroker (маршрут `/management/usage` со скоупом `usage:read`); 
 `tests/unit/test_console_login_e2e.py` (Chromium, прокладка с правилом nginx
 `proxy_pass …/console/`, подмена скрипта виджета, CSP, успех, чужая подпись, чужой id, откат).
 
-Все приватные ответы (`/console…`, `/console-sso`, `/api/tg_login`, включая отказы) идут с
-`Cache-Control: no-store` и `Referrer-Policy: no-referrer` — `PrivateNoStore`, `is_private`.
+Заголовки защиты и кэша на всех ответах приложения ставит одна middleware `SecurityHeaders`
+(`console/headers.py`), её подключает `app.py`. Все приватные ответы Пульта (`/console…`, `/console-sso`,
+`/api/tg_login`, включая отказы) идут с `Cache-Control: no-store` и `Referrer-Policy: no-referrer` (`is_private`).
+Ответы Пульта (`is_console`) получают CSP `SECURITY_HEADERS` и `nosniff`. Старые страницы — вход, подключение
+источников, `/office/…`, `/voice/…` — своё правило `legacy_headers`: встроенные `<script>` и `style=`, виджет
+telegram.org (`frame-src https://oauth.telegram.org`), `object-src 'none'`, `frame-ancestors 'none'`,
+`form-action` — сам дашборд и адрес Пульта (выход и отключение источника кончаются редиректом туда; иначе
+браузер молча блокирует отправку). Там личное тоже не кэшируется (`no-store`; `private, no-store` маршрута
+остаётся), кроме общей статики `/ui/` и значка; `Referrer-Policy: same-origin` (при `no-referrer` браузер шлёт
+формы с `Origin: null`). Заголовок, который маршрут поставил сам (виджет входа, письмо в песочнице, согласие
+OAuth `room_oauth_routes`, семейное дерево), не перезаписывается. Тест: `tests/unit/test_security_headers.py`.
 Страницы ссылаются на статику по адресу `static/<сборка>/…`, где сборка — отпечаток всех файлов каталога (`pages.STATIC_VERSION`,
 считается при запуске). Файлы этой сборки браузер хранит год (`immutable`) и не переспрашивает; изменился любой файл — меняются
 все адреса, а HTML (`static_page`) всегда приходит заново. Относительные `import` и `url()` наследуют сборку, адреса из скриптов
