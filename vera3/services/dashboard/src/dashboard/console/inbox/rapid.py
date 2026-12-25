@@ -399,6 +399,13 @@ async def _commit(ticket: Row, row: Row, result: Row, *, target_ms: int = DECISI
         )
         one = unified()
         settled = result.get("_settled")
+        public_advisory = (not settled and route not in ("work", "linked", "to_finance")
+                           and handover.public_news_alarm(row, result))
+        if public_advisory:
+            # A broadcast classified as news by the first triage is not an alert about the owner.
+            route = "memory"
+            result.update(route=route, review=False, question=None, dispatcher_reaction="no_action",
+                          outcome="Общее предупреждение из канала, действий владельца не требуется")
         check = result.get("own") or route in (*dispatch.ROLES, "to_finance") or (route == "linked" and row.get("_project_choice"))
         check = check or result.get("project_rule") == business.RULE
         if route == "to_finance" and row.get("_unplaced"):
@@ -451,6 +458,8 @@ async def _commit(ticket: Row, row: Row, result: Row, *, target_ms: int = DECISI
             fresh.project = result["project"]
             reason = business.REASON
         extra = {k: result[k] for k in ("policy", "evidence", "pm_preparing") if k in result}
+        if public_advisory:
+            extra.update(dispatcher_reaction="no_action", public_advisory=True)
         if settled:
             extra.update({k: settled[k] for k in ("ci_key", "task_ids") if k in settled})
         if hand:

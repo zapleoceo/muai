@@ -10,6 +10,7 @@ from datetime import timedelta
 from pathlib import Path
 
 import httpx
+from vera_shared import flags
 from vera_shared.db.engine import close_engine, init_engine
 from vera_shared.inbox.project_rules import load_project_rules
 
@@ -41,7 +42,7 @@ def missing_config() -> list[str]:
 
 def _second(broker: httpx.AsyncClient) -> QueueClient | None:
     """The second look. Its queue is a setting until the role "агент Веры" gets a chain of its own."""
-    name = os.environ.get("DISPATCHER_SECOND_QUEUE", "").strip() or SECOND_QUEUE
+    name = flags.text("DISPATCHER_SECOND_QUEUE").strip() or SECOND_QUEUE
     if dispatcher_mode() != "live" or name == "off":
         return None
     return QueueClient(broker, os.environ["BROKER_URL"], name, cancel_pending=True)
@@ -52,7 +53,7 @@ def build_ports(search: httpx.AsyncClient, broker: httpx.AsyncClient) -> Ports:
     return Ports(
         context=ContextClient(search, os.environ["SEARCH_URL"], os.environ["INTERNAL_SECRET"]),
         queue=QueueClient(broker, os.environ["BROKER_URL"],
-                          os.environ.get("DISPATCHER_QUEUE") or DEFAULT_QUEUE,
+                          flags.text("DISPATCHER_QUEUE") or DEFAULT_QUEUE,
                           cancel_pending=dispatcher_mode() == "live"),
         owner_rules=load_owner_rules,
         project_rules=load_project_rules,

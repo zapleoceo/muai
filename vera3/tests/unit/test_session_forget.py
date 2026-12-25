@@ -410,7 +410,7 @@ async def test_one_pass_is_bounded_and_one_failure_does_not_stop_it(sqlite_db, m
     assert await _left(sqlite_db) == {first["instance_id"]}
 
 
-@pytest.mark.parametrize("mode", [None, "off", "true", "dry_run"])
+@pytest.mark.parametrize("mode", [None, "off", "maybe", "dry_run"])
 async def test_nothing_is_removed_until_the_switch_is_on(sqlite_db, monkeypatch, caplog, mode):
     monkeypatch.setattr(session_forget, "BATCH", 1)
     if mode is None:

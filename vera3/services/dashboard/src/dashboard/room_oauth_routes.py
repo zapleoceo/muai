@@ -13,6 +13,7 @@ from urllib.parse import urlparse
 import httpx
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
+from vera_shared import flags
 from vera_shared import telegram_duet as duet
 
 from dashboard.auth import COOKIE_NAME, require_owner
@@ -77,7 +78,7 @@ def _consent_headers(callback_origin: str) -> dict[str, str]:
 
 
 def _ready() -> bool:
-    return os.environ.get("ROOM_OAUTH_ENABLED") == "1" and bool(
+    return flags.on("ROOM_OAUTH_ENABLED") and bool(
         os.environ.get("INTERNAL_SECRET"))
 
 

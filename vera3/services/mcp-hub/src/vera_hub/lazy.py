@@ -8,10 +8,10 @@
 """
 from __future__ import annotations
 
-import os
 from collections.abc import Iterable
 from typing import Any
 
+from vera_shared import flags
 from vera_shared.db.models_hub import HubCategoryRow, HubUpstreamRow
 from vera_shared.hub.names import allowed
 from vera_shared.hub.status import OTHER, connector_state
@@ -19,7 +19,6 @@ from vera_shared.hub.status import OTHER, connector_state
 CATALOG, TOOLS, CALL = "hub_catalog", "hub_tools", "hub_call"
 META_NAMES = frozenset({CATALOG, TOOLS, CALL})
 MAX_PURPOSE = 64
-_ON = ("1", "on", "true", "yes")
 _USABLE = ("ok", "down")
 
 META_TOOLS: list[dict[str, Any]] = [
@@ -47,7 +46,7 @@ META_TOOLS: list[dict[str, Any]] = [
 
 
 def catalog_mode_on() -> bool:
-    return os.environ.get("HUB_CATALOG_MODE", "off").strip().lower() in _ON
+    return flags.on("HUB_CATALOG_MODE")
 
 
 def catalog_view(categories: list[HubCategoryRow], rows: list[HubUpstreamRow],

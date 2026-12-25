@@ -13,7 +13,7 @@ from typing import Any
 
 from sqlalchemy import bindparam, text
 
-from vera_shared.db.engine import get_session
+from vera_shared.db.engine import allow_longer, get_session
 from vera_shared.graph.connection_model import is_established
 from vera_shared.graph.pair_stats import WORK_PROJECTS, partner_stats
 from vera_shared.links.scope import ChatContext
@@ -26,6 +26,8 @@ CHAT_SOURCES = ("telegram", "slack", "instagram")
 ALIAS_SOURCES = (*CHAT_SOURCES, "gmail")
 #: Больше участников — площадка, а не круг знакомых (то же, что `MAX_CHAT_AUTHORS`).
 MAX_CIRCLE_MEMBERS = 60
+#: Авторы чатов собираются по всей истории событий.
+HISTORY_SCAN_S = 120
 
 
 @dataclass(frozen=True)
@@ -157,6 +159,7 @@ async def chat_authors() -> dict[str, frozenset[int]]:
     Чаты с числом авторов больше `MAX_CIRCLE_MEMBERS` — площадки, не круг — не берутся."""
     groups = ("channel", "chat", "supergroup", "group")
     async with get_session() as s:
+        await allow_longer(s, statement_s=HISTORY_SCAN_S)
         tg = (await s.execute(text(
             "SELECT DISTINCT metadata->>'chat_id', metadata->>'sender_id' FROM events "
             "WHERE source = 'telegram' AND metadata->>'chat_type' IN :t")

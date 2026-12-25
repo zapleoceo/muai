@@ -1,12 +1,12 @@
 """Работа (IT STEP) или личное: по проекту, ссылкам и путям задачи."""
 from __future__ import annotations
 
-import os
 import re
 from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any, Literal
 
+from vera_shared import flags
 from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.room.jira_only import JIRA_ONLY_PROJECTS
 
@@ -35,9 +35,8 @@ def _key(name: str) -> str:
     return re.sub(r"[\s_\-.]+", "", name.casefold())
 
 
-def _env_list(name: str, default: tuple[str, ...]) -> tuple[str, ...]:
-    raw = os.environ.get(name)
-    if raw is None or not raw.strip():
+def _listed(raw: str, default: tuple[str, ...]) -> tuple[str, ...]:
+    if not raw.strip():
         return default
     return tuple(part.strip() for part in raw.split(",") if part.strip())
 
@@ -72,8 +71,8 @@ class AreaRules:
 
 def load_rules() -> AreaRules:
     """Списки читаются при каждом запросе: смена env не требует перезапуска кода."""
-    projects = _env_list(WORK_PROJECTS_ENV, WORK_PROJECTS)
-    hosts = _env_list(WORK_HOSTS_ENV, WORK_HOSTS)
+    projects = _listed(flags.text(WORK_PROJECTS_ENV), WORK_PROJECTS)
+    hosts = _listed(flags.text(WORK_HOSTS_ENV), WORK_HOSTS)
     return AreaRules(frozenset(_key(p) for p in projects), tuple(h.casefold() for h in hosts))
 
 

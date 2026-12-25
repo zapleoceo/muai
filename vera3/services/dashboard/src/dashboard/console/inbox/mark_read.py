@@ -8,6 +8,7 @@ import os
 import httpx
 from vera_shared.ingest import gmail_mark_read
 from vera_shared.ingest.gmail_ids import message_id
+from vera_shared.office.mail_intake import ci_service
 
 from dashboard.console.inbox import repo
 from dashboard.console.inbox.ci import ci_notice
@@ -76,7 +77,8 @@ def after_decision(ticket: Row, row: Row) -> asyncio.Task | None:
     """Runs in the background so the decision budget is not spent on Gmail. Off means no call."""
     if (not enabled() or row.get("source") != "gmail"
             or any(ticket.get(key) for key in _NOT_NEW) or not fresh(row)
-            or ci_notice(row)):  # a CI letter is only pending here, see after_ci
+            # With the Office mail intake on a CI letter is only pending here, see after_ci.
+            or ci_notice(row) and ci_service.mode() == "on"):
         return None
     return _start(row["id"])
 

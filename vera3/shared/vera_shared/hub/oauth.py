@@ -6,10 +6,10 @@
 from __future__ import annotations
 
 import json
-import os
 
 from sqlalchemy import select
 
+from vera_shared import flags
 from vera_shared import telegram_duet as duet
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_hub import HubAgentRow
@@ -22,12 +22,11 @@ HUB_RESOURCE = f"{duet.OAUTH_ORIGIN}{HUB_PATH}"
 HUB_SCOPES = ["hub:use"]
 HUB_METADATA_PATH = f"/.well-known/oauth-protected-resource{HUB_PATH}"
 HUB_METADATA_URL = f"{duet.OAUTH_ORIGIN}{HUB_METADATA_PATH}"
-DEFAULT_ACTORS = "claude-duet,dot"
 
 
 def hub_actors() -> frozenset[str]:
     """Кому владелец выдаёт хаб по OAuth: по ТЗ #12805 — Duet и DOT."""
-    raw = os.environ.get("HUB_OAUTH_ACTORS", DEFAULT_ACTORS)
+    raw = flags.text("HUB_OAUTH_ACTORS")
     return frozenset(filter(None, (x.strip() for x in raw.split(","))))
 
 

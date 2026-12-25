@@ -3,9 +3,9 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 
 from fastapi import HTTPException
+from vera_shared import flags
 from vera_shared.db.models import EventRow
 from vera_shared.inbox import business, live_dispatcher
 from vera_shared.inbox.clarification import KIND as CLARIFICATION
@@ -68,7 +68,7 @@ async def owner_rules() -> str:
     row = await st.find("inbox", "rules")
     if row and isinstance(row.get("text"), str):
         return row["text"].strip()
-    return os.getenv("INBOX_OWNER_RULES", "").strip() or DEFAULT_RULES
+    return flags.text("INBOX_OWNER_RULES").strip() or DEFAULT_RULES
 
 
 async def set_owner_rules(text: str) -> Row:

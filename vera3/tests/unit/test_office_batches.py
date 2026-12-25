@@ -7,6 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 import yaml
+from vera_shared.flags.office import OFFICE
 from vera_shared.office.batches import (
     FREE,
     OWN,
@@ -104,7 +105,7 @@ def test_paths_that_name_no_place_are_ignored() -> None:
 
 
 @pytest.mark.parametrize(("value", "mode"), [
-    (None, "off"), ("", "off"), ("1", "off"), ("Shadow ", "shadow"), ("on", "on")])
+    (None, "off"), ("", "off"), ("2", "off"), ("Shadow ", "shadow"), ("on", "on"), ("1", "on")])
 def test_the_rule_is_off_unless_named(monkeypatch, value, mode) -> None:
     monkeypatch.delenv("OFFICE_PM_BATCHES", raising=False)
     if value is not None:
@@ -117,4 +118,4 @@ def test_both_pickup_paths_read_the_same_flag() -> None:
     services = yaml.safe_load(compose.read_text(encoding="utf-8"))["services"]
     found = {name: cfg["environment"]["OFFICE_PM_BATCHES"] for name, cfg in services.items()
              if "OFFICE_PM_BATCHES" in (cfg.get("environment") or {})}
-    assert found == dict.fromkeys(("mcp", "bot-telegram"), "${OFFICE_PM_BATCHES:-off}")
+    assert found == dict.fromkeys(OFFICE, "${OFFICE_PM_BATCHES:-off}")

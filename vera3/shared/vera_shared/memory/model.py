@@ -4,9 +4,9 @@
 """
 from __future__ import annotations
 
-import os
 from typing import Any
 
+from vera_shared import flags
 from vera_shared.llm.client import LLMCallFailed, chat_async
 from vera_shared.llm.queue_route import queue_usable
 
@@ -15,12 +15,12 @@ DEFAULT_QUEUE = "agent.memory"
 
 def memory_queue() -> str:
     """Имя очереди Брокера для моделей памяти — из настроек сервиса."""
-    return os.environ.get("MEMORY_AGENT_QUEUE", "").strip() or DEFAULT_QUEUE
+    return flags.text("MEMORY_AGENT_QUEUE").strip() or DEFAULT_QUEUE
 
 
 def models_ready() -> bool:
     """`MEMORY_MODELS=on` и очередь памяти включена в `AGENT_QUEUES` и есть в Брокере."""
-    return (os.environ.get("MEMORY_MODELS", "off").strip().lower() == "on"
+    return (flags.on("MEMORY_MODELS")
             and queue_usable(memory_queue()))
 
 

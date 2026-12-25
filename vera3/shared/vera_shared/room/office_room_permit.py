@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import hashlib
-import os
 from datetime import UTC, datetime
 from typing import Any
 
@@ -10,15 +9,16 @@ from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from vera_shared import flags
 from vera_shared.db.engine import get_session
 from vera_shared.room.office_notice import _report
 from vera_shared.room.office_room_attestation import parse_room_permit
 
 
 def private_permit_cutover() -> datetime | None:
-    if os.getenv("OFFICE_NOTICE_ROOM_PERMITS", "").strip() != "1":
+    if not flags.on("OFFICE_NOTICE_ROOM_PERMITS"):
         return None
-    stamp = os.getenv("OFFICE_NOTICE_CUTOVER_UTC", "").strip()
+    stamp = flags.text("OFFICE_NOTICE_CUTOVER_UTC").strip()
     if not stamp:
         return None
     cutoff = datetime.fromisoformat(stamp)

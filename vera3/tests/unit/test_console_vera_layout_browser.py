@@ -48,9 +48,9 @@ async def test_vera_layout(served, chromium, width, monkeypatch):
     await page.reload()
     try:
         for section in ("family-tree", "vera-people", "sources", "processing", "hub", "connected",
-                        "hublog", "vera-hub-edit", "connectors", "events", "vera-search"):
+                        "hublog", "vera-hub-edit", "connectors", "office-journal", "vera-search"):
             await page.evaluate("key => location.hash = key", section)
-            panel = window(page, "office" if section in {"connectors", "events"} else "vera")
+            panel = window(page, "office" if section in {"connectors", "office-journal"} else "vera")
             view = panel.locator(".content h1:visible").first
             await view.wait_for()
             if section == "hub":
@@ -65,9 +65,6 @@ async def test_vera_layout(served, chromium, width, monkeypatch):
                 assert await title.evaluate("e => e.scrollWidth <= e.clientWidth + 1")
             if section == "connectors":
                 await panel.locator(".connector-filters button").first.wait_for()
-            if section == "events":
-                await panel.get_by_role("button", name="Настроить правила").click()
-                await panel.locator(".guard-row select").first.wait_for()
             if folder := os.environ.get("VERA_SHOTS"):
                 await page.screenshot(path=Path(folder) / f"{section}-{width}.png")
             scroll = await panel.locator(".content").evaluate("e => e.scrollWidth - e.clientWidth")

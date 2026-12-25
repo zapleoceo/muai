@@ -47,7 +47,7 @@ def _strip(page: dict) -> dict:
 async def test_screen_same_in_both_modes(sqlite_db, monkeypatch):
     await _seed(sqlite_db)
     answers = {}
-    for mode in store.MODES:
+    for mode in ("kv", "tables"):
         monkeypatch.setenv("INBOX_STORE", mode)
         answers[mode] = (
             _strip(await feed.inbox("", "", "", "")),

@@ -18,7 +18,8 @@ from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.office import fitness
 from vera_shared.timeutil import utc_naive_now
 
-pytestmark = pytest.mark.asyncio
+# Путь отката: пакетный разбор worker.tick (INBOX_TRIAGE=legacy).
+pytestmark = [pytest.mark.asyncio, pytest.mark.inbox_legacy]
 
 
 def here(name, agent="dot", minutes=1):

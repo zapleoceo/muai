@@ -6,7 +6,6 @@
 
 from __future__ import annotations
 
-import os
 from collections import defaultdict
 from collections.abc import Iterable
 from dataclasses import dataclass, field
@@ -14,11 +13,11 @@ from datetime import date
 from decimal import Decimal
 from typing import Any
 
+from vera_shared import flags
 from vera_shared.finance.obligations import MANUAL_SELF, ObligationDraft, PaidSlot
 from vera_shared.finance.plan_rules import due_day, floating_text, month_key
 
 FLAG = "FINANCE_OBLIGATIONS_IMPORT"
-MODES = ("dry-run", "apply")
 LEDGER = {"bill": ("i_owe", "bill"), "payable": ("i_owe", "debt"), "receivable": ("owed_to_me", "debt")}
 LEDGER_KIND = {value: key for key, value in LEDGER.items()}
 FORECASTS = ("forecast", "awaiting_evidence")
@@ -27,10 +26,7 @@ Totals = dict[tuple[str, str], tuple[int, Decimal]]
 
 
 def mode() -> str:
-    value = os.getenv(FLAG, "dry-run").strip().lower() or "dry-run"
-    if value not in MODES:
-        raise ValueError(f"{FLAG}={value!r}: ожидается dry-run или apply")
-    return value
+    return flags.mode(FLAG)
 
 
 @dataclass

@@ -10,22 +10,20 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 from typing import Any
 
+from vera_shared import flags
 from vera_shared.finance import repo
 
 from dashboard.console.studio_team import finance_read_stats as stats
 from dashboard.console.studio_team import state as st
 
 log = logging.getLogger("dashboard.finance_read")
-MODES = ("kv", "shadow", "pg_fallback")
 PG_KINDS = frozenset({"finance"})
 
 
 def mode() -> str:
-    value = os.environ.get("FINANCE_READ", "kv").strip().lower()
-    return value if value in MODES else "kv"
+    return flags.mode("FINANCE_READ")
 
 
 def _canon(doc: Any) -> str:

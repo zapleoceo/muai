@@ -9,8 +9,7 @@ mcp и bot-telegram с новым .env, не мгновенно во всех п
 Уже отправленный офер такого проекта принимается до своего срока (`accepts_offers`)."""
 from __future__ import annotations
 
-import os
-
+from vera_shared import flags
 from vera_shared.office.routing.project_key import project_key_or_none
 from vera_shared.office.self_pickup import self_pickup_projects
 
@@ -19,7 +18,7 @@ MISSED_ENV = "OFFICE_OFFER_MISSED"
 
 
 def _listed() -> frozenset[str]:
-    names = os.environ.get(ENV, "").split(",")
+    names = flags.text(ENV).split(",")
     return frozenset(filter(None, (project_key_or_none(n) for n in names if n.strip())))
 
 
@@ -29,7 +28,7 @@ def canary_projects() -> frozenset[str]:
 
 def offers_missed() -> bool:
     """Предлагать ли старые карточки, которые исполнителю брокера ни разу не предлагали (`retry`)."""
-    return os.environ.get(MISSED_ENV, "off").strip().lower() == "on"
+    return flags.on(MISSED_ENV)
 
 
 def is_canary(project: str | None) -> bool:

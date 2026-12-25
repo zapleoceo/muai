@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import hashlib
-import os
 import re
 from dataclasses import dataclass
 from email.utils import parseaddr
@@ -13,6 +12,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from vera_shared import flags
 from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow, ProjectMembershipRow
 from vera_shared.db.models_console import ConsolePrefRow
@@ -66,13 +66,8 @@ def memory_answer_scope(text: str) -> Literal["event", "channel"] | None:
 
 
 def confidence_threshold() -> float:
-    try:
-        value = float(os.getenv("DISPATCHER_MIN_CONFIDENCE", "0.7"))
-        if 0 < value <= 1:
-            return value
-    except ValueError:
-        pass
-    return 0.7
+    value = flags.number("DISPATCHER_MIN_CONFIDENCE")
+    return value if 0 < value <= 1 else 0.7
 
 
 def _digest(value: str) -> str:
@@ -123,7 +118,7 @@ async def load_policy(project: str | None, agent: str, session: AsyncSession | N
             pref = await session.get(ConsolePrefRow, "dispatcher.rules")
             value = pref.value if pref else None
             text = value.get("text") if isinstance(value, dict) else value
-            common = (text.strip() if isinstance(text, str) else "") or os.getenv("INBOX_OWNER_RULES", "").strip()
+            common = (text.strip() if isinstance(text, str) else "") or flags.text("INBOX_OWNER_RULES").strip()
         common = common[:4000] or "Рабочие сообщения по SinOS и IT STEP разбирай без создания задач в Офисе."
     rules = texts.get(PROJECT_RULES_KIND) or DEFAULT_PROJECT
     if key in {"itstep", "sinos"}:

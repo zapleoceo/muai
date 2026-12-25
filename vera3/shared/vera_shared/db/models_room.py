@@ -52,12 +52,26 @@ class RoomMessageRow(Base):
         DateTime, nullable=False, server_default=func.now())
 
 
+_NOT_FINAL = "status NOT IN ('done', 'cancelled')"
+
+
 class RoomTaskRow(Base):
     """Каждый новый захват увеличивает fencing_token — устаревший держатель отвергается."""
     __tablename__ = "room_tasks"
     __table_args__ = (
         CheckConstraint("priority BETWEEN 0 AND 3", name="ck_room_tasks_priority"),
         CheckConstraint("length(next_action) <= 2000", name="ck_room_tasks_next_action_len"),
+        # миграция 134: открытые по комнате и статусу, держатель, проект, waiting_until
+        Index("ix_room_tasks_room_status", "room", "status",
+              postgresql_where=text(_NOT_FINAL), sqlite_where=text(_NOT_FINAL)),
+        Index("ix_room_tasks_holder", "lease_holder",
+              postgresql_where=text("lease_holder IS NOT NULL"),
+              sqlite_where=text("lease_holder IS NOT NULL")),
+        Index("ix_room_tasks_project", "room", "project",
+              postgresql_where=text("project IS NOT NULL"), sqlite_where=text("project IS NOT NULL")),
+        Index("ix_room_tasks_waiting_until", "waiting_until",
+              postgresql_where=text("waiting_until IS NOT NULL"),
+              sqlite_where=text("waiting_until IS NOT NULL")),
     )
 
     room: Mapped[str] = mapped_column(String(64), primary_key=True)

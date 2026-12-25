@@ -10,12 +10,12 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 from datetime import datetime
 from typing import Any
 
 from sqlalchemy import select
 
+from vera_shared import flags
 from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskQuestionRow
@@ -64,11 +64,11 @@ class AttestConflict(AttestError):
 
 
 def enabled() -> bool:
-    return os.environ.get("ROOM_ATTEST_ENABLED", "0") == "1"
+    return flags.on("ROOM_ATTEST_ENABLED")
 
 
 def allowed_actors() -> set[str]:
-    raw = os.environ.get("ROOM_ATTEST_ACTORS", "dot")
+    raw = flags.text("ROOM_ATTEST_ACTORS")
     return {a.strip() for a in raw.split(",") if a.strip()}
 
 

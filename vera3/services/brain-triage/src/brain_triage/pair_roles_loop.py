@@ -15,7 +15,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
 from sqlalchemy import text
-from vera_shared.db.engine import get_session
+from vera_shared.db.engine import allow_longer, get_session
 from vera_shared.graph.pair_roles import run_cycle
 
 from brain_triage.config import (
@@ -38,6 +38,8 @@ async def _cycle_lock() -> AsyncIterator[bool]:
             return
         got = (await s.execute(text("SELECT pg_try_advisory_lock(:k)"),
                                {"k": PAIR_ROLES_LOCK_KEY})).scalar_one()
+        if got:  # транзакция открыта весь проход с вызовами модели — без срока простоя
+            await allow_longer(s, idle_s=0)
         try:
             yield bool(got)
         finally:

@@ -20,7 +20,6 @@ from vera_shared.room.ci_wait import CiVerdict
 from vera_shared.room.executor_capacity import quota_only
 from vera_shared.room.personal import is_personal
 from vera_shared.room.review_guard import under_review
-from vera_shared.room.single_executor import single_executor_mode
 from vera_shared.room.source_kind import SERVICE
 from vera_shared.room.task_events import record_event
 from vera_shared.room.task_lease import _unconfirmed_voice, clear_holder_wait
@@ -84,7 +83,7 @@ def _held_back(row: Task, label: Attention, now: datetime, *, quota_parked: bool
     states = {"lease_expired", "blocked", "unassigned"} | ({"waiting"} if _early(row, now) else set())
     return bool(label.owner_paused or label.state not in states
                 or row.recovery_hold or row.waiting_decision_owner in {"owner", "dima"}
-                or single_executor_mode() != "off" or _unconfirmed_voice(row.refs)
+                or _unconfirmed_voice(row.refs)
                 or (not quota_parked and row.lease_holder and (not row.lease_until or row.lease_until > now))
                 or (row.next_checkpoint_at and row.next_checkpoint_at > now and not row.waiting_until))
 

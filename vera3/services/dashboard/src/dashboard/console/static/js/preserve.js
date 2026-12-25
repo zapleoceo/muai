@@ -24,7 +24,7 @@ export function touched(field) {
 }
 
 const FIELDS = "input, textarea, select";
-const IDENTITY = ["key", "id", "task", "connector", "registration", "session", "agent", "profile", "guard"];
+const IDENTITY = ["key", "id", "task", "connector", "registration", "session", "agent", "profile"];
 const SECRET = /token|secret|key|password/i;
 
 function secret(el) {

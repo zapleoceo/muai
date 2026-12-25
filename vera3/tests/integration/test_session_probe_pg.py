@@ -66,7 +66,9 @@ async def test_a_locked_table_does_not_hold_the_sign_in(engine):
         result, waited = await _sign_in()
         assert result == {"ok": True} and 2.5 < waited < 6
         assert engine.pool.checkedout() == 1  # Only the blocker: the cancelled write returned its connection.
-        waiting = await blocker.scalar(text("SELECT count(*) FROM pg_locks WHERE NOT granted"))
+        # pg_locks spans the whole server, and CI workers share it: count the waits for this table only.
+        waiting = await blocker.scalar(text(
+            "SELECT count(*) FROM pg_locks WHERE NOT granted AND relation = 'console_studio_items'::regclass"))
         assert waiting == 0  # Its query is gone from the server too.
         await blocker.rollback()
     assert await _recorded() == 0  # A cancelled write does not appear later.

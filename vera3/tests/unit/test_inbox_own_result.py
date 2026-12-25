@@ -29,11 +29,14 @@ async def test_own_result_closes_the_input_without_a_card(sqlite_db):
 
 
 def _legacy(monkeypatch, **verdict):
-    """The reserve path with a real model answer, so its own routing is under test."""
+    """The reserve path with a real model answer, so its own routing is under test.
+
+    Exists only after a rollback: tests that use it are marked inbox_legacy."""
     monkeypatch.setattr(dispatch, "chat_async", model(lambda _: {
         "action": "new_task", "needs_executor": False, "result": "Черновик: да, подходит", **verdict}))
 
 
+@pytest.mark.inbox_legacy
 async def test_reserve_reply_keeps_waiting_for_the_owner(sqlite_db, monkeypatch):
     at = await setup_inbox()
     await add(sqlite_db, event(1, received_at=at))
@@ -44,6 +47,7 @@ async def test_reserve_reply_keeps_waiting_for_the_owner(sqlite_db, monkeypatch)
     assert stored["reason"] == "Агент: Черновик: да, подходит" and not stored["task_id"]
 
 
+@pytest.mark.inbox_legacy
 @pytest.mark.parametrize(("route", "signal"), [("finance", None), ("tech", None), ("ops", "anomaly")])
 async def test_money_code_and_alarms_always_get_an_executor(sqlite_db, monkeypatch, route, signal):
     at = await setup_inbox()
@@ -57,6 +61,7 @@ async def test_money_code_and_alarms_always_get_an_executor(sqlite_db, monkeypat
     assert stored["decision"] == "action" and stored["task_id"]
 
 
+@pytest.mark.inbox_legacy
 async def test_changed_rules_turn_an_own_result_into_a_question(sqlite_db, monkeypatch):
     at = await setup_inbox()
     await add(sqlite_db, event(1, received_at=at))

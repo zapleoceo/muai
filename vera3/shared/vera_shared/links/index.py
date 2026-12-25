@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from sqlalchemy import select
 from sqlalchemy.exc import DBAPIError, InterfaceError, OperationalError
 
-from vera_shared.db.engine import get_session
+from vera_shared.db.engine import allow_longer, get_session
 from vera_shared.db.models import EventRow
 from vera_shared.links.builders import base_links, mention_links
 from vera_shared.links.context import ContextBuilder, EventFacts, EventView
@@ -46,6 +46,8 @@ log = logging.getLogger(__name__)
 DEFAULT_BATCH = 500
 #: Потолок пересчёта по токену прозвища; больше — полный `--reset`.
 MAX_TOKEN_REINDEX = 5000
+#: Поиск слова идёт по тексту всех событий без индекса.
+TOKEN_SCAN_S = 300
 #: Эти сбои — база или сеть, а не плохое событие: пробрасываем, пачка повторится.
 _INFRASTRUCTURE = (OperationalError, InterfaceError, OSError, TimeoutError)
 
@@ -141,6 +143,7 @@ async def reindex_token_report(token: str, case_sensitive: bool = True,
         token, autoescape=True)
     async with require_links_lock():
         async with get_session() as s:
+            await allow_longer(s, statement_s=TOKEN_SCAN_S)
             found = sorted((await s.execute(select(EventRow.id).where(match)
                                             .order_by(EventRow.id.desc()).limit(limit + 1))).scalars())
         ids = found[-limit:] if len(found) > limit else found

@@ -8,15 +8,16 @@ MCP_TOKENS) и передаёт имя своего агента заголов�
 """
 from __future__ import annotations
 
-import os
 import re
+
+from vera_shared import flags
 
 HUB_AGENT_HEADER = b"x-vera-hub-agent"
 _AGENT = re.compile(r"[a-z][a-z0-9_-]{1,31}")
 
 
 def hub_clients() -> frozenset[str]:
-    raw = os.environ.get("HUB_DELEGATE_CLIENTS", "hub")
+    raw = flags.text("HUB_DELEGATE_CLIENTS")
     return frozenset(n.strip() for n in raw.split(",") if n.strip())
 
 

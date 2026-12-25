@@ -272,7 +272,7 @@ async def test_dispatcher_card_numbers(sqlite_db):
     assert d["queue"] == 2 and d["total"] == 4 and d["within"] == 2 and d["share_pct"] == 50.0
     assert d["p50_s"] == 10.0 and d["p90_s"] == 40.0
     assert d["misses"] == {"timeout": 1, "undecided": 1}
-    assert d["model"] == "m-good" and d["alive"] is None and d["pulse_source"] == "inbox_attempts"
+    assert d["model"] == "m-good" and d["alive"] is None and (d["mode"], d["pulse_source"]) == ("off", "none")
     assert [e["error_kind"] for e in d["errors"]] == ["timeout"]
     assert "outcome" not in d["errors"][0] and "error_body" not in d["errors"][0]
 
