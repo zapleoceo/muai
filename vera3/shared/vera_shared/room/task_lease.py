@@ -9,6 +9,7 @@ from vera_shared import flags
 from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.room.lease_instances import LeaseIdentity, resolve_instance
 from vera_shared.room.owner_block import owner_wait
+from vera_shared.room.personal import same_agent
 from vera_shared.room.task_errors import StaleLease, TaskBusy, TaskNotFound
 from vera_shared.room.task_store import _locked
 from vera_shared.timeutil import utc_naive_now
@@ -85,12 +86,13 @@ def apply_claim(row: RoomTaskRow, *, agent: str, now: datetime, lease_seconds: i
     blocked остаётся blocked, ожидание владельца не трогается (S2). rebind/takeover
     растят fencing и переносят аренду на (instance, epoch), не трогая статус и ожидания."""
     live = bool(row.lease_holder and row.lease_until and row.lease_until > now)
-    if live and row.lease_holder != agent:
+    if live and not same_agent(row.lease_holder, agent):
         raise TaskBusy(f"task {row.task_id!r} is held by {row.lease_holder} "
                        f"until {row.lease_until.isoformat()}Z")
     outcome: ClaimOutcome = (_same_principal_mode(row, identity, takeover) if live
                              else "claimed")
     if outcome == "heartbeat":
+        row.lease_holder = agent  # an older `hub/X` lease continues under X
         row.holder_session = session or row.holder_session
         row.holder_account = account or row.holder_account
     else:
@@ -131,7 +133,7 @@ def _require_lease(row: RoomTaskRow | None, room: str, task_id: str, agent: str,
     if row is None:
         raise TaskNotFound(room, task_id)
     now = utc_naive_now()  # зовётся уже под блокировкой строки
-    if (row.lease_holder != agent or row.fencing_token != fencing_token
+    if (not same_agent(row.lease_holder, agent) or row.fencing_token != fencing_token
             or row.lease_until is None or row.lease_until <= now):
         raise StaleLease(f"no live lease on {task_id!r} for {agent} with fencing_token "
                          f"{fencing_token} (current {row.fencing_token})")

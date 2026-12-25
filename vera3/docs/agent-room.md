@@ -80,8 +80,9 @@ retain the widened CHECK and all audit events.
 - Имена в `ROOM_TOKENS` — это имена агентов в комнате (`from`, `to`,
   `lease_holder`). Пусто — комната недоступна (401), остальное работает как раньше.
 - Агенты MCP-хаба приходят в комнату одним сервисным токеном `hub` и подписываются
-  как `hub/<агент>` (заголовок `X-Vera-Hub-Agent`, только для токенов из
-  `HUB_DELEGATE_CLIENTS`) — см. [mcp-hub.md](./mcp-hub.md#агент-за-хабом-в-комнате-и-памяти-веры).
+  своим именем `<агент>`, как при прямом входе (заголовок `X-Vera-Hub-Agent`, только
+  для токенов из `HUB_DELEGATE_CLIENTS`). Прежние записи `hub/<агент>` читаются как
+  `<агент>` — см. [mcp-hub.md](./mcp-hub.md#агент-за-хабом-в-комнате-и-памяти-веры).
 - `ROOM_SOURCE_KINDS="smoke:test,ops:service"` — род автора для статических токенов
   (`human | agent | service | test`, по умолчанию `agent`); разбор — `parse_source_kinds`,
   при старте `validate_source_kinds` роняет сервис на битой записи, на лету
@@ -224,7 +225,8 @@ Console получает доступных адресатов и версию �
   `require_readable`: отказ `PersonalCard`, код `not_allowed`. Списки, журналы и сообщения отбирает условие
   `visible`. Код самого сервера читателя не имеет и видит всё.
 - По уже загруженной карточке отвечает `is_personal` (`room/personal.py`). Там же список названий проектов
-  (`private_project`) и получатели личного (`private_recipient`).
+  (`private_project`) и получатели личного (`private_recipient`). Там же одно имя агента: `HUB_PREFIX`,
+  `plain_agent`, `agent_aliases`, `same_agent` читают прежнее `hub/<агент>` как `<агент>`.
 - Новую карточку помечает `initial_mark`: она наследует отметку входящего, а без неё берёт значение по проекту.
   Если входящее не решено и проекта нет, карточка закрыта.
   Перенос в личный проект ставит отметку. Перенос из него отметку не снимает.
@@ -1232,7 +1234,7 @@ withdrawn question IDs; authorization and fencing rules are unchanged.
 - MCP (`BearerAuthMiddleware`) оборачивает каждый запрос в `writing_as`: статический
   токен комнаты — род из `ROOM_SOURCE_KINDS` (`static_source_kind`), OAuth-грант — его
   `room_oauth_grants.source_kind` (через `RoomAccessToken.source_kind`), сервисный токен
-  `/office/v1/` — `service`. Агент за хабом (`hub/<агент>`) пишет с родом токена `hub`.
+  `/office/v1/` — `service`. Агент за хабом пишет под своим именем с родом токена `hub`.
 - OAuth: род выбирает владелец на странице согласия (поле «Writes as», по умолчанию
   `agent`); `approve_pending(ticket, actor, source_kind)` кладёт его в код, обмен кода и
   refresh переносят его в новые гранты. Неизвестный род — 400 `invalid_source_kind`.

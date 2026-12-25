@@ -1,10 +1,15 @@
-"""Агент за MCP-хабом: имя клиента `hub/<агент>` вместо общего `hub`.
+"""Агент за MCP-хабом — тот же агент: имя клиента `<агент>` вместо общего `hub`.
 
 Хаб ходит в /mcp одним сервисным токеном (запись `hub` в ROOM_TOKENS и
-MCP_TOKENS) и передаёт имя своего агента заголовком X-Vera-Hub-Agent.
+MCP_TOKENS) и передаёт имя своего агента заголовком X-Vera-Hub-Agent. Агента хаб
+уже проверил его собственным токеном, а сам хаб проверен сервисным токеном, поэтому
+X через хаб и X напрямую — одна личность: одни сообщения, карточки и аренды.
 Заголовок учитывается ТОЛЬКО у клиентов из HUB_DELEGATE_CLIENTS: у любого
-другого токена он ничего не меняет. Префикс `hub/` не даёт выдать себя за
-настоящего агента комнаты — ROOM_ATTEST_ACTORS и ROOM_OAUTH_ACTORS его не содержат.
+другого токена он ничего не меняет, так что снаружи имя не подделать. Имена
+сервисных клиентов хаба и служебных авторов Офиса (`_SYSTEM`: владелец, Вера,
+ОТК, сторож и другие) заголовком не выдаются: такой вызов остаётся `hub`. Права на коннекторы хаба
+решают `/mcp/telegram-hub` и `/mcp/google-hub` по базе хаба, не это имя.
+Прежние записи `hub/X` читаются как X (`vera_shared.room.personal.plain_agent`).
 """
 from __future__ import annotations
 
@@ -14,6 +19,11 @@ from vera_shared import flags
 
 HUB_AGENT_HEADER = b"x-vera-hub-agent"
 _AGENT = re.compile(r"[a-z][a-z0-9_-]{1,31}")
+# Authors that are not agents: the owner, Vera and Office services. Their names carry checks elsewhere
+# (owner_block, qa.WORKER, full_brief.WRITER), so the hub cannot hand them to one of its agents.
+_SYSTEM = frozenset({"owner", "dima", "vera", "office-qa", "office_dashboard", "office_pm",
+                     "watchdog", "intake", "memory-judge", "knowledge-facts", "veranda_bot",
+                     "unknown"})
 
 
 def hub_clients() -> frozenset[str]:
@@ -22,7 +32,10 @@ def hub_clients() -> frozenset[str]:
 
 
 def delegated_client(client: str, headers: list[tuple[bytes, bytes]]) -> str:
-    if client not in hub_clients():
+    services = hub_clients()
+    if client not in services:
         return client
     agent = next((v.decode("latin-1") for k, v in headers if k.lower() == HUB_AGENT_HEADER), "")
-    return f"hub/{agent}" if _AGENT.fullmatch(agent) else client
+    if not _AGENT.fullmatch(agent) or agent in services or agent in _SYSTEM:
+        return client
+    return agent

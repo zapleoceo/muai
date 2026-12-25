@@ -23,6 +23,7 @@ from vera_shared.room.owner_block import (
     pause_state,
     snooze_until,
 )
+from vera_shared.room.personal import same_agent
 from vera_shared.room.question_view import load_questions, question_dict
 
 Via = Literal["claim", "next", "accept"]
@@ -53,10 +54,10 @@ async def _question_states(s: AsyncSession, row: RoomTaskRow) -> set[str]:
 def _lease_refusal(row: RoomTaskRow, now: datetime, *, agent: str, via: Via) -> GateRefusal | None:
     tid = row.task_id
     if via == "accept":
-        if row.pending_handoff_to != agent:
+        if not same_agent(row.pending_handoff_to, agent):
             return GateRefusal("held", f"handoff of {tid!r} is not offered to {agent}")
         return None
-    if _live(row, now) and row.lease_holder != agent:
+    if _live(row, now) and not same_agent(row.lease_holder, agent):
         return GateRefusal("held", f"task {tid!r} is held by {row.lease_holder} "
                            f"until {row.lease_until.isoformat()}Z")  # type: ignore[union-attr]
     return None
