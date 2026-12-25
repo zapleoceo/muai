@@ -2,8 +2,8 @@
 """Прогнать уже записанные связи через ту же проверку, что стоит перед записью.
 
 До 2026-09-03 rel-extract писал в граф без проверки типов, и mistral-small
-наплодил мусора: «Olga Kryachko / Sintegrum works_at Olga Kryachko»,
-«Ольга Крячко (JIRA) reports_to Vadim Kudryavtsev», «Link works_at OpenRouter,
+наплодил мусора: «Olga Smyachko / Sintegrum works_at Olga Smyachko»,
+«Ольга Смячко (JIRA) reports_to Vadim Rumyantsev», «Link works_at OpenRouter,
 Inc», тысяча с лишним «X works_at <чат, где X участник>». Правило одно —
 `vera_shared.graph.rel_validate.relationship_reject_reason`, — поэтому то, что
 скрипт пометит, живой rel-extract больше и не запишет.

@@ -39,23 +39,23 @@ def _work(eid, name, alias, deg=1):
 class TestKeys:
 
     def test_translit_pairs_collapse(self):
-        pairs = [("Виктор Гавриленко", "Viktor Gavrylenko"),
-                 ("Вадим Кудрявцев", "Vadim Kudryavtsev"),
+        pairs = [("Виктор Гордиленко", "Viktor Gordylenko"),
+                 ("Вадим Румянцев", "Vadim Rumyantsev"),
                  ("Дмитрий Ефимов", "Dmitriy Yefimov"),
-                 ("Юлія Гринь", "Yuliia Hryn"),
-                 ("Tania Troshchylo", "Таня Трощило")]
+                 ("Юлія Глинь", "Yuliia Hlyn"),
+                 ("Tania Borshchylo", "Таня Борщило")]
         for a, b in pairs:
             assert name_key(a) == name_key(b), (a, b)
 
     def test_word_order_and_case_do_not_matter(self):
-        assert name_key("Sabado Olena") == name_key("olena SABADO")
+        assert name_key("Morado Olena") == name_key("olena MORADO")
 
     def test_single_word_and_emoji_names_have_no_key(self):
         assert name_key("Саша") == ""
         assert name_key("🔥 ✨") == ""
 
     def test_different_people_keep_different_keys(self):
-        assert name_key("Viktor Gavrylenko") != name_key("Viktor Gavrylov")
+        assert name_key("Viktor Gordylenko") != name_key("Viktor Gordylov")
 
     def test_registrable_domain(self):
         assert registrable_domain("mail.anthropic.com") == "anthropic.com"
@@ -79,18 +79,18 @@ class TestKeys:
 class TestCase1People:
 
     def test_telegram_plus_work_person_merge(self):
-        snap = _snap(_tg(1, "Виктор Гавриленко", 11, 10),
-                     _work(2, "Viktor Gavrylenko", "gmail:vg@itstep.org", 28))
+        snap = _snap(_tg(1, "Виктор Гордиленко", 11, 10),
+                     _work(2, "Viktor Gordylenko", "gmail:vg@itstep.org", 28))
         [action] = dupe_detect.detect_people(snap)
         assert action["action"] == "merge" and action["keep"] == 2 and action["drop"] == [1]
 
     def test_slack_alias_counts_as_work(self):
-        snap = _snap(_tg(1, "Вадим Кудрявцев", 11), _work(2, "Vadim Kudryavtsev", "slack:user:U1"))
+        snap = _snap(_tg(1, "Вадим Румянцев", 11), _work(2, "Vadim Rumyantsev", "slack:user:U1"))
         assert dupe_detect.detect_people(snap)[0]["action"] == "merge"
 
     def test_namesake_telegram_accounts_are_never_merged(self):
-        snap = _snap(_tg(1, "Katerina Kravchenko", 11), _tg(2, "Катерина Кравченко", 12),
-                     _work(3, "Kateryna Kravchenko", "gmail:kk@itstep.org"))
+        snap = _snap(_tg(1, "Katerina Tkachenko", 11), _tg(2, "Катерина Ткаченко", 12),
+                     _work(3, "Kateryna Tkachenko", "gmail:kt@itstep.org"))
         [action] = dupe_detect.detect_people(snap)
         assert action["action"] == "skip" and set(action["ids"]) == {1, 2, 3}
 

@@ -48,7 +48,7 @@ async def audit_entries() -> list[McpAuditRow]:
 
 
 async def test_break_role_retires_rows_and_journals_as_dashboard(sqlite_db):
-    a, b = await person("Игорь Тестов", "1"), await person("Лиза Ветрова", "2")
+    a, b = await person("Игорь Тестов", "1"), await person("Соня Ветрова", "2")
     rel_ids = await spouse_rel(a, b)
     ids = await break_role(b, a, "spouse_of", rel_ids, "dashboard")
     assert len(ids) == 1
@@ -74,7 +74,7 @@ async def test_break_role_refuses_foreign_or_retired_rows(sqlite_db):
 
 
 async def test_undo_of_break_restores_the_connection(sqlite_db):
-    a, b = await person("Игорь Тестов", "1"), await person("Лиза Ветрова", "2")
+    a, b = await person("Игорь Тестов", "1"), await person("Соня Ветрова", "2")
     rel_ids = await spouse_rel(a, b)
     (audit_id,) = await break_role(a, b, "spouse_of", rel_ids, "dashboard")
     async with get_session() as s:
@@ -87,7 +87,7 @@ async def test_undo_of_break_restores_the_connection(sqlite_db):
 
 async def test_rejecting_inferred_work_removes_it_from_the_model(sqlite_db):
     a = await person("Игорь Тестов", "1", "i@corp.example")
-    b = await person("Лиза Ветрова", "2", "l@corp.example")
+    b = await person("Соня Ветрова", "2", "l@corp.example")
     await work_stats(a, b)
     assert (await connections.entity_connections(a))[0]["main"]["inferred"] is True
     audit_id = await reject_inferred(b, a, "dashboard")
@@ -101,7 +101,7 @@ async def test_rejecting_inferred_work_removes_it_from_the_model(sqlite_db):
 
 async def test_suppression_keeps_recorded_roles(sqlite_db):
     a, b = await person("Игорь Тестов", "1", "i@corp.example"), await person(
-        "Лиза Ветрова", "2", "l@corp.example")
+        "Соня Ветрова", "2", "l@corp.example")
     await repo.upsert_relationship(subject_entity_id=a, object_entity_id=b,
                                    predicate="coworker_of", confidence=0.9,
                                    derived_from_event_id=None)
@@ -113,7 +113,7 @@ async def test_suppression_keeps_recorded_roles(sqlite_db):
 
 async def test_undo_of_rejection_brings_the_inferred_role_back(sqlite_db):
     a = await person("Игорь Тестов", "1", "i@corp.example")
-    b = await person("Лиза Ветрова", "2", "l@corp.example")
+    b = await person("Соня Ветрова", "2", "l@corp.example")
     await work_stats(a, b)
     audit_id = await reject_inferred(a, b, "dashboard")
     async with get_session() as s:
