@@ -2,7 +2,7 @@
 import { h } from "../dom.js";
 
 let ready = [];
-const BY = {rule:"правило", agent:"агент", vera:"Вера", owner:"вы", owner_rule:"ваше правило"};
+const BY = {rule:"правило", agent:"агент", vera:"Вера", owner:"вы", owner_rule:"ваше правило", code:"решил код"};
 const when = iso => new Date(iso).toLocaleString("ru-RU", {timeZone:"Asia/Ho_Chi_Minh", day:"numeric", month:"short",
   hour:"2-digit", minute:"2-digit"});
 
@@ -35,7 +35,7 @@ export function autoPanel(row, act) {
   const found = (row.txs || []).filter(tx => tx.auto_rule);
   if (!found.length) return null;
   const error = h("small", {class:"fin-row-warning", role:"alert"});
-  const root = h("div", {class:"fin-feed-choose", role:"group", "aria-label":"Записано по вашему правилу"});
+  const root = h("div", {class:"fin-feed-choose", role:"group", "aria-label":"Записано без вопроса"});
   const button = (label, path, body) => h("button", {type:"button", class:"plain", onclick:async () => {
     if (root.hasAttribute("aria-busy")) return;
     root.setAttribute("aria-busy", "true");

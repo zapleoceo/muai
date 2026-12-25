@@ -22,8 +22,8 @@ from dashboard.console.financier.suggestions import MAX_ATTEMPTS
 
 # --- F1: операции, остатки, связи (094 на master) ---------------------------------------------
 
-_TX = ("SELECT t.id, t.account_id, t.at, t.day, t.amount, t.currency, t.counterparty_raw, t.description, t.op_type"
-       " FROM fin_transactions t JOIN fin_accounts a ON a.id = t.account_id"
+_TX = ("SELECT t.id, t.account_id, t.at, t.day, t.amount, t.currency, t.counterparty_raw, t.description, t.op_type,"
+       " a.provider_ref FROM fin_transactions t JOIN fin_accounts a ON a.id = t.account_id"
        " WHERE a.provider_ref IN :refs AND t.op_type IN :kinds")
 
 

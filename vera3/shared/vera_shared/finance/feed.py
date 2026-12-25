@@ -85,8 +85,9 @@ def _view(r: Any, links: dict[int, list[dict]], rules: dict[str, dict]) -> dict[
             "counterparty": r.counterparty_raw, "description": r.description, "category": r.category,
             "status": r.status or "pending", "explanation": r.explanation, "explained_by": r.explained_by,
             "confidence": r.confidence, "future": explain_repo.for_next(r.op_type, r.counterparty_raw), "links": links.get(r.id, []),
-            # Записано кодом по ответу владельца: запись можно отменить, правило — сузить до его счёта
-            "auto_rule": rules.get(r.rule) if r.explained_by == auto_journal.BY_RULE else None}
+            # Записано кодом: запись можно отменить, правило из ответа — сузить до его счёта
+            "auto_rule": {"id": None, "narrowed": True} if r.explained_by == auto_journal.BY_CODE
+            else rules.get(r.rule) if r.explained_by == auto_journal.BY_RULE else None}
 
 
 async def _rules(s, rows) -> dict[str, dict]:

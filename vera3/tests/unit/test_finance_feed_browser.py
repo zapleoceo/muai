@@ -79,7 +79,8 @@ async def test_owner_undoes_and_narrows_what_his_rule_wrote(served, chromium, sq
                              " VALUES (5, 'neko', 'Кофе', 1, 1, 'tx:1@a', 'statement')"))
         await s.execute(text("INSERT INTO fin_explanations (tx_id, status, explanation, explained_by, rule)"
                              " VALUES (7, 'explained', 'Кофе', 'owner_rule', 'owner_rule:5'),"
-                             " (8, 'explained', 'Кофе', 'owner_rule', 'owner_rule:5')"))
+                             " (8, 'explained', 'Кофе', 'owner_rule', 'owner_rule:5'),"
+                             " (4, 'explained', 'Проценты', 'code', 'bank:interest')"))
         await s.commit()
     page, errors = await browser.open_console(chromium, served, width, "#finance")
     try:
@@ -99,16 +100,22 @@ async def test_owner_undoes_and_narrows_what_his_rule_wrote(served, chromium, sq
         await entry.locator("summary").first.click()
         await browser.shot(page, f"fin-history-owner-rule-{width}")
         await entry.get_by_role("button", name="Отменить", exact=True).click()
-        assert await left(1) == [7]
+        assert await left(2) == [4, 7]
         # операция снова ждёт ответа владельца, у неё прежняя кнопка
         await history.locator('[data-key^="explain:feed:8/"]').first.wait_for(state="attached")
         entry = history.locator('.fin-entry[data-key="feed:7"]')
         await entry.locator("summary").first.click()
         await entry.get_by_role("button", name="Правило только для счёта ответа").click()
-        assert await left(0) == []  # запись была на другом счёте
+        assert await left(1) == [4]  # запись была на другом счёте
+        entry = history.locator('.fin-entry[data-key="feed:4"]')
+        assert "решил код" in await entry.inner_text()
+        await entry.locator("summary").first.click()
+        assert await entry.get_by_role("button", name="Правило только для счёта ответа").count() == 0
+        await entry.get_by_role("button", name="Отменить", exact=True).click()
+        assert await left(0) == []
         async with sqlite_db() as s:
             actions = [tuple(r) for r in (await s.execute(text("SELECT tx_id, action FROM fin_auto_journal ORDER BY id"))).all()]
-        assert actions == [(8, "undone"), (7, "revoked")]
+        assert actions == [(8, "undone"), (7, "revoked"), (4, "undone")]
         assert await browser.no_sideways_scroll(page)
         assert not errors
     finally:

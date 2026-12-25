@@ -10,6 +10,8 @@
 
 from __future__ import annotations
 
+from datetime import datetime
+
 from sqlalchemy import DateTime, bindparam, text
 
 from vera_shared.db.engine import get_session
@@ -17,6 +19,9 @@ from vera_shared.timeutil import utc_naive_now
 
 TABLE = "fin_auto_journal"
 BY_RULE = "owner_rule"  # explained_by строки, которую записал код по правилу из ответа владельца
+BY_CODE = "code"  # запись без правила: перевод между своими счетами, плата банку, покупка по карте (FIN-14)
+TRANSFER = "transfer:"  # правило пары: `transfer:<операция>:<операция>`, отмена одной половины снимает обе
+MIGRATION = "139_fin_auto_journal"
 APPLIED, UNDONE, REVOKED = "applied", "undone", "revoked"
 
 
@@ -61,6 +66,15 @@ async def undone(s, tx_ids: list[int] | None = None) -> set[tuple[int, str]]:
     return {(r.tx_id, r.rule) for r in (await s.execute(stmt, args)).all()}
 
 
+async def undone_at(s, rules: list[str]) -> dict[str, datetime]:
+    """Когда владелец последний раз отменил запись по каждому из правил."""
+    if not rules or not await ready(s):
+        return {}
+    rows = await s.execute(text(f"SELECT rule, max(at) AS at FROM {TABLE} WHERE action = :a AND rule IN :r GROUP BY rule")
+                           .bindparams(bindparam("r", expanding=True)).columns(at=DateTime()), {"a": UNDONE, "r": rules})
+    return {r.rule: r.at for r in rows}
+
+
 async def refused(s, tx_ids: list[int]) -> set[int]:
     """Операции, где владелец отменил запись кода или отклонил предложение по правилу: само туда ничего не пишется."""
     found = {tx_id for tx_id, _ in await undone(s, tx_ids)}
@@ -89,18 +103,60 @@ async def allowed(s, tx_id: int, rule: str) -> bool:
     return live is not None and tx_id not in await refused(s, [tx_id])
 
 
-async def undo_in(s, tx_id: int) -> dict | None:
-    """Отмена в транзакции вызывающего. Строка операции занята: параллельная запись кода увидит отмену."""
+async def code_from(s) -> datetime | None:
+    """Накат 139: операции до него код сам не объясняет. None — момент неизвестен, ничего не пишется."""
+    if not await ready(s) or not await columns(s, "schema_migrations"):
+        return None
+    return await s.scalar(text("SELECT applied_at FROM schema_migrations WHERE version = :v").columns(
+        applied_at=DateTime(timezone=True)), {"v": MIGRATION})
+
+
+async def code_allowed(s, tx_ids: list[int], refusal: str | None) -> bool:
+    """Можно ли записать без вопроса: все операции позже наката, не объяснены, владелец ничего о них не отменял и
+    предложение `refusal` не отклонял. В транзакции записи вызывается под `lock_all`."""
+    start = await code_from(s)
+    if start is None:
+        return False
+    free = (await s.execute(text(
+        "SELECT t.id FROM fin_transactions t WHERE t.id IN :ids AND t.at > :start"
+        " AND NOT COALESCE(t.status = 'explained' AND t.explained_by = 'owner', false)"
+        " AND NOT EXISTS (SELECT 1 FROM fin_explanations e WHERE e.tx_id = t.id)").bindparams(
+            bindparam("ids", expanding=True), bindparam("start", type_=DateTime(timezone=True))),
+        {"ids": tx_ids, "start": start})).scalars().all()
+    if set(free) != set(tx_ids) or await refused(s, tx_ids):
+        return False
+    return refusal is None or not await columns(s, "financier_suggestions") or not await s.scalar(text(
+        "SELECT 1 FROM financier_suggestions WHERE kind = 'explanation' AND status = 'rejected' AND key = :k"
+        " AND COALESCE(decided_by, '') <> 'financier:revision'"), {"k": refusal})
+
+
+async def lock_all(s, tx_ids: list[int]) -> None:
+    for tx_id in sorted(set(tx_ids)):  # порядок один у записи и отмены: взаимной блокировки нет
+        await _lock_tx(s, tx_id)
+
+
+async def undo_in(s, tx_id: int, by: tuple[str, ...] = (BY_RULE, BY_CODE)) -> dict | None:
+    """Отмена в транзакции вызывающего. Операция занята: параллельная запись кода увидит отмену. У перевода снимаются
+    обе половины."""
     if not await ready(s):
         return None
-    await _lock_tx(s, tx_id)
-    row = (await s.execute(text(
-        "DELETE FROM fin_explanations WHERE tx_id = :t AND explained_by = :by AND NOT edited_by_owner"
-        " RETURNING rule, explanation"), {"t": tx_id, "by": BY_RULE})).first()
-    if row is None:
-        return None
-    await record(s, tx_id, row.rule, UNDONE, row.explanation)
-    return {"tx_id": tx_id, "rule": row.rule, "explanation": row.explanation}
+    async def written() -> tuple[str, list[int]]:
+        rule = await s.scalar(text("SELECT rule FROM fin_explanations WHERE tx_id = :t AND explained_by = :by"),
+                              {"t": tx_id, "by": BY_CODE}) or ""
+        return rule, [int(i) for i in rule.removeprefix(TRANSFER).split(":")] if rule.startswith(TRANSFER) else [tx_id]
+
+    await lock_all(s, (await written())[1])
+    rule, ids = await written()  # до блокировки код мог записать пару
+    await lock_all(s, ids)
+    rows = {r.tx_id: r for r in (await s.execute(text(
+        "DELETE FROM fin_explanations WHERE tx_id IN :ids AND explained_by IN :by AND NOT edited_by_owner"
+        f"{' AND rule = :rule' if len(ids) > 1 else ''} RETURNING tx_id, rule, explanation").bindparams(
+            bindparam("ids", expanding=True), bindparam("by", expanding=True)),
+        {"ids": ids, "by": list(by), **({"rule": rule} if len(ids) > 1 else {})})).all()}
+    for row in rows.values():
+        await record(s, row.tx_id, row.rule, UNDONE, row.explanation)
+    row = rows.get(tx_id)
+    return row and {"tx_id": tx_id, "rule": row.rule, "explanation": row.explanation}
 
 
 async def undo(tx_id: int) -> dict | None:

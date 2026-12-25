@@ -123,6 +123,11 @@ async def reject(suggestion_id: int, by: str = "owner", *, seen: str | None = No
             status="rejected", decided_at=utc_naive_now(), decided_by=by[:64]))
         if row["key"].startswith(RULE_PREFIX):  # проход F5 мог записать правило, пока предложение было открыто
             await auto_journal.undo_in(s, row["tx_id"])
+        elif row["key"].startswith((auto_journal.TRANSFER, "bank:")):  # или сам код
+            named = row["payload"].get("tx_ids") or (row["payload"].get("similar") or {}).get("tx_ids", [])
+            await auto_journal.lock_all(s, named)
+            for tx_id in named:
+                await auto_journal.undo_in(s, tx_id, by=(auto_journal.BY_CODE,))
         await s.commit()
     return True
 
@@ -190,12 +195,13 @@ async def withdraw(kind: str, key: str) -> bool:
 
 
 async def rejections(keys: list[str]) -> dict[str, datetime]:
-    """Какие из общих предложений владелец отклонил и когда."""
+    """Какие из общих предложений владелец отклонил и когда. Отмена записи кода с тем же ключом — тоже отказ."""
     if not keys or not await has_table("financier_suggestions"):
         return {}
     t = suggestions_table.c
     async with get_session() as s:
-        return dict((await s.execute(select(t.key, t.decided_at).where(
+        undone = await auto_journal.undone_at(s, keys)
+        return undone | dict((await s.execute(select(t.key, t.decided_at).where(
             t.kind == "explanation", refused_by_owner(), t.key.in_(keys)))).all())
 
 

@@ -1,5 +1,5 @@
 -- Откат 139. Сначала верните прежний код: новый пишет журнал и читает auto_from.
--- Объяснения, которые код записал сам по правилам из ответов, снимаются с отметкой в журнале: прежний код такие
+-- Объяснения, которые код записал сам (по правилам из ответов и без них), снимаются с отметкой в журнале: прежний код такие
 -- операции не объяснял. Ручные правки владельца остаются.
 -- Журнал с отменами владельца и его решения о счетах (narrowed) остаются в базе: прежний код их не читает, а повторный
 -- накат снова учитывает. Момент начала (auto_from) при повторном накате новый: операции до него сами не объясняются.
@@ -8,7 +8,7 @@
 BEGIN;
 SET LOCAL lock_timeout = '5s';
 WITH gone AS (
-    DELETE FROM fin_explanations WHERE explained_by = 'owner_rule' AND NOT edited_by_owner
+    DELETE FROM fin_explanations WHERE explained_by IN ('owner_rule', 'code') AND NOT edited_by_owner
     RETURNING tx_id, rule, explanation
 )
 INSERT INTO fin_auto_journal (tx_id, rule, action, explanation) SELECT tx_id, rule, 'revoked', explanation FROM gone;

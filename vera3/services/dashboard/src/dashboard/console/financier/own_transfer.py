@@ -135,6 +135,12 @@ async def propose(pair: Pair) -> int:
     return int(made is True)
 
 
+async def applied(pair: Pair) -> None:
+    """Код записал пару сам: прежнее предложение и вопросы о половинах больше не нужны."""
+    await suggestions.withdraw("explanation", pair.key)
+    await pair_questions.close_single(pair.ids, utc_naive_now())
+
+
 async def opened(after: int = 0, limit: int = PAGE) -> list[tuple[int, str, list[int]]]:
     """Открытые предложения пар после `after`: номер, ключ и операции."""
     found = await suggestions.open_with("explanation", "transfer:", after=after, limit=limit)

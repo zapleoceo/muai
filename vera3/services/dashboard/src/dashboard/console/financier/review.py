@@ -22,6 +22,7 @@ from vera_shared.timeutil import utc_naive_now
 from dashboard.console.financier import (
     agent,
     bank_rule,
+    by_code,
     deps,
     deps_ledger,
     deps_plan,
@@ -33,6 +34,7 @@ from dashboard.console.financier import (
 )
 from dashboard.console.financier.deps import Unavailable
 from dashboard.console.financier.gate import (
+    BY_CODE,
     KNOWN,
     MODEL,
     NO_DATA,
@@ -40,11 +42,12 @@ from dashboard.console.financier.gate import (
     UNDONE,
     WAIT,
     Gate,
+    by_group,
     exhausted,
     rules_version,
 )
 from dashboard.console.financier.handoff import TRANSACTION, Handoff
-from dashboard.console.financier.matching import plan_item_for
+from dashboard.console.financier.matching import account_group, plan_item_for
 from dashboard.console.financier.minimal import plan_fields, tx_fields
 from dashboard.console.financier.question_text import Operation, question
 from dashboard.console.financier.tools import Ctx, plain
@@ -143,6 +146,7 @@ class Assessment:
     contested: bool = False  # у одной из половин есть объяснение, платёж плана, чек или платёж назвал сам банк
     unsure: bool = False  # вторую половину проверить не удалось: пару пока не предлагаем, но и не снимаем
     refs: frozenset[str] = frozenset()  # контур разбора: по нему правило владельца записывается само
+    code: by_code.Decision | None = None  # что код запишет сам, без вопроса и предложения
 
     @property
     def transfer(self) -> own_transfer.Pair | None:
@@ -221,8 +225,14 @@ async def assess(tx: dict[str, Any], ctx: Ctx) -> Assessment:
         contested = claimed or unsure
     if pair:
         full = suggestions.fingerprint(full, pair.key, contested)
-    return Assessment(out, policy, item, linked, events, vera, full, rule if out["explained"] else None,
-                      pair, contested, unsure, frozenset(ctx.refs))
+    found = Assessment(out, policy, item, linked, events, vera, full, rule if out["explained"] else None,
+                       pair, contested, unsure, frozenset(ctx.refs))
+    if not out["explained"]:
+        found.code = await by_code.decide(tx, ctx.refs, pair=found.transfer, bank=bool(out["bank_rule"]),
+                                          free=not (found.evidence or found.undone or pair))
+    if found.code:
+        found.print = suggestions.fingerprint(found.print, found.code.rule)
+    return found
 
 
 def model_event(tx: dict[str, Any], found: Assessment, similar: dict[str, Any] | None, *,
@@ -266,8 +276,17 @@ async def propose(tx: dict[str, Any], found: Assessment) -> int:
     made += await suggestions.rule_offer(tx["id"], rule)
     if found.undone:
         made += await _ask_undone(tx)
+    if found.code and await found.code.write(found.refs):
+        found.out.update(auto=found.code.rule, bank_rule=None, explained=True)
+        if found.transfer:
+            await own_transfer.applied(found.transfer)
+        else:
+            await pair_questions.close_single([tx["id"]], utc_naive_now())
+        return made
     if found.transfer:
         return made + await own_transfer.propose(found.transfer)
+    if found.code and not found.out["bank_rule"]:
+        raise RuntimeError("the operation changed during the review")  # разбор повторится
     if found.pair and not found.unsure:
         await own_transfer.retract(tx["id"], found.pair)
     return made
@@ -296,7 +315,7 @@ async def _ask_rest(tx: dict[str, Any], similar: dict[str, Any]) -> None:
             "question": question, "source": "group_rest", "similar": plain(similar)})
 
 
-async def _join_group(tx: dict[str, Any], refs: set[str], similar: dict[str, Any], refused: bool) -> None:
+async def join_group(tx: dict[str, Any], refs: set[str], similar: dict[str, Any], refused: bool) -> None:
     """Группу уже разбирали. Получатель не назван: разбор одной операции других не объясняет, о них спрашивают всегда."""
     if identifies(tx["counterparty_raw"]):
         joined, rest = await pair_questions.join(refs, similar)
@@ -314,7 +333,7 @@ async def _ask_undone(tx: dict[str, Any]) -> int:
     about = question([Operation(tx.get("counterparty_raw"), tx.get("description"), Decimal(str(tx["amount"])),
                                 tx.get("currency"), _tx_day(tx))])
     return int(await suggestions.ask_owner(tx["id"], {
-        "question": f"Объяснение по правилу вы отменили. {about}", "source": UNDONE}) is True)
+        "question": f"Прежнее объяснение вы отменили. {about}", "source": UNDONE}) is True)
 
 
 async def review_tx(tx: dict[str, Any], ctx: Ctx, ask: agent.Ask | Handoff | None = None,
@@ -333,7 +352,7 @@ async def review_tx(tx: dict[str, Any], ctx: Ctx, ask: agent.Ask | Handoff | Non
         return out
     if out["bank_rule"]:
         out["reason"], ask = bank_rule.REASON, None  # платёж назвал сам банк: модель и вопрос не нужны
-    elif ask is not None and gate is None and not (out["explained"] or found.evidence) and await text_questions.settles(tx):
+    elif ask is not None and gate is None and not (out["explained"] or found.evidence or found.code) and await text_questions.settles(tx):
         out["reason"], ask = NO_DATA, None  # в очереди старых операций то же самое решает `gate.by_code`
     out["suggested"] = await propose(tx, found)
     mark = "d"
@@ -341,9 +360,15 @@ async def review_tx(tx: dict[str, Any], ctx: Ctx, ask: agent.Ask | Handoff | Non
         out["reason"] = OWN_TRANSFER
     elif found.undone:
         out["reason"] = UNDONE
+    elif found.code:
+        out["reason"] = out["reason"] or BY_CODE
     elif not out["explained"] and ask is not None:
         resumed = isinstance(ask, resume.Broker) and bool(ask.steps)
-        decision, similar = await gate.decide(tx, ctx.refs, found, resumed=resumed) if gate else (MODEL, None)
+        if gate:
+            decision, similar = await gate.decide(tx, ctx.refs, found, resumed=resumed)
+            refused = gate.refused
+        else:
+            decision, similar, refused = await by_group(tx, ctx.refs, found)
         out["reason"] = None if decision == MODEL else decision
         if decision == WAIT:
             return out
@@ -353,8 +378,10 @@ async def review_tx(tx: dict[str, Any], ctx: Ctx, ask: agent.Ask | Handoff | Non
                     await _judge(tx, ctx, ask, found, similar)
             else:
                 await _judge(tx, ctx, ask, found, similar)
+                if similar:  # следующие операции группы войдут в этот же вопрос
+                    await suggestions.remember(account_group(tx), rules_version(found.policy), "done")
         if decision == KNOWN and similar:
-            await _join_group(tx, ctx.refs, similar, bool(gate and gate.refused))
+            await join_group(tx, ctx.refs, similar, refused)
         if decision in (MODEL, KNOWN):
             mark = f"m{rules_version(found.policy)}"
     await settle(tx, found, mark, started)
