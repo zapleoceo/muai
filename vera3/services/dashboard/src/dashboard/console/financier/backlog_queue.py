@@ -18,6 +18,7 @@ from vera_shared.db.engine import get_session
 from vera_shared.events.visibility import not_hidden_sql
 from vera_shared.finance.explain_repo import OWNER_ANSWER
 from vera_shared.finance.explain_rules import identifies
+from vera_shared.finance.recipient_name import numbered
 from vera_shared.inbox.finance_source import POSTINGS
 from vera_shared.projects.source_identity import veranda_mail_pattern
 
@@ -29,6 +30,7 @@ from dashboard.console.financier.deps import (
     rows,
 )
 from dashboard.console.financier.journal import (
+    declined,
     explained_alone,
     in_pairs,
     refused_in,
@@ -239,31 +241,36 @@ async def operations(refs: set[str], *, named: bool, only: Iterable[int] | None 
             at=DateTime(timezone=True), amount=Numeric(38, 8), explained_at=DateTime()), params))
 
 
-async def _groups(refs: set[str]) -> dict[str, list[dict[str, Any]]]:
+async def groups(refs: set[str]) -> dict[str, list[dict[str, Any]]]:
     """Операции по группам. Правило группы одно, `account_group`, SQL его не повторяет."""
-    groups: dict[str, list[dict[str, Any]]] = {}
+    found: dict[str, list[dict[str, Any]]] = {}
     for row in await operations(refs, named=True):
         group = account_group(row)
         if group:
-            groups.setdefault(group, []).append(row)
-    return groups
+            found.setdefault(group, []).append(row)
+    return found
 
 
 async def answers(refs: set[str]) -> dict[str, GroupAnswer]:
     """Группы, где владелец объяснил хотя бы одну операцию, с последним ответом и его отказом, если он был. Только чтение."""
     result, gone = {}, await deps_plan.revoked_rules()
-    for group, found in (await _groups(refs)).items():
+    for group, found in (await groups(refs)).items():
         given = [r for r in found if r["explanation"]]
         if given:
             last = max(given, key=lambda r: (r["explained_at"] or datetime.min, r["id"]))
             result[group] = GroupAnswer(last["id"], last["explanation"], [r["id"] for r in found],
                                         summary([r for r in found if not r["known"]]), _revoked_at(last, gone),
-                                        identifies(last["counterparty_raw"]))
+                                        identifies(last["counterparty_raw"]) and not _differ(given))
     # Отказы, данные до разделения групп по счетам, записаны с ключом без счёта и остаются в силе.
     keys = {group: [answer_key(g, a.explanation) for g in (group, group.partition("@")[0])] for group, a in result.items()}
     rejected = await rejections([key for pair in keys.values() for key in pair])
     return {group: replace(a, rejected_at=next((rejected[k] for k in keys[group] if k in rejected), a.rejected_at))
             for group, a in result.items()}
+
+
+def _differ(given: list[dict[str, Any]]) -> bool:
+    """Об операциях с номером заказа владелец отвечал по-разному: общего ответа у продавца нет."""
+    return any(numbered(r["counterparty_raw"]) for r in given) and len({" ".join(r["explanation"].split()).casefold() for r in given}) > 1
 
 
 def _revoked_at(answer: dict[str, Any], gone: list[Any]) -> datetime | None:
@@ -276,19 +283,21 @@ def _revoked_at(answer: dict[str, Any], gone: list[Any]) -> datetime | None:
 
 
 def settled_alone(tx: dict[str, Any]) -> bool:
-    """Объяснена сама по себе: получатель не назван или вместо него номер карты, остальных операций группы ответ не касается."""
-    return bool(tx["known"]) and not identifies(tx["counterparty_raw"])
+    """Объяснена сама по себе: получатель не назван, вместо него номер карты или рядом номер заказа. Остальных операций группы ответ не касается."""
+    return bool(tx["known"]) and (numbered(tx["counterparty_raw"]) or not identifies(tx["counterparty_raw"]))
 
 
 async def remainder(refs: set[str], tx: dict[str, Any]) -> tuple[dict[str, Any] | None, bool]:
     """Операции группы, о которых ещё можно спрашивать, и был ли по другим её операциям отказ отвечать."""
     group = account_group(tx)
-    found = (await _groups(refs)).get(group, []) if group else []
+    found = (await groups(refs)).get(group, []) if group else []
     ids = [r["id"] for r in found]
     refused = await refused_in(ids)
     gone = refused | await in_pairs(ids) | {r["id"] for r in found if settled_alone(r)}
     if not identifies(tx["counterparty_raw"]):
         gone |= await explained_alone(ids)  # объяснение одной операции других не касается, о них спрашивают дальше
+    if numbered(tx["counterparty_raw"]):
+        gone |= await declined(ids)
     return summary([r for r in await bank_rule.askable(found) if r["id"] not in gone]), bool(refused)
 
 
@@ -300,7 +309,7 @@ async def similar(refs: set[str], tx: dict[str, Any], offered: set[int] | None =
     group = account_group(tx)
     if not group:
         return None
-    found = (await _groups(refs)).get(group, [])
+    found = (await groups(refs)).get(group, [])
     ids = [r["id"] for r in found]
     gone = offered | await refused_in(ids) | await in_pairs(ids) | {r["id"] for r in found if settled_alone(r)}
     return summary([r for r in found if r["id"] not in gone])

@@ -1,0 +1,91 @@
+/* «Люди»: карта, круги, поиск и карточка. Цвета, шрифты и поверхности — из tokens.css. */
+.vera-map-page { container-type: inline-size; }
+.vera-map-header { display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; margin-bottom: var(--space-3); }
+.vera-map-title { margin-right: auto; min-width: 0; overflow-wrap: anywhere; }
+.vera-map-title h1 { margin: 0 0 2px; }
+.vera-map-back .icon, .vera-map-back svg { transform: scaleX(-1); }
+.vera-map-circles { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: var(--space-3); }
+.vera-map-page .vera-map-chip { gap: 6px; padding-inline: 10px; border-radius: var(--radius-pill); max-width: 220px; }
+.vera-map-chip i { flex: none; width: 9px; height: 9px; border-radius: 50%; background: var(--chip); }
+.vera-map-chip span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.vera-map-chip small { color: var(--muted); font-variant-numeric: tabular-nums; }
+.vera-map-page .vera-map-chip[aria-pressed="true"] { background: var(--tint); box-shadow: inset 0 0 0 1.5px var(--chip); }
+
+.vera-map-search { position: relative; flex: 0 1 260px; min-width: 0; }
+.vera-map-search input { width: 100%; }
+.vera-map-matches {
+  position: absolute; z-index: 5; inset: calc(100% + 4px) 0 auto; display: grid; max-height: 320px; overflow: auto;
+  padding: 4px; border: 1px solid var(--line); border-radius: var(--radius-card);
+  background: var(--elevated); box-shadow: var(--shadow-menu);
+}
+.vera-map-matches[hidden] { display: none; }
+.vera-map-matches button {
+  display: grid; justify-items: start; min-height: var(--target); min-width: 0; padding: 6px 8px;
+  border-radius: var(--radius-control); text-align: left; white-space: normal; overflow-wrap: anywhere;
+}
+.vera-map-matches button:is(:hover, :focus-visible) { background: var(--hover); }
+.vera-map-matches > small { padding: 8px; }
+
+.vera-map-deck { display: grid; grid-template-columns: minmax(0, 1fr) minmax(270px, 30%); align-items: start; gap: var(--space-3); }
+.vera-map-main, .vera-map-panel {
+  min-width: 0; overflow: hidden; border: 1px solid var(--line); border-radius: var(--radius-card);
+  background: var(--glass-card, var(--surface)); box-shadow: var(--glass-shine);
+}
+.vera-map-empty { padding: 48px 18px; text-align: center; color: var(--muted); }
+.vera-map-stage { position: relative; }
+.vera-map-viewport {
+  --vera-map-height: max(420px, min(56dvh, 820px));
+  position: relative; height: var(--vera-map-height); overflow: clip; touch-action: none; user-select: none; cursor: grab;
+  background: radial-gradient(circle at 50% 50%, color-mix(in srgb, var(--glow) 16%, transparent), transparent 62%), var(--pane);
+}
+.vera-map-viewport canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+.vera-map-viewport.vera-map-over { cursor: pointer; }
+.vera-map-viewport.vera-map-dragging { cursor: grabbing; }
+.vera-map-viewport:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+.vera-map-zoom {
+  position: absolute; right: 10px; bottom: 10px; display: grid; border-radius: var(--radius-control);
+  background: var(--elevated); box-shadow: var(--shadow-control); overflow: hidden;
+}
+.vera-map-zoom .tool { min-width: var(--target); min-height: var(--target); border-radius: 0; }
+.vera-map-tip {
+  position: absolute; z-index: 2; display: grid; gap: 2px; width: max-content; max-width: 220px; padding: 7px 10px;
+  transform: translate(-50%, calc(-100% - 14px)); border-radius: var(--radius-control); pointer-events: none;
+  background: var(--elevated); box-shadow: var(--shadow-menu); overflow-wrap: anywhere;
+}
+.vera-map-tip[hidden] { display: none; }
+.vera-map-tip-below { transform: translate(-50%, 18px); }
+.vera-map-spoken { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.vera-map-note { display: flex; align-items: center; gap: 6px 14px; flex-wrap: wrap; padding: 8px 12px; border-top: 1px solid var(--line); color: var(--muted); font-size: var(--fs-s); }
+
+.vera-map-panel { padding: 14px; overflow: auto; max-height: calc(max(420px, min(56dvh, 820px)) + 36px); }
+.vera-person { display: grid; min-width: 0; gap: var(--space-3); overflow-wrap: anywhere; }
+.vera-person :is(h2, h3) { margin: 0; }
+.vera-person > h3 { color: var(--muted); font-size: var(--fs-s); }
+.vera-person-hero { display: flex; align-items: center; gap: 11px; }
+.vera-person-hero img { flex: none; border-radius: 50%; object-fit: cover; }
+.vera-person-contact { display: grid; gap: 8px; }
+.vera-person-contact p { display: grid; gap: 2px; margin: 0; }
+.vera-person .toolbar { gap: 5px; margin: 0; }
+.vera-person .rows { margin: 0; max-width: 100%; }
+.vera-person .rows li { display: grid; gap: 5px; }
+.vera-person .rows button { max-width: 100%; white-space: normal; text-align: left; }
+.vera-person .rows .vera-map-near { display: grid; justify-content: stretch; justify-items: start; gap: 1px; width: 100%; padding-inline: 8px;
+  border: 0; border-radius: var(--radius-control); background: none; }
+.vera-person .rows .vera-map-near:hover { background: var(--hover); }
+.vera-person .rows:has(.vera-map-near) li { padding: 0; border: 0; }
+.vera-person progress { width: 48px; height: 5px; accent-color: var(--accent); vertical-align: middle; }
+.vera-person summary { cursor: pointer; color: var(--muted); }
+
+@container (max-width: 760px) {
+  .vera-map-deck { grid-template-columns: minmax(0, 1fr); }
+  .vera-map-panel { --vera-map-stacked: yes; max-height: none; }
+}
+@container (max-width: 560px) {
+  .vera-map-search { flex: 1 0 100%; }
+  .vera-map-header, .vera-map-circles { margin-bottom: var(--space-2); }
+  .vera-map-circles { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; padding-block: 2px; }
+  .vera-map-page .vera-map-chip { flex: none; }
+  .vera-map-periods { flex: 1 0 100%; }
+  .vera-map-viewport { height: clamp(300px, 46dvh, 480px); }
+}
+@media (forced-colors: active) { .vera-map-chip i { forced-color-adjust: none; } }

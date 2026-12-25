@@ -1,5 +1,5 @@
 import { h } from "../dom.js";
-import { getStored, remember } from "../kit.js";
+import { STATUS, answerable, chooser, hasStatus, spoken, txNotes, unclear } from "./finance-feed.js";
 
 const money = new Intl.NumberFormat("ru-RU", {maximumFractionDigits:8});
 const dateHeading = new Intl.DateTimeFormat("ru-RU", {day:"numeric", month:"long", year:"numeric", timeZone:"UTC"});
@@ -23,7 +23,7 @@ function select(label, choices, value, onChange) {
 }
 
 function missingFields(row) {
-  if (["statement","deposit"].includes(row.origin) || nonMovement(row)) return [];
+  if (["statement","deposit","feed"].includes(row.origin) || nonMovement(row)) return [];
   const missing=[];
   if (direction(row)==="unknown") missing.push("направление");
   if (!row.amount) missing.push("сумма");
@@ -49,6 +49,7 @@ function accountChoices(accounts) {
 
 function evidenceLabel(row) {
   if(row.origin==="deposit") return row.note;
+  if(row.origin==="feed") return "Операция по счёту, в журнале её нет";
   if(row.origin==="statement") {
     if(row.status==="hold") return "Удержание из выписки";
     if(row.status==="transfer_hint") return "Выписка · возможный перевод";
@@ -75,22 +76,71 @@ export function nested(row, open) {
   return [list("Другие суммы в письме",others.filter(r=>!same(r))),list("Копии",others.filter(same))].filter(Boolean);
 }
 
-export function unifiedHistory(report, state, {edit, review, redraw, loadOlder, decide}) {
-  const verdict=(row,label,mine)=>h("button",{type:"button",class:"plain",onclick:async event=>{
+/** Строка истории. Та же строка стоит в очереди «На разбор» и в дне календаря, с теми же действиями. */
+export function historyRow(row, {edit, review, redraw, decide, classify}, state) {
+  const verdict=(label,mine)=>h("button",{type:"button",class:"plain",onclick:async event=>{
     event.target.disabled=true;
     try { await decide(row,mine); }
     catch(err) { event.target.disabled=false;event.target.parentElement.append(h("small",{class:"fin-row-warning"},err.message)); }
   }},label);
+  const type=direction(row);
+  const sign=row.origin==="deposit" ? row.sign&&row.sign+" " : type==="income" ? "+ " : type==="expense" ? "− " : "";
+  const missing=missingFields(row);
+  const account=[row.account,row.target].filter(Boolean).join(" → ");
+  const amount=row.amount&&row.currency ? sign+money.format(row.amount)+" "+row.currency : "Сумма не указана";
+  const label=h("div",{class:"fin-line"},
+    h("div",{class:"fin-label"},h("strong",{},row.title),h("small",{},[row.category,account,row.account_source||row.source].filter(Boolean).join(" · ")),
+      h("small",{},evidenceLabel(row)+(row.outside_owner||row.account_owner==="other" ? " · Другой владелец" : "")),
+      row.evidence?.length>1?h("small",{},"Подтверждений · "+row.evidence.length):null,...txNotes(row),
+      missing.length>0?confirmed(row)?h("small",{},"Назначение неполное: "+missing.join(", ")):
+        h("small",{class:"fin-row-warning"},"Уточнить: "+missing.join(", ")):null),
+    h("div",{class:"fin-value"},amount));
+  const props={class:"fin-entry","data-key":row.id,"data-kind":type,"data-direction":type};
+  const key=row.id+"/"+row.movement_day, open=state.open===key;
+  const explain=answerable(row) ? h("div",{class:"fin-explain"},
+    h("button",{type:"button",class:"ghost","aria-expanded":String(open),"data-key":"explain:"+key,
+      onclick:()=>{state.open=open?"":key;redraw();}},unclear(row)?"Разобрать":"Объяснить"),
+    open?chooser(text=>classify(row,text)):null) : null;
+  if (["statement","feed"].includes(row.origin)) return [h("details",props,h("summary",{},label),
+    note(row.origin==="feed" ? `Операция по счёту, в журнале её нет. ${account}, ${row.movement_day}, ${amount}.` :
+      `Источник: выписка ${row.account_source || "банка"}. ${account}, ${row.movement_day}, ${amount}.`),
+    unclear(row)?null:explain),unclear(row)?explain:null].filter(Boolean);
+  if (row.origin==="deposit") return [h("div",props,label,
+    CHOICES[row.review] ? h("div",{class:"fin-feed-choose"},...CHOICES[row.review].map(([label,mine])=>verdict(label,mine))) :
+    row.review==="decided" ? h("div",{class:"fin-feed-choose"},verdict("Вернуть на проверку",null)) : null)];
+  return [h("button",{...props,type:"button",onclick:()=>row.origin==="ledger"?edit(row):review(row)},label),explain,...nested(row,review)].filter(Boolean);
+}
+
+const words=row=>[row.title,row.account,row.target,row.source,row.account_source,row.category,row.amount,row.currency,row.explanation,...spoken(row)]
+  .filter(Boolean).join(" ").toLocaleLowerCase("ru-RU");
+
+/** Есть ли отбор, который должен смотреть во все операции, а не только в загруженные. */
+export const narrowed=state=>Boolean(state.search||state.account||state.direction||state.status);
+
+export function unifiedHistory(report, state, actions) {
+  const {redraw, loadOlder}=actions;
   const body=h("div",{class:"fin-results"});
   const items=report.items;
-  const accounts=select("Счёт", [["","Все счета"],...accountChoices(report.account_options||[])],state.account,
-    value=>{state.account=value;state.visible=50;redraw();});
+  const pick=(name,value)=>{state[name]=value;state.visible=50;redraw();};
+  const accounts=select("Счёт", [["","Все счета"],...accountChoices(report.account_options||[])],state.account,value=>pick("account",value));
   const movement=select("Направление",[["","Все операции"],["income","Доход"],["expense","Расход"],
     ["transfer","Перевод"],["deposit","С депозита"],["unknown","Не подтверждено"],["settled","Отказы и предложения"]],
-    state.direction,value=>{state.direction=value;state.visible=50;redraw();});
+    state.direction,value=>pick("direction",value));
+  const explained=!state.unresolved&&state.feed ? select("Разбор",Object.entries(STATUS),state.status,value=>pick("status",value)) : null;
+  const quick=explained&&(state.waiting||state.status==="unknown") ? h("button",{type:"button",class:"plain fin-quick","aria-pressed":String(state.status==="unknown"),
+    onclick:()=>pick("status",state.status==="unknown"?"":"unknown")},"Неизвестные"+(state.waiting?" · "+state.waiting:"")) : null;
+  let typing;
+  const search=h("input",{type:"search",value:state.search,placeholder:"Название, счёт, категория, сумма","aria-label":"Поиск по операциям",
+    "data-live-input":"Поиск по операциям",oninput:event=>{
+      clearTimeout(typing);
+      const value=event.target.value;
+      typing=setTimeout(()=>pick("search",value),250);
+    }});
+  const sought=state.search.trim().toLocaleLowerCase("ru-RU");
   // What waits for the owner is decided by the server (review_queue.waiting): the menu shows the same number.
   const rows=items.filter(row=>accountOf(row,state.account)&&(state.direction==="settled" ? settled(row) :
-    (state.unresolved ? row.open : row.classification!=="offer")&&(!state.direction || direction(row)===state.direction)));
+    (state.unresolved ? row.open : row.classification!=="offer")&&(!state.direction || direction(row)===state.direction))
+    &&(!explained||hasStatus(row,state.status))&&(!sought||words(row).includes(sought)));
   const quiet=state.unresolved&&!state.direction ? items.filter(row=>!row.open&&accountOf(row,state.account)).length : 0;
   let group, lastDay;
   for (const row of rows.slice(0,state.visible)) {
@@ -101,80 +151,17 @@ export function unifiedHistory(report, state, {edit, review, redraw, loadOlder, 
         h("h3", {}, h("time", {dateTime:lastDay}, Number.isNaN(stamp.valueOf()) ? lastDay : dateHeading.format(stamp))));
       body.append(group);
     }
-    const type=direction(row);
-    const sign=row.origin==="deposit" ? row.sign&&row.sign+" " : type==="income" ? "+ " : type==="expense" ? "− " : "";
-    const missing=missingFields(row);
-    const account=[row.account,row.target].filter(Boolean).join(" → ");
-    const amount=row.amount&&row.currency ? sign+money.format(row.amount)+" "+row.currency : "Сумма не указана";
-    const label=h("div",{class:"fin-line"},
-      h("div",{class:"fin-label"},h("strong",{},row.title),h("small",{},[row.movement_day,account,row.account_source||row.source].filter(Boolean).join(" · ")),
-        h("small",{},evidenceLabel(row)+(row.outside_owner||row.account_owner==="other" ? " · Другой владелец" : "")),
-        row.evidence?.length>1?h("small",{},"Подтверждений · "+row.evidence.length):null,
-        missing.length>0?confirmed(row)?h("small",{},"Назначение неполное: "+missing.join(", ")):
-          h("small",{class:"fin-row-warning"},"Уточнить: "+missing.join(", ")):null),
-      h("div",{class:"fin-value"},amount));
-    const props={class:"fin-entry","data-key":row.id,"data-kind":type,"data-direction":type};
-    if (row.origin==="statement") group.append(h("details",props,h("summary",{},label),
-      note(`Источник: выписка ${row.account_source || "банка"}. ${account}, ${row.movement_day}, ${amount}.`)));
-    else if (row.origin==="deposit") group.append(h("div",props,label,
-      CHOICES[row.review] ? h("div",{class:"fin-feed-choose"},...CHOICES[row.review].map(([label,mine])=>verdict(row,label,mine))) :
-      row.review==="decided" ? h("div",{class:"fin-feed-choose"},verdict(row,"Вернуть на проверку",null)) : null));
-    else group.append(h("button",{...props,type:"button",onclick:()=>row.origin==="ledger"?edit(row):review(row)},label),...nested(row,review));
+    group.append(...historyRow(row,actions,state));
   }
   if (quiet) body.append(note("Отказы и предложения решения не требуют · "+quiet+". Они в отборе «Отказы и предложения»."));
-  if (!rows.length) body.append(note("Нет записей по этому отбору. Это не подтверждает отсутствие операций в банке."));
+  const searching=report.next!=null&&narrowed(state)&&!state.failed;
+  if (searching) body.append(h("p",{class:"fin-note",role:"status"},"Ищем и в более ранних операциях…"));
+  else if (!rows.length) body.append(note("Нет записей по этому отбору. Это не подтверждает отсутствие операций в банке."));
   if (rows.length>state.visible) body.append(h("button",{type:"button",class:"ghost",onclick:()=>{state.visible+=50;redraw();}},"Показать ещё"));
-  if (report.next!=null) body.append(note("Показан загруженный диапазон. Для более ранних записей продолжите загрузку."),
+  if (report.next!=null&&!searching&&(state.failed||rows.length<=state.visible)) body.append(
+    note(state.failed ? "Более ранние операции не загрузились. Повторите попытку." : "Показан загруженный диапазон. Для более ранних записей продолжите загрузку."),
     h("button",{type:"button",class:"ghost",onclick:loadOlder},"Загрузить более ранние операции"));
   return h("section",{class:"fin-card fin-ledger","aria-label":"История транзакций"},
-    h("header",{class:"fin-panel-header"},h("h2",{},state.unresolved?"Неразобранные":"История транзакций"),
-      h("div",{class:"fin-filters"},accounts,movement)),body, coverage(report.coverage));
-}
-
-const coverage = rows => rows.length ? h("details",{class:"fin-coverage"},h("summary",{},"Покрытие источников"),
-  ...rows.map(c=>note(c.source+" · "+c.status))) : null;
-
-const ZERO="finance.zeroBalances";
-const LINK_AGE=3*3600e3; // a direct source is read every hour
-const moment=value=>new Date(typeof value==="number"?value*1000:value).valueOf();
-
-/** Only a zero read today through a working source may be hidden. Unknown, failed and outdated ones stay. */
-function confirmedZero(value,day,source) {
-  const now=Date.now();
-  if(value==null||Number(value)!==0||day!==new Date(now).toLocaleDateString("en-CA",{timeZone:"Asia/Ho_Chi_Minh"})) return false;
-  return !source.connection||Boolean(source.contact)&&now-moment(source.contact)<LINK_AGE;
-}
-
-export function unifiedSources(report,{redraw,stale}) {
-  const {days,currencies}=report.balances;
-  const time=value=>{
-    if(!value)return "не подтверждена";
-    const date=new Date(moment(value));
-    return Number.isNaN(date.valueOf())?"не подтверждена":date.toLocaleString("ru-RU",{timeZone:"Asia/Ho_Chi_Minh"});
-  };
-  const showZero=getStored(ZERO,true);
-  let zeros=0;
-  const rows=report.connections.flatMap(source=>{
-    const a=currencies[source.currency]?.accounts.find(x=>x.account===source.account);
-    const point=a?.values.findLastIndex((value,i)=>value!=null&&!a.estimated?.[i]&&a.anchors.includes(days[i])) ?? -1;
-    const connected=Boolean(source.connection);
-    if(!stale&&confirmedZero(a?.values[point],days[point],source)) {
-      zeros+=1;
-      if(!showZero) return [];
-    }
-    return h("li",{class:"fin-source-row"},
-      h("div",{class:"fin-source-account"},h("strong",{},source.account),
-        note(connected?"Прямое подключение · "+source.connection:"По выпискам / Нет подключения")),
-      h("div",{class:"fin-source-balance"},
-        h("strong",{},point<0?"— "+source.currency:money.format(a.values[point])+" "+source.currency),
-        note("Дата баланса: "+(point<0?"не подтверждена":days[point]))),
-      note((connected?"Последняя успешная связь: ":"Получение данных: ")+time(source.contact)));
-  });
-  return h("section",{class:"fin-card fin-ledger","aria-label":"Источники счетов"},
-    h("header",{class:"fin-panel-header"},h("h2",{},"Источники счетов"),
-      h("label",{class:"fin-zero-toggle"},h("input",{type:"checkbox",checked:showZero,
-        onchange:event=>{remember(ZERO,event.target.checked);redraw();}}),"Показывать нулевые балансы")),
-    rows.length?h("ul",{class:"fin-source-list bare"},...rows):zeros?null:note("Подтверждённых счетов пока нет."),
-    !showZero&&zeros?note("Скрыто счетов с нулём: "+zeros+". Общий итог не меняется."):null,
-    coverage(report.coverage));
+    h("header",{class:"fin-panel-header"},h("h2",{},state.unresolved?"Неразобранные":"История транзакций"),quick),
+    h("div",{class:"fin-history-tools","data-key":"history-tools"},search,accounts,movement,explained),body);
 }

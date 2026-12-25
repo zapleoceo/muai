@@ -43,7 +43,7 @@ async def test_daily_chart_and_bybit_wizard(served, chromium, monkeypatch, width
         await view.get_by_role("button", name="Ручной журнал и исключения").click()
         await plot.wait_for()
         assert not await view.get_by_label("Включить Кредит").is_checked()
-        await view.get_by_role("button", name="Источники", exact=True).click()
+        await view.get_by_role("button", name="Баланс и история", exact=True).click()
         await view.locator(".fin-mono > summary").click()
         await view.get_by_text("Мама · mono", exact=True).click()
         assert await view.get_by_label("Личный токен mono · Мама").is_visible()

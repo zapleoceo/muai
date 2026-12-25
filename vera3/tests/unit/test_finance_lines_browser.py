@@ -150,7 +150,7 @@ async def test_balance_lines_keep_picked_day(served, chromium):
 
         await redrawn(view, lambda: view.get_by_label("Направление", exact=True).select_option("expense"))
         await same()
-        await redrawn(view, lambda: view.get_by_role("button", name="Обновить финансы").click())
+        await redrawn(view, lambda: browser.window(page, "finance").get_by_role("button", name="Обновить раздел", exact=True).click())
         await same()
         assert not errors
     finally:
@@ -171,21 +171,22 @@ async def rates(vnd_age_hours: float | None) -> None:
 
 @pytest.mark.asyncio
 async def test_main_screen_usd_total_gap_stale_and_other_accounts(served, chromium):
-    """Сумма над графиком — в USD из тех же личных счетов; нет курса — суммы нет; старый курс подписан."""
+    """«Текущий баланс» — в USD из тех же личных счетов; нет курса — суммы нет; старый курс подписан."""
     await seed()
     page, errors = await opened(chromium, served, 1280)
     try:
         view = browser.window(page, "finance").locator(".fin-page")
         figure = view.get_by_role("figure", name="Общий баланс по валютам")
-        assert "Нет курса: VND" in await figure.inner_text()
-        assert await figure.locator(".fin-lines-total").inner_text() == "—"
+        now = view.get_by_role("region", name="Текущий баланс")
+        assert "Нет курса: VND" in await now.inner_text()
+        assert await now.locator(".fin-now-total").inner_text() == "—"
         assert await figure.locator(".fin-lines-path").count() == 3  # линиям валют курс не нужен; у USD разрыв
         await rates(3)
-        await view.get_by_role("button", name="Обновить финансы").click()
-        await figure.locator(".fin-lines-total", has_text="126").wait_for()
-        text = (await figure.locator(".fin-lines-total").inner_text()).replace("\xa0", " ")
-        assert text.startswith("6 126")  # 5 052 USD + 27,9 млн VND по 26 000; «Счёт мамы» не входит
-        assert "старый" not in await figure.inner_text()
+        await browser.window(page, "finance").get_by_role("button", name="Обновить раздел", exact=True).click()
+        await now.locator(".fin-now-total", has_text="126").wait_for()
+        text = (await now.locator(".fin-now-total").inner_text()).replace("\xa0", " ")
+        assert text.startswith("≈ 6 126")  # 5 052 USD + 27,9 млн VND по 26 000; «Счёт мамы» не входит
+        assert "старый" not in await now.inner_text()
         await figure.locator(".fin-lines-plot").press("ArrowLeft")
         assert "по последнему курсу" in await figure.inner_text()
         await view.get_by_role("button", name="Таблица и курсы").click()
@@ -251,7 +252,7 @@ async def test_main_screen_picked_day_and_filters_survive_currency_round_trip(se
 
         await codes.get_by_role("button", name="VND").click()
         await view.get_by_role("figure", name="Остатки счетов в VND").locator(".fin-lines-plot").wait_for()
-        await redrawn(view, lambda: view.get_by_role("button", name="Обновить финансы").click())
+        await redrawn(view, lambda: browser.window(page, "finance").get_by_role("button", name="Обновить раздел", exact=True).click())
         await view.get_by_role("figure", name="Остатки счетов в VND").wait_for()
         await codes.get_by_role("button", name="USD", exact=True).click()
         await same_usd()
@@ -318,9 +319,9 @@ async def test_total_counts_an_account_without_data_as_zero(served, chromium):
         view = browser.window(page, "finance").locator(".fin-page")
         total = view.get_by_role("figure", name="Общий баланс по валютам")
         await total.locator(".fin-lines-plot").press("End")
-        value = total.locator(".fin-lines-total")
-        assert (await value.inner_text()).replace("\xa0", " ").startswith("≈ 6 236")
-        text = await total.inner_text()
+        now = view.get_by_role("region", name="Текущий баланс")
+        assert (await now.locator(".fin-now-total").inner_text()).replace("\xa0", " ").startswith("≈ 6 236")
+        text = await now.inner_text()
         assert "≈ 1 счёт с последним известным остатком." in text and "≈ 1 счёт без данных, считается 0." in text
         await view.get_by_role("button", name="Таблица и курсы").click()
         text = await view.locator(".fin-lines-carried").inner_text()
@@ -348,7 +349,7 @@ async def test_main_screen_stale_rate_is_labelled(served, chromium):
     page, errors = await opened(chromium, served, 1280)
     try:
         view = browser.window(page, "finance").locator(".fin-page")
-        assert "Курс VND старый: от" in await view.get_by_role("figure", name="Общий баланс по валютам").inner_text()
+        assert "Курс VND старый: от" in await view.get_by_role("region", name="Текущий баланс").inner_text()
         await view.get_by_role("button", name="Таблица и курсы").click()
         assert "курс не обновился" in await view.inner_text()
         assert not errors
