@@ -12,6 +12,23 @@ export class GatewayStatus extends Error {
   }
 }
 
+// A store from before refusals gains the code and the time of a refusal in one transaction:
+// a crash in between leaves the old table, and the next start repeats the whole step.
+// A store left half-upgraded by an earlier, non-transactional version gets the missing column.
+export function upgrade(db) {
+  db.exec('BEGIN IMMEDIATE')
+  try {
+    const columns=new Set(db.prepare('PRAGMA table_info(queue)').all().map(column=>column.name))
+    for (const name of ['rejected','rejected_at']) {
+      if (!columns.has(name)) db.exec('ALTER TABLE queue ADD COLUMN '+name+' INTEGER')
+    }
+    db.exec('COMMIT')
+  } catch (error) {
+    db.exec('ROLLBACK')
+    throw error
+  }
+}
+
 // Any other 4xx is the gateway's final word on this event: repeating it changes nothing.
 export function refused(status) {
   return Number.isInteger(status) && status>=400 && status<500 && !TRANSIENT.has(status)

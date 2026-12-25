@@ -11,7 +11,7 @@ import {receiver} from '../events.mjs'
 import {client} from '../client.mjs'
 import {accounts} from '../accounts.mjs'
 import {drain,deliver,media} from '../delivery.mjs'
-import {refused} from '../outbox.mjs'
+import {refused,upgrade} from '../outbox.mjs'
 
 const now=1800000000000
 const self='101:2@s.whatsapp.net', peer='202@s.whatsapp.net'
@@ -415,5 +415,43 @@ test('a store from before refusals gains the new columns and keeps its line',asy
   old.close()
   const db=queue(t,['1'],path,key)
   assert.deepEqual([db.stats().pending,db.stats().rejected],[1,0])
+  db.close()
+})
+
+// An old table on disk; `broken` makes the step that adds rejected_at fail, as a crash would.
+async function oldStore(path, extra='') {
+  const {DatabaseSync}=await import('node:sqlite')
+  const db=new DatabaseSync(path)
+  db.exec('CREATE TABLE queue (id TEXT PRIMARY KEY, payload BLOB, at TEXT, retry INTEGER DEFAULT 0, due INTEGER DEFAULT 0'+extra+')')
+  const broken=new Proxy(db,{get(target,name) {
+    if (name==='exec') return sql=>{if (sql.includes('rejected_at')) throw Error('fixture-crash'); return target.exec(sql)}
+    const value=target[name]
+    return typeof value==='function' ? value.bind(target) : value
+  }})
+  const columns=()=>db.prepare('PRAGMA table_info(queue)').all().map(column=>column.name)
+  return {db,broken,columns}
+}
+
+test('the upgrade is one transaction: a crash between the two columns leaves the old table',async t=>{
+  const folder=mkdtempSync(join(tmpdir(),'wa-upgrade-')), path=join(folder,'t.sqlite'), key=randomBytes(32)
+  t.after(()=>rmSync(folder,{recursive:true,force:true}))
+  const old=await oldStore(path)
+  assert.throws(()=>upgrade(old.broken),/fixture-crash/)
+  assert.deepEqual(old.columns(),['id','payload','at','retry','due'])
+  old.db.close()
+  const db=queue(t,['1'],path,key)
+  await drain(db,gateway(()=>422).send,()=>{})
+  assert.deepEqual([db.refusal('wa:1'),db.stats().rejected],[{status:422,at:now},1])
+  db.close()
+})
+
+test('a store half-upgraded by the earlier version gets the missing column',async t=>{
+  const folder=mkdtempSync(join(tmpdir(),'wa-half-')), path=join(folder,'t.sqlite'), key=randomBytes(32)
+  t.after(()=>rmSync(folder,{recursive:true,force:true}))
+  const old=await oldStore(path,', rejected INTEGER')
+  old.db.close()
+  const db=queue(t,['1'],path,key)
+  await drain(db,gateway(()=>422).send,()=>{})
+  assert.deepEqual([db.refusal('wa:1'),db.stats().pending],[{status:422,at:now},0])
   db.close()
 })

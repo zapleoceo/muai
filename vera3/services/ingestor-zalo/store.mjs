@@ -1,5 +1,6 @@
 import {DatabaseSync} from 'node:sqlite'
 import {createCipheriv,createDecipheriv,createHmac,randomBytes} from 'node:crypto'
+import {upgrade} from './outbox.mjs'
 
 // The session, names and undelivered events are encrypted. Replay IDs and times stay readable.
 export function store(file, key) {
@@ -11,9 +12,7 @@ export function store(file, key) {
     CREATE INDEX IF NOT EXISTS pending_queue ON queue(due) WHERE payload IS NOT NULL;
   `)
   // An event the gateway refused keeps its payload and records the HTTP code and time instead.
-  if (!db.prepare('PRAGMA table_info(queue)').all().some(column=>column.name==='rejected')) {
-    db.exec('ALTER TABLE queue ADD COLUMN rejected INTEGER; ALTER TABLE queue ADD COLUMN rejected_at INTEGER')
-  }
+  upgrade(db)
   const code=id=>createHmac('sha256',key).update(id).digest('hex')
   function seal(context,value) {
     const iv=randomBytes(12), cipher=createCipheriv('aes-256-gcm',key,iv)

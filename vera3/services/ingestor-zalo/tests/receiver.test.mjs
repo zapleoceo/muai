@@ -8,7 +8,7 @@ import {join} from 'node:path'
 import {GroupMessage,UserMessage} from 'zca-js'
 import {client} from '../client.mjs'
 import {deliver,drain} from '../delivery.mjs'
-import {refused} from '../outbox.mjs'
+import {refused,upgrade} from '../outbox.mjs'
 import {store} from '../store.mjs'
 
 const NOW=1800000000000, SELF='100', PEER='202', GROUP='777', owner='a'.repeat(64)
@@ -473,5 +473,53 @@ test('a refused event survives a restart encrypted and stays out of the line',as
   db=store(path,key)
   assert.deepEqual([db.stats().rejected,db.stats().delivered,db.next()],[1,0,undefined])
   assert.deepEqual(db.refusal('zalo:1'),{status:422,at:NOW})
+  db.close()
+})
+
+// An old table on disk; `broken` makes the step that adds rejected_at fail, as a crash would.
+async function oldStore(path, extra='') {
+  const {DatabaseSync}=await import('node:sqlite')
+  const db=new DatabaseSync(path)
+  db.exec('CREATE TABLE queue (id TEXT PRIMARY KEY, payload BLOB, at TEXT, retry INTEGER DEFAULT 0, due INTEGER DEFAULT 0'+extra+')')
+  const broken=new Proxy(db,{get(target,name) {
+    if (name==='exec') return sql=>{if (sql.includes('rejected_at')) throw Error('fixture-crash'); return target.exec(sql)}
+    const value=target[name]
+    return typeof value==='function' ? value.bind(target) : value
+  }})
+  const columns=()=>db.prepare('PRAGMA table_info(queue)').all().map(column=>column.name)
+  return {db,broken,columns}
+}
+
+test('a store from before refusals gains the new columns and keeps its line',async t=>{
+  const folder=mkdtempSync(join(tmpdir(),'zalo-old-')), path=join(folder,'t.sqlite'), key=randomBytes(32)
+  t.after(()=>rmSync(folder,{recursive:true,force:true}))
+  const old=await oldStore(path)
+  old.db.close()
+  const db=queue(t,['1'],path,key)
+  assert.deepEqual([db.stats().pending,db.stats().rejected],[1,0])
+  db.close()
+})
+
+test('the upgrade is one transaction: a crash between the two columns leaves the old table',async t=>{
+  const folder=mkdtempSync(join(tmpdir(),'zalo-upgrade-')), path=join(folder,'t.sqlite'), key=randomBytes(32)
+  t.after(()=>rmSync(folder,{recursive:true,force:true}))
+  const old=await oldStore(path)
+  assert.throws(()=>upgrade(old.broken),/fixture-crash/)
+  assert.deepEqual(old.columns(),['id','payload','at','retry','due'])
+  old.db.close()
+  const db=queue(t,['1'],path,key)
+  await drain(db,gateway(()=>422).send,()=>{})
+  assert.deepEqual([db.refusal('zalo:1'),db.stats().rejected],[{status:422,at:NOW},1])
+  db.close()
+})
+
+test('a store half-upgraded by the earlier version gets the missing column',async t=>{
+  const folder=mkdtempSync(join(tmpdir(),'zalo-half-')), path=join(folder,'t.sqlite'), key=randomBytes(32)
+  t.after(()=>rmSync(folder,{recursive:true,force:true}))
+  const old=await oldStore(path,', rejected INTEGER')
+  old.db.close()
+  const db=queue(t,['1'],path,key)
+  await drain(db,gateway(()=>422).send,()=>{})
+  assert.deepEqual([db.refusal('zalo:1'),db.stats().pending],[{status:422,at:NOW},0])
   db.close()
 })
