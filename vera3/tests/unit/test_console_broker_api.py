@@ -4,11 +4,21 @@ from __future__ import annotations
 import json
 import logging
 
+from unittest.mock import AsyncMock
+
 import httpx
 import pytest
 from broker_kit import upstream
-from dashboard.console import broker_api
-from fastapi import HTTPException
+from dashboard.console import (
+    broker_api,
+    broker_management,
+    broker_models,
+    broker_observability,
+    broker_projects,
+    broker_queues,
+    broker_resources,
+)
+from fastapi import HTTPException, Request, Response
 
 pytestmark = pytest.mark.asyncio
 PASSED = {403, 404, 409, 422, 429}
@@ -49,7 +59,6 @@ async def test_no_content_is_ok(monkeypatch):
 async def test_one_status_table(monkeypatch, caplog, status):
     upstream(monkeypatch, lambda _: httpx.Response(status, text="private-detail",
                                                      headers={"Location": "https://other.invalid"}))
-    caplog.set_level(logging.INFO, logger=broker_api.__name__)
     error = await refused()
     if status in PASSED:
         assert (error.status_code, error.detail) == (status, broker_api.ERRORS[status])
@@ -57,6 +66,7 @@ async def test_one_status_table(monkeypatch, caplog, status):
         # A Broker 401 in the browser would read as the end of the owner's own session.
         assert (error.status_code, error.detail) == (503, broker_api.UNAVAILABLE)
     assert f"call=test.call error=refused status={status}" in caplog.text
+    assert [record.levelno for record in caplog.records if record.name == broker_api.__name__] == [logging.WARNING]
     assert "private-detail" not in caplog.text and "other.invalid" not in caplog.text
 
 
@@ -168,3 +178,79 @@ async def test_connection_pool_is_reused_and_closed_on_stop(monkeypatch):
     await broker_api.close()  # a second stop is harmless
     await broker_api.call("test.call", "GET", "/thing")
     assert broker_api._held[2] is not pool
+
+
+async def test_a_cookie_of_one_answer_does_not_reach_the_next_request(monkeypatch):
+    seen = []
+
+    def broker(request):
+        seen.append(request.headers.get("cookie"))
+        return httpx.Response(200, json={}, headers={"Set-Cookie": "session=one; Path=/"})
+
+    upstream(monkeypatch, broker)
+    for _ in range(2):
+        await broker_api.call("test.call", "GET", "/thing")
+    assert seen == [None, None]
+
+
+async def test_the_pool_is_closed_when_the_console_stops(monkeypatch):
+    from dashboard import app
+
+    monkeypatch.setenv("FINANCE_SYNC", "service")
+    for name in ("init_engine", "close_engine", "stop_watchdog"):
+        monkeypatch.setattr(app, name, AsyncMock())
+    for name in ("start_watchdog", "start_scheduler"):
+        monkeypatch.setattr(app, name, lambda: None)
+    for module in (app.prompt_nightly, app.office_pm, app.inbox_worker, app.finance_inbox):
+        monkeypatch.setattr(module, "loop", AsyncMock())
+    monkeypatch.setattr(app.office_telemetry, "office_telemetry_loop", AsyncMock())
+    upstream(monkeypatch, lambda _: httpx.Response(200, json={}))
+    async with app.lifespan(app.app):
+        await broker_api.call("test.call", "GET", "/thing")
+        pool = broker_api._held[2]
+        assert not pool.is_closed
+    assert pool.is_closed and broker_api._held is None
+
+
+def _browser() -> Request:
+    return Request({"type": "http", "method": "GET", "path": "/", "query_string": b"", "headers": []})
+
+
+_SAVE = broker_queues._Save(expected_current=1, op="a" * 32, steps=[{"provider": "p", "timeout_ms": 1}])
+_ADD = broker_models._Add(provider="p", model="p/m", abilities={
+    "text": True, "vision": False, "tools": False, "embeddings": False})
+_MB = 1_000_000
+
+
+@pytest.mark.parametrize(("section", "timeout", "limit"), [
+    (lambda: broker_projects.project_options(), 10, 128_000),
+    (lambda: broker_projects.project_edit(1, {}), 10, 128_000),
+    (lambda: broker_resources.providers(), 10, 2 * _MB),
+    (lambda: broker_management.broker_projects(), 10, 2 * _MB),
+    (lambda: broker_management.broker_usage(Response(), None, None), 10, 2 * _MB),
+    (lambda: broker_management.broker_project_limits(
+        1, broker_management._Change(version="a" * 64, confirm_clear=True, daily_cost_cap_usd=None)), 10, 2 * _MB),
+    (lambda: broker_observability.request_list(_browser()), 10, 2 * _MB),
+    (lambda: broker_observability.request_csv(_browser()), 10, 10 * _MB),
+    (lambda: broker_queues.queues(), 15, 2 * _MB),
+    (lambda: broker_queues.queue_save("agent.x", _SAVE), 15, 2 * _MB),
+    (lambda: broker_models.broker_model_list(), 15, 2 * _MB),
+    (lambda: broker_models.edit_broker_model(broker_models._Edit(id="p/m")), 15, 2 * _MB),
+    (lambda: broker_models.add_broker_model(_ADD), 20, 2 * _MB),
+    (lambda: broker_models.probe_broker_model(broker_models._Probe(id="p/m")), 20, 2 * _MB),
+])
+async def test_each_section_keeps_its_timeout_and_size_limit(monkeypatch, caplog, section, timeout, limit):
+    """The Broker answers with one byte above the limit, then with exactly the limit."""
+    waits = []
+
+    def broker(request):
+        waits.append(request.extensions["timeout"]["read"])
+        return httpx.Response(200, content=b" " * size)
+
+    upstream(monkeypatch, broker)
+    for size, error in ((limit + 1, "too_large"), (limit, "bad_reply")):
+        caplog.clear()
+        with pytest.raises(HTTPException) as caught:
+            await section()
+        assert caught.value.status_code == 503 and f"error={error} status=200" in caplog.text
+    assert waits == [timeout, timeout]

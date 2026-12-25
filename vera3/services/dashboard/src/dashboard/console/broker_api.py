@@ -14,6 +14,7 @@ import os
 import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from http.cookiejar import CookieJar, DefaultCookiePolicy
 from typing import Any
 
 import httpx
@@ -60,9 +61,8 @@ class Slow(HTTPException):
 
 def note(name: str, kind: str, status: int | None = None) -> None:
     """Log a failed call: its name, the error kind and the status. Nothing else."""
-    level = logging.INFO if status in ERRORS else logging.WARNING
-    log.log(level, "broker call failed: call=%s error=%s status=%s", name, kind,
-            "-" if status is None else status)
+    log.warning("broker call failed: call=%s error=%s status=%s", name, kind,
+                "-" if status is None else status)
 
 
 def refusal(reply: Reply, words: Mapping[int, str] | None = None,
@@ -82,7 +82,9 @@ def _key() -> str | None:
 
 
 async def _client(key: str) -> httpx.AsyncClient:
-    """The shared pool. A new event loop (a test) or a new key gets a new pool."""
+    """The shared pool. A new event loop (a test) or a new key gets a new pool.
+
+    It accepts no cookies: one answer must not change the next request."""
     global _held
     loop = asyncio.get_running_loop()
     if _held is not None and _held[0] is loop and not _held[2].is_closed:
@@ -90,6 +92,7 @@ async def _client(key: str) -> httpx.AsyncClient:
             return _held[2]
         await _held[2].aclose()
     client = httpx.AsyncClient(base_url=ORIGIN, headers={"X-Console-Key": key}, transport=_transport,
+                               cookies=CookieJar(DefaultCookiePolicy(allowed_domains=())),
                                timeout=httpx.Timeout(TIMEOUT, connect=CONNECT_TIMEOUT),
                                follow_redirects=False, trust_env=False)
     _held = (loop, key, client)
