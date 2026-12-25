@@ -271,7 +271,7 @@ async def test_failed_rows_are_removed_after_thirty_days(sqlite_db):
         s.add(Item(kind="inbox_job", id="0", body={"state": "failed", "failed_at": "2020-01-01"}))
     await rq.sweep()
     async with sqlite_db() as s:
-        assert sorted((await s.execute(select(Item.kind, Item.id))).tuples()) == [
+        assert sorted(map(tuple, await s.execute(select(Item.kind, Item.id)))) == [
             ("inbox_job", "0"), (rq.KIND, "1"), (rq.KIND, "2")]
 
 

@@ -576,7 +576,7 @@ not queued; `scripts/reindex_rels.py` covers them.
 - `server_error`: a 5xx is the event's own fault when the model has answered since its previous 5xx, or already
   answered in this attempt. Otherwise it counts as an outage (the rule of `server_fault.py`).
 - The broker job ids are stored in the row as soon as a job is accepted: `job_id` for the extraction, `judge_jobs`
-  for the checks of links (keys are hashes, no names). A repeat collects those answers
+  for the checks of links (`JudgeJobs`, `remember_judge_job`; keys are hashes, no names). A repeat collects those answers
   and orders nothing. A new job is ordered only when the last one failed or its answer was unusable.
 - `judge_failed`: the check of a one-word name got no usable answer. Such a link used to be dropped as `weak_name`.
 - Failed rows are removed after 30 days (`sweep`, hourly).
