@@ -47,6 +47,8 @@ class OwnerRule:
     answered_at: datetime | None = None
     revoked_at: datetime | None = None
     op_type: str | None = None  # вид операции из ответа; None — прежнее правило, вид любой
+    # Владелец сузил правило до счёта из ответа. Без миграции 139 сужено всегда; с ней — только по решению владельца.
+    narrowed: bool = True
 
 
 @dataclass(frozen=True)
@@ -122,9 +124,10 @@ def _fits(rule: OwnerRule, tx: Tx, text: str, name: str, direction: str) -> bool
         return False
     if rule.op_type not in (None, tx.op_type):  # покупка по карте и перевод с одним именем — разные операции
         return False
-    if rule.exact:  # похожий, но другой получатель, чужой счёт и номер вместо имени не подходят; без счёта правила нет
-        return (rule.account_id is not None and rule.account_id == tx.account_id and name == recipient(rule.pattern)
-                and identifies(rule.pattern))
+    if rule.exact:  # похожий, но другой получатель и номер вместо имени не подходят; без счёта правила нет
+        # Не сужено владельцем — любой свой счёт: чужие счета сюда не приходят, их отсекает контур вызывающего.
+        account = not rule.narrowed or rule.account_id == tx.account_id
+        return rule.account_id is not None and account and name == recipient(rule.pattern) and identifies(rule.pattern)
     return rule.pattern.casefold() in text
 
 

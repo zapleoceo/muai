@@ -48,6 +48,15 @@ async def owner_rules() -> list[Any]:
     return await repo.rules()
 
 
+async def apply_rule(tx_id: int, refs: set[str]) -> bool:
+    """Правило из ответа владельца записывается само (FIN-07, миграция 139): без вопроса и предложения, с журналом
+    и отменой. False — записи нет: хранилище без 139, операция раньше ответа или владелец эту запись отменил."""
+    repo = module("vera_shared.finance.explain_repo")
+    if repo is None or not hasattr(repo, "apply_rules_to") or not await has_table("fin_explanations"):
+        return False
+    return bool(await repo.apply_rules_to(tx_id, refs))
+
+
 async def revoked_rules() -> list[Any]:
     """Отозванные владельцем правила (миграция 128). Без неё и без шага 2 F5 — пусто."""
     repo = module("vera_shared.finance.explain_repo")

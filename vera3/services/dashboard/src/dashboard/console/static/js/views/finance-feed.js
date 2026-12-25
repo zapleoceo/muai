@@ -2,7 +2,7 @@
 import { h } from "../dom.js";
 
 let ready = [];
-const BY = {rule:"правило", agent:"агент", vera:"Вера", owner:"вы"};
+const BY = {rule:"правило", agent:"агент", vera:"Вера", owner:"вы", owner_rule:"ваше правило, можно отменить"};
 const when = iso => new Date(iso).toLocaleString("ru-RU", {timeZone:"Asia/Ho_Chi_Minh", day:"numeric", month:"short",
   hour:"2-digit", minute:"2-digit"});
 

@@ -140,6 +140,7 @@ class Assessment:
     pair: own_transfer.Pair | None = None  # перевод между своими счетами, половиной которого может быть операция
     contested: bool = False  # у одной из половин есть объяснение, платёж плана, чек или платёж назвал сам банк
     unsure: bool = False  # вторую половину проверить не удалось: пару пока не предлагаем, но и не снимаем
+    refs: frozenset[str] = frozenset()  # контур разбора: по нему правило владельца записывается само
 
     @property
     def transfer(self) -> own_transfer.Pair | None:
@@ -211,7 +212,7 @@ async def assess(tx: dict[str, Any], ctx: Ctx) -> Assessment:
     if pair:
         full = suggestions.fingerprint(full, pair.key, contested)
     return Assessment(out, policy, item, linked, events, vera, full, rule if out["explained"] else None,
-                      pair, contested, unsure)
+                      pair, contested, unsure, frozenset(ctx.refs))
 
 
 def model_event(tx: dict[str, Any], found: Assessment, similar: dict[str, Any] | None, *,
@@ -249,7 +250,10 @@ async def propose(tx: dict[str, Any], found: Assessment) -> int:
     по правилу из ответа владельца (`suggestions.rule_offer`, сама операция не меняется) и пара перевода."""
     near = found.events if found.vera.get("window") == "operation" else []
     made = await _suggest(tx, found.item, near, found.out["explained"])
-    made += await suggestions.rule_offer(tx["id"], found.rule)
+    rule = found.rule
+    if rule and rule.get("source_ref") and await deps_plan.apply_rule(tx["id"], found.refs):
+        rule, found.out["auto"] = None, rule["rule_id"]  # записано кодом: прежнее открытое предложение снимается
+    made += await suggestions.rule_offer(tx["id"], rule)
     if found.transfer:
         return made + await own_transfer.propose(found.transfer)
     if found.pair and not found.unsure:

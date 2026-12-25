@@ -13,6 +13,7 @@ from sqlalchemy import DateTime, bindparam, text
 
 from vera_shared import flags
 from vera_shared.db.engine import get_session
+from vera_shared.finance import auto_journal
 from vera_shared.finance.explain_rules import (
     Explained,
     OwnerRule,
@@ -127,7 +128,8 @@ def _rule(r) -> OwnerRule:
         return OwnerRule(m["id"], m["pattern"], m["explanation"], m["direction"], m["currency"])
     return OwnerRule(m["id"], m["pattern"], m["explanation"], m["direction"], m["currency"], exact=bool(m["exact"]),
                      account_id=m["account_id"], version=int(m["version"] or 1), source_ref=m["source_ref"],
-                     answered_at=m["answered_at"], revoked_at=m["revoked_at"], op_type=m.get("op_type"))
+                     answered_at=m["answered_at"], revoked_at=m["revoked_at"], op_type=m.get("op_type"),
+                     narrowed=bool(m.get("narrowed", True)))
 
 
 async def _read(where: str, *, learned_only: bool = False) -> list:
@@ -135,7 +137,8 @@ async def _read(where: str, *, learned_only: bool = False) -> list:
         if not await _learning(s):
             return [] if learned_only else (await s.execute(text(
                 f"SELECT {_READ} FROM fin_explain_rules WHERE {where}"))).all()
-        kind = ", op_type" if await _kinds(s) else ""
+        present = await _columns(s, "fin_explain_rules")
+        kind = "".join(f", {name}" for name in ("op_type", "narrowed") if name in present)
         return (await s.execute(text(f"SELECT {_READ}{_READ_LEARNED}{kind} FROM fin_explain_rules WHERE {where} ORDER BY id")
                                 .columns(**_TIMES))).all()
 
@@ -232,11 +235,29 @@ async def _add_answer(s, name: str, words: str, direction: str | None, currency:
 
 
 async def revoke_rule(rule_id: int) -> bool:
-    """Отзыв владельца: правило перестаёт объяснять операции, строка с ответом и версией остаётся в истории."""
+    """Отзыв владельца: правило перестаёт объяснять операции, строка с ответом и версией остаётся в истории.
+
+    Что код записал по нему сам (миграция 139), снимается в той же транзакции и остаётся в журнале `auto_journal`."""
     async with get_session() as s:
         stamp = ", revoked_at = :now" if await _learning(s) else ""
         result = await s.execute(text(f"UPDATE fin_explain_rules SET archived = true{stamp}"
                                       " WHERE id = :i AND NOT archived"), {"i": rule_id, "now": utc_naive_now()})
+        if result.rowcount == 1:
+            await auto_journal.withdraw_rule(s, f"owner_rule:{rule_id}")
+        await s.commit()
+    return result.rowcount == 1
+
+
+async def narrow_rule(rule_id: int, narrowed: bool = True) -> bool:
+    """Решение владельца о действующем правиле из ответа: только счёт из ответа (`narrowed`) или любой свой счёт.
+
+    False — правила нет, оно не из ответа или хранилище без миграции 139 (тогда правило и так только для своего счёта)."""
+    async with get_session() as s:
+        if "narrowed" not in await _columns(s, "fin_explain_rules"):
+            return False
+        result = await s.execute(text(
+            "UPDATE fin_explain_rules SET narrowed = :n WHERE id = :i AND NOT archived AND source_ref IS NOT NULL"),
+            {"n": narrowed, "i": rule_id})
         await s.commit()
     return result.rowcount == 1
 
@@ -250,7 +271,8 @@ async def rule_history(limit: int = 200) -> list[dict]:
         out.append({"id": r.id, "recipient": r.pattern, "explanation": r.explanation, "direction": r.direction,
                     "currency": r.currency, "account_id": r.account_id, "version": r.version,
                     "op_type": r._mapping.get("op_type"), "source_ref": r.source_ref, "answered_at": r.answered_at, "revoked_at": r.revoked_at,
-                    "superseded_by": r.superseded_by, "state": state})
+                    "superseded_by": r.superseded_by, "state": state,
+                    "narrowed": bool(r._mapping.get("narrowed", True))})
     return out
 
 
@@ -357,8 +379,34 @@ async def _save(tx_id: int, found: Explained, refs: set[str], run_id: str | None
         return await _insert(session, tx_id, found, refs, run_id)
     async with get_session() as s:
         written = await _insert(s, tx_id, found, refs, run_id)
+        if written and found.explained_by == auto_journal.BY_RULE:  # след записи коммитится вместе с ней
+            await auto_journal.record(s, tx_id, found.rule, auto_journal.APPLIED, found.explanation, run_id)
         await s.commit()
     return written
+
+
+def _applies(rule: OwnerRule, tx: Tx) -> bool:
+    """Правило из ответа владельца пишется само только об операции позже ответа: прошлые задним числом не меняются."""
+    return rule.answered_at is not None and tx.at > _aware(rule.answered_at)
+
+
+def _decide(tx: Tx, others: list[Tx], owner_rules: list[OwnerRule], confirmed: frozenset[frozenset[int]],
+            auto: bool, undone: set[tuple[int, str]]) -> Explained | None:
+    """Что записать об операции. Правило из ответа — только при журнале 139, позже ответа и без отмены владельца;
+    иначе ничего: более слабое правило по подстроке такую операцию тоже не объясняет."""
+    found = explain(tx, others, owner_rules, confirmed)
+    learned = {f"owner_rule:{r.id}": r for r in owner_rules if r.source_ref}
+    if found is None or found.rule not in learned:
+        return found
+    if not auto or not _applies(learned[found.rule], tx) or (tx.id, found.rule) in undone:
+        return None
+    return Explained(found.explanation, auto_journal.BY_RULE, 1.0, found.rule)
+
+
+_COLS = "t.id, t.account_id, t.at, t.amount, t.currency, t.counterparty_raw, t.description, t.op_type"
+_KINDS = ", ".join(f"'{k}'" for k in POSTING_KINDS)
+_BASE = ("FROM fin_transactions t JOIN fin_accounts a ON a.id = t.account_id WHERE a.provider_ref IN :refs"
+         f" AND t.op_type IN ({_KINDS})")
 
 
 async def run_rules(refs: RefsProvider, limit: int = 100, confirmed: frozenset[frozenset[int]] = frozenset(),
@@ -369,8 +417,10 @@ async def run_rules(refs: RefsProvider, limit: int = 100, confirmed: frozenset[f
     заново перед каждой записью. `confirmed` — подтверждённые пары переводов (id операций); совпадение суммы и времени без подтверждения
     объяснением не становится. Контур проверяется до вызова правил: без `refs` ничего не читается.
 
-    Правило из ответа владельца (`source_ref`) сюда ничего не записывает: он объяснил одну операцию, об остальных Финансист
-    только предлагает и ждёт его решения. Более слабое правило по подстроке такую операцию тоже не объясняет.
+    Правило из ответа владельца (`source_ref`) с миграцией 139 пишется само (решение владельца 25.12, FIN-07):
+    `explained_by='owner_rule'`, строка в журнале `auto_journal`, отмена владельцем `auto_journal.undo`, отзыв правила
+    снимает всё записанное по нему. Только об операциях позже ответа и не отменённых владельцем; правило действует на
+    любой свой счёт, если владелец его не сузил. Без 139 прежнее: ничего не пишется, Финансист предлагает.
 
     Нет подходящего правила — строки нет: такая операция идёт дальше в `/context/transaction` и очередь.
     """
@@ -381,27 +431,47 @@ async def run_rules(refs: RefsProvider, limit: int = 100, confirmed: frozenset[f
     owner_rules = await rules()
     if not owner_rules and not confirmed:
         return 0
-    kinds = ", ".join(f"'{k}'" for k in POSTING_KINDS)
-    cols = "t.id, t.account_id, t.at, t.amount, t.currency, t.counterparty_raw, t.description, t.op_type"
-    base = (f"FROM fin_transactions t JOIN fin_accounts a ON a.id = t.account_id"
-            f" WHERE a.provider_ref IN :refs AND t.op_type IN ({kinds})")
     async with get_session() as s:
         columns = {"at": DateTime(timezone=True)}
         todo = (await s.execute(
-            text(f"SELECT {cols} {base} AND NOT EXISTS (SELECT 1 FROM fin_explanations e WHERE e.tx_id = t.id)"
+            text(f"SELECT {_COLS} {_BASE} AND NOT EXISTS (SELECT 1 FROM fin_explanations e WHERE e.tx_id = t.id)"
                  " ORDER BY t.at DESC LIMIT :limit").columns(**columns).bindparams(bindparam("refs", expanding=True)),
             {"refs": sorted(start), "limit": limit})).all()
         pool = (await s.execute(
-            text(f"SELECT {cols} {base} ORDER BY t.at DESC LIMIT :cap").columns(**columns)
+            text(f"SELECT {_COLS} {_BASE} ORDER BY t.at DESC LIMIT :cap").columns(**columns)
             .bindparams(bindparam("refs", expanding=True)), {"refs": sorted(start), "cap": LOOKBACK_LIMIT})).all()
+        auto = await auto_journal.ready(s)
+        undone = await auto_journal.undone(s, [r.id for r in todo]) if auto else set()
     others = [_tx(r) for r in pool]
-    learned = {f"owner_rule:{rule.id}" for rule in owner_rules if rule.source_ref}
     created = 0
     for row in todo:
-        found = explain(_tx(row), others, owner_rules, confirmed)
-        if found and found.rule not in learned and await _save(row.id, found, await refs(), run_id):  # контур перечитывается перед каждой записью
+        found = _decide(_tx(row), others, owner_rules, confirmed, auto, undone)
+        if found and await _save(row.id, found, await refs(), run_id):  # контур перечитывается перед каждой записью
             created += 1
     return created
+
+
+async def apply_rules_to(tx_id: int, refs: set[str], run_id: str | None = None) -> bool:
+    """То же решение, что у `run_rules`, для одной операции при её разборе Финансистом: правило из ответа владельца
+    записывается сразу, без вопроса и предложения. Переводы здесь не объясняются. True — запись создана."""
+    if not refs:
+        return False
+    owner_rules = [r for r in await rules() if r.source_ref]
+    if not owner_rules:
+        return False
+    async with get_session() as s:
+        if not await auto_journal.ready(s):
+            return False
+        row = (await s.execute(
+            text(f"SELECT {_COLS} {_BASE} AND t.id = :t AND NOT EXISTS"
+                 " (SELECT 1 FROM fin_explanations e WHERE e.tx_id = t.id)")
+            .columns(at=DateTime(timezone=True)).bindparams(bindparam("refs", expanding=True)),
+            {"refs": sorted(refs), "t": tx_id})).first()
+        if row is None:
+            return False
+        undone = await auto_journal.undone(s, [tx_id])
+    found = _decide(_tx(row), [], owner_rules, frozenset(), True, undone)
+    return found is not None and await _save(tx_id, found, refs, run_id or uuid4().hex)
 
 
 async def owner_edit(tx_id: int, explanation: str) -> None:
