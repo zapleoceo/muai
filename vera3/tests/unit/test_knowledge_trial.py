@@ -11,6 +11,9 @@ from pathlib import Path
 import pytest
 
 SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "knowledge_trial.sh"
+#: Часы пробы: их двигает только `sleep`, поэтому проверок всегда поровну, а ждать не нужно.
+CLOCK = {"date": '[ "$*" = +%s ] && exec cat "$WORLD/now"; exec /bin/date "$@"',
+         "sleep": 'echo $(( $(cat "$WORLD/now") + $1 )) > "$WORLD/now"'}
 pytestmark = pytest.mark.skipif(shutil.which("flock") is None, reason="needs flock")
 STATS = ("потеряно записей журнала: 0\nотозвано, но не замечено: 0, триггеры: включены\n"
          "таблицы на диске: 5 МБ\n")
@@ -47,7 +50,7 @@ class World:
         root = base / "root"
         for folder in ("bin", "replicas", "root/scripts", "root/infra/migrations/rollback"):
             (base / folder).mkdir(parents=True)
-        for name, text in {"left": "0", "p95": "2.10", "age": "0.2", "facts": "0", "log": "",
+        for name, text in {"left": "0", "p95": "2.10", "age": "0.2", "facts": "0", "log": "", "now": "1800000000",
                            "memory": "80MiB / 256MiB", "stats": STATS}.items():
             self.put(name, text)
         for name in ("t-1", "t-2"):
@@ -56,7 +59,7 @@ class World:
         self.put("root/infra/migrations/rollback/129_knowledge_queue.down.sql", "DROP TABLE x;")
         self.put("root/scripts/apply_migration.sh", 'echo 9 > "$WORLD/left"; [ ! -e "$WORLD/fail-migration" ]')
         for name, text in {"docker": DOCKER, "df": "echo Avail; echo 16G",
-                           "curl": 'echo call >> "$WORLD/alarms"'}.items():
+                           "curl": 'echo call >> "$WORLD/alarms"', **CLOCK}.items():
             self.put(f"bin/{name}", text if text.startswith("#!") else f"#!/usr/bin/env bash\n{text}\n")
             (base / "bin" / name).chmod(0o755)
         self.env = {**os.environ, "PATH": f"{base / 'bin'}:{os.environ['PATH']}", "WORLD": str(base),
@@ -75,6 +78,9 @@ class World:
                               capture_output=True, timeout=60)
 
     def begin(self) -> subprocess.Popen[bytes]:
+        """Живая проба: за ней наблюдают со стороны, поэтому часы настоящие."""
+        for name in CLOCK:
+            (self.base / "bin" / name).unlink()
         self.env["TRIAL_S"] = "50"
         process = subprocess.Popen(["bash", str(SCRIPT), "start"], env=self.env, stdout=subprocess.DEVNULL)
         assert self.wait(lambda: self.modes() == ["shadow", "shadow"])

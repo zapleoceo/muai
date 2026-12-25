@@ -33,9 +33,9 @@ async def test_names_reach_the_prompt():
     chat = AsyncMock(return_value=('{"summary": "s"}', {}))
     with patch.object(fold_mod, "chat_async", chat):
         await distill([{"at": 0, "stream": "mic", "text": "привет"}], app=None,
-                      title=None, names=["Вадим {Кудрявцев}"])
+                      title=None, names=["Вадим {Румянцев}"])
 
-    assert "Вадим {Кудрявцев}" in chat.call_args.kwargs["messages"][0]["content"]
+    assert "Вадим {Румянцев}" in chat.call_args.kwargs["messages"][0]["content"]
 
 
 @pytest.mark.asyncio

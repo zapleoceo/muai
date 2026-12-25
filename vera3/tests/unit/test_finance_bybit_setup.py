@@ -64,7 +64,9 @@ async def test_setup_login_origin_and_input(sqlite_db, config, monkeypatch):
         assert not config
 
 
-async def test_prepare_connect_verify_and_use_stored_pair(sqlite_db, config, monkeypatch):
+@pytest.mark.parametrize("storage_key", ["", "1:" + "a1" * 32])
+async def test_prepare_connect_verify_and_use_stored_pair(sqlite_db, config, monkeypatch, storage_key):
+    monkeypatch.setenv("TOKEN_STORAGE_KEY", storage_key)
     async with client(console_app()) as c:
         first = (await c.post(BASE + "prepare")).json()
         assert set(first) == {"public_key"}
@@ -82,7 +84,7 @@ async def test_prepare_connect_verify_and_use_stored_pair(sqlite_db, config, mon
                       (headers["x-bapi-timestamp"] + KEY + "5000").encode(),
                       padding.PKCS1v15(), hashes.SHA256())
         stored = await secrets_repo.read(bybit_setup.SECRET)
-        assert stored[0].startswith("enc1:") and KEY not in stored[0] and "PRIVATE KEY" not in stored[0]
+        assert stored[0].startswith(crypto.write_prefix()) and KEY not in stored[0] and "PRIVATE KEY" not in stored[0]
         assert json.loads(crypto.decrypt(stored[0]))["api_key"] == KEY
         assert not bybit.account_scope()
         async with bybit_setup.active():
@@ -97,6 +99,7 @@ async def test_prepare_connect_verify_and_use_stored_pair(sqlite_db, config, mon
         assert sync.json()["snapshot_saved"] and KEY not in sync.text
         assert not bybit.account_scope()
         monkeypatch.setenv("TOKEN_SECRET", "new-key")
+        monkeypatch.setenv("TOKEN_STORAGE_KEY", storage_key and "2:" + "b2" * 32)
         assert (await c.post(BASE + "prepare")).status_code == 503
         assert (await c.get(BASE + "status")).status_code == 503
         assert await secrets_repo.read(bybit_setup.SECRET) == stored

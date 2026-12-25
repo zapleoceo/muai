@@ -26,6 +26,7 @@ from typing import Any
 from vera_shared.hub.connector_reads import Observation, read_context
 from vera_shared.llm.client import LLMCallFailed, chat_async
 from vera_shared.llm.prompt_json import prompt_json
+from vera_shared.llm.redact_boundary import masked_json
 from vera_shared.llm.templates_search import TEMPLATES
 from vera_shared.memory.model import memory_chat
 from vera_shared.search_client import SEARCH_DEADLINE_S
@@ -39,6 +40,7 @@ from brain_search.agent_tools import (
     load_remote_tool_specs,
 )
 from brain_search.evidence import evidence_excerpt
+from brain_search.prompt_messages import data_tag, owner_message, system_message
 from brain_search.query_parse import TZ_OFFSET_H
 
 log = logging.getLogger(__name__)
@@ -124,13 +126,15 @@ async def run_agent(
     initial_context: str,
     self_context: str,
     history_block: str,
+    notes: str = "",
     max_steps: int = 6,
     allow_connectors: bool = True,
     memory_only: bool = False,
     timeout_s: float = SEARCH_DEADLINE_S,
 ) -> AgentTrace:
     """`memory_only` — модель только по очереди памяти, её отказ уходит вызывающему.
-    `timeout_s` — остаток общего срока запроса."""
+    `timeout_s` — остаток общего срока запроса. `history_block` — данные (в блоке),
+    `notes` — указания кода синтеза (после блока)."""
     ends_at = monotonic() + timeout_s
     ask = memory_chat if memory_only else partial(chat_async, capability="chat:smart")
     evidence = await read_context("tool:vera:agent-loop", user_query) if allow_connectors else Observation()
@@ -144,18 +148,19 @@ async def run_agent(
     trace = AgentTrace(cost_usd=evidence.cost)
     transcript: list[dict[str, str]] = []
 
-    base_prompt = (
-        f"{SYSTEM_PROMPT}\n\n"
-        f"Текущее время: {utc_naive_now().isoformat()}Z, местный часовой пояс UTC{TZ_OFFSET_H:+d}.\n"
-        f"### Твоя конфигурация:\n{self_context}\n\n"
-        f"{history_block}"
-        f"### Доступные инструменты:\n{tools_block}\n\n"
-        f"### Начальный контекст из БД событий (top-K FTS):\n{initial_context}\n\n"
-        f"{evidence.context()}"
-        f"### Вопрос Димы:\n{user_query}\n\n"
-        + ("Используй только action='answer'. " if evidence.text else "")
-        + "Верни СТРОГО JSON для текущего шага. Только JSON, без префиксов."
+    # Одинаково на всех шагах: шаблон, правило о данных, инструменты, конфигурация, время.
+    system = system_message(
+        SYSTEM_PROMPT,
+        f"### Доступные инструменты:\n{tools_block}",
+        f"### Твоя конфигурация:\n{self_context}",
+        f"Текущее время: {utc_naive_now().isoformat()}Z, местный часовой пояс UTC{TZ_OFFSET_H:+d}.",
     )
+    tag = data_tag()
+    found = (f"{history_block}"
+             f"### Начальный контекст из БД событий (top-K FTS):\n{initial_context}\n\n"
+             f"{evidence.context()}")
+    ask_json = (("Используй только action='answer'. " if evidence.text else "")
+                + "Верни СТРОГО JSON для текущего шага. Только JSON, без префиксов.")
 
     step = 0
     out_of_time = final = False
@@ -165,21 +170,22 @@ async def run_agent(
         # обычный шаг не заходит в хвост, отложенный на последний ответ
         timeout = max(left, 0.0) if final else min(AGENT_STEP_TIMEOUT_S, left - FINAL_ANSWER_RESERVE_S)
         step += 1
-        step_prompt = base_prompt
+        # Свои шаги и наблюдения — тоже данные: в конце того же блока, префикс не меняется.
+        data, tail = found, notes.strip() + "\n\n" + ask_json
         if transcript:
-            step_prompt += "\n\n### История твоих шагов и наблюдений:\n"
+            data += "\n\n### История твоих шагов и наблюдений:\n"
             for t in transcript:
-                step_prompt += f"\n{t['role']}: {t['content']}\n"
-            step_prompt += (
+                data += f"\n{t['role']}: {t['content']}\n"
+            tail += (
                 "\nСледующий шаг — снова СТРОГО ОДИН JSON. Если уже знаешь "
                 "ответ — action='answer'."
             )
         if final:
-            step_prompt += _OUT_OF_TIME
+            tail += _OUT_OF_TIME
 
         try:
             raw, meta = await asyncio.wait_for(ask(
-                messages=[{"role": "user", "content": step_prompt}],
+                messages=[system, owner_message(user_query, data, tag, tail)],
                 response_format={"type": "json_object"},
                 max_tokens=1200,
                 temperature=0.2,
@@ -256,7 +262,7 @@ async def run_agent(
 
             trace.steps.append({"step": step, **parsed, "observation": obs})
             transcript.append({"role": "assistant",
-                                "content": prompt_json(parsed)[:2000]})
+                                "content": masked_json(parsed)[:2000]})
             transcript.append({"role": "tool",
                                 "content": f"{name} → {_observation_text(name, obs)}"})
             continue
@@ -264,7 +270,7 @@ async def run_agent(
         # Unknown action — record and continue
         trace.steps.append({"step": step, "raw": parsed, "error": "no action"})
         transcript.append({"role": "assistant",
-                            "content": prompt_json(parsed)[:1000]})
+                            "content": masked_json(parsed)[:1000]})
 
     if not trace.answer and (final or out_of_time):
         trace.answer = _LATE_STEP

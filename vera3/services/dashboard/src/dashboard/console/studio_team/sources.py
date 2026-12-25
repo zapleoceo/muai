@@ -20,7 +20,7 @@ from dashboard.source_registry import BY_KEY
 
 # Те же группы, что у Офиса (static/js/connector-states.js): иначе плитка «Источники»
 # на столе и экран «Коннекторы» по-разному считали бы сбои.
-CONNECTED = frozenset({"connected", "partial", "online", "boards"})
+CONNECTED = frozenset({"connected", "partial", "online"})
 ATTENTION = frozenset({"expired", "error", "partial", "unknown", "stale", "disconnected", "pairing"})
 HOW = {"listener": BY_KEY["voice"].how, "whatsapp": "Приёмник на сервере, личный аккаунт",
        "zalo": "Официальный аккаунт Zalo (OA)",

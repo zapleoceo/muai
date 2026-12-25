@@ -45,7 +45,7 @@ async def _world(get_session) -> tuple[int, dict[str, int]]:
     from vera_shared.db.models_links import EventEntityRow
     from vera_shared.graph import repo
 
-    person = await repo.upsert_entity(type="person", name="Лиза Ветрова", source="telegram",
+    person = await repo.upsert_entity(type="person", name="Соня Ветрова", source="telegram",
                                       identifier="user:200", attributes={})
     # (имя, проект, дата, статус, nature, scope_ok); id растут по порядку — последние свежее
     shapes = [
@@ -121,7 +121,7 @@ async def _person(get_session, name: str, texts: list[str], *, source: str = "te
 async def test_word_hits_do_not_push_out_recent_events(pg_db, monkeypatch):
     from brain_search import person_rows
 
-    person, ids = await _person(pg_db, "Лиза Ветрова", [
+    person, ids = await _person(pg_db, "Соня Ветрова", [
         "договор старый", "договор новый", "привет", "спасибо", "пока"])
     monkeypatch.setattr(person_rows, "RECENT", 3)
     monkeypatch.setattr(person_rows, "HITS", 1)
@@ -178,8 +178,8 @@ async def test_locked_table_does_not_hold_the_search(pg_db, monkeypatch, fts_tim
     from brain_search.person_search import person_pool
     from vera_shared.db import vectors
 
-    _, ids = await _person(pg_db, "Лиза Ветрова", ["раз", "два", "три"])
-    question = "что писала Лиза Ветрова"
+    _, ids = await _person(pg_db, "Соня Ветрова", ["раз", "два", "три"])
+    question = "что писала Соня Ветрова"
     budget = SearchBudget(fts_timeout_ms=fts_timeout_ms)
     if fts_timeout_ms is None:
         monkeypatch.setattr(vectors, "LOCK_TIMEOUT_MS", 200)
@@ -235,7 +235,7 @@ async def test_pool_with_a_query_vector(pg_db, monkeypatch):
     from vera_shared.db import vectors
 
     monkeypatch.setattr(vectors, "VEC_DIMS", 3)     # размерность колонки в conftest
-    person, ids = await _person(pg_db, "Лиза Ветрова", ["договор", "привет"])
+    person, ids = await _person(pg_db, "Соня Ветрова", ["договор", "привет"])
     async with pg_db() as s:
         has_vectors = (await s.execute(text(
             "SELECT 1 FROM information_schema.columns WHERE table_name = 'event_embeddings'"

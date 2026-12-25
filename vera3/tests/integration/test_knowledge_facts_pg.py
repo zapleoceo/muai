@@ -23,6 +23,7 @@ from vera_shared.graph.unmerge import unmerge
 from vera_shared.knowledge import facts_worker
 from vera_shared.knowledge.entity_keys import entity_key
 from vera_shared.knowledge.facts import Fact, evidence_of
+from vera_shared.knowledge.facts_lock import lock_fact_moves
 from vera_shared.knowledge.facts_repo import load_history
 from vera_shared.knowledge.facts_worker import run_facts
 from vera_shared.knowledge.intake import run_pass
@@ -289,3 +290,32 @@ async def test_a_fact_parsed_during_a_merge_waits_and_goes_to_the_remaining_card
     assert {found[0] for found in await _facts(db)} == {entity_key(keep)}
     await unmerge(report)
     assert await db.fetchval("SELECT count(*) FROM entities WHERE id = $1", drop) == 1
+
+
+async def test_a_fact_parsed_during_an_undo_goes_to_the_returned_card(db):
+    keep, drop = await _entity(db), await _entity(db)
+    await _author(db, await _decision(db, "a", project=None), drop)
+    report = await merge_entities(keep, [drop], "x")
+    await run_pass(10)
+    [item] = await claim_items(10)
+    fact = Fact(entity_key(keep), "place", "v", entity_key(keep), item.mutation.ref)
+    await unmerge(report)
+    assert await finish_item(item, [fact]) is False
+    await db.execute("UPDATE knowledge_queue SET retry_at = NULL")
+    assert await run_facts(10, _forbidden) == {"facts": 1}
+    assert {found[0] for found in await _facts(db)} == {entity_key(drop)}
+
+
+async def test_merge_and_undo_wait_for_the_lock_before_touching_the_graph(db):
+    keep, drop, other = await _entity(db), await _entity(db), await _entity(db)
+    report = await merge_entities(keep, [drop], "x")
+    for change in (lambda: merge_entities(keep, [other], "x"), lambda: unmerge(report)):
+        async with get_session() as s:
+            await lock_fact_moves(s)
+            task = asyncio.create_task(change())
+            await asyncio.sleep(0.5)
+            assert not task.done()
+            # Строки графа свободны: ожидающий ещё ничего не занял.
+            await db.execute("SELECT 1 FROM entities FOR UPDATE NOWAIT")
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)

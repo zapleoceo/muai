@@ -26,7 +26,7 @@ def test_fragments_are_not_people(name):
 
 @pytest.mark.parametrize("name", [
     "Ли",
-    "Ли Визардиум", "Дима", "Igor", "Валерий Железкин",
+    "Ли Фонариум", "Дима", "Igor", "Валерий Медкин",
     "Maria Ivanova", "AB", "Оля",
 ])
 def test_real_names_pass(name):

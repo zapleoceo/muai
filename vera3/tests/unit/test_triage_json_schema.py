@@ -41,7 +41,7 @@ class _FakeEvent:
     id = 1
     source = "telegram"
     metadata_ = None
-    account = "demoniwwwe"
+    account = "owner"
     occurred_at = None
     content_text = "тестовое сообщение достаточной длины для триажа"
 

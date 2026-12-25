@@ -1,5 +1,6 @@
 /** Версия привязана к паре проект/агент. Черновики остаются только в памяти окна. */
-import { api, box, button, h, label, select, sub } from "../kit.js";
+import { api, box, button, h, label, pending, select, sub } from "../kit.js";
+import { codeRules, versionNotice } from "./prompt-versions.js";
 
 const names = { vera:"Vera", sniffer:"Sniffer" };
 const key = item => item.project + ":" + item.id;
@@ -30,6 +31,14 @@ export function promptRegistry(redraw) {
     }
   }
 
+  function allRules() {
+    const vera = [...rows.values()].filter(row => row.project === "vera");
+    if (!vera.some(row => row.code_rules)) return null;
+    const open = button("Правила в коде", () => pending(open, () =>
+      codeRules("", Object.fromEntries(vera.map(row => [row.id, row.name]))), "Загрузка…"), "plain");
+    return open;
+  }
+
   function controls() {
     const scope = select([["", "Все проекты"], ...Object.entries(names)], filter);
     scope.dataset.value = filter;
@@ -39,6 +48,7 @@ export function promptRegistry(redraw) {
     return h("div", {class:"toolbar", "data-key":"prompt-controls"}, scope,
       sub(loaded ? "Промпты Брокера · " + n : loading ? "Загрузка промптов…" : ""),
       button("Обновить промпты", reload, "plain", "refresh"),
+      allRules(),
       error && sub(error), ...unavailable.map(id => sub("Недоступны промпты · " + (names[id] || id))));
   }
 
@@ -83,12 +93,13 @@ export function promptRegistry(redraw) {
       }
     }, "plain");
     return h("div", {class:"stack", "data-key":"prompt:" + k,
-      "data-local":JSON.stringify([k, row.version, conflict, disabled])},
+      "data-local":JSON.stringify([k, row.version, row.template_state, conflict, disabled])},
       sub([names[project], row.workflow, "Версия " + row.version].filter(Boolean).join(" · ")),
       project === "vera" && id === "embedding" && sub("Брокер получает задание агента. Модель поиска получает только исходные тексты без промпта."),
       (project === "sniffer" || id === "media_transcribe") && sub("При расшифровке речи Брокер получает задание агента. Модель распознавания получает только исходное аудио без промпта."),
       row.fields?.length > 0 && sub("Обязательные переменные · " + row.fields.map(name => "{" + name + "}").join(", ")),
       disabled && sub("Связь потеряна. Показана последняя загруженная версия."),
+      project === "vera" && versionNotice("tool", row, {name:row.name, disabled, saved:reload}),
       conflict && label("Действующая версия", h("textarea", {rows:5, readOnly:true, value:row.prompt})),
       conflict && sub("Версия изменилась. Скопируйте нужные правки перед возвратом к актуальному тексту."),
       label(conflict ? "Ваш черновик" : caption, field),

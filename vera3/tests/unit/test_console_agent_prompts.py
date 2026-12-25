@@ -13,7 +13,8 @@ PATH = "/console/api/agents/prompts"
 
 def row(**changes):
     return {"id": "finance", "name": "Fixture", "workflow": "finance", "version": 3,
-            "prompt": "Check {item}", "queue": "agent.office", "fields": ["item"], **changes}
+            "prompt": "Check {item}", "queue": "agent.office", "fields": ["item"],
+            "template_state": "current", "can_undo": True, **changes}
 
 
 async def test_prompts_read_and_write_are_scoped(sqlite_db, monkeypatch):
@@ -52,7 +53,7 @@ async def test_prompts_read_and_write_are_scoped(sqlite_db, monkeypatch):
         remote.side_effect = HTTPException(503, "private")
         result = (await api.get(PATH)).json()
         assert result["unavailable"] == ["sniffer"]
-        assert result["items"] == [{"project": "vera", **row()}]
+        assert result["items"] == [{"project": "vera", **row(), "code_rules": 3}]
 
 
 async def test_real_vera_registry_is_complete_and_preserves_template_fields(sqlite_db, monkeypatch):
@@ -70,3 +71,44 @@ async def test_real_vera_registry_is_complete_and_preserves_template_fields(sqli
         assert (await api.post(PATH, json=body)).json()["version"] == 1
         assert (await api.post(PATH, json=body)).status_code == 409
         assert (await agent_registry.get_agent(target["id"]))["prompt"] == body["prompt"]
+
+
+async def test_choice_between_the_saved_prompt_and_the_code_template(sqlite_db, monkeypatch):
+    monkeypatch.setattr(sniffer, "_call", AsyncMock(side_effect=HTTPException(503, "offline")))
+    monkeypatch.setitem(agent_registry.TEMPLATES, "pm", "Шаблон 1")
+    await agent_registry.save_prompt("pm", "Своё", 0)
+    monkeypatch.setitem(agent_registry.TEMPLATES, "pm", "Шаблон 2")
+    query = {"kind": "tool", "id": "pm"}
+    async with client(console_app(), signed_in=False) as api:
+        assert (await api.get(PATH + "/compare", params=query)).status_code == 401
+        assert (await api.get(PATH + "/code-rules")).status_code == 401
+        assert (await api.post(PATH + "/choice", json={})).status_code == 401
+    async with client(console_app()) as api:
+        listed = {i["id"]: i for i in (await api.get(PATH)).json()["items"]}
+        assert (listed["pm"]["template_state"], listed["translate"]["template_state"]) == ("changed", "code")
+        data = (await api.get(PATH + "/compare", params=query)).json()
+        assert (data["base"], data["prompt"], data["template"]) == ("Шаблон 1", "Своё", "Шаблон 2")
+        body = {**query, "action": "take", "expected_version": 1, "template_sha": data["template_sha"]}
+        foreign = {"origin": "https://invalid.example"}
+        assert (await api.post(PATH + "/choice", json=body, headers=foreign)).status_code == 403
+        for changes, status in [({"id": "missing"}, 404), ({"expected_version": 2}, 409), ({"template_sha": "0"}, 409),
+                                ({"action": "drop"}, 422), ({"kind": "role"}, 409)]:
+            assert (await api.post(PATH + "/choice", json={**body, **changes})).status_code == status
+        taken = (await api.post(PATH + "/choice", json=body)).json()
+        assert (taken["prompt"], taken["version"], taken["template_state"]) == ("Шаблон 2", 2, "current")
+        undone = (await api.post(PATH + "/choice", json={**query, "action": "undo", "expected_version": 2})).json()
+        assert (undone["prompt"], undone["version"], undone["template_state"]) == ("Своё", 3, "changed")
+        assert (await api.get(PATH + "/compare", params={"kind": "tool", "id": "missing"})).status_code == 404
+
+
+async def test_every_code_rule_resolves_and_belongs_to_a_known_tool(sqlite_db):
+    from dashboard.console import prompt_code_rules
+    from server_dispatcher.prompt import HAVE
+
+    assert {rule.tool for rule in prompt_code_rules.CODE_RULES} <= set(agent_registry.CATALOG)
+    async with client(console_app()) as api:
+        items = (await api.get(PATH + "/code-rules")).json()["items"]
+    assert len(items) == len(prompt_code_rules.CODE_RULES)
+    assert all(item["text"] for item in items)
+    assert HAVE in [item["text"] for item in items]
+    assert prompt_code_rules._text("not_installed_service.prompts:TEXT") is None

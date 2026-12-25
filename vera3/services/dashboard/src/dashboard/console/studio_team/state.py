@@ -106,6 +106,11 @@ async def put(kind: str, key: str, body: Row) -> Row:
     return data
 
 
+async def drop_older(kind: str, before: str) -> None:
+    async with _use() as s:
+        await repo.delete_before(s, kind, before)
+
+
 async def edit(kind: str, key: str, expected: int, data: Row) -> Row:
     old = await find(kind, key)
     if (old["rev"] if old else 0) != expected:
