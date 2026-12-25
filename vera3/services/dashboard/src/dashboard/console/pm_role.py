@@ -9,7 +9,7 @@ import json
 import re
 from typing import Any, NamedTuple
 
-from vera_shared.llm.prompt_json import prompt_json
+from vera_shared.llm.prompt_json import prompt_json, unfenced
 from vera_shared.office.pm_consent import needs_owner
 from vera_shared.redact_view import redact_view
 from vera_shared.room.questions import MAX_ANSWER_CHARS
@@ -39,11 +39,13 @@ class Verdict(NamedTuple):
     basis: str
 
 
-def brief_request(row: dict, prompt: str, basis: dict, correction: str | None = None) -> Request:
+def brief_request(row: dict, prompt: str, basis: dict, correction: str | None = None,
+                  previous: str | None = None) -> Request:
     """`basis` holds the versions of the rules. Apply compares it and asks again if they changed.
 
     Unlike the old queue it sends nothing about other cards."""
-    return Request(pm_brief.messages(row, prompt, [], correction=correction), {"temperature": TEMPERATURE}, {"basis": basis})
+    return Request(pm_brief.messages(row, prompt, [], correction=correction, previous=previous),
+                   {"temperature": TEMPERATURE}, {"basis": basis})
 
 
 def _pointer(ref: object) -> dict[str, Any]:
@@ -79,7 +81,7 @@ def question_verdict(answer: str, facts: dict[str, str]) -> Verdict:
 
     The text is a line of the owner, never the words of the model."""
     try:
-        data = json.loads(answer)
+        data = json.loads(unfenced(answer))
     except ValueError:
         data = None
     if not isinstance(data, dict):

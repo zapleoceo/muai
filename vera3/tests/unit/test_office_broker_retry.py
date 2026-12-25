@@ -37,6 +37,12 @@ from vera_shared.db.models_room import (  # noqa: E402
 from vera_shared.office.dispatch import live, retry, retry_repo  # noqa: E402
 from vera_shared.office.dispatch.give_up_summary import summarise_give_ups  # noqa: E402
 from vera_shared.office.dispatch.waits_repo import QUOTA_PAUSE  # noqa: E402
+from vera_shared.office.executors.broker_repo import (  # noqa: E402
+    offered_task,
+    open_submission,
+)
+from vera_shared.office.full_brief import ACTION, HEAD, WRITER, card_step  # noqa: E402
+from vera_shared.room.task_events import record_event  # noqa: E402
 
 pytestmark = pytest.mark.asyncio
 KEY = ("main", "t1")
@@ -180,6 +186,38 @@ async def test_temporary_return_comes_back_after_the_delay(sqlite_db, env, code)
     assert (task.lease_holder, task.fencing_token, len(broker.submitted)) == (PRINCIPAL, 2, 1)
     assert [(o.state, o.reason) for o in await _offers(sqlite_db)] == [
         ("accepted", f"returned_{code}"), ("accepted", None)]
+
+
+@pytest.mark.parametrize("pickup", [False, True])
+async def test_the_next_run_after_a_return_gets_the_whole_brief(sqlite_db, env, monkeypatch, pickup) -> None:  # noqa: F811
+    brief = "Цель: " + "я" * 3000 + " Проверка в проде: открыть экран"
+    broker = FakeBroker()
+    broker.refuse_submit = "busy"
+    ex = await _ready(sqlite_db, broker)
+    await open_task(sqlite_db, "t1")
+    async with sqlite_db() as s:
+        (await s.get(RoomTaskRow, KEY)).next_action = card_step(brief)
+        await record_event(s, room="main", task_id="t1", kind="metadata_updated", agent=WRITER,
+                           source_kind="service", text=brief, data={"action": ACTION})
+        await s.commit()
+    assert await live.offer_due(router(), "main", "t1") == 1
+    await ex.tick()
+    assert "broker refused" in (await _row(sqlite_db, RoomTaskRow, KEY)).note  # the return has replaced the note
+    assert await live.offer_due(router(), "main", "t1") == 0
+    broker.refuse_submit = None
+    await _due(sqlite_db)
+    if pickup:  # the executor takes the card itself, without an offer
+        monkeypatch.setenv("OFFICE_SELF_PICKUP", "Office")
+        ex._pick_at = 0.0
+    else:
+        assert await retry.retry_pass(router()) == 1
+    await ex.tick()
+    (request,) = broker.submitted
+    assert request.prompt.count(brief) == 1 and HEAD not in request.prompt
+    async with sqlite_db() as s:  # the text is the same, so the run does not look like one of an edited card
+        offer = (await _offers(sqlite_db))[-1]
+        task = await offered_task(s, ex.holder.instance_id, offer.offer_id)
+        assert task.next_action == brief and not (await open_submission(s, task)).changed
 
 
 @pytest.mark.parametrize(("code", "status"), [

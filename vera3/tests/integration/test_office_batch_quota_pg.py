@@ -174,7 +174,9 @@ async def test_nobody_counts_while_the_admission_is_taken(pg_db, monkeypatch, wa
     other = asyncio.create_task(_admission())
     await started.wait()
     waiting = asyncio.create_task(request())
-    await asyncio.sleep(0.5)
+    async with asyncio.timeout(20):
+        while {"admission": False} not in await _locks(pg_db):
+            await asyncio.sleep(0.05)
     assert not waiting.done()
     assert sorted(map(str, await _locks(pg_db))) == sorted(map(str, [{"admission": True}, {"admission": False}]))
     leave.set()
