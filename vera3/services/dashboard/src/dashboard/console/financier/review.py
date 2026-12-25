@@ -170,6 +170,11 @@ async def finance_policy() -> Policy:
     return policy
 
 
+def _only_rule(rule: dict[str, Any] | None) -> bool:
+    """Подходит правило из ответа, но ни ответа о самой операции, ни записанного объяснения у неё нет."""
+    return rule is not None and "rule_id" in rule
+
+
 async def _claimed(tx_id: int, ctx: Ctx) -> tuple[bool, list[str]]:
     """Есть ли у второй половины пары что-то сильнее догадки и какие источники не ответили."""
     found = await deps_ledger.transactions(ctx.refs, tx_id=tx_id, limit=1)
@@ -181,7 +186,7 @@ async def _claimed(tx_id: int, ctx: Ctx) -> tuple[bool, list[str]]:
     item = await _plan_candidate(found[0], check, ctx)
     rule, linked = await deps_plan.rule_explanation(found[0]), await deps.linked_receipts(tx_id)
     missing = [*check["missing"], *(source.dep for source in (rule, linked) if isinstance(source, Unavailable))]
-    strong = item or isinstance(rule, dict) or isinstance(linked, list) and linked or await bank_rule.find(found[0])
+    strong = item or isinstance(rule, dict) and not _only_rule(rule) or isinstance(linked, list) and linked or await bank_rule.find(found[0])
     return bool(strong), missing
 
 
@@ -189,9 +194,15 @@ async def assess(tx: dict[str, Any], ctx: Ctx) -> Assessment:
     out: dict[str, Any] = {"tx_id": tx["id"], "explained": False, "suggested": 0, "skipped": False,
                            "agent": None, "model": None, "missing": [], "reason": None}
     policy = await finance_policy()
+    pair = await own_transfer.pair_of(tx, ctx.refs)
+    if isinstance(pair, Unavailable):
+        out["missing"].append(pair.dep)
+        pair = None
     rule = await deps_plan.rule_explanation(tx)
     if isinstance(rule, Unavailable):
         out["missing"].append(rule.dep)
+    elif pair and _only_rule(rule):
+        rule = None  # перевод между своими счетами: правило о получателе половину пары не объясняет
     out["explained"] = isinstance(rule, dict)
     item = await _plan_candidate(tx, out, ctx)
     linked, events, vera = await _vera_check(tx, out)
@@ -209,10 +220,6 @@ async def assess(tx: dict[str, Any], ctx: Ctx) -> Assessment:
     elif undone := await deps_plan.undone_rules([tx["id"]]):
         out["undone"] = True
         full = suggestions.fingerprint(full, sorted(undone))
-    pair = await own_transfer.pair_of(tx, ctx.refs)
-    if isinstance(pair, Unavailable):
-        out["missing"].append(pair.dep)
-        pair = None
     contested, unsure = bool(out["explained"] or item or linked or out["bank_rule"]), False
     if pair and not contested:
         claimed, missing = await _claimed(pair.other(tx["id"]), ctx)
@@ -314,7 +321,7 @@ async def _ask_undone(tx: dict[str, Any]) -> int:
     about = question([Operation(tx.get("counterparty_raw"), tx.get("description"), Decimal(str(tx["amount"])),
                                 tx.get("currency"), _tx_day(tx))])
     return int(await suggestions.ask_owner(tx["id"], {
-        "question": f"Объяснение по правилу вы отменили. {about}", "source": UNDONE}) is True)
+        "question": f"Прежнее объяснение снято. {about}", "source": UNDONE}) is True)
 
 
 async def review_tx(tx: dict[str, Any], ctx: Ctx, ask: agent.Ask | Handoff | None = None,

@@ -89,6 +89,7 @@ async def _by_rules(refs: set[str], only: Iterable[int] | None = None) -> dict[s
     if rules_mod is None or not (rules or gone) or not refs:
         return found
     undone = await deps_plan.undone_rules()
+    withdrawn = {tx_id for tx_id, _ in undone}
     async with get_session() as s:
         created = dict((await s.execute(text("SELECT id, created_at FROM fin_explain_rules WHERE NOT archived")
                                         .columns(created_at=DateTime()))).all())
@@ -102,7 +103,7 @@ async def _by_rules(refs: set[str], only: Iterable[int] | None = None) -> dict[s
         fits = [r for r in rules if deps_plan.by_rules(rules_mod, tx, [r])]
         if fits:
             # Подходящие правила с разными ответами операцию не объясняют, отменённое владельцем тоже.
-            chosen = deps_plan.by_rules(rules_mod, tx, rules)
+            chosen = deps_plan.by_rules(rules_mod, tx, rules, gone, withdrawn)
             if chosen and (tx["id"], chosen.rule) not in undone:
                 found["ruled"].append(tx["id"])
             if tx["seen_at"] and any(created.get(r.id) and created[r.id] > tx["seen_at"] for r in fits):

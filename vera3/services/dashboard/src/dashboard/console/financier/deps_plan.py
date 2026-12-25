@@ -1,6 +1,7 @@
 """Адаптеры к F7 (обязательства и план: 101, #311) и F5 (правила объяснений: #312; правила владельца: #322, 106)."""
 from __future__ import annotations
 
+from collections.abc import Collection
 from datetime import UTC, date
 from decimal import Decimal
 from types import ModuleType
@@ -59,7 +60,7 @@ async def apply_rule(tx_id: int, refs: set[str]) -> bool:
 
 
 async def undone_rules(tx_ids: list[int] | None = None) -> set[tuple[int, str]]:
-    """Операции и правила, запись которых владелец отменил: это правило их больше не объясняет."""
+    """Операции и правила, запись которых снята отменой, отзывом или сужением: это правило их больше не объясняет."""
     repo = module("vera_shared.finance.explain_repo")
     if repo is None or not hasattr(repo, "undone") or not await has_table("fin_explain_rules"):
         return set()
@@ -80,9 +81,10 @@ def as_tx(rules_mod: ModuleType, tx: dict[str, Any]) -> Any:
                         tx.get("counterparty_raw"), tx.get("description"), tx.get("op_type"))
 
 
-def by_rules(rules_mod: ModuleType, tx: dict[str, Any], rules: list[Any]) -> Any:
-    """Применить правила владельца к операции кодом F5 (подстрока, направление, валюта)."""
-    return rules_mod.explain(as_tx(rules_mod, tx), [], rules)
+def by_rules(rules_mod: ModuleType, tx: dict[str, Any], rules: list[Any], revoked: list[Any] = (),
+             withdrawn: Collection[int] = ()) -> Any:
+    """Применить правила владельца к операции кодом F5 (подстрока, направление, валюта, отозванные правила)."""
+    return rules_mod.explain(as_tx(rules_mod, tx), [], rules, revoked=revoked, withdrawn=withdrawn)
 
 
 async def rule_explanation(tx: dict[str, Any]) -> dict[str, Any] | None | Unavailable:
@@ -96,8 +98,9 @@ async def rule_explanation(tx: dict[str, Any]) -> dict[str, Any] | None | Unavai
         if known and known["status"] == "explained":
             return dict(known)
     rules = await owner_rules()
-    found = by_rules(rules_mod, tx, rules)
-    if found is None or (tx["id"], found.rule) in await undone_rules([tx["id"]]):
+    undone = await undone_rules([tx["id"]])
+    found = by_rules(rules_mod, tx, rules, await revoked_rules(), {tx_id for tx_id, _ in undone})
+    if found is None or (tx["id"], found.rule) in undone:
         return None
     out = {"explanation": found.explanation, "explained_by": found.explained_by, "rule": found.rule}
     rule = next((r for r in rules if f"owner_rule:{r.id}" == found.rule), None)

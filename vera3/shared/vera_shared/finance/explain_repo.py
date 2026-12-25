@@ -197,8 +197,10 @@ async def _add_answer(s, name: str, words: str, direction: str | None, currency:
     if await s.scalar(text("SELECT id FROM fin_explain_rules WHERE source_ref = :r"), {"r": source_ref}):
         return None
     lock = " FOR UPDATE" if s.bind.dialect.name == "postgresql" else ""
+    auto = await auto_journal.ready(s)
     rows = (await s.execute(text(
-        "SELECT id, explanation, archived, version, answered_at, revoked_at, rule_key FROM fin_explain_rules"
+        f"SELECT id, explanation, archived, version, answered_at, revoked_at, rule_key{', narrowed' if auto else ''}"
+        " FROM fin_explain_rules"
         f" WHERE rule_key IN (:k, :before) ORDER BY id{lock}").columns(**_TIMES), {"k": key, "before": before})).all()
     acting = [r for r in rows if not r.archived]
     live = next((r for r in acting if r.rule_key == key), None)
@@ -209,8 +211,8 @@ async def _add_answer(s, name: str, words: str, direction: str | None, currency:
     for row in replaced:
         await s.execute(text("UPDATE fin_explain_rules SET archived = true WHERE id = :i"), {"i": row.id})
     more = {"op_type": op_type} if op_type else {}
-    if await auto_journal.ready(s):
-        more["auto_from"] = utc_naive_now()
+    if auto:  # решение владельца «только для счёта ответа» новая версия правила сохраняет
+        more.update(auto_from=utc_naive_now(), narrowed=bool(live and live.narrowed))
     names, values = ("".join(f", {mark}{name}" for name in more) for mark in ("", ":"))
     ident = await s.scalar(text(
         "INSERT INTO fin_explain_rules (pattern, explanation, direction, currency, archived, created_at, exact,"
@@ -415,10 +417,10 @@ def _applies(rule: OwnerRule, tx: Tx) -> bool:
 
 
 def _decide(tx: Tx, others: list[Tx], owner_rules: list[OwnerRule], confirmed: frozenset[frozenset[int]],
-            auto: bool, refused: set[int]) -> Explained | None:
+            auto: bool, refused: set[int], revoked: list[OwnerRule]) -> Explained | None:
     """Что записать об операции. Правило из ответа — только при журнале 139, позже ответа и без отказа владельца;
     иначе ничего: более слабое правило по подстроке такую операцию тоже не объясняет."""
-    found = explain(tx, others, owner_rules, confirmed)
+    found = explain(tx, others, owner_rules, confirmed, revoked, refused)
     learned = {f"owner_rule:{r.id}": r for r in owner_rules if r.source_ref}
     if found is None or found.rule not in learned:
         return found
@@ -459,6 +461,7 @@ async def run_rules(refs: RefsProvider, limit: int = 100, confirmed: frozenset[f
     owner_rules = await rules()
     if not owner_rules and not confirmed:
         return 0
+    gone = await revoked()  # после действующих: отзыв между чтениями виден хотя бы в одном из них
     async with get_session() as s:
         columns = {"at": DateTime(timezone=True)}
         todo = (await s.execute(
@@ -473,7 +476,7 @@ async def run_rules(refs: RefsProvider, limit: int = 100, confirmed: frozenset[f
     others = [_tx(r) for r in pool]
     created = 0
     for row in todo:
-        found = _decide(_tx(row), others, owner_rules, confirmed, auto, refused)
+        found = _decide(_tx(row), others, owner_rules, confirmed, auto, refused, gone)
         if found and await _save(row.id, found, await refs(), run_id):  # контур перечитывается перед каждой записью
             created += 1
     return created
@@ -487,6 +490,7 @@ async def apply_rules_to(tx_id: int, refs: set[str], run_id: str | None = None) 
     owner_rules = [r for r in await rules() if r.source_ref]
     if not owner_rules:
         return False
+    gone = await revoked()
     async with get_session() as s:
         if not await auto_journal.ready(s):
             return False
@@ -497,7 +501,7 @@ async def apply_rules_to(tx_id: int, refs: set[str], run_id: str | None = None) 
         if row is None:
             return False
         refused = await auto_journal.refused(s, [tx_id])
-    found = _decide(_tx(row), [], owner_rules, frozenset(), True, refused)
+    found = _decide(_tx(row), [], owner_rules, frozenset(), True, refused, gone)
     return found is not None and await _save(tx_id, found, refs, run_id or uuid4().hex)
 
 
