@@ -24,6 +24,7 @@ from vera_shared.office.executors.broker_progress import (
 )
 from vera_shared.office.executors.broker_returns import Rework
 from vera_shared.office.executors.broker_usage import add_usage
+from vera_shared.room.ci_wait import CiCheck
 
 #: completed — не done: ветка и PR ждут проверки получателем запроса на выпуск, слияние — отдельный шаг
 RELEASE_STATUS = {"completed": "blocked", "mismatch": "blocked"}
@@ -90,6 +91,7 @@ class ActiveRun:
     pr: PullRequest | None = None
     release_request: str | None = None
     release_to: str | None = None
+    ci: CiCheck | None = None  # полный CI сданного PR: запрос на выпуск ждёт его
     request: BrokerRunRequest | None = None  # точный запрос: его повтор возвращает тот же прогон
     stale: str | None = None  # card_taken или card_changed: итог прогона карточке уже не нужен
     catch_up: bool = False  # подхвачен после перезапуска: прошлые события в карточку не пишутся

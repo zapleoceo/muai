@@ -45,7 +45,7 @@ def awaited_cards(row: RoomTaskRow) -> set[str]:
     return marked if marked <= set(row.depends_on or []) - {row.task_id} else set()
 
 
-async def _wait_events(s: AsyncSession, rows: list[RoomTaskRow]) -> dict[str, RoomTaskEventRow]:
+async def wait_events(s: AsyncSession, rows: list[RoomTaskRow]) -> dict[str, RoomTaskEventRow]:
     """The events that set the waits the cards of one room have now: same lease, same reason."""
     if not rows:
         return {}
@@ -57,7 +57,7 @@ async def _wait_events(s: AsyncSession, rows: list[RoomTaskRow]) -> dict[str, Ro
 
 
 async def _wait_event(s: AsyncSession, row: RoomTaskRow) -> RoomTaskEventRow | None:
-    return (await _wait_events(s, [row])).get(row.task_id)
+    return (await wait_events(s, [row])).get(row.task_id)
 
 
 async def awaited_finished(s: AsyncSession, row: RoomTaskRow) -> bool:
@@ -91,7 +91,7 @@ async def awaited_answered(s: AsyncSession, row: RoomTaskRow) -> bool:
 
 async def awaited_checks(s: AsyncSession, rows: list[RoomTaskRow]) -> dict[str, CiCheck]:
     """The checks that the server tied to the waits the cards of one room have now."""
-    return {key: CiCheck(**stored) for key, wait in (await _wait_events(s, rows)).items()
+    return {key: CiCheck(**stored) for key, wait in (await wait_events(s, rows)).items()
             if (stored := (wait.data or {}).get("ci"))}
 
 

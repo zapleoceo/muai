@@ -13,6 +13,7 @@ from collections.abc import Callable
 
 from vera_shared.office.executors.broker_access import WorkspaceChecks
 from vera_shared.office.executors.broker_adapter import BrokerExecutor
+from vera_shared.office.executors.broker_ci import CiWatch
 from vera_shared.office.executors.broker_config import configured_access, configured_workers
 from vera_shared.office.executors.broker_evidence import WorkspaceEvidenceSink
 from vera_shared.office.executors.broker_port import BrokerJobs
@@ -35,6 +36,7 @@ class BrokerExecutors:
         self._prove = access is None and not isinstance(self._access, NoVerifiedAccess)
         self._broker: BrokerJobs | None = None
         self.executors: dict[str, BrokerExecutor] = {}
+        self._ci = CiWatch()
         #: OFFICE_BROKER_AUTOSCALE и его настройки читаются здесь: ошибка роняет старт
         self.board = board if board is not None else ScaleBoard()
 
@@ -66,6 +68,11 @@ class BrokerExecutors:
                 raise
             except Exception as exc:
                 log.warning("broker executor %s: tick failed (%s)", principal, type(exc).__name__)
+        if self.executors:
+            try:
+                await self._ci.poke()
+            except Exception as exc:
+                log.warning("CI of handed in cards: %s", type(exc).__name__)
 
     async def stop(self) -> None:
         executors, self.executors = self.executors, {}

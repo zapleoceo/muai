@@ -18,6 +18,7 @@ from vera_shared.office.executors.broker_alerts import alert_stopped
 from vera_shared.office.executors.broker_check import unclear
 from vera_shared.office.executors.broker_config import PROVIDERS, BrokerWorker
 from vera_shared.office.executors.broker_continue import continue_previous
+from vera_shared.office.executors.broker_continue_lost import without_session
 from vera_shared.office.executors.broker_faults import (
     FAULT_LIMIT,
     SUBMIT_DENIED,
@@ -168,6 +169,9 @@ async def _place(who: LeaseHolder, w: BrokerWorker, broker: BrokerJobs, run: Act
     try:
         return await broker.submit(req)
     except BrokerRefused as exc:
+        if exc.no_run and run.resumed and exc.code != "busy":
+            await without_session(who, run)
+            return await _place(who, w, broker, run, replace(req, session_id=None), again)
         if again or exc.code != "not_allowed" or run.pick is None or req.model == w.model:
             raise
     run.pick = replace(run.pick, launched=w.model, why=NOT_ALLOWED)
@@ -227,7 +231,8 @@ async def submit_run(who: LeaseHolder, w: BrokerWorker, broker: BrokerJobs, task
             idempotency_key=run.key, model=run.pick.launched,
             publish_message=publish_message(task.task_id),
             base_branch=run.rework.branch if run.rework else None,
-            base_sha=run.rework.sha if run.rework else None)
+            base_sha=run.rework.sha if run.rework else None,
+            session_id=run.rework.session if run.rework and run.rework.author == w.principal else None)
         if prior is not None and (not own or _stale(prior)):
             placed = True
             run.request, run.rework = run.request or req, prior.rework

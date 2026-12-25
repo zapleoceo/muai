@@ -8,6 +8,8 @@ from vera_shared.office.dispatch import retry_repo
 from vera_shared.office.executors.broker_returns import record_return
 from vera_shared.office.executors.broker_run_state import ActiveRun, LeaseHolder
 from vera_shared.room import task_lifecycle, task_progress
+from vera_shared.room.ci_hand_in import HandIn
+from vera_shared.room.ci_wait import CiCheck
 from vera_shared.room.owner_block import OwnerBlock
 from vera_shared.room.task_errors import StaleLease, TaskBusy, TaskNotFound
 from vera_shared.room.task_lease import held_row
@@ -33,23 +35,27 @@ async def _mark_temporary(who: LeaseHolder, run: ActiveRun, code: str) -> None:
 
 
 async def release_run(who: LeaseHolder, run: ActiveRun, status: str, note: str,
-                      temporary: str | None = None, *, review: str | None = None) -> None:
+                      temporary: str | None = None, *, review: str | None = None,
+                      ci: tuple[CiCheck, HandIn] | None = None) -> bool:
     """temporary — код временной причины (retry_repo.TEMPORARY): карточку предложат снова.
-    review — PR сдан: карточка ждёт проверки, а не помощи."""
+    review — PR сдан: карточка ждёт проверки, а не помощи. ci — и сначала его полного CI;
+    True — это ожидание началось."""
     if temporary in retry_repo.TEMPORARY:
         await _mark_temporary(who, run, temporary)
 
-    async def release(as_status: str) -> None:
-        await task_lifecycle.release(room=run.room, task_id=run.task_id, agent=who.principal,
+    async def release(as_status: str) -> bool:
+        held = as_status == "blocked"
+        row = await task_lifecycle.release(room=run.room, task_id=run.task_id, agent=who.principal,
                                      fencing_token=run.fencing, status=as_status, note=note,
                                      instance=who.instance,
-                                     review=review if as_status == "blocked" else None)
+                                     review=review if held else None, ci=ci if held else None)
+        return held and ci is not None and row["waiting_reason"] is not None
     try:
-        await release(status)
+        return await release(status)
     except OwnerBlock:  # карточка ждёт владельца: open запрещён, и повтор ничего не изменит
-        await release("blocked")
+        return await release("blocked")
     except TaskBusy:  # заверенная карточка: можно только open, автоподбор её не выдаёт
-        await release("open")
+        return await release("open")
 
 
 async def lease_held(who: LeaseHolder, run: ActiveRun) -> bool:
