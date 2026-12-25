@@ -98,18 +98,20 @@ def stop_watcher(folder: Path) -> bool:
     """Просит наблюдателя выйти и ждёт этого. True: он работал."""
     if not folder.is_dir():
         return False
-    ran, until = False, time.monotonic() + STOP_S
+    if lock := only_one(folder):
+        lock.close()
+        return False
+    until = time.monotonic() + STOP_S
     (folder / STOP).touch()
     try:
         while (lock := only_one(folder)) is None:
-            ran = True
             if time.monotonic() > until:
                 raise SystemExit(f"Наблюдатель не остановился за {STOP_S} с, повторите команду")
             time.sleep(0.2)
         lock.close()
     finally:
         (folder / STOP).unlink(missing_ok=True)
-    return ran
+    return True
 
 
 def codex_homes(extra: list[str]) -> list[Path]:
