@@ -79,6 +79,7 @@ async def test_balance_accounts_and_calendar(served, chromium, monkeypatch, hous
         view = browser.window(page, "finance").locator(".fin-page")
         accounts = view.get_by_role("region", name="Счета", exact=True)
         await accounts.wait_for()
+        await page.wait_for_load_state("networkidle")  # догрузка источников перерисовывает экран
         order = await view.locator(":scope > section, :scope > .fin-card").evaluate_all(
             "nodes => nodes.map(n => n.getAttribute('aria-label')).filter(Boolean)")
         assert [o for o in order if o != "Подсказка"] == [
