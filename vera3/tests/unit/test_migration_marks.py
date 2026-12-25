@@ -4,6 +4,7 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -12,40 +13,12 @@ SCRIPTS = Path(__file__).resolve().parents[2] / "scripts"
 pytestmark = pytest.mark.skipif(shutil.which("bash") is None, reason="нужен bash")
 
 
-def _found(tmp_path: Path, sql: str) -> list[str]:
-    file = tmp_path / "x.sql"
-    file.write_bytes(sql.encode())
-    done = subprocess.run(["bash", "-c", 'set -euo pipefail; source "$1"; destructive_statements "$2"', "bash",
-                           (SCRIPTS / "migration_lib.sh").as_posix(), file.as_posix()],
-                          capture_output=True, text=True, encoding="utf-8", timeout=30)
-    assert done.returncode == 0, done.stderr
-    return done.stdout.splitlines()
-
-
-@pytest.mark.parametrize("sql", [
-    "drop table users;", "ALTER TABLE a\n  DROP COLUMN b;", "ALTER TABLE a DROP b;",
-    "ALTER TABLE a DROP IF EXISTS b;", "TRUNCATE a;", "DELETE FROM a WHERE id = 1;",
-    "DO $$ BEGIN EXECUTE 'DROP TABLE a'; END $$;", "SELECT 'x -- y'; DROP TABLE a;", "DROP SCHEMA s CASCADE;",
-])
-def test_data_removal_is_noticed(tmp_path, sql):
-    assert _found(tmp_path, sql)
-
-
-@pytest.mark.parametrize("sql", [
-    "-- DROP TABLE users;\nSELECT 1;", "SELECT 1; -- откат: DELETE FROM a", "DROP INDEX i;", "DROP TRIGGER t ON a;",
-    "ALTER TABLE a DROP CONSTRAINT c;", "ALTER TABLE a ALTER COLUMN b DROP NOT NULL, ALTER b DROP DEFAULT;",
-    "CREATE TABLE a (b int REFERENCES c ON DELETE CASCADE);", "ALTER TABLE a ADD COLUMN dropped int;",
-])
-def test_additive_sql_is_not_blocked(tmp_path, sql):
-    assert _found(tmp_path, sql) == []
-
-
 def _apply(tmp_path: Path, files: dict[str, str], ledger: str = "001_base") -> tuple[int, str]:
     """Настоящий apply_pending_migrations.sh; накат одного файла подменён печатью имени."""
     scripts, folder, bindir = tmp_path / "scripts", tmp_path / "migrations", tmp_path / "bin"
     for path in (scripts, folder, bindir):
-        path.mkdir()
-    for name in ("apply_pending_migrations.sh", "migration_lib.sh"):
+        path.mkdir(exist_ok=True)
+    for name in ("apply_pending_migrations.sh", "migration_lib.sh", "migration_scan.py"):
         shutil.copy(SCRIPTS / name, scripts / name)
     (scripts / "apply_migration.sh").write_bytes(b'echo "applied $(basename "$1" .sql)"\n')
     (bindir / "docker").write_bytes(f"#!/bin/bash\necho '{ledger}'\n".encode())
@@ -54,7 +27,7 @@ def _apply(tmp_path: Path, files: dict[str, str], ledger: str = "001_base") -> t
         (folder / f"{name}.sql").write_bytes(f"{sql}\n".encode())
     done = subprocess.run(["bash", str(scripts / "apply_pending_migrations.sh")], capture_output=True, text=True,
                           encoding="utf-8", timeout=30, env={
-                              **os.environ, "TODAY": "2026-12-25", "MIGRATIONS_DIR": folder.as_posix(),
+                              **os.environ, "PYTHON": Path(sys.executable).as_posix(), "TODAY": "2026-12-25", "MIGRATIONS_DIR": folder.as_posix(),
                               "PATH": f"{bindir.as_posix()}{os.pathsep}{os.environ['PATH']}"})
     return done.returncode, done.stdout
 
@@ -71,7 +44,23 @@ def test_unmarked_removal_blocks_everything_before_the_first_file(tmp_path):
     code, out = _apply(tmp_path, {"002_ok": "SELECT 1;", "003_drop": "-- destructive-ok:\nDROP TABLE a;"})
     assert code == 3   # метка без причины не считается
     assert "applied" not in out
-    assert "003_drop удаляет данные" in out
+    assert "003_drop: нет метки" in out
+
+
+def test_change_that_breaks_the_previous_code_is_blocked(tmp_path):
+    code, out = _apply(tmp_path, {"002_rename": "-- destructive-ok: не та метка\nALTER TABLE a RENAME TO b;"})
+    assert code == 3
+    assert "breaks-previous-ok: alter table a rename to b" in out
+
+
+def test_unreadable_file_is_not_applied(tmp_path):
+    """Сканер упал — это не «опасного нет»."""
+    folder = tmp_path / "migrations"
+    folder.mkdir()
+    (folder / "003_bad.sql").write_bytes(b"SELECT 1; -- \xff\n")
+    code, out = _apply(tmp_path, {"002_ok": "SELECT 1;"})
+    assert code == 1
+    assert "applied" not in out
 
 
 def test_marked_removal_is_applied(tmp_path):

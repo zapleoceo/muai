@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Метки в файлах миграций. Подключается check_migrations.sh, apply_pending_migrations.sh и release_train.sh.
 #   -- deferred-until: ГГГГ-ММ-ДД    накат отложен до этой даты включительно (UTC)
-#   -- destructive-ok: причина       удаление намеренное, выкладке можно накатить самой
+#   -- destructive-ok: причина       удаление данных намеренное
+#   -- breaks-previous-ok: причина   прошлая версия кода переживёт переименование, смену типа, NOT NULL
 
 # Истина, если отсрочка есть и ещё не прошла.
 deferred_until() {
@@ -12,21 +13,10 @@ deferred_until() {
     [[ ! "$today" > "$until" ]]
 }
 
-destructive_allowed() {
-    grep -qE '^-- destructive-ok: *[^[:space:]]' "$1"
-}
-
-# Печатает разрушающие команды файла по одной на строку; пусто, если их нет.
-# Комментарий срезается только там, где до него нет кавычки: лишняя остановка дешевле
-# пропущенного удаления. Текст внутри строк и функций тоже считается: EXECUTE 'DROP TABLE …'.
-destructive_statements() {
-    local flat
-    flat=$(sed "s/^\([^']*\)--.*\$/\1/" "$1" | tr '\r\n\t' '   ' | tr -s ' ')
-    {
-        grep -oiE '\b(DROP (TABLE|COLUMN|SCHEMA|DATABASE|MATERIALIZED VIEW|OWNED)|TRUNCATE|DELETE FROM)\b[^;]{0,60}' <<< "$flat" || true
-        # Слово COLUMN в ALTER TABLE … DROP необязательно.
-        { grep -oiE '\bALTER TABLE [^;]*' <<< "$flat" || true; } \
-            | { grep -oiE '\bDROP [a-z_"]+( [a-z_"]+)*' || true; } \
-            | { grep -viE '^DROP (COLUMN|TABLE|CONSTRAINT|NOT NULL|DEFAULT|EXPRESSION|IDENTITY)\b' || true; }
-    }
+# Команды, которым нужна метка автора, а её нет: «метка: команда» по одной на строку.
+# Ненулевой код — файл не разобран, накатывать нельзя.
+unmarked_statements() {
+    local lines
+    lines=$("${PYTHON:-python3}" "$(dirname "${BASH_SOURCE[0]}")/migration_scan.py" "$1") || return $?
+    tr -d '\r' <<< "$lines"
 }

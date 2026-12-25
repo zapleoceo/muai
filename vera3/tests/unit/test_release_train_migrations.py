@@ -4,6 +4,7 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -38,7 +39,7 @@ def _train(tmp_path: Path, files: dict[str, str]) -> subprocess.CompletedProcess
              for key, value in (("NAME", "CI"), ("EMAIL", "ci@example.test"))}
     return subprocess.run(["bash", str(SCRIPT), f"7:{sha}"], cwd=work, capture_output=True, text=True,
                           encoding="utf-8", timeout=60, env={
-                              **os.environ, **names, "TRAIN_DRY_RUN": "1", "TODAY": "2026-12-25",
+                              **os.environ, **names, "PYTHON": Path(sys.executable).as_posix(), "TRAIN_DRY_RUN": "1", "TODAY": "2026-12-25",
                               "PATH": f"{bindir.as_posix()}{os.pathsep}{os.environ['PATH']}"})
 
 

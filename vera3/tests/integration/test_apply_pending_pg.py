@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import os
 import shutil
+import sys
 from pathlib import Path
 
 import pytest
@@ -47,7 +48,8 @@ async def dsn():
 
 async def _run(root: Path, dsn: str) -> tuple[int, str]:
     env = {**os.environ, "PATH": f"{(root / 'bin').as_posix()}{os.pathsep}{os.environ['PATH']}",
-           "MIGRATION_LOCK_TIMEOUT": "300ms"}
+           "MIGRATION_LOCK_TIMEOUT": "300ms",
+           "PYTHON": Path(sys.executable).as_posix(), "DEPLOY_LOG_DIR": (root / "logs").as_posix()}
     proc = await asyncio.create_subprocess_exec(
         "bash", str(root / "scripts" / "apply_pending_migrations.sh"), env=env,
         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
@@ -55,18 +57,18 @@ async def _run(root: Path, dsn: str) -> tuple[int, str]:
     return proc.returncode, out.decode("utf-8", "replace")
 
 
-def _tree(root: Path, dsn: str) -> None:
+def _tree(root: Path, dsn: str, files: dict[str, str] | None = None) -> None:
     for name in ("scripts", "bin", "infra/migrations"):
         (root / name).mkdir(parents=True)
-    for name in ("apply_pending_migrations.sh", "apply_migration.sh", "migration_lib.sh"):
+    for name in ("apply_pending_migrations.sh", "apply_migration.sh", "migration_lib.sh", "migration_scan.py", "private_log.sh"):
         shutil.copy(SCRIPTS / name, root / "scripts" / name)
     # docker exec [-i] vera3-postgres psql -U vera -d vera …: адрес контейнера отбрасываем.
     stub = ('#!/bin/bash\nwhile [ "$1" != "-d" ]; do shift; done; shift 2\n'
             f'exec "{Path(PSQL or "psql").as_posix()}" -X -d "{dsn}" "$@"\n')
     (root / "bin" / "docker").write_bytes(stub.encode())
     (root / "bin" / "docker").chmod(0o755)
-    for name, sql in {"001_base": "SELECT 1/0;", "002_table": "CREATE TABLE added (id int);",
-                      "003_busy": "ALTER TABLE busy ADD COLUMN note text;", "004_last": "CREATE TABLE last (id int);"}.items():
+    for name, sql in (files or {"001_base": "SELECT 1/0;", "002_table": "CREATE TABLE added (id int);",
+                      "003_busy": "ALTER TABLE busy ADD COLUMN note text;", "004_last": "CREATE TABLE last (id int);"}).items():
         (root / "infra/migrations" / f"{name}.sql").write_bytes(f"{sql}\n".encode())
 
 
@@ -94,3 +96,34 @@ async def test_pending_stop_on_a_locked_table_and_finish_later(dsn, tmp_path):
     finally:
         await writer.close()
         await db.close()
+
+
+SECRET = "zapiska-4417"
+
+
+@pytest.mark.parametrize(("sql", "state"), [
+    ("CREATE UNIQUE INDEX ux ON private (note);", "23505"),
+    ("ALTER TABLE private ADD CONSTRAINT short CHECK (length(note) < 3);", "23514"),
+    ("SELECT note FROM private; SELECT 1/0;", "22012"),
+    ("DO $$ DECLARE n text; BEGIN SELECT note INTO n FROM private LIMIT 1; RAISE WARNING 'w %', n;"
+     " RAISE EXCEPTION 'e %', n; END $$;", "P0001"),
+    ("SELECT note::int FROM private;", "22P02"),
+    ("SELECT note FROM private;", None),
+])
+async def test_no_row_value_reaches_the_public_log(dsn, tmp_path, sql, state):
+    import asyncpg
+
+    _tree(tmp_path, dsn, {"001_base": "SELECT 1;", "002_rows": sql})
+    db = await asyncpg.connect(dsn)
+    await db.execute(f"CREATE TABLE private (note text); INSERT INTO private VALUES ('{SECRET}'), ('{SECRET}')")
+    await db.close()
+    code, out = await _run(tmp_path, dsn)
+    assert SECRET not in out
+    assert code == (1 if state else 0), out
+    [log] = (tmp_path / "logs").iterdir()
+    assert SECRET in log.read_text(encoding="utf-8")   # для разбора на сервере текст сохранён
+    if state:
+        assert f"002_rows, код {state}" in out
+        assert log.name in out
+    if os.name != "nt":
+        assert (log.stat().st_mode & 0o777, log.parent.stat().st_mode & 0o777) == (0o600, 0o700)

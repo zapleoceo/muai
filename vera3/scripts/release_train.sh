@@ -73,14 +73,14 @@ while IFS= read -r file; do
   path="$(git rev-parse --show-toplevel)/$file"
   if deferred_until "$path"; then
     DEFERRED="$DEFERRED"$'\n'"- $file"
-  elif [ -n "$(destructive_statements "$path")" ] && ! destructive_allowed "$path"; then
-    BLOCKED="$BLOCKED"$'\n'"- $file"
+  elif ! found="$(unmarked_statements "$path")" || [ -n "$found" ]; then
+    BLOCKED="$BLOCKED"$'\n'"- $file"$'\n'"${found:-файл не разобран}"
   else
     AUTO="$AUTO"$'\n'"- $file"
   fi
 done <<< "$MIGRATIONS"
 if [ -n "$BLOCKED" ]; then
-  echo "Удаляют данные без метки «-- destructive-ok: причина», выкладка на них остановится. Пакет не собран:$BLOCKED"
+  echo "Командам нужна метка «-- destructive-ok: причина» или «-- breaks-previous-ok: причина», иначе выкладка остановится. Пакет не собран:$BLOCKED"
   exit 1
 fi
 if [ -n "$AUTO" ]; then

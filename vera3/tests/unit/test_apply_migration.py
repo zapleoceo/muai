@@ -1,4 +1,4 @@
-"""apply_migration.sh не записывает в учёт миграцию, оставившую INVALID-индекс.
+"""apply_migration.sh и INVALID-индексы: свой перестраивает, чужой останавливает накат до начала.
 
 CREATE INDEX CONCURRENTLY, прерванный снаружи, оставляет невалидный индекс, а
 повторный накат с IF NOT EXISTS его молча пропускает. Без проверки такая
@@ -10,6 +10,7 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -19,18 +20,22 @@ SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "apply_migration.sh"
 pytestmark = pytest.mark.skipif(shutil.which("bash") is None, reason="нужен bash")
 
 
-def _run(tmp_path: Path, *, invalid: str) -> tuple[int, str]:
+def _run(tmp_path: Path, *, invalid: str, heals: bool = True) -> tuple[subprocess.CompletedProcess[str], str]:
     bindir = tmp_path / "bin"
     bindir.mkdir()
     log = tmp_path / "sql.log"
+    log.touch()
+    (tmp_path / "invalid").write_bytes(invalid.encode())
+    drop = f': > "{(tmp_path / "invalid").as_posix()}"' if heals else ":"
     stub = f"""#!/bin/bash
 q="${{@: -1}}"
-echo "$q" >> "{log.as_posix()}"
 case "$q" in
   *to_regclass*) echo t ;;
   *"FROM schema_migrations WHERE version"*) echo f ;;
-  *indisvalid*) printf '%s' "{invalid}" ;;
-  *) cat >/dev/null 2>&1 || true ;;
+  *indisvalid*) cat "{(tmp_path / "invalid").as_posix()}" ;;
+  *"DROP INDEX"*) echo "$q" >> "{log.as_posix()}"; {drop} ;;
+  *INSERT*) echo "$q" >> "{log.as_posix()}" ;;
+  *) echo "FILE $(cat)" >> "{log.as_posix()}"; echo "строка таблицы" ;;
 esac
 exit 0
 """
@@ -39,24 +44,38 @@ exit 0
     mig = tmp_path / "029_usage_log_created_at_index.sql"
     mig.write_text("CREATE INDEX CONCURRENTLY IF NOT EXISTS ix_usage_created_at ON usage_log (created_at);\n",
                    encoding="utf-8")
-    env = dict(os.environ)
-    env["PATH"] = f"{bindir.as_posix()}{os.pathsep}{env['PATH']}"
-    done = subprocess.run(["bash", str(SCRIPT), str(mig)], capture_output=True,
+    env = {**os.environ, "PYTHON": Path(sys.executable).as_posix(), "DEPLOY_LOG_DIR": (tmp_path / "logs").as_posix(),
+           "PATH": f"{bindir.as_posix()}{os.pathsep}{os.environ['PATH']}"}
+    done = subprocess.run(["bash", str(SCRIPT), str(mig)], capture_output=True, encoding="utf-8",
                           text=True, env=env, timeout=60)
-    recorded = log.exists() and "INSERT INTO schema_migrations" in log.read_text(encoding="utf-8")
-    return done.returncode, "recorded" if recorded else "not-recorded"
+    assert "строка таблицы" not in done.stdout + done.stderr
+    return done, log.read_text(encoding="utf-8")
 
 
-def test_invalid_index_blocks_recording(tmp_path):
-    code, state = _run(tmp_path, invalid="ix_usage_created_at")
-    assert code == 1
-    assert state == "not-recorded"
+def test_own_unfinished_index_is_dropped_before_the_retry(tmp_path):
+    done, sql = _run(tmp_path, invalid="ix_usage_created_at")
+    assert done.returncode == 0, done.stderr
+    assert sql.index("DROP INDEX CONCURRENTLY") < sql.index("FILE") < sql.index("INSERT INTO schema_migrations")
+    assert "SET lock_timeout = '5min'" in sql[sql.index("FILE"):]
+
+
+def test_index_left_invalid_is_not_recorded(tmp_path):
+    done, sql = _run(tmp_path, invalid="ix_usage_created_at", heals=False)
+    assert done.returncode == 1
+    assert "INSERT" not in sql
+
+
+def test_foreign_invalid_index_stops_before_the_file_runs(tmp_path):
+    done, sql = _run(tmp_path, invalid="ix_foreign")
+    assert done.returncode == 1
+    assert "ix_foreign" in done.stderr
+    assert sql == ""
 
 
 def test_clean_run_is_recorded(tmp_path):
-    code, state = _run(tmp_path, invalid="")
-    assert code == 0
-    assert state == "recorded"
+    done, sql = _run(tmp_path, invalid="")
+    assert done.returncode == 0
+    assert "INSERT INTO schema_migrations" in sql
 
 
 def test_file_under_a_temporary_name_is_refused(tmp_path):
