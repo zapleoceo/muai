@@ -18,12 +18,13 @@ from typing import Any
 
 from telethon.extensions import BinaryReader
 from vera_shared.crypto import decrypt, encrypt
+from vera_shared.db.faults import Fault, fault_of
 
 log = logging.getLogger("tg")
 
 RETRY_FIRST_S = 5.0
 RETRY_MAX_S = 900.0
-#: Both limits must pass: a long outage alone or a few quick failures alone are no reason.
+#: Both limits must pass, and a database outage spends no attempt, however long it lasts.
 GIVE_UP_AFTER_S = 3 * 86400.0
 GIVE_UP_ATTEMPTS = 10
 STUCK = "stuck"
@@ -45,7 +46,8 @@ class _Waiting:
     path: Path
     message: Any = None
     on_disk: bool = True
-    attempts: int = 0
+    waits: int = 0
+    attempts: int = 0   # without database outages
     due: float = 0.0
 
 
@@ -126,10 +128,11 @@ class MessageSpool:
                 if item.path.exists():  # a message kept in memory only may have no folder at all
                     item.path.unlink(missing_ok=True)
             except Exception as exc:  # noqa: BLE001 — one message must not hold the others
-                item.attempts += 1
-                item.due = monotonic() + min(RETRY_MAX_S, RETRY_FIRST_S * 2 ** min(item.attempts, 10))
+                item.waits += 1
+                item.attempts += fault_of(exc) is not Fault.OUTAGE
+                item.due = monotonic() + min(RETRY_MAX_S, RETRY_FIRST_S * 2 ** min(item.waits, 10))
                 log.warning("Telegram message still not saved, attempt %d (%s)",
-                            item.attempts, type(exc).__name__)
+                            item.waits, type(exc).__name__)
                 self._give_up(name, item, exc)
                 continue
             if self._waiting.get(name) is item:
