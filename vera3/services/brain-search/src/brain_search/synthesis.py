@@ -12,7 +12,8 @@ from vera_shared.hub.connector_reads import Observation, read_context
 from vera_shared.llm.client import LLMCallFailed, chat_async
 from vera_shared.llm.templates_search import TEMPLATES
 from vera_shared.memory.model import memory_chat
-from vera_shared.redact_view import redact_fields, redact_tree, redact_view
+from vera_shared.redact_cut import mask_then_cut
+from vera_shared.redact_view import redact_tree, redact_view
 
 from brain_search.agent import run_agent
 from brain_search.authorship import author_tag
@@ -108,24 +109,17 @@ def build_context(results: list[SearchResult], by_id: dict[int, Candidate],
             f"[event:{r.event_id} | {r.occurred_at[:16]} UTC | {r.source} | "
             f"{r.source_url or 'original link unavailable'}"
             f"{' | ' + tag if tag else ''}] "
-            f"{redact_view(evidence_excerpt(c.content_text, limit, terms))}")
+            f"{mask_then_cut(c.content_text, lambda text: evidence_excerpt(text, limit, terms))}")
     return "\n\n".join(blocks) if blocks else "(нет данных)"
-
-
-_PREVIEW = frozenset({"content_preview"})
-
-
-def _redacted(r: SearchResult) -> SearchResult:
-    return r.model_copy(update=redact_fields(r.model_dump(include=_PREVIEW), text_keys=_PREVIEW))
 
 
 def ranked_results(rows, q_vec, acc_words: list[str] | None, limit: int,
                    *, recency: float = 0.0,
                    focus: frozenset[int] = frozenset()) -> list[SearchResult]:
     """Скоринг и первые `limit`, превью без секретов: общее у синтеза и `retrieve_only`."""
-    return [_redacted(SearchResult(score=score, **info))
+    return [SearchResult(score=score, **info)
             for score, info in score_rows(rows, q_vec, acc_words or [], recency=recency,
-                                         focus=focus)[:limit]]
+                                         focus=focus, limit=limit)]
 
 
 async def answer(

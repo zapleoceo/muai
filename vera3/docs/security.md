@@ -241,8 +241,37 @@ hide a secret column name require the value to match a text pattern.
 Выбор полей записи — один помощник `redact_fields(obj, text_keys, tree_keys)` в
 `redact_view.py`: возвращает копию, строки из `text_keys` проходят `redact_view`,
 не-`None` значения из `tree_keys` — `redact_tree`, остальные ключи байт в байт. Им
-пользуются `redact_event_row` (дашборд), `_redact_search` (gateway `/v1/search`),
-`room_redact.py` (комната) и `_redacted` в brain-search `synthesis.py`.
+пользуются `redact_event_row` (дашборд), `_redact_search` (gateway `/v1/search`) и
+`room_redact.py` (комната). Превью brain-search `content_preview` собирает `score_rows`
+через `mask_then_cut` (ниже), отдельной обёртки в `synthesis.py` больше нет.
+
+### Маска, потом вырезка (`redact_cut.py`)
+
+Обрезка до маски оставляет половину ключа: разрез рвёт секрет, обрубок
+(`ghp_` и восемь знаков) короче шаблона и проходит как обычный текст. Поэтому
+выдержка, которую увидят агент, модель или комната, режется одной функцией
+`mask_then_cut(text, cut, mask=redact_view)`: весь текст через маску, затем `cut` —
+число знаков или своя вырезка (`evidence_excerpt`, «одна строка и N знаков»).
+`mask_window(text, start, end, radius)` — окно вокруг найденного места: позиции
+переводятся в маскированный текст по длине маскированного префикса, режется уже
+маскированный текст. Для текста комнаты передают `mask=redact_secrets`.
+
+Где: brain-search `build_context`, превью `search_events` и текст ошибки инструмента
+(`agent_tools.py`), `score_rows` (сначала первые `limit`, потом маска и вырезка
+только у них), отрывок `/context/transaction` (`tx_match._excerpt`); отрывок
+денежного факта (`money/facts.py`); MCP `get_event`, `room_inbox_event` и его
+прежние сообщения диалога (`events/dialog.py` отдаёт текст целиком, без `substr`
+в SQL); образцы сообщений досье (`dedup_read.py`, `dossiers.py`); `_short` в
+`broker_errors.py`; лог `save_event` бота; выдержка предложения `hide_event`
+(`journal/proposals.py`). Тест `test_mask_then_cut.py` разбирает исходники
+`services/` и `shared/` и падает, если `redact_view`, `redact_secrets` или
+`redact_passwords` получают уже обрезанный текст (срез `[:N]`/`[-N:]` или
+`evidence_excerpt`/`llm_excerpt`/`clip`/`substr` внутри аргумента).
+
+Не менялись: текст, который служит только для решений и никому не показывается
+(кандидаты чеков `finance/receipts.py`, разбор входящих `inbox/revisits.py` и
+`inbox/routing_gate.py`), и выдержка основания обязательства
+(`obligations_api.py`): её записывает только запрос владельца, читающего её кода нет.
 
 Почему движков три, а не один: `redact.py` (`redact_secrets`) — агрессивный, для
 текста, который читают другие агенты (комната, распознанная речь): режет длинные
