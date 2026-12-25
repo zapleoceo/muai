@@ -108,7 +108,8 @@ def test_the_deploy_does_not_wait_for_its_own_lock(tmp_path):
 @pytest.mark.skipif(shutil.which("flock") is None, reason="нужен настоящий flock")
 def test_the_real_lock_is_shared_with_the_deploy(tmp_path):
     lock = SCRIPT.parents[1] / "infra" / "deploy_lock.sh"
-    script = 'source "$1"; take_lock; unset VERA3_DEPLOY_LOCK_HELD; bash -c \'source "$1"; take_lock\' x "$1"'
+    # exit $? в конце: без него bash подменяет себя последней командой и сам отпускает замок
+    script = 'source "$1"; take_lock; unset VERA3_DEPLOY_LOCK_HELD; bash -c \'source "$1"; take_lock\' x "$1"; exit $?'
     done = subprocess.run(["bash", "-c", script, "x", str(lock)], capture_output=True, text=True, encoding="utf-8",
                           env={**os.environ, "LOCK_FILE": str(tmp_path / "lock")}, timeout=60)
     assert done.returncode == 15, done.stdout + done.stderr

@@ -50,8 +50,6 @@ KNOWN = {
     "event_embeddings.embedding_vec": ("halfvec(1024) not null", None, "у SQLite нет halfvec, пишется прямым SQL"),
     "events.embedding_voyage_3": ("jsonb", None, "осталась от схемы до 002, код не читает"),
     "events.graphiti_episode_uuid": ("character varying(36)", None, "осталась от снятого графа Graphiti"),
-    "events.triage_next_retry_at": ("timestamp without time zone", None, "триаж пишет прямым SQL"),
-    "events.triage_retry_count": ("integer not null", None, "триаж пишет прямым SQL"),
 }
 
 COLUMNS = """
