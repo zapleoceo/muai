@@ -11,6 +11,7 @@ from fastapi import HTTPException
 from sqlalchemy.exc import SQLAlchemyError
 from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.inbox import owner_actions
+from vera_shared.inbox.alarm import undelivered_alarms
 from vera_shared.office.batch_stages import NOT_STARTED
 from vera_shared.office.intake_common import office_room
 from vera_shared.redact_view import redact_view
@@ -459,7 +460,9 @@ async def inbox(source: str, decision: str, q: str, before: str, owner: str = ""
     if "finance" in last:
         sources.append({"id": "finance", "title": "Финансы", "connected": True, "detail": "Операции Mono и Bybit личного контура",
                         "last_at": last["finance"].isoformat() + "Z", "count_24h": counts["finance"]})
-    return {"restricted_work": bool(counts["restricted"]), "clarifications": questions, "items": items, "next": cursor, "owners": dict(owners), "sources": sources, "projects": sorted(projects),
+    return {"restricted_work": bool(counts["restricted"]), "clarifications": questions,
+            "alarms": [{"event_id": str(alarm.event_id), "title": alarm.title} for alarm in await undelivered_alarms(now)],
+            "items": items, "next": cursor, "owners": dict(owners), "sources": sources, "projects": sorted(projects),
             "counts": {k: counts[k] for k in (*DECISIONS, *TASK_FILTERS, UNDECIDED)}, "sla": sla,
             "automation": {"enabled": bool(config.get("enabled")),
                            "detail": config.get("detail", "Автопостановка выключена")}}
