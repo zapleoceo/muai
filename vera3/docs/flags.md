@@ -20,6 +20,7 @@
 - Числа автомасштаба (`OFFICE_BROKER_SCALE_MAX` и соседние) проверяет `broker_scale`: с неверным числом серверные
   исполнители не стартуют.
 - `PM_ENGINE=off` останавливает PM: ТЗ ждут в очереди, запасного исполнителя у них нет. Для работы PM нужен `on`.
+- Служба `pult-worker` получает всё окружение `dashboard`: это та же программа. Отдельно в таблице она не названа.
 - `PM_ENGINE` диспетчеру не передаётся намеренно (решено 25.12.2026): на его работу он не влияет.
 
 ## Как добавить переключатель
@@ -125,6 +126,7 @@
 | `TRIAGE_PAIR_ROLES_ENABLED` | toggle | `off` | on, off | постоянный | brain-triage | Роли пар по истории переписки. |
 | `CONTEXT_CACHE` | toggle | `off` | on, off | постоянный | brain-search | Кэш контекста поиска. |
 | `AVATAR_BACKFILL_ENABLED` | toggle | `on` | on, off | постоянный | ingestor-telegram | Докачка аватаров Telegram. |
+| `PULT_LOOPS` | mode | `inproc` | inproc, service | постоянный | dashboard | Где идут фоновые циклы Пульта: в процессе экранов или в vera3-pult-worker. |
 | `CONSOLE_STUDIO_SCHEDULER` | toggle | `off` | on, off | постоянный | dashboard | Процессы Студии по расписанию. |
 | `TELEGRAM_REACT_ENABLED` | toggle | `off` | on, off | постоянный | bot-telegram, ingestor-telegram | Реакция Веры на входящие Telegram. |
 | `TELEGRAM_REACT_NOTIFY_PER_HOUR` | number | `60` | число | постоянный | bot-telegram | Уведомлений о входящих в час. |

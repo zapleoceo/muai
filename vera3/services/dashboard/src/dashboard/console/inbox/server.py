@@ -13,6 +13,7 @@ from vera_shared.inbox.sla import DECISION_SLA_MS
 
 from dashboard.console.inbox import catchup, delivery, jobs, rapid
 from dashboard.console.studio_team import state as st
+from dashboard.loops import pause
 
 log = logging.getLogger(__name__)
 
@@ -77,11 +78,11 @@ async def _worker(kind: str, wake: asyncio.Event) -> None:
                     if not await run_one(kind):
                         break
                 else:
+                    await pause(0)
                     continue
         except Exception as exc:
             log.warning("inbox worker unavailable: %s", type(exc).__name__)
-        with suppress(TimeoutError):
-            await asyncio.wait_for(wake.wait(), 1.5)
+        await pause(1.5, wake)
 
 
 async def serve() -> None:

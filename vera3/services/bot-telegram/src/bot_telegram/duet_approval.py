@@ -26,7 +26,7 @@ from vera_shared.db import duet_direct as direct
 from vera_shared.db import duet_pending as pending
 from vera_shared.db.engine import get_session
 from vera_shared.owner_mail import box
-from vera_shared.owner_mail.policy import Topic, may_send
+from vera_shared.owner_mail.policy import Topic
 from vera_shared.timeutil import utc_naive_now
 from vera_shared.voice_help.chat_echo import shown_since, visible_text
 from vera_shared.voice_help.delivery_claim import classify_send_error
@@ -160,15 +160,12 @@ async def _strike_expired(bot: Bot, owner_id: int) -> None:
 
 
 async def _show_previews(bot: Bot, owner_id: int) -> None:
-    if may_send(Topic.APPROVAL, utc_naive_now()):
-        for item in await pending.unannounced():
-            await _show_preview(bot, owner_id, item)
+    for item in await pending.unannounced():
+        await _show_preview(bot, owner_id, item)
 
 
 async def _show_directs(bot: Bot, owner_id: int) -> None:
     now = utc_naive_now()
-    if not may_send(Topic.SENT_FOR_OWNER, now):
-        return
     for item in await pending.stuck(direct.SHOWING, now):
         await _recover_direct(item, now)
     for item in await direct.unshown():
