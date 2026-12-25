@@ -5,7 +5,7 @@ import shutil
 import pytest
 import test_console_browser as browser
 from console_kit import console_app, console_token
-from dashboard.console import pages, session
+from dashboard.console import headers, mount, pages, session
 from httpx import ASGITransport, AsyncClient
 
 chromium = browser.chromium
@@ -75,3 +75,71 @@ async def test_second_opening_asks_for_no_static_at_all(served, chromium):
         assert {size for _, size in await loaded()} == {0}
     finally:
         await plain.close()
+
+
+@pytest.fixture
+def site(tmp_path, monkeypatch):
+    """Своя копия статики: её можно «выложить» заново, пока вкладка открыта."""
+    copy = tmp_path / "static"
+    shutil.copytree(pages.STATIC_DIR, copy)
+    for module in (pages, mount):
+        monkeypatch.setattr(module, "STATIC_DIR", copy)
+    pages.start_modules.cache_clear()
+    yield copy
+    pages.start_modules.cache_clear()
+
+
+def _deploy(site, monkeypatch, file, key):
+    """Новая сборка: раздел зовёт функцию, которой в общем модуле прежней сборки не было."""
+    assert f"js/{file}" not in pages.start_modules() and "js/kit.js" in pages.start_modules()
+    with (site / "js" / "kit.js").open("a", encoding="utf-8") as kit:
+        kit.write('\nexport const newborn = () => "новая сборка";\n')
+    view = site / "js" / file
+    view.write_text('import {newborn} from "../kit.js";\n' + view.read_text(encoding="utf-8")
+                    + f'\ndocument.documentElement.dataset.{key} = newborn();\n', encoding="utf-8")
+    monkeypatch.setattr(pages, "STATIC_VERSION", pages._fingerprint())
+    monkeypatch.setattr(headers, "_CURRENT", f"{BASE}{pages.STATIC_VERSION}/")
+    pages.start_modules.cache_clear()
+
+
+async def _works(page, section, app):
+    """Раздел открыт и показывает своё содержимое, кнопки обновления нет."""
+    window = browser.window(page, app)
+    shown = {"sla": window.get_by_role("heading", name="Все задачи Офиса по дням"), "usage": window.locator(".br-home")}[section]
+    await shown.wait_for()
+    assert await window.get_by_role("button", name="Обновить страницу").count() == 0
+
+
+SECTIONS = [("sla", "views/sla.js", "office"), ("usage", "views/broker.js", "broker")]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("section", "file", "app"), SECTIONS)
+async def test_a_tab_opened_before_the_release_offers_a_new_page(site, served, chromium, monkeypatch, section, file, app):
+    page, _ = await browser.open_console(chromium, served, 1280)
+    await page.locator("#dock button").first.wait_for()
+    old = pages.STATIC_VERSION
+    _deploy(site, monkeypatch, file, "build")
+    assert old != pages.STATIC_VERSION
+    await page.evaluate("key => { location.hash = key; }", section)
+    again = browser.window(page, app).get_by_role("button", name="Обновить страницу")
+    await again.wait_for()  # прежний kit.js новой функции не знает
+    await browser.shot(page, f"stale-{section}")
+    await again.click()
+    await _works(page, section, app)
+    assert await page.evaluate("document.documentElement.dataset.build") == "новая сборка"
+    assert await page.evaluate("document.querySelector('script[type=module]').src.split('/').at(-3)") == pages.STATIC_VERSION
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("section", "file", "app"), SECTIONS)
+async def test_a_lost_connection_is_repaired_by_a_new_page(served, chromium, section, file, app):
+    page, _ = await browser.open_console(chromium, served, 1280)
+    await page.locator("#dock button").first.wait_for()
+    await page.route(f"**/{file}", lambda route: route.abort())
+    await page.evaluate("key => { location.hash = key; }", section)
+    again = browser.window(page, app).get_by_role("button", name="Обновить страницу")
+    await again.wait_for()
+    await page.unroute(f"**/{file}")
+    await again.click()
+    await _works(page, section, app)

@@ -24,19 +24,35 @@ export function style(name) {
   return ready;
 }
 
+/** Код раздела не загрузился: сборка на сервере сменилась или нет сети. Повтор того же импорта браузер
+ * берёт из памяти и снова отвечает ошибкой, поэтому помогает только новая страница. Раздел сохраняется в адресе. */
+export function reloadPage() {
+  const again = document.createElement("button");
+  again.type = "button";
+  again.className = "plain";
+  again.textContent = "Обновить страницу";
+  again.onclick = () => location.reload();
+  const said = document.createElement("p");
+  said.textContent = "Раздел не загрузился.";
+  const panel = document.createElement("div");
+  panel.className = "empty";
+  panel.append(said, again);
+  return panel;
+}
+
+/** Раздел без своего экрана: рисуется заново. `stale` у ошибки — не загрузился сам код. */
+const drawn = (load, key, css) => async (...args) => {
+  const [mod] = await Promise.all([load(), style(css)]).catch(error => { throw Object.assign(error, { stale: true }); });
+  return mod[key](...args);
+};
+
 function lazy(load, key, css) {
   return (root, ctx) => {
     let ready;
     function mount() {
       if (!ready) {
         root.textContent = "Загрузка…";
-        ready = Promise.all([load(), style(css)]).then(([mod]) => mod[key](root, ctx)).catch(() => {
-          ready = null;
-          const retry = document.createElement("button");
-          retry.textContent = "Повторить загрузку";
-          retry.onclick = mount;
-          root.replaceChildren(retry);
-        });
+        ready = Promise.all([load(), style(css)]).then(([mod]) => mod[key](root, ctx)).catch(() => root.replaceChildren(reloadPage()));
       }
       return ready;
     }
@@ -60,17 +76,14 @@ const projectsView = lazy(() => import("./views/office-projects.js"), "projectsV
 const tasksView = lazy(() => import("./views/tasks.js"), "tasksView", "kanban");
 const officeJournalView = lazy(() => import("./views/office-journal.js"), "officeJournalView", "journal");
 const financeView = lazy(() => import("./views/finance.js"), "financeView", "finance");
-const teamView = async (...args) => {
-  const [mod] = await Promise.all([import("./views/staff.js"), style("agents")]);
-  return mod.teamView(...args);
-};
+const teamView = drawn(() => import("./views/staff.js"), "teamView", "agents");
 const brokerAdmin = lazy(() => import("./views/broker-admin.js"), "brokerAdmin", "broker-admin");
 const brokerQueues = lazy(() => import("./views/broker-queues.js"), "brokerQueues", "broker-queues");
 const brokerRequests = lazy(() => import("./views/broker-requests.js"), "brokerRequests", "broker-requests");
 const brokerProviders = lazy(() => import("./views/broker-providers.js"), "brokerProviders");
 const brokerModels = lazy(() => import("./views/broker-models.js"), "brokerModels", "broker-models");
 const brokerSubscriptions = lazy(() => import("./views/broker-subscriptions.js"), "brokerSubscriptions", "broker-subscriptions");
-const brokerView = async (...args) => (await import("./views/broker.js")).brokerView(...args);
+const brokerView = drawn(() => import("./views/broker.js"), "brokerView");
 const searchView = lazy(() => import("./views/vera-search.js"), "searchView", "vera");
 const eventsView = lazy(() => import("./views/vera-events.js"), "eventsView", "vera");
 const familyView = lazy(() => import("./views/family.js"), "familyView", "family");
@@ -81,7 +94,7 @@ const progressView = lazy(() => import("./views/vera-progress.js"), "progressVie
 const hubEditView = lazy(() => import("./views/vera-hub-edit.js"), "hubEditView", "vera");
 const connectView = lazy(() => import("./views/vera-connect.js"), "connectView", "vera");
 const snifferView = lazy(() => import("./views/sniffer.js"), "snifferView", "sniffer");
-const veraView = async (...args) => (await import("./views/vera.js")).veraView(...args);
+const veraView = drawn(() => import("./views/vera.js"), "veraView");
 
 export const APPS = {
   office: {
