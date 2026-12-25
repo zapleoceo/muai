@@ -131,6 +131,26 @@ async def pick_executors(s: AsyncSession, room: str, now: datetime
     return (await s.execute(q)).scalars().all()
 
 
+async def executors_with_leases(s: AsyncSession, executor_ids: list[str], now: datetime
+                                ) -> list[tuple[OfficeExecutorRow, int]]:
+    """Текущее состояние названных исполнителей и число их живых аренд одним запросом.
+    Отключённые и записи прошлых эпох не попадают, как в current_executors."""
+    if not executor_ids:
+        return []
+    leases = (select(func.count()).select_from(RoomTaskRow)
+              .where(RoomTaskRow.holder_instance == OfficeExecutorRow.executor_id,
+                     RoomTaskRow.lease_until > now)
+              .correlate(OfficeExecutorRow).scalar_subquery())
+    q = (select(OfficeExecutorRow, leases)
+         .join(RoomLeaseInstanceRow,
+               RoomLeaseInstanceRow.instance_id == OfficeExecutorRow.executor_id)
+         .where(OfficeExecutorRow.executor_id.in_(executor_ids),
+                OfficeExecutorRow.status != "disabled",
+                OfficeExecutorRow.epoch == RoomLeaseInstanceRow.epoch)
+         .order_by(OfficeExecutorRow.executor_id))
+    return [(row, int(n)) for row, n in (await s.execute(q)).all()]
+
+
 async def live_leases(s: AsyncSession, executor_ids: list[str], now: datetime) -> dict[str, int]:
     if not executor_ids:
         return {}

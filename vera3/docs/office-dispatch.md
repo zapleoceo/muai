@@ -34,9 +34,9 @@ Server_Dispatcher, он возвращает свою аренду без соз
 ## Теневой проход
 
 `shadow_pass(router)` (`office/dispatch/shadow.py`); цикл `run_forever` (`office/dispatch/live.py`)
-раз в секунду зовёт его и боевой `live_pass`. `live_pass` и `retry_pass` идут внутри
-`pass_snapshot(router)`: реестр исполнителей читается один раз на проход
-([office-pick-discipline.md](./office-pick-discipline.md)); тень пока читает его на каждую карточку:
+раз в секунду зовёт его и боевой `live_pass`. Они и `retry_pass` идут внутри
+`pass_snapshot(router)`: реестр исполнителей читается один раз на проход, состояние кандидатов —
+перед каждой карточкой ([office-pick-discipline.md](./office-pick-discipline.md)). Шаги тени:
 
 1. `shadow_repo.candidates` — задачи комнаты `main` за последние 30 мин в статусе
    `open`/`in_progress` без живой аренды исполнителя: свободные или у старого

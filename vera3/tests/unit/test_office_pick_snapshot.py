@@ -2,7 +2,8 @@
 
 1. Результат подбора (reason, ranked, rule_version) тот же, что при чтении всего реестра.
 2. proven_results — те же проекты, что прежняя проверка binding_holds по каждой строке.
-3. Число запросов на проход не растёт с числом карточек и исполнителей.
+3. Реестр читается один раз на проход; следующая карточка добавляет один запрос.
+4. Ушедший или занятый посреди прохода исполнитель не получает следующую карточку.
 Всё синтетика на SQLite."""
 from __future__ import annotations
 
@@ -111,9 +112,9 @@ async def test_live_only_registry_skips_the_dead_tail(sqlite_db):
 
 
 async def _old_way(s, room: str, at: datetime) -> list[tuple[str, int, str]]:
-    return sorted((r.instance_id, r.epoch, r.project_key)
-                  for r in await access_repo.live_results(s, room, at)
-                  if await binding_holds(s, binding_of(r)))
+    return sorted([(r.instance_id, r.epoch, r.project_key)
+                   for r in await access_repo.live_results(s, room, at)
+                   if await binding_holds(s, binding_of(r))])
 
 
 async def test_one_query_binding_check_matches_binding_holds(sqlite_db):
@@ -159,7 +160,7 @@ async def _cards(router: PickRouter, cards: int) -> list[tuple[str, ...]]:
     return out
 
 
-async def test_queries_do_not_grow_with_cards_or_executors(sqlite_db, monkeypatch):
+async def test_registry_is_read_once_and_each_next_card_adds_one_query(sqlite_db, monkeypatch):
     from vera_shared.db.engine import get_engine
 
     # первый ответ на SQLite может не уложиться в 0,5 с, и повтор исказил бы счёт
@@ -183,8 +184,9 @@ async def test_queries_do_not_grow_with_cards_or_executors(sqlite_db, monkeypatc
     seen.clear()
     twenty = await _cards(router, 20)
     per_twenty = len(seen)  # 50 исполнителей, 20 карточек
-    # исполнители, аренды, доказанный доступ — по одному запросу на проход
-    assert per_twenty == per_one == few > 0
+    # исполнители, аренды, доказанный доступ — один раз; дальше запрос состояния на карточку
+    assert per_one == few == 3
+    assert per_twenty == per_one + 19
     assert twenty == one * 20 and len(one[0]) == 50
     seen.clear()  # «до»: без снимка на проход каждая карточка читает реестр заново
     now = datetime.now(UTC)
@@ -202,12 +204,12 @@ async def test_snapshot_is_reread_when_too_old_or_outside_a_pass(sqlite_db):
     with directory.pass_scope():
         first = await directory.candidates(now)
         per_read = len(seen)
-        assert await directory.candidates(now + timedelta(seconds=1)) is first
-        assert len(seen) == per_read > 0
+        assert await directory.candidates(now + timedelta(seconds=1)) == first
+        assert len(seen) == per_read + 1
         await directory.candidates(now + pick_directory.SNAPSHOT_MAX_AGE + timedelta(seconds=2))
-        assert len(seen) == 2 * per_read
+        assert len(seen) == 2 * per_read + 1
     await directory.candidates(now)
-    assert len(seen) == 3 * per_read
+    assert len(seen) == 3 * per_read + 1
 
 
 async def test_proven_keeps_its_contract(sqlite_db):

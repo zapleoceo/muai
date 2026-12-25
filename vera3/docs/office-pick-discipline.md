@@ -44,11 +44,17 @@
 миграция 141 (`ix_office_executors_ready_until`, `ix_office_access_results_live`).
 
 Один снимок на проход: `PgPickDirectory.pass_scope()` (через `PickRouter.pass_scope()` и
-`pass_snapshot(router)` в `office/dispatch/shadow.py`) — `live_pass` и `retry_pass` читают
-реестр один раз на проход, а не на каждую карточку и раунд: три запроса (исполнители,
-аренды, доказанный доступ) при любом числе карточек. Снимок старше `SNAPSHOT_MAX_AGE`
-(4 с, меньше окна раунда) перечитывается. Офер ничего не выдаёт: `office_accept` заново
-проверяет доступ под блокировкой, а `_send` — занятость и квоту.
+`pass_snapshot(router)` в `office/dispatch/shadow.py`) — `live_pass`, `retry_pass` и
+`shadow_pass` читают реестр один раз на проход: три запроса (исполнители, аренды, доказанный
+доступ). Для каждой следующей карточки идёт один запрос по кандидатам снимка
+(`registry_repo.executors_with_leases`): статус, `ready_until`, пауза, квота, `max_parallel` и
+живые аренды. Поэтому занятый или ушедший посреди прохода исполнитель вторую карточку не
+получает, если свободен другой. До следующего снимка не видны только новый исполнитель и
+изменение доступа. Снимок старше `SNAPSHOT_MAX_AGE` (4 с, меньше окна раунда) читается заново.
+
+`_send` после выбора готовность и аренды не перепроверяет: он смотрит карточку, занятость проекта
+у исполнителей брокера и, при `OFFICE_PM_BATCHES=on`, запас подписки. Офер ничего не выдаёт: доступ,
+готовность, слот и квоту заново проверяет `office_accept` под блокировкой.
 
 `PickRouter` (`office/pick/router.py`) реализует порт Router диспетчера: `decide(ctx, now)`
 отвечает `RouteOutcome(reason, rule_version, ranked)`, `choose(project, now)` отдаёт сам `Pick`. Сборка для прода — `pick_router()` в `office/dispatch/wiring.py`;
