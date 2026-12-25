@@ -19,6 +19,7 @@ from vera_shared.office.batches import URGENT, Card, related, waits_for_files
 from vera_shared.office.file_barrier import Work
 from vera_shared.office.files_in_work import MAX_LOOKS
 from vera_shared.office.pm_presence import LISTENER, detached, pool_ready
+from vera_shared.room.task_status import FINAL_STATUSES
 from vera_shared.timeutil import utc_naive_now
 
 log = logging.getLogger(__name__)
@@ -106,7 +107,7 @@ class BatchDelivery:
             inst.instance_id != self._me, inst.client_info[LISTENER]["pool"].as_boolean().is_(True),
             inst.instance_id.not_in(select(task.holder_instance).where(
                 task.holder_instance.is_not(None), task.lease_until > now,
-                task.status.not_in(("done", "cancelled"))))))
+                task.status.not_in(FINAL_STATUSES)))))
         asking = [ident for ident, epoch, info, seen in rows
                   if pool_ready(info, epoch, self._room, now) and not detached(info, epoch, seen, now)]
         row = await s.get(RoomTaskRow, (self._room, first))

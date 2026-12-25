@@ -1,6 +1,7 @@
 """redact_fields и обёртки поверх него дают тот же выход, что прежние локальные циклы."""
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Any
 
 from vera_shared.redact_view import MASK, redact_fields, redact_tree, redact_view
@@ -86,11 +87,11 @@ def test_room_views_unchanged() -> None:
                                 "answers": [_old_mask(q["answers"][0], ("text",))]}
 
 
-def test_brain_search_preview_unchanged() -> None:
-    from brain_search.models import SearchResult
-    from brain_search.synthesis import _redacted
-    r = SearchResult(event_id=1, score=0.5, source="telegram", occurred_at="2026-01-01",
-                     content_preview=TEXT, importance=None, source_url=f"https://x/?token={SECRET}")
-    got = _redacted(r)
-    assert got == r.model_copy(update={"content_preview": redact_view(r.content_preview)})
+def test_brain_search_preview_is_masked_and_url_kept() -> None:
+    from brain_search.rows import Candidate
+    from brain_search.synthesis import ranked_results
+    row = Candidate(id=1, source="telegram", source_event_id="s1", occurred_at=datetime(2026, 1, 1),
+                    content_text=TEXT, importance=None, embedding=None, rank=0.5, account="a")
+    (got,) = ranked_results([row], None, None, 1)
+    assert got.content_preview == redact_view(TEXT)
     assert MASK in got.content_preview

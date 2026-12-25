@@ -36,7 +36,9 @@ from vera_shared.room.task_errors import StaleLease
 from vera_shared.room.task_events import record_event
 from vera_shared.room.task_lease import held_row
 from vera_shared.room.task_refs import validate_refs
+from vera_shared.room.task_status import BLOCKED, FINAL_STATUSES, IN_PROGRESS
 from vera_shared.room.task_store import _locked
+from vera_shared.room.transitions import By, move
 from vera_shared.timeutil import utc_naive_now
 from vera_shared.voice_help.attest_state import attestation_for
 
@@ -118,7 +120,8 @@ async def ask(*, room: str, task_id: str, agent: str, fencing_token: int, questi
                                 question=question, status="open")
         s.add(q)
         await s.flush()
-        row.status, row.owner, row.updated_at = "blocked", OWNER, utc_naive_now()
+        move(row, BLOCKED, by=By.QUESTION)
+        row.owner, row.updated_at = OWNER, utc_naive_now()
         shown = JIRA_QUESTION if jira_only(row) else question  # the text of a work question stays in its record
         await record_event(s, room=room, task_id=task_id, kind="question", agent=agent,
                            session=row.holder_session, account=row.holder_account,
@@ -159,7 +162,7 @@ async def _answer_in(s: AsyncSession, room: str, task_id: str, qid: int, text: s
     if q.status not in ("open", "answered"):
         raise QuestionState(f"question {qid} is {q.status}; answers are closed")
     task = await s.get(RoomTaskRow, (room, task_id))
-    if task is not None and task.status in ("done", "cancelled"):
+    if task is not None and task.status in FINAL_STATUSES:
         raise QuestionState(f"task {task_id!r} is {task.status}; answers are closed")
     prior = await _answers_of(s, q)
     instead = stand_in(by)
@@ -197,7 +200,8 @@ async def _close(s: AsyncSession, task: RoomTaskRow, q: RoomTaskQuestionRow, age
                        fencing_token=token, text=text, data=data)
     # S5/S7: статус снимается, только когда исчез ВЕСЬ блок владельца, не один вопрос
     if task.status == "blocked" and not (await owner_block(s, task)).active:
-        task.status, task.owner, task.updated_at = "in_progress", None, utc_naive_now()
+        move(task, IN_PROGRESS, by=By.ANSWER_ACK)
+        task.owner, task.updated_at = None, utc_naive_now()
         await record_event(s, room=q.room, task_id=q.task_id, kind="unblocked", agent=agent,
                            session=task.holder_session, account=task.holder_account,
                            fencing_token=token, data={"qid": q.qid})

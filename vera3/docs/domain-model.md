@@ -19,7 +19,7 @@ Append-only signal log. Every observation enters here.
 | `content_text` | Plain text body. Media → placeholder strings. |
 | `occurred_at` | When the event happened (sender clock) |
 | `received_at` | When Vera saw it |
-| `triage_status` | `pending` / `processing` / `done` / `error` / `dead` (retries exhausted) / `superseded` (legacy semantic dedup; since plan 6.3 a similar fact updates the existing row, `superseded` only when that row is busy — see `memory-entry.md`) / `media_pending` (photo/voice waiting on broker vision/transcription) |
+| `triage_status` | `pending` / `processing` / `done` / `error` / `dead` (retries exhausted) / `superseded` (legacy semantic dedup; since plan 6.3 a similar fact updates the existing row, `superseded` only when that row is busy — see `memory-entry.md`) / `media_pending` (photo/voice waiting on broker vision/transcription) / `hidden` (owner hid the event; no worker takes it, unhide restores the previous status — `vera_shared/events/visibility.py`). Full lifecycle: `architecture.md`, «`events.triage_status`» |
 | `triage_metadata` | JSONB: importance, topics, people, signals, needs_action |
 | `importance` | 0-100 (denormalized from triage_metadata for fast filters) |
 | `metadata` | JSONB, source-specific (chat_id, sender_username, direction, …) |

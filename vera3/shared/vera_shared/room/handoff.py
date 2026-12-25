@@ -26,7 +26,9 @@ from vera_shared.room.messages import add_message
 from vera_shared.room.personal import plain_agent
 from vera_shared.room.task_events import record_event
 from vera_shared.room.task_lease import held_row, require_lease
+from vera_shared.room.task_status import IN_PROGRESS, OPEN
 from vera_shared.room.tasks import _locked, clear_holder_wait, task_dict
+from vera_shared.room.transitions import HANDOFF, By, drop_lease, give_lease, move
 from vera_shared.timeutil import utc_naive_now
 from vera_shared.voice_help.attest_state import attestation_for
 
@@ -142,14 +144,11 @@ async def accept(*, room: str, task_id: str, agent: str, session: str | None = N
         quota = await quota_order.named_card(s, row, agent, identity, ordered=ordered)
         if quota.refusal:
             raise HandoffError(quota.refusal)
-        row.lease_holder, row.lease_until = agent, now + timedelta(seconds=lease_seconds)
-        row.fencing_token = (row.fencing_token or 0) + 1
-        row.holder_session, row.holder_account = session, account
-        row.holder_instance = identity.instance_id if identity else None
-        row.holder_epoch = identity.epoch if identity else None
-        row.pending_handoff_to = None
-        if row.status == "open":  # blocked остаётся blocked (S6)
-            row.status = "in_progress"
+        give_lease(row, agent, until=now + timedelta(seconds=lease_seconds), session=session, account=account,
+                   instance=identity.instance_id if identity else None, epoch=identity.epoch if identity else None)
+        drop_lease(row, HANDOFF)
+        if row.status == OPEN:  # blocked остаётся blocked (S6)
+            move(row, IN_PROGRESS, by=By.ACCEPT)
         clear_holder_wait(row)
         row.updated_at = row.holder_seen_at = now
         data: dict[str, Any] = {"from": sender, "offer_id": current}
@@ -190,7 +189,7 @@ async def _clear(room: str, task_id: str, agent: str, action: str,
             await require_lease(s, row, room, task_id, agent, fencing_token or 0,
                                 await resolve_instance(s, agent, instance))
         current = (await _attempt(s, room, task_id, to, offer_id)).get("offer_id")
-        row.pending_handoff_to = None
+        drop_lease(row, HANDOFF)
         row.updated_at = utc_naive_now()
         await record_event(s, room=room, task_id=task_id, kind="handoff_offer", agent=agent,
                            fencing_token=row.fencing_token, text=reason,

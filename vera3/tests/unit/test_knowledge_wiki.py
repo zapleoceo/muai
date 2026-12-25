@@ -65,12 +65,15 @@ async def test_facts_without_a_readable_source_are_counted_not_shown(base):
 async def test_knowledge_facts_need_the_same_revision_and_no_retraction(base):
     topic = entity_key(base.cafe)
     await add_fact(topic, await add_event("ok"), "120", key="ok", unit="USD", status="confirmed")
-    await add_fact("project:veranda", await add_event("p"), "Открываемся в мае", key="p", attribute="решение")
-    await add_fact(topic, await add_event("old"), "прежнее", key="old", event_revision="r2")
-    await add_fact(topic, await add_event("gone"), "отозвано", key="gone", retracted=True)
+    await add_fact("project:veranda", await add_event("p"), "Открываемся в мае", key="p", attribute="решение",
+                   status="confirmed")
+    await add_fact(topic, await add_event("old"), "прежнее", key="old", event_revision="r2", status="confirmed")
+    await add_fact(topic, await add_event("gone"), "отозвано", key="gone", retracted=True, status="confirmed")
     await add_fact(topic, await add_event("sup"), "заменено", key="sup", status="superseded")
-    await add_fact(topic, await add_event("derived"), "вывод", key="derived", derived='[{"fact_id": "x"}]')
-    await add_fact(entity_key(999), await add_event("merged"), "о карточке, которой нет", key="merged")
+    await add_fact(topic, await add_event("derived"), "вывод", key="derived", derived='[{"fact_id": "x"}]',
+                   status="confirmed")
+    await add_fact(entity_key(999), await add_event("merged"), "о карточке, которой нет", key="merged",
+                   status="confirmed")
     async with client(console_app()) as owner:
         listing = (await owner.get(URL)).json()
         [item] = (await owner.get(f"{URL}/{topic}")).json()["items"]
@@ -117,13 +120,13 @@ async def test_an_empty_base_gives_an_empty_list(sqlite_db):
     assert body == {"topics": [], "found": 0, "total": 0, "next_offset": None, "kinds": [], "unsourced": 0, "closed": 0}
 
 
-async def test_a_disputed_fact_is_shown_and_found_by_its_attribute_and_unit(base):
+async def test_a_confirmed_fact_is_shown_and_found_by_its_attribute_and_unit(base):
     topic = entity_key(base.cafe)
-    await add_fact(topic, await add_event("d"), "700", key="d", unit="USD", attribute="аренда", status="disputed")
+    await add_fact(topic, await add_event("d"), "700", key="d", unit="USD", attribute="аренда", status="confirmed")
     async with client(console_app()) as owner:
         [item] = (await owner.get(f"{URL}/{topic}")).json()["items"]
         found = [(await owner.get(URL, params={"q": q})).json()["found"] for q in ("аренда", "usd", "vnd")]
-    assert item["status"] == "оспорен" and found == [1, 1, 0]
+    assert item["status"] == "подтверждён" and found == [1, 1, 0]
 
 
 async def test_a_superseded_event_and_a_disabled_mailbox_close_their_facts(base):
