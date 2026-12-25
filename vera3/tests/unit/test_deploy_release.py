@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import subprocess
 import time
 
 import pytest
@@ -238,3 +239,19 @@ def test_deploy_removes_only_its_own_old_logs(stack):
     left = {path.name for path in logs.iterdir()}
     assert not left & set(old)
     assert left >= set(kept)
+
+
+def test_hung_docker_is_stopped_at_the_deadline(stack):
+    """Без срока зависший docker держал бы замок выкладки вечно."""
+    second = stack.commit("v2")
+    stack.set("fail_hang", "")
+    done = stack.deploy(second, DEPLOY_DEADLINE_S="8", DEPLOY_KILL_GRACE_S="1")
+    assert done.returncode == 23, done.stdout + done.stderr
+    assert "не уложилась в 8с" in done.stdout
+    assert "РАБОТА ПРЕРВАНА" in done.stdout
+    [hung] = stack.get("hung")
+    assert subprocess.run(["bash", "-c", f"kill -0 {hung}"], capture_output=True).returncode != 0
+    assert (stack.running(), stack.ref("deployed")) == ({"img-v1"}, stack.first)
+    (stack.state / "fail_hang").unlink()
+    assert stack.deploy(second).returncode == 0   # следующая выкладка проходит
+    assert stack.running() == {"img-v2"}

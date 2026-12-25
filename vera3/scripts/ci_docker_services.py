@@ -21,6 +21,7 @@ NON_IMAGE_FILES = {
     "vera3/infra/deploy_cleanup.sh",
     "vera3/infra/deploy_detached.sh",
     "vera3/infra/deploy_entrypoint.sh",
+    "vera3/infra/deploy_lock.sh",
     "vera3/infra/deploy_rollback.sh",
     "vera3/infra/deploy_verify.sh",
 }

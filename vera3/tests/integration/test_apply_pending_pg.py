@@ -48,7 +48,7 @@ async def dsn():
 
 async def _run(root: Path, dsn: str) -> tuple[int, str]:
     env = {**os.environ, "PATH": f"{(root / 'bin').as_posix()}{os.pathsep}{os.environ['PATH']}",
-           "MIGRATION_LOCK_TIMEOUT": "300ms",
+           "MIGRATION_LOCK_TIMEOUT": "300ms", "VERA3_DEPLOY_LOCK_HELD": "1",
            "PYTHON": Path(sys.executable).as_posix(), "DEPLOY_LOG_DIR": (root / "logs").as_posix()}
     proc = await asyncio.create_subprocess_exec(
         "bash", str(root / "scripts" / "apply_pending_migrations.sh"), env=env,
@@ -62,6 +62,7 @@ def _tree(root: Path, dsn: str, files: dict[str, str] | None = None) -> None:
         (root / name).mkdir(parents=True)
     for name in ("apply_pending_migrations.sh", "apply_migration.sh", "migration_lib.sh", "migration_scan.py", "private_log.sh"):
         shutil.copy(SCRIPTS / name, root / "scripts" / name)
+    shutil.copy(SCRIPTS.parent / "infra" / "deploy_lock.sh", root / "infra")
     # docker exec [-i] vera3-postgres psql -U vera -d vera …: адрес контейнера отбрасываем.
     stub = ('#!/bin/bash\nwhile [ "$1" != "-d" ]; do shift; done; shift 2\n'
             f'exec "{Path(PSQL or "psql").as_posix()}" -X -d "{dsn}" "$@"\n')

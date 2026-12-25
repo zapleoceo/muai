@@ -14,7 +14,7 @@ from pathlib import Path
 
 VERA3 = Path(__file__).resolve().parents[1]
 SCRIPTS = ("infra/deploy.sh", "infra/deploy_verify.sh", "infra/deploy_cleanup.sh", "infra/deploy_rollback.sh",
-           "infra/deploy_detached.sh", "scripts/private_log.sh", "scripts/migration_scan.py",
+           "infra/deploy_detached.sh", "infra/deploy_lock.sh", "scripts/private_log.sh", "scripts/migration_scan.py",
            "scripts/migration_lib.sh", "scripts/apply_migration.sh", "scripts/apply_pending_migrations.sh",
            "scripts/check_migrations.sh", "scripts/rollback_release.sh")
 MIGRATIONS = "vera3/infra/migrations"
@@ -28,6 +28,7 @@ case "$*" in
   "compose config --services") printf 'gateway\nworker\n' ;;
   "compose build"*)
     fail build && exit 1
+    if fail hang; then echo $$ > "$S/hung"; while :; do sleep 0.2; done; fi
     for s in gateway worker; do cat "$S/next" > "$S/tags/vera3-$s@latest"; done ;;
   "compose up"*)
     fail hang_up && kill -HUP $PPID
@@ -128,9 +129,9 @@ class Stack:
         return subprocess.run(["bash", "-c", script, "bash", *args], cwd=self.checkout, env=self._env(**extra),
                               capture_output=True, text=True, encoding="utf-8", timeout=120)
 
-    def deploy(self, sha: str) -> subprocess.CompletedProcess[str]:
+    def deploy(self, sha: str, **extra: str) -> subprocess.CompletedProcess[str]:
         entrypoint = (VERA3 / "infra" / "deploy_entrypoint.sh").as_posix()
-        return self._bash('source "$1"; deploy_checkout "$2"', entrypoint, sha)
+        return self._bash('source "$1"; deploy_checkout "$2"', entrypoint, sha, **extra)
 
     def deploy_and_lose_client(self, sha: str) -> int:
         """Клиент закрывает канал посреди подмены контейнеров. Возвращает код выкладки."""

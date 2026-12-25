@@ -5,7 +5,8 @@
 # Сначала просматривает ВСЕ ненакатанные файлы и только потом катит: опасная миграция
 # без метки останавливает накат до первой команды, а не посередине.
 #
-# Коды: 0 — накатано или нечего; 1 — ошибка наката или нечитаемый учёт; 3 — опасная без метки.
+# Коды: 0 — накатано или нечего; 1 — ошибка наката или нечитаемый учёт; 3 — опасная без метки;
+# 15 — идёт выкладка; 17 — замок не открывается.
 set -euo pipefail
 export LC_ALL=C   # порядок файлов не зависит от локали сервера
 
@@ -13,6 +14,8 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 MIGRATIONS_DIR="${MIGRATIONS_DIR:-$HERE/../infra/migrations}"
 # shellcheck source=migration_lib.sh
 source "$HERE/migration_lib.sh"
+# shellcheck source=../infra/deploy_lock.sh
+source "$HERE/../infra/deploy_lock.sh"
 
 applied_versions() {
     docker exec vera3-postgres psql -U vera -d vera -v ON_ERROR_STOP=1 -tAc \
@@ -70,4 +73,5 @@ main() {
     done
 }
 
+take_lock
 main

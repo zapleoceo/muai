@@ -20,7 +20,7 @@ SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "apply_migration.sh"
 pytestmark = pytest.mark.skipif(shutil.which("bash") is None, reason="нужен bash")
 
 
-def _run(tmp_path: Path, *, invalid: str, heals: bool = True) -> tuple[subprocess.CompletedProcess[str], str]:
+def _run(tmp_path: Path, *, invalid: str, heals: bool = True, **extra: str) -> tuple[subprocess.CompletedProcess[str], str]:
     bindir = tmp_path / "bin"
     bindir.mkdir()
     log = tmp_path / "sql.log"
@@ -40,11 +40,14 @@ esac
 exit 0
 """
     (bindir / "docker").write_bytes(stub.encode())
-    (bindir / "docker").chmod(0o755)
+    (bindir / "flock").write_bytes(b"#!/bin/bash\nexit ${TEST_LOCK_BUSY:-0}\n")
+    for name in ("docker", "flock"):
+        (bindir / name).chmod(0o755)
     mig = tmp_path / "029_usage_log_created_at_index.sql"
     mig.write_text("CREATE INDEX CONCURRENTLY IF NOT EXISTS ix_usage_created_at ON usage_log (created_at);\n",
                    encoding="utf-8")
     env = {**os.environ, "PYTHON": Path(sys.executable).as_posix(), "DEPLOY_LOG_DIR": (tmp_path / "logs").as_posix(),
+           "LOCK_FILE": (tmp_path / "lock").as_posix(), **extra,
            "PATH": f"{bindir.as_posix()}{os.pathsep}{os.environ['PATH']}"}
     done = subprocess.run(["bash", str(SCRIPT), str(mig)], capture_output=True, encoding="utf-8",
                           text=True, env=env, timeout=60)
@@ -87,3 +90,25 @@ def test_file_under_a_temporary_name_is_refused(tmp_path):
                           text=True, encoding="utf-8", timeout=60)
     assert done.returncode == 1
     assert "нет такой миграции в репозитории" in done.stderr
+
+
+def test_a_running_deploy_stops_a_manual_run(tmp_path):
+    done, sql = _run(tmp_path, invalid="", TEST_LOCK_BUSY="1")
+    assert done.returncode == 15
+    assert "деплой уже идёт" in done.stdout
+    assert sql == ""
+
+
+def test_the_deploy_does_not_wait_for_its_own_lock(tmp_path):
+    done, sql = _run(tmp_path, invalid="", TEST_LOCK_BUSY="1", VERA3_DEPLOY_LOCK_HELD="1")
+    assert done.returncode == 0, done.stderr
+    assert "INSERT INTO schema_migrations" in sql
+
+
+@pytest.mark.skipif(shutil.which("flock") is None, reason="нужен настоящий flock")
+def test_the_real_lock_is_shared_with_the_deploy(tmp_path):
+    lock = SCRIPT.parents[1] / "infra" / "deploy_lock.sh"
+    script = 'source "$1"; take_lock; unset VERA3_DEPLOY_LOCK_HELD; bash -c \'source "$1"; take_lock\' x "$1"'
+    done = subprocess.run(["bash", "-c", script, "x", str(lock)], capture_output=True, text=True, encoding="utf-8",
+                          env={**os.environ, "LOCK_FILE": str(tmp_path / "lock")}, timeout=60)
+    assert done.returncode == 15, done.stdout + done.stderr

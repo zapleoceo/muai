@@ -4,6 +4,7 @@
 # Зовётся выкладкой (apply_pending_migrations.sh) или руками. Зачем: до 2026-08-20
 # нигде не фиксировалось, что уже накатано. Этот скрипт отказывается применять дважды и сам пишет
 # строку в schema_migrations, так что состояние всегда видно запросом.
+# Коды: 0 — накатано или уже было; 1 — ошибка; 15 — идёт выкладка; 17 — замок не открывается.
 set -euo pipefail
 
 FILE="${1:?использование: apply_migration.sh vera3/infra/migrations/0XX_name.sql}"
@@ -22,6 +23,9 @@ PSQL=(docker exec -i vera3-postgres psql -U vera -d vera)
 SCRIPTS="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=private_log.sh
 source "$SCRIPTS/private_log.sh"
+# shellcheck source=../infra/deploy_lock.sh
+source "$SCRIPTS/../infra/deploy_lock.sh"
+take_lock   # ручной накат не должен столкнуться с выкладкой, а выкладка — с ним
 
 if [ "$("${PSQL[@]}" -tAc "SELECT to_regclass('public.schema_migrations') IS NOT NULL")" != "t" ]; then
     echo "нет таблицы schema_migrations — сначала накати 021_schema_migrations.sql" >&2

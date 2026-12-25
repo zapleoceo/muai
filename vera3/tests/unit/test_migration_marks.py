@@ -16,8 +16,9 @@ pytestmark = pytest.mark.skipif(shutil.which("bash") is None, reason="нужен
 def _apply(tmp_path: Path, files: dict[str, str], ledger: str = "001_base") -> tuple[int, str]:
     """Настоящий apply_pending_migrations.sh; накат одного файла подменён печатью имени."""
     scripts, folder, bindir = tmp_path / "scripts", tmp_path / "migrations", tmp_path / "bin"
-    for path in (scripts, folder, bindir):
+    for path in (scripts, folder, bindir, tmp_path / "infra"):
         path.mkdir(exist_ok=True)
+    shutil.copy(SCRIPTS.parent / "infra" / "deploy_lock.sh", tmp_path / "infra")
     for name in ("apply_pending_migrations.sh", "migration_lib.sh", "migration_scan.py"):
         shutil.copy(SCRIPTS / name, scripts / name)
     (scripts / "apply_migration.sh").write_bytes(b'echo "applied $(basename "$1" .sql)"\n')
@@ -28,6 +29,7 @@ def _apply(tmp_path: Path, files: dict[str, str], ledger: str = "001_base") -> t
     done = subprocess.run(["bash", str(scripts / "apply_pending_migrations.sh")], capture_output=True, text=True,
                           encoding="utf-8", timeout=30, env={
                               **os.environ, "PYTHON": Path(sys.executable).as_posix(), "TODAY": "2026-12-25", "MIGRATIONS_DIR": folder.as_posix(),
+                              "VERA3_DEPLOY_LOCK_HELD": "1",
                               "PATH": f"{bindir.as_posix()}{os.pathsep}{os.environ['PATH']}"})
     return done.returncode, done.stdout
 
