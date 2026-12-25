@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # apply_migration.sh <файл.sql> — накатить миграцию и записать её в учёт.
 #
-# Зачем: миграции применяются руками, и до 2026-08-20 нигде не фиксировалось,
-# что уже накатано. Этот скрипт отказывается применять дважды и сам пишет
+# Зовётся выкладкой (apply_pending_migrations.sh) или руками. Зачем: до 2026-08-20
+# нигде не фиксировалось, что уже накатано. Этот скрипт отказывается применять дважды и сам пишет
 # строку в schema_migrations, так что состояние всегда видно запросом.
 set -euo pipefail
 
@@ -30,7 +30,14 @@ if [ "$("${PSQL[@]}" -tAc "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE v
 fi
 
 echo "накатываю $VERSION…"
-"${PSQL[@]}" -v ON_ERROR_STOP=1 < "$FILE"
+# Ждать замок таблицы дольше нельзя: за ожидающим DDL встаёт в очередь вся запись и чтение.
+# Сроки запросов из db/engine.py сюда не доходят, но statement_timeout мог быть задан роли или
+# базе, а построение индекса идёт минутами. Файл может задать свои значения.
+if ! { echo "SET lock_timeout = '${MIGRATION_LOCK_TIMEOUT:-5s}'; SET statement_timeout = 0; SET idle_in_transaction_session_timeout = 0;"
+       cat "$FILE"; } | "${PSQL[@]}" -v ON_ERROR_STOP=1; then
+    echo "ошибка наката $VERSION — в учёт не записываю. Не дождалась замка (lock timeout) — повтори позже." >&2
+    exit 1
+fi
 
 # Невалидный индекс — не «применено». CREATE INDEX CONCURRENTLY, прерванный
 # снаружи (OOM, Ctrl-C, обрыв ssh), оставляет INVALID-индекс; повторный накат
