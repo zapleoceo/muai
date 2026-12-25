@@ -3,11 +3,13 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 
 import pytest
 from console_kit import console_token
+from dashboard import closed_sessions
 from dashboard.console import live, live_hub, live_ticker, live_topics, session
 from sqlalchemy import event
 from sqlalchemy.exc import OperationalError
@@ -16,7 +18,8 @@ from vera_shared.room import tasks
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("sqlite_db")]
 SESSION_TABLE = "closed_sessions"
-# журнал 1 + inbox 1 + inbox_feed 1 + prefs 1 + hub 2 + presence 1; раз в TAIL_EVERY тиков ещё 2 на хвост
+# Полный опрос (без LISTEN — каждый тик, с LISTEN — раз в FULL_S): журнал 1 + inbox 1 + inbox_feed 1 +
+# prefs 1 + hub 2 + presence 1; раз в TAIL_EVERY чтений журнала ещё 2 на хвост
 PER_TICK, TAIL_QUERIES = 7, 2
 FIVE_TICKS = PER_TICK * live.TAIL_EVERY + TAIL_QUERIES
 
@@ -111,11 +114,105 @@ async def shared_ticker_queries(count: int) -> tuple[int, int]:
     return len(seen) - checks, checks
 
 
-@pytest.mark.parametrize("count", [1, 3])
+@pytest.mark.parametrize("count", [1, 8])
 async def test_queries_do_not_grow_with_streams(count):
+    """Без LISTEN (SQLite, обрыв) каждый тик — полный опрос, как до сигналов тем."""
     await claim("T-1")
     assert await old_loop_queries(count) == FIVE_TICKS * count
     assert await shared_ticker_queries(count) == (FIVE_TICKS, 0)  # проверка входа в памяти CACHE_S
+
+
+@pytest.fixture
+def listening(monkeypatch):
+    """LISTEN на связи. В SQLite его нет: NOTIFY изображает сам тест вызовом `live_hub.bump`."""
+    monkeypatch.setattr(live_hub, "listening", lambda: True)
+
+
+async def pings(streams: list) -> None:
+    assert await asyncio.gather(*(frame(s) for s in streams)) == [": ping\n\n"] * len(streams)
+
+
+@pytest.mark.parametrize("count", [1, 8])
+async def test_with_listen_a_quiet_tick_reads_nothing_and_a_signal_only_its_topic(count, listening):
+    await claim("T-1")
+    async with opened(count, allowed=session_check(console_token()), heartbeat_s=0, full_s=999) as streams:
+        for stream in streams:
+            await frame(stream)
+        await pings(streams)  # первый тик тикера — полный опрос
+        async with counted() as seen:
+            for _ in range(live.TAIL_EVERY):
+                await pings(streams)
+        assert seen == [], "тик без NOTIFY не трогает базу"
+
+        async with counted() as seen:
+            await live_hub.bump("prefs")
+            for raw in await asyncio.gather(*(frame(s) for s in streams)):
+                assert parse(raw)[2]["topic"] == "prefs"
+        assert len(seen) == 1 and "console_prefs" in seen[0]
+
+        async with counted() as seen:
+            await live_hub.bump("inbox")  # будит и ленту входящих: у неё своего сигнала нет
+            for raw in await asyncio.gather(*(frame(s) for s in streams)):
+                assert parse(raw)[2]["topic"] == "inbox"
+        assert len(seen) == 2
+
+        await claim("T-2")
+        async with counted() as seen:
+            await live_hub.bump("tasks")
+            for raw in await asyncio.gather(*(frame(s) for s in streams)):
+                assert parse(raw)[0] == "change" and parse(raw)[2]["topic"] == "tasks"
+        assert len(seen) == 1 and "room_task_events" in seen[0]
+
+
+async def test_a_change_arrives_by_notify_and_without_it_by_the_safety_poll(listening):
+    async with opened(1, heartbeat_s=0, full_s=999) as [stream]:
+        await frame(stream)
+        await pings([stream])
+        await claim("T-1")
+        for _ in range(3):
+            await pings([stream])  # сигнала нет, до полного опроса журнал не читается
+        await live_hub.bump("tasks")
+        assert parse(await frame(stream))[2]["topic"] == "tasks"
+    async with opened(1, heartbeat_s=0, full_s=0.2) as [stream]:
+        await frame(stream)
+        await pings([stream])
+        await claim("T-2")
+        while (raw := await frame(stream)) == ": ping\n\n":
+            pass  # frame() падает, если кадра нет 5 с
+        assert parse(raw)[2]["topic"] == "tasks"
+
+
+async def test_while_listen_is_down_every_tick_polls_and_its_return_resyncs(monkeypatch):
+    up = [True]
+    monkeypatch.setattr(live_hub, "listening", lambda: up[0])
+    async with opened(1, heartbeat_s=0, full_s=999) as [stream]:
+        await frame(stream)
+        await pings([stream])
+        await claim("T-1")
+        await pings([stream])
+        up[0] = False  # обрыв: сигналы не доходят, тикер опрашивает всё на каждом тике
+        assert parse(await frame(stream))[2]["topic"] == "tasks"
+        up[0] = True
+        monkeypatch.setattr(live_hub, "_reconnects", live_hub.reconnects() + 1)
+        await live_hub.bump("*")  # так `live_hub` отмечает переподключение LISTEN
+        kind, _, data = parse(await frame(stream))
+        assert kind == "resync" and data["topic"] == "*"
+
+
+async def test_one_session_query_for_all_tabs_and_a_revoked_login_loses_them_without_signals(listening):
+    cookie = console_token()
+    async with opened(8, allowed=session_check(cookie), poll_s=0.3, heartbeat_s=0, full_s=999) as streams:
+        for stream in streams:
+            await frame(stream)
+        await pings(streams)
+        closed_sessions.forget()  # память входа устарела: его пора сверить с базой
+        async with counted() as seen:
+            await pings(streams)
+        assert len(seen) == 1 and SESSION_TABLE in seen[0], "одна сверка на восемь вкладок"
+        started = time.monotonic()
+        await session.revoke(cookie)
+        assert await asyncio.gather(*(frame(s) for s in streams)) == [None] * 8
+        assert time.monotonic() - started < 5
 
 
 async def test_a_revoked_session_closes_only_its_own_stream():

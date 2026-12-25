@@ -4,7 +4,9 @@
 запрашивает изменения темы с этого курсора. `id:` кадра — всегда курсор темы `tasks`
 (журнал `room_task_events`): по нему переподключение продолжает без пропусков.
 Базу опрашивает один тикер на процесс (`live_ticker`): его будит LISTEN `console_live` (`live_hub`),
-резерв — раз в `POLL_S`. Вход каждый поток проверяет сам на каждом тике.
+и он читает только темы с сигналом; полный опрос — страховка раз в `live_ticker.FULL_S`, а без
+LISTEN — каждые `POLL_S`. Вход каждый поток проверяет сам на каждом тике (не реже `POLL_S`),
+через общую очередь тикера.
 """
 from __future__ import annotations
 
@@ -115,24 +117,48 @@ async def _late_commit(cursor: _Cursor) -> bool:
     return late
 
 
-def _reader(at: int) -> live_ticker.Read:
-    """Чтение тика для всех потоков: от пользователя и его прав здесь ничего не зависит."""
-    window, late_at = _Cursor(at), 0
+async def _journal(window: _Cursor) -> tuple[int, list[tuple[int, str]], bool]:
+    floor, limit = max(window.at - LOOKBACK, 0), LOOKBACK + RESYNC_AFTER + 1
+    async with get_session() as s:
+        rows = await live_repo.events_after(s, floor, limit)
+        truncated = len(rows) == limit
+        window.at = max([window.at, *(i for i, _ in rows)])
+        if truncated:
+            window.at = max(window.at, await live_repo.last_event_id(s))
+    return floor, rows, truncated
 
-    async def read(seq: int) -> live_ticker.Snapshot:
-        nonlocal late_at
+
+def _reader(at: int) -> live_ticker.Read:
+    """Чтение тика для всех потоков: от пользователя и его прав здесь ничего не зависит.
+
+    При живом LISTEN читаются только темы, чей счётчик NOTIFY сдвинулся с прошлого тика, остальное
+    берётся из прошлого снимка; тик без сигналов не трогает базу. Всё читается на первом тике,
+    раз в `full_s`, после обрыва LISTEN (`*`) и пока LISTEN нет (SQLite, обрыв) — как раньше."""
+    window, late_at, reads = _Cursor(at), 0, 0
+    last: live_ticker.Snapshot | None = None
+    probed: dict[str, int] = {}
+
+    async def read(seq: int, full: bool) -> live_ticker.Snapshot:
+        nonlocal late_at, reads, last, probed
         versions = live_hub.topic_versions()
-        floor, limit = max(window.at - LOOKBACK, 0), LOOKBACK + RESYNC_AFTER + 1
-        async with get_session() as s:
-            rows = await live_repo.events_after(s, floor, limit)
-            truncated = len(rows) == limit
-            window.at = max([window.at, *(i for i, _ in rows)])
-            if truncated:
-                window.at = max(window.at, await live_repo.last_event_id(s))
-        if seq % TAIL_EVERY == 1 and await _late_commit(window):
-            late_at = seq
-        return live_ticker.Snapshot(seq=seq, floor=floor, rows=rows, truncated=truncated, late_at=late_at,
-                                    topics=await live_topics.probe_all(), versions=versions)
+        notified = {topic for topic, n in versions.items() if probed.get(topic) != n}
+        prev = last
+        full = full or prev is None or "*" in notified or not live_hub.listening()
+        if prev is None or full or "tasks" in notified or prev.truncated:
+            floor, rows, truncated = await _journal(window)
+            reads += 1
+            if reads % TAIL_EVERY == 1 and await _late_commit(window):
+                late_at = seq
+        else:
+            floor, rows, truncated = prev.floor, prev.rows, prev.truncated
+        if prev is None or full:
+            topics = await live_topics.probe_all()
+        else:
+            topics = {**prev.topics, **await live_topics.probe(live_topics.woken(notified))}
+        last = live_ticker.Snapshot(seq=seq, floor=floor, rows=rows, truncated=truncated,
+                                    late_at=late_at, topics=topics, versions=versions)
+        probed = versions
+        return last
 
     return read
 
@@ -154,8 +180,12 @@ def _topic_frames(at: int, seen: dict[str, str], fresh: dict[str, str],
 async def change_stream(after: int | None, disconnected: Callable[[], Awaitable[bool]],
                         allowed: Callable[[], Awaitable[bool]], *,
                         poll_s: float = POLL_S, heartbeat_s: float = HEARTBEAT_S,
-                        max_s: float = MAX_STREAM_S) -> AsyncIterator[str]:
-    """allowed() перепроверяет сессию перед каждой отдачей снимка: истекла или отозвана — поток закрыт."""
+                        max_s: float = MAX_STREAM_S,
+                        full_s: float = live_ticker.FULL_S) -> AsyncIterator[str]:
+    """allowed() перепроверяет сессию перед каждой отдачей снимка: истекла или отозвана — поток закрыт.
+
+    Снимок приходит не реже раза в `poll_s`, даже без сигналов (тогда без запросов к журналу и
+    пробам): поэтому закрытый вход теряет поток за `poll_s`, а не за `full_s`."""
     global _open_streams
     _open_streams += 1
     started = time.monotonic()
@@ -166,7 +196,7 @@ async def change_stream(after: int | None, disconnected: Callable[[], Awaitable[
         topics = await live_topics.probe_all()
         hello = sse_frame("hello", cursor.at, {"cursor": cursor.at,
                                                "topics": {"tasks": str(cursor.at), **topics}})
-        ticker = live_ticker.attach(lambda: _reader(cursor.at), poll_s)
+        ticker = live_ticker.attach(lambda: _reader(cursor.at), poll_s, full_s)
         seen = ticker.started
         # пропущенное за обрыв уходит сразу, а не через POLL_S
         await live_hub.wake()
@@ -175,7 +205,7 @@ async def change_stream(after: int | None, disconnected: Callable[[], Awaitable[
         last_frame = time.monotonic()
         while not await disconnected():
             snap = await ticker.after(seen)
-            if not await allowed() or time.monotonic() - started >= max_s:
+            if not await ticker.check(allowed) or time.monotonic() - started >= max_s:
                 break
             cursor, frame = await _tick(cursor, snap)
             lost = live_hub.reconnects() != reconnects
