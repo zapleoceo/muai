@@ -39,9 +39,10 @@ def _key(monkeypatch):
 
 def test_delegated_client_only_for_hub_token(monkeypatch):
     hdr = [(b"x-vera-hub-agent", b"dot")]
-    assert delegated_client("hub", hdr) == "hub/dot"
+    assert delegated_client("hub", hdr) == "dot", "агент за хабом — тот же агент"
     assert delegated_client("claude", hdr) == "claude", "чужой токен заголовком не меняется"
     assert delegated_client("hub", [(b"x-vera-hub-agent", b"Evil/../x")]) == "hub"
+    assert delegated_client("hub", [(b"x-vera-hub-agent", b"hub/dot")]) == "hub"
     assert delegated_client("hub", []) == "hub"
     monkeypatch.setenv("HUB_DELEGATE_CLIENTS", "gateway")
     assert delegated_client("hub", hdr) == "hub"

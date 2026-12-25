@@ -331,11 +331,53 @@ stateless, JSON-ответы), за которым стоят все серве�
 только внутренним апстримам (`HUB_INTERNAL_HOSTS`, по умолчанию `mcp`,
 `internal_hosts`); внешним сервисам имя агента не уходит. `vera3-mcp`
 учитывает заголовок только у клиентов из `HUB_DELEGATE_CLIENTS` (по умолчанию
-`hub`; `hub_clients`, `delegated_client` в `vera_mcp/hub_delegate.py`): агент
-`dot` за хабом пишет в комнату как `hub/dot`, в `mcp_audit.client` — тоже
-`hub/dot`. Префикс `hub/` не даёт выдать себя за настоящего агента комнаты:
-`ROOM_ATTEST_ACTORS` и `ROOM_OAUTH_ACTORS` его не содержат. Адресовать такому
-агенту сообщение в комнате — `to_agent="hub/dot"`.
+`hub`; `hub_clients`, `delegated_client` в `vera_mcp/hub_delegate.py`).
+
+Агент за хабом — тот же агент (поручение владельца 25.12.2026, MCP-01, MCP-17).
+Хаб уже проверил агента его собственным токеном, а `vera3-mcp` проверил хаб
+сервисным токеном. Поэтому `dot` за хабом и `dot` напрямую — одно имя: в комнате, в
+`mcp_audit.client` и в памяти Веры это `dot`. У него одни сообщения, карточки, аренды
+и права по имени (`ROOM_ATTEST_ACTORS`, `ROOM_OAUTH_ACTORS`, `PULT_MCP_CLIENTS`).
+Адресовать ему сообщение — `to_agent="dot"`.
+
+- Имя берётся только из заголовка клиента из `HUB_DELEGATE_CLIENTS`. Тот же
+  заголовок у любого другого токена ничего не меняет: клиент остаётся собой.
+- Заголовок не выдаёт имя сервисного клиента хаба и служебных авторов Офиса
+  (`_SYSTEM` в `hub_delegate.py`: `owner`, `dima`, `vera`, `office-qa`,
+  `office_dashboard`, `watchdog` и другие). Такой вызов остаётся `hub`.
+- Права на коннекторы хаба не расширяются: `/mcp/telegram-hub` и `/mcp/google-hub`
+  по-прежнему сверяют агента с базой хаба и пишут его как `hub/<агент>` в своей области.
+- Прежние записи комнаты с `hub/<агент>` один раз переименовывает миграция
+  `infra/migrations/145_hub_agent_names.sql`: сообщения, карточки, события, вопросы, курсоры и входы.
+  Поэтому код сравнивает имена точно, и автор не может проверить сам себя под вторым именем.
+  Служебные имена (`_SYSTEM`) миграция не трогает: `hub/owner` не становится владельцем.
+  Два курсора одного `consumer` сливаются так, чтобы непрочитанное не пропало. Курсор только у одного из имён
+  переходит как есть: старые письма другому имени непрочитанными не станут. Одну сессию у обоих имён
+  сохраняет регистрация, что входила последней. Прежний `instance` агента за хабом продолжает действовать.
+- Письмо и передачу на прежнее имя `hub/<агент>` комната принимает как для `<агент>` (`addressee`).
+- Выкладка накатывает миграцию до замены контейнеров, поэтому прежний `mcp` может успеть записать `hub/<агент>` ещё
+  раз. После выкладки выполните проверку, она только читает. Пустой ответ означает, что всё готово. Иначе повторите
+  файл миграции через `psql`. Строки со служебными именами из `_SYSTEM` остаются, они не ошибка.
+
+```sql
+SELECT place, count(*) FROM (
+    SELECT 'messages' AS place, unnest(ARRAY[from_agent, to_agent]) AS name FROM room_messages
+    UNION ALL SELECT 'cursors', agent FROM room_cursors
+    UNION ALL SELECT 'instances', principal FROM room_lease_instances
+    UNION ALL SELECT 'executors', principal FROM office_executors
+    UNION ALL SELECT 'tasks', unnest(ARRAY[created_by, lease_holder, owner, pending_handoff_to, responsible,
+                                           waiting_decision_owner]) FROM room_tasks
+    UNION ALL SELECT 'events', agent FROM room_task_events
+    UNION ALL SELECT 'event data', f.value FROM room_task_events e, LATERAL jsonb_path_query(e.data, '$.**') AS v,
+        LATERAL jsonb_each_text(CASE jsonb_typeof(v) WHEN 'object' THEN v ELSE '{}' END) AS f
+        WHERE e.data::text LIKE '%"hub/%'
+    UNION ALL SELECT 'questions', unnest(ARRAY[asked_by, ack_by]) FROM room_task_questions
+    UNION ALL SELECT 'answers', answered_by FROM room_task_answers
+    UNION ALL SELECT 'discipline', unnest(ARRAY[holder, target]) FROM office_discipline_log
+) AS names WHERE name ~ '^hub/[a-z][a-z0-9_-]{1,31}$' GROUP BY place;
+```
+- Прежняя запись `hub/<агент>` в `PULT_MCP_CLIENTS` действует как `<агент>` (`plain_agent`): Пульт открыт этому агенту
+  и напрямую, и через хаб. Менять окружение при выкладке не нужно.
 
 ## Telegram в хабе
 

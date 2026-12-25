@@ -17,7 +17,7 @@ from typing import Literal
 from vera_shared.db.engine import get_session
 from vera_shared.office.executors.broker_marks import card_sha
 from vera_shared.office.executors.broker_port import BrokerEvent, BrokerJobs
-from vera_shared.office.executors.broker_progress import outcome_of
+from vera_shared.office.executors.broker_progress import full_sha, outcome_of
 from vera_shared.office.executors.broker_run_state import ActiveRun, LeaseHolder
 from vera_shared.room.task_events import record_event
 from vera_shared.room.task_lease import held_row
@@ -31,6 +31,18 @@ _TEXT = {"submitting": "broker: ставлю прогон", "refused": "broker: 
          "settled": "broker: итог прогона {} получен"}
 
 
+def _handed(run: ActiveRun) -> dict[str, str | None] | None:
+    """Что прогон сдал: по ветке доработка находит прошлый PR. Прогон, законченный без правок, тоже
+    сдан. None — прогон сорвался или правки не отправлены."""
+    pub = run.publication or {}
+    if pub.get("error_class"):
+        return None
+    if not pub.get("branch") and (run.outcome is None or run.outcome.kind != "completed"):
+        return None
+    return {"branch": pub.get("branch"), "sha": full_sha(pub),
+            "pr": run.pr.url if run.pr else None}
+
+
 async def journal(who: LeaseHolder, run: ActiveRun,
                   state: Literal["submitting", "refused", "started", "settled"]) -> None:
     """Под арендой: чужая аренда даёт StaleLease, и постановки не будет."""
@@ -41,8 +53,14 @@ async def journal(who: LeaseHolder, run: ActiveRun,
         mark["model"] = asdict(run.pick)
     if state == "submitting":
         mark["card"] = run.card
+        if run.rework:
+            mark["rework"] = asdict(run.rework)
     if state == "settled" and (work := run.work()):
         mark["work"] = work
+    if state == "settled" and (handed := _handed(run)):
+        mark["handed"] = handed
+    if state == "settled" and run.base_moved:
+        mark["base_moved"] = True
     async with get_session() as s:
         await held_row(s, run.room, run.task_id, who.principal, run.fencing, who.instance)
         await record_event(s, room=run.room, task_id=run.task_id, kind="progress",

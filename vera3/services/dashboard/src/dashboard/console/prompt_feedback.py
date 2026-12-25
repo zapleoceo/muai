@@ -26,6 +26,7 @@ from vera_shared.office.intake_common import office_room
 from vera_shared.office.question_route import jira_only
 from vera_shared.pult_bridge import VIA_MCP
 from vera_shared.redact_view import MASK, redact_view
+from vera_shared.room.owner_actions import OWNER_DEFAULT_REASON
 from vera_shared.timeutil import utc_naive_now
 
 from dashboard.console.studio_team import state
@@ -208,8 +209,9 @@ async def _tasks(db, start, end):
         if kind == "resumed":
             seen.add(signature)
         links[f"task-{ident}"] = _source_ids(task, refs)
+        said = "" if text == OWNER_DEFAULT_REASON else text
         rows.append(_row(f"task-{ident}", at, kind, project, "pm",
-                         _CHANGES[kind] + " · " + _topics(title or ""), text or _CHANGES[kind], _task_link(room, task)))
+                         _CHANGES[kind] + " · " + _topics(title or ""), said or _CHANGES[kind], _task_link(room, task)))
     query = (select(Answer.id, Answer.answered_at, Answer.text, Question.task_id, Question.question,
                     Question.asked_by, Task.project, Task.refs, Task.paths)
              .join(Question, Question.qid == Answer.qid)

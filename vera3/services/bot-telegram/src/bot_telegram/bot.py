@@ -23,9 +23,11 @@ from bot_telegram import (
     dispatcher,
     duet_approval,
     office_alarms,
+    office_closures,
     office_notice_worker,
     office_questions,
     office_waiting,
+    owner_mail_worker,
     react_loop,
     stall_worker,
     voice_worker,
@@ -42,6 +44,7 @@ bot = Bot(
     token=BOT_TOKEN,
     default=DefaultBotProperties(parse_mode=ParseMode.HTML),
 )
+bot.session.middleware(owner_mail_worker.SharedPause())
 dp = Dispatcher()
 
 #: Кнопки «Да / Нет» прежней версии (`vh:y:<id>`). Подтверждения больше нет,
@@ -161,13 +164,14 @@ async def on_message(message: Message):
             log.exception("Failed to deliver error message to Telegram")
 
 
-async def send_to_owner(html: str, plain: str, *, question: bool = False) -> int:
+async def send_to_owner(html: str, plain: str, *, question: bool = False, preview: bool = True) -> int:
     """Единственный путь, которым бот пишет первым, — и только владельцу."""
     if OWNER_ID == 0:
         raise RuntimeError("OWNER_TELEGRAM_ID not set — refusing to send")
     options: dict[str, Any] = {}
-    if question:
+    if question or not preview:
         options["link_preview_options"] = LinkPreviewOptions(is_disabled=True)
+    if question:
         options["reply_markup"] = ForceReply(input_field_placeholder="Ответ исполнителю Офиса")
     try:
         sent = await bot.send_message(OWNER_ID, html, **options)
@@ -229,10 +233,14 @@ async def main():
         sender = partial(send_to_owner, question=True)
         workers.append(asyncio.create_task(office_questions.run_forever(sender, OWNER_ID, bot.id),
                                            name="office-questions"))
-        workers.append(asyncio.create_task(office_waiting.waiting_loop(send_to_owner),
+        workers.append(asyncio.create_task(owner_mail_worker.mail_loop(partial(send_to_owner, preview=False)),
+                                           name="owner-mail"))
+        workers.append(asyncio.create_task(office_waiting.waiting_loop(),
                                            name="office-waiting-cards"))
-        workers.append(asyncio.create_task(office_alarms.alarm_loop(send_to_owner), name="office-alarms"))
-    if OWNER_ID and (since := office_notice_worker.notice_cutover()) is not None:
+        workers.append(asyncio.create_task(office_alarms.alarm_loop(), name="office-alarms"))
+        since = office_notice_worker.notice_cutover()
+        workers.append(asyncio.create_task(office_closures.closures_loop(since), name="office-closures"))
+    if OWNER_ID and since is not None:
         workers.append(asyncio.create_task(office_notice_worker.notice_loop(send_to_owner, since),
                                            name="office-closure-notices"))
     if office_mode == "shadow":
@@ -246,7 +254,7 @@ async def main():
         workers.append(asyncio.create_task(duet_approval.run_forever(bot, OWNER_ID),
                                            name="duet-approval"))
     if react_settings.enabled():
-        workers.append(asyncio.create_task(react_loop.run_forever(bot, OWNER_ID),
+        workers.append(asyncio.create_task(react_loop.run_forever(OWNER_ID),
                                            name="telegram-react"))
     try:
         await dp.start_polling(bot)
