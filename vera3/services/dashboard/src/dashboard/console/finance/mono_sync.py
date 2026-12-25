@@ -20,14 +20,14 @@ INTERVAL = 65
 
 
 def _vault(doc: dict) -> dict:
-    if not doc["encrypted"].startswith(crypto.ENCRYPTED_PREFIX):
+    if not crypto.is_encrypted(doc["encrypted"]):
         raise ValueError
     return json.loads(crypto.decrypt(doc["encrypted"]))
 
 
 def _seal(token: str, accounts: list) -> str:
     value = crypto.encrypt(json.dumps({"token": token, "refs": {a["key"]: a["ref"] for a in accounts}}))
-    if not value.startswith(crypto.ENCRYPTED_PREFIX):
+    if not crypto.is_encrypted(value):
         raise ValueError
     return value
 
