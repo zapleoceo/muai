@@ -29,6 +29,7 @@ from voice_help_kit import (
     answer,
     hand_to,
     help_cmd,
+    messages_in,
     queue_row,
     tasks_in,
 )
@@ -234,6 +235,93 @@ async def test_owner_answer_after_a_day_puts_the_task_to_work_and_result_arrives
     await ended_at("vc-1", late + HOUR)
     await tick(sender, late + HOUR)
     assert "сервис поднят" in sender.sent[-1] and len(sender.sent) == seen_before + 1
+
+
+async def test_stalled_request_says_that_it_waits_for_the_owner():
+    start = await opened("vc-1", doubts=["blind"])
+    sender = Recorder()
+    await tick(sender, start + timedelta(minutes=1))
+    await tick(sender, start + timedelta(minutes=5) + DAY)
+    assert len(sender.sent) == 1 and help_worker.WAITING_TEXT in sender.sent[0]
+    assert help_worker.STALLED_TEXT not in sender.sent[0]
+
+
+async def test_late_no_of_the_owner_cancels_the_request_without_a_message():
+    start = await opened("vc-1", doubts=["blind"])
+    sender = Recorder()
+    await tick(sender, start + timedelta(minutes=1))
+    await tick(sender, start + timedelta(minutes=5) + DAY)
+    late = start + 48 * HOUR
+    await owner_answers("нет", late)
+    for second in (2, 4):
+        await tick(sender, late + timedelta(seconds=second))
+    [task] = await tasks_in(ROOM)
+    assert task.status == "cancelled" and task.auto_pickup is False
+    assert (await queue_row("vc-1")).help_state == "cancelled" and len(sender.sent) == 1
+
+
+async def returned_messages():
+    return [m for m in await messages_in(ROOM) if "-returned-" in m.message_id]
+
+
+@pytest.mark.parametrize("stalled_first", [True, False])
+async def test_nobody_took_it_after_the_answer_agents_first_then_the_owner_once(stalled_first):
+    start = await opened("vc-1", doubts=["blind"])
+    sender = Recorder()
+    await tick(sender, start + timedelta(minutes=1))
+    answered = start + HOUR
+    if stalled_first:
+        answered += DAY
+        await tick(sender, answered - timedelta(minutes=1))
+    before = len(sender.sent)
+    await owner_answers("да", answered)
+    for second in (2, 4):
+        await tick(sender, answered + timedelta(seconds=second))
+    async with get_session() as s:
+        task = await s.get(RoomTaskRow, (ROOM, "help-vc-1"))
+        task.status, task.lease_holder, task.pending_handoff_to = "blocked", "codex", "claude"
+
+    returned = answered + DAY + HOUR
+    await tick(sender, returned)
+    [task] = await tasks_in(ROOM)
+    assert (task.status, task.lease_holder, task.pending_handoff_to, task.auto_pickup) == ("open", None, None, True)
+    [message] = await returned_messages()
+    assert message.to_agent == "dot" and len(sender.sent) == before
+
+    help_worker._checks.clear()  # служба перезапущена
+    await tick(sender, returned + 23 * HOUR)
+    assert len(sender.sent) == before
+    for hours in (25, 26, 60):
+        await tick(sender, returned + hours * HOUR)
+    assert len(sender.sent) == before + 1 and help_worker.NOT_TAKEN_TEXT in sender.sent[-1]
+    assert len(await returned_messages()) == 1 and (await queue_row("vc-1")).help_state == STALLED
+
+
+async def test_taken_after_the_return_is_not_reported():
+    start = await opened("vc-1", doubts=["blind"])
+    sender = Recorder()
+    await tick(sender, start + timedelta(minutes=1))
+    await owner_answers("да", start + HOUR)
+    await tick(sender, start + HOUR)
+    await tick(sender, start + 26 * HOUR)
+    assert len(await returned_messages()) == 1
+    async with get_session() as s:
+        s.add(RoomTaskEventRow(room=ROOM, task_id="help-vc-1", kind="progress", agent="codex",
+                               at=start + 30 * HOUR))
+    await tick(sender, start + 52 * HOUR)
+    assert sender.sent == []
+
+
+async def test_unclear_answer_does_not_put_an_unconfirmed_request_to_work():
+    start = await opened("vc-1", doubts=["blind"])
+    sender = Recorder()
+    await tick(sender, start + timedelta(minutes=1))
+    await owner_answers("не помню", start + HOUR)
+    await tick(sender, start + HOUR)
+    await tick(sender, start + 26 * HOUR)
+    [task] = await tasks_in(ROOM)
+    assert task.auto_pickup is False and not await returned_messages()
+    assert len(sender.sent) == 1 and help_worker.STALLED_TEXT in sender.sent[0]
 
 
 async def test_second_day_without_movement_is_not_told_again():

@@ -65,6 +65,26 @@ async def mail_alarm(now: datetime, render: Callable[[Alarm], tuple[str, str]]) 
         return True
 
 
+async def _card_closed(db: AsyncSession, item: Item) -> bool:
+    task = await db.get(RoomTaskRow, (office_room(), item.body["task_id"] or ""))
+    return task is not None and task.status in ("done", "cancelled")
+
+
+async def stop_settled(now: datetime) -> None:
+    """No more repeats after the owner called the alarm expected or its card is closed.
+
+    A closed card does not stop the first attempt: an agent may close it before the owner knows."""
+    if not (waiting := await box.unsent(Topic.ALARM)):
+        return
+    expected = await expected_events([int(key.removeprefix(MAIL)) for key in waiting], by_owner=True)
+    for key, attempts in waiting.items():
+        async with get_session() as db:
+            item = await db.get(Item, (KIND, key.removeprefix(MAIL)))
+            closed = attempts > 0 and item is not None and await _card_closed(db, item)
+        if closed or int(key.removeprefix(MAIL)) in expected:
+            await box.drop(key, now, "Карточка закрыта" if closed else "Владелец отметил: это ожидаемо")
+
+
 async def undelivered_alarms(now: datetime) -> list[Alarm]:
     """Alarms Telegram has not confirmed for a day, until the owner or the card settles them."""
     keys = [key.removeprefix(MAIL) for key in await box.undelivered(Topic.ALARM, now)]
@@ -75,8 +95,7 @@ async def undelivered_alarms(now: datetime) -> list[Alarm]:
             item = await db.get(Item, (KIND, key))
             if item is None or int(key) in settled:
                 continue
-            task = await db.get(RoomTaskRow, (office_room(), item.body["task_id"] or ""))
-            if task is None or task.status not in ("done", "cancelled"):
+            if not await _card_closed(db, item):
                 found.append(Alarm(int(key), item.body["title"], item.body["task_id"]))
     return found
 

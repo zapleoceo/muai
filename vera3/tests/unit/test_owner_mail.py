@@ -14,12 +14,14 @@ from bot_telegram.owner_mail_worker import SharedPause, deliver_due
 from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
+from vera_shared.db.models_inbox import OwnerActionRow
 from vera_shared.db.models_room import (
     RoomTaskEventRow,
     RoomTaskQuestionRow,
     RoomTaskRow,
 )
 from vera_shared.inbox import alarm
+from vera_shared.inbox.owner_actions import RETRO_SOURCE
 from vera_shared.office import owner_task
 from vera_shared.office.intake_common import office_room
 from vera_shared.owner_mail import box, policy
@@ -345,6 +347,45 @@ async def test_question_right_after_the_stop_comes_alone(sqlite_db, monkeypatch)
     async with get_session() as db:
         db.add(RoomTaskQuestionRow(room="main", task_id="t", asked_by="claude", question="?", status="open"))
     assert await office_closures.post_failures(DAY + timedelta(seconds=10), view.failed_html) == 0
+
+
+async def _expected(event, by):
+    async with get_session() as db:
+        db.add(OwnerActionRow(system="google", account="a", action="password_changed", params={}, at=DAY,
+                              source=RETRO_SOURCE, recorded_by=by, confirmed=True, used_event_id=event))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("error", [TimeoutError(), TelegramBadRequest(method=None, message="synthetic")])
+async def test_alarm_is_not_repeated_after_the_owner_or_the_card_settled_it(sqlite_db, error):
+    """5: marked by the owner, 6: its card is closed, 7: marked by an agent, 8: still open."""
+    async with get_session() as db:
+        for event in (5, 6, 7, 8):
+            await alarm.raise_alarm(db, event, channel=f"Почта {event}", task_id=f"t{event}")
+        db.add(RoomTaskRow(room=office_room(), task_id="t6", title="x", created_by="claude", status="done"))
+    for _ in range(4):
+        assert await alarm.mail_alarm(DAY, lambda found: (found.title, found.title))
+    lost = AsyncMock(side_effect=error)
+    await deliver_due(lost, DAY)
+    assert lost.await_count == 4  # a closed card does not hide the first attempt
+    await _expected(5, "owner")
+    await _expected(7, "pult-mcp")
+    send = AsyncMock(side_effect=[1, 2, 3, 4])
+    later = DAY + timedelta(days=3)
+    await deliver_due(send, later)
+    assert sorted(call.args[1][-7:] for call in send.await_args_list) == ["Почта 7", "Почта 8"]
+    assert (await body("alarm:5"))["state"] == (await body("alarm:6"))["state"] == "dropped"
+    assert "html" not in await body("alarm:5") and not await alarm.undelivered_alarms(later)
+
+
+@pytest.mark.asyncio
+async def test_alarm_expected_before_the_first_attempt_is_not_sent(sqlite_db):
+    async with get_session() as db:
+        await alarm.raise_alarm(db, 5, channel="Почта")
+    await alarm.mail_alarm(DAY, lambda found: (found.title, found.title))
+    await _expected(5, "telegram")
+    send = AsyncMock(return_value=1)
+    assert await deliver_due(send, DAY) == 0 and not send.await_count
 
 
 @pytest.mark.asyncio

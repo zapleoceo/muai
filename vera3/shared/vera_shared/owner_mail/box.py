@@ -4,7 +4,8 @@
 Запись создаётся в одной транзакции с тем, о чём она сообщает: перезапуск её не теряет и не повторяет.
 
 pending → sending → sent | rejected (точный отказ, повтор по времени) | unknown (исход неясен: сверка
-с чатом, затем один повтор с пометкой, а тревога раз в час) | failed (сутки отказов; тревога повторяется и дальше).
+с чатом, затем один повтор с пометкой, а тревога раз в час) | failed (сутки отказов; тревога повторяется и дальше)
+| dropped (повторы больше не нужны).
 """
 from __future__ import annotations
 
@@ -37,6 +38,7 @@ KIND = "owner_mail"
 KEEP = timedelta(days=90)
 ALARM_EVERY = timedelta(hours=1)  # редкий дубль тревоги лучше её потери
 _TEXT = ("html", "plain")
+_WAITING = ("pending", "rejected", "unknown")
 
 
 @dataclass(frozen=True)
@@ -111,7 +113,7 @@ async def _shown(db: AsyncSession, item: Item, since: datetime) -> bool:
     больше, чем попыток у уже доставленных с тем же текстом. Ошибка здесь даёт лишний повтор, а не потерю."""
     body = Item.body
     others = await db.scalars(select(body["attempts"].as_integer()).where(
-        Item.kind == KIND, Item.id != item.id, body["state"].as_string() == "sent",
+        Item.kind == KIND, Item.id != item.id, body["state"].as_string().in_(("sent", "dropped")),
         body["print"].as_string() == _print(item.body),
         body["closed_at"].as_string() >= (since - CLAIM_TIMEOUT).isoformat()))
     texts = (visible_text(item.body["html"]), item.body["plain"])
@@ -158,12 +160,29 @@ async def settle_unclear(now: datetime) -> None:
                 item.body = {**item.body, "state": "pending", "repeated": True}
 
 
+async def unsent(topic: Topic) -> dict[str, int]:
+    """Ключи ждущих отправки или повтора → сколько попыток уже было."""
+    body = Item.body
+    async with get_session() as db:
+        rows = await db.execute(select(Item.id, body["attempts"].as_integer()).where(
+            Item.kind == KIND, body["topic"].as_string() == topic.value,
+            body["state"].as_string().in_(_WAITING)))
+        return {key: attempts for key, attempts in rows}
+
+
+async def drop(key: str, now: datetime, reason: str) -> None:
+    async with get_session() as db:
+        item = await db.get(Item, (KIND, key), with_for_update=True)
+        if item is not None and item.body["state"] in _WAITING:
+            item.body = _closed(item.body, "dropped", now, reason=reason)
+
+
 async def undelivered(topic: Topic, now: datetime) -> list[str]:
     """Ключи сообщений, доставка которых не подтверждена дольше суток."""
     async with get_session() as db:
         return list(await db.scalars(select(Item.id).where(
             Item.kind == KIND, Item.body["topic"].as_string() == topic.value,
-            Item.body["state"].as_string() != "sent",
+            Item.body["state"].as_string().not_in(("sent", "dropped")),
             Item.body["at"].as_string() <= (now - MAX_RESULT_AGE).isoformat()).order_by(Item.id)))
 
 
@@ -177,5 +196,5 @@ async def by_message(db: AsyncSession, message_id: int) -> tuple[str, dict[str, 
 async def forget_old(now: datetime) -> None:
     async with get_session() as db:
         await db.execute(delete(Item).where(
-            Item.kind == KIND, Item.body["state"].as_string().in_(("sent", "failed", "unknown")),
+            Item.kind == KIND, Item.body["state"].as_string().in_(("sent", "failed", "unknown", "dropped")),
             Item.body["at"].as_string() < (now - KEEP).isoformat()))
