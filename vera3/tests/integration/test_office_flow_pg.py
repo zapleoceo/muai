@@ -1,7 +1,7 @@
 """PostgreSQL: a request goes through every service of the Office up to one message to the owner.
 
 The parts have their own tests. These ones look for faults between them: a model outage, a lost executor, a refused
-review and a request of a stranger. A step that is broken today is a strict xfail with the place named.
+review and a request of a stranger.
 """
 from __future__ import annotations
 
@@ -161,9 +161,6 @@ async def test_refused_work_is_taken_again_and_finished():
     await _reported_once(telegram, task_id)
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason=(
-    "room/review_guard.review_condition: любая прошлая сдача считается проверкой в ходе, поэтому карточку после "
-    "отказа ОТК и возврата в open не выдаёт очередь. Взять её можно только по номеру."))
 async def test_refused_work_returns_to_the_queue():
     task_id = await _refused(await Worker.enter("Duet"))
     given = await (await Worker.enter("Duet-2")).take_next()

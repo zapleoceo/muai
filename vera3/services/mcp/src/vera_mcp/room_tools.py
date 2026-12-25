@@ -31,7 +31,7 @@ from vera_shared.room.office_room_attestation import (
 from vera_shared.room.office_room_attestation import reserved_room_permit
 from vera_shared.room.office_room_permit import stage_room_permit
 from vera_shared.room.passport_poll import request_due
-from vera_shared.room.personal import private_recipient
+from vera_shared.room.personal import addressee, private_recipient
 
 from vera_mcp import duet_wake, office_rules, room_push, room_wake
 from vera_mcp.auth import client_of
@@ -88,7 +88,7 @@ async def room_post(
     This records a private permit and returns only its state, not a Room post
     or a Telegram receipt. See office-closure-notices.md for the schema.
     """
-    me = client_of(ctx)
+    me, to = client_of(ctx), addressee(to)  # before the checks below: each of them compares the recipient
     if status == "request" and (refused := await registration_gate(me, instance)):
         return refused
     hint = await onboarding(me, instance)

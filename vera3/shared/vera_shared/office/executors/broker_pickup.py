@@ -3,14 +3,15 @@
 Свободный исполнитель сам берёт следующую подходящую карточку проектов OFFICE_SELF_PICKUP. Под
 блокировкой строки действуют те же проверки, что и в office_accept: допуск и доказанный доступ к
 проекту, готовность, ёмкость, устройство, личный контур. Вторая сессия ту же строку не получит.
-Карточку с незакрытым прогоном берёт тот, кто его ставил: прогон доводится, а не ставится заново."""
+Карточку с незакрытым прогоном берёт тот, кто его ставил: прогон доводится, а не ставится заново.
+Что лежит в очереди и почему карточка не подошла, знает broker_queue.py."""
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 
-from sqlalchemy import or_, select
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db.engine import get_session
@@ -20,7 +21,15 @@ from vera_shared.office.batch_queue import BatchQueue
 from vera_shared.office.batch_quota import Gate
 from vera_shared.office.dispatch import offers_repo
 from vera_shared.office.dispatch.accept import ACCEPT_LEASE_S, _check_eligible
-from vera_shared.office.executors.broker_marks import has_live_mark, open_mark
+from vera_shared.office.executors.broker_marks import open_mark
+from vera_shared.office.executors.broker_open_prs import agents_pull
+from vera_shared.office.executors.broker_queue import (
+    candidates,
+    explain,
+    forget,
+    one_line,
+    withheld,
+)
 from vera_shared.office.executors.broker_repo import OfferedTask, Submission, open_submission
 from vera_shared.office.executors.broker_reservations import UNGATED, Admission, take_turn
 from vera_shared.office.executors.broker_returns import pickup_returns
@@ -32,10 +41,9 @@ from vera_shared.office.registry import registry_repo
 from vera_shared.office.routing import policy_repo
 from vera_shared.office.routing.policy_lock import hold_policy
 from vera_shared.office.routing.project_key import project_key_or_none
-from vera_shared.office.self_pickup import in_self_pickup, is_self_pickup, self_pickup_projects
+from vera_shared.office.self_pickup import is_self_pickup, self_pickup_projects
 from vera_shared.room.lease_instances import LeaseIdentity, resolve_instance
 from vera_shared.room.personal import private_project
-from vera_shared.room.review_guard import review_condition
 from vera_shared.room.task_events import record_event
 from vera_shared.room.task_lease import apply_claim
 from vera_shared.timeutil import utc_naive_now
@@ -72,50 +80,46 @@ async def still_allowed(who: LeaseHolder, room: str, project: str, access: Proje
         return project in {project_key_or_none(p) for p in verified}
 
 
-async def _candidates(s: AsyncSession, room: str, granted: frozenset[str],
-                      free: frozenset[str]) -> list[str]:
-    task, now = RoomTaskRow, utc_naive_now()
-    rows = await s.execute(select(task.task_id, task.project, has_live_mark()).where(
-        task.room == room, task.status == "open", task.auto_pickup.is_(True),
-        in_self_pickup(task.project), ~review_condition(), task.recovery_hold.is_(False),
-        task.pending_handoff_to.is_(None),
-        or_(task.lease_until.is_(None), task.lease_until <= now),
-        or_(task.waiting_until.is_(None), task.waiting_until <= now),
-    ).order_by(task.priority, task.created_at, task.task_id))
-    # каталог проекта может быть занят прежним прогоном самой карточки: её это не останавливает
-    return [key for key, project, open_run in rows
-            if (name := project_key_or_none(project)) in granted and (open_run or name in free)]
-
-
-async def _suits(s: AsyncSession, task: RoomTaskRow, who: LeaseHolder, ident: LeaseIdentity,
-                 free: frozenset[str], access: ProjectAccess, room: Admission) -> bool:
+async def _unsuited(s: AsyncSession, task: RoomTaskRow, who: LeaseHolder, ident: LeaseIdentity,
+                    free: frozenset[str], access: ProjectAccess, room: Admission) -> str | None:
+    """Почему эта свободная карточка не подходит исполнителю сейчас; None — подходит."""
     await hold_policy(s, exclusive=False)
     executor = await registry_repo.executor_for_update(s, ident.instance_id)
     now = utc_naive_now()  # после блокировок: ожидание лока могло быть долгим
-    if (executor is None or not is_self_pickup(task.project)
-            or not await offers_repo.can_receive_offer(s, task, now, who.principal)
-            or await pm_models.owner_assigned(s, task)):
-        return False
+    if executor is None:
+        return "экземпляра исполнителя нет в реестре"
+    if not is_self_pickup(task.project):
+        return "проект не в самоподборе"
+    past = await pickup_returns(s, task.room, task.task_id)
+    if (why := await withheld(s, task, now, who.principal, past)) is not None:
+        return why
+    if await pm_models.owner_assigned(s, task):
+        return "карточку закрепил владелец"
     mark = await open_mark(s, task.room, task.task_id)
     if not room.admits(mark):
-        return False
+        return "нет места новому прогону"
     if mark is not None:
         if not await offers_repo.submitter_first(s, task.room, task.task_id, (ident.instance_id,)):
-            return False
-    elif (project_key_or_none(task.project) not in free
-          or (await pickup_returns(s, task.room, task.task_id)).refuses(who.principal, now)):
-        return False
+            return "прежний прогон первым доводит тот, кто его ставил"
+    elif project_key_or_none(task.project) not in free:
+        return "каталог проекта занят"
+    elif (why := past.refusal(who.principal, now)) is not None:
+        return why
     try:
         await _check_eligible(s, task, executor, who.principal, ident, now, access)
-    except NotAllowed:
-        return False
-    return not (await pm_models.refusal(s, task, now, who.principal, None, ident)
-                or await fitness.withheld(s, task, ident.instance_id))
+    except NotAllowed as exc:
+        return one_line(f"допуск не подтверждён: {exc}")
+    if reason := await pm_models.refusal(s, task, now, who.principal, None, ident):
+        return one_line(f"PM: {reason}")
+    if await fitness.withheld(s, task, ident.instance_id):
+        return "PM держит карточку для более подходящего исполнителя"
+    return None
 
 
 async def _take(room: str, task_id: str, who: LeaseHolder, free: frozenset[str],
                 access: ProjectAccess, batches: BatchQueue,
-                admission: Admission, quota: Gate) -> PickedTask | None:
+                admission: Admission, quota: Gate) -> PickedTask | str:
+    """Взятая карточка или причина, почему её не взять."""
     async with get_session() as s:
         await take_turn(s)
         await batches.enter(s)
@@ -123,11 +127,16 @@ async def _take(room: str, task_id: str, who: LeaseHolder, free: frozenset[str],
         task = await s.scalar(select(RoomTaskRow).where(
             RoomTaskRow.room == room, RoomTaskRow.task_id == task_id,
         ).with_for_update(skip_locked=True))
-        if ident is None or task is None or not await _suits(s, task, who, ident, free, access,
-                                                                   admission):
-            return None
-        if not await batches.allows(s, task) or not await quota.opens(s, (room, task_id)):
-            return None
+        if ident is None:
+            return "экземпляр исполнителя не найден"
+        if task is None:
+            return "карточку сейчас берёт другая сессия"
+        if (why := await _unsuited(s, task, who, ident, free, access, admission)) is not None:
+            return why
+        if not await batches.allows(s, task):
+            return "не черёд по пачкам или файлы карточки в работе"
+        if not await quota.opens(s, (room, task_id)):
+            return "нет запаса подписки"
         apply_claim(task, agent=who.principal, now=utc_naive_now(), lease_seconds=ACCEPT_LEASE_S,
                     session=None, account=None, identity=ident)
         await record_event(s, room=room, task_id=task_id, kind="claimed", agent=who.principal,
@@ -136,6 +145,7 @@ async def _take(room: str, task_id: str, who: LeaseHolder, free: frozenset[str],
         picked = OfferedTask("", 0, room, task_id, task.project, task.title, task.note,
                              await whole_step(s, room, task_id, task.next_action))
         prior = await open_submission(s, picked)
+        picked = replace(picked, rework=(await pickup_returns(s, room, task_id)).rework_brief())
         fencing = task.fencing_token
         await s.commit()
         return PickedTask(picked, fencing, prior)
@@ -148,20 +158,29 @@ async def pick_task(who: LeaseHolder, free: frozenset[str], access: ProjectAcces
     admission — есть ли место новому прогону; без него берутся только карточки со своим прогоном."""
     async with get_session() as s:
         granted = await _granted(s, room, who.principal)
-        waiting = await _candidates(s, room, granted, free) if granted else []
+        waiting = await candidates(s, who.principal, room, granted, free) if granted else {}
 
     async def queue() -> AsyncIterator[str]:
-        for task_id in waiting:
-            yield task_id
+        for task_id, personal in waiting.items():
+            if (why := await agents_pull(room, task_id)) is None:
+                yield task_id
+            elif not personal:
+                await explain(who.principal, room, task_id, why)
 
     batches = BatchQueue(room=room, agent=who.principal, instance_id=who.instance_id)
     quota = Gate(who.instance_id)
 
     async def ready(s: AsyncSession, task: RoomTaskRow) -> bool:
-        return await offers_repo.can_receive_offer(s, task, utc_naive_now(), who.principal)
+        past = await pickup_returns(s, task.room, task.task_id)
+        if past.over_limit:  # её уже никто сам не возьмёт, и чужие файлы она держать не должна
+            return False
+        return await withheld(s, task, utc_naive_now(), who.principal, past) is None
 
     async for task_id in batches.walk(queue(), ready):
-        if (picked := await _take(room, task_id, who, free, access, batches,
-                                  admission, quota)) is not None:
-            return picked
+        taken = await _take(room, task_id, who, free, access, batches, admission, quota)
+        if isinstance(taken, PickedTask):
+            forget(who.principal, room, task_id)
+            return taken
+        if not waiting[task_id]:  # номер личной карточки в журнал не пишется
+            await explain(who.principal, room, task_id, taken)
     return None

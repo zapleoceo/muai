@@ -80,8 +80,9 @@ retain the widened CHECK and all audit events.
 - Имена в `ROOM_TOKENS` — это имена агентов в комнате (`from`, `to`,
   `lease_holder`). Пусто — комната недоступна (401), остальное работает как раньше.
 - Агенты MCP-хаба приходят в комнату одним сервисным токеном `hub` и подписываются
-  как `hub/<агент>` (заголовок `X-Vera-Hub-Agent`, только для токенов из
-  `HUB_DELEGATE_CLIENTS`) — см. [mcp-hub.md](./mcp-hub.md#агент-за-хабом-в-комнате-и-памяти-веры).
+  своим именем `<агент>`, как при прямом входе (заголовок `X-Vera-Hub-Agent`, только
+  для токенов из `HUB_DELEGATE_CLIENTS`). Прежние записи `hub/<агент>` переименованы в
+  `<агент>` миграцией 145 — см. [mcp-hub.md](./mcp-hub.md#агент-за-хабом-в-комнате-и-памяти-веры).
 - `ROOM_SOURCE_KINDS="smoke:test,ops:service"` — род автора для статических токенов
   (`human | agent | service | test`, по умолчанию `agent`); разбор — `parse_source_kinds`,
   при старте `validate_source_kinds` роняет сервис на битой записи, на лету
@@ -226,7 +227,8 @@ Console получает доступных адресатов и версию �
   `require_readable`: отказ `PersonalCard`, код `not_allowed`. Списки, журналы и сообщения отбирает условие
   `visible`. Код самого сервера читателя не имеет и видит всё.
 - По уже загруженной карточке отвечает `is_personal` (`room/personal.py`). Там же список названий проектов
-  (`private_project`) и получатели личного (`private_recipient`).
+  (`private_project`) и получатели личного (`private_recipient`). Там же `plain_agent`: прежнее
+  `hub/<агент>` (`HUB_PREFIX`) из настроек читается как `<агент>`.
 - Новую карточку помечает `initial_mark`: она наследует отметку входящего, а без неё берёт значение по проекту.
   Если входящее не решено и проекта нет, карточка закрыта.
   Перенос в личный проект ставит отметку. Перенос из него отметку не снимает.
@@ -699,7 +701,7 @@ bearer_token_env_var = "VERA_ROOM_TOKEN"
 - Пауза и отсрочка владельца, `recovery_hold` остаются и по-прежнему не дают взять карточку. Ожидание владельца
   снимается (`wait_resolved`), только если его поставил сам спросивший после отвеченного вопроса в той же
   аренде; иначе остаётся. Ожидание держателя с будущим сроком остаётся.
-- Карточка на проверке (`under_review`) и неподтверждённый голосовой источник в очередь не возвращаются.
+- Карточка на проверке или принятая (`under_review`; отказ ОТК проверку завершает) и неподтверждённый голосовой источник в очередь не возвращаются.
 - Второй ответ на карточку, которая уже в очереди, события не добавляет (`answer_was_requeued`; условие SQL —
   `answer_requeued`: после возврата не было нового события `question`).
 - `next` берёт такую карточку и отдаёт `answered_questions`; исполнитель подтверждает ответ через `ack`.
@@ -1118,6 +1120,12 @@ watchdog.py`): кандидаты — задачи `in_progress`/`blocked` с д
 `scripts/apply_migration.sh infra/migrations/134_room_tasks_indexes.sql` (код от индексов не
 зависит), откат — `infra/migrations/rollback/134_room_tasks_indexes.down.sql`.
 
+Метки сессий (`room/session_labels.py`) считаются на каждый `inbox`: свои метки агента, затем два запроса на
+весь список — писал ли из той же сессии другой агент и нет ли агента с таким именем. Всю комнату они не читают:
+индексы `ix_room_messages_agent_session` и `ix_room_messages_session_agent` создаёт миграция
+`infra/migrations/146_room_messages_label_indexes.sql` (`CONCURRENTLY`, ответ от индексов не зависит), откат —
+`infra/migrations/rollback/146_room_messages_label_indexes.down.sql`.
+
 Правила (`Action` — результат решения):
 - Аренда истекла: одно событие `lease_expired` на пару (задача, `fencing_token`) —
   дедупликация по последнему событию задачи.
@@ -1237,7 +1245,7 @@ withdrawn question IDs; authorization and fencing rules are unchanged.
 - MCP (`BearerAuthMiddleware`) оборачивает каждый запрос в `writing_as`: статический
   токен комнаты — род из `ROOM_SOURCE_KINDS` (`static_source_kind`), OAuth-грант — его
   `room_oauth_grants.source_kind` (через `RoomAccessToken.source_kind`), сервисный токен
-  `/office/v1/` — `service`. Агент за хабом (`hub/<агент>`) пишет с родом токена `hub`.
+  `/office/v1/` — `service`. Агент за хабом пишет под своим именем с родом токена `hub`.
 - OAuth: род выбирает владелец на странице согласия (поле «Writes as», по умолчанию
   `agent`); `approve_pending(ticket, actor, source_kind)` кладёт его в код, обмен кода и
   refresh переносят его в новые гранты. Неизвестный род — 400 `invalid_source_kind`.
