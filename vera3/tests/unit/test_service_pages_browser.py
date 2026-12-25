@@ -210,48 +210,6 @@ async def test_telegram_code_and_password(dashboard, chromium, monkeypatch, widt
     await page.context.close()
 
 
-@widths
-async def test_instagram_login_and_code(dashboard, chromium, sqlite_db, monkeypatch, width):
-    import instagrapi
-    from instagrapi.exceptions import TwoFactorRequired
-
-    class Client:
-        user_id = None
-
-        def login(self, _user, _password, verification_code=""):
-            if verification_code == "000000":
-                return False
-            if not verification_code:
-                raise TwoFactorRequired("code")
-            self.user_id = 5
-            return True
-
-        def get_settings(self) -> dict:
-            return {}
-
-    monkeypatch.setattr(instagrapi, "Client", Client)
-    tab = await visit(chromium, dashboard, width)
-    page = tab.page
-    response = await page.goto(dashboard + "/sources/instagram/connect")
-    assert hops(response) == 1
-    await refused_empty(page, "Войти")
-    await tab.looks_right(f"instagram-{width}")
-    await page.get_by_label("Имя пользователя").fill("synthetic")
-    await page.get_by_label("Пароль").fill("synthetic")
-    await page.get_by_role("button", name="Войти").click()
-    await page.get_by_role("heading", name="код подтверждения").wait_for()
-    await refused_empty(page, "Подтвердить")
-    await page.get_by_label("Код подтверждения").fill("000000")
-    await page.get_by_role("button", name="Подтвердить").click()
-    await page.get_by_text("Instagram не подтвердил подключение").wait_for()
-    await tab.looks_right(f"instagram-code-{width}")
-    await page.get_by_label("Код подтверждения").fill("123456")
-    await page.get_by_role("button", name="Подтвердить").click()
-    await page.get_by_text("Instagram подключён").wait_for()
-    await tab.looks_right(f"instagram-done-{width}")
-    await disconnected(tab, "instagram", width)
-
-
 async def disconnected(tab: Visit, key: str, width: int) -> None:
     """Отключить источник кнопкой страницы: состояние меняется, дальше открывается пульт."""
     from dashboard.source_state import state_of

@@ -22,7 +22,6 @@ COMPOSE = Path(__file__).resolve().parents[2] / "infra" / "docker-compose.yml"
 IMPORT_FLOOR_MB = {
     "bot-telegram": 169,
     "ingestor-telegram": 106,
-    "ingestor-instagram": 82,
     "dashboard": 75,
     "gateway": 68,
     "mcp": 82,
@@ -31,7 +30,6 @@ IMPORT_FLOOR_MB = {
     "brain-search": 66,
     "ingestor-slack": 59,
     "ingestor-gmail": 59,
-    "ingestor-trello": 51,
     "media-worker": 50,
     "brain-triage": 50,
 }

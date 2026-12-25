@@ -8,8 +8,8 @@
 
 До 2026-09-03 структурные вызовы обслуживал в основном mistral-small, и он
 наплодил связей, которые ломаются на типах концов: «Link works_at OpenRouter,
-Inc» (объект — персона), «Ольга Крячко (JIRA) works_at Artem Belov»,
-«Olga Kryachko / Sintegrum works_at Olga Kryachko» (сама с собой). Замер
+Inc» (объект — персона), «Ольга Смячко (JIRA) works_at Artem Klenov»,
+«Olga Smyachko / Sintegrum works_at Olga Smyachko» (сама с собой). Замер
 типов на проде 2026-09-13 (всего 4406 связей): works_at → supergroup 1174
 («IT outsource» 394, «Українці у Вʼєтнамі» 295 — участие в чате, а не
 работа; оно и так есть в `memberships`), works_at → person 472. Типы
@@ -69,7 +69,7 @@ _PERSON_ORG = frozenset({"works_at", "co_founder_of"})
 _PARTY_PARTY = frozenset({"client_of", "vendor_of"})
 _PARTY = frozenset({PERSON, ORGANIZATION})
 
-# «Ольга Крячко (JIRA)», «OpenRouter Team», «jira-bot» — в имени сказано, что
+# «Ольга Смячко (JIRA)», «OpenRouter Team», «jira-bot» — в имени сказано, что
 # это система или рассылка, даже если сущность заведена как person. Один
 # список на запись связи и на гейт rel_policy.
 TOOL_TAG_RE = re.compile(
@@ -123,7 +123,7 @@ def is_service_name(name: str | None) -> bool:
     if TOOL_TAG_RE.search(name):
         return True
     tokens = [t.lower() for t in _TOKEN_RE.findall(name)]
-    # «_bot» только с разделителем: голое «…bot» ловит фамилии вроде Talbot.
+    # «_bot» только с разделителем: голое «…bot» ловит фамилии вроде Abbot.
     return any(t in _SERVICE_WORDS or t.endswith(("_bot", "-bot")) for t in tokens)
 
 

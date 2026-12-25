@@ -41,7 +41,7 @@ async def world(sqlite_db):
         return await repo.upsert_entity(type="person", name=name, source="telegram",
                                         identifier=f"user:{tg}")
 
-    w_ = {"owner": await person("Dmitry Testov", OWNER_TG), "lisa": await person("Лиза Ветрова", "200"),
+    w_ = {"owner": await person("Dmitry Testov", OWNER_TG), "sonya": await person("Соня Ветрова", "200"),
           "director": await person("Виктор Корчагин", "300")}
     now = utc_naive_now()
     async with get_session() as s:
@@ -50,7 +50,7 @@ async def world(sqlite_db):
                                                        "sender_id": "200", "direction": "received"})
         call = EventRow(source="voice", source_event_id="v1", content_text="Выжимка",
                         occurred_at=now, triage_status="done",
-                        metadata_={"voices": ["Лиза Ветрова", "Собеседник 2"]},
+                        metadata_={"voices": ["Соня Ветрова", "Собеседник 2"]},
                         content_extra={"utterances": [{"speaker": "Собеседник 2", "text": "мы"}]})
         s.add_all([dm, call])
         await s.flush()
@@ -84,23 +84,23 @@ async def test_bad_filter_is_a_value_error_not_an_empty_answer():
 
 async def test_event_participants_lists_people_and_unresolved_voices(world):
     out = await lt.event_participants(world["call"])
-    assert [p["name"] for p in out["participants"]] == ["Dmitry Testov", "Лиза Ветрова"]
+    assert [p["name"] for p in out["participants"]] == ["Dmitry Testov", "Соня Ветрова"]
     assert [u["label"] for u in out["unresolved_speakers"]] == ["Собеседник 2"]
     with pytest.raises(LookupError):
         await lt.event_participants(9999)
 
 
 async def test_co_occurrence_counts_by_kind(world):
-    out = await lt.co_occurrence(world["owner"], world["lisa"])
+    out = await lt.co_occurrence(world["owner"], world["sonya"])
     assert out["by_kind"] == {"call": 1, "email": 0, "message": 1} and out["count"] == 2
 
 
 async def test_recent_events_and_timeline_use_the_people_filter(world):
     calls = await r.recent_events(hours=24, kind="call", with_owner=True)
     assert [e["id"] for e in calls["events"]] == [world["call"]]
-    mine = await r.recent_events(hours=24, participant_ids=[world["lisa"]], kind="message")
+    mine = await r.recent_events(hours=24, participant_ids=[world["sonya"]], kind="message")
     assert [e["id"] for e in mine["events"]] == [world["dm"]]
-    tl = await r.timeline(world["lisa"], roles=["author"])
+    tl = await r.timeline(world["sonya"], roles=["author"])
     assert [e["id"] for e in tl["events"]] == [world["dm"]] and tl["events"][0]["roles"] == ["author"]
 
 
@@ -113,7 +113,7 @@ async def test_naming_a_voice_is_audited_and_undone(world):
     await w.undo(out["audit_id"], ctx())
     assert world["director"] not in [p["entity_id"] for p in (await lt.event_participants(world["call"]))["participants"]]
     with pytest.raises(ValueError):
-        await lw.voice_speaker_set(world["dm"], "Лиза", world["lisa"], ctx())      # не созвон
+        await lw.voice_speaker_set(world["dm"], "Соня", world["sonya"], ctx())      # не созвон
 
 
 async def test_nickname_tool_is_audited_validated_and_undone(world):

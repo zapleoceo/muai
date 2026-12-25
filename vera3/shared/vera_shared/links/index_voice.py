@@ -48,7 +48,7 @@ def voice_links_for(view: EventView, owner: int | None, res: Resources,
 
     def counterpart(name: str) -> int | None:
         """Участник из выжимки: имя, одиночное имя / фамилия в круге владельца, затем прозвище
-        области global («Дмитрий Александрович» — фраза, которую владелец привязал к человеку)."""
+        области global («Дмитрий Антонович» — фраза, которую владелец привязал к человеку)."""
         found = res.names.resolve(name, res.owner_circle)
         if found:
             return found[0]

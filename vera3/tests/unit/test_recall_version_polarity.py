@@ -31,9 +31,10 @@ def _candidate(event_id: int) -> Candidate:
 
 
 def test_polarity_rules_precede_config_and_question_in_synthesis_prompt():
-    prompt = synthesis.build_prompt(question="Q-UNIQUE", self_ctx="CFG",
-                                    context="CTX", history_block="", notes="")
-    assert POLARITY_RULES in prompt
+    system, user = synthesis.build_prompt(question="Q-UNIQUE", self_ctx="CFG",
+                                          context="CTX", history_block="", notes="")
+    assert POLARITY_RULES in system["content"]
+    prompt = system["content"] + "\n" + user["content"]
     assert prompt.index(POLARITY_RULES) < prompt.index("### Твоя конфигурация")
     assert prompt.index(POLARITY_RULES) < prompt.index("Q-UNIQUE")
     assert prompt.index(POLARITY_RULES) < prompt.index("### Найденные события")
@@ -60,7 +61,7 @@ async def test_synthesis_sends_full_fix_sentence_with_polarity_rules(monkeypatch
         return ""
 
     async def chat(*, messages, **kwargs):
-        sent["prompt"] = messages[0]["content"]
+        sent["prompt"] = "\n\n".join(m["content"] for m in messages)
         return "ok", {"provider": "test", "cost_usd": 0.0}
 
     monkeypatch.setattr(synthesis, "self_context", self_context)

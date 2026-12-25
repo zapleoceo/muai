@@ -88,7 +88,9 @@ def test_background_leftovers_end_with_the_turn(tmp_path, detached) -> None:
 
 @posix
 def test_timeout_ends_a_child_that_left_the_process_group(tmp_path) -> None:
-    outcome = turn.run_turn([sys.executable, "-c", _spawner(True, 120)], "", tmp_path, 5)
+    # The time runs from the moment the child exists, so there is no need to wait in reserve for its start.
+    outcome = turn.run_turn([sys.executable, "-c", _spawner(True, 120)], "", tmp_path, 0.2,
+                            started=lambda _pid: _read_pid(tmp_path / "pid"))
     assert outcome.code == turn.EXIT_TIMEOUT and _gone(_read_pid(tmp_path / "pid"))
 
 

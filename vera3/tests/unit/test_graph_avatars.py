@@ -117,12 +117,12 @@ async def test_find_alias_collisions_real_db(db):
 @pytest.mark.asyncio
 async def test_get_entity_context_returns_identity_fields(db):
     from vera_shared.graph.dedup import get_entity_context
-    eid = await _seed_person("Дима Груздев", "user:1", "devgruz", 424690620)
+    eid = await _seed_person("Дима Грибов", "user:1", "devgrib", 100000620)
     ctx = await get_entity_context(eid)
-    assert ctx["name"] == "Дима Груздев"
+    assert ctx["name"] == "Дима Грибов"
     assert ctx["type"] == "person"
-    assert ctx["username"] == "devgruz"
-    assert str(ctx["tg_id"]) == "424690620"
+    assert ctx["username"] == "devgrib"
+    assert str(ctx["tg_id"]) == "100000620"
 
 
 def test_msg_snippet_strips_header():
@@ -139,21 +139,21 @@ async def test_get_entity_dossier_samples_chats_project(db):
     from vera_shared.db.engine import get_session
     from vera_shared.db.models import EventRow
     from vera_shared.graph.dedup import get_entity_dossier
-    eid = await _seed_person("Маша", "user:7", "masha", 777)
+    eid = await _seed_person("Катя", "user:7", "katya", 777)
 
     async with get_session() as s:
         for i, (chat, proj) in enumerate([("Семья", "family"), ("Семья", "family"),
                                           ("IT STEP", "itstep")]):
             s.add(EventRow(
                 source="telegram", source_event_id=f"m{i}",
-                content_text=f"Author: Маша\n---\nсообщение {i}",
+                content_text=f"Author: Катя\n---\nсообщение {i}",
                 occurred_at=__import__("datetime").datetime(2026, 7, i + 1),
                 triage_status="done", project=proj,
                 metadata_={"sender_id": "777", "chat_title": chat},
             ))
 
     d = await get_entity_dossier(eid)
-    assert d["name"] == "Маша"
+    assert d["name"] == "Катя"
     assert d["msg_count"] == 3
     assert d["dom_project"] == "family"          # 2 family vs 1 itstep
     assert ("Семья", 2) in d["top_chats"]

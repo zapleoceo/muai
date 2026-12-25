@@ -54,7 +54,7 @@ async def event(gs, n: int, body: str, chat: str, sender: str, kind: str = "chat
 async def world(sqlite_db):
     gs = sqlite_db
     w = {"gs": gs, "owner": await person("Dmitry Testov", OWNER_TG),
-         "director": await person("Виктор Корчагин", "300"), "lisa": await person("Лиза Ветрова", "200")}
+         "director": await person("Виктор Корчагин", "300"), "sonya": await person("Соня Ветрова", "200")}
     async with gs() as s:
         await s.execute(text("INSERT INTO project_membership (project, kind, key, source) "
                              "VALUES ('itstep', 'chat', '1005001', 'test')"))
@@ -76,7 +76,7 @@ async def world(sqlite_db):
 async def test_initials_and_patronymic_forms_are_found_in_addressing():
     assert initials("Виктор", "Павлович") == "ВП"
     forms = patronymic_forms(["Виктор Павлович, добрый день", "Виктору Павловичу — на подпись",
-                              "Дмитрий Александрович не он"], "Виктор Корчагин")
+                              "Дмитрий Антонович не он"], "Виктор Корчагин")
     assert forms == {("Виктор", "Павлович"): 1}
 
 

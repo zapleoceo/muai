@@ -45,10 +45,13 @@ edits under `vera3/docs/` skip this workflow on pushes and pull requests.
    more jobs.
 3b. **`test` job** — combines the shards' coverage data and feeds it to:
    - **per-package coverage floors** (`scripts/check_coverage.py`);
-   - **Diff-cover** — every new/changed line in `vera_shared`, `gateway`,
-     `media_worker`, `brain_search`, `mcp`, `mcp-hub`, `dispatcher` must be
-     ≥75% covered (`coverage xml --include`). Caught: "added a function
-     without a test";
+   - **Diff-cover** (`scripts/ci_gate_diffcover.sh`) — new/changed lines must
+     be covered: ≥75% over `vera_shared`, `gateway`, `media_worker`,
+     `brain_search`, `mcp`, `mcp-hub`, `dispatcher`; ≥60% over `dashboard`,
+     `bot-telegram`, `brain-triage`, `ingestor-gmail`, `ingestor-slack`,
+     `ingestor-telegram`. Postgres-only lines count (all shards run Postgres);
+     lines run only by `console-e2e` browser tests do not. Caught: "added a
+     function without a test";
    - informational (`continue-on-error`): whole-tree `ruff`.
 3a. **`typecheck` job** — informational `mypy shared/vera_shared`
    (`continue-on-error`, not in `deploy`'s `needs`).
@@ -586,8 +589,7 @@ i.e. always after the fact.
 
 Every service now carries `mem_limit`. Two things to keep straight:
 
-- It is a **ceiling, not a reservation**. The sum (4.8 GiB, or 4.6 without
-  the profile-disabled `ingestor-instagram`) deliberately exceeds physical
+- It is a **ceiling, not a reservation**. The sum (4.6 GiB) deliberately exceeds physical
   RAM. The point is to kill a *runaway* container instead of a random
   neighbour; slow collective growth is still the host's problem, which is
   what dimensions 4b/4c are for.
@@ -635,7 +637,7 @@ compose, нет `jq`) — это тревога, а не тишина: пром�
 
 Что этой проверкой ПОКА не покрыто — чтобы не выглядело закрытым:
 
-* Сервисы за `profiles:` (сейчас только `ingestor-instagram`) в вывод
+* Сервисы за `profiles:` в вывод
   `docker compose config` не попадают и потому не охраняются — это и нужно.
   Проверено на compose `2.40.3`; поведение профилей между версиями менялось,
   так что при апгрейде стоит перепроверить, что выключенный сервис не
@@ -1042,7 +1044,8 @@ DDL встала бы в очередь вся работа с таблицей.
 прочитал файл до конца (обрыв посередине оглавление не показывает) и сумма сошлась. Иначе код 22:
 ни одна миграция не запущена, старая версия работает.
 
-- **Копии не удаляются автоматически**, это правило владельца. Место проверяется прямо перед копией:
+- **Копии не удаляются автоматически**, это правило владельца. Место проверяется прямо перед копией,
+  после уборки недописанного остатка прерванного запуска (`.vera-pre-migration-??????`):
   размер таблиц плюс 2 ГБ (`PRE_MIGRATION_RESERVE_GB`). Не хватает — код 22, в журнале сказано,
   сколько занимают прошлые копии. Что из них убрать, решает владелец.
 - Данных `event_embeddings` в копии нет, если ни один накатываемый файл эту таблицу не упоминает; журнал
@@ -2056,7 +2059,7 @@ Short version: the owner opens the pult, Office → Connectors → Gmail, and pr
 - Правило разбора участников созвона (`NameResolver.surname`, прозвище `global` в списке участников) к уже построенным созвонам
   применяется `backfill_event_links.py --reindex-source voice` (сотни событий, минуты — основное время уходит на поиск
   искажённых имён).
-- Вопросы владельца на своих данных: `eval_owner_questions.py --lisa <id> --director <id> --oleg <id> --topic <тема>
+- Вопросы владельца на своих данных: `eval_owner_questions.py --sonya <id> --director <id> --oleg <id> --topic <тема>
   [--start ISO --end ISO]`; период по умолчанию — сентябрь 2026.
 
 ## Дозаполнение цепочек писем Gmail (`gmail_thread_backfill.py`, 18.12.2026)
