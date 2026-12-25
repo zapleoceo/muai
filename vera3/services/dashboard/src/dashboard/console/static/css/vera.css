@@ -36,3 +36,13 @@
 @container (max-width: 430px) {
   .vera-page .toolbar select { width: 100%; }
 }
+
+/* Wiki: имя и подпись в строке темы, факт с источником под ним. */
+.wiki-page h2:focus { outline: none; }
+.vera-page .wiki-find input { flex: 1 1 240px; width: auto; }
+.wiki-topics .row-link { border: 0; padding: 0; }
+.wiki-topics .row-title, .wiki-facts p { overflow-wrap: anywhere; text-align: start; }
+.wiki-facts > li { display: grid; gap: 4px; justify-items: start; }
+.wiki-facts p { margin: 0; }
+.wiki-head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-width: 0; }
+.wiki-facts button { max-width: 100%; white-space: normal; text-align: start; }
