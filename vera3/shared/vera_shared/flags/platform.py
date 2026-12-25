@@ -5,6 +5,9 @@ from vera_shared.flags.spec import Flag
 
 _HUB = ("mcp-hub",)
 _BOT = ("bot-telegram",)
+#: службы с DATABASE_URL
+_DB = ("gateway", "mcp", "mcp-hub", "brain-triage", "brain-search", "bot-telegram", "ingestor-gmail", "ingestor-telegram",
+       "ingestor-instagram", "ingestor-trello", "ingestor-slack", "media-worker", "dashboard", "dispatcher", "finance")
 _BY_CAPABILITY = "вызовы идут по capability, названные на проде очереди она не зовёт"
 
 FLAGS = (
@@ -28,4 +31,7 @@ FLAGS = (
     Flag("HUB_INTERNAL_HOSTS", "text", "mcp", "Внутренние адреса, куда хабу можно ходить", _HUB),
     Flag("HUB_OAUTH_ACTORS", "text", "claude-duet,dot", "Кому владелец может выдать хаб", ("mcp", "mcp-hub")),
     Flag("HUB_DELEGATE_CLIENTS", "text", "hub", "Клиенты, которые передают имя агента хаба", ("mcp",)),
+    Flag("DB_STATEMENT_TIMEOUT_S", "number", "30", "Срок запроса к Postgres, секунд; 0 — без срока", _DB),
+    Flag("DB_LOCK_TIMEOUT_S", "number", "10", "Срок ожидания замка Postgres, секунд; 0 — без срока", _DB),
+    Flag("DB_IDLE_IN_TRANSACTION_TIMEOUT_S", "number", "60", "Срок открытой транзакции без запросов, секунд; 0 — без срока", _DB),
 )
