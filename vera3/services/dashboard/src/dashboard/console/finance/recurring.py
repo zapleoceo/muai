@@ -9,7 +9,7 @@ import re
 from calendar import monthrange
 from collections import defaultdict
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, timedelta
 from decimal import Decimal
 
@@ -27,6 +27,13 @@ _NOISE = re.compile(r"\b(?:www|com|inc|ltd|llc|gmbh)\b|\S*\d\S*|[^\w\s]", re.IGN
 
 
 @dataclass(frozen=True)
+class Link:
+    """Что закрыла операция: долг или план журнала (`plan:…`), платёж обязательства (`owed:…`)."""
+    source: str
+    live: bool = True  # обязательство ещё действует
+
+
+@dataclass(frozen=True)
 class Move:
     day: date
     amount: Decimal
@@ -35,7 +42,7 @@ class Move:
     name: str
     account: str = ""
     topic: str = ""  # категория или объяснение: подсказывает подписку и коммуналку
-    linked: bool = False  # закрывает долг или платёж обязательства: своего ряда не даёт
+    link: Link | None = None
 
     @property
     def purpose(self) -> str:
@@ -45,6 +52,7 @@ class Move:
 @dataclass(frozen=True)
 class Series:
     moves: tuple[Move, ...]  # от старых к новым
+    mixed: bool = False  # часть операций без назначения: ряд предположительный
 
     @property
     def last(self) -> Move:
@@ -91,11 +99,27 @@ def _series(moves: list[Move]) -> Series | None:
     return Series(tuple(best))
 
 
+def _parts(group: list[Move]) -> list[Series]:
+    """Ряды одного имени: у каждого назначения свой. Назначение, которому не хватило операций, дополняют неназванные."""
+    parts: dict[str, list[Move]] = defaultdict(list)
+    for move in group:
+        parts[move.purpose or ("linked" if move.link else "")].append(move)
+    plain = parts.pop("", [])
+    own = _series(plain) if plain else None
+    found = [own] if own else []
+    for part in parts.values():
+        if series := _series(part):
+            found.append(series)
+        elif plain and not own and (series := _series([*part, *plain])):
+            found.append(replace(series, mixed=True))
+    return found
+
+
 def find(moves: Iterable[Move], today: date) -> list[Series]:
     """Живые ряды: следующая операция ещё впереди или задержалась не больше чем на `LATE`."""
-    groups: dict[tuple[str, str, str, str], list[Move]] = defaultdict(list)
+    groups: dict[tuple[str, str, str], list[Move]] = defaultdict(list)
     for move in moves:
-        if not move.linked and move.day <= today and move.amount > 0 and identifies(move.name):
-            groups[key(move.name), move.currency, move.direction, move.purpose].append(move)
-    found = [s for group in groups.values() if (s := _series(group)) and s.alive(today)]
+        if move.day <= today and move.amount > 0 and identifies(move.name):
+            groups[key(move.name), move.currency, move.direction].append(move)
+    found = [s for group in groups.values() for s in _parts(group) if s.alive(today)]
     return sorted(found, key=lambda s: (s.last.day, s.last.name))

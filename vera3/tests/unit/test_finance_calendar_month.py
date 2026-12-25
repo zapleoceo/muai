@@ -102,7 +102,7 @@ async def test_salary_is_expected_once(sqlite_db):
     assert data["totals"]["expected"]["in"]["by"] == {"USD": "1000"}
 
 
-@pytest.mark.parametrize("title", ["Зарплата ACME", "ACME", "Зарплата", "Заработная плата ACME"])
+@pytest.mark.parametrize("title", ["Зарплата ACME", "Зарплата", "Заработная плата ACME"])
 async def test_own_salary_plan_replaces_the_forecast(sqlite_db, title):
     await paid()
     await journal("plan", kind="receivable", title=title, amount="1100", day="2027-01-12")
@@ -130,7 +130,8 @@ OBLIGATIONS = (
     " due_latest TEXT, amount NUMERIC, amount_is_estimate BOOLEAN, currency TEXT, status TEXT, tx_id INTEGER)")
 
 
-async def bank(db, monkeypatch, *payments, title="ACME", kind="debt", linked=False, status="active"):
+async def bank(db, monkeypatch, *payments, title="ACME", kind="debt", linked=False, status="active",
+               planned=True, currency="USD"):
     """Обязательство «Мне должны» 100 USD к 10 января и поступления в VND: (получатель, объяснение, сумма, день месяца)."""
     async def refs():
         return {"mono:k1"}
@@ -142,9 +143,11 @@ async def bank(db, monkeypatch, *payments, title="ACME", kind="debt", linked=Fal
         for ddl in (*DDL, *OBLIGATIONS):
             await s.execute(text(ddl))
         await s.execute(text("INSERT INTO fin_accounts VALUES (1,'mono','Карта','VND','mono:k1')"))
-        await s.execute(text("INSERT INTO fin_obligations VALUES (1,:t,:k,'owed_to_me','USD',:s,'manual:self')"),
-                        {"t": title, "k": kind, "s": status})
-        await s.execute(text("INSERT INTO fin_plan_items VALUES (1,1,'owed_to_me','2027-01-10',NULL,NULL,100,0,'USD','planned',NULL)"))
+        await s.execute(text("INSERT INTO fin_obligations VALUES (1,:t,:k,'owed_to_me',:c,:s,'manual:self')"),
+                        {"t": title, "k": kind, "s": status, "c": currency})
+        if planned:
+            await s.execute(text("INSERT INTO fin_plan_items VALUES (1,1,'owed_to_me','2027-01-10',NULL,NULL,100,0,:c,'planned',NULL)"),
+                            {"c": currency})
         n = 0
         for who, said, amount, number in payments:
             for m in ("10", "11", "12"):
@@ -214,6 +217,56 @@ async def test_salary_kept_as_an_obligation_in_another_currency(sqlite_db, monke
     await bank(sqlite_db, monkeypatch, ("ACME", "Зарплата", 2500000, 10), kind="salary", linked=linked)
     entries, total = incoming(await month("2027-01"))
     assert total == {"USD": "100"} and sorted(e[1] for e in entries) == (["Обязательство"] if linked else ["Неподтверждённая оценка", "Обязательство"])
+
+
+async def test_received_salary_debts_still_give_a_forecast(sqlite_db):
+    for m in ("10", "11", "12"):
+        await journal(f"r{m}", kind="receivable", title="Зарплата ACME", amount="900", day=f"2026-{m}-10", settled=f"2026-{m}-10")
+    assert incoming(await month("2027-01")) == ([("Зарплата ACME", "Зарплата", "900")], {"USD": "900"})
+
+
+@pytest.mark.parametrize(("status", "kind", "total"), [
+    ("active", "Зарплата", {"VND": "9000000"}), ("closed", "Неподтверждённая оценка", {})])
+async def test_linked_salary_without_a_coming_payment_is_not_lost(sqlite_db, monkeypatch, status, kind, total):
+    await bank(sqlite_db, monkeypatch, ("ACME", "Зарплата", 9000000, 10), kind="salary", linked=True, status=status, planned=False)
+    assert incoming(await month("2027-01")) == ([("ACME", kind, "9000000")], total)
+
+
+@pytest.mark.parametrize("category", ["Зарплата", "Дивиденды", "Возмещение расходов", ""])
+async def test_unnamed_debt_does_not_silently_hide_other_money(sqlite_db, category):
+    await paid(category)
+    await journal("plan", kind="receivable", title="ACME", amount="100", day="2027-01-12")
+    data = await month("2027-01")
+    assert sorted((e["amount"], e["unconfirmed"]) for e in data["expected"] if e["amount"]) == [("100", False), ("1000", True)]
+    assert data["totals"]["expected"]["in"]["by"] == {"USD": "100"}
+
+
+@pytest.mark.parametrize(("said", "kind"), [("Дивиденды", "debt"), ("Возмещение расходов", "debt"), ("Погашение долга", "salary")])
+async def test_different_purposes_in_one_currency_both_stay(sqlite_db, monkeypatch, said, kind):
+    await bank(sqlite_db, monkeypatch, ("ACME", said, 9000, 12), kind=kind, currency="VND")
+    entries, total = incoming(await month("2027-01"))
+    assert total == {"VND": "9100"} and len(entries) == 2
+
+
+async def test_two_salaries_and_one_nameless_plan_are_doubts(sqlite_db, monkeypatch):
+    await bank(sqlite_db, monkeypatch, ("ACME", "Зарплата", 9000, 10), ("Луна", "Зарплата", 7000, 11), title="Зарплата", kind="salary",
+               currency="VND")
+    data = await month("2027-01")
+    assert sorted(e["amount"] for e in data["expected"] if e["unconfirmed"]) == ["7000", "9000"]
+    assert data["totals"]["expected"]["in"]["by"] == {"VND": "100"}
+
+
+@pytest.mark.parametrize(("status", "planned"), [("active", False), ("closed", False)])
+async def test_linked_repayments_without_a_coming_payment_are_a_doubt(sqlite_db, monkeypatch, status, planned):
+    await bank(sqlite_db, monkeypatch, ("ACME", None, 9000, 12), linked=True, status=status, planned=planned)
+    assert incoming(await month("2027-01")) == ([("ACME", "Неподтверждённая оценка", "9000")], {})
+
+
+async def test_partly_explained_series_is_a_doubt_and_is_not_lost(sqlite_db, monkeypatch):
+    await bank(sqlite_db, monkeypatch, ("ACME", "Дивиденды", 9000, 12), title="Лодка", planned=False)
+    async with sqlite_db() as s:
+        await s.execute(text("UPDATE fin_transactions SET explanation = NULL WHERE id = 3"))
+    assert incoming(await month("2027-01")) == ([("ACME", "Неподтверждённая оценка", "9000")], {})
 
 
 async def test_debt_of_the_employer_does_not_hide_the_salary(sqlite_db, monkeypatch):

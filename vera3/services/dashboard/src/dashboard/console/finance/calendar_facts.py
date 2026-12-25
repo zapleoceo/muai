@@ -7,7 +7,7 @@ from datetime import date
 from decimal import Decimal
 
 from dashboard.console.finance import ledger, own_transfers, review_queue
-from dashboard.console.finance.recurring import Move
+from dashboard.console.finance.recurring import Link, Move
 
 IN, OUT = ("income", "refund", "receivable"), ("expense", "bill", "payable")
 FACT, REVIEW, OTHER = "fact", "review", "other"
@@ -77,14 +77,18 @@ def _name(row: dict) -> str:
     return row["title"].partition(" · ")[2] if row["origin"] == "candidate" else row["title"]
 
 
-def _settles(row: dict, paid: set[int]) -> bool:
-    """Операция закрывает долг, повторяющийся план или платёж обязательства: связь записана в данных."""
-    return (row["kind"] in ledger.DEBTS or row["kind"] in ledger.PLANS and row.get("repeat") == "monthly"
-            or any(tx["id"] in paid for tx in row.get("txs", [])))
+def _link(row: dict, paid: dict[int, Link]) -> Link | None:
+    """Операция закрыла долг, повторяющийся план или платёж обязательства: связь записана в данных."""
+    if known := next((paid[tx["id"]] for tx in row.get("txs", []) if tx["id"] in paid), None):
+        return known
+    settles = row["kind"] in ledger.DEBTS or row["kind"] in ledger.PLANS and row.get("repeat") == "monthly"
+    return Link(f"plan:{row['id']}") if settles else None
 
 
-def moves(book: list[dict], paid: set[int]) -> list[Move]:
-    """`paid` — операции, которыми закрыты обязательства. Материал для поиска регулярных: всё, что прошло по счетам владельца, и покупки по карте, даже не разобранные."""
+def moves(book: list[dict], paid: dict[int, Link]) -> list[Move]:
+    """Материал для прогноза: всё, что прошло по счетам владельца, и покупки по карте, даже не разобранные.
+
+    `paid` — операции, которыми закрыты платежи обязательств."""
     found = []
     for row in book:
         side = direction(row)
@@ -98,5 +102,5 @@ def moves(book: list[dict], paid: set[int]) -> list[Move]:
         if _TO_SELF.search(topic):
             continue
         found.append(Move(date.fromisoformat(row["movement_day"]), Decimal(row["amount"]), row["currency"], side, _name(row),
-                          row.get("account") or "", topic, _settles(row, paid)))
+                          row.get("account") or "", topic, _link(row, paid)))
     return found

@@ -199,19 +199,20 @@ async def plan_feed(refs: set[str], start: date, end: date) -> list[dict[str, An
 
 async def live_titles(refs: set[str]) -> list[dict[str, Any]]:
     """Действующие обязательства контура без сумм: название, вид, направление, валюта."""
-    stmt = text("SELECT title, kind, direction, currency FROM fin_obligations WHERE scope_ref IN :allowed AND status IN :live"
+    stmt = text("SELECT id, title, kind, direction, currency FROM fin_obligations WHERE scope_ref IN :allowed AND status IN :live"
                 " ORDER BY id").bindparams(*(bindparam(name, expanding=True) for name in ("allowed", "live")))
     async with get_session() as s:
         rows = await s.execute(stmt, {"allowed": allowed_scope(refs), "live": list(LIVE)})
         return [dict(r) for r in rows.mappings()]
 
 
-async def paid_tx_ids(refs: set[str]) -> set[int]:
-    """Операции, привязанные к платежам обязательств контура, в том числе уже закрытых."""
-    stmt = text("SELECT p.tx_id FROM fin_plan_items p JOIN fin_obligations o ON o.id = p.obligation_id"
+async def paid_txs(refs: set[str]) -> dict[int, tuple[int, bool]]:
+    """Операция → обязательство контура, платёж которого она закрыла, и действует ли оно ещё."""
+    stmt = text("SELECT p.tx_id, o.id, o.status FROM fin_plan_items p JOIN fin_obligations o ON o.id = p.obligation_id"
                 " WHERE o.scope_ref IN :allowed AND p.tx_id IS NOT NULL").bindparams(bindparam("allowed", expanding=True))
     async with get_session() as s:
-        return set((await s.scalars(stmt, {"allowed": allowed_scope(refs)})).all())
+        rows = await s.execute(stmt, {"allowed": allowed_scope(refs)})
+        return {r.tx_id: (r.id, r.status in LIVE) for r in rows}
 
 
 async def undo_import(batch: str) -> dict[str, Any]:

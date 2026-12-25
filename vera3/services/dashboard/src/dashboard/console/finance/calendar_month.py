@@ -57,7 +57,7 @@ async def read(month: str = "") -> dict:
     records = await fr.rows(ledger.STORE)
     book = (await overview.read(limit=None, named=True))["items"]
     rows = calendar_facts.month_rows(book, (await review_queue.read(month))["items"], month)
-    expected = await calendar_expected.read(records, calendar_facts.moves(book, await calendar_links.paid_tx_ids()), month)
+    expected = await calendar_expected.read(records, calendar_facts.moves(book, await calendar_links.paid_links()), month)
     rates = await _rates({r["currency"] for r in [*rows, *expected] if r.get("currency")})
     grouped = calendar_facts.by_day(rows)
     days = []
