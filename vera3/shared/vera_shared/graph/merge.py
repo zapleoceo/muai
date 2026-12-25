@@ -1,7 +1,6 @@
 """Слияние сущностей графа — одной транзакцией и с возможностью отката.
 
-Отличие от `dedup.merge_entities` (кнопка на /entities/duplicates): слить можно
-сразу несколько сущностей в одну, а возвращаемый `MergeReport` достаточен для
+Слить можно сразу несколько сущностей в одну, а возвращаемый `MergeReport` достаточен для
 `unmerge.unmerge` — удалённые сущности вернутся с прежними id.
 
 События на сущности по id не ссылаются: `events` хранит `entity_hints` как
@@ -24,6 +23,7 @@ from vera_shared.graph import merge_children as children
 from vera_shared.graph.merge_codec import row_dict
 from vera_shared.graph.merge_errors import MergeError
 from vera_shared.graph.merge_links import merge_event_entities, merge_nicknames, merge_voice_map
+from vera_shared.graph.merge_pair_roles import drop_pair_roles
 from vera_shared.graph.merge_report import MergeReport, Recorder
 from vera_shared.graph.merge_suppressions import merge_suppressions
 from vera_shared.timeutil import utc_naive_now
@@ -72,7 +72,8 @@ async def _merge(s: AsyncSession, keep_id: int, drop_ids: list[int],
     for step in (children.merge_aliases, children.merge_memberships,
                  children.merge_relationships, children.merge_avatars,
                  children.move_identity_nodes, children.merge_suggestions,
-                 merge_suppressions, merge_nicknames, merge_voice_map, merge_event_entities):
+                 merge_suppressions, merge_nicknames, merge_voice_map, merge_event_entities,
+                 drop_pair_roles):
         await step(s, rec, keep_id, drop_ids)
 
     keep.attributes = union_attributes(dict(keep.attributes or {}), drops)
@@ -81,6 +82,7 @@ async def _merge(s: AsyncSession, keep_id: int, drop_ids: list[int],
     for drop in drops:
         await s.delete(drop)
     await s.flush()
+    await rec.finish(s)
     return report
 
 

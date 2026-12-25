@@ -1,0 +1,114 @@
+"""Column titles tell the shortest and the longest time left, from the data the cards already have."""
+from __future__ import annotations
+
+from datetime import UTC, datetime, timedelta
+
+import pytest
+import test_console_browser as browser
+from dashboard.console.pages import STATIC_VERSION
+from playwright.async_api import expect
+
+served = browser.served
+chromium = browser.chromium
+pytestmark = pytest.mark.asyncio
+NOW = datetime(2026, 12, 25, 12, 0, tzinfo=UTC)
+
+
+def _item(key: str, project: str = "Demo", **more) -> dict:
+    return {"room": "main", "task_id": key, "title": f"Проверка {key}", "area": "work", "state": "in_progress",
+            "state_label": "в работе", "age_s": 30, "project": project, **more}
+
+
+def _wait(key: str, left: timedelta | None, **more) -> dict:
+    until = None if left is None else (NOW + left).replace(tzinfo=None).isoformat()
+    return _item(key, state="waiting", state_label="ждёт до срока", **{"waiting_until": until, "wait_elapsed": False, **more})
+
+
+async def test_words_of_a_range(served, chromium) -> None:
+    page, errors = await browser.open_console(chromium, served, 1280)
+    try:
+        found = await page.evaluate("""async () => {
+          const {RANGES} = await import('./static/js/views/column-time.js');
+          const now = Date.parse('2026-12-25T12:00:00Z');
+          const work = (...hours) => RANGES.work(hours.map(remaining_hours => ({remaining_hours})));
+          const waiting = (...minutes) => RANGES.waiting(minutes.map(m => (
+            {waiting_until: m === null ? null : new Date(now + m * 60000).toISOString().slice(0, -1)})), now);
+          return {
+            work: [work(), work(null, undefined), work(2), work(2, null, .25), work(1.5, 30), work(2, 2), work(0, 2), work(.001)],
+            waiting: [waiting(), waiting(null), waiting(10), waiting(4320, null, 10), waiting(-5), waiting(-5, -90),
+              waiting(-5, 180), waiting(.5)],
+          };
+        }""")
+        plain = {name: [text.replace("\u00a0", " ") for text in texts] for name, texts in found.items()}
+        assert plain["work"] == ["", "", "(2 ч)", "(15 мин — 2 ч)", "(1,5 ч — 30 ч)", "(2 ч)", "(сейчас — 2 ч)", "(1 мин)"]
+        assert plain["waiting"] == ["", "", "(10 мин)", "(10 мин — 3 дн)", "(сейчас)", "(сейчас)", "(сейчас — 3 ч)", "(1 мин)"]
+        assert errors == []
+    finally:
+        await page.context.close()
+
+
+@pytest.mark.parametrize("width", [375, 1280])
+async def test_titles_follow_the_board(served, chromium, width) -> None:
+    page, errors = await browser.open_console(chromium, served, width)
+    short, long = _item("w-1", remaining_hours=0.25), _item("w-2", "Other", remaining_hours=2)
+    soon, late = _wait("t-1", timedelta(minutes=10, seconds=30)), _wait("t-2", timedelta(days=3, hours=1), project="Other")
+    data = {"items": [short, long, _item("w-3"), soon, late]}
+    calls: list[str] = []
+
+    async def board(route):
+        await route.fulfill(json={**data, "done_day": {"all": 0}, "completed_count": 0})
+
+    try:
+        await page.clock.install(time=NOW)
+        await page.route("**/api/queue/board", board)
+        await page.route("**/api/office-projects", lambda route: route.fulfill(json={"projects": []}))
+        await page.goto(f"{served}/console/#tasks")
+        await page.reload()
+        root = browser.view(page, "tasks")
+
+        async def shows(column: str, title: str, count: int) -> None:
+            head = root.locator(f"[data-column={column}] .kcol-head")
+            await expect(head.locator("> span").first).to_have_text(title)
+            await expect(head.locator(".count")).to_have_text(str(count))
+
+        async def reread(*items: dict) -> None:
+            data["items"] = list(items)
+            await page.evaluate(
+                f"async () => (await import('/console/static/{STATIC_VERSION}/js/store.js')).store.refresh('tasks')")
+
+        await shows("work", "В работе (15 мин — 2 ч)", 3)
+        await shows("waiting", "Ждут срока (10 мин — 3 дн)", 2)
+        for column in ("new", "stuck", "me", "done"):
+            await expect(root.locator(f"[data-column={column}] .kcol-range")).to_have_count(0)
+        for head in await root.locator(".kcol-head").all():
+            assert await head.evaluate("""node => node.scrollWidth <= node.clientWidth
+              && [...node.children].every(c => c.getBoundingClientRect().right <= node.getBoundingClientRect().right + 1)""")
+        assert await browser.no_sideways_scroll(page)
+        await root.locator("[data-column=waiting]").scroll_into_view_if_needed()
+        await browser.shot(page, f"{width}-column-time")
+
+        project = root.get_by_role("combobox", name="Проект")
+        await project.select_option(label="Other")
+        await shows("work", "В работе (2 ч)", 1)
+        await shows("waiting", "Ждут срока (3 дн)", 1)
+        await project.select_option("")
+        await shows("work", "В работе (15 мин — 2 ч)", 3)
+
+        page.on("request", lambda request: calls.append(request.url) if "/api/queue/" in request.url else None)
+        await page.clock.run_for(5 * 60_000)  # the time goes by, the board is the same
+        await shows("waiting", "Ждут срока (5 мин — 3 дн)", 2)
+        await page.clock.run_for(7 * 60_000)
+        await shows("waiting", "Ждут срока (сейчас — 3 дн)", 2)
+        assert calls == []
+
+        await reread(short, long, _item("w-4", remaining_hours=5), soon)
+        await shows("work", "В работе (15 мин — 5 ч)", 3)
+        await shows("waiting", "Ждут срока (сейчас)", 1)
+        await reread(_item("w-3"), _wait("t-3", None))
+        await shows("work", "В работе", 2)
+        await shows("waiting", "Ждут срока", 0)
+        await reread()
+        await shows("work", "В работе", 0)
+        assert errors == []
+    finally:
+        await page.context.close()

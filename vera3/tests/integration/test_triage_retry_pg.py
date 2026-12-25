@@ -120,3 +120,51 @@ async def test_empty_event_gets_a_final_state(pg_db):  # noqa: F811
     row = await _get(pg_db, empty)
     assert row.triage_status == "done" and row.triage_metadata["empty"]
     assert {(await _get(pg_db, e)).triage_status for e in (fresh, text)} == {"pending"}
+
+
+@pytest.mark.asyncio
+async def test_batch_miss_and_bad_answer_in_turn_do_not_double_the_calls(pg_db, model, monkeypatch):  # noqa: F811
+    from brain_triage import concurrency
+    from brain_triage.retry_loop import release_dead, retry_errors
+    from brain_triage.worker import process_pending
+    eid = await _add(pg_db, source="telegram", metadata_={"chat_kind": "group"})
+    model.side_effect = ValueError("not JSON")
+    batch = AsyncMock(return_value={})
+    monkeypatch.setattr(concurrency, "triage_group_batch", batch)
+    for _ in range(60):
+        await process_pending()
+        await retry_errors()
+        async with pg_db() as s:
+            await s.execute(update(EventRow).where(EventRow.triage_next_retry_at.is_not(None))
+                            .values(triage_next_retry_at=utc_naive_now() - timedelta(minutes=1)))
+        await retry_errors()
+        await release_dead()
+    row = await _get(pg_db, eid)
+    assert (row.triage_status, row.triage_retry_count) == ("dead", 9)
+    # Девять попыток и самый первый промах общей пачки.
+    assert batch.await_count > 1 and model.await_count + batch.await_count == 10
+
+
+@pytest.mark.asyncio
+async def test_event_the_broker_always_fails_on_dies(pg_db, model, monkeypatch):  # noqa: F811
+    """Остальные события Брокер разбирает, значит это не простой."""
+    from brain_triage import server_fault
+    from brain_triage.worker import process_pending
+    monkeypatch.setattr(server_fault, "_unjudged", {})
+    bad = await _add(pg_db)
+
+    async def answer(row):
+        if row.id == bad:
+            raise LLMCallFailed("broker call failed: broker 500: boom")
+        return {"importance": 1}
+
+    model.side_effect = answer
+    await process_pending()
+    assert (await _get(pg_db, bad)).triage_retry_count == 0      # больше никто не ответил: простой
+    for _ in range(6):
+        async with pg_db() as s:
+            await s.execute(update(EventRow).values(triage_next_retry_at=None))
+        await _add(pg_db)
+        await process_pending()
+    row = await _get(pg_db, bad)
+    assert (row.triage_status, row.triage_retry_count) == ("dead", 6)

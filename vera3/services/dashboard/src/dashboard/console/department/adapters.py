@@ -10,7 +10,8 @@ from vera_shared.office.intake_common import office_room
 from dashboard.console import routes, studio_tasks
 from dashboard.console.areas import Area
 from dashboard.console.department import documents
-from dashboard.console.queue_view import canonical_project, queue_view, task_journal
+from dashboard.console.queue_filter import canonical_project
+from dashboard.console.queue_view import queue_view, task_journal
 from dashboard.console.studio_team import state as st
 from dashboard.console.studio_team.plans import Form
 from dashboard.tasks_repo import EVENTS_LIMIT

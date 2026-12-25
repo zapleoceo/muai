@@ -14,7 +14,7 @@ import logging
 from vera_shared.db.models import EventRow
 from vera_shared.llm.circuit import classify_broker_error
 from vera_shared.llm.client import LLMCallFailed, LLMCoolingDown, LLMJobPending
-from vera_shared.llm.outage import is_outage_error
+from vera_shared.llm.outage import is_outage_error, is_server_error
 
 from brain_triage.triage_calls import triage_group_batch, triage_one
 
@@ -27,6 +27,8 @@ BATCH_MISS_ERROR = "missing from batch LLM response"
 # Исходы без вины события: попытка не тратится (retry_policy.after_outage). В базе это `pending`.
 NO_CAPACITY = "no_capacity"
 JOB_RUNNING = "job_running"
+# Брокер ответил 5xx: простой это или вина события, решает server_fault.settle.
+SERVER_FAULT = "server_fault"
 
 
 async def _process_one_with_sem(
@@ -64,7 +66,10 @@ def _returned(e: LLMCallFailed) -> str:
     """Куда вернуть событие: сбой модели на нём (`pending`, попытка потрачена) или простой."""
     if isinstance(e, LLMJobPending):
         return JOB_RUNNING
-    return NO_CAPACITY if _no_capacity(e) else "pending"
+    if not _no_capacity(e):
+        return "pending"
+    ours = not isinstance(e, LLMCoolingDown) and classify_broker_error(str(e)) == "other"
+    return SERVER_FAULT if ours and is_server_error(str(e)) else NO_CAPACITY
 
 
 async def _process_group_chunk_with_sem(

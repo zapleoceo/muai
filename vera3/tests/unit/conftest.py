@@ -103,10 +103,14 @@ async def sqlite_db(tmp_path):
 @pytest.fixture(autouse=True)
 def _fresh_broker_outage():
     """Брейкер сбоя брокера — состояние процесса: без сброса три отказа в
-    одном тесте закрывали бы вызовы в следующих."""
+    одном тесте закрывали бы вызовы в следующих. Кэш записей агентов — тоже:
+    запись из базы прошлого теста не должна уходить в задание следующего."""
+    from vera_shared.llm.agent_registry import forget_agents
     from vera_shared.llm.outage import reset_outage
     reset_outage()
+    forget_agents()
     yield
+    forget_agents()
     reset_outage()
 
 

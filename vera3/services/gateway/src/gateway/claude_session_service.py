@@ -116,6 +116,9 @@ async def store_summary(row: ClaudeSessionQueueRow, distilled: dict[str, Any],
         EventRow.triage_status: "pending",
         EventRow.triage_error: None,
         EventRow.triage_started_at: None,
+        # Новый текст начинает попытки заново, как при правке события (events/edit.py).
+        EventRow.triage_retry_count: 0,
+        EventRow.triage_next_retry_at: None,
     }
     identity = {
         EventRow.source: SOURCE,

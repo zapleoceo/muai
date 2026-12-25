@@ -34,10 +34,12 @@ async def save_lagging(slot_id: str, chats: dict[str, dict]) -> None:
     await set_control(_LAGGING + slot_id, json.dumps(chats))
 
 
-async def last_saved_at(account: str) -> datetime | None:
+async def last_saved_at(account: str, since: datetime, before: datetime) -> datetime | None:
+    """The bounds keep it on the occurred_at index: without them a new account scanned the whole table."""
     async with get_session() as s:
         return await s.scalar(select(func.max(EventRow.occurred_at)).where(
             EventRow.source == "telegram",
+            EventRow.occurred_at >= since, EventRow.occurred_at < before,
             func.coalesce(EventRow.account, "userbot") == account))
 
 

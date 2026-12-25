@@ -10,11 +10,25 @@ from __future__ import annotations
 
 from typing import Any
 
+from sqlalchemy import select
+
 from vera_shared.db.engine import get_session
+from vera_shared.db.models_mcp import McpAuditRow
 from vera_shared.graph import edit as graph_edit
 from vera_shared.graph.merge import merge_entities
 from vera_shared.graph.merge_guard import MergeBlocked, entity_names, merge_blockers
+from vera_shared.graph.suggestions import list_decided_pairs
 from vera_shared.journal import audit
+
+
+async def settled_pairs() -> set[tuple[int, int]]:
+    """Пары (a < b), которые автомат не трогает: решение уже принято или слияние отменили."""
+    async with get_session() as s:
+        undone = (await s.execute(select(McpAuditRow.args).where(
+            McpAuditRow.target_kind == "merge", McpAuditRow.tool == "entity_merge",
+            McpAuditRow.status == "undone"))).scalars().all()
+    return await list_decided_pairs() | {
+        tuple(sorted((int(a["keep_id"]), int(d)))) for a in undone for d in a["drop_ids"]}
 
 
 async def preview_merge(keep_id: int, drop_ids: list[int], reason: str,
