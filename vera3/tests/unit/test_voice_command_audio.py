@@ -14,9 +14,8 @@ from gateway.voice_command import VoiceCommand, accept_voice_command
 from gateway.voice_command_audio_service import ClipRejected, read_capped
 from pydantic import ValidationError
 from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession
+from vera_shared import voice_commands
 from vera_shared.db.engine import get_session
-from vera_shared.db.models import EventRow
 from vera_shared.db.models_voice import VoiceCommandAudioRow
 from vera_shared.voice_command_audio import (
     AUDIO_MAX_BYTES,
@@ -97,15 +96,14 @@ class TestUpload:
     @pytest.mark.asyncio
     async def test_concurrent_command_and_clip_retries(self, sqlite_db, monkeypatch):
         # Both requests have checked the queue before either inserts its event.
-        flush = AsyncSession.flush
+        add_event = voice_commands.add_event
         ready = asyncio.Barrier(2)
 
-        async def meet_before_insert(session, *args, **kwargs):
-            if any(isinstance(row, EventRow) for row in session.new):
-                await asyncio.wait_for(ready.wait(), timeout=5)
-            return await flush(session, *args, **kwargs)
+        async def meet_before_insert(session, spec, **kwargs):
+            await asyncio.wait_for(ready.wait(), timeout=5)
+            return await add_event(session, spec, **kwargs)
 
-        monkeypatch.setattr(AsyncSession, "flush", meet_before_insert)
+        monkeypatch.setattr(voice_commands, "add_event", meet_before_insert)
         body = command(audio=declaration())
         replies = await asyncio.gather(*(accept_voice_command(body, x_internal_secret=SECRET)
                                          for _ in range(2)))

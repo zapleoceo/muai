@@ -3,6 +3,8 @@
 All of it stays in the history of the card: `note` belongs to the executors and gets replaced."""
 from __future__ import annotations
 
+import re
+
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -10,7 +12,15 @@ from vera_shared.db.models_room import RoomTaskEventRow as Event
 
 NEXT_ACTION_MAX = 2000  # the check of the table
 HEAD = "Полное ТЗ в поле full_brief (task_get) и в истории карточки. Начало:\n"
+# The fields of a brief of the PM, each on its own line as «name: content».
+FIELDS = ("Цель", "Сейчас", "Нужно", "Контекст", "Зависимости и доступы", "Критерии", "Тесты", "Проверка в проде")
+_NAMES = re.compile(rf"^(?:{'|'.join(FIELDS)}):", re.M)
 WRITER, ACTION = "office_dashboard", "full_brief"  # the entry with all of the text
+
+
+def without_names(text: str) -> str:
+    """Only the content of the fields: the name «Зависимости и доступы» says nothing about the work."""
+    return _NAMES.sub("", text)
 
 
 def card_step(text: str) -> str:

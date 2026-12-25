@@ -59,6 +59,13 @@ async def apply_rule(tx_id: int, refs: set[str]) -> bool:
     return bool(await repo.apply_rules_to(tx_id, refs))
 
 
+async def code_ready(tx_ids: list[int], refusal: str | None) -> bool:
+    """Может ли код объяснить операции сам (FIN-14): `FINANCE_EXPLAIN=on`, накатана 139, операции позже неё,
+    владелец не решал иначе."""
+    repo = module("vera_shared.finance.explain_repo")
+    return repo is not None and repo.enabled() and await repo.code_ready(tx_ids, refusal)
+
+
 async def undone_rules(tx_ids: list[int] | None = None) -> set[tuple[int, str]]:
     """Операции и правила, запись которых снята отменой, отзывом или сужением: это правило их больше не объясняет."""
     repo = module("vera_shared.finance.explain_repo")

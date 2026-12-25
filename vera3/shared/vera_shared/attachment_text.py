@@ -11,6 +11,13 @@ import re
 MAX_BYTES = 8 * 1024 * 1024
 MAX_CHARS = 20_000
 MAX_PDF_PAGES = 30
+#: Начало блока вложения в content_text (`attachment_block`).
+ATTACHMENT_OPEN = "\n--- attachment: "
+#: Место под блоки вложений одного события. Gmail дописывает до 40 тыс. знаков текста
+#: (`ingestor_gmail.attachments.MAX_TOTAL_CHARS`) плюс заголовки блоков. Общий писатель
+#: режет тело до первого блока по `MAX_CONTENT_CHARS` (32 000), а тело вместе с блоками —
+#: по сумме двух потолков, 73 000.
+MAX_ATTACHMENT_CHARS = 41_000
 
 _TEXT_MIMES = ("text/plain", "text/csv", "text/tab-separated-values", "application/json")
 _TEXT_EXT = (".txt", ".csv", ".tsv", ".json", ".md", ".log")
@@ -71,4 +78,4 @@ def attachment_text(name: str, mime: str, data: bytes) -> str | None:
 def attachment_block(name: str, text: str) -> str:
     """Блок, который дописывается к content_text; маркер читает `money.facts`."""
     safe = " ".join(name.split())[:120]
-    return f"\n--- attachment: {safe} ---\n{text}"
+    return f"{ATTACHMENT_OPEN}{safe} ---\n{text}"

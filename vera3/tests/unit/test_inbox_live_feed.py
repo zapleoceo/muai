@@ -215,6 +215,22 @@ async def test_topic_cursor_moves_on_attempt_only(sqlite_db):
         assert await live_repo.inbox_items_version(s) != before
 
 
+async def test_topic_cursor_counts_attempts_only_of_the_latest_items(sqlite_db, monkeypatch):
+    """Не полный подсчёт inbox_attempts: диапазон item_id по ключу, только у свежих строк ленты."""
+    monkeypatch.setattr(live_repo, "FEED_ITEMS", 2)
+    old, mid, new = [await put(source_ref=str(n), status="deciding") for n in (21, 22, 23)]
+    async with get_session() as s:
+        before = await live_repo.inbox_items_version(s)
+    await inbox_attempts.add_attempt(old, queue="q", step=1, provider="p", model="m", ms=10, outcome="ok")
+    async with get_session() as s:
+        assert await live_repo.inbox_items_version(s) == before, "старше ленты — экран не будит"
+    for item in (mid, new):
+        await inbox_attempts.add_attempt(item, queue="q", step=1, provider="p", model="m", ms=10, outcome="ok")
+        async with get_session() as s:
+            assert await live_repo.inbox_items_version(s) != before
+            before = await live_repo.inbox_items_version(s)
+
+
 @pytest.mark.parametrize(("by", "reason"), [
     ("rule:context_unavailable", "Не удалось прочитать переписку"), ("rule:model_unavailable", "Модель не ответила")])
 async def test_an_outage_is_named_by_its_cause(by, reason):

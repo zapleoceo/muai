@@ -17,14 +17,14 @@ MASK = "[скрыто]"
 
 _B = r"(?<![A-Za-z0-9_-])"
 _KEYS = re.compile(
-    rf"{_B}(?:gh[pousr]_[A-Za-z0-9]{{20,255}}|github_pat_[A-Za-z0-9_]{{20,255}}"
-    rf"|xox[abprs]-[A-Za-z0-9-]{{10,255}}|xapp-[A-Za-z0-9-]{{10,255}}|sk-[A-Za-z0-9_-]{{16,255}}"
-    rf"|glpat-[A-Za-z0-9_-]{{20,255}}|[sr]k_(?:live|test)_[A-Za-z0-9]{{16,255}}"
+    rf"{_B}(?:gh[pousr]_[A-Za-z0-9]{{20,}}|github_pat_[A-Za-z0-9_]{{20,}}"
+    rf"|xox[abprs]-[A-Za-z0-9-]{{10,}}|xapp-[A-Za-z0-9-]{{10,}}|sk-[A-Za-z0-9_-]{{16,}}"
+    rf"|glpat-[A-Za-z0-9_-]{{20,}}|[sr]k_(?:live|test)_[A-Za-z0-9]{{16,}}"
     rf"|AIza[0-9A-Za-z_-]{{35}}"
     rf"|(?:AKIA|ASIA)[0-9A-Z]{{16}}(?![A-Za-z0-9])"
-    rf"|eyJ[A-Za-z0-9_-]{{5,2000}}\.eyJ[A-Za-z0-9_-]{{5,2000}}\.[A-Za-z0-9_-]{{5,2000}})")
+    rf"|eyJ[A-Za-z0-9_-]{{5,}}\.eyJ[A-Za-z0-9_-]{{5,}}\.[A-Za-z0-9_-]{{5,}})")
 # Бот-токен Telegram: допустим префикс `bot` в URL, поэтому якорь только по цифрам.
-_TG = re.compile(r"(?<![0-9])[0-9]{6,12}:AA[A-Za-z0-9_-]{30,255}")
+_TG = re.compile(r"(?<![0-9])[0-9]{6,12}:AA[A-Za-z0-9_-]{30,}")
 # NL: настоящий перевод строки или литерал "\n" (JSON). Без END (обрезанный превью)
 # маскируются только заголовки и строки чисто из base64: проза после не съедается.
 _NL = r"(?:\r?\n|\\n)"
@@ -32,25 +32,35 @@ _PEM = re.compile(
     r"-----BEGIN [A-Z ]{0,20}PRIVATE KEY-----[ \t]*" + _NL + r"?"
     r"(?:[A-Za-z][A-Za-z0-9-]{0,30}:[^\r\n\\]{0,200}" + _NL + r"){0,6}"
     + _NL + r"?"
-    r"(?:[A-Za-z0-9+/=]{1,4000}[ \t]*(?:" + _NL + r"|$)){0,400}"
+    r"(?:[A-Za-z0-9+/=]+[ \t]*(?:" + _NL + r"|$))*"
     r"(?:-----END [A-Z ]{0,20}PRIVATE KEY-----)?")
 _LABELS = r"token|secret|password|passwd|пароль|токен|секрет|api[_-]?key"
 _VALUE_END = r"(?![^\s\"',;&])"
 _LABEL = re.compile(
     rf"(?i)((?<![^\W_])(?<!(?-i:[A-Z0-9]_))(?:{_LABELS})[\"']?\s*[:=]\s*[\"']?)"
-    r"(?!(?:null|none|true|false)(?![\w]))[^\s\"',;&]{4,500}")
+    r"(?!(?:null|none|true|false)(?![\w]))[^\s\"',;&]{4,}")
 # С лишними словами между меткой и «:» («token limit: 4096») фраза часто обычная
 # речь: числа, URL и короткие строчные слова не маскируются.
 _LABEL_GAP = re.compile(
     rf"(?i)((?<![^\W_])(?:{_LABELS})(?:[ \t]+[\w.@-]{{1,40}}){{1,3}}[\"']?\s*[:=]\s*[\"']?)"
     rf"(?!(?:null|none|true|false){_VALUE_END}|[0-9]+{_VALUE_END}|https?://"
-    rf"|(?-i:[a-zа-яё]{{1,6}}){_VALUE_END})[^\s\"',;&]{{4,500}}")
+    rf"|(?-i:[a-zа-яё]{{1,6}}){_VALUE_END})[^\s\"',;&]{{4,}}")
+# Метки во множественном числе чаще проза, поэтому значением считается только слово с цифрой
+# или знаком; числа, даты, URL и адреса почты остаются. Список значений закрывается целиком.
+_PLURALS = (r"passwords|passwds|tokens|secrets|api[ _-]?keys"
+            r"|парол(?:и|ей|ям|ями|ях)|(?:токен|секрет)(?:ы|ов|ам|ами|ах)")
+_PLURAL_VALUE = (
+    rf"(?!https?://|[0-9][0-9.,:/-]*[a-zа-яё%]{{0,4}}{_VALUE_END}|[\w.+-]+@[\w-]+\.)"
+    r"""(?=[^\s"',;&]{0,499}[0-9!@#$%^*+=_])[^\s"',;&]{4,}""")
+_LABEL_PLURAL = re.compile(
+    rf"(?i)((?<![^\W_])(?:{_PLURALS})(?:[ \t]+[\w.@()/-]{{1,40}}){{0,5}}[\"']?[ \t]*[:=]\s*[\"']?)"
+    rf"{_PLURAL_VALUE}(?:[,;]?[ \t]+(?:(?:и|and)[ \t]+)?{_PLURAL_VALUE}){{0,9}}")
 _AUTH = re.compile(
     r"(?i)((?<![^\W_])authorization[\"']?\s*[:=]\s*[\"']?(?:(?:bearer|basic|token)[ \t]+)?)"
-    r"[^\s\"',;]{4,2000}")
-_BEARER = re.compile(r"(?i)(\bbearer[ \t]+)[A-Za-z0-9._~+/=-]{16,2000}")
+    r"[^\s\"',;]{4,}")
+_BEARER = re.compile(r"(?i)(\bbearer[ \t]+)[A-Za-z0-9._~+/=-]{16,}")
 _ENV_TAIL = r"""[\"']?[ \t]*[:=][ \t]*[\"']?)"""
-_ENV_VALUE = r"""[^\s\"',;&]{4,500}"""
+_ENV_VALUE = r"""[^\s\"',;&]{4,}"""
 _ENV_PREFIX = r"(?:[A-Z][A-Z0-9]*_)*"
 # Числовое значение *_TOKEN (`MAX_TOKEN=4096`) - лимит, не секрет; числовой пароль
 # или ключ (`DB_PASSWORD=12345678`) маскируется всегда.
@@ -66,12 +76,12 @@ _NAMES = (r"access[-_]?token|refresh[-_]?token|id[-_]?token|token|api[-_]?key|si
 _PARAM = re.compile(rf"(?i)((?<=[?&#;])(?:{_NAMES})=)[^&#\s\"'<>]+")
 # `key=` в URL — и просто id страницы (`?key=page2`); маскируется лишь похожее на ключ.
 _KEY_PARAM = re.compile(
-    r"(?i)((?<=[?&#;])key=)(?:AIza[0-9A-Za-z_-]{35}|[A-Za-z0-9_-]{20,500})(?=[&#\s\"'<>]|$)")
-_CHUNK = re.compile(r"[?#][^\s\"'<>]{1,4000}")
+    r"(?i)((?<=[?&#;])key=)(?:AIza[0-9A-Za-z_-]{35}|[A-Za-z0-9_-]{20,})(?=[&#\s\"'<>]|$)")
+_CHUNK = re.compile(r"[?#][^\s\"'<>]+")
 _CODE = re.compile(r"(?i)((?<=[?&#;])code=)[^&#\s\"'<>]+")
 _OAUTH_CTX = re.compile(r"(?i)(?:^|[?&])(?:state|redirect_uri)=")
 _USERINFO = re.compile(
-    r"((?<![A-Za-z0-9+.-])[A-Za-z][A-Za-z0-9+.-]{0,20}://[^\s:/@]{0,200}:)[^\s/@]{1,500}(?=@)")
+    r"((?<![A-Za-z0-9+.-])[A-Za-z][A-Za-z0-9+.-]{0,20}://[^\s:/@]{0,200}:)[^\s/@]+(?=@)")
 
 # Ключ секретный, если после нормализации (camelCase -> snake, `-` -> `_`, нижний
 # регистр) равен имени или кончается на `_<имя>` (граница сегмента): `x-api-key`,
@@ -108,7 +118,7 @@ def redact_view(text: str) -> str:
     out = _PEM.sub(MASK, redact_passwords(text, MASK))
     out = _KEYS.sub(MASK, out)
     out = _TG.sub(MASK, out)
-    for rx in (_AUTH, _BEARER, _ENV, _ENV_TOKEN, _LABEL, _LABEL_GAP, _PARAM, _KEY_PARAM):
+    for rx in (_AUTH, _BEARER, _ENV, _ENV_TOKEN, _LABEL, _LABEL_GAP, _LABEL_PLURAL, _PARAM, _KEY_PARAM):
         out = rx.sub(rf"\g<1>{MASK}", out)
     out = _CHUNK.sub(_mask_code, out)
     return _USERINFO.sub(rf"\g<1>{MASK}", out)

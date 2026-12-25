@@ -12,15 +12,15 @@ router = APIRouter(prefix="/console/api/studio/broker", dependencies=[Depends(se
 _WRITE = [Depends(require_same_origin)]
 _Id = Annotated[int, Path(gt=0, le=2**63 - 1)]
 _Account = Annotated[str, Path(pattern=r"^[A-Za-z0-9_-]{1,64}$")]
-_Provider = Literal["codex-sub", "claude-sub"]
+_Provider = Literal["codex-sub", "claude-sub", "opencode-sub"]
 _UNAVAILABLE = "Управление Брокером временно недоступно."
 
 
 async def _relay(name: str, method: str, path: str, body: dict[str, Any] | None = None,
-                 *, empty_ok: bool = False) -> dict[str, Any]:
+                 *, empty_ok: bool = False, timeout: float = broker_api.TIMEOUT) -> dict[str, Any]:
     """`empty_ok`: a sign-in step may answer `null`; the console shows it as `{}`."""
     data = await broker_api.call("resources." + name, method, path, body, unavailable=_UNAVAILABLE,
-                                 shape=(dict, type(None)) if empty_ok else dict)
+                                 timeout=timeout, shape=(dict, type(None)) if empty_ok else dict)
     return {} if data is None else data
 
 
@@ -64,6 +64,12 @@ async def subscription_login(provider: _Provider, account_id: _Account) -> dict[
 async def start_subscription_login(provider: _Provider, account_id: _Account) -> dict[str, Any]:
     return await _relay("login_start", "POST", f"/subscriptions/{provider}/{account_id}/login",
                         empty_ok=True)
+
+
+@router.post("/subscriptions/opencode-sub/{account_id}/logout", dependencies=_WRITE)
+async def subscription_sign_out(account_id: _Account) -> dict[str, Any]:
+    return await _relay("sign_out", "POST", f"/subscriptions/opencode-sub/{account_id}/logout",
+                        timeout=60)  # the CLI revokes the token
 
 
 @router.post("/subscription-logins/{login_id}/code", dependencies=_WRITE)
