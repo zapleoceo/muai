@@ -6,7 +6,8 @@ from unittest.mock import AsyncMock, patch
 import httpx
 import pytest
 import vera_shared.llm.broker_client as bc
-from vera_shared.llm import agent_registry
+from vera_shared.llm import agent_registry, outage
+from vera_shared.llm.broker_jobs import LONG_POLL_S
 
 
 @pytest.fixture(autouse=True)
@@ -568,8 +569,21 @@ async def test_absent_queue_falls_back_with_the_same_key(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_lost_answer_of_a_submit_is_not_repeated_here(monkeypatch):
-    post = AsyncMock(side_effect=bc.BrokerCallFailed("broker network: "))
+async def test_lost_answer_of_a_submit_is_repeated_once_with_the_same_key(monkeypatch):
+    monkeypatch.setattr(bc.asyncio, "sleep", AsyncMock())
+    lost = bc.BrokerCallFailed("broker network: ReadTimeout", code=bc.NETWORK)
+    post = AsyncMock(side_effect=[lost, {"job_id": 8}])
+    await _keyed(monkeypatch, post)
+    assert [call.kwargs["idempotency_key"] for call in post.await_args_list] == ["k", "k"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", [
+    bc.BrokerCallFailed("broker network: ", code=None),  # не сбой связи — не повторяем
+    bc.BrokerCallFailed("broker 502: bad gateway", 502),  # Брокер ответил — повтор решает вызывающий
+])
+async def test_other_submit_failures_are_not_repeated_here(monkeypatch, failure):
+    post = AsyncMock(side_effect=failure)
     with pytest.raises(bc.BrokerCallFailed):
         await _keyed(monkeypatch, post)
     assert post.await_count == 1
@@ -606,3 +620,171 @@ async def test_an_agent_chain_is_awaited_as_long_as_the_broker_says(monkeypatch,
                                    queue="agent.memory", poll_deadline_s=own)
     post.assert_awaited_once()
     assert ceiling in [*poll.await_args.args, *poll.await_args.kwargs.values()]
+
+
+# ─── DB-08: сроки, повтор отправки, срочный опрос ──────────────────────────
+
+SECRET = "секрет владельца"
+
+
+def _transport(monkeypatch, handler):
+    """Настоящий httpx до транспорта: заголовки и исключения — как в бою, сеть — подставная."""
+    monkeypatch.setattr(bc, "BROKER_URL", "https://broker.invalid")
+    monkeypatch.setattr(bc, "prepare_payload", AsyncMock(side_effect=lambda _agent, payload, **_kw: {
+        **payload, "labels": {"agent": "studio", "prompt_version": "1"}}))
+    monkeypatch.setattr(bc, "_poll_job", AsyncMock(return_value=("ok", {})))
+    monkeypatch.setattr(bc.asyncio, "sleep", AsyncMock())
+    http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    monkeypatch.setattr(bc, "_client", AsyncMock(return_value=http))
+    return http
+
+
+def _ask(**options):
+    return bc.chat_async_via_broker(agent="studio", messages=[{"role": "user", "content": SECRET}], **options)
+
+
+@pytest.mark.asyncio
+async def test_connect_has_its_own_short_timeout(monkeypatch):
+    """Один срок 120 с на всё держал вызов к недоступному хосту две минуты."""
+    monkeypatch.setattr(bc, "_http", None)
+    client = await bc._client()
+    try:
+        timeout = client.timeout
+        assert timeout.connect == bc.BROKER_CONNECT_TIMEOUT_S == 5.0
+        assert (timeout.read, timeout.write) == (bc.BROKER_TIMEOUT_S, bc.BROKER_WRITE_TIMEOUT_S)
+        assert timeout.read > LONG_POLL_S  # длинный опрос не обрывается сроком чтения
+        assert timeout.pool is not None
+    finally:
+        await client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_unreachable_host_fails_at_once_and_is_not_repeated(monkeypatch):
+    seen = []
+
+    def handler(request):
+        seen.append(request)
+        raise httpx.ConnectTimeout("connect timed out", request=request)
+
+    async with _transport(monkeypatch, handler):
+        with pytest.raises(bc.BrokerCallFailed) as exc:
+            await _ask()
+    assert len(seen) == 1                      # запрос не ушёл — ещё 5 с ждать незачем
+    assert exc.value.code == bc.UNREACHABLE
+    assert outage.is_outage_error(str(exc.value), code=exc.value.code)
+    assert SECRET not in str(exc.value)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("lost", [httpx.ReadTimeout, httpx.RemoteProtocolError])
+async def test_answer_lost_after_send_is_fetched_under_the_same_key(monkeypatch, caplog, lost):
+    """Обрыв после отправки: задание у Брокера уже может быть. Повтор с тем же ключом
+    вернёт его же — одно задание не считается и не оплачивается дважды."""
+    keys = []
+
+    def handler(request):
+        keys.append(request.headers["Idempotency-Key"])
+        if len(keys) == 1:
+            raise lost("connection dropped", request=request)
+        return httpx.Response(202, json={"job_id": 5})
+
+    with caplog.at_level("INFO"):
+        async with _transport(monkeypatch, handler):
+            text, _ = await _ask()                     # вызывающий ключа не дал
+    assert text == "ok"
+    assert len(keys) == 2 and keys[0] == keys[1] and keys[0].startswith("vera-")
+    assert bc._poll_job.await_args.args[1] == 5
+    assert SECRET not in caplog.text                   # содержимое запроса в журнал не попадает
+
+
+@pytest.mark.asyncio
+async def test_every_submission_gets_its_own_key(monkeypatch):
+    keys = []
+
+    def handler(request):
+        keys.append(request.headers["Idempotency-Key"])
+        return httpx.Response(202, json={"job_id": len(keys)})
+
+    async with _transport(monkeypatch, handler):
+        await _ask()
+        await _ask()
+        await _ask(idempotency_key="caller-key")
+    assert keys[0] != keys[1] and keys[2] == "caller-key"
+
+
+@pytest.mark.asyncio
+async def test_submit_is_repeated_only_once_and_the_caller_sees_one_failure(monkeypatch):
+    """Число попыток у вызывающего прежнее: одна ошибка на вызов, внутри — один повтор."""
+    keys = []
+
+    def handler(request):
+        keys.append(request.headers["Idempotency-Key"])
+        raise httpx.ReadTimeout("read timed out", request=request)
+
+    async with _transport(monkeypatch, handler):
+        with pytest.raises(bc.BrokerCallFailed) as exc:
+            await _ask(idempotency_key="k")
+    assert keys == ["k", "k"]
+    assert exc.value.code == bc.NETWORK
+
+
+@pytest.mark.asyncio
+async def test_conflict_after_a_repeat_never_makes_a_second_job(monkeypatch):
+    """409 после повтора — не «другой запрос под этим ключом»: первая попытка могла создать
+    задание. Производный ключ создал бы второе."""
+    keys = []
+
+    def handler(request):
+        keys.append(request.headers["Idempotency-Key"])
+        if len(keys) == 1:
+            raise httpx.ReadTimeout("read timed out", request=request)
+        return httpx.Response(409, json={"detail": "conflict"})
+
+    async with _transport(monkeypatch, handler):
+        with pytest.raises(bc.BrokerCallFailed) as exc:
+            await _ask(idempotency_key="k")
+    assert keys == ["k", "k"] and exc.value.status == 409
+
+
+@pytest.mark.asyncio
+async def test_required_queue_submit_is_repeated_under_the_same_key(monkeypatch):
+    keys = []
+
+    def handler(request):
+        keys.append((request.url.params["queue"], request.headers["Idempotency-Key"]))
+        if len(keys) == 1:
+            raise httpx.WriteError("broken pipe", request=request)
+        return httpx.Response(202, json={"job_id": 6})
+
+    async with _transport(monkeypatch, handler):
+        await _ask(queue="agent.office", require_queue=True, idempotency_key="pm-1")
+    assert keys == [("agent.office", "pm-1"), ("agent.office", "pm-1")]
+
+
+def _urgent(monkeypatch, polls):
+    client = AsyncMock()
+    client.get.side_effect = polls
+    monkeypatch.setattr(bc, "_client", AsyncMock(return_value=client))
+    monkeypatch.setattr(bc, "_post", AsyncMock(return_value={"job_id": 24}))
+    monkeypatch.setattr(bc, "_log_usage", AsyncMock())
+    pause = AsyncMock()
+    monkeypatch.setattr(bc.asyncio, "sleep", pause)
+    return pause
+
+
+@pytest.mark.asyncio
+async def test_urgent_poll_backs_off_while_the_broker_fails(monkeypatch):
+    """Раньше срочный опрос бил в лежащий Брокер каждые 0,25 с."""
+    pause = _urgent(monkeypatch, [_fake_status(502), httpx.ConnectError("reset"), _fake_status(503),
+                                  _fake_status(502), _fake_status(429), _fake_poll("done", text="ok")])
+    text, _ = await _ask(interactive=True)
+    assert text == "ok"
+    assert [call.args[0] for call in pause.await_args_list] == [0, 0.25, 0.5, 1.0, 2.0, 2.0]
+
+
+@pytest.mark.asyncio
+async def test_urgent_poll_starts_short_again_after_the_broker_answers(monkeypatch):
+    pause = _urgent(monkeypatch, [_fake_status(502), _fake_poll("pending"), _fake_status(502),
+                                  _fake_poll("done", text="ok")])
+    assert (await _ask(interactive=True))[0] == "ok"
+    assert [call.args[0] for call in pause.await_args_list] == [0, 0.25, 0.5, 0.25]

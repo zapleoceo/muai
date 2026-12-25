@@ -37,6 +37,30 @@ def test_is_outage_error():
     assert not outage.is_outage_error("")
 
 
+def test_outage_is_decided_by_status_and_code_before_the_text():
+    from vera_shared.llm.broker_errors import NETWORK, UNREACHABLE
+
+    assert outage.is_outage_error("upstream said hello", status=502)
+    assert not outage.is_outage_error("broker 500 lookalike", status=429)
+    assert outage.is_outage_error("", code=NETWORK)
+    assert outage.is_outage_error("", code=UNREACHABLE)
+    assert outage.is_outage_error("broker network: reset")  # без статуса и кода — по тексту, как раньше
+
+
+@pytest.mark.asyncio
+async def test_client_passes_the_broker_status_to_the_breaker():
+    """Отказ 503 с непривычным текстом всё равно считается сбоем Брокера."""
+    broker = AsyncMock(side_effect=BrokerCallFailed("gateway page", 503))
+    with (patch("vera_shared.llm.client.broker_enabled", return_value=True),
+          patch("vera_shared.llm.client.chat_async_via_broker", broker),
+          patch("vera_shared.llm.circuit.get_control", AsyncMock(return_value="")),
+          patch("vera_shared.llm.circuit.set_control", AsyncMock())):
+        for _ in range(outage.OUTAGE_THRESHOLD):
+            with pytest.raises(LLMCallFailed):
+                await chat_async([{"role": "user", "content": "x"}])
+    assert outage.outage_remaining_s() > 0
+
+
 def test_pause_grows_and_caps():
     assert [outage.pause_for(i) for i in range(6)] == [30, 60, 120, 240, 300, 300]
 

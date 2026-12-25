@@ -3,15 +3,27 @@ from __future__ import annotations
 
 from vera_shared.redact_view import redact_view
 
+#: `code` сбоя связи, после которого запрос мог дойти до Брокера: повтор — только под тем же ключом.
+NETWORK = "network"
+#: `code` сбоя связи, когда хост не ответил за срок соединения: запрос не ушёл, ждать ещё раз незачем.
+UNREACHABLE = "unreachable"
+
 
 class BrokerCallFailed(Exception):
-    """Broker returned non-2xx or all providers exhausted."""
+    """Broker returned non-2xx or all providers exhausted.
+
+    `code` — машинная причина: `error.code`/`error.type` отказа, `error_code` джобы
+    или NETWORK/UNREACHABLE для сбоя связи. Текст сообщения — только для людей и запасного разбора."""
 
     def __init__(self, message: str = "", status: int | None = None,
-                 refusal: dict | None = None) -> None:
+                 refusal: dict | None = None, code: str | None = None) -> None:
         super().__init__(message)
         self.status = status
         self.refusal = refusal
+        if code is None and refusal is not None:
+            found = refusal.get("code") or refusal.get("type")
+            code = found if isinstance(found, str) else None
+        self.code = code
 
 
 class BrokerJobPending(BrokerCallFailed):
@@ -35,8 +47,8 @@ class BrokerJobGone(BrokerCallFailed):
 class BrokerJobErrored(BrokerCallFailed):
     """The job reached the terminal `error` state on the broker."""
 
-    def __init__(self, job_id: int | str, error: object) -> None:
-        super().__init__(f"job {job_id} failed: {error}")
+    def __init__(self, job_id: int | str, error: object, code: object = None) -> None:
+        super().__init__(f"job {job_id} failed: {error}", code=code if isinstance(code, str) and code else None)
         self.job_id = job_id
 
 
