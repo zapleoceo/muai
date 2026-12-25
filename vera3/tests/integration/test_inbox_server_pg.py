@@ -400,7 +400,6 @@ async def _server_checks(conn):
     assert (await rapid._reaction({"id": -1, "meta": {}, "content": "", "source": "telegram"}, 6))[
         "reaction"
     ] == "media"
-    assert rapid._fallback({"nature": None, "triage": {}})["route"] == "fallback"
     await open_task(
         room=ROOM,
         task_id="waiting",

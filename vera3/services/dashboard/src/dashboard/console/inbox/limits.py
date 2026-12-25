@@ -81,6 +81,13 @@ def _since(body: Row, key: str, now: datetime) -> datetime:
     return datetime.fromisoformat(started) if started else now
 
 
+def crash(item: Item, error: str | None) -> Row:
+    """An exception of our own code counts as an error. A timeout is the model's and passes with time."""
+    if error in (None, "TimeoutError"):
+        return {}
+    return {"failures": item.body.get("failures", 0) + 1, "error": error}
+
+
 def recheck(item: Item, state: str, now: datetime, **facts: object) -> None:
     """The next attempt of an undecided input, later each time, or the last state."""
     body = {**item.body, **facts}

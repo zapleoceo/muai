@@ -48,7 +48,7 @@ def _reason(received: datetime, receipt: Row, job: Row, cutoff: str, status: str
     if job.get("fence") and job.get("due", "") > jobs.stamp(utc_naive_now()):
         return ""
     if receipt.get("answer_unresolved"):
-        return "Ответ получен, но применить его не удалось. Откройте входящее и создайте карточку"
+        return "Ответ получен, но применить его не удалось. Дальше разбирают DOT и Claude Duet"
     if (cutoff and received < datetime.fromisoformat(cutoff) and _review(receipt)
             and not receipt.get("clarification") and not job.get("tail") and not job.get("due")):
         return "Вопрос старого диспетчера остался без ответа"

@@ -46,7 +46,7 @@ _REQUEST = re.compile(
     r"urgent|please|action required|deadline|can you|could you|due\b)", re.I)
 
 
-def _important(row: Row) -> bool:
+def important(row: Row) -> bool:
     return bool((row.get("triage") or {}).get("needs_action") is True
                 or row.get("nature") == "my_intent" or (row.get("importance") or 0) >= 70
                 or row.get("source") in {"voice_command", "manual", "vera_chat"}
@@ -58,7 +58,7 @@ def is_simple(row: Row) -> bool:
     triage = row.get("triage") or {}
     meta = row.get("meta") or {}
     return (row.get("status") == "done" and triage.get("needs_action") is False
-            and not _important(row) and (row.get("importance") or 0) < 50
+            and not important(row) and (row.get("importance") or 0) < 50
             and all(s.get("type") in {"news", "offer", "event"} and not s.get("date") for s in signals(row))
             and not _REQUEST.search(f"{meta.get('subject') or ''} {row.get('content') or ''}"))
 
@@ -115,7 +115,7 @@ async def prepare(row: Row, *, automatic: bool = True) -> Row | None:
         return {"route": "memory", "save": True, "reaction": "owner_memory"}
     if choice.question or not rules.allowed:
         if (choice.reason == "unknown_project" and row.get("status") in ("pending", "processing")
-                and not row.get("owner_answer") and not _important(row) and not routine(row)):
+                and not row.get("owner_answer") and not important(row) and not routine(row)):
             return {"route": "specialist", "reaction": TRIAGE,
                     "reason": "Ждём признаки первичного разбора"}
         quiet = routine(row)

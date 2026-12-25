@@ -15,6 +15,11 @@ class RuleHit:
 MODEL_OUTAGE = "rule:model_unavailable"
 CONTEXT_OUTAGE = "rule:context_unavailable"
 OUTAGES = frozenset({MODEL_OUTAGE, CONTEXT_OUTAGE})
+# The first model was not sure. The second one was not sure either, or there is no second one.
+LOW_CONFIDENCE = "rule:low_confidence"
+# The first model was not sure and the second one did not answer: worth asking again later.
+SECOND_OUTAGE = "rule:second_unavailable"
+NO_TEXT = "rule:no_text"
 TRANSACTION_RULE = RuleHit("to_finance", "transaction")
 
 

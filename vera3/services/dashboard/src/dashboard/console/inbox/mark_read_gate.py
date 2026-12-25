@@ -12,7 +12,7 @@ from dashboard.console.inbox.policy import Row, visible, work
 _LOW = 50
 _QUIET_REACTIONS = ("memory", "noise", "news", "notice", "no_action", "ci")
 OPEN = ("task_id", "question", "review", "clarification", "fallback", "handover", "pm_preparing",
-        "answer_unresolved", "security", "project_rule")
+        "answer_unresolved", "security", "project_rule", "low_confidence")
 # Money, documents: the owner reads these himself.
 _TOPICS = frozenset({"финансы", "должники", "зарплата", "документы", "виза"})
 _URL = re.compile(r"https?://\S+", re.I)

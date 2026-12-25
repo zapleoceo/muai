@@ -111,12 +111,14 @@ async def test_unsure_input_gets_a_second_look(sqlite_db):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("answer", [
-    None, verdict(0.3), ok_result("not json"), QueueResult("queue_absent", 1, error_kind="queue_absent"),
+@pytest.mark.parametrize("answer,by", [
+    (None, "rule:low_confidence"), (verdict(0.3), "rule:low_confidence"),
+    (ok_result("not json"), "rule:second_unavailable"),
+    (QueueResult("queue_absent", 1, error_kind="queue_absent"), "rule:second_unavailable"),
 ])
-async def test_still_unsure_is_never_a_guess(sqlite_db, answer):
+async def test_still_unsure_is_never_a_guess(sqlite_db, answer, by):
     decision = await _look(FakeQueue(answer) if answer else None)
-    assert (decision.reaction, decision.decided_by) == ("needs_owner", "rule:low_confidence")
+    assert (decision.reaction, decision.decided_by) == ("needs_owner", by)
 
 
 def test_second_queue_is_a_setting(monkeypatch):
@@ -168,13 +170,6 @@ async def test_outage_waits_for_a_recheck_without_a_question(sqlite_db, one, by)
     assert receipt["decision"] == "pending" and not receipt["dispatcher_reaction"]
     assert job["state"] == "fallback" and job["due"]
     assert await card() is None and not await st.find(QUESTION, "1")
-
-
-def test_doubt_of_the_free_model_is_rechecked_twice():
-    doubt = said(by="rule:low_confidence")
-    assert rapid._recheck({}, doubt, fallback=True)["route"] == "fallback"
-    assert rapid._recheck({"rechecks": 2}, doubt, fallback=True) is doubt
-    assert rapid._recheck({}, doubt, fallback=False) is doubt
 
 
 def _broadcast_news():

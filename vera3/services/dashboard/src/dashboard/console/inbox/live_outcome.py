@@ -28,6 +28,8 @@ RULE_REASONS = {
     "rule:no_text": "Содержание недоступно",
     "rule:model_unavailable": "Модель не ответила",
     "rule:context_unavailable": "Не удалось прочитать переписку",
+    "rule:low_confidence": "Модели не уверены",
+    "rule:second_unavailable": "Модель не уверена",
 }
 
 
@@ -83,6 +85,8 @@ def outcome(item: InboxItem, task: RoomTaskRow | None, receipt: Row) -> Row:
         label = ("Повторы закончились, разбирают DOT и Claude Duet" if item.job_state == FAILED
                  else "Разбирается" if item.status == "deciding" else "Ждёт разбора")
         by = at = None
+    elif receipt.get("answer_unresolved"):
+        label = "Ответ получен, разбирают DOT и Claude Duet"
     elif item.decision or item.reaction:
         label = REACTIONS.get(item.reaction or "") or DECISIONS.get(item.decision or "", "Решение записано")
     else:

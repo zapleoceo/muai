@@ -15,15 +15,13 @@ from vera_shared.inbox.clarification import KIND, is_answered
 from vera_shared.office.intake_common import office_room
 from vera_shared.timeutil import utc_naive_now
 
-from dashboard.console.inbox import jobs, recovery, recovery_query, repo
+from dashboard.console.inbox import jobs, recovery, recovery_query, repo, unapplied
 from dashboard.console.inbox.policy import CHANNELS
 from dashboard.console.studio_team import state as st
 
 log = logging.getLogger(__name__)
 PAGE = 16
 GRACE = timedelta(minutes=2)
-UNRESOLVED = ("Ответ получен, но применить его не удалось: повторный разбор не дал решения. "
-              "Создайте карточку вручную.")
 
 
 async def _restore(ident, now):
@@ -69,9 +67,8 @@ async def _restore(ident, now):
         elif (job.get("state") == "manual" or job.get("manual_review")) and not job.get("tail"):
             return False
         if repeated and job.get("answer_repaired"):
-            # One repair did not help. Show it to the owner instead of trying forever.
-            await st.put(repo.RECEIPT, key, {**receipt, "clarification": True, "answer_unresolved": True,
-                         "dispatcher_reaction": "needs_owner", "reason": UNRESOLVED})
+            # One repair did not help. Another pass would repeat it.
+            await st.put(repo.RECEIPT, key, await unapplied.settle(db, event, receipt, question["answer"]))
             return False
         stamp = jobs.stamp(now)
         # Restore only the original event. Keep the answer in its private question row.
