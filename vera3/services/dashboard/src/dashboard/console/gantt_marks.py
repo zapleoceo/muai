@@ -6,7 +6,7 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from pydantic import BaseModel
-from sqlalchemy import Integer, cast, extract, func, select
+from sqlalchemy import Integer, case, cast, extract, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import load_only
 from vera_shared.db.models import UsageLogRow as Call
@@ -23,14 +23,21 @@ TAKE, HAND, ASK, CHECK, DONE, NOTE = "take", "hand", "ask", "check", "done", "no
 #: служебные отметки (пульс, сторож, правка полей, предложения диспетчера) и ожидания, видимые полосой, сюда не входят
 MARKS = {
     "created": (NOTE, "поставил задачу"), "progress": (NOTE, "написал о ходе работы"), "cancelled": (NOTE, "отменил задачу"),
-    "claimed": (TAKE, "взял задачу"), "resumed": (TAKE, "продолжил работу"), "handoff_accept": (TAKE, "принял задачу"),
-    "handoff_offer": (HAND, "передал задачу"), "released": (HAND, "вернул задачу в очередь"),
-    "lease_expired": (HAND, "перестал отвечать, задача вернулась в очередь"),
+    "claimed": (TAKE, "взял задачу"), "resumed": (TAKE, "продолжил работу"), "handoff_accept": (HAND, "принял переданную задачу"),
+    "lease_expired": (NOTE, "перестал отвечать, аренда закончилась"),
     "question": (ASK, "задал вопрос"), "blocked": (ASK, "попросил помощи"), "answered": (ASK, "ответил на вопрос"),
     "review": (CHECK, "отдал на проверку"), "qa_submitted": (CHECK, "отдал на проверку"), "qa_running": (CHECK, "начал проверку"),
     "qa_passed": (CHECK, "принял работу"), "qa_rejected": (CHECK, "вернул на доработку"),
     "done": (DONE, "закончил задачу"),
 }
+#: у этих событий смысл лежит в data: поле и значения. Передачей считается только принятая
+BY_DATA = {
+    "handoff_offer": ("action", {"offer": (NOTE, "предложил передать задачу"), "cancel": (NOTE, "отменил предложение передать"),
+                                 "decline": (NOTE, "отказался принять задачу")}),
+    "released": ("status", {"open": (NOTE, "вернул задачу в очередь"), "blocked": (ASK, "остановил задачу, нужна помощь")}),
+}
+UNSAID = {"handoff_offer": (NOTE, "изменил предложение о передаче"), "released": (NOTE, "освободил задачу")}
+SHOWN = (*MARKS, *BY_DATA)
 
 
 class Mark(BaseModel):
@@ -43,11 +50,23 @@ class Mark(BaseModel):
     count: int = 1
 
 
+def data_for(*kinds: str) -> Any:
+    """SQL-колонка data только там, где без неё смысл события неизвестен."""
+    return case((Event.kind.in_((*kinds, *BY_DATA)), Event.data)).label("data")
+
+
+def _meaning(event: Any) -> tuple[str, str]:
+    if event.kind in MARKS:
+        return MARKS[event.kind]
+    field, meanings = BY_DATA[event.kind]
+    return meanings.get((event.data or {}).get(field), UNSAID[event.kind])
+
+
 def marks_of(events: Iterable[Any], start: datetime, end: datetime, where: str = "") -> list[Mark]:
     """События карточки в окне по порядку. Подряд идущие одинаковые сведены в одну отметку."""
     step, found = (end - start) / SLOTS, []
-    for event in sorted((e for e in events if e.kind in MARKS and start <= e.at <= end), key=lambda e: e.at):
-        kind, label = MARKS[event.kind]
+    for event in sorted((e for e in events if e.kind in SHOWN and start <= e.at <= end), key=lambda e: e.at):
+        kind, label = _meaning(event)
         mark = Mark(at=event.at, until=event.at, kind=kind, label=label + where, agent=redact_view(event.agent or ""),
                     session=redact_view(event.session) if event.session else None)
         last = found[-1] if found else None
@@ -65,8 +84,8 @@ async def loose_marks(db: AsyncSession, room: str, rules: Any, start: datetime, 
     hidden = [t.task_id for t in tasks if area_of(t, rules) != PERSONAL or redact_view(t.task_id) != t.task_id]
     found: list[Mark] = []
     if hidden:
-        found = marks_of(await db.execute(select(Event.kind, Event.at, Event.agent, Event.session).where(
-            Event.room == room, Event.task_id.in_(hidden), Event.kind.in_(MARKS), Event.at.between(start, now))),
+        found = marks_of(await db.execute(select(Event.kind, Event.at, Event.agent, Event.session, data_for()).where(
+            Event.room == room, Event.task_id.in_(hidden), Event.kind.in_(SHOWN), Event.at.between(start, now))),
             start, now, " (рабочая задача)")
     return sorted([*found, *await _role_marks(db, start, now)], key=lambda mark: mark.at)
 

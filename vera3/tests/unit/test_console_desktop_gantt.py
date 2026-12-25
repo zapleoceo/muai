@@ -253,3 +253,29 @@ async def test_close_events_merge_into_one_mark_that_opens(served, chromium, wid
         assert errors == []
     finally:
         await page.context.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("width", [375, 1280])
+async def test_wide_marks_do_not_touch(served, chromium, width):
+    page, errors = await browser.open_console(chromium, served, width)
+    try:
+        start = datetime(2026, 12, 15)
+        marks = [{"at": f"{start + timedelta(minutes=15 * n):%Y-%m-%dT%H:%M:%S}Z", "until": f"{start + timedelta(minutes=15 * n):%Y-%m-%dT%H:%M:%S}Z",
+                  "kind": "note", "label": "написал", "agent": "dot", "session": None, "count": 188} for n in range(97)]
+        sample = {"start": "2026-12-15T00:00:00Z", "now": "2026-12-16T00:00:00Z", "end": "2026-12-16T00:00:00Z", "items": [], "loose": marks}
+        await page.route("**/api/desktop/gantt?period=week", lambda route: route.fulfill(json=sample))
+        panel = page.get_by_role("region", name="Диаграмма Ганта")
+        await panel.get_by_role("button", name="7 дней").click()
+        await expect(panel.get_by_text("Без задачи")).to_be_visible()
+        gaps = await panel.evaluate("""el => {
+          const track = el.querySelector('.gantt-track').getBoundingClientRect();
+          const boxes = [...el.querySelectorAll('.gantt-mark')].map(n => n.getBoundingClientRect());
+          return [boxes[0].left - track.left, track.right - boxes.at(-1).right, ...boxes.slice(1).map((b, i) => b.left - boxes[i].right)];
+        }""")
+        assert len(gaps) > 6 and min(gaps[:2]) >= -0.5 and min(gaps[2:]) >= 2, gaps
+        await panel.scroll_into_view_if_needed()
+        await browser.shot(page, f"gantt-wide-{width}")
+        assert errors == []
+    finally:
+        await page.context.close()

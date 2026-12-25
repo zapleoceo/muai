@@ -18,9 +18,11 @@ from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
 from vera_shared.office.agent_names import PRINCIPALS, agent_name
 from vera_shared.redact_view import redact_view
+from vera_shared.room.personal import is_personal
 
 KIND = "executor_name"
 HINT_WORDS = 5
+UNKNOWN = "Неизвестный исполнитель"
 Facts = dict[str, str | None]
 
 
@@ -75,13 +77,13 @@ def _brief(title: str) -> str:
 
 
 def tell_apart(names: dict[str, str], busy: Iterable[tuple[str, str]]) -> dict[str, str]:
-    """Двух работающих одновременно с одним именем различает начало названия их карточки."""
+    """Двух работающих одновременно с одним именем различает начало названия их карточки. Пустое название не показываем."""
     held = dict(busy)
     same = defaultdict(list)
     for key in held:
         same[names.get(key)].append(key)
     return {**names, **{key: f"{name} ({_brief(held[key])})" for name, keys in same.items()
-                        if name and len(keys) > 1 for key in keys}}
+                        if name and len(keys) > 1 for key in keys if held[key]}}
 
 
 async def known_names(s: AsyncSession) -> dict[str, str]:
@@ -102,19 +104,29 @@ async def known_names(s: AsyncSession) -> dict[str, str]:
 
 
 def _by_text(names: dict[str, str]) -> dict[str, str]:
-    """Ответственный записан одной строкой, меткой без учётки: добавляем и такие ключи."""
-    return {**{key.removeprefix("hub/").partition("/")[2]: name for key, name in names.items()
-               if "/" in key.removeprefix("hub/")}, **names}
+    """Ответственный записан одной строкой, меткой без учётки: добавляем и такие ключи.
+
+    Если метку носят разные учётки, выбрать между ними нечем."""
+    owners: dict[str, dict[str, str]] = defaultdict(dict)
+    for key, name in sorted(names.items(), key=lambda pair: not pair[0].startswith("hub/")):
+        principal, _, session = key.removeprefix("hub/").partition("/")
+        if session:
+            owners[session][principal] = name
+    return {**{session: _one(set(found.values())) for session, found in owners.items()}, **names}
+
+
+def _one(found: set[str]) -> str:
+    return found.pop() if len(found) == 1 else UNKNOWN
 
 
 async def executor_names(s: AsyncSession, now: datetime) -> dict[str, str]:
     """Книга имён для экранов: ключи `name_key`, метка сессии и свободная подпись."""
     names = await known_names(s)
-    holders = await s.execute(select(Task.lease_holder, Task.holder_session, Task.title).where(
+    holders = await s.execute(select(Task.lease_holder, Task.holder_session, Task.title, Task.project, Task.personal).where(
         Task.lease_until > now, Task.lease_holder.is_not(None), Task.holder_session.is_not(None))
         .order_by(Task.updated_at))
-    names = _by_text(tell_apart(names, [(name_key(agent, session), redact_view(title or "") or "без названия")
-                                        for agent, session, title in holders]))
+    names = _by_text(tell_apart(names, [(name_key(row.lease_holder, row.holder_session),
+                                         "" if is_personal(row) else redact_view(row.title or "")) for row in holders]))
     for text in await s.scalars(union(select(Task.responsible), select(Task.created_by), select(Task.owner))):
         if text:
             names.setdefault(text.casefold(), agent_name("", text))
@@ -123,10 +135,11 @@ async def executor_names(s: AsyncSession, now: datetime) -> dict[str, str]:
 
 async def shown_name(s: AsyncSession, text: str) -> str:
     """Имя для сообщения человеку. Без пояснения о текущей карточке: записанный текст не должен меняться."""
-    row = (await s.execute(select(Item.id, Item.body).where(
-        Item.kind == KIND, Item.id.endswith("/" + text.casefold(), autoescape=True)).limit(1))).first()
-    fact = row.body if row else {}
-    return agent_name(row.id.removeprefix("hub/").partition("/")[0] if row else "", text, redact_view(fact.get("label") or ""), fact.get("place"))
+    rows = await s.execute(select(Item.id, Item.body).where(
+        Item.kind == KIND, Item.id.endswith("/" + text.casefold(), autoescape=True)))
+    found = {ident: agent_name(ident.removeprefix("hub/").partition("/")[0], text,
+                               redact_view(body.get("label") or ""), body.get("place")) for ident, body in rows}
+    return _by_text(found).get(text.casefold()) or agent_name("", text)
 
 
 async def registered_name(s: AsyncSession, principal: str, session: str | None, label: str | None = None) -> str:

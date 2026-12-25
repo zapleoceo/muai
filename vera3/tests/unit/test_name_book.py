@@ -4,6 +4,7 @@ from __future__ import annotations
 import pytest
 from console_kit import client, console_app
 from sqlalchemy import delete
+from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow
 from vera_shared.office.name_book import executor_names, shown_name, tell_apart
 from vera_shared.room import messages, tasks
@@ -27,6 +28,29 @@ async def test_the_name_outlives_the_registration(sqlite_db):
         assert await shown_name(db, "claude-acer-d-411f4c74") == "Claude, Acer: Финансы"
         assert await shown_name(db, "незнакомый код_2026-12-22")
     assert names["claude/claude-acer-d-411f4c74"] == names["claude-acer-d-411f4c74"] == "Claude, Acer: Финансы"
+
+
+@pytest.mark.asyncio
+async def test_a_session_of_two_accounts_is_nobody_without_the_account(sqlite_db):
+    await register_instance(principal="claude", label="Финансы", session="shared-acer")
+    await register_instance(principal="codex", label="Почта", session="shared-acer")
+    async with sqlite_db() as db:
+        names = await executor_names(db, utc_naive_now())
+        assert await shown_name(db, "shared-acer") == "Неизвестный исполнитель"
+    assert (names["claude/shared-acer"], names["codex/shared-acer"], names["shared-acer"]) == (
+        "Claude, Acer: Финансы", "Codex, Acer: Почта", "Неизвестный исполнитель")
+
+
+@pytest.mark.asyncio
+async def test_the_title_of_a_personal_card_stays_out_of_the_name(sqlite_db):
+    for key, title in (("one", "Проверить счёт"), ("two", "Записаться к врачу")):
+        await tasks.claim(room="main", task_id=key, agent="claude", title=title, lease_seconds=600, session=f"claude-acer-{key}")
+    async with sqlite_db() as db:
+        (await db.get(RoomTaskRow, ("main", "two"))).personal = True
+        await db.commit()
+        names = await executor_names(db, utc_naive_now())
+    assert (names["claude/claude-acer-one"], names["claude/claude-acer-two"]) == ("Claude, Acer (Проверить счёт)", "Claude, Acer")
+    assert "врачу" not in str(names)
 
 
 @pytest.mark.asyncio

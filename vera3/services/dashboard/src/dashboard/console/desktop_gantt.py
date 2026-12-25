@@ -6,7 +6,7 @@ from datetime import datetime, timedelta
 from typing import Literal
 
 from pydantic import BaseModel
-from sqlalchemy import case, or_, select
+from sqlalchemy import or_, select
 from sqlalchemy.orm import load_only
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
@@ -27,7 +27,7 @@ from vera_shared.room.work_start import start_marks
 from vera_shared.timeutil import utc_naive_now
 
 from dashboard.console.areas import PERSONAL, area_of, load_rules
-from dashboard.console.gantt_marks import Mark, loose_marks, marks_of
+from dashboard.console.gantt_marks import Mark, data_for, loose_marks, marks_of
 from dashboard.tasks_service import plan_of, segments_of
 
 Period = Literal["hour", "day", "week", "month", "quarter", "year"]
@@ -116,10 +116,10 @@ async def desktop_gantt(period: Period = "day", offset: int = 0) -> DesktopGantt
                        if area_of(row, rules) == PERSONAL and redact_view(row.task_id) == row.task_id]
             by_task = defaultdict(list)
             if visible:
-                # Only waits and starts need event metadata. Keep the entire transition history of each lane.
+                # Only waits, starts, offers and returns need event metadata. Keep the entire transition history of each lane.
                 history = select(
                     event.task_id, event.kind, event.at, event.session, event.agent,
-                    case((event.kind == "waiting", event.data)).label("data"), *start_marks(event),
+                    data_for("waiting"), *start_marks(event),
                 ).where(event.room == room, event.task_id.in_([r.task_id for _, r in visible])).order_by(event.id)
                 for entry in await db.execute(history):
                     by_task[entry.task_id].append(entry)
