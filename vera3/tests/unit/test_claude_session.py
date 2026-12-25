@@ -289,6 +289,9 @@ class TestStoreSummary:
             await cs.store_summary(_Row(), _FULL, {})
 
         assert sess.params["triage_status"] == "pending"
+        # Неудачи прежнего текста не задерживают новый.
+        assert sess.params["triage_retry_count"] == 0
+        assert sess.params["triage_next_retry_at"] is None
 
     @pytest.mark.asyncio
     async def test_report_is_recorded_in_metadata(self):

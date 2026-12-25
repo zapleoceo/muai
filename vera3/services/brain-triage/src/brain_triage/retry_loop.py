@@ -21,6 +21,9 @@ INTERVAL_S = 120
 DEAD_MAX_AGE = timedelta(days=14)
 #: A media worker may still be writing the text.
 EMPTY_AFTER = timedelta(minutes=10)
+#: Each replica closes empty events this far back. Both stay within the received_at index.
+EMPTY_FIRST_AGE = timedelta(days=14)
+EMPTY_AGE = timedelta(days=1)
 
 # Two phases, so every attempt waits its own backoff. The failure is counted in the first one,
 # with the same thresholds as retry_policy.after_failure.
@@ -90,14 +93,13 @@ async def close_empty(max_age: timedelta) -> int:
 
 
 async def _retry_failed_loop() -> None:
-    # The first pass also closes what has piled up over the years, later ones look a day back.
-    empty_age = timedelta(days=3650)
+    empty_age = EMPTY_FIRST_AGE   # after a long stop, later passes look a day back
     while True:
         await asyncio.sleep(INTERVAL_S)
         try:
             await retry_errors()
             await release_dead()
             await close_empty(empty_age)
-            empty_age = timedelta(days=1)
+            empty_age = EMPTY_AGE
         except Exception as e:
             log.warning("retry-loop error: %s", e)

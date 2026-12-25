@@ -92,9 +92,9 @@ def _saver(stored: list):
     return save
 
 
-async def _read(client, stored, *, sweep=False, **ago):
+async def _read(client, stored, *, read_tops=None, **ago):
     floor = utc_naive_now() - timedelta(**(ago or {"hours": 1}))
-    return await catchup_read.read_missed(client, "primary", lambda _c: floor, floor, _saver(stored), set(), sweep=sweep)
+    return await catchup_read.read_missed(client, "primary", lambda _c: floor, floor, _saver(stored), set(), read_tops)
 
 
 async def _event(key: str, **ago) -> None:
@@ -142,12 +142,61 @@ async def test_service_chat_with_login_codes_is_never_opened():
     assert await catchup_read.active_dialogs(client, utc_naive_now() - timedelta(hours=1)) == []
 
 
-async def test_sweep_opens_only_dialogs_with_unknown_top():
+async def test_message_lost_before_a_stored_one_is_found():
+    """Соединение жило, сообщение 1 не дошло, а более новое 2 уже записано."""
     await _event("tg:5:2", minutes=5)
-    client = Client({5: [_message(2, minutes=5)], 6: [_message(3, minutes=5)]})
     stored = []
-    await _read(client, stored, sweep=True)
-    assert (stored, client.reads) == ([3], [6])
+    await _read(Client({5: [_message(1, minutes=6), _message(2, minutes=5)]}), stored, read_tops={5: 0})
+    assert stored == [1]
+
+
+async def test_chat_without_new_messages_is_not_opened_again():
+    client, tops, stored = Client({5: [_message(1, minutes=6)], 6: [_message(2, minutes=5)]}), {}, []
+    await _read(client, stored, read_tops=tops)
+    await _read(client, stored, read_tops=tops)
+    assert (client.reads, tops) == ([5, 6], {5: 1, 6: 2})
+    client.messages[5].append(_message(3, minutes=1))
+    client.dialogs[0].message = client.messages[5][-1]
+    await _read(client, stored, read_tops=tops)
+    assert client.reads == [5, 6, 5]
+
+
+async def test_chat_that_failed_is_opened_again():
+    client, tops = Client({5: [_message(1, minutes=6)]}, {5: [ServerError(None, "INTERNAL", 500)]}), {}
+    with pytest.raises(catchup_read.ChatsUnread):
+        await _read(client, [], read_tops=tops)
+    assert tops == {}
+
+
+async def test_history_older_than_the_floor_is_not_stored():
+    class Generous(Client):
+        async def iter_messages(self, chat, *, offset_date=None, **kw):   # граница не соблюдена
+            async for message in super().iter_messages(chat, **kw):
+                yield message
+
+    stored = []
+    await _read(Generous({5: [_message(1, days=90), _message(2, minutes=5)]}), stored)
+    assert stored == [2]
+
+
+async def test_mark_does_not_run_ahead_of_the_last_reading(monkeypatch):
+    """Пропущенное внутри соединения ищет следующий проход, в том числе после перезапуска."""
+    clock, marks = [utc_naive_now()], []
+    began = clock[0]
+    monkeypatch.setattr(catchup, "read_missed", AsyncMock(return_value=0))
+    job = catchup.Catchup(Client({}), SLOT, AsyncMock())
+    await job.prepare()
+    monkeypatch.setattr(catchup, "utc_naive_now", lambda: clock[0])
+
+    async def sleep(seconds):
+        marks.append(await catchup_store.load_mark("primary"))
+        clock[0] += timedelta(seconds=seconds)
+        if len(marks) == 20:
+            raise asyncio.CancelledError
+    monkeypatch.setattr(catchup.asyncio, "sleep", sleep)
+    with pytest.raises(asyncio.CancelledError):
+        await job.run()
+    assert set(marks) == {began}
 
 
 async def test_first_start_continues_from_the_last_stored_message():

@@ -122,16 +122,47 @@ async def test_google_refusal_is_not_quarantined_quickly(api, sqlite_db, monkeyp
         api.queue = [{"history": [added("a")], "historyId": "105"}, 500]
         await poller.poll_account(row, box)
     assert await _rows(sqlite_db) == {} and (await reload(sqlite_db, row)).history_id == "100"
-    box.letters["a"].first_at -= quarantine.HTTP_PATIENCE_S
+    box.letters["a"].first_at -= quarantine.PATIENCE_S
     api.queue = [{"history": [added("a")], "historyId": "105"}, 500]
     await poller.poll_account(row, box)
     assert len(await _rows(sqlite_db)) == 1 and (await reload(sqlite_db, row)).history_id == "105"
 
 
+def _database_error(code, kind=DBAPIError):
+    orig = Exception()
+    orig.sqlstate = code
+    return kind("INSERT", {}, orig)
+
+
+@pytest.mark.asyncio
+async def test_database_error_without_a_code_does_not_hold_the_cursor_forever(api, sqlite_db, monkeypatch):  # noqa: F811
+    """Драйвер отверг данные письма сам: SQLSTATE нет, и повтор не поможет."""
+    monkeypatch.setattr(quarantine, "FIRST_PAUSE_S", 0.0)
+    real = poller.insert_events
+
+    async def insert(specs):
+        if "quarantine" not in specs[0]["metadata_"]:
+            raise _database_error(None)
+        return await real(specs)
+
+    monkeypatch.setattr(poller, "insert_events", insert)
+    row, box = await account(sqlite_db), ready()
+    page = {"history": [added("a")], "historyId": "105"}
+    for _ in range(quarantine.MAX_ATTEMPTS + 2):
+        api.queue = [page, msg("a")]
+        await poller.poll_account(row, box)
+    assert (await reload(sqlite_db, row)).history_id == "100"      # похоже и на сбой базы: сначала ждём
+    box.letters["a"].first_at -= quarantine.PATIENCE_S
+    api.queue = [page, msg("a")]
+    await poller.poll_account(row, box)
+    assert (await reload(sqlite_db, row)).history_id == "105" and len(await _rows(sqlite_db)) == 1
+
+
 @pytest.mark.asyncio
 async def test_database_fault_spends_no_attempt(api, sqlite_db, monkeypatch):  # noqa: F811
     monkeypatch.setattr(quarantine, "FIRST_PAUSE_S", 0.0)
-    real, faults = poller.insert_events, [OperationalError("INSERT", {}, Exception())] * 9 + [ConnectionResetError()]
+    real = poller.insert_events
+    faults = [_database_error("57P01", OperationalError)] * 9 + [ConnectionResetError()]
 
     async def insert(specs):
         if specs[0]["source_event_id"].endswith("a") and faults:
@@ -156,13 +187,8 @@ async def test_database_fault_spends_no_attempt(api, sqlite_db, monkeypatch):  #
 
 
 def test_refused_data_is_the_letters_fault():
-    def error(code):
-        orig = Exception()
-        orig.sqlstate = code
-        return DBAPIError("INSERT", {}, orig)
-
-    assert [quarantine.is_database_fault(error(c)) for c in ("22021", "23505", "54000")] == [False] * 3
-    assert [quarantine.is_database_fault(error(c)) for c in ("57P01", "08006", "40P01", None)] == [True] * 4
+    assert [quarantine.is_database_fault(_database_error(c)) for c in ("22021", "23505", "54000")] == [False] * 3
+    assert [quarantine.is_database_fault(_database_error(c)) for c in ("57P01", "08006", "40P01")] == [True] * 3
 
 
 @pytest.mark.asyncio

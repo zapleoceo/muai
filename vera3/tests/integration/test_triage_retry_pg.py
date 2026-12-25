@@ -120,3 +120,28 @@ async def test_empty_event_gets_a_final_state(pg_db):  # noqa: F811
     row = await _get(pg_db, empty)
     assert row.triage_status == "done" and row.triage_metadata["empty"]
     assert {(await _get(pg_db, e)).triage_status for e in (fresh, text)} == {"pending"}
+
+
+@pytest.mark.asyncio
+async def test_event_the_broker_always_fails_on_dies(pg_db, model, monkeypatch):  # noqa: F811
+    """Остальные события Брокер разбирает, значит это не простой."""
+    from brain_triage import server_fault
+    from brain_triage.worker import process_pending
+    monkeypatch.setattr(server_fault, "_answered_at", float("-inf"))
+    bad = await _add(pg_db)
+
+    async def answer(row):
+        if row.id == bad:
+            raise LLMCallFailed("broker call failed: broker 500: boom")
+        return {"importance": 1}
+
+    model.side_effect = answer
+    await process_pending()
+    assert (await _get(pg_db, bad)).triage_retry_count == 0      # больше никто не ответил: простой
+    for _ in range(6):
+        async with pg_db() as s:
+            await s.execute(update(EventRow).values(triage_next_retry_at=None))
+        await _add(pg_db)
+        await process_pending()
+    row = await _get(pg_db, bad)
+    assert (row.triage_status, row.triage_retry_count) == ("dead", 6)

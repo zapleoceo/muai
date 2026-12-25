@@ -116,6 +116,9 @@ async def store_summary(row: ClaudeSessionQueueRow, distilled: dict[str, Any],
         EventRow.triage_status: "pending",
         EventRow.triage_error: None,
         EventRow.triage_started_at: None,
+        # Неудачи прежнего текста к новому не относятся: иначе он ждал бы до суток.
+        EventRow.triage_retry_count: 0,
+        EventRow.triage_next_retry_at: None,
     }
     identity = {
         EventRow.source: SOURCE,

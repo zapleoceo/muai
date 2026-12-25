@@ -21,8 +21,9 @@ from ingestor_gmail.gmail_api import HistoryExpired, ScopeInsufficient, TokenRev
 MAX_ATTEMPTS = 5
 FIRST_PAUSE_S = 30.0
 MAX_PAUSE_S = 900.0
-#: A refusal from Google may be an outage, so it needs this much time besides the attempts.
-HTTP_PATIENCE_S = 6 * 3600.0
+#: A refusal from Google or an unexplained database error may be an outage, so it needs this
+#: much time besides the attempts.
+PATIENCE_S = 6 * 3600.0
 _MAILBOX_CODES = (401, 403, 429)
 #: Postgres refuses this very content: bad data, a broken constraint, a value over a limit.
 _REFUSED_DATA = ("22", "23", "54")
@@ -35,11 +36,21 @@ def is_letter_fault(error: Exception) -> bool:
     return not isinstance(error, (httpx.HTTPError, TokenRevoked, ScopeInsufficient, HistoryExpired))
 
 
+def _sqlstate(error: Exception) -> str:
+    return str(getattr(error.orig, "sqlstate", None) or "") if isinstance(error, DBAPIError) else ""
+
+
 def is_database_fault(error: Exception) -> bool:
     """A broken connection, a lock or a timeout says nothing about the letter. Refused data does."""
-    if isinstance(error, DBAPIError):
-        return not str(getattr(error.orig, "sqlstate", None) or "").startswith(_REFUSED_DATA)
-    return isinstance(error, (SQLAlchemyError, OSError))   # OSError: no connection, a timeout
+    code = _sqlstate(error)
+    if code:
+        return not code.startswith(_REFUSED_DATA)
+    return isinstance(error, OSError)   # no connection, a timeout
+
+
+def may_be_outage(error: Exception) -> bool:
+    """The driver may refuse the letter's own data before Postgres sees it, then there is no SQLSTATE."""
+    return isinstance(error, httpx.HTTPStatusError) or (isinstance(error, SQLAlchemyError) and not _sqlstate(error))
 
 
 def fault_reason(error: Exception) -> str:
@@ -65,7 +76,7 @@ class BadLetter:
         if is_database_fault(error):
             return False
         self.attempts += 1
-        patient = isinstance(error, httpx.HTTPStatusError) and monotonic() - self.first_at < HTTP_PATIENCE_S
+        patient = may_be_outage(error) and monotonic() - self.first_at < PATIENCE_S
         return self.attempts >= MAX_ATTEMPTS and not patient
 
 

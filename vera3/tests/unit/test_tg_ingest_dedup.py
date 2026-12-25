@@ -175,3 +175,25 @@ async def test_unresolved_sender_is_saved_and_unresolved_chat_is_reported():
             await userbot.save_message(SimpleNamespace(), lost, me_id=1)
     [row] = await _rows()
     assert row.source_event_id == "tg:2:9" and "(unknown)" in row.content_text
+
+
+@pytest.mark.usefixtures("sqlite_db")
+@pytest.mark.asyncio
+async def test_refused_sender_does_not_lose_the_message():
+    """Чат отправителя закрыт: неизвестно только имя, повторять три дня незачем."""
+    from ingestor_telegram import userbot
+    from telethon.errors import ChannelPrivateError, FloodWaitError
+
+    chat = User(id=2, first_name="Аня", username="anya")
+    client = SimpleNamespace(get_me=AsyncMock(return_value=User(id=1)))
+    msg = _msg(7, chat, None)
+    with patch.object(userbot, "own_message_count", AsyncMock(return_value=3)), \
+         patch.object(userbot, "min_own_messages", AsyncMock(return_value=1)), \
+         patch.object(userbot, "sync_message_entities", AsyncMock()):
+        msg.get_sender.side_effect = FloodWaitError(None, capture=5)
+        with pytest.raises(FloodWaitError):          # пройдёт само: буфер повторит, имя не потеряно
+            await userbot.save_message(client, msg)
+        msg.get_sender.side_effect = ChannelPrivateError(None)
+        assert await userbot.save_message(client, msg) is True
+    [row] = await _rows()
+    assert row.source_event_id == "tg:2:7" and row.metadata_["sender_id"] is None

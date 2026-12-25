@@ -4,6 +4,7 @@ Telegram delivers only new updates to a fresh connection, so after each one ever
 was active since the covered mark is read again and the unknown messages go through the same
 `save_message` as live ones. The mark moves only after a complete pass, therefore an
 interrupted pass starts over from the same place. Live messages are handled in parallel.
+An open connection may lose a message too, so the chats with new messages are read every half hour.
 """
 from __future__ import annotations
 
@@ -27,8 +28,7 @@ from ingestor_telegram.catchup_store import (
 
 log = logging.getLogger("tg")
 
-#: Telethon may notice a silent gap only after 15 minutes without updates, so the last
-#: minutes before the mark are not trusted. Clock skew with Telegram also fits in here.
+#: Room for clock skew with Telegram and for messages it shows late.
 OVERLAP = timedelta(minutes=20)
 #: As deep as Gmail and Slack go after an outage. Older history: `python -m ingestor_telegram.backfill`.
 MAX_AGE = timedelta(days=7)
@@ -67,6 +67,7 @@ class Catchup:
         self._lagging = LaggingChats(slot.id)
         self._floor: datetime | None = None
         self._read_from = utc_naive_now()
+        self._read_tops: dict[int, int] = {}
 
     async def prepare(self) -> None:
         self._floor = await starting_floor(self._slot)
@@ -77,7 +78,8 @@ class Catchup:
         while True:
             for _ in range(int(SWEEP_S // MARK_S)):
                 await asyncio.sleep(MARK_S)
-                await self._mark(utc_naive_now())
+                # Not the current moment: a message lost since the last pass is not found yet.
+                await self._mark(self._read_from)
             # From the start of the last complete pass, however long it and the pauses took.
             await self._pass(self._read_from - OVERLAP, sweep=True)
             await self._lagging_pass()
@@ -90,7 +92,7 @@ class Catchup:
             try:
                 stored += await read_missed(
                     self._client, self._slot.id, lambda chat: None if chat in self._lagging else floor,
-                    floor, self._save, done, sweep=sweep)
+                    floor, self._save, done, self._read_tops)
                 break
             except ChatsUnread as exc:
                 failures.update(exc.reasons.keys())

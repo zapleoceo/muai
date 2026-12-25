@@ -14,6 +14,7 @@ from fastapi import HTTPException
 from fastapi.responses import JSONResponse
 from sqlalchemy import select
 from telethon import TelegramClient, events, utils
+from telethon.errors import BadRequestError, ForbiddenError, NotFoundError
 from telethon.sessions import StringSession
 from vera_shared.chat_activity import min_own_messages, own_message_count
 from vera_shared.crypto import decrypt
@@ -51,6 +52,9 @@ API_HASH = os.environ["TELEGRAM_API_HASH"]
 PHONE = os.environ["TELEGRAM_PHONE"]
 # Том контейнера: несохранённые сообщения переживают выкладку.
 SPOOL_DIR = Path(os.environ.get("TELEGRAM_SESSION_DIR", "/sessions")) / "unsaved"
+# Telegram не отдаёт отправителя, повтор не поможет: неизвестно только имя. ValueError — Telethon
+# не нашёл его или исчерпал свои повторы. FloodWait и отказ сессии сюда не входят, они пройдут.
+SENDER_UNKNOWN = (ValueError, BadRequestError, ForbiddenError, NotFoundError)
 
 
 async def load_session_string() -> str:
@@ -78,7 +82,8 @@ async def save_message(client: TelegramClient, msg, slot: TelegramSlot | None = 
     chat = await msg.get_chat()
     try:
         sender = await msg.get_sender()
-    except ValueError:   # Telegram не отдаёт отправителя, повтор не поможет
+    except SENDER_UNKNOWN as exc:
+        log.warning("Telegram sender unknown (%s)", type(exc).__name__)
         sender = None
 
     # Telegram's service chat can contain account login codes.
