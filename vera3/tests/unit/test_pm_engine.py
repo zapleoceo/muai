@@ -377,7 +377,7 @@ async def test_a_long_brief_in_a_code_fence_is_issued_whole_at_once(broker):
 
 
 async def test_the_draft_survives_a_failure_of_the_broker(broker):
-    bad = json.dumps({**json.loads(BRIEF), "Тесты": ""})
+    bad = json.dumps({**json.loads(BRIEF), "Цель": "", "Нужно": ""})
     broker.replies = [bad, {"status": "error", "error_code": "host_fault"}, BRIEF]
     await order()
     assert (await drive())["state"] == "done"
