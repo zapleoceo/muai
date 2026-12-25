@@ -6,6 +6,7 @@ import re
 import runpy
 import shutil
 import subprocess
+from importlib.metadata import distributions
 from pathlib import Path
 
 import pytest
@@ -67,6 +68,17 @@ def test_check_reports_missing_and_different_versions() -> None:
     assert problems({"httpx": "0.28.0", "newlib": "1.0"}, pins) == [
         "httpx==0.28.0: pinned to 0.29.0", "newlib==1.0: no pinned version",
     ]
+
+
+def test_own_package_seen_twice_is_not_a_library(tmp_path: Path) -> None:
+    for folder, name in (("site/own-1.dist-info", "own"), ("src/own.egg-info", "own"), ("site/lib-2.dist-info", "lib")):
+        info = tmp_path / folder
+        info.mkdir(parents=True)
+        for file in ("METADATA", "PKG-INFO"):
+            (info / file).write_text(f"Metadata-Version: 2.1\nName: {name}\nVersion: 2\n", encoding="utf-8")
+    (tmp_path / "site/own-1.dist-info/direct_url.json").write_text("{}", encoding="utf-8")
+    found = distributions(path=[str(tmp_path / "site"), str(tmp_path / "src")])
+    assert CHECK["_installed"](found) == {"lib": "2"}
 
 
 @pytest.mark.skipif(BASH is None, reason="нужен bash")

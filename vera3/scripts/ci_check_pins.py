@@ -5,7 +5,7 @@ import argparse
 import re
 import sys
 from collections.abc import Iterable
-from importlib.metadata import distributions
+from importlib.metadata import Distribution, distributions
 from pathlib import Path
 
 INSTALLERS = {"pip", "setuptools", "wheel"}
@@ -28,12 +28,13 @@ def _pins(files: Iterable[Path]) -> dict[str, str]:
     return pins
 
 
-def _installed() -> dict[str, str]:
-    # direct_url.json marks our own packages: they are installed from the checkout.
-    return {
-        _name(dist.metadata["Name"]): dist.version
-        for dist in distributions() if dist.read_text("direct_url.json") is None
-    }
+def _installed(found: Iterable[Distribution]) -> dict[str, str]:
+    found = list(found)
+    # direct_url.json marks our own packages. An editable setuptools package also shows up a second
+    # time through the egg-info in its sources, without that file, so own packages go by name.
+    own = {_name(dist.metadata["Name"]) for dist in found if dist.read_text("direct_url.json")}
+    versions = {_name(dist.metadata["Name"]): dist.version for dist in found}
+    return {name: version for name, version in versions.items() if name not in own}
 
 
 def _problems(installed: dict[str, str], pins: dict[str, str]) -> list[str]:
@@ -47,7 +48,7 @@ def _problems(installed: dict[str, str], pins: dict[str, str]) -> list[str]:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("files", nargs="+", type=Path)
-    problems = _problems(_installed(), _pins(parser.parse_args().files))
+    problems = _problems(_installed(distributions()), _pins(parser.parse_args().files))
     for problem in problems:
         print(f"::error::{problem} (docs/pinned-versions.md)")
     sys.exit(bool(problems))
