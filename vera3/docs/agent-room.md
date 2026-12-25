@@ -639,7 +639,7 @@ bearer_token_env_var = "VERA_ROOM_TOKEN"
 ## Трекер задач — шаг 5a: раскладка задач
 
 Слои: `tasks_repo` (SQL: `all_tasks`, `one_task`, `task_events`), `tasks_service` (`TaskItem`,
-`classify`, `split_tabs`, `load_tabs`, `load_detail`). Экран — «Задачи» пульта (`office-panel.md`);
+`classify`, `split_tabs`, `load_tabs`, `load_open`, `load_queue`, `load_archive`, `load_detail`). Экран — «Задачи» пульта (`office-panel.md`);
 закладки `/tasks` и `/tasks/{room}/{id}` ведут туда. Внимание считает
 `task_attention.attention_map` — тот же `attention`, что у MCP.
 Вкладки `work|me|done`:
