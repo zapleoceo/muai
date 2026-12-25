@@ -25,6 +25,7 @@ from vera_shared.office.executors.broker_repo import OfferedTask, Submission, op
 from vera_shared.office.executors.broker_reservations import UNGATED, Admission, take_turn
 from vera_shared.office.executors.broker_returns import pickup_returns
 from vera_shared.office.executors.broker_run_state import LeaseHolder
+from vera_shared.office.full_brief import whole_step
 from vera_shared.office.ports.executor import NotAllowed
 from vera_shared.office.ports.executor_directory import ProjectAccess
 from vera_shared.office.registry import registry_repo
@@ -133,7 +134,7 @@ async def _take(room: str, task_id: str, who: LeaseHolder, free: frozenset[str],
                            fencing_token=task.fencing_token,
                            data={"via": "next", "instance_id": ident.instance_id})
         picked = OfferedTask("", 0, room, task_id, task.project, task.title, task.note,
-                             task.next_action)
+                             await whole_step(s, room, task_id, task.next_action))
         prior = await open_submission(s, picked)
         fencing = task.fencing_token
         await s.commit()

@@ -21,15 +21,24 @@ from dashboard.console.department import api as department_api
 from dashboard.console.department import role_worker, roles, sending, store, worker
 from dashboard.console.inbox import repo
 from dashboard.console.studio_team import state as st
-from sqlalchemy import select
+from sqlalchemy import func, select
+from vera_mcp.room_redact import task_view
 from vera_shared.db.engine import get_session
 from vera_shared.db.models import UsageLogRow
-from vera_shared.db.models_room import RoomMessageRow, RoomTaskAnswerRow, RoomTaskRow
+from vera_shared.db.models_room import (
+    RoomMessageRow,
+    RoomTaskAnswerRow,
+    RoomTaskEventRow,
+    RoomTaskQuestionRow,
+    RoomTaskRow,
+)
 from vera_shared.llm.agent_registry import TEMPLATES
-from vera_shared.office import agent_answer, pm_engine
+from vera_shared.office import agent_answer, full_brief, pm_engine, question_route
 from vera_shared.office.dispatcher_names import SERVER_DISPATCHER
 from vera_shared.room import messages, questions, task_queue, tasks
 from vera_shared.room.lease_instances import register_instance
+from vera_shared.room.task_card import read_card
+from vera_shared.room.task_events import record_event
 
 pytestmark = pytest.mark.asyncio
 ENDED = ("done", "failed", "cancelled")
@@ -318,14 +327,172 @@ async def test_a_brief_opens_the_card(broker):
 
 
 @pytest.mark.parametrize("bad,told", [
-    (json.dumps({**json.loads(BRIEF), "Контекст": "я" * 2000}), "сократи поля минимум на"),
-    (json.dumps({**json.loads(BRIEF), "Тесты": ""}), "не заполнены поля: Тесты")])
+    ("Не JSON", "ТЗ не принято"), (json.dumps({**json.loads(BRIEF), "Тесты": ""}), "не заполнены поля: Тесты")])
 async def test_a_refused_brief_tells_the_model_what_to_fix(broker, bad, told):
     broker.replies = [bad, BRIEF]
     await order()
     assert (await drive())["state"] == "done"
     first, second = (body["messages"][0]["content"] for body in broker.bodies)
     assert told not in first and second.startswith(first) and told in second
+    asked, again = (json.loads(body["messages"][1]["content"]) for body in broker.bodies)
+    assert "previous_answer" not in asked and again == {**asked, "previous_answer": bad}  # it corrects its own draft
+
+
+async def test_a_long_brief_in_a_code_fence_is_issued_whole_at_once(broker):
+    broker.replies = ["```json\n" + json.dumps({**json.loads(BRIEF), "Контекст": "я" * 2500}) + "\n```"]
+    await order()
+    assert (await drive())["state"] == "done" and len(broker.bodies) == 1
+    async with get_session() as db:
+        card = await db.get(RoomTaskRow, ("main", "c"))
+        history = await db.scalar(select(RoomTaskEventRow.text).where(RoomTaskEventRow.kind == "metadata_updated"))
+        assert len(card.next_action) == full_brief.NEXT_ACTION_MAX and card.next_action.startswith(full_brief.HEAD)
+        assert "я" * 2500 in history and "Проверка в проде" in history and card.note is None
+        assert await full_brief.whole_step(db, "main", "c", card.next_action) == history  # the reviewer sees all of it
+        assert await full_brief.whole_step(db, "main", "c", "Свой шаг") == "Свой шаг"
+        card.note = "Начал"  # the executor writes its own notes, the brief does not depend on them
+    read = task_view((await read_card(room="main", task_id="c", events=1))["task"])
+    assert read["full_brief"] == history and read["note"] == "Начал"
+
+
+async def test_the_draft_survives_a_failure_of_the_broker(broker):
+    bad = json.dumps({**json.loads(BRIEF), "Тесты": ""})
+    broker.replies = [bad, {"status": "error", "error_code": "host_fault"}, BRIEF]
+    await order()
+    assert (await drive())["state"] == "done"
+    assert [json.loads(body["messages"][1]["content"]).get("previous_answer") for body in broker.bodies] == [None, bad, bad]
+
+
+async def test_money_after_the_beginning_of_a_brief_is_still_a_matter_of_the_owner(broker):
+    text = "Показать поле. " * 200 + "Оплатить хостинг 50 $."
+    qid = await ask("Какой вариант взять, А или Б?")
+    async with get_session() as db:
+        task = await db.get(RoomTaskRow, ("main", "t"))
+        task.next_action = full_brief.card_step(text)
+        question = await db.get(RoomTaskQuestionRow, qid)
+        assert await question_route.first_responder(db, task, question) == pm_engine.WITH_PM
+    async with get_session() as db:
+        await record_event(db, room="main", task_id="t", kind="metadata_updated", agent=full_brief.WRITER,
+                           source_kind="service", text=text, data={"action": full_brief.ACTION})
+    async with get_session() as db:
+        task, question = await db.get(RoomTaskRow, ("main", "t")), await db.get(RoomTaskQuestionRow, qid)
+        assert await question_route.first_responder(db, task, question) == pm_engine.WITH_PRIVATE
+    with pytest.raises(questions.QuestionState):
+        await agent_answer.submit("main", "t", qid, "А", "dot")
+
+
+FAULTS = {"answer": "{}", "broker": {"status": "error", "error_code": "host_fault"},
+          "refusal": studio_broker.BrokerError(422, "Плохой запрос", status=422)}
+
+
+@pytest.mark.parametrize("fault,turns", [("answer", 6), ("broker", 3), ("refusal", 1)])
+async def test_a_trusted_order_without_a_brief_becomes_one_card(broker, fault, turns):
+    broker.replies = [FAULTS[fault]]
+    goal = "Добавить поле " + "ю" * 3000
+    async with st.atomic():
+        await office_pm.enqueue(task_id="c", project="muai", title="Пульт", goal=goal, trusted=True)
+        await st.put(repo.RECEIPT, "c", {"task_id": "c", "pm_preparing": True})
+    await drive()
+    for _ in range(3):
+        await worker.tick(schedule=False)
+    assert len(broker.bodies) == turns and len(await store.rows()) == 1 and await shown() == []
+    async with get_session() as db:
+        card, = await db.scalars(select(RoomTaskRow))
+        assert not list(await db.scalars(select(RoomMessageRow)))  # nobody has to repeat the assignment
+        assert (await db.scalar(select(func.count()).where(RoomTaskEventRow.kind == "created"))) == 1
+    assert (card.task_id, card.status, card.auto_pickup, card.responsible) == ("c", "open", True, SERVER_DISPATCHER)
+    assert pm_brief_role.FAILED in card.next_action and goal in (await brief_doc())["brief"]
+    assert (await brief_doc())["qa_required"] and await receipt_reason() == office_pm.UNPREPARED
+
+
+async def _no_card():
+    async with get_session() as db:
+        assert not list(await db.scalars(select(RoomTaskRow)))
+
+
+@pytest.mark.parametrize("fault,turns", [("answer", 6), ("broker", 3), ("refusal", 1)])
+async def test_a_failed_order_that_names_a_device_stays_out_of_the_pool(broker, fault, turns):
+    broker.replies = [FAULTS[fault]]
+    await order(title="Пульт на Acer")
+    assert (await drive())["state"] == "failed" and len(broker.bodies) == turns
+    await _no_card()
+    assert (await brief_doc())["state"] == "failed"
+    async with get_session() as db:
+        assert [m.to_agent for m in await db.scalars(select(RoomMessageRow).order_by(RoomMessageRow.id))] == [
+            "claude-duet", "dot"]
+
+
+async def test_six_bad_answers_in_drain_open_no_card(broker, monkeypatch):
+    broker.replies = [FAULTS["answer"]]
+    await order()
+    await worker.tick(schedule=False)
+    monkeypatch.setenv("PM_ENGINE", "drain")
+    assert (await drive())["state"] == "failed" and len(broker.bodies) == 6
+    await _no_card()
+    assert (await brief_doc())["state"] == "failed"
+
+
+@pytest.mark.parametrize("fault", ["broker", "refusal"])
+@pytest.mark.parametrize("mode", ["drain", "off"])
+async def test_a_refusal_seen_after_the_switch_opens_no_card(broker, monkeypatch, mode, fault):
+    broker.replies = [FAULTS[fault]]
+    await order()
+    while (await store.rows() or [{"state": ""}])[0]["state"] not in ENDED:
+        await worker.tick(schedule=False)
+        for event in await store.rows():
+            await store.save({**event, "due": None})
+    assert (await brief_doc())["state"] in office_pm.ACTIVE  # the role has not seen the end yet
+    monkeypatch.setenv("PM_ENGINE", mode)
+    await pm_brief_role.intake()
+    await _no_card()
+    assert (await brief_doc())["state"] == "failed"
+
+
+async def test_six_bad_answers_when_switched_off_open_no_card(broker, monkeypatch):
+    broker.replies = [FAULTS["answer"]]
+    await order()
+    while (await store.rows() or [{}])[0].get("failures", 0) < pm_brief_role.FAILURES:
+        await worker.tick(schedule=False)
+        for event in await store.rows():
+            await store.save({**event, "due": None})
+    monkeypatch.setenv("PM_ENGINE", "off")
+    for _ in range(3):
+        await worker.tick(schedule=False)
+    await _no_card()
+    event, = await store.rows()
+    assert isinstance(await pm_brief_role._stop(event, await brief_doc()), roles.Fail)
+
+
+async def test_an_order_stopped_by_the_owner_opens_no_card(broker):
+    await order()
+    await worker.tick(schedule=False)
+    event, = await store.rows()
+    await store.save({**event, "state": "queued"})
+    await department_api.stop_event(event["id"])
+    for _ in range(3):
+        await worker.tick(schedule=False)
+    await _no_card()
+    assert (await brief_doc())["state"] == "failed"
+
+
+@pytest.mark.parametrize("fault", ["answer", "broker"])
+async def test_a_failed_brief_does_not_touch_an_existing_card(broker, fault):
+    broker.replies = [FAULTS[fault]]
+    await order()
+    await worker.tick(schedule=False)
+    await _own_card("in_progress")
+    await drive()
+    await _untouched("in_progress")
+
+
+async def test_an_old_failed_order_is_not_taken_again(broker):
+    await order()
+    async with st.atomic():
+        await office_pm.give_up("c", "Не вышло")
+    for _ in range(3):
+        await worker.tick(schedule=False)
+    async with get_session() as db:
+        assert not list(await db.scalars(select(RoomTaskRow)))
+    assert not broker.bodies and not await store.rows() and (await brief_doc())["state"] == "failed"
 
 
 @pytest.mark.parametrize("fault,turns,reason", [
@@ -333,9 +500,9 @@ async def test_a_refused_brief_tells_the_model_what_to_fix(broker, bad, told):
 async def test_a_constant_failure_stops_and_shows_the_reason(broker, monkeypatch, fault, turns, reason):
     broker.replies = [{"answer": "{}", "effect": BRIEF, "broker": {"status": "error", "error_code": "host_fault"},
                        "refusal": studio_broker.BrokerError(422, "Плохой запрос", status=422)}[fault]]
-    if fault == "effect":
+    if fault == "effect":  # a card cannot be opened at all, so an assignment of the owner stops too
         monkeypatch.setattr(office_pm, "issue", AsyncMock(side_effect=RuntimeError))
-    await order()
+    await order(trusted=fault == "effect")
     event = await drive()
     assert event["state"] == "failed" and len(broker.bodies) == turns
     (key, status, why), = await shown()
@@ -350,7 +517,7 @@ async def test_a_constant_failure_stops_and_shows_the_reason(broker, monkeypatch
     assert [m.to_agent for m in sent] == ["claude-duet", "dot"]
     assert all("ТЗ c " in m.body and "muai" in m.body and reason in m.body for m in sent)
     assert not any("Пульт" in m.body or "Добавить поле" in m.body for m in sent)  # no text of the assignment
-    await order("again")  # the owner repeats the assignment
+    await order("again", trusted=fault == "effect")  # the owner repeats the assignment
     assert [(k, s) for k, s, _ in await shown()] == [("again", "queued")]
 
 
