@@ -165,7 +165,7 @@ at night, never appear in any report at all.
   otherwise leave no trace), Sintegrum reminders, Meta ad approvals. Skim
   all of it; skip pure marketing/newsletter noise.
 - **Don't over-trust the known-chats list — it's a floor, not a ceiling.**
-  New chats appear. Список чатов и людей лежит в памяти Веры, искать: itstep-report список чатов.
+  New chats appear. Список чатов и людей лежит в памяти Веры, событие 636194 (`get_event`).
   After the main fetch, list ALL of the day's chats and check every unfamiliar
   title for itstep relevance (1:1 chats with HQ/team people count) before
   dismissing it.
@@ -251,7 +251,7 @@ name is a real finding, not noise.
 - Filter chats to the itstep-relevant set before reading — the raw dump is
   dominated by unrelated chats. Relevant titles and known noise (Veranda,
   personal, unrelated projects with similar names, automatic lead-stage
-  messages) are in the same list. Список чатов и людей лежит в памяти Веры, искать: itstep-report список чатов.
+  messages) are in the same list. Список чатов и людей лежит в памяти Веры, событие 636194 (`get_event`).
 - **A keyword is not project membership.** A chat entered the 2026-07-31
   report because one message said "реклама" and "карта" — but the chat was
   Veranda's. Before pulling an unfamiliar chat into the report, read its
