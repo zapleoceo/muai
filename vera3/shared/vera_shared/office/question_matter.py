@@ -1,6 +1,6 @@
 """What a question on a card from an outsider is about. Such a matter is settled only by the owner.
 
-The executor names the kind in the field `matter`. When he did not, the words of the question may still name it."""
+The executor names the kind in the field `matter`. When he did not, the usual rules of `pm_consent` hold."""
 from __future__ import annotations
 
 from sqlalchemy import select
@@ -10,7 +10,6 @@ from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room import RoomTaskQuestionRow as Question
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.office.owner_task import from_outsider
-from vera_shared.office.pm_consent import names_matter
 
 MATTERS = ("payment", "new_person", "deletion", "access")
 
@@ -23,10 +22,6 @@ async def named(db: AsyncSession, question: Question) -> bool:
         Event.data["matter"].as_string().in_(MATTERS)).limit(1)) is not None
 
 
-async def named_by_executor(db: AsyncSession, task: Task, question: Question) -> bool:
-    return await from_outsider(db, task) and await named(db, question)
-
-
 async def owner_only(db: AsyncSession, task: Task, question: Question) -> bool:
     """No agent answers it, Duet and DOT included."""
-    return await from_outsider(db, task) and (names_matter(question.question) or await named(db, question))
+    return await from_outsider(db, task) and await named(db, question)

@@ -78,7 +78,18 @@ _STEP_PAIRS = (
      r"\b(?:клиент|клієнт)(?:у|а|ам|ов|[иі]в|к[аеуи])\b|заказчик|замовник|партн[её]р"),
     (r"\b(?:reply|respond|write(?! (?:an? |the )?(?:unit )?(?:tests?|code|docs?|mock|stub|wrapper|adapter)\b)|send|message|e-?mail|notify|tell|answer|call|contact)\b (?:\S+ ){0,6}?"
      r"(?<!\bmcp )(?<!\bapi )(?<!\bhttp )(?:client|customer)s?\b"
-     r"(?!\.\w| (?:librar|code|class|id\b|side|tests?\b|in (?:python|typescript|go|rust|java)))", r"client|customer"))
+     r"(?!\.\w| (?:librar|code|class|id\b|side|tests?\b|in (?:python|typescript|go|rust|java)))", r"client|customer"),
+    # Who is let into a repository and who sees it.
+    (r"\bдобав|\bприглас|\bприглаш|\bдода|\bзапрос|\badd\b|\binvite",
+     r"(?<!поле )(?<!имя )\b(?:со)?(?:автор|участник|разработчик|коллаборатор)\w*\b.*\bрепозитор|"
+     r"\b(?:author|collaborator|contributor|member)s?\b.*\brepo"),
+    (r"\bсдела(?:ть|ем)|\bоткры(?:ть|ва)|\bоткро|\bперевести|\bmake\b",
+     r"\bрепозитор\w* (?:\S+ )?(?:публичн|открыт)|\bпубличн\w* (?:\S+ )?репозитор|\brepo\w* public\b|\bpublic repo"),
+    # A request that names no step may hide any of them.
+    (r"\b(?:с?дела(?:ть|ем|й)|do)\b", r"\bкак (?:он[аи]? )?прос(?:ят|ит)\s*\?|\bas (?:they |he |she )?asks?\s*\?"),
+    (r"удал|видал|\bстере|\bстира|\bсотр|\bdelet|\bremov|\berase", r"навсегда|безвозврат|без возврата|назавжди|\bforever\b|permanent"),
+    (r"\bприсла|\bпришл[её]|\bвысла|\bвышл[её]|\bотправ|\bскин(?:уть|ем)|\bнадісла|\bsend\b|\bshare\b",
+     r"\b(?:ключ|токен|парол|секрет|key|token|password|secret)\w*\b(?! (?:сортиров|в (?:заголовк|запрос)|in (?:the )?(?:header|request)))"))
 #: The question names only the choice, so what is chosen stands in the card.
 _CHOICE = re.compile(r"вариант|вар[иі]ант|\boption|\bвыбер|\bвыбир|\bвыбра|\bобра(?:ти|ть)\b|\bобира|\bchoose|\bwhich\b|"
                      r"\bкак(?:ой|ую|ое|ие) (?:\S+ ){0,2}(?:взять|брать|бер[её]м)|"
@@ -110,7 +121,6 @@ _SENTENCE = re.compile(r"(?<=[.!?;]) ")
 #: The same, but «А. выдать права, Б. нет?» stays whole: a letter with a dot numbers a choice.
 _SENTENCE_OF_CHOICES = re.compile(r"(?<=[.!?;])(?<!\b\w\.) ")
 _OWNER_ONLY = re.compile("|".join((_MONEY_WIDE, _ACCESS, _PEOPLE, _FINAL, _CONSENT)))
-_MATTER = re.compile("|".join((_MONEY_WIDE, _ACCESS, _PEOPLE, _FINAL)))
 _INVISIBLE = re.compile("[\u00ad\u200b-\u200f\u2060\ufeff\u0300\u0301]")
 #: The word lists know Russian and English. Another alphabet or a word of mixed letters cannot be checked.
 _UNKNOWN = re.compile(r"[^\W\d_a-zа-яё]|[а-яё][a-z]|[a-z][а-яё]")
@@ -151,13 +161,9 @@ def needs_owner(*texts: str | None) -> bool:
     return bool(_OWNER_ONLY.search(joined) or _UNKNOWN.search(joined)) or names_money(*texts)
 
 
-def names_matter(question: str) -> bool:
-    """Any word about money, access, other people or a step without return. For a card from an outsider."""
-    return bool(_MATTER.search(_plain(question))) or names_money(question)
-
-
 def question_needs_owner(question: str, title: str | None, next_action: str | None) -> bool:
-    return needs_owner(question, title, without_terms(next_action))
+    """For everybody but Duet and DOT. What even they may not answer is refused here too."""
+    return needs_owner(question, title, without_terms(next_action)) or owner_decides(question, title, next_action)
 
 
 def owner_decides(question: str, title: str | None, next_action: str | None) -> bool:

@@ -5,6 +5,7 @@ import re
 from datetime import timedelta
 
 from vera_shared.ingest.envelope import message_body
+from vera_shared.office.intake_input import MAX_TITLE
 from vera_shared.office.request_terms import terms
 from vera_shared.redact_view import MASK, redact_view
 from vera_shared.telegram_peer import marked_chat_id
@@ -24,7 +25,22 @@ def thread(row: Row) -> tuple:
     return row["source"], row["account"], str(key)
 
 
-_CONTACT = re.compile(r"«[^»]*(?:»|$)|\S*(?:@|https?[:/]|www\.)\S*|\S*\d(?:[ .-]?\d){5,}\S*|\S*[A-Za-z0-9_-]{26}\S*", re.I)
+_DAY, _MONTH = r"(?:0?[1-9]|[12]\d|3[01])", r"(?:0?[1-9]|1[0-2])"
+_DATE = rf"{_DAY}\.{_MONTH}(?:\.(?:(?:19|20)\d\d|\d\d))?"
+_THOUSANDS = r"(?:[ .,\u00a0\u202f]\d{3})"
+_CURRENCY = r"(?i:руб|₽|р\.|грн|₴|дол|\$|usd|евро|€|eur|донг|₫|vnd|тыс|млн)"
+#: Что остаётся в сути: даты, суммы и имена из кода.
+_KEPT = "|".join((
+    rf"{_DATE}\s?[-–]\s?{_DATE}(?![.\-]?\d)", rf"{_DATE}(?![.\-]?\d)", rf"(?:19|20)\d\d-{_MONTH}-{_DAY}(?!\d)",
+    rf"(?:\d{{1,3}}{_THOUSANDS}+|\d{{1,12}})(?:[.,]\d{{1,2}})?\s?{_CURRENCY}", rf"[$€₴₽₫]\s?(?:\d{{1,3}}{_THOUSANDS}+|\d{{1,12}})(?!\d)",
+    rf"\d{{1,2}}{_THOUSANDS}{{2,3}}(?![ .\-]?\d)",
+    r"_{0,2}[a-z]+(?:[_-](?:[a-z]+|\d{1,3}))+(?![\w-])", r"[A-Z]+(?:_[A-Z]+)+(?![\w-])", r"[A-Za-z]?[a-z]+(?:[A-Z][a-z]{2,})+(?![\w-])"))
+#: Что вырезается: цитаты письма, адреса и ссылки, длинные номера и ключи.
+_CUT = "|".join((
+    r"«[^»]*(?:»|$)", r'"[^"]*(?:"|$)', r"[“„][^”“]*(?:[”“]|$)",
+    r"\S*(?i:@|https?[:/]|www\.)\S*", r"(?i:(?:[\w-]+\.)+[a-z]{2,10}/)\S*",
+    r"\+?[A-Za-z]*\d(?:[ .()\-]{0,2}\d){5,}\w*", r"[A-Za-z0-9_-]{26,}"))
+_PIECES = re.compile(rf"(?<![\w+])(?P<kept>{_KEPT})|{_CUT}")
 
 
 def brief(value: object) -> str:
@@ -38,10 +54,11 @@ def brief(value: object) -> str:
 
 
 def goal(value: object) -> str:
-    """Суть просьбы для карточки. Цитаты письма, контакты, ссылки и длинные номера вырезаны, остальное остаётся."""
+    """Суть просьбы для карточки. Цитаты письма, контакты, ссылки и длинные номера вырезаны, даты, суммы
+    и имена функций остаются."""
     if not isinstance(value, str):
         return ""
-    text = _CONTACT.sub(MASK, redact_view(value)[:1000])
+    text = _PIECES.sub(lambda found: found["kept"] or MASK, redact_view(value)[:1000])
     return " ".join(re.sub(r"[«»<>]", " ", text).split())[:300]
 
 
@@ -59,6 +76,12 @@ def remarks(row: Row, result: Row) -> str:
     audit = result.get("_dispatcher") or {}
     found = ((HEARD, heard(row)), (URGENT, audit.get("urgent")), (INSTRUCTION, audit.get("agent_instruction")))
     return "".join(f" {text}." for text, true in found if true)
+
+
+def card_title(about: str, ident: int) -> str:
+    """Приём не берёт заголовок длиннее `MAX_TITLE`, полная суть стоит в шаге."""
+    tail = f" · №{ident}"
+    return about[:MAX_TITLE - len(tail)].rstrip() + tail
 
 
 def work_step(ident: int, role: str, about: str, *, owner: bool) -> str:

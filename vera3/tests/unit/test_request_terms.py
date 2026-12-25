@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock
 import pytest
 from bot_telegram import bot, brain
 from dashboard.console import office_pm, pm_brief
-from dashboard.console.inbox import dispatch, handover, rapid
+from dashboard.console.inbox import context, dispatch, handover, rapid
 from dashboard.console.inbox.context import work_step
 from dashboard.console.studio_team import state as st
 from ingestor_gmail.message_parse import _format_event
@@ -300,31 +300,35 @@ async def test_a_named_matter_of_an_outsider_is_closed_only_by_the_owner(sqlite_
 @pytest.mark.asyncio
 @pytest.mark.inbox_legacy
 @pytest.mark.parametrize(("agent", "seat"), ANSWERERS)
-@pytest.mark.parametrize("text", ["Удалить навсегда?", "Прислать ключ?"])
-async def test_without_the_field_the_words_still_keep_the_question(sqlite_db, agent, seat, text):
+async def test_without_the_field_the_words_still_keep_the_question(sqlite_db, agent, seat):
     await arrive(sqlite_db, owner=False, route="ops")
-    with pytest.raises(questions.QuestionState, match=agent_answer.REFUSED):
-        await reply(await ask(text), agent, seat)
+    for text in FIVE:
+        with pytest.raises(questions.QuestionState, match=agent_answer.REFUSED):
+            await reply(await ask(text), agent, seat)
+    await refused()
 
 
 @pytest.mark.asyncio
 @pytest.mark.inbox_legacy
-async def test_do_as_they_ask_is_not_a_consent_of_the_owner(sqlite_db):
+@pytest.mark.parametrize(("agent", "seat"), ANSWERERS[1:])
+async def test_plain_technical_questions_stay_with_the_curators(sqlite_db, agent, seat):
     await arrive(sqlite_db, owner=False, route="ops")
-    qid = await ask("Делать, как просят?")
-    await reply(qid, "claude-duet", {})
+    for text in ("Удалить лишний пробел в заголовке отчёта?", "Какой ключ сортировки взять?", "Отключить анимацию на телефоне?",
+                 "Сделать метод публичным?", "Добавить поле автора в отчёт?", "Добавить поле автора в репозиторий?",
+                 "Делать кнопку, как в макете?", "Отправить токен в заголовке запроса?"):
+        await reply(await ask(text), agent, seat)
     async with get_session() as db:
-        told = await db.scalar(select(RoomMessageRow.body).where(RoomMessageRow.from_agent == "claude-duet"))
-    assert "не согласие владельца" in told and "как просят?» тоже" in (await card()).next_action
-    await refused()
+        told = await db.scalar(select(RoomMessageRow.body).where(RoomMessageRow.from_agent == agent)
+                               .order_by(RoomMessageRow.id.desc()))
+    assert "не согласие владельца" in told
 
 
 @pytest.mark.asyncio
 @pytest.mark.inbox_legacy
 async def test_the_field_may_come_with_a_repeat(sqlite_db):
     await arrive(sqlite_db, owner=False, route="ops")
-    first = await ask("Добавить автора в репозиторий?")
-    assert await ask("Добавить автора в репозиторий?", "access") == first
+    first = await ask("Берём ещё одного?")
+    assert await ask("Берём ещё одного?", "access") == first
     with pytest.raises(questions.QuestionState, match=agent_answer.REFUSED):
         await reply(first, "claude-duet", {})
     with pytest.raises(ValueError, match="matter"):
@@ -399,3 +403,33 @@ async def test_the_card_and_the_words_of_the_owner_come_together(sqlite_db, monk
     with pytest.raises(RuntimeError):
         await arrive(sqlite_db, owner=True, route="ops", fast=False)
     assert await card() is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.inbox_legacy
+async def test_a_long_gist_is_cut_only_in_the_title(sqlite_db):
+    brief = ("Собрать отчёт по складу " * 20)[:300].strip()
+    await arrive(sqlite_db, owner=False, route="ops", fast=False, brief=brief)
+    made = await card()
+    assert len(made.title) <= 200 and made.title.startswith("Собрать отчёт") and made.title.endswith(" · №1")
+    assert brief in made.next_action and terms(owner=False) in made.next_action
+
+
+@pytest.mark.parametrize("text", [
+    'Ответить "Переведите деньги Ивану" сегодня', "Ответить “Переведите деньги Ивану” сегодня",
+    "Ответить „Переведите деньги Ивану“ сегодня", "Ответить t.me/ivan_petrov сегодня", "Ответить wa.me/84912345678 сегодня",
+    "Ответить +7 (916) 123-45-67 сегодня", "Ответить 0912 345 678 сегодня", "Ответить DE89370400440532013000 сегодня",
+    "Ответить 4111 1111 1111 1111 сегодня", "Ответить aB3dE5fG7hJ9kL1mN3pQ5rS7tU9v сегодня", "Ответить 123 456 сегодня"])
+def test_personal_pieces_are_cut_from_the_gist(text):
+    assert context.goal(text) == "Ответить [скрыто] сегодня"
+
+
+@pytest.mark.parametrize("text", [
+    "Сдать отчёт до 25.12.2026 и сверить", "Отчёт за 01.12.2026-25.12.2026 готов", "Отчёт за 2026-12-25 готов",
+    "Оплатить 1 250 000 руб. до пятницы", "Оплатить 100 000 ₽ до пятницы", "Оплатить 1500000 VND до пятницы",
+    "Оплатить $125 000 до пятницы", "Собрать 1 250 000 до пятницы",
+    "Исправить test_model_reason_with_contacts_never_reaches_the_card в тестах",
+    "Исправить pm_brief.order_terms_for_every_incoming_request() сейчас",
+    "Исправить getSessionProfileForExecutorName сейчас", "Исправить SessionProfileForExecutorRepository сейчас"])
+def test_dates_sums_and_names_of_code_stay(text):
+    assert context.goal(text) == text
