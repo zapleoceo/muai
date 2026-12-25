@@ -349,6 +349,27 @@ class TestThreads:
         await _run(client, row)
         assert len(client.reply_calls) == 2
 
+    @pytest.mark.asyncio
+    async def test_thread_is_read_only_when_it_has_a_newer_reply(self, monkeypatch):
+        """Прочитанный тред не тратит ни вызов, ни место в прогоне. Новый ответ в нём не теряется."""
+        monkeypatch.setattr(poller, "THREADS_PER_RUN", 1)
+        row = await _conversation(cid="T6", cursor="old")
+        quiet, busy = _ts(-3000), _ts(-2000)
+
+        def client(quiet_reply, busy_reply):
+            roots = [_msg(ts, thread_ts=ts, latest_reply=reply)
+                     for ts, reply in ((quiet, quiet_reply), (busy, busy_reply))]
+            return _FakeClient(history={"T6": (roots, True)}, replies={
+                ("T6", root["ts"]): ([root, _msg(root["latest_reply"], user="UANN")], True) for root in roots})
+
+        first = [client(_ts(-900), _ts(-800)) for _ in range(3)]
+        for one in first:
+            await _run(one, row)
+        assert sorted(c["ts"] for one in first for c in one.reply_calls) == sorted([quiet, busy])
+        later = client(_ts(-900), _ts(-10))
+        assert await _run(later, row) == 1
+        assert [c["ts"] for c in later.reply_calls] == [busy]
+
 
 class _LiveClient(_FakeClient):
     """История отдаёт только сообщения новее `oldest`, как настоящая."""

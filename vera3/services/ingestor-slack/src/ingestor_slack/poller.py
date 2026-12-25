@@ -109,11 +109,11 @@ class PermalinkBudget:
 
 async def poll_threads(client: SlackClient, row: SlackConversationRow,
                        me_id: str, account: str, names: Profiles,
-                       budget: PermalinkBudget) -> int:
-    """Догнать ответы в наблюдаемых тредах канала."""
+                       budget: PermalinkBudget, latest: dict[str, str] | None = None) -> int:
+    """Догнать ответы в наблюдаемых тредах канала. `latest`: последний ответ по корню, если он известен."""
     saved = 0
     for thread in await store.due_threads(
-        row.conversation_id, limit=THREADS_PER_RUN, watch_days=THREAD_WATCH_DAYS,
+        row.conversation_id, limit=THREADS_PER_RUN, watch_days=THREAD_WATCH_DAYS, latest=latest,
     ):
         try:
             messages, complete = await client.replies(
@@ -171,11 +171,14 @@ async def poll_conversation(client: SlackClient, row: SlackConversationRow,
         profiles=names))
 
     # Корневые сообщения тредов — под наблюдение, ответы придут отдельно.
+    latest_replies: dict[str, str] = {}
     for message in listed:
         ts = str(message.get("ts") or "")
         if ts and str(message.get("thread_ts") or "") == ts:
             latest = str(message.get("latest_reply") or "") or None
             await store.watch_thread(row.conversation_id, ts, latest, parse_ts(latest or ts))
+            if latest:
+                latest_replies[ts] = latest
     if deep and row.last_ts:
         _deep_at[row.conversation_id] = monotonic() + THREAD_DEEP_EVERY_S
 
@@ -185,7 +188,7 @@ async def poll_conversation(client: SlackClient, row: SlackConversationRow,
     await store.save_cursor(row.conversation_id,
                             newest_ts(messages) if complete else None, None)
 
-    saved += await poll_threads(client, row, me_id, account, names, budget)
+    saved += await poll_threads(client, row, me_id, account, names, budget, latest_replies)
     if saved:
         log.info("slack/%s: %d новых событий", row.name, saved)
     return saved

@@ -35,3 +35,8 @@ def newer_than(ts: str, cursor: str | None) -> bool:
 def listing_floor(cursor: str, now: float, lookback_s: float) -> str:
     """Откуда читать историю: от курсора или глубже, чтобы увидеть треды под прочитанными сообщениями."""
     return min(cursor, f"{now - lookback_s:.6f}") if cursor[0].isdigit() else cursor
+
+
+def has_unread_replies(last_reply_ts: str | None, latest_reply: str | None) -> bool:
+    """`latest_reply` неизвестен, когда корень треда не попал в прочитанную историю: тогда тред надо спросить."""
+    return not latest_reply or latest_reply > (last_reply_ts or "")
