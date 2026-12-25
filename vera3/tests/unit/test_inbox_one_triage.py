@@ -177,6 +177,47 @@ def test_doubt_of_the_free_model_is_rechecked_twice():
     assert rapid._recheck({}, doubt, fallback=False) is doubt
 
 
+def _broadcast_news():
+    return {"source": "telegram", "nature": "world_event", "project": "news",
+            "meta": {"is_channel": True, "is_group": False, "owner_participates": False,
+                     "author_role": "counterparty", "direction": "received"},
+            "triage": {"needs_action": False, "signals": [{"type": "news"}]}}
+
+
+@pytest.mark.asyncio
+async def test_public_third_party_warning_does_not_alert_or_create_card(sqlite_db, one):
+    news = _broadcast_news()
+    await incoming(sqlite_db, source=news["source"], project=news["project"], nature=news["nature"],
+                   meta=news["meta"], action=False)
+    async with sqlite_db() as db:
+        event_row = await db.get(EventRow, 1)
+        assert event_row is not None
+        event_row.triage_metadata = news["triage"]
+    receipt = await run(said("security_alert", route="ops"))
+    assert receipt["decision"] == "memory" and receipt["dispatcher_reaction"] == "no_action"
+    assert receipt["public_advisory"] is True and not receipt["task_id"]
+    assert await card() is None and not await st.find(alarm.KIND, "1")
+
+
+@pytest.mark.parametrize("change", [
+    {"meta": {"is_channel": False}},
+    {"meta": {"owner_participates": True}},
+    {"triage": {"needs_action": True, "signals": [{"type": "security_alert"}]}},
+    {"project": "personal"},
+    {"owner_answer": "Please investigate"},
+])
+def test_broadcast_filter_does_not_hide_owner_specific_alerts(change):
+    row = _broadcast_news()
+    for key, val in change.items():
+        if key == "meta":
+            row[key].update(val)
+        else:
+            row[key] = val
+    assert not handover.public_news_alarm(row, said("security_alert", route="ops"))
+    assert not handover.public_news_alarm(_broadcast_news(),
+                                          said("security_alert", route="ops", security={"system": "bybit"}))
+
+
 @pytest.mark.asyncio
 async def test_alarm_goes_to_the_owner_exactly_once(sqlite_db, one):
     await incoming(sqlite_db)
