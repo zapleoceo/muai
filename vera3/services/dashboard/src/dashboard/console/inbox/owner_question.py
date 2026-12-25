@@ -8,15 +8,22 @@ from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow as Event
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
 from vera_shared.inbox.clarification import KIND, UNASKED
+from vera_shared.voice_help.send_policy import stamp
 
 from dashboard.console.inbox import repo
 from dashboard.console.inbox.policy import Row
 
 STAGE = "question_unasked"
-# Telegram did not confirm the message, and nothing sends it again.
+# Telegram did not confirm the message, and the bot has already checked the chat and repeated it.
 UNSURE = "question_unsure"
 LOST = ("sending", "unknown")
 SENDING = timedelta(minutes=15)
+
+
+def _lost(body: Row, now: datetime) -> bool:
+    """The bot itself settles an unclear message: it checks the chat and repeats once. Only what it left is lost."""
+    since = max(stamp(body.get(key)) or datetime.min for key in ("at", "claimed_at", "repeat_at"))
+    return body.get("delivery") in LOST and now - since >= SENDING
 
 
 def _stage(body: Row, leader: Row | None, now: datetime) -> str | None:
@@ -26,12 +33,12 @@ def _stage(body: Row, leader: Row | None, now: datetime) -> str | None:
     if now - datetime.fromisoformat(body["at"]) < SENDING:
         return None
     if body.get("delivery") in LOST:
-        return UNSURE
+        return UNSURE if _lost(body, now) else None
     if not body.get("grouped_with"):
         return None
     if leader is None or leader.get("status") != "open" or leader.get(UNASKED):
         return STAGE
-    return UNSURE if leader.get("delivery") in LOST else None
+    return UNSURE if _lost(leader, now) else None
 
 
 async def find_unasked(now: datetime, scan: timedelta) -> list[Row]:

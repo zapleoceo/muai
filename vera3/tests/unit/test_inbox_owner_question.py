@@ -109,6 +109,35 @@ async def test_an_unconfirmed_message_of_telegram_is_signalled(sqlite_db):
     assert found["stage"] == owner_question.UNSURE and found["stage"] in stuck_signal.LABELS
 
 
+@pytest.mark.parametrize("over,lost", [
+    ({"delivery": "unknown", "repeat_at": 1}, False), ({"delivery": "unknown", "repeat_at": -5}, False),
+    ({"delivery": "sending", "claimed_at": -2}, False), ({"delivery": "unknown", "repeat_at": -20}, True),
+    ({"delivery": "unknown", "claimed_at": -20, "repeated": True}, True), ({"delivery": "sent"}, False)])
+async def test_the_bot_first_checks_the_chat_and_repeats_itself(sqlite_db, over, lost):
+    await incoming(sqlite_db)
+    now = utc_naive_now()
+    times = {key: (now + timedelta(minutes=value)).isoformat() if key.endswith("_at") else value
+             for key, value in over.items()}
+    question = {"status": "open", "delivery": "pending", "at": (now - timedelta(hours=1)).isoformat()}
+    await st.put(KIND, "1", {**question, **times})
+    found = await owner_question.find_unasked(now, stuck_signal.SCAN)
+    assert [item["stage"] for item in found] == ([owner_question.UNSURE] if lost else [])
+
+
+async def test_a_refusal_before_the_repeat_leaves_no_repeat_and_names_the_question(sqlite_db):
+    """Both sides of `claim_incoming`: the repeat of an unclear message is dropped and somebody learns of it."""
+    await ask(sqlite_db)
+    past = (utc_naive_now() - timedelta(minutes=2)).isoformat()
+    row = {k: v for k, v in (await st.find(KIND, "1")).items() if k != "unasked"}
+    await st.put(KIND, "1", {**row, "delivery": "unknown", "repeat_at": past, "claimed_at": past, "digest": "x",
+                             "owner_decision": True, "owner_context": "Куратор просит перенести экзамен."})
+    send = AsyncMock()
+    assert not await office.send_next(send, 123, 456)
+    row = await st.find(KIND, "1")
+    assert row["delivery"] == "manual" and row["unasked"] and "repeat_at" not in row
+    send.assert_not_awaited()
+
+
 async def test_a_threat_in_a_guessed_work_chat_is_an_alarm_not_a_question(sqlite_db):
     from server_dispatcher.decide import decide
 
