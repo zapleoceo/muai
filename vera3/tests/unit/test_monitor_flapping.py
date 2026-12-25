@@ -77,10 +77,16 @@ def _sent(trace: Path) -> list[tuple[str, str, str]]:
             assert text.startswith("text=⚠️ Вера\n")
             out.append(("owner", "alert", text.removeprefix("text=")))
         else:
-            source, _key, event, hour = first.split(":")
-            assert (source, len(hour)) == ("monitor", 10)
+            source, _key, event, _send = first.split(":")
+            assert source == "monitor" and len(first) <= 128
             out.append(("office", "ok" if event == "ok" else "alert", text))
     return out
+
+
+def _ids(tmp_path: Path) -> list[str]:
+    """message_id последнего прогона, только для офисных отправок."""
+    args = (tmp_path / "trace").read_text(encoding="utf-8").split("\0")[:-1]
+    return [first for first in args[::2] if first != "owner"]
 
 
 def _texts(tmp_path: Path) -> list[str]:
@@ -225,7 +231,7 @@ def test_short_office_outage_does_not_reach_the_owner(tmp_path):
 def test_unconfirmed_fallback_is_retried(tmp_path):
     steps = ["fail", "fail", "flush"]
     _run(tmp_path, steps, office_rc=1, grace=0, reply="")
-    assert OWNER in _run(tmp_path, ["flush"], grace=0)
+    assert OWNER in _run(tmp_path, ["fail", "flush"], office_rc=1, grace=0)
 
 
 @pytest.mark.parametrize("hour", [22, 0, 7])
@@ -235,15 +241,61 @@ def test_night_wakes_the_owner_only_for_outage_and_full_disk(tmp_path, hour):
     urgent = ["fail:system_down", "fail:disk_critical"]
     assert _run(tmp_path, urgent * 2, hour=hour) == [OWNER] * 2
     assert _run(tmp_path, ["fail", "fail", "flush"], office_rc=1, grace=0, hour=hour) == [ALERT]
-    morning = _run(tmp_path, [*waiting, "flush"], office_rc=1, grace=0, hour=8)
+    morning = _run(tmp_path, [*waiting, "fail", "flush"], office_rc=1, grace=0, hour=8)
     assert morning.count(OWNER) == len(waiting) + 1
 
 
 def test_system_down_needs_to_last_without_recovering(tmp_path):
     assert _run(tmp_path, ["down", "down"]) == []
     since = tmp_path / "state" / "system_down.since"
-    since.write_text(f"{int(time.time()) - 31 * 60}\n", encoding="ascii")
+    since.write_bytes(f"{int(time.time()) - 31 * 60}\n".encode())
     assert _run(tmp_path, ["down", "down"]) == [OWNER]
     assert _run(tmp_path, ["up"] * 3) == [OK]
     assert not since.exists()
     assert _run(tmp_path, ["down"]) == []  # отсчёт заново
+
+
+def test_blinking_outage_does_not_restart_the_countdown(tmp_path):
+    since = tmp_path / "state" / "system_down.since"
+    _run(tmp_path, ["down"])
+    started = f"{int(time.time()) - 31 * 60}\n"
+    since.write_bytes(started.encode())
+    assert _run(tmp_path, ["up", "down", "up", "up"]) == [OWNER]
+    assert since.read_text(encoding="ascii") == started
+
+
+def test_unaccepted_recovery_does_not_mute_the_next_outage(tmp_path):
+    since = tmp_path / "state" / "system_down.since"
+
+    def outage() -> list[str]:
+        _run(tmp_path, ["down"])
+        since.write_bytes(f"{int(time.time()) - 31 * 60}\n".encode())
+        return _run(tmp_path, ["down"])
+
+    assert outage() == [OWNER]
+    assert _run(tmp_path, ["up"] * 3, office_rc=1) == [OK]  # Офис не принял
+    assert outage() == [OWNER]
+
+
+def test_second_incident_of_the_same_hour_gets_its_own_message_id(tmp_path):
+    _run(tmp_path, ["fail"] * 2 + ["ok"] * 3 + ["fail"] * 2)
+    first, recovered, second = _ids(tmp_path)
+    assert first != second
+    assert recovered.split(":")[3] == first.split(":")[3].split("-")[0]
+
+
+def test_retry_of_one_send_keeps_its_message_id(tmp_path):
+    _run(tmp_path, ["fail"] * 3, office_rc=1)
+    attempts = _ids(tmp_path)
+    _run(tmp_path, ["fail"])
+    assert set(attempts) == set(_ids(tmp_path)) and len(attempts) == 2
+
+
+@pytest.mark.parametrize("vanished", [[], ["ok:other"], ["disk-84-9"]])
+def test_alert_that_stopped_being_raised_is_forgotten(tmp_path, vanished):
+    """Ни alert, ни recover по ключу (диск между порогами, смена ключа) — не повод звать."""
+    _run(tmp_path, ["disk-86-5"] * 3 + ["flush"], office_rc=1)
+    assert OWNER not in _run(tmp_path, [*vanished, "flush"], office_rc=1, grace=0)
+    assert not list((tmp_path / "state").glob("*.undelivered"))
+    again = _run(tmp_path, ["fail", "fail", "flush"], office_rc=1, grace=0)
+    assert again.count(OWNER) == 1  # запасной путь не заглох

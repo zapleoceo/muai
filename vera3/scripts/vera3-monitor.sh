@@ -207,9 +207,10 @@ check_disk_pressure() {
             return
         fi
         # Downgrade only after a stable drop. Never report recovery twice.
-        if (( $(bump_ok disk_critical) < OK_STREAK )); then return; fi
+        bump_ok disk_critical
+        if (( REPLY < OK_STREAK )); then return; fi
         mv "$critical" "$warn"
-        rm -f "$critical.full"
+        rm -f "$critical.full" "$critical.incident" "$critical.closed"
         clear_streak disk_critical
         clear_ok disk_critical
         clear_ok disk_warn
@@ -250,7 +251,8 @@ check_schema_drift() {
         *) (( failures < 3 )) && failures=3 ;;
     esac
     # Keep counting uninterrupted failures even if the reported set oscillates.
-    if (( $(bump_streak migrations_signature) >= failures )) && [ -f "$state.history" ] &&
+    bump_streak migrations_signature
+    if (( REPLY >= failures )) && [ -f "$state.history" ] &&
             ! awk -v h="$signature" -v cut="$(($(date +%s) - 43200))" \
                 '$1 > cut && $2 == h {seen=1} END {exit !seen}' "$state.history"; then
         limit=0
@@ -260,19 +262,26 @@ check_schema_drift() {
 
 # ─── система лежит ──────────────────────────────────────────────────────────
 # Отдельные сбои разбирает Офис. Владельца зовём, когда база, шлюз или сайт не
-# отвечают дольше SYSTEM_DOWN_MIN минут подряд, то есть само не поднялось.
+# отвечают дольше SYSTEM_DOWN_MIN минут, то есть само не поднялось. Отсчёт
+# сбрасывают только OK_STREAK удачных проходов подряд: мигающая авария — авария.
 SYSTEM_DOWN_MIN="${SYSTEM_DOWN_MIN:-30}"
 
 check_system_down() {
     local what="$1" f="$STATE_DIR/system_down.since" since now
     if [ -z "$what" ]; then
-        rm -f "$f"
+        if [ -f "$f" ]; then
+            bump_ok system_down_since
+            (( REPLY < OK_STREAK )) && return
+            drop "$f"; clear_ok system_down_since
+        fi
+        local OK_STREAK=1   # спокойствие уже выждано отсчётом
         recover system_down "Система снова отвечает."
         return
     fi
-    now=$(date +%s)
+    now=$EPOCHSECONDS
     [ -f "$f" ] || echo "$now" > "$f"
-    since=$(cat "$f")
+    read -r since < "$f"
+    clear_ok system_down_since
     clear_ok system_down
     if (( now - since >= SYSTEM_DOWN_MIN * 60 )); then
         alert system_down "Вера не работает уже $(( (now - since) / 60 )) мин и сама не поднялась: не отвечает ${what}." 720 1
@@ -491,8 +500,9 @@ check_backup_pending
 MEM_WARN_PCT=$(setting monitor_mem_warn_pct 94)
 MEM_CRIT_PCT=$(setting monitor_mem_crit_pct 97)
 
-mem_total=$(awk '/^MemTotal:/ {print $2}' /proc/meminfo)
-mem_avail=$(awk '/^MemAvailable:/ {print $2}' /proc/meminfo)
+MEMINFO="${MEMINFO:-/proc/meminfo}"
+mem_total=$(awk '/^MemTotal:/ {print $2}' "$MEMINFO")
+mem_avail=$(awk '/^MemAvailable:/ {print $2}' "$MEMINFO")
 if [ -n "$mem_total" ] && [ "$mem_total" -gt 0 ]; then
     mem_used_pct=$(( (mem_total - mem_avail) * 100 / mem_total ))
     mem_avail_mb=$(( mem_avail / 1024 ))
@@ -516,8 +526,8 @@ fi
 # Забитая подкачка опасна сама по себе: ядру некуда вытеснять страницы, и
 # следующий же скачок идёт сразу в OOM, минуя торможение.
 SWAP_WARN_PCT=$(setting monitor_swap_warn_pct 90)
-swap_total=$(awk '/^SwapTotal:/ {print $2}' /proc/meminfo)
-swap_free=$(awk '/^SwapFree:/ {print $2}' /proc/meminfo)
+swap_total=$(awk '/^SwapTotal:/ {print $2}' "$MEMINFO")
+swap_free=$(awk '/^SwapFree:/ {print $2}' "$MEMINFO")
 if [ -n "$swap_total" ] && [ "$swap_total" -gt 0 ]; then
     swap_used_pct=$(( (swap_total - swap_free) * 100 / swap_total ))
     swap_used_mb=$(( (swap_total - swap_free) / 1024 ))
