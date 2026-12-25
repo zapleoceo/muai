@@ -108,7 +108,7 @@ async def test_only_the_visible_mark_makes_a_rule(served, chromium, sqlite_db, m
         await panel.get_by_text("Записано операций: 1", exact=True).wait_for()
         assert await explain_repo.rules() == []
         await shop.get_by_role("button", name="Дом и быт").click()
-        await panel.get_by_text("Следующие такие же Вера предложит").wait_for()
+        await panel.get_by_text("Следующие такие же Вера разберёт так же").wait_for()
         assert [(r.pattern, r.explanation) for r in await explain_repo.rules()] == [("shop one", "Дом и быт")]
         await person.locator(".fin-question-op input").check()
         assert not await person.get_by_label(mark).is_checked()

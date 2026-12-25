@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException, Path
 from pydantic import BaseModel, Field
-from vera_shared.finance import explain_repo
+from vera_shared.finance import auto_journal, explain_repo
 from vera_shared.timeutil import utc_naive_now
 
 from dashboard.console import actions
@@ -73,3 +73,32 @@ async def revoke_rule(rule_id: int = Path(ge=1)) -> dict:
     if not await explain_repo.revoke_rule(rule_id):
         raise HTTPException(404, "нет действующего правила")
     return {"ok": True}
+
+
+class Narrowing(BaseModel):
+    """`narrowed` — правило только для счёта из ответа; false — для любого своего счёта."""
+    narrowed: bool
+
+
+@router.post("/financier/rules/{rule_id}/narrow", dependencies=[Depends(actions.require_same_origin)])
+async def narrow_rule(body: Narrowing, rule_id: int = Path(ge=1)) -> dict:
+    """Решение владельца о счетах правила. По умолчанию правило из ответа действует на любой свой счёт."""
+    await _rules_storage()
+    if not await explain_repo.narrow_rule(rule_id, body.narrowed):
+        raise HTTPException(404, "нет действующего правила из ответа")
+    return {"ok": True}
+
+
+@router.get("/financier/auto")
+async def get_auto_journal() -> dict:
+    """Что код записал сам по правилам владельца, что владелец отменил и что снято отзывом правила."""
+    return {"items": await auto_journal.entries()}
+
+
+@router.post("/financier/auto/{tx_id}/undo", dependencies=[Depends(actions.require_same_origin)])
+async def undo_auto(tx_id: int = Path(ge=1)) -> dict:
+    """Отмена владельца: объяснение, записанное кодом, снимается, по этой операции правило больше не применяется."""
+    undone = await auto_journal.undo(tx_id)
+    if undone is None:
+        raise HTTPException(404, "нет объяснения, записанного кодом")
+    return {"ok": True, **undone}

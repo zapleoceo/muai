@@ -631,6 +631,11 @@ export function financeView(root,ctx) {
       queue=null;recount(month);
       await reload();
     },
+    async auto(path,body) {
+      await finance(path,body);
+      queue=null;recount(month);
+      await reload();
+    },
     async pair(row,two,same) {
       await finance("/pairs",{pairs:[{one:row.ref,two,same}]});
       filters.open=queueFilters.open="";
