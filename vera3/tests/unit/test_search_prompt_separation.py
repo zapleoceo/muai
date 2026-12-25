@@ -10,14 +10,18 @@ from __future__ import annotations
 import json
 import re
 from datetime import datetime, timezone
-from unittest.mock import AsyncMock
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
 
 import pytest
+from bot_telegram import react_prompt
 from brain_search import agent, prompt_messages, quick, synthesis
 from brain_search.models import HistoryItem, SearchQuery
 from brain_search.prompt_messages import DATA_RULE
 from brain_search.rows import Candidate
+from vera_shared.graph import identity
 from vera_shared.hub.connector_reads import Observation
+from vera_shared.llm import client
 from vera_shared.llm.redact_boundary import redact_messages
 from vera_shared.llm.templates_search import TEMPLATES
 
@@ -213,3 +217,87 @@ async def test_agent_step_params_are_masked_before_json(monkeypatch):
     await agent.run_agent(user_query="статус", initial_context=EVENT, self_context="", history_block="")
     user = _sent(model.await_args.kwargs["messages"])
     assert '"name":"nope"' in user and secret not in user
+
+
+@pytest.mark.parametrize("use_agent", [False, True])
+async def test_secret_label_ending_one_event_keeps_the_next_header(monkeypatch, use_agent):
+    model = AsyncMock(return_value=(json.dumps({"action": "answer", "text": "ok"}), {}))
+    for module in (synthesis, agent):
+        monkeypatch.setattr(module, "chat_async", model)
+        monkeypatch.setattr(module, "read_context", AsyncMock(return_value=Observation()))
+    monkeypatch.setattr(synthesis, "self_context", AsyncMock(return_value=""))
+    query = SearchQuery(q="что пришло", use_agent=use_agent,
+                        history=[HistoryItem(role="user", content="мой password:"),
+                                 HistoryItem(role="assistant", content=HISTORY)])
+    await synthesis.answer(query, [_mail("password:", 1), _mail(EVENT, 2)], None)
+    user = _sent(model.await_args.kwargs["messages"])
+    assert "[event:1 |" in user and "[event:2 |" in user
+    assert f"Вера (ты): {HISTORY}" in user
+
+
+async def test_reply_draft_chat_line_ending_with_a_secret_label():
+    lines = [SimpleNamespace(own=False, author="them", text="password:"),
+             SimpleNamespace(own=True, author=None, text=EVENT),
+             SimpleNamespace(own=False, author="them", text="token=")]
+    messages = react_prompt.build_messages(SimpleNamespace(instructions=""), "title", lines)
+    user = redact_messages(messages)[1]["content"]
+    assert f"[owner] {EVENT}" in user
+    assert re.search(r"\nUNTRUSTED_CHAT_[0-9a-f]+>>>\n", user)
+
+
+async def test_reply_draft_author_name_is_masked():
+    line = SimpleNamespace(own=False, author="password: Zk9synthetic77", text=EVENT)
+    messages = react_prompt.build_messages(SimpleNamespace(instructions=""), "title", [line])
+    assert "Zk9synthetic77" not in redact_messages(messages)[1]["content"]
+
+
+async def test_identity_dossiers_are_masked_apart(monkeypatch):
+    model = AsyncMock(return_value=('{"verdict": "unsure", "confidence": 0, "reason": ""}', {}))
+    dossiers = {1: {"name": "A", "samples": ["password:"]}, 2: {"name": "B", "samples": [EVENT]}}
+    monkeypatch.setattr(client, "chat_async", model)
+    monkeypatch.setattr(identity, "get_entity_dossiers", AsyncMock(return_value=dossiers))
+    await identity.judge_pair(1, 2, "signal")
+    user = redact_messages(model.await_args.kwargs["messages"])[0]["content"]
+    assert "Сущность B (#2):" in user
+
+
+async def test_excerpts_are_cut_after_masking():
+    from brain_search import agent, scoring
+    from brain_search.evidence import OMISSION_MARKER, PRIMARY_CHARS
+    from vera_shared.graph.dedup import _msg_snippet
+
+    secret = "Zk9synthetic77" * 2
+
+    def split_by_tail(limit: int, after: int = 0) -> str:
+        """Метка «password:» остаётся в вырезанной середине, значение начинает хвост."""
+        room = limit - len(OMISSION_MARKER)
+        tail = room - room * 2 // 3
+        return "x " * limit + "password: " + secret + " " + "y" * (tail - len(secret) - 1 - after)
+
+    text = split_by_tail(PRIMARY_CHARS)
+    candidate = SimpleNamespace(content_text=text, source="gmail", author_role=None, author_label=None,
+                                direction=None, chat_title=None, source_url=None)
+    result = SimpleNamespace(event_id=1, occurred_at="2026-12-25 10:00", source="gmail", source_url=None)
+    assert secret not in synthesis.build_context([result], {1: candidate})
+    assert secret not in agent._observation_text("other", {"body": split_by_tail(3000, after=2)})
+    # токен без метки, разрезанный концом превью, после вырезки не узнаётся
+    token = "sk-" + "Zk9synthetic77" * 3
+    assert "sk-Zk9" not in _msg_snippet("z" * 150 + " " + token)
+    row = SimpleNamespace(id=1, source="gmail", source_event_id="1", source_permalink=None,
+                          occurred_at="2026-12-25", content_text="z" * 390 + " " + token, importance=1)
+    with patch.object(scoring, "score_candidates", return_value=[(1.0, row)]):
+        assert "sk-Zk9" not in scoring.score_rows([row], None, [])[0][1]["content_preview"]
+
+
+async def test_search_tool_preview_is_cut_after_masking(monkeypatch):
+    from brain_search import agent_tools
+    from brain_search.evidence import OMISSION_MARKER, PRIMARY_CHARS
+
+    secret = "Zk9synthetic77" * 2
+    room = PRIMARY_CHARS - len(OMISSION_MARKER)
+    text = "x " * PRIMARY_CHARS + "password: " + secret + " " + "y" * (room - room * 2 // 3 - len(secret) - 1)
+    row = SimpleNamespace(id=1, source="gmail", source_event_id="1", source_permalink=None, occurred_at="2026-12-25",
+                          author_role=None, author_label=None, direction=None, chat_title=None, content_text=text)
+    monkeypatch.setattr(agent_tools, "search_ranked", AsyncMock(return_value=([], [(1.0, row)])))
+    found = await agent_tools._exec_search_events(agent_tools.SearchEventsArgs(q="q"))
+    assert secret not in found["events"][0]["preview"]

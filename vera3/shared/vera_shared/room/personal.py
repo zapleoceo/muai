@@ -12,6 +12,19 @@ PRIVATE_PROJECTS = frozenset({
 #: Session names that carry rights, lower case. Their registration never expires, so nobody else takes the name.
 PERMANENT_NAMES = frozenset({"dot", "claude-duet", "claude duet", "duet", "owner", "dima"})
 
+#: The hub used to sign its agents `hub/<agent>`. Migration 145 renamed the Room records; settings may still carry it.
+HUB_PREFIX = "hub/"
+
+
+def plain_agent(name: str | None) -> str:
+    """An agent's one name: `hub/X` from an older setting is X. Other names stay as they are."""
+    return (name or "").removeprefix(HUB_PREFIX)
+
+
+def addressee(name: str | None) -> str | None:
+    """A recipient as the Room stores it: a letter to `hub/X` goes to X, else nobody would ever read it."""
+    return plain_agent(name) or name
+
 
 def private_project(project: str | None) -> bool:
     return (project or "").strip().casefold() in PRIVATE_PROJECTS

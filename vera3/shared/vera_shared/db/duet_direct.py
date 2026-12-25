@@ -139,7 +139,7 @@ async def _move(notice_id: str, frm: str, to: str, **values: object) -> bool:
 
 async def take_notice(notice_id: str) -> bool:
     """Claim the notice before the bot sends it, so a failed write after sending never repeats it."""
-    return await _move(notice_id, NOTICE, SHOWING)
+    return await _move(notice_id, NOTICE, SHOWING, decided_at=utc_naive_now())
 
 
 async def untake_notice(notice_id: str) -> None:

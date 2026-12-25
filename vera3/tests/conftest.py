@@ -33,6 +33,14 @@ def _inbox_triage_mode(request: pytest.FixtureRequest, monkeypatch: pytest.Monke
         monkeypatch.setenv("INBOX_TRIAGE", "legacy")
 
 
+@pytest.fixture
+def owner_awake(monkeypatch):
+    """Рабочее окно владельца круглые сутки: итог теста не зависит от часа его запуска."""
+    from vera_shared.owner_mail import policy
+    monkeypatch.setattr(policy, "MORNING", 0)
+    monkeypatch.setattr(policy, "EVENING", 24)
+
+
 def _file_of(item: pytest.Item) -> str:
     return item.nodeid.split("::", 1)[0].replace("\\", "/")
 

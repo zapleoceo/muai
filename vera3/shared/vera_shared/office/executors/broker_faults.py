@@ -48,6 +48,7 @@ PAUSE_FIRST = timedelta(minutes=5)
 PAUSE_MAX = timedelta(hours=1)
 #: ключ паузы самого исполнителя; остальные ключи — проекты
 WHOLE = "*"
+BASE_MOVED_NOTE = "; следующий прогон начнёт с основной ветки и откроет новый PR со ссылкой на прошлый"
 OFFERED_AGAIN = "; a server fault, not this card: it will be offered again"
 
 
@@ -119,6 +120,8 @@ def temporary_return(run: ActiveRun, outcome: RunOutcome,
         return "quota", "; subscription capacity exhausted: it will be offered again"
     if outcome.kind == "cancelled" and (run.adopted or run.cancelled or run.stop_asked):
         return "busy", ""  # отменил сам Офис: при остановке или потере аренды
+    if run.base_moved:
+        return "busy", BASE_MOVED_NOTE
     if not faults:
         return None, ""
     code = "run_lost" if outcome.error_class in LOST else "host_fault"

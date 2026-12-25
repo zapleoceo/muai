@@ -56,7 +56,7 @@ PUBLISHED = {"project_key": "vera3", "branch": "office/vera3/run-5"}
 def opened(monkeypatch) -> list[tuple]:
     seen: list[tuple] = []
 
-    async def fake_open(published, base, task_id):
+    async def fake_open(published, base, task_id, replaces):
         seen.append((published["branch"], base, task_id))
         return PullRequest(PR_URL)
 
@@ -558,3 +558,82 @@ async def test_branch_lookup_needs_a_repo_a_token_and_a_plain_name(github, monke
     monkeypatch.delenv(broker_pr.TOKEN_FILE_ENV)
     assert await broker_branch.look_up_branch({**PUBLISHED, "head_sha": SHA},
                                               transport=transport) == "unknown"
+
+
+OLD = {"state": "open", "title": f"office {public_ref('t1')}", "body": None, "base": {"ref": "master", "sha": "c" * 40},
+       "head": {"ref": "office/vera3/run-4", "sha": "a" * 40, "repo": {"full_name": "zapleo/muai"}}}
+
+
+@pytest.mark.parametrize("state", ["open", "closed"])
+async def test_rework_from_the_base_names_the_previous_pull_request_and_leaves_it(github, state) -> None:
+    import json
+
+    sent: list[tuple] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET":
+            return httpx.Response(200, json={**OLD, "state": state} if request.url.path.endswith("/pulls/8") else {})
+        sent.append((request.method, request.url.path, json.loads(request.content)))
+        return httpx.Response(201, json={"html_url": "https://github.com/zapleo/muai/pull/9"})
+
+    pr = await broker_pr.open_pull_request({**PUBLISHED, "project_key": "vera3"}, "master", "t1",
+                                           "https://github.com/zapleo/muai/pull/8",
+                                           transport=httpx.MockTransport(handler))
+    assert pr.url == "https://github.com/zapleo/muai/pull/9"
+    ((method, path, body),) = sent
+    assert (method, path, body["base"]) == ("POST", "/repos/zapleo/muai/pulls", "master")
+    assert "доработка #8" in body["body"]
+
+
+@pytest.mark.parametrize("state", ["open", "closed"])
+async def test_a_continued_branch_keeps_its_open_pull_request(github, state) -> None:
+    """Прогон отправил правки в ветку прошлого PR: новый PR нужен, только если прошлый уже закрыт."""
+    import json
+
+    sent: list[dict] = []
+    compared: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if "/compare/" in request.url.path:
+            compared.append(request.url.path.rpartition("/")[2])
+            return httpx.Response(200, json={"files": [{"filename": "VERA.md"}]})
+        if request.method == "GET":
+            return httpx.Response(200, json={**OLD, "state": state})
+        sent.append(json.loads(request.content))
+        return httpx.Response(201, json={"html_url": "https://github.com/zapleo/muai/pull/9"})
+
+    old = "https://github.com/zapleo/muai/pull/8"
+    pr = await broker_pr.open_pull_request(
+        {**PUBLISHED, "branch": "office/vera3/run-4", "base_sha": "a" * 40, "head_sha": SHA},
+        "office/vera3/run-4", "t1", old, transport=httpx.MockTransport(handler))
+    assert compared == [f"{'c' * 40}...{SHA}"] and pr.notice == read_first(["VERA.md"])
+    if state == "open":
+        assert pr.url == old and sent == []
+    else:
+        assert pr.url.endswith("/9") and len(sent) == 1
+        assert (sent[0]["head"], sent[0]["base"]) == ("office/vera3/run-4", "master")
+
+
+@pytest.mark.parametrize(("pull", "continued"), [
+    (OLD, True), ({**OLD, "state": "closed"}, False), ({}, False),
+    ({**OLD, "head": {**OLD["head"], "ref": "claude/fix"}}, False),
+    ({**OLD, "head": {**OLD["head"], "ref": "office/other/run-4"}}, False),
+    ({**OLD, "title": f"office {public_ref('t2')}"}, False),
+    ({**OLD, "head": {**OLD["head"], "ref": "master"}}, False),
+    ({**OLD, "head": {**OLD["head"], "repo": {"full_name": "someone/muai"}}}, False),
+])
+async def test_only_an_open_pull_request_of_an_executor_is_continued(github, monkeypatch, pull, continued) -> None:
+    from functools import partial
+
+    from vera_shared.office.executors import broker_continue
+    from vera_shared.office.executors.broker_returns import FROM_BASE, Rework
+
+    asked = httpx.MockTransport(lambda _: httpx.Response(200, json=pull))
+    monkeypatch.setattr(broker_continue, "previous_pull", partial(broker_pr.previous_pull, transport=asked))
+    first = Rework(f"Доработка. {FROM_BASE}", ("нет теста",), "https://github.com/zapleo/muai/pull/8")
+    rework = await broker_continue.continue_previous("vera3", "t1", first)
+    if continued:
+        assert (rework.branch, rework.sha) == ("office/vera3/run-4", "a" * 40)
+        assert broker_continue.CONTINUED in rework.brief and FROM_BASE not in rework.brief
+    else:
+        assert rework == first

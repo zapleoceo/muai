@@ -9,9 +9,11 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from bot_telegram.office_alarms import send_alarm
+from bot_telegram.office_alarms import post_alarm
+from bot_telegram.office_closures import pass_once
 from bot_telegram.office_notice_worker import send_next_notice
 from bot_telegram.office_questions import send_next
+from bot_telegram.owner_mail_worker import deliver_due
 from dashboard.console.inbox import jobs
 from server_dispatcher import live
 from server_dispatcher.context_client import ContextResult
@@ -53,7 +55,9 @@ class Telegram:
         since = datetime.now(UTC) - timedelta(minutes=5)
         for _ in range(3):
             await send_next_notice(self, since)
-            await send_alarm(self)
+            await post_alarm()
+            await pass_once(since, utc_naive_now())
+            await deliver_due(self, utc_naive_now())
             await send_next(self, OWNER, BOT)
         return self.sent
 
