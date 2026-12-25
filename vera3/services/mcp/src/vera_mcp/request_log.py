@@ -17,7 +17,13 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from vera_shared import telegram_duet as duet
 from vera_shared.hub import google as google_hub
 
-from vera_mcp.auth import CLIENT_SCOPE_KEY, HEALTH_PATH, MEMORY_PATH, OAUTH_PATHS, OFFICE_PREFIX
+from vera_mcp.auth import (
+    CLIENT_SCOPE_KEY,
+    HEALTH_PATH,
+    MEMORY_PATH,
+    OAUTH_PATHS,
+    OFFICE_PREFIX,
+)
 from vera_mcp.presence_route import PRESENCE_PATH
 from vera_mcp.request_log_store import schedule_insert
 
