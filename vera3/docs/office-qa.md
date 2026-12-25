@@ -199,7 +199,7 @@ diff. Вход в контур ОТК по-прежнему требует де�
 
 Решения роли лежат в `dashboard/console/office_qa.py`, сверка версии в
 `vera_shared/room/qa_source.py`, чтение GitHub в `office_qa_github.py`, шаги движка в
-`office_qa_role.py`. Роль `ROLE` зарегистрирована в `dashboard/app.py` и по умолчанию выключена:
+`office_qa_role.py`. Роль `ROLE` зарегистрирована в `dashboard/background.py` и по умолчанию выключена:
 работает серверный путь выше. Ядро описано в [ai-department.md](ai-department.md).
 
 **Переключатель** `OFFICE_QA_ENGINE` один на mcp и dashboard, по умолчанию `0` (`engine_on`).

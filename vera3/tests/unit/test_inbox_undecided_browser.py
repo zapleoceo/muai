@@ -7,7 +7,9 @@ from playwright.async_api import expect
 from test_inbox_dispatch import add
 from test_inbox_undecided import card, message
 from vera_shared.db.engine import get_session
+from vera_shared.db.models_console import ConsoleStudioItemRow
 from vera_shared.inbox import alarm
+from vera_shared.owner_mail import box
 from vera_shared.timeutil import utc_naive_now
 
 served = browser.served
@@ -49,12 +51,18 @@ async def test_alarm_that_did_not_reach_telegram_is_on_top(served, chromium, sql
     old = utc_naive_now() - timedelta(days=2)
     async with get_session() as db:
         await alarm.raise_alarm(db, 1, channel="Почта")
-    assert await alarm.mail_alarm(old, lambda found: (found.title, found.title))
+        await alarm.raise_alarm(db, 2, channel="Банк")
+    for _ in range(2):
+        assert await alarm.mail_alarm(old, lambda found: (found.title, found.title))
+    async with get_session() as db:
+        unclear = await db.get(ConsoleStudioItemRow, (box.KIND, "alarm:2"))
+        unclear.body = {**unclear.body, "state": "unknown"}
     page, errors = await browser.open_console(chromium, served, 375, "#inbox")
     try:
         line = browser.view(page, "inbox").locator(".inbox-alarms")
         await expect(line).to_contain_text("Тревога безопасности не дошла в Telegram: Почта")
-        await expect(line.get_by_role("link", name="Открыть")).to_have_attribute("href", "#event:1")
+        await expect(line).to_contain_text("Тревога безопасности, возможно, не дошла в Telegram: Банк")
+        await expect(line.get_by_role("link", name="Открыть").first).to_have_attribute("href", "#event:1")
         assert await browser.no_sideways_scroll(page) and not errors
     finally:
         await page.context.close()

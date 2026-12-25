@@ -106,7 +106,7 @@ memory_answer_scope распознаёт явное сохранение в па
 
 ## PM как роль движка департаментов
 
-Роль собрана в `console/pm_server_role.py` (`ROLE`), зарегистрирована в `dashboard/app.py` и по умолчанию выключена:
+Роль собрана в `console/pm_server_role.py` (`ROLE`), зарегистрирована в `dashboard/background.py` и по умолчанию выключена:
 подготовку ТЗ ведёт очередь `office_pm`, вопросы бот раздаёт сам, без модели.
 
 **Переключатель** `PM_ENGINE` один на `dashboard`, `bot-telegram` и `mcp`, по умолчанию `off` (`pm_engine.enabled`).

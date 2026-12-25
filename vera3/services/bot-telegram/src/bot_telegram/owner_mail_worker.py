@@ -11,6 +11,7 @@ from typing import Any
 from aiogram.client.session.middlewares.base import BaseRequestMiddleware
 from aiogram.exceptions import TelegramRetryAfter
 from aiogram.methods import SendMessage
+from vera_shared.inbox import alarm
 from vera_shared.owner_mail import box
 from vera_shared.timeutil import utc_naive_now
 
@@ -40,10 +41,11 @@ class SharedPause(BaseRequestMiddleware):
 async def deliver_due(send: Send, now: datetime) -> int:
     """Отправить всё, чему пора. → сколько подтверждено. Отказ одному не держит остальные."""
     sent = 0
-    try:
-        await box.settle_unclear(now)
-    except Exception as exc:  # the new mail, an alarm first of all, does not wait for the old one
-        log.warning("owner mail recovery failed: %s", type(exc).__name__)
+    for step in (box.settle_unclear, alarm.stop_settled):
+        try:
+            await step(now)
+        except Exception as exc:  # the new mail, an alarm first of all, does not wait for the old one
+            log.warning("owner mail recovery failed: %s", type(exc).__name__)
     for _ in range(PER_PASS):
         mail = await box.claim(now)
         if mail is None:

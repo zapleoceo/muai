@@ -11,9 +11,11 @@ from datetime import timedelta
 
 from vera_shared.db.engine import get_session
 from vera_shared.knowledge.accounts import load_accounts
+from vera_shared.knowledge.answers import load_questions
 from vera_shared.knowledge.event_context import load_contexts
 from vera_shared.knowledge.events_view import EventView
 from vera_shared.knowledge.extraction import EventContext, rule_facts
+from vera_shared.knowledge.facts import Fact
 from vera_shared.knowledge.intake_repo import load_views
 from vera_shared.knowledge.mode import FactsMode, facts_mode, facts_since
 from vera_shared.knowledge.model_facts import Ask, BadAnswer, ask_broker, model_facts
@@ -50,6 +52,16 @@ async def _read(item: Claimed) -> tuple[EventView, EventContext] | None:
     return (view, contexts.get(item.row_id, EventContext())) if view else None
 
 
+async def _by_rules(view: EventView, context: EventContext, item: Claimed) -> list[Fact]:
+    """Ответ, у которого не видно вопроса, ничего не утверждает."""
+    async with get_session() as s:
+        questions = await load_questions(s, [view], (await load_accounts(s)).is_open)
+    question = questions.get(view.row_id)
+    if view.row_id in questions and question is None:
+        return []
+    return rule_facts(view, context, item.mutation, question)
+
+
 async def _process(item: Claimed, ask: Ask | None) -> str:
     if item.mutation.change is Change.RETRACTED:
         return "retracted" if await finish_item(item) else "outdated"
@@ -58,7 +70,7 @@ async def _process(item: Claimed, ask: Ask | None) -> str:
         await postpone_item(item, "revision_changed", CHANGED_RETRY)
         return "changed"
     facts = (await model_facts(*found, item.mutation, f"{item.key}:{item.attempts}", ask) if ask
-             else rule_facts(*found, item.mutation))
+             else await _by_rules(*found, item))
     if not await finish_item(item, facts):
         return "outdated"
     return "facts" if facts else "empty"

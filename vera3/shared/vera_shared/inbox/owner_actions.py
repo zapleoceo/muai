@@ -216,13 +216,14 @@ async def learn_login(event_id: int, *, system: str, account: str, params: dict[
         return True
 
 
-async def expected_events(event_ids: list[int]) -> set[int]:
-    """Письма из списка, которые владелец закрыл кнопкой «Это ожидаемо» (запись owner_retro в журнале)."""
+async def expected_events(event_ids: list[int], *, by_owner: bool = False) -> set[int]:
+    """Письма из списка, закрытые кнопкой «Это ожидаемо» (запись owner_retro в журнале). `by_owner` — им самим."""
     if not event_ids:
         return set()
     async with get_session() as s:
         rows = await s.scalars(select(Row.used_event_id).where(
-            Row.source == RETRO_SOURCE, Row.used_event_id.in_(event_ids)))
+            Row.source == RETRO_SOURCE, Row.used_event_id.in_(event_ids),
+            *([Row.recorded_by.in_(BY_OWNER)] if by_owner else [])))
         return {int(r) for r in rows}
 
 

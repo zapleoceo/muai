@@ -9,6 +9,7 @@ from typing import Any
 
 from vera_shared.inbox.contracts import REACTIONS
 from vera_shared.inbox.project_rules import inbox_project_key
+from vera_shared.login_codes import code_digits
 from vera_shared.redact_view import MASK
 
 SUMMARY_CHARS = 300
@@ -77,14 +78,10 @@ def _task(value: Any) -> dict[str, str] | None:
     return task if "title" in task else None
 
 
-_CODE_WORD = r"(?<!\w)(?:код(?:а|у|ом|ы|ов)?|парол\w{1,3}|code|passcode|password|otp|pin)(?!\w)"
-_DIGITS = r"(?<!\d)\d(?:[ -]?\d){3,7}(?!\d)"
-_CODE = re.compile(rf"{_CODE_WORD}\D{{0,40}}({_DIGITS})|({_DIGITS})\D{{0,40}}{_CODE_WORD}", re.I)
-
 
 def cut_codes(verdict: Verdict, source: str) -> Verdict:
     """The model may repeat a code and forget to say so. Digits next to the word "code" of the input are masked."""
-    codes = {re.sub(r"\D", "", found) for pair in _CODE.findall(source) for found in pair if found}
+    codes = code_digits(source)
     if not codes:
         return verdict
     pattern = re.compile("|".join(rf"(?<!\d){'[ -]?'.join(code)}(?!\d)" for code in sorted(codes)))
