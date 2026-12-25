@@ -6,7 +6,12 @@ from collections import Counter, defaultdict
 from datetime import date
 from decimal import Decimal
 
-from dashboard.console.finance import ledger, own_transfers, review_queue, statement_twins
+from dashboard.console.finance import (
+    ledger,
+    own_transfers,
+    review_queue,
+    statement_twins,
+)
 from dashboard.console.finance.recurring import Link, Move
 
 IN, OUT = ("income", "refund", "receivable"), ("expense", "bill", "payable")
