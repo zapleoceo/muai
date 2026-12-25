@@ -542,3 +542,58 @@ async def test_poll_once_skips_the_unreadable_channel_and_polls_the_rest():
 
     names = [c.args[1].name for c in polled.await_args_list]
     assert names == ["general", "old"], "Slackbot должен быть пропущен, «old» — перепробован"
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("sqlite_db")
+async def test_broken_channel_does_not_stop_the_others_and_keeps_its_cursor(monkeypatch):
+    """Запись по одному каналу падает: остальные читаются, его курсор на месте."""
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from ingestor_slack import poller, store
+    from sqlalchemy import select
+    from vera_shared.db.engine import get_session
+    from vera_shared.db.models_sources import SlackConversationRow
+
+    channels = [{"id": f"C{i}", "name": f"ch{i}"} for i in (1, 2, 3)]
+    client = SimpleNamespace(
+        list_conversations=AsyncMock(return_value=channels),
+        history=AsyncMock(side_effect=lambda cid, **_kw: ([_msg(_ts(-60), text=cid)], True)))
+    names = SimpleNamespace(resolve=AsyncMock(), known={}, profile=lambda _id: {})
+    session = SimpleNamespace(me_id="U1", account="w/me", auth_row=None, reset=lambda: None,
+                              connect=AsyncMock(return_value=(client, names)))
+    real = store.save_events
+
+    async def save(specs, **kw):
+        if "C2" in specs[0]["content_text"]:
+            raise RuntimeError("текст сообщения из базы")
+        return await real(specs, **kw)
+
+    monkeypatch.setattr(store, "save_events", save)
+    monkeypatch.setattr(store, "sync_author_entities", AsyncMock())
+    monkeypatch.setattr(poller.asyncio, "sleep", AsyncMock())
+    await poller.poll_once(session)
+
+    async with get_session() as s:
+        rows = {r.conversation_id: r for r in await s.scalars(select(SlackConversationRow))}
+    assert rows["C1"].last_ts and rows["C3"].last_ts
+    assert rows["C2"].last_ts is None and rows["C2"].last_error == "RuntimeError"
+
+
+@pytest.mark.asyncio
+async def test_failed_thread_goes_to_the_end_of_the_queue(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from ingestor_slack import poller
+
+    threads = [SimpleNamespace(id=i, thread_ts=f"{i}.0", last_reply_ts=None) for i in (1, 2)]
+    monkeypatch.setattr(poller.store, "due_threads", AsyncMock(return_value=threads))
+    monkeypatch.setattr(poller.store, "save_events", AsyncMock(side_effect=[RuntimeError, []]))
+    cursor = AsyncMock()
+    monkeypatch.setattr(poller.store, "save_thread_cursor", cursor)
+    monkeypatch.setattr(poller, "_events_from", AsyncMock(return_value=[]))
+    client = SimpleNamespace(replies=AsyncMock(return_value=([{"ts": "9.0"}], True)))
+    await poller.poll_threads(client, SimpleNamespace(conversation_id="C1", name="x"), "U1", "a", None, None)
+    assert [c.args[:2] for c in cursor.await_args_list] == [(1, None), (2, "9.0")]
