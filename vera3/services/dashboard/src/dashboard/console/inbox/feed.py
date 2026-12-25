@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import re
 from collections import Counter
 from datetime import datetime, timedelta
@@ -11,6 +12,7 @@ from fastapi import HTTPException
 from sqlalchemy.exc import SQLAlchemyError
 from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.inbox import owner_actions
+from vera_shared.inbox.alarm import undelivered_alarms
 from vera_shared.office.batch_stages import NOT_STARTED
 from vera_shared.office.intake_common import office_room
 from vera_shared.redact_view import redact_view
@@ -51,6 +53,7 @@ from dashboard.console.studio_team import state as st
 from dashboard.console.waits import item_stages
 from dashboard.tasks_service import TaskItem, load_tabs
 
+log = logging.getLogger(__name__)
 PAGE = 30
 STUCK = {"blocked", "stale_progress", "lease_expired", "recovery_hold"}
 DECISIONS = ("pending", "action", "memory", "noise", "work")
@@ -356,6 +359,15 @@ async def _enrich(items: list, lookup: dict) -> None:
                            and m["decision"] not in ("work", "pending"))
 
 
+async def _alarms(now: datetime) -> list[Row]:
+    """Тревоги, не дошедшие в Telegram. Сбой их чтения ленту не закрывает."""
+    try:
+        return [{"event_id": str(alarm.event_id), "title": alarm.title} for alarm in await undelivered_alarms(now)]
+    except Exception as exc:
+        log.warning("undelivered alarms not read: %s", type(exc).__name__)
+        return []
+
+
 async def inbox(source: str, decision: str, q: str, before: str, owner: str = "",
                 wa: str | None = None, reaction: str = "", waiting: bool = False, *,
                 oldest: bool = False, project: str = "", tg: str | None = None, area: str = "",
@@ -459,7 +471,9 @@ async def inbox(source: str, decision: str, q: str, before: str, owner: str = ""
     if "finance" in last:
         sources.append({"id": "finance", "title": "Финансы", "connected": True, "detail": "Операции Mono и Bybit личного контура",
                         "last_at": last["finance"].isoformat() + "Z", "count_24h": counts["finance"]})
-    return {"restricted_work": bool(counts["restricted"]), "clarifications": questions, "items": items, "next": cursor, "owners": dict(owners), "sources": sources, "projects": sorted(projects),
+    return {"restricted_work": bool(counts["restricted"]), "clarifications": questions,
+            "alarms": await _alarms(now),
+            "items": items, "next": cursor, "owners": dict(owners), "sources": sources, "projects": sorted(projects),
             "counts": {k: counts[k] for k in (*DECISIONS, *TASK_FILTERS, UNDECIDED)}, "sla": sla,
             "automation": {"enabled": bool(config.get("enabled")),
                            "detail": config.get("detail", "Автопостановка выключена")}}
