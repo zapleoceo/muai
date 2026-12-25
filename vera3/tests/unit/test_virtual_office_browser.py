@@ -16,7 +16,7 @@ chromium = browser.chromium
 pytestmark = pytest.mark.asyncio
 
 
-async def _open(chromium, served, width, fixtures):
+async def _open(chromium, served, width, fixtures, clock=None):
     context = await chromium.new_context(viewport={"width": width, "height": 840}, reduced_motion="no-preference")
     await context.add_cookies([{"name": session.CONSOLE_COOKIE, "value": browser.console_token(),
                                 "url": served}])
@@ -30,7 +30,8 @@ async def _open(chromium, served, width, fixtures):
         items = [prior]
         if event := fixtures.get("new_event"):
             items.insert(0, {**prior, **event})
-        await route.fulfill(json={"generated_at": at, "broker": [], "items": items, "handoffs": items})
+        await route.fulfill(json={"generated_at": at, "broker": [], "items": items, "handoffs": items,
+                                  "transfers": [item for item in items if item["kind"] == "handoff_accept"]})
 
     async def inbox(route):
         if fixtures["inbox_error"]:
@@ -46,7 +47,6 @@ async def _open(chromium, served, width, fixtures):
     async def board(route):
         now = datetime.now(UTC)
         future = (now + timedelta(minutes=10)).isoformat()
-        expired = (now - timedelta(minutes=10)).isoformat()
 
         def card(room, key, area, title, holder, session_name, deadline, state="in_progress"):
             return {"room": room, "task_id": key, "area": area, "title": title, "state": state,
@@ -57,8 +57,8 @@ async def _open(chromium, served, width, fixtures):
             card("main", "FIXTURE-SAME", "work", "WORK_ROW_SENTINEL", "office_executor", "fixture-codex", future),
             card("other-fixture", "FIXTURE-SAME", "personal", "PERSONAL_ROW_SENTINEL", "finance", "fixture-fin", future),
             card("main", "FIXTURE-DELIVERY", "work", "VERA_DELIVERY_SENTINEL", "vera", None, future),
-            card("main", "FIXTURE-EXPIRED", "work", "EXPIRED_ROLE_SENTINEL", "pm", "fixture-pm", expired,
-                 "lease_expired"),
+            # Держателя истёкшей аренды сервер не называет.
+            {**card("main", "FIXTURE-EXPIRED", "work", "EXPIRED_ROLE_SENTINEL", None, None, None, "lease_expired"), "holder": None},
             card("main", "FIXTURE-DUET", "personal", "DUET_ROW_SENTINEL", "claude-duet", "fixture-duet", future),
         ]
         items = [item for item in items if item["task_id"] != fixtures.get("closed_task")]
@@ -92,6 +92,10 @@ async def _open(chromium, served, width, fixtures):
     for pattern, answer in fixtures.get("routes", {}).items():
         await context.route(pattern, answer)
     page = await context.new_page()
+    if clock:
+        await page.clock.install(time=clock)
+        # Поток жив и молчит: без него экран сам читал бы доску целиком каждые десять секунд.
+        await page.add_init_script("window.EventSource = class extends EventTarget { close() {} }")
     errors = []
     if "record_requests" in fixtures:
         page.on("request", lambda request: fixtures["record_requests"].append(urlsplit(request.url).path))
@@ -206,6 +210,93 @@ async def test_virtual_office_moves_only_on_a_new_journal_entry(served, chromium
         await expect(office.locator("[data-vo-metric=total] strong")).to_have_text("4")
         assert not errors
     finally:
+        await page.context.close()
+
+
+async def test_an_extended_lease_never_looks_like_a_move(served, chromium):
+    """Продление аренды событием доски не считается. Соседняя карточка меняется каждые 12 секунд и чтение доски не откладывает."""
+    start, tick, reads, freed = datetime.now(UTC), {"s": 0}, [], []
+
+    def now():
+        return start + timedelta(seconds=tick["s"])
+
+    def card(key, session_name, title):
+        return {"room": "main", "task_id": key, "area": "personal", "title": title, "state": "in_progress", "state_label": "",
+                "created_at": start.isoformat(), "priority": 2, "asks_owner": False,
+                "holder": {"agent": "claude", "session": session_name, "lease_until": (now() + timedelta(seconds=40)).isoformat()}}
+
+    def answer(items):
+        return {"generated_at": now().isoformat(), "items": items, "removed": [], "cursor": tick["s"], "completed_count": 0,
+                "done_day": {}, "done_projects": {}}
+
+    async def board(route):
+        reads.append(tick["s"])
+        kept = card("LEASED", "Тихий", "Долгая работа")
+        await route.fulfill(json=answer([{**kept, "holder": None} if freed else kept, card("NEAR", "Сосед", "Соседняя")]))
+
+    async def changes(route):
+        await route.fulfill(json=answer([card("NEAR", "Сосед", f"Соседняя, правка {tick['s']}")]))
+
+    routes = {"**/console/api/queue/board": board, re.compile(r"/console/api/queue/changes(?:\?|$)"): changes}
+    page, errors = await _open(chromium, served, 1280, {"inbox_error": False, "routes": routes}, clock=start)
+    try:
+        office = page.locator("#launcher .vo-office")
+        desk = office.locator(".vo-person", has_text="Долгая работа")
+        await expect(desk).to_have_count(1)
+        first = len(reads)
+        for step in range(1, 9):
+            tick["s"] = 12 * step
+            await page.clock.run_for(12_000)
+            await page.evaluate("n => import('/console/static/js/store.js').then(m => m.store.topic('tasks', n))", tick["s"])
+            await expect(office.locator(".vo-person", has_text=f"Соседняя, правка {tick['s']}")).to_have_count(1)
+            await expect(desk).to_have_count(1)
+            await expect(office.locator(".vo-news")).to_have_text("")
+            await expect(office.locator(".vo-sheet")).to_have_count(0)
+        # Доска прочитана целиком по своему времени, хотя соседняя менялась всё это время.
+        assert any(at >= 48 for at in reads[first:])
+
+        # Аренда действительно кончилась: об этом сказал сервер.
+        freed.append(True)
+        await office.locator("[data-vo-control=refresh]").click()
+        await expect(office.locator(".vo-news")).to_contain_text("«Долгая работа»: ")
+        await expect(desk).to_have_count(0)
+        assert not errors
+    finally:
+        await page.context.close()
+
+
+async def test_a_slow_inbox_holds_nobody_else(served, chromium):
+    gate, reads = asyncio.Event(), {"inbox": 0, "agents": 0}
+
+    async def inbox(route):
+        reads["inbox"] += 1
+        await gate.wait()
+        await route.fulfill(json={"etag": "e", "items": [], "next": None, "clarifications": [], "counts": {"undecided": 4},
+                                  "owners": {}, "sources": [], "projects": [], "sla": {}})
+
+    async def agents(route):
+        reads["agents"] += 1
+        await route.continue_()
+
+    routes = {re.compile(r"/console/api/inbox(?:\?|$)"): inbox, "**/console/api/agents": agents}
+    page, errors = await _open(chromium, served, 1280, {"inbox_error": False, "scope_board": True, "routes": routes})
+    try:
+        office = page.locator("#launcher .vo-office")
+        await expect(_station(office, "queue").locator("strong")).to_have_text("2")
+        await expect(office.locator(".vo-hall:not([aria-busy])")).to_have_count(1)
+        await expect(_station(office, "in")).to_have_attribute("data-state", "loading")
+        before = reads["agents"]
+        await office.locator("[data-vo-control=refresh]").click()
+        for _ in range(50):
+            if reads["agents"] > before:
+                break
+            await page.wait_for_timeout(100)
+        assert reads["agents"] > before
+        gate.set()
+        await expect(_station(office, "in").locator("strong")).to_have_text("4")
+        assert not errors
+    finally:
+        gate.set()
         await page.context.close()
 
 

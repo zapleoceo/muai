@@ -86,7 +86,8 @@ def _routes(count=len(NAMES), down=(), moves=None, twin=False):
         if moves is not None:
             items = [{**move(n, lead, {"agent": "pm"}, n), "kind": kind, "task_id": card, "offer_id": offer}
                      for n, (kind, card, offer) in enumerate(moves, 1)]
-        await route.fulfill(json={"generated_at": _iso(), "broker": [], "items": items, "handoffs": items})
+        await route.fulfill(json={"generated_at": _iso(), "broker": [], "items": items, "handoffs": items,
+                                  "transfers": [item for item in items if item["kind"] in ("handoff_accept", "offer_accepted")]})
 
     async def board(route):
         await route.fulfill(json={"generated_at": _iso(), "items": cards, "cursor": 0, "completed_count": 0,
@@ -274,6 +275,57 @@ async def test_only_the_live_signal_names_a_state_and_silence_shows_the_last_tra
         await page.context.close()
 
 
+async def test_quiet_office_still_shows_who_works_with_whom_and_whose_limit_is_out(served, chromium):
+    """Линия стоит на месте и в тихое время. С исчерпанным лимитом исполнитель не «свободен»."""
+    routes = _routes()
+    base = routes["**/console/api/agents"]
+
+    async def agents(route):
+        async def answer(json):
+            sessions = json["accounts"][0]["sessions"]
+            json["accounts"] = [
+                {"key": None, "windows": [{"window": "week", "percent_used": used, "resets_at": resets}], "sessions": [
+                    s for s in sessions if s["session_name"] in names]}
+                for used, resets, names in ((100, _iso(hours=-5), ("Duet-2",)), (100, _iso(hours=1), ("Duet-3",)),
+                                            (20, None, set(NAMES) - {"Duet-2", "Duet-3"}))]
+            await route.fulfill(json=json)
+        await base(type("Relay", (), {"fulfill": staticmethod(answer)}))
+
+    async def activity(route):
+        def move(n, card, source, target):
+            return {"id": f"event:{n}", "at": _iso(hours=20 + n), "kind": "handoff_accept", "label": "Передача принята", "room": "main",
+                    "task_id": card, "title": "Давняя работа", "offer_id": f"o-{n}", "source": source, "target": target}
+        duet, lead = {"agent": "claude-duet", "session": "Duet-1"}, {"agent": "claude", "session": "Claude-A"}
+        await route.fulfill(json={"generated_at": _iso(), "broker": [], "items": [], "handoffs": [], "transfers": [
+            move(1, "T-9", {"agent": "dot", "session": "DOT"}, {"agent": "otk"}),
+            move(2, "T-8", lead, {"agent": "codex", "session": "Codex-A"}),
+            move(3, "T-1", duet, lead)]})
+
+    routes |= {"**/console/api/agents": agents, "**/console/api/agents/activity": activity}
+    page, errors = await _open(chromium, served, 1280, {"inbox_error": False, "routes": routes})
+    try:
+        office = page.locator("#launcher .vo-office")
+
+        def person(name):
+            return office.locator(".vo-hall .vo-person").filter(
+                has=page.locator("b", has_text=re.compile(f"^{re.escape(name)}$")))
+
+        await expect(person("Duet-2")).to_have_attribute("data-state", "stuck")
+        await expect(person("Duet-2").locator(".vo-person-doing")).to_have_text(re.compile(r"лимит до \d\d\.\d\d, \d\d:\d\d"))
+        await expect(person("Duet-3")).to_have_attribute("data-state", "free")
+        # Claude-A взял текущую карточку у Duet-1, поэтому его прежняя передача Codex-A линией не стоит.
+        assert set(await office.locator(".vo-links path").evaluate_all("paths => paths.map(p => p.dataset.link)")) == {
+            'person:["claude","Claude-A"] person:["claude-duet","Duet-1"]', 'check person:["dot","DOT"]'}
+        await expect(office.locator(".vo-feed li")).to_have_count(3)
+        assert await office.locator(".vo-stage").evaluate("el => el.getAnimations({subtree:true}).length") == 0
+        await browser.shot(page, "virtual-office-links-1280")
+        await person("Claude-A").click()
+        await expect(office.locator("#vo-dept-detail dt:text-is('Задачу передал') + dd")).to_contain_text("Duet-1")
+        assert not errors
+    finally:
+        await page.context.close()
+
+
 async def test_missing_portrait_is_asked_once_and_leaves_a_fallback(served, chromium):
     asked = []
 
@@ -329,7 +381,10 @@ async def test_only_an_acceptance_with_the_same_offer_id_is_a_handoff(served, ch
     try:
         office = page.locator("#launcher .vo-office")
         # Журнал уже на экране: отсутствие передач ниже — это ответ, а не ожидание.
-        await expect(office.locator(".vo-feed").get_by_text(re.compile("^Claude-A .+ Координации$"))).to_have_count(len(moves))
+        # В «Передачах» только состоявшиеся: предложения и вопросы туда не попадают.
+        done = sum(kind in ("handoff_accept", "offer_accepted") for kind, _, _ in moves)
+        await expect(office.locator(".vo-feed-info")).to_have_text("" if done else "За неделю передач не было.")
+        await expect(office.locator(".vo-feed").get_by_text("Claude-A передал задачу Координации")).to_have_count(done)
         await office.locator(".vo-person", has_text="Claude-A").click()
         panel = office.locator("#vo-dept-detail")
         await expect(panel.locator("h4")).to_have_text("Claude-A")
@@ -604,9 +659,9 @@ async def test_first_load_is_a_calm_blank_and_stations_name_real_work(served, ch
         await expect(lead).to_contain_text("Claude-A")
         await expect(finance).to_contain_text("проверил деньги 4 мин назад")
         await expect(finance.locator(".portrait")).to_have_attribute("data-portrait", "face-gemini")
-        await expect(office.locator(".vo-feed li")).to_have_count(2)
-        await expect(office.locator(".vo-feed")).to_contain_text("Claude-A рассказал о ходе работы")
-        await expect(office.locator(".vo-feed")).not_to_contain_text("claude_technical_name")
+        # Отчёт о ходе работы — не передача.
+        await expect(office.locator(".vo-feed li")).to_have_count(0)
+        await expect(office.locator(".vo-feed-info")).to_have_text("За неделю передач не было.")
         assert not errors
     finally:
         gate.set()

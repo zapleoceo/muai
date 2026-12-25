@@ -1,5 +1,5 @@
 /** Кто сейчас в Офисе: сессии и карточки в одной строке на участника. Чистые функции, время приходит параметром. */
-import { lasting, utcMs } from "../format.js";
+import { lasting, utcMs, when } from "../format.js";
 import { executorName } from "../ui.js";
 import { ownFace } from "../portraits.js";
 import { accountView } from "../views/agent-accounts.js";
@@ -76,7 +76,7 @@ function sessionsOf(agents) {
 
 /** Держателя называет только доска: его регистрация, иначе точная пара «агент + сессия».
  * Карточки участников из сводки не учитываются: сводка могла устареть после передачи. */
-function holdings(board, rows, now) {
+function holdings(board, rows) {
   const byReference = new Map(), byName = new Map(), held = new Map(), loose = new Map();
   for (const row of rows) {
     const r = row.registration;
@@ -88,7 +88,7 @@ function holdings(board, rows, now) {
     else if (alive) known.id = undefined;
   }
   for (const item of openCards(board)) {
-    if (!leased(item, now)) continue;
+    if (!leased(item)) continue;
     const {reference, session} = item.holder, name = identity(item.holder);
     // Без имени сессии чужую регистрацию того же агента от своей не отличить.
     const id = byReference.get(reference) ?? (reference && !session ? undefined : byName.get(name)?.id);
@@ -97,6 +97,22 @@ function holdings(board, rows, now) {
     cards.push(cardView(item));
   }
   return {held, loose};
+}
+
+/** Исчерпанный лимит и время последнего сброса. Прошедший сброс лимитом уже не считается. */
+function spentOf(windows, now) {
+  const full = windows.filter(w => w.percent_used >= 100 && (utcMs(w.resets_at) ?? Infinity) > now);
+  if (!full.length) return null;
+  const last = full.map(w => utcMs(w.resets_at)).filter(at => at !== null).sort((a, b) => b - a)[0];
+  return last ? "лимит до " + when(new Date(last).toISOString()) : "лимит исчерпан";
+}
+
+/** С кем участник связан работой: от кого взял текущую карточку, иначе кому последнему передал. */
+export function linkOf(person, transfers) {
+  const me = identity(person.actor), card = person.cards.length ? mainCard(person.cards) : null;
+  const took = card && transfers.find(t => t.room === card.room && t.task_id === card.id && identity(t.target) === me);
+  const event = took || transfers.find(t => identity(t.source) === me);
+  return event ? {event, took:Boolean(took), other:took ? event.source : event.target} : null;
 }
 
 function lastEvent(events, actor) {
@@ -112,7 +128,7 @@ function lastEvent(events, actor) {
 export function officePeople({board, agents, overview}, {now, sources, events}) {
   const sessions = sessionsOf(agents);
   const rows = latest(workers({people:overview?.executors, registrations:overview?.registrations}));
-  const {held, loose} = holdings(board, rows, now), onBoard = keysOf(board);
+  const {held, loose} = holdings(board, rows), onBoard = keysOf(board);
   const people = [];
   for (const {id, registration:r, person:e, label} of rows) {
     const cards = held.get(id) ?? [], session = sessions.get(r?.reference);
@@ -143,7 +159,8 @@ export function officePeople({board, agents, overview}, {now, sources, events}) 
       limit?.percent_used >= LOW_LIMIT && "лимит использован на " + Math.round(limit.percent_used) + "%",
     ].filter(Boolean);
     const known = {board:Boolean(board), agents:Boolean(agents), overview:Boolean(overview)};
-    return {...p, known, ...stateOf({...p, sources}), zone:zoneOf(p.actor) ?? "dev", last, problems, limit};
+    const shown = stateOf({...p, sources}), spent = shown.word === "свободен" && ["free", "stuck"].includes(shown.state) ? spentOf(p.windows, now) : null;
+    return {...p, known, ...shown, ...spent && {state:"stuck", word:spent}, spent, zone:zoneOf(p.actor) ?? "dev", last, problems, limit};
   }
   return people.sort((a, b) => a.name.localeCompare(b.name, "ru") || a.id.localeCompare(b.id));
 }

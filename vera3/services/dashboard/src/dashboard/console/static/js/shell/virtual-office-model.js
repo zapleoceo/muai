@@ -79,7 +79,9 @@ export function moveTracker() {
   };
 }
 
-export const leased = (item, now) => Boolean(held(item)) && (utcMs(item.holder.lease_until) ?? 0) > now;
+/** Держателя называет сервер: у истёкшей аренды он отдаёт карточку без него. Срок аренды по часам браузера не сверяется:
+ * её продление событием доски не считается, и живая карточка казалась бы брошенной. */
+export const leased = item => Boolean(held(item));
 
 const STAGE_OF_GROUP = {me:"asks", work:"work", stuck:"stuck", done:"done"};
 export function cardView(item) {
@@ -95,15 +97,15 @@ export const stationOf = actor => AT[zoneOf(actor)] ?? null;
 export const seatOf = actor => stationOf(actor) ?? "person:" + identity(actor);
 
 /** Где карточка сейчас, только по доске: сдана на проверку, принята, у держателя или ни у кого. */
-export function placeOf(item, now) {
+export function placeOf(item) {
   if (["done","cancelled"].includes(item.state)) return null;
   if (item.review) return item.review === "passed" ? "release" : "check";
-  return leased(item, now) ? seatOf(item.holder) : "queue";
+  return leased(item) ? seatOf(item.holder) : "queue";
 }
 
-export function placesOf(board, now) {
+export function placesOf(board) {
   return new Map((board?.items ?? []).flatMap(i => {
-    const place = placeOf(i, now);
+    const place = placeOf(i);
     // Аренда без имени сессии: одного держателя от другого отличает только номер регистрации.
     const who = i.holder?.session ? null : i.holder?.reference ?? null;
     return place ? [[cardKey(i.room, i.task_id), {place, who, title:i.title || i.task_id, room:i.room, id:i.task_id}]] : [];
@@ -111,8 +113,8 @@ export function placesOf(board, now) {
 }
 
 /** Карточки участка. Сторож показывает все проблемные, поэтому они видны и у него, и на своём месте. */
-export function cardsAt(board, place, now) {
-  const here = place === "watch" ? i => statusOf(i).group === "stuck" : i => placeOf(i, now) === place;
+export function cardsAt(board, place) {
+  const here = place === "watch" ? i => statusOf(i).group === "stuck" : i => placeOf(i) === place;
   return openCards(board).filter(here).map(cardView);
 }
 

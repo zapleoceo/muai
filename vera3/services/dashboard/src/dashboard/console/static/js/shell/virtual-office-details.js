@@ -61,6 +61,7 @@ export function doingOf(person, now, nameOf) {
   if (person.cards.length) return brief(mainCard(person.cards).title);
   if (!person.known.board) return "Карточки: " + UNKNOWN;
   if (person.busy) return "Карточка на доске не найдена";
+  if (person.spent) return joined("Карточек нет", person.spent);
   return joined("Карточек нет", now && traceOf(person, now, nameOf));
 }
 
@@ -88,7 +89,7 @@ function movesFact(sent, got) {
 }
 
 /** Факты участника для правой панели. events — передачи за час, null — журнал неизвестен. */
-export function personFacts(person, {now, events, nameOf = actorLabel}) {
+export function personFacts(person, {now, events, link, nameOf = actorLabel}) {
   const {sent, got} = exchanged(events ?? [], person.actor, now), main = person.cards.length && mainCard(person.cards);
   return [
     ["Сейчас", main ? main.title || main.id : doingOf(person)],
@@ -100,6 +101,7 @@ export function personFacts(person, {now, events, nameOf = actorLabel}) {
     ["Связь", !person.known.overview ? UNKNOWN : person.alive === null ? "сессия не найдена в реестре"
       : joined(person.word, "последнее обращение " + time(person.seenAt))],
     !events ? ["Передачи за час", UNKNOWN] : movesFact(sent, got),
+    link ? [link.took ? "Задачу передал" : "Последним передал", joined(nameOf(link.other), brief(link.event.title), time(utcMs(link.event.at)))] : null,
     person.limit ? ["Лимит аккаунта", h("span", {}, h("progress", {max:100, value:Math.round(person.limit.percent_used)}),
       ` ${person.limit.window}: использовано ${Math.round(person.limit.percent_used)}%`)] : null,
     person.done7d != null ? ["Закрыто за 7 дней", String(person.done7d)] : null,
