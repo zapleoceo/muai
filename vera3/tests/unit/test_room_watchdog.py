@@ -7,6 +7,7 @@ import pytest
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskRow, WatchdogStateRow
 from vera_shared.room import messages, task_progress, tasks, watchdog
+from vera_shared.room.privacy import reading_as
 from vera_shared.room.tasks import StaleLease
 from vera_shared.room.watchdog_rules import MIN_LEASE, lease_length
 from vera_shared.timeutil import utc_naive_now
@@ -86,7 +87,7 @@ async def test_overdue_checkpoint_notifies_once_per_checkpoint(sqlite_db):
                                  result="старт", next_checkpoint_seconds=120)
     await tasks.update(room="main", task_id="C1", agent="claude", fencing_token=1,
                        extend_seconds=3600)
-    late = utc_naive_now() + timedelta(minutes=10)
+    late = utc_naive_now() + timedelta(minutes=13)
     assert (await watchdog.run_once(late))["actions"] == [("main", "C1", "watchdog_action")]
     assert (await watchdog.run_once(late + timedelta(minutes=1)))["actions"] == []
     items, _ = await messages.inbox(agent="claude", room="main", consumer="default",
@@ -96,7 +97,7 @@ async def test_overdue_checkpoint_notifies_once_per_checkpoint(sqlite_db):
     # новый прогресс и новая просроченная точка — новое уведомление
     await task_progress.progress(room="main", task_id="C1", agent="claude", fencing_token=1,
                                  result="ещё", next_checkpoint_seconds=60)
-    again = await watchdog.run_once(utc_naive_now() + timedelta(minutes=10))
+    again = await watchdog.run_once(utc_naive_now() + timedelta(minutes=12))
     assert again["actions"] == [("main", "C1", "watchdog_action")]
 
 
@@ -194,16 +195,16 @@ async def test_an_expired_task_is_reopened(sqlite_db):
 async def test_missing_checkpoint_heartbeat_and_ack_do_not_mask_silence(sqlite_db):
     await tasks.claim(room="main", task_id="idle", agent="dot", session="DOT", lease_seconds=3600)
     start = utc_naive_now()
-    assert not (await watchdog.run_once(start + timedelta(minutes=14)))["actions"]
-    await watchdog.run_once(start + timedelta(minutes=15))
+    assert not (await watchdog.run_once(start + timedelta(minutes=24)))["actions"]
+    await watchdog.run_once(start + timedelta(minutes=25))
     [ping] = await messages.history(room="main", task_id="idle", limit=10)
     assert ping["to"] == "dot" and "DOT" in ping["body"]
     await messages.post_message(room="main", task_id="idle", from_agent="dot", from_session="DOT",
                                 message_id="ack", status="ack", in_reply_to=ping["message_id"], body="ok")
     await tasks.update(room="main", task_id="idle", agent="dot", fencing_token=1, extend_seconds=3600)
-    assert not (await watchdog.run_once(start + timedelta(minutes=29)))["actions"]
-    await watchdog.run_once(start + timedelta(minutes=30))
-    assert not (await watchdog.run_once(start + timedelta(minutes=46)))["actions"]
+    assert not (await watchdog.run_once(start + timedelta(minutes=39)))["actions"]
+    await watchdog.run_once(start + timedelta(minutes=40))
+    assert not (await watchdog.run_once(start + timedelta(minutes=56)))["actions"]
     help_items, _ = await messages.inbox(agent="claude", room="main", consumer="test", limit=10)
     assert [(m["task_id"], m["from"], m["to"], m["status"]) for m in help_items if m["from"] == "watchdog"] == [
         ("idle", "watchdog", None, "request")]
@@ -215,11 +216,11 @@ async def test_missing_checkpoint_heartbeat_and_ack_do_not_mask_silence(sqlite_d
 async def test_progress_and_new_checkpoint_cancel_pending_escalation(sqlite_db):
     await tasks.claim(room="main", task_id="moving", agent="claude", lease_seconds=3600)
     start = utc_naive_now()
-    await watchdog.run_once(start + timedelta(minutes=16))
+    await watchdog.run_once(start + timedelta(minutes=26))
     await task_progress.progress(room="main", task_id="moving", agent="claude", fencing_token=1,
-                                 result="result", next_checkpoint_seconds=3000)
-    assert not (await watchdog.run_once(start + timedelta(minutes=34)))["actions"]
-    await watchdog.run_once(start + timedelta(minutes=51))
+                                 result="result", next_checkpoint_seconds=2700)
+    assert not (await watchdog.run_once(start + timedelta(minutes=44)))["actions"]
+    await watchdog.run_once(start + timedelta(minutes=56))
     rows = await messages.history(room="main", task_id="moving", limit=10)
     assert [m["to"] for m in rows] == ["claude", "claude"]
 
@@ -244,7 +245,7 @@ async def test_expired_lease_broadcast_once_then_fresh_claim(sqlite_db):
     assert notice["to"] is None and "PM" in notice["body"]
     await set_row("lost", lease_until=now - timedelta(seconds=1))
     await tasks.claim(room="main", task_id="lost", agent="codex", lease_seconds=3600)
-    await watchdog.run_once(now + timedelta(minutes=18))
+    await watchdog.run_once(now + timedelta(minutes=27))
     notices = await messages.history(room="main", task_id="lost", limit=10)
     assert [m["to"] for m in notices] == [None, "codex"]
 
@@ -260,3 +261,98 @@ async def test_recovered_row_is_not_a_watchdog_candidate(sqlite_db):
                            residual_risk_ack=True, run_ref="r")
     assert (await watchdog.run_once(utc_naive_now() + timedelta(hours=5)))["actions"] == []
     assert (await row_of("W9")).status == "in_progress"
+
+
+async def held(task_id: str, session: str, agent: str = "claude", lease: int = 14_400, **fields) -> None:
+    await tasks.claim(room="main", task_id=task_id, agent=agent, session=session, lease_seconds=lease)
+    if fields:
+        await set_row(task_id, **fields)
+
+
+async def sent() -> list[dict]:
+    return sorted(await messages.history(room="main", limit=50), key=lambda m: m["id"])
+
+
+async def test_one_session_gets_one_message_with_all_its_cards(sqlite_db):
+    for key in ("a1", "a2", "a3"):
+        await held(key, "Panel")
+    await held("b1", "Office")
+    await held("c1", "Panel", agent="codex")
+    late = utc_naive_now() + timedelta(minutes=26)
+    out = await watchdog.run_once(late)
+    assert sorted(out["actions"]) == [("main", key, "watchdog_action") for key in ("a1", "a2", "a3", "b1", "c1")]
+    texts = {(m["to"], m["task_id"]): m["body"] for m in await sent()}
+    assert set(texts) == {("claude", "a1"), ("claude", "b1"), ("codex", "c1")}
+    listed = texts["claude", "a1"]
+    assert "Panel" in listed and all(f"- {key}: 11 мин назад" in listed for key in ("a1", "a2", "a3"))
+    assert "b1" not in listed and "c1" not in listed
+    assert "Office" in texts["claude", "b1"] and "(b1)" in texts["claude", "b1"]
+    for key in ("a1", "a2", "a3", "b1", "c1"):
+        assert (await kinds(key)).count("watchdog_action") == 1
+    assert (await watchdog.run_once(late + timedelta(minutes=1)))["actions"] == []
+    assert len(await sent()) == 3
+
+
+async def test_reminder_waits_ten_minutes_after_the_deadline(sqlite_db):
+    now = utc_naive_now()
+    await held("t", "Panel", next_checkpoint_at=now + timedelta(minutes=5))
+    assert (await watchdog.run_once(now + timedelta(minutes=14)))["actions"] == []
+    assert (await watchdog.run_once(now + timedelta(minutes=15)))["actions"] == [("main", "t", "watchdog_action")]
+
+
+async def test_failed_reminder_of_one_session_is_repeated_and_does_not_stop_others(sqlite_db, monkeypatch):
+    for key, session in (("a1", "Panel"), ("a2", "Panel"), ("b1", "Office")):
+        await held(key, session)
+    send, late = watchdog.add_message, utc_naive_now() + timedelta(minutes=26)
+
+    async def fail(s, **message):
+        if "Panel" in message["body"]:
+            raise RuntimeError("no luck")
+        return await send(s, **message)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(watchdog, "add_message", fail)
+        out = await watchdog.run_once(late)
+    assert out["actions"] == [("main", "b1", "watchdog_action")] and "no luck" in out["error"]
+    assert "watchdog_action" not in await kinds("a1") + await kinds("a2")
+    out = await watchdog.run_once(late + timedelta(minutes=1))
+    assert [key for _, key, _ in out["actions"]] == ["a1", "a2"] and out["error"] is None
+    assert [m["task_id"] for m in await sent()] == ["b1", "a1"]
+
+
+async def test_card_changed_before_the_message_leaves_the_list(sqlite_db, monkeypatch):
+    for key in ("a1", "a2"):
+        await held(key, "Panel")
+    late, remind = utc_naive_now() + timedelta(minutes=26), watchdog._remind_sessions
+
+    async def after_progress(reminders, now):
+        await task_progress.progress(room="main", task_id="a1", agent="claude", fencing_token=1, result="готово")
+        await remind(reminders, now)
+        return await remind(reminders, now)  # второй сторож с тем же списком
+
+    monkeypatch.setattr(watchdog, "_remind_sessions", after_progress)
+    assert (await watchdog.run_once(late))["actions"] == []
+    [only] = await sent()
+    assert only["task_id"] == "a2" and "a1" not in only["body"]
+
+
+async def test_list_with_a_personal_card_is_hidden_like_the_card(sqlite_db):
+    await held("a1", "DOT", agent="dot")
+    await held("z-private", "DOT", agent="dot", personal=True)
+    await watchdog.run_once(utc_naive_now() + timedelta(minutes=26))
+    with reading_as(False):
+        assert await sent() == []
+    [only] = await sent()
+    assert only["task_id"] == "z-private" and "a1" in only["body"]
+
+
+async def test_lease_end_is_not_moved_by_the_reminder_margin(sqlite_db):
+    now = utc_naive_now()
+    await held("t", "Panel", lease=1200)
+    until = (await row_of("t")).lease_until
+    assert (await watchdog.run_once(until - timedelta(seconds=1)))["actions"] == []
+    assert (await watchdog.run_once(until + timedelta(seconds=1)))["actions"] == [("main", "t", "lease_expired")]
+    assert (await row_of("t")).lease_until == until
+    assert (await watchdog.run_once(now + timedelta(minutes=39)))["actions"] == []
+    assert (await watchdog.run_once(now + timedelta(minutes=41)))["actions"] == [("main", "t", "watchdog_action")]
+    assert (await row_of("t")).status == "open"

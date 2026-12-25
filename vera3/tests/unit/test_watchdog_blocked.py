@@ -74,7 +74,7 @@ async def test_pauses_waits_work_and_backlog(sqlite_db):
             assert row.next_checkpoint_at == now + timedelta(hours=2)
 
 
-async def test_direct_release_and_rollback(sqlite_db, monkeypatch):
+async def test_direct_release_and_rollback(sqlite_db, monkeypatch, caplog):
     await tasks.claim(room="main", task_id="r", agent="claude", lease_seconds=3600)
     await tasks.release(room="main", task_id="r", agent="claude", fencing_token=1, status="blocked")
     late = utc_naive_now() + timedelta(minutes=3)
@@ -84,10 +84,46 @@ async def test_direct_release_and_rollback(sqlite_db, monkeypatch):
 
     with monkeypatch.context() as patch:
         patch.setattr(wd, "add_message", fail)
-        with pytest.raises(RuntimeError, match="rollback"):
-            await wd.dispatch_blocked(late)
+        assert await wd.dispatch_blocked(late) == []
+    assert "main/r" in caplog.text and "rollback" in caplog.text
     async with get_session() as db:
         row = await db.get(RoomTaskRow, ("main", "r"))
         assert row.responsible is None and row.next_checkpoint_at is None
     assert await wd.dispatch_blocked(late) == ["r"]
     assert not await wd.dispatch_blocked(late + timedelta(minutes=30))
+
+
+async def test_a_new_episode_without_a_block_event_gets_its_own_signal(sqlite_db):
+    """The status came back to blocked with no event and under the same fence: a second message, not a duplicate key."""
+    await _block("b")
+    late = utc_naive_now() + timedelta(seconds=61)
+    assert await wd.dispatch_blocked(late) == ["b"]
+    for _ in range(3):
+        await _state("b", "unblocked")
+        async with get_session() as db:
+            (await db.get(RoomTaskRow, ("main", "b"))).status = "blocked"
+        assert await wd.dispatch_blocked(late) == ["b"]
+        assert await wd.dispatch_blocked(late) == []
+    async with get_session() as db:
+        found = list(await db.scalars(select(RoomMessageRow.message_id)))
+        assert len(found) == len(set(found)) == 4
+        assert (await db.get(RoomTaskRow, ("main", "b"))).fencing_token == 1
+
+
+@pytest.mark.parametrize("minutes", [1.5, 30])
+async def test_one_failed_card_does_not_stop_the_pass(sqlite_db, monkeypatch, caplog, minutes):
+    for key in ("a", "b", "c"):
+        await _block(key)
+    send = wd.add_message
+
+    async def fail(db, **message):
+        if message["task_id"] == "a":
+            raise RuntimeError("no luck")
+        return await send(db, **message)
+
+    late = utc_naive_now() + timedelta(minutes=minutes)
+    with monkeypatch.context() as patch:
+        patch.setattr(wd, "add_message", fail)
+        assert await wd.dispatch_blocked(late) + await wd.dispatch_blocked(late) == ["b", "c"]
+    assert "main/a" in caplog.text and "no luck" in caplog.text
+    assert await wd.dispatch_blocked(late) == ["a"]

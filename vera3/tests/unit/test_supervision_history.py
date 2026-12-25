@@ -93,6 +93,64 @@ async def test_random_histories_give_the_same_decisions(sqlite_db, monkeypatch, 
     assert made["messages"]
 
 
+SHORT = [
+    *((kind, None) for kind in (
+        "claimed", "resumed", "unblocked", "handoff_accept", "progress", "blocked", "answered", "review", "waiting",
+        "question", "ack_answer", "handoff_offer", "rebind", "lease_expired", "heartbeat", "qa_running", "qa_passed",
+        "qa_rejected", "qa_deployed")),
+    ("released", {"status": "open"}), ("released", {"status": "blocked"}),
+    ("qa_submitted", {"sha": SHA, "run": 1}), ("qa_submitted", {"sha": OLD_SHA, "run": 2}),
+    ("qa_fallback", {"manual": True, "sha": SHA}), ("qa_fallback", {"manual": False, "sha": SHA}),
+    ("ci_failed", {"sha": SHA}), ("ci_failed", {"sha": OLD_SHA}),
+    *(("watchdog_action", {"action": action, "checked_at": ago(1).isoformat()}) for action in (
+        "pm_followup", "blocked_dispatch", "checkpoint", "escalate", "owner_question_review", "note"))]
+EPISODE = [one for one in SHORT if one[0] in ("claimed", "resumed", "unblocked", "blocked", "released", "heartbeat")
+           or (one[1] or {}).get("action") in ("pm_followup", "blocked_dispatch", "note")]
+
+
+async def _histories(symbols, length) -> list:
+    """A card for every order of `length` events."""
+    rows = []
+    for number, history in enumerate(itertools.product(symbols, repeat=length)):
+        key = f"h{number}"
+        rows += [card(key, status="blocked"), *(
+            event(key, kind, 100 - 10 * step, data, WORKER if kind == "ci_failed" else "claude")
+            for step, (kind, data) in enumerate(history))]
+    await store(rows)
+    return [row for row in rows if hasattr(row, "status")]
+
+
+async def _read(monkeypatch, read) -> tuple:
+    async with engine_mod.get_session() as db:
+        short = await read(db)
+        with monkeypatch.context() as patch:
+            read_whole_history(patch)
+            return short, await read(db)
+
+
+@pytest.mark.parametrize("engine", [False, True])
+async def test_every_pair_of_events_gives_the_same_signals(sqlite_db, monkeypatch, engine) -> None:
+    monkeypatch.setattr(pm.pm_review_wait, "engine_on", lambda: engine)
+    keys = [row.task_id for row in await _histories(SHORT, 2)]
+    short, whole = await _read(monkeypatch, lambda db: pm._signals(db, "main", keys))
+    assert short == whole and len(whole) > 900
+
+
+async def test_every_three_events_give_the_same_episode(sqlite_db, monkeypatch) -> None:
+    """Which block or restart opened the episode, not only whether there is one."""
+    rows = await _histories(EPISODE, 3)
+    short, whole = await _read(monkeypatch, lambda db: wd._episodes(db, rows))
+    assert short == whole and len({at for _, at in whole.values()}) == 4
+
+
+async def test_the_first_block_after_the_last_restart_opens_the_episode(sqlite_db) -> None:
+    rows = [card("t", status="blocked"), event("t", "blocked", 90), event("t", "resumed", 80), event("t", "blocked", 70),
+            event("t", "blocked", 60), event("t", "released", 50, {"status": "blocked"})]
+    await store(rows)
+    async with engine_mod.get_session() as db:
+        assert await wd._episodes(db, rows[:1]) == {"t": (3, ago(70))}
+
+
 async def test_skipped_cards_are_never_due() -> None:
     """Whatever the history says, `_due` agrees that the card may be left alone."""
     past, ahead = ago(30), NOW + timedelta(minutes=30)
