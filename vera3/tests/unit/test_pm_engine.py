@@ -647,7 +647,8 @@ async def test_a_started_brief_stands_while_off_and_is_finished_in_drain(broker,
     await worker.tick(schedule=False)  # the turn is stored and accepted by the Broker
     monkeypatch.setenv("PM_ENGINE", "off")
     await worker.tick(schedule=False)
-    assert (await store.rows())[0]["state"] == "running" and await shown() == [("c", "queued", "Готовится ТЗ PM")]
+    assert (await store.rows())[0]["state"] == "running"
+    assert await shown() == [("c", "queued", "PM выключен, ТЗ ждёт в очереди")]
     monkeypatch.setenv("PM_ENGINE", "drain")
     assert (await drive())["state"] == "done" and len(broker.bodies) == 1
     async with get_session() as db:
