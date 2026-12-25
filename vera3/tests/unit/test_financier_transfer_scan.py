@@ -71,7 +71,7 @@ async def test_the_scan_gives_the_same_pairs_as_the_whole_journal(queue, monkeyp
          str(dice.choice((-1, 1)) * dice.randint(1, 9)), dice.choice(("USD", "UAH"))) for i in range(1, 401)])
     everything = {}
     while page := await deps_ledger.transactions(CTX.refs, after_id=max(everything, default=0), limit=200):
-        everything |= {tx["id"]: as_tx(explain_rules, tx) for tx in page}
+        everything |= {tx["id"]: as_tx(tx) for tx in page}
     mutual = explain_rules.transfer_pairs(everything.values())
     whole = {one: other for one, other in mutual.items()
              if abs(everything[one].at - everything[other].at) <= explain_rules.CLOSE}

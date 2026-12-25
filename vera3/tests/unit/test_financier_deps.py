@@ -3,7 +3,7 @@ from datetime import timedelta
 from decimal import Decimal
 
 import pytest
-from dashboard.console.financier import deps, deps_io, deps_ledger, deps_plan
+from dashboard.console.financier import deps, deps_io, deps_ledger, deps_plan, suggestions
 from financier_support import (
     F5_DDL,
     NOW,
@@ -12,6 +12,7 @@ from financier_support import (
     TODAY,
     FakeF7,
     Rule,
+    create_tables,
     ddl,
     fake_f5,
     install,
@@ -67,18 +68,22 @@ async def test_plan_through_f7_and_explanation_through_f5(sqlite_db, monkeypatch
 
 async def test_inbox_reads_by_cursor(sqlite_db):
     await seed_ledger(sqlite_db)
+    await create_tables()
     await sql(sqlite_db, "INSERT INTO inbox_items (id, source_kind, source_ref, status, reaction, tx_id, steps) VALUES"
                          " (1, 'transaction', 'tx:1', 'decided', 'to_finance', 1, '[]'),"
                          " (2, 'event', 'e:2', 'decided', 'assign', NULL, '[]'),"
                          " (3, 'transaction', 'tx:2', 'decided', 'to_finance', 2, '[]')")
     assert [i["id"] for i in await deps_io.finance_inbox()] == [1, 3]
-    assert [i["id"] for i in await deps_io.finance_inbox(after_id=1)] == [3]
     assert await deps_io.inbox_count() == 2
+    await suggestions.remember("inbox:1", "x", "done")
+    assert [i["id"] for i in await deps_io.finance_inbox(after_id=1)] == [3]
+    assert await deps_io.inbox_count() == 1
 
 
 async def test_project_mail_excluded_from_receipts_and_inbox(sqlite_db, monkeypatch):
     monkeypatch.setenv("VERANDA_PAYMENT_MAILBOX", "payments+1@example.invalid")
     await seed_ledger(sqlite_db)
+    await create_tables()
     await sql(sqlite_db, "UPDATE events SET source='gmail', account='other', metadata=:meta WHERE id=77",
               {"meta": '{"to":"Payments <PAYMENTS+1@example.invalid>"}'})
     await sql(sqlite_db, "INSERT INTO fin_tx_links VALUES (1, 77, 'receipt', 1, 'owner')")

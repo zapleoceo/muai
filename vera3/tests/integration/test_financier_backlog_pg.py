@@ -30,11 +30,13 @@ CREATE TABLE fin_transactions (id bigint PRIMARY KEY, account_id bigint, op_type
   status text, explained_by text, explanation text, explained_at timestamp);
 CREATE TABLE events (id bigint PRIMARY KEY, triage_status text, source text, account text, metadata jsonb);
 CREATE TABLE event_money (id bigint PRIMARY KEY, event_id bigint, amount numeric(20, 2), currency varchar(8),
-  created_at timestamp);
+  created_at timestamp, occurred_at timestamp DEFAULT '2026-01-05');
 CREATE TABLE fin_tx_links (tx_id bigint, event_id bigint, kind text);
 CREATE TABLE fin_explanations (tx_id bigint PRIMARY KEY, explained_at timestamp);
 CREATE TABLE fin_explain_rules (id bigint PRIMARY KEY, pattern text, archived boolean DEFAULT false, created_at timestamp,
   explanation text DEFAULT 'Магазин', direction text, currency text);
+CREATE TABLE fin_plan_items (id bigint PRIMARY KEY, tx_id bigint);
+CREATE TABLE fin_auto_journal (tx_id bigint, rule text, action text, at timestamp);
 INSERT INTO fin_accounts VALUES (1, 'mono:mine'), (2, 'mono:other');
 INSERT INTO events VALUES (7, 'done', 'telegram', 'me', '{}');
 INSERT INTO fin_transactions SELECT n, CASE WHEN n = 9 THEN 2 ELSE 1 END, CASE WHEN n < 3 THEN 'card' ELSE 'statement' END, '2026-01-05 09:00+00',

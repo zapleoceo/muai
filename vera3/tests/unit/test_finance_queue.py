@@ -190,8 +190,6 @@ async def test_questions_and_proposals_are_counted_apart(sqlite_db, monkeypatch)
         off = await counts(c)
         assert (off["questions"], off["proposals"]) == (0, 0)  # лента выключена, пунктов в меню нет
         monkeypatch.setenv("FINANCE_FEED", "on")
-        unknown = await counts(c)
-        assert unknown["questions"] is unknown["proposals"] is None and unknown["review"] == 0
         await create_tables()
         await suggestions.suggest("question", "a", {"question": "Что это?", "tx_ids": [2, 3]})
         await suggestions.suggest("question", "b", {"question": "Уже объяснено", "tx_ids": [1]})

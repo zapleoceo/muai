@@ -19,7 +19,7 @@ from dashboard.console.financier import (
     suggestions,
 )
 from dashboard.console.studio_team import repo
-from financier_support import NOW, create_tables, ddl, install, sql
+from financier_support import NOW, PLAN_DDL, create_tables, ddl, install, sql
 from test_financier_events import _body, _seed
 from test_financier_passes import CTX, _sim
 from vera_shared.finance import explain_repo, explain_rules
@@ -409,6 +409,7 @@ async def test_live_rule_counts_as_explained_until_it_is_removed(queue):
 async def test_tired_event_returns_only_with_the_switch_and_on_free_keys(sqlite_db, monkeypatch, clock, switch):
     monkeypatch.setenv("FINANCIER_BACKLOG", switch)
     await _seed(sqlite_db)
+    await ddl(sqlite_db, F5 + PLAN_DDL)
     await create_tables()
     for statement in COLUMNS:
         if "fin_transactions" in statement:
