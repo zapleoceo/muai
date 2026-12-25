@@ -3,7 +3,15 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
-from dashboard.console.inbox import doubts, handover, jobs, limits, mark_read_gate, rapid, repo
+from dashboard.console.inbox import (
+    doubts,
+    handover,
+    jobs,
+    limits,
+    mark_read_gate,
+    rapid,
+    repo,
+)
 from dashboard.console.studio_team import state as st
 from test_inbox_one_triage import card, incoming, run, said
 from test_inbox_recovery import lease
