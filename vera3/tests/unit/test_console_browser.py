@@ -68,7 +68,7 @@ STUDIO = {
 }
 STUDIO_SECTIONS = {
     "broker": ["usage", "pool", "models", "assignment", "broker-requests", "broker-subscriptions"],
-    "vera": ["sources", "processing", "hub", "hublog", "connected"],
+    "vera": ["sources", "processing", "hublog", "connected"],
     "team": ["agents-live", "schedule", "approvals", "access", "policy", "log"],
 }
 OFFICE_SECTIONS = ["inbox", "tasks", "connectors", "office-journal"]
@@ -959,8 +959,8 @@ async def test_hash_opens_the_matching_app_section_or_task(served, chromium):
     card = page.locator("[data-card='task:main:T-held']")
     await card.get_by_text("Какой домен?").first.wait_for()
     assert await window(page, "office").is_visible()
-    await page.evaluate("location.hash = 'hub'")
-    await window(page, "vera").get_by_role("heading", name="Хаб MCP").wait_for()
+    await page.evaluate("location.hash = 'hub'")  # старая закладка хаба открывает «Коннекторы»
+    await window(page, "office").get_by_role("heading", name="Серверы хаба MCP").wait_for()
     assert await window(page, "office").is_visible()
 
     phone, phone_problems = await open_console(chromium, served, 375, "#settings")
@@ -1617,31 +1617,33 @@ async def test_broker_and_vera_data(served, chromium, monkeypatch, width):
                 await content.get_by_text("Нужен повторный вход", exact=True).wait_for()
             if section == "hublog":
                 await content.get_by_text("Вызовов через хаб ещё не было", exact=False).wait_for()
-            if section == "hub":
-                await content.get_by_role("heading", name="Включённые", exact=True).wait_for()
-                await content.get_by_role("heading", name="Требуют настройки", exact=True).wait_for()
-                await content.get_by_role("heading", name="Выключенные", exact=True).wait_for()
-                assert not await content.get_by_text("Archived Step", exact=True).count()
-                await content.get_by_role("button", name="Добавить коннектор").click()
-                await page.get_by_text("Новый сервер", exact=True).wait_for()
-                await page.get_by_role("button", name="Отмена", exact=True).click()
-                await content.get_by_role("button", name="Добавить категорию").click()
-                await page.get_by_text("Новая категория", exact=True).wait_for()
-                await page.get_by_role("button", name="Отмена", exact=True).click()
-                assert await content.get_by_role("button", name="Проверить сейчас").count() == 1
-                row = content.locator(".record").filter(has_text="Endpoint Off")
-                await row.get_by_text("Не активен", exact=True).wait_for()
-                assert await row.get_by_role("button", name="Включить Endpoint Off", exact=True).count() == 1
-                await row.get_by_role("button", name="Подключить", exact=True).click()
-                await page.get_by_text("Возьмите ключ в настройках сервиса", exact=False).wait_for()
-                assert await page.get_by_text("Параметры сервера", exact=True).count() == 1
-                await page.get_by_role("button", name="Отмена", exact=True).click()
             if section == "connected":
                 await content.get_by_text("Demo-Site", exact=True).wait_for()
                 await content.get_by_text("Нет проверки", exact=True).wait_for()
                 badge = content.get_by_text("Нужен ключ", exact=True)
                 assert await badge.get_attribute("title") == "needs_secret"
                 assert "Снифер" not in await content.inner_text()
+    # Серверы хаба живут во вкладке «Подключения» раздела «Коннекторы». Старый адрес ведёт туда же.
+    await page.evaluate("location.hash = 'hub'")
+    hub = window(page, "office").locator("[data-view='connectors'] [data-section='hub']")
+    await hub.get_by_role("heading", name="Без категории", exact=True).wait_for()
+    assert not await hub.get_by_text("Archived Step", exact=True).count()
+    await hub.get_by_role("button", name="Добавить сервер").click()
+    await page.get_by_text("Новый сервер", exact=True).wait_for()
+    await page.get_by_role("button", name="Отмена", exact=True).click()
+    await hub.get_by_role("button", name="Добавить категорию").click()
+    await page.get_by_text("Новая категория", exact=True).wait_for()
+    await page.get_by_role("button", name="Отмена", exact=True).click()
+    row = hub.locator("li").filter(has_text="Endpoint Off")
+    await row.get_by_text("Не активен", exact=True).wait_for()
+    assert await row.get_by_role("button", name="Проверить сейчас").count() == 0
+    assert await row.get_by_role("button", name="Включить Endpoint Off", exact=True).count() == 1
+    await row.get_by_role("button", name="Подключить", exact=True).click()
+    await page.get_by_text("Возьмите ключ в настройках сервиса", exact=False).wait_for()
+    assert await page.get_by_text("Параметры сервера", exact=True).count() == 1
+    await page.get_by_role("button", name="Отмена", exact=True).click()
+    content = window(page, "office").locator(".content")
+    assert await content.evaluate("e => e.scrollWidth <= e.clientWidth + 2")
     assert not errors
 
 

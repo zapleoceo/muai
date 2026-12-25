@@ -47,14 +47,15 @@ async def test_vera_layout(served, chromium, width, monkeypatch):
     await page.route("**/console/api/hub/status", hub_status)
     await page.reload()
     try:
-        for section in ("family-tree", "vera-people", "sources", "processing", "hub", "connected",
-                        "hublog", "vera-hub-edit", "connectors", "office-journal", "vera-search"):
+        office = {"connectors", "connector-access", "office-journal"}
+        for section in ("family-tree", "vera-people", "sources", "processing", "connected",
+                        "hublog", "connectors", "connector-access", "office-journal", "vera-search"):
             await page.evaluate("key => location.hash = key", section)
-            panel = window(page, "office" if section in {"connectors", "office-journal"} else "vera")
+            panel = window(page, "office" if section in office else "vera")
             view = panel.locator(".content h1:visible").first
             await view.wait_for()
-            if section == "hub":
-                await panel.get_by_role("heading", name="Включённые", exact=True).wait_for()
+            if section == "connector-access":
+                await panel.get_by_role("group", name="Как выбрать").wait_for()
             if section == "family-tree":
                 await panel.locator(".ft-graph-node").first.wait_for()
             if section == "vera-people":

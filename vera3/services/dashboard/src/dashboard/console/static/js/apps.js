@@ -65,7 +65,8 @@ function lazy(load, key, css) {
   };
 }
 
-const connectorsView = lazy(() => import("./views/connectors.js"), "connectorsView", "connectors");
+const connectorsView = lazy(() => import("./views/connector-hub.js"), "connectorsHubView", ["connectors", "vera"]);
+const connectorAccessView = lazy(() => import("./views/connector-access.js"), "connectorAccessView", ["connectors", "vera"]);
 const inboxView = lazy(() => import("./views/inbox.js"), "inboxView", "inbox");
 const proposalsView = lazy(() => import("./views/prompt-proposals.js"), "proposalsView", "prompt-proposals");
 const agentUsageView = lazy(() => import("./views/agent-usage.js"), "agentUsage", "agent-usage");
@@ -91,7 +92,6 @@ const peopleView = lazy(() => import("./views/vera-people.js"), "peopleView", "v
 const dupesView = lazy(() => import("./views/vera-dupes.js"), "dupesView", "vera");
 const approvalsView = lazy(() => import("./views/vera-approvals.js"), "approvalsView", "vera");
 const progressView = lazy(() => import("./views/vera-progress.js"), "progressView", "vera");
-const hubEditView = lazy(() => import("./views/vera-hub-edit.js"), "hubEditView", "vera");
 const connectView = lazy(() => import("./views/vera-connect.js"), "connectView", "vera");
 const snifferView = lazy(() => import("./views/sniffer.js"), "snifferView", "sniffer");
 const veraView = drawn(() => import("./views/vera.js"), "veraView");
@@ -106,6 +106,7 @@ export const APPS = {
       ["projects", "Проекты", "zones", projectsView],
       ["prompt-proposals", "Предложения правил", "edit", proposalsView],
       ["connectors", "Коннекторы", "links", connectorsView],
+      ["connector-access", "Доступ агентов", "lock", connectorAccessView],
       ["sla", "SLA", "gauge", slaView],
       ["office-journal", "Журнал работы", "clock", officeJournalView],
     ],
@@ -153,26 +154,27 @@ export const APPS = {
       ["family-tree", "Семейное дерево", "team", familyView],
       ["vera-people", "Люди", "team", peopleView], ["vera-dupes", "Дубли", "overview", dupesView],
       ["vera-approvals", "Согласования", "check", approvalsView],
-      ["hub", "Хаб MCP", "zones"], ["hublog", "Вызовы хаба", "clock"], ["connected", "Подключения", "lock"],
-      ["vera-hub-edit", "Настройка хаба", "edit", hubEditView], ["sniffer", "SnifferBot", "search", snifferView],
+      ["hublog", "Вызовы хаба", "clock"], ["connected", "Подключения проектов", "lock"],
+      ["sniffer", "SnifferBot", "search", snifferView],
     ],
   },
 };
 
 // В адресной строке, поиске и мобильном списке доступны и вложенные разделы.
 const PARENT = {
-  sla: "tasks",
+  sla: "tasks", "connector-access": "connectors",
   department: "agents-live", disconnected: "agents-live",
   org: "agents-live", duties: "agents-live",
   models: "pool", assignment: "pool",
   processing: "sources", "vera-progress": "sources", "vera-connect": "sources",
-  hublog: "hub", connected: "hub", "vera-hub-edit": "hub",
+  connected: "hublog",
 };
 export const parentOf = key => PARENT[key] ?? key;
 
 // Удалённые разделы. Сохранённые ссылки открывают их замену.
 export const MOVED = new Map([["people", "agents-live"], ["executors", "agents-live"], ["agents-now", "tasks"],
-  ["office-telemetry", "sla"], ["cloudflare", "connectors"], ["sites", "connectors"]]);
+  ["office-telemetry", "sla"], ["cloudflare", "connectors"], ["sites", "connectors"],
+  ["hub", "connectors"], ["vera-hub-edit", "connectors"]]);
 
 // Старые ссылки и переходы из профилей Studio продолжают работать вне общего меню.
 const legacyTeam = [

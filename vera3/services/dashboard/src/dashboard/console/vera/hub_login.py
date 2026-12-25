@@ -106,7 +106,7 @@ def _page(title: str, text: str, status: int) -> HTMLResponse:
         f'<title>{escape(title)}</title><link rel="stylesheet" href="{css}/desk.css">'
         f'<link rel="stylesheet" href="{css}/glass.css"></head><body class="signin dark"><main>'
         f'<h1>{escape(title)}</h1><p>{escape(text)}</p>'
-        f'<p><a href="{escape(console_base_url())}/#vera-hub-edit">В пульт</a></p></main></body></html>',
+        f'<p><a href="{escape(console_base_url())}/#connectors">В пульт</a></p></main></body></html>',
         status_code=status, headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
 
 

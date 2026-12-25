@@ -23,7 +23,7 @@ export function hubConnectionStatus(item) {
 }
 
 /** Вкладку открываем до запроса: после ответа браузер счёл бы её всплывающим окном. */
-function loginButton(item) {
+export function hubLoginButton(item) {
   const control = button("Войти через браузер", async () => {
     const tab = window.open("about:blank", "_blank");
     if (tab) tab.opener = null;
@@ -40,7 +40,7 @@ function loginButton(item) {
 function connectionGuide(item) {
   if (!item) return null;
   if (item.login) return box("stack",
-    sub("Откроется страница сервиса. Проверьте список прав и подтвердите доступ. Ключ вводить не нужно."), loginButton(item));
+    sub("Откроется страница сервиса. Проверьте список прав и подтвердите доступ. Ключ вводить не нужно."), hubLoginButton(item));
   const guide = GUIDES[`${item.project}/${item.slug}`] ||
     (item.auth_kind === "none" ? "Проверьте адрес сервера и включите коннектор."
       : "Возьмите ключ в настройках сервиса или у администратора. Введите его в поле «Секрет».");
@@ -150,44 +150,4 @@ export function rotateHubToken(a, load) {
       const result = await api("vera/hub/agent/rotate", { id: a.id });
       if (close()) { tokenWindow(a.name, result.token); load(); }
     }, sub("Подтвердите замену")));
-}
-
-export function hubEditView(root) {
-  const body = box("stack");
-  let latest = 0;
-  async function load() {
-    const request = ++latest;
-    try {
-      const data = await api("vera/hub/admin");
-      if (request !== latest) return;
-      const personal = data.upstreams.filter(u => u.personal_hub !== false);
-      function list(title, items) {
-        if (!items.length) return null;
-        const rows = items.map(u => {
-          const info = box("copy", h("b", {}, u.title || u.slug), sub(`${u.project}/${u.slug} · ${u.transport}`));
-          const controls = box("toolbar",
-            u.login && loginButton(u),
-            button("Подключить", () => upstreamForm(u, data, load), "plain"), hubSwitch(u, load));
-          return h("li", {}, box("row between wrap", info, hubConnectionStatus(u), controls));
-        });
-        return box("stack", h("h3", {}, title), h("ul", {class: "rows"}, ...rows));
-      }
-      body.replaceChildren(
-        h("section", {}, box("row between wrap", h("h2", {}, "Серверы"), button("Добавить сервер", () => upstreamForm(null, data, load), "primary")),
-          list("Включённые", personal.filter(u => u.enabled && !hubNeedsSetup(u))),
-          list("Требуют настройки", personal.filter(hubNeedsSetup)),
-          list("Выключенные", personal.filter(u => !u.enabled)),
-          !personal.length && sub("Серверов нет")),
-        h("section", {}, box("row between wrap", h("h2", {}, "Агенты"), button("Добавить агента", () => agentForm(null, load), "primary")),
-          data.agents.length > 0 ? h("ul", { class: "rows" }, ...data.agents.map((a) => h("li", {}, box("row between wrap",
-            button(`${a.name} · ${a.token_prefix}…`, () => agentForm(a, load), "text"),
-            box("toolbar", sub(`${a.enabled ? "включён" : "выключен"} · ${(a.allow ?? []).join(", ") || "нет прав"}`),
-              button("Новый токен", () => rotateHubToken(a, load), "plain")))))) : sub("Агентов нет")));
-    } catch (error) {
-      if (request === latest) body.replaceChildren(h("p", { class: "error", role: "alert" }, error.message));
-    }
-  }
-  root.replaceChildren(h("div", { class: "page vera-page" }, h("h1", {}, "Настройка хаба MCP"), body));
-  load();
-  return { refresh: ({ keepInput = true } = {}) => keepInput ? true : load() };
 }

@@ -72,10 +72,10 @@ async def test_task_and_event_in_one_window(served, chromium, width):
 
 
 async def test_detail_preserves_originating_app(served, chromium):
-    page, errors = await browser.open_console(chromium, served, 1280, "#hub")
+    page, errors = await browser.open_console(chromium, served, 1280, "#hublog")
     try:
         vera = browser.window(page, "vera")
-        await vera.get_by_role("heading", name="Хаб MCP").wait_for()
+        await vera.get_by_role("heading", name="Вызовы хаба").wait_for()
         await page.locator("#bar").get_by_role("button", name="Создать").click()
         await page.locator("#popover").get_by_role("button", name="Новая задача").click()
         await page.get_by_placeholder("Что нужно сделать?").fill("Проверить источник")

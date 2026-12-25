@@ -26,10 +26,10 @@
 | `/entities/duplicates` | «Дубли» | `vera_duplicates`, `vera_duplicate_pair`, `vera_duplicate_merge`, `vera_duplicate_reject`, `vera_duplicates_analyze` |
 | `/approvals` | «Согласования» | `vera_approvals`, `vera_decide` |
 | `/_progress` | «Ход разбора» (рядом с «Оповещениями и очередью») | `vera_progress`; пауза и лимит — прежние `studio/backfill` и `studio/settings` |
-| `/hub` (запись) | «Настройка хаба» | `vera_hub_admin`, `vera_hub_upstream`, `vera_hub_forget` (стереть ключ), `vera_hub_agent`, `vera_hub_rotate`, `vera_hub_login` (вход коннектора через браузер, `mcp-hub.md`) (`UpstreamBody`, `ForgetBody`, `AgentBody`, `RotateBody`) |
+| `/hub` (запись) | «Офис → Коннекторы», вкладки «Подключения» и «Доступ агентов» (`console-connectors-hub.md`) | `vera_hub_admin`, `vera_hub_upstream`, `vera_hub_forget` (стереть ключ), `vera_hub_agent`, `vera_hub_rotate`, `vera_hub_login` (вход коннектора через браузер, `mcp-hub.md`) (`UpstreamBody`, `ForgetBody`, `AgentBody`, `RotateBody`) |
 | `/api/slack/start` | «Подключить источник» | `vera_connect_slack` (`SlackToken`) |
 
-Ключи разделов в адресе: `#vera-search`, `#vera-wiki`, `#vera-events`, `#vera-people`, `#vera-dupes`, `#vera-approvals`, `#vera-progress`, `#vera-connect`, `#vera-hub-edit`. Тела запросов: `PairBody` (дубли), `RolePair` (отклонить выведенную роль), `UndoBody` (откат последней правки). Пакетные `merge-email-dupes`, `merge-collisions` остаются машинными адресами, кнопок для них нет.
+Ключи разделов в адресе: `#vera-search`, `#vera-wiki`, `#vera-events`, `#vera-people`, `#vera-dupes`, `#vera-approvals`, `#vera-progress`, `#vera-connect`. Старые `#hub` и `#vera-hub-edit` открывают `#connectors`. Тела запросов: `PairBody` (дубли), `RolePair` (отклонить выведенную роль), `UndoBody` (откат последней правки). Пакетные `merge-email-dupes`, `merge-collisions` остаются машинными адресами, кнопок для них нет.
 
 «Подтянуть участников групп» в «Дублях» после подтверждения вызывает `POST duplicates/roster-sync` (`vera_roster_sync`) и запускает опрос. «Состояние опроса» только читает (`GET` того же адреса, `vera_roster_sync_status`): идёт ли опрос и числа последнего. Нет итога, он старше суток, неполон или юзербот не ответил — «Состояние опроса неизвестно», без нулей. Непонятный ответ юзербота (`RosterSyncUnavailable`) — ошибка 502, а не успех. Обе команды — `start_roster_sync` и `roster_sync_status` в `roster_sync.py`.
 
