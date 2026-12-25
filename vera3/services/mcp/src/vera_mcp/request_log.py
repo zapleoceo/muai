@@ -1,7 +1,8 @@
-"""Журнал запросов /mcp: одна строка на запрос, чтобы сопоставить отмену на стороне клиента.
+"""Журнал запросов сервиса: одна строка на запрос, чтобы сопоставить отмену на стороне клиента.
 
 Чистый ASGI (не BaseHTTPMiddleware) — стримы и отмена не ломаются. В лог идут только
-метаданные: метод JSON-RPC и имя инструмента, но не params/arguments/тела.
+метаданные: путь, метод JSON-RPC и имя инструмента, но не params/arguments/тела и не строка запроса.
+Путь пишется, только если он известен (`path_label`): в чужом адресе может оказаться что угодно, даже токен.
 """
 from __future__ import annotations
 
@@ -14,17 +15,37 @@ from typing import Any
 
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from vera_mcp.auth import CLIENT_SCOPE_KEY
+from vera_shared import telegram_duet as duet
+from vera_shared.hub import google as google_hub
+
+from vera_mcp.auth import CLIENT_SCOPE_KEY, HEALTH_PATH, MEMORY_PATH, OAUTH_PATHS, OFFICE_PREFIX
+from vera_mcp.presence_route import PRESENCE_PATH
 from vera_mcp.request_log_store import schedule_insert
 
 log = logging.getLogger("vera_mcp.request")
 
 MCP_PATH = "/mcp"
+#: только здесь тело это JSON-RPC, на остальных путях его не читают
+RPC_PATHS = frozenset({MCP_PATH, MEMORY_PATH, duet.PATH, duet.HUB_PATH, google_hub.HUB_PATH})
+_KNOWN_PATHS = RPC_PATHS | OAUTH_PATHS | {PRESENCE_PATH}
+_OFFICE_WORDS = frozenset({"tasks", "answers", "delivered", "images"})
+OTHER_PATH = "other"
 REQUEST_ID_HEADER = b"x-request-id"
 CORRELATION_HEADER = b"x-correlation-id"
 BODY_PEEK_LIMIT = 64 * 1024
 _SANE_ID = re.compile(r"[A-Za-z0-9._-]{1,64}")
 _UNSAFE = re.compile(r"[^A-Za-z0-9._:/-]")
+
+
+def path_label(path: str) -> str:
+    """Известный путь как есть, в адресе Офиса номера скрыты, всё прочее — `other`."""
+    if path in _KNOWN_PATHS:
+        return path
+    if path.startswith(OFFICE_PREFIX):
+        parts = path.removeprefix(OFFICE_PREFIX).split("/")
+        if len(parts) <= 4:
+            return OFFICE_PREFIX + "/".join(p if p in _OFFICE_WORDS else "*" for p in parts)
+    return OTHER_PATH
 
 
 def pick_cid(headers: list[tuple[bytes, bytes]]) -> str:
@@ -81,9 +102,10 @@ class RequestLogMiddleware:
         self.app = app
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if scope["type"] != "http" or scope.get("path") != MCP_PATH:
+        if scope["type"] != "http" or scope.get("path") == HEALTH_PATH:
             await self.app(scope, receive, send)
             return
+        path = scope.get("path", "")
         headers = scope.get("headers", [])
         cid = pick_cid(headers)
         method = scope.get("method", "")
@@ -92,7 +114,7 @@ class RequestLogMiddleware:
 
         replay: list[Message] = []
         peeked = b""
-        if method == "POST":
+        if method == "POST" and path in RPC_PATHS:
             replay, peeked = await _peek_body(receive)
         state = {"status": 0, "disconnected": False, "complete": False}
 
@@ -137,12 +159,13 @@ class RequestLogMiddleware:
                 "actor": _clean(str(scope.get(CLIENT_SCOPE_KEY, "-")), 64),
                 "ua": _clean(ua, 80), "rpc": _clean(rpc_method, 64),
                 "tool": _clean(tool, 64), "rpc_id": _clean(rid, 32)}
+            label = path_label(path)
             ms = int((time.perf_counter() - started) * 1000)
             log.info(
                 "mcp_request cid=%s method=%s path=%s actor=%s ua=%s rpc=%s tool=%s "
                 "rpc_id=%s status=%s ms=%d outcome=%s",
-                cid, method, MCP_PATH, fields["actor"], fields["ua"] or "-",
+                cid, method[:8], label, fields["actor"], fields["ua"] or "-",
                 fields["rpc"] or "-", fields["tool"] or "-", fields["rpc_id"] or "-",
                 state["status"], ms, outcome)
-            schedule_insert({"cid": cid, "method": method[:8], **fields,
+            schedule_insert({"cid": cid, "method": method[:8], "path": label, **fields,
                              "status": state["status"], "ms": ms, "outcome": outcome})
