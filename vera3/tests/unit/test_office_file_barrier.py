@@ -460,7 +460,7 @@ async def test_a_late_holder_does_not_come_back_onto_busy_files(sqlite_db) -> No
     assert (await tasks.update(**late))["lease_holder"] == "claude"
 
 
-@pytest.mark.parametrize("write", ["update", "progress", "release", "cancel_offer"])
+@pytest.mark.parametrize("write", ["update", "progress", "cancel_offer"])
 async def test_a_late_write_does_not_renew_a_held_card_over_busy_files(sqlite_db, write) -> None:
     await _add(sqlite_db, _card("first", **FILES), _card("second", **FILES))
     await _claim("first")
@@ -470,7 +470,6 @@ async def test_a_late_write_does_not_renew_a_held_card_over_busy_files(sqlite_db
     await _claim("second", "codex")
     calls = {"update": lambda: tasks.update(**held, note="итог"),
              "progress": lambda: task_progress.progress(**held, result="итог"),
-             "release": lambda: tasks.release(**held, status="done", note="итог"),
              "cancel_offer": lambda: handoff.cancel(**held)}
     with pytest.raises(StaleLease, match="files_busy.*second"):
         await calls[write]()
@@ -481,6 +480,24 @@ async def test_a_late_write_does_not_renew_a_held_card_over_busy_files(sqlite_db
     assert len(kept) == (write != "cancel_offer")
     await tasks.release(room="main", task_id="second", agent="codex", fencing_token=1, status="done")
     assert (await tasks.update(**held, note="итог"))["lease_holder"] == "claude"
+
+
+@pytest.mark.parametrize("freed", [True, False])
+@pytest.mark.parametrize("status", ["open", "done", "blocked"])
+async def test_a_late_holder_returns_or_closes_the_card_over_busy_files(sqlite_db, status, freed) -> None:
+    await _add(sqlite_db, _card("first", **FILES), _card("second", **FILES))
+    await _claim("first")
+    await _set(sqlite_db, "first", lease_until=utc_naive_now() - timedelta(minutes=1))
+    if freed:
+        await watchdog.check_task("main", "first", utc_naive_now() + timedelta(hours=9))
+        assert (await _row(sqlite_db, "first")).status == "open"
+    await _claim("second", "codex")
+    held = {"room": "main", "task_id": "first", "agent": "claude", "fencing_token": 1}
+    with pytest.raises(StaleLease, match="files_busy"):
+        await tasks.update(**held, note="ещё")
+    row = await tasks.release(**held, status=status, note="итог")
+    assert (row["status"], row["lease_holder"], row["note"]) == (status, None, "итог")
+    assert (await _row(sqlite_db, "second")).lease_holder == "codex"
 
 
 async def test_no_code_writes_a_holder_past_the_barrier() -> None:

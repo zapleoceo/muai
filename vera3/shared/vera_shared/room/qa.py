@@ -6,7 +6,7 @@ from contextlib import nullcontext
 from datetime import timedelta
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, or_, select
 
 from vera_shared import flags
 from vera_shared.db.engine import get_session
@@ -15,6 +15,7 @@ from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.office.full_brief import whole_step
 from vera_shared.redact_view import redact_view
 from vera_shared.room.messages import add_message
+from vera_shared.room.owner_block import owner_continue_event
 from vera_shared.room.privacy import visible
 from vera_shared.room.qa_independence import (
     LEASE,
@@ -159,10 +160,13 @@ def _same_version(event, data):
 
 
 async def _back_for_rework(db, row, event):
-    """The card went back to the queue after the verdict, so whoever took it next has something to change."""
+    """The card went back to work after the verdict, so whoever took it next has something to change.
+    A lease that only ran out is not a return."""
+    returned = or_(and_(Event.kind == "released", Event.data["status"].as_string() == "open"),
+                   and_(Event.kind == "watchdog_action", Event.data["action"].as_string() == "pm_requeue"),
+                   Event.kind == "recovered", owner_continue_event())
     return await db.scalar(select(Event.id).where(
-        Event.room == row.room, Event.task_id == row.task_id, Event.id > event.id, Event.kind == "released",
-        Event.data["status"].as_string() == "open").limit(1)) is not None
+        Event.room == row.room, Event.task_id == row.task_id, Event.id > event.id, returned).limit(1)) is not None
 
 
 async def _write(db, row, kind, data, text, agent=WORKER, to=None):

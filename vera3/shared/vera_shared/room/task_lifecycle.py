@@ -312,7 +312,7 @@ async def release(*, room: str, task_id: str, agent: str, fencing_token: int,
     if status not in RELEASE_STATUSES:
         raise ValueError(f"release status must be one of {', '.join(RELEASE_STATUSES)}")
     async with get_session() as s:
-        row = await held_row(s, room, task_id, agent, fencing_token, instance,
+        row = await held_row(s, room, task_id, agent, fencing_token, instance, files=False,
                              text="\n".join(filter(None, (note, owner_result))))
         if await attestation_for(s, room, task_id) and (status != "open" or executor_quota_seconds is not None):
             raise TaskBusy("attested task needs receipt completion or open release")

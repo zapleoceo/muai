@@ -5,7 +5,7 @@ from datetime import timedelta
 
 import pytest
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
-from vera_shared.room import handoff, qa, tasks
+from vera_shared.room import handoff, owner_task_actions, qa, recovery, tasks
 from vera_shared.room.lease_instances import StaleInstance, register_instance
 from vera_shared.room.qa_independence import LEASE, RESERVE, authors_of, same_worker
 from vera_shared.room.task_events import record_event
@@ -262,3 +262,100 @@ async def test_card_returned_for_rework_is_not_closed_by_the_old_verdict(sqlite_
     same = await submit(other, 2)  # the code did not change, nobody reviews it twice
     assert same["status"] == "qa_passed" and same["revision"] != passed["revision"]
     assert await close(other, 2) == "done"
+
+
+@pytest.mark.parametrize("way", ["release", "offer"])
+async def test_text_of_a_returned_or_offered_card_makes_its_holder_an_author(sqlite_db, way):
+    first, author = await hello("codex"), await hello()
+    await claimed(first, "codex")
+    if way == "release":
+        await tasks.release(**KEY, agent="codex", fencing_token=1, status="open", note="Код написан", instance=first)
+        await claimed(author)
+    else:
+        await handoff.offer(**KEY, agent="codex", fencing_token=1, to_agent="claude", note="Код написан", instance=first)
+        await handoff.accept(**KEY, agent="claude", instance=author)
+    async with sqlite_db() as db:
+        await record_event(db, **KEY, kind="qa_required", data={"role": "developer"})
+    revision = (await submit(author, 2))["revision"]
+    assert not await qa.pending("main", reviewer="codex", instance=first)
+    with pytest.raises(tasks.TaskBusy, match="Свою работу"):
+        await take(revision, first, "codex")
+    # nobody else is free: the server still reviews it, and the card is closed
+    assert [i["revision"] for i in await qa.pending("main", review_only=True)] == [revision]
+    await server_approves(revision)
+    assert await close(author, 2) == "done"
+
+
+async def server_approves(revision):
+    running, _, _ = await qa.start(**KEY, revision=revision, ci=1, base=BASE, tree=NEW)
+    assert (await qa.finish(**KEY, revision=running, approved=True, reason="Проверено"))["status"] == "qa_passed"
+
+
+async def test_offer_text_written_for_the_owner_does_not_make_the_holder_an_author(sqlite_db):
+    dot, author = await hello("dot"), await hello()
+    await claimed(dot, "dot")
+    await handoff.offer(**KEY, agent="dot", fencing_token=1, to_agent="claude", instance=dot,
+                        note="Предложение по решению владельца", owner_check=lambda row: None)
+    await handoff.accept(**KEY, agent="claude", instance=author)
+    async with sqlite_db() as db:
+        row = await db.get(RoomTaskRow, ("main", "indep"))
+        assert {name for name, _ in (await authors_of(db, [row]))["indep"]} == {"claude"}
+
+
+async def back_to_work(sqlite_db, way):
+    if way == "pm_requeue":  # PM leaves submitted cards alone today, so only its journal entry is repeated
+        async with sqlite_db() as db:
+            row = await db.get(RoomTaskRow, ("main", "indep"))
+            row.status, row.lease_holder, row.lease_until = "open", None, None
+            await record_event(db, **KEY, kind="watchdog_action", agent="watchdog", fencing_token=1,
+                               data={"action": "pm_requeue", "previous_holder": "claude"})
+        return
+    await expire(sqlite_db)
+    if way == "continue":
+        assert (await owner_task_actions.continue_by_owner(**KEY, reason="Доделать"))["changed"]
+    else:
+        row = await recovery.recover(**KEY, expected_fencing_token=1, stop_source="session_closed_observed",
+                                     effects="нет", residual_risk_ack=True, run_ref="r")
+        await recovery.start(**KEY, expected_fencing_token=row["fencing_token"], status="open")
+
+
+@pytest.mark.parametrize("way", ["continue", "pm_requeue", "recovered"])
+async def test_card_back_in_work_needs_a_new_submission(sqlite_db, way):
+    """Money card, and codex is the only other name: he reviews both versions."""
+    author, codex, other = await developer(sqlite_db), await hello("codex"), await hello()
+    await step(sqlite_db, "Вернуть оплату клиенту")
+    await verdict(await take((await submit(author))["revision"], codex, "codex"), codex, "codex")
+    await back_to_work(sqlite_db, way)
+    token = await claimed(other)
+    with pytest.raises(tasks.TaskBusy, match="вернули в очередь"):
+        await close(other, token)
+    assert (await submit(other, token))["status"] == "qa_passed"  # the same code is confirmed at once
+    fresh = await submit(other, token, sha=NEW)
+    assert fresh["status"] == "qa_submitted"
+    assert [i["revision"] for i in await qa.pending("main", reviewer="codex", instance=codex)] == [fresh["revision"]]
+    taken = (await qa.take(**KEY, revision=fresh["revision"], sha=NEW, reviewer="codex", instance=codex))["revision"]
+    await qa.finish(**KEY, revision=taken, approved=True, reason="Проверено", reviewer="codex", instance=codex,
+                    evidence={**PROOF, "sha": NEW})
+    assert await close(other, token) == "done"
+
+
+async def test_server_alone_reviews_the_card_back_in_work(sqlite_db):
+    author = await developer(sqlite_db)
+    await server_approves((await submit(author))["revision"])
+    await back_to_work(sqlite_db, "continue")
+    token = await claimed(author)
+    await server_approves((await submit(author, token, sha=NEW))["revision"])
+    assert await close(author, token) == "done"
+
+
+@pytest.mark.parametrize("again", [None, "same", "other"])
+async def test_verdict_closes_the_card_at_once_and_after_the_term_ran_out(sqlite_db, again):
+    author, codex = await developer(sqlite_db), await hello("codex")
+    await verdict(await take((await submit(author))["revision"], codex, "codex"), codex, "codex")
+    holder, token = author, 1
+    if again:
+        await expire(sqlite_db)
+    if again == "other":
+        holder = await hello()
+        token = await claimed(holder)
+    assert await close(holder, token) == "done"

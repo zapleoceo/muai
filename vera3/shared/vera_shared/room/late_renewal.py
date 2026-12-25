@@ -48,11 +48,13 @@ def is_late(row: RoomTaskRow, now: datetime) -> bool:
     return in_queue(row) or bool(row.lease_holder) and (row.lease_until is None or row.lease_until <= now)
 
 
-async def regain(s: AsyncSession, row: RoomTaskRow, agent: str, identity: LeaseIdentity | None) -> str | None:
+async def regain(s: AsyncSession, row: RoomTaskRow, agent: str, identity: LeaseIdentity | None, *,
+                 files: bool = True) -> str | None:
     """Сторож вернул карточку в очередь по сроку, но её никто не взял: держатель снова прежний.
 
     Срок не назначает, это делает вызывающий. Сданную, отобранную или уже выданную карточку не трогает.
-    Файлы за это время мог занять другой: тогда держатель не меняется, а ответ называет причину."""
+    Файлы за это время мог занять другой: тогда держатель не меняется, а ответ называет причину.
+    files=False: карточку сейчас же отпустят, файлы не сверяются."""
     from vera_shared.office import file_barrier
 
     if not in_queue(row) or not same_instance(row, identity):
@@ -60,10 +62,11 @@ async def regain(s: AsyncSession, row: RoomTaskRow, agent: str, identity: LeaseI
     expiry = await _expiry(s, row)
     if expiry is None or (expiry.data or {}).get("holder") != agent:
         return None
-    await file_barrier.enter(s)  # the caller already holds it, taken before the row
-    taker = file_barrier.Taker(agent, identity.instance_id if identity else None, row.holder_session)
-    if reason := await file_barrier.refusal(s, row, taker, via="claim"):
-        return reason
+    if files:
+        await file_barrier.enter(s)  # the caller already holds it, taken before the row
+        taker = file_barrier.Taker(agent, identity.instance_id if identity else None, row.holder_session)
+        if reason := await file_barrier.refusal(s, row, taker, via="claim"):
+            return reason
     row.lease_holder, row.lease_until = agent, None
     return None
 
@@ -81,7 +84,7 @@ async def journal_renewal(s: AsyncSession, row: RoomTaskRow) -> None:
                              "epoch": row.holder_epoch, **({BATCH: batch} if batch else {})})
 
 
-async def _stopped(s: AsyncSession, row: RoomTaskRow, agent: str, now: datetime) -> str | None:
+async def _stopped(s: AsyncSession, row: RoomTaskRow, agent: str, now: datetime, files: bool) -> str | None:
     """Почему опоздавший не может продолжить. Живая аренда сюда не приходит."""
     from vera_shared.office import file_barrier
     from vera_shared.room.claim_gate import check_new_lease
@@ -92,13 +95,15 @@ async def _stopped(s: AsyncSession, row: RoomTaskRow, agent: str, now: datetime)
     # свой вопрос владельцу держатель вправе снять или подтвердить и после срока, паузу владельца обойти не может
     if gate and gate.code in ("paused", "recovery_hold"):
         return gate.message
+    if not files:
+        return None
     return await file_barrier.refusal(
         s, row, file_barrier.Taker(agent, row.holder_instance, row.holder_session), via="claim")
 
 
-async def renew_late(s: AsyncSession, row: RoomTaskRow, agent: str, now: datetime) -> None:
+async def renew_late(s: AsyncSession, row: RoomTaskRow, agent: str, now: datetime, *, files: bool = True) -> None:
     """Держатель, экземпляр и fencing_token уже сверены, барьер файлов взят раньше строки."""
-    if reason := await _stopped(s, row, agent, now):
+    if reason := await _stopped(s, row, agent, now, files):
         if row.status == "open":
             row.lease_holder = None  # a caller may catch the refusal and go on in the same transaction
         raise LateRefused(f"lease on {row.task_id!r} expired and the card may not be continued: {reason}")
