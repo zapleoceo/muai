@@ -120,7 +120,7 @@ async def test_feed_tells_which_rule_wrote_and_how_wide_it_is(auto_db, clock):  
     rule, = await explain_repo.rules()
     shown = await feed.named(CTX.refs, {1, 2})
     assert shown[1]["auto_rule"] is None
-    assert (shown[2]["explained_by"], shown[2]["auto_rule"]) == ("owner_rule", {"id": rule.id, "narrowed": False})
+    assert (shown[2]["explained_by"], shown[2]["auto_rule"]) == ("owner_rule", {"id": rule.id, "narrowed": False, "count": 1})
 
 
 async def test_inbox_names_the_owner_rule(auto_db, clock, monkeypatch):  # noqa: F811

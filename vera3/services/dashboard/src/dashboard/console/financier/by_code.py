@@ -1,6 +1,6 @@
 """Что код решает сам, без вопроса и предложения (FIN-14, решение владельца 25.12): «решил код», с журналом и отменой.
 
-Перевод между своими счетами, если пара одна и за сутки вокруг. Плата банку и проценты, которые назвал сам банк.
+Перевод между своими счетами, если так его назвал сам банк и пара одна за сутки вокруг. Плата банку и проценты, которые назвал сам банк.
 Покупка по карте Bybit у названного магазина. Правило и ответ владельца, платёж плана и чек сильнее.
 """
 from __future__ import annotations
@@ -12,7 +12,7 @@ from decimal import Decimal
 from typing import Any
 
 from vera_shared.finance import explain_repo
-from vera_shared.finance.explain_rules import identifies
+from vera_shared.finance.explain_rules import identifies, named_own
 from vera_shared.finance.recipient_name import seller_name
 
 from dashboard.console.financier import bank_rule, deps_ledger, deps_plan, own_transfer
@@ -51,7 +51,7 @@ async def decide(tx: dict[str, Any], refs: set[str], *, pair: own_transfer.Pair 
     """`pair` — неоспоренный перевод, `bank` — платёж назвал банк, `free` — других оснований у операции нет."""
     found = None
     if pair:
-        found = Decision(pair.key, own_transfer.TEXT, pair.ids, pair.key) if await _alone(pair, refs) else None
+        found = Decision(pair.key, own_transfer.TEXT, pair.ids, pair.key) if named_own(pair.out, pair.into) and await _alone(pair, refs) else None
     elif bank:
         said = recognise(tx)
         if said and said.kind in CHARGES:

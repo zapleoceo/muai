@@ -19,6 +19,7 @@ from vera_shared.finance.scope import is_own
 
 pytestmark = pytest.mark.asyncio
 CARD, MAIN = "Карта родственника", "Своя карта"
+SENT, CAME = "Переказ на картку", "З білої картки"  # так банк называет перевод себе
 
 
 def _tx(at: datetime, amount: str, **extra) -> dict:
@@ -36,7 +37,8 @@ async def _seed(*extra: tuple[str, dict]) -> str:
     await st.put(mono_sync.STORE, "self", {"since": 1, "accounts": {"own": {"account": MAIN, "currency": "UAH", "cursor": 0}}})
     await st.put(mono_sync.STORE, "mother", {"since": 1, "accounts": {"rel": {"account": CARD, "currency": "UAH", "cursor": 0}}})
     months: dict[str, dict] = {}
-    for key, name, tx in (("own", "out", _tx(at, "-100.00")), ("rel", "in", _tx(at + timedelta(seconds=1), "100.00")),
+    for key, name, tx in (("own", "out", _tx(at, "-100.00", description=SENT)),
+                          ("rel", "in", _tx(at + timedelta(seconds=1), "100.00", description=CAME)),
                           ("rel", "shop", _tx(at, "-7.00")), ("rel", "salary", _tx(at, "50.00")),
                           *((key, tx.pop("name"), tx) for key, tx in extra)):
         months.setdefault(f"{key}:{tx['day'][:7]}", {})[name] = tx
@@ -124,6 +126,21 @@ async def test_pair_the_owner_refused_stays_two_operations(sqlite_db, monkeypatc
     monkeypatch.setattr(own_transfer.deps_ledger, "ids_by_hash", ids)
     monkeypatch.setattr(own_transfer.suggestions, "rejections", rejections)
     assert "transfer" not in {r["kind"] for r in (await overview.read())["items"]}
+
+
+async def test_a_purchase_and_somebodys_money_stay_expense_and_income(sqlite_db, monkeypatch):
+    at = _noon()
+    await _seed(("own", {"name": "pharmacy", **_tx(at + timedelta(hours=3), "-130.00", description="Аптека")}),
+                ("rel", {"name": "person", **_tx(at + timedelta(hours=3, minutes=4), "130.00", description="Від: Другой Человек")}))
+    await mono_owner.assign("mother", True)
+    kinds = _kinds(await overview.read())
+    assert ("expense", MAIN, "130.00", False) in kinds and ("income", CARD, "130.00", False) in kinds
+
+    async def said(refs, keys):
+        assert refs == {"mono:own", "mono:rel"} and set(keys) == {"mono:pharmacy", "mono:person"}
+        return dict.fromkeys(keys, own_transfer.TEXT)
+    monkeypatch.setattr(own_transfers.repo, "owner_explanations", said)  # владелец подтвердил пару
+    assert ("transfer", MAIN, "130.00", False) in _kinds(await overview.read())
 
 
 @pytest.mark.parametrize("third", [

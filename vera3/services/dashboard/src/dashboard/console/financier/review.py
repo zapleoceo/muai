@@ -16,7 +16,7 @@ from typing import Any
 
 from vera_shared.finance import auto_journal
 from vera_shared.finance.explain_rules import identifies
-from vera_shared.finance.recipient_name import numbered, seller_name
+from vera_shared.finance.recipient_name import seller_name
 from vera_shared.inbox.policy import Policy, load_policy
 from vera_shared.timeutil import utc_naive_now
 
@@ -322,13 +322,11 @@ async def _ask_rest(tx: dict[str, Any], similar: dict[str, Any]) -> None:
             "question": question, "source": "group_rest", "similar": plain(similar)})
 
 
-async def join_group(tx: dict[str, Any], refs: set[str], similar: dict[str, Any], refused: bool) -> None:
-    """Группу уже разбирали. Получатель не назван: разбор одной операции других не объясняет, о них спрашивают всегда."""
-    if identifies(tx["counterparty_raw"]):
-        joined, rest = await pair_questions.join(refs, similar)
-        asked = joined or not (refused or numbered(tx["counterparty_raw"]) or rest != similar)
-    else:
-        asked, rest = await pair_questions.join(refs, similar, ("question",))
+async def join_group(tx: dict[str, Any], refs: set[str], similar: dict[str, Any]) -> None:
+    """Группу уже разбирали: операция входит в открытый вопрос о ней, а если его нет, о ней спрашивают. Получатель не
+    назван: объяснение одной операции к другим не относится, подходит только вопрос."""
+    asked, rest = await pair_questions.join(
+        refs, similar, ("question", "explanation") if identifies(tx["counterparty_raw"]) else ("question",))
     if rest and not asked:
         await _ask_rest(tx, rest)
     # Получателя источник назвал позже: прежний вопрос об одной операции не остаётся рядом с общим о группе.
@@ -371,11 +369,8 @@ async def review_tx(tx: dict[str, Any], ctx: Ctx, ask: agent.Ask | Handoff | Non
         out["reason"] = out["reason"] or BY_CODE
     elif not out["explained"] and ask is not None:
         resumed = isinstance(ask, resume.Broker) and bool(ask.steps)
-        if gate:
-            decision, similar = await gate.decide(tx, ctx.refs, found, resumed=resumed)
-            refused = gate.refused
-        else:
-            decision, similar, refused = await by_group(tx, ctx.refs, found)
+        decision, similar = (await gate.decide(tx, ctx.refs, found, resumed=resumed) if gate
+                             else await by_group(tx, ctx.refs, found))
         out["reason"] = None if decision == MODEL else decision
         if decision == WAIT:
             return out
@@ -388,7 +383,7 @@ async def review_tx(tx: dict[str, Any], ctx: Ctx, ask: agent.Ask | Handoff | Non
                 if similar:  # следующие операции группы войдут в этот же вопрос
                     await suggestions.remember(account_group(tx), rules_version(found.policy), "done")
         if decision == KNOWN and similar:
-            await join_group(tx, ctx.refs, similar, refused)
+            await join_group(tx, ctx.refs, similar)
         if decision in (MODEL, KNOWN):
             mark = f"m{rules_version(found.policy)}"
     await settle(tx, found, mark, started)

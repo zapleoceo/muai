@@ -6,6 +6,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from typing import Any
 
+from vera_shared.finance.recipient_name import identifies, numbered
 from vera_shared.inbox.policy import Policy
 from vera_shared.timeutil import utc_naive_now
 
@@ -53,13 +54,18 @@ async def known_group(tx: dict[str, Any], refs: set[str], found: Any) -> Known |
     return None
 
 
-async def by_group(tx: dict[str, Any], refs: set[str], found: Any) -> tuple[str, dict[str, Any] | None, bool]:
-    """Общее решение дневного прохода и движка: новая операция разобранной группы входит в её вопрос без модели (KNOWN),
-    иначе один разбор сразу обо всех похожих. Очередь старых решает так же, со своими пределами (`Gate.decide`)."""
+async def by_group(tx: dict[str, Any], refs: set[str], found: Any) -> tuple[str, dict[str, Any] | None]:
+    """Общее решение дневного прохода и движка: новая операция разобранной группы входит в её открытый вопрос без модели
+    (KNOWN). Войти некуда — она разбирается, а после отказа владельца или без имени получателя её спросит код. Группу не
+    разбирали: один разбор сразу обо всех похожих. Очередь старых решает так же, со своими пределами (`Gate.decide`)."""
     if known := await known_group(tx, refs, found):
-        return KNOWN, *known
+        rest, refused = known
+        plain = identifies(tx["counterparty_raw"]) and not (refused or numbered(tx["counterparty_raw"]))
+        if rest and plain and not await suggestions.group_open(rest):
+            return MODEL, rest
+        return KNOWN, rest
     grouped = not found.evidence and await backlog_queue.ready()
-    return MODEL, await backlog_queue.similar(refs, tx) if grouped else None, False
+    return MODEL, await backlog_queue.similar(refs, tx) if grouped else None
 
 
 @dataclass
@@ -69,7 +75,6 @@ class Gate:
     failed: bool = False  # модель недоступна или ответила негодно: в этом проходе больше не тратим попытки
     busy: set[str] = field(default_factory=set)  # группы, чей разбор уже ждёт ответа Брокера
     group: str | None = None
-    refused: bool = False  # о прежних операциях этой группы владелец отвечать отказался
 
     async def decide(self, tx: dict[str, Any], refs: set[str], found: Any, *,
                      resumed: bool = False) -> tuple[str, dict[str, Any] | None]:
@@ -80,8 +85,7 @@ class Gate:
         if decision:
             return decision, None
         if known := await known_group(tx, refs, found):
-            rest, self.refused = known
-            return KNOWN, rest
+            return KNOWN, known[0]
         if self.group and (self.group in self.busy or exhausted(await suggestions.seen(self.group))):
             return WAIT, None
         if self.failed or (self.left <= 0 and not resumed):

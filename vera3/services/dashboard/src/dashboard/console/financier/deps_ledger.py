@@ -73,9 +73,9 @@ async def opposite(refs: set[str], ids: list[int], window: timedelta) -> list[di
                 if s.bind.dialect.name == "postgresql"
                 else f"abs(julianday(t.at) - julianday(p.at)) * 86400 <= {seconds}.01")
         stmt = text(
-            "SELECT for_id, id, account_id, at, day, amount, currency, counterparty_raw, description FROM ("
+            "SELECT for_id, id, account_id, at, day, amount, currency, counterparty_raw, description, op_type FROM ("
             "SELECT p.id AS for_id, t.id, t.account_id, t.at, t.day, t.amount, t.currency, t.counterparty_raw,"
-            " t.description, row_number() OVER (PARTITION BY p.id ORDER BY t.id) AS n"
+            " t.description, t.op_type, row_number() OVER (PARTITION BY p.id ORDER BY t.id) AS n"
             " FROM fin_transactions p JOIN fin_accounts pa ON pa.id = p.account_id"
             " JOIN fin_transactions t ON t.amount = -p.amount AND t.account_id <> p.account_id"
             f" AND coalesce(t.currency, '') = coalesce(p.currency, '') AND {near}"
