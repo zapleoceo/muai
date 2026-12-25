@@ -6,6 +6,7 @@ A large file comes in parts, because one answer of the hub is at most 8 MiB. Not
 from __future__ import annotations
 
 from base64 import b64encode
+from time import monotonic
 from typing import Annotated, Any
 from weakref import WeakKeyDictionary
 
@@ -18,8 +19,10 @@ from ingestor_telegram.media_payload import media_mime
 
 REQUEST = 512 * 1024
 PART = 8 * REQUEST  # 4 MiB, a third more in base64
-# Listing the dialogs for each file made Telegram answer with a flood wait. Every connection remembers its own.
-_peers: WeakKeyDictionary[TelegramClient, dict[int, Any]] = WeakKeyDictionary()
+# Listing the dialogs for each file made Telegram answer with a flood wait, so a chat found among them is
+# remembered for a while: per connection, and not longer, because the owner may leave the chat.
+REMEMBER = 600.0
+_peers: WeakKeyDictionary[TelegramClient, dict[int, tuple[float, Any]]] = WeakKeyDictionary()
 
 
 class ReadFile(BaseModel):
@@ -31,9 +34,11 @@ class ReadFile(BaseModel):
 
 async def _peer(client: TelegramClient, chat_id: int) -> Any:
     known = _peers.setdefault(client, {})
-    if chat_id not in known:
-        known[chat_id] = (await find_dialog(client, chat_id)).input_entity
-    return known[chat_id]
+    found = known.get(chat_id)
+    if found is None or monotonic() - found[0] >= REMEMBER:
+        known.pop(chat_id, None)
+        found = known[chat_id] = (monotonic(), (await find_dialog(client, chat_id)).input_entity)
+    return found[1]
 
 
 async def read(client: TelegramClient, args: ReadFile) -> dict[str, Any]:

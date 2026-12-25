@@ -100,6 +100,24 @@ async def test_a_large_file_comes_whole_in_parts(monkeypatch, sqlite_db, length,
         assert "no_such_part" in (await result(a, part=3))["content"][0]["text"]
 
 
+async def test_a_chat_the_owner_left_gives_no_new_files(monkeypatch, sqlite_db):
+    now = [1000.0]
+    monkeypatch.setattr(duet_file, "monotonic", lambda: now[0])
+    async with apps(monkeypatch) as a:
+        await add_agent("dot")
+        holds(a, message())
+        assert "structuredContent" in await result(a)
+
+        async def nothing():
+            for dialog in ():
+                yield dialog
+
+        a.telegram.iter_dialogs = nothing
+        now[0] += duet_file.REMEMBER
+        assert "dialog_not_found" in (await result(a))["content"][0]["text"]
+        assert "dialog_not_found" in (await result(a))["content"][0]["text"]
+
+
 async def test_what_is_not_there_is_named(monkeypatch, sqlite_db):
     async with apps(monkeypatch) as a:
         await add_agent("dot")
