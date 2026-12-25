@@ -64,7 +64,8 @@ def test_one_refused_session_does_not_hold_the_others(tmp_path, monkeypatch):
     for name in ("a", "b", "c"):
         _ready(box, name)
     assert sender.flush() == (2, 1)
-    assert _names(box) == ["a"] and sender.backoff_s == 0.0
+    # Будит отправщик к сроку отказанной, а не к общей нарастающей паузе.
+    assert _names(box) == ["a"] and sender.backoff_s == sender.config.send_interval_s
     _ready(box, "d")                                # новая сессия паузу отказанной не ждёт
     assert sender.flush() == (1, 1) and calls == ["a", "b", "c", "d"]
     now[0] += sender.config.send_interval_s         # срок подошёл — отказанную пробуем снова
@@ -72,14 +73,16 @@ def test_one_refused_session_does_not_hold_the_others(tmp_path, monkeypatch):
     assert sender.flush() == (1, 0)
 
 
-def test_a_refused_key_stops_the_whole_queue(tmp_path):
+def test_a_refused_key_pauses_each_session_not_the_queue(tmp_path):
+    """VOI-10: 401 — пауза своей сессии, как у поручений; проход идёт дальше."""
     sender, box = _sender(tmp_path, None)
     calls = []
     sender.post = lambda payload: calls.append(payload) or (False, True, "HTTP 401: key")
     _ready(box, "a")
     _ready(box, "b")
     assert sender.flush() == (0, 2)
-    assert len(calls) == 1 and sender.backoff_s > 0
+    assert len(calls) == 2 and sender.backoff_s > 0
+    assert sender.flush() == (0, 2) and len(calls) == 2    # обе ждут своих пауз
 
 
 def test_everything_refused_keeps_everything(tmp_path):

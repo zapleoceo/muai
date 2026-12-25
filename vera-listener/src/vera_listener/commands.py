@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import threading
 from collections.abc import Callable
 from datetime import datetime
 from difflib import SequenceMatcher
@@ -68,12 +69,21 @@ class CommandWatch:
         self._last_mic: tuple[float, str] | None = None
         self.codeword_hits = 0
         self.commands_queued = 0
+        #: Поток распознавания и `suspend` из потока остановки: без замка одно
+        #: поручение могло бы уйти и проверенным, и неподтверждённым.
+        self._lock = threading.RLock()
+        self._suspended = False
 
     def hear(self, track: str, at: float, duration: float, speech: bool) -> None:
         # Микрофон двигает только часы: речь в нём эхом не бывает источником.
         self.system.hear(at, duration, speech, system=track != MIC)
 
     def on_segment(self, track: str, at: float, end: float, text: str) -> None:
+        with self._lock:
+            if not self._suspended:
+                self._on_segment(track, at, end, text)
+
+    def _on_segment(self, track: str, at: float, end: float, text: str) -> None:
         if track != MIC or not text.strip():
             return
         key = (round(at, 1), text.strip())
@@ -125,10 +135,13 @@ class CommandWatch:
         последней репликой куска — пауза, и поручение в нём закрыто."""
         if track != MIC:
             return
-        for pending in self._pending:
-            if pending.instruction and pending.closed is None:
-                pending.closed = True
-        self.tick()
+        with self._lock:
+            if self._suspended:
+                return
+            for pending in self._pending:
+                if pending.instruction and pending.closed is None:
+                    pending.closed = True
+            self.tick()
 
     def _attach_followup(self, at: float, end: float, text: str) -> bool:
         for pending in self._pending:
@@ -157,6 +170,11 @@ class CommandWatch:
         return False
 
     def tick(self, *, final: bool = False) -> None:
+        with self._lock:
+            if not self._suspended:
+                self._tick(final=final)
+
+    def _tick(self, *, final: bool) -> None:
         still: list[Pending] = []
         for pending in self._pending:
             if not pending.instruction and not pending.reprompt:
@@ -202,6 +220,43 @@ class CommandWatch:
 
     def close(self) -> None:
         self.tick(final=True)
+
+    def suspend(self) -> int:
+        """Слушатель останавливается, а решение по эху ещё не принято.
+
+        Распознать нужный системный звук уже не успеть, а отбросить — потерять
+        просьбу владельца. Поручение уходит в очередь на диске как
+        неподтверждённое (`guard=blind`, сомнение `blind`): сервер заведёт
+        задачу с пометкой «источник не подтверждён» и спросит владельца.
+        Уже доказанное эхо отбрасывается, как и в `tick`; уже решённое «свой
+        голос» уходит как обычно. После вызова слежение молчит: поток
+        распознавания, ещё дорабатывающий кусок, второй копии не отправит.
+        → сколько поручений сохранено.
+        """
+        with self._lock:
+            if self._suspended:
+                return 0
+            self._suspended = True
+            pending, self._pending = self._pending, []
+            saved = 0
+            for item in pending:
+                if not item.instruction:
+                    item.reprompt = True
+                verdicts = {self.system.verdict(a, e, t, final=False)
+                            for a, e, t in item.parts}
+                if ECHO in verdicts:
+                    log.warning("кодовая фраза на %.1fс похожа на голос собеседника "
+                                "из динамиков — не исполняю", item.at)
+                    continue
+                if verdicts != {OWN} and "blind" not in item.doubts:
+                    item.doubts.append("blind")
+                before = self.commands_queued
+                self._accept(item)
+                saved += self.commands_queued - before
+            if saved:
+                log.info("остановка: поручений без решения по эху сохранено "
+                         "неподтверждёнными: %d", saved)
+            return saved
 
     def _accept(self, pending: Pending) -> None:
         norm = " ".join(codeword.words(pending.instruction))

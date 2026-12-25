@@ -29,7 +29,7 @@ from vera_listener.outbox import Outbox, read_payload
 from vera_listener.preroll import PreRoll
 from vera_listener.recorder import PAUSE_FLUSH_S, TrackRecorder
 from vera_listener.segmenter import Closed, Segmenter
-from vera_listener.sender import Sender
+from vera_listener.sender import ACCESS_CODES, Sender
 from vera_listener.speakers import (
     OpenVinoSpeakerEmbedder,
     SpeakerSession,
@@ -50,6 +50,16 @@ HOLD_MAX_S = 600.0
 #: сколько секунд без кадров считаем глухотой, а не переоткрытием устройства
 DEAF_AFTER_TICKS = 3
 CAPTURE_REPORT_S = 60.0
+#: Сколько `stop()` ждёт очередь распознавания. Выход из трея не должен
+#: висеть минутами, а за несколько секунд успевает закрыться сессия и решиться
+#: поручение. Не успело — поручение сохраняется неподтверждённым
+#: (`CommandWatch.suspend`), сессию при следующем запуске подберёт `recover`.
+STOP_DRAIN_S = 5.0
+#: Сколько поток остановки ждёт, пока главный цикл отпустит нарезку.
+PUMP_EXIT_S = 2.0
+#: Имена строк в меню слушателя (`Status.note_problem`).
+SESSIONS_REJECTED = "sessions_rejected"
+FAILED_UNKNOWN = "sessions_failed_unknown"
 
 
 class Listener:
@@ -67,7 +77,8 @@ class Listener:
         self.commands = CommandOutbox(
             config.queue_dir, gateway_post(config.gateway_url, config.gateway_auth, config.root),
             upload=(gateway_upload(config.gateway_url, config.audio_token)
-                    if config.audio_token else None))
+                    if config.audio_token else None),
+            notice=self.status.note_problem)
         # Звук поручения режется отсюда, а не из `TrackRecorder`: тот теряет
         # тишину по краям и забывает звук сразу после распознавания.
         self.mic_ring = mic_ring_for(config)
@@ -109,33 +120,88 @@ class Listener:
         self._capture_report_at = time.monotonic() + CAPTURE_REPORT_S
         self._session_activity: dict[Path, CaptureActivity] = {}
         self._stop = threading.Event()
+        self._stop_lock = threading.Lock()
+        self._stopped = False
+        self._worker: threading.Thread | None = None
+        self._pump_thread: threading.Thread | None = None
+        self._pumped = threading.Event()
 
     def run(self) -> None:
         from vera_listener.device import report
 
         self.outbox.recover()
+        self.requeue_failed()
         self.capture.start()
         threading.Thread(target=report, args=(self.config.root, self._stop, self.config),
                          kwargs={"status": self.status},
                          name="device-status", daemon=True).start()
-        threading.Thread(target=self._work, name="stt", daemon=True).start()
+        self.start_worker()
         threading.Thread(target=self._send, name="sender", daemon=True).start()
         threading.Thread(target=self.commands.run, args=(self._stop,),
                          name="commands", daemon=True).start()
         log.info("слушаю: микрофон + системный звук, очередь %s", self.config.queue_dir)
+        self._pump_thread = threading.current_thread()
         try:
             self._pump()
         except KeyboardInterrupt:
             log.info("остановка по Ctrl+C")
         finally:
+            self._pumped.set()
             self.stop()
 
+    def start_worker(self) -> None:
+        """Поток распознавания. Отдельно от `run`, чтобы `stop` знал, чего ждать."""
+        self._worker = threading.Thread(target=self._work, name="stt", daemon=True)
+        self._worker.start()
+
+    def requeue_failed(self) -> tuple[int, int]:
+        """Разговоры, отложенные в failed/ из-за отказа доступа, — снова в очередь.
+
+        Один раз при запуске: новое правило (`sender.is_poison`) с такими кодами
+        в failed/ больше не кладёт. Без сохранённой причины файл остаётся, а
+        их число видно в меню. → (вернули, без причины).
+        """
+        back, unknown = self.outbox.requeue_failed(ACCESS_CODES)
+        self.status.note_problem(
+            FAILED_UNKNOWN,
+            f"разговоров в failed без сохранённой причины: {unknown}, оставлены "
+            "на месте" if unknown else None)
+        return back, unknown
+
     def stop(self) -> None:
+        """Остановка без потерь: дождаться распознавания, но не дольше
+        `STOP_DRAIN_S`; поручение без решения сохранить на диск.
+
+        Зовут дважды — из трея («Выход») и из `run` по выходу цикла. Работает
+        только первый вызов. Поток трея сначала ждёт, пока главный цикл
+        отпустит нарезку: трогать её из двух потоков разом нельзя.
+        """
         self._stop.set()
-        closed = self.segmenter.flush(time.monotonic())
-        if closed:
-            self._finish(closed)
-        self.capture.stop()
+        pump = self._pump_thread
+        if pump is not None and pump is not threading.current_thread():
+            self._pumped.wait(PUMP_EXIT_S)
+        with self._stop_lock:
+            if self._stopped:
+                return
+            self._stopped = True
+            closed = self.segmenter.flush(time.monotonic())
+            if closed:
+                self._finish(closed)
+            self.capture.stop()
+            self._drain(STOP_DRAIN_S)
+
+    def _drain(self, limit_s: float) -> None:
+        worker = self._worker
+        if worker is not None and worker is not threading.current_thread():
+            worker.join(timeout=limit_s)
+            if worker.is_alive():
+                log.warning("остановка: распознавание не уложилось в %.0fс, "
+                            "заданий осталось %d", limit_s, self.jobs.qsize())
+        # Уложилось — слежений уже нет, закрытие сессии их сняло. Нет —
+        # поручение сохраняется, а не ждёт процесса, которого сейчас не станет.
+        saved = sum(watch.suspend() for watch in list(self._watches.values()))
+        if saved:
+            log.info("остановка: %d поручений ждут на диске следующего запуска", saved)
 
     def _pump(self) -> None:
         app: str | None = None
@@ -596,7 +662,16 @@ class Listener:
                 self.outbox.recover()
                 sent, left = self.sender.flush()
                 self.status.note_sent(sent, left)
+                self._note_rejected_sessions()
             except Exception as e:
                 log.exception("отправщик споткнулся: %s", e)
                 self.status.note_error(f"{type(e).__name__}: {e}")
             self._stop.wait(max(self.config.send_interval_s, self.sender.backoff_s))
+
+    def _note_rejected_sessions(self) -> None:
+        """Строка в меню: число и код, без тела ответа и без реплик."""
+        if self.sender.rejected:
+            self.status.note_problem(
+                SESSIONS_REJECTED,
+                f"сервер не принял разговоров: {self.sender.rejected} "
+                f"({self.sender.rejected_kind}), они в failed")

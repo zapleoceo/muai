@@ -84,11 +84,51 @@ class Outbox:
     def drop(self, path: Path) -> None:
         path.unlink(missing_ok=True)
 
-    def park(self, path: Path, reason: str) -> None:
-        """Ядовитое сообщение — в failed/, чтобы не держало очередь вечно."""
-        log.warning("сессия %s отложена в failed: %s", path.name, reason)
-        os.replace(path, self.failed_dir / path.name)
+    def park(self, path: Path, reason: str, *, code: int | None = None) -> None:
+        """Ядовитое сообщение — в failed/, чтобы не держало очередь вечно.
+
+        Рядом ложится `<имя>.reason` с кодом ответа (без тела: оно может
+        цитировать реплики). По нему `requeue_failed` отличает поправимый отказ
+        от негодного тела; до VOI-10 код нигде не хранился.
+        """
+        kind = reason.split(":", 1)[0]
+        log.warning("сессия %s отложена в failed: %s", path.name, kind)
+        target = self.failed_dir / path.name
+        os.replace(path, target)
         self._mine.discard(path)
+        _write_reason(target, {"code": code, "kind": kind,
+                               "parked_at": datetime.now().astimezone().isoformat()})
+
+    def requeue_failed(self, codes: frozenset[int]) -> tuple[int, int]:
+        """Вернуть в очередь отложенные с кодом из `codes`. → (вернули, без причины).
+
+        Ничего не удаляет. Файл без сохранённой причины (лёг в failed/ до
+        VOI-10) остаётся на месте: угадывать код нельзя, негодное тело ушло
+        бы снова. Повторный вызов ничего не повторяет: вернувшийся файл с этими
+        кодами в failed/ больше не попадает.
+        """
+        back = unknown = 0
+        for path in sorted(self.failed_dir.glob("*.jsonl")):
+            reason = _read_reason(path)
+            if reason is None:
+                unknown += 1
+                continue
+            if reason.get("code") not in codes:
+                continue
+            target = self.ready_dir / path.name
+            if target.exists():
+                log.warning("сессия %s уже есть в очереди — копия в failed "
+                            "остаётся на месте", path.name)
+                continue
+            os.replace(path, target)
+            _reason_path(path).unlink(missing_ok=True)
+            back += 1
+        if back:
+            log.info("из failed вернулись в очередь (отказ доступа): %d", back)
+        if unknown:
+            log.warning("в failed без сохранённой причины: %d сессий — оставлены "
+                        "на месте", unknown)
+        return back, unknown
 
     def recover(self, max_age_s: float = 60.0) -> list[Path]:
         """Недописанные сессии — в очередь, а не в мусор.
@@ -141,6 +181,32 @@ class Outbox:
             fh.write(json.dumps(obj, ensure_ascii=False) + "\n")
             fh.flush()
             os.fsync(fh.fileno())
+
+
+def _reason_path(path: Path) -> Path:
+    return path.with_name(path.name + ".reason")
+
+
+def _write_reason(path: Path, reason: dict[str, Any]) -> None:
+    target = _reason_path(path)
+    tmp = target.with_name(target.name + ".tmp")
+    try:
+        with tmp.open("w", encoding="utf-8") as fh:
+            json.dump(reason, fh, ensure_ascii=False)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, target)
+    except OSError as e:
+        # Без причины файл просто останется в failed/ — как до VOI-10.
+        log.warning("причина отказа для %s не записалась: %s", path.name, e)
+
+
+def _read_reason(path: Path) -> dict[str, Any] | None:
+    try:
+        reason = json.loads(_reason_path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return reason if isinstance(reason, dict) else None
 
 
 def _read_header(path: Path) -> dict[str, Any] | None:
