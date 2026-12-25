@@ -16,8 +16,16 @@ from office_e4_synthetic import open_task, ready_executor, set_policy  # noqa: E
 from vera_shared.db.models_office_offers import OfficeOfferRow  # noqa: E402
 from vera_shared.db.models_office_registry import OfficeExecutorRow  # noqa: E402
 from vera_shared.db.models_room import RoomTaskRow  # noqa: E402
-from vera_shared.office.dispatch import live, retry, shadow, shadow_repo  # noqa: E402
-from vera_shared.office.dispatch.accept import office_accept, office_decline  # noqa: E402
+from vera_shared.office.dispatch import (  # noqa: E402
+    live,
+    retry,
+    shadow,
+    shadow_repo,
+)
+from vera_shared.office.dispatch.accept import (  # noqa: E402
+    office_accept,
+    office_decline,
+)
 from vera_shared.office.dispatch.wiring import pick_router  # noqa: E402
 from vera_shared.office.registry import registry_repo  # noqa: E402
 from vera_shared.office.registry.access_workspaces_service import (  # noqa: E402
