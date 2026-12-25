@@ -48,6 +48,8 @@ def server(monkeypatch):
     for module in (office_access_tools, office_executor_tools, room_enrollment, room_instance_tools,
                    session_probe):
         monkeypatch.setattr(module, "client_of", lambda ctx: "claude")
+    for module in (room_enrollment, room_instance_tools):  # call_tool без HTTP-запроса
+        monkeypatch.setattr(module, "oauth_client_of", lambda ctx: None)
     monkeypatch.setenv(office_executor_tools.ENV, "claude")
     monkeypatch.setenv(office_access_tools.ENV, "claude")
     built = MCPServer("contract")
