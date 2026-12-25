@@ -10,7 +10,7 @@ import pytest
 from bot_telegram import help_worker, voice_worker
 from bot_telegram.owner_notices import deliver_notices
 from gateway.voice_command import accept_voice_command
-from sqlalchemy import event, update
+from sqlalchemy import event, select, update
 from vera_shared import voice_commands
 from vera_shared.db import engine as db_engine
 from vera_shared.db.engine import get_session
@@ -295,6 +295,37 @@ async def test_nobody_took_it_after_the_answer_agents_first_then_the_owner_once(
         await tick(sender, returned + hours * HOUR)
     assert len(sender.sent) == before + 1 and help_worker.NOT_TAKEN_TEXT in sender.sent[-1]
     assert len(await returned_messages()) == 1 and (await queue_row("vc-1")).help_state == STALLED
+
+
+async def test_restart_between_the_return_and_its_mark_does_not_tell_the_coordinator_twice():
+    start = await opened("vc-1", doubts=["blind"])
+    sender = Recorder()
+    await tick(sender, start + timedelta(minutes=1))
+    await owner_answers("да", start + HOUR)
+    await tick(sender, start + HOUR)
+    with patch.object(help_worker, "mark_returned", AsyncMock(side_effect=ConnectionError)):
+        await tick(sender, start + 26 * HOUR)
+    help_worker._checks.clear()
+    await tick(sender, start + 26 * HOUR + timedelta(minutes=1))
+    async with get_session() as s:
+        events = (await s.scalars(select(RoomTaskEventRow).where(RoomTaskEventRow.kind == "unblocked"))).all()
+    assert len(await returned_messages()) == len(events) == 1 and sender.sent == []
+
+
+async def test_card_waiting_for_another_card_is_not_opened():
+    start = await opened("vc-1", doubts=["blind"])
+    sender = Recorder()
+    await tick(sender, start + timedelta(minutes=1))
+    await owner_answers("да", start + HOUR)
+    await tick(sender, start + HOUR)
+    async with get_session() as s:
+        s.add(RoomTaskRow(room=ROOM, task_id="other", title="x", created_by="claude", status="open"))
+        task = await s.get(RoomTaskRow, (ROOM, "help-vc-1"))
+        task.status, task.depends_on = "blocked", ["other"]
+    await tick(sender, start + 26 * HOUR)
+    assert not await returned_messages()
+    async with get_session() as s:
+        assert (await s.get(RoomTaskRow, (ROOM, "help-vc-1"))).status == "blocked"
 
 
 async def test_taken_after_the_return_is_not_reported():

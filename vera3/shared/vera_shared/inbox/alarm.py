@@ -73,20 +73,23 @@ async def _card_closed(db: AsyncSession, item: Item) -> bool:
 async def stop_settled(now: datetime) -> None:
     """No more repeats after the owner called the alarm expected or its card is closed.
 
-    A closed card does not stop the first attempt: an agent may close it before the owner knows."""
+    A closed card stops only an alarm that may have reached the owner: an agent closes the card, not he."""
     if not (waiting := await box.unsent(Topic.ALARM)):
         return
     expected = await expected_events([int(key.removeprefix(MAIL)) for key in waiting], by_owner=True)
-    for key, attempts in waiting.items():
+    for key, may_have_come in waiting.items():
         async with get_session() as db:
             item = await db.get(Item, (KIND, key.removeprefix(MAIL)))
-            closed = attempts > 0 and item is not None and await _card_closed(db, item)
+            closed = may_have_come and item is not None and await _card_closed(db, item)
         if closed or int(key.removeprefix(MAIL)) in expected:
             await box.drop(key, now, "Карточка закрыта" if closed else "Владелец отметил: это ожидаемо")
 
 
 async def undelivered_alarms(now: datetime) -> list[Alarm]:
-    """Alarms Telegram has not confirmed for a day, until the owner or the card settles them."""
+    """Alarms Telegram has not confirmed for a day, until the owner settles them.
+
+    A closed card hides only an alarm that may have reached him."""
+    came = await box.unsent(Topic.ALARM)
     keys = [key.removeprefix(MAIL) for key in await box.undelivered(Topic.ALARM, now)]
     settled = await expected_events([int(key) for key in keys])
     found = []
@@ -95,7 +98,7 @@ async def undelivered_alarms(now: datetime) -> list[Alarm]:
             item = await db.get(Item, (KIND, key))
             if item is None or int(key) in settled:
                 continue
-            if not await _card_closed(db, item):
+            if not (came.get(MAIL + key) and await _card_closed(db, item)):
                 found.append(Alarm(int(key), item.body["title"], item.body["task_id"]))
     return found
 

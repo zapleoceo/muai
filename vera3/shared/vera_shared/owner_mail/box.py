@@ -161,14 +161,14 @@ async def settle_unclear(now: datetime) -> None:
                 item.body = {**item.body, "state": "pending", "repeated": True}
 
 
-async def unsent(topic: Topic) -> dict[str, int]:
-    """Ключи ждущих отправки или повтора → сколько попыток уже было."""
+async def unsent(topic: Topic) -> dict[str, bool]:
+    """Ключи ждущих отправки или повтора → могло ли сообщение уже дойти. Точный отказ значит, что не дошло."""
     body = Item.body
     async with get_session() as db:
-        rows = await db.execute(select(Item.id, body["attempts"].as_integer()).where(
+        rows = await db.execute(select(Item.id, Item.body).where(
             Item.kind == KIND, body["topic"].as_string() == topic.value,
             body["state"].as_string().in_(_WAITING)))
-        return {row[0]: row[1] for row in rows}
+        return {key: saved["state"] == "unknown" or bool(saved.get("repeated")) for key, saved in rows}
 
 
 async def drop(key: str, now: datetime, reason: str) -> None:

@@ -372,8 +372,10 @@ async def _expected(event, by):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("error", [TimeoutError(), TelegramBadRequest(method=None, message="synthetic")])
-async def test_alarm_is_not_repeated_after_the_owner_or_the_card_settled_it(sqlite_db, error):
+@pytest.mark.parametrize("error, came", [
+    (TimeoutError(), True), (TelegramBadRequest(method=None, message="synthetic"), False),
+    (TelegramRetryAfter(method=None, message="synthetic", retry_after=5), False)])
+async def test_alarm_stops_when_settled_but_a_closed_card_never_hides_what_was_refused(sqlite_db, error, came):
     """5: marked by the owner, 6: its card is closed, 7: marked by an agent, 8: still open."""
     async with get_session() as db:
         for event in (5, 6, 7, 8):
@@ -388,9 +390,11 @@ async def test_alarm_is_not_repeated_after_the_owner_or_the_card_settled_it(sqli
     await _expected(7, "pult-mcp")
     send = AsyncMock(side_effect=[1, 2, 3, 4])
     later = DAY + timedelta(days=3)
+    assert (6 in [found.event_id for found in await alarm.undelivered_alarms(later)]) is not came
     await deliver_due(send, later)
-    assert sorted(call.args[1][-7:] for call in send.await_args_list) == ["Почта 7", "Почта 8"]
-    assert (await body("alarm:5"))["state"] == (await body("alarm:6"))["state"] == "dropped"
+    assert sorted(call.args[1][-7:] for call in send.await_args_list) == [
+        *([] if came else ["Почта 6"]), "Почта 7", "Почта 8"]
+    assert [(await body(f"alarm:{event}"))["state"] for event in (5, 6)] == ["dropped", "dropped" if came else "sent"]
     assert "html" not in await body("alarm:5") and not await alarm.undelivered_alarms(later)
 
 
@@ -417,6 +421,6 @@ async def test_alarm_undelivered_for_a_day_is_shown_in_the_pult_and_still_repeat
     assert not await alarm.undelivered_alarms(DAY + MAX_RESULT_AGE - timedelta(seconds=1))
     late = DAY + MAX_RESULT_AGE + timedelta(minutes=5)
     await deliver_due(refuse, late)
-    assert [found.event_id for found in await alarm.undelivered_alarms(late)] == [5]
-    assert await deliver_due(AsyncMock(side_effect=[1, 2]), late + timedelta(hours=2)) == 1  # 6 is settled
+    assert [found.event_id for found in await alarm.undelivered_alarms(late)] == [5, 6]
+    assert await deliver_due(AsyncMock(side_effect=[1, 2]), late + timedelta(hours=2)) == 2
     assert not await alarm.undelivered_alarms(late + timedelta(hours=2))

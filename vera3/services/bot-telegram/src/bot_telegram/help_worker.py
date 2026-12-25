@@ -171,7 +171,7 @@ async def _stall(row: VoiceCommandRow, now: datetime) -> str | None:
             text = WAITING_TEXT
         elif answer and source.get(RETURNED_FOR) == answer:
             text = NOT_TAKEN_TEXT
-        elif answer and await return_to_agents(room, task_id):
+        elif answer and await return_to_agents(room, task_id, answer):
             return RETURNED if await mark_returned(row.command_id, state, now, answer) else None
         if not await queue_notice(row.command_id, f"{text}\n{task_link(task_id, room)}", now):
             log.warning("help-worker: %s, сообщение о простое не поставлено: по команде уже есть другое", row.command_id)
