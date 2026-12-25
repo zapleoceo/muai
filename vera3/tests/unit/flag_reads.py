@@ -11,8 +11,8 @@ READERS = {"on", "mode", "text", "number"}
 PACKAGES = {
     "gateway": ("gateway",), "mcp": ("vera_mcp",), "mcp-hub": ("vera_hub",), "brain-triage": ("brain_triage",),
     "brain-search": ("brain_search",), "bot-telegram": ("bot_telegram",), "ingestor-gmail": ("ingestor_gmail",),
-    "ingestor-telegram": ("ingestor_telegram",), "ingestor-instagram": ("ingestor_instagram",),
-    "ingestor-trello": ("ingestor_trello",), "ingestor-slack": ("ingestor_slack",),
+    "ingestor-telegram": ("ingestor_telegram",),
+    "ingestor-slack": ("ingestor_slack",),
     "ingestor-whatsapp": ("ingestor_whatsapp",), "ingestor-zalo": ("ingestor_zalo",),
     "media-worker": ("media_worker",), "dashboard": ("dashboard",), "dispatcher": ("server_dispatcher",),
     "finance": (),

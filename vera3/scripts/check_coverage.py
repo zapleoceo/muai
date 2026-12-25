@@ -32,7 +32,6 @@ FLOORS: dict[str, int] = {
     "brain-triage":      78,   # 81.8
     "ingestor-slack":    70,   # 75.1
     "brain-search":      65,   # 69.0
-    "ingestor-trello":   62,   # 67.1
     "dashboard":         55,   # 59.5
     "bot-telegram":      42,   # 46.1
     "ingestor-gmail":    35,   # 38.8

@@ -53,7 +53,7 @@ async def test_console_only_exact_assignments(sqlite_db, monkeypatch):
         assert not rows[TOOL]["allow"] and 0 <= rows[TOOL]["rev"] < 2**53
         connectors = {r["id"]: r for r in snapshot["connectors"]}
         assert {k for k in connectors if "/" in k} == {TARGET, "vera/notes"}
-        assert len([c for c in connectors.values() if c["state"] == "needs_setup"]) == 8
+        assert len([c for c in connectors.values() if c["state"] == "needs_setup"]) == 6
         data = change(rows[TOOL])
         assert (await api.post(PATH, json=data, headers={"Origin": "https://elsewhere.example"})).status_code == 403
         for bad in ("*", "personal", "unknown/unknown", "stepan/stepan", "sim/hidden"):
