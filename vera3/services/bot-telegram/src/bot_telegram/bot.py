@@ -12,7 +12,13 @@ from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode
 from aiogram.exceptions import TelegramBadRequest
 from aiogram.filters import Command
-from aiogram.types import CallbackQuery, ForceReply, LinkPreviewOptions, Message, ReplyParameters
+from aiogram.types import (
+    CallbackQuery,
+    ForceReply,
+    LinkPreviewOptions,
+    Message,
+    ReplyParameters,
+)
 from vera_shared.office.dispatch import live as office_dispatch
 from vera_shared.office.dispatch.mode import dispatch_mode
 from vera_shared.office.dispatch.wiring import pick_router
