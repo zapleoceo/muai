@@ -74,14 +74,13 @@ class Client:
             self.listed += 1
             yield dialog
 
-    async def iter_messages(self, chat, *, limit, reverse, wait_time, offset_date=None, min_id=0):
-        assert reverse
+    async def iter_messages(self, chat, *, limit, reverse=False, wait_time=None, offset_date=None, min_id=0):
         self.reads.append(chat)
         if self.failures.get(chat):
             raise self.failures[chat].pop(0)
         wanted = [m for m in self.messages[chat] if m.id > min_id
                   and (offset_date is None or m.date.replace(tzinfo=None) >= offset_date)]
-        for message in wanted[:limit]:
+        for message in (wanted if reverse else wanted[::-1])[:limit]:
             yield message
 
 
@@ -285,3 +284,27 @@ async def test_sweep_starts_from_the_last_complete_pass(monkeypatch):
     with pytest.raises(asyncio.CancelledError):
         await job.run()
     assert floors[1] == began - catchup.OVERLAP
+
+
+@pytest.mark.parametrize("sweep", [False, True])
+async def test_healthy_chat_without_news_proves_that_telegram_works(sweep):
+    """Здоровому чату читать нечего: его верхнее сообщение уже в базе. Второй чат вечно отвечает 5xx."""
+    old = utc_naive_now() - timedelta(hours=1)
+    ago = {"minutes": 9} if sweep else {"days": 2}                   # в обычный проход он просто не попадает
+    client = Client({1: [_message(1, **ago)], 2: [_message(2, minutes=9)]},
+                    {2: [ServerError(None, "INTERNAL", 500)] * 50})
+    await _event("tg:1:1")
+    stored = []
+    job = catchup.Catchup(client, SLOT, _saver(stored))
+    await job._pass(old, sweep=sweep)
+    assert client.reads.count(2) == catchup.DIALOG_ATTEMPTS and stored == []
+    assert await catchup_store.load_mark("primary") > old
+    assert (await catchup_store.load_lagging("primary"))["2"]["since"] == old.isoformat()
+
+
+async def test_no_chat_can_be_read_so_nobody_lags():
+    error = ServerError(None, "INTERNAL", 500)
+    client = Client({1: [_message(1, days=2)], 2: [_message(2, minutes=9)]}, {1: [error] * 50, 2: [error] * 6})
+    stored = []
+    await catchup.Catchup(client, SLOT, _saver(stored))._pass(utc_naive_now() - timedelta(hours=1))
+    assert stored == [2] and await catchup_store.load_lagging("primary") == {}

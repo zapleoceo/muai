@@ -18,7 +18,12 @@ from vera_shared.telegram_accounts import TelegramSlot, telegram_account
 from vera_shared.timeutil import utc_naive_now
 
 from ingestor_telegram.catchup_lag import LaggingChats
-from ingestor_telegram.catchup_read import ChatsUnread, Save, read_missed
+from ingestor_telegram.catchup_read import (
+    ChatsUnread,
+    Save,
+    read_missed,
+    telegram_answers,
+)
 from ingestor_telegram.catchup_store import (
     last_saved_at,
     load_mark,
@@ -94,11 +99,12 @@ class Catchup:
                 break
             except ChatsUnread as exc:
                 failures.update(exc.reasons.keys())
-                # Another chat was read, so Telegram works and the fault is in these chats.
+                stuck = [chat for chat in exc.reasons if failures[chat] >= DIALOG_ATTEMPTS]
                 try:
-                    for chat, reason in exc.reasons.items():
-                        if done and failures[chat] >= DIALOG_ATTEMPTS:
-                            await self._lagging.add(chat, floor, reason)
+                    # Another chat can be read, so Telegram works and the fault is in these chats.
+                    if stuck and (done or await telegram_answers(self._client, exc.reasons)):
+                        for chat in stuck:
+                            await self._lagging.add(chat, floor, exc.reasons[chat])
                 except Exception as error:  # noqa: BLE001 — not recorded, so still not skipped
                     log.warning("Telegram lagging chat not recorded (%s)", type(error).__name__)
                 wait = pause

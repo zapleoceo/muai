@@ -74,7 +74,7 @@ Each source has its own container and writes to the same `events` table.
   whose key is unknown (`known_keys`), so nothing already stored is triaged or reacted to again. A FloodWait is waited out.
   A closed chat (`CLOSED`: private, banned, invalid peer) is dropped with a warning. Any other failure is temporary:
   `ChatsUnread` repeats the pass after 5, 10, 20 s up to 15 minutes, reads only the chats still unread, and the mark
-  stands still. When other chats were read and one failed 3 times, that chat alone gets its own mark (`LaggingChats` in
+  stands still. When one chat failed 3 times and another can be read, that chat alone gets its own mark (`LaggingChats` in
   `catchup_lag.py`, `app_control` key `telegram_lagging:<slot>`, `load_lagging` / `save_lagging`) and the account moves
   on. A lagging chat is retried from its own mark after 30 minutes, then rarer, down to once a day, is never given up,
   and each failure is an ERROR in the log. The reading itself is in `catchup_read.py`. Service messages (joined, pinned)

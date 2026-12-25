@@ -4,7 +4,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections import deque
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Collection
 from datetime import datetime
 from typing import Any
 
@@ -30,6 +30,7 @@ CHUNK = 200
 PAUSE_S = 1.0
 #: Dialogs come newest first, but a pinned or a drafted one can stand above its date.
 STALE_STREAK = 20
+PROBES = 3
 SERVICE_CHAT = 777000
 #: The owner is out of the chat or it no longer exists. Every other refusal may pass.
 CLOSED = (ChannelInvalidError, ChannelPrivateError, ChatForbiddenError, ChatIdInvalidError,
@@ -69,6 +70,26 @@ async def _without_stored_top(slot_id: str, dialogs: list[Any]) -> list[Any]:
     tops = {d.id: telegram_event_key(slot_id, d.id, d.message.id) for d in dialogs if d.message}
     known = await known_keys(list(tops.values()))
     return [d for d in dialogs if tops.get(d.id) not in known]
+
+
+async def telegram_answers(client: Any, failed: Collection[int]) -> bool:
+    """Whether the history of some other chat can be read now, even with nothing new in it."""
+    others = []
+    try:
+        async for dialog in client.iter_dialogs():
+            if dialog.id not in failed:
+                others.append(dialog)
+                if len(others) == PROBES:
+                    break
+    except Exception:  # noqa: BLE001 — Telegram itself does not answer
+        return False
+    for dialog in others:
+        try:
+            async for _ in client.iter_messages(dialog.input_entity, limit=1):
+                return True
+        except Exception as exc:  # noqa: BLE001 — not a proof, try the next chat
+            log.info("Telegram probe of chat %s failed (%s)", dialog.id, type(exc).__name__)
+    return False
 
 
 class ChatsUnread(Exception):
