@@ -2,7 +2,7 @@
 from types import SimpleNamespace
 
 import pytest
-from dashboard.console import agents_screen, executor_passports, office_pm
+from dashboard.console import agents_screen, executor_passports, office_pm, studio_tasks
 from dashboard.console.registrations import registrations
 from office_pm_helpers import listening
 from sqlalchemy import select
@@ -137,6 +137,14 @@ async def test_an_unknown_model_is_not_left_out_of_the_selection(sqlite_db, comp
         row = await db.get(RoomTaskRow, ("main", "work"))
         assert await pm_models.eligible(db, row, utc_naive_now(), (joined["instance_id"],)) == (joined["instance_id"],)
     assert (await _next("DOT", joined))["task_id"] == "work"
+
+
+@pytest.mark.parametrize(("model", "shown"), [("unknown", WORDS), (SONNET, SONNET), (None, None)])
+async def test_the_line_of_a_brief_in_work_names_the_unknown_model_in_words(sqlite_db, model, shown):
+    await add(sqlite_db, Item(kind=office_pm.KIND, id="b", body={
+        "id": "b", "title": "Проверка", "project": "Vera", "state": "running", "executor_model": model}))
+    [item] = (await studio_tasks.preparations())["items"]
+    assert item["executor_model"] == shown
 
 
 async def test_an_exact_model_wins_and_nothing_is_guessed():
