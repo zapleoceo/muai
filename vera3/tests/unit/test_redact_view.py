@@ -294,3 +294,25 @@ def test_plural_labels_with_extra_words_are_masked(text):
 ])
 def test_plain_phrases_with_plural_labels_stay(text):
     assert redact_view(text) == text
+
+
+_LONG = "Zk9synthetic77" * 700  # длиннее любых прежних пределов
+_PEM_HEAD = "-----BEGIN " + "PRIVATE KEY-----\n"
+
+
+@pytest.mark.parametrize("text", [
+    *(prefix + _LONG for prefix in (
+        "ghp_", "github_pat_", "xoxb-", "xapp-", "sk-", "glpat-", "sk_live_", "123456789:AA",
+        "eyJhbGciOiJ9.eyJzdWIiOiJ9.", "password: ", "token limit x: ", "Authorization: Bearer ",
+        "bearer ", "DB_PASSWORD=", "https://x.test/p?key=", "пароль ", "passwords: ")),
+    f"eyJ{_LONG}.eyJ{_LONG}.{_LONG}",
+    f'password: "{_LONG}"',
+    f"пароль: «{_LONG}»",
+    f"postgres://user:{_LONG}@host/db",
+    "https://x.test/cb?pad=" + "a" * 5000 + "&state=1&code=" + _LONG,
+    _PEM_HEAD + _LONG + "\n-----END PRIVATE KEY-----",
+    _PEM_HEAD + "Zk9synthetic77AA\n" * 600 + "-----END PRIVATE KEY-----",
+])
+def test_values_of_any_length_are_masked_whole(text):
+    out = redact_view(text)
+    assert MASK in out and "synthetic" not in out
