@@ -30,6 +30,7 @@ from dashboard.console.finance import (
     poster_review,
 )
 from dashboard.console.studio_team import state as st
+from dashboard.loops import pause
 
 log = logging.getLogger(__name__)
 SOURCE = "poster"
@@ -167,7 +168,7 @@ async def loop() -> None:
         except Exception as exc:
             log.warning("Poster refresh: %s", type(exc).__name__)
             delay = RETRY
-        await asyncio.sleep(delay)
+        await pause(delay)
 
 
 def _fresh(row: dict | None) -> bool:
