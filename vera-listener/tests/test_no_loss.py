@@ -22,7 +22,7 @@ import vera_listener.outbox as outbox_mod
 import vera_listener.sender as snd
 from vera_listener.app import Listener
 from vera_listener.capture import MIC, SYSTEM
-from vera_listener.command_outbox import REJECTED_NOTICE, CommandOutbox
+from vera_listener.command_outbox import BROKEN_NOTICE, REJECTED_NOTICE, CommandOutbox
 from vera_listener.commands import CommandWatch
 from vera_listener.config import Config
 from vera_listener.outbox import Outbox
@@ -588,3 +588,85 @@ class TestFullDisk:
         assert [c["instruction"] for c in delivered] == ["срочно напиши мне"]
         watch.tick()
         assert len(delivered) == 1 and watch.commands_queued == 1
+
+
+BROKEN_COMMANDS = {
+    "empty": b"",
+    "half": '{"command_id": "a", "instruction": "нап'.encode(),
+    "half-letter": '{"command_id": "a", "instruction": "н'.encode()[:-1],
+    "not-utf8": b'{"command_id": "\xff\xfe"}',
+    "list": b"[]",
+    "number": b"5",
+}
+
+
+class TestBrokenCommandIsSetAside:
+    """Повреждённый файл поручения не держит следующие и не пропадает."""
+
+    def _broken(self, box: CommandOutbox, data: bytes, age_s: float = 600.0):
+        path = box.ready_dir / "a.json"
+        path.write_bytes(data)
+        os.utime(path, (time.time() - age_s, time.time() - age_s))
+        return path
+
+    @pytest.mark.parametrize("kind", sorted(BROKEN_COMMANDS))
+    def test_the_next_command_goes(self, tmp_path, kind):
+        status = Status()
+        box, posted = _commands(tmp_path, [], status)
+        self._broken(box, BROKEN_COMMANDS[kind])
+        box.put(CMD)
+        assert box.flush() == 0 and posted == [CMD]
+        [kept] = box.failed_dir.iterdir()
+        assert kept.read_bytes() == BROKEN_COMMANDS[kind]
+        assert "поручений: 1" in status.problems[BROKEN_NOTICE]
+
+    def test_kept_for_good_counted_after_restart_and_never_overwritten(self, tmp_path):
+        box, _ = _commands(tmp_path, [])
+        for data in (b"", b"5"):
+            self._broken(box, data, age_s=30 * 86400.0)
+            box.flush()
+        box.flush()                                      # уборка старых прошла
+        status = Status()
+        again, _ = _commands(tmp_path, [], status)
+        again.flush()
+        assert sorted(p.read_bytes() for p in again.failed_dir.iterdir()) == [b"", b"5"]
+        assert "поручений: 2" in status.problems[BROKEN_NOTICE]
+        for path in again.failed_dir.iterdir():
+            path.unlink()
+        again.flush()
+        assert BROKEN_NOTICE not in status.problems
+
+    @pytest.mark.parametrize("kind", ["empty", "half", "half-letter"])
+    def test_a_file_being_written_waits_and_goes_when_complete(self, tmp_path, kind):
+        now = [0.0]
+        posted: list[dict] = []
+        box = CommandOutbox(tmp_path / "queue",
+                            lambda c: posted.append(c) or (True, True, "HTTP 200"),
+                            clock=lambda: now[0])
+        path = self._broken(box, BROKEN_COMMANDS[kind], age_s=0.0)
+        box.put(CMD)
+        assert box.flush() == 1 and posted == [CMD]
+        assert path.exists() and list(box.failed_dir.iterdir()) == []
+        assert 0 < box.backoff_s <= 60
+        path.write_text(json.dumps({**CMD, "command_id": "a"}), encoding="utf-8")
+        now[0] += 60
+        assert box.flush() == 0 and posted[1]["command_id"] == "a"
+
+    @pytest.mark.parametrize("broken", [False, True])
+    def test_a_locked_file_waits_and_the_rest_go(self, tmp_path, monkeypatch, broken):
+        """Занят при чтении или при переносе: остаётся на месте, очередь идёт."""
+        box, posted = _commands(tmp_path, [])
+        path = self._broken(box, b"" if broken else b'{"command_id": "a"}')
+        box.put(CMD)
+        name = "replace" if broken else "read_bytes"
+        owner = os if broken else type(path)
+        real = getattr(owner, name)
+
+        def locked(src, *args):
+            if os.path.basename(str(src)) == "a.json":
+                raise PermissionError(13, "занят")
+            return real(src, *args)
+
+        monkeypatch.setattr(owner, name, locked)
+        assert box.flush() == 1 and posted == [CMD]
+        assert path.exists() and list(box.failed_dir.iterdir()) == []

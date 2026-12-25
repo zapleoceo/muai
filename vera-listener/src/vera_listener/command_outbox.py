@@ -25,6 +25,7 @@ from typing import Any
 
 from vera_listener.command_audio_outbox import CLIP_KEEP_S, AudioUploads, Upload
 from vera_listener.device import command_proof
+from vera_listener.outbox import BrokenQueueFile, _free_name
 from vera_listener.sender import (
     Auth,
     http_code,
@@ -51,6 +52,13 @@ Notice = Callable[[str, str | None], None]
 
 #: Имя строки в меню: шлюз отверг поручение как негодное тело.
 REJECTED_NOTICE = "commands_rejected"
+#: Имя строки в меню: в commands-failed лежат повреждённые файлы.
+BROKEN_NOTICE = "commands_broken"
+
+#: Повреждённый файл переименовывается, поэтому недельная уборка его не удаляет.
+BROKEN_SUFFIX = ".broken"
+#: Файл, изменённый только что, может ещё дописываться: ждём, а не откладываем.
+SETTLE_S = 60.0
 
 
 class CommandOutbox:
@@ -102,7 +110,12 @@ class CommandOutbox:
             due, _ = self._retry.get(path.stem, (0.0, 0.0))
             if due > now:
                 continue
-            self._send_one(path, now)
+            try:
+                self._send_one(path, now)
+            except Exception as e:                          # noqa: BLE001
+                # Занятый или ещё не дописанный файл ждёт своей паузы, остальные идут.
+                self._pause(path, now, type(e).__name__)
+        self._note_broken()
         audio_dues = self.audio.flush(now)
         self.prune_failed()
         left = self.ready()
@@ -120,10 +133,12 @@ class CommandOutbox:
             self._queued.pop(path.stem, None)
             return
         try:
-            with path.open(encoding="utf-8") as fh:
-                command = json.load(fh)
-        except (OSError, json.JSONDecodeError) as e:
-            self._park(path, f"файл нечитаем: {type(e).__name__}")
+            command = _load(path)
+        except BrokenQueueFile as e:
+            # abs: часы файловой системы могут чуть опережать наши.
+            if abs(time.time() - path.stat().st_mtime) < SETTLE_S:
+                raise
+            self._park(path, f"файл повреждён ({e})", BROKEN_SUFFIX)
             return
         if "audio" in command and not self.audio.available(path.stem):
             command.pop("audio")
@@ -142,12 +157,15 @@ class CommandOutbox:
             self._park(path, info)
             self._note_rejected(info)
             return
+        self._pause(path, now, reply_kind(info))
+        log.debug("поручение %s: ответ сервера %s", path.stem, info)
+
+    def _pause(self, path: Path, now: float, kind: str) -> None:
         _, delay = self._retry.get(path.stem, (0.0, 0.0))
         delay = min(max(RETRY_FIRST_S, delay * 2), RETRY_MAX_S)
         self._retry[path.stem] = (now + delay, delay)
         log.warning("поручение %s не ушло (%s) — повторю через %.0fс",
-                    path.stem, reply_kind(info), delay)
-        log.debug("поручение %s: ответ сервера %s", path.stem, info)
+                    path.stem, kind, delay)
 
     def prune_failed(self) -> int:
         now = time.time()
@@ -171,13 +189,24 @@ class CommandOutbox:
                 self.backoff_s = RETRY_MAX_S
             self._wake.wait(self.backoff_s or RETRY_MAX_S)
 
-    def _park(self, path: Path, reason: str) -> None:
+    def _park(self, path: Path, reason: str, suffix: str = "") -> None:
         log.warning("поручение %s отложено в commands-failed: %s", path.stem,
                     reply_kind(reason))
         log.debug("поручение %s: причина %s", path.stem, reason)
+        target = self.failed_dir / path.name
+        if suffix:
+            target = _free_name(self.failed_dir, path.name + suffix)
+        os.replace(path, target)
         self._retry.pop(path.stem, None)
-        os.replace(path, self.failed_dir / path.name)
         self.audio.park(path.stem, "поручение отложено")
+
+    def _note_broken(self) -> None:
+        """Число берётся с диска: строка видна и после перезапуска, пока файлы не разобраны."""
+        if self.notice is None:
+            return
+        count = sum(1 for _ in self.failed_dir.glob(f"*{BROKEN_SUFFIX}"))
+        self.notice(BROKEN_NOTICE, f"повреждённых файлов поручений: {count}, "
+                                   "они в commands-failed" if count else None)
 
     def _note_rejected(self, info: str) -> None:
         """Строка в меню слушателя. Только число и код: тело ответа цитирует
@@ -187,6 +216,17 @@ class CommandOutbox:
             self.notice(REJECTED_NOTICE,
                         f"сервер не принял поручений: {self.rejected} "
                         f"(HTTP {http_code(info)}), они в commands-failed")
+
+
+def _load(path: Path) -> dict[str, Any]:
+    """Поручение из файла. Пустой, оборванный, не UTF-8 или не объект — `BrokenQueueFile`."""
+    try:
+        command = json.loads(path.read_bytes().decode("utf-8"))
+    except (ValueError, RecursionError) as e:
+        raise BrokenQueueFile(type(e).__name__) from e
+    if not isinstance(command, dict):
+        raise BrokenQueueFile("не объект")
+    return command
 
 
 def gateway_post(gateway_url: str, auth: Auth, root: Path) -> Post:
