@@ -114,8 +114,10 @@ def _at(**delta):
     (900, PENDING, {"state": "specialist", "due": _at(minutes=3)}, "done", None),
     (900, PENDING, {"state": "specialist"}, "done", "no_attempt"),
     (900, PENDING, None, "done", "no_attempt"),
-    (900, PENDING, {"state": "fallback", "manual_review": True, "due": _at(minutes=9)}, "done", "slow_lane"),
-    (900, None, {"state": "fallback", "manual_review": True, "due": _at(minutes=9)}, "processing", "slow_lane"),
+    (900, PENDING, {"state": "fallback", "manual_review": True, "due": _at(minutes=9)}, "done", None),
+    (900, None, {"state": "fallback", "manual_review": True, "due": _at(minutes=9)}, "processing", None),
+    (900, PENDING, {"state": "failed", "manual_review": True}, "done", "failed"),
+    (900, PENDING, {"state": "failed"}, "media_pending", "failed"),
     (900, PENDING, {"state": "specialist", "manual_review": True, "due": _at(minutes=3)}, "media_pending", None),
     (4000, PENDING, {"state": "specialist", "due": _at(minutes=3)}, "media_pending", "media_stalled"),
 ])
@@ -143,7 +145,7 @@ async def test_new_numbers_reach_dot_and_duet_once(sqlite_db):
     async with get_session() as db:
         card = await db.get(RoomTaskRow, (office_room(), key))
     assert card.project == "personal" and card.auto_pickup and "№7" in card.next_action
-    more = [*items, {"id": 9, "stage": "slow_lane", "age_s": 400}]
+    more = [*items, {"id": 9, "stage": "no_attempt", "age_s": 400}]
     assert await stuck_signal.signal(items, now + timedelta(hours=1)) is None
     assert await stuck_signal.signal(more, now + timedelta(minutes=1)) is None
     again = await stuck_signal.signal(more, now + stuck_signal.GAP + timedelta(seconds=1))

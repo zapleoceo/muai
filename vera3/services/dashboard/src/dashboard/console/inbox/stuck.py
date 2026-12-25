@@ -6,6 +6,7 @@ from datetime import UTC, datetime, timedelta
 from sqlalchemy import select
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
+from vera_shared.inbox.wake import FAILED
 from vera_shared.timeutil import utc_naive_now
 
 from dashboard.console.inbox import jobs, repo
@@ -42,10 +43,10 @@ def stuck_stage(row: Row, job: Row | None, now: datetime) -> str | None:
         return None
     if not receipt and not job:
         return "no_job" if age > NO_JOB_AFTER else None
+    if job.get("state") == FAILED:
+        return FAILED
     if row.get("status") == "media_pending":
         return "media_stalled" if age > MEDIA_AFTER else None
-    if job.get("manual_review"):
-        return "slow_lane"
     if age <= ATTEMPT_LATE or due and due >= now - ATTEMPT_LATE:
         return None
     return "no_attempt"

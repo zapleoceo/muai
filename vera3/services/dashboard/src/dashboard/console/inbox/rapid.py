@@ -34,6 +34,7 @@ from dashboard.console.inbox import (
     handover,
     history_scope,
     jobs,
+    limits,
     mark_read,
     markers,
     own_grant,
@@ -578,7 +579,7 @@ async def _commit(ticket: Row, row: Row, result: Row, *, target_ms: int = DECISI
         if state == "specialist" and result.get("reaction") == MEDIA and row.get("status") == "media_pending":
             # The text may have arrived during this pass, when its wake-up found nothing to wake.
             wait = MEDIA_CHECK if fresh.triage_status == "media_pending" else timedelta(0)
-            jobs.finish(job, state, due=now + wait, rechecks=1, task=task, **facts)
+            limits.wait_media(job, now, wait, task=task, **facts)
         elif decision == "pending" and _triaged_meanwhile(row, result, fresh.triage_status):
             jobs.finish(job, state, due=now, rechecks=job.body.get("rechecks", 0) + 1, task=task, **facts)
         else:

@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
+from vera_shared.inbox.wake import COUNTERS
 from vera_shared.office.intake_common import office_room
 from vera_shared.pult_bridge import VIA_MCP
 from vera_shared.redact_view import redact_view
@@ -163,7 +164,8 @@ async def answer_clarification(db: AsyncSession, event_id: int, text: str) -> bo
         db.add(job)
     # The owner's answer is an owner action, not automatic history replay: it must not
     # inherit the tail flag, or protected projects park the answered message forever.
-    job.body = {k: v for k, v in job.body.items() if k not in {"fence", "revisit", "tail", "manual_review"}}
+    # An answer is a new fact: the attempts spent before it do not count.
+    job.body = {k: v for k, v in job.body.items() if k not in {"fence", "revisit", "tail"} | COUNTERS}
     job.body = {**job.body, "state": "queued", "due": now, "clarification": True}
     receipt = await db.get(Item, ("inbox_receipt", key), with_for_update=True)
     if receipt:

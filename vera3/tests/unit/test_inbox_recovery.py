@@ -345,9 +345,9 @@ async def test_a_long_outage_never_pauses_an_input_for_more_than_a_quarter_of_an
         saved = await st.find(jobs.INPUT, "1")
         pauses.append(round((datetime.fromisoformat(saved["due"]) - started).total_seconds() / 60))
         rechecks = saved["rechecks"]
-    assert pauses == [1, 5, 15, 15, 15, 15, 15] and rechecks == 7
+    assert pauses == [1, 2, 4, 8, 15, 15, 15] and rechecks == 7
     for failures in (4, 9):
-        ticket = await lease(1, at=jobs.stamp(utc_naive_now()), failures=failures)
+        ticket = await lease(1, at=jobs.stamp(utc_naive_now()), failures=failures, rechecks=rechecks)
         await jobs.retry(jobs.INPUT, ticket, TimeoutError())
         due = datetime.fromisoformat((await st.find(jobs.INPUT, "1"))["due"])
         assert timedelta(minutes=14) < due - utc_naive_now() <= timedelta(minutes=15)
@@ -366,9 +366,9 @@ async def test_a_process_that_dies_in_every_attempt_spends_the_attempts(sqlite_d
         assert await jobs.reserve(jobs.INPUT) is None
         saved = await st.find(jobs.INPUT, "1")
         assert (saved["state"], saved["failures"], saved["error"]) == ("fallback", failures, "LeaseExpired")
-        assert "fence" not in saved and saved["manual_review"]
+        assert "fence" not in saved
         pause = datetime.fromisoformat(saved["due"]) - utc_naive_now()
-        assert timedelta(minutes=14) < pause <= timedelta(minutes=15)
+        assert timedelta(seconds=50) < pause <= timedelta(minutes=failures - 4)
         # A calm pause is not a failure: the next attempt starts and dies again.
         assert (await jobs.reserve(jobs.INPUT))["failures"] == failures
 

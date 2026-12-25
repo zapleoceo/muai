@@ -5,6 +5,7 @@ from datetime import datetime
 
 from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.inbox.contracts import InboxItem
+from vera_shared.inbox.wake import FAILED
 from vera_shared.timeutil import parse_iso_naive
 
 from dashboard.console.inbox.media_source import display
@@ -79,7 +80,8 @@ def outcome(item: InboxItem, task: RoomTaskRow | None, receipt: Row) -> Row:
             label = "Связано с задачей"
         reason = ""
     elif item.decision == "pending" or item.status in ("new", "deciding"):
-        label = "Разбирается" if item.status == "deciding" else "Ждёт разбора"
+        label = ("Повторы закончились, разбирают DOT и Claude Duet" if item.job_state == FAILED
+                 else "Разбирается" if item.status == "deciding" else "Ждёт разбора")
         by = at = None
     elif item.decision or item.reaction:
         label = REACTIONS.get(item.reaction or "") or DECISIONS.get(item.decision or "", "Решение записано")
