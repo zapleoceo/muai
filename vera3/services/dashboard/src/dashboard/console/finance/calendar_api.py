@@ -11,7 +11,8 @@ from typing import Annotated
 
 from fastapi import APIRouter, Query
 
-from dashboard.console.finance import ledger
+from dashboard.console.finance import calendar_links, ledger
+from dashboard.console.finance.recurring import CLOSE
 from dashboard.console.studio_team import finance_read as fr
 from dashboard.console.studio_team import state as st
 
@@ -75,6 +76,17 @@ def _forecast_group(key, group, month, current):
     }]
 
 
+def _moved(groups):
+    """Зарплата, которая, похоже, перешла на другой счёт: тот же плательщик и валюта, поступления там позже,
+    сумма близкая, общих месяцев нет. Это догадка: прежний ряд остаётся виден под вопросом."""
+    pay = {key: (calendar_links.payer(key[0]), key[2], {row["day"][:7] for row in group},
+                 Decimal(max(group, key=lambda row: row["day"])["amount"]))
+           for key, group in groups.items() if key[3]}
+    return {old for old, (who, code, months, amount) in pay.items()
+            if any((who, code) == (name, unit) and max(later) > max(months) and not later & months
+                   and min(amount, sum_) >= CLOSE * max(amount, sum_) for name, unit, later, sum_ in pay.values())}
+
+
 def build_forecast(rows: list[dict], month: str, today: date | None = None) -> dict:
     """Derive each month without creating plans or writing financial records."""
     date_today = today or ledger.today()
@@ -87,7 +99,8 @@ def build_forecast(rows: list[dict], month: str, today: date | None = None) -> d
         if _eligible(row, current) and cutoff <= row["day"][:7] <= month:
             groups[(row["title"].strip().casefold(), row.get("account", "").strip().casefold(),
                     row["currency"], _salary(row))].append(row)
-    incomes = [entry for key, group in groups.items()
+    moved = _moved(groups)
+    incomes = [{**entry, "moved": True} if key in moved else entry for key, group in groups.items()
                for entry in _forecast_group(key, group, month, current)]
     if month >= current[:7] and not any(item["category"] == "salary" for item in incomes):
         incomes.append({"key": "salary-date-only", "title": "Зарплата", "currency": None,

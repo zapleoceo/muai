@@ -6,7 +6,7 @@ from decimal import Decimal
 
 import pytest
 from console_kit import client, console_app
-from dashboard.console.finance import calendar_facts, ledger, mono_sync, scope
+from dashboard.console.finance import calendar_facts, ledger, mono_sync, overview, scope
 from dashboard.console.studio_team import state as st
 from sqlalchemy import text
 from test_finance import URL, entry
@@ -86,8 +86,7 @@ async def test_own_plan_replaces_the_forecast_and_an_old_debt_is_overdue(sqlite_
         ("Долг друга", "overdue", "in"), ("Тестовый хостинг", "expected", "out")]
     assert here[1]["amount"] == "11" and here[1]["record"]["id"] == "plan"
     january = await month("2027-01")
-    assert [(e["title"], e["day"]) for e in january["expected"]] == [("Зарплата", "2027-01-10"), ("Тестовый хостинг", "2027-01-22")]
-    assert "прошлых поступлений не найдено" in january["expected"][0]["basis"]  # просроченное живёт в текущем месяце
+    assert [(e["title"], e["day"]) for e in january["expected"]] == [("Тестовый хостинг", "2027-01-22")]  # просроченное живёт в текущем месяце
 
 
 async def paid(category="Зарплата", **fields):
@@ -134,7 +133,7 @@ async def test_plan_of_another_person_does_not_hide_the_own_forecast(sqlite_db, 
 
 async def test_transfer_to_self_without_its_other_side_is_not_a_regular_payment(sqlite_db):
     await paid(kind="expense", category="Перевод между своими счетами")
-    assert [e["kind"] for e in (await month("2027-01"))["expected"]] == ["Зарплата"]  # только срок без суммы
+    assert (await month("2027-01"))["expected"] == []  # и пустой строки «Зарплата» без прошлых поступлений нет
 
 
 OBLIGATIONS = (
@@ -179,7 +178,7 @@ async def bank(db, monkeypatch, *payments, title="ACME", kind="debt", linked=Fal
 
 
 def incoming(data):
-    """Прогноз поступлений без строки «Зарплата» без суммы и итог месяца."""
+    """Прогноз поступлений и итог месяца."""
     return ([(e["title"], e["kind"], e["amount"]) for e in data["expected"] if e["amount"]], data["totals"]["expected"]["in"]["by"])
 
 
@@ -305,6 +304,33 @@ async def test_salary_in_the_statement_and_in_the_journal_is_counted_once(sqlite
     assert [(e["amount"], e["currency"]) for e in data["expected"] if e["unconfirmed"]] == [(amount, currency)]
 
 
+@pytest.mark.parametrize("statement", [True, False])
+async def test_nameless_salary_record_of_unexplained_bank_money_is_a_doubt(sqlite_db, monkeypatch, statement):
+    await bank(sqlite_db, monkeypatch, *([("ACME", None, 9000, 10)] if statement else []), title="Лодка", planned=False)
+    await received("Зарплата", "9000", "VND", 10)
+    data = await month("2027-01")
+    assert data["totals"]["expected"]["in"]["by"] == {"VND": "9000"}
+    assert [e["title"] for e in data["expected"] if e["unconfirmed"]] == (["Зарплата"] if statement else [])
+
+
+@pytest.mark.parametrize(("accounts", "total"), [
+    (("А", "А", "Б", "Б"), "1000"),  # карту сменили в ноябре
+    (("А", "", "А", ""), "1000"),  # счёт записан не везде
+    (("А", "Б", "А", "А"), "1000"),
+    (("А", "А", "А Б", "А Б"), "2000")])  # две зарплаты в одни месяцы
+async def test_salary_on_another_account_is_one_salary_unless_months_overlap(sqlite_db, accounts, total):
+    for number, names in enumerate(accounts, 9):
+        for name in names.split(" "):
+            await journal(f"pay-{number}{name}", kind="income", title="ACME", category="Зарплата", amount="1000", account=name,
+                          day=f"2026-{number:02}-10")
+    for value in ("2027-01", "2027-02"):
+        data = await month(value)
+        assert data["totals"]["expected"]["in"]["by"] == {"USD": total}
+        # Переход не доказан: прежний ряд не пропадает, а стоит под вопросом.
+        doubts = [e["basis"] for e in data["expected"] if e["unconfirmed"] and e["day"].startswith(value)]
+        assert len(doubts) == (total == "1000") and all("перешла на другой счёт" in d for d in doubts)
+
+
 WORDS = {"salary": "Зарплата", "debt": "Погашение долга", "dividend": "Дивиденды", "compensation": "Возмещение расходов"}
 
 
@@ -333,6 +359,9 @@ async def test_money_is_expected_exactly_once(sqlite_db, monkeypatch, source, ki
         assert all(listed.count(plan) == 1 for plan in plans)
         if total == forecast:
             assert listed.count((amount, past, False)) == 1  # оценка видна, даже когда она под вопросом
+        else:  # свой план: то же назначение в той же валюте и погашение долга он заменяет, остальное видно под вопросом
+            doubts = [(e["amount"], e["currency"]) for e in data["expected"] if e["unconfirmed"]]
+            assert doubts.count((amount, past)) == (0 if same or kind == "debt" else 1)
 
     await check(forecast)
     plan = {"kind": "receivable", "amount": "100", "currency": code, "day": "2027-01-12"}
@@ -345,10 +374,114 @@ async def test_money_is_expected_exactly_once(sqlite_db, monkeypatch, source, ki
     await check({code: "100"}, ("100", code, False))
     async with get_session() as s:
         await s.execute(text("DELETE FROM console_studio_items WHERE id = 'mine'"))
-        await s.execute(text("INSERT INTO fin_obligations VALUES (2,'ACME',:k,'owed_to_me',:c,'active','manual:self')"), {"k": kind, "c": code})
+        await s.execute(text("INSERT INTO fin_obligations VALUES (2,:t,:k,'owed_to_me',:c,'active','manual:self')"),
+                        {"t": f"{said} ACME" if kind == "dividend" else "ACME", "k": kind, "c": code})  # вида «дивиденды» нет
         await s.execute(text("INSERT INTO fin_plan_items VALUES (99,2,'owed_to_me','2027-01-12',NULL,NULL,100,0,:c,'planned',NULL)"), {"c": code})
         await s.commit()
     await check({code: "100"}, ("100", code, False))
+
+
+@pytest.mark.parametrize(("fields", "twin"), [
+    ({}, "maybe"),
+    ({"kind": "income", "title": "ACME", "account": ""}, "maybe"),
+    ({"title": "Мне должны"}, "maybe"),
+    ({"account": "Наличные", "settled": "2026-12-13"}, "maybe"),
+    ({"settled": "2026-12-14"}, None),  # четыре дня
+    ({"amount": "8999"}, None),
+    ({"currency": "USD"}, None)])
+async def test_similar_record_is_named_but_never_subtracted(sqlite_db, monkeypatch, fields, twin):
+    """Поступление 9000 VND по выписке 10 декабря и похожая запись журнала без записанной связи."""
+    await bank(sqlite_db, monkeypatch, ("ACME", "Зарплата", 9000, 10), title="Лодка", planned=False)
+    record = {"kind": "receivable", "title": "Зарплата ACME", "amount": "9000", "currency": "VND", "account": "Карта",
+              "day": "2026-12-10", "settled": "2026-12-10", **fields}
+    if record["kind"] == "income":
+        record["settled"] = None
+    await journal("got", **record)
+    before = await dump()
+    data = await month()
+    want = {"VND": Decimal(9000)}
+    want[record["currency"]] = want.get(record["currency"], Decimal(0)) + Decimal(record["amount"])
+    assert {c: Decimal(v) for c, v in data["totals"]["fact"]["in"]["by"].items()} == want
+    assert {r.get("twin") for r in data["rows"]} == {twin}  # пометка у обеих строк
+    assert await dump() == before
+
+
+async def test_second_purchase_in_the_same_shop_is_not_hidden(sqlite_db, monkeypatch):
+    await bank(sqlite_db, monkeypatch, ("Кофейня", None, -50, 10), title="Лодка", planned=False)
+    await journal("coffee", kind="expense", title="Кофейня", amount="50", currency="VND", account="", day="2026-12-12")
+    assert Decimal((await month())["totals"]["fact"]["out"]["by"]["VND"]) == 100
+
+
+async def test_smaller_salary_on_another_account_does_not_replace_the_main_one(sqlite_db):
+    for number, account, amount in ((9, "А", "1000"), (10, "А", "1000"), (11, "Б", "100"), (12, "Б", "100")):
+        await journal(f"pay-{number}", kind="income", title="ACME", category="Зарплата", amount=amount, account=account,
+                      day=f"2026-{number:02}-10")
+    assert (await month("2027-01"))["totals"]["expected"]["in"]["by"] == {"USD": "1100"}
+
+
+@pytest.mark.parametrize("payments", [1, 2])
+async def test_equal_payments_all_stay_and_every_similar_record_is_named(sqlite_db, monkeypatch, payments):
+    """Одна или две операции банка и две записи с той же суммой, именем и днём: ни одна сумма не пропадает."""
+    await bank(sqlite_db, monkeypatch, *[("ACME", None, 9000, 10)] * payments, title="Лодка", planned=False)
+    for key in ("one", "two"):
+        await journal(key, kind="income", title="ACME", amount="9000", currency="VND", account="Карта", day="2026-12-10")
+    data = await month()
+    assert Decimal(data["totals"]["fact"]["in"]["by"]["VND"]) == 9000 * (2 + payments)
+    assert [r.get("twin") for r in data["rows"] if r["id"] in ("one", "two")] == ["maybe", "maybe"]
+
+
+@pytest.mark.parametrize("kind", ["income", "receivable"])
+async def test_recorded_link_counts_the_money_once(sqlite_db, monkeypatch, kind):
+    """`proof` записи — отпечаток операции банка. Вторая похожая запись без него остаётся отдельной суммой."""
+    await bank(sqlite_db, monkeypatch, ("ACME", "Зарплата", 9000, 10), title="Лодка", planned=False)
+    record = {**ledger.Record(**{**entry(day="2026-12-10", payer="self", account_owner="self"), "kind": kind, "title": "ACME",
+                                 "amount": "9000", "currency": "VND", "account": "Карта",
+                                 "settled": "2026-12-10" if kind == "receivable" else None}).clean(), "source": "Fixture"}
+    await st.edit(ledger.STORE, "linked", 0, {**record, "proof": "mono:v1:" + overview.statement_key("k1", "s3")})
+    data = await month()
+    assert {c: Decimal(v) for c, v in data["totals"]["fact"]["in"]["by"].items()} == {"VND": 9000}
+    [row] = [r for r in data["rows"] if r["state"] == "fact"]
+    assert row["id"] == "linked" and row["statement_verified"] and "twin" not in row
+    await st.edit(ledger.STORE, "other", 0, record)
+    assert Decimal((await month())["totals"]["fact"]["in"]["by"]["VND"]) == 18000
+
+
+async def linked_records(sqlite_db, monkeypatch, *records):
+    """Операция банка на 9000 VND за 10 декабря и записи журнала с её `proof`."""
+    amount = -9000 if records[0].get("kind") == "expense" else 9000
+    await bank(sqlite_db, monkeypatch, ("ACME", None, amount, 10), title="Лодка", planned=False)
+    proof = "mono:v1:" + overview.statement_key("k1", "s3")
+    for n, fields in enumerate(records):
+        record = ledger.Record(**{**entry(day="2026-12-10", payer="self", account_owner="self"), "title": "ACME", "amount": "9000",
+                                  "currency": "VND", "account": "Карта", **fields})
+        await st.edit(ledger.STORE, f"note-{n}", 0, {**record.clean(), "source": "Fixture", "proof": proof})
+    data = await month()
+    side = "out" if amount < 0 else "in"
+    return {c: Decimal(v) for c, v in data["totals"]["fact"][side]["by"].items()}, data["rows"]
+
+
+@pytest.mark.parametrize("fields", [
+    {"kind": "receivable", "settled": "2026-12-10", "payer": "other"},
+    {"kind": "receivable", "settled": "2026-12-10", "account_owner": "other"},
+    {"kind": "expense", "payer": "other"}, {"kind": "expense", "account_owner": "unknown"}])
+async def test_linked_record_of_someone_else_does_not_hide_own_payment(sqlite_db, monkeypatch, fields):
+    fact, rows = await linked_records(sqlite_db, monkeypatch, fields)
+    assert fact == {"VND": 9000}
+    assert [r["origin"] for r in rows if r["state"] == "fact"] == ["statement"] and len(rows) == 2
+
+
+@pytest.mark.parametrize("fields", [{"kind": "income"}, {"kind": "expense"}, {"kind": "receivable", "settled": "2026-12-10"}])
+async def test_two_records_with_one_link_count_the_money_once(sqlite_db, monkeypatch, fields):
+    fact, rows = await linked_records(sqlite_db, monkeypatch, fields, fields)
+    assert fact == {"VND": 9000}
+    assert {r["id"]: (r["state"], r.get("copy")) for r in rows} == {"note-0": ("fact", None), "note-1": ("other", True)}
+    assert not any("twin" in r for r in rows)
+
+
+async def test_foreign_record_with_the_same_link_changes_nothing(sqlite_db, monkeypatch):
+    own = {"kind": "income"}
+    fact, rows = await linked_records(sqlite_db, monkeypatch, {**own, "payer": "other"}, own)
+    assert fact == {"VND": 9000} and [r["id"] for r in rows if r["state"] == "fact"] == ["note-1"]
 
 
 async def test_unknown_rate_keeps_the_exact_sum(sqlite_db):
