@@ -172,3 +172,28 @@ async def test_card_and_graph_infer_work_from_rebuilt_stats_on_postgres(pg_db):
     assert card["main"]["inferred"] and card["interaction"]["dm_days"] == 7
     snap = await repo.graph_snapshot(min_degree=1, limit=10, focus_id=owner)
     assert [(e["predicate"], e["inferred"]) for e in snap["edges"]] == [("coworker_of", True)]
+
+
+@pytest.mark.asyncio
+async def test_refresh_rebuilds_pairs_lost_in_a_merge_after_undo(pg_db):
+    from vera_shared.graph import pair_stats
+    from vera_shared.graph.merge import merge_entities
+    from vera_shared.graph.unmerge import unmerge
+
+    async def rebuilt() -> dict:
+        await pair_stats.refresh_pair_stats()
+        return {pair: {k: v for k, v in row.items() if k != "computed_at"}
+                for pair, row in (await _stats(pg_db)).items()}
+
+    await _person("Владелец Тестов", "telegram", f"user:{OWNER}")
+    keep = await _person("Лиза Ветрова", "telegram", "user:200")
+    drop = await _person("Андрей Громов", "telegram", "user:300")
+    await _seed_group_day(pg_db, 77, [OWNER, 200, 300], 5, 0)
+    before = await rebuilt()
+    assert any(drop in pair for pair in before)
+
+    report = await merge_entities(keep, [drop], "test")
+    assert not any(drop in pair for pair in await _stats(pg_db))
+    await unmerge(report)
+    assert not any(drop in pair for pair in await _stats(pg_db))
+    assert await rebuilt() == before
