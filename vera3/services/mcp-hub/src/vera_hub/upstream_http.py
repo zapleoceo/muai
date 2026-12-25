@@ -21,6 +21,7 @@ from vera_hub.upstream_token import OAuthToken
 
 PROTOCOL_VERSION = "2025-06-18"
 CLIENT_INFO = {"name": "vera-hub", "version": "1.0"}
+RPC_ERROR = -32000
 MAX_BODY = 8 * 1024 * 1024
 _ids = itertools.count(1)
 _SCOPE = re.compile(r"(?<![\w:/.-])[a-z][a-z0-9_-]{0,30}(?::[a-z][a-z0-9_-]{0,30}){1,3}(?![\w:/@-])")
@@ -30,6 +31,21 @@ def is_reply(msg: Any, rid: int) -> bool:
     """Ответ на наш запрос, а не встречный запрос сервера с тем же id (ping и т.п.)."""
     return (isinstance(msg, dict) and "method" not in msg and msg.get("id") == rid
             and ("result" in msg or "error" in msg))
+
+
+def result_of(msg: dict[str, Any]) -> dict[str, Any]:
+    """`result` ответа апстрима; его ошибка — UpstreamError с любым кодом, даже пустым или текстовым."""
+    if "error" in msg:
+        err = msg["error"] if isinstance(msg["error"], dict) else {}
+        try:
+            code = int(err.get("code", RPC_ERROR))
+        except (TypeError, ValueError, OverflowError):
+            code = RPC_ERROR
+        raise UpstreamError("rpc", str(err.get("message") or "upstream error"), code)
+    result = msg.get("result")
+    if not isinstance(result, dict):
+        raise UpstreamError("protocol", "upstream result is not an object")
+    return result
 
 
 def _message_from_sse(text: str, rid: int) -> dict[str, Any] | None:
@@ -137,14 +153,7 @@ class HttpUpstream:
         if method == "initialize" and resp.headers.get("mcp-session-id"):
             self._session = resp.headers["mcp-session-id"]
         msg = self._parse(resp, rid)
-        if "error" in msg:
-            err = msg["error"] if isinstance(msg["error"], dict) else {}
-            raise UpstreamError("rpc", str(err.get("message", "upstream error")),
-                                int(err.get("code", -32000)))
-        result = msg.get("result")
-        if not isinstance(result, dict):
-            raise UpstreamError("protocol", "upstream result is not an object")
-        return result
+        return result_of(msg)
 
     @staticmethod
     def _parse(resp: _Reply, rid: int) -> dict[str, Any]:
