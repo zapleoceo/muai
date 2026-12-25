@@ -14,6 +14,7 @@ from vera_shared.db.engine import get_session
 from vera_shared.db.models_console import ConsoleStudioItemRow as Document
 from vera_shared.llm.employee_roles import ROLE_BY_TOOL, ROLES
 from vera_shared.llm.queue_route import KNOWLEDGE_FACTS_QUEUE
+from vera_shared.llm.redact_boundary import MaskedText
 from vera_shared.llm.templates_core import TEMPLATES as CORE
 from vera_shared.llm.templates_dashboard import TEMPLATES as DASHBOARD
 from vera_shared.llm.templates_graph import TEMPLATES as GRAPH
@@ -234,15 +235,19 @@ async def prepare_payload(agent: str, payload: dict, *,
         messages = [{"role": "system", "content": entry["prompt"]}, *messages]
     else:
         labels["agent"] = agent
-        old, new = TEMPLATES[agent], entry["tool_prompt"]
+        old, new, role = TEMPLATES[agent], entry["tool_prompt"], entry["role_prompt"]
+        # The caller has masked the values and the client left the message alone: mask only the saved texts.
+        ready = isinstance(messages[0].get("content"), MaskedText)
+        if redact_input and ready:
+            new, role = redact_view(new), redact_view(role)
         if agent in DYNAMIC:
             fields = entry["fields"]
             values = template_vars or {}
             if not all(k in values for k in fields):
                 raise ValueError("Missing agent context")
             old, new = old.format_map(values), new.format_map(values)
-        new = _compose(entry["role_prompt"], new)
-        if redact_input:
+        new = _compose(role, new)
+        if redact_input and not ready:
             old, new = redact_view(old), redact_view(new)
         messages = _replace_first(messages, old, new)
     return {**payload, "messages": messages, "labels": labels}

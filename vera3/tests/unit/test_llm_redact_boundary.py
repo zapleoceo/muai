@@ -136,7 +136,7 @@ async def test_pair_roles_evidence_prompt(wire):
     ev = Evidence(PairSide("A", 1, "Игорь", True), PairSide("B", 2, "Виктор"), {},
                   (PackMessage("m1", "2026-03-01", "dm", "B", BODY),), "d")
     prompt = render_prompt(ev)
-    assert CANARY in prompt
+    assert CANARY not in prompt
     await chat_async([{"role": "user", "content": prompt}], capability="structured")
     assert CANARY not in _wire_text(wire)
 
