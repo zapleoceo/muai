@@ -1,5 +1,6 @@
 """The live loop survives lost bookkeeping, and a slow card delivery never holds the intake."""
 import asyncio
+from datetime import timedelta
 from unittest.mock import AsyncMock
 
 import pytest
@@ -78,12 +79,13 @@ async def test_stuck_deliveries_do_not_delay_new_inputs(loop, monkeypatch):
 
     async def handle(ports, ticket):
         await asyncio.sleep(0)
-        return rapid.DispatcherReceipt(int(ticket["id"]), None), live.utc_naive_now(), None
+        # Passes end within one tick of the clock, and the pulse names the latest of them.
+        return rapid.DispatcherReceipt(int(ticket["id"]), None), T0 + timedelta(seconds=int(ticket["id"])), None
 
     monkeypatch.setattr(delivery_loop.server, "run_one", deliver)
     monkeypatch.setattr(live, "_handle", handle)
     await loop([{"id": "1"}, {"id": "2"}, {"id": "3"}], lambda body: body["last_item_id"] == 3)
-    assert running == delivery_loop.DELIVERY_PARALLEL
+    assert running == delivery_loop.DELIVERY_PARALLEL == 1
 
 
 @pytest.mark.asyncio

@@ -7,8 +7,8 @@ import logging
 from dashboard.console.inbox import jobs, server
 
 log = logging.getLogger(__name__)
-# The service has four database connections for everything, so the intake keeps the larger part.
-DELIVERY_PARALLEL = 2
+# One at a time: two passes would both see the same executor as free and give it both cards.
+DELIVERY_PARALLEL = 1
 IDLE_S = 2
 
 
