@@ -41,6 +41,7 @@ readonly PROJECT=$1 CONTAINER DB ROLE EXCLUDE_DATA COUNT_TABLES
 readonly APP="vera-stream-$PROJECT-$$"     # application_name of every session of this run
 readonly LOCK="/run/vera-stream-$PROJECT.lock"   # tmpfs, not disk; one stream per project
 readonly MAX_DUMP=6h                       # hard cap for a stalled reader
+readonly MARK_TOOL=/var/www/vera3/scripts/vera-backup-mark.sh MARK_DIR=/var/lib/vera-backup/marks
 readonly COUNT_READ_TIMEOUT=900            # seconds per count(*), > statement_timeout below
 
 log() { logger -t vera-stream -- "$*" 2>/dev/null || true; }
@@ -98,8 +99,14 @@ done
 
 excl=()
 for t in "${EXCLUDE_DATA[@]}"; do excl+=("--exclude-table-data=$t"); done
-timeout "$MAX_DUMP" docker exec -e PGAPPNAME="$APP" "$CONTAINER" \
-    pg_dump -U "$ROLE" -d "$DB" -w -Fc --snapshot="$snap" --lock-wait-timeout=60s "${excl[@]}" 9>&-
+dump=(timeout "$MAX_DUMP" docker exec -e PGAPPNAME="$APP" "$CONTAINER"
+    pg_dump -U "$ROLE" -d "$DB" -w -Fc --snapshot="$snap" --lock-wait-timeout=60s "${excl[@]}")
+# Freshness mark (docs/deploy-ops.md): switched on by creating the directory, never changes the dump.
+if [ -f "$MARK_TOOL" ] && [ -d "$MARK_DIR" ]; then
+    bash "$MARK_TOOL" run "$PROJECT" db -- "${dump[@]}" 9>&-
+else
+    "${dump[@]}" 9>&-
+fi
 
 # The dump is complete and consistent at this point (pg_dump imported the snapshot);
 # closing the holder is housekeeping and must not turn a good dump into a failure
