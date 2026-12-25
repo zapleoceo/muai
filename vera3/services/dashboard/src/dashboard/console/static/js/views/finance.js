@@ -1,5 +1,6 @@
 /** Книга владельца. Все числа приходят из API. Данные источников остаются предложениями. */
 import { narrowed, nested, unifiedHistory } from "./finance-unified.js";
+import { nameAccounts } from "./finance-chart-kit.js";
 import { accountsPanel } from "./finance-accounts.js";
 import { financeCalendar } from "./finance-calendar.js";
 import { obligationsPanel } from "./finance-obligations.js";
@@ -573,6 +574,7 @@ export function financeView(root,ctx) {
         btn("Повторить",()=>refresh(),"ghost"),btn("Ручной журнал и исключения",()=>go("legacy"),"ghost"));
       return;
     }
+    nameAccounts([...unified.connections.map(c=>c.account),...unified.account_options.map(a=>a.name)]);
     filters.feed=Boolean(feedOn?.enabled);
     filters.waiting=feedOn?.review||0;
     page.replaceChildren(...[h("header",{class:"fin-head fin-head-unified"},h("h1",{},"Финансы")),
@@ -585,7 +587,7 @@ export function financeView(root,ctx) {
     const additions=(drafts||[]).filter(r=>!existing.has(r.id)).map(row=>({...row,origin:"candidate",movement_day:row.day}));
     const combined={...unified,items:[...unified.items.map(r=>({...r,...attached[r.id]})),...additions].sort((a,b)=>b.movement_day.localeCompare(a.movement_day))};
     if(unified.next&&narrowed(filters)&&!filters.failed) loadRest();
-    const [now,accounts,links]=accountsPanel(unified,{finance,state:accountState,redraw:()=>preserve(page,draw),reload,refresh,stale:staleOverview,month,
+    const [now,accounts,links]=accountsPanel(unified,{finance,state:accountState,redraw:()=>preserve(page,draw),reload,refresh,month,
       today:data.today,bybit:data.bybit,coverage:data.coverage,sourceError,setMonth:value=>{month=value;refresh();}});
     return [balanceLines(unified,{finance,reload}),now,accounts,unifiedHistory(combined,filters,rowActions),links];
   }

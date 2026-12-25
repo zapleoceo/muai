@@ -1,4 +1,3 @@
-import time
 from datetime import timedelta
 
 import pytest
@@ -135,91 +134,37 @@ async def test_finance_statement_panel_uses_account_identity_and_stays_read_only
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("width", [320, 1280])
-async def test_zero_balances_hide_only_when_confirmed_today(served, chromium, monkeypatch, width):
+async def test_empty_and_unknown_accounts_are_folded_below_the_money(served, chromium, monkeypatch, width):
     monkeypatch.setitem(browser.WIDTHS, 320, 700)
     now = ledger.today()
-    for name, currency, day, value in (("Пустая", "USD", now, "0"), ("С деньгами", "VND", now, "10000"),
-                                       ("Старый ноль", "EUR", now - timedelta(days=3), "0")):
-        await balances.save(balances.Snapshot(month=day.isoformat()[:7], currency=currency,
-                                              rev=0, account=name, day=day, balance=value))
+    await st.put(mono_sync.STORE, "self", {"since": 1, "retry": 1, "accounts": {
+        "m1": {"account": "mono · Мои · 1111 · a1b2c3", "currency": "USD", "cursor": 0},
+        "m2": {"account": "mono · Мои · Счёт · d4e5f6", "currency": "USD", "cursor": 0},
+        "m3": {"account": "mono · Мои · Счёт · 0a1b2c", "currency": "UAH", "cursor": 0}}})
+    for name, currency, value in (("Пустая", "EUR", "0"), ("С деньгами", "VND", "10000"), ("Долг", "UAH", "-5"),
+                                  ("mono · Мои · 1111 · a1b2c3", "USD", "7")):
+        await balances.save(balances.Snapshot(month=now.isoformat()[:7], currency=currency, rev=0, account=name, day=now, balance=value))
     page, errors = await browser.open_console(chromium, served, width, "#finance")
     try:
         view = browser.window(page, "finance").locator(".fin-page")
         sources = view.get_by_role("region", name="Счета")
-        names = sources.locator(".fin-source-account strong")
-        toggle = sources.get_by_label("Показывать нулевые балансы", exact=True)
         await sources.wait_for()
         await page.wait_for_load_state("networkidle")  # догрузка источников перерисовывает экран
-        assert await toggle.is_checked() and await names.count() == 3
-        assert (await sources.locator(".fin-zero-toggle").bounding_box())["height"] <= 48  # one line of text
-        await toggle.click()
-        await sources.get_by_text("Скрыто счетов с нулём: 1", exact=False).wait_for()
-        assert sorted(await names.all_inner_texts()) == ["С деньгами", "Старый ноль"]
-        await browser.shot(page, f"synthetic-finance-zero-hidden-{width}")
+        top = sources.locator(":scope > ul .fin-source-account strong")
+        assert await top.all_inner_texts() == ["С деньгами", "mono · Мои · 1111", "Долг"]
+        rest = sources.locator("details")
+        assert await rest.locator("summary").inner_text() == "Ещё 3 счёта: ноль или остаток неизвестен · с ошибкой чтения: 2"
+        now_card = view.get_by_role("region", name="Текущий баланс")
+        assert await now_card.locator("details summary").inner_text() == "Ещё 1 валюта: ноль или остаток неизвестен"
+        assert await now_card.locator('[data-key="tile:EUR"]').is_hidden()
+        await browser.shot(page, f"synthetic-finance-accounts-folded-{width}")
+        await rest.locator("summary").click()
+        # Хвост остаётся только там, где без него счета не различить.
+        assert sorted(await rest.locator(".fin-source-account strong").all_inner_texts()) == [
+            "mono · Мои · Счёт · 0a1b2c", "mono · Мои · Счёт · d4e5f6", "Пустая"]
+        await rest.get_by_role("button", name="Указать остаток: Пустая").click()  # перерисовка не сворачивает список
+        await rest.get_by_label("Остаток Пустая", exact=True).wait_for()
         assert await view.evaluate("el => el.scrollWidth <= el.clientWidth + 1")
-        # The choice survives a reload, and the account comes back when asked for.
-        await page.reload()
-        await sources.wait_for()
-        assert not await toggle.is_checked() and await names.count() == 2
-        await toggle.click()
-        await names.get_by_text("Пустая", exact=True).wait_for()
         assert not errors
-    finally:
-        await page.context.close()
-
-
-@pytest.mark.asyncio
-async def test_a_zero_that_lost_its_proof_comes_back(served, chromium):
-    now = ledger.today()
-    for name in ("Банк", "Наличные"):
-        await balances.save(balances.Snapshot(month=now.isoformat()[:7], currency="USD" if name == "Банк" else "VND",
-                                              rev=0, account=name, day=now, balance="0"))
-    page, errors = await browser.open_console(chromium, served, 1280, "#agents-live")
-    contact: dict = {}
-
-    async def linked(route):
-        if contact.get("down"):
-            await route.fulfill(status=503, body="{}")
-            return
-        response = await route.fetch()
-        body = await response.json()
-        for row in body["connections"]:
-            if row["account"] == "Банк":
-                row |= {"connection": "Mono", "contact": contact["at"]}
-        await route.fulfill(response=response, json=body)
-
-    await page.route("**/finance/overview*", linked)
-    try:
-        view = browser.window(page, "finance").locator(".fin-page")
-        names = view.get_by_role("region", name="Счета").locator(".fin-source-account strong")
-        await page.evaluate("localStorage.setItem('vera-os.finance.zeroBalances', 'false')")
-
-        async def shown() -> list[str]:
-            await page.evaluate("location.hash = '#finance'")
-            await page.reload()
-            await view.get_by_label("Показывать нулевые балансы").wait_for()
-            return sorted(await names.all_inner_texts())
-
-        contact["at"] = int(time.time()) - 60
-        assert await shown() == []
-        for lost in (int(time.time()) - 4 * 3600, None):
-            contact["at"] = lost
-            assert await shown() == ["Банк"]
-        # The page stays open past midnight: yesterday's zeros are not confirmed any more.
-        contact["at"] = int(time.time()) - 60
-        assert await shown() == []
-        await page.evaluate("() => {const real=Date.now; Date.now=()=>real()+86400000;}")
-        await view.get_by_role("button", name="Баланс", exact=True).click()
-        await names.get_by_text("Наличные", exact=True).wait_for()
-        assert await names.count() == 2
-        # A failed background read keeps the old rows on screen, so nothing may be hidden.
-        assert await shown() == []
-        await page.locator("html[data-live=online]").wait_for(state="attached")
-        contact["down"] = True
-        await page.evaluate("() => {const real=Date.now; Date.now=()=>real()+130000;}")
-        await tasks.claim(room="main", task_id="finance-refresh-down", agent="fixture", lease_seconds=900)
-        await names.get_by_text("Наличные", exact=True).wait_for()
-        assert await names.count() == 2
-        assert not [e for e in errors if "503" not in e]
     finally:
         await page.context.close()

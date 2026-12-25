@@ -22,6 +22,7 @@ KIND = {"bill": "Платёж по плану", "payable": "Я должен", "r
 OVERDUE_FROM = timedelta(days=366)
 DOUBT = "Неподтверждённая оценка"
 TWICE = "Похоже на деньги, которые уже видны в выписке"
+MOVED = "Похоже, зарплата перешла на другой счёт: там поступления позже"
 
 
 def _ru(day: str | date) -> str:
@@ -121,8 +122,9 @@ def salary(moves: list[Move], month: str, here: list[Claim]) -> list[dict]:
     known = [{"id": f"move:{n}", "kind": "income", "day": m.day.isoformat(), "title": m.name, "account": places[n][1],
               "currency": m.currency, "amount": str(m.amount), "category": "salary"} for n, m in enumerate(pay)]
     found = []
-    items = [i for i in calendar_api.build_forecast(known, month, ledger.today())["incomes"] if i["category"] == "salary"]
-    lasts = {i["key"]: last[places[int(i["key"].rpartition(":")[2])]] for i in items if i["currency"]}
+    items = [i for i in calendar_api.build_forecast(known, month, ledger.today())["incomes"]
+             if i["category"] == "salary" and i["currency"]]  # один обычный срок без прошлых поступлений ничего не говорит
+    lasts = {i["key"]: last[places[int(i["key"].rpartition(":")[2])]] for i in items}
     names = {(calendar_links.payer(m.name), m.currency) for m in lasts.values()}
     banked = [m for m in lasts.values() if m.bank]
     # Поступления по выписке, у которых есть свой прогноз, но слово «зарплата» нигде не сказано.
@@ -131,26 +133,20 @@ def salary(moves: list[Move], month: str, here: list[Claim]) -> list[dict]:
     for item in items:
         if item["status"] == "received":
             continue
-        twice = False
-        if move := lasts.get(item["key"]):
-            state = calendar_links.salary(move, here, sum(code == move.currency for _, code in names) == 1)
-            twice = not move.bank and (calendar_links.doubled(move, banked) or (move.amount, move.currency, move.day) in unsaid)
-        else:  # только обычный срок без суммы: поступлений ещё не было
-            planned_pay = any(c.direction == "in" and c.purpose == purpose.SALARY for c in here)
-            state = calendar_links.COVERED if planned_pay else calendar_links.FREE
+        move = lasts[item["key"]]
+        state = calendar_links.salary(move, here, sum(code == move.currency for _, code in names) == 1)
+        twice = not move.bank and (calendar_links.doubled(move, banked) or (move.amount, move.currency, move.day) in unsaid)
         if state == calendar_links.COVERED:
             continue
-        count = item["sample_count"]
-        if item["status"] == "awaiting_evidence" and not count:
-            continue  # ни одного прошлого поступления: ждать было нечего, тревоги нет
         entry = {
             "key": f"salary:{item['key']}:{item['day']}", "day": item["day"], "title": item["title"], "kind": "Зарплата",
             "direction": "in", "amount": item["max"], "min": item["min"], "max": item["max"], "currency": item["currency"],
             "estimate": True, "outside": False, "unconfirmed": False, "status": MISSED if item["status"] == "awaiting_evidence" else EXPECTED,
-            "basis": f"Прогноз: обычный срок зарплаты {_ru(item['start'])} – {_ru(item['end'])}, " + (
-                f"сумма по прошлым поступлениям, их {count}" if count else "прошлых поступлений не найдено, сумма неизвестна")}
-        found.append(_doubtful(entry, TWICE) if twice else entry if state == calendar_links.FREE else _doubtful(
-            entry, "Может быть уже запланирована или закончилась"))
+            "basis": f"Прогноз: обычный срок зарплаты {_ru(item['start'])} – {_ru(item['end'])}, "
+                     f"сумма по прошлым поступлениям, их {item['sample_count']}"}
+        why = (TWICE if twice else MOVED if item.get("moved") else "" if state == calendar_links.FREE
+               else "Может быть уже запланирована или закончилась")
+        found.append(_doubtful(entry, why) if why else entry)
     return found
 
 

@@ -173,8 +173,8 @@ async def read(before_day: str = "", before_id: str = "", *, limit: int | None =
     initial = min([today, *dates])
     if named:
         await feed_rows.attach(operations, account_id)
-    bank_days = statement_twins.mark(operations)
-    chart = balances.timeline(rows, settings, "", bounds=(initial, today + timedelta(days=1)), confirmed=True, bank_days=bank_days)
+    statement_twins.mark(operations)
+    chart = balances.timeline(rows, settings, "", bounds=(initial, today + timedelta(days=1)), confirmed=True)
     for row in operations:
         row.pop("keys", None)
     for group in chart["currencies"].values():

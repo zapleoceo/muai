@@ -121,9 +121,7 @@ def lines(group: dict) -> dict:
 
 
 def timeline(rows: list[dict], settings: list[dict], month: str, *,
-             bounds: tuple[date, date] | None = None, confirmed: bool = False,
-             bank_days: dict[tuple[str, str], str] | None = None) -> dict:
-    """`bank_days`: день банка для записей, чьи деньги уже есть в выписке, иначе они лягут поверх остатка второй раз."""
+             bounds: tuple[date, date] | None = None, confirmed: bool = False) -> dict:
     start, end = bounds or ledger.period(month)
     today = ledger.today()
     end = min(end, today + timedelta(days=1))
@@ -142,7 +140,6 @@ def timeline(rows: list[dict], settings: list[dict], month: str, *,
         for entry in ledger._occurrences(row, start):
             kind = entry["kind"]
             actual = entry.get("settled") if kind in ledger.PLANS else entry["day"]
-            actual = (bank_days or {}).get((entry.get("id", ""), actual or ""), actual)
             if not actual or (day := date.fromisoformat(actual)) >= end:
                 continue
             name = entry["account"]
