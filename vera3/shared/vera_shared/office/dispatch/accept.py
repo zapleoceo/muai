@@ -123,8 +123,8 @@ async def office_accept(principal: str, instance: str, offer_id: str, offer_epoc
                 "executor_id": offer.executor_id, "round": offer.round}
         await record_event(s, room=task.room, task_id=task.task_id, kind="claimed",
                            agent=principal, fencing_token=task.fencing_token,
-                           data={"via": "office_accept", **data, **(
-                               {"instance_id": ident.instance_id, BATCH: companions.id} if companions else {})})
+                           data={"via": "office_accept", "instance_id": ident.instance_id, **data,
+                                 **({BATCH: companions.id} if companions else {})})
         await record_event(s, room=task.room, task_id=task.task_id, kind="offer_accepted",
                            agent=principal, fencing_token=task.fencing_token, data=data)
         await offers_repo.withdraw_open(s, task.room, task.task_id, now, "accepted")

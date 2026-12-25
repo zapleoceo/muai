@@ -8,6 +8,7 @@ call | message | email; `with_owner` — где был владелец. Свя�
 """
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Annotated, Any, Literal
 
 from pydantic import Field
@@ -22,6 +23,13 @@ Kind = Literal["call", "message", "email"]
 Role = Literal["author", "recipient", "participant", "mentioned"]
 
 
+def moment(value: str | None) -> datetime | None:
+    try:
+        return parse_iso_naive(value) if value else None
+    except ValueError as e:
+        raise ValueError("start и end — даты в формате ISO, например 2026-01-31T09:00") from e
+
+
 def link_filter(
     participant_ids: list[int] | None = None, mentioned_ids: list[int] | None = None,
     author_ids: list[int] | None = None, with_owner: bool = False,
@@ -31,8 +39,7 @@ def link_filter(
     """Фильтр из аргументов инструмента; неверный вид или список — ValueError."""
     flt = EventFilter(
         tuple(participant_ids or ()), tuple(mentioned_ids or ()), tuple(author_ids or ()),
-        with_owner, source, kind, parse_iso_naive(start) if start else None,
-        parse_iso_naive(end) if end else None, min_confidence)
+        with_owner, source, kind, moment(start), moment(end), min_confidence)
     try:
         build_where(flt, owner_id=0)        # проверка вида и размеров списков до обращения к базе
     except FilterError as e:
@@ -54,8 +61,7 @@ async def co_occurrence(
 ) -> dict[str, Any]:
     """События, где были ОБА человека (автор / получатель / участник созвона), за период: счёт по видам (звонки, переписка, письма) и список новых первыми. Events where both entities took part, by kind."""
     result = await links_read.co_occurrence(
-        entity_a, entity_b, parse_iso_naive(start) if start else None,
-        parse_iso_naive(end) if end else None, limit)
+        entity_a, entity_b, moment(start), moment(end), limit)
     return redact_tree(result)
 
 

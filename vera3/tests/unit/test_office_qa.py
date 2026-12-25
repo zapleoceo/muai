@@ -174,8 +174,7 @@ async def test_take_and_verify_without_broker(sqlite_db, monkeypatch):
     rev = await submit()
     monkeypatch.setattr(qa_tools, "client_of", lambda ctx: ctx)
     assert not (await qa_tools.room_task_qa_available("dot"))["items"]
-    with pytest.raises(tasks.TaskBusy):
-        await qa_tools.room_task_qa_available("other")
+    assert [i["revision"] for i in (await qa_tools.room_task_qa_available("other"))["items"]] == [rev]
     reviewer = "claude-duet"
     available = (await qa_tools.room_task_qa_available(reviewer))["items"]
     assert [i["revision"] for i in available] == [rev]
@@ -229,11 +228,13 @@ async def test_manual_expiry_recovery_and_pause(sqlite_db, monkeypatch):
     assert not await qa.pending("main", urgent_only=True, reservations=reservations)
     assert len(reservations) == 1
     monkeypatch.setattr(qa, "utc_naive_now", lambda: reservations[0])
-    with pytest.raises(tasks.TaskBusy):
-        await qa.assignment(**KEY, revision=taken["revision"], reviewer="claude-duet", sha=SHA)
+    # late, but nobody else took the review: the work of the reviewer still counts
+    assert await qa.assignment(**KEY, revision=taken["revision"], reviewer="claude-duet", sha=SHA)
     item, = await qa.pending("main", urgent_only=True)
     running, data, _ = await qa.start(**KEY, revision=item["revision"], ci=None, base=BASE, tree=None)
     assert data["submission"] == rev and "manual" not in data
+    with pytest.raises(tasks.TaskBusy, match="сейчас qa_running"):
+        await qa.assignment(**KEY, revision=taken["revision"], reviewer="claude-duet", sha=SHA)
     await snooze_by_owner(**KEY, reason="wait", span=qa.LEASE)
     assert not await qa.pending("main", review_only=True)
     with pytest.raises(tasks.TaskBusy):
@@ -269,18 +270,17 @@ async def setup_author(sqlite_db, author="claude"):
         await record_event(db, **KEY, kind="qa_required", data={"role": "developer"})
 
 
-@pytest.mark.parametrize("reviewer", qa.REVIEWERS)
-async def test_reserve_reviewer_takes_the_offer_while_the_author_waits(sqlite_db, reviewer):
+@pytest.mark.parametrize(("reviewer", "other"), [("dot", "claude-duet"), ("codex", "dot")])
+async def test_any_agent_takes_the_offer_while_the_author_waits(sqlite_db, reviewer, other):
     await setup_author(sqlite_db)
     revision = await offered()
     await task_wait.wait(**KEY, agent="claude", fencing_token=1, until_seconds=7200, reason="Вердикт ОТК")
     before = await card(sqlite_db)
     assert [i["revision"] for i in await qa.pending("main", reviewer=reviewer)] == [revision]
-    for who, sha in (("claude", SHA), ("codex", SHA), (reviewer, BASE)):
+    for who, sha in (("claude", SHA), (reviewer, BASE)):
         with pytest.raises(tasks.TaskBusy):
             await qa.take(**KEY, revision=revision, sha=sha, reviewer=who)
     taken = await qa.take(**KEY, revision=revision, sha=SHA, reviewer=reviewer)
-    other, = set(qa.REVIEWERS) - {reviewer}
     for who, number in ((other, revision), (other, taken["revision"]), (reviewer, taken["revision"])):
         with pytest.raises(tasks.TaskBusy):
             await qa.take(**KEY, revision=number, sha=SHA, reviewer=who)

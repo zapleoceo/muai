@@ -131,7 +131,6 @@ claude-duet) этим изменением не затронута — приз�
 | `brain_search/agent_tools.py::_exec_memory_remember` → `agent_memory.write_agent_memory` (своя вставка `EventRow`, без дедупа) | `remember_fact(trusted=False)` |
 | `vera_shared/memory/agent_memory.py::write_agent_memory` (своя вставка) | обёртка над `remember_fact(trusted=False)` |
 | `gateway/events.py` `POST /event/vera_memory`, `/event/claude` — запись факта мимо дедупа | отказ 400 со ссылкой на `/v1/memory/remember` |
-| `scripts/save_facts.py` — `POST /event/vera_memory` | `POST /v1/memory/remember` |
 | `gateway/claude.py`, `vera_mcp/write_tools.py::remember` | уже через `remember_fact`; новое поведение «обновить похожее» |
 
 Тест `test_memory_entry.py::test_no_other_writer_creates_memory_rows` следит,

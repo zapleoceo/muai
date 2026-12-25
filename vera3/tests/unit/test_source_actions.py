@@ -22,7 +22,7 @@ from dashboard.app import app  # noqa: E402
 from dashboard.auth import COOKIE_NAME  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 from sqlalchemy import func, select  # noqa: E402
-from vera_shared.crypto import encrypt  # noqa: E402
+from vera_shared.crypto import encrypt, is_encrypted  # noqa: E402
 from vera_shared.db.models import EventRow  # noqa: E402
 from vera_shared.db.models_sources import SlackAuthRow  # noqa: E402
 
@@ -116,7 +116,7 @@ class TestDisconnect:
         await self._seed()
         await source_state.disconnect("slack")
         row = await self._row()
-        assert row.token_enc.startswith("enc1:")
+        assert is_encrypted(row.token_enc)
         assert row.team_name == "Sintegrum Team"
 
     @pytest.mark.asyncio

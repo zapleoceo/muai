@@ -166,12 +166,13 @@ async def test_creator_cancels_after_holder_lease_expired(sqlite_db):
     assert event["data"]["prior_status"] == "in_progress"
 
 
-async def test_non_creator_ex_holder_refused_after_expiry(sqlite_db):
+async def test_late_holder_cancels_until_the_card_is_taken(sqlite_db):
     await r.room_task_open("T1", CLAUDE, **ROUTING)
     token = (await r.room_task_claim("T1", CODEX))["task"]["fencing_token"]
     await expire_lease("T1")
     with pytest.raises(StaleLease):
-        await r.room_task_cancel("T1", token, CODEX, reason="поздно")
+        await r.room_task_cancel("T1", token, ctx("dot"), reason="чужая карточка")
+    await r.room_task_cancel("T1", token, CODEX, reason="поздно")
 
 
 async def test_holder_event_carries_callers_session(sqlite_db):

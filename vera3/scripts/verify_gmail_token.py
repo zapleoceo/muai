@@ -16,7 +16,7 @@ async def main():
 
     for acc in accs:
         refresh = decrypt(acc.refresh_token_enc)
-        print(f"{acc.email}: token starts={refresh[:8]} len={len(refresh)}")
+        print(f"{acc.email}: токен расшифрован")
         # Try refresh
         async with httpx.AsyncClient(timeout=15) as c:
             r = await c.post(
@@ -28,7 +28,7 @@ async def main():
                     "client_secret": os.environ["GMAIL_CLIENT_SECRET"],
                 },
             )
-        print(f"  → HTTP {r.status_code}: {r.text[:200]}")
+        print(f"  → HTTP {r.status_code}")  # в теле ответа лежит access-токен
 
 
 if __name__ == "__main__":

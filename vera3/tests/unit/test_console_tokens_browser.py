@@ -192,7 +192,7 @@ def test_browser_chrome_colour_has_one_source():
     for script in ("js/appearance.js", "js/shell/bar.js"):
         assert not re.search(r"#[0-9a-fA-F]{6}\b", (root / script).read_text(encoding="utf-8")), script
     # до загрузки стилей браузер берёт цвет из разметки: он обязан совпадать с токеном
-    pages = [root / name for name in ("index.html", "login.html", "callback.html")]
+    pages = [root / name for name in ("index.html", "login.html", "callback.html", "refused.html")]
     for page in [*pages, root.parent / "direct_login.py"]:
         found = re.findall(r'name="theme-color" content="([^"]+)"', page.read_text(encoding="utf-8"))
         assert found == [DARK["desktop"]], page.name
@@ -200,7 +200,7 @@ def test_browser_chrome_colour_has_one_source():
 
 def test_tokens_load_before_any_other_stylesheet():
     root = Path(STATIC_DIR)
-    for page in ("index.html", "login.html", "callback.html"):
+    for page in ("index.html", "login.html", "callback.html", "refused.html"):
         link = r'rel="stylesheet" href="[^"]*?static/(?:\w+/)?css/([\w-]+)\.css"'
         sheets = re.findall(link, (root / page).read_text(encoding="utf-8"))
         assert sheets[:2] == ["tokens", "desk"], page
