@@ -38,6 +38,7 @@ from vera_shared.graph.rel_text import End, Evidence, has_self_marker, single_to
 from vera_shared.graph.rel_validate import (
     is_referential_name,
 )
+from vera_shared.graph.rel_verify import JudgeJobs
 from vera_shared.graph.repo import (
     get_entity,
     resolve_entity_exact,
@@ -68,10 +69,11 @@ log = logging.getLogger(__name__)
 async def extract_and_store(
     event_id: int, body: str, *, resume_job_id: int | str | None = None,
     on_submitted: Callable[[int | str, str], Awaitable[None]] | None = None,
+    judge_jobs: JudgeJobs | None = None,
 ) -> RelExtractOutcome:
     """LLM → проверка → запись. Решение, звать ли вообще, — `rel_policy`.
 
-    `on_submitted` и `resume_job_id` — для очереди: повтор забирает ответ прежнего задания Брокера."""
+    `on_submitted`, `resume_job_id`, `judge_jobs` — для очереди: повтор забирает ответы прежних заданий."""
     out = RelExtractOutcome()
     if not body or not body.strip():
         return out
@@ -189,7 +191,7 @@ async def extract_and_store(
                                    float(r.get("confidence", 0.6)), evidence), fact))
 
     reasons = await judge_batch([c for c, _ in prepared], event_id=event_id, body=body,
-                                unjudged=out.unjudged)
+                                unjudged=out.unjudged, jobs=judge_jobs)
     for (cand, fact), reason in zip(prepared, reasons, strict=True):
         if reason:
             out.rejected[reason] += 1

@@ -3,18 +3,20 @@ from __future__ import annotations
 
 import asyncio
 import json
-from datetime import timedelta
+from datetime import datetime, timedelta
 from unittest.mock import AsyncMock
 
 import pytest
 from brain_triage import relations_loop as rl
+from brain_triage import relations_queue as rq
 from brain_triage import worker
 from sqlalchemy import func, select
 from test_triage_process_pending import _seed, _wire
 from vera_shared.db.models import EventRow
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
 from vera_shared.db.models_graph import RelationshipRow
-from vera_shared.graph import rel_extract, repo
+from vera_shared.graph import rel_extract, rel_judge, repo
+from vera_shared.graph.rel_validate import REJECT_WEAK_NAME
 from vera_shared.llm.client import LLMCallFailed, LLMCoolingDown, LLMJobPending
 from vera_shared.timeutil import utc_naive_now
 
@@ -50,13 +52,13 @@ async def _triaged(db, monkeypatch) -> int:
 
 async def _item(db) -> dict | None:
     async with db() as s:
-        item = await s.scalar(select(Item).where(Item.kind == rl.KIND))
+        item = await s.scalar(select(Item).where(Item.kind == rq.KIND))
         return item and dict(item.body)
 
 
 async def _due(db) -> None:
     async with db() as s:
-        item = await s.scalar(select(Item).where(Item.kind == rl.KIND))
+        item = await s.scalar(select(Item).where(Item.kind == rq.KIND))
         item.body = {**item.body, "due": "2020-01-01T00:00:00.000000"}
 
 
@@ -66,7 +68,7 @@ async def _links(db) -> int:
 
 
 def _pause(body) -> float:
-    due = rl.datetime.fromisoformat(body["due"])
+    due = datetime.fromisoformat(body["due"])
     return round((due - utc_naive_now()).total_seconds() / 60)
 
 
@@ -103,8 +105,8 @@ async def test_restart_during_extraction_takes_the_answer_of_the_same_job(sqlite
     await asyncio.wait_for(waiting.wait(), 5)
     run.cancel()
     await asyncio.gather(run, return_exceptions=True)
-    assert await rl.run_once() == 0          # выдача ещё действует
-    await _due(sqlite_db)
+    body = await _item(sqlite_db)            # плановая остановка: попытка цела, строка свободна
+    assert (body["state"], body["attempts"], body["job_id"]) == ("waiting", 0, 77)
     model.side_effect = None
     assert await rl.run_once() == 1
     assert model.await_args.kwargs["resume_job_id"] == 77 and await _links(sqlite_db) == 1
@@ -137,7 +139,7 @@ async def test_timeout_is_repeated_three_times_and_then_reported(sqlite_db, monk
 async def test_a_silent_model_spends_no_attempt(sqlite_db, monkeypatch, model, error, minutes):
     await _triaged(sqlite_db, monkeypatch)
     model.side_effect = error
-    for _ in range(rl.MAX_ATTEMPTS + 2):
+    for _ in range(rq.MAX_ATTEMPTS + 2):
         await _due(sqlite_db)
         assert await rl.run_once() == 1
     body = await _item(sqlite_db)
@@ -151,7 +153,7 @@ async def test_a_silent_model_spends_no_attempt(sqlite_db, monkeypatch, model, e
 async def test_a_refusal_spends_attempts(sqlite_db, monkeypatch, model):
     await _triaged(sqlite_db, monkeypatch)
     model.side_effect = LLMCallFailed("broker 400: rejected")
-    for _ in range(rl.MAX_ATTEMPTS):
+    for _ in range(rq.MAX_ATTEMPTS):
         await _due(sqlite_db)
         await rl.run_once()
     body = await _item(sqlite_db)
@@ -159,7 +161,8 @@ async def test_a_refusal_spends_attempts(sqlite_db, monkeypatch, model):
 
 
 @pytest.mark.parametrize(("failure", "reason", "attempts"), [
-    (LLMCallFailed("broker 503: x"), "no_model", 0), (None, "judge_failed", 1)])
+    (LLMCallFailed("no provider available"), "no_model", 0),
+    (LLMCallFailed("broker 503: x"), "server_error", 1), (None, "judge_failed", 1)])
 async def test_a_failed_check_of_a_link_is_repeated(sqlite_db, monkeypatch, model, failure, reason, attempts):
     await _triaged(sqlite_db, monkeypatch)
 
@@ -178,12 +181,106 @@ async def test_a_failed_check_of_a_link_is_repeated(sqlite_db, monkeypatch, mode
     assert await _links(sqlite_db) == 1 and await _item(sqlite_db) is None
 
 
+async def _with_one_word_name(db, monkeypatch) -> None:
+    """Связь, которую решает проверка: человек назван одним словом."""
+    await _triaged(db, monkeypatch)
+    monkeypatch.setattr("vera_shared.graph.rel_judge._rules",
+                        lambda c, evidence=None: None if evidence else REJECT_WEAK_NAME)
+    rel_judge._cache.clear()
+
+
+async def test_a_slow_check_is_one_job_whose_answer_is_collected(sqlite_db, monkeypatch, model):
+    await _with_one_word_name(sqlite_db, monkeypatch)
+    ordered = []
+
+    async def check(*, resume_job_id=None, on_submitted, **_kw):
+        if resume_job_id is None:
+            ordered.append(100 + len(ordered))
+            await on_submitted(ordered[-1], "v1")
+            raise LLMJobPending(ordered[-1], "still pending")
+        if ready:
+            return json.dumps({"verdict": "yes", "quote": "работает в Test Corp"}), {}
+        raise LLMJobPending(resume_job_id, "still pending")
+
+    ready = False
+    monkeypatch.setattr("vera_shared.graph.rel_verify.chat_async", check)
+    for _ in range(8):
+        await _due(sqlite_db)
+        assert await rl.run_once() == 1
+    body = await _item(sqlite_db)
+    assert ordered == [100] and body["attempts"] == 0 and list(body["judge_jobs"].values()) == [100]
+    assert "Тестова" not in json.dumps(body, ensure_ascii=False)
+    ready = True
+    await _due(sqlite_db)
+    await rl.run_once()
+    assert ordered == [100] and await _links(sqlite_db) == 1 and await _item(sqlite_db) is None
+
+
+async def test_an_unusable_check_is_ordered_again_three_times_at_most(sqlite_db, monkeypatch, model):
+    await _with_one_word_name(sqlite_db, monkeypatch)
+    resumed = []
+
+    async def check(*, resume_job_id=None, on_submitted, **_kw):
+        resumed.append(resume_job_id)
+        await on_submitted(100 + len(resumed), "v1")
+        return "не json", {}
+
+    monkeypatch.setattr("vera_shared.graph.rel_verify.chat_async", check)
+    for _ in range(3):
+        await _due(sqlite_db)
+        await rl.run_once()
+    body = await _item(sqlite_db)
+    assert resumed == [None] * 3 and (body["state"], body["reason"]) == ("failed", "judge_failed")
+
+
+async def test_silence_for_three_days_ends_with_a_visible_result(sqlite_db, monkeypatch, model):
+    await _triaged(sqlite_db, monkeypatch)
+    model.side_effect = LLMJobPending(5, "still pending")
+    await rl.run_once()
+    async with sqlite_db() as s:
+        item = await s.scalar(select(Item).where(Item.kind == rq.KIND))
+        item.body = {**item.body, "due": "2020-01-01", "silent_since": rq.stamp(utc_naive_now() - timedelta(days=3))}
+    await rl.run_once()
+    body = await _item(sqlite_db)
+    assert (body["state"], body["reason"]) == ("failed", "no_model") and "due" not in body
+
+
+@pytest.mark.parametrize("others_answered", [True, False])
+async def test_a_constant_500_is_the_events_fault_once_the_model_answers_others(
+        sqlite_db, monkeypatch, model, others_answered):
+    await _triaged(sqlite_db, monkeypatch)
+    monkeypatch.setattr(rl, "_answered_at", "")
+    model.side_effect = LLMCallFailed("broker 500: x")
+    for _ in range(rq.MAX_ATTEMPTS + 1):
+        await _due(sqlite_db)
+        await rl.run_once()
+        if others_answered:
+            monkeypatch.setattr(rl, "_answered_at", rq.stamp(utc_naive_now()))
+        body = await _item(sqlite_db)
+        if "due" not in body:
+            break
+    assert (body["state"], body["reason"], body["attempts"]) == (
+        ("failed", "server_error", 3) if others_answered else ("waiting", "no_model", 0))
+
+
+async def test_failed_rows_are_removed_after_thirty_days(sqlite_db):
+    async with sqlite_db() as s:
+        for n, (state, days) in enumerate([("failed", 31), ("failed", 29), ("waiting", 31)]):
+            s.add(Item(kind=rq.KIND, id=str(n), body={
+                "state": state, "failed_at": rq.stamp(utc_naive_now() - timedelta(days=days))}))
+        s.add(Item(kind="inbox_job", id="0", body={"state": "failed", "failed_at": "2020-01-01"}))
+    await rq.sweep()
+    async with sqlite_db() as s:
+        assert sorted((await s.execute(select(Item.kind, Item.id))).tuples()) == [
+            ("inbox_job", "0"), (rq.KIND, "1"), (rq.KIND, "2")]
+
+
 async def test_a_long_outage_is_asked_about_rarely(sqlite_db, monkeypatch, model):
     await _triaged(sqlite_db, monkeypatch)
     model.side_effect = LLMCallFailed("no provider available")
     async with sqlite_db() as s:
-        item = await s.scalar(select(Item).where(Item.kind == rl.KIND))
-        item.body = {**item.body, "at": rl._stamp(utc_naive_now() - timedelta(days=3))}
+        item = await s.scalar(select(Item).where(Item.kind == rq.KIND))
+        item.body = {**item.body, "silent_since": rq.stamp(utc_naive_now() - timedelta(days=2))}
     await rl.run_once()
     assert _pause(await _item(sqlite_db)) == 360
 
@@ -217,7 +314,7 @@ async def test_an_unusable_answer_is_asked_again_as_a_new_job(sqlite_db, monkeyp
 async def test_a_worker_that_dies_three_times_is_not_restarted_forever(sqlite_db, monkeypatch, model):
     await _triaged(sqlite_db, monkeypatch)
     for _ in range(3):
-        assert len(await rl.claim(3)) == 1
+        assert len(await rq.claim(3)) == 1
         await _due(sqlite_db)
     assert await rl.run_once() == 0
     body = await _item(sqlite_db)
@@ -227,11 +324,11 @@ async def test_a_worker_that_dies_three_times_is_not_restarted_forever(sqlite_db
 
 async def test_a_repeat_after_the_links_are_written_adds_nothing(sqlite_db, monkeypatch, model):
     await _triaged(sqlite_db, monkeypatch)
-    done = rl._done
-    monkeypatch.setattr(rl, "_done", AsyncMock(side_effect=RuntimeError("db")))
+    done = rq.done
+    monkeypatch.setattr(rq, "done", AsyncMock(side_effect=RuntimeError("db")))
     with pytest.raises(RuntimeError):
         await rl.run_once()
-    monkeypatch.setattr(rl, "_done", done)
+    monkeypatch.setattr(rq, "done", done)
     await _due(sqlite_db)
     assert await rl.run_once() == 1
     assert await _links(sqlite_db) == 1 and await _item(sqlite_db) is None
@@ -239,11 +336,11 @@ async def test_a_repeat_after_the_links_are_written_adds_nothing(sqlite_db, monk
 
 async def test_a_new_triage_takes_the_row_from_the_old_attempt(sqlite_db, monkeypatch, model):
     event_id = await _triaged(sqlite_db, monkeypatch)
-    (old,) = await rl.claim(3)
+    (old,) = await rq.claim(3)
     async with sqlite_db() as s:
-        await rl.enqueue(s, event_id)
-    await rl._done(old)
-    await rl._again(old, "timeout", spent=True, keep_job=True)
+        await rq.enqueue(s, event_id)
+    await rq.done(old)
+    await rq.retry(old, "timeout")
     body = await _item(sqlite_db)
     assert (body["state"], body["attempts"]) == ("waiting", 0)
 
@@ -270,10 +367,10 @@ async def test_neither_the_log_nor_the_queue_holds_the_message(sqlite_db, monkey
 async def test_no_more_than_the_ceiling_at_once(sqlite_db, monkeypatch, model):
     async with sqlite_db() as s:
         for n in range(rl.REL_EXTRACT_CONCURRENCY + 2):
-            await rl.enqueue(s, n + 1)
+            await rq.enqueue(s, n + 1)
     assert await rl.run_once() == rl.REL_EXTRACT_CONCURRENCY
 
 
 async def test_the_attempt_ends_before_the_lease_and_after_the_broker_deadline():
     from vera_shared.llm.broker_client import JOB_POLL_DEADLINE_S
-    assert JOB_POLL_DEADLINE_S <= rl.REL_EXTRACT_TIMEOUT_S < rl.LEASE.total_seconds()
+    assert JOB_POLL_DEADLINE_S <= rl.REL_EXTRACT_TIMEOUT_S < rq.LEASE.total_seconds()

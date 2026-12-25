@@ -556,7 +556,7 @@ claude_chat 155), ~3.1 тыс. кусков в месяц при старом п
 
 ### rel-extract queue
 
-`relations_loop.py`. Until 2026-12-26 an admitted event was handed to an in-memory task, so a restart,
+`relations_queue.py` (the rows) and `relations_loop.py` (the work). Until 2026-12-26 an admitted event was handed to an in-memory task, so a restart,
 a timeout or a model failure lost its relationships for good. Now `process_pending()` writes a row to
 `console_studio_items` (`kind = 'rel_extract'`, `id` = event id) in the transaction that stores the triage
 result, and the loop `triage-relations` works through the rows. The row has no message text. Old events are
@@ -565,16 +565,21 @@ not queued; `scripts/reindex_rels.py` covers them.
 | Outcome | Attempt | Next step |
 |---|---|---|
 | Done, or the event is hidden or gone | | the row is deleted |
-| No capacity, broker outage, unfinished job (`no_model`) | not spent | pause = half the age of the row, 1 minute to 6 hours |
-| `timeout`, `refused`, `bad_answer`, `judge_failed`, `error:<type>` | spent | after 5, then 30 minutes |
+| No capacity, broker outage, unfinished job (`no_model`) | not spent | pause = half of the silence so far, 1 minute to 6 hours; after 3 days of it `failed` |
+| Planned stop (SIGTERM) | not spent | due at once |
+| `timeout`, `server_error`, `refused`, `bad_answer`, `judge_failed`, `error:<type>` | spent | after 5, then 30 minutes |
 | Third spent attempt | | `state = failed` with `reason` and `failed_at`, WARNING in the log, no further attempts |
 
 - `claim()` uses `FOR UPDATE SKIP LOCKED` and the partial index `ix_studio_inbox_due`. It sets a `lease`
   token and moves `due` past the attempt timeout, so another replica takes the row only after its worker died.
   Three deaths end in `worker_lost`. Every write checks the token; a new triage of the event resets the row.
-- The broker job id is stored in the row as soon as the job is accepted. A repeat collects that job's answer
-  and does not order a second one. A new job is ordered only when the last one failed or its answer was unusable.
+- `server_error`: a 5xx is the event's own fault when the model has answered since its previous 5xx, or already
+  answered in this attempt. Otherwise it counts as an outage (the rule of `server_fault.py`).
+- The broker job ids are stored in the row as soon as a job is accepted: `job_id` for the extraction, `judge_jobs`
+  for the checks of links (keys are hashes, no names). A repeat collects those answers
+  and orders nothing. A new job is ordered only when the last one failed or its answer was unusable.
 - `judge_failed`: the check of a one-word name got no usable answer. Such a link used to be dropped as `weak_name`.
+- Failed rows are removed after 30 days (`sweep`, hourly).
 - Nothing is claimed while the pipeline is paused or the `structured` circuit is open.
 - `upsert_relationship` is idempotent, so a repeat after a partial write adds no second link.
 

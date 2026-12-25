@@ -10,7 +10,7 @@ from vera_shared.graph.rel_validate import (
     REJECT_WEAK_NAME,
     relationship_reject_reason,
 )
-from vera_shared.graph.rel_verify import ERROR, YES, Cache, EdgeQuery, verify_many
+from vera_shared.graph.rel_verify import ERROR, YES, Cache, EdgeQuery, JudgeJobs, verify_many
 from vera_shared.ingest.envelope import message_body
 from vera_shared.llm.client import LLMCallFailed
 
@@ -52,7 +52,8 @@ def _as_verified(evidence: Evidence) -> Evidence:
 
 
 async def judge_batch(candidates: list[Candidate], *, event_id: int, body: str,
-                      unjudged: list[LLMCallFailed | None] | None = None) -> list[str | None]:
+                      unjudged: list[LLMCallFailed | None] | None = None,
+                      jobs: JudgeJobs | None = None) -> list[str | None]:
     """Причины отказа (None — писать) в порядке `candidates`.
 
     Персона из одного слова проходит, если модель находит в тексте прямое
@@ -73,7 +74,7 @@ async def judge_batch(candidates: list[Candidate], *, event_id: int, body: str,
     queries = [EdgeQuery(event_id, candidates[i].ends[0][1], candidates[i].predicate,
                          candidates[i].ends[1][1]) for i in judged]
     verdicts = await verify_many(((q, text) for q in queries), cache=_cache,
-                                 poll_deadline_s=POLL_DEADLINE_S)
+                                 poll_deadline_s=POLL_DEADLINE_S, jobs=jobs)
     for i, verdict in zip(judged, verdicts, strict=True):
         if verdict.verdict == YES:
             reasons[i] = _rules(candidates[i], _as_verified(candidates[i].evidence))

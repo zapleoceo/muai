@@ -12,7 +12,7 @@ from datetime import datetime
 from unittest.mock import AsyncMock
 
 import pytest
-from brain_triage import relations_loop, worker
+from brain_triage import relations_queue, worker
 from brain_triage.config import REL_EXTRACT_MIN_IMPORTANCE
 from sqlalchemy import select
 from vera_shared.db.models import EventRow
@@ -45,7 +45,7 @@ async def _queued(get_session) -> list[str]:
     """События, чьи связи ждут разбора."""
     async with get_session() as s:
         return list(await s.scalars(select(ConsoleStudioItemRow.id).where(
-            ConsoleStudioItemRow.kind == relations_loop.KIND)))
+            ConsoleStudioItemRow.kind == relations_queue.KIND)))
 
 
 def _wire(monkeypatch, row: EventRow, *, result, vectors=None):

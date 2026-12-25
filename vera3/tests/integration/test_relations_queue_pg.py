@@ -15,7 +15,7 @@ INBOX = Path(__file__).resolve().parents[2] / "infra" / "migrations" / "087_inbo
 
 @pytest.mark.asyncio
 async def test_two_replicas_never_take_one_event(pg_db):  # noqa: F811
-    from brain_triage import relations_loop as rl
+    from brain_triage import relations_queue as rl
 
     async with pg_db() as s:
         for event_id in range(1, 21):
@@ -26,7 +26,7 @@ async def test_two_replicas_never_take_one_event(pg_db):  # noqa: F811
 
 @pytest.mark.asyncio
 async def test_a_row_taken_by_the_other_replica_is_skipped_not_waited_for(pg_db):  # noqa: F811
-    from brain_triage import relations_loop as rl
+    from brain_triage import relations_queue as rl
 
     async with pg_db() as s:
         await rl.enqueue(s, 1)
@@ -38,7 +38,7 @@ async def test_a_row_taken_by_the_other_replica_is_skipped_not_waited_for(pg_db)
 
 @pytest.mark.asyncio
 async def test_the_queue_is_read_by_the_index_of_due_jobs(pg_db):  # noqa: F811
-    from brain_triage import relations_loop as rl
+    from brain_triage import relations_queue as rl
 
     index = re.search(r"CREATE INDEX IF NOT EXISTS ix_studio_inbox_due.*?;", INBOX.read_text(encoding="utf-8"), re.S)
     async with pg_db() as s:
@@ -48,8 +48,21 @@ async def test_the_queue_is_read_by_the_index_of_due_jobs(pg_db):  # noqa: F811
             SELECT 'rel_extract', n::text, CASE WHEN n > 20000 THEN '{"due": "2026-01-01"}' ELSE '{}' END::jsonb
             FROM generate_series(1, 20010) n"""))
         await s.execute(text("ANALYZE console_studio_items"))
-        query = select(Item.id).where(Item.kind == rl.KIND, rl._DUE <= "2026-12-26T00:00:00.000000").order_by(
-            rl._DUE, Item.id).limit(3)
+        query = select(Item.id).where(Item.kind == rl.KIND, rl.DUE <= "2026-12-26T00:00:00.000000").order_by(
+            rl.DUE, Item.id).limit(3)
         plan = await s.scalars(text("EXPLAIN " + str(query.compile(
             dialect=s.get_bind().dialect, compile_kwargs={"literal_binds": True}))))
         assert "ix_studio_inbox_due" in "\n".join(plan.all())
+
+
+@pytest.mark.asyncio
+async def test_only_old_failures_are_removed(pg_db):  # noqa: F811
+    from brain_triage import relations_queue as rl
+
+    async with pg_db() as s:
+        for name, at in (("old", "2020-01-01"), ("new", "2999-01-01")):
+            s.add(Item(kind=rl.KIND, id=name, body={"state": "failed", "failed_at": at}))
+        await rl.enqueue(s, 1)
+    await rl.sweep()
+    async with pg_db() as s:
+        assert sorted(await s.scalars(select(Item.id).where(Item.kind == rl.KIND))) == ["1", "new"]

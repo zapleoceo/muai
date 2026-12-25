@@ -10,12 +10,14 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import re
 import unicodedata
 from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass
+from typing import Any
 
 from vera_shared.llm.client import LLMCallFailed, chat_async
 from vera_shared.llm.redact_boundary import MaskedText, masked_json
@@ -88,6 +90,18 @@ class Verdict:
 Cache = dict[str, Verdict]
 
 
+@dataclass(frozen=True)
+class JudgeJobs:
+    """Задания Брокера прежних попыток: ключ связи → номер. Ключ — хэш, имён в нём не видно."""
+
+    known: dict[str, int | str]
+    save: Callable[[str, int | str | None], Awaitable[None]]   # None: ответ негодный, спросить заново
+
+    @staticmethod
+    def key(query: EdgeQuery) -> str:
+        return hashlib.sha256(query.key.encode()).hexdigest()[:16]
+
+
 def normalize(text: str) -> str:
     folded = unicodedata.normalize("NFKC", text).casefold()
     return re.sub(r"\s+", " ", re.sub(r"[^\w\s]", " ", folded)).strip()
@@ -139,7 +153,8 @@ def _parse(raw: str, text: str) -> Verdict:
 
 
 async def verify_edge(query: EdgeQuery, text: str, *, cache: Cache | None = None,
-                      poll_deadline_s: float | None = None) -> Verdict:
+                      poll_deadline_s: float | None = None,
+                      jobs: JudgeJobs | None = None) -> Verdict:
     """Вердикт по одной связи; `error` не кэшируется — его стоит повторить."""
     if cache is not None and query.key in cache:
         return cache[query.key]
@@ -150,17 +165,27 @@ async def verify_edge(query: EdgeQuery, text: str, *, cache: Cache | None = None
         s=query.subject, o=query.object, p=query.predicate)
     template_vars = {"text": masked_json(shown), "claim": redact_view(meaning)}
     prompt = MaskedText(PROMPT.format(**template_vars))
+    resume: dict[str, Any] = {}
+    if jobs is not None:
+        edge, save = jobs.key(query), jobs.save
+
+        async def submitted(job_id: int | str, _version: str) -> None:
+            await save(edge, job_id)
+
+        resume = {"resume_job_id": jobs.known.get(edge), "on_submitted": submitted}
     try:
         raw, meta = await chat_async(
             agent="rel-verify", template_vars=template_vars,
             messages=[{"role": "user", "content": prompt}], capability="structured",
             response_format=VERIFY_JSON_SCHEMA, max_tokens=150, temperature=0.0,
             workflow="rel_verify", event_id=query.event_id,
-            poll_deadline_s=poll_deadline_s)
+            poll_deadline_s=poll_deadline_s, **resume)
     except LLMCallFailed as e:
         log.warning("rel_verify event=%s: LLM не ответила: %s", query.event_id, e)
         return Verdict(ERROR, failure=e)
     verdict = _parse(raw, text)
+    if verdict.verdict == ERROR and jobs is not None:
+        await jobs.save(jobs.key(query), None)
     cost = float((meta or {}).get("cost_usd") or 0.0)
     verdict = Verdict(verdict.verdict, verdict.quote, cost)
     log.info("rel_verify event=%s %s: %s cost_usd=%.6f", query.event_id, query.predicate,
@@ -174,6 +199,7 @@ async def verify_many(
     items: Iterable[tuple[EdgeQuery, str]], *, cache: Cache | None = None,
     concurrency: int = DEFAULT_CONCURRENCY, poll_deadline_s: float | None = None,
     on_done: Callable[[EdgeQuery, Verdict], Awaitable[None]] | None = None,
+    jobs: JudgeJobs | None = None,
 ) -> list[Verdict]:
     """Вердикты в порядке `items`, не больше `concurrency` вызовов одновременно.
     `on_done` вызывается по мере готовности — по нему пишется resumable-кэш."""
@@ -182,7 +208,7 @@ async def verify_many(
     async def one(query: EdgeQuery, text: str) -> Verdict:
         async with gate:
             verdict = await verify_edge(query, text, cache=cache,
-                                        poll_deadline_s=poll_deadline_s)
+                                        poll_deadline_s=poll_deadline_s, jobs=jobs)
         if on_done is not None:
             await on_done(query, verdict)
         return verdict

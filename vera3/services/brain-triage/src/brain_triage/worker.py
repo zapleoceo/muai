@@ -66,7 +66,7 @@ from brain_triage.embeddings import write_embeddings
 from brain_triage.heartbeat import beat
 from brain_triage.postprocess import NATURE_BY_SOURCE, SKIP_EMBED_SOURCES
 from brain_triage.project_override import apply_project_override
-from brain_triage.relations_loop import enqueue as enqueue_relations
+from brain_triage.relations_queue import enqueue as enqueue_relations
 from brain_triage.retry_policy import after_failure, after_outage
 from brain_triage.server_fault import settle
 from brain_triage.triage_calls import _embed_batch
