@@ -296,9 +296,8 @@ jobs:
           python -m coverage xml -o coverage.xml
           python scripts/check_coverage.py coverage.xml
 
-      - name: Diff-cover (≥75% on new lines)
-        # Only the lines this change touched need ≥75% coverage. Skips
-        # automatically when the diff has no .py files.
+      - name: Diff-cover (new lines)
+        # Только строки этого диффа; пороги по пакетам — в ci_gate_diffcover.sh.
         shell: bash
         run: |
           BASE="$(bash vera3/scripts/ci_diff_base.sh)"
@@ -306,18 +305,7 @@ jobs:
             echo "No .py changes — skip diff-cover"
             exit 0
           fi
-          cd vera3
-          # Раньше diff-cover имел собственный прогон pytest с четырьмя
-          # --cov (shared, gateway, media-worker, brain-search). Чтобы гейт не
-          # стал строже после слияния прогонов, отчёт сужается до тех же
-          # четырёх пакетов: у файлов остальных пакетов в диффе по-прежнему
-          # нет порога на строки (на них есть пакетные пороги check_coverage.py).
-          python -m coverage xml \
-            --include='*/shared/vera_shared/*,*/services/gateway/*,*/services/media-worker/*,*/services/brain-search/*,*/services/mcp/*,*/services/mcp-hub/*,*/services/dispatcher/*' \
-            -o coverage-diffcover.xml
-          diff-cover coverage-diffcover.xml \
-            --compare-branch="$BASE" \
-            --fail-under=75
+          bash vera3/scripts/ci_gate_diffcover.sh "$BASE"
 
       - name: Lint whole tree with ruff (informational)
         working-directory: vera3
