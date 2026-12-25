@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import os
 import re
@@ -72,6 +73,42 @@ STUDIO_SECTIONS = {
     "team": ["agents-live", "schedule", "approvals", "access", "policy", "log"],
 }
 OFFICE_SECTIONS = ["inbox", "tasks", "connectors", "agent-access", "office-journal"]
+SEARCH_READS = ["overview", "queue"]
+CONNECTOR_READS = ["connectors", "sites", "sites/cloudflare", "duet-wake", "hub/status", "vera/hub/admin"]
+
+
+class LateConnectors:
+    """Сервер отвечает на чтение «Коннекторов» после выхода: экран ещё грузится, а вход отозван.
+
+    Без выхода чтение ждёт `HOLD` секунд. Ответ на выход уходит после ответа экрану, даже если
+    выход опередил его запрос: иначе перезагрузка страницы скрыла бы гонку. Чтение одно: шесть
+    задержанных заняли бы все соединения браузера, и сам выход встал бы в очередь за ними.
+    """
+
+    READ = "/console/api/duet-wake"
+    HOLD = 2.0
+
+    def __init__(self, app):
+        self.app = app
+        self.signed_out = asyncio.Event()
+        self.answered = asyncio.Event()
+
+    async def __call__(self, scope, receive, send):
+        path = scope.get("path")
+        if path == "/console/logout":
+            async def last(message):
+                self.signed_out.set()
+                await self.answered.wait()
+                await send(message)
+
+            await self.app(scope, receive, last)
+        elif path == self.READ:
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(self.signed_out.wait(), self.HOLD)
+            await self.app(scope, receive, send)
+            self.answered.set()
+        else:
+            await self.app(scope, receive, send)
 
 
 @pytest_asyncio.fixture
@@ -85,6 +122,8 @@ async def served(sqlite_db, monkeypatch, request) -> AsyncIterator[str]:
         from dashboard.console.legacy_pages import RetiredPages
 
         application.add_middleware(RetiredPages)
+    if getattr(request, "param", None) == "late-connectors":
+        application.add_middleware(LateConnectors)
     server = uvicorn.Server(uvicorn.Config(application, host="127.0.0.1",
                                            port=0, log_level="warning", lifespan="off",
                                            timeout_graceful_shutdown=5))
@@ -141,6 +180,14 @@ async def studio_api(route) -> None:
     await route.fulfill(status=200, content_type="application/json", body=json.dumps(body))
 
 
+def errors_of(page) -> list[str]:
+    """Ошибки консоли и страницы, которые вкладка покажет с этого момента."""
+    problems: list[str] = []
+    page.on("console", lambda m: problems.append(m.text) if m.type == "error" else None)
+    page.on("pageerror", lambda e: problems.append(str(e)))
+    return problems
+
+
 async def open_console(browser, base: str, width: int, fragment: str = "#summary"):
     context = await browser.new_context(viewport={"width": width, "height": WIDTHS[width]},
                                         reduced_motion="reduce")
@@ -148,9 +195,7 @@ async def open_console(browser, base: str, width: int, fragment: str = "#summary
                                 "url": base}])
     await context.route(re.compile(r"/console/api/studio/"), studio_api)
     page = await context.new_page()
-    problems: list[str] = []
-    page.on("console", lambda m: problems.append(m.text) if m.type == "error" else None)
-    page.on("pageerror", lambda e: problems.append(str(e)))
+    problems = errors_of(page)
     page.set_default_timeout(11000)
     await page.goto(f"{base}/console/{fragment}", wait_until="domcontentloaded")
     return page, problems
@@ -159,6 +204,36 @@ async def open_console(browser, base: str, width: int, fragment: str = "#summary
 async def shot(page, name: str) -> None:
     if folder := os.environ.get("CONSOLE_SHOTS"):
         await page.screenshot(path=str(Path(folder) / f"{name}.png"))
+
+
+@contextlib.asynccontextmanager
+async def answers(page, paths: list[str]):
+    """Действие внутри блока закончено, когда на каждое чтение `api/<path>` пришёл ответ."""
+    async with contextlib.AsyncExitStack() as waits:
+        for path in paths:
+            await waits.enter_async_context(page.expect_response(
+                lambda r, end=f"/console/api/{path}": r.request.method == "GET"
+                and r.url.split("?")[0].endswith(end)))
+        yield
+
+
+async def open_connectors(page) -> None:
+    """«Коннекторы» через поиск, вместе с данными.
+
+    Экран грузится лениво: рамка видна раньше, чем уходят его запросы. Выход сразу отзывает
+    вход, и запрос, дошедший до сервера позже, получает 401. Поэтому ждём сами ответы.
+    """
+    async with answers(page, SEARCH_READS + CONNECTOR_READS):
+        await page.keyboard.press("Control+k")
+        search = window(page, "office").locator(".inspector")
+        await search.get_by_role("searchbox").fill("Коннекторы")
+        await search.get_by_role("button", name="Офис · Коннекторы").click()
+        await view(page, "connectors").wait_for()
+
+
+async def sign_out(page) -> None:
+    await page.locator("#bar .brand").click()
+    await page.locator("#popover").get_by_role("button", name="Выйти", exact=True).click()
 
 
 async def no_sideways_scroll(page) -> bool:
@@ -654,9 +729,8 @@ async def test_every_office_section_and_owner_actions(served, chromium, width):
     assert await board.is_visible() == (width == 1280)
     assert page.url.endswith("#task:main:T-held")
     assert await card.get_by_role("button", name="Ответить").count() == 1
+    await card.get_by_label("Причина (необязательно)").fill("проверка пульта")
     await card.locator("[data-action='pause']").click()
-    await card.get_by_label("Причина").fill("проверка пульта")
-    await card.get_by_label("Причина").press("Enter")
     await card.locator("[data-action='resume']").wait_for()
     await card.get_by_label("Ответ").fill("my.zapleo.com")
     await card.get_by_role("button", name="Ответить").click()
@@ -940,16 +1014,24 @@ async def test_desktop_window_minimizes_maximizes_moves_and_remembers(served, ch
     await view(page, "tasks").wait_for()
     assert abs((await office.bounding_box())["x"] - adjusted["x"]) < 2
 
-    await page.keyboard.press("Control+k")
-    search = office.locator(".inspector")
-    await search.get_by_role("searchbox").fill("Коннекторы")
-    await search.get_by_role("button", name="Офис · Коннекторы").click()
-    await view(page, "connectors").wait_for()
+    await page.wait_for_load_state("networkidle")  # чтения доски после перезагрузки
+    await open_connectors(page)
     assert page.url.endswith("#connectors")
     await shot(page, "1280-desktop")
 
-    await page.locator("#bar .brand").click()
-    await page.locator("#popover").get_by_role("button", name="Выйти").click()
+    await sign_out(page)
+    await page.get_by_text("Войти через Telegram").wait_for()
+    assert problems == []
+
+
+@pytest.mark.parametrize("served", ["late-connectors"], indirect=True)
+async def test_sign_out_after_slow_connectors_leaves_no_errors(served, chromium):
+    # Выход до ответов «Коннекторов» здесь даёт 401 в каждом прогоне, а не изредка.
+    page, problems = await open_console(chromium, served, 1280, "#tasks")
+    await view(page, "tasks").locator(".board").wait_for()
+    await page.wait_for_load_state("networkidle")
+    await open_connectors(page)
+    await sign_out(page)
     await page.get_by_text("Войти через Telegram").wait_for()
     assert problems == []
 
@@ -999,14 +1081,49 @@ async def test_phone_layout_full_screen_window_and_scrolling_sections(served, ch
 async def test_sign_out_closes_the_stream_here_and_in_other_tabs(served, chromium):
     page, problems = await open_console(chromium, served, 1280)
     other = await page.context.new_page()
+    other_problems = errors_of(other)
     await other.goto(f"{served}/console/")
     for tab in (page, other):
         await tab.locator('html[data-live="online"]').wait_for(state="attached")
-    await page.locator("#bar .brand").click()
-    await page.locator("#popover").get_by_role("button", name="Выйти").click()
+        await view(tab, "summary").get_by_role("heading", name="Тебя ждёт 1 вопрос").wait_for()
+        await tab.wait_for_load_state("networkidle")  # поздние чтения стола получили бы 401
+    await sign_out(page)
     # другая вкладка узнаёт о выходе сама, без действий пользователя
     for tab in (page, other):
         await tab.get_by_text("Войти через Telegram").wait_for()
+    assert problems == other_problems == []
+
+
+@pytest.mark.parametrize("dark", [True, False], ids=["dark", "light"])
+@pytest.mark.parametrize("width", [375, 1280])
+async def test_sign_out_everywhere_asks_first_and_closes_other_browsers(served, chromium, width, dark):
+    page, problems = await open_console(chromium, served, width)
+    await page.evaluate("dark => localStorage.setItem('vera-os.dark', dark)", str(dark).lower())
+    await page.reload()
+    elsewhere, _ = await open_console(chromium, served, 1280)
+    for tab in (page, elsewhere):
+        await tab.locator('html[data-live="online"]').wait_for(state="attached")
+        await tab.wait_for_load_state("networkidle")
+
+    async def ask():
+        await page.locator("#bar .brand").click()
+        await page.locator("#popover").get_by_role("button", name="Выйти везде").scroll_into_view_if_needed()
+        await shot(page, f"menu-{'dark' if dark else 'light'}-{width}")
+        await page.locator("#popover").get_by_role("button", name="Выйти везде").click()
+        return page.get_by_role("dialog", name="Выйти везде?")
+
+    dialog = await ask()
+    assert "на всех устройствах" in await dialog.inner_text() and await no_sideways_scroll(page)
+    await shot(page, f"confirm-{'dark' if dark else 'light'}-{width}")
+    await dialog.get_by_role("button", name="Отмена").click()
+    await dialog.wait_for(state="detached")
+    assert (await page.request.get(f"{served}/console/api/prefs")).status == 200
+
+    await (await ask()).get_by_role("button", name="Выйти везде").click()
+    await page.get_by_text("Войти через Telegram").wait_for()
+    assert (await elsewhere.request.get(f"{served}/console/api/prefs")).status == 401
+    # поток в другом браузере закрывается сам, вкладка уходит на страницу входа
+    await elsewhere.get_by_text("Войти через Telegram").wait_for(timeout=30000)
     assert problems == []
 
 
@@ -1032,7 +1149,7 @@ async def test_sign_in_pages_load_their_styles(served, chromium):
 
 
 async def test_sign_in_code_from_the_fragment_opens_the_console_once(served, chromium):
-    code = session.issue_code(session.state_of("nonce-1"))
+    code = session.issue_code(session.state_of("nonce-1"), "0" * 64, 1)
     requested: list[str] = []
     context = await chromium.new_context(viewport={"width": 375, "height": 740},
                                          reduced_motion="reduce")

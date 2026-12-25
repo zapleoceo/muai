@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from sqlalchemy import ColumnElement, func, literal_column, select, text
+from sqlalchemy import ColumnElement, delete, func, literal_column, select, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -46,6 +46,10 @@ async def upsert(s: AsyncSession, kind: str, key: str, body: dict[str, Any]) -> 
     statement = insert(Item).values(kind=kind, id=key, body=body)
     await s.execute(statement.on_conflict_do_update(
         index_elements=["kind", "id"], set_={"body": statement.excluded.body}))
+
+
+async def delete_before(s: AsyncSession, kind: str, at: str) -> None:
+    await s.execute(delete(Item).where(Item.kind == kind, field("at") < at))
 
 
 async def list_bodies(s: AsyncSession, kind: str, limit: int | None = None,

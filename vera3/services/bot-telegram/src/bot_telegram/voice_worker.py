@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta
 from html import escape
@@ -79,6 +80,8 @@ from bot_telegram.preliminary import (
 log = logging.getLogger(__name__)
 
 POLL_S = 2.0
+#: Зависшие ищем реже: порог зависания десять минут, минута к нему ничего не меняет.
+REVIVE_EVERY_S = 60.0
 #: `Send(html, plain)` → id отправленного сообщения. plain — запасной текст на
 #: случай, если Telegram отклонит HTML (см. formatting.plain_fallback).
 Send = Callable[[str, str], Awaitable[int]]
@@ -313,9 +316,12 @@ async def run_forever(send: Send, owner_id: int) -> None:
         return
     log.info("voice-worker: запущен")
     resolving: set[asyncio.Task[None]] = set()
+    revive_at = 0.0
     while True:
         try:
-            await revive_stale()
+            if time.monotonic() >= revive_at:
+                await revive_stale()
+                revive_at = time.monotonic() + REVIVE_EVERY_S
             await notify_failed(send)
             await track_help(send, utc_naive_now())
             await deliver_notices(send, utc_naive_now())

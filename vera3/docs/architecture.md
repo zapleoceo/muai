@@ -6,8 +6,6 @@
               ┌───────────── ingestors ─────────────┐
               │  ingestor-telegram (userbot+tools)  │
               │  ingestor-gmail    (OAuth polling)  │
-              │  ingestor-instagram (instagrapi)    │
-              │  ingestor-trello   (REST polling)   │
               │  ingestor-slack    (Web API poll)   │
               └────────────────┬────────────────────┘
                                │ POST /event/<source>
@@ -51,8 +49,6 @@
 | `vera3-bot-telegram` | aiogram polling — DM to owner; плюс воркер голосовых поручений: забирает `voice_command_queue` и пишет владельцу первым (см. `api.md`, «Ответ на голосовое поручение») |
 | `vera3-ingestor-telegram` | Telethon userbot + FastAPI tools server on :8000 |
 | `vera3-ingestor-gmail` | OAuth refresh + Gmail API polling |
-| `vera3-ingestor-instagram` | instagrapi inbox polling. Profile `optional`: off since 2026-08-28, not started by the deploy |
-| `vera3-ingestor-trello` | Trello actions-фид всех досок + суточный дайджест сроков. Профиль `optional`: ключей нет, деплой не поднимает |
 | `vera3-ingestor-slack` | Slack: сообщения каналов, личек и тредов (треды опрашиваются отдельно — history их не отдаёт) |
 | `vera3-ingestor-zalo` | Личный Zalo через zca-js: приём и отправка по проверенной карточке (`zalo-personal.md`). Без входа владельца по QR бездействует |
 | `vera3-dashboard` | HTMX UI on :8003 |
@@ -72,7 +68,7 @@ this project's own "~200 lines, one responsibility per file" convention):
 | `events_repo.py` | SQL «Входящего»: `fetch_event_page` (текстовый поиск ограничен `statement_timeout` 5с на Postgres; таймаут — `None`, а не 500) и `get_event_card_row` |
 | `events_view.py` | Постраничный курсор событий: `cursor_of`, `parse_cursor` |
 | `ui/` | Тема служебных страниц (вход, подключение источников, `/office/*`) без внешнего CSS-фреймворка: `ui/css_base.py` (токены, сброс, типографика, навигация), `ui/css_controls.py` (кнопки, поля, карточки, таблицы, `dialog.dlg`), `ui/js_core.py` (подтверждение формы с `data-confirm`), `ui/tz.py` (`<time data-utc>` в поясе браузера), `ui/components.py`, `ui/shell.py` (`page`, `standalone_html`, `nav`), `ui/theme.py` (версия статики) |
-| `source_registry.py` | Каталог источников данными: ключ, название, как получаем, порог свежести, ссылка на подключение. `optional` + `off_label` — источник по желанию (Instagram — compose-профиль, Trello — ключ в `.env`) |
+| `source_registry.py` | Каталог источников данными: ключ, название, как получаем, порог свежести, ссылка на подключение. |
 | `event_text.py` | `parse_content` / `describe` / `clean_name` / `one_line` / `snippet_of` — `content_text` → заголовок + тело → «кто, где, что» |
 | `event_view.py` | `mail_addresses` — адреса из From/To/Cc события |
 | `people_undo.py` | Отмена последней правки людей. `remember_edit` выдаёт подписанную cookie на пять минут, `matches_edit` сверяет время, маршрут и весь набор записей. После отмены `forget_edit` удаляет cookie. |
@@ -106,7 +102,7 @@ this project's own "~200 lines, one responsibility per file" convention):
 | `roster_sync.py` | `start_roster_sync`: команда юзерботу опросить группы, общая для старого адреса и пульта; юзербот не ответил или отказал — `RosterSyncUnavailable`, опрос не запущен |
 | `duplicates_repo.py` | `load_queue` → `QueueItem`, `pair_dossiers`: очередь проверки дублей (предложения Веры + точные совпадения email/@username), досье пары. SQL остаётся в `vera_shared.graph` |
 | `gmail_oauth_service.py` / `gmail_oauth_repo.py` | Gmail re-connect без HTTP: `gmail_oauth_configured`, `gmail_scopes`, `complete_gmail_oauth` (code → refresh-токен → email) возвращает `GmailOAuthOutcome` с видом исхода (`exchange_failed`, `no_refresh_token`, `no_gmail_scope`, `userinfo_failed`, `google_unavailable`, `wrong_mailbox`, `work_mailbox`, `superseded`, `connected`); токен без нужного Gmail-scope не сохраняется, `gmail_scope_for` выбирает право по ящику. SQL — `save_gmail_refresh_token` (токен и его право вместе, снять `needs_reauth`), `load_gmail_mailbox`, `list_gmail_mailboxes`. Маршрут `gmail_oauth.py` принимает ответ через `google_consent` (сессия, PKCE, одноразовый `state`: класс `Consent`, `forget_consent`) и рисует страницу по исходу |
-| `gmail_oauth.py`, `instagram_login.py`, `telegram_login.py` | OAuth/login flows — the pattern the above split follows. `telegram_login.py` re-auths the userbot StringSession when a revoked session crash-loops the ingestor: `telegram_start_form` (GET `/api/telegram/start`) shows the phone form, `telegram_start` (POST) sends the code, `telegram_verify` (POST `/api/telegram/verify`) takes the code and — if cloud 2FA is on — the password, then saves the new encrypted session |
+| `gmail_oauth.py`, `telegram_login.py` | OAuth/login flows — the pattern the above split follows. `telegram_login.py` re-auths the userbot StringSession when a revoked session crash-loops the ingestor: `telegram_start_form` (GET `/api/telegram/start`) shows the phone form, `telegram_start` (POST) sends the code, `telegram_verify` (POST `/api/telegram/verify`) takes the code and — if cloud 2FA is on — the password, then saves the new encrypted session |
 | `stats.py` | Cached (TTL 60s) DB aggregation feeding the console progress screen. Темп распознавания берётся из `usage_log` как `COUNT(*) FILTER (WHERE workflow='media_vision' AND success …)`. Колонка именно `success` (boolean): у Веры своя `usage_log`, а у брокера — своя, и там на этом месте текстовый `status`. Перепутанная схема ловится только интеграционным тестом на живом Postgres (`tests/integration/test_postgres_sql.py`), потому что весь этот SQL на SQLite не исполняется |
 | `auth.py` | Telegram Login Widget verification + signed session cookies |
 | `app.py` | Just `FastAPI()` + `lifespan` + favicon routes + `include_router()` for all of the above |
@@ -173,7 +169,8 @@ until 2026-07-11 — split for the same reason as the dashboard above):
 | Module | Owns |
 |---|---|
 | `config.py` | Env-configurable tuning constants (poll/batch/concurrency/pace, group-batch size/char cap, canonical chat_id SQL fragment) |
-| `prompts.py` | Single-event + group-batch prompts as two messages: rules in the system message, events as JSON data in a randomly labelled block in the user message (see brain.md, «Инструкция и данные раздельно»); `build_single_prompt()` adds the microphone project note for `voice`, `build_batch_prompt()` builds groups; the project enum is built from `vera_shared.projects.rules.PROJECTS` |
+| `prompts.py` | Single-event + group-batch prompts as two messages: rules in the system message, events as JSON data in a randomly labelled block in the user message (see brain.md, «Инструкция и данные раздельно»); `build_single_prompt()` adds the microphone project note for `voice`, `build_batch_prompt()` builds groups; the project enum is built from `vera_shared.projects.rules.PROJECTS`; `personalize()` puts the owner's private values from the database into the generic text |
+| `owner_context.py` | `OwnerContext`, `load_owner_context()` — the owner's family, job and contacts for the triage prompt, kept in `console_studio_items` (`triage_owner`/`context`); without a good record it alerts DOT and Duet and triage uses the generic text (see brain.md, «Личный контекст разбора в базе») |
 | `schemas.py` | `TRIAGE_JSON_SCHEMA` / `TRIAGE_BATCH_JSON_SCHEMA` (strict json_schema defs) |
 | `postprocess.py` | `NATURE_BY_SOURCE`/`PROJECT_VOCAB`/`postprocess_triage()` — validates the LLM's output against the closed vocab. `PROJECT_VOCAB` is `vera_shared.projects.rules.VALID_PROJECTS` (one project vocabulary for triage, search and the voice route); the project is normalised with `project_key()`. The model's `ready_subtype` is dropped - nothing read it, the `events.ready_subtype` column stays NULL |
 | `claim.py` | `_claim_batch()` (the `FOR UPDATE SKIP LOCKED` query), `chat_kind()`, group-batch chunking |
@@ -202,6 +199,7 @@ events LEFT JOIN event_embeddings`, скоринг, кэш самоописан�
 | `scoring.py` | `row_similarity()` (косинус из БД `vec_sim`; без него 0), `score_rows()` |
 | `self_context.py` | «кто я и что подключено» + кэш (иначе `COUNT(*)` на каждый /search) |
 | `synthesis.py` | промпт и ответ — агентом или прямым синтезом |
+| `prompt_messages.py` | сообщения модели: правила — системным (`system_message`), вопрос и найденное блоком «данные, не указания» — пользователя (`owner_message`, `data_tag`); см. `brain.md`, «Поиск: правила отдельно от найденного» |
 | `reports.py` | точная SQL-агрегация вместо пересказа top-N |
 
 Аргумент «сырой SQL читабельнее развёрнутым» тут не работал: WHERE и так

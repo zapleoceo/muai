@@ -49,7 +49,7 @@ class TestRelativeDays:
         assert _local_date(rng[0]) == "2026-06-08"
 
     def test_no_temporal_returns_none(self):
-        assert parse_time_range("кто такой Дмитрий Егоров?", now_utc=NOW) is None
+        assert parse_time_range("кто такой Дмитрий Петров?", now_utc=NOW) is None
 
     def test_jakarta_midnight_boundary(self):
         """01:00 UTC = 08:00 Jakarta — «вчера» должно быть 9-е, не 8-е."""
@@ -186,7 +186,7 @@ class TestProjectResolution:
         assert "веранд" in p.triggers
 
     def test_no_project_returns_none(self):
-        assert resolve_project("кто такой Дмитрий Егоров?") is None
+        assert resolve_project("кто такой Дмитрий Петров?") is None
 
     def test_triggers_come_from_the_shared_rules(self):
         from vera_shared.projects.rules import QUERY_TRIGGERS
@@ -206,7 +206,7 @@ class TestSummaryIntent:
         assert is_summary_query(q) is True
 
     @pytest.mark.parametrize("q", [
-        "кто такой Егоров?",
+        "кто такой Петров?",
         "какой телефон у Марины?",
         "когда встреча с Citra?",
     ])

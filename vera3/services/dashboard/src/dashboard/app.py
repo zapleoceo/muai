@@ -17,6 +17,7 @@ from dashboard.access_log import hide_login_codes
 from dashboard.assets_routes import router as assets_router
 from dashboard.auth_routes import router as auth_router
 from dashboard.console import (
+    broker_api,
     office_pm,
     office_qa_role,
     office_telemetry,
@@ -39,13 +40,13 @@ from dashboard.console.studio_team import finance_read_stats
 from dashboard.console.studio_team.scheduler import start_scheduler, stop_scheduler
 from dashboard.entities_routes import router as entities_router
 from dashboard.gmail_oauth import router as gmail_oauth_router
-from dashboard.instagram_login import router as instagram_login_router
 from dashboard.office_agents_routes import router as office_agents_router
 from dashboard.office_files_routes import router as office_files_router
 from dashboard.office_guards_routes import router as office_guards_router
 from dashboard.office_hourly_routes import router as office_hourly_router
 from dashboard.render import FAVICON_SVG
 from dashboard.room_oauth_routes import router as room_oauth_router
+from dashboard.session_check import SessionCheck
 from dashboard.slack_connect import router as slack_connect_router
 from dashboard.source_actions import router as source_actions_router
 from dashboard.tasks_owner_routes import router as tasks_owner_router
@@ -97,6 +98,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         await stop_scheduler(studio_worker)
         await stop_watchdog(watchdog)
         await finance_read_stats.stop()
+        await broker_api.close()
         await close_engine()
 
 
@@ -106,10 +108,11 @@ roles.register(pm_server_role.ROLE)
 
 hide_login_codes()
 app = FastAPI(title="Vera 3.0 Dashboard", lifespan=lifespan)
+app.add_middleware(SessionCheck)
 app.add_middleware(RetiredPages)
 
 for router in (
-    auth_router, assets_router, entities_router, gmail_oauth_router, instagram_login_router,
+    auth_router, assets_router, entities_router, gmail_oauth_router,
     telegram_login_router, slack_connect_router, source_actions_router,
     room_oauth_router, tasks_owner_router, office_hourly_router, office_files_router,
     office_guards_router, office_agents_router, voice_command_router,

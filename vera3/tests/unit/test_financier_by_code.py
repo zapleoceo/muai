@@ -7,6 +7,7 @@ from datetime import timedelta
 import pytest
 import pytest_asyncio
 from dashboard.console.department import roles
+from dashboard.console.finance import own_transfers
 from dashboard.console.financier import (
     backlog,
     engine_role,
@@ -79,6 +80,41 @@ async def test_the_only_pair_is_written_for_both_halves(code_db, clock):  # noqa
     assert [(r["tx_id"], r["action"]) for r in await auto_journal.entries(CTX.refs)] == [(2, "applied"), (1, "applied")]
     shown = (await feed.named(CTX.refs, {1}))[1]
     assert (shown["explained_by"], shown["auto_rule"]) == ("code", {"id": None, "narrowed": True, "pair": "transfer:1:2"})
+
+
+@pytest.mark.parametrize("bank", [True, False])
+async def test_a_pair_explained_by_a_rule_is_one_transfer_again(code_db, clock, bank):  # noqa: F811
+    """Слова правила пару не подтверждают, разбор их снимает и спрашивает владельца. Пару, названную банком, история
+    всё время показывает одним переводом, остальные до ответа владельца идут расходом и доходом."""
+    if bank:
+        await _half(code_db, 1, "-100")
+        await _half(code_db, 2, "100", 2, "09:01:00")
+    else:
+        await _op(code_db, 1, "-100", name="Card One")
+        await _op(code_db, 2, "100", 2, "09:01:00", name="Card Two")
+    await sql(code_db, "ALTER TABLE fin_transactions ADD COLUMN external_hash TEXT")
+    await sql(code_db, "UPDATE fin_transactions SET external_hash = 'mono:' || id")
+    await sql(code_db, "INSERT INTO fin_explanations (tx_id, explanation, explained_by, rule, explained_at)"
+                       " SELECT id, :said, 'owner_rule', 'owner_rule:5', '2026-12-19 12:00:00.000000' FROM fin_transactions",
+              {"said": feed.TO_SELF})
+
+    async def kinds():
+        rows = [{"id": n, "kind": kind, "account": f"k{n}", "account_id": f"k{n}", "currency": "USD", "amount": "100"}
+                for n, kind in ((1, "expense"), (2, "income"))]
+        found = await sql(code_db, "SELECT amount, counterparty_raw, description FROM fin_transactions ORDER BY id")
+        legs = [own_transfers.Leg(row, f"mono:{row['id']}", {"at": 1766134800 + 60 * row["id"], "amount": str(amount),
+                                                             "counterparty": name, "description": said})
+                for row, (amount, name, said) in zip(rows, found, strict=True)]
+        return [row["kind"] for row in await own_transfers.fold(rows, legs)]
+    apart = ["expense", "income"]
+    assert await kinds() == (["transfer"] if bank else apart)
+    await _pass(clock)
+    await _pass(clock)
+    assert await kinds() == (["transfer"] if bank else apart)
+    assert await _written(1, 2) == [None, None]  # слова правила сняты
+    assert {r["tx_id"] for r in await suggestions.open_list() if r["kind"] == "question"} == {1, 2}
+    await feed.classify(CTX.refs, 1, feed.TO_SELF)
+    assert await kinds() == ["transfer"]
 
 
 @pytest.mark.parametrize(("halves", "why"), [

@@ -8,27 +8,14 @@ from vera_shared.hub.names import (
     ALL,
     EXACT_GRANT_UPSTREAMS,
     WRITE,
-    WRITE_GRANT_UPSTREAMS,
+    Level,
     allowed,
+    split_connector,
 )
 
 from dashboard.console.vera.hub_catalog import visible_in_personal_hub
 
-Level = Literal["none", "read", "write"]
 Via = Literal["", "all", "project", "exact"]
-
-
-def split_connector(connector: str) -> tuple[str, str]:
-    project, _, slug = connector.partition("/")
-    return project, slug
-
-
-def access_level(allow: Iterable[str], connector: str) -> Level:
-    """«write» бывает только там, где запись выдаётся отдельно от чтения."""
-    grants = set(allow)
-    if connector in WRITE_GRANT_UPSTREAMS and connector + WRITE in grants:
-        return "write"
-    return "read" if allowed(grants, *split_connector(connector)) else "none"
 
 
 def access_via(allow: Iterable[str], connector: str) -> Via:

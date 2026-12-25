@@ -13,8 +13,7 @@ export function connectView(root) {
       token.value = "";
       toast(`Slack подключён: ${result.team || "рабочее пространство"}`);
     }, label("Токен бота", token, "Токен проверяется до сохранения и хранится в базе зашифрованным."))),
-    box("stack", h("h2", {}, "Telegram и Instagram"),
-      h("small", {}, "Вход по коду и паролю пока на прежних страницах: ", page("telegram", "Telegram"), " и ",
-        page("instagram", "Instagram"), "."))));
+    box("stack", h("h2", {}, "Telegram"),
+      h("small", {}, "Вход по коду и паролю пока на прежней странице: ", page("telegram", "Telegram"), "."))));
   return { refresh: () => true };
 }

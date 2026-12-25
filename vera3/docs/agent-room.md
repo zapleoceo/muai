@@ -80,8 +80,9 @@ retain the widened CHECK and all audit events.
 - Имена в `ROOM_TOKENS` — это имена агентов в комнате (`from`, `to`,
   `lease_holder`). Пусто — комната недоступна (401), остальное работает как раньше.
 - Агенты MCP-хаба приходят в комнату одним сервисным токеном `hub` и подписываются
-  как `hub/<агент>` (заголовок `X-Vera-Hub-Agent`, только для токенов из
-  `HUB_DELEGATE_CLIENTS`) — см. [mcp-hub.md](./mcp-hub.md#агент-за-хабом-в-комнате-и-памяти-веры).
+  своим именем `<агент>`, как при прямом входе (заголовок `X-Vera-Hub-Agent`, только
+  для токенов из `HUB_DELEGATE_CLIENTS`). Прежние записи `hub/<агент>` переименованы в
+  `<агент>` миграцией 145 — см. [mcp-hub.md](./mcp-hub.md#агент-за-хабом-в-комнате-и-памяти-веры).
 - `ROOM_SOURCE_KINDS="smoke:test,ops:service"` — род автора для статических токенов
   (`human | agent | service | test`, по умолчанию `agent`); разбор — `parse_source_kinds`,
   при старте `validate_source_kinds` роняет сервис на битой записи, на лету
@@ -175,7 +176,7 @@ Console получает доступных адресатов и версию �
 | `room_task_history` | Журнал событий задачи по возрастанию id (`since_id`, `limit` ≤ 200), только чтение |
 | `room_task_changes` | [Изменения карточек комнаты](room-task-changes.md) после `after_id`. Возвращает только идентификаторы, ревизии и виды событий. |
 | `room_task_release` | done / blocked / open (вернуть в пул) — тоже с `fencing_token` |
-| `room_task_cancel` | Штатная отмена без захвата: `task_id`, `fencing_token`, `reason` (1..4000). Вызывать может держатель живой аренды (как `room_task_update`) либо создатель задачи (`created_by` = вызывающий), пока у неё нет живой аренды; создатель при чужой живой аренде получает `StaleLease`. `fencing_token` — текущий сохранённый (у ни разу не захваченной задачи 0), сверяется с хранимым, устаревший — `StaleLease`. Допустимы статусы open, blocked, in_progress (только держатель); `done`/`cancelled` и задача с делегированной аттестацией — `TaskBusy`. Меняет только `status=cancelled`, `note=reason`, снимает аренду и ожидающую передачу; `last_progress_*`, `refs`, `project` и прочие поля не трогаются, через `in_progress` задача не проходит. Событие `cancelled`: `text`/`data.reason` — причина, `data.prior_status` — прежний статус. Права owner/dot не расширяются. Отменённые задачи не попадают в `room_tasks` с `queue=open|unclaimed` и в `my_tasks` инбокса; в `room_tasks` их видно по `status=cancelled`. Задача, зависящая (`depends_on`) от отменённой, остаётся неподходящей для `room_task_next`: зависимость считается выполненной только при `done` (`_deps_done`), отмена её не удовлетворяет. Отменённую задачу нельзя захватить: нужен новый `task_id`. Ответ — `task_view`, история — `events_view` (причина маскируется) |
+| `room_task_cancel` | Штатная отмена без захвата: `task_id`, `fencing_token`, `reason` (1..4000). Вызывать может держатель (как `room_task_update`, и после срока, пока карточку не взяли) либо создатель задачи (`created_by` = вызывающий), пока у неё нет живой аренды; создатель при чужой живой аренде получает `StaleLease`. `fencing_token` — текущий сохранённый (у ни разу не захваченной задачи 0), сверяется с хранимым, устаревший — `StaleLease`. Допустимы статусы open, blocked, in_progress (только держатель); `done`/`cancelled` и задача с делегированной аттестацией — `TaskBusy`. Меняет только `status=cancelled`, `note=reason`, снимает аренду и ожидающую передачу; `last_progress_*`, `refs`, `project` и прочие поля не трогаются, через `in_progress` задача не проходит. Событие `cancelled`: `text`/`data.reason` — причина, `data.prior_status` — прежний статус. Права owner/dot не расширяются. Отменённые задачи не попадают в `room_tasks` с `queue=open|unclaimed` и в `my_tasks` инбокса; в `room_tasks` их видно по `status=cancelled`. Задача, зависящая (`depends_on`) от отменённой, остаётся неподходящей для `room_task_next`: зависимость считается выполненной только при `done` (`_deps_done`), отмена её не удовлетворяет. Отменённую задачу нельзя захватить: нужен новый `task_id`. Ответ — `task_view`, история — `events_view` (причина маскируется) |
 | `room_tasks` | Задачи комнаты с живым держателем аренды |
 | `room_task_inventory` | Только чтение: полный перечень задач комнаты постранично (`limit` 1..200, keyset-курсор по `task_id`). Первый вызов фиксирует верхнюю границу и `expected_count`; `complete=true`, когда все задачи в границе выданы ровно один раз; вставка внутри границы во время скана даёт `inconsistent=true`. Порядок `task_id` задаёт collation базы, а не Python, поэтому курсор не сверяет `after <= high` на стороне Python. Подробно — `room-task-inventory.md` |
 
@@ -201,12 +202,14 @@ Console получает доступных адресатов и версию �
 
 Задача — договорённость «это правлю я», а не замок на файлах. Гарантии:
 
-- `claim` свободной или просроченной задачи увеличивает `fencing_token`;
-  повторный `claim` своей живой аренды только продлевает её, токен прежний.
+- `claim` свободной или просроченной чужой задачи увеличивает `fencing_token`;
+  повторный `claim` своей аренды только продлевает её, токен прежний. С `instance` это верно и после
+  срока, если карточку никто не взял.
 - Чужая живая аренда — `TaskBusy` с именем держателя и сроком.
-- `update`/`release` требуют: держатель — ты, токен — текущий, аренда жива.
-  Иначе `StaleLease`. Агент, который «проснулся» после истечения аренды, когда
-  задачу уже перехватили, получит отказ со старым токеном.
+- `update`/`release` требуют: держатель — ты, экземпляр и токен — текущие. Иначе `StaleLease`.
+  Срок сам по себе не отказ: пока карточку никто не взял, запись проходит и продлевает аренду.
+  Агент, который «проснулся», когда задачу уже перехватили, получит отказ со старым токеном.
+  Подробно — [office-lease-identity.md](office-lease-identity.md#опоздавший-держатель).
 - Задача `done` не захватывается снова — нужен новый `task_id`.
 - Время аренды читается **после** получения блокировки строки: ожидание лока
   могло длиться дольше самой аренды.
@@ -224,7 +227,8 @@ Console получает доступных адресатов и версию �
   `require_readable`: отказ `PersonalCard`, код `not_allowed`. Списки, журналы и сообщения отбирает условие
   `visible`. Код самого сервера читателя не имеет и видит всё.
 - По уже загруженной карточке отвечает `is_personal` (`room/personal.py`). Там же список названий проектов
-  (`private_project`) и получатели личного (`private_recipient`).
+  (`private_project`) и получатели личного (`private_recipient`). Там же `plain_agent`: прежнее
+  `hub/<агент>` (`HUB_PREFIX`) из настроек читается как `<агент>`.
 - Новую карточку помечает `initial_mark`: она наследует отметку входящего, а без неё берёт значение по проекту.
   Если входящее не решено и проекта нет, карточка закрыта.
   Перенос в личный проект ставит отметку. Перенос из него отметку не снимает.
@@ -691,10 +695,13 @@ bearer_token_env_var = "VERA_ROOM_TOKEN"
 - Без живой аренды: `status='open'`, `owner=None`, аренда и непринятая передача сняты, `auto_pickup`
   включается (кроме карточек, закреплённых владельцем за исполнителем). Пишется одно событие `unblocked`
   от `office_dashboard` (константа `ACTOR`) с `data.requeue='owner_answer'` (`ANSWER_REQUEUE`). Текста ответа в нём нет.
+- Держатель был на связи в момент ответа, а потом пропал: когда срок аренды вышел, карточку тем же правилом возвращает
+  сторож Room, в любом проекте (`left_with_answer` находит, `requeue_answered` возвращает). Раньше так было только в
+  проектах `OFFICE_SELF_PICKUP`, в остальных карточка оставалась заблокированной.
 - Пауза и отсрочка владельца, `recovery_hold` остаются и по-прежнему не дают взять карточку. Ожидание владельца
   снимается (`wait_resolved`), только если его поставил сам спросивший после отвеченного вопроса в той же
   аренде; иначе остаётся. Ожидание держателя с будущим сроком остаётся.
-- Карточка на проверке (`under_review`) и неподтверждённый голосовой источник в очередь не возвращаются.
+- Карточка на проверке или принятая (`under_review`; отказ ОТК проверку завершает) и неподтверждённый голосовой источник в очередь не возвращаются.
 - Второй ответ на карточку, которая уже в очереди, события не добавляет (`answer_was_requeued`; условие SQL —
   `answer_requeued`: после возврата не было нового события `question`).
 - `next` берёт такую карточку и отдаёт `answered_questions`; исполнитель подтверждает ответ через `ack`.
@@ -936,7 +943,7 @@ pause / resume / wait-resolve / question close с причиной. Без ми�
 
 | Маршрут | Поля | Действие |
 |---|---|---|
-| `POST /console/api/tasks/{room}/{id}/actions/wait_resolve` | `reason` | `resolve_wait_by_owner`: снимает ожидание владельца, `wait_resolved{by:owner}`, статус не меняется; нет ожидания владельца — записи нет |
+| `POST /console/api/tasks/{room}/{id}/actions/wait_resolve` | `reason` | `resolve_wait_by_owner`: снимает любое ожидание (чьё бы ни было), `wait_resolved{by:owner}`, статус не меняется; нет ожидания — записи нет и ответ `changed: false` |
 | `POST …/close-question` (пульт) | `reason`, `expected_fencing_token` | `close_question_by_owner`: вопрос `withdrawn`, `ack_by=owner`, событие `question_closed`; текст и ответы целы, статус задачи не меняется; живая аренда любого держателя — 409; повтор — без записи |
 | `POST /tasks/{room}/{task_id}/broker-run/close` (`task_broker_run_close`, страница `/office/hourly`) | `reason`, `expected_fencing_token`, `run_ended` | `close_run_by_owner`: прогон брокера сверен, без `run_ended` незаконченный по записи Офиса — 409, событие `progress` с `broker_run.state=checked`; статус не меняется; живая аренда — 409; нет незакрытого прогона — записи нет ([office-broker-executors.md](./office-broker-executors.md)) |
 | `POST …/recover` (`task_recover`) | `expected_fencing_token`, `stop_source`, `effects`, `residual_risk_ack`, `run_ref?`, `stop_ref?` | `recovery.recover`: только для истёкшей аренды, `fencing+1`, `lease_*`/`holder_*`/`pending_handoff_to` обнуляются, `recovery_hold=true`, событие `recovered` (`source=manual_override`, `proof=owner_attested`, `external_effects_unverified`); статус, ожидание, вопросы, паузы и поля очереди не трогаются |
@@ -1113,6 +1120,12 @@ watchdog.py`): кандидаты — задачи `in_progress`/`blocked` с д
 `scripts/apply_migration.sh infra/migrations/134_room_tasks_indexes.sql` (код от индексов не
 зависит), откат — `infra/migrations/rollback/134_room_tasks_indexes.down.sql`.
 
+Метки сессий (`room/session_labels.py`) считаются на каждый `inbox`: свои метки агента, затем два запроса на
+весь список — писал ли из той же сессии другой агент и нет ли агента с таким именем. Всю комнату они не читают:
+индексы `ix_room_messages_agent_session` и `ix_room_messages_session_agent` создаёт миграция
+`infra/migrations/146_room_messages_label_indexes.sql` (`CONCURRENTLY`, ответ от индексов не зависит), откат —
+`infra/migrations/rollback/146_room_messages_label_indexes.down.sql`.
+
 Правила (`Action` — результат решения):
 - Аренда истекла: одно событие `lease_expired` на пару (задача, `fencing_token`) —
   дедупликация по последнему событию задачи.
@@ -1232,7 +1245,7 @@ withdrawn question IDs; authorization and fencing rules are unchanged.
 - MCP (`BearerAuthMiddleware`) оборачивает каждый запрос в `writing_as`: статический
   токен комнаты — род из `ROOM_SOURCE_KINDS` (`static_source_kind`), OAuth-грант — его
   `room_oauth_grants.source_kind` (через `RoomAccessToken.source_kind`), сервисный токен
-  `/office/v1/` — `service`. Агент за хабом (`hub/<агент>`) пишет с родом токена `hub`.
+  `/office/v1/` — `service`. Агент за хабом пишет под своим именем с родом токена `hub`.
 - OAuth: род выбирает владелец на странице согласия (поле «Writes as», по умолчанию
   `agent`); `approve_pending(ticket, actor, source_kind)` кладёт его в код, обмен кода и
   refresh переносят его в новые гранты. Неизвестный род — 400 `invalid_source_kind`.

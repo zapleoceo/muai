@@ -185,7 +185,7 @@ async def test_answer_receives_original_link_and_returns_it_with_result():
     assert result.results[0].source_url == (
         "https://alpha.slack.com/archives/C123ABC456/p1234567890123456"
     )
-    prompt = chat.await_args.kwargs["messages"][0]["content"]
+    prompt = "\n".join(m["content"] for m in chat.await_args.kwargs["messages"])
     assert "[event:7 |" in prompt
     assert result.results[0].source_url in prompt
     assert "[event:ID]" in prompt

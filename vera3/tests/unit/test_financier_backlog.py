@@ -210,6 +210,20 @@ async def test_only_the_affected_operation_returns(queue, clock, change, reason)
     assert sum(state["result"].values()) == 1 and state["left"] == 0  # повод погашен, второго круга нет
 
 
+@pytest.mark.parametrize("at, returns", [
+    ("2026-02-08 08:59:59", True), ("2026-02-08 09:00:01", False),
+    ("2025-12-02 09:00:01", True), ("2025-12-02 08:59:59", False)])
+async def test_a_document_counts_within_34_days_of_the_operation(queue, clock, at, returns):
+    await _add(queue, 1, name="Alpha", amount="-1")  # 5 января, 09:00
+    ask, _ = _model(DONE)
+    await backlog.backlog_pass(CTX, ask)
+    await sql(queue, "INSERT INTO event_money (id, event_id, amount, currency, occurred_at, origin, created_at) VALUES"
+                     " (9, 77, 1, 'USD', :at, 'text', '2026-12-19 11:00:00')", {"at": at})
+    version = (await backlog_queue.state())["rules_version"]
+    found = await backlog_queue.progress(CTX.refs, version, NOW + timedelta(hours=2))
+    assert found["reasons"] == ({"document": 1} if returns else {})
+
+
 async def test_rules_change_returns_only_model_decisions(queue):
     await _add(queue, 1, name="Alpha")
     await _add(queue, 2, name=None)

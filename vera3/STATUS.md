@@ -38,15 +38,13 @@ CI, код); такие строки помечены «репо 2026-11-12». �
 | voice | 13 | слушатель на ноутбуке пишет разговоры |
 | claude_chat | 5 | синк сессий Claude Code |
 | vera_memory / vera_chat | 13 / 2 | |
-| trello | 0 | профиль `optional`: ключей нет, деплой не поднимает |
-| instagram | - | профиль `optional`: отключён намеренно (2026-08-28) |
 
 ## Инфраструктура
 
 - Репо 2026-11-12: compose описывает 14 сервисов; по умолчанию поднимаются
   12 (postgres, gateway, mcp, brain-triage xN, brain-search, bot-telegram,
   ingestor-gmail, ingestor-telegram, ingestor-slack, media-worker, dashboard,
-  prune), instagram и trello - под профилем `optional`. Реплик триажа -
+  prune). Приём Instagram и Trello удалён 2026-12-25 (решение владельца). Реплик триажа -
   `BRAIN_TRIAGE_REPLICAS`, по умолчанию 2; сколько их на сервере - не
   перепроверено.
 - Репо 2026-11-12: `vera3-mcp` - MCP-сервер (`/mcp`), комната агентов и
@@ -86,9 +84,6 @@ CI, код); такие строки помечены «репо 2026-11-12». �
 
 - **Распознавание фото упирается в ёмкость vision у брокера** (2026-09-01,
   не перепроверено).
-- **Trello ждёт ключи** - завести на trello.com/power-ups/admin, положить в
-  `infra/.env` и поднять `docker compose --profile optional up -d
-  ingestor-trello`.
 - **L3 `patterns` не реализован** (репо 2026-11-12) - модель `PatternRow` и
   таблица есть, писателей в коде нет. Это ненаписанный слой, а не поломка.
 - **Кореференции нет**: «он» в тексте не резолвится в человека и намеренно

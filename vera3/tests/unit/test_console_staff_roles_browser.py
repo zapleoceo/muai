@@ -14,8 +14,11 @@ async def test_role_map_and_assignment(served, chromium, width):
     requests = []
 
     async def answer(route):
-        requests.append(route.request.post_data_json)
-        await route.fulfill(json={"role": "translator", "tool": "translate",
+        body = route.request.post_data_json
+        requests.append({k: v for k, v in body.items() if k != "request_id"})
+        await route.fulfill(json={"id": body["request_id"], "at": "2026-12-25T10:00:00.000+00:00",
+                                  "state": "done", "task": body["task"], "read_only": False,
+                                  "role": "translator", "tool": "translate",
                                   "reason": "Выбран перевод текста", "result": "Good morning"})
 
     async def activity(route):

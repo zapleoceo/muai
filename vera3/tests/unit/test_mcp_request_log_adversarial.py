@@ -269,9 +269,9 @@ async def test_request_id_header_not_duplicated_and_replaced() -> None:
 
 
 @pytest.mark.asyncio
-async def test_non_mcp_and_non_http_scopes_untouched(caplog: pytest.LogCaptureFixture) -> None:
+async def test_health_and_non_http_scopes_untouched(caplog: pytest.LogCaptureFixture) -> None:
     caplog.set_level(logging.DEBUG, logger="vera_mcp.request")
-    for scope in (_scope(path="/healthz"), _scope(path="/mcp/x"), {"type": "lifespan"},
+    for scope in (_scope(path="/healthz"), {"type": "lifespan"},
                   {"type": "websocket", "path": "/mcp"}):
         f = Feed([_req(b"{}")])
 

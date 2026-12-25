@@ -14,6 +14,7 @@ from dashboard.console.financier import (
     suggestions,
     text_questions,
     text_scan,
+    transfer_scan,
 )
 from dashboard.console.financier.tables import REVISION, suggestions_table
 from dashboard.console.financier.text_groups import grouped
@@ -300,13 +301,14 @@ async def test_a_refused_bank_offer_is_not_a_rule_for_the_group(queue):  # noqa:
 
 
 async def test_a_long_journal_is_asked_about_in_bounded_parts(queue, monkeypatch):  # noqa: F811
-    size = 600
+    size, groups, page, members, part = 200, 40, 30, 75, 60  # весь журнал не помещается в пределы одного прохода
     await sql(queue, "INSERT INTO fin_transactions (id, account_id, op_type, at, day, amount, currency, description)"
                      " VALUES (:i, 1, 'statement', '2026-01-05 09:00:00', '2026-01-05', :m, 'USD', :d)",
-              [{"i": i, "m": -(1 + i % 60), "d": CARD} for i in range(1, size + 1)])
+              [{"i": i, "m": -(1 + i % groups), "d": CARD} for i in range(1, size + 1)])
     await sql(queue, "INSERT INTO financier_seen (subject, fingerprint, attempts, outcome, updated_at)"
                      " VALUES (:s, 'd:old', 0, 'done', :at)", [{"s": f"tx:{i}", "at": NOW} for i in range(1, size + 1)])
-    for module, name, value in ((text_scan, "PAGE", 50), (text_scan, "MEMBERS", 300), (text_questions, "NEW_QUESTIONS", 50)):
+    for module, name, value in ((text_scan, "PAGE", page), (text_scan, "MEMBERS", members), (text_questions, "NEW_QUESTIONS", page),
+                                (transfer_scan, "PAGE", part)):
         monkeypatch.setattr(module, name, value)
     read, checked = [], []
 
@@ -329,17 +331,17 @@ async def test_a_long_journal_is_asked_about_in_bounded_parts(queue, monkeypatch
         for count in range(1, 60):
             read.clear()
             state = await _pass()  # место берётся из базы, как после перезапуска
-            assert sum(read) <= 500
+            assert sum(read) <= members + 3 * page
             if not state["texts"]["cursor"]:
                 return count
         raise AssertionError("круг не закончен")
     assert await circle() > 5
     await circle()  # покупки разных сумм, которым не хватило места, находят свою группу на втором круге
     found = await suggestions.open_list(1000)
-    assert sorted(ident for row in found for ident in _ids(row)) == list(range(1, size + 1)) and len(found) == 60
+    assert sorted(ident for row in found for ident in _ids(row)) == list(range(1, size + 1)) and len(found) == groups
     await circle()
     assert await suggestions.open_list(1000) == found  # второй круг ничего не меняет
-    assert checked and all(only is not None and len(only) <= 400 for only in checked)
+    assert checked and all(only is not None and len(only) <= 2 * part for only in checked)
 
 
 async def test_a_question_names_every_operation_it_covers(queue):  # noqa: F811

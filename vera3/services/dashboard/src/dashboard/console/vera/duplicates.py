@@ -16,7 +16,7 @@ from vera_shared.graph.suggestions import reject_pair
 from vera_shared.redact_view import redact_tree
 
 from dashboard.console.vera.gate import CLIENT, WRITE, section_router
-from dashboard.console.vera.suggestions_repo import decide_suggestion
+from dashboard.console.vera.suggestions_repo import decide_suggestion, suggestion_waits
 from dashboard.duplicates_repo import load_queue, pair_dossiers
 from dashboard.people_undo import CONSOLE_UNDO, remember_edit
 from dashboard.roster_sync import (
@@ -72,17 +72,21 @@ async def vera_duplicate_merge(body: PairBody, response: Response) -> dict[str, 
     if keep not in (body.a, body.b):
         raise HTTPException(422, "Нужно выбрать, какая карточка остаётся")
     drop = body.b if keep == body.a else body.a
-    if body.suggestion_id and not await decide_suggestion(body.suggestion_id, "accepted"):
+    # Само предложение убирает слияние, в своей транзакции: после любого сбоя пара остаётся в очереди.
+    if body.suggestion_id and not await suggestion_waits(body.suggestion_id):
         raise HTTPException(409, "Это предложение уже решено")
     try:
         result = await apply_merge(keep, [drop], "пульт: очередь проверки дублей", CLIENT)
-    except (MergeBlocked, MergeError) as error:
-        if body.suggestion_id:
-            await decide_suggestion(body.suggestion_id, "pending", expected="accepted")
-        if isinstance(error, MergeBlocked):
-            raise HTTPException(409, "Объединение не выполнено: в паре владелец или карточка с узлами личности. "
-                                     "Такое делается только вручную.") from error
+    except MergeBlocked as error:
+        raise HTTPException(409, "Объединение не выполнено: в паре владелец или карточка с узлами личности. "
+                                 "Такое делается только вручную.") from error
+    except MergeError as error:
         raise HTTPException(409, f"Объединение не выполнено: {error}.") from error
+    except Exception as error:
+        # Текст ошибки базы содержит параметры запроса, то есть личные данные.
+        log.error("дубли: слияние не выполнено, %s", type(error).__name__)
+        raise HTTPException(503, "Объединение не выполнено: база занята или недоступна. Пара осталась в очереди, "
+                                 "попробуйте ещё раз.") from error
     remember_edit(response, [result["audit_id"]], CONSOLE_UNDO)
     return {"ok": True, "audit_ids": [result["audit_id"]]}
 

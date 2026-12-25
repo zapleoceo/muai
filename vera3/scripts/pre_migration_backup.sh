@@ -77,12 +77,13 @@ mkdir -p "$COPIES"
 chmod 700 "$COPIES"
 step="не создать закрытый журнал"
 log=$(private_log pre-migration-backup)
+step="недописанная прошлая копия в $COPIES не удалилась"
+rm -rf -- "$COPIES"/.vera-pre-migration-??????   # недописанное после kill -9; готовых копий тут не бывает
 step="размер базы не прочитан"
 excluded=$(unmentioned_tables "$@")
 enough_space_for_copy "$excluded"
 
 step="не создать временную папку в $COPIES"
-rm -rf -- "$COPIES"/.vera-pre-migration-??????   # недописанное после kill -9; готовых копий тут не бывает
 work=$(mktemp -d "$COPIES/.vera-pre-migration-XXXXXX")
 step="pg_dump завершился с ошибкой"
 # Подоболочка: dump обрывает скрипт на первой ошибке, а сказать о ней должен finish.

@@ -94,7 +94,7 @@ class TestNamesReachTheUtterances:
                     Segment(at=3.5, end=6.0, text="давай начнём")]
         embedder = _Embedder({"1": _vec(0)})
         listener = _listener(tmp_path, segments, embedder)
-        title = "Viktor Gavrylenko - Sintegrum Team - Slack"
+        title = "Viktor Gordylenko - Sintegrum Team - Slack"
         _open(listener, app="slack.exe", title=title)
 
         listener._transcribe_into(listener.session, SYSTEM, 10.0, _pcm(1),
@@ -105,7 +105,7 @@ class TestNamesReachTheUtterances:
             utterances, _closed(listener, "slack.exe", title), listener._speakers)
 
         assert named == 2
-        assert {u["speaker"] for u in utterances} == {"Viktor Gavrylenko"}
+        assert {u["speaker"] for u in utterances} == {"Viktor Gordylenko"}
 
     def test_offsets_survive_all_three_roundings(self, tmp_path):
         """Ключ проходит округление трижды. Числа взяты неудобные нарочно."""
@@ -114,7 +114,7 @@ class TestNamesReachTheUtterances:
                     Segment(at=4.3349, end=6.0, text="три")]
         embedder = _Embedder({"1": _vec(0)})
         listener = _listener(tmp_path, segments, embedder)
-        title = "Viktor Gavrylenko - Sintegrum Team - Slack"
+        title = "Viktor Gordylenko - Sintegrum Team - Slack"
         _open(listener, app="slack.exe", title=title)
 
         listener._transcribe_into(listener.session, SYSTEM, 7.125, _pcm(1),
@@ -150,7 +150,7 @@ class TestWhatIsNotNamed:
         segments = [Segment(at=0.0, end=6.0, text="я говорю")]
         embedder = _Embedder({"1": _vec(0)})
         listener = _listener(tmp_path, segments, embedder)
-        title = "Viktor Gavrylenko - Sintegrum Team - Slack"
+        title = "Viktor Gordylenko - Sintegrum Team - Slack"
         _open(listener, app="slack.exe", title=title)
 
         listener._transcribe_into(listener.session, MIC, 0.0, _pcm(1),
@@ -166,7 +166,7 @@ class TestWhatIsNotNamed:
         segments = [Segment(at=0.0, end=6.0, text="я говорю")]
         embedder = _Embedder({"1": _vec(0)})
         listener = _listener(tmp_path, segments, embedder)
-        _open(listener, app="slack.exe", title="Viktor Gavrylenko - Sintegrum Team - Slack")
+        _open(listener, app="slack.exe", title="Viktor Gordylenko - Sintegrum Team - Slack")
 
         listener._transcribe_into(listener.session, MIC, 0.0, _pcm(1),
                                   listener._speakers)
@@ -177,7 +177,7 @@ class TestWhatIsNotNamed:
         из очереди после падения. Реплики обязаны сохраниться без имён."""
         segments = [Segment(at=0.0, end=6.0, text="реплика")]
         listener = _listener(tmp_path, segments, _Embedder({}))
-        _open(listener, app="slack.exe", title="Viktor Gavrylenko - Sintegrum Team - Slack")
+        _open(listener, app="slack.exe", title="Viktor Gordylenko - Sintegrum Team - Slack")
 
         listener._transcribe_into(listener.session, SYSTEM, 0.0, _pcm(1), None)
         utterances = list(read_payload(listener.session)["utterances"])
@@ -190,7 +190,7 @@ class TestWhatIsNotNamed:
         утащить сессию."""
         segments = [Segment(at=0.0, end=6.0, text="реплика")]
         listener = _listener(tmp_path, segments, _Embedder({"1": _vec(0)}))
-        _open(listener, app="slack.exe", title="Viktor Gavrylenko - Sintegrum Team - Slack")
+        _open(listener, app="slack.exe", title="Viktor Gordylenko - Sintegrum Team - Slack")
         listener._transcribe_into(listener.session, SYSTEM, 0.0, _pcm(1),
                                   listener._speakers)
 
@@ -212,14 +212,14 @@ class TestVoiceprintsAcrossCalls:
         segments = [Segment(at=0.0, end=6.0, text="реплика")]
 
         private = _listener(tmp_path, segments, _Embedder({"1": _vec(3)}))
-        title = "Вадим Кудрявцев - Sintegrum Team - Slack"
+        title = "Вадим Румянцев - Sintegrum Team - Slack"
         _open(private, app="slack.exe", title=title)
         private._transcribe_into(private.session, SYSTEM, 0.0, _pcm(1),
                                  private._speakers)
         private._name_speakers(list(read_payload(private.session)["utterances"]),
                                _closed(private, "slack.exe", title),
                                private._speakers)
-        assert private.voiceprints.names == ["Вадим Кудрявцев"]
+        assert private.voiceprints.names == ["Вадим Румянцев"]
 
         group = _listener(tmp_path, segments, _Embedder({"1": _vec(3), "2": _vec(5)}))
         meet = "Meet - Google Chrome"
@@ -231,7 +231,7 @@ class TestVoiceprintsAcrossCalls:
         group._name_speakers(utterances, _closed(group, "chrome.exe", meet),
                              group._speakers)
 
-        assert "Вадим Кудрявцев" in {u.get("speaker") for u in utterances}
+        assert "Вадим Румянцев" in {u.get("speaker") for u in utterances}
 
     def test_telegram_chat_name_is_not_remembered(self, tmp_path):
         """Имя чата в Telegram может оказаться группой — разметить им можно,
@@ -265,7 +265,7 @@ class TestEmptySessionIsNotFalsy:
         embedder = _Embedder({"1": _vec(0)})
         listener = _listener(tmp_path, segments, embedder)
         _open(listener, app="slack.exe",
-              title="Viktor Gavrylenko - Sintegrum Team - Slack")
+              title="Viktor Gordylenko - Sintegrum Team - Slack")
 
         assert len(listener._speakers) == 0, "сессия пуста и потому ложна"
         assert not listener._speakers, "именно та ловушка, ради которой тест"
@@ -287,7 +287,7 @@ class TestEmptyAndPartialLines:
         embedder = _Embedder({"1": _vec(0)})
         listener = _listener(tmp_path, segments, embedder)
         _open(listener, app="slack.exe",
-              title="Viktor Gavrylenko - Sintegrum Team - Slack")
+              title="Viktor Gordylenko - Sintegrum Team - Slack")
 
         listener._transcribe_into(listener.session, SYSTEM, 0.0, _pcm(1),
                                   listener._speakers)
@@ -302,7 +302,7 @@ class TestEmptyAndPartialLines:
         # На второй срез модель отвечает None — он слишком короткий.
         embedder = _Embedder({"1": _vec(0)})
         listener = _listener(tmp_path, segments, embedder)
-        title = "Viktor Gavrylenko - Sintegrum Team - Slack"
+        title = "Viktor Gordylenko - Sintegrum Team - Slack"
         _open(listener, app="slack.exe", title=title)
 
         listener._transcribe_into(listener.session, SYSTEM, 0.0, _pcm(1),
@@ -311,7 +311,7 @@ class TestEmptyAndPartialLines:
         listener._name_speakers(utterances, _closed(listener, "slack.exe", title),
                                 listener._speakers)
         assert [u.get("speaker") for u in utterances] == [
-            "Viktor Gavrylenko", "Viktor Gavrylenko"]
+            "Viktor Gordylenko", "Viktor Gordylenko"]
 
     def test_several_voices_leave_unknown_lines_unnamed(self, tmp_path):
         """Голосов несколько — приписать безымянную реплику наугад хуже, чем
@@ -345,7 +345,7 @@ class TestConfirmedDirectChat:
                     Segment(at=5.0, end=9.0, text="два")]
         embedder = _Embedder({"1": _vec(0), "2": _vec(7)})
         listener = _listener(tmp_path, segments, embedder)
-        title = "Volodymyr Klym - Sintegrum Team - Slack"
+        title = "Volodymyr Hlib - Sintegrum Team - Slack"
         _open(listener, app="slack.exe", title=title)
         for marker in (1, 2):
             listener._transcribe_into(listener.session, SYSTEM, 0.0,
@@ -356,7 +356,7 @@ class TestConfirmedDirectChat:
                                 listener._speakers)
 
         remote = [u for u in utterances if u["stream"] == SYSTEM]
-        assert {u.get("speaker") for u in remote} == {"Volodymyr Klym"}
+        assert {u.get("speaker") for u in remote} == {"Volodymyr Hlib"}
 
     def test_name_survives_when_no_fingerprint_was_taken(self, tmp_path):
         """Все реплики короче порога — отпечатков ноль.
@@ -368,7 +368,7 @@ class TestConfirmedDirectChat:
         segments = [Segment(at=0.0, end=1.0, text="короткая реплика")]
         embedder = _Embedder({})          # отпечаток не снимется ни с чего
         listener = _listener(tmp_path, segments, embedder)
-        title = "Volodymyr Klym - Sintegrum Team - Slack"
+        title = "Volodymyr Hlib - Sintegrum Team - Slack"
         _open(listener, app="slack.exe", title=title)
         listener._transcribe_into(listener.session, SYSTEM, 0.0, _pcm(9),
                                   listener._speakers)
@@ -378,7 +378,7 @@ class TestConfirmedDirectChat:
             utterances, _closed(listener, "slack.exe", title), listener._speakers)
 
         assert named == 1
-        assert utterances[0]["speaker"] == "Volodymyr Klym"
+        assert utterances[0]["speaker"] == "Volodymyr Hlib"
         assert listener.voiceprints.names == []
 
     def test_unconfirmed_chat_still_stays_silent_without_fingerprints(self, tmp_path):
@@ -439,7 +439,7 @@ class TestRejectedPrintNeverBorrowsAName:
         embedder = _Embedder({"1": _vec(0), "2": _vec(0), "3": _vec(0),
                               "4": _vec(7)})
         listener = _listener(tmp_path, segments, embedder)
-        title = "Volodymyr Klym - Sintegrum Team - Slack"
+        title = "Volodymyr Hlib - Sintegrum Team - Slack"
         _open(listener, app="slack.exe", title=title)
         for offset, marker in ((0.0, 1), (10.0, 2), (20.0, 3), (30.0, 4)):
             listener._transcribe_into(listener.session, SYSTEM, offset,
@@ -450,4 +450,4 @@ class TestRejectedPrintNeverBorrowsAName:
                                 listener._speakers)
 
         remote = [u for u in utterances if u["stream"] == SYSTEM]
-        assert {u.get("speaker") for u in remote} == {"Volodymyr Klym"}
+        assert {u.get("speaker") for u in remote} == {"Volodymyr Hlib"}

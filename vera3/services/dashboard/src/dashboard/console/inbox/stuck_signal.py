@@ -12,7 +12,6 @@ from vera_shared.office.dispatcher_names import SERVER_DISPATCHER
 from vera_shared.office.intake_common import office_room
 from vera_shared.room import task_open
 from vera_shared.room.messages import add_message
-from vera_shared.room.qa import REVIEWERS
 from vera_shared.timeutil import utc_naive_now
 
 from dashboard.console.inbox import (
@@ -28,6 +27,7 @@ from dashboard.console.studio_team import state as st
 
 log = logging.getLogger(__name__)
 KEY = ("inbox", "stuck_signal")
+RECIPIENTS = ("dot", "claude-duet")  # the only agents that lead private inputs
 EVERY = timedelta(minutes=2)
 GAP = timedelta(minutes=15)
 # Older stuck inputs were already signalled while they were inside this scan.
@@ -95,7 +95,7 @@ async def _tell(db: AsyncSession, key: str) -> None:
     """A card about a broken delivery must not depend on that delivery, so it is also named directly."""
     try:
         async with db.begin_nested():
-            for recipient in REVIEWERS:
+            for recipient in RECIPIENTS:
                 await add_message(db, room=office_room(), message_id=f"{key}-{recipient}", task_id=key,
                                   from_agent="office_dashboard", to_agent=recipient, status="request",
                                   body="Доставка карточек сбоит. Возьмите эту карточку сами, не дожидаясь назначения.")

@@ -8,6 +8,7 @@
 .role-tool[open] > summary { color:var(--accent) }
 .role-settings .role-tool > .stack,.role-settings .ag-dispatch { display:grid; min-width:0; grid-template-columns:minmax(0,1fr); gap:9px }
 .role-result p { white-space:pre-wrap; overflow-wrap:anywhere }
+.role-note:empty { display:none }
 @container (max-width:690px) {
   .role-heading h1 {font-size:var(--fs-l)}
   .role-actions button {font-size:var(--fs-s); padding:6px 8px}

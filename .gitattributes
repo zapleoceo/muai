@@ -7,3 +7,5 @@
 *.sh text eol=lf
 # Git-хуки без расширения, но это те же shell-скрипты.
 vera3/scripts/hooks/* text eol=lf
+vera3/scripts/vera-stream text eol=lf
+vera3/scripts/vera-stream-run text eol=lf

@@ -8,7 +8,7 @@ os.environ.setdefault("GMAIL_CLIENT_SECRET", "test")
 
 from ingestor_gmail.poller import correspondent_of  # noqa: E402
 
-ME = "zaporozec_d@itstep.org"
+ME = "petrov_d@itstep.org"
 
 
 def test_received_uses_from_with_display_name():

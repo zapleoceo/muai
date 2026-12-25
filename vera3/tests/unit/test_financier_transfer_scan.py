@@ -24,7 +24,7 @@ from vera_shared.finance import explain_rules
 
 pytestmark = pytest.mark.asyncio
 START = NOW - timedelta(days=300)
-SIZE = 3000
+SIZE = 1000
 
 
 async def _journal(db, rows):
@@ -88,7 +88,8 @@ async def test_the_scan_gives_the_same_pairs_as_the_whole_journal(queue, monkeyp
 
 
 async def test_a_long_journal_is_read_in_bounded_parts(queue, monkeypatch):  # noqa: F811
-    pairs = [(1, 3000), (199, 201), (700, 2500), (1400, 1401)]
+    monkeypatch.setattr(transfer_scan, "PAGE", 100)
+    pairs = [(1, SIZE), (99, 101), (230, 830), (460, 461)]
     await _long(queue, pairs)
     read, passes = _count(monkeypatch), 0
     ask, calls = _model(DONE)

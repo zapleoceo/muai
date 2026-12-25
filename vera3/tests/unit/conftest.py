@@ -114,6 +114,23 @@ def _fresh_broker_outage():
     reset_outage()
 
 
+@pytest.fixture(autouse=True)
+def _fresh_closed_sessions(monkeypatch):
+    """Память закрытых входов живёт на процесс: «Выйти везде» одного теста закрыло бы входы следующих.
+    У теста без базы закрытых входов нет."""
+    import vera_shared.db.engine as engine_mod
+    from dashboard import closed_sessions, closed_sessions_repo
+    find = closed_sessions_repo.find
+
+    async def found(key, console_sid=""):
+        return (False, None) if engine_mod._engine is None else await find(key, console_sid)
+
+    monkeypatch.setattr(closed_sessions_repo, "find", found)
+    closed_sessions.forget()
+    yield
+    closed_sessions.forget()
+
+
 @pytest_asyncio.fixture
 async def ro_env(sqlite_db, monkeypatch):
     """`MCP_RO_DATABASE_URL` на той же SQLite, что у теста: sql_query ходит
@@ -126,6 +143,25 @@ async def ro_env(sqlite_db, monkeypatch):
     await forget_ro_engine()
     yield
     await forget_ro_engine()
+
+
+@pytest.fixture(autouse=True)
+def _own_assignments():
+    """Поручения Пульта живут в памяти процесса: незаписанные строки и задачи закрытого
+    цикла чужого теста попадали бы в список следующего."""
+    yield
+    if module := sys.modules.get("dashboard.console.assignments"):
+        module._live.clear()
+        module._tasks.clear()
+
+
+@pytest.fixture(autouse=True)
+def _generic_triage_context(monkeypatch):
+    """Разбор читает личный контекст из базы на каждый вызов; тестам разбора база не нужна.
+    Настоящее чтение проверяет test_triage_owner_context.py."""
+    async def _none():
+        return None
+    monkeypatch.setattr("brain_triage.triage_calls.load_owner_context", _none)
 
 
 @pytest.fixture(autouse=True)
