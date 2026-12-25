@@ -46,6 +46,7 @@ log = logging.getLogger(__name__)
 DEFAULT_CLIENT = "default"
 HEALTH_PATH = "/healthz"
 CLIENT_SCOPE_KEY = "mcp_client"
+OAUTH_CLIENT_SCOPE_KEY = "mcp_oauth_client"
 REALM_SCOPE_KEY = "mcp_realm"
 VERA_REALM = "vera"
 ROOM_REALM = "room"
@@ -171,6 +172,11 @@ def client_of(ctx: Any) -> str:
     return ctx.request_context.request.scope.get(CLIENT_SCOPE_KEY, "unknown")
 
 
+def oauth_client_of(ctx: Any) -> str | None:
+    """The OAuth client id that the issuer confirmed. None for a static token. It grants nothing."""
+    return ctx.request_context.request.scope.get(OAUTH_CLIENT_SCOPE_KEY)
+
+
 MEMORY_PATH = "/mcp/memory"
 OAUTH_PATHS = frozenset({
     "/.well-known/oauth-authorization-server",
@@ -245,6 +251,7 @@ class BearerAuthMiddleware:
             grant = await self.room_oauth.load_access_token(provided)
             if grant is not None and grant.resource == f"{duet.OAUTH_ORIGIN}/mcp":
                 room_client = grant.subject
+                scope[OAUTH_CLIENT_SCOPE_KEY] = grant.client_id
                 kind = getattr(grant, "source_kind", AGENT)
         if client is None and room_client is None:
             challenge = 'Bearer'

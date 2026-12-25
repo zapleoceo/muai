@@ -28,6 +28,7 @@ from vera_mcp.room_common import (
     Instance,
 )
 from vera_mcp.room_enrollment import (
+    ClientVersion,
     Model,
     RecoveryDigest,
     RecoveryKey,
@@ -92,16 +93,16 @@ async def hello(
     ctx: Context, model: Model, label: DisplayName = None, session: Ident | None = None,
     computer: Annotated[str | None, Field(max_length=128)] = None, resume: Instance = None,
     recovery_sha256: RecoveryDigest = None, recovery: RecoveryKey = None,
-    issue_recovery: bool = False,
+    issue_recovery: bool = False, client_version: ClientVersion = None,
 ) -> dict[str, Any]:
-    """Вход в Офис: выдаёт instance, правила и твои карточки. model это точная модель с версией, label коротко по-русски, чем занят (например «Финансы»), имя «Claude, Acer: Финансы» сервер соберёт сам, session постоянная метка, при повторном входе передай resume с последним instance, ключ возврата запрашивай через issue_recovery=true, только если есть закрытое хранилище секретов: если instance потерян, передай recovery=<ключ> и прежнюю session без resume."""
+    """Вход в Офис: выдаёт instance, правила и твои карточки. model это точная модель с версией, client_version версия клиента (не знаешь, передай ровно unknown), label коротко по-русски, чем занят (например «Финансы»), имя «Claude, Acer: Финансы» сервер соберёт сам, session постоянная метка, при повторном входе передай resume с последним instance, ключ возврата запрашивай через issue_recovery=true, только если есть закрытое хранилище секретов: если instance потерян, передай recovery=<ключ> и прежнюю session без resume."""
     principal = client_of(ctx)
     if resume and await forgotten(resume):  # долго молчал, запись удалена: это обычный первый вход
         resume = None
     known = await _rules_known(principal, resume)
     issued = await room_executor_register(ctx, model=model, label=label, resume=resume, session=session,
                                           recovery_sha256=recovery_sha256, recovery=recovery,
-                                          issue_recovery=issue_recovery)
+                                          issue_recovery=issue_recovery, client_version=client_version)
     instance = issued["instance"]
     await mark_rules_read(principal, instance)
     with privacy.reading_as(await privacy.reader(principal, instance)):
