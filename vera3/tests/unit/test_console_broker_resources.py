@@ -3,8 +3,8 @@ from __future__ import annotations
 
 import httpx
 import pytest
+from broker_kit import upstream
 from console_kit import client, console_app
-from dashboard.console import broker_management
 
 pytestmark = pytest.mark.asyncio
 BASE = "/console/api/studio/broker"
@@ -21,8 +21,7 @@ async def test_provider_and_subscription_routes(sqlite_db, monkeypatch):
             return httpx.Response(200, content="null")
         return httpx.Response(200, json={"ok": True})
 
-    monkeypatch.setattr(broker_management, "_client", lambda: httpx.AsyncClient(
-        base_url="https://aib.invalid", transport=httpx.MockTransport(broker)))
+    upstream(monkeypatch, broker)
     app = console_app()
     async with client(app, signed_in=False) as guest:
         assert (await guest.get(BASE + "/providers")).status_code == 401

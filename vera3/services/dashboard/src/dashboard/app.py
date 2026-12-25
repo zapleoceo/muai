@@ -17,6 +17,7 @@ from dashboard.access_log import hide_login_codes
 from dashboard.assets_routes import router as assets_router
 from dashboard.auth_routes import router as auth_router
 from dashboard.console import (
+    broker_api,
     office_pm,
     office_qa_role,
     office_telemetry,
@@ -45,6 +46,7 @@ from dashboard.office_guards_routes import router as office_guards_router
 from dashboard.office_hourly_routes import router as office_hourly_router
 from dashboard.render import FAVICON_SVG
 from dashboard.room_oauth_routes import router as room_oauth_router
+from dashboard.session_check import SessionCheck
 from dashboard.slack_connect import router as slack_connect_router
 from dashboard.source_actions import router as source_actions_router
 from dashboard.tasks_owner_routes import router as tasks_owner_router
@@ -96,6 +98,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         await stop_scheduler(studio_worker)
         await stop_watchdog(watchdog)
         await finance_read_stats.stop()
+        await broker_api.close()
         await close_engine()
 
 
@@ -105,6 +108,7 @@ roles.register(pm_server_role.ROLE)
 
 hide_login_codes()
 app = FastAPI(title="Vera 3.0 Dashboard", lifespan=lifespan)
+app.add_middleware(SessionCheck)
 app.add_middleware(RetiredPages)
 
 for router in (
