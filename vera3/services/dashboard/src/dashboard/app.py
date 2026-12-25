@@ -45,6 +45,7 @@ from dashboard.office_guards_routes import router as office_guards_router
 from dashboard.office_hourly_routes import router as office_hourly_router
 from dashboard.render import FAVICON_SVG
 from dashboard.room_oauth_routes import router as room_oauth_router
+from dashboard.session_check import SessionCheck
 from dashboard.slack_connect import router as slack_connect_router
 from dashboard.source_actions import router as source_actions_router
 from dashboard.tasks_owner_routes import router as tasks_owner_router
@@ -105,6 +106,7 @@ roles.register(pm_server_role.ROLE)
 
 hide_login_codes()
 app = FastAPI(title="Vera 3.0 Dashboard", lifespan=lifespan)
+app.add_middleware(SessionCheck)
 app.add_middleware(RetiredPages)
 
 for router in (

@@ -66,16 +66,16 @@ async def test_telegram_login_returns_to_console_only_for_hex_state(sqlite_db, m
     monkeypatch.setattr(auth_routes, "verify_telegram_auth", lambda data: auth_routes.OWNER_ID)
     state = "a" * 64
     async with browser(dashboard_app, **{session.SSO_STATE_COOKIE: state}) as b:
-        ok = await b.get("/api/tg_login?id=1&hash=one")
+        ok = await b.get("/api/tg_login?id=1&hash=one&auth_date=9999999999")
     assert ok.headers["location"] == f"/console-sso?state={state}"
     async with browser(dashboard_app, **{session.SSO_STATE_COOKIE: "//evil.example"}) as b:
-        bad = await b.get("/api/tg_login?id=1&hash=two")
+        bad = await b.get("/api/tg_login?id=1&hash=two&auth_date=9999999999")
     assert bad.headers["location"] == "/"
 
 
 async def test_callback_rejects_foreign_nonce_and_stale_code(sqlite_db, monkeypatch):
     app = console_app()
-    code = session.issue_code(session.state_of("mine"))
+    code = session.issue_code(session.state_of("mine"), "0" * 64, 1)
     async with browser(app, **{session.NONCE_COOKIE: "other"}) as b:
         assert (await redeem(b, code)).status_code == 403
     async with browser(app) as b:
@@ -86,12 +86,12 @@ async def test_callback_rejects_foreign_nonce_and_stale_code(sqlite_db, monkeypa
 
     later = time.time() + session.CODE_TTL_S + 5
     monkeypatch.setattr(session.time, "time", lambda: later)
-    assert not session.code_matches(code, "mine")
+    assert not session.code_login(code, "mine")
 
 
 async def test_one_code_opens_at_most_one_session_even_in_parallel(sqlite_db):
     app = console_app()
-    code = session.issue_code(session.state_of("mine"))
+    code = session.issue_code(session.state_of("mine"), "0" * 64, 1)
 
     async def attempt() -> httpx.Response:
         async with browser(app, **{session.NONCE_COOKIE: "mine"}) as b:
@@ -107,7 +107,7 @@ async def test_missing_redemption_table_refuses_login(sqlite_db):
     async with sqlite_db() as s:
         await s.execute(text("DROP TABLE console_sso_redemptions"))
     async with browser(console_app(), **{session.NONCE_COOKIE: "mine"}) as b:
-        reply = await redeem(b, session.issue_code(session.state_of("mine")))
+        reply = await redeem(b, session.issue_code(session.state_of("mine"), "0" * 64, 1))
     assert reply.status_code == 503 and "set-cookie" not in reply.headers
 
 
@@ -117,7 +117,7 @@ async def test_missing_redemption_table_refuses_login(sqlite_db):
     "sso:x:{state}:1700000000", "sso:169510539:short:1700000000", "sso",
 ])
 async def test_signed_but_malformed_claims_are_refused_not_500(claims):
-    code = sign(claims.format(state=session.state_of("mine")))
+    code = sign(claims.format(state=session.state_of("mine")) + ":" + "0" * 64 + ":1")
     async with browser(console_app(), **{session.NONCE_COOKIE: "mine"}) as b:
         assert (await redeem(b, code)).status_code == 403
 
@@ -235,7 +235,7 @@ async def test_direct_login_serves_widget_and_opens_session_only_on_listed_host(
         state = await widget_attempt(b)
         other = await b.get(f"/console/auth/tg?id=1&state={state}", headers={"host": "evil.example"})
         assert other.status_code == 404 and session.CONSOLE_COOKIE not in b.cookies
-        ok = await b.get(f"/console/auth/tg?id=1&hash=one&state={state}", headers={"host": "my.zapleo.com:8443"})
+        ok = await b.get(f"/console/auth/tg?id=1&hash=one&auth_date=9999999999&state={state}", headers={"host": "my.zapleo.com:8443"})
         assert ok.status_code == 303 and ok.headers["location"] == "/"
         assert session.session_times(ok.cookies[session.CONSOLE_COOKIE]) is not None
         assert direct_login.TG_NONCE_COOKIE not in b.cookies
