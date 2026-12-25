@@ -1,7 +1,8 @@
 """Поставил ли карточку сам владелец. Решают только записи сервера, не поля карточки.
 
 Заголовок, refs и note правят агенты, поэтому они не доказательство. Карточка из чужого письма
-или чата (`vera-inbox-*`) и карточка, которую завёл агент, поручением владельца не считаются.
+или чата и карточка, которую завёл агент, поручением владельца не считаются. Карточка из входящего,
+которое написал или сказал сам владелец, хранит его дословную просьбу (`keep_request`).
 """
 from __future__ import annotations
 
@@ -12,14 +13,19 @@ from contextvars import ContextVar
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from vera_shared.db.models import EventRow
 from vera_shared.db.models_console import ConsoleStudioItemRow
+from vera_shared.db.models_mcp import McpAuditRow
 from vera_shared.db.models_office import RoomTaskOriginRow
 from vera_shared.db.models_room import RoomMessageRow, RoomTaskEventRow, RoomTaskRow
 from vera_shared.db.models_voice import VoiceCommandRow
 from vera_shared.office.acl import OfficePrincipal
 from vera_shared.office.owner_routing import is_owner_message
+from vera_shared.office.request_terms import VOICE_COMMAND, from_owner
 from vera_shared.pult_bridge import VIA_MCP
+from vera_shared.redact_view import redact_view
 from vera_shared.room.source_kind import SERVICE
+from vera_shared.room.task_events import record_event
 from vera_shared.voice_help.policy import (
     AGENT,
     SOURCE_CONFIRMED,
@@ -32,6 +38,7 @@ CONSOLE = "office_dashboard"
 CONSOLE_CHANNEL = "console"
 OWNER = "owner"
 MAX_WORDS = 4000
+REQUEST = "owner_request"  # запись в истории карточки с дословной просьбой
 
 
 _owner_acts: ContextVar[bool] = ContextVar("owner_acts", default=False)
@@ -64,6 +71,8 @@ async def owner_words(db: AsyncSession, row: RoomTaskRow) -> str | None:
         words = await _voice(db, row)
     elif row.created_by == CONSOLE and (goal := await _prepared_by_pm(db, row)):
         words = goal
+    elif row.created_by == CONSOLE and (said := await _kept(db, row)):
+        words = said
     else:
         words = await _accepted(db, row)
     return words[:MAX_WORDS] if words else None
@@ -76,13 +85,46 @@ async def _voice(db: AsyncSession, row: RoomTaskRow) -> str | None:
     command = await db.get(VoiceCommandRow, row.task_id.removeprefix(prefix))
     if command is None:
         return None
-    # Отправка наружу строже карточки: сомнение в тексте и уверенность ниже общего порога
-    # тоже требуют ответа владельца.
-    sure = (source_trusted(command.confidence, command.source)
-            and not source_uncertain(command.confidence, (command.source or {}).get("doubts") or []))
-    if not sure and not await _voice_confirmed(db, row):
+    if not _sure(command) and not await _voice_confirmed(db, row):
         return None
     return command.instruction
+
+
+def _sure(command: VoiceCommandRow) -> bool:
+    """Отправка наружу строже карточки: сомнение в тексте и уверенность ниже общего порога
+    тоже требуют ответа владельца."""
+    return (source_trusted(command.confidence, command.source)
+            and not source_uncertain(command.confidence, (command.source or {}).get("doubts") or []))
+
+
+async def keep_request(db: AsyncSession, room: str, task_id: str, event_id: int) -> None:
+    """Дословная просьба владельца из входящего ложится в историю его карточки, без слов модели."""
+    if words := await _said(db, event_id):
+        await record_event(db, room=room, task_id=task_id, kind="metadata_updated", agent=CONSOLE,
+                           source_kind=SERVICE, text=redact_view(words)[:MAX_WORDS],
+                           data={"action": REQUEST, "event_id": event_id})
+
+
+async def _said(db: AsyncSession, event_id: int) -> str | None:
+    event = await db.get(EventRow, event_id)
+    if event is None or not from_owner(event.source, event.metadata_):
+        return None
+    if event.source == VOICE_COMMAND:
+        command = await db.get(VoiceCommandRow, event.source_event_id)
+        return command.instruction if command and _sure(command) else None
+    # Текст и отметки события агент может поправить через `update_event`: это уже не слова владельца.
+    edited = await db.scalar(select(McpAuditRow.id).where(
+        McpAuditRow.target_kind == "event", McpAuditRow.target_id == event_id,
+        McpAuditRow.tool == "update_event").limit(1))
+    return None if edited else event.content_text
+
+
+async def _kept(db: AsyncSession, row: RoomTaskRow) -> str | None:
+    event = RoomTaskEventRow
+    return await db.scalar(select(event.text).where(
+        event.room == row.room, event.task_id == row.task_id, event.kind == "metadata_updated",
+        event.agent == CONSOLE, event.source_kind == SERVICE,
+        event.data["action"].as_string() == REQUEST).order_by(event.id).limit(1))
 
 
 async def _voice_confirmed(db: AsyncSession, row: RoomTaskRow) -> bool:

@@ -22,6 +22,7 @@ from vera_shared.inbox.routing import MODEL_OUTAGE, OUTAGES
 from vera_shared.inbox.sla import DECISION_SLA_MS
 from vera_shared.inbox.wake import MEDIA, TRIAGE
 from vera_shared.office.intake_common import office_room
+from vera_shared.office.owner_task import keep_request
 from vera_shared.office.request_terms import terms
 from vera_shared.room import task_open
 from vera_shared.room.task_events import record_event
@@ -330,6 +331,7 @@ async def _card(db: AsyncSession, row: Row, result: Row) -> str | None:
             source_kind="service",
             text=title,
         )
+    await keep_request(db, room, key, ident)
     if task.responsible != delivery.SERVER_DISPATCHER:
         task.next_checkpoint_at = utc_naive_now() + delivery.ACK
         await delivery.issue(db, task, 0)

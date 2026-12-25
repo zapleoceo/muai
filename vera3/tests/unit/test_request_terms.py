@@ -7,21 +7,25 @@ from unittest.mock import AsyncMock
 import pytest
 from bot_telegram import bot, brain
 from dashboard.console import office_pm
-from dashboard.console.inbox import dispatch, rapid
+from dashboard.console.inbox import dispatch, handover, rapid
 from dashboard.console.studio_team import state as st
 from ingestor_gmail.message_parse import _format_event
 from office_pm_helpers import subscription
+from sqlalchemy import select
 from test_inbox_dispatch import add, event
 from test_inbox_recovery import configure, lease
 from test_inbox_routing import here
 from vera_shared.db.engine import get_session
-from vera_shared.db.models_room import RoomTaskRow
+from vera_shared.db.models_mcp import McpAuditRow
+from vera_shared.db.models_room import RoomTaskQuestionRow, RoomTaskRow
+from vera_shared.db.models_voice import VoiceCommandRow
 from vera_shared.office import agent_answer, outbound
 from vera_shared.office.outbound import DOT, Actor, Message, SendRefused
 from vera_shared.office.pm_consent import owner_decides, question_needs_owner
 from vera_shared.office.request_terms import OWNER_WAITS, from_owner, terms
 from vera_shared.projects.rules import OWNER_TG_ID
 from vera_shared.room import questions, tasks
+from vera_shared.timeutil import utc_naive_now
 
 ROOM, CARD = "main", "vera-inbox-1"
 CHAT = {"role": "user", "private": True, "sender_id": OWNER_TG_ID, "forwarded": False}
@@ -84,9 +88,10 @@ async def test_the_bot_marks_forwarded_text(monkeypatch, origin):
     assert from_owner("vera_chat", sent[0]["metadata"]) is (origin is None)
 
 
-async def arrive(sqlite_db, *, owner, route, fast=True, brief="Собрать список"):
+async def arrive(sqlite_db, *, owner, route, fast=True, brief="Собрать список", meta=None):
     await configure()
-    source, meta = ("vera_chat", CHAT) if owner else ("telegram", STRANGER)
+    source, known = ("vera_chat", CHAT) if owner else ("telegram", STRANGER)
+    meta = meta or known
     await add(sqlite_db, event(1, source=source, meta=meta, project="vera"), here("Acer_Panel"))
     if fast:
         await rapid.process_event(await lease(1), agent=AsyncMock(return_value={"route": route, "brief": brief}))
@@ -147,18 +152,75 @@ async def test_money_and_access_for_a_stranger_wait_for_the_owner(sqlite_db, que
     await waits(question)
 
 
+AUTHOR, CHECKER, MESSAGE = Actor("claude", "dev"), Actor("dot", DOT), Message("k", "d", "email", "Иван")
+BRIEF = "Подготовить сообщение"
+
+
+async def refused():
+    assert not await outbound.prepare(ROOM, CARD, MESSAGE, AUTHOR)
+    with pytest.raises(SendRefused, match="owner_confirmation_required"):
+        await outbound.check(ROOM, CARD, "k", "d", CHECKER, ok=True)
+    with pytest.raises(SendRefused):
+        await outbound.start(ROOM, CARD, "k", AUTHOR)
+
+
 @pytest.mark.asyncio
 @pytest.mark.inbox_legacy
+@pytest.mark.parametrize(("route", "fast"), [("ops", True), ("ops", False), ("tech", True)])
+async def test_the_owner_asks_to_write_and_one_check_is_enough(sqlite_db, monkeypatch, route, fast):
+    subscription(monkeypatch)
+    await arrive(sqlite_db, owner=True, route=route, fast=fast, brief="Исправить отчёт" if route == "tech" else BRIEF)
+    if route == "tech":
+        assert await office_pm.tick()
+    assert await outbound.words_of(ROOM, CARD) == "private 1", "his own words, not the brief of the model"
+    assert await outbound.prepare(ROOM, CARD, MESSAGE, AUTHOR)
+    with pytest.raises(SendRefused, match="check_required"):
+        await outbound.start(ROOM, CARD, "k", AUTHOR)
+    await outbound.check(ROOM, CARD, "k", "d", CHECKER, ok=True)
+    assert (await outbound.start(ROOM, CARD, "k", AUTHOR))["step"] == outbound.STARTED
+    async with get_session() as db:
+        assert not list(await db.scalars(select(RoomTaskQuestionRow)))
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("owner", [True, False])
-async def test_a_message_to_a_third_person_waits_for_the_owner(sqlite_db, owner):
-    """Слова карточки пишет модель, поэтому и по просьбе владельца из чата нужна его кнопка или «да»."""
-    await arrive(sqlite_db, owner=owner, route="ops")
-    author = Actor("claude", "dev")
-    assert not await outbound.prepare(ROOM, CARD, Message("k", "d", "email", "Иван"), author)
-    with pytest.raises(SendRefused, match="owner_confirmation_required"):
-        await outbound.check(ROOM, CARD, "k", "d", Actor("dot", DOT), ok=True)
-    with pytest.raises(SendRefused):
-        await outbound.start(ROOM, CARD, "k", author)
+async def test_a_private_card_keeps_the_words_too(sqlite_db, owner):
+    source, meta = ("vera_chat", CHAT) if owner else ("telegram", STRANGER)
+    await add(sqlite_db, event(1, source=source, meta=meta))
+    async with get_session() as db:
+        await handover.open_card(db, {"id": 1, "source": source}, {"importance": 50}, handover.OWNER)
+    assert await outbound.words_of(ROOM, CARD) == ("private 1" if owner else None)
+
+
+@pytest.mark.asyncio
+@pytest.mark.inbox_legacy
+@pytest.mark.parametrize("fast", [True, False])
+@pytest.mark.parametrize("meta", [None, {**CHAT, "forwarded": True}])
+async def test_the_same_request_of_a_stranger_or_forwarded_waits(sqlite_db, fast, meta):
+    await arrive(sqlite_db, owner=bool(meta), route="ops", fast=fast, brief=BRIEF, meta=meta)
+    assert await outbound.words_of(ROOM, CARD) is None
+    await refused()
+
+
+@pytest.mark.asyncio
+@pytest.mark.inbox_legacy
+async def test_a_text_edited_by_an_agent_is_not_the_words_of_the_owner(sqlite_db):
+    await add(sqlite_db, McpAuditRow(client="claude", tool="update_event", target_kind="event", target_id=1))
+    await arrive(sqlite_db, owner=True, route="ops", brief=BRIEF)
+    await refused()
+
+
+@pytest.mark.asyncio
+@pytest.mark.inbox_legacy
+@pytest.mark.parametrize(("confidence", "words"), [(0.99, "Напиши Ивану"), (0.5, None)])
+async def test_only_a_sure_voice_gives_the_words(sqlite_db, confidence, words):
+    source = {"guard": "own", "guard_version": 2, "irreversible": False}
+    await configure()
+    row = event(1, source="voice_command", meta={"author_role": "self"}, project="vera")
+    await add(sqlite_db, row, VoiceCommandRow(command_id="1", instruction="Напиши Ивану", spoken_at=utc_naive_now(),
+                                              confidence=confidence, source=source))
+    await rapid.process_event(await lease(1), agent=AsyncMock(return_value={"route": "ops", "brief": BRIEF}))
+    assert await outbound.words_of(ROOM, CARD) == words
 
 
 @pytest.mark.parametrize("owner", [True, False])

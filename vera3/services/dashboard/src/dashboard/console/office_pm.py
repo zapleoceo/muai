@@ -23,7 +23,7 @@ from vera_shared.office import common_pool, fitness, pm_engine, pm_models
 from vera_shared.office.dispatcher_names import SERVER_DISPATCHER
 from vera_shared.office.full_brief import ACTION, WRITER, card_step
 from vera_shared.office.intake_common import office_room
-from vera_shared.office.owner_task import by_owner
+from vera_shared.office.owner_task import by_owner, keep_request
 from vera_shared.office.self_pickup import is_self_pickup
 from vera_shared.redact_view import redact_view
 from vera_shared.room.messages import add_message
@@ -264,6 +264,8 @@ async def issue(db, live: dict, *, unprepared: bool = False) -> None:
     if step != live["brief"]:
         await record_event(db, room=room, task_id=key, kind="metadata_updated", agent=WRITER,
                            source_kind="service", text=live["brief"], data={"action": ACTION})
+    if live["event_id"] is not None:
+        await keep_request(db, room, key, live["event_id"])
     if live["qa_required"]:
         await record_event(db, room=room, task_id=key, kind="qa_required", agent="office_dashboard",
                            source_kind="service", data={"role": "developer", **{k: live[k] for k in (
