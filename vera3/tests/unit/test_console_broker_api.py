@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import json
 import logging
-
 from unittest.mock import AsyncMock
 
 import httpx
@@ -241,14 +240,15 @@ _MB = 1_000_000
 ])
 async def test_each_section_keeps_its_timeout_and_size_limit(monkeypatch, caplog, section, timeout, limit):
     """The Broker answers with one byte above the limit, then with exactly the limit."""
-    waits = []
+    size, waits = 0, []
 
     def broker(request):
         waits.append(request.extensions["timeout"]["read"])
         return httpx.Response(200, content=b" " * size)
 
     upstream(monkeypatch, broker)
-    for size, error in ((limit + 1, "too_large"), (limit, "bad_reply")):
+    for extra, error in ((1, "too_large"), (0, "bad_reply")):
+        size = limit + extra
         caplog.clear()
         with pytest.raises(HTTPException) as caught:
             await section()
