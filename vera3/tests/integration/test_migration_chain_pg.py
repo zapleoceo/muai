@@ -36,7 +36,8 @@ RAW_SQL_TABLES = {
     "fin_accounts", "fin_auto_journal", "fin_balances", "fin_explain_rules", "fin_explanations", "fin_obligation_sources",
     "fin_obligations", "fin_parties", "fin_plan_items", "fin_records", "fin_sync_state", "fin_transactions",
     "fin_tx_links", "financier_runs", "financier_seen", "financier_suggestions",
-    "knowledge_changes", "knowledge_cursors", "knowledge_events", "knowledge_facts", "knowledge_queue",
+    "knowledge_changes", "knowledge_cursors", "knowledge_events", "knowledge_fact_runs", "knowledge_facts",
+    "knowledge_queue",
     "hub_agents_pre103",  # копия hub_agents, которую 103 оставляет для отката
 }
 # Законные расхождения колонок: «таблица.колонка» → (в миграциях, в ORM, причина). None — колонки нет.

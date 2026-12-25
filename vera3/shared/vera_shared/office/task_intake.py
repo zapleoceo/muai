@@ -42,9 +42,12 @@ async def submit(principal: OfficePrincipal, *, key: str, title: str, body: str,
                  assignee: str | None = None, suggested: str | None = None,
                  refs: list[dict[str, str]] | None = None,
                  causation_id: str | None = None, context: dict[str, Any] | None = None,
-                 attachments: list[dict[str, Any]] | None = None) -> dict[str, Any]:
-    """Создать карточку (идемпотентно по `(принципал, key)`); повтор — та же карточка."""
+                 attachments: list[dict[str, Any]] | None = None,
+                 event_id: int | None = None) -> dict[str, Any]:
+    """Создать карточку (идемпотентно по `(принципал, key)`); повтор — та же карточка.
+
+    event_id: входящее, из которого карточка; просьба владельца ложится в неё той же транзакцией."""
     return await create_task(
         principal, key, title, body, origin, result_recipient, causation_id, context,
         attachments, task_id=task_id, priority=priority, assignee=assignee,
-        suggested=suggested, refs=refs)
+        suggested=suggested, refs=refs, event_id=event_id)

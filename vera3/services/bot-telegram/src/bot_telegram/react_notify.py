@@ -113,5 +113,5 @@ async def post_due_digests(rules: list[Rule]) -> int:
 
 def _digest_letter(rule: Rule, events: list[EventRow]) -> Letter | None:
     items = [item for item in map(incoming_from_event, events) if item is not None]
-    return Letter(f"react-digest:{rule.id}:{items[0].event_id}", Topic.INCOMING,
+    return Letter(f"react-digest:{rule.id}:{items[0].event_id}", Topic.INCOMING_DIGEST,
                   digest_html(rule, items)) if items else None

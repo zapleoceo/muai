@@ -26,6 +26,7 @@ from vera_shared.room.task_cancel import apply_cancel
 from vera_shared.room.task_events import record_event
 from vera_shared.room.task_view import task_dict
 from vera_shared.room.tasks import TaskBusy, TaskNotFound, _locked
+from vera_shared.room.transitions import LEASE, By, return_to_queue
 from vera_shared.timeutil import utc_naive_now
 from vera_shared.voice_help.attest_state import attestation_for
 
@@ -94,9 +95,8 @@ async def continue_by_owner(*, room: str, task_id: str, reason: str,
                                data={**_who(actor, via), "reason": reason},
                                source_kind=HUMAN)
         if reopen:
-            prior = row.status
-            row.status, row.auto_pickup = "open", not pinned
-            row.lease_holder, row.lease_until = None, None
+            prior = return_to_queue(row, by=By.OWNER_CONTINUE, reset=LEASE, now=now)
+            row.auto_pickup = not pinned
             await record_event(s, room=room, task_id=task_id, kind="unblocked", agent=OWNER_AGENT,
                                fencing_token=row.fencing_token, text=reason,
                                data={**_who(actor, via), "reason": reason,

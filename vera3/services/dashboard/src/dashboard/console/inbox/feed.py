@@ -366,7 +366,8 @@ async def _enrich(items: list, lookup: dict) -> None:
 async def _alarms(now: datetime) -> list[Row]:
     """Тревоги, не дошедшие в Telegram. Сбой их чтения ленту не закрывает."""
     try:
-        return [{"event_id": str(alarm.event_id), "title": alarm.title} for alarm in await undelivered_alarms(now)]
+        return [{"event_id": str(alarm.event_id), "title": alarm.title, "may_have_come": alarm.may_have_come}
+                for alarm in await undelivered_alarms(now)]
     except Exception as exc:
         log.warning("undelivered alarms not read: %s", type(exc).__name__)
         return []

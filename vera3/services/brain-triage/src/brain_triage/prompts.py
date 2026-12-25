@@ -10,6 +10,7 @@ from vera_shared.db.models import EventRow
 from vera_shared.llm.templates_core import TEMPLATES
 from vera_shared.llm.untrusted_block import untrusted_json_message
 from vera_shared.projects.rules import PROJECTS
+from vera_shared.redact_cut import mask_then_cut
 from vera_shared.text_chunks import llm_excerpt
 
 from brain_triage.claim import is_bulk
@@ -109,14 +110,14 @@ def personalize(system: str, owner: OwnerContext | None) -> str:
 
 def build_single_prompt(row: EventRow, owner: OwnerContext | None = None) -> list[dict[str, str]]:
     system = VOICE_TRIAGE_PROMPT_TEMPLATE if row.source == "voice" else TRIAGE_PROMPT_TEMPLATE
-    data = _event_data(row, llm_excerpt(row.content_text or ""))
+    data = _event_data(row, mask_then_cut(row.content_text, llm_excerpt))
     return [{"role": "system", "content": personalize(system, owner)}, untrusted_json_message("EVENT", data)]
 
 
 def build_batch_prompt(rows: list[EventRow], owner: OwnerContext | None = None) -> list[dict[str, str]]:
     # event_id at the start of every entry, so the model ties each result to its own event.
     events = [
-        {"event_id": r.id, **_event_data(r, llm_excerpt(r.content_text or "", BATCH_EVENT_CHARS))}
+        {"event_id": r.id, **_event_data(r, mask_then_cut(r.content_text, lambda t: llm_excerpt(t, BATCH_EVENT_CHARS)))}
         for r in rows
     ]
     note = _BULK_NOTE if all(is_bulk(r) for r in rows) else ""

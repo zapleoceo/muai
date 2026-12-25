@@ -12,10 +12,11 @@ The "intelligence layer" — three sub-services that turn events into useful ans
 - Concurrency: `TRIAGE_CONCURRENCY=10` events in parallel per worker
   (was 5; bumped 2026-07-01 for backfill drainage — Mistral latency
   ~1.1s, 0.05% error rate leaves plenty of headroom).
-- Scale: replicas. Default `BRAIN_TRIAGE_REPLICAS=5` in compose (was 3);
+- Scale: replicas. Default `BRAIN_TRIAGE_REPLICAS=2` in compose
+  (`replicas: ${BRAIN_TRIAGE_REPLICAS:-2}`; it was 3, then 5);
   `docker compose up -d --scale brain-triage=N` still works. `SELECT FOR
   UPDATE SKIP LOCKED` guarantees no two workers claim the same event.
-- Combined ceiling: 5 replicas × 10 concurrency = 50 in-flight LLM
+- Combined ceiling: 2 replicas × 10 concurrency = 20 in-flight LLM
   calls at any time; practical throughput bounded by broker rate limits
   (~10-14k triage/hour on the current key pool).
 - If you need to walk it down (broker/Postgres pressure): edit the
@@ -1115,7 +1116,7 @@ from sums rather than silently treated as zero.
 | `budget.py` | `SearchBudget`: `DEFAULT` (полнотекст 8 с) и `LIVE` (потолки живого вызова); `is_canceled` — таймаут, а не блокировка |
 | `retrieval_filters.py` | WHERE-фрагменты: `project_clause`, `account_clause`, `semantic_filter`, `source_clause`, `NOT_A_WORLD_EVENT` |
 | `rows.py` | `Candidate` (NamedTuple строки выборки) и `META_COLUMNS` |
-| `scoring.py` | `score_candidates` (строки) и `score_rows` (превью для ответа) |
+| `scoring.py` | `score_candidates` (строки) и `score_rows` (превью для ответа: первые `limit`, затем `mask_then_cut` до `PREVIEW_CHARS`) |
 | `agent.py` / `agent_tools.py` | цикл ReAct / инструменты, их модели аргументов и `execute_tool` |
 
 **Служебные слова.** «bagaimana», «який», «who», «what» в OR-запросе

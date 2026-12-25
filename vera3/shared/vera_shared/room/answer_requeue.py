@@ -31,6 +31,8 @@ from vera_shared.room.review_guard import under_review
 from vera_shared.room.source_kind import SERVICE
 from vera_shared.room.task_events import record_event
 from vera_shared.room.task_lease import _unconfirmed_voice, clear_holder_wait
+from vera_shared.room.task_status import HELD_STATUSES
+from vera_shared.room.transitions import HANDOFF, LEASE, By, return_to_queue
 from vera_shared.room.wait_link import awaited_answered
 from vera_shared.timeutil import utc_naive_now
 from vera_shared.voice_help.attest_state import attestation_for
@@ -101,9 +103,8 @@ async def requeue_after_answer(s: AsyncSession, row: RoomTaskRow, qid: int) -> b
         return False  # уже в очереди: второй ответ не пишет второе событие
     if row.waiting_until and await awaited_answered(s, row):
         clear_holder_wait(row)  # иначе старый срок спрячет карточку из очереди, хотя ответ уже есть
-    prior = row.status
-    row.status, row.owner, row.updated_at = "open", None, now
-    row.lease_holder, row.lease_until, row.pending_handoff_to = None, None, None
+    prior = return_to_queue(row, by=By.ANSWER, reset=(*LEASE, *HANDOFF), now=now)
+    row.owner = None
     # при самоподборе карточки никто не раздаёт: без автоподбора после ответа PM её не возьмут
     if not instead or is_self_pickup(row.project):
         row.auto_pickup = row.auto_pickup or not await pm_models.owner_assigned(s, row)
@@ -118,7 +119,7 @@ async def requeue_after_answer(s: AsyncSession, row: RoomTaskRow, qid: int) -> b
 def left_with_answer(now: datetime) -> ColumnElement[bool]:
     """Условие SQL для сторожа: на вопрос ответили, а живой аренды нет, подтвердить ответ некому."""
     q, t = RoomTaskQuestionRow, RoomTaskRow
-    return and_(t.status.in_(("in_progress", "blocked")), or_(t.lease_until.is_(None), t.lease_until <= now),
+    return and_(t.status.in_(HELD_STATUSES), or_(t.lease_until.is_(None), t.lease_until <= now),
                 exists().where(q.room == t.room, q.task_id == t.task_id, q.status == "answered"))
 
 

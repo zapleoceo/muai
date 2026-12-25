@@ -8,7 +8,7 @@ from pydantic import Field
 from vera_shared.room import questions
 
 from vera_mcp.auth import client_of
-from vera_mcp.room_common import Instance, Refs
+from vera_mcp.room_common import Instance, Matter, Refs
 from vera_mcp.room_redact import question_view, questions_view
 from vera_mcp.room_tools import Ident, Room, _room
 
@@ -20,15 +20,18 @@ async def room_task_ask(
     task_id: Ident, fencing_token: Token, ctx: Context,
     question: Annotated[str, Field(min_length=1, max_length=4000)], room: Room = "main",
     refs: Refs = None,
-    instance: Instance = None,
+    instance: Instance = None, matter: Matter = None,
 ) -> dict[str, Any]:
     """Задай владельцу блокирующий вопрос. Штатный выпуск уже согласован.
     Выполняй push, PR/MR, CI, merge и deploy порученных изменений без вопроса.
     При standing_release_policy продолжай выпуск. В остальных случаях жди ответа
     в room_task_questions и подтверди его через room_task_answer_ack.
+    Вопрос о платеже, сообщении новому человеку, удалении без возврата, доступе или секрете задай с matter:
+    по просьбе постороннего на него отвечает только владелец.
     """
     q = await questions.ask(room=_room(room), task_id=task_id, agent=client_of(ctx),
-                            fencing_token=fencing_token, instance=instance, question=question, refs=refs)
+                            fencing_token=fencing_token, instance=instance, question=question, refs=refs,
+                            matter=matter)
     if q.get("standing_release_policy"):
         return {"ok": True, "question": None, **q}
     return {"ok": True, "question": question_view(q)}

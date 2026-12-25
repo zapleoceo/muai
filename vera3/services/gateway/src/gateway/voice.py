@@ -28,15 +28,13 @@ from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Header, HTTPException, Request
 from pydantic import BaseModel, Field
-from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import SQLAlchemyError
-from vera_shared.db.engine import get_session
-from vera_shared.db.models import EventRow
-from vera_shared.db.models_console import ConsoleStudioItemRow
 from vera_shared.graph.voice_names import load_voice_names
-from vera_shared.text_chunks import clip_content, clip_transcript
+from vera_shared.ingest.writer import write_event
+from vera_shared.text_chunks import clip_transcript
 
 from gateway.auth import check_internal_secret, check_listener_key
+from gateway.events_repo import store_connector_presence
 from gateway.voice_distill import distill
 from gateway.voice_intake import (
     find_voice_event,
@@ -165,10 +163,8 @@ async def listener_presence(
         check_internal_secret(x_internal_secret)
     if await request.body():
         raise HTTPException(400, "Expected an empty status request")
-    body = {"seen": datetime.now(timezone.utc).isoformat()}
-    stmt = pg_insert(ConsoleStudioItemRow).values(kind="connector", id="listener", body=body)
-    async with get_session() as db:
-        await db.execute(stmt.on_conflict_do_update(index_elements=["kind", "id"], set_={"body": body}))
+    seen = datetime.now(timezone.utc).isoformat()
+    await store_connector_presence("listener", {"seen": seen})
 
 
 @router.post("/v1/voice/session", response_model=VoiceSessionResult)
@@ -223,51 +219,46 @@ async def _process(body: VoiceSession, src_id: str) -> VoiceSessionResult:
 
     dur = max(0, int((body.ended_at - body.started_at).total_seconds()))
 
-    async with get_session() as s:
-        stmt = (
-            pg_insert(EventRow)
-            .values(
-                source="voice",
-                source_event_id=src_id,
-                account="laptop",
-                category="conversation",
-                content_text=clip_content(body_text(distilled, body.app, body.window_title)),
-                # Дословная стенограмма — рядом с событием, но НЕ в content_text:
-                # вектор строится только по выжимке (brain-triage/worker.py), и
-                # сотня обрывков «ага, давай» не должна перебивать её в поиске.
-                # Хранить дословное обязательно: выжимка сжимает разговор в
-                # тридцать раз (замер: 66 445 символов при потолке 8 000), а
-                # звук не хранится вообще — что выброшено, того больше нигде нет.
-                content_extra=transcript_record(body.utterances),
-                # Та же речь плоским текстом — её и ищет полнотекст (033).
-                # Замер 17.09.2026: 91% слов созвона живут только здесь.
-                transcript_text=transcript_text(body.utterances),
-                occurred_at=body.started_at.astimezone(timezone.utc).replace(tzinfo=None),
-                metadata_={
-                    "app": body.app,
-                    "window_title": body.window_title,
-                    "device_hint": body.device_hint,
-                    "duration_s": dur,
-                    "utterances": len(body.utterances),
-                    "utterances_echo": sum(1 for u in body.utterances if u.echo),
-                    # Имена говорящих — рядом с counterparts из выжимки, но
-                    # это РАЗНОЕ: там кого назвала модель по тексту, здесь
-                    # кого опознали по голосу.
-                    "voices": voices_of(body.utterances),
-                    "counterparts": distilled.get("counterparts") or [],
-                    "topics": distilled.get("topics") or [],
-                    "meeting_id": body.meeting_id or src_id,
-                    "part": body.part,
-                    "author_role": "self",
-                    "author_label": "Я",
-                    **report,
-                },
-                triage_status="pending",
-            )
-            .on_conflict_do_nothing(index_elements=["source", "source_event_id"])
-            .returning(EventRow.id)
-        )
-        event_id = (await s.execute(stmt)).scalar_one_or_none()
+    # Запись — общим писателем (vera_shared.ingest.writer): он режет
+    # content_text по MAX_CONTENT_CHARS, чистит NUL и дедупит по ключу сессии.
+    event_id = await write_event({
+        "source": "voice",
+        "source_event_id": src_id,
+        "account": "laptop",
+        "category": "conversation",
+        "content_text": body_text(distilled, body.app, body.window_title),
+        # Дословная стенограмма — рядом с событием, но НЕ в content_text:
+        # вектор строится только по выжимке (brain-triage/worker.py), и
+        # сотня обрывков «ага, давай» не должна перебивать её в поиске.
+        # Хранить дословное обязательно: выжимка сжимает разговор в
+        # тридцать раз (замер: 66 445 символов при потолке 8 000), а
+        # звук не хранится вообще — что выброшено, того больше нигде нет.
+        "content_extra": transcript_record(body.utterances),
+        # Та же речь плоским текстом — её и ищет полнотекст (033).
+        # Замер 17.09.2026: 91% слов созвона живут только здесь.
+        "transcript_text": transcript_text(body.utterances),
+        "occurred_at": body.started_at.astimezone(timezone.utc).replace(tzinfo=None),
+        "metadata_": {
+            "app": body.app,
+            "window_title": body.window_title,
+            "device_hint": body.device_hint,
+            "duration_s": dur,
+            "utterances": len(body.utterances),
+            "utterances_echo": sum(1 for u in body.utterances if u.echo),
+            # Имена говорящих — рядом с counterparts из выжимки, но
+            # это РАЗНОЕ: там кого назвала модель по тексту, здесь
+            # кого опознали по голосу.
+            "voices": voices_of(body.utterances),
+            "counterparts": distilled.get("counterparts") or [],
+            "topics": distilled.get("topics") or [],
+            "meeting_id": body.meeting_id or src_id,
+            "part": body.part,
+            "author_role": "self",
+            "author_label": "Я",
+            **report,
+        },
+        "triage_status": "pending",
+    })
 
     if event_id is None:
         log.info("voice: сессия уже была (%s)", src_id)

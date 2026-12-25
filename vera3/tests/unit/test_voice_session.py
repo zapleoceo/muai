@@ -153,7 +153,7 @@ class TestIngest:
         sess = _Sess()
         with patch.object(fold_mod, "chat_async",
                           AsyncMock(return_value=(json.dumps(_FULL), {}))), \
-             patch("gateway.voice.get_session", lambda: sess), \
+             patch("vera_shared.ingest.writer.get_session", lambda: sess), \
              patch("gateway.voice.check_internal_secret", lambda s: None):
             import gateway.voice as v
             res = await v.ingest_voice_session(_session(), x_internal_secret="ok")
@@ -171,7 +171,7 @@ class TestIngest:
 
         sess = _Sess(event_id=5)
         with patch.object(fold_mod, "chat_async", AsyncMock(side_effect=LLMCallFailed("down"))), \
-             patch("gateway.voice.get_session", lambda: sess), \
+             patch("vera_shared.ingest.writer.get_session", lambda: sess), \
              patch("gateway.voice.check_internal_secret", lambda s: None):
             res = await v.ingest_voice_session(_session(), x_internal_secret="ok")
 
@@ -189,7 +189,7 @@ class TestIngest:
         from vera_shared.llm.client import LLMCoolingDown
 
         with patch.object(fold_mod, "chat_async",
-                          AsyncMock(side_effect=LLMCoolingDown("chat:smart", remaining_s=60))),              patch("gateway.voice.get_session", lambda: _Sess()),              patch("gateway.voice.check_internal_secret", lambda s: None),              pytest.raises(LLMCoolingDown):
+                          AsyncMock(side_effect=LLMCoolingDown("chat:smart", remaining_s=60))),              patch("vera_shared.ingest.writer.get_session", lambda: _Sess()),              patch("gateway.voice.check_internal_secret", lambda s: None),              pytest.raises(LLMCoolingDown):
             await v.ingest_voice_session(_session(), x_internal_secret="ok")
 
     @pytest.mark.asyncio
@@ -199,7 +199,7 @@ class TestIngest:
         sess = _Sess(event_id=None)
         with patch.object(fold_mod, "chat_async",
                           AsyncMock(return_value=(json.dumps(vd_EMPTY), {}))), \
-             patch("gateway.voice.get_session", lambda: sess), \
+             patch("vera_shared.ingest.writer.get_session", lambda: sess), \
              patch("gateway.voice.check_internal_secret", lambda s: None):
             res = await v.ingest_voice_session(_session(), x_internal_secret="ok")
 
@@ -214,7 +214,7 @@ class TestIngest:
         sess = _Sess()
         with patch.object(fold_mod, "chat_async",
                           AsyncMock(return_value=(json.dumps(_FULL), {}))), \
-             patch("gateway.voice.get_session", lambda: sess), \
+             patch("vera_shared.ingest.writer.get_session", lambda: sess), \
              patch("gateway.voice.check_internal_secret", lambda s: None):
             await v.ingest_voice_session(_session(), x_internal_secret="ok")
 
@@ -232,7 +232,7 @@ class TestIngest:
         sess = _Sess()
         with patch.object(fold_mod, "chat_async",
                           AsyncMock(return_value=(json.dumps(_FULL), {}))), \
-             patch("gateway.voice.get_session", lambda: sess), \
+             patch("vera_shared.ingest.writer.get_session", lambda: sess), \
              patch("gateway.voice.check_internal_secret", lambda s: None):
             await v.ingest_voice_session(
                 _session(meeting_id="s-20260821T090000", part=2),
@@ -380,7 +380,7 @@ class TestEchoNotSummarized:
             return _FULL, _REPORT
 
         sess = _Sess(event_id=11)
-        with patch("gateway.voice.distill", _spy),              patch("gateway.voice.get_session", lambda: sess),              patch("gateway.voice.check_internal_secret", lambda s: None):
+        with patch("gateway.voice.distill", _spy),              patch("vera_shared.ingest.writer.get_session", lambda: sess),              patch("gateway.voice.check_internal_secret", lambda s: None):
             await v.ingest_voice_session(self._with_echo(), x_internal_secret="ok")
 
         assert "сроки сдвигаем на среду понял" not in seen["texts"]
@@ -394,7 +394,7 @@ class TestEchoNotSummarized:
             return _FULL, _REPORT
 
         sess = _Sess(event_id=12)
-        with patch("gateway.voice.distill", _ok),              patch("gateway.voice.get_session", lambda: sess),              patch("gateway.voice.check_internal_secret", lambda s: None):
+        with patch("gateway.voice.distill", _ok),              patch("vera_shared.ingest.writer.get_session", lambda: sess),              patch("gateway.voice.check_internal_secret", lambda s: None):
             await v.ingest_voice_session(self._with_echo(), x_internal_secret="ok")
 
         extra = sess.params["content_extra"]
@@ -416,7 +416,7 @@ class TestEchoNotSummarized:
             started_at=_T0, ended_at=_T0 + timedelta(minutes=2),
             utterances=[Utterance(at=0.0, stream="mic", text="всё эхо", echo=True)])
         sess = _Sess(event_id=13)
-        with patch("gateway.voice.distill", _spy),              patch("gateway.voice.get_session", lambda: sess),              patch("gateway.voice.check_internal_secret", lambda s: None):
+        with patch("gateway.voice.distill", _spy),              patch("vera_shared.ingest.writer.get_session", lambda: sess),              patch("gateway.voice.check_internal_secret", lambda s: None):
             await v.ingest_voice_session(body, x_internal_secret="ok")
 
         assert seen["n"] == 1

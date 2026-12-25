@@ -10,7 +10,6 @@ from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.office.mail_intake import trust
 from vera_shared.office.mail_intake.ci_mail import failure_repo, run_links
 from vera_shared.office.mail_intake.ci_rules import (
-    LIVE_STATUSES,
     SUCCEEDED,
     SUPERSEDED,
     live_holder,
@@ -18,6 +17,7 @@ from vera_shared.office.mail_intake.ci_rules import (
 from vera_shared.office.mail_intake.repository import ROOM
 from vera_shared.room.owner_block import owner_block
 from vera_shared.room.personal import is_personal
+from vera_shared.room.task_status import LIVE_STATUSES
 from vera_shared.timeutil import utc_naive_now
 
 from dashboard.console.inbox.ci import ci_notice

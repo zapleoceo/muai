@@ -1,4 +1,8 @@
-"""SQL очереди `claude_session_queue` и события-выжимки сессии."""
+"""SQL очереди `claude_session_queue` и события-выжимки сессии.
+
+Само событие пишет общий писатель `vera_shared.ingest.writer`; здесь — только
+условие, при котором выжимка переписывает уже существующую строку.
+"""
 from __future__ import annotations
 
 from typing import Any
@@ -7,6 +11,7 @@ from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from vera_shared.db.engine import get_session
 from vera_shared.db.models import ClaudeSessionQueueRow, EventRow
+from vera_shared.ingest.writer import write_event
 
 
 async def enqueue_session(session_id: str, incoming: dict[Any, Any],
@@ -36,23 +41,17 @@ async def get_queued_session(session_id: str) -> ClaudeSessionQueueRow | None:
         )).scalar_one_or_none()
 
 
-async def upsert_session_event(identity: dict[Any, Any], fresh: dict[Any, Any],
+async def upsert_session_event(identity: dict[str, Any], fresh: dict[str, Any],
                                turn_count: int) -> int | None:
-    async with get_session() as s:
-        stmt = (
-            pg_insert(EventRow)
-            .values({**identity, **fresh})
-            .on_conflict_do_update(
-                index_elements=["source", "source_event_id"],
-                set_=fresh,
-                # Реплик не прибавилось — не трогаем событие и его embedding.
-                # Исключение — пустышка прошлого захода (distilled=false):
-                # настоящая выжимка обязана её перезаписать.
-                where=(func.coalesce(
-                    EventRow.metadata_["turns"].as_integer(), 0) < turn_count)
-                | (func.coalesce(
-                    EventRow.metadata_["distilled"].as_boolean(), False).is_(False)),
-            )
-            .returning(EventRow.id)
-        )
-        return (await s.execute(stmt)).scalar_one_or_none()
+    """Новая сессия — новая строка; у существующей переписываются поля `fresh`."""
+    return await write_event(
+        {**identity, **fresh},
+        update=list(fresh),
+        # Реплик не прибавилось — не трогаем событие и его embedding.
+        # Исключение — пустышка прошлого захода (distilled=false):
+        # настоящая выжимка обязана её перезаписать.
+        where=(func.coalesce(
+            EventRow.metadata_["turns"].as_integer(), 0) < turn_count)
+        | (func.coalesce(
+            EventRow.metadata_["distilled"].as_boolean(), False).is_(False)),
+    )

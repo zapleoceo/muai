@@ -15,6 +15,7 @@ from vera_shared.inbox.finance_source import POSTINGS
 from dashboard.console.financier import bank_texts, suggestions
 from dashboard.console.financier.bank_texts import recognise
 from dashboard.console.financier.deps import Unavailable, has_table, rows
+from dashboard.console.financier.deps_plan import undone_rules
 from dashboard.console.financier.matching import group_of
 from dashboard.console.financier.tables import (
     decision,
@@ -108,6 +109,8 @@ async def find(tx: dict[str, Any]) -> str | None:
     key = key_of(tx)
     if key is None or not await has_table("financier_suggestions"):
         return None
+    if any(rule.startswith(PREFIX) for _, rule in await undone_rules([tx["id"]])):
+        return None  # владелец отменил запись кода по этому тексту
     made = await proposals()
     if tx["id"] in await accepted() or key in refused(made) and tx["id"] not in covered(made, "accepted"):
         return None

@@ -17,6 +17,7 @@ from vera_shared.llm.agent_registry import CATALOG
 from vera_shared.llm.employee_roles import role_for_tool
 from vera_shared.office.intake_common import office_room
 from vera_shared.redact_view import redact_view
+from vera_shared.room.task_status import FINAL_STATUSES
 
 from dashboard.console.activity import LABELS
 from dashboard.console.employee_tasks import recent_choices
@@ -181,7 +182,7 @@ async def _transfers(db: AsyncSession, room: str, until: datetime) -> list[Agent
         if item is None or item.target is None:
             continue
         giver = (item.source.agent, item.source.session)
-        open_card = row[-3].status not in ("done", "cancelled") and item.task_id not in cards
+        open_card = row[-3].status not in FINAL_STATUSES and item.task_id not in cards
         if len(found) < RECENT or giver not in givers or open_card:
             found.append(item)
         givers.add(giver)

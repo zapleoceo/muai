@@ -52,7 +52,7 @@ ORDER BY q.priority, q.created_at LIMIT :n FOR UPDATE OF q SKIP LOCKED"""
 
 # Отзыв снимает факты, поэтому ждёт только даты своей записи: строки события у него может уже не быть.
 # Устаревшая строка берётся, чтобы её закрыть. Автора события пишет `links_loop`: до его прохода разбирать рано.
-# «Ответ» ждёт решения о том, как хранить вопрос: без него ответ «да» — не факт.
+# Ответы берёт проход по истории (`facts_pass`): модель вопроса не видит, а без него «да» — не факт.
 _IN_SCOPE = """
   AND q.created_at >= :since AND (q.change = 'retracted' OR e.retracted OR q.seq < e.seq OR q.seq <= e.processed_seq
       OR (ev.received_at >= :since AND ev.id <= (SELECT l.event_id FROM link_cursor l WHERE l.name = 'forward')

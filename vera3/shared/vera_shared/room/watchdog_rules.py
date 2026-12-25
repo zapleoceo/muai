@@ -6,7 +6,7 @@
   возвращается в `open` (держатель снят, fencing_token прежний: записи старого
   держателя по-прежнему отвергаются); иначе задача остаётся как есть и видна в
   «В работе» с подписью `lease_expired` через attention;
-- просрочена контрольная точка или нет прогресса — один запрос исполнителю
+- контрольная точка просрочена на `REMIND_AFTER` или столько же нет прогресса после срока — один запрос исполнителю
   и, если прогресс не появился, одна просьба о помощи в той же карточке.
 Пауза, вопрос владельцу, готово и отмена сторожем не трогаются.
 """
@@ -26,6 +26,7 @@ from vera_shared.room.attention import (
 
 RECOVERY_FACTOR = 2
 REVIEW_AFTER = timedelta(minutes=15)
+REMIND_AFTER = timedelta(minutes=10)  # запас после срока обновления: успеть записать прогресс самому
 MIN_LEASE = timedelta(seconds=900)  # нижняя граница «длины аренды»: короткая аренда не делает сторож злее
 
 
@@ -88,7 +89,7 @@ def _checkpoint(task: Any, now: datetime, claimed_at: datetime | None,
         cp = base + REVIEW_AFTER if base else None
     if task.waiting_until and (not base or task.waiting_until > base):
         cp = task.waiting_until
-    if cp is None or cp > now:
+    if cp is None or cp + REMIND_AFTER > now:
         return []
     mark = cp.isoformat()
     if mark in notices:
