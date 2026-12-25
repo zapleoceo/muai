@@ -15,7 +15,6 @@ from html import escape
 from typing import Any
 
 import httpx
-from vera_shared.room.jira_only import JIRA_NOTICE
 from vera_shared.voice_help.delivery_claim import claim, classify_send_error, settle
 from vera_shared.voice_help.policy import in_work_window
 from vera_shared.voice_help.preliminary import (
@@ -86,12 +85,3 @@ async def send_preliminary(send: Send, command_id: str, draft: dict[str, Any]) -
                  key=PRELIMINARY_KEY)
     return {"kind": kind, "text": text, "state": state,
             **({"message_id": msg_id} if state == "sent" else {})}
-
-
-async def send_jira_notice(send: Send, command_id: str, now: datetime) -> bool:
-    """Поручение само про IT STEP: одна нейтральная строка. → False, если Telegram точно отказал."""
-    draft: dict[str, Any] = {"kind": HANDOFF, "text": JIRA_NOTICE}
-    held = await claim(command_id, "vera", now, PRELIMINARY_KEY, draft)
-    if held is None:
-        held = await send_preliminary(send, command_id, draft)
-    return held["state"] != "error"

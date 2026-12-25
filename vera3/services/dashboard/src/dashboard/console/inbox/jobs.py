@@ -7,19 +7,21 @@ from uuid import uuid4
 
 from sqlalchemy import literal_column, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
+from vera_shared.backoff import exp_backoff
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
+from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.inbox.sla import DECISION_SLA_MS
+from vera_shared.inbox.wake import COUNTERS
 from vera_shared.timeutil import utc_naive_now
 
-from dashboard.console.inbox import history_scope
+from dashboard.console.inbox import history_scope, limits
+from dashboard.console.inbox.limits import DELIVERY, INPUT, finish, stamp
 from dashboard.console.inbox.policy import Row
 from dashboard.console.inbox.store import RECEIPT
 from dashboard.console.studio_team import repo as store
 from dashboard.console.studio_team import state as st
 
-INPUT = "inbox_job"
-DELIVERY = "inbox_delivery"
 DUE = literal_column("body->>'due'")
 DUE_NOW = literal_column(
     """to_char(statement_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US')"""
@@ -33,13 +35,8 @@ RANK = literal_column("""CASE
 OLDEST_EVERY = 4  # each fourth input is the longest overdue one, so repeats never wait forever
 _by_rank = 0
 LEASE = timedelta(seconds=12)
-# After the quick rechecks. Not longer: an input must not wait for hours once the models answer again.
-SLOW_RECHECK = timedelta(minutes=15)
+# Errors in a row that are repeated within seconds. After them the pauses are those of `limits.RECHECKS`.
 QUICK_FAILURES = 5
-
-
-def stamp(at: datetime) -> str:
-    return at.isoformat(timespec="microseconds")
 
 
 def elapsed(start: datetime, now: datetime) -> int:
@@ -82,6 +79,12 @@ async def ensure_cutover() -> None:
             await st.put("inbox", "recovery", {"since": stamp(utc_naive_now())})
 
 
+async def _responsible(db: AsyncSession, job: Item) -> str | None:
+    """Another executor of the card is a reason to deliver it again."""
+    return await db.scalar(select(Task.responsible).where(
+        Task.room == job.body.get("room"), Task.task_id == job.body.get("task")))
+
+
 async def reserve(kind: str) -> Row | None:
     """Never hold a row lock or a database connection while waiting for a model.
 
@@ -102,11 +105,14 @@ async def reserve(kind: str) -> Row | None:
         if kind == INPUT and job.body.get("tail") and await history_scope.excluded(db, [int(job.id)]):
             finish(job, "manual", manual_review=True)
             return None
-        if kind == INPUT and job.body.get("fence"):
+        if job.body.get("fence"):
             # The lease ran out, so the process died during the attempt. The lease itself was the short pause.
             failures = job.body.get("failures", 0) + 1
             if failures >= QUICK_FAILURES:
-                _slow_down(job, now, failures, "LeaseExpired")
+                if kind == DELIVERY:
+                    limits.fault(job, now, "LeaseExpired", failed_for=await _responsible(db, job))
+                else:
+                    limits.recheck(job, "fallback", now, failures=failures, error="LeaseExpired")
                 return None
             job.body = {**job.body, "failures": failures, "error": "LeaseExpired"}
         job.body = {**job.body, "fence": uuid4().hex, "due": stamp(now + LEASE)}
@@ -145,15 +151,6 @@ async def renew(kind: str, ticket: Row) -> bool:
         return True
 
 
-def finish(item: Item, state: str, *, due: datetime | None = None, **facts: object) -> None:
-    body = {**item.body, **facts, "state": state}
-    body.pop("fence", None)
-    body.pop("due", None)
-    if due:
-        body["due"] = stamp(due)
-    item.body = body
-
-
 def resume_pending(receipt: Row, ticket: Row) -> bool:
     return bool(receipt.get("decision") == "pending" and not receipt.get("task_id")
                 and (ticket.get("rechecks") or ticket.get("manual_retry") or ticket.get("tail")
@@ -179,18 +176,14 @@ async def already_done(ticket: Row, row: Row) -> bool:
 
 
 def finish_input(item: Item, state: str, **facts: object) -> None:
-    """Bounded second chance even if the legacy worker or triage is unavailable."""
+    """Without a decision the input is repeated within `limits`. A decision clears the traces of the errors."""
     if state in {"specialist", "fallback"}:
-        count = item.body.get("rechecks", 0)
-        if count < 2:
-            finish(item, state, due=utc_naive_now() + timedelta(seconds=(60, 300)[count]),
-                   rechecks=count + 1, **facts)
-            return
-        # A slow lane survives persistent handler failures and process restarts.
-        finish(item, state, due=utc_naive_now() + SLOW_RECHECK,
-               rechecks=count + 1, manual_review=True, **facts)
+        if "failures" not in facts:
+            # The pass itself went through, only the decision is missing.
+            item.body = {k: v for k, v in item.body.items() if k not in ("failures", "error")}
+        limits.recheck(item, state, utc_naive_now(), **facts)
         return
-    item.body = {k: v for k, v in item.body.items() if k not in {"manual_review", "error", "failures"}}
+    item.body = {k: v for k, v in item.body.items() if k not in COUNTERS or k == "rechecks"}
     finish(item, state, **facts)
 
 
@@ -201,29 +194,22 @@ async def settle(ident: int, outcome: tuple[str, str]) -> None:
         await st.put(RECEIPT, str(ident), {**receipt, "decision": outcome[0], "reason": outcome[1]})
 
 
-def _slow_down(item: Item, now: datetime, failures: int, error: str) -> None:
-    finish(item, "fallback", failures=failures, error=error, manual_review=True,
-           due=now + SLOW_RECHECK, rechecks=max(2, item.body.get("rechecks", 0)))
-
-
 async def retry(kind: str, ticket: Row, error: Exception) -> None:
     async with get_session() as db:
         item = await held(db, kind, ticket)
         if not item:
             return
-        now = utc_naive_now()
-        failures = item.body.get("failures", 0) + 1
-        if kind == INPUT and failures >= QUICK_FAILURES:
-            _slow_down(item, now, failures, type(error).__name__)
+        now, name = utc_naive_now(), type(error).__name__
+        overdue = elapsed(datetime.fromisoformat(item.body["at"]), now) > DECISION_SLA_MS
+        if kind == DELIVERY:
+            limits.fault(item, now, name, overdue=overdue, failed_for=await _responsible(db, item))
             return
-        finish(
-            item,
-            item.body["state"],
-            due=now + timedelta(seconds=min(failures, 5)),
-            failures=failures,
-            error=type(error).__name__,
-            overdue=elapsed(datetime.fromisoformat(item.body["at"]), now) > DECISION_SLA_MS,
-        )
+        failures = item.body.get("failures", 0) + 1
+        if failures >= QUICK_FAILURES:
+            limits.recheck(item, "fallback", now, failures=failures, error=name)
+            return
+        finish(item, item.body["state"], due=now + timedelta(seconds=exp_backoff(failures, 1)),
+               failures=failures, error=name, overdue=overdue)
 
 
 def first_clock(ticket: Row, previous: Row | None) -> Row:
