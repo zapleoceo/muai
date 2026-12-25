@@ -156,7 +156,7 @@ async def open_and_notify(send: Send, row: VoiceCommandRow, now: datetime,
         task_id = await open_help_task(
             command_id=row.command_id, event_id=row.event_id,
             instruction=instruction, source=row.source, uncertain=uncertain,
-            reference_at=row.created_at, question=question,
+            reference_at=row.created_at, question=question, confidence=row.confidence,
             preliminary="" if uncertain else preliminary_note(prelim))
     except Exception:
         if notice:

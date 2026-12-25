@@ -28,6 +28,7 @@ from vera_shared.voice_help.fact_route import fresh_facts_action
 from vera_shared.voice_help.hold import ask_owner_once
 from vera_shared.voice_help.policy import (
     AGENT,
+    CONFIRM_BELOW,
     DEFAULT_QUESTION,
     DOT_RESULT_NOTE,
     ESCALATE_TO,
@@ -70,9 +71,16 @@ def _route(clean: str) -> str:
     return f"\n{DOT_RESULT_NOTE}" if routes_to_dot(clean) else ""
 
 
-def normal_action(clean: str, *, reference_at: datetime | None = None) -> str:
+def _confidence_note(confidence: float | None) -> str:
+    """Исполнителю: голос признан, но хуже обычного. Без строки он бы об этом не узнал."""
+    if confidence is None or confidence >= CONFIRM_BELOW:
+        return ""
+    return f"\nУверенность, что это голос владельца: {confidence:.2f} (обычно от {CONFIRM_BELOW})."
+
+
+def normal_action(clean: str, *, reference_at: datetime | None = None, confidence: float | None = None) -> str:
     """next_action без удержания: при открытии и когда владелец подтвердил источник."""
-    suffix = f"\n\n{SAFETY_NOTE}{_route(clean)}{fresh_facts_action(clean, reference_at)}"
+    suffix = f"\n\n{SAFETY_NOTE}{_confidence_note(confidence)}{_route(clean)}{fresh_facts_action(clean, reference_at)}"
     budget = min(ACTION_CHARS, NEXT_ACTION_CHARS - len(suffix))
     pointer = "Read the complete original request in this task's opening Room message before acting. Preview:\n"
     if len(clean) <= budget:
@@ -82,13 +90,13 @@ def normal_action(clean: str, *, reference_at: datetime | None = None) -> str:
 
 
 def help_texts(clean: str, *, uncertain: bool, doubts: str,
-               reference_at: datetime | None = None) -> tuple[str, str, str]:
+               reference_at: datetime | None = None, confidence: float | None = None) -> tuple[str, str, str]:
     """→ (заголовок, next_action, тело поста). Без времени: повтор — тот же текст."""
     if not uncertain:
-        action = normal_action(clean, reference_at=reference_at)
+        action = normal_action(clean, reference_at=reference_at, confidence=confidence)
         return (f"Срочно: {clean[:TITLE_CHARS]}", action,
                 f"Срочная просьба владельца голосом: {action}")
-    action = (f"{UNCERTAIN_NOTE}\n{UNCERTAIN_HOLD}\n{SAFETY_NOTE}{_route(clean)}\n"
+    action = (f"{UNCERTAIN_NOTE}\n{UNCERTAIN_HOLD}\n{SAFETY_NOTE}{_confidence_note(confidence)}{_route(clean)}\n"
               f"Сомнения слушателя: {doubts}\n\nУслышано: {clean[:ACTION_CHARS]}"
               )[:NEXT_ACTION_CHARS]
     return f"{UNCERTAIN_TITLE} {clean[:TITLE_CHARS]}", action, action
@@ -98,7 +106,7 @@ async def open_help_task(*, command_id: str, event_id: int | None, instruction: 
                          source: dict[str, Any] | None, uncertain: bool = False,
                          reference_at: datetime | None = None,
                          preliminary: str = "", question: str = "",
-                         ) -> str:
+                         confidence: float | None = None) -> str:
     """→ task_id. Повторный вызов ничего не создаёт и не публикует второй раз.
 
     `preliminary` — `preliminary.preliminary_note`: что владелец уже получил от Веры
@@ -118,7 +126,7 @@ async def open_help_task(*, command_id: str, event_id: int | None, instruction: 
     if event_id is not None:
         refs.insert(0, {"kind": "voice_event", "ref": str(event_id)})
     title, action, body = help_texts(clean, uncertain=uncertain, doubts=doubts,
-                                    reference_at=reference_at)
+                                    reference_at=reference_at, confidence=confidence)
     if in_work_window(src):
         title = f"{UNCERTAIN_TITLE} {NEUTRAL_TITLE}" if uncertain else NEUTRAL_TITLE
         question = question and DEFAULT_QUESTION
