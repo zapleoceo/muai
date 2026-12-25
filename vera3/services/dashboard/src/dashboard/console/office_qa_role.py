@@ -1,7 +1,7 @@
 """ОТК as an engine role: takes submissions with a green CI, asks the model, writes the verdict to the card.
 
 `prepare` and `apply` may repeat and write nothing: the card changes only in `intake` and in `Done.effect`.
-`ROLE` is registered in `dashboard.app` and works with OFFICE_QA_ENGINE=1, or with `task_id@sha` for one submission.
+`ROLE` is registered in `dashboard.background` and works with OFFICE_QA_ENGINE=1, or with `task_id@sha` for one submission.
 """
 from __future__ import annotations
 

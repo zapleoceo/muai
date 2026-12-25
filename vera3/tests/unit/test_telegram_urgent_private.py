@@ -19,7 +19,6 @@ from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow, ProjectMembershipRow
 from vera_shared.db.models_react import TelegramReactLog
 from vera_shared.db.react_context import ChatLine, chat_lines
-from vera_shared.owner_mail import policy
 from vera_shared.telegram_react import urgent
 from vera_shared.timeutil import utc_naive_now
 
@@ -120,7 +119,6 @@ async def test_one_notification_only_to_owner(sqlite_db, live):
 @pytest.mark.asyncio
 async def test_urgent_passes_the_hourly_limit_at_night_but_the_same_words_come_once(sqlite_db, live, monkeypatch):
     monkeypatch.setenv("TELEGRAM_REACT_NOTIFY_PER_HOUR", "0")
-    monkeypatch.setattr(policy, "EVENING", 0)  # night at any hour
     now = datetime(2026, 12, 25, 16, 5)
     monkeypatch.setattr(react_notify, "utc_naive_now", lambda: now)
     rule = await react_rules.set_rule(**urgent.preset())

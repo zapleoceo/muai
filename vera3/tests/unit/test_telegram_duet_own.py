@@ -16,11 +16,10 @@ from vera_shared.db import duet_direct, duet_own, duet_pending
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_duet_pending import DuetPendingSend
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
-from vera_shared.owner_mail import policy
 from vera_shared.timeutil import utc_naive_now
 from vera_shared.voice_help.send_policy import REPEAT_NOTE
 
-pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("owner_awake")]
+pytestmark = pytest.mark.asyncio
 TEXT = "Список <дел>:\n" + "1. проверить & закрыть\n" * 10
 
 
@@ -205,14 +204,11 @@ async def test_message_seen_in_the_chat_is_not_repeated(monkeypatch, sqlite_db):
 
 
 @pytest.mark.parametrize("answer", [False, True])
-async def test_at_night_only_an_answer_to_the_owner_is_delivered(monkeypatch, sqlite_db, answer):
+async def test_message_to_the_owner_is_delivered_at_any_hour_once(monkeypatch, sqlite_db, owner_night, answer):
     async with in_process_apps(monkeypatch) as apps:
         bot = BotDouble()
         await invoke(apps, await _token(apps), "send_prepare", chat_id=OWNER, text=TEXT,
                      **({"reply_to": 5} if answer else {}))
-        monkeypatch.setattr(policy, "EVENING", 0)
         await duet_approval.sync(bot, OWNER)
-        assert len(bot.sent) == answer
-        monkeypatch.setattr(policy, "EVENING", 24)
         await duet_approval.sync(bot, OWNER)
         assert len(bot.sent) == 1

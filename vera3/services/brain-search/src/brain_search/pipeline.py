@@ -23,7 +23,12 @@ from brain_search.lang import content_words
 from brain_search.query_parse import ProjectScope, explicit_title, extract_account_terms
 from brain_search.quoted_query import split_quoted_query
 from brain_search.recency import recency_weight
-from brain_search.retrieval import Candidates, LinkScope, fetch_candidates
+from brain_search.retrieval import (
+    Candidates,
+    LinkScope,
+    fetch_candidates,
+    fill_transcripts,
+)
 from brain_search.rows import Candidate
 from brain_search.scoring import score_candidates
 
@@ -108,5 +113,8 @@ async def search_ranked(
         return found, []
     if is_identifier_only(question, identifiers) and not has_exact_rows(found.rows):
         return found, []
-    return found, score_candidates(found.rows, q_vec, found.acc_words,
-                                   recency=recency_weight(question))[:limit]
+    ranked = score_candidates(found.rows, q_vec, found.acc_words,
+                              recency=recency_weight(question))[:limit]
+    if phrase:
+        ranked = await fill_transcripts(found, ranked, phrase)
+    return found, ranked
