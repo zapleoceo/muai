@@ -23,6 +23,7 @@ BY_CODE = "code"  # запись без правила: перевод межд�
 TRANSFER = "transfer:"  # правило пары: `transfer:<операция>:<операция>`, отмена одной половины снимает обе
 MIGRATION = "139_fin_auto_journal"
 APPLIED, UNDONE, REVOKED = "applied", "undone", "revoked"
+ROLLED_BACK = "rolled_back"  # снято откатом 139 или кодом
 BY_OWNER = f"('{UNDONE}', '{REVOKED}')"  # решения владельца; снятое откатом миграции (`rolled_back`) к ним не относится
 
 
@@ -188,12 +189,31 @@ async def withdraw_rule(s, rule: str, *, other_accounts: bool = False) -> int:
     return len(gone)
 
 
-async def entries(limit: int = 200) -> list[dict]:
-    """Журнал для владельца, свежие сверху. Без 139 пусто."""
+async def release(tx_id: int) -> bool:
+    """Операция оказалась половиной перевода между своими счетами: запись по правилу снимает код, не владелец."""
+    async with get_session() as s:
+        if not await ready(s):
+            return False
+        await _lock_tx(s, tx_id)
+        row = (await s.execute(text(
+            "DELETE FROM fin_explanations WHERE tx_id = :t AND explained_by = :by AND NOT edited_by_owner"
+            " RETURNING rule, explanation"), {"t": tx_id, "by": BY_RULE})).first()
+        if row:
+            await record(s, tx_id, row.rule, ROLLED_BACK, row.explanation)
+        await s.commit()
+    return row is not None
+
+
+async def entries(refs: set[str], limit: int = 200) -> list[dict]:
+    """Журнал для владельца, свежие сверху: только операции счетов нынешнего контура. Без 139 пусто."""
+    if not refs:
+        return []
     async with get_session() as s:
         if not await ready(s):
             return []
         rows = (await s.execute(text(
-            f"SELECT id, tx_id, rule, action, explanation, run_id, at FROM {TABLE} ORDER BY id DESC LIMIT :n")
-            .columns(at=DateTime()), {"n": limit})).all()
+            f"SELECT j.id, j.tx_id, j.rule, j.action, j.explanation, j.run_id, j.at FROM {TABLE} j"
+            " JOIN fin_transactions t ON t.id = j.tx_id JOIN fin_accounts a ON a.id = t.account_id"
+            " WHERE a.provider_ref IN :refs ORDER BY j.id DESC LIMIT :n").bindparams(bindparam("refs", expanding=True))
+            .columns(at=DateTime()), {"n": limit, "refs": sorted(refs)})).all()
     return [dict(r._mapping) for r in rows]

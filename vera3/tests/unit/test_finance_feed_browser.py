@@ -110,7 +110,7 @@ async def test_owner_undoes_and_narrows_what_his_rule_wrote(served, chromium, sq
         entry = history.locator('.fin-entry[data-key="feed:4"]')
         assert "решил код" in await entry.inner_text()
         await entry.locator("summary").first.click()
-        assert await entry.get_by_role("button", name="Правило только для счёта ответа").count() == 0
+        assert await entry.get_by_role("button", name="Отозвать правило").count() == 0
         await entry.get_by_role("button", name="Отменить", exact=True).click()
         assert await left(0) == []
         async with sqlite_db() as s:
@@ -118,5 +118,45 @@ async def test_owner_undoes_and_narrows_what_his_rule_wrote(served, chromium, sq
         assert actions == [(8, "undone"), (7, "revoked"), (4, "undone")]
         assert await browser.no_sideways_scroll(page)
         assert not errors
+    finally:
+        await page.close()
+
+
+@pytest.mark.asyncio
+async def test_owner_widens_and_revokes_the_rule(served, chromium, sqlite_db, monkeypatch):
+    monkeypatch.setenv("FINANCE_FEED", "on")
+    monkeypatch.setenv("FINANCE_EXPLAIN", "on")
+    monkeypatch.setattr(scope, "confirmed_refs", refs)
+    await seed(sqlite_db, ROWS)
+    async with sqlite_db() as s:
+        for statement in (*DDL, *M139):
+            if any(f" {name} " in statement for name in ("fin_explanations", "fin_explain_rules", "fin_auto_journal")):
+                await s.execute(text(statement))
+        await s.execute(text("INSERT INTO fin_explain_rules (id, pattern, explanation, exact, account_id, source_ref, op_type,"
+                             " narrowed) VALUES (5, 'neko', 'Кофе', 1, 1, 'tx:1@a', 'statement', 1)"))
+        await s.execute(text("INSERT INTO fin_explanations (tx_id, status, explanation, explained_by, rule)"
+                             " VALUES (8, 'explained', 'Кофе', 'owner_rule', 'owner_rule:5')"))
+        await s.commit()
+
+    async def rule(page, field, value):
+        for _ in range(100):
+            async with sqlite_db() as s:
+                if (await s.scalar(text(f"SELECT {field} FROM fin_explain_rules"))) == value:
+                    return
+            await page.wait_for_timeout(100)
+        raise AssertionError(field)
+
+    page, errors = await browser.open_console(chromium, served, 375, "#finance")
+    try:
+        entry = page.locator('.fin-entry[data-key="feed:8"]')
+        await rows(page, 6)
+        await entry.locator("summary").first.click()
+        await entry.get_by_role("button", name="Правило для всех своих счетов").click()
+        await rule(page, "narrowed", 0)
+        await entry.get_by_role("button", name="Правило только для счёта ответа").wait_for()
+        await browser.shot(page, "fin-rule-buttons-375")
+        await entry.get_by_role("button", name="Отозвать правило").click()
+        await rule(page, "archived", 1)
+        assert await browser.no_sideways_scroll(page) and not errors
     finally:
         await page.close()

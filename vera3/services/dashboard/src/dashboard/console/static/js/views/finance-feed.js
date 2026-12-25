@@ -45,8 +45,10 @@ export function autoPanel(row, act) {
     finally { root.removeAttribute("aria-busy"); }
   }}, label);
   for (const tx of found) root.append(button("Отменить", "/financier/auto/" + tx.id + "/undo", {}),
-    ...(tx.auto_rule.narrowed ? [] : [button("Правило только для счёта ответа",
-      "/financier/rules/" + tx.auto_rule.id + "/narrow", {narrowed:true})]));
+    ...(tx.auto_rule.id === null ? [] : [
+      button(tx.auto_rule.narrowed ? "Правило для всех своих счетов" : "Правило только для счёта ответа",
+        "/financier/rules/" + tx.auto_rule.id + "/narrow", {narrowed:!tx.auto_rule.narrowed}),
+      button("Отозвать правило", "/financier/rules/" + tx.auto_rule.id + "/revoke", {})]));
   root.append(error);
   return root;
 }

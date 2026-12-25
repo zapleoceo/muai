@@ -14,6 +14,7 @@ from datetime import date, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
+from vera_shared.finance import auto_journal
 from vera_shared.finance.explain_rules import identifies
 from vera_shared.finance.recipient_name import numbered, seller_name
 from vera_shared.inbox.policy import Policy, load_policy
@@ -271,6 +272,11 @@ async def propose(tx: dict[str, Any], found: Assessment) -> int:
     near = found.events if found.vera.get("window") == "operation" else []
     made = await _suggest(tx, found.item, near, found.out["explained"])
     rule = found.rule
+    if found.pair and rule and rule.get("explained_by") == auto_journal.BY_RULE and await auto_journal.release(tx["id"]):
+        # Вторая половина перевода загрузилась позже: записанный текст правила снимается и только предлагается.
+        rule = await deps_plan.rule_explanation(tx)
+        if not isinstance(rule, dict):
+            rule, made = None, made + await _ask_undone(tx)
     # Половину пары, похожей на перевод себе, правило само не объясняет: оно только предлагается, решает владелец.
     if rule and rule.get("source_ref") and not found.pair and await deps_plan.apply_rule(tx["id"], found.refs):
         rule, found.out["auto"] = None, rule["rule_id"]  # записано кодом: прежнее открытое предложение снимается

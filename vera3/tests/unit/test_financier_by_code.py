@@ -69,7 +69,7 @@ async def test_the_only_pair_is_written_for_both_halves(code_db, clock):  # noqa
     assert await _written(1, 2) == ["code", "code"]
     assert (await explain_repo.explanation_of(1))["linked_tx_id"] == 2
     assert await suggestions.open_list() == [] and not calls
-    assert [(r["tx_id"], r["action"]) for r in await auto_journal.entries()] == [(2, "applied"), (1, "applied")]
+    assert [(r["tx_id"], r["action"]) for r in await auto_journal.entries(CTX.refs)] == [(2, "applied"), (1, "applied")]
     shown = (await feed.named(CTX.refs, {1}))[1]
     assert (shown["explained_by"], shown["auto_rule"]) == ("code", {"id": None, "narrowed": True})
 
