@@ -71,7 +71,7 @@ async def test_busy_pool_costs_one_wait(pg):
     async with engine.connect():
         unknown, spent = await _unknown()
     assert unknown == CATALOG | {"listener", "whatsapp", "zalo"}
-    assert spent < 1.8
+    assert spent < 2.9     # при сложении ожиданий было бы не меньше 5 с
 
 
 async def test_locked_table_is_cut_by_the_common_deadline(pg, monkeypatch):

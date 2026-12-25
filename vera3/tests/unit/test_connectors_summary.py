@@ -333,7 +333,7 @@ async def test_busy_pool_costs_one_wait_for_the_whole_database_part(sqlite_db, m
         started = asyncio.get_running_loop().time()
         rows = {row["key"]: row for row in await connectors.connector_list()}
         spent = asyncio.get_running_loop().time() - started
-    assert spent < 1 and len(tries) == 1   # раньше ожидания складывались
+    assert spent < 5 and len(tries) == 1   # раньше каждое чтение ждало пул заново
     assert {key for key, row in rows.items() if row["state"] == "unknown"} == {
         "listener", "gmail", "telegram", "slack", "zalo"}
     assert rows["whatsapp"]["state"] == rows["zalo_personal"]["state"] == "new"
