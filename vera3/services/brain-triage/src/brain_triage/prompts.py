@@ -20,9 +20,8 @@ _PROJECT_ENUM = "|".join(PROJECTS)
 
 # Generic text for the public repository: personalize() puts in the owner's values from the database.
 _TRIAGE_CONTEXT = (
-    "Контекст Димы: Branch Director IT STEP Academy Jakarta (апрель 2026, "
-    "проект itstep), переезд в Индонезию/виза, совладелец бара Veranda во "
-    "Вьетнаме (проект veranda), семья (family)."
+    "Контекст Димы: работа в IT STEP Academy (проект itstep), бар Veranda "
+    "(проект veranda), семья (family)."
 )
 _FAMILY_RULE = "family — семья/родители;"
 _TRIAGE_RULES = (

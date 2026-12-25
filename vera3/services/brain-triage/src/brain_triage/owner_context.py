@@ -1,6 +1,6 @@
-"""The owner's private triage context: names and addresses live in the database, the public code keeps generic text.
+"""The owner's private triage context: family, job and contacts live in the database, the public code keeps generic text.
 
-A missing or broken record never stops triage: it continues with the generic text, and DOT and Duet get a message.
+A missing, broken or unreadable record never stops triage: it continues with the generic text, and DOT and Duet get a message.
 """
 from __future__ import annotations
 
@@ -17,9 +17,11 @@ log = logging.getLogger(__name__)
 
 KEY = ("triage_owner", "context")
 RECIPIENTS = ("dot", "claude-duet")
-_REASON = {"missing": "нет", "broken": "испорчена"}
+_REASON = {"missing": "нет", "broken": "испорчена", "unreadable": "не прочиталась из-за ошибки базы"}
 # Alerts this process has already delivered, so a busy queue does not query the room on every call.
 _told: set[str] = set()
+# Alerts not delivered yet: message key -> text.
+_due: dict[str, str] = {}
 
 
 @dataclass(frozen=True)
@@ -39,27 +41,43 @@ def _parse(body: object) -> OwnerContext:
 
 async def load_owner_context() -> OwnerContext | None:
     """Read on every call, so an edit works without a release. None: use the generic text."""
-    async with get_session() as s:
-        row = await s.get(ConsoleStudioItemRow, KEY)
-    if row is None:
-        await _alert("missing")
-        return None
+    owner, problem = await _read()
+    if problem:
+        _note(problem)
+    await _deliver()
+    return owner
+
+
+async def _read() -> tuple[OwnerContext | None, str]:
     try:
-        return _parse(row.body)
+        async with get_session() as s:
+            row = await s.get(ConsoleStudioItemRow, KEY)
+    except Exception as exc:   # whatever failed, an event must not lose an attempt over optional text
+        log.warning("triage owner context not read: %s", type(exc).__name__)
+        return None, "unreadable"
+    if row is None:
+        return None, "missing"
+    try:
+        return _parse(row.body), ""
     except ValueError:
-        await _alert("broken")
-        return None
+        return None, "broken"
 
 
-async def _alert(state: str) -> None:
-    """One message a day per recipient, whatever the number of replicas and events."""
-    key = f"triage-owner-context:{state}:{utc_naive_now():%Y-%m-%d}"
-    if key in _told:
+def _note(problem: str) -> None:
+    key = f"triage-owner-context:{problem}:{utc_naive_now():%Y-%m-%d}"
+    if key in _told or key in _due:
         return
-    log.warning("triage owner context is %s, using the generic prompt", state)
-    body = (f"Разбор входящих идёт по общему тексту, без личного контекста владельца: запись "
-            f"{'/'.join(KEY)} в console_studio_items {_REASON[state]}. Оценка срочного может быть хуже. "
-            "Как восстановить: vera3/docs/brain.md, «Личный контекст разбора в базе».")
-    posted = [await post_alert(f"{key}:{to}", SENDER, body, recipient=to) for to in RECIPIENTS]
-    if all(posted):
+    log.warning("triage owner context is %s, using the generic prompt", problem)
+    _due[key] = (f"Разбор входящих идёт по общему тексту, без личного контекста владельца: запись "
+                 f"{'/'.join(KEY)} в console_studio_items {_REASON[problem]}. Оценка срочного может быть хуже. "
+                 "Как восстановить: vera3/docs/brain.md, «Личный контекст разбора в базе».")
+
+
+async def _deliver() -> None:
+    """One message a day per problem and recipient. While the database is down it waits for a later call."""
+    for key, body in list(_due.items()):
+        for to in RECIPIENTS:
+            if not await post_alert(f"{key}:{to}", SENDER, body, recipient=to):
+                return
+        _due.pop(key, None)
         _told.add(key)

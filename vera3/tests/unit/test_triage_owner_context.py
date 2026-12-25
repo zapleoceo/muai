@@ -33,6 +33,7 @@ BULK = {"bulk": ["precedence"]}
 def _real_reading(monkeypatch):
     monkeypatch.setattr(triage_calls, "load_owner_context", owner_context.load_owner_context)
     monkeypatch.setattr(owner_context, "_told", set())
+    monkeypatch.setattr(owner_context, "_due", {})
 
 
 def _row(ident: int = 1, source: str = "gmail", metadata: dict | None = None) -> EventRow:
@@ -131,7 +132,41 @@ async def test_an_undelivered_alert_does_not_stop_triage_and_is_tried_again(monk
     monkeypatch.setattr(owner_context, "post_alert", post)
     for _ in range(3):
         assert await owner_context.load_owner_context() is None
-    assert len(calls) == 4
+    assert len(calls) == 3   # one failed, then both recipients
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("sqlite_db")
+async def test_a_database_error_costs_no_attempt_and_is_told_once_the_database_is_back(monkeypatch):
+    await _put(BODY)
+    sent = []
+
+    async def chat(*, messages, **_):
+        sent.append(messages[0]["content"])
+        return '{"importance": 10, "project": "other"}', {}
+
+    async def capability():
+        return "chat:fast"
+
+    def down():
+        raise OSError("connection refused")
+
+    async def undelivered(*_args, **_kwargs):
+        return False
+
+    monkeypatch.setattr(triage_calls, "chat_async", chat)
+    monkeypatch.setattr(triage_calls, "resolve_triage_capability", capability)
+    with monkeypatch.context() as broken:
+        broken.setattr(owner_context, "get_session", down)
+        broken.setattr(owner_context, "post_alert", undelivered)
+        for _ in range(2):
+            assert (await triage_calls.triage_one(_row()))["importance"] == 10
+    assert sent == [prompts.TRIAGE_PROMPT_TEMPLATE] * 2
+    for _ in range(2):
+        assert await owner_context.load_owner_context() == OWNER
+    alerts = await _alerts()
+    assert [a.to_agent for a in alerts] == ["claude-duet", "dot"]
+    assert all("unreadable" in a.message_id for a in alerts)
 
 
 @pytest.mark.asyncio

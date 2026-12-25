@@ -21,16 +21,15 @@ RULE_FILES = (
     "shared/vera_shared/inbox/policy.py",
 )
 ALLOWED = set("""
-Academy Alerts An Any Branch Called Confirmed Deterministic Director Doc Done Duet False Family From Generic
-Gmail Groq House Jakarta Jira Keep Literal Mapping Match Never No None One Open Pattern Policy Portable
-Postgres Prod Project Python Re Read Ready Recognize Rules Same Short Sintegrum Slack Sniffer Stepan System
-Telegram Test The True Trusted Union Use Veranda Without Za Академия Аккаунт Без Брокер Валидация Вера Веранда
+Academy Alerts An Any Called Confirmed Deterministic Doc Done Duet Exception False Family From Generic Gmail
+Groq House Jakarta Jira Keep Literal Mapping Match Never No None One Open Pattern Policy Portable Postgres
+Prod Project Python Re Read Ready Recognize Rules Same Short Sintegrum Slack Sniffer Stepan System Telegram
+Test The True Trusted Union Use Veranda While Without Za Академия Аккаунт Без Брокер Валидация Вера Веранда
 Веру Владелец Всегда Вызывается Вьетнаме Где Действуй Детерминированная Детерминированный Джакарта Джакарте
-Дизайн Дима Димы Для Догадка Должность Если Закрытый Запрет Здесь Значения Имя Индонезию Источники Как
-Канонический Комната Контекст Личные Личный Любой Люди Между Название Назовите Начало Не Обязательны Одно
-Оркестрация Офис Офисе Оценка Папка Передай Побеждает Порог Порядок Почтовый Правила При Проект Пульт Рабочее
-Рабочие Разбор Разговор Репозиторий Ручные Сводим Словарь События Стемы Строка Схема Уточни Хранимые Чистая
-Шаг Это
+Дизайн Дима Димы Для Догадка Должность Если Закрытый Запрет Здесь Значения Имя Источники Как Канонический
+Комната Контекст Личные Личный Любой Люди Между Название Назовите Начало Не Обязательны Одно Оркестрация Офис
+Офисе Оценка Папка Передай Побеждает Порог Порядок Почтовый Правила При Проект Пульт Рабочее Рабочие Разбор
+Разговор Репозиторий Ручные Сводим Словарь События Стемы Строка Схема Уточни Хранимые Чистая Шаг Это
 """.split())
 WORD = re.compile(r"(?<!\w)[A-ZА-ЯЁІЇЄҐ][a-zа-яёіїєґ]+(?!\w)")
 ADDRESS = re.compile(r"[\w.+-]+@\w[\w.-]*")
