@@ -167,7 +167,7 @@ async def unsent(topic: Topic) -> dict[str, int]:
         rows = await db.execute(select(Item.id, body["attempts"].as_integer()).where(
             Item.kind == KIND, body["topic"].as_string() == topic.value,
             body["state"].as_string().in_(_WAITING)))
-        return {key: attempts for key, attempts in rows}
+        return dict(rows.tuples().all())
 
 
 async def drop(key: str, now: datetime, reason: str) -> None:
