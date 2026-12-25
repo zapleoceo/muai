@@ -3,7 +3,13 @@ from datetime import timedelta
 from decimal import Decimal
 
 import pytest
-from dashboard.console.financier import deps, deps_io, deps_ledger, deps_plan, suggestions
+from dashboard.console.financier import (
+    deps,
+    deps_io,
+    deps_ledger,
+    deps_plan,
+    suggestions,
+)
 from financier_support import (
     F5_DDL,
     NOW,
