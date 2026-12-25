@@ -128,10 +128,10 @@ class TestPersonTwin:
 
     @pytest.mark.asyncio
     async def test_namesakes_are_not_suggested(self):
-        await _person("Katerina Kravchenko", [("telegram", "user:1")])
-        await _person("Катерина Кравченко", [("telegram", "user:2")])
-        work = await _person("Kateryna Kravchenko", [("gmail", "kk@itstep.org")])
-        assert await twin_suggest.suggest_person_twin(work, "Kateryna Kravchenko") is None
+        await _person("Katerina Tkachenko", [("telegram", "user:1")])
+        await _person("Катерина Ткаченко", [("telegram", "user:2")])
+        work = await _person("Kateryna Tkachenko", [("gmail", "kt@itstep.org")])
+        assert await twin_suggest.suggest_person_twin(work, "Kateryna Tkachenko") is None
         assert await _suggestions() == []
 
     @pytest.mark.asyncio

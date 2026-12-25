@@ -26,6 +26,15 @@ def test_diminutive_and_translit_fold_to_same_first():
     assert canonical_name_parts("Dima Testov")[0] == "дмитрии"
 
 
+@pytest.mark.parametrize(("name", "first"), [
+    ("Миша", "михаил"), ("Misha", "михаил"), ("Саша", "александр"), ("Sasha", "александр"),
+    ("Мария", "мария"), ("Мари", "мария"), ("Маруся", "мария"), ("Maria", "мария"), ("Mariia", "мария"),
+    ("Mariiya", "мария"), ("Мариа", "мария"),
+])
+def test_sh_and_the_forms_of_maria_fold(name, first):
+    assert canonical_name_parts(name)[0] == first
+
+
 def test_last_name_translit_fold():
     _, last_cyr = canonical_name_parts("Екатерина Иванова")
     _, last_lat = canonical_name_parts("Ekaterina Ivanova")
@@ -478,11 +487,11 @@ def test_split_hubs_disabled_at_100_or_tiny_graph():
 
 
 def test_canonical_soft_sign_translit_surname():
-    """«Aleksandr Maltsev» и «Александр Мальцев» — один канон (мягкий знак
+    """«Aleksandr Koltsov» и «Александр Кольцов» — один канон (мягкий знак
     не передаётся транслитом, фолдим его с обеих сторон)."""
     from vera_shared.graph.identity import canonical_name_parts
-    lat = canonical_name_parts("Aleksandr Maltsev")
-    cyr = canonical_name_parts("Александр Мальцев")
+    lat = canonical_name_parts("Aleksandr Koltsov")
+    cyr = canonical_name_parts("Александр Кольцов")
     assert lat == cyr
     assert lat[0] == "александр"
 

@@ -165,13 +165,10 @@ at night, never appear in any report at all.
   otherwise leave no trace), Sintegrum reminders, Meta ad approvals. Skim
   all of it; skip pure marketing/newsletter noise.
 - **Don't over-trust the known-chats list — it's a floor, not a ceiling.**
-  New chats appear (JAKARTA <> MARKETING HQ TEAM, JAKARTA - PAYMENT IT STEP,
-  Studing Jakarta internal, ITStep Asia 3, Zee, Excel, Сергей @iTStep_Asian,
-  Sergey @Serhii_Shabaldas, Александр/Мальцев, Юлия/Мардар). After the main
-  fetch, list ALL of the day's chats and check every unfamiliar title for
-  itstep relevance (1:1 chats with HQ/team people count) before dismissing
-  it. Known non-itstep: Veranda-set (Старшие и отчеты, Веранда*, Viktoria,
-  Ли), Быть Или, news channels, Ilya (personal).
+  New chats appear. Список чатов и людей лежит в памяти Веры, искать: itstep-report список чатов.
+  After the main fetch, list ALL of the day's chats and check every unfamiliar
+  title for itstep relevance (1:1 chats with HQ/team people count) before
+  dismissing it.
 - **Author truth is `metadata->>'author_role'` (`self`|`counterparty`).**
   In a 1:1 chat, `chat_title` is the COUNTERPARTY's name, never the speaker —
   a `self` line in chat "Nina" is Dima speaking TO Nina, not Nina.
@@ -252,15 +249,9 @@ name is a real finding, not noise.
 - **A chat with only `ДИМА -->` rows means the counterparty stayed silent.**
   Say so ("ответа не было"), never invent their reply or reverse the thread.
 - Filter chats to the itstep-relevant set before reading — the raw dump is
-  dominated by unrelated chats. Known itstep-relevant `chat_title` values so
-  far: `J Branch Internal`, `Дарья`, `Maya`, `citra`, `Vasil CRM`,
-  `Jakarta sales`, `J_ID Target`, `Jakarta: sms report`, `KBB`/`Бага`, `Lisa`,
-  `Mentor Jakarta Branch`, `Vibe Coding Event`. Known noise to exclude:
-  `Старшие и отчеты` (Veranda restaurant finance, not itstep), `Stepan`
-  channel's lead-stage-change spam (`Manager X moved the lead to Y`, high
-  volume, low signal), `ITS | Tech4You` (a different, unrelated project
-  despite the similar name), `Мелентьев` (Veranda/personal — restaurant,
-  hotel, performers), `Maria`/`@ivmari` (Veranda: Grab, кальян, Poster).
+  dominated by unrelated chats. Relevant titles and known noise (Veranda,
+  personal, unrelated projects with similar names, automatic lead-stage
+  messages) are in the same list. Список чатов и людей лежит в памяти Веры, искать: itstep-report список чатов.
 - **A keyword is not project membership.** A chat entered the 2026-07-31
   report because one message said "реклама" and "карта" — but the chat was
   Veranda's. Before pulling an unfamiliar chat into the report, read its

@@ -43,7 +43,7 @@ class TestKeys:
                  ("Вадим Кудрявцев", "Vadim Kudryavtsev"),
                  ("Дмитрий Ефимов", "Dmitriy Yefimov"),
                  ("Юлія Гринь", "Yuliia Hryn"),
-                 ("Tania Troshchylo", "Таня Трощило")]
+                 ("Tania Borshchylo", "Таня Борщило")]
         for a, b in pairs:
             assert name_key(a) == name_key(b), (a, b)
 
@@ -89,8 +89,8 @@ class TestCase1People:
         assert dupe_detect.detect_people(snap)[0]["action"] == "merge"
 
     def test_namesake_telegram_accounts_are_never_merged(self):
-        snap = _snap(_tg(1, "Katerina Kravchenko", 11), _tg(2, "Катерина Кравченко", 12),
-                     _work(3, "Kateryna Kravchenko", "gmail:kk@itstep.org"))
+        snap = _snap(_tg(1, "Katerina Tkachenko", 11), _tg(2, "Катерина Ткаченко", 12),
+                     _work(3, "Kateryna Tkachenko", "gmail:kt@itstep.org"))
         [action] = dupe_detect.detect_people(snap)
         assert action["action"] == "skip" and set(action["ids"]) == {1, 2, 3}
 

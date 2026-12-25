@@ -73,6 +73,8 @@ def test_normalized_name():
 
 def test_same_person_name():
     assert same_person_name("Катя Иванова", "Ekaterina Ivanova") is True
+    assert same_person_name("Миша Иванов", "Misha Ivanov") is True
+    assert same_person_name("Маруся Иванова", "Maria Ivanova") is True
     assert same_person_name("Оля", "Олег") is False
     assert same_person_name("(JIRA)", "Olga") is False
 

@@ -77,7 +77,7 @@ class TestMachineSender:
 
     @pytest.mark.parametrize("meta", [
         {"from": "Ruslan Ivanov <ivanov_r@corp.example>"},
-        {"sender_username": "zapleosoft"},
+        {"sender_username": "owner_account"},
         {"from": ""},
         {},
         None,
