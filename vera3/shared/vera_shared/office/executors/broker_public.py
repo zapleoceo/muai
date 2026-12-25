@@ -23,11 +23,13 @@ def publish_message(task_id: str) -> str:
     return f"office {public_ref(task_id)}"
 
 
-def pull_request_body(task_id: str, notice: str | None = None) -> str:
+def pull_request_body(task_id: str, notice: str | None = None, replaces: int | None = None) -> str:
     """notice is one of the fixed lines of broker_instructions.py, never card or broker text.
 
     The reviewer is not named: the repository may be public, and the release owner
     (broker_release.release_owner) already receives the request in Office."""
     body = (f"Офис: карточка `{public_ref(task_id)}`. Ветку подготовил серверный исполнитель "
             "брокера; нужна проверка перед слиянием.")
+    if replaces is not None:
+        body += f" Это доработка #{replaces}."
     return f"**{notice}.**\n\n{body}" if notice else body

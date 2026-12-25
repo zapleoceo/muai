@@ -12,11 +12,13 @@ from vera_shared.office.executors.broker_config import PROVIDERS
 from vera_shared.office.executors.broker_port import TERMINAL_EVENTS, BrokerEvent
 from vera_shared.office.executors.broker_pr import PullRequest, github_repos
 from vera_shared.office.executors.broker_progress import (
+    BASE_MOVED,
     UNCONFIRMED,
     RunOutcome,
     checkpoint_note,
     publication_line,
 )
+from vera_shared.office.executors.broker_returns import Rework
 from vera_shared.office.executors.broker_usage import add_usage
 
 #: completed — не done: ветка и PR ждут проверки получателем запроса на выпуск, слияние — отдельный шаг
@@ -77,6 +79,7 @@ class ActiveRun:
     cancelled: bool = False
     stop_asked: bool = False
     card: dict[str, Any] | None = None
+    rework: Rework | None = None
     retaken: bool = False
     pick: ModelPick | None = None  # модель новой постановки
     submitter: str | None = None  # чья это постановка, если её доводит другой исполнитель
@@ -99,6 +102,12 @@ class ActiveRun:
         if pub and pub.get("error_class") == UNCONFIRMED and self.branch_state == "confirmed":
             return {**pub, "error_class": None}
         return pub
+
+    @property
+    def base_moved(self) -> bool:
+        """Продолжить ветку прошлого PR не вышло: следующий прогон начнёт с основной ветки."""
+        return BASE_MOVED in (self.outcome and self.outcome.error_class,
+                              (self.published or {}).get("error_class"))
 
     @property
     def may_have_branch(self) -> bool:
@@ -180,4 +189,6 @@ def settled(run: ActiveRun, outcome: RunOutcome) -> tuple[str, str]:
     Ветка, которая есть или может быть на GitHub, ждёт человека: повтор сделал бы вторую."""
     note = checkpoint_note(run.run_id, run.after_seq, outcome)
     status = "blocked" if run.may_have_branch else RELEASE_STATUS.get(outcome.kind, "open")
+    if run.base_moved and outcome.kind == "completed":
+        status = "open"
     return status, with_publication(run, outcome.kind, note)

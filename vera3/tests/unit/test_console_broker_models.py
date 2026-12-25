@@ -5,8 +5,8 @@ import json
 
 import httpx
 import pytest
+from broker_kit import upstream
 from console_kit import client, console_app
-from dashboard.console import broker_management
 
 pytestmark = pytest.mark.asyncio
 BASE = "/console/api/studio/broker/models"
@@ -14,11 +14,6 @@ ADD = {"provider": "gemini", "model": "fixture-model",
        "abilities": {"text": True, "vision": False, "tools": False,
                      "embeddings": False}}
 PROVIDER = {"base_url": "https://llm.example.com/v1", "key_id": 3}
-
-
-def upstream(monkeypatch, handler):
-    monkeypatch.setattr(broker_management, "_client", lambda: httpx.AsyncClient(
-        base_url="https://aib.invalid", transport=httpx.MockTransport(handler)))
 
 
 async def test_routes_keep_verbs_and_bodies(sqlite_db, monkeypatch):
@@ -78,6 +73,9 @@ async def test_key_text_and_bad_names_never_reach_broker(sqlite_db, monkeypatch)
     (409, "The model has not passed a probe yet", 409, "Проверить"),
     (422, "base_url must be the https address", 422, "https://"),
     (422, "something new", 422, "Проверьте поля"),
+    (409, "something else", 409, "уже изменился"),
+    (404, "gone", 404, "не найдена"),
+    (429, "slow down", 429, "занят"),
     (403, "scope", 403, "нет права"),
     (401, "bad key", 503, "недоступен"),
     (500, "internal-fixture-text", 503, "недоступен"),

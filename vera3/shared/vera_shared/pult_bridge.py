@@ -12,6 +12,7 @@ from typing import Any
 
 from vera_shared import flags
 from vera_shared.redact_view import redact_tree
+from vera_shared.room.personal import plain_agent
 
 VIA_MCP: ContextVar[bool] = ContextVar("via_pult_mcp", default=False)
 #: Name of the calling agent. Only the signed envelope sets it, never the request itself. None: the owner's own login.
@@ -24,9 +25,10 @@ WINDOW = 30
 
 
 def permitted(actor: str) -> bool:
-    names = {s.strip() for s in flags.text("PULT_MCP_CLIENTS").split(",")}
+    # An older entry `hub/<agent>` opens the Pult to that agent under its one name.
+    names = {plain_agent(s.strip()) for s in flags.text("PULT_MCP_CLIENTS").split(",")}
     return (isinstance(actor, str) and actor not in {"unknown", "hub"}
-            and re.fullmatch(r"(?:hub/)?[a-zA-Z0-9_.-]{1,64}", actor) is not None
+            and re.fullmatch(r"[a-zA-Z0-9_.-]{1,64}", actor) is not None
             and actor in names)
 
 

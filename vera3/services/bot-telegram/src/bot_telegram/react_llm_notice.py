@@ -1,13 +1,15 @@
-"""Tell the owner at once when a reaction rule starts (or re-scopes) feeding chats to a model.
+"""Tell the owner when a reaction rule starts (or re-scopes) feeding chats to a model.
 
 Nothing is blocked: a rule edit takes effect immediately. The notice is the safeguard against
 an injected instruction quietly turning the model on for every chat.
 """
 from __future__ import annotations
 
-from aiogram import Bot
 from vera_shared.db import react_rules
 from vera_shared.db.react_rules import Rule
+from vera_shared.owner_mail.box import Letter
+from vera_shared.owner_mail.policy import Topic
+from vera_shared.timeutil import utc_naive_now
 
 from bot_telegram.message_style import card
 
@@ -33,7 +35,7 @@ def llm_notice_html(rule: Rule) -> str:
                  "или удалить его."])
 
 
-async def announce(bot: Bot, owner_id: int) -> None:
+async def announce() -> None:
     for rule in await react_rules.llm_notices_due():
-        await bot.send_message(owner_id, llm_notice_html(rule))
-        await react_rules.llm_notice_sent(rule.id)
+        await react_rules.llm_notice_posted(rule.id, Letter(
+            f"react-llm:{rule.id}:{utc_naive_now().isoformat()}", Topic.RULE_CHANGED, llm_notice_html(rule)))

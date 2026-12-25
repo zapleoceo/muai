@@ -4,11 +4,14 @@ The broker pushes `office/<project_key>/run-<id>` with a per-repo deploy key; op
 request needs the GitHub API, so Office does it with its own token file. Without a token or a
 repository mapping the branch stays pushed and the checkpoint names it instead of a PR.
 A lost answer or a 422 may hide a PR that exists, so the open PR is then looked up by branch.
+A rework that continued the branch of the previous PR updated that PR, and no new one is opened. A rework
+that started from the base branch gets a new PR that names the previous one.
 """
 from __future__ import annotations
 
 import logging
 import os
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -97,9 +100,54 @@ async def _create(client: httpx.AsyncClient, repo: str, body: dict[str, Any]) ->
                        else f"github_http_{r.status_code}")
 
 
+def _number(url: str | None, repo: str) -> int | None:
+    found = re.fullmatch(r"https://github\.com/([^/]+/[^/]+)/pull/(\d{1,7})", url or "")
+    return int(found[2]) if found and found[1].casefold() == repo.casefold() else None
+
+
+@dataclass(frozen=True)
+class OwnPull:
+    """A PR whose branch a broker executor pushed. base_sha is where the target branch stood."""
+    open: bool
+    branch: str
+    sha: str
+    base: str
+    base_sha: str
+
+
+async def read_own_pull(client: httpx.AsyncClient, repo: str, project: str, task_id: str,
+                        number: int) -> OwnPull | None:
+    """None: another card, a branch of a person, a live agent or a fork, or GitHub gave no usable answer."""
+    try:
+        r = await client.get(f"{API}/repos/{repo}/pulls/{number}")
+        pull = r.raise_for_status().json()
+        head, base = pull["head"], pull["base"]
+        if ((head["repo"] or {}).get("full_name", "").casefold() != repo.casefold()
+                or not re.fullmatch(rf"office/{re.escape(project)}/run-[1-9]\d{{0,18}}", head["ref"])
+                or public_ref(task_id) not in f"{pull['title']} {pull.get('body') or ''}"):
+            return None
+        return OwnPull(pull["state"] == "open", head["ref"], head["sha"], base["ref"], base["sha"])
+    except (httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        log.warning("office PR #%s not read: %s", number, type(exc).__name__)
+        return None
+
+
+async def previous_pull(project: str, task_id: str, url: str | None, *,
+                        transport: httpx.AsyncBaseTransport | None = None) -> OwnPull | None:
+    """The PR a card handed in earlier, read now."""
+    repo, token = github_repos().get(project), _token()
+    number = _number(url, repo) if repo else None
+    if repo is None or token is None or number is None:
+        return None
+    async with httpx.AsyncClient(timeout=TIMEOUT_S, transport=transport, headers=github_headers(token),
+                                 follow_redirects=False) as client:
+        return await read_own_pull(client, repo, project, task_id, number)
+
+
 async def open_pull_request(published: dict, base_branch: str, task_id: str,
-                            *, transport: httpx.AsyncBaseTransport | None = None) -> PullRequest:
-    """Failures become a reason for the checkpoint; the token and API text are never logged."""
+                            replaces: str | None = None, *, transport: httpx.AsyncBaseTransport | None = None) -> PullRequest:
+    """Failures become a reason for the checkpoint; the token and API text are never logged.
+    A run that pushed to the branch of `replaces` has its PR already, unless it was closed meanwhile."""
     branch = published.get("branch")
     repo = github_repos().get(str(published.get("project_key") or ""))
     token = _token()
@@ -109,16 +157,23 @@ async def open_pull_request(published: dict, base_branch: str, task_id: str,
         return PullRequest(None, "repo_unmapped", UNCHECKED)
     if token is None:
         return PullRequest(None, "token_missing", UNCHECKED)
+    old = _number(replaces, repo)
     pr = PullRequest(None, "github_unavailable")
     notice: str | None = UNCHECKED
     try:
         async with httpx.AsyncClient(timeout=TIMEOUT_S, transport=transport,
                                      headers=github_headers(token),
                                      follow_redirects=False) as client:
+            project = str(published["project_key"])
+            past = await read_own_pull(client, repo, project, task_id, old) if old is not None else None
+            if past is not None and past.branch == branch:   # the whole PR is reviewed, not one commit
+                published, base_branch = {**published, "base_sha": past.base_sha}, past.base
             notice = await review_notice(client, f"{API}/repos/{repo}", published)
+            if past is not None and past.branch == branch and past.open:
+                return PullRequest(replaces, notice=notice)
             pr = await _create(client, repo, {
                 "title": publish_message(task_id), "head": branch, "base": base_branch,
-                "body": pull_request_body(task_id, notice), "draft": False})
+                "body": pull_request_body(task_id, notice, old), "draft": False})
             if pr.url is None and pr.reason in LOOKUP_REASONS:
                 pr = PullRequest(await _find_open(client, repo, str(branch)), pr.reason)
     except (httpx.HTTPError, httpx.InvalidURL, ValueError) as exc:

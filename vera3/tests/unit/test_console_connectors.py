@@ -6,7 +6,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from console_kit import BASE, client, console_app
 from dashboard import auth, source_actions
-from dashboard.console import agent_connectors, connectors
+from dashboard.console import agent_connectors, connectors, connectors_repo
 from dashboard.console.inbox import sources
 from dashboard.console.studio_team.sources import inputs
 from dashboard.source_registry import BY_KEY, resolve_source
@@ -104,15 +104,15 @@ async def test_signal_and_failure_isolation(sqlite_db, monkeypatch):
     async def signal(*_args):
         return data
 
-    original = connectors._summary
+    original = connectors_repo.catalog_summary
 
-    async def broken(key):
+    async def broken(db, key):
         if key == "slack":
             raise RuntimeError(PRIVATE)
-        return await original(key)
+        return await original(db, key)
 
     monkeypatch.setattr(sources.st, "find", signal)
-    monkeypatch.setattr(connectors, "_summary", broken)
+    monkeypatch.setattr(connectors_repo, "catalog_summary", broken)
     async with client(console_app()) as c:
         rows = await _rows(c)
         assert rows["slack"]["state"] == "unknown" and not rows["slack"]["connect"]
