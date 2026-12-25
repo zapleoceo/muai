@@ -11,7 +11,7 @@ import json
 import logging
 import urllib.error
 import urllib.request
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 
 from vera_listener.config import Config
 from vera_listener.outbox import Outbox, read_payload
@@ -31,10 +31,19 @@ Proof = Callable[[bytes], dict[str, str]]
 USER_AGENT = "vera-listener/1.0 (+https://dima.veranda.my)"
 
 
-def post_json(url: str, secret: str, payload: dict, *,
+#: Заголовок доступа (`Config.gateway_auth`) или, по-старому, строка общего секрета.
+Auth = str | Mapping[str, str]
+
+
+def auth_headers(auth: Auth) -> dict[str, str]:
+    """Строка — прежний X-Internal-Secret; словарь — готовый заголовок доступа."""
+    return {"X-Internal-Secret": auth} if isinstance(auth, str) else dict(auth)
+
+
+def post_json(url: str, auth: Auth, payload: dict, *,
               proof: Proof | None = None) -> tuple[bool, bool, str]:
     """→ (успех, годное ли тело, пояснение). Общая для сессий и поручений."""
-    ok, retryable, info, _body = post_json_body(url, secret, payload, proof=proof)
+    ok, retryable, info, _body = post_json_body(url, auth, payload, proof=proof)
     return ok, retryable, info
 
 
@@ -52,15 +61,19 @@ def still_pending(body: str) -> bool:
     return bool(reply.get("accepted")) and not reply.get("event_id")         and not reply.get("deduped")
 
 
-def post_json_body(url: str, secret: str,
+def post_json_body(url: str, auth: Auth,
                    payload: dict, *,
                    proof: Proof | None = None) -> tuple[bool, bool, str, str]:
-    """Как `post_json`, плюс тело успешного ответа."""
+    """Как `post_json`, плюс тело успешного ответа.
+
+    401/403 — не негодное тело, а ключ (сменили, или ключ на ноутбуке задали
+    раньше, чем на сервере): файл ждёт, а не уезжает в failed/.
+    """
     data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
     request = urllib.request.Request(
         url, data=data, method="POST",
         headers={"Content-Type": "application/json",
-                 "X-Internal-Secret": secret,
+                 **auth_headers(auth),
                  "User-Agent": USER_AGENT,
                  **(proof(data) if proof else {})},
     )
@@ -70,7 +83,7 @@ def post_json_body(url: str, secret: str,
             return (200 <= response.status < 300, True, f"HTTP {response.status}", body)
     except urllib.error.HTTPError as e:
         body = e.read().decode("utf-8", errors="ignore")[:200]
-        poison = 400 <= e.code < 500 and e.code not in (408, 429)
+        poison = 400 <= e.code < 500 and e.code not in (401, 403, 408, 429)
         return (False, not poison, f"HTTP {e.code}: {body}", body)
     except OSError as e:
         return (False, True, f"{type(e).__name__}: {e}", "")
@@ -114,7 +127,7 @@ class Sender:
         Иначе падение фоновой свёртки на сервере теряло бы сессию.
         """
         ok, retryable, info, body = post_json_body(
-            self.endpoint, self.config.internal_secret, payload)
+            self.endpoint, self.config.gateway_auth, payload)
         if ok and still_pending(body):
             return (False, True, f"{info} accepted — шлюз ещё обрабатывает")
         return (ok, retryable, info)

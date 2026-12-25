@@ -38,12 +38,20 @@ cd muai\vera-listener
 После установки эта папка не нужна для работы — только для переустановки
 или обновления, можно оставить как есть.
 
-### 3. Секрет — INTERNAL_SECRET
+### 3. Ключ — VERA_LISTENER_TOKEN (или прежний INTERNAL_SECRET)
 
-Слушатель авторизуется на сервере тем же секретом, что и остальные части
-Веры. Значение — на сервере, `hetzner-root:/var/www/vera3/infra/.env`,
-переменная `INTERNAL_SECRET`. Спроси его у владельца, если доступа к серверу
-нет — вписывать наугад бессмысленно, сервер просто откажет.
+У слушателя свой узкий ключ: `VERA_LISTENER_TOKEN` в `~\.vera\listener.env`,
+на сервере то же значение — `VOICE_LISTENER_TOKEN` в
+`hetzner-root:/var/www/vera3/infra/.env`. Он открывает только адреса
+слушателя (сессии, поручения, клип, присутствие), а не весь шлюз. Задан —
+`INTERNAL_SECRET` слушателю не нужен и не отправляется.
+
+Пока ключа нет, слушатель входит прежним общим секретом `INTERNAL_SECRET`
+(тот же файл на сервере) — так работают установки до 25.12.2026, и
+обновление само ничего в них не меняет. Значения спроси у владельца, если
+доступа к серверу нет — вписывать наугад бессмысленно, сервер просто откажет
+(сессии и поручения при этом ждут в очереди, а не теряются). Подробно —
+`vera3/docs/listener.md`, «Ключ слушателя».
 
 ### 4. Установка
 
@@ -64,7 +72,7 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1
 кэшируется.
 
 Установщик создаст `~\.vera\listener.env` с шаблоном и остановится с
-просьбой заполнить `INTERNAL_SECRET` — впиши значение из шага 3 и запусти
+просьбой заполнить `VERA_LISTENER_TOKEN` (или `INTERNAL_SECRET`) — впиши значение из шага 3 и запусти
 `install.ps1` ещё раз.
 
 ### 5. Проверка
@@ -182,8 +190,8 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1 -Uninstall
   в само поручение добавляется поле `audio` (`format`, `bytes`,
   `duration_ms`, `sha256`, `lead_ms`, `tail_ms`).
 - После 200 на поручение клип уходит `PUT /v1/voice/command/<id>/audio`
-  (`audio/wav`, `Authorization: Bearer <VERA_LISTENER_AUDIO_TOKEN>`) и
-  удаляется с диска. Это отдельный токен слушателя, не `INTERNAL_SECRET`
+  (`audio/wav`, `Authorization: Bearer <VERA_LISTENER_AUDIO_TOKEN>`, а без
+  неё — `VERA_LISTENER_TOKEN`) и удаляется с диска. Это отдельный токен слушателя, не `INTERNAL_SECRET`
   (на сервере — `VOICE_LISTENER_TOKEN` в `infra/.env`) и вписывается в `~\.vera\listener.env`. 401/404/503, 5xx и сбой
   сети — повтор с той же паузой, что у поручений (2 → 60 с);
   400/409/410/413/422 — клип перемещается в `queue/commands-failed/`.
@@ -195,7 +203,7 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1 -Uninstall
 - Переспрос без поручения (`reprompt`) уходит без аудио.
 - Не собрался клип (пустое кольцо, ошибка нарезки или записи) — поручение
   уходит как раньше, без поля `audio`, в логе WARNING.
-- `VERA_LISTENER_AUDIO_TOKEN` не задан — клип не режется и не объявляется
+- Ни `VERA_LISTENER_AUDIO_TOKEN`, ни `VERA_LISTENER_TOKEN` не заданы — клип не режется и не объявляется
   вовсе: кольцо микрофона не заводится, поручение уходит без поля `audio`, в
   логе один раз INFO при старте.
 - `VERA_VOICE_COMMANDS=0` выключает поручения вместе с клипами.

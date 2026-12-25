@@ -12,7 +12,9 @@
 сохранялась вовсе и оставалась только на ноутбуке.
 
 Так же решается вопрос ключей: брокерский ключ живёт на сервере, ноутбуку он
-не нужен — тот шлёт только текст под X-Internal-Secret.
+не нужен — тот шлёт только текст под своим ключом слушателя
+(`Authorization: Bearer`, `gateway.auth.check_listener_key`) или, пока ключ на
+ноутбуке не задан, под прежним X-Internal-Secret.
 
 Осмысление — `voice_distill`: длинная расшифровка сворачивается по окнам, а не
 обрезается. Встреча длиннее предохранителя приходит частями с общим
@@ -22,7 +24,7 @@ from __future__ import annotations
 
 import logging
 from datetime import datetime, timezone
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Header, HTTPException, Request
 from pydantic import BaseModel, Field
@@ -34,7 +36,7 @@ from vera_shared.db.models_console import ConsoleStudioItemRow
 from vera_shared.graph.voice_names import load_voice_names
 from vera_shared.text_chunks import clip_content, clip_transcript
 
-from gateway.auth import check_internal_secret
+from gateway.auth import check_internal_secret, check_listener_key
 from gateway.voice_distill import distill
 from gateway.voice_intake import (
     find_voice_event,
@@ -153,9 +155,14 @@ def body_text(d: dict, app: str | None, title: str | None) -> str:
 
 
 @router.post("/v1/voice/status", status_code=204)
-async def listener_presence(request: Request, x_internal_secret: str | None = Header(default=None)) -> None:
+async def listener_presence(
+    request: Request,
+    x_internal_secret: str | None = Header(default=None),
+    authorization: Annotated[str | None, Header()] = None,
+) -> None:
     """One server timestamp for all unpaired clients. Never provision a device or voice event."""
-    check_internal_secret(x_internal_secret)
+    if not check_listener_key(authorization):
+        check_internal_secret(x_internal_secret)
     if await request.body():
         raise HTTPException(400, "Expected an empty status request")
     body = {"seen": datetime.now(timezone.utc).isoformat()}
@@ -168,8 +175,10 @@ async def listener_presence(request: Request, x_internal_secret: str | None = He
 async def ingest_voice_session(
     body: VoiceSession,
     x_internal_secret: str | None = Header(default=None),
+    authorization: Annotated[str | None, Header()] = None,
 ) -> VoiceSessionResult:
-    check_internal_secret(x_internal_secret)
+    if not check_listener_key(authorization):
+        check_internal_secret(x_internal_secret)
 
     # Дедуп ДО свёртки: она идёт дольше таймаута слушателя, и проверка после
     # неё превращала каждый ретрай в новую обработку той же сессии.

@@ -90,6 +90,8 @@ def tooltip(snap: dict) -> str:
              f"последняя отправка: {_human(snap['since_sent_s'])}"]
     if snap["dropped"]:
         lines.append(f"отсеяно как «не разговор»: {snap['dropped']}")
+    for problem in snap.get("problems") or ():
+        lines.append(f"внимание: {problem}")
     if snap["last_error"]:
         lines.append(f"последняя ошибка: {snap['last_error'][:80]}")
     return "\n".join(lines)
@@ -143,8 +145,14 @@ def run(status: Status, *, log_file: Path, queue_dir: Path,
         if cursor is not None:
             cursor.set_enabled(False)
 
+    def _problem_text(_item=None) -> str:
+        # Подсказка Windows обрезается на 128 знаках, пункт меню — нет.
+        return "внимание: " + "; ".join(status.snapshot()["problems"])
+
     icon.menu = pystray.Menu(
         pystray.MenuItem(_status_text, None, enabled=False),
+        pystray.MenuItem(_problem_text, None, enabled=False,
+                         visible=lambda _item: bool(status.snapshot()["problems"])),
         *screen_items,
         pystray.Menu.SEPARATOR,
         pystray.MenuItem("Пауза", pystray.Menu(*[

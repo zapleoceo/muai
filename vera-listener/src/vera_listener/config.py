@@ -65,10 +65,16 @@ def _split_keep_case(value: str) -> tuple[str, ...]:
 @dataclass(frozen=True)
 class Config:
     gateway_url: str = "https://dima.veranda.my"
-    internal_secret: str = ""
-    #: Свой токен слушателя для PUT клипа поручения (`Authorization: Bearer`);
-    #: на сервере это VOICE_LISTENER_TOKEN. Пусто — клипы не режутся вовсе.
-    audio_token: str = ""
+    #: Общий внутренний секрет сервера. Нужен, только пока не задан `listener_token`.
+    #: `repr=False` здесь и ниже: конфиг в журнале не должен нести ключи.
+    internal_secret: str = field(default="", repr=False)
+    #: Узкий ключ слушателя (`VERA_LISTENER_TOKEN`; на сервере VOICE_LISTENER_TOKEN):
+    #: открывает только адреса слушателя. Задан — общий секрет не отправляется вовсе.
+    listener_token: str = field(default="", repr=False)
+    #: Токен для PUT клипа поручения (`Authorization: Bearer`). Прежняя
+    #: VERA_LISTENER_AUDIO_TOKEN; не задана — берётся `listener_token`. Пусто —
+    #: клипы не режутся вовсе.
+    audio_token: str = field(default="", repr=False)
     root: Path = DEFAULT_ROOT
     #: Модель под OpenVINO — уже сконвертированная, качается один раз.
     #: turbo вместо small: на нейропроцессоре она в 2.3 раза быстрее
@@ -134,6 +140,15 @@ class Config:
     voice_commands: bool = True
 
     @property
+    def gateway_auth(self) -> dict[str, str]:
+        """Заголовок доступа к шлюзу: свой ключ, а без него — прежний общий секрет."""
+        if self.listener_token:
+            return {"Authorization": f"Bearer {self.listener_token}"}
+        if self.internal_secret:
+            return {"X-Internal-Secret": self.internal_secret}
+        return {}
+
+    @property
     def queue_dir(self) -> Path:
         return self.root / "queue"
 
@@ -194,10 +209,12 @@ def load_config() -> Config:
         return get(key, "1" if default else "0").strip().lower() not in (
             "0", "false", "no", "off")
 
+    listener_token = get("VERA_LISTENER_TOKEN", "").strip()
     return Config(
         gateway_url=get("VERA_GATEWAY_URL", Config.gateway_url).rstrip("/"),
         internal_secret=get("INTERNAL_SECRET", ""),
-        audio_token=get("VERA_LISTENER_AUDIO_TOKEN", "").strip(),
+        listener_token=listener_token,
+        audio_token=get("VERA_LISTENER_AUDIO_TOKEN", "").strip() or listener_token,
         root=Path(get("VERA_LISTENER_ROOT", str(DEFAULT_ROOT))),
         model_id=get("VERA_MODEL_ID", Config.model_id),
         stt_device=get("VERA_STT_DEVICE", Config.stt_device),
