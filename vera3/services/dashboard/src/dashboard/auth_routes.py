@@ -39,7 +39,7 @@ router = APIRouter()
 log = logging.getLogger(__name__)
 
 
-def _set_session_cookie(resp: Response, login_at: int) -> None:
+def _set_session_cookie(resp: Response, login_at: int | None = None) -> None:
     cookie, ttl = issue_session(login_at)
     resp.set_cookie(
         COOKIE_NAME, cookie,

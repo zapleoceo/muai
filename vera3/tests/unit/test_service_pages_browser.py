@@ -136,7 +136,7 @@ async def test_login_and_signed_out_pages(dashboard, chromium, width):
     await tab.looks_right(f"login-{width}", 200, response)
     response = await tab.page.goto(dashboard + "/api/tg_login?id=1&hash=0")
     await tab.looks_right(f"login-refused-{width}", 403, response)
-    await tab.page.get_by_role("link", name="вернуться").click()
+    await tab.page.get_by_role("button", name="Войти ещё раз").click()
     await tab.page.wait_for_url(dashboard + "/login")
     response = await tab.page.goto(dashboard + "/sources/slack/connect")
     await tab.page.get_by_role("link", name="Продолжить").wait_for()
