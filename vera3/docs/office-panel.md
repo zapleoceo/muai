@@ -155,7 +155,7 @@
    uvicorn, nginx и Cloudflare. Страница `callback_page` (`console_callback_page`,
    `static/js/callback.js`) стирает фрагмент и отправляет код телом `POST`.
 4. `console_callback` (тело `CodeBody`) требует ту же страницу (same-origin), тот же nonce и строгий
-   формат и время claims (`code_matches`; мусор — 4xx), затем **гасит код**:
+   формат и время claims (`code_login`; мусор — 4xx), затем **гасит код**:
    `redeem` вставляет sha256 кода в `console_sso_redemptions` (миграция 072,
    `ConsoleSsoRedemptionRow`). Первичный ключ пропускает только первое предъявление,
    в том числе из параллельных запросов и после перезапуска. Нет таблицы — 503, входа нет.
@@ -192,7 +192,7 @@
 ### Вход прямо на my.zapleo.com (`CONSOLE_LOGIN_HOSTS`)
 
 Код: `console/direct_login.py` (`login_hosts`, `is_direct_host`, `widget_page`, ручки
-`console_tg_login`, `console_dashboard_login`; на дашборде `dashboard_sso`, `dashboard_code_ok`). Пока
+`console_tg_login`, `console_dashboard_login`; на дашборде `dashboard_sso`, `dashboard_code_login`). Пока
 `CONSOLE_LOGIN_HOSTS` пуст, работает вход через дашборд (выше). Со значением `my.zapleo.com`:
 
 - `/login` на этом хосте (`/console/login`) отдаёт страницу с виджетом бота

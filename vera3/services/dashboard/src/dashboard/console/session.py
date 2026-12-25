@@ -28,7 +28,7 @@ MAX_TTL_S = 7 * 24 * 3600
 ROTATE_AFTER_S = 3600
 CLOCK_SKEW_S = 5
 _STATE = re.compile(r"[0-9a-f]{64}")
-_CODE = re.compile(r"sso:([0-9]{1,20}):([0-9a-f]{64}):([0-9]{10})")
+_CODE = re.compile(r"sso:([0-9]{1,20}):([0-9a-f]{64}):([0-9]{10}):([0-9a-f]{64})")
 # sid — у каждого входа свой: по нему выход отзывает именно этот вход. Куки без sid (до 081)
 # не принимаются: после выката все старые входы завершаются, вход один раз заново.
 _SESSION = re.compile(r"console:([0-9]{1,20}):([0-9a-f]{32}):([0-9]{10}):([0-9]{10})")
@@ -50,18 +50,20 @@ def is_state(value: str) -> bool:
     return _STATE.fullmatch(value) is not None
 
 
-def issue_code(state: str) -> str:
-    return sign(f"sso:{OWNER_ID}:{state}:{closed_sessions.login_time()}")
+def issue_code(state: str, login: str) -> str:
+    """login — ключ входа дашборда, который выдал код: после его закрытия код не принимается."""
+    return sign(f"sso:{OWNER_ID}:{state}:{closed_sessions.login_time()}:{login}")
 
 
-def code_matches(code: str, nonce: str) -> bool:
+def code_login(code: str, nonce: str) -> tuple[str, int] | None:
+    """(ключ входа, выдавшего код, время кода) или None; закрытие проверяет `closed_sessions.open_now`."""
     claims = _CODE.fullmatch(read_signed(code) or "")
     if claims is None or claims[1] != str(OWNER_ID):
-        return False
-    if closed_sessions.issued_before_close_all(int(claims[3])):
-        return False
+        return None
     age = time.time() - int(claims[3])
-    return claims[2] == state_of(nonce) and -CLOCK_SKEW_S <= age <= CODE_TTL_S
+    if claims[2] != state_of(nonce) or not -CLOCK_SKEW_S <= age <= CODE_TTL_S:
+        return None
+    return claims[4], int(claims[3])
 
 
 def set_session(response: Response, login_at: int | None = None, sid: str | None = None) -> None:
@@ -72,7 +74,7 @@ def set_session(response: Response, login_at: int | None = None, sid: str | None
                         secure=True, samesite="lax", path="/")
 
 
-def _key(sid: str) -> str:
+def login_key(sid: str) -> str:
     return closed_sessions.key_of(f"console:{sid}")
 
 
@@ -102,7 +104,7 @@ async def active_session(token: str | None) -> tuple[str, int, int] | None:
     if claims is None:
         return None
     sid, login_at, _ = claims
-    key = _key(sid)
+    key = login_key(sid)
     await closed_sessions.refresh(key, login_at, sid)
     return None if closed_sessions.is_closed(key, login_at) else claims
 
@@ -111,7 +113,7 @@ async def revoke(token: str | None) -> None:
     """Выход: закрыть этот вход; повтор и параллельный выход — без ошибки."""
     claims = _claims(token)
     if claims is not None:
-        await closed_sessions.close(_key(claims[0]))
+        await closed_sessions.close(login_key(claims[0]), claims[0])
 
 
 async def require_console(request: Request, response: Response) -> None:

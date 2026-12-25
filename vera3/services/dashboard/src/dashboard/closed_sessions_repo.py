@@ -17,7 +17,7 @@ KEEP = timedelta(days=31)  # дольше самого долгого входа
 async def find(key: str, console_sid: str = "") -> tuple[bool, datetime | None]:
     """(закрыт ли этот вход, время последнего «Выйти везде») одним запросом.
 
-    console_sid ищется и в прежней таблице 081: там выходы, записанные до миграции 145."""
+    console_sid ищется и в прежней таблице 081: там выходы, записанные до миграции 146."""
     query = select(ClosedSessionRow.session_sha256, ClosedSessionRow.closed_at).where(
         ClosedSessionRow.session_sha256.in_([key, ALL]))
     if console_sid:
@@ -28,8 +28,10 @@ async def find(key: str, console_sid: str = "") -> tuple[bool, datetime | None]:
     return bool(found.keys() - {ALL}), found.get(ALL)
 
 
-async def revoke(key: str, at: datetime | None = None) -> None:
-    """Повторный и параллельный выход безопасны. Заодно убираются записи старше KEEP."""
+async def revoke(key: str, at: datetime | None = None, console_sid: str = "") -> None:
+    """Повторный и параллельный выход безопасны. Заодно убираются записи старше KEEP.
+
+    console_sid пишется и в прежнюю таблицу 081: её читает прошлая версия кода после отката."""
     now = utc_naive_now()
     async with get_session() as s:
         await s.execute(delete(ClosedSessionRow).where(ClosedSessionRow.closed_at < now - KEEP))
@@ -37,4 +39,8 @@ async def revoke(key: str, at: datetime | None = None) -> None:
         row = insert(ClosedSessionRow).values(session_sha256=key, closed_at=at or now)
         await s.execute(row.on_conflict_do_update(
             index_elements=["session_sha256"], set_={"closed_at": row.excluded.closed_at}))
+        if console_sid:
+            await s.execute(delete(ConsoleRevokedSessionRow).where(ConsoleRevokedSessionRow.revoked_at < now - KEEP))
+            await s.execute(insert(ConsoleRevokedSessionRow).values(sid=console_sid, revoked_at=now)
+                            .on_conflict_do_nothing(index_elements=["sid"]))
         await s.commit()

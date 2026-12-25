@@ -1,4 +1,4 @@
-"""PostgreSQL: миграция 145. Накат, повтор, закрытие из двух пулов сразу, откат и снова накат."""
+"""PostgreSQL: миграция 146. Накат, повтор, закрытие из двух пулов сразу, откат и снова накат."""
 from __future__ import annotations
 
 import asyncio
@@ -13,8 +13,8 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from test_finance_tables_pg import _sql, _test_url
 from vera_shared.timeutil import utc_naive_now
 
-UP = "145_closed_sessions.sql"
-DOWN = "rollback/145_closed_sessions.down.sql"
+UP = "146_closed_sessions.sql"
+DOWN = "rollback/146_closed_sessions.down.sql"
 SID = "a" * 32
 
 
@@ -44,12 +44,13 @@ async def test_closed_sessions_table_from_the_migration(monkeypatch):
         await asyncio.gather(*(repo.revoke("one") for _ in range(10)), *(repo.revoke(repo.ALL, now) for _ in range(5)))
         await admin.execute(_sql(UP))  # повтор ничего не стирает
         assert await repo.find("one") == (True, now) and await repo.find("two", SID) == (False, now)
-        await admin.execute("INSERT INTO console_revoked_sessions (sid) VALUES ($1)", SID)
+        await asyncio.gather(*(repo.revoke("three", None, SID) for _ in range(5)))
+        assert await admin.fetchval("SELECT count(*) FROM console_revoked_sessions") == 1
         assert (await repo.find("two", SID))[0] is True
-        assert await admin.fetchval("SELECT count(*) FROM closed_sessions") == 2
+        assert await admin.fetchval("SELECT count(*) FROM closed_sessions") == 3
 
         await admin.execute("CREATE TABLE schema_migrations (version TEXT PRIMARY KEY)")
-        await admin.execute("INSERT INTO schema_migrations VALUES ('145_closed_sessions')")
+        await admin.execute("INSERT INTO schema_migrations VALUES ('146_closed_sessions')")
         await admin.execute(_sql(DOWN))
         assert await admin.fetchval("SELECT to_regclass('closed_sessions')") is None
         assert await admin.fetchval("SELECT count(*) FROM schema_migrations") == 0

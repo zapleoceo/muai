@@ -33,11 +33,7 @@ def key_of(number: str) -> str:
 
 
 def is_closed(key: str, login_at: int) -> bool:
-    return key in _closed or issued_before_close_all(login_at)
-
-
-def issued_before_close_all(at: int) -> bool:
-    return at <= _closed_before
+    return key in _closed or login_at <= _closed_before
 
 
 def unique_login_time() -> int:
@@ -52,49 +48,64 @@ def login_time() -> int:
     return max(int(time.time()), _closed_before + 1)
 
 
+async def _ask(key: str, console_sid: str = "") -> None:
+    """Прочитать из базы закрытие этого входа и время «Выйти везде»."""
+    global _closed_before
+    try:
+        async with asyncio.timeout(CHECK_TIMEOUT_S):
+            closed, before = await repo.find(key, console_sid)
+    except (SQLAlchemyError, OSError) as error:
+        raise SessionCheckUnavailable(type(error).__name__) from error
+    if before is not None:
+        _closed_before = max(_closed_before, int(before.replace(tzinfo=UTC).timestamp()))
+    if closed:
+        _closed.add(key)
+
+
 async def refresh(key: str, login_at: int, console_sid: str = "") -> None:
     """Сверить вход с базой не чаще раза в CACHE_S. Сбой базы оставляет в силе прошлый ответ."""
-    global _closed_before
     if is_closed(key, login_at):
         return
     checked = _open.get(key)
     if checked is not None and time.monotonic() - checked < CACHE_S:
         return
     try:
-        async with asyncio.timeout(CHECK_TIMEOUT_S):
-            closed, before = await repo.find(key, console_sid)
-    except (SQLAlchemyError, OSError) as error:
+        await _ask(key, console_sid)
+    except SessionCheckUnavailable as error:
         if checked is None:
-            raise SessionCheckUnavailable(type(error).__name__) from error
-        log.warning("session check failed, last answer kept: %s", type(error).__name__)
-    else:
-        if before is not None:
-            _closed_before = max(_closed_before, int(before.replace(tzinfo=UTC).timestamp()))
-        if closed:
-            _closed.add(key)
+            raise
+        log.warning("session check failed, last answer kept: %s", error)
     _open[key] = time.monotonic()
 
 
-async def close(key: str) -> None:
+async def open_now(key: str, issued: int) -> bool:
+    """Перед выдачей нового входа: всегда вопрос к базе, без кэша; сбой — SessionCheckUnavailable.
+
+    key — вход, который выдал код; у подписи Telegram его нет (пустая строка), важно только время."""
+    await _ask(key)
+    return not is_closed(key, issued)
+
+
+async def close(key: str, console_sid: str = "") -> None:
     """Закрыть один вход. В этом процессе он закрыт сразу, даже если запись не удалась."""
     _closed.add(key)
-    try:
-        async with asyncio.timeout(CHECK_TIMEOUT_S):
-            await repo.revoke(key)
-    except (SQLAlchemyError, OSError) as error:
-        raise SessionCheckUnavailable(type(error).__name__) from error
+    await _write(key, None, console_sid)
 
 
-async def close_all() -> None:
+async def close_all(console_sid: str = "") -> None:
     """Закрыть все входы. Без записи в базу ничего не меняется: владелец повторит."""
     global _closed_before
     before = max(int(time.time()), _last_login)
+    await _write(repo.ALL, datetime.fromtimestamp(before, UTC).replace(tzinfo=None), console_sid)
+    _closed_before = max(_closed_before, before)
+
+
+async def _write(key: str, at: datetime | None, console_sid: str) -> None:
     try:
         async with asyncio.timeout(CHECK_TIMEOUT_S):
-            await repo.revoke(repo.ALL, datetime.fromtimestamp(before, UTC).replace(tzinfo=None))
+            await repo.revoke(key, at, console_sid)
     except (SQLAlchemyError, OSError) as error:
         raise SessionCheckUnavailable(type(error).__name__) from error
-    _closed_before = max(_closed_before, before)
 
 
 def forget() -> None:

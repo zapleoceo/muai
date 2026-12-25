@@ -124,10 +124,13 @@ async def _login_refusal(request: Request) -> Refusal | None:
         return FORBIDDEN
     try:
         first = await sso_repo.redeem_signature(fields["hash"])
-    except (SQLAlchemyError, OSError):
+        fresh = await closed_sessions.open_now("", int(fields["auth_date"]))
+    except (SQLAlchemyError, OSError, session.SessionCheckUnavailable):
         log.exception("telegram login redemption failed")
         return UNAVAILABLE
-    return None if first else USED
+    if not first:
+        return USED
+    return None if fresh else FORBIDDEN
 
 
 async def _signed_in(request: Request) -> bool:
@@ -174,13 +177,13 @@ async def console_dashboard_login(request: Request, next: str = "/") -> Response
     Нужен, когда виджет живёт только на my.zapleo.com: страницам `/sources/.../connect` и
     OAuth на dima.veranda.my тоже нужна сессия дашборда."""
     try:
-        signed_in = await _signed_in(request)
+        claims = await session.active_session(request.cookies.get(session.CONSOLE_COOKIE))
     except session.SessionCheckUnavailable:
         return _refuse(request, CHECK_UNAVAILABLE, root="")
-    if not signed_in:
+    if claims is None:
         return RedirectResponse("/", status_code=303)
     target = next if _NEXT.fullmatch(next) else "/"
-    code = sign(f"dash:{OWNER_ID}:{closed_sessions.login_time()}")
+    code = sign(f"dash:{OWNER_ID}:{closed_sessions.login_time()}:{session.login_key(claims[0])}")
     return RedirectResponse(f"{session.dashboard_base_url()}/dashboard-sso?code={code}&next={target}",
                             status_code=303)
 
@@ -189,13 +192,15 @@ def dashboard_login_url(next_path: str) -> str:
     return f"{session.console_base_url()}/dashboard-login?next={next_path}"
 
 
-def dashboard_code_ok(code: str) -> bool:
+def dashboard_code_login(code: str) -> tuple[str, int] | None:
+    """(ключ входа Пульта, выдавшего код, время кода) или None; закрытие проверяет `closed_sessions.open_now`."""
     parts = (read_signed(code) or "").split(":")
-    if len(parts) != 3 or parts[0] != "dash" or parts[1] != str(OWNER_ID) or not parts[2].isdigit():
-        return False
-    if closed_sessions.issued_before_close_all(int(parts[2])):
-        return False
-    return -session.CLOCK_SKEW_S <= time.time() - int(parts[2]) <= DASHBOARD_CODE_TTL_S
+    if len(parts) != 4 or parts[0] != "dash" or parts[1] != str(OWNER_ID) or not parts[2].isdigit():
+        return None
+    issued = int(parts[2])
+    if not -session.CLOCK_SKEW_S <= time.time() - issued <= DASHBOARD_CODE_TTL_S:
+        return None
+    return parts[3], issued
 
 
 def safe_next(value: str) -> str:

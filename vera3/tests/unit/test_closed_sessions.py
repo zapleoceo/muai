@@ -12,6 +12,7 @@ from dashboard.app import app
 from dashboard.console import direct_login, session
 from sqlalchemy import select
 from sqlalchemy.exc import OperationalError
+from test_telegram_login_once import NONCE, enter, signed
 from vera_shared.db.models_console import ClosedSessionRow, ConsoleRevokedSessionRow
 from vera_shared.timeutil import utc_naive_now
 
@@ -77,12 +78,8 @@ async def test_logout_closes_this_login_and_no_other(door):
 @both
 async def test_logout_everywhere_closes_every_login_and_a_new_one_works(door):
     logins = [(d, token(d)) for d in (DASHBOARD, CONSOLE, DASHBOARD, CONSOLE)]
-    code = auth.sign(f"dash:{auth.OWNER_ID}:{int(time.time())}")
-    sso = session.issue_code(session.state_of("n"))
-    assert direct_login.dashboard_code_ok(code) and session.code_matches(sso, "n")
     out = await call(door, token(door), OUT_ALL[door], "POST")
     assert out.status_code in (200, 303) and f"{COOKIE[door]}=" in out.headers["set-cookie"]
-    assert not direct_login.dashboard_code_ok(code) and not session.code_matches(sso, "n")
     fresh = [(d, token(d)) for d in (DASHBOARD, CONSOLE)]  # в ту же секунду
     for restarted in (False, True):
         if restarted:
@@ -140,6 +137,72 @@ async def test_logout_without_the_database_is_honest(monkeypatch, door):
         out = await call(door, cookie, OUT[door], "POST")
         assert out.status_code == 503 and f"{COOKIE[door]}=" in out.headers["set-cookie"]
     assert not await works(door, cookie) and await works(door, other)
+
+
+async def handoff(door: str, cookie: str) -> httpx.Request:
+    """Запрос, которым код, выданный входом `door`, меняется на новый вход на другом сайте."""
+    if door == CONSOLE:
+        reply = await call(CONSOLE, cookie, "/console/dashboard-login")
+        return httpx.Request("GET", "https://testserver/dashboard-sso?" + reply.headers["location"].split("?", 1)[1])
+    reply = await call(DASHBOARD, cookie, f"/console-sso?state={session.state_of(NONCE)}")
+    return httpx.Request("POST", "https://testserver/console/auth/callback", headers=SAME | {
+        "cookie": f"{session.NONCE_COOKIE}={NONCE}"}, json={"code": reply.headers["location"].split("#code=")[1]})
+
+
+async def exchange(request: httpx.Request) -> tuple[int, bool]:
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app)) as c:
+        reply = await c.send(request)
+    cookies = reply.headers.get_list("set-cookie")
+    return reply.status_code, any(c.startswith(f"{name}=") for c in cookies for name in COOKIE.values())
+
+
+@both
+async def test_a_handoff_code_opens_the_other_site_while_its_login_is_open(door):
+    status, opened = await exchange(await handoff(door, token(door)))
+    assert status in (200, 303) and opened
+
+
+@both
+@pytest.mark.parametrize("restarted", [False, True], ids=["same-process", "restarted"])
+@pytest.mark.parametrize("paths", [OUT, OUT_ALL], ids=["logout", "everywhere"])
+async def test_a_handoff_code_dies_with_the_login_that_issued_it(door, paths, restarted):
+    cookie = token(door)
+    request = await handoff(door, cookie)
+    assert (await call(door, cookie, paths[door], "POST")).status_code in (200, 303)
+    if restarted:
+        closed_sessions.forget()
+    assert await exchange(request) == (403, False)
+
+
+@both
+async def test_a_handoff_without_the_database_is_503(monkeypatch, door):
+    request = await handoff(door, token(door))
+    fail_db(monkeypatch)
+    assert await exchange(request) == (503, False)
+
+
+@both
+@pytest.mark.parametrize("restarted", [False, True], ids=["same-process", "restarted"])
+async def test_a_telegram_signature_from_before_logout_everywhere_is_refused(monkeypatch, door, restarted):
+    monkeypatch.setenv("CONSOLE_LOGIN_HOSTS", "testserver")
+    before = signed(age=1)
+    await closed_sessions.close_all()
+    if restarted:
+        closed_sessions.forget()
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="https://testserver",
+                                 cookies={direct_login.TG_NONCE_COOKIE: NONCE}) as c:
+        refused = await enter(c, door, before)
+        assert refused.status_code == 403 and "set-cookie" not in refused.headers
+        fresh = await enter(c, door, signed(age=-2))
+        assert fresh.status_code == 303 and f"{COOKIE[door]}=" in fresh.headers["set-cookie"]
+
+
+@pytest.mark.parametrize("path", [OUT[CONSOLE], OUT_ALL[CONSOLE]])
+async def test_a_console_logout_is_known_to_the_previous_release(sqlite_db, path):
+    cookie = console_token()
+    await call(CONSOLE, cookie, path, "POST")
+    async with sqlite_db() as s:
+        assert await s.get(ConsoleRevokedSessionRow, session._claims(cookie)[0]) is not None
 
 
 @both

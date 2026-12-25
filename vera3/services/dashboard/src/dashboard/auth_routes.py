@@ -70,11 +70,14 @@ def _login_error(message: str) -> str:
 
 async def _code_refusal(code: str) -> tuple[str, int] | None:
     """Почему код моста не принят (текст и код ответа) или None; принятый код гасится."""
-    if not direct_login.dashboard_code_ok(code):
+    login = direct_login.dashboard_code_login(code)
+    if login is None:
         return "Код входа не принят", 403
     try:
-        return None if await sso_repo.redeem(code) else (LOGIN_USED, 403)
-    except (SQLAlchemyError, OSError):
+        if not await sso_repo.redeem(code):
+            return LOGIN_USED, 403
+        return None if await closed_sessions.open_now(*login) else ("Код входа не принят", 403)
+    except (SQLAlchemyError, OSError, closed_sessions.SessionCheckUnavailable):
         log.exception("dashboard code redemption failed")
         return LOGIN_UNAVAILABLE, 503
 
@@ -102,10 +105,13 @@ async def _login_refusal(data: dict[str, str]) -> tuple[str, int] | None:
         return f"Доступ запрещён для user_id {user_id}", 403
     try:
         first = await sso_repo.redeem_signature(data["hash"])
-    except (SQLAlchemyError, OSError):
+        fresh = await closed_sessions.open_now("", int(data["auth_date"]))
+    except (SQLAlchemyError, OSError, closed_sessions.SessionCheckUnavailable):
         log.exception("telegram login redemption failed")
         return LOGIN_UNAVAILABLE, 503
-    return None if first else (LOGIN_USED, 403)
+    if not first:
+        return LOGIN_USED, 403
+    return None if fresh else ("Вход устарел, войдите ещё раз", 403)
 
 
 @router.get("/api/tg_login")
