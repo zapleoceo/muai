@@ -19,6 +19,7 @@ from vera_shared.llm.client import chat_async
 from vera_shared.llm.prompt_json import unfenced
 from vera_shared.llm.queue_route import KNOWLEDGE_FACTS_QUEUE
 from vera_shared.llm.templates_core import TEMPLATES
+from vera_shared.redact_cut import mask_then_cut
 from vera_shared.text_chunks import llm_excerpt
 
 AGENT = "knowledge-facts"
@@ -89,4 +90,4 @@ def parse_facts(answer: str, view: EventView, context: EventContext, mutation: M
 async def model_facts(view: EventView, context: EventContext, mutation: Mutation, key: str, ask: Ask) -> list[Fact]:
     if context.topic is None:
         return []
-    return parse_facts(await ask(llm_excerpt(body_of(view)), view.row_id, key), view, context, mutation)
+    return parse_facts(await ask(mask_then_cut(body_of(view), llm_excerpt), view.row_id, key), view, context, mutation)

@@ -14,6 +14,7 @@ from vera_shared.events.visibility import not_hidden_sql
 from vera_shared.finance import obligations, obligations_owner, plan_repo, plan_rules
 from vera_shared.finance.obligations import MANUAL_SELF, ObligationDraft
 from vera_shared.projects.source_identity import veranda_mail_pattern
+from vera_shared.redact_cut import mask_then_cut
 from vera_shared.timeutil import utc_naive_now
 
 from dashboard.console import actions
@@ -170,7 +171,7 @@ async def _personal_events(s: Any, ids: list[int]) -> list[tuple[int, str]]:
         f" AND {personal_event_sql(s)} AND e.project = 'personal' ORDER BY e.id"
     ).bindparams(bindparam("ids", expanding=True))
     rows = await s.execute(stmt, {"ids": ids, "veranda_mail_pattern": veranda_mail_pattern()})
-    return [(r.id, (r.content_text or "")[:EXCERPT]) for r in rows]
+    return [(r.id, mask_then_cut(r.content_text, EXCERPT)) for r in rows]
 
 
 def _out(row: dict[str, Any]) -> dict[str, Any]:
