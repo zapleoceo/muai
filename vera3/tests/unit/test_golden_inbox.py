@@ -16,13 +16,13 @@ JUDGED = [case for case in CASES if case.calls == 1 and isinstance(case.model, d
 SECRET = [case for case in CASES if case.secret]
 
 
-def _params(cases: list[Case], gap: str) -> list:
-    return [pytest.param(case, id=case.id, marks=[pytest.mark.xfail(reason=why)] if (why := getattr(case, gap)) else [])
+def _params(cases: list[Case]) -> list:
+    return [pytest.param(case, id=case.id, marks=[pytest.mark.xfail(reason=case.xfail)] if case.xfail else [])
             for case in cases]
 
 
 def test_set_is_complete():
-    assert 60 <= len(CASES) <= 100
+    assert 60 <= len(CASES) <= 110
     assert len({case.id for case in CASES}) == len(CASES)
     assert {case.group for case in CASES} >= REQUIRED
     assert {case.source for case in CASES} >= {"gmail", "telegram", "whatsapp", "slack", "voice"}
@@ -33,7 +33,7 @@ def test_set_is_complete():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("case", _params(CASES, "xfail"))
+@pytest.mark.parametrize("case", _params(CASES))
 async def test_case(sqlite_db, case: Case):
     await prepare_inbox()
     seen = await run_case(case, 1, scripted_ports(case))
@@ -42,7 +42,7 @@ async def test_case(sqlite_db, case: Case):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("case", _params([case for case in CASES if case.mark], "mark_gap"))
+@pytest.mark.parametrize("case", [case for case in CASES if case.mark], ids=lambda case: case.id)
 async def test_mark(sqlite_db, case: Case):
     await prepare_inbox()
     seen = await run_case(case, 1, scripted_ports(case))
@@ -58,10 +58,24 @@ async def test_secret_never_reaches_a_card_or_an_alarm(sqlite_db):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("case", _params(SECRET, "secret_gap"))
+@pytest.mark.parametrize("case", SECRET, ids=lambda case: case.id)
 async def test_secret_never_reaches_the_journal(sqlite_db, case: Case):
     await prepare_inbox()
     assert case.secret not in (await run_case(case, 1, scripted_ports(case))).journal
+
+
+@pytest.mark.asyncio
+@pytest.mark.xfail(reason="исправление отдельной правкой после переноса ядра")
+@pytest.mark.parametrize("fact", ["project", "author"])
+async def test_answer_of_a_helper(sqlite_db, fact: str):
+    """The project named in the answer is applied, and the card does not call the helper the owner."""
+    case = next(case for case in CASES if case.helper)
+    await prepare_inbox()
+    seen = await run_case(case, 1, scripted_ports(case))
+    if fact == "project":
+        assert f"'project': '{case.learned}'" in seen.journal
+    else:
+        assert "Владелец уже ответил" not in seen.shared
 
 
 async def _sweep(**answers: object) -> dict[str, str]:

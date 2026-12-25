@@ -13,7 +13,7 @@ from typing import Any, Protocol
 from vera_shared.inbox.contracts import InboxItem
 from vera_shared.inbox.policy import BOTH, Policy, confidence_threshold, load_policy
 from vera_shared.inbox.project_rules import inbox_project_key
-from vera_shared.inbox.routing import LOW_CONFIDENCE, SECOND_OUTAGE
+from vera_shared.inbox.routing import JIRA_ONLY, LOW_CONFIDENCE, SECOND_OUTAGE
 from vera_shared.timeutil import utc_naive_now
 
 from server_dispatcher.context_client import ContextResult
@@ -222,9 +222,13 @@ async def decide(item: InboxItem, ports: Ports, *, idem_prefix: str, live: bool 
             break
         if project:
             task_project = inbox_project_key((verdict.task or {}).get("project"))
-            if verdict.project not in (None, project) or task_project not in (None, project):
+            other = next((name for name in (verdict.project, task_project) if name not in (None, project)), None)
+            if other:
                 trace.add("project_rules", "fail", "project_conflict")
-                return done("needs_owner", "rule:project_conflict",
+                threat = verdict.reaction == "security_alert"
+                if threat and other in JIRA_ONLY:
+                    project, project_confirmed = other, False
+                return done("security_alert" if threat else "needs_owner", "rule:project_conflict", verdict=verdict,
                             rules_version=rules.version, attempts=attempts, served_model=result.served_model)
             break
         if not verdict.project:

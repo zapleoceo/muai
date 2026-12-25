@@ -3,6 +3,7 @@ import json
 import time
 from dataclasses import replace
 from datetime import timedelta
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
@@ -11,6 +12,7 @@ from dashboard.console.inbox import (
     alarm_context,
     handover,
     jobs,
+    message,
     mirror,
     pult_agent,
     rapid,
@@ -228,6 +230,39 @@ async def test_alarm_goes_to_the_owner_exactly_once(sqlite_db, one):
     html, plain = send.await_args.args
     assert "#event:1" in html and "#event:1" in plain and "private 1" not in html + plain
     assert (await st.find(alarm.KIND, "1"))["state"] == "sent"
+
+
+@pytest.mark.asyncio
+async def test_urgent_input_reaches_the_owner_and_is_not_called_a_threat(sqlite_db, one):
+    await incoming(sqlite_db)
+    result = said("reply_needed", outcome="Перезвоню сейчас")
+    result["_dispatcher"] |= {"urgent": True, "agent_instruction": True}
+    receipt = await run(result)
+    assert receipt["reason"] == "Агент: Перезвоню сейчас" and receipt["agent_instruction"]
+    send = AsyncMock(return_value=77)
+    assert await office_alarms.send_alarm(send)
+    for text in send.await_args.args:
+        assert "Срочное сообщение" in text and "Тревога" not in text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("urgent", [True, False])
+async def test_first_triage_that_ends_during_the_pass_does_not_hide_an_urgent_input(sqlite_db, one, urgent):
+    await incoming(sqlite_db)
+
+    async def agent(row, _budget):
+        async with get_session() as db:
+            (await db.get(EventRow, 1)).project = "itstep"
+        result = said("needs_owner", review=True, question="Что делать?")
+        result["_dispatcher"]["urgent"] = urgent
+        return result
+
+    await rapid.process_event(await lease(1), agent=agent)
+    assert bool(await st.find(alarm.KIND, "1")) is urgent
+    assert await card() is None
+    if urgent:
+        # The link in the notice opens the message, although the project is a work one now.
+        assert (await message._event(SimpleNamespace(headers={}), 1))["id"] == 1
 
 
 @pytest.mark.asyncio

@@ -17,7 +17,7 @@ from vera_shared.room.task_events import record_event
 from vera_shared.timeutil import utc_naive_now
 
 from dashboard.console.inbox import context
-from dashboard.console.inbox.alarm_context import describe_alarm
+from dashboard.console.inbox.alarm_context import AlarmContext, describe_alarm
 from dashboard.console.inbox.policy import NAMES, Row, channel
 from dashboard.event_text import parse_content
 
@@ -38,6 +38,7 @@ _STEPS = {
                    "Если проект чата знает только владелец, спросить его здесь один раз. Его ответ "
                    "«Всегда проект: название» закрепит чат, и новые сообщения оттуда придут уже с проектом.",
 }
+URGENT_TEXT = "Диспетчер считает, что это не ждёт. Откройте сообщение."
 _NO_PROJECT = "rule:unknown_project"
 
 
@@ -47,6 +48,11 @@ def is_alarm(result: Row) -> bool:
         return True
     mark = result.get("security")
     return bool(mark) and not mark.get("hint")
+
+
+def is_urgent(result: Row) -> bool:
+    """The model says that the owner has to know now. The route of the input does not change."""
+    return bool((result.get("_dispatcher") or {}).get("urgent"))
 
 
 def public_news_alarm(row: Row, result: Row) -> bool:
@@ -107,12 +113,13 @@ async def open_card(db: AsyncSession, row: Row, result: Row, kind: str) -> str:
         step += f" Проект: {project}."
     if row.get("owner_answer"):
         step += " Владелец уже ответил, ответ записан во входящем."
+    step += context.remarks(row, result)
     if brief and kind not in (ALARM, ALARM_REVIEW):
         step += f" Суть: {brief}"
     card, created = await task_open.open_in_session(
         db, room=room, task_id=key, agent="office_dashboard",
         title=f"{_TITLES[kind]} · {NAMES[channel(row['source'])]} · №{ident}", project=PRIVATE,
-        priority=1 if kind in (ALARM, ALARM_REVIEW) or result["importance"] >= 70 else 2, auto_pickup=True,
+        priority=1 if kind in (ALARM, ALARM_REVIEW) or is_urgent(result) or result["importance"] >= 70 else 2, auto_pickup=True,
         responsible=SERVER_DISPATCHER, next_action=step, refs=[{"kind": "event", "ref": str(ident)}])
     if created:
         await record_event(db, room=room, task_id=key, kind="metadata_updated", agent="office_dashboard",
@@ -139,9 +146,11 @@ def reason(kind: str) -> str:
 
 async def announce(db: AsyncSession, row: Row, result: Row, task: str | None) -> bool:
     """Queue the one Telegram notice. Old or repeated inputs never raise it again."""
-    if (not is_alarm(result) or public_news_alarm(row, result) or _photo_alarm_needs_review(row, result)
+    alarm = is_alarm(result)
+    if (not (alarm or is_urgent(result)) or public_news_alarm(row, result) or _photo_alarm_needs_review(row, result)
             or row["received_at"] < utc_naive_now() - ALARM_WINDOW):
         return False
-    explained = describe_alarm(row, result)
+    explained = describe_alarm(row, result) if alarm else AlarmContext(None, None, URGENT_TEXT)
+    description = explained.description + (" Услышано в разговоре." if context.heard(row) else "")
     return await raise_alarm(db, row["id"], channel=NAMES[channel(row["source"])], system=explained.system,
-                             action=explained.action, task_id=task, description=explained.description)
+                             action=explained.action, task_id=task, description=description, urgent=not alarm)

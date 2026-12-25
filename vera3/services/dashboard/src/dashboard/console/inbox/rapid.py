@@ -286,7 +286,8 @@ async def _card(db: AsyncSession, row: Row, result: Row) -> str | None:
     title = f"{role} · {NAMES[channel(row['source'])]} · №{ident}"
     spec: Row = {
         "depends_on": None,
-        "next_action": dispatch.context.work_step(ident, role, goal, owner=gate.by_owner(row)),
+        "next_action": dispatch.context.work_step(ident, role, goal, owner=gate.by_owner(row))
+                       + dispatch.context.remarks(row, result),
         "project": project,
         "priority": priority,
         "responsible": result["target"],
@@ -359,12 +360,13 @@ async def _commit(ticket: Row, row: Row, result: Row, *, target_ms: int = DECISI
             jobs.finish(job, "excluded")
             return None
         fresh = await db.get(EventRow, ident, with_for_update=True)
-        if (
-            not fresh
-            or fresh.triage_status == "hidden"
-            or load_rules().is_work_project(fresh.project)
-        ):
-            work_project = bool(fresh) and load_rules().is_work_project(fresh.project)
+        rules = load_rules()
+        # The first triage called it work during this pass. A guess known before was already judged by the model.
+        work_project = bool(fresh) and rules.is_work_project(fresh.project) and not rules.is_work_project(row["project"])
+        if work_project and (handover.is_alarm(result) or handover.is_urgent(result)):
+            work_project = False
+            result.update(route="work", project="itstep", review=False, question=None, linked=None, own=False)
+        if not fresh or fresh.triage_status == "hidden" or work_project:
             await jobs.settle(ident, ("work", "IT STEP · рабочие поручения ведутся в Jira") if work_project
                               else ("memory", "Источник скрыт или недоступен · без разбора"))
             jobs.finish(job, "excluded")
@@ -450,6 +452,11 @@ async def _commit(ticket: Row, row: Row, result: Row, *, target_ms: int = DECISI
             extra.update(handover.marks(hand))
         if result.get("pm_preparing"):
             reason = "Готовится ТЗ PM"
+        said = result.get("_dispatcher") or {}
+        extra.update({key: True for key in ("urgent", "agent_instruction") if said.get(key)})
+        # A draft of the answer stays clean, it is sent as it is.
+        if said.get("agent_instruction") and decision in dispatch.SKIP and route != "ask" and said["reaction"] != "reply_needed":
+            reason += ". " + dispatch.context.INSTRUCTION
         if route == "memory" and result.get("dispatcher_reaction") == "reply_needed":
             extra["dispatcher_reaction"] = "reply_needed"
         if route == "to_finance":

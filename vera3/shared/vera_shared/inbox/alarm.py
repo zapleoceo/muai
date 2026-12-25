@@ -31,16 +31,18 @@ class Alarm:
     task_id: str | None
     login: bool = False
     description: str = ""
+    urgent: bool = False  # not a threat, but it does not wait
 
 
 async def raise_alarm(db: AsyncSession, event_id: int, *, channel: str, system: str | None = None,
-                      action: str | None = None, task_id: str | None = None, description: str = "") -> bool:
+                      action: str | None = None, task_id: str | None = None, description: str = "",
+                      urgent: bool = False) -> bool:
     """Commit with the decision of the caller. False: this event has already raised its alarm."""
     title = f"{system}: {ACTION_NAMES.get(action or '', 'уведомление безопасности')}" if system else channel
     insert = pg_insert if db.get_bind().dialect.name == "postgresql" else sqlite_insert
     made = await db.scalar(insert(Item).values(kind=KIND, id=str(event_id), body={
         "state": "pending", "title": title, "task_id": task_id, "attempts": 0, "login": system in LOGIN_SYSTEMS,
-        "description": description[:240],
+        "description": description[:240], "urgent": urgent,
     }).on_conflict_do_nothing(index_elements=["kind", "id"]).returning(Item.id))
     return made is not None
 
@@ -58,7 +60,7 @@ async def claim_alarm(now: datetime) -> Alarm | None:
             return None
         item.body = {**item.body, "state": "sending", "attempts": item.body["attempts"] + 1, "at": now.isoformat()}
         return Alarm(int(item.id), item.body["title"], item.body["task_id"], item.body.get("login") is True,
-                     item.body.get("description") or "")
+                     item.body.get("description") or "", item.body.get("urgent") is True)
 
 
 async def alarm_event(message_id: int) -> int | None:
