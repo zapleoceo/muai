@@ -14,12 +14,12 @@ from vera_shared.links.matcher import (
 )
 from vera_shared.links.scope import ChatContext, NicknameRule
 
-OWNER, DIRECTOR, NAMESAKE, LISA, OTHER_DMITRY = 1, 2, 3, 4, 5
+OWNER, DIRECTOR, NAMESAKE, SONYA, OTHER_DMITRY = 1, 2, 3, 4, 5
 PERSONS = [
     PersonNames(OWNER, "Dmitry Testov"),
     PersonNames(DIRECTOR, "Виктор Кронов", ("kronov_v",)),
     PersonNames(NAMESAKE, "Дима"),
-    PersonNames(LISA, "Лиза Ветрова"),
+    PersonNames(SONYA, "Соня Ветрова"),
     PersonNames(OTHER_DMITRY, "Дмитрий Громов"),
 ]
 
@@ -47,12 +47,12 @@ def test_username_links_with_full_confidence():
 
 
 def test_first_name_resolves_only_inside_the_circle():
-    inside = ChatContext(participants=frozenset({OWNER, LISA}))
+    inside = ChatContext(participants=frozenset({OWNER, SONYA}))
     assert found("Дима, привет", inside)[OWNER] == (KIND_NAME, CONF_FIRST)
     assert found("Дим, привет", inside)[OWNER][0] == KIND_NAME
     # тёзка вне круга не получает чужую реплику, хотя он единственный «Дима» по точному имени
     assert NAMESAKE not in found("Дима, привет", inside)
-    assert found("Дима, привет", ChatContext(participants=frozenset({LISA}))) == {}
+    assert found("Дима, привет", ChatContext(participants=frozenset({SONYA}))) == {}
 
 
 def test_two_namesakes_in_the_circle_mean_no_link():
@@ -61,7 +61,7 @@ def test_two_namesakes_in_the_circle_mean_no_link():
 
 
 def test_second_circle_is_used_only_when_the_first_has_nobody():
-    ctx = ChatContext(participants=frozenset({LISA}), extended=frozenset({OWNER}))
+    ctx = ChatContext(participants=frozenset({SONYA}), extended=frozenset({OWNER}))
     assert found("Дмитрий написал", ctx)[OWNER][0] == KIND_NAME
     both = ChatContext(participants=frozenset({OTHER_DMITRY}), extended=frozenset({OWNER}))
     assert found("Дима написал", both)[OTHER_DMITRY][0] == KIND_NAME
@@ -69,13 +69,13 @@ def test_second_circle_is_used_only_when_the_first_has_nobody():
 
 
 def test_author_is_not_mentioned_by_his_own_message():
-    ctx = ChatContext(participants=frozenset({OWNER, LISA}))
+    ctx = ChatContext(participants=frozenset({OWNER, SONYA}))
     assert OWNER not in found("Дима на связи", ctx, author=OWNER)
 
 
 def nickname_matcher(scope: str = "work") -> MentionMatcher:
     return MentionMatcher(PERSONS, [NicknameRule(DIRECTOR, "ВП", True, scope)],
-                          {DIRECTOR: frozenset({LISA})})
+                          {DIRECTOR: frozenset({SONYA})})
 
 
 def test_nickname_counts_in_work_chat_and_not_in_a_public_one():
@@ -93,7 +93,7 @@ def test_nickname_is_case_sensitive_and_word_bounded():
 
 
 def test_nickname_in_dm_with_a_strong_contact_counts():
-    dm = ChatContext(chat_key="telegram:9", dm_partner=LISA)
+    dm = ChatContext(chat_key="telegram:9", dm_partner=SONYA)
     assert nickname_matcher().find("ВП звонил", dm)[0].scope_ok is True
     stranger = ChatContext(chat_key="telegram:9", dm_partner=999)
     assert nickname_matcher().find("ВП звонил", stranger)[0].scope_ok is False
@@ -101,9 +101,9 @@ def test_nickname_in_dm_with_a_strong_contact_counts():
 
 def test_contacts_scope_needs_two_strong_contacts_in_a_group():
     m = MentionMatcher(PERSONS, [NicknameRule(DIRECTOR, "ВП", True, "contacts")],
-                       {DIRECTOR: frozenset({LISA, OTHER_DMITRY})})
-    two = ChatContext(chat_key="telegram:3", participants=frozenset({LISA, OTHER_DMITRY}))
-    one = ChatContext(chat_key="telegram:3", participants=frozenset({LISA}))
+                       {DIRECTOR: frozenset({SONYA, OTHER_DMITRY})})
+    two = ChatContext(chat_key="telegram:3", participants=frozenset({SONYA, OTHER_DMITRY}))
+    one = ChatContext(chat_key="telegram:3", participants=frozenset({SONYA}))
     assert m.find("ВП здесь", two)[0].scope_ok is True
     assert m.find("ВП здесь", one)[0].scope_ok is False
 

@@ -8,6 +8,7 @@ from datetime import UTC, datetime
 
 import httpx
 import pytest
+import pytest_asyncio
 import vera_shared.db.engine as engine_mod
 from dashboard.console import (
     connectors,
@@ -26,10 +27,8 @@ from sqlalchemy import text
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_sources import (
     GmailAccountRow,
-    InstagramSessionRow,
     SlackAuthRow,
     TelegramSessionRow,
-    TrelloBoardRow,
 )
 from vera_shared.listener_device import KIND
 from vera_shared.telegram_accounts import telegram_slots
@@ -40,7 +39,7 @@ PHONE = "+10000000000"
 LOGGER = "dashboard.console.connectors"
 
 
-@pytest.fixture
+@pytest_asyncio.fixture
 async def sessions(sqlite_db):
     """Считает открытые сеансы get_session. Пауза внутри даёт параллельным задачам открыть свои."""
     real = engine_mod.AsyncSessionLocal
@@ -72,9 +71,7 @@ async def _seed(monkeypatch) -> None:
             GmailAccountRow(email="owner.mailbox@example.test", refresh_token_enc=PRIVATE, needs_reauth=True),
             GmailAccountRow(email="second@example.test", refresh_token_enc=PRIVATE),
             SlackAuthRow(team_id=PRIVATE, token_enc=PRIVATE, username=PRIVATE, last_error=PRIVATE, is_active=False),
-            InstagramSessionRow(username=PRIVATE, session_json_enc=PRIVATE),
             TelegramSessionRow(phone=PHONE, session_string_enc=PRIVATE),
-            TrelloBoardRow(board_id=PRIVATE, name=PRIVATE, last_error=PRIVATE),
         ])
     await listener_devices.st.put(KIND, "a" * 32, {"name": "Laptop", "model": "", "enabled": True, "after": 0,
                                                     "at": datetime.now(UTC).isoformat()})
@@ -188,7 +185,7 @@ async def test_one_database_session_at_a_time(sessions, monkeypatch):
     rows = {row["key"]: row for row in await connectors.connector_list()}
     assert sessions["total"] >= 1 and sessions["peak"] == 1
     assert rows["whatsapp"]["state"] == "new" and rows["zalo_personal"]["state"] == "new"
-    assert rows["gmail"]["state"] == "partial" and rows["trello"]["state"] == "error"
+    assert rows["gmail"]["state"] == "partial" and rows["slack"]["state"] == "expired"
     # Прежняя реализация держала несколько сеансов разом: тест действительно это ловит.
     sessions.update(open=0, peak=0, total=0)
     await _before()

@@ -129,6 +129,16 @@ async def ro_env(sqlite_db, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _own_assignments():
+    """Поручения Пульта живут в памяти процесса: незаписанные строки и задачи закрытого
+    цикла чужого теста попадали бы в список следующего."""
+    yield
+    if module := sys.modules.get("dashboard.console.assignments"):
+        module._live.clear()
+        module._tasks.clear()
+
+
+@pytest.fixture(autouse=True)
 def _generic_triage_context(monkeypatch):
     """Разбор читает личный контекст из базы на каждый вызов; тестам разбора база не нужна.
     Настоящее чтение проверяет test_triage_owner_context.py."""

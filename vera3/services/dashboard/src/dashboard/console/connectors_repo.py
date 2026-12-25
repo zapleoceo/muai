@@ -12,16 +12,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.models import EventRow
 from vera_shared.db.models_sources import (
     GmailAccountRow,
-    InstagramSessionRow,
     SlackAuthRow,
     TelegramSessionRow,
-    TrelloBoardRow,
 )
 from vera_shared.events.visibility import HIDDEN_STATUS
 
 MODELS = {
     "telegram": TelegramSessionRow, "gmail": GmailAccountRow, "slack": SlackAuthRow,
-    "instagram": InstagramSessionRow, "trello": TrelloBoardRow,
 }
 
 
@@ -30,7 +27,7 @@ async def catalog_summary(db: AsyncSession, key: str) -> dict:
     model = MODELS[key]
     # Не читаем сами аккаунты, last_error может содержать персональные данные.
     expired = model.needs_reauth if key == "gmail" else false()
-    failed = model.last_error.is_not(None) if key in {"gmail", "slack", "trello"} else false()
+    failed = model.last_error.is_not(None) if key in {"gmail", "slack"} else false()
     last = model.last_ok_at if key in {"slack", "gmail"} else model.last_polled_at
     rows = (await db.execute(select(model.is_active, expired, failed, last))).all()
     seen = max((stamp for *_, stamp in rows if stamp), default=None)
@@ -40,8 +37,6 @@ async def catalog_summary(db: AsyncSession, key: str) -> dict:
         status = "partial" if usable else "expired"
     elif any(error and (enabled or (key == "slack" and not active)) for enabled, _, error, _ in rows):
         status = "error" if usable else "expired"
-    elif key == "trello":
-        status = "boards" if usable else "manual"
     elif usable:
         status = "connected"
     else:

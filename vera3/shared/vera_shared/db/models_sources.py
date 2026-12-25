@@ -49,7 +49,7 @@ class TelegramSessionRow(Base):
 
 
 class InstagramSessionRow(Base):
-    """Instagram mobile-API session (instagrapi). Cookies+device JSON."""
+    """Сессия удалённого приёма Instagram; таблица сохранена."""
     __tablename__ = "instagram_sessions"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
