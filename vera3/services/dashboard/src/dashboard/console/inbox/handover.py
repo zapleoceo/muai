@@ -15,6 +15,7 @@ from vera_shared.room.task_events import record_event
 from vera_shared.timeutil import utc_naive_now
 
 from dashboard.console.inbox import context
+from dashboard.console.inbox.alarm_context import describe_alarm
 from dashboard.console.inbox.policy import NAMES, Row, channel
 from dashboard.event_text import parse_content
 
@@ -121,6 +122,6 @@ async def announce(db: AsyncSession, row: Row, result: Row, task: str | None) ->
     if (not is_alarm(result) or _photo_alarm_needs_review(row, result)
             or row["received_at"] < utc_naive_now() - ALARM_WINDOW):
         return False
-    mark = result.get("security") or {}
-    return await raise_alarm(db, row["id"], channel=NAMES[channel(row["source"])], system=mark.get("system"),
-                             action=mark.get("action"), task_id=task)
+    explained = describe_alarm(row, result)
+    return await raise_alarm(db, row["id"], channel=NAMES[channel(row["source"])], system=explained.system,
+                             action=explained.action, task_id=task, description=explained.description)

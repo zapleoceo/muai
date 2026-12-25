@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock
 import pytest
 from bot_telegram import office_alarms
 from dashboard.console.inbox import (
+    alarm_context,
     handover,
     jobs,
     mirror,
@@ -213,6 +214,33 @@ async def test_photo_alarm_requires_evidence_before_owner_notice(monkeypatch, ca
     assert send.await_count == (1 if expected == handover.ALARM else 0)
     if expected == handover.ALARM_REVIEW:
         assert handover.marks(expected)["dispatcher_reaction"] == "assign"
+
+
+@pytest.mark.asyncio
+async def test_withdrawal_notice_has_context_without_secrets(sqlite_db):
+    row = {"id": 42, "source": "gmail", "received_at": utc_naive_now(),
+           "meta": {"from": "Test <notice@email-service.bybit.com>", "sender_verified": "email-service.bybit.com",
+                    "subject": "[Bybit]Запрос на вывод"},
+           "content": "Сумма вывода: 123 USDT Адрес зачисления: 87654321 Код подтверждения: 654321"}
+    async with get_session() as db:
+        assert await handover.announce(db, row, said("security_alert", route="ops"), "test-card")
+    recorded = await st.find(alarm.KIND, "42")
+    assert "123 USDT" in recorded["description"]
+    send = AsyncMock(return_value=88)
+    assert await office_alarms.send_alarm(send)
+    for output in send.await_args.args:
+        assert "bybit: запрошен вывод средств" in output and "123 USDT" in output
+        assert "не подтверждение исполнения" in output and "#event:42" in output
+        assert "87654321" not in output and "654321" not in output
+    assert "87654321" not in str(recorded) and "654321" not in str(recorded)
+
+
+def test_unverified_sender_never_exposes_amount_or_raw_message():
+    row = {"source": "gmail", "meta": {"from": "Test <notice@bybit.com>", "subject": "Запрос на вывод"},
+           "content": "Сумма вывода: 123 USDT Код подтверждения: 654321"}
+    detail = alarm_context.describe_alarm(row, said("security_alert"))
+    assert detail.system is None and "операции с деньгами" in detail.description
+    assert "123" not in detail.description and "654321" not in detail.description
 
 
 @pytest.mark.asyncio
