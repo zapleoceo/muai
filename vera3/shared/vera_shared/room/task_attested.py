@@ -4,6 +4,7 @@ from __future__ import annotations
 from typing import Any
 
 from vera_shared.db.engine import get_session
+from vera_shared.office import file_barrier
 from vera_shared.room.lease_instances import resolve_instance
 from vera_shared.room.task_errors import TaskBusy, TaskNotFound
 from vera_shared.room.task_events import record_event
@@ -25,6 +26,7 @@ async def complete_attested(*, room: str, task_id: str, agent: str, fencing_toke
     if agent != "dot" or not receipt_id or len(receipt_id) > 128:
         raise TaskBusy("only dot may record a bounded reply receipt")
     async with get_session() as s:
+        await file_barrier.enter(s)  # before the row: a late holder renews his lease here
         row = await _locked(s, room, task_id)
         if row is None:
             raise TaskNotFound(room, task_id)

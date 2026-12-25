@@ -178,6 +178,8 @@ async def _clear(room: str, task_id: str, agent: str, action: str,
                  fencing_token: int | None, reason: str | None,
                  instance: str | None = None, offer_id: str | None = None) -> dict[str, Any]:
     async with get_session() as s:
+        if action == "cancel":  # a late sender renews his lease, and the barrier comes before the row
+            await file_barrier.enter(s)
         row = await _locked(s, room, task_id)
         to = _pending(row, task_id)
         if action == "decline" and to != agent:

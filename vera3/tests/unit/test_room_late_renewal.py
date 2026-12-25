@@ -142,3 +142,19 @@ async def test_check_of_a_broker_run_does_not_prolong_its_lease(sqlite_db):
     assert not await broker_runs.lease_held(who, run)
     await task_progress.progress(**KEY, agent="claude", fencing_token=1, result="ok", instance=mine)
     assert await broker_runs.lease_held(who, run)
+
+
+async def test_pause_of_the_owner_stops_a_late_write_to_a_held_card_and_keeps_its_text(sqlite_db):
+    mine = await hello()
+    await take(mine)
+    await owner_actions.pause_by_owner(**KEY, reason="подождать")
+    await write(mine)  # a live lease is not touched by the pause
+    await expire(sqlite_db)
+    for _ in range(2):
+        with pytest.raises(tasks.StaleLease, match="paused by the owner.*сохранён в истории"):
+            await tasks.update(**KEY, agent="claude", fencing_token=1, note="поздний итог", instance=mine)
+    kept = [e for e in await events(sqlite_db) if e.text == "поздний итог"]
+    assert [(e.kind, e.data) for e in kept] == [("metadata_updated", {"late_text": True})]  # a repeat adds nothing
+    async with sqlite_db() as db:
+        row = await db.get(RoomTaskRow, ("main", "late"))
+    assert row.note == "сделано" and row.lease_until < utc_naive_now()

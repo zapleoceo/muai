@@ -23,7 +23,15 @@ from vera_shared.office import batch_quota, file_barrier, fitness, quota_order
 from vera_shared.office.files_in_work import files_busy
 from vera_shared.office.ports.executor import OfferLost
 from vera_shared.office.waiting_cards import FILES_BUSY, waiting_cards
-from vera_shared.room import handoff, privacy, task_queue, tasks, visit, watchdog
+from vera_shared.room import (
+    handoff,
+    privacy,
+    task_progress,
+    task_queue,
+    tasks,
+    visit,
+    watchdog,
+)
 from vera_shared.room.lease_instances import register_instance
 from vera_shared.room.tasks import StaleLease, TaskBusy
 from vera_shared.timeutil import utc_naive_now
@@ -450,6 +458,29 @@ async def test_a_late_holder_does_not_come_back_onto_busy_files(sqlite_db) -> No
     assert (await _row(sqlite_db, "first")).lease_holder is None
     await tasks.release(room="main", task_id="second", agent="codex", fencing_token=1, status="done")
     assert (await tasks.update(**late))["lease_holder"] == "claude"
+
+
+@pytest.mark.parametrize("write", ["update", "progress", "release", "cancel_offer"])
+async def test_a_late_write_does_not_renew_a_held_card_over_busy_files(sqlite_db, write) -> None:
+    await _add(sqlite_db, _card("first", **FILES), _card("second", **FILES))
+    await _claim("first")
+    held = {"room": "main", "task_id": "first", "agent": "claude", "fencing_token": 1}
+    await handoff.offer(**held, to_agent="dot")
+    await _set(sqlite_db, "first", lease_until=utc_naive_now() - timedelta(minutes=1))
+    await _claim("second", "codex")
+    calls = {"update": lambda: tasks.update(**held, note="итог"),
+             "progress": lambda: task_progress.progress(**held, result="итог"),
+             "release": lambda: tasks.release(**held, status="done", note="итог"),
+             "cancel_offer": lambda: handoff.cancel(**held)}
+    with pytest.raises(StaleLease, match="files_busy.*second"):
+        await calls[write]()
+    row = await _row(sqlite_db, "first")
+    assert row.lease_until < utc_naive_now() and (row.status, row.note) == ("in_progress", None)
+    async with sqlite_db() as db:
+        kept = list(await db.scalars(select(RoomTaskEventRow.text).where(RoomTaskEventRow.text == "итог")))
+    assert len(kept) == (write != "cancel_offer")
+    await tasks.release(room="main", task_id="second", agent="codex", fencing_token=1, status="done")
+    assert (await tasks.update(**held, note="итог"))["lease_holder"] == "claude"
 
 
 async def test_no_code_writes_a_holder_past_the_barrier() -> None:

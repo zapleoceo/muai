@@ -190,7 +190,7 @@ async def update(*, room: str, task_id: str, agent: str, fencing_token: int,
     async with get_session() as s:
         if clean_project is not None:
             await file_barrier.enter(s)
-        row = await held_row(s, room, task_id, agent, fencing_token, instance)
+        row = await held_row(s, room, task_id, agent, fencing_token, instance, text=note)
         if (await attestation_for(s, room, task_id)
                 and (agent != "dot" or status is not None or note is not None
                      or next_action is not None or priority is not None or refs is not None
@@ -312,7 +312,8 @@ async def release(*, room: str, task_id: str, agent: str, fencing_token: int,
     if status not in RELEASE_STATUSES:
         raise ValueError(f"release status must be one of {', '.join(RELEASE_STATUSES)}")
     async with get_session() as s:
-        row = await held_row(s, room, task_id, agent, fencing_token, instance)
+        row = await held_row(s, room, task_id, agent, fencing_token, instance,
+                             text="\n".join(filter(None, (note, owner_result))))
         if await attestation_for(s, room, task_id) and (status != "open" or executor_quota_seconds is not None):
             raise TaskBusy("attested task needs receipt completion or open release")
         state = await owner_block(s, row)

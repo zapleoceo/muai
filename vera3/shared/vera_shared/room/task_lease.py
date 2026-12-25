@@ -9,10 +9,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared import flags
 from vera_shared.db.models_room import RoomTaskRow
-from vera_shared.room.late_renewal import in_queue, regain, renew_late, same_instance
+from vera_shared.room.late_renewal import is_late, regain, renew_late, same_instance
+from vera_shared.room.late_text import keep_text
 from vera_shared.room.lease_instances import LeaseIdentity, resolve_instance
 from vera_shared.room.owner_block import owner_wait
-from vera_shared.room.task_errors import StaleLease, TaskBusy, TaskNotFound
+from vera_shared.room.task_errors import LateRefused, StaleLease, TaskBusy, TaskNotFound
 from vera_shared.room.task_store import _locked
 from vera_shared.timeutil import utc_naive_now
 from vera_shared.voice_help.policy import SOURCE_CONFIRMED, SOURCE_UNCERTAIN_PREFIX
@@ -144,12 +145,13 @@ def _require_holder(row: RoomTaskRow, task_id: str, agent: str, fencing_token: i
 
 async def require_lease(s: AsyncSession, row: RoomTaskRow | None, room: str, task_id: str, agent: str,
                         fencing_token: int, identity: LeaseIdentity | None = None, *,
-                        renew: bool = True) -> RoomTaskRow:
+                        renew: bool = True, now: datetime | None = None) -> RoomTaskRow:
     """Строка уже заблокирована. Вышедший срок не мешает держателю, пока карточку никто не взял:
-    запись проходит и продлевает аренду. renew=False: только сверка, живой ли срок."""
+    запись проходит и продлевает аренду. renew=False: только сверка, живой ли срок.
+    Кто зовёт с renew=True сам, до блокировки строки входит в барьер файлов."""
     if row is None:
         raise TaskNotFound(room, task_id)
-    now = utc_naive_now()
+    now = now or utc_naive_now()
     _require_holder(row, task_id, agent, fencing_token, identity)
     if row.lease_until is None or row.lease_until <= now:
         if not renew:
@@ -159,18 +161,27 @@ async def require_lease(s: AsyncSession, row: RoomTaskRow | None, room: str, tas
 
 
 async def held_row(s: AsyncSession, room: str, task_id: str, agent: str, fencing_token: int,
-                   instance: str | None, *, renew: bool = True) -> RoomTaskRow:
-    """Строка под блокировкой с арендой именно этого (principal, instance, epoch)."""
+                   instance: str | None, *, renew: bool = True, text: str | None = None) -> RoomTaskRow:
+    """Строка под блокировкой с арендой именно этого (principal, instance, epoch).
+
+    Зовут первым в транзакции. text: запись агента, при отказе опоздавшему она остаётся в истории."""
     from vera_shared.office import file_barrier
 
     identity = await resolve_instance(s, agent, instance)
     row = await _locked(s, room, task_id)
-    if renew and row is not None and in_queue(row) and row.fencing_token == fencing_token:
+    now = utc_naive_now()  # one moment for both looks: a term that ends between them would skip the barrier
+    late = renew and row is not None and row.fencing_token == fencing_token and is_late(row, now)
+    if late and not await file_barrier.enter_now(s):
         await s.rollback()  # the barrier comes before every other lock, and nothing is written yet
         await file_barrier.enter(s)
         identity = await resolve_instance(s, agent, instance)
-        row = await _locked(s, room, task_id)
-        if row is not None and row.fencing_token == fencing_token and (
+        row, now = await _locked(s, room, task_id), utc_naive_now()
+    try:
+        if late and row is not None and row.fencing_token == fencing_token and (
                 reason := await regain(s, row, agent, identity)):
-            raise StaleLease(f"lease on {task_id!r} expired and the card may not be continued: {reason}")
-    return await require_lease(s, row, room, task_id, agent, fencing_token, identity, renew=renew)
+            raise LateRefused(f"lease on {task_id!r} expired and the card may not be continued: {reason}")
+        return await require_lease(s, row, room, task_id, agent, fencing_token, identity, renew=renew, now=now)
+    except LateRefused as exc:
+        if kept := await keep_text(s, row, agent, text):
+            raise LateRefused(f"{exc}{kept}") from None
+        raise
