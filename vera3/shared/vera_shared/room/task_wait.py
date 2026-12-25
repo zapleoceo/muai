@@ -38,7 +38,7 @@ async def wait(*, room: str, task_id: str, agent: str, fencing_token: int,
     transferable_quota = False
     if not ci and not owner and not has_mark(reason) and quota_only(reason):
         async with get_session() as s:
-            row = await held_row(s, room, task_id, agent, fencing_token, instance)
+            row = await held_row(s, room, task_id, agent, fencing_token, instance, text=reason)
             transferable_quota = row.auto_pickup
     if transferable_quota:
         # The current holder is the only party that may cooperatively release
@@ -56,10 +56,10 @@ async def wait(*, room: str, task_id: str, agent: str, fencing_token: int,
     check = None
     if ci:  # GitHub may take seconds, so it answers outside the lock, and only to the holder
         async with get_session() as s:
-            await held_row(s, room, task_id, agent, fencing_token, instance)
+            await held_row(s, room, task_id, agent, fencing_token, instance, text=reason)
         check = await pin(**ci)
     async with get_session() as s:
-        row = await held_row(s, room, task_id, agent, fencing_token, instance)
+        row = await held_row(s, room, task_id, agent, fencing_token, instance, text=reason)
         if await attestation_for(s, room, task_id):
             raise ValueError("attested task permits only receipt completion")
         if owner_wait(row) and owner not in OWNER_LABELS:

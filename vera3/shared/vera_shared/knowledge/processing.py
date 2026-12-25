@@ -15,9 +15,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db.engine import get_session
 from vera_shared.knowledge.accounts import SourceAccounts, load_accounts
+from vera_shared.knowledge.event_context import same_author
 from vera_shared.knowledge.events_view import EventView
 from vera_shared.knowledge.facts import LIVE, Fact
-from vera_shared.knowledge.facts_lock import cards_exist, lock_fact_writes
+from vera_shared.knowledge.facts_lock import lock_fact_writes
 from vera_shared.knowledge.facts_repo import (
     retract_facts,
     store_facts,
@@ -187,8 +188,8 @@ async def finish_item(item: Claimed, facts: Iterable[Fact] = (), reader: Reader 
         elif not await _same_revision(s, row[3], mutation, accounts):
             await _postpone(s, [item.key], "revision_changed", now, CHANGED_RETRY)
             return False
-        elif not await cards_exist(s, facts):
-            await _postpone(s, [item.key], "card_merged", now, CHANGED_RETRY)
+        elif not await same_author(s, row[3], facts):
+            await _postpone(s, [item.key], "author_changed", now, CHANGED_RETRY)
             return False
         else:
             await store_facts(s, mutation, facts)

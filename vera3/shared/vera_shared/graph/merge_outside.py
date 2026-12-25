@@ -18,7 +18,6 @@ from vera_shared.graph.merge_errors import MergeError
 from vera_shared.graph.merge_report import MergeReport, Recorder
 from vera_shared.graph.outside_refs import existing_tables
 from vera_shared.knowledge.entity_keys import entity_key
-from vera_shared.knowledge.facts_lock import lock_fact_moves
 from vera_shared.knowledge.queue import digest
 
 _LINKS = {"inbox_items": "counterparty_entity_id", "fin_parties": "entity_id"}
@@ -28,8 +27,6 @@ CHUNK = 1000
 async def move_outside_refs(s: AsyncSession, rec: Recorder, keep_id: int,
                             drop_ids: list[int]) -> None:
     tables = await existing_tables(s)
-    if "knowledge_facts" in tables:
-        await lock_fact_moves(s)
     for drop_id in drop_ids:
         for table, column in _LINKS.items():
             if table in tables and (ids := list((await s.execute(text(
@@ -110,8 +107,6 @@ async def _rename_facts(s: AsyncSession, renamed: dict[str, str], entity_id: int
 
 async def return_outside_refs(s: AsyncSession, report: MergeReport) -> None:
     """Обратно к прежней карточке; строка, которую с тех пор отдали другой, остаётся у неё."""
-    if any(entry["table"] == "knowledge_facts" for entry in report.outside):
-        await lock_fact_moves(s)
     # С конца: номера фактов в записи верны на её момент.
     for entry in reversed(report.outside):
         if "authors" in entry:

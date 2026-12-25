@@ -12,12 +12,15 @@ import re
 import secrets
 import time
 from html import escape
+from typing import NamedTuple
 
 from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from sqlalchemy.exc import SQLAlchemyError
 
 from dashboard.auth import (
+    LOGIN_UNAVAILABLE,
+    LOGIN_USED,
     OWNER_ID,
     get_bot_username,
     read_signed,
@@ -25,6 +28,7 @@ from dashboard.auth import (
     verify_telegram_auth,
 )
 from dashboard.console import session, sso_repo
+from dashboard.console.pages import SECURITY_HEADERS, refused_page
 
 router = APIRouter()
 log = logging.getLogger(__name__)
@@ -81,23 +85,48 @@ def widget_page() -> HTMLResponse:
     return resp
 
 
-async def _login_refusal(request: Request) -> tuple[str, int] | None:
-    """Почему вход не принят (текст и код ответа) или None; принятая подпись гасится."""
+class Refusal(NamedTuple):
+    error: str
+    status: int
+    text: str
+
+
+OTHER_ATTEMPT = Refusal("login attempt not started in this browser", 403,
+                        "Вход устарел или начат в другой вкладке. Войдите ещё раз.")
+FORBIDDEN = Refusal("forbidden", 403, "Вход не подтверждён или устарел.")
+USED = Refusal("login already used", 403, LOGIN_USED)
+UNAVAILABLE = Refusal("login unavailable", 503, LOGIN_UNAVAILABLE)
+CHECK_UNAVAILABLE = Refusal("login check unavailable", 503, LOGIN_UNAVAILABLE)
+
+
+def _wants_page(request: Request) -> bool:
+    return "text/html" in request.headers.get("accept", "")
+
+
+def _refuse(request: Request, refusal: Refusal, root: str = "../") -> Response:
+    """Браузеру страница с кнопкой входа, остальным JSON."""
+    if _wants_page(request):
+        return HTMLResponse(refused_page(refusal.text, root), status_code=refusal.status, headers=SECURITY_HEADERS)
+    return JSONResponse({"error": refusal.error}, status_code=refusal.status)
+
+
+async def _login_refusal(request: Request) -> Refusal | None:
+    """Почему вход не принят или None; принятая подпись гасится."""
     fields = dict(request.query_params)
     state = fields.pop("state", "")
     nonce = request.cookies.get(TG_NONCE_COOKIE)
     if not nonce or not session.is_state(state) or not secrets.compare_digest(
             session.state_of(nonce), state):
-        return "login attempt not started in this browser", 403
+        return OTHER_ATTEMPT
     user_id = verify_telegram_auth(fields)
     if user_id is None or user_id != OWNER_ID:
-        return "forbidden", 403
+        return FORBIDDEN
     try:
         first = await sso_repo.redeem_signature(fields["hash"])
     except (SQLAlchemyError, OSError):
         log.exception("telegram login redemption failed")
-        return "login unavailable", 503
-    return None if first else ("login already used", 403)
+        return UNAVAILABLE
+    return None if first else USED
 
 
 async def _signed_in(request: Request) -> bool:
@@ -110,18 +139,31 @@ async def console_tg_login(request: Request) -> Response:
     if not is_direct_host(request):
         return JSONResponse({"error": "not found"}, status_code=404)
     if (refusal := await _login_refusal(request)) is not None:
-        message, status = refusal
         # обновление страницы после входа: работает уже выданная сессия, новая не выдаётся
         try:
             if await _signed_in(request):
                 return RedirectResponse("/", status_code=303)
         except session.SessionCheckUnavailable:
-            message, status = "login check unavailable", 503
-        return JSONResponse({"error": message}, status_code=status)
+            refusal = CHECK_UNAVAILABLE
+        if refusal is USED and _wants_page(request):
+            # два запроса сразу: cookie первого ответа придёт только со следующим запросом
+            return RedirectResponse("refused", status_code=303)
+        return _refuse(request, refusal)
     resp = RedirectResponse("/", status_code=303)
     session.set_session(resp)
     resp.delete_cookie(TG_NONCE_COOKIE, path="/")
     return resp
+
+
+@router.get("/console/auth/refused", response_model=None)
+async def console_login_refused(request: Request) -> Response:
+    """Повтор использованного входа: с действующей сессией на главную, без неё страница с кнопкой."""
+    try:
+        if await _signed_in(request):
+            return RedirectResponse("/", status_code=303)
+    except session.SessionCheckUnavailable:
+        return _refuse(request, CHECK_UNAVAILABLE)
+    return _refuse(request, USED)
 
 
 @router.get("/console/dashboard-login", response_model=None)
@@ -133,7 +175,7 @@ async def console_dashboard_login(request: Request, next: str = "/") -> Response
     try:
         signed_in = await _signed_in(request)
     except session.SessionCheckUnavailable:
-        return JSONResponse({"error": "login check unavailable"}, status_code=503)
+        return _refuse(request, CHECK_UNAVAILABLE, root="")
     if not signed_in:
         return RedirectResponse("/", status_code=303)
     target = next if _NEXT.fullmatch(next) else "/"
