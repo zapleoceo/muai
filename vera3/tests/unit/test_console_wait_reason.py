@@ -21,6 +21,11 @@ LONG = ("Замер RAM на сервере: пик 7,1 ГБ при сборке
         "Ждёт: замер Codex после сброса лимита 27.12\n"
         "Проверка: 27.12 после сброса\n" + "Строка отчёта. " * 40)
 REPORT = "Замер RAM на сервере: пик 7,1 ГБ при сборке. " * 12
+# Обычный отчёт со строками «Проверка:» и «Разблокирует:», но без «Ждёт:» — меток в нём нет.
+STRAY = ("Сборка прошла, тесты зелёные.\nПроверка: pytest 412 passed\nРазблокирует: никто, всё готово\n"
+         + "Строка отчёта. " * 20)
+# «Ждёт:» есть, но «Проверка:» стоит далеко, в теле отчёта: это не метка ожидания.
+FAR = "Ждёт: доступ к стенду\nРазблокирует: админ стенда\n\nОтчёт.\nПроверка: линтер чистый"
 
 
 async def test_server_names_a_wait_without_basis(sqlite_db):
@@ -49,7 +54,7 @@ async def test_server_names_a_wait_without_basis(sqlite_db):
 async def test_facts_of_every_kind(served, chromium):
     page, errors = await browser.open_console(chromium, served, 1280)
     try:
-        found = await page.evaluate("""async ({long, report}) => {
+        found = await page.evaluate("""async ({long, report, stray, far}) => {
           const {waitFacts, shortReason} = await import('./static/js/views/wait-facts.js');
           const at = '2026-12-27T10:00:00';
           const base = {state: 'waiting', waiting_until: at, wait_elapsed: false};
@@ -72,9 +77,23 @@ async def test_facts_of_every_kind(served, chromium):
             marked: of({waits_for: {kind: 'time'}, attention_reason: long, next_checkpoint_at: '2026-12-26T09:00:00'}),
             report: of({waits_for: {kind: 'time'}, attention_reason: report}),
             elapsed: of({waits_for: {kind: 'time'}, attention_reason: 'Ждём окно', wait_elapsed: true}),
+            // Срок без текста, но сервер знает, кого ждут: известное сильнее пустого текста.
+            basisAgent: of({waits_for: {kind: 'agent', agent: 'dot'}, wait_basis: 'missing',
+                            attention_reason: 'Причина ожидания не указана'}),
+            basisTask: of({waits_for: {kind: 'task', task_id: 'T-42'}, wait_basis: 'missing',
+                           attention_reason: 'Причина ожидания не указана'}),
+            basisQuota: of({waits_for: {kind: 'agent', agent: 'dot'}, wait_basis: 'quota',
+                            attention_reason: 'executor_quota'}),
+            basisQuotaTask: of({waits_for: {kind: 'task', task_id: 'T-42'}, wait_basis: 'quota',
+                                attention_reason: 'executor_quota'}),
+            basisTime: of({waits_for: {kind: 'time'}, wait_basis: 'missing',
+                           attention_reason: 'Причина ожидания не указана'}),
+            stray: of({waits_for: {kind: 'time'}, attention_reason: stray, next_checkpoint_at: null}),
+            far: of({waits_for: {kind: 'time'}, attention_reason: far, waiting_until: null,
+                     next_checkpoint_at: null}),
             shorts: [shortReason(null), shortReason('Ждём окно.'), shortReason('ждём: доступ к БД\\nдальше отчёт')],
           };
-        }""", {"long": LONG, "report": REPORT})
+        }""", {"long": LONG, "report": REPORT, "stray": STRAY, "far": FAR})
         assert found["none"] is None and found["answered"] is None
         assert found["owner"]["kind"] == "owner" and found["owner"]["waits"] == "ответа Дмитрия: Какой домен?"
         assert found["owner"]["unblocks"] == "Ответ Дмитрия на вопрос в карточке"
@@ -103,6 +122,25 @@ async def test_facts_of_every_kind(served, chromium):
         assert found["report"]["waits"] == "Коротко не записано, полная причина ниже"
         assert found["report"]["full"] == REPORT
         assert found["elapsed"]["next"].startswith("Срок вышел ")
+        for name in ("basisAgent", "basisQuota"):
+            facts = found[name]
+            assert facts["kind"] == "agent" and facts["review"] is None, name
+            assert facts["waits"].startswith("ответа ") and facts["unblocks"].startswith("Ответ "), name
+            assert "Причина не указана" not in facts["waits"] and "executor_quota" not in facts["waits"], name
+        for name in ("basisTask", "basisQuotaTask"):
+            assert (found[name]["kind"], found[name]["waits"], found[name]["unblocks"], found[name]["review"]) == (
+                "task", "закрытия карточки T-42", "Закрытие карточки T-42", None), name
+        assert found["basisQuota"]["full"] == "executor_quota"  # полный текст всё равно в раскрытии
+        # Срок без события и без текста — по-прежнему «Причина не указана».
+        assert (found["basisTime"]["kind"], found["basisTime"]["unblocks"]) == ("missing", "Неизвестно")
+        # «Проверка:» и «Разблокирует:» без «Ждёт:» — обычный отчёт, в блок не попадают.
+        stray = found["stray"]
+        assert stray["waits"] == "Сборка прошла, тесты зелёные." and stray["full"] == STRAY
+        assert stray["unblocks"] == "Событие не привязано: снимет срок или шаг исполнителя"
+        assert "pytest" not in stray["next"] and stray["next"].startswith("Срок ")
+        # Метки берутся только подряд со строкой «Ждёт:», далёкая «Проверка:» из отчёта не берётся.
+        far = found["far"]
+        assert (far["waits"], far["unblocks"], far["next"]) == ("доступ к стенду", "админ стенда", None)
         assert found["shorts"] == [None, "Ждём окно.", "доступ к БД"]
         assert errors == []
     finally:

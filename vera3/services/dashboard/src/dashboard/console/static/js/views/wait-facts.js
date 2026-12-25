@@ -31,6 +31,24 @@ const marked = (text, kind) => {
 /** Строка «Ждёт: …», которой исполнитель сам назвал главное, или null. */
 export const statedWait = (text) => marked(text, "waits");
 
+/** Метки рядом со строкой «Ждёт: …»: она и соседние строки-метки подряд. Без «Ждёт:» меток нет,
+ * иначе «Проверка:» из обычного отчёта попала бы в блок. */
+export function statedMarks(text) {
+  const lines = (text || "").split("\n");
+  const take = (line, kind) => new RegExp(MARKS[kind].source, "i").exec(line)?.[1];
+  const mark = (line) => Object.keys(MARKS).some((kind) => take(line, kind));
+  const at = lines.findIndex((line) => take(line, "waits"));
+  if (at < 0) return {};
+  let from = at, to = at;
+  while (from > 0 && mark(lines[from - 1])) from -= 1;
+  while (to < lines.length - 1 && mark(lines[to + 1])) to += 1;
+  const found = {};
+  for (const line of lines.slice(from, to + 1)) {
+    for (const kind of Object.keys(MARKS)) found[kind] ??= take(line, kind) && clip(take(line, kind)) || undefined;
+  }
+  return found;
+}
+
 /** Короткая причина: строка «Ждёт: …», иначе весь текст, если он короткий, иначе его первая строка. */
 export function shortReason(text) {
   if (!text) return null;
@@ -83,7 +101,8 @@ export function waitFacts(item) {
   const reason = given?.replace(LEADING_MARKS, "").trim() || null;
   const short = shortReason(reason);
   const full = given && clip(given) !== short ? given : null;  // короткая причина целиком — раскрывать нечего
-  const next = [marked(reason, "next"), checkpoint(item), deadline(item)].filter(Boolean).join(" · ") || null;
+  const marks = statedMarks(reason);
+  const next = [marks.next, checkpoint(item), deadline(item)].filter(Boolean).join(" · ") || null;
   const facts = (kind, waits, unblocks, extra = {}) => ({kind, waits, unblocks, next, full, review: null, ...extra});
   const own = (what) => what + (short ? ": " + short : "");
 
@@ -101,13 +120,17 @@ export function waitFacts(item) {
     return facts("agent", short || (jira ? "решения в Jira" : "ответа " + item.question_with),
       jira ? "Решение в Jira" : "Ответ " + item.question_with);
   }
-  if (item.wait_basis) {
+  const wait = item.waits_for;
+  // Известное серверу событие (агент, карточка, решение) сильнее пустого текста или одного лимита.
+  const known = wait && wait.kind !== "time";
+  if (item.wait_basis && !known) {
     return facts("missing", MISSING, "Неизвестно", {review: item.wait_basis === "quota" ? QUOTA : REVIEW});
   }
-  const wait = item.waits_for;
   const kind = wait?.kind === "owner" ? "decision" : wait?.kind ?? "time";
-  const [what, unblocks] = event(wait, kind === "time" ? marked(reason, "unblocks") : null);
+  const [what, unblocks] = event(wait, kind === "time" ? marks.unblocks : null);
   // Длинная причина без строки «Ждёт:» не режется на полуслове: суть смотрят в полном тексте.
-  const waits = short || (reason ? NOT_SHORT : what);
-  return facts(waits === MISSING ? "missing" : kind, waits, unblocks, waits === MISSING ? {review: REVIEW} : {});
+  // Текст без основания (`wait_basis`) событие не заменяет: в «Ждёт» тогда событие с сервера.
+  const waits = item.wait_basis ? what : short || (reason ? NOT_SHORT : what);
+  if (waits === MISSING) return facts("missing", MISSING, "Неизвестно", {review: REVIEW});
+  return facts(kind, waits, unblocks);
 }
