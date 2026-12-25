@@ -29,6 +29,16 @@ SERVER = "vera-room"
 USER_AGENT = "vera-presence/1"  # Cloudflare отвечает 403 на Python-urllib
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """urllib повторил бы запрос по новому адресу вместе с ключом. Без перехода ответ 30x считается сбоем."""
+
+    def redirect_request(self, *_args):
+        return None
+
+
+OPENER = urllib.request.build_opener(_NoRedirect)
+
+
 def _claude(folder: Path) -> tuple[str, str]:
     usual = folder == Path.home() / ".claude"  # своя папка настроек держит этот файл внутри
     path = (Path.home() if usual else folder) / ".claude.json"
@@ -48,10 +58,11 @@ def _codex(folder: Path) -> tuple[str, str]:
 
 
 def access(kind: str, folder: str | Path | None) -> tuple[str, str] | None:
-    """Адрес и Authorization подключения vera-room этой программы. None: своего ключа у неё нет."""
+    """Адрес и Authorization подключения vera-room этой программы. None: своего ключа у неё нет
+    или адрес не https."""
     try:
         url, authorization = (_codex if kind == "codex" else _claude)(Path(folder or ""))
-        return url.rstrip("/"), authorization
+        return (url.rstrip("/"), authorization) if url.startswith("https://") else None
     except (ImportError, OSError, ValueError, KeyError, TypeError, AttributeError):
         return None
 
@@ -64,7 +75,7 @@ def send(client: tuple[str, str | None], states: dict[str, str]) -> bool:
         url + "/presence", data=json.dumps({"sessions": states}).encode(), method="POST",
         headers={"Authorization": authorization, "Content-Type": "application/json", "User-Agent": USER_AGENT})
     try:
-        with urllib.request.urlopen(request, timeout=TIMEOUT_S):
+        with OPENER.open(request, timeout=TIMEOUT_S):
             return True
     except (OSError, ValueError, http.client.HTTPException):
         return False

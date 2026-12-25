@@ -8,6 +8,7 @@ import os
 import sys
 import threading
 import time
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 import pytest
@@ -130,8 +131,46 @@ def test_a_broken_answer_does_not_stop_the_watcher(monkeypatch, error):
         raise error
 
     monkeypatch.setattr(watch, "access", lambda *_: ("https://x.test/mcp", "Bearer one"))
-    monkeypatch.setattr(watch.urllib.request, "urlopen", fail)
+    monkeypatch.setattr(watch.OPENER, "open", fail)
     assert watch.send(("claude", None), {IDENT: "free"}) is False
+
+
+@pytest.mark.parametrize("code", [301, 302, 303, 307, 308])
+def test_a_redirect_gets_no_key_and_does_not_stop_the_watcher(tmp_path, monkeypatch, code):
+    seen = []
+
+    class Server(BaseHTTPRequestHandler):
+        def do_POST(self):
+            seen.append((self.server.server_port, self.headers["Authorization"]))
+            self.rfile.read(int(self.headers["Content-Length"] or 0))
+            self.send_response(code)
+            self.send_header("Location", f"http://127.0.0.1:{other.server_port}/mcp/presence")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        do_GET = do_POST
+
+        def log_message(self, *_):
+            pass
+
+    with HTTPServer(("127.0.0.1", 0), Server) as own, HTTPServer(("127.0.0.1", 0), Server) as other:
+        for server in (own, other):
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+        monkeypatch.setattr(watch, "access", lambda *_: (f"http://127.0.0.1:{own.server_port}/mcp", "Bearer one"))
+        monkeypatch.setattr(watch, "codex_running", lambda: True)
+        watcher = watch.Watcher(tmp_path)
+        hook.save(tmp_path, _event("Stop", kind="codex", instance=IDENT))
+        assert watcher.tick() and watcher.failed_at and not watcher.sent
+        for server in (own, other):
+            server.shutdown()
+    assert seen == [(own.server_port, "Bearer one")]
+
+
+def test_the_key_goes_only_over_https(tmp_path, monkeypatch):
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    settings = {"url": "http://x.test/mcp", "headers": {"Authorization": "Bearer one"}}
+    (tmp_path / ".claude.json").write_text(json.dumps({"mcpServers": {"vera-room": settings}}), encoding="utf-8")
+    assert watch.access("claude", tmp_path / ".claude") is None
 
 
 def test_codex_has_no_process_of_its_own():
@@ -269,7 +308,7 @@ def test_states_go_apart_and_a_program_without_a_key_stays_silent(tmp_path, monk
 
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
     monkeypatch.setattr(watch, "codex_running", lambda: True)
-    monkeypatch.setattr(watch.urllib.request, "urlopen", lambda request, timeout: sent.append(
+    monkeypatch.setattr(watch.OPENER, "open", lambda request, timeout: sent.append(
         (request.get_header("Authorization"), json.loads(request.data)["sessions"])) or Answer())
     (tmp_path / ".claude.json").write_text(json.dumps(CLAUDE_KEY), encoding="utf-8")
     watcher, codex = watch.Watcher(tmp_path / "presence"), tmp_path / ".codex"

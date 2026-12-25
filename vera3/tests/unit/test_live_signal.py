@@ -6,6 +6,8 @@ import pytest
 from dashboard import pm_presence as watchdog
 from dashboard.console import overview
 from dashboard.console.live_topics import probe_all
+from dashboard.console.registrations import registration_reference
+from dashboard.console.session_release import free_session
 from room_kit import signal_key
 from sqlalchemy import select
 from test_pm_presence import _held
@@ -184,6 +186,26 @@ async def test_a_closed_session_gets_no_new_work(sqlite_db):
     async with sqlite_db() as db:
         assert ident in await pm_models.profiles(db, utc_naive_now())
     await live_signal.record({signal_key(issued): "closed"}, "codex")
+    async with sqlite_db() as db:
+        assert ident not in await pm_models.profiles(db, utc_naive_now())
+
+
+@pytest.mark.asyncio
+async def test_a_signal_brings_no_switched_off_or_released_session_back(sqlite_db):
+    issued = await register_instance(principal="codex", session="S",
+                                     client_info={"executor_model": "gpt-6.1-terra"})
+    ident = issued["instance_id"]
+    async with sqlite_db() as db:
+        db.add(Reg(executor_id=ident, principal="codex", epoch=1, status="disabled", runtime="Room MCP",
+                   machine="test", last_seen_at=utc_naive_now()))
+    await live_signal.record({signal_key(issued): "working"}, "codex")
+    assert (await overview.overview()).registrations[0].presence == "offline"
+    async with sqlite_db() as db:
+        assert ident not in await pm_models.profiles(db, utc_naive_now())
+        (await db.get(Reg, ident)).status = "enrolling"
+    await free_session(registration_reference(ident, 1), live_lease_confirmed=True)
+    await live_signal.record({signal_key(issued): "working"}, "codex")
+    assert await _marks(sqlite_db) == {ident: None}
     async with sqlite_db() as db:
         assert ident not in await pm_models.profiles(db, utc_naive_now())
 
