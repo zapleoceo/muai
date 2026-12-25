@@ -49,12 +49,21 @@ async def _setup(db, monkeypatch, numbers, **cards):
     return who
 
 
+async def _no_hurry(s):
+    """An offer lives until its next round, about 4 seconds here. A slow runner must not turn that into a refusal."""
+    from vera_shared.db.models_office_offers import OfficeOfferRow
+    from vera_shared.timeutil import utc_naive_now
+
+    await s.execute(update(OfficeOfferRow).values(expires_at=utc_naive_now() + timedelta(minutes=5)))
+
+
 async def _offers(db, sent):
     from vera_shared.db.models_office_offers import OfficeOfferRow
     from vera_shared.office.dispatch import live
 
     assert await live.live_pass(router()) == sent
     async with db() as s:
+        await _no_hurry(s)
         return list(await s.scalars(select(OfficeOfferRow).order_by(OfficeOfferRow.task_id)))
 
 
@@ -89,12 +98,19 @@ def _gather(*coros):
     return asyncio.wait_for(asyncio.gather(*map(outcome, coros)), 30)
 
 
+def _all_given(got):
+    """A refusal is shown with its reason."""
+    refused = [repr(one) for one in got if not isinstance(one, tuple)]
+    assert not refused, refused
+    return got
+
+
 @pytest.mark.parametrize("attempt", range(5))
 async def test_two_sessions_accept_two_batches_at_once(pg_db, monkeypatch, attempt):  # noqa: F811
     who = await _setup(pg_db, monkeypatch, [4, 4], a=3, b=3)
     offers = await _offers(pg_db, 2)
     assert {offer.executor_id for offer in offers} == set(who) and await _held(pg_db) == {}
-    one, two = await _gather(*(_accept(who, offer) for offer in offers))
+    one, two = _all_given(await _gather(*(_accept(who, offer) for offer in offers)))
     assert one[1] == {"a0": 1, "a1": 1, "a2": 1} and two[1] == {"b0": 1, "b1": 1, "b2": 1} and one[0] != two[0]
     assert await _held(pg_db) == {offers[0].executor_id: set(one[1]), offers[1].executor_id: set(two[1])}
 
@@ -116,7 +132,7 @@ async def test_companions_with_one_file_never_go_to_two_sessions(pg_db, monkeypa
     monkeypatch.setattr(OfferBatch, "fill", _hold)
     async with pg_db() as s:
         await s.execute(update(RoomTaskRow).where(RoomTaskRow.task_id.in_(("a1", "b1"))).values(paths=["same.py"]))
-    got = await _gather(*(_accept(who, offer) for offer in offers))
+    got = _all_given(await _gather(*(_accept(who, offer) for offer in offers)))
     assert sorted(len(cards) for _, cards in got) == [1, 2], got
 
 
@@ -268,6 +284,7 @@ async def test_the_cost_of_an_acceptance_with_300_cards(pg_db, monkeypatch):  # 
         async with pg_db() as s:
             from vera_shared.db.models_office_offers import OfficeOfferRow
 
+            await _no_hurry(s)
             offer = await s.scalar(select(OfficeOfferRow))
         seen.clear()
         start = time.perf_counter()
