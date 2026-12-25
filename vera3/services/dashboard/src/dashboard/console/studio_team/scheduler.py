@@ -1,7 +1,7 @@
 """Single worker, UTC+7. Never replay an ambiguous submission after restart.
 
 The worker always advances started runs (poll jobs, continue after approval, fail stale runs);
-new runs by time are created only with CONSOLE_STUDIO_SCHEDULER=1. One dashboard process.
+new runs by time are created only with CONSOLE_STUDIO_SCHEDULER=1. One process: `dashboard.background`.
 """
 
 from __future__ import annotations
@@ -20,6 +20,7 @@ from dashboard.console.department import plan_runs, worker
 from dashboard.console.finance.calendar_api import nightly_tick
 from dashboard.console.studio_team import engine, plans
 from dashboard.console.studio_team import state as st
+from dashboard.loops import pause
 
 log = logging.getLogger(__name__)
 INTERVAL_S = 8
@@ -117,6 +118,7 @@ async def tick(*, schedule: bool | None = None) -> None:
 
 
 async def loop() -> None:
+    log.info("Studio worker started, schedules %s", "on" if schedule_enabled() else "off")
     while True:
         try:
             await tick()
@@ -124,16 +126,4 @@ async def loop() -> None:
             raise
         except Exception as exc:
             log.warning("Studio scheduler: %s", type(exc).__name__)
-        await asyncio.sleep(INTERVAL_S)
-
-
-def start_scheduler() -> asyncio.Task[None]:
-    log.info("Studio worker started, schedules %s", "on" if schedule_enabled() else "off")
-    return asyncio.create_task(loop(), name="studio-worker")
-
-
-async def stop_scheduler(task: asyncio.Task[None] | None) -> None:
-    if task is None:
-        return
-    task.cancel()
-    await asyncio.gather(task, return_exceptions=True)
+        await pause(INTERVAL_S)
