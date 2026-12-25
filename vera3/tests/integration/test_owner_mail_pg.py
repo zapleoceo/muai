@@ -1,0 +1,189 @@
+"""PostgreSQL: миграция 144 и путь закрытий к владельцу. Порядок выкладки любой, накопленное не рассылается."""
+from __future__ import annotations
+
+import asyncio
+from datetime import UTC, datetime, timedelta
+from unittest.mock import AsyncMock
+
+import asyncpg
+import pytest
+import pytest_asyncio
+from bot_telegram import office_closures as view
+from bot_telegram.office_closures import pass_once
+from bot_telegram.owner_mail_worker import deliver_due
+from test_finance_tables_pg import _sql, _test_url
+from vera_shared.db.engine import close_engine, get_session, init_engine
+from vera_shared.db.models_console import ConsoleStudioItemRow as Item
+from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
+from vera_shared.owner_mail import box
+from vera_shared.owner_mail.policy import Topic, last_morning
+from vera_shared.room import office_closures
+from vera_shared.room.office_notice import manage_notice, notice_status
+from vera_shared.timeutil import utc_naive_now
+
+pytestmark = pytest.mark.asyncio
+UP = "144_office_notice_digest.sql"
+DOWN = "rollback/144_office_notice_digest.down.sql"
+NOW = last_morning(utc_naive_now())  # the owner is awake at this moment, and it is never in the future
+YESTERDAY = NOW - timedelta(hours=2)
+SINCE = datetime.now(UTC) - timedelta(days=9)
+
+
+@pytest_asyncio.fixture
+async def conn(pg_schema_reset):
+    url = _test_url()
+    await close_engine()
+    engine = await init_engine(url)
+    link = await asyncpg.connect(url.replace("postgresql+asyncpg:", "postgresql:", 1))
+    try:
+        async with engine.begin() as db:
+            await pg_schema_reset(db)
+        await link.execute("DROP TABLE IF EXISTS office_notice_permits; DROP TABLE IF EXISTS office_notice")
+        await link.execute(_sql("065_office_notice.sql"))
+        yield link
+    finally:
+        await link.execute("DROP TABLE IF EXISTS office_notice CASCADE; "
+                           "DROP FUNCTION IF EXISTS office_notice_on_done CASCADE; "
+                           "DROP TABLE IF EXISTS schema_migrations")
+        async with engine.begin() as db:
+            await pg_schema_reset(db)
+        await link.close()
+        await close_engine()
+
+
+async def close(key, result=None, *, owner=False, at=YESTERDAY):
+    """A card closed the way `release` does it: the status and the event in one transaction."""
+    async with get_session() as db:
+        if await db.get(RoomTaskRow, ("main", key)) is None:
+            db.add(RoomTaskRow(room="main", task_id=key, title=f"PRM-15: задача {key}", status="done",
+                               project="Vera", refs=[], created_by="office_dashboard" if owner else "claude"))
+            if owner:
+                db.add(Item(kind="office_pm", id=key, body={"by_owner": True, "title": key, "goal": key}))
+            await db.flush()
+        event = RoomTaskEventRow(room="main", task_id=key, kind="done", agent="claude", at=at,
+                                 data={"owner_result": result} if result else {})
+        db.add(event)
+        await db.flush()
+        return event.id
+
+
+async def states(conn):
+    return dict(await conn.fetch("SELECT task_id, state FROM office_notice ORDER BY task_id"))
+
+
+async def sent(now=NOW):
+    send = AsyncMock(side_effect=range(100, 200))
+    await deliver_due(send, now)
+    return [call.args[0] for call in send.await_args_list]
+
+
+async def test_migration_first_closes_the_backlog_and_keeps_what_comes_later(conn):
+    await close("old", owner=True)
+    await conn.execute(_sql(UP))
+    assert await states(conn) == {"old": "closed"}
+    assert await conn.fetchval("SELECT reason FROM office_notice WHERE task_id='old'")
+    await close("between", "Готово", owner=True, at=utc_naive_now())  # the old bot is still running
+    await office_closures.mark_started(utc_naive_now())
+    assert await states(conn) == {"old": "closed", "between": "pending"}
+    tomorrow = NOW + timedelta(days=1)
+    await pass_once(SINCE, tomorrow)
+    letters = await sent(tomorrow)
+    assert len(letters) == 1 and "Готово" in letters[0]
+
+
+async def test_code_first_waits_for_the_migration_and_loses_nothing(conn):
+    await close("old", owner=True, at=YESTERDAY - timedelta(days=1))
+    await office_closures.mark_started(YESTERDAY - timedelta(hours=1))
+    await close("new", "Готово", owner=True)
+    await pass_once(SINCE, NOW)
+    assert await states(conn) == {"old": "pending", "new": "pending"} and not await sent()
+    await conn.execute(_sql(UP))
+    assert await states(conn) == {"old": "closed", "new": "pending"}
+    await pass_once(SINCE, NOW)
+    letters = await sent()
+    assert len(letters) == 1 and "Готово" in letters[0]
+
+
+async def test_order_comes_apart_and_the_rest_is_one_digest(conn):
+    await conn.execute(_sql(UP))
+    order = await close("order", "Счёт оплачен", owner=True)
+    await close("a", "Письма открываются быстрее")
+    await close("b")
+    await close("today", "Это завтра", at=last_morning(NOW))
+    await asyncio.gather(*(office_closures.sort_closures(SINCE, NOW, view.done_html) for _ in range(2)))
+    await pass_once(SINCE, NOW)
+    await pass_once(SINCE, NOW)
+    assert await states(conn) == {"order": "queued", "a": "queued", "b": "queued", "today": "digest"}
+    first, digest = await sent()
+    assert "Счёт оплачен" in first and "#task:main:order" in first
+    assert "Письма открываются быстрее" in digest and "задача b" in digest and "PRM-15" not in digest
+    assert "Счёт оплачен" not in digest and "Это завтра" not in digest
+    assert not await sent()
+    status = await notice_status("order")
+    assert (status["event_id"], status["state"], status["message_id"]) == (order, "sent", 100)
+    tomorrow = NOW + timedelta(days=1)
+    await pass_once(SINCE, tomorrow)
+    assert ["Это завтра" in letter for letter in await sent(tomorrow)] == [True]
+
+
+async def test_restart_between_the_record_and_the_send(conn):
+    """The letter and the state of the closure are one transaction: a failed write leaves the closure waiting."""
+    await conn.execute(_sql(UP))
+    await close("order", "Готово", owner=True)
+
+    def broken(_card):
+        raise RuntimeError("synthetic")
+
+    with pytest.raises(RuntimeError):
+        await office_closures.sort_closures(SINCE, NOW, broken)
+    assert await states(conn) == {"order": "pending"} and not await sent()
+    assert await office_closures.sort_closures(SINCE, NOW, view.done_html) == 1
+    assert await office_closures.sort_closures(SINCE, NOW, view.done_html) == 0
+    assert len(await sent()) == 1 and not await sent()
+
+
+async def test_two_bots_never_take_one_letter(conn):
+    async with get_session() as db:
+        for number in range(6):
+            await box.post(db, f"k{number}", Topic.ALARM, f"k{number}", NOW)
+    taken = await asyncio.gather(*(box.claim(NOW) for _ in range(6)))
+    keys = [mail.key for mail in taken if mail]
+    assert keys and len(keys) == len(set(keys))
+
+
+async def test_card_closed_again_is_reported_again(conn):
+    await conn.execute(_sql(UP))
+    await close("a", "Первый итог")
+    await office_closures.sort_closures(SINCE, NOW, view.done_html)
+    again = await close("a", "Второй итог")
+    assert await states(conn) == {"a": "pending"}
+    await pass_once(SINCE, NOW)
+    letters = await sent()
+    assert len(letters) == 1 and "Второй итог" in letters[0] and "Первый" not in letters[0]
+    assert (await notice_status("a"))["event_id"] == again
+
+
+async def test_hold_keeps_a_closure_out_of_the_digest(conn):
+    await conn.execute(_sql(UP))
+    event = await close("a", "Итог")
+    await manage_notice(agent="dot", task_id="a", event_id=event, action="hold", result="", check="",
+                        start="", spent="")
+    await pass_once(SINCE, NOW)
+    assert await states(conn) == {"a": "closed"} and not await sent()
+
+
+async def test_rollback_and_the_migration_again(conn):
+    await conn.execute("CREATE TABLE IF NOT EXISTS schema_migrations (version TEXT PRIMARY KEY)")
+    await conn.execute(_sql(UP))
+    await conn.execute("INSERT INTO schema_migrations VALUES ('144_office_notice_digest') ON CONFLICT DO NOTHING")
+    await close("order", "Готово", owner=True)
+    await close("a", "Итог")
+    await office_closures.sort_closures(SINCE, NOW, view.done_html)
+    await conn.execute(_sql(DOWN))
+    assert await states(conn) == {"order": "unknown", "a": "pending"}
+    assert await conn.fetchval("SELECT count(*) FROM schema_migrations WHERE version LIKE '144%'") == 0
+    await close("b", "Ещё один")
+    await pass_once(SINCE, NOW)  # the new code over the old table sends nothing
+    assert (await states(conn))["b"] == "pending"
+    await conn.execute(_sql(UP))
+    assert set((await states(conn)).values()) == {"unknown", "closed"}

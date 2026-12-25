@@ -9,6 +9,7 @@ from sqlalchemy import delete, select
 
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_react import DEFAULT_TZ, TelegramReactRule
+from vera_shared.owner_mail.box import Letter, post_all
 from vera_shared.telegram_react.settings import MIN_DIGEST_MINUTES, URGENT_PRIVATE
 from vera_shared.timeutil import utc_naive_now
 
@@ -140,11 +141,12 @@ async def llm_notices_due() -> list[Rule]:
         return [_rule(r) for r in rows]
 
 
-async def llm_notice_sent(rule_id: int) -> None:
+async def llm_notice_posted(rule_id: int, letter: Letter) -> None:
     async with get_session() as db:
-        row = await db.get(TelegramReactRule, rule_id)
-        if row is not None:
+        row = await db.get(TelegramReactRule, rule_id, with_for_update=True)
+        if row is not None and row.llm_notice_due:
             row.llm_notice_due = False
+            await post_all(db, [letter], utc_naive_now())
 
 
 async def delete_rule(rule_id: int) -> bool:
