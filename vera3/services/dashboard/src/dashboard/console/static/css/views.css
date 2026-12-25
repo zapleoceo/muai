@@ -87,4 +87,3 @@ details > summary { cursor: pointer; color: var(--text-2); }
 .figures { display: flex; flex-wrap: wrap; gap: 28px; }
 .figure b { display: block; font-size: var(--fs-hero); font-weight: var(--fw-semibold); font-variant-numeric: tabular-nums; }
 .figure span { color: var(--text-2); font-size: var(--fs-m); }
-
