@@ -1,6 +1,6 @@
 /** Книга владельца. Все числа приходят из API. Данные источников остаются предложениями. */
 import { narrowed, nested, unifiedHistory } from "./finance-unified.js";
-import { nameAccounts } from "./finance-chart-kit.js";
+import { CURRENCY_FIELD, nameAccounts } from "./finance-chart-kit.js";
 import { accountsPanel } from "./finance-accounts.js";
 import { financeCalendar } from "./finance-calendar.js";
 import { obligationsPanel } from "./finance-obligations.js";
@@ -113,7 +113,7 @@ function editor(record, draft, data, save, back, undo) {
   const input = (value, attrs={}) => h("input", {type:"text", value:value||"",maxLength:100,...attrs});
   const amount = input(record.amount, {required:true,inputMode:"decimal",placeholder:"0,00"});
   const targetAmount = input(record.target_amount,{inputMode:"decimal",placeholder:"Сумма зачисления"});
-  const currency = val => input(val, {maxLength:3,pattern:"[A-Za-z]{3}",placeholder:"USD"});
+  const currency = val => input(val, {...CURRENCY_FIELD,placeholder:"USD"});
   const cur = currency(record.currency), toCur = currency(record.target_currency);
   cur.required = true;
   const unclear = record.kind==="unknown";
