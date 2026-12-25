@@ -186,7 +186,7 @@ Vera 3.0 — **цифровая копия памяти и понимания о
 
 - **Модель Димы** — кастомные промпты, маппинг его специфики
 - **Reaction patterns** — наблюдение за выходящими + контекст
-- **Domain entity classification** — Егоров → босс, Маша → жена и т.д.
+- **Domain entity classification** — Петров → босс, Маша → жена и т.д.
 - **Custom источники** — Telegram MTProto userbot, специфичный Gmail filter
 - **Бот-интерфейс Веры** — стиль ответов, проактивные нотификации
 
@@ -1453,7 +1453,7 @@ Telegram — для **общения** с Верой. Дашборд — для 
 │                                                            │
 │  Последние важные сигналы:                                 │
 │  ┌────────────────────────────────────────────────────┐   │
-│  │ 🔴 Срочно │ Письмо от Егорова — виза, ответ к 17:00│   │
+│  │ 🔴 Срочно │ Письмо от Петрова — виза, ответ к 17:00│   │
 │  │ 🟡 Важно  │ Аренда квартиры 2BR Семеньяк $800      │   │
 │  │ 🟢 Инфо   │ ДР Анны через 11 дней — 12 ноября      │   │
 │  └────────────────────────────────────────────────────┘   │
@@ -1673,9 +1673,9 @@ Telegram — для **общения** с Верой. Дашборд — для 
 ┌────────────────────────────────────────────────────────────┐
 │  Wiki                                                       │
 ├──────────────────┬─────────────────────────────────────────┤
-│  📂 People (47)  │  # Дмитрий Егоров                       │
+│  📂 People (47)  │  # Дмитрий Петров                       │
 │   • Дмитрий      │                                          │
-│     Егоров   ●   │  Email: yegorov@itstep.org              │
+│     Петров   ●   │  Email: petrov@example.org              │
 │   • Маша     ●   │  Роль: руководитель IT STEP в Азии      │
 │   • Лиза     ●   │                                          │
 │   • Анна П.      │  ## История взаимодействий              │
@@ -1717,7 +1717,7 @@ Telegram — для **общения** с Верой. Дашборд — для 
 ├────────────────────────────────────────────────────────────┤
 │  📊 Decision patterns (32 detected)                        │
 │                                                            │
-│  💬 С Егоровым: короткий стиль, lag <2ч                   │
+│  💬 С Петровым: короткий стиль, lag <2ч                   │
 │    Confidence: 95%  |  Based on 47 reactions               │
 │    [View examples]                                         │
 │                                                            │
@@ -1759,7 +1759,7 @@ Telegram — для **общения** с Верой. Дашборд — для 
 │                                                            │
 │  👤 Важные люди (auto-detected, can edit)                  │
 │  ┌──────────────────────────────────────┐                 │
-│  │ Дмитрий Егоров           босс  [⚙]   │                 │
+│  │ Дмитрий Петров           босс  [⚙]   │                 │
 │  │ Маша                     жена  [⚙]   │                 │
 │  │ Лиза                     дочь  [⚙]   │                 │
 │  │ Дарья Степаненко         коллега[⚙]  │                 │
@@ -1801,10 +1801,10 @@ Telegram — для **общения** с Верой. Дашборд — для 
 ├────────────────────────────────────────────────────────────┤
 │                                                            │
 │  Дима 14:23                                                │
-│  Что Егоров писал на этой неделе?                          │
+│  Что Петров писал на этой неделе?                          │
 │                                                            │
 │  Вера 14:23                                                │
-│  За эту неделю 4 письма от Егорова:                       │
+│  За эту неделю 4 письма от Петрова:                       │
 │  • Понедельник: согласование KPI Лизы — одобрено          │
 │  • Среда: запрос отчёта по конверсии воронки               │
 │  • Четверг: «ок» по аренде ноутбука                       │
@@ -1966,7 +1966,7 @@ async def test_triage_extracts_signals(respx_mock, postgres_test):
             "choices": [{"message": {"content": json.dumps({
                 "importance": 85,
                 "topics": ["виза"],
-                "people_mentioned": ["Дмитрий Егоров"],
+                "people_mentioned": ["Дмитрий Петров"],
                 "signals": [{"type": "task", "summary": "Срок завтра"}]
             })}}]
         })
@@ -1974,13 +1974,13 @@ async def test_triage_extracts_signals(respx_mock, postgres_test):
 
     event = await create_test_event(
         source="gmail",
-        content="От Егорова: виза готова, забери завтра до 12:00",
+        content="От Петрова: виза готова, забери завтра до 12:00",
     )
 
     result = await triage_event(event.id)
 
     assert result.importance == 85
-    assert "Егоров" in result.people_mentioned[0]
+    assert "Петров" in result.people_mentioned[0]
     assert len(result.signals) == 1
 
 @pytest.mark.asyncio
@@ -2027,7 +2027,7 @@ async def test_event_arrives_gets_triaged_then_stored(integration_stack):
     # POST через gateway
     response = await stack.gateway_client.post("/event/gmail", json={
         "source_event_id": "msg_123",
-        "content_text": "Письмо от Егорова про визу",
+        "content_text": "Письмо от Петрова про визу",
         "occurred_at": "2026-06-08T10:00:00Z",
     })
     assert response.status_code == 200
@@ -2082,13 +2082,13 @@ async def test_backfill_wizard_estimates_cost(page, full_stack):
 async def test_dima_asks_about_person_gets_answer(telegram_test_client):
     """Эмуляция: Дима пишет боту, получает ответ."""
     await seed_test_events([
-        {"source": "gmail", "from": "yegorov@itstep.org", "content": "..."},
+        {"source": "gmail", "from": "petrov@example.org", "content": "..."},
         # ещё 10 событий
     ])
 
-    response = await telegram_test_client.send_message("кто такой Егоров?")
+    response = await telegram_test_client.send_message("кто такой Петров?")
 
-    assert "Егоров" in response.text
+    assert "Петров" in response.text
     assert any(word in response.text.lower() for word in ["работает", "руководит", "босс"])
 ```
 
@@ -2118,10 +2118,10 @@ providers:
   - gemini/2.5-flash
 tests:
   - vars:
-      content: "От Егорова: виза готова..."
+      content: "От Петрова: виза готова..."
       expected_importance: 85
       expected_topics: ["виза", "сроки"]
-      expected_people: ["Дмитрий Егоров"]
+      expected_people: ["Дмитрий Петров"]
     assert:
       - type: javascript
         value: output.importance >= 75 && output.importance <= 95
@@ -2148,7 +2148,7 @@ tests:
 @pytest.mark.evaluation
 async def test_search_finds_egorov_in_history():
     # Подготовленные данные: 500 событий с разметкой
-    query = "кто такой Дмитрий Егоров?"
+    query = "кто такой Дмитрий Петров?"
     expected_event_ids = [12, 45, 89, ...]  # ручная разметка релевантных
 
     result = await search_engine.search(query)
@@ -2318,7 +2318,7 @@ E2E на каждый ключевой user flow:
 |---|---|
 | Add token | Login → /tokens → + Add → fill form → see in list |
 | Start backfill | Login → /backfill → Wizard → estimate → confirm → see progress |
-| Search wiki | Login → /wiki → search «Егоров» → click → see profile |
+| Search wiki | Login → /wiki → search «Петров» → click → see profile |
 | View costs | Login → /costs → see breakdown |
 | Configure source | Login → /sources → + Add Gmail → OAuth flow (mocked) |
 

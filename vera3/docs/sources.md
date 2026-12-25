@@ -192,7 +192,7 @@ FROM sample
 - Identity graph: собеседник каждого нового письма становится person-сущностью
   с alias `(gmail, email)` — см. `docs/identity.md`. Кросс-канальное слияние
   с telegram-сущностями — через LLM-предложения Веры в «Вера» → «Дубли».
-- Accounts: 3 (`demoniwwwe@gmail.com`, `zaporozec_d@itstep.org`, `zapleosoft@gmail.com`).
+- Accounts: 3 (два личных ящика Gmail и рабочий).
 - Code layout (2026-11-12): `poller.py` — курсор (`build_query`), дедуп по БД
   (`filter_new_ids`), прогон `poll_account` и `main_loop`; HTTP к Google —
   `gmail_api.py` (`refresh_access`, `fetch_message_ids`, `fetch_full_messages`,
