@@ -38,8 +38,8 @@ async def _form(served, chromium, width: int, refuse_events: bool = False):
     await page.context.route(re.compile(r"/api/finance/obligations"), api)
     try:
         view = browser.window(page, "finance").locator(".fin-page")
-        await view.get_by_role("button", name="Ручной журнал и исключения").click()
-        await view.get_by_role("button", name="Обязательства", exact=True).click()
+        await view.get_by_role("button", name="Календарь", exact=True).click()
+        await view.get_by_text("Долги и обязательства", exact=True).click()
         await view.get_by_role("button", name="Добавить", exact=True).click()
         yield page, view.get_by_role("region", name="Новое обязательство"), posted
         assert await browser.no_sideways_scroll(page)

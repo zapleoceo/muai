@@ -12,6 +12,7 @@ from vera_shared.office import pm_models
 from vera_shared.office.absence import presence_of
 from vera_shared.office.dispatcher_names import SERVER_DISPATCHER
 from vera_shared.office.intake_common import office_room
+from vera_shared.office.name_book import shown_name
 from vera_shared.room.personal import is_personal
 from vera_shared.room.source_kind import SERVICE
 from vera_shared.room.task_events import record_event
@@ -53,7 +54,8 @@ async def _replace(room: str, key: str, now: datetime) -> bool:
         row.responsible = chosen
         await record_event(db, room=room, task_id=key, kind="watchdog_action", agent="watchdog",
                            source_kind=SERVICE, fencing_token=row.fencing_token,
-                           text=f"{previous} в архиве или не на связи больше суток. Ответственный теперь {chosen}.",
+                           text=f"{await shown_name(db, previous)} в архиве или не на связи больше суток. "
+                                f"Ответственный теперь {await shown_name(db, chosen)}.",
                            data={"action": ACTION, "previous": previous, "responsible": chosen})
         return True
 

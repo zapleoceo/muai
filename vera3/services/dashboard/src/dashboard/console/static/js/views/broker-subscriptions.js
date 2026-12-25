@@ -148,7 +148,7 @@ export function brokerSubscriptions(root) {
   const drawer = h("aside", { class: "bs-details", "aria-label": "Настройки подписки", hidden: true });
   const layout = box("bs-layout", list, drawer);
   root.replaceChildren(box("br pad stack", box("row between wrap", h("h1", {}, "Подписки"),
-    button("Обновить", () => load(), "plain", "refresh")), layout));
+    tool("Обновить", "refresh", () => load())), layout));
 
   function close() {
     const last = selected;

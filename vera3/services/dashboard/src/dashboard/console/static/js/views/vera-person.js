@@ -1,8 +1,8 @@
 /** Карточка человека: сведения, связи с правкой, события. Правки подтверждает владелец и может вернуть. */
-import { api, box, button, fill, form, h, label, modal, select, span, stamp, sub } from "../kit.js";
+import { api, box, button, fill, form, h, label, modal, select, span, stamp, sub, tool } from "../kit.js";
 import { eventWindow } from "./vera-event.js";
 import { finished, mergeDialog } from "./vera-merge.js";
-import { typeNames } from "./vera-graph.js";
+import { agoText, dateText, daysText, ringText, typeNames } from "./vera-map-text.js";
 
 const roleName = (r) => `${r.label || r.predicate}${r.source === "history" ? " (из переписки)"
   : r.inferred ? (r.support ? " (+ общение)" : " (выведено)") : ""}`;
@@ -44,21 +44,33 @@ function connection(card, conn, focus, done) {
   const activity = conn.interaction?.active_days;
   return h("li", {}, box("row between wrap",
     button(conn.other_name, () => focus(conn.other_id), "text"),
-    weight !== null && box("row", h("progress", { max: 100, value: weight, "aria-label": "Вес связи" }), sub(weight + "%"))),
+    weight !== null && box("row", h("progress", { max: 100, value: weight, "aria-label": "Вес связи" }), sub(weight + "%")),
+    [conn.main, ...conn.also].some(editable) && tool(`Изменить связь: ${conn.other_name}`, "edit", () => manageDialog(card, conn, done))),
   box("toolbar", ...[conn.main, ...conn.also].map((r, i) => span(roleName(r), i === 0 ? "tag" : "faint"))),
-  activity && sub(`${activity} дн. общения`),
-  [conn.main, ...conn.also].some(editable) && button("Изменить связь", () => manageDialog(card, conn, done), "plain"),
+  activity > 0 && sub(`${daysText(activity)}, последний раз ${agoText(conn.interaction.last_at)}`),
   ...(conn.possible_same ?? []).map((p) => sub(`возможно, тот же человек: ${p.name}`)));
 }
 
-/** @param {HTMLElement} panel @param {number} id */
-export async function showPerson(panel, id, { focus, done, topic }) {
+/** Когда общались: сводка из карты, без чтения событий. */
+function contact(known) {
+  return box("vera-person-contact",
+    box("toolbar", span(known.circleName, "tag"), span(ringText(known), "tag"), known.role && span(known.role, "tag")),
+    known.last_at ? h("p", {}, h("b", {}, "Последний раз " + agoText(known.last_at)), sub(
+      `${daysText(known.days)}, с ${dateText(known.first_at || known.last_at)} по ${dateText(known.last_at)}`))
+      : sub("Прямой переписки нет, связь известна из упоминаний."));
+}
+
+/** @param {HTMLElement} panel @param {number} id
+    @param {{focus(id:number):void, done():void, known?:object, around?:(() => void)|null,
+             connected?(list:object[]):void}} options `known` — строка карты, `connected` получает связи для линий */
+export async function showPerson(panel, id, { focus, done, known, around, connected }) {
   panel.replaceChildren(h("p", { class: "muted" }, "Загрузка…"));
   let card;
   try { card = await api(`vera/people/${id}?all=true`); } catch (error) {
     panel.replaceChildren(h("p", { class: "error", role: "alert" }, error.message));
     return;
   }
+  connected?.(card.connections);
   const events = box("stack");
   const more = button("Последние события", async () => {
     more.disabled = true;
@@ -68,11 +80,13 @@ export async function showPerson(panel, id, { focus, done, topic }) {
         ...(data.events.length === 0 ? [sub("Событий нет")] : []), ...(data.partial ? [sub("Список неполный: поиск не уложился во время")] : []));
     } catch (error) { events.replaceChildren(h("p", { class: "error" }, error.message)); } finally { more.disabled = false; }
   }, "plain");
-  const facts = [["Ник", card.username && "@" + card.username], ["Почта", card.email], ["Тема", topic?.()]]
+  const facts = [["Ник", card.username && "@" + card.username], ["Почта", card.email]]
     .filter(([, value]) => value);
   fill(panel,
     box("vera-person-hero", h("img", { src: `api/vera/people/${id}/avatar`, alt: "", width: 52, height: 52 }),
       box("vera-person-name", h("h2", {}, card.name), sub(typeNames[card.type] || card.type))),
+    known && contact(known),
+    around && button("Показать круги общения", around, "primary", "zones"),
     facts.length > 0 && h("dl", { class: "facts" }, ...facts.flatMap(([k, v]) => [h("dt", {}, k), h("dd", {}, String(v))])),
     ...card.profile.map(p => sub(p)),
     card.aliases.length > 0 && h("details", {}, h("summary", {}, "Идентификаторы"),

@@ -43,13 +43,9 @@ async def test_room_registration_retry_preserves_existing_instance(sqlite_db):
     first = await register(ctx, model="Model 2", label="Laptop Dev", session="chat-1")
     held = await tasks.claim(room="main", task_id="retry-test", agent="dot", title="Test",
                              lease_seconds=600, instance=first["instance"], session="chat-1")
-    hello = next(f for f in room_instance_tools.INSTANCE_TOOLS if f.__name__ == "room_instance_hello")
-    with pytest.raises(ToolError, match="registration_conflict"):
-        await hello(ctx, label="Laptop Dev")
-    for session in ("chat-1", "chat-2", None):
-        with pytest.raises(ToolError, match="registration_conflict.*resume") as error:
-            await register(ctx, model="Model 2", label="laptop  DEV", session=session)
-        assert first["instance"] not in str(error.value)
+    with pytest.raises(ToolError, match="registration_conflict.*resume") as error:
+        await register(ctx, model="Model 2", label="laptop  DEV", session="chat-1")
+    assert first["instance"] not in str(error.value)
     async with sqlite_db() as db:
         assert list(await db.scalars(select(RoomLeaseInstanceRow.instance_id))) == [first["instance_id"]]
     resumed = await register(ctx, model="Model 2", session="chat-1", resume=first["instance"])
@@ -61,6 +57,17 @@ async def test_room_registration_retry_preserves_existing_instance(sqlite_db):
     assert rebound["fencing_token"] > held["fencing_token"]
     other = await register(_ctx("claude"), model="Model 2", label="Laptop Dev", session="chat-1")
     assert other["instance_id"] != first["instance_id"]
+
+
+@pytest.mark.asyncio
+async def test_a_taken_name_never_refuses_the_entry(sqlite_db):
+    first = await register_instance(principal="dot", label="Финансы", session="chat-1")
+    second = await register_instance(principal="dot", label="финансы", session="chat-2")
+    nameless = await register_instance(principal="dot", label="Финансы", check_display_name=True)
+    assert (await _row(sqlite_db, first["instance_id"])).label == "Финансы"
+    assert (await _row(sqlite_db, second["instance_id"])).label == "финансы"
+    # без метки подпись служит адресом, поэтому чужая не записывается
+    assert (await _row(sqlite_db, nameless["instance_id"])).label is None
 
 
 @pytest.mark.asyncio
@@ -176,9 +183,9 @@ async def test_team_shows_the_latest_given_name_and_falls_back_to_the_session(sq
     async with client(console_app()) as c:
         data = (await c.get("/console/api/overview")).json()
     names = {(p["agent"], p["session"]): p["name"] for p in data["executors"]}
-    assert names["dot", "Acer_Broker"] == "Acer Broker"
-    assert names["dot", "PM_Astra_Acer"] is None
-    assert names["claude-duet", None] == "Duet"
+    assert names["dot", "Acer_Broker"] == "Codex, Acer: Брокер"
+    assert names["dot", "PM_Astra_Acer"] == "Codex, Acer: Ведение задач"
+    assert names["claude-duet", None] == "Дуэт"
 
 
 @pytest.mark.asyncio
@@ -194,11 +201,11 @@ async def test_a_renamed_chat_replaces_the_old_name_on_the_next_entry(sqlite_db)
     async with client(console_app()) as c:
         data = (await c.get("/console/api/overview")).json()
     names = {(p["agent"], p["session"]): p["name"] for p in data["executors"]}
-    assert names["dot", "PM_Astra_Acer"] == "Astra · менеджер"
+    assert names["dot", "PM_Astra_Acer"] == "Codex, Acer: Astra · менеджер"
 
 
 @pytest.mark.asyncio
-async def test_console_adds_model_and_place_but_keeps_the_stored_label(sqlite_db, monkeypatch):
+async def test_console_shows_program_and_place_but_keeps_the_stored_label(sqlite_db, monkeypatch):
     from vera_mcp.office_passport_types import Hardware, ModelClaim
     from vera_shared.room import messages
 
@@ -215,15 +222,14 @@ async def test_console_adds_model_and_place_but_keeps_the_stored_label(sqlite_db
         data = (await c.get("/console/api/overview")).json()
     row, = data["registrations"]
     person, = data["executors"]
-    assert row["label"] == person["name"] == "GPT-6.1 Sol · Asus · ревью Офиса"
+    assert row["label"] == person["name"] == "Codex, Asus: Ревью Офиса"
     assert row["raw_label"] == "Asus · ревью Офиса"
     assert (await _row(sqlite_db, issued["instance_id"])).label == "Asus · ревью Офиса"
 
 
-def test_rules_ask_every_executor_to_check_its_chat_name_on_entry():
+def test_rules_ask_every_executor_for_a_human_name():
     from vera_mcp import office_rules
 
     text = office_rules.snapshot()["text"]
     assert office_rules.VERSION >= 3
-    assert "актуальным названием своего чата" in text
-    assert "имя, которое Дмитрий указал в твоей инструкции" in text
+    assert "В label передай коротко по-русски, чем занят" in text

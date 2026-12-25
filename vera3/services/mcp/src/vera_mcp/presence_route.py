@@ -1,14 +1,14 @@
 """POST /mcp/presence: a client program reports the state of its sessions. Which one and what state, nothing else.
 
-Any Room key may report for any known instance: Codex and Claude of one computer signal through one key.
-A signal grants no lease, access or work, it moves only the mark on the owner's screen."""
+A key reports only for the instances registered under it, and only while the named handle is the current one.
+Anything else is dropped without a word: the answer is the same, so a key cannot learn that an id exists."""
 from __future__ import annotations
 
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 from vera_shared.office import live_signal
 
-from vera_mcp.auth import REALM_SCOPE_KEY, ROOM_REALM
+from vera_mcp.auth import CLIENT_SCOPE_KEY, REALM_SCOPE_KEY, ROOM_REALM
 
 PRESENCE_PATH = "/mcp/presence"
 MAX_BODY_BYTES = 16 * 1024
@@ -32,7 +32,8 @@ async def presence(request: Request) -> JSONResponse:
         states = _states(await request.json() if len(raw) <= MAX_BODY_BYTES else None)
     except ValueError:
         return JSONResponse({"error": "invalid_request"}, status_code=400)
-    return JSONResponse({"known": await live_signal.record(states) if states else []})
+    await live_signal.record(states, request.scope[CLIENT_SCOPE_KEY])
+    return JSONResponse({"ok": True})
 
 
 __all__ = ["PRESENCE_PATH", "presence"]

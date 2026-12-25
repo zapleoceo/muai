@@ -14,7 +14,7 @@ const clamp = (v, a, b) => Math.max(a, Math.min(v, b));
 
 /**
  * @param {{render: (id: string, section: string) => Promise<Node>,
- *          mount: (section: string, view: Function, root: HTMLElement, params?: object) => {refresh: Function, aim?: Function},
+ *          mount: (section: string, view: Function, root: HTMLElement, params?: object) => {refresh: Function, aim?: Function, dispose?: Function},
  *          onChange: () => void, layout: ReturnType<typeof import("./layout.js").createLayout>}} hooks render — разделы Vera Studio, mount — наши экраны Офиса
  */
 export function desktop({ render, mount, onChange, layout }) {
@@ -228,6 +228,7 @@ export function desktop({ render, mount, onChange, layout }) {
       wins.delete(id);
       order.splice(order.indexOf(id), 1);
       w.el.remove();
+      for (const slot of w.mounted.values()) slot.view.dispose?.();
       active = topVisible();
       sync();
       if (focused) dock.querySelector(`[data-id="${id}"]`)?.focus();

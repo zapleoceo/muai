@@ -303,7 +303,7 @@ async def test_failed_numbers_do_not_start_a_circle_of_requests(served, chromium
         asked = []
         await failing_counts(page, asked)
         await letters("Transaction 2 USD", start=50)
-        await view.get_by_role("button", name="Обновить финансы", exact=True).click()
+        await browser.window(page, "finance").get_by_role("button", name="Обновить раздел", exact=True).click()
         await view.locator(".fin-entry").filter(has_text="2 USD").wait_for()  # список открылся и без чисел
         await page.wait_for_timeout(3000)
         assert asked.count("/queue/counts") <= 4 and asked.count("/queue") <= 3, asked
@@ -311,7 +311,7 @@ async def test_failed_numbers_do_not_start_a_circle_of_requests(served, chromium
         await page.unroute("**/finance/queue**")
         asked.clear()
         await failing_counts(page, asked, broken=False)
-        await view.get_by_role("button", name="Обновить финансы", exact=True).click()
+        await browser.window(page, "finance").get_by_role("button", name="Обновить раздел", exact=True).click()
         await review.locator(".counter").get_by_text("2", exact=True).wait_for()
         await page.wait_for_timeout(1500)
         assert asked.count("/queue/counts") <= 4 and asked.count("/queue") <= 3, asked

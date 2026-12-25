@@ -13,6 +13,7 @@ from dashboard.console.finance import (
     bybit_setup,
     bybit_sync,
     calendar_api,
+    calendar_month,
     feed_api,
     fx_api,
     history,
@@ -32,6 +33,7 @@ from dashboard.console.studio_team import state as st
 router = APIRouter(prefix="/console/api/finance", dependencies=[Depends(session.require_console)])
 router.include_router(mono_api.router)
 router.include_router(calendar_api.router)
+router.include_router(calendar_month.router)
 router.include_router(fx_api.router)
 router.include_router(feed_api.router)
 router.include_router(queue_api.router)
@@ -49,7 +51,7 @@ async def get_dashboard(month: Month = "") -> dict:
 @router.get("/overview", dependencies=[Depends(bybit_setup.settings)])
 async def get_overview(before_day: str = Query("", pattern=r"^(?:[0-9]{4}-[0-9]{2}-[0-9]{2})?$"),
                        before_id: str = Query("", max_length=128)) -> dict:
-    return await overview.read(before_day, before_id)
+    return await overview.read(before_day, before_id, named=True)
 
 
 @router.get("/balances")

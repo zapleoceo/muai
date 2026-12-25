@@ -15,6 +15,7 @@ pytestmark = pytest.mark.asyncio
 DDL = (
     "CREATE TABLE fin_accounts (id INTEGER PRIMARY KEY, source TEXT, name TEXT, currency TEXT, provider_ref TEXT)",
     "CREATE TABLE fin_transactions (id INTEGER PRIMARY KEY, account_id INTEGER, op_type TEXT, at TIMESTAMP,"
+    " day DATE, external_hash TEXT,"
     " amount NUMERIC, currency TEXT, counterparty_raw TEXT, category TEXT, description TEXT, status TEXT,"
     " explanation TEXT, explained_by TEXT, confidence REAL, explained_at TIMESTAMP, updated_at TIMESTAMP)",
     "CREATE TABLE fin_tx_links (tx_id INTEGER, event_id INTEGER, kind TEXT)",
@@ -31,8 +32,8 @@ async def seed(db, rows):
                              "(2,'mono','Карта мамы','UAH','mono:k2'),(3,'bybit','Bybit','USD','bybit:S')"))
         for n, account, op, age, amount, who, status in rows:
             await s.execute(text(
-                "INSERT INTO fin_transactions (id, account_id, op_type, at, amount, currency, counterparty_raw, status)"
-                " VALUES (:n,:a,:op,:at,:amount,'UAH',:who,:status)"),
+                "INSERT INTO fin_transactions (id, account_id, op_type, at, day, external_hash, amount, currency, counterparty_raw, status)"
+                " VALUES (:n,:a,:op,:at,date(:at),'op:' || :n,:amount,'UAH',:who,:status)"),
                 {"n": n, "a": account, "op": op, "at": utc_naive_now() - age * H, "amount": amount, "who": who,
                  "status": status})
         await s.execute(text("INSERT INTO fin_tx_links VALUES (1, 77, 'receipt')"))

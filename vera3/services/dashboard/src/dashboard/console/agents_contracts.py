@@ -72,7 +72,7 @@ class AgentSession(BaseModel):
     effort: str | None = None
     status: str
     alive: bool
-    presence: str = "offline"  # working | free | offline
+    presence: str = "offline"  # working | free | offline | unknown
     presence_until: datetime | None = None
     reported_at: datetime | None = None
     runtime_settings: RuntimeSettings | None = None

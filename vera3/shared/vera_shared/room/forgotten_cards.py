@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
+from vera_shared.office.name_book import registered_name
 from vera_shared.room.answer_requeue import requeue_answered
 from vera_shared.room.lease_instances import SESSION_KEY
 from vera_shared.room.owner_block import owner_wait, unresolved_questions
@@ -96,9 +97,10 @@ async def _return(s: AsyncSession, row: Task, gone: Instance, session: str | Non
         elif not (owner_wait(row) or row.recovery_hold or _unconfirmed_voice(row.refs)
                   or await under_review(s, row) or await attestation_for(s, row.room, row.task_id)):
             row.status = "open"
+    who = await registered_name(s, gone.principal, session, gone.label)
     await record_event(
         s, room=row.room, task_id=row.task_id, kind="watchdog_action", agent="watchdog", source_kind=SERVICE,
-        text=f"Исполнитель {session or gone.label or gone.principal} давно не на связи, "
+        text=f"Исполнитель {who} давно не на связи, "
              f"{'карточка снова в общей очереди' if row.status == 'open' else 'карточка за ним больше не числится'}. "
              f"{summary}".rstrip(), fencing_token=row.fencing_token,
         data={"action": FORGOTTEN, "previous_holder": holder, "session": session, "from": was, "to": row.status,

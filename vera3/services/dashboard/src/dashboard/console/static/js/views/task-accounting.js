@@ -1,6 +1,7 @@
 /** План и факт карточки. Читается по раскрытию, на живых обновлениях база не опрашивается. */
 import { api, h, table } from "../kit.js";
 import { hoursLabel, spell, when } from "../format.js";
+import { actorName } from "../ui.js";
 import { REPORTED, STAGES, TOKEN_HEADS, account, billing, facts, model, partsTable, signed, time, tokenCells, total } from "./accounting-parts.js";
 
 const MISSING = {
@@ -19,7 +20,7 @@ const MISSING = {
 function planText(plan) {
   if (!plan) return "не дана";
   if (!plan.at) return hoursLabel(plan.hours) + ", кто и когда дал, не записано";
-  const source = [plan.agent, plan.session, when(plan.at)].filter(Boolean).join(" · ");
+  const source = [plan.agent && actorName(plan), when(plan.at)].filter(Boolean).join(" · ");
   return `${hoursLabel(plan.hours)} · ${source}`;
 }
 

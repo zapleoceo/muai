@@ -6,6 +6,7 @@ from uuid import NAMESPACE_URL, uuid5
 
 from fastapi import HTTPException
 from pydantic import Field, ValidationError
+from vera_shared.llm.prompt_json import unfenced
 
 from dashboard.console.department import (
     documents,
@@ -39,11 +40,8 @@ class Decision(plans.Form):
 
 
 def parse(text: str) -> Decision:
-    raw = text.strip()
-    if raw.startswith("```") and raw.endswith("```"):
-        raw = raw[3:-3].removeprefix("json").strip()
     try:
-        reply = Decision.model_validate_json(raw)
+        reply = Decision.model_validate_json(unfenced(text))
     except ValidationError as exc:
         raise HTTPException(422, "Агент вернул ответ вне формата решения") from exc
     if not reply.actions and not reply.answer.strip():

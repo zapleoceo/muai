@@ -6,6 +6,7 @@ from datetime import timedelta
 import pytest
 from dashboard import watchdog_loop
 from dashboard.absent_responsible import replace_absent
+from room_kit import signal_key
 from sqlalchemy import func, select, update
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
 from vera_shared.db.models_office_access import (
@@ -23,8 +24,10 @@ from vera_shared.db.models_room import RoomMessageRow as Message
 from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
+from vera_shared.office import live_signal
 from vera_shared.office.absence import presence_of
 from vera_shared.office.executors.broker_account_store import ACCOUNT_KEY
+from vera_shared.office.name_book import remember_name
 from vera_shared.room import (
     handoff,
     questions,
@@ -169,7 +172,7 @@ async def test_an_open_card_returns_to_the_queue_with_what_was_done(sqlite_db):
         assert part in row.last_progress_text
     async with sqlite_db() as db:
         event = await db.scalar(select(Event).where(Event.kind == "watchdog_action"))
-    assert "Исполнитель Dev" in event.text and "/pull/700" in event.text
+    assert "Исполнитель Codex " in event.text and "/pull/700" in event.text
     assert event.data["previous_holder"] == "codex"
     fresh = await register_instance(principal="claude", session="Next")
     taken = await tasks.claim(room="main", task_id="work", agent="claude", lease_seconds=600, session="Next",
@@ -444,3 +447,28 @@ async def test_nothing_is_removed_until_the_switch_is_on(sqlite_db, monkeypatch,
     done = await forget_silent()
     assert done == {"sessions": 2, "cards": counted["cards"]} and await _left(sqlite_db) == {live["instance_id"]}
     assert named["instance_id"] != live["instance_id"]
+
+
+async def test_a_program_that_signals_keeps_its_silent_session_and_its_card(sqlite_db):
+    working = await _enter(sqlite_db, session="Dev", status="offline")
+    await _claim(sqlite_db, working)
+    await _quiet(sqlite_db, working)
+    assert (await session_forget.count_silent())["kept"] == 0
+    await live_signal.record({signal_key(working): "working"}, "codex")
+    assert (await session_forget.count_silent())["kept"] == 1
+    assert await forget_silent() == {}
+    assert (await _task(sqlite_db)).lease_holder == "codex"
+
+
+async def test_the_journal_of_a_returned_card_names_the_executor_as_people_see_it(sqlite_db):
+    gone = await _enter(sqlite_db, "claude", session="claude-mail-20261220", label="Разбор почты")
+    async with sqlite_db() as db:
+        await remember_name(db, "claude", "claude-mail-20261220", place="Acer")
+        await db.commit()
+    await _claim(sqlite_db, gone, session="claude-mail-20261220")
+    await _quiet(sqlite_db, gone)
+    assert await forget_silent() == {"sessions": 1, "cards": 1}
+    async with sqlite_db() as db:
+        event = await db.scalar(select(Event).where(Event.kind == "watchdog_action"))
+    assert event.text.startswith("Исполнитель Claude, Acer: Разбор почты давно не на связи")
+    assert "20261220" not in event.text and event.data["session"] == "claude-mail-20261220"

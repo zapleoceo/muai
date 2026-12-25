@@ -19,6 +19,7 @@ GET finance/balances
 GET finance/broker
 GET finance/bybit/status
 GET finance/calendar
+GET finance/calendar/month
 GET finance/evidence/{key}
 GET finance/feed
 GET finance/feed/state
@@ -97,6 +98,7 @@ GET vera/events
 GET vera/events/{event_id}
 GET vera/hub/admin
 GET vera/people/graph
+GET vera/people/map
 GET vera/people/roles
 GET vera/people/search
 GET vera/people/{entity_id}

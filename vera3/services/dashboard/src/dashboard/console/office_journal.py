@@ -18,7 +18,9 @@ from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.llm.employee_roles import ROLES, role_for_tool
 from vera_shared.llm.usage_receipts import billing_evidence
+from vera_shared.office.agent_names import agent_name
 from vera_shared.office.intake_common import office_room
+from vera_shared.office.name_book import known_names, name_key
 from vera_shared.redact_view import redact_view
 from vera_shared.timeutil import utc_naive_now
 
@@ -26,10 +28,9 @@ from dashboard.console import session
 from dashboard.console.activity import LABELS
 from dashboard.console.areas import PERSONAL, area_of, load_rules
 from dashboard.console.journal_names import (
-    agent_name,
-    agents_named,
     card_matches,
     card_title,
+    named_like,
 )
 from dashboard.console.journal_page import JournalKey, older_than, read_cursor
 
@@ -71,10 +72,10 @@ def _found(text: str, words: str) -> bool:
     return text.casefold() in words.casefold()
 
 
-def _by_action_or_agent(q: str):
+def _by_action_or_agent(q: str, names: dict[str, str]):
     kinds = [kind for kind, label in ACTIONS.items() if _found(q, label)]
     steps = [step for step, label in SENDS.items() if _found(q, label)]
-    return or_(Event.kind.in_(kinds), _SEND_STEP.in_(steps), Event.agent.in_(agents_named(q)),
+    return or_(Event.kind.in_(kinds), _SEND_STEP.in_(steps), named_like(names, q),
                Event.agent.icontains(q, autoescape=True))
 
 
@@ -96,14 +97,14 @@ def _ref(task: Task, personal: bool) -> dict | None:
     return {"room": task.room, "task": task.task_id}
 
 
-def _task_row(event, task, rules) -> dict:
+def _task_row(event, task, rules, names) -> dict:
     personal = area_of(task, rules) == PERSONAL
     ref = _ref(task, personal)
     action = SENDS.get(event.send, _UNKNOWN) if event.send else ACTIONS[event.kind]
     failed = event.kind in _FAILED or event.send in ("failed", "unknown")
     return {
         "type": "task", "at": _at(event.at), "agent": _label(event.agent) or _UNKNOWN,
-        "who": agent_name(_label(event.agent)),
+        "who": names.get(name_key(event.agent, event.session)) or agent_name(event.agent, event.session) if event.agent else None,
         "model": _label(event.served), "role": "ОТК" if event.kind.startswith("qa_") else None,
         "action": action,
         "subject": "Личная задача" if personal else "Рабочая задача", "title": card_title(task, rules),
@@ -118,9 +119,10 @@ def _task_row(event, task, rules) -> dict:
 
 
 async def _task_events(db, room, start, now, agent, task, *, text="", before=None):
-    by_text = _by_action_or_agent(text) if text else true()
+    names = await known_names(db)
+    by_text = _by_action_or_agent(text, names) if text else true()
     q = (
-        select(Event.id, Event.at, Event.kind, Event.agent,
+        select(Event.id, Event.at, Event.kind, Event.agent, Event.session,
                Event.data["model_served"].as_string().label("served"), _SEND_STEP.label("send"),
                case((_SEND_STEP.is_not(None), Event.text)).label("send_text"),
                by_text.label("by_text"), Task)
@@ -141,7 +143,7 @@ async def _task_events(db, room, start, now, agent, task, *, text="", before=Non
     rows = []
     raw = (await db.execute(q)).all()
     for x in raw:
-        row = _task_row(x, x[-1], rules)
+        row = _task_row(x, x[-1], rules, names)
         # Номер и название рабочей карточки скрыты: совпадение только по ним не показываем.
         if x.by_text or row["reference"]:
             rows.append((JournalKey(x.at, "task", x.id), row))

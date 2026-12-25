@@ -89,12 +89,13 @@ async def test_backlog_failure_is_visible_before_the_first_finished_pass(served,
 @pytest.mark.asyncio
 async def test_presence_changes_on_the_open_map_without_reload(served, chromium):
     """Сигнал программы проходит настоящий поток: опрос экрана раз в 15 с в этот срок не укладывается."""
+    from room_kit import signal_key
     from vera_shared.office import live_signal
     from vera_shared.room.lease_instances import register_instance
 
-    ident = (await register_instance(principal="codex", session="Codex Sol", client_info={
-        "executor_model": "gpt-6.2-sol"}))["instance_id"]
-    await live_signal.record({ident: "free"})
+    key = signal_key(await register_instance(principal="codex", session="Codex Sol", client_info={
+        "executor_model": "gpt-6.2-sol"}))
+    await live_signal.record({key: "free"}, "codex")
     page, errors = await browser.open_console(chromium, served, 1280)
     try:
         await page.evaluate("location.hash='agents-live'")
@@ -102,10 +103,10 @@ async def test_presence_changes_on_the_open_map_without_reload(served, chromium)
         await graph.get_by_role("button", name="Разработка", exact=True).press("Enter")
         node = graph.locator(".am-cluster .am-node").filter(has_text="gpt-6.2-sol")
         await expect(node).to_contain_text("Свободен")
-        await live_signal.record({ident: "working"})
+        await live_signal.record({key: "working"}, "codex")
         await expect(node).to_contain_text("Работает", timeout=9000)
         await browser.shot(page, "agents-presence-1280")
-        await live_signal.record({ident: "closed"})
+        await live_signal.record({key: "closed"}, "codex")
         await expect(node).to_have_count(0, timeout=9000)
         assert not errors
     finally:
@@ -385,8 +386,8 @@ async def test_dispatcher_passport_layout_and_truthful_liveness(served, chromium
         await graph.get_by_label("Участник карты").select_option(value="")
         for historical in ("External_Cloud", "Rare_Cloud", "Rare_Partner", "Seen_"):
             await expect(graph.locator("option").filter(has_text=historical)).to_have_count(0)
-        await expect(graph.locator(".am-history")).to_contain_text("External_Cloud")
-        await expect(graph.locator(".am-history")).to_contain_text("Rare_Partner")
+        await expect(graph.locator(".am-history")).to_contain_text("outside")
+        await expect(graph.locator(".am-history")).to_contain_text("other→outside")
         await graph.get_by_label("Участник карты").select_option(value='["registration","acer_alt",null]')
         await expect(graph.locator(".am-history li")).to_have_count(1)
         await expect(graph.get_by_role("region", name="Выбранный участник")).to_contain_text("backup-fixture")
@@ -434,7 +435,7 @@ async def test_dispatcher_passport_layout_and_truthful_liveness(served, chromium
         await expect(acer).to_contain_text("Работает")
         await expect(group.locator('[data-key="acer_alt"]')).to_contain_text("Свободен")
         await expect(group).not_to_contain_text(re.compile("Устаревший|Отчёт ·"))
-        await expect(route_map.get_by_text("Separate_Cloud (Dot)", exact=True)).to_be_visible()
+        await expect(route_map.get_by_text("Codex", exact=True).first).to_be_visible()
         await acer.locator("summary").click()
         await expect(acer.locator('dt:has-text("Субагенты") + dd')).to_have_text("3")
         await expect(acer.get_by_text("codex-fixture", exact=True)).to_be_visible()

@@ -13,15 +13,18 @@ from vera_shared.db.models_room import RoomMessageRow as Message
 from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
 from vera_shared.office.dispatcher_names import SERVER_DISPATCHER
-from vera_shared.office.live_signal import last_heard
+from vera_shared.office.live_signal import last_heard, signal_of
 from vera_shared.office.pm_presence import KEY
 from vera_shared.room.personal import PERMANENT_NAMES
 
 ABSENT_AFTER = timedelta(days=1)
 
 
-def _archived(inst: Instance) -> bool:
-    """The manager's answer about this very connection."""
+def _archived(inst: Instance, now: datetime) -> bool:
+    """The manager's answer about this very connection. A program that signals right now proves it wrong."""
+    signal = signal_of(inst.client_info)
+    if signal and signal.fresh(now):
+        return False
     state = (inst.client_info or {}).get(KEY)
     return isinstance(state, dict) and state.get("epoch") == inst.epoch and state.get("status") == "archived"
 
@@ -67,7 +70,7 @@ async def presence_of(db: AsyncSession, names: Collection[str], now: datetime) -
             .execution_options(populate_existing=True)):
         current = reg and reg.epoch == inst.epoch
         seen = max(inst.last_seen_at, reg.last_seen_at) if current else inst.last_seen_at
-        here = (last_heard(inst.client_info, seen) > since or not quiet) and not _archived(inst)
+        here = (last_heard(inst.client_info, seen) > since or not quiet) and not _archived(inst, now)
         for name in {(inst.client_info or {}).get("session"), inst.label, inst.principal}.intersection(names):
             found[name] = found.get(name, False) or here
     found.update(dict.fromkeys(await _former(db, set(names) - found.keys()), False))

@@ -16,6 +16,8 @@ REPORT_INTERVAL = timedelta(minutes=30)
 SYNC_GRACE = timedelta(minutes=2)
 POLL_KEY = "_passport_poll"
 OFFLINE = "offline"
+#: No signal and no recent call: the session may well be working, nobody can tell.
+UNKNOWN = "unknown"
 #: Without the program's signal a session with a card in hand may think this long between two calls.
 LEASED_SILENCE = timedelta(minutes=15)
 
@@ -40,6 +42,10 @@ class Presence(NamedTuple):
     state: str
     until: datetime | None = None  # when the state changes by itself if nothing more is heard
 
+    @property
+    def alive(self) -> bool:
+        return self.state in (WORKING, FREE)
+
 
 def presence(info: dict, epoch: int, status: str, seen: datetime, now: datetime, *, room: str,
              lease_until: datetime | None = None, work_until: datetime | None = None,
@@ -48,6 +54,7 @@ def presence(info: dict, epoch: int, status: str, seen: datetime, now: datetime,
 
     The program's own signal decides. Without it the contact shows that the session is there (a server executor
     pulses, a chat client calls the Office or waits for its messages), and only a started card that it works.
+    A connection that never signalled and went quiet is `UNKNOWN`: silence is not proof that it is gone.
     `work_until` is the lease of such a card, `lease_until` of any card in hand."""
     if status == "disabled" or detached(info, epoch, seen, now):
         return Presence(OFFLINE)
@@ -63,7 +70,7 @@ def presence(info: dict, epoch: int, status: str, seen: datetime, now: datetime,
         until = listening + timedelta(seconds=PULSE_TTL_S + declared_poll(info, epoch, room))
     elif lease_until and lease_until > now:
         until = max(until, min(lease_until, seen + LEASED_SILENCE))
-    return Presence(state, until) if now < until else Presence(OFFLINE)
+    return Presence(state, until) if now < until else Presence(OFFLINE if signal else UNKNOWN)
 
 
 def _mark(info: dict, epoch: int, room: str) -> dict | None:

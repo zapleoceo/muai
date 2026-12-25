@@ -9,9 +9,11 @@ from dashboard.absent_responsible import ACTION, replace_absent
 from dashboard.console.inbox import coordinator, selection
 from dashboard.watchdog_blocked import dispatch_blocked
 from office_pm_helpers import coordinator_on
+from room_kit import signal_key
 from sqlalchemy import select
 from vera_shared.db.models_room import RoomMessageRow, RoomTaskEventRow, RoomTaskRow
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
+from vera_shared.office import live_signal
 from vera_shared.office.absence import presence_of
 from vera_shared.office.dispatcher_names import SERVER_DISPATCHER
 from vera_shared.office.pm_presence import KEY
@@ -260,3 +262,32 @@ async def test_an_old_client_that_only_writes_is_neither_removed_nor_absent(sqli
     assert await replace_absent() == []
     async with sqlite_db() as db:
         assert await db.get(Instance, issued["instance_id"]) is not None
+
+
+@pytest.mark.parametrize("archived", [False, True])
+async def test_a_responsible_whose_program_signals_is_not_replaced(sqlite_db, archived):
+    """Days of work without one Office call, even after its manager answered that it is archived."""
+    issued = await _register(sqlite_db, "Dev", "claude", **(
+        {KEY: {"epoch": 1, "status": "archived"}} if archived else {}))
+    await _card(sqlite_db, responsible="Dev")
+    before = await _state(sqlite_db)
+    await live_signal.record({signal_key(issued): "working"}, "claude")
+    assert await _here(sqlite_db, "Dev") == {"Dev": True}
+    assert await replace_absent() == [] and await _state(sqlite_db) == before
+    async with sqlite_db() as db:
+        row = await db.get(Instance, issued["instance_id"])
+        row.client_info = {**row.client_info, live_signal.KEY: {
+            "state": "working", "beat": (utc_naive_now() - timedelta(hours=25)).isoformat()}}
+    assert await replace_absent() == ["card"]
+
+
+async def test_the_journal_names_both_as_people_see_them(sqlite_db):
+    issued = await register_instance(principal="claude", session="claude-mail-20261220", label="Разбор почты")
+    async with sqlite_db() as db:
+        (await db.get(Instance, issued["instance_id"])).last_seen_at = utc_naive_now() - DAYS
+    await _card(sqlite_db, responsible="claude-mail-20261220")
+    assert await replace_absent() == ["card"]
+    async with sqlite_db() as db:
+        event = await db.scalar(select(RoomTaskEventRow).where(RoomTaskEventRow.task_id == "card"))
+    assert event.text == ("Claude: Разбор почты в архиве или не на связи больше суток. Ответственный теперь Диспетчер.")
+    assert event.data["previous"] == "claude-mail-20261220"

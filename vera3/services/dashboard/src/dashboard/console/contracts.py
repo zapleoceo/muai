@@ -17,7 +17,6 @@ class Availability(BaseModel):
 class ExecutorView(BaseModel):
     """Исполнитель для показа; None означает, что в паспорте этого нет."""
     name: str | None = None
-    place: str | None = None
     model: str | None = None
 
 
@@ -228,6 +227,7 @@ class TaskCard(BaseModel):
     question_close_version: int | None = None
     item: QueueItem
     note: str | None
+    full_brief: str | None = None  # only when `item.next_step` holds just the beginning
     responsible: str | None
     owner: str | None
     created_by: str

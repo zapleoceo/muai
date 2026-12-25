@@ -19,6 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow
+from vera_shared.office.name_book import remember_name
 from vera_shared.room.personal import PERMANENT_NAMES
 from vera_shared.room.task_errors import StaleLease
 from vera_shared.timeutil import utc_naive_now
@@ -66,9 +67,14 @@ async def lock_names(s: AsyncSession, principal: str, session: str | None, label
         await _lock_label(s, principal, " ".join(label.casefold().split()))
 
 
-async def _check_name(s, principal, label, own=None, *, legacy=False):
-    if not label or not label.strip():
-        return
+async def _own_label(s: AsyncSession, principal: str, label: str | None, session: str | None,
+                     own: str | None = None, *, legacy: bool = False) -> str | None:
+    """A name never refuses an entry. Without a session the label is an address, so a taken one is not stored."""
+    taken = not session and label and label.strip() and await _label_taken(s, principal, label, own, legacy=legacy)
+    return None if taken else label
+
+
+async def _label_taken(s: AsyncSession, principal: str, label: str, own: str | None, *, legacy: bool) -> bool:
     from datetime import timedelta
 
     from sqlalchemy import exists, or_
@@ -107,9 +113,8 @@ async def _check_name(s, principal, label, own=None, *, legacy=False):
             seen = max(row.last_seen_at, registered_at) if registered_at else row.last_seen_at
             due = sync_due(info, row.epoch, seen)
             if due and now < due + SYNC_GRACE and not detached(info, row.epoch, seen, now):
-                raise RegistrationConflict("executor name already bound to a live instance")
-    if matches and await s.scalar(select(i.instance_id).where(i.instance_id.in_(matches), live).limit(1)):
-        raise RegistrationConflict("executor name already bound to a live instance")
+                return True
+    return bool(matches and await s.scalar(select(i.instance_id).where(i.instance_id.in_(matches), live).limit(1)))
 
 
 @dataclass(frozen=True)
@@ -319,8 +324,6 @@ async def _recover(s: AsyncSession, *, principal: str, session: str | None, reco
         raise RegistrationConflict("this executor is disabled by the owner")
     if await _foreign_leases(s, principal, row.instance_id, bound, now):
         raise RegistrationConflict("another holder has a live lease under this session; wait for its end")
-    if label and label != row.label:
-        await _check_name(s, principal, label, row.instance_id)
     epoch = row.epoch
     rotate = await _not_revoked(s, rotate)
     info = _clean_info(client_info) if client_info is not None else {
@@ -350,7 +353,7 @@ async def register_instance(*, principal: str, label: str | None = None,
                             recovery: str | None = None,
                             recovery_sha256: str | None = None,
                             issue_recovery: bool = False) -> dict[str, Any]:
-    """label — имя, которое владелец дал исполнителю; пульт добавляет к нему модель и место.
+    """label — чем занят исполнитель, словами. Как его показать, решает `agent_names.agent_name`.
 
     recovery_sha256 binds (or, with a live handle, rotates) the session's recovery key.
     recovery — the key itself, used only when the handle is lost: returns the same instance with a new epoch.
@@ -379,11 +382,12 @@ async def register_instance(*, principal: str, label: str | None = None,
         if row is not None and not recovered:
             now = utc_naive_now()  # After the lock: later than any contact written while we waited.
             bound = await _bind_session(s, principal, session, _stored_session(row.client_info))
-            if label and label != row.label:
-                await _check_name(s, principal, label, row.instance_id)
+            if label != row.label:
+                label = await _own_label(s, principal, label, bound, row.instance_id)
             info = _clean_info(client_info) if client_info is not None else row.client_info
             kept = _kept_recovery(row.client_info)
             info = {**info, **kept}
+            info.pop("_signal", None)  # The mark belongs to the replaced handle.
             rotate = await _not_revoked(s, rotate)
             if issue_recovery and bound and not rotate and not kept:
                 fresh_key = secrets.token_urlsafe(32)
@@ -398,7 +402,7 @@ async def register_instance(*, principal: str, label: str | None = None,
             bound = await _bind_session(s, principal, session)
             named = bool(session or (client_info or {}).get("executor_model"))
             if check_display_name or named:
-                await _check_name(s, principal, label, legacy=not named)
+                label = await _own_label(s, principal, label, bound, legacy=not named)
             info = _clean_info(client_info)
             if bound is not None:
                 info[SESSION_KEY] = bound
@@ -412,6 +416,7 @@ async def register_instance(*, principal: str, label: str | None = None,
                 secret_sha256=_digest(secret), label=label,
                 client_info=info, created_at=now, last_seen_at=now)
             s.add(row)
+        await remember_name(s, principal, _stored_session(row.client_info), label=row.label)
         issued = {"instance_id": row.instance_id, "epoch": row.epoch, "principal": principal,
                   "label": row.label, "resumed": resume is not None or recovered,
                   "recovered": recovered,
@@ -430,8 +435,9 @@ async def name_instance(s: AsyncSession, principal: str, handle: str, name: str 
     bound = await _bind_session(s, principal, session, previous)
     if name is not None:
         if name != row.label:
-            await _check_name(s, principal, name, row.instance_id)
+            name = await _own_label(s, principal, name, bound, row.instance_id) or row.label
         row.label = name
+    await remember_name(s, principal, bound, label=row.label)
     if bound != previous:
         row.client_info = {**row.client_info, SESSION_KEY: bound}
     row.last_seen_at = utc_naive_now()

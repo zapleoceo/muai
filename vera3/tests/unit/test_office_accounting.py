@@ -111,7 +111,7 @@ async def test_an_app_session_has_no_data_instead_of_zero(sqlite_db, monkeypatch
     await seed(monkeypatch)
     async with client(console_app()) as owner:
         data = (await owner.get(f"{PATH}/card", params={"room": "main", "task_id": "T-app"})).json()
-    assert data["missing"] == [{"kind": "session", "agent": "DOT"}]
+    assert data["missing"] == [{"kind": "session", "agent": "Дот"}]
     assert data["work"] == {"seconds": None, "partial": True, "rows": []}
     assert data["deviation_seconds"] is None and data["tokens"]["total"] is None and data["tokens"]["partial"]
     assert data["plan"] == {"hours": 1, "at": None, "session": None, "kind": None, "agent": None, "late_seconds": 0}
@@ -124,7 +124,7 @@ async def test_closed_cards_and_filters(sqlite_db, monkeypatch):
     async with client(console_app()) as owner:
         reply = await owner.get(PATH)
         rework = (await owner.get(PATH, params={"stage": "rework"})).json()
-        dot = (await owner.get(PATH, params={"agent": "DOT"})).json()
+        dot = (await owner.get(PATH, params={"agent": "Дот"})).json()
         assert (await owner.get(PATH, params={"stage": "unknown"})).status_code == 422
     data = reply.json()
     metrics = {m["id"]: m for m in data["metrics"]}
@@ -139,7 +139,7 @@ async def test_closed_cards_and_filters(sqlite_db, monkeypatch):
     assert rework["cards"] == 1 and rework["tokens"]["input"] == 200
     assert next(m for m in rework["metrics"] if m["id"] == "work")["p50"] == 960
     assert dot["cards"] == 1 and dot["tokens"]["total"] is None
-    assert data["filters"] == {"agents": sorted(["Анализ изображений", "Диспетчер", "Менеджер проекта", "DOT", "broker-claude"]),
+    assert data["filters"] == {"agents": sorted(["Анализ изображений", "Диспетчер", "Менеджер проекта", "Дот", "Claude, сервер"]),
                                "stages": ["intake", "pm", "work", "rework"], "projects": ["Vera"]}
 
 

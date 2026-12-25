@@ -27,6 +27,7 @@ from vera_shared.office.dispatcher_names import (
     SERVER_DISPATCHER,
 )
 from vera_shared.office.intake_common import office_room
+from vera_shared.office.name_book import shown_name
 from vera_shared.office.ports.router import DEFAULT_TASK_TYPE, RouteContext
 from vera_shared.office.registry.directory import PgExecutorDirectory
 from vera_shared.office.registry.pg_project_access import PgProjectAccess
@@ -185,7 +186,7 @@ async def _warn_owner(db: AsyncSession, item: Item, task: Task, now: datetime) -
     if (task.status == "open" and task.responsible and task.responsible not in DISPATCHERS
             and (needs := await fitness.card_needs(db, task)) and await pm_models.owner_assigned(db, task)
             and (lacking := await assignment.unproven(db, task, now, needs))):
-        warning = (f"Исполнителя {task.responsible} назначил владелец, поэтому замены не будет. "
+        warning = (f"Исполнителя {await shown_name(db, task.responsible)} назначил владелец, поэтому замены не будет. "
                    f"Его паспорт не подтверждает: {lacking}.")
     if warning == item.body.get("warning"):
         return

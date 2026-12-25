@@ -10,20 +10,20 @@ import { identity, profileId, registeredId } from "./agents-participants.js";
 import { registryStatus, weekChart } from "./executors.js";
 
 const STATES = [["", "Все статусы"], ["busy", "Работает"], ["online", "На связи"], ["offline", "Не на связи"],
-  ["ready", "Готовы"], ["enrolling", "Ожидают пробы"], ["expired", "Проба устарела"],
+  ["unknown", "Неизвестно"], ["ready", "Готовы"], ["enrolling", "Ожидают пробы"], ["expired", "Проба устарела"],
   ["enabled", "Включены"], ["draft", "Черновики"]];
 
 function worker(registration, person) {
   const r = registration, e = person;
   const tasks = [...(e?.tasks || []), ...(e?.reserved || []), ...(e?.assigned || [])];
   const presence = r ? r.presence : e.tasks?.length ? "working" : e.online ? "free" : "offline";
-  const busy = presence === "working", online = presence !== "offline";
+  const busy = presence === "working", online = busy || presence === "free";
   return {
     id: r ? registeredId(r.reference) : identity(e), registration:r, person:e, tasks,
     label: r?.label || e.label, last: [r?.last_seen_at, e?.last_seen_at].filter(Boolean)
       .sort((a, b) => utc(b) - utc(a))[0],
-    stateName: r?.status === "disabled" ? registryStatus.disabled : PRESENCE[presence] || "Неизвестно",
-    states: new Set([busy && "busy", online && "online", !online && "offline", r?.status]),
+    stateName: r?.status === "disabled" ? registryStatus.disabled : PRESENCE[presence] || PRESENCE.unknown,
+    states: new Set([busy && "busy", online && "online", !online && presence, r?.status]),
     detail: [agentName(r?.principal || e?.agent), r?.runtime || e?.runtime, r?.machine || e?.machine,
       tasks.length && "Задач · " + tasks.length],
     words: [r?.label, r?.raw_label, r?.session_name, r?.principal, r?.reference, r?.account, r?.machine, r?.runtime,

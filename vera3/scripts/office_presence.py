@@ -1,10 +1,11 @@
 """Хук Claude Code и Codex: записывает, какая сессия и что с ней случилось, и сразу выходит.
 
-В запись идут только номер сессии, событие, номер процесса клиента и номер подключения к Офису без секрета. Текст запроса, папка и
-ответ инструмента не сохраняются. Отправляет записи office_presence_watch.py, хук лишь поднимает его.
+В запись идут только номер сессии, событие, номер процесса клиента, папка его настроек, путь журнала Codex с номером хода и номер подключения к Офису с отпечатком
+вместо секрета. Текст запроса, рабочая папка и ответ инструмента не сохраняются. Отправляет записи office_presence_watch.py, хук лишь поднимает его.
 Любой сбой молчит: сигнал не должен мешать сессии. Только стандартная библиотека, запуск `python -I -S`."""
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -20,14 +21,15 @@ ALIVE_S = 10
 STOP = "stop"
 #: node: Claude Code и Codex, поставленные через npm.
 CLIENTS = ("claude", "codex", "node")
-_HANDLE = re.compile(r"instance\W{1,12}(li_[0-9a-f]{16})~")
+_HANDLE = re.compile(r"instance\W{1,12}(li_[0-9a-f]{16})~([\w-]+)")
 
 
 def instance_of(event: dict) -> str | None:
-    """Номер подключения из вызова Офиса. Секрет после `~` остаётся здесь."""
+    """Номер подключения из вызова Офиса. Вместо секрета после `~` его отпечаток: по нему сервер отличает
+    текущее подключение от прежнего."""
     for part in (event.get("tool_response"), event.get("tool_input")):
         if part and (found := _HANDLE.search(json.dumps(part))):
-            return found.group(1)
+            return f"{found[1]}~{hashlib.sha256(found[2].encode()).hexdigest()}"
     return None
 
 
@@ -77,13 +79,19 @@ def program() -> int | None:
     return None
 
 
+def settings_folder(kind: str) -> Path:
+    variable, usual = ("CODEX_HOME", ".codex") if kind == "codex" else ("CLAUDE_CONFIG_DIR", ".claude")
+    return Path(os.environ.get(variable) or Path.home() / usual)
+
+
 def note(kind: str, event: dict) -> dict | None:
     session, name = event.get("session_id"), event.get("hook_event_name")
     if not isinstance(session, str) or not isinstance(name, str):
         return None
-    folder = str(Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")) if kind == "claude" else None
+    folder = str(settings_folder(kind))
     return {"kind": kind, "session": session, "agent": event.get("agent_id"), "event": name,
-            "instance": instance_of(event), "folder": folder, "pid": program()}
+            "instance": instance_of(event), "turn": event.get("turn_id"),
+            "journal": event.get("transcript_path") if kind == "codex" else None, "folder": folder, "pid": program()}
 
 
 def save(home: Path, record: dict) -> None:

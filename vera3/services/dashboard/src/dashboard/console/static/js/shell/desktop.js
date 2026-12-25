@@ -1,15 +1,14 @@
 /** Стол пользуется тем же потоком событий и кэшем, что и открытые окна. */
 import { arrange } from "./arrange.js";
-import { api, h, icon, usd } from "../kit.js";
+import { api, h, icon, toast, usd } from "../kit.js";
 import { spending } from "../views/owner-usage.js";
 import { openSpending } from "../views/broker-usage.js";
 import { patchChildren } from "../patch.js";
 import { daySla, hubData, overviewData } from "../store.js";
-import { agentName } from "../ui.js";
+import { actorName } from "../ui.js";
 import { duration } from "../format.js";
 import { presenceWord } from "../views/agent-presence.js";
 import { virtualOffice } from "./virtual-office.js";
-import { timeline } from "./timeline.js";
 import { gantt } from "./gantt.js";
 import { homeView } from "../views/home.js";
 import { accountHeader, accountOf, confirmedExecutors, connectedSession, linkedExecutors } from "./accounts.js";
@@ -40,7 +39,7 @@ function entry(event, ctx) {
   const time = stamp(event.at);
   const recent = time.toDateString() === new Date().toDateString();
   const day = time.toLocaleDateString("ru-RU", { day: "2-digit", month: "2-digit" });
-  const name = event.session || agentName(event.agent || "") || "Офис";
+  const name = (event.agent && actorName(event)) || "Офис";
   return h("li", { "data-key": String(event.id), "data-event":event.kind },
     h("button", { type: "button", onclick: () => ctx.task(event.room, event.task_id) },
       h("time", { dateTime: time.toISOString(), title: time.toLocaleString("ru-RU") }, recent ? clock.format(time) : day),
@@ -89,10 +88,7 @@ export function widgets(ctx) {
   const cost = metric(scope, "wallet", () => openSpending(ctx));
   const inboxSla = metric("SLA · Входящие", "gauge", () => ctx.open("sla"));
   const devSla = metric("SLA · Разработка", "exec", () => ctx.open("sla"));
-  const history = timeline(ctx);
   const schedule = gantt(ctx);
-  schedule.root.append(h("details", {class:"desk-agent-history"},
-    h("summary", {}, "События агентов"), history));
   const people = metric("Исполнители", "team", () => {
     names.hidden = !names.hidden;
     people.node.setAttribute("aria-expanded", String(!names.hidden));
@@ -118,12 +114,13 @@ export function widgets(ctx) {
   const unified=h("div", { id: "vo-unified-dashboard", class: "desk-grid" },
     h("div", { class: "desk-metrics" }, inboxSla.node, devSla.node, cost.node, people.node, health.node, names, connectorDetails), feed, side);
   arrange({ name: "desk", container: unified, key: el => el.classList[0],
-    handle: "header, .lead, summary, .desk-metric", halves: ".now, .inbox-feed",
+    handle: "header, .lead, summary, .desk-metric", halves: ".now, .inbox-feed", fail: toast,
     items: () => [...unified.querySelectorAll(".desk-metrics, .inbox-feed, .desk-actions, .now")] });
   root.append(officeMap.root, unified);
 
   let version = 0;
   let lastStats = 0;
+  let rosterVersion = 0;
   let home;
   function visible() { return !document.hidden && !root.hidden; }
   let serviceVersion = 0;
@@ -191,7 +188,6 @@ export function widgets(ctx) {
     if (data) people.set(String(entries.length), "На связи", "", null, "На связи. Показать аккаунты и лимиты");
     else people.fail();
     if (!names.hidden) renderAccounts();
-    history.update(data);
   }
   function renderAccounts() {
     if (!rosterData) return patchChildren(groups, [h("p", {}, "Реестр недоступен")]);
@@ -210,10 +206,15 @@ export function widgets(ctx) {
     }
     return updateFeed(current);
   }
+  /** У исполнителей свой счётчик: их перечитывают чаще, чем плитки сводки, и ответ плиток не должен пропасть. */
+  function refreshRoster() {
+    const current = ++rosterVersion;
+    return overviewData().then(data => { if (rosterVersion === current) roster(data); },
+      error => { if (rosterVersion === current) throw error; });
+  }
   function updateStats(id) {
     schedule.refresh();
-    overviewData().then(data => { if (lastStats === id) roster(data); })
-      .catch(() => { if (lastStats === id) roster(null); });
+    refreshRoster().catch(() => roster(null));
     daySla().then(day => {
       if (lastStats !== id) return;
       for (const [tile, stage, label, goal] of [
@@ -255,10 +256,7 @@ export function widgets(ctx) {
   /** Сменилось присутствие: перечитать только исполнителей, без паузы между обновлениями сводки. */
   function presenceChanged() {
     if (!visible()) return;
-    lastStats = Date.now();
-    const id = lastStats;
-    return Promise.all([officeMap.presenceChanged(),
-      overviewData().then(data => { if (lastStats === id) roster(data); }).catch(() => {})]);
+    return Promise.all([officeMap.presenceChanged(), refreshRoster().catch(() => {})]);
   }
   return {show,changed,presenceChanged,refreshHub,inboxChanged:()=>officeMap.refresh(),areaChanged:officeMap.areaChanged};
 }

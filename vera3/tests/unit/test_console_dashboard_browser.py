@@ -1,19 +1,26 @@
 """K3 в настоящем браузере: коннекторы N из M, лимиты исполнителей."""
 from __future__ import annotations
 
-from datetime import UTC, datetime
+import asyncio
+import re
+from datetime import UTC, datetime, timedelta
 
 import pytest
 import test_console_browser as browser
 from hub_support import HUB_KEY, SECRET
+from playwright.async_api import expect
+from room_kit import signal_key
 from test_console_browser import open_console
 from test_office_passport import _ctx
 from vera_mcp import office_executor_tools as tools
 from vera_mcp.office_passport_types import AccountClaim, LimitWindow, ModelClaim
+from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
 from vera_shared.hub.repo_categories import save_category
 from vera_shared.hub.repo_upstreams import save_upstream, set_health
 from vera_shared.hub.spec import UpstreamSpec
+from vera_shared.office import live_signal
 from vera_shared.room.lease_instances import register_instance
+from vera_shared.timeutil import utc_naive_now
 
 served = browser.served
 chromium = browser.chromium
@@ -67,6 +74,54 @@ async def test_dashboard_tiles_and_limits(served, chromium, sqlite_db, monkeypat
     limits = page.locator("#launcher .desk-limit")
     await limits.filter(has_text="5-hour limit: 74%").wait_for()
     assert problems == []
+
+
+async def test_a_presence_change_does_not_drop_the_answer_of_the_other_tiles(served, chromium):
+    issued = await register_instance(principal="codex", session="Codex Sol", client_info={"executor_model": "gpt-6.2-sol"})
+    release = asyncio.Event()
+    context = await chromium.new_context(viewport={"width": 1280, "height": 900})
+    await context.add_cookies([{"name": browser.session.CONSOLE_COOKIE, "value": browser.console_token(), "url": served}])
+
+    async def slow(route):
+        await release.wait()
+        await route.continue_()
+
+    await context.route(re.compile(r"/console/api/sla\b"), slow)
+    page = await context.new_page()
+    try:
+        await page.goto(f"{served}/console/")
+        people = page.locator(".desk-metric[aria-controls='desk-people'] strong")
+        await expect(people).to_have_text("1", timeout=9000)
+        for attempt in range(4):  # a change made before the stream has its first cursor is not announced
+            await live_signal.record({signal_key(issued): "working"}, "codex")
+            await page.wait_for_timeout(1000 * (attempt + 1))
+            await live_signal.record({signal_key(issued): "closed"}, "codex")
+            await page.wait_for_timeout(3000)
+            if await people.inner_text() == "0":
+                break
+        await expect(people).to_have_text("0")
+        release.set()
+        await expect(page.locator(".desk-metric").filter(has_text="SLA · Входящие")).to_contain_text("≤", timeout=9000)
+    finally:
+        release.set()
+        await context.close()
+
+
+async def test_an_unknown_session_is_not_listed_as_gone(served, chromium, sqlite_db):
+    quiet = await register_instance(principal="codex", session="Quiet", client_info={"executor_model": "gpt-6.2-sol"})
+    closed = await register_instance(principal="claude", session="Closed", client_info={"executor_model": "opus-5.5"})
+    async with sqlite_db() as db:
+        for one in (quiet, closed):
+            (await db.get(Instance, one["instance_id"])).last_seen_at = utc_naive_now() - timedelta(hours=1)
+    await live_signal.record({signal_key(closed): "closed"}, "claude")
+    page, problems = await open_console(chromium, served, 1280, "#disconnected")
+    for word in ("Неизвестно", "Не на связи"):
+        section = page.get_by_role("region", name=word, exact=True)
+        await expect(section.locator(".ag-presence")).to_have_text([word])
+        await expect(page.get_by_role("button", name=f"{word} · 1", exact=True)).to_be_visible()
+    await browser.shot(page, "unknown-sessions-1280")
+    assert problems == []
+    await page.context.close()
 
 
 async def test_connector_tile_groups_missing_setup_and_waiting_without_an_outage(served, chromium, sqlite_db):

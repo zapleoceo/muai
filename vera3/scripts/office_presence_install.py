@@ -2,7 +2,8 @@
 
 Копирует три файла в ~/.vera/presence и дописывает хуки в ~/.claude/settings.json и в hooks.json каждой папки
 Codex. Чужие настройки не трогает, прежний файл кладёт рядом с окончанием .before-vera. Повтор обновляет свои
-записи, `--uninstall` убирает их, останавливает наблюдателя и удаляет его папку. Ключей не спрашивает и не пишет: наблюдатель берёт уже настроенный."""
+записи, `--uninstall` убирает их, останавливает наблюдателя и удаляет его папку.
+Ключей не спрашивает и не пишет: о сессиях каждой программы сообщает ключ, который в ней уже настроен."""
 from __future__ import annotations
 
 import argparse
@@ -13,8 +14,8 @@ import sys
 import time
 from pathlib import Path
 
-from office_presence import STOP, start_watcher
-from office_presence_watch import only_one
+from office_presence import STOP, settings_folder, start_watcher
+from office_presence_watch import SERVER, access, only_one
 
 SCRIPT = "office_presence.py"
 FILES = (SCRIPT, "office_presence_state.py", "office_presence_watch.py")
@@ -86,7 +87,7 @@ def update(path: Path, events: tuple[str, ...], hook: dict | None) -> bool:
     if after == settings:
         return False
     path.parent.mkdir(parents=True, exist_ok=True)
-    if before:
+    if before and SCRIPT not in before:  # повтор не затирает файл, каким он был до Веры
         shutil.copy2(path, path.with_name(path.name + ".before-vera"))
     draft = path.with_name(path.name + ".vera-new")
     draft.write_text(json.dumps(after, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
@@ -119,6 +120,13 @@ def codex_homes(extra: list[str]) -> list[Path]:
     return list(dict.fromkeys(Path(one).resolve() for one in named if one and Path(one).is_dir()))
 
 
+def warn_without_key(kind: str, folder: Path) -> None:
+    if access(kind, folder) is None:
+        settings = folder / "config.toml" if kind == "codex" else "~/.claude.json"
+        print(f"  Статус будет «Неизвестно», пока вы не добавите в {settings} подключение {SERVER} с ключом: "
+              "пример в vera3/docs/agent-room.md, раздел «Подключение».")
+
+
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--uninstall", action="store_true")
@@ -133,14 +141,18 @@ def main(argv: list[str] | None = None) -> None:
         if ran:  # открытые сессии не должны пропасть до своего следующего события
             start_watcher(target, interpreter())
     script = target / SCRIPT
-    claude = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude") / "settings.json"
+    claude = settings_folder("claude") / "settings.json"
     changed = update(claude, CLAUDE, None if options.uninstall else claude_hook(script))
     print(f"Claude Code: {'обновлено' if changed else 'без изменений'}, {claude}")
+    if not options.uninstall:
+        warn_without_key("claude", claude.parent)
     for home in codex_homes(options.codex_home):
         changed = update(home / "hooks.json", CODEX, None if options.uninstall else codex_hook(script))
         print(f"Codex: {'обновлено' if changed else 'без изменений'}, {home / 'hooks.json'}")
         if changed and not options.uninstall:
             print("  Откройте Codex и один раз подтвердите новые хуки: до этого он их не запускает.")
+        if not options.uninstall:
+            warn_without_key("codex", home)
     if options.uninstall:
         shutil.rmtree(target, ignore_errors=True)
         print(f"Наблюдатель остановлен, папка удалена: {target}")

@@ -17,6 +17,7 @@ from vera_shared.office.acl import (
     OfficePrincipal,
     authorize,
 )
+from vera_shared.office.full_brief import NEXT_ACTION_MAX
 from vera_shared.office.intake_common import (
     TASK_PREFIX,
     IntakeBusy,
@@ -44,7 +45,6 @@ from vera_shared.room.tasks import open_task
 BODY_ACTION_CHARS = 1500
 #: status ответа приёма, когда вход относится к IT STEP и карточка не заводится
 JIRA_ONLY_STATUS = "jira_only"
-NEXT_ACTION_MAX = 2000
 
 
 async def _resolve_existing(principal: OfficePrincipal, client_task_id: str, digest: str,

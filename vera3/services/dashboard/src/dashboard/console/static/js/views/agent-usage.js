@@ -1,5 +1,6 @@
 /** Только агрегаты. Выбор срезов и показателей не вызывает новых запросов. */
-import { api, box, button, h, number } from "../kit.js";
+import { api, box, button, h, number, tool } from "../kit.js";
+import { agentName } from "../ui.js";
 import { atLeast } from "./accounting-parts.js";
 
 const dimensions = { agent: "Агенты", task: "Карточки", operation: "Операции" };
@@ -21,6 +22,7 @@ const legacyAgents = { "Сортировка":"Разбор событий Ве�
 function label(field,key) {
   if (field === "operation" && Object.hasOwn(operations,key)) return operations[key];
   if (field === "agent" && Object.hasOwn(legacyAgents,key)) return legacyAgents[key];
+  if (field === "agent") return agentName(key);
   return key || "Без карточки";
 }
 const money = value => value > 0 && value < 0.000001 ? "<0,000001 $" :
@@ -148,7 +150,7 @@ export function agentUsage(root) {
     days=value; selected={}; content.replaceChildren(); void load();
   });
   root.replaceChildren(box("au-screen",box("au-line",h("h2",{},"Расходы агентов"),
-    box("au-controls",period,button("Обновить",()=>load(),"au-refresh","refresh"))),status,content));
+    box("au-controls",period,tool("Обновить","refresh",()=>load()))),status,content));
   function render() {
     const rows=data.rows.filter(r=>Object.entries(selected).every(([k,v])=>r[k]===v));
     const total=sum(rows);

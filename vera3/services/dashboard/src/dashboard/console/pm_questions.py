@@ -70,7 +70,7 @@ async def _new(qid: int) -> None:
         if not (found := await _open(db, qid)) or await st.find(pm_engine.MARK, str(qid)):
             return
         task, question = found
-        to = first_responder(task, question)
+        to = await first_responder(db, task, question)
         if to != pm_engine.WITH_PM or not pm_engine.takes_new():
             await pass_on(db, question, to)
             return
@@ -127,7 +127,9 @@ async def prepare(event: Row) -> roles.Request | roles.Done | roles.Fail:
     if not (found := await _pending(qid)):
         return roles.Done("Вопрос уже не ждёт PM")
     task, question = found
-    if (to := first_responder(task, question)) != pm_engine.WITH_PM:
+    async with st._use() as db:
+        to = await first_responder(db, task, question)
+    if to != pm_engine.WITH_PM:
         return _to(qid, to, "Вопрос не для PM")
     if event.get("failures"):
         return _to(qid, pm_engine.WITH_PRIVATE, f"{_DOWN}: {event['error']}")
@@ -158,7 +160,7 @@ async def apply(event: Row, answer: roles.Answer) -> roles.Done | roles.Fail:
                 return
             task, question = found
             # The card or the rules may have changed while the model was thinking.
-            to = first_responder(task, question)
+            to = await first_responder(db, task, question)
             fits = to == pm_engine.WITH_PM and (await office_pm._policy(task.project, db)).receipt == policy.receipt
             await pass_on(db, question, to)
             if fits:

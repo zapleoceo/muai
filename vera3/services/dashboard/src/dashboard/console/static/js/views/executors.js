@@ -54,7 +54,7 @@ export function sessionRows(e) {
 export function passport(ctx, e, registration, pulse) {
   const { model, served } = details(registration || e);
   modal(e.label || e.session || agentName(e.agent), box("stack ag-passport",
-    box("row between wrap", h("h3", {}, "Паспорт сессии"), span(pulse || status(e), "tag " + ((pulse ? pulse !== PRESENCE.offline : e.online) ? "ok" : ""))),
+    box("row between wrap", h("h3", {}, "Паспорт сессии"), span(pulse || status(e), "tag " + ((pulse ? [PRESENCE.working, PRESENCE.free].includes(pulse) : e.online) ? "ok" : ""))),
     facts([...sessionRows(e), ["Модель", model || "Модель не сообщена"],
       ["Ответила фактически", served || "Нет данных"], ["Остаток квоты провайдера", "Нет данных"]]),
     registration && registrationNode(registration),

@@ -1,18 +1,18 @@
 /** Витрина активности. Окна не задают TTL готовности, доступа или аренды. */
 import { ARCHIVE_DAYS, UNKNOWN_FAMILY, archived, details, groupAccounts, utc } from "./agent-data.js";
 import { agentName, executorName } from "../ui.js";
-import { presenceWord } from "./agent-presence.js";
+import { PRESENCE, presenceWord } from "./agent-presence.js";
 import { passport, placement, quotaReport, registrationPassport } from "./executors.js";
 import { box, button, empty, face, h, icon, span, stamp, sub } from "../kit.js";
 
 function roster(sessions, registrations, now) {
   const registry = new Map(registrations.map(r => [r.reference, r]));
   const linked = new Set();
-  const groups = { live: [], offline: [] };
+  const groups = { live: [], offline: [], unknown: [] };
   function add(session, reg) {
     const marks = [session?.last_seen_at, reg?.last_seen_at].filter(t => utc(t) <= now);
     const last = marks.sort((a, b) => utc(b) - utc(a))[0];
-    const state = (reg ? reg.alive !== false : session.online) ? "live" : "offline";
+    const state = (reg ? reg.alive !== false : session.online) ? "live" : reg?.presence === "unknown" ? "unknown" : "offline";
     groups[state].push({ session, reg, state, last });
   }
   // Только подтверждённая сервером привязка действующей аренды к эпохе.
@@ -102,19 +102,22 @@ export function activity(ctx, office, sessions, disconnected) {
   const now = utc(office.generated_at);
   const all = roster(sessions, office.registrations || [], now);
   const stale = row => archived(row.reg ? row.reg.raw_label || row.reg.label : row.session?.session, row.last, now);
-  const { live, offline } = Object.fromEntries(Object.entries(all).map(([k, list]) =>
+  const { live, offline, unknown } = Object.fromEntries(Object.entries(all).map(([k, list]) =>
     [k, ctx.showArchive ? list : list.filter(row => !stale(row))]));
-  const shown = disconnected ? all.offline : all.live;
+  const shown = disconnected ? [...all.offline, ...all.unknown] : all.live;
   const hidden = shown.filter(stale).length;
-  const rows = disconnected ? offline : live;
-  const { families, low, measured } = groupAccounts(rows, now);
+  const { low, measured } = groupAccounts(live, now);
+  const lists = disconnected ? [[PRESENCE.offline, offline], [PRESENCE.unknown, unknown]] : [["", live]];
+  const away = (word, list) => button(word + " · " + list.length, () => ctx.open("team", "disconnected"), "text");
   return box("stack ag-activity",
     box("ag-pulse-line", span("На связи · " + live.length, "ag-online"),
-      button("Не на связи · " + offline.length, () => ctx.open("team", "disconnected"), "text"),
+      away(PRESENCE.offline, offline), unknown.length > 0 && away(PRESENCE.unknown, unknown),
       !disconnected && measured > 0 && span("Лимит меньше 15% · " + low, low ? "ag-changed" : "")),
     archiveToggle(ctx, hidden),
-    ...Array.from(families, ([family, groups]) =>
-      h("section", { class: "ag-family", "data-key": family }, h("h2", {}, family),
-        ...Array.from(groups.values(), group => accountBlock(ctx, group, family)))),
-    !rows.length && empty(disconnected ? (hidden ? "Все отключившиеся — в архиве." : "Отключившихся нет") : "Сейчас нет активных сессий."));
+    ...lists.filter(([, rows]) => rows.length).map(([word, rows]) =>
+      h("section", { class: "stack", "data-key": word || "live", "aria-label": word || null }, word && h("h2", {}, word),
+        ...Array.from(groupAccounts(rows, now).families, ([family, groups]) =>
+          h("section", { class: "ag-family", "data-key": family }, h("h2", {}, family),
+            ...Array.from(groups.values(), group => accountBlock(ctx, group, family)))))),
+    lists.every(([, rows]) => !rows.length) && empty(disconnected ? (hidden ? "Все отключившиеся — в архиве." : "Отключившихся нет") : "Сейчас нет активных сессий."));
 }
