@@ -242,7 +242,7 @@ function editor(record, draft, data, save, back, undo) {
 
 export function financeView(root,ctx) {
   let month=now().slice(0,7),code="",tab="home",day="",data,broker,drafts=null,attached={},next=null;
-  let generation=0,editing=false,checked=0,sourceError="",busy=false;
+  let generation=0,brokerRun=0,editing=false,checked=0,sourceError="",busy=false;
   let report=null,jumpFilter=null,unified=null,staleOverview=false,calendar=null;
   const noFilters=()=>({account:"",direction:"",status:"",search:"",open:"",failed:false,visible:50});
   // У очереди «На разбор» свои отборы: выбранное в истории не должно прятать ждущие решения операции.
@@ -297,6 +297,7 @@ export function financeView(root,ctx) {
     if (name==="legacy" && drafts?.length && !Object.keys(data.summaries).length &&
       !Object.keys(data.balances?.currencies||{}).length) code=drafts[0].currency;
     draw();
+    loadBroker(generation);
   };
   const add = kind => edit({id:crypto.randomUUID(),kind,day:day||(month===data.today.slice(0,7) ?
     data.today : month+"-01"),currency:code||"VND"});
@@ -674,6 +675,17 @@ export function financeView(root,ctx) {
     if (page.querySelector("details[open],.fin-centres[aria-busy=true],.fin-centres-plot:focus,.fin-lines-plot:focus")) return;
     preserve(page,draw);
   }
+  /** Расходы AIbroker показывает только «Обзор», поэтому до него они не запрашиваются. */
+  async function loadBroker(seq){
+    if(tab!=="legacy"||!data||broker||brokerRun===seq) return;
+    brokerRun=seq;
+    const hit=costs.get(month);
+    const b=hit && Date.now()-hit.at<120000 ? hit.value :
+      await finance("/broker?month="+month).catch(()=>({available:false,reason:"Начисления AIbroker недоступны."}));
+    if(seq!==generation) return;
+    if(b.available && b!==hit?.value) costs.set(month,{value:b,at:Date.now()});
+    broker=b;repaint();
+  }
   async function loadSources(seq){
     if (busy || !visible() || !data || editing || sourceError || (drafts && !next)) return;
     busy=true;
@@ -729,7 +741,7 @@ export function financeView(root,ctx) {
   }
   async function refresh({keepInput=false}={}){
     if (editing || (keepInput&&(page.querySelector("details[open]")||!visible()||busy||Date.now()-checked<120000||!["home","legacy"].includes(tab)))) return;
-    const seq=++generation;
+    const seq=++generation, asked=month;
     // Фоновое чтение рисует поверх нынешнего экрана: без заставки и без сброса прокрутки.
     const background=keepInput&&Boolean(data);
     checked=Date.now();
@@ -748,17 +760,11 @@ export function financeView(root,ctx) {
       busy=false;seen.clear();signatures.clear();
       if(background&&primary==="unresolved") loadQueue();
       else {queue=null;queueRun+=1;queueBusy=false;queueError="";}
-      recount(month);
+      if(seq>1||month!==asked) recount(month);  // при открытии числа уже запросила подписка меню
       if(!code) code=Object.keys(data.balances?.currencies||{})[0]||Object.keys(data.summaries)[0]||"VND";
       if(background)preserve(page,draw);else draw();
       loadSources(seq);
-      const hit=costs.get(month);
-      const b=hit && Date.now()-hit.at<120000 ? hit.value :
-        await finance("/broker?month="+month).catch(()=>({available:false,reason:"Начисления AIbroker недоступны."}));
-      if(seq===generation) {
-        if(b.available && b!==hit?.value) costs.set(month,{value:b,at:Date.now()});
-        broker=b;repaint();
-      }
+      loadBroker(seq);
     } catch(err) {
       if(seq!==generation)return;
       // Фоновая ошибка не стирает последние данные: предупреждение ложится сверху до следующего чтения.
