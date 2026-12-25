@@ -61,8 +61,7 @@ async def claim_incoming(db: AsyncSession, now: str) -> Delivery | None:
     prompt = item.body["question"]
     summary = decision_context(item.body.get("owner_context"), prompt)
     if (not summary or not event or not visible_source(event) or not await telegram_allowed(
-            db, event, prompt, item.body.get("project"), utc_naive_now(),
-            required=item.body.get("required") is True)):
+            db, event, prompt, item.body.get("project"), utc_naive_now())):
         # Nobody would see it otherwise: the question stays open and Telegram never tries it again.
         item.body = {**{key: value for key, value in item.body.items() if key != "retry_at"},
                      "delivery": "manual", UNASKED: True}

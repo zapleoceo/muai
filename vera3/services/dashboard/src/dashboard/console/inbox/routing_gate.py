@@ -19,8 +19,9 @@ from vera_shared.room.messages import add_message
 from vera_shared.room.personal import private_project
 from vera_shared.voice_help.attest_state import attestation_for
 
-from dashboard.console.inbox import markers, owner_question
+from dashboard.console.inbox import markers
 from dashboard.console.inbox.policy import Row, linked_history, signals, visible, work
+from dashboard.console.inbox.triage_mode import unified
 from dashboard.console.studio_team import state as st
 
 _URGENT = re.compile(
@@ -175,7 +176,7 @@ async def question(db: AsyncSession, row: Row, item: Row) -> Row:
                    "question": text, "reason": "Вопрос владельцу · " + text}
     if not row.get("owner_answer") and await request_clarification(
             db, row["id"], text, project=item.get("project"),
-            **(_delivery(row, item, text) or owner_question.delivery(row, item, text))):
+            required=unified(), **_delivery(row, item, text)):
         result["clarification"] = True
     return result
 

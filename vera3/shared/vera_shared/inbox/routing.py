@@ -19,6 +19,8 @@ OUTAGES = frozenset({MODEL_OUTAGE, CONTEXT_OUTAGE})
 LOW_CONFIDENCE = "rule:low_confidence"
 # The first model was not sure and the second one did not answer: worth asking again later.
 SECOND_OUTAGE = "rule:second_unavailable"
+# Work that lives in Jira: no cards of the Office and no Telegram questions to the owner.
+JIRA_ONLY = frozenset({"itstep", "sinos"})
 NO_TEXT = "rule:no_text"
 TRANSACTION_RULE = RuleHit("to_finance", "transaction")
 
