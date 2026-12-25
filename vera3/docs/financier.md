@@ -375,13 +375,13 @@ WHERE q.kind='inbox_clarification' AND f.body->>'project'='veranda' GROUP BY 1, 
 - **Журнал и отмена.** `fin_auto_journal` (`vera_shared.finance.auto_journal`): применение (`applied`, `auto_journal.record`),
   отмена владельцем (`undone`), снятие при отзыве или сужении (`revoked`, `auto_journal.withdraw_rule`). Отозвать можно и
   правило, заменённое более поздним ответом. Отмена одной операции — `POST /console/api/finance/financier/auto/{tx_id}/undo`
-  (`api.undo_auto`, `auto_journal.undo`): ручную правку не трогает. Отказ от предложения по правилу снимает и запись,
+  (`api.undo_auto`, `auto_journal.undo`, внутри чужой транзакции `undo_in`): ручную правку не трогает. Отказ от предложения по правилу снимает и запись,
   которую проход F5 успел сделать (`suggestions.reject`). Откат прохода `rollback(run_id)` пишет в журнал отмену, повторно
   эти операции не объясняются. Журнал — `GET /console/api/finance/financier/auto` (`api.get_auto_journal`, `auto_journal.entries`).
   После отмены операция не считается объяснённой, возвращается в очередь по поводу `undone`, и код без модели задаёт о ней
-  вопрос (`review._ask_undone`, итог `undone`). Общий ответ группы (`backlog_queue.answers`) на неё не распространяется.
+  вопрос (`review._ask_undone`, итог `undone`). Общий ответ группы (`backlog_queue.answers`) на неё не распространяется: отменённые пары отдаёт `deps_plan.undone_rules`.
   В Пульте кнопки «Отменить» и «Правило только для счёта ответа» стоят в строке истории и календаря (`autoPanel` в
-  `finance-feed.js`, поле `auto_rule` ленты).
+  `finance-feed.js`, поле `auto_rule` ленты, `explain_repo.narrowed_rules`).
 - Без 139 (`auto_journal.ready` — нет колонки `auto_from`) или при `FINANCE_EXPLAIN=off` ничего не пишется, Финансист
   предлагает. Откат 139 снимает записи кода, но журнал с отменами и `narrowed` оставляет: повторный накат их учитывает.
   Платежи, проводки и флаги не меняются.

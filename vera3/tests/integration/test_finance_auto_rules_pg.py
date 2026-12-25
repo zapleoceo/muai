@@ -11,7 +11,11 @@ import pytest
 import pytest_asyncio
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from test_financier_owner_rules_pg import _migrate
-from test_financier_runs_migration_pg import _apply, _url, db  # noqa: F401 — фикстура схемы
+from test_financier_runs_migration_pg import (  # noqa: F401 — фикстура схемы
+    _apply,
+    _url,
+    db,
+)
 from vera_shared.finance import auto_journal, explain_repo
 from vera_shared.timeutil import utc_naive_now
 
