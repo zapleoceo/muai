@@ -99,9 +99,11 @@ class ChatsUnread(Exception):
         self.reasons = reasons
 
 
-async def _save_unknown(slot_id: str, chat_id: int, batch: list[Any], save: Save) -> int:
+async def _save_unknown(slot_id: str, chat_id: int, batch: list[Any], floor: datetime, save: Save) -> int:
+    # The date is checked here too: history older than the floor must never be stored as new.
     # A live connection does not deliver service messages (joined, pinned) either.
-    by_key = {telegram_event_key(slot_id, chat_id, m.id): m for m in batch if not getattr(m, "action", None)}
+    by_key = {telegram_event_key(slot_id, chat_id, m.id): m for m in batch
+              if m.date.replace(tzinfo=None) >= floor and not getattr(m, "action", None)}
     known = await known_keys(list(by_key))
     return sum([bool(await save(message)) for key, message in by_key.items() if key not in known])
 
@@ -120,8 +122,9 @@ async def read_missed(client: Any, slot_id: str, floors: Callable[[int], datetim
     stored, failed = 0, {}
     while queue:
         dialog, after = queue.popleft()
+        start = floors(dialog.id) or floor
         try:
-            batch = await _read_chunk(client, dialog, floors(dialog.id) or floor, after)
+            batch = await _read_chunk(client, dialog, start, after)
         except (FloodWaitError, FloodPremiumWaitError) as exc:
             log.warning("Telegram catch-up told to wait %d s", exc.seconds)
             queue.appendleft((dialog, after))
@@ -136,7 +139,7 @@ async def read_missed(client: Any, slot_id: str, floors: Callable[[int], datetim
             log.warning("Telegram catch-up: chat %s not read (%s)", dialog.id, type(exc).__name__)
             failed[dialog.id] = type(exc).__name__
         else:
-            stored += await _save_unknown(slot_id, dialog.id, batch, save)
+            stored += await _save_unknown(slot_id, dialog.id, batch, start, save)
             if len(batch) >= CHUNK:
                 queue.append((dialog, batch[-1].id))
             else:

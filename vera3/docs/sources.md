@@ -72,7 +72,8 @@ Each source has its own container and writes to the same `events` table.
   deeper than 7 days (an older gap is logged as an error and needs a manual backfill). `active_dialogs` lists the dialogs
   with a message after the floor (usually one request), people first, then groups, then channels. `read_missed` reads
   each of them oldest first, 200 messages per turn, one request a second, and passes to `save_message` only messages
-  whose key is unknown (`known_keys`), so nothing already stored is triaged or reacted to again. A FloodWait is waited out.
+  whose key is unknown (`known_keys`) and whose date is not before the floor, so nothing already stored and no old
+  history is triaged or reacted to. A FloodWait is waited out.
   A closed chat (`CLOSED`: private, banned, no rights, invalid peer) is dropped with a warning. Any other failure is temporary:
   `ChatsUnread` repeats the pass after 5, 10, 20 s up to 15 minutes, reads only the chats still unread, and the mark
   stands still. When one chat failed 3 times and another can be read

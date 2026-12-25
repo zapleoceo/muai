@@ -392,3 +392,14 @@ async def test_mark_held_back_after_the_pass_is_saved_later(monkeypatch):
     with pytest.raises(asyncio.CancelledError):
         await job.run()
     assert slept == [old, job._read_from]
+
+
+async def test_history_older_than_the_floor_is_not_stored():
+    class Generous(Client):
+        async def iter_messages(self, chat, *, offset_date=None, **kw):   # граница не соблюдена
+            async for message in super().iter_messages(chat, **kw):
+                yield message
+
+    stored = []
+    await _read(Generous({5: [_message(1, days=90), _message(2, minutes=5)]}), stored)
+    assert stored == [2]
