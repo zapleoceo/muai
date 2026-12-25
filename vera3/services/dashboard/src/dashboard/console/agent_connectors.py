@@ -1,7 +1,6 @@
 """Owner-only, exact connector assignments. Never rewrite transport credentials."""
 from __future__ import annotations
 
-import asyncio
 import json
 from hashlib import sha256
 
@@ -44,9 +43,10 @@ class Change(BaseModel):
 
 
 async def _remote() -> tuple[dict[str, str], list[str]]:
+    """Агенты Sniffer. Сбой записан в журнал (`agent_prompts._listed`), экран получает `unavailable`."""
     try:
-        rows = await asyncio.wait_for(agent_prompts._list("sniffer"), 8)
-    except Exception:
+        rows = await agent_prompts._listed("sniffer")
+    except Exception:  # noqa: BLE001 — записан в журнал; без Sniffer доступ всё равно можно отозвать
         return {}, ["sniffer"]
     return {"tool:sniffer:" + row["id"]: row["name"] for row in rows}, []
 

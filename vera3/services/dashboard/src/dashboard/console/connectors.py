@@ -3,7 +3,7 @@
 Базу сводка читает по очереди, не больше одного сеанса за раз и в пределах общего срока.
 Приёмники WhatsApp и личного Zalo опрашиваются параллельно с этим чтением и вне сеанса, каждый
 со своим сроком. Сбой источника даёт `unknown` только в его строке и пишется в журнал
-(`connector_guard`).
+(`connector_guard` через `outbound`: с длительностью, одинаковые повторы свёрнуты).
 """
 from __future__ import annotations
 
@@ -25,6 +25,7 @@ from dashboard.console import (
     connectors_repo,
     direct_login,
     listener_devices,
+    outbound,
     session,
     whatsapp,
     zalo,
@@ -131,11 +132,12 @@ async def _read_all(got: dict[str, Any], catalog: list, live_whatsapp: bool) -> 
 async def _database(catalog: list, live_whatsapp: bool) -> dict[str, Any]:
     """Прочитанное до срока или отказа в соединении. Чего нет в ответе, то `unknown`."""
     got: dict[str, Any] = {}
+    started = outbound.now()
     try:
         async with asyncio.timeout(DATABASE_DEADLINE):
             await _read_all(got, catalog, live_whatsapp)
     except Exception as exc:
-        guard.report("database", exc)
+        guard.report("database", exc, started)
     return got
 
 

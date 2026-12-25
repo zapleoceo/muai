@@ -6,9 +6,10 @@ import logging
 from collections.abc import Awaitable, Callable
 from typing import Any
 
-import httpx
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.exc import TimeoutError as PoolTimeout
+
+from dashboard.console import outbound
 
 log = logging.getLogger(__name__)
 #: Срок приёмника в сводке. Сам сокет ждёт до 2 с, остальное — запас на разбор ответа.
@@ -17,12 +18,11 @@ RECEIVER_DEADLINE = 3.0
 _REFUSED = {"53300", "57P03"}
 
 
-def report(source: str, exc: BaseException) -> None:
-    """Текст исключения в журнал не идёт: в нём бывают адрес сокета, почта или ключ."""
-    status = exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else getattr(
-        exc, "status_code", None)
-    log.warning("connector source failed source=%s error=%s status=%s",
-                source, type(exc).__name__, status if isinstance(status, int) else "-")
+def report(source: str, exc: BaseException, started: float | None = None) -> None:
+    """Текст исключения в журнал не идёт: в нём бывают адрес сокета, почта или ключ.
+
+    Строка пишется через `outbound`: с длительностью, одинаковые повторы свёрнуты."""
+    outbound.failed("connector source failed", exc, started=started, logger=log, source=source)
 
 
 def no_connection(exc: BaseException) -> bool:
@@ -34,11 +34,12 @@ def no_connection(exc: BaseException) -> bool:
 
 async def receiver(source: str, call: Callable[[], Awaitable[Any]], fallback: Any) -> Any:
     """Внешний вызов: свой срок, без сеанса базы."""
+    started = outbound.now()
     try:
         async with asyncio.timeout(RECEIVER_DEADLINE):
             return await call()
     except Exception as exc:
-        report(source, exc)
+        report(source, exc, started)
         return fallback
 
 
