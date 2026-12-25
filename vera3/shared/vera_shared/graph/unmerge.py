@@ -30,6 +30,7 @@ from vera_shared.db.models_pair_roles import PairRoleInferenceRow, PairRoleRunRo
 from vera_shared.graph.merge import union_attributes
 from vera_shared.graph.merge_codec import decode_values, row_dict
 from vera_shared.graph.merge_links import MOVE_S
+from vera_shared.graph.merge_outside import return_outside_refs
 from vera_shared.graph.merge_report import MergeReport
 from vera_shared.links.model import MANUAL
 
@@ -185,6 +186,7 @@ async def _unmerge(s: AsyncSession, report: MergeReport) -> None:
         cls = _TABLES[made["table"]]
         await s.execute(delete(cls).where(*(getattr(cls, k) == v for k, v in made["keys"].items())))
     await _return_event_links(s, report)
+    await return_outside_refs(s, report)
     for gone in reversed(report.deleted):
         row = decode_values(gone["row"])
         if gone["table"] == "event_entities" and not await _event_exists(s, row["event_id"]):
