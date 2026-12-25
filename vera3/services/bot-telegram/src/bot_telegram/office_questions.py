@@ -27,6 +27,7 @@ from vera_shared.owner_mail.policy import Topic, may_send
 from vera_shared.redact_view import redact_view
 from vera_shared.room.office_source import task_original_link
 from vera_shared.room.task_number import task_number
+from vera_shared.room.task_status import FINAL_STATUSES
 from vera_shared.timeutil import utc_naive_now
 from vera_shared.voice_help.policy import help_task_id
 from vera_shared.voice_help.send_policy import REPEAT_NOTE
@@ -51,7 +52,7 @@ from bot_telegram.office_receipts import (
 )
 
 log = logging.getLogger(__name__)
-CLOSED = ("done", "cancelled")
+CLOSED = FINAL_STATUSES
 REMIND_AFTER = timedelta(days=1)
 ROUTED_PER_PASS = 20
 Send = Callable[[str, str], Awaitable[int]]

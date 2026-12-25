@@ -24,9 +24,9 @@ from vera_shared.room.owner_block import (
     snooze_until,
 )
 from vera_shared.room.question_view import load_questions, question_dict
+from vera_shared.room.task_status import FINAL_STATUSES
 
 Via = Literal["claim", "next", "accept"]
-FINAL_STATUSES = ("done", "cancelled")
 
 
 @dataclass(frozen=True)

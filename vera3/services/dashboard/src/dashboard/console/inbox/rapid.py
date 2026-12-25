@@ -25,6 +25,7 @@ from vera_shared.office.intake_common import office_room
 from vera_shared.room import task_open
 from vera_shared.room.task_events import record_event
 from vera_shared.room.task_fields import validate_open_fields
+from vera_shared.room.task_status import LIVE_STATUSES
 from vera_shared.timeutil import utc_naive_now
 
 from dashboard.console.areas import area_of, load_rules
@@ -255,7 +256,7 @@ async def _card(db: AsyncSession, row: Row, result: Row) -> str | None:
         if (
             prior
             and area_of(prior, load_rules()) == "personal"
-            and prior.status in ("open", "in_progress", "blocked")
+            and prior.status in LIVE_STATUSES
         ):
             if _corresponds(prior, ident):
                 return prior.task_id
