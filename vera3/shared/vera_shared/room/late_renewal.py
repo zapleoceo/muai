@@ -16,7 +16,7 @@ from vera_shared.room.lease_instances import LeaseIdentity
 from vera_shared.room.task_errors import LateRefused
 from vera_shared.room.task_events import record_event
 from vera_shared.room.task_status import IN_PROGRESS
-from vera_shared.room.transitions import HOLDER, By, drop_lease, resume_lease, left_by, move
+from vera_shared.room.transitions import HOLDER, By, drop_lease, left_by, move, resume_lease
 from vera_shared.room.work_start import BATCH
 
 #: Поздняя запись продлевает аренду на столько же, на сколько её берёт обычный claim.

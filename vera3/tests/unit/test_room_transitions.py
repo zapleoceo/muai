@@ -23,10 +23,10 @@ from vera_shared.room.transitions import (
     SESSION,
     By,
     ForbiddenTransition,
-    resume_lease,
     give_lease,
     left_by,
     move,
+    resume_lease,
     return_to_queue,
 )
 
