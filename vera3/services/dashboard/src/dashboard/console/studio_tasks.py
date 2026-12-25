@@ -15,6 +15,7 @@ from vera_shared.db.models_room import RoomTaskQuestionRow as Question
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.office import fitness
 from vera_shared.office.acl import OfficePrincipal
+from vera_shared.office import pm_engine
 from vera_shared.office.intake_common import IntakeConflict, office_room
 from vera_shared.office.owner_task import console_origin, owner_acts
 from vera_shared.office.task_intake import submit
@@ -106,6 +107,10 @@ async def preparations() -> dict[str, Any]:
                 or_(Task.status != "cancelled", ~exists().where(
                     Question.room == Task.room, Question.task_id == Task.task_id, Question.status == "open")))))
         rows = [row for row in rows if row["state"] != office_pm.FAILED or row["id"] not in opened]
+    for row in rows:  # nobody takes it until the owner turns PM on, and the stored reason does not know that
+        if row["state"] in office_pm.ACTIVE and not (
+                pm_engine.takes_new() or pm_engine.enabled() and row.get("engine")):
+            row["reason"] = "PM выключен, ТЗ ждёт в очереди"
     fields = ("title", "project", "at", "attempts", "reason", "complexity", "models",
               "qa_required", "decision_reason", "executor_model", "priority")
     return {"items": [{"task_id": row["id"], "status": row["state"],

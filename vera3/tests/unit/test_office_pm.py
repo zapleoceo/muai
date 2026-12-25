@@ -51,6 +51,25 @@ async def test_pm_rollback_then_reuse_brief_and_both_receipts(sqlite_db, monkeyp
         assert (await db.scalars(select(RoomMessageRow).where(RoomMessageRow.status == "request"))).one()
 
 
+async def test_a_switched_off_pm_is_seen_on_the_screen(sqlite_db, monkeypatch):
+    async def reason():
+        return (await studio_tasks.preparations())["items"][0]["reason"]
+
+    subscription(monkeypatch)
+    key = (await submit())["task_id"]
+    assert "выключен" not in await reason()
+    for mode in ("off", "drain"):
+        monkeypatch.setenv("PM_ENGINE", mode)
+        await pm_turn()
+        assert await reason() == "PM выключен, ТЗ ждёт в очереди"
+    row = await st.require(pm.KIND, key)
+    assert row["state"] == "queued" and "выключен" not in row["reason"]
+    await st.put(pm.KIND, key, {**row, "engine": "e"})  # drain finishes what the role has
+    assert "выключен" not in await reason()
+    monkeypatch.setenv("PM_ENGINE", "off")
+    assert "выключен" in await reason()
+
+
 async def test_external_signal_only_assessment(sqlite_db, monkeypatch):
     subscription(monkeypatch)
     key = await pm.enqueue(task_id="vera-inbox-3", project="Vera", title="Пульт", goal="Оценить", event_id=3)

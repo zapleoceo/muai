@@ -304,8 +304,8 @@ SELECT id, body->>'state' FROM console_studio_items WHERE kind='inbox_alarm';
 Потолок ответа `MAX_TOKENS` равен 1000: при прежних 400 ответ с готовым результатом обрывался и терялся.
 
 Очередь ТЗ `console/office_pm.py` импортируется в процессе диспетчера, где нет секретов Пульта
-(`TOKEN_SECRET`). Движок департаментов тянет сессию Пульта, поэтому он загружается внутри `_claim` и
-`_engine_has`, их вызывает только Пульт. Проверка: `test_pm_queue_loads_without_console_secrets`.
+(`TOKEN_SECRET`). Движок департаментов тянет сессию Пульта, поэтому модуль его не импортирует: ТЗ берёт роль PM
+(`pm_brief_role`), она загружается только в Пульте. Проверка: `test_pm_queue_loads_without_console_secrets`.
 
 ### Кто завершает входящее
 
