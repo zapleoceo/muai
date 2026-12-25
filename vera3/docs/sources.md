@@ -74,7 +74,8 @@ Each source has its own container and writes to the same `events` table.
   whose key is unknown (`known_keys`), so nothing already stored is triaged or reacted to again. A FloodWait is waited out.
   A closed chat (`CLOSED`: private, banned, no rights, invalid peer) is dropped with a warning. Any other failure is temporary:
   `ChatsUnread` repeats the pass after 5, 10, 20 s up to 15 minutes, reads only the chats still unread, and the mark
-  stands still. When one chat failed 3 times and another can be read, that chat alone gets its own mark (`LaggingChats` in
+  stands still. When one chat failed 3 times and another can be read
+  (one read in this pass, or `telegram_answers` reads one message of up to 3 others), that chat alone gets its own mark (`LaggingChats` in
   `catchup_lag.py`, `app_control` key `telegram_lagging:<slot>`, `load_lagging` / `save_lagging`) and the account moves
   on. A lagging chat is retried from its own mark after 30 minutes, then rarer, down to once a day, is never given up,
   and each failure is an ERROR in the log. The reading itself is in `catchup_read.py`. Service messages (joined, pinned)
@@ -136,11 +137,11 @@ telegram/slack/trello свои `[:8000]` сохранили: у них до по
   the other letters are saved and the cursor stands still. Attempts repeat after 30, 60, 120, 240 s. After the fifth
   `quarantine_event` writes a stub with the letter's own key: sender, subject, reason, `metadata.quarantine`
   (`reason`, `attempts`, `message_id`), and the cursor moves. An HTTP refusal must also last 6 hours, because it may be
-  an outage. `fault_of` (`vera_shared/db/faults.py`,
-  shared with the Telegram spool) sorts database errors into three kinds of `Fault`. `OUTAGE` (connection, lock,
+  an outage. `fault_of` (`vera_shared/db/faults.py`, shared with the Telegram spool) sorts database errors into three kinds of `Fault`. `OUTAGE` (connection, lock,
   restart, full disk) never spends an attempt, the letter only waits. `RECORD` (refused data, SQLSTATE 22, 23, 54, or
   values that cannot become parameters) spends it. `UNCLEAR` (statement timeout 57014, a driver error without
-  SQLSTATE) spends it too, but like an HTTP refusal it must also last 6 hours. While a letter waits, the full listing runs when that letter is due, not
+  SQLSTATE) spends it too, but like an HTTP refusal it must also last 6 hours. While a letter waits, the full listing runs
+  when that letter is due, not
   on every tick; if the stored cursor is absent or expired, history is read from a cursor kept in memory.
   Network errors, 401, 403, 429 and a silent database still back off the whole mailbox. `fault_reason` names
   only the error type. Find the stubs with `SELECT id, metadata->'quarantine' FROM events WHERE source='gmail' AND metadata ? 'quarantine'`.
