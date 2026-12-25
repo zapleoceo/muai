@@ -30,9 +30,11 @@ class Database:
         self.fail, self.poison, self.saved = fail, poison, []
 
     async def save(self, message):
-        if self.fail or message.id == self.poison:
-            self.fail = max(0, self.fail - 1)
+        if self.fail:
+            self.fail -= 1
             raise ConnectionError("db is down")
+        if message.id == self.poison:
+            raise ValueError("this message is bad")
         self.saved.append((message.id, message.message, message.chat_id))
         return True
 
@@ -128,3 +130,37 @@ async def test_hopeless_file_is_set_apart_with_an_error(tmp_path, monkeypatch, c
     assert (tmp_path / "stuck" / "42_5.msg").exists() and not (tmp_path / "42_5.msg").exists()
     assert not spool._waiting and "given up" in caplog.text
     assert not MessageSpool(tmp_path, CLIENT, Database().save)._waiting
+
+
+async def test_long_database_outage_sets_nothing_apart(tmp_path, monkeypatch):
+    tries = message_spool.GIVE_UP_ATTEMPTS * 3
+    db = Database(fail=tries + 1)
+    spool = MessageSpool(tmp_path, CLIENT, db.save)
+    await spool.store(_message())
+    old = message_spool.time() + message_spool.GIVE_UP_AFTER_S + 1
+    monkeypatch.setattr(message_spool, "time", lambda: old)
+    for _ in range(tries):
+        await spool.retry_due()
+    assert [f.name for f in tmp_path.iterdir()] == ["42_5.msg"]
+    await spool.retry_due()
+    assert len(db.saved) == 1 and not list(tmp_path.iterdir())
+
+
+async def test_unreadable_file_is_asked_from_telegram_again(tmp_path):
+    """Новая версия Telethon не разбирает старые байты. Номера чата и сообщения есть в имени файла."""
+    await MessageSpool(tmp_path, CLIENT, Database(fail=1).save).store(_message())
+    [file] = tmp_path.iterdir()
+    file.write_text(message_spool.encrypt("AAAA"), "ascii")
+    asked, answers = [], [None, _message()]
+
+    async def get_messages(chat_id, *, ids):
+        asked.append((chat_id, ids))
+        return answers.pop(0)
+
+    db = Database()
+    client = SimpleNamespace(get_messages=get_messages)
+    spool = MessageSpool(tmp_path, client, db.save)
+    await spool.retry_due()
+    assert db.saved == [] and file.exists()                 # в Telegram его нет: файл остаётся
+    await spool.retry_due()
+    assert asked == [(42, 5)] * 2 and len(db.saved) == 1 and not file.exists()

@@ -34,7 +34,8 @@ format but a **separate key**, `HUB_SECRET_KEY`, passed only to `mcp-hub` and
 secrets — see [mcp-hub.md](./mcp-hub.md#секреты).
 
 "Storage key" is `TOKEN_STORAGE_KEY`; while it is not set, the key is `TOKEN_SECRET`,
-which also signs dashboard sessions. All of them live in `.env` (mode 600). If the key in
+which also signs dashboard sessions. Where `sources.md` names `TOKEN_SECRET` for unsaved Telegram
+messages or the Slack token, it means this key. All of them live in `.env` (mode 600). If the key in
 use leaks, everything marked "storage key" needs rotation.
 
 Two formats (`vera_shared/crypto.py`), both always readable:
@@ -97,8 +98,9 @@ If revoked, the only way back is the pult, Office → Connectors → Gmail → �
 It asks for `gmail.modify` (reading included, used only to remove `UNREAD`) and for
 `gmail.readonly` on the IT STEP work mailbox; sending is never requested. The Google callback needs the owner's dashboard session, the PKCE
 cookie of the same browser and a one-time state (`google_consent`, `sources.md`). `HideLoginCodes`
-(`access_log.py`, installed by `hide_login_codes`) drops the query of any request carrying `code` or
-`state` from the uvicorn access log. The host nginx log is configured outside the repository.
+(`access_log.py`, installed by `hide_login_codes`) drops the query from the uvicorn access log: always for the
+login routes (`/login`, `/api/tg_login`, `/dashboard-sso`, `/console-sso`, `/console/login`, `/console/dashboard-login`,
+`/console/auth/*`), elsewhere when it carries `code` or `state`. The host nginx log is configured outside the repository.
 
 ## Telegram userbot session
 
