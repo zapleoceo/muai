@@ -1,6 +1,4 @@
-"""SQL чтения для дедупа сущностей: имена, @username, досье, контекст ревью.
-
-Слияние пишет отдельный `dedup_merge_store`; здесь только SELECT'ы."""
+"""SQL чтения для дедупа сущностей: имена, @username, досье, контекст ревью."""
 from __future__ import annotations
 
 import json

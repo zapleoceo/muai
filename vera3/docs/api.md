@@ -348,7 +348,7 @@ slack/instagram — `sender_id`, gmail — адрес в `from` ИЛИ `to`. С�
 петля или уже существующая тройка гасит запись (`retired`). Откат возвращает концы (`restore_relationship`).
 
 **Очередь дублей** («Вера» → «Дубли», `console/vera/duplicates.py`) — `duplicates_repo.load_queue`: ожидающие
-`merge_suggestions`, затем точные совпадения email и @username из двух карточек (`QueueItem`); решённые пары
+`merge_suggestions`, ещё не отданные агенту в Офис (`guess_handover.waiting_guesses`), затем точные совпадения email и @username из двух карточек (`QueueItem`); решённые пары
 (`suggestions.list_decided_pairs`) не возвращаются. Слияние и предпросмотр — `merge_actions.preview_merge` /
 `apply_merge`; защита от слияния владельца и узлов личности — `merge_guard.merge_blockers` (`MergeBlocked`),
 MCP `entity_merge` вызывает те же функции.

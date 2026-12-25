@@ -11,7 +11,7 @@ from typing import Any
 from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from vera_shared.db.engine import get_session
+from vera_shared.db.engine import allow_longer, get_session
 from vera_shared.db.models import EventRow
 from vera_shared.db.models_graph import (
     ConnectionSuppressionRow,
@@ -25,7 +25,11 @@ from vera_shared.db.models_graph import (
 )
 from vera_shared.db.models_links import EntityNicknameRow, EventEntityRow, VoiceSpeakerMapRow
 from vera_shared.graph.merge_codec import decode_values
+from vera_shared.graph.merge_links import MOVE_S
 from vera_shared.graph.merge_report import MergeReport
+from vera_shared.links.model import MANUAL
+
+CHUNK = 1000
 
 _TABLES: dict[str, type] = {
     "entity_aliases": EntityAliasRow,
@@ -64,8 +68,26 @@ async def _drop_pruned_event_link(s: AsyncSession, row: dict[str, Any]) -> None:
     event_id = row.get("derived_from_event_id")
     if event_id is None:
         return
-    if (await s.execute(select(EventRow.id).where(EventRow.id == event_id))).first() is None:
+    if not await _event_exists(s, event_id):
         row["derived_from_event_id"] = None
+
+
+async def _event_exists(s: AsyncSession, event_id: int) -> bool:
+    return (await s.execute(select(EventRow.id).where(EventRow.id == event_id))).first() is not None
+
+
+async def _return_event_links(s: AsyncSession, report: MergeReport) -> None:
+    """Производные связи с событиями обратно к удалённой сущности, пачками."""
+    if report.event_links:
+        await allow_longer(s, statement_s=MOVE_S)
+    for group in report.event_links:
+        ids = group["event_ids"]
+        for start in range(0, len(ids), CHUNK):
+            await s.execute(update(EventEntityRow).where(
+                EventEntityRow.entity_id == report.keep_id, EventEntityRow.role == group["role"],
+                EventEntityRow.token == group["token"], EventEntityRow.source_of_link != MANUAL,
+                EventEntityRow.event_id.in_(ids[start:start + CHUNK]))
+                .values(entity_id=group["entity_id"]).execution_options(synchronize_session=False))
 
 
 async def _unmerge(s: AsyncSession, report: MergeReport) -> None:
@@ -95,8 +117,11 @@ async def _unmerge(s: AsyncSession, report: MergeReport) -> None:
     for made in report.created:                  # созданное слиянием удаляется до возврата удалённого
         cls = _TABLES[made["table"]]
         await s.execute(delete(cls).where(*(getattr(cls, k) == v for k, v in made["keys"].items())))
+    await _return_event_links(s, report)
     for gone in reversed(report.deleted):
         row = decode_values(gone["row"])
+        if gone["table"] == "event_entities" and not await _event_exists(s, row["event_id"]):
+            continue
         if gone["table"] == "relationships":
             await _drop_pruned_event_link(s, row)
         s.add(_TABLES[gone["table"]](**row))

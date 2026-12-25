@@ -5,6 +5,8 @@
 * `moved`   — строка осталась, но поменяла внешний ключ (колонка и старое значение);
 * `updated` — строка-победитель получила новые поля при склейке дубля (старые поля);
 * `deleted` — строка удалена целиком (вся строка, чтобы вставить обратно с тем же id).
+
+`event_links` — производные связи с событиями, перешедшие к победителю: только ключи.
 """
 from __future__ import annotations
 
@@ -35,6 +37,7 @@ class MergeReport:
     updated: list[dict[str, Any]] = field(default_factory=list)
     deleted: list[dict[str, Any]] = field(default_factory=list)
     created: list[dict[str, Any]] = field(default_factory=list)   # строки, созданные слиянием
+    event_links: list[dict[str, Any]] = field(default_factory=list)
     version: int = REPORT_VERSION
 
     def to_dict(self) -> dict[str, Any]:
@@ -73,6 +76,14 @@ class Recorder:
         """Как `moved`, но для таблицы с составным ключом: строка найдётся по `keys`."""
         self.report.moved.append({"table": row.__tablename__, "keys": keys,
                                   "column": column, "old": old})
+
+    def event_links_moved(self, drop_id: int, keys: Iterable[tuple[str, str, int]]) -> None:
+        groups: dict[tuple[str, str], list[int]] = {}
+        for role, token, event_id in keys:
+            groups.setdefault((role, token), []).append(event_id)
+        self.report.event_links += [
+            {"entity_id": drop_id, "role": role, "token": token, "event_ids": ids}
+            for (role, token), ids in groups.items()]
 
     def created(self, table: str, keys: dict[str, Any]) -> None:
         """Слияние создало строку: откат её удалит. `keys` — полный первичный ключ."""
