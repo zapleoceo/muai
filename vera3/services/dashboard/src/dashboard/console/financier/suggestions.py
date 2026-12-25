@@ -140,6 +140,7 @@ async def ask_owner(tx_id: int, payload: dict[str, Any]) -> bool | Unavailable:
 async def widen_group(similar: dict[str, Any], kinds: tuple[str, ...] = ("question", "explanation")) -> bool:
     """Новая операция группы входит в уже открытый вопрос или объяснение: решение владельца относится и к ней.
 
+    Состав заменяется целиком, поэтому строки с операциями вне группы заранее отсеивает `pair_questions.join`.
     Получатель не назван: `kinds` только вопрос, объяснение остаётся своей операции. False: открытого нет.
     """
     widened = False

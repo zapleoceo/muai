@@ -97,6 +97,24 @@ async def revise(row: Row, found: dict[int, Row], moved: set[int], now: datetime
                 payload={**row["payload"], "closed": closed}))
 
 
+async def join(refs: set[str], similar: Row, kinds: tuple[str, ...] = ("question", "explanation")) -> tuple[bool, Row | None]:
+    """Новая операция группы входит в открытую строку о группе (`suggestions.widen_group`).
+
+    Строка, которая видна не вся или называет операции другой группы, не меняется: новый состав вытеснил бы их.
+    Ответ: вошла ли операция и операции группы, которых в таких строках нет."""
+    async with st.atomic():
+        kept: set[int] = set()
+        for row in await naming(sorted(similar["tx_ids"])):
+            if row["status"] == "open" and row["kind"] in kinds and row["tx_id"] is not None and "similar" in row["payload"]:
+                found = await whole(refs, row)
+                if found is None or len({backlog_queue.account_group(tx) for tx in found.values()}) > 1:
+                    kept |= named_in(row)
+        if not kept:
+            return await suggestions.widen_group(similar, kinds), similar
+        rest = backlog_queue.summary(list((await operations(refs, set(similar["tx_ids"]) - kept)).values()))
+        return bool(rest) and await suggestions.widen_group(rest, kinds), rest
+
+
 async def close_single(tx_ids: list[int], now: datetime) -> None:
     """Вопросы о самих операциях закрываются сразу, общие сверяет проход очереди."""
     for row in await _questions(suggestions_table.c.status == "open", suggestions_table.c.tx_id.in_(tx_ids)):

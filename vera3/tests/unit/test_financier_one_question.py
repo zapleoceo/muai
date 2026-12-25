@@ -291,6 +291,24 @@ async def test_a_pair_leaves_a_question_only_when_all_of_it_is_seen(rules_db):  
     assert await _open() == [("explanation", (1, 9)), ("question", (2, 3))]
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("name", "kind"), [("Shop One", "question"), ("Shop One", "explanation"), (RIDE, "question"),
+                                            (RIDE, "explanation"), ("4441****1234", "question")])
+async def test_a_new_operation_never_pushes_out_a_hidden_one(rules_db, clock, name, kind):  # noqa: F811
+    ask, _ = _model(DONE)
+    for ident in (1, 3):
+        await _add(rules_db, ident, name=name.format(ident))
+    await sql(rules_db, "UPDATE fin_transactions SET account_id=2 WHERE id=3")
+    clock.now += HOUR
+    await backlog.backlog_pass(WIDE, ask)
+    await suggestions.suggest(kind, "1", {kind: "?", "source": "rule", "similar": {"tx_ids": [1, 3]}}, tx_id=1)
+    await _add(rules_db, 2, name=name.format(2))
+    for ctx in (CTX, CTX, WIDE, WIDE):  # счёт выпал, пришла новая операция, счёт вернулся
+        clock.now += HOUR
+        await backlog.backlog_pass(ctx, ask)
+        assert await _open() == sorted([(kind, (1, 3)), ("question", (2,))])
+
+
 def test_the_text_names_who_how_many_the_sum_and_the_period():
     def one(who, amount, day, currency="USD"):
         return Operation(who, None, Decimal(amount), currency, NOW.date().replace(month=day[1], day=day[0]))
