@@ -6,7 +6,7 @@ import { back, box, button, empty, getStored, h, input, mark, modal, remember, s
 import { APPS, menuSections } from "../apps.js";
 import { paintStatus } from "../live.js";
 import { executorLabels } from "../ui.js";
-import { signOut } from "../signout.js";
+import { signOut, signOutEverywhere } from "../signout.js";
 import { repaintIcons } from "../library.js";
 import { routeMap } from "./route-map.js";
 
@@ -49,7 +49,8 @@ export function topBar(ctx) {
   });
 
   const appItems = () => Object.entries(APPS).map(([id, app]) => [app.title, app.symbol, () => ctx.open(id), `app:${id}`]);
-  const apps = (e) => popup(e, [...appItems(), ["Выйти", "exit", signOut, "do:exit"]]);
+  const apps = (e) => popup(e, [...appItems(), ["Выйти", "exit", signOut, "do:exit"],
+    ["Выйти везде", "exit", signOutEverywhere, "do:exit"]]);
 
   function search() {
     if (!ctx.focus()) ctx.open("office");

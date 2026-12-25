@@ -15,7 +15,7 @@ from vera_shared.db.engine import get_engine
 from vera_shared.room import tasks
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("sqlite_db")]
-SESSION_TABLE = "console_revoked_sessions"
+SESSION_TABLE = "closed_sessions"
 # журнал 1 + inbox 1 + inbox_feed 1 + prefs 1 + hub 2 + presence 1; раз в TAIL_EVERY тиков ещё 2 на хвост
 PER_TICK, TAIL_QUERIES = 7, 2
 FIVE_TICKS = PER_TICK * live.TAIL_EVERY + TAIL_QUERIES
@@ -112,10 +112,10 @@ async def shared_ticker_queries(count: int) -> tuple[int, int]:
 
 
 @pytest.mark.parametrize("count", [1, 3])
-async def test_queries_do_not_grow_with_streams_except_the_session_check(count):
+async def test_queries_do_not_grow_with_streams(count):
     await claim("T-1")
     assert await old_loop_queries(count) == FIVE_TICKS * count
-    assert await shared_ticker_queries(count) == (FIVE_TICKS, live.TAIL_EVERY * count)
+    assert await shared_ticker_queries(count) == (FIVE_TICKS, 0)  # проверка входа в памяти CACHE_S
 
 
 async def test_a_revoked_session_closes_only_its_own_stream():
