@@ -113,6 +113,13 @@ async def store_facts(s: AsyncSession, mutation: Mutation, facts: Iterable[Fact]
     await _save(s, versions)
 
 
+async def supersede_before(s: AsyncSession, key: str, seq: int) -> int:
+    """Факты события из ревизий старше `seq` больше не действуют. → сколько снято. Строку события держит вызывающий."""
+    old = [fact for fact in (await _event_facts(s, key)).values() if fact.seq < seq]
+    await _save(s, [move(fact, FactStatus.SUPERSEDED) for fact in old])
+    return len(old)
+
+
 async def retract_facts(s: AsyncSession, mutation: Mutation) -> set[str]:
     """Снимает факты события и всё выведенное из них. → id снятых."""
     if mutation.change is not Change.RETRACTED:

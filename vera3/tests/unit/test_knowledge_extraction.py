@@ -77,3 +77,10 @@ async def test_the_model_is_not_asked_without_a_topic():
 
     view = _view()
     assert await model_facts(view, EventContext(), _mutation(view), "k", ask) == []
+
+
+def test_the_number_of_a_fact_must_be_in_its_quote():
+    view = _view("Оплатили 1 200 000 VND за кофе")
+    answers = _answer({"attribute": "сумма", "value": "1200000 за кофе", "quote": "1 200 000 VND"},
+                      {"attribute": "сумма", "value": "5000", "quote": "за кофе"})
+    assert [f.value for f in parse_facts(answers, view, WORK, _mutation(view))] == ["1200000 за кофе"]

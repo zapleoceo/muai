@@ -14,6 +14,7 @@ import time
 TRIAGE_QUEUE = "agent.triage"
 MEDIA_VISION_QUEUE = "agent.media-vision"
 SESSION_PARSER_QUEUE = "agent.session-parser"
+KNOWLEDGE_FACTS_QUEUE = "agent.knowledge-facts"
 # Системные очереди Брокера повторяют цепочки этих capability (встроены в Брокер).
 SYSTEM_QUEUES = {"chat:fast": "chat-fast", "chat:smart": "chat-smart"}
 

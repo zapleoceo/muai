@@ -45,17 +45,33 @@ async def db(monkeypatch, pg_schema_reset):
         monkeypatch.setenv("KNOWLEDGE_QUEUE", "shadow")
         monkeypatch.setenv("KNOWLEDGE_FACTS", "rules")
         monkeypatch.setenv("KNOWLEDGE_FACTS_SINCE", (datetime.now() - timedelta(days=2)).isoformat())
+        await _linked(conn, 10**9)
         yield conn
+
+
+async def _linked(db, event_id: int) -> None:
+    """Связи событий с людьми построены до этого номера."""
+    await db.execute("INSERT INTO link_cursor (name, event_id) VALUES ('forward', $1)"
+                     " ON CONFLICT (name) DO UPDATE SET event_id = $1", event_id)
 
 
 async def _forbidden(*_):
     raise AssertionError("model asked")
 
 
-async def _decision(db, key: str, text: str = DECISION, project: str | None = "veranda") -> int:
-    row = await add_event(db, key, text, project=project)
+async def _decision(db, key: str, project: str | None = "veranda") -> int:
+    row = await add_event(db, key, DECISION, project=project)
     await db.execute("UPDATE events SET triage_metadata = $2::jsonb WHERE id = $1", row, SIGNALS)
     return row
+
+
+async def _entity(db) -> int:
+    return await db.fetchval("INSERT INTO entities (type, name, attributes) VALUES ('person', 'Автор', '{}') RETURNING id")
+
+
+async def _author(db, row: int, entity: int) -> None:
+    await db.execute("INSERT INTO event_entities (event_id, entity_id, role, token, source_of_link, confidence,"
+                     " scope_ok, created_at) VALUES ($1, $2, 'author', 'x', 'test', 1, true, now())", row, entity)
 
 
 async def _facts(db) -> list[tuple]:
@@ -123,8 +139,7 @@ async def test_a_retraction_and_facts_finished_at_once_leave_no_live_fact(db, re
     assert await db.fetchval("SELECT processed_seq FROM knowledge_events") == gone.mutation.seq == 2
 
 
-async def test_facts_written_before_a_concurrent_retraction_are_retracted(db):
-    """Очередь об удалении ещё не знает: факты записаны, а отзыв, который ждал ту же строку, их снимает."""
+async def test_two_replicas_retract_written_facts_once(db):
     row = await _decision(db, "a")
     await run_pass(10)
     assert await run_facts(10, _forbidden) == {"facts": 1}
@@ -137,10 +152,8 @@ async def test_facts_written_before_a_concurrent_retraction_are_retracted(db):
 
 async def test_a_decision_goes_from_the_event_to_a_fact(db):
     row = await _decision(db, "a")
-    author = await db.fetchval("INSERT INTO entities (kind, canonical_name, aliases, metadata, created_at, updated_at)"
-                               " VALUES ('person', 'Автор', '[]', '{}', now(), now()) RETURNING id")
-    await db.execute("INSERT INTO event_entities (event_id, entity_id, role, token, source_of_link, confidence,"
-                     " scope_ok, created_at) VALUES ($1, $2, 'author', 'x', 'test', 1, true, now())", row, author)
+    author = await _entity(db)
+    await _author(db, row, author)
     await run_pass(10)
     assert await run_facts(10, _forbidden) == {"facts": 1}
     assert await _facts(db) == [("project:veranda", "решение", "Новый поставщик", "proposed", True)]
@@ -167,7 +180,7 @@ async def test_off_leaves_the_queue_as_it_was(db, monkeypatch):
 
 
 async def test_money_waits_for_the_model(db, monkeypatch):
-    await _decision(db, "m", "Оплатили счёт на 500 USD за кофе")
+    await add_event(db, "m", "Оплатили счёт на 500 USD за кофе", project="veranda")
     await run_pass(10)
     assert await db.fetchval("SELECT reason FROM knowledge_queue") == "money"
     assert not await run_facts(10, _forbidden)
@@ -192,3 +205,38 @@ async def test_a_postponed_row_keeps_its_attempts(db):
     assert await claim_items(10) == []
     assert tuple(await db.fetchrow("SELECT status, attempts, outcome FROM knowledge_queue")) == (
         "pending", 0, "no_model")
+
+
+async def test_an_event_waits_until_its_author_is_linked(db):
+    row = await _decision(db, "a", project="other")
+    await _linked(db, row - 1)
+    await run_pass(10)
+    assert not await run_facts(10, _forbidden)
+    assert [status for *_, status in await queue_rows(db)] == ["pending"]
+    author = await _entity(db)
+    await _author(db, row, author)
+    await _linked(db, row)
+    assert await run_facts(10, _forbidden) == {"facts": 1}
+    assert (await _facts(db))[0][0] == f"entity:{author}"
+
+
+@pytest.mark.parametrize("edited", ["Нет", "12", "Оплатили 500 USD", "Решили иначе. " * 200])
+async def test_an_edit_that_waits_still_ends_the_old_fact(db, edited):
+    row = await _decision(db, "a")
+    await run_pass(10)
+    await run_facts(10, _forbidden)
+    await db.execute("UPDATE events SET content_text = $2, triage_metadata = '{}' WHERE id = $1", row, edited)
+    await run_pass(10)
+    assert await run_facts(10, _forbidden) == {"stale": 1}
+    assert [row[3:] for row in await _facts(db)] == [("superseded", True)]
+    assert [status for *_, status in await queue_rows(db)] == ["done", "pending"], "новая ревизия всё ещё ждёт"
+    assert not await run_facts(10, _forbidden)
+
+
+async def test_the_row_of_a_deleted_event_is_closed(db):
+    row = await _decision(db, "a")
+    await run_pass(10)
+    await db.execute("DELETE FROM events WHERE id = $1", row)
+    await run_pass(10)
+    assert await run_facts(10, _forbidden) == {"retracted": 1}
+    assert [status for *_, status in await queue_rows(db)] == ["skipped", "done"]
