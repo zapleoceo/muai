@@ -26,7 +26,9 @@ from vera_shared.room.questions import OWNER, question_message_id
 from vera_shared.room.source_kind import SERVICE
 from vera_shared.room.task_events import record_event
 from vera_shared.room.task_refs import validate_refs
+from vera_shared.room.task_status import CANCELLED, FINAL_STATUSES
 from vera_shared.room.tasks import TaskNotFound, _locked
+from vera_shared.room.transitions import HANDOFF, LEASE, By, drop_lease, move
 from vera_shared.timeutil import utc_naive_now
 from vera_shared.voice_help.policy import (
     AGENT,
@@ -109,7 +111,7 @@ async def lift_hold(room: str, task_id: str, action: str) -> bool:
     a = RoomTaskAnswerRow
     async with get_session() as s:
         task = await _locked(s, room, task_id)
-        if task is None or task.status in ("done", "cancelled"):
+        if task is None or task.status in FINAL_STATUSES:
             return False
         if is_confirmed(task.refs):
             # удержание снято раньше: закрываем вопрос бота и у такой задачи (идемпотентно)
@@ -124,14 +126,11 @@ async def lift_hold(room: str, task_id: str, action: str) -> bool:
             return False
         decision = _answer_decision(answer)
         if decision == "denied":
-            prior = task.status
-            task.status = "cancelled"
+            prior = move(task, CANCELLED, by=By.VOICE_DENIED)
             task.note = "Владелец отрицает источник голосовой команды"
             task.auto_pickup = False
             task.fencing_token = (task.fencing_token or 0) + 1
-            task.lease_holder = None
-            task.lease_until = None
-            task.pending_handoff_to = None
+            drop_lease(task, (*LEASE, *HANDOFF))
             task.updated_at = utc_naive_now()
             await record_event(s, room=room, task_id=task_id, kind="cancelled", agent=AGENT,
                                source_kind=SERVICE,
@@ -158,7 +157,7 @@ async def take_details(room: str, task_id: str) -> bool:
     q, a = RoomTaskQuestionRow, RoomTaskAnswerRow
     async with get_session() as s:
         task = await _locked(s, room, task_id)
-        if task is None or task.status in ("done", "cancelled"):
+        if task is None or task.status in FINAL_STATUSES:
             return False
         answer = (await s.execute(
             select(a.text).join(q, q.qid == a.qid).where(

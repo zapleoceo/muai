@@ -105,6 +105,7 @@ this project's own "~200 lines, one responsibility per file" convention):
 | `gmail_oauth.py`, `telegram_login.py` | OAuth/login flows — the pattern the above split follows. `telegram_login.py` re-auths the userbot StringSession when a revoked session crash-loops the ingestor: `telegram_start_form` (GET `/api/telegram/start`) shows the phone form, `telegram_start` (POST) sends the code, `telegram_verify` (POST `/api/telegram/verify`) takes the code and — if cloud 2FA is on — the password, then saves the new encrypted session |
 | `stats.py` | Cached (TTL 60s) DB aggregation feeding the console progress screen. Темп распознавания берётся из `usage_log` как `COUNT(*) FILTER (WHERE workflow='media_vision' AND success …)`. Колонка именно `success` (boolean): у Веры своя `usage_log`, а у брокера — своя, и там на этом месте текстовый `status`. Перепутанная схема ловится только интеграционным тестом на живом Postgres (`tests/integration/test_postgres_sql.py`), потому что весь этот SQL на SQLite не исполняется |
 | `auth.py` | Telegram Login Widget verification + signed session cookies |
+| `background.py`, `loops.py`, `loops_owner.py`, `pult_worker.py` | Фоновые циклы: список, отметки и остановка, один владелец по замку в базе, отдельная служба `vera3-pult-worker` (`pult-worker.md`) |
 | `app.py` | Just `FastAPI()` + `lifespan` + favicon routes + `include_router()` for all of the above |
 
 ### Timezone display
@@ -226,11 +227,11 @@ LEFT, и понять, намеренно ли это, можно было то�
 |---|---|
 | `events.py` | `POST /event/{source}` (401 без секрета, 400 при несовпадении `source` пути и тела — до БД), `GET /api/events/{id}` |
 | `events_service.py` | `ingest_raw_event` — строка события в `pending`, ответ `{ok, event_id, deduped}`; `get_event_view` — событие с маскировкой текста и `triage_metadata` |
-| `events_repo.py` | `insert_event_once` — `ON CONFLICT (source, source_event_id) DO NOTHING RETURNING id`, при конфликте подбирает id существующей строки в той же сессии; `get_event_row` |
+| `events_repo.py` | `insert_event_once` — через общий писатель `vera_shared.ingest.writer.write_event_once` (`ON CONFLICT (source, source_event_id) DO NOTHING RETURNING id`, при конфликте подбирает id существующей строки в той же сессии); `get_event_row`; `store_connector_presence` — строка присутствия коннектора (`whatsapp`, `listener`) |
 | `claude_session.py` | `POST /v1/claude/session` (202 — в очереди, 200 + `unchanged` — уже осмыслена), `GET /v1/claude/session/{id}` (404 — не присылалась) |
 | `claude_session_models.py` | `Turn` (вырезает `\u0000`), `ClaudeSession`, `ClaudeSessionAccepted`, `ClaudeSessionStatus` |
 | `claude_session_service.py` | `queue_session`, `session_status`, `store_summary` (выжимка → одно событие на сессию), `body_text`, `naive` |
-| `claude_session_repo.py` | `enqueue_session` (повтор не возвращает в очередь, пока `done_turns` не меньше присланного), `get_queued_session`, `upsert_session_event` (перезапись только если реплик прибавилось или прошлый заход был пустышкой) |
+| `claude_session_repo.py` | `enqueue_session` (повтор не возвращает в очередь, пока `done_turns` не меньше присланного), `get_queued_session`, `upsert_session_event` (через `write_event` общего писателя; перезапись только если реплик прибавилось или прошлый заход был пустышкой) |
 
 ## ingestor-telegram: tools-server
 

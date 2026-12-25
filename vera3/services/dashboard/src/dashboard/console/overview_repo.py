@@ -10,6 +10,7 @@ from vera_shared.db.models_office_registry import OfficeExecutorRow
 from vera_shared.db.models_room import RoomMessageRow, RoomTaskEventRow, RoomTaskRow
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow
 from vera_shared.redact_view import redact_view
+from vera_shared.room.task_status import FINAL_STATUSES, HELD_STATUSES
 from vera_shared.timeutil import utc_naive_now
 
 from dashboard.console.overview_contracts import TaskBrief
@@ -17,7 +18,7 @@ from dashboard.console.registrations import registration_reference
 
 
 def task_brief(row: RoomTaskRow) -> TaskBrief | None:
-    if row.lease_until is None or row.status not in {"in_progress", "blocked"}:
+    if row.lease_until is None or row.status not in HELD_STATUSES:
         return None
     project = (row.project or "").casefold()
     if project in {"office", "vera", "muai", "academy"}:
@@ -72,7 +73,7 @@ async def environments(s: AsyncSession, leases: list[RoomTaskRow]) -> dict[Actor
              .outerjoin(inst, (reg.executor_id == inst.instance_id)
                         & (inst.epoch == reg.epoch) & (inst.principal == reg.principal))
              .where(t.lease_holder.is_not(None), t.lease_until > utc_naive_now(),
-                    t.status.notin_(("done", "cancelled"))))
+                    t.status.notin_(FINAL_STATUSES)))
     current = set()
     result = {}
     for agent, session, room, task, fence, ident, epoch, runtime, machine, bound in await s.execute(query):
@@ -112,7 +113,7 @@ async def assigned_tasks(s: AsyncSession) -> list[RoomTaskRow]:
     q = (select(RoomTaskRow)
          .options(load_only(RoomTaskRow.room, RoomTaskRow.task_id, RoomTaskRow.title, RoomTaskRow.responsible,
                             RoomTaskRow.lease_holder, RoomTaskRow.lease_until))
-         .where(RoomTaskRow.status.notin_(("done", "cancelled")), RoomTaskRow.responsible.is_not(None))
+         .where(RoomTaskRow.status.notin_(FINAL_STATUSES), RoomTaskRow.responsible.is_not(None))
          .order_by(RoomTaskRow.updated_at.desc()))
     return list((await s.execute(q)).scalars().all())
 

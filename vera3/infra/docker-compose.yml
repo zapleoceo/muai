@@ -672,7 +672,7 @@ services:
         condition: service_started
       postgres:
         condition: service_healthy
-    environment:
+    environment: &dashboard-env
       <<: [*office-env, *inbox-env, *db-limits, *storage-keys]
       CONSOLE_LIBRARY_DIR: /run/library
       PULT_MCP_CLIENTS: "${PULT_MCP_CLIENTS:-}"
@@ -741,6 +741,8 @@ services:
       # вход пульта виджетом прямо на my.zapleo.com; пусто = через дашборд. Только после /setdomain (docs/office-panel.md)
       CONSOLE_LOGIN_HOSTS: ${CONSOLE_LOGIN_HOSTS:-}
       BROKER_MANAGEMENT_KEY: ${BROKER_MANAGEMENT_KEY:-}
+      # Где идут фоновые циклы (docs/pult-worker.md): inproc — в этом процессе, service — в pult-worker.
+      PULT_LOOPS: "${PULT_LOOPS:-inproc}"
       # Студия пульта (docs/vera-studio.md): запуск процессов по расписанию; 0 — только вручную
       CONSOLE_STUDIO_SCHEDULER: ${CONSOLE_STUDIO_SCHEDULER:-0}
       # окно «Сайты»: право Account Analytics: Read; пусто = «не подключено»
@@ -768,6 +770,33 @@ services:
       - "127.0.0.1:8003:8000"
     # пульт + кэш статистики
     mem_limit: 256m
+    restart: unless-stopped
+    logging: *default-logging
+
+  # Фоновые циклы Пульта вне процесса экранов (docs/pult-worker.md). Тот же образ и то же окружение.
+  # При PULT_LOOPS=inproc (умолчание) простаивает: базу и код Пульта не загружает.
+  pult-worker:
+    build:
+      context: ..
+      dockerfile: services/dashboard/Dockerfile
+    container_name: vera3-pult-worker
+    command: ["python", "-m", "dashboard.pult_worker"]
+    stop_signal: SIGTERM
+    # 45 с на текущий шаг цикла (GRACE_S), остальное на закрытие
+    stop_grace_period: 60s
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      <<: *dashboard-env
+      DB_POOL_SIZE: "3"
+      DB_MAX_OVERFLOW: "5"
+    healthcheck:
+      test: ["CMD-SHELL", "find /tmp/pult-worker-alive -mmin -2 | grep -q ."]
+      interval: 60s
+      timeout: 5s
+      start_period: 60s
+    mem_limit: 320m  # импорт 145 МБ
     restart: unless-stopped
     logging: *default-logging
 

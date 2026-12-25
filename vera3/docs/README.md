@@ -32,6 +32,7 @@ in the commit message (for cosmetic refactors only).
 | [mcp-hub.md](./mcp-hub.md) | MCP-хаб: один вход `/hub/mcp` для агентов, апстримы по проектам, токен и права на агента, зашифрованные секреты, журнал вызовов, админка `/hub` |
 | [console-arrange.md](./console-arrange.md) | Перестановка значков дока и блоков рабочего стола мышью и касанием |
 | [mcp-inventory-2026-11-27.md](./mcp-inventory-2026-11-27.md) | Инвентаризация MCP-соединений владельца на 27.11.2026 (исходные данные хаба) |
+| [room-transitions.md](./room-transitions.md) | Карточка Офиса: кто и куда меняет статус, что стирает возврат в очередь (`vera_shared/room/transitions.py`) |
 | [office-lease-identity.md](./office-lease-identity.md) | Аренда задач по экземплярам: principal × instance × epoch, `room_instance_hello`, rebind/takeover, legacy и канарейка (миграция 067) |
 | [live-presence.md](./live-presence.md) | «Работает», «Свободен», «Не на связи»: сигнал программы исполнителя, установка хуков на компьютер одной командой, `POST /mcp/presence` |
 | [office-self-pickup.md](./office-self-pickup.md) | Исполнители берут карточки сами: `OFFICE_SELF_PICKUP`, серверные исполнители, правила сторожа, откат |
@@ -48,7 +49,7 @@ in the commit message (for cosmetic refactors only).
 | [agent-room.md](./agent-room.md) | Комната агентов: Claude, Codex и другие переписываются и делят задачи (аренда + fencing) через MCP без доступа к памяти |
 | [duet-wake.md](./duet-wake.md) | Связь DOT и Claude Duet без ноутбуков: Вера запускает облачную задачу Duet, когда DOT ждёт ответа |
 | [office-short-tools.md](./office-short-tools.md) | Короткий набор Офиса: 12 инструментов, соответствие прежним именам, кто ещё зовёт прежние |
-| [owner-mail.md](./owner-mail.md) | Сообщения владельцу от бота: сразу, в рабочее окно или в сводке; тихие часы, исходящие, общая пауза Telegram (миграция 144) |
+| [owner-mail.md](./owner-mail.md) | Сообщения владельцу от бота: личное сразу в любой час, сводки по расписанию; исходящие, общая пауза Telegram (миграция 144) |
 | [office-outbound.md](./office-outbound.md) | Отправка людям от имени владельца: проверка DOT или Дуэта по карточке владельца, журнал, когда нужна его кнопка |
 | [zalo-personal.md](./zalo-personal.md) | Личный Zalo: вход по QR, риск блокировки, чтение, отправка по проверенной карточке, отключение |
 | [office-guards.md](./office-guards.md) | Офис v2 E7: ограничители off/observe/enforce (по умолчанию observe), журнал «сработал бы», версии настроек с откатом, MCP `office_guard_check`, API пульта `/office/guards` |

@@ -23,6 +23,8 @@ FLAGS = (
     Flag("TRIAGE_PAIR_ROLES_ENABLED", "toggle", "off", "Роли пар по истории переписки", ("brain-triage",)),
     Flag("CONTEXT_CACHE", "toggle", "off", "Кэш контекста поиска", ("brain-search",)),
     Flag("AVATAR_BACKFILL_ENABLED", "toggle", "on", "Докачка аватаров Telegram", ("ingestor-telegram",)),
+    Flag("PULT_LOOPS", "mode", "inproc", "Где идут фоновые циклы Пульта: в процессе экранов или в vera3-pult-worker", ("dashboard",),
+         ("inproc", "service")),
     Flag("CONSOLE_STUDIO_SCHEDULER", "toggle", "off", "Процессы Студии по расписанию", ("dashboard",)),
     Flag("TELEGRAM_REACT_ENABLED", "toggle", "off", "Реакция Веры на входящие Telegram", ("bot-telegram", "ingestor-telegram")),
     Flag("TELEGRAM_REACT_NOTIFY_PER_HOUR", "number", "60", "Уведомлений о входящих в час", _BOT),
