@@ -399,6 +399,18 @@ async def test_inbox_lists_cut_long_text_after_the_mask(sqlite_db):
 
 
 @pytest.mark.asyncio
+async def test_feed_without_text_reads_it_step_like_the_full_list(sqlite_db):
+    long = "password: " + "Zk9synthetic77" * 40 + " " + "я" * 3700 + " IT STEP"
+    assert long.index("IT STEP") > inbox_repo.LIST_CHARS
+    async with get_session() as s:
+        s.add(_event(1, long, 5))
+        await s.commit()
+    full, short = [(await inbox_repo.events(ids=[1], sources=("telegram",), text=text))[0]["content"]
+                   for text in (True, False)]
+    assert short == full and "IT STEP" in short and clean(short)
+
+
+@pytest.mark.asyncio
 async def test_listener_preview_masks_the_whole_text(sqlite_db):
     token = "eyJ" + "a1B2" * 400 + ".eyJ" + "c3D4" * 100 + ".sign12345"
     head = "password: " + "Zk9synthetic77" * 2
