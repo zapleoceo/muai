@@ -1,5 +1,6 @@
 """«Ждут решения»: только сообщения без решения; карточки Офиса живут на доске «Задачи»."""
 from datetime import timedelta
+from unittest.mock import AsyncMock
 
 import pytest
 from console_kit import client, console_app
@@ -127,3 +128,11 @@ async def test_cards_do_not_raise_the_counter_and_stay_in_tasks(sqlite_db):
     assert {row["task"]["task_id"] for row in everything["items"]} == names
     assert everything["counts"]["action"] == 3
     assert messages["counts"]["open"] == everything["counts"]["open"] == len(working["items"]) == 3
+
+
+async def test_failed_reading_of_alarms_leaves_the_feed_open(sqlite_db, monkeypatch, caplog):
+    await add(sqlite_db, *message(1))
+    monkeypatch.setattr(feed, "undelivered_alarms", AsyncMock(side_effect=RuntimeError("synthetic")))
+    page = await feed.inbox("", "history", "", "")
+    assert len(page["items"]) == 1 and page["alarms"] == []
+    assert "undelivered alarms not read" in caplog.text

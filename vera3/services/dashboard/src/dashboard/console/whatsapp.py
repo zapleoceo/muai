@@ -12,7 +12,7 @@ import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, StrictBool
 
-from dashboard.console import receiver_socket, session
+from dashboard.console import connector_guard, receiver_socket, session
 from dashboard.console.cf_routes import require_console_origin
 
 router = APIRouter(prefix="/console/api/connectors/whatsapp", dependencies=[
@@ -72,7 +72,10 @@ async def summary() -> dict:
         if data.get("accounts"):
             result["accounts"] = [_account(row) for row in data["accounts"] if isinstance(row, dict)]
         return result
-    except (HTTPException, TypeError, ValueError):
+    except HTTPException:  # записан в receiver_socket
+        return {"state": "unknown", "server": True}
+    except (TypeError, ValueError) as exc:
+        connector_guard.report("whatsapp", exc)
         return {"state": "unknown", "server": True}
 
 

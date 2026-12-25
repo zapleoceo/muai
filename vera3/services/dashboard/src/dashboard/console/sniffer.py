@@ -1,6 +1,7 @@
 """Same-origin owner console for the dedicated Sniffer MCP grant."""
 from __future__ import annotations
 
+import logging
 import os
 from typing import Annotated, Any, Literal, TypeVar
 
@@ -11,6 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from dashboard.console import broker_queues, session
 from dashboard.console.actions import require_same_origin
 
+log = logging.getLogger(__name__)
 router = APIRouter(
     prefix="/console/api/sniffer",
     dependencies=[Depends(session.require_console)],
@@ -69,9 +71,15 @@ async def _payload(request: Request, model: type[Payload]) -> dict[str, Any]:
     return parsed.model_dump()
 
 
+def _report(tool: str, error: str, status: int | str = "-") -> None:
+    # Ни токена, ни адреса Хаба, ни тела ответа: только инструмент, тип ошибки и код.
+    log.warning("sniffer call failed tool=%s error=%s status=%s", tool, error, status)
+
+
 async def _call(tool: str, arguments: dict[str, Any] | None = None) -> dict[str, Any]:
     token = os.getenv("SNIFFER_OWNER_HUB_TOKEN", "").strip()
     if not token:
+        _report(tool, "NotConfigured")
         raise HTTPException(503, "Подключение Sniffer к Хабу ещё не настроено.")
     try:
         async with httpx.AsyncClient(timeout=httpx.Timeout(20, connect=3), trust_env=False) as client:
@@ -88,8 +96,10 @@ async def _call(tool: str, arguments: dict[str, Any] | None = None) -> dict[str,
         data = result.get("structuredContent") if isinstance(result, dict) and not result.get("isError") else None
         if isinstance(data, dict):
             return data
-    except (httpx.HTTPError, ValueError):
-        pass
+        _report(tool, "InvalidReply", reply.status_code)
+    except (httpx.HTTPError, ValueError) as exc:
+        _report(tool, type(exc).__name__,
+                exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else "-")
     raise HTTPException(503, _UNAVAILABLE)
 
 
