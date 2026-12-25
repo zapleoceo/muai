@@ -4,7 +4,7 @@ import { h } from "../dom.js";
 import { duration, when } from "../format.js";
 import { invalidate, taskData } from "../store.js";
 import { actorName, agentName, plain } from "../ui.js";
-import { liveView, reasonForm } from "../view.js";
+import { awaitOutcome, liveView, reasonForm } from "../view.js";
 import { personalMark } from "./personal-mark.js";
 import { taskAccounting } from "./task-accounting.js";
 import { estimateHistory } from "./task-estimate.js";
@@ -26,6 +26,15 @@ const KIND = {
   handoff_accept: "передана", paused: "пауза", resumed: "продолжена", done: "готово", cancelled: "отменена",
   released: "отпущена", waiting: "ждёт",
 };
+
+const isOpen = (card, qid) => card.questions.some((q) => q.qid === qid && ANSWERABLE.includes(q.status));
+
+/** Прошла ли запись, неизвестно: карточка перечитывается, `done` узнаёт исход по ней. */
+function reread(block, done, reload) {
+  awaitOutcome(block, done);
+  invalidate();
+  return reload(true);
+}
 
 const hours = (n) => n.toLocaleString("ru-RU", {useGrouping: false, maximumSignificantDigits: 17});
 const effort = (n) => n == null ? "Не задана" : hours(n) + " ч";
@@ -55,6 +64,7 @@ function handoff(card, reload) {
       return;
     }
     error.textContent = "";
+    const sent = JSON.stringify(options);
     target.disabled = estimate.disabled = submit.disabled = true;
     try {
       await api.handoff(room, id, target.value, raw, options.version);
@@ -64,6 +74,7 @@ function handoff(card, reload) {
     } catch (failure) {
       error.textContent = failure.message;
       target.disabled = estimate.disabled = submit.disabled = false;
+      if (failure.unknown) await reread(form.parentElement, (fresh) => JSON.stringify(fresh.handoff) !== sent, reload);
     }
   };
   return h("details", {"data-key": "handoff", "data-local": JSON.stringify([options, card.estimate_hours])},
@@ -77,6 +88,12 @@ const DONE = {
   continue: "Задача возвращена в очередь", snooze: "Задача отложена", pause: "Задача на паузе",
   resume: "Пауза снята", wait_resolve: "Ожидание снято", cancel: "Задача отменена",
 };
+// чем действие записано в истории: по ней видно, что оно прошло, хотя ответа не было
+const TRACE = {
+  continue: ["unblocked", "resumed", "wait_resolved"], snooze: ["watchdog_action"], pause: ["paused"],
+  resume: ["resumed"], wait_resolve: ["wait_resolved"], cancel: ["cancelled"],
+};
+const newest = new Map();
 // последнее действие владельца по карточке: живое обновление перерисовывает блок, кнопка «Вернуть как было» остаётся
 const recent = new Map();
 
@@ -91,6 +108,8 @@ function actions(card, reload) {
   const reason = h("input", { maxLength: 2000, placeholder: "Например: дубль, уже не нужно", "aria-label": "Причина (необязательно)" });
   const error = h("span", { class: "error", role: "alert" });
   const buttons = [];
+  newest.set(key, Math.max(0, ...card.events.map((event) => event.id)));
+  let requestId; // «Отложить» не идемпотентно: повтор без ответа идёт с прежним ключом
   const button = (props, text) => {
     const { onclick } = props;
     // второй щелчок двойного клика не нажимает кнопку, появившуюся под курсором
@@ -102,15 +121,24 @@ function actions(card, reload) {
     if (buttons.some((b) => b.disabled)) return;
     error.textContent = "";
     for (const b of buttons) b.disabled = true;
+    const seen = newest.get(key);
+    if (action === "snooze") requestId ??= crypto.randomUUID().replaceAll("-", "");
     let result;
     try {
-      result = await api.act(room, id, action, reason.value.trim());
+      result = await api.act(room, id, action, reason.value.trim(), action === "snooze" ? requestId : undefined);
     } catch (failure) {
       // сервер отказал: задача прежняя, кнопки снова доступны, текст причины не теряется
       error.textContent = failure.message || "Не получилось. Попробуйте ещё раз.";
-      for (const b of buttons) b.disabled = false;
+      for (const b of buttons) b.disabled = reason.readOnly;
+      if (!failure.unknown) return;
+      await reread(reason.closest("section"), (fresh) => {
+        const done = fresh.events.some((e) => e.id > seen && e.agent === "owner" && TRACE[action].includes(e.kind));
+        if (done) recent.set(key, { action, undone, at: Date.now() });
+        return done || JSON.stringify(fresh.actions) !== JSON.stringify(card.actions);
+      }, reload);
       return;
     }
+    requestId = undefined;
     if (result?.changed === false) {
       recent.delete(key);
       error.textContent = "Менять было нечего: задача уже в этом состоянии.";
@@ -153,12 +181,13 @@ function actions(card, reload) {
 /** Только открытый вопрос: закрытые с ответами уже есть в ходе работы. */
 function question(card, entry, reload) {
   const { room, task_id: id } = card.item;
+  const lost = (form) => void reread(form.closest(".ask"), (fresh) => !isOpen(fresh, entry.qid), reload);
   const form = reasonForm("Ответить", "Ответ", async (text) => {
     await api.answer(room, id, entry.qid, text);
     invalidate();
     document.activeElement?.blur();
     await reload();
-  }, { caption: `${agentName(entry.asked_by)} спрашивает, ${when(entry.asked_at)}`, hint: "Твой ответ" });
+  }, { caption: `${agentName(entry.asked_by)} спрашивает, ${when(entry.asked_at)}`, hint: "Твой ответ", lost });
   const version = card.question_close_version;
   const close = Number.isInteger(version) ? h("details", {},
     h("summary", {}, "Вопрос больше не актуален"),
@@ -167,7 +196,7 @@ function question(card, entry, reload) {
       invalidate();
       document.activeElement?.blur();
       await reload();
-    }, {caption: "Задача останется открытой", hint: "Почему ответ уже не нужен?"})) : null;
+    }, {caption: "Задача останется открытой", hint: "Почему ответ уже не нужен?", lost})) : null;
   return h("li", { class: "ask", "data-key": entry.qid + ":" + version },
     h("p", { class: "question" }, entry.question), form, close);
 }
@@ -221,6 +250,10 @@ function noteForm({room, task_id}, reload) {
     } catch (failure) {
       error.textContent = failure.message;
       field.disabled = submit.disabled = false;
+      if (failure.unknown) {
+        const sent = key;
+        await reread(form.parentElement, (fresh) => fresh.events.some((e) => e.data?.owner_note_id === sent), reload);
+      }
     }
   };
   return h("details", {"data-key": "owner-note", "data-local": JSON.stringify([room, task_id])},
@@ -270,7 +303,12 @@ export function taskView(root, { params }) {
       handoff(card, reload),
       actions(card, reload),
       personalMark(card.personal, async (personal) => {
-        await api.personalTask(item.room, item.task_id, personal);
+        try {
+          await api.personalTask(item.room, item.task_id, personal);
+        } catch (failure) {
+          if (failure.unknown) { invalidate(); void reload(true); }
+          throw failure;
+        }
         invalidate();
         await reload();
       }),

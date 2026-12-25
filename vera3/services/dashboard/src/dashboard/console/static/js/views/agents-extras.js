@@ -34,17 +34,17 @@ export function agentExtras(changed) {
         if (part) Object.assign(part, { turn: part.turn + 1, until: 0, busy: false });
       }
     },
+    /** Строка постоянной высоты: её смена не сдвигает список. Сбой важнее ожидания. */
     notes(retry) {
       const waiting = [...parts.values()].filter((part) => part.value === undefined);
       const failed = [...parts.values()].filter((part) => part.failed);
-      return [
-        waiting.length > 0 && h("p", { class: "muted", role: "status", "data-key": "extras-waiting" },
-          "Загружаем: " + waiting.map((part) => part.label).join(", ") + "…"),
-        failed.length > 0 && h("p", { class: "muted", role: "status", "data-key": "extras-failed" },
-          "Не ответили: " + failed.map((part) => part.label +
-            (part.at ? " (показано на " + when(new Date(part.at).toISOString()) + ")" : "")).join(", ") + ". ",
-          h("button", { type: "button", class: "text", onclick: () => retry() }, "Повторить")),
-      ];
+      const line = (key, text, ...more) => h("p", { class: "muted", role: "status", "data-key": key },
+        h("span", { title: text }, text), ...more);
+      return h("div", { class: "ag-notes", "data-key": "extras" },
+        failed.length > 0 ? line("extras-failed", "Не ответили: " + failed.map((part) => part.label +
+            (part.at ? " (показано на " + when(new Date(part.at).toISOString()) + ")" : "")).join(", ") + ".",
+          h("button", { type: "button", class: "text", onclick: () => retry() }, "Повторить"))
+          : waiting.length > 0 && line("extras-waiting", "Загружаем: " + waiting.map((part) => part.label).join(", ") + "…"));
     },
   };
 }

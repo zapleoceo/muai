@@ -10,6 +10,7 @@ import test_console_browser as browser
 from playwright.async_api import Error, expect
 from test_console_browser import no_sideways_scroll, open_console, view, window
 from test_console_task_actions_browser import open_card
+from vera_shared.room.owner_actions import pause_by_owner
 
 served = browser.served
 chromium = browser.chromium
@@ -62,6 +63,179 @@ async def test_write_without_answer_ends_and_is_not_repeated(served, chromium, w
     await page.clock.run_for(60000)
     assert [action for action, _ in sent] == ["pause"]
     assert await no_sideways_scroll(page)
+    held.free.set()
+
+
+class Late:
+    """Сервер выполнил запись сразу, а ответ до экрана не дошёл."""
+
+    def __init__(self, before=None) -> None:
+        self.free = asyncio.Event()
+        self.done = asyncio.Event()
+        self.bodies: list[dict] = []
+        self.before = before
+
+    async def __call__(self, route) -> None:
+        self.bodies.append(route.request.post_data_json)
+        if self.before:
+            await self.before.wait()
+        answer = await route.fetch()
+        self.done.set()
+        await self.free.wait()
+        with contextlib.suppress(Error):
+            await route.fulfill(response=answer)
+
+
+REASON = "Причина (необязательно)"
+LOCKED = "Черновик можно скопировать"
+
+
+async def test_action_done_without_answer_shows_the_new_buttons(served, chromium, width):
+    page, card, _ = await task_card(chromium, served, width)
+    late = Late()
+    await page.route("**/actions/pause", late)
+    await card.get_by_label(REASON).fill("ждём поставщика")
+    await card.locator("[data-action='pause']").click()
+    await asyncio.wait_for(late.done.wait(), 10)
+    await page.clock.run_for(31000)
+    resume = card.locator("[data-action='resume']")
+    await expect(resume).to_be_enabled()
+    await expect(card.get_by_label(REASON)).to_have_value("")
+    await expect(card.get_by_label(REASON)).to_be_editable()
+    await expect(card.get_by_text(LOCKED)).to_have_count(0)
+    await expect(card.get_by_text(UNKNOWN)).to_have_count(0)
+    await expect(card.get_by_role("status").filter(has_text="Задача на паузе")).to_be_visible()
+    assert len(late.bodies) == 1
+    late.free.set()
+
+
+async def test_action_done_after_the_reread_does_not_lock_the_draft(served, chromium, width):
+    page, card, _ = await task_card(chromium, served, width)
+    late = Late(before=asyncio.Event())
+    await page.route("**/actions/pause", late)
+    await card.get_by_label(REASON).fill("ждём поставщика")
+    async with page.expect_request("**/actions/pause"):
+        await card.locator("[data-action='pause']").click()
+    await page.clock.run_for(31000)
+    # Запись ещё не выполнена: карточка перечитана, текст и кнопки на месте.
+    await expect(card.get_by_text(UNKNOWN)).to_be_visible()
+    await expect(card.get_by_label(REASON)).to_have_value("ждём поставщика")
+    await expect(card.locator("[data-action='pause']")).to_be_enabled()
+    await pause_by_owner(room="main", task_id="T-held", reason="ждём поставщика")
+    await page.evaluate(f"async () => {{ const {{store, invalidate}} = await {STORE}; invalidate(); store.topic('tasks', 'next'); }}")
+    await page.clock.run_for(5000)
+    await expect(card.locator("[data-action='resume']")).to_be_enabled()
+    await expect(card.get_by_label(REASON)).to_have_value("")
+    await expect(card.get_by_text(LOCKED)).to_have_count(0)
+    late.before.set()
+    late.free.set()
+
+
+async def test_answer_done_without_answer_closes_the_question(served, chromium, width):
+    page, _, card, _ = await open_card(chromium, served, "T-held")
+    await page.set_viewport_size({"width": width, "height": browser.WIDTHS[width]})
+    await page.clock.install()
+    late = Late()
+    await page.route("**/answer", late)
+    ask = card.locator(".ask")
+    await ask.get_by_label("Ответ", exact=True).fill("Да, берём")
+    await ask.get_by_role("button", name="Ответить").click()
+    await asyncio.wait_for(late.done.wait(), 10)
+    await page.clock.run_for(31000)
+    await expect(ask).to_have_count(0)
+    await expect(card.locator(".story-text").filter(has_text="Да, берём").first).to_be_visible()
+    await expect(card.get_by_text(UNKNOWN)).to_have_count(0)
+    late.free.set()
+
+
+async def test_answer_from_the_summary_done_without_answer(served, chromium, width):
+    page, _ = await open_console(chromium, served, width)
+    ask = view(page, "summary").locator(".ask")
+    await ask.get_by_label("Ответ", exact=True).fill("Да, берём")
+    await page.clock.install()
+    late = Late()
+    await page.route("**/answer", late)
+    await ask.get_by_role("button", name="Ответить").click()
+    await asyncio.wait_for(late.done.wait(), 10)
+    await page.clock.run_for(31000)
+    await expect(ask).to_have_count(0)
+    late.free.set()
+
+
+async def test_note_done_without_answer_leaves_no_draft(served, chromium, width):
+    page, card, _ = await task_card(chromium, served, width)
+    late = Late()
+    await page.route("**/notes", late)
+    await card.get_by_text("Добавить замечание", exact=True).click()
+    await card.get_by_label("Замечание", exact=True).fill("Проверить на телефоне")
+    await card.get_by_role("button", name="Сохранить замечание").click()
+    await asyncio.wait_for(late.done.wait(), 10)
+    await page.clock.run_for(31000)
+    await expect(card.locator(".story-text").filter(has_text="Проверить на телефоне")).to_be_visible()
+    await expect(card.get_by_label("Замечание", exact=True)).to_have_value("")
+    await expect(card.get_by_text(UNKNOWN)).to_have_count(0)
+    late.free.set()
+
+
+async def test_answer_not_done_keeps_the_text(served, chromium, width):
+    page, _, card, _ = await open_card(chromium, served, "T-held")
+    await page.set_viewport_size({"width": width, "height": browser.WIDTHS[width]})
+    await page.route("**/answer", lambda route: route.abort())
+    ask = card.locator(".ask")
+    async with page.expect_response(re.compile(r"/api/tasks/main/T-held$")):
+        await ask.get_by_label("Ответ", exact=True).fill("Да, берём")
+        await ask.get_by_role("button", name="Ответить").click()
+    await expect(ask.get_by_text(UNKNOWN)).to_be_visible()
+    await expect(ask.get_by_label("Ответ", exact=True)).to_have_value("Да, берём")
+    await expect(ask.get_by_role("button", name="Ответить")).to_be_enabled()
+
+
+async def test_snooze_repeated_by_hand_keeps_its_key(served, chromium, width):
+    page, card, _ = await task_card(chromium, served, width)
+    keys: list[str] = []
+
+    async def lost(route) -> None:
+        keys.append(route.request.post_data_json["request_id"])
+        await route.abort()
+
+    await page.route("**/actions/snooze", lost)
+    snooze = card.locator("[data-action='snooze']")
+    for _ in range(2):
+        async with page.expect_response(re.compile(r"/api/tasks/main/T-held$")):
+            await snooze.click()
+        await expect(card.get_by_text(UNKNOWN)).to_be_visible()
+        await expect(snooze).to_be_enabled()
+    assert len(keys) == 2 and keys[0] == keys[1]
+
+
+async def test_write_outside_a_card_does_not_mention_it(served, chromium, width):
+    page = await chromium.new_page(viewport={"width": width, "height": browser.WIDTHS[width]})
+    await page.goto(f"{served}/console/static/js/api.js")
+    await page.route("**/console/static/js/api/**", lambda route: route.abort())
+    said = await page.evaluate("""async () => {
+      const { api } = await import("/console/static/js/api.js");
+      const why = (write) => write.then(() => "", (error) => error.message);
+      return [await why(api.setDispatcherMode("live")), await why(api.answer("main", "T", 1, "да"))];
+    }""")
+    assert said == ["Ответа нет. Действие могло выполниться, обновите данные", UNKNOWN]
+
+
+async def test_project_save_waits_for_the_studio_lock(served, chromium, width):
+    page = await chromium.new_page(viewport={"width": width, "height": browser.WIDTHS[width]})
+    await page.goto(f"{served}/console/static/js/api.js")
+    await page.clock.install()
+    held = Held()
+    await page.route("**/office-projects/**", held)
+    await page.evaluate("""async () => {
+      const { api } = await import("/console/static/js/api.js");
+      window.ended = [];
+      for (const write of [api.createOfficeProject({}), api.saveOfficeProject("k", "vera", {})])
+        write.catch(() => ended.push(1));
+    }""")
+    await page.clock.run_for(65000)
+    assert await page.evaluate("ended.length") == 0
+    await page.clock.run_for(11000)
+    await page.wait_for_function("ended.length === 2")
     held.free.set()
 
 
@@ -205,6 +379,8 @@ async def test_agents_list_does_not_wait_for_a_slow_part(served, chromium, width
     await expect(screen.get_by_role("heading", name="Карта связей")).to_be_visible()
     waiting = screen.locator("[data-key='extras-waiting']")
     await expect(waiting).to_have_text("Загружаем: Офис…")
+    top = "document.querySelector('.ag-screen [data-key=extras]').nextElementSibling.getBoundingClientRect().top"
+    before = await page.evaluate(top)
     await expect(screen.get_by_text("Офис не отвечает", exact=False)).to_have_count(0)
     assert await no_sideways_scroll(page)
 
@@ -212,10 +388,12 @@ async def test_agents_list_does_not_wait_for_a_slow_part(served, chromium, width
     failed = screen.locator("[data-key='extras-failed']")
     await expect(failed).to_contain_text("Не ответили: Офис.")
     await expect(waiting).to_have_count(0)
+    assert await page.evaluate(top) == before
     assert await no_sideways_scroll(page)
     held.free.set()
     await failed.get_by_role("button", name="Повторить").click()
     await expect(failed).to_have_count(0)
+    assert await page.evaluate(top) == before
 
 
 async def test_agents_screen_keeps_the_part_it_already_has(served, chromium, width):

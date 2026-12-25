@@ -5,11 +5,12 @@ const WRITE_MS = 30000;
 /** Сервер сам ждёт чужую систему или очередь дольше обычного срока: проверка ключа, чтение биржи, перенос. */
 export const LONG_MS = 75000;
 const NO_DATA = "Нет ответа. Проверьте соединение и обновите данные.";
-const NO_ANSWER = "Ответа нет. Действие могло выполниться, проверьте карточку";
+const NO_ANSWER = "Ответа нет. Действие могло выполниться, обновите данные";
+const NO_ANSWER_TASK = "Ответа нет. Действие могло выполниться, проверьте карточку";
 
 /** Запрос со сроком на весь ответ, вместе с телом. Сам не повторяется.
  * Запись без ответа могла выполниться, и сообщение говорит об этом. `write: false` у POST, который только читает.
- * `late` у ошибки: вышел срок. Отмену самим экраном получает экран, без замены текста. */
+ * `card: true` — запись в карточку задачи. `unknown` у ошибки: прошла ли запись, неизвестно. `late`: вышел срок. Отмену самим экраном получает экран, без замены текста. */
 export async function exchange(path, { signal, ...options } = {}, limits = {}) {
   const { write = (options.method ?? "GET") !== "GET" } = limits;
   const own = new AbortController();
@@ -17,7 +18,7 @@ export async function exchange(path, { signal, ...options } = {}, limits = {}) {
   const timer = setTimeout(stop, limits.ms ?? (write ? WRITE_MS : READ_MS));
   if (signal?.aborted) stop();
   signal?.addEventListener("abort", stop);
-  const lost = (more) => Object.assign(new Error(write ? NO_ANSWER : NO_DATA), more);
+  const lost = (more) => Object.assign(new Error(!write ? NO_DATA : limits.card ? NO_ANSWER_TASK : NO_ANSWER), { unknown: write }, more);
   try {
     const response = await fetch(path, { credentials: "same-origin", ...options, signal: own.signal });
     const body = await response.json().catch((error) => {
@@ -64,14 +65,15 @@ const post = (path, payload, signal, limits) => request(path, {
   body: JSON.stringify(payload ?? {}),
 }, limits);
 
-const put = (path, payload) => request(path, {
+const put = (path, payload, limits) => request(path, {
   method: "PUT",
   headers: { "Content-Type": "application/json" },
   body: JSON.stringify(payload ?? {}),
-});
+}, limits);
 
 const enc = encodeURIComponent;
 const taskPath = (room, id) => `api/tasks/${enc(room)}/${enc(id)}`;
+const postTask = (room, id, path, payload) => post(`${taskPath(room, id)}/${path}`, payload, undefined, {card:true});
 
 async function queueRequest(path) {
   try {
@@ -87,10 +89,10 @@ export const api = {
   promptProposals: () => request("api/prompt-proposals", {cache:"no-store",signal:AbortSignal.timeout(15000)}),
   decidePrompt: (id, decision) => post("api/prompt-proposals/" + enc(id), decision, undefined, {ms:LONG_MS}),
   officeProjects: () => request("api/office-projects"),
-  createOfficeProject: data => post("api/office-projects/create", data),
+  createOfficeProject: data => post("api/office-projects/create", data, undefined, {ms:LONG_MS}),
   previewOfficeTransfer: data => post("api/office-projects/preview", data, undefined, {write:false}),
   transferOfficeProject: data => post("api/office-projects/transfer", data, undefined, {ms:LONG_MS}),
-  saveOfficeProject: (key, scope, data) => put("api/office-projects/" + enc(key) + "?scope=" + enc(scope), data),
+  saveOfficeProject: (key, scope, data) => put("api/office-projects/" + enc(key) + "?scope=" + enc(scope), data, {ms:LONG_MS}),
   connectors: () => request("api/connectors"),
   telegramRevoke: (id, revision) => post("api/connectors/telegram/revoke", {id, revision, confirmed:true}),
   whatsapp: (action, target = {}) => post("api/connectors/whatsapp/" + enc(action),
@@ -145,14 +147,14 @@ export const api = {
   taskOrigin: (room, id, area) => request(taskPath(room, id) + "/origin" + (area === "all" ? "" : "?area=" + enc(area)),
     {cache:"no-store", redirect:"error"}),
   task: (room, id) => request(taskPath(room, id)),
-  act: (room, id, action, reason) => post(`${taskPath(room, id)}/actions/${enc(action)}`, { reason }),
-  handoff: (room, id, to, hours, version) => post(taskPath(room, id) + "/handoff",
+  act: (room, id, action, reason, request_id) => postTask(room, id, "actions/" + enc(action), { reason, request_id }),
+  handoff: (room, id, to, hours, version) => postTask(room, id, "handoff",
     {to, estimate_hours: hours, expected_fencing_token: version}),
   closeQuestion: (room, id, qid, reason, version) =>
-    post(taskPath(room, id) + "/close-question", {qid, reason, expected_fencing_token: version}),
-  answer: (room, id, qid, text) => post(`${taskPath(room, id)}/answer`, { qid, text }),
-  addNote: (room, id, text, client_id) => post(`${taskPath(room, id)}/notes`, { text, client_id }),
-  personalTask: (room, id, personal) => post(`${taskPath(room, id)}/personal`, { personal }),
+    postTask(room, id, "close-question", {qid, reason, expected_fencing_token: version}),
+  answer: (room, id, qid, text) => postTask(room, id, "answer", { qid, text }),
+  addNote: (room, id, text, client_id) => postTask(room, id, "notes", { text, client_id }),
+  personalTask: (room, id, personal) => postTask(room, id, "personal", { personal }),
   personalEvent: (id, personal) => post("api/inbox/" + enc(id) + "/personal", { personal }),
   overview: () => request("api/overview"),
   desktopGantt: (period,offset) => request("api/desktop/gantt?" + new URLSearchParams(offset ? {period,offset} : {period}),

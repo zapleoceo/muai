@@ -478,7 +478,7 @@ export function agentsView(root, ctx) {
     return [h("div", { class: "page ag-screen" },
       h("div",{class:"role-heading"},h("h1", {}, "Работа агентов"),staff.actions(actors?.get(selection)?.role)),
       counters(present),
-      ...extras.notes(() => view.refresh({keepInput:true})),
+      extras.notes(() => view.refresh({keepInput:true})),
       agentMap(directory, people, selection, choose, open,
         (actor, all, items) => actor.stateName ? recordHeading(actor)
           : selectedPassport(actor, data, open, choose, all, items, () => search()),

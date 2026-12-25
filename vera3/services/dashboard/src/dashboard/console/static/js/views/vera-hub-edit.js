@@ -144,9 +144,11 @@ export function agentForm(item, done) {
 }
 
 export function rotateHubToken(a, load) {
+  // Повтор после «ответа нет» вернёт тот же токен, а не выдаст ещё один.
+  const request_id = crypto.randomUUID().replaceAll("-", "");
   modal("Новый токен для " + a.name, h("p", {}, "Старый токен перестанет работать сразу."),
     form("Выдать новый токен", async (close) => {
-      const result = await api("vera/hub/agent/rotate", { id: a.id });
+      const result = await api("vera/hub/agent/rotate", { id: a.id, request_id });
       if (close()) { tokenWindow(a.name, result.token); load(); }
     }, sub("Подтвердите замену")));
 }
