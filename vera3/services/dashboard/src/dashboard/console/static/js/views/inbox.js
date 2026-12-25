@@ -9,6 +9,7 @@ import { h } from "../dom.js";
 import { busy, reconcile, whenFree } from "../keyed.js";
 import { patchChildren } from "../patch.js";
 import { store } from "../store.js";
+import { staleText } from "../stale.js";
 import { icon, toast } from "../kit.js";
 import { decisions, inboxItem, reactions } from "./inbox-item.js";
 import { preparations, proposalLink, rereadQuestions, showQuestions } from "./inbox-questions.js";
@@ -314,7 +315,7 @@ export function inboxView(root, ctx) {
       }
       return;
     }
-    if (state.error) notice.replaceChildren(state.error.message, button("Повторить", () => store.refresh("inbox")));
+    if (state.error) notice.replaceChildren(staleText(state.at) + " " + state.error.message, button("Повторить", () => store.refresh("inbox")));
     else if (notice.firstChild) notice.replaceChildren();
     data = {...state.meta, items: state.order.map(id => state.items.get(id))};
     questionInfo.textContent = showQuestions(questions, data.clarifications);

@@ -4,7 +4,7 @@ import { h } from "../dom.js";
 import { icon } from "../kit.js";
 import { invalidate, snapshot, taskData } from "../store.js";
 import { agentName, plural } from "../ui.js";
-import { liveView, reasonForm } from "../view.js";
+import { awaitOutcome, liveView, reasonForm } from "../view.js";
 
 // answered уже ждёт исполнителя: на главной — только то, что ждёт владельца
 const ANSWERABLE = ["open"];
@@ -26,7 +26,12 @@ function ask({ card, q }, reload) {
     await api.answer(card.item.room, card.item.task_id, q.qid, text);
     invalidate();
     await reload();
-  }, { caption: `${agentName(q.asked_by)} · ${card.item.title}`, hint: "Твой ответ" });
+  }, { caption: `${agentName(q.asked_by)} · ${card.item.title}`, hint: "Твой ответ",
+    lost: (sent) => {
+      awaitOutcome(sent.closest(".ask"), ({ asks }) => !asks.some((other) => other.q.qid === q.qid));
+      invalidate();
+      void reload(true);
+    } });
   return h("li", { class: "ask", "data-key": JSON.stringify([card.item.room, card.item.task_id, q.qid]) }, h("p", { class: "question" }, q.question), form);
 }
 

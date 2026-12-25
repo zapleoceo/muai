@@ -9,7 +9,10 @@ from __future__ import annotations
 from datetime import timedelta
 from typing import Any
 
+from sqlalchemy import select
+
 from vera_shared.db.engine import get_session
+from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.office import pm_models
 from vera_shared.room.owner_actions import FINAL_STATUSES, OWNER_AGENT, _clean_reason
 from vera_shared.room.owner_block import (
@@ -111,9 +114,10 @@ async def continue_by_owner(*, room: str, task_id: str, reason: str,
 
 async def snooze_by_owner(*, room: str, task_id: str, reason: str,
                           span: timedelta = SNOOZE, actor: str = OWNER_AGENT,
-                          via: str = "dashboard") -> dict[str, Any]:
+                          via: str = "dashboard", request_id: str | None = None) -> dict[str, Any]:
     """«Ждать»: задача уходит с пульта до `until`; статус и аренда не меняются,
-    `updated_at` тоже — иначе отсрочка молча удлинялась бы на порог зависания."""
+    `updated_at` тоже — иначе отсрочка молча удлинялась бы на порог зависания.
+    Повтор с тем же `request_id` возвращает прежнюю отсрочку."""
     reason = _clean_reason(reason)
     until = utc_naive_now() + span
     async with get_session() as s:
@@ -122,10 +126,16 @@ async def snooze_by_owner(*, room: str, task_id: str, reason: str,
             raise TaskNotFound(room, task_id)
         if row.status in FINAL_STATUSES:
             raise TaskBusy(f"task {task_id!r} is already {row.status}")
+        prior = await s.scalar(select(Event.data).where(
+            Event.room == room, Event.task_id == task_id, Event.kind == "watchdog_action",
+            Event.agent == OWNER_AGENT, Event.data["request_id"].as_string() == request_id)) if request_id else None
+        if prior is not None:
+            return {**task_dict(row), "changed": True, "snoozed_until": prior["until"]}
         await record_event(s, room=room, task_id=task_id, kind="watchdog_action",
                            agent=OWNER_AGENT, fencing_token=row.fencing_token, text=reason,
                            data={**_who(actor, via), "action": SNOOZE_ACTION,
-                                 "until": until.isoformat(), "reason": reason},
+                                 "until": until.isoformat(), "reason": reason,
+                                 **({"request_id": request_id} if request_id else {})},
                            source_kind=HUMAN)
         await s.refresh(row)
         return {**task_dict(row), "changed": True, "snoozed_until": until.isoformat()}

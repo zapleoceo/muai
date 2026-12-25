@@ -78,6 +78,7 @@ class ForgetBody(BaseModel):
 class RotateBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
     id: _Id
+    request_id: str | None = Field(default=None, pattern=r"^[a-f0-9]{32}$")
 
 
 def _public_url(url: str) -> str:
@@ -218,6 +219,8 @@ async def vera_hub_agent(body: AgentBody, response: Response) -> dict[str, Any]:
 async def vera_hub_rotate(body: RotateBody, response: Response) -> dict[str, Any]:
     response.headers.update(NO_STORE)
     try:
-        return {"ok": True, "token": await rotate_agent(body.id)}
+        return {"ok": True, "token": await rotate_agent(body.id, body.request_id)}
+    except HubKeyMissing as error:
+        raise HTTPException(503, "Ключ шифрования хаба не настроен") from error
     except LookupError as error:
         raise HTTPException(404, "Агент не найден") from error
