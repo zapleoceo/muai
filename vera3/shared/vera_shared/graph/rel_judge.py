@@ -10,8 +10,9 @@ from vera_shared.graph.rel_validate import (
     REJECT_WEAK_NAME,
     relationship_reject_reason,
 )
-from vera_shared.graph.rel_verify import YES, Cache, EdgeQuery, verify_many
+from vera_shared.graph.rel_verify import ERROR, YES, Cache, EdgeQuery, JudgeJobs, verify_many
 from vera_shared.ingest.envelope import message_body
+from vera_shared.llm.client import LLMCallFailed
 
 log = logging.getLogger(__name__)
 
@@ -50,13 +51,15 @@ def _as_verified(evidence: Evidence) -> Evidence:
                     End(obj.names, True, obj.author))
 
 
-async def judge_batch(candidates: list[Candidate], *, event_id: int,
-                      body: str) -> list[str | None]:
+async def judge_batch(candidates: list[Candidate], *, event_id: int, body: str,
+                      unjudged: list[LLMCallFailed | None] | None = None,
+                      jobs: JudgeJobs | None = None) -> list[str | None]:
     """Причины отказа (None — писать) в порядке `candidates`.
 
     Персона из одного слова проходит, если модель находит в тексте прямое
     утверждение (цитата проверена); остальные проверки при этом сохраняются.
-    Вердикты считаются одной пачкой с ограниченной очередью и кэшируются."""
+    Вердикты считаются одной пачкой с ограниченной очередью и кэшируются.
+    В `unjudged` ложатся сбои проверки: такая связь отклонена, но не по существу."""
     reasons = [_rules(c) for c in candidates]
     weak = [i for i, r in enumerate(reasons) if r == REJECT_WEAK_NAME]
     judged, skipped = weak[:MAX_JUDGED_PER_MESSAGE], weak[MAX_JUDGED_PER_MESSAGE:]
@@ -71,8 +74,10 @@ async def judge_batch(candidates: list[Candidate], *, event_id: int,
     queries = [EdgeQuery(event_id, candidates[i].ends[0][1], candidates[i].predicate,
                          candidates[i].ends[1][1]) for i in judged]
     verdicts = await verify_many(((q, text) for q in queries), cache=_cache,
-                                 poll_deadline_s=POLL_DEADLINE_S)
+                                 poll_deadline_s=POLL_DEADLINE_S, jobs=jobs)
     for i, verdict in zip(judged, verdicts, strict=True):
         if verdict.verdict == YES:
             reasons[i] = _rules(candidates[i], _as_verified(candidates[i].evidence))
+        elif verdict.verdict == ERROR and unjudged is not None:
+            unjudged.append(verdict.failure)
     return reasons
