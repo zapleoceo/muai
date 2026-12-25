@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import logging
+from datetime import timedelta
 
 import pytest
 from office_broker_fake import FakeBroker
@@ -16,7 +17,8 @@ from test_office_broker_executor import (  # noqa: F401
 from test_office_self_pickup_broker import pickup  # noqa: F401
 from vera_mcp import room_task_tools, short_task_tools
 from vera_shared.db.models_room import RoomMessageRow, RoomTaskEventRow, RoomTaskRow
-from vera_shared.office.executors import broker_queue
+from vera_shared.office.executors import broker_queue, broker_returns, broker_runs
+from vera_shared.office.executors.broker_pr import PullRequest
 from vera_shared.office.executors.broker_prompt import PROMPT_MAX, task_prompt
 from vera_shared.office.executors.broker_repo import OfferedTask
 from vera_shared.office.executors.broker_returns import (
@@ -31,7 +33,7 @@ from vera_shared.office.executors.broker_returns import (
     return_hint,
     without_brokers,
 )
-from vera_shared.room import tasks
+from vera_shared.room import tasks, watchdog
 from vera_shared.room.source_kind import HUMAN
 from vera_shared.room.task_events import record_event
 from vera_shared.timeutil import utc_naive_now
@@ -43,6 +45,7 @@ PR = "https://github.com/zapleoceo/muai/pull/833"
 QA = {"repo": "muai", "pr": 833, "sha": SHA}
 REVIEW = "Нет теста на пустой список"
 SUBMIT = ("qa_submitted", "claude-duet", QA)
+OWN = {**QA, "pr": 834, "sha": "b" * 40}  # новую версию сдал живой агент
 REJECT = ("qa_rejected", "office-qa", {**QA, "review": REVIEW})
 PASS = ("qa_passed", "office-qa", {**QA, "review": "Принято"})
 TAKE = ("claimed", "claude-duet", None)
@@ -281,6 +284,8 @@ ENDS = {
     "technical-quota": ((TAKE, SUBMIT, TECHNICAL, QUOTA), False),
     "rejected": ((TAKE, SUBMIT, REJECT, FREE), True), "rejected-quota": ((TAKE, SUBMIT, REJECT, QUOTA), True),
     "technical-after-rejected": ((TAKE, SUBMIT, REJECT, SUBMIT, TECHNICAL, FREE), False),
+    "own-rejected": ((TAKE, ("qa_submitted", "claude", OWN), ("qa_rejected", "office-qa", {**OWN, "review": REVIEW}),
+                      FREE), False),
     "returned": ((TAKE, BACK), True), "technical-returned": ((TAKE, SUBMIT, TECHNICAL, BACK), True),
 }
 OTHER = "broker-codex"
@@ -299,6 +304,8 @@ async def test_submitted_work_needs_a_real_return(sqlite_db, pickup, submitter, 
     else:
         await _hand_in(sqlite_db, submitter)
     events, taken = ENDS[end]
+    if submitter == "claude" and end.startswith("rejected"):
+        taken = False  # версию живого агента правит он сам
     await _write(sqlite_db, *events)
     past, now = await _past(sqlite_db), utc_naive_now()
     assert {past.refusal(who, now) for who in (PRINCIPAL, OTHER)} == {None if taken else SUBMITTED}
@@ -446,3 +453,61 @@ async def test_an_executor_gets_no_hint_about_its_own_return(sqlite_db) -> None:
     await _hand_in(sqlite_db)
     assert await return_hint("main", "t1", "claude-duet", "open") == RETURN_HINT
     assert await return_hint("main", "t1", PRINCIPAL, "open") is None
+
+
+@pytest.mark.parametrize("returned", [None, "note", "person"])
+async def test_live_agent_keeps_its_rejected_work_after_the_lease(sqlite_db, pickup, returned) -> None:  # noqa: F811
+    """Сдал живой агент, ОТК отказала, аренда истекла: прогон — только по явному возврату."""
+    broker = FakeBroker()
+    ex = await _ready(sqlite_db, broker)
+    await open_task(sqlite_db, "t1")
+    await tasks.claim(room="main", task_id="t1", agent="claude", lease_seconds=600)
+    async with sqlite_db() as s:
+        for kind, agent, data in (("qa_submitted", "claude", {**QA, "developer": "claude"}), REJECT):
+            await record_event(s, room="main", task_id="t1", kind=kind, agent=agent, data=data, fencing_token=1)
+        await s.commit()
+    await watchdog.check_task("main", "t1", utc_naive_now() + timedelta(days=1))
+    async with sqlite_db() as s:
+        assert (await s.get(RoomTaskRow, ("main", "t1"))).status == "open"
+    await ex.tick()
+    assert broker.submitted == []
+    if returned == "note":
+        await _write(sqlite_db, TAKE, BACK)
+    elif returned == "person":
+        async with sqlite_db() as s:
+            await record_event(s, room="main", task_id="t1", kind="unblocked", source_kind=HUMAN)
+            await s.commit()
+    await ex.tick()
+    assert len(broker.submitted) == (returned is not None)
+    assert all(REVIEW in req.prompt for req in broker.submitted)
+
+
+async def test_hint_never_breaks_a_finished_release(monkeypatch) -> None:
+    async def down(*_):
+        raise RuntimeError
+
+    monkeypatch.setattr(broker_returns, "pickup_returns", down)
+    assert await return_hint("main", "t1", "claude-duet", "open") is None
+
+
+async def test_new_pull_request_is_told_which_one_it_replaces(sqlite_db, pickup, monkeypatch) -> None:  # noqa: F811
+    asked: list[str | None] = []
+
+    async def opened(published, base, task_id, replaces):
+        asked.append(replaces)
+        return PullRequest("https://github.com/zapleoceo/muai/pull/900")
+
+    async def fine(*_) -> None:
+        return None
+
+    monkeypatch.setattr(broker_runs, "open_pull_request", opened)
+    monkeypatch.setattr(broker_runs, "handover_problem", fine)
+    ex, broker = await _submitted_card(sqlite_db)
+    await _write(sqlite_db, TAKE, SUBMIT, REJECT, FREE)
+    await ex.tick()
+    (run,) = ex.runs.values()
+    broker.emit(run.run_id, "workspace.published", project_key="office", branch="office/office/run-9",
+                head_sha="d" * 40, files=1)
+    broker.emit(run.run_id, "run.completed", final_text="done")
+    await ex.tick()
+    assert asked == [PR]

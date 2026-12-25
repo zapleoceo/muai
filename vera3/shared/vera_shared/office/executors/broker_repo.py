@@ -99,7 +99,8 @@ async def open_submission(s: AsyncSession, task: OfferedTask) -> Submission | No
                       retaken=bool(mark.get("retaken")) or await _taken_since(s, row),
                       principal=submitter,
                       pick=ModelPick(**model) if model else None,
-                      rework=Rework(rework["brief"], tuple(rework["remarks"])) if rework else None)
+                      rework=Rework(rework["brief"], tuple(rework["remarks"]),
+                                    rework.get("replaces")) if rework else None)
 
 
 async def offered_task(s: AsyncSession, executor_id: str, offer_id: str) -> OfferedTask | None:

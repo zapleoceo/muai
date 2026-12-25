@@ -137,7 +137,8 @@ async def _hand_over(who: LeaseHolder, run: ActiveRun, published: dict) -> None:
         run.pr = PullRequest(None, problem, UNCHECKED)
     if run.pr is None:
         try:
-            run.pr = await open_pull_request(published, run.base_branch, run.task_id)
+            run.pr = await open_pull_request(published, run.base_branch, run.task_id,
+                                             run.rework.replaces if run.rework else None)
         except Exception as exc:  # отмена (CancelledError) проходит дальше
             log.warning("PR of broker run %s: %s", run.run_id, type(exc).__name__)
             run.pr = PullRequest(None, "internal_error", UNCHECKED)

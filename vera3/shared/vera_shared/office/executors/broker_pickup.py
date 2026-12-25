@@ -22,6 +22,7 @@ from vera_shared.office.batch_quota import Gate
 from vera_shared.office.dispatch import offers_repo
 from vera_shared.office.dispatch.accept import ACCEPT_LEASE_S, _check_eligible
 from vera_shared.office.executors.broker_marks import open_mark
+from vera_shared.office.executors.broker_open_prs import agents_pull
 from vera_shared.office.executors.broker_queue import (
     candidates,
     explain,
@@ -160,8 +161,11 @@ async def pick_task(who: LeaseHolder, free: frozenset[str], access: ProjectAcces
         waiting = await candidates(s, who.principal, room, granted, free) if granted else {}
 
     async def queue() -> AsyncIterator[str]:
-        for task_id in waiting:
-            yield task_id
+        for task_id, personal in waiting.items():
+            if (why := await agents_pull(room, task_id)) is None:
+                yield task_id
+            elif not personal:
+                await explain(who.principal, room, task_id, why)
 
     batches = BatchQueue(room=room, agent=who.principal, instance_id=who.instance_id)
     quota = Gate(who.instance_id)

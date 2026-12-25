@@ -98,7 +98,8 @@ async def _settle_earlier(who: LeaseHolder, broker: BrokerJobs, run: ActiveRun,
                           prior: Submission) -> Result | None:
     """Итог разбора прогона с известным номером; None — он кончился ничем, можно ставить новый."""
     old = replace(run, run_id=prior.run_id or 0, key=prior.key, repo=prior.repo, adopted=True,
-                  card=prior.card, usage={}, bounds={}, submitter=prior.principal)
+                  card=prior.card, usage={}, bounds={}, submitter=prior.principal,
+                  rework=prior.rework)
     try:
         events, old.after_seq = await read_rest(broker, old.run_id, 0)
     except BrokerRefused as exc:

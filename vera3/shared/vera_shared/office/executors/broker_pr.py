@@ -4,11 +4,14 @@ The broker pushes `office/<project_key>/run-<id>` with a per-repo deploy key; op
 request needs the GitHub API, so Office does it with its own token file. Without a token or a
 repository mapping the branch stays pushed and the checkpoint names it instead of a PR.
 A lost answer or a 422 may hide a PR that exists, so the open PR is then looked up by branch.
+A rework starts from the base branch, so its new PR names the previous one, and Office then closes the
+previous one with a link. It closes only its own branches: a PR of a person or a live agent stays open.
 """
 from __future__ import annotations
 
 import logging
 import os
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -97,8 +100,30 @@ async def _create(client: httpx.AsyncClient, repo: str, body: dict[str, Any]) ->
                        else f"github_http_{r.status_code}")
 
 
+def _number(url: str | None, repo: str) -> int | None:
+    found = re.fullmatch(r"https://github\.com/([^/]+/[^/]+)/pull/(\d{1,7})", url or "")
+    return int(found[2]) if found and found[1].casefold() == repo.casefold() else None
+
+
+async def _close_replaced(client: httpx.AsyncClient, repo: str, project: str, old: int, new: int) -> None:
+    """The new PR is already open, so a failure here only leaves the old one for a person."""
+    try:
+        r = await client.get(f"{API}/repos/{repo}/pulls/{old}")
+        pull = r.raise_for_status().json()
+        head = pull["head"]
+        if (pull["state"] != "open" or (head["repo"] or {}).get("full_name", "").casefold() != repo.casefold()
+                or not re.fullmatch(rf"office/{re.escape(project)}/run-\d+", head["ref"])):
+            return
+        r = await client.post(f"{API}/repos/{repo}/issues/{old}/comments", json={"body": f"Заменён на #{new}."})
+        r.raise_for_status()
+        r = await client.patch(f"{API}/repos/{repo}/pulls/{old}", json={"state": "closed"})
+        r.raise_for_status()
+    except (httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        log.warning("office PR #%s replaced by #%s is not closed: %s", old, new, type(exc).__name__)
+
+
 async def open_pull_request(published: dict, base_branch: str, task_id: str,
-                            *, transport: httpx.AsyncBaseTransport | None = None) -> PullRequest:
+                            replaces: str | None = None, *, transport: httpx.AsyncBaseTransport | None = None) -> PullRequest:
     """Failures become a reason for the checkpoint; the token and API text are never logged."""
     branch = published.get("branch")
     repo = github_repos().get(str(published.get("project_key") or ""))
@@ -109,6 +134,7 @@ async def open_pull_request(published: dict, base_branch: str, task_id: str,
         return PullRequest(None, "repo_unmapped", UNCHECKED)
     if token is None:
         return PullRequest(None, "token_missing", UNCHECKED)
+    old = _number(replaces, repo)
     pr = PullRequest(None, "github_unavailable")
     notice: str | None = UNCHECKED
     try:
@@ -118,9 +144,12 @@ async def open_pull_request(published: dict, base_branch: str, task_id: str,
             notice = await review_notice(client, f"{API}/repos/{repo}", published)
             pr = await _create(client, repo, {
                 "title": publish_message(task_id), "head": branch, "base": base_branch,
-                "body": pull_request_body(task_id, notice), "draft": False})
+                "body": pull_request_body(task_id, notice, old), "draft": False})
             if pr.url is None and pr.reason in LOOKUP_REASONS:
                 pr = PullRequest(await _find_open(client, repo, str(branch)), pr.reason)
+            new = _number(pr.url, repo)
+            if old is not None and new is not None and old != new:
+                await _close_replaced(client, repo, str(published["project_key"]), old, new)
     except (httpx.HTTPError, httpx.InvalidURL, ValueError) as exc:
         log.warning("office PR lookup failed: %s", type(exc).__name__)
     if pr.url:
