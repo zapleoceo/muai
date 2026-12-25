@@ -38,7 +38,7 @@ from vera_shared.room.source_kind import SERVICE
 from vera_shared.room.task_attention import attention_map
 from vera_shared.room.task_events import record_event
 from vera_shared.room.task_lease import _unconfirmed_voice, clear_holder_wait
-from vera_shared.room.transitions import HANDOFF, LEASE, By, return_to_queue
+from vera_shared.room.transitions import By, left_by, return_to_queue
 from vera_shared.room.watchdog_rules import Action, decide
 from vera_shared.timeutil import utc_naive_now
 from vera_shared.voice_help.attest_state import attestation_for
@@ -82,10 +82,11 @@ async def _context(s: AsyncSession, row: RoomTaskRow,
 
 async def _apply(s: AsyncSession, row: RoomTaskRow, a: Action, now: datetime) -> None:
     await record_event(s, room=row.room, task_id=row.task_id, kind=a.kind,
-                       fencing_token=row.fencing_token, text=a.text, data=a.data,
+                       fencing_token=row.fencing_token, text=a.text,
+                       data={**(a.data or {}), **left_by(row)} if a.kind == "lease_expired" else a.data,
                        source_kind=SERVICE)
     if a.reopen:
-        return_to_queue(row, by=By.WATCHDOG, reset=(*LEASE, *HANDOFF), now=now)
+        return_to_queue(row, by=By.WATCHDOG, now=now)
     if (a.notify or a.broadcast) and not await attestation_for(s, row.room, row.task_id):
         text = a.text
         if a.reopen:

@@ -19,11 +19,13 @@ from vera_shared.room.task_status import (
 from vera_shared.room.transitions import (
     DEVICE,
     HANDOFF,
-    LEASE,
+    HOLDER,
     SESSION,
     By,
     ForbiddenTransition,
+    give_back,
     give_lease,
+    left_by,
     move,
     return_to_queue,
 )
@@ -85,18 +87,21 @@ def test_status_groups_are_parts_of_the_five_statuses():
     assert set(HELD_STATUSES) < set(LIVE_STATUSES) and set(RELEASE_STATUSES) < set(STATUSES)
 
 
-def test_return_to_queue_erases_only_what_it_is_told():
+def test_return_to_queue_leaves_nothing_of_the_holder():
     row = card()
-    assert return_to_queue(row, by=By.WATCHDOG, reset=(*LEASE, *HANDOFF), now=NOW) == "in_progress"
-    assert (row.status, row.lease_holder, row.lease_until, row.pending_handoff_to) == ("open", None, None, None)
-    assert (row.holder_session, row.holder_instance, row.next_checkpoint_at) == ("s", "i", NOW)
+    left = left_by(row)
+    assert return_to_queue(row, by=By.WATCHDOG, now=NOW) == "in_progress"
+    assert row.status == "open" and not [name for name in HOLDER if getattr(row, name) is not None]
     assert row.updated_at == NOW and row.fencing_token == 4
+    give_back(row, "claude", {**left, "holder": "claude"})
+    assert (row.lease_holder, row.lease_until, row.fencing_token) == ("claude", None, 4)
+    assert left_by(row) == left and left["holder_instance"] == "i"
 
 
 def test_a_refused_return_changes_nothing():
     row = card("done")
     with pytest.raises(ForbiddenTransition):
-        return_to_queue(row, by=By.JANITOR, reset=LEASE, now=NOW)
+        return_to_queue(row, by=By.JANITOR, now=NOW)
     assert row.status == "done" and row.lease_holder == "claude"
 
 
@@ -139,10 +144,4 @@ def test_nobody_writes_the_lease_or_status_past_the_shared_functions():
                 offers = target.attr in HANDOFF and isinstance(node, ast.Assign) and isinstance(node.value, ast.Name)
                 if name in CARD_NAMES and not offers and (target.attr in FIELDS and not keeps or target.attr == "status"):
                     past.append(f"{path.relative_to(ROOT).as_posix()}:{node.lineno} {name}.{target.attr}")
-    assert past == ["shared/vera_shared/room/late_renewal.py:%d row.lease_holder" % line for line in _regained()]
-
-
-def _regained() -> list[int]:
-    """`regain` возвращает карточку прежнему держателю, номер аренды при этом не растёт."""
-    lines = (ROOT / "shared/vera_shared/room/late_renewal.py").read_text(encoding="utf-8").splitlines()
-    return [n for n, line in enumerate(lines, 1) if "row.lease_holder, row.lease_until = agent, None" in line]
+    assert past == []

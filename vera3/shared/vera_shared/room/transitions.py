@@ -4,9 +4,10 @@
 """
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from datetime import datetime
 from enum import StrEnum
+from typing import Any
 
 from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.room.task_errors import TaskBusy
@@ -60,12 +61,14 @@ TRANSITIONS: dict[By, tuple[tuple[str, ...], tuple[str, ...]]] = {
         By.ANSWER, By.WATCHDOG, By.JANITOR, By.PM, By.FORGOTTEN, By.OWNER_CONTINUE, By.OWNER_START)},
 }
 
-#: Поля аренды группами: `drop_lease` и `return_to_queue` стирают то, что им назвали.
+#: Поля аренды группами: `drop_lease` стирает то, что ей назвали.
 LEASE = ("lease_holder", "lease_until")
 SESSION = ("holder_session", "holder_account")
 DEVICE = ("holder_instance", "holder_epoch")
 HANDOFF = ("pending_handoff_to",)
 CHECKPOINT = ("next_checkpoint_at",)
+#: Всё, что принадлежит держателю: это стирает каждый возврат в очередь.
+HOLDER = (*LEASE, *SESSION, *DEVICE, *HANDOFF, *CHECKPOINT)
 
 
 class ForbiddenTransition(TaskBusy):
@@ -95,14 +98,26 @@ def give_lease(row: RoomTaskRow, agent: str, *, until: datetime, session: str | 
     row.holder_instance, row.holder_epoch = instance, epoch
 
 
+def left_by(row: RoomTaskRow) -> dict[str, Any]:
+    """Кто держал карточку. Возврат в очередь это сотрёт, поэтому сторож пишет их в журнал."""
+    return {name: getattr(row, name) for name in (*SESSION, *DEVICE)}
+
+
+def give_back(row: RoomTaskRow, agent: str, left: Mapping[str, Any]) -> None:
+    """Прежний держатель продолжает ту же аренду: `fencing_token` прежний, срок назначит вызывающий."""
+    row.lease_holder, row.lease_until = agent, None
+    for name in (*SESSION, *DEVICE):
+        setattr(row, name, left[name])
+
+
 def drop_lease(row: RoomTaskRow, fields: Iterable[str]) -> None:
     for name in fields:
         setattr(row, name, None)
 
 
-def return_to_queue(row: RoomTaskRow, *, by: By, reset: Iterable[str], now: datetime) -> str:
-    """Карточка снова ждёт исполнителя. `reset` — что при этом стереть. → прежний статус."""
+def return_to_queue(row: RoomTaskRow, *, by: By, now: datetime) -> str:
+    """Карточка снова ждёт исполнителя, от прежнего держателя в ней ничего не остаётся. → прежний статус."""
     before = move(row, OPEN, by=by)
-    drop_lease(row, reset)
+    drop_lease(row, HOLDER)
     row.updated_at = now
     return before

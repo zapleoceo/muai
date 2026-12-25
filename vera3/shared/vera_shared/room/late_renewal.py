@@ -16,7 +16,7 @@ from vera_shared.room.lease_instances import LeaseIdentity
 from vera_shared.room.task_errors import LateRefused
 from vera_shared.room.task_events import record_event
 from vera_shared.room.task_status import IN_PROGRESS
-from vera_shared.room.transitions import By, drop_lease, move
+from vera_shared.room.transitions import HOLDER, By, drop_lease, give_back, left_by, move
 from vera_shared.room.work_start import BATCH
 
 #: Поздняя запись продлевает аренду на столько же, на сколько её берёт обычный claim.
@@ -59,17 +59,23 @@ async def regain(s: AsyncSession, row: RoomTaskRow, agent: str, identity: LeaseI
     files=False: карточку сейчас же отпустят, файлы не сверяются."""
     from vera_shared.office import file_barrier
 
-    if not in_queue(row) or not same_instance(row, identity):
+    if not in_queue(row):
         return None
     expiry = await _expiry(s, row)
-    if expiry is None or (expiry.data or {}).get("holder") != agent:
+    left = (expiry.data or {}) if expiry else {}
+    if left.get("holder") != agent:
+        return None
+    # записи до единого сброса экземпляр не называют, он остался в карточке
+    was = {**left_by(row), **left}
+    if (was["holder_instance"], was["holder_epoch"]) != (
+            (identity.instance_id, identity.epoch) if identity else (None, None)):
         return None
     if files:
         await file_barrier.enter(s)  # the caller already holds it, taken before the row
-        taker = file_barrier.Taker(agent, identity.instance_id if identity else None, row.holder_session)
+        taker = file_barrier.Taker(agent, identity.instance_id if identity else None, was["holder_session"])
         if reason := await file_barrier.refusal(s, row, taker, via="claim"):
             return reason
-    row.lease_holder, row.lease_until = agent, None
+    give_back(row, agent, was)
     return None
 
 
@@ -107,7 +113,7 @@ async def renew_late(s: AsyncSession, row: RoomTaskRow, agent: str, now: datetim
     """Держатель, экземпляр и fencing_token уже сверены, барьер файлов взят раньше строки."""
     if reason := await _stopped(s, row, agent, now, files):
         if row.status == "open":
-            drop_lease(row, ("lease_holder",))  # a caller may catch the refusal and go on in the same transaction
+            drop_lease(row, HOLDER)  # a caller may catch the refusal and go on in the same transaction
         raise LateRefused(f"lease on {row.task_id!r} expired and the card may not be continued: {reason}")
     if row.status == "open":
         move(row, IN_PROGRESS, by=By.LATE)

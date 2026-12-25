@@ -25,11 +25,6 @@ from vera_shared.room.task_events import record_event
 from vera_shared.room.task_lease import _unconfirmed_voice, clear_holder_wait
 from vera_shared.room.task_queue import _deps_done
 from vera_shared.room.transitions import (
-    CHECKPOINT,
-    DEVICE,
-    HANDOFF,
-    LEASE,
-    SESSION,
     By,
     return_to_queue,
 )
@@ -191,7 +186,7 @@ async def recover(db: AsyncSession, row: Task, label: Attention, now: datetime, 
         reason += ". Возврат в автоматический подбор после наблюдения"
     await withdraw_open(db, row.room, row.task_id, now, "pm_requeue")
     clear_holder_wait(row)
-    return_to_queue(row, by=By.PM, reset=(*LEASE, *SESSION, *DEVICE, *HANDOFF, *CHECKPOINT), now=now)
+    return_to_queue(row, by=By.PM, now=now)
     await record_event(db, room=row.room, task_id=row.task_id, kind="watchdog_action",
                        agent="watchdog", source_kind=SERVICE, text=reason,
                        fencing_token=row.fencing_token, data={
