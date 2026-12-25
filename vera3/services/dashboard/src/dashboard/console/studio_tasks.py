@@ -9,8 +9,9 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import select
+from sqlalchemy import exists, or_, select
 from vera_shared.db.engine import get_session
+from vera_shared.db.models_room import RoomTaskQuestionRow as Question
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.office import fitness
 from vera_shared.office.acl import OfficePrincipal
@@ -101,7 +102,9 @@ async def preparations() -> dict[str, Any]:
     if failed := [row["id"] for row in rows if row["state"] == office_pm.FAILED]:
         async with get_session() as db:  # somebody has opened the card by hand, nothing is left to repeat
             opened = set(await db.scalars(select(Task.task_id).where(
-                Task.room == office_room(), Task.task_id.in_(failed))))
+                Task.room == office_room(), Task.task_id.in_(failed),
+                or_(Task.status != "cancelled", ~exists().where(
+                    Question.room == Task.room, Question.task_id == Task.task_id, Question.status == "open")))))
         rows = [row for row in rows if row["state"] != office_pm.FAILED or row["id"] not in opened]
     fields = ("title", "project", "at", "attempts", "reason", "complexity", "models",
               "qa_required", "decision_reason", "executor_model", "priority")
