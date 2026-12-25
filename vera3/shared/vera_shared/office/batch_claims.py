@@ -15,6 +15,7 @@ from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
 from vera_shared.office.batches import Card, batch_mode, bonds, one_after_another
 from vera_shared.room.claim_gate import answered_questions
 from vera_shared.room.privacy import may_name
+from vera_shared.room.task_status import FINAL_STATUSES
 from vera_shared.room.task_view import task_dict
 from vera_shared.room.work_start import BATCH, CLAIMS
 
@@ -56,7 +57,7 @@ async def batch_id(s: AsyncSession, room: str, task_id: str, fence: int) -> str 
 
 
 def _leased(task: Any, now: datetime) -> Any:
-    return and_(task.lease_until > now, task.lease_holder.is_not(None), task.status.not_in(("done", "cancelled")))
+    return and_(task.lease_until > now, task.lease_holder.is_not(None), task.status.not_in(FINAL_STATUSES))
 
 
 def _in_hand(row: RoomTaskRow, batch: Any, now: datetime, *columns: Any) -> Any:

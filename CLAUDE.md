@@ -54,6 +54,7 @@ Full version: [`vera3/docs/conventions.md`](vera3/docs/conventions.md).
 - Commit prefixes: `feat:`, `fix:`, `refactor:`, `chore:`, `docs:`, `test:`
 - One logical change per commit
 - Never commit `.env`, `*.session`, secrets of any kind
-- Push to `master` runs the docs → tests → quality → deploy gates. A change
+- Push to `master` runs the docs → quality → tests → deploy gates. A change
   under `vera3/services/` or `vera3/shared/` must come with a matching
-  `vera3/docs/` change, or the docs gate blocks the deploy.
+  `vera3/docs/` change, or the docs gate blocks the deploy. New MCP tools,
+  environment variables and tables must also be named in `vera3/docs/`.

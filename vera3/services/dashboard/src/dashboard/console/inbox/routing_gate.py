@@ -14,6 +14,7 @@ from vera_shared.inbox.clarification import owner_answer, request_clarification
 from vera_shared.inbox.wake import TRIAGE
 from vera_shared.office import pm_access
 from vera_shared.office.intake_common import office_room
+from vera_shared.office.request_terms import from_owner
 from vera_shared.office.self_pickup import is_self_pickup
 from vera_shared.room.messages import add_message
 from vera_shared.room.personal import private_project
@@ -202,8 +203,12 @@ async def notify(db: AsyncSession, task: RoomTaskRow, ident: int) -> bool:
     return True
 
 
+def by_owner(row: Row) -> bool:
+    return from_owner(row.get("source"), row.get("meta"))
+
+
 async def pm_task(ident: int, project: str, role: str, goal: str, priority: int,
-                  answer: str | None = None) -> str | None:
+                  answer: str | None = None, *, trusted: bool = False) -> str | None:
     from dashboard.console import office_pm
 
     title = f"Проверка входящего №{ident}"
@@ -211,7 +216,7 @@ async def pm_task(ident: int, project: str, role: str, goal: str, priority: int,
         return None
     return await office_pm.enqueue(task_id=f"vera-inbox-{ident}", project=project, title=title,
                                    goal=goal, event_id=ident, priority=owner_priority(priority, answer),
-                                   trusted=False)
+                                   trusted=trusted)
 
 
 async def defer_pm_link(card: str, ident: int) -> bool:

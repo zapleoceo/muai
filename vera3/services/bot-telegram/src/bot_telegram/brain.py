@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from datetime import datetime
 
 import httpx
-from vera_shared.redact_view import redact_view
+from vera_shared.redact_cut import mask_then_cut
 from vera_shared.search_client import SEARCH_TIMEOUT_S
 from vera_shared.timeutil import utc_naive_now
 from vera_shared.voice_help.fact_route import external_facts
@@ -74,7 +74,7 @@ async def ask_brain(query: str, chat_id: int, user_id: int, *,
 async def save_event(chat_id: int, msg_id: int, role: str, content: str,
                      sender_id: int | None = None,
                      occurred_at: datetime | None = None, *, reply_to_msg_id: int | None = None,
-                     private: bool = False) -> None:
+                     private: bool = False, forwarded: bool = False) -> None:
     """Записать реплику разговора в events table через gateway.
 
     role: 'user' (Dima) или 'vera' (bot's answer).
@@ -92,6 +92,7 @@ async def save_event(chat_id: int, msg_id: int, role: str, content: str,
             "role": role,
             "msg_id": msg_id,
             "private": private,
+            "forwarded": forwarded,
             "reply_to_msg_id": reply_to_msg_id,
         },
     }
@@ -103,6 +104,6 @@ async def save_event(chat_id: int, msg_id: int, role: str, content: str,
                 headers={"X-Internal-Secret": INTERNAL_SECRET} if INTERNAL_SECRET else {},
             )
         if r.status_code not in (200, 201):
-            log.warning("save_event %s: HTTP %s %s", role, r.status_code, redact_view(r.text[:200]))
+            log.warning("save_event %s: HTTP %s %s", role, r.status_code, mask_then_cut(r.text, 200))
     except Exception as e:
         log.warning("save_event %s failed: %s", role, e)

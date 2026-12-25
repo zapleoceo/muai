@@ -17,6 +17,7 @@ from vera_shared.db.models_room import (
 )
 from vera_shared.room.ci_wait import CiCheck
 from vera_shared.room.privacy import visible
+from vera_shared.room.task_status import FINAL_STATUSES
 
 DEPENDS, QUESTION = "depends_on", "question"
 _MARK = re.compile(rf"({DEPENDS}|{QUESTION})=([^\s,;]+)(?:[\s,;]+|$)")
@@ -121,7 +122,7 @@ async def wait_hint(s: AsyncSession, row: RoomTaskRow) -> str | None:
         return None
     words = {word.rstrip("._-") for word in _WORD.findall(row.waiting_reason or "")}
     found = await _named(s, row, words | {row.waiting_decision_owner or ""})
-    if live := [key for key, status in found.items() if status not in ("done", "cancelled")]:
+    if live := [key for key, status in found.items() if status not in FINAL_STATUSES]:
         return (f"Ожидание кончится только по сроку. Если ждёте лишь карточку и больше ничего, начните причину "
                 f"с метки depends_on={live[0]} и внесите этот номер в depends_on.")
     q = RoomTaskQuestionRow

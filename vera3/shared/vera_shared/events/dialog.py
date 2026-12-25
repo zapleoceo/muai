@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from datetime import timedelta
 
-from sqlalchemy import String, and_, cast, func, or_, select
+from sqlalchemy import String, and_, cast, or_, select
 
 from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow as Event
@@ -26,16 +26,18 @@ def same_dialog(event: Event):
     return None if match is None else and_(Event.source == event.source, Event.account == event.account, match)
 
 
-async def dialog_before(event: Event, *, limit: int, max_chars: int) -> list[dict]:
-    """Up to `limit` earlier messages of the same dialog, oldest first, no older than HISTORY_DAYS."""
+async def dialog_before(event: Event, *, limit: int) -> list[dict]:
+    """Up to `limit` earlier messages of the same dialog, oldest first, no older than HISTORY_DAYS.
+
+    The text comes whole: the reader masks secrets first and cuts after (`mask_then_cut`),
+    a cut in SQL would split a key before the mask could see it."""
     match = same_dialog(event)
     if match is None or limit <= 0:
         return []
     earlier = or_(Event.occurred_at < event.occurred_at,
                   and_(Event.occurred_at == event.occurred_at, Event.id < event.id))
     stmt = (select(Event.id, Event.occurred_at, Event.metadata_.label("meta"),
-                   func.substr(Event.content_text, 1, max_chars).label("text"),
-                   func.length(Event.content_text).label("size"))
+                   Event.content_text.label("text"))
             .where(match, earlier, Event.triage_status != HIDDEN_STATUS,
                    Event.occurred_at >= event.occurred_at - timedelta(days=HISTORY_DAYS))
             .order_by(Event.occurred_at.desc(), Event.id.desc()).limit(limit))

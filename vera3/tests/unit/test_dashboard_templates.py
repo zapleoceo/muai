@@ -8,6 +8,7 @@ from dashboard.console import office_pm, pm_brief
 from dashboard.console.financier import agent, event_review
 from dashboard.console.inbox import dispatch
 from vera_shared.llm.templates_dashboard import TEMPLATES
+from vera_shared.office.request_terms import terms
 
 pytestmark = pytest.mark.asyncio
 
@@ -49,7 +50,7 @@ async def test_pm_keeps_scope_and_brief_format(sqlite_db, monkeypatch):
     row.update(broker_context=[], broker_job=None, broker_key="test-pm", prompt_version="v1")
     await office_pm._prepare(row, "pm-policy")
     system, data = _context(broker, "pm")
-    assert "pm-policy" in system and "внешние действия запрещены" in system
+    assert "pm-policy" in system and terms(owner=False) in system
     assert all(key in system for key in pm_brief.FIELDS)
     assert not json.loads(data)["trusted"]
 

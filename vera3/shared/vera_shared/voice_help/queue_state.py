@@ -34,6 +34,8 @@ WATCHED = ("opened", "escalated", "reminded")
 STALLED = "stalled"
 #: Ключи `source`: с какого времени просьбу ведёт слежение и с какого этапа она застыла.
 SEEN_AT, STALLED_FROM = "watch_seen_at", "stalled_from"
+#: Номер ответа владельца, после которого карточку вернули агентам, и тот, после которого просьба застыла.
+RETURNED_FOR, STALLED_FOR = "returned_for_answer", "stalled_for_answer"
 #: `status` строки очереди, пока задачу никто не взял: не `pending` (бот взял
 #: бы её снова) и не `done` — закрывает её `release_held` на claim/отмене.
 HELD = "opened"
@@ -125,9 +127,14 @@ async def mark_seen(command_id: str, state: str, now: datetime) -> None:
     await update_source(command_id, {SEEN_AT: now.isoformat()}, only_state=state)
 
 
-async def mark_stalled(command_id: str, state: str, now: datetime) -> bool:
-    return await update_source(command_id, {STALLED_FROM: state}, only_state=state,
+async def mark_stalled(command_id: str, state: str, now: datetime, answer: int) -> bool:
+    return await update_source(command_id, {STALLED_FROM: state, STALLED_FOR: answer}, only_state=state,
                                help_state=STALLED, updated_at=now)
+
+
+async def mark_returned(command_id: str, state: str, now: datetime, answer: int) -> bool:
+    """Карточка снова у агентов: сутки отсчитываются заново, место для слова об исходе свободно."""
+    return await update_source(command_id, {RETURNED_FOR: answer, NOTICE: None}, only_state=state, updated_at=now)
 
 
 async def resume_stalled(command_id: str, state: str, now: datetime) -> bool:

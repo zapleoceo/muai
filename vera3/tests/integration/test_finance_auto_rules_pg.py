@@ -151,3 +151,48 @@ async def test_two_passes_write_one_row_and_one_journal_entry(ledger):
         await _tx(conn, ident, 1, utc_naive_now() + timedelta(minutes=1))
     assert sum(await asyncio.gather(*(explain_repo.run_rules(_refs) for _ in range(3)))) == 5
     assert await conn.fetchval("SELECT count(*) FROM fin_auto_journal") == 5
+
+
+async def _codeable(conn, schema: str) -> datetime:
+    """Накат 139 час назад и пара перевода после него."""
+    await _migrate(conn, schema, "139_fin_auto_journal.sql")
+    now = utc_naive_now()
+    await conn.execute("ALTER TABLE schema_migrations ADD COLUMN applied_at timestamptz NOT NULL DEFAULT now()")
+    await conn.execute("INSERT INTO schema_migrations (version, applied_at) VALUES ('139_fin_auto_journal', $1)",
+                       (now - timedelta(hours=1)).replace(tzinfo=UTC))
+    for ident, account in ((41, 1), (42, 2)):
+        await _tx(conn, ident, account, now)
+    return now
+
+
+PAIR = ([42, 41], "Перевод", "transfer:41:42", REFS)
+
+
+@pytest.mark.asyncio
+async def test_code_writes_both_halves_only_after_139_and_rollback_removes_them(ledger):
+    conn, schema, _ = ledger
+    now = await _codeable(conn, schema)
+    await _tx(conn, 43, 1, now - timedelta(hours=2))
+    assert not await explain_repo.write_code([41, 43], "Перевод", "transfer:41:43", REFS)
+    assert await conn.fetchval("SELECT count(*) FROM fin_explanations") == 0
+    assert await explain_repo.write_code(*PAIR)
+    assert not await explain_repo.write_code(*PAIR)
+    rows = await conn.fetch("SELECT tx_id, explained_by, linked_tx_id FROM fin_explanations ORDER BY tx_id")
+    assert [tuple(r) for r in rows] == [(41, "code", 42), (42, "code", 41)]
+    await _migrate(conn, schema, "rollback/139_fin_auto_journal.down.sql")
+    assert await conn.fetchval("SELECT count(*) FROM fin_explanations") == 0
+    assert await conn.fetchval("SELECT count(*) FROM fin_auto_journal WHERE action = 'rolled_back'") == 2
+
+
+@pytest.mark.asyncio
+async def test_undo_and_code_writing_at_once_leave_no_half_of_a_pair(ledger):
+    conn, schema, _ = ledger
+    await _codeable(conn, schema)
+    for _ in range(10):
+        await asyncio.wait_for(asyncio.gather(
+            explain_repo.write_code(*PAIR), auto_journal.undo(41), explain_repo.write_code(*PAIR), auto_journal.undo(42)), 20)
+        assert await conn.fetchval("SELECT count(*) FROM fin_explanations") in (0, 2)
+    await explain_repo.write_code(*PAIR)
+    await auto_journal.undo(42)
+    assert not await explain_repo.write_code(*PAIR)  # отмена навсегда
+    assert await conn.fetchval("SELECT count(*) FROM fin_explanations") == 0

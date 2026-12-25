@@ -241,8 +241,42 @@ hide a secret column name require the value to match a text pattern.
 Выбор полей записи — один помощник `redact_fields(obj, text_keys, tree_keys)` в
 `redact_view.py`: возвращает копию, строки из `text_keys` проходят `redact_view`,
 не-`None` значения из `tree_keys` — `redact_tree`, остальные ключи байт в байт. Им
-пользуются `redact_event_row` (дашборд), `_redact_search` (gateway `/v1/search`),
-`room_redact.py` (комната) и `_redacted` в brain-search `synthesis.py`.
+пользуются `redact_event_row` (дашборд), `_redact_search` (gateway `/v1/search`) и
+`room_redact.py` (комната). Превью brain-search `content_preview` собирает `score_rows`
+через `mask_then_cut` (ниже), отдельной обёртки в `synthesis.py` больше нет.
+
+### Маска, потом вырезка (`redact_cut.py`)
+
+Обрезка до маски оставляет половину ключа: разрез рвёт секрет, обрубок
+(`ghp_` и восемь знаков) короче шаблона и проходит как обычный текст. Поэтому
+выдержка, которую увидят агент, модель или комната, режется одной функцией
+`mask_then_cut(text, cut, mask=redact_view)`: весь текст через маску, затем `cut` —
+число знаков или своя вырезка (`evidence_excerpt`, «одна строка и N знаков»).
+`MaskedWindows(text).around(start, end, radius)` — окна вокруг найденных мест: пробелы
+и переносы схлопываются до маски (метка и значение на разных строках), маска одна на
+весь текст, позиции переводятся по кускам между отметками (`masked_position`; им же
+пользуется вырезка расшифровки `fill_transcripts`). Для текста комнаты передают
+`mask=redact_secrets`.
+
+Где: brain-search `build_context`, превью `search_events` и текст ошибки инструмента
+(`agent_tools.py`), `score_rows` (сначала первые `limit`, потом маска и вырезка
+только у них), отрывок `/context/transaction` (`tx_match._excerpt`); отрывок
+денежного факта (`money/facts.py`); MCP `get_event`, `room_inbox_event` и его
+прежние сообщения диалога (`events/dialog.py` отдаёт текст целиком, без `substr`
+в SQL); образцы сообщений досье (`dedup_read.py`, `dossiers.py`); `_short` в
+`broker_errors.py`; лог `save_event` бота; выдержка предложения `hide_event`
+(`journal/proposals.py`); тела ошибок инструментов, поиска и media-worker; отрывки
+для разбора, эмбеддингов и знаний (`llm_excerpt`); выдержка основания обязательства
+(`obligations_api.py`); длинный текст списков входящих (`inbox/repo.py`, короткий не
+трогается — его читают разборщики) и подписки отдела (`listener_repo.py` читает целиком).
+Тест `test_mask_then_cut.py` разбирает исходники `services/` и `shared/` и падает, если
+`redact_view`, `redact_secrets`, `redact_passwords`, `redact_tree` или `redact_fields`
+получают уже обрезанный текст прямо в вызове. Срез, сделанный другой функцией, переменной
+выше или в SQL, он не видит.
+
+Не менялись: текст, который служит только для решений и никому не показывается
+(кандидаты чеков `finance/receipts.py`, разбор входящих `inbox/revisits.py` и
+`inbox/routing_gate.py`).
 
 Почему движков три, а не один: `redact.py` (`redact_secrets`) — агрессивный, для
 текста, который читают другие агенты (комната, распознанная речь): режет длинные

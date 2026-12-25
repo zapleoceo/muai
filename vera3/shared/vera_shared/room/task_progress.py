@@ -11,13 +11,15 @@ from vera_shared.room.owner_block import BY_HOLDER, PAUSE_KINDS, OwnerBlock, own
 from vera_shared.room.task_errors import TaskBusy
 from vera_shared.room.task_events import list_events, record_event
 from vera_shared.room.task_lease import ended_wait, held_row
+from vera_shared.room.task_status import BLOCKED, IN_PROGRESS
 from vera_shared.room.tasks import clear_holder_wait, task_dict
+from vera_shared.room.transitions import By, move
 from vera_shared.timeutil import utc_naive_now
 from vera_shared.voice_help.attest_state import attestation_for
 
 STATE_KINDS = ("paused", "review", "resumed", "blocked", "unblocked")
 # paused/review живут только в журнале: статус задачи остаётся прежним
-STATE_TO_STATUS = {"blocked": "blocked", "unblocked": "in_progress", "resumed": "in_progress"}
+STATE_TO_STATUS = {"blocked": BLOCKED, "unblocked": IN_PROGRESS, "resumed": IN_PROGRESS}
 MIN_CHECKPOINT_S, MAX_CHECKPOINT_S = 60, 86_400
 
 
@@ -64,7 +66,7 @@ async def set_state(*, room: str, task_id: str, agent: str, fencing_token: int, 
             raise OwnerBlock(f"set_state({state}): task {task_id!r} awaits the owner; "
                              "only the owner's resolution lifts the block")
         if state in STATE_TO_STATUS:
-            row.status = STATE_TO_STATUS[state]
+            move(row, STATE_TO_STATUS[state], by=By.HOLDER)
         row.updated_at = utc_naive_now()
         await record_event(s, room=room, task_id=task_id, kind=state, agent=agent,
                            session=row.holder_session, account=row.holder_account,
