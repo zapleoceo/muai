@@ -45,10 +45,13 @@ edits under `vera3/docs/` skip this workflow on pushes and pull requests.
    more jobs.
 3b. **`test` job** — combines the shards' coverage data and feeds it to:
    - **per-package coverage floors** (`scripts/check_coverage.py`);
-   - **Diff-cover** — every new/changed line in `vera_shared`, `gateway`,
-     `media_worker`, `brain_search`, `mcp`, `mcp-hub`, `dispatcher` must be
-     ≥75% covered (`coverage xml --include`). Caught: "added a function
-     without a test";
+   - **Diff-cover** (`scripts/ci_gate_diffcover.sh`) — new/changed lines must
+     be covered: ≥75% over `vera_shared`, `gateway`, `media_worker`,
+     `brain_search`, `mcp`, `mcp-hub`, `dispatcher`; ≥60% over `dashboard`,
+     `bot-telegram`, `brain-triage`, `ingestor-gmail`, `ingestor-slack`,
+     `ingestor-telegram`. Postgres-only lines count (all shards run Postgres);
+     lines run only by `console-e2e` browser tests do not. Caught: "added a
+     function without a test";
    - informational (`continue-on-error`): whole-tree `ruff`.
 3a. **`typecheck` job** — informational `mypy shared/vera_shared`
    (`continue-on-error`, not in `deploy`'s `needs`).

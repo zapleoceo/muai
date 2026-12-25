@@ -181,21 +181,16 @@ else
   echo; echo "=== diff-cover"
   if [ "$HAVE_DC" -eq 0 ]; then
     echo "diff-cover не установлен: pip install diff-cover==9.2.0"
-    absent "diff-cover >=75%" "diff-cover не установлен"
+    absent "diff-cover" "diff-cover не установлен"
   elif ! git diff --name-only "$BASE" "$HEAD_SHA" | grep -E '^vera3/.*\.py$' >/dev/null; then
     echo "No .py changes — skip diff-cover (как в CI)"
-    record "diff-cover >=75%" "PASS(нет .py в диффе)"
+    record "diff-cover" "PASS(нет .py в диффе)"
   elif [ ! -f vera3/coverage.xml ]; then
-    absent "diff-cover >=75%" "нет coverage.xml"
-  elif (cd vera3 \
-        && "$PY" -m coverage xml \
-             --include='*/shared/vera_shared/*,*/services/gateway/*,*/services/media-worker/*,*/services/brain-search/*,*/services/mcp/*' \
-             -o coverage-diffcover.xml \
-        && "$PY" -m diff_cover.diff_cover_tool coverage-diffcover.xml \
-             --compare-branch="$BASE" --fail-under=75); then
-    record "diff-cover >=75%" PASS
+    absent "diff-cover" "нет coverage.xml"
+  elif PY="$PY" bash "$HERE/ci_gate_diffcover.sh" "$BASE"; then
+    record "diff-cover" PASS
   else
-    record "diff-cover >=75%" FAIL
+    record "diff-cover" FAIL
   fi
 fi
 
