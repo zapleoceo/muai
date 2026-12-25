@@ -13,11 +13,12 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from sqlalchemy import select, update
+from sqlalchemy import and_, or_, select, update
 
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_voice import VoiceCommandRow
-from vera_shared.voice_help.result_state import ERROR, PENDING
+from vera_shared.voice_help.result_delivery import REPEAT_AT
+from vera_shared.voice_help.result_state import ERROR, PENDING, UNKNOWN
 
 WATCHED = ("opened", "escalated", "reminded")
 #: `status` строки очереди, пока задачу никто не взял: не `pending` (бот взял
@@ -56,10 +57,13 @@ async def release_held(command_id: str, now: datetime) -> None:
 
 
 async def watched_help() -> list[VoiceCommandRow]:
+    """Кого вести дальше. `result_unknown` — только со сроком повтора: прежние молчат и дальше."""
     async with get_session() as s:
         return list((await s.execute(
             select(VoiceCommandRow)
-            .where(VoiceCommandRow.help_state.in_(WATCHED + ("taken", PENDING, ERROR)),
+            .where(or_(VoiceCommandRow.help_state.in_(WATCHED + ("taken", PENDING, ERROR)),
+                       and_(VoiceCommandRow.help_state == UNKNOWN,
+                            VoiceCommandRow.source[REPEAT_AT].as_string().is_not(None))),
                    VoiceCommandRow.task_id.is_not(None))
             .order_by(VoiceCommandRow.created_at)
         )).scalars())

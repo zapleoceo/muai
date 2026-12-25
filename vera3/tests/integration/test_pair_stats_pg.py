@@ -29,7 +29,12 @@ async def pg_db(monkeypatch, pg_schema_reset):
     monkeypatch.setenv("DATABASE_URL", TEST_DB_URL)
     monkeypatch.setenv("OWNER_TELEGRAM_ID", str(OWNER))
     import vera_shared.db.engine as engine_mod
-    from vera_shared.db import models, models_graph, models_sources  # noqa: F401
+    from vera_shared.db import (  # noqa: F401
+        models,
+        models_graph,
+        models_pair_roles,
+        models_sources,
+    )
     from vera_shared.db.engine import close_engine, get_session, init_engine
 
     if engine_mod._engine is not None:

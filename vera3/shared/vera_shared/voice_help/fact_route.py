@@ -48,6 +48,19 @@ def _time(raw: object) -> datetime:
     return at.astimezone(UTC)
 
 
+def fresh_answer(text: str) -> str | None:
+    """Сам ответ из контракта, даже если он не прошёл проверку. None — контракта в тексте нет."""
+    at = text.find(PREFIX.strip())
+    if at < 0:
+        return None
+    try:
+        data, _ = json.JSONDecoder().raw_decode(text, text.index("{", at))
+        answer = data.get("answer")
+    except (ValueError, AttributeError):
+        return ""
+    return answer.strip() if isinstance(answer, str) else ""
+
+
 def fresh_result(text: str, now: datetime) -> str | None:
     """Validate executor evidence and render only the answer and one source for chat."""
     if not text.startswith(PREFIX):

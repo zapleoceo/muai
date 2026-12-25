@@ -36,12 +36,14 @@ from vera_shared.timeutil import utc_naive_now
 from vera_shared.voice_commands import STALE_MINUTES, revive_stale
 from vera_shared.voice_help import completeness
 from vera_shared.voice_help.policy import (
+    IRREVERSIBLE_KEY,
     SAFETY_NOTE,
     UNCERTAIN_QUESTION,
     UNCERTAIN_TITLE,
     source_trusted,
 )
 from vera_shared.voice_help.preliminary import handoff_text
+from vera_shared.voice_help.reversible import irreversible_request
 from voice_help_kit import (
     OWNER,
     ROOM,
@@ -607,7 +609,7 @@ async def _held() -> None:
 
 @pytest.mark.parametrize("fields", [
     {"doubts": ["quoted"]}, {"doubts": ["blind"]}, {"doubts": ["x-unknown"]},
-    {"doubts": ["mid_sentence", "quoted"]}, {"confidence": 0.7}, {"guard_version": 1},
+    {"doubts": ["mid_sentence", "quoted"]}, {"confidence": 0.4}, {"guard_version": 1},
     {"extra": {"guard": "echo"}}, {"extra": {"guard": "blind"}}, {"extra": {"guard": None}},
 ])
 async def test_paired_device_does_not_vouch_for_a_foreign_voice(model, fields):
@@ -659,3 +661,44 @@ async def test_trust_table():
     assert source_trusted(1.0, own) and not source_trusted(1.0, {**own, "doubts": ["short"]})
     assert not source_trusted(1.0, {**own, "device": {"state": "что-то новое"}})
     assert not source_trusted(None, trusted) and not source_trusted(1.0, None)
+    # На звонке уверенность не выше 0,7: обратимое исполняется, о необратимом спрашивают.
+    for kept, enough in ((own, 0.75), ({**own, IRREVERSIBLE_KEY: True}, 0.75), ({**own, IRREVERSIBLE_KEY: False}, 0.45)):
+        assert source_trusted(enough, kept) and not source_trusted(enough - 0.01, kept)
+    assert not source_trusted(0.7, {**own, IRREVERSIBLE_KEY: False, "doubts": ["blind"]})
+
+
+@pytest.mark.parametrize(("text", "final"), [
+    ("посмотри логи деплоя", False), ("напиши план на неделю", False), ("сделай сводку по задачам", False),
+    ("отправь мне отчёт", False), ("переведи это на английский", False), ("какая завтра погода", False),
+    ("оплати хостинг", True), ("переведи маме пятьсот долларов", True), ("напиши Ане, что я опоздаю", True),
+    ("Скажи Павлу, что встреча в пять", True), ("удали старые файлы", True), ("отмени бронь", True),
+    ("дай Ивану доступ к репозиторию", True), ("смени пароль от почты", True), ("вызови такси", True),
+])
+async def test_only_money_people_deletion_and_access_are_irreversible(text, final):
+    assert irreversible_request(text) is final
+
+
+@pytest.mark.parametrize(("parts", "weak", "asked"), [
+    (("удали из базы", "всех старых гостей ресторана"), 0.7, 1),
+    (("найди из базы", "сколько было гостей ресторана"), 0.7, 0),
+    (("найди из базы", "сколько было гостей ресторана"), 0.4, 1),
+])
+async def test_fragments_from_a_call_join_before_the_threshold(monkeypatch, parts, weak, asked):
+    replies = [(json.dumps({"kind": kind}), {}) for kind in ("context", "task")]
+    monkeypatch.setattr(completeness, "chat_async", AsyncMock(side_effect=replies))
+    key = Ed25519PrivateKey.generate()
+    await pair(key)
+    for cid, text, at, sure in (("vc-a", parts[0], (5.0, 7.0), weak), ("vc-b", parts[1], (7.5, 9.0), 0.7)):
+        await send(cid, key, instruction=text, doubts=["mid_sentence"], confidence=sure, at=at)
+        await run(Recorder())
+    [task] = await tasks_in(ROOM)
+    assert " ".join(parts) in task.title and len(await owner_questions()) == asked
+    assert (await queue_row("vc-b")).confidence == weak
+
+
+@pytest.mark.parametrize(("instruction", "asked"), [("посмотри логи деплоя бота", 0), ("удали логи деплоя бота", 1)])
+async def test_a_request_from_a_call_is_asked_about_only_when_irreversible(model, instruction, asked):
+    await send("vc-call", instruction=instruction, confidence=0.7)
+    await run(Recorder())
+    assert len(await owner_questions()) == asked
+    assert (await queue_row("vc-call")).source[IRREVERSIBLE_KEY] is bool(asked)

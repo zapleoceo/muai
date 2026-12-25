@@ -155,6 +155,9 @@ async def test_background_wakes_active_polls_once(monkeypatch):
     monkeypatch.setattr(events_loop.room_wake, "bump", wake)
     task = asyncio.create_task(events_loop.run_delivery_loop(poll_s=0.01))
     try:
+        async with asyncio.timeout(10):   # на загруженной машине первый проход занимает дольше 40 мс
+            while not wake.await_count:
+                await asyncio.sleep(0.01)
         await asyncio.sleep(0.04)
     finally:
         task.cancel()

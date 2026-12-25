@@ -8,17 +8,18 @@ from contextlib import suppress
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from dashboard.console.inbox import dispatch, jobs, rapid, server
+from dashboard.console.inbox import addressing, dispatch, doubts, jobs, rapid
 from dashboard.console.inbox.handover import JIRA_ONLY, PRIVATE
 from dashboard.console.inbox.policy import Row
 from dashboard.console.studio_team import state as studio
 from vera_shared.inbox import live_dispatcher, repo
 from vera_shared.inbox.policy import QUESTION, load_policy, resolve_project
 from vera_shared.inbox.project_rules import inbox_project_key
-from vera_shared.llm.usage_receipts import save_receipt
 from vera_shared.timeutil import utc_naive_now
 
+from server_dispatcher.accounting import outcome_of, record_usage
 from server_dispatcher.decide import Decision, Ports, decide
+from server_dispatcher.delivery_loop import start_deliveries
 from server_dispatcher.shadow import PARALLEL
 from server_dispatcher.trace import SLA_MS
 
@@ -75,9 +76,10 @@ def _route(decision: Decision) -> Row:
     linked, outcome, own = None, "", False
     if reaction == "needs_owner":
         route = "memory"
-    elif decision.project == "itstep" and decision.project_confirmed:
+    elif decision.project == "itstep" and (decision.project_confirmed or reaction == "security_alert"):
+        # A threat stays a threat when the project is only a guess: the owner gets the alarm, not a question.
         route = "work"
-    elif decision.project == "itstep" and reaction in ("assign", "reply_needed", "security_alert", "to_finance"):
+    elif decision.project == "itstep" and reaction in ("assign", "reply_needed", "to_finance"):
         route, reaction = "memory", "needs_owner"
     elif reaction == "assign":
         if decision.linked_task:
@@ -107,7 +109,7 @@ def _route(decision: Decision) -> Row:
     brief = dispatch.context.brief((verdict.task or {}).get("title")) if verdict and reaction == "assign" else ""
     return {"question": question, "brief": brief, "outcome": outcome, "policy": decision.policy.receipt if decision.policy else None,
             "route": route, "own": own, "linked": linked, "review": reaction == "needs_owner", "save": reaction != "spam",
-            "project": decision.project,
+            "project": decision.project, "owner_context": verdict.summary if verdict and question else None,
             "_dispatcher": {"item_id": decision.item_id, "by": decision.decided_by,
                             "confidence": verdict.confidence if verdict else None,
                             "reaction": reaction, "attempts": decision.attempts,
@@ -146,6 +148,8 @@ async def _pulse(ports: Ports, last_result: datetime | None, last_item_id: int |
 
 async def decide_row(ports: Ports, ticket: Row, row: Row, budget: float) -> tuple[Row, Decision | None]:
     """The only triage of an input. This service and the fallback in the Pult call the same function."""
+    if waiting := doubts.still_waiting(ticket, row):
+        return waiting, None
     async with asyncio.timeout(budget):
         item = await repo.get("event", str(row["id"]))
         if item is None:
@@ -165,8 +169,11 @@ async def decide_row(ports: Ports, ticket: Row, row: Row, budget: float) -> tupl
             extra["related_example"] = example
         decision = await decide(item, ports, idem_prefix=prefix, live=True, project=project, unplaced=unplaced,
                                 policy=policy, owner_answer=answer, renew_budget=bool(row.get("_renew_budget")), **extra)
-    route = _route_unplaced if unplaced else _route
-    return {**route(decision), "evidence": choice.evidence}, decision
+    result = {**(_route_unplaced if unplaced else _route)(decision), "evidence": choice.evidence}
+    result = doubts.settle(
+        result, row, decision.verdict, decision.second,
+        confirmed=choice.reason == "verified", waits=ticket.get("triage_waits", 0))
+    return await addressing.apply(result, row, waits=ticket.get("triage_waits", 0)), decision
 
 
 async def _handle(ports: Ports, ticket: Row) -> tuple[rapid.DispatcherReceipt | None, datetime, str | None]:
@@ -203,11 +210,7 @@ async def _handle(ports: Ports, ticket: Row) -> tuple[rapid.DispatcherReceipt | 
         return None, utc_naive_now(), type(exc).__name__
     completed = utc_naive_now()
     if receipt and usage:
-        await asyncio.gather(*(
-            save_receipt("server-dispatcher", entry["job_id"], entry, agent="D1",
-                         item=receipt.item_id, task_id=receipt.task_id)
-            for entry in usage
-        ))
+        await record_usage(receipt, usage)
     return receipt, completed, fault
 
 
@@ -235,6 +238,8 @@ async def run_live(ports: Ports, stop: asyncio.Event, heartbeat: Path) -> None:
     route_fault: str | None = None
     waiting_stop = asyncio.create_task(stop.wait())
     processing: set[asyncio.Task] = set()
+    delivering = asyncio.Event()
+    deliveries = start_deliveries(delivering)
     try:
         with suppress(Exception):
             last_result, last_item_id = _last_done(await studio.find(live_dispatcher.KIND, live_dispatcher.KEY))
@@ -243,7 +248,7 @@ async def run_live(ports: Ports, stop: asyncio.Event, heartbeat: Path) -> None:
             finished = {job for job in processing if job.done()}
             processing.difference_update(finished)
             for job in finished:
-                receipt, completed_at, failure = job.result()
+                receipt, completed_at, failure = outcome_of(job)
                 if failure:
                     fault, checked_at = failure, None
                 elif receipt and (last_result is None or completed_at >= last_result):
@@ -271,6 +276,10 @@ async def run_live(ports: Ports, stop: asyncio.Event, heartbeat: Path) -> None:
                         job.cancel()
                     await asyncio.gather(*processing, return_exceptions=True)
                     processing.clear()
+                if route_fault:
+                    delivering.clear()
+                else:
+                    delivering.set()
                 fault = fault or route_fault
                 if not fault:
                     for _ in range(PARALLEL - len(processing)):
@@ -280,8 +289,6 @@ async def run_live(ports: Ports, stop: asyncio.Event, heartbeat: Path) -> None:
                         if not ticket:
                             break
                         processing.add(asyncio.create_task(_handle(ports, ticket)))
-                    if not stop.is_set():
-                        await server.run_one(jobs.DELIVERY, server_dispatcher=True)
 
                 now = utc_naive_now()
                 if fault != previous_fault or last_pulse is None or now - last_pulse >= PULSE_INTERVAL:
@@ -299,8 +306,8 @@ async def run_live(ports: Ports, stop: asyncio.Event, heartbeat: Path) -> None:
                                return_when=asyncio.FIRST_COMPLETED)
     finally:
         waiting_stop.cancel()
-        for job in processing:
+        for job in (*processing, *deliveries):
             job.cancel()
-        await asyncio.gather(waiting_stop, *processing, return_exceptions=True)
+        await asyncio.gather(waiting_stop, *processing, *deliveries, return_exceptions=True)
         with suppress(Exception):
             await _pulse(ports, last_result, last_item_id, room_status, "stopped")

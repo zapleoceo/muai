@@ -12,7 +12,7 @@ from dashboard.console.inbox.policy import Row, visible, work
 _LOW = 50
 _QUIET_REACTIONS = ("memory", "noise", "news", "notice", "no_action", "ci")
 OPEN = ("task_id", "question", "review", "clarification", "fallback", "handover", "pm_preparing",
-        "answer_unresolved", "security", "project_rule")
+        "answer_unresolved", "security", "project_rule", "low_confidence")
 # Money, documents: the owner reads these himself.
 _TOPICS = frozenset({"финансы", "должники", "зарплата", "документы", "виза"})
 _URL = re.compile(r"https?://\S+", re.I)
@@ -26,6 +26,14 @@ _SENSITIVE = re.compile(
     r"sign(?:ed)?.?in|log(?:ged)?.?in|verification|one.time|\bcode\b|\botp\b|2fa|"
     r"договор|контракт|документ|виза|паспорт|налог|штраф|истека|до \d{1,2}[ ./]|"
     r"contract|agreement|document|visa|passport|\btax|expir|until|renew", re.I)
+
+
+def sensitive(row: Row) -> bool:
+    """Money, documents, dates or sign-in in the subject, the text or the topics of an input of any source."""
+    text = _URL.sub(" ", f"{(row.get('meta') or {}).get('subject') or ''} {row.get('content') or ''}")
+    topics = (row.get("triage") or {}).get("topics") or []
+    return bool(_SENSITIVE.search(text) or _TOPICS & {str(topic).casefold() for topic in topics}
+                or any(pattern.search(text) for pattern, _ in security.SUBJECTS))
 
 
 def _final(receipt: Row) -> bool:

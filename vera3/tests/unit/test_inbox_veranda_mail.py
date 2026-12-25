@@ -54,6 +54,8 @@ async def test_veranda_before_model_and_security_kept(sqlite_db, monkeypatch, mo
     async with sqlite_db() as db:
         raised = await db.get(Item, (KIND, "17"))
     assert (raised is not None) is alarm
+    if alarm:
+        assert result["reason"] == handover.reason(handover.ALARM)
     assert ("security" in result) is security
     if security:
         assert result["security"]["action"] == "login_new_device"
