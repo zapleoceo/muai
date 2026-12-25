@@ -228,7 +228,7 @@ async def test_feed_uses_the_same_explanation_for_review_page_and_owner_edit(mon
 
         answers = await asyncio.gather(feed.classify(refs, review, "Первый"),
                                        feed.classify(refs, review, "Второй"), return_exceptions=True)
-        assert sum(answer is None for answer in answers) == 1
+        assert sum(answer is False for answer in answers) == 1  # записан один ответ, правила без отметки нет
         assert sum(isinstance(answer, feed.AlreadyDecided) for answer in answers) == 1
         assert await feed.review_count(refs) == 0
         assert await items("unknown") == {}

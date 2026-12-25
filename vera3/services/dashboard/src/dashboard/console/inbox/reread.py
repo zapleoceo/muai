@@ -19,7 +19,7 @@ from vera_shared.timeutil import utc_naive_now
 from dashboard.console.inbox import (
     dispatch,
     jobs,
-    recovery,
+    recovery_query,
     repo,
     revisit_match,
     revisits,
@@ -72,7 +72,7 @@ async def _snapshot(db, row, body, chats):
             or row["receipt"].get("dispatcher_reaction") == "to_finance"
             or any(row["receipt"].get(k) for k in ("tx_id", "owner_action_id", "manual"))
             or await db.get(Item, ("office_pm", f"vera-inbox-{row['id']}"))
-            or await db.scalar(select(recovery._protected(str(row["id"]))))):
+            or await db.scalar(select(recovery_query.protected(str(row["id"]))))):
         return None
     project = await revisits._scope(db, row, body, chats, independent=True)
     if not project or project == "unknown":
