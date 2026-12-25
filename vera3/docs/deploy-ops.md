@@ -9,7 +9,8 @@ builds the production images and verifies the running stack. Markdown-only
 edits under `vera3/docs/` skip this workflow on pushes and pull requests.
 
 1. **`docs` job** — any file changed under `vera3/services/` or
-   `vera3/shared/` must be matched by a change under `vera3/docs/`.
+   `vera3/shared/` must be matched by a change under `vera3/docs/`; new MCP
+   tools, environment variables and tables must also be named there.
    Opt-out per commit: literal `docs-not-needed`.
 2. **`quality` job** runs strict static analysis on the diff and a short monitor check.
    - **Secret scan** on added lines (bot tokens, `sk-…`, AWS keys, private

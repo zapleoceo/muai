@@ -151,16 +151,17 @@ C416). Коммит без изменений файлов (`--allow-empty`) к�
 - One logical change per commit.
 - Commit message starts with `feat:` / `fix:` / `refactor:` / `chore:` / `docs:` / `test:`.
 - Push to `master` runs the single `deploy.yml` workflow (docs → quality →
-  test → build → deploy); PRs run it without deploy. The docs gate asks for a
-  doc only when the change adds an MCP tool, an environment variable or a
-  migration (`vera3/scripts/ci_gate_docs.sh`, see [README](README.md#docs-gate)).
+  test → build → deploy); PRs run it without deploy. If the docs gate blocks
+  you, update the right `vera3/docs/*.md` file. New MCP tools, environment
+  variables and tables must also be named there
+  (`vera3/scripts/ci_gate_docs.sh`, see [README](README.md#docs-gate)).
 
 ### Объём проверки по риску (0–3)
 
 Риск задаёт, сколько шагов нужно сверх обязательного минимума. Минимум общий для
-всех уровней и не снимается: CI (docs → quality → test), docs-гейт (новые
-инструменты MCP, переменные окружения, миграции), независимое ревью не-автором
-перед merge, merge по точному head.
+всех уровней и не снимается: CI (docs → quality → test), docs-гейт для правок в
+`vera3/services/` и `vera3/shared/`, независимое ревью не-автором перед merge,
+merge по точному head.
 
 | Риск | Что это | Сверх минимума |
 |---|---|---|

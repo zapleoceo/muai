@@ -1,4 +1,4 @@
-"""Docs gate asks for a doc only for new MCP tools, environment variables and tables."""
+"""Docs gate: code needs a doc change; new MCP tools, variables and tables must be named."""
 from __future__ import annotations
 
 import shutil
@@ -55,8 +55,19 @@ def _gate(repo, files: dict[str, str], message: str = "change") -> subprocess.Co
                           capture_output=True, text=True, check=False)
 
 
-def test_ordinary_code_change_needs_no_doc(repo):
-    result = _gate(repo, {CODE: 'import os\n\nLIMIT = os.environ.get("OLD_LIMIT", "2")\n\n\ndef helper():\n    pass\n'})
+#: правка доки, не называющая новых имён
+OTHER_DOC = "# Flags\n\n`OLD_LIMIT`, `room_post`. Уточнение.\n"
+CHANGED_CODE = 'import os\n\nLIMIT = os.environ.get("OLD_LIMIT", "2")\n'
+
+
+def test_ordinary_code_change_without_doc_fails(repo):
+    result = _gate(repo, {CODE: CHANGED_CODE})
+    assert result.returncode == 1
+    assert "vera3/docs was not updated" in result.stdout
+
+
+def test_ordinary_code_change_with_doc_passes(repo):
+    result = _gate(repo, {CODE: CHANGED_CODE, DOC: OTHER_DOC})
     assert result.returncode == 0, result.stdout
     assert "docs gate passed" in result.stdout
 
@@ -70,7 +81,7 @@ def test_ordinary_code_change_needs_no_doc(repo):
     ({MIGRATION: "CREATE TABLE IF NOT EXISTS office_widgets (id bigint);\n"}, "office_widgets"),
 ])
 def test_new_tool_env_or_table_without_doc_fails(repo, files, name):
-    result = _gate(repo, files)
+    result = _gate(repo, {**files, DOC: OTHER_DOC})
     assert result.returncode == 1
     assert f"'{name}'" in result.stdout
 

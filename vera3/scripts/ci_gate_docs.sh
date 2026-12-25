@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Docs-гейт: новый инструмент MCP, новая переменная окружения или новая таблица
-# без упоминания в vera3/docs блокирует пуш. Прочие правки кода новой доки не
-# требуют. Единый источник для job `docs` (deploy.yml) и scripts/preflight.sh.
+# Docs-гейт: код в vera3/services|shared без правки vera3/docs блокирует пуш.
+# Сверх того новый инструмент MCP, переменная окружения и таблица должны быть
+# названы в vera3/docs. Единый источник для job `docs` (deploy.yml) и scripts/preflight.sh.
 # usage: ci_gate_docs.sh BASE HEAD
 set -euo pipefail
 BASE="${1:?BASE}"; HEAD="${2:?HEAD}"
@@ -36,6 +36,12 @@ TABLES="$( { added "${MIGRATIONS[@]}" | grep -ioE 'create table (if not exists )
            } | grep -v '^$' | sort -u || true)"
 
 fail=0
+CODE="$(echo "$CHANGED" | grep -E '^vera3/(services|shared)/' || true)"
+DOCS="$(echo "$CHANGED" | grep -E '^vera3/docs/' || true)"
+if [ -n "$CODE" ] && [ -z "$DOCS" ]; then
+  echo "::error::Code changed in vera3/services or vera3/shared but vera3/docs was not updated."
+  fail=1
+fi
 for name in $TOOLS; do
   # Перенос существующего инструмента между файлами — не новый инструмент.
   git grep -qE -- "def $name\(" "$BASE" -- "${TOOL_FILES[@]}" 2>/dev/null && continue
@@ -60,7 +66,7 @@ for name in $TABLES; do
   fi
 done
 if [ "$fail" -ne 0 ]; then
-  echo "Describe it in the matching vera3/docs file (flags.md, domain-model.md, the service doc)"
+  echo "Update the relevant doc (flags.md, domain-model.md, the service doc)"
   echo "OR add 'docs-not-needed' to a commit message."
   exit 1
 fi
