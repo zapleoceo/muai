@@ -172,7 +172,8 @@ async def test_nightly_rebuilds_plan_and_leaves_summary(sqlite_db, monkeypatch):
 
 
 async def test_late_verified_vera_receipt_reopens_review_and_updates_question(sqlite_db, monkeypatch):
-    await _sim(sqlite_db, monkeypatch, [Rule(3, "netflix", "Подписка")])
+    f7 = await _sim(sqlite_db, monkeypatch, [Rule(3, "netflix", "Подписка")])
+    f7.feed.clear()  # объяснение по плану и вопрос рядом не стоят
     monkeypatch.setenv("FINANCIER", "on")
     requests = []
 

@@ -44,6 +44,7 @@ function lazy(load, key, css) {
     return {
       refresh: opts => mount().then(view => view?.refresh?.(opts)),
       aim: params => mount().then(view => view?.aim?.(params)),
+      dispose: () => ready?.then(view => view?.dispose?.()),
     };
   };
 }
@@ -73,7 +74,7 @@ const brokerView = async (...args) => (await import("./views/broker.js")).broker
 const searchView = lazy(() => import("./views/vera-search.js"), "searchView", "vera");
 const eventsView = lazy(() => import("./views/vera-events.js"), "eventsView", "vera");
 const familyView = lazy(() => import("./views/family.js"), "familyView", "family");
-const peopleView = lazy(() => import("./views/vera-people.js"), "peopleView", "vera-network");
+const peopleView = lazy(() => import("./views/vera-people.js"), "peopleView", "vera-map");
 const dupesView = lazy(() => import("./views/vera-dupes.js"), "dupesView", "vera");
 const approvalsView = lazy(() => import("./views/vera-approvals.js"), "approvalsView", "vera");
 const progressView = lazy(() => import("./views/vera-progress.js"), "progressView", "vera");

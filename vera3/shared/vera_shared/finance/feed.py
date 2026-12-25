@@ -117,12 +117,12 @@ async def review_count(refs: set[str]) -> int:
         return int(await s.scalar(stmt, {"refs": sorted(refs)}) or 0)
 
 
-def _rows(f5: bool, where: list[str], tail: str = ""):
+def _rows(f5: bool, where: list[str], tail: str = "", extra: str = ""):
     fields = ", ".join(f"{explain_repo.explanation_field(k, f5)} AS {k}"
                        for k in ("status", "explanation", "explained_by", "confidence"))
     return text(
         "SELECT t.id, t.account_id, t.at, t.amount, t.currency, t.counterparty_raw, t.description, t.category,"
-        f" {fields}, a.name AS account_name, a.source{_POSTINGS}{explain_repo.explanation_join(f5)}"
+        f" {fields}, a.name AS account_name, a.source{extra}{_POSTINGS}{explain_repo.explanation_join(f5)}"
         f" WHERE {' AND '.join(where)} ORDER BY t.at DESC, t.id DESC{tail}"
     ).columns(at=DateTime(timezone=True))
 
@@ -136,6 +136,18 @@ async def named(refs: set[str], ids: set[int]) -> dict[int, dict[str, Any]]:
             bindparam("refs", expanding=True), bindparam("ids", expanding=True))
         rows = (await s.execute(stmt, {"refs": sorted(refs), "ids": sorted(ids)})).all()
     return {r.id: _view(r, {}) for r in rows}
+
+
+async def everything(refs: set[str]) -> list[dict[str, Any]]:
+    """Все операции личного контура, новые сверху, с ключом операции и ссылкой счёта: для общей истории и календаря."""
+    if not refs:
+        return []
+    async with get_session() as s:
+        stmt = _rows(await _f5_available(s), [_CONTOUR], extra=", t.external_hash, t.day, a.provider_ref").bindparams(
+            bindparam("refs", expanding=True))
+        rows = (await s.execute(stmt, {"refs": sorted(refs)})).all()
+        links = await _links(s, [r.id for r in rows])
+    return [{**_view(r, links), "key": r.external_hash, "day": str(r.day), "ref": r.provider_ref} for r in rows]
 
 
 async def page(refs: set[str], *, account_id: int | None = None, sign: str = "", status: str = "",

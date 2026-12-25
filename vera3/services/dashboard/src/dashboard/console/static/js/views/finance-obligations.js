@@ -12,18 +12,19 @@ const statuses = {planned:"Запланирован", due:"Срок сегодн
 const when = (due_on, due_text) => due_on ? date(due_on) : due_text || "срок не указан";
 const approx = (amount, currency, estimate) => (estimate && amount != null ? "≈ " : "") + money(amount, currency);
 
-export function obligationsPanel({finance}) {
+export function obligationsPanel({finance, onSaved = () => {}}) {
   const root = div("card", note("Загружаем обязательства…"));
   root.setAttribute("aria-busy", "true");
   let state = null, open = "";
 
-  async function load() {
+  async function load(reread = true) {
     try {
       const [mine, theirs, feed] = await Promise.all([
         finance("/obligations?direction=i_owe"), finance("/obligations?direction=owed_to_me"), finance("/obligations/feed")]);
       state = {mine:mine.items, theirs:theirs.items, feed:feed.items, today:feed.today};
       open = "";
       draw();
+      if (reread) onSaved();
     } catch (err) {
       // Прежнее подтверждённое состояние остаётся на экране; ошибка — сверху, честным текстом.
       root.prepend(div("warning", err.message));
@@ -111,6 +112,6 @@ export function obligationsPanel({finance}) {
     }
   }
 
-  load();
+  load(false);
   return root;
 }
