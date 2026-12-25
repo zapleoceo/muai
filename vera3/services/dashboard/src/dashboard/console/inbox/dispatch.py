@@ -328,7 +328,7 @@ async def enqueue(ident: int, role: str = "ops", same: str | None = None, *, aut
             target, recipient, why = SERVER_DISPATCHER, None, "Ожидает подбора исполнителя"
         else:
             target, recipient, why = await selection.select_executor(project, role, goal, executor)
-        title = f"{goal} · №{ident}" if goal else f"{ROLES[role]} · {source} · №{ident}"
+        title = context.card_title(goal, ident) if goal else f"{ROLES[role]} · {source} · №{ident}"
         made = await submit(
                         OfficePrincipal(name="office_dashboard", project=project), key=key,
                         title=title, origin={"channel": "inbox", "message": str(ident)},
