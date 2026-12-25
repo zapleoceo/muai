@@ -1,7 +1,9 @@
 """Выкладка целиком: порядок шагов, остановка до подмены контейнеров и возврат прошлой версии."""
 from __future__ import annotations
 
+import os
 import shutil
+import time
 
 import pytest
 from deploy_stack_kit import Stack
@@ -220,3 +222,19 @@ def test_rollback_is_accepted_after_a_deferral_expired(stack):
     assert (stack.running(), stack.ref("deployed")) == ({"img-v2"}, second)
     assert stack.get("ledger") == ["001_base"]
     assert stack.verify_only(TODAY="2026-12-27").returncode == 12   # вне отката это по-прежнему расхождение
+
+
+def test_deploy_removes_only_its_own_old_logs(stack):
+    logs = stack.state / "logs"
+    logs.mkdir()
+    old = ("deploy-20261101-101010-7.log", "rollback-20261101-101010-7.log", "gateway-20261101-101010-7.log",
+           "pre-migration-backup-20261101-101010-7.log", "migration-002_a-20261101-101010-7.log")
+    kept = ("notes.log", "deploy-20261101-101010-7.log.bak", "other-20261101-101010-7.log", "deploy-20261201-101010-7.log")
+    for name in old + kept:
+        (logs / name).write_bytes(b"x")
+        days = 29 if "20261201" in name else 32
+        os.utime(logs / name, (time.time() - days * 86400,) * 2)
+    assert stack.deploy(stack.commit("v2")).returncode == 0
+    left = {path.name for path in logs.iterdir()}
+    assert not left & set(old)
+    assert left >= set(kept)
