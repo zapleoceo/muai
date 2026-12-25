@@ -14,10 +14,12 @@ from sqlalchemy import event, update
 from vera_shared import voice_commands
 from vera_shared.db import engine as db_engine
 from vera_shared.db.engine import get_session
-from vera_shared.db.models_room import RoomTaskEventRow
+from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
 from vera_shared.db.models_voice import VoiceCommandRow
-from vera_shared.room import task_cancel, tasks
+from vera_shared.room import questions, task_cancel, tasks
 from vera_shared.voice_help.completeness import undecided
+from vera_shared.voice_help.hold import ask_owner_once
+from vera_shared.voice_help.policy import SOURCE_CONFIRMED
 from vera_shared.voice_help.queue_state import SEEN_AT, STALLED, watched_help
 from voice_help_kit import (
     OWNER,
@@ -28,6 +30,7 @@ from voice_help_kit import (
     hand_to,
     help_cmd,
     queue_row,
+    tasks_in,
 )
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("sqlite_db")]
@@ -55,9 +58,9 @@ def queries():
         event.remove(bind, "before_cursor_execute", note)
 
 
-async def opened(*ids: str):
+async def opened(*ids: str, **kw):
     for ident in ids:
-        await accept_voice_command(help_cmd(ident), x_internal_secret=SECRET)
+        await accept_voice_command(help_cmd(ident, **kw), x_internal_secret=SECRET)
     with patch.object(voice_worker, "ask_brain", AsyncMock(return_value=answer())), \
             patch.object(voice_worker, "save_event", AsyncMock()):
         for _ in ids:
@@ -193,6 +196,57 @@ async def test_requests_stuck_before_the_release_end_silently():
         await tick(sender, start + 3 * DAY + timedelta(seconds=second))
     assert sender.sent == []
     assert {(await queue_row(i)).help_state for i in ids} == {STALLED}
+
+
+async def owner_answers(text: str, at):
+    [q] = await questions.questions_of(ROOM, "help-vc-1")
+    await questions.answer(room=ROOM, task_id="help-vc-1", qid=q["qid"], text=text)
+    async with get_session() as s:
+        await s.execute(update(RoomTaskEventRow).where(RoomTaskEventRow.kind == "answered").values(at=at))
+
+
+@pytest.mark.parametrize("seen_before", [True, False], ids=["watched", "before-release"])
+@pytest.mark.parametrize("question", ["source", "details"])
+async def test_owner_answer_after_a_day_puts_the_task_to_work_and_result_arrives(question, seen_before):
+    start = await opened("vc-1", doubts=["blind"] if question == "source" else [])
+    if question == "details":
+        await ask_owner_once(ROOM, "help-vc-1", "Какой отчёт отправить?")
+        async with get_session() as s:
+            (await s.get(RoomTaskRow, (ROOM, "help-vc-1"))).auto_pickup = False
+    sender = Recorder()
+    if seen_before:
+        await tick(sender, start + timedelta(minutes=1))
+    await tick(sender, start + timedelta(minutes=5) + DAY)
+    assert (await queue_row("vc-1")).help_state == STALLED and len(sender.sent) == seen_before
+
+    late = start + 25 * HOUR
+    await owner_answers("да" if question == "source" else "по складу", late)
+    for second in (2, 4):
+        await tick(sender, late + timedelta(seconds=second))
+    [task] = await tasks_in(ROOM)
+    assert task.auto_pickup is True
+    if question == "source":
+        assert SOURCE_CONFIRMED in [r["ref"] for r in task.refs]
+    else:
+        assert "Уточнение владельца: по складу" in task.next_action
+
+    await finish("vc-1")
+    await ended_at("vc-1", late + HOUR)
+    await tick(sender, late + HOUR)
+    assert "сервис поднят" in sender.sent[-1] and len(sender.sent) == seen_before + 1
+
+
+async def test_second_day_without_movement_is_not_told_again():
+    start = await opened("vc-1")
+    sender = Recorder()
+    await tick(sender, start + timedelta(minutes=1))
+    await tick(sender, start + timedelta(minutes=5) + DAY)
+    async with get_session() as s:
+        s.add(RoomTaskEventRow(room=ROOM, task_id="help-vc-1", kind="progress", agent="codex",
+                               at=start + 30 * HOUR))
+    for hours in (31, 32, 60):
+        await tick(sender, start + hours * HOUR)
+    assert len(sender.sent) == 1 and (await queue_row("vc-1")).help_state == STALLED
 
 
 async def test_working_executor_is_not_reported_as_stalled():

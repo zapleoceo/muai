@@ -3,7 +3,7 @@
     ready ──open──▶ opened ─5 мин─▶ escalated
                       │ ─20 мин─▶ reminded
                       └─claim─▶ taken
-    любой из них ─сутки без движения─▶ stalled ─карточку закрыли─▶ прежний этап ─▶ итог
+    любой из них ─сутки без движения─▶ stalled ─карточка сдвинулась─▶ прежний этап
 
 Подтверждения «Это ты сказал?» больше нет (11.10.2026): задача открывается
 сразу, неуверенный источник помечается в ней самой. Строки `confirm`/`asked`
@@ -30,7 +30,7 @@ from vera_shared.voice_help.send_policy import stamp
 from vera_shared.voice_help.tracking import FINAL_TASK_STATUSES
 
 WATCHED = ("opened", "escalated", "reminded")
-#: Сутки без движения: конечный этап. Из него выводит только закрытие карточки.
+#: Сутки без движения: конечный этап. Из него выводит только движение карточки: ответ владельца, работа, закрытие.
 STALLED = "stalled"
 #: Ключи `source`: с какого времени просьбу ведёт слежение и с какого этапа она застыла.
 SEEN_AT, STALLED_FROM = "watch_seen_at", "stalled_from"
@@ -84,7 +84,7 @@ class Watched:
 
 async def watched_help() -> list[Watched]:
     """Кого вести дальше, одним запросом. `result_unknown` — только со сроком повтора:
-    прежние молчат и дальше. `stalled` — только когда карточку закрыли."""
+    прежние молчат и дальше. `stalled` — только когда карточка после этого сдвинулась."""
     q, t, ev = VoiceCommandRow, RoomTaskRow, RoomTaskEventRow
     # Вера и служба сами продлевают и предлагают карточку: это не движение.
     last = (select(func.max(ev.id)).where(
@@ -100,7 +100,8 @@ async def watched_help() -> list[Watched]:
             .outerjoin(ev, ev.id == last)
             .where(or_(q.help_state.in_(WATCHED + ("taken", PENDING, ERROR)),
                        and_(q.help_state == UNKNOWN, repeat.is_not(None)),
-                       and_(q.help_state == STALLED, t.status.in_(FINAL_TASK_STATUSES))),
+                       and_(q.help_state == STALLED,
+                            or_(t.status.in_(FINAL_TASK_STATUSES), ev.at > q.updated_at))),
                    q.task_id.is_not(None))
             .order_by(q.created_at))).all()
     return [Watched(
@@ -130,7 +131,7 @@ async def mark_stalled(command_id: str, state: str, now: datetime) -> bool:
 
 
 async def resume_stalled(command_id: str, state: str, now: datetime) -> bool:
-    """Карточку закрыли: вернуть этап, чтобы итог ушёл обычным путём.
+    """Карточка сдвинулась: вернуть этап, дальше ответ владельца и итог идут обычным путём.
 
     Сообщение на команду одно, поэтому место «нет движения» освобождается для слова об исходе."""
     return await update_source(command_id, {NOTICE: None}, only_state=STALLED,

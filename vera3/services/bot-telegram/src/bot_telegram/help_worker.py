@@ -157,7 +157,7 @@ async def _stall(row: VoiceCommandRow, now: datetime) -> str | None:
 
 async def _track_one(send: Send, row: VoiceCommandRow, now: datetime, idle: timedelta) -> str | None:
     if row.help_state == STALLED:
-        # Карточку закрыли: следующий проход доставит итог как обычно.
+        # Карточка сдвинулась: следующий проход обработает ответ владельца или итог как обычно.
         await resume_stalled(row.command_id, (row.source or {}).get(STALLED_FROM) or "taken", now)
         return None
     delivery = (row.source or {}).get(KEY, {})
