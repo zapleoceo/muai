@@ -79,6 +79,20 @@ async def test_slow_tool_is_cut_by_the_deadline(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_tool_cut_on_the_last_step_still_gets_the_final_answer(monkeypatch):
+    prompts = _model(monkeypatch, (0, _TOOL), (0, _DONE))
+
+    async def slow(*_args):
+        await asyncio.sleep(30)
+
+    monkeypatch.setattr(agent, "execute_tool", slow)
+
+    trace = await asyncio.wait_for(_run(timeout_s=0.7, max_steps=1), 5)
+
+    assert trace.answer == "по собранному" and len(prompts) == 2
+
+
+@pytest.mark.asyncio
 async def test_model_silent_to_the_end_still_returns_in_time(monkeypatch):
     _model(monkeypatch, (30, _DONE), (30, _DONE))
 
