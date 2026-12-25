@@ -42,7 +42,7 @@ class EntityRow(Base):
     # person | group | channel | account | project | place | label | other
     name: Mapped[str] = mapped_column(String(500), nullable=False)
     canonical_id: Mapped[str | None] = mapped_column(String(200), nullable=True)
-    # Optional stable label across rebuilds (e.g. "person:dima_zaporozhets")
+    # Optional stable label across rebuilds (e.g. "person:dima_testov")
     attributes: Mapped[dict[str, Any]] = mapped_column(_JsonType, nullable=False, default=dict)
     first_seen_at: Mapped[datetime] = mapped_column(
         DateTime, nullable=False, server_default=func.now(),

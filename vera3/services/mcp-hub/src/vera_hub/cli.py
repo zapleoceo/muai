@@ -59,8 +59,7 @@ async def set_agent(name: str, allow: list[str] | None, enabled: bool | None,
     row = next((a for a in await list_agents() if a.name == name), None)
     if row is None:
         raise SystemExit(f"no agent {name}")
-    await update_agent(row.id, [*(row.allow if allow is None else allow), *add],
-                       row.enabled if enabled is None else enabled, row.note)
+    await update_agent(row.id, allow, enabled, add=add, by="cli")
     return f"agent {name} updated"
 
 
@@ -97,7 +96,7 @@ async def _run(args: argparse.Namespace) -> str:
         if args.cmd == "stdio-set":
             return await set_stdio(args, sys.stdin.read().strip())
         if args.cmd == "agent-create":
-            return await create_agent(args.name, args.allow, note="created via cli")
+            return await create_agent(args.name, args.allow, note="created via cli", by="cli")
         enabled = False if args.disable else (True if args.enable else None)
         return await set_agent(args.name, args.allow, enabled, args.add)
     finally:
