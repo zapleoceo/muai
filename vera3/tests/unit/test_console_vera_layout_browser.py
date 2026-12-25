@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 
 import pytest
+from dashboard.auth import OWNER_ID
 from test_console_browser import (  # noqa: F401
     WIDTHS,
     chromium,
@@ -27,7 +28,7 @@ async def test_vera_layout(served, chromium, width, monkeypatch):
         people.append(person["id"])
     for a, b, kind in [(0, 2, "parent"), (1, 2, "parent"), (2, 3, "partner"), (2, 4, "parent")]:
         await family.save("relations", {"from_id": people[a], "to_id": people[b], "kind": kind}, actor="fixture")
-    entities = [await repo.upsert_entity(type="person", name=n, source="telegram", identifier=f"user:{i}")
+    entities = [await repo.upsert_entity(type="person", name=n, source="telegram", identifier=f"user:{i or OWNER_ID}")
                 for i, n in enumerate(names)]
     for person in entities[1:]:
         await repo.upsert_relationship(subject_entity_id=entities[0], object_entity_id=person,
@@ -57,7 +58,7 @@ async def test_vera_layout(served, chromium, width, monkeypatch):
             if section == "family-tree":
                 await panel.locator(".ft-graph-node").first.wait_for()
             if section == "vera-people":
-                await panel.locator(".vera-net-node").first.wait_for()
+                await panel.locator(".vera-map-viewport[data-people='4']").wait_for()
             if section == "sources":
                 title = panel.locator(".vera-history .copy b")
                 await title.wait_for()
