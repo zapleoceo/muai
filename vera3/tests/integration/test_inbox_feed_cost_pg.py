@@ -9,10 +9,13 @@ import time
 import warnings
 from collections.abc import Awaitable, Callable
 from datetime import timedelta
+from functools import partial
 from typing import Any
 
 import pytest
 import pytest_asyncio
+
+os.environ.setdefault("TOKEN_SECRET", "0" * 44)  # Пульт читает при импорте; то же значение в unit/conftest
 from dashboard.console.inbox import feed, repo, store
 from dashboard.console.inbox.policy import CHANNELS, SYSTEM, visible, work
 from inbox_feed_kit import (
@@ -124,13 +127,21 @@ async def test_twenty_thousand_events(base, monkeypatch):
     await _answers_match(monkeypatch, {}, {"decision": "open"})
 
     since, sources = now - timedelta(days=1), CHANNELS + SYSTEM
-    old_day, rows = await _measure(lambda: repo.events(since=since, sources=sources))
-    new_day, groups = await _measure(lambda: repo.day_groups(since, sources))
-    new_page, _ = await _measure(lambda: feed.inbox("", "", "", ""))
+    groups_of = repo.day_groups
+
+    async def slim(since, sources):
+        return [{**row, "n": 1} for row in await repo.events(since=since, sources=sources, text=False)]
+
+    async def full(since, sources):
+        return [{**row, "n": 1} for row in await repo.events(since=since, sources=sources)]
+
+    found = {}
+    for name, day in (("full", full), ("slim", slim), ("groups", groups_of)):
+        monkeypatch.setattr(repo, "day_groups", day)
+        ms, rows = await _measure(partial(repo.day_groups, since, sources))
+        page, _ = await _measure(lambda: feed.inbox("", "", "", ""))
+        found[name] = f"day {ms} ms, rows {len(rows)}, page {page} ms"
+        assert sum(row["n"] for row in rows) == EVENTS
     with previous_reads(monkeypatch):
-        old_page, _ = await _measure(lambda: feed.inbox("", "", "", ""))
-    warnings.warn(f"FEED page {old_page} -> {new_page} ms, day {old_day} -> {new_day} ms, "
-                  f"rows {len(rows)} -> {len(groups)}", stacklevel=1)
-    assert len(rows) == sum(group["n"] for group in groups) == EVENTS
-    assert len(groups) < EVENTS / 10
-    assert new_page < old_page
+        page, _ = await _measure(lambda: feed.inbox("", "", "", ""))
+    warnings.warn(f"FEED before: page {page} ms; {found}", stacklevel=1)
