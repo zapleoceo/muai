@@ -145,7 +145,7 @@ async def test_unexpected_refusal_is_opaque_and_does_not_re_enroll(sqlite_db, se
         monkeypatch.setattr(office_executor_tools.probing, "office_wait", broken)
         with pytest.raises(oec.ToolError) as refused:
             await asyncio.to_thread(client.beat)
-        assert str(refused.value) == "Error executing tool office_wait"
+        assert "office_wait" in str(refused.value) and SECRET not in str(refused.value)
         assert oec.error_code(refused.value) == "tool_refused"
         assert wire.calls.count("room_instance_hello") == 1
     finally:

@@ -324,9 +324,8 @@ python vera3/scripts/office_executor_client.py once --projects Vera --machine AC
   `task_busy: paused: task '…' is paused by the owner`. Эти классы поднимает только
   `vera_shared.room`. Так же объясняются неверные `refs` и `depends_on`: `invalid_refs`
   (`InvalidRefs`) и `invalid_depends_on` (`InvalidDependsOn`) называют нарушенное правило, но не
-  повторяют переданное значение. Для остального текст исключения наружу не идёт. Всё прочее, включая обычные `ValueError`, `LookupError`
-  и `PermissionError` из зависимостей, остаётся непрозрачным: mcp 2.x отдаёт
-  «Error executing tool X» без причины. Клиент на такой отказ отвечает выходом без
+  повторяют переданное значение. Для остального текст исключения наружу не идёт. Остальное решает общая граница, см. [mcp-claude.md](mcp-claude.md#отказы-инструментов):
+  наши собственные отказы уходят с кодом, ошибки зависимостей — только номером (`internal_error`). Клиент на такой отказ отвечает выходом без
   нового экземпляра (`tool_refused`). Без явных кодов клиент не узнавал устаревший handle
   (первый запуск на Acer 13.12, room #8855). Сквозной контракт на синтетике — настоящий
   `Client` против настоящего `MCPServer` поверх SQLite — держит
