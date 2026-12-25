@@ -1,12 +1,11 @@
 """One Telegram notice per alarm, with bounded source-derived context rather than message text."""
 from __future__ import annotations
 
-import logging
-from collections.abc import Awaitable, Callable
-from dataclasses import dataclass, replace
+from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 
-from sqlalchemy import Select, select
+from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -20,10 +19,9 @@ from vera_shared.owner_mail import box
 from vera_shared.owner_mail.policy import Topic
 from vera_shared.timeutil import utc_naive_now
 
-log = logging.getLogger(__name__)
 KIND = "inbox_alarm"
 MAIL = "alarm:"  # key of the outgoing message, then the event
-URGENT_WINDOW = timedelta(hours=1)  # urgent inputs of one conversation go into one message
+URGENT_WINDOW = timedelta(hours=1)
 # Names for owner_actions.ACTIONS in the message to the owner.
 ACTION_NAMES = {
     "api_key_created": "создан API-ключ", "api_settings_changed": "изменены настройки API",
@@ -41,11 +39,6 @@ class Alarm:
     login: bool = False
     description: str = ""
     urgent: bool = False  # not a threat, but it does not wait
-    more: tuple[int, ...] = ()  # later urgent inputs of the same conversation
-
-
-Render = Callable[[Alarm], tuple[str, str]]
-Edit = Callable[[int, str], Awaitable[None]]
 
 
 async def raise_alarm(db: AsyncSession, event_id: int, *, channel: str, system: str | None = None,
@@ -69,58 +62,34 @@ async def already_raised(db: AsyncSession, talk: str, text: str) -> bool:
         Item.body["raised_at"].as_string() >= (utc_naive_now() - URGENT_WINDOW).isoformat()).limit(1)) is not None
 
 
-def _alarm(item: Item) -> Alarm:
-    body = item.body
-    return Alarm(int(item.id), body["title"], body["task_id"], body.get("login") is True,
-                 body.get("description") or "", body.get("urgent") is True, tuple(body.get("more") or ()))
+async def _first(db: AsyncSession, item: Item) -> str | None:
+    """Mail key of the first urgent notice of this conversation within the window: the next one replies to it."""
+    if not item.body.get("urgent") or not item.body.get("talk"):
+        return None
+    raised = datetime.fromisoformat(item.body["raised_at"])
+    first = await db.scalar(select(Item.id).where(
+        Item.kind == KIND, Item.id != item.id, Item.body["urgent"].as_boolean(),
+        Item.body["talk"].as_string() == item.body["talk"],
+        Item.body["raised_at"].as_string() >= (raised - URGENT_WINDOW).isoformat(),
+        Item.body["raised_at"].as_string() <= raised.isoformat(),
+    ).order_by(Item.body["raised_at"].as_string()).limit(1))
+    return f"{MAIL}{first}" if first else None
 
 
-def _waiting() -> Select[tuple[Item]]:
-    return select(Item).where(Item.kind == KIND, Item.body["state"].as_string().in_(("pending", "rejected"))
-                              ).order_by(Item.id).limit(1)
-
-
-async def _append(now: datetime, render: Render, edit: Edit) -> bool:
-    """Add the next urgent input to the notice its conversation already has. False: it needs its own message."""
-    async with get_session() as db:
-        item = await db.scalar(_waiting())
-        if item is None or not item.body.get("urgent") or not item.body.get("talk"):
-            return False
-        head = await db.scalar(select(Item).where(
-            Item.kind == KIND, Item.id != item.id, Item.body["state"].as_string() == "mailed",
-            Item.body["urgent"].as_boolean(), Item.body["talk"].as_string() == item.body["talk"],
-            Item.body["raised_at"].as_string() >= (now - URGENT_WINDOW).isoformat(),
-        ).order_by(Item.body["raised_at"].as_string().desc()).limit(1))
-        mail = await db.get(Item, (box.KIND, f"{MAIL}{head.id}")) if head else None
-        if head is None or mail is None or mail.body["state"] != "sent" or not mail.body.get("message_id"):
-            return False
-        more = [*(head.body.get("more") or ()), int(item.id)]
-        shown, key, addition = replace(_alarm(head), more=tuple(more)), head.id, item.id
-        message_id = mail.body["message_id"]
-    try:
-        await edit(message_id, render(shown)[0])
-    except Exception as exc:  # a second message is better than a lost one
-        log.warning("urgent notice was not extended: %s", type(exc).__name__)
-        return False
-    async with get_session() as db:
-        head, item = await db.get(Item, (KIND, key)), await db.get(Item, (KIND, addition))
-        if head and item:
-            head.body = {**head.body, "more": more}
-            item.body = {**item.body, "state": "added", "at": now.isoformat()}
-    return True
-
-
-async def mail_alarm(now: datetime, render: Render, edit: Edit | None = None) -> bool:
+async def mail_alarm(now: datetime, render: Callable[[Alarm], tuple[str, str]]) -> bool:
     """Hand the next alarm over to the outgoing mail of the owner. `render` gives HTML and plain text."""
-    if edit and await _append(now, render, edit):
-        return True
     async with get_session() as db:
-        item = await db.scalar(_waiting().with_for_update(skip_locked=True))
+        item = await db.scalar(select(Item).where(
+            Item.kind == KIND, Item.body["state"].as_string().in_(("pending", "rejected")),
+        ).order_by(Item.id).limit(1).with_for_update(skip_locked=True))
         if item is None:
             return False
-        html, plain = render(_alarm(item))
+        html, plain = render(Alarm(int(item.id), item.body["title"], item.body["task_id"],
+                                   item.body.get("login") is True, item.body.get("description") or "",
+                                   item.body.get("urgent") is True))
         item.body = {**item.body, "state": "mailed", "at": now.isoformat()}
-        await box.post(db, f"{MAIL}{item.id}", Topic.ALARM, html, now, plain=plain)
+        await box.post(db, f"{MAIL}{item.id}", Topic.ALARM, html, now, plain=plain,
+                       reply_key=await _first(db, item))
         return True
 
 

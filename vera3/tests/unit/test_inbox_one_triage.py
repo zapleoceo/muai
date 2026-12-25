@@ -258,65 +258,31 @@ async def announce_urgent(ident, text, reaction="reply_needed", chat=5):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("refused", [None, RuntimeError()])
-async def test_owner_sees_both_urgent_inputs_of_a_conversation_and_no_repeat(sqlite_db, refused):
-    send, edit = AsyncMock(side_effect=[71, 72, 73]), AsyncMock(side_effect=refused)
-
-    async def deliver():
-        while await office_alarms.post_alarm(edit):
-            await deliver_due(send, utc_naive_now())
-
+async def test_two_urgent_inputs_of_a_conversation_give_two_messages_and_a_repeat_none(sqlite_db):
+    send = AsyncMock(side_effect=range(71, 80))
     assert await announce_urgent(1, "Перезвони срочно")
-    await deliver()
     assert await announce_urgent(2, "Воду прорвало, приезжай")
     assert not await announce_urgent(3, "Перезвони  срочно")
-    await deliver()
-    edit.assert_awaited_once()
-    message_id, html = edit.await_args.args
-    assert message_id == 71 and "#event:1" in html and "#event:2" in html
-    seen = [each.args[0] for each in send.await_args_list]
-    assert ["#event:2" in each for each in seen] == ([False] if refused is None else [False, True])
-    # Another chat and a threat always get their own message.
-    assert await announce_urgent(4, "Перезвони срочно", chat=6) and await announce_urgent(5, "Взлом", "security_alert")
-    before = send.await_count
-    send.side_effect = [74, 75]
-    await deliver()
-    assert send.await_count == before + 2 and edit.await_count == 1
-
-
-@pytest.mark.asyncio
-async def test_urgent_input_does_not_wait_for_an_undelivered_one(sqlite_db):
-    edit, send = AsyncMock(), AsyncMock(side_effect=[71, 72])
-    assert await announce_urgent(1, "[photo]") and await announce_urgent(2, "[photo]")
-    assert await office_alarms.post_alarm(edit) and await office_alarms.post_alarm(edit)
-    assert await deliver_due(send, utc_naive_now()) == 2
-    edit.assert_not_awaited()
-
-
-@pytest.mark.asyncio
-async def test_third_urgent_input_keeps_the_second_one_in_the_notice(sqlite_db):
-    edit, send = AsyncMock(), AsyncMock(return_value=71)
-    for ident in (1, 2, 3):
-        assert await announce_urgent(ident, f"Срочно, дело {ident}")
-        assert await office_alarms.post_alarm(edit)
+    assert await announce_urgent(4, "Ты где?")
+    # Another chat and a threat reply to nothing. Two photos without words are not a repeat.
+    assert await announce_urgent(5, "Перезвони срочно", chat=6) and await announce_urgent(6, "Взлом", "security_alert")
+    assert await announce_urgent(7, "[photo]", chat=7) and await announce_urgent(8, "[photo]", chat=7)
+    while await office_alarms.post_alarm():
         await deliver_due(send, utc_naive_now())
-    send.assert_awaited_once()
-    assert all(f"#event:{ident}" in edit.await_args.args[1] for ident in (1, 2, 3))
+    sent = {next(n for n in range(1, 9) if f"#event:{n}" in call.args[0]): call.kwargs for call in send.await_args_list}
+    assert sent == {1: {}, 2: {"reply_to": 71}, 4: {"reply_to": 71}, 5: {}, 6: {}, 7: {}, 8: {"reply_to": 76}}
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("error,fails", [("Bad Request: message is not modified", False), ("message to edit not found", True)])
-async def test_an_already_extended_notice_is_not_an_error(monkeypatch, error, fails):
-    from aiogram.exceptions import TelegramBadRequest
+async def test_a_reply_is_sent_even_when_the_first_notice_is_deleted(monkeypatch):
     from bot_telegram import bot
 
-    monkeypatch.setattr(bot, "bot", SimpleNamespace(
-        edit_message_text=AsyncMock(side_effect=TelegramBadRequest(method=None, message=error))))
-    if fails:
-        with pytest.raises(TelegramBadRequest):
-            await bot.edit_to_owner(71, "text")
-    else:
-        await bot.edit_to_owner(71, "text")
+    send = AsyncMock(return_value=SimpleNamespace(message_id=72))
+    monkeypatch.setattr(bot, "bot", SimpleNamespace(send_message=send))
+    monkeypatch.setattr(bot, "OWNER_ID", 1)
+    assert await bot.send_to_owner("text", "text", reply_to=71) == 72
+    reply = send.await_args.kwargs["reply_parameters"]
+    assert reply.message_id == 71 and reply.allow_sending_without_reply
 
 
 def test_the_owner_may_command_the_agent():

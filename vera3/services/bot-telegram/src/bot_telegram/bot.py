@@ -12,7 +12,7 @@ from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode
 from aiogram.exceptions import TelegramBadRequest
 from aiogram.filters import Command
-from aiogram.types import CallbackQuery, ForceReply, LinkPreviewOptions, Message
+from aiogram.types import CallbackQuery, ForceReply, LinkPreviewOptions, Message, ReplyParameters
 from vera_shared.office.dispatch import live as office_dispatch
 from vera_shared.office.dispatch.mode import dispatch_mode
 from vera_shared.office.dispatch.wiring import pick_router
@@ -164,11 +164,14 @@ async def on_message(message: Message):
             log.exception("Failed to deliver error message to Telegram")
 
 
-async def send_to_owner(html: str, plain: str, *, question: bool = False, preview: bool = True) -> int:
+async def send_to_owner(html: str, plain: str, *, question: bool = False, preview: bool = True,
+                        reply_to: int | None = None) -> int:
     """Единственный путь, которым бот пишет первым, — и только владельцу."""
     if OWNER_ID == 0:
         raise RuntimeError("OWNER_TELEGRAM_ID not set — refusing to send")
     options: dict[str, Any] = {}
+    if reply_to:
+        options["reply_parameters"] = ReplyParameters(message_id=reply_to, allow_sending_without_reply=True)
     if question or not preview:
         options["link_preview_options"] = LinkPreviewOptions(is_disabled=True)
     if question:
@@ -179,16 +182,6 @@ async def send_to_owner(html: str, plain: str, *, question: bool = False, previe
         log.warning("HTML message rejected by Telegram (%s) — plain fallback", type(e).__name__)
         sent = await bot.send_message(OWNER_ID, plain, parse_mode=None, **options)
     return sent.message_id
-
-
-async def edit_to_owner(message_id: int, html: str) -> None:
-    """Дописать уже отправленное сообщение. Telegram сообщает, что текст уже такой: значит, дописано раньше."""
-    try:
-        await bot.edit_message_text(html, chat_id=OWNER_ID, message_id=message_id,
-                                    link_preview_options=LinkPreviewOptions(is_disabled=True))
-    except TelegramBadRequest as e:
-        if "message is not modified" not in str(e):
-            raise
 
 
 @dp.callback_query(F.data.startswith(CALLBACK_PREFIX))
@@ -247,7 +240,7 @@ async def main():
                                            name="owner-mail"))
         workers.append(asyncio.create_task(office_waiting.waiting_loop(),
                                            name="office-waiting-cards"))
-        workers.append(asyncio.create_task(office_alarms.alarm_loop(edit_to_owner), name="office-alarms"))
+        workers.append(asyncio.create_task(office_alarms.alarm_loop(), name="office-alarms"))
         since = office_notice_worker.notice_cutover()
         workers.append(asyncio.create_task(office_closures.closures_loop(since), name="office-closures"))
     if OWNER_ID and since is not None:
