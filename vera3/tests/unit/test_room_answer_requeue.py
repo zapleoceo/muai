@@ -14,6 +14,7 @@ from vera_shared.room import (
     task_progress,
     task_queue,
     tasks,
+    watchdog,
 )
 from vera_shared.room.answer_requeue import ANSWERED_PRIORITY, PAUSE_PRIORITY
 from vera_shared.room.owner_block import ANSWER_REQUEUE
@@ -215,3 +216,42 @@ async def test_finished_card_is_untouched(sqlite_db, status):
         await answer(qid)
     assert ((await row()).status, (await row()).priority) == (status, 2)
     assert not await events("unblocked")
+
+
+async def pass_at(minutes: int) -> list[tuple]:
+    return (await watchdog.run_once(utc_naive_now() + timedelta(minutes=minutes)))["actions"]
+
+
+@pytest.mark.parametrize("project", ["Academy", "muai", None])
+async def test_answer_whose_holder_vanished_returns_the_card(sqlite_db, project):
+    [qid] = await asked(live=True)
+    await mutate(project=project)
+    await answer(qid)
+    assert await pass_at(5) == []  # the holder may still read the answer
+    assert (await row()).status == "blocked"
+    await mutate(lease_until=utc_naive_now() - timedelta(seconds=5))
+    assert await pass_at(0) == [(R, T, "unblocked")]
+    got = await row()
+    assert (got.status, got.lease_holder, got.priority, got.auto_pickup) == ("open", None, ANSWERED_PRIORITY, True)
+    assert await pass_at(1) == []
+    picked = await task_queue.next_task(**PICK)
+    assert picked["answered_questions"][0]["answers"][0]["text"] == "a"
+
+
+async def test_answer_left_on_a_released_card_returns_it(sqlite_db):
+    [qid] = await asked(live=True)
+    await answer(qid)
+    await tasks.release(room=R, task_id=T, agent="claude", fencing_token=1, status="blocked")
+    assert await pass_at(0) == [(R, T, "unblocked")]
+
+
+async def test_vanished_holder_with_an_open_question_or_a_pause_waits_for_the_owner(sqlite_db):
+    first, second = await asked(2, live=True)
+    await answer(first)
+    await mutate(lease_until=utc_naive_now() - timedelta(seconds=5))
+    assert await pass_at(0) == []
+    await answer(second)
+    assert (await row()).status == "open"
+    await mutate(status="blocked")
+    await owner_actions.pause_by_owner(room=R, task_id=T, reason="r")
+    assert await pass_at(0) == []
