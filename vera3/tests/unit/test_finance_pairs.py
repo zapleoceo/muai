@@ -17,6 +17,7 @@ from dashboard.console.finance import (
 from dashboard.console.studio_team import state as st
 from test_finance import URL, entry
 from test_finance_bidv import CARD, OWN, card, parse, transfer
+from test_finance_calendar_month import bank
 from vera_shared.pult_bridge import ACTOR, VIA_MCP
 
 TODAY = date(2026, 12, 20)
@@ -186,6 +187,24 @@ async def test_agent_links_a_batch_with_grounds_or_nothing(sqlite_db):
     assert linked["suggested"] == [] and len(linked["linked"]) == 2
     assert {(p["other"]["by"], p["other"]["basis"]) for p in linked["linked"]} == {
         ("agent:hub/dot", "Сверено по письму и выписке"), ("agent:hub/dot", "То же")}
+
+
+@pytest.mark.asyncio
+async def test_bank_statement_row_gives_way_to_the_linked_record(sqlite_db, monkeypatch):
+    """Запись журнала полнее строки выписки, поэтому в суммах остаётся она, а журнал своей суммы не теряет."""
+    await bank(sqlite_db, monkeypatch, ("Кофейня", None, -50, 10), title="Лодка", planned=False)
+    await post("coffee", title="Кофейня", amount="50", currency="VND", account="", day="2026-12-12")
+    async with client(console_app()) as c:
+        async def read():
+            data = (await c.get(URL + "/calendar/month", params={"month": "2026-12"})).json()
+            return data["totals"]["fact"]["out"]["by"]["VND"], {r["origin"]: r for r in data["rows"]}
+        total, rows = await read()
+        assert Decimal(total) == 100
+        body = {"pairs": [{"one": rows["statement"]["ref"], "two": "coffee", "same": True}]}
+        assert (await c.post(URL + "/pairs", json=body)).status_code == 200
+        total, rows = await read()
+        assert Decimal(total) == 50 and (rows["ledger"]["state"], rows["statement"]["state"]) == ("fact", "other")
+        assert (await c.get(URL, params={"month": "2026-12"})).json()["summaries"]["VND"]["expense"] == "50"
 
 
 def test_letters_keep_the_code_and_the_card():
