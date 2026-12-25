@@ -86,13 +86,14 @@ async def pair_of(tx: dict[str, Any], refs: set[str]) -> Pair | None | Unavailab
     return pair if pair and not await suggestions.rejections([pair.key]) else None
 
 
-async def refused(pairs: list[tuple[str, str]]) -> set[tuple[str, str]]:
-    """Какие из пар, названных ключами операций (`external_hash`), владелец отклонил или отменил."""
+async def refused(pairs: list[tuple[str, str]]) -> dict[tuple[str, str], datetime]:
+    """Какие из пар, названных ключами операций (`external_hash`), владелец отклонил или отменил и когда последний раз."""
     ids = await deps_ledger.ids_by_hash({key for pair in pairs for key in pair})
     keys = {pair_key(ids[one], ids[other]): (one, other) for one, other in pairs if one in ids and other in ids}
     async with get_session() as s:
         undone = await auto_journal.undone_at(s, list(keys))
-    return {keys[key] for key in {*undone, *await suggestions.rejections(list(keys))}}
+    rejected = await suggestions.rejections(list(keys))
+    return {keys[key]: max(found[key] for found in (undone, rejected) if key in found) for key in {*undone, *rejected}}
 
 
 async def waiting(operations: list[Row], refs: set[str]) -> list[int] | Unavailable:

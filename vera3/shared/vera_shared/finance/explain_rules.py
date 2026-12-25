@@ -120,6 +120,17 @@ _SENT = re.compile(rf"(?:переказ|перевод)\s+на\s+(?:{_SORT}\s+)?
 _CAME = re.compile(rf"(?:з|із|зі|с|со)\s+{_SORT}\s+{_ACCOUNT}", re.IGNORECASE)
 
 
+TO_SELF = "Перевод между своими"  # готовый ответ владельца в ленте
+_SAID_OWN = re.compile(
+    r"(?:между|між)\s+сво|(?:перевод|переказ)\w*\s+(?:самому\s+)?(?:себе|собі)|на\s+сво[йюї]\w*\s+(?:сч[её]т|рахун|карт)",
+    re.IGNORECASE)
+
+
+def says_own(words: str) -> bool:
+    """Назвал ли владелец операцию переводом себе: готовым ответом, принятым предложением или своими словами."""
+    return bool(_SAID_OWN.search(words))
+
+
 def named_own(one: Tx, other: Tx) -> bool:
     """Банк сам назвал пару переводом между счетами владельца: в обеих половинах, без магазина и другого человека."""
     out, into = sorted((one, other), key=lambda tx: tx.amount)

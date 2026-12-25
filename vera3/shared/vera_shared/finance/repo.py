@@ -8,7 +8,7 @@ from datetime import date, datetime
 from decimal import Decimal
 from typing import Any, Literal
 
-from sqlalchemy import bindparam, inspect, text
+from sqlalchemy import DateTime, bindparam, inspect, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db.engine import get_session
@@ -125,6 +125,23 @@ async def owner_explanations(refs: set[str], keys: list[str]) -> dict[str, str]:
         rows = (await s.execute(stmt.bindparams(bindparam("refs", expanding=True), bindparam("keys", expanding=True)),
                                 {"refs": sorted(refs), "keys": keys})).all()
     return {row.external_hash: row.said or "" for row in rows}
+
+
+async def explained(refs: set[str], keys: list[str]) -> dict[str, tuple[str, datetime]]:
+    """Готовые объяснения операций этих счетов, чьи бы ни были: `external_hash` -> слова и когда они записаны."""
+    if not refs or not keys:
+        return {}
+    async with get_session() as s:
+        if not await _has(s, "fin_transactions"):
+            return {}
+        f5 = await _has(s, "fin_explanations")
+        words, at, state = (explanation_field(name, f5) for name in ("explanation", "explained_at", "status"))
+        stmt = text(f"SELECT t.external_hash, {words} AS said, {at} AS at FROM fin_transactions t"
+                    f" JOIN fin_accounts a ON a.id = t.account_id{explanation_join(f5)}"
+                    f" WHERE a.provider_ref IN :refs AND t.external_hash IN :keys AND {state} = 'explained'")
+        rows = (await s.execute(stmt.bindparams(bindparam("refs", expanding=True), bindparam("keys", expanding=True))
+                                .columns(at=DateTime()), {"refs": sorted(refs), "keys": keys})).all()
+    return {row.external_hash: (row.said or "", row.at or datetime.min) for row in rows}
 
 
 async def fill_counterparty(s: AsyncSession, names: dict[str, str]) -> int:

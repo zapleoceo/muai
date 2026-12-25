@@ -7,7 +7,12 @@ from decimal import Decimal
 from typing import Any
 
 from vera_shared.finance import repo
-from vera_shared.finance.explain_rules import Tx, named_own, own_transfer_pairs
+from vera_shared.finance.explain_rules import (
+    Tx,
+    named_own,
+    own_transfer_pairs,
+    says_own,
+)
 
 from dashboard.console.finance import scope
 from dashboard.console.financier import own_transfer
@@ -32,20 +37,23 @@ def _pairs(legs: list[Leg]) -> list[tuple[Leg, Leg, bool]]:
 
 
 async def fold(operations: list[dict[str, Any]], legs: list[Leg]) -> list[dict[str, Any]]:
-    """Сворачивает пары в переводы: их назвал банк или подтвердил владелец. Остальные и отклонённые остаются двумя
-    операциями, иначе покупка и чужое поступление той же суммы пропали бы из расхода и дохода."""
-    found = _pairs(legs)
-    if doubtful := [leg.key for out, into, named in found if not named for leg in (out, into)]:
-        said = await repo.owner_explanations(await scope.confirmed_refs(), doubtful)
-        found = [(out, into, named or all(said.get(leg.key, "").casefold().startswith(own_transfer.TEXT.casefold())
-                                          for leg in (out, into))) for out, into, named in found]
-    pairs = [(out, into) for out, into, sure in found if sure]
+    """Сворачивает пары в переводы, если их назвал банк или подтвердил владелец. Решает последнее слово владельца: ответ
+    хотя бы об одной половине, если вторая не объяснена иначе, либо отказ или отмена. Остальные остаются расходом и
+    доходом, иначе покупка и чужое поступление той же суммы пропали бы. В прогноз такая догадка не идёт (`maybe_transfer`)."""
+    pairs = _pairs(legs)
     if not pairs:
         return operations
-    refused = await own_transfer.refused([(out.key, into.key) for out, into in pairs])
+    said = await repo.explained(await scope.confirmed_refs(), [leg.key for out, into, _ in pairs for leg in (out, into)])
+    refused = await own_transfer.refused([(out.key, into.key) for out, into, _ in pairs])
     folded = set()
-    for out, into in pairs:
-        if (out.key, into.key) in refused:
+    for out, into, named in pairs:
+        answers = [said[leg.key] for leg in (out, into) if leg.key in said]
+        no = refused.get((out.key, into.key))
+        confirmed = bool(answers) and all(says_own(words) for words, _ in answers)
+        sure = named or confirmed if no is None else confirmed and max(at for _, at in answers) > no
+        if not sure:
+            for leg in (out, into) if no is None else ():
+                leg.row["maybe_transfer"] = True
             continue
         out.row.update(kind="transfer", title=own_transfer.TEXT, status=STATUS, target=into.row["account"],
                        target_id=into.row["account_id"], target_currency=into.row["currency"],
