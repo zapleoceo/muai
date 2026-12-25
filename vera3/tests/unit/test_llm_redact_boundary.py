@@ -115,8 +115,8 @@ async def test_triage_single_and_batch_prompt(wire, monkeypatch):
     from brain_triage.prompts import build_batch_prompt
     monkeypatch.setattr(triage_calls, "resolve_triage_capability", AsyncMock(return_value="chat:fast"))
     row = SimpleNamespace(id=1, source="telegram", account="a", occurred_at=None, content_text=BODY, metadata_=None)
-    assert CANARY in build_batch_prompt([row])
-    await chat_async([{"role": "user", "content": build_batch_prompt([row])}])
+    assert CANARY not in build_batch_prompt([row])[1]["content"]
+    await chat_async(build_batch_prompt([row]))
     with contextlib.suppress(Exception):  # разбор ответа-заглушки не предмет теста
         await triage_calls.triage_one(row)
     assert len(wire["chat"]) == 2 and CANARY not in _wire_text(wire)
