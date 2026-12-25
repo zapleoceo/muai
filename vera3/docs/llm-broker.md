@@ -363,7 +363,7 @@ State counter: `/var/lib/vera3-monitor/broker_fail_streak`.
 The triage worker is self-healing. Events stay in `triage_status='pending'`
 while broker is down (ingestors keep writing them in). When broker comes
 back, the next `_claim_batch` tick grabs the oldest pendings in batches
-of `TRIAGE_BATCH_SIZE=16` per worker (`BRAIN_TRIAGE_REPLICAS=5`,
+of `TRIAGE_BATCH_SIZE=16` per worker (`BRAIN_TRIAGE_REPLICAS=2` by default,
 configurable — see `brain.md`). A 10-min outage at typical Vera traffic
 (~1 msg/min) yields ~10 pending events, cleared in one tick.
 
