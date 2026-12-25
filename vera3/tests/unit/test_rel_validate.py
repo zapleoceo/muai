@@ -35,11 +35,11 @@ def reason(subj, st, pred, obj, ot, conf=0.9):
     ("Link", P, "works_at", "OpenRouter, Inc", P, REJECT_TYPE),
     ("OpenRouter Team", P, "works_at", "OpenRouter", ORG, REJECT_SERVICE_ACCOUNT),
     ("Arthur Pavlechko", P, "works_at", "Українці у Вʼєтнамі", G, REJECT_TYPE),
-    ("Slack", ORG, "coworker_of", "Dima Zaporozhets Dmytro", P, REJECT_TYPE),
+    ("Slack", ORG, "coworker_of", "Dima Testov Dmytro", P, REJECT_TYPE),
     ("Dima", P, "lives_in", "Олег", P, REJECT_TYPE),
     ("Inna", P, "friend_of", "Inna", P, REJECT_SELF),
     ("Ли", P, "coworker_of", "он", P, REJECT_NOT_REFERENTIAL),
-    ("Dima Zaporozhets Dmytro", P, "works_at", "Dmitriy Zaporozhets", ORG, REJECT_SELF),
+    ("Dima Testov Dmytro", P, "works_at", "Dmitriy Testov", ORG, REJECT_SELF),
 ])
 def test_prod_junk_is_rejected(subj, st, pred, obj, ot, why):
     assert reason(subj, st, pred, obj, ot) == why
@@ -72,7 +72,7 @@ def test_normalized_name():
 
 
 def test_same_person_name():
-    assert same_person_name("Маша Иванова", "Maria Ivanova") is True
+    assert same_person_name("Катя Иванова", "Ekaterina Ivanova") is True
     assert same_person_name("Оля", "Олег") is False
     assert same_person_name("(JIRA)", "Olga") is False
 

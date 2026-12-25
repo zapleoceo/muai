@@ -105,8 +105,7 @@ ssh hetzner-root 'docker exec -i vera3-brain-triage-1 python -' < vera3/scripts/
 - `NOT CONFIRMED: …` (код 1): ошибка базы. Повторить ту же команду, до `OK` не сливать.
 
 Опоздали со скриптом или запись испорчена: откат не нужен. Вернуть строку из ночной копии базы, а если её там нет,
-внести вручную в `psql`. Значения взять из `prompts.py` до переноса (`git log -- <путь>`): `context` — весь текст
-`_TRIAGE_CONTEXT`, `family` — часть `_TRIAGE_RULES` между `family — ` и `;`. Действует со следующего события.
+внести вручную в `psql`. Значения у ответственного агента. Действует со следующего события.
 
 ```sql
 INSERT INTO console_studio_items (kind, id, body)

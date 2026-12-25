@@ -1820,7 +1820,7 @@ Short version: the owner opens the pult, Office → Connectors → Gmail, and pr
 - Правило разбора участников созвона (`NameResolver.surname`, прозвище `global` в списке участников) к уже построенным созвонам
   применяется `backfill_event_links.py --reindex-source voice` (сотни событий, минуты — основное время уходит на поиск
   искажённых имён).
-- Вопросы владельца на своих данных: `eval_owner_questions.py --lisa <id> --director <id> --oleg <id> --topic <тема>
+- Вопросы владельца на своих данных: `eval_owner_questions.py --sonya <id> --director <id> --oleg <id> --topic <тема>
   [--start ISO --end ISO]`; период по умолчанию — сентябрь 2026.
 
 ## Дозаполнение цепочек писем Gmail (`gmail_thread_backfill.py`, 18.12.2026)

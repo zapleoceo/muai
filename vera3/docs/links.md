@@ -174,7 +174,7 @@
 `run_case` исполняет цепочку (результат — `CaseResult`), `after_level` оценивает его, `render_question` подставляет
 имена. CI гоняет набор на синтетическом мире (`test_links_eval.py`): после связей отвечаются все 12
 (11 yes + 1 partial — голос называет владелец); до — 2 yes, 6 partial, 4 no. На своих данных:
-`scripts/eval_owner_questions.py --lisa <id> --director <id> --oleg <id> --topic "<тема>"` (только чтение).
+`scripts/eval_owner_questions.py --sonya <id> --director <id> --oleg <id> --topic "<тема>"` (только чтение).
 
 ## Прогон на реальных данных (04.10.2026): что оказалось багом, а что данными
 
@@ -194,7 +194,7 @@
 - **`chats_by_nickname`** — баг процесса: прозвище добавлено после backfill, а связи пересчитываются только для новых
   событий. Теперь `entity_add_nickname`, `manage_nicknames.py add` / `decide --approve` и `manage_nicknames.py reindex --token X`
   вызывают `reindex_token` — пересчёт событий, в тексте которых есть токен (регистрозависимо; ≤5000 новейших). `reindex_token_report` возвращает `Reindexed(count, truncated)`: MCP отдаёт их как `reindexed_events` / `reindex_truncated` (старее лимита — `manage_nicknames.py reindex`). `reindex_token` и `reindex_source` идут под тем же advisory-замком, что цикл (`links/lock.py`: `LINKS_LOCK_KEY`, `links_lock`, `require_links_lock`); занят — `LinksBusyError`, повторить позже.
-- **`together_with`** — не баг: у Лизы и Олега нет ни одного общего события (разные люди, общих чатов нет).
+- **`together_with`** — не баг: у Сони и Олега нет ни одного общего события (разные люди, общих чатов нет).
 
 ## Чистка связей, ушедших к тёзке
 

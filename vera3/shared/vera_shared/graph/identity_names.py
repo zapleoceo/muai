@@ -1,4 +1,4 @@
-"""Name canonicalisation for identity resolution: diminutives (Маша→мария)
+"""Name canonicalisation for identity resolution: diminutives (Катя→екатерина)
 plus RU↔LAT transliteration fold, so «Оля», «Ольга Олеговая» и «Olga» land
 in one bucket."""
 from __future__ import annotations
@@ -6,7 +6,7 @@ from __future__ import annotations
 import re
 
 # Уменьшительное/полное → каноническая форма. Оба направления входят в словарь,
-# чтобы «Маша», «Мария» и «Masha» сошлись в 'мария'.
+# чтобы «Катя», «Екатерина» и «Katya» сошлись в 'екатерина'.
 _DIMINUTIVES: dict[str, str] = {
     "маша": "мария", "мари": "мария", "мария": "мария", "маруся": "мария",
     # транслит-написания, которые фолдятся не в словарную форму
@@ -45,7 +45,7 @@ _DIMINUTIVES: dict[str, str] = {
     "андрей": "андрей", "андрюша": "андрей",
 }
 
-# LAT → RU по звучанию, чтобы Masha/Matia/Olga фолдались в кириллицу и дальше
+# LAT → RU по звучанию, чтобы Katya/Olga фолдались в кириллицу и дальше
 # через _DIMINUTIVES. Порядок важен: длинные диграфы раньше одиночных букв.
 _LAT2RU = [
     ("shch", "щ"), ("sch", "щ"), ("yo", "ё"), ("zh", "ж"), ("kh", "х"),

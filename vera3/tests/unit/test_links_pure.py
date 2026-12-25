@@ -34,7 +34,7 @@ from vera_shared.links.name_forms import name_group
 from vera_shared.links.names import NameResolver
 from vera_shared.links.scope import ChatContext
 
-CANDIDATES = {1: "Виктор Корчагин", 2: "Лиза Ветрова", 3: "Иван Ковальчук"}
+CANDIDATES = {1: "Виктор Корчагин", 2: "Соня Ветрова", 3: "Иван Ковальчук"}
 
 
 def test_asr_fixes_a_mangled_surname_with_lowered_confidence():
@@ -59,14 +59,14 @@ def test_name_forms_group_diminutives_across_alphabets():
     assert name_group("dima") != name_group("igor")
 
 
-PEOPLE = [PersonNames(1, "Dmitry Testov"), PersonNames(2, "Дима"), PersonNames(3, "Лиза Ветрова"),
-          PersonNames(4, "Лиза Ветрова")]
+PEOPLE = [PersonNames(1, "Dmitry Testov"), PersonNames(2, "Дима"), PersonNames(3, "Соня Ветрова"),
+          PersonNames(4, "Соня Ветрова")]
 
 
 def test_resolver_full_name_is_global_and_unique():
     r = NameResolver(PEOPLE)
     assert r.full("Testov Dmitry") == 1          # порядок слов неважен
-    assert r.full("Лиза Ветрова") is None         # двое с одним полным именем — неоднозначно
+    assert r.full("Соня Ветрова") is None         # двое с одним полным именем — неоднозначно
 
 
 def test_resolver_short_name_needs_the_circle():
@@ -120,20 +120,20 @@ def test_base_links_give_author_and_recipients_by_alias():
 
 
 def test_voice_links_skip_anonymous_speakers_and_the_owner_as_participant():
-    v = EventView(11, "voice", "", {"voices": ["Лиза Ветрова", "Собеседник 2"],
+    v = EventView(11, "voice", "", {"voices": ["Соня Ветрова", "Собеседник 2"],
                                     "counterparts": ["Иван Ковальчук"]},
-                  {"utterances": [{"speaker": "Лиза Ветрова", "text": "a"},
-                                  {"speaker": "Лиза Ветрова", "text": "b"},
+                  {"utterances": [{"speaker": "Соня Ветрова", "text": "a"},
+                                  {"speaker": "Соня Ветрова", "text": "b"},
                                   {"speaker": "Собеседник 2", "text": "c"},
                                   {"speaker": "Эхо", "text": "d", "echo": True}]})
-    assert speakers_of(v) == {"Лиза Ветрова": 2, "Собеседник 2": 1}
-    assert is_anonymous("собеседник 3") and not is_anonymous("Лиза")
-    known = {"Лиза Ветрова": (3, "voiceprint", 0.9)}
+    assert speakers_of(v) == {"Соня Ветрова": 2, "Собеседник 2": 1}
+    assert is_anonymous("собеседник 3") and not is_anonymous("Соня")
+    known = {"Соня Ветрова": (3, "voiceprint", 0.9)}
     links = voice_links(v, 1, known.get, lambda name: 5 if name == "Иван Ковальчук" else None,
                         asr_matches("Арчагин", CANDIDATES))
     by = {(x.entity_id, x.role): x for x in links}
     assert by[(1, AUTHOR)].source == ALIAS
-    assert by[(3, PARTICIPANT)].span == {"speaker": "Лиза Ветрова", "utterances": 2}
+    assert by[(3, PARTICIPANT)].span == {"speaker": "Соня Ветрова", "utterances": 2}
     assert by[(5, PARTICIPANT)].source == NAME_MATCH
     assert by[(1, MENTIONED)].span["asr"] is True      # угаданное по искажённому имени
     assert len([x for x in links if x.role == PARTICIPANT]) == 2    # «Собеседник 2» связи не даёт

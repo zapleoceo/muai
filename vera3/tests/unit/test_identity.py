@@ -16,19 +16,19 @@ from vera_shared.graph.identity import canonical_name_parts
 
 
 def test_diminutive_and_translit_fold_to_same_first():
-    assert canonical_name_parts("Маша")[0] == "мария"
-    assert canonical_name_parts("Мария Иванова")[0] == "мария"
-    assert canonical_name_parts("Masha")[0] == "мария"
+    assert canonical_name_parts("Катя")[0] == "екатерина"
+    assert canonical_name_parts("Екатерина Иванова")[0] == "екатерина"
+    assert canonical_name_parts("Katya")[0] == "екатерина"
     assert canonical_name_parts("Оля")[0] == "олга"
     assert canonical_name_parts("Ольга Олеговая")[0] == "олга"
     assert canonical_name_parts("Olga")[0] == "олга"
     assert canonical_name_parts("Дима 🏝️")[0] == "дмитрии"
-    assert canonical_name_parts("Dima Zaporozhets")[0] == "дмитрии"
+    assert canonical_name_parts("Dima Testov")[0] == "дмитрии"
 
 
 def test_last_name_translit_fold():
-    _, last_cyr = canonical_name_parts("Мария Иванова")
-    _, last_lat = canonical_name_parts("Maria Ivanova")
+    _, last_cyr = canonical_name_parts("Екатерина Иванова")
+    _, last_lat = canonical_name_parts("Ekaterina Ivanova")
     assert last_cyr == last_lat == "иванова"
 
 
@@ -68,8 +68,8 @@ async def _person(name, ident, source="telegram", **attrs):
 @pytest.mark.asyncio
 async def test_candidates_cross_source_pair_found(db):
     from vera_shared.graph.identity import find_identity_candidates
-    a = await _person("Маша", "user:1", source="telegram", tg_id=1)
-    b = await _person("Maria Ivanova", "maria@x.com", source="gmail")
+    a = await _person("Катя", "user:1", source="telegram", tg_id=1)
+    b = await _person("Ekaterina Ivanova", "ekaterina@x.com", source="gmail")
     await _person("Пётр", "user:9", source="telegram", tg_id=9)   # not a match
 
     pairs = await find_identity_candidates(limit=10)
@@ -103,8 +103,8 @@ async def test_judged_pairs_never_reasked_and_status_flow(db):
         save_suggestion,
         set_suggestion_status,
     )
-    a = await _person("Маша", "user:1", source="telegram", tg_id=1)
-    b = await _person("Masha", "m@x.com", source="gmail")
+    a = await _person("Катя", "user:1", source="telegram", tg_id=1)
+    b = await _person("Katya", "m@x.com", source="gmail")
 
     await save_suggestion(a, b, {"verdict": "same", "confidence": 0.9,
                                  "reason": "одинаковый стиль"})
@@ -181,8 +181,8 @@ async def test_judge_pair_parses_verdict(db):
     from unittest.mock import AsyncMock, patch
 
     from vera_shared.graph.identity import judge_pair
-    a = await _person("Маша", "user:1", tg_id=1)
-    b = await _person("Masha", "m@x.com", source="gmail")
+    a = await _person("Катя", "user:1", tg_id=1)
+    b = await _person("Katya", "m@x.com", source="gmail")
     reply = json.dumps({"verdict": "same", "confidence": 0.87,
                         "reason": "стиль и чаты совпадают"})
     with patch("vera_shared.llm.client.chat_async",
@@ -214,8 +214,8 @@ async def test_run_identity_analysis_stats_and_resilience(db):
         list_pending_suggestions,
         run_identity_analysis,
     )
-    await _person("Маша", "user:1", tg_id=1)
-    await _person("Masha", "m@x.com", source="gmail")
+    await _person("Катя", "user:1", tg_id=1)
+    await _person("Katya", "m@x.com", source="gmail")
     await _person("Оля", "user:2", tg_id=2)
     await _person("Olga", "o@x.com", source="gmail")
 

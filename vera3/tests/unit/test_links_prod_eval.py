@@ -50,7 +50,7 @@ async def event(gs, n: int, source: str, body: str, day: int = 1, **kw) -> int:
 async def world(sqlite_db):
     gs = sqlite_db
     w = {"gs": gs, "owner": await person("Dmitry Testov", OWNER_TG),
-         "director": await person("Дмитрий Корчевский", "300"), "lisa": await person("Лиза Ветрова", "200")}
+         "director": await person("Дмитрий Корчевский", "300"), "sonya": await person("Соня Ветрова", "200")}
     async with gs() as s:
         low, high = ordered(w["owner"], w["director"])
         s.add(PairStatsRow(entity_a=low, entity_b=high, active_days=30))
@@ -67,13 +67,13 @@ async def reindex_all(w) -> None:
 
 
 async def test_text_words_are_applied_before_the_limit_not_to_the_newest_slice(world):
-    gs, owner, lisa = world["gs"], world["owner"], world["lisa"]
+    gs, owner, sonya = world["gs"], world["owner"], world["sonya"]
     dm = {"chat_type": "user", "chat_id": "200", "sender_id": "200", "direction": "received"}
     await event(gs, 0, "telegram", "давно обсуждали HRM систему", day=1, meta=dm)      # единственное с темой
     for n in range(1, 260):
         await event(gs, n, "telegram", f"обычное сообщение номер {n}", day=2 + n % 20, meta=dm)
     await reindex_all(world)
-    flt = EventFilter(participant_ids=(owner, lisa))
+    flt = EventFilter(participant_ids=(owner, sonya))
     newest, truncated = await filtered_events(flt, 200)
     assert truncated and not any("HRM" in e["content_preview"] for e in newest)    # так тема терялась
     found, _ = await filtered_events(flt, 200, ("hrm",))
@@ -131,11 +131,11 @@ async def test_adding_a_nickname_through_the_tool_links_existing_events_at_once(
 
 
 async def test_the_question_period_can_be_overridden_and_defaults_to_september(world):
-    gs, lisa = world["gs"], world["lisa"]
+    gs, sonya = world["gs"], world["sonya"]
     await event(gs, 1, "telegram", "в августе писала", meta={"chat_type": "user", "chat_id": "200", "sender_id": "200"})
     await reindex_all(world)
     case = next(c for c in CASES if c.id == "asked_the_team")
-    binds = {"owner": world["owner"], "lisa": lisa, "director": world["director"], "oleg": 0, "topic": "x"}
+    binds = {"owner": world["owner"], "sonya": sonya, "director": world["director"], "oleg": 0, "topic": "x"}
     assert not (await run_case(case, binds)).answerable                         # по умолчанию сентябрь
     august = {**binds, "start": datetime(2026, 8, 1), "end": datetime(2026, 9, 1)}
     assert (await run_case(case, august)).answerable

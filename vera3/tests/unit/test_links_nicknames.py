@@ -54,7 +54,7 @@ async def event(gs, n: int, body: str, chat: str, sender: str, kind: str = "chat
 async def world(sqlite_db):
     gs = sqlite_db
     w = {"gs": gs, "owner": await person("Dmitry Testov", OWNER_TG),
-         "director": await person("Виктор Корчагин", "300"), "lisa": await person("Лиза Ветрова", "200")}
+         "director": await person("Виктор Корчагин", "300"), "sonya": await person("Соня Ветрова", "200")}
     async with gs() as s:
         await s.execute(text("INSERT INTO project_membership (project, kind, key, source) "
                              "VALUES ('itstep', 'chat', '1005001', 'test')"))

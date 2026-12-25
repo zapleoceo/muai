@@ -61,7 +61,7 @@ async def _world(get_session) -> dict:
         return eid
 
     w = {"owner": await person("Dmitry Testov", OWNER, "owner@mine.example"),
-         "lisa": await person("Лиза Ветрова", "200", "lisa@corp.example"),
+         "sonya": await person("Соня Ветрова", "200", "sonya@corp.example"),
          "boss": await person("Виктор Корчагин", "300")}
     async with get_session() as s:
         from vera_shared.db.models_graph import PairStatsRow
@@ -75,8 +75,8 @@ async def _world(get_session) -> dict:
         ("telegram", "привет", 1, {"chat_type": "user", "chat_id": "200", "sender_id": "200", "direction": "received"}, None, None),
         ("telegram", "ВП просил ознакомиться", 2, {"chat_type": "chat", "chat_id": "-1005001", "sender_id": "200"}, None, None),
         ("telegram", "ВП нужен для поездки", 3, {"chat_type": "chat", "chat_id": "-1009", "sender_id": "200"}, None, None),
-        ("gmail", "Subject: план\n---\nтекст", 4, {"from": "Лиза <lisa@corp.example>", "to": "owner@mine.example"}, None, None),
-        ("voice", "Выжимка созвона", 5, {"voices": ["Лиза Ветрова", "Собеседник 2"]},
+        ("gmail", "Subject: план\n---\nтекст", 4, {"from": "Соня <sonya@corp.example>", "to": "owner@mine.example"}, None, None),
+        ("voice", "Выжимка созвона", 5, {"voices": ["Соня Ветрова", "Собеседник 2"]},
          {"utterances": [{"speaker": "Собеседник 2", "text": "а"}]}, "Арчагин"),
     ]
     async with get_session() as s:
@@ -106,8 +106,8 @@ async def test_index_filters_and_participants_on_postgres(pg_db):
 
     w = await _world(pg_db)
     await _index(pg_db)
-    both, _ = await read.filtered_events(EventFilter(participant_ids=(w["owner"], w["lisa"])))
-    assert len(both) == 3                       # личка, письмо, созвон (Лиза названа слушателем)
+    both, _ = await read.filtered_events(EventFilter(participant_ids=(w["owner"], w["sonya"])))
+    assert len(both) == 3                       # личка, письмо, созвон (Соня названа слушателем)
     calls, _ = await read.filtered_events(EventFilter(kind="call", with_owner=True))
     assert [e["source"] for e in calls] == ["voice"]
     said, _ = await read.filtered_events(EventFilter(mentioned_ids=(w["boss"],)))
@@ -118,7 +118,7 @@ async def test_index_filters_and_participants_on_postgres(pg_db):
     assert [u["label"] for u in people["unresolved_speakers"]] == ["Собеседник 2"]
     events = await read.entity_events(w["boss"], datetime(2026, 9, 1), datetime(2026, 10, 1), 10, ("mentioned",))
     assert len(events) == 2 and events[0]["roles"] == ["mentioned"]
-    pair = await read.co_occurrence(w["owner"], w["lisa"])
+    pair = await read.co_occurrence(w["owner"], w["sonya"])
     assert pair["by_kind"] == {"call": 1, "email": 1, "message": 1}
 
 
@@ -129,7 +129,7 @@ async def test_search_scope_clause_executes_against_events(pg_db):
 
     w = await _world(pg_db)
     await _index(pg_db)
-    flt = EventFilter(participant_ids=(w["lisa"],), with_owner=True, kind="email")
+    flt = EventFilter(participant_ids=(w["sonya"],), with_owner=True, kind="email")
     clause, params = links_clause(LinkScope(flt, w["owner"]))
     async with pg_db() as s:
         ids = (await s.execute(sa_text(f"SELECT events.id FROM events WHERE TRUE{clause}"), params)).scalars().all()
@@ -146,7 +146,7 @@ async def test_namesake_plan_loads_rows_on_postgres(pg_db):
     namesake = await repo.upsert_entity(type="person", name="Дима", source="telegram", identifier="user:999")
     async with pg_db() as s:
         event_id = (await s.execute(sa_text("SELECT id FROM events WHERE source_event_id = 'x1'"))).scalar_one()
-    await repo.upsert_relationship(subject_entity_id=namesake, object_entity_id=w["lisa"], predicate="boss_of",
+    await repo.upsert_relationship(subject_entity_id=namesake, object_entity_id=w["sonya"], predicate="boss_of",
                                    confidence=0.8, fact="x", derived_from_event_id=event_id)
     rows = await load_rows([namesake])
     assert len(rows) == 1
@@ -191,7 +191,7 @@ async def test_merge_moves_link_data_and_unmerge_restores_on_postgres(pg_db):
     await _index(pg_db)
     async with pg_db() as s:      # производные связи у дубля
         await s.execute(sa_text("UPDATE event_entities SET entity_id = :d WHERE entity_id = :l AND role = 'author'"),
-                        {"d": dup, "l": w["lisa"]})
+                        {"d": dup, "l": w["sonya"]})
     report = await merge.merge_entities(w["boss"], [dup], "дубль")
     async with pg_db() as s:
         rows = (await s.execute(select(EventEntityRow))).scalars().all()
