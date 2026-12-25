@@ -37,6 +37,8 @@ def task_prompt(task: OfferedTask) -> str:
     parts = [f"Office task {task.task_id} (project {task.project})",
              f"Справочник доступов — {guide['url']}\n{guide['request']}", WORKSPACE_RULES, CI_RULES,
              task.title or ""]
+    if task.rework:
+        parts.append(task.rework)
     if task.next_action:
         parts.append(task.next_action)
     if task.note:

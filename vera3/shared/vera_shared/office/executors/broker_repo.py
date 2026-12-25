@@ -35,6 +35,8 @@ class OfferedTask:
     note: str | None
     next_action: str | None = None
     personal: bool | None = None
+    #: доработка после проверки: прошлая сдача (broker_returns.PickupReturns.rework_brief)
+    rework: str | None = None
 
 
 @dataclass(frozen=True)

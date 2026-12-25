@@ -17,7 +17,7 @@ from typing import Literal
 from vera_shared.db.engine import get_session
 from vera_shared.office.executors.broker_marks import card_sha
 from vera_shared.office.executors.broker_port import BrokerEvent, BrokerJobs
-from vera_shared.office.executors.broker_progress import outcome_of
+from vera_shared.office.executors.broker_progress import full_sha, outcome_of
 from vera_shared.office.executors.broker_run_state import ActiveRun, LeaseHolder
 from vera_shared.room.task_events import record_event
 from vera_shared.room.task_lease import held_row
@@ -29,6 +29,15 @@ STOP_POLL_S = 0.5
 _TEXT = {"submitting": "broker: ставлю прогон", "refused": "broker: брокер отказал, прогона нет",
          "started": "broker: прогон {} записан",
          "settled": "broker: итог прогона {} получен"}
+
+
+def _handed(run: ActiveRun) -> dict[str, str | None] | None:
+    """Сданная ветка: по ней доработка находит прошлый PR, а ОТК — проверенный SHA."""
+    pub = run.publication
+    if not pub or not pub.get("branch") or pub.get("error_class"):
+        return None
+    return {"branch": str(pub["branch"]), "sha": full_sha(pub),
+            "pr": run.pr.url if run.pr else None}
 
 
 async def journal(who: LeaseHolder, run: ActiveRun,
@@ -43,6 +52,8 @@ async def journal(who: LeaseHolder, run: ActiveRun,
         mark["card"] = run.card
     if state == "settled" and (work := run.work()):
         mark["work"] = work
+    if state == "settled" and (handed := _handed(run)):
+        mark["handed"] = handed
     async with get_session() as s:
         await held_row(s, run.room, run.task_id, who.principal, run.fencing, who.instance)
         await record_event(s, room=run.room, task_id=run.task_id, kind="progress",
