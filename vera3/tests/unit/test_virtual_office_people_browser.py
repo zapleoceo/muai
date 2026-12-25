@@ -265,7 +265,7 @@ async def test_only_the_live_signal_names_a_state_and_silence_shows_the_last_tra
         # Открытый участник замолчал и ушёл со сцены: молчание не названо отключением.
         await person("Duet-2").click()
         silent[2] = "unknown"
-        await page.evaluate('import("/console/static/js/store.js").then(m => m.invalidate())')
+        await page.evaluate(f'import("/console/static/{STATIC_VERSION}/js/store.js").then(m => m.invalidate())')
         await office.locator("[data-vo-control=refresh]").click()
         await expect(person("Duet-2")).to_have_count(0)
         panel = office.locator("#vo-dept-detail")
