@@ -9,6 +9,8 @@ from dashboard.console import prompt_feedback as feedback
 from dashboard.console import prompt_proposals as review
 from dashboard.console.studio_team import state
 from fastapi import HTTPException
+from sqlalchemy import event
+from vera_shared.db.engine import get_engine
 from vera_shared.timeutil import utc_naive_now
 
 pytestmark = pytest.mark.asyncio
@@ -105,3 +107,31 @@ async def test_accepted_proposal_returns_as_a_signal_with_before_and_after(sqlit
         assert item["effect"]["questions"]["text"] == feedback.LITTLE
         assert item["effect"]["rejections"]["text"] == feedback.LITTLE
     assert next(i for i in items if i["id"] == edited)["effect"]["project"] == "office"
+
+
+async def test_accepted_reads_every_window_in_one_query(sqlite_db, monkeypatch):
+    monkeypatch.setattr(catalog, "save_prompt", AsyncMock())
+    for n in range(review.RECENT + 2):
+        ident = await review.propose(key=f"project:p{n}", rev="1", after="Новое", reason="Уточнение",
+                                     evidence=["#inbox:5"], prompt={"key": f"project:p{n}", "rev": "1",
+                                                                    "text": "Старое", "label": "Правила"})
+        await review.decide(ident, review.Decision(action="accept"))
+        row = await state.require(review.KIND, ident)
+        past = utc_naive_now() - timedelta(days=n + 1)
+        await state.put(review.KIND, ident, {**row, "decided_at": past.isoformat()})
+    calls = []
+
+    def capture(_conn, _cursor, statement, *_rest):
+        if "room_task" in statement.lower():
+            calls.append(statement)
+
+    engine = get_engine().sync_engine
+    event.listen(engine, "before_cursor_execute", capture)
+    try:
+        async with client(console_app()) as owner:
+            items = (await owner.get(f"{URL}/accepted")).json()["items"]
+    finally:
+        event.remove(engine, "before_cursor_execute", capture)
+    assert len(items) == review.RECENT and len(calls) == 1
+    assert all(item["effect"]["days"] > 0 for item in items)
+    assert {item["effect"]["project"] for item in items} == {f"p{n}" for n in range(review.RECENT)}

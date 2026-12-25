@@ -189,6 +189,30 @@ async def test_qa_refusals_and_dispatcher_overrides_carry_only_kind_and_topics(s
         assert marker not in text
 
 
+async def test_personal_card_gives_nothing_and_ordinary_card_does(sqlite_db):
+    home, plain, sent = _task("home", "Vera", "open"), _task("plain", "Vera", "open"), _task("vera-inbox-78", "Vera")
+    home.personal = sent.personal = True
+    sent.created_by = "office_dashboard"
+    cards = (home, plain)
+    await add(sqlite_db, *cards, sent, event(78),
+              *(Question(qid=n, room="main", task_id=t.task_id, asked_by="pm", question="Срок?", status="open")
+                for n, t in enumerate(cards, 1)),
+              *(Change(room="main", task_id=t.task_id, agent="owner", at=START, kind=kind, source_kind="human",
+                       text=f"Не сейчас {t.task_id}", data={})
+                for t in (*cards, sent) for kind in ("paused", "cancelled")))
+    await add(sqlite_db, *(Answer(qid=n, id=n, answered_by="owner", text=f"Ответ {n}", answered_at=START)
+                           for n in (1, 2)))
+    rows = await feedback.collect_feedback(START, END)
+    assert sorted(r["kind"] for r in rows) == ["answer", "cancelled", "paused"]
+    assert {r["evidence"] for r in rows} == {"#task:main:plain"}
+    assert "home" not in json.dumps(rows) and "Ответ 1" not in json.dumps(rows, ensure_ascii=False)
+    now = utc_naive_now()
+    await feedback.note_edit("project_rule", project="personal", text="сроки")
+    await feedback.note_edit("project_rule", project="office", text="сроки")
+    recent = await feedback.collect_feedback(now - timedelta(minutes=1), now + timedelta(minutes=1))
+    assert [r["project"] for r in recent] == ["office"]
+
+
 async def test_override_of_a_card_with_hidden_source_is_excluded(sqlite_db):
     task = _task("vera-inbox-19", "office", "open")
     task.created_by = "office_dashboard"

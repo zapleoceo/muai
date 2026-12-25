@@ -12,7 +12,7 @@ from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel, ConfigDict
 
 from dashboard.console import actions, prompt_catalog
-from dashboard.console.prompt_feedback import AUTOMATIC, effect, note_accepted
+from dashboard.console.prompt_feedback import AUTOMATIC, effects, note_accepted
 from dashboard.console.studio_team import state
 
 router = APIRouter(prefix="/prompt-proposals")
@@ -68,13 +68,11 @@ async def accepted(response: Response) -> dict:
     response.headers["Cache-Control"] = "no-store"
     rows = sorted(await state.rows(KIND, states=("accepted",)),
                   key=lambda row: row.get("decided_at") or "", reverse=True)[:RECENT]
-    items = []
-    for row in rows:
-        key = row["key"]
-        project = key.removeprefix("project:") if key.startswith("project:") else None
-        items.append({**{k: row.get(k) for k in DECIDED}, "status": "accepted",
-                      "effect": await effect(datetime.fromisoformat(row["decided_at"]), project=project)})
-    return {"items": items}
+    found = await effects([(datetime.fromisoformat(row["decided_at"]),
+                            row["key"].removeprefix("project:") if row["key"].startswith("project:") else None)
+                           for row in rows])
+    return {"items": [{**{k: row.get(k) for k in DECIDED}, "status": "accepted", "effect": result}
+                      for row, result in zip(rows, found, strict=True)]}
 
 
 async def _finish(row: dict, status: str, text: str | None = None) -> dict:
