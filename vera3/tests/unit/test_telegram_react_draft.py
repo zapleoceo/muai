@@ -20,7 +20,7 @@ from vera_shared.telegram_react.match import incoming_from_event
 from vera_shared.telegram_react.settings import READ_ACK_FORBIDDEN
 from vera_shared.timeutil import utc_naive_now
 
-pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("owner_awake")]
+pytestmark = pytest.mark.asyncio
 OWNER = 123456
 CHAT = -1001234567890  # supergroup: beyond INTEGER
 SECRET = "synthetic-approval-secret"

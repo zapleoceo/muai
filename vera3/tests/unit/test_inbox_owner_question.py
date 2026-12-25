@@ -17,7 +17,7 @@ from vera_shared.inbox import alarm
 from vera_shared.inbox.clarification import KIND, telegram_allowed
 from vera_shared.timeutil import utc_naive_now
 
-pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("owner_awake")]
+pytestmark = pytest.mark.asyncio
 REAL = "Согласовать перенос экзамена на пятницу?"
 
 

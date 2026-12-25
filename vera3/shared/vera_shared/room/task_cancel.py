@@ -9,12 +9,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskQuestionRow, RoomTaskRow
 from vera_shared.room.task_events import record_event
+from vera_shared.room.task_status import CANCELLED, FINAL_STATUSES
 from vera_shared.room.task_view import task_dict
 from vera_shared.room.tasks import StaleLease, TaskBusy, TaskNotFound, _locked
+from vera_shared.room.transitions import HANDOFF, LEASE, By, drop_lease, move
 from vera_shared.timeutil import utc_naive_now
 from vera_shared.voice_help.attest_state import attestation_for
-
-FINAL_STATUSES = ("done", "cancelled")
 
 
 def _authorize(row: RoomTaskRow, agent: str, fencing_token: int, now: Any) -> None:
@@ -64,12 +64,9 @@ async def apply_cancel(s: AsyncSession, row: RoomTaskRow, *, agent: str, fencing
     withdrawn_qids = [q.qid for q in questions]
     for question in questions:
         question.status = "withdrawn"
-    prior = row.status
-    row.status = "cancelled"
+    prior = move(row, CANCELLED, by=By.CANCEL)
     row.note = reason
-    row.lease_holder = None
-    row.lease_until = None
-    row.pending_handoff_to = None
+    drop_lease(row, (*LEASE, *HANDOFF))
     row.updated_at = utc_naive_now()
     await record_event(s, room=row.room, task_id=row.task_id, kind="cancelled", agent=agent,
                        session=session, account=account, fencing_token=fencing_token,

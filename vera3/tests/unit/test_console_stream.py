@@ -198,7 +198,9 @@ async def test_too_many_streams_get_503(sqlite_db, monkeypatch):
     monkeypatch.setattr(live, "MAX_STREAMS", 0)
     async with client(console_app()) as c:
         response = await c.get("/console/api/stream")
+    # понятный ответ лишней вкладке; live.js после трёх неудач переходит на опрос раз в 10 с
     assert response.status_code == 503 and response.headers["retry-after"] == "30"
+    assert response.json()["detail"] == "слишком много открытых потоков"
 
 
 @pytest.mark.parametrize(("raw", "expected"), [

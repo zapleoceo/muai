@@ -264,3 +264,55 @@ def test_numeric_env_passwords_masked(text):
 
 def test_numeric_token_limit_intact():
     assert redact_view("MAX_TOKEN=4096") == "MAX_TOKEN=4096"
+
+
+@pytest.mark.parametrize("text", [
+    "Пароли от нового тестового сервера: Zk9synthetic77",
+    "пароли: Zk9synthetic77",
+    "passwords for the staging box (eu): Zk9synthetic77",
+    "Токены бота на этой неделе = Zk9_synthetic77",
+    "секреты для стенда:\nZk9synthetic77",
+    "api keys of the sandbox: Zk9synthetic77",
+    "Пароли от стендов: Zk9synthetic77, Zk9synthetic88 и Zk9synthetic99",
+])
+def test_plural_labels_with_extra_words_are_masked(text):
+    out = redact_view(text)
+    assert MASK in out and "synthetic" not in out
+
+
+@pytest.mark.parametrize("text", [
+    "Пароли от почты: спросить завтра",
+    "Passwords must be changed: every quarter",
+    "Tokens spent per day: 4096",
+    "Токены за неделю: 12,5k",
+    "Секреты успеха: Терпение",
+    "tokens by provider: DeepSeek",
+    "Passwords reset on: 2026-12-26",
+    "Пароли обновили, подробности: https://example.org/a1",
+    "Пароли прислать на адрес: user1@example.org",
+    "Secrets of the trade: patience.",
+])
+def test_plain_phrases_with_plural_labels_stay(text):
+    assert redact_view(text) == text
+
+
+_LONG = "Zk9synthetic77" * 700  # длиннее любых прежних пределов
+_PEM_HEAD = "-----BEGIN " + "PRIVATE KEY-----\n"
+
+
+@pytest.mark.parametrize("text", [
+    *(prefix + _LONG for prefix in (
+        "ghp_", "github_pat_", "xoxb-", "xapp-", "sk-", "glpat-", "sk_live_", "123456789:AA",
+        "eyJhbGciOiJ9.eyJzdWIiOiJ9.", "password: ", "token limit x: ", "Authorization: Bearer ",
+        "bearer ", "DB_PASSWORD=", "https://x.test/p?key=", "пароль ", "passwords: ")),
+    f"eyJ{_LONG}.eyJ{_LONG}.{_LONG}",
+    f'password: "{_LONG}"',
+    f"пароль: «{_LONG}»",
+    f"postgres://user:{_LONG}@host/db",
+    "https://x.test/cb?pad=" + "a" * 5000 + "&state=1&code=" + _LONG,
+    _PEM_HEAD + _LONG + "\n-----END PRIVATE KEY-----",
+    _PEM_HEAD + "Zk9synthetic77AA\n" * 600 + "-----END PRIVATE KEY-----",
+])
+def test_values_of_any_length_are_masked_whole(text):
+    out = redact_view(text)
+    assert MASK in out and "synthetic" not in out

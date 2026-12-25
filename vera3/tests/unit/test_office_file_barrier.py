@@ -505,7 +505,7 @@ async def test_a_late_holder_returns_or_closes_the_card_over_busy_files(sqlite_d
 async def test_no_code_writes_a_holder_past_the_barrier() -> None:
     """A new path to a lease must call the barrier: both `enter` and the check, in the same function.
     A function inside a function runs in the transaction of the outer one, so it is judged with it."""
-    checks = {"refusal", "allows"}
+    checks, givers = {"refusal", "allows"}, {"apply_claim", "give_lease"}
     takes, enters = {}, set()
     root = SHARED.parents[1]
     for path in (*SHARED.rglob("*.py"), *root.glob("services/*/src/**/*.py")):
@@ -519,7 +519,7 @@ async def test_no_code_writes_a_holder_past_the_barrier() -> None:
                 and "lease_holder" in {target.attr for goal in node.targets for target in ast.walk(goal)
                                        if isinstance(target, ast.Attribute)}
                 and not _clears(node) for node in ast.walk(fn))
-            if "apply_claim" in calls or writes and fn.name != "apply_claim":
+            if givers & calls and fn.name != "apply_claim" or writes and fn.name not in givers:
                 takes[f"{path.stem}.{fn.name}"] = "enter" in calls and bool(checks & calls)
     assert takes == dict.fromkeys(
         ("task_lifecycle.claim", "task_queue.picker", "broker_pickup._take", "accept.office_accept",

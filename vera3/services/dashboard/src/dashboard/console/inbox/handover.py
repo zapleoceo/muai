@@ -11,6 +11,7 @@ from vera_shared.inbox.clarification import KIND as QUESTION
 from vera_shared.inbox.routing import JIRA_ONLY as JIRA_ONLY
 from vera_shared.office.dispatcher_names import SERVER_DISPATCHER
 from vera_shared.office.intake_common import office_room
+from vera_shared.office.owner_task import keep_request
 from vera_shared.room import task_open
 from vera_shared.room.task_events import record_event
 from vera_shared.timeutil import utc_naive_now
@@ -116,6 +117,7 @@ async def open_card(db: AsyncSession, row: Row, result: Row, kind: str) -> str:
     if created:
         await record_event(db, room=room, task_id=key, kind="metadata_updated", agent="office_dashboard",
                            source_kind="service", text=_TITLES[kind], data=facts(kind))
+        await keep_request(db, room, key, ident)
     elif not any(ref.get("kind") == "event" and ref.get("ref") == str(ident) for ref in card.get("refs") or []):
         raise ValueError("inbox task id conflict")
     return key
