@@ -43,6 +43,7 @@ class Move:
     account: str = ""
     topic: str = ""  # категория или объяснение: подсказывает подписку и коммуналку
     link: Link | None = None
+    bank: bool = False  # видна в выписке, а не только записана в журнал или найдена в письме
 
     @property
     def purpose(self) -> str:
@@ -57,6 +58,10 @@ class Series:
     @property
     def last(self) -> Move:
         return self.moves[-1]
+
+    @property
+    def bank(self) -> bool:
+        return any(m.bank for m in self.moves)
 
     def due(self, month: date) -> date | None:
         """Срок в месяце, который начинается с `month`, или None, если он раньше следующего."""

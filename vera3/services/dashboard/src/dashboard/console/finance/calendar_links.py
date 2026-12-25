@@ -15,6 +15,11 @@ COVERED, UNCLEAR, FREE = "covered", "unclear", "free"
 MEANS = {"salary": purpose.SALARY, "debt": purpose.DEBT, "compensation": purpose.REFUND}  # вид обязательства
 
 
+def payer(name: str) -> str:
+    """Кто платит, без слов о назначении; пусто, если назвали только его: «Зарплата»."""
+    return recurring.key(purpose.rest(name))
+
+
 @dataclass(frozen=True)
 class Claim:
     """Долг, обязательство или план владельца, который мог бы закрываться этими операциями."""
@@ -26,7 +31,7 @@ class Claim:
     role: str = ""  # "bill" — платёж по плану, "open" — «мне должны» и «я должен» из журнала
 
     def names(self, name: str) -> bool:
-        said = set(recurring.key(name).split())
+        said = set((payer(name) or recurring.key(name)).split())
         return bool(said) and said <= set(recurring.key(self.title).split())
 
 
@@ -64,7 +69,18 @@ async def standing(rows: list[dict]) -> list[Claim]:
 
 def divided(moves: Iterable[Move]) -> set[tuple[str, str]]:
     """Имена, часть операций которых уже названа долгом или зарплатой: остальные без объяснения могут быть тем же."""
-    return {(recurring.key(m.name), m.direction) for m in moves if m.link or m.purpose in (purpose.DEBT, purpose.SALARY)}
+    return {(payer(m.name), m.direction) for m in moves if m.link or m.purpose in (purpose.DEBT, purpose.SALARY)}
+
+
+def doubled(last: Move, others: Iterable[Move]) -> bool:
+    """Запись журнала или письма о деньгах, которые от того же имени и за то же приходят по выписке, пусть и в другой валюте."""
+    who = set(payer(last.name).split())
+    for other in others:
+        theirs = set(payer(other.name).split())
+        named = who <= theirs or theirs <= who if who and theirs else last.purpose == other.purpose == purpose.SALARY
+        if named and other.direction == last.direction and (last.purpose == other.purpose or not last.purpose or not other.purpose):
+            return True
+    return False
 
 
 def _by_plan(last: Move, plan: Claim) -> str:
@@ -80,12 +96,13 @@ def _by_plan(last: Move, plan: Claim) -> str:
 
 def regular(series: Series, here: list[Claim], known: list[Claim], mixed: set[tuple[str, str]]) -> str:
     """`here` — запланированное на этот месяц, `known` — все незакрытые долги."""
-    last, links = series.last, {m.link.source for m in series.moves if m.link}
+    last, links = series.last, {m.link.source: m.link.live for m in series.moves if m.link}
+    repaid = bool(links) if last.purpose in (purpose.DEBT, purpose.UNSAID) else not all(links.values())
     side = [c for c in here if c.direction == last.direction]
     verdicts = {_by_plan(last, c) for c in side if c.names(last.name)}
-    if COVERED in verdicts or links & {c.source for c in side}:
+    if COVERED in verdicts or links.keys() & {c.source for c in side}:
         return COVERED
-    if UNCLEAR in verdicts or links or series.mixed:
+    if UNCLEAR in verdicts or repaid or series.mixed:
         return UNCLEAR
     debts = [c for c in known if c.direction == last.direction]
     if last.purpose == purpose.DEBT:
@@ -93,23 +110,18 @@ def regular(series: Series, here: list[Claim], known: list[Claim], mixed: set[tu
     if last.purpose:
         return FREE
     rival = any(c.names(last.name) and (c.source.startswith("owed:") or c.currency != last.currency) for c in debts)
-    return UNCLEAR if rival or (recurring.key(last.name), last.direction) in mixed else FREE
-
-
-def _employer(name: str) -> str:
-    """Кто платит, без слова «зарплата»; пусто, если назвали только её."""
-    return recurring.key(purpose.PAY.sub(" ", name))
+    return UNCLEAR if rival or (payer(last.name), last.direction) in mixed else FREE
 
 
 def salary(last: Move, here: list[Claim], only: bool) -> str:
     """`only` — зарплата в этой валюте одна: тогда план «Зарплата» без имени относится к ней."""
-    who, verdict = _employer(last.name), FREE
+    who, verdict = payer(last.name), FREE
     for plan in (c for c in here if c.direction == "in"):
         if last.link and plan.source == last.link.source:
             return COVERED
-        payer = _employer(plan.title)
-        if plan.purpose == purpose.SALARY and (payer == who or not payer or not who):
-            if plan.currency == last.currency and (payer == who or only):
+        theirs = payer(plan.title)
+        if plan.purpose == purpose.SALARY and (theirs == who or not theirs or not who):
+            if plan.currency == last.currency and (theirs == who or only):
                 return COVERED
             verdict = UNCLEAR
         elif not plan.purpose and who and plan.names(who):

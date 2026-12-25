@@ -102,5 +102,5 @@ def moves(book: list[dict], paid: dict[int, Link]) -> list[Move]:
         if _TO_SELF.search(topic):
             continue
         found.append(Move(date.fromisoformat(row["movement_day"]), Decimal(row["amount"]), row["currency"], side, _name(row),
-                          row.get("account") or "", topic, _link(row, paid)))
+                          row.get("account") or "", topic, _link(row, paid), row["origin"] == "statement" or bool(row.get("txs"))))
     return found

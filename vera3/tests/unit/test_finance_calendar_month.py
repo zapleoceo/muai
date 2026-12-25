@@ -119,6 +119,19 @@ async def test_plan_of_another_payer_or_a_payment_keeps_the_salary_forecast(sqli
     assert totals["in"]["by"] == {"USD": "1005"} and totals["out"]["by"] == {"USD": "7"}
 
 
+@pytest.mark.parametrize("who", ["payer", "account_owner"])
+@pytest.mark.parametrize("kind,title,category,plan,side", [
+    ("income", "ACME", "Зарплата", ("receivable", "Зарплата ACME"), "in"),
+    ("expense", "Тестовый хостинг", "Хостинг", ("bill", "Тестовый хостинг"), "out")])
+async def test_plan_of_another_person_does_not_hide_the_own_forecast(sqlite_db, who, kind, title, category, plan, side):
+    await paid(category, kind=kind, title=title)
+    await journal("plan", kind=plan[0], title=plan[1], amount="70", day="2027-01-12", **{who: "other"})
+    data = await month("2027-01")
+    mine = [(e["title"], e["amount"], e["outside"], e["unconfirmed"]) for e in data["expected"] if e["direction"] == side and e["amount"]]
+    assert sorted(mine) == sorted([(title, "1000", False, False), (plan[1], "70", True, False)])
+    assert data["totals"]["expected"][side]["by"] == {"USD": "1000"}
+
+
 async def test_transfer_to_self_without_its_other_side_is_not_a_regular_payment(sqlite_db):
     await paid(kind="expense", category="Перевод между своими счетами")
     assert [e["kind"] for e in (await month("2027-01"))["expected"]] == ["Зарплата"]  # только срок без суммы
@@ -272,6 +285,70 @@ async def test_partly_explained_series_is_a_doubt_and_is_not_lost(sqlite_db, mon
 async def test_debt_of_the_employer_does_not_hide_the_salary(sqlite_db, monkeypatch):
     await bank(sqlite_db, monkeypatch, ("ACME", "Зарплата", 2500000, 10))
     assert incoming(await month("2027-01"))[1] == {"USD": "100", "VND": "2500000"}
+
+
+async def received(title, amount, currency, day=9):
+    """Те же три поступления, записанные в журнал полученными «Мне должны»."""
+    for m in ("10", "11", "12"):
+        when = f"2026-{m}-{day:02}"
+        await journal(f"r{m}", kind="receivable", title=title, amount=amount, currency=currency, account="Карта", day=when, settled=when)
+
+
+@pytest.mark.parametrize("day", [9, 10])
+@pytest.mark.parametrize(("amount", "currency"), [("9000", "VND"), ("900", "USD")])
+@pytest.mark.parametrize("title", ["Зарплата ACME", "Зарплата", "ACME"])
+async def test_salary_in_the_statement_and_in_the_journal_is_counted_once(sqlite_db, monkeypatch, title, amount, currency, day):
+    await bank(sqlite_db, monkeypatch, ("ACME", "Зарплата", 9000, 10), title="Лодка", planned=False)
+    await received(title, amount, currency, day)
+    data = await month("2027-01")
+    assert data["totals"]["expected"]["in"]["by"] == {"VND": "9000"}
+    assert [(e["amount"], e["currency"]) for e in data["expected"] if e["unconfirmed"]] == [(amount, currency)]
+
+
+WORDS = {"salary": "Зарплата", "debt": "Погашение долга", "dividend": "Дивиденды", "compensation": "Возмещение расходов"}
+
+
+@pytest.mark.parametrize("same", [True, False], ids=["same", "other-currency"])
+@pytest.mark.parametrize("kind", WORDS)
+@pytest.mark.parametrize("source", ["statement", "journal", "both", "obligation"])
+async def test_money_is_expected_exactly_once(sqlite_db, monkeypatch, source, kind, same):
+    """Откуда известны прошлые поступления × за что × валюта плана × чей план: один раз в итогах и ничего не пропало."""
+    said = WORDS[kind]
+    flows = [] if source == "journal" else [("ACME", said, 9000, 10)]
+    linked = source == "obligation"
+    await bank(sqlite_db, monkeypatch, *flows, title=f"{said} ACME" if linked else "Лодка", kind=kind if linked else "bill",
+               linked=linked, planned=False, currency="VND", status="active" if linked else "closed")
+    if source in ("journal", "both"):
+        await received(f"{said} ACME", "900", "USD")
+    past = "USD" if source == "journal" else "VND"
+    amount = {"USD": "900", "VND": "9000"}[past]
+    # Погашение по записанной связи без нового срока — только оценка: долг мог закончиться.
+    forecast = {} if kind == "debt" and source in ("journal", "obligation") else {past: amount}
+    code = past if same else "EUR"
+
+    async def check(total, *plans):
+        data = await month("2027-01")
+        listed = [(e["amount"], e["currency"], e["outside"]) for e in data["expected"] if e["amount"]]
+        assert data["totals"]["expected"]["in"]["by"] == total
+        assert all(listed.count(plan) == 1 for plan in plans)
+        if total == forecast:
+            assert listed.count((amount, past, False)) == 1  # оценка видна, даже когда она под вопросом
+
+    await check(forecast)
+    plan = {"kind": "receivable", "amount": "100", "currency": code, "day": "2027-01-12"}
+    for n, title in enumerate((f"{said} ACME", "ACME")):
+        await journal(f"other-{n}", **plan, title=title, payer="other")
+    data = await month("2027-01")
+    assert sum(e["outside"] for e in data["expected"]) == 2
+    await check(forecast)
+    await journal("mine", **plan, title=f"{said} ACME")
+    await check({code: "100"}, ("100", code, False))
+    async with get_session() as s:
+        await s.execute(text("DELETE FROM console_studio_items WHERE id = 'mine'"))
+        await s.execute(text("INSERT INTO fin_obligations VALUES (2,'ACME',:k,'owed_to_me',:c,'active','manual:self')"), {"k": kind, "c": code})
+        await s.execute(text("INSERT INTO fin_plan_items VALUES (99,2,'owed_to_me','2027-01-12',NULL,NULL,100,0,:c,'planned',NULL)"), {"c": code})
+        await s.commit()
+    await check({code: "100"}, ("100", code, False))
 
 
 async def test_unknown_rate_keeps_the_exact_sum(sqlite_db):

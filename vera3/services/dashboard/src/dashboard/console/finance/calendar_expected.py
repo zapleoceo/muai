@@ -21,6 +21,7 @@ EXPECTED, OVERDUE, MISSED = "expected", "overdue", "missed"
 KIND = {"bill": "Платёж по плану", "payable": "Я должен", "receivable": "Мне должны"}
 OVERDUE_FROM = timedelta(days=366)
 DOUBT = "Неподтверждённая оценка"
+TWICE = "Похоже на деньги, которые уже видны в выписке"
 
 
 def _ru(day: str | date) -> str:
@@ -96,11 +97,16 @@ def _is_pay(move: Move) -> bool:
 def regular(moves: list[Move], start: date, today: date, here: list[Claim], known: list[Claim]) -> list[dict]:
     """Прогноз по рядам. Уже запланированное второй раз не показывается, сомнительное отмечено."""
     mixed, found = calendar_links.divided(moves), []
-    for series in recurring.find((m for m in moves if not _is_pay(m)), today):
+    ranks = recurring.find((m for m in moves if not _is_pay(m)), today)
+    banked = [s.last for s in ranks if s.bank]
+    for series in ranks:
         state = calendar_links.regular(series, here, known, mixed)
         if state == calendar_links.COVERED or not (due := series.due(start)):
             continue
         entry = _regular(series, due, today)
+        if not series.bank and calendar_links.doubled(series.last, banked):
+            found.append(_doubtful(entry, TWICE))
+            continue
         found.append(entry if state == calendar_links.FREE else
                      _doubtful(entry, "Может быть погашением долга или уже запланированным платежом"))
     return found
@@ -109,18 +115,23 @@ def regular(moves: list[Move], start: date, today: date, here: list[Claim], know
 def salary(moves: list[Move], month: str, here: list[Claim]) -> list[dict]:
     """Прогноз зарплаты по зарплатным поступлениям. Запланированная на этот месяц второй раз не показывается."""
     pay = sorted((m for m in moves if _is_pay(m)), key=lambda m: m.day)
-    last = {(m.name.strip().casefold(), m.currency): m for m in pay}
-    known = [{"id": f"move:{n}", "kind": "income", "day": m.day.isoformat(), "title": m.name, "account": m.account,
+    # Выписка и журнал — разные ряды, даже если счёт в них назван одинаково.
+    places = [(m.name.strip().casefold(), f"{m.account} {m.bank}", m.currency) for m in pay]
+    last = dict(zip(places, pay, strict=True))
+    known = [{"id": f"move:{n}", "kind": "income", "day": m.day.isoformat(), "title": m.name, "account": places[n][1],
               "currency": m.currency, "amount": str(m.amount), "category": "salary"} for n, m in enumerate(pay)]
     found = []
     items = [i for i in calendar_api.build_forecast(known, month, ledger.today())["incomes"] if i["category"] == "salary"]
-    names = {(i["title"].strip().casefold(), i["currency"]) for i in items if i["currency"]}
+    lasts = {i["key"]: last[places[int(i["key"].rpartition(":")[2])]] for i in items if i["currency"]}
+    names = {(calendar_links.payer(m.name), m.currency) for m in lasts.values()}
+    banked = [m for m in lasts.values() if m.bank]
     for item in items:
         if item["status"] == "received":
             continue
-        if item["currency"]:
-            name = (item["title"].strip().casefold(), item["currency"])
-            state = calendar_links.salary(last[name], here, sum(code == name[1] for _, code in names) == 1)
+        twice = False
+        if move := lasts.get(item["key"]):
+            state = calendar_links.salary(move, here, sum(code == move.currency for _, code in names) == 1)
+            twice = not move.bank and calendar_links.doubled(move, banked)
         else:  # только обычный срок без суммы: поступлений ещё не было
             planned_pay = any(c.direction == "in" and c.purpose == purpose.SALARY for c in here)
             state = calendar_links.COVERED if planned_pay else calendar_links.FREE
@@ -135,7 +146,7 @@ def salary(moves: list[Move], month: str, here: list[Claim]) -> list[dict]:
             "estimate": True, "outside": False, "unconfirmed": False, "status": MISSED if item["status"] == "awaiting_evidence" else EXPECTED,
             "basis": f"Прогноз: обычный срок зарплаты {_ru(item['start'])} – {_ru(item['end'])}, " + (
                 f"сумма по прошлым поступлениям, их {count}" if count else "прошлых поступлений не найдено, сумма неизвестна")}
-        found.append(entry if state == calendar_links.FREE else _doubtful(
+        found.append(_doubtful(entry, TWICE) if twice else entry if state == calendar_links.FREE else _doubtful(
             entry, "Может быть уже запланирована или закончилась"))
     return found
 
@@ -146,7 +157,7 @@ async def _month(rows: list[dict], moves: list[Move], month: str) -> list[dict]:
     own = planned(rows, month) + await owed(start, end)
     if month < today.isoformat()[:7]:
         return own  # прошлый месяц не предсказывают
-    here = [e["claim"] for e in own if e["day"][:7] == month]
+    here = [e["claim"] for e in own if e["day"][:7] == month and not e["outside"]]  # чужой план личного не закрывает
     return own + regular(moves, start, today, here, here + await calendar_links.standing(rows)) + salary(moves, month, here)
 
 

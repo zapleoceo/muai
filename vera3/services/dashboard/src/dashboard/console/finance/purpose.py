@@ -13,5 +13,13 @@ _WORDS = (
     (SALARY, PAY))
 
 
+_SPENT = re.compile(r"расход|витрат|expense", re.IGNORECASE)
+
+
 def of(text: str) -> str:
     return next((name for name, words in _WORDS if words.search(text)), UNSAID)
+
+
+def rest(text: str) -> str:
+    """Название без слов о назначении: «Возмещение расходов ACME» → «ACME»."""
+    return " ".join(w for w in PAY.sub(" ", text).split() if not of(w) and not _SPENT.search(w))
