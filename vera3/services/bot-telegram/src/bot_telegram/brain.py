@@ -74,7 +74,7 @@ async def ask_brain(query: str, chat_id: int, user_id: int, *,
 async def save_event(chat_id: int, msg_id: int, role: str, content: str,
                      sender_id: int | None = None,
                      occurred_at: datetime | None = None, *, reply_to_msg_id: int | None = None,
-                     private: bool = False) -> None:
+                     private: bool = False, forwarded: bool = False) -> None:
     """Записать реплику разговора в events table через gateway.
 
     role: 'user' (Dima) или 'vera' (bot's answer).
@@ -92,6 +92,7 @@ async def save_event(chat_id: int, msg_id: int, role: str, content: str,
             "role": role,
             "msg_id": msg_id,
             "private": private,
+            "forwarded": forwarded,
             "reply_to_msg_id": reply_to_msg_id,
         },
     }

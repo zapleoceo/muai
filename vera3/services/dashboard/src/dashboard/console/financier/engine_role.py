@@ -18,7 +18,6 @@ from vera_shared.timeutil import utc_naive_now
 from dashboard.console.department import roles
 from dashboard.console.financier import (
     agent,
-    backlog_queue,
     deps_ledger,
     event_review,
     flag,
@@ -30,8 +29,10 @@ from dashboard.console.financier import (
     tools,
 )
 from dashboard.console.financier.deps import Unavailable
-from dashboard.console.financier.gate import rules_version
+from dashboard.console.financier.gate import KNOWN as GROUP
+from dashboard.console.financier.gate import by_group, rules_version
 from dashboard.console.financier.handoff import ATTEMPT, EVENT, ID
+from dashboard.console.financier.matching import account_group
 
 Row = dict[str, Any]
 Effect = Callable[[], Awaitable[None]]
@@ -76,6 +77,15 @@ def _reviewed(tx: Row, found: review.Assessment, mark: str, at: datetime, memo: 
     return effect
 
 
+def _joined(tx: Row, found: review.Assessment, at: datetime, similar: Row | None) -> Effect:
+    async def effect() -> None:
+        await review.propose(tx, found)
+        if similar:
+            await review.join_group(tx, set(found.refs), similar)
+        await review.settle(tx, found, f"m{rules_version(found.policy)}", at)
+    return effect
+
+
 async def _begin(data: Row, ctx: tools.Ctx) -> Row | roles.Done:
     if (tx := await _operation(ctx, data["tx_id"])) is None:
         return roles.Done(GONE)
@@ -85,12 +95,14 @@ async def _begin(data: Row, ctx: tools.Ctx) -> Row | roles.Done:
         return roles.Done(KNOWN)
     if found.out["explained"] or found.transfer:
         return roles.Done(KNOWN, _reviewed(tx, found, "d", at))
-    if found.out["bank_rule"] or found.undone:
+    if found.out["bank_rule"] or found.undone or found.code:
         return roles.Done(KNOWN, _reviewed(tx, found, "d", at))
     if not found.evidence and await text_questions.settles(tx):
         return roles.Done(KNOWN, _reviewed(tx, found, "d", at))
-    group = backlog_queue.account_group(tx) if data["backlog"] and not found.evidence else None
-    similar = await backlog_queue.similar(ctx.refs, tx) if group else None
+    decision, similar = await by_group(tx, ctx.refs, found)
+    if decision == GROUP:
+        return roles.Done(KNOWN, _joined(tx, found, at, similar))
+    group = account_group(tx) if similar else None
     return tools.plain({"print": found.print, "at": at.isoformat(), "event": review.model_event(tx, found, similar, texts=ctx.texts),
                         "vera": found.vera, "similar": similar, "group": group, "turns": [], "writes": []})
 
