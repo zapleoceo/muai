@@ -47,7 +47,7 @@ def test_any_changed_file_gives_a_new_address(tmp_path, monkeypatch):
 
 
 def test_every_page_links_only_to_this_build():
-    for page in (pages.shell_page(), pages.login_page(), pages.callback_page(), pages.static_page("family-public.html")):
+    for page in (pages.shell_page(), pages.login_page(), pages.callback_page(), pages.refused_page("x"), pages.static_page("family-public.html")):
         links = re.findall(r'(?:src|href)="[^"]*?static/([^/"]+)/', page)
         assert links and set(links) == {pages.STATIC_VERSION}
 
