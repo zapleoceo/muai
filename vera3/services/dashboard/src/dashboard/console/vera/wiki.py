@@ -75,7 +75,7 @@ async def vera_wiki_candidates(rejected: bool = False, offset: _Offset = 0) -> d
     found = await load_candidates(rejected)
     after = offset + PAGE
     items = [{**_statement(st, {}), "fact": st.key.removeprefix("fact:"), "version": st.version,
-              "topic": found.titles[st.topic], "question_id": st.question_id} for st in found.items[offset:after]]
+              "topic": found.titles[st.topic]} for st in found.items[offset:after]]
     return redact_tree({"items": items, "found": len(found.items), "closed": found.closed,
                         "next_offset": after if after < len(found.items) else None})
 

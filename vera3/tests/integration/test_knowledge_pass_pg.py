@@ -31,6 +31,7 @@ from vera_shared.knowledge.entity_keys import entity_key
 from vera_shared.knowledge.facts_pass import NoSuchRun, run_pass, undo_run
 from vera_shared.knowledge.facts_report import format_report, read_report
 from vera_shared.knowledge.facts_worker import run_facts
+from vera_shared.knowledge.queue import revision_of
 from vera_shared.knowledge.wiki import load_wiki
 
 pytestmark = [
@@ -270,6 +271,19 @@ async def test_the_report_counts_precision_from_verdicts(db):
     assert report.coverage["vera_chat"].examined == 5
     text = format_report(report)
     assert "67% = 2 подтверждённых из 3 решённых" in text and VALUE not in text
+
+
+async def test_facts_of_the_model_stay_even_when_the_rules_see_noise(db):
+    await _said(db, 1)
+    await drain()
+    await run_pass(10)
+    await db.execute("UPDATE knowledge_facts SET rule = NULL, run_id = NULL")
+    await db.execute("UPDATE knowledge_events SET facts_rule = NULL")
+    await db.execute("UPDATE events SET metadata = metadata || '{\"chat_title\": \"x\", \"bulk\": [\"list-unsubscribe\"]}',"
+                     " triage_metadata = '{}', content_text = 'Скидка для всех друзей'")
+    await db.execute("UPDATE knowledge_events SET revision = $1", revision_of("Скидка для всех друзей", ""))
+    run = await run_pass(10)
+    assert run.counts["model"] == 1 and [f[2] for f in await _facts(db)] == ["proposed"]
 
 
 async def test_the_loop_does_not_repeat_the_pass(db, monkeypatch):

@@ -82,8 +82,9 @@ async def drop_moved_on() -> int:
         for source in {fact.source.event: fact.source for fact in moved}.values():
             dropped += await _drop_event(s, source)
         orphans = await current_facts(s, _NO_QUESTION, {})
-        await save_versions(s, [move(fact, FactStatus.SUPERSEDED) for fact in orphans])
+        # Строка события раньше строк фактов, как везде: иначе взаимная блокировка с решением человека.
         await forget_events(s, [_key(fact) for fact in orphans])
+        await save_versions(s, [move(fact, FactStatus.SUPERSEDED) for fact in orphans])
     return dropped + len(orphans)
 
 
@@ -124,7 +125,7 @@ async def _examine(s: AsyncSession, run: Run, targets: list[Target]) -> tuple[Co
         head = heads.get(target.row_id)
         outcome = _judge(head, target, questions)
         facts: list[Fact] = []
-        if outcome is None and target.key in by_model:
+        if target.key in by_model and (outcome is None or outcome in EXAMINED):
             outcome = "model"
         elif outcome is None and isinstance(head, EventView):
             facts = rule_facts(head, contexts.get(head.row_id, EventContext()), target.mutation,

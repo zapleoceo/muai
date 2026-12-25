@@ -24,7 +24,7 @@ SELECT f.fact_id, f.version, f.entity_id, f.attribute, f.value, f.unit, f.status
        e.project, {_PERSONAL.format("e")} AS personal,
        f.question_key IS NOT NULL AS asked, q.id AS question_id, q.source AS question_source,
        q.account AS question_account, q.metadata->>'board_id' AS question_board,
-       q.triage_status AS question_status, q.occurred_at AS question_at,
+       q.triage_status AS question_status,
        q.project AS question_project, {_PERSONAL.format("q")} AS question_personal
 FROM knowledge_facts f JOIN knowledge_events k ON k.event_key = f.event_key
 LEFT JOIN events e ON e.id = k.event_row_id AND NOT k.retracted AND k.revision = f.revision
