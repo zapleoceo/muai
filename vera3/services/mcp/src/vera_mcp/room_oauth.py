@@ -120,6 +120,13 @@ async def purge_expired_grants(limit: int = PURGE_BATCH) -> int:
         return 0
 
 
+def _issuable(client_id: str, actor: str | None, resource: str | None) -> bool:
+    """Whether this client may still receive tokens for this actor and resource."""
+    realm = realm_of_resource(resource)
+    return (realm is not None and actor in actors_for(realm)
+            and bool(duet.client_for_realm(realm, client_id)))
+
+
 class RoomOAuthProvider(RoomOAuthConsentMixin):
     async def get_client(self, client_id: str) -> OAuthClientInformationFull | None:
         async with get_session() as db:
@@ -182,15 +189,24 @@ class RoomOAuthProvider(RoomOAuthConsentMixin):
 
     async def exchange_authorization_code(self, client: OAuthClientInformationFull,
                                           authorization_code: AuthorizationCode) -> OAuthToken:
+        # The SDK's TokenError is a frozen dataclass: raised inside `get_session()`,
+        # contextlib's re-raise assigns __traceback__ and turns a 400 into a 500. So the
+        # session only records the refusal; it is raised after the block has exited.
+        refusal: str | None = None
         async with get_session() as db:
             row = await db.get(RoomOAuthGrant, grant_hash(authorization_code.code),
                                with_for_update=True)
-            if not grant_alive(row) or row.kind != "code" or row.client_id != client.client_id:
-                raise TokenError("invalid_grant")
-            await db.delete(row)
-            await db.flush()
-            token = await self._issue(db, client.client_id, row.actor, authorization_code.scopes,
-                                      authorization_code.resource, row.source_kind)
+            if (not grant_alive(row) or row.kind != "code" or row.client_id != client.client_id
+                    or not _issuable(client.client_id, row.actor, authorization_code.resource)):
+                refusal = "invalid_grant"
+            else:
+                await db.delete(row)
+                await db.flush()
+                token = await self._issue(db, client.client_id, row.actor,
+                                          authorization_code.scopes,
+                                          authorization_code.resource, row.source_kind)
+        if refusal:
+            raise TokenError(refusal)
         await purge_expired_grants()
         return token
 
@@ -209,22 +225,30 @@ class RoomOAuthProvider(RoomOAuthConsentMixin):
     async def exchange_refresh_token(self, client: OAuthClientInformationFull,
                                      refresh_token: RefreshToken,
                                      scopes: list[str]) -> OAuthToken:
+        refusal: str | None = None  # raised after the session block, see the code exchange
         async with get_session() as db:
             row = await db.get(RoomOAuthGrant, grant_hash(refresh_token.token),
                                with_for_update=True)
             if not grant_alive(row) or row.kind != "refresh" or row.client_id != client.client_id:
-                raise TokenError("invalid_grant")
-            stored = json.loads(row.data_json)
-            original = stored["scopes"]
-            requested = scopes or original
-            if not set(requested).issubset(set(original)):
-                raise TokenError("invalid_scope")
-            # Revoke the old family, including an access token still in flight.
-            await db.execute(delete(RoomOAuthGrant).where(
-                RoomOAuthGrant.family_id == row.family_id))
-            await db.flush()
-            token = await self._issue(db, client.client_id, row.actor, requested,
-                                      stored.get("resource", RESOURCE), row.source_kind)
+                refusal = "invalid_grant"
+            else:
+                stored = json.loads(row.data_json)
+                original = stored["scopes"]
+                requested = scopes or original
+                resource = stored.get("resource", RESOURCE)
+                if not set(requested).issubset(set(original)):
+                    refusal = "invalid_scope"
+                elif not _issuable(client.client_id, row.actor, resource):
+                    refusal = "invalid_grant"
+            if refusal is None:
+                # Revoke the old family, including an access token still in flight.
+                await db.execute(delete(RoomOAuthGrant).where(
+                    RoomOAuthGrant.family_id == row.family_id))
+                await db.flush()
+                token = await self._issue(db, client.client_id, row.actor, requested,
+                                          resource, row.source_kind)
+        if refusal:
+            raise TokenError(refusal)
         await purge_expired_grants()
         return token
 
@@ -282,10 +306,8 @@ class RoomOAuthProvider(RoomOAuthConsentMixin):
 
     async def _issue(self, db, client_id: str, actor: str, scopes: list[str],
                      resource: str | None, source_kind: str) -> OAuthToken:
+        # Callers check `_issuable` first and refuse outside the session block.
         realm = realm_of_resource(resource)
-        if (realm is None or actor not in actors_for(realm)
-                or not duet.client_for_realm(realm, client_id)):
-            raise TokenError("invalid_grant")
         # Expired rows are purged by the caller after commit (purge_expired_grants).
         access, refresh = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
         family = uuid.uuid4().hex

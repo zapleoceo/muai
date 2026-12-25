@@ -9,6 +9,7 @@ import asyncio
 import json
 import os
 import uuid
+from datetime import timedelta
 
 import asyncpg
 import pytest
@@ -64,12 +65,12 @@ async def db(monkeypatch):
 async def _expired(admin, count: int, prefix: str = "old") -> None:
     for n in range(count):
         await admin.execute(INSERT, grant_hash(f"{prefix}-{n}"), "access", CLIENT.client_id,
-                            DATA, "-1 hour", f"{prefix}-{n}")
+                            DATA, timedelta(hours=-1), f"{prefix}-{n}")
 
 
 async def _refresh(admin, token: str) -> None:
     await admin.execute(INSERT, grant_hash(token), "refresh", CLIENT.client_id, DATA,
-                        "1 hour", f"fam-{token}")
+                        timedelta(hours=1), f"fam-{token}")
 
 
 async def _expired_left(admin) -> int:

@@ -97,6 +97,11 @@ Discovery `/.well-known/oauth-protected-resource/hub/mcp` отдаёт `vera3-mc
 не дочищенное заберёт следующий вход. Проверки — `tests/unit/test_room_oauth_cleanup.py`
 и `tests/integration/test_room_oauth_cleanup_pg.py`.
 
+Отказ в обмене (`invalid_grant`, `invalid_scope`) решается внутри транзакции, а
+`TokenError` бросается уже после выхода из `get_session()`: он заморожен (dataclass SDK),
+и повторный проброс через contextlib давал 500 вместо 400. Отказ ничего не удаляет —
+код или refresh-ключ остаются как были.
+
 Подключение владельцем: Settings → Connectors → Add custom connector → имя и URL
 из таблицы → Add → Connect. Откроется страница Vera: войти через Telegram, если
 сессии нет, выбрать актора `claude-duet`, нажать Allow. Так для каждого из двух
