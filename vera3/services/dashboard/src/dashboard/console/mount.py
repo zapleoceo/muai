@@ -1,9 +1,13 @@
 """Подключение пульта к приложению дашборда."""
 from __future__ import annotations
 
-from fastapi import APIRouter, FastAPI
+import os
+import re
+
+from fastapi import APIRouter, FastAPI, HTTPException
 from fastapi.responses import RedirectResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.types import Scope
 
 from dashboard.console import (
     actions,
@@ -25,6 +29,7 @@ from dashboard.console import (
     listener_devices,
     office_journal,
     office_telemetry,
+    pages,
     prefs,
     routes,
     session_release,
@@ -57,6 +62,22 @@ def moved_studio_file(name: str) -> RedirectResponse:
     return RedirectResponse("/console/static/" + target, status_code=308)
 
 
+class BuildStatic(StaticFiles):
+    """`/console/static/<сборка>/<файл>` и прежний адрес без сборки ведут на один файл.
+
+    Код и стили чужой сборки не отдаются: вкладка, открытая до выкладки, иначе молча смешала бы новый раздел
+    с прежними модулями. Получив 404, раздел предлагает обновить страницу (`apps.js`). Картинки отдаются любые."""
+
+    def get_path(self, scope: Scope) -> str:
+        path = super().get_path(scope)
+        build, _, rest = path.partition(os.sep)
+        if not rest or not re.fullmatch("[0-9a-f]{12}", build):
+            return path
+        if build != pages.STATIC_VERSION and rest.endswith((".js", ".css")):
+            raise HTTPException(404)
+        return rest
+
+
 def mount_console(app: FastAPI) -> None:
     app.add_middleware(PrivateNoStore)
     app.include_router(moved)
@@ -69,4 +90,4 @@ def mount_console(app: FastAPI) -> None:
                    prefs.router, family_api.router, family_public.router, hub_api.router, sniffer.router, sniffer_connectors.router,
                    library.router, *vera_routers):
         app.include_router(router)
-    app.mount("/console/static", StaticFiles(directory=STATIC_DIR), name="console-static")
+    app.mount("/console/static", BuildStatic(directory=STATIC_DIR), name="console-static")

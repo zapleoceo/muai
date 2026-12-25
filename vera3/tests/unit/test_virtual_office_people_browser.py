@@ -8,6 +8,7 @@ from json import dumps
 
 import pytest
 import test_console_browser as browser
+from dashboard.console.pages import STATIC_VERSION
 from playwright.async_api import expect
 from test_virtual_office_browser import _open
 
@@ -264,7 +265,7 @@ async def test_only_the_live_signal_names_a_state_and_silence_shows_the_last_tra
         # Открытый участник замолчал и ушёл со сцены: молчание не названо отключением.
         await person("Duet-2").click()
         silent[2] = "unknown"
-        await page.evaluate('import("/console/static/js/store.js").then(m => m.invalidate())')
+        await page.evaluate(f'import("/console/static/{STATIC_VERSION}/js/store.js").then(m => m.invalidate())')
         await office.locator("[data-vo-control=refresh]").click()
         await expect(person("Duet-2")).to_have_count(0)
         panel = office.locator("#vo-dept-detail")
@@ -527,7 +528,7 @@ async def test_unknown_is_never_shown_as_confirmed(served, chromium, fault):
             broken.clear()
             broken.update(sources)
             # сводка общая для экранов и несколько секунд отдаётся без запроса
-            await page.evaluate('import("/console/static/js/store.js").then(m => m.invalidate())')
+            await page.evaluate(f'import("/console/static/{STATIC_VERSION}/js/store.js").then(m => m.invalidate())')
             await office.locator("[data-vo-control=refresh]").click()
 
         await lead.click()
