@@ -130,9 +130,9 @@ async def test_queue_and_offers_keep_complex_cards_from_an_unknown_model(sqlite_
     async with sqlite_db() as db:
         row, now = await db.get(RoomTaskRow, ("main", "work")), utc_naive_now()
         assert bool(await pm_models.eligible(db, row, now, (joined["instance_id"],))) is given
-        # The passport of the same entry changes nothing. An exact model in it does.
+        # The passport of the same entry changes nothing.
         db.add(Reg(executor_id=joined["instance_id"], principal="dot", epoch=1, model={"declared": model},
-                   status="instance_only", last_seen_at=now, runtime="Room MCP", machine="acer"))
+                   status="enrolling", last_seen_at=now, runtime="Room MCP", machine="acer"))
         await db.commit()
         assert bool(await fitness.withheld(db, row, joined["instance_id"])) is not given
     assert bool(await _next("Visit", joined)) is given
