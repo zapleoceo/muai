@@ -8,7 +8,7 @@ from datetime import date, datetime
 from decimal import Decimal
 from typing import Any, Literal
 
-from sqlalchemy import bindparam, inspect, text
+from sqlalchemy import DateTime, bindparam, inspect, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db.engine import get_session
@@ -112,19 +112,25 @@ async def owner_answered(s: AsyncSession, keys: list[Any], by: Literal["external
 
 async def owner_explanations(refs: set[str], keys: list[str]) -> dict[str, str]:
     """Операции этих счетов, которые владелец объяснил сам: `external_hash` -> его слова. Только чтение."""
+    return {key: words for key, (words, _) in (await owner_answers(refs, keys)).items()}
+
+
+async def owner_answers(refs: set[str], keys: list[Any],
+                        by: Literal["external_hash", "id"] = "external_hash") -> dict[Any, tuple[str, datetime]]:
+    """То же и когда он ответил. Записанное кодом, в том числе по его правилу, ответом не считается."""
     if not refs or not keys:
         return {}
     async with get_session() as s:
         if not await _has(s, "fin_transactions"):
             return {}
         edited = await _has(s, "fin_explanations")
-        words = explanation_field("explanation", edited)
-        stmt = text(f"SELECT t.external_hash, {words} AS said FROM fin_transactions t"
+        words, at = explanation_field("explanation", edited), explanation_field("explained_at", edited)
+        stmt = text(f"SELECT t.{by} AS key, {words} AS said, {at} AS at FROM fin_transactions t"
                     f" JOIN fin_accounts a ON a.id = t.account_id{explanation_join(edited)}"
-                    f" WHERE a.provider_ref IN :refs AND t.external_hash IN :keys AND {await _answered(s)}")
-        rows = (await s.execute(stmt.bindparams(bindparam("refs", expanding=True), bindparam("keys", expanding=True)),
-                                {"refs": sorted(refs), "keys": keys})).all()
-    return {row.external_hash: row.said or "" for row in rows}
+                    f" WHERE a.provider_ref IN :refs AND t.{by} IN :keys AND {await _answered(s)}")
+        rows = (await s.execute(stmt.bindparams(bindparam("refs", expanding=True), bindparam("keys", expanding=True))
+                                .columns(at=DateTime()), {"refs": sorted(refs), "keys": keys})).all()
+    return {row.key: (row.said or "", row.at or datetime.min) for row in rows}
 
 
 async def fill_counterparty(s: AsyncSession, names: dict[str, str]) -> int:

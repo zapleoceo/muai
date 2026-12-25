@@ -26,12 +26,15 @@ from vera_shared.voice_help.hold import (
 from vera_shared.voice_help.owner_notice import queue_notice
 from vera_shared.voice_help.policy import help_room, source_trusted
 from vera_shared.voice_help.queue_state import (
+    RETURNED_FOR,
     SEEN_AT,
     STALLED,
+    STALLED_FOR,
     STALLED_FROM,
     Watched,
     load_help,
     mark_escalated,
+    mark_returned,
     mark_seen,
     mark_stalled,
     mark_taken,
@@ -45,6 +48,11 @@ from vera_shared.voice_help.result_delivery import (
     stale_result_claim,
 )
 from vera_shared.voice_help.result_state import ERROR, PENDING, UNKNOWN, task_ending
+from vera_shared.voice_help.return_card import (
+    last_owner_answer,
+    return_to_agents,
+    waits_for_owner,
+)
 from vera_shared.voice_help.room_intake import escalate, normal_action
 from vera_shared.voice_help.send_policy import MAX_RESULT_AGE, due
 from vera_shared.voice_help.tracking import (
@@ -68,6 +76,10 @@ log = logging.getLogger(__name__)
 GONE_TEXT = "Просьбу не выполнила: её карточка пропала. Повтори, если ещё нужно."
 CANCELLED_TEXT = "Просьбу отменили, она не выполнена"
 STALLED_TEXT = "По голосовой просьбе сутки нет движения. Итог пришлю, когда он появится."
+WAITING_TEXT = "По голосовой просьбе жду твоего ответа. Ответь, и работа продолжится."
+NOT_TAKEN_TEXT = ("После твоего ответа за голосовую просьбу никто не взялся. Я вернула её агентам, за сутки "
+                  "это не помогло. Итог пришлю, когда он появится.")
+RETURNED = "returned"
 REASON_CHARS = 300
 
 #: Просьбу, которая двигалась недавно, проверяем на каждом проходе.
@@ -148,11 +160,22 @@ async def track_help(send: Send, now: datetime) -> int:
 
 
 async def _stall(row: VoiceCommandRow, now: datetime) -> str | None:
-    """Сутки без движения: сказать один раз и больше не проверять. Застывшие до слежения — молча."""
-    source = row.source or {}
-    if SEEN_AT in source and STALLED_FROM not in source:
-        await queue_notice(row.command_id, f"{STALLED_TEXT}\n{task_link(row.task_id or '', help_room())}", now)
-    return STALLED if await mark_stalled(row.command_id, row.help_state or "", now) else None
+    """Сутки без движения: сказать один раз и больше не проверять. Застывшие до слежения — молча.
+
+    После каждого ответа владельца отсчёт свой: сначала карточка возвращается агентам, слово ему — если не помогло."""
+    source, room, task_id, state = row.source or {}, help_room(), row.task_id or "", row.help_state or ""
+    answer = await last_owner_answer(room, task_id)
+    if SEEN_AT in source and (STALLED_FROM not in source or source.get(STALLED_FOR, 0) != answer):
+        text = STALLED_TEXT
+        if await waits_for_owner(room, task_id):
+            text = WAITING_TEXT
+        elif answer and source.get(RETURNED_FOR) == answer:
+            text = NOT_TAKEN_TEXT
+        elif answer and await return_to_agents(room, task_id, answer):
+            return RETURNED if await mark_returned(row.command_id, state, now, answer) else None
+        if not await queue_notice(row.command_id, f"{text}\n{task_link(task_id, room)}", now):
+            log.warning("help-worker: %s, сообщение о простое не поставлено: по команде уже есть другое", row.command_id)
+    return STALLED if await mark_stalled(row.command_id, state, now, answer) else None
 
 
 async def _track_one(send: Send, row: VoiceCommandRow, now: datetime, idle: timedelta) -> str | None:

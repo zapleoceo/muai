@@ -10,6 +10,7 @@ from vera_shared.events.visibility import HIDDEN_STATUS
 from vera_shared.ingest.envelope import message_body
 from vera_shared.knowledge.queue import Mutation, SourceRef, digest, revision_of
 from vera_shared.knowledge.sift import SiftInput, Signal
+from vera_shared.redact_cut import mask_then_cut
 from vera_shared.text_chunks import llm_excerpt
 
 #: Разбор закончен: важность известна, событие видно поиску.
@@ -90,7 +91,7 @@ def sift_input(view: EventView, mutation: Mutation, answers: bool = False) -> Si
     meta, sender = view.metadata, _sender(view)
     bulk = meta.get("bulk")
     return SiftInput(
-        text=llm_excerpt(message_body(view.text)),
+        text=mask_then_cut(message_body(view.text), llm_excerpt),
         mutation=mutation,
         sender=sender,
         chat_username=str(meta.get("chat_username") or "") or None,

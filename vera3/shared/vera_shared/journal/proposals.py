@@ -26,6 +26,7 @@ from vera_shared.graph import edit as graph_edit
 from vera_shared.graph.merge_actions import apply_merge, preview_merge
 from vera_shared.graph.merge_guard import MergeBlocked
 from vera_shared.journal import audit
+from vera_shared.redact_cut import mask_then_cut
 
 log = logging.getLogger(__name__)
 
@@ -85,7 +86,7 @@ async def _check_target(tool: str, args: dict[str, Any]) -> dict[str, Any] | Non
         if tool == "hide_event":
             row = await event_edit.load_row(s, int(args["event_id"]))
             return {"source": row.source, "occurred_at": str(row.occurred_at),
-                    "excerpt": (row.content_text or "")[:PREVIEW_CHARS]}
+                    "excerpt": mask_then_cut(row.content_text, PREVIEW_CHARS)}
         rel = await s.get(RelationshipRow, int(args["relationship_id"]))
         if rel is None:
             raise graph_edit.GraphEditError(

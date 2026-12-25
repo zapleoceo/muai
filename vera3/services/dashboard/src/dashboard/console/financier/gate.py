@@ -6,6 +6,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from typing import Any
 
+from vera_shared.finance.recipient_name import identifies, numbered
 from vera_shared.inbox.policy import Policy
 from vera_shared.timeutil import utc_naive_now
 
@@ -13,6 +14,7 @@ from dashboard.console.financier import backlog_queue, resume, suggestions
 
 MODEL, KNOWN, ANSWERED, NO_DATA, WAIT = "model", "known_group", "group_answer", "no_data", "wait"
 OWN_TRANSFER = "own_transfer"
+BY_CODE = "by_code"  # код объяснил операцию сам (`by_code`)
 UNDONE = "undone"  # владелец отменил запись по правилу: вопрос задаёт код
 
 
@@ -38,6 +40,34 @@ def by_code(tx: dict[str, Any], found: Any, answered: set[str]) -> str | None:
     return ANSWERED if group in answered else None
 
 
+Known = tuple[dict[str, Any] | None, bool]
+
+
+async def known_group(tx: dict[str, Any], refs: set[str], found: Any) -> Known | None:
+    """Группу похожих уже разбирали: о ком ещё можно спросить и отказывался ли владелец отвечать. None — не разбирали."""
+    group = None if found.evidence else backlog_queue.account_group(tx)
+    if not group or not await backlog_queue.ready():
+        return None
+    memory = await suggestions.seen(group)
+    if memory and memory["outcome"] == "done" and memory["fingerprint"] == rules_version(found.policy):
+        return await backlog_queue.remainder(refs, tx)
+    return None
+
+
+async def by_group(tx: dict[str, Any], refs: set[str], found: Any) -> tuple[str, dict[str, Any] | None]:
+    """Общее решение дневного прохода и движка: новая операция разобранной группы входит в её открытый вопрос без модели
+    (KNOWN). Войти некуда — она разбирается, а после отказа владельца или без имени получателя её спросит код. Группу не
+    разбирали: один разбор сразу обо всех похожих. Очередь старых решает так же, со своими пределами (`Gate.decide`)."""
+    if known := await known_group(tx, refs, found):
+        rest, refused = known
+        plain = identifies(tx["counterparty_raw"]) and not (refused or numbered(tx["counterparty_raw"]))
+        if rest and plain and not await suggestions.group_open(rest):
+            return MODEL, rest
+        return KNOWN, rest
+    grouped = not found.evidence and await backlog_queue.ready()
+    return MODEL, await backlog_queue.similar(refs, tx) if grouped else None
+
+
 @dataclass
 class Gate:
     left: int  # сколько разборов моделью ещё можно начать за проход
@@ -45,7 +75,6 @@ class Gate:
     failed: bool = False  # модель недоступна или ответила негодно: в этом проходе больше не тратим попытки
     busy: set[str] = field(default_factory=set)  # группы, чей разбор уже ждёт ответа Брокера
     group: str | None = None
-    refused: bool = False  # о прежних операциях этой группы владелец отвечать отказался
 
     async def decide(self, tx: dict[str, Any], refs: set[str], found: Any, *,
                      resumed: bool = False) -> tuple[str, dict[str, Any] | None]:
@@ -55,13 +84,10 @@ class Gate:
         decision = by_code(tx, found, self.answered)
         if decision:
             return decision, None
-        if self.group:
-            memory = await suggestions.seen(self.group)
-            if memory and memory["outcome"] == "done" and memory["fingerprint"] == rules_version(found.policy):
-                rest, self.refused = await backlog_queue.remainder(refs, tx)
-                return KNOWN, rest
-            if self.group in self.busy or exhausted(memory):
-                return WAIT, None
+        if known := await known_group(tx, refs, found):
+            return KNOWN, known[0]
+        if self.group and (self.group in self.busy or exhausted(await suggestions.seen(self.group))):
+            return WAIT, None
         if self.failed or (self.left <= 0 and not resumed):
             return WAIT, None
         return MODEL, await backlog_queue.similar(refs, tx) if self.group else None

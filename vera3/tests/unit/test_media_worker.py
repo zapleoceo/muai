@@ -21,6 +21,13 @@ import media_worker.repository as repo  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
+def broker_address(monkeypatch):
+    """Another test file may have imported the module before the defaults above."""
+    monkeypatch.setattr(rec, "BROKER_URL", "https://aib.zapleo.com")
+    monkeypatch.setattr(rec, "BROKER_PROJECT_KEY", "aib_prj_test")
+
+
+@pytest.fixture(autouse=True)
 def broker_notes(monkeypatch):
     """The notes about the broker job go to the database, which most tests here do not have."""
     monkeypatch.setattr(rec, "_submit_key", AsyncMock(return_value="key-1"))
