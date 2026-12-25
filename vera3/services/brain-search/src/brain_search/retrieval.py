@@ -14,11 +14,12 @@ import logging
 from dataclasses import dataclass, field
 from typing import Any
 
-from sqlalchemy import text
+from sqlalchemy import bindparam, text
 from sqlalchemy.exc import DBAPIError
 from vera_shared.db import vectors
 from vera_shared.db.engine import get_session
 from vera_shared.db.vectors import as_pg_vector
+from vera_shared.redact_view import MASK, redact_view
 
 from brain_search.accounts import fetch_matching_accounts
 from brain_search.ann import merge_candidates, vec_sim_column
@@ -49,7 +50,7 @@ from brain_search.semantic import fetch_semantic
 from brain_search.title_rows import fetch_title_rows, merge_title_rows
 
 __all__ = ["CANDIDATE_POOL", "RECENT_FALLBACK", "Candidates", "LinkScope", "account_clause",
-           "fetch_candidates", "project_clause", "semantic_filter"]
+           "fetch_candidates", "fill_transcripts", "project_clause", "semantic_filter"]
 
 log = logging.getLogger(__name__)
 
@@ -225,21 +226,8 @@ async def _phrase_rows(s, phrase: str, source: str | None,
         f"to_tsvector('{cfg}', content_text) @@ phraseto_tsquery('{cfg}', :phrase)"
         for cfg in ("russian", "indonesian")
     )
-    phrase_at = "strpos(lower(transcript_text), lower(:phrase))"
-    transcript_excerpt = (
-        f"CASE WHEN {phrase_at} > 0 THEN "
-        f"substring(transcript_text FROM greatest({phrase_at} - 200, 1) "
-        "FOR char_length(:phrase) + 400) "
-        "WHEN to_tsvector('russian', transcript_text) "
-        "@@ phraseto_tsquery('russian', :phrase) THEN "
-        "ts_headline('russian', transcript_text, phraseto_tsquery('russian', :phrase), "
-        "'MaxWords=80, MinWords=30, StartSel=[, StopSel=]') "
-        "ELSE ts_headline('indonesian', transcript_text, "
-        "phraseto_tsquery('indonesian', :phrase), "
-        "'MaxWords=80, MinWords=30, StartSel=[, StopSel=]') END"
-    )
-    content_expr = (f"CASE WHEN ({content_match}) THEN content_text "
-                    f"ELSE 'Transcript: ' || ({transcript_excerpt}) END")
+    # расшифровку в кандидаты не берём: вырезку отдаваемым строкам делает fill_transcripts
+    content_expr = f"CASE WHEN ({content_match}) THEN content_text END"
     stmt = _select(
         extra_cols=f"{IDENTIFIER_RANK} AS rank, account", join="LEFT JOIN",
         where=f"({scope_sql}) AND {fts_phrase_match_sql('phrase')}",
@@ -247,6 +235,63 @@ async def _phrase_rows(s, phrase: str, source: str | None,
         content_expr=content_expr,
     )
     return list((await s.execute(stmt, {**scope_params, "phrase": phrase})).all())
+
+
+#: Знаков расшифровки по обе стороны найденного места.
+TRANSCRIPT_AROUND = 200
+#: Служебный знак ts_headline перед совпавшей словоформой.
+START_SEL, STOP_SEL = "\ue000", "\ue001"
+_MARKED = ", ".join(
+    f"ts_headline('{cfg}', transcript_text, phraseto_tsquery('{cfg}', :phrase), :marks) AS {cfg}"
+    for cfg in ("russian", "indonesian"))
+_TRANSCRIPTS = text(
+    f"SELECT id, transcript_text, {_MARKED} FROM events WHERE id IN :ids"
+).bindparams(bindparam("ids", expanding=True))
+
+
+def _masked_position(raw: str, masked: str, at: int) -> int:
+    """Где в замаскированном тексте место raw[at]; закрытое маской — сама маска."""
+    end = shift = 0
+    for i, piece in enumerate(masked.split(MASK)):
+        start = raw.find(piece, end) if i else 0
+        if at < start:
+            return max(shift - len(MASK), 0)
+        if at < start + len(piece):
+            return shift + at - start
+        end, shift = start + len(piece), shift + len(piece) + len(MASK)
+    return max(len(masked) - 1, 0)
+
+
+def _transcript_excerpt(row: Any, phrase: str) -> str:
+    """Сначала маска всей расшифровки, потом выбор места: вырезать можно где угодно."""
+    raw = row.transcript_text or ""
+    masked = redact_view(raw)
+    at = raw.lower().find(phrase.lower())
+    if at < 0:  # совпала словоформа
+        marks = (m.find(START_SEL) for m in (row.russian, row.indonesian) if m)
+        at = next((found for found in marks if found >= 0), 0)
+    start = max(_masked_position(raw, masked, at) - TRANSCRIPT_AROUND, 0)
+    return "Transcript: " + masked[start:start + len(phrase) + 2 * TRANSCRIPT_AROUND]
+
+
+async def fill_transcripts(found: Candidates, top: list[tuple[float, Candidate]],
+                           phrase: str) -> list[tuple[float, Candidate]]:
+    """Отдаваемым строкам цитатного поиска без текста — вырезка расшифровки."""
+    ids = [c.id for _, c in top if c.content_text is None]
+    if not ids:
+        return top
+    params = {"ids": ids, "phrase": phrase,
+              "marks": f"HighlightAll=true, StartSel={START_SEL}, StopSel={STOP_SEL}"}
+    async with get_session() as s:
+        rows = (await s.execute(_TRANSCRIPTS, params)).all()
+    # маска длинной расшифровки — сотни миллисекунд: не в цикле событий
+    texts = {row.id: await asyncio.to_thread(_transcript_excerpt, row, phrase) for row in rows}
+
+    def filled(c: Candidate) -> Candidate:
+        return c._replace(content_text=texts[c.id]) if c.id in texts else c
+
+    found.rows = [filled(c) for c in found.rows]
+    return [(score, filled(c)) for score, c in top]
 
 
 def _fenced_rank(link_sql: str) -> bool:
