@@ -145,6 +145,7 @@ class Sync:
     fetched: dict | None = field(default=None, repr=False)
     postponed: str = ""   # why the cursor must stay: a letter still has attempts left
     seen: set[str] = field(default_factory=set)
+    broken: bool = False   # the previous download broke off
 
     async def save_page(self, ids: list[str]) -> bool:
         """Commit each arrival promptly and pace full reads across page boundaries."""
@@ -171,12 +172,20 @@ class Sync:
                 if not await still_current(acc):
                     return False
                 await self.set_aside(mid, error)
+                # The second broken download in a row is the network, not the letters.
+                if isinstance(error, httpx.TransportError):
+                    if self.broken:
+                        raise
+                    self.broken = True
+                else:
+                    self.broken = False
                 continue
             finally:
                 self.fetched = None  # release MIME parts before fetching another message
             if not saved:
                 return False
             self.letters.pop(mid, None)
+            self.broken = False
         return True
 
     async def save_letter(self, mid: str) -> bool:
