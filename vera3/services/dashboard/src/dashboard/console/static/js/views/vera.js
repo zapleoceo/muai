@@ -63,9 +63,10 @@ async function processing(ctx){
     box("control-grid",group("Когда предупредить","broker",options.filter(alert)),
       group("Обработка и повторы","clock",options.filter(s=>!alert(s))),
       box("control-group",h("h2",{},icon("settings",18),"Параметры развёртывания"),
-        ...deployed.map(p=>box("control-row",box("copy",h("b",{},p.title),sub(p.name)),
+        ...deployed.map(p=>h("div",{class:"control-row",title:p.name},box("copy",h("b",{},p.title)),
           span(p.value==null?"Не задано":[p.value,p.unit].filter(Boolean).join(" "),"tag"))),
-        box("note","Только просмотр: меняются на сервере."))),
+        box("note","Только просмотр: меняются на сервере."),
+        h("details",{},h("summary",{},"Служебное"),...deployed.map(p=>sub(`${p.title}: ${p.name}`))))),
     !options.length&&empty("Нет доступных настроек."));
 }
 function backfill(ctx,data){

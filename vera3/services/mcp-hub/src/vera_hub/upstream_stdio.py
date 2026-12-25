@@ -14,6 +14,7 @@ import logging
 import os
 from typing import Any
 
+from vera_hub.caller import with_caller
 from vera_hub.errors import UpstreamError
 from vera_hub.upstream_http import CLIENT_INFO, PROTOCOL_VERSION, is_reply
 
@@ -124,7 +125,8 @@ class StdioUpstream:
 
     async def request(self, method: str, params: dict[str, Any],
                       extra: dict[str, str] | None = None) -> dict[str, Any]:
-        del extra  # заголовков у stdio нет
+        if extra and method == "tools/call":
+            params = with_caller(params, extra)
         for attempt in (1, 2):
             async with self._lock:
                 # оборванный таймаутом initialize оставляет живой, но не готовый процесс

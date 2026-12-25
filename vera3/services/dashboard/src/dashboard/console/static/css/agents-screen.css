@@ -61,7 +61,7 @@
 .am-graphic { display:grid; grid-template-rows:auto 1fr auto; min-width:0 }
 .am-header { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:12px 14px; min-width:0 }
 .am-header h2 { white-space:nowrap }
-.am-header select { width:min(48%,220px); min-height:var(--target); padding-block:6px; text-overflow:ellipsis }
+.am-header select { width:min(48%,220px); min-height:var(--target); text-overflow:ellipsis }
 .am-stage {
   position:relative; width:100%; min-width:0; min-height:310px; aspect-ratio:1000 / 680; overflow:hidden; isolation:isolate;
   background:

@@ -37,28 +37,40 @@ def test_the_signal_beats_the_contact():
     assert _state(_mark("working", now - 90 * SEC), hour_ago, now) == "offline"
     assert _state(_mark("closed", now), now - SEC, now, lease_until=now + MIN) == "offline"
     # A call that came after the loss proves the session without its signal.
-    assert _state(_mark("closed", now - MIN), now, now) == "working"
+    assert _state(_mark("closed", now - MIN), now, now) == "free"
     assert _state(_mark("working", now - 5 * MIN), now - 4 * MIN, now, lease_until=now + MIN) == "offline"
     assert _state(_mark("working", now), now, now, status="disabled") == "offline"
 
 
+def test_a_signal_lifts_the_silence_mark_of_the_watchdog():
+    now = utc_naive_now()
+    seen = now - 60 * MIN
+    lost = {pulse.KEY: {"epoch": 1, "status": "offline", "reason": "timeout", "seen": seen.isoformat()}}
+    assert _state(lost, seen, now, lease_until=now + MIN) == "offline"
+    for state in ("free", "working"):
+        assert _state(_mark(state, now, **lost), seen, now) == state
+        assert not pulse.detached(_mark(state, now, **lost), 1, seen, now)
+    assert _state(_mark("closed", now, **lost), seen, now) == "offline"
+
+
 def test_without_a_signal_only_contact_counts():
     now = utc_naive_now()
-    assert _state({}, now - 2 * MIN, now) == "working"
+    assert _state({}, now - 2 * MIN, now) == "free"
     assert _state({}, now - 3 * MIN, now) == "offline"
-    assert _state({}, now - 14 * MIN, now, lease_until=now + MIN) == "working"
+    assert _state({}, now - 14 * MIN, now, lease_until=now + MIN) == "free"  # given, not started
+    assert _state({}, now - 14 * MIN, now, lease_until=now + MIN, work_until=now + MIN) == "working"
     assert _state({}, now - 15 * MIN, now, lease_until=now + MIN) == "offline"
     assert _state({}, now, now, status="offline") == "offline"
     waits = {"session": "S", pulse.LISTENER: {"session": "S", "epoch": 1, "room": "main", "at": now.isoformat()}}
     assert _state(waits, now, now) == "free"
-    assert _state(waits, now, now, lease_until=now + MIN) == "working"
+    assert _state(waits, now, now, work_until=now + MIN) == "working"
 
 
 def test_a_server_executor_is_known_by_its_own_pulse():
     now = utc_naive_now()
     assert _state({}, now - MIN, now, server=True) == "free"
-    assert _state({}, now - MIN, now, server=True, lease_until=now + MIN) == "working"
-    assert _state({}, now - 3 * MIN, now, server=True, lease_until=now + MIN) == "offline"
+    assert _state({}, now - MIN, now, server=True, work_until=now + MIN) == "working"
+    assert _state({}, now - 3 * MIN, now, server=True, lease_until=now + MIN, work_until=now + MIN) == "offline"
 
 
 @pytest.mark.parametrize("mark", [None, "x", {}, {"state": "working"}, {"state": "odd", "beat": "2026-12-25T00:00:00"},

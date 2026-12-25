@@ -4,7 +4,7 @@ import { parseUtc } from "../format.js";
 export const PRESENCE = { working: "Работает", free: "Свободен", offline: "Не на связи" };
 /** Поток сообщил о смене присутствия: открытые экраны перечитывают исполнителей. */
 export const PRESENCE_EVENT = "verapresence";
-export const presenceWord = (item) => PRESENCE[item?.presence] || PRESENCE.offline;
+export const presenceWord = (item) => PRESENCE[item?.presence] || "Неизвестно";
 
 export function presenceDeadline(expiresAt, generatedAt, receivedAt) {
   if (!expiresAt) return null;

@@ -15,7 +15,7 @@ export const STATUS = {
   in_progress: { word: "в работе", tone: "good", group: "work" },
   answered: { word: "ответ получен", tone: "neutral", group: "work" },
   handoff_pending: { word: "передаётся", tone: "neutral", group: "work" },
-  waiting: { word: "ждёт", tone: "neutral", group: "work" },
+  waiting: { word: "ждёт", tone: "wait", group: "work" },
   paused: { word: "На паузе", tone: "neutral", group: "work" },
   blocked: { word: "заблокирована", tone: "critical", group: "stuck" },
   done: { word: "готово", tone: "good", group: "done" },
@@ -31,7 +31,8 @@ export const GROUPS = [
   ["done", "Готово за 24 ч"],
 ];
 
-const NAMES = { claude: "Claude", "claude-duet": "Duet", dot: "Dot", codex: "Codex", vera: "Вера", owner: "Дима" };
+const NAMES = { claude: "Claude", "claude-duet": "Duet", dot: "Dot", codex: "Codex", vera: "Вера", owner: "Дима",
+  "broker-claude": "Claude (брокер)", "broker-codex": "Codex (брокер)" };
 // у постоянных исполнителей цвет закреплён, чтобы двое никогда не совпали
 const AGENT_SLOTS = { claude: "--s7", dot: "--s2", codex: "--s4", vera: "--s3", owner: "--s1" };
 

@@ -21,7 +21,7 @@ from vera_shared.room.lease_instances import RECOVERY_KEY
 
 from dashboard.console.overview_contracts import PassportView, RegisteredExecutor
 from dashboard.console.passport_view import passport_view
-from dashboard.console.presence import lease_ends, presence_now
+from dashboard.console.presence import lease_end, presence_now
 
 
 def registration_reference(ident: str, epoch: int) -> str:
@@ -89,7 +89,7 @@ async def registrations(s: AsyncSession, now: datetime) -> list[RegisteredExecut
     access = verified.c
     query = (select(Instance.instance_id, Instance.label, Instance.principal, Instance.epoch,
                     Instance.last_seen_at, Instance.client_info, Reg, _latest("hello", "reconnect"), _latest("state"),
-                    access.project_key, access.principals)
+                    access.project_key, access.principals, lease_end(now), lease_end(now, started=True))
              .select_from(Instance)
              .outerjoin(Reg, Reg.executor_id == Instance.instance_id)
              .outerjoin(verified, and_(
@@ -97,9 +97,9 @@ async def registrations(s: AsyncSession, now: datetime) -> list[RegisteredExecut
                  access.principal == Reg.principal, access.machine == Reg.machine))
              .order_by(Instance.label, Instance.instance_id, access.project_key)
              .execution_options(populate_existing=True))
-    leases = await lease_ends(s, now)
     result: dict[str, RegisteredExecutor] = {}
-    for ident, label, principal, epoch, seen, info, reg, hello, report, project, principals in await s.execute(query):
+    for (ident, label, principal, epoch, seen, info, reg, hello, report, project, principals,
+         held_until, work_until) in await s.execute(query):
         current = reg is not None and reg.epoch == epoch and reg.principal == principal
         if ident not in result:
             status, source = _state(reg, current, now)
@@ -113,7 +113,7 @@ async def registrations(s: AsyncSession, now: datetime) -> list[RegisteredExecut
             passport = passport_view(reg if current else None)
             own = (display_text(label)
                    or _anonymous(display_text(reg.runtime if reg else None) or display_text(principal), ident))
-            state, until = presence_now(ident, principal, epoch, info, seen, reg, leases, now)
+            state, until = presence_now(principal, epoch, info, seen, reg, held_until, work_until, now)
             result[ident] = RegisteredExecutor(
                 reference=registration_reference(ident, epoch),
                 configured_model=display_text((info or {}).get("executor_model")) or passport.declared_model,

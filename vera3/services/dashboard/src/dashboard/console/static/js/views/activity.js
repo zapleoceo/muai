@@ -12,7 +12,7 @@ function roster(sessions, registrations, now) {
   function add(session, reg) {
     const marks = [session?.last_seen_at, reg?.last_seen_at].filter(t => utc(t) <= now);
     const last = marks.sort((a, b) => utc(b) - utc(a))[0];
-    const state = (reg ? reg.alive : session.online) ? "live" : "offline";
+    const state = (reg ? reg.alive !== false : session.online) ? "live" : "offline";
     groups[state].push({ session, reg, state, last });
   }
   // Только подтверждённая сервером привязка действующей аренды к эпохе.

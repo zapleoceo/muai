@@ -293,7 +293,7 @@ jobs:
         shell: bash
         run: |
           BASE="$(bash vera3/scripts/ci_diff_base.sh)"
-          if ! git diff --name-only "$BASE" "$CI_HEAD" | grep -qE '^vera3/.*\.py$'; then
+          if ! git diff --name-only "$BASE" "$CI_HEAD" | grep -E '^vera3/.*\.py$' >/dev/null; then
             echo "No .py changes — skip diff-cover"
             exit 0
           fi

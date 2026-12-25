@@ -14,6 +14,8 @@ KEEP_S = 7 * 24 * 3600
 CODEX_QUIET_S = 24 * 3600
 #: Файл сессии читается и посреди записи; закрыта та, чей файл не вернулся.
 MISSING_S = 5
+#: Ни файла, ни процесса не видно: сессии верят столько после последнего события.
+BLIND_S = 90
 
 
 def process_alive(pid: int, since: float) -> bool:
@@ -75,7 +77,8 @@ class Sessions:
             return
         key = f"{record['session']}/{record['agent']}" if record.get("agent") else record["session"]
         item = self.items.setdefault(key, {"session": record["session"], "kind": record.get("kind"), "instance": None})
-        item.update(state=state, at=now, folder=record.get("folder"), agent=bool(record.get("agent")), missing=None)
+        item.update(state=state, at=now, folder=record.get("folder"), agent=bool(record.get("agent")), missing=None,
+                    pid=record.get("pid"))
         item["instance"] = record.get("instance") or item["instance"]
 
     def refresh(self, now: float, codex_running: bool) -> None:
@@ -85,7 +88,7 @@ class Sessions:
             if now - item["at"] > KEEP_S or item["state"] == CLOSED and not item["instance"]:
                 del self.items[key]
             elif item["kind"] == "codex":
-                if not codex_running or now - item["at"] > CODEX_QUIET_S:
+                if self._lost(item, now) or not codex_running or now - item["at"] > CODEX_QUIET_S:
                     item["state"] = CLOSED
             elif state := seen.get(item["folder"], {}).get(item["session"]):
                 item["missing"], item["file"] = None, True
@@ -95,6 +98,14 @@ class Sessions:
                 item["missing"] = item["missing"] or now
                 if now - item["missing"] > MISSING_S:
                     item["state"] = CLOSED
+            elif self._lost(item, now):
+                item["state"] = CLOSED
+
+    @staticmethod
+    def _lost(item: dict, now: float) -> bool:
+        if pid := item.get("pid"):
+            return not process_alive(pid, item["at"])
+        return now - item["at"] > BLIND_S
 
     def has(self, kind: str) -> bool:
         return any(item["kind"] == kind and item["state"] != CLOSED for item in self.items.values())

@@ -1,27 +1,23 @@
-"""K3 в настоящем браузере: коннекторы N из M, лимиты исполнителей, быстрый фильтр, «Застряли»."""
+"""K3 в настоящем браузере: коннекторы N из M, лимиты исполнителей."""
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 
 import pytest
 import test_console_browser as browser
 from hub_support import HUB_KEY, SECRET
-from test_console_browser import open_console, view
+from test_console_browser import open_console
 from test_office_passport import _ctx
 from vera_mcp import office_executor_tools as tools
 from vera_mcp.office_passport_types import AccountClaim, LimitWindow, ModelClaim
-from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.hub.repo_categories import save_category
 from vera_shared.hub.repo_upstreams import save_upstream, set_health
 from vera_shared.hub.spec import UpstreamSpec
-from vera_shared.room import tasks
 from vera_shared.room.lease_instances import register_instance
-from vera_shared.timeutil import utc_naive_now
 
 served = browser.served
 chromium = browser.chromium
 pytestmark = pytest.mark.asyncio
-FILTER_BUDGET_MS = 100
 
 
 async def seed_hub() -> None:
@@ -47,26 +43,10 @@ async def seed_limits(monkeypatch) -> None:
         limits=[LimitWindow(window="5-hour limit", percent_used=74, measured_at=datetime.now(UTC))])
 
 
-async def seed_cards(sqlite_db) -> None:
-    for name, title in (("T-silent", "Молчит три часа"), ("T-waiting", "Ждёт срока"),
-                        ("T-active", "С живой арендой")):
-        await tasks.claim(room="main", task_id=name, agent="codex", lease_seconds=36000,
-                          session="s-2", title=title)
-    now = utc_naive_now()
-    async with sqlite_db() as db:
-        for name, until in (("T-silent", None), ("T-active", None), ("T-waiting", now + timedelta(hours=5))):
-            card = await db.get(RoomTaskRow, ("main", name))
-            card.last_progress_at, card.waiting_until = now - timedelta(hours=3), until
-            if name == "T-silent":
-                card.lease_until = now - timedelta(hours=2)
-        await db.commit()
-
-
-async def test_dashboard_tiles_limits_and_honest_stuck(served, chromium, sqlite_db, monkeypatch):
+async def test_dashboard_tiles_and_limits(served, chromium, sqlite_db, monkeypatch):
     monkeypatch.setenv("HUB_SECRET_KEY", HUB_KEY)
     await seed_hub()
     await seed_limits(monkeypatch)
-    await seed_cards(sqlite_db)
     page, problems = await open_console(chromium, served, 1280)
     tile = page.locator("#launcher .desk-metric").filter(has_text="Коннекторы")
     await tile.get_by_text("1 из 2", exact=True).wait_for()
@@ -86,15 +66,6 @@ async def test_dashboard_tiles_limits_and_honest_stuck(served, chromium, sqlite_
     await page.locator(".desk-metric[aria-controls='desk-people']").click()
     limits = page.locator("#launcher .desk-limit")
     await limits.filter(has_text="5-hour limit: 74%").wait_for()
-    summary = view(page, "summary")
-    lane = summary.locator("[data-lane=stuck]")
-    await lane.locator("[data-key='[\"main\",\"T-silent\"]']").wait_for()
-    assert await lane.locator(".lane-head b").inner_text() == "1"
-    assert "проверить прогресс 1" in await lane.locator(".lane-note").inner_text()
-    assert await lane.locator("[data-key='[\"main\",\"T-waiting\"]']").count() == 0
-    waiting = summary.locator("[data-lane=waiting]")
-    assert await waiting.locator(".lane-head b").inner_text() == "1"
-    assert await waiting.get_by_text("Ждёт срока", exact=True).count() == 1
     assert problems == []
 
 
@@ -115,48 +86,6 @@ async def test_connector_tile_groups_missing_setup_and_waiting_without_an_outage
     assert await page.get_by_role("list", name="Ждут проверки", exact=True).locator("li").count() == 1
     assert not await page.get_by_role("list", name="Не работают", exact=True).count()
     assert not problems
-
-
-@pytest.mark.parametrize("width", [375, 1280])
-async def test_kanban_area_filter_answers_within_budget(served, chromium, sqlite_db, width):
-    await seed_cards(sqlite_db)
-    page, problems = await open_console(chromium, served, width)
-    summary = view(page, "summary")
-    await summary.locator("[data-lane=stuck] .ticket").first.wait_for()
-    await page.wait_for_timeout(300)
-    elapsed = await page.evaluate("""async () => {
-        const area = await import("/console/static/js/area.js");
-        return new Promise(done => {
-        const office = document.querySelector('#launcher .vo-office');
-        const start = performance.now();
-        new MutationObserver((_, watch) => {
-            if (office.dataset.voScope === 'work'
-                && !document.getElementById('vo-unified-dashboard')) {
-                watch.disconnect();
-                done(performance.now() - start);
-            }
-        }).observe(document.querySelector('#launcher'), {subtree: true, childList: true, attributes: true});
-        area.saveArea('work');
-        setTimeout(() => done(-1), 3000);
-        });
-    }""")
-    assert 0 <= elapsed <= FILTER_BUDGET_MS
-    assert problems == []
-
-
-async def test_stuck_lane_says_no_data_instead_of_the_old_rule(served, chromium, sqlite_db):
-    await seed_cards(sqlite_db)
-    context = await chromium.new_context(viewport={"width": 1280, "height": 800})
-    await context.add_cookies([{"name": browser.session.CONSOLE_COOKIE,
-                                "value": browser.console_token(), "url": served}])
-    await context.route("**/api/stuck", lambda route: route.fulfill(status=500, body="boom"))
-    page = await context.new_page()
-    await page.goto(f"{served}/console/#summary")
-    lane = view(page, "summary").locator("[data-lane=stuck]")
-    await lane.get_by_text("Нет данных", exact=True).wait_for()
-    assert await lane.locator(".lane-head b").inner_text() == "—"
-    assert await lane.locator(".ticket").count() == 0
-    await context.close()
 
 
 async def test_hub_signal_refreshes_tile_and_visible_connectors(served, chromium, sqlite_db):

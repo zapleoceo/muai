@@ -54,7 +54,7 @@ async def test_registry_without_activity(served, chromium, monkeypatch, width):
     await rows.filter(has_text="desktop · South").click()
     await expect(panel.get_by_role("heading", name="desktop · South")).to_be_visible()
     copy = await panel.inner_text()
-    for expected in ("Вне сети", "Самоотчёт сессии", "По отчёту на исходе", "Нет данных", "Sample",
+    for expected in ("Не на связи", "Самоотчёт сессии", "По отчёту на исходе", "Нет данных", "Sample",
                      "Нет подтверждения", "меняются в её клиенте"):
         assert expected in copy
     assert issued["instance_id"] not in copy and issued["instance"] not in copy
@@ -111,7 +111,7 @@ async def test_connected_agent_keeps_registration_in_its_panel(served, chromium,
     await directory.locator(".ag-found").click()
     panel = window(page, "team").locator(".am-panel")
     await expect(page.locator('.am-node[aria-pressed="true"]')).to_have_attribute("aria-label", "Acer_Office")
-    for name in ("Проверка отчёта · В работе", "Сверка плана · Отвечает"):
+    for name in ("Проверка отчёта · В работе", "Сверка плана · Назначена"):
         await expect(panel.get_by_role("button", name=name)).to_be_visible()
     await expect(panel.get_by_text("Закрыто за 7 дней · 4")).to_be_visible()
     await expect(panel.get_by_role("button", name="Освободить имя сессии")).to_be_hidden()
@@ -132,7 +132,7 @@ async def test_connected_agent_keeps_registration_in_its_panel(served, chromium,
     directory = await open_directory(page, "acer")
     await directory.locator(".ag-found").click()
     await expect(panel.get_by_role("heading", name="Acer_Office")).to_be_visible()
-    await expect(panel.get_by_text("Вне сети").first).to_be_visible()
+    await expect(panel.get_by_text("Не на связи").first).to_be_visible()
     await expect(panel.locator('dt:text-is("Доступ подтверждён") + dd')).to_have_text("muai")
     await panel.get_by_role("button", name="К поиску").click()
     await expect(directory.get_by_role("searchbox")).to_have_value("acer")
@@ -225,7 +225,7 @@ async def test_directory_map_and_passports(served, chromium, monkeypatch, width)
     directory = await open_directory(page, "Проверка результата")
     rows = directory.locator(".ag-found")
     await rows.filter(has_text="Acer_Office").click()
-    await expect(panel.get_by_role("button", name="Проверка результата · В работе · отвечает")).to_be_visible()
+    await expect(panel.get_by_role("button", name="Проверка результата · В работе")).to_be_visible()
     assert "Acer · по имени сессии" in await panel.inner_text()
     assert await fits(page)
     await shot(page, f"{width}-agent-passport")

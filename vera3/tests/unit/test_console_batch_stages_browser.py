@@ -66,7 +66,7 @@ async def test_every_stage_is_named(served, chromium, sqlite_db, on, width) -> N
             await expect(card(key, "waiting")).not_to_contain_text("в работе")
             await expect(card(key, "waiting")).not_to_contain_text("Контроль не назначен")
             assert "в работе" not in await card(key, "waiting").get_attribute("title")
-        await expect(card("st-4", "new")).not_to_contain_text("Держит")
+        await expect(card("st-4", "new")).not_to_contain_text("Исполнитель")
         await expect(board.locator("[data-task=T-held] [data-batch]")).to_have_count(0)
         column = board.locator("[data-column=waiting]")
         await expect(column.locator(".kcol-title")).to_have_text("Ждут")
@@ -84,8 +84,13 @@ async def test_every_stage_is_named(served, chromium, sqlite_db, on, width) -> N
         await expect(card("st-2", "waiting")).not_to_contain_text("st-1")
 
         await card("st-3", "waiting").click()
-        facts = page.locator('[data-card="task:main:st-3"] dl.facts').first
-        await expect(facts).to_contain_text("отчётов ещё нет")
+        state = page.locator('[data-card="task:main:st-3"] .task-state')
+        await expect(state.locator(".status")).to_have_text("Выдана, не начата")
+        await expect(state).to_contain_text("отчётов ещё нет")
+        assert "tone-wait" in await state.get_attribute("class")
+        people = page.locator('[data-card="task:main:st-3"] .task-people')
+        await expect(people.locator(".task-now .task-label")).to_have_text("Назначен")
+        await expect(people).not_to_contain_text("В работе")
         await browser.shot(page, f"{width}-batch-card")
         assert errors == []
     finally:
@@ -131,7 +136,7 @@ async def test_words_of_a_stage(served, chromium) -> None:
         assert found["asks"] == "? Нужен ваш ответ" and found["paused"] == "На паузе"
         assert found["silent"] == ["stuck", "waiting", "waiting", "stuck"] and found["late"] == "problems"
         assert found["flow"] == ["wait", "wait", "wait", "work"] and found["view"] == ["waiting", "work"]
-        assert found["person"] == ["Вне сети", "Выдана, не начата"]
+        assert found["person"] == ["Не на связи", "Выдана, не начата"]
         assert found["path"] == ["Взята", "Выдана"]
         assert errors == []
     finally:

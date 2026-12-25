@@ -30,8 +30,7 @@ export function assignments(e) {
   const tasks = new Map((e.tasks || []).map(t => [key(t), [t, "В работе"]]));
   for (const task of e.reserved || []) tasks.set(key(task), [task, "Выдана, не начата"]);
   for (const task of e.assigned || []) {
-    const id = key(task), role = tasks.get(id)?.[1];
-    tasks.set(id, [task, role ? role + " · отвечает" : "Отвечает"]);
+    if (!tasks.has(key(task))) tasks.set(key(task), [task, task.held ? "Отвечает" : "Назначена"]);
   }
   return [...tasks.values()];
 }
@@ -65,7 +64,7 @@ export function passport(ctx, e, registration, pulse) {
 export const registryStatus = {
   instance_only: "Только в комнате", reconnect: "Нужна повторная регистрация",
   enrolling: "Ожидает пробы", ready: "Готов", expired: "Проба устарела", busy: "Занят",
-  sleeping: "Приостановлен", quota: "Пауза по квоте", offline: "Вне сети", disabled: "Отключён",
+  sleeping: "Приостановлен", quota: "Пауза по квоте", offline: PRESENCE.offline, disabled: "Отключён",
 };
 const registrySource = {
   room: "Регистрация в комнате", epoch: "Переподключение", probe: "Проба готовности",
