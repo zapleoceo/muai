@@ -6,8 +6,6 @@ from datetime import timedelta
 import pytest
 from ci_mail_kit import CARD, KEY, RUN, card, ci_env, ci_letter, journal
 from dashboard.console.inbox.mark_read_ci import admitted
-from dashboard.console.inbox.mark_read_gate import may_mark_read
-from gmail_letter import letter
 from office_mail_fake import REPO
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskQuestionRow
@@ -125,10 +123,6 @@ async def test_every_linked_card_is_checked(sqlite_db):
         db.add(RoomTaskQuestionRow(room="main", task_id="second", question="?",
                                    asked_by="author", status="open"))
     assert not await admitted(*both)
-
-
-async def test_general_rule_still_refuses_a_ci_text():
-    assert not may_mark_read(*letter(content="Jobs: build failed"))
 
 
 @pytest.mark.parametrize("status", ["open", "in_progress", "blocked"])

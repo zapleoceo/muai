@@ -98,7 +98,7 @@ async def _settled(row: Row, receipt: Row) -> bool:
 
 
 async def admitted(row: Row, receipt: Row | None) -> bool:
-    """CI letters have only their own rule; the general one stays as strict as it was."""
-    if ci_notice(row):
-        return bool(receipt) and await _settled(row, receipt)
+    """A CI letter the Office has checked waits for its card; the rest follow the general rule."""
+    if ci_notice(row) and receipt and receipt.get("ci_key"):
+        return await _settled(row, receipt)
     return may_mark_read(row, receipt)
