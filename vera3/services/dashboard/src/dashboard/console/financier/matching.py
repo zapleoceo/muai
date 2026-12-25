@@ -6,6 +6,7 @@ from datetime import date, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
+from vera_shared.finance.explain_repo import SHOP
 from vera_shared.finance.recipient_name import seller
 
 from dashboard.console.financier.suggestions import fingerprint
@@ -65,6 +66,8 @@ def group_of(tx: Mapping[str, Any]) -> str | None:
 
 
 def account_group(tx: Mapping[str, Any]) -> str | None:
-    """Похожие в пределах одного счёта: ответ владельца, как и правило из него, на другой счёт не переходит."""
-    group = group_of(tx)
-    return group and f"{group}@{tx['account_id']}"
+    """Похожие в пределах одного счёта и вида операции: ответ владельца, как и правило из него, на другие не переходит.
+
+    У покупок по карте ключ прежний, без вида: по нему записаны разобранные группы и отказы."""
+    group, kind = group_of(tx), tx["op_type"]
+    return group and f"{group}@{tx['account_id']}{'' if kind == SHOP else f'#{kind}'}"

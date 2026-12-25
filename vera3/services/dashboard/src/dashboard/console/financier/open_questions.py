@@ -37,7 +37,7 @@ def _text(row: Row, operations: list[Row]) -> str:
 def _view(row: Row, known: dict[int, Row]) -> Row:
     named = named_in(row)
     operations = [{key: tx[key] for key in ("id", "at", "account", "amount", "currency", "sign", "counterparty",
-                                            "description", "explanation")}
+                                            "description", "explanation", "future")}
                   | {"open": row["kind"] in ANSWERED and tx["status"] in feed.ANSWERABLE}
                   for ident, tx in known.items() if ident in named]
     hidden = len(named) - len(operations)

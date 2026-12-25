@@ -148,7 +148,7 @@ async def test_api_on(monkeypatch, sqlite_db):
     assert state["enabled"] and state["review"] == 4 and "Доход" in state["presets"]
     got = await feed_api.get_feed(account=0, sign="", status="unknown", before="", limit=50)
     assert [i["id"] for i in got["items"]] == [2, 3, 4, 8] and got["review"] == 4 and len(got["accounts"]) == 2
-    assert await feed_api.classify(2, feed_api.Classify(explanation="Кофе")) == {"updated": [2]}
+    assert await feed_api.classify(2, feed_api.Classify(explanation="Кофе")) == {"updated": [2], "rule": False}
     with pytest.raises(HTTPException) as err:
         await feed_api.classify(5, feed_api.Classify(explanation="x"))
     assert err.value.status_code == 404

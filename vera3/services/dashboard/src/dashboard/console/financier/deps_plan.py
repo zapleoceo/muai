@@ -59,7 +59,7 @@ async def revoked_rules() -> list[Any]:
 def as_tx(rules_mod: ModuleType, tx: dict[str, Any]) -> Any:
     at = tx["at"] if tx["at"].tzinfo else tx["at"].replace(tzinfo=UTC)
     return rules_mod.Tx(tx["id"], tx["account_id"], at, Decimal(str(tx["amount"])), tx.get("currency"),
-                        tx.get("counterparty_raw"), tx.get("description"))
+                        tx.get("counterparty_raw"), tx.get("description"), tx.get("op_type"))
 
 
 def by_rules(rules_mod: ModuleType, tx: dict[str, Any], rules: list[Any]) -> Any:

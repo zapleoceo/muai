@@ -1,4 +1,4 @@
-"""PostgreSQL: миграция 128, правило из ответа владельца, версии, отзыв и одно действующее правило при гонке.
+"""PostgreSQL: миграции 128 и 133, правило из ответа владельца, версии, отзыв и одно действующее правило при гонке.
 
 Данные выдуманные: получатели «Shop One», суммы в единицы гривен.
 """
@@ -13,10 +13,10 @@ from dashboard.console.financier import (
     backlog_queue,
     deps,
     deps_plan,
-    owner_rules,
     suggestions,
 )
 from dashboard.console.studio_team import state as st
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from test_financier_runs_migration_pg import (  # noqa: F401 — фикстура схемы
     MIGRATIONS,
@@ -58,37 +58,49 @@ async def test_owner_answer_rule_on_postgres(db, monkeypatch):  # noqa: F811
     await _migrate(conn, schema, "106_fin_explanations.sql")
     for _ in range(2):  # повторный накат ничего не меняет
         await _migrate(conn, schema, "128_fin_explain_rule_source.sql")
+    await conn.execute("INSERT INTO fin_explain_rules (pattern, explanation, archived) VALUES ('any kind', 'Прежнее', false)")
+    for _ in range(2):
+        await _migrate(conn, schema, "133_fin_explain_rule_kind.sql")
+    assert await conn.fetchval("SELECT count(*) FROM fin_explain_rules WHERE op_type IS NULL AND NOT archived") == 1
+    await conn.execute("DELETE FROM fin_explain_rules")
     engine = create_async_engine(_url().replace("postgresql:", "postgresql+asyncpg:", 1),
                                  connect_args={"server_settings": {"search_path": schema}})
     factory = async_sessionmaker(engine)
-    for module in (backlog_queue, deps, explain_repo, owner_rules, st, suggestions):
+    for module in (backlog_queue, deps, explain_repo, st, suggestions):
         monkeypatch.setattr(module, "get_session", factory.begin)
     fresh = (NOW - timedelta(days=2)).replace(tzinfo=UTC)
+
+    async def answer(ident, words, at):
+        await conn.execute(ANSWER, ident, words, at)
+        async with factory() as s:
+            tx = (await s.execute(text("SELECT id, account_id, op_type, amount, currency, counterparty_raw"
+                                       " FROM fin_transactions WHERE id = :i"), {"i": ident})).one()
+            assert await explain_repo.add_answer(s, tx, words, at)
+            await s.commit()
 
     async def reasons():
         return (await backlog_queue.progress(REFS, "aaaaaaaa", NOW))["reasons"]
 
     try:
         assert await explain_repo.learning_ready()
-        await conn.execute(ANSWER, 1, "Продукты", datetime(2026, 12, 21, 10))
-        assert await owner_rules.learn(REFS) == 1 and await owner_rules.learn(REFS) == 0
+        for _ in range(2):  # повтор того же ответа ничего не добавляет
+            await answer(1, "Продукты", datetime(2026, 12, 21, 10))
         rule, = await explain_repo.rules()
-        assert (rule.pattern, rule.exact, rule.account_id, rule.version, rule.direction, rule.currency) == (
-            "shop one", True, 1, 1, "out", "UAH")
+        assert (rule.pattern, rule.exact, rule.account_id, rule.version, rule.direction, rule.currency, rule.op_type) == (
+            "shop one", True, 1, 1, "out", "UAH", "statement")
         assert rule.source_ref == "tx:1@2026-12-21T10:00:00" and rule.answered_at == datetime(2026, 12, 21, 10)
         # старая операция того же получателя возвращается, похожий получатель и чужой счёт — нет
         assert await reasons() == {"changed": 1, "owner_rule": 1}
         assert await backlog_queue.due(REFS, "aaaaaaaa", NOW, fresh=fresh) == [1, 2]
         found =await deps_plan.rule_explanation({"id": 2, "account_id": 1, "at": datetime(2026, 1, 6, tzinfo=UTC),
-                                                  "amount": -9, "currency": "UAH", "counterparty_raw": " shop  one"})
+                                                  "amount": -9, "currency": "UAH", "counterparty_raw": " shop  one", "op_type": "statement"})
         assert (found["rule_id"], found["version"], found["source_ref"]) == (rule.id, 1, rule.source_ref)
         assert await suggestions.rule_offer(2, found) and not await suggestions.rule_offer(2, found)
         await conn.execute("UPDATE financier_seen SET updated_at = now() AT TIME ZONE 'UTC' + interval '1 minute'")
         assert await reasons() == {}  # каждая операция возвращается один раз
 
         # противоречащий ответ позже: действует он, прежний — в истории
-        await conn.execute(ANSWER, 2, "Подарки", datetime(2026, 12, 22, 10))
-        assert await owner_rules.learn(REFS) == 1
+        await answer(2, "Подарки", datetime(2026, 12, 22, 10))
         live, = await explain_repo.rules()
         assert (live.explanation, live.version) == ("Подарки", 2)
         assert await conn.fetchval("SELECT superseded_by FROM fin_explain_rules WHERE id = $1", rule.id) == live.id
@@ -104,15 +116,12 @@ async def test_owner_answer_rule_on_postgres(db, monkeypatch):  # noqa: F811
         assert await reasons() == {"owner_rule": 2}
         found, = (await backlog_queue.answers(REFS)).values()
         assert found.tx_id == 2 and found.rejected_at is not None
-        assert await owner_rules.learn(REFS) == 0  # отозванный ответ правилом снова не становится
 
         # два одинаковых ответа, отзыв, ещё одна операция: текст не предлагается, новый ответ снова действует
         await conn.execute("INSERT INTO fin_transactions SELECT n, 1, 'statement', '2026-01-09 09:00+00', '2026-01-09', -5,"
                            " 'UAH', 'Shop Two' FROM generate_series(5, 7) n")
-        await conn.execute(ANSWER, 5, "Книги", datetime(2026, 12, 22, 10))
-        await conn.execute(ANSWER, 6, "Книги", datetime(2026, 12, 22, 11))
-        assert await owner_rules.learn(REFS) == 1
-        assert await owner_rules._answers(REFS, explain_repo.PATTERN_MAX) == []  # оба ответа записаны и не читаются
+        await answer(5, "Книги", datetime(2026, 12, 22, 10))
+        await answer(6, "Книги", datetime(2026, 12, 22, 11))
         rule, = await explain_repo.rules()
         assert await explain_repo.revoke_rule(rule.id)
         await conn.execute("UPDATE fin_explain_rules SET revoked_at = '2026-12-22 12:00' WHERE id = $1", rule.id)
@@ -120,10 +129,10 @@ async def test_owner_answer_rule_on_postgres(db, monkeypatch):  # noqa: F811
         async def books():
             return next(a for a in (await backlog_queue.answers(REFS)).values() if a.explanation == "Книги")
 
-        assert await owner_rules.learn(REFS) == 0 and await explain_repo.rules() == []
+        assert await explain_repo.rules() == []
         assert ((await books()).tx_id, (await books()).rejected_at) == (6, datetime(2026, 12, 22, 12))
-        await conn.execute(ANSWER, 7, "Книги", datetime(2026, 12, 22, 13))
-        assert await owner_rules.learn(REFS) == 1 and (await books()).rejected_at is None
+        await answer(7, "Книги", datetime(2026, 12, 22, 13))
+        assert (await books()).rejected_at is None
         rule, = await explain_repo.rules()
         assert await explain_repo.revoke_rule(rule.id)
 
@@ -139,7 +148,14 @@ async def test_owner_answer_rule_on_postgres(db, monkeypatch):  # noqa: F811
     finally:
         await engine.dispose()
 
-    # откат: колонки уходят, правила из ответов архивные, прежний код их не применит
+    # откат 133: правило с видом операции не становится правилом для любого вида
+    await conn.execute("UPDATE fin_explain_rules SET archived = true")
+    await conn.execute("INSERT INTO fin_explain_rules (pattern, explanation, op_type) VALUES ('kind', 'x', 'card'), ('any', 'x', NULL)")
+    await _migrate(conn, schema, "rollback/133_fin_explain_rule_kind.down.sql")
+    assert await conn.fetchval("SELECT string_agg(pattern, ',') FROM fin_explain_rules WHERE NOT archived") == "any"
+    await conn.execute("UPDATE fin_explain_rules SET source_ref = 'tx:0@a' WHERE pattern = 'any'")
+
+    # откат 128: колонки уходят, правила из ответов архивные, прежний код их не применит
     await _migrate(conn, schema, "rollback/128_fin_explain_rule_source.down.sql")
     assert await conn.fetchval("SELECT count(*) FROM fin_explain_rules WHERE NOT archived") == 0
     assert not await conn.fetchval("SELECT EXISTS (SELECT 1 FROM information_schema.columns"

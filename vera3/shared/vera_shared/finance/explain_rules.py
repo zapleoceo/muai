@@ -28,6 +28,7 @@ class Tx:
     currency: str | None
     counterparty_raw: str | None = None
     description: str | None = None
+    op_type: str | None = None
 
 
 @dataclass(frozen=True)
@@ -45,6 +46,7 @@ class OwnerRule:
     source_ref: str | None = None  # ответ владельца, из которого взято правило
     answered_at: datetime | None = None
     revoked_at: datetime | None = None
+    op_type: str | None = None  # вид операции из ответа; None — прежнее правило, вид любой
 
 
 @dataclass(frozen=True)
@@ -117,6 +119,8 @@ def own_transfer(tx: Tx, others: Iterable[Tx], confirmed: Iterable[frozenset[int
 
 def _fits(rule: OwnerRule, tx: Tx, text: str, name: str, direction: str) -> bool:
     if not rule.pattern.strip() or rule.direction not in (None, direction) or rule.currency not in (None, tx.currency):
+        return False
+    if rule.op_type not in (None, tx.op_type):  # покупка по карте и перевод с одним именем — разные операции
         return False
     if rule.exact:  # похожий, но другой получатель, чужой счёт и номер вместо имени не подходят; без счёта правила нет
         return (rule.account_id is not None and rule.account_id == tx.account_id and name == recipient(rule.pattern)
