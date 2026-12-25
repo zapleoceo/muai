@@ -1,8 +1,8 @@
 /** Role drafts and one explicit submission per user action. No automatic POST retries. */
+import { assignmentLog } from "./assignments.js";
 import { api as http } from "../api.js";
 import { api, button, form, h, label, modal, select, sub } from "../kit.js";
 import { queueEditor } from "./agent-management.js";
-import { assignmentLog } from "./assignments.js";
 
 export function staffRegistry(redraw) {
   const selected = new Map(), drafts = new Map(), pending = new Set(), notices = new Map();
