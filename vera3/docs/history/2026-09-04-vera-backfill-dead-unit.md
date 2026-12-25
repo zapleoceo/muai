@@ -1,6 +1,6 @@
 # 04.09.2026 · мёртвый юнит `vera-backfill.service` (снят)
 
-Хроника. Признак такого сбоя для текущей работы — в [deploy-ops.md](../deploy-ops.md#monitor).
+Хроника. Признак такого сбоя для текущей работы — в [deploy-ops.md, «Падающие systemd-юниты»](../deploy-ops.md#падающие-systemd-юниты).
 
 Systemd-юнит `vera-backfill.service` звал `docker exec … vera-vera-core-1` —
 контейнер из дерева Веры 2, удалённого 20.08.2026. С тех пор он падал сразу,

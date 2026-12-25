@@ -9,7 +9,7 @@
   │ ingestor-slack    (Web API poll) │   │ claude_chat, listener (voice)    │
   └───────────────┬──────────────────┘   └───────────────┬──────────────────┘
                   │ vera_shared.ingest                   │ POST /event/<source>,
-                  │ .insert_events()                     │ /v1/voice/session …
+                  │ .insert_events()                     │ /v1/claude/session, /v1/voice/session …
                   │ (straight into Postgres)             ▼
                   │                              ┌───────────────┐
                   │                              │    gateway    │
@@ -47,7 +47,7 @@
 | Container | Purpose |
 |---|---|
 | `vera3-postgres` | All state. pgvector 0.8.2: embeddings as `halfvec(1024)` (migration 030) as the only vector column (the legacy JSONB column was dropped by migrations 038/039); ANN via HNSW over binary quantization, rerank by halfvec (see `brain.md`). Long events (>4000 chars) also get chunk vectors in `event_chunk_embeddings` (migration 032, same index shape); search takes the best of event and chunk similarity per event. |
-| `vera3-gateway` | 127.0.0.1:8001. Ingest for senders without their own DB access, all behind X-Internal-Secret: `POST /event/<source>` (WhatsApp, Zalo, `vera_chat` from the bot, `dot`, `claude_chat`, webhooks), `/v1/voice/session` and `/v1/voice/command` (listener), `/v1/claude/session`, `/v1/memory/remember`, `/v1/location/*`. Telegram, Gmail and Slack ingestors do **not** use it — they write through `vera_shared.ingest.insert_events()` (`sources.md`) |
+| `vera3-gateway` | 127.0.0.1:8001. Ingest for senders without their own DB access. Auth depends on the route (`gateway/auth.py`): `POST /event/<source>` (WhatsApp, Zalo, `vera_chat` from the bot, `dot`, webhooks), `POST /v1/claude/session` (Claude Code sessions, source `claude_chat`), `/v1/memory/remember` and the device admin routes `/v1/location/devices*`, `/v1/location/purge` take only `X-Internal-Secret`. Listener routes (`LISTENER_ROUTES`): `POST /v1/voice/session`, `/v1/voice/command`, `/v1/voice/status` take the listener key `Authorization: Bearer` (`VOICE_LISTENER_TOKEN`, `check_listener_key`) and, with no `Authorization` header, fall back to `X-Internal-Secret`; a wrong Bearer is 401. `PUT /v1/voice/command/{id}/audio` takes only the listener key (`check_voice_listener_token`; unset on the server — 503). `POST /v1/location/owntracks` takes neither: Basic auth per device (login = `device_id`, password = device token, only its sha256 in the DB), 401 for unknown/revoked, 403 while collection is off (`gateway/locations.py`). Telegram, Gmail and Slack ingestors do **not** use the gateway — they write through `vera_shared.ingest.insert_events()` (`sources.md`) |
 | `vera3-mcp-hub` | MCP hub on 127.0.0.1:8008, public as `https://dima.veranda.my/hub/mcp`: one endpoint for agents, upstream MCP servers grouped by project, per-agent tokens and grants, admin at dashboard `/hub` (`mcp-hub.md`) |
 | `vera3-mcp` | MCP server on 127.0.0.1:8007, public as `https://dima.veranda.my/mcp` (`mcp-claude.md`); also the agent room (`agent-room.md`) and office intake `/office/v1` (`office-intake.md`) |
 | `vera3-brain-triage-N` | Scalable workers: `deploy.replicas: ${BRAIN_TRIAGE_REPLICAS:-2}` in compose. SELECT FOR UPDATE SKIP LOCKED → atomic claim. |
@@ -151,11 +151,18 @@ no per-viewer zone available) and the fixed-UTC+7 month labels in
 
 1. The event reaches `events` one of two ways: Telegram, Gmail and Slack
    ingestors call `vera_shared.ingest.insert_events()` straight into
-   Postgres; everyone else sends an envelope to `gateway /event/<source>`
-   (or `/v1/voice/session`) with the internal secret.
+   Postgres; everyone else goes through the gateway: `/event/<source>` and
+   `/v1/claude/session` with `X-Internal-Secret`, the listener's
+   `/v1/voice/session` and `/v1/voice/command` with the listener key
+   (`Bearer`) or, without it, `X-Internal-Secret` (see the gateway row
+   above).
 2. Both paths dedupe atomically by `(source, source_event_id)`
-   (`ON CONFLICT DO NOTHING`). The gateway always writes `pending`
-   (`gateway/events_service.py:26`); the Telegram ingestor writes
+   (`ON CONFLICT DO NOTHING`). One exception: a Claude Code session is one
+   event per session (`session:<id>`), and a resend with more turns (or
+   over an empty summary of an earlier pass) **updates** that event and returns it to `pending`
+   (`claude_session_repo.upsert_session_event`, `claude-ingestor.md`); a
+   resend with nothing new answers `unchanged`. The gateway writes
+   `pending` (`gateway/events_service.py:26`); the Telegram ingestor writes
    `media_pending` when a photo/voice needs recognition
    (`ingestor_telegram/userbot.py:196`), and media-worker moves it to
    `pending` after recognition (`media_worker/repository.py`).
@@ -179,7 +186,7 @@ no per-viewer zone available) and the fixed-UTC+7 month labels in
 | `error` | brain-triage on a failed call (`worker.py`) | retry with backoff → `pending`, after the limit `dead` (`retry_loop.py`) |
 | `dead` | retry limit reached (`retry_loop.py`) | a recent `dead` row gets one more try a day later (`retry_loop.py`, `_RELEASE_DEAD`) |
 | `hidden` | owner hides an event (`vera_shared/events/visibility.py`, `events/edit.py`); no worker takes it | unhide → the previous status |
-| `superseded` | legacy semantic dedup (`domain-model.md`); only a label in `dashboard/events_view.py`, no writer found in `services/` or `shared/` | — |
+| `superseded` | memory semantic dedup: `vera_shared/memory/remember.py` (`_insert`) writes a new fact this way when a similar fact exists but could not be updated; `triage_metadata.superseded_by` points to it (`domain-model.md`, `memory-entry.md`). No worker takes it; search and exact dedup skip it (`memory/store.py`, `SKIPPED_STATUSES`) | — |
 
 The comment next to `EventRow.triage_status` in `vera_shared/db/models.py`
 lists only four of them; this table is the full list.

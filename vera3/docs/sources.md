@@ -14,7 +14,8 @@ arrive through the gateway.
 | zalo | `vera3-ingestor-zalo` | `POST /event/zalo` (`ingestor-zalo/delivery.mjs`) |
 | vera_chat | `vera3-bot-telegram` | `POST /event/vera_chat` (`bot_telegram/brain.py`) |
 | voice | — (listener on the laptop) | `POST /v1/voice/session` |
-| dot, claude_chat | — | `POST /event/<source>` |
+| dot | — | `POST /event/dot` |
+| claude_chat | — (sync on the laptop) | `POST /v1/claude/session`: one event per session, a resend with more turns updates it (`claude-ingestor.md`) |
 | vera_memory, claude | — | only `POST /v1/memory/remember`; `/event/…` refuses them |
 
 ## Ядро ингестора — `vera_shared.ingest`
@@ -39,7 +40,9 @@ arrive through the gateway.
 **Python-ингесторы записывают событие через ядро, а не через шлюз.**
 `gateway /event/<source>` остаётся для вебхуков, записей бота (`vera_chat`),
 Node-ингесторов WhatsApp и Zalo (у них нет доступа к базе) и внешних
-отправителей (`dot`, `claude_chat`); telegram, gmail и slack пишут
+отправителей (`dot`). Сессии Claude Code (`claude_chat`) идут не сюда, а в
+`POST /v1/claude/session`: на сессию одно событие, и повтор с новыми репликами
+его обновляет, а не пропускается (`claude-ingestor.md`). telegram, gmail и slack пишут
 `insert_events()`. Раньше каждый носил свою копию дедупа — `SELECT … IN (:ids)`
 плюс `s.add()`, то есть check-then-insert. У gmail это была реальная гонка:
 `scripts/gmail_backfill.py` вставляет тем же способом и ходит параллельно
@@ -608,10 +611,12 @@ FROM sample
 ## claude_chat (транскрипты Claude Code)
 
 - Контейнера нет: `scripts/claude_chat_sync.py` живёт на ноутбуке — файлы
-  `~/.claude/projects/**/*.jsonl` есть только там. Пишет в
-  `POST /event/claude_chat`. Отличается от источника `claude`: тот — факты,
-  которые агент сохраняет через MCP (`/v1/claude/remember`), а этот — сама
-  переписка.
+  `~/.claude/projects/**/*.jsonl` есть только там. Шлёт сессию целиком в
+  `POST /v1/claude/session` (статус — `GET /v1/claude/session/{id}`); шлюз пишет
+  одно событие-выжимку на сессию и при повторе с новыми репликами обновляет его
+  (`claude-ingestor.md`). Отличается от источника `claude`: тот — факты,
+  которые агент сохраняет через MCP (`/v1/memory/remember`, прежнее имя
+  `/v1/claude/remember`), а этот — выжимка переписки.
 - Курсор — смещение в БАЙТАХ по каждому файлу, в `~/.claude/vera_sync_state.json`.
 - Три грабли, все поймано вживую 2026-08-26 (синк не работал ни разу с момента
   появления, 259 событий в мозге были от другого пути):
