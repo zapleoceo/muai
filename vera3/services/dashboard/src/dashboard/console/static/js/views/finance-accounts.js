@@ -102,12 +102,14 @@ export function accountsPanel(report, ctx) {
   const listed = codes.filter(code => currencies[code]);
   const idle = listed.filter(code => !Number(currencies[code].totals.at(-1)) && !funded.some(r => r.source.currency === code));
   const tiles = listed.filter(code => !idle.includes(code)).map(tile);
+  const broken = idle.filter(code => rows.some(r => r.source.currency === code && r.source.error)).length;
   const folded = (name, title, content) => h("details", {class:"fin-coverage", "data-key":"fin-" + name}, h("summary", {}, title), content);
   const now = h("section", {class:"fin-card fin-now", "aria-label":"Текущий баланс"},
     h("header", {class:"fin-panel-header"}, h("h2", {}, "Текущий баланс"), h("small", {}, days.length ? "на " + day(days.at(-1)) : "")),
     h("div", {class:"fin-now-row"}, h("strong", {class:"fin-now-total"}, total == null ? "—" : "≈ " + cents.format(total) + " USD"),
       tiles.length ? h("div", {class:"fin-tiles"}, ...tiles) : null),
-    idle.length ? folded("idle", "Ещё " + count(idle.length, "валюта", "валюты", "валют") + ": ноль или остаток неизвестен",
+    idle.length ? folded("idle", "Ещё " + count(idle.length, "валюта", "валюты", "валют") + ": ноль или остаток неизвестен" +
+      (broken ? " · с ошибкой чтения: " + broken : ""),
       h("div", {class:"fin-tiles"}, ...idle.map(tile))) : null,
     ...(total != null ? ["Все валюты вместе по последнему курсу.", ...totalNotes(usd, days.length - 1, days)] :
       usd?.gaps?.length ? ["Нет курса: " + usd.gaps.map(g => g.currency).join(", ") + ". Остатки по валютам точные."] :

@@ -1,4 +1,5 @@
 """Read-only overview of retained finance data; never calls a bank or posts."""
+from collections import defaultdict
 from datetime import date, timedelta
 from decimal import Decimal
 from hashlib import sha256
@@ -68,6 +69,21 @@ def matches_statement(row: dict, key: str, account: dict, tx: dict) -> bool:
             and Decimal(row["amount"]) == abs(Decimal(tx["amount"])))
 
 
+def owned(row: dict) -> bool:
+    return all(row.get(who) in (None, "self") for who in ("payer", "account_owner"))
+
+
+def verified_by(records: list[dict], key: str, account: dict, tx: dict, own: bool) -> dict | None:
+    """Запись, которая заменяет операцию банка. Своя операция уступает только своей записи: чужая в факт не идёт, и
+    деньги бы пропали. Остальные записи с той же связью — повтор: они видны, но не считаются."""
+    ours = [r for r in records if owned(r) or not own]
+    linked = next((r for r in ours if matches_statement(r, key, account, tx)), None)
+    for row in ours:
+        if linked and row["id"] != linked["id"] and (row.get("repeat") != "monthly" or row["movement_day"] == tx["day"]):
+            row["copy"] = True
+    return linked
+
+
 async def read(before_day: str = "", before_id: str = "", *, limit: int | None = 500, named: bool = False) -> dict:
     """`named`: дописать строкам получателя и разбор из ленты операций и добавить операции, которых нет в журнале."""
     rows = [row for row in await fr.rows(ledger.STORE) if row.get("kind")]
@@ -104,7 +120,10 @@ async def read(before_day: str = "", before_id: str = "", *, limit: int | None =
     registered = {
         key: (personal.is_own(doc), account) for doc in mono_docs for key, account in doc.get("accounts", {}).items()
     }
-    proven = {row["proof"]: row for row in operations if row.get("proof", "").startswith("mono:v1:")}
+    proven = defaultdict(list)
+    for row in sorted(operations, key=lambda r: r["id"]):
+        if row.get("proof", "").startswith("mono:v1:"):
+            proven[row["proof"]].append(row)
     legs = []
     for doc in await st.rows(mono_sync.CACHE):
         key, _, _ = doc["id"].rpartition(":")
@@ -115,8 +134,8 @@ async def read(before_day: str = "", before_id: str = "", *, limit: int | None =
             if tx["day"] > through:
                 continue
             stamp = statement_key(key, native)
-            linked = proven.get("mono:v1:" + stamp)
-            if linked and not tx.get("hold") and matches_statement(linked, stamp, account, tx):
+            records = proven.get("mono:v1:" + stamp, [])
+            if not tx.get("hold") and (linked := verified_by(records, stamp, account, tx, own)):
                 linked.update(statement_verified=True, account_id=account_id("mono", key), account_source="Mono",
                               keys=["mono:" + native])
                 continue
@@ -178,7 +197,8 @@ async def read(before_day: str = "", before_id: str = "", *, limit: int | None =
     decided = await st.rows(same_purchase.STORE)
     same_purchase.show(operations, decided)
     statement_twins.mark(operations, await fx_days.load(), {doc["id"] for doc in decided if doc["same"] is False})
-    chart = balances.timeline(same_purchase.counted(rows, decided), settings, "", bounds=(initial, today + timedelta(days=1)), confirmed=True)
+    copies = {row["id"] for row in operations if row.get("copy") and row.get("repeat") != "monthly"}
+    chart = balances.timeline([row for row in same_purchase.counted(rows, decided) if row["id"] not in copies], settings, "", bounds=(initial, today + timedelta(days=1)), confirmed=True)
     for row in operations:
         row.pop("keys", None)
     for group in chart["currencies"].values():

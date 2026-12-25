@@ -446,6 +446,44 @@ async def test_recorded_link_counts_the_money_once(sqlite_db, monkeypatch, kind)
     assert Decimal((await month())["totals"]["fact"]["in"]["by"]["VND"]) == 18000
 
 
+async def linked_records(sqlite_db, monkeypatch, *records):
+    """Операция банка на 9000 VND за 10 декабря и записи журнала с её `proof`."""
+    amount = -9000 if records[0].get("kind") == "expense" else 9000
+    await bank(sqlite_db, monkeypatch, ("ACME", None, amount, 10), title="Лодка", planned=False)
+    proof = "mono:v1:" + overview.statement_key("k1", "s3")
+    for n, fields in enumerate(records):
+        record = ledger.Record(**{**entry(day="2026-12-10", payer="self", account_owner="self"), "title": "ACME", "amount": "9000",
+                                  "currency": "VND", "account": "Карта", **fields})
+        await st.edit(ledger.STORE, f"note-{n}", 0, {**record.clean(), "source": "Fixture", "proof": proof})
+    data = await month()
+    side = "out" if amount < 0 else "in"
+    return {c: Decimal(v) for c, v in data["totals"]["fact"][side]["by"].items()}, data["rows"]
+
+
+@pytest.mark.parametrize("fields", [
+    {"kind": "receivable", "settled": "2026-12-10", "payer": "other"},
+    {"kind": "receivable", "settled": "2026-12-10", "account_owner": "other"},
+    {"kind": "expense", "payer": "other"}, {"kind": "expense", "account_owner": "unknown"}])
+async def test_linked_record_of_someone_else_does_not_hide_own_payment(sqlite_db, monkeypatch, fields):
+    fact, rows = await linked_records(sqlite_db, monkeypatch, fields)
+    assert fact == {"VND": 9000}
+    assert [r["origin"] for r in rows if r["state"] == "fact"] == ["statement"] and len(rows) == 2
+
+
+@pytest.mark.parametrize("fields", [{"kind": "income"}, {"kind": "expense"}, {"kind": "receivable", "settled": "2026-12-10"}])
+async def test_two_records_with_one_link_count_the_money_once(sqlite_db, monkeypatch, fields):
+    fact, rows = await linked_records(sqlite_db, monkeypatch, fields, fields)
+    assert fact == {"VND": 9000}
+    assert {r["id"]: (r["state"], r.get("copy")) for r in rows} == {"note-0": ("fact", None), "note-1": ("other", True)}
+    assert not any("twin" in r for r in rows)
+
+
+async def test_foreign_record_with_the_same_link_changes_nothing(sqlite_db, monkeypatch):
+    own = {"kind": "income"}
+    fact, rows = await linked_records(sqlite_db, monkeypatch, {**own, "payer": "other"}, own)
+    assert fact == {"VND": 9000} and [r["id"] for r in rows if r["state"] == "fact"] == ["note-1"]
+
+
 async def test_unknown_rate_keeps_the_exact_sum(sqlite_db):
     await journal("spent", kind="expense", currency="VND", amount="50000")
     day = on(await month(), "2026-12-10")

@@ -46,7 +46,7 @@ def letter(row: Row) -> bool:
 def live(row: Row) -> bool:
     """Деньги владельца, которые уже двинулись: только такие строки бывают парой."""
     return (row.get("origin") in (None, "ledger", "statement") and row.get("kind") in (*IN, *OUT) and bool(day_of(row))
-            and row.get("status") in (None, "bank") and not row.get("archived") and not row.get("reopened")
+            and row.get("status") in (None, "bank") and not row.get("archived") and not row.get("reopened") and not row.get("copy")
             and not row.get("outside_owner") and all(row.get(who) in (None, "self") for who in ("payer", "account_owner")))
 
 
@@ -122,4 +122,4 @@ def show(operations: list[Row], docs: list[Row]) -> None:
 
 def silent(row: Row) -> bool:
     """Эти деньги уже в сумме связанной строки."""
-    return "pair" in row and not row["pair"]["counted"]
+    return bool(row.get("copy")) or "pair" in row and not row["pair"]["counted"]
