@@ -8,7 +8,7 @@ import httpx
 import pytest
 from dashboard.console.inbox import jobs, rapid, worker
 from dashboard.console.studio_team import state
-from server_dispatcher import live
+from server_dispatcher import accounting, delivery_loop, live
 from server_dispatcher.context_client import ContextResult
 from server_dispatcher.decide import decide
 from server_dispatcher.queue_client import QueueClient, broker_http
@@ -30,7 +30,7 @@ from vera_shared.office.task_intake import route_for
 @pytest.fixture
 def owner_control(monkeypatch):
     monkeypatch.setattr(live_dispatcher, "read_control", AsyncMock(return_value={}))
-    monkeypatch.setattr(live.server, "run_one", AsyncMock(return_value=False))
+    monkeypatch.setattr(delivery_loop.server, "run_one", AsyncMock(return_value=False))
 
 
 @pytest.mark.parametrize("mode,status,age,active", [
@@ -94,7 +94,7 @@ async def test_d1_pass_uses_the_leased_job_and_reports_actual_result(
     answer.usage.update({"job_id": 321, "tokens_in": 76})
     queue = FakeQueue(answer)
     capture = AsyncMock()
-    monkeypatch.setattr(live, "save_receipt", capture)
+    monkeypatch.setattr(accounting, "save_receipt", capture)
 
     async def put(kind, key, body):
         if body.get("last_item_id") == 7:
@@ -116,7 +116,7 @@ async def test_d1_pass_uses_the_leased_job_and_reports_actual_result(
     async with asyncio.timeout(5):
         await live.run_live(ports(queue, Clock(T0)), stop, pulse_file)
     reserve.assert_awaited_with(jobs.INPUT)
-    live.server.run_one.assert_awaited_with(jobs.DELIVERY, server_dispatcher=True)
+    delivery_loop.server.run_one.assert_awaited_with(jobs.DELIVERY, server_dispatcher=True)
     assert queue.calls[0][2] == "d1-live-test-7"
     capture.assert_awaited_once_with("server-dispatcher", 321, answer.usage, agent="D1", item=7, task_id="test-card")
     payload = next(call.args[2] for call in writes.await_args_list if call.args[2].get("last_item_id") == 7)
@@ -177,7 +177,7 @@ async def test_route_preflight_refusal_never_reserves_a_live_job(owner_control, 
     async with asyncio.timeout(5):
         await live.run_live(ports(queue, Clock(T0)), stop, tmp_path / "pulse")
     reserve.assert_not_awaited()
-    live.server.run_one.assert_not_awaited()
+    delivery_loop.server.run_one.assert_not_awaited()
     assert not queue.calls
 
 

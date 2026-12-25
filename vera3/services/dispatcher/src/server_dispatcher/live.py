@@ -8,17 +8,18 @@ from contextlib import suppress
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from dashboard.console.inbox import dispatch, jobs, rapid, server
+from dashboard.console.inbox import dispatch, jobs, rapid
 from dashboard.console.inbox.handover import JIRA_ONLY, PRIVATE
 from dashboard.console.inbox.policy import Row
 from dashboard.console.studio_team import state as studio
 from vera_shared.inbox import live_dispatcher, repo
 from vera_shared.inbox.policy import QUESTION, load_policy, resolve_project
 from vera_shared.inbox.project_rules import inbox_project_key
-from vera_shared.llm.usage_receipts import save_receipt
 from vera_shared.timeutil import utc_naive_now
 
+from server_dispatcher.accounting import outcome_of, record_usage
 from server_dispatcher.decide import Decision, Ports, decide
+from server_dispatcher.delivery_loop import start_deliveries
 from server_dispatcher.shadow import PARALLEL
 from server_dispatcher.trace import SLA_MS
 
@@ -203,11 +204,7 @@ async def _handle(ports: Ports, ticket: Row) -> tuple[rapid.DispatcherReceipt | 
         return None, utc_naive_now(), type(exc).__name__
     completed = utc_naive_now()
     if receipt and usage:
-        await asyncio.gather(*(
-            save_receipt("server-dispatcher", entry["job_id"], entry, agent="D1",
-                         item=receipt.item_id, task_id=receipt.task_id)
-            for entry in usage
-        ))
+        await record_usage(receipt, usage)
     return receipt, completed, fault
 
 
@@ -235,6 +232,8 @@ async def run_live(ports: Ports, stop: asyncio.Event, heartbeat: Path) -> None:
     route_fault: str | None = None
     waiting_stop = asyncio.create_task(stop.wait())
     processing: set[asyncio.Task] = set()
+    delivering = asyncio.Event()
+    deliveries = start_deliveries(delivering)
     try:
         with suppress(Exception):
             last_result, last_item_id = _last_done(await studio.find(live_dispatcher.KIND, live_dispatcher.KEY))
@@ -243,7 +242,7 @@ async def run_live(ports: Ports, stop: asyncio.Event, heartbeat: Path) -> None:
             finished = {job for job in processing if job.done()}
             processing.difference_update(finished)
             for job in finished:
-                receipt, completed_at, failure = job.result()
+                receipt, completed_at, failure = outcome_of(job)
                 if failure:
                     fault, checked_at = failure, None
                 elif receipt and (last_result is None or completed_at >= last_result):
@@ -271,6 +270,10 @@ async def run_live(ports: Ports, stop: asyncio.Event, heartbeat: Path) -> None:
                         job.cancel()
                     await asyncio.gather(*processing, return_exceptions=True)
                     processing.clear()
+                if route_fault:
+                    delivering.clear()
+                else:
+                    delivering.set()
                 fault = fault or route_fault
                 if not fault:
                     for _ in range(PARALLEL - len(processing)):
@@ -280,8 +283,6 @@ async def run_live(ports: Ports, stop: asyncio.Event, heartbeat: Path) -> None:
                         if not ticket:
                             break
                         processing.add(asyncio.create_task(_handle(ports, ticket)))
-                    if not stop.is_set():
-                        await server.run_one(jobs.DELIVERY, server_dispatcher=True)
 
                 now = utc_naive_now()
                 if fault != previous_fault or last_pulse is None or now - last_pulse >= PULSE_INTERVAL:
@@ -299,8 +300,8 @@ async def run_live(ports: Ports, stop: asyncio.Event, heartbeat: Path) -> None:
                                return_when=asyncio.FIRST_COMPLETED)
     finally:
         waiting_stop.cancel()
-        for job in processing:
+        for job in (*processing, *deliveries):
             job.cancel()
-        await asyncio.gather(waiting_stop, *processing, return_exceptions=True)
+        await asyncio.gather(waiting_stop, *processing, *deliveries, return_exceptions=True)
         with suppress(Exception):
             await _pulse(ports, last_result, last_item_id, room_status, "stopped")
