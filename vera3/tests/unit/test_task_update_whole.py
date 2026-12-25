@@ -1,15 +1,20 @@
 """task_update is one transaction: a refused step leaves nothing, and the answer names the step."""
 from __future__ import annotations
 
+from datetime import timedelta
+
 import pytest
 from sqlalchemy import select, update
 from test_session_runs import USED, receipts
 from test_short_tools import CARD, office  # noqa: F401
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
-from vera_shared.room import session_runs, task_lifecycle, task_progress, task_wait
+from vera_shared.room import session_runs, task_change, task_lifecycle, task_progress, task_wait, tasks
 from vera_shared.room.ci_wait import CiCheck
-from vera_shared.room.task_errors import TaskBusy
+from vera_shared.room.task_errors import StaleLease, TaskBusy
+from vera_shared.room.transitions import HOLDER
+from vera_shared.timeutil import utc_naive_now
+from vera_shared.voice_help.return_card import return_to_agents
 
 pytestmark = pytest.mark.asyncio
 ALL = {"run": "start", "priority": 0, "next_action": "Ship it", "extend_seconds": 7200, "progress": "Half",
@@ -129,3 +134,24 @@ async def test_a_quota_wait_reports_and_returns_the_card(office):  # noqa: F811
                             wait_reason="executor_quota")
         assert back["status"] == "open" and "возвращена в очередь" in back["wait_hint"]
     assert (await kinds())[-2:] == ["progress", "released"]
+
+
+async def test_a_returned_voice_request_goes_through_the_whole_change(sqlite_db):
+    old = utc_naive_now() - timedelta(days=2)
+    async with get_session() as db:
+        db.add(RoomTaskRow(room="main", task_id="help-1", title="Request", project="muai", created_by="claude",
+                           owner="codex", status="in_progress", fencing_token=1, lease_holder="codex", lease_until=old))
+    assert await return_to_agents("main", "help-1", 7)
+    card = {"room": "main", "task_id": "help-1"}
+    before = await stored()
+    with pytest.raises(StaleLease):
+        await task_change.change(**card, agent="codex", fencing_token=1, progress={"result": "late"},
+                                 wait={"until_seconds": 600, "reason": "executor_quota"})
+    now_card, log = await stored()
+    assert now_card == before[0] and "progress" not in await kinds() and len(log) >= len(before[1])
+    held = await tasks.claim(**card, agent="claude", lease_seconds=600)
+    done = await task_change.change(**card, agent="claude", fencing_token=held["fencing_token"],
+                                    progress={"result": "Half"}, wait={"until_seconds": 600, "reason": "executor_quota"})
+    assert done.task["status"] == "open" and (await kinds())[-2:] == ["progress", "released"]
+    row, _ = await stored()
+    assert {name: row[name] for name in HOLDER} == dict.fromkeys(HOLDER)

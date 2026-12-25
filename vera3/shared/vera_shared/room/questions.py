@@ -134,9 +134,9 @@ async def ask(*, room: str, task_id: str, agent: str, fencing_token: int, questi
         await record_event(s, room=room, task_id=task_id, kind="question", agent=agent,
                            session=row.holder_session, account=row.holder_account,
                            fencing_token=fencing_token, text=shown,
-                            data={"qid": q.qid, "refs": clean_refs, **({"matter": matter} if matter else {}),
-                                  **({"instance_id": row.holder_instance, "epoch": row.holder_epoch}
-                                     if row.holder_instance else {})})
+                           data={"qid": q.qid, "refs": clean_refs, **({"matter": matter} if matter else {}),
+                                 **({"instance_id": row.holder_instance, "epoch": row.holder_epoch}
+                                    if row.holder_instance else {})})
         await add_message(s, room=room, message_id=question_message_id(q.qid),
                           from_agent=agent, task_id=task_id, status="question",
                           body=f"[вопрос #{q.qid} по {task_id}] {shown}")
