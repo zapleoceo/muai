@@ -266,6 +266,15 @@ down every cycle and resets at the bottom, picking up old gaps slowly. Up to
 (`embeddings.py`, the same upsert path as triage, chunks included), skipping
 `SKIP_EMBED_SOURCES` and contentless bodies. `reembed_once()` does nothing
 while the `embed` circuit (including the broker-outage breaker) is open.
+With several replicas each pass (`run_reembed_cycle()`) runs under the session advisory
+lock `REEMBED_LOCK_KEY` (`vera_shared.db.advisory.try_advisory_lock`), a busy replica's
+neighbour skips it, so one text is not paid for twice. The tail cursor lives in
+`app_control` (`reembed_cursor`), and the next pass of any replica goes on from it, also after a restart.
+The lock keeps one connection for the pass, the call of the model included: a session lock
+lives as long as its connection, which is what frees it at once when the holder dies. A lease
+row would not need the connection, but would need renewals and would free the work only by
+time. The connection is in AUTOCOMMIT: no open transaction and no snapshot. If only the connection
+breaks, another replica may start while the old pass is finishing its last call.
 
 **Stale-worker fencing (2026-07-17)**: `_claim_batch()` returns
 `triage_started_at` and every final UPDATE in `process_pending()`
