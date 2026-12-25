@@ -21,7 +21,7 @@ import asyncio
 import logging
 
 from sqlalchemy import text
-from vera_shared.db.engine import get_session, init_engine
+from vera_shared.db.engine import allow_longer, get_session, init_engine
 from vera_shared.db.vectors import embedding_upsert
 from vera_shared.llm.client import embed
 
@@ -29,11 +29,14 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(mess
 log = logging.getLogger("reembed-voyage4")
 
 BATCH_SIZE = 32
+#: Проход по тексту всех событий, дольше общего срока запроса.
+SCAN_S = 300
 MAX_CHARS = 8000  # matches triage_one's content_text truncation
 
 
 async def _fetch_batch(after_id: int) -> list[tuple[int, str]]:
     async with get_session() as s:
+        await allow_longer(s, statement_s=SCAN_S)
         rows = (await s.execute(text("""
             SELECT e.id, e.content_text
             FROM events e

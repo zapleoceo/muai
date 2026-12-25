@@ -1,15 +1,23 @@
 """Фоновый цикл сторожа задач: раз в минуту, из lifespan дашборда.
 
-Сторож карточек (`office.janitor`) идёт в этом же цикле, но раз в JANITOR_EVERY:
-он спрашивает публичный GitHub, а у того без токена 60 запросов в час.
+Шаги надзора — один список `steps()`: имя, функция, срок, период (каждый какой проход).
+Каждый шаг идёт под `asyncio.timeout(срок)` в `run_step`: сбой или истечение срока
+пишется в журнал с именем шага и длительностью и не останавливает остальные шаги и
+следующий проход. CancelledError (остановка дашборда) не глотается.
+
+Сторож карточек (`office.janitor`) — раз в JANITOR_EVERY проходов: он спрашивает
+публичный GitHub, а у того без токена 60 запросов в час.
 Приём входящих (`office.mail_intake`, за `OFFICE_MAIL_INTAKE=on`) — каждый проход: писем мало.
-Срок хранения клипов голосовых просьб — тут же, раз в CLIP_RETENTION_EVERY
-(час): дашборд и так держит этот цикл на проде, а клипы — его же страница."""
+Срок хранения клипов голосовых просьб — раз в CLIP_RETENTION_EVERY (час): дашборд и так
+держит этот цикл на проде, а клипы — его же страница."""
 from __future__ import annotations
 
 import asyncio
 import logging
+import time
+from collections.abc import Awaitable, Callable
 from contextlib import suppress
+from dataclasses import dataclass
 
 from vera_shared.office.janitor.service import run_once as janitor_once
 from vera_shared.office.mail_intake.ci_service import run_once as mail_intake_once
@@ -30,81 +38,92 @@ JANITOR_EVERY = 15  # проходов сторожа задач
 CLIP_RETENTION_EVERY = 60
 
 
+@dataclass(frozen=True)
+class WatchdogStep:
+    """Шаг надзора: `call` идёт не дольше `timeout_s`, раз в `every` проходов (с нулевого)."""
+    name: str
+    call: Callable[[], Awaitable[object]]
+    timeout_s: float
+    every: int = 1
+
+
+async def _mail_intake() -> None:
+    await mail_intake_once(on_bound=after_ci)
+    await ask_later()
+
+
+def steps(janitor_every: int = JANITOR_EVERY,
+          clip_retention_every: int = CLIP_RETENTION_EVERY) -> list[WatchdogStep]:
+    """Порядок — порядок прохода. Функции берутся по имени модуля в момент вызова
+    (lambda), чтобы подмена в тестах и перезагрузка модуля работали как раньше."""
+    return [
+        WatchdogStep("pm_presence", lambda: check_presence(), 20),
+        WatchdogStep("room_watchdog", lambda: run_once(), 60),
+        WatchdogStep("absent_responsible", lambda: replace_absent(), 20),
+        WatchdogStep("blocked_dispatch", lambda: dispatch_blocked(), 30),
+        WatchdogStep("office_reconcile", lambda: reconcile_office(), 60),
+        WatchdogStep("janitor", lambda: janitor_once(), 120, janitor_every),
+        WatchdogStep("mail_intake", lambda: _mail_intake(), 90),
+        WatchdogStep("forget_sessions", lambda: forget_step(), 30),
+        WatchdogStep("clip_retention", lambda: purge_expired_clips(), 60, clip_retention_every),
+    ]
+
+
+async def run_step(step: WatchdogStep) -> bool:
+    """True — шаг прошёл. Сбой и истечение срока — в журнал с именем и длительностью."""
+    started = time.monotonic()
+    try:
+        async with asyncio.timeout(step.timeout_s) as deadline:
+            await step.call()
+    except TimeoutError:
+        if not deadline.expired():
+            log.exception("watchdog step %s failed after %.1fs", step.name,
+                          time.monotonic() - started)
+            return False
+        log.error("watchdog step %s timed out after %.1fs (limit %ss)", step.name,
+                  time.monotonic() - started, step.timeout_s)
+        return False
+    except Exception:  # CancelledError — BaseException, уходит наверх
+        log.exception("watchdog step %s failed after %.1fs", step.name,
+                      time.monotonic() - started)
+        return False
+    return True
+
+
+def _step(name: str) -> WatchdogStep:
+    return next(s for s in steps() if s.name == name)
+
+
 async def watchdog_loop(interval_s: float = INTERVAL_S,
                         janitor_every: int = JANITOR_EVERY,
                         clip_retention_every: int = CLIP_RETENTION_EVERY) -> None:
     tick = 0
+    plan = steps(janitor_every, clip_retention_every)
     while True:
-        try:
-            await check_presence()
-        except Exception:
-            log.exception("PM presence check failed")
-        try:
-            await run_once()
-        except asyncio.CancelledError:
-            raise
-        except Exception:
-            log.exception("watchdog pass crashed")
-        try:
-            await replace_absent()
-        except Exception:
-            log.exception("absent responsible pass failed")
-        try:
-            await dispatch_blocked()
-        except Exception:
-            log.exception("blocked task dispatch failed")
-        try:
-            await reconcile_office()
-        except Exception:
-            log.exception("Office PM reconciliation failed")
-        if tick % janitor_every == 0:
-            await janitor_pass()
-        await mail_intake_pass()
-        await forget_pass()
-        if tick % clip_retention_every == 0:
-            await clip_retention_pass()
+        for step in plan:
+            if tick % step.every == 0:
+                await run_step(step)
         tick += 1
         await asyncio.sleep(interval_s)
 
 
 async def janitor_pass() -> None:
     """Сбой сторожа карточек не останавливает сторожа задач."""
-    try:
-        await janitor_once()
-    except asyncio.CancelledError:
-        raise
-    except Exception:
-        log.exception("janitor pass crashed")
+    await run_step(_step("janitor"))
 
 
 async def mail_intake_pass() -> None:
     """Сбой приёма входящих не останавливает сторожа: курсор стоит, письмо разберётся позже."""
-    try:
-        await mail_intake_once(on_bound=after_ci)
-        await ask_later()
-    except asyncio.CancelledError:
-        raise
-    except Exception:
-        log.exception("office mail intake pass crashed")
+    await run_step(_step("mail_intake"))
 
 
 async def clip_retention_pass() -> None:
-    try:
-        await purge_expired_clips()
-    except asyncio.CancelledError:
-        raise
-    except Exception:
-        log.exception("voice clip retention pass crashed")
+    await run_step(_step("clip_retention"))
 
 
 async def forget_pass() -> None:
     """Давно молчащие исполнители удаляются, их карточки возвращаются в очередь (OFFICE_FORGET_SESSIONS)."""
-    try:
-        await forget_step()
-    except asyncio.CancelledError:
-        raise
-    except Exception:
-        log.exception("forgetting silent sessions crashed")
+    await run_step(_step("forget_sessions"))
 
 
 def start_watchdog() -> asyncio.Task[None]:

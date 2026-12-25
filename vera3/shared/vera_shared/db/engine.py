@@ -2,10 +2,14 @@
 from __future__ import annotations
 
 import os
+import sys
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from pathlib import PurePath
 
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import (
+    AsyncConnection,
     AsyncEngine,
     AsyncSession,
     async_sessionmaker,
@@ -20,6 +24,20 @@ class Base(DeclarativeBase):
 
 _engine: AsyncEngine | None = None
 AsyncSessionLocal: async_sessionmaker[AsyncSession] | None = None
+
+#: Умолчания сроков Postgres, секунды. 0 — без срока (так ведёт себя Postgres).
+STATEMENT_TIMEOUT_S = 30.0
+LOCK_TIMEOUT_S = 10.0
+IDLE_IN_TRANSACTION_TIMEOUT_S = 60.0
+
+_LIMITS_SQL = text(
+    "SELECT set_config('statement_timeout',"
+    " COALESCE(CAST(:statement AS text), current_setting('statement_timeout')), true),"
+    " set_config('lock_timeout',"
+    " COALESCE(CAST(:lock AS text), current_setting('lock_timeout')), true),"
+    " set_config('idle_in_transaction_session_timeout',"
+    " COALESCE(CAST(:idle AS text), current_setting('idle_in_transaction_session_timeout')),"
+    " true)")
 
 
 def database_url() -> str:
@@ -57,6 +75,79 @@ def _pool_kwargs() -> dict:
     }
 
 
+def _ms(seconds: float) -> str:
+    return f"{max(0, round(seconds * 1000))}ms"
+
+
+def _env_seconds(name: str, default: float) -> float:
+    raw = os.environ.get(name, "").strip()
+    return float(raw) if raw else default
+
+
+def _process_name() -> str:
+    """`vera3 dashboard.app:app` — видно в pg_stat_activity, чья это сессия.
+
+    Аргументы скриптов не берутся: в них бывают имена людей."""
+    argv = sys.argv or [""]
+    path = PurePath(argv[0])
+    if path.stem == "uvicorn" and len(argv) > 1:
+        return f"vera3 {argv[1]}"
+    return f"vera3 {path.parent.name if path.stem == '__main__' else path.stem or 'python'}"
+
+
+def _server_settings() -> dict[str, str]:
+    """Сроки каждого соединения Postgres (asyncpg server_settings) — из env.
+
+    Без них один зависший запрос или забытая открытая транзакция держат соединение
+    пула и замки бесконечно. Кому законно нужно дольше — `allow_longer` в той же
+    транзакции. 0 в env снимает срок. Только для asyncpg: SQLite тестов не трогаем.
+    """
+    name = os.environ.get("DB_APPLICATION_NAME") or _process_name()
+    return {
+        "application_name": name[:63],
+        "statement_timeout": _ms(_env_seconds("DB_STATEMENT_TIMEOUT_S", STATEMENT_TIMEOUT_S)),
+        "lock_timeout": _ms(_env_seconds("DB_LOCK_TIMEOUT_S", LOCK_TIMEOUT_S)),
+        "idle_in_transaction_session_timeout": _ms(
+            _env_seconds("DB_IDLE_IN_TRANSACTION_TIMEOUT_S", IDLE_IN_TRANSACTION_TIMEOUT_S)),
+    }
+
+
+def _connect_args(url: str) -> dict[str, dict[str, str]]:
+    if not url.startswith("postgresql+asyncpg"):
+        return {}
+    return {"server_settings": _server_settings()}
+
+
+def _statement_with_wait(lock_s: float) -> float:
+    """Срок запроса, который сначала ждёт замок до `lock_s`. 0 — без срока."""
+    usual = _env_seconds("DB_STATEMENT_TIMEOUT_S", STATEMENT_TIMEOUT_S)
+    return lock_s + usual if lock_s and usual else 0
+
+
+async def allow_longer(db: AsyncSession | AsyncConnection, *,
+                       statement_s: float | None = None,
+                       lock_s: float | None = None,
+                       idle_s: float | None = None) -> None:
+    """Единственный способ дать транзакции сроки дольше умолчаний: SET LOCAL
+    (`set_config(..., true)`) statement_timeout, lock_timeout и/или
+    idle_in_transaction_session_timeout до конца текущей транзакции.
+    None — оставить как есть, 0 — без срока. lock_timeout действует и на
+    ожидание pg_advisory_xact_lock. Ожидание замка входит в statement_timeout, поэтому
+    `lock_s` без `statement_s` продлевает и его: иначе запрос оборвался бы раньше. На SQLite (и подставках тестов) ничего не делает.
+    """
+    bind = db.bind if isinstance(db, AsyncSession) else db
+    dialect = getattr(getattr(bind, "dialect", None), "name", "")
+    if dialect != "postgresql" or (statement_s is None and lock_s is None and idle_s is None):
+        return
+    if lock_s is not None and statement_s is None:
+        statement_s = _statement_with_wait(lock_s)
+    await db.execute(_LIMITS_SQL, {
+        "statement": None if statement_s is None else _ms(statement_s),
+        "lock": None if lock_s is None else _ms(lock_s),
+        "idle": None if idle_s is None else _ms(idle_s),
+    })
+
+
 async def init_engine(url: str | None = None, echo: bool = False) -> AsyncEngine:
     """Lazy инициализация engine. Idempotent."""
     global _engine, AsyncSessionLocal
@@ -67,6 +158,8 @@ async def init_engine(url: str | None = None, echo: bool = False) -> AsyncEngine
     # Pool sizing applies only to real databases, не SQLite.
     if not actual_url.startswith("sqlite"):
         kwargs.update(_pool_kwargs())
+    if connect_args := _connect_args(actual_url):
+        kwargs["connect_args"] = connect_args
     _engine = create_async_engine(actual_url, **kwargs)
     AsyncSessionLocal = async_sessionmaker(
         bind=_engine, expire_on_commit=False, class_=AsyncSession,
