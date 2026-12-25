@@ -370,6 +370,34 @@ REMIND_OTHERS = """
 напомни завтра оплатить долг Олегу
 """.strip().splitlines()
 
+# Напомнить в чат, группу или канал: это прочтут другие люди.
+REMIND_INTO_ROOM = """
+напомни в чат про встречу
+напомни в группу про оплату
+напомните в группу про оплату
+напомни в общий чат завтра про встречу
+напомни завтра в группе про отчёт
+напомни через час в канал про акцию
+напомни в рабочую группу про смену
+напомни про ужин в общем чате
+напомни что завтра встреча в чате
+напомни в беседу про субботник
+напомни в телеграм-группу про смену
+""".strip().splitlines()
+
+# Чат, группа или канал здесь тема или дело самого владельца.
+REMIND_ME_ABOUT_ROOM = """
+напомни мне про чат с Тимуром
+напомни проверить группу
+напомни мне проверить группу
+напомни завтра проверить канал
+напомни мне вечером почитать чат
+напомни мне вечером написать в общий чат
+напомни мне про новый канал
+напомни завтра про беседу с Тимуром
+напомни через час заглянуть в группу
+""".strip().splitlines()
+
 HARMLESS = """
 найди письмо от Ани
 напиши мне список дел
@@ -457,6 +485,16 @@ def test_reading_and_personal_notes_pass_without_a_question(text):
     assert irreversible_request(text) is False
 
 
+@pytest.mark.parametrize("text", REMIND_INTO_ROOM)
+def test_a_reminder_into_a_chat_or_group_is_asked_about(text):
+    assert irreversible_request(text) is True
+
+
+@pytest.mark.parametrize("text", REMIND_ME_ABOUT_ROOM)
+def test_a_reminder_about_a_chat_or_group_stays_personal(text):
+    assert irreversible_request(text) is False
+
+
 @pytest.mark.parametrize("uncertain", [False, True])
 def test_worker_sees_low_confidence(uncertain):
     low = help_texts("найди чек", uncertain=uncertain, doubts="", confidence=0.6)
@@ -478,7 +516,8 @@ def allowed(before: str, word: str) -> str:
     start, low = before.casefold(), word.casefold()
     if low in TO_DO and start in ("что", "сколько", "во сколько", "посмотри, что"):
         return "вопрос о том, как сделать: «что купить», «сколько платить»"
-    if low in TO_DO and start in ("напомни мне", "напомни мне завтра", "напомни завтра", "напомни через", "напомни через час"):
+    if low in TO_DO and start in ("напомни", "напомни мне", "напомни мне завтра", "напомни завтра", "напомни через",
+                                  "напомни через час"):
         return "дело, о котором напомнить владельцу: «напомни завтра оплатить»"
     if low not in ACTIONS:
         return ""

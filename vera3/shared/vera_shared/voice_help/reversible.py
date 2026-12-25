@@ -43,7 +43,7 @@ _TELL = re.compile(
     r"|переведи(?:те)? (?:мне )?(?:(?:этот|эту|это|текст|фразу|слово|статью|абзац) ){1,2}на \w+(?:ский|цкий)$)")
 #: Запись для себя: содержание записи — не приказ.
 _MEMO = re.compile(
-    rf"{_LEAD}(?:напомни(?:те)? (?:мне\b|про |о |об |что |завтра |через |в )"
+    rf"{_LEAD}(?:напомни(?:те)? (?:мне\b|про |о |об |что |завтра |через |в |(?=[а-яё-]+(?:ть|ти|чь)(?:ся)?\b))"
     rf"|(?:запиши|запомни)(?:те)? (?:{_SELF} )?(?:\w+(?:ую|юю) )?(?:идею|мысль|заметку|что|в заметки)\b"
     rf"|добавь(?:те)? (?:{_SELF} )?в (?:мой )?(?:список (?:покупок|дел|задач)|заметки)\b)")
 _SPLIT = re.compile(r"[,.;:!?\n—–]+|\s(?:и|а|но|или|потом|затем|после чего|plus|and)\s")
@@ -57,6 +57,13 @@ _INTO = re.compile(r"\b(?:в|на) (?:общий |рабочий )?(?:чат|г�
 _GIVEN = re.compile(r"(?:клиент|сотрудник|поставщик|стоматолог|врач|мастер|гост|работник|собак|кот"
                     r"|конкурент|банк|магазин|отел|ресторан|склад|школ|аптек|кухн|гостиниц|веранд)(?:у|ю|е|ам|ям)")
 _DATIVE = re.compile(r"[А-ЯЁ][а-яё]+(?:е|у|ю|ии|ому)")
+#: Место, где запись прочтут другие: «в чат», «в общей группе», «на канал». «Про чат» — тема, не место.
+_ROOM = re.compile(r"(?:[a-zа-яё]+-)?(?:чат|чатик|групп|канал|бесед|конф)(?:а|у|е|ы|ой|ом|ам|ах|ами)?")
+#: Комната в дательном падеже без предлога — адресат: «напомни завтра группе».
+_ROOM_GIVEN = re.compile(r"(?:[a-zа-яё]+-)?(?:(?:чат|чатик|канал)(?:у|ам)|(?:групп|бесед|конф)(?:е|ам))")
+#: Между «в» и комнатой: «в общий чат», «в нашу группу».
+_ROOM_KIND = re.compile(r"(?:эт|наш|ваш|мо|тво|сво)[а-яё]*|[а-яё]+(?:ий|ый|ой|ая|яя|ую|юю|ом|ем|ое|ее|ей)")
+_INTO_PLACE = frozenset(("в", "во", "на"))
 
 #: Действие, названное существительным. Безобидно, только когда о нём спрашивают.
 _ACTION = re.compile(r"(?:деплой|рестарт|перезапуск|откат|заказы?|бронь|переводы?|возврат|запуск"
@@ -143,22 +150,29 @@ def _addressee(word: str, before: str) -> bool:
     low = word.casefold()
     if before in _GOVERNS or low in ("мне", "там", "сам", "все", "кому", "чему") or (low[-1] in "ую" and before[-2:] in ("ую", "юю")):
         return False
-    if low in ("всем", "нам", "вам", "им", "ей", "тебе", "ему", "каждому") or _GIVEN.fullmatch(low) or re.fullmatch(r"[а-яё]+[ая]м", low):
+    if (low in ("всем", "нам", "вам", "им", "ей", "тебе", "ему", "каждому") or _GIVEN.fullmatch(low) or _ROOM_GIVEN.fullmatch(low)
+            or re.fullmatch(r"[а-яё]+[ая]м", low)):
         return True
-    return not _known(low) and not _KIND.fullmatch(low) and bool(re.fullmatch(r"[а-яё]+(?:у|ю|е|ии)", low))
+    return (not _known(low) and not _KIND.fullmatch(low) and not _ROOM.fullmatch(low)
+            and bool(re.fullmatch(r"[а-яё]+(?:у|ю|е|ии)", low)))
 
 
 def _note(raw: str, *, reminder: bool, before: str, mine: bool) -> bool:
     """Содержание записи для себя: незнакомое слово допустимо, похожее на приказ нет.
 
     `mine` — «напомни мне»: только тогда адресат после дела относится к делу («позвонить маме»).
-    В напоминании есть одно дело неопределённой формой, если до него сказано только когда: «завтра оплатить хостинг»."""
-    timely, doing = before not in _THEME, False
+    В напоминании есть одно дело неопределённой формой, если до него сказано только когда: «завтра оплатить хостинг».
+    Запись «в чат» или «в группу» до этого дела прочтут другие: это сообщение им, а не заметка для себя.
+    После дела комната относится к делу владельца: «напомни мне написать в чат»."""
+    timely, doing, place = before not in _THEME, False, before in _INTO_PLACE
     for word in re.findall(r"[\w-]+", raw):
         low = word.casefold()
         mine = mine or low == "мне"
         if reminder and not (mine and doing) and _addressee(word, before):
             return False
+        if place and not doing and _ROOM.fullmatch(low):
+            return False
+        place = low in _INTO_PLACE or (place and bool(_ROOM_KIND.fullmatch(low)))
         if _doing(low):
             if not reminder or doing or not timely:
                 return False
@@ -178,7 +192,8 @@ def _detail(low: str, kind: str) -> bool:
     words = low.split()
     return bool(kind) and len(words) <= 3 and all(
         TOPIC.fullmatch(word) or TIME.fullmatch(word) or _KIND.fullmatch(word) or word in ("сегодня", "завтра", "вчера", "за", "на", "по")
-        or (kind == "memo" and _thing(word) and not _addressee(word, "")) for word in words)
+        or (kind == "memo" and _thing(word) and not _addressee(word, "")) for word in words) and not (
+        kind == "memo" and any(before in _INTO_PLACE and _ROOM.fullmatch(word) for before, word in zip(words, words[1:])))
 
 
 def irreversible_request(instruction: str) -> bool:
