@@ -8,8 +8,10 @@ import vera_shared.db.engine as engine_mod
 from dashboard.console.inbox import feed, repo
 from inbox_feed_kit import (
     MAILBOX,
+    assert_day_without_text,
     page_view,
     previous_reads,
+    reads,
     tricky_day,
     waiting_for_owner,
 )
@@ -153,3 +155,32 @@ async def test_counters_and_undecided_do_not_read_text(sqlite_db):
     # Построчно текст читает только выборка страницы; счётчики суток и «Ждут решения» — без него.
     assert readers and all("LIMIT" in s for s in readers)
     assert page["counts"]["work"] == 1 and page["counts"]["undecided"] == 1
+
+
+async def _day_reads(db, monkeypatch):
+    hour = utc_naive_now() - timedelta(hours=1)
+    await add(db, *(_text(n, "Обычное сообщение", at=hour) for n in range(1, 401)), card("development", "9"))
+    await feed.inbox("", "", "", "")  # прогрев кэшей процесса
+    with reads() as after:
+        await feed.inbox("", "", "", "")
+    with previous_reads(monkeypatch), reads() as before:
+        await feed.inbox("", "", "", "")
+    return after, before
+
+
+async def test_the_day_is_read_without_text(sqlite_db, monkeypatch):
+    after, before = await _day_reads(sqlite_db, monkeypatch)
+    assert_day_without_text(after, before, 400)
+
+
+async def test_the_check_fails_when_the_text_of_the_day_comes_back(sqlite_db, monkeypatch):
+    events = repo.events
+
+    async def with_text(**kw):
+        return await events(**{**kw, "text": True})
+
+    with monkeypatch.context() as patch:
+        patch.setattr(repo, "events", with_text)
+        after, before = await _day_reads(sqlite_db, monkeypatch)
+    with pytest.raises(AssertionError, match="вернулось чтение текста за сутки: 6800"):
+        assert_day_without_text(after, before, 400)
