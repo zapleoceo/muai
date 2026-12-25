@@ -27,6 +27,7 @@ from vera_shared.graph.merge_outside import move_outside_refs
 from vera_shared.graph.merge_pair_roles import drop_pair_roles
 from vera_shared.graph.merge_report import MergeReport, Recorder
 from vera_shared.graph.merge_suppressions import merge_suppressions
+from vera_shared.knowledge.facts_lock import lock_fact_moves
 from vera_shared.timeutil import utc_naive_now
 
 
@@ -64,6 +65,7 @@ async def _load(s: AsyncSession, keep_id: int, drop_ids: list[int]) -> tuple[Ent
 
 async def _merge(s: AsyncSession, keep_id: int, drop_ids: list[int],
                  reason: str) -> MergeReport:
+    await lock_fact_moves(s)
     keep, drops = await _load(s, keep_id, drop_ids)
     report = MergeReport(keep_id=keep_id, drop_ids=list(drop_ids), reason=reason,
                          merged_at=utc_naive_now().isoformat(),

@@ -1,6 +1,6 @@
 /** «Дубли»: пары карточек по одной. «Один человек» объединяет с предпросмотром, «Разные» запоминает отказ. */
 import { api, box, button, fill, form, h, modal, stamp, sub, toast } from "../kit.js";
-import { countsText, finished } from "./vera-merge.js";
+import { finished, movesLine } from "./vera-merge.js";
 
 const KINDS = { suggestion: "Предложение Веры", username: "Одинаковый @username", email: "Одинаковый рабочий email" };
 
@@ -53,7 +53,7 @@ export function dupesView(root) {
       };
       fill(stage,
         box("vera-split", personBox(stay, "останется главной", pair.dossiers[stay.id]), personBox(drop, "вольётся", pair.dossiers[drop.id])),
-        sub(`Переедет: ${countsText(pair.counts)}`),
+        movesLine(pair.counts),
         ...pair.blockers.map((b) => h("p", { class: "error" }, String(b))),
         pair.would_be_refused && h("p", { class: "error", role: "alert" }, "Защита не позволит объединить: нужен ручной разбор."),
         box("toolbar",

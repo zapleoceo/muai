@@ -4,6 +4,7 @@
 обрабатывается в своей транзакции под блокировкой строки; решения — в
 `watchdog_rules.decide`. Сторож ничего не удаляет и не трогает паузу, вопрос
 владельцу, готовые и отменённые задачи (attention их не пропускает в правила).
+Ответ владельца на карточку без живой аренды возвращает её в очередь в любом проекте.
 В проектах OFFICE_SELF_PICKUP вышедший срок освобождает карточку молча, а живая аренда
 без прогресса получает один запрос держателю без эскалации. Из пачки спрашивается одна карточка:
 та, которую сессия ведёт сейчас (`batch_claims.turn`).
@@ -15,14 +16,14 @@ import uuid
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import and_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow, WatchdogStateRow
 from vera_shared.office import batch_claims
 from vera_shared.office.self_pickup import is_self_pickup
-from vera_shared.room.answer_requeue import requeue_answered
+from vera_shared.room.answer_requeue import left_with_answer, requeue_answered
 from vera_shared.room.attention import (
     ANSWERED,
     IN_PROGRESS,
@@ -48,10 +49,10 @@ VOICE_DISPATCHER = "vera"  # свои просроченные карточки 
 CANDIDATE_STATUSES = ("in_progress",)
 
 
-async def _candidates(s: AsyncSession) -> list[tuple[str, str]]:
+async def _candidates(s: AsyncSession, now: datetime) -> list[tuple[str, str]]:
     rows = (await s.execute(select(RoomTaskRow.room, RoomTaskRow.task_id).where(
-        RoomTaskRow.status.in_(CANDIDATE_STATUSES),
-        RoomTaskRow.lease_holder.is_not(None)))).all()
+        or_(and_(RoomTaskRow.status.in_(CANDIDATE_STATUSES), RoomTaskRow.lease_holder.is_not(None)),
+            left_with_answer(now))))).all()
     return [(row[0], row[1]) for row in rows]
 
 
@@ -59,10 +60,11 @@ async def _context(s: AsyncSession, row: RoomTaskRow,
                    ) -> tuple[datetime | None, str | None, bool, dict[str, datetime | None]]:
     ev = RoomTaskEventRow
     base = (ev.room == row.room, ev.task_id == row.task_id, ev.fencing_token == row.fencing_token)
-    taken = (await s.execute(select(ev.at, ev.data).where(
+    taken = (await s.execute(select(ev.at, ev.data, ev.id).where(
         *base, ev.kind.in_(("claimed", "handoff_accept", "rebind"))).order_by(ev.id.desc()).limit(1)
     )).first()
-    expired = (await s.execute(select(ev.id).where(*base, ev.kind == "lease_expired")
+    # a holder that wrote late goes on under the same number, so only an expiry after that counts
+    expired = (await s.execute(select(ev.id).where(*base, ev.kind == "lease_expired", ev.id > (taken.id if taken else 0))
                                .limit(1))).scalar_one_or_none()
     acts = await s.execute(select(ev.at, ev.data).where(*base, ev.kind == "watchdog_action")
                            .order_by(ev.id))
@@ -73,7 +75,7 @@ async def _context(s: AsyncSession, row: RoomTaskRow,
                 notices[mark] = None
             else:
                 notices[mark] = datetime.fromisoformat(data["sent_at"]) if "sent_at" in data else at
-    claimed, data = taken or (None, None)
+    claimed, data = taken[:2] if taken else (None, None)
     return claimed, (data or {}).get(batch_claims.BATCH), expired is not None, notices
 
 
@@ -98,6 +100,15 @@ async def _apply(s: AsyncSession, row: RoomTaskRow, a: Action, now: datetime) ->
             body=f"Сторож: {text} ({row.task_id})", status="request")
 
 
+async def _return_answer(s: AsyncSession, row: RoomTaskRow, att: Attention, now: datetime) -> list[Action]:
+    """Держатель пропал после ответа владельца: ответ уходит следующему исполнителю вместе с карточкой."""
+    if (row.lease_until is not None and row.lease_until > now or att.owner_paused
+            or owner_wait(row) or row.recovery_hold or await attestation_for(s, row.room, row.task_id)
+            or not await requeue_answered(s, row)):
+        return []
+    return [Action("unblocked", att.label_ru)]
+
+
 async def _free_expired(s: AsyncSession, row: RoomTaskRow, att: Attention,
                         now: datetime) -> list[Action]:
     """Самоподбор: срок держателя вышел, и карточка снова свободна. Никого не зовём."""
@@ -105,10 +116,7 @@ async def _free_expired(s: AsyncSession, row: RoomTaskRow, att: Attention,
             or owner_wait(row) or row.recovery_hold or _unconfirmed_voice(row.refs)
             or await under_review(s, row) or await attestation_for(s, row.room, row.task_id)):
         return []
-    if att.state == ANSWERED:  # ответ владельца уходит следующему исполнителю вместе с карточкой
-        if await requeue_answered(s, row):
-            return [Action("unblocked", att.label_ru)]
-    elif att.state != LEASE_EXPIRED:
+    if att.state != LEASE_EXPIRED:
         return []
     freed = Action("lease_expired", f"срок {row.lease_holder} вышел, карточка снова свободна",
                    {"holder": row.lease_holder, "freed": True}, reopen=True)
@@ -120,9 +128,13 @@ async def _free_expired(s: AsyncSession, row: RoomTaskRow, att: Attention,
 async def check_task(room: str, task_id: str, now: datetime) -> list[Action]:
     async with get_session() as s:
         row = await s.get(RoomTaskRow, (room, task_id), with_for_update=True)
-        if row is None or row.status not in CANDIDATE_STATUSES or not row.lease_holder:
+        if row is None or row.status not in (*CANDIDATE_STATUSES, "blocked"):
             return []
         att = (await attention_map(s, [row], now))[(room, task_id)]
+        if att.state == ANSWERED and row.lease_holder != VOICE_DISPATCHER:
+            return await _return_answer(s, row, att, now)
+        if row.status not in CANDIDATE_STATUSES or not row.lease_holder:
+            return []
         own = is_self_pickup(row.project) and row.lease_holder != VOICE_DISPATCHER
         if own and att.state not in (IN_PROGRESS, STALE_PROGRESS):
             return await _free_expired(s, row, att, now)
@@ -164,7 +176,7 @@ async def run_once(now: datetime | None = None) -> dict[str, Any]:
     done: list[tuple[str, str, str]] = []
     try:
         async with get_session() as s:
-            ids = await _candidates(s)
+            ids = await _candidates(s, now)
     except Exception as e:
         log.warning("watchdog: cannot list tasks: %s", e)
         await save_state(f"{type(e).__name__}: {e}"[:500], now)

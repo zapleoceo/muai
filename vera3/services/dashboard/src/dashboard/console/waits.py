@@ -110,17 +110,17 @@ async def _open_dependencies(s: AsyncSession, rows: list[RoomTaskRow]) -> dict[K
 
 
 async def _reviews(s: AsyncSession, rows: list[RoomTaskRow]) -> dict[Key, ReviewPlace]:
-    """Место сданной работы по последней записи ОТК. Запись прошлой аренды к нынешней работе не относится."""
-    tokens = {_key(row): row.fencing_token for row in rows if row.lease_holder}
-    if not tokens:
+    """Место сданной работы по последней записи ОТК. Заключение относится к коду, а не к номеру аренды."""
+    held = {_key(row) for row in rows if row.lease_holder}
+    if not held:
         return {}
     e = RoomTaskEventRow
     last = (select(func.max(e.id))
-            .where(e.room.in_({r for r, _ in tokens}), e.task_id.in_({t for _, t in tokens}), e.kind.in_(QA_KINDS))
+            .where(e.room.in_({r for r, _ in held}), e.task_id.in_({t for _, t in held}), e.kind.in_(QA_KINDS))
             .group_by(e.room, e.task_id))
-    found = await s.execute(select(e.room, e.task_id, e.kind, e.fencing_token).where(e.id.in_(last)))
-    return {(room, task_id): _REVIEW[kind] for room, task_id, kind, token in found
-            if kind in _REVIEW and tokens.get((room, task_id)) == token}
+    found = await s.execute(select(e.room, e.task_id, e.kind).where(e.id.in_(last)))
+    return {(room, task_id): _REVIEW[kind] for room, task_id, kind in found
+            if kind in _REVIEW and (room, task_id) in held}
 
 
 async def _agent_questions(s: AsyncSession, rows: list[RoomTaskRow],

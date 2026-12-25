@@ -65,6 +65,7 @@ def _stub_worker(monkeypatch, calls: list[dict[str, Any]]) -> None:
     monkeypatch.setattr(triage_calls, "chat_async", fake_chat)
     monkeypatch.setattr(triage_calls, "resolve_triage_capability",
                         AsyncMock(return_value="chat:fast"))
+    monkeypatch.setattr(triage_calls, "load_owner_context", AsyncMock(return_value=None))
     monkeypatch.setattr(worker, "is_backfill_paused", AsyncMock(return_value=False))
     monkeypatch.setattr(worker, "reserve_backfill_allowance",
                         AsyncMock(return_value=None))

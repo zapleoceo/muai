@@ -172,6 +172,14 @@ def client_of(ctx: Any) -> str:
 
 
 MEMORY_PATH = "/mcp/memory"
+OAUTH_PATHS = frozenset({
+    "/.well-known/oauth-authorization-server",
+    "/.well-known/oauth-protected-resource/mcp",
+    "/.well-known/oauth-protected-resource/mcp/memory",
+    "/.well-known/oauth-protected-resource/mcp/telegram",
+    "/.well-known/oauth-protected-resource/hub/mcp",
+    "/authorize", "/token", "/register", "/revoke",
+    "/oauth/internal/consent"})
 
 
 class BearerAuthMiddleware:
@@ -203,14 +211,7 @@ class BearerAuthMiddleware:
             with writing_as(SERVICE):
                 await self.app(scope, receive, send)
             return
-        if self.room_oauth is not None and (path in {
-                "/.well-known/oauth-authorization-server",
-                "/.well-known/oauth-protected-resource/mcp",
-                "/.well-known/oauth-protected-resource/mcp/memory",
-                "/.well-known/oauth-protected-resource/mcp/telegram",
-                "/.well-known/oauth-protected-resource/hub/mcp",
-                "/authorize", "/token", "/register", "/revoke",
-                "/oauth/internal/consent"}):
+        if self.room_oauth is not None and path in OAUTH_PATHS:
             from vera_mcp.oauth_discovery import discovery_response
 
             if (response := discovery_response(path)) is not None:
@@ -280,6 +281,7 @@ class BearerAuthMiddleware:
                                headers={"WWW-Authenticate": challenge})(scope, receive, send)
             return
         # No forwarding header can substitute the subject authenticated by the issuer.
+        scope[CLIENT_SCOPE_KEY] = grant.subject  # on the original scope too: the request log reads it there
         await self.app({**scope, "path": "/mcp", "raw_path": b"/mcp",
                         CLIENT_SCOPE_KEY: grant.subject, REALM_SCOPE_KEY: duet.TELEGRAM,
                         DUET_SCOPES_KEY: frozenset(grant.scopes)}, receive, send)
@@ -303,7 +305,7 @@ class BearerAuthMiddleware:
             # The hub names an agent only on tools/call. initialize, notifications/initialized and
             # the catalog's tools/list come without one: they only open a session and list the
             # six tools. A call without an agent is refused in telegram_hub_tools._call.
-            scope = {**scope, CLIENT_SCOPE_KEY: service}
+            scope[CLIENT_SCOPE_KEY] = service
         else:
             if agent not in duet.HUB_AGENTS:
                 await JSONResponse({"error": "forbidden"}, status_code=403)(scope, receive, send)
@@ -313,7 +315,7 @@ class BearerAuthMiddleware:
             if not allowed:
                 await JSONResponse({"error": "forbidden"}, status_code=403)(scope, receive, send)
                 return
-            scope = {**scope, CLIENT_SCOPE_KEY: f"hub/{agent}"}
+            scope[CLIENT_SCOPE_KEY] = f"hub/{agent}"
         await self.app({**scope, "path": "/mcp", "raw_path": b"/mcp",
                         REALM_SCOPE_KEY: duet.HUB_REALM}, receive, send)
 
@@ -335,7 +337,7 @@ class BearerAuthMiddleware:
             # The hub names an agent only on tools/call; initialize and tools/list come without
             # one and only open a session and list the tools. A call without one is refused in
             # google_hub_tools._call.
-            scope = {**scope, CLIENT_SCOPE_KEY: service}
+            scope[CLIENT_SCOPE_KEY] = service
         else:
             if agent not in google_hub.HUB_AGENTS:
                 await JSONResponse({"error": "forbidden"}, status_code=403)(scope, receive, send)
@@ -345,7 +347,7 @@ class BearerAuthMiddleware:
             if not allowed:
                 await JSONResponse({"error": "forbidden"}, status_code=403)(scope, receive, send)
                 return
-            scope = {**scope, CLIENT_SCOPE_KEY: f"hub/{agent}"}
+            scope[CLIENT_SCOPE_KEY] = f"hub/{agent}"
         await self.app({**scope, "path": "/mcp", "raw_path": b"/mcp",
                         REALM_SCOPE_KEY: google_hub.HUB_REALM}, receive, send)
 
@@ -370,7 +372,7 @@ class BearerAuthMiddleware:
             await JSONResponse({"error": "unauthorized"}, status_code=401,
                                headers={"WWW-Authenticate": challenge})(scope, receive, send)
             return
-        scope = {**scope, "path": "/mcp", "raw_path": b"/mcp"}
         scope[CLIENT_SCOPE_KEY] = delegated_client(client, scope.get("headers", []))
+        scope = {**scope, "path": "/mcp", "raw_path": b"/mcp"}
         scope[REALM_SCOPE_KEY] = VERA_REALM
         await self.app(scope, receive, send)

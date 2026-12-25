@@ -34,7 +34,7 @@ def _resolve(owner: Path, ref: str) -> Path | None:
     if ref.startswith(("/", "../")):
         return None
     if owner.suffix == ".html":  # страницы отдаются как /console/, адреса от корня пульта
-        return STATIC.parent / ref
+        return STATIC.parent / ref.removeprefix("__ROOT__")
     return (owner.parent / ref).resolve()
 
 
