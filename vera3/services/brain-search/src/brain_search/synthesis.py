@@ -10,8 +10,8 @@ from vera_shared.db.engine import get_session
 from vera_shared.events.visibility import NOT_HIDDEN_SQL
 from vera_shared.hub.connector_reads import Observation, read_context
 from vera_shared.llm.client import LLMCallFailed, chat_async
-from vera_shared.llm.templates_search import TEMPLATES
 from vera_shared.llm.redact_boundary import MaskedText
+from vera_shared.llm.templates_search import TEMPLATES
 from vera_shared.memory.model import memory_chat
 from vera_shared.redact_view import redact_fields, redact_tree, redact_view
 
