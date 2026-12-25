@@ -158,8 +158,8 @@ source=`monitor` or `vera_memory`.
 ## Encryption key rotation
 
 Changing keys on the server is a separate step and needs the owner's consent. Services below:
-`dashboard`, `ingestor-gmail`, `ingestor-telegram`, `ingestor-slack`, and `finance` and
-`ingestor-instagram` if their profiles are on. "Restart" is `docker compose up -d <services>`.
+`dashboard`, `ingestor-gmail`, `ingestor-telegram`, `ingestor-slack`, and `finance` if its
+profile is on. "Restart" is `docker compose up -d <services>`.
 
 **First storage key.** The release with `enc2` support must already run everywhere.
 

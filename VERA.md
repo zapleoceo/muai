@@ -143,7 +143,7 @@ git push origin master
 Push to `master` runs `.github/workflows/deploy.yml` (the only vera3
 workflow; PRs run it without the deploy job): **docs gate → quality (secret
 scan, ruff `E,F,W,I,B,UP,SIM,C4,RET`, vulture, docs name-sync) → tests
-(per-package coverage floors, diff-cover 75%) → build of all 12 images →
+(per-package coverage floors, diff-cover 75%/60%) → build of all 12 images →
 deploy**. Any failing gate blocks the deploy and notifies the owner.
 
 Manual fallback — `ssh hetzner-root /usr/local/bin/vera3-deploy`. It takes
