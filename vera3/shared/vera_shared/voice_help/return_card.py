@@ -22,6 +22,7 @@ from vera_shared.room.task_events import record_event
 from vera_shared.room.task_lease import _unconfirmed_voice
 from vera_shared.room.task_queue import _deps_done
 from vera_shared.room.tasks import _locked
+from vera_shared.room.transitions import HANDOFF, LEASE, By, return_to_queue
 from vera_shared.timeutil import utc_naive_now
 from vera_shared.voice_help.attest_state import attestation_for
 from vera_shared.voice_help.policy import AGENT, ESCALATE_TO
@@ -65,10 +66,8 @@ async def return_to_agents(room: str, task_id: str, answer: int) -> bool:
                 or await s.scalar(select(exists().where(
                     q.room == room, q.task_id == task_id, q.status == "open")))):
             return False
-        # После #931 здесь вызвать transitions.return_to_queue с полями LEASE и HANDOFF.
-        prior = row.status
-        row.status, row.owner, row.updated_at = "open", None, now
-        row.lease_holder, row.lease_until, row.pending_handoff_to = None, None, None
+        prior = return_to_queue(row, by=By.ANSWER, reset=(*LEASE, *HANDOFF), now=now)
+        row.owner = None
         row.auto_pickup = row.auto_pickup or not await pm_models.owner_assigned(s, row)
         await record_event(
             s, room=room, task_id=task_id, kind="unblocked", agent=AGENT, source_kind=SERVICE,
