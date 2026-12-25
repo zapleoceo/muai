@@ -46,6 +46,50 @@ def test_rejected_body_is_parked_not_retried_forever(tmp_path):
     assert (box.failed_dir / "a.jsonl").exists()
 
 
+def _names(box: Outbox) -> list[str]:
+    return [path.stem for path in box.ready()]
+
+
+def test_one_refused_session_does_not_hold_the_others(tmp_path, monkeypatch):
+    now = [1000.0]
+    monkeypatch.setattr(snd.time, "monotonic", lambda: now[0])
+    sender, box = _sender(tmp_path, None)
+    calls = []
+
+    def post(payload):
+        calls.append(payload["meeting_id"])
+        return (False, True, "HTTP 403: no") if calls[-1] == "a" else (True, True, "HTTP 200")
+
+    sender.post = post
+    for name in ("a", "b", "c"):
+        _ready(box, name)
+    assert sender.flush() == (2, 1)
+    assert _names(box) == ["a"] and sender.backoff_s == 0.0
+    _ready(box, "d")                                # новая сессия паузу отказанной не ждёт
+    assert sender.flush() == (1, 1) and calls == ["a", "b", "c", "d"]
+    now[0] += sender.config.send_interval_s         # срок подошёл — отказанную пробуем снова
+    sender.post = lambda payload: (True, True, "HTTP 200")  # noqa: ARG005
+    assert sender.flush() == (1, 0)
+
+
+def test_a_refused_key_stops_the_whole_queue(tmp_path):
+    sender, box = _sender(tmp_path, None)
+    calls = []
+    sender.post = lambda payload: calls.append(payload) or (False, True, "HTTP 401: key")
+    _ready(box, "a")
+    _ready(box, "b")
+    assert sender.flush() == (0, 2)
+    assert len(calls) == 1 and sender.backoff_s > 0
+
+
+def test_everything_refused_keeps_everything(tmp_path):
+    sender, box = _sender(tmp_path, (False, True, "HTTP 403: error code: 1010"))
+    _ready(box, "a")
+    _ready(box, "b")
+    assert sender.flush() == (0, 2)
+    assert _names(box) == ["a", "b"] and not list(box.failed_dir.iterdir())
+
+
 def test_backoff_resets_once_the_queue_drains(tmp_path):
     sender, box = _sender(tmp_path, (False, True, "URLError"))
     _ready(box, "a")

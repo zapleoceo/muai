@@ -26,6 +26,20 @@ class _Restart(Exception):
     pass
 
 
+async def current_dialogs(client: TelegramClient, peers: list[Any]) -> set[int]:
+    """Which of these chats are dialogs of the account now, without listing all of them."""
+    request = functions.messages.GetPeerDialogsRequest([types.InputDialogPeer(p) for p in peers])
+    try:
+        current = await client(request)
+    except errors.ChannelPrivateError:
+        return set()
+    live = {utils.get_peer_id(d.peer) for d in current.dialogs if d.top_message}
+    # A channel can be asked about without being in it. A basic group the owner was removed from stays in the list.
+    left = {utils.get_peer_id(c) for c in current.chats
+            if isinstance(c, types.ChannelForbidden) or (isinstance(c, types.Channel) and c.left)}
+    return live - left
+
+
 class _Scan:
     def __init__(self, client: TelegramClient, binding: tuple[Any, ...], after: int | None) -> None:
         self.client = client
@@ -99,12 +113,7 @@ class _Scan:
         ids = {r.id if operation == "chats" else r.chat_id for r in rows}
         if not ids:
             return
-        peers = [types.InputDialogPeer(self.own[i]) for i in ids]
-        current = await self.client(functions.messages.GetPeerDialogsRequest(peers))
-        live = {utils.get_peer_id(d.peer) for d in current.dialogs if d.top_message}
-        left = {utils.get_peer_id(c) for c in current.chats
-                if getattr(c, "left", False) or isinstance(c, (types.ChatForbidden, types.ChannelForbidden))}
-        if not ids <= live - left:
+        if not ids <= await current_dialogs(self.client, [self.own[i] for i in ids]):
             raise _Restart
 
 

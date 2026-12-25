@@ -7,16 +7,21 @@ from __future__ import annotations
 
 from base64 import b64encode
 from typing import Annotated, Any
+from weakref import WeakKeyDictionary
 
 from pydantic import BaseModel, ConfigDict, Field
 from telethon import TelegramClient
 from vera_shared.db.duet_usage import Denied
 
 from ingestor_telegram.duet_dialogs import find_dialog
+from ingestor_telegram.duet_pages import current_dialogs
 from ingestor_telegram.media_payload import media_mime
 
 REQUEST = 512 * 1024
 PART = 8 * REQUEST  # 4 MiB, a third more in base64
+# Listing all dialogs for each file made Telegram answer with a flood wait. Only the address of a chat is
+# kept, per connection: whether it is still a dialog of the owner is asked every time.
+_peers: WeakKeyDictionary[TelegramClient, dict[int, Any]] = WeakKeyDictionary()
 
 
 class ReadFile(BaseModel):
@@ -26,9 +31,19 @@ class ReadFile(BaseModel):
     part: Annotated[int, Field(strict=True, ge=0, le=100_000)] = 0
 
 
+async def _peer(client: TelegramClient, chat_id: int) -> Any:
+    known = _peers.setdefault(client, {})
+    peer = known.get(chat_id)
+    if peer is None:
+        peer = known[chat_id] = (await find_dialog(client, chat_id)).input_entity
+    elif chat_id not in await current_dialogs(client, [peer]):
+        known.pop(chat_id, None)
+        raise Denied(404, "dialog_not_found")
+    return peer
+
+
 async def read(client: TelegramClient, args: ReadFile) -> dict[str, Any]:
-    dialog = await find_dialog(client, args.chat_id)
-    message = await client.get_messages(dialog.input_entity, ids=args.message_id)
+    message = await client.get_messages(await _peer(client, args.chat_id), ids=args.message_id)
     if message is None:
         raise Denied(404, "message_not_found")
     file = getattr(message, "file", None)
