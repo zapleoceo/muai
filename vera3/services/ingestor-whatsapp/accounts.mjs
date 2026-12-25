@@ -57,6 +57,7 @@ export function accounts(folder,key,make,clock=Date.now) {
       earliest:list.map(a=>a.earliest).filter(Boolean).sort().at(0),
       latest:list.map(a=>a.latest).filter(Boolean).sort().at(-1),
       pending:list.reduce((n,a)=>n+a.pending,0),delivered:list.reduce((n,a)=>n+a.delivered,0),
+      rejected:list.reduce((n,a)=>n+a.rejected,0),
       delivery_error:list.some(a=>a.delivery_error),accounts:list}
   }
   async function action(op,{session,id='primary',name,revision}) {
