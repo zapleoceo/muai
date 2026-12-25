@@ -126,7 +126,7 @@ class TestReprompt:
         assert is_truncated("")
         assert is_truncated(" ... ")
         assert is_truncated("перешли письмо,")
-        assert not is_truncated("перешли письмо Маше")
+        assert not is_truncated("перешли письмо Кате")
 
 
 class TestQuotes:

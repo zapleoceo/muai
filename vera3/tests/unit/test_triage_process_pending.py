@@ -148,9 +148,9 @@ async def test_channel_post_never_reaches_rel_extract(sqlite_db, monkeypatch):
     {"source": "claude_chat", "source_event_id": "cc:1", "metadata_": {}},
     # Нет ни одного слова про отношения — модель возвращала [] (замер 2026-09-13).
     {"content_text": "Киев под атакой БПЛА, оставайтесь в укрытиях до отбоя"},
-    # Уведомление JIRA: «Ольга Крячко (JIRA) works_at Artem Belov».
+    # Уведомление JIRA: «Ольга Смячко (JIRA) works_at Artem Klenov».
     {"source": "gmail", "source_event_id": "gm:1",
-     "metadata_": {"from": '"Olga Kryachko (JIRA)" <jira@itstep.atlassian.net>'}},
+     "metadata_": {"from": '"Olga Smyachko (JIRA)" <jira@itstep.atlassian.net>'}},
 ])
 @pytest.mark.asyncio
 async def test_rel_gate_skips_events_without_relations(sqlite_db, monkeypatch, caplog, over):

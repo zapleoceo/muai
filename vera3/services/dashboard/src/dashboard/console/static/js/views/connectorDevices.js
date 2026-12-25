@@ -3,7 +3,6 @@ import { h } from "../dom.js";
 
 const origins = {
   gmail:["Облако", "Google API"], slack:["Облако", "Slack Web API"],
-  trello:["Облако", "Trello REST API"], instagram:["Сервер", "Клиент Instagram"],
   telegram:["Сервер", "Telegram MTProto"], whatsapp:["Сервер", "Связанное устройство WhatsApp"],
   zalo_personal:["Сервер", "Неофициальный клиент zca-js"],
 };

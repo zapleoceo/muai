@@ -26,11 +26,11 @@ def script():
 
 
 async def _seed() -> dict[str, int]:
-    olga = await repo.upsert_entity(type="person", name="Olga Kryachko",
+    olga = await repo.upsert_entity(type="person", name="Olga Smyachko",
                                     source="gmail", identifier="olga@x")
-    jira = await repo.upsert_entity(type="person", name="Ольга Крячко (JIRA)",
+    jira = await repo.upsert_entity(type="person", name="Ольга Смячко (JIRA)",
                                     source="gmail", identifier="jira@x")
-    artem = await repo.upsert_entity(type="person", name="Artem Belov",
+    artem = await repo.upsert_entity(type="person", name="Artem Klenov",
                                      source="gmail", identifier="artem@x")
     org = await repo.upsert_entity(type="organization", name="IT STEP",
                                    source="gmail", identifier="itstep@x")

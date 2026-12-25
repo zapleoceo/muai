@@ -46,9 +46,9 @@ async def test_one_connection_per_counterpart_not_one_per_phrase(sqlite_db):
 
 async def test_strong_contact_lifts_the_pair_and_is_reported(sqlite_db):
     owner = await person("Игорь Тестов", "1", "i@corp.example")
-    lisa = await person("Лиза Ветрова", "2", "l@corp.example")
-    await rel(lisa, "coworker_of", owner)
-    await stat(sqlite_db, owner, lisa, dm_msgs=400, dm_days=40, active_days=40)
+    sonya = await person("Соня Ветрова", "2", "l@corp.example")
+    await rel(sonya, "coworker_of", owner)
+    await stat(sqlite_db, owner, sonya, dm_msgs=400, dm_days=40, active_days=40)
     quiet_owner = await person("Пётр Тихий", "3", "p@corp.example")
     quiet = await person("Нина Тихая", "4", "n@corp.example")
     await rel(quiet, "coworker_of", quiet_owner)
@@ -61,15 +61,15 @@ async def test_strong_contact_lifts_the_pair_and_is_reported(sqlite_db):
 
 async def test_work_together_is_inferred_without_any_phrase(sqlite_db):
     owner = await person("Игорь Тестов", "1", "igor@corp.example")
-    lisa = await person("Лиза Ветрова", "2", "lisa@corp.example")
+    sonya = await person("Соня Ветрова", "2", "sonya@corp.example")
     stranger = await person("Олег Чужой", "3", "oleg@other.example")
-    await stat(sqlite_db, owner, lisa, dm_days=30, active_days=30)
+    await stat(sqlite_db, owner, sonya, dm_days=30, active_days=30)
     await stat(sqlite_db, owner, stranger, dm_days=30, active_days=30)
     out = await connections.entity_connections(owner)
     by_id = {c["other_id"]: c for c in out}
-    assert set(by_id) == {lisa, stranger}
-    assert by_id[lisa]["main"]["predicate"] == "coworker_of" and by_id[lisa]["main"]["inferred"]
-    assert by_id[lisa]["main"]["support"] == 0 and by_id[lisa]["shared_work"] is True
+    assert set(by_id) == {sonya, stranger}
+    assert by_id[sonya]["main"]["predicate"] == "coworker_of" and by_id[sonya]["main"]["inferred"]
+    assert by_id[sonya]["main"]["support"] == 0 and by_id[sonya]["shared_work"] is True
     assert by_id[stranger]["main"]["predicate"] == "contact"           # 30 дней личного общения
 
 
@@ -82,7 +82,7 @@ async def test_work_chats_alone_infer_work_only_with_enough_days(sqlite_db):
 
 async def test_fragment_gets_a_hint_from_a_pending_suggestion(sqlite_db):
     owner = await person("Игорь Тестов", "1")
-    fragment = await person("Лиза", "2")
+    fragment = await person("Соня", "2")
     full = await person("Елизавета Ветрова", "3")
     await rel(fragment, "friend_of", owner)
     assert await suggestions.propose_merge(fragment, full, confidence=0.8, reason="тест")
@@ -93,8 +93,8 @@ async def test_fragment_gets_a_hint_from_a_pending_suggestion(sqlite_db):
 
 async def test_fragment_gets_a_hint_from_a_strong_twin_with_the_same_first_name(sqlite_db):
     owner = await person("Игорь Тестов", "1")
-    fragment = await person("Лиза", "2")
-    twin = await person("Лиза Ветрова", "3")
+    fragment = await person("Соня", "2")
+    twin = await person("Соня Ветрова", "3")
     other = await person("Мария Другая", "4")
     await rel(fragment, "friend_of", owner)
     await rel(twin, "coworker_of", owner)
@@ -102,15 +102,15 @@ async def test_fragment_gets_a_hint_from_a_strong_twin_with_the_same_first_name(
     await stat(sqlite_db, owner, other, dm_days=40, active_days=40)
     await rel(other, "coworker_of", owner)
     by_id = {c["other_id"]: c for c in await connections.entity_connections(owner)}
-    assert by_id[fragment]["possible_same"] == [{"id": twin, "name": "Лиза Ветрова",
+    assert by_id[fragment]["possible_same"] == [{"id": twin, "name": "Соня Ветрова",
                                                  "reason": "twin"}]
     assert "possible_same" not in by_id[twin] and "possible_same" not in by_id[other]
 
 
 async def test_twin_must_be_stronger_than_the_fragment(sqlite_db):
     owner = await person("Игорь Тестов", "1")
-    fragment = await person("Лиза", "2")
-    twin = await person("Лиза Ветрова", "3")
+    fragment = await person("Соня", "2")
+    twin = await person("Соня Ветрова", "3")
     await rel(fragment, "friend_of", owner)
     await rel(twin, "friend_of", owner)
     await stat(sqlite_db, owner, fragment, dm_days=40, active_days=40)
@@ -181,7 +181,7 @@ async def test_missing_pair_stats_table_degrades_to_recorded_roles(sqlite_db):
 
 
 async def test_strong_contact_without_rows_is_on_the_card_and_in_the_ego_graph_only(sqlite_db):
-    owner, friend = await person("Игорь Тестов", "1"), await person("Маша Тестова", "2")
+    owner, friend = await person("Игорь Тестов", "1"), await person("Катя Тестова", "2")
     third = await person("Пётр Третий", "3")
     await stat(sqlite_db, owner, friend, dm_msgs=615, dm_days=108, active_days=108)
     await stat(sqlite_db, third, friend, co_days=12, active_days=12)

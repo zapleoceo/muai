@@ -10,7 +10,7 @@ from vera_shared.graph.dedup_store import _as_dict, load_entity_names
 def normalize_name(s: str) -> str:
     """Case-fold, strip diacritics, collapse whitespace.
 
-    'Алексей Самойлов'  → 'алексеи самоилов'
+    'Алексей Перейлов'  → 'алексеи переилов'
     'Alexey  Samoilov'  → 'alexey samoilov'
     """
     if not s:

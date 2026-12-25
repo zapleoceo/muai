@@ -4,7 +4,7 @@ from __future__ import annotations
 import base64
 import os
 from datetime import datetime
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, patch
 
 os.environ.setdefault("TOKEN_SECRET", base64.urlsafe_b64encode(b"0" * 32).decode())
 os.environ.setdefault("TELEGRAM_BOT_TOKEN", "1:test")
@@ -34,10 +34,6 @@ GATED = [
      AsyncMock),
     ("/api/telegram/verify", {"flow_id": "f", "code": "1"},
      "dashboard.telegram_login._prune_flows", AsyncMock),
-    ("/api/instagram/start", {"username": "u", "password": "p"},
-     "dashboard.instagram_login._prune_flows", MagicMock),
-    ("/api/instagram/verify", {"flow_id": "f", "code": "1"},
-     "dashboard.instagram_login._prune_flows", MagicMock),
     ("/api/slack/start", {"token": "xoxp-test"}, "dashboard.slack_connect.verify", AsyncMock),
 ]
 

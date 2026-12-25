@@ -19,7 +19,7 @@ def test_default_profile_constructs():
 def test_profile_to_payload_roundtrip():
     p = StyleProfile(
         listener_entity_id=42,
-        listener_label="Маша",
+        listener_label="Катя",
         formality="ty",
         avg_length_chars=86,
         emoji_per_msg=0.6,
@@ -34,7 +34,7 @@ def test_profile_to_payload_roundtrip():
     )
     payload = p.to_payload()
     restored = StyleProfile.from_payload(payload)
-    assert restored.listener_label == "Маша"
+    assert restored.listener_label == "Катя"
     assert restored.formality == "ty"
     assert restored.frequent_emoji == ["🙏", "🤙"]
     assert restored.confidence == 0.83
@@ -43,21 +43,21 @@ def test_profile_to_payload_roundtrip():
 
 
 def test_render_prompt_with_no_profile_falls_back():
-    out = render_style_prompt(None, "Маша", "напомни про встречу")
-    assert "Маша" in out
+    out = render_style_prompt(None, "Катя", "напомни про встречу")
+    assert "Катя" in out
     assert "напомни про встречу" in out
     assert "ещё не построен" in out   # cold-start hint
 
 
 def test_render_prompt_with_zero_message_profile_falls_back():
     p = StyleProfile(based_on_n_messages=0)
-    out = render_style_prompt(p, "Маша", "хей")
+    out = render_style_prompt(p, "Катя", "хей")
     assert "ещё не построен" in out
 
 
 def test_render_prompt_with_real_profile_includes_signals():
     p = StyleProfile(
-        listener_label="Маша",
+        listener_label="Катя",
         based_on_n_messages=234,
         formality="ty",
         avg_length_chars=86,
@@ -72,8 +72,8 @@ def test_render_prompt_with_real_profile_includes_signals():
             SampleMessage(event_id=1, text="ок, через час", occurred_at="x"),
         ],
     )
-    out = render_style_prompt(p, "Маша", "перенесём встречу")
-    assert "Маша" in out
+    out = render_style_prompt(p, "Катя", "перенесём встречу")
+    assert "Катя" in out
     assert "ty" in out
     assert "86" in out
     assert "Слушай," in out
