@@ -402,5 +402,5 @@ async def test_alarm_undelivered_for_a_day_is_shown_in_the_pult_and_still_repeat
     late = DAY + MAX_RESULT_AGE + timedelta(minutes=5)
     await deliver_due(refuse, late)
     assert [found.event_id for found in await alarm.undelivered_alarms(late)] == [5]
-    assert await deliver_due(AsyncMock(side_effect=[1, 2]), late + timedelta(hours=2)) == 2
+    assert await deliver_due(AsyncMock(side_effect=[1, 2]), late + timedelta(hours=2)) == 1  # 6 is settled
     assert not await alarm.undelivered_alarms(late + timedelta(hours=2))
