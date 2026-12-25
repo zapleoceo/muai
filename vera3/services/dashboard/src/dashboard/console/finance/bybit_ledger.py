@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import os
 import time
 from dataclasses import dataclass, field, replace
 from decimal import InvalidOperation
@@ -11,6 +10,7 @@ from typing import Any
 
 import httpx
 from sqlalchemy.exc import SQLAlchemyError
+from vera_shared import flags
 from vera_shared.finance import bybit_history, repo
 from vera_shared.finance.repo import SyncPosition, SyncResult
 
@@ -65,7 +65,7 @@ ENDPOINTS = (
 
 
 def _backfill_start(now_ms: int) -> int:
-    days = int(os.getenv("FINANCE_BYBIT_BACKFILL_DAYS", "365"))
+    days = int(flags.number("FINANCE_BYBIT_BACKFILL_DAYS"))
     return now_ms - days * DAY
 
 

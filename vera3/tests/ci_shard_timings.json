@@ -387,7 +387,6 @@
 "tests/unit/test_room_attention.py": 4.7,
 "tests/unit/test_room_claim_gate.py": 0.9,
 "tests/unit/test_room_enrollment.py": 0.0,
-"tests/unit/test_room_flag_startup.py": 2.2,
 "tests/unit/test_room_handoff.py": 5.1,
 "tests/unit/test_room_inbox_wait.py": 0.0,
 "tests/unit/test_room_intervals.py": 1.0,

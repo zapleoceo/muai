@@ -10,10 +10,10 @@
 from __future__ import annotations
 
 import hashlib
-import os
 from dataclasses import dataclass
 from typing import Any
 
+from vera_shared import flags
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_console import ConsolePrefRow, ConsoleStudioItemRow
 
@@ -52,7 +52,7 @@ async def load_owner_rules() -> OwnerRules:
         pref = await s.get(ConsolePrefRow, PREFS_KEY)
     for origin, value in (("screen", screen.body if screen else None),
                           ("prefs", pref.value if pref else None),
-                          ("env", os.environ.get("INBOX_OWNER_RULES"))):
+                          ("env", flags.text("INBOX_OWNER_RULES"))):
         if found := _text(value):
             return _rules(found[0], found[1], origin)
     return _rules(DEFAULT_RULES, None, "default")

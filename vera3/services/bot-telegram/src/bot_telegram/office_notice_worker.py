@@ -3,10 +3,10 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import os
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 
+from vera_shared import flags
 from vera_shared.room.office_notice import claim_notice, settle_notice
 from vera_shared.voice_help.delivery_claim import classify_send_error
 
@@ -16,7 +16,7 @@ log = logging.getLogger(__name__)
 
 
 def notice_cutover() -> datetime | None:
-    stamp = os.getenv("OFFICE_NOTICE_CUTOVER_UTC", "").strip()
+    stamp = flags.text("OFFICE_NOTICE_CUTOVER_UTC").strip()
     if not stamp:
         return None
     value = datetime.fromisoformat(stamp)

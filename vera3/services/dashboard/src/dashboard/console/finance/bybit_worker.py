@@ -3,10 +3,11 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import os
 import time
 from contextlib import suppress
 from datetime import timedelta
+
+from vera_shared import flags
 
 from dashboard.console.finance import (
     bybit,
@@ -77,7 +78,7 @@ async def ledger_tick() -> None:
 
 def ledger_enabled() -> bool:
     """off (default) keeps the console away from the exchange history; any value but `on` is off."""
-    return os.getenv(LEDGER_FLAG, "off").strip().lower() == "on"
+    return flags.on(LEDGER_FLAG)
 
 
 async def ledger_loop() -> None:

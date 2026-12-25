@@ -17,6 +17,8 @@ from sqlalchemy.ext.asyncio import (
 )
 from sqlalchemy.orm import DeclarativeBase
 
+from vera_shared import flags
+
 
 class Base(DeclarativeBase):
     """Base for all ORM models."""
@@ -24,11 +26,6 @@ class Base(DeclarativeBase):
 
 _engine: AsyncEngine | None = None
 AsyncSessionLocal: async_sessionmaker[AsyncSession] | None = None
-
-#: Умолчания сроков Postgres, секунды. 0 — без срока (так ведёт себя Postgres).
-STATEMENT_TIMEOUT_S = 30.0
-LOCK_TIMEOUT_S = 10.0
-IDLE_IN_TRANSACTION_TIMEOUT_S = 60.0
 
 _LIMITS_SQL = text(
     "SELECT set_config('statement_timeout',"
@@ -79,11 +76,6 @@ def _ms(seconds: float) -> str:
     return f"{max(0, round(seconds * 1000))}ms"
 
 
-def _env_seconds(name: str, default: float) -> float:
-    raw = os.environ.get(name, "").strip()
-    return float(raw) if raw else default
-
-
 def _process_name() -> str:
     """`vera3 dashboard.app:app` — видно в pg_stat_activity, чья это сессия.
 
@@ -105,10 +97,9 @@ def _server_settings() -> dict[str, str]:
     name = os.environ.get("DB_APPLICATION_NAME") or _process_name()
     return {
         "application_name": name[:63],
-        "statement_timeout": _ms(_env_seconds("DB_STATEMENT_TIMEOUT_S", STATEMENT_TIMEOUT_S)),
-        "lock_timeout": _ms(_env_seconds("DB_LOCK_TIMEOUT_S", LOCK_TIMEOUT_S)),
-        "idle_in_transaction_session_timeout": _ms(
-            _env_seconds("DB_IDLE_IN_TRANSACTION_TIMEOUT_S", IDLE_IN_TRANSACTION_TIMEOUT_S)),
+        "statement_timeout": _ms(flags.number("DB_STATEMENT_TIMEOUT_S")),
+        "lock_timeout": _ms(flags.number("DB_LOCK_TIMEOUT_S")),
+        "idle_in_transaction_session_timeout": _ms(flags.number("DB_IDLE_IN_TRANSACTION_TIMEOUT_S")),
     }
 
 
@@ -120,7 +111,7 @@ def _connect_args(url: str) -> dict[str, dict[str, str]]:
 
 def _statement_with_wait(lock_s: float) -> float:
     """Срок запроса, который сначала ждёт замок до `lock_s`. 0 — без срока."""
-    usual = _env_seconds("DB_STATEMENT_TIMEOUT_S", STATEMENT_TIMEOUT_S)
+    usual = flags.number("DB_STATEMENT_TIMEOUT_S")
     return lock_s + usual if lock_s and usual else 0
 
 

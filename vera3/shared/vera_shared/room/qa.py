@@ -1,7 +1,6 @@
 """Versioned development review. Every transition holds the same card lock as release."""
 from __future__ import annotations
 
-import os
 import re
 from contextlib import nullcontext
 from datetime import timedelta
@@ -9,6 +8,7 @@ from typing import Any
 
 from sqlalchemy import func, select
 
+from vera_shared import flags
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room import RoomTaskRow as Task
@@ -31,11 +31,11 @@ TRIAL = re.compile(r"\S+@[0-9a-f]{40}")
 
 def engine_on() -> bool:
     """The one switch of the reviewer: on — the department engine starts reviews, off — the MCP worker does."""
-    return _switch() == "1"
+    return _switch() == "on"
 
 
 def _switch() -> str:
-    return os.environ.get("OFFICE_QA_ENGINE", "0").strip()
+    return flags.mode("OFFICE_QA_ENGINE")
 
 
 def engine_works() -> bool:

@@ -17,7 +17,6 @@ from vera_shared.office.dispatch import live as office_dispatch
 from vera_shared.office.dispatch.mode import dispatch_mode
 from vera_shared.office.dispatch.wiring import pick_router
 from vera_shared.room import stall_board
-from vera_shared.room.single_executor import single_executor_mode
 from vera_shared.telegram_react import settings as react_settings
 from vera_shared.voice_help.result_state import log_delivery_mode
 
@@ -219,8 +218,7 @@ async def main():
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     log.info("Vera 3.0 bot starting, owner=%s", OWNER_ID)
     log_delivery_mode(log)
-    single_executor_mode()  # неверный ROOM_SINGLE_EXECUTOR валит старт, а не каждый проход диспетчера
-    office_mode = dispatch_mode()  # так же: неверный или преждевременный OFFICE_DISPATCH — отказ старта
+    office_mode = dispatch_mode()  # преждевременный OFFICE_DISPATCH=new — отказ старта
     from vera_shared.db.engine import init_engine
     await init_engine()
     worker = asyncio.create_task(voice_worker.run_forever(send_to_owner, OWNER_ID),

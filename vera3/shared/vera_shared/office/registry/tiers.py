@@ -5,8 +5,9 @@ UNRANKED: правило не может его назвать, и route() ег�
 пуст — боевых tier пока никто не назначал."""
 from __future__ import annotations
 
-import os
 import re
+
+from vera_shared import flags
 
 ENV = "OFFICE_EXECUTOR_TIERS"
 UNRANKED = "unranked"
@@ -29,4 +30,4 @@ def parse_tiers(raw: str | None) -> dict[str, str]:
 
 
 def tier_of(principal: str) -> str:
-    return parse_tiers(os.environ.get(ENV)).get(principal, UNRANKED)
+    return parse_tiers(flags.text(ENV)).get(principal, UNRANKED)

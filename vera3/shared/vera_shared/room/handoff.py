@@ -94,7 +94,7 @@ async def offer(*, room: str, task_id: str, agent: str, fencing_token: int, to_a
         if owner_check:
             data["initiated_by"] = "owner"
             refusal = await check_new_lease(s, row, row.updated_at, agent=to_agent,
-                                            via="accept", sender=agent)
+                                            via="accept")
             if refusal:
                 raise HandoffError(refusal.message)
         await record_event(s, room=room, task_id=task_id, kind="handoff_offer", agent=agent,
@@ -128,8 +128,7 @@ async def accept(*, room: str, task_id: str, agent: str, session: str | None = N
         proposal = await _attempt(s, room, task_id, agent, offer_id)
         current = proposal.get("offer_id")
         # ворота §3: final, пауза любого вида, вопрос open/answered, ожидание владельца, recovery_hold
-        if (refusal := await check_new_lease(s, row, now, agent=agent, via="accept",
-                                             sender=sender)) is not None:
+        if (refusal := await check_new_lease(s, row, now, agent=agent, via="accept")) is not None:
             raise HandoffError(refusal.message)
         if reason := await pm_models.refusal(s, row, now, agent, session, identity,
                                              chosen=proposal.get("initiated_by") == "owner"):

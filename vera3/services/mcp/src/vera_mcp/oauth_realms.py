@@ -1,9 +1,8 @@
 """OAuth grants for the room, personal memory and the separate Telegram connector."""
 from __future__ import annotations
 
-import os
-
 from mcp.server.auth.provider import AuthorizeError
+from vera_shared import flags
 from vera_shared import telegram_duet as duet
 from vera_shared.hub.oauth import HUB, HUB_RESOURCE, HUB_SCOPES, hub_actors
 
@@ -26,14 +25,13 @@ REALM_SCOPES = {ROOM: SCOPES, MEMORY: MEMORY_SCOPES, duet.TELEGRAM: duet.SCOPES,
 ALL_SCOPES = [*SCOPES, *MEMORY_SCOPES, *duet.SCOPES, *HUB_SCOPES]
 
 
-def _names(variable: str, default: str = "") -> frozenset[str]:
-    return frozenset(filter(None, (x.strip() for x in
-                     os.environ.get(variable, default).split(","))))
+def _names(raw: str) -> frozenset[str]:
+    return frozenset(filter(None, (x.strip() for x in raw.split(","))))
 
 
 def memory_actors() -> frozenset[str]:
     """Кому владелец может выдать память. Пусто по умолчанию: это вся личная память."""
-    return _names("MEMORY_OAUTH_ACTORS")
+    return _names(flags.text("MEMORY_OAUTH_ACTORS"))
 
 
 def actors_for(realm: str) -> frozenset[str]:
@@ -49,7 +47,7 @@ def actors_for(realm: str) -> frozenset[str]:
 def public_client_hosts() -> frozenset[str]:
     """Хосты callback, которым можно регистрироваться без секрета (PKCE обязателен).
     claude.ai и ChatGPT регистрируют себя через DCR публичным клиентом."""
-    return frozenset(h.lower() for h in _names("OAUTH_PUBLIC_CLIENT_HOSTS", "claude.ai,chatgpt.com"))
+    return frozenset(h.lower() for h in _names(flags.text("OAUTH_PUBLIC_CLIENT_HOSTS")))
 
 
 def realm_of_resource(resource: str | None) -> str | None:

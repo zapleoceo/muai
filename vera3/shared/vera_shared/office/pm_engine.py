@@ -6,12 +6,12 @@ who takes new work. Who has a started turn is stored in the database: `engine` i
 """
 from __future__ import annotations
 
-import os
 from datetime import datetime, timedelta
 from typing import Any
 
 from sqlalchemy import ColumnElement, ScalarSelect, String, and_, cast, func, literal, or_, select
 
+from vera_shared import flags
 from vera_shared.db.models_room import RoomMessageRow as Reply
 from vera_shared.db.models_room import RoomTaskQuestionRow as Question
 from vera_shared.voice_help.policy import AGENT as VOICE
@@ -40,7 +40,7 @@ PRIVATE_WINDOW = timedelta(minutes=10)
 
 
 def _mode() -> str:
-    return os.environ.get("PM_ENGINE", "off").strip().lower()
+    return flags.mode("PM_ENGINE")
 
 
 def enabled() -> bool:

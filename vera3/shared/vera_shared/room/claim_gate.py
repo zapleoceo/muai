@@ -1,10 +1,8 @@
 """Ворота новой аренды (дизайн §3): одна проверка для `claim`, `next` и `accept`.
 
 Зовётся под блокировкой строки задачи. Возвращает первый отказ или None.
-Продление своей живой аренды ворота не проходит (S1). Коды и режимы — в
-`docs/agent-room.md`; в режиме `off` действует только то, что одобрено владельцем,
-остальное (истёкшая аренда -> `held_expired`/`recovery_pending`, пауза держателя для `claim`)
-остаётся статус-кво (F1, F2, F8).
+Продление своей живой аренды ворота не проходит (S1). Коды — в
+`docs/agent-room.md`. Истёкшая аренда выдаётся сразу, пауза держателя `claim` не мешает.
 """
 from __future__ import annotations
 
@@ -26,7 +24,6 @@ from vera_shared.room.owner_block import (
     snooze_until,
 )
 from vera_shared.room.question_view import load_questions, question_dict
-from vera_shared.room.single_executor import Mode, single_executor_mode
 
 Via = Literal["claim", "next", "accept"]
 FINAL_STATUSES = ("done", "cancelled")
@@ -53,28 +50,15 @@ async def _question_states(s: AsyncSession, row: RoomTaskRow) -> set[str]:
     return set(rows)
 
 
-def _lease_refusal(row: RoomTaskRow, now: datetime, *, agent: str, via: Via,
-                   sender: str | None, mode: Mode) -> GateRefusal | None:
+def _lease_refusal(row: RoomTaskRow, now: datetime, *, agent: str, via: Via) -> GateRefusal | None:
     tid = row.task_id
     if via == "accept":
-        # §3.1: принять можно, только пока аренда отправителя жива и предложена именно агенту
         if row.pending_handoff_to != agent:
             return GateRefusal("held", f"handoff of {tid!r} is not offered to {agent}")
-        if mode != "off" and not (_live(row, now) and row.lease_holder == sender):
-            return GateRefusal("held_expired", f"the lease of the sender of {tid!r} expired; "
-                               "the sender renews it and offers again")
         return None
-    if _live(row, now):
-        if row.lease_holder != agent:
-            return GateRefusal("held", f"task {tid!r} is held by {row.lease_holder} "
-                               f"until {row.lease_until.isoformat()}Z")  # type: ignore[union-attr]
-        return None
-    if mode != "off" and row.lease_holder:
-        # без ключа (в B1 ключей ещё нет) истёкшая аренда — recovery_pending; с хешем — held_expired
-        hashed = bool(getattr(row, "lease_key_hash", None))
-        return GateRefusal("held_expired" if hashed else "recovery_pending",
-                           f"task {tid!r}: the previous holder's lease expired; "
-                           "only the owner's recover lets a new run continue")
+    if _live(row, now) and row.lease_holder != agent:
+        return GateRefusal("held", f"task {tid!r} is held by {row.lease_holder} "
+                           f"until {row.lease_until.isoformat()}Z")  # type: ignore[union-attr]
     return None
 
 
@@ -89,17 +73,13 @@ async def broker_run_refusal(s: AsyncSession, row: RoomTaskRow) -> GateRefusal |
 
 
 async def check_new_lease(s: AsyncSession, row: RoomTaskRow, now: datetime, *, agent: str,
-                          via: Via, sender: str | None = None,
-                          mode: Mode | None = None,
-                          broker_offer: bool = False) -> GateRefusal | None:
-    """Первый отказ новой аренды или None. `mode=None` — режим флага (в B1 всегда `off`).
+                          via: Via, broker_offer: bool = False) -> GateRefusal | None:
+    """Первый отказ новой аренды или None.
     `broker_offer` — офер диспетчера: карточку с незакрытым прогоном он даёт только `broker-*`."""
-    mode = mode or single_executor_mode()
     tid = row.task_id
     if row.status in FINAL_STATUSES:
         return GateRefusal("final", f"task {tid!r} is {row.status}; open a new task_id")
-    if (refusal := _lease_refusal(row, now, agent=agent, via=via, sender=sender,
-                                  mode=mode)) is not None:
+    if (refusal := _lease_refusal(row, now, agent=agent, via=via)) is not None:
         return refusal
     if getattr(row, "recovery_hold", False):
         return GateRefusal("recovery_hold", f"task {tid!r} awaits the owner's start decision "
@@ -111,8 +91,7 @@ async def check_new_lease(s: AsyncSession, row: RoomTaskRow, now: datetime, *, a
     until = await snooze_until(s, row.room, tid)
     if until and until > now:
         return GateRefusal("paused", f"task {tid!r} is deferred by the owner until {until.isoformat()}Z")
-    # пауза держателя: next/accept отказывали и раньше; для claim это новое и только для `on`
-    if pauses[BY_HOLDER] and (via != "claim" or mode != "off"):
+    if pauses[BY_HOLDER] and via != "claim":
         return GateRefusal("paused", f"task {tid!r} is paused; resume it before a new lease")
     states = await _question_states(s, row)
     if "open" in states:

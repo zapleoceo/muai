@@ -43,9 +43,9 @@
 
 Режимы: `off` (по умолчанию) — прежнее `/n`; `shadow` — расчёт пишется в журнал строкой
 `broker scale shadow <принципал>: N=…, новых …: причины` при каждой смене, работает `/n`;
-`on` — работает расчёт. Флаги читает `configured_settings` в `ScaleSettings` (`parse_mode`,
-`parse_max`, `parse_run_quota`). Неверное значение любого — ERROR в журнал, исполнители не
-стартуют (как с неверной записью `OFFICE_BROKER_EXECUTORS`). Откат — `off` и пересоздание
+`on` — работает расчёт. Флаги читает `configured_settings` в `ScaleSettings` (`parse_max`,
+`parse_run_quota`). Незнакомый режим — ERROR в журнал и `off`; неверное число — ERROR, исполнители
+не стартуют (как с неверной записью `OFFICE_BROKER_EXECUTORS`). Откат — `off` и пересоздание
 `bot-telegram`.
 
 ### Записи расчёта в базе
@@ -208,7 +208,7 @@ CLI печатает и число разных проектов в очеред
 
 ## Проверка доступа к проекту: `OFFICE_BROKER_PROJECT_ACCESS`
 
-`broker_config.py`: `parse_access_mode` (`AccessMode`), `configured_access`. Значения:
+`broker_config.py`: `configured_access`. Значения:
 
 - `none` (по умолчанию, и пустое значение) — `NoVerifiedAccess`: accept отвечает
   `not_allowed`, прогон не ставится. Так в проде.
@@ -218,7 +218,7 @@ CLI печатает и число разных проектов в очеред
   (`ACCESS_MODULE` = `vera_shared.office.registry.pg_project_access`, `ACCESS_CLASS` =
   `PgProjectAccess`). В сборке без этого модуля `configured_access` бросает
   `RuntimeError` — старт падает громко, а не уходит молча в `NoVerifiedAccess`.
-- Любое другое значение — `ValueError` при старте.
+- Любое другое значение — ERROR в журнал и `none`.
 
 Флаг читается один раз — при создании `BrokerExecutors` (и `BrokerExecutor` без явного
 `access`), а не на каждом такте: смена требует рестарта. Включение `attested` —

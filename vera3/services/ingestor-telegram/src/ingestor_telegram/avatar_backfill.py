@@ -19,12 +19,13 @@ import logging
 import os
 
 from telethon.errors import FloodWaitError
+from vera_shared import flags
 from vera_shared.control import is_backfill_paused
 from vera_shared.graph.avatars import list_entities_needing_avatar, upsert_avatar
 
 log = logging.getLogger("tg.avatars")
 
-ENABLED = os.environ.get("AVATAR_BACKFILL_ENABLED", "true").lower() == "true"
+ENABLED = flags.on("AVATAR_BACKFILL_ENABLED")
 BATCH = int(os.environ.get("AVATAR_BATCH", "20"))
 FETCH_INTERVAL_S = float(os.environ.get("AVATAR_FETCH_INTERVAL_S", "4"))
 # Профильные превью крошечные (download_big=False), но зависшая закачка не

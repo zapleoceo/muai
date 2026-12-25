@@ -47,7 +47,7 @@ async def ready(sqlite_db, monkeypatch, google, mode="on", **letter):
     return transport
 
 
-@pytest.mark.parametrize("value", ["", "off", "yes", "1"])
+@pytest.mark.parametrize("value", ["", "off", "maybe", "2"])
 async def test_unknown_mode_is_off(monkeypatch, value):
     monkeypatch.setenv("GMAIL_MARK_READ", value)
     assert gmail_mark_read.mode() == "off"

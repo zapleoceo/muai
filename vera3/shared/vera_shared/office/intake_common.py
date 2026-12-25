@@ -1,9 +1,9 @@
 """Office intake: общие ошибки, настройки комнаты и проверка «задача своя»."""
 from __future__ import annotations
 
-import os
 from typing import Any
 
+from vera_shared import flags
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.office import repository as repo
@@ -31,12 +31,12 @@ class IntakeBusy(RuntimeError):
 
 
 def office_room() -> str:
-    return os.environ.get("OFFICE_ROOM", "main")
+    return flags.text("OFFICE_ROOM")
 
 
 def auto_pickup() -> bool:
     """Обычные задачи доступны для подбора, флаг позволяет приостановить его."""
-    return os.environ.get("OFFICE_AUTO_PICKUP", "1").lower() in ("1", "true", "yes")
+    return flags.on("OFFICE_AUTO_PICKUP")
 
 
 async def own_task(principal: OfficePrincipal, room: str, task_id: str,

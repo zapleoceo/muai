@@ -82,7 +82,7 @@ async def test_card_the_dispatcher_never_saw_is_offered_too(sqlite_db, env) -> N
     assert await retry.retry_pass(router()) == 1
 
 
-@pytest.mark.parametrize("value", [None, "", "off", "1"])
+@pytest.mark.parametrize("value", [None, "", "off", "maybe"])
 async def test_missed_cards_are_left_alone_until_switched_on(sqlite_db, env, monkeypatch, value) -> None:  # noqa: F811
     if value is None:
         monkeypatch.delenv("OFFICE_OFFER_MISSED")

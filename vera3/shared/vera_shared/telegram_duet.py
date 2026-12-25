@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import os
 
+from vera_shared import flags
+
 OAUTH_ORIGIN = "https://dima.veranda.my"
 TELEGRAM = "telegram"
 PATH = "/mcp/telegram"
@@ -31,7 +33,7 @@ HUB_SCOPES = (READ, SEARCH, SEND)
 
 
 def pinned_client() -> str:
-    if os.getenv("ROOM_OAUTH_ENABLED") != "1":
+    if not flags.on("ROOM_OAUTH_ENABLED"):
         return ""
     return os.getenv("TELEGRAM_DUET_CLIENT_ID", "").strip()
 
@@ -39,7 +41,7 @@ def pinned_client() -> str:
 def discovery_enabled() -> bool:
     """Setup exposes only standard resource metadata, so the client can perform DCR before pinning."""
     return bool(pinned_client()) or (
-        os.getenv("ROOM_OAUTH_ENABLED") == "1" and os.getenv("TELEGRAM_DUET_SETUP") == "1")
+        flags.on("ROOM_OAUTH_ENABLED") and flags.on("TELEGRAM_DUET_SETUP"))
 
 
 def client_for_realm(realm: str, client_id: str | None) -> bool:

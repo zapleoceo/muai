@@ -5,19 +5,18 @@ OFFICE_SELF_PICKUP: канонические ключи проектов чер�
 адресные запросы и напоминания прежней раздачи таких карточек не касаются."""
 from __future__ import annotations
 
-import os
 from typing import Any
 
 from sqlalchemy import func
 
+from vera_shared import flags
 from vera_shared.office.routing.project_key import project_key_or_none
 
 ENV = "OFFICE_SELF_PICKUP"
-DEFAULT = "muai"
 
 
 def self_pickup_projects() -> frozenset[str]:
-    names = os.environ.get(ENV, DEFAULT).split(",")
+    names = flags.text(ENV).split(",")
     return frozenset(filter(None, (project_key_or_none(name) for name in names if name.strip())))
 
 

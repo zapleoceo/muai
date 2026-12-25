@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -12,6 +11,7 @@ from uuid import uuid4
 
 from sqlalchemy import DateTime, bindparam, text
 
+from vera_shared import flags
 from vera_shared.db.engine import get_session
 from vera_shared.finance.explain_rules import (
     Explained,
@@ -44,10 +44,7 @@ def row_lock(s) -> str:
 
 
 def enabled() -> bool:
-    value = os.getenv("FINANCE_EXPLAIN", "off").strip().lower() or "off"
-    if value not in ("off", "on"):
-        raise ValueError(f"FINANCE_EXPLAIN={value!r}: ожидается off или on")
-    return value == "on"
+    return flags.on("FINANCE_EXPLAIN")
 
 
 async def storage_available(s) -> bool:

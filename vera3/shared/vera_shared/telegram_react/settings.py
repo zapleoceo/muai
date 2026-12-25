@@ -1,25 +1,21 @@
 """One switch for the whole reaction loop, and its rate limits."""
 from __future__ import annotations
 
-import os
+from vera_shared import flags
 
 READ_ACK_FORBIDDEN = ("send_read_acknowledge", "mark_read", "read_history")
 
 
 def enabled() -> bool:
-    return os.getenv("TELEGRAM_REACT_ENABLED", "0") == "1"
-
-
-def _int(name: str, default: int) -> int:
-    return int(os.getenv(name, str(default)))
+    return flags.on("TELEGRAM_REACT_ENABLED")
 
 
 def notify_per_hour() -> int:
-    return _int("TELEGRAM_REACT_NOTIFY_PER_HOUR", 60)
+    return int(flags.number("TELEGRAM_REACT_NOTIFY_PER_HOUR"))
 
 
 def draft_per_hour() -> int:
-    return _int("TELEGRAM_REACT_DRAFT_PER_HOUR", 20)
+    return int(flags.number("TELEGRAM_REACT_DRAFT_PER_HOUR"))
 
 
 MIN_DIGEST_MINUTES = 15

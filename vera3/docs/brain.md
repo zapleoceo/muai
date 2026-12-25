@@ -1001,7 +1001,7 @@ from sums rather than silently treated as zero.
 - Persists user query AND Vera reply to `events` with `source='vera_chat'` — that's how conversation history survives bot restarts.
 - Calls `brain-search /search` with `conversation: {chat_id}` so search itself pulls last N pairs as context.
 - `bot_telegram/formatting.py` — `format_reply()` HTML-escapes the LLM
-  answer before sending with `parse_mode=HTML` (unescaped `<no-reply@...>`
+  answer before sending with HTML markup (unescaped `<no-reply@...>`
   style addresses in an answer used to break Telegram's HTML parser and
   silently drop the reply). `plain_fallback()` is the second line of
   defense: if Telegram still rejects the HTML (`TelegramBadRequest`),

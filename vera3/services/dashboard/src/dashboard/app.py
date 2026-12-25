@@ -12,7 +12,6 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Response
 from vera_shared.db.engine import close_engine, init_engine
-from vera_shared.room.single_executor import single_executor_mode
 
 from dashboard.access_log import hide_login_codes
 from dashboard.assets_routes import router as assets_router
@@ -57,7 +56,6 @@ from dashboard.watchdog_loop import start_watchdog, stop_watchdog
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-    single_executor_mode()  # неверный ROOM_SINGLE_EXECUTOR валит старт, а не каждый проход сторожа
     await init_engine()
     watchdog = start_watchdog()  # ссылка держится: иначе задачу собирает GC
     review_task = asyncio.create_task(prompt_nightly.loop(), name="prompt-nightly")
