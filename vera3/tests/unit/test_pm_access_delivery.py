@@ -12,7 +12,6 @@ from test_inbox_routing import here
 from test_pm_complexity import SONNET, _profile
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
 from vera_shared.db.models_office_offers import OfficeOfferRow as Offer
-from vera_shared.db.models_office_registry import OfficeExecutorRow as Reg
 from vera_shared.db.models_office_routing import OfficeProjectGrantRow as Grant
 from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
@@ -30,8 +29,7 @@ def _grant(version, *names):
 
 
 def _reg(name, runtime="Room MCP"):
-    return Reg(executor_id=name, principal="dot", epoch=1, runtime=runtime, machine="Acer",
-               limits=[{"percent_used": 40}])
+    return quota(name, runtime=runtime)
 
 
 @pytest.mark.parametrize(("project", "principal", "name"), [

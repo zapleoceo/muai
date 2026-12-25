@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from datetime import datetime, timedelta
 from functools import partial
 
@@ -278,13 +279,20 @@ async def _deliver_pm(db, item, task, now, policy):
         details = pickup_backoff.forget(details, task.responsible, chosen)
     renewed = "deadline" in item.body and "deadline" not in details
     busy: set[str] = set()
+    lacking: Counter = Counter()
     pool = None if policy.get("manual") else await shared(db, task)
     needs = await fitness.card_needs(db, task)
     find = partial(
         selection.pm_routes, db, now, task.project, policy["title"] + " " + policy["goal"],
         skip_task=task.task_id, manual=policy.get("manual"), common_pool=bool(pool), busy=busy,
-        account=policy.get("executor_principal"), needs=needs, models=policy.get("models") or ())
-    routes = await find()
+        account=policy.get("executor_principal"), needs=needs, models=policy.get("models") or (),
+        since=task.created_at)
+
+    async def routes_now(**kwargs):
+        lacking.clear()  # the reason tells about the last search only
+        return await find(lacking=lacking, **kwargs)
+
+    routes = await routes_now()
     target = task.responsible
     deadline = datetime.fromisoformat(details["deadline"]) if details.get("deadline") else None
     closes = pickup_backoff.closes_at(details)
@@ -308,7 +316,7 @@ async def _deliver_pm(db, item, task, now, policy):
     # after the missed deadline re-enable it once its growing cooldown has elapsed.
     backoff = await pickup_backoff.assess(db, task, details, missed, now, manual=not automatic)
     if backoff.avoid:
-        routes = await find(avoid=backoff.avoid)
+        routes = await routes_now(avoid=backoff.avoid)
         current = routes.get(target)
         unchanged = bool(unchanged and current and current.principal == policy.get("executor_principal"))
         missed.pop("DOT", None)
@@ -348,7 +356,7 @@ async def _deliver_pm(db, item, task, now, policy):
         reason = (pm_models.waiting(is_personal(task)) if not policy.get("manual")
                   else "Назначенный владельцем исполнитель пока недоступен.")
         if not policy.get("manual") and policy.get("models"):
-            reason = selection.waiting_for(policy["models"]) + " " + reason
+            reason = selection.waiting_for(policy["models"], lacking) + " " + reason
         if exhausted:
             reason = pickup_backoff.reason(exhausted)
         if not policy.get("manual") and await common_pool.card_closed(db, task):

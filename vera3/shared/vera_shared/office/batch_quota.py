@@ -145,6 +145,39 @@ async def cards_left(s: AsyncSession, instance_id: str, first: CardKey, *, new_r
         return UNKNOWN
 
 
+async def share_left(s: AsyncSession, instance_id: str, card: CardKey) -> float | None:
+    """The share of the subscription, in percent, that stays after this card: the smallest window.
+
+    The same reckoning as `cards_left`, for the PM brief: a server executor by the answers of the
+    Broker, a session by the passports of every session of its account, the cards they already hold
+    counted against it. A measurement older than QUOTA_STALE is none. None: nothing reliable is
+    known."""
+    row = OfficeExecutorRow
+    try:
+        async with s.begin_nested():
+            principal = await _principal(s, instance_id)
+            server = bool(principal and pm_access.is_server(principal))
+            passport = await s.scalar(select(row.principal).where(row.executor_id == instance_id))
+            if not server and principal != passport:
+                return None  # the passport of another account says nothing about this session
+            reckon = _server if server else _own_report
+            known = await reckon(s, instance_id, card, datetime.now(UTC))
+            this = 0 if await _finishes_run(s, principal, card) else 1
+    except Exception as exc:
+        log.warning("share of the quota unknown: %s", type(exc).__name__)
+        return None
+    if known is None or known.strict is None:
+        return None
+    cost = parse_run_quota(flags.text(RUN_QUOTA_ENV))
+    held = known.same + known.shared
+    left: list[float] = []
+    for view, cards in ((known.view, held), (known.strict, held + known.maybe)):
+        if view.state != "ok" or not view.used:
+            return None
+        left += [100.0 - used - (cards + this) * cost[name] for name, used in view.used.items()]
+    return max(0.0, min(left))
+
+
 async def _principal(s: AsyncSession, instance_id: str | None) -> str | None:
     return await s.scalar(select(RoomLeaseInstanceRow.principal).where(
         RoomLeaseInstanceRow.instance_id == instance_id)) if instance_id else None

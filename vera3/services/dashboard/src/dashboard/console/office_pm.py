@@ -5,6 +5,7 @@ import asyncio
 import hashlib
 import logging
 import re
+from collections import Counter
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import uuid4
@@ -212,18 +213,28 @@ async def _held(row: dict) -> dict | None:
     return None
 
 
-async def executor(db, live: dict) -> tuple[str, Any, dict | None] | None:
+def _since(live: dict) -> datetime | None:
+    """When the assignment came: the brief waits for its family from then on."""
+    try:
+        return datetime.fromisoformat(live["at"]) if live.get("at") else None
+    except (TypeError, ValueError):
+        return None
+
+
+async def executor(db, live: dict, lacking: Counter | None = None) -> tuple[str, Any, dict | None] | None:
     """Who gets this brief now: the name, the route and the reason for the common pool.
 
     In a self-pickup project the card goes to the queue at once: no route, nobody to wait for.
-    The brief's families and the needs of the request choose the session, the same as on every later hand-out."""
+    The brief's families and the needs of the request choose the session, the same as on every later hand-out.
+    lacking collects what the live sessions miss, for the reason of the wait."""
     if is_self_pickup(live["project"]):
         return SERVER_DISPATCHER, None, None
     project, goal = live["project"], live["title"] + " " + live["goal"]
     pool = (None if common_pool.device_closed(project, live["title"], live["goal"])
             else common_pool.evidence(project, live["id"], private_project(project)))
     routes = await selection.pm_routes(db, utc_naive_now(), project, goal, common_pool=bool(pool),
-                                       models=live.get("models") or ())
+                                       skip_task=live["id"], models=live.get("models") or (),
+                                       since=_since(live), lacking=lacking)
     target = next((name for name in routes if name != selection.PM), None)
     return (target, routes[target], pool if routes[target].pooled else None) if target else None
 
@@ -251,8 +262,9 @@ async def issue(db, live: dict, *, unprepared: bool = False) -> None:
     refs = [{"kind": "source", "ref": "office_pm:" + key}]
     if live["event_id"] is not None:
         refs.append({"kind": "event", "ref": str(live["event_id"])})
-    if not (found := (SERVER_DISPATCHER, None, None) if unprepared else await executor(db, live)):
-        raise Waiting
+    lacking: Counter = Counter()
+    if not (found := (SERVER_DISPATCHER, None, None) if unprepared else await executor(db, live, lacking)):
+        raise Waiting(lacking)
     target, route, pool = found
     why = selection.route_reason(route) if route and live.get("models") else None
     live = dict(live, executor_model=route.model if route else None,
@@ -351,13 +363,17 @@ _DEVICE = ("В поручении названо устройство, поэт�
 
 
 class Waiting(Exception):
-    """No available executor yet. Reuse the completed brief."""
+    """No available executor yet. Reuse the completed brief. lacking: what the live sessions miss."""
+
+    def __init__(self, lacking: Counter | None = None) -> None:
+        super().__init__("waiting for an executor")
+        self.lacking = lacking or Counter()
 
 
-def waiting_reason(row: dict) -> str:
+def waiting_reason(row: dict, lacking: Counter | None = None) -> str:
     reason = pm_models.waiting(private_project(row["project"]))
     if row.get("models"):
-        reason = selection.waiting_for(row["models"]) + " " + reason
+        reason = selection.waiting_for(row["models"], lacking) + " " + reason
     if common_pool.device_closed(row["project"], row["title"], row["goal"]):
         reason += " " + _DEVICE
     text = row["title"] + " " + row["goal"]
@@ -397,7 +413,7 @@ async def tick() -> bool:
         await _publish(row)
     except Exception as exc:  # noqa: BLE001 - keep a durable retry for broker, policy and delivery failures
         if isinstance(exc, Waiting):
-            reason = waiting_reason(row)
+            reason = waiting_reason(row, exc.lacking)
         else:
             log.warning("PM %s retry: %s", row["id"], type(exc).__name__)
         async with st.atomic():

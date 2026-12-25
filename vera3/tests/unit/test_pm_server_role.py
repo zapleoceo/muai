@@ -297,7 +297,7 @@ async def test_a_brief_is_issued_only_by_the_effect(sqlite_db, engine, monkeypat
     subscription(monkeypatch)
     issued = []
 
-    async def executor(db, live):
+    async def executor(db, live, lacking=None):
         return ("Acer_Vera", None, None)
 
     async def issue(db, live):

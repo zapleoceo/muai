@@ -1,5 +1,6 @@
 """Deterministic PM subscription for local Room integration tests."""
 import json
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -23,10 +24,20 @@ def listening(instance, at, room="main", pool=False, poll_s=0):
     return instance
 
 
-def quota(instance_id, principal="dot", used=40, runtime="Room MCP", epoch=1, **fields):
-    """The registration of a session with a reported quota. A PM card needs it to be handed out."""
+def quota(instance_id, principal="dot", used=40, runtime="Room MCP", epoch=1, *, age=0, address=None,
+          provider="claude", **fields):
+    """The registration of a session with a passport from get_usage. A PM card needs it to be handed out.
+
+    used: percent of both windows, age: minutes since the measurement, address: the account, one per session
+    unless given. With the default cost of a run (5h 10%) the share left after a card is 90 - used."""
+    at = datetime.now(UTC) - timedelta(minutes=age)
+    resets = (at + timedelta(hours=4)).isoformat()
+    limits = [{"window": window, "percent_used": used, "resets_at": resets, "measured_at": at.isoformat()}
+              for window in ("5h", "week")]
     return Reg(executor_id=instance_id, principal=principal, epoch=epoch, runtime=runtime, machine="box",
-               limits=[{"window": "5h", "percent_used": used}], **fields)
+               limits=limits, limits_source="get_usage", limits_measured_at=at.replace(tzinfo=None),
+               account_provider=provider, account_label=address or f"{instance_id.casefold()}@example.test",
+               **fields)
 
 
 async def listen(sqlite_db, label, at=None):

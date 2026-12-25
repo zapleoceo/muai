@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Collection, Iterable
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -16,7 +17,6 @@ from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
 from vera_shared.office import device_route, pm_access, pm_presence
 from vera_shared.office.dispatcher_names import DISPATCHERS
 from vera_shared.office.intake_common import office_room
-from vera_shared.office.pick.rank import FULL_PERCENT
 from vera_shared.office.self_pickup import is_self_pickup
 from vera_shared.room.personal import is_personal, private_recipient
 from vera_shared.room.task_fields import ASSIGNED
@@ -36,8 +36,14 @@ def family(model: str) -> str | None:
     return (match[1] or match[2]) if match else None
 
 
-# A PM card goes only to a session that has at least this share of its subscription left.
+# A PM card goes only to a session whose subscription keeps at least this share after the card.
 QUOTA_FLOOR = 10.0
+# The brief waits this long for its family. Then a free session with access takes the card,
+# marked as weaker.
+FALLBACK_AFTER = timedelta(minutes=30)
+WEAKER = 2  # the fit of a session below the brief, only after FALLBACK_AFTER
+# What a session lacks for the brief, for the reason of a card that waits.
+MODEL, QUOTA_UNKNOWN, QUOTA_LOW = "model", "quota_unknown", "quota_low"
 _LEVELS = {name: level for level, names in enumerate(CLASSES.values()) for name in names}
 
 
@@ -54,42 +60,76 @@ def model_fit(model: str | None, models: Collection[str]) -> int | None:
     return 1 if _LEVELS[found] > min(levels) else None
 
 
-def _reset_passed(raw: Any, now: datetime) -> bool:
-    if not isinstance(raw, str) or not raw:
+def _naive(at: datetime) -> datetime:
+    return at.astimezone(UTC).replace(tzinfo=None) if at.utcoffset() is not None else at
+
+
+def waited(since: datetime | None, now: datetime) -> bool:
+    """The card has waited long enough for its family: a weaker session with access may take it."""
+    return since is not None and _naive(now) - _naive(since) >= FALLBACK_AFTER
+
+
+@dataclass(frozen=True)
+class Verdict:
+    """fit: 0 the family, 1 a stronger reserve, WEAKER after the wait, None the model does not do.
+    quota: the share of the subscription left after the card, None unknown.
+    lack: what is missing."""
+    fit: int | None
+    quota: float | None
+    lack: tuple[str, ...] = ()
+
+    @property
+    def ok(self) -> bool:
+        return not self.lack
+
+
+async def judge(db: Any, ident: str, model: str | None, models: Collection[str],
+                card: tuple[str, str], now: datetime,
+                since: datetime | None = None) -> Verdict:
+    """One rule for every hand-out of a PM card: the first choice, an offer, a return, a self-pickup.
+
+    The quota is that of `batch_quota.share_left`: fresh, of the whole account, with its cards in
+    hand. An unknown quota is never enough. since: when the card started to wait, for the weaker
+    fallback."""
+    from vera_shared.office import batch_quota
+
+    fit = model_fit(model, models)
+    if fit is None and waited(since, now):
+        fit = WEAKER
+    quota = await batch_quota.share_left(db, ident, card)
+    lack = [MODEL] if fit is None else []
+    if quota is None:
+        lack.append(QUOTA_UNKNOWN)
+    elif quota < QUOTA_FLOOR:
+        lack.append(QUOTA_LOW)
+    return Verdict(fit, quota, tuple(lack))
+
+
+def lacking(lack: Iterable[str], models: Collection[str]) -> str:
+    """The words for what a session lacks, without its name."""
+    families = " / ".join(name.title() for name in models)
+    words = {MODEL: f"модель ниже {families}",
+             QUOTA_UNKNOWN: "остаток подписки не подтверждён свежим замером",
+             QUOTA_LOW: f"после карточки останется меньше {QUOTA_FLOOR:.0f}% подписки"}
+    return ", ".join(words[one] for one in lack if one in words)
+
+
+async def _better_free(db: Any, known: dict[str, tuple[str, str, str]], ident: str,
+                       models: Collection[str], card: tuple[str, str], now: datetime) -> bool:
+    """Another free session suits the brief itself, so the weaker one does not take the card."""
+    from vera_shared.office.registry import registry_repo
+
+    others = [one for one, (_, _, model) in known.items()
+              if one != ident and model_fit(model, models) is not None]
+    if not others:
         return False
-    try:
-        at = datetime.fromisoformat(raw.replace("Z", "+00:00"))
-    except ValueError:
-        return False
-    return (at if at.utcoffset() is not None else at.replace(tzinfo=UTC)) <= now
-
-
-def quota_left(quota_state: str | None, limits: Iterable[Any] | None, now: datetime) -> float | None:
-    """The smallest share left over the reported windows, None when the session reported none.
-
-    `now` is aware UTC. A window past its reset counts as full again."""
-    if quota_state == "exhausted":
-        return 0.0
-    left = []
-    for window in limits or ():
-        used = window.get("percent_used") if isinstance(window, dict) else None
-        if isinstance(used, int | float) and not isinstance(used, bool):
-            full = _reset_passed(window.get("resets_at"), now)
-            left.append(FULL_PERCENT if full else max(0.0, FULL_PERCENT - float(used)))
-    return min(left) if left else None
-
-
-def quota_of(reg: Reg | None, principal: str, now: datetime) -> float | None:
-    """The quota of this registration, None when it is unknown or belongs to another account."""
-    if not reg or reg.principal != principal:
-        return None
-    aware = now.replace(tzinfo=UTC) if now.utcoffset() is None else now
-    return quota_left(reg.quota_state, reg.limits, aware)
-
-
-def enough(model: str | None, models: Collection[str], quota: float | None) -> bool:
-    """The session may get a card with these recommended families."""
-    return model_fit(model, models) is not None and quota is not None and quota >= QUOTA_FLOOR
+    leases = await registry_repo.live_leases(db, others, now)
+    for one in others:
+        if leases.get(one, 0):
+            continue
+        if (await judge(db, one, known[one][2], models, card, now)).ok:
+            return True
+    return False
 
 
 async def profiles(db, now: datetime) -> dict[str, tuple[str, str, str]]:
@@ -202,11 +242,20 @@ async def eligible(db, task, now, ranked):
         principal, label, model = known[ident]
         if private and not private_recipient(principal, label):
             continue
-        if models and not enough(model, models, quota_of(await db.get(Reg, ident), principal, now)):
-            continue
+        fit: int | None = 0
+        if models:
+            verdict = await judge(db, ident, model, models, (task.room, task.task_id), now,
+                                  task.created_at)
+            if not verdict.ok:
+                continue
+            fit = verdict.fit
         if not manual or label == manual:
-            result.append(ident)
-    return tuple(result)
+            result.append((fit or 0, ident))
+    # The family first, then a stronger reserve. A weaker one only while nobody else suits,
+    # as in pm_routes.
+    if any(fit != WEAKER for fit, _ in result):
+        result = [entry for entry in result if entry[0] != WEAKER]
+    return tuple(ident for _, ident in sorted(result, key=lambda entry: entry[0]))
 
 
 async def private_refusal(db, task, agent, session, identity) -> str | None:
@@ -270,6 +319,19 @@ async def refusal(db, task, now, agent, session, identity, *, chosen: bool = Fal
                if principal == agent and (identity is None or identity.instance_id == ident)
                and (session == label or (identity is not None and not session))
                and (not manual or label == manual)]
+    models = () if manual else policy.get("models") or ()
+    if choices and models:
+        # A self-pickup and an explicit claim meet the requirements of every other hand-out.
+        card, lack = (task.room, task.task_id), list[str]()
+        for ident in choices:
+            verdict = await judge(db, ident, known[ident][2], models, card, now, task.created_at)
+            if verdict.ok and not (verdict.fit == WEAKER and await _better_free(
+                    db, known, ident, models, card, now)):
+                return None
+            lack += [one for one in verdict.lack if one not in lack]
+        if not lack:
+            return "pm_requirements: свободна сессия с рекомендованной моделью, карточка ждёт её."
+        return "pm_requirements: " + lacking(lack, models) + "."
     if choices:
         return None
     if manual:
