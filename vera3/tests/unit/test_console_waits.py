@@ -208,8 +208,8 @@ async def test_review_place_is_the_last_word_of_the_reviewer(sqlite_db, kinds, p
                 *(_event(key, kind, now - timedelta(minutes=9 - n), fencing_token=7)
                   for key in ("T", "old") for n, kind in enumerate(kinds)))
     board = await _board(now)
-    # Вердикт прошлой аренды нынешнюю работу не описывает.
-    assert (board["T"].review, board["old"].review, board["none"].review) == (place, None, None)
+    # Заключение относится к коду: новый номер аренды его не отменяет.
+    assert (board["T"].review, board["old"].review, board["none"].review) == (place, place, None)
     assert "review" not in board["none"].model_dump()
     changed = next(i for i in (await queue_changes(0, now, active_only=True)).items if i.task_id == "T")
     assert changed.review == place

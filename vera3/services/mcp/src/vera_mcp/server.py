@@ -67,6 +67,7 @@ from vera_mcp.short_tools import MESSAGE_TOOLS
 from vera_mcp.telegram_hub_tools import register_telegram_hub_tools
 from vera_mcp.telegram_rules_tools import register_rules_tools
 from vera_mcp.telegram_tools import register_telegram_tools
+from vera_mcp.tool_boundary import GuardedServer
 from vera_mcp.tool_errors import room_refusals
 from vera_mcp.tool_names import described
 from vera_mcp.write_tools import WRITE_TOOLS
@@ -86,7 +87,7 @@ INSTRUCTIONS = (
 def _server(name: str, instructions: str, **kwargs) -> MCPServer:
     # Аутентификация — bearer-токен (BearerAuthMiddleware). Защита от DNS-rebinding
     # включена по умолчанию только для localhost и отвергла бы Host: dima.veranda.my.
-    return MCPServer(name, instructions=instructions, **kwargs)
+    return GuardedServer(name, instructions=instructions, **kwargs)
 
 
 def _http_app(server: MCPServer) -> Starlette:
