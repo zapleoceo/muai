@@ -81,9 +81,12 @@ def _returned_values(row: EventRow, status: str, error: str | None) -> dict[str,
     now = utc_naive_now()
     if status != "pending":
         return after_outage(row.received_at, now, job_running=status == JOB_RUNNING)
-    if error == BATCH_MISS_ERROR and row.triage_error != BATCH_MISS_ERROR:
-        return {"triage_status": "pending"}   # первый промах пачки: сразу повтор поодиночке
-    return after_failure(row.triage_retry_count or 0, now)
+    failures = row.triage_retry_count or 0
+    if error == BATCH_MISS_ERROR and row.triage_error != BATCH_MISS_ERROR and not failures:
+        # Самый первый промах пачки: сразу повтор поодиночке. После другого сбоя промах уже попытка,
+        # иначе чередование сбоев удваивало бы число вызовов.
+        return {"triage_status": "pending"}
+    return after_failure(failures, now)
 
 
 async def process_pending() -> int:

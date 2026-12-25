@@ -192,7 +192,7 @@ and indexed the array off by one (1m step unused, ladder shifted).
 **One retry counter (2026-12-25, `retry_policy.py`)**: an event returned to `pending` used to have no counter, so one that
 always timed out was paid for forever. Now a timeout, a refusal or an unusable answer adds 1 to `triage_retry_count`
 and sets `triage_next_retry_at` (`after_failure`: 1, 5, 30, 120, 720 min, then `dead`); the claim skips an event until
-that time. The first batch miss is free and is retried singly at once. An outage (`NO_CAPACITY`: cap, cooldown, 429,
+that time. Only the very first batch miss, before any other failure, is free and is retried singly at once. An outage (`NO_CAPACITY`: cap, cooldown, 429,
 Broker down) spends no attempt: `after_outage` waits a tenth of the event's age, 30 s to 30 min. `JOB_RUNNING` waits 15 s.
 An answer whose `importance` is not an integer from 0 to 100 (`usable_importance`) fails that event only.
 Success resets the counter. An exception (`error`) is counted the same way by `retry_errors`. `dead` is no longer
