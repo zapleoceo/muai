@@ -35,6 +35,8 @@ async def _setup(db, monkeypatch, numbers, **cards):
     from vera_shared.timeutil import utc_naive_now
 
     _rule_on(monkeypatch)
+    # the first round lasts 5 seconds in production, a slow runner needs more than that
+    monkeypatch.setattr("vera_shared.office.dispatch.schedule.ROUND_OFFSETS_S", (0, 600, 1200, 1800))
     await set_policy(db, ["claude"])
     who = {}
     for n, number in enumerate(numbers):
@@ -49,21 +51,12 @@ async def _setup(db, monkeypatch, numbers, **cards):
     return who
 
 
-async def _no_hurry(s):
-    """An offer lives until its next round, about 4 seconds here. A slow runner must not turn that into a refusal."""
-    from vera_shared.db.models_office_offers import OfficeOfferRow
-    from vera_shared.timeutil import utc_naive_now
-
-    await s.execute(update(OfficeOfferRow).values(expires_at=utc_naive_now() + timedelta(minutes=5)))
-
-
 async def _offers(db, sent):
     from vera_shared.db.models_office_offers import OfficeOfferRow
     from vera_shared.office.dispatch import live
 
     assert await live.live_pass(router()) == sent
     async with db() as s:
-        await _no_hurry(s)
         return list(await s.scalars(select(OfficeOfferRow).order_by(OfficeOfferRow.task_id)))
 
 
@@ -284,7 +277,6 @@ async def test_the_cost_of_an_acceptance_with_300_cards(pg_db, monkeypatch):  # 
         async with pg_db() as s:
             from vera_shared.db.models_office_offers import OfficeOfferRow
 
-            await _no_hurry(s)
             offer = await s.scalar(select(OfficeOfferRow))
         seen.clear()
         start = time.perf_counter()
