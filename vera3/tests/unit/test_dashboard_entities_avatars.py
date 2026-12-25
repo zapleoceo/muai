@@ -22,7 +22,7 @@ from dashboard.render import initials_avatar_svg  # noqa: E402
 
 
 def test_initials_two_words():
-    svg = initials_avatar_svg("Дима Груздев", seed=1)
+    svg = initials_avatar_svg("Дима Грибов", seed=1)
     assert ">ДГ<" in svg
     assert svg.startswith("<svg") and "circle" in svg
 

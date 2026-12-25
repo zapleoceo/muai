@@ -28,11 +28,12 @@ async def test_search_and_quick_keep_owner_input_outside_template(monkeypatch):
     monkeypatch.setattr(synthesis, "chat_async", model)
     monkeypatch.setattr(synthesis, "self_context", AsyncMock(return_value="SELF-CONTEXT"))
     await synthesis.answer(SearchQuery(q="UNIQUE-QUERY", use_agent=False), [], None)
-    tail = _tail(model.await_args, "search")
-    assert "UNIQUE-QUERY" in tail and "SELF-CONTEXT" in tail
+    assert "SELF-CONTEXT" in _tail(model.await_args, "search", "system")
+    assert "UNIQUE-QUERY" in model.await_args.kwargs["messages"][1]["content"]
     monkeypatch.setattr(quick, "chat_async", model)
     await quick.quick_answer("QUICK-QUERY")
-    assert "QUICK-QUERY" in _tail(model.await_args, "search-quick")
+    assert "QUICK-QUERY" not in _tail(model.await_args, "search-quick", "system")
+    assert "QUICK-QUERY" in model.await_args.kwargs["messages"][1]["content"]
 
 
 async def test_loop_prefix_is_stable_across_steps(monkeypatch):
@@ -42,9 +43,11 @@ async def test_loop_prefix_is_stable_across_steps(monkeypatch):
     result = await agent.run_agent(user_query="USER-QUERY", initial_context="EVENT-CONTEXT",
                                    self_context="SELF-CONTEXT", history_block="EARLIER-HISTORY", max_steps=2)
     assert result.answer == "ok" and model.await_count == 2
+    systems = {_tail(call, "agent-loop", "system") for call in model.await_args_list}
+    assert len(systems) == 1 and "SELF-CONTEXT" in systems.pop()
     for call in model.await_args_list:
-        tail = _tail(call, "agent-loop")
-        assert all(part in tail for part in ("USER-QUERY", "EVENT-CONTEXT", "SELF-CONTEXT", "EARLIER-HISTORY"))
+        user = call.kwargs["messages"][1]["content"]
+        assert all(part in user for part in ("USER-QUERY", "EVENT-CONTEXT", "EARLIER-HISTORY"))
 
 
 async def test_draft_keeps_rule_and_chat_boundaries(monkeypatch):

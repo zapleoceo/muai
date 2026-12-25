@@ -20,7 +20,10 @@ async def test_answer_uses_fast_capability_without_retrieval():
     assert (out.answer, out.provider, out.results) == ("17² = 289.", "p", [])
     kwargs = llm.await_args.kwargs
     assert kwargs["capability"] == "chat:fast" and kwargs["workflow"] == "search"
-    assert "17 в квадрате сколько" in kwargs["messages"][0]["content"]
+    system, user = kwargs["messages"]
+    assert (system["role"], user["role"]) == ("system", "user")
+    assert "17 в квадрате сколько" in user["content"]
+    assert "17 в квадрате сколько" not in system["content"]
 
 
 async def test_null_cost_from_subscription_route_is_zero():
