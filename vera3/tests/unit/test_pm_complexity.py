@@ -63,7 +63,7 @@ async def test_recommended_astra_can_be_assigned_to_and_claimed_by_sol(sqlite_db
     broker.return_value = json.dumps(recommendation), {}
     key = await pm.enqueue(task_id="test-urgent", project="Vera", title="Пульт",
                            goal="Поменять цвет иконки", trusted=True, priority=0)
-    assert await pm_turn()
+    await pm_turn()
     wait = await st.require(pm.KIND, key)
     assert wait["state"] == "queued" and pm_models.waiting() in wait["reason"]
     await add(sqlite_db, here("Acer_Panel"), _profile("Acer_Panel", SOL))

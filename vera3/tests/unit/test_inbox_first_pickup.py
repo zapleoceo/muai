@@ -46,7 +46,7 @@ async def test_private_pm_brief_waits_for_a_listening_recipient(sqlite_db, monke
     await add(sqlite_db, _profile("DOT", SONNET, "codex"), here("DOT", "codex"))
     key = await office_pm.enqueue(task_id="vera-inbox-1", project=project, title="Оценка", goal="Проверка",
                                   event_id=1, trusted=False)
-    assert await pm_turn()
+    await pm_turn()
     job = await st.find(office_pm.KIND, key)
     assert job["state"] == "queued" and pm_models.waiting(private=True) in job["reason"]
     async with sqlite_db() as db:
@@ -64,7 +64,7 @@ async def test_first_pm_delivery(sqlite_db, monkeypatch, project):
         monkeypatch.setattr(selection, "_listeners", listeners)
     key = await office_pm.enqueue(task_id="vera-inbox-1", project=project, title="Оценка", goal="Проверка",
                                   event_id=1, trusted=False)
-    assert await pm_turn()
+    await pm_turn()
     job = await st.find(office_pm.KIND, key)
     assert job["state"] == "ready" and not job["access_required"] and not job["trusted"]
     async with sqlite_db() as db:

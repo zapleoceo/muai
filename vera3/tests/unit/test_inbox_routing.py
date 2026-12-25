@@ -79,7 +79,7 @@ async def test_direct_repeat_real_claim_and_close(sqlite_db, monkeypatch):
         studio_tasks.NewTask(**data, client_id=ch * 32)) for ch in "ab"))
     assert a["task_id"] == b["task_id"] and a["created"] != b["created"]
 
-    assert await pm_turn()
+    await pm_turn()
 
     async def view():
         [item] = (await feed.inbox("office", "", "", ""))["items"]

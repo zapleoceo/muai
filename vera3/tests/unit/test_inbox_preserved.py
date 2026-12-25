@@ -31,7 +31,7 @@ async def complete_pm(monkeypatch):
 
     subscription(monkeypatch)
     monkeypatch.setattr(selection, "select_executor", AsyncMock(return_value=("Acer_Office", "dot", "free")))
-    assert await pm_turn()
+    await pm_turn()
 
 
 def recording(seen, answer):

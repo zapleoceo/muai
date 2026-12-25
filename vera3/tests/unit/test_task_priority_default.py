@@ -51,7 +51,7 @@ async def _studio(priority, ch="a"):
         data["priority"] = priority
     key = (await studio_tasks.create_office_task(
         studio_tasks.NewTask(**data, client_id=ch * 32)))["task_id"]
-    assert await pm_turn()
+    await pm_turn()
     return key
 
 

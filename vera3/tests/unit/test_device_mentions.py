@@ -341,7 +341,7 @@ async def test_new_pm_card_waits_with_a_reason_that_can_be_met(sqlite_db, monkey
     await _join(sqlite_db, "claude", "Fresh")
     key = await office_pm.enqueue(task_id="studio-2", project="Vera", title="Звук на Acer",
                                   goal="Проверить звук", trusted=False, priority=2)
-    assert await pm_turn()
+    await pm_turn()
     waiting = await st.require(office_pm.KIND, key)
     assert waiting["state"] == "queued" and office_pm._DEVICE in waiting["reason"]
     assert "назначит" not in waiting["reason"]

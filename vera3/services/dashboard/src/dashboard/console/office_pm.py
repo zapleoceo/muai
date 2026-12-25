@@ -24,7 +24,7 @@ from dashboard.console.inbox import delivery, repo, selection
 from dashboard.console.studio_team import state as st
 
 KIND = "office_pm"
-ACTIVE = ("queued", "retry")
+ACTIVE = ("queued", "running", "retry")  # running: left by a version before 25.12.2026, the role takes it too
 ENDED = ("done", "failed", "cancelled")  # final states of an engine event
 EXISTS = "Карточка уже есть"
 UNPREPARED = "Исходное поручение в общем пуле, контекст уточнит исполнитель"

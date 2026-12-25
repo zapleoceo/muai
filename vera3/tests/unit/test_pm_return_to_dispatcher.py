@@ -27,7 +27,7 @@ async def _issued(sqlite_db, monkeypatch):
     await add(sqlite_db, _grant(1, "dot"), _profile("Acer_Panel", SONNET), here("Acer_Panel"))
     key = await office_pm.enqueue(task_id="late-pm", title="Пульт", goal="Добавить поле",
                                   project="Vera", trusted=True)
-    assert await pm_turn()
+    await pm_turn()
     now = utc_naive_now()
     ticket = Item(kind=jobs.DELIVERY, id=key, body={
         "room": "main", "task": key, "state": "sent", "target": "Acer_Panel", "recipient": "dot",

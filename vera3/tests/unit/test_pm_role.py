@@ -1,4 +1,4 @@
-"""Who answers an executor's question, and the split of cards between the old PM and the role."""
+"""Who answers an executor's question, and what the PM role asks the model about a brief."""
 import asyncio
 import json
 import re

@@ -40,7 +40,7 @@ async def coordinator_on(sqlite_db, at, label="PM_Astra_Acer"):
         listening(inst, at).last_seen_at = at
 
 
-async def pm_turn():
+async def pm_turn() -> None:
     """The engine takes the queued briefs, asks the model and applies its answer. Pauses are skipped."""
     for _ in range(5):
         for event in await store.rows():
@@ -48,6 +48,10 @@ async def pm_turn():
                 await store.save({**event, "due": None})
         await worker.tick(schedule=False)
     await pm_server_role.intake()  # what the event waits for becomes the reason of the brief
+
+
+async def _tick():
+    await pm_turn()
     return True
 
 
@@ -85,5 +89,5 @@ def subscription(monkeypatch, *, registered=True):
     roles.register(pm_server_role.ROLE)
     monkeypatch.setattr(studio_broker, "request", request)
     # test_inbox_recovery and test_outbound_sends still call it by the old name: open PRs 823 and 532 change them.
-    monkeypatch.setattr(office_pm, "tick", pm_turn, raising=False)
+    monkeypatch.setattr(office_pm, "tick", _tick, raising=False)
     return broker

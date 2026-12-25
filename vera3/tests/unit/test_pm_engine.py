@@ -32,6 +32,7 @@ from vera_shared.db.models_room import (
     RoomTaskQuestionRow,
     RoomTaskRow,
 )
+from vera_shared.llm import agent_registry
 from vera_shared.llm.agent_registry import TEMPLATES
 from vera_shared.office import agent_answer, full_brief, pm_engine, question_route
 from vera_shared.office.dispatcher_names import SERVER_DISPATCHER
@@ -692,6 +693,34 @@ async def test_drain_takes_nothing_new_and_returns_a_brief_without_an_executor(b
     for _ in range(3):
         await worker.tick(schedule=False)
     assert (await brief_doc())["state"] == "ready" and len(broker.bodies) == 1  # no second model turn
+
+
+async def test_a_returned_brief_is_written_again_after_a_new_instruction(broker, monkeypatch):
+    broker.replies = [BRIEF]
+    await order()
+    monkeypatch.setattr(office_pm, "executor", AsyncMock(return_value=None))
+    for _ in range(3):
+        await worker.tick(schedule=False)
+    monkeypatch.setenv("PM_ENGINE", "drain")
+    await drive()
+    assert (await brief_doc())["brief"] and len(broker.bodies) == 1
+    await agent_registry.save_prompt("pm", "Новая инструкция", 0)
+    monkeypatch.setenv("PM_ENGINE", "on")
+    for _ in range(3):
+        await worker.tick(schedule=False)
+    assert len(broker.bodies) == 2 and "Новая инструкция" in json.dumps(broker.bodies[1], ensure_ascii=False)
+
+
+async def test_an_interrupted_turn_of_an_earlier_version_goes_to_the_role(broker):
+    broker.replies = [BRIEF]
+    await order()
+    async with st.atomic():
+        await st.put(office_pm.KIND, "c", {**await brief_doc(), "state": "running", "attempts": 1, "broker_key": "k",
+                                           "broker_job": 7, "until": "9999"})
+    assert await shown()
+    for _ in range(4):
+        await worker.tick(schedule=False)
+    assert (await brief_doc())["state"] == "ready" and len(broker.bodies) == 1
 
 
 async def test_a_late_reply_of_the_model_changes_nothing_after_the_handover(broker, monkeypatch):
