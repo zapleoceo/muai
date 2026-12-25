@@ -22,6 +22,7 @@ from typing import Any
 from sqlalchemy import and_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from vera_shared.db.engine import get_session
 from vera_shared.db.models_office_registry import OfficeExecutorRow
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
 from vera_shared.office.dispatch.retry_repo import HUMAN_REOPEN
@@ -38,6 +39,8 @@ REWORK_LIMIT = 3
 WATCHDOG = "watchdog"
 #: единственный явный признак доработки: так начинается заметка. Смысл других слов Офис не угадывает
 REWORK_NOTE = re.compile(r"\s*возврат на доработку:", re.IGNORECASE)
+RETURN_HINT = ("Работа уже сдана, серверный исполнитель эту карточку не возьмёт. Нужна доработка: возьми "
+               "карточку и верни её с заметкой, которая начинается «Возврат на доработку:», дальше замечания.")
 #: столько последних замечаний получает прогон
 REMARKS_MAX = 5
 #: работа у проверяющего или принята
@@ -72,12 +75,13 @@ class Rework:
 @dataclass
 class PickupReturns:
     """После последнего возврата карточки человеком. codes: fencing аренды → причина.
-    barred — чей прогон сорвался, submitted — работа сдана и не возвращена, rework — доработка открыта
+    barred — чей прогон сорвался, by_broker — сдавал серверный исполнитель, submitted — работа сдана и не возвращена, rework — доработка открыта
     и ещё не сдана, reworks — которая она у карточки, remarks — её замечания, handed — последняя
     сданная версия."""
     codes: dict[int, str] = field(default_factory=dict)
     barred: frozenset[str] = frozenset()
     paused_until: dict[str, datetime] = field(default_factory=dict)
+    by_broker: bool = False
     submitted: bool = False
     rework: bool = False
     reworks: int = 0
@@ -221,6 +225,7 @@ async def pickup_returns(s: AsyncSession, room: str, task_id: str) -> PickupRetu
         elif kind == "released" and (agent or "").startswith(BROKER_PREFIX):
             if (last := settled.get(fence) or _handed_of(None, text)) is not None:
                 hand_in(last if last.branch else None, qa=False)
+                past.by_broker = True
             elif taken.get(fence) == agent and fence in past.codes:
                 streak[agent] = streak.get(agent, 0) + 1
                 past.paused_until[agent] = at + PAUSES[min(streak[agent], len(PAUSES)) - 1]
@@ -228,6 +233,15 @@ async def pickup_returns(s: AsyncSession, room: str, task_id: str) -> PickupRetu
                 failed.add(agent)
     past.barred = frozenset(failed)
     return past
+
+
+async def return_hint(room: str, task_id: str, agent: str, status: str) -> str | None:
+    """Подсказка тому, кто вернул в очередь работу серверного исполнителя без признака доработки."""
+    if status != "open" or not _other(agent):
+        return None
+    async with get_session() as s:
+        past = await pickup_returns(s, room, task_id)
+    return RETURN_HINT if past.by_broker and past.submitted else None
 
 
 async def without_brokers(s: AsyncSession, task: RoomTaskRow, ranked: tuple[str, ...]) -> tuple[str, ...]:

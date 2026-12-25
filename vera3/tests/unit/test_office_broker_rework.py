@@ -21,6 +21,7 @@ from vera_shared.office.executors.broker_repo import OfferedTask
 from vera_shared.office.executors.broker_returns import (
     FAILED,
     OVER_LIMIT,
+    RETURN_HINT,
     REWORK_LIMIT,
     REWORK_NOTE,
     SUBMITTED,
@@ -28,6 +29,8 @@ from vera_shared.office.executors.broker_returns import (
     pickup_returns,
     without_brokers,
 )
+from vera_mcp import room_task_tools, short_task_tools
+from vera_shared.room import tasks
 from vera_shared.room.source_kind import HUMAN
 from vera_shared.room.task_events import record_event
 from vera_shared.timeutil import utc_naive_now
@@ -419,3 +422,20 @@ async def test_person_returns_work_after_a_technical_refusal(sqlite_db, pickup) 
     await ex.tick()
     await ex.tick()
     assert len(broker.submitted) == 1 and PR in broker.submitted[0].prompt
+
+
+@pytest.mark.parametrize(("submitted", "agent", "note", "hinted"), [
+    (True, "claude-duet", "Нет теста", True), (True, "claude-duet", "Возврат на доработку: нет теста", False),
+    (True, PRINCIPAL, "Нет теста", False), (False, "claude-duet", "Нет теста", False),
+])
+async def test_a_lost_return_is_explained(sqlite_db, monkeypatch, submitted, agent, note, hinted) -> None:
+    """Возврат без явного начала исполнитель не увидит: вернувший узнаёт об этом сразу, в обоих наборах."""
+    monkeypatch.setattr(room_task_tools, "client_of", lambda ctx: agent)
+    await open_task(sqlite_db, "t1")
+    for finish in (room_task_tools.room_task_release, short_task_tools.task_finish):
+        if submitted:
+            await _hand_in(sqlite_db)
+        await _reopen(sqlite_db)
+        held = await tasks.claim(room="main", task_id="t1", agent=agent, lease_seconds=600)
+        done = await finish("t1", held["fencing_token"], None, status="open", note=note)
+        assert done.get("hint") == (RETURN_HINT if hinted else None)
