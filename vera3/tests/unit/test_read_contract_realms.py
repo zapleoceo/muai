@@ -21,7 +21,7 @@ SERVERS = {
     "vera-telegram": """telegram_chats telegram_history telegram_search telegram_send_status
         telegram_send_prepare telegram_send telegram_rules_list telegram_rule_set telegram_rule_delete""",
     "vera-telegram-hub": """telegram_chats telegram_history telegram_search telegram_send_status
-        telegram_send_prepare telegram_send_check""",
+        telegram_send_prepare telegram_send_check telegram_file""",
     "vera-google-hub": "gmail_accounts gmail_search gmail_read calendar_events",
 }
 MCP, MEM, TG, HUB_TG, HUB_GOOGLE, OFFICE = (

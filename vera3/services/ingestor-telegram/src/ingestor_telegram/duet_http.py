@@ -20,7 +20,7 @@ from vera_shared.db.duet_grants import DuetGrant
 from vera_shared.hub.telegram import family_agent
 from vera_shared.telegram_text import utf16_len
 
-from ingestor_telegram import duet_check, duet_own
+from ingestor_telegram import duet_check, duet_file, duet_own
 from ingestor_telegram import duet_dialogs as telegram
 from ingestor_telegram.duet_pages import DialogPages
 
@@ -29,7 +29,7 @@ Peer = Annotated[int, Field(strict=True, ge=-(2**63), le=2**63 - 1)]
 Limit = Annotated[int, Field(strict=True, ge=1, le=50)]
 Query = Annotated[str, Field(min_length=1, max_length=256)]
 Cursor = Annotated[str, Field(pattern=r"^[0-9a-f]{32}$")]
-Operation = Literal["chats", "history", "search", "prepare", "status", "check"]
+Operation = Literal["chats", "history", "search", "prepare", "status", "check", "file"]
 PREPARE_UNITS = 3500
 MessageId = Annotated[int, Field(strict=True, ge=1, le=2_147_483_647)]
 
@@ -88,10 +88,10 @@ class _Status(_Arguments):
 
 
 _MODELS = {"chats": _Chats, "history": _History, "search": _Search, "prepare": _Prepare,
-           "status": _Status, "check": duet_check.CheckSend}
+           "status": _Status, "check": duet_check.CheckSend, "file": duet_file.ReadFile}
 
 
-async def _execute(client: TelegramClient, args: _Arguments, pages: DialogPages,
+async def _execute(client: TelegramClient, args: BaseModel, pages: DialogPages,
                    grant: DuetGrant) -> dict[str, Any]:
     owner = await telegram.check_account(client)
     if isinstance(args, _Chats):
@@ -108,6 +108,8 @@ async def _execute(client: TelegramClient, args: _Arguments, pages: DialogPages,
         return result
     if isinstance(args, _History):
         return await telegram.history(client, args.chat_id, args.limit, args.before_id)
+    if isinstance(args, duet_file.ReadFile):
+        return await duet_file.read(client, args)
     if isinstance(args, _Prepare):
         if duet_own.is_owner(args.chat_id):
             return duet_own.preview(args.chat_id)
@@ -309,7 +311,7 @@ def router(client: TelegramClient) -> APIRouter:
                 raise usage.Denied(502, "telegram_unavailable") from None
             if isinstance(args, _Prepare):
                 result = await _queued(args, result, grant.family_id)
-            await usage.finish(audit_id, "done")
+            await usage.finish(audit_id, "done", getattr(args, "message_id", None))
             return result
         except usage.Denied as exc:
             log.info("telegram_duet %s: %s", operation, exc.reason)
@@ -320,7 +322,7 @@ def router(client: TelegramClient) -> APIRouter:
         scheme, _, token = request.headers.get("authorization", "").partition(" ")
         if scheme.lower() != "bearer" or not token:
             raise HTTPException(401, "invalid_grant")
-        if operation == "check":
+        if operation in ("check", "file"):  # hub only
             raise HTTPException(403, "insufficient_scope")
         return await serve(operation, token, request)
 
