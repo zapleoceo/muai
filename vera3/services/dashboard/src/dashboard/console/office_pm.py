@@ -298,13 +298,16 @@ async def give_up(key: str, reason: str) -> None:
         receipt = await st.find(repo.RECEIPT, source)
         if receipt and receipt.get("task_id") == key:
             await st.put(repo.RECEIPT, source, dict(receipt, pm_preparing=False, reason=f"ТЗ не готово. {reason}"))
+    then = ("Поручение нужно повторить." if live["trusted"] else
+            "Источник не доверенный, поэтому без ТЗ оно в общий пул не передаётся. "
+            f"Если работа нужна, откройте карточку {key} сами.")
     async with st._use() as db:
         for principal, name in pm_engine.PRIVATE_RECIPIENTS.items():
             await add_message(
                 db, room=office_room(), from_agent=pm_engine.PM, to_agent=principal, status="blocked",
                 message_id=f"pm-brief-failed-{key}-{principal}",
                 body=(f"{name}, подготовка ТЗ {key} остановлена, карточки в Room нет. Проект: {live['project']}. "
-                      f"Причина: {reason}. Поручение нужно повторить."))
+                      f"Причина: {reason}. {then}"))
 
 
 async def show_reason(live: dict) -> None:

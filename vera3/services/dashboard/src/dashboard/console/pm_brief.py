@@ -84,10 +84,19 @@ def decision(row, data):
             "qa_required": row["trusted"] and (level == "complex" or data["qa_required"])}
 
 
+def _flat(data: dict) -> dict:
+    """Some models put the fields of the brief into an object of their own, for example `tz`."""
+    if any(k in data for k in FIELDS):
+        return data
+    inner = [v for v in data.values() if isinstance(v, dict) and any(k in v for k in FIELDS)]
+    return {**inner[0], **data} if len(inner) == 1 else data
+
+
 def brief(row: dict, answer: str) -> dict:
     data = json.loads(unfenced(answer))
     if not isinstance(data, dict):
         raise ValueError("нужен объект JSON")
+    data = _flat(data)
     if missing := [k for k in FIELDS if not isinstance(data.get(k), str) or len(data[k].strip()) < 5]:
         raise ValueError(f"не заполнены поля: {', '.join(missing)}")
     source = f"Событие №{row['event_id']}" if row["event_id"] is not None else row["id"]
