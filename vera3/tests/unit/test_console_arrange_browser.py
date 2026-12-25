@@ -3,7 +3,13 @@
 from __future__ import annotations
 
 import pytest
-from test_console_browser import chromium, open_console, playwright, served, shot  # noqa: F401
+from test_console_browser import (  # noqa: F401
+    chromium,
+    open_console,
+    playwright,
+    served,
+    shot,
+)
 
 pytestmark = pytest.mark.asyncio
 DOCK = "() => [...document.querySelectorAll('#dock > button[data-id]')]" \

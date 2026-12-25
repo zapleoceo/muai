@@ -43,7 +43,7 @@ export function sceneView({stations, people, known, loading, empty}, on) {
     ...["in", "dispatch", "pm", "queue", "hall", "check"].map(way),
     h("section", {class:"vo-hall", "data-key":"hall", "aria-label":"Исполнители", "aria-busy":loading ? "true" : null},
       h("h3", {}, "Исполнители", h("strong", {}, loading ? "" : people.length || known ? String(people.length) : "—")),
-      loading ? h("ul", {class:"vo-desks"}, ...Array.from({length:4}, blankDesk)) : people.length ? h("ul", {class:"vo-desks"}, ...people.map(person => desk(person, {
+      loading ? h("ul", {class:"vo-desks"}, ...Array.from({length:4}, blankDesk)) : people.length ? h("ul", {class:"vo-desks"}, ...people.map(person => desk(person, {now:on.now, nameOf:on.nameOf,
         selected:on.selected === "person:" + person.id, open:event => on.openPerson(person.id, event.currentTarget)}))) : null,
       empty ? h("p", {class:"vo-note"}, empty) : null),
     h("div", {class:"vo-service", "data-key":"service", role:"group", "aria-label":"Службы"},

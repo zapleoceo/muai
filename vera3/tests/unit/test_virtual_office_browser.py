@@ -191,7 +191,7 @@ async def test_virtual_office_moves_only_on_a_new_journal_entry(served, chromium
         fixtures["new_event"] = {"id": "synthetic-question", "kind": "question", "label": "Вопрос агенту",
                                  "source": {"agent": "claude-duet", "session": "fixture-duet"}, "target": {"agent": "finance"}}
         await refresh.click()
-        await expect(news).to_contain_text("Claude → Финансист: вопрос агенту")
+        await expect(news).to_contain_text("Claude задал вопрос Финансисту: «")
         await expect(office.locator(".vo-sheet[data-talk]")).to_have_count(1)
         await expect(office.locator("[data-seat=finance][data-arrived]")).to_have_count(1)
         await expect(office.locator(".vo-sheet, [data-arrived]")).to_have_count(0)
@@ -202,7 +202,7 @@ async def test_virtual_office_moves_only_on_a_new_journal_entry(served, chromium
                                  "task_id": "FIXTURE-DUET", "source": {"agent": "finance"}, "target": None}
         await refresh.click()
         await expect(office.locator("[data-seat=release][data-arrived]")).to_have_count(1)
-        await expect(news).to_contain_text("Финансист: «Готовая работа» готово")
+        await expect(news).to_contain_text("Финансист закончил задачу: «Готовая работа»")
         await expect(office.locator("[data-vo-metric=total] strong")).to_have_text("4")
         assert not errors
     finally:
@@ -221,7 +221,7 @@ async def test_reduced_motion_marks_the_place_without_a_flight(served, chromium)
         await office.locator("[data-vo-control=refresh]").click()
         await expect(office.locator("[data-seat=finance][data-arrived]")).to_have_count(1)
         await expect(office.locator(".vo-sheet")).to_have_count(0)
-        await expect(office.locator(".vo-news")).to_contain_text("Диспетчер → Финансист")
+        await expect(office.locator(".vo-news")).to_contain_text("Диспетчер предложил задачу Финансисту")
         assert not errors
     finally:
         await page.context.close()

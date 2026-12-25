@@ -286,7 +286,7 @@ async def test_only_an_acceptance_with_the_same_offer_id_is_a_handoff(served, ch
     try:
         office = page.locator("#launcher .vo-office")
         # Журнал уже на экране: отсутствие передач ниже — это ответ, а не ожидание.
-        await expect(office.get_by_text("Claude-A → Координация")).to_have_count(len(moves))
+        await expect(office.locator(".vo-feed").get_by_text(re.compile("^Claude-A .+ Координации$"))).to_have_count(len(moves))
         await office.locator(".vo-person", has_text="Claude-A").click()
         panel = office.locator("#vo-dept-detail")
         await expect(panel.locator("h4")).to_have_text("Claude-A")
@@ -525,7 +525,8 @@ async def test_first_load_is_a_calm_blank_and_stations_name_real_work(served, ch
                   "title": "Собрать отчёт", "offer_id": None, "source": source, "target": None}
                  for n, source in enumerate((lead, {"agent": "claude", "session": "claude_technical_name"}), 1)]
         await route.fulfill(json={"generated_at": _iso(), "broker": [], "items": items, "handoffs": [], "stations": {
-            "watch": {"at": _iso(minutes=6), "what": "напомнил координатору"}, "pm": {"at": _iso(minutes=12), "what": "дал поручение", **lead}}})
+            "watch": {"at": _iso(minutes=6), "what": "напомнил координатору"},
+            "check": {"at": _iso(hours=9), "what": "принял работу"}, "pm": {"at": _iso(minutes=12), "what": "дал поручение", **lead}}})
 
     async def money(route):
         await route.fulfill(json={"enabled": True, "available": True, "alive": True, "queue": 0, "model": "gemini-fixture",
@@ -551,12 +552,16 @@ async def test_first_load_is_a_calm_blank_and_stations_name_real_work(served, ch
         await expect(watch).to_contain_text("напомнил координатору 6 мин назад")
         await expect(watch).to_contain_text("под присмотром проблемных: 1")
         await expect(watch.locator(".vo-tasks i")).to_have_count(0)
+        await expect(office.locator("[data-vo-station=check]")).to_contain_text("принял работу 9 ч назад")
+        # У свободного виден последний след, а не «неизвестно».
+        await expect(office.locator(".vo-person", has_text="DOT").locator(".vo-person-doing")).to_contain_text("был на связи")
+        await expect(office).not_to_contain_text(re.compile("неизвестно", re.I))
         await expect(lead).to_contain_text("дал поручение 12 мин назад")
         await expect(lead).to_contain_text("Claude-A")
         await expect(finance).to_contain_text("проверил деньги 4 мин назад")
         await expect(finance.locator(".portrait")).to_have_attribute("data-portrait", "face-gemini")
         await expect(office.locator(".vo-feed li")).to_have_count(2)
-        await expect(office.locator(".vo-feed")).to_contain_text("Claude-A · Отчёт о работе")
+        await expect(office.locator(".vo-feed")).to_contain_text("Claude-A рассказал о ходе работы")
         await expect(office.locator(".vo-feed")).not_to_contain_text("claude_technical_name")
         assert not errors
     finally:

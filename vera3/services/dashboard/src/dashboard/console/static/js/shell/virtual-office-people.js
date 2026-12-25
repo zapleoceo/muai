@@ -26,10 +26,6 @@ function moves(events, taken) {
   return {done, offered:ids.length - done, loose:events.filter(e => !e.offer_id).length};
 }
 
-/** Чем запись не дотягивает до состоявшейся передачи; у принятия с номером и у прочих событий — пусто. */
-export const doubtOf = e => transfer(e)
-  ? [SENT.has(e.kind) && "предложено", !e.offer_id && "без номера"].filter(Boolean).join(", ") : "";
-
 /** Повторный вход без возобновления оставляет две живые регистрации одной сессии: остаётся последняя. */
 function latest(rows) {
   const last = new Map(), seen = r => utcMs(r.last_seen_at) ?? 0;
@@ -175,6 +171,3 @@ export function exchanged(events, actor, now) {
   return {sent:moves(recent.filter(e => identity(e.source) === name), taken),
     got:moves(recent.filter(e => identity(e.target) === name), taken)};
 }
-
-export const eventText = (e, name) => [SENT.has(e.kind) && e.target ? "Предлагает → " + name(e.target) : e.label, brief(e.title)]
-  .filter(Boolean).join(": ");

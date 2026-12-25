@@ -7,7 +7,8 @@ import { AGENTS, avatar } from "../portraits.js";
 import { executorName } from "../ui.js";
 import { laptop, stack } from "./virtual-office-art.js";
 import { cardLoad, seatOf, stationOf } from "./virtual-office-model.js";
-import { brief, eventText, exchanged, mainCard } from "./virtual-office-people.js";
+import { ago, brief, exchanged, mainCard } from "./virtual-office-people.js";
+import { deedOf } from "./virtual-office-words.js";
 
 // Знак, слово и пояснение: цвет один ничего не сообщает.
 export const LOAD = [["work","play","в работе","исполнитель делает их сейчас"],["waiting","clock","ждут","срока, другой карточки или исполнителя"],
@@ -45,25 +46,36 @@ export const loadDots = cards => {
     h("span", {title:`${word}: ${load[key]} — ${why}`}, loadMark(key, sign), h("b", {}, load[key])));
 };
 
-export function doingOf(person) {
+/** Кто свободен, о том говорит его последний след: что сделал или когда был на связи. */
+function traceOf(person, now, nameOf) {
+  const at = utcMs(person.last?.at);
+  if (at !== null) return deedOf(person.last, nameOf) + " " + ago(at, now);
+  return person.seenAt ? "был на связи " + ago(person.seenAt, now) : null;
+}
+
+/** Источники ответили, а состояние не названо: вместо «неизвестно» последний след. */
+export const wordOf = (person, now, nameOf) => person.word === UNKNOWN && Object.values(person.known).every(Boolean)
+  ? traceOf(person, now, nameOf) ?? UNKNOWN : person.word;
+
+export function doingOf(person, now, nameOf) {
   if (person.cards.length) return brief(mainCard(person.cards).title);
   if (!person.known.board) return "Карточки: " + UNKNOWN;
   if (person.word === "занят") return "Карточка на доске не найдена";
-  return "Карточек нет";
+  return joined("Карточек нет", now && traceOf(person, now, nameOf));
 }
 
 /** Под портретом: цветная точка состояния и счётчики карточек. Слово остаётся в подсказке и для чтения с экрана. */
-const underFace = person => h("span", {class:"vo-under"},
-  h("em", {class:"vo-state", title:joined(person.word, ...person.problems)}, h("span", {}, joined(person.word, ...person.problems))),
+const underFace = (person, word) => h("span", {class:"vo-under"},
+  h("em", {class:"vo-state", title:joined(word, ...person.problems)}, h("span", {}, joined(word, ...person.problems))),
   h("span", {class:"vo-tasks"}, ...loadDots(person.cards)));
 
 /** Рабочее место: под портретом состояние и счётчики, справа только имя и текущая карточка, остальное в панели. */
-export function desk(person, {open, selected}) {
+export function desk(person, {open, selected, now, nameOf}) {
   const plate = modelTitle(person.model) ?? "модель " + (person.known.agents ? "не сообщена" : UNKNOWN);
   return h("li", {"data-key":person.id, "data-seat":seatOf(person.actor)}, h("button", {type:"button", class:"vo-person", "data-vo-person":person.id,
     "data-state":person.state, "aria-expanded":String(selected), onclick:open},
-  h("span", {class:"vo-person-face"}, avatar(person.face, person.model), underFace(person)),
-  h("span", {class:"vo-person-text"}, h("b", {}, person.name), h("span", {class:"vo-person-doing"}, doingOf(person))),
+  h("span", {class:"vo-person-face"}, avatar(person.face, person.model), underFace(person, wordOf(person, now, nameOf))),
+  h("span", {class:"vo-person-text"}, h("b", {}, person.name), h("span", {class:"vo-person-doing"}, doingOf(person, now, nameOf))),
   h("span", {class:"vo-table", "aria-hidden":"true"}, laptop(), person.cards.length ? stack(person.cards.length) : null,
     h("span", {class:"vo-plate", title:person.model ?? plate}, plate))));
 }
@@ -80,7 +92,7 @@ export function personFacts(person, {now, events, nameOf = actorLabel}) {
   const {sent, got} = exchanged(events ?? [], person.actor, now), main = person.cards.length && mainCard(person.cards);
   return [
     ["Сейчас", main ? main.title || main.id : doingOf(person)],
-    ["Последнее действие", person.last ? joined(eventText(person.last, nameOf), time(utcMs(person.last.at)))
+    ["Последнее действие", person.last ? joined([deedOf(person.last, nameOf), brief(person.last.title)].filter(Boolean).join(": "), time(utcMs(person.last.at)))
       : !events ? UNKNOWN : "в последних записях журнала нет"],
     ["Модель", person.model ? joined(person.model, person.effort,
       person.reportedAt ? "по отчёту сессии от " + time(person.reportedAt) : "указана при входе") : person.known.agents ? "сессия не сообщила" : UNKNOWN],

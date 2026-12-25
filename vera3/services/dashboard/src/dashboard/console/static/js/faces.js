@@ -21,6 +21,7 @@ export function familyOf(model) {
 /** «Opus 5.6» для таблички на столе. Незнакомая модель подписана своим именем. */
 export function modelTitle(model) {
   if (!model) return null;
+  model = model.split(" · ")[0];  // дальше среда и комната, на табличке они не нужны
   const family = familyOf(model), version = model.match(/\d+(?:[.-]\d{1,2}(?!\d))?/)?.[0].replace("-", ".");
   return family ? [family.name, version].filter(Boolean).join(" ") : model.split("/").at(-1);
 }

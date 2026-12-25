@@ -8,14 +8,16 @@ import { hubData, overviewData, store } from "../store.js";
 import { identity } from "../views/agents-participants.js";
 import { cardKey, cardsAt, dataState, mapData, moveTracker, placesOf, seatOf, stationOf, talkTracker } from "./virtual-office-model.js";
 import { cardsPanel } from "./virtual-office-cards.js";
-import { actorLabel, chart, LOAD, loadMark, personFacts, stationFacts, STATIONS, stationName } from "./virtual-office-details.js";
-import { ago, brief, doubtOf, officePeople, pulse as activityOf, roleCalls } from "./virtual-office-people.js";
+import { actorLabel, chart, LOAD, loadMark, personFacts, stationFacts, STATIONS, stationName, wordOf } from "./virtual-office-details.js";
+import { ago, brief, officePeople, pulse as activityOf, roleCalls } from "./virtual-office-people.js";
+import { sayEvent } from "./virtual-office-words.js";
 import { closedCards, FLOW, flowCards, inboxEntries, inboxList } from "./virtual-office-flow.js";
 import { flights } from "./virtual-office-flight.js";
 import { sceneView } from "./virtual-office-scene.js";
 
 // Источник старше двух минут считается неизвестным, поэтому перечитывается раньше.
-const WAIT = 12_000, INTERVAL = 30_000, BACKOFF = 5_500, REREAD = 60_000;
+// Сводка входящих после простоя собирается дольше остальных: ждём её, а не пишем «нет данных».
+const WAIT = 12_000, INBOX_WAIT = 45_000, INTERVAL = 30_000, BACKOFF = 5_500, REREAD = 60_000;
 const fmt = new Intl.DateTimeFormat("ru-RU",{dateStyle:"short",timeStyle:"medium"});
 const short = new Intl.DateTimeFormat("ru-RU",{day:"2-digit",month:"2-digit",hour:"2-digit",minute:"2-digit"});
 const when = value => Number.isFinite(value) ? fmt.format(value) : "время неизвестно";
@@ -32,10 +34,10 @@ const NEWS = 8;
 const count = value => Number.isInteger(value) && value >= 0 ? value : null;
 const control = (label,key,fn) => h("button",{type:"button",class:"plain vo-control","data-vo-control":key,onclick:fn},label);
 
-function withDeadline(promise) {
+function withDeadline(promise,wait=WAIT) {
   let timer;
   return Promise.race([promise,new Promise((_,reject)=> {
-    timer=setTimeout(()=>reject(new Error("Нет ответа")),WAIT);
+    timer=setTimeout(()=>reject(new Error("Нет ответа")),wait);
   })]).finally(()=>clearTimeout(timer));
 }
 
@@ -107,9 +109,9 @@ export function virtualOffice(ctx,visible) {
     const steps=[...moves.map(m=>({from:nodeAt(m.from),to:nodeAt(m.to,m.key),text:brief(m.title,4),
       line:`«${brief(m.title,8)}»: ${m.from?seatName(m.from)+" → ":"новая, "}${seatName(m.to,m.key)}`})),
     ...talks.map(e=>e.kind==="done"
-      ? {from:nodeAt(seatOf(e.source)),to:nodeAt("release"),text:brief(e.title,4),line:`${nameOf(e.source)}: «${brief(e.title,8)}» готово`}
+      ? {from:nodeAt(seatOf(e.source)),to:nodeAt("release"),text:brief(e.title,4),line:`${sayEvent(e,nameOf)}: «${brief(e.title,8)}»`}
       : {from:nodeAt(seatOf(e.source)),to:nodeAt(seatOf(e.target)),talk:true,text:e.label,
-        line:`${nameOf(e.source)} → ${nameOf(e.target)}: ${e.label.toLowerCase()}, «${brief(e.title,8)}»`})];
+        line:`${sayEvent(e,nameOf)}: «${brief(e.title,8)}»`})];
     if (!steps.length) return;
     news.textContent=short.format(now)+" · "+steps.slice(0,2).map(s=>s.line).join("; ")+(steps.length>2?`; ещё ${steps.length-2}`:"");
     air.play(steps);
@@ -126,7 +128,7 @@ export function virtualOffice(ctx,visible) {
   function stationsAt(now) {
     const board=safeData("board"), held=id=>cardsAt(board,id,now), inbox=safeData("inbox");
     const finance=safeData("finance"), hub=safeData("hub");
-    const signals=safeData("activity")?.stations, lead=signals?.pm, watch=signals?.watch;
+    const signals=safeData("activity")?.stations, lead=signals?.pm, watch=signals?.watch, checked=signals?.check;
     // «Без работы» говорит только ответивший источник: молчание источника работу не исключает.
     const idle=key=>safeData(key)?IDLE:"";
     const own=(id,extra={})=>{
@@ -137,7 +139,7 @@ export function virtualOffice(ctx,visible) {
     const at={
       in:{id:"in",count:state.inbox,state:state.inbox===null?"unknown":state.inbox?"work":"free",
         word:state.inbox?"ждут решения":state.inbox===0?"всё разобрано":UNKNOWN,counts:inbox?.counts},
-      dispatch:{id:"dispatch",...dispatcherView()}, pm:own("pm",leadView(lead,now)), queue:own("queue",{word:""}), check:own("check"),
+      dispatch:{id:"dispatch",...dispatcherView()}, pm:own("pm",leadView(lead,now)), queue:own("queue",{word:""}), check:own("check",checked?{word:checked.what+" "+ago(utcMs(checked.at),now)}:{}),
       release:own("release",{word:"",note:state.closed===null?null:"за сутки закрыто "+state.closed}),
       finance:own("finance",financeView(finance,now)),
       vera:own("vera",count(hub?.connected)===null||count(hub?.ok)===null?{}:{word:`подключений ${hub.ok} из ${hub.connected}`}),
@@ -146,7 +148,7 @@ export function virtualOffice(ctx,visible) {
     };
     if (at.watch.count!==null) at.watch.note=at.watch.count?"под присмотром проблемных: "+at.watch.count:"проблемных карточек нет";
     const from={in:["inbox"],dispatch:["agents"],finance:["board","finance"],vera:["board","hub"],pm:["board","activity","overview"],
-      watch:["board","activity"],check:["board","overview"]};
+      watch:["board","activity"],check:["board","overview","activity"]};
     for (const id of Object.keys(at)) if (pending(...(from[id]??["board"]))) at[id]={id,cards:[],count:null,state:"loading",word:""};
     return at;
   }
@@ -187,13 +189,13 @@ export function virtualOffice(ctx,visible) {
     stations=stationsAt(now);
     patchChildren(floor,sceneView({stations,people,
       known:sources==="fresh",loading:sources==="loading",empty:sources==="loading"?null:sources!=="fresh"?"Сессии: "+STATUS[sources]+".":people.length?null:"Сейчас никого нет на связи."},
-    {open:select,openPerson:(id,node)=>select(PERSON+id,node),selected}),true);
+    {open:select,openPerson:(id,node)=>select(PERSON+id,node),selected,now,nameOf}),true);
     const recent=(events??[]).slice(0,NEWS);
     feedInfo.textContent=pending("activity")?"":!events?"Передачи: "+UNKNOWN+".":recent.length?"":"За последние часы передач нет.";
     air.keep();
     patchChildren(feed,recent.map(e=>h("li",{"data-key":e.id},h("button",{type:"button",onclick:()=>ctx.task(e.room,e.task_id)},
-      h("span",{},e.target?nameOf(e.source)+" → "+nameOf(e.target):nameOf(e.source)+" · "+(e.label||"событие")),
-      h("small",{},[brief(e.title,8),doubtOf(e)].filter(Boolean).join(" · ")),
+      h("span",{},sayEvent(e,nameOf)),
+      h("small",{},brief(e.title,8)),
       h("time",{dateTime:new Date(utcMs(e.at)).toISOString()},short.format(utcMs(e.at)))))),true);
     const doubtful=["board","inbox","agents"].filter(k=>!["fresh","loading"].includes(sourceState(k,now))).map(k=>`${SOURCE[k]}: ${STATUS[sourceState(k,now)]}`);
     const boardAt=data.board?.at??data.board?.readAt;
@@ -260,7 +262,7 @@ export function virtualOffice(ctx,visible) {
     if(!person){select(null);return;}
     const sources=peopleSources(now), lost=person.gone&&sources!=="fresh";
     panel.show(selected,{
-      title:person.name, portrait:avatar(person.face,person.model), word:lost?UNKNOWN:person.gone?"не на связи":person.word, chart:person.gone?null:chart(person.activity),
+      title:person.name, portrait:avatar(person.face,person.model), word:lost?UNKNOWN:person.gone?"не на связи":wordOf(person,now,nameOf), chart:person.gone?null:chart(person.activity),
       facts:person.gone?[]:personFacts(person,{now,events:handed,nameOf}), cards:person.cards,
       empty:lost?"Неизвестно: сведения об участнике сейчас недоступны.":person.gone?"Участник больше не на связи и карточек не держит.":!safeData("board")?NO_BOARD:"Карточек сейчас нет.",
       source:"Задачи: "+STATUS[sourceState("board",now)]+" · сессии: "+STATUS[sources],
@@ -303,7 +305,7 @@ export function virtualOffice(ctx,visible) {
     activeRequest=controller;
     const signal=AbortSignal.any([controller.signal, AbortSignal.timeout(WAIT)]);
     const reads=[
-      ["inbox",()=>api.inbox({decision:"undecided",cards:"0"},{signal})
+      ["inbox",()=>api.inbox({decision:"undecided",cards:"0"},{signal:AbortSignal.any([controller.signal,AbortSignal.timeout(INBOX_WAIT)])})
         .then(d=>({undecided:d.counts?.undecided,counts:d.counts,entries:inboxEntries(d.items)}))],
       ["agents",()=>api.agents(signal)],
       ["overview",overviewData],["activity",()=>api.agentActivity(signal)],
@@ -323,7 +325,7 @@ export function virtualOffice(ctx,visible) {
       }).then(()=>{if(current())settled.add("board");publish();});
       await Promise.all([boardRead,...reads.map(async ([key,read])=>{
         try {
-          const value=await withDeadline(read());
+          const value=await withDeadline(read(),key==="inbox"?INBOX_WAIT:WAIT);
           if(!current())return;
           data[key]={data:value,at:utcMs(value?.generated_at),readAt:Date.now()};
         }catch(error){

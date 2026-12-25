@@ -95,6 +95,8 @@ async def test_stations_without_a_session_report_their_last_real_trace(sqlite_db
                 Event(room="main", task_id="A", kind="watchdog_action", at=now - timedelta(minutes=4), text="hidden-text",
                       data={"action": "pm_requeue"}),
                 Event(room="main", task_id="A", kind="watchdog_action", at=now - timedelta(days=2), data={"action": "checkpoint"}),
+                Event(room="main", task_id="A", kind="qa_rejected", at=now - timedelta(hours=9), agent="office-qa"),
+                Event(room="main", task_id="A", kind="qa_passed", at=now - timedelta(days=8), agent="office-qa"),
                 request("old", 30, "claude", "first"), request("lead", 12, "claude", "lead"),
                 # Программа без сессии, ответ и письмо самому себе координацией не считаются.
                 request("program", 1, "watchdog", None), request("info", 2, "dot", "DOT", status="info"),
@@ -103,7 +105,7 @@ async def test_stations_without_a_session_report_their_last_real_trace(sqlite_db
         response = await owner.get(URL)
     found = response.json()["stations"]
     assert {key: (row["what"], row["agent"], row["session"]) for key, row in found.items()} == {
-        "watch": ("вернул карточку в очередь", None, None), "pm": ("дал поручение", "claude", "lead")}
+        "watch": ("вернул карточку в очередь", None, None), "check": ("вернул на доработку", None, None), "pm": ("дал поручение", "claude", "lead")}
     assert "hidden" not in response.text
 
 

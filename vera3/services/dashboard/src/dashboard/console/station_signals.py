@@ -1,4 +1,4 @@
-"""Последний след участков Офиса, у которых нет своей сессии: сторож и координация. Только время, вид и участник."""
+"""Последний след участков Офиса, у которых нет своей сессии: сторож, координация и ОТК. Только время, вид и участник."""
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
@@ -10,7 +10,7 @@ from vera_shared.db.models_room import RoomMessageRow as Message
 from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.redact_view import redact_view
 
-WINDOW = timedelta(hours=24)
+WINDOW = timedelta(days=7)
 #: действие сторожа из журнала карточки → слова для владельца
 WATCH = {
     "checkpoint": "спросил о ходе работы",
@@ -21,6 +21,8 @@ WATCH = {
     "broker_returned": "вернул карточку в очередь",
 }
 
+CHECK = {"qa_passed": "принял работу", "qa_rejected": "вернул на доработку", "qa_running": "начал проверку"}
+
 
 class StationSignal(BaseModel):
     at: datetime
@@ -30,7 +32,7 @@ class StationSignal(BaseModel):
 
 
 async def station_signals(db: AsyncSession, room: str, now: datetime) -> dict[str, StationSignal]:
-    """now без часового пояса. Участка без следа за сутки в ответе нет."""
+    """now без часового пояса. Участка без следа за неделю в ответе нет."""
     since, found = now - WINDOW, {}
     watch = (await db.execute(
         select(Event.at, Event.data["action"].as_string())
@@ -38,6 +40,11 @@ async def station_signals(db: AsyncSession, room: str, now: datetime) -> dict[st
         .order_by(Event.at.desc(), Event.id.desc()).limit(1))).first()
     if watch:
         found["watch"] = StationSignal(at=watch[0].replace(tzinfo=UTC), what=WATCH.get(watch[1], "проверил карточку"))
+    check = (await db.execute(
+        select(Event.at, Event.kind).where(Event.room == room, Event.kind.in_(CHECK), Event.at.between(since, now))
+        .order_by(Event.at.desc(), Event.id.desc()).limit(1))).first()
+    if check:
+        found["check"] = StationSignal(at=check[0].replace(tzinfo=UTC), what=CHECK[check[1]])
     # Координирует тот, кто из своей сессии даёт поручения другим агентам. Текст поручения не читается.
     lead = (await db.execute(
         select(Message.created_at, Message.from_agent, Message.from_session)
