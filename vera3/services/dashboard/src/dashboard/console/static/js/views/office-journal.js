@@ -1,6 +1,6 @@
 /** Журнал работы: все действия с карточками Офиса, новые сверху, старые подгружаются при прокрутке. */
 import { api, button, h } from "../kit.js";
-import { cardLink, exactTime, facts, journalHead, journalTable } from "./journal-table.js";
+import { cardLink, catchUp, exactTime, facts, journalHead, journalTable } from "./journal-table.js";
 
 const UNKNOWN = "Не зафиксировано";
 const SEND = /^(?:prepared|checked|refused|started|sent|failed|unknown): /;
@@ -12,6 +12,9 @@ const RESULTS = {
 };
 const known = (value) => (value && value !== UNKNOWN ? value : null);
 
+const keyOf = ({ at, type, action, agent, reference }) =>
+  [at, type, action, agent, reference?.task ?? reference?.inbox ?? ""].join("|");
+
 function row(item) {
   const ref = item.reference;
   const card = ref?.inbox ? h("a", { href: "#event:" + ref.inbox, title: item.title }, item.title || "Входящее")
@@ -20,7 +23,7 @@ function row(item) {
   const sent = SEND.test(item.reason ?? "");
   const following = item.following ?? [];
   return {
-    key: [item.at, item.type, item.action, item.agent, ref?.task ?? ref?.inbox ?? ""].join("|"),
+    key: keyOf(item),
     at: item.at, what: item.action, card, who: item.who, result, tone,
     details: () => [
       facts(["Точное время", exactTime(item.at)], ["Карточка", item.title], ["Номер карточки", ref?.task],
@@ -38,69 +41,65 @@ export function officeJournalView(root) {
   const search = h("input", { type: "search", maxLength: 96, placeholder: "Найти: карточка, агент или действие",
     "aria-label": "Поиск по журналу работы" });
   let epoch = 0;
-  let next = null;
+  let known = { items: [], next: null };
+  let query = null; // по какому поиску прочитаны записи
   let loading = false;
-  let seen = new Set();
   let timer = null;
 
   search.addEventListener("input", () => { clearTimeout(timer); timer = setTimeout(refresh, 300); });
   root.replaceChildren(h("div", { class: "page jr-page" }, journalHead("Журнал работы", search), table.root));
 
-  const read = (before) => api("office/journal?" + new URLSearchParams(
-    { period: "60d", summary: "false", q: search.value.trim(), before }));
-
-  function take(items) {
-    const rows = items.map(row);
-    for (const { key } of rows) seen.add(key);
-    return rows;
-  }
+  const read = (q, before) => api("office/journal?" + new URLSearchParams(
+    { period: "60d", summary: "false", q, before: before ?? "" }));
 
   function finish() {
-    table.note(next ? "Загружаю ещё…" : seen.size ? "Это все записи за 60 дней."
-      : search.value.trim() ? "Ничего не нашлось." : "За 60 дней записей нет.");
-    if (next) table.watch();
+    table.note(known.next ? "Загружаю ещё…" : known.items.length ? "Это все записи за 60 дней."
+      : query ? "Ничего не нашлось." : "За 60 дней записей нет.");
+    if (known.next) table.watch();
   }
 
-  async function load(before, show) {
+  async function load(task) {
     const mine = ++epoch;
     loading = true;
     try {
-      const data = await read(before);
+      const show = await task();
       if (mine !== epoch) return;
-      show(data);
+      show();
       loading = false;
       finish();
     } catch (error) {
       if (mine !== epoch) return;
       loading = false;
-      table.note(error.message, " ", button("Повторить", () => load(before, show), "text"));
+      table.note(error.message, " ", button("Повторить", () => load(task), "text"));
     }
   }
 
-  function replace(data) {
-    seen = new Set();
-    next = data.next;
-    table.set(take(data.items));
-  }
-
-  /** Возврат на экран: новые записи встают сверху, прочитанные страницы остаются. */
-  function merge(data) {
-    const first = data.items.findIndex((item) => seen.has(row(item).key));
-    if (first < 0) replace(data);
-    else table.prepend(take(data.items.slice(0, first)));
-  }
-
   function more() {
-    if (loading || !next) return undefined;
-    return load(next, (data) => { next = data.next; table.append(take(data.items)); });
+    if (loading || !known.next) return undefined;
+    return load(async () => {
+      const page = await read(query, known.next);
+      return () => {
+        known = { items: [...known.items, ...page.items], next: page.next };
+        table.append(page.items.map(row));
+      };
+    });
   }
 
+  /** Обновление ставит новые записи сверху, прочитанные страницы остаются. Новый поиск читается заново. */
   function refresh({ keepInput = false } = {}) {
     if (keepInput && loading) return undefined;
     clearTimeout(timer);
-    if (keepInput && seen.size) return load("", merge);
-    table.note("Загружаю…");
-    return load("", replace);
+    if (search.value.trim() !== query) table.note("Загружаю…");
+    return load(async () => {
+      const asked = search.value.trim();
+      const fresh = await catchUp(asked === query ? known : { items: [], next: null }, keyOf,
+        (before) => read(asked, before));
+      return () => {
+        query = asked;
+        known = fresh;
+        table.set(known.items.map(row));
+      };
+    });
   }
 
   refresh();

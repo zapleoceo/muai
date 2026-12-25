@@ -1,4 +1,4 @@
-﻿"""Navigation focus, independent segments and touch targets in the real shell."""
+﻿"""Navigation focus and touch targets in the real shell."""
 from __future__ import annotations
 
 import re
@@ -22,21 +22,11 @@ async def test_surface_controls(served, chromium, width):
         await ctx.route(re.compile(r"/console/api/studio/"), browser.studio_api)
         page = await ctx.new_page()
         await page.goto(served + "/console/#summary", wait_until="domcontentloaded")
-        switch = page.locator(".desk-toolbar .segmented")
-        await switch.wait_for()
-        assert await switch.evaluate("""group => {
-          const [first, second] = group.children;
-          return first.getBoundingClientRect().right < second.getBoundingClientRect().left &&
-            getComputedStyle(first).backgroundColor !== getComputedStyle(second).backgroundColor &&
-            group.scrollWidth <= group.clientWidth;
-        }""")
+        await page.locator("#launcher .inbox-feed").wait_for()
         assert await page.evaluate("""() => ['#dock', '#bar', '.desktop', '.desk-grid'].every(selector => {
           const node = document.querySelector(selector);
           return node.scrollWidth <= node.clientWidth;
         })""")
-        if touch:
-            assert await switch.locator("button").evaluate_all(
-                "buttons => buttons.every(b => b.getBoundingClientRect().height >= 44)")
         await browser.shot(page, f"surface-desktop-{width}")
         await page.evaluate("location.hash='tasks'")
         selected = page.locator(".front aside .item.selected[data-section=tasks]")

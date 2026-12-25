@@ -28,12 +28,33 @@ export const journalHead = (title, ...rest) =>
   h("header", { class: "jr-head" }, h("h1", {}, title), ...rest);
 
 /**
+ * Обновление журнала: свежие страницы встают поверх дочитанных. Читаем от новых к старым, пока не
+ * дойдём до знакомой записи, поэтому пропуска между новым и дочитанным не бывает.
+ * @param {{items: any[], next: string|null}} known что уже прочитано
+ * @param {(item: any) => string} keyOf
+ * @param {(before: string|null) => Promise<{items: any[], next: string|null}>} read страница старше `before`
+ */
+export async function catchUp(known, keyOf, read) {
+  const places = new Map(known.items.map((item, index) => [keyOf(item), index]));
+  const fresh = [];
+  let next = null;
+  do {
+    const page = await read(next);
+    fresh.push(...page.items);
+    next = page.next;
+    const place = page.items.length ? places.get(keyOf(page.items.at(-1))) : undefined;
+    if (place !== undefined) return { items: [...fresh, ...known.items.slice(place + 1)], next: known.next };
+  } while (places.size && next);
+  return { items: fresh, next };
+}
+
+/**
  * @typedef {{key: string, at: string, what: string, count?: number, card?: Node|string|null,
  *   who?: string|null, result?: string|null, tone?: string, details: () => Node[]}} JournalRow
- * @param {{label: string, more?: () => void, opened?: Set<string>}} options more — дочитать следующую
- *   страницу; opened — раскрытые строки, если таблицу пересоздают вместе с экраном
+ * @param {{label: string, more?: () => void}} options more — дочитать следующую страницу
  */
-export function journalTable({ label, more, opened = new Set() }) {
+export function journalTable({ label, more }) {
+  const opened = new Set();
   const body = h("tbody", {});
   const note = h("p", { class: "jr-note", role: "status" });
   const table = h("table", { class: "jr-table", "aria-label": label },
@@ -72,6 +93,19 @@ export function journalTable({ label, more, opened = new Set() }) {
     for (const item of lines) item.restore();
   }
 
+  /** Читаемая строка остаётся на месте, сколько бы новых ни встало выше. С самого верха видно новое. */
+  function hold(change) {
+    const view = root.closest(".content");
+    if (!view?.scrollTop) return change();
+    const lines = () => [...body.querySelectorAll(".jr-row")].map((node) => [node.dataset.key, node.getBoundingClientRect()]);
+    const { top } = view.getBoundingClientRect();
+    const visible = lines().filter(([, box]) => box.bottom > top);
+    change();
+    const now = new Map(lines());
+    const kept = visible.find(([key]) => now.has(key));
+    if (kept) view.scrollTop += now.get(kept[0]).top - kept[1].top;
+  }
+
   // Подпись под таблицей стоит в конце списка: как только она близко к экрану, читаем дальше.
   const watcher = more && new IntersectionObserver((entries) => {
     if (entries.some((entry) => entry.isIntersecting)) more();
@@ -79,9 +113,8 @@ export function journalTable({ label, more, opened = new Set() }) {
 
   return {
     root,
-    set: (rows) => { table.hidden = !rows.length; put(rows, (...nodes) => body.replaceChildren(...nodes)); },
+    set: (rows) => hold(() => { table.hidden = !rows.length; put(rows, (...nodes) => body.replaceChildren(...nodes)); }),
     append: (rows) => { table.hidden &&= !rows.length; put(rows, (...nodes) => body.append(...nodes)); },
-    prepend: (rows) => { table.hidden &&= !rows.length; put(rows, (...nodes) => body.prepend(...nodes)); },
     note: (...content) => fill(note, ...content),
     /** Проверить заново, виден ли конец списка: после короткой страницы он мог остаться на экране. */
     watch: () => { watcher.unobserve(note); watcher.observe(note); },
