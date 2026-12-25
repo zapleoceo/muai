@@ -103,7 +103,7 @@ class RegisteredExecutor(BaseModel):
     archived: bool = False
     recovery_bound: bool = False  # есть ключ самовосстановления; сам ключ и его хеш не отдаются
     activity: list[TimelinePoint] = []
-    next_sync_at: datetime | None = None
+    presence: str = "offline"  # working | free | offline | unknown, см. vera_shared.office.pm_presence.presence
     presence_until: datetime | None = None
     configured_model: str | None = None
     label: str

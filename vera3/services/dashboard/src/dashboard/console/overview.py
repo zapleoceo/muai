@@ -161,10 +161,9 @@ async def overview() -> Overview:
         if ref and ref in alive and (not env or env[2] == ref):
             person.registration_reference = ref
             person.confirmed = True
-            if alive[ref].next_sync_at:
-                person.online = True
-                if person.state == "offline":
-                    person.state = "online"
+            person.online = True
+            if person.state == "offline":
+                person.state = "online"
     for row in registered:
         row.label = names.get(name_key(row.principal, row.session_name), row.label) if row.session_name else row.label
     await populate_timeline(registered, sessions, now)

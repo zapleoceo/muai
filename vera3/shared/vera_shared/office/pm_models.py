@@ -54,7 +54,7 @@ async def profiles(db, now: datetime) -> dict[str, tuple[str, str, str]]:
         model = info.get("executor_model") if registered_recently else None
         current = reg and reg.epoch == inst.epoch and reg.principal == inst.principal
         seen = max(inst.last_seen_at, reg.last_seen_at) if current else inst.last_seen_at
-        if pm_presence.detached(info, inst.epoch, seen):
+        if pm_presence.detached(info, inst.epoch, seen, now):
             continue
         if current:
             if (reg.status in {"disabled", "offline", "sleeping", "quota"}

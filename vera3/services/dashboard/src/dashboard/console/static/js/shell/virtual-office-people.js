@@ -4,8 +4,8 @@ import { executorName } from "../ui.js";
 import { ownFace } from "../portraits.js";
 import { accountView } from "../views/agent-accounts.js";
 import { workers } from "../views/agent-directory.js";
+import { PRESENCE } from "../views/agent-presence.js";
 import { identity } from "../views/agents-participants.js";
-import { registryStatus } from "../views/executors.js";
 import { cardKey, cardLoad, cardView, keysOf, leased, openCards, zoneOf } from "./virtual-office-model.js";
 
 const HOUR = 3600_000, BINS = 12;
@@ -56,17 +56,14 @@ export function pulse(points, now) {
   return bins.some(Boolean) ? bins : null;
 }
 
-/** «Свободен» только при свежих данных, живой связи и паспорте сессии. */
-export function stateOf({cards, alive, reported, busy, status, sources}) {
-  if (cards?.length) {
-    const main = mainCard(cards);
-    return {state:main.stage, word:main.stage === "work" ? "в работе" : main.word.replace(/^[^\p{L}]+/u, "")};
-  }
-  if (sources !== "fresh") return {state:"unknown", word:"неизвестно"};
-  if (status === "quota") return {state:"stuck", word:"пауза по квоте"};
-  if (busy) return {state:"work", word:"занят"};
-  if (["sleeping", "disabled"].includes(status)) return {state:"waiting", word:registryStatus[status].toLowerCase()};
-  return alive && reported ? {state:"free", word:"свободен"} : {state:"unknown", word:"неизвестно"};
+/** Слово — только живой сигнал: `presence` считает сервер. Цвет добавляет, что с карточкой.
+ * Без сигнала или при неполных данных состояние неизвестно: по карточкам оно не угадывается. */
+export function stateOf({cards, presence, status, sources}) {
+  const word = PRESENCE[sources === "fresh" && presence || "unknown"].toLowerCase();
+  if (sources !== "fresh" || !["working", "free"].includes(presence)) return {state:"unknown", word};
+  const stage = cards.length ? mainCard(cards).stage : "work";
+  if (stage !== "work") return {state:stage, word};
+  return {state:status === "quota" ? "stuck" : presence === "working" ? "work" : "free", word};
 }
 
 /** Главная карточка: сначала работа, затем вопрос владельцу, проблема и ожидание. */
@@ -123,12 +120,12 @@ export function officePeople({board, agents, overview}, {now, sources, events}) 
     if (!alive && !cards.length) continue;
     const actor = r ? {agent:r.principal, session:r.session_name} : {agent:e.agent, session:e.session};
     people.push(person({
-      id, actor, name:label, face:ownFace(actor.agent), cards, alive, reported:Boolean(session), link:r ? {reference:r.reference} : {actor},
+      id, actor, name:label, face:ownFace(actor.agent), cards, alive, presence:r?.presence, link:r ? {reference:r.reference} : {actor},
       busy:session?.status === "busy" || e?.tasks?.some(t => !onBoard.has(cardKey(t.room, t.task_id))), status:session?.status ?? r?.status,
       model:session?.model ?? r?.configured_model, effort:session?.effort,
       runtime:r?.runtime ?? e?.runtime, machine:r?.machine ?? e?.machine,
       seenAt:utcMs(r?.last_seen_at ?? e?.last_seen_at), reportedAt:utcMs(session?.reported_at),
-      oldReport:Boolean(session?.stale && session.reported_at), windows:session?.windows ?? [],
+      windows:session?.windows ?? [],
       done7d:e?.done_7d, activity:pulse(r?.activity, now), points:r?.activity,
     }));
   }
@@ -142,9 +139,8 @@ export function officePeople({board, agents, overview}, {now, sources, events}) 
     const load = cardLoad(p.cards);
     const problems = [
       load.stuck > 0 && "проблемных карточек: " + load.stuck,
-      p.alive === false && "нет сигнала связи",
+      p.status === "quota" && "пауза по квоте",
       limit?.percent_used >= LOW_LIMIT && "лимит использован на " + Math.round(limit.percent_used) + "%",
-      p.oldReport && "отчёт сессии устарел",
     ].filter(Boolean);
     const known = {board:Boolean(board), agents:Boolean(agents), overview:Boolean(overview)};
     return {...p, known, ...stateOf({...p, sources}), zone:zoneOf(p.actor) ?? "dev", last, problems, limit};

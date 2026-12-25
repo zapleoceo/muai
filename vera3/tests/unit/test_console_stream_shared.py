@@ -16,7 +16,7 @@ from vera_shared.room import tasks
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("sqlite_db")]
 SESSION_TABLE = "console_revoked_sessions"
-# журнал 1 + inbox 1 + inbox_feed 2 + prefs 1 + hub 2; раз в TAIL_EVERY тиков ещё 2 на хвост
+# журнал 1 + inbox 1 + inbox_feed 1 + prefs 1 + hub 2 + presence 1; раз в TAIL_EVERY тиков ещё 2 на хвост
 PER_TICK, TAIL_QUERIES = 7, 2
 FIVE_TICKS = PER_TICK * live.TAIL_EVERY + TAIL_QUERIES
 
@@ -72,7 +72,7 @@ async def counted() -> AsyncIterator[list[str]]:
     seen: list[str] = []
 
     def note(_conn, _cursor, statement, *_rest) -> None:
-        if statement.lstrip().upper().startswith("SELECT"):
+        if statement.lstrip().upper().startswith(("SELECT", "WITH")):
             seen.append(statement)
 
     engine = get_engine().sync_engine

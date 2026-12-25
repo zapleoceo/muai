@@ -174,7 +174,7 @@
 │ с 13:05 · 1 ч 27 мин      │
 │ шаг 4 мин назад · 62% ▓▓░ │
 └───────────────────────────┘
-Свободны 2 ▸   Вне сети 3 ▸
+Свободны 2 ▸   Не на связи 3 ▸
 ```
 Строка целиком — кнопка, открывает карточку задачи (`open("task",{room,taskId})`); клик по имени — паспорт сессии.
 
@@ -182,7 +182,7 @@
 
 | Элемент | Источник и поля | Есть в API? |
 |---|---|---|
-| Кто на связи, статус | `GET api/agents` → `accounts[].sessions[]`: `reference`, `label`, `status`, `alive`, `stale`, `active_until`, `reported_at`, `machine`, `runtime`, `model` | да |
+| Кто на связи, статус | `GET api/agents` → `accounts[].sessions[]`: `reference`, `label`, `status`, `alive`, `stale`, `presence_until`, `reported_at`, `machine`, `runtime`, `model` | да |
 | На какой карточке | `sessions[].current_task{room,task_id,label,lease_until}`, `cards_in_work`; `GET api/overview` → `executors[].tasks[]{room,task_id,title,last_progress_at}` (связь по `registration_reference`) | да |
 | С какого времени, давность шага | `GET api/queue/board` → `items[]`: `state_since`, `progress_age_s`, `progress_text`; склейка по `room+task_id` | да (нужна склейка на клиенте) |
 | Состояние карточки словами | `items[].state`, `state_label`, `attention_reason`; словарь `STATUS` в `ui.js` | да |
@@ -203,7 +203,7 @@
 - Источник недоступен (`api/overview`, `api/stuck` или доска вернули ошибку): секция остаётся с текстом «Нет данных: <источник>» и «Повторить»; остальные секции живут.
 - Нет связи с сервером: в шапке вместо ● «данные на 14:32, нет связи», строки не исчезают и не обновляют длительности.
 - Диспетчер `alive === false` или `available === false`: плашка первой строкой «Диспетчер не отвечает с …».
-- Сессия вне сети с карточкой в работе: показывается в «Застряло» как «исполнитель пропал», а не прячется в «Вне сети».
+- Сессия не на связи с карточкой в работе: показывается в «Застряло» как «исполнитель пропал», а не прячется в «Вне сети».
 
 ## 4. Разбивка на PR
 

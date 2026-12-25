@@ -34,7 +34,7 @@ RECOVERY_AUDIT = "session_recovered"
 #: One item per withdrawn key, id = its sha256. Such a key is never bound or accepted again, for any session.
 REVOKED_KEY = "recovery_key_revoked"
 _SERVER_KEYS = (SESSION_KEY, RECOVERY_KEY, "_archived", "_passport_poll", "_pm_presence", "_office_listener",
-                "_broker_account")
+                "_broker_account", "_signal")
 _HEX = frozenset("0123456789abcdef")
 
 
@@ -111,7 +111,7 @@ async def _label_taken(s: AsyncSession, principal: str, label: str, own: str | N
             info = row.client_info or {}
             seen = max(row.last_seen_at, registered_at) if registered_at else row.last_seen_at
             due = sync_due(info, row.epoch, seen)
-            if due and now < due + SYNC_GRACE and not detached(info, row.epoch, seen):
+            if due and now < due + SYNC_GRACE and not detached(info, row.epoch, seen, now):
                 return True
     return bool(matches and await s.scalar(select(i.instance_id).where(i.instance_id.in_(matches), live).limit(1)))
 
@@ -357,6 +357,7 @@ async def register_instance(*, principal: str, label: str | None = None,
             info = _clean_info(client_info) if client_info is not None else row.client_info
             kept = _kept_recovery(row.client_info)
             info = {**info, **kept}
+            info.pop("_signal", None)  # The mark belongs to the replaced handle.
             rotate = await _not_revoked(s, rotate)
             if issue_recovery and bound and not rotate and not kept:
                 fresh_key = secrets.token_urlsafe(32)

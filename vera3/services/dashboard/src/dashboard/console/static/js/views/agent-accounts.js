@@ -1,6 +1,7 @@
 /** Presentation groups only. Registration references remain the sole addresses for events. */
 import { h } from "../dom.js";
 import { parseUtc, when } from "../format.js";
+import { presenceWord } from "./agent-presence.js";
 
 const providers = new Map([
   ["openai","OpenAI"],["codex","OpenAI"],["chatgpt","OpenAI"],
@@ -74,7 +75,7 @@ export function accountMap(nodes, make) {
     const node = make(a), p=a.person;
     if (p) {
       const tasks = p.cards_in_work ? "В работе · "+p.cards_in_work :
-        p.status==="quota" ? "Пауза по квоте" : p.status==="busy" ? "Занят" : "На связи";
+        p.status==="quota" ? "Пауза по квоте" : presenceWord(p);
       node.append(h("small",{},[p.model,p.machine || p.runtime].filter(Boolean).join(" · ") || "Нет данных об устройстве"),
         h("small",{class:"am-occupation"},tasks));
     }

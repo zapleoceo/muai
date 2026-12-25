@@ -6,7 +6,8 @@ import { openSpending } from "../views/broker-usage.js";
 import { patchChildren } from "../patch.js";
 import { daySla, hubData, overviewData } from "../store.js";
 import { actorName } from "../ui.js";
-import { duration, when } from "../format.js";
+import { duration } from "../format.js";
+import { presenceWord } from "../views/agent-presence.js";
 import { virtualOffice } from "./virtual-office.js";
 import { gantt } from "./gantt.js";
 import { homeView } from "../views/home.js";
@@ -50,11 +51,6 @@ function entry(event, ctx) {
       icon("next", 15)));
 }
 
-const STATE = {
-  ready:"На связи", busy:"В работе", offline:"Не в сети", instance_only:"Паспорт не завершён",
-  enrolling:"Проверяется", reconnect:"Нужна регистрация", expired:"Давно не было сигнала",
-  sleeping:"На паузе", quota:"Пауза по квоте", disabled:"Отключён",
-};
 const STATE_WORD = { down: "не отвечает", off: "выключен", no_secret: "нет ключа", pending: "ещё не проверен" };
 const QUOTA = { exhausted:"Исчерпана (самоотчёт)", low:"На исходе (самоотчёт)" };
 function executorGroups(entries, generatedAt, openExecutor, people) {
@@ -74,12 +70,11 @@ function executorGroups(entries, generatedAt, openExecutor, people) {
     ...members.sort((a,b) => a.label.localeCompare(b.label, "ru") || a.reference.localeCompare(b.reference))
       .map(r => {
         const tasks = linked.get(r.reference)?.tasks || [];
-        const state = STATE[r.status] || "Нет статуса";
         return h("button", {type:"button", "data-key":r.reference, "data-state":"online",
           class:"desk-executor", onclick:() => openExecutor(r)},
         h("strong", {}, r.label),
         h("small", {}, [r.machine, r.runtime, r.configured_model].filter(Boolean).join(" · ") || "Паспорт неполный"),
-        h("small", {}, state, r.last_seen_at ? " · " + when(r.last_seen_at) : ""),
+        h("small", {}, presenceWord(r)),
         ...tasks.map(t => h("small", { class:"desk-work", "data-key":JSON.stringify([t.room, t.task_id]) },
           t.title || t.task_id, t.last_progress_at
             ? " · отметка " + duration(Math.max(0, now - stamp(t.last_progress_at)) / 1000) + " назад"
@@ -126,6 +121,7 @@ export function widgets(ctx) {
 
   let version = 0;
   let lastStats = 0;
+  let rosterVersion = 0;
   let home;
   function visible() { return !document.hidden && !root.hidden; }
   let serviceVersion = 0;
@@ -215,10 +211,15 @@ export function widgets(ctx) {
     }
     return updateFeed(current);
   }
+  /** У исполнителей свой счётчик: их перечитывают чаще, чем плитки сводки, и ответ плиток не должен пропасть. */
+  function refreshRoster() {
+    const current = ++rosterVersion;
+    return overviewData().then(data => { if (rosterVersion === current) roster(data); },
+      error => { if (rosterVersion === current) throw error; });
+  }
   function updateStats(id) {
     schedule.refresh();
-    overviewData().then(data => { if (lastStats === id) roster(data); })
-      .catch(() => { if (lastStats === id) roster(null); });
+    refreshRoster().catch(() => roster(null));
     daySla().then(day => {
       if (lastStats !== id) return;
       for (const [tile, stage, label, goal] of [
@@ -257,5 +258,10 @@ export function widgets(ctx) {
   }
   document.addEventListener("visibilitychange", show);
   setInterval(show, 60000);
-  return {show,changed,refreshHub,inboxChanged:()=>officeMap.refresh()};
+  /** Сменилось присутствие: перечитать только исполнителей, без паузы между обновлениями сводки. */
+  function presenceChanged() {
+    if (!visible()) return;
+    return Promise.all([officeMap.presenceChanged(), refreshRoster().catch(() => {})]);
+  }
+  return {show,changed,presenceChanged,refreshHub,inboxChanged:()=>officeMap.refresh()};
 }

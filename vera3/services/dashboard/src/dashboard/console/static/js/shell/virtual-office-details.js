@@ -53,14 +53,14 @@ function traceOf(person, now, nameOf) {
   return person.seenAt ? "был на связи " + ago(person.seenAt, now) : null;
 }
 
-/** Источники ответили, а состояние не названо: вместо «неизвестно» последний след. */
-export const wordOf = (person, now, nameOf) => person.word === UNKNOWN && Object.values(person.known).every(Boolean)
-  ? traceOf(person, now, nameOf) ?? UNKNOWN : person.word;
+/** Живого сигнала нет: вместо «неизвестно» последнее действие и его время. */
+export const wordOf = (person, now, nameOf) => person.word !== UNKNOWN ? person.word
+  : traceOf(person, now, nameOf) ?? (Object.values(person.known).every(Boolean) ? "сигнала нет" : UNKNOWN);
 
 export function doingOf(person, now, nameOf) {
   if (person.cards.length) return brief(mainCard(person.cards).title);
   if (!person.known.board) return "Карточки: " + UNKNOWN;
-  if (person.word === "занят") return "Карточка на доске не найдена";
+  if (person.busy) return "Карточка на доске не найдена";
   return joined("Карточек нет", now && traceOf(person, now, nameOf));
 }
 
@@ -98,7 +98,7 @@ export function personFacts(person, {now, events, nameOf = actorLabel}) {
       person.reportedAt ? "по отчёту сессии от " + time(person.reportedAt) : "указана при входе") : person.known.agents ? "сессия не сообщила" : UNKNOWN],
     ["Среда", joined(person.runtime, person.machine) || (person.known.overview ? "сессия не сообщила" : UNKNOWN)],
     ["Связь", !person.known.overview ? UNKNOWN : person.alive === null ? "сессия не найдена в реестре"
-      : joined(person.alive ? "на связи" : "нет сигнала", "отметка " + time(person.seenAt))],
+      : joined(person.word, "последнее обращение " + time(person.seenAt))],
     !events ? ["Передачи за час", UNKNOWN] : movesFact(sent, got),
     person.limit ? ["Лимит аккаунта", h("span", {}, h("progress", {max:100, value:Math.round(person.limit.percent_used)}),
       ` ${person.limit.window}: использовано ${Math.round(person.limit.percent_used)}%`)] : null,

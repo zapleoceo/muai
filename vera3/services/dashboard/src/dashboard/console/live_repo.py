@@ -44,8 +44,11 @@ async def last_inbox_event_id(s: AsyncSession) -> int:
 
 async def inbox_items_version(s: AsyncSession) -> str:
     """Курсор ленты входящих: правка строки двигает updated_at, попытка очереди — число и время попыток."""
-    top = (await s.execute(select(func.max(InboxItemRow.updated_at), func.max(InboxItemRow.id)))).one()
-    tries = (await s.execute(select(func.count(), func.max(InboxAttemptRow.at)))).one()
+    row = (await s.execute(select(
+        func.max(InboxItemRow.updated_at), func.max(InboxItemRow.id),
+        select(func.count()).select_from(InboxAttemptRow).scalar_subquery(),
+        select(func.max(InboxAttemptRow.at)).scalar_subquery()))).one()
+    top, tries = row[:2], row[2:]
     return f"{top[0].isoformat() if top[0] else ''}|{top[1] or 0}|{tries[0]}|{tries[1].isoformat() if tries[1] else ''}"
 
 

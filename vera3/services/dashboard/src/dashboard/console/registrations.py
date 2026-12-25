@@ -22,6 +22,7 @@ from vera_shared.room.registration_cleanup import held_by, obligations
 
 from dashboard.console.overview_contracts import PassportView, RegisteredExecutor
 from dashboard.console.passport_view import passport_view
+from dashboard.console.presence import lease_ends, presence_now
 
 
 def registration_reference(ident: str, epoch: int) -> str:
@@ -89,7 +90,7 @@ async def registrations(s: AsyncSession, now: datetime) -> list[RegisteredExecut
     access = verified.c
     query = (select(Instance.instance_id, Instance.label, Instance.principal, Instance.epoch,
                     Instance.last_seen_at, Instance.client_info, Reg, _latest("hello", "reconnect"), _latest("state"),
-                    access.project_key, access.principals)
+                    access.project_key, access.principals, *lease_ends(now))
              .select_from(Instance)
              .outerjoin(Reg, Reg.executor_id == Instance.instance_id)
              .outerjoin(verified, and_(
@@ -99,12 +100,13 @@ async def registrations(s: AsyncSession, now: datetime) -> list[RegisteredExecut
              .execution_options(populate_existing=True))
     held = await obligations(s, now)
     result: dict[str, RegisteredExecutor] = {}
-    for ident, label, principal, epoch, seen, info, reg, hello, report, project, principals in await s.execute(query):
+    for (ident, label, principal, epoch, seen, info, reg, hello, report, project, principals,
+         held_until, work_until) in await s.execute(query):
         current = reg is not None and reg.epoch == epoch and reg.principal == principal
         if ident not in result:
             status, source = _state(reg, current, now)
             pulse = max(seen, reg.last_seen_at) if current else seen
-            if status != "disabled" and pm_presence.detached(info or {}, epoch, pulse):
+            if status != "disabled" and pm_presence.detached(info or {}, epoch, pulse, now):
                 status, source = "offline", "registry"
             checked = (current and (hello or {}).get("account_checked") is True
                        and hello.get("epoch") == epoch and reg.account == principal)
@@ -113,8 +115,7 @@ async def registrations(s: AsyncSession, now: datetime) -> list[RegisteredExecut
             passport = passport_view(reg if current else None)
             own = (display_text(label)
                    or _anonymous(display_text(reg.runtime if reg else None) or display_text(principal), ident))
-            due = pm_presence.sync_due(info or {}, epoch, pulse)
-            deadline = pm_presence.presence_deadline(status, pulse, now, reg.ready_until if current else None, due)
+            found = presence_now(principal, epoch, info, seen, reg, held_until, work_until, now)
             result[ident] = RegisteredExecutor(
                 reference=registration_reference(ident, epoch),
                 configured_model=display_text((info or {}).get("executor_model")) or passport.declared_model,
@@ -127,8 +128,8 @@ async def registrations(s: AsyncSession, now: datetime) -> list[RegisteredExecut
                 runtime=display_text(reg.runtime) if current else None,
                 machine=display_text(reg.machine) if current else None,
                 status=status, status_source=source,
-                last_seen_at=pulse, alive=bool(deadline and now < deadline),
-                next_sync_at=due if deadline else None, presence_until=deadline,
+                last_seen_at=pulse, alive=found.alive,
+                presence=found.state, presence_until=found.until,
                 ready_until=reg.ready_until if status == "ready" else None,
                 claimed_projects=[name for key in claimed if isinstance(key, str) and (name := display_text(key))],
                 verified_projects=[], quota_report=quota if quota in ("ok", "low", "exhausted") else None,

@@ -9,7 +9,7 @@ import { identity } from "../views/agents-participants.js";
 import { cardKey, cardsAt, dataState, mapData, moveTracker, placesOf, seatOf, stationOf, talkTracker } from "./virtual-office-model.js";
 import { cardsPanel } from "./virtual-office-cards.js";
 import { actorLabel, chart, LOAD, loadMark, personFacts, stationFacts, STATIONS, stationName, wordOf } from "./virtual-office-details.js";
-import { ago, brief, officePeople, pulse as activityOf, roleCalls } from "./virtual-office-people.js";
+import { ago, brief, officePeople, pulse as activityOf, roleCalls, stateOf } from "./virtual-office-people.js";
 import { sayEvent } from "./virtual-office-words.js";
 import { closedCards, FLOW, flowCards, inboxEntries, inboxList } from "./virtual-office-flow.js";
 import { flights } from "./virtual-office-flight.js";
@@ -257,14 +257,18 @@ export function virtualOffice(ctx,visible) {
   }
   const openPassport=target=>ctx.open("team","agents-live",{...target,routeKey:"agents-live"});
 
+  /** Ушедший со сцены: его присутствие по-прежнему называет реестр. */
+  const presenceOf=person=>safeData("overview")?.registrations.find(r=>r.reference===person.link?.reference)?.presence;
   function renderPerson(now) {
-    const person=lastSeen=people.find(p=>PERSON+p.id===selected)??(lastSeen&&{...lastSeen,cards:[],gone:true});
+    const sources=peopleSources(now);
+    const person=lastSeen=people.find(p=>PERSON+p.id===selected)??(lastSeen&&{...lastSeen,cards:[],gone:true,
+      ...stateOf({cards:[],presence:presenceOf(lastSeen),sources})});
     if(!person){select(null);return;}
-    const sources=peopleSources(now), lost=person.gone&&sources!=="fresh";
+    const lost=person.gone&&sources!=="fresh";
     panel.show(selected,{
-      title:person.name, portrait:avatar(person.face,person.model), word:lost?UNKNOWN:person.gone?"не на связи":wordOf(person,now,nameOf), chart:person.gone?null:chart(person.activity),
+      title:person.name, portrait:avatar(person.face,person.model), word:wordOf(person,now,nameOf), chart:person.gone?null:chart(person.activity),
       facts:person.gone?[]:personFacts(person,{now,events:handed,nameOf}), cards:person.cards,
-      empty:lost?"Неизвестно: сведения об участнике сейчас недоступны.":person.gone?"Участник больше не на связи и карточек не держит.":!safeData("board")?NO_BOARD:"Карточек сейчас нет.",
+      empty:lost?"Неизвестно: сведения об участнике сейчас недоступны.":person.gone?"Карточек участник больше не держит.":!safeData("board")?NO_BOARD:"Карточек сейчас нет.",
       source:"Задачи: "+STATUS[sourceState("board",now)]+" · сессии: "+STATUS[sources],
       passport:person.link?()=>openPassport(person.link):null,
     });
@@ -349,5 +353,17 @@ export function virtualOffice(ctx,visible) {
     }else if(shown())refresh();
     else settle();
   },INTERVAL);
-  return {root,refresh};
+  /** Присутствие меняется чаще карточек: читаются только сессии, общая пауза между обновлениями не мешает. */
+  async function presenceChanged() {
+    if (!shown()) return;
+    const read=async(key,load)=>{
+      try {
+        const value=await withDeadline(load());
+        data[key]={data:value,at:utcMs(value?.generated_at),readAt:Date.now()};
+      }catch{/* прежний ответ остаётся, его возраст видно на экране */}
+    };
+    await Promise.all([read("agents",()=>api.agents(AbortSignal.timeout(WAIT))),read("overview",overviewData)]);
+    if (shown())draw();
+  }
+  return {root,refresh,presenceChanged};
 }

@@ -2,6 +2,9 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta
+from typing import NamedTuple
+
+from vera_shared.office.live_signal import FREE, TTL_S, WORKING, gone, last_heard, signal_of
 
 KEY = "_pm_presence"
 LISTENER = "_office_listener"
@@ -14,7 +17,11 @@ SYNC_GRACE = timedelta(minutes=2)
 POLL_KEY = "_passport_poll"
 #: Server-only archive mark: {"at", "reason"}, see room.registration_cleanup.
 ARCHIVED_KEY = "_archived"
-EXCLUDED = {"disabled", "offline", "sleeping", "expired", "reconnect", "archived"}
+OFFLINE = "offline"
+#: No signal and no recent call: the session may well be working, nobody can tell.
+UNKNOWN = "unknown"
+#: Without the program's signal a session with a card in hand may think this long between two calls.
+LEASED_SILENCE = timedelta(minutes=15)
 
 
 def sync_due(info: dict, epoch: int, seen: datetime) -> datetime | None:
@@ -29,29 +36,43 @@ def sync_due(info: dict, epoch: int, seen: datetime) -> datetime | None:
     return due if due.tzinfo is None and seen < due <= seen + REPORT_INTERVAL else None
 
 
-def presence_deadline(status: str, seen: datetime, now: datetime, ready_until: datetime | None = None,
-                      next_sync: datetime | None = None) -> datetime | None:
-    """Display presence only. Never confer readiness, project access or listener rights."""
-    if next_sync and status == "expired":
-        status = "instance_only"  # An expired probe is not a disconnect.
-    if status in EXCLUDED or seen > now:
-        return None
-    deadline = seen + timedelta(seconds=PULSE_TTL_S)
-    if next_sync:
-        return max(deadline, next_sync + SYNC_GRACE)
-    if status == "ready" and ready_until is not None:
-        deadline = min(deadline, ready_until)
-    return deadline
+def connected(seen: datetime, now: datetime) -> bool:
+    return seen <= now < seen + timedelta(seconds=PULSE_TTL_S)
 
 
-def active_until(status: str, seen: datetime, now: datetime,
-                 ready_until: datetime | None = None, next_sync: datetime | None = None) -> datetime | None:
-    deadline = presence_deadline(status, seen, now, ready_until, next_sync)
-    return deadline if deadline and now < deadline else None
+class Presence(NamedTuple):
+    state: str
+    until: datetime | None = None  # when the state changes by itself if nothing more is heard
+
+    @property
+    def alive(self) -> bool:
+        return self.state in (WORKING, FREE)
 
 
-def connected(status: str, seen: datetime, now: datetime) -> bool:
-    return active_until(status, seen, now) is not None
+def presence(info: dict, epoch: int, status: str, seen: datetime, now: datetime, *, room: str,
+             lease_until: datetime | None = None, work_until: datetime | None = None,
+             server: bool = False) -> Presence:
+    """The one answer to "is it there", for the screens. It gives no readiness, access or work.
+
+    The program's own signal decides. Without it the contact shows that the session is there (a server executor
+    pulses, a chat client calls the Office or waits for its messages), and only a started card that it works.
+    A connection that never signalled and went quiet is `UNKNOWN`: silence is not proof that it is gone.
+    `work_until` is the lease of such a card, `lease_until` of any card in hand."""
+    if status == "disabled" or detached(info, epoch, seen, now):
+        return Presence(OFFLINE)
+    signal = signal_of(info)
+    if signal and signal.fresh(now):
+        return Presence(signal.state, signal.beat + timedelta(seconds=TTL_S))
+    if status in ("offline", "sleeping") or seen > now:
+        return Presence(OFFLINE)
+    state, until = WORKING if work_until and work_until > now else FREE, seen + timedelta(seconds=PULSE_TTL_S)
+    if server:
+        return Presence(state, until) if connected(seen, now) else Presence(OFFLINE)
+    if listening := listening_at(info, epoch, room, now):
+        until = listening + timedelta(seconds=PULSE_TTL_S + declared_poll(info, epoch, room))
+    elif lease_until and lease_until > now:
+        until = max(until, min(lease_until, seen + LEASED_SILENCE))
+    return Presence(state, until) if now < until else Presence(OFFLINE if signal else UNKNOWN)
 
 
 def _mark(info: dict, epoch: int, room: str) -> dict | None:
@@ -97,14 +118,17 @@ def pool_ready(info: dict, epoch: int, room: str, now: datetime) -> bool:
 def is_archived(info: dict | None, seen: datetime) -> bool:
     """The mark holds while the instance stays silent. Any later contact brings it back."""
     mark = (info or {}).get(ARCHIVED_KEY)
-    return isinstance(mark, dict) and seen.isoformat() <= mark.get("at", "")
+    return isinstance(mark, dict) and last_heard(info, seen).isoformat() <= mark.get("at", "")
 
 
-def detached(info: dict, epoch: int, seen: datetime) -> bool:
+def detached(info: dict, epoch: int, seen: datetime, now: datetime | None = None) -> bool:
+    """With `now` a session whose program closed or fell silent is detached too."""
+    if now is not None and gone(info, seen, now):
+        return True
     if str(info.get("archived", "")).casefold() == "true" or info.get("status") == "archived":
         return True
     state = info.get(KEY)
     if not isinstance(state, dict) or state.get("epoch") != epoch:
         return False
     return state.get("status") == "archived" or (
-        state.get("status") == "offline" and seen.isoformat() <= state.get("seen", ""))
+        state.get("status") == "offline" and last_heard(info, seen).isoformat() <= state.get("seen", ""))

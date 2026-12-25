@@ -42,7 +42,8 @@ def _routes(count=len(NAMES), down=(), moves=None, twin=False):
 
     def registration(n):
         known = n != 6
-        return {"reference": f"ref-{n}", "alive": True, "label": NAMES[n], "raw_label": NAMES[n], "session_name": NAMES[n],
+        return {"reference": f"ref-{n}", "alive": True, "presence": "working" if n in (1, 4, 7) else "free",
+                "label": NAMES[n], "raw_label": NAMES[n], "session_name": NAMES[n],
                 "principal": AGENTS[n], "account": None, "runtime": "claude-code" if known else None,
                 "machine": "Синтетика" if known else None, "status": "quota" if n == 5 else "ready", "status_source": "probe",
                 "last_seen_at": _iso(seconds=20), "ready_until": None, "claimed_projects": [], "verified_projects": [],
@@ -51,7 +52,7 @@ def _routes(count=len(NAMES), down=(), moves=None, twin=False):
                               "task_id": "T-1", "title": "Сверка"} for m in (50, 18, 17, 3)] if n == 4 else []}
 
     async def agents(route):
-        sessions = [{"reference": f"ref-{n}", "label": NAMES[n], "session_name": NAMES[n], "alive": True,
+        sessions = [{"reference": f"ref-{n}", "label": NAMES[n], "session_name": NAMES[n], "alive": True, "presence": "free",
                      "model": None if n == 6 else "claude-opus-5-6", "effort": None if n == 6 else "high",
                      "status": "quota" if n == 5 else "ready", "stale": False, "reported_at": _iso(minutes=2),
                      "machine": "Синтетика", "runtime": "claude-code", "cards_in_work": 0, "subagents": 0,
@@ -136,7 +137,7 @@ async def test_every_active_agent_is_on_the_map_with_its_facts(served, chromium,
         # Справа от портрета только имя и карточка; состояние точкой под ним, модель и отметки в панели.
         assert (await lead.locator(".vo-person-text").inner_text()).split("\n") == [
             "Claude-A", "Собрать отчёт по сверке операций…"]
-        await expect(lead.locator(".vo-under .vo-state")).to_have_attribute("title", re.compile("^в работе"))
+        await expect(lead.locator(".vo-under .vo-state")).to_have_attribute("title", re.compile("^работает"))
         dot_box, face_box = [await lead.locator(css).bounding_box() for css in (".vo-under", ".portrait")]
         assert dot_box["y"] >= face_box["y"] + face_box["height"]
         await expect(lead.locator(".vo-tasks b")).to_have_text("2")
@@ -226,6 +227,48 @@ async def test_free_needs_fresh_sessions_and_an_empty_office_says_so(served, chr
         await expect(office.locator(".vo-person")).to_have_count(11)
         await expect(office.locator(".vo-hall > .vo-note")).to_have_text("Сессии: нет данных.")
         await expect(office.locator(".vo-person[data-state=free]")).to_have_count(0)
+        assert not errors
+    finally:
+        await page.context.close()
+
+
+async def test_only_the_live_signal_names_a_state_and_silence_shows_the_last_trace(served, chromium):
+    """Карточка в работе не доказывает, что исполнитель работает. Без сигнала видны последнее действие и время."""
+    routes, silent = _routes(), {4: "unknown", 7: "offline"}
+    base = routes["**/console/api/overview"]
+
+    async def overview(route):
+        async def answer(json):
+            for n, presence in silent.items():
+                json["registrations"][n] |= {"alive": False, "presence": presence, "last_seen_at": _iso(minutes=20)}
+            await route.fulfill(json=json)
+        await base(type("Relay", (), {"fulfill": staticmethod(answer)}))
+
+    routes["**/console/api/overview"] = overview
+    page, errors = await _open(chromium, served, 1280, {"inbox_error": False, "routes": routes})
+    try:
+        office = page.locator("#launcher .vo-office")
+
+        def person(name):
+            return office.locator(".vo-hall .vo-person").filter(
+                has=page.locator("b", has_text=re.compile(f"^{re.escape(name)}$")))
+
+        for name, word in (("Claude-A", "передал задачу .+ назад"), ("Server-A", "не на связи"), ("Duet-2", "свободен"),
+                           ("Нет в реестре", "сигнала нет")):
+            await expect(person(name).locator(".vo-state")).to_have_attribute("title", re.compile("^" + word))
+        for name in ("Claude-A", "Server-A", "Нет в реестре"):
+            await expect(person(name)).to_have_attribute("data-state", "unknown")
+        await expect(office).not_to_contain_text(re.compile("неизвестно", re.I))
+
+        # Открытый участник замолчал и ушёл со сцены: молчание не названо отключением.
+        await person("Duet-2").click()
+        silent[2] = "unknown"
+        await page.evaluate('import("/console/static/js/store.js").then(m => m.invalidate())')
+        await office.locator("[data-vo-control=refresh]").click()
+        await expect(person("Duet-2")).to_have_count(0)
+        panel = office.locator("#vo-dept-detail")
+        await expect(panel).to_contain_text("был на связи")
+        await expect(panel).not_to_contain_text("не на связи")
         assert not errors
     finally:
         await page.context.close()
@@ -336,6 +379,7 @@ async def test_board_moves_a_card_while_the_overview_is_still_old(served, chromi
 
     async def overview(route):
         async def answer(json):
+            json["registrations"] = [{**r, "presence": "free"} for r in json["registrations"]]
             json["executors"] = [{
                 "agent": before[0], "session": before[1], "online": True, "confirmed": True, "assigned": [], "state": "busy",
                 "last_seen_at": _iso(seconds=9), "done_7d": 0, "registration_reference": "ref-4",
@@ -496,12 +540,12 @@ async def test_open_panel_follows_the_holder_when_the_registry_answers(served, c
     page, errors = await _open(chromium, served, 1280, {"inbox_error": False, "routes": routes})
     try:
         office = page.locator("#launcher .vo-office")
-        await office.locator(".vo-hall .vo-person", has_text="Claude-A").click()
+        await office.locator(".vo-hall .vo-person", has=page.locator("b", has_text="Claude-A")).click()
         panel = office.locator("#vo-dept-detail")
         await expect(panel.locator("dt:text-is('Связь') + dd")).to_have_text("неизвестно")
         answered.set()
         await office.locator("[data-vo-control=refresh]").click()
-        await expect(panel.locator("dt:text-is('Связь') + dd")).to_contain_text("на связи")
+        await expect(panel.locator("dt:text-is('Связь') + dd")).to_contain_text("работает")
         await expect(panel).not_to_contain_text("больше не на связи")
         await expect(office.locator(".vo-hall .vo-person[aria-expanded=true]")).to_contain_text("Claude-A")
         assert not errors

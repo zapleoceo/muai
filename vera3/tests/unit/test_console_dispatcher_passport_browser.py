@@ -87,54 +87,30 @@ async def test_backlog_failure_is_visible_before_the_first_finished_pass(served,
 
 
 @pytest.mark.asyncio
-async def test_agent_presence_clock_expires_and_resets_on_fresh_pulse(served, chromium):
-    context = await chromium.new_context(viewport={"width": 1280, "height": 800})
-    await context.add_cookies([{"name": browser.session.CONSOLE_COOKIE, "value": browser.console_token(),
-                               "url": served}])
-    agent = {"reference": "sol-test", "label": "Codex Sol", "model": "gpt-6.2-sol",
-             "status": "instance_only", "alive": True, "active_until": "2026-12-20T03:20:06"}
+async def test_presence_changes_on_the_open_map_without_reload(served, chromium):
+    """Сигнал программы проходит настоящий поток: опрос экрана раз в 15 с в этот срок не укладывается."""
+    from room_kit import signal_key
+    from vera_shared.office import live_signal
+    from vera_shared.room.lease_instances import register_instance
 
-    async def agents(route):
-        await route.fulfill(json={"generated_at": "2026-12-20T03:20:00", "dispatcher": BASE,
-                                  "pulse_interval_s": 30, "pulse_ttl_s": 180, "stale_after_s": 1800,
-                                  "counters": {"unassigned_cards": 0}, "accounts": [{"sessions": [agent]}]})
-
-    await context.route(re.compile(r"/console/api/agents$"), agents)
-    page = await context.new_page()
-    await page.clock.install()
+    key = signal_key(await register_instance(principal="codex", session="Codex Sol", client_info={
+        "executor_model": "gpt-6.2-sol"}))
+    await live_signal.record({key: "free"}, "codex")
+    page, errors = await browser.open_console(chromium, served, 1280)
     try:
-        await page.goto(f"{served}/console/#agents-live")
+        await page.evaluate("location.hash='agents-live'")
         graph = page.get_by_role("region", name="Карта связей")
         await graph.get_by_role("button", name="Разработка", exact=True).press("Enter")
-        node = graph.locator('.am-node[aria-label="Codex Sol"]')
-        ring = node.locator(".am-pulse")
-        await expect(ring).to_be_visible()
-        await expect(ring).to_have_attribute("data-soon", "true")
-        await node.press("Enter")
-        detail = graph.locator(".am-pulse-detail")
-        await expect(detail).to_contain_text("До потери связи: 0:")
-        before = await detail.text_content()
-        await page.clock.run_for(2000)
-        await expect(detail).not_to_have_text(before)
-        await page.clock.run_for(5000)
-        await expect(node).to_have_count(0)
-        await expect(graph.get_by_label("Участник карты").locator("option").filter(has_text="Codex Sol")).to_have_count(0)
-
-        agent["active_until"] = "2026-12-20T03:52:00"
-        agent["next_sync_at"] = "2026-12-20T03:50:00"
-        await page.get_by_role("region", name="Агенты", exact=True).get_by_role(
-            "button", name="Обновить раздел").click()
-        await graph.get_by_role("button", name="Разработка", exact=True).press("Enter")
-        await expect(ring).to_have_attribute("data-soon", "false")
-        await node.press("Enter")
-        await expect(detail).to_contain_text("До потери связи:")
-        await expect(graph.locator(".am-worker")).to_contain_text("Плановый отчёт")
-        await page.clock.fast_forward(20 * 60 * 1000)
-        await expect(node).to_be_visible()
-        await expect(detail).to_contain_text(re.compile(r"До потери связи: (11|12):"))
+        node = graph.locator(".am-cluster .am-node").filter(has_text="gpt-6.2-sol")
+        await expect(node).to_contain_text("Свободен")
+        await live_signal.record({key: "working"}, "codex")
+        await expect(node).to_contain_text("Работает", timeout=9000)
         await browser.shot(page, "agents-presence-1280")
+        await live_signal.record({key: "closed"}, "codex")
+        await expect(node).to_have_count(0, timeout=9000)
+        assert not errors
     finally:
-        await context.close()
+        await page.context.close()
 
 
 @pytest.mark.asyncio
@@ -155,17 +131,18 @@ async def test_dispatcher_passport_layout_and_truthful_liveness(served, chromium
                                                   "resets_at": "2026-12-20T04:00:00"}],
                                      "sessions": [{"reference": "acer", "label": "Acer Office", "status": "busy",
                                                    "session_name": "acer-office-session",
-                                                   "alive": True, "machine": "Acer", "runtime": "Windows",
+                                                   "alive": True, "presence": "working", "machine": "Acer", "runtime": "Windows",
                                                    "model": "codex-fixture", "subagents": 3, "cards_in_work": 1,
                                                    "stale": False, "reported_at": "2026-12-20T03:15:00",
                                                    "runtime_settings": {"client": "codex-desktop", "prompt": "local",
                                                                         "tools": "unavailable", "connectors": "unknown"}},
                                                   {"reference": "acer_alt", "label": "Acer Backup", "status": "ready",
-                                                   "alive": True, "machine": "Acer", "runtime": "Windows",
+                                                   "alive": True, "presence": "free", "machine": "Acer", "runtime": "Windows",
                                                    "model": "backup-fixture", "cards_in_work": 0,
                                                    "stale": True, "reported_at": "2026-12-20T02:35:00"},
                                                   {"reference": "old", "label": "Архивная регистрация",
-                                                   "status": "busy", "alive": False, "cards_in_work": 1}],
+                                                   "status": "busy", "alive": False, "presence": "offline",
+                                                   "cards_in_work": 1}],
                                  }]})
 
     async def overview(route):
@@ -455,8 +432,9 @@ async def test_dispatcher_passport_layout_and_truthful_liveness(served, chromium
         await expect(group.locator(".ag-session")).to_have_count(2)
         await expect(group.locator("progress")).to_have_count(1)
         await expect(group.locator(".ag-window")).to_contain_text("использовано 27% · сброс")
-        await expect(acer.locator(".ag-report")).to_have_text("Отчёт · 5 мин назад")
-        await expect(group.locator(".ag-report.muted")).to_have_text("Устаревший отчёт · 45 мин назад")
+        await expect(acer).to_contain_text("Работает")
+        await expect(group.locator('[data-key="acer_alt"]')).to_contain_text("Свободен")
+        await expect(group).not_to_contain_text(re.compile("Устаревший|Отчёт ·"))
         await expect(route_map.get_by_text("Codex", exact=True).first).to_be_visible()
         await acer.locator("summary").click()
         await expect(acer.locator('dt:has-text("Субагенты") + dd')).to_have_text("3")

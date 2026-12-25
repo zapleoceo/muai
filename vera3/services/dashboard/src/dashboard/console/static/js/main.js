@@ -14,6 +14,7 @@ import { watchSignOut } from "./signout.js";
 import { refreshNames } from "./names.js";
 import { invalidate, store } from "./store.js";
 import { eventView } from "./views/inbox-message.js";
+import { PRESENCE_EVENT } from "./views/agent-presence.js";
 import { taskView } from "./views/task.js";
 import { returnCard } from "./return-card.js";
 
@@ -146,6 +147,11 @@ startLive(async (topics) => {
   if (topics === null || topics.has("tasks")) {
     invalidate();
     jobs.push(desk.refreshVisible(), refreshCard(), board.changed());
+  }
+  if (topics?.has("presence")) {
+    invalidate();
+    jobs.push(board.presenceChanged());
+    dispatchEvent(new Event(PRESENCE_EVENT));
   }
   return Promise.all(jobs).then((results) => !results.includes(false));
 }, (cursors) => {
