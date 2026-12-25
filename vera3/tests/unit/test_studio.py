@@ -251,7 +251,7 @@ async def test_owner_cancels_waiting_connected_card_only_once(sqlite_db, base):
         assert (await guest.post(url, json=body)).status_code == 401
     async with client(app) as c:
         assert (await c.post(url, json=body, headers={"origin": "https://elsewhere.test"})).status_code == 403
-        assert (await c.post(url, json={"reason": " "})).status_code == 422
+        assert (await c.post(url, json={"reason": "x" * 2001})).status_code == 422
         assert {"pause", "wait_resolve", "cancel"} <= set((await c.get(path)).json()["actions"])
         assert (await c.post(url, json=body)).status_code == 200
         assert (await c.post(url, json=body)).status_code == 200

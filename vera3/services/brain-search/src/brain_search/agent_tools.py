@@ -160,7 +160,7 @@ async def _exec_http_telegram(tool_name: str, params: dict[str, Any]) -> dict[st
     except httpx.HTTPError as e:
         return {"error": f"{type(e).__name__}: {e}"}
     if r.status_code >= 400:
-        return {"error": f"HTTP {r.status_code}", "body": r.text[:300]}
+        return {"error": f"HTTP {r.status_code}", "body": redact_view(r.text)[:300]}
     return r.json()
 
 

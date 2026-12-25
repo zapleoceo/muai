@@ -23,6 +23,7 @@ from vera_shared.room import estimate
 from vera_shared.room.claim_gate import broker_run_refusal, check_new_lease
 from vera_shared.room.lease_instances import resolve_instance
 from vera_shared.room.messages import add_message
+from vera_shared.room.personal import plain_agent
 from vera_shared.room.task_events import record_event
 from vera_shared.room.task_lease import held_row, require_lease
 from vera_shared.room.tasks import _locked, clear_holder_wait, task_dict
@@ -71,6 +72,7 @@ async def offer(*, room: str, task_id: str, agent: str, fencing_token: int, to_a
                 note: str | None = None, instance: str | None = None,
                 estimate_hours: float | str | None = None,
                 owner_check: Callable[[RoomTaskRow], None] | None = None) -> dict[str, Any]:
+    to_agent = plain_agent(to_agent) or to_agent
     if to_agent == agent:
         raise ValueError("cannot hand off a task to yourself")
     async with get_session() as s:

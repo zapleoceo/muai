@@ -36,6 +36,11 @@ class RoomMessageRow(Base):
         Index("ix_room_messages_created_at", "created_at"),
         Index("ix_room_messages_task", "room", "task_id", "id",
               postgresql_where=text("task_id IS NOT NULL"), sqlite_where=text("task_id IS NOT NULL")),
+        # миграция 146: метки сессий агента и кто ещё писал из той же сессии
+        Index("ix_room_messages_agent_session", "room", "from_agent", "from_session"),
+        Index("ix_room_messages_session_agent", "room", "from_session", "from_agent",
+              postgresql_where=text("from_session IS NOT NULL"),
+              sqlite_where=text("from_session IS NOT NULL")),
     )
 
     id: Mapped[int] = mapped_column(BigIntPk, primary_key=True, autoincrement=True)

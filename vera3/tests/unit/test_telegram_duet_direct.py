@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import json
 
 import pytest
@@ -24,7 +23,7 @@ from vera_shared.db.engine import get_session
 from vera_shared.db.models_duet_pending import DuetPendingSend
 from vera_shared.office.policy.action import Decision
 
-pytestmark = pytest.mark.asyncio
+pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("owner_awake")]
 LONG = "synthetic direct text " * 10
 
 
@@ -263,8 +262,7 @@ async def test_owner_notice_is_retried_when_telegram_refused_it(monkeypatch, sql
             raise TelegramBadRequest(method=None, message="synthetic refusal")
 
         bot.send_message = refused
-        with pytest.raises(TelegramBadRequest):
-            await duet_approval.sync(bot, OWNER)
+        await duet_approval.sync(bot, OWNER)
         await duet_approval.sync(bot, OWNER)
         assert len(bot.sent) == 1
         stored, = await notices()
@@ -286,9 +284,7 @@ async def test_owner_notice_with_no_answer_is_unknown_and_never_resent(monkeypat
             raise lost
 
         bot.send_message = no_answer
-        with contextlib.suppress(TimeoutError):
-            await duet_approval.sync(bot, OWNER)
-        for _ in range(2):
+        for _ in range(3):
             await duet_approval.sync(bot, OWNER)
         assert len(attempts) == 1
         status = await invoke(apps, token, "send_status", pending_id=send_id)

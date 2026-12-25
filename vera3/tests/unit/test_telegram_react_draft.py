@@ -10,14 +10,17 @@ import pytest
 from bot_telegram import react_draft, react_prompt
 from fastapi import FastAPI
 from ingestor_telegram import duet_dialogs, react_http
+from owner_mail_support import deliver
 from telethon.tl.functions.messages import SaveDraftRequest
 from vera_shared.db import react_log, react_rules
 from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow
+from vera_shared.owner_mail.box import post_all
 from vera_shared.telegram_react.match import incoming_from_event
 from vera_shared.telegram_react.settings import READ_ACK_FORBIDDEN
+from vera_shared.timeutil import utc_naive_now
 
-pytestmark = pytest.mark.asyncio
+pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("owner_awake")]
 OWNER = 123456
 CHAT = -1001234567890  # supergroup: beyond INTEGER
 SECRET = "synthetic-approval-secret"
@@ -105,8 +108,16 @@ async def stage(monkeypatch, text=INCOMING, allow_llm=True, model_reply=DRAFT, o
                           incoming=incoming_from_event(row), transport=transport)
 
 
+async def drafted(s, incoming):
+    outcome, letters = await react_draft.handle(OWNER, incoming, s.rule)
+    async with get_session() as db:
+        await post_all(db, letters, utc_naive_now())
+    await deliver(s.bot, OWNER)
+    return outcome
+
+
 async def run(s):
-    return await react_draft.handle(s.bot, OWNER, s.incoming, s.rule)
+    return await drafted(s, s.incoming)
 
 
 async def test_draft_saved_in_source_chat_as_reply_and_nothing_sent(monkeypatch, sqlite_db):
@@ -259,7 +270,7 @@ async def test_basic_group_minus_11_never_lands_in_private_chat_11(monkeypatch, 
             db.add(row)
         group = incoming_from_event(row)
         assert group.chat_id == -11
-        assert await react_draft.handle(s.bot, OWNER, group, s.rule) == "draft_saved"
+        assert await drafted(s, group) == "draft_saved"
         assert [d.peer for d in s.telegram.drafts] == [-11]
 
 
@@ -267,15 +278,18 @@ async def test_owner_hears_when_a_rule_starts_feeding_chats_to_the_model(monkeyp
     from bot_telegram import react_llm_notice
 
     async with stage(monkeypatch, allow_llm=False) as s:
-        await react_llm_notice.announce(s.bot, OWNER)
+        await react_llm_notice.announce()
+        await deliver(s.bot, OWNER)
         assert not s.bot.sent
         values = s.rule.view()
         values.pop("id")
         await react_rules.set_rule(s.rule.id, **{**values, "allow_llm": True,
                                                  "chat_kinds": ["group"]})
-        await react_llm_notice.announce(s.bot, OWNER)
+        await react_llm_notice.announce()
+        await deliver(s.bot, OWNER)
         [(chat, html, _)] = s.bot.sent
         assert chat == OWNER and f"Правило {s.rule.id}" in html and "модели" in html
         assert "типы group" in html and "allow_llm" in html
-        await react_llm_notice.announce(s.bot, OWNER)
+        await react_llm_notice.announce()
+        await deliver(s.bot, OWNER)
         assert len(s.bot.sent) == 1

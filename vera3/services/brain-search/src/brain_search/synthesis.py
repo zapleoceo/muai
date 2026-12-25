@@ -10,6 +10,7 @@ from vera_shared.db.engine import get_session
 from vera_shared.events.visibility import NOT_HIDDEN_SQL
 from vera_shared.hub.connector_reads import Observation, read_context
 from vera_shared.llm.client import LLMCallFailed, chat_async
+from vera_shared.llm.redact_boundary import MaskedText
 from vera_shared.llm.templates_search import TEMPLATES
 from vera_shared.memory.model import memory_chat
 from vera_shared.redact_cut import mask_then_cut
@@ -30,7 +31,7 @@ from brain_search.identifiers import (
     identifier_note,
 )
 from brain_search.models import AnswerResponse, HistoryItem, SearchQuery, SearchResult
-from brain_search.prompt_messages import data_tag, owner_message, system_message
+from brain_search.prompt_messages import data_tag, masked, owner_message, system_message
 from brain_search.recency import recency_weight
 from brain_search.rows import Candidate
 from brain_search.scoring import score_rows
@@ -73,22 +74,22 @@ async def fetch_conversation_history(chat_id: int,
     return [HistoryItem(role=r[0], content=r[1]) for r in reversed(rows)]
 
 
-def _history_block(history: list[HistoryItem], question: str) -> str:
+def _history_block(history: list[HistoryItem], question: str) -> MaskedText:
     recent = [h for h in history if h.content.strip() != question.strip()]
     if not recent:
-        return ""
+        return MaskedText("")
     lines = ["### Предыдущий разговор (понимай контекст уточняющих вопросов):"]
     for h in recent[-16:]:
         who = "Дима" if h.role == "user" else "Вера (ты)"
-        lines.append(f"{who}: {h.content[:600]}")
-    return "\n".join(lines) + "\n\n"
+        lines.append(f"{who}: {redact_view(h.content)[:600]}")
+    return MaskedText("\n".join(lines) + "\n\n")
 
 
 def build_prompt(*, question: str, self_ctx: str, context: str,
                  history_block: str, notes: str, evidence: str = "") -> list[dict[str, str]]:
     """Системное: шаблон и правила спереди (prompt cache), затем конфигурация.
     Пользователь: вопрос, найденное (история, события, коннектор) блоком данных, notes — после блока."""
-    data = f"{history_block}### Найденные события:\n{context}\n{evidence}"
+    data = MaskedText(f"{masked(history_block)}### Найденные события:\n{masked(context)}\n{masked(evidence)}")
     return [
         system_message(TEMPLATES["search"],
                        f"### Твоя конфигурация (твоя реальная, не из писем!)\n{self_ctx}"),
@@ -97,7 +98,7 @@ def build_prompt(*, question: str, self_ctx: str, context: str,
 
 
 def build_context(results: list[SearchResult], by_id: dict[int, Candidate],
-                  question: str = "") -> str:
+                  question: str = "") -> MaskedText:
     """Блоки событий; автор и направление — из metadata, не из владельца ящика."""
     blocks = []
     terms = excerpt_terms(question)
@@ -107,10 +108,10 @@ def build_context(results: list[SearchResult], by_id: dict[int, Candidate],
         limit = PRIMARY_CHARS if i < 3 else SECONDARY_CHARS
         blocks.append(
             f"[event:{r.event_id} | {r.occurred_at[:16]} UTC | {r.source} | "
-            f"{r.source_url or 'original link unavailable'}"
-            f"{' | ' + tag if tag else ''}] "
-            f"{mask_then_cut(c.content_text, lambda text: evidence_excerpt(text, limit, terms))}")
-    return "\n\n".join(blocks) if blocks else "(нет данных)"
+            f"{redact_view(r.source_url or 'original link unavailable')}"
+            f"{' | ' + redact_view(tag) if tag else ''}] "
+            f"{mask_then_cut(c.content_text, lambda text, limit=limit: evidence_excerpt(text, limit, terms))}")
+    return MaskedText("\n\n".join(blocks) if blocks else "(нет данных)")
 
 
 def ranked_results(rows, q_vec, acc_words: list[str] | None, limit: int,
