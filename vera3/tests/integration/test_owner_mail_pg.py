@@ -16,7 +16,7 @@ from vera_shared.db.engine import close_engine, get_session, init_engine
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
 from vera_shared.owner_mail import box
-from vera_shared.owner_mail.policy import Topic, last_morning, opens_at
+from vera_shared.owner_mail.policy import Topic, last_morning
 from vera_shared.room import office_closures
 from vera_shared.room.office_notice import manage_notice, notice_status
 from vera_shared.timeutil import utc_naive_now
@@ -24,8 +24,8 @@ from vera_shared.timeutil import utc_naive_now
 pytestmark = pytest.mark.asyncio
 UP = "144_office_notice_digest.sql"
 DOWN = "rollback/144_office_notice_digest.down.sql"
-NOW = opens_at(Topic.CLOSURE, utc_naive_now())  # the owner is awake at this moment
-YESTERDAY = last_morning(NOW) - timedelta(hours=2)
+NOW = last_morning(utc_naive_now())  # the owner is awake at this moment, and it is never in the future
+YESTERDAY = NOW - timedelta(hours=2)
 SINCE = datetime.now(UTC) - timedelta(days=9)
 
 
@@ -85,8 +85,9 @@ async def test_migration_first_closes_the_backlog_and_keeps_what_comes_later(con
     await close("between", "Готово", owner=True, at=utc_naive_now())  # the old bot is still running
     await office_closures.mark_started(utc_naive_now())
     assert await states(conn) == {"old": "closed", "between": "pending"}
-    await pass_once(SINCE, NOW)
-    letters = await sent()
+    tomorrow = NOW + timedelta(days=1)
+    await pass_once(SINCE, tomorrow)
+    letters = await sent(tomorrow)
     assert len(letters) == 1 and "Готово" in letters[0]
 
 
