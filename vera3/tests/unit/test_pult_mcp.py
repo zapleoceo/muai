@@ -67,6 +67,13 @@ def test_signed_window(signed, monkeypatch):
     assert not wire.permitted("claude")
 
 
+def test_an_older_hub_entry_opens_the_pult_to_the_agent_itself(signed, monkeypatch):
+    # `signed` lists DOT only as `hub/dot`, and the hub now passes the name `dot`.
+    assert wire.permitted("dot") and wire.permitted("claude-duet") and not wire.permitted("codex")
+    monkeypatch.setenv("PULT_MCP_CLIENTS", "hub,hub/")
+    assert not any(wire.permitted(name) for name in ("hub", "", "hub/", "unknown"))
+
+
 @pytest.fixture
 def dashboard(signed, monkeypatch):
     # Use a separate public app so any session override leak is caught.
@@ -106,6 +113,8 @@ async def test_owner_and_room_isolation(dashboard, sqlite_db):
         result = await _tool(c, name="pult_catalog", token=CODEX_TOKEN + "h",
                              hub="claude-duet", search="settings")
         assert "POST studio/settings/{key}" in result["structuredContent"]["operations"]
+        dot = await _tool(c, name="pult_catalog", token=CODEX_TOKEN + "h", hub="dot", search="settings")
+        assert "POST studio/settings/{key}" in dot["structuredContent"]["operations"]
         assert (await _tool(c, "GET agents", body={"cookie": "private"}))["isError"]
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=dashboard), base_url="http://t") as c:
         assert (await c.get("/console/api/agents")).status_code == 401

@@ -21,7 +21,7 @@ HEADER = [(HUB_AGENT_HEADER, b"claude")]
 
 def test_name_comes_only_from_the_hub_service_client():
     assert delegated_client("hub", HEADER) == "claude"
-    for name in ("owner", "vera", "office-qa", "office_dashboard", "watchdog", "hub"):
+    for name in ("owner", "vera", "office-qa", "office_dashboard", "office-dashboard", "sim", "watchdog", "hub"):
         assert delegated_client("hub", [(HUB_AGENT_HEADER, name.encode())]) == "hub", name
 
 

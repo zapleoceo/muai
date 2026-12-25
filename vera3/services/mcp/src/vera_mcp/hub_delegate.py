@@ -20,8 +20,9 @@ from vera_shared import flags
 HUB_AGENT_HEADER = b"x-vera-hub-agent"
 _AGENT = re.compile(r"[a-z][a-z0-9_-]{1,31}")
 # Authors that are not agents: the owner, Vera and Office services. Their names carry checks elsewhere
-# (owner_block, qa.WORKER, full_brief.WRITER), so the hub cannot hand them to one of its agents.
-_SYSTEM = frozenset({"owner", "dima", "vera", "office-qa", "office_dashboard", "office_pm",
+# (owner_block, qa.WORKER, full_brief.WRITER, OFFICE_OWNER_VOICE_PRINCIPALS),
+# so the hub cannot hand them to one of its agents.
+_SYSTEM = frozenset({"owner", "dima", "vera", "office-qa", "office_dashboard", "office-dashboard", "office_pm", "sim",
                      "watchdog", "intake", "memory-judge", "knowledge-facts", "veranda_bot",
                      "unknown"})
 
