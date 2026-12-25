@@ -197,7 +197,7 @@ Broker down) spends no attempt: `after_outage` waits a tenth of the event's age,
 A 5xx from the Broker (`is_server_error`, status `SERVER_FAULT`) is judged by `server_fault.settle`: when this replica has triaged any event
 within the last 30 minutes, the Broker works and the fault is in the event, so it costs an attempt (a batch is split into single
 calls first). Otherwise it is an outage.
-An answer whose `importance` is not an integer from 0 to 100 (`usable_importance`) fails that event only.
+An answer whose `importance` is not an integer from 0 to 100 (`usable_importance`) fails that event only; `"75"` and `75.0` are taken as 75.
 Success resets the counter. An exception (`error`) is counted the same way by `retry_errors`. `dead` is no longer
 a trap: `dead_until` gives one more try a day, exactly 3 times, 9 calls in all
 (`release_dead`, events received within 14 days), then it is final with the reason in `triage_error`. Editing the text

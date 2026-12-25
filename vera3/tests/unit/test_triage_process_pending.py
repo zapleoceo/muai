@@ -18,6 +18,7 @@ from brain_triage import worker
 from brain_triage.config import REL_EXTRACT_MIN_IMPORTANCE
 from sqlalchemy import select
 from vera_shared.db.models import EventRow
+from vera_shared.timeutil import utc_naive_now
 
 
 async def _seed(get_session, **over) -> EventRow:
@@ -261,7 +262,7 @@ async def test_only_a_finished_triage_wakes_the_dispatcher(sqlite_db, monkeypatc
     assert order == ["project"] + [(row.id, worker.TRIAGE)] * woken
 
 
-@pytest.mark.parametrize("bad", ['"high"', "null", "true", "70.5", "1e99", "99999999999"])
+@pytest.mark.parametrize("bad", ['"high"', "null", "true", "70.5", '"70.5"', '"101"', '""', "NaN", "1e99", "99999999999"])
 @pytest.mark.asyncio
 async def test_bad_importance_costs_one_event_not_the_batch(sqlite_db, monkeypatch, bad):
     """Два одиночных события в одной пачке: у первого негодная важность, второе записано."""
@@ -283,3 +284,17 @@ async def test_bad_importance_costs_one_event_not_the_batch(sqlite_db, monkeypat
     async with sqlite_db() as s:
         got = {r.source_event_id: r.triage_status for r in await s.scalars(select(EventRow))}
     assert got == {"tg:1": "error", "tg:2": "done"}
+
+
+@pytest.mark.parametrize("answer", ["75", '"75"', '" 75 "', "75.0"])
+@pytest.mark.asyncio
+async def test_whole_importance_in_another_form_is_accepted(monkeypatch, answer):
+    """Поодиночке и пачкой в событие попадает целое число."""
+    from brain_triage import triage_calls
+    row = EventRow(id=7, source="telegram", content_text="событие", metadata_={}, occurred_at=utc_naive_now())
+    record = f'{{"event_id": 7, "importance": {answer}, "nature": "world_event"}}'
+    monkeypatch.setattr(triage_calls, "resolve_triage_capability", AsyncMock(return_value="chat:fast"))
+    monkeypatch.setattr(triage_calls, "chat_async", AsyncMock(side_effect=[
+        (record, {}), (f'{{"results": [{record}]}}', {})]))
+    got = [await triage_calls.triage_one(row), (await triage_calls.triage_group_batch([row]))[7]]
+    assert [(g["importance"], type(g["importance"])) for g in got] == [(75, int)] * 2
