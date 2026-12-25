@@ -150,8 +150,8 @@ class Stack:
         script = (self.checkout / "vera3/scripts/rollback_release.sh").as_posix()
         return self._bash('bash "$@"', script, *args, **extra)
 
-    def verify_only(self) -> subprocess.CompletedProcess[str]:
-        return self._bash('bash "$1" --verify-only', (self.target / "infra/deploy.sh").as_posix())
+    def verify_only(self, **extra: str) -> subprocess.CompletedProcess[str]:
+        return self._bash('bash "$1" --verify-only', (self.target / "infra/deploy.sh").as_posix(), **extra)
 
     def running(self) -> set[str]:
         return {self.get(f"containers/{name}")[0] for name in ("gateway", "worker")}

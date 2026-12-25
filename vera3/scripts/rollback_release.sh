@@ -33,7 +33,7 @@ rollback() {
         echo "Откатываться не на что: нет сохранённых образов версии '${target:-неизвестна}'"
         exit 19
     fi
-    if [ "$target" = "$deployed" ] && runs_release "$target" && verify_stack; then
+    if [ "$target" = "$deployed" ] && runs_release "$target" && verify_stack restored; then
         echo "НИЧЕГО НЕ ИЗМЕНЕНО: здоровая версия $target уже работает, сорванную выкладку вернуло автоматически."
         echo "Нужна версия ещё раньше (${previous:-не сохранена}): rollback_release.sh --previous"
         exit 20

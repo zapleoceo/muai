@@ -120,7 +120,7 @@ restore_release() {
     cd "$TARGET_DIR/infra" || return $?
     docker compose up -d --no-build --remove-orphans || return $?
     sleep "$SETTLE_S"
-    verify_stack
+    verify_stack restored
 }
 
 

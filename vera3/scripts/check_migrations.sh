@@ -84,6 +84,10 @@ main() {
         version=$(basename "$file" .sql)
         grep -qxF "$version" <<< "$applied" && continue
         deferred_until "$file" && continue
+        if [ "${RESTORED_RELEASE:-0}" = 1 ] && grep -qE '^-- deferred-until: [0-9]{4}-' "$file"; then
+            echo "ВНИМАНИЕ: отсрочка $version истекла, миграцию накатит следующая выкладка"
+            continue
+        fi
         describe_unrecorded "$file" "$version"
         missing=$(( missing + 1 ))
     done

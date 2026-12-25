@@ -198,3 +198,25 @@ def test_rollback_does_not_run_over_a_deploy(stack):
     assert stack.deploy(stack.commit("v2")).returncode == 0
     assert stack.rollback(TEST_LOCK_BUSY="1").returncode == 15
     assert stack.running() == {"img-v2"}
+
+
+EXPIRES = {"002_later": "-- deferred-until: 2026-12-26\nSELECT 2;"}
+
+
+def test_rollback_is_accepted_after_a_deferral_expired(stack):
+    """Отсрочка истекла между выкладкой и откатом: старая версия и раньше работала без этой миграции."""
+    second = stack.commit("v2", EXPIRES)
+    assert stack.deploy(second).returncode == 0
+    assert stack.deploy(stack.commit("v3")).returncode == 0
+    assert stack.rollback(TODAY="2026-12-25").returncode == 0
+    (stack.checkout / ".git/vera3-deploy-dirty").touch()
+    again = stack.rollback(TODAY="2026-12-27")   # та же версия уже работает
+    assert again.returncode == 20, again.stdout + again.stderr
+    assert "отсрочка 002_later истекла" in again.stdout
+
+    assert stack.deploy(stack.commit("v4")).returncode == 0
+    done = stack.rollback(TODAY="2026-12-27")
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert (stack.running(), stack.ref("deployed")) == ({"img-v2"}, second)
+    assert stack.get("ledger") == ["001_base"]
+    assert stack.verify_only(TODAY="2026-12-27").returncode == 12   # вне отката это по-прежнему расхождение

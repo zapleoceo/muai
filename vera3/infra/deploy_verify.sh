@@ -101,9 +101,12 @@ verify_gateway() {
 
 # Ненакатанная миграция проваливает выкладку: новый код уже ждёт эту схему.
 # Неизвестная репозиторию версия в учёте — нет: после отката база новее кода, так и задумано.
+# Возвращённая версия (restored) уже работала без отложенной миграции, и откат ничего не накатывает:
+# истёкшая за это время отсрочка — предупреждение, а не провал отката.
 verify_migrations() {
-    local rc=0
-    MIGRATIONS_DIR="$TARGET_DIR/infra/migrations" bash "$SCRIPTS_DIR/check_migrations.sh" || rc=$?
+    local rc=0 restored=0
+    [ "${1:-}" != restored ] || restored=1
+    RESTORED_RELEASE=$restored MIGRATIONS_DIR="$TARGET_DIR/infra/migrations" bash "$SCRIPTS_DIR/check_migrations.sh" || rc=$?
     case "$rc" in
         0) return 0 ;;
         3) echo "ВНИМАНИЕ: в учёте миграций есть версии, которых нет в этом коммите (см. выше)" ;;
@@ -112,12 +115,13 @@ verify_migrations() {
 }
 
 
+# verify_stack [restored]: restored — проверяем версию, на которую вернулись.
 verify_stack() {
     local failed=0
     echo "--- проверка ---"
     verify_nothing_missing || failed=1
     verify_containers || failed=1
     verify_gateway || failed=1
-    verify_migrations || failed=1
+    verify_migrations "${1:-}" || failed=1
     [ "$failed" -eq 0 ]
 }
