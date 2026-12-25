@@ -103,7 +103,7 @@ SECRET = "zapiska-4417"
 
 @pytest.mark.parametrize(("sql", "state"), [
     ("CREATE UNIQUE INDEX ux ON private (note);", "23505"),
-    ("ALTER TABLE private ADD CONSTRAINT short CHECK (length(note) < 3);", "23514"),
+    ("CREATE TABLE strict (note text CHECK (length(note) < 3)); INSERT INTO strict SELECT note FROM private;", "23514"),
     ("SELECT note FROM private; SELECT 1/0;", "22012"),
     ("DO $$ DECLARE n text; BEGIN SELECT note INTO n FROM private LIMIT 1; RAISE WARNING 'w %', n;"
      " RAISE EXCEPTION 'e %', n; END $$;", "P0001"),
