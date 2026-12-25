@@ -276,7 +276,7 @@ async def group(pg_schema_reset, monkeypatch):
                                  connect_args={"server_settings": {"lock_timeout": "8s"}})
     try:
         await conn.execute(FINANCIER)
-        for name in ("106_fin_explanations", "108_financier_runs", "128_fin_explain_rule_source"):
+        for name in ("106_fin_explanations", "108_financier_runs", "128_fin_explain_rule_source", "133_fin_explain_rule_kind"):
             await conn.execute(_sql(f"{name}.sql"))
         engine_module.AsyncSessionLocal = async_sessionmaker(engine, expire_on_commit=False)  # сбросит close_engine
         monkeypatch.setenv("FINANCE_EXPLAIN", "off")

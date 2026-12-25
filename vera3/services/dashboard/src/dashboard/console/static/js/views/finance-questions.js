@@ -119,15 +119,15 @@ export function questionsPanel({finance, presets, onAnswered, onShown, proposals
     const free = h("input", {type:"text", maxLength:LIMIT, placeholder:"Свой вариант", "aria-label":"Свой ответ",
       value:st.draft.get(item.id) || "", oninput:ev => st.draft.set(item.id, ev.target.value)});
     return h("div", {class:"fin-feed-choose", role:"group", "aria-label":"Ответ Финансисту"},
+      next === null ? null : futureBox({"data-focus":"future-" + item.id, checked:next, disabled:st.busy,
+        onchange:ev => { st.future.set(item.id, ev.target.checked); }}),
       item.kind === "explanation" ? h("button", {type:"button", class:"plain fin-chip", "data-focus":"take-" + item.id, disabled:st.busy, onclick:() => {
         st.draft.set(item.id, item.text.slice(0, LIMIT));
         render();
       }}, "Взять его объяснение") : null,
       ...presets().map(p => h("button", {type:"button", class:"plain fin-chip", disabled:off, onclick:() => answer(item, p)}, p)),
       h("span", {class:"fin-feed-free"}, free,
-        h("button", {type:"button", class:"plain", disabled:off, onclick:() => answer(item, free.value)}, "Ответить · " + count)),
-      next === null ? null : futureBox({"data-focus":"future-" + item.id, checked:next, disabled:st.busy,
-        onchange:ev => { st.future.set(item.id, ev.target.checked); }}));
+        h("button", {type:"button", class:"plain", disabled:off, onclick:() => answer(item, free.value)}, "Ответить · " + count)));
   }
 
   function card(item) {

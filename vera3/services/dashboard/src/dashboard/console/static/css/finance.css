@@ -368,7 +368,7 @@ body.dark {
 .fin-badge.fin-unknown { color: var(--serious); background: var(--warn-soft); }
 .fin-badge.fin-ok { color: var(--fin-income); border-color: var(--fin-income); }
 .fin-feed-choose { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
-.fin-feed-next { display: flex; gap: 8px; align-items: center; min-height: var(--target); }
+.fin-feed-next { display: flex; flex: 1 0 100%; gap: 8px; align-items: center; min-height: var(--target); }
 .fin-page .fin-feed-next input { flex: none; width: 17px; }
 .fin-feed-free { display: inline-flex; gap: 6px; flex: 1 1 220px; }
 .fin-feed-free input { min-width: 0; }

@@ -10,6 +10,8 @@ import pytest_asyncio
 from dashboard.console.financier import (
     backlog,
     backlog_queue,
+    deps_ledger,
+    deps_plan,
     pair_questions,
     suggestions,
 )
@@ -29,7 +31,7 @@ F5 = ("CREATE TABLE fin_explain_rules (id INTEGER PRIMARY KEY AUTOINCREMENT, pat
       " explanation TEXT NOT NULL, direction TEXT, currency TEXT, archived BOOLEAN NOT NULL DEFAULT 0,"
       " created_at TIMESTAMP, exact BOOLEAN NOT NULL DEFAULT 0, account_id INTEGER, rule_key TEXT,"
       " version INTEGER NOT NULL DEFAULT 1, source_ref TEXT, answered_at TIMESTAMP, superseded_by INTEGER,"
-      " revoked_at TIMESTAMP)",
+      " revoked_at TIMESTAMP, op_type TEXT)",
       "CREATE TABLE fin_explanations (tx_id INTEGER PRIMARY KEY, status TEXT DEFAULT 'explained', explanation TEXT,"
       " explained_by TEXT, rule TEXT, confidence REAL, linked_tx_id INTEGER, run_id TEXT,"
       " edited_by_owner BOOLEAN NOT NULL DEFAULT 0, explained_at TIMESTAMP)")
@@ -366,6 +368,46 @@ async def test_add_rule_keeps_one_live_rule_and_revocation_is_final(rules_db):
         await explain_repo.add_rule("Shop One", "Продукты", account_id=None, source_ref="tx:6@f", answered_at=at)
     with pytest.raises(ValueError):
         await explain_repo.add_rule("x" * 161, "Продукты", account_id=1, source_ref="tx:7@g", answered_at=at)
+
+
+@pytest.mark.parametrize(("answered", "other"), [("card", "statement"), ("statement", "card")])
+async def test_a_rule_of_one_kind_never_explains_another_with_the_same_name(rules_db, answered, other):
+    for ident, kind in ((1, answered), (2, answered), (3, other)):
+        await _add(rules_db, ident, name="Shop One", kind=kind)
+    assert await _answer(rules_db, 1, "Продукты", NOW)
+    rule, = await explain_repo.rules()
+    assert rule.op_type == answered == (await explain_repo.rule_history())[0]["op_type"]
+    same, alien = [(await deps_ledger.transactions(CTX.refs, tx_id=n))[0] for n in (2, 3)]
+    assert (await deps_plan.rule_explanation(same))["explanation"] == "Продукты"
+    assert await deps_plan.rule_explanation(alien) is None
+    assert (await backlog_queue._by_rules(CTX.refs))["ruled"] == [1, 2]
+    # общая подсказка тоже не выходит за вид операции
+    assert (await backlog_queue.similar(CTX.refs, alien))["tx_ids"] == [3]
+    assert all(3 not in answer.tx_ids for answer in (await backlog_queue.answers(CTX.refs)).values())
+    # ответ о другом виде живёт рядом и первого не отменяет
+    assert await _answer(rules_db, 3, "Возврат долга", NOW + HOUR)
+    assert {(r.op_type, r.explanation) for r in await explain_repo.rules()} == {(answered, "Продукты"), (other, "Возврат долга")}
+
+
+async def test_a_rule_without_a_kind_works_as_before(rules_db):
+    old = await explain_repo.add_rule("Shop One", "Прежнее", "out", "USD", account_id=1, source_ref="tx:9@a", answered_at=NOW)
+    for ident, kind in ((1, "card"), (2, "statement"), (3, "card")):
+        await _add(rules_db, ident, name="Shop One", kind=kind)
+    card, transfer = [(await deps_ledger.transactions(CTX.refs, tx_id=n))[0] for n in (1, 2)]
+    for tx in (card, transfer):
+        assert (await deps_plan.rule_explanation(tx))["rule_id"] == old
+    assert await _answer(rules_db, 3, "Новое", NOW + HOUR)
+    assert (await deps_plan.rule_explanation(card))["explanation"] == "Новое"  # свежий ответ своего вида сильнее
+    assert (await deps_plan.rule_explanation(transfer))["rule_id"] == old  # прежнее правило не тронуто
+
+
+async def test_no_rule_before_the_kind_can_be_stored(rules_db):
+    old = await explain_repo.add_rule("Shop Two", "Прежнее", "out", "USD", account_id=1, source_ref="tx:9@a", answered_at=NOW)
+    await sql(rules_db, "ALTER TABLE fin_explain_rules DROP COLUMN op_type")  # миграция 133 ещё не накатана
+    await _add(rules_db, 1, name="Shop One")
+    assert await _answer(rules_db, 1, "Продукты", NOW) is False
+    assert [r.id for r in await explain_repo.rules()] == [old]
+    assert (await explain_repo.rule_history())[0]["op_type"] is None
 
 
 async def test_exact_rule_needs_the_same_recipient_account_direction_and_currency():

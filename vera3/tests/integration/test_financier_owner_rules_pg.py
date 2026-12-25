@@ -1,4 +1,4 @@
-"""PostgreSQL: миграция 128, правило из ответа владельца, версии, отзыв и одно действующее правило при гонке.
+"""PostgreSQL: миграции 128 и 133, правило из ответа владельца, версии, отзыв и одно действующее правило при гонке.
 
 Данные выдуманные: получатели «Shop One», суммы в единицы гривен.
 """
@@ -58,6 +58,11 @@ async def test_owner_answer_rule_on_postgres(db, monkeypatch):  # noqa: F811
     await _migrate(conn, schema, "106_fin_explanations.sql")
     for _ in range(2):  # повторный накат ничего не меняет
         await _migrate(conn, schema, "128_fin_explain_rule_source.sql")
+    await conn.execute("INSERT INTO fin_explain_rules (pattern, explanation, archived) VALUES ('any kind', 'Прежнее', false)")
+    for _ in range(2):
+        await _migrate(conn, schema, "133_fin_explain_rule_kind.sql")
+    assert await conn.fetchval("SELECT count(*) FROM fin_explain_rules WHERE op_type IS NULL AND NOT archived") == 1
+    await conn.execute("DELETE FROM fin_explain_rules")
     engine = create_async_engine(_url().replace("postgresql:", "postgresql+asyncpg:", 1),
                                  connect_args={"server_settings": {"search_path": schema}})
     factory = async_sessionmaker(engine)
@@ -81,14 +86,14 @@ async def test_owner_answer_rule_on_postgres(db, monkeypatch):  # noqa: F811
         for _ in range(2):  # повтор того же ответа ничего не добавляет
             await answer(1, "Продукты", datetime(2026, 12, 21, 10))
         rule, = await explain_repo.rules()
-        assert (rule.pattern, rule.exact, rule.account_id, rule.version, rule.direction, rule.currency) == (
-            "shop one", True, 1, 1, "out", "UAH")
+        assert (rule.pattern, rule.exact, rule.account_id, rule.version, rule.direction, rule.currency, rule.op_type) == (
+            "shop one", True, 1, 1, "out", "UAH", "statement")
         assert rule.source_ref == "tx:1@2026-12-21T10:00:00" and rule.answered_at == datetime(2026, 12, 21, 10)
         # старая операция того же получателя возвращается, похожий получатель и чужой счёт — нет
         assert await reasons() == {"changed": 1, "owner_rule": 1}
         assert await backlog_queue.due(REFS, "aaaaaaaa", NOW, fresh=fresh) == [1, 2]
         found =await deps_plan.rule_explanation({"id": 2, "account_id": 1, "at": datetime(2026, 1, 6, tzinfo=UTC),
-                                                  "amount": -9, "currency": "UAH", "counterparty_raw": " shop  one"})
+                                                  "amount": -9, "currency": "UAH", "counterparty_raw": " shop  one", "op_type": "statement"})
         assert (found["rule_id"], found["version"], found["source_ref"]) == (rule.id, 1, rule.source_ref)
         assert await suggestions.rule_offer(2, found) and not await suggestions.rule_offer(2, found)
         await conn.execute("UPDATE financier_seen SET updated_at = now() AT TIME ZONE 'UTC' + interval '1 minute'")
@@ -143,7 +148,14 @@ async def test_owner_answer_rule_on_postgres(db, monkeypatch):  # noqa: F811
     finally:
         await engine.dispose()
 
-    # откат: колонки уходят, правила из ответов архивные, прежний код их не применит
+    # откат 133: правило с видом операции не становится правилом для любого вида
+    await conn.execute("UPDATE fin_explain_rules SET archived = true")
+    await conn.execute("INSERT INTO fin_explain_rules (pattern, explanation, op_type) VALUES ('kind', 'x', 'card'), ('any', 'x', NULL)")
+    await _migrate(conn, schema, "rollback/133_fin_explain_rule_kind.down.sql")
+    assert await conn.fetchval("SELECT string_agg(pattern, ',') FROM fin_explain_rules WHERE NOT archived") == "any"
+    await conn.execute("UPDATE fin_explain_rules SET source_ref = 'tx:0@a' WHERE pattern = 'any'")
+
+    # откат 128: колонки уходят, правила из ответов архивные, прежний код их не применит
     await _migrate(conn, schema, "rollback/128_fin_explain_rule_source.down.sql")
     assert await conn.fetchval("SELECT count(*) FROM fin_explain_rules WHERE NOT archived") == 0
     assert not await conn.fetchval("SELECT EXISTS (SELECT 1 FROM information_schema.columns"

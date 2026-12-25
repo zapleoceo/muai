@@ -76,7 +76,8 @@ def _aware(at: datetime) -> datetime:
 
 
 def _tx(r) -> Tx:
-    return Tx(r.id, r.account_id, _aware(r.at), Decimal(str(r.amount)), r.currency, r.counterparty_raw, r.description)
+    return Tx(r.id, r.account_id, _aware(r.at), Decimal(str(r.amount)), r.currency, r.counterparty_raw, r.description,
+              r.op_type)
 
 
 PATTERN_MAX = 160  # длина fin_explain_rules.pattern: получатель длиннее целиком не хранится — правила нет
@@ -109,6 +110,11 @@ async def _learning(s) -> bool:
     return set(LEARNED) <= await _columns(s, "fin_explain_rules")
 
 
+async def _kinds(s) -> bool:
+    """Миграция 133 накатана: правило помнит вид операции."""
+    return "op_type" in await _columns(s, "fin_explain_rules")
+
+
 async def learning_ready() -> bool:
     async with get_session() as s:
         return await _learning(s)
@@ -124,7 +130,7 @@ def _rule(r) -> OwnerRule:
         return OwnerRule(m["id"], m["pattern"], m["explanation"], m["direction"], m["currency"])
     return OwnerRule(m["id"], m["pattern"], m["explanation"], m["direction"], m["currency"], exact=bool(m["exact"]),
                      account_id=m["account_id"], version=int(m["version"] or 1), source_ref=m["source_ref"],
-                     answered_at=m["answered_at"], revoked_at=m["revoked_at"])
+                     answered_at=m["answered_at"], revoked_at=m["revoked_at"], op_type=m.get("op_type"))
 
 
 async def _read(where: str, *, learned_only: bool = False) -> list:
@@ -132,7 +138,8 @@ async def _read(where: str, *, learned_only: bool = False) -> list:
         if not await _learning(s):
             return [] if learned_only else (await s.execute(text(
                 f"SELECT {_READ} FROM fin_explain_rules WHERE {where}"))).all()
-        return (await s.execute(text(f"SELECT {_READ}{_READ_LEARNED} FROM fin_explain_rules WHERE {where} ORDER BY id")
+        kind = ", op_type" if await _kinds(s) else ""
+        return (await s.execute(text(f"SELECT {_READ}{_READ_LEARNED}{kind} FROM fin_explain_rules WHERE {where} ORDER BY id")
                                 .columns(**_TIMES))).all()
 
 
@@ -146,8 +153,10 @@ async def revoked() -> list[OwnerRule]:
     return [_rule(r) for r in await _read("revoked_at IS NOT NULL", learned_only=True)]
 
 
-def rule_key(name: str, account_id: int, direction: str | None, currency: str | None) -> str:
-    return hashlib.sha256(json.dumps([name, account_id, direction, currency]).encode()).hexdigest()[:32]
+def rule_key(name: str, account_id: int, direction: str | None, currency: str | None, op_type: str | None = None) -> str:
+    """Без вида операции ключ прежний: правила, записанные до миграции 133, его не меняют."""
+    parts = [name, account_id, direction, currency, *([op_type] if op_type else [])]
+    return hashlib.sha256(json.dumps(parts).encode()).hexdigest()[:32]
 
 
 async def add_rule(pattern: str, explanation: str, direction: str | None = None, currency: str | None = None, *,
@@ -160,7 +169,7 @@ async def add_rule(pattern: str, explanation: str, direction: str | None = None,
     дате ответ: более поздний с другим текстом заменяет действующее правило (оно остаётся в истории), более ранний
     или данный до отзыва ложится в историю сразу. Повтор действующего ответа тоже ложится в историю: так каждый ответ
     записан один раз и заново не читается. Возвращает номер записанной строки или None: ответ уже записан, повторяет
-    действующее правило, запись проиграла параллельной или хранилище без 128.
+    действующее правило, запись проиграла параллельной или хранилище без 128. Вида операции такая запись не знает, его хранит `add_answer`.
     """
     if source_ref is None:
         async with get_session() as s:
@@ -182,17 +191,20 @@ async def add_rule(pattern: str, explanation: str, direction: str | None = None,
 
 
 async def add_answer(s, tx, explanation: str, answered_at: datetime) -> bool:
-    """Владелец выбрал «и для следующих таких же»: правило пишется в транзакции самого ответа. False — правила не бывает."""
-    if for_next(tx.op_type, tx.counterparty_raw) is None or not tx.amount or not await _learning(s):
+    """Владелец выбрал «и для следующих таких же»: правило пишется в транзакции самого ответа и действует
+    только на операции того же вида. False — правила не бывает или вид хранить негде (нет миграции 133)."""
+    if for_next(tx.op_type, tx.counterparty_raw) is None or not tx.amount:
+        return False
+    if not await _learning(s) or not await _kinds(s):
         return False
     await _add_answer(s, recipient(tx.counterparty_raw), explanation, "in" if tx.amount > 0 else "out", tx.currency,
-                      tx.account_id, f"tx:{tx.id}@{answered_at.isoformat()}", answered_at)
+                      tx.account_id, f"tx:{tx.id}@{answered_at.isoformat()}", answered_at, tx.op_type)
     return True
 
 
 async def _add_answer(s, name: str, words: str, direction: str | None, currency: str | None, account_id: int,
-                      source_ref: str, answered_at: datetime) -> int | None:
-    key = rule_key(name, account_id, direction, currency)
+                      source_ref: str, answered_at: datetime, op_type: str | None = None) -> int | None:
+    key = rule_key(name, account_id, direction, currency, op_type)
     if await s.scalar(text("SELECT id FROM fin_explain_rules WHERE source_ref = :r"), {"r": source_ref}):
         return None
     lock = " FOR UPDATE" if s.bind.dialect.name == "postgresql" else ""
@@ -205,13 +217,14 @@ async def _add_answer(s, name: str, words: str, direction: str | None, currency:
     acts = not repeated and (not moments or answered_at > max(moments))
     if acts and live is not None:
         await s.execute(text("UPDATE fin_explain_rules SET archived = true WHERE id = :i"), {"i": live.id})
+    kind, value = (", op_type", ", :kind") if op_type else ("", "")
     ident = await s.scalar(text(
         "INSERT INTO fin_explain_rules (pattern, explanation, direction, currency, archived, created_at, exact,"
-        " account_id, rule_key, version, source_ref, answered_at, superseded_by)"
-        " VALUES (:p, :e, :d, :c, :old, :now, true, :acc, :k, :v, :r, :at, :by) ON CONFLICT DO NOTHING RETURNING id"),
+        f" account_id, rule_key, version, source_ref, answered_at, superseded_by{kind})"
+        f" VALUES (:p, :e, :d, :c, :old, :now, true, :acc, :k, :v, :r, :at, :by{value}) ON CONFLICT DO NOTHING RETURNING id"),
         {"p": name, "e": words, "d": direction, "c": currency, "old": not acts, "now": utc_naive_now(),
          "acc": account_id, "k": key, "v": max([int(r.version or 0) for r in rows] or [0]) + 1, "r": source_ref,
-         "at": answered_at, "by": None if acts or live is None else live.id})
+         "at": answered_at, "by": None if acts or live is None else live.id, **({"kind": op_type} if op_type else {})})
     # None: параллельная запись о том же получателе. Действующее правило держит `lock`, поэтому здесь его ещё не было
     if ident is not None and acts and live is not None:
         await s.execute(text("UPDATE fin_explain_rules SET superseded_by = :n WHERE id = :i"), {"n": ident, "i": live.id})
@@ -236,7 +249,7 @@ async def rule_history(limit: int = 200) -> list[dict]:
         state = "revoked" if r.revoked_at else "superseded" if r.archived else "active"
         out.append({"id": r.id, "recipient": r.pattern, "explanation": r.explanation, "direction": r.direction,
                     "currency": r.currency, "account_id": r.account_id, "version": r.version,
-                    "source_ref": r.source_ref, "answered_at": r.answered_at, "revoked_at": r.revoked_at,
+                    "op_type": r._mapping.get("op_type"), "source_ref": r.source_ref, "answered_at": r.answered_at, "revoked_at": r.revoked_at,
                     "superseded_by": r.superseded_by, "state": state})
     return out
 
@@ -369,7 +382,7 @@ async def run_rules(refs: RefsProvider, limit: int = 100, confirmed: frozenset[f
     if not owner_rules and not confirmed:
         return 0
     kinds = ", ".join(f"'{k}'" for k in POSTING_KINDS)
-    cols = "t.id, t.account_id, t.at, t.amount, t.currency, t.counterparty_raw, t.description"
+    cols = "t.id, t.account_id, t.at, t.amount, t.currency, t.counterparty_raw, t.description, t.op_type"
     base = (f"FROM fin_transactions t JOIN fin_accounts a ON a.id = t.account_id"
             f" WHERE a.provider_ref IN :refs AND t.op_type IN ({kinds})")
     async with get_session() as s:

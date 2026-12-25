@@ -47,9 +47,9 @@ export function chooser(send, row) {
   }
   const free = h("input", {type:"text", maxLength:300, placeholder:"Свой вариант", "aria-label":"Своё объяснение",
     onkeydown:ev => { if (ev.key === "Enter") { ev.preventDefault(); answer(free.value); } }});
-  root.append(...ready.map(p => h("button", {type:"button", class:"plain fin-chip", onclick:() => answer(p)}, p)),
+  root.append(...(next ? [next] : []), ...ready.map(p => h("button", {type:"button", class:"plain fin-chip", onclick:() => answer(p)}, p)),
     h("span", {class:"fin-feed-free"}, free,
-      h("button", {type:"button", class:"plain", onclick:() => answer(free.value)}, "Готово")), ...(next ? [next] : []), error);
+      h("button", {type:"button", class:"plain", onclick:() => answer(free.value)}, "Готово")), error);
   return root;
 }
 

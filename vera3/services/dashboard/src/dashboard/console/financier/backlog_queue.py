@@ -91,7 +91,7 @@ async def _by_rules(refs: set[str], only: Iterable[int] | None = None) -> dict[s
         created = dict((await s.execute(text("SELECT id, created_at FROM fin_explain_rules WHERE NOT archived")
                                         .columns(created_at=DateTime()))).all())
         stmt, params = _bound(
-            "SELECT t.id, t.account_id, t.at, t.amount, t.currency, t.counterparty_raw, t.description,"
+            "SELECT t.id, t.account_id, t.at, t.amount, t.currency, t.counterparty_raw, t.description, t.op_type,"
             f" s.updated_at AS seen_at {_FROM}{'' if only is None else _ONLY}",
             {"refs": sorted(refs), "kinds": list(POSTINGS), "only": sorted(only or ())})
         operations = rows(await s.execute(stmt.columns(
@@ -261,8 +261,8 @@ async def answers(refs: set[str]) -> dict[str, GroupAnswer]:
             result[group] = GroupAnswer(last["id"], last["explanation"], [r["id"] for r in found],
                                         summary([r for r in found if not r["known"]]), _revoked_at(last, gone),
                                         _one_purpose(last) and not _differ(given))
-    # Отказы, данные до разделения групп по счетам, записаны с ключом без счёта и остаются в силе.
-    keys = {group: [answer_key(g, a.explanation) for g in (group, group.partition("@")[0])] for group, a in result.items()}
+    # Отказы, данные до разделения групп по счетам и видам операций, записаны с прежним ключом и остаются в силе.
+    keys = {group: [answer_key(g, a.explanation) for g in (group, group.partition("#")[0], group.partition("@")[0])] for group, a in result.items()}
     rejected = await rejections([key for pair in keys.values() for key in pair])
     return {group: replace(a, rejected_at=next((rejected[k] for k in keys[group] if k in rejected), a.rejected_at))
             for group, a in result.items()}

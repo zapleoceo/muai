@@ -70,9 +70,10 @@ def test_only_an_order_number_leaves_the_name_of_the_seller(name, group, shown):
 
 def test_sellers_of_one_intermediary_are_different_groups():
     def group(name, **more):
-        return account_group({"counterparty_raw": name, "amount": Decimal("-1"), "currency": "USD", "account_id": 1, **more})
+        return account_group({"counterparty_raw": name, "amount": Decimal("-1"), "currency": "USD", "account_id": 1, "op_type": "card", **more})
 
     assert group("Grab* A-9HELMWSGWM9MAV") == group("Grab* A-9HUMO3PWX3RIAV") != group("Grab* A-9HUMO3PWX3RIAV", account_id=2)
+    assert group("Shop One") != group("Shop One", op_type="statement")
     assert len({group(name) for name in ("PAYPAL *STEAM", "PAYPAL *SPOTIFY", "XDT*PT GLINTS", "XDT*OTHER 12")}) == 4
     assert recipient("Grab* A-9HELMWSGWM9MAV") != recipient("Grab* A-9HUMO3PWX3RIAV")  # правило владельца остаётся точным
 

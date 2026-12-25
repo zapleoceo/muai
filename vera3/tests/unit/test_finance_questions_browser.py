@@ -99,6 +99,9 @@ async def test_only_the_visible_mark_makes_a_rule(served, chromium, sqlite_db, m
             await group.get_by_role("button", name="Выбрать все").click()
         assert await shop.get_by_label(mark).is_checked()  # магазин и вся группа
         assert not await person.get_by_label(mark).is_checked()
+        above = await shop.locator(".fin-feed-next").bounding_box()
+        chip = await shop.get_by_role("button", name="Дом и быт").bounding_box()
+        assert above["y"] + above["height"] <= chip["y"]  # отметка видна раньше кнопок, которые отвечают сразу
         await browser.shot(page, "fin-questions-future")
         await person.locator(".fin-question-op input").nth(1).click()  # ответ об одном переводе
         await person.get_by_role("button", name="Доход").click()
