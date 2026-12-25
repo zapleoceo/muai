@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import logging
 
 import httpx
 import pytest
@@ -76,6 +77,28 @@ async def test_sniffer_only_sends_private_arguments_and_checks_upstream_result(s
         {"name": "sniffer__owner__session_verify", "arguments": {"flow_id": "a" * 22, "code": "01234", "password": ""}},
         {"name": "sniffer__owner__request_detail", "arguments": {"request_id": 41}},
     ]
+
+
+async def test_sniffer_failure_is_logged_without_token_or_body(monkeypatch, caplog):
+    http_client = httpx.AsyncClient
+    monkeypatch.setenv("SNIFFER_OWNER_HUB_TOKEN", "test-grant-scope")
+    replies = iter([httpx.Response(500, text="private upstream error"),
+                    httpx.Response(200, json={"error": {"message": "private upstream error"}})])
+    monkeypatch.setattr(sniffer.httpx, "AsyncClient", lambda **kwargs: http_client(
+        **kwargs, transport=httpx.MockTransport(lambda request: next(replies))))
+    caplog.set_level(logging.WARNING, logger=sniffer.__name__)
+    for _ in range(2):
+        with pytest.raises(HTTPException) as failure:
+            await sniffer._call("overview")
+        assert failure.value.status_code == 503
+    assert "tool=overview error=HTTPStatusError status=500" in caplog.text
+    assert "tool=overview error=InvalidReply status=200" in caplog.text
+    monkeypatch.delenv("SNIFFER_OWNER_HUB_TOKEN")
+    with pytest.raises(HTTPException):
+        await sniffer._call("inventory")
+    assert "tool=inventory error=NotConfigured" in caplog.text
+    for secret in ("test-grant-scope", "private upstream error", "mcp-hub"):
+        assert secret not in caplog.text
 
 
 async def test_sniffer_chain_reports_only_observed_queue_model(sqlite_db, monkeypatch):

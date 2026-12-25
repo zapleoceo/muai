@@ -59,7 +59,7 @@ Each source has its own container and writes to the same `events` table.
 ## telegram
 
 - Container: `vera3-ingestor-telegram`
-- Mechanism: Telethon userbot (MTProto), single StringSession for `@zapleosoft` stored encrypted in `telegram_sessions`.
+- Mechanism: Telethon userbot (MTProto), single StringSession for the owner's account, stored encrypted in `telegram_sessions`.
 - What it captures: every incoming + outgoing message in every dialog (DM, groups, supergroups, channels where the user is a member).
 - Format: every message saved. Pure-text — as-is. Media — placeholder `[photo]` / `[voice:12s]` / `[video]` / `[sticker:😀]` etc. + `metadata.media_kind` + `media_meta`. Photo/voice/audio get `triage_status='media_pending'` so the media-worker (PR2) can download and run vision/whisper, then move to normal triage.
 - Write path: both `userbot.save_message()` (live) and `backfill.backfill_dialog()` (manual `python -m ingestor_telegram.backfill`) write through `insert_events()` with the shared dedup key `(source, source_event_id)` = `("telegram", "tg:<chat_id>:<msg_id>")`. Until 2026-11 both did check-then-insert (SELECT, then `s.add()`), so a live message and a parallel backfill of the same dialog could race into an `IntegrityError` or a second decision on one trigger (rule 4). The live path skips `sync_message_entities()` when the row already existed; the backfill collects one dialog into a batch and still writes what it read before a mid-dialog failure.
@@ -67,27 +67,33 @@ Each source has its own container and writes to the same `events` table.
   deploy, a crash or a broken connection used to be lost. After every connection `Catchup` reads it in the background,
   live messages are handled in parallel. `starting_floor` takes the covered mark (`app_control`, key
   `telegram_covered:<slot>`, functions `load_mark` / `save_mark`); without a mark it takes the newest stored message
-  of the account (`last_saved_at`), a new account starts from now. `reading_floor` steps back 20 minutes and never goes
+  of the account within 7 days (`last_saved_at`), otherwise it starts from now. The database is asked after connecting,
+  so a slow query never blocks the connection. `reading_floor` steps back 20 minutes and never goes
   deeper than 7 days (an older gap is logged as an error and needs a manual backfill). `active_dialogs` lists the dialogs
   with a message after the floor (usually one request), people first, then groups, then channels. `read_missed` reads
   each of them oldest first, 200 messages per turn, one request a second, and passes to `save_message` only messages
-  whose key is unknown (`known_keys`), so nothing already stored is triaged or reacted to again. A FloodWait is waited out.
-  A closed chat (`CLOSED`: private, banned, invalid peer) is dropped with a warning. Any other failure is temporary:
+  whose key is unknown (`known_keys`) and whose date is not before the floor, so nothing already stored and no old
+  history is triaged or reacted to. A FloodWait is waited out.
+  A closed chat (`CLOSED`: private, banned, no rights, invalid peer) is dropped with a warning. Any other failure is temporary:
   `ChatsUnread` repeats the pass after 5, 10, 20 s up to 15 minutes, reads only the chats still unread, and the mark
-  stands still. When other chats were read and one failed 3 times, that chat alone gets its own mark (`LaggingChats` in
+  stands still. When one chat failed 3 times and another can be read
+  (one read in this pass, or `telegram_answers` reads one message of up to 3 others), that chat alone gets its own mark (`LaggingChats` in
   `catchup_lag.py`, `app_control` key `telegram_lagging:<slot>`, `load_lagging` / `save_lagging`) and the account moves
   on. A lagging chat is retried from its own mark after 30 minutes, then rarer, down to once a day, is never given up,
   and each failure is an ERROR in the log. The reading itself is in `catchup_read.py`. Service messages (joined, pinned)
-  are skipped, as in live updates. The mark moves only after a complete pass, then once a minute while connected, so an
-  interrupted pass starts over. Every 30 minutes a sweep repeats the listing from the start of the previous complete pass
-  minus 20 minutes and opens only dialogs whose newest message is not stored: this covers Telethon's own silent
-  reconnects. Lagging chats that are due are tried after it.
+  are skipped, as in live updates. The mark is the start of the last complete pass (saved again every minute, in case
+  the first write was held back or failed), never the current moment, so an interrupted pass starts over and a message
+  lost inside an open connection is still looked for after a restart. Every 30 minutes a sweep repeats the listing from the start of the previous complete pass
+  minus 20 minutes and reads every dialog active since then, one request a second. A stored newest message proves nothing
+  about the ones before it, and this way Telethon's own silent reconnects leave no hole. Lagging chats that are due are
+  tried after it.
   A caught-up message older than `TELEGRAM_REACT_MAX_AGE_MINUTES` is stored and triaged but gets no reaction.
 - Unsaved messages (2026-12-25, `message_spool.py`): when `save_message` fails (database restart, chat not resolved),
-  `MessageSpool` keeps the message as an encrypted file (`pack_message` / `unpack_message`, key `TOKEN_SECRET`) in
+  `MessageSpool` keeps the message as an encrypted file (`pack_message` / `unpack_message`, key `TOKEN_SECRET`, bytes of Telethon's own format; `read_message` asks
+  Telegram again by the chat and message ids in the file name when a new version cannot read them) in
   `/sessions/unsaved/<slot>/` on the `vera3_tg_sessions` volume and retries after 5, 10, 20 s and so on up to 15 minutes
-  until it is stored. A changed session raises `SessionChanged`, so the file waits for the next connection.
-  After 10 attempts and 3 days the file moves to `stuck/` next to the others with an ERROR; it is never deleted. Moved
+  until it is stored. A refusal to name the sender is no failure: the message is stored as `(unknown)`. A changed session raises `SessionChanged`, so the file waits for the next connection.
+  A database outage (`Fault.OUTAGE`) spends no attempt. After 10 attempts and 3 days the file moves to `stuck/` next to the others with an ERROR; it is never deleted. Moved
   back, it is retried after a restart. Files survive a deploy. If the disk refuses the file, the message stays in memory
   and the covered mark stands still, so the catch-up reads it again after a restart. Logs name only the error type and
   the count.
@@ -136,10 +142,14 @@ telegram/slack/trello свои `[:8000]` сохранили: у них до по
   the other letters are saved and the cursor stands still. Attempts repeat after 30, 60, 120, 240 s. After the fifth
   `quarantine_event` writes a stub with the letter's own key: sender, subject, reason, `metadata.quarantine`
   (`reason`, `attempts`, `message_id`), and the cursor moves. An HTTP refusal must also last 6 hours, because it may be
-  an outage. A database fault (`is_database_fault`: connection, lock, timeout) never spends an attempt, the letter only
-  waits; refused data (SQLSTATE 22, 23, 54) does. While a letter waits, the full listing runs when that letter is due, not
+  an outage. `fault_of` (`vera_shared/db/faults.py`, shared with the Telegram spool) sorts database errors into three kinds of `Fault`. `OUTAGE` (connection, lock,
+  restart, full disk) never spends an attempt, the letter only waits. `RECORD` (refused data, SQLSTATE 22, 23, 54, or
+  values that cannot become parameters) spends it. `UNCLEAR` (statement timeout 57014, a driver error without
+  SQLSTATE) spends it too, but like an HTTP refusal it must also last 6 hours. While a letter waits, the full listing runs
+  when that letter is due, not
   on every tick; if the stored cursor is absent or expired, history is read from a cursor kept in memory.
-  Network errors, 401, 403, 429 and a silent database still back off the whole mailbox. `fault_reason` names
+  A download that breaks off or cannot be unpacked is counted the same way, with the same 6 hours; the second one in a
+  row, a missing connection, 401, 403, 429 and a silent database still back off the whole mailbox. `fault_reason` names
   only the error type. Find the stubs with `SELECT id, metadata->'quarantine' FROM events WHERE source='gmail' AND metadata ? 'quarantine'`.
 - Charset (2026-12-25, `charset.py`): `decode_text` tries UTF-8, then the charset of the part (`declared_charset`:
   windows-1251, koi8-r, utf-16), then UTF-8 with replacement marks, or cp1251 when the bytes are clearly not UTF-8.
@@ -192,7 +202,7 @@ FROM sample
 - Identity graph: собеседник каждого нового письма становится person-сущностью
   с alias `(gmail, email)` — см. `docs/identity.md`. Кросс-канальное слияние
   с telegram-сущностями — через LLM-предложения Веры в «Вера» → «Дубли».
-- Accounts: 3 (`demoniwwwe@gmail.com`, `zaporozec_d@itstep.org`, `zapleosoft@gmail.com`).
+- Accounts: 3 (два личных ящика Gmail и рабочий).
 - Code layout (2026-11-12): `poller.py` — курсор (`build_query`), дедуп по БД
   (`filter_new_ids`), прогон `poll_account` и `main_loop`; HTTP к Google —
   `gmail_api.py` (`refresh_access`, `fetch_message_ids`, `fetch_full_messages`,
@@ -350,100 +360,11 @@ FROM sample
   пакетный разбор (`INBOX_TRIAGE=legacy`) вызова не делает, и быстрые задания в этом режиме
   тоже: `after_decision` и проверка разрешения отказывают.
 
-## instagram
+## instagram и trello
 
-- Container: `vera3-ingestor-instagram`
-- Mechanism: `instagrapi` (unofficial mobile API).
-- Auth: **dashboard admin UI** — `/sources` → "🔑 Подключить Instagram"
-  button → `dashboard/instagram_login.py` (`instagram_start_form`,
-  `instagram_start`, `instagram_verify`). Username/password login with
-  inline 2FA/challenge-code handling (same flow shape as Stepan2's
-  `ig_client.py`, no proxy — this is a personal account, not multi-tenant).
-  Use the username shown in the Instagram profile. The form explains
-  international phone format, and shows the verification code field when
-  Instagram requests a second step. The dashboard stores a session only
-  after Instagram returns an account ID. Login errors use short messages
-  without displaying or logging the provider's response.
-  On success the session (`cl.get_settings()`) is encrypted and upserted
-  into `instagram_sessions`, `is_active=True`. The password is held only
-  in an in-memory flow dict for the duration of the 2FA round-trip (TTL
-  600s) — never logged, never persisted in plaintext.
-- Instagram compares sender and account IDs as strings. A missing name
-  never defaults to the account holder for incoming messages. Unknown
-  senders retain their original ID when available. The graph receives a
-  peer name only after successful gateway delivery and a member ID match.
-- If there's no active session, `load_client()` raises `RuntimeError`;
-  `main()` catches it and waits (re-checks every 10 min) instead of
-  crashing — `restart:unless-stopped` previously crash-looped the
-  container forever (RestartCount climbing unbounded) whenever the
-  session was inactive, which is the common case between logins.
-- `SessionDead` (raised from `poll_once()` on `LoginRequired`/
-  `ChallengeRequired` mid-poll) marks the session `is_active=False` and
-  exits the poll loop cleanly, instead of retrying against a dead session
-  every `IG_POLL_INTERVAL_S`.
-- Dedup batches one query per thread (`_existing_sids`) instead of one
-  `SELECT` per message. `IG_MSGS_PER_THREAD` default raised 20→50 — a
-  20-message window could miss messages in an active thread between polls.
-- Tool: `[shared post]` / `[reel]` / `[voice]` / `[media]` placeholders for non-text.
-
-## trello
-
-- Container: `vera3-ingestor-trello`, compose profile **`optional`**
-  (2026-10: never configured, 0 events, was logging ERROR every 10 min). It is
-  outside the default `compose up -d`; `vera3-monitor.sh` reads the stack from
-  `compose config`, which omits profiled services, so there are no false
-  alarms. Enable: set `TRELLO_API_KEY`/`TRELLO_TOKEN` in `infra/.env`, then
-  `docker compose --profile optional up -d ingestor-trello`. Without
-  credentials `credentials_configured()` is false and the poller logs one
-  WARNING and idles instead of polling. A container started before the profile
-  change must be removed once by hand: `docker compose rm -sf ingestor-trello`.
-- Mechanism: REST-опрос (`api.trello.com/1`), раз в `TRELLO_POLL_S` (по
-  умолчанию 300 с). Ключ и токен — личные, из `infra/.env`
-  (`TRELLO_API_KEY`, `TRELLO_TOKEN`); в БД секретов Trello нет.
-- Доски: **все открытые доски владельца**. Новая доска подхватывается сама
-  при ближайшем опросе, закрытая гаснет `is_active=false` — строка с курсором
-  остаётся, чтобы возвращение доски не начинало историю заново.
-- Курсор — `last_action_id`, **id действия, а не дата**. Trello отдаёт
-  действия от новых к старым, поэтому date-курсор терял бы хвост при
-  всплеске активности (та же грабля, что чинили у gmail с date-granular
-  `after:`). Первый прогон по доске берёт `TRELLO_BOOTSTRAP_DAYS` (7) назад.
-- Бэклог глубже одной страницы (1000 действий) разбирается пагинацией
-  `before=<самое старое с прошлой страницы>` в том же прогоне, до
-  `TRELLO_MAX_PAGES` (20). Если и этого не хватило — курсор **не двигается**,
-  прогон помечается неполным и добирается в следующий раз. Молча пропустить
-  середину нельзя.
-- Что становится событием: `createCard`, `updateCard` (переезд между
-  списками, срок, архив, переименование, описание), `deleteCard`,
-  `moveCardToBoard`, `commentCard`, `addMemberToCard`/`removeMemberFromCard`,
-  `updateCheckItemStateOnCard`, `addChecklistToCard`. Всё остальное — включая
-  `updateCard` с одной лишь сменой `pos` — не событие: это служебный шум
-  Trello, который раздул бы очередь триажа ни за чем.
-- `source_event_id` = id действия Trello (глобально уникален), поэтому дедуп
-  бесплатный и повторный обход безопасен.
-- Авторство: `idMemberCreator == members/me.id` → `author_role=self`, иначе
-  `counterparty` с `author_label` = полное имя участника.
-- Identity: участник Trello → person-сущность с alias `(trello, username)`.
-  Слияние с telegram/gmail-двойниками — существующим разделом «Вера» → «Дубли»,
-  своего дедупа у источника нет.
-- Суточный дайджест: раз в сутки одно событие `digest:<дата>` — открытые
-  карточки со сроками, ближайшие первыми, просроченные помечены. Снапшот
-  карточек отдельными событиями сознательно не делается: правки и так
-  приходят через actions-фид, а снапшот перезаписывал бы память шумом.
-  Отметка «за сегодня собрано» живёт в `app_control` (`trello_digest_date`).
-
-### Модули ingestor-trello
-
-| Файл | Что делает |
-|---|---|
-| `client.py` | `TrelloClient` — только транспорт: ключи, пагинация, ретраи; `TrelloAuthError` на 401/403 (ретраить бессмысленно) |
-| `describe.py` | `describe()` — действие → человекочитаемая строка (и `None` для шума); `category()` — грубая категория события (card / comment / member / checklist) |
-| `mapper.py` | `action_to_event()` — упаковка в контракт `events` с авторством и хинтами; `parse_date()` — ISO Trello → наивный UTC |
-| `store.py` | Весь SQL источника: `upsert_boards()`, `save_cursor()`, `save_events()` (событие + person-сущность автора через `vera_shared.ingest`) |
-| `digest.py` | `build_digest()` и `digest_event()` — текст и событие суточного дайджеста; `due_today()` / `mark_done()` — отметка «за сегодня собрано» в `app_control` |
-| `poller.py` | `fetch_new_actions()` — обход бэклога вглубь через `before`; `poll_board()` — прогон по одной доске и решение о курсоре; `run_digest()` — суточный дайджест; `main_loop()` — цикл опроса |
-
-Состояние обхода — `TrelloBoardRow` (`shared/vera_shared/db/models_sources.py`,
-таблица `trello_boards`, миграция 022).
+Приём удалён 2026-12-25 (решение владельца); код — в истории git. Сохранённые события
+читаются и ищутся как прежде, названия и значки источников остаются (`source_registry.unlisted`,
+`ui/icons.py`). Таблицы `instagram_sessions` и `trello_boards` не удалялись.
 
 ## slack
 
@@ -531,6 +452,14 @@ FROM sample
 полноту: `SLACK_THREADS_PER_RUN` (20 тредов на канал за прогон, первыми — те,
 что дольше всех не проверялись) и `SLACK_THREAD_WATCH_DAYS` (21 день с
 последней активности). Ответ в старом треде приходит с задержкой, а не теряется.
+Тред, чей корень есть в прочитанной истории, читается только при `latest_reply` новее `last_reply_ts`
+(`has_unread_replies`, 2026-12-25) и иначе места в прогоне не занимает. Корень старше прочитанного:
+`latest_reply` неизвестен, тред читается как раньше.
+
+Первый ответ часто приходит, когда корень уже прочитан без ответов (2026-12-25). Поэтому история читается глубже
+курсора (`listing_floor`): каждый опрос на сутки (`THREAD_LOOKBACK_S`), раз в час (`THREAD_DEEP_EVERY_S`) на весь срок
+наблюдения. Событиями становятся только сообщения новее курсора (`newer_than`), у остальных берётся лишь тред. Первый
+ответ на корень старше суток виден с задержкой до часа, на корень старше 21 дня не виден.
 
 ### Что становится событием
 
@@ -795,7 +724,7 @@ Migration that backfills both fields + the content_text prefix:
 
 **Своё:**
 
-1. Новый сервис `services/ingestor-<name>/` по образцу `ingestor-trello` или
+1. Новый сервис `services/ingestor-<name>/` по образцу
    `ingestor-slack`: `client.py` (только транспорт: ключи, ретраи, пагинация,
    свой `*AuthError` на отказ в доступе), `mapper.py` (чистая функция
    «полезная нагрузка → спецификация события», без сети и БД), `store.py`
@@ -828,9 +757,9 @@ Migration that backfills both fields + the content_text prefix:
 ### Дашборд: состояние и кнопки
 
 Подключён источник или нет — отвечает `dashboard/source_state.py`, читая его
-таблицу доступа (`gmail_accounts`, `telegram_sessions`, `instagram_sessions`,
-`slack_auth`, `trello_boards`). Раньше подпись кнопки выбиралась по числу
-событий, и это врало дважды: Instagram с 353 событиями и мёртвой сессией
+таблицу доступа (`gmail_accounts`, `telegram_sessions`,
+`slack_auth`). Раньше подпись кнопки выбиралась по числу
+событий, и это врало дважды: Instagram (приём с тех пор удалён) с 353 событиями и мёртвой сессией
 предлагал «Переподключить», как будто всё в порядке, а свежеподключённый Slack
 — «Подключить», как будто ещё нет. **Число событий говорит про историю, а не
 про доступ**, и на странице это теперь два разных столбца: «подключение» и
@@ -847,8 +776,7 @@ Migration that backfills both fields + the content_text prefix:
 **Подключить**. Отключение — общий маршрут `/api/sources/{key}/disconnect`
 (`dashboard/source_actions.py`) с обязательным подтверждением: GET показывает,
 что именно погаснет, POST гасит. Гасится **строка**, а не секрет и не события —
-поэтому шаг обратим, и на подтверждении это сказано прямо. У Trello секрета в
-БД нет (ключ в `infra/.env`), поэтому отключать из UI у него нечего.
+поэтому шаг обратим, и на подтверждении это сказано прямо.
 
 ### Дашборд: источник появляется сам
 

@@ -1,7 +1,9 @@
 """Real Room transactions and synthetic Telegram messages. No Telegram network calls."""
 from __future__ import annotations
 
+import asyncio
 import re
+from datetime import timedelta
 from html import unescape
 from types import SimpleNamespace as NS
 from unittest.mock import AsyncMock
@@ -12,10 +14,15 @@ from bot_telegram import office_questions as office
 from question_kit import for_the_owner
 from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.engine import get_session
+from vera_shared.db.models import EventRow
 from vera_shared.db.models_room import RoomTaskRow
+from vera_shared.owner_mail import policy
 from vera_shared.room import messages, questions, tasks
+from vera_shared.timeutil import utc_naive_now
+from vera_shared.voice_help.chat_echo import VERA_BOT
+from vera_shared.voice_help.send_policy import REPEAT_NOTE
 
-pytestmark = pytest.mark.asyncio
+pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("owner_awake")]
 OWNER = 7321000001
 BOT = bot.bot.id
 
@@ -137,7 +144,7 @@ async def test_only_direct_reply_in_owner_chat_bypasses_brain(sqlite_db, monkeyp
     bot.ask_brain.assert_not_awaited()
 
 
-async def test_unknown_delivery_does_not_replay_or_guess_another_question(sqlite_db):
+async def test_unknown_delivery_waits_and_does_not_guess_another_question(sqlite_db):
     await ask()
     send = AsyncMock(side_effect=TimeoutError)
     assert await office.send_next(send, OWNER, BOT)
@@ -195,7 +202,6 @@ async def test_positive_rejection_retries_only_open_questions(sqlite_db):
 @pytest.mark.parametrize("case", ["new", "refused", "reminder"])
 async def test_a_bot_with_an_old_read_sends_nothing(sqlite_db, monkeypatch, case):
     """The second bot reads the question, then the first one does its whole pass, then the second one goes on."""
-    monkeypatch.setattr(office, "awake", lambda now: case == "reminder")
     q = await ask()
     first, second = AsyncMock(return_value=55), AsyncMock(return_value=56)
     if case != "new":
@@ -205,7 +211,8 @@ async def test_a_bot_with_an_old_read_sends_nothing(sqlite_db, monkeypatch, case
             claim.body = {**claim.body, **({"retry_at": "2000-01-01"} if case == "refused" else {})}
             (await db.get(RoomTaskRow, ("main", "order"))).project = "muai"
             question = await db.get(office.Question, q["qid"])
-            question.asked_at = question.asked_at - office.REMIND_AFTER
+            if case == "reminder":
+                question.asked_at = question.asked_at - office.REMIND_AFTER
     execute, passes = AsyncSession.execute, []
 
     async def slow(self, statement, *args, **kwargs):
@@ -299,7 +306,6 @@ async def test_reply_to_visible_number_after_ambiguous_delivery(sqlite_db):
 
 
 async def test_question_open_for_a_day_gets_one_reminder(sqlite_db, monkeypatch):
-    monkeypatch.setattr(office, "awake", lambda now: True)
     asked = {project: await ask(project) for project in ("muai", "Vera")}
     sender = AsyncMock(side_effect=[101, 102, 103])
     assert await office.send_next(sender, OWNER, BOT) and await office.send_next(sender, OWNER, BOT)
@@ -309,12 +315,115 @@ async def test_question_open_for_a_day_gets_one_reminder(sqlite_db, monkeypatch)
             (await db.get(RoomTaskRow, ("main", project))).project = project
             question = await db.get(office.Question, info["qid"])
             question.asked_at = question.asked_at - office.REMIND_AFTER
-    monkeypatch.setattr(office, "awake", lambda now: False)
+    monkeypatch.setattr(policy, "EVENING", 0)
     assert not await office.send_next(sender, OWNER, BOT)
-    monkeypatch.setattr(office, "awake", lambda now: True)
+    monkeypatch.setattr(policy, "EVENING", 24)
     assert await office.send_next(sender, OWNER, BOT)
     assert not await office.send_next(sender, OWNER, BOT)
     _, plain = sender.await_args.args
     assert plain.startswith(f"Вопрос Офиса №{asked['muai']['qid']} ") and "Напоминание" in plain
     assert await office.handle_reply(reply(103, "Готово"), OWNER, BOT)
     assert (await questions.questions_of("main", "muai"))[0]["status"] == "answered"
+
+
+async def receipt_of(qid):
+    async with get_session() as db:
+        return dict((await db.get(office.Item, (office.KIND, str(qid)))).body)
+
+
+async def patch_receipt(qid, **fields):
+    async with get_session() as db:
+        item = await db.get(office.Item, (office.KIND, str(qid)))
+        item.body = {k: v for k, v in {**item.body, **fields}.items() if v is not None}
+
+
+PAST = "2000-01-01T00:00:00"
+
+
+async def test_unknown_question_is_repeated_once_and_both_messages_take_an_answer(sqlite_db):
+    asked = await ask()
+    lost = AsyncMock(side_effect=TimeoutError)
+    assert await office.send_next(lost, OWNER, BOT)
+    await patch_receipt(asked["qid"], repeat_at=PAST)
+    send = AsyncMock(return_value=102)
+    assert await office.send_next(send, OWNER, BOT)
+    first, again = lost.await_args.args[1], send.await_args.args[1]
+    assert REPEAT_NOTE not in first and again.partition("\n\n")[2].startswith(REPEAT_NOTE)
+    assert not await office.send_next(send, OWNER, BOT)
+    early = reply(101, "Ответ на первое")
+    early.reply_to_message.text = first
+    assert await office.handle_reply(early, OWNER, BOT)
+    row = (await questions.questions_of("main", "order"))[0]
+    assert [a["text"] for a in row["answers"]] == ["Ответ на первое"]
+    assert (await receipt_of(asked["qid"]))["message_id"] == 102
+
+
+async def test_second_unknown_outcome_is_the_last_one(sqlite_db):
+    asked = await ask()
+    lost = AsyncMock(side_effect=TimeoutError)
+    for _ in range(3):
+        await office.send_next(lost, OWNER, BOT)
+        if "repeat_at" in await receipt_of(asked["qid"]):
+            await patch_receipt(asked["qid"], repeat_at=PAST)
+    assert lost.await_count == 2 and (await receipt_of(asked["qid"]))["state"] == "unknown"
+
+
+@pytest.mark.parametrize(("claimed_ago", "sent"), [
+    (timedelta(minutes=1), 0), (timedelta(minutes=6), 1), (timedelta(hours=25), 0)])
+async def test_a_claim_left_by_a_stopped_bot_is_settled_by_its_age(sqlite_db, claimed_ago, sent):
+    asked = await ask()
+    with pytest.raises(asyncio.CancelledError):
+        await office.send_next(AsyncMock(side_effect=asyncio.CancelledError), OWNER, BOT)
+    assert (await receipt_of(asked["qid"]))["state"] == "sending"
+    await patch_receipt(asked["qid"], claimed_at=(utc_naive_now() - claimed_ago).isoformat())
+    send = AsyncMock(return_value=103)
+    for _ in range(2):
+        await office.send_next(send, OWNER, BOT)
+    assert send.await_count == sent
+
+
+async def test_unknown_receipts_of_the_old_version_are_not_resent(sqlite_db):
+    asked = await ask()
+    await office.send_next(AsyncMock(side_effect=TimeoutError), OWNER, BOT)
+    await patch_receipt(asked["qid"], repeat_at=None, claimed_at=None)
+    send = AsyncMock(return_value=104)
+    assert not await office.send_next(send, OWNER, BOT)
+    send.assert_not_awaited()
+
+
+async def test_a_question_seen_in_the_chat_is_not_repeated(sqlite_db):
+    asked = await ask()
+    lost = AsyncMock(side_effect=TimeoutError)
+    await office.send_next(lost, OWNER, BOT)
+    now = utc_naive_now()
+    visible = re.sub(r"</?[^>]+>", "", lost.await_args.args[0])
+    async with get_session() as db:
+        db.add(EventRow(source="telegram", source_event_id="m1", occurred_at=now, received_at=now,
+                        content_text=f"Vera\n---\n{unescape(visible)}",
+                        metadata_={"direction": "received", "chat_kind": "private",
+                                   "sender_username": VERA_BOT, "msg_id": 9001}))
+    await patch_receipt(asked["qid"], repeat_at=PAST)
+    send = AsyncMock(return_value=105)
+    assert not await office.send_next(send, OWNER, BOT)
+    body = await receipt_of(asked["qid"])
+    assert body["state"] == "sent" and "message_id" not in body
+
+
+async def test_a_receipt_after_the_claim_was_given_up_still_counts(sqlite_db):
+    asked = await ask()
+    await office.send_next(AsyncMock(side_effect=TimeoutError), OWNER, BOT)
+    await office.settle(office.KIND, str(asked["qid"]), OWNER, BOT, 106, None)
+    body = await receipt_of(asked["qid"])
+    assert (body["state"], body["message_id"]) == ("sent", 106) and "repeat_at" not in body
+
+
+async def test_at_night_only_a_question_about_his_own_voice_request_is_sent(sqlite_db, monkeypatch):
+    await ask("order")
+    monkeypatch.setattr(policy, "EVENING", 0)
+    sender = AsyncMock(side_effect=[101, 102])
+    assert not await office.send_next(sender, OWNER, BOT)
+    voice = await ask("help-vc-1")
+    assert await office.send_next(sender, OWNER, BOT) and not await office.send_next(sender, OWNER, BOT)
+    assert f"№{voice['qid']} " in sender.await_args.args[1]
+    monkeypatch.setattr(policy, "EVENING", 24)
+    assert await office.send_next(sender, OWNER, BOT)

@@ -66,6 +66,7 @@ async def db(monkeypatch):
                 (now() at time zone 'UTC'), room text default 'main', task_id text, message_id text,
                 from_agent text, to_agent text, status text default 'request', body text,
                 in_reply_to text, UNIQUE(room,message_id));
+            CREATE TABLE console_studio_items(kind text, id text, body jsonb, updated_at timestamp);
             INSERT INTO room_tasks(task_id) VALUES('before');
             INSERT INTO room_task_events(task_id) VALUES('before');
         """)

@@ -7,7 +7,7 @@ from __future__ import annotations
 import json
 import re
 
-from vera_shared.llm.prompt_json import prompt_json
+from vera_shared.llm.redact_boundary import masked_json
 from vera_shared.office import pm_models
 from vera_shared.office.full_brief import NEXT_ACTION_MAX
 from vera_shared.redact_view import redact_view
@@ -42,7 +42,7 @@ def messages(row: dict, prompt: str, *, correction: str | None = None, previous:
     if correction and previous:
         request["previous_answer"] = previous
     return [{"role": "system", "content": "\n".join(parts)},
-            {"role": "user", "content": redact_view(prompt_json(request))}]
+            {"role": "user", "content": masked_json(request)}]
 
 
 _RISK = re.compile(

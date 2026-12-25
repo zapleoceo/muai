@@ -29,7 +29,12 @@ async def pg_db(monkeypatch, pg_schema_reset):
     monkeypatch.setenv("DATABASE_URL", TEST_DB_URL)
     monkeypatch.setenv("OWNER_TELEGRAM_ID", str(OWNER))
     import vera_shared.db.engine as engine_mod
-    from vera_shared.db import models, models_graph, models_sources  # noqa: F401
+    from vera_shared.db import (  # noqa: F401
+        models,
+        models_graph,
+        models_pair_roles,
+        models_sources,
+    )
     from vera_shared.db.engine import close_engine, get_session, init_engine
 
     if engine_mod._engine is not None:
@@ -70,11 +75,11 @@ async def _seed_group_day(get_session, chat: int, senders: list[int], day: int, 
 async def test_refresh_counts_dms_co_activity_work_chats_mail_and_groups(pg_db):
     from vera_shared.graph import pair_stats, repo
     owner = await _person("Владелец Тестов", "telegram", f"user:{OWNER}")
-    lisa = await _person("Лиза Ветрова", "telegram", "user:200")
+    sonya = await _person("Соня Ветрова", "telegram", "user:200")
     andrey = await _person("Андрей Громов", "telegram", "user:300")
     org = await _person("Банк", "gmail", "noreply@bank.example", kind="organization")
-    await repo.upsert_entity_linked(type="person", name="Лиза Ветрова", source="gmail",
-                                    identifier="lisa@corp.example",
+    await repo.upsert_entity_linked(type="person", name="Соня Ветрова", source="gmail",
+                                    identifier="sonya@corp.example",
                                     known_as=[("telegram", "user:200")])
 
     for n, (day, direction, sender) in enumerate(
@@ -90,26 +95,26 @@ async def test_refresh_counts_dms_co_activity_work_chats_mail_and_groups(pg_db):
     async with pg_db() as s:
         await s.execute(sa_text("INSERT INTO project_membership (project, kind, key, source) "
                                 "VALUES ('itstep', 'chat', '1001', 'test')"))
-    lisa_mail = {"from": "Lisa <lisa@corp.example>", "to": "owner@mine.example"}
-    to_lisa = {"from": "owner@mine.example", "to": "Lisa <lisa@corp.example>"}
+    sonya_mail = {"from": "Sonya <sonya@corp.example>", "to": "owner@mine.example"}
+    to_sonya = {"from": "owner@mine.example", "to": "Sonya <sonya@corp.example>"}
     for k, (day, direction, headers) in enumerate([
-            (4, "received", lisa_mail), (5, "sent", to_lisa), (6, "received", lisa_mail)]):
+            (4, "received", sonya_mail), (5, "sent", to_sonya), (6, "received", sonya_mail)]):
         await _event(pg_db, 200 + k, "gmail", day, direction=direction, **headers)
     await _event(pg_db, 210, "gmail", 4, direction="received",
                  **{"from": "noreply@bank.example", "to": "owner@mine.example"})
     group = await repo.upsert_entity(type="supergroup", name="Чат А", source="telegram",
                                      identifier="chat:-1003")
-    for child in (owner, lisa, andrey):
+    for child in (owner, sonya, andrey):
         await repo.upsert_membership(parent_entity_id=group, child_entity_id=child,
                                      source="telegram")
 
     assert await pair_stats.refresh_pair_stats() > 0
     stats = await _stats(pg_db)
-    dm = stats[pair_stats.ordered(owner, lisa)]
+    dm = stats[pair_stats.ordered(owner, sonya)]
     assert (dm["dm_msgs"], dm["dm_days"]) == (4, 3)
     assert (dm["mail_msgs"], dm["mail_days"]) == (3, 3)
     assert dm["shared_groups"] == 1 and dm["active_days"] == 5
-    co = stats[pair_stats.ordered(lisa, andrey)]
+    co = stats[pair_stats.ordered(sonya, andrey)]
     assert (co["co_days"], co["work_co_days"], co["co_chats"]) == (3, 2, 2)
     assert co["active_days"] == 3 and co["first_at"].day == 1 and co["last_at"].day == 3
     assert not any(org in pair for pair in stats)
@@ -147,7 +152,7 @@ async def test_concurrent_refresh_is_skipped_by_the_advisory_lock(pg_db):
 async def test_read_side_works_on_the_rebuilt_table(pg_db):
     from vera_shared.graph import connections, pair_stats
     a = await _person("Игорь Тестов", "telegram", "user:21")
-    b = await _person("Лиза Ветрова", "telegram", "user:22")
+    b = await _person("Соня Ветрова", "telegram", "user:22")
     for day in range(1, 11):
         await _event(pg_db, day, "telegram", day, chat_type="user", chat_id="22",
                      sender_id="22", direction="received")
@@ -161,14 +166,39 @@ async def test_card_and_graph_infer_work_from_rebuilt_stats_on_postgres(pg_db):
     from vera_shared.graph import connections, pair_stats, repo
     owner = await repo.upsert_entity(type="person", name="Игорь Тестов", source="telegram",
                                      identifier="user:31", attributes={"email": "i@corp.example"})
-    lisa = await repo.upsert_entity(type="person", name="Лиза Ветрова", source="telegram",
+    sonya = await repo.upsert_entity(type="person", name="Соня Ветрова", source="telegram",
                                     identifier="user:32", attributes={"email": "l@corp.example"})
     for day in range(1, 8):
         await _event(pg_db, day, "telegram", day, chat_type="user", chat_id="32",
                      sender_id="32", direction="received")
     await pair_stats.refresh_pair_stats(31)
     (card,) = await connections.entity_connections(owner)
-    assert card["other_id"] == lisa and card["main"]["predicate"] == "coworker_of"
+    assert card["other_id"] == sonya and card["main"]["predicate"] == "coworker_of"
     assert card["main"]["inferred"] and card["interaction"]["dm_days"] == 7
     snap = await repo.graph_snapshot(min_degree=1, limit=10, focus_id=owner)
     assert [(e["predicate"], e["inferred"]) for e in snap["edges"]] == [("coworker_of", True)]
+
+
+@pytest.mark.asyncio
+async def test_refresh_rebuilds_pairs_lost_in_a_merge_after_undo(pg_db):
+    from vera_shared.graph import pair_stats
+    from vera_shared.graph.merge import merge_entities
+    from vera_shared.graph.unmerge import unmerge
+
+    async def rebuilt() -> dict:
+        await pair_stats.refresh_pair_stats()
+        return {pair: {k: v for k, v in row.items() if k != "computed_at"}
+                for pair, row in (await _stats(pg_db)).items()}
+
+    await _person("Владелец Тестов", "telegram", f"user:{OWNER}")
+    keep = await _person("Соня Ветрова", "telegram", "user:200")
+    drop = await _person("Андрей Громов", "telegram", "user:300")
+    await _seed_group_day(pg_db, 77, [OWNER, 200, 300], 5, 0)
+    before = await rebuilt()
+    assert any(drop in pair for pair in before)
+
+    report = await merge_entities(keep, [drop], "test")
+    assert not any(drop in pair for pair in await _stats(pg_db))
+    await unmerge(report)
+    assert not any(drop in pair for pair in await _stats(pg_db))
+    assert await rebuilt() == before

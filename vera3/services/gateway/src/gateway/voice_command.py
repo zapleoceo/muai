@@ -2,7 +2,8 @@
 
 Слушатель ловит кодовую фразу («Вера, мне нужна помощь, …») на дорожке
 микрофона, отсекает эхо собеседника и присылает сюда только текст поручения.
-Та же аутентификация, что у сессий: `X-Internal-Secret`, fail-closed.
+Та же аутентификация, что у сессий: ключ слушателя `Authorization: Bearer`
+(`check_listener_key`) или, без него, прежний `X-Internal-Secret`; fail-closed.
 
 Шлюз ничего не исполняет сам: пишет событие и строку очереди, а отвечает
 владельцу бот (`bot_telegram.voice_worker`). Так ответ идёт ровно тем путём,
@@ -20,7 +21,7 @@ from vera_shared.listener_device import command_device
 from vera_shared.voice_command_audio import AUDIO_MAX_BYTES
 from vera_shared.voice_commands import create_command
 
-from gateway.auth import check_internal_secret
+from gateway.auth import check_internal_secret, check_listener_key
 
 log = logging.getLogger(__name__)
 router = APIRouter()
@@ -97,8 +98,10 @@ async def accept_voice_command(
     x_internal_secret: str | None = Header(default=None),
     x_listener_device: Annotated[str | None, Header()] = None,
     request: Request = None,  # type: ignore[assignment]  # FastAPI подставляет всегда
+    authorization: Annotated[str | None, Header()] = None,
 ) -> VoiceCommandResult:
-    check_internal_secret(x_internal_secret)
+    if not check_listener_key(authorization):
+        check_internal_secret(x_internal_secret)
     device = await command_device(
         x_listener_device, await request.body() if request is not None else b"")
     spoken = body.spoken_at.astimezone(UTC).replace(tzinfo=None)

@@ -30,7 +30,14 @@ from vera_shared.office.dispatch.canary import canary_projects, is_canary, offer
 from vera_shared.office.dispatch.give_up_summary import summarise_give_ups
 from vera_shared.office.dispatch.issue import awaits_executor, issue_offer, offer_deadline
 from vera_shared.office.dispatch.schedule import LAST_ROUND
-from vera_shared.office.dispatch.shadow import DISPATCHER_AGENT, ROOM, decide_bounded
+from vera_shared.office.dispatch.shadow import (
+    DISPATCHER_AGENT,
+    ROOM,
+    decide_bounded,
+    pass_snapshot,
+)
+from vera_shared.office.executors.broker_marks import unresolved
+from vera_shared.office.executors.broker_returns import pickup_returns
 from vera_shared.office.files_in_work import files_busy
 from vera_shared.office.ports.router import DEFAULT_TASK_TYPE, RouteContext, Router
 from vera_shared.room.source_kind import SERVICE
@@ -101,11 +108,12 @@ async def retry_pass(router: Router, *, room: str = ROOM) -> int:
         waiting = await retry_repo.candidates(s, room, now=utc_naive_now(), projects=projects,
                                             missed=offers_missed())
     sent, deadline = 0, time.monotonic() + RETRY_BUDGET_S
-    for task_id in _batch(room, waiting):
-        _seen[room].add(task_id)
-        sent += await retry_due(router, room, task_id)
-        if time.monotonic() >= deadline:
-            break
+    with pass_snapshot(router):  # реестр исполнителей — один раз на проход
+        for task_id in _batch(room, waiting):
+            _seen[room].add(task_id)
+            sent += await retry_due(router, room, task_id)
+            if time.monotonic() >= deadline:
+                break
     await summarise_give_ups(room, utc_naive_now())
     return sent
 
@@ -132,6 +140,9 @@ async def _plan(s: AsyncSession, row: RoomTaskRow | None, now: datetime) -> Retr
             or await _delivery_reserved(s, row, now, None)
             or await files_busy(s, row, now)):
         return None  # пауза, зависимость, занятые файлы или адресное назначение повтор не тратят
+    if (not await unresolved(s, row.room, row.task_id)
+            and (await pickup_returns(s, row.room, row.task_id)).submitted):
+        return None  # повтор — только серверным исполнителям, а сданную работу они не берут
     # ожидание считается от первого предложения: старую карточку без него предел не закрывает
     since = past.since or (None if missed else start)
     # до предела паузы ничего не решают, и журнал исполнителей не читается

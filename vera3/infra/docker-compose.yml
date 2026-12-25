@@ -13,6 +13,12 @@ x-db-limits: &db-limits
   DB_LOCK_TIMEOUT_S: ${DB_LOCK_TIMEOUT_S:-}
   DB_IDLE_IN_TRANSACTION_TIMEOUT_S: ${DB_IDLE_IN_TRANSACTION_TIMEOUT_S:-}
 
+# Ключи хранения токенов вида «версия:секрет» (docs/security.md, смена ключа). Пусто: пишем и читаем
+# ключом TOKEN_SECRET. Нужны каждой службе, которая открывает сохранённые токены, и только ей.
+x-storage-keys: &storage-keys
+  TOKEN_STORAGE_KEY: ${TOKEN_STORAGE_KEY:-}
+  TOKEN_STORAGE_KEY_READ: ${TOKEN_STORAGE_KEY_READ:-}
+
 # ─── Про mem_limit ───────────────────────────────────────────────────────────
 # До 2026-09-01 лимитов памяти не было НИ У ОДНОГО контейнера. На боксе 3.7 ГиБ
 # и три стека (vera3, aibroker, stepan2), поэтому утечка или разовый тяжёлый
@@ -21,23 +27,23 @@ x-db-limits: &db-limits
 # и 3c в scripts/vera3-monitor.sh).
 #
 # mem_limit — ПОТОЛОК, а не резервирование, поэтому сумма может превышать
-# физическую память, и здесь она её превышает (4.8 ГиБ потолков; 4.6 без
-# выключенного профилем ingestor-instagram) сознательно. Смысл этих цифр —
+# физическую память, и здесь она её превышает (4.6 ГиБ потолков)
+# сознательно. Смысл этих цифр —
 # поймать РАЗБЕЖАВШИЙСЯ контейнер и убить именно его, а не случайного соседа.
 # От медленного коллективного роста они не спасают.
 #
 # Нижняя граница у каждого лимита — ЗАМЕРЕННАЯ: RSS питона сразу после импорта
 # точки входа сервиса (python3.12, те же версии зависимостей), МБ:
 #
-#   bot-telegram 169 | ingestor-telegram 106 | ingestor-instagram 82
+#   bot-telegram 169 | ingestor-telegram 106
 #   dashboard 75 | gateway 68 | brain-search 66 | ingestor-slack 59
-#   ingestor-gmail 59 | ingestor-trello 51 | media-worker 50 | brain-triage 50
+#   ingestor-gmail 59 | media-worker 50 | brain-triage 50
 #
 # Замер поймал реальную аварию: bot-telegram стоял на 160m при импорте в 169 —
 # контейнер уходил бы в OOM ещё до первого апдейта, циклом по restart. Виноват
 # не наш код: aiogram 3 на импорте строит ~1115 pydantic-моделей под весь Bot
-# API. Стало 448m. По той же причине подняты gateway (192→256) и
-# ingestor-instagram (192→256): 2.3-2.8× от импорта — не запас.
+# API. Стало 448m. По той же причине поднят gateway (192→256):
+# 2.3-2.8× от импорта — не запас.
 #
 # Сам лимит = импорт × ~2.5-3: сверху ложатся пул SQLAlchemy, буферы httpx и
 # пик обработки. Это по-прежнему ПОТОЛОК, а не замер рабочего RSS — занижение
@@ -416,7 +422,6 @@ services:
       # reply drafts of rules with allow_llm (docs/telegram-react.md)
       BROKER_URL: ${BROKER_URL:-}
       BROKER_PROJECT_KEY: ${BROKER_PROJECT_KEY:-}
-      VOICE_RESULT_DELIVERY_SINCE: ${VOICE_RESULT_DELIVERY_SINCE:-}
       SEARCH_URL: http://brain-search:8000
       GATEWAY_URL: http://gateway:8000
       INTERNAL_SECRET: ${INTERNAL_SECRET:?INTERNAL_SECRET must be set}
@@ -465,7 +470,7 @@ services:
         condition: service_healthy
     environment:
       VERANDA_PAYMENT_MAILBOX: "${VERANDA_PAYMENT_MAILBOX:-}"
-      <<: *db-limits
+      <<: [*db-limits, *storage-keys]
       DATABASE_URL: postgresql+asyncpg://vera:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}@postgres:5432/vera
       TOKEN_SECRET: ${TOKEN_SECRET:?TOKEN_SECRET must be set}
       GMAIL_CLIENT_ID: ${GMAIL_CLIENT_ID}
@@ -493,7 +498,7 @@ services:
       postgres:
         condition: service_healthy
     environment:
-      <<: *db-limits
+      <<: [*db-limits, *storage-keys]
       DATABASE_URL: postgresql+asyncpg://vera:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}@postgres:5432/vera
       TOKEN_SECRET: ${TOKEN_SECRET:?TOKEN_SECRET must be set}
       TELEGRAM_API_ID: ${TELEGRAM_API_ID}
@@ -527,64 +532,6 @@ services:
     restart: unless-stopped
     logging: *default-logging
 
-  ingestor-instagram:
-    # Отключён намеренно (2026-08-28, решение владельца): Instagram не
-    # используем. Профиль `optional` держит сервис вне дефолтного
-    # `docker compose up -d`, поэтому деплой его не поднимает. Вернуть —
-    # убрать профиль или `docker compose --profile optional up -d ingestor-instagram`.
-    # Убран и из vera3-monitor REQUIRED_CONTAINERS, чтобы не было ложных тревог.
-    profiles: ["optional"]
-    build:
-      context: ..
-      dockerfile: services/ingestor-instagram/Dockerfile
-    container_name: vera3-ingestor-instagram
-    depends_on:
-      postgres:
-        condition: service_healthy
-      gateway:
-        condition: service_started
-    environment:
-      <<: *db-limits
-      DATABASE_URL: postgresql+asyncpg://vera:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}@postgres:5432/vera
-      TOKEN_SECRET: ${TOKEN_SECRET:?TOKEN_SECRET must be set}
-      GATEWAY_URL: http://gateway:8000
-      INTERNAL_SECRET: ${INTERNAL_SECRET:?INTERNAL_SECRET must be set}
-      IG_POLL_INTERVAL_S: "90"
-    # выключен профилем, лимит на случай возврата
-    mem_limit: 256m  # импорт 82 МБ
-    restart: unless-stopped
-    logging: *default-logging
-
-  # ─── Trello ─────────────────────────────────────────────────────────────
-  # Actions-фид всех досок владельца + суточный дайджест открытых сроков.
-  # Ключ и токен — личные, из .env; состояние обхода в таблице trello_boards.
-  ingestor-trello:
-    # Не подключён (ключей нет, событий 0, 2026-10): профиль `optional` держит
-    # сервис вне дефолтного `compose up -d`, а монитор берёт состав стека из
-    # `compose config`, где профильные сервисы не числятся — ложных тревог нет.
-    # Подключить: задать TRELLO_API_KEY/TRELLO_TOKEN в .env и
-    # `docker compose --profile optional up -d ingestor-trello`.
-    profiles: ["optional"]
-    build:
-      context: ..
-      dockerfile: services/ingestor-trello/Dockerfile
-    container_name: vera3-ingestor-trello
-    depends_on:
-      postgres:
-        condition: service_healthy
-    environment:
-      <<: *db-limits
-      DATABASE_URL: postgresql+asyncpg://vera:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}@postgres:5432/vera
-      # Без ключа контейнер не падает, а ждёт: обязательная переменная (:?)
-      # уронила бы весь `compose up`, то есть всю Веру, из-за одного источника.
-      TRELLO_API_KEY: ${TRELLO_API_KEY:-}
-      TRELLO_TOKEN: ${TRELLO_TOKEN:-}
-      TRELLO_POLL_S: "300"
-      TRELLO_BOOTSTRAP_DAYS: "7"
-    mem_limit: 160m
-    restart: unless-stopped
-    logging: *default-logging
-
   ingestor-slack:
     build:
       context: ..
@@ -594,7 +541,7 @@ services:
       postgres:
         condition: service_healthy
     environment:
-      <<: *db-limits
+      <<: [*db-limits, *storage-keys]
       DATABASE_URL: postgresql+asyncpg://vera:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}@postgres:5432/vera
       # Токен подключается из дашборда и лежит в slack_auth зашифрованным —
       # без этого ключа контейнер его не расшифрует. Пропустил при вводе UI:
@@ -726,7 +673,7 @@ services:
       postgres:
         condition: service_healthy
     environment:
-      <<: [*office-env, *inbox-env, *db-limits]
+      <<: [*office-env, *inbox-env, *db-limits, *storage-keys]
       CONSOLE_LIBRARY_DIR: /run/library
       PULT_MCP_CLIENTS: "${PULT_MCP_CLIENTS:-}"
       PULT_MCP_KEY: "${PULT_MCP_KEY:-}"
@@ -851,6 +798,8 @@ services:
       BROKER_PROJECT_KEY: ${BROKER_PROJECT_KEY:-}
       SEARCH_URL: http://brain-search:8000
       INTERNAL_SECRET: ${INTERNAL_SECRET:?INTERNAL_SECRET must be set}
+      # Кого назвали по нику в группе (docs/server-dispatcher.md)
+      OWNER_TELEGRAM_ID: ${OWNER_TELEGRAM_ID:-0}
       DB_POOL_SIZE: "2"
       DB_MAX_OVERFLOW: "2"
     mem_limit: 128m
@@ -871,7 +820,7 @@ services:
       postgres:
         condition: service_healthy
     environment:
-      <<: [*office-env, *inbox-env, *db-limits]
+      <<: [*office-env, *inbox-env, *db-limits, *storage-keys]
       FINANCE_EXPLAIN: "${FINANCE_EXPLAIN:-off}"
       VERANDA_PAYMENT_MAILBOX: "${VERANDA_PAYMENT_MAILBOX:-}"
       DATABASE_URL: postgresql+asyncpg://vera:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}@postgres:5432/vera

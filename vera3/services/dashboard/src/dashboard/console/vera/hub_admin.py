@@ -58,8 +58,8 @@ class AgentBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
     id: _Id | None = None
     name: str = Field(default="", max_length=32)
-    allow: list[Annotated[str, Field(max_length=100)]] = Field(default_factory=list, max_length=200)
-    enabled: bool = True
+    allow: list[Annotated[str, Field(max_length=100)]] | None = Field(default=None, max_length=200)
+    enabled: bool | None = None
     note: str | None = Field(default=None, max_length=500)
 
 
@@ -200,16 +200,13 @@ async def vera_hub_upstream_enabled(body: UpstreamSwitch) -> dict[str, bool]:
 @router.post("/hub/agent", dependencies=WRITE)
 async def vera_hub_agent(body: AgentBody, response: Response) -> dict[str, Any]:
     response.headers.update(NO_STORE)
-    grants = grants_from_form(body.allow)
+    grants = grants_from_form(body.allow or [])
     if "*" in grants:
         raise HTTPException(422, "Право на все серверы здесь не выдаётся: укажите проект или проект/сервер")
     try:
         if body.id is None:
             return {"ok": True, "token": await create_agent(body.name.strip(), grants, body.note or "")}
-        agent = next((a for a in await list_agents() if a.id == body.id), None)
-        if agent is None:
-            raise LookupError(f"agent {body.id} not found")
-        await update_agent(body.id, grants, body.enabled, agent.note if body.note is None else body.note)
+        await update_agent(body.id, None if body.allow is None else grants, body.enabled, body.note)
     except LookupError as error:
         raise HTTPException(404, NOT_FOUND) from error
     except HubNameError as error:

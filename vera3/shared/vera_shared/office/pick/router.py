@@ -3,6 +3,7 @@
 Ответ Router тот же, что у SolRouter: причина, версия правила, упорядоченный список."""
 from __future__ import annotations
 
+from contextlib import AbstractContextManager, nullcontext
 from datetime import UTC, datetime
 from typing import Protocol
 
@@ -19,6 +20,11 @@ class PickDirectory(Protocol):
 class PickRouter:
     def __init__(self, *, room: str, rules: RulesSource, directory: PickDirectory) -> None:
         self._room, self._rules, self._directory = room, rules, directory
+
+    def pass_scope(self) -> AbstractContextManager[None]:
+        """Снимок каталога на проход диспетчера, если каталог его умеет (PgPickDirectory)."""
+        scope = getattr(self._directory, "pass_scope", None)
+        return scope() if scope is not None else nullcontext()
 
     async def choose(self, project: str | None, now: datetime, *,
                      task_type: str = DEFAULT_TASK_TYPE) -> Pick:

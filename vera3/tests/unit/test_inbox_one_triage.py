@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 from bot_telegram import office_alarms
+from bot_telegram.owner_mail_worker import deliver_due
 from dashboard.console.inbox import (
     alarm_context,
     handover,
@@ -35,6 +36,7 @@ from vera_shared.inbox.clarification import KIND as QUESTION
 from vera_shared.inbox.wake import MEDIA, TRIAGE, wake
 from vera_shared.llm.client import LLMJobPending
 from vera_shared.office.intake_common import office_room
+from vera_shared.owner_mail import box
 from vera_shared.timeutil import utc_naive_now
 
 
@@ -111,12 +113,14 @@ async def test_unsure_input_gets_a_second_look(sqlite_db):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("answer", [
-    None, verdict(0.3), ok_result("not json"), QueueResult("queue_absent", 1, error_kind="queue_absent"),
+@pytest.mark.parametrize("answer,by", [
+    (None, "rule:low_confidence"), (verdict(0.3), "rule:low_confidence"),
+    (ok_result("not json"), "rule:second_unavailable"),
+    (QueueResult("queue_absent", 1, error_kind="queue_absent"), "rule:second_unavailable"),
 ])
-async def test_still_unsure_is_never_a_guess(sqlite_db, answer):
+async def test_still_unsure_is_never_a_guess(sqlite_db, answer, by):
     decision = await _look(FakeQueue(answer) if answer else None)
-    assert (decision.reaction, decision.decided_by) == ("needs_owner", "rule:low_confidence")
+    assert (decision.reaction, decision.decided_by) == ("needs_owner", by)
 
 
 def test_second_queue_is_a_setting(monkeypatch):
@@ -170,13 +174,6 @@ async def test_outage_waits_for_a_recheck_without_a_question(sqlite_db, one, by)
     assert await card() is None and not await st.find(QUESTION, "1")
 
 
-def test_doubt_of_the_free_model_is_rechecked_twice():
-    doubt = said(by="rule:low_confidence")
-    assert rapid._recheck({}, doubt, fallback=True)["route"] == "fallback"
-    assert rapid._recheck({"rechecks": 2}, doubt, fallback=True) is doubt
-    assert rapid._recheck({}, doubt, fallback=False) is doubt
-
-
 def _broadcast_news():
     return {"source": "telegram", "nature": "world_event", "project": "news",
             "meta": {"is_channel": True, "is_group": False, "owner_participates": False,
@@ -227,12 +224,13 @@ async def test_alarm_goes_to_the_owner_exactly_once(sqlite_db, one):
     async with get_session() as db:
         assert not await alarm.raise_alarm(db, 1, channel="Telegram")
     send = AsyncMock(return_value=77)
-    assert await office_alarms.send_alarm(send)
-    assert not await office_alarms.send_alarm(send)
+    assert await office_alarms.post_alarm() and not await office_alarms.post_alarm()
+    for _ in range(2):
+        await deliver_due(send, utc_naive_now())
     send.assert_awaited_once()
     html, plain = send.await_args.args
     assert "#event:1" in html and "#event:1" in plain and "private 1" not in html + plain
-    assert (await st.find(alarm.KIND, "1"))["state"] == "sent"
+    assert (await st.find(box.KIND, "alarm:1"))["state"] == "sent"
 
 
 @pytest.mark.asyncio
@@ -268,7 +266,7 @@ async def test_withdrawal_notice_has_context_without_secrets(sqlite_db):
     recorded = await st.find(alarm.KIND, "42")
     assert "123 USDT" in recorded["description"]
     send = AsyncMock(return_value=88)
-    assert await office_alarms.send_alarm(send)
+    assert await office_alarms.post_alarm() and await deliver_due(send, utc_naive_now()) == 1
     for output in send.await_args.args:
         assert "bybit: запрошен вывод средств" in output and "123 USDT" in output
         assert "не подтверждение исполнения" in output and "#event:42" in output
@@ -292,13 +290,12 @@ async def test_only_a_sure_refusal_is_sent_again(sqlite_db, monkeypatch):
     async with get_session() as db:
         assert await alarm.raise_alarm(db, 3, channel="Gmail", system="bybit", action="api_key_created")
     send = AsyncMock(side_effect=[refused(), TimeoutError()])
-    assert await office_alarms.send_alarm(send)
-    assert not await office_alarms.send_alarm(send)
-    now += timedelta(seconds=41)
-    assert await office_alarms.send_alarm(send)
-    assert (await st.find(alarm.KIND, "3"))["state"] == "unknown"
-    now += timedelta(days=1)
-    assert not await office_alarms.send_alarm(send)
+    assert await office_alarms.post_alarm()
+    for seconds, calls in ((0, 1), (0, 1), (41, 2), (30, 2)):
+        now += timedelta(seconds=seconds)
+        await deliver_due(send, now)
+        assert send.await_count == calls
+    assert (await st.find(box.KIND, "alarm:3"))["state"] == "unknown"
     assert "bybit: создан API-ключ" in send.await_args.args[1]
 
 

@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import re
+from pathlib import Path
+
 import pytest
 from ci_shard import (
     PG_TEST_S,
@@ -44,3 +47,14 @@ def test_assignment_does_not_depend_on_collection_order():
 def test_committed_timings_are_readable():
     timings = load_timings()
     assert timings and all(path.startswith("tests/") and seconds >= 0 for path, seconds in timings.items())
+
+
+def test_every_browser_test_runs_in_ci_whatever_its_name():
+    unit = Path(__file__).parent
+    workflow = (unit.parents[2] / ".github/workflows/deploy.yml").read_text(encoding="utf-8")
+    word = re.search(r"pytest \$\(grep -lw (\w+) tests/unit/test_\*\.py\)", workflow)[1]
+    texts = {path.name: path.read_text(encoding="utf-8") for path in unit.glob("test_*.py")}
+    chosen = {name for name, text in texts.items() if re.search(rf"\b{word}\b", text)}
+    opens_a_page = re.compile(r"await (?:\w+\.)?(?:open_console|new_page|new_context)\(")
+    assert {name for name, text in texts.items() if name.endswith("_browser.py") or opens_a_page.search(text)} <= chosen
+    assert "test_board_filter_recovery.py" in chosen

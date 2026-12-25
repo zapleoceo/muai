@@ -59,13 +59,13 @@ async def rel(subject: int, predicate: str, obj: int, event_id: int) -> None:
 @pytest_asyncio.fixture
 async def world(sqlite_db):
     gs = sqlite_db
-    w = {"gs": gs, "owner": await person("Dmitry Testov", OWNER_TG), "lisa": await person("Лиза Ветрова", "200"),
+    w = {"gs": gs, "owner": await person("Dmitry Testov", OWNER_TG), "sonya": await person("Соня Ветрова", "200"),
          "namesake": await person("Дима", "999"), "andrey": await person("Андрей", "888")}
     w["org"] = await repo.upsert_entity(type="organization", name="Acme", source="telegram",
                                         identifier="chat:-9")
     w["mine"] = await event(gs, 1, "-1005001", "200", "Дима, пришли файл")
     w["theirs"] = await event(gs, 2, "-1009", "999", "я здесь пишу про политику")
-    await rel(w["namesake"], "boss_of", w["lisa"], w["mine"])
+    await rel(w["namesake"], "boss_of", w["sonya"], w["mine"])
     await rel(w["namesake"], "client_of", w["org"], w["theirs"])
     await rel(w["andrey"], "works_at", w["org"], w["mine"])
     async with gs() as s:        # запрос владельца к поисковику: разговора нет, «Дима» не обязательно он
@@ -74,7 +74,7 @@ async def world(sqlite_db):
         s.add(note)
         await s.flush()
         w["note"] = note.id
-    await rel(w["namesake"], "friend_of", w["lisa"], w["note"])
+    await rel(w["namesake"], "friend_of", w["sonya"], w["note"])
     return w
 
 
@@ -86,7 +86,7 @@ async def current(gs) -> set[tuple[int, str, int]]:
 
 async def test_circle_contains_authors_owner_and_recipients(world):
     circle = await event_circle(world["mine"])
-    assert {world["lisa"], world["owner"]} <= circle.primary
+    assert {world["sonya"], world["owner"]} <= circle.primary
     assert world["namesake"] not in circle.primary
 
 
@@ -121,8 +121,8 @@ async def test_apply_then_undo_restores_every_row(world, tmp_path):
     result = await apply_plan(json.loads(json.dumps(doc)), report)
     assert len(result["entries"]) == 3
     after = await current(world["gs"])
-    assert (world["owner"], "boss_of", world["lisa"]) in after
-    assert (world["namesake"], "boss_of", world["lisa"]) not in after
+    assert (world["owner"], "boss_of", world["sonya"]) in after
+    assert (world["namesake"], "boss_of", world["sonya"]) not in after
     assert (world["andrey"], "works_at", world["org"]) not in after
     assert (world["namesake"], "client_of", world["org"]) in after
     assert await undo_report(report) == 3
@@ -136,8 +136,8 @@ async def test_apply_refuses_without_a_report(world):
 
 async def test_extraction_resolves_a_short_name_inside_the_circle(world):
     reply = json.dumps({"relationships": [
-        {"subject": "Дима", "predicate": "boss_of", "object": "Лиза Ветрова",
-         "fact": "Дима начальник Лиза Ветрова", "confidence": 0.9}]})
+        {"subject": "Дима", "predicate": "boss_of", "object": "Соня Ветрова",
+         "fact": "Дима начальник Соня Ветрова", "confidence": 0.9}]})
     with patch("vera_shared.graph.rel_extract.chat_async", AsyncMock(return_value=(reply, {}))), \
          patch("vera_shared.graph.rel_extract.judge_batch", AsyncMock(return_value=[None])), \
          patch("vera_shared.graph.rel_extract.upsert_relationship", AsyncMock(return_value=True)) as up:

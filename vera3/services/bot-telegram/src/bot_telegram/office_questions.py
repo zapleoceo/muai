@@ -23,10 +23,13 @@ from vera_shared.office.intake_common import office_room
 from vera_shared.office.question_handoff import route_next
 from vera_shared.office.question_route import in_jira
 from vera_shared.office.self_pickup import in_self_pickup
+from vera_shared.owner_mail.policy import Topic, may_send
 from vera_shared.redact_view import redact_view
 from vera_shared.room.office_source import task_original_link
 from vera_shared.room.task_number import task_number
 from vera_shared.timeutil import utc_naive_now
+from vera_shared.voice_help.policy import help_task_id
+from vera_shared.voice_help.send_policy import REPEAT_NOTE
 
 from bot_telegram.office_followup import record_reply
 from bot_telegram.office_links import numbered_message
@@ -34,19 +37,22 @@ from bot_telegram.office_receipts import (
     HEADER,
     INCOMING,
     KIND,
+    REMINDED,
+    REPEATED,
     REPLY,
     Delivery,
+    carried,
     claim_incoming,
+    due_again,
     recover,
     reserve,
     settle,
+    settle_unclear,
 )
-from bot_telegram.office_waiting import awake
 
 log = logging.getLogger(__name__)
 CLOSED = ("done", "cancelled")
 REMIND_AFTER = timedelta(days=1)
-REMINDED = "reminded_at"
 ROUTED_PER_PASS = 20
 Send = Callable[[str, str], Awaitable[int]]
 
@@ -62,7 +68,8 @@ async def _reason(db: AsyncSession, reply_id: int | None) -> str:
     return f"{pm_engine.PRIVATE_RECIPIENTS[reply.from_agent]}: нужно ваше решение. {text}"
 
 
-def _body(question: Question, title: str | None, *, reminder: bool = False, reason: str = "") -> str:
+def _body(question: Question, title: str | None, *, reminder: bool = False, reason: str = "",
+          repeat: bool = False) -> str:
     subject = " ".join(redact_view(title).split()) if title and title != question.task_id else ""
     if len(subject) > 84:
         subject = subject[:83].rstrip() + "…"
@@ -73,7 +80,7 @@ def _body(question: Question, title: str | None, *, reminder: bool = False, reas
     note = "Напоминание: вопрос ждёт ответа больше суток.\n\n" if reminder else ""
     if reason:
         note += reason + "\n\n"
-    return f"{heading}\n\n{note}{prompt}"
+    return f"{heading}\n\n{REPEAT_NOTE if repeat else ''}{note}{prompt}"
 
 
 async def _new_receipt(db: AsyncSession, qid: int) -> Item | None:
@@ -93,23 +100,26 @@ async def _unchanged(db: AsyncSession, receipt: Item) -> bool:
 
 
 async def _claim() -> Delivery | None:
-    """Commit a unique claim before sending. Never resend ambiguous Telegram outcomes."""
-    now = utc_naive_now().isoformat()
+    """Commit a unique claim before sending. An ambiguous outcome is repeated once, with a note."""
+    at = utc_naive_now()
+    now = at.isoformat()
     mark = aliased(Item)
     query = (select(Question, Task.title, Task.refs, Item, pm_engine.confirmation())
              .join(Task, and_(Task.room == Question.room, Task.task_id == Question.task_id))
              .outerjoin(Item, and_(Item.kind == KIND, Item.id == cast(Question.qid, String)))
              .where(Question.room == office_room(), Question.status == "open", Task.status.not_in(CLOSED),
-                    or_(Item.id.is_(None), and_(Item.body["state"].as_string() == "rejected",
-                                                Item.body["retry_at"].as_string() <= now)))
+                    or_(Item.id.is_(None), due_again("state", now)))
              .order_by(Question.qid).limit(1).with_for_update(of=Question, skip_locked=True))
     query = query.outerjoin(mark, pm_engine.mark_of(mark)).where(
         or_(pm_engine.owner_turn(mark), Item.id.is_not(None)))  # a refused delivery is repeated here
+    by_day = may_send(Topic.QUESTION, at)
+    if not by_day:  # a question about his own voice request answers him, so it does not wait for the morning
+        query = query.where(Task.task_id.startswith(help_task_id("")))
     async with get_session() as db:
         jira = await in_jira(db)
         found = (await db.execute(query.where(Question.qid.not_in(jira)))).first()
         if not found:
-            return await _claim_reminder(db, jira) or await claim_incoming(db, now)
+            return (await _claim_reminder(db, jira) or await claim_incoming(db, now)) if by_day else None
         question, title, refs, claim, reply_id = found
         if claim is None:
             claim = await _new_receipt(db, question.qid)
@@ -117,19 +127,19 @@ async def _claim() -> Delivery | None:
             return None
         if claim is None:
             return None
-        reminded = claim.body.get(REMINDED)
+        kept = carried(claim)
         claim.body = {"room": question.room, "task_id": question.task_id, "state": "sending",
                       "at": now, "attempts": claim.body.get("attempts", 0),
-                      **({REMINDED: reminded} if reminded else {})}
-        return await _compose(db, question, title, refs, claim, reminder=bool(reminded),
+                      **kept}
+        reminded = REMINDED in kept
+        return await _compose(db, question, title, refs, claim, reminder=reminded,
+                              repeat=REPEATED in kept and not reminded,
                               reason=await _reason(db, reply_id))
 
 
 async def _claim_reminder(db: AsyncSession, jira: list[int]) -> Delivery | None:
     """Self-pickup projects: one more message about a question that is open for a day."""
     now = utc_naive_now()
-    if not awake(now):
-        return None
     found = (await db.execute(
         select(Question, Task.title, Task.refs, Item)
         .join(Task, and_(Task.room == Question.room, Task.task_id == Question.task_id))
@@ -149,8 +159,8 @@ async def _claim_reminder(db: AsyncSession, jira: list[int]) -> Delivery | None:
 
 
 async def _compose(db: AsyncSession, question: Question, title: str | None, refs: list | None,
-                   claim: Item, *, reminder: bool, reason: str = "") -> Delivery:
-    body = _body(question, title, reminder=reminder, reason=reason)
+                   claim: Item, *, reminder: bool, reason: str = "", repeat: bool = False) -> Delivery:
+    body = _body(question, title, reminder=reminder, reason=reason, repeat=repeat)
     original = await task_original_link(db, question.room, question.task_id, refs)
     number = await task_number(db, question.room, question.task_id)
     if not number:
@@ -172,6 +182,10 @@ async def send_next(send: Send, owner: int, bot: int) -> bool:
                 break
     except Exception as exc:  # a fault here must not stop the questions that are for the owner
         log.warning("Office question handoff failed: %s", type(exc).__name__)
+    try:
+        await settle_unclear(utc_naive_now())
+    except Exception as exc:
+        log.warning("Office receipts check failed: %s", type(exc).__name__)
     row = await _claim()
     if row is None:
         return False

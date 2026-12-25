@@ -99,7 +99,8 @@ async def release_run(who: LeaseHolder, run: ActiveRun, status: str, note: str,
 async def lease_held(who: LeaseHolder, run: ActiveRun) -> bool:
     try:
         async with get_session() as s:
-            await held_row(s, run.room, run.task_id, who.principal, run.fencing, who.instance)
+            await held_row(s, run.room, run.task_id, who.principal, run.fencing, who.instance,
+                           renew=False)  # a silent broker must lose the card, the check may not prolong it
     except (StaleLease, TaskNotFound):
         return False
     return True
@@ -137,7 +138,8 @@ async def _hand_over(who: LeaseHolder, run: ActiveRun, published: dict) -> None:
         run.pr = PullRequest(None, problem, UNCHECKED)
     if run.pr is None:
         try:
-            run.pr = await open_pull_request(published, run.base_branch, run.task_id)
+            run.pr = await open_pull_request(published, run.base_branch, run.task_id,
+                                             run.rework.replaces if run.rework else None)
         except Exception as exc:  # отмена (CancelledError) проходит дальше
             log.warning("PR of broker run %s: %s", run.run_id, type(exc).__name__)
             run.pr = PullRequest(None, "internal_error", UNCHECKED)

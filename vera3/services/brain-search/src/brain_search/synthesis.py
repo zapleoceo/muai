@@ -10,6 +10,7 @@ from vera_shared.db.engine import get_session
 from vera_shared.events.visibility import NOT_HIDDEN_SQL
 from vera_shared.hub.connector_reads import Observation, read_context
 from vera_shared.llm.client import LLMCallFailed, chat_async
+from vera_shared.llm.redact_boundary import MaskedText
 from vera_shared.llm.templates_search import TEMPLATES
 from vera_shared.memory.model import memory_chat
 from vera_shared.redact_view import redact_fields, redact_tree, redact_view
@@ -29,6 +30,7 @@ from brain_search.identifiers import (
     identifier_note,
 )
 from brain_search.models import AnswerResponse, HistoryItem, SearchQuery, SearchResult
+from brain_search.prompt_messages import data_tag, masked, owner_message, system_message
 from brain_search.recency import recency_weight
 from brain_search.rows import Candidate
 from brain_search.scoring import score_rows
@@ -71,32 +73,31 @@ async def fetch_conversation_history(chat_id: int,
     return [HistoryItem(role=r[0], content=r[1]) for r in reversed(rows)]
 
 
-def _history_block(history: list[HistoryItem], question: str) -> str:
+def _history_block(history: list[HistoryItem], question: str) -> MaskedText:
     recent = [h for h in history if h.content.strip() != question.strip()]
     if not recent:
-        return ""
+        return MaskedText("")
     lines = ["### Предыдущий разговор (понимай контекст уточняющих вопросов):"]
     for h in recent[-16:]:
         who = "Дима" if h.role == "user" else "Вера (ты)"
-        lines.append(f"{who}: {h.content[:600]}")
-    return "\n".join(lines) + "\n\n"
+        lines.append(f"{who}: {redact_view(h.content)[:600]}")
+    return MaskedText("\n".join(lines) + "\n\n")
 
 
 def build_prompt(*, question: str, self_ctx: str, context: str,
-                 history_block: str, notes: str) -> str:
-    """Стабильные инструкции спереди (prompt cache), данные запроса и notes — в хвосте."""
-    return (
-        f"{TEMPLATES['search']}\n"
-        f"### Твоя конфигурация (твоя реальная, не из писем!)\n{self_ctx}\n\n"
-        f"{history_block}"
-        f"### Текущий вопрос Димы:\n{question}\n\n"
-        f"### Найденные события:\n{context}\n"
-        f"{notes}"
-    )
+                 history_block: str, notes: str, evidence: str = "") -> list[dict[str, str]]:
+    """Системное: шаблон и правила спереди (prompt cache), затем конфигурация.
+    Пользователь: вопрос, найденное (история, события, коннектор) блоком данных, notes — после блока."""
+    data = MaskedText(f"{masked(history_block)}### Найденные события:\n{masked(context)}\n{masked(evidence)}")
+    return [
+        system_message(TEMPLATES["search"],
+                       f"### Твоя конфигурация (твоя реальная, не из писем!)\n{self_ctx}"),
+        owner_message(question, data, data_tag(), notes),
+    ]
 
 
 def build_context(results: list[SearchResult], by_id: dict[int, Candidate],
-                  question: str = "") -> str:
+                  question: str = "") -> MaskedText:
     """Блоки событий; автор и направление — из metadata, не из владельца ящика."""
     blocks = []
     terms = excerpt_terms(question)
@@ -106,10 +107,10 @@ def build_context(results: list[SearchResult], by_id: dict[int, Candidate],
         limit = PRIMARY_CHARS if i < 3 else SECONDARY_CHARS
         blocks.append(
             f"[event:{r.event_id} | {r.occurred_at[:16]} UTC | {r.source} | "
-            f"{r.source_url or 'original link unavailable'}"
-            f"{' | ' + tag if tag else ''}] "
-            f"{redact_view(evidence_excerpt(c.content_text, limit, terms))}")
-    return "\n\n".join(blocks) if blocks else "(нет данных)"
+            f"{redact_view(r.source_url or 'original link unavailable')}"
+            f"{' | ' + redact_view(tag) if tag else ''}] "
+            f"{evidence_excerpt(redact_view(c.content_text or ''), limit, terms)}")  # маска до вырезки
+    return MaskedText("\n\n".join(blocks) if blocks else "(нет данных)")
 
 
 _PREVIEW = frozenset({"content_preview"})
@@ -158,7 +159,7 @@ async def answer(
 
     notes = (_SUMMARY_NOTE if summary else "") + identifier_note(hits) + identifier_miss_note(identifiers, hits)
     if project:
-        notes += (f"\n\nВопрос про проект «{project}». Все события ниже уже "
+        notes += (f"\n\nВопрос про проект «{project}». Все события в блоке данных уже "
                   f"отобраны как относящиеся к нему (рабочие ящики + чаты). "
                   f"Отвечай по ним.")
 
@@ -170,10 +171,12 @@ async def answer(
                 user_query=query.q,
                 initial_context=context,
                 self_context=self_ctx,
-                history_block=history_block + notes,
+                history_block=history_block,
+                notes=notes,
                 max_steps=query.max_steps,
                 allow_connectors=not (query.filters or query.memory_only),
                 memory_only=query.memory_only,
+                timeout_s=query.time_left(),
             )
         except (TimeoutError, LLMCallFailed) as e:  # only with memory_only
             log.warning("Memory queue gave no answer: %s", type(e).__name__)
@@ -191,13 +194,13 @@ async def answer(
     scoped = project or summary or query.filters or query.memory_only
     ask = memory_chat if query.memory_only else partial(chat_async, capability="chat:smart")
     evidence = Observation() if scoped else await read_context("tool:vera:search", query.q)
-    prompt = build_prompt(question=query.q, self_ctx=self_ctx, context=context,
-                          history_block=history_block, notes=notes) + evidence.context()
+    messages = build_prompt(question=query.q, self_ctx=self_ctx, context=context,
+                            history_block=history_block, notes=notes, evidence=evidence.context())
     try:
         answer_text, meta = await asyncio.wait_for(
-            ask(messages=[{"role": "user", "content": prompt}], max_tokens=900,
+            ask(messages=messages, max_tokens=900,
                 temperature=0.5, workflow="search", agent="search", no_shell=bool(evidence.text)),
-            timeout=90,
+            timeout=query.time_left(),
         )
         provider, cost = meta.get("provider"), meta.get("cost_usd") or 0.0
     except (TimeoutError, LLMCallFailed) as e:

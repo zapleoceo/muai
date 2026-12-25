@@ -51,7 +51,7 @@ class NameResolver:
         return next(iter(found)) if len(found) == 1 else None
 
     def surname(self, label: str, circle: Iterable[int]) -> int | None:
-        """Одно слово — фамилия (≥5 букв) единственного человека КРУГА («Корчевский» в списке
+        """Одно слово — фамилия (≥5 букв) единственного человека КРУГА («Боржевский» в списке
         участников созвона); падежи не мешают. Иначе None."""
         words = name_words(label)
         if len(words) != 1 or len(words[0]) < MIN_SURNAME_CHARS:

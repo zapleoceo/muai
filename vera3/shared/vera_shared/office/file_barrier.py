@@ -91,6 +91,14 @@ async def enter(s: AsyncSession, mode: BatchMode | None = None) -> None:
         await s.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": LOCK_KEY})
 
 
+async def enter_now(s: AsyncSession) -> bool:
+    """For a transaction that already holds a row: it takes the lock only when nobody has it, and never waits.
+    False: let the row go, call `enter` and lock the row again."""
+    if batch_mode() != "on" or s.get_bind().dialect.name != "postgresql":
+        return True
+    return bool(await s.scalar(text("SELECT pg_try_advisory_xact_lock(:key)"), {"key": LOCK_KEY}))
+
+
 async def refusal(s: AsyncSession, row: RoomTaskRow, taker: Taker, *, via: Via, card: Card | None = None,
                   work: Work | None = None, mode: BatchMode | None = None) -> str | None:
     """Why the card may not get this holder now. card: the card as it will be, if the call changes it.

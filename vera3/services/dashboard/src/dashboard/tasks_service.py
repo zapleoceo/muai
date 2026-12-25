@@ -108,11 +108,47 @@ async def _items(s: AsyncSession, rows: list[RoomTaskRow], now: datetime) -> lis
             for r in rows for key in [(r.room, r.task_id)]]
 
 
+async def _board_items(s: AsyncSession, now: datetime, predicate=True) -> list[TaskItem]:
+    return await _items(s, await tasks_repo.board_rows(s, now - DELIVERY_CHECK_WINDOW, predicate=predicate), now)
+
+
 async def load_board(now: datetime) -> tuple[dict[str, list[TaskItem]], int]:
     async with get_session() as s:
-        rows = await tasks_repo.board_rows(s, now - DELIVERY_CHECK_WINDOW)
-        items = await _items(s, rows, now)
+        items = await _board_items(s, now)
         return split_tabs(items), await _completed_count(s, items)
+
+
+async def load_open(now: datetime) -> list[TaskItem]:
+    """Незакрытые карточки и завершённые, чей результат ещё доставляется. Архив не читается."""
+    async with get_session() as s:
+        tabs = split_tabs(await _board_items(s, now))
+        return [*tabs["me"], *tabs["work"]]
+
+
+async def load_queue(now: datetime, *, predicate=True) -> tuple[dict[str, list[TaskItem]], int]:
+    """Вкладки, где в done только закрытое за сутки, и размер архива из последних CLOSED_LIMIT закрытий."""
+    async with get_session() as s:
+        items = await _board_items(s, now, predicate)
+        return split_tabs(items), await tasks_repo.count_archive(s, skip=_delivering(items), predicate=predicate)
+
+
+async def load_archive(now: datetime, since: datetime, limit: int, *, predicate=True) -> list[TaskItem]:
+    if limit <= 0:
+        return []
+    async with get_session() as s:
+        rows = await tasks_repo.archive_rows(s, now, since, limit, predicate=predicate)
+        items = await _done_items(s, rows, now)
+        return [item for item in items if classify(item.attention) == "done"]
+
+
+async def task_exists(room: str, task_id: str) -> bool:
+    async with get_session() as s:
+        return await tasks_repo.task_exists(s, room, task_id)
+
+
+def _delivering(items: list[TaskItem]) -> list[tuple[str, str]]:
+    return [(item.row.room, item.row.task_id) for item in items
+            if item.row.status == DONE and classify(item.attention) != "done"]
 
 
 async def completed_count(items: list[TaskItem]) -> int:
@@ -121,8 +157,7 @@ async def completed_count(items: list[TaskItem]) -> int:
 
 
 async def _completed_count(s: AsyncSession, items: list[TaskItem]) -> int:
-    delivering = sum(item.row.status == DONE and classify(item.attention) != "done" for item in items)
-    return max(0, await tasks_repo.count_completed(s) - delivering)
+    return max(0, await tasks_repo.count_completed(s) - len(_delivering(items)))
 
 
 async def load_items(keys: list[tuple[str, str]], now: datetime) -> list[TaskItem]:
@@ -198,23 +233,23 @@ async def submit_answer(room: str, task_id: str, qid: int, text: str,
         await questions.answer(room=room, task_id=task_id, qid=qid, text=text)
 
 
-async def owner_pause(room: str, task_id: str, reason: str, *, paused: bool) -> None:
+async def owner_pause(room: str, task_id: str, reason: str, *, paused: bool) -> dict:
     act = owner_actions.pause_by_owner if paused else owner_actions.resume_by_owner
-    await act(room=room, task_id=task_id, reason=reason)
+    return await act(room=room, task_id=task_id, reason=reason)
 
 
-async def owner_move(room: str, task_id: str, reason: str, *, action: str) -> None:
+async def owner_move(room: str, task_id: str, reason: str, *, action: str) -> dict:
     """Кнопки владельца, которые двигают задачу: continue / snooze / cancel."""
     acts = {"continue": owner_task_actions.continue_by_owner,
             "snooze": owner_task_actions.snooze_by_owner,
             "cancel": owner_task_actions.cancel_by_owner}
     if action not in acts:
         raise ValueError(f"unknown owner action {action!r}")
-    await acts[action](room=room, task_id=task_id, reason=reason)
+    return await acts[action](room=room, task_id=task_id, reason=reason)
 
 
-async def owner_resolve_wait(room: str, task_id: str, reason: str) -> None:
-    await owner_actions.resolve_wait_by_owner(room=room, task_id=task_id, reason=reason)
+async def owner_resolve_wait(room: str, task_id: str, reason: str) -> dict:
+    return await owner_actions.resolve_wait_by_owner(room=room, task_id=task_id, reason=reason)
 
 
 async def owner_close_question(room: str, task_id: str, qid: int, reason: str,

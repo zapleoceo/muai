@@ -25,7 +25,8 @@ from vera_shared.db.models import EventRow
 from vera_shared.db.models_voice import VoiceCommandRow
 from vera_shared.timeutil import utc_naive_now
 from vera_shared.voice_command_audio import AUDIO_KEY
-from vera_shared.voice_help.policy import source_trusted
+from vera_shared.voice_help.policy import IRREVERSIBLE_KEY, source_trusted
+from vera_shared.voice_help.reversible import irreversible_request
 
 log = logging.getLogger(__name__)
 
@@ -89,6 +90,7 @@ async def create_command(command_id: str, instruction: str, spoken_at: datetime,
         full_source = {**(source or {}), "app": app, "window_title": window_title,
                        "doubts": list(doubts or []), "guard": guard,
                        "guard_version": guard_version,
+                       IRREVERSIBLE_KEY: irreversible_request(instruction),
                        **({"device": device} if device else {}),
                        **({AUDIO_KEY: audio} if audio else {})}
         role, label = author_for(confidence, full_source)
@@ -138,28 +140,23 @@ async def claim_command(
                or_(VoiceCommandRow.next_attempt_at.is_(None),
                    VoiceCommandRow.next_attempt_at <= now))
     async with get_session() as s:
-        if skip is not None:
-            rows = (await s.execute(select(VoiceCommandRow).where(due))).scalars()
-            allowed = [row.command_id for row in rows if not skip(row)]
-            if not allowed:
+        passed: list[str] = []
+        while True:
+            row = (await s.execute(
+                select(VoiceCommandRow)
+                .where(due, VoiceCommandRow.command_id.not_in(passed))
+                .order_by(VoiceCommandRow.created_at)
+                .limit(1)
+                .with_for_update(skip_locked=True)
+            )).scalar_one_or_none()
+            if row is None:
                 return None
-            due = and_(due, VoiceCommandRow.command_id.in_(allowed))
-        chosen = (await s.execute(
-            select(VoiceCommandRow.command_id)
-            .where(due)
-            .order_by(VoiceCommandRow.created_at)
-            .limit(1)
-            .with_for_update(skip_locked=True)
-        )).scalar_one_or_none()
-        if chosen is None:
-            return None
-        return (await s.execute(
-            update(VoiceCommandRow)
-            .where(VoiceCommandRow.command_id == chosen)
-            .values(status="processing", attempts=VoiceCommandRow.attempts + 1,
-                    updated_at=now)
-            .returning(VoiceCommandRow)
-        )).scalar_one_or_none()
+            if skip is None or not skip(row):
+                break
+            passed.append(row.command_id)
+        row.status, row.attempts, row.updated_at = "processing", row.attempts + 1, now
+        await s.flush()
+        return row
 
 
 async def _set(command_id: str, **values: object) -> None:

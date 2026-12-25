@@ -6,7 +6,11 @@ GET activity
 GET agent-usage
 GET agents
 GET agents/activity
+GET agents/assignments
+GET agents/assignments/{assignment_id}
 GET agents/prompts
+GET agents/prompts/code-rules
+GET agents/prompts/compare
 GET agents/roles
 GET connectors
 GET department
@@ -106,6 +110,7 @@ GET vera/people/{entity_id}
 GET vera/people/{entity_id}/events
 GET vera/progress
 POST agents/prompts
+POST agents/prompts/choice
 POST agents/roles
 POST agents/assign
 POST connectors/listener/{uid}/disable
@@ -139,6 +144,7 @@ POST guards/{key}
 POST guards/{key}/rollback
 POST hub/categories
 POST hub/check
+POST inbox/delivery/{task_id}/retry
 POST inbox/owner-actions
 POST inbox/rules/revert
 POST inbox/{event_id}/clarification

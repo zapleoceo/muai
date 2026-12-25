@@ -43,14 +43,15 @@ function rulePanel(id) {
   return h("div", {class:"ag-rules", "data-local":"rules:" + id}, inboxRulesEditor(id));
 }
 
-function hubActions(hub, reload) {
+function hubActions(hub, reload, open) {
   return h("section", {class:"stack", "data-key":"hub-access:"+hub.id},
     h("h3", {}, "Доступы и коннекторы Хаба"),
     hub.allow?.length ? h("ul", {class:"bare"}, ...hub.allow.map(scope=>
       h("li", {"data-key":scope}, scope === "*" ? "Все подключения" : scope)))
       : sub("Список разрешений пуст"),
     h("div", {class:"toolbar", "data-key":JSON.stringify([hub.id, hub.enabled, hub.allow, hub.token_prefix])},
-      button("Права и подключение", () => agentForm(hub, reload), "plain"),
+      button("Доступ к коннекторам", () => open("agent-access", {key:"client:" + hub.id}), "plain"),
+      button("Имя и включение", () => agentForm(hub, reload), "plain"),
       button("Новый токен", () => rotateHubToken(hub, reload), "plain")));
 }
 
@@ -81,7 +82,7 @@ export function connectedAgents(data, ctx, reload, saved, mounted, finance, regi
       sniffer && h("div", {class:"sniffer-inline", "data-local":"sniffer"}),
       project === "vera" && a.id === "finance" && finance,
       project === "vera" && a.id === "finance" && rulePanel(a.id),
-      hub && hubActions(hub, reload),
+      hub && hubActions(hub, reload, ctx.open),
       a.queue_name && queueEditor(a.queue_name, saved),
     ], sniffer && (async root => {
       const [mod] = await Promise.all([import("./sniffer.js"), style("sniffer")]);
@@ -109,7 +110,7 @@ export function connectedAgents(data, ctx, reload, saved, mounted, finance, regi
   for (const a of hubs.values()) {
     const scope = a.allow?.includes("*") ? "Все подключения" : a.allow?.join(", ") || "Нет подключений";
     cards.push(agentCard("hub:" + a.id, a.name, [a.enabled ? "Включён" : "Выключен", "Хаб", scope].join(" · "),
-      [hubActions(a, reload)]));
+      [hubActions(a, reload, ctx.open)]));
   }
   // Сбой загрузки кода или стилей разбирает loadFailed; ошибки самого действия показываются как есть.
   async function studio(path, action) {
@@ -127,7 +128,7 @@ export function connectedAgents(data, ctx, reload, saved, mounted, finance, regi
       ctx.studio && button("Создать агента", () => edit(), "plain"),
       ctx.studio && data.profiles?.length > 0 && button("Новый процесс",
         () => studio("./flows.js", mod => mod.editFlow(ctx.studio)), "plain"),
-      data.hubs && button("Добавить агента Хаба", () => agentForm(null, reload), "plain")),
+      data.hubs && button("Добавить агента Хаба", () => agentForm(null, name => { reload(); ctx.open("agent-access", {name}); }), "plain")),
     registry.controls(),
     !data.roles?.length && registry.visible("vera") && registry.entries().some(a => a.project === "vera" && a.id === "dispatcher") &&
       button("К системному шаблону диспетчера", event => {

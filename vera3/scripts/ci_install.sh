@@ -19,6 +19,18 @@ XDIST="pytest-xdist==3.8.0"
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 MODE="${1:-}"
+TEST_PINS="scripts/ci_constraints.txt"
+
+# Версии те же, что в образах (docs/pinned-versions.md). Пути от vera3: pip читает их из PIP_CONSTRAINT.
+use_pins() {
+  cd "$ROOT"
+  export PIP_CONSTRAINT="$*"
+}
+
+# Пакет без закреплённой версии роняет установку в CI. Локально окружение бывает шире.
+check_pins() {
+  [ -z "${CI:-}" ] || python scripts/ci_check_pins.py $PIP_CONSTRAINT
+}
 
 case "$MODE" in
   tools)
@@ -34,26 +46,35 @@ case "$MODE" in
     pip install "$RUFF" "$VULTURE"
     ;;
   monitor)
+    use_pins "$TEST_PINS"
     pip install 'pytest>=8.0'
     ;;
   test)
+    use_pins shared/constraints/default.txt "$TEST_PINS"
     pip install -e "$ROOT/shared[dev]" aiosqlite "$XDIST"
     pip install -e "$ROOT/services/gateway[dev]"
     for svc in dashboard media-worker ingestor-telegram ingestor-gmail \
-               ingestor-trello ingestor-slack brain-search bot-telegram mcp mcp-hub dispatcher; do
+               ingestor-slack brain-search bot-telegram mcp mcp-hub dispatcher; do
       pip install -e "$ROOT/services/$svc"
     done
     pip install "$RUFF" "$DIFF_COVER"
+    check_pins
     ;;
   report)
+    use_pins shared/constraints/default.txt "$TEST_PINS"
     pip install coverage "$DIFF_COVER" "$RUFF"
+    check_pins
     ;;
   typecheck)
+    use_pins shared/constraints/default.txt "$TEST_PINS"
     pip install -e "$ROOT/shared[dev]" "$MYPY"
+    check_pins
     ;;
   e2e)
+    use_pins shared/constraints/default.txt "$TEST_PINS"
     pip install -e "$ROOT/shared[dev]" aiosqlite
     pip install -e "$ROOT/services/dashboard" playwright==1.66.0
+    check_pins
     # Чужой apt на машине GitHub: ждём его замок до двух минут, а не падаем с кодом 100.
     echo 'DPkg::Lock::Timeout "120";' | sudo tee /etc/apt/apt.conf.d/99-ci-lock-wait >/dev/null
     python -m playwright install --with-deps chromium

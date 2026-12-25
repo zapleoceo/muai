@@ -97,8 +97,8 @@ def _paths() -> set[str]:
 def test_preserved_routes_still_exist():
     paths = _paths()
     for path in ("/login", "/healthz", "/api/tg_login", "/api/logout", "/console-sso",
-                 "/api/telegram/start", "/api/telegram/verify", "/api/instagram/start",
-                 "/api/instagram/verify", "/api/gmail/oauth/callback", "/sources/{key}/connect",
+                 "/api/telegram/start", "/api/telegram/verify",
+                 "/api/gmail/oauth/callback", "/sources/{key}/connect",
                  "/api/sources/{key}/disconnect", "/voice/commands/{command_id}",
                  "/room/oauth/consent", "/office/agents", "/office/guards", "/office/files",
                  "/office/hourly", "/office/hourly/detail/{room}/{task_id}",
@@ -120,8 +120,7 @@ async def test_preserve_clients_pass_through_the_redirect_layer():
                                  base_url="https://testserver") as client:
         for path in ("/login", "/console-sso", "/console/", "/console/auth/callback", "/api/tg_login",
                      "/mcp", "/hub/mcp", "/.well-known/oauth-authorization-server", "/room/oauth/consent",
-                     "/api/gmail/oauth/callback", "/sources/gmail/connect", "/api/telegram/start",
-                     "/api/instagram/start", "/office/agents", "/office/guards", "/office/files",
+                     "/api/gmail/oauth/callback", "/sources/gmail/connect", "/api/telegram/start", "/office/agents", "/office/guards", "/office/files",
                      "/office/hourly", "/office/hourly/detail/main/1", "/voice/commands/7", "/voice/commands/7/audio.wav", "/healthz"):
             assert (await client.get(path)).status_code == 204, path
         for path in ("/tasks", "/hub", "/api/logout", "/tasks/main/1/answer", "/office/files"):
@@ -132,7 +131,7 @@ async def test_preserve_clients_pass_through_the_redirect_layer():
 async def test_service_pages_gates_and_menu(monkeypatch):
     monkeypatch.setenv("CONSOLE_BASE_URL", "https://console.example")
     menu = nav("office")
-    assert menu.count("href=") == 1 and "https://console.example/#summary" in menu
+    assert menu.count("href=") == 2 and "/api/logout-all" in menu and "https://console.example/#summary" in menu
     assert 'action="/api/logout"' in menu
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
                                  base_url="https://testserver") as client:

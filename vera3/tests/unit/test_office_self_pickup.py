@@ -121,6 +121,15 @@ async def test_expired_lease_frees_the_card_without_messages(sqlite_db):
         await tasks.update(room="main", task_id="t", agent="claude", fencing_token=1, note="я тут")
 
 
+async def test_freed_card_goes_on_with_its_late_holder_until_another_takes_it(sqlite_db):
+    await _held(sqlite_db, "t")
+    (freed,) = await watchdog.check_task("main", "t", utc_naive_now() + timedelta(minutes=11))
+    assert freed.data["freed"]
+    note = await tasks.update(room="main", task_id="t", agent="claude", fencing_token=1, note="готово")
+    assert (note["lease_holder"], note["status"], note["fencing_token"]) == ("claude", "in_progress", 1)
+    assert await _next("codex") is None
+
+
 async def test_owner_pause_and_voice_dispatcher_keep_their_cards(sqlite_db):
     late = utc_naive_now() + timedelta(minutes=11)
     await _held(sqlite_db, "paused")

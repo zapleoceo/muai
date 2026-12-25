@@ -76,10 +76,10 @@ def test_first_name_alone_works_only_for_the_one_person_in_the_circle():
 
 
 def test_namesakes_are_candidates_and_the_circle_picks_one():
-    m = MentionMatcher([PersonNames(1, "Лиза Ветрова"), PersonNames(2, "Ветрова Лиза")], [])
-    assert {(x.entity_id, x.scope_ok) for x in m.find("Это Лиза Ветрова", ChatContext())} == {
+    m = MentionMatcher([PersonNames(1, "Соня Ветрова"), PersonNames(2, "Ветрова Соня")], [])
+    assert {(x.entity_id, x.scope_ok) for x in m.find("Это Соня Ветрова", ChatContext())} == {
         (1, False), (2, False)}
-    inside = m.find("Это Лиза Ветрова", ChatContext(participants=frozenset({2})))
+    inside = m.find("Это Соня Ветрова", ChatContext(participants=frozenset({2})))
     assert {x.entity_id for x in inside if x.scope_ok} == {2}
 
 

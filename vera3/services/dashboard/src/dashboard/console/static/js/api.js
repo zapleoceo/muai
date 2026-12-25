@@ -23,8 +23,8 @@ async function request(path, options, badGatewayDelays = []) {
   return body;
 }
 
-const post = (path, payload) => request(path, {
-  method: "POST",
+const post = (path, payload, signal) => request(path, {
+  method: "POST", signal,
   headers: { "Content-Type": "application/json" },
   body: JSON.stringify(payload ?? {}),
 });
@@ -133,15 +133,21 @@ export const api = {
   snifferSessionVerify: (flowId, code, password) =>
     post("api/sniffer/session/verify", { flow_id: flowId, code, password }),
   hubStatus: () => request("api/hub/status"),
+  hubCheck: (project, slug) => post("api/hub/check", { project, slug }),
+  hubAccess: signal => request("api/vera/hub/access", { signal, cache:"no-store" }),
+  hubAccessLog: signal => request("api/vera/hub/access/log", { signal, cache:"no-store" }),
+  setHubAccess: (change, signal) => post("api/vera/hub/access", change, signal),
+  grantAllHubAccess: (target, signal) => post("api/vera/hub/access/all", target, signal),
   agents: signal => request("api/agents", { signal }),
   financier: signal => request("api/finance/financier", {signal}),
   hubAgents: signal => request("api/vera/hub/admin", {signal, cache:"no-store"}),
   agentActivity: signal => request("api/agents/activity", { signal }),
   agentRoles: signal => request("api/agents/roles", { signal }),
   agentConnectors: signal => request("api/agents/connectors", { signal, cache:"no-store" }),
-  setAgentConnector: payload => post("api/agents/connectors", payload),
-  assignAgent: payload => request("api/agents/assign", {method:"POST",
-    headers:{"Content-Type":"application/json"}, body:JSON.stringify(payload), signal:AbortSignal.timeout(125000)}),
+  setAgentConnector: (payload, signal) => post("api/agents/connectors", payload, signal),
+  assignAgent: payload => post("api/agents/assign", payload, AbortSignal.timeout(30000)),
+  assignments: signal => request("api/agents/assignments", {signal, cache:"no-store"}),
+  assignment: (id, signal) => request("api/agents/assignments/" + enc(id), {signal, cache:"no-store"}),
   setDispatcherMode: mode => put("api/agents/dispatcher-mode", { mode }),
   agentQueueChain: signal => request("api/studio/broker/queues", {signal}),
   sla: (days) => request(`api/sla?days=${enc(days)}`),
@@ -153,4 +159,5 @@ export const api = {
   cloudflareConnect: (token) => post("api/sites/cloudflare", { token }),
   cloudflareDisconnect: () => request("api/sites/cloudflare", { method: "DELETE" }),
   logout: () => post("logout"),
+  logoutAll: () => post("logout-all"),
 };

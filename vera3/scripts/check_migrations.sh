@@ -4,16 +4,18 @@
 # Зачем: 13.09.2026 учёт на проде кончался на 025, а в репозитории лежали
 # 026…030. Причём 026 и 027 были накатаны руками без записи, 028 и 029 не
 # накатаны вовсе — код, который ждёт их индексов, уже неделю работал без них.
-# Заметить было нечем: деплой миграции не катит, монитор их не смотрел.
+# Заметить было нечем: выкладка тогда миграции не катила, монитор их не смотрел.
 #
-# Печатает по строке на расхождение и возвращает 1, если оно есть. Ничего не
-# меняет. Для незаписанной миграции дёшево проверяет объекты, которые она
+# Печатает по строке на расхождение. Ничего не меняет. Коды:
+#   0 — сходится; 1 — есть ненакатанная миграция или учёт не читается;
+#   3 — в учёте есть версия без файла, всё остальное накатано (так бывает после отката).
+# Для незаписанной миграции дёшево проверяет объекты, которые она
 # создаёт через IF NOT EXISTS (индекс, таблица, расширение, колонка), и
 # сообщает, что нашлось, — но сама в учёт ничего не пишет: «объекты есть»
 # ещё не значит «миграция выполнена целиком», это решает человек.
 #
 # Зовётся монитором (vera3-monitor.sh --check-migrations и проверка 12) и
-# деплоем (deploy.sh, предупреждение без провала деплоя).
+# выкладкой (deploy.sh): код 1 её проваливает, код 3 — предупреждение.
 #
 # Намеренно отложенная миграция (файл уже в репозитории, накат — по регламенту
 # позже) помечается в самом файле строкой `-- deferred-until: ГГГГ-ММ-ДД`. До этой
@@ -28,6 +30,8 @@
 set -u
 
 MIGRATIONS_DIR="${MIGRATIONS_DIR:-$(dirname "$0")/../infra/migrations}"
+# shellcheck source=migration_lib.sh
+source "$(dirname "$0")/migration_lib.sh" || exit 1
 
 q() { docker exec vera3-postgres psql -U vera -d vera -tAc "$1" 2>/dev/null; }
 
@@ -65,17 +69,8 @@ describe_unrecorded() {
     fi
 }
 
-# Истина, если в файле стоит `-- deferred-until: ДАТА` и сегодня (UTC) не позже неё.
-deferred_until() {
-    local until today
-    until=$(grep -m1 -oE '^-- deferred-until: [0-9]{4}-[0-9]{2}-[0-9]{2}' "$1" | awk '{print $NF}')
-    [ -n "$until" ] || return 1
-    today="${TODAY:-$(date -u +%F)}"
-    [[ ! "$today" > "$until" ]]
-}
-
 main() {
-    local applied file version problems=0
+    local applied file version missing=0 unknown=0
     [ -d "$MIGRATIONS_DIR" ] || { echo "нет каталога миграций $MIGRATIONS_DIR"; return 1; }
     # Пустой ответ здесь — не «всё применено»: так выглядят лежащий postgres
     # и отсутствующая таблица учёта, и промолчать значит ослепнуть.
@@ -89,16 +84,21 @@ main() {
         version=$(basename "$file" .sql)
         grep -qxF "$version" <<< "$applied" && continue
         deferred_until "$file" && continue
+        if [ "${RESTORED_RELEASE:-0}" = 1 ] && grep -qE '^-- deferred-until: [0-9]{4}-' "$file"; then
+            echo "ВНИМАНИЕ: отсрочка $version истекла, миграцию накатит следующая выкладка"
+            continue
+        fi
         describe_unrecorded "$file" "$version"
-        problems=$(( problems + 1 ))
+        missing=$(( missing + 1 ))
     done
     while read -r version; do
         [ -z "$version" ] && continue
         [ -f "$MIGRATIONS_DIR/$version.sql" ] && continue
         echo "$version: записана в учёт, но файла в репозитории нет"
-        problems=$(( problems + 1 ))
+        unknown=$(( unknown + 1 ))
     done <<< "$applied"
-    [ "$problems" -eq 0 ]
+    [ "$missing" -eq 0 ] || return 1
+    [ "$unknown" -eq 0 ] || return 3
 }
 
 main

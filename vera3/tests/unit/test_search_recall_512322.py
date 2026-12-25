@@ -55,13 +55,19 @@ async def test_exact_title_survives_more_than_ten_noisy_fts_rows(monkeypatch):
         SearchQuery(q='Find subject: "Synthetic Sapphire Notice" on 2026-10-04',
                     use_agent=False), rows, None)
     assert response.results[0].event_id == 512322
-    prompt = chat.await_args.kwargs["messages"][0]["content"]
+    prompt = chat.await_args.kwargs["messages"][1]["content"]
     assert "[event:512322 |" in prompt
 
 
 @pytest.mark.asyncio
 async def test_candidate_pipeline_merges_exact_title_under_date_and_link_scope(monkeypatch):
     class Session:
+        def begin_nested(self):
+            return self
+
+        async def execute(self, *_args):
+            return None
+
         async def __aenter__(self):
             return self
 

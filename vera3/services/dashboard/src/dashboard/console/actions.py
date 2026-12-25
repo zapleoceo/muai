@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field
 from vera_shared.office import agent_answer
 from vera_shared.room import privacy
 from vera_shared.room.handoff import HandoffError
+from vera_shared.room.owner_actions import OWNER_DEFAULT_REASON
 from vera_shared.room.questions import QuestionNotFound, QuestionState
 from vera_shared.room.source_kind import HUMAN
 from vera_shared.room.tasks import StaleLease, TaskBusy, TaskNotFound
@@ -37,6 +38,7 @@ from dashboard.tasks_service import (
     owner_pause,
     owner_resolve_wait,
     submit_answer,
+    task_exists,
 )
 
 
@@ -45,8 +47,13 @@ def require_same_origin(request: Request) -> None:
         raise HTTPException(403, "cross-origin request refused")
 
 
-async def writable_task(room: str, task_id: str) -> TaskCard:
-    """Load the Office card independently of its project label."""
+async def existing_task(room: str, task_id: str) -> None:
+    """Any project label is accepted. The card itself is not built."""
+    if not await task_exists(room, task_id):
+        raise HTTPException(404, "задача не найдена")
+
+
+async def full_task(room: str, task_id: str) -> TaskCard:
     task = await task_card(room, task_id)
     if task is None:
         raise HTTPException(404, "задача не найдена")
@@ -58,7 +65,7 @@ def editable_guard(key: str) -> None:
         raise HTTPException(403, protected.GUARD_REFUSED)
 
 
-TASK_WRITE = [Depends(writable_task)]
+TASK_WRITE = [Depends(existing_task)]
 GUARD_WRITE = [Depends(editable_guard)]
 router = APIRouter(prefix="/console/api", dependencies=[
     Depends(session.require_console), Depends(require_same_origin)])
@@ -66,6 +73,11 @@ router = APIRouter(prefix="/console/api", dependencies=[
 
 class ReasonBody(BaseModel):
     reason: str = Field(min_length=1, max_length=2000)
+
+
+# Кнопки задачи в Пульте: владельцу причина по желанию; агенту через MCP (ACTOR) — по-прежнему обязательна.
+class TaskActionBody(BaseModel):
+    reason: str = Field(default="", max_length=2000)
 
 
 class AnswerBody(BaseModel):
@@ -98,13 +110,15 @@ class DispatcherModeBody(BaseModel):
 
 async def _run(call: Callable[[], Awaitable[Any]]) -> dict[str, bool]:
     try:
-        await call()
+        result = await call()
     except (TaskNotFound, QuestionNotFound, GuardNotFound) as e:
         raise HTTPException(404, str(e)) from e
     except (TaskBusy, StaleLease, HandoffError, QuestionState, GuardConflict, NotAvailable) as e:
         raise HTTPException(409, str(e)) from e
     except ValueError as e:
         raise HTTPException(422, str(e)) from e
+    if isinstance(result, dict) and result.get("changed") is False:
+        return {"ok": True, "changed": False}  # Пульт не пишет об успехе
     return {"ok": True}
 
 
@@ -133,7 +147,7 @@ async def dispatcher_mode(body: DispatcherModeBody) -> dict[str, bool]:
 
 @router.post("/tasks/{room}/{task_id}/handoff")
 async def offer_task(room: str, task_id: str, body: pm_handoff.OfferBody,
-                     card: Annotated[TaskCard, Depends(writable_task)]) -> dict[str, bool]:
+                     card: Annotated[TaskCard, Depends(full_task)]) -> dict[str, bool]:
     if not card.handoff or not card.item.holder:
         raise HTTPException(409, "Нет доступной для передачи аренды PM")
     if body.to not in card.handoff.recipients:
@@ -148,14 +162,19 @@ async def close_question(room: str, task_id: str, body: CloseQuestionBody) -> di
 
 
 @router.post("/tasks/{room}/{task_id}/actions/{action}")
-async def task_action(room: str, task_id: str, action: str, body: ReasonBody) -> dict[str, bool]:
+async def task_action(room: str, task_id: str, action: str,
+                      body: TaskActionBody | None = None) -> dict[str, bool]:
+    reason = body.reason.strip() if body else ""
+    if not reason and agent_answer.caller():
+        raise HTTPException(422, "agent must give a reason")
+    reason = reason or OWNER_DEFAULT_REASON
     calls: dict[str, Callable[[], Awaitable[Any]]] = {
-        "pause": lambda: owner_pause(room, task_id, body.reason, paused=True),
-        "resume": lambda: owner_pause(room, task_id, body.reason, paused=False),
-        "wait_resolve": lambda: owner_resolve_wait(room, task_id, body.reason),
-        "continue": lambda: owner_move(room, task_id, body.reason, action="continue"),
-        "snooze": lambda: owner_move(room, task_id, body.reason, action="snooze"),
-        "cancel": lambda: owner_move(room, task_id, body.reason, action="cancel"),
+        "pause": lambda: owner_pause(room, task_id, reason, paused=True),
+        "resume": lambda: owner_pause(room, task_id, reason, paused=False),
+        "wait_resolve": lambda: owner_resolve_wait(room, task_id, reason),
+        "continue": lambda: owner_move(room, task_id, reason, action="continue"),
+        "snooze": lambda: owner_move(room, task_id, reason, action="snooze"),
+        "cancel": lambda: owner_move(room, task_id, reason, action="cancel"),
     }
     if action not in calls:
         raise HTTPException(404, "unknown action")

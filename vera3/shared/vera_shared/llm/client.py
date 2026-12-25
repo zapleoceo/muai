@@ -79,7 +79,9 @@ async def _circuit_precheck(capability: str) -> None:
 async def _circuit_note(capability: str, error: Exception) -> None:
     from vera_shared.llm.circuit import note_llm_failure
     try:
-        await note_llm_failure(capability, str(error))
+        # Причина — по коду и статусу ответа Брокера; текст остаётся запасным путём.
+        await note_llm_failure(capability, str(error), code=getattr(error, "code", None),
+                               status=getattr(error, "status", None))
     except Exception:  # noqa: BLE001 — учёт кулдауна не должен маскировать ошибку вызова
         log.debug("circuit note failed", exc_info=True)
 

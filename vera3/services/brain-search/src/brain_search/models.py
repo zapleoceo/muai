@@ -1,9 +1,11 @@
 """Формы запроса и ответа /search."""
 from __future__ import annotations
 
+from time import monotonic
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, PrivateAttr
+from vera_shared.search_client import SEARCH_DEADLINE_S
 
 
 class ConversationCtx(BaseModel):
@@ -44,6 +46,11 @@ class SearchQuery(BaseModel):
     #: запросу живого вызова (звонок SIM): полнотекст и ANN под потолком 2 с,
     #: превышение обедняет выдачу. По умолчанию выдача полная.
     budget: Literal["default", "live"] = "default"
+    #: Конец общего срока: отсчёт с разбора запроса, `model_copy` его сохраняет.
+    _ends_at: float = PrivateAttr(default_factory=lambda: monotonic() + SEARCH_DEADLINE_S)
+
+    def time_left(self) -> float:
+        return max(0.0, self._ends_at - monotonic())
 
 
 class SearchResult(BaseModel):

@@ -32,6 +32,26 @@ def test_classify_broker_error():
     assert classify_broker_error(None) == "other"
 
 
+def test_broker_code_decides_and_the_text_is_only_a_fallback():
+    """Причина — из кода ответа Брокера: текст ошибки он вправе переформулировать."""
+    assert classify_broker_error("job 9 failed: limit", "budget_exhausted") == "budget_cap"
+    # Неизвестный код ничего не решает — работает прежний разбор текста.
+    assert classify_broker_error("job 9 failed: daily budget cap reached", "internal_error") == "budget_cap"
+    assert classify_broker_error("job 9 failed: no provider available", None) == "no_provider"
+    assert classify_broker_error("job 9 failed: model said no", "internal_error") == "other"
+
+
+@pytest.mark.asyncio
+async def test_budget_code_opens_the_circuit_without_the_old_text(db):
+    import vera_shared.llm.circuit as circ
+    from vera_shared.llm.broker_errors import BrokerJobErrored
+
+    error = BrokerJobErrored(9, "лимит исчерпан", "budget_exhausted")
+    assert error.code == "budget_exhausted"
+    assert await note_llm_failure("chat:fast", str(error), code=error.code) == "budget_cap"
+    assert await circ.get_control("llm_cooldown:chat:fast", "")
+
+
 def test_next_utc_midnight():
     now = datetime(2026, 7, 16, 15, 30, tzinfo=timezone.utc)
     m = next_utc_midnight(now)

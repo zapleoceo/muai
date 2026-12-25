@@ -40,7 +40,7 @@ async def test_api_only_owner_can_edit_one_role_and_never_the_tool(sqlite_db):
         assert (await api.post(PATH, json={**update, "id": "dispatcher"})).status_code == 404
         item = (await api.post(PATH, json=update)).json()["item"]
         assert item["prompt"] == "Моя цель" and item["version"] == 1 and item["name"] == ROLES["pm"][0]
-        assert item["tools"] == [{"project": "vera", **await registry.get_agent("pm")}]
+        assert item["tools"] == [{"project": "vera", **await registry.get_agent("pm"), "code_rules": 1}]
         assert item["tools"][0]["version"] == 0 and item["tools"][0]["prompt"] != item["prompt"]
         assert (await api.post(PATH, json=update)).status_code == 409
         tool = await api.post("/console/api/agents/prompts", json={**update, "prompt": "Мой инструмент"})

@@ -7,12 +7,13 @@ from contextlib import aclosing
 
 import pytest
 from console_kit import client, console_app, console_token
+from dashboard import closed_sessions, closed_sessions_repo
 from dashboard.auth import OWNER_ID, read_signed, sign
-from dashboard.console import live, session, session_repo
+from dashboard.console import live, session
 from sqlalchemy import func, select
 from sqlalchemy.exc import OperationalError
 from vera_shared.db.engine import get_session
-from vera_shared.db.models_console import ConsoleRevokedSessionRow
+from vera_shared.db.models_console import ClosedSessionRow
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("sqlite_db")]
 API = "/console/api/overview"
@@ -58,6 +59,7 @@ async def test_a_copy_of_the_old_cookie_is_refused_everywhere_after_logout():
 async def test_revocation_survives_a_new_process():
     cookie = console_token()
     await logout(cookie)
+    closed_sessions.forget()
     async with signed_in(cookie) as c:
         assert (await c.get(API)).status_code == 401
 
@@ -103,8 +105,8 @@ def broken(monkeypatch) -> None:
     async def fail(*args, **kwargs):
         raise OperationalError("SELECT 1", {}, Exception("db down"))
 
-    monkeypatch.setattr(session_repo, "is_revoked", fail)
-    monkeypatch.setattr(session_repo, "revoke", fail)
+    monkeypatch.setattr(closed_sessions_repo, "find", fail)
+    monkeypatch.setattr(closed_sessions_repo, "revoke", fail)
 
 
 async def test_without_the_revocation_check_no_data_is_served(monkeypatch):
@@ -151,5 +153,5 @@ async def test_repeated_and_parallel_logout_of_one_sid_is_idempotent():
     await asyncio.gather(logout(cookie), logout(cookie), logout(cookie))
     await logout(cookie)
     async with get_session() as s:
-        rows = (await s.execute(select(func.count()).select_from(ConsoleRevokedSessionRow))).scalar()
+        rows = (await s.execute(select(func.count()).select_from(ClosedSessionRow))).scalar()
     assert rows == 1

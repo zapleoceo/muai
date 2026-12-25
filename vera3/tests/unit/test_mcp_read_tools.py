@@ -214,7 +214,7 @@ async def test_search_proxies_brain_search_and_trims(sqlite_db, monkeypatch):
 async def test_search_unavailable_becomes_error(sqlite_db):
     boom = AsyncMock(side_effect=SearchUnavailable(502, "brain-search unreachable"))
     with patch("vera_mcp.read_tools.search_brain", boom), \
-         pytest.raises(RuntimeError, match="unreachable"):
+         pytest.raises(RuntimeError, match="временно недоступен"):
         await r.search("x")
 
 

@@ -21,6 +21,11 @@ PATH = "/console/api/office/telemetry"
 NOW = datetime(2026, 12, 23, 12, 0)
 
 
+@pytest.fixture(autouse=True)
+def _no_snapshot():
+    office_telemetry.snapshots.clear()
+
+
 async def seed_telemetry(monkeypatch) -> None:
     monkeypatch.setattr(office_telemetry, "utc_naive_now", lambda: NOW)
     td = Task(

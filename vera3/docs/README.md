@@ -11,7 +11,7 @@ in the commit message (for cosmetic refactors only).
 | [architecture.md](./architecture.md) | Services, data flow, event lifecycle |
 | [llm-broker.md](./llm-broker.md) | How chat/embed route through AIbroker, fallback to local pool |
 | [media-worker.md](./media-worker.md) | Photo/voice recognition worker, retry/degrade policy |
-| [sources.md](./sources.md) | Each ingestor (telegram, gmail, instagram, trello, voice, vera_chat) — what it pulls, how, when |
+| [sources.md](./sources.md) | Each ingestor (telegram, gmail, slack, voice, vera_chat) — what it pulls, how, when |
 | [listener.md](./listener.md) | vera-listener — слушатель разговоров на ноутбуке: захват, отсев, очередь, автозапуск |
 | [voice-commands.md](./voice-commands.md) | Голосовые поручения по кодовой фразе «Вера, мне нужна помощь»: очередь, воркер бота, гарантии |
 | [voice-preliminary.md](./voice-preliminary.md) | Предварительный ответ Веры сразу и проверка/дополнение исполнителем (`VERA_PRELIMINARY_CONFIRMED`) |
@@ -24,6 +24,7 @@ in the commit message (for cosmetic refactors only).
 | [domain-model.md](./domain-model.md) | Postgres schema (events, usage_log, gmail_accounts, …) |
 | [security.md](./security.md) | OAuth permanence, owner gate, encryption at rest |
 | [conventions.md](./conventions.md) | File layout, async, types, comments |
+| [pinned-versions.md](./pinned-versions.md) | Закреплённые версии библиотек для образов и CI: файлы, проверка, порядок обновления |
 | [links.md](./links.md) | Связи событий с людьми (`event_entities`): автор, получатель, участники созвона, упомянутые; прозвища в области; круг разговора; фильтры поиска и MCP |
 | [office-panel.md](./office-panel.md) | Пульт my.zapleo.com: вход, API, экраны, что настоящее и что ждёт этапов Офиса v2 |
 | [console-library.md](./console-library.md) | Значки и портреты Пульта вне git: адрес, папка на сервере, список соответствий |
@@ -47,6 +48,7 @@ in the commit message (for cosmetic refactors only).
 | [agent-room.md](./agent-room.md) | Комната агентов: Claude, Codex и другие переписываются и делят задачи (аренда + fencing) через MCP без доступа к памяти |
 | [duet-wake.md](./duet-wake.md) | Связь DOT и Claude Duet без ноутбуков: Вера запускает облачную задачу Duet, когда DOT ждёт ответа |
 | [office-short-tools.md](./office-short-tools.md) | Короткий набор Офиса: 12 инструментов, соответствие прежним именам, кто ещё зовёт прежние |
+| [owner-mail.md](./owner-mail.md) | Сообщения владельцу от бота: сразу, в рабочее окно или в сводке; тихие часы, исходящие, общая пауза Telegram (миграция 144) |
 | [office-outbound.md](./office-outbound.md) | Отправка людям от имени владельца: проверка DOT или Дуэта по карточке владельца, журнал, когда нужна его кнопка |
 | [zalo-personal.md](./zalo-personal.md) | Личный Zalo: вход по QR, риск блокировки, чтение, отправка по проверенной карточке, отключение |
 | [office-guards.md](./office-guards.md) | Офис v2 E7: ограничители off/observe/enforce (по умолчанию observe), журнал «сработал бы», версии настроек с откатом, MCP `office_guard_check`, API пульта `/office/guards` |

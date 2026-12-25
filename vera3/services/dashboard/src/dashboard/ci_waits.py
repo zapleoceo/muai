@@ -12,7 +12,7 @@ from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.room import qa_source
 from vera_shared.room.ci_wait import CiCheck, CiVerdict
 from vera_shared.room.task_attention import attention_map
-from vera_shared.room.wait_link import awaited_ci
+from vera_shared.room.wait_link import awaited_checks
 
 from dashboard.console import office_qa_github as github
 from dashboard.pm_recovery import ready_for_event
@@ -30,10 +30,12 @@ async def _awaited(room: str, now: datetime) -> dict[CiCheck, list[str]]:
         rows = list(await db.scalars(select(Task).where(
             Task.room == room, Task.status.in_(("open", "in_progress")), Task.waiting_until > now,
             or_(Task.lease_until.is_(None), Task.lease_until <= now)).order_by(Task.task_id)))
+        checks = await awaited_checks(db, rows)
+        rows = [row for row in rows if row.task_id in checks]
         labels = await attention_map(db, rows, now)
         for row in rows:
-            check = await awaited_ci(db, row)
-            if check and await ready_for_event(db, row, labels[room, row.task_id], now):
+            check = checks[row.task_id]
+            if await ready_for_event(db, row, labels[room, row.task_id], now):
                 found.setdefault(check, []).append(row.task_id)
     return found
 

@@ -18,7 +18,12 @@ NON_IMAGE_FILES = {
     "vera3/README.md",
     "vera3/STATUS.md",
     "vera3/infra/deploy.sh",
+    "vera3/infra/deploy_cleanup.sh",
+    "vera3/infra/deploy_detached.sh",
     "vera3/infra/deploy_entrypoint.sh",
+    "vera3/infra/deploy_lock.sh",
+    "vera3/infra/deploy_rollback.sh",
+    "vera3/infra/deploy_verify.sh",
 }
 COMPOSE_ALIASES = {"dashboard": "finance"}
 BUILD_INPUTS = {"Dockerfile", ".dockerignore", "pyproject.toml", "package.json", "package-lock.json"}
@@ -75,6 +80,9 @@ def _selected_services(paths: list[str] | None, services: set[str]) -> set[str] 
             selected.add("dispatcher")
         if service == "dispatcher" and "dashboard" in services:
             # The Dashboard runs the same triage code while the service does not answer.
+            selected.add("dashboard")
+        if service == "brain-triage" and "dashboard" in services:
+            # The Dashboard shows the triage rules from this package.
             selected.add("dashboard")
     return selected
 

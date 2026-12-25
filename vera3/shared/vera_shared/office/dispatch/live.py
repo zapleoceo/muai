@@ -40,10 +40,12 @@ from vera_shared.office.dispatch.shadow import (
     PASS_INTERVAL_S,
     ROOM,
     decide_bounded,
+    pass_snapshot,
     shadow_pass,
 )
 from vera_shared.office.dispatch.shadow_repo import START_EPOCH
 from vera_shared.office.executors.broker_marks import unresolved
+from vera_shared.office.executors.broker_returns import without_brokers
 from vera_shared.office.ports.router import DEFAULT_TASK_TYPE, RouteContext, Router
 from vera_shared.room.task_events import record_event
 from vera_shared.room.task_store import _locked
@@ -76,8 +78,9 @@ async def live_pass(router: Router, *, room: str = ROOM) -> int:
                                                   projects=projects, limit=BATCH)
         again = await offers_repo.reopened(s, room, since=since, now=now, limit=BATCH)
     sent = 0
-    for task_id in dict.fromkeys([*due, *again]):
-        sent += await offer_due(router, room, task_id)
+    with pass_snapshot(router):  # реестр исполнителей — один раз на проход
+        for task_id in dict.fromkeys([*due, *again]):
+            sent += await offer_due(router, room, task_id)
     return sent
 
 
@@ -163,6 +166,8 @@ async def _send(room: str, task_id: str, epoch: int, round_no: int, start: datet
             ranked = tuple(e for e in ranked if e in brokers)
         if pending:
             ranked = await offers_repo.submitter_first(s, room, task_id, ranked)
+        else:
+            ranked = await without_brokers(s, row, ranked)
         if epoch in past.retry_epochs:  # повтор — только исполнителям брокера и по разу
             eligible = [e for e in ranked if e not in past.barred and e not in tried]
         else:
@@ -209,6 +214,8 @@ async def reopen_offer(s: AsyncSession, task: RoomTaskRow, now: datetime, *,
         brokers = await retry_repo.free_projects(s, ranked)
         ranked = await offers_repo.submitter_first(
             s, room, task_id, tuple(e for e in ranked if e in brokers and e not in tried))
+    else:
+        ranked = await without_brokers(s, task, ranked)
     target = await first_with_quota(s, (room, task_id), [one for one in ranked if one not in tried])
     if target is None or not await offers_repo.can_receive_offer(s, task, now, DISPATCHER_AGENT):
         return False

@@ -136,7 +136,7 @@ async def test_login_and_signed_out_pages(dashboard, chromium, width):
     await tab.looks_right(f"login-{width}", 200, response)
     response = await tab.page.goto(dashboard + "/api/tg_login?id=1&hash=0")
     await tab.looks_right(f"login-refused-{width}", 403, response)
-    await tab.page.get_by_role("link", name="вернуться").click()
+    await tab.page.get_by_role("button", name="Войти ещё раз").click()
     await tab.page.wait_for_url(dashboard + "/login")
     response = await tab.page.goto(dashboard + "/sources/slack/connect")
     await tab.page.get_by_role("link", name="Продолжить").wait_for()
@@ -208,48 +208,6 @@ async def test_telegram_code_and_password(dashboard, chromium, monkeypatch, widt
     await tab.looks_right(f"telegram-done-{width}")
     assert [slot.name for slot in await telegram_slots()] == ["Запасной"]
     await page.context.close()
-
-
-@widths
-async def test_instagram_login_and_code(dashboard, chromium, sqlite_db, monkeypatch, width):
-    import instagrapi
-    from instagrapi.exceptions import TwoFactorRequired
-
-    class Client:
-        user_id = None
-
-        def login(self, _user, _password, verification_code=""):
-            if verification_code == "000000":
-                return False
-            if not verification_code:
-                raise TwoFactorRequired("code")
-            self.user_id = 5
-            return True
-
-        def get_settings(self) -> dict:
-            return {}
-
-    monkeypatch.setattr(instagrapi, "Client", Client)
-    tab = await visit(chromium, dashboard, width)
-    page = tab.page
-    response = await page.goto(dashboard + "/sources/instagram/connect")
-    assert hops(response) == 1
-    await refused_empty(page, "Войти")
-    await tab.looks_right(f"instagram-{width}")
-    await page.get_by_label("Имя пользователя").fill("synthetic")
-    await page.get_by_label("Пароль").fill("synthetic")
-    await page.get_by_role("button", name="Войти").click()
-    await page.get_by_role("heading", name="код подтверждения").wait_for()
-    await refused_empty(page, "Подтвердить")
-    await page.get_by_label("Код подтверждения").fill("000000")
-    await page.get_by_role("button", name="Подтвердить").click()
-    await page.get_by_text("Instagram не подтвердил подключение").wait_for()
-    await tab.looks_right(f"instagram-code-{width}")
-    await page.get_by_label("Код подтверждения").fill("123456")
-    await page.get_by_role("button", name="Подтвердить").click()
-    await page.get_by_text("Instagram подключён").wait_for()
-    await tab.looks_right(f"instagram-done-{width}")
-    await disconnected(tab, "instagram", width)
 
 
 async def disconnected(tab: Visit, key: str, width: int) -> None:
@@ -401,6 +359,11 @@ async def test_file_upload_page_and_logout(dashboard, chromium, monkeypatch, wid
     await page.get_by_role("button", name="Передать").click()
     await page.get_by_text("Файл доступен исполнителю").wait_for()
     await tab.looks_right(f"files-sent-{width}")
+    await page.get_by_role("link", name="Выйти везде").click()
+    await page.get_by_role("heading", name="Выйти везде?").wait_for()
+    await tab.looks_right(f"logout-all-{width}")
+    await page.get_by_role("button", name="Выйти везде").wait_for()
+    await page.goto(dashboard + "/office/files")
     await page.get_by_role("button", name="Выйти").click()
     await page.wait_for_url(dashboard + "/login")
     assert COOKIE_NAME not in {c["name"] for c in await page.context.cookies()}

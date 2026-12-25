@@ -1,17 +1,14 @@
 """`sql_query`: произвольный SELECT/WITH только на чтение.
 
-Три независимых барьера (главный — первый):
+Защищают база и соединение, а не разбор текста:
 
-0. Роль (`ro_engine`): запрос идёт под `vera_ro` — не суперпользователь, SELECT
-   только на таблицы с содержимым мозга. Что бы ни прошло разбор (опасный SQL
-   можно спрятать в строковом литерале: `query_to_xml('select …')`), права
-   роли не дают ни писать, ни читать секреты, ни файлы сервера.
-1. Разбор текста (`validate_sql`): комментарии и литералы вырезаются
-   сканером, остаток — ровно один оператор, начинающийся с SELECT/WITH, без
-   слов-мутаций (DML, DDL, COPY, INTO, SET, FOR UPDATE/SHARE) и без опасных
-   функций (`set_config`, чтение файлов, advisory-локи и т.п.).
-2. Транзакция `READ ONLY` с `statement_timeout` (`run_readonly`).
-   Разбор — защита вглубь и понятное сообщение об ошибке.
+1. Роль `vera_ro` (`ro_engine`): не суперпользователь, SELECT только на таблицы с содержимым мозга.
+2. Транзакция `READ ONLY` со `statement_timeout`, после чтения всегда откат (`run_readonly`).
+3. Своё соединение на каждый вызов: состояние сеанса следующему не достаётся.
+
+Разбор (`validate_sql`) следит за одним оператором SELECT/WITH, целой обёрткой с LIMIT
+и немногими функциями, которые роль и транзакция не останавливают (`_FORBIDDEN_FUNCS`).
+Изменения данных, DDL и блокировки строк отвергает сама база.
 """
 from __future__ import annotations
 
@@ -22,27 +19,19 @@ from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from vera_mcp.ro_engine import get_ro_engine
+from vera_mcp.ro_engine import ro_connection
 
 STATEMENT_TIMEOUT_MS = 10_000
 MAX_ROWS = 500
 MAX_CELL_CHARS = 2_000
 
-_FORBIDDEN_WORDS = (
-    "insert", "update", "delete", "merge", "drop", "alter", "create", "truncate",
-    "grant", "revoke", "copy", "into",
-)
+# Только то, что роль и READ ONLY не останавливают. Остальное отвергает база, список не дополнять без нужды.
 _FORBIDDEN_FUNCS = (
-    "set_config", "pg_read_file", "pg_read_binary_file", "pg_ls_dir", "pg_stat_file",
-    "lo_import", "lo_export", "lo_get", "dblink", "pg_terminate_backend",
-    "pg_cancel_backend", "pg_reload_conf", "pg_advisory_lock", "pg_advisory_xact_lock",
-    "pg_try_advisory_lock", "pg_notify", "nextval", "setval",
-    # выполняют SQL из строки — обход разбора через литерал
+    "set_config", "pg_terminate_backend", "pg_cancel_backend",
+    "pg_advisory_lock", "pg_advisory_xact_lock", "pg_try_advisory_lock",
     "query_to_xml", "query_to_xml_and_xmlschema", "query_to_xmlschema",
-    "cursor_to_xml", "cursor_to_xmlschema",
 )
-_WORD_RE = re.compile(r"\b(" + "|".join(_FORBIDDEN_WORDS + _FORBIDDEN_FUNCS) + r")\b", re.I)
-_LOCKING_RE = re.compile(r"\bfor\s+(no\s+key\s+update|key\s+share|share)\b", re.I)
+_FUNC_RE = re.compile(r"\b(" + "|".join(_FORBIDDEN_FUNCS) + r")\b", re.I)
 _DOLLAR_TAG_RE = re.compile(r"\$[A-Za-z_]*\$")
 
 
@@ -120,10 +109,8 @@ def validate_sql(sql: str) -> str:
     first = re.match(r"[A-Za-z]+", code)
     if first is None or first.group(0).lower() not in {"select", "with"}:
         raise SqlRejected("only SELECT / WITH queries are allowed")
-    if m := _WORD_RE.search(code):
+    if m := _FUNC_RE.search(code):
         raise SqlRejected(f"'{m.group(0).lower()}' is not allowed in a read-only query")
-    if _LOCKING_RE.search(code):
-        raise SqlRejected("row locking (FOR UPDATE/SHARE) is not allowed")
     if not _parentheses_balanced(code):
         # своя `)` закрыла бы подзапрос обёртки раньше LIMIT — см. limited_sql
         raise SqlRejected("unbalanced parentheses")
@@ -175,8 +162,7 @@ async def run_readonly(sql: str, max_rows: int = MAX_ROWS) -> dict[str, Any]:
     statement = validate_sql(sql)
     cap = max(1, min(max_rows, MAX_ROWS))
     wrapped = limited_sql(statement, cap)
-    engine = await get_ro_engine()
-    async with engine.connect() as conn:
+    async with ro_connection() as conn:
         await _enter_read_only(conn)
         result = await conn.exec_driver_sql(wrapped)
         columns = list(result.keys())

@@ -1,7 +1,7 @@
 """Формы одного имени (Дмитрий = Дима = Дим = Dmitry = Dmytro) — данные и чистая функция.
 
 Одиночное имя в тексте («Дима написал…») указывает на человека только внутри круга
-разговора, а круг называет его любой формой: в графе «Dima Zaporozhets Dmytro», в
+разговора, а круг называет его любой формой: в графе «Dima Testov Dmytro», в
 чате «Дим». Группа задаёт, какие слова считать одним именем; слова сравниваются по
 `dupe_keys.word_key` (транслит и падежи уже сняты).
 """
@@ -53,3 +53,9 @@ for _gid, _group in enumerate(_GROUPS):
 def name_group(key: str) -> int | None:
     """Группа имени по ключу слова (`word_key`); None — слово не из таблицы."""
     return _FORM_TO_GROUP.get(key)
+
+
+def group_forms(key: str) -> frozenset[str]:
+    """Все формы того же имени по ключу слова; слово не из таблицы форм не имеет."""
+    group = name_group(key)
+    return frozenset() if group is None else frozenset(map(word_key, _GROUPS[group].split()))

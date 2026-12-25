@@ -15,10 +15,10 @@ import hmac
 import os
 import secrets
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 
 from cryptography.fernet import InvalidToken
-from sqlalchemy import select, update
+from sqlalchemy import ColumnElement, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -26,12 +26,17 @@ from vera_shared import crypto
 from vera_shared.db.duet_grants import family_may_send
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_duet_pending import DuetPendingSend
+from vera_shared.owner_mail.policy import Topic, opens_at
 from vera_shared.timeutil import utc_naive_now
+from vera_shared.voice_help.send_policy import CLAIM_TIMEOUT, MAX_RESULT_AGE
 
 TTL = timedelta(minutes=10)
 # A coordinator checks on his next round, not on a phone: the wait is longer than the owner's.
 CHECK_TTL = timedelta(hours=24)
 CHECKING = "checking"
+# `notice_message_id` before the preview has a receipt: minus the claim time in seconds, then this after the repeat.
+SHOWN_AGAIN = -1
+REPEAT_AFTER = timedelta(seconds=60)
 # Messages to the owner himself, see duet_own.
 OWN_QUEUED, OWN_SENDING = "own_queued", "own_sending"
 # Hub and button sends, then the statuses of direct sends (duet_direct).
@@ -59,6 +64,7 @@ class Pending:
     notice_message_id: int | None
     message_id: int | None
     created_at: datetime | None = None
+    decided_at: datetime | None = None
 
 
 def _key() -> str:
@@ -80,7 +86,7 @@ def _open(stored: str | None) -> str | None:
 def _snapshot(row: DuetPendingSend) -> Pending:
     return Pending(row.id, row.client_id, row.grant_family, row.chat_id, row.chat_title,
                    row.reply_to, _open(row.text), row.payload_hash, row.status, row.expires_at,
-                   row.notice_message_id, row.message_id, row.created_at)
+                   row.notice_message_id, row.message_id, row.created_at, row.decided_at)
 
 
 def payload_hash(chat_id: int, reply_to: int | None, text: str) -> str:
@@ -117,7 +123,8 @@ async def create(client_id: str, grant_family: str, chat_id: int, chat_title: st
                           text=crypto.encrypt(text, secret=_key()),
                           payload_hash=payload_hash(chat_id, reply_to, text),
                           status=status, created_at=now,
-                          expires_at=now + (TTL if status == "pending" else CHECK_TTL))
+                          # The owner's minutes run from the time he can see the preview, not at night.
+                          expires_at=opens_at(Topic.APPROVAL, now) + TTL if status == "pending" else now + CHECK_TTL)
     try:
         async with get_session() as db:
             db.add(row)
@@ -165,12 +172,58 @@ async def expire_overdue() -> list[Pending]:
 
 
 async def unannounced() -> list[Pending]:
+    """Previews to show: never sent, or sent a minute ago without a receipt (one repeat)."""
+    now, notice = utc_naive_now(), DuetPendingSend.notice_message_id
     async with get_session() as db:
         rows = (await db.scalars(select(DuetPendingSend).where(
-            DuetPendingSend.status == "pending", DuetPendingSend.notice_message_id.is_(None),
-            DuetPendingSend.expires_at > utc_naive_now()).order_by(
+            DuetPendingSend.status == "pending", DuetPendingSend.expires_at > now,
+            or_(notice.is_(None), notice.between(_claimed_at(now - REPEAT_AFTER), SHOWN_AGAIN - 1))).order_by(
             DuetPendingSend.created_at))).all()
         return [_snapshot(r) for r in rows]
+
+
+async def take_preview(item: Pending) -> bool:
+    """Claim the preview before sending, once: a repeated pass must not show it every few seconds."""
+    notice = DuetPendingSend.notice_message_id
+    if item.notice_message_id is None:
+        return await _mark(item, notice.is_(None), _claimed_at(utc_naive_now()))
+    return await _mark(item, notice == item.notice_message_id, SHOWN_AGAIN)
+
+
+async def untake_preview(item: Pending) -> bool:
+    """Telegram refused it, nothing was shown: `item` is the snapshot from before the claim."""
+    notice = DuetPendingSend.notice_message_id
+    mine = notice < SHOWN_AGAIN if item.notice_message_id is None else notice == SHOWN_AGAIN
+    return await _mark(item, mine, item.notice_message_id)
+
+
+async def stuck(status: str, now: datetime) -> list[Pending]:
+    """Messages to the owner that a stopped bot had taken and never settled, at most a day old."""
+    taken = DuetPendingSend.decided_at
+    async with get_session() as db:
+        rows = await db.scalars(select(DuetPendingSend).where(
+            DuetPendingSend.status == status, taken <= now - CLAIM_TIMEOUT, taken > now - MAX_RESULT_AGE))
+        return [_snapshot(row) for row in rows]
+
+
+async def requeue(item: Pending, status: str) -> bool:
+    """Back to the queue, once: the mark makes the next attempt a repeat."""
+    async with get_session() as db:
+        done = await db.execute(update(DuetPendingSend).where(
+            DuetPendingSend.id == item.id, DuetPendingSend.status == item.status,
+            DuetPendingSend.notice_message_id.is_(None)).values(status=status, notice_message_id=SHOWN_AGAIN))
+        return done.rowcount == 1
+
+
+def _claimed_at(at: datetime) -> int:
+    return -int(at.replace(tzinfo=UTC).timestamp())
+
+
+async def _mark(item: Pending, held: ColumnElement[bool], to: int | None) -> bool:
+    async with get_session() as db:
+        done = await db.execute(update(DuetPendingSend).where(
+            DuetPendingSend.id == item.id, DuetPendingSend.status == "pending", held).values(notice_message_id=to))
+        return done.rowcount == 1
 
 
 async def announced(pending_id: str, notice_message_id: int) -> None:
@@ -192,7 +245,8 @@ async def decide(pending_id: str, notice_message_id: int, approve: bool) -> str:
     """One owner decision on the preview message: "approved", "cancelled", "revoked" or "stale"."""
     async with get_session() as db:
         row = await db.get(DuetPendingSend, pending_id)
-        if (row is None or row.status != "pending" or row.notice_message_id != notice_message_id
+        if (row is None or row.status != "pending"
+                or (row.notice_message_id != notice_message_id and (row.notice_message_id or 0) >= 0)
                 or row.expires_at <= utc_naive_now()):
             return "stale"
         if approve and not await family_may_send(db, row.grant_family):

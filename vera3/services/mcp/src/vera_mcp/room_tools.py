@@ -31,7 +31,7 @@ from vera_shared.room.office_room_attestation import (
 from vera_shared.room.office_room_attestation import reserved_room_permit
 from vera_shared.room.office_room_permit import stage_room_permit
 from vera_shared.room.passport_poll import request_due
-from vera_shared.room.personal import private_recipient
+from vera_shared.room.personal import addressee, private_recipient
 
 from vera_mcp import duet_wake, office_rules, room_push, room_wake
 from vera_mcp.auth import client_of
@@ -88,7 +88,7 @@ async def room_post(
     This records a private permit and returns only its state, not a Room post
     or a Telegram receipt. See office-closure-notices.md for the schema.
     """
-    me = client_of(ctx)
+    me, to = client_of(ctx), addressee(to)  # before the checks below: each of them compares the recipient
     if status == "request" and (refused := await registration_gate(me, instance)):
         return refused
     hint = await onboarding(me, instance)
@@ -189,7 +189,7 @@ async def room_inbox(
                 "ОТК проверяет логику изменений и возвращает заключение для текущего SHA. "
                 "После qa_passed выпускайте и закрывайте задачу по обычным правилам проекта. "
                 "Если PR уже слит в master, повторно не сливайте и не выкладывайте: проверьте прод и закройте карточку. "
-                "Если работа выполнена без изменения кода, попросите DOT или Duet подтвердить это "
+                "Если работа выполнена без изменения кода, попросите другого агента подтвердить это "
                 "через room_task_qa_no_code (no_code=true — это не проверка кода)."
             )} if qa else {}),
             "messages": viewed,

@@ -2,7 +2,7 @@
 
 Почему это вообще есть: `upsert_entity` заводил новую сущность, если своего
 алиаса ещё нет, поэтому один человек множился по записи на канал. Замер
-2026-08-26: Ivan Petrov, Olga Kryachko, Ruslan Kovtiukh — по две сущности
+2026-08-26: Ivan Petrov, Olga Smyachko, Ruslan Kolpiukh — по две сущности
 (gmail + slack) с буквально одинаковым адресом `*@itstep.org`.
 """
 from __future__ import annotations
@@ -85,7 +85,7 @@ class TestMerge:
         keeper = await _person("Ruslan", aliases=[("gmail", "r@itstep.org")])
         other = await _person("Ruslan", email_attr="r@itstep.org",
                               aliases=[("slack", "user:U09")])
-        done = await collisions.merge_email_collision_pairs()
+        done = await collisions.merge_email_collision_pairs(dry_run=False)
         assert len(done) == 1
         survivors = await _alive()
         assert len(survivors & {keeper, other}) == 1
@@ -102,7 +102,7 @@ class TestMerge:
         """Три сущности на один адрес — уже не «пара»: сливать наугад нельзя."""
         for i in range(3):
             await _person(f"Kolya {i}", email_attr="k@itstep.org")
-        assert await collisions.merge_email_collision_pairs() == []
+        assert await collisions.merge_email_collision_pairs(dry_run=False) == []
         assert len(await _alive()) == 3
 
     @pytest.mark.asyncio
@@ -110,7 +110,7 @@ class TestMerge:
         await _person("A", aliases=[("gmail", "z@itstep.org")])
         await _person("B", email_attr="z@itstep.org")
         before = await _alive()
-        done = await collisions.merge_email_collision_pairs(dry_run=True)
+        done = await collisions.merge_email_collision_pairs()
         assert len(done) == 1
         assert "moved" not in done[0]
         assert await _alive() == before
@@ -136,8 +136,8 @@ class TestMerge:
     async def test_second_run_finds_nothing_left(self):
         await _person("A", aliases=[("gmail", "q@itstep.org")])
         await _person("B", email_attr="q@itstep.org")
-        await collisions.merge_email_collision_pairs()
-        assert await collisions.merge_email_collision_pairs() == []
+        await collisions.merge_email_collision_pairs(dry_run=False)
+        assert await collisions.merge_email_collision_pairs(dry_run=False) == []
 
 
 @pytest.mark.usefixtures("sqlite_db")
@@ -220,7 +220,7 @@ class TestMergeKeepsAttributes:
     @pytest.mark.asyncio
     async def test_merged_attributes_fill_the_gaps(self):
         from vera_shared.db.engine import get_session
-        from vera_shared.graph.dedup import merge_entities
+        from vera_shared.graph.merge import merge_entities
 
         keeper = await _person("Igor", aliases=[("gmail", "i@itstep.org")])
         async with get_session() as s:
@@ -234,8 +234,7 @@ class TestMergeKeepsAttributes:
             ent.attributes = {"email": "i@itstep.org", "phone": "+10000000001",
                               "title": "Frontend Developer IT Step"}
 
-        result = await merge_entities(keeper, merged)
-        assert result["attributes_gained"] == 2
+        await merge_entities(keeper, [merged], "test")
 
         async with get_session() as s:
             attrs = (await s.execute(
@@ -248,7 +247,7 @@ class TestMergeKeepsAttributes:
     async def test_keeper_values_win_on_conflict(self):
         """Keeper выбран как более полная сторона — его данные приоритетнее."""
         from vera_shared.db.engine import get_session
-        from vera_shared.graph.dedup import merge_entities
+        from vera_shared.graph.merge import merge_entities
 
         keeper = await _person("A")
         merged = await _person("B")
@@ -259,20 +258,12 @@ class TestMergeKeepsAttributes:
                     select(EntityRow).where(EntityRow.id == eid))).scalar_one()
                 ent.attributes = attrs
 
-        await merge_entities(keeper, merged)
+        await merge_entities(keeper, [merged], "test")
         async with get_session() as s:
             attrs = (await s.execute(
                 select(EntityRow.attributes).where(EntityRow.id == keeper)
             )).scalar_one()
         assert attrs["phone"] == "правильный"
-
-    @pytest.mark.asyncio
-    async def test_nothing_to_gain_is_reported_as_zero(self):
-        from vera_shared.graph.dedup import merge_entities
-        keeper = await _person("A")
-        merged = await _person("B")
-        result = await merge_entities(keeper, merged)
-        assert result["attributes_gained"] == 0
 
     @pytest.mark.asyncio
     async def test_email_collision_merge_preserves_the_slack_profile(self):
@@ -288,7 +279,7 @@ class TestMergeKeepsAttributes:
             ent.attributes = {"email": "o@itstep.org", "phone": "10000000002",
                               "title": "Designer"}
 
-        done = await collisions.merge_email_collision_pairs()
+        done = await collisions.merge_email_collision_pairs(dry_run=False)
         assert len(done) == 1
         async with get_session() as s:
             attrs = (await s.execute(

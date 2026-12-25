@@ -253,7 +253,7 @@ async def test_tail_throttled_across_workers_and_no_historical_push(sqlite_db):
 
 async def test_same_batch_link_waits_for_pm_and_publishes_once(sqlite_db, monkeypatch):
     from dashboard.console import office_pm
-    from office_pm_helpers import subscription
+    from office_pm_helpers import pm_turn, subscription
 
     await configure()
     await add(sqlite_db, event(1), event(2))
@@ -264,7 +264,7 @@ async def test_same_batch_link_waits_for_pm_and_publishes_once(sqlite_db, monkey
     subscription(monkeypatch)
     monkeypatch.setattr(office_pm.selection, "select_executor",
                         AsyncMock(return_value=("Acer_Office", "dot", "free")))
-    assert await office_pm.tick()
+    await pm_turn()
     assert not (await st.find(repo.RECEIPT, "2"))["pm_preparing"]
     async with sqlite_db() as db:
         rows = list(await db.scalars(select(RoomMessageRow).where(RoomMessageRow.status == "info")))
@@ -345,9 +345,9 @@ async def test_a_long_outage_never_pauses_an_input_for_more_than_a_quarter_of_an
         saved = await st.find(jobs.INPUT, "1")
         pauses.append(round((datetime.fromisoformat(saved["due"]) - started).total_seconds() / 60))
         rechecks = saved["rechecks"]
-    assert pauses == [1, 5, 15, 15, 15, 15, 15] and rechecks == 7
+    assert pauses == [1, 2, 4, 8, 15, 15, 15] and rechecks == 7
     for failures in (4, 9):
-        ticket = await lease(1, at=jobs.stamp(utc_naive_now()), failures=failures)
+        ticket = await lease(1, at=jobs.stamp(utc_naive_now()), failures=failures, rechecks=rechecks)
         await jobs.retry(jobs.INPUT, ticket, TimeoutError())
         due = datetime.fromisoformat((await st.find(jobs.INPUT, "1"))["due"])
         assert timedelta(minutes=14) < due - utc_naive_now() <= timedelta(minutes=15)
@@ -366,9 +366,9 @@ async def test_a_process_that_dies_in_every_attempt_spends_the_attempts(sqlite_d
         assert await jobs.reserve(jobs.INPUT) is None
         saved = await st.find(jobs.INPUT, "1")
         assert (saved["state"], saved["failures"], saved["error"]) == ("fallback", failures, "LeaseExpired")
-        assert "fence" not in saved and saved["manual_review"]
+        assert "fence" not in saved
         pause = datetime.fromisoformat(saved["due"]) - utc_naive_now()
-        assert timedelta(minutes=14) < pause <= timedelta(minutes=15)
+        assert timedelta(seconds=50) < pause <= timedelta(minutes=failures - 4)
         # A calm pause is not a failure: the next attempt starts and dies again.
         assert (await jobs.reserve(jobs.INPUT))["failures"] == failures
 

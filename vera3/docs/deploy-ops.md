@@ -45,16 +45,20 @@ edits under `vera3/docs/` skip this workflow on pushes and pull requests.
    more jobs.
 3b. **`test` job** — combines the shards' coverage data and feeds it to:
    - **per-package coverage floors** (`scripts/check_coverage.py`);
-   - **Diff-cover** — every new/changed line in `vera_shared`, `gateway`,
-     `media_worker`, `brain_search`, `mcp`, `mcp-hub`, `dispatcher` must be
-     ≥75% covered (`coverage xml --include`). Caught: "added a function
-     without a test";
+   - **Diff-cover** (`scripts/ci_gate_diffcover.sh`) — new/changed lines must
+     be covered: ≥75% over `vera_shared`, `gateway`, `media_worker`,
+     `brain_search`, `mcp`, `mcp-hub`, `dispatcher`; ≥60% over `dashboard`,
+     `bot-telegram`, `brain-triage`, `ingestor-gmail`, `ingestor-slack`,
+     `ingestor-telegram`. Postgres-only lines count (all shards run Postgres);
+     lines run only by `console-e2e` browser tests do not. Caught: "added a
+     function without a test";
    - informational (`continue-on-error`): whole-tree `ruff`.
 3a. **`typecheck` job** — informational `mypy shared/vera_shared`
    (`continue-on-error`, not in `deploy`'s `needs`).
 3c. **`console-e2e` jobs** — browser tests in Chromium, three shards the same way,
    one process each: under xdist a shard once ran past its 20 minute limit
-   (23.12.2026).
+   (23.12.2026). The job takes every `tests/unit/test_*.py` that mentions the
+   `chromium` fixture, whatever the file is called.
    The docs, quality and typecheck jobs start together. Both test matrices
    begin after docs and quality pass.
 4. **`image-plan` and `build` jobs** — on pull requests only, the exact
@@ -92,8 +96,8 @@ Production releases run one at a time, so ready pull requests ship together.
    without an answer the pull request is left out. The script never writes to `master`. `TRAIN_DRY_RUN=1`
    only shows the result. Before pushing it runs `preflight.sh --quick` on the whole batch and
    stops on a failure: the docs name check compares the whole batch, so a pull request that
-   passed alone can fail in it. New migrations are listed in two groups: to apply before the merge, and those marked
-   `-- deferred-until:`, which must wait until after it. A pull request also needs a GitHub review
+   passed alone can fail in it. New migrations are listed in two groups: those the deploy applies itself, and those marked
+   `-- deferred-until:`, which it skips until that date. A migration with a dangerous command and no mark stops the script: the deploy would refuse it. A pull request also needs a GitHub review
    of exactly that SHA from the owner or a collaborator with the separate
    line `VERDICT: PASS`. A quote or the words "CODE PASS" inside a sentence are not a verdict. `VERDICT: BLOCK`, requested
    changes, or the word BLOCK in a review without a verdict line keep it out until a later `VERDICT: PASS` on the same SHA.
@@ -102,10 +106,10 @@ Production releases run one at a time, so ready pull requests ship together.
    read them before the merge, and once more on the batch itself, because a review can say BLOCK
    without any status check.
 2. The batch passes the full CI once, with every affected image.
-3. The deploy applies no migrations. The script lists the new ones in the pull request:
-   apply each on the server with `scripts/apply_migration.sh` **before** the merge, after
-   checking that the running code works with it. A migration that breaks the running code
-   does not go into a batch.
+3. The deploy applies the new migrations itself, after the build and before the new containers
+   start ([rules](#миграции-учёт-и-дрейф)). The old code keeps running on the new schema for a
+   while, and stays on it after a rollback, so a migration that breaks the running code does not
+   go into a batch.
 4. Merge it with a merge commit (`gh pr merge <number> --merge --match-head-commit <SHA>`),
    not with squash. GitHub then marks the included pull requests as merged.
 5. On `master` the `docs` job runs `ci_reuse_tests.py`. `tested_head` requires a merge
@@ -121,7 +125,8 @@ Production releases run one at a time, so ready pull requests ship together.
 
 If `master` moved while the batch was tested, the full tests run after the merge.
 If the batch fails, build a new one without the pull request that broke it. To roll
-back, revert the merge commit (`git revert -m 1 <SHA>`) through a pull request.
+back production, see [rollback](#откат-одна-команда), then revert the merge commit
+(`git revert -m 1 <SHA>`) through a pull request.
 
 **A job hit its time limit.** Every job has its own `timeout-minutes` in
 `deploy.yml` (`docs` 3, `quality` 10, `test-shard` 25, `test` 10,
@@ -181,11 +186,35 @@ The wrapper does:
 
 `deploy.sh` делает:
 
-1. `rsync vera3/ → /var/www/vera3/` preserving `.env`, sessions, pycache.
-2. Сборку образов затронутых сервисов, затем `docker compose up -d --remove-orphans`
-   в `/var/www/vera3/infra`. Если база не подтверждена, Compose собирает все
+1. Снимок: образы работающих контейнеров получают тег `rollback-<коммит>`.
+   Затем проверку места: меньше 9 ГБ (`MIN_FREE_GB`) — сначала уборка, не помогла — остановка.
+2. `rsync vera3/ → /var/www/vera3/` preserving `.env`, sessions, pycache.
+3. Сборку образов затронутых сервисов. Если база не подтверждена, Compose собирает все
    включённые сервисы.
-3. **Проверку каждого сервиса** (см. ниже), иначе выход 12.
+4. **Миграции**: `scripts/apply_pending_migrations.sh` снимает и проверяет
+   [копию базы](#копия-перед-миграциями), затем накатывает всё, чего нет в учёте. Нечего катить — нет и копии.
+5. `docker compose up -d --remove-orphans` в `/var/www/vera3/infra`.
+6. **Проверку каждого сервиса** и учёта миграций (см. ниже).
+
+Сбой на шагах 2–4 останавливает выкладку до подмены контейнеров: код **22**, старая версия
+работает, дерево и теги образов возвращены к ней. Сбой на шагах 5–6 возвращает весь стек на
+прошлые образы: код **12**. Код **21** — вернуть не удалось, нужен человек. Код **23** — работу
+прервали посередине: проверьте стек (`--verify-only`), вернуть прошлую версию — `rollback_release.sh`.
+
+**Обрыв связи выкладку не отменяет.** Работа пишет в закрытый журнал на сервере,
+`/var/log/vera3-deploy/deploy-<время>.log`, а клиент видит его копию (`run_detached`). Клиент пропал —
+проверка и автовозврат всё равно дойдут до конца, итог в журнале. CI с живой связью получает тот же
+код выхода. Туда же, с правами 600, идут ответы psql и лог шлюза: журнал GitHub Actions открыт, а
+в них бывают строки таблиц. Наружу печатаются только имя, код ошибки и путь к файлу. Журналы старше
+30 дней (`DEPLOY_LOG_KEEP_DAYS`) убирает сама выкладка, только свои, по имени.
+
+**Сроки.** У job в CI 25 минут, у работы на сервере общий срок 40 (`DEPLOY_DEADLINE_S`): по нему
+снимаются все её процессы, и зависший docker не держит замок вечно. Копии базы отведено 10 минут
+(`PRE_MIGRATION_TIMEOUT_S`), иначе код 22. Запрос, который psql уже отдал серверу, базой может
+доработаться и после снятия: перед повтором посмотрите `pg_stat_activity`.
+
+Логика разложена по файлам: `deploy.sh` (порядок шагов), `deploy_detached.sh`, `deploy_verify.sh`,
+`deploy_rollback.sh`, `deploy_cleanup.sh`. Обёртку на сервере для этого менять не нужно.
 
 Только проверка, без деплоя: `bash /var/www/vera3/infra/deploy.sh --verify-only`.
 
@@ -206,7 +235,8 @@ The wrapper does:
 3. образ контейнера совпадает с текущим id своей ссылки — то есть сборка не
    осталась «в столе», пока контейнер доживает на старом слое;
 4. объявленный healthcheck не в состоянии `unhealthy`;
-5. шлюз отвечает на `/healthz` (как и раньше).
+5. шлюз отвечает на `/healthz` (как и раньше);
+6. в базе накатаны все миграции этого коммита.
 
 Ссылка на образ берётся из самого контейнера (`.Config.Image`), а НЕ из вывода
 `docker compose ps`. Это не придирка: `ps` печатает ссылку, только пока она
@@ -224,6 +254,36 @@ sha контейнера, и сравнение sha с самим собой в�
 04.10.2026 идущий бэкфилл связей забраковал выкладку кодом 12 при полностью свежих
 сервисах. `deploy.sh` можно `source`-ить в тестах: `main` запускается только при
 прямом вызове (`test_deploy_verify_containers.py`).
+
+### Откат: одна команда
+
+```bash
+ssh hetzner-root bash /var/www/muai-checkout/vera3/scripts/rollback_release.sh
+```
+
+Возвращает предыдущую здоровую версию: её дерево, её образы (без сборки), затем та же проверка,
+что после выкладки. Идёт под замком выкладки. Коды: 0 — откачено, 12 — проверка не прошла,
+15 — идёт выкладка, 19 — сохранённых образов нет, 20 — здоровая версия уже работает, ничего не
+изменено.
+
+- Цель — `refs/vera3/previous`. После сорванной выкладки (есть флаг `vera3-deploy-dirty`) цель —
+  `refs/vera3/deployed`, последняя здоровая. Обычно её уже поднял автовозврат, тогда ответ — код 20.
+  Уйти ещё на версию раньше: та же команда с `--previous`. Прерванный откат можно запустить ещё раз.
+- Хранится **одна** предыдущая версия: диск мал. Второй откат подряд ответит кодом 19.
+- После отката `refs/vera3/deployed` указывает на возвращённый коммит, поэтому обёртка примет
+  следующий релиз из `master`. `HEAD` чекаута остаётся на отменённом коммите: что работает,
+  показывает `git rev-parse refs/vera3/deployed`.
+- Отменённый код остаётся в `master`. Следующая выкладка вернёт и его: сначала исправьте или
+  отмените коммит.
+- **Миграции назад не катятся**, ни командой, ни автоматически. Отсюда правило «сначала
+  расширить, потом сузить»: миграция обязана оставить рабочей предыдущую версию кода. Новую
+  колонку, таблицу, индекс добавляет релиз, который их вводит. Удаление, переименование,
+  `NOT NULL` и сужение типа — отдельный следующий релиз, когда предыдущая версия старое уже
+  не читает и не пишет.
+- После отката учёт новее кода. Проверка пишет `ВНИМАНИЕ`, монитор сообщит о расхождении; это
+  не ошибка и проходит со следующей выкладкой. Истёкший `deferred-until` откат тоже не проваливает.
+- Первая выкладка с этим механизмом снимок сделает, а ссылка `previous` появится после её
+  успеха. Нет подтверждённой прошлой версии — выкладка идёт без снимка и пишет об этом.
 
 ### Деплой и запросы к `/mcp` на лету (graceful shutdown)
 
@@ -290,6 +350,9 @@ up` упал на конфликте имени контейнера (`vera3-bra
   15. Смешивать нельзя: «занято» безопасно пропустить, а «замок сломан» — это
   поломка инфраструктуры, и если научить CI глотать 15 вместе с 17, деплои
   однажды прекратятся вообще без единого алерта.
+
+Тот же замок берут `apply_migration.sh`, `apply_pending_migrations.sh` и `pre_migration_backup.sh`, если
+их запустили руками: занят — код 15. Выкладка, пока идёт долгий ручной накат, ответит 15 сама.
 
 **Замок берёт ОБЁРТКА, а не `deploy.sh`** — и это принципиально, нашло ревью.
 Обёртка мутирует ОБЩИЙ чекаут (`git fetch` + `reset --hard`), из которого
@@ -450,7 +513,10 @@ Stored in GH Secrets as `HETZNER_SSH_KEY_VERA3`. The old (full-root)
 deployed tree**, so a repo edit reaches the live monitor with the next deploy.
 Until 2026-08-28 cron ran a hand-installed copy at `/usr/local/bin/vera3-monitor`
 that the deploy never touched — the versioned file was decorative and nothing
-said so. Do not reintroduce that copy.
+said so. Do not reintroduce that copy. The script sources its sibling
+`vera3-monitor-notify.sh` (delivery and routing), deployed by the same rsync.
+Who receives which alert key, night hours and the Office fallback are described
+in [monitor-notifications.md](monitor-notifications.md).
 
 Checks 12 dimensions:
 
@@ -523,8 +589,7 @@ i.e. always after the fact.
 
 Every service now carries `mem_limit`. Two things to keep straight:
 
-- It is a **ceiling, not a reservation**. The sum (4.8 GiB, or 4.6 without
-  the profile-disabled `ingestor-instagram`) deliberately exceeds physical
+- It is a **ceiling, not a reservation**. The sum (4.6 GiB) deliberately exceeds physical
   RAM. The point is to kill a *runaway* container instead of a random
   neighbour; slow collective growth is still the host's problem, which is
   what dimensions 4b/4c are for.
@@ -572,7 +637,7 @@ compose, нет `jq`) — это тревога, а не тишина: пром�
 
 Что этой проверкой ПОКА не покрыто — чтобы не выглядело закрытым:
 
-* Сервисы за `profiles:` (сейчас только `ingestor-instagram`) в вывод
+* Сервисы за `profiles:` в вывод
   `docker compose config` не попадают и потому не охраняются — это и нужно.
   Проверено на compose `2.40.3`; поведение профилей между версиями менялось,
   так что при апгрейде стоит перепроверить, что выключенный сервис не
@@ -921,7 +986,8 @@ Server `.env` at `/var/www/vera3/infra/.env` (mode 600):
 | Var | Purpose |
 |---|---|
 | `POSTGRES_PASSWORD` | postgres root; обязателен: compose пишет `${POSTGRES_PASSWORD:?...}`, дефолта `vera` больше нет, без него `docker compose` не стартует |
-| `TOKEN_SECRET` | Fernet for Gmail refresh tokens & session cookies (no `tokens` table) |
+| `TOKEN_SECRET` | signature of session cookies; also Fernet for saved tokens until `TOKEN_STORAGE_KEY` is set (no `tokens` table) |
+| `TOKEN_STORAGE_KEY` / `TOKEN_STORAGE_KEY_READ` | separate key of saved tokens, `<version>:<secret>`; empty = `TOKEN_SECRET`. Enable only in the order of [security.md](security.md#encryption-key-rotation) |
 | `INTERNAL_SECRET` | `X-Internal-Secret` для gateway, brain-search и tools-сервера юзербота; обязан быть у каждого, кто их зовёт, в том числе у дашборда (без него «Спросить Веру» отвечала 502, 03.10.2026; держит `test_compose_internal_secret.py`) |
 | `OWNER_TELEGRAM_ID` | `169510539` |
 | `TELEGRAM_BOT_TOKEN` / `_USERNAME` | `@Dimondra_Ai_Bot`; `TOKEN_SECRET` и `TELEGRAM_BOT_TOKEN` в compose тоже через `:?` - пустое значение роняет запуск |
@@ -937,10 +1003,81 @@ Server `.env` at `/var/www/vera3/infra/.env` (mode 600):
 
 ## Миграции: учёт и дрейф
 
-Миграции катятся **руками** через `scripts/apply_migration.sh <файл>`: он
-отказывается применять дважды и сам пишет строку в `schema_migrations`
-(таблица — миграция 021). Деплой миграции **не катит**, и это решение, а не
-забытый шаг.
+Миграции накатывает **выкладка**: после сборки образов и до подмены контейнеров
+`scripts/apply_pending_migrations.sh` берёт все файлы, которых нет в `schema_migrations`
+(таблица — миграция 021), и катит их по порядку имён через `scripts/apply_migration.sh`. Тот
+отказывается применять дважды и сам пишет строку в учёт. Руками он работает по-прежнему.
+
+| В файле | Что делает выкладка |
+|---|---|
+| ничего особенного | накатывает |
+| `-- deferred-until: ГГГГ-ММ-ДД` | пропускает с сообщением до этой даты включительно; после даты — обычная миграция, накатит сама |
+| удаление данных: `DROP TABLE/COLUMN/SCHEMA/TYPE/EXTENSION/SEQUENCE`, `DROP … CASCADE`, `TRUNCATE`, `DELETE`, `MERGE … DELETE`, `DETACH PARTITION`, `UPDATE` без `WHERE` или с `WHERE true` | нужна метка `-- destructive-ok: причина` |
+| ломает прошлую версию кода: `RENAME`, `SET SCHEMA`, смена типа, `SET NOT NULL`, `ADD COLUMN … NOT NULL` без значения, новый `CHECK`, `UNIQUE` или уникальный индекс, `DROP FUNCTION`, `DROP VIEW` без замены | нужна метка `-- breaks-previous-ok: причина` |
+
+Нет метки или причины в ней — выкладка останавливается, не накатив **ни одной** миграции, старая
+версия работает. `destructive-ok` ставьте, когда предыдущая версия кода без этих данных работает,
+`breaks-previous-ok` — когда она переживёт изменение: автовозврат вернёт её на новую схему
+([откат](#откат-одна-команда)).
+
+Команды ищет `scripts/migration_scan.py`: убирает комментарии и строки, затем разбирает код, тела
+функций и динамический `EXECUTE`. Триггеру с `DELETE` внутри тоже нужна метка. Временные таблицы,
+созданные выше в том же файле, метки не требуют. Новые ограничения таблицы, созданной в этом же файле,
+тоже: прошлый код её не знает. Расширение списка в `CHECK` (снять и поставить заново) сканер от сужения
+не отличает, поэтому метка нужна и ему. `UPDATE … WHERE id > 0` он не остановит: от такой ошибки
+защищает [копия базы](#копия-перед-миграциями). Что нужно вашему файлу:
+`python3 vera3/scripts/migration_scan.py <файл>`.
+
+Обычный накат ждёт замок таблицы 5 секунд (`MIGRATION_LOCK_TIMEOUT` или `SET` в файле): за ожидающим
+DDL встала бы в очередь вся работа с таблицей. Не дождался — код ошибки `55P03`, выкладка остановлена:
+запустите её ещё раз, когда таблица освободится. Файл, где только `CREATE INDEX CONCURRENTLY`, ждёт
+5 минут (`MIGRATION_INDEX_LOCK_TIMEOUT`): чтение и запись он не держит. Свой короткий `lock_timeout` в
+такой файл не пишите, он сорвёт построение. `statement_timeout` снят, сроки из `db/engine.py` на psql не
+действуют. Многочасовой накат в выкладку не ставьте: у job 25 минут. Ему `deferred-until` и ручной
+запуск в своё окно.
+
+#### Копия перед миграциями
+
+`scripts/pre_migration_backup.sh` зовётся после сборки образов, до первой миграции. Кладёт в
+`/var/backups/vera-adhoc` (папка 700, файлы 600) `vera-pre-migration-<UTC>-<pid>.dump` и `.sha256`.
+Копия принята, если `pg_dump` не упал, файл не пуст, `pg_restore -l` видит таблицу учёта, `pg_restore`
+прочитал файл до конца (обрыв посередине оглавление не показывает) и сумма сошлась. Иначе код 22:
+ни одна миграция не запущена, старая версия работает.
+
+- **Копии не удаляются автоматически**, это правило владельца. Место проверяется прямо перед копией,
+  после уборки недописанного остатка прерванного запуска (`.vera-pre-migration-??????`):
+  размер таблиц плюс 2 ГБ (`PRE_MIGRATION_RESERVE_GB`). Не хватает — код 22, в журнале сказано,
+  сколько занимают прошлые копии. Что из них убрать, решает владелец.
+- Данных `event_embeddings` в копии нет, если ни один накатываемый файл эту таблицу не упоминает; журнал
+  говорит об этом прямо. Список и сам `pg_dump` берутся из `vera-backup.sh` (`VERA_EXCLUDE`).
+- NAS эту папку не забирает, `vera-backup-prune.sh` её не видит.
+- Перед ручным накатом: `bash /var/www/vera3/scripts/pre_migration_backup.sh <файл.sql>`.
+
+**Восстановить.** Всё, что записано после копии, в неё не вошло: старая версия работала и во время
+наката. Испорчена одна таблица — верните только её. Базу целиком — в новую, испорченную не удаляя.
+Сначала `rollback_release.sh`, если новый код уже работает. Замок выкладки держите до конца:
+
+```bash
+exec 9>/var/lock/vera3-deploy.lock; flock -n 9 || echo "идёт выкладка, подождите"
+cd /var/backups/vera-adhoc; C=vera-pre-migration-….dump; sha256sum -c "$C.sha256"
+P="docker exec -i vera3-postgres"
+
+# одна таблица: в отдельную базу, дальше сравнить и перенести строки
+$P createdb -U vera vera_restore && $P pg_restore --exit-on-error -U vera -d vera_restore < "$C"
+
+# вся база: остановить всё, кроме postgres, и поменять базы местами
+cd /var/www/vera3/infra && docker compose stop $(docker compose config --services | grep -vx postgres)
+# в копии нет данных event_embeddings: взять их из старой базы, пока она под рукой
+$P sh -c 'pg_dump -U vera -d vera -a -t event_embeddings | psql -X -q -v ON_ERROR_STOP=1 -U vera -d vera_restore' > /dev/null
+$P psql -U vera -d postgres -v ON_ERROR_STOP=1 -c 'ALTER DATABASE vera RENAME TO vera_broken' -c 'ALTER DATABASE vera_restore RENAME TO vera'
+docker compose up -d --no-build && VERA3_DEPLOY_LOCK_HELD=1 bash deploy.sh --verify-only
+```
+
+Перенос `event_embeddings` не прошёл (внешний ключ на новые события, испорчена сама таблица) — оставьте её
+пустой, строки пересчитает реэмбеддинг. Настройки и права самой базы (`ALTER DATABASE … SET`,
+`GRANT … ON DATABASE`) `pg_restore` не возвращает, повторите их. Миграция, которая испортила данные, осталась в `master`: исправьте её до следующей
+выкладки, иначе она накатится снова. `vera_broken` удаляйте после решения владельца. Сам порядок
+проверяет `test_apply_pending_pg.py` на маленькой базе.
 
 Файл накатывается **только под своим настоящим именем**: версия в учёте — это
 имя файла, и скрипт отказывается работать с именем, которого нет в
@@ -964,21 +1101,12 @@ Server `.env` at `/var/www/vera3/infra/.env` (mode 600):
 который на них рассчитан (граф, окно в агрегате дашборда), уже работал.
 Заметить было нечем: ни деплой, ни монитор учёт не смотрели.
 
-**Почему накат не автоматический.** Рассмотрен вариант «деплой катит новые
-идемпотентные миграции через `apply_migration.sh`, а долгие помечены маркером
-в файле». Отвергнут:
+**Почему раньше катили руками и что изменилось (25.12.2026).** Боялись DDL с блокировкой на
+горячей таблице и миграции, упавшей посреди выкладки. На деле ручной шаг забывали: код пакета #602
+вышел раньше своей миграции 128. Теперь блокировку ограничивает `lock_timeout`, а сбой наката
+случается до подмены контейнеров, и работает старая версия.
 
-* Автоматика держится на маркере, который надо не забыть поставить. Забыли —
-  DDL с блокировкой уезжает на горячую таблицу (`events` ~430 тыс.,
-  `usage_log` 1.15 млн строк) посреди деплоя, без человека рядом. Цена ошибки
-  несимметрична: ручной накат опаздывает, автоматический — стопорит запись.
-* Миграции здесь неоднородны: 014 шла `CONCURRENTLY` мимо файла, 030 — это
-  старт многочасового бэкфила 3.6 ГБ с порядком «накатить → бэкфилить →
-  включить». Это операции, а не шаг сборки.
-* Упавшая посреди деплоя миграция оставляет выбор между «код выкачен, схема
-  нет» и «деплой красный из-за схемы», и оба хуже явного ручного шага.
-
-Вместо этого дрейф сделан **громким**, в двух местах:
+Расхождение видно в двух местах:
 
 1. **Монитор, проверка 12** (`migrations_drift`): `scripts/check_migrations.sh`
    сверяет файлы `infra/migrations/*.sql` с `schema_migrations`. Алерт по
@@ -989,9 +1117,14 @@ Server `.env` at `/var/www/vera3/infra/.env` (mode 600):
    помечается в своём файле строкой `-- deferred-until: ГГГГ-ММ-ДД` — до этой даты
    включительно она не тревога (`deferred_until` в `check_migrations.sh`), после —
    обычное расхождение. Так 04.10.2026 перестали приходить алерты про 039.
-2. **Деплой** (`infra/deploy.sh`): после принятой выкладки печатает то же
-   расхождение в лог CI строкой `ВНИМАНИЕ: миграции расходятся с учётом`. На
-   вердикт деплоя не влияет.
+2. **Выкладка** (`verify_migrations` в `infra/deploy_verify.sh`). `check_migrations.sh` различает два
+   случая: код 1 — миграция не накатана или учёт не читается, выкладка не принята; код 3 — в учёте
+   есть версия, которой нет в репозитории (так бывает после отката), только предупреждение.
+
+Цепочку целиком проверяет `tests/integration/test_migration_chain_pg.py`: пустая база, схема до 002
+(`tests/integration/schema_before_002.sql` и `infra/sql/graph_substrate.sql`), все миграции по порядку,
+затем сравнение таблиц, колонок, типов и `NOT NULL` с ORM. Законные расхождения перечислены в самом
+тесте с причиной. Индексы, триггеры и значения по умолчанию он не сравнивает.
 
 Для незаписанной миграции проверка дёшево смотрит объекты, которые та создаёт
 через `IF NOT EXISTS` (индекс, таблица, расширение, колонка), и пишет одно из:
@@ -1010,12 +1143,11 @@ Server `.env` at `/var/www/vera3/infra/.env` (mode 600):
 **CONCURRENTLY.** Индекс на большой горячей таблице — `CREATE INDEX
 CONCURRENTLY` без `BEGIN/COMMIT` (в транзакции он запрещён; `apply_migration.sh`
 шлёт файл в psql без `-1`, команды идут по одной). 029 переписана так до
-наката. Ловушка: упавшее построение оставляет индекс INVALID, и `IF NOT
-EXISTS` при повторе его молча пропустит. Поэтому `apply_migration.sh` после
-выполнения файла проверяет `pg_index.indisvalid` по всей базе и при любом
-невалидном индексе **не пишет миграцию в учёт** и выходит с ошибкой —
-удалить индекс `DROP INDEX CONCURRENTLY` и накатить заново (тест
-`test_apply_migration.py`).
+наката. Ловушка: упавшее построение оставляет индекс INVALID, и `IF NOT EXISTS` при повторе его молча
+пропустит. Поэтому `apply_migration.sh` смотрит `pg_index.indisvalid` **до** наката: недостроенный
+индекс этой же миграции убирает и строит заново, так что сорванный накат достаточно повторить. Чужой
+невалидный индекс останавливает накат до первой команды: проверьте, не строит ли его кто-то сейчас,
+затем удалите `DROP INDEX CONCURRENTLY` (тест `test_apply_migration.py`).
 
 Ограничение сверки: `check_migrations.sh` находит объекты только по
 неквалифицированным именам без кавычек. Объект `public.x` или `"X"` не будет
@@ -1068,11 +1200,12 @@ WAL; на пустом хвосте выходит с первой итерац�
 
 ### mcp_request_log: срок 30 дней и миграция 052
 
-Тот же скрипт чистит и `mcp_request_log` (журнал запросов `/mcp`, см.
+Тот же скрипт чистит и `mcp_request_log` (журнал запросов сервиса mcp, см.
 `mcp-claude.md`) — вторым блоком, порциями по 50 тыс., срок 30 дней. Крон-строка
 не меняется. **Миграцию `052_mcp_request_log.sql` нужно накатить ДО деплоя**
 (`scripts/apply_migration.sh`): без таблицы запись журнала молча не проходит —
 в логе раз в минуту `mcp_request_log persist failed`, ответы клиентам не страдают.
+То же относится к `143_mcp_request_log_path.sql` (колонка `path`): сначала миграция, потом код.
 
 ## Мёртвый юнит `vera-backfill.service` (снят 04.09.2026)
 
@@ -1376,6 +1509,112 @@ sha256sum /var/www/vera3/scripts/vera-backup.sh /usr/local/bin/vera-backup.sh   
 
 Тест: `vera3/tests/unit/test_backup_skip_db.py` (заглушка `docker`, временный
 `DEST`).
+
+### Свежесть копий, учебное восстановление, пересчёт векторов (MEM-06, 2026-12-25)
+
+Карточка `pult-r1-backup-freshness-20261225`. Прежние копии и порядок их хранения не
+меняются. **Выкладка кода ничего из этого не включает**: порядок ниже.
+
+**Отметка копии.** `vera3/scripts/vera-backup-mark.sh` после копии пишет
+`/var/lib/vera-backup/marks/<project>.<kind>.mark` (время окончания, размер, sha256).
+Отметка ставится только за полную непустую копию, иначе остаётся прежняя. Сбой отметки
+(нет каталога, места, прав, счётчика) не меняет ни байты, ни код возврата копии.
+
+- `vera-backup.sh` отмечает каждый `secrets.tar.gz` (`<project>.secrets`).
+- Дампы БД идут NAS-потоком (`vera-stream-run`), их отмечает обёртка вокруг `pg_dump`.
+  Отметка значит «сервер отдал полный дамп», а не «NAS его сохранил»: обратного канала
+  от NAS нет. Исходники обоих скриптов лежат в `scripts/vera-stream` и `scripts/vera-stream-run`,
+  на сервер их ставят руками, шаг 4 ниже.
+
+**Монитор.** Проверка 3a3 `check_backup_freshness` (вход `--check-backup-freshness`) зовёт
+`vera-backup-mark.sh check`. Ожидаемые отметки перечислены в файле
+`/var/lib/vera-backup/marks/expect`; пока его нет, монитор молчит. Отметке больше
+`BACKUP_MARK_MAX_AGE_H` (26) часов, её нет или она битая — тревога `backup_stale` в Офис
+(не владельцу), повтор не чаще 6 ч.
+
+**Порядок включения.** Каждый шаг после проверки предыдущего.
+
+1. Выложить код. Проверка: `bash /var/www/vera3/scripts/vera3-monitor.sh --check-backup-freshness`
+   ничего не шлёт.
+2. Создать каталог: `install -d -m 0755 /var/lib/vera-backup /var/lib/vera-backup/marks`.
+3. Поставить новый `vera-backup.sh` в `/usr/local/bin` (команды с копией прежнего — в разделе
+   выше). После ночного прогона есть три отметки `*.secrets.mark`.
+4. Поставить `vera-stream-run` из репозитория: он сам отмечает дампы, если есть каталог отметок.
+   Сначала сверить, что на сервере не правили прежнюю версию, и сохранить её копию:
+
+   ```
+   cd /var/www/vera3/scripts
+   diff /usr/local/bin/vera-stream-run vera-stream-run   # отличается только вызов pg_dump
+   cp -p /usr/local/bin/vera-stream-run /root/vera-stream-run.bak
+   install -m 0755 vera-stream-run /usr/local/bin/vera-stream-run
+   ```
+
+   После ночи NAS принял все дампы, sha256 на NAS совпал с отметками `*.db.mark`.
+5. Включить монитор, перечислив только те отметки, которые уже есть:
+
+   ```
+   cd /var/lib/vera-backup/marks
+   echo "vera.db aibroker.db stepan2.db sniffer.db vera.secrets aibroker.secrets stepan2.secrets" > expect
+   bash /var/www/vera3/scripts/vera-backup-mark.sh check && echo свежие
+   ```
+
+6. Принести с NAS одну копию и провести учение руками, с `--no-report`. Крон ставить только
+   после этого и после решения, откуда брать файл: на сервере дампов нет.
+
+Выключить: удалить `expect` (монитор молчит), переименовать каталог `marks` (отметки не
+пишутся). Копии при этом идут как прежде.
+
+**Учебное восстановление.** `vera3/scripts/vera-restore-drill.sh --dump <файл> [--sha256 <hex>] [--no-report]`.
+Копия восстанавливается в отдельном временном контейнере: тот же образ, что у
+`vera3-postgres`, без сети, 768 МБ памяти без подкачки, одно ядро. При нехватке памяти на
+сервере ядро снимает его первым. Данные лежат в анонимном томе и удаляются вместе с
+контейнером. Рабочая база только читается: размер таблиц и `count(*)` в режиме read only.
+
+- Учение не начинается, если свободной памяти меньше предела контейнера плюс 1 ГБ или места
+  меньше размера базы без `event_embeddings` ×1,2 + 1 ГБ + запас 5 ГБ. Если место тает до
+  запаса по ходу или вышел срок (`DRILL_MAX_S`, час), контейнер удаляется. Итог в обоих
+  случаях «НЕ ПРОВЕРЕНО».
+- Второе одновременное учение не запускается (`/var/lock/vera-restore-drill.lock`). По
+  SIGTERM и при ошибке контейнер удаляется. После `kill -9` он завершится сам по сроку, а
+  следующий запуск найдёт его по метке `vera.restore-drill=1`.
+- Сверяются `DRILL_TABLES` (дефолт `events entities event_entities usage_log app_control
+  gmail_accounts`). Допуск — большее из 20 строк и 5% таблицы. Пустая или отсутствующая в
+  копии таблица — провал. `event_embeddings` в дамп не входит и не сверяется.
+- Ошибка `pg_restore` выводится кодом и видом (`archive`, `data`, `extension`, `constraint`,
+  `schema`, `server`, `space`, `other`): в её тексте бывают значения полей. Журнал временного
+  Postgres выключен по той же причине.
+- Коды: 0 — сошлось, 1 — провал, 2 — ошибка запуска или не тот sha256, 3 — не проверено. Итог
+  уходит в Офис через `vera_shared.office.monitor_notice`, владельцу не идёт.
+
+**Пересчёт векторов после восстановления.** Таблица `event_embeddings` после restore пустая.
+Фоновый `brain_triage.reembed` заполнял бы её неделями. Вызовы платные, поэтому без `--pay`
+скрипт только печатает, сколько событий ждут и сколько вызовов уйдёт:
+
+```
+docker exec -i vera3-brain-triage-1 python - < /var/www/vera3/scripts/reembed_missing.py
+docker exec -i vera3-brain-triage-1 python - --pay --limit 500 < /var/www/vera3/scripts/reembed_missing.py
+```
+
+Отбор событий тот же, что у триажа. `--limit` по умолчанию 500 событий за запуск. Пачка
+повторяется до трёх раз; полученный вектор повторно не покупается. Курсор
+(`/tmp/reembed_missing.cursor` в контейнере) останавливается перед первым незаписанным
+событием, код возврата тогда 1, следующий запуск начнёт с него. Пачка без единого вектора
+останавливает прогон. Если её держит одно событие, найти его с `--batch 1` и пройти дальше
+через `--start-id`. После векторов идут куски: `backfill_chunks.py`, затем индекс:
+`backfill_pgvector.py --index`.
+
+**Шифрование архива секретов — подготовлено, выключено.** Если задать
+`SECRETS_AGE_RECIPIENTS=<файл открытых ключей age>` в окружении крона
+`vera-backup.sh`, вместо `secrets.tar.gz` будет писаться `secrets.tar.gz.age`. Если
+нет `age` или файла ключей, открытый архив не пишется, прогон завершается с кодом 1 и
+ротация пропускается. Где хранить закрытый ключ, решает владелец: вопрос передан
+claude-duet. До включения нужно добавить `*.age` в счёт объёма монитора
+(`backup_scan_total`) и в `vera-backup-prune.sh`, а также проверить, что NAS-pull
+забирает новое имя.
+
+Тесты: `test_backup_mark.py`, `test_backup_secrets_mark.py`, `test_restore_drill.py`,
+`test_reembed_missing.py` (`vera3/tests/unit/`), `tests/integration/test_restore_drill_pg.py`
+(настоящий контейнер, только в CI).
 
 ### Удерживаемый архив (retained archive) — манифест (2026-10-24)
 
@@ -1820,7 +2059,7 @@ Short version: the owner opens the pult, Office → Connectors → Gmail, and pr
 - Правило разбора участников созвона (`NameResolver.surname`, прозвище `global` в списке участников) к уже построенным созвонам
   применяется `backfill_event_links.py --reindex-source voice` (сотни событий, минуты — основное время уходит на поиск
   искажённых имён).
-- Вопросы владельца на своих данных: `eval_owner_questions.py --lisa <id> --director <id> --oleg <id> --topic <тема>
+- Вопросы владельца на своих данных: `eval_owner_questions.py --sonya <id> --director <id> --oleg <id> --topic <тема>
   [--start ISO --end ISO]`; период по умолчанию — сентябрь 2026.
 
 ## Дозаполнение цепочек писем Gmail (`gmail_thread_backfill.py`, 18.12.2026)

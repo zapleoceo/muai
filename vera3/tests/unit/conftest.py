@@ -103,11 +103,32 @@ async def sqlite_db(tmp_path):
 @pytest.fixture(autouse=True)
 def _fresh_broker_outage():
     """Брейкер сбоя брокера — состояние процесса: без сброса три отказа в
-    одном тесте закрывали бы вызовы в следующих."""
+    одном тесте закрывали бы вызовы в следующих. Кэш записей агентов — тоже:
+    запись из базы прошлого теста не должна уходить в задание следующего."""
+    from vera_shared.llm.agent_registry import forget_agents
     from vera_shared.llm.outage import reset_outage
     reset_outage()
+    forget_agents()
     yield
+    forget_agents()
     reset_outage()
+
+
+@pytest.fixture(autouse=True)
+def _fresh_closed_sessions(monkeypatch):
+    """Память закрытых входов живёт на процесс: «Выйти везде» одного теста закрыло бы входы следующих.
+    У теста без базы закрытых входов нет."""
+    import vera_shared.db.engine as engine_mod
+    from dashboard import closed_sessions, closed_sessions_repo
+    find = closed_sessions_repo.find
+
+    async def found(key, console_sid=""):
+        return (False, None) if engine_mod._engine is None else await find(key, console_sid)
+
+    monkeypatch.setattr(closed_sessions_repo, "find", found)
+    closed_sessions.forget()
+    yield
+    closed_sessions.forget()
 
 
 @pytest_asyncio.fixture
@@ -122,6 +143,25 @@ async def ro_env(sqlite_db, monkeypatch):
     await forget_ro_engine()
     yield
     await forget_ro_engine()
+
+
+@pytest.fixture(autouse=True)
+def _own_assignments():
+    """Поручения Пульта живут в памяти процесса: незаписанные строки и задачи закрытого
+    цикла чужого теста попадали бы в список следующего."""
+    yield
+    if module := sys.modules.get("dashboard.console.assignments"):
+        module._live.clear()
+        module._tasks.clear()
+
+
+@pytest.fixture(autouse=True)
+def _generic_triage_context(monkeypatch):
+    """Разбор читает личный контекст из базы на каждый вызов; тестам разбора база не нужна.
+    Настоящее чтение проверяет test_triage_owner_context.py."""
+    async def _none():
+        return None
+    monkeypatch.setattr("brain_triage.triage_calls.load_owner_context", _none)
 
 
 @pytest.fixture(autouse=True)

@@ -6,11 +6,11 @@
 """
 from __future__ import annotations
 
-import json
 from dataclasses import asdict
 from typing import Any
 
 from vera_shared.graph.pair_roles_types import PREDICATES, Evidence
+from vera_shared.llm.redact_boundary import MaskedText, masked_json
 from vera_shared.llm.templates_graph import TEMPLATES
 
 PROMPT = TEMPLATES["pair-roles"]
@@ -66,10 +66,9 @@ def pack_payload(evidence: Evidence) -> dict[str, Any]:
 
 
 def pair_template_vars(evidence: Evidence) -> dict[str, str]:
-    pack = json.dumps(pack_payload(evidence), ensure_ascii=False, separators=(",", ":"), default=str)
-    return {"predicates": ", ".join(PREDICATES), "pack": pack}
+    return {"predicates": ", ".join(PREDICATES), "pack": masked_json(pack_payload(evidence), default=str)}
 
 
 def render_prompt(evidence: Evidence) -> str:
-    return PROMPT.format(**pair_template_vars(evidence))
+    return MaskedText(PROMPT.format(**pair_template_vars(evidence)))
 

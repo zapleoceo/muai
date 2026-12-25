@@ -89,15 +89,25 @@ def has_live_mark() -> Any:
                           last_open(ev))
 
 
-async def submitted_card(s: AsyncSession, mark: RoomTaskEventRow) -> dict[str, Any] | None:
-    """Текст, с которым ставился прогон; None — его нет или он не тот, что записан в следе."""
+async def _submitting(s: AsyncSession, mark: RoomTaskEventRow) -> dict[str, Any]:
+    """Запись о самой постановке этого прогона: в ней лежат тексты задания."""
     run, ev = (mark.data or {})["broker_run"], RoomTaskEventRow
     data = await s.scalar(select(ev.data).where(
         ev.room == mark.room, ev.task_id == mark.task_id, ev.id <= mark.id,
         ev.kind == "progress", mark_state(ev) == "submitting",
         ev.data[_KEY].as_string() == run["key"]).order_by(ev.id.desc()).limit(1))
-    card = data["broker_run"].get("card") if data else None
-    return card if card_sha(card) == run.get("card_sha") else None
+    return data["broker_run"] if data else {}
+
+
+async def submitted_card(s: AsyncSession, mark: RoomTaskEventRow) -> dict[str, Any] | None:
+    """Текст, с которым ставился прогон; None — его нет или он не тот, что записан в следе."""
+    card = (await _submitting(s, mark)).get("card")
+    return card if card_sha(card) == (mark.data or {})["broker_run"].get("card_sha") else None
+
+
+async def submitted_rework(s: AsyncSession, mark: RoomTaskEventRow) -> dict[str, Any] | None:
+    """Доработка, с которой ставился прогон: повтор с тем же ключом обязан нести тот же текст."""
+    return (await _submitting(s, mark)).get("rework")
 
 
 async def submitted_model(s: AsyncSession, mark: RoomTaskEventRow) -> dict[str, Any] | None:

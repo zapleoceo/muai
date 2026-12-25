@@ -88,6 +88,6 @@ def subscription(monkeypatch, *, registered=True):
     monkeypatch.setattr(roles, "ROLES", {})
     roles.register(pm_server_role.ROLE)
     monkeypatch.setattr(studio_broker, "request", request)
-    # test_inbox_recovery and test_outbound_sends still call it by the old name: open PRs 823 and 532 change them.
+    # test_outbound_sends still calls it by the old name: the open PR 532 changes that file.
     monkeypatch.setattr(office_pm, "tick", _tick, raising=False)
     return broker

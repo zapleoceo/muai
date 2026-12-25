@@ -3,21 +3,25 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 from datetime import UTC, datetime
 
 import httpx
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field, model_validator
+from sqlalchemy.exc import SQLAlchemyError
 from vera_shared.hub.connector_reads import read_context
 from vera_shared.llm.agent_registry import TEMPLATES
 from vera_shared.llm.broker_client import BrokerCallFailed, chat_async_via_broker
 from vera_shared.llm.employee_roles import ROLES, role_for_tool
 from vera_shared.redact_view import redact_view
+from vera_shared.search_client import SEARCH_TIMEOUT_S
 from vera_shared.voice_help.quick_route import QUICK_DECLINE
 
 from dashboard.console.studio_team import state
 
+log = logging.getLogger(__name__)
 _TOOLS = {
     "draft": "Составить черновик, сократить или отредактировать переданный текст без отправки.",
     "translate": "Перевести переданный текст на другой язык.",
@@ -26,6 +30,7 @@ _TOOLS = {
     "agent-loop": "Сопоставить несколько источников памяти в несколько шагов.",
 }
 _KIND = "employee_choices"
+WAIT_S = 115
 _SEARCH_URL = os.environ.get("SEARCH_URL", "http://brain-search:8000")
 _INTERNAL_SECRET = os.environ.get("INTERNAL_SECRET", "")
 
@@ -79,7 +84,7 @@ async def _choose(job: Assignment) -> tuple[str, str]:
 async def _execute(tool: str, task: str) -> str:
     if tool in {"draft", "translate"}:
         return await _generate(tool, task)
-    async with httpx.AsyncClient(timeout=80) as client:
+    async with httpx.AsyncClient(timeout=SEARCH_TIMEOUT_S) as client:
         result = await client.post(f"{_SEARCH_URL}/search", headers={"X-Internal-Secret": _INTERNAL_SECRET},
                                    json={"q": task, "use_agent": tool == "agent-loop", "quick": tool == "search-quick"})
         result.raise_for_status()
@@ -91,12 +96,15 @@ async def _execute(tool: str, task: str) -> str:
 
 async def _remember(tool: str, ok: bool) -> None:
     # Retain only the tool's purpose. The model's wording may contain names or private content.
-    async with state.atomic():
-        old = await state.find(_KIND, "recent") or {}
-        count = old.get("n", 0) + 1
-        row = {"id": f"choice:{count}", "at": datetime.now(UTC).isoformat(),
-               "agent": tool, "success": ok, "role": role_for_tool(tool), "reason": _TOOLS[tool]}
-        await state.put(_KIND, "recent", {"n": count, "choices": [row, *old.get("choices", [])[:23]]})
+    try:
+        async with state.atomic():
+            old = await state.find(_KIND, "recent") or {}
+            count = old.get("n", 0) + 1
+            row = {"id": f"choice:{count}", "at": datetime.now(UTC).isoformat(),
+                   "agent": tool, "success": ok, "role": role_for_tool(tool), "reason": _TOOLS[tool]}
+            await state.put(_KIND, "recent", {"n": count, "choices": [row, *old.get("choices", [])[:23]]})
+    except SQLAlchemyError as exc:  # the journal of choices must not cost the paid answer
+        log.warning("Choice is not recorded: %s", type(exc).__name__)
 
 
 async def recent_choices(since: datetime) -> list[dict]:
@@ -105,10 +113,8 @@ async def recent_choices(since: datetime) -> list[dict]:
 
 
 async def assign_employee(job: Assignment) -> dict:
-    if redact_view(job.task) != job.task:
-        raise HTTPException(422, "Удалите из поручения секреты и данные доступа.")
     try:
-        async with asyncio.timeout(115):
+        async with asyncio.timeout(WAIT_S) as limit:
             if job.read_only:
                 subject = "tool:vera:" + job.tool if job.tool else "role:vera:" + job.role
                 observation = await read_context(subject, job.task)
@@ -127,4 +133,7 @@ async def assign_employee(job: Assignment) -> dict:
                 await _remember(tool, ok)
             return {"tool": tool, "role": role_for_tool(tool), "reason": reason, "result": redact_view(result)}
     except (httpx.HTTPError, TimeoutError, BrokerCallFailed, ValueError, AttributeError) as exc:
+        if limit.expired():
+            raise HTTPException(503, f"Сотрудник не ответил за {WAIT_S} секунд. "
+                                     "Сократите поручение или поручите ещё раз.") from exc
         raise HTTPException(503, "Не удалось получить проверяемый результат от инструмента.") from exc

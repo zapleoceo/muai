@@ -18,7 +18,7 @@ _ACK = re.compile(
     re.IGNORECASE)
 _YES_NO = re.compile(r"^(?:да|нет|ага|угу|yes|no)[\s,!.)]*$", re.IGNORECASE)
 _NO_LETTERS = re.compile(r"^[\W\d_]*$")
-_SERVICE_SENDER = re.compile(r"(^|[._-])(no-?reply|do-?not-?reply|notifications?|mailer-daemon|bounce)([._@-]|$)",
+SERVICE_SENDER = re.compile(r"(^|[._-])(no-?reply|do-?not-?reply|notifications?|mailer-daemon|bounce)([._@-]|$)",
                              re.IGNORECASE)
 _PROMO = re.compile(r"(unsubscribe|отписаться|от рассылки|промокод|скидк[аиу]\s+\d+\s*%|sale\s+\d+\s*%)",
                     re.IGNORECASE)
@@ -123,7 +123,7 @@ def _noise(item: SiftInput, text: str) -> tuple[Route, str] | None:
         return Route.DROP, "promo"
     if _PROMO.search(text):
         return Route.REVIEW, "promo"
-    if item.sender_is_bot or _SERVICE_SENDER.search(item.sender or ""):
+    if item.sender_is_bot or SERVICE_SENDER.search(item.sender or ""):
         return Route.RULES, "service"
     return (Route.RULES, "short") if sum(ch.isalpha() for ch in text) < MIN_LETTERS else None
 

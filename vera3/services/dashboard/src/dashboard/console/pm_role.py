@@ -9,7 +9,8 @@ import json
 import re
 from typing import Any, NamedTuple
 
-from vera_shared.llm.prompt_json import prompt_json, unfenced
+from vera_shared.llm.prompt_json import unfenced
+from vera_shared.llm.redact_boundary import masked_json
 from vera_shared.office.pm_consent import needs_owner
 from vera_shared.redact_view import redact_view
 from vera_shared.room.questions import MAX_ANSWER_CHARS
@@ -70,7 +71,7 @@ def question_request(card: dict, question: str, prompt: str, facts: dict[str, st
     data["question"] = question
     data["facts"] = [{"id": key, "text": text} for key, text in facts.items()]
     return Request([{"role": "system", "content": _QUESTION + "\n" + prompt},
-                    {"role": "user", "content": redact_view(prompt_json(data))}],
+                    {"role": "user", "content": masked_json(data)}],
                    {"temperature": TEMPERATURE}, {"basis": basis})
 
 

@@ -11,6 +11,7 @@ import asyncio
 import logging
 import os
 from collections.abc import Awaitable, Callable
+from datetime import datetime
 
 import httpx
 from aiogram import Bot
@@ -23,6 +24,13 @@ from aiogram.exceptions import (
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 from vera_shared.db import duet_direct as direct
 from vera_shared.db import duet_pending as pending
+from vera_shared.db.engine import get_session
+from vera_shared.owner_mail import box
+from vera_shared.owner_mail.policy import Topic, may_send
+from vera_shared.timeutil import utc_naive_now
+from vera_shared.voice_help.chat_echo import shown_since, visible_text
+from vera_shared.voice_help.delivery_claim import classify_send_error
+from vera_shared.voice_help.send_policy import REPEAT_NOTE, retry_delay
 
 from bot_telegram import own_messages, react_llm_notice
 from bot_telegram.message_style import Field, Quote, card, clock, moment
@@ -34,6 +42,8 @@ PREFIX = "td:"
 INTERVAL_S = 3.0
 USERBOT = "http://ingestor-telegram:8000"
 Execute = Callable[[str], Awaitable[str]]
+# Refused previews: tries and the earliest next one. In memory: a preview lives ten minutes.
+_refused: dict[str, tuple[int, datetime]] = {}
 
 
 def enabled() -> bool:
@@ -45,16 +55,16 @@ def _fields(item: pending.Pending) -> list[Field]:
     return [("Кому", item.chat_title or item.chat_id), *reply]
 
 
-def preview_html(item: pending.Pending) -> str:
+def preview_html(item: pending.Pending, *, repeat: bool = False) -> str:
     return card("Claude Duet просит отправить от твоего имени", _fields(item), [Quote(item.text or "")],
-                note=f"Кнопки действуют до {clock(item.expires_at)}.")
+                note=f"{REPEAT_NOTE if repeat else ''}Кнопки действуют до {clock(item.expires_at)}.")
 
 
-def direct_notice_html(item: pending.Pending) -> str:
+def direct_notice_html(item: pending.Pending, *, repeat: bool = False) -> str:
     when = [("Когда", moment(item.created_at))] if item.created_at else []
     return card("Claude Duet отправил от твоего имени без подтверждения", [*_fields(item), *when],
                 [Quote(item.text or "", "Начало текста")],
-                note="Закрыть прямую отправку: Disconnect коннектора в claude.ai.")
+                note=f"{REPEAT_NOTE if repeat else ''}Закрыть прямую отправку: Disconnect коннектора в claude.ai.")
 
 
 def buttons(pending_id: str) -> InlineKeyboardMarkup:
@@ -63,12 +73,17 @@ def buttons(pending_id: str) -> InlineKeyboardMarkup:
         InlineKeyboardButton(text="Отмена", callback_data=f"{PREFIX}c:{pending_id}")]])
 
 
-async def _close(bot: Bot, owner_id: int, message_id: int | None, note: str) -> None:
-    if not message_id:
-        return
+async def _strike(bot: Bot, owner_id: int, message_id: int) -> None:
     try:
-        await bot.edit_message_reply_markup(chat_id=owner_id, message_id=message_id,
-                                            reply_markup=None)
+        await bot.edit_message_reply_markup(chat_id=owner_id, message_id=message_id, reply_markup=None)
+    except TelegramAPIError as exc:
+        log.info("duet approval: buttons of preview %s stay: %s", message_id, type(exc).__name__)
+
+
+async def _close(bot: Bot, owner_id: int, message_id: int, note: str) -> None:
+    """The answer to the owner's press."""
+    await _strike(bot, owner_id, message_id)
+    try:
         await bot.send_message(owner_id, note, reply_to_message_id=message_id)
     except TelegramBadRequest:
         log.info("duet approval: preview %s already gone", message_id)
@@ -79,37 +94,93 @@ async def _show_direct(bot: Bot, owner_id: int, item: pending.Pending) -> None:
     if not await direct.take_notice(item.id):
         return
     try:
-        sent = await bot.send_message(owner_id, direct_notice_html(item))
+        sent = await bot.send_message(owner_id, direct_notice_html(
+            item, repeat=item.notice_message_id == pending.SHOWN_AGAIN))
     except (TelegramNetworkError, TelegramServerError):
         # No answer, or a 5xx: Telegram may have shown it, so a resend could double it.
         log.warning("duet direct notice %s: outcome unknown, not resent", item.id)
         await direct.notice_unknown(item.id)
         return
-    except TelegramAPIError:
+    except TelegramAPIError as exc:
         # A clear 4xx refusal (BadRequest, Forbidden, RetryAfter): nothing was shown, retry later.
+        log.warning("duet direct notice %s waits: %s", item.id, type(exc).__name__)
         await direct.untake_notice(item.id)
-        raise
+        return
     except Exception:
+        log.exception("duet direct notice %s: outcome unknown", item.id)
         await direct.notice_unknown(item.id)
-        raise
+        return
     try:
         await direct.shown(item.id, sent.message_id)
     except Exception:
         log.exception("duet direct notice %s shown but not recorded", item.id)
 
 
+async def _show_preview(bot: Bot, owner_id: int, item: pending.Pending) -> None:
+    """One message per preview; without a receipt one repeat with a note. A refusal waits, others go on."""
+    not_before = _refused.get(item.id, (0, None))[1]
+    if not_before is not None and utc_naive_now() < not_before or not await pending.take_preview(item):
+        return
+    try:
+        sent = await bot.send_message(owner_id, preview_html(item, repeat=item.notice_message_id is not None),
+                                      reply_markup=buttons(item.id))
+    except Exception as exc:
+        if classify_send_error(exc) == "error":
+            tries = _refused.get(item.id, (0, None))[0] + 1
+            _refused[item.id] = (tries, utc_naive_now() + retry_delay(exc, tries))
+            await pending.untake_preview(item)
+        log.warning("duet approval: preview %s not confirmed (%s)", item.id, type(exc).__name__)
+        return
+    _refused.pop(item.id, None)
+    await pending.announced(item.id, sent.message_id)
+
+
 async def sync(bot: Bot, owner_id: int) -> None:
     if owner_id == 0:
         raise RuntimeError("OWNER_TELEGRAM_ID not set — refusing to send")
+    steps = {"expired": _strike_expired, "previews": _show_previews, "direct notices": _show_directs,
+             "messages to the owner": own_messages.deliver_queued}
+    for name, step in steps.items():
+        try:
+            await step(bot, owner_id)
+        except Exception:  # the other steps do not wait for this one
+            log.exception("duet approval: %s failed", name)
+    await react_llm_notice.announce()
+
+
+async def _strike_expired(bot: Bot, owner_id: int) -> None:
     for item in await pending.expire_overdue():
-        await _close(bot, owner_id, item.notice_message_id, "Не отправлено: время вышло.")
-    for item in await pending.unannounced():
-        sent = await bot.send_message(owner_id, preview_html(item), reply_markup=buttons(item.id))
-        await pending.announced(item.id, sent.message_id)
+        _refused.pop(item.id, None)
+        if not item.notice_message_id or item.notice_message_id < 0:
+            continue
+        async with get_session() as db:
+            await box.post(db, f"duet-expired:{item.id}", Topic.APPROVAL,
+                           "Время вышло, сообщение от твоего имени не отправлено.", utc_naive_now())
+        await _strike(bot, owner_id, item.notice_message_id)
+
+
+async def _show_previews(bot: Bot, owner_id: int) -> None:
+    if may_send(Topic.APPROVAL, utc_naive_now()):
+        for item in await pending.unannounced():
+            await _show_preview(bot, owner_id, item)
+
+
+async def _show_directs(bot: Bot, owner_id: int) -> None:
+    now = utc_naive_now()
+    if not may_send(Topic.SENT_FOR_OWNER, now):
+        return
+    for item in await pending.stuck(direct.SHOWING, now):
+        await _recover_direct(item, now)
     for item in await direct.unshown():
         await _show_direct(bot, owner_id, item)
-    await own_messages.deliver_queued(bot, owner_id)
-    await react_llm_notice.announce(bot, owner_id)
+
+
+async def _recover_direct(item: pending.Pending, now: datetime) -> None:
+    """The bot stopped before the receipt: look into the chat, then repeat once with a note."""
+    if number := await shown_since(item.decided_at or now, visible_text(direct_notice_html(item))):
+        await direct.shown(item.id, number)
+    elif not await pending.requeue(item, direct.NOTICE):
+        await direct.notice_unknown(item.id)
 
 
 async def call_userbot(pending_id: str) -> str:
