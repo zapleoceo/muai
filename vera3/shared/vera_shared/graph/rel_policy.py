@@ -15,8 +15,8 @@
 Распределение кандидатов (importance≥60, 30 дней → сколько событий дали
 хоть одну связь): claude_chat 3776 → 10 (и все мусор: «Дима works_at
 Trello», «Дима works_at GitHub»), telegram-группы 2514 → 16, gmail 471 → 28,
-почти все от JIRA/календаря/рассылок («Ольга Крячко (JIRA) works_at Artem
-Belov»). Признаки ниже отсекают именно эти классы.
+почти все от JIRA/календаря/рассылок («Ольга Смячко (JIRA) works_at Artem
+Klenov»). Признаки ниже отсекают именно эти классы.
 """
 from __future__ import annotations
 
@@ -41,7 +41,7 @@ MIN_BODY_CHARS = 30
 # 3776 кандидатов за 30 дней дали 10 событий со связями, все выдуманные.
 _NO_RELATION_SOURCES = frozenset({"claude_chat", "vera_chat"})
 
-# «Viktor Havrylenko (JIRA)» — человек в имени, но пишет система: связи из
+# «Viktor Hordylenko (JIRA)» — человек в имени, но пишет система: связи из
 # таких писем — «кто обновил задачу», а не кто на кого работает.
 _TOOL_MAILBOXES = frozenset({"jira", "confluence", "calendar", "gitlab", "github"})
 

@@ -61,9 +61,9 @@ def test_identity_node_payload_default_dict():
     from vera_shared.db.models_graph import IdentityNodeRow
     row = IdentityNodeRow(
         type="style",
-        label="Style for Маша",
+        label="Style for Катя",
     )
-    assert row.label == "Style for Маша"
+    assert row.label == "Style for Катя"
     assert row.type == "style"
 
 

@@ -5,7 +5,7 @@
 - Время: 2026-10-29 19:44, Asia/Saigon.
 - Canonical task: main / vera-coordination-protocol-20261029, fencing_token 1;
   responsible dot; исполнитель — локальная сессия Codex codex-local-protocol-20261029.
-- Worktree: C:/Users/work_zaporozhets/.codex/worktrees/vera-coordination-protocol/myAI;
+- Worktree: C:/Users/work_user/.codex/worktrees/vera-coordination-protocol/myAI;
   branch codex/coordination-protocol, base 29321e607de6868ea3312523697869f445a4f8e4.
 - Scope: протокол общей координации и read-only task binding результата. Orchestra,
   платформенные инструкции, доступы/ключи, квоты, расписания исключены. Merge/deploy

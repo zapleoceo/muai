@@ -13,7 +13,7 @@ def test_ignored_bot_detected_any_form(username):
 
 
 @pytest.mark.parametrize("username", [
-    "zapleosoft", "itSTEPan_bot", "Dimondra_Ai_Bot",   # свои боты — пишем
+    "owner_account", "example_sales_bot", "example_ai_bot",   # свои боты — пишем
     "verandamy", "verandamybot2", "myverandamybot",    # похожие, но другие
     None, "", "   ",
 ])
@@ -37,8 +37,8 @@ def test_ignored_chat_detected(chat_username, chat_title):
 
 @pytest.mark.parametrize("chat_username,chat_title", [
     (None, "Veranda менеджмент"),
-    ("zapleosoft", "Старшие и отчеты"),
-    (None, "Евочка Моя"),
+    ("owner_account", "Старшие и отчеты"),
+    (None, "Семейный чат"),
     (None, None),
     ("", ""),
 ])
@@ -49,7 +49,7 @@ def test_normal_chats_ingested(chat_username, chat_title):
 def test_swipes_from_owner_are_dropped_too():
     """Регресс: фильтр по ОТПРАВИТЕЛЮ не ловит исходящие 👎 (sender=Дима),
     поэтому нужен игнор чата."""
-    assert is_ignored_sender("zapleosoft") is False          # сам Дима — не бот
+    assert is_ignored_sender("owner_account") is False          # сам Дима — не бот
     assert is_ignored_chat("leomatchbot", "Дайвінчик") is True  # но чат режется
 
 

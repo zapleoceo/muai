@@ -151,7 +151,7 @@ async def test_a_bad_event_is_skipped_and_the_cursor_moves_but_infrastructure_er
 async def test_the_circle_does_not_depend_on_the_order_events_are_processed(sqlite_db):
     gs = sqlite_db
     owner = await person("Dmitry Testov", OWNER_TG)
-    lisa = await person("Лиза Ветрова", "200")
+    sonya = await person("Соня Ветрова", "200")
     dima = await person("Олег Громов", "400")
     for n in range(3):          # более ранние сообщения Димы в группе; ниже — самое новое событие
         await event(gs, n, "telegram", "ок", meta={"chat_type": "chat", "chat_id": "-1009", "sender_id": "400"})
@@ -163,7 +163,7 @@ async def test_the_circle_does_not_depend_on_the_order_events_are_processed(sqli
     views = await index.load_views([late])             # обрабатываем ТОЛЬКО самое новое: backfill с конца
     await index.index_views(views, res, builder)
     rows = [r for r in await rows_of(gs, EventEntityRow) if r.event_id == late and r.role == "mentioned"]
-    assert [(r.entity_id, r.confidence) for r in rows] == [(dima, 0.6)] and owner and lisa
+    assert [(r.entity_id, r.confidence) for r in rows] == [(dima, 0.6)] and owner and sonya
 
 
 async def test_view_loading_skips_heavy_columns_for_ordinary_events(world):
@@ -193,8 +193,8 @@ def matcher(*persons: PersonNames) -> MentionMatcher:
 
 
 def test_two_people_with_the_same_full_name_name_nobody():
-    m = matcher(PersonNames(1, "Лиза Ветрова"), PersonNames(2, "Лиза Ветрова"), PersonNames(3, "Олег Громов"))
-    assert not [x for x in m.find("Лиза Ветрова просила", ChatContext()) if x.scope_ok]
+    m = matcher(PersonNames(1, "Соня Ветрова"), PersonNames(2, "Соня Ветрова"), PersonNames(3, "Олег Громов"))
+    assert not [x for x in m.find("Соня Ветрова просила", ChatContext()) if x.scope_ok]
     assert [x.entity_id for x in m.find("Олег Громов просил", ChatContext())] == [3]
 
 
