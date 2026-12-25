@@ -88,12 +88,15 @@ async def test_a_large_file_comes_whole_in_parts(monkeypatch, sqlite_db, length,
         found = message(data, "video/mp4")
         found.file.size = len(data) if known else None
         holds(a, found)
+        listings, listed = [], a.telegram.iter_dialogs
+        a.telegram.iter_dialogs = lambda: listings.append(1) or listed()
         joined, part = b"", 0
         while part is not None:
             got = await result(a, part=part)
             joined += base64.b64decode(got["content"][1]["resource"]["blob"])
             part = got["structuredContent"]["next_part"]
         assert joined == data
+        assert len(listings) == 1
         assert "no_such_part" in (await result(a, part=3))["content"][0]["text"]
 
 
