@@ -41,6 +41,10 @@ class SlackApiError(Exception):
     """`ok: false` по причине, которая может пройти сама."""
 
 
+def _next_cursor(data: dict[str, Any]) -> str | None:
+    return ((data.get("response_metadata") or {}).get("next_cursor") or "").strip() or None
+
+
 class SlackClient:
     def __init__(self, token: str | None = None):
         self.token = token if token is not None else os.environ.get("SLACK_USER_TOKEN", "")
@@ -88,7 +92,7 @@ class SlackClient:
         for _ in range(max_pages):
             data = await self._call(method, cursor=cursor, **params)
             items.extend(data.get(key) or [])
-            cursor = ((data.get("response_metadata") or {}).get("next_cursor") or "").strip()
+            cursor = _next_cursor(data)
             if not cursor:
                 return items, True
         return items, False
@@ -104,13 +108,12 @@ class SlackClient:
         )
         return items
 
-    async def history(self, channel: str, *, oldest: str | None,
-                      max_pages: int) -> tuple[list[dict[str, Any]], bool]:
-        """Сообщения канала новее курсора, от новых к старым."""
-        return await self._paged(
-            "conversations.history", "messages", max_pages=max_pages,
-            channel=channel, oldest=oldest, inclusive="false", limit=PAGE,
-        )
+    async def history(self, channel: str, *, oldest: str | None, latest: str | None = None,
+                      cursor: str | None = None) -> tuple[list[dict[str, Any]], str | None]:
+        """Одна страница между `oldest` и `latest`, от новых к старым, и курсор следующей."""
+        data = await self._call("conversations.history", channel=channel, oldest=oldest, latest=latest,
+                                cursor=cursor, inclusive="false", limit=PAGE)
+        return data.get("messages") or [], _next_cursor(data)
 
     async def replies(self, channel: str, thread_ts: str, *, oldest: str | None,
                       max_pages: int) -> tuple[list[dict[str, Any]], bool]:
