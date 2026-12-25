@@ -44,6 +44,7 @@ function lazy(load, key, css) {
     return {
       refresh: opts => mount().then(view => view?.refresh?.(opts)),
       aim: params => mount().then(view => view?.aim?.(params)),
+      dispose: () => ready?.then(view => view?.dispose?.()),
     };
   };
 }

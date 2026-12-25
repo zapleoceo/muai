@@ -183,7 +183,7 @@ export async function api(path,data){
   catch{throw new Error("Нет ответа. Проверьте соединение и обновите данные.");}
   if(resp.status===401){location.replace("./");throw new Error("Сессия завершена");}
   const body=await resp.json().catch(()=>null);
-  if(!resp.ok||body===null)throw new Error(typeof body?.detail==="string"?body.detail:
-    resp.status===422?"Проверьте формат полей.":"Не удалось получить данные ("+resp.status+")");
+  if(!resp.ok||body===null)throw Object.assign(new Error(typeof body?.detail==="string"?body.detail:
+    resp.status===422?"Проверьте формат полей.":"Не удалось получить данные ("+resp.status+")"),{status:resp.status});
   return body;
 }

@@ -30,10 +30,12 @@ WHERE = """async ([people, other, id]) => {
 }"""
 
 
-async def serve_people(page, data, held: dict[str, asyncio.Event] | None = None, broken: list[str] | None = None) -> list[str]:
+async def serve_people(page, data, held: dict[str, asyncio.Event] | None = None, broken: list[str] | None = None,
+                       merged: list[int] | None = None) -> list[str]:
     """Подменяет ответы карты, карточки и поиска; возвращает список запрошенных центров.
 
-    `held` — центры, чей ответ ждёт отмашки («» — владелец), `broken` — центры, чей ближайший ответ — ошибка."""
+    `held` — центры, чей ответ ждёт отмашки («» — владелец), `broken` — центры, чей ближайший ответ — ошибка,
+    `merged` — люди, чьи карточки объединили с другими: сервер их больше не знает."""
     by_id, centers = {p["id"]: p for p in data["people"]}, []
 
     async def answer(route):
@@ -47,6 +49,9 @@ async def serve_people(page, data, held: dict[str, asyncio.Event] | None = None,
             if broken and (center or "") in broken:
                 broken.remove(center or "")
                 await route.fulfill(status=503, json={"detail": "Карта временно недоступна"})
+                return
+            if center and int(center) in (merged or []):
+                await route.fulfill(status=404, json={"detail": "Человек не найден"})
                 return
             await route.fulfill(json=kit.neighbour_map(by_id[int(center)], data) if center else data)
         elif rest == "search":
@@ -65,10 +70,10 @@ async def serve_people(page, data, held: dict[str, asyncio.Event] | None = None,
     return centers
 
 
-async def open_map(chromium, served, width, held=None, broken=None):
+async def open_map(chromium, served, width, held=None, broken=None, merged=None):
     data = kit.people_map()
     page, problems = await open_console(chromium, served, width)
-    centers = await serve_people(page, data, held, broken)
+    centers = await serve_people(page, data, held, broken, merged)
     await go(page, "vera", "vera-people")
     view = window(page, "vera").locator("[data-view='vera-people']")
     await still(page)
@@ -254,6 +259,64 @@ async def test_first_load_failure_is_repeated_by_refresh(served, chromium):
     await view.get_by_text("Карта временно недоступна").wait_for()
     await window(page, "vera").get_by_role("button", name="Обновить раздел", exact=True).click()
     await owner_map_is_whole(page, view, data)
+
+
+def merge_away(person, data, merged) -> None:
+    merged.append(person["id"])
+    data["people"].remove(person)
+
+
+async def test_back_passes_a_merged_person_at_the_first_press(served, chromium):
+    merged: list[int] = []
+    page, view, data, centers, _ = await open_map(chromium, served, 1280, merged=merged)
+    around, back = (view.get_by_role("button", name=name, exact=True) for name in ("Показать круги общения", "Назад"))
+    first = data["people"][3]
+    neighbour = kit.neighbour_map(first, data)["people"][0]["id"]
+    for index in (3, next(i for i, p in enumerate(data["people"]) if p["id"] == neighbour)):
+        person = await choose(page, view, data, index)
+        await around.click()
+        await view.get_by_role("heading", name=person["name"], level=1).wait_for()
+    merge_away(first, data, merged)
+    await back.click()  # позади второго человека только шаги первого, которого больше нет
+    await owner_map_is_whole(page, view, data)
+    await view.get_by_role("heading", name="Кто ближе всех").wait_for()
+    assert await back.is_hidden() and centers[-2:] == [str(first["id"]), ""]
+
+
+async def test_merged_centre_returns_to_the_owner(served, chromium):
+    merged: list[int] = []
+    page, view, data, centers, _ = await open_map(chromium, served, 1280, merged=merged)
+    person = await choose(page, view, data, 3)
+    await view.get_by_role("button", name="Показать круги общения").click()
+    await view.get_by_role("heading", name=person["name"], level=1).wait_for()
+    merge_away(person, data, merged)
+    await window(page, "vera").get_by_role("button", name="Обновить раздел", exact=True).click()
+    await owner_map_is_whole(page, view, data)
+    await view.get_by_role("heading", name="Кто ближе всех").wait_for()
+    assert await view.get_by_role("button", name="Назад", exact=True).is_hidden()
+    assert centers == ["", str(person["id"]), str(person["id"]), ""]
+
+
+async def test_closed_window_lets_the_map_go(served, chromium):
+    page, view, _, _, problems = await open_map(chromium, served, 1280)
+    redraws = """async () => {
+      const area = window.closedMap ??= document.querySelector('.vera-map-viewport');
+      let count = 0;
+      const seen = new MutationObserver(records => { count += records.length; });
+      seen.observe(area, { attributes: true });
+      const frame = () => new Promise(requestAnimationFrame);
+      for (const step of ['add', 'remove']) {
+        document.body.classList[step]('theme-probe');
+        for (let i = 0; i < 4; i++) await frame();
+      }
+      seen.disconnect();
+      return count;
+    }"""
+    assert await page.evaluate(redraws) > 0
+    await window(page, "vera").get_by_role("button", name="Закрыть", exact=True).click()
+    await view.wait_for(state="detached")
+    assert await page.evaluate(redraws) == 0
+    assert problems == []
 
 
 async def test_search_circle_period_and_wheel(served, chromium):

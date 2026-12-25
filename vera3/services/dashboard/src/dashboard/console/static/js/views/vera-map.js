@@ -239,6 +239,12 @@ export function createMap(actions) {
       draw();
     },
     since(days) { scene.recent = days ? p => ageDays(p.last_at) <= days : () => true; draw(); },
-    dispose() { resize.disconnect(); themes.disconnect(); cancelAnimationFrame(frame); stop(); },
+    dispose() {
+      resize.disconnect();
+      themes.disconnect();
+      stop();
+      cancelAnimationFrame(frame);
+      frame = -1; // «кадр уже заказан»: догрузившееся фото снятую карту не нарисует
+    },
   };
 }

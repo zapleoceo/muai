@@ -9,11 +9,19 @@ import { showPerson } from "./vera-person.js";
 
 const PERIODS = [["0", "За всё время"], ["365", "За год"], ["31", "За месяц"]];
 const NEAREST_SHOWN = 15;
+const OWNER = { center: null, selected: null, circle: null };
+const same = (a, b) => a.center === b.center && a.selected === b.selected && a.circle === b.circle;
+
+/** Ближайший прежний шаг, который покажет не то же, что `now`, и не исчезнувшего человека `gone`. */
+function earlier(step, now, gone) {
+  while (step && (step.center === gone || step.selected === gone || same(step, now))) step = step.prev;
+  return step;
+}
 
 export function peopleView(root) {
   const title = h("h1", {}, "Люди"), status = h("small", { class: "muted", role: "status" }, "Загрузка…");
   const back = button("Назад", () => goBack(), "plain vera-map-back", "next");
-  const home = button("Мои люди", () => go({ center: null, selected: null, circle: null }), "plain", "team");
+  const home = button("Мои люди", () => go(OWNER), "plain", "team");
   const circles = h("div", { class: "vera-map-circles", role: "group", "aria-label": "Круги общения" });
   const periods = box("vera-map-periods");
   const panel = h("aside", { class: "vera-map-panel", "aria-label": "Карточка человека" });
@@ -22,11 +30,10 @@ export function peopleView(root) {
   const search = peopleSearch(person => pick(person.id));
   /* Шаг помнит предыдущий (`prev`). `state` — куда идём, `shown` — что на экране: пока карта в пути, они
      расходятся. `loaded` — чей центр лежит в `data`; undefined — ещё ничей. */
-  let state = { center: null, selected: null, circle: null, prev: null }, shown, data, loaded;
+  let state = { ...OWNER, prev: null }, shown, data, loaded;
   let period = "0", asked = 0, drawn, coming;
 
   const person = id => data?.people.find(p => p.id === id);
-  const same = (a, b) => a.center === b.center && a.selected === b.selected && a.circle === b.circle;
 
   /** Новый шаг от того, что человек видит, а не от карты, которая ещё грузится. */
   function go(next) {
@@ -82,21 +89,35 @@ export function peopleView(root) {
         data = fresh;
         loaded = next.center;
       } catch (error) {
-        if (mine !== asked) return;
+        if (mine !== asked || !root.isConnected) return;
+        if (error.status === 404 && next.center !== null) {
+          const past = instead(next);
+          if (past) return apply(past);
+        }
         // На экране прежняя карта: шаг не состоялся, повторное нажатие попробует снова.
-        // Человека больше нет (карточки объединили) — «Назад» его пропускает.
-        if (error.status === 404 && shown?.prev === next) shown = { ...shown, prev: next.prev };
         state = shown ?? state;
         paintSteps();
         status.textContent = error.message;
         return;
       }
     }
-    if (next.selected && !person(next.selected)) next = { ...next, selected: null };
+    const lost = person(next.selected) ? null : next.selected;
+    if (lost) next = { ...next, selected: null };
     if (next.circle !== null && !data.circles[next.circle]) next = { ...next, circle: null };
+    if (lost) {
+      next.prev = earlier(next.prev, next, lost);
+      if (next.prev && same(next, shown)) return apply(next.prev);
+    }
     state = shown = next;
     paintMap(next);
     paintPanel(next);
+  }
+
+  /** Карточку в центре шага объединили с другой: куда идти вместо него. Новый шаг вперёд просто не состоится. */
+  function instead({ center, prev }) {
+    if (!shown || center === shown.center) return { ...OWNER, prev: earlier(prev, OWNER, center) };
+    if (prev === shown) return null;
+    return earlier(prev, shown, center) ?? { ...OWNER, prev: null };
   }
 
   function paintMap(next) {
@@ -182,6 +203,7 @@ export function peopleView(root) {
   return {
     refresh: ({ keepInput = true } = {}) => { if (!keepInput) return apply(state, { reload: true }); },
     aim: params => { if (params?.focus) aim(Number(params.focus)); },
+    dispose: map.dispose,
   };
 
   /** Переход из другого раздела может прийти раньше первой загрузки карты. */
