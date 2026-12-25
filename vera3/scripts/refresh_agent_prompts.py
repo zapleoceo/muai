@@ -28,7 +28,7 @@ def _replacement(key: str, body: dict) -> str | None:
     target = registry.TEMPLATES[key]
     if sha256(target.encode()).hexdigest() == prefix:
         raise RuntimeError(f"{key}: deploy the revised templates first")
-    if (set(body) != {"prompt", "version"} or type(body["version"]) is not int
+    if (set(body) - {"base"} != {"prompt", "version"} or type(body["version"]) is not int
             or not isinstance(body["prompt"], str)):
         raise RuntimeError(f"{key}: unexpected document")
     old = body["prompt"]
@@ -60,7 +60,7 @@ async def refresh(*, apply: bool = False) -> dict[str, str]:
             if prompt is not None:
                 result[key] = "would update v1 -> v2"
                 if apply:
-                    await registry.save_prompt(key, prompt, expected_version=1, session=db)
+                    await registry.save_prompt(key, prompt, expected_version=1, session=db, from_current=True)
                     result[key] = "updated v1 -> v2"
         return result
 
