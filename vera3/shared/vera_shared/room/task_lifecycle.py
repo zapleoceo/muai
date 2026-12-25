@@ -20,6 +20,7 @@ from vera_shared.room import estimate
 from vera_shared.room.claim_gate import answered_questions, check_new_lease
 from vera_shared.room.executor_capacity import quota_only
 from vera_shared.room.jira_only import JiraOnly, is_jira_only, require_not_jira_only
+from vera_shared.room.late_renewal import regain
 from vera_shared.room.lease_instances import resolve_instance
 from vera_shared.room.office_report import owner_result_text
 from vera_shared.room.owner_block import OwnerBlock, owner_block
@@ -80,6 +81,7 @@ async def claim(*, room: str, task_id: str, agent: str, lease_seconds: int,
                 raise TaskBusy("unconfirmed voice source awaits owner answer")
             if attested and (agent != "dot" or title is not None or paths is not None):
                 raise TaskBusy("attested task may only be claimed by dot without edits")
+            await regain(s, row, agent, identity)
             own_live = bool(row.lease_holder == agent and row.lease_until
                             and row.lease_until > now)
             if not own_live and (refusal := await check_new_lease(
@@ -110,7 +112,7 @@ async def claim(*, room: str, task_id: str, agent: str, lease_seconds: int,
             outcome = apply_claim(row, agent=agent, now=now, lease_seconds=lease_seconds,
                                   session=session, account=account, identity=identity,
                                   takeover=takeover)
-            if outcome == "heartbeat":
+            if outcome in ("heartbeat", "renewed") and previous_until:
                 from vera_shared.room.qa import preserve_review_lease
                 await preserve_review_lease(s, row, previous_until)
             if title is not None:
@@ -158,9 +160,10 @@ def _new_work(row: RoomTaskRow, paths: list[str] | None, *, own_live: bool) -> C
 
 def _claim_data(outcome: str, prev_instance: str | None, row: RoomTaskRow,
                answered: list[dict[str, Any]]) -> dict[str, Any] | None:
-    if outcome in ("rebind", "takeover"):
+    if outcome in ("rebind", "takeover", "renewed"):
         return {"mode": outcome, "from_instance": prev_instance,
-                "to_instance": row.holder_instance, "epoch": row.holder_epoch}
+                "to_instance": row.holder_instance, "epoch": row.holder_epoch,
+                **({"answered_qids": [a["qid"] for a in answered]} if answered else {})}
     # The session name is optional in a claim, so the journal keeps the instance as well.
     data: dict[str, Any] = {"answered_qids": [a["qid"] for a in answered]} if answered else {}
     if row.holder_instance:
@@ -187,7 +190,7 @@ async def update(*, room: str, task_id: str, agent: str, fencing_token: int,
     async with get_session() as s:
         if clean_project is not None:
             await file_barrier.enter(s)
-        row = await held_row(s, room, task_id, agent, fencing_token, instance)
+        row = await held_row(s, room, task_id, agent, fencing_token, instance, text=note)
         if (await attestation_for(s, room, task_id)
                 and (agent != "dot" or status is not None or note is not None
                      or next_action is not None or priority is not None or refs is not None
@@ -309,7 +312,8 @@ async def release(*, room: str, task_id: str, agent: str, fencing_token: int,
     if status not in RELEASE_STATUSES:
         raise ValueError(f"release status must be one of {', '.join(RELEASE_STATUSES)}")
     async with get_session() as s:
-        row = await held_row(s, room, task_id, agent, fencing_token, instance)
+        row = await held_row(s, room, task_id, agent, fencing_token, instance, files=False,
+                             text="\n".join(filter(None, (note, owner_result))))
         if await attestation_for(s, room, task_id) and (status != "open" or executor_quota_seconds is not None):
             raise TaskBusy("attested task needs receipt completion or open release")
         state = await owner_block(s, row)

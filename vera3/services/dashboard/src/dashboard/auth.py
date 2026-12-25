@@ -31,6 +31,8 @@ COOKIE_NAME = "vera3_session"
 TTL = 60 * 60 * 24 * 30  # 30 days
 # Telegram widget auth_date — окно 5 минут (раньше было 24 часа).
 WIDGET_AUTH_TTL_S = 300
+LOGIN_USED = "Вход уже использован. Нажмите кнопку ещё раз, если не поможет, подождите до 5 минут."
+LOGIN_UNAVAILABLE = "Вход сейчас недоступен. Нажмите кнопку ещё раз через минуту."
 
 
 def _sign(payload: str) -> str:

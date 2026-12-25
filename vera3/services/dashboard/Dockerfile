@@ -8,6 +8,8 @@ RUN pip install --no-cache-dir -c /constraints/default.txt /tmp/shared && rm -rf
 COPY services/dispatcher/ /tmp/dispatcher/
 RUN pip install --no-cache-dir -c /constraints/default.txt /tmp/dispatcher && rm -rf /tmp/dispatcher
 COPY services/dashboard/pyproject.toml ./
+# Правила триажа из кода пульт показывает только для чтения (prompt_code_rules.py).
+COPY services/brain-triage/src/brain_triage/ ./src/brain_triage/
 COPY services/dashboard/src/ ./src/
 RUN pip install --no-cache-dir -c /constraints/default.txt -e .
 EXPOSE 8000

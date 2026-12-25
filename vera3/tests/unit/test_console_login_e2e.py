@@ -125,8 +125,31 @@ async def test_widget_login_through_public_path_opens_console(public, chromium):
 async def test_widget_login_is_refused(public, chromium, fields):
     context, page, _, _ = await log_in(chromium, public, fields)
     await page.wait_for_function("location.pathname === '/auth/tg'")
-    assert "forbidden" in await page.content()
+    assert "Вход не подтверждён" in await page.locator("main p").inner_text()
     assert session.CONSOLE_COOKIE not in {c["name"] for c in await context.cookies()}
+    await context.close()
+
+
+@pytest.mark.parametrize("theme", ["dark", "light"])
+@pytest.mark.parametrize("width", [375, 1280])
+async def test_a_used_login_shows_a_page_with_a_way_back(public, chromium, width, theme, tmp_path):
+    fields = signed(auth.OWNER_ID)
+    first, *_ = await log_in(chromium, public, fields)
+    await first.close()
+    context, page, _, _ = await log_in(chromium, public, fields)
+    await page.wait_for_function("location.pathname === '/auth/refused' && !location.search")
+    await page.evaluate("dark => localStorage.setItem('vera-os.dark', dark)", str(theme == "dark").lower())
+    await page.set_viewport_size({"width": width, "height": 740})
+    await page.reload()
+    assert auth.LOGIN_USED in await page.locator("main p").inner_text()
+    look = await page.evaluate("""() => ({ dark: document.body.classList.contains('dark'),
+        wide: document.documentElement.scrollWidth > innerWidth,
+        logo: document.querySelector('main img').naturalWidth > 0,
+        panel: getComputedStyle(document.querySelector('main')).backgroundColor })""")
+    assert look["dark"] == (theme == "dark") and look["logo"] and not look["wide"]
+    assert look["panel"] != "rgba(0, 0, 0, 0)"
+    await page.screenshot(path=os.path.join(os.environ.get("LOGIN_SHOTS", tmp_path), f"{theme}-{width}.png"))
+    assert await page.get_by_role("link", name="Войти ещё раз").evaluate("a => new URL(a.href).pathname") == "/login"
     await context.close()
 
 

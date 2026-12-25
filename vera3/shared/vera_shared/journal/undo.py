@@ -23,6 +23,7 @@ from vera_shared.graph.suppressions import lift_suppression
 from vera_shared.graph.unmerge import UnmergeError, unmerge
 from vera_shared.journal import audit
 from vera_shared.journal.undo_links import undo_nickname, undo_speaker
+from vera_shared.knowledge.facts_lock import lock_fact_moves
 
 _TEXT_KEYS = ("content_text", "metadata", "category")
 _STATUS_KEYS = ("triage_status", "triage_metadata")
@@ -105,6 +106,7 @@ async def _undo_merge(s: AsyncSession, row: McpAuditRow,
                       force: bool) -> tuple[dict[str, Any], dict[str, Any]]:
     """`before` — весь MergeReport; `after` — имя победителя на момент слияния."""
     report = MergeReport.from_dict(row.before or {})
+    await lock_fact_moves(s)
     if await s.get(EntityRow, report.keep_id) is None:
         raise UndoRefused(await _why_keep_is_gone(s, row, report.keep_id))
     current = await graph_edit.current_name(s, report.keep_id)
