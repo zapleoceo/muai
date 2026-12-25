@@ -6,8 +6,8 @@ from __future__ import annotations
 from unittest.mock import AsyncMock, patch
 
 import pytest
-from brain_triage.background_loops import BACKOFF_MINUTES, MAX_RETRIES
 from brain_triage.concurrency import BATCH_MISS_ERROR, _process_group_chunk_with_sem
+from brain_triage.retry_policy import BACKOFF_MINUTES, MAX_RETRIES
 from vera_shared.db.models import EventRow
 
 
@@ -51,8 +51,8 @@ def test_backoff_ladder_is_fully_used():
 def test_retry_sql_two_phase_shape():
     import inspect
 
-    from brain_triage import background_loops as bl
-    src = inspect.getsource(bl._retry_failed_loop)
+    from brain_triage import retry_loop as bl
+    src = inspect.getsource(bl)
     # schedule: свежий error без next_retry_at; [rc+1] — 1-индексный массив
     assert "triage_next_retry_at IS NULL" in src
     assert "[triage_retry_count + 1]" in src

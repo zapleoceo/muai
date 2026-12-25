@@ -7,7 +7,7 @@
 Никакого DELETE: «убрать» событие = статус `hidden` (`visibility`).
 
 Правка текста возвращает событие в очередь триажа (`pending`) только из
-`done`/`error`, как это делает `claude_session`, иначе поиск продолжит
+`done`/`error`/`dead` со сброшенным счётчиком попыток, как это делает `claude_session`, иначе поиск продолжит
 находить прежний текст по старому embedding. Событие, занятое воркером
 (`processing`, `media_pending`), не правится и не скрывается: воркер
 перезапишет результат, а прежним статусом мы бы сохранили чужой.
@@ -27,7 +27,7 @@ from vera_shared.events.visibility import (
     unhide_values,
 )
 
-REQUEUE_FROM = ("done", "error")
+REQUEUE_FROM = ("done", "error", "dead")
 #: поле снимка → атрибут ORM
 _ATTR = {"content_text": "content_text", "metadata": "metadata_",
          "category": "category", "triage_status": "triage_status",
@@ -68,6 +68,8 @@ def _requeue(row: EventRow) -> None:
         return
     row.triage_status = "pending"
     row.triage_error = None
+    row.triage_retry_count = 0
+    row.triage_next_retry_at = None
     row.triage_started_at = None
 
 

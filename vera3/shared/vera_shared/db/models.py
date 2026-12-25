@@ -118,6 +118,11 @@ class EventRow(Base):
     # Когда воркер захватил это событие в processing — для watchdog.
     # NULL значит pending/done — never claimed.
     triage_started_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    # Сбои разбора этого события и срок следующей попытки (миграция 006).
+    triage_retry_count: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default="0",
+    )
+    triage_next_retry_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
     # Ready status subtype (null | 'deal' | 'openhouse')
     # 'deal' = lead ready to BUY (has contact, purchase intent, within cohort)

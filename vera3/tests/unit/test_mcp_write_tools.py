@@ -465,7 +465,7 @@ async def test_busy_event_blocks_undo_too(sqlite_db):
 
 @pytest.mark.parametrize(("status", "expected"), [
     ("done", "pending"), ("error", "pending"), ("pending", "pending"),
-    ("superseded", "superseded"), ("dead", "dead")])
+    ("superseded", "superseded"), ("dead", "pending")])
 async def test_text_edit_requeues_only_from_done_or_error(sqlite_db, status, expected):
     await add_event(1, "x", status=status)
     await w.update_event(1, ctx(), content_text="y")
