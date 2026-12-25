@@ -315,7 +315,7 @@ MCP-инструменты поверх журнала шага 1 (код — `v
 ## Трекер задач — шаг 2b: внимание и очередь
 
 Миграция `050_room_task_attention.sql` (катится вручную, `scripts/apply_migration.sh`;
-деплой миграции не катит). Колонки `room_tasks`: `project`, `depends_on` (JSONB, список
+миграции накатывает выкладка). Колонки `room_tasks`: `project`, `depends_on` (JSONB, список
 `task_id`), `auto_pickup` (по умолчанию `false`), `waiting_until`, `waiting_reason`. CHECK:
 `ck_room_tasks_priority` (0..3), `ck_room_tasks_next_action_len` (≤ 2000 символов) и
 пересозданный `ck_room_task_events_kind` с видом события `waiting`. Все три добавлены
@@ -1210,8 +1210,8 @@ The existing `room_post` without a task ID remains available for ordinary chat, 
 и расширение CHECK `ck_room_task_events_kind` видами `recovered`, `start_approved`,
 `wait_resolved`, `rebind`, `run_unverified`, `question_closed` (`NOT VALID`, затем
 `VALIDATE`; все 22 прежних вида сохранены). `lock_timeout = 5s`, идемпотентна, пишет
-`schema_migrations`. Деплой миграции не катит: накат вручную через
-`scripts/apply_migration.sh` по решению владельца. Откат ничего не удаляет: redeploy
+`schema_migrations`. Накатана вручную через `scripts/apply_migration.sh`; сейчас миграции
+накатывает выкладка (deploy-ops.md). Откат ничего не удаляет: redeploy
 прежнего кода, колонка, таблица и расширенный CHECK остаются. Тест:
 `tests/integration/test_room_single_executor_migration_pg.py`.
 

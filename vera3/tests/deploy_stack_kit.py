@@ -1,0 +1,145 @@
+"""Стенд выкладки: настоящие deploy_entrypoint.sh, deploy.sh и git, подставные docker, rsync и flock.
+
+Подставной docker хранит состояние в файлах: теги образов, образ каждого контейнера, учёт миграций.
+Сломанная версия задаётся файлом `broken`: шлюз на таком образе не отвечает.
+"""
+from __future__ import annotations
+
+import os
+import shutil
+import subprocess
+from pathlib import Path
+
+VERA3 = Path(__file__).resolve().parents[1]
+SCRIPTS = ("infra/deploy.sh", "infra/deploy_verify.sh", "infra/deploy_cleanup.sh", "infra/deploy_rollback.sh",
+           "scripts/migration_lib.sh", "scripts/apply_migration.sh", "scripts/apply_pending_migrations.sh",
+           "scripts/check_migrations.sh", "scripts/rollback_release.sh")
+MIGRATIONS = "vera3/infra/migrations"
+
+_DOCKER = r"""#!/bin/bash
+S="__STATE__"
+echo "$*" >> "$S/calls"
+image_id() { cat "$S/tags/${1/:/@}" 2>/dev/null || cat "$S/tags/$1@latest" 2>/dev/null; }
+fail() { [ -f "$S/fail_$1" ]; }
+case "$*" in
+  "compose config --services") printf 'gateway\nworker\n' ;;
+  "compose build"*)
+    fail build && exit 1
+    for s in gateway worker; do cat "$S/next" > "$S/tags/vera3-$s@latest"; done ;;
+  "compose up"*)
+    if fail up && [[ "$*" != *--no-build* ]]; then exit 1; fi
+    if fail restore && [[ "$*" == *--no-build* ]]; then exit 1; fi
+    for s in gateway worker; do cat "$S/tags/vera3-$s@latest" > "$S/containers/$s"; done ;;
+  "compose ps -aq "*) echo "${@: -1}" ;;
+  "compose ps -a "*) for s in gateway worker; do printf '%s\t%s\trunning\timg\n' $s $s; done ;;
+  "ps -q "*) ls "$S/containers" ;;
+  "inspect -f "*com.docker.compose.oneoff*) echo False ;;
+  "inspect -f "*com.docker.compose.service*) printf '%s\t%s\tvera3-%s\n' "$4" "$(cat "$S/containers/$4")" "$4" ;;
+  "inspect -f {{.Config.Image}} "*) echo "vera3-$4" ;;
+  "inspect -f {{.Image}} "*) cat "$S/containers/$4" ;;
+  "inspect "*) ;;
+  "image inspect "*) image_id "${@: -1}" ;;
+  "tag "*) id=$(image_id "$2") || id=$2; echo "$id" > "$S/tags/${3/:/@}" ;;
+  "images "*) ls "$S/tags" | grep '@rollback-' | tr '@' ':' ;;
+  "rmi "*) unlink "$S/tags/${2/:/@}" ;;
+  "exec vera3-gateway "*) ! grep -qxF "$(cat "$S/containers/gateway")" "$S/broken" ;;
+  *to_regclass*) fail db && exit 2; echo t ;;
+  *"SELECT version FROM schema_migrations") fail db && exit 2; cat "$S/ledger" ;;
+  *"SELECT EXISTS"*) echo f ;;
+  *"INSERT INTO schema_migrations"*) sed "s/.*VALUES ('\([^']*\)'.*/\1/" <<< "${@: -1}" >> "$S/ledger" ;;
+  *"ON_ERROR_STOP=1")
+    sql=$(cat); echo "containers: $(cat "$S/containers/gateway") sql: $sql" >> "$S/sql"
+    [[ "$sql" != *BOOM* ]] ;;
+esac
+"""
+# Последние два аргумента: источник/ и приёмник/. Копия без --delete стенду достаточна.
+_RSYNC = """#!/bin/bash
+a=("$@"); n=${#a[@]}
+cp -r "${a[n-2]}." "${a[n-1]}"
+"""
+
+
+def git(repo: Path, *args: str) -> str:
+    return subprocess.check_output(["git", *args], cwd=repo, text=True, encoding="utf-8").strip()
+
+
+class Stack:
+    def __init__(self, root: Path) -> None:
+        self.origin, self.checkout = root / "origin", root / "checkout"
+        self.target, self.state, self.bin = root / "target", root / "state", root / "bin"
+        for path in (self.origin, self.target, self.state / "tags", self.state / "containers", self.bin):
+            path.mkdir(parents=True)
+        for name, body in (("docker", _DOCKER.replace("__STATE__", self.state.as_posix())),
+                           ("rsync", _RSYNC), ("flock", "#!/bin/bash\nexit ${TEST_LOCK_BUSY:-0}\n")):
+            (self.bin / name).write_bytes(body.encode())
+            (self.bin / name).chmod(0o755)
+        for name in ("broken", "ledger"):
+            (self.state / name).write_bytes(b"")
+        git(self.origin, "init", "-q", "-b", "master")
+        for key, value in (("user.email", "ci@example.test"), ("user.name", "CI"), ("core.autocrlf", "false")):
+            git(self.origin, "config", key, value)
+        for name in SCRIPTS:
+            (self.origin / "vera3" / name).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy(VERA3 / name, self.origin / "vera3" / name)
+        self.first = self.commit("v1", {"001_base": "SELECT 1;"})
+        git(root, "clone", "-q", "-c", "core.autocrlf=false", str(self.origin), str(self.checkout))
+        git(self.checkout, "update-ref", "refs/vera3/deployed", self.first)
+        shutil.copytree(self.checkout / "vera3", self.target, dirs_exist_ok=True)
+        self.set("ledger", "001_base")
+        for service in ("gateway", "worker"):
+            self.set(f"tags/vera3-{service}@latest", "img-v1")
+            self.set(f"containers/{service}", "img-v1")
+
+    def set(self, name: str, value: str) -> None:
+        (self.state / name).write_bytes(f"{value}\n".encode())
+
+    def get(self, name: str) -> list[str]:
+        path = self.state / name
+        return path.read_text(encoding="utf-8").splitlines() if path.exists() else []
+
+    def commit(self, version: str, migrations: dict[str, str] | None = None) -> str:
+        """Новая версия кода; её сборка даёт образ img-<version>."""
+        (self.origin / "vera3" / "VERSION").write_bytes(version.encode())
+        folder = self.origin / MIGRATIONS
+        folder.mkdir(parents=True, exist_ok=True)
+        for name, sql in (migrations or {}).items():
+            (folder / f"{name}.sql").write_bytes(f"{sql}\n".encode())
+        git(self.origin, "add", "--all")
+        git(self.origin, "commit", "-qm", version)
+        self.set("next", f"img-{version}")
+        return git(self.origin, "rev-parse", "HEAD")
+
+    def _bash(self, script: str, *args: str, **extra: str) -> subprocess.CompletedProcess[str]:
+        env = {**os.environ, "PATH": f"{self.bin.as_posix()}{os.pathsep}{os.environ['PATH']}",
+               "CHECKOUT_DIR": self.checkout.as_posix(), "TARGET_DIR": self.target.as_posix(),
+               "LOCK_FILE": (self.state / "lock").as_posix(), "SETTLE_S": "0", "GATEWAY_TRIES": "1",
+               "TODAY": "2026-12-25", **extra}
+        return subprocess.run(["bash", "-c", script, "bash", *args], cwd=self.checkout, env=env,
+                              capture_output=True, text=True, encoding="utf-8", timeout=120)
+
+    def deploy(self, sha: str) -> subprocess.CompletedProcess[str]:
+        entrypoint = (VERA3 / "infra" / "deploy_entrypoint.sh").as_posix()
+        return self._bash('source "$1"; deploy_checkout "$2"', entrypoint, sha)
+
+    def rollback(self, **extra: str) -> subprocess.CompletedProcess[str]:
+        return self._bash('bash "$1"', (self.checkout / "vera3/scripts/rollback_release.sh").as_posix(), **extra)
+
+    def verify_only(self) -> subprocess.CompletedProcess[str]:
+        return self._bash('bash "$1" --verify-only', (self.target / "infra/deploy.sh").as_posix())
+
+    def running(self) -> set[str]:
+        return {self.get(f"containers/{name}")[0] for name in ("gateway", "worker")}
+
+    def latest(self) -> set[str]:
+        return {self.get(f"tags/vera3-{name}@latest")[0] for name in ("gateway", "worker")}
+
+    def tree(self) -> str:
+        return (self.target / "VERSION").read_text(encoding="utf-8")
+
+    def ref(self, name: str) -> str:
+        done = subprocess.run(["git", "rev-parse", "--verify", "--quiet", f"refs/vera3/{name}"],
+                              cwd=self.checkout, capture_output=True, text=True)
+        return done.stdout.strip()
+
+    def rollback_tags(self) -> set[str]:
+        return {p.name.split("@rollback-")[1] for p in (self.state / "tags").glob("*@rollback-*")}

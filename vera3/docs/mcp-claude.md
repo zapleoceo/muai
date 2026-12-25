@@ -293,7 +293,7 @@ bearer_token_env_var = "VERA_MCP_TOKEN"
   `DATABASE_URL`.
 - Миграции `036_mcp_audit` и `037_mcp_ro_role` накатываются вручную
   (`scripts/apply_migration.sh`) ДО первого вызова записывающих инструментов и
-  `sql_query`; деплой миграции не катит. После 037 задать пароль роли
+  `sql_query`. После 037 задать пароль роли
   `vera_ro` и `MCP_RO_DATABASE_URL` (см. выше).
 - nginx: сначала один раз `include /var/www/vera3/infra/nginx/vera3-mcp-zones.conf;`
   в `http {}` (зоны `limit_req`/`limit_conn`; без них следующий шаг не пройдёт
