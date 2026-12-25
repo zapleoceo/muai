@@ -28,8 +28,8 @@ async def set_control(key: str, value: str) -> None:
     async with get_session() as s:
         await s.execute(text("""
             INSERT INTO app_control (key, value, updated_at)
-            VALUES (:k, :v, now())
-            ON CONFLICT (key) DO UPDATE SET value = :v, updated_at = now()
+            VALUES (:k, :v, CURRENT_TIMESTAMP)
+            ON CONFLICT (key) DO UPDATE SET value = :v, updated_at = CURRENT_TIMESTAMP
         """), {"k": key, "v": value})
 
 

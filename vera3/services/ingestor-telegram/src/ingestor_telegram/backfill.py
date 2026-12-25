@@ -26,6 +26,13 @@ from vera_shared.media_policy import classify_chat_kind, media_skip_reason
 from vera_shared.telegram_peer import reply_metadata
 from vera_shared.timeutil import utc_naive_now
 
+from ingestor_telegram.message_parts import (
+    body_text,
+    media_of,
+    sender_label,
+    telegram_event_key,
+)
+
 log = logging.getLogger("tg-backfill")
 
 API_ID = int(os.environ["TELEGRAM_API_ID"])
@@ -50,43 +57,8 @@ async def backfill_dialog(client: TelegramClient, dialog, cutoff: datetime, me,
             if msg.date.replace(tzinfo=None) < cutoff:
                 break
 
-            text = (msg.message or "")[:8000]
-
-            media_kind: str | None = None
-            media_meta: dict = {}
-            if getattr(msg, "photo", None):
-                media_kind = "photo"
-            elif getattr(msg, "voice", None):
-                media_kind = "voice"
-                media_meta["duration_s"] = getattr(msg.voice, "duration", None)
-            elif getattr(msg, "video_note", None):
-                media_kind = "video_note"
-                media_meta["duration_s"] = getattr(msg.video_note, "duration", None)
-            elif getattr(msg, "video", None):
-                media_kind = "video"
-                media_meta["duration_s"] = getattr(msg.video, "duration", None)
-            elif getattr(msg, "audio", None):
-                media_kind = "audio"
-                media_meta["duration_s"] = getattr(msg.audio, "duration", None)
-            elif getattr(msg, "sticker", None):
-                media_kind = "sticker"
-                media_meta["emoji"] = getattr(msg.sticker, "alt", None) or ""
-                media_meta["mime"] = getattr(msg.sticker, "mime_type", "") or ""
-            elif getattr(msg, "document", None):
-                media_kind = "document"
-                media_meta["mime"] = getattr(msg.document, "mime_type", None)
-            elif getattr(msg, "media", None):
-                media_kind = type(msg.media).__name__.lower()
-
-            if not text and media_kind:
-                text = f"[{media_kind}]"
-                if media_meta.get("duration_s"):
-                    text = f"[{media_kind}: {media_meta['duration_s']}s]"
-                elif media_meta.get("emoji"):
-                    text = f"[sticker: {media_meta['emoji']}]"
-            elif media_kind:
-                text = f"[{media_kind}] {text}"
-
+            media_kind, media_meta = media_of(msg)
+            text = body_text((msg.message or "")[:8000], media_kind, media_meta)
             if not text:
                 continue
 
@@ -94,19 +66,10 @@ async def backfill_dialog(client: TelegramClient, dialog, cutoff: datetime, me,
             with contextlib.suppress(Exception):
                 sender = await msg.get_sender()
 
-            sender_name = "(unknown)"
-            if sender:
-                sender_name = getattr(sender, "first_name", "") or ""
-                if getattr(sender, "last_name", None):
-                    sender_name += " " + sender.last_name
-                username = getattr(sender, "username", None)
-                if username:
-                    sender_name += f" (@{username})"
-
+            sender_name, sender_username = sender_label(sender)
             chat_title = getattr(dialog, "title", "(private)") or "(private)"
             direction = "sent" if (sender and sender.id == me.id) else "received"
             author_role = "self" if direction == "sent" else "counterparty"
-            sender_username = getattr(sender, "username", None) if sender else None
             author_label = (
                 "Я"
                 if author_role == "self"
@@ -134,7 +97,7 @@ async def backfill_dialog(client: TelegramClient, dialog, cutoff: datetime, me,
                                            min_own_messages=min_own)
             needs_recognition = skip_reason is None
 
-            sid = f"tg:{dialog.id}:{msg.id}"
+            sid = telegram_event_key("primary", dialog.id, msg.id)
 
             specs.append({
                 "source": "telegram",
