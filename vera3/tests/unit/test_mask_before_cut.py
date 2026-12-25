@@ -92,8 +92,31 @@ async def test_long_token_next_to_the_phrase_stays_hidden(transcript):
 
 
 async def test_word_form_hit_keeps_at_most_eighty_words():
-    text = "Transcript: " + "до " * 100 + "[встречу] password: " + SECRET + " после" * 100
+    text = "Transcript: " + "[00:12] " + "до " * 100 + retrieval.START_SEL + "встречу" + retrieval.STOP_SEL + " password: " + SECRET + " после" * 100
     row = Row(1, "telegram", "1", utc_naive_now(), text, None, None, 1.0, None, True)
     found = retrieval._clip_transcript(row, PHRASE).content_text.removeprefix("Transcript: ")
-    assert "[встречу]" in found and SECRET not in found
+    assert " встречу " in found and SECRET not in found and retrieval.START_SEL not in found
     assert len(found.split()) <= 80
+
+
+async def test_masked_phrase_still_gives_the_context_around_it():
+    transcript = "x " * 2000 + "рядом password: " + PHRASE + " дальше" + " z" * 2000
+    [found] = await _clipped(transcript)
+    assert "рядом password:" in found.content_text and "в пятницу дальше" in found.content_text
+
+
+async def test_masked_phrase_does_not_expose_the_margin_edge():
+    # левый край запаса — между меткой и значением, фразу закрывает маска
+    margin = retrieval.TRANSCRIPT_AROUND + retrieval.TRANSCRIPT_SPARE
+    value, label = " " + SECRET + " ", "password: "
+    filler = ("y " * margin)[:margin - len(value) - len(label) - 1] + " "
+    transcript = "x " * 2000 + "password:" + value + filler + label + PHRASE + " z" * 2000
+    assert transcript[transcript.find(PHRASE) - margin:].startswith(value)
+    [found] = await _clipped(transcript)
+    assert SECRET not in found.content_text
+
+
+async def test_bracketed_label_in_word_form_hit_is_masked():
+    text = "Transcript: " + retrieval.START_SEL + "password" + retrieval.STOP_SEL + ": " + SECRET
+    row = Row(1, "telegram", "1", utc_naive_now(), text, None, None, 1.0, None, True)
+    assert SECRET not in retrieval._clip_transcript(row, PHRASE).content_text

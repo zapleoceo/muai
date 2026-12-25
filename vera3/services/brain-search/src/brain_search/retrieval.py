@@ -225,11 +225,13 @@ TRANSCRIPT_AROUND = 200
 TRANSCRIPT_SPARE = 2000
 #: Слова до и после совпавшей словоформы: вместе не больше прежних 80.
 HEADLINE_BEFORE, HEADLINE_AFTER = 30, 50
+#: Служебные знаки ts_headline вокруг совпадения, убираются до маски.
+START_SEL, STOP_SEL = "\ue000", "\ue001"
 
 
-def _drop_torn_words(excerpt: str, at: int, end: int) -> str:
+def _drop_torn_words(excerpt: str, at: int, end: int) -> tuple[str, str]:
     """Оборванное краем запаса слово отбрасывается до маски: его начало уже не узнать.
-    Совпадение excerpt[at:end] остаётся всегда."""
+    Совпадение excerpt[at:end] остаётся всегда. → (левая часть, совпадение с правой)."""
     head, tail = excerpt[:at], excerpt[end:]
     if at >= TRANSCRIPT_AROUND + TRANSCRIPT_SPARE:  # слева есть непрочитанный текст
         space = re.search(r"\s", head)
@@ -237,7 +239,7 @@ def _drop_torn_words(excerpt: str, at: int, end: int) -> str:
     if len(excerpt) >= end - at + 2 * (TRANSCRIPT_AROUND + TRANSCRIPT_SPARE):  # и справа
         spaces = list(re.finditer(r"\s", tail))
         tail = tail[:spaces[-1].end()] if spaces else ""
-    return head + excerpt[at:end] + tail
+    return head, excerpt[at:end] + tail
 
 
 def _clip_transcript(row: Any, phrase: str) -> Candidate:
@@ -247,14 +249,17 @@ def _clip_transcript(row: Any, phrase: str) -> Candidate:
         return found
     excerpt = found.content_text.removeprefix("Transcript: ")
     at = excerpt.lower().find(phrase.lower())
+    # позиция — длина замаскированной левой части: само совпадение маска может закрыть
     if at >= 0:
-        masked = redact_view(_drop_torn_words(excerpt, at, at + len(phrase)))
-        start = max(masked.lower().find(phrase.lower()) - TRANSCRIPT_AROUND, 0)
-        clipped = masked[start:start + len(phrase) + 2 * TRANSCRIPT_AROUND]
-    else:  # совпала словоформа: ts_headline отметил её «[»
-        masked = redact_view(excerpt)
+        head, rest = _drop_torn_words(excerpt, at, at + len(phrase))
+        start = max(len(redact_view(head)) - TRANSCRIPT_AROUND, 0)
+        clipped = redact_view(head + rest)[start:start + len(phrase) + 2 * TRANSCRIPT_AROUND]
+    else:  # совпала словоформа: ts_headline отметил её START_SEL
+        mark = max(excerpt.find(START_SEL), 0)
+        plain = excerpt.replace(START_SEL, "").replace(STOP_SEL, "")
+        masked, position = redact_view(plain), len(redact_view(plain[:mark]))
         words = list(re.finditer(r"\S+", masked))
-        hit = next((n for n, w in enumerate(words) if re.search(r"\[(?!скрыто\])", w[0])), 0)
+        hit = next((n for n, w in enumerate(words) if w.end() > position), 0)
         kept = words[max(hit - HEADLINE_BEFORE, 0):hit + HEADLINE_AFTER]
         clipped = masked[kept[0].start():kept[-1].end()] if kept else ""
     return found._replace(content_text="Transcript: " + clipped)
@@ -276,10 +281,10 @@ async def _phrase_rows(s, phrase: str, source: str | None,
         "WHEN to_tsvector('russian', transcript_text) "
         "@@ phraseto_tsquery('russian', :phrase) THEN "
         "ts_headline('russian', transcript_text, phraseto_tsquery('russian', :phrase), "
-        "'MaxWords=240, MinWords=200, StartSel=[, StopSel=]') "
+        f"'MaxWords=240, MinWords=200, StartSel={START_SEL}, StopSel={STOP_SEL}') "
         "ELSE ts_headline('indonesian', transcript_text, "
         "phraseto_tsquery('indonesian', :phrase), "
-        "'MaxWords=240, MinWords=200, StartSel=[, StopSel=]') END"
+        f"'MaxWords=240, MinWords=200, StartSel={START_SEL}, StopSel={STOP_SEL}') END"
     )
     content_expr = (f"CASE WHEN ({content_match}) THEN content_text "
                     f"ELSE 'Transcript: ' || ({transcript_excerpt}) END")

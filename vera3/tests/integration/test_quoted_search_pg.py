@@ -156,4 +156,5 @@ async def test_transcript_only_phrase_reaches_synthesis_context(quote_pg_events)
     fallback, fallback_ranked = await search_ranked('Find phrase "manager called"',
                                                     limit=3, source="telegram", links=scope)
     assert fallback.mode == "phrase" and [row.id for _, row in fallback_ranked] == [900406]
-    assert "[managers] [called]" in fallback_ranked[0][1].content_text
+    # служебные знаки ts_headline в выдачу не попадают
+    assert fallback_ranked[0][1].content_text == "Transcript: The managers called clients"
