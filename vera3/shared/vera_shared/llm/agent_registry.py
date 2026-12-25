@@ -13,8 +13,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_console import ConsoleStudioItemRow as Document
+from vera_shared.llm import prompt_history as history
 from vera_shared.llm.employee_roles import ROLE_BY_TOOL, ROLES
 from vera_shared.llm.queue_route import KNOWLEDGE_FACTS_QUEUE
+from vera_shared.llm.redact_boundary import MaskedText
 from vera_shared.llm.templates_core import TEMPLATES as CORE
 from vera_shared.llm.templates_dashboard import TEMPLATES as DASHBOARD
 from vera_shared.llm.templates_graph import TEMPLATES as GRAPH
@@ -23,6 +25,7 @@ from vera_shared.redact_view import redact_view
 
 KIND = "broker_agent_prompt"
 ROLE_KIND = "broker_employee_prompt"
+INHERIT = "inherit"  # an ordinary edit keeps the template its text came from
 TEMPLATES = {**CORE, **DASHBOARD, **GRAPH, **SEARCH}
 # Stable agent id -> display name, accounting workflow, explicitly selected queue.
 CATALOG = {
@@ -85,12 +88,22 @@ def _fields(template: str) -> list[str]:
     return sorted(fields)
 
 
+def template_of(kind: str, key: str) -> str:
+    """The text in the code that a saved prompt replaces."""
+    return ROLES[key][1] if kind == ROLE_KIND else TEMPLATES[key]
+
+
+def _origin(body: dict | None, template: str) -> dict:
+    # Every save with a fingerprint also records the text it replaced.
+    return {"template_state": history.template_state(body, template), "can_undo": "base" in (body or {})}
+
+
 def _entry(agent: str, body: dict | None) -> dict:
     name, workflow, queue = CATALOG[agent]
     default = TEMPLATES[agent]
     return {"id": agent, "name": name, "workflow": workflow, "queue": queue,
             "prompt": body["prompt"] if body else default, "version": body["version"] if body else 0,
-            "fields": _fields(default) if agent in DYNAMIC else []}
+            "fields": _fields(default) if agent in DYNAMIC else [], **_origin(body, default)}
 
 
 async def list_agents() -> list[dict]:
@@ -103,7 +116,7 @@ async def list_agents() -> list[dict]:
 def _role(key: str, body: dict | None) -> dict:
     name, default = ROLES[key]
     return {"id": key, "name": name, "prompt": body["prompt"] if body else default,
-            "version": body["version"] if body else 0}
+            "version": body["version"] if body else 0, **_origin(body, default)}
 
 
 async def list_roles() -> list[dict]:
@@ -130,7 +143,7 @@ async def save_combined(role: str, agent: str, text: str, role_version: int, too
     async with get_session() as db:
         rows = await db.execute(select(Document.kind, Document.body).where(
             ((Document.kind == KIND) & (Document.id == agent))
-            | ((Document.kind == ROLE_KIND) & (Document.id == role))).with_for_update())
+            | ((Document.kind == ROLE_KIND) & (Document.id == role))).order_by(Document.kind).with_for_update())
         current = dict(rows.all())
         common = _role(role, current.get(ROLE_KIND))
         tool = _entry(agent, current.get(KIND))
@@ -198,21 +211,45 @@ async def save_role(role: str, prompt: str, expected_version: int, *, session: A
     return _role(role, await _save(ROLE_KIND, role, prompt, expected_version, session))
 
 
-async def save_prompt(agent: str, prompt: str, expected_version: int, *, session: AsyncSession | None = None) -> dict:
-    original = _entry(agent, None)
-    if agent in DYNAMIC and (not isinstance(prompt, str) or _fields(prompt) != original["fields"]):
+def check_fields(agent: str, prompt: str) -> None:
+    if agent in DYNAMIC and (not isinstance(prompt, str) or _fields(prompt) != _fields(TEMPLATES[agent])):
         raise ValueError("Required placeholders have changed")
-    return _entry(agent, await _save(KIND, agent, prompt, expected_version, session))
 
 
-async def _save(kind: str, agent: str, prompt: str, expected_version: int,
-                session: AsyncSession | None = None, *, allow_empty: bool = False) -> dict:
+async def save_prompt(agent: str, prompt: str, expected_version: int, *, session: AsyncSession | None = None,
+                      from_current: bool = False) -> dict:
+    """from_current: the text was rebuilt on the template that is in the code now."""
+    template = TEMPLATES[agent]
+    check_fields(agent, prompt)
+    origin = {"base": history.fingerprint(template)} if from_current else {}
+    return _entry(agent, await _save(KIND, agent, prompt, expected_version, session, **origin))
+
+
+async def save_version(kind: str, key: str, prompt: str, expected_version: int, *,
+                       base: str | None, action: str) -> dict:
+    """A version with an explicit origin: the owner's choice in prompt_choice."""
+    return await _save(kind, key, prompt, expected_version, allow_empty=kind == ROLE_KIND, base=base, action=action)
+
+
+async def _save(kind: str, agent: str, prompt: str, expected_version: int, session: AsyncSession | None = None, *,
+                allow_empty: bool = False, base: str | None = INHERIT, action: str = "edit") -> dict:
     if type(expected_version) is not int or not 0 <= expected_version < 2**32 - 1:
         raise ValueError("Invalid version")
     if not isinstance(prompt, str) or (not allow_empty and not prompt.strip()) or len(prompt) > 20000 or "\0" in prompt:
         raise ValueError("Invalid prompt")
-    body = {"version": expected_version + 1, "prompt": prompt}
+    template = template_of(kind, agent)
     async with (nullcontext(session) if session is not None else get_session()) as db:
+        # Always the prompt row first, then its history: save_combined already holds the row here.
+        stored = await db.scalar(select(Document.body).where(
+            Document.kind == kind, Document.id == agent).with_for_update())
+        if (stored["version"] if stored else 0) != expected_version:
+            raise RuntimeError("Prompt changed")
+        if base == INHERIT:
+            base = history.inherited_base(stored, prompt, template)
+        body = {"version": expected_version + 1, "prompt": prompt, "base": base}
+        before = stored or {"version": 0, "prompt": template, "base": history.fingerprint(template)}
+        await history.record(db, kind, agent, before, template, "before")
+        await history.record(db, kind, agent, body, template, action)
         if not expected_version:
             insert = pg_insert if db.get_bind().dialect.name == "postgresql" else sqlite_insert
             stmt = insert(Document).values(kind=kind, id=agent, body=body).on_conflict_do_nothing()
@@ -261,15 +298,19 @@ async def prepare_payload(agent: str, payload: dict, *,
         messages = [{"role": "system", "content": entry["prompt"]}, *messages]
     else:
         labels["agent"] = agent
-        old, new = TEMPLATES[agent], entry["tool_prompt"]
+        old, new, role = TEMPLATES[agent], entry["tool_prompt"], entry["role_prompt"]
+        # The caller has masked the values and the client left the message alone: mask only the saved texts.
+        ready = isinstance(messages[0].get("content"), MaskedText)
+        if redact_input and ready:
+            new, role = redact_view(new), redact_view(role)
         if agent in DYNAMIC:
             fields = entry["fields"]
             values = template_vars or {}
             if not all(k in values for k in fields):
                 raise ValueError("Missing agent context")
             old, new = old.format_map(values), new.format_map(values)
-        new = _compose(entry["role_prompt"], new)
-        if redact_input:
+        new = _compose(role, new)
+        if redact_input and not ready:
             old, new = redact_view(old), redact_view(new)
         messages = _replace_first(messages, old, new)
     return {**payload, "messages": messages, "labels": labels}

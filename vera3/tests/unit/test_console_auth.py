@@ -9,7 +9,13 @@ import httpx
 import pytest
 from console_kit import BASE, client, console_app, console_token
 from dashboard.app import app as dashboard_app
-from dashboard.auth import COOKIE_NAME, issue_session, sign
+from dashboard.auth import (
+    COOKIE_NAME,
+    LOGIN_UNAVAILABLE,
+    LOGIN_USED,
+    issue_session,
+    sign,
+)
 from dashboard.console import session
 from dashboard.console.pages import STATIC_VERSION
 from sqlalchemy import text
@@ -291,10 +297,19 @@ async def test_dashboard_session_comes_from_console_bridge_once(sqlite_db, monke
         done = await b.get(f"/dashboard-sso?code={code}&next=/sources/gmail/connect")
         assert done.headers["location"] == "/sources/gmail/connect"
         assert COOKIE_NAME in b.cookies
-        assert (await b.get(f"/dashboard-sso?code={code}")).status_code == 403
+        # повтор в том же браузере: действующая сессия ведёт дальше, новая не выдаётся
+        again = await b.get(f"/dashboard-sso?code={code}&next=/sources/gmail/connect")
+        assert again.headers["location"] == "/sources/gmail/connect" and "set-cookie" not in again.headers
+    async with browser(dashboard_app) as b:
+        used = await b.get(f"/dashboard-sso?code={code}")
+        assert used.status_code == 403 and LOGIN_USED in used.text and 'href="/login"' in used.text
         assert (await b.get("/dashboard-sso?code=junk")).status_code == 403
         forged = sign(f"sso:{session.OWNER_ID}:{'a' * 64}:{int(time.time())}")
         assert (await b.get(f"/dashboard-sso?code={forged}")).status_code == 403
+        async with sqlite_db() as s:
+            await s.execute(text("DROP TABLE console_sso_redemptions"))
+        broken = await b.get(f"/dashboard-sso?code={code}")
+        assert broken.status_code == 503 and LOGIN_UNAVAILABLE in broken.text
     async with browser(dashboard_app) as fresh:
         page = await fresh.get("/sources/telegram/connect")
     assert "dashboard-login?next=/sources/telegram/connect" in page.text

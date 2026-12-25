@@ -1,0 +1,4 @@
+# Все службы, кроме dashboard и dispatcher.
+-c base.txt
+pydantic==2.14.4
+pydantic-core==2.50.5

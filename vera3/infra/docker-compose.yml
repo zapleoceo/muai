@@ -13,6 +13,12 @@ x-db-limits: &db-limits
   DB_LOCK_TIMEOUT_S: ${DB_LOCK_TIMEOUT_S:-}
   DB_IDLE_IN_TRANSACTION_TIMEOUT_S: ${DB_IDLE_IN_TRANSACTION_TIMEOUT_S:-}
 
+# Ключи хранения токенов вида «версия:секрет» (docs/security.md, смена ключа). Пусто: пишем и читаем
+# ключом TOKEN_SECRET. Нужны каждой службе, которая открывает сохранённые токены, и только ей.
+x-storage-keys: &storage-keys
+  TOKEN_STORAGE_KEY: ${TOKEN_STORAGE_KEY:-}
+  TOKEN_STORAGE_KEY_READ: ${TOKEN_STORAGE_KEY_READ:-}
+
 # ─── Про mem_limit ───────────────────────────────────────────────────────────
 # До 2026-09-01 лимитов памяти не было НИ У ОДНОГО контейнера. На боксе 3.7 ГиБ
 # и три стека (vera3, aibroker, stepan2), поэтому утечка или разовый тяжёлый
@@ -416,7 +422,6 @@ services:
       # reply drafts of rules with allow_llm (docs/telegram-react.md)
       BROKER_URL: ${BROKER_URL:-}
       BROKER_PROJECT_KEY: ${BROKER_PROJECT_KEY:-}
-      VOICE_RESULT_DELIVERY_SINCE: ${VOICE_RESULT_DELIVERY_SINCE:-}
       SEARCH_URL: http://brain-search:8000
       GATEWAY_URL: http://gateway:8000
       INTERNAL_SECRET: ${INTERNAL_SECRET:?INTERNAL_SECRET must be set}
@@ -465,7 +470,7 @@ services:
         condition: service_healthy
     environment:
       VERANDA_PAYMENT_MAILBOX: "${VERANDA_PAYMENT_MAILBOX:-}"
-      <<: *db-limits
+      <<: [*db-limits, *storage-keys]
       DATABASE_URL: postgresql+asyncpg://vera:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}@postgres:5432/vera
       TOKEN_SECRET: ${TOKEN_SECRET:?TOKEN_SECRET must be set}
       GMAIL_CLIENT_ID: ${GMAIL_CLIENT_ID}
@@ -493,7 +498,7 @@ services:
       postgres:
         condition: service_healthy
     environment:
-      <<: *db-limits
+      <<: [*db-limits, *storage-keys]
       DATABASE_URL: postgresql+asyncpg://vera:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}@postgres:5432/vera
       TOKEN_SECRET: ${TOKEN_SECRET:?TOKEN_SECRET must be set}
       TELEGRAM_API_ID: ${TELEGRAM_API_ID}
@@ -544,7 +549,7 @@ services:
       gateway:
         condition: service_started
     environment:
-      <<: *db-limits
+      <<: [*db-limits, *storage-keys]
       DATABASE_URL: postgresql+asyncpg://vera:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}@postgres:5432/vera
       TOKEN_SECRET: ${TOKEN_SECRET:?TOKEN_SECRET must be set}
       GATEWAY_URL: http://gateway:8000
@@ -594,7 +599,7 @@ services:
       postgres:
         condition: service_healthy
     environment:
-      <<: *db-limits
+      <<: [*db-limits, *storage-keys]
       DATABASE_URL: postgresql+asyncpg://vera:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}@postgres:5432/vera
       # Токен подключается из дашборда и лежит в slack_auth зашифрованным —
       # без этого ключа контейнер его не расшифрует. Пропустил при вводе UI:
@@ -726,7 +731,7 @@ services:
       postgres:
         condition: service_healthy
     environment:
-      <<: [*office-env, *inbox-env, *db-limits]
+      <<: [*office-env, *inbox-env, *db-limits, *storage-keys]
       CONSOLE_LIBRARY_DIR: /run/library
       PULT_MCP_CLIENTS: "${PULT_MCP_CLIENTS:-}"
       PULT_MCP_KEY: "${PULT_MCP_KEY:-}"
@@ -851,6 +856,8 @@ services:
       BROKER_PROJECT_KEY: ${BROKER_PROJECT_KEY:-}
       SEARCH_URL: http://brain-search:8000
       INTERNAL_SECRET: ${INTERNAL_SECRET:?INTERNAL_SECRET must be set}
+      # Кого назвали по нику в группе (docs/server-dispatcher.md)
+      OWNER_TELEGRAM_ID: ${OWNER_TELEGRAM_ID:-0}
       DB_POOL_SIZE: "2"
       DB_MAX_OVERFLOW: "2"
     mem_limit: 128m
@@ -871,7 +878,7 @@ services:
       postgres:
         condition: service_healthy
     environment:
-      <<: [*office-env, *inbox-env, *db-limits]
+      <<: [*office-env, *inbox-env, *db-limits, *storage-keys]
       FINANCE_EXPLAIN: "${FINANCE_EXPLAIN:-off}"
       VERANDA_PAYMENT_MAILBOX: "${VERANDA_PAYMENT_MAILBOX:-}"
       DATABASE_URL: postgresql+asyncpg://vera:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}@postgres:5432/vera

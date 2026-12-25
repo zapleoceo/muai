@@ -30,6 +30,8 @@ class OfficeExecutorRow(Base):
         CheckConstraint("quota_state IN ('ok', 'low', 'exhausted')",
                         name="ck_office_executors_quota"),
         Index("ix_office_executors_ready", "status", "ready_until"),
+        # 141: живые для подбора (registry_repo.pick_executors) без чтения мёртвого хвоста
+        Index("ix_office_executors_ready_until", "ready_until"),
     )
 
     executor_id: Mapped[str] = mapped_column(

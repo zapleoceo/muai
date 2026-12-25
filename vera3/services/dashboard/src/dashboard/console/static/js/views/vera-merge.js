@@ -1,15 +1,22 @@
 /** «Это тот же человек» и «Связи не про него»: поиск, предпросмотр без записи, подтверждение, откат. */
 import { api, box, button, fill, form, h, hide, input, modal, sub, toast } from "../kit.js";
 
-const COUNT_NAMES = { relationships: "связей", aliases: "идентификаторов", events: "событий", suggestions: "предложений" };
+/** Ключи `MergeReport.counts()`: всё, что переезжает к победителю. */
+const COUNT_NAMES = { relationships_moved: "связей", entity_aliases_moved: "идентификаторов", merge_suggestions_moved: "предложений",
+  event_entities_moved: "связей с событиями", event_entities_created: "ручных связей с событиями", memberships_moved: "членств",
+  entity_nicknames_moved: "прозвищ", voice_speaker_map_moved: "голосов", entity_avatars_moved: "фото",
+  identity_nodes_moved: "узлов личности", connection_suppressions_moved: "запретов на связь",
+  inbox_items_moved: "входящих", fin_parties_moved: "контрагентов Финансов", knowledge_facts_moved: "фактов" };
 const OUTCOMES = { retired: "такая уже есть, склеится", revived: "была погашена, вернётся" };
 
 const personLine = (p) => `${p.name}${p.username ? " @" + p.username : ""} · №${p.id}`;
 const failure = (root) => (error) => root.replaceChildren(h("p", { class: "error", role: "alert" }, error.message));
 
-function countsText(counts) {
-  return Object.entries(counts ?? {}).filter(([key]) => COUNT_NAMES[key])
-    .map(([key, value]) => `${COUNT_NAMES[key]}: ${value}`).join(", ") || "ничего, кроме карточки";
+/** Защищённую пару сервер не считает (`counts` пуст): строки нет, причину покажет предупреждение. */
+export function movesLine(counts) {
+  if (!counts) return null;
+  const names = Object.entries(counts).filter(([key]) => COUNT_NAMES[key]).map(([key, value]) => `${COUNT_NAMES[key]}: ${value}`);
+  return sub(`Переедет: ${names.join(", ") || "ничего, кроме карточки"}`);
 }
 
 /** Итог с кнопкой «Вернуть»: доступна для последней правки людей в течение пяти минут. */
@@ -30,7 +37,7 @@ function mergePreview(current, other, keepId, done) {
   api("vera/people/merge/preview", { a: current.id, b: other.id, keep_id: keepId }).then((plan) => {
     const swap = button("Поменять местами", () => mergePreview(current, other, plan.keep.id === current.id ? other.id : current.id, done), "plain");
     fill(root, h("p", {}, `Останется главной: ${personLine(plan.keep)}`), h("p", {}, `Вольётся: ${personLine(plan.drop)}`),
-      sub(`Переедет: ${countsText(plan.counts)}`),
+      movesLine(plan.counts),
       ...plan.blockers.map((b) => h("p", { class: "error" }, String(b))),
       plan.would_be_refused && h("p", { class: "error", role: "alert" }, "Защита не позволит это объединение: в паре владелец или узел личности."),
       form("Объединить", async () => {

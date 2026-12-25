@@ -146,7 +146,10 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
-          cache-dependency-path: vera3/scripts/ci_install.sh
+          cache-dependency-path: |
+            vera3/scripts/ci_install.sh
+            vera3/scripts/ci_constraints.txt
+            vera3/shared/constraints/*.txt
       - name: Install linters
         run: bash vera3/scripts/ci_install.sh lint
 
@@ -227,7 +230,10 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
-          cache-dependency-path: vera3/scripts/ci_install.sh
+          cache-dependency-path: |
+            vera3/scripts/ci_install.sh
+            vera3/scripts/ci_constraints.txt
+            vera3/shared/constraints/*.txt
       - name: Install
         # Обычно минута. Зависла (пакет #689 потерял 20 минут) — прерываем и ставим ещё раз.
         run: timeout -k 10 240 bash vera3/scripts/ci_install.sh test || timeout -k 10 480 bash vera3/scripts/ci_install.sh test
@@ -271,7 +277,10 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
-          cache-dependency-path: vera3/scripts/ci_install.sh
+          cache-dependency-path: |
+            vera3/scripts/ci_install.sh
+            vera3/scripts/ci_constraints.txt
+            vera3/shared/constraints/*.txt
       - name: Install
         run: bash vera3/scripts/ci_install.sh report
       - uses: actions/download-artifact@v8
@@ -326,7 +335,10 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
-          cache-dependency-path: vera3/scripts/ci_install.sh
+          cache-dependency-path: |
+            vera3/scripts/ci_install.sh
+            vera3/scripts/ci_constraints.txt
+            vera3/shared/constraints/*.txt
       - name: Install
         run: bash vera3/scripts/ci_install.sh typecheck
       - name: Type check with mypy (informational)
@@ -352,7 +364,10 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
-          cache-dependency-path: vera3/scripts/ci_install.sh
+          cache-dependency-path: |
+            vera3/scripts/ci_install.sh
+            vera3/scripts/ci_constraints.txt
+            vera3/shared/constraints/*.txt
       - name: Install
         # Обычно минута. Зависла (пакет #689 потерял 20 минут) — прерываем и ставим ещё раз.
         # apt первой попытки запущен через sudo и переживает timeout: держит замок, вторая падает с кодом 100.
@@ -366,8 +381,8 @@ jobs:
         env:
           CONSOLE_E2E: "1"
           PYTEST_SHARD: ${{ matrix.shard }}/3
-        # Все *_browser.py по маске: новые браузерные тесты (K2, R2, I2, финансы) попадают сюда сами.
-        run: pytest tests/unit/*_browser.py tests/unit/test_console_login_e2e.py tests/unit/test_console_gestures.py tests/unit/test_console_windows.py -q
+        # Отбор по фикстуре chromium, а не по имени: по маске *_browser.py 13 файлов не запускались нигде.
+        run: pytest $(grep -lw chromium tests/unit/test_*.py) -q
 
   # ─── 4. Early Docker validation on PRs ──────────────────────────────────
   image-plan:

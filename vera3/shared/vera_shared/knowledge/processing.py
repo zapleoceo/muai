@@ -15,8 +15,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db.engine import get_session
 from vera_shared.knowledge.accounts import SourceAccounts, load_accounts
+from vera_shared.knowledge.event_context import same_author
 from vera_shared.knowledge.events_view import EventView
 from vera_shared.knowledge.facts import LIVE, Fact
+from vera_shared.knowledge.facts_lock import lock_fact_writes
 from vera_shared.knowledge.facts_repo import (
     retract_facts,
     store_facts,
@@ -143,6 +145,7 @@ async def drop_stale_facts(since: datetime, limit: int) -> int:
     dropped = 0
     for key in keys:
         async with get_session() as s:
+            await lock_fact_writes(s)
             row = (await s.execute(text("SELECT seq, retracted FROM knowledge_events WHERE event_key = :key FOR UPDATE"),
                                    {"key": key})).first()
             # Отозванное снимает сам отзыв: вместе с фактами он снимает и всё выведенное из них.
@@ -162,8 +165,9 @@ async def finish_item(item: Claimed, facts: Iterable[Fact] = (), reader: Reader 
 
     Порядок обработки не равен порядку мутаций: есть мутация старше или событие отозвано — строка
     закрывается без фактов. Строку, которую уже выдали другому, не трогает."""
-    now, mutation = utc_naive_now(), item.mutation
+    now, mutation, facts = utc_naive_now(), item.mutation, list(facts)
     async with get_session() as s:
+        await lock_fact_writes(s)
         row = (await s.execute(text(
             "SELECT e.event_key, e.processed_seq, e.retracted, e.event_row_id, e.seq FROM knowledge_events e"
             " JOIN knowledge_queue q ON q.event_key = e.event_key WHERE q.queue_key = :key"
@@ -183,6 +187,9 @@ async def finish_item(item: Claimed, facts: Iterable[Fact] = (), reader: Reader 
             return False
         elif not await _same_revision(s, row[3], mutation, accounts):
             await _postpone(s, [item.key], "revision_changed", now, CHANGED_RETRY)
+            return False
+        elif not await same_author(s, row[3], facts):
+            await _postpone(s, [item.key], "author_changed", now, CHANGED_RETRY)
             return False
         else:
             await store_facts(s, mutation, facts)

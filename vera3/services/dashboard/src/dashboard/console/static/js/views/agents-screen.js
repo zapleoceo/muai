@@ -113,8 +113,8 @@ export function dispatcherCard(d, now, chain = null) {
 }
 
 const BACKLOG_WHY = {new:"ещё не разбирались", error:"повтор после сбоя", retry_later:"пауза после сбоев", changed:"изменились данные",
-  explained:"появилось объяснение", owner_rule:"новое правило", receipt:"подтверждён чек", document:"новый документ", rules:"сменились правила"};
-const BACKLOG_RESULT = {reviewed:"разобрано моделью", known_group:"по известной группе", group_answer:"предложены по вашему ответу", no_data:"нет данных для вывода", explained:"объяснены",
+  explained:"появилось объяснение", undone:"вы отменили запись", owner_rule:"новое правило", receipt:"подтверждён чек", document:"новый документ", rules:"сменились правила"};
+const BACKLOG_RESULT = {reviewed:"разобрано моделью", undone:"спрошены после отмены", known_group:"по известной группе", group_answer:"предложены по вашему ответу", no_data:"нет данных для вывода", explained:"объяснены",
   unchanged:"без изменений", pending:"ждут ответа модели", wait:"отложены до следующего прохода", failed:"сбой"};
 const counts = (names, values) => Object.entries(values || {}).map(([k, n]) => `${names[k] || k}: ${n}`).join(", ");
 

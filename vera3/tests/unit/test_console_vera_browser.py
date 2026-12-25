@@ -279,7 +279,8 @@ async def test_duplicates_manual_refresh_keeps_selected_pair_and_primary_record(
         ids = [int(params["a"]), int(params["b"])]
         people = [{"id": ident, "name": f"Лицо {ident}", "type": "person"} for ident in ids]
         await route.fulfill(json={"people": people, "keep": int(params.get("keep", ids[0])),
-                                  "blockers": [], "dossiers": {}})
+                                  "blockers": [], "dossiers": {},
+                                  "counts": {"relationships_moved": 5, "inbox_items_moved": 2}})
 
     try:
         await page.route("**/api/vera/duplicates", duplicates)
@@ -288,6 +289,7 @@ async def test_duplicates_manual_refresh_keeps_selected_pair_and_primary_record(
         view = pane(page, "vera-dupes")
         await view.get_by_role("button", name="Пропустить", exact=True).click()
         await view.get_by_text("Лицо 3", exact=True).wait_for()
+        await view.get_by_text("Переедет: связей: 5, входящих: 2").wait_for()
         assert await no_stray_words(page)
         async with page.expect_response(lambda r: filtered_get(r, "duplicates/pair", a="3", b="4", keep="4")):
             await view.get_by_role("button", name="Поменять местами", exact=True).click()
@@ -415,3 +417,17 @@ async def test_hub_connector_new_key_is_checked_and_erased_separately(served, ch
         assert calls[-1] == ("vera/hub/upstream/forget", {"id": 8}) and problems == []
     finally:
         await page.context.close()
+
+
+async def test_a_protected_pair_does_not_claim_that_nothing_moves(served, chromium):
+    page, _ = await open_console(chromium, served, 1280)
+    people = [{"id": n, "name": f"Лицо {n}", "type": "person"} for n in (1, 2)]
+    await page.route("**/api/vera/duplicates", lambda r: r.fulfill(json={"items": [{"a": 1, "b": 2, "kind": "email"}]}))
+    await page.route("**/api/vera/duplicates/pair?**", lambda r: r.fulfill(json={
+        "people": people, "keep": 1, "counts": None, "blockers": ["защита"], "dossiers": {}, "would_be_refused": True}))
+    await go(page, "vera", "vera-dupes")
+    view = pane(page, "vera-dupes")
+    await view.get_by_text("Защита не позволит объединить").wait_for()
+    assert await view.get_by_text("Переедет").count() == 0
+    assert await no_stray_words(page)
+    await page.context.close()

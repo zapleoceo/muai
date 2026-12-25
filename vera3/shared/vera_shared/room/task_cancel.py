@@ -18,7 +18,7 @@ FINAL_STATUSES = ("done", "cancelled")
 
 
 def _authorize(row: RoomTaskRow, agent: str, fencing_token: int, now: Any) -> None:
-    """Под блокировкой строки. Держатель — как в room_task_update; создатель — только без живой аренды."""
+    """Под блокировкой строки. Держатель — и после срока, пока карточку не взяли; создатель — только без живой аренды."""
     live = bool(row.lease_holder and row.lease_until and row.lease_until > now)
     if row.fencing_token != fencing_token:
         raise StaleLease(f"stale fencing_token {fencing_token} for {row.task_id!r} "
@@ -27,7 +27,7 @@ def _authorize(row: RoomTaskRow, agent: str, fencing_token: int, now: Any) -> No
         if row.lease_holder != agent:
             raise StaleLease(f"task {row.task_id!r} is held by another agent")
         return
-    if row.created_by != agent:
+    if agent not in (row.created_by, row.lease_holder):
         raise StaleLease(f"only the lease holder or the creator may cancel {row.task_id!r}")
 
 

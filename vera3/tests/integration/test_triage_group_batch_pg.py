@@ -54,10 +54,10 @@ def _stub_worker(monkeypatch, calls: list[dict[str, Any]]) -> None:
     from brain_triage import triage_calls, worker
 
     async def fake_chat(**kwargs: Any) -> tuple[str, dict[str, str]]:
-        prompt = kwargs["messages"][0]["content"]
+        prompt = kwargs["messages"][1]["content"]   # данные; правила — в системном [0]
         calls.append({"prompt": prompt, "batch_id": kwargs["event_id"],
                       "workflow": kwargs["workflow"]})
-        ids = [int(i) for i in re.findall(r"\[event_id=(\d+)\]", prompt)]
+        ids = [int(i) for i in re.findall(r'"event_id":(\d+)', prompt)]
         results = [{"event_id": i, "importance": 10, "summary": "synthetic"}
                    for i in ids]
         return json.dumps({"results": results}), {"provider": "stub", "model": "stub"}
@@ -65,6 +65,7 @@ def _stub_worker(monkeypatch, calls: list[dict[str, Any]]) -> None:
     monkeypatch.setattr(triage_calls, "chat_async", fake_chat)
     monkeypatch.setattr(triage_calls, "resolve_triage_capability",
                         AsyncMock(return_value="chat:fast"))
+    monkeypatch.setattr(triage_calls, "load_owner_context", AsyncMock(return_value=None))
     monkeypatch.setattr(worker, "is_backfill_paused", AsyncMock(return_value=False))
     monkeypatch.setattr(worker, "reserve_backfill_allowance",
                         AsyncMock(return_value=None))
@@ -112,13 +113,13 @@ async def test_group_batch_prompt_keeps_head_and_tail_marker(pg_db, monkeypatch)
 
     assert len(calls) == 1, "оба сообщения группы уходят одним вызовом"
     prompt = calls[0]["prompt"]
-    assert f"[event_id={long_id}]" in prompt
-    assert f"[event_id={short_id}]" in prompt
+    assert f'"event_id":{long_id}' in prompt
+    assert f'"event_id":{short_id}' in prompt
     assert head in prompt
     assert tail in prompt
     assert middle not in prompt, "текст длиннее лимита должен быть вырезан из середины"
     assert calls[0]["workflow"] == "triage"
-    first_in_prompt = int(re.search(r"\[event_id=(\d+)\]", prompt).group(1))
+    first_in_prompt = int(re.search(r'"event_id":(\d+)', prompt).group(1))
     assert calls[0]["batch_id"] == first_in_prompt
     assert calls[0]["batch_id"] in {long_id, short_id}
 

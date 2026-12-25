@@ -8,13 +8,14 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 # Install shared lib first (changes less often → cache hit)
+COPY shared/constraints/ /constraints/
 COPY shared/ /tmp/shared/
-RUN pip install --no-cache-dir /tmp/shared && rm -rf /tmp/shared
+RUN pip install --no-cache-dir -c /constraints/default.txt /tmp/shared && rm -rf /tmp/shared
 
 # Service code
 COPY services/gateway/pyproject.toml ./
 COPY services/gateway/src/ ./src/
-RUN pip install --no-cache-dir -e .
+RUN pip install --no-cache-dir -c /constraints/default.txt -e .
 
 EXPOSE 8000
 

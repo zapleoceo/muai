@@ -31,7 +31,7 @@ class Model:
         if agent == "triage":
             self.singles.append(event_id)
             return json.dumps(ITEM), {}
-        ids = [int(n) for n in re.findall(r"\[event_id=(\d+)\]", messages[0]["content"])]
+        ids = [int(n) for n in re.findall(r'"event_id":(\d+)', messages[1]["content"])]
         self.groups.append(ids)
         return self.group(ids), {}
 
@@ -173,7 +173,8 @@ def test_a_batch_fits_into_one_groq_minute(size):
     assert [r.id for chunk in chunks for r in chunk] == [r.id for r in rows]
     assert len(chunks[0]) > 1
     for chunk in chunks:
-        assert len(build_batch_prompt(chunk)) / 2 + 350 * len(chunk) + 500 <= 8000
+        size = sum(len(m["content"]) for m in build_batch_prompt(chunk))
+        assert size / 2 + 350 * len(chunk) + 500 <= 8000
 
 
 @pytest.mark.asyncio

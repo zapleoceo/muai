@@ -44,6 +44,7 @@ from dashboard.console.pages import (
     shell_page,
 )
 from dashboard.console.ports import GuardStore
+from dashboard.console.prompt_code_rules import code_rules
 from dashboard.console.queue_changes import queue_changes
 from dashboard.console.queue_view import (
     board_view,
@@ -177,6 +178,9 @@ api.add_api_route("/agents/roles", agent_prompts.roles, methods=["GET"])
 api.add_api_route("/agents/roles", agent_prompts.save_role, methods=["POST"], dependencies=agent_prompts.WRITE)
 api.add_api_route("/agents/prompts", agent_prompts.prompts, methods=["GET"])
 api.add_api_route("/agents/prompts", agent_prompts.save, methods=["POST"], dependencies=agent_prompts.WRITE)
+api.add_api_route("/agents/prompts/compare", agent_prompts.compare, methods=["GET"])
+api.add_api_route("/agents/prompts/choice", agent_prompts.choose, methods=["POST"], dependencies=agent_prompts.WRITE)
+api.add_api_route("/agents/prompts/code-rules", code_rules, methods=["GET"])
 
 
 @api.get("/agents", response_model=AgentsScreen)

@@ -74,8 +74,8 @@ class EntityAvatarRow(Base):
 class EntityAliasRow(Base):
     """Identity resolution: each external identifier → one Entity.
 
-    Example: ('telegram', 'user:169510539'), ('gmail', 'demoniwwwe@gmail.com'),
-    ('instagram', 'user:zapleo_ceo') all alias the SAME entity (Dima).
+    Example: ('telegram', 'user:100000001'), ('gmail', 'owner@example.com'),
+    ('instagram', 'user:owner') all alias the SAME entity (Dima).
     """
     __tablename__ = "entity_aliases"
     __table_args__ = (

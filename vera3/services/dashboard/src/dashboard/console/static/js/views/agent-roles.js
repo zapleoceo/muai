@@ -1,8 +1,9 @@
 /** Role drafts and one explicit submission per user action. No automatic POST retries. */
 import { assignmentLog } from "./assignments.js";
 import { api as http } from "../api.js";
-import { api, button, form, h, label, modal, select, sub } from "../kit.js";
+import { api, button, form, h, label, modal, pending as busyButton, select, sub } from "../kit.js";
 import { queueEditor } from "./agent-management.js";
+import { codeRules, versionNotice } from "./prompt-versions.js";
 
 export function staffRegistry(redraw) {
   const selected = new Map(), drafts = new Map(), pending = new Set(), notices = new Map();
@@ -153,15 +154,20 @@ export function staffRegistry(redraw) {
     const picker = select(role.tools.map(t=>[t.id,t.name]),tool.id);
     picker.setAttribute("aria-label","Инструмент");
     picker.onchange = () => { selected.set(id,picker.value); redraw(); };
+    const versions = {disabled:busy || !!issue, saved:async () => { await loading; await load(); redraw(); }};
+    const rules = button("Правила в коде", () => busyButton(rules, () => codeRules(tool.id), "Загрузка…"), "plain");
     return h("section", {class:"role-edit stack", "data-key":"prompt:"+key,
-      "data-local":JSON.stringify([key,role.version,tool.version,busy,stale,issue,fixed,notices.get(key)])},
+      "data-local":JSON.stringify([key,role.version,tool.version,busy,stale,issue,fixed,notices.get(key),
+        role.template_state,tool.template_state])},
       !fixed && role.tools.length>1 && label("Инструмент",picker),
+      versionNotice("role", role, {...versions, name:role.name, shared:role.tools.length > 1}),
+      versionNotice("tool", tool, {...versions, name:tool.name}),
       label("Промпт агента",field),
       tool.fields?.length>0 && sub("Переменные шаблона · "+tool.fields.map(k=>"{"+k+"}").join(", ")),
       tool.id==="embedding" && sub("Модель поиска получает только исходные тексты."),
       tool.id==="media_transcribe" && sub("Модель распознавания получает только исходное аудио."),
       stale && h("details",{},h("summary",{},"Версия изменилась. Сверьте действующий текст"),h("div",{class:"note",style:"white-space:pre-wrap;overflow-wrap:anywhere"},full)),
-      h("div",{class:"toolbar"},save,reset),status);
+      h("div",{class:"toolbar"},save,reset,tool.code_rules>0 && rules),status);
   }
   function panel(role, dispatch, controls, saved, grouped, access, fixedTool) {
     const tool = role.tools.find(t=>t.id===(fixedTool || selected.get(role.id))) || role.tools[0];

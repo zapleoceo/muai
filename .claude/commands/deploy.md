@@ -45,7 +45,11 @@ touched (see `/logs`).
 
 - Never `git push --force`, never `git reset --hard` on the server.
 - Never `docker compose down -v` — it destroys the Postgres volume.
-- On build failure: show the full error and stop. Do not auto-rollback.
+- A release that fails returns to the last healthy version by itself (exit 12). Exit 22 means it
+  stopped before the containers changed, exit 21 means the return failed and a person is needed.
+- Roll back a release that passed its checks: `ssh hetzner-root bash
+  /var/www/muai-checkout/vera3/scripts/rollback_release.sh`. Then revert the commit in `master`,
+  or the next release brings it back. See `vera3/docs/deploy-ops.md`, section «Откат».
 - **Server-side edits are not durable.** The next `vera3-deploy` rsyncs
   `--delete` over `/var/www/vera3/`. Any live hotfix must be committed and
   pushed to `master` or it silently reverts. This already burned ~20 files

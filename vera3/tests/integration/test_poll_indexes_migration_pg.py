@@ -10,6 +10,7 @@ import asyncio
 import json
 import os
 import shutil
+import sys
 from pathlib import Path
 
 import pytest
@@ -117,10 +118,10 @@ def _docker_stub(tmp_path: Path) -> dict[str, str]:
     bindir = tmp_path / "bin"
     bindir.mkdir()
     # apply_migration.sh зовёт `docker exec -i vera3-postgres psql -U vera -d vera …`;
-    # первые семь аргументов — адрес контейнера, остальное отдаём psql как есть.
-    (bindir / "docker").write_bytes(f'#!/bin/bash\nexec psql -X "{DSN}" "${{@:8}}"\n'.encode())
+    # первые восемь аргументов — адрес контейнера, остальное отдаём psql как есть.
+    (bindir / "docker").write_bytes(f'#!/bin/bash\nexec psql -X -d "{DSN}" "${{@:9}}"\n'.encode())
     (bindir / "docker").chmod(0o755)
-    env = dict(os.environ)
+    env = {**os.environ, "PYTHON": Path(sys.executable).as_posix(), "DEPLOY_LOG_DIR": (tmp_path / "logs").as_posix()}
     env["PATH"] = f"{bindir.as_posix()}{os.pathsep}{env['PATH']}"
     return env
 
@@ -172,13 +173,8 @@ async def test_073_plans_and_recovery_after_interrupt(conn, tmp_path, request):
     assert not await _recorded(conn)
 
     code, out = await _apply(env)
-    assert code == 1 and "невалидные индексы" in out, out
-    assert await _index_state(conn) == {INDEXES[0]: False, INDEXES[1]: True}
-    assert not await _recorded(conn)
-
-    await conn.execute(f"DROP INDEX CONCURRENTLY {INDEXES[0]}")
-    code, out = await _apply(env)
     assert code == 0 and f"готово: {VERSION}" in out, out
+    assert f"убираю недостроенный индекс {INDEXES[0]}" in out, out
     assert await _index_state(conn) == {INDEXES[0]: True, INDEXES[1]: True}
     assert await _recorded(conn)
 

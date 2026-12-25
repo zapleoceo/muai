@@ -4,7 +4,9 @@ from datetime import timedelta
 from unittest.mock import AsyncMock, patch
 
 import pytest
-from bot_telegram import help_worker, voice_worker
+from bot_telegram import help_worker, result_sender, voice_worker
+from bot_telegram.owner_notices import deliver_notices
+from bot_telegram.result_sender import UNTRUSTED_TEXT
 from gateway.voice_command import accept_voice_command
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_voice import VoiceCommandRow
@@ -28,7 +30,6 @@ TASK = "help-vc-help1"
 @pytest.fixture(autouse=True)
 def _settings(monkeypatch):
     monkeypatch.setenv("VOICE_HELP_ROOM", ROOM)
-    monkeypatch.setenv("VOICE_RESULT_DELIVERY_SINCE", "2000-01-01T00:00:00Z")
 
 
 async def opened():
@@ -64,13 +65,13 @@ async def test_accepted_work_is_not_a_terminal_voice_command():
     assert current.instruction and current.answered_at is None
 
 
-async def test_room_done_without_final_text_does_not_claim_delivery():
+async def test_room_done_without_final_text_is_told_honestly():
     row, _, _ = await opened()
     await finished(None)
     sender = Recorder()
     await help_worker.track_help(sender, row.task_opened_at + timedelta(minutes=1))
-    assert sender.sent == []
-    assert (await queue_row(row.command_id)).help_state != "closed"
+    assert len(sender.sent) == 1 and "ответа исполнитель не оставил" in sender.sent[0]
+    assert (await queue_row(row.command_id)).help_state == "closed"
 
 
 async def test_legacy_brain_receipt_does_not_silently_discard_executor_result():
@@ -85,19 +86,6 @@ async def test_legacy_brain_receipt_does_not_silently_discard_executor_result():
     current = await queue_row(row.command_id)
     assert sender.sent == [] and current.help_state == "result_review"
     assert current.source["delivery"]["message_id"] == 77
-
-
-async def test_missing_cutoff_does_not_forge_delivered_state(monkeypatch):
-    row, _, _ = await opened()
-    async with get_session() as s:
-        current = await s.get(VoiceCommandRow, row.command_id)
-        current.source = {k: v for k, v in current.source.items() if k != "delivery"}
-    await finished("Result awaiting rollout permission")
-    monkeypatch.delenv("VOICE_RESULT_DELIVERY_SINCE")
-    sender = Recorder()
-    await help_worker.track_help(sender, row.task_opened_at + timedelta(minutes=1))
-    assert sender.sent == []
-    assert (await queue_row(row.command_id)).help_state != "closed"
 
 
 async def test_legacy_brain_receipt_suppresses_false_no_taker_escalation():
@@ -134,7 +122,7 @@ async def test_status_is_scoped_and_excludes_private_queue_fields(monkeypatch):
     assert (await room_task_history("different-task", ROOM))["voice_status"] is None
 
 
-async def test_unverified_source_never_delivers_even_if_room_marked_done():
+async def test_unverified_source_gets_an_honest_line_without_the_result():
     row, _, _ = await opened()
     async with get_session() as s:
         current = await s.get(VoiceCommandRow, row.command_id)
@@ -142,7 +130,10 @@ async def test_unverified_source_never_delivers_even_if_room_marked_done():
     await finished("untrusted result")
     sender = Recorder()
     await help_worker.track_help(sender, row.task_opened_at + timedelta(minutes=1))
-    assert sender.sent == [] and (await queue_row(row.command_id)).help_state == "result_review"
+    assert (await queue_row(row.command_id)).help_state == "result_review"
+    for _ in range(2):
+        await deliver_notices(sender, row.task_opened_at + timedelta(minutes=2))
+    assert sender.sent == [UNTRUSTED_TEXT]
 
 
 async def test_stale_opened_help_does_not_send_a_competing_stale_answer():
@@ -185,7 +176,7 @@ async def test_external_result_requires_fresh_executor_evidence(valid, monkeypat
         current = await session.get(VoiceCommandRow, row.command_id)
         current.instruction = "Какой сейчас курс доллара к гривне?"
     now = row.task_opened_at + timedelta(minutes=1)
-    monkeypatch.setattr(help_worker, "utc_naive_now", lambda: now)
+    monkeypatch.setattr(result_sender, "utc_naive_now", lambda: now)
     note = "An old personal-memory event, not current data"
     if valid:
         note = PREFIX + json.dumps({"available": True, "answer": "Synthetic test observation",
@@ -195,8 +186,11 @@ async def test_external_result_requires_fresh_executor_evidence(valid, monkeypat
     sender = Recorder()
     await help_worker.track_help(sender, now)
     current = await queue_row(row.command_id)
-    assert current.help_state == ("closed" if valid else "result_review")
-    assert sender.sent == (["Synthetic test observation\n\nИсточник: https://bank.gov.ua/"] if valid else [])
+    assert current.help_state == "closed"
+    [text] = sender.sent
+    assert note not in text  # память исполнителя за свежие данные не выдаётся
+    assert text == "Synthetic test observation\n\nИсточник: https://bank.gov.ua/" if valid \
+        else "свежие данные проверить не удалось" in text
 
 
 async def test_verified_voice_has_one_clean_final_with_receipt(monkeypatch):
@@ -217,7 +211,7 @@ async def test_verified_voice_has_one_clean_final_with_receipt(monkeypatch):
     await voice_worker.process_one(send, OWNER)
     row = await queue_row("vc-help1")
     now = row.task_opened_at + timedelta(seconds=30)
-    monkeypatch.setattr(help_worker, "utc_naive_now", lambda: now)
+    monkeypatch.setattr(result_sender, "utc_naive_now", lambda: now)
     await hand_to(ROOM, TASK, "codex")
     await help_worker.track_help(send, now)
     assert sent == []
