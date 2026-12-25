@@ -78,10 +78,14 @@ client_task_id)`, `payload_hash`, `origin`, `result_recipient`, `context`, `atta
 | `list_tasks` | `GET /office/v1/tasks?updated_since=&cursor=&limit=` | только свои; порядок и курсор `(updated_at, task_id)`, `limit` ≤ 100 |
 | `mark_delivered` | `POST /office/v1/tasks/{id}/delivered` | монотонная отметка ревизии, повтор идемпотентен |
 
-`create_task`: параллельный создатель того же `client_task_id` ловится `IntegrityError` по UNIQUE и
-разрешается чтением (то же содержимое — существующая задача, иное — 409), дублей нет; если строка ещё
-не видна — `IntakeBusy` (503, `retryable`). Повтор не создаёт сообщение и не трогает комнату
-(`open_task` вызывается заново, только если задачи комнаты нет после сбоя). Флаг `OFFICE_AUTO_PICKUP`
+`create_task` пишет источник, карточку с событием и просьбу в комнату одной транзакцией: сбой на
+любом шаге не оставляет ничего, и повтор клиента начинает заново. Уже созданный `client_task_id`
+всегда возвращает ту же карточку. Параллельный запрос ждёт первого на UNIQUE, получает
+`IntegrityError` и читает готовое (то же содержимое — та же задача, иное — 409); если строка ещё не
+видна — `IntakeBusy` (503, `retryable`). Повтор не создаёт сообщение и не трогает комнату; только
+источник без карточки, оставшийся от прежнего приёма, достраивается под тем же `task_id`.
+`pending_media` отвечает лишь задача с картинками: её источник ждёт загрузки, а карточку и просьбу
+вместе открывает `complete_image_task`. Флаг `OFFICE_AUTO_PICKUP`
 (`intake.auto_pickup`, по умолчанию включён) задаёт `auto_pickup` обычных новых задач; комната — `OFFICE_ROOM`
 (`intake.office_room`, по умолчанию `main`).
 
@@ -164,7 +168,7 @@ size, duration, w, h, url, url_expires_at), `causation_id`. Значение `nu
 503 `in_progress` (`retryable`, `Retry-After: 1`), 500 `internal_error` (`retryable`). Лимита 429 нет.
 Токен и тексты задач не пишутся в журнал: логируется только класс исключения.
 
-Остальное: `repository.origin_by_client`, `origin_of`, `drop_origin`, `answer_key`, `insert_answer_key`,
+Остальное: `repository.origin_by_client`, `origin_of`, `answer_key`, `insert_answer_key`,
 `drop_answer_key`, `set_key_revision`, `result_text_of`, `own_tasks_page`; исключения `IntakeNotFound`,
 `IntakeConflict`, `IntakeBusy`.
 
