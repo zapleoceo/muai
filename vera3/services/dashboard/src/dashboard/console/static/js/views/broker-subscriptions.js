@@ -1,8 +1,8 @@
 import { api, box, button, empty, errorPanel, h, input, label, select, stamp, sub, tool } from "../kit.js";
-import { LONG_MS } from "../api.js";
 import { accountModels } from "./broker-account-models.js";
 
 const base = "studio/broker/";
+const SIGN_OUT_MS = 75000;  // сервер сам ждёт отзыва входа до 60 с, общего срока мало
 const accountStates = {
   ok: "Подключена", logged_out: "Требуется вход", broken: "Ошибка проверки",
   stale: "Данные устарели", unknown: "Проверка ожидается",
@@ -62,6 +62,25 @@ function vendorLink(value, text) {
     return null;
   }
   return null;
+}
+
+async function signOut(account) {
+  const stop = new AbortController();
+  const timer = setTimeout(() => stop.abort(), SIGN_OUT_MS);
+  try {
+    const reply = await fetch("api/" + base + "subscriptions/opencode-sub/" + encodeURIComponent(account.account_id) + "/logout",
+      { method: "POST", credentials: "same-origin", cache: "no-store", signal: stop.signal,
+        headers: { "Content-Type": "application/json" }, body: "{}" });
+    if (reply.ok) return;
+    if (reply.status === 401) location.replace("./");
+    const body = await reply.json().catch(() => null);
+    throw Object.assign(new Error(typeof body?.detail === "string" ? body.detail : "Не удалось выйти (" + reply.status + ")"),
+      { status: reply.status });
+  } catch (err) {
+    throw err.status ? err : new Error("Ответа нет. Выход мог выполниться, обновите статус.");
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 function billingNotice(account) {
@@ -163,7 +182,7 @@ function accountDetails(slot, accounts, refresh) {
         !panel.active && account.can_sign_out && button("Выйти", () => read(async () => {
           note.textContent = "Выходим…";
           note.hidden = false;
-          await api(base + "subscriptions/opencode-sub/" + encodeURIComponent(account.account_id) + "/logout", {}, { ms: LONG_MS });
+          await signOut(account);
           await refresh();
           return api(loginPath());
         }), "plain"),
