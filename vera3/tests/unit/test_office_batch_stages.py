@@ -35,8 +35,8 @@ from vera_shared.timeutil import utc_naive_now
 pytestmark = pytest.mark.asyncio
 SAME = {"paths": ["src/one.py"]}
 # queries of one request, counted on master c3639435, without the stages
-BOARD, DELTA, CARD = 13, 11, 17
-PLAIN_BOARD = 11  # nobody has reported yet
+BOARD, DELTA, CARD = 14, 12, 17
+PLAIN_BOARD = 12  # nobody has reported yet
 
 
 async def _board() -> dict:

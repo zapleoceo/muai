@@ -1,8 +1,7 @@
-/** Входящие и ответы владельца на рабочем столе. */
+/** Вопросы, которые ждут ответа владельца: блок вверху рабочего стола. */
 import { api } from "../api.js";
 import { h } from "../dom.js";
 import { icon } from "../kit.js";
-import { inboxFeedWidget } from "./inbox-feed.js";
 import { invalidate, snapshot, taskData } from "../store.js";
 import { agentName, plural } from "../ui.js";
 import { liveView, reasonForm } from "../view.js";
@@ -43,7 +42,6 @@ function askRows(asks, reload) {
 export function homeView(root) {
   return liveView(root, async () => ({ asks: await questions((await snapshot()).groups.me) }),
     ({ asks }, reload) => [h("div", { class: "home" },
-      inboxFeedWidget(),
       asks.length > 0 && h("section", { class: "desk-actions", "data-key": "questions" },
         headline(asks),
         h("ul", { class: "bare asks" }, ...askRows(asks, reload))))]);

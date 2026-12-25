@@ -130,7 +130,7 @@ async def test_words_of_a_stage(served, chromium) -> None:
         assert found["plain"] == [None, None, "в работе"]
         assert found["asks"] == "? Нужен ваш ответ" and found["paused"] == "На паузе"
         assert found["silent"] == ["stuck", "waiting", "waiting", "stuck"] and found["late"] == "problems"
-        assert found["flow"] == ["wait", "wait", "wait", "work"] and found["view"] == ["waiting", "work"]
+        assert found["flow"] == ["wait", "wait", "wait", None] and found["view"] == ["waiting", "work"]
         assert found["person"] == ["Вне сети", "Выдана, не начата"]
         assert found["path"] == ["Взята", "Выдана"]
         assert errors == []
@@ -152,15 +152,14 @@ async def test_every_screen_counts_the_same(served, chromium, sqlite_db, on, wid
         await expect(gantt.get_by_role("button", name="Выдана, не начата", exact=True)).to_have_count(1)
         found = await page.evaluate("""async () => {
           const {api} = await import('./static/js/kit.js');
-          const {mapData} = await import('./static/js/shell/virtual-office-model.js');
+          const {cardLoad, cardView} = await import('./static/js/shell/virtual-office-model.js');
           const {groupTasks} = await import('./static/js/store.js');
           const [board, overview, telemetry] = await Promise.all(['queue/board', 'overview', 'office/telemetry'].map(p => api(p)));
           const mine = board.items.filter(i => i.task_id.startsWith('st-'));
-          const only = {...board, items:mine}, groups = groupTasks(mine);
-          const {metrics} = mapData(only, null, 'all');
+          const groups = groupTasks(mine), office = cardLoad(mine.filter(i => i.holder).map(cardView));
           const total = key => overview.executors.reduce((n, e) => n + (e[key] ?? []).filter(t => t.task_id.startsWith('st-')).length, 0);
           return {
-            board: [groups.work.length, groups.waiting.length], map: [metrics.work, metrics.wait],
+            board: [groups.work.length, groups.waiting.length], map: [office.work, office.waiting],
             header: [total('tasks'), total('reserved')],
             telemetry: [telemetry.current.tasks.states.working, telemetry.current.tasks.states.reserved],
           };

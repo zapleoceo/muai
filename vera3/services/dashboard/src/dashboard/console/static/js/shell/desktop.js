@@ -11,6 +11,7 @@ import { virtualOffice } from "./virtual-office.js";
 import { timeline } from "./timeline.js";
 import { gantt } from "./gantt.js";
 import { homeView } from "../views/home.js";
+import { inboxFeedWidget } from "../views/inbox-feed.js";
 import { accountHeader, accountOf, confirmedExecutors, connectedSession, linkedExecutors } from "./accounts.js";
 
 const clock = new Intl.DateTimeFormat("ru-RU", { hour: "2-digit", minute: "2-digit" });
@@ -115,17 +116,17 @@ export function widgets(ctx) {
     "Исполнители по аккаунтам ↗"), groups);
   const events = h("ol", { class: "desk-timeline", "aria-label": "События задач" });
   const hint = h("small", { role: "status" });
-  const queue = h("div", { class: "ov", "data-view": "summary" });
+  const asks = h("div", { class: "ov desk-asks", "data-view": "summary" });
   const feed = h("section", { class: "now" },
     h("header", {}, h("h2", {}, "Сейчас в Офисе"), hint), events);
-  const side = h("section", { class: "desk-side" }, schedule.root, queue);
+  const side = h("section", { class: "desk-side" }, schedule.root, inboxFeedWidget());
   const officeMap = virtualOffice(ctx, () => visible() && !ctx.focus());
   const unified=h("div", { id: "vo-unified-dashboard", class: "desk-grid" },
     h("div", { class: "desk-metrics" }, inboxSla.node, devSla.node, cost.node, people.node, health.node, names, connectorDetails), feed, side);
   arrange({ name: "desk", container: unified, key: el => el.classList[0],
-    handle: "header, .lead, summary, .desk-metric", halves: ".now, .inbox-feed",
-    items: () => [...unified.querySelectorAll(".desk-metrics, .inbox-feed, .desk-actions, .now")] });
-  root.append(officeMap.root, unified);
+    handle: "header, summary, .desk-metric", halves: ".now, .inbox-feed",
+    items: () => [...unified.querySelectorAll(".desk-metrics, .inbox-feed, .now")] });
+  root.append(asks, officeMap.root, unified);
 
   let version = 0;
   let lastStats = 0;
@@ -207,7 +208,7 @@ export function widgets(ctx) {
     if (!visible()) return;
     officeMap.refresh();
     const current = ++version;
-    if (!home) home = homeView(queue);
+    if (!home) home = homeView(asks);
     else home.refresh({ keepInput: true });
     if (Date.now() - lastStats > 5000) {
       lastStats = Date.now();

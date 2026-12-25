@@ -9,8 +9,6 @@ import { cardKey } from "./virtual-office-model.js";
 import { cardPath } from "./virtual-office-path.js";
 
 const SHOWN = 8, STEP = 20, REREAD = 15_000;
-const SERVICES = {dispatcher:"Диспетчер", "office-dispatcher":"Диспетчер", "office-qa":"ОТК", janitor:"Сторож", watchdog:"Сторож"};
-const actorLabel = agent => SERVICES[agent] ?? agentName(agent);
 
 /** Сервер отдаёт только канал и время. Текст и отправитель остаются в полной карточке. */
 async function incoming({room, id}) {
@@ -28,7 +26,7 @@ function pathView(path) {
     path.source, path.missing.length ? "нет записей: " + path.missing.join(", ") : null].filter(Boolean).join(" · ");
   return h("div", {class:"vo-path"},
     h("ol", {"aria-label":"Путь карточки"}, ...path.steps.map(step => h("li", {"data-key":String(step.id), "data-tone":step.tone},
-      h("b", {}, step.word), h("small", {}, [when(step.at), step.name ?? (step.agent ? actorLabel(step.agent) : null)].filter(Boolean).join(" · "))))),
+      h("b", {}, step.word), h("small", {}, [when(step.at), step.name ?? (step.agent ? agentName(step.agent) : null)].filter(Boolean).join(" · "))))),
     gap ? h("p", {class:"vo-note"}, "Журнал карточки: " + gap) : null);
 }
 
