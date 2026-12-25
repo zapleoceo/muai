@@ -11,9 +11,15 @@ const loginStates = {
   code_submitted: "Подтверждение передано", verifying: "Проверяем вход", done: "Вход выполнен",
   failed: "Вход не выполнен", expired: "Время входа истекло", cancelled: "Вход отменён",
 };
-const signInHosts = new Set(["claude.com", "claude.ai", "auth.openai.com"]);
+const signInHosts = new Set(["claude.com", "claude.ai", "auth.openai.com", "opencode.ai"]);
 const accountLabel = account => account.name || account.account_id;
 const accountState = account => accountStates[account.state] ?? "Проверка ожидается";
+// "Вход выполнен" хранится час: после выхода более свежая проверка важнее
+const loginText = (account, panel) => {
+  const signedOut = panel?.state === "done" && account.state === "logged_out"
+    && Date.parse(account.checked_at) > Date.parse(panel.updated_at);
+  return (!signedOut && loginStates[panel?.state]) || accountState(account);
+};
 const priority = account => account.login?.active ? 2 : Number(account.state === "ok");
 
 function groupAccounts(accounts) {
@@ -44,17 +50,24 @@ function modelEvidence(account) {
   return sub(proof.model_id + " · " + label + at);
 }
 
-function authLink(value) {
+function vendorLink(value, text) {
   if (!value) return null;
   try {
     const url = new URL(value);
     if (url.protocol === "https:" && !url.port && !url.username && !url.password && signInHosts.has(url.hostname)) {
-      return h("a", { href: url.href, target: "_blank", rel: "noopener noreferrer", class: "plain" }, "Открыть страницу входа");
+      return h("a", { href: url.href, target: "_blank", rel: "noopener noreferrer", class: "plain" }, text);
     }
   } catch {
     return null;
   }
   return null;
+}
+
+function billingNotice(account) {
+  return account.notice && box("stack",
+    sub("Перед входом выключите Use balance на странице подписки Go и поставьте бюджет $0. "
+      + "Бюджет закроет и другие платные вызовы этого рабочего пространства."),
+    vendorLink(account.notice_url, "Открыть консоль OpenCode"));
 }
 
 function accountDetails(slot, accounts, refresh) {
@@ -90,15 +103,16 @@ function accountDetails(slot, accounts, refresh) {
       sub([account.app, account.plan, account.email].filter(Boolean).join(" · ")),
       modelEvidence(account),
       account.checked_at && sub("Проверка " + stamp(account.checked_at)),
-      profiles && label("Профиль входа", profiles), content, accountModels(account),
+      profiles && label("Профиль входа", profiles), content,
+      account.provider !== "opencode-sub" && accountModels(account),
     ].filter(Boolean));
   }
 
   function paint(panel) {
     const sessionPath = base + "subscription-logins/" + panel.id;
-    const link = panel.wants_code && authLink(panel.auth_url);
-    const code = link && input("", { type: "password", required: true, maxLength: 4000, autocomplete: "off" });
-    const send = link && h("button", { type: "submit", class: "primary" }, "Передать подтверждение");
+    const link = vendorLink(panel.auth_url, "Открыть страницу входа"), wantsCode = link && panel.wants_code;
+    const code = wantsCode && input("", { type: "password", required: true, maxLength: 4000, autocomplete: "off" });
+    const send = wantsCode && h("button", { type: "submit", class: "primary" }, "Передать подтверждение");
     const error = h("p", { class: "error", role: "alert", hidden: true });
     const submit = async event => {
       event.preventDefault();
@@ -118,15 +132,23 @@ function accountDetails(slot, accounts, refresh) {
       }
     };
     view(box("stack",
-      h("p", { role: "status" }, loginStates[panel.state] ?? accountState(account)),
+      h("p", { role: "status" }, loginText(account, panel)),
       link,
-      link && h("form", { class: "stack", onsubmit: submit },
+      link && panel.user_code && h("p", {}, "Проверьте, что на странице тот же код, и подтвердите: ",
+        h("strong", {}, panel.user_code)),
+      wantsCode && h("form", { class: "stack", onsubmit: submit },
         label(account.provider === "codex-sub" ? "Адрес из браузера после входа" : "Код входа", code),
         send, error),
       link && panel.expires_at && sub("Действует до " + stamp(panel.expires_at)),
+      !panel.active && billingNotice(account),
       box("row wrap",
         !panel.active && button(account.state === "ok" ? "Войти заново" : "Войти",
           () => read(() => api(loginPath(), {})), "primary", "exec"),
+        !panel.active && account.can_sign_out && button("Выйти", () => read(async () => {
+          await api(base + "subscriptions/opencode-sub/" + encodeURIComponent(account.account_id) + "/logout", {});
+          await refresh();
+          return api(loginPath());
+        }), "plain"),
         panel.active && button("Отменить вход", () => read(() => api(sessionPath + "/cancel", {})), "plain"),
         button("Обновить статус", readStatus, "plain", "refresh"))));
     polling = panel.polling === true;
@@ -138,6 +160,12 @@ function accountDetails(slot, accounts, refresh) {
   void readStatus();
   return {
     stop: () => { stopped = true; clearTimeout(timer); },
+    update: next => {
+      const was = account;
+      accounts = next;
+      account = next.find(item => item.account_id === was.account_id) ?? next[0];
+      if (account.state !== was.state) void readStatus();
+    },
     resume: () => { if (polling && timer === null && visible()) void readStatus(); },
   };
 }
@@ -179,7 +207,7 @@ export function brokerSubscriptions(root) {
     list.replaceChildren(...(groups.length ? groups.map(group => {
       const account = group.accounts[0];
       const connected = group.accounts.some(item => item.state === "ok");
-      const status = connected ? "Подключена" : (loginStates[account.login?.state] ?? accountState(account));
+      const status = connected ? "Подключена" : loginText(account, account.login);
       return h("button", { type: "button", class: "bs-card", "aria-pressed": String(selected === group.key),
         onclick: () => open(group) },
         box("row between wrap", h("strong", {}, accountLabel(account)), sub(status)),
@@ -195,8 +223,10 @@ export function brokerSubscriptions(root) {
       const { accounts } = await api(base + "subscriptions");
       if (current !== revision) return;
       groups = groupAccounts(accounts);
-      if (selected && !groups.some(group => group.key === selected)) close();
+      const chosen = groups.find(group => group.key === selected);
+      if (selected && !chosen) close();
       else render();
+      if (chosen) detailsController?.update(chosen.accounts);
     } catch (err) {
       if (current === revision) list.replaceChildren(errorPanel(err, load));
     }
