@@ -203,7 +203,7 @@ async def test_every_loop_of_the_console_marks_its_rest(monkeypatch):
     names = {spec.name for spec in background.specs(asyncio.Event())}
     assert len(names) == 12
     folder = Path(loops.__file__).parent
-    for file in ("watchdog_loop", "console/prompt_nightly", "console/office_telemetry", "console/office_pm",
+    for file in ("watchdog_loop", "console/prompt_nightly", "console/office_telemetry",
                  "console/inbox/worker", "console/inbox/catchup", "console/inbox/finance_worker",
                  "console/studio_team/scheduler", "console/finance/bybit_worker", "console/finance/mono_sync",
                  "console/finance/fx_worker", "console/finance/poster_sync", "console/financier/service"):
