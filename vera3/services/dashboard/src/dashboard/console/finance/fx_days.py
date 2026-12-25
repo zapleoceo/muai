@@ -6,7 +6,6 @@ from collections.abc import Mapping
 from decimal import Decimal
 
 from dashboard.console.finance import fx_sources as src
-from dashboard.console.finance import ledger, same_purchase
 from dashboard.console.studio_team import state as st
 
 log = logging.getLogger(__name__)
@@ -24,19 +23,10 @@ def rate(days: Days, day: str, base: str, quote: str) -> Decimal | None:
     return Decimal(known[quote]) / Decimal(known[base]) if base in known and quote in known else None
 
 
-def wanted(book: list[dict]) -> set[str]:
-    """Дни писем, у чьего счёта есть списания в другой валюте."""
-    rows = [r for r in book if same_purchase.live(r) and r.get("account")]
-    spent = {(r["account"].casefold(), r["currency"]) for r in rows if not same_purchase.letter(r)}
-    return {same_purchase.day_of(r) for r in rows if same_purchase.letter(r)
-            and any(name == r["account"].casefold() and code != r["currency"] for name, code in spent)}
-
-
-async def fill() -> int:
+async def fill(wanted: set[str]) -> int:
     """Дочитывает недостающие дни. Не ответил источник — день попробует следующий проход."""
-    missing = wanted(await st.rows(ledger.STORE)) - (await load()).keys()
     saved = 0
-    for day in sorted(missing):
+    for day in sorted(wanted - (await load()).keys()):
         try:
             found = await src.usd_on(day)
         except src.FAILURES as exc:

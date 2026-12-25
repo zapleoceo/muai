@@ -49,7 +49,7 @@ Key = Annotated[str, Path(pattern=r"^(?:[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{
 @router.get("")
 async def get_dashboard(month: Month = "") -> dict:
     book = await fr.rows(ledger.STORE)
-    return ledger.dashboard(book, month, same_purchase.uncounted(book, await st.rows(same_purchase.STORE)))
+    return ledger.dashboard(book, month, same_purchase.uncounted(book, await same_purchase.known()))
 
 
 @router.get("/overview", dependencies=[Depends(bybit_setup.settings)])

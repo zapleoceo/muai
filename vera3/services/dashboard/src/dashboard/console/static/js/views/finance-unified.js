@@ -55,8 +55,8 @@ const other = side => money.format(side.amount)+" "+side.currency+", "+shortDay.
 
 /** Похожие строки с ответом «одна покупка или разные» либо записанная связь, которую можно снять. */
 function twinPanel(row, state, {pair, redraw}) {
-  const options=row.twins||[], link=row.pair;
-  if(!link&&!options.length) return null;
+  const options=row.twins||[], links=row.pair?.links||[];
+  if(!links.length&&!options.length) return null;
   const key="pair:"+row.ref, open=state.open===key;
   const error=h("small",{class:"fin-row-warning",role:"alert"});
   const act=(label,two,same,about)=>h("button",{type:"button",class:"plain fin-chip","aria-label":label+": "+about,onclick:async event=>{
@@ -68,13 +68,14 @@ function twinPanel(row, state, {pair, redraw}) {
   const line=(side,...buttons)=>h("div",{class:"fin-twin"},h("div",{class:"fin-label"},h("strong",{},other(side)),
     h("small",{},[side.title,side.account&&accountName(side.account),side.source].filter(Boolean).join(" · "))),
     h("div",{class:"fin-feed-choose"},...buttons));
-  const who=link&&(link.by==="owner"?"Подтвердили вы":link.by==="bank"?link.basis:"Подтвердил агент: "+link.basis);
+  const who=link=>link.by==="owner"?"Подтвердили вы":link.by==="bank"?link.basis:"Подтвердил агент: "+link.basis;
+  const ask=options.length>1?"Та же покупка? Вариантов: "+options.length:"Та же покупка?";
   return h("div",{class:"fin-explain"},
     h("button",{type:"button",class:"ghost","aria-expanded":String(open),"data-key":key,onclick:()=>{state.open=open?"":key;redraw();}},
-      link?"Связанная строка":options.length>1?"Та же покупка? Вариантов: "+options.length:"Та же покупка?"),
-    open?h("div",{class:"fin-twins"},...(link ? [note(who+"."),line(link,act("Снять связь",link.ref,link.by==="bank"?false:null,other(link)))] :
-      [options.length>1?note("Подходит несколько операций. Выберите ту же покупку или отметьте разные."):null,
-        ...options.map(side=>line(side,act("Это одна покупка",side.ref,true,other(side)),act("Это разные покупки",side.ref,false,other(side))))]).filter(Boolean),error):null);
+      !links.length?ask:options.length?"Связано · похожа ещё одна строка":links.length>1?"Связанные строки: "+links.length:"Связанная строка"),
+    open?h("div",{class:"fin-twins"},...links.flatMap(link=>[note(who(link)+"."),line(link,act("Снять связь",link.ref,link.by==="bank"?false:null,other(link)))]),
+      options.length>1?note("Подходит несколько операций. Выберите ту же покупку или отметьте разные."):null,
+      ...options.map(side=>line(side,act("Это одна покупка",side.ref,true,other(side)),act("Это разные покупки",side.ref,false,other(side)))),error):null);
 }
 
 function evidenceLabel(row) {

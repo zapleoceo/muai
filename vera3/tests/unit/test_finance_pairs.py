@@ -3,11 +3,13 @@ from __future__ import annotations
 
 from datetime import date
 from decimal import Decimal
+from itertools import permutations
 
 import httpx
 import pytest
 from console_kit import client, console_app
 from dashboard.console.finance import (
+    balances,
     fx_days,
     fx_sources,
     ledger,
@@ -31,13 +33,15 @@ def _day(monkeypatch):
 
 
 def row(key, amount, currency, day, **extra):
+    """Проведённая запись журнала; письмо `evt-` по умолчанию от банка и с номером операции."""
     return {"id": key, "kind": "expense", "title": key, "amount": amount, "currency": currency, "account": "Карта", "origin": "ledger",
-            "day": f"2026-12-{day:02}", "movement_day": f"2026-12-{day:02}", "proof": f"issuer:v1:{key}" if key.startswith("evt-") else "", **extra}
+            "day": f"2026-12-{day:02}", "movement_day": f"2026-12-{day:02}", "proof": f"issuer:v1:{key}" if key.startswith("evt-") else "", "account_key": "card", **extra}
 
 
 def found(*rows, refused=()):
-    pairs = statement_twins.find(list(rows), DAYS, {same_purchase.key(*pair) for pair in refused})
-    return {(a["id"], b["id"]) for a, b in pairs}
+    docs = [{"id": same_purchase.key(*pair), "pair": pair, "same": False} for pair in refused]
+    groups = same_purchase.Groups(list(rows), same_purchase.Known(docs, DAYS))
+    return {(a["id"], b["id"]) for a, b in statement_twins.find(groups, DAYS)}
 
 
 @pytest.mark.parametrize(("charge", "expected"), [
@@ -57,7 +61,7 @@ def test_letter_in_dollars_and_charge_in_dong(charge, expected):
 
 def test_no_rate_for_the_day_means_no_guess():
     rows = [row("evt-1-0", "10", "USD", 5), row("c", "250000", "VND", 5)]
-    assert statement_twins.find(rows, {}, set()) == []
+    assert statement_twins.find(same_purchase.Groups(rows, same_purchase.Known()), {}) == []
 
 
 def test_one_charge_is_not_offered_to_two_letters():
@@ -92,17 +96,22 @@ def test_possible_pairs_match_a_full_search():
 
 def test_two_numbered_payments_are_two_purchases():
     assert not found(row("evt-1-0", "10", "USD", 3), row("evt-2-0", "10", "USD", 3))
-    assert found(row("evt-1-0", "10", "USD", 3), row("evt-2-0", "10", "USD", 4, proof="")) == {("evt-1-0", "evt-2-0")}
+    assert found(row("evt-1-0", "10", "USD", 3), row("evt-2-0", "10", "USD", 4, proof="")) == {("evt-2-0", "evt-1-0")}
+    old = {"proof": "номер без имени банка", "account_key": ""}
+    assert not found(row("evt-1-0", "10", "USD", 3, **old), row("evt-2-0", "10", "USD", 3))
+    seller = {"account_key": ""}  # номер счёта продавца, а не операции банка
+    assert found(row("evt-1-0", "10", "USD", 3, **seller), row("evt-2-0", "10", "USD", 3)) == {("evt-1-0", "evt-2-0")}
 
 
-async def post(key, **fields):
-    await st.edit(ledger.STORE, key, 0, {**ledger.Record(**{**entry(day="2026-12-05"), **fields}).clean(), "source": "Fixture"})
+async def post(key, *, proof="", **fields):
+    record = ledger.Record(**{**entry(day="2026-12-05"), **fields})
+    await st.edit(ledger.STORE, key, 0, {**record.clean(), "source": "Fixture", "proof": proof})
 
 
 async def purchase():
     for day, usd in DAYS.items():
         await st.put(fx_days.STORE, day, {"usd": usd})
-    await post("evt-1-0", amount="10", title="Письмо")
+    await post("evt-1-0", amount="10", title="Письмо", proof="p1")
     await post("charge", amount="251000", currency="VND", title="Списание", day="2026-12-06")
 
 
@@ -135,8 +144,8 @@ async def test_owner_links_and_unlinks_without_touching_the_records(sqlite_db):
         await say(True)
         fact, rows = await spent(c)
         assert fact == {"USD": 0, "VND": Decimal(251000)}
-        assert rows["evt-1-0"]["pair"]["ref"] == "charge" and rows["evt-1-0"]["state"] == "other"
-        assert rows["charge"]["pair"]["counted"] and rows["charge"]["pair"]["by"] == "owner" and "twin" not in rows["charge"]
+        assert [s["ref"] for s in rows["evt-1-0"]["pair"]["links"]] == ["charge"] and rows["evt-1-0"]["state"] == "other"
+        assert rows["charge"]["pair"]["counted"] and rows["charge"]["pair"]["links"][0]["by"] == "owner" and "twin" not in rows["charge"]
         await say(None)
         fact, rows = await spent(c)
         assert fact == both and rows["charge"]["twin"] == "maybe"
@@ -149,21 +158,26 @@ async def test_owner_links_and_unlinks_without_touching_the_records(sqlite_db):
     assert [step["same"] for step in doc["was"]] == [True, None]
 
 
-@pytest.mark.asyncio
-async def test_archived_charge_returns_the_letter_to_the_sums(sqlite_db):
-    await purchase()
-    await st.put(same_purchase.STORE, same_purchase.key("evt-1-0", "charge"), {
-        "rev": 1, "pair": ["charge", "evt-1-0"], "same": True, "by": "owner", "basis": "", "at": ""})
-    book = await st.rows(ledger.STORE)
-    docs = await st.rows(same_purchase.STORE)
-    assert same_purchase.uncounted(book, docs) == {"evt-1-0"}
-    assert not same_purchase.uncounted([{**r, "archived": r["id"] == "charge"} for r in book], docs)
+def said(one, two, same=True, by="owner"):
+    """Записанное решение о двух строках."""
+    return {"id": same_purchase.key(one["id"], two["id"]), "pair": [one["id"], two["id"]], "same": same, "by": by, "basis": "", "at": "",
+            "seen": {r["id"]: same_purchase.facts(r) for r in (one, two)}}
+
+
+@pytest.mark.parametrize("changed", [{"archived": True}, {"amount": "300000"}, {"currency": "EUR"}, {"day": "2026-12-07"},
+                                     {"kind": "income"}, {"payer": "other"}])
+def test_changed_record_is_no_longer_linked(changed):
+    """Подтверждали другие данные: обе суммы снова считаются, пока пару не сверят заново."""
+    note, charge = ({k: v for k, v in r.items() if k != "movement_day"} for r in (row("evt-1-0", "10", "USD", 5), row("c", "251000", "VND", 6)))
+    known = same_purchase.Known([said(note, charge)], DAYS)
+    assert same_purchase.uncounted([note, charge], known) == {"evt-1-0"}
+    assert not same_purchase.uncounted([note, {**charge, **changed}], known)
 
 
 @pytest.mark.asyncio
 async def test_agent_links_a_batch_with_grounds_or_nothing(sqlite_db):
     await purchase()
-    await post("evt-2-0", amount="4", title="Второе письмо")
+    await post("evt-2-0", amount="4", title="Второе письмо", proof="p2")
     await post("second", amount="100000", currency="VND", title="Второе списание")
     good = {"one": "evt-1-0", "two": "charge", "same": True, "basis": "Сверено по письму и выписке"}
     more = {"one": "evt-2-0", "two": "second", "same": True, "basis": "То же"}
@@ -174,7 +188,7 @@ async def test_agent_links_a_batch_with_grounds_or_nothing(sqlite_db):
             assert [(p["one"]["ref"], p["two"]["ref"], p["only"], p["days"]) for p in suggested] == [
                 ("evt-1-0", "charge", True, 1), ("evt-2-0", "second", True, 0)]
             assert Decimal(suggested[0]["market_rate"]) == 25000
-            for bad, code in (({**more, "basis": ""}, 422), ({**more, "two": "missing"}, 409), ({**more, "two": "charge"}, 409)):
+            for bad, code in (({**more, "basis": ""}, 422), ({**more, "two": "missing"}, 409), ({**more, "two": "charge"}, 409), ({**more, "one": "charge"}, 409)):
                 assert (await c.post(URL + "/pairs", json={"pairs": [good, bad]})).status_code == code
                 assert await st.rows(same_purchase.STORE) == []
             assert (await c.post(URL + "/pairs", json={"pairs": [good, more]})).json() == {"saved": 2}
@@ -185,7 +199,8 @@ async def test_agent_links_a_batch_with_grounds_or_nothing(sqlite_db):
         VIA_MCP.reset(marks[0])
         ACTOR.reset(marks[1])
     assert linked["suggested"] == [] and len(linked["linked"]) == 2
-    assert {(p["other"]["by"], p["other"]["basis"]) for p in linked["linked"]} == {
+    assert {p["counted"] for p in linked["linked"]} == {"charge", "second"}
+    assert {(p["by"], p["basis"]) for p in linked["linked"]} == {
         ("agent:hub/dot", "Сверено по письму и выписке"), ("agent:hub/dot", "То же")}
 
 
@@ -218,7 +233,7 @@ def test_letters_keep_the_code_and_the_card():
 async def test_statement_line_with_the_code_is_linked_by_itself(sqlite_db):
     """Код и карта сохраняются при записи строки выписки и переживают обычную правку."""
     key = "11111111-1111-4111-8111-111111111111"
-    note = row("evt-1-0", "10", "USD", 5, bank_code="A1B2C3", card="2222")
+    note = row("evt-1-0", "10", "USD", 5, account="Банк", **CODE)
     async with client(console_app()) as c:
         line = {**entry(amount="251000", currency="VND", day="2026-12-06"), "bank_code": "a1b2c3", "card": "2222"}
         assert (await c.post(f"{URL}/{key}", json=line)).status_code == 200
@@ -227,13 +242,37 @@ async def test_statement_line_with_the_code_is_linked_by_itself(sqlite_db):
         assert (await c.post(f"{URL}/{key}", json={**line, "rev": 2, "card": "11112222"})).status_code == 422
     [saved] = await st.rows(ledger.STORE)
     assert (saved["title"], saved["bank_code"], saved["card"]) == ("Новое имя", "a1b2c3", "2222")
-    [link] = same_purchase.links([note, saved], [])
-    assert (link.other["id"], link.by) == ("evt-1-0", "bank")
-    for changed in ({"card": "3333"}, {"bank_code": "ZZZ999"}, {"day": "2026-12-10"}):
-        assert not same_purchase.links([note, {**saved, **changed}], [])
-    assert not same_purchase.links([note, saved, {**saved, "id": "more"}], [])  # код повторился
-    refused = {"id": same_purchase.key("evt-1-0", key), "pair": ["evt-1-0", key], "same": False}
-    assert not same_purchase.links([note, saved], [refused])
+    assert same_purchase.uncounted([note, saved], same_purchase.Known([], DAYS)) == {"evt-1-0"}
+
+
+CODE = {"bank_code": "A1B2C3", "card": "2222"}
+
+
+@pytest.mark.parametrize(("note", "charge", "linked", "hinted"), [
+    ({}, {}, True, False),
+    ({"amount": "251000", "currency": "VND"}, {}, True, False),
+    ({"card": ""}, {"card": ""}, False, True),
+    ({}, {"card": ""}, False, True),
+    ({}, {"card": "3333"}, False, True),
+    ({"account": ""}, {"account": ""}, False, True),
+    ({}, {"account": "Другая"}, False, True),
+    ({}, {"amount": "300000"}, False, True),
+    ({"amount": "250000", "currency": "VND"}, {}, False, True),
+    ({"currency": "GBP"}, {}, False, True),  # курса нет
+    ({}, {"kind": "income"}, False, False),
+    ({}, {"day": 9}, False, False),
+    ({}, {"day": 4}, False, False),
+    ({}, {"bank_code": "ZZZ999"}, False, True)])
+def test_bank_code_links_by_itself_only_when_everything_agrees(note, charge, linked, hinted):
+    """Короткий код повторяется: без карты, счёта, направления, дня и суммы это только подсказка."""
+    rows = [row("evt-1-0", **{"amount": "10", "currency": "USD", "day": 5, **CODE, **note}),
+            row("c", **{"amount": "251000", "currency": "VND", "day": 6, **CODE, **charge})]
+    for order in (rows, rows[::-1]):
+        assert (same_purchase.uncounted(order, same_purchase.Known([], DAYS)) == {"evt-1-0"}) is linked
+        assert bool(found(*order)) is hinted
+        assert not same_purchase.uncounted(order, same_purchase.Known([said(*rows, same=False)], DAYS))
+    again = [*rows, {**rows[1], "id": "more"}]
+    assert not same_purchase.uncounted(again, same_purchase.Known([], DAYS))  # код повторился
 
 
 @pytest.mark.asyncio
@@ -250,7 +289,98 @@ async def test_day_rates_are_read_once_and_only_for_letters_in_another_currency(
             raise httpx.ConnectError("нет связи")
         return DAYS[day]
     monkeypatch.setattr(fx_sources, "usd_on", usd_on)
-    assert [await fx_days.fill() for _ in range(3)] == [1, 1, 0]
+    wanted = same_purchase.rate_days(await st.rows(ledger.STORE))
+    assert [await fx_days.fill(wanted) for _ in range(3)] == [1, 1, 0]
     assert asked == ["2026-12-05", "2026-12-07", "2026-12-07"]
     days = await fx_days.load()
     assert fx_days.rate(days, "2026-12-05", "EUR", "VND") == 31250 and fx_days.rate(days, "2026-12-06", "USD", "VND") is None
+
+
+@pytest.mark.asyncio
+async def test_monthly_payment_is_linked_for_one_month_everywhere(sqlite_db):
+    """Связано одно исполнение плана: письмо за ноябрь остаётся в суммах, план за декабрь тоже не пропадает."""
+    await post("plan", kind="bill", title="Хостинг", amount="10", day="2026-10-05", repeat="monthly",
+               payments={"2026-11": "2026-11-05", "2026-12": "2026-12-05"})
+    await post("evt-1-0", title="Письмо", amount="10", day="2026-11-05", proof="p1")
+    await post("evt-2-0", title="Письмо", amount="10", day="2026-12-05", proof="p2")
+
+    async def sums(c, month):
+        calendar = (await c.get(URL + "/calendar/month", params={"month": month})).json()["totals"]["fact"]["out"]["by"]["USD"]
+        book = (await c.get(URL, params={"month": month})).json()["summaries"]["USD"]["expense"]
+        return Decimal(calendar), Decimal(book)
+
+    async def left(c):
+        chart = (await c.get(URL + "/balances", params={"month": "2026-12"})).json()["currencies"]["USD"]["accounts"]
+        return Decimal([v for v in chart[0]["values"] if v is not None][-1])
+    await balances.save(balances.Snapshot(month="2026-10", currency="USD", rev=0, account="Банк", day=date(2026, 10, 1), balance=100))
+    async with client(console_app()) as c:
+        assert [await sums(c, m) for m in ("2026-11", "2026-12")] == [(20, 20), (20, 20)] and await left(c) == 60
+        pair = {"one": "plan@2026-12-05", "two": "evt-2-0", "same": True}
+        assert (await c.post(URL + "/pairs", json={"pairs": [pair]})).json() == {"saved": 1}
+        assert [await sums(c, m) for m in ("2026-11", "2026-12")] == [(20, 20), (10, 10)] and await left(c) == 70
+
+
+# Кто уже ответил × что просит агент → код ответа и сколько решений записано.
+@pytest.mark.asyncio
+@pytest.mark.parametrize("by", ["owner", "agent"])
+@pytest.mark.parametrize("answer", [True, False])
+@pytest.mark.parametrize("wish", [True, False, None])
+async def test_agent_never_changes_the_owner_answer(sqlite_db, by, answer, wish):
+    await purchase()
+
+    async def say(c, same):
+        body = {"pairs": [{"one": "evt-1-0", "two": "charge", "same": same, "basis": "Сверено"}]}
+        return await c.post(URL + "/pairs", json=body)
+
+    async def as_agent(c, same):
+        mark = VIA_MCP.set(True)
+        try:
+            return await say(c, same)
+        finally:
+            VIA_MCP.reset(mark)
+    async with client(console_app()) as c:
+        assert (await (say if by == "owner" else as_agent)(c, answer)).status_code == 200
+        before = await st.rows(same_purchase.STORE)
+        reply = await as_agent(c, wish)
+        if wish is answer:
+            assert reply.json() == {"saved": 0} and await st.rows(same_purchase.STORE) == before
+        elif by == "owner":
+            assert reply.status_code == 409 and await st.rows(same_purchase.STORE) == before
+        else:
+            # Снять можно всегда, «разные» после «одна» — тоже; «одна» после «разные» сначала снимают.
+            assert reply.status_code == (409 if wish else 200)
+        assert (await say(c, None)).status_code == 200  # владелец снимает любое решение
+
+
+TRIO = {"letter": ("evt-1-0", "10", "USD", 5, {}), "receipt": ("evt-2-0", "10", "USD", 5, {"proof": ""}), "charge": ("c", "251000", "VND", 6, {})}
+
+
+@pytest.mark.parametrize("steps", list(permutations([("letter", "charge"), ("receipt", "charge"), ("receipt", "letter")], 2)))
+@pytest.mark.parametrize("flip", [1, -1])
+def test_letter_receipt_and_charge_become_one_purchase(steps, flip):
+    """Любые две связи из трёх, в любом порядке: третья строка помечена до конца, сумма остаётся одна."""
+    rows = {name: row(*args, **extra) for name, (*args, extra) in TRIO.items()}
+    docs = []
+    for n, (one, two) in enumerate(steps):
+        known = same_purchase.Known(list(docs), DAYS)
+        groups = same_purchase.Groups(list(rows.values())[::flip], known)
+        assert len(groups.silent()) == n
+        assert {side for pair in statement_twins.find(groups, DAYS) for side in map(ledger.ref, pair)} == {"evt-1-0", "evt-2-0", "c"}
+        assert groups.joinable(rows[one]["id"], rows[two]["id"])
+        docs.append(said(rows[one], rows[two]))
+    groups = same_purchase.Groups(list(rows.values())[::flip], same_purchase.Known(docs, DAYS))
+    assert groups.silent() == {"evt-1-0", "evt-2-0"} and not statement_twins.find(groups, DAYS)
+
+
+def test_answer_different_holds_for_the_whole_purchase():
+    rows = {name: row(*args, **extra) for name, (*args, extra) in TRIO.items()}
+    docs = [said(rows["letter"], rows["charge"]), said(rows["receipt"], rows["charge"], same=False)]
+    assert not statement_twins.find(same_purchase.Groups(list(rows.values()), same_purchase.Known(docs, DAYS)), DAYS)
+
+
+@pytest.mark.parametrize(("fields", "only"), [({}, True), ({"category": "Еда"}, True), ({"category": "Другое"}, False),
+                                              ({"classification": "unverified"}, False)])
+def test_letters_about_different_operations_are_never_the_only_option(fields, only):
+    rows = [row("evt-1-0", "60000", "VND", 5, category="Еда", classification="receipt"), row("evt-2-0", "60000", "VND", 6, proof="", **fields)]
+    [(_, _, alone)] = statement_twins.suggested(same_purchase.Groups(rows, same_purchase.Known([], DAYS)), DAYS).values()
+    assert alone is only

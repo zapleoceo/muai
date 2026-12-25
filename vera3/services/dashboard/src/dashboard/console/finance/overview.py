@@ -13,7 +13,6 @@ from dashboard.console.finance import (
     bybit,
     bybit_sync,
     feed_rows,
-    fx_days,
     ledger,
     mono_sync,
     own_transfers,
@@ -24,18 +23,6 @@ from dashboard.console.finance import (
 )
 from dashboard.console.studio_team import finance_read as fr
 from dashboard.console.studio_team import state as st
-
-
-def posted_operations(rows: list[dict], through: str) -> list[dict]:
-    start = date.fromisoformat(through)
-    return [
-        {**row, "movement_day": actual, "origin": "ledger"}
-        for record in rows if record.get("kind") and not record.get("archived") and not record.get("reopened")
-        for row in ledger._occurrences(record, start)
-        if row["kind"] not in ("budget", "opening")
-        if (actual := row.get("settled") if row["kind"] in ledger.PLANS else row["day"])
-        and actual <= through
-    ]
 
 
 def statement_key(account_key: str, provider_id: str) -> str:
@@ -92,7 +79,7 @@ async def read(before_day: str = "", before_id: str = "", *, limit: int | None =
     settings = await st.rows(balances.STORE)
     today = ledger.today()
     through = today.isoformat()
-    operations = posted_operations(rows, through)
+    operations = ledger.posted(rows, through)
     posted_ids = {row["id"] for row in rows}
     mono_docs = await st.rows(mono_sync.STORE)
     # Archive keys are derived only from registered self-owned accounts.
@@ -196,11 +183,12 @@ async def read(before_day: str = "", before_id: str = "", *, limit: int | None =
     initial = min([today, *dates])
     if named:
         await feed_rows.attach(operations, account_id)
-    decided = await st.rows(same_purchase.STORE)
-    same_purchase.show(operations, decided)
-    statement_twins.mark(operations, await fx_days.load(), {doc["id"] for doc in decided if doc["same"] is False})
-    copies = {row["id"] for row in operations if row.get("copy") and row.get("repeat") != "monthly"}
-    chart = balances.timeline([row for row in same_purchase.counted(rows, decided) if row["id"] not in copies], settings, "", bounds=(initial, today + timedelta(days=1)), confirmed=True)
+    given = await same_purchase.known()
+    groups = same_purchase.Groups(operations, given)
+    same_purchase.show(groups)
+    statement_twins.mark(groups, given.days)
+    skip = groups.silent() | {ledger.ref(row) for row in operations if row.get("copy")}
+    chart = balances.timeline(rows, settings, "", uncounted=skip, bounds=(initial, today + timedelta(days=1)), confirmed=True)
     for row in operations:
         row.pop("keys", None)
     for group in chart["currencies"].values():

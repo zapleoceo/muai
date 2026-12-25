@@ -121,7 +121,7 @@ def lines(group: dict) -> dict:
 
 
 def timeline(rows: list[dict], settings: list[dict], month: str, *,
-             bounds: tuple[date, date] | None = None, confirmed: bool = False) -> dict:
+             bounds: tuple[date, date] | None = None, confirmed: bool = False, uncounted: frozenset[str] = frozenset()) -> dict:
     start, end = bounds or ledger.period(month)
     today = ledger.today()
     end = min(end, today + timedelta(days=1))
@@ -140,7 +140,7 @@ def timeline(rows: list[dict], settings: list[dict], month: str, *,
         for entry in ledger._occurrences(row, start):
             kind = entry["kind"]
             actual = entry.get("settled") if kind in ledger.PLANS else entry["day"]
-            if not actual or (day := date.fromisoformat(actual)) >= end:
+            if not actual or (day := date.fromisoformat(actual)) >= end or ledger.ref(entry) in uncounted:
                 continue
             name = entry["account"]
             if (name.casefold() == BYBIT_CARD_CHANNEL.casefold()
@@ -191,8 +191,8 @@ def timeline(rows: list[dict], settings: list[dict], month: str, *,
 
 
 async def read(month: str, rows=fr.rows) -> dict:
-    book = same_purchase.counted(await rows(ledger.STORE), await st.rows(same_purchase.STORE))
-    return timeline(book, await st.rows(STORE), month)
+    book = await rows(ledger.STORE)
+    return timeline(book, await st.rows(STORE), month, uncounted=same_purchase.uncounted(book, await same_purchase.known()))
 
 
 async def save(change: Selection | Snapshot | Color | Shown) -> dict:

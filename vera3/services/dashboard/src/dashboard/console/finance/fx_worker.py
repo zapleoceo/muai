@@ -4,7 +4,8 @@ from __future__ import annotations
 import asyncio
 import logging
 
-from dashboard.console.finance import fx_days, fx_service
+from dashboard.console.finance import fx_days, fx_service, ledger, same_purchase
+from dashboard.console.studio_team import state as st
 
 log = logging.getLogger(__name__)
 HOUR = 3600
@@ -13,7 +14,7 @@ RETRY = 600
 
 async def tick() -> int:
     report = await fx_service.collect()
-    await fx_days.fill()
+    await fx_days.fill(same_purchase.rate_days(await st.rows(ledger.STORE)))
     return RETRY if any(isinstance(v, str) for v in report.values()) else HOUR
 
 
