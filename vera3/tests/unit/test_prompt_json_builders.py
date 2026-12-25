@@ -138,7 +138,7 @@ ROOT = Path(__file__).resolve().parents[2]
 # Модуль говорит с моделью: собирает сообщения, берёт её шаблон или вызывает её.
 MODEL = re.compile(r'"role": "(?:user|system|assistant)"|\bchat_async|\bchat_via_broker|\bmemory_chat\b'
                    r"|\bTEMPLATES\b|\bprompt_json\b|\bstudio_broker\.submit\b|\bengine\.send\b")
-ENCODERS = {"json.dumps", "dumps", "prompt_json"}
+ENCODERS = {"json.dumps", "dumps", "prompt_json", "repr"}
 CONSOLE = "services/dashboard/src/dashboard/console/"
 SHARED = "shared/vera_shared/"
 MEDIA = "services/media-worker/src/media_worker/repository.py"
@@ -168,13 +168,12 @@ ALLOWED = {
     (CONSOLE + "department/decision.py", "parts"): "ключ",
     (CONSOLE + "studio_team/engine.py", "[key, agent['version'], rev, prompt, priority, previous, run, index, "
                                         "scope.receipt]"): "отпечаток",
+    (CONSOLE + "office_pm.py", "(project.casefold(), ' '.join(title.casefold().split()), "
+                               "' '.join(goal.casefold().split()), trusted)"): "отпечаток",
     # Ниже маскирования целого запроса не было и раньше: поля отбирает сам модуль.
     (CONSOLE + "department/decision.py", "context"): "событие и документы скрыты при чтении",
     (CONSOLE + "studio_team/engine.py", "context"): "источники Студии",
     (CONSOLE + "financier/agent.py", "catalog"): "каталог из кода",
-    (CONSOLE + "financier/agent.py", "event"): "запасной путь без agent_runtime",
-    (CONSOLE + "financier/agent.py", "{'tool': name, 'result': answer}"): "поля из financier/minimal",
-    (CONSOLE + "financier/event_review.py", "payload"): "поля из financier/minimal",
 }
 
 
@@ -186,6 +185,10 @@ def _raw_json(source: str) -> set[str]:
     for node in ast.walk(ast.parse(source)):
         if isinstance(node, ast.Call) and node.args and ast.unparse(node.func) in ENCODERS:
             found.add(ast.unparse(node.args[0]))
+        elif isinstance(node, ast.Attribute) and node.attr == "model_dump_json":
+            found.add(ast.unparse(node))
+        elif isinstance(node, ast.FormattedValue) and isinstance(node.value, ast.Dict | ast.DictComp):
+            found.add(ast.unparse(node.value))
     return found
 
 
@@ -201,9 +204,15 @@ def test_new_model_request_must_mask_before_json():
     'chat_async(messages=[{"role": "user", "content": json.dumps({"text": body})}])',
     'chat_async(messages=[{"role": "user", "content": redact_view(prompt_json({"text": body}))}])',
     'body = dumps({"text": body})\nmemory_chat(messages=ask(body))',
+    'memory_chat(messages=ask(repr({"text": body})))',
+    """memory_chat(messages=ask(f"Данные: {({'text': body})}"))""",
 ])
 def test_the_check_sees_a_raw_builder(line):
     assert _raw_json(line) == {"{'text': body}"}
+
+
+def test_the_check_sees_a_dumped_model():
+    assert _raw_json("memory_chat(messages=ask(event.model_dump_json()))") == {"event.model_dump_json"}
 
 
 def test_the_check_accepts_a_masked_builder():
