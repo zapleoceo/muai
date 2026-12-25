@@ -7,6 +7,7 @@ from datetime import timedelta
 import pytest
 from dashboard.console.inbox import (
     delivery_recovery,
+    doubts,
     failed,
     jobs,
     limits,
@@ -46,6 +47,7 @@ class Dead(Queue):
 
 class Unsure(Queue):
     async def ask(self, messages, deadline_s, idem_key):
+        self.calls.append(idem_key)
         return QueueResult("ok", 1, text=json.dumps({"reaction": "no_action", "confidence": 0.1}),
                            route={"queue": self.queue, "version": 1})
 
@@ -95,6 +97,20 @@ async def test_a_quiet_doubt_waits_for_the_triage_and_then_sees_what_matters(con
     receipt = await st.find(store.RECEIPT, key)
     assert (receipt["decision"], receipt["handover"]) == ("action", "owner")
     assert await mismatches() == (0, [])
+
+
+async def test_a_triage_that_never_ends_gives_a_card_after_two_calls(conn):  # noqa: F811
+    key, first, second = str(await _arrive("ок")), Unsure(), Unsure()
+    for waits in range(1, doubts.TRIAGE_WAITS + 1):
+        await _pass(first, second)
+        job = await st.find(jobs.INPUT, key)
+        assert (job["state"], job["triage_waits"], len(first.calls)) == ("fallback", waits, 1)
+        assert await mismatches() == (0, [])
+        await st.put(jobs.INPUT, key, {**job, "due": jobs.stamp(utc_naive_now())})
+    await _pass(first, second)
+    receipt = await st.find(store.RECEIPT, key)
+    assert (receipt["decision"], receipt["handover"]) == ("action", "owner")
+    assert len(first.calls) == len(second.calls) == 2 and not await st.find(KIND, key)
 
 
 async def test_an_unsure_verdict_is_kept_with_a_mark(conn):  # noqa: F811

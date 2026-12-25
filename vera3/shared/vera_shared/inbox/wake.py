@@ -16,7 +16,7 @@ TRIAGE = "verify_after_triage"
 # The last state of a job that used up its attempts. Only a new fact, an answer or a manual retry resumes it.
 FAILED = "failed"
 # What such a resumption starts from zero.
-COUNTERS = frozenset(("rechecks", "retry_since", "failures", "error", "doubts", "media_since", "manual_review",
+COUNTERS = frozenset(("rechecks", "retry_since", "failures", "error", "doubts", "triage_waits", "media_since", "manual_review",
                       "failed_at", "failed_why"))
 
 

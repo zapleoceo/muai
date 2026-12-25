@@ -12,6 +12,9 @@ from dashboard.console.inbox.policy import Row
 from dashboard.console.inbox.routing_gate import is_simple
 
 DOUBT_RECHECKS = 2
+# Passes that a quiet doubt gives to the first triage: about seven minutes, the models are not asked meanwhile.
+TRIAGE_WAITS = 3
+UNTRIAGED = ("pending", "processing")
 # Topics of the first triage about the lives of people.
 PEOPLE = frozenset({"семья", "здоровье", "персонал", "найм"})
 THREAT = "Вторая модель видит возможную угрозу, но не уверена. Это угроза?"
@@ -37,6 +40,15 @@ def wait_triage(result: Row) -> Row:
             "_dispatcher": {**(result.get("_dispatcher") or {}), "reaction": None}}
 
 
+def still_waiting(ticket: Row, row: Row) -> Row | None:
+    """The pass of an input whose quiet doubt waits for the first triage. It needs no model."""
+    waits = ticket.get("triage_waits", 0)
+    if (not 0 < waits < TRIAGE_WAITS or row.get("status") not in UNTRIAGED or row.get("owner_answer")
+            or ticket.get("revisit")):
+        return None
+    return {"route": "fallback", "reaction": TRIAGE, "review": False, "save": True, "triage_waits": waits + 1}
+
+
 class Verdict(Protocol):
     @property
     def reaction(self) -> str: ...
@@ -53,11 +65,11 @@ def quiet(row: Row) -> bool:
 
 
 def settle(result: Row, row: Row, first: Verdict | None, second: Verdict | None = None, *,
-           confirmed: bool = False) -> Row:
+           confirmed: bool = False, waits: int = 0) -> Row:
     """An unsure verdict is applied, with a mark, where a mistake can be undone: nothing is deleted or sent.
 
     `first` and `second` are the verdicts of the two models, `confirmed` says that the source itself names the
-    project. The rest stays for DOT and Duet."""
+    project, `waits` counts the passes given to the first triage. The rest stays for DOT and Duet."""
     audit = result.get("_dispatcher") or {}
     if (first is None or audit.get("by") not in (LOW_CONFIDENCE, SECOND_OUTAGE) or first.reaction == "needs_owner"
             or row.get("owner_answer")):
@@ -69,8 +81,8 @@ def settle(result: Row, row: Row, first: Verdict | None, second: Verdict | None 
         # The Office opens no cards there, so the input is only shown. An unsure threat does not alarm the owner.
         route, outcome, reaction = "work", "", None if "security_alert" in said else first.reaction
     elif second and said <= {"no_action", "spam"}:
-        if row.get("status") in ("pending", "processing"):
-            return wait_triage(result)
+        if row.get("status") in UNTRIAGED and waits < TRIAGE_WAITS:
+            return {**wait_triage(result), "triage_waits": waits + 1}
         if not quiet(row):
             return result
         route, reaction = "memory", "no_action"
@@ -83,6 +95,11 @@ def settle(result: Row, row: Row, first: Verdict | None, second: Verdict | None 
             "low_confidence": True, "_dispatcher": {**audit, "reaction": reaction}}
 
 
-def overtaken(result: Row, fresh: Row) -> bool:
-    """The input was closed on a doubt, and its triage changed while the models were asked."""
-    return bool(result.get("low_confidence") and result.get("route") == "memory" and not quiet(fresh))
+def recheck_quiet(result: Row, fresh: Row) -> Row:
+    """The input is being closed on a doubt, but its triage has changed since the models were asked."""
+    if not result.get("low_confidence") or result.get("route") != "memory" or quiet(fresh):
+        return result
+    if fresh.get("status") in UNTRIAGED:
+        return wait_triage(result)
+    kept = {key: value for key, value in result.items() if key not in ("low_confidence", "outcome")}
+    return {**kept, "review": True, "_dispatcher": {**(result.get("_dispatcher") or {}), "reaction": "needs_owner"}}

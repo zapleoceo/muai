@@ -148,6 +148,8 @@ async def _pulse(ports: Ports, last_result: datetime | None, last_item_id: int |
 
 async def decide_row(ports: Ports, ticket: Row, row: Row, budget: float) -> tuple[Row, Decision | None]:
     """The only triage of an input. This service and the fallback in the Pult call the same function."""
+    if waiting := doubts.still_waiting(ticket, row):
+        return waiting, None
     async with asyncio.timeout(budget):
         item = await repo.get("event", str(row["id"]))
         if item is None:
@@ -168,8 +170,9 @@ async def decide_row(ports: Ports, ticket: Row, row: Row, budget: float) -> tupl
         decision = await decide(item, ports, idem_prefix=prefix, live=True, project=project, unplaced=unplaced,
                                 policy=policy, owner_answer=answer, renew_budget=bool(row.get("_renew_budget")), **extra)
     result = {**(_route_unplaced if unplaced else _route)(decision), "evidence": choice.evidence}
-    return doubts.settle(result, row, decision.verdict, decision.second,
-                         confirmed=choice.reason == "verified"), decision
+    return doubts.settle(
+        result, row, decision.verdict, decision.second,
+        confirmed=choice.reason == "verified", waits=ticket.get("triage_waits", 0)), decision
 
 
 async def _handle(ports: Ports, ticket: Row) -> tuple[rapid.DispatcherReceipt | None, datetime, str | None]:

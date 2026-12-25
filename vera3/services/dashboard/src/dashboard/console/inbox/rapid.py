@@ -372,8 +372,7 @@ async def _commit(ticket: Row, row: Row, result: Row, *, target_ms: int = DECISI
                   "importance": fresh.importance, "meta": fresh.metadata_ or {}, "content": fresh.content_text}
         if result["route"] == "to_finance" and not result.get("review"):
             await business.keep_in_project(db, latest, result)
-        if doubts.overtaken(result, latest):
-            result = doubts.wait_triage(result)
+        result = doubts.recheck_quiet(result, latest)
         route = "ask" if result.get("review") else result["route"]
         task = None
         level = result.get("importance")
@@ -563,8 +562,7 @@ async def _commit(ticket: Row, row: Row, result: Row, *, target_ms: int = DECISI
         elif decision == "pending" and _triaged_meanwhile(row, result, fresh.triage_status):
             jobs.finish(job, state, due=now, rechecks=job.body.get("rechecks", 0) + 1, task=task, **facts)
         else:
-            if result.get("doubts"):
-                job.body = {**job.body, "doubts": result["doubts"]}
+            job.body = {**job.body, **{key: result[key] for key in ("doubts", "triage_waits") if result.get(key)}}
             jobs.finish_input(job, state, task=task, **facts, **limits.crash(job, result.get("_failure")))
         if audit:
             return DispatcherReceipt(audit["item_id"], "ready" if task else None, task)

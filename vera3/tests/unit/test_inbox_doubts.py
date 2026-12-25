@@ -13,7 +13,7 @@ from dashboard.console.inbox import (
     repo,
 )
 from dashboard.console.studio_team import state as st
-from test_inbox_one_triage import card, incoming, run, said
+from test_inbox_one_triage import card, incoming, one, run, said  # noqa: F401
 from test_inbox_recovery import lease
 from vera_shared.db.engine import get_session
 from vera_shared.inbox.clarification import (
@@ -100,6 +100,9 @@ def test_a_quiet_doubt_waits_for_the_first_triage(status):
     calm = first("no_action")
     result = doubts.settle(said(by=UNSURE), {**QUIET, "status": status, "triage": {}}, calm, calm)
     assert (result["route"], result["reaction"], result["review"]) == ("fallback", TRIAGE, False)
+    assert result["triage_waits"] == 1
+    unsure = said(by=UNSURE)
+    assert doubts.settle(unsure, {**QUIET, "status": status}, calm, calm, waits=doubts.TRIAGE_WAITS) is unsure
     assert result["_dispatcher"]["reaction"] is None and "low_confidence" not in result
 
 
@@ -115,13 +118,17 @@ def test_confirmed_it_step_is_shown_without_a_question_or_an_alarm(reaction, sec
 
 
 @pytest.mark.asyncio
-async def test_a_triage_that_changed_meanwhile_reopens_a_quiet_doubt(sqlite_db):
-    await incoming(sqlite_db)  # an explicit request, the pass has read the row before it was found
+@pytest.mark.parametrize("status", ["done", "pending"])
+async def test_a_triage_that_changed_meanwhile_reopens_a_quiet_doubt(sqlite_db, one, status):
+    await incoming(sqlite_db, status=status)  # an explicit request, the models saw the row before it was found
     calm = first("no_action")
     receipt = await run(doubts.settle(said(by=UNSURE), QUIET, calm, calm))
     job = await st.find(jobs.INPUT, "1")
-    assert receipt["decision"] == "pending" and receipt["reaction"] == TRIAGE and "low_confidence" not in receipt
-    assert job["state"] == "fallback" and job["due"]
+    assert "low_confidence" not in receipt
+    if status == "done":
+        assert receipt["decision"] == "action" and receipt["handover"] == handover.OWNER
+    else:
+        assert receipt["decision"] == "pending" and receipt["reaction"] == TRIAGE and job["due"]
 
 
 @pytest.mark.asyncio
