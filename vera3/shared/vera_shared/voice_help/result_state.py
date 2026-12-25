@@ -5,17 +5,15 @@ CHECK) несёт этап, `source` (JSONB «откуда») — квитанц
 
     taken | opened | … ─намерение─▶ result_pending ─отправка ок─▶ closed (+квитанция)
                                           │ ─Telegram отказал─▶ result_error ─повтор─▶ …
-                                          └─ намерение без квитанции на след. проходе
-                                             (упали между отправкой и записью)
-                                             ─▶ result_unknown (не повторяем, ждёт человека)
+                                          └─ исход неясен (таймаут, обрыв, упали до квитанции)
+                                             ─▶ result_unknown ─сверка с чатом, один повтор─▶ …
 
-Намерение фиксируется отдельной транзакцией ДО отправки; вслепую повторяется только
-точный отказ (исключение отправки), неизвестный исход — никогда.
+Намерение фиксируется отдельной транзакцией ДО отправки. Точный отказ повторяется с растущей
+паузой, неясный исход — один раз с пометкой (`send_policy`).
 """
 from __future__ import annotations
 
-import logging
-import os
+from dataclasses import dataclass
 from datetime import UTC, datetime
 
 from sqlalchemy import select, update
@@ -28,11 +26,12 @@ from vera_shared.voice_help.delivery_claim import update_source
 PENDING, ERROR, UNKNOWN = "result_pending", "result_error", "result_unknown"
 RESULT_WATCHED = ("taken", PENDING, ERROR)
 RESULT_MAX_ERRORS = 5
-SINCE_ENV = "VOICE_RESULT_DELIVERY_SINCE"
+#: Срок следующей попытки после точного отказа. Без него счёт отказов — от прежней версии.
+RETRY_AT = "result_retry_at"
 
 
 def parse_since(raw: str) -> datetime | None:
-    """ISO (UTC) → naive UTC; пусто или мусор → None (выключено)."""
+    """ISO (UTC) → naive UTC; пусто или мусор → None."""
     raw = raw.strip()
     if not raw:
         return None
@@ -60,6 +59,28 @@ async def executor_result(room: str, task_id: str) -> tuple[str, str, str] | Non
     return (row.agent, note, owner_result) if note or owner_result else None
 
 
+@dataclass(frozen=True)
+class Ending:
+    """Последнее закрытие карточки: чем, кем, когда и с каким пояснением."""
+
+    kind: str
+    agent: str
+    text: str
+    reason: str
+    at: datetime
+
+
+async def task_ending(room: str, task_id: str) -> Ending | None:
+    ev = RoomTaskEventRow
+    async with get_session() as s:
+        row = (await s.execute(
+            select(ev.kind, ev.agent, ev.text, ev.data, ev.at).where(
+                ev.room == room, ev.task_id == task_id, ev.kind.in_(("done", "cancelled")))
+            .order_by(ev.id.desc()).limit(1))).first()
+    return row and Ending(row.kind, row.agent or "", (row.text or "").strip(),
+                          str((row.data or {}).get("reason") or ""), row.at)
+
+
 async def move(command_id: str, from_states: tuple[str, ...], to: str, now: datetime) -> bool:
     """Условный переход этапа; → True, если именно мы его сделали."""
     async with get_session() as s:
@@ -74,8 +95,8 @@ def result_errors(row: VoiceCommandRow) -> int:
     return int((row.source or {}).get("result_errors", 0))
 
 
-async def record_error(command_id: str, errors: int, now: datetime) -> None:
-    await update_source(command_id, {"result_errors": errors}, only_state=PENDING,
+async def record_error(command_id: str, errors: int, now: datetime, retry_at: datetime) -> None:
+    await update_source(command_id, {"result_errors": errors, RETRY_AT: retry_at.isoformat()}, only_state=PENDING,
                         help_state=ERROR, updated_at=now)
 
 
@@ -84,19 +105,3 @@ async def record_receipt(command_id: str, message_id: int, now: datetime) -> boo
     from vera_shared.voice_help.result_delivery import store_result_receipt
 
     return await store_result_receipt(command_id, message_id, now)
-
-
-def delivery_since() -> datetime | None:
-    """Граница включения (деплой ставит время выкатки). Не задана или битая — выключено."""
-    return parse_since(os.environ.get(SINCE_ENV, ""))
-
-
-def log_delivery_mode(log: logging.Logger) -> None:
-    raw = os.environ.get(SINCE_ENV, "").strip()
-    since = delivery_since()
-    if since is not None:
-        log.info("voice result delivery: enabled since %s", since.isoformat())
-    elif raw:
-        log.warning("voice result delivery: disabled (%s invalid: %r)", SINCE_ENV, raw)
-    else:
-        log.info("voice result delivery: disabled (%s not set)", SINCE_ENV)

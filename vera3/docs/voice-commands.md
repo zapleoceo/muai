@@ -59,7 +59,7 @@
 
 | Что известно | Что получает владелец |
 |---|---|
-| поручение само про IT STEP | только `JIRA_NOTICE` (`send_jira_notice`): ни цитаты, ни ответа мозга, ни карточки |
+| поручение само про IT STEP | только `JIRA_NOTICE` (`tell_owner`): ни цитаты, ни ответа мозга, ни карточки |
 | открыто окно IT STEP, текст о работе не говорит | `NEUTRAL_ACK` «Запрос приняла, отвечу здесь.» после карточки, мозг не спрашиваем; дальше обычный результат или `JIRA_NOTICE` |
 | то же окно, но команда старого слушателя без карточки | только `NOT_DONE_TEXT`, без цитаты и ответа мозга |
 | ни того, ни другого | как раньше: быстрый ответ Веры или «Завела срочную задачу для Dot», затем результат |
@@ -71,7 +71,7 @@
 видны в Telegram. Сами слова просьбы исполнитель читает в карточке.
 
 Карточка может стать рабочей позже. `became_work` перечитывает её на каждом проходе `track_help` и ещё раз в
-`_send_final`, уже после заявки и прямо перед отправкой. Для рабочей карточки уходит одна строка `JIRA_NOTICE` с
+`send_final`, уже после заявки и прямо перед отправкой. Для рабочей карточки уходит одна строка `JIRA_NOTICE` с
 обычной заявкой и квитанцией: повтор только после точного отказа Telegram, название и `owner_result` не отправляются.
 
 ## Источник и полнота текста — два вопроса (22.12.2026)
@@ -311,13 +311,11 @@ Postgres (`tests/integration/test_voice_help_pg.py`): на SQLite `FOR UPDATE`
 **Executor result delivery (current contract):** help commands have a single
 executor final owner before and after handoff acceptance. `deliver_answer` never
 sends a help final. Reservations and real receipts are atomic with queue state;
-unknown outcomes are never replayed. Legacy brain receipts, missing result text,
-disabled cutoff and unverified external facts require explicit review, not a
-fabricated delivery. See [Listener result ownership and current facts](voice-result-repair.md)
+an unknown outcome is checked against the chat and repeated once with a note.
+Every ending gives the owner one honest message. See [Listener result ownership and current facts](voice-result-repair.md)
 for state transitions, scoped diagnostics and regression coverage. Existing
 `delivery_claim.claim`/`settle`/`update_source`/`classify_send_error`,
-`result_state.move`/`record_error`/`record_receipt`/`executor_result`/`parse_since`/
-`delivery_since`/`log_delivery_mode`, and `voice_commands.get_command` remain.
+`result_state.move`/`record_error`/`record_receipt`/`executor_result`/`parse_since`, and `voice_commands.get_command` remain.
 
 
 **Ошибка предварительного ответа**. Пока задача в работе, передаётся или ожидает

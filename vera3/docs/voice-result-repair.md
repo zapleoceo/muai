@@ -22,14 +22,76 @@ transaction. `hold_command` and polling updates cannot reopen a terminal result.
 unknown; another live poller cannot immediately invalidate an active sender.
 A late real receipt may resolve unknown. A sent receipt cannot be downgraded.
 
-Only proven pre-send/Telegram rejection errors are retryable, up to the existing
-bounded limit. Timeout, no positive integer receipt and interrupted send are
-unknown and never replayed automatically. The intake notice has a separate
-idempotency key and the same conservative error classification.
+## Каждая просьба получает один ответ (25.12.2026)
 
-`review_result` retains evidence as `result_review` when delivery is disabled by
-the existing cutoff, final text is absent, source verification fails, execution
-ends without delivery, or a legacy brain reservation/receipt exists. A legacy
+Раньше формальный отсев перед отправкой кончался молчанием. Теперь итог собирает и
+отправляет `bot_telegram/result_sender.py` (`deliver_result`, `send_final`, `result_text`),
+короткие честные сообщения — `bot_telegram/owner_notices.py`, а `help_worker` только следит.
+
+| Исход просьбы | Что получает владелец |
+|---|---|
+| есть `owner_result` | `✅` и его текст, номер и ссылка на карточку |
+| только технический note | «Просьба «…» закрыта. Подробности в карточке.» |
+| закрыта пустой | «…закрыта, но ответа исполнитель не оставил. Подробности в карточке.» |
+| «подтверждаю» поверх доставленного ответа Веры | ничего: ответ уже был |
+| «подтверждаю», а ответ Веры не дошёл | `owner_result`, сам ответ Веры или строка про карточку |
+| служебная метка в тексте | текст без неё (`clean_protocol`) |
+| `FRESH_FACTS_V1` прошёл проверку | ответ и источник |
+| `FRESH_FACTS_V1` не прошёл | ответ с пометкой `NOT_FRESH`; если ответа нет, «свежие данные проверить не удалось» |
+| источник не подтверждён | `UNTRUSTED_TEXT`: ни итога, ни цитаты просьбы |
+| отменил исполнитель или Офис | `CANCELLED_TEXT` с причиной (`tell_cancelled`) |
+| отменил сам владелец или ответил «это не я» | ничего |
+| карточка пропала | `GONE_TEXT` |
+| дошла позже 30 минут | `stale_text`, на обоих путях |
+| Telegram отверг текст пять раз | короткая строка со ссылкой на карточку |
+
+Секреты вычищает `redact_secrets`, рабочая карточка по-прежнему даёт только `JIRA_NOTICE`.
+
+### Отказ и неясный исход
+
+Правила общие для итога, уведомления и вопроса Офиса (`voice_help/send_policy.py`).
+
+- **Точный отказ** (`classify_send_error` = `error`): повтор с паузой `retry_delay`, от 30 секунд
+  до часа и не меньше `retry_after`. Срок хранится в `result_retry_at`.
+- **Неясно** (таймаут, обрыв, 5xx, нет номера сообщения, бот упал посреди отправки и заявка
+  старше `CLAIM_TIMEOUT`): `mark_result_unknown` ставит `result_unknown` и срок
+  `result_repeat_at` через `REPEAT_AFTER` = 60 секунд. Bot API не даёт спросить «дошло ли»,
+  поэтому `seen_in_chat` (`voice_help/chat_echo.py`, чтение через `bot_messages`, сравнение по
+  `visible_text`) ищет этот текст в событиях личного чата с ботом, которые пишет юзербот. Нашли —
+  доставлено, повтора нет. Не нашли — один повтор с пометкой `REPEAT_NOTE`. Второй неясный
+  исход последний. Если юзербот не работает, возможен один помеченный дубль: это лучше молчания.
+- Поздняя настоящая квитанция закрывает строку и отменяет повтор.
+
+### Рубильника нет, старое не рассылается
+
+Переменная окружения с датой начала доставки убрана: доставка включена всегда. Старые итоги
+не уходят, потому что новые попытки начинаются только по новым отметкам:
+
+- `result_review`, `cancelled`, `closed` не выбирает `watched_help`;
+- `result_unknown` выбирается только со сроком `result_repeat_at`, у прежних строк его нет;
+- `result_error` с исчерпанными попытками без `result_retry_at` закрывается с причиной
+  `delivery_expired`;
+- итог, готовый раньше чем `MAX_RESULT_AGE` = 24 часа назад (`task_ending` возвращает `Ending`, время события),
+  закрывается с той же причиной. Сутки покрывают ночной простой бота, а более старый
+  ответ владельцу уже не ответ. Та же граница у уведомлений и вопросов.
+
+Проверка: `test_nothing_from_before_the_rollout_is_sent`.
+
+### Короткие сообщения: `owner_notice`
+
+`voice_help/owner_notice.py` хранит одно сообщение на команду в `source.owner_notice`, без миграции.
+`queue_notice` ставит (первое выигрывает), `due_notices` выбирает, `take_notice` берёт заявку до
+отправки, `settle_notice` пишет исход и стирает текст. В боте `tell_owner` ставит и сразу
+отправляет, `deliver_notices` повторяет в каждом проходе голосового цикла. Так уходят
+опоздание, «не расслышала», «не выполнила», `JIRA_NOTICE` без карточки, «не смогла» и
+единственный повтор ответа памяти с неясным исходом. «Не смогла» раньше при сбое
+отправки пробовалась каждые две секунды, теперь это одно событие с паузами.
+
+## Review states
+
+`review_result` closes a row without a result as `result_review` and keeps the reason: source
+verification failed, the request came too late, the result expired, execution
+ended without a card, or a legacy brain reservation/receipt exists. A legacy
 brain/sent receipt is preserved and the executor's prepared result stays in Room;
 no duplicate owner reply is sent and no false no-taker notice follows. This is a
 review requirement, not proof of delivery of the executor result. No migration,
@@ -56,7 +118,7 @@ observation (up to 24 hours); cash/buy/sell and other sources do not get this ex
 Unavailable sources use the executor’s explicit unavailable result, without substituting
 old memory. Telegram shows the answer and the validated source once; checking times
 and source type remain in the original Room evidence, not in the Telegram message. Official, cash, buy and sell rates must be distinguished by the
-executor. A malformed/stale result goes to review without owner delivery. There
+executor. A malformed/stale result is sent as `fresh_answer` with the `NOT_FRESH` remark, or as an honest failure. There
 is no arbitrary URL fetching, new network credential or paid lookup. This bounded
 classifier is not a general natural-language fact verifier.
 

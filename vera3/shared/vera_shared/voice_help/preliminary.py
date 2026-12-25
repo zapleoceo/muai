@@ -11,7 +11,7 @@
 
 Подтверждать можно только реально доставленный (`sent` с message_id) ответ по
 сути (`ANSWER`). «Завела задачу для Dot» (`HANDOFF`) и неясная отправка — не ответ:
-подтверждение без результата уходит на проверку, а не молча закрывается.
+владелец получает `owner_result`, сам предварительный ответ или строку со ссылкой на карточку.
 Квитанция — ключ `PRELIMINARY_KEY` в `voice_command_queue.source`, отдельный от
 `delivery` финала исполнителя (те же `claim`/`settle`).
 """
@@ -23,6 +23,7 @@ from typing import Any
 from vera_shared.redact import redact_secrets
 from vera_shared.voice_help.delivery_claim import update_source
 from vera_shared.voice_help.fact_route import PREFIX as FRESH_PREFIX
+from vera_shared.voice_help.fact_route import fresh_answer
 
 PRELIMINARY_KEY = "preliminary"
 CONFIRM_MARK = "VERA_PRELIMINARY_CONFIRMED"
@@ -46,6 +47,15 @@ def handoff_text(instruction: str) -> str:
 def internal_marker(text: str) -> bool:
     """Служебный маркер протокола в тексте для владельца — такое не отправляется."""
     return any(line.lstrip().startswith(INTERNAL_MARKERS) for line in (text or "").splitlines())
+
+
+def clean_protocol(text: str) -> str:
+    """Текст исполнителя без строк протокола: формальность правит текст, а не прячет ответ."""
+    answer = fresh_answer(text)
+    if answer is not None:
+        text = f"{text[:text.index(INTERNAL_MARKERS[0])]}\n{answer}"
+    return "\n".join(line.replace(CONFIRM_MARK, "").rstrip() for line in text.splitlines()
+                     if line.replace(CONFIRM_MARK, "").strip() or CONFIRM_MARK not in line).strip()
 
 
 def confirms_preliminary(text: str) -> bool:

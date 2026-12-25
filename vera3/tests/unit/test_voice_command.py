@@ -12,6 +12,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 from bot_telegram import voice_worker
 from bot_telegram.brain import BrainAnswer
+from bot_telegram.owner_notices import deliver_notices
 from fastapi import HTTPException
 from gateway.voice_command import VoiceCommand, accept_voice_command
 from pydantic import ValidationError
@@ -19,6 +20,7 @@ from sqlalchemy import select, update
 from vera_shared import voice_commands
 from vera_shared.db.models import EventRow
 from vera_shared.db.models_voice import VoiceCommandRow
+from vera_shared.timeutil import utc_naive_now
 
 SECRET = "test-internal-secret"
 OWNER = 169510539
@@ -237,15 +239,17 @@ class TestWorker:
         assert row.error == "RuntimeError"
 
     @pytest.mark.asyncio
-    async def test_failed_notification_is_retried_next_pass(self, sqlite_db):
+    async def test_failed_notification_is_kept_and_repeated_after_a_pause(self, sqlite_db):
         await accept_voice_command(_cmd(), x_internal_secret=SECRET)
         await _set_row(sqlite_db, status="error", attempts=3)
         flaky = AsyncMock(side_effect=[RuntimeError("telegram down"), 1])
         assert await voice_worker.notify_failed(flaky) == 0
         [row] = await _rows(sqlite_db, VoiceCommandRow)
-        assert row.notified_at is None and row.instruction == TEST_INSTRUCTION
-        assert await voice_worker.notify_failed(flaky) == 1
-        assert await voice_worker.notify_failed(flaky) == 0
+        assert row.notified_at is not None and TEST_INSTRUCTION in row.source["owner_notice"]["text"]
+        assert await voice_worker.notify_failed(flaky) == 0 and flaky.await_count == 1
+        later = utc_naive_now() + timedelta(minutes=2)
+        assert await deliver_notices(flaky, later) == 1
+        assert await deliver_notices(flaky, later) == 0
         assert flaky.await_count == 2
 
     @pytest.mark.asyncio
