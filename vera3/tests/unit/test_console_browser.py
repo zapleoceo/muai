@@ -68,10 +68,10 @@ STUDIO = {
 }
 STUDIO_SECTIONS = {
     "broker": ["usage", "pool", "models", "assignment", "broker-requests", "broker-subscriptions"],
-    "vera": ["sources", "processing", "hub", "hublog", "connected"],
+    "vera": ["sources", "processing"],
     "team": ["agents-live", "schedule", "approvals", "access", "policy", "log"],
 }
-OFFICE_SECTIONS = ["inbox", "tasks", "connectors", "office-journal"]
+OFFICE_SECTIONS = ["inbox", "tasks", "connectors", "agent-access", "office-journal"]
 
 
 @pytest_asyncio.fixture
@@ -960,7 +960,7 @@ async def test_hash_opens_the_matching_app_section_or_task(served, chromium):
     await card.get_by_text("Какой домен?").first.wait_for()
     assert await window(page, "office").is_visible()
     await page.evaluate("location.hash = 'hub'")
-    await window(page, "vera").get_by_role("heading", name="Хаб MCP").wait_for()
+    await view(page, "connectors").get_by_role("heading", name="Серверы MCP").wait_for()
     assert await window(page, "office").is_visible()
 
     phone, phone_problems = await open_console(chromium, served, 375, "#settings")
@@ -1574,16 +1574,6 @@ async def test_broker_usage_and_queue(served, chromium, monkeypatch, width):
 @pytest.mark.parametrize("width", [375, 1280])
 async def test_broker_and_vera_data(served, chromium, monkeypatch, width):
     monkeypatch.setitem(STUDIO["runtime"], "hourly", 0)
-    monkeypatch.setitem(STUDIO["hub"], "endpoints", [
-        {"project": "Demo-Site", "title": "Endpoint X", "slug": "demo",
-         "transport": "http", "enabled": True, "health": "unknown"},
-        {"project": "Demo-Site", "title": "Endpoint Y", "slug": "demo-y", "transport": "http",
-         "enabled": True, "health": "needs_secret", "health_at": "2026-12-17T08:00:00"},
-        {"project": "Demo-Site", "title": "Endpoint Off", "slug": "demo-off", "transport": "http",
-         "enabled": False, "health": "ok", "health_at": "2026-12-17T08:00:00"},
-        {"project": "stepan", "title": "Archived Step", "slug": "stepan", "transport": "http",
-         "enabled": True, "health": "ok", "health_at": "2026-12-17T08:00:00", "personal_hub": False},
-    ])
     page, errors = await open_console(chromium, served, width)
     page.set_default_timeout(4000)
     async def hub_setup(route):
@@ -1594,7 +1584,7 @@ async def test_broker_and_vera_data(served, chromium, monkeypatch, width):
 
     async def personal_hub_status(route):
         await route.fulfill(json={"total": 3, "connected": 1, "ok": 0, "down": 0, "pending": 1,
-                                 "not_connected": 2, "categories": [{"connectors": [
+                                 "not_connected": 2, "categories": [{"id": "demo", "title": "Демо", "connectors": [
             {"id": "Demo-Site/demo", "title": "Endpoint X", "enabled": True, "state": "pending"},
             {"id": "Demo-Site/demo-y", "title": "Endpoint Y", "enabled": True, "state": "no_secret"},
             {"id": "Demo-Site/demo-off", "title": "Endpoint Off", "enabled": False, "state": "off"},
@@ -1615,33 +1605,28 @@ async def test_broker_and_vera_data(served, chromium, monkeypatch, width):
             if section == "sources":
                 await content.get_by_text("Без лимита").wait_for()
                 await content.get_by_text("Нужен повторный вход", exact=True).wait_for()
-            if section == "hublog":
-                await content.get_by_text("Вызовов через хаб ещё не было", exact=False).wait_for()
-            if section == "hub":
-                await content.get_by_role("heading", name="Включённые", exact=True).wait_for()
-                await content.get_by_role("heading", name="Требуют настройки", exact=True).wait_for()
-                await content.get_by_role("heading", name="Выключенные", exact=True).wait_for()
-                assert not await content.get_by_text("Archived Step", exact=True).count()
-                await content.get_by_role("button", name="Добавить коннектор").click()
-                await page.get_by_text("Новый сервер", exact=True).wait_for()
-                await page.get_by_role("button", name="Отмена", exact=True).click()
-                await content.get_by_role("button", name="Добавить категорию").click()
-                await page.get_by_text("Новая категория", exact=True).wait_for()
-                await page.get_by_role("button", name="Отмена", exact=True).click()
-                assert await content.get_by_role("button", name="Проверить сейчас").count() == 1
-                row = content.locator(".record").filter(has_text="Endpoint Off")
-                await row.get_by_text("Не активен", exact=True).wait_for()
-                assert await row.get_by_role("button", name="Включить Endpoint Off", exact=True).count() == 1
-                await row.get_by_role("button", name="Подключить", exact=True).click()
-                await page.get_by_text("Возьмите ключ в настройках сервиса", exact=False).wait_for()
-                assert await page.get_by_text("Параметры сервера", exact=True).count() == 1
-                await page.get_by_role("button", name="Отмена", exact=True).click()
-            if section == "connected":
-                await content.get_by_text("Demo-Site", exact=True).wait_for()
-                await content.get_by_text("Нет проверки", exact=True).wait_for()
-                badge = content.get_by_text("Нужен ключ", exact=True)
-                assert await badge.get_attribute("title") == "needs_secret"
-                assert "Снифер" not in await content.inner_text()
+    screen = view(page, "connectors")
+    await go(page, "office", "connectors")
+    await screen.get_by_role("heading", name="Демо", exact=True).wait_for()
+    await screen.get_by_text("Ещё нет проверки", exact=True).wait_for()
+    await screen.get_by_text("Нужен ключ", exact=True).wait_for()
+    assert await screen.get_by_role("button", name="Проверить сейчас").count() == 1
+    await screen.get_by_role("button", name="Добавить сервер").click()
+    await page.get_by_text("Новый сервер", exact=True).wait_for()
+    await page.get_by_role("button", name="Отмена", exact=True).click()
+    await screen.get_by_role("button", name="Добавить категорию").click()
+    await page.get_by_text("Новая категория", exact=True).wait_for()
+    await page.get_by_role("button", name="Отмена", exact=True).click()
+    row = screen.locator(".record").filter(has_text="Endpoint Off")
+    await row.get_by_text("Не активен", exact=True).wait_for()
+    assert await row.get_by_role("button", name="Включить Endpoint Off", exact=True).count() == 1
+    await row.get_by_role("button", name="Подключить Endpoint Off", exact=True).click()
+    await page.get_by_text("Возьмите ключ в настройках сервиса", exact=False).wait_for()
+    assert await page.get_by_text("Параметры сервера", exact=True).count() == 1
+    await page.get_by_role("button", name="Отмена", exact=True).click()
+    await screen.get_by_text("Журнал вызовов", exact=True).click()
+    await screen.get_by_text("Вызовов через хаб ещё не было", exact=False).wait_for()
+    assert await screen.evaluate("e => e.scrollWidth <= e.clientWidth")
     assert not errors
 
 

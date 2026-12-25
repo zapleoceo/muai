@@ -1,4 +1,4 @@
-"""Таблицы пульта: вход (072), секреты (078), отзывы входа (081), Студия (084), настройки (100),
+"""Таблицы пульта: вход (072, 140), секреты (078), отзывы входа (081), Студия (084), настройки (100),
 история промптов (142)."""
 from __future__ import annotations
 
@@ -18,6 +18,16 @@ class ConsoleSsoRedemptionRow(Base):
     __table_args__ = (Index("ix_console_sso_redemptions_at", "redeemed_at"),)
 
     code_sha256: Mapped[str] = mapped_column(String(64), primary_key=True)
+    redeemed_at: Mapped[datetime] = mapped_column(
+        DateTime, nullable=False, server_default=func.now())
+
+
+class TelegramLoginRedemptionRow(Base):
+    """Одна строка на использованную подпись входа через Telegram (миграция 140)."""
+    __tablename__ = "telegram_login_redemptions"
+    __table_args__ = (Index("ix_telegram_login_redemptions_at", "redeemed_at"),)
+
+    signature_sha256: Mapped[str] = mapped_column(String(64), primary_key=True)
     redeemed_at: Mapped[datetime] = mapped_column(
         DateTime, nullable=False, server_default=func.now())
 

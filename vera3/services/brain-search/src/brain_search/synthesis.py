@@ -174,6 +174,7 @@ async def answer(
                 max_steps=query.max_steps,
                 allow_connectors=not (query.filters or query.memory_only),
                 memory_only=query.memory_only,
+                timeout_s=query.time_left(),
             )
         except (TimeoutError, LLMCallFailed) as e:  # only with memory_only
             log.warning("Memory queue gave no answer: %s", type(e).__name__)
@@ -197,7 +198,7 @@ async def answer(
         answer_text, meta = await asyncio.wait_for(
             ask(messages=[{"role": "user", "content": prompt}], max_tokens=900,
                 temperature=0.5, workflow="search", agent="search", no_shell=bool(evidence.text)),
-            timeout=90,
+            timeout=query.time_left(),
         )
         provider, cost = meta.get("provider"), meta.get("cost_usd") or 0.0
     except (TimeoutError, LLMCallFailed) as e:

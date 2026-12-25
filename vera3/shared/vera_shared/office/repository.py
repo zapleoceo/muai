@@ -33,12 +33,6 @@ async def insert_origin(s: AsyncSession, **fields: Any) -> RoomTaskOriginRow:
     return row
 
 
-async def drop_origin(s: AsyncSession, room: str, task_id: str) -> None:
-    row = await s.get(RoomTaskOriginRow, (room, task_id))
-    if row is not None:
-        await s.delete(row)
-
-
 async def revision_of(s: AsyncSession, room: str, task_id: str) -> int:
     """Ревизия = id последней строки журнала задачи (тот же источник, что у MCP Events)."""
     return (await s.execute(select(func.max(RoomTaskEventRow.id)).where(

@@ -105,6 +105,9 @@ class _CapturingSession:
         self.sql.append(str(stmt))
         return _Result()
 
+    def begin_nested(self):
+        return self
+
     async def __aenter__(self):
         return self
 

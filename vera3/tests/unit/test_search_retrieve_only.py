@@ -83,7 +83,7 @@ async def test_live_budget_only_on_explicit_request(monkeypatch):
 
     assert fetch.await_args.kwargs["budget"] is budget.LIVE
     assert budget.LIVE.fts_timeout_ms and budget.LIVE.ann_timeout_ms
-    assert budget.DEFAULT.fts_timeout_ms is None and budget.DEFAULT.ann_timeout_ms is None
+    assert budget.DEFAULT.fts_timeout_ms > budget.LIVE.fts_timeout_ms and budget.DEFAULT.ann_timeout_ms is None
 
 
 def test_unknown_budget_is_rejected():

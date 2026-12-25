@@ -8,7 +8,7 @@ import { patchChildren } from "../patch.js";
 import { preserve } from "../preserve.js";
 
 const COMPACT_NAV = 740;
-const primaryTab = { sources: "Состояние", hub: "Серверы", settings: "Режимы",
+const primaryTab = { sources: "Состояние", connectors: "Подключения", settings: "Режимы",
   tools: "Каталог", flows: "Сценарии" };
 const clamp = (v, a, b) => Math.max(a, Math.min(v, b));
 
