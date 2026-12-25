@@ -21,6 +21,11 @@ def plain_agent(name: str | None) -> str:
     return (name or "").removeprefix(HUB_PREFIX)
 
 
+def addressee(name: str | None) -> str | None:
+    """A recipient as the Room stores it: a letter to `hub/X` goes to X, else nobody would ever read it."""
+    return plain_agent(name) or name
+
+
 def private_project(project: str | None) -> bool:
     return (project or "").strip().casefold() in PRIVATE_PROJECTS
 

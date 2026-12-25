@@ -4,7 +4,7 @@ from __future__ import annotations
 import pytest
 from vera_mcp.hub_delegate import HUB_AGENT_HEADER, delegated_client
 from vera_shared.room import messages, tasks
-from vera_shared.room.personal import plain_agent
+from vera_shared.room.personal import addressee, plain_agent
 
 HEADER = [(HUB_AGENT_HEADER, b"claude")]
 
@@ -22,6 +22,11 @@ def test_foreign_client_with_the_same_header_stays_itself():
 
 def test_an_older_setting_reads_as_the_agent():
     assert plain_agent("hub/dot") == "dot" and plain_agent("dot") == "dot" and plain_agent(None) == ""
+
+
+def test_an_old_address_becomes_the_agent():
+    assert addressee("hub/dot") == "dot" and addressee("dot") == "dot"
+    assert addressee(None) is None and addressee("hub/") == "hub/", "письмо одному не становится письмом всем"
 
 
 async def _post(mid: str, sender: str, to: str | None) -> None:

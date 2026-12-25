@@ -1,14 +1,19 @@
 """PostgreSQL: миграция 145. Прежние записи `hub/X` принадлежат X: ОТК, входящие, передача, вход."""
 from __future__ import annotations
 
+import re
 from datetime import timedelta
+from pathlib import Path
 
 import asyncpg
 import pytest
 import pytest_asyncio
+from sqlalchemy import select
 from test_finance_tables_pg import _sql, _test_url
+from vera_mcp import hub_delegate
 from vera_shared.db.engine import close_engine, get_session, init_engine
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
+from vera_shared.office import pm_models
 from vera_shared.room import handoff, lease_instances, messages, qa, tasks
 from vera_shared.timeutil import utc_naive_now
 
@@ -148,6 +153,57 @@ async def test_one_session_under_both_names_stays_with_the_latest_entry(rename):
         await lease_instances.register_instance(principal="dot", session="DOT", recovery=direct["recovery_key"])
     assert await lease_instances.register_instance(principal="dot", session="dot", recovery=hub["recovery_key"])
     assert await lease_instances.register_instance(principal="dot", session="Other", recovery=other["recovery_key"])
+
+
+async def test_the_assignment_by_a_person_survives_the_rename(rename):
+    await _card("A1", "codex")
+    nested = {"before": {"responsible": "codex", "n": 1}, "after": {"responsible": "hub/dot"}, "note": "hub/dot", "z": None}
+    async with get_session() as s:
+        (await s.get(RoomTaskRow, ("main", "A1"))).responsible = "hub/dot"
+        s.add(RoomTaskEventRow(room="main", task_id="A1", kind="metadata_updated", agent="owner", fencing_token=3,
+                               source_kind="human", data=nested))
+    await rename()
+    async with get_session() as s:
+        card = await s.get(RoomTaskRow, ("main", "A1"))
+        assert card.responsible == "dot" and await pm_models.owner_assigned(s, card)
+        event = await s.scalar(select(RoomTaskEventRow).where(RoomTaskEventRow.kind == "metadata_updated"))
+    assert event.data == {**nested, "after": {"responsible": "dot"}}
+
+
+async def test_service_names_stay_and_the_list_is_the_one_of_the_hub(rename):
+    for name in ("owner", "sim", "office-qa"):
+        await _post(name, f"hub/{name}", "codex")
+    await rename()
+    left = {r[0] for r in await rename.conn.fetch("SELECT from_agent FROM room_messages")}
+    assert left == {"hub/owner", "hub/sim", "hub/office-qa"}
+    listed = re.search(r"NOT IN \((.*?)\)", _sql(UP), re.DOTALL)[1]
+    assert set(re.findall(r"'([^']+)'", listed)) == hub_delegate._SYSTEM | {"hub"}
+
+
+async def test_the_check_after_the_release_sees_every_column(rename):
+    text = (Path(__file__).resolve().parents[2] / "docs" / "mcp-hub.md").read_text(encoding="utf-8")
+    check = re.search(r"```sql\n(SELECT place.*?)```", text, re.DOTALL)[1]
+    await _post("m", "codex", "claude")
+    await _card("T1", "codex")
+    await rename.conn.execute("UPDATE room_messages SET to_agent = 'hub/claude'")
+    await rename.conn.execute("UPDATE room_tasks SET lease_holder = 'hub/claude'")
+    await lease_instances.register_instance(principal="hub/claude", session="S1")
+    async with get_session() as s:
+        s.add(RoomTaskEventRow(room="main", task_id="T1", kind="progress", agent="codex", fencing_token=3,
+                               data={"after": {"responsible": "hub/claude"}}))
+    found = {row["place"] for row in await rename.conn.fetch(check)}
+    assert {"messages", "tasks", "instances", "event data"} <= found
+    await rename()
+    assert await rename.conn.fetch(check) == []
+
+
+async def test_a_letter_to_the_old_name_after_the_rename_reaches_the_agent(rename):
+    await rename()
+    await _post("late", "codex", "hub/claude")
+    await _card("H2", "codex")
+    await handoff.offer(room="main", task_id="H2", agent="codex", fencing_token=3, to_agent="hub/claude")
+    assert "late" in await _inbox("claude")
+    assert (await handoff.accept(room="main", task_id="H2", agent="claude"))["lease_holder"] == "claude"
 
 
 async def test_rollback_removes_only_the_record_of_the_run(rename):
