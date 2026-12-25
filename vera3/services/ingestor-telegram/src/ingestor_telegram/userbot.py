@@ -252,7 +252,6 @@ class TelegramReceivers:
         async def on_new(event):
             await spool.store(event.message)
 
-        await catchup.prepare()
         try:
             async with asyncio.timeout(45):
                 await client.connect()

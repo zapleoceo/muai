@@ -49,12 +49,12 @@ def reading_floor(covered: datetime, now: datetime) -> datetime:
     return max(covered - OVERLAP, now - MAX_AGE)
 
 
-async def starting_floor(slot: TelegramSlot) -> datetime:
-    """Call before connecting: the first live message would move `last_saved_at` past the gap."""
-    now = utc_naive_now()
+async def starting_floor(slot: TelegramSlot, now: datetime) -> datetime:
+    """`now` is a moment before connecting: live messages after it say nothing about the gap.
+    An account without a mark and without messages for MAX_AGE starts from `now`."""
     covered = await load_mark(slot.id)
     if covered is None:
-        covered = min(await last_saved_at(telegram_account(slot.id)) or now, now)
+        covered = await last_saved_at(telegram_account(slot.id), now - MAX_AGE, now) or now
         await save_mark(slot.id, covered)
     if now - covered > MAX_AGE:
         log.error("Telegram gap of %d h is deeper than the catch-up, the older part needs a backfill",
@@ -63,22 +63,29 @@ async def starting_floor(slot: TelegramSlot) -> datetime:
 
 
 class Catchup:
-    """One per connection. `save` must keep a message it cannot store; `hold` stops the mark
+    """One per connection, created before connecting. `save` must keep a message it cannot store; `hold` stops the mark
     while such a message exists only in memory."""
 
     def __init__(self, client: Any, slot: TelegramSlot, save: Save,
                  hold: Callable[[], bool] = lambda: False) -> None:
         self._client, self._slot, self._save, self._hold = client, slot, save, hold
         self._lagging = LaggingChats(slot.id)
-        self._floor: datetime | None = None
         self._read_from = utc_naive_now()
 
-    async def prepare(self) -> None:
-        self._floor = await starting_floor(self._slot)
-        await self._lagging.load()
+    async def prepare(self) -> datetime:
+        """The database is asked here, after connecting, so a slow answer delays only the catch-up."""
+        pause = RETRY_FIRST_S
+        while True:
+            try:
+                await self._lagging.load()
+                return await starting_floor(self._slot, self._read_from)
+            except Exception as exc:  # noqa: BLE001 — live messages go on, the start is asked again
+                log.warning("Telegram catch-up not started (%s), again in %d s", type(exc).__name__, pause)
+            await asyncio.sleep(pause)
+            pause = min(pause * 2, RETRY_MAX_S)
 
     async def run(self) -> None:
-        await self._pass(self._floor or utc_naive_now() - OVERLAP)
+        await self._pass(await self.prepare())
         while True:
             for _ in range(int(SWEEP_S // MARK_S)):
                 await asyncio.sleep(MARK_S)

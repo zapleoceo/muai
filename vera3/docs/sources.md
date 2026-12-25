@@ -67,7 +67,8 @@ Each source has its own container and writes to the same `events` table.
   deploy, a crash or a broken connection used to be lost. After every connection `Catchup` reads it in the background,
   live messages are handled in parallel. `starting_floor` takes the covered mark (`app_control`, key
   `telegram_covered:<slot>`, functions `load_mark` / `save_mark`); without a mark it takes the newest stored message
-  of the account (`last_saved_at`), a new account starts from now. `reading_floor` steps back 20 minutes and never goes
+  of the account within 7 days (`last_saved_at`), otherwise it starts from now. The database is asked after connecting,
+  so a slow query never blocks the connection. `reading_floor` steps back 20 minutes and never goes
   deeper than 7 days (an older gap is logged as an error and needs a manual backfill). `active_dialogs` lists the dialogs
   with a message after the floor (usually one request), people first, then groups, then channels. `read_missed` reads
   each of them oldest first, 200 messages per turn, one request a second, and passes to `save_message` only messages

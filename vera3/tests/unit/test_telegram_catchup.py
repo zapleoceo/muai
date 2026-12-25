@@ -155,21 +155,21 @@ async def test_sweep_opens_only_dialogs_with_unknown_top():
 
 async def test_first_start_continues_from_the_last_stored_message():
     await _event("tg:5:2", hours=2)
-    floor = await catchup.starting_floor(SLOT)
+    floor = await catchup.starting_floor(SLOT, utc_naive_now())
     assert abs(floor - (utc_naive_now() - timedelta(hours=2) - catchup.OVERLAP)) < timedelta(seconds=5)
     # живое сообщение пришло раньше дочитки: отметка уже записана и не сдвигается за дыру
     await _event("tg:5:9", seconds=1)
-    assert await catchup.starting_floor(SLOT) - floor < timedelta(seconds=5)
+    assert await catchup.starting_floor(SLOT, utc_naive_now()) - floor < timedelta(seconds=5)
 
 
 async def test_new_account_does_not_pull_its_history():
-    floor = await catchup.starting_floor(SimpleNamespace(id="a" * 16))
+    floor = await catchup.starting_floor(SimpleNamespace(id="a" * 16), utc_naive_now())
     assert utc_naive_now() - floor < catchup.OVERLAP + timedelta(seconds=5)
 
 
 async def test_long_outage_is_bounded_and_reported(caplog):
     await catchup_store.save_mark("primary", utc_naive_now() - timedelta(days=30))
-    floor = await catchup.starting_floor(SLOT)
+    floor = await catchup.starting_floor(SLOT, utc_naive_now())
     assert utc_naive_now() - floor < catchup.MAX_AGE + timedelta(seconds=5)
     assert "needs a backfill" in caplog.text
 
@@ -330,3 +330,29 @@ async def test_ban_on_writing_does_not_close_the_chat_for_reading():
     stored = []
     await catchup.Catchup(client, SLOT, _saver(stored))._pass(utc_naive_now() - timedelta(hours=1))
     assert stored == [1]
+
+
+async def test_start_ignores_live_messages_and_old_history():
+    """Запрос ограничен окном. Живое сообщение, пришедшее после подключения, не сдвигает начало."""
+    connected = utc_naive_now() - timedelta(minutes=5)
+    await _event("tg:5:1", days=30)
+    assert await catchup_store.last_saved_at("userbot", connected - catchup.MAX_AGE, connected) is None
+    await _event("tg:5:2", hours=2)
+    await _event("tg:5:3", minutes=1)
+    floor = await catchup.starting_floor(SLOT, connected)
+    assert abs(floor - (utc_naive_now() - timedelta(hours=2) - catchup.OVERLAP)) < timedelta(seconds=5)
+
+
+async def test_failing_start_query_is_repeated(monkeypatch, pauses):
+    real, faults = catchup.last_saved_at, [TimeoutError(), TimeoutError()]
+
+    async def slow(*args):
+        if faults:
+            raise faults.pop()
+        return await real(*args)
+
+    monkeypatch.setattr(catchup, "last_saved_at", slow)
+    job = catchup.Catchup(Client({}), SLOT, AsyncMock())
+    began = job._read_from
+    assert await job.prepare() == began - catchup.OVERLAP and pauses == [5, 10]
+    assert await catchup_store.load_mark("primary") == began
