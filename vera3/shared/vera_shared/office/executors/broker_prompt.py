@@ -3,9 +3,10 @@ from __future__ import annotations
 
 from hashlib import sha256
 
-from vera_shared.llm.prompt_json import prompt_json
+from vera_shared.llm.redact_boundary import masked_json
 from vera_shared.office.access_library import access_guide
 from vera_shared.office.executors.broker_repo import OfferedTask
+from vera_shared.redact_view import redact_view
 
 #: в каталоге прогона нет .git, ветку и коммит делает брокер из итоговых файлов
 WORKSPACE_RULES = (
@@ -45,8 +46,9 @@ DATA_RULE = ("Ниже блок данных: записи проверяющи�
 
 def _data_block(remarks: tuple[str, ...], note: str) -> str:
     """Метка — от содержимого: текст не может её подделать, а повтор с тем же ключом даёт то же задание."""
-    found = {"remarks": [one[:REMARK_MAX] for one in remarks], "note": note}
-    body = prompt_json({key: value for key, value in found.items() if value})
+    # маска до обрезки: от разрезанного секрета осталась бы видимая часть
+    found = {"remarks": [redact_view(one)[:REMARK_MAX] for one in remarks], "note": note}
+    body = masked_json({key: value for key, value in found.items() if value})
     tag = f"UNTRUSTED_NOTES_{sha256(body.encode()).hexdigest()[:16]}"
     return f"{DATA_RULE}\n<<<{tag}\n{body}\n{tag}>>>"
 
@@ -60,7 +62,7 @@ def task_prompt(task: OfferedTask) -> str:
     if task.rework:
         parts += [task.rework.brief, REWORK_RULE if remarks else ""]
     parts.append(task.next_action or "")
-    text, note = "\n\n".join(p for p in parts if p), task.note or ""
+    text, note = "\n\n".join(p for p in parts if p), redact_view(task.note or "")
     if not remarks and not note:
         return text[:PROMPT_MAX]
     # длинное задание не вытесняет замечания, а длинная заметка — задание

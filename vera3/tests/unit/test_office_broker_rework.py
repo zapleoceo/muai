@@ -417,6 +417,16 @@ async def test_long_texts_do_not_cut_the_remarks(step, note) -> None:
     assert step[:100] in prompt
 
 
+@pytest.mark.parametrize("shift", range(0, 41, 8))
+@pytest.mark.parametrize("where", ["remark", "note"])
+async def test_a_secret_on_the_cut_leaves_nothing_visible(where, shift) -> None:
+    text = "." * shift + " " + ("ghp_" + "a1B2" * 9 + " ") * 700  # сдвиг ведёт обрезку по всему ключу
+    remark, note = (text, "") if where == "remark" else (REVIEW, text)
+    prompt = task_prompt(OfferedTask("", 0, "main", "t1", "muai", "t", note, "шаг",
+                                     rework=Rework("Доработка", (remark,))))
+    assert "ghp_" not in prompt and "a1B2" not in prompt and len(prompt) <= PROMPT_MAX
+
+
 @pytest.mark.parametrize(("note", "returns"), [
     ("Возврат на доработку: нет теста", True), ("возврат на доработку: без индекса не будет работать", True),
     ("На доработку: не нужно", False), ("На доработку не нужно", False),

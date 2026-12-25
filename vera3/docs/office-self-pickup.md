@@ -92,7 +92,8 @@
 
 `PickupReturns.rework_brief` даёт заданию (`Rework` в `OfferedTask.rework`) номер прежнего PR,
 ветку, SHA (`Handed`) и замечания. Замечания и заметка карточки идут отдельным блоком данных JSON в конце
-задания (`task_prompt`), в указаниях на него только ссылка. Их хранит поле `handed` в следе `settled` (`broker_journal`), у старых сдач
+задания (`task_prompt`), в указаниях на него только ссылка. Секреты в них скрываются
+до обрезки по длине (`redact_view`, `masked_json`). Их хранит поле `handed` в следе `settled` (`broker_journal`), у старых сдач
 они читаются из заметки освобождения, а после сдачи в ОТК — из `qa_submitted`.
 
 Доработка обновляет прежний PR. Перед постановкой `continue_previous` (`broker_continue.py`) читает его на
