@@ -81,6 +81,9 @@ class BrokerRunRequest:
     idle_timeout_s: int = 600
     model: str | None = None
     publish_message: str | None = None
+    #: продолжить ветку прежнего прогона ровно с этого коммита; старый брокер поля не читает
+    base_branch: str | None = None
+    base_sha: str | None = None
 
 
 @dataclass(frozen=True)

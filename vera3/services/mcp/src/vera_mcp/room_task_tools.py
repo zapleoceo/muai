@@ -8,6 +8,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import Field
 from vera_shared import flags
 from vera_shared.office.access_library import assignment_view
+from vera_shared.office.executors.broker_returns import return_hint
 from vera_shared.room import (
     estimate,
     office_notice,
@@ -236,12 +237,14 @@ async def room_task_release(
     Что изменилось, где и зачем? Как проверить — только если это сложно. Технические
     доказательства, версии, ссылки и номера CI оставьте в note. Само закрытие ничего не рассылает,
     кроме голосовой просьбы (help-…): её owner_result бот отправит владельцу ответом.
-    blocked — нужна помощь, open — вернуть в общий пул. Release a task you hold.
+    blocked — нужна помощь, open — вернуть в общий пул. Сданную работу на доработку: open и note
+    с началом «Возврат на доработку:». Release a task you hold.
     """
     task = await tasks.release(room=_room(room), task_id=task_id, agent=client_of(ctx),
                                fencing_token=fencing_token, instance=instance, status=status, note=note,
                                owner_result=owner_result)
-    return {"ok": True, "task": task_view(task)}
+    hint = await return_hint(room, task_id, client_of(ctx), status)
+    return {"ok": True, "task": task_view(task), **({"hint": hint} if hint else {})}
 
 
 async def room_task_cancel(
