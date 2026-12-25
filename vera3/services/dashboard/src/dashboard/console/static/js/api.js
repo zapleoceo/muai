@@ -192,4 +192,5 @@ export const api = {
   cloudflareConnect: (token) => post("api/sites/cloudflare", { token }, undefined, {ms:LONG_MS}),
   cloudflareDisconnect: () => request("api/sites/cloudflare", { method: "DELETE" }),
   logout: () => post("logout"),
+  logoutAll: () => post("logout-all"),
 };

@@ -3,8 +3,9 @@ from __future__ import annotations
 
 from dataclasses import asdict
 from datetime import datetime, timedelta
+from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import exists, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db import models_office_registry  # noqa: F401 — office_offers FK
 from vera_shared.db.models_office_offers import OfficeOfferRow as Offer
@@ -19,13 +20,12 @@ from vera_shared.room.attention import Attention
 from vera_shared.room.ci_wait import CiVerdict
 from vera_shared.room.executor_capacity import quota_only
 from vera_shared.room.personal import is_personal
-from vera_shared.room.review_guard import under_review
+from vera_shared.room.review_guard import review_condition
 from vera_shared.room.source_kind import SERVICE
 from vera_shared.room.task_events import record_event
 from vera_shared.room.task_lease import _unconfirmed_voice, clear_holder_wait
 from vera_shared.room.task_queue import _deps_done
-from vera_shared.room.wait_link import awaited_ci, awaited_finished
-from vera_shared.voice_help.attest_state import attestation_for
+from vera_shared.room.wait_link import awaited_cards, awaited_ci, awaited_finished
 
 from dashboard.console.areas import PERSONAL, area_of, load_rules
 
@@ -37,10 +37,19 @@ async def _dependency_block(db: AsyncSession, row: Task) -> bool:
         return False
     if row.waiting_decision_owner in row.depends_on:
         return True
-    reason = await db.scalar(select(Event.text).where(
-        Event.room == row.room, Event.task_id == row.task_id, Event.kind == "blocked",
-        Event.fencing_token == row.fencing_token).order_by(Event.id.desc()).limit(1))
-    return any(reason == f"depends_on={key}" for key in row.depends_on)
+    return await _blocked_by_dependency(db, [row]) == {row.task_id}
+
+
+async def _blocked_by_dependency(db: AsyncSession, rows: list[Task]) -> set[str]:
+    """Cards of one room whose last block in this lease names their own dependency."""
+    if not rows:
+        return set()
+    lease = {row.task_id: row.fencing_token for row in rows}
+    found = await db.execute(select(Event.task_id, Event.fencing_token, Event.text).where(
+        Event.room == rows[0].room, Event.task_id.in_(lease), Event.kind == "blocked").order_by(Event.id))
+    reason = {key: text for key, token, text in found if token == lease[key]}
+    return {row.task_id for row in rows
+            if any(reason.get(row.task_id) == f"depends_on={key}" for key in row.depends_on or ())}
 
 
 async def _scheduled_return(db, row):
@@ -88,13 +97,16 @@ def _held_back(row: Task, label: Attention, now: datetime, *, quota_parked: bool
                 or (row.next_checkpoint_at and row.next_checkpoint_at > now and not row.waiting_until))
 
 
+def _taken(room: Any, task_id: Any, now: datetime) -> Any:
+    """Handed in for review, delivered by an attestation, or already offered."""
+    return or_(
+        review_condition(room, task_id),
+        exists().where(Event.room == room, Event.task_id == task_id, Event.kind == "delegated_attestation"),
+        exists().where(Offer.room == room, Offer.task_id == task_id, Offer.state == "sent", Offer.expires_at > now))
+
+
 async def _busy_elsewhere(db: AsyncSession, row: Task, now: datetime) -> bool:
-    if (not await _deps_done(db, row) or await under_review(db, row)
-            or await attestation_for(db, row.room, row.task_id)):
-        return True
-    return bool(await db.scalar(select(Offer.offer_id).where(
-        Offer.room == row.room, Offer.task_id == row.task_id,
-        Offer.state == "sent", Offer.expires_at > now).limit(1)))
+    return not await _deps_done(db, row) or bool(await db.scalar(select(_taken(row.room, row.task_id, now))))
 
 
 def _event_counts(row: Task, label: Attention) -> bool:
@@ -120,6 +132,39 @@ async def _event_came(db: AsyncSession, row: Task, label: Attention, ci: CiVerdi
             and not await awaited_ci(db, row) and not await unresolved(db, row.room, row.task_id)):
         return "Лимит исполнителя не блокирует задачу: возврат в общий пул"
     return "Карточка, которую ждали, закончена" if await awaited_finished(db, row) else None
+
+
+def _may_return(row: Task, label: Attention, now: datetime) -> bool:
+    """What `recover` needs from the card itself. The quota of a live holder is left for it to prove."""
+    if _held_back(row, label, now, quota_parked=True):
+        return False
+    if _early(row, now):
+        return _event_counts(row, label) and bool(awaited_cards(row) or quota_only(row.waiting_reason))
+    if row.status == "blocked":
+        return bool(row.depends_on)
+    return bool(row.waiting_until or (row.pending_handoff_to and row.lease_holder))
+
+
+async def worth_locking(db: AsyncSession, rows: list[Task], labels: dict[tuple[str, str], Attention],
+                        now: datetime) -> set[str]:
+    """Cards of one room that `recover` may return: the number of queries does not grow with their number.
+
+    Only drops cards that `recover` would refuse. It repeats every check under the lock."""
+    rows = [row for row in rows if _may_return(row, labels[row.room, row.task_id], now)]
+    if not rows:
+        return set()
+    room = rows[0].room
+    if awaited := {key for row in rows for key in row.depends_on or ()}:
+        done = set(await db.scalars(select(Task.task_id).where(
+            Task.room == room, Task.task_id.in_(awaited), Task.status == "done")))
+        rows = [row for row in rows if done.issuperset(row.depends_on or ())]
+    named = await _blocked_by_dependency(db, [row for row in rows if row.status == "blocked"])
+    rows = [row for row in rows if row.status != "blocked" or row.task_id in named
+            or row.waiting_decision_owner in (row.depends_on or ())]
+    if not rows:
+        return set()
+    return set(await db.scalars(select(Task.task_id).where(
+        Task.room == room, Task.task_id.in_([row.task_id for row in rows]), ~_taken(Task.room, Task.task_id, now))))
 
 
 async def _parked_for_quota(db: AsyncSession, row: Task, label: Attention, now: datetime) -> bool:

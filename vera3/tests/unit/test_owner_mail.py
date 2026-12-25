@@ -19,7 +19,9 @@ from vera_shared.db.models_room import (
     RoomTaskQuestionRow,
     RoomTaskRow,
 )
+from vera_shared.inbox import alarm
 from vera_shared.office import owner_task
+from vera_shared.office.intake_common import office_room
 from vera_shared.owner_mail import box, policy
 from vera_shared.owner_mail.policy import OUTCOMES, Outcome, Topic
 from vera_shared.room import office_closures
@@ -34,6 +36,7 @@ from vera_shared.voice_help.send_policy import (
 
 DAY = datetime(2026, 12, 25, 5)  # noon for the owner
 NIGHT = datetime(2026, 12, 25, 16)  # 23:00 for the owner
+LATE_NIGHT = datetime(2026, 12, 25, 19)  # 02:00 for the owner
 MORNING = datetime(2026, 12, 26, 1)  # 08:00 for the owner
 
 
@@ -47,36 +50,30 @@ async def body(key):
         return (await db.get(Item, (box.KIND, key))).body
 
 
-def test_every_topic_has_an_outcome_and_only_these_come_at_night():
+def test_every_topic_has_an_outcome():
     assert set(OUTCOMES) == set(Topic) and set(OUTCOMES.values()) == set(Outcome)
-    assert {topic for topic in Topic if policy.may_send(topic, NIGHT)} == {
-        Topic.ALARM, Topic.ORDER_FAILED, Topic.CLOSE_URGENT, Topic.ANSWER}
-    assert all(policy.may_send(topic, DAY) for topic in Topic)
 
 
-@pytest.mark.parametrize("utc, awake", [
+@pytest.mark.asyncio
+@pytest.mark.parametrize("now", [LATE_NIGHT, NIGHT])
+@pytest.mark.parametrize("topic", Topic)
+async def test_ready_mail_of_every_topic_goes_at_any_hour_once(sqlite_db, topic, now):
+    await post("k", topic, now)
+    send = AsyncMock(return_value=1)
+    assert await deliver_due(send, now) == 1 and await deliver_due(send, now) == 0
+
+
+@pytest.mark.parametrize("utc, open_", [
     (datetime(2026, 12, 25, 14, 59, 59), True), (datetime(2026, 12, 25, 15), False),
     (datetime(2026, 12, 26, 0, 59, 59), False), (MORNING, True)])
-def test_quiet_hours_start_at_22_and_end_at_8(utc, awake):
-    assert policy.awake(utc) is awake
-    assert policy.opens_at(Topic.QUESTION, utc) == (utc if awake else MORNING)
-    assert policy.opens_at(Topic.ALARM, utc) == utc
+def test_digests_are_made_from_8_to_22(utc, open_):
+    assert policy.digest_time(utc) is open_
 
 
 def test_digest_border_is_the_last_morning():
     yesterday = MORNING - timedelta(days=1)
     assert [policy.last_morning(at) for at in (DAY, NIGHT, MORNING - timedelta(seconds=1), MORNING)] == [
         yesterday, yesterday, yesterday, MORNING]
-
-
-@pytest.mark.asyncio
-async def test_night_sends_the_alarm_and_the_morning_sends_the_rest(sqlite_db):
-    for key, topic in (("done", Topic.ORDER_DONE), ("digest", Topic.CLOSURE), ("alarm", Topic.ALARM)):
-        await post(key, topic, NIGHT)
-    send = AsyncMock(side_effect=[1, 2, 3])
-    assert await deliver_due(send, NIGHT) == 1 and "alarm" in send.await_args.args[0]
-    assert await deliver_due(send, MORNING - timedelta(seconds=1)) == 0
-    assert await deliver_due(send, MORNING) == 2
 
 
 @pytest.mark.asyncio
@@ -316,3 +313,53 @@ async def test_the_bot_sends_mail_without_link_previews(monkeypatch):
     assert await bot.send_to_owner("<b>x</b>", "x", preview=False) == 5
     options = api.send_message.await_args.kwargs
     assert options["link_preview_options"].is_disabled and "reply_markup" not in options
+
+
+@pytest.mark.asyncio
+async def test_failure_committed_after_its_younger_neighbour_is_not_lost(sqlite_db, monkeypatch):
+    monkeypatch.setattr(office_closures, "owner_words", AsyncMock(return_value="просьба"))
+    async with get_session() as db:
+        db.add_all([RoomTaskRow(room="main", task_id=key, title=key, created_by="office_dashboard", project="Vera")
+                    for key in ("slow", "quick")])
+    assert await office_closures.post_failures(DAY, view.failed_html) == 0
+    # The slow transaction took number 1 half an hour before the quick one took number 2 and was committed.
+    for number, key, minutes in ((2, "quick", 0), (1, "slow", -30)):
+        async with get_session() as db:
+            db.add(RoomTaskEventRow(id=number, room="main", task_id=key, kind="blocked", agent="claude",
+                                    at=DAY + timedelta(minutes=minutes), data={}))
+        assert await office_closures.post_failures(DAY + timedelta(minutes=1), view.failed_html) == 1
+    for later in (DAY + timedelta(minutes=2), DAY + 2 * office_closures.LATE, DAY + 3 * office_closures.LATE):
+        assert await office_closures.post_failures(later, view.failed_html) == 0
+    async with get_session() as db:
+        assert (await db.get(Item, (office_closures.MARK, "failures"))).body == {"event": 2, "seen": {}}
+
+
+@pytest.mark.asyncio
+async def test_question_right_after_the_stop_comes_alone(sqlite_db, monkeypatch):
+    monkeypatch.setattr(office_closures, "owner_words", AsyncMock(return_value="просьба"))
+    assert await office_closures.post_failures(DAY, view.failed_html) == 0
+    async with get_session() as db:
+        db.add(RoomTaskRow(room="main", task_id="t", title="t", created_by="office_dashboard", project="Vera"))
+        db.add(RoomTaskEventRow(room="main", task_id="t", kind="blocked", agent="claude", at=DAY, data={}))
+    assert await office_closures.post_failures(DAY + timedelta(seconds=2), view.failed_html) == 0
+    async with get_session() as db:
+        db.add(RoomTaskQuestionRow(room="main", task_id="t", asked_by="claude", question="?", status="open"))
+    assert await office_closures.post_failures(DAY + timedelta(seconds=10), view.failed_html) == 0
+
+
+@pytest.mark.asyncio
+async def test_alarm_undelivered_for_a_day_is_shown_in_the_pult_and_still_repeated(sqlite_db):
+    async with get_session() as db:
+        for event in (5, 6):
+            await alarm.raise_alarm(db, event, channel="Почта", task_id="closed" if event == 6 else None)
+        db.add(RoomTaskRow(room=office_room(), task_id="closed", title="x", created_by="claude", status="done"))
+    for _ in range(2):
+        assert await alarm.mail_alarm(DAY, lambda found: (found.title, found.title))
+    refuse = AsyncMock(side_effect=TelegramBadRequest(method=None, message="synthetic"))
+    await deliver_due(refuse, DAY)
+    assert not await alarm.undelivered_alarms(DAY + MAX_RESULT_AGE - timedelta(seconds=1))
+    late = DAY + MAX_RESULT_AGE + timedelta(minutes=5)
+    await deliver_due(refuse, late)
+    assert [found.event_id for found in await alarm.undelivered_alarms(late)] == [5]
+    assert await deliver_due(AsyncMock(side_effect=[1, 2]), late + timedelta(hours=2)) == 2
+    assert not await alarm.undelivered_alarms(late + timedelta(hours=2))

@@ -4,7 +4,7 @@
 Запись создаётся в одной транзакции с тем, о чём она сообщает: перезапуск её не теряет и не повторяет.
 
 pending → sending → sent | rejected (точный отказ, повтор по времени) | unknown (исход неясен: сверка
-с чатом, затем один повтор с пометкой, а тревога раз в час) | failed (сутки отказов).
+с чатом, затем один повтор с пометкой, а тревога раз в час) | failed (сутки отказов; тревога повторяется и дальше).
 """
 from __future__ import annotations
 
@@ -21,7 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
-from vera_shared.owner_mail.policy import OUTCOMES, Outcome, Topic, may_send
+from vera_shared.owner_mail.policy import OUTCOMES, Outcome, Topic
 from vera_shared.voice_help.chat_echo import times_shown, visible_text
 from vera_shared.voice_help.delivery_claim import classify_send_error
 from vera_shared.voice_help.send_policy import (
@@ -81,10 +81,10 @@ async def claim(now: datetime) -> Mail | None:
     topic, state = body["topic"].as_string(), body["state"].as_string()
     async with get_session() as db:
         item = await db.scalar(select(Item).where(
-            Item.kind == KIND, topic.in_([each.value for each in Topic if may_send(each, now)]),
+            Item.kind == KIND,
             or_(state == "pending",
                 and_(state == "rejected", body["retry_at"].as_string() <= now.isoformat())),
-        ).order_by(case((topic.in_([each.value for each in Topic if OUTCOMES[each] is Outcome.NOW]), 0), else_=1),
+        ).order_by(case((topic.in_([each.value for each in Topic if OUTCOMES[each] is Outcome.FIRST]), 0), else_=1),
                    body["at"].as_string(), Item.id).limit(1).with_for_update(skip_locked=True))
         if item is None:
             return None
@@ -129,7 +129,7 @@ async def settle(key: str, receipt: int | None, error: Exception | None, now: da
         elif error is None or classify_send_error(error) != "error":
             wait = ALARM_EVERY if body["topic"] == Topic.ALARM and body.get("repeated") else REPEAT_AFTER
             item.body = {**body, "state": "unknown", "repeat_at": (now + wait).isoformat()}
-        elif now - (stamp(body["at"]) or now) > MAX_RESULT_AGE:
+        elif body["topic"] != Topic.ALARM and now - (stamp(body["at"]) or now) > MAX_RESULT_AGE:
             item.body = _closed(body, "failed", now, reason=f"Telegram отказывал сутки: {type(error).__name__}")
         else:
             retry = now + retry_delay(error, body["attempts"])
@@ -156,6 +156,15 @@ async def settle_unclear(now: datetime) -> None:
                 item.body = _closed(item.body, "unknown", now, reason="Telegram не подтвердил доставку")
             else:
                 item.body = {**item.body, "state": "pending", "repeated": True}
+
+
+async def undelivered(topic: Topic, now: datetime) -> list[str]:
+    """Ключи сообщений, доставка которых не подтверждена дольше суток."""
+    async with get_session() as db:
+        return list(await db.scalars(select(Item.id).where(
+            Item.kind == KIND, Item.body["topic"].as_string() == topic.value,
+            Item.body["state"].as_string() != "sent",
+            Item.body["at"].as_string() <= (now - MAX_RESULT_AGE).isoformat()).order_by(Item.id)))
 
 
 async def by_message(db: AsyncSession, message_id: int) -> tuple[str, dict[str, Any]] | None:

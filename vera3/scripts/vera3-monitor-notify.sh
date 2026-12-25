@@ -1,7 +1,6 @@
 # Доставка тревог монитора: кому, как и когда. Подключается из vera3-monitor.sh
 # (ждёт STATE_DIR, LOG_TAG, THROTTLE_MIN, FAIL_STREAK, OK_STREAK).
 
-OWNER_TZ="${OWNER_TZ:-Asia/Ho_Chi_Minh}"
 # Сколько Офис может не принимать тревогу, прежде чем о ней узнает владелец:
 # перезапуск бота при выкладке не должен его дёргать.
 OFFICE_GRACE_MIN="${OFFICE_GRACE_MIN:-15}"
@@ -20,14 +19,6 @@ route_of() {   # → REPLY
         system_down) REPLY=owner ;;   # система лежит и сама не встала
         *) REPLY=office ;;
     esac
-}
-
-# Единственные ключи, ради которых владельца можно будить.
-wakes_owner() { [[ "$1" == system_down || "$1" == disk_critical ]]; }
-
-is_night() {
-    local hour="${OWNER_HOUR:-$(TZ="$OWNER_TZ" date +%H)}"
-    (( 10#$hour >= 22 || 10#$hour < 8 ))
 }
 
 # ─── streak-счётчики ────────────────────────────────────────────────────────
@@ -90,10 +81,6 @@ deliver() {   # key событие отправка заголовок текс�
         post_office "$key" "$event" "$send" "$msg"
         return
     fi
-    if is_night && ! wakes_owner "$key"; then
-        logger -t "$LOG_TAG" "OWNER waits for morning ($key): $msg"
-        return 1
-    fi
     post_telegram "$title" "$msg" && return 0
     logger -t "$LOG_TAG" "OWNER not delivered ($key), will retry: $msg"
     return 1
@@ -140,7 +127,6 @@ flush_office_fallback() {
         body+=$'\n'"— $(tail -n +2 "$f")"
     done
     (( aged )) || return
-    if is_night; then return; fi
     if post_telegram "⚠️ Вера" "Офис не принимает технические тревоги, поэтому пишу вам:${body:0:3000}"; then
         echo "$now" > "$sent"
         logger -t "$LOG_TAG" "OFFICE fallback sent to owner"
