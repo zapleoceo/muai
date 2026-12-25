@@ -110,7 +110,7 @@ async def apply(result: Row, row: Row, *, waits: int = 0) -> Row:
     Before the first triage these are unknown, so the input waits for it as a quiet doubt does (`waits`)."""
     audit = result.get("_dispatcher") or {}
     reaction = audit.get("reaction")
-    if row.get("owner_answer") or result.get("route") not in ("memory", "reply"):
+    if row.get("source") != "telegram" or row.get("owner_answer") or result.get("route") not in ("memory", "reply"):
         return result
     kept = {key: value for key, value in result.items() if key != "low_confidence"}
     if reaction in ASKS and not str(audit.get("by")).startswith("rule:") and not _matters(row):
