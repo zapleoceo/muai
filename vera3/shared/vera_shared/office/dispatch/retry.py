@@ -36,6 +36,8 @@ from vera_shared.office.dispatch.shadow import (
     decide_bounded,
     pass_snapshot,
 )
+from vera_shared.office.executors.broker_marks import unresolved
+from vera_shared.office.executors.broker_returns import pickup_returns
 from vera_shared.office.files_in_work import files_busy
 from vera_shared.office.ports.router import DEFAULT_TASK_TYPE, RouteContext, Router
 from vera_shared.room.source_kind import SERVICE
@@ -138,6 +140,9 @@ async def _plan(s: AsyncSession, row: RoomTaskRow | None, now: datetime) -> Retr
             or await _delivery_reserved(s, row, now, None)
             or await files_busy(s, row, now)):
         return None  # пауза, зависимость, занятые файлы или адресное назначение повтор не тратят
+    if (not await unresolved(s, row.room, row.task_id)
+            and (await pickup_returns(s, row.room, row.task_id)).submitted):
+        return None  # повтор — только серверным исполнителям, а сданную работу они не берут
     # ожидание считается от первого предложения: старую карточку без него предел не закрывает
     since = past.since or (None if missed else start)
     # до предела паузы ничего не решают, и журнал исполнителей не читается

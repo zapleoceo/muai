@@ -23,10 +23,12 @@ from vera_shared.office.intake_common import office_room
 from vera_shared.office.question_handoff import route_next
 from vera_shared.office.question_route import in_jira
 from vera_shared.office.self_pickup import in_self_pickup
+from vera_shared.owner_mail.policy import Topic, may_send
 from vera_shared.redact_view import redact_view
 from vera_shared.room.office_source import task_original_link
 from vera_shared.room.task_number import task_number
 from vera_shared.timeutil import utc_naive_now
+from vera_shared.voice_help.policy import help_task_id
 from vera_shared.voice_help.send_policy import REPEAT_NOTE
 
 from bot_telegram.office_followup import record_reply
@@ -47,7 +49,6 @@ from bot_telegram.office_receipts import (
     settle,
     settle_unclear,
 )
-from bot_telegram.office_waiting import awake
 
 log = logging.getLogger(__name__)
 CLOSED = ("done", "cancelled")
@@ -100,7 +101,8 @@ async def _unchanged(db: AsyncSession, receipt: Item) -> bool:
 
 async def _claim() -> Delivery | None:
     """Commit a unique claim before sending. An ambiguous outcome is repeated once, with a note."""
-    now = utc_naive_now().isoformat()
+    at = utc_naive_now()
+    now = at.isoformat()
     mark = aliased(Item)
     query = (select(Question, Task.title, Task.refs, Item, pm_engine.confirmation())
              .join(Task, and_(Task.room == Question.room, Task.task_id == Question.task_id))
@@ -110,11 +112,14 @@ async def _claim() -> Delivery | None:
              .order_by(Question.qid).limit(1).with_for_update(of=Question, skip_locked=True))
     query = query.outerjoin(mark, pm_engine.mark_of(mark)).where(
         or_(pm_engine.owner_turn(mark), Item.id.is_not(None)))  # a refused delivery is repeated here
+    by_day = may_send(Topic.QUESTION, at)
+    if not by_day:  # a question about his own voice request answers him, so it does not wait for the morning
+        query = query.where(Task.task_id.startswith(help_task_id("")))
     async with get_session() as db:
         jira = await in_jira(db)
         found = (await db.execute(query.where(Question.qid.not_in(jira)))).first()
         if not found:
-            return await _claim_reminder(db, jira) or await claim_incoming(db, now)
+            return (await _claim_reminder(db, jira) or await claim_incoming(db, now)) if by_day else None
         question, title, refs, claim, reply_id = found
         if claim is None:
             claim = await _new_receipt(db, question.qid)
@@ -135,8 +140,6 @@ async def _claim() -> Delivery | None:
 async def _claim_reminder(db: AsyncSession, jira: list[int]) -> Delivery | None:
     """Self-pickup projects: one more message about a question that is open for a day."""
     now = utc_naive_now()
-    if not awake(now):
-        return None
     found = (await db.execute(
         select(Question, Task.title, Task.refs, Item)
         .join(Task, and_(Task.room == Question.room, Task.task_id == Question.task_id))

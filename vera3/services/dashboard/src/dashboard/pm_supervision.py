@@ -6,7 +6,7 @@ import logging
 from datetime import datetime, timedelta
 from typing import Any
 
-from sqlalchemy import case, select
+from sqlalchemy import Select, and_, case, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskEventRow as Event
@@ -32,13 +32,14 @@ from vera_shared.timeutil import utc_naive_now
 from vera_shared.voice_help.attest_state import attestation_for
 
 from dashboard import pm_review_wait, pm_waiting
+from dashboard.console.areas import PERSONAL, AreaRules, area_of, load_rules
 from dashboard.console.inbox import (
     coordinator,
     delivery,
     delivery_recovery,
     selection,
 )
-from dashboard.pm_recovery import is_external, recover
+from dashboard.pm_recovery import recover
 from dashboard.pm_self_pickup import free_ready_cards
 
 log = logging.getLogger(__name__)
@@ -61,6 +62,25 @@ def _round(room, pending):
     return queue
 
 
+def _history(room: str, keys: list[str]) -> Select[Any]:
+    """The last event of every kind on a card, and of every watchdog action. Older ones decide nothing."""
+    kinds = (*SUBMISSIONS, *REVIEW_END, "watchdog_action", "blocked", "released", "answered",
+             "review", "waiting", "question", "ack_answer", "handoff_offer", "rebind", "lease_expired")
+    detailed = ["watchdog_action", "qa_fallback"]
+    wanted, part = Event.kind.in_(kinds), (Event.kind == "watchdog_action", Event.data["action"].as_string())
+    parts = [part]
+    if pm_review_wait.engine_on():
+        detailed += ["qa_submitted", "qa_running", pm_review_wait.RED]
+        # A red CI belongs to its SHA, so each one stays.
+        wanted = or_(wanted, and_(Event.kind == pm_review_wait.RED, Event.agent == pm_review_wait.WORKER))
+        parts.append((Event.kind == pm_review_wait.RED, Event.data["sha"].as_string()))
+    last = select(func.max(Event.id)).where(Event.room == room, Event.task_id.in_(keys), wanted).group_by(
+        Event.task_id, Event.kind, case(*parts))
+    detail = case((Event.kind.in_(detailed), Event.data))
+    return select(Event.task_id, Event.id, Event.kind, detail, Event.at, Event.agent).where(
+        Event.id.in_(last)).order_by(Event.id.desc())
+
+
 async def _signals(db: AsyncSession, room: str, keys: list[str]) -> dict[str, dict[str, Any]]:
     # A new QA revision resets escalation, while ordinary heartbeats do not.
     result: dict[str, dict[str, Any]] = {}
@@ -69,18 +89,9 @@ async def _signals(db: AsyncSession, room: str, keys: list[str]) -> dict[str, di
     changes: dict[str, tuple[str, datetime]] = {}
     manual: set[str] = set()
     resumed: set[str] = set()
-    kinds = (*SUBMISSIONS, *REVIEW_END, "watchdog_action", "blocked", "released", "answered",
-             "review", "waiting", "question", "ack_answer", "handoff_offer", "rebind", "lease_expired")
-    detailed = ["watchdog_action", "qa_fallback"]
-    if pm_review_wait.engine_on():
-        kinds = (*kinds, pm_review_wait.RED)
-        detailed += ["qa_submitted", "qa_running", pm_review_wait.RED]
     red: set[tuple[str, str]] = set()
     submitted: dict[str, dict[str, Any]] = {}
-    detail = case((Event.kind.in_(detailed), Event.data))
-    entries = await db.execute(select(Event.task_id, Event.id, Event.kind, detail, Event.at, Event.agent).where(
-        Event.room == room, Event.task_id.in_(keys), Event.kind.in_(kinds)).order_by(Event.id.desc()))
-    for key, ident, kind, data, at, agent in entries:
+    for key, ident, kind, data, at, agent in await db.execute(_history(room, keys)):
         if kind == pm_review_wait.RED:
             if sha := pm_review_wait.red_sha(kind, agent, data):
                 red.add((key, sha))
@@ -159,6 +170,20 @@ def _expired_block(row: Task, label: Attention, prior: dict[str, Any], now: date
                 and not row.waiting_decision_owner and not row.pending_handoff_to
                 and not prior.get("stage_at")
                 and (not row.lease_holder or row.lease_until and row.lease_until <= now))
+
+
+def _too_early(row: Task, label: Attention, now: datetime) -> bool:
+    """`_due` is None whatever the history says, so the history is not read."""
+    if row.status in _TERMINAL or row.recovery_hold or label.owner_paused or label.question_with:
+        return True
+    if label.state == "answered":
+        return (label.since or row.updated_at) + _GRACE > now
+    if row.waiting_until:
+        return row.waiting_until > now
+    if _owner_review(row, label) or not row.next_checkpoint_at or row.next_checkpoint_at <= now:
+        return False
+    # An unassigned card in the common queue keeps its own delivery deadlines in the history.
+    return label.state in ("in_progress", "blocked", "paused") or label.state == "unassigned" and not row.auto_pickup
 
 
 def _due(row: Task, label: Attention, prior: dict[str, Any], now: datetime) -> datetime | None:
@@ -297,7 +322,12 @@ async def _answer_recipient(db: AsyncSession, row: Task, now: datetime, *,
     return None
 
 
-async def _signal(room: str, key: str, now: datetime) -> bool:
+def _external(row: Task, rules: AreaRules) -> bool:
+    return area_of(row, rules) != PERSONAL or any(
+        isinstance(ref, dict) and ref.get("kind") == "jira" for ref in row.refs or ())
+
+
+async def _signal(room: str, key: str, now: datetime, rules: AreaRules | None = None) -> bool:
     async with get_session() as db:
         row = await db.get(Task, (room, key), with_for_update=True)
         if not row or row.status in _TERMINAL or is_self_pickup(row.project):
@@ -308,7 +338,7 @@ async def _signal(room: str, key: str, now: datetime) -> bool:
             return False
         attempt = min(6, int(prior.get("attempt", 0)) + 1)
         due = now + timedelta(minutes=min(120, 15 * 2 ** (attempt - 1)))
-        external = is_external(row)
+        external = _external(row, rules or load_rules())
         if await attestation_for(db, room, key):
             return False
         if _owner_review(row, label):
@@ -422,13 +452,14 @@ async def reconcile_office(now: datetime | None = None) -> list[str]:
             _rounds.pop(room, None)
             return []
         labels = await attention_map(db, rows, now)
-        signals = await _signals(db, room, [row.task_id for row in rows])
+        rows = [row for row in rows if not _too_early(row, labels[room, row.task_id], now)]
+        signals = await _signals(db, room, [row.task_id for row in rows]) if rows else {}
         pending = sorted((due, row.task_id) for row in rows
                          if (due := _due(row, labels[room, row.task_id], signals.get(row.task_id, {}), now)))
         automatic = {row.task_id for row in rows if row.auto_pickup and row.status == "open"
                      and labels[room, row.task_id].state == "unassigned"
                      and not signals.get(row.task_id, {}).get("stage_at")}
-    sent = []
+    sent, rules = [], load_rules()
     notices = checks = 0
     queue = _round(room, pending)
     due = {key: at for at, key in pending}
@@ -449,7 +480,7 @@ async def reconcile_office(now: datetime | None = None) -> list[str]:
             if notices >= _LIMIT or pm_waiting.resting(room, key, prior, now):
                 continue
             notified.append(key)
-            if noticed := await _signal(room, key, now):
+            if noticed := await _signal(room, key, now, rules):
                 notices += 1
                 sent.append(key)
             else:
