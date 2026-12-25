@@ -68,7 +68,7 @@ with the version in the text; neither contains values.
 Every state-changing dashboard POST checks the owner session AND
 `csrf.same_origin_or_403` (`Sec-Fetch-Site: same-origin` or `Origin` equal to
 `Host`) before any side effect; `SameSite=Lax` alone is not relied on. Gated
-since 2026-11-12: `/api/telegram/start`, `/api/telegram/verify`, `/api/instagram/start`, `/api/instagram/verify`,
+since 2026-11-12: `/api/telegram/start`, `/api/telegram/verify`,
 `/api/slack/start`, `/api/sources/{key}/disconnect`, `/entities/roster-sync` and the task actions of `/office/hourly`. Console writes use `require_same_origin`.
 `/room/oauth/consent` keeps its own stricter check (`Origin` must equal the
 public origin exactly). Tests: `tests/unit/test_dashboard_csrf_gates.py`.
@@ -108,12 +108,6 @@ login routes (`/login`, `/api/tg_login`, `/dashboard-sso`, `/console-sso`, `/con
 Don't share an `auth_key` between two clients (e.g. MCP client + Vera
 userbot). Telegram silently routes updates to one of them, the other goes
 deaf. Each client should be its own device — separate auth via SMS.
-
-## Instagram session
-
-instagrapi sessions are ban-prone (datacenter IP = suspicious). Mitigation:
-keep request rate gentle (90s poll), reuse device fingerprint across
-restarts (saved in session_json_enc), don't burst.
 
 ## Audit
 

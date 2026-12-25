@@ -17,9 +17,6 @@ PINS = VERA / "shared" / "constraints"
 CI_PINS = VERA / "scripts" / "ci_constraints.txt"
 CHECK = runpy.run_path(str(VERA / "scripts" / "ci_check_pins.py"))
 read_pins, problems = CHECK["_pins"], CHECK["_problems"]
-INSTAGRAPI_SERVICES = {"dashboard", "dispatcher"}
-# Выключены, их удаляет PR #836.
-UNPINNED_DOCKERFILES = {"ingestor-instagram", "ingestor-trello"}
 BASH = shutil.which("bash")
 
 
@@ -42,21 +39,14 @@ def test_every_declared_dependency_is_pinned(pyproject: Path) -> None:
     assert _requirements(pyproject, "dev") <= set(pins | read_pins([CI_PINS]))
 
 
-def test_sets_differ_only_in_pydantic() -> None:
-    default, instagrapi = (read_pins([PINS / f"{name}.txt"]) for name in ("default", "instagrapi"))
-    assert set(default) == set(instagrapi)
-    assert {name for name in default if default[name] != instagrapi[name]} == {"pydantic", "pydantic-core"}
-
-
 def test_python_images_install_with_their_pins() -> None:
     checked = 0
     for dockerfile in VERA.glob("services/*/Dockerfile"):
         service, text = dockerfile.parent.name, dockerfile.read_text(encoding="utf-8")
         installs = [line for line in text.splitlines() if line.startswith("RUN pip install")]
-        if service in UNPINNED_DOCKERFILES or not installs:
+        if not installs:
             continue
-        name = "instagrapi" if service in INSTAGRAPI_SERVICES else "default"
-        assert all(f"-c /constraints/{name}.txt " in line for line in installs), service
+        assert all("-c /constraints/default.txt " in line for line in installs), service
         assert text.index("COPY shared/constraints/ /constraints/") < text.index("RUN pip install"), service
         checked += 1
     assert checked
@@ -83,7 +73,7 @@ def test_own_package_seen_twice_is_not_a_library(tmp_path: Path) -> None:
 
 @pytest.mark.skipif(BASH is None, reason="нужен bash")
 @pytest.mark.parametrize(("mode", "pins"), [
-    ("test", "shared/constraints/instagrapi.txt scripts/ci_constraints.txt"),
+    ("test", "shared/constraints/default.txt scripts/ci_constraints.txt"),
     ("typecheck", "shared/constraints/default.txt scripts/ci_constraints.txt"),
     ("report", "shared/constraints/default.txt scripts/ci_constraints.txt"),
 ])

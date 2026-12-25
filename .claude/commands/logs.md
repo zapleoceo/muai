@@ -26,7 +26,7 @@ ssh hetzner-root "docker logs vera3-brain-triage-1 --tail=100"
 
 Services: `gateway`, `dashboard`, `brain-search`, `brain-triage`,
 `bot-telegram`, `ingestor-gmail`, `ingestor-telegram`,
-`ingestor-instagram`, `media-worker`, `postgres`, `prune`.
+`media-worker`, `postgres`, `prune`.
 
 Containers are `vera3-<service>`, except `brain-triage` which is scaled to
 5: `vera3-brain-triage-1` … `-5`.

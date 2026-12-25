@@ -586,8 +586,7 @@ i.e. always after the fact.
 
 Every service now carries `mem_limit`. Two things to keep straight:
 
-- It is a **ceiling, not a reservation**. The sum (4.8 GiB, or 4.6 without
-  the profile-disabled `ingestor-instagram`) deliberately exceeds physical
+- It is a **ceiling, not a reservation**. The sum (4.6 GiB) deliberately exceeds physical
   RAM. The point is to kill a *runaway* container instead of a random
   neighbour; slow collective growth is still the host's problem, which is
   what dimensions 4b/4c are for.
@@ -635,7 +634,7 @@ compose, нет `jq`) — это тревога, а не тишина: пром�
 
 Что этой проверкой ПОКА не покрыто — чтобы не выглядело закрытым:
 
-* Сервисы за `profiles:` (сейчас только `ingestor-instagram`) в вывод
+* Сервисы за `profiles:` в вывод
   `docker compose config` не попадают и потому не охраняются — это и нужно.
   Проверено на compose `2.40.3`; поведение профилей между версиями менялось,
   так что при апгрейде стоит перепроверить, что выключенный сервис не

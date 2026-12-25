@@ -2,12 +2,12 @@ FROM python:3.12-slim
 WORKDIR /app
 COPY shared/constraints/ /constraints/
 COPY shared/ /tmp/shared/
-RUN pip install --no-cache-dir -c /constraints/instagrapi.txt /tmp/shared && rm -rf /tmp/shared
+RUN pip install --no-cache-dir -c /constraints/default.txt /tmp/shared && rm -rf /tmp/shared
 COPY services/dashboard/ /tmp/dashboard/
-RUN pip install --no-cache-dir -c /constraints/instagrapi.txt /tmp/dashboard && rm -rf /tmp/dashboard
+RUN pip install --no-cache-dir -c /constraints/default.txt /tmp/dashboard && rm -rf /tmp/dashboard
 COPY services/dispatcher/pyproject.toml ./
 COPY services/dispatcher/src/ ./src/
-RUN pip install --no-cache-dir -c /constraints/instagrapi.txt -e .
+RUN pip install --no-cache-dir -c /constraints/default.txt -e .
 # Непривилегированный пользователь — см. комментарий в services/gateway/Dockerfile.
 RUN useradd --system --no-create-home --uid 10001 vera && chown -R vera /app
 USER vera
