@@ -40,6 +40,7 @@ class MergeReport:
     deleted: list[dict[str, Any]] = field(default_factory=list)
     created: list[dict[str, Any]] = field(default_factory=list)   # строки, созданные слиянием
     event_links: list[dict[str, Any]] = field(default_factory=list)
+    outside: list[dict[str, Any]] = field(default_factory=list)   # ссылки вне графа (`merge_outside`)
     version: int = REPORT_VERSION
 
     def to_dict(self) -> dict[str, Any]:

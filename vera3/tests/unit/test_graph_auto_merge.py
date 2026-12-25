@@ -25,9 +25,13 @@ from vera_shared.db.models_pair_roles import PairRoleInferenceRow, PairRoleRunRo
 from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.graph import auto_merge, collisions, guess_handover
 from vera_shared.graph.merge_actions import apply_merge
+from vera_shared.graph.merge_errors import MergeError
 from vera_shared.graph.suggestions import propose_merge, reject_pair
+from vera_shared.journal import audit
 from vera_shared.journal.undo import UndoRefused, undo_entry
+from vera_shared.knowledge.entity_keys import entity_key
 from vera_shared.projects.rules import OWNER_TG_ID
+from wiki_kit import add_facts, fact_id
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("sqlite_db")]
 
@@ -317,3 +321,63 @@ async def test_a_guess_returned_by_undo_is_not_hidden_by_a_later_handed_one():
     second = await guess_handover.hand_over()
     assert second not in (None, first)
     assert await duplicates_repo.load_queue() == []
+
+
+async def test_journal_rows_without_the_id_list_mean_everything_up_to_the_last_number():
+    await propose_merge(await add("A"), await add("B"), confidence=0.7, reason="x")
+    [old] = await guess_handover.waiting_guesses()
+    async with get_session() as s:
+        await audit.record(s, client="vera_graph", tool=guess_handover.TOOL, args={"task_id": "merge-guesses-old"},
+                           kind="handover", target_id=old["id"], before=None, after=None)
+    await propose_merge(await add("C"), await add("D"), confidence=0.7, reason="x")
+    assert [g["id"] for g in await guess_handover.waiting_guesses()] == [old["id"] + 1]
+
+
+async def outside() -> dict[str, list]:
+    async with get_session() as s:
+        return {"facts": sorted((await s.execute(text(
+                    "SELECT fact_id, entity_id, derived_from FROM knowledge_facts"))).tuples()),
+                "parties": sorted((await s.execute(text("SELECT id, entity_id, name FROM fin_parties"))).tuples()),
+                "inbox": sorted((await s.execute(select(
+                    InboxItemRow.id, InboxItemRow.counterparty_entity_id))).tuples())}
+
+
+async def test_merge_moves_links_outside_the_graph_and_undo_returns_them():
+    keep, drop, other = await add("K"), await add("D"), await add("X")
+    basis = f'[{{"fact_id": "{fact_id(drop, "e1")}", "source": ["vera_chat", "me", "e1", "r"]}}]'
+    await add_facts((drop, "e1", "[]"), (keep, "e2", "[]"), (other, "e3", basis))
+    async with get_session() as s:
+        await s.execute(text("CREATE TABLE fin_parties (id INTEGER PRIMARY KEY, entity_id BIGINT, name TEXT)"))
+        await s.execute(text("INSERT INTO fin_parties VALUES (1, :d, 'a'), (2, :k, 'b')"), {"d": drop, "k": keep})
+        s.add_all([InboxItemRow(source_kind="event", source_ref=str(e), counterparty_entity_id=e)
+                   for e in (drop, keep)])
+    before = await outside()
+
+    done = await apply_merge(keep, [drop], "x", "test")
+
+    after = await outside()
+    assert (fact_id(keep, "e1"), entity_key(keep), "[]") in after["facts"]
+    assert fact_id(keep, "e1") in next(d for i, _, d in after["facts"] if i == fact_id(other, "e3"))
+    assert after["parties"] == [(1, keep, "a"), (2, keep, "b")]
+    assert {entity for _, entity in after["inbox"]} == {keep}
+    await undo(done["audit_id"])
+    assert await outside() == before
+
+
+async def test_the_same_fact_on_both_cards_refuses_the_merge():
+    keep, drop = await add("K"), await add("D")
+    await add_facts((keep, "e1", "[]"), (drop, "e1", "[]"))
+    with pytest.raises(MergeError, match="один и тот же факт"):
+        await apply_merge(keep, [drop], "x", "test")
+    assert await alive() == {keep, drop}
+
+
+async def test_undo_in_a_chain_names_the_later_merge():
+    a, b, d = await add("A"), await add("B"), await add("D")
+    first = await apply_merge(a, [b], "x", "test")
+    second = await apply_merge(d, [a], "x", "test")
+    with pytest.raises(UndoRefused, match=f"сначала отмените слияние № {second['audit_id']}"):
+        await undo(first["audit_id"])
+    await undo(second["audit_id"])
+    await undo(first["audit_id"])
+    assert await alive() == {a, b, d}

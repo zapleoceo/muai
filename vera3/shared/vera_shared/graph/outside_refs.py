@@ -1,4 +1,5 @@
-"""Ссылки на карточку графа вне графа: слияние их не переносит, внешнего ключа у них нет."""
+"""Есть ли на карточку ссылки вне графа. Автопроход такие пары не сливает, решает человек или агент;
+при слиянии ссылки переносит `merge_outside`."""
 from __future__ import annotations
 
 from sqlalchemy import inspect, text
@@ -13,9 +14,14 @@ _QUERIES = {
 }
 
 
+async def existing_tables(s: AsyncSession) -> set[str]:
+    """Таблицы `fin_*` и `knowledge_*` живут вне моделей: до наката миграции их нет."""
+    return set(await (await s.connection()).run_sync(lambda c: inspect(c).get_table_names()))
+
+
 async def referenced_outside(s: AsyncSession, entity_id: int) -> bool:
     """На карточку ссылаются факты, контрагент Финансов или входящее. Только чтение."""
-    tables = set(await (await s.connection()).run_sync(lambda c: inspect(c).get_table_names()))
+    tables = await existing_tables(s)
     params = {"key": entity_key(entity_id), "id": entity_id}
     for table, query in _QUERIES.items():
         if table in tables:
