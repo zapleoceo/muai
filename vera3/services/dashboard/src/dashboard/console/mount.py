@@ -1,9 +1,13 @@
 """Подключение пульта к приложению дашборда."""
 from __future__ import annotations
 
+import os
+import re
+
 from fastapi import APIRouter, FastAPI
 from fastapi.responses import RedirectResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.types import Scope
 
 from dashboard.console import (
     actions,
@@ -57,6 +61,18 @@ def moved_studio_file(name: str) -> RedirectResponse:
     return RedirectResponse("/console/static/" + target, status_code=308)
 
 
+class BuildStatic(StaticFiles):
+    """`/console/static/<сборка>/<файл>` и прежний адрес без сборки ведут на один файл.
+
+    Сборка в адресе любая: вкладка, открытая до выкладки, получает по прежней нынешние файлы.
+    Если они не подходят к уже загруженным, раздел предлагает обновить страницу (`apps.js`)."""
+
+    def get_path(self, scope: Scope) -> str:
+        path = super().get_path(scope)
+        build, _, rest = path.partition(os.sep)
+        return rest if rest and re.fullmatch("[0-9a-f]{12}", build) else path
+
+
 def mount_console(app: FastAPI) -> None:
     app.add_middleware(PrivateNoStore)
     app.include_router(moved)
@@ -69,4 +85,4 @@ def mount_console(app: FastAPI) -> None:
                    prefs.router, family_api.router, family_public.router, hub_api.router, sniffer.router, sniffer_connectors.router,
                    library.router, *vera_routers):
         app.include_router(router)
-    app.mount("/console/static", StaticFiles(directory=STATIC_DIR), name="console-static")
+    app.mount("/console/static", BuildStatic(directory=STATIC_DIR), name="console-static")

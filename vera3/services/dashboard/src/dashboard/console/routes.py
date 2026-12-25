@@ -37,7 +37,12 @@ from dashboard.console.desktop_gantt import DesktopGantt, Period, desktop_gantt
 from dashboard.console.employee_tasks import assign_employee
 from dashboard.console.overview import overview
 from dashboard.console.overview_contracts import Overview
-from dashboard.console.pages import SECURITY_HEADERS, login_page, shell_page
+from dashboard.console.pages import (
+    SECURITY_HEADERS,
+    STATIC_VERSION,
+    login_page,
+    shell_page,
+)
 from dashboard.console.ports import GuardStore
 from dashboard.console.queue_changes import queue_changes
 from dashboard.console.queue_view import (
@@ -62,8 +67,8 @@ api.include_router(prompt_proposals.router)
 STREAM_HEADERS = {"X-Accel-Buffering": "no", "Cache-Control": "no-store"}
 UNAVAILABLE_PAGE = ("<!doctype html><html lang=ru><meta charset=utf-8><title>Пульт</title>"
                     '<meta name=viewport content="width=device-width, initial-scale=1">'
-                    "<link rel=stylesheet href=static/css/desk.css>"
-                    "<link rel=stylesheet href=static/css/glass.css><body class='signin dark'>"
+                    f"<link rel=stylesheet href=static/{STATIC_VERSION}/css/desk.css>"
+                    f"<link rel=stylesheet href=static/{STATIC_VERSION}/css/glass.css><body class='signin dark'>"
                     "<main><p>Проверка входа сейчас недоступна. Обнови страницу через минуту.</p></main>")
 
 
