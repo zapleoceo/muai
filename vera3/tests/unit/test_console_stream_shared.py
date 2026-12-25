@@ -19,7 +19,9 @@ from vera_shared.room import tasks
 pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("sqlite_db")]
 SESSION_TABLE = "closed_sessions"
 # Полный опрос (без LISTEN — каждый тик, с LISTEN — раз в FULL_S): журнал 1 + inbox 1 + inbox_feed 1 +
-# prefs 1 + hub 2 + presence 1; раз в TAIL_EVERY чтений журнала ещё 2 на хвост
+# prefs 1 + hub 2 + presence 1; ещё 2 на хвост — на страховочном опросе раз в FULL_S и между ними
+# раз в TAIL_EVERY чтений журнала (без LISTEN это раз в TAIL_EVERY тиков: опрос по расписанию в пять
+# тиков с poll_s=0 не попадает, поэтому хвост в них один)
 PER_TICK, TAIL_QUERIES = 7, 2
 FIVE_TICKS = PER_TICK * live.TAIL_EVERY + TAIL_QUERIES
 
@@ -180,6 +182,49 @@ async def test_a_change_arrives_by_notify_and_without_it_by_the_safety_poll(list
         while (raw := await frame(stream)) == ": ping\n\n":
             pass  # frame() падает, если кадра нет 5 с
         assert parse(raw)[2]["topic"] == "tasks"
+
+
+def watched_tail(monkeypatch, late_from: int) -> dict[str, int]:
+    """Счётчики чтений журнала и проверок хвоста; хвост «вырос» с проверки номер `late_from`."""
+    calls = {"journal": 0, "tail": 0}
+    journal = live._journal
+
+    async def counted_journal(window):
+        calls["journal"] += 1
+        return await journal(window)
+
+    async def late(_cursor) -> bool:
+        calls["tail"] += 1
+        return calls["tail"] >= late_from
+
+    monkeypatch.setattr(live, "_journal", counted_journal)
+    monkeypatch.setattr(live, "_late_commit", late)
+    return calls
+
+
+async def test_a_late_commit_in_a_quiet_room_is_found_by_the_next_safety_poll(monkeypatch, listening):
+    """Без NOTIFY журнал читается только на страховочном опросе — хвост проверяет каждый из них:
+    предел обнаружения — FULL_S, а не TAIL_EVERY полных опросов."""
+    calls = watched_tail(monkeypatch, late_from=2)
+    async with opened(1, heartbeat_s=0, full_s=0.2) as [stream]:
+        await frame(stream)
+        while (raw := await frame(stream)) == ": ping\n\n":
+            pass  # frame() падает, если кадра нет 5 с
+        kind, _, data = parse(raw)
+        assert kind == "resync" and data["topic"] == "*"
+    assert calls == {"journal": 2, "tail": 2}, "первое чтение и первый страховочный опрос"
+
+
+async def test_between_safety_polls_the_tail_is_checked_every_fifth_journal_read(monkeypatch, listening):
+    calls = watched_tail(monkeypatch, late_from=999)
+    async with opened(1, heartbeat_s=0, full_s=999) as [stream]:
+        await frame(stream)
+        await pings([stream])
+        assert calls == {"journal": 1, "tail": 1}
+        for n in range(1, live.TAIL_EVERY + 1):
+            await live_hub.bump("tasks")
+            await pings([stream])
+            assert calls == {"journal": 1 + n, "tail": 1 + n // live.TAIL_EVERY}
 
 
 async def test_while_listen_is_down_every_tick_polls_and_its_return_resyncs(monkeypatch):

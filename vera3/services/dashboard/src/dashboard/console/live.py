@@ -27,8 +27,10 @@ RETRY_MS = 3000
 # id журнала выдаётся до коммита: транзакция с меньшим id может стать видна позже большей,
 # поэтому окно ниже курсора перечитывается, а уже отданные id помнятся
 LOOKBACK = 64
-# Ниже окна LOOKBACK поздний коммит ищется счётом событий в хвосте (TAIL id) раз в TAIL_EVERY
-# тиков: число выросло — кадр `resync`, клиент перечитывает всё, что видно.
+# Ниже окна LOOKBACK поздний коммит ищется счётом событий в хвосте (TAIL id) на каждом
+# страховочном полном опросе (раз в live_ticker.FULL_S) и между ними раз в TAIL_EVERY чтений
+# журнала: число выросло — кадр `resync`, клиент перечитывает всё, что видно. В тихой комнате
+# (журнал читается только на полном опросе) предел обнаружения — FULL_S.
 TAIL = 1024
 TAIL_EVERY = 5
 RESYNC_AFTER = 200
@@ -133,22 +135,29 @@ def _reader(at: int) -> live_ticker.Read:
 
     При живом LISTEN читаются только темы, чей счётчик NOTIFY сдвинулся с прошлого тика, остальное
     берётся из прошлого снимка; тик без сигналов не трогает базу. Всё читается на первом тике,
-    раз в `full_s`, после обрыва LISTEN (`*`) и пока LISTEN нет (SQLite, обрыв) — как раньше."""
-    window, late_at, reads = _Cursor(at), 0, 0
+    раз в `full_s`, после обрыва LISTEN (`*`) и пока LISTEN нет (SQLite, обрыв) — как раньше.
+
+    Хвост проверяется на первом чтении и каждом страховочном опросе (`due`), между ними — раз в
+    `TAIL_EVERY` чтений журнала. Без LISTEN полный опрос идёт каждый тик, но хвост по-прежнему
+    раз в `TAIL_EVERY` тиков: `due` — только расписание тикера, а не «каждый тик полный»."""
+    window, late_at, since_tail = _Cursor(at), 0, 0
     last: live_ticker.Snapshot | None = None
     probed: dict[str, int] = {}
 
-    async def read(seq: int, full: bool) -> live_ticker.Snapshot:
-        nonlocal late_at, reads, last, probed
+    async def read(seq: int, due: bool) -> live_ticker.Snapshot:
+        nonlocal late_at, since_tail, last, probed
         versions = live_hub.topic_versions()
         notified = {topic for topic, n in versions.items() if probed.get(topic) != n}
         prev = last
-        full = full or prev is None or "*" in notified or not live_hub.listening()
+        due = due or prev is None
+        full = due or "*" in notified or not live_hub.listening()
         if prev is None or full or "tasks" in notified or prev.truncated:
             floor, rows, truncated = await _journal(window)
-            reads += 1
-            if reads % TAIL_EVERY == 1 and await _late_commit(window):
-                late_at = seq
+            since_tail += 1
+            if due or since_tail >= TAIL_EVERY:
+                since_tail = 0
+                if await _late_commit(window):
+                    late_at = seq
         else:
             floor, rows, truncated = prev.floor, prev.rows, prev.truncated
         if prev is None or full:
