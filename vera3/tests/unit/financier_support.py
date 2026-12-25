@@ -120,7 +120,7 @@ class Rule:
 
 def fake_f5(rules: list[Rule] | None = None, known: dict[int, dict[str, Any]] | None = None) -> dict[str, Any]:
     """explain_rules (#312) и explain_repo (#322): правило владельца по подстроке, как в F5."""
-    def explain(tx: Any, others: Any, owner: list[Rule]) -> Any:
+    def explain(tx: Any, others: Any, owner: list[Rule], **_: Any) -> Any:
         hay = f"{tx.counterparty_raw or ''} {tx.description or ''}".casefold()
         hit = [r for r in owner if r.pattern.casefold() in hay]
         return SimpleNamespace(explanation=hit[0].explanation, explained_by="owner", rule=f"owner_rule:{hit[0].id}") \

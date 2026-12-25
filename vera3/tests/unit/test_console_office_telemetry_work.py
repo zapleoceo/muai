@@ -27,6 +27,11 @@ from vera_shared.db.models_room import RoomTaskRow as Task
 
 PATH = "/console/api/office/telemetry"
 NOW = datetime(2026, 12, 23, 12, 0)
+
+
+@pytest.fixture(autouse=True)
+def _no_snapshot():
+    office_telemetry.snapshots.clear()
 START = NOW - timedelta(days=1)
 MINUTE = 60_000
 

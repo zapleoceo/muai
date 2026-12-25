@@ -245,7 +245,6 @@ async def test_live_dot_handoff_is_not_recalled(sqlite_db, monkeypatch):
 
 async def test_verified_nbu_rate_is_delivered_by_normal_help_receipt_without_an_agent(sqlite_db, monkeypatch):
     now = _voice_clock(monkeypatch)
-    monkeypatch.setenv("VOICE_RESULT_DELIVERY_SINCE", "2000-01-01T00:00:00Z")
     checked = datetime.now(UTC)
     day = checked.astimezone(KYIV).date()
     result = _parse([{"cc": "USD", "rate": 45.1234, "exchangedate": day.strftime("%d.%m.%Y")}], checked)

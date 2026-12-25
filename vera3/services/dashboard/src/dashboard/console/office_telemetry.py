@@ -11,6 +11,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.exc import SQLAlchemyError
 from vera_shared.db.engine import get_session
 from vera_shared.office.intake_common import office_room
+from vera_shared.room.stall_scope import excluded_projects
 from vera_shared.timeutil import utc_naive_now
 
 from dashboard.console import session
@@ -22,23 +23,30 @@ from dashboard.console.office_telemetry_repo import (
     office_telemetry_data,
     record_queue_sample,
 )
+from dashboard.console.office_telemetry_snapshot import Snapshots
 from dashboard.console.office_telemetry_timing import WINDOWS
 
 router = APIRouter(
     prefix="/console/api/office", dependencies=[Depends(session.require_console)]
 )
 log = logging.getLogger(__name__)
+snapshots = Snapshots(SAMPLE_SECONDS)
 Name = Annotated[str | None, Query(max_length=128)]
 
 
 @router.get("/telemetry")
 async def office_telemetry(period: Literal["24h", "7d", "30d"] = "24h") -> dict:
+    """`now` in the answer is the moment of the snapshot."""
     days, hours = WINDOWS[period]
-    now = utc_naive_now()
-    async with get_session() as db:
-        return await office_telemetry_data(
-            db, office_room(), now - timedelta(days=days), now, hours
-        )
+    room = office_room()
+
+    async def build() -> dict:
+        now = utc_naive_now()
+        async with get_session() as db:
+            return await office_telemetry_data(db, room, now - timedelta(days=days), now, hours)
+
+    # Everything that decides whose cards are inside: the room and the projects kept off the board.
+    return await snapshots.get((room, excluded_projects(), period), build)
 
 
 @router.get("/accounting")

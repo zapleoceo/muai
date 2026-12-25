@@ -70,6 +70,8 @@ class OfficeAccessResultRow(_BindingColumns, Base):
         PrimaryKeyConstraint("room", "instance_id", "project_key",
                              name="pk_office_access_results"),
         Index("ix_office_access_results_workspace", "workspace_id"),
+        # 141: неистёкшие результаты комнаты (pick_executors, proven_results)
+        Index("ix_office_access_results_live", "room", "expires_at"),
     )
 
     nonce_sha256: Mapped[str] = mapped_column(String(64), nullable=False)

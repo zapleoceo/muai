@@ -287,15 +287,16 @@ async def test_a_request_that_became_work_ends_with_one_neutral_notice(monkeypat
 
 
 @uses_db
-async def test_a_failed_notice_is_not_repeated():
+async def test_an_unclear_notice_is_repeated_once():
     await _open(doubts=["blind"])
     async with get_session() as s:
         (await s.get(RoomTaskRow, (ROOM, "help-vc-h"))).refs = [{"kind": "jira", "ref": "X-1"}]
     send = AsyncMock(side_effect=RuntimeError)
     now = (await queue_row("vc-h")).task_opened_at
     await help_worker.track_help(send, now)
-    await help_worker.track_help(send, now + timedelta(minutes=9))
-    assert send.await_count == 1 and (await queue_row("vc-h")).help_state == "result_unknown"
+    for minutes in (9, 12, 15):
+        await help_worker.track_help(send, now + timedelta(minutes=minutes))
+    assert send.await_count == 2 and (await queue_row("vc-h")).help_state == "result_unknown"
 
 
 @uses_db

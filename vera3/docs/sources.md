@@ -10,6 +10,7 @@ Each source has its own container and writes to the same `events` table.
 | Модуль | Что даёт |
 |---|---|
 | `writer` | `insert_events()` — запись событий с атомарным дедупом (`INSERT … ON CONFLICT (source, source_event_id) DO NOTHING`) и `valid_spec()` для отсева кривых спецификаций |
+| `writer.storable` | текст и JSON события без NUL и одиночных суррогатов: из-за одного такого символа Postgres отвергал всю пачку |
 | `authors` | `sync_author_entities()` — автор события → сущность в графе; дедуп по identifier за прогон, сбой графа не роняет приём |
 | `loop` | `poll_forever()` — цикл опроса, который не падает без ключа |
 | `authorship` | `resolve_author()` — таблица «источник → автор события» для графа |
@@ -62,6 +63,42 @@ Each source has its own container and writes to the same `events` table.
 - What it captures: every incoming + outgoing message in every dialog (DM, groups, supergroups, channels where the user is a member).
 - Format: every message saved. Pure-text — as-is. Media — placeholder `[photo]` / `[voice:12s]` / `[video]` / `[sticker:😀]` etc. + `metadata.media_kind` + `media_meta`. Photo/voice/audio get `triage_status='media_pending'` so the media-worker (PR2) can download and run vision/whisper, then move to normal triage.
 - Write path: both `userbot.save_message()` (live) and `backfill.backfill_dialog()` (manual `python -m ingestor_telegram.backfill`) write through `insert_events()` with the shared dedup key `(source, source_event_id)` = `("telegram", "tg:<chat_id>:<msg_id>")`. Until 2026-11 both did check-then-insert (SELECT, then `s.add()`), so a live message and a parallel backfill of the same dialog could race into an `IntegrityError` or a second decision on one trigger (rule 4). The live path skips `sync_message_entities()` when the row already existed; the backfill collects one dialog into a batch and still writes what it read before a mid-dialog failure.
+- Catch-up (2026-12-25, `catchup.py`): Telegram gives a fresh connection only new updates, so what arrived during a
+  deploy, a crash or a broken connection used to be lost. After every connection `Catchup` reads it in the background,
+  live messages are handled in parallel. `starting_floor` takes the covered mark (`app_control`, key
+  `telegram_covered:<slot>`, functions `load_mark` / `save_mark`); without a mark it takes the newest stored message
+  of the account within 7 days (`last_saved_at`), otherwise it starts from now. The database is asked after connecting,
+  so a slow query never blocks the connection. `reading_floor` steps back 20 minutes and never goes
+  deeper than 7 days (an older gap is logged as an error and needs a manual backfill). `active_dialogs` lists the dialogs
+  with a message after the floor (usually one request), people first, then groups, then channels. `read_missed` reads
+  each of them oldest first, 200 messages per turn, one request a second, and passes to `save_message` only messages
+  whose key is unknown (`known_keys`) and whose date is not before the floor, so nothing already stored and no old
+  history is triaged or reacted to. A FloodWait is waited out.
+  A closed chat (`CLOSED`: private, banned, no rights, invalid peer) is dropped with a warning. Any other failure is temporary:
+  `ChatsUnread` repeats the pass after 5, 10, 20 s up to 15 minutes, reads only the chats still unread, and the mark
+  stands still. When one chat failed 3 times and another can be read
+  (one read in this pass, or `telegram_answers` reads one message of up to 3 others), that chat alone gets its own mark (`LaggingChats` in
+  `catchup_lag.py`, `app_control` key `telegram_lagging:<slot>`, `load_lagging` / `save_lagging`) and the account moves
+  on. A lagging chat is retried from its own mark after 30 minutes, then rarer, down to once a day, is never given up,
+  and each failure is an ERROR in the log. The reading itself is in `catchup_read.py`. Service messages (joined, pinned)
+  are skipped, as in live updates. The mark is the start of the last complete pass (saved again every minute, in case
+  the first write was held back or failed), never the current moment, so an interrupted pass starts over and a message
+  lost inside an open connection is still looked for after a restart. Every 30 minutes a sweep repeats the listing from the start of the previous complete pass
+  minus 20 minutes and reads every dialog active since then, one request a second. A stored newest message proves nothing
+  about the ones before it, and this way Telethon's own silent reconnects leave no hole. Lagging chats that are due are
+  tried after it.
+  A caught-up message older than `TELEGRAM_REACT_MAX_AGE_MINUTES` is stored and triaged but gets no reaction.
+- Unsaved messages (2026-12-25, `message_spool.py`): when `save_message` fails (database restart, chat not resolved),
+  `MessageSpool` keeps the message as an encrypted file (`pack_message` / `unpack_message`, key `TOKEN_SECRET`, bytes of Telethon's own format; `read_message` asks
+  Telegram again by the chat and message ids in the file name when a new version cannot read them) in
+  `/sessions/unsaved/<slot>/` on the `vera3_tg_sessions` volume and retries after 5, 10, 20 s and so on up to 15 minutes
+  until it is stored. A refusal to name the sender is no failure: the message is stored as `(unknown)`. A changed session raises `SessionChanged`, so the file waits for the next connection.
+  A database outage (`Fault.OUTAGE`) spends no attempt. After 10 attempts and 3 days the file moves to `stuck/` next to the others with an ERROR; it is never deleted. Moved
+  back, it is retried after a restart. Files survive a deploy. If the disk refuses the file, the message stays in memory
+  and the covered mark stands still, so the catch-up reads it again after a restart. Logs name only the error type and
+  the count.
+- Shared parts of the live path and the backfill are in `message_parts.py`: `media_of`, `body_text`, `sender_label`,
+  `telegram_event_key`.
 - Tools server: same container exposes `:8000/tools/*` for the agent loop (`list_dialogs`, `get_participants`, `get_chat_info`, etc.).
 - Avatar backfill: `avatar_backfill.run_avatar_backfill(client)` runs as a slow background task on the same session — downloads entity profile photos (highest-degree first) into `entity_avatars` for the graph/dedup UI. Anti-ban: ~1 photo / `AVATAR_FETCH_INTERVAL_S` (default 4s), backs off on FloodWait, pauses with the owner's backfill switch (`is_backfill_paused`), and marks unresolvable/photoless entities `missing` so they're never retried. Env knobs: `AVATAR_BACKFILL_ENABLED`, `AVATAR_BATCH`, `AVATAR_FETCH_INTERVAL_S`, `AVATAR_IDLE_SLEEP_S`.
 - History backfill: a one-shot queue walked every dialog back to 2025-06-01 (6067 dialogs, ~323k messages), completed 2026-06-29. The `backfill_jobs` queue, its worker, the seeder, and the dashboard `/backfill` page were retired afterwards (migration 009). Live ingestion covers everything since; to backfill again, re-apply migration 007 and restore the worker from git history.
@@ -100,6 +137,22 @@ telegram/slack/trello свои `[:8000]` сохранили: у них до по
   message read do not create arrivals. Only read operations are used on mail.
   Discard spam, trash and drafts at retrieval time. A 404 on a single message
   means it disappeared. Other GET failures prevent checkpoint advancement.
+- Quarantine (2026-12-25, `quarantine.py`): one unreadable letter used to stop its mailbox for good. Now a failure of a
+  single letter (`is_letter_fault`: parsing, a rejected row, an HTTP refusal for that letter) is counted in `BadLetter`,
+  the other letters are saved and the cursor stands still. Attempts repeat after 30, 60, 120, 240 s. After the fifth
+  `quarantine_event` writes a stub with the letter's own key: sender, subject, reason, `metadata.quarantine`
+  (`reason`, `attempts`, `message_id`), and the cursor moves. An HTTP refusal must also last 6 hours, because it may be
+  an outage. `fault_of` (`vera_shared/db/faults.py`, shared with the Telegram spool) sorts database errors into three kinds of `Fault`. `OUTAGE` (connection, lock,
+  restart, full disk) never spends an attempt, the letter only waits. `RECORD` (refused data, SQLSTATE 22, 23, 54, or
+  values that cannot become parameters) spends it. `UNCLEAR` (statement timeout 57014, a driver error without
+  SQLSTATE) spends it too, but like an HTTP refusal it must also last 6 hours. While a letter waits, the full listing runs
+  when that letter is due, not
+  on every tick; if the stored cursor is absent or expired, history is read from a cursor kept in memory.
+  A download that breaks off or cannot be unpacked is counted the same way, with the same 6 hours; the second one in a
+  row, a missing connection, 401, 403, 429 and a silent database still back off the whole mailbox. `fault_reason` names
+  only the error type. Find the stubs with `SELECT id, metadata->'quarantine' FROM events WHERE source='gmail' AND metadata ? 'quarantine'`.
+- Charset (2026-12-25, `charset.py`): `decode_text` tries UTF-8, then the charset of the part (`declared_charset`:
+  windows-1251, koi8-r, utf-16), then UTF-8 with replacement marks, or cp1251 when the bytes are clearly not UTF-8.
 - On first connection, reconnection or a 404 on history, take a profile watermark
   **before** listing. Scan seven days for a new connection or the last completed
   scan with a 24-hour overlap (`GMAIL_CURSOR_OVERLAP_H`). A change during the
@@ -424,6 +477,9 @@ FROM sample
   привозит код раньше, чем накатывается миграция, и это окно повторится с
   каждым новым источником — в лог идёт одна строка «накати миграцию 025», а не
   трейсбек asyncpg, и поллер берёт токен из окружения.
+- Сбой одного канала (2026-12-25) не обрывает обход: `poll_once` пишет в `slack_conversations.last_error` имя ошибки,
+  курсор этого канала не двигается, остальные каналы читаются. То же с тредом в `poll_threads`: сбойный уходит в конец
+  очереди со своим курсором. Отказ в доступе (`SlackAuthError`) по-прежнему останавливает весь прогон.
 - **Контейнеру нужен `TOKEN_SECRET`** — тем же ключом дашборд шифрует токен при
   подключении. Пропустишь в compose — строка в `slack_auth` есть, а поллер
   пишет «нечем расшифровать токен». Такую ошибку он НЕ считает порчей строки и
@@ -485,6 +541,14 @@ FROM sample
 полноту: `SLACK_THREADS_PER_RUN` (20 тредов на канал за прогон, первыми — те,
 что дольше всех не проверялись) и `SLACK_THREAD_WATCH_DAYS` (21 день с
 последней активности). Ответ в старом треде приходит с задержкой, а не теряется.
+Тред, чей корень есть в прочитанной истории, читается только при `latest_reply` новее `last_reply_ts`
+(`has_unread_replies`, 2026-12-25) и иначе места в прогоне не занимает. Корень старше прочитанного:
+`latest_reply` неизвестен, тред читается как раньше.
+
+Первый ответ часто приходит, когда корень уже прочитан без ответов (2026-12-25). Поэтому история читается глубже
+курсора (`listing_floor`): каждый опрос на сутки (`THREAD_LOOKBACK_S`), раз в час (`THREAD_DEEP_EVERY_S`) на весь срок
+наблюдения. Событиями становятся только сообщения новее курсора (`newer_than`), у остальных берётся лишь тред. Первый
+ответ на корень старше суток виден с задержкой до часа, на корень старше 21 дня не виден.
 
 ### Что становится событием
 

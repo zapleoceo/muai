@@ -8,12 +8,13 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
-from typing import Any
+from pathlib import Path
 
 from fastapi import HTTPException
 from fastapi.responses import JSONResponse
 from sqlalchemy import select
 from telethon import TelegramClient, events, utils
+from telethon.errors import BadRequestError, ForbiddenError, NotFoundError
 from telethon.sessions import StringSession
 from vera_shared.chat_activity import min_own_messages, own_message_count
 from vera_shared.crypto import decrypt
@@ -32,7 +33,15 @@ from vera_shared.telegram_accounts import (
 from vera_shared.telegram_peer import marked_chat_id, reply_metadata
 from vera_shared.timeutil import utc_naive_now
 
+from ingestor_telegram.catchup import Catchup
 from ingestor_telegram.entity_sync import sync_message_entities
+from ingestor_telegram.message_parts import (
+    body_text,
+    media_of,
+    sender_label,
+    telegram_event_key,
+)
+from ingestor_telegram.message_spool import MessageSpool
 from ingestor_telegram.react_private import private_proof
 from ingestor_telegram.tools_http import build_app
 
@@ -41,6 +50,8 @@ log = logging.getLogger("tg")
 API_ID = int(os.environ["TELEGRAM_API_ID"])
 API_HASH = os.environ["TELEGRAM_API_HASH"]
 PHONE = os.environ["TELEGRAM_PHONE"]
+# Том контейнера: несохранённые сообщения переживают выкладку.
+SPOOL_DIR = Path(os.environ.get("TELEGRAM_SESSION_DIR", "/sessions")) / "unsaved"
 
 
 async def load_session_string() -> str:
@@ -56,32 +67,30 @@ async def load_session_string() -> str:
     return decrypt(row.session_string_enc)
 
 
-async def save_message(client: TelegramClient, msg, slot: TelegramSlot | None = None) -> None:
-    """Сохранить одно сообщение как event source='telegram'."""
+class SessionChanged(Exception):
+    """Аккаунт отключён или вошёл заново: сообщение сохранит следующее подключение."""
+
+
+async def save_message(client: TelegramClient, msg, slot: TelegramSlot | None = None,
+                       me_id: int | None = None) -> bool:
+    """Сохранить одно сообщение как event source='telegram'. True — появилось новое событие.
+
+    Временный сбой выходит исключением: вызывающий хранит сообщение и повторяет."""
+    chat = await msg.get_chat()
     try:
-        chat = await msg.get_chat()
         sender = await msg.get_sender()
-    except Exception as e:
-        log.warning("get_chat/sender failed: %s", e)
-        return
+    except (ValueError, BadRequestError, ForbiddenError, NotFoundError):   # отправителя не отдают, повтор не поможет
+        sender = None
 
     # Telegram's service chat can contain account login codes.
-    if getattr(sender, "id", None) == 777000 or getattr(chat, "id", None) == 777000:
-        return
+    if 777000 in (getattr(sender, "id", None), getattr(msg, "sender_id", None)) or getattr(chat, "id", None) == 777000:
+        return False
 
-    sender_name = "(unknown)"
-    sender_username = None
-    if sender:
-        sender_name = getattr(sender, "first_name", "") or ""
-        if getattr(sender, "last_name", None):
-            sender_name += " " + sender.last_name
-        sender_username = getattr(sender, "username", None)
-        if sender_username:
-            sender_name += f" (@{sender_username})"
+    sender_name, sender_username = sender_label(sender)
 
     # Служебные боты в мозг не пишутся вообще (см. ingest_policy).
     if is_ignored_sender(sender_username):
-        return
+        return False
 
     chat_title = (getattr(chat, "title", None) or
                   getattr(chat, "first_name", None) or "(private)")
@@ -90,55 +99,19 @@ async def save_message(client: TelegramClient, msg, slot: TelegramSlot | None = 
     # Чаты из денай-листа не пишем целиком — включая исходящие (в переписке
     # с ботом знакомств это 👎-свайпы, отправитель = сам Дима).
     if is_ignored_chat(getattr(chat, "username", None), chat_title):
-        return
-    text = (msg.message or msg.text or "")[:8000]
-
+        return False
     # Media — было: пустой text → событие терялось. Стало: всегда плейсхолдер
     # + media_kind в metadata. media_pending → отдельный воркер скачает и
     # распознает (vision/whisper), допишет content_text.
-    media_kind: str | None = None
-    media_meta: dict[str, Any] = {}
-    if getattr(msg, "photo", None):
-        media_kind = "photo"
-    elif getattr(msg, "voice", None):
-        media_kind = "voice"
-        media_meta["duration_s"] = getattr(msg.voice, "duration", None)
-    elif getattr(msg, "video_note", None):
-        media_kind = "video_note"
-        media_meta["duration_s"] = getattr(msg.video_note, "duration", None)
-    elif getattr(msg, "video", None):
-        media_kind = "video"
-        media_meta["duration_s"] = getattr(msg.video, "duration", None)
-    elif getattr(msg, "audio", None):
-        media_kind = "audio"
-        media_meta["duration_s"] = getattr(msg.audio, "duration", None)
-    elif getattr(msg, "sticker", None):
-        media_kind = "sticker"
-        media_meta["emoji"] = getattr(msg.sticker, "alt", None) or ""
-        media_meta["mime"] = getattr(msg.sticker, "mime_type", "") or ""
-    elif getattr(msg, "document", None):
-        media_kind = "document"
-        media_meta["mime"] = getattr(msg.document, "mime_type", None)
-        media_meta["size"] = getattr(msg.document, "size", None)
-    elif getattr(msg, "media", None):
-        media_kind = type(msg.media).__name__.lower()
-
-    if not text and media_kind:
-        text = f"[{media_kind}]"
-        if media_meta.get("duration_s"):
-            text = f"[{media_kind}: {media_meta['duration_s']}s]"
-        elif media_meta.get("emoji"):
-            text = f"[sticker: {media_meta['emoji']}]"
-    elif media_kind:
-        # caption + media: keep both
-        text = f"[{media_kind}] {text}"
-
+    media_kind, media_meta = media_of(msg)
+    text = body_text((msg.message or msg.text or "")[:8000], media_kind, media_meta)
     if not text:
         # truly empty (no media, no caption) — skip to keep DB clean
-        return
+        return False
 
-    me = await client.get_me()
-    direction = "sent" if (sender and sender.id == me.id) else "received"
+    owner_id = me_id or (await client.get_me()).id
+    own = sender.id == owner_id if sender else getattr(msg, "out", False)
+    direction = "sent" if own else "received"
     author_role = "self" if direction == "sent" else "counterparty"
     author_label = (
         "Я"
@@ -176,11 +149,10 @@ async def save_message(client: TelegramClient, msg, slot: TelegramSlot | None = 
                                    min_own_messages=await min_own_messages())
     needs_recognition = skip_reason is None
 
-    prefix = "tg" if slot_id == "primary" else account
-    source_event_id = f"{prefix}:{chat_id}:{msg.id}"
-    proof = await private_proof(client, msg, chat, sender, me.id) if slot_id == "primary" else {}
+    source_event_id = telegram_event_key(slot_id, chat_id, msg.id)
+    proof = await private_proof(client, msg, chat, sender, owner_id) if slot_id == "primary" else {}
     if slot and not await telegram_active(slot):
-        return
+        raise SessionChanged   # не успех: буфер удалил бы файл
 
     # Дедуп атомарный (ON CONFLICT) — общий с остальными источниками; повтор
     # того же сообщения (live + backfill) не вставляется и не синкает граф.
@@ -224,13 +196,14 @@ async def save_message(client: TelegramClient, msg, slot: TelegramSlot | None = 
         "triage_status": "media_pending" if needs_recognition else "pending",
     }])
     if not inserted:
-        return
+        return False
 
     # Side-effect: keep entities/memberships in sync with reality.
     try:
         await sync_message_entities(chat, sender)
     except Exception as e:
         log.warning("entity_sync failed: %s", e)
+    return True
 
 
 class TelegramReceivers:
@@ -268,27 +241,30 @@ class TelegramReceivers:
 
         client = TelegramClient(StringSession(decrypt(slot.encrypted)), API_ID, API_HASH)
         background = []
+        me_id: int | None = None
+
+        async def save(message) -> bool:
+            return await save_message(client, message, slot, me_id)
+
+        spool = MessageSpool(SPOOL_DIR / slot.id, client, save)
+        catchup = Catchup(client, slot, spool.store, hold=lambda: spool.only_in_memory)
 
         @client.on(events.NewMessage(incoming=True, outgoing=True))
         async def on_new(event):
-            for attempt in range(2):
-                try:
-                    await save_message(client, event.message, slot)
-                    return
-                except Exception as exc:
-                    log.warning("Telegram ingest attempt %d failed (%s)", attempt + 1, type(exc).__name__)
+            await spool.store(event.message)
 
         try:
             async with asyncio.timeout(45):
                 await client.connect()
                 if not await client.is_user_authorized() or not await telegram_active(slot):
                     return
-                await client.get_me()
+                me_id = (await client.get_me()).id
             self.clients[slot.id] = (slot, client)
             if slot.id == "primary":
                 self.app = build_app(client, media_client=self.media)
                 background.append(asyncio.create_task(run_avatar_backfill(client)))
-            background.append(asyncio.create_task(self._heartbeat(slot)))
+            background += [asyncio.create_task(job) for job in (
+                self._heartbeat(slot), spool.run(), catchup.run())]
             log.info("Telegram listener connected (primary=%s)", slot.id == "primary")
             await client.run_until_disconnected()
         finally:

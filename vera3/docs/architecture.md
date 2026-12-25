@@ -173,7 +173,7 @@ until 2026-07-11 — split for the same reason as the dashboard above):
 | Module | Owns |
 |---|---|
 | `config.py` | Env-configurable tuning constants (poll/batch/concurrency/pace, group-batch size/char cap, canonical chat_id SQL fragment) |
-| `prompts.py` | Single-event + group-batch prompt templates; `build_single_prompt()` adds the microphone project note for `voice`, `build_batch_prompt()` builds groups; the project enum is built from `vera_shared.projects.rules.PROJECTS` |
+| `prompts.py` | Single-event + group-batch prompts as two messages: rules in the system message, events as JSON data in a randomly labelled block in the user message (see brain.md, «Инструкция и данные раздельно»); `build_single_prompt()` adds the microphone project note for `voice`, `build_batch_prompt()` builds groups; the project enum is built from `vera_shared.projects.rules.PROJECTS` |
 | `schemas.py` | `TRIAGE_JSON_SCHEMA` / `TRIAGE_BATCH_JSON_SCHEMA` (strict json_schema defs) |
 | `postprocess.py` | `NATURE_BY_SOURCE`/`PROJECT_VOCAB`/`postprocess_triage()` — validates the LLM's output against the closed vocab. `PROJECT_VOCAB` is `vera_shared.projects.rules.VALID_PROJECTS` (one project vocabulary for triage, search and the voice route); the project is normalised with `project_key()`. The model's `ready_subtype` is dropped - nothing read it, the `events.ready_subtype` column stays NULL |
 | `claim.py` | `_claim_batch()` (the `FOR UPDATE SKIP LOCKED` query), `chat_kind()`, group-batch chunking |
@@ -195,7 +195,8 @@ events LEFT JOIN event_embeddings`, скоринг, кэш самоописан�
 |---|---|
 | `app.py` | только маршрут: секрет → `run_search` → ответ; `InvalidSearchFilters` → 422 |
 | `search_service.py` | ветки `/search`: `try_report` (точный помесячный отчёт по чату), точные id событий, цитата, время, эмбеддинг; `link_scope` проверяет фильтр до тяжёлой выборки; при точном запросе без точного попадания — честный отказ вместо синтеза по шуму. `run_search` — вся маршрутизация вопроса |
-| `models.py` | `SearchQuery` / `AnswerResponse` / `SearchResult` |
+| `models.py` | `SearchQuery` / `AnswerResponse` / `SearchResult`; остаток общего срока запроса |
+| `disconnect.py` | клиент ушёл — отмена работы над его запросом (`cancel_on_disconnect`, маршрут `search_route`) |
 | `retrieval.py` | `fetch_candidates()` — ОДНА форма запроса и явные режимы (`project`/`fts`/`time`/`vector`/`recent`) вместо шести копий |
 | `ann.py` | смысловые кандидаты из всего корпуса: HNSW по битам → точный пересчёт по halfvec, объединение с основным режимом (`fetch_ann_rows`, `merge_candidates`); включается только при валидном индексе — см. `brain.md`, «pgvector и смысловой поиск» |
 | `scoring.py` | `row_similarity()` (косинус из БД `vec_sim`; без него 0), `score_rows()` |
@@ -302,8 +303,8 @@ Postgres считает частью запроса, поэтому `lock_s` б�
 
 ## Self-healing
 
-- `vera3-monitor.sh` (cron `*/5`) — 11 dimensions, alerts to TG with
-  state-file throttle. See `deploy-ops.md`.
+- `vera3-monitor.sh` (cron `*/5`) — technical alerts go to the Office, the owner
+  gets only what needs him (`monitor-notifications.md`). See `deploy-ops.md`.
 - `vera3-prune` — docker housekeeping.
 - Each service has `restart: unless-stopped`.
 - `usage_log` is append-only — never lost.

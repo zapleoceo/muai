@@ -376,7 +376,7 @@ legacy-захват перечисленным principal (`instance_required`,
 - `tests/integration/test_registration_recovery_pg.py` — гонки восстановления, освобождения имени и удаления молчащих сессий.
 - `tests/unit/test_room_lease_identity.py` — те же правила через MCP-инструменты.
 
-## Выкатка (порядок проверяемый, деплой миграции не катит)
+## Выкатка 067 (порядок того времени; сейчас миграции накатывает выкладка, deploy-ops.md)
 
 Мёрж в `master` сразу автодеплоит код, а ORM `RoomTaskRow` читает
 `holder_instance/holder_epoch`: без 067 новый код падает на любом запросе к

@@ -11,6 +11,7 @@ import json
 import logging
 
 from vera_shared.llm.client import LLMCallFailed
+from vera_shared.llm.redact_boundary import MaskedText, masked_json
 from vera_shared.llm.templates_search import TEMPLATES
 from vera_shared.memory.model import memory_chat
 
@@ -31,10 +32,10 @@ def _verdict(raw: str) -> bool | None:
 
 async def same_fact(new_text: str, old_text: str) -> bool | None:
     """True — то же утверждение, False — другое, None — модель не ответила."""
-    payload = json.dumps({"old": old_text, "new": new_text}, ensure_ascii=False)
+    payload = masked_json({"old": old_text, "new": new_text})
     try:
         raw, _meta = await memory_chat(
-            messages=[{"role": "user", "content": f"{PROMPT}\n\n{payload}"}],
+            messages=[{"role": "user", "content": MaskedText(f"{PROMPT}\n\n{payload}")}],
             response_format={"type": "json_object"}, temperature=0, workflow="memory", agent=AGENT)
     except LLMCallFailed as e:
         log.warning("memory judge unavailable (%s) — plain write", type(e).__name__)

@@ -5,9 +5,29 @@
 """
 from __future__ import annotations
 
+import json
+from collections.abc import Callable
 from typing import Any
 
-from vera_shared.redact_view import redact_view
+from vera_shared.redact_view import redact_tree, redact_view
+
+
+class MaskedText(str):
+    """Text masked before JSON encoding. A second pass over the encoded text would eat its escapes."""
+
+    __slots__ = ()
+
+
+def masked_json(value: object, *, sort_keys: bool = False,
+                default: Callable[[Any], Any] | None = None) -> MaskedText:
+    """Compact JSON for a model. Masks first: once encoded, a line break is the letters `\\n`
+    and the masks miss the secret after it."""
+    return MaskedText(json.dumps(redact_tree(value), ensure_ascii=False, separators=(",", ":"),
+                                 sort_keys=sort_keys, default=default))
+
+
+def _redact_text(text: str) -> str:
+    return text if isinstance(text, MaskedText) else redact_view(text)
 
 
 def _redact_part(part: Any) -> Any:
@@ -36,7 +56,7 @@ def redact_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
         new = dict(msg)
         content = msg.get("content")
         if isinstance(content, str):
-            new["content"] = redact_view(content)
+            new["content"] = _redact_text(content)
         elif isinstance(content, list):
             new["content"] = [_redact_part(p) for p in content]
         if "tool_calls" in msg:

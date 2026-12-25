@@ -172,7 +172,7 @@ start(){ local names name base end minute=0 next
   touch "$STATE/owned" || { rm -f "${CRON:?}"; refuse "нет отметки пробы"; }
   trap finish EXIT; trap 'REASON=сигнал; exit 3' INT TERM HUP
   say "до пробы p95 $base мс, предел $LIMIT мс, копий $(cat "$STATE/replicas")"
-  timeout -k 10 120 bash "$ROOT/scripts/apply_migration.sh" "$ROOT/infra/migrations/129_knowledge_queue.sql" </dev/null || stop "миграция не прошла"
+  VERA3_DEPLOY_LOCK_HELD=1 timeout -k 10 120 bash "$ROOT/scripts/apply_migration.sh" "$ROOT/infra/migrations/129_knowledge_queue.sql" </dev/null || stop "миграция не прошла"
   SINCE=$(date -u +%FT%TZ)
   compose -f docker-compose.yml -f "$STATE/shadow.yml" up -d --no-build --no-deps brain-triage >/dev/null 2>&1 || stop "тень не поднялась"
   wait_in shadow || stop "тень включилась не на всех копиях"

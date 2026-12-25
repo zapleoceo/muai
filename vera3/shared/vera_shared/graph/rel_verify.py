@@ -18,7 +18,9 @@ from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass
 
 from vera_shared.llm.client import LLMCallFailed, chat_async
+from vera_shared.llm.redact_boundary import MaskedText, masked_json
 from vera_shared.llm.templates_graph import TEMPLATES
+from vera_shared.redact_view import redact_view
 
 log = logging.getLogger(__name__)
 
@@ -145,8 +147,8 @@ async def verify_edge(query: EdgeQuery, text: str, *, cache: Cache | None = None
         return Verdict(UNVERIFIED)
     meaning = _MEANING.get(query.predicate, "Между {s} и {o} есть связь ({p})").format(
         s=query.subject, o=query.object, p=query.predicate)
-    template_vars = {"text": json.dumps(shown, ensure_ascii=False), "claim": meaning}
-    prompt = PROMPT.format(**template_vars)
+    template_vars = {"text": masked_json(shown), "claim": redact_view(meaning)}
+    prompt = MaskedText(PROMPT.format(**template_vars))
     try:
         raw, meta = await chat_async(
             agent="rel-verify", template_vars=template_vars,

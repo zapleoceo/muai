@@ -154,3 +154,16 @@ async def test_stalled_source_restarts_without_reusing_cursor(monkeypatch):
     pages = DialogPages(client)
     result = await duet_dialogs.dialogs(pages, 1, GRANT, 2, None, "Rare", None)
     assert result["status"] == "restart" and not result["dialogs"] and not pages._saved
+
+
+async def test_a_channel_the_owner_left_is_not_a_dialog():
+    async def client(request):
+        return SimpleNamespace(
+            chats=[types.Channel(5, "left", types.ChatPhotoEmpty(), None, left=True),
+                   types.ChannelForbidden(6, 0, "closed"),
+                   types.Channel(7, "current", types.ChatPhotoEmpty(), None),
+                   types.ChatForbidden(8, "removed, still listed")],
+            dialogs=[SimpleNamespace(peer=p, top_message=1) for p in (
+                types.PeerChannel(5), types.PeerChannel(6), types.PeerChannel(7), types.PeerChat(8))])
+
+    assert await duet_pages.current_dialogs(client, []) == {-1000000000007, -8}

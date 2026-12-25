@@ -349,6 +349,69 @@ class TestThreads:
         await _run(client, row)
         assert len(client.reply_calls) == 2
 
+    @pytest.mark.asyncio
+    async def test_thread_is_read_only_when_it_has_a_newer_reply(self, monkeypatch):
+        """Прочитанный тред не тратит ни вызов, ни место в прогоне. Новый ответ в нём не теряется."""
+        monkeypatch.setattr(poller, "THREADS_PER_RUN", 1)
+        row = await _conversation(cid="T6", cursor="old")
+        quiet, busy = _ts(-3000), _ts(-2000)
+
+        def client(quiet_reply, busy_reply):
+            roots = [_msg(ts, thread_ts=ts, latest_reply=reply)
+                     for ts, reply in ((quiet, quiet_reply), (busy, busy_reply))]
+            return _FakeClient(history={"T6": (roots, True)}, replies={
+                ("T6", root["ts"]): ([root, _msg(root["latest_reply"], user="UANN")], True) for root in roots})
+
+        first = [client(_ts(-900), _ts(-800)) for _ in range(3)]
+        for one in first:
+            await _run(one, row)
+        assert sorted(c["ts"] for one in first for c in one.reply_calls) == sorted([quiet, busy])
+        later = client(_ts(-900), _ts(-10))
+        assert await _run(later, row) == 1
+        assert [c["ts"] for c in later.reply_calls] == [busy]
+
+
+class _LiveClient(_FakeClient):
+    """История отдаёт только сообщения новее `oldest`, как настоящая."""
+
+    async def history(self, channel, *, oldest, max_pages):
+        messages, complete = await super().history(channel, oldest=oldest, max_pages=max_pages)
+        return [m for m in messages if m["ts"] > oldest], complete
+
+
+@pytest.mark.usefixtures("sqlite_db")
+class TestFirstReplyAfterTheRootWasRead:
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("age_s", [3600, 10 * 86400])
+    async def test_first_reply_is_found(self, age_s, monkeypatch):
+        """Корень прочитан без ответов и под наблюдение не попал. Первый ответ пришёл позже."""
+        monkeypatch.setattr(poller, "_deep_at", {})
+        cid, root = f"F{age_s}", _ts(-age_s)
+        row = await _conversation(cid=cid, cursor=root)          # курсор стоит на корне
+        client = _LiveClient(history={cid: ([_msg(root, "кто сделает?")], True)})
+        assert await _run(client, row) == 0 and await _watched(cid) == []
+        reply = _ts(-10)
+        client = _LiveClient(
+            history={cid: ([_msg(root, "кто сделает?", thread_ts=root, latest_reply=reply)], True)},
+            replies={(cid, root): ([_msg(root), _msg(reply, "я", user="UANN")], True)})
+        monkeypatch.setattr(poller, "_deep_at", {})              # прошёл час
+        assert await _run(client, row) == 1
+        assert await _cursor(cid) == root                        # корень не стал новым событием
+
+    @pytest.mark.asyncio
+    async def test_deep_listing_is_hourly_and_never_holds_the_cursor(self, monkeypatch):
+        monkeypatch.setattr(poller, "_deep_at", {})
+        cursor = _ts(-60)
+        row = await _conversation(cid="F1", cursor=cursor)
+        # Глубокое чтение упёрлось в потолок страниц, но до курсора дошло.
+        client = _FakeClient(history={"F1": ([_msg(_ts(-10)), _msg(_ts(-900))], False)})
+        assert await _run(client, row) == 1
+        assert await _cursor("F1") == _ts(-10)
+        await _run(client, row)
+        depth = [round((_NOW - float(call["oldest"])) / 86400) for call in client.history_calls]
+        assert depth == [poller.THREAD_WATCH_DAYS, 1]
+
 
 @pytest.mark.usefixtures("sqlite_db")
 class TestConversationList:
@@ -542,3 +605,58 @@ async def test_poll_once_skips_the_unreadable_channel_and_polls_the_rest():
 
     names = [c.args[1].name for c in polled.await_args_list]
     assert names == ["general", "old"], "Slackbot должен быть пропущен, «old» — перепробован"
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("sqlite_db")
+async def test_broken_channel_does_not_stop_the_others_and_keeps_its_cursor(monkeypatch):
+    """Запись по одному каналу падает: остальные читаются, его курсор на месте."""
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from ingestor_slack import poller, store
+    from sqlalchemy import select
+    from vera_shared.db.engine import get_session
+    from vera_shared.db.models_sources import SlackConversationRow
+
+    channels = [{"id": f"C{i}", "name": f"ch{i}"} for i in (1, 2, 3)]
+    client = SimpleNamespace(
+        list_conversations=AsyncMock(return_value=channels),
+        history=AsyncMock(side_effect=lambda cid, **_kw: ([_msg(_ts(-60), text=cid)], True)))
+    names = SimpleNamespace(resolve=AsyncMock(), known={}, profile=lambda _id: {})
+    session = SimpleNamespace(me_id="U1", account="w/me", auth_row=None, reset=lambda: None,
+                              connect=AsyncMock(return_value=(client, names)))
+    real = store.save_events
+
+    async def save(specs, **kw):
+        if "C2" in specs[0]["content_text"]:
+            raise RuntimeError("текст сообщения из базы")
+        return await real(specs, **kw)
+
+    monkeypatch.setattr(store, "save_events", save)
+    monkeypatch.setattr(store, "sync_author_entities", AsyncMock())
+    monkeypatch.setattr(poller.asyncio, "sleep", AsyncMock())
+    await poller.poll_once(session)
+
+    async with get_session() as s:
+        rows = {r.conversation_id: r for r in await s.scalars(select(SlackConversationRow))}
+    assert rows["C1"].last_ts and rows["C3"].last_ts
+    assert rows["C2"].last_ts is None and rows["C2"].last_error == "RuntimeError"
+
+
+@pytest.mark.asyncio
+async def test_failed_thread_goes_to_the_end_of_the_queue(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from ingestor_slack import poller
+
+    threads = [SimpleNamespace(id=i, thread_ts=f"{i}.0", last_reply_ts=None) for i in (1, 2)]
+    monkeypatch.setattr(poller.store, "due_threads", AsyncMock(return_value=threads))
+    monkeypatch.setattr(poller.store, "save_events", AsyncMock(side_effect=[RuntimeError, []]))
+    cursor = AsyncMock()
+    monkeypatch.setattr(poller.store, "save_thread_cursor", cursor)
+    monkeypatch.setattr(poller, "_events_from", AsyncMock(return_value=[]))
+    client = SimpleNamespace(replies=AsyncMock(return_value=([{"ts": "9.0"}], True)))
+    await poller.poll_threads(client, SimpleNamespace(conversation_id="C1", name="x"), "U1", "a", None, None)
+    assert [c.args[:2] for c in cursor.await_args_list] == [(1, None), (2, "9.0")]

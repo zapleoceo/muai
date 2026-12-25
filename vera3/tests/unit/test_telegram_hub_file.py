@@ -8,6 +8,7 @@ import pytest
 from ingestor_telegram import duet_file
 from sqlalchemy import select
 from telegram_duet_support import SECRET as INTERNAL
+from telethon import errors, types
 from test_telegram_duet_userbot import CHAT
 from test_telegram_hub import add_agent, apps, call
 from vera_mcp import telegram_hub_tools
@@ -88,13 +89,51 @@ async def test_a_large_file_comes_whole_in_parts(monkeypatch, sqlite_db, length,
         found = message(data, "video/mp4")
         found.file.size = len(data) if known else None
         holds(a, found)
+        listings, listed = [], a.telegram.iter_dialogs
+        a.telegram.iter_dialogs = lambda: listings.append(1) or listed()
         joined, part = b"", 0
         while part is not None:
             got = await result(a, part=part)
             joined += base64.b64decode(got["content"][1]["resource"]["blob"])
             part = got["structuredContent"]["next_part"]
         assert joined == data
+        assert len(listings) == 1
         assert "no_such_part" in (await result(a, part=3))["content"][0]["text"]
+
+
+async def test_a_group_the_owner_was_removed_from_opens_every_time(monkeypatch, sqlite_db):
+    async def forbidden(self, request):
+        return SimpleNamespace(chats=[types.ChatForbidden(-CHAT, "Private title")],
+                               dialogs=[SimpleNamespace(peer=types.PeerChat(-CHAT), top_message=1)])
+
+    async with apps(monkeypatch) as a:
+        await add_agent("dot")
+        holds(a, message())
+        monkeypatch.setattr(type(a.telegram), "__call__", forbidden)
+        for _ in range(3):
+            assert "structuredContent" in await result(a)
+
+
+@pytest.mark.parametrize("closed", [True, False])
+async def test_a_chat_the_owner_left_gives_no_files_at_once(monkeypatch, sqlite_db, closed):
+    async def without_it(self, request):
+        if closed:
+            raise errors.ChannelPrivateError(request)
+        return SimpleNamespace(chats=[], dialogs=[])
+
+    async def nothing():
+        for dialog in ():
+            yield dialog
+
+    async with apps(monkeypatch) as a:
+        await add_agent("dot")
+        holds(a, message())
+        assert "structuredContent" in await result(a)
+        assert "structuredContent" in await result(a)
+        monkeypatch.setattr(type(a.telegram), "__call__", without_it)
+        a.telegram.iter_dialogs = nothing
+        for args in ({"message_id": 6}, {}, {"part": 1}):
+            assert "dialog_not_found" in (await result(a, **args))["content"][0]["text"]
 
 
 async def test_what_is_not_there_is_named(monkeypatch, sqlite_db):
