@@ -98,3 +98,67 @@ async def test_history_cursor_keeps_older_months_and_has_no_overlap(sqlite_db):
     assert len({r["id"] for r in first["items"] + second["items"]}) == 502
     assert second["items"][-1]["day"] == earlier.isoformat()
     assert second["next"] is None
+
+
+MINE, THEIRS = {"payer": "self", "account_owner": "self"}, {"payer": "other", "account_owner": "other"}
+KINDS = [(mine, equal) for mine in (True, False) for equal in (True, False)]
+
+
+async def linked(own_bank, *records):
+    """Банк списал 50, у каждой записи журнала `proof` этой операции. Возвращает факт, остаток счёта и строки."""
+    from dashboard.console.finance import (
+        balances,
+        calendar_facts,
+        ledger,
+        mono_sync,
+        overview,
+    )
+    from dashboard.console.studio_team import state as st
+
+    today = ledger.today()
+    await st.put(mono_sync.STORE, "self" if own_bank else "mother", {"since": 1, "accounts": {
+        "k": {"account": "Карта", "currency": "USD", "cursor": 0}}})
+    await st.put(mono_sync.CACHE, f"k:{today:%Y-%m}", {"items": {"tx": {"day": today.isoformat(), "amount": "-50"}}})
+    await st.put(balances.STORE, "USD", {"snapshots": [
+        {"day": (today - timedelta(days=5)).isoformat(), "account": "Карта", "balance": "1000"}]})
+    for n, fields in enumerate(records):
+        record = ledger.Record(**{"rev": 0, "kind": "expense", "title": "Покупка", "amount": "50", "currency": "USD", "account": "Карта",
+                                  "day": today, **fields})
+        await st.edit(ledger.STORE, f"note-{n}", 0, {**record.clean(), "proof": "mono:v1:" + statement_key("k", "tx")})
+    report = await overview.read()
+    rows = report["items"]
+    fact = sum(int(r["amount"]) for r in rows if calendar_facts.state(r) == calendar_facts.FACT and r["currency"] == "USD")
+    [account] = [a for a in report["balances"]["currencies"]["USD"]["accounts"] if a["account"] == "Карта"]
+    return fact, int([v for v in account["values"] if v is not None][-1]), rows
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("own_bank", [True, False])
+@pytest.mark.parametrize("notes", [(a,) for a in KINDS] + [(a, b) for a in KINDS for b in KINDS])
+async def test_every_mix_of_linked_records(sqlite_db, own_bank, notes):
+    """Свой или чужой банк × своя или чужая запись × сумма равна или нет × одна или две записи в обоих порядках."""
+    fact, balance, rows = await linked(own_bank, *({**(MINE if mine else THEIRS), "amount": "50" if equal else "30"} for mine, equal in notes))
+    exact = [equal and mine == own_bank for mine, equal in notes]
+    copies = [ok and any(exact[:n]) for n, ok in enumerate(exact)]
+    spent = sum(50 if equal else 30 for (mine, equal), copy in zip(notes, copies, strict=True) if mine and not copy)
+    by_id = {r["id"]: r for r in rows}
+    assert [by_id[f"note-{n}"].get("copy", False) for n in range(len(notes))] == copies
+    assert [by_id[f"note-{n}"].get("conflict", False) for n in range(len(notes))] == [not ok for ok in exact]
+    assert len(rows) == len(notes) + (not any(exact))  # строку банка заменяет только точная запись того же владельца
+    assert fact == spent + (50 if own_bank and not any(exact) else 0)
+    assert balance == 1000 - spent
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("order", [1, -1])
+@pytest.mark.parametrize("fields", [
+    {"currency": "VND"}, {"account": "Другая"}, {"kind": "income"}, {"day": "yesterday"}])
+async def test_any_other_difference_is_shown_and_not_dropped(sqlite_db, fields, order):
+    from dashboard.console.finance import ledger
+
+    if "day" in fields:
+        fields = {"day": ledger.today() - timedelta(days=1)}
+    _, _, rows = await linked(True, *[{}, fields][::order])
+    [other] = [r for r in rows if r.get("conflict")]
+    assert len(rows) == 2 and not any(r.get("copy") for r in rows)
+    assert all(str(other[k]) == str(v) for k, v in fields.items())
