@@ -4,8 +4,9 @@ from __future__ import annotations
 import re
 
 _LABEL = r"(?:password|passwd|pwd|пароль)"
-_QUOTED = r'''(?:"[^"\r\n]{1,500}"|'[^'\r\n]{1,500}'|`[^`\r\n]{1,500}`|«[^»\r\n]{1,500}»)'''
-_BARE = r'''[^\s"'`«»<>]{1,500}'''
+# Вторая ветка «…» — короткое значение с вложенной «: без потолка она квадратична.
+_QUOTED = r'''(?:"[^"\r\n]+"|'[^'\r\n]+'|`[^`\r\n]+`|«[^«»\r\n]+»|«[^»\r\n]{1,500}»)'''
+_BARE = r'''[^\s"'`«»<>]+'''
 _VALUE = rf"(?:{_QUOTED}|{_BARE})"
 # A suffix declaration is just as explicit as `password: value`.
 _SUFFIX = re.compile(
@@ -20,7 +21,7 @@ _PREFIX = re.compile(
 # This leaves ordinary statements such as 'пароль не нужен' untouched.
 _SPACE = re.compile(
     rf"(?i)(?P<label>(?<!\w){_LABEL}[ \t]+)(?P<value>{_QUOTED}|"
-    r'''(?=[^\s"'`«»<>]{0,499}[0-9!@#$%^&*+=_])[^\s"'`«»<>]{1,500})''')
+    r'''(?=[^\s"'`«»<>]*[0-9!@#$%^&*+=_])[^\s"'`«»<>]+)''')
 
 
 def redact_passwords(text: str, mask: str) -> str:

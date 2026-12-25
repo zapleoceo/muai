@@ -1115,7 +1115,7 @@ from sums rather than silently treated as zero.
 | `budget.py` | `SearchBudget`: `DEFAULT` (полнотекст 8 с) и `LIVE` (потолки живого вызова); `is_canceled` — таймаут, а не блокировка |
 | `retrieval_filters.py` | WHERE-фрагменты: `project_clause`, `account_clause`, `semantic_filter`, `source_clause`, `NOT_A_WORLD_EVENT` |
 | `rows.py` | `Candidate` (NamedTuple строки выборки) и `META_COLUMNS` |
-| `scoring.py` | `score_candidates` (строки) и `score_rows` (превью для ответа) |
+| `scoring.py` | `score_candidates` (строки) и `score_rows` (превью для ответа: первые `limit`, затем `mask_then_cut` до `PREVIEW_CHARS`) |
 | `agent.py` / `agent_tools.py` | цикл ReAct / инструменты, их модели аргументов и `execute_tool` |
 
 **Служебные слова.** «bagaimana», «який», «who», «what» в OR-запросе
