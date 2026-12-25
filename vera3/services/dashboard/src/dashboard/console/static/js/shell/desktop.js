@@ -1,6 +1,6 @@
 /** Стол пользуется тем же потоком событий и кэшем, что и открытые окна. */
 import { arrange } from "./arrange.js";
-import { api, h, icon, usd } from "../kit.js";
+import { api, h, icon, toast, usd } from "../kit.js";
 import { spending } from "../views/owner-usage.js";
 import { openSpending } from "../views/broker-usage.js";
 import { patchChildren } from "../patch.js";
@@ -124,7 +124,7 @@ export function widgets(ctx) {
   const unified=h("div", { id: "vo-unified-dashboard", class: "desk-grid" },
     h("div", { class: "desk-metrics" }, inboxSla.node, devSla.node, cost.node, people.node, health.node, names, connectorDetails), feed, side);
   arrange({ name: "desk", container: unified, key: el => el.classList[0],
-    handle: "header, summary, .desk-metric", halves: ".now, .inbox-feed",
+    handle: "header, summary, .desk-metric", halves: ".now, .inbox-feed", fail: toast,
     items: () => [...unified.querySelectorAll(".desk-metrics, .inbox-feed, .now")] });
   root.append(asks, officeMap.root, unified);
 

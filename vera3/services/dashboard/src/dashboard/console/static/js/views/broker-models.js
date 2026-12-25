@@ -1,5 +1,5 @@
 /** Брокер → «Мои модели»: список по провайдерам, включение, проверка и подключение новых. */
-import { api, box, button, empty, errorPanel, h, modal, pending, span, stamp, sub, toast } from "../kit.js";
+import { api, box, button, empty, errorPanel, h, modal, pending, span, stamp, sub, toast, tool } from "../kit.js";
 import { abilityList, addModelForm, addProviderForm, base, checkText, editModelForm,
   priceText, providerName } from "./broker-models-forms.js";
 
@@ -31,7 +31,7 @@ export function brokerModels(root) {
   const addProvider = button("Добавить провайдера", () => openProviderForm(), "plain", "cloud");
   addModel.disabled = addProvider.disabled = true;
   root.replaceChildren(box("br bmm pad stack", h("h1", {}, "Мои модели"),
-    box("row wrap", addModel, addProvider, button("Обновить", () => load(), "plain", "refresh")), list));
+    box("row wrap", addModel, addProvider, tool("Обновить", "refresh", () => load())), list));
 
   function schedule() {
     clearTimeout(timer);

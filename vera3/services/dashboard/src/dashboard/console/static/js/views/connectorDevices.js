@@ -41,7 +41,7 @@ export function deviceInfo(s) {
 export function deviceActions(s, view) {
   if (!s.id) return s.state === "unknown" ? null :
     h("div", {class:"connector-line"}, button("Подтвердить устройство", () => view.edit("approve")),
-      button("Обновить", () => view.check("listener")));
+      button("Проверить сигнал", () => view.check("listener")));
   const edit = (label, mode) => button(label, () => view.edit(mode, s));
   return h("div", {class:"connector-line"},
     edit("Переименовать", "rename"),
