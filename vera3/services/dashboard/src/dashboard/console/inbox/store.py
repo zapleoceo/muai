@@ -1,6 +1,6 @@
-"""Откуда экран и разбор читают решение: inbox_items (tables) при едином разборе, KV при INBOX_TRIAGE=legacy.
+"""Откуда экран и разбор читают решение: inbox_items (tables). INBOX_STORE=kv возвращает чтение KV.
 
-INBOX_STORE задаёт источник явно. Документ KV и строку inbox_items пишет одна транзакция (триггер
+Документ KV и строку inbox_items пишет одна транзакция (триггер
 миграции 091), поэтому переключение чтения не меняет ни данных, ни ответа экрана (T1 §10).
 """
 from __future__ import annotations
@@ -18,8 +18,6 @@ from vera_shared.db.models_console import ConsoleStudioItemRow as Kv
 from vera_shared.db.models_inbox import InboxItemRow as Table
 from vera_shared.inbox.wake import FAILED
 
-from dashboard.console.inbox.triage_mode import unified
-
 RECEIPT = "inbox_receipt"
 JOB = "inbox_job"
 DELEGATED = ("specialist", "fallback", FAILED)
@@ -30,12 +28,12 @@ class MirrorGap(RuntimeError):
 
 
 def mode() -> str:
-    return flags.mode("INBOX_STORE") or ("tables" if unified() else "kv")
+    return flags.mode("INBOX_STORE") or "tables"
 
 
 async def confirm(db: AsyncSession, ident: int, receipt: dict[str, Any]) -> None:
     """The 091 trigger only warns when it fails. Here a decision without its row in inbox_items is refused."""
-    if not unified() or mode() != "tables":
+    if mode() != "tables":
         return
     await db.flush()
     kept = await db.scalar(select(Table.kv_receipt).where(

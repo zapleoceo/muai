@@ -366,7 +366,7 @@ FROM sample
 - Разрешение перед обращением к Gmail, и в `dry_run`, а в `on` ещё раз прямо перед записью: `ingestor-gmail` (`permit_client`) спрашивает
   `POST /internal/mark_read/permit` у `dashboard` (`dashboard.console.inbox.mark_read_permit`:
   `permit`, `refusal`). Там из базы заново читаются событие и решение. Коды отказа:
-  `mark_read_off`, `legacy_triage`, `event_not_found`, `event_mismatch` (источник, ящик или
+  `mark_read_off`, `event_not_found`, `event_mismatch` (источник, ящик или
   письмо не от этого события), `event_not_fresh` (`fresh`: письмо и приём не старше часа плюс
   ожидание триажа), `decision_missing`, `decision_changed` (`stamp` всей квитанции другой или в
   `inbox_items` есть реакция, действие владельца или платёж), `not_admitted`. Нет ответа —
@@ -468,9 +468,7 @@ FROM sample
 - Решение обычно сохраняется раньше конца триажа, поэтому вызов ждёт его в памяти процесса
   (`TRIAGE_WAITS`, до 15 минут) и затем заново читает письмо и решение. Не дождался или процесс
   перезапущен — письмо остаётся непрочитанным.
-- Живой диспетчер (`services/dispatcher`) идёт через тот же `rapid.process_event`. Прежний
-  пакетный разбор (`INBOX_TRIAGE=legacy`) вызова не делает, и быстрые задания в этом режиме
-  тоже: `after_decision` и проверка разрешения отказывают.
+- Живой диспетчер (`services/dispatcher`) идёт через тот же `rapid.process_event`.
 
 ## instagram и trello
 

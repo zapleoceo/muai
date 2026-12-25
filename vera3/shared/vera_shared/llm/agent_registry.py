@@ -34,7 +34,6 @@ CATALOG = {
     "choose-tool": ("Выбор инструмента", "office.tool-choice", None),
     "translate": ("Перевод текста", "office.translate", None),
     "dispatcher": ("Диспетчер", "server-dispatcher", "agent.office"),
-    "legacy-dispatcher": ("Резервный диспетчер", "inbox-dispatch", None),
     "otk": ("ОТК", "office-qa", "agent.office.qa"),
     "pm": ("Менеджер проекта", "office.pm", "agent.office.pm"),
     "finance": ("Финансист", "financier", "agent.office.finance"),

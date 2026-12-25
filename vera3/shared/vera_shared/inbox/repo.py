@@ -138,18 +138,6 @@ async def recent(*, limit: int = 50, statuses: tuple[str, ...] = (), kind: str |
         return [_item(r) for r in await s.scalars(stmt)]
 
 
-async def after(after_id: int, *, since: datetime, limit: int = 50) -> list[InboxItem]:
-    """Новые элементы по возрастанию id, полученные не раньше `since` (Сервер-диспетчер D1)."""
-    stmt = (
-        select(Item)
-        .where(Item.id > after_id, Item.received_at >= since)
-        .order_by(Item.id)
-        .limit(limit)
-    )
-    async with get_session() as s:
-        return [_item(r) for r in await s.scalars(stmt)]
-
-
 async def changes(after: Cursor | None, limit: int = 200) -> tuple[list[InboxItem], Cursor | None]:
     """Изменения после курсора (updated_at, id) для живой ленты; доставка «хотя бы раз»."""
     # Кроме страницы после курсора отдаём окно LATE_COMMIT до него: запись, закоммиченная

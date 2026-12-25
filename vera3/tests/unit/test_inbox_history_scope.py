@@ -16,8 +16,7 @@ from vera_shared.inbox import policy
 from vera_shared.inbox.clarification import answer_clarification, request_clarification
 from vera_shared.timeutil import utc_naive_now
 
-# Путь отката: прежние вопросы владельцу (INBOX_TRIAGE=legacy).
-pytestmark = [pytest.mark.asyncio, pytest.mark.inbox_legacy]
+pytestmark = pytest.mark.asyncio
 
 
 async def _setup():
