@@ -144,3 +144,23 @@ async def test_long_database_outage_sets_nothing_apart(tmp_path, monkeypatch):
     assert [f.name for f in tmp_path.iterdir()] == ["42_5.msg"]
     await spool.retry_due()
     assert len(db.saved) == 1 and not list(tmp_path.iterdir())
+
+
+async def test_unreadable_file_is_asked_from_telegram_again(tmp_path):
+    """Новая версия Telethon не разбирает старые байты. Номера чата и сообщения есть в имени файла."""
+    await MessageSpool(tmp_path, CLIENT, Database(fail=1).save).store(_message())
+    [file] = tmp_path.iterdir()
+    file.write_text(message_spool.encrypt("AAAA"), "ascii")
+    asked, answers = [], [None, _message()]
+
+    async def get_messages(chat_id, *, ids):
+        asked.append((chat_id, ids))
+        return answers.pop(0)
+
+    db = Database()
+    client = SimpleNamespace(get_messages=get_messages)
+    spool = MessageSpool(tmp_path, client, db.save)
+    await spool.retry_due()
+    assert db.saved == [] and file.exists()                 # в Telegram его нет: файл остаётся
+    await spool.retry_due()
+    assert asked == [(42, 5)] * 2 and len(db.saved) == 1 and not file.exists()

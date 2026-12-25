@@ -87,7 +87,8 @@ Each source has its own container and writes to the same `events` table.
   tried after it.
   A caught-up message older than `TELEGRAM_REACT_MAX_AGE_MINUTES` is stored and triaged but gets no reaction.
 - Unsaved messages (2026-12-25, `message_spool.py`): when `save_message` fails (database restart, chat not resolved),
-  `MessageSpool` keeps the message as an encrypted file (`pack_message` / `unpack_message`, key `TOKEN_SECRET`) in
+  `MessageSpool` keeps the message as an encrypted file (`pack_message` / `unpack_message`, key `TOKEN_SECRET`, bytes of Telethon's own format; `read_message` asks
+  Telegram again by the chat and message ids in the file name when a new version cannot read them) in
   `/sessions/unsaved/<slot>/` on the `vera3_tg_sessions` volume and retries after 5, 10, 20 s and so on up to 15 minutes
   until it is stored. A refusal to name the sender is no failure: the message is stored as `(unknown)`. A changed session raises `SessionChanged`, so the file waits for the next connection.
   A database outage (`Fault.OUTAGE`) spends no attempt. After 10 attempts and 3 days the file moves to `stuck/` next to the others with an ERROR; it is never deleted. Moved

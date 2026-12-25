@@ -51,6 +51,20 @@ class _Waiting:
     due: float = 0.0
 
 
+async def read_message(path: Path, client: Any) -> Any:
+    """From the file. If it cannot be read, for example after an update of Telethon changed the
+    format, Telegram is asked again: the file name holds the chat and the message."""
+    try:
+        return unpack_message(path.read_text("ascii"), client)
+    except Exception as exc:  # noqa: BLE001 — whatever is wrong with the file, the message is in Telegram
+        log.warning("Telegram message file cannot be read (%s), asking Telegram", type(exc).__name__)
+    chat_id, msg_id = map(int, path.stem.rsplit("_", 1))
+    message = await client.get_messages(chat_id, ids=msg_id)
+    if message is None:
+        raise LookupError("the message is no longer in Telegram")
+    return message
+
+
 class MessageSpool:
     def __init__(self, folder: Path, client: Any, save: Callable[[Any], Awaitable[bool]]) -> None:
         self._folder, self._client, self._save = folder, client, save
@@ -123,7 +137,7 @@ class MessageSpool:
         now, saved = monotonic(), 0
         for name, item in [(n, i) for n, i in self._waiting.items() if i.due <= now]:
             try:
-                message = item.message or unpack_message(item.path.read_text("ascii"), self._client)
+                message = item.message or await read_message(item.path, self._client)
                 await self._save(message)
                 if item.path.exists():  # a message kept in memory only may have no folder at all
                     item.path.unlink(missing_ok=True)
