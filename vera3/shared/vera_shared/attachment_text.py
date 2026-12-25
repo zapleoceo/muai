@@ -13,9 +13,10 @@ MAX_CHARS = 20_000
 MAX_PDF_PAGES = 30
 #: Начало блока вложения в content_text (`attachment_block`).
 ATTACHMENT_OPEN = "\n--- attachment: "
-#: Потолок всех блоков вложений одного события. Gmail дописывает до 40 тыс. знаков
-#: текста (`ingestor_gmail.attachments.MAX_TOTAL_CHARS`) плюс заголовки блоков; общий
-#: писатель режет тело письма по `MAX_CONTENT_CHARS`, а блоки — только по этому потолку.
+#: Место под блоки вложений одного события. Gmail дописывает до 40 тыс. знаков текста
+#: (`ingestor_gmail.attachments.MAX_TOTAL_CHARS`) плюс заголовки блоков. Общий писатель
+#: режет тело до первого блока по `MAX_CONTENT_CHARS` (32 000), а тело вместе с блоками —
+#: по сумме двух потолков, 73 000.
 MAX_ATTACHMENT_CHARS = 41_000
 
 _TEXT_MIMES = ("text/plain", "text/csv", "text/tab-separated-values", "application/json")

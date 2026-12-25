@@ -7,8 +7,8 @@
 
 - `event_values` — одно правило подготовки строки: NUL и одиночные суррогаты
   убираются из текста, метаданных, account и любых jsonb-полей; content_text
-  и transcript_text режутся по потолкам `text_chunks` (блоки вложений Gmail в
-  конце content_text — по своему потолку, тело до них — по общему), короткие
+  и transcript_text режутся по потолкам `text_chunks` (content_text с блоками
+  вложений Gmail — до 73 000 вместе, тело до них — по общему потолку), короткие
   строковые колонки — по своей длине; пустой текст всегда "" (`clean_text`);
   начальный статус — только из `START_STATUSES`; `metadata` принимается как
   `metadata_`.
@@ -110,11 +110,14 @@ def _clip_content(text: str) -> str:
     Gmail режет тело письма сам и дописывает после него текст вложений
     (`ingestor_gmail.attachments.apply_blocks`), а сумма счёта часто только во
     вложении (`money.facts`). Поэтому до первого блока `--- attachment:` текст
-    режется по `MAX_CONTENT_CHARS`, а блоки — по своему `MAX_ATTACHMENT_CHARS`."""
+    режется по `MAX_CONTENT_CHARS`, а от него до конца — по `MAX_ATTACHMENT_CHARS`
+    плюс то, что тело не заняло: вместе не больше 73 000. Строка-маркер бывает и в
+    самом теле письма; остаток тела после неё не должен вытеснить вложение."""
     start = text.find(ATTACHMENT_OPEN)
     if start == -1:
         return text[:MAX_CONTENT_CHARS]
-    return text[:start][:MAX_CONTENT_CHARS] + text[start:][:MAX_ATTACHMENT_CHARS]
+    body = text[:start][:MAX_CONTENT_CHARS]
+    return body + text[start:][:MAX_ATTACHMENT_CHARS + MAX_CONTENT_CHARS - len(body)]
 
 
 def valid_spec(spec: dict[str, Any]) -> bool:

@@ -110,11 +110,21 @@ def test_writer_keeps_an_attachment_longer_than_the_body_ceiling():
     assert _attachment_amounts(text) == {(Decimal("2300.00"), "UAH")}
 
 
+def test_writer_keeps_the_attachment_when_the_body_has_a_marker_line():
+    """Строка-маркер в теле письма: остаток тела не вытесняет настоящее вложение."""
+    spec = _gmail_spec(("fwd\n--- attachment: x ---\n" + "я" * MAX_CONTENT_CHARS)[:MAX_CONTENT_CHARS])
+    apply_blocks(spec, attachment_block("invoice.pdf", "y" * 39_000 + " Total 2 300 грн"),
+                 ["invoice.pdf"])
+    text = event_values(spec)["content_text"]
+    assert text == spec["content_text"]
+    assert _attachment_amounts(text) == {(Decimal("2300.00"), "UAH")}
+
+
 def test_writer_attachment_tail_has_its_own_ceiling():
+    """Тело и блоки вместе — не больше суммы двух потолков."""
     spec = _gmail_spec("тело")
-    head = spec["content_text"]
     apply_blocks(spec, attachment_block("a.txt", "x" * (MAX_ATTACHMENT_CHARS * 2)), ["a.txt"])
-    assert len(event_values(spec)["content_text"]) == len(head) + MAX_ATTACHMENT_CHARS
+    assert len(event_values(spec)["content_text"]) == MAX_CONTENT_CHARS + MAX_ATTACHMENT_CHARS
 
 
 def test_gmail_attachment_budget_fits_the_writer_ceiling():
