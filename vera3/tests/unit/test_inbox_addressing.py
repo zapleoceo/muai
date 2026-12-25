@@ -110,11 +110,11 @@ async def test_a_question_to_the_owner_is_not_closed_silently(owner):
     assert await addressing.apply(waiting, row("@zeta_owner, будешь?")) is waiting
 
 
-@pytest.mark.parametrize("known", [True, False])
-async def test_an_account_unknown_to_the_graph_may_be_the_one_addressed(owner, known):
-    identity = hashlib.sha256(b"77" if known else b"99").hexdigest()
-    await st.put("telegram_account", "1", {"id": "primary", "name": "Основной", "identity": identity})
-    assert await addressing.addressee(row("@kappa_guest, будешь?")) == ("other" if known else None)
+@pytest.mark.parametrize("number,to", [(b"77", "other"), (b"99", None), (None, None)])
+async def test_an_account_unknown_to_the_graph_may_be_the_one_addressed(owner, number, to):
+    identity = {"identity": hashlib.sha256(number).hexdigest()} if number else {}
+    await st.put("telegram_account", "1", {"id": "primary", "name": "Основной", **identity})
+    assert await addressing.addressee(row("@kappa_guest, будешь?")) == to
 
 
 async def test_a_slow_read_is_a_doubt(owner, monkeypatch):
