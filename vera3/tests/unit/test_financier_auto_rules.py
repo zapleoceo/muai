@@ -15,8 +15,18 @@ from dashboard.console.financier import (
 )
 from financier_support import NOW, sql
 from test_finance_auto_rules import M139
-from test_financier_backlog import DONE, _add, _model, clock  # noqa: F401 — фикстура clock
-from test_financier_owner_rules import HOUR, _answer, _offers, rules_db  # noqa: F401 — фикстура rules_db
+from test_financier_backlog import (  # noqa: F401 — фикстура clock
+    DONE,
+    _add,
+    _model,
+    clock,
+)
+from test_financier_owner_rules import (  # noqa: F401 — фикстура rules_db
+    HOUR,
+    _answer,
+    _offers,
+    rules_db,
+)
 from test_financier_passes import CTX
 from vera_shared.db.models_console import ConsoleStudioItemRow as Doc
 from vera_shared.finance import auto_journal, explain_repo, feed
