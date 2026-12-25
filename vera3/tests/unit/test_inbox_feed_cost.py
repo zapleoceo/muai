@@ -6,7 +6,6 @@ from datetime import timedelta
 import pytest
 import vera_shared.db.engine as engine_mod
 from dashboard.console.inbox import feed, repo
-from dashboard.console.inbox.policy import CHANNELS, SYSTEM
 from inbox_feed_kit import (
     MAILBOX,
     page_view,
@@ -98,7 +97,7 @@ async def test_answer_matchesprevious_reads(sqlite_db, monkeypatch):
     assert office["development"]["reason"] == "Второе уточнение"
 
 
-async def test_day_groups_count_like_single_events(sqlite_db, monkeypatch):
+async def test_day_without_text_gives_the_same_answer(sqlite_db, monkeypatch):
     monkeypatch.setenv("VERANDA_PAYMENT_MAILBOX", MAILBOX)
     day = tricky_day(1000)
     await add(sqlite_db, *day, ProjectMembershipRow(project="itstep", kind="chat", key="22", source="test"))
@@ -107,22 +106,12 @@ async def test_day_groups_count_like_single_events(sqlite_db, monkeypatch):
         with previous_reads(monkeypatch):
             before = page_view(await _page(**variant))
         assert after == before, variant
-    groups = await repo.day_groups(utc_naive_now() - timedelta(days=1), CHANNELS + SYSTEM)
-    assert sum(group["n"] for group in groups) == sum(row.triage_status != "hidden" for row in day)
     await add(sqlite_db, *waiting_for_owner(day))
     for variant in ({}, {"decision": "undecided"}):
         after = page_view(await _page(**variant))
         with previous_reads(monkeypatch):
             assert after == page_view(await _page(**variant)), variant
     assert after["counts"]["undecided"] > 30
-
-
-async def test_same_kind_of_events_is_one_group(sqlite_db):
-    now = utc_naive_now()
-    await add(sqlite_db, *(_text(n, f"Сообщение {n}", at=now - timedelta(minutes=n)) for n in range(1, 60)))
-    group, = await repo.day_groups(now - timedelta(days=1), CHANNELS)
-    assert (group["n"], group["at"]) == (59, now - timedelta(minutes=1))
-    assert "content" not in group
 
 
 async def test_queries_do_not_grow_with_the_day(sqlite_db, monkeypatch):

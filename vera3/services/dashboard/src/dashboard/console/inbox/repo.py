@@ -6,15 +6,13 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from datetime import datetime, timedelta
-from itertools import chain
-from typing import Any
 
-from sqlalchemy import JSON, String, and_, case, cast, func, literal, or_, select
+from sqlalchemy import String, and_, case, cast, func, or_, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import aliased
 from vera_shared.db.engine import get_session
-from vera_shared.db.models import EventEmbeddingRow, JsonType, ProjectMembershipRow
+from vera_shared.db.models import EventEmbeddingRow, ProjectMembershipRow
 from vera_shared.db.models import EventRow as E
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
 from vera_shared.db.models_graph_entities import EntityRow
@@ -24,17 +22,12 @@ from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.db.models_voice import VoiceCommandRow as Voice
 from vera_shared.events.visibility import HIDDEN_STATUS
 from vera_shared.office.intake_common import office_room
-from vera_shared.projects.rules import OWNER_TG_ID
-from vera_shared.projects.source_identity import (
-    VERANDA_MAIL_FIELDS,
-    veranda_mail_pattern,
-)
 from vera_shared.redact_view import redact_view
 from vera_shared.telegram_accounts import telegram_account
 from vera_shared.telegram_peer import marked_chat_id, stored_chat_ids
 
 from dashboard.console.areas import area_of, load_rules
-from dashboard.console.inbox.policy import CHANNELS, LINKED, STEP_HINTS, Row
+from dashboard.console.inbox.policy import CHANNELS, LINKED, Row
 from dashboard.console.inbox.selection import presence
 from dashboard.console.inbox.store import (
     JOB,
@@ -84,7 +77,8 @@ async def events(*, since: datetime | None = None, before: tuple[datetime, int] 
         cols.extend([E.content_text.label("content"), E.transcript_text, E.source_event_id,
                      E.content_extra.label("extra")])
     elif not text:
-        cols.append(_maybe_step_text().label("content"))
+        snippet = func.substr(E.content_text, 1, 4000)
+        cols.append(case((snippet.regexp_match(_MAYBE_STEP), snippet)).label("content"))
     else:
         cols.append(func.substr(E.content_text, 1, 4000).label("content"))
     stmt = select(*cols).select_from(E).outerjoin(receipt.target, receipt.on).where(E.triage_status != HIDDEN_STATUS, E.source.in_(sources))
@@ -115,6 +109,11 @@ async def events(*, since: datetime | None = None, before: tuple[datetime, int] 
     if project:
         stmt = stmt.where(E.project.is_(None) if project == "-" else E.project == project)
     if scope and (scope.area or scope.project):
+        from vera_shared.projects.source_identity import (
+            VERANDA_MAIL_FIELDS,
+            veranda_mail_pattern,
+        )
+
         # Keep possible mail overrides and work events until classify() can check the actual row.
         conditions = [scope.predicate(E.project, include_unknown=True)]
         pattern = veranda_mail_pattern()
@@ -145,72 +144,6 @@ async def events(*, since: datetime | None = None, before: tuple[datetime, int] 
         ordering = (E.occurred_at.asc(), E.id.asc()) if oldest else (E.occurred_at.desc(), E.id.desc())
         result = await s.execute(stmt.order_by(*ordering).limit(limit))
         return [dict(r) for r in result.mappings()]
-
-
-def _maybe_step_text() -> Any:
-    snippet = func.substr(E.content_text, 1, 4000)
-    return case((snippet.regexp_match(_MAYBE_STEP), snippet))
-
-
-def _pack(dialect: str, fields: Row) -> Any:
-    """Поля одним JSON-объектом: группировать и передавать его дешевле, чем два десятка колонок."""
-    if dialect == "postgresql":
-        return func.jsonb_build_object(*chain.from_iterable(fields.items()), type_=JsonType)
-    # SQLite забывает, что значение из CASE — JSON, и вложил бы его строкой.
-    return func.json_object(*chain.from_iterable(
-        (key, func.json(value) if isinstance(value.type, JSON) else value) for key, value in fields.items()),
-        type_=JsonType)
-
-
-def _field(column: Any, key: str) -> Any:
-    """`column -> key`: `column[key]` в SQLite превращает true в 1, а правила их различают."""
-    return column.op("->", return_type=JsonType)(literal(key, String))
-
-
-def _day_facts(dialect: str, decision: Any) -> Any:
-    """Всё, что читают policy.visible, work, classify и veranda_mail, и ничего уникального сверх этого.
-
-    Текст, тема и адреса приходят, только если в событии может быть IT STEP либо адрес Веранды: решение
-    по ним принимает policy, а база лишь отсеивает заведомо пустое.
-    """
-    meta, triage = E.metadata_, E.triage_metadata
-    telegram, zero = E.source == "telegram", E.importance == 0
-    owner = meta["sender_id"].as_string().contains(str(OWNER_TG_ID))
-    text = func.substr(E.content_text, 1, 4000)
-    signals = _field(triage, "signals")
-    pattern = veranda_mail_pattern()
-    common = {"source": E.source, "account": E.account, "project": E.project, "status": E.triage_status,
-              "importance": case((zero, 0)), "needs_action": _field(triage, "needs_action"), "decision": decision,
-              "sender_id": case((and_(telegram, owner), _field(meta, "sender_id"))),
-              **{key: case((telegram, _field(meta, key))) for key in ("chat_id", "sender_username", "chat_username")},
-              **{key: _field(meta, key) for key in ("role", "private", "direction", "author_role", "from_me", "history",
-                                            "channel_kind", "channel_name")}}
-    plain = {**common, "signals": case((zero, signals)), "chat_title": case((telegram, _field(meta, "chat_title")))}
-    if pattern != "a^":
-        plain |= {key: case((and_(E.source == "gmail", func.lower(meta[key].as_string()).regexp_match(pattern)),
-                             _field(meta, key))) for key in VERANDA_MAIL_FIELDS}
-    whole = {**common, "signals": signals, "content": text,
-             **{key: _field(meta, key) for key in (*STEP_HINTS, *VERANDA_MAIL_FIELDS)}}
-    # Текст отдельно: приклеивать к нему короткие поля дороже, чем проверить дважды.
-    hints: Any = literal("", String)
-    for value in (*(meta[key].as_string() for key in STEP_HINTS), triage["signals"].as_string()):
-        hints = hints + " " + func.coalesce(value, "")
-    step = or_(text.regexp_match(_MAYBE_STEP), hints.regexp_match(_MAYBE_STEP))
-    return case((step, _pack(dialect, whole)), else_=_pack(dialect, plain))
-
-
-async def day_groups(since: datetime, sources: tuple[str, ...]) -> list[Row]:
-    """События с `since`, сложенные по `_day_facts`: строка как у `events`, `n` — сколько их, `at` — последнее."""
-    receipt = receipt_join()
-    async with get_session() as s:
-        facts = _day_facts(s.bind.dialect.name, _field(receipt.body, "decision"))
-        rows = (select(facts.label("facts"), E.occurred_at).select_from(E).outerjoin(receipt.target, receipt.on)
-                .where(E.triage_status != HIDDEN_STATUS, E.source.in_(sources), E.occurred_at >= since)).subquery()
-        found = await s.execute(select(rows.c.facts, func.max(rows.c.occurred_at), func.count())
-                                .group_by(rows.c.facts))
-        return [{**facts, "meta": facts, "triage": facts, "at": at, "n": n,
-                 "receipt": {"decision": facts["decision"], "reason": ""} if facts["decision"] else None}
-                for facts, at, n in found]
 
 
 async def first_origin(ids: list[int]) -> tuple[str, datetime] | None:

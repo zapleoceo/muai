@@ -9,8 +9,6 @@ import os
 import time
 import warnings
 from collections.abc import Awaitable, Callable
-from datetime import timedelta
-from functools import partial
 from typing import Any
 
 import pytest
@@ -91,15 +89,13 @@ async def _answers_match(monkeypatch, *variants: dict) -> None:
         assert after == before, variant
 
 
-async def test_day_groups_count_like_single_events(base, monkeypatch):
+async def test_day_without_text_gives_the_same_answer(base, monkeypatch):
     day = tricky_day(1000)
     ids = [row.id for row in day]
     async with get_session() as db:
         db.add_all([*day, ProjectMembershipRow(project="itstep", kind="chat", key="22", source="test")])
     await _answers_match(monkeypatch, {}, {"project": "veranda"}, {"area": "work"}, {"area": "personal"})
     sources = CHANNELS + SYSTEM
-    groups = await repo.day_groups(utc_naive_now() - timedelta(days=1), sources)
-    assert sum(group["n"] for group in groups) == sum(row.triage_status != "hidden" for row in day)
     # База отсеивает, решает work(): на каждой строке он обязан ответить так же, как по полному тексту.
     full, short = [{row["id"]: (visible(row), work(row, {"22"})) for row in await repo.events(ids=ids, sources=sources, text=text)}
                    for text in (True, False)]
@@ -109,14 +105,14 @@ async def test_day_groups_count_like_single_events(base, monkeypatch):
     await _answers_match(monkeypatch, {}, {"decision": "undecided"})
 
 
-async def _measure(call: Callable[[], Awaitable[Any]]) -> tuple[int, Any]:
-    """Лучшее из пяти время в миллисекундах и последний ответ."""
+async def _best(call: Callable[[], Awaitable[Any]]) -> int:
+    """Лучшее из пяти время в миллисекундах."""
     times = []
     for _ in range(5):
         started = time.perf_counter()
-        result = await call()
+        await call()
         times.append(time.perf_counter() - started)
-    return round(min(times) * 1000), result
+    return round(min(times) * 1000)
 
 
 async def test_twenty_thousand_events(base, monkeypatch):
@@ -129,22 +125,8 @@ async def test_twenty_thousand_events(base, monkeypatch):
             await db.execute(text(f"ANALYZE {table}"))
     await _answers_match(monkeypatch, {}, {"decision": "open"})
 
-    since, sources = now - timedelta(days=1), CHANNELS + SYSTEM
-    groups_of = repo.day_groups
-
-    async def slim(since, sources):
-        return [{**row, "n": 1} for row in await repo.events(since=since, sources=sources, text=False)]
-
-    async def full(since, sources):
-        return [{**row, "n": 1} for row in await repo.events(since=since, sources=sources)]
-
-    found = {}
-    for name, day in (("full", full), ("slim", slim), ("groups", groups_of)):
-        monkeypatch.setattr(repo, "day_groups", day)
-        ms, rows = await _measure(partial(repo.day_groups, since, sources))
-        page, _ = await _measure(lambda: feed.inbox("", "", "", ""))
-        found[name] = f"day {ms} ms, rows {len(rows)}, page {page} ms"
-        assert sum(row["n"] for row in rows) == EVENTS
+    after = await _best(lambda: feed.inbox("", "", "", ""))
     with previous_reads(monkeypatch):
-        page, _ = await _measure(lambda: feed.inbox("", "", "", ""))
-    warnings.warn(f"FEED before: page {page} ms; {found}", stacklevel=1)
+        before = await _best(lambda: feed.inbox("", "", "", ""))
+    warnings.warn(f"FEED page: before {before} ms, after {after} ms", stacklevel=1)
+    assert after < before

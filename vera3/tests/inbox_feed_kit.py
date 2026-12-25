@@ -22,15 +22,11 @@ def previous_reads(monkeypatch):
         kw.pop("text", None)
         return await events(**kw)
 
-    async def whole_day(since, sources):
-        return [{**row, "n": 1} for row in await events(since=since, sources=sources)]
-
     async def all_decisions(since=None):
         return await decisions()
 
     with monkeypatch.context() as patch:
         patch.setattr(repo, "events", full_events)
-        patch.setattr(repo, "day_groups", whole_day)
         patch.setattr(repo, "direct_decisions", all_decisions)
         patch.setattr(repo, "shared_refs", contextlib.nullcontext)
         yield
