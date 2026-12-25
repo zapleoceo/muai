@@ -198,7 +198,7 @@ async def test_rules_journal_empty_and_without_the_board(chromium, served, monke
 async def test_rules_journal_loads_older_hits(chromium, served, monkeypatch):
     await seed_hints()
     async with get_session() as db:
-        db.add_all([Hit(guard_key="money_and_secrets", mode="observe", room="main", task_id=f"old-{n}", actor=f"bot-{n}",
+        db.add_all([Hit(guard_key="money_and_secrets", mode="observe", room="main", task_id=f"old-{n}", actor=f"bot{chr(97 + n // 26)}{chr(97 + n % 26)}",
                         action="payment", would_block=True, data={"reason": "x"}, at=utc_naive_now()) for n in range(120)])
     page, screen, problems = await open_section(chromium, served, monkeypatch, "events", 1280)
     content = window(page, "office").locator(".content")
