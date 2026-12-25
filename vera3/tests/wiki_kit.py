@@ -7,7 +7,9 @@ from sqlalchemy import text
 from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow
 from vera_shared.db.models_graph import EntityRow, RelationshipRow
+from vera_shared.knowledge.entity_keys import entity_key
 from vera_shared.knowledge.events_view import event_key
+from vera_shared.knowledge.queue import digest
 
 NOW = datetime(2026, 12, 20, 9, 0)
 _TABLES = (
@@ -64,3 +66,21 @@ async def add_fact(topic: str, event: int, value: str, *, key: str, attribute: s
             " :status, :derived)"),
             {"id": f"{key}-{attribute}", "k": ident, "rev": revision, "topic": topic, "attribute": attribute,
              "value": value, "unit": unit, "status": status, "derived": derived})
+
+
+def fact_id(entity: int, event: str) -> str:
+    """Тот же номер, что считает `knowledge.facts.Fact`."""
+    return digest(entity_key(entity), "срок", "vera_chat", "me", event)[:20]
+
+
+async def add_facts(*facts: tuple[int, str, str]) -> None:
+    """Факты с настоящими номерами: (карточка, событие, derived_from)."""
+    await knowledge_tables()
+    async with get_session() as s:
+        for entity, event, derived in facts:
+            key = event_key("vera_chat", "me", event)
+            await s.execute(text("INSERT OR IGNORE INTO knowledge_events VALUES"
+                                 " (:k, 'vera_chat', 'me', :e, 1, 'r', 1, false)"), {"k": key, "e": event})
+            await s.execute(text("INSERT INTO knowledge_facts VALUES (:id, 1, true, :k, 'r', 1, :topic, 'срок', 'v',"
+                                 " NULL, 'x', 'proposed', :d)"),
+                            {"id": fact_id(entity, event), "k": key, "topic": entity_key(entity), "d": derived})
