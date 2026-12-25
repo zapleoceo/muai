@@ -1,9 +1,13 @@
 from __future__ import annotations
 
+import os
 import re
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
+import yaml
 from ci_shard import (
     PG_TEST_S,
     UNIT_TEST_S,
@@ -58,3 +62,23 @@ def test_every_browser_test_runs_in_ci_whatever_its_name():
     opens_a_page = re.compile(r"await (?:\w+\.)?(?:open_console|new_page|new_context)\(")
     assert {name for name, text in texts.items() if name.endswith("_browser.py") or opens_a_page.search(text)} <= chosen
     assert "test_board_filter_recovery.py" in chosen
+
+
+def test_every_folder_gets_test_secrets_but_no_database():
+    names = ("TOKEN_SECRET", "INTERNAL_SECRET", "DATABASE_URL")
+    env = {name: value for name, value in os.environ.items() if name not in names}
+    code = f"import os, conftest; print([name for name in {names} if name in os.environ])"
+    found = subprocess.check_output([sys.executable, "-c", code], cwd=Path(__file__).parents[1], env=env, text=True)
+    assert found.strip() == "['TOKEN_SECRET', 'INTERNAL_SECRET']"
+
+
+def test_the_groups_start_after_their_tests_are_collected_on_the_same_packages():
+    jobs = yaml.safe_load(
+        (Path(__file__).parents[3] / ".github/workflows/deploy.yml").read_text(encoding="utf-8"))["jobs"]
+    sets = {row["packages"].removesuffix("-packages"): row["tests"]
+            for row in jobs["collect"]["strategy"]["matrix"]["include"]}
+    for group, packages in (("test-shard", "test"), ("console-e2e", "e2e")):
+        runs = [step.get("run", "") for step in jobs[group]["steps"]]
+        assert "collect" in jobs[group]["needs"]
+        assert any(f"ci_install.sh {packages}" in run for run in runs)
+        assert any(f"pytest {sets[packages]} " in run for run in runs)

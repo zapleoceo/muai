@@ -22,9 +22,7 @@ for _src in [_VERA3 / "shared", *sorted(_VERA3.glob("services/*/src"))]:
     if _src.is_dir() and str(_src) not in sys.path:
         sys.path.insert(0, str(_src))
 
-os.environ.setdefault("INTERNAL_SECRET", "test-internal-secret")
 os.environ.setdefault("DATABASE_URL", "sqlite+aiosqlite:///:memory:")
-os.environ.setdefault("TOKEN_SECRET", "0" * 44)
 os.environ.setdefault("TELEGRAM_BOT_TOKEN", "1:test")
 os.environ.setdefault("OWNER_TELEGRAM_ID", "169510539")
 # фоновая доставка MCP Events в тестах выключена: они вызывают deliver_due сами
