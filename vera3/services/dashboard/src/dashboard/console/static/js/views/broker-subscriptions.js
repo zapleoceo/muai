@@ -1,4 +1,5 @@
 import { api, box, button, empty, errorPanel, h, input, label, select, stamp, sub, tool } from "../kit.js";
+import { LONG_MS } from "../api.js";
 import { accountModels } from "./broker-account-models.js";
 
 const base = "studio/broker/";
@@ -72,21 +73,33 @@ function billingNotice(account) {
 
 function accountDetails(slot, accounts, refresh) {
   let account = accounts[0], sequence = 0, timer, polling = false, stopped = false;
+  let shown, note;               // нарисованный ответ и строка под ним о сбое
   const visible = () => !stopped && slot.isConnected && !!slot.getClientRects().length;
   const loginPath = () => base + "subscriptions/" + encodeURIComponent(account.provider) + "/" +
     encodeURIComponent(account.account_id) + "/login";
-  const readStatus = () => read(() => api(loginPath()));
+  const readStatus = () => read(() => api(loginPath()), true);
 
-  async function read(action) {
+  async function read(action, quiet) {
     const current = ++sequence;
     clearTimeout(timer);
     timer = null;
     try {
       const panel = await action();
-      if (current === sequence && !stopped) paint(panel ?? {});
+      if (current !== sequence || stopped) return;
+      // тот же ответ не перерисовываем: иначе теряются фокус и выделенный код
+      if (JSON.stringify([account, panel ?? {}]) !== shown) return paint(panel ?? {});
+      note.hidden = true;
     } catch (err) {
-      if (current === sequence && !stopped) view(errorPanel(err, readStatus));
+      if (current !== sequence || stopped) return;
+      if (!shown) return view(errorPanel(err, readStatus));
+      note.textContent = quiet && polling ? "Нет связи. Проверяем дальше." : err.message;
+      note.hidden = false;
     }
+    pollLater();
+  }
+
+  function pollLater() {
+    if (polling) timer = setTimeout(() => { timer = null; if (visible()) void readStatus(); }, 3000);
   }
 
   function view(content) {
@@ -96,6 +109,7 @@ function accountDetails(slot, accounts, refresh) {
     if (profiles) profiles.onchange = () => {
       account = accounts.find(item => item.account_id === profiles.value);
       polling = false;
+      shown = null;
       view(sub("Проверяем вход…"));
       void readStatus();
     };
@@ -131,6 +145,8 @@ function accountDetails(slot, accounts, refresh) {
         send.disabled = false;
       }
     };
+    shown = JSON.stringify([account, panel]);
+    note = h("p", { class: "muted", role: "status", hidden: true });
     view(box("stack",
       h("p", { role: "status" }, loginText(account, panel)),
       link,
@@ -145,15 +161,17 @@ function accountDetails(slot, accounts, refresh) {
         !panel.active && button(account.state === "ok" ? "Войти заново" : "Войти",
           () => read(() => api(loginPath(), {})), "primary", "exec"),
         !panel.active && account.can_sign_out && button("Выйти", () => read(async () => {
-          await api(base + "subscriptions/opencode-sub/" + encodeURIComponent(account.account_id) + "/logout", {});
+          note.textContent = "Выходим…";
+          note.hidden = false;
+          await api(base + "subscriptions/opencode-sub/" + encodeURIComponent(account.account_id) + "/logout", {}, { ms: LONG_MS });
           await refresh();
           return api(loginPath());
         }), "plain"),
         panel.active && button("Отменить вход", () => read(() => api(sessionPath + "/cancel", {})), "plain"),
-        button("Обновить статус", readStatus, "plain", "refresh"))));
+        button("Обновить статус", readStatus, "plain", "refresh")), note));
     polling = panel.polling === true;
-    if (polling) timer = setTimeout(() => { timer = null; if (visible()) void readStatus(); }, 3000);
-    else if (panel.state === "done" && account.state !== "ok") refresh();
+    pollLater();
+    if (!polling && panel.state === "done" && account.state !== "ok") refresh();
   }
 
   view(sub("Проверяем вход…"));
