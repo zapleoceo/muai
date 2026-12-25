@@ -3,8 +3,9 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 from hashlib import sha256
+from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import Select, and_, func, or_, select, union_all
 from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskEventRow as Event
@@ -22,27 +23,39 @@ from vera_shared.timeutil import utc_naive_now
 from vera_shared.voice_help.attest_state import attestation_for
 
 from dashboard import pm_waiting
-from dashboard.console.areas import PERSONAL, area_of, load_rules
+from dashboard.console.areas import PERSONAL, AreaRules, area_of, load_rules
 from dashboard.console.inbox import coordinator
 from dashboard.pm_recovery import recover
 
 _GRACE = timedelta(minutes=1)
 _CONTROL = timedelta(minutes=15)
 _RESET = ("claimed", "unblocked", "resumed")
+_FOLLOWED = ("blocked_dispatch", "pm_followup")
+
+
+def _history(room: str, keys: list[str]) -> Select[Any]:
+    """Three events decide an episode: the last restart, the first block after it and the last follow-up."""
+    ours = (Event.room == room, Event.task_id.in_(keys))
+    restarts = select(Event.task_id, func.max(Event.id).label("last")).where(
+        *ours, Event.kind.in_(_RESET)).group_by(Event.task_id).subquery()
+    followed = select(func.max(Event.id)).where(
+        *ours, Event.kind == "watchdog_action", Event.data["action"].as_string().in_(_FOLLOWED)).group_by(Event.task_id)
+    blocks = select(func.min(Event.id)).outerjoin(restarts, restarts.c.task_id == Event.task_id).where(
+        *ours, Event.id > func.coalesce(restarts.c.last, 0),
+        or_(Event.kind == "blocked", and_(Event.kind == "released", Event.data["status"].as_string() == "blocked")),
+    ).group_by(Event.task_id)
+    return select(Event.task_id, Event.kind, Event.id, Event.at, Event.data).where(
+        Event.id.in_(union_all(select(restarts.c.last), followed, blocks))).order_by(Event.id)
 
 
 async def _episodes(db: AsyncSession, rows: list[Task]) -> dict[str, tuple[int, datetime]]:
     """Ignore heartbeats, repeated blocked and release-to-blocked in one episode."""
     episodes = {r.task_id: (0, r.updated_at) for r in rows}
-    events = await db.execute(select(Event.task_id, Event.kind, Event.id, Event.at, Event.data)
-                              .where(Event.room == rows[0].room, Event.task_id.in_(episodes),
-                                     Event.kind.in_((*_RESET, "blocked", "released", "watchdog_action")))
-                              .order_by(Event.id))
-    for key, kind, ident, at, data in events:
+    for key, kind, ident, at, data in await db.execute(_history(rows[0].room, list(episodes))):
         if kind in _RESET:
             episodes[key] = (0, at)
         elif kind == "watchdog_action":
-            if (data or {}).get("action") in ("blocked_dispatch", "pm_followup"):
+            if (data or {}).get("action") in _FOLLOWED:
                 episodes.pop(key, None)
         elif key in episodes and not episodes[key][0] and (
             kind == "blocked" or (data or {}).get("status") == "blocked"
@@ -59,10 +72,10 @@ def _eligible(row: Task, now: datetime) -> bool:
             and (row.waiting_until is None or row.waiting_until <= now))
 
 
-async def _send(room: str, key: str, now: datetime) -> bool:
+async def _send(room: str, key: str, now: datetime, rules: AreaRules | None = None) -> bool:
     async with get_session() as db:
         row = await db.get(Task, (room, key), with_for_update=True)
-        if not row or not _eligible(row, now) or area_of(row, load_rules()) != PERSONAL:
+        if not row or not _eligible(row, now) or area_of(row, rules or load_rules()) != PERSONAL:
             return False
         episode = (await _episodes(db, [row])).get(key)
         if not episode or episode[1] > now - _GRACE:
@@ -121,14 +134,14 @@ async def dispatch_blocked(now: datetime | None = None) -> list[str]:
                 if _eligible(r, now) and area_of(r, rules) == PERSONAL]
         if not rows:
             return []
-        episodes = await _episodes(db, rows)
         attention = await attention_map(db, rows, now)
-    due = sorted((at, key) for key, (_, at) in episodes.items()
-                 if at <= now - _GRACE and attention[room, key].state == "blocked")
+        rows = [r for r in rows if attention[room, r.task_id].state == "blocked"]
+        episodes = await _episodes(db, rows) if rows else {}
+    due = sorted((at, key) for key, (_, at) in episodes.items() if at <= now - _GRACE)
     sent = []
     due.sort(key=lambda item: now - item[0] >= 2 * _GRACE)
     for at, key in due:
-        if await _send(room, key, now):
+        if await _send(room, key, now, rules):
             sent.append(key)
             if now - at >= 2 * _GRACE:
                 break

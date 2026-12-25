@@ -19,7 +19,7 @@ function keepDrafts(root, page) {
     const actions = field.closest("[data-key=actions]");
     if (!question && !actions) continue;
     const fresh = page.querySelector("[data-key=actions]");
-    if (question ? questions.has(question.dataset.key) : actions.dataset.local === fresh?.dataset.local) {
+    if (question ? questions.has(question.dataset.key) : actions.dataset.actions === fresh?.dataset.actions) {
       if (field.readOnly) {
         field.readOnly = false;
         field.form.querySelector("button").disabled = false;

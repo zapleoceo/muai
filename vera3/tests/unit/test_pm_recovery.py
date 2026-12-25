@@ -97,8 +97,15 @@ async def test_review_followup_then_dispatch_no_reissue(sqlite_db, stage):
         notices = list(await db.scalars(select(RoomMessageRow).order_by(RoomMessageRow.id)))
         assert len(notices) == 2 and notices[-1].body.startswith(DISPATCHER)
         assert "a"*40 not in notices[0].body
-    assert not (await watchdog.run_once(start + 180 * MIN))["actions"]
+    actions = (await watchdog.run_once(start + 180 * MIN))["actions"]
     row = await get("work")
+    if stage == "qa_rejected":  # the review is over, so a lost executor frees the card as usual
+        assert ("main", "work", "lease_expired") in actions
+        async with get_session() as db:
+            row.status, row.auto_pickup, row.lease_holder = "open", True, None
+            assert await task_queue._still_eligible(db, row, start + 180 * MIN, "dot")
+        return
+    assert not actions
     assert row.status == "in_progress" and row.lease_holder == "claude" and row.fencing_token == 1
     async with get_session() as db:
         row.status, row.auto_pickup, row.lease_holder = "open", True, None

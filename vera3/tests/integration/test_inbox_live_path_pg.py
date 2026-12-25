@@ -26,7 +26,7 @@ from server_dispatcher.queue_client import QueueResult
 from sqlalchemy.engine import make_url
 from vera_shared.db.engine import close_engine, get_session, init_engine
 from vera_shared.inbox import repo as items
-from vera_shared.inbox.alarm import claim_alarm
+from vera_shared.inbox.alarm import mail_alarm
 from vera_shared.inbox.parity import mismatches
 from vera_shared.ingest import insert_events
 from vera_shared.room import qa
@@ -208,6 +208,7 @@ async def test_a_threat_becomes_a_card_and_one_alarm_to_the_owner(conn):
     card = await conn.fetchrow("SELECT status, project, priority FROM room_tasks WHERE room=$1 AND task_id=$2",
                                ROOM, key)
     assert (card["status"], card["project"], card["priority"]) == ("open", handover.PRIVATE, 1)
-    alarm = await claim_alarm(utc_naive_now())
-    assert alarm is not None and (alarm.event_id, alarm.task_id) == (ident, key)
-    assert await claim_alarm(utc_naive_now()) is None
+    seen = []
+    assert await mail_alarm(utc_naive_now(), lambda alarm: seen.append(alarm) or ("тревога", "тревога"))
+    assert [(alarm.event_id, alarm.task_id) for alarm in seen] == [(ident, key)]
+    assert not await mail_alarm(utc_naive_now(), lambda alarm: ("тревога", "тревога"))

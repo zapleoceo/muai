@@ -27,6 +27,7 @@ from vera_shared.db.duet_grants import family_may_send
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_duet_pending import DuetPendingSend
 from vera_shared.timeutil import utc_naive_now
+from vera_shared.voice_help.send_policy import CLAIM_TIMEOUT, MAX_RESULT_AGE
 
 TTL = timedelta(minutes=10)
 # A coordinator checks on his next round, not on a phone: the wait is longer than the owner's.
@@ -62,6 +63,7 @@ class Pending:
     notice_message_id: int | None
     message_id: int | None
     created_at: datetime | None = None
+    decided_at: datetime | None = None
 
 
 def _key() -> str:
@@ -83,7 +85,7 @@ def _open(stored: str | None) -> str | None:
 def _snapshot(row: DuetPendingSend) -> Pending:
     return Pending(row.id, row.client_id, row.grant_family, row.chat_id, row.chat_title,
                    row.reply_to, _open(row.text), row.payload_hash, row.status, row.expires_at,
-                   row.notice_message_id, row.message_id, row.created_at)
+                   row.notice_message_id, row.message_id, row.created_at, row.decided_at)
 
 
 def payload_hash(chat_id: int, reply_to: int | None, text: str) -> str:
@@ -191,6 +193,24 @@ async def untake_preview(item: Pending) -> bool:
     notice = DuetPendingSend.notice_message_id
     mine = notice < SHOWN_AGAIN if item.notice_message_id is None else notice == SHOWN_AGAIN
     return await _mark(item, mine, item.notice_message_id)
+
+
+async def stuck(status: str, now: datetime) -> list[Pending]:
+    """Messages to the owner that a stopped bot had taken and never settled, at most a day old."""
+    taken = DuetPendingSend.decided_at
+    async with get_session() as db:
+        rows = await db.scalars(select(DuetPendingSend).where(
+            DuetPendingSend.status == status, taken <= now - CLAIM_TIMEOUT, taken > now - MAX_RESULT_AGE))
+        return [_snapshot(row) for row in rows]
+
+
+async def requeue(item: Pending, status: str) -> bool:
+    """Back to the queue, once: the mark makes the next attempt a repeat."""
+    async with get_session() as db:
+        done = await db.execute(update(DuetPendingSend).where(
+            DuetPendingSend.id == item.id, DuetPendingSend.status == item.status,
+            DuetPendingSend.notice_message_id.is_(None)).values(status=status, notice_message_id=SHOWN_AGAIN))
+        return done.rowcount == 1
 
 
 def _claimed_at(at: datetime) -> int:

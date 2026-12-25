@@ -282,3 +282,24 @@ async def test_refused_preview_waits_and_is_shown_later(monkeypatch, sqlite_db):
         duet_approval._refused[pending_id] = (1, utc_naive_now())
         await duet_approval.sync(bot, OWNER)
         assert len(bot.sent) == 1 and pending_id not in duet_approval._refused
+
+
+async def test_preview_made_at_night_is_shown_at_once(monkeypatch, sqlite_db, owner_night):
+    bot = BotDouble()
+    async with in_process_apps(monkeypatch) as apps:
+        pending_id = await prepared(apps, bearer((await connect(apps.public, apps.client_id))["access_token"]))
+        await duet_approval.sync(bot, OWNER)
+        await duet_approval.sync(bot, OWNER)
+        assert len(bot.sent) == 1
+        assert (await duet_pending.get(pending_id)).expires_at == owner_night + duet_pending.TTL
+
+
+async def test_failed_step_does_not_stop_the_others(monkeypatch, sqlite_db):
+    async def broken(_bot, _owner):
+        raise RuntimeError("synthetic")
+
+    monkeypatch.setattr(duet_approval, "_strike_expired", broken)
+    async with in_process_apps(monkeypatch) as apps:
+        bot = BotDouble()
+        await _prepared_and_shown(apps, bot)
+        assert len(bot.sent) == 1

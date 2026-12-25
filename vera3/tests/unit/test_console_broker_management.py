@@ -6,8 +6,9 @@ import secrets
 
 import httpx
 import pytest
+from broker_kit import upstream
 from console_kit import client, console_app
-from dashboard.console import broker_management as management
+from dashboard.console import broker_api
 
 pytestmark = pytest.mark.asyncio
 LIST = "/console/api/studio/broker/projects"
@@ -43,14 +44,10 @@ async def test_limits_require_owner_and_config(sqlite_db, monkeypatch):
 
 
 async def test_management_proxy_filters_both_directions(sqlite_db, monkeypatch):
-    key = secrets.token_hex(32)
-    monkeypatch.setenv("BROKER_MANAGEMENT_KEY", key)
-    monkeypatch.setenv("BROKER_URL", "https://aib.zapleo.com/")
-    monkeypatch.setenv("BROKER_PROJECT_KEY", "separate")
     seen = []
     reply = httpx.Response(200, json=[{**PROJECT, "unexpected": "private"}])
 
-    def upstream(request):
+    def broker(request):
         assert request.headers["x-console-key"] == key
         assert not {"cookie", "authorization", "x-admin-key", "x-project-key"} & request.headers.keys()
         assert request.url.host == "aib.zapleo.com" and request.url.scheme == "https"
@@ -59,15 +56,9 @@ async def test_management_proxy_filters_both_directions(sqlite_db, monkeypatch):
             raise httpx.ReadTimeout("private")
         return reply
 
-    original = management._client
+    key = upstream(monkeypatch, broker)
+    monkeypatch.setenv("BROKER_URL", "https://aib.zapleo.com/")
     async with client(console_app()) as owner:
-        def fake_client():
-            configured = original()
-            assert not configured.follow_redirects and not configured.trust_env
-            return httpx.AsyncClient(base_url=configured.base_url, headers=configured.headers,
-                                     transport=httpx.MockTransport(upstream))
-
-        monkeypatch.setattr(management, "_client", fake_client)
         res = await owner.get(LIST)
         assert res.json() == [PROJECT] and res.headers["cache-control"] == "no-store"
         assert key not in res.text
@@ -77,12 +68,17 @@ async def test_management_proxy_filters_both_directions(sqlite_db, monkeypatch):
         assert saved.json() == {**PROJECT, **BODY}
         assert seen[-1].method == "PATCH" and seen[-1].url.path == "/management/projects/1/limits"
         assert json.loads(seen[-1].content) == BODY
-        for status in (401, 403, 404, 409, 422, 500, 302):
+        pool = broker_api._held[2]
+        assert not pool.follow_redirects and not pool.trust_env
+        for status in (401, 403, 404, 409, 422, 429, 500, 302, 204):
             reply = httpx.Response(status, text="private", headers={"Location": "https://other.invalid"})
             res = await owner.post(EDIT, json=BODY)
-            assert res.status_code == (status if status in {403, 404, 409, 422} else 503)
+            # one table for every Broker section: 401, redirects, 5xx and an empty 204 are 503
+            assert res.status_code == (status if status in {403, 404, 409, 422, 429} else 503)
             assert "private" not in res.text
-            assert (await owner.get(LIST)).status_code == 503
+            listed = await owner.get(LIST)
+            assert listed.status_code == (status if status in {403, 404, 409, 422, 429} else 503)
+            assert "private" not in listed.text
         for invalid in (httpx.Response(200, json={**PROJECT, "id": 2}), httpx.Response(200, json={}), None):
             reply = invalid
             assert (await owner.post(EDIT, json=BODY)).status_code == 503

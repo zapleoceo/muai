@@ -3,10 +3,14 @@ from __future__ import annotations
 
 import logging
 from datetime import timedelta
+from functools import partial
+from hashlib import sha256
 
-from aiogram import Bot
 from vera_shared.db import react_feed, react_log
+from vera_shared.db.models import EventRow
 from vera_shared.db.react_rules import Rule
+from vera_shared.owner_mail.box import Letter, posted
+from vera_shared.owner_mail.policy import Topic, digest_time
 from vera_shared.telegram_react import settings, urgent
 from vera_shared.telegram_react.match import Incoming, incoming_from_event
 from vera_shared.timeutil import utc_naive_now
@@ -47,18 +51,23 @@ def urgent_html(item: Incoming, answer: str | None) -> str:
                 note="Собеседнику ничего не отправлено.")
 
 
-async def notify(bot: Bot, owner_id: int, item: Incoming, rule: Rule, *, answer: str | None = None) -> str:
-    """One message to the owner, within the hourly limit; over it, one note per hour."""
-    since = utc_naive_now() - timedelta(hours=1)
-    if await react_log.count_since("notify", since, (NOTIFIED,)) >= settings.notify_per_hour():
-        if await react_feed.outcomes_since(RATE_LIMITED, since) == 0:
-            await bot.send_message(owner_id, LIMIT_NOTE)
-        return RATE_LIMITED
+async def notify(item: Incoming, rule: Rule, *, answer: str | None = None) -> tuple[str, list[Letter]]:
+    """Outcome and letters: one per message within the hourly limit; over it, one note per hour.
+
+    An urgent private message has no limit, only the same words from the same chat come once a clock hour."""
+    now = utc_naive_now()
     if rule.instructions == settings.URGENT_PRIVATE:
-        await bot.send_message(owner_id, urgent_html(item, answer), disable_web_page_preview=True)
-    else:
-        await bot.send_message(owner_id, notice_html(item, rule))
-    return NOTIFIED
+        # The notice does not quote the message, so the words are compared, not the notices.
+        words = " ".join(f"{item.text} {answer or ''}".casefold().split())
+        key = f"react-urgent:{item.chat_id}:{sha256(words.encode()).hexdigest()[:16]}:{now:%Y-%m-%dT%H}"
+        return (react_feed.GROUPED, []) if await posted(key) else (
+            NOTIFIED, [Letter(key, Topic.CLOSE_URGENT, urgent_html(item, answer))])
+    since = now - timedelta(hours=1)
+    if await react_log.count_since("notify", since, (NOTIFIED,)) >= settings.notify_per_hour():
+        silent = await react_feed.outcomes_since(RATE_LIMITED, since)
+        return RATE_LIMITED, [] if silent else [
+            Letter(f"react-limit:{now:%Y-%m-%dT%H}", Topic.INCOMING, LIMIT_NOTE)]
+    return NOTIFIED, [Letter(f"react:{item.event_id}", Topic.INCOMING, notice_html(item, rule))]
 
 
 def digest_html(rule: Rule, items: list[Incoming]) -> str:
@@ -76,10 +85,15 @@ def digest_html(rule: Rule, items: list[Incoming]) -> str:
                 [Quote("\n".join(lines)), *rest])
 
 
-async def send_due_digests(bot: Bot, owner_id: int, rules: list[Rule]) -> int:
-    """One summary per digest rule once its oldest waiting message is digest_minutes old."""
+async def post_due_digests(rules: list[Rule]) -> int:
+    """One summary per digest rule once its oldest waiting message is digest_minutes old.
+
+    A summary has its own schedule: what came at night makes one in the morning."""
+    now = utc_naive_now()
+    if not digest_time(now):
+        return 0
     by_id = {rule.id: rule for rule in rules if rule.action == "digest"}
-    sent = 0
+    posted = 0
     for rule_id, waiting in (await react_feed.queued_digests()).items():
         event_ids = [event_id for event_id, _ in waiting]
         rule = by_id.get(rule_id)
@@ -88,20 +102,16 @@ async def send_due_digests(bot: Bot, owner_id: int, rules: list[Rule]) -> int:
             await react_feed.close_digest(event_ids, react_feed.QUEUED, react_feed.DROPPED)
             continue
         minutes = max(rule.digest_minutes or 0, settings.MIN_DIGEST_MINUTES)
-        if waiting[0][1] > utc_naive_now() - timedelta(minutes=minutes):
-            continue
-        # Taken before sending: a second worker or a later pass finds nothing left to send.
-        taken = await react_feed.take_digest(event_ids)
-        events = await react_feed.events_by_ids(taken)
-        items = [item for item in map(incoming_from_event, events) if item is not None]
-        if not items:
+        if waiting[0][1] > now - timedelta(minutes=minutes):
             continue
         try:
-            await bot.send_message(owner_id, digest_html(rule, items))
-        except Exception:
-            # Telegram may have accepted it: a second summary is worse than a missing one.
-            log.exception("telegram react: digest for rule %s, delivery unknown", rule.id)
-            await react_feed.close_digest(taken, react_feed.DIGESTED, react_feed.UNKNOWN)
-            continue
-        sent += 1
-    return sent
+            posted += bool(await react_feed.take_digest(event_ids, partial(_digest_letter, rule)))
+        except Exception:  # nothing was taken, the next pass tries again
+            log.exception("telegram react: digest for rule %s failed", rule.id)
+    return posted
+
+
+def _digest_letter(rule: Rule, events: list[EventRow]) -> Letter | None:
+    items = [item for item in map(incoming_from_event, events) if item is not None]
+    return Letter(f"react-digest:{rule.id}:{items[0].event_id}", Topic.INCOMING,
+                  digest_html(rule, items)) if items else None

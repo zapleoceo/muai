@@ -47,7 +47,6 @@ from bot_telegram.office_receipts import (
     settle,
     settle_unclear,
 )
-from bot_telegram.office_waiting import awake
 
 log = logging.getLogger(__name__)
 CLOSED = ("done", "cancelled")
@@ -135,8 +134,6 @@ async def _claim() -> Delivery | None:
 async def _claim_reminder(db: AsyncSession, jira: list[int]) -> Delivery | None:
     """Self-pickup projects: one more message about a question that is open for a day."""
     now = utc_naive_now()
-    if not awake(now):
-        return None
     found = (await db.execute(
         select(Question, Task.title, Task.refs, Item)
         .join(Task, and_(Task.room == Question.room, Task.task_id == Question.task_id))

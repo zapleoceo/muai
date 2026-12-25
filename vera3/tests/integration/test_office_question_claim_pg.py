@@ -22,7 +22,8 @@ from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.room import questions, tasks
 
 URL = os.environ.get("TEST_DATABASE_URL")
-pytestmark = [pytest.mark.asyncio, pytest.mark.skipif(not URL, reason="requires local PostgreSQL test database")]
+pytestmark = [pytest.mark.asyncio,
+              pytest.mark.skipif(not URL, reason="requires local PostgreSQL test database")]
 GATE = 25122026
 SLOW: ContextVar[bool] = ContextVar("slow_bot", default=False)  # one value per task, as in two processes
 
@@ -51,7 +52,6 @@ async def _until_waiting() -> None:
 
 @pytest.mark.parametrize("state", ["new", "refused", "reminder"])
 async def test_a_bot_with_an_old_snapshot_sends_nothing(pg, monkeypatch, state):
-    monkeypatch.setattr(bot, "awake", lambda now: state == "reminder")
     lease = await tasks.claim(room="main", task_id="t", agent="claude", title="Отчёт", lease_seconds=600)
     asked = await questions.ask(room="main", task_id="t", agent="claude", fencing_token=lease["fencing_token"],
                                 question="Оплатить счёт за хостинг?")
@@ -63,7 +63,8 @@ async def test_a_bot_with_an_old_snapshot_sends_nothing(pg, monkeypatch, state):
             claim.body = {**claim.body, **({"retry_at": "2000-01-01"} if state == "refused" else {})}
             (await db.get(RoomTaskRow, ("main", "t"))).project = "muai"
             question = await db.get(bot.Question, asked["qid"])
-            question.asked_at = question.asked_at - bot.REMIND_AFTER - timedelta(minutes=1)
+            if state == "reminder":
+                question.asked_at = question.asked_at - bot.REMIND_AFTER - timedelta(minutes=1)
     query_width = 4 if state == "reminder" else 5  # the columns of the query to stop: a reminder, a claim
     execute = AsyncSession.execute
 

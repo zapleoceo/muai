@@ -3,8 +3,8 @@ from __future__ import annotations
 
 import httpx
 import pytest
+from broker_kit import upstream
 from console_kit import client, console_app
-from dashboard.console import broker_management
 
 pytestmark = pytest.mark.asyncio
 BASE = "/console/api/studio/broker"
@@ -20,10 +20,7 @@ async def test_broker_observability_requires_owner_and_keeps_upstream_paths_fixe
             return httpx.Response(200, text="reference\njob-4\n", headers={"content-type": "text/csv"})
         return httpx.Response(200, json={"items": []})
 
-    def upstream() -> httpx.AsyncClient:
-        return httpx.AsyncClient(base_url="https://aib.invalid", transport=httpx.MockTransport(broker))
-
-    monkeypatch.setattr(broker_management, "_client", upstream)
+    upstream(monkeypatch, broker)
     app = console_app()
     async with client(app, signed_in=False) as guest:
         assert (await guest.get(BASE + "/requests")).status_code == 401
@@ -32,7 +29,7 @@ async def test_broker_observability_requires_owner_and_keeps_upstream_paths_fixe
     async with client(app) as owner:
         overview = await owner.get(BASE + "/overview?period=7d&unexpected=1")
         assert overview.status_code == 200 and overview.headers["cache-control"] == "no-store"
-        assert str(seen.pop().url) == "https://aib.invalid/management/overview?period=7d"
+        assert str(seen.pop().url) == "https://aib.zapleo.com/management/overview?period=7d"
         filters = {"type": "job", "sort": "provider", "project_name": "Vera", "model_name": "Terra",
                    "provider_name": "codex", "latency_min": "100", "tokens_max": "300", "cost_max": "0.25"}
         listed = await owner.get(BASE + "/requests", params={**filters, "irrelevant": "ignored"})
@@ -53,11 +50,7 @@ async def test_broker_observability_requires_owner_and_keeps_upstream_paths_fixe
 
 
 async def test_broker_observability_reports_missing_feature_scope_without_upstream_detail(sqlite_db, monkeypatch):
-    def upstream() -> httpx.AsyncClient:
-        return httpx.AsyncClient(base_url="https://aib.invalid", transport=httpx.MockTransport(
-            lambda _: httpx.Response(403, json={"detail": "private upstream detail"})))
-
-    monkeypatch.setattr(broker_management, "_client", upstream)
+    upstream(monkeypatch, lambda _: httpx.Response(403, json={"detail": "private upstream detail"}))
     async with client(console_app()) as owner:
         result = await owner.get(BASE + "/requests")
     assert result.status_code == 403

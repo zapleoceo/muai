@@ -15,6 +15,8 @@ from vera_shared.db import react_log, react_rules
 from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow
 from vera_shared.db.models_mcp import McpAuditRow
+from vera_shared.owner_mail.box import Letter
+from vera_shared.owner_mail.policy import Topic
 from vera_shared.telegram_react.match import (
     incoming_from_event,
     marked_chat_id,
@@ -174,7 +176,7 @@ async def test_owner_is_told_when_a_rule_starts_or_rescopes_feeding_chats_to_a_m
     fed = await react_rules.set_rule(quiet.id, name="n", action="draft", allow_llm=True,
                                      chat_kinds=["private"])
     assert [r.id for r in await react_rules.llm_notices_due()] == [fed.id]
-    await react_rules.llm_notice_sent(fed.id)
+    await react_rules.llm_notice_posted(fed.id, Letter("react-llm:1", Topic.RULE_CHANGED, "text"))
     await react_rules.set_rule(fed.id, name="renamed", action="draft", allow_llm=True,
                                chat_kinds=["private"])
     assert await react_rules.llm_notices_due() == []

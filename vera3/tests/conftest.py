@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import os
+from datetime import UTC
 
 import pytest
 from ci_shard import assign, file_weights, load_timings, parse_shard
@@ -31,6 +32,17 @@ def _inbox_triage_mode(request: pytest.FixtureRequest, monkeypatch: pytest.Monke
     """Путь отката только по явной пометке. Тест может сам переключить режим поверх неё."""
     if request.node.get_closest_marker(LEGACY):
         monkeypatch.setenv("INBOX_TRIAGE", "legacy")
+
+
+@pytest.fixture(params=[2, 23])
+def owner_night(request, monkeypatch):
+    """02:00 и 23:00 у владельца для всех, кто пишет ему лично."""
+    from vera_shared.timeutil import owner_local, utc_naive_now
+    now = owner_local(utc_naive_now()).replace(hour=request.param, minute=0).astimezone(UTC).replace(tzinfo=None)
+    for module in ("vera_shared.db.duet_pending", "vera_shared.db.duet_own", "bot_telegram.duet_approval",
+                   "bot_telegram.own_messages", "bot_telegram.office_questions", "bot_telegram.react_notify"):
+        monkeypatch.setattr(f"{module}.utc_naive_now", lambda: now)
+    return now
 
 
 def _file_of(item: pytest.Item) -> str:

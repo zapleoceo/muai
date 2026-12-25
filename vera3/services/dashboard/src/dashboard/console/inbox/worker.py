@@ -38,6 +38,7 @@ from dashboard.console.inbox.project_sources import (
 )
 from dashboard.console.inbox.triage_mode import unified
 from dashboard.console.studio_team import state as st
+from dashboard.loops import pause
 
 log = logging.getLogger(__name__)
 BATCH = 20
@@ -189,7 +190,7 @@ async def _legacy() -> None:
         except Exception as exc:
             log.warning("inbox poll: %s", type(exc).__name__)
             delay = 60
-        await asyncio.sleep(delay)
+        await pause(delay)
 
 
 async def _watch() -> None:
@@ -204,7 +205,7 @@ async def _watch() -> None:
                 await mirror.compare()
         except Exception as exc:
             log.warning("inbox watch: %s", type(exc).__name__)
-        await asyncio.sleep(30)
+        await pause(30)
 
 
 async def loop() -> None:

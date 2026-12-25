@@ -74,6 +74,22 @@
 текстов ошибок или ключей. Это состояние доступа в Вере. Само по себе наличие
 активной строки в базе не подтверждает доставку сообщений.
 
+Запросы к таблицам лежат в `connectors_repo.py` (`catalog_summary`, `legacy_listener_stamp`)
+и принимают уже открытый сеанс. Сводка читает базу по очереди и в каждый момент держит не
+больше одного сеанса: Listener, ящики Gmail, Zalo OA и сохранённый сигнал WhatsApp своими
+короткими сеансами, источники каталога одним общим, у каждого свой SAVEPOINT.
+На все чтения базы один срок `DATABASE_DEADLINE` (10 с). Прочитанное до срока остаётся в ответе,
+остальное получает `unknown`. Если база не дала соединение (пул занят, сервер недоступен),
+следующие чтения не начинаются. Журнал (`report`) и признак отказа (`no_connection`) — в `connector_guard.py`.
+Приёмники WhatsApp и личного Zalo опрашиваются параллельно с этим чтением, вне сеанса, каждый
+со сроком `RECEIVER_DEADLINE` (3 с). Сбой или истёкший срок источника меняет только его строку
+на `unknown` и пишет в журнал `connector source failed source=… error=… status=…`: имя
+источника, тип ошибки и код ответа. Текст ошибки, адреса, путь сокета и ключи в журнал не
+попадают. Нечитаемый ответ приёмника (`whatsapp.summary`, `zalo_personal.rows`) и сбой таблицы
+в `zalo_service.zalo_summary` пишутся той же строкой. Так же
+`receiver_socket.ask` пишет `receiver call failed`, а `sniffer._call` —
+`sniffer call failed` с именем инструмента. Вид ответа, права и состояния прежние.
+
 | Сервис | Что можно проверить и сделать |
 |---|---|
 | Gmail | Увидеть число активных ящиков и частичный отказ. У каждого ящика виден полный адрес, «Только чтение» или «Может помечать прочитанными» и есть «Переподключить» для входа в этот же ящик (`gmailMailboxes`, [правила](sources.md#gmail-пометка-прочитанным)). «Добавить ящик» подключает новый. |
@@ -153,7 +169,7 @@
    uvicorn, nginx и Cloudflare. Страница `callback_page` (`console_callback_page`,
    `static/js/callback.js`) стирает фрагмент и отправляет код телом `POST`.
 4. `console_callback` (тело `CodeBody`) требует ту же страницу (same-origin), тот же nonce и строгий
-   формат и время claims (`code_matches`; мусор — 4xx), затем **гасит код**:
+   формат и время claims (`code_login`; мусор — 4xx), затем **гасит код**:
    `redeem` вставляет sha256 кода в `console_sso_redemptions` (миграция 072,
    `ConsoleSsoRedemptionRow`). Первичный ключ пропускает только первое предъявление,
    в том числе из параллельных запросов и после перезапуска. Нет таблицы — 503, входа нет.
@@ -162,9 +178,8 @@
 Сессия пульта отдельная от дашбордовой: `HttpOnly`, `Secure`, `SameSite=Lax`; бездействие
 24 ч, всего не дольше 7 дней (`session_times`), перевыпуск раз в час (`require_console`).
 В подписанной куке — свой `sid` у каждого входа (`secrets.token_hex(16)`); перевыпуск его
-сохраняет. Действующая сессия — `active_session`: подпись и сроки плюс `sid` не в
-`console_revoked_sessions` (миграция `081_console_revoked_sessions.sql`, модель
-`ConsoleRevokedSessionRow`, SQL — `session_repo`: `is_revoked`, `revoke`). Её проверяют
+сохраняет. Действующая сессия — `active_session`: подпись и сроки плюс вход не закрыт
+([security.md](security.md), «Выход закрывает вход на сервере»; таблица `closed_sessions`, SQL — `closed_sessions_repo`). Её проверяют
 главная страница (отозванный вход видит страницу входа, а не оболочку, иначе API отвечал бы
 401 и страница перезагружалась бы по кругу), все `/console/api` (`require_console`) и поток
 на каждом цикле. Куки без `sid` (выданные до 081) **не принимаются**: после выката все
@@ -175,15 +190,15 @@
 5 минут. Адрес берётся из `CF-Connecting-IP`: соединение приходит от Cloudflare. Нет заголовка или в нём
 адрес самого Cloudflare (`CLOUDFLARE`, тот же список, что в `vera3-mcp-zones.conf`): записи нет (`pair_id`). Сбой записи
 Пульту не мешает. Читает `last_seen` диспетчер входящих, чтобы узнать вход владельца ([server-dispatcher.md](server-dispatcher.md)).
-Если таблица отзывов недоступна (`SessionCheckUnavailable`), данных нет: `/console/api` и
-поток отвечают 503, главная — страница «Проверка входа сейчас недоступна» (503), открытый
-поток закрывается.
-`console_logout` — только со страницы пульта: `session.revoke` пишет `sid` этого входа
-(`INSERT … ON CONFLICT DO NOTHING` — повторный и параллельный выход безопасны; записи
-старше 7 дней при этом удаляются) и удаляет куку. Не удалось записать отзыв — куку всё равно
-удаляет, но отвечает 503 «выход не записан», а не ложным успехом. Отзыв переживает
+Если база недоступна, уже проверенный вход продолжает работать, а незнакомый процессу
+(`SessionCheckUnavailable`) получает 503: `/console/api`, поток и страница «Проверка входа сейчас
+недоступна».
+`console_logout` — только со страницы пульта: `session.revoke` закрывает этот вход (повторный и
+параллельный выход безопасны) и удаляет куку. Не удалось записать закрытие — куку всё равно
+удаляет, но отвечает 503 «выход не записан», а не ложным успехом. Закрытие переживает
 перезапуск, копия куки после выхода получает 401, другой вход (другое устройство) не
-задет. Выход из пульта не разлогинивает дашборд.
+задет. Выход из пульта не разлогинивает дашборд; «Выйти везде» (`console_logout_all`) закрывает оба
+на всех устройствах.
 Подпись — `sign` / `read_signed` на `TOKEN_SECRET`; `is_owner_session` проверяет cookie
 дашборда. Базовые адреса: `console_base_url` (`CONSOLE_BASE_URL`),
 `dashboard_base_url` (`DASHBOARD_BASE_URL`).
@@ -191,7 +206,7 @@
 ### Вход прямо на my.zapleo.com (`CONSOLE_LOGIN_HOSTS`)
 
 Код: `console/direct_login.py` (`login_hosts`, `is_direct_host`, `widget_page`, ручки
-`console_tg_login`, `console_dashboard_login`; на дашборде `dashboard_sso`, `dashboard_code_ok`). Пока
+`console_tg_login`, `console_dashboard_login`; на дашборде `dashboard_sso`, `dashboard_code_login`). Пока
 `CONSOLE_LOGIN_HOSTS` пуст, работает вход через дашборд (выше). Со значением `my.zapleo.com`:
 
 - `/login` на этом хосте (`/console/login`) отдаёт страницу с виджетом бота
@@ -280,7 +295,7 @@ AIbroker (маршрут `/management/usage` со скоупом `usage:read`); 
 | `GET /console/api/overview` | `Overview`: `HourFlow`, `Executor`, `ActiveTask`, `SlaDay` | `get_overview` → `overview` |
 | `GET /console/api/tasks/{room}/{id}` | `TaskCard` (`EventView`, `QuestionView`, `AnswerView`, `Holder`) | `task_card` → `load_detail` |
 | `POST …/{id}/answer` | `AnswerBody` | `answer` |
-| `POST …/{id}/actions/{continue\|snooze\|pause\|resume\|wait_resolve\|cancel}` | `ReasonBody` | `task_action` |
+| `POST …/{id}/actions/{continue\|snooze\|pause\|resume\|wait_resolve\|cancel}` | `TaskActionBody`: владельцу причина по желанию, пустая пишется как `OWNER_DEFAULT_REASON` («решение владельца в Пульте»); агенту через MCP (`ACTOR`) пустая причина — 422, как прежде; если менять было нечего, ответ несёт `changed: false` и Пульт не пишет об успехе | `task_action` |
 | `GET /console/api/inbox/dispatcher-route` | `OfficeDispatcherRoute` с версией и шагами `RouteStep` | `get_dispatcher_route` → `office_dispatcher_route`, `dispatcher_runtime` и `queue_detail` |
 | `GET /console/api/sla?days=1..90` | `SlaView` | `sla_view` → `created_and_first_claim`, `summarize` |
 | `GET /console/api/guards` | `GuardsView`: `Guard`, `GuardChange`, `GuardHit` | порт `GuardStore.view` |
@@ -407,7 +422,7 @@ AIbroker (маршрут `/management/usage` со скоупом `usage:read`); 
 |---|---|
 | Задачи (`tasks.js`, `kanban.js`, `css/kanban.css`) | Канбан, см. ниже; кнопка «Новая задача» у доски |
 | Рабочий стол | Виджеты, лента, ответы на вопросы и график за сутки. Подробности в `console-desktop.md` |
-| Карточка задачи (`task.js`, `task-summary.js`) | Строка состояния, открытый вопрос с полем ответа, путь, что сделано и что дальше, время и люди (см. `console-inspector.md`), действия по статусу с подписанным полем причины, ход работы; служебное — в раскрытии |
+| Карточка задачи (`task.js`, `task-summary.js`) | Строка состояния, открытый вопрос с полем ответа, путь, что сделано и что дальше, время и люди (см. `console-inspector.md`), действия по статусу в одно нажатие (поле причины необязательно; «Отменить задачу» — с одним подтверждением, фокус на «Не отменять»; после паузы и снятия паузы — кнопка «Вернуть как было»), ход работы; служебное — в раскрытии |
 | Исполнители (`agent-directory.js`, `agent-record.js`, `executors.js`) | В правой панели карты агентов: поиск, регистрации, аренда, ответственные и график закрытий за неделю |
 | Скорость захвата (`sla.js`) | см. раздел ниже |
 | Коннекторы (`connections.js`: серверы MCP `hub-servers.js`, источники `connectors.js`; права `agent-access.js`), блок «Сайты и Cloudflare» (`sites.js`, `cloudflare.js`) | Подключения; посещаемость сайтов, см. «Сайты» ниже |
@@ -682,6 +697,8 @@ data: {"topic":"tasks","cursor":43}
   и перезагружаются на страницу входа. Потоки этого входа, до которых сообщение не дошло
   (другой браузер с копией куки), закрываются сервером на ближайшем цикле — `active_session`
   видит отзыв.
+- **Выйти везде** (там же) — `signOutEverywhere`: окно подтверждения, затем `POST /console/logout-all`. При сбое
+  окно остаётся и говорит, что входы не закрыты.
 - **Предел для оторванной вкладки.** Если вкладка недоступна (сон, обрыв сети) и сервер не
   видит отключения, поток всё равно живёт не дольше `MAX_STREAM_S` = 10 мин: затем сервер
   закрывает его, а браузер переподключается и проходит `require_console` заново.

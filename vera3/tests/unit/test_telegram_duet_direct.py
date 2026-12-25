@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import json
 
 import pytest
@@ -41,6 +40,15 @@ async def notices():
     async with get_session() as db:
         return (await db.scalars(select(DuetPendingSend).where(
             DuetPendingSend.status.like("direct_%")))).all()
+
+
+async def test_notice_about_a_direct_send_comes_at_any_hour_once(monkeypatch, sqlite_db, owner_night):
+    async with in_process_apps(monkeypatch) as apps:
+        await direct(apps, bearer((await connect(apps.public, apps.client_id, direct=True))["access_token"]))
+        bot = BotDouble()
+        await duet_approval.sync(bot, OWNER)
+        await duet_approval.sync(bot, OWNER)
+        assert len(bot.sent) == 1
 
 
 async def test_owner_checkbox_alone_grants_direct_sending(monkeypatch, sqlite_db):
@@ -263,8 +271,7 @@ async def test_owner_notice_is_retried_when_telegram_refused_it(monkeypatch, sql
             raise TelegramBadRequest(method=None, message="synthetic refusal")
 
         bot.send_message = refused
-        with pytest.raises(TelegramBadRequest):
-            await duet_approval.sync(bot, OWNER)
+        await duet_approval.sync(bot, OWNER)
         await duet_approval.sync(bot, OWNER)
         assert len(bot.sent) == 1
         stored, = await notices()
@@ -286,9 +293,7 @@ async def test_owner_notice_with_no_answer_is_unknown_and_never_resent(monkeypat
             raise lost
 
         bot.send_message = no_answer
-        with contextlib.suppress(TimeoutError):
-            await duet_approval.sync(bot, OWNER)
-        for _ in range(2):
+        for _ in range(3):
             await duet_approval.sync(bot, OWNER)
         assert len(attempts) == 1
         status = await invoke(apps, token, "send_status", pending_id=send_id)
