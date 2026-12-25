@@ -158,8 +158,10 @@ async def test_the_copy_brings_back_what_a_migration_spoiled(dsn, tmp_path):
         await db.execute(f'DROP DATABASE IF EXISTS "{restored}" WITH (FORCE)')
         await db.execute(f'CREATE DATABASE "{restored}"')
         tools = Path(PSQL or "psql").parent.as_posix()
-        script = ('set -eo pipefail; "$1/pg_restore" --exit-on-error -d "$2" < "$3"\n'
-                  '"$1/pg_dump" -a -t event_embeddings -d "$4" | "$1/psql" -X -q -v ON_ERROR_STOP=1 -d "$2" > /dev/null')
+        # На сервере программы и база одной версии. В CI программы новее и ставят настройку, которой нет в базе 16.
+        script = ('set -eo pipefail; load() { sed "/^SET transaction_timeout = 0;$/d" | "$1/psql" -X -q -v ON_ERROR_STOP=1 -d "$2" > /dev/null; }\n'
+                  '"$1/pg_restore" --exit-on-error -f - < "$3" | load "$1" "$2"\n'
+                  '"$1/pg_dump" -a -t event_embeddings -d "$4" | load "$1" "$2"')
         proc = await asyncio.create_subprocess_exec("bash", "-c", script, "x", tools, target, copy.as_posix(), dsn)
         assert await asyncio.wait_for(proc.wait(), timeout=60) == 0
         back = await asyncpg.connect(target)
