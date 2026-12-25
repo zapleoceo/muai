@@ -89,7 +89,8 @@ class Catchup:
         while True:
             for _ in range(int(SWEEP_S // MARK_S)):
                 await asyncio.sleep(MARK_S)
-                await self._mark(utc_naive_now())
+                # Not the current moment: a message lost since the last pass is not found yet.
+                await self._mark(self._read_from)
             # From the start of the last complete pass, however long it and the pauses took.
             await self._pass(self._read_from - OVERLAP, sweep=True)
             await self._lagging_pass()

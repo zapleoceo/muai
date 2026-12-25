@@ -358,3 +358,37 @@ async def test_failing_start_query_is_repeated(monkeypatch, pauses):
     began = job._read_from
     assert await job.prepare() == began - catchup.OVERLAP and pauses == [5, 10]
     assert await catchup_store.load_mark("primary") == began
+
+
+async def test_mark_does_not_run_ahead_of_the_last_reading(monkeypatch):
+    """Пропущенное внутри соединения ищет следующий проход, в том числе после перезапуска."""
+    began, marks = utc_naive_now(), []
+    clock = [began]
+    monkeypatch.setattr(catchup, "utc_naive_now", lambda: clock[0])
+    monkeypatch.setattr(catchup, "read_missed", AsyncMock(return_value=0))
+
+    async def sleep(seconds):
+        marks.append(await catchup_store.load_mark("primary"))
+        clock[0] += timedelta(seconds=seconds)
+        if len(marks) == 20:
+            raise asyncio.CancelledError
+    monkeypatch.setattr(catchup.asyncio, "sleep", sleep)
+    with pytest.raises(asyncio.CancelledError):
+        await catchup.Catchup(Client({}), SLOT, AsyncMock()).run()
+    assert set(marks) == {began}
+
+
+async def test_mark_held_back_after_the_pass_is_saved_later(monkeypatch):
+    old, held, slept = utc_naive_now() - timedelta(hours=1), [True], []
+    await catchup_store.save_mark("primary", old)
+
+    async def sleep(_seconds):
+        slept.append(await catchup_store.load_mark("primary"))
+        held[0] = False
+        if len(slept) == 2:
+            raise asyncio.CancelledError
+    monkeypatch.setattr(catchup.asyncio, "sleep", sleep)
+    job = catchup.Catchup(Client({}), SLOT, AsyncMock(), hold=lambda: held[0])
+    with pytest.raises(asyncio.CancelledError):
+        await job.run()
+    assert slept == [old, job._read_from]

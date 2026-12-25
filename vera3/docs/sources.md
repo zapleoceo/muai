@@ -80,8 +80,9 @@ Each source has its own container and writes to the same `events` table.
   `catchup_lag.py`, `app_control` key `telegram_lagging:<slot>`, `load_lagging` / `save_lagging`) and the account moves
   on. A lagging chat is retried from its own mark after 30 minutes, then rarer, down to once a day, is never given up,
   and each failure is an ERROR in the log. The reading itself is in `catchup_read.py`. Service messages (joined, pinned)
-  are skipped, as in live updates. The mark moves only after a complete pass, then once a minute while connected, so an
-  interrupted pass starts over. Every 30 minutes a sweep repeats the listing from the start of the previous complete pass
+  are skipped, as in live updates. The mark is the start of the last complete pass (saved again every minute, in case
+  the first write was held back or failed), never the current moment, so an interrupted pass starts over and a message
+  lost inside an open connection is still looked for after a restart. Every 30 minutes a sweep repeats the listing from the start of the previous complete pass
   minus 20 minutes and reads every dialog active since then, one request a second. A stored newest message proves nothing
   about the ones before it, and this way Telethon's own silent reconnects leave no hole. Lagging chats that are due are
   tried after it.
