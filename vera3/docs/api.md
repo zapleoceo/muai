@@ -169,7 +169,7 @@ score, excerpt}], degraded}`. Скрытое событие для `/context/eve
 | Path | Method | Auth | Description |
 |---|---|---|---|
 | `/login` | GET | none | TG Login Widget |
-| `/api/tg_login` | GET | TG widget signature | Callback → session cookie |
+| `/api/tg_login` | GET | TG widget signature | Callback → session cookie. Подпись действует один раз; повтор при открытой сессии ведёт на главную |
 | `/logout` | GET | none | Clear cookie |
 | `/api/slack/start` | GET | owner cookie | Форма ввода user-токена Slack (`slack_start_form`) — со списком нужных прав |
 | `/api/slack/start` | POST | owner cookie | Проверка токена через `auth.test` и сохранение в `slack_auth` под шифрованием (`slack_start`). Токен не логируется и в ответ не возвращается |

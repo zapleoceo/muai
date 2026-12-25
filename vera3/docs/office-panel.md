@@ -204,6 +204,10 @@
 - `/auth/tg` (`/console/auth/tg`) требует cookie и совпавший `state`, потом проверяет hash
   Telegram (`verify_telegram_auth`), что id владельца, и хост запроса из списка; ставит host-only
   cookie пульта и стирает nonce. На другом хосте 404, без попытки 403.
+- Подпись Telegram действует один раз, общая для `/auth/tg` и `/api/tg_login`: `redeem_signature` вставляет её
+  sha256 в `telegram_login_redemptions` (миграция 140, `TelegramLoginRedemptionRow`), записи старше суток
+  удаляет следующий вход. Повтор без сессии — 403, база недоступна — 503. Обновление страницы с
+  действующей сессией ведёт на главную, новая сессия не выдаётся. Миграция накатывается до кода.
 - Сессия дашборда (`/sources/…/connect`, OAuth, Gmail, Instagram) больше не зависит от
   виджета на dima.veranda.my: `console_dashboard_login` (`/dashboard-login?next=…`, нужна
   сессия пульта) выдаёт подписанный код на минуту, `dashboard_sso` (`dima.veranda.my/dashboard-sso`)
