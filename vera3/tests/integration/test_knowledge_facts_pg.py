@@ -228,7 +228,7 @@ async def test_an_edit_that_waits_still_ends_the_old_fact(db, edited):
     await db.execute("UPDATE events SET content_text = $2, triage_metadata = '{}' WHERE id = $1", row, edited)
     await run_pass(10)
     assert await run_facts(10, _forbidden) == {"stale": 1}
-    assert [row[3:] for row in await _facts(db)] == [("superseded", True)]
+    assert [fact[3:] for fact in await _facts(db)] == [("proposed", False), ("superseded", True)]
     assert [status for *_, status in await queue_rows(db)] == ["done", "pending"], "новая ревизия всё ещё ждёт"
     assert not await run_facts(10, _forbidden)
 
