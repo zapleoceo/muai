@@ -17,6 +17,7 @@ const REVIEW = "Нужен разбор: исполнитель не запис�
 const QUOTA = "Записан только лимит исполнителя. Он не причина ожидания задачи, нужен разбор";
 const NOT_SHORT = "Коротко не записано, полная причина ниже";
 const PLACEHOLDER = "Причина ожидания не указана";  // подставляет сервер, когда причины нет
+const MARK_ONLY = "Записана только метка события, сервер его не видит. Нужен разбор: ";
 const LEADING_MARKS = /^(?:\s*(?:depends_on|question)=[^\s,;]+[\s,;]*)+/;  // как `_MARK` в wait_link.py
 
 const clip = (text) => {
@@ -76,7 +77,7 @@ function checkpoint(item) {
 }
 
 /** Событие по виду из `waits_for`: [чего ждём, кто или что снимет]. Имя только то, что отдал сервер. */
-function event(wait, stated) {
+function event(wait, stated, elapsed) {
   if (wait?.kind === "agent") {
     const who = wait.agent ? agentName(wait.agent) : "другого исполнителя";
     return ["ответа " + who, "Ответ " + who];
@@ -86,7 +87,8 @@ function event(wait, stated) {
     return ["закрытия " + card, "Закрытие " + card];
   }
   if (wait?.kind === "owner") return ["решения Дмитрия", "Решение Дмитрия"];
-  return [MISSING, stated || "Событие не привязано: снимет срок или шаг исполнителя"];
+  return [MISSING, stated || (elapsed ? "Событие не привязано, срок вышел: нужен шаг исполнителя"
+    : "Событие не привязано: снимет срок или шаг исполнителя")];
 }
 
 /**
@@ -100,7 +102,7 @@ export function waitFacts(item) {
   // Метки события (`depends_on=`, `question=`) служебные: их смысл уже назван в «Разблокирует».
   const reason = given?.replace(LEADING_MARKS, "").trim() || null;
   const short = shortReason(reason);
-  const full = given && clip(given) !== short ? given : null;  // короткая причина целиком — раскрывать нечего
+  const full = reason && clip(reason) !== short ? given.replace(LEADING_MARKS, "") : null;  // короткая причина целиком — раскрывать нечего
   const marks = statedMarks(reason);
   const next = [marks.next, checkpoint(item), deadline(item)].filter(Boolean).join(" · ") || null;
   const facts = (kind, waits, unblocks, extra = {}) => ({kind, waits, unblocks, next, full, review: null, ...extra});
@@ -127,10 +129,10 @@ export function waitFacts(item) {
     return facts("missing", MISSING, "Неизвестно", {review: item.wait_basis === "quota" ? QUOTA : REVIEW});
   }
   const kind = wait?.kind === "owner" ? "decision" : wait?.kind ?? "time";
-  const [what, unblocks] = event(wait, kind === "time" ? marks.unblocks : null);
+  const [what, unblocks] = event(wait, kind === "time" ? marks.unblocks : null, item.wait_elapsed);
   // Длинная причина без строки «Ждёт:» не режется на полуслове: суть смотрят в полном тексте.
   // Текст без основания (`wait_basis`) событие не заменяет: в «Ждёт» тогда событие с сервера.
   const waits = item.wait_basis ? what : short || (reason ? NOT_SHORT : what);
-  if (waits === MISSING) return facts("missing", MISSING, "Неизвестно", {review: REVIEW});
+  if (waits === MISSING) return facts("missing", MISSING, "Неизвестно", {review: given ? MARK_ONLY + given.trim() : REVIEW});
   return facts(kind, waits, unblocks);
 }

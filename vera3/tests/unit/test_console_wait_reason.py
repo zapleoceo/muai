@@ -8,6 +8,7 @@ import test_console_browser as browser
 from dashboard.console.pages import STATIC_VERSION
 from dashboard.console.queue_view import board_view
 from playwright.async_api import expect
+from vera_shared.db.models_console import ConsoleStudioItemRow
 from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.room.owner_actions import pause_by_owner
 from vera_shared.timeutil import utc_naive_now
@@ -51,6 +52,28 @@ async def test_server_names_a_wait_without_basis(sqlite_db):
     assert "wait_basis" not in board["stated"].model_dump()
 
 
+async def test_written_reason_outlives_its_deadline(sqlite_db):
+    now = utc_naive_now()
+    past = now - timedelta(hours=1)
+    async with sqlite_db() as db:
+        for key, reason, live in (("held", "Ждём окно релиза", True), ("free", "Ждём окно релиза", False),
+                                  ("quota", "executor_quota", True), ("empty", None, True)):
+            db.add(RoomTaskRow(room="main", task_id=key, title=key, created_by="codex",
+                               status="in_progress" if live else "open", waiting_until=past, waiting_reason=reason,
+                               **({"lease_holder": "codex", "holder_session": "s-1", "last_progress_at": now,
+                                   "lease_until": now + timedelta(minutes=15)} if live else {})))
+        db.add(ConsoleStudioItemRow(kind="inbox_delivery", id="d-1", body={
+            "room": "main", "task": "free", "state": "waiting_executor", "reason": "Нет свободного исполнителя",
+            "at": now.isoformat()}))
+    board = {item.task_id: item for item in (await board_view(now)).items}
+    assert all(item.wait_elapsed and item.waiting_until == past for item in board.values())
+    assert (board["held"].attention_reason, board["held"].wait_basis) == ("Ждём окно релиза", None)
+    # Нынешняя помеха не теряется.
+    assert board["free"].attention_reason == "Ждём окно релиза\nСейчас: Нет свободного исполнителя"
+    assert (board["quota"].attention_reason, board["quota"].wait_basis) == ("executor_quota", "quota")
+    assert (board["empty"].attention_reason, board["empty"].wait_basis) == (None, "missing")
+
+
 async def test_facts_of_every_kind(served, chromium):
     page, errors = await browser.open_console(chromium, served, 1280)
     try:
@@ -77,6 +100,14 @@ async def test_facts_of_every_kind(served, chromium):
             marked: of({waits_for: {kind: 'time'}, attention_reason: long, next_checkpoint_at: '2026-12-26T09:00:00'}),
             report: of({waits_for: {kind: 'time'}, attention_reason: report}),
             elapsed: of({waits_for: {kind: 'time'}, attention_reason: 'Ждём окно', wait_elapsed: true}),
+            // После срока сервер `waits_for` вида time уже не отдаёт.
+            elapsedAlone: of({attention_reason: 'Ждём окно', wait_elapsed: true}),
+            elapsedAgent: of({waits_for: {kind: 'agent', agent: 'dot'}, wait_basis: 'missing', wait_elapsed: true}),
+            basisOwner: of({waits_for: {kind: 'owner'}, wait_basis: 'missing'}),
+            mark: of({waits_for: {kind: 'task', task_id: 'T-42'}, attention_reason: 'depends_on=T-42'}),
+            markLong: of({waits_for: {kind: 'task', task_id: 'T-42'}, attention_reason: 'depends_on=T-42\\n' + report}),
+            markLost: of({waits_for: {kind: 'time'}, attention_reason: 'depends_on=T-9'}),
+            badDate: of({waiting_until: 'скоро', attention_reason: 'Ждём окно'}),
             // Срок без текста, но сервер знает, кого ждут: известное сильнее пустого текста.
             basisAgent: of({waits_for: {kind: 'agent', agent: 'dot'}, wait_basis: 'missing',
                             attention_reason: 'Причина ожидания не указана'}),
@@ -122,6 +153,16 @@ async def test_facts_of_every_kind(served, chromium):
         assert found["report"]["waits"] == "Коротко не записано, полная причина ниже"
         assert found["report"]["full"] == REPORT
         assert found["elapsed"]["next"].startswith("Срок вышел ")
+        alone = found["elapsedAlone"]
+        assert (alone["kind"], alone["waits"], alone["review"]) == ("time", "Ждём окно", None)
+        assert alone["next"].startswith("Срок вышел ") and "нужен шаг исполнителя" in alone["unblocks"]
+        assert found["elapsedAgent"]["unblocks"].startswith("Ответ ")
+        assert found["elapsedAgent"]["next"].startswith("Срок вышел ")
+        assert (found["basisOwner"]["kind"], found["basisOwner"]["unblocks"]) == ("decision", "Решение Дмитрия")
+        # Служебная метка не выдаётся за полную причину.
+        assert found["mark"]["full"] is None and found["markLong"]["full"] == REPORT
+        assert found["markLost"]["full"] is None and found["markLost"]["review"].endswith("depends_on=T-9")
+        assert found["badDate"]["next"].startswith("Срок ")
         for name in ("basisAgent", "basisQuota"):
             facts = found[name]
             assert facts["kind"] == "agent" and facts["review"] is None, name
@@ -212,6 +253,9 @@ async def test_board_shows_why_each_card_waits(served, chromium, width):
         await expect(long.locator(".kwait-text")).to_be_visible()
         await expect(long.locator("summary")).to_have_attribute("aria-expanded", "true")
         assert page.url.endswith("#tasks")  # карточка задачи не открылась
+        if width == 375:
+            assert await long.locator("summary").evaluate("el => el.getBoundingClientRect().height") >= 40
+        await expect(block("w-task").locator(".kwait-full")).to_have_count(0)
         assert await browser.no_sideways_scroll(page)
         await browser.shot(page, f"{width}-wait-reason")
         await long.locator("summary").click()

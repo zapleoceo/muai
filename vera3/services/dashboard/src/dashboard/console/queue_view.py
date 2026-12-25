@@ -91,8 +91,13 @@ def queue_item(item: TaskItem, now: datetime, rules: AreaRules | None = None,
     if item.attention.question_with:
         until = None  # the open question matters more than an older deadline
     reason = item.attention_reason
-    if until and until > now and not asks and not item.attention.owner_paused:
-        reason = _text(row.waiting_reason) or "Причина ожидания не указана"
+    if until and not asks and not item.attention.owner_paused:
+        written = _text(row.waiting_reason)
+        if until > now:
+            reason = written or "Причина ожидания не указана"
+        elif written:
+            # Срок вышел, но причина записана: она остаётся, а нынешняя помеха карточки идёт следом.
+            reason = f"{written}\nСейчас: {reason}" if reason else written
     basis = None
     if until is not None and not asks and not item.attention.owner_paused:
         # Лимит подписки принадлежит исполнителю, а не задаче (docs/agent-room.md): основанием он не считается.

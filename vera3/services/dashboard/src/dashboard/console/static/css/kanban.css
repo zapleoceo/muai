@@ -79,7 +79,7 @@
   .kmeta { column-gap:8px; }
   .kmeta .badge { padding-inline:0; background:none; }
   .kwait { padding:6px; }
-  .kwait-full summary { padding-block:6px; }  /* палец попадает в строку раскрытия */
+  .kwait-full summary { min-height:max(40px,var(--target)); align-content:center; }  /* палец попадает в строку раскрытия */
   .kcol-head { padding-inline:4px; }
   .karchive { padding-block:6px; }
 }
