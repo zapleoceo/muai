@@ -13,7 +13,7 @@ OUTCOMES = {
     "card": "карточка исполнителю",
     "duet": "личная карточка DOT и Claude Duet",
     "no_department": "карточка «отдел не нашёлся»",
-    "alarm": "тревога владельцу",
+    "alarm": "срочное сообщение владельцу",
     "alarm_review": "проверка сигнала без сообщения владельцу",
     "finance": "передано Финансисту",
     "linked": "факт в открытую карточку",
@@ -56,7 +56,10 @@ class Case:
     second: dict[str, Any] | str | None = None
     calls: int = 1
     ci_only: bool = False  # the point is the scripted answer, a real model has nothing to show
-    secret: str = ""  # must not reach a card or an alarm
+    secret: str = ""  # must not reach a card, an alarm or the journal
+    secret_gap: str = ""  # why the journal still holds the secret
+    mark: str = ""  # words that the card or the receipt must hold
+    mark_gap: str = ""  # why the mark is missing now
 
 
 def load_cases() -> list[Case]:

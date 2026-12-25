@@ -46,6 +46,7 @@ class Seen:
     calls: int
     failed_calls: int
     shared: str  # everything written to cards and alarms
+    journal: str = ""  # the receipt of the decision
 
 
 class Scripted:
@@ -225,4 +226,5 @@ async def run_case(case: Case, ident: int, ports: Ports) -> Seen:
         await _pass(case, ident, ports)
     outcome, shared = await observe(ident)
     asked = [port for port in (first, second) if port]
-    return Seen(outcome, sum(p.calls for p in asked), sum(p.failed for p in asked), shared)
+    return Seen(outcome, sum(p.calls for p in asked), sum(p.failed for p in asked), shared,
+                str(await st.find(inbox.RECEIPT, str(ident)) or ""))

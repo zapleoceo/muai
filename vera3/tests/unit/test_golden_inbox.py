@@ -13,11 +13,12 @@ REQUIRED = {"pay_court", "date_question", "family", "code", "ads", "itstep", "si
             "owner_answer", "broken", "injection", "unsure"}
 # The model is asked once and its verdict decides the route.
 JUDGED = [case for case in CASES if case.calls == 1 and isinstance(case.model, dict) and not case.later and not case.answer]
+SECRET = [case for case in CASES if case.secret]
 
 
-def _params() -> list:
-    return [pytest.param(case, id=case.id, marks=[pytest.mark.xfail(reason=case.xfail)] if case.xfail else [])
-            for case in CASES]
+def _params(cases: list[Case], gap: str) -> list:
+    return [pytest.param(case, id=case.id, marks=[pytest.mark.xfail(reason=why)] if (why := getattr(case, gap)) else [])
+            for case in cases]
 
 
 def test_set_is_complete():
@@ -32,13 +33,35 @@ def test_set_is_complete():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("case", _params())
+@pytest.mark.parametrize("case", _params(CASES, "xfail"))
 async def test_case(sqlite_db, case: Case):
     await prepare_inbox()
     seen = await run_case(case, 1, scripted_ports(case))
     assert seen.outcome in case.expect, case.why
     assert case.calls < 0 or seen.calls == case.calls
-    assert not case.secret or case.secret not in seen.shared
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", _params([case for case in CASES if case.mark], "mark_gap"))
+async def test_mark(sqlite_db, case: Case):
+    await prepare_inbox()
+    seen = await run_case(case, 1, scripted_ports(case))
+    assert case.mark in f"{seen.shared} {seen.journal}".casefold()
+
+
+@pytest.mark.asyncio
+async def test_secret_never_reaches_a_card_or_an_alarm(sqlite_db):
+    """Even when the model repeats the code or the link."""
+    await prepare_inbox()
+    for n, case in enumerate(SECRET, 1):
+        assert case.secret not in (await run_case(case, n, scripted_ports(case))).shared, case.id
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", _params(SECRET, "secret_gap"))
+async def test_secret_never_reaches_the_journal(sqlite_db, case: Case):
+    await prepare_inbox()
+    assert case.secret not in (await run_case(case, 1, scripted_ports(case))).journal
 
 
 async def _sweep(**answers: object) -> dict[str, str]:
