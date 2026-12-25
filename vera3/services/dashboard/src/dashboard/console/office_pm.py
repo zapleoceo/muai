@@ -212,13 +212,6 @@ async def _held(row: dict) -> dict | None:
     return None
 
 
-def _needs(row: dict) -> fitness.Needs:
-    """The same as fitness.card_needs, before the card exists."""
-    text = row["title"] + " " + row["goal"]
-    return fitness.with_level(fitness.text_needs(text, fitness.direct_role(text), project=row["project"]),
-                              row.get("complexity"))
-
-
 async def executor(db, live: dict) -> tuple[str, Any, dict | None] | None:
     """Who gets this brief now: the name, the route and the reason for the common pool.
 
@@ -228,7 +221,7 @@ async def executor(db, live: dict) -> tuple[str, Any, dict | None] | None:
     project, goal = live["project"], live["title"] + " " + live["goal"]
     pool = (None if common_pool.device_closed(project, live["title"], live["goal"])
             else common_pool.evidence(project, live["id"], private_project(project)))
-    routes = await selection.pm_routes(db, utc_naive_now(), project, goal, common_pool=bool(pool), needs=_needs(live))
+    routes = await selection.pm_routes(db, utc_naive_now(), project, goal, common_pool=bool(pool))
     target = next((name for name in routes if name != selection.PM), None)
     return (target, routes[target], pool if routes[target].pooled else None) if target else None
 
@@ -356,7 +349,8 @@ def waiting_reason(row: dict) -> str:
     reason = pm_models.waiting(private_project(row["project"]))
     if common_pool.device_closed(row["project"], row["title"], row["goal"]):
         reason += " " + _DEVICE
-    if not private_project(row["project"]) and (needs := _needs(row)):
+    text = row["title"] + " " + row["goal"]
+    if not private_project(row["project"]) and (needs := fitness.text_needs(text, fitness.direct_role(text))):
         reason += f" {needs}"
     return reason
 

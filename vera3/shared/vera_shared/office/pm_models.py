@@ -12,7 +12,6 @@ from vera_shared.db.models_office_registry import OfficeExecutorRow as Reg
 from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
 from vera_shared.office import device_route, pm_access, pm_presence
-from vera_shared.office.agent_names import stated_model
 from vera_shared.office.dispatcher_names import DISPATCHERS
 from vera_shared.office.intake_common import office_room
 from vera_shared.office.self_pickup import is_self_pickup
@@ -64,7 +63,7 @@ async def profiles(db, now: datetime) -> dict[str, tuple[str, str, str]]:
             if at and now - timedelta(minutes=30) <= at <= now and isinstance(reg.model, dict):
                 declared = reg.model.get("declared")
                 if declared and (body or {}).get("model") == reg.model:
-                    model = stated_model(declared, model)
+                    model = declared
         if isinstance(model, str) and model:
             found[inst.instance_id] = (inst.principal, session, model)
     return found
