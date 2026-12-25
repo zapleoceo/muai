@@ -166,6 +166,7 @@ export function virtualOffice(ctx,visible) {
     {open:select,openPerson:(id,node)=>select(PERSON+id,node),selected}),true);
     const recent=(events??[]).slice(0,NEWS);
     feedInfo.textContent=!events?"Передачи: "+UNKNOWN+".":recent.length?"":"За последние часы передач нет.";
+    air.keep();
     patchChildren(feed,recent.map(e=>h("li",{"data-key":e.id},h("button",{type:"button",onclick:()=>ctx.task(e.room,e.task_id)},
       h("span",{},e.target?nameOf(e.source)+" → "+nameOf(e.target):nameOf(e.source)+" · "+(e.label||"событие")),
       h("small",{},[brief(e.title,8),doubtOf(e)].filter(Boolean).join(" · ")),

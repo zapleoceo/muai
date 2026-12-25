@@ -41,6 +41,10 @@ export function flights(scene, still) {
       list.slice(0, AT_ONCE).forEach((move, i) => fly(move, i * GAP));
       list.slice(AT_ONCE).forEach(({to}) => to && arrive(to));
     },
+    /** Перерисовка сцены снимает чужие атрибуты: отметка прибытия должна дожить свой срок. */
+    keep() {
+      for (const node of glows.keys()) node.dataset.arrived = "";
+    },
     stop() {
       for (const run of layer.getAnimations({subtree:true})) run.cancel();
       layer.replaceChildren();
