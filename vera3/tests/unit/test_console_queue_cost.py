@@ -223,3 +223,18 @@ async def test_simultaneous_requests_share_one_calculation_and_a_failure_is_not_
     with pytest.raises(ConnectionError):
         await store.get("key", build)
     assert await asyncio.gather(*(store.get("key", build) for _ in range(5))) == [2] * 5
+
+
+async def test_a_long_period_does_not_hold_up_another():
+    store, month_ready = Snapshots(300), asyncio.Event()
+
+    async def month():
+        await month_ready.wait()
+        return "30d"
+
+    slow = asyncio.create_task(store.get("30d", month))
+    await asyncio.sleep(0)                                  # расчёт за 30 дней уже идёт
+    assert await asyncio.wait_for(store.get("24h", AsyncMock(return_value="24h")), 1) == "24h"
+    assert not slow.done()
+    month_ready.set()
+    assert await slow == "30d"

@@ -47,7 +47,7 @@ async def entity_add_nickname(
     case_sensitive: bool = True,
     project: Annotated[str | None, Field(max_length=40)] = None,
 ) -> dict[str, Any]:
-    """Добавить человеку прозвище или инициалы (например «ДА» = Дмитрий Александрович) с областью: work — рабочие чаты и личка с его сильными контактами, contacts — плюс группы с двумя его контактами, chats — только перечисленные (chats=['telegram:<chat_id>']), global — везде; project сужает work одним проектом (project='itstep': инициалы директора не ловятся в чатах другого бизнеса). Регистрозависимо по умолчанию: «ДА» не совпадёт со словом «да». Связи событий с этим токеном пересчитываются сразу (`reindexed_events`; `reindex_truncated` — совпало больше 5000 событий, остальные подхватит `manage_nicknames.py reindex` или `backfill_event_links.py --reset`; null — не удалось, например построитель связей занят). Add a scoped nickname; reversible via undo."""
+    """Добавить человеку прозвище или инициалы (например «ДА» = Дмитрий Антонович) с областью: work — рабочие чаты и личка с его сильными контактами, contacts — плюс группы с двумя его контактами, chats — только перечисленные (chats=['telegram:<chat_id>']), global — везде; project сужает work одним проектом (project='itstep': инициалы директора не ловятся в чатах другого бизнеса). Регистрозависимо по умолчанию: «ДА» не совпадёт со словом «да». Связи событий с этим токеном пересчитываются сразу (`reindexed_events`; `reindex_truncated` — совпало больше 5000 событий, остальные подхватит `manage_nicknames.py reindex` или `backfill_event_links.py --reset`; null — не удалось, например построитель связей занят). Add a scoped nickname; reversible via undo."""
     try:
         scope_ids = scope_ids_for(scope, chats, project)
     except ScopeError as e:

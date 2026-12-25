@@ -78,7 +78,7 @@ async def test_loop_survives_a_failed_refresh_and_keeps_running():
 
 def _cand(rel_id: int, subject: int, obj: int) -> dict:
     return {"id": rel_id, "predicate": "boss_of", "subject_entity_id": subject,
-            "object_entity_id": obj, "is_current": True, "subject_name": "Лиза",
+            "object_entity_id": obj, "is_current": True, "subject_name": "Соня",
             "object_name": "Игорь", "derived_from_event_id": rel_id, "fact": "f"}
 
 
@@ -94,7 +94,7 @@ async def test_established_pairs_are_exempt_from_the_model_check(sqlite_db, tmp_
     assert [a["rel_id"] for a in skipped] == [1] and skipped[0]["action"] == "skip"
     assert stats["established"] == 1 and stats["candidates"] == 2
     assert broker.await_count == 0 and stats["unverified"] == 1   # без текста события — не судим
-    assert EdgeQuery(1, "Лиза", "boss_of", "Игорь").key not in load_cache(cache)
+    assert EdgeQuery(1, "Соня", "boss_of", "Игорь").key not in load_cache(cache)
 
 
 @pytest.mark.asyncio

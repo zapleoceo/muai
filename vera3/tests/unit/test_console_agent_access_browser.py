@@ -114,6 +114,16 @@ async def test_one_agent_and_its_connectors(served, chromium, sqlite_db, width):
         await expect(memory).to_have_attribute("aria-checked", "true")
         assert await stored(sqlite_db) == ["aib/broker", "aib/broker:write", "vera/memory"]
 
+        history = screen.locator("details", has_text="История доступа")
+        await history.locator("summary").click()
+        for said in ("Закрыт доступ: Память", "Новые коннекторы больше не открываются сами",
+                     "Открыты чтение и запись: Брокер", "Открыт доступ: Память"):
+            await expect(history.get_by_text(said, exact=True)).to_be_visible()
+        await expect(history.locator("li")).to_have_count(3)
+        await expect(history.locator("li").first).to_contain_text("Владелец")
+        assert await fits(page, screen)
+        await browser.shot(page, f"agent-access-log-{width}")
+
         back = screen.get_by_role("button", name="К списку агентов", exact=True)
         narrow = await screen.locator(".aa-list").is_hidden()
         assert narrow or width != 375

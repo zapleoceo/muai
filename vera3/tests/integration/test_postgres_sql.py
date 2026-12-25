@@ -316,7 +316,7 @@ async def test_fts_finds_a_word_said_once_and_absent_from_the_summary(pg_db):
         s.add(EventRow(
             source="voice", source_event_id="call",
             content_text="Обсудили сроки и бюджет. Темы: CRM; Дешборд",
-            transcript_text="а давайте спросим у Татьяны Елиуповой про дешборд",
+            transcript_text="а давайте спросим у Татьяны Елигоровой про дешборд",
             occurred_at=now, received_at=now, triage_status="done"))
         s.add(EventRow(source="gmail", source_event_id="other",
                        content_text="Прогноз погоды на выходные",
@@ -324,7 +324,7 @@ async def test_fts_finds_a_word_said_once_and_absent_from_the_summary(pg_db):
                        triage_status="done"))
 
     found = await retrieval.fetch_candidates(
-        ts_query="елиуповой:*", acc_words=[], time_range=None, project=None,
+        ts_query="елигоровой:*", acc_words=[], time_range=None, project=None,
         q_vec=None, limit=50)
 
     async with get_session() as s:

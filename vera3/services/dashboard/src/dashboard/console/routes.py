@@ -12,6 +12,7 @@ from vera_shared.timeutil import utc_naive_now
 from dashboard.console import (
     agent_connectors,
     agent_prompts,
+    assignments,
     deps,
     live,
     projects,
@@ -34,7 +35,6 @@ from dashboard.console.contracts import (
     TaskCard,
 )
 from dashboard.console.desktop_gantt import DesktopGantt, Period, desktop_gantt
-from dashboard.console.employee_tasks import assign_employee
 from dashboard.console.overview import overview
 from dashboard.console.overview_contracts import Overview
 from dashboard.console.pages import (
@@ -44,6 +44,7 @@ from dashboard.console.pages import (
     shell_page,
 )
 from dashboard.console.ports import GuardStore
+from dashboard.console.prompt_code_rules import code_rules
 from dashboard.console.queue_changes import queue_changes
 from dashboard.console.queue_view import (
     board_view,
@@ -61,6 +62,7 @@ from dashboard.console.task_source import task_source
 router = APIRouter()
 api = APIRouter(prefix="/console/api", dependencies=[Depends(session.require_console)])
 api.include_router(agent_connectors.router)
+api.include_router(assignments.router)
 api.include_router(projects.router)
 api.include_router(prompt_proposals.router)
 # nginx и прокси не должны копить поток: событие уходит в браузер сразу
@@ -176,14 +178,14 @@ api.add_api_route("/agents/roles", agent_prompts.roles, methods=["GET"])
 api.add_api_route("/agents/roles", agent_prompts.save_role, methods=["POST"], dependencies=agent_prompts.WRITE)
 api.add_api_route("/agents/prompts", agent_prompts.prompts, methods=["GET"])
 api.add_api_route("/agents/prompts", agent_prompts.save, methods=["POST"], dependencies=agent_prompts.WRITE)
+api.add_api_route("/agents/prompts/compare", agent_prompts.compare, methods=["GET"])
+api.add_api_route("/agents/prompts/choice", agent_prompts.choose, methods=["POST"], dependencies=agent_prompts.WRITE)
+api.add_api_route("/agents/prompts/code-rules", code_rules, methods=["GET"])
 
 
 @api.get("/agents", response_model=AgentsScreen)
 async def get_agents() -> AgentsScreen:
     return await agents_screen()
-
-
-api.add_api_route("/agents/assign", assign_employee, methods=["POST"], dependencies=agent_prompts.WRITE)
 
 
 @api.get("/agents/activity", response_model=AgentActivityView)

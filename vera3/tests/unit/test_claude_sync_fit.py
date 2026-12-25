@@ -49,9 +49,10 @@ def test_long_turns_are_shortened_first(sync):
 
 
 def test_huge_session_is_thinned_but_keeps_its_edges(sync):
-    p = _payload(20_000, 4000)
+    p = _payload(5_000, 4000)  # even at MIN_TURN_CHARS it is several times over the budget
+    assert 5_000 * sync.MIN_TURN_CHARS > 2 * sync.BODY_BUDGET_BYTES
     out = sync.fit_body(p)
     assert _size(out) <= sync.BODY_BUDGET_BYTES
-    assert out["turn_count"] == 20_000
+    assert out["turn_count"] == 5_000
     assert out["turns"][0]["text"].startswith("#0 ")
-    assert out["turns"][-1]["text"].startswith("#19999 ")
+    assert out["turns"][-1]["text"].startswith("#4999 ")
