@@ -47,6 +47,8 @@ PAIR_ROLES_START_DELAY_S = float(os.environ.get("TRIAGE_PAIR_ROLES_START_DELAY_S
 KNOWLEDGE_INTERVAL_S = max(1.0, float(os.environ.get("KNOWLEDGE_QUEUE_INTERVAL_S", "10")))
 KNOWLEDGE_BATCH = min(1000, max(1, int(os.environ.get("KNOWLEDGE_QUEUE_BATCH", "200"))))
 KNOWLEDGE_START_DELAY_S = float(os.environ.get("KNOWLEDGE_QUEUE_START_DELAY_S", "180"))
+# Разбор фактов (facts_loop.py, KNOWLEDGE_FACTS): строк за проход каждой реплики.
+KNOWLEDGE_FACTS_BATCH = min(200, max(1, int(os.environ.get("KNOWLEDGE_FACTS_BATCH", "20"))))
 
 # ─── Групповой батчинг ───────────────────────────────────────────────────────
 # Rate limiter (backfill_max_per_hour) считает LLM-ВЫЗОВЫ, не события. Группы

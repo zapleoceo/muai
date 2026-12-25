@@ -14,6 +14,7 @@ from brain_triage.config import (
     REL_EXTRACT_TIMEOUT_S,
     STUCK_AFTER_S,
 )
+from brain_triage.facts_loop import facts_loop
 from brain_triage.knowledge_loop import knowledge_loop
 from brain_triage.links_loop import links_loop
 from brain_triage.pair_roles_loop import pair_roles_loop
@@ -54,7 +55,8 @@ def start_background_loops() -> list[asyncio.Task]:
             track(asyncio.create_task(pair_stats_loop(), name="triage-pair-stats")),
             track(asyncio.create_task(links_loop(), name="triage-links")),
             track(asyncio.create_task(pair_roles_loop(), name="triage-pair-roles")),
-            track(asyncio.create_task(knowledge_loop(), name="triage-knowledge"))]
+            track(asyncio.create_task(knowledge_loop(), name="triage-knowledge")),
+            track(asyncio.create_task(facts_loop(), name="triage-facts"))]
 
 
 # Потолок одновременных rel-extract на процесс. Создаётся лениво: семафор

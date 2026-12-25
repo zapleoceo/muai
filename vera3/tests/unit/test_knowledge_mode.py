@@ -2,11 +2,20 @@
 from __future__ import annotations
 
 import logging
+from datetime import datetime
 
 import pytest
+from brain_triage import facts_loop
 from brain_triage import knowledge_loop as loop
+from vera_shared.knowledge import facts_worker
 from vera_shared.knowledge.intake import PassReport
-from vera_shared.knowledge.mode import QueueMode, queue_mode
+from vera_shared.knowledge.mode import (
+    FactsMode,
+    QueueMode,
+    facts_mode,
+    facts_since,
+    queue_mode,
+)
 
 
 @pytest.mark.parametrize(("value", "mode"), [
@@ -60,3 +69,33 @@ async def test_a_failed_pass_is_logged_without_its_text(monkeypatch, caplog):
     assert "журнал изменений неисправен" in caplog.text
     assert "уборка не удалась, KeyError" in caplog.text
     assert "somebody" not in caplog.text and "other@" not in caplog.text
+
+
+@pytest.mark.parametrize(("facts", "since", "queue", "mode"), [
+    (None, "2027-01-10", "shadow", FactsMode.OFF), ("on", "2027-01-10", "shadow", FactsMode.OFF),
+    ("rules", None, "shadow", FactsMode.OFF), ("rules", "вчера", "shadow", FactsMode.OFF),
+    ("model", "2027-01-10", "off", FactsMode.OFF), ("rules", "2027-01-10", "shadow", FactsMode.RULES),
+    (" Model ", "2027-01-10T12:00+02:00", "shadow", FactsMode.MODEL)])
+def test_facts_need_a_mode_a_start_date_and_the_queue(monkeypatch, facts, since, queue, mode):
+    for name, value in (("KNOWLEDGE_FACTS", facts), ("KNOWLEDGE_FACTS_SINCE", since), ("KNOWLEDGE_QUEUE", queue)):
+        monkeypatch.delenv(name, raising=False)
+        if value is not None:
+            monkeypatch.setenv(name, value)
+    assert facts_mode() is mode
+
+
+def test_the_start_date_is_utc_without_a_zone(monkeypatch):
+    monkeypatch.setenv("KNOWLEDGE_FACTS_SINCE", "2027-01-10T12:00+02:00")
+    assert facts_since() == datetime(2027, 1, 10, 10)
+
+
+@pytest.mark.asyncio
+async def test_facts_off_never_touch_the_base(monkeypatch):
+    async def forbidden(*_):
+        raise AssertionError("pass started")
+
+    monkeypatch.delenv("KNOWLEDGE_FACTS", raising=False)
+    monkeypatch.setattr(facts_loop, "run_facts", forbidden)
+    monkeypatch.setattr(facts_worker, "claim_items", forbidden)
+    await facts_loop.facts_loop()
+    assert not await facts_worker.run_facts(10)

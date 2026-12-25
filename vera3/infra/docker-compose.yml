@@ -287,6 +287,10 @@ services:
       KNOWLEDGE_QUEUE: ${KNOWLEDGE_QUEUE:-off}
       KNOWLEDGE_QUEUE_INTERVAL_S: ${KNOWLEDGE_QUEUE_INTERVAL_S:-10}
       KNOWLEDGE_QUEUE_BATCH: ${KNOWLEDGE_QUEUE_BATCH:-200}
+      # разбор фактов: off | rules | model, вместе с датой начала; сначала миграция 135 и приёмка
+      KNOWLEDGE_FACTS: ${KNOWLEDGE_FACTS:-off}
+      KNOWLEDGE_FACTS_SINCE: ${KNOWLEDGE_FACTS_SINCE:-}
+      KNOWLEDGE_FACTS_BATCH: ${KNOWLEDGE_FACTS_BATCH:-20}
       # по номеру узнаётся основной аккаунт телеграма: без него источник для очереди закрыт
       TELEGRAM_PHONE: ${TELEGRAM_PHONE:-}
       VERA_DAILY_GLOBAL_CAP_USD: ${VERA_DAILY_GLOBAL_CAP_USD:-2.0}
