@@ -33,7 +33,7 @@ pytestmark = [
 # Таблицы, с которыми код работает прямым SQL, без моделей ORM.
 RAW_SQL_TABLES = {
     "event_chunk_embeddings", "schema_migrations", "mcp_request_log", "office_notice", "office_notice_permits",
-    "fin_accounts", "fin_balances", "fin_explain_rules", "fin_explanations", "fin_obligation_sources",
+    "fin_accounts", "fin_auto_journal", "fin_balances", "fin_explain_rules", "fin_explanations", "fin_obligation_sources",
     "fin_obligations", "fin_parties", "fin_plan_items", "fin_records", "fin_sync_state", "fin_transactions",
     "fin_tx_links", "financier_runs", "financier_seen", "financier_suggestions",
     "knowledge_changes", "knowledge_cursors", "knowledge_events", "knowledge_facts", "knowledge_queue",

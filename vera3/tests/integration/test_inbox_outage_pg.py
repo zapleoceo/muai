@@ -81,7 +81,9 @@ def _statements(name: str) -> list[str]:
 
 
 async def test_137_failed_jobs_are_read_by_the_index_and_rolled_back(conn):  # noqa: F811
-    await conn.execute("CREATE TABLE IF NOT EXISTS schema_migrations (version text PRIMARY KEY)")
+    # the table stays for the next tests of the shard, so it has the columns of 021
+    await conn.execute("CREATE TABLE IF NOT EXISTS schema_migrations ("
+                       "version text PRIMARY KEY, note text, applied_at timestamp DEFAULT now())")
     for _ in range(2):  # a repeated run changes nothing
         for statement in _statements("137_studio_failed_index.sql"):
             await conn.execute(statement)
