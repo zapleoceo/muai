@@ -39,7 +39,8 @@ async def test_vera_layout(served, chromium, width, monkeypatch):
     page, errors = await open_console(chromium, served, width, "#family-tree")
 
     async def hub_status(route):
-        await route.fulfill(json={"total": 2, "connected": 1, "categories": [{"title": "Офис", "connectors": [
+        await route.fulfill(json={"total": 2, "connected": 1, "categories": [
+            {"id": "office", "title": "Офис", "connectors": [
             {"id": "office/calendar", "title": "Календарь", "enabled": True, "state": "pending"},
             {"id": "office/documents", "title": "Документы", "enabled": False, "state": "off"},
         ]}]})
@@ -47,14 +48,15 @@ async def test_vera_layout(served, chromium, width, monkeypatch):
     await page.route("**/console/api/hub/status", hub_status)
     await page.reload()
     try:
-        for section in ("family-tree", "vera-people", "sources", "processing", "hub", "connected",
-                        "hublog", "vera-hub-edit", "connectors", "office-journal", "vera-search"):
+        for section in ("family-tree", "vera-people", "sources", "processing", "connectors", "agent-access",
+                        "hub", "connected", "hublog", "vera-hub-edit", "office-journal", "vera-search"):
             await page.evaluate("key => location.hash = key", section)
-            panel = window(page, "office" if section in {"connectors", "office-journal"} else "vera")
+            vera = {"family-tree", "vera-people", "sources", "processing", "vera-search"}
+            panel = window(page, "vera" if section in vera else "office")
             view = panel.locator(".content h1:visible").first
             await view.wait_for()
             if section == "hub":
-                await panel.get_by_role("heading", name="Включённые", exact=True).wait_for()
+                await panel.get_by_role("heading", name="Серверы MCP", exact=True).wait_for()
             if section == "family-tree":
                 await panel.locator(".ft-graph-node").first.wait_for()
             if section == "vera-people":

@@ -199,3 +199,84 @@ async def test_answer_commits_atomically_or_not_at_all(monkeypatch):
     again = await intake.answer(_principal(), made["task_id"], q["qid"], "Две", rev, "k")
     assert not done["replayed"] and again["replayed"] and again["revision"] == done["revision"]
     assert await state() == (1, 1, 1, 1, 0)
+
+
+async def _rows() -> tuple[int, ...]:
+    """Источники, карточки, события, сообщения."""
+    from sqlalchemy import func, select
+    from vera_shared.db.engine import get_session
+    from vera_shared.db.models_office import RoomTaskOriginRow
+    from vera_shared.db.models_room import RoomMessageRow, RoomTaskEventRow, RoomTaskRow
+
+    async with get_session() as s:
+        return tuple([await s.scalar(select(func.count()).select_from(model)) for model in (
+            RoomTaskOriginRow, RoomTaskRow, RoomTaskEventRow, RoomMessageRow)])
+
+
+@pytest.mark.usefixtures("pg_db")
+@pytest.mark.parametrize("step", ["open_in_session", "add_message"])
+async def test_failed_step_leaves_nothing_and_retry_creates_one_task(monkeypatch, step):
+    from vera_shared.office import intake_create
+
+    real = getattr(intake_create, step)
+
+    async def write_then_fail(*args, **kwargs):
+        await real(*args, **kwargs)
+        raise RuntimeError("lost step")
+
+    with monkeypatch.context() as broken:
+        broken.setattr(intake_create, step, write_then_fail)
+        with pytest.raises(RuntimeError, match="lost step"):
+            await _create()
+    assert await _rows() == (0, 0, 0, 0)
+    made, again = await _create(), await _create()
+    assert made["created"] and not again["created"] and again["task_id"] == made["task_id"]
+    assert await _rows() == (1, 1, 1, 1)
+
+
+async def _pause_first_message(monkeypatch) -> tuple[asyncio.Event, asyncio.Event]:
+    """Первый запрос останавливается перед сообщением: источник и карточка записаны, не зафиксированы."""
+    from vera_shared.office import intake_create
+
+    real, reached, release = intake_create.add_message, asyncio.Event(), asyncio.Event()
+
+    async def pause(*args, **kwargs):
+        if not reached.is_set():
+            reached.set()
+            await release.wait()
+            raise RuntimeError("first request failed")
+        return await real(*args, **kwargs)
+
+    monkeypatch.setattr(intake_create, "add_message", pause)
+    return reached, release
+
+
+@pytest.mark.usefixtures("pg_db")
+async def test_failure_of_first_request_keeps_the_card_of_a_concurrent_retry(monkeypatch):
+    reached, release = await _pause_first_message(monkeypatch)
+    first = asyncio.create_task(_create())
+    await asyncio.wait_for(reached.wait(), 10)
+    second = asyncio.create_task(_create())
+    done, _ = await asyncio.wait({second}, timeout=0.5)
+    assert not done  # ждёт исхода первой транзакции на UNIQUE
+    release.set()
+    with pytest.raises(RuntimeError, match="first request failed"):
+        await first
+    made = await asyncio.wait_for(second, 10)
+    again = await _create()
+    assert made["created"] and again["task_id"] == made["task_id"] and not again["created"]
+    assert await _rows() == (1, 1, 1, 1)
+
+
+@pytest.mark.usefixtures("pg_db")
+async def test_request_cancelled_midway_leaves_nothing(monkeypatch):
+    reached, _ = await _pause_first_message(monkeypatch)
+    first = asyncio.create_task(_create())
+    await asyncio.wait_for(reached.wait(), 10)
+    first.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await first
+    assert await _rows() == (0, 0, 0, 0)
+    made = await _create()
+    assert made["created"] and made["status"] == "open"
+    assert await _rows() == (1, 1, 1, 1)

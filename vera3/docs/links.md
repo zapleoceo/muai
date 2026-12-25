@@ -210,7 +210,7 @@
 **Слияние сущностей** (`graph/merge_links.py`: `merge_nicknames`, `merge_voice_map`, `merge_event_entities`) переносит
 прицелы к победителю: прозвища и карту голосов — поштучно с записью в `MergeReport` (`unmerge` вернёт),
 ручные связи — поштучно (`MergeReport.created` — строки, созданные слиянием, откат их удалит), производные —
-одним UPDATE без поштучного следа (точность возвращает `backfill_event_links.py --reset`).
+одним UPDATE, в `MergeReport.event_links` остаются их ключи, по ним `unmerge` возвращает связи прежней сущности.
 
 Правки `voice_speaker_set` и `entity_add_nickname` идут в `mcp_audit` (`target_kind` `speaker` /
 `nickname`) одной транзакцией с изменением. Таблицы `event_entities`, `entity_nicknames`,

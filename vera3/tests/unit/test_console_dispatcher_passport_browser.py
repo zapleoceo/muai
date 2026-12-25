@@ -545,7 +545,7 @@ async def test_agent_settings_stay_on_the_map_and_only_load_the_bound_queue(serv
         await connected.get_by_text("Финансист", exact=True).click()
         card = connected.locator('[data-key="managed:finance"]')
         await expect(connected.locator('[data-key="hub:7"]')).to_have_count(0)
-        await card.get_by_text("Права и подключение", exact=True).click()
+        await card.get_by_text("Имя и включение", exact=True).click()
         await expect(page.get_by_text("Агент finance-owner", exact=True)).to_be_visible()
         await page.get_by_role("button", name="Отмена", exact=True).click()
         await card.get_by_text("Настроить цепочку", exact=True).click()
@@ -559,6 +559,9 @@ async def test_agent_settings_stay_on_the_map_and_only_load_the_bound_queue(serv
         await connected.get_by_text("Изменить агента", exact=True).click()
         await expect(page.get_by_label("Имя", exact=True)).to_have_value("Автор отчётов")
         await expect(page).to_have_url(re.compile("#agents-live$"))
+        await page.keyboard.press("Escape")
+        await connected.locator('[data-key="managed:finance"]').get_by_text("Доступ к коннекторам", exact=True).click()
+        await expect(page).to_have_url(re.compile("#agent-access$"))
         assert not changes
     finally:
         await context.close()
