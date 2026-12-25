@@ -11,28 +11,14 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import bindparam, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db.engine import get_session
 from vera_shared.knowledge.accounts import load_accounts
 from vera_shared.knowledge.entity_keys import entity_key, entity_of
 from vera_shared.knowledge.events_view import WITHDRAWN_STATUSES, scope_account
-from vera_shared.knowledge.facts import LIVE
 from vera_shared.knowledge.scope import Origin, Reader, filter_visible
-
-_EVENT = ("e.id AS event_id, e.source, e.account, e.metadata->>'board_id' AS board, e.occurred_at, "
-          "e.triage_status AS event_status")
-_RELATIONS = f"""
-SELECT r.id, r.subject_entity_id AS subject, r.object_entity_id AS object, r.predicate, r.fact, {_EVENT}
-FROM relationships r LEFT JOIN events e ON e.id = r.derived_from_event_id WHERE r.is_current"""
-# Ревизия факта и события должна совпадать: иначе ссылка вела бы к тексту, в котором этого факта уже нет.
-# Выводы (`derived_from`) опираются ещё и на чужие источники, поэтому без их проверки не показываются.
-_FACTS = f"""
-SELECT f.fact_id, f.entity_id, f.attribute, f.value, f.unit, f.status, {_EVENT}
-FROM knowledge_facts f JOIN knowledge_events k ON k.event_key = f.event_key
-LEFT JOIN events e ON e.id = k.event_row_id AND NOT k.retracted AND k.revision = f.revision
-WHERE f.current AND f.status IN :live AND CAST(f.derived_from AS text) = '[]'"""
+from vera_shared.knowledge.wiki_repo import load_cards, load_facts, load_relations
 
 
 @dataclass(frozen=True)
@@ -106,17 +92,13 @@ async def _names(s: AsyncSession, keys: Iterable[str]) -> dict[str, tuple[str, s
     wanted = set(keys)
     found = {key: (key.removeprefix("project:"), "project") for key in wanted if key.startswith("project:")}
     ids = {entity for key in wanted if (entity := entity_of(key)) is not None}
-    for row in await s.execute(text("SELECT id, name, type FROM entities")) if ids else ():
-        if row[0] in ids:
-            found[entity_key(row[0])] = (row[1], row[2])
+    found |= {entity_key(row[0]): (row[1], row[2]) for row in await load_cards(s) if row[0] in ids} if ids else {}
     return found
 
 
 async def _statements(s: AsyncSession, reader: Reader) -> tuple[list[Statement], int, int]:
     """→ доступные факты, сколько связей без события и сколько всего фактов с событием."""
-    relations = (await s.execute(text(_RELATIONS))).mappings().all()
-    facts = (await s.execute(text(_FACTS).bindparams(bindparam("live", expanding=True)),
-                             {"live": sorted(map(str, LIVE))})).mappings().all()
+    relations, facts = await load_relations(s), await load_facts(s)
     unsourced = sum(row["event_id"] is None for row in relations)
     known = [row for row in (*relations, *facts)
              if row["event_id"] is not None and row["event_status"] not in WITHDRAWN_STATUSES]
@@ -141,6 +123,12 @@ async def load_wiki(reader: Reader = Reader.OWNER) -> Wiki:
                 sourced - len({st.key for st in statements}))
 
 
+def _said(st: Statement, wiki: Wiki) -> str:
+    """Слова факта, по которым его ищут. У связи `label` — служебный код роли, в поиск он не идёт."""
+    about = wiki.titles.get(st.other, "") if st.other else f"{st.label} {st.unit or ''}"
+    return f"{st.text} {about}".casefold()
+
+
 def matching(wiki: Wiki, query: str, kind: str = "") -> list[tuple[Topic, Statement | None]]:
     """Темы по словам запроса: сначала совпавшие именем, потом те, где слова нашлись в факте (он и возвращается)."""
     words = query.casefold().split()
@@ -153,7 +141,6 @@ def matching(wiki: Wiki, query: str, kind: str = "") -> list[tuple[Topic, Statem
         if all(word in title for word in words):
             by_name.append((topic, None))
         elif hit := next((st for st in topic.statements
-                          if all(w in f"{title} {st.text.casefold()} {wiki.titles.get(st.other or '', '').casefold()}"
-                                 for w in words)), None):
+                          if all(w in f"{title} {_said(st, wiki)}" for w in words)), None):
             by_fact.append((topic, hit))
     return by_name + by_fact

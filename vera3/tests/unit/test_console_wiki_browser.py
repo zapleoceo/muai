@@ -2,6 +2,7 @@
 # ruff: noqa: F811
 from __future__ import annotations
 
+import asyncio
 import re
 
 import pytest
@@ -73,3 +74,70 @@ async def test_empty_wiki_says_so(served, chromium):
     await go(page, "vera", "vera-wiki")
     await pane(page, "vera-wiki").get_by_text("Фактов с источниками пока нет.").wait_for()
     assert await no_stray_words(page) and problems == []
+
+
+async def _many(count: int) -> None:
+    await knowledge_tables()
+    anna = await add_entity("Анна Примерова")
+    for n in range(count):
+        other = await add_entity(f"Человек {n:02}")
+        await add_relation(anna, other, await add_event(f"e{n}", days=n), f"факт {n}")
+
+
+async def _slow(page, seconds: float) -> None:
+    async def later(route):
+        await asyncio.sleep(seconds)
+        await route.continue_()
+
+    await page.route(re.compile("/api/vera/wiki"), later)
+
+
+async def test_a_failed_next_page_is_retried_without_repeats(served, chromium):
+    await _many(51)
+    page, _ = await open_console(chromium, served, 1280)
+    await go(page, "vera", "vera-wiki")
+    view = pane(page, "vera-wiki")
+    await view.get_by_role("button", name=re.compile("^Анна Примерова")).first.click()
+    facts, retry = view.locator(".wiki-facts > li"), view.get_by_role("button", name="Повторить")
+    await facts.first.wait_for()
+    assert await facts.count() == 50
+    broken = re.compile("offset=50")
+    await page.route(broken, lambda route: route.fulfill(status=500, body="{}"))
+    await view.locator(".wiki-more button").click()
+    await retry.click()
+    await retry.wait_for()
+    await page.unroute(broken)
+    await retry.click()
+    await facts.nth(50).wait_for()
+    assert (await facts.count(), await retry.count(), await view.locator(".wiki-more button").count()) == (51, 0, 0)
+
+
+async def test_a_topic_opened_while_typing_does_not_hang(served, chromium):
+    """Поиск уходит через 250 мс после ввода: ни он не отменяет тему, ни тема — его."""
+    await _many(3)
+    page, _ = await open_console(chromium, served, 1280)
+    await go(page, "vera", "vera-wiki")
+    view = pane(page, "vera-wiki")
+    await view.get_by_text("4 темы", exact=True).wait_for()
+    await _slow(page, 0.4)
+    await view.get_by_label("Поиск по Wiki").fill("Человек 01")
+    await view.locator(".wiki-topics button").first.click()
+    await view.locator(".wiki-facts > li").first.wait_for()
+    await view.get_by_role("button", name="Все темы").click()
+    await view.get_by_text("2 темы", exact=True).wait_for()
+    assert await view.locator(".wiki-topics > li").count() == 2
+
+
+async def test_a_search_still_running_finishes_behind_the_topic(served, chromium):
+    await _many(3)
+    page, _ = await open_console(chromium, served, 1280)
+    await go(page, "vera", "vera-wiki")
+    view = pane(page, "vera-wiki")
+    await view.get_by_text("4 темы", exact=True).wait_for()
+    await _slow(page, 0.8)
+    async with page.expect_request(re.compile("vera/wiki\\?q=%D0")):
+        await view.get_by_label("Поиск по Wiki").fill("Человек 01")
+    await view.locator(".wiki-topics button").first.click()
+    await view.get_by_role("button", name="Все темы").click()
+    await view.get_by_text("2 темы", exact=True).wait_for()
+    assert await view.locator(".wiki-topics > li").count() == 2

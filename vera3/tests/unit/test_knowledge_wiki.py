@@ -6,6 +6,8 @@ from types import SimpleNamespace
 import pytest
 import pytest_asyncio
 from console_kit import client, console_app
+from vera_shared.db.engine import get_session
+from vera_shared.db.models_sources import GmailAccountRow
 from vera_shared.knowledge.entity_keys import (
     entity_key,
     entity_of,
@@ -113,3 +115,29 @@ async def test_an_empty_base_gives_an_empty_list(sqlite_db):
     async with client(console_app()) as owner:
         body = (await owner.get(URL)).json()
     assert body == {"topics": [], "found": 0, "total": 0, "next_offset": None, "kinds": [], "unsourced": 0, "closed": 0}
+
+
+async def test_a_disputed_fact_is_shown_and_found_by_its_attribute_and_unit(base):
+    topic = entity_key(base.cafe)
+    await add_fact(topic, await add_event("d"), "700", key="d", unit="USD", attribute="аренда", status="disputed")
+    async with client(console_app()) as owner:
+        [item] = (await owner.get(f"{URL}/{topic}")).json()["items"]
+        found = [(await owner.get(URL, params={"q": q})).json()["found"] for q in ("аренда", "usd", "vnd")]
+    assert item["status"] == "оспорен" and found == [1, 1, 0]
+
+
+async def test_a_superseded_event_and_a_disabled_mailbox_close_their_facts(base):
+    async with get_session() as s:
+        s.add(GmailAccountRow(email="box@example.org", refresh_token_enc="x", is_active=False))
+    await add_relation(base.anna, base.boris, await add_event("s", status="superseded"), "заменено")
+    await add_relation(base.anna, base.cafe, await add_event("m", source="gmail", account="box@example.org"),
+                       "ящик выключен", predicate="works_at")
+    wiki = await load_wiki()
+    assert (wiki.topics, wiki.closed) == ((), 2)
+
+
+async def test_a_secret_in_a_fact_is_masked(base):
+    await add_relation(base.anna, base.boris, await add_event("a"), "пароль: Qwerty-98765-zxc")
+    async with client(console_app()) as owner:
+        body = (await owner.get(f"{URL}/{entity_key(base.anna)}")).text
+    assert "Qwerty-98765" not in body

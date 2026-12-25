@@ -19,7 +19,10 @@ export function wikiView(root, { open } = {}) {
   const contents = box("stack", box("toolbar wiki-find", text, kind), note, list, more, left);
   const page = box("stack wiki-page");
   page.hidden = true;
-  let sequence = 0;
+  const rest = box("wiki-more");
+  // У списка и темы свои счётчики запросов: открытая тема не отменяет поиск, а поиск — тему.
+  let listTurn = 0;
+  let topicTurn = 0;
   let topicKey = null;
 
   const sourceButton = (source) => button(`${source.title}, ${stamp(source.occurred_at)}`,
@@ -48,12 +51,12 @@ export function wikiView(root, { open } = {}) {
   }
 
   async function load(offset = 0) {
-    const current = ++sequence;
+    const current = ++listTurn;
     const query = new URLSearchParams({ q: text.value.trim(), kind: kind.value, offset });
     if (!offset) note.textContent = "Загрузка…";
     try {
       const data = await api(`vera/wiki?${query}`);
-      if (current !== sequence) return;
+      if (current !== listTurn) return;
       if (!offset) { list.replaceChildren(); paintKinds(data.kinds); }
       list.append(...data.topics.map(topicRow));
       note.textContent = said(data);
@@ -62,7 +65,7 @@ export function wikiView(root, { open } = {}) {
       if (left.textContent) left.prepend("Здесь не показаны факты, которые нельзя проверить. ");
       more.replaceChildren(...(data.next_offset ? [button("Показать ещё", () => load(data.next_offset), "plain")] : []));
     } catch (error) {
-      if (current !== sequence) return;
+      if (current !== listTurn) return;
       note.textContent = "";
       more.replaceChildren(errorPanel(error, () => load(offset)));
     }
@@ -70,15 +73,14 @@ export function wikiView(root, { open } = {}) {
 
   function back() {
     topicKey = null;
-    sequence += 1;
+    topicTurn += 1;
     page.hidden = true;
     contents.hidden = false;
-    if (!list.children.length) load();
     text.focus({ preventScroll: true });
   }
 
   async function show(key, offset = 0) {
-    const current = ++sequence;
+    const current = ++topicTurn;
     topicKey = key;
     contents.hidden = true;
     page.hidden = false;
@@ -86,25 +88,23 @@ export function wikiView(root, { open } = {}) {
     if (!offset) { page.replaceChildren(leave, h("p", { class: "muted", role: "status" }, "Загрузка…")); }
     try {
       const topic = await api(`vera/wiki/${encodeURIComponent(key)}?offset=${offset}`);
-      if (current !== sequence) return;
-      const next = topic.next_offset && button("Показать ещё", () => show(key, topic.next_offset), "plain wiki-more");
+      if (current !== topicTurn) return;
+      rest.replaceChildren(...(topic.next_offset ? [button("Показать ещё", () => show(key, topic.next_offset), "plain")] : []));
       if (offset) {
-        page.querySelector(".wiki-more")?.remove();
         page.querySelector(".wiki-facts").append(...topic.items.map(fact));
-        if (next) page.append(next);
         return;
       }
       const person = topic.kind === "человек" && open
         && button("Открыть в «Людях»", () => open("vera-people", { focus: Number(key.split(":")[1]) }), "plain");
       const title = h("h2", { tabIndex: -1 }, topic.title);
       fill(page, box("toolbar", leave, person), title, sub(`${topic.kind} · ${factsOf(topic)}`),
-        h("ul", { class: "rows wiki-facts" }, ...topic.items.map(fact)), next);
+        h("ul", { class: "rows wiki-facts" }, ...topic.items.map(fact)), rest);
       title.focus({ preventScroll: true });
       root.closest(".content")?.scrollTo?.({ top: 0 });
     } catch (error) {
-      if (current !== sequence) return;
+      if (current !== topicTurn) return;
       const failed = errorPanel(error, () => show(key, offset));
-      if (offset) page.querySelector(".wiki-more")?.replaceWith(failed);
+      if (offset) rest.replaceChildren(failed);
       else page.replaceChildren(leave, failed);
     }
   }
@@ -116,7 +116,6 @@ export function wikiView(root, { open } = {}) {
   load();
   return {
     refresh: ({ keepInput = true } = {}) => keepInput ? true : topicKey ? show(topicKey) : load(),
-    aim: (params) => { if (params?.topic) show(params.topic); },
     dispose: () => clearTimeout(timer),
   };
 }
