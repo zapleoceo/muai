@@ -1,6 +1,7 @@
 """Кандидаты из личных событий. В журнал запись попадает только по решению владельца."""
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import re
@@ -491,6 +492,12 @@ def _signals():
     return text, financial, attachment.regexp_match(money) & attachment.regexp_match(financial)
 
 
+def with_money():
+    """Письма с суммой: без неё письмо ни в один список Финансов не попадает."""
+    text, _, attachment = _signals()
+    return text | func.coalesce(attachment, False)
+
+
 def query():
     # Do not load other accounts, unclassified projects, or unrelated message bodies.
     text, financial, attachment = _signals()
@@ -682,8 +689,31 @@ class BudgetAgent:
                 "policy": {"department": "Личные финансы", "role": "Сверка чеков и платежей", "lead": None}}
 
     @staticmethod
-    async def review(month: str, before: str = "", size: int | None = PAGE) -> dict:
-        """Страница писем месяца, с `size=None` весь месяц сразу и без сводки о пропусках."""
+    async def _gaps(left: datetime, right: datetime) -> list[tuple[str, str, int]]:
+        """Письма о деньгах, которые не разобраны или без суммы. Их текст не читается."""
+        incomplete = select(E.source, E.triage_status, func.count(E.id)).where(
+            *permitted(), E.occurred_at >= left, E.occurred_at < right,
+            or_(E.content_text.regexp_match(r"(?i)(?:чек|квитанци|плат[её]ж|оплат|оплач|списан|receipt|invoice|payment|charged)"),
+                E.category.in_(("receipt", "finance", "payment"))),
+            or_(E.triage_status != "done", ~with_money()),
+        ).group_by(E.source, E.triage_status)
+        async with get_session() as db:
+            return [tuple(row) for row in await db.execute(incomplete)]
+
+    @staticmethod
+    async def _batch(stmt, before: str, size: int | None) -> list[Mapping]:
+        async with get_session() as db:
+            if before:
+                anchor = await db.scalar(stmt.with_only_columns(E.occurred_at).where(E.id == int(before)))
+                if anchor is None:
+                    raise HTTPException(409, "История изменилась. Обновите источники")
+                stmt = stmt.where(tuple_(E.occurred_at, E.id) < (anchor, int(before)))
+            result = await db.execute(stmt.order_by(E.occurred_at.desc(), E.id.desc()).limit(size and size + 1))
+            return list(result.mappings().all())
+
+    @staticmethod
+    async def review(month: str, before: str = "", size: int | None = PAGE, rows: list[dict] | None = None) -> dict:
+        """Страница писем месяца, с `size=None` весь месяц сразу и без сводки о пропусках. `rows` — уже прочитанный журнал."""
         start, end = period(month)
         left, right = (datetime.combine(d, time(), st.TZ).astimezone(UTC).replace(tzinfo=None)
                        for d in (start, end))
@@ -692,33 +722,17 @@ class BudgetAgent:
                     for name in channels}
         if not channels:
             return {"items": [], "next": None, "channels": [], "coverage": []}
-        rows = await st.rows(STORE)
-        stmt = month_letters(start, end, rows)
-        async with get_session() as db:
-            if size and not before:
-                # Count incomplete financial candidates without retrieving their content.
-                text, _, attachment = _signals()
-                missing = ~text & ~func.coalesce(attachment, False)
-                incomplete = select(E.source, E.triage_status, func.count(E.id)).where(
-                    *permitted(), E.occurred_at >= left, E.occurred_at < right,
-                    or_(E.content_text.regexp_match(r"(?i)(?:чек|квитанци|плат[её]ж|оплат|оплач|списан|receipt|invoice|payment|charged)"),
-                        E.category.in_(("receipt", "finance", "payment"))),
-                    or_(E.triage_status != "done", missing),
-                ).group_by(E.source, E.triage_status)
-                for key, status, count in await db.execute(incomplete):
-                    channel = coverage[_name(key)]
-                    channel["gaps"] += count
-                    channel["missing_amount" if status == "done" else "unfinished"] += count
-            if before:
-                anchor = await db.scalar(stmt.with_only_columns(E.occurred_at).where(E.id == int(before)))
-                if anchor is None:
-                    raise HTTPException(409, "История изменилась. Обновите источники")
-                stmt = stmt.where(tuple_(E.occurred_at, E.id) < (anchor, int(before)))
-            result = await db.execute(stmt.order_by(E.occurred_at.desc(), E.id.desc()).limit(size and size + 1))
-            batch = result.mappings().all()
-        chats = await repo.work_chats()
+        rows = await st.rows(STORE) if rows is None else rows
+        batch, gaps, chats, posted = await asyncio.gather(
+            BudgetAgent._batch(month_letters(start, end, rows), before, size),
+            BudgetAgent._gaps(left, right) if size and not before else asyncio.sleep(0, []),
+            repo.work_chats(), posted_proofs(rows))
+        for key, status, count in gaps:
+            channel = coverage[_name(key)]
+            channel["gaps"] += count
+            channel["missing_amount" if status == "done" else "unfinished"] += count
         own = bidv.owned(rows)
-        seen, saved, posted = {r["id"]: r for r in rows}, saved_ids(rows), await posted_proofs(rows)
+        seen, saved = {r["id"]: r for r in rows}, saved_ids(rows)
         known = known_signatures(rows)
         state = await st.find("finance_review", "groups") or {}
         groups, attached, twins = {}, {}, set()

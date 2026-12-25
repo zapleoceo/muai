@@ -119,8 +119,7 @@ async def sync_bybit(month: str = Body(embed=True, pattern=r"^[0-9]{4}-[0-9]{2}$
 
 @router.get("/suggestions", dependencies=[Depends(bybit_setup.settings)])
 async def suggestions(month: Month = "", before: str = Query("", pattern=r"^[0-9]{0,18}$")) -> dict:
-    page = await sources.collect(month, before)
-    return page if before else await bybit_sync.append_review(page, month)
+    return await (sources.collect(month, before) if before else bybit_sync.review(month))
 
 
 @router.get("/evidence/{key}", dependencies=[Depends(bybit_setup.settings)])
