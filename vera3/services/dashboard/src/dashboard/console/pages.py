@@ -4,6 +4,7 @@ from __future__ import annotations
 import re
 from functools import cache
 from hashlib import sha256
+from html import escape
 from pathlib import Path
 
 from dashboard.console.library import has_icons
@@ -59,3 +60,8 @@ def login_page() -> str:
 
 def callback_page() -> str:
     return static_page("callback.html")
+
+
+def refused_page(text: str, root: str = "../") -> str:
+    """Почему вход не принят и кнопка на страницу входа; root — путь от адреса страницы до корня пульта."""
+    return static_page("refused.html").replace("__ROOT__", root).replace("__TEXT__", escape(text))
