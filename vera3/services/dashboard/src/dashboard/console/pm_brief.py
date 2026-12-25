@@ -9,11 +9,10 @@ import re
 
 from vera_shared.llm.redact_boundary import masked_json
 from vera_shared.office import pm_models
-from vera_shared.office.full_brief import NEXT_ACTION_MAX
+from vera_shared.office.full_brief import FIELDS, NEXT_ACTION_MAX
 from vera_shared.office.request_terms import terms
 from vera_shared.redact_view import redact_view
 
-FIELDS = ("Цель", "Сейчас", "Нужно", "Контекст", "Зависимости и доступы", "Критерии", "Тесты", "Проверка в проде")
 NOT_GIVEN = "PM не указал, уточни перед началом работы"
 # Words after the block are dropped. Greedy: with two blocks nothing parses, so a draft is never taken for the brief.
 _FENCED = re.compile(r"```(?:json)?(.*)```.*", re.S | re.I)
