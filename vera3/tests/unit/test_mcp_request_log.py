@@ -6,7 +6,7 @@ import logging
 
 import pytest
 from vera_mcp.auth import CLIENT_SCOPE_KEY
-from vera_mcp.request_log import RequestLogMiddleware, pick_cid
+from vera_mcp.request_log import RequestLogMiddleware, path_label, pick_cid
 
 SECRET = "sk-live-SUPERSECRET-123"
 
@@ -157,8 +157,74 @@ async def test_unauthorized_logged_with_dash_actor(caplog: pytest.LogCaptureFixt
 
 
 @pytest.mark.asyncio
-async def test_other_paths_not_logged(caplog: pytest.LogCaptureFixture) -> None:
+async def test_health_checks_are_not_logged(caplog: pytest.LogCaptureFixture) -> None:
     caplog.set_level(logging.INFO, logger="vera_mcp.request")
     h = Harness(b"")
     await RequestLogMiddleware(_ok_app)(_scope(path="/healthz"), h.receive, h.send)
     assert _lines(caplog) == []
+
+
+@pytest.mark.parametrize(("path", "label"), [
+    ("/mcp/memory", "/mcp/memory"), ("/mcp/telegram", "/mcp/telegram"),
+    ("/mcp/telegram-hub", "/mcp/telegram-hub"), ("/mcp/google-hub", "/mcp/google-hub"),
+    ("/mcp/presence", "/mcp/presence"), ("/register", "/register"), ("/token", "/token"),
+    ("/office/v1/tasks", "/office/v1/tasks"),
+    (f"/office/v1/tasks/{SECRET}/images/3", "/office/v1/tasks/*/images/*"),
+    (f"/office/v1/{SECRET}", "/office/v1/*"),
+    ("/office/v1/" + "a/" * 50, "other"),
+    (f"/mcp/{SECRET}", "other"), (f"/{SECRET}", "other"), (f"/token/{SECRET}", "other"),
+])
+@pytest.mark.asyncio
+async def test_every_path_is_logged_without_what_is_hidden_in_it(caplog, monkeypatch, path, label) -> None:
+    caplog.set_level(logging.DEBUG, logger="vera_mcp.request")
+    rows: list[dict] = []
+    monkeypatch.setattr("vera_mcp.request_log.schedule_insert", rows.append)
+    scope = _scope(path=path) | {"query_string": f"ticket={SECRET}".encode()}
+    h = Harness(f"code={SECRET}".encode())
+    await RequestLogMiddleware(_ok_app)(scope, h.receive, h.send)
+    assert path_label(path) == label and len(label) <= 64
+    (line,) = _lines(caplog)
+    assert f" path={label} " in line and rows[0]["path"] == label
+    assert SECRET not in caplog.text and SECRET not in str(rows)
+
+
+@pytest.mark.asyncio
+async def test_body_is_read_ahead_only_where_it_is_json_rpc(monkeypatch) -> None:
+    rows: list[dict] = []
+    monkeypatch.setattr("vera_mcp.request_log.schedule_insert", rows.append)
+
+    async def app(scope, receive, send) -> None:
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+
+    for path in ("/token", "/office/v1/tasks", "/mcp/presence", "/mcp/memory"):
+        h = Harness(_rpc_body("tools/list"))
+        await RequestLogMiddleware(app)(_scope(path=path), h.receive, h.send)
+        assert bool(h.messages) is (path != "/mcp/memory")
+    assert [row["rpc"] for row in rows] == ["", "", "", "tools/list"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("path", "token", "actor"), [
+    ("/mcp/memory", "m" * 40, "reader"),
+    ("/mcp/telegram-hub", "h" * 40, "hub"),
+    ("/mcp/google-hub", "h" * 40, "hub"),
+    ("/office/v1/tasks", "o" * 40, "sim"),
+    ("/mcp/memory", "x" * 40, "-"),
+])
+async def test_actor_is_known_on_every_authenticated_path(monkeypatch, path, token, actor) -> None:
+    from vera_mcp.auth import BearerAuthMiddleware
+
+    monkeypatch.setenv("MCP_TOKENS", f"reader:{'m' * 40},hub:{'h' * 40}")
+    monkeypatch.setenv("HUB_DELEGATE_CLIENTS", "hub")
+    monkeypatch.setenv("OFFICE_SERVICE_TOKENS", f"sim:Office:{'o' * 40}")
+    rows: list[dict] = []
+    monkeypatch.setattr("vera_mcp.request_log.schedule_insert", rows.append)
+
+    async def app(scope, receive, send) -> None:
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+
+    h = Harness(b"{}")
+    await RequestLogMiddleware(BearerAuthMiddleware(app))(
+        _scope([(b"authorization", f"Bearer {token}".encode())], path=path), h.receive, h.send)
+    assert (rows[0]["actor"], rows[0]["path"]) == (actor, path)
+    assert rows[0]["status"] == (401 if actor == "-" else 200)

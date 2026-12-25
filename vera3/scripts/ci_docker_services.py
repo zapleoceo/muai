@@ -81,6 +81,9 @@ def _selected_services(paths: list[str] | None, services: set[str]) -> set[str] 
         if service == "dispatcher" and "dashboard" in services:
             # The Dashboard runs the same triage code while the service does not answer.
             selected.add("dashboard")
+        if service == "brain-triage" and "dashboard" in services:
+            # The Dashboard shows the triage rules from this package.
+            selected.add("dashboard")
     return selected
 
 

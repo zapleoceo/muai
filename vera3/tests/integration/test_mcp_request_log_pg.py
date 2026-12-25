@@ -26,7 +26,8 @@ pytestmark = [
 
 
 def _migration_statements() -> list[str]:
-    sql = (VERA3 / "infra/migrations/052_mcp_request_log.sql").read_text(encoding="utf-8")
+    sql = "\n".join((VERA3 / "infra/migrations" / name).read_text(encoding="utf-8")
+                    for name in ("052_mcp_request_log.sql", "143_mcp_request_log_path.sql"))
     sql = re.sub(r"--[^\n]*", "", sql)
     parts = [p.strip() for p in sql.split(";")]
     return [p for p in parts if p and p not in ("BEGIN", "COMMIT") and not p.startswith("SET LOCAL")]
@@ -56,17 +57,17 @@ async def pg_db(monkeypatch, pg_schema_reset):
 async def test_row_written_and_readable_by_cid(pg_db):
     from vera_mcp import request_log_store as store
 
-    store.schedule_insert({"cid": "cid-pg-1", "method": "POST", "actor": "claude", "ua": "ua/1",
+    store.schedule_insert({"cid": "cid-pg-1", "method": "POST", "path": "/mcp/memory", "actor": "claude", "ua": "ua/1",
                            "rpc": "tools/call", "tool": "room_post", "rpc_id": "7",
                            "status": 200, "ms": 12, "outcome": "ok"})
     await asyncio.gather(*list(store._pending))
     async with pg_db() as session:
         rows = (await session.execute(text(
-            "SELECT cid, actor, tool, status, ms, outcome, at FROM mcp_request_log "
+            "SELECT cid, path, actor, tool, status, ms, outcome, at FROM mcp_request_log "
             "WHERE cid = 'cid-pg-1'"))).all()
     assert len(rows) == 1
-    assert (rows[0].actor, rows[0].tool, rows[0].status, rows[0].outcome) == (
-        "claude", "room_post", 200, "ok")
+    assert (rows[0].path, rows[0].actor, rows[0].tool, rows[0].status, rows[0].outcome) == (
+        "/mcp/memory", "claude", "room_post", 200, "ok")
     assert rows[0].at is not None
 
 

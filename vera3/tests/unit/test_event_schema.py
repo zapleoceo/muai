@@ -158,7 +158,7 @@ class TestTriageMetadata:
         m = TriageMetadata(
             importance=85,
             topics=["виза", "сроки"],
-            people_mentioned=["Дмитрий Егоров"],
+            people_mentioned=["Дмитрий Петров"],
             signals=[Signal(type="task", summary="Срок завтра 12:00")],
             active_topic_matches=[{"topic": "виза", "confidence": 0.95}],
             needs_action=True,

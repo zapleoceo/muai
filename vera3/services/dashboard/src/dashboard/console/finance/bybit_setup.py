@@ -44,7 +44,7 @@ async def _read() -> tuple[str, str] | None:
     if row is None:
         return None
     try:
-        if not row[0].startswith(crypto.ENCRYPTED_PREFIX):
+        if not crypto.is_encrypted(row[0]):
             raise ValueError
         record = json.loads(crypto.decrypt(row[0]))
         key, pem = record["api_key"], record["private_key"]
