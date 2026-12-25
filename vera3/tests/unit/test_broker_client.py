@@ -129,7 +129,7 @@ async def test_embed_via_broker_with_str_input(monkeypatch, sqlite_db):
 
     captured = {}
 
-    async def fake_post(self, url, params=None, json=None, headers=None):
+    async def fake_post(self, url, params=None, json=None, headers=None, timeout=None):
         assert headers == {"X-Agent-Id": "embedding", "X-Prompt-Version": "1"}
         captured["url"] = url
         captured["json"] = json
@@ -675,41 +675,129 @@ async def test_unreachable_host_fails_at_once_and_is_not_repeated(monkeypatch):
     assert SECRET not in str(exc.value)
 
 
+class _FakeBroker:
+    """Правило Брокера (`services/deep_jobs.py`): ключ возвращает своё задание в любом состоянии и
+    выключает поиск одинаковых; без ключа возвращается такое же, но только незавершённое задание."""
+
+    def __init__(self, *lost, finish_before_answer=False):
+        self.lost = list(lost)              # чем оборвать очередные ответы: задание уже принято
+        self.finish_before_answer = finish_before_answer
+        self.jobs: list[dict] = []
+        self.keys: list[str | None] = []
+
+    def __call__(self, request):
+        key, body = request.headers.get("Idempotency-Key"), request.content
+        self.keys.append(key)
+        found = next((job for job in self.jobs if (
+            job["key"] == key if key else job["body"] == body and not job["done"])), None)
+        if found is None:
+            found = {"id": len(self.jobs) + 1, "key": key, "body": body, "done": False}
+            self.jobs.append(found)
+        elif found["body"] != body:
+            return httpx.Response(409, json={"detail": {"error": "idempotency_key_conflict"}})
+        if self.lost:
+            found["done"] = self.finish_before_answer
+            raise self.lost.pop(0)("connection dropped", request=request)
+        return httpx.Response(202, json={"job_id": found["id"]})
+
+
 @pytest.mark.asyncio
-@pytest.mark.parametrize("lost", [httpx.ReadTimeout, httpx.RemoteProtocolError])
-async def test_answer_lost_after_send_is_fetched_under_the_same_key(monkeypatch, caplog, lost):
-    """Обрыв после отправки: задание у Брокера уже может быть. Повтор с тем же ключом
-    вернёт его же — одно задание не считается и не оплачивается дважды."""
-    keys = []
+@pytest.mark.parametrize("key", [None, "caller-key"])
+async def test_repeat_of_the_caller_after_pending_returns_the_same_job(monkeypatch, key):
+    """Триаж после LLMJobPending отправляет событие снова: новое задание было бы оплачено ещё раз."""
+    broker = _FakeBroker()
+    options = {"idempotency_key": key} if key else {}
+    async with _transport(monkeypatch, broker):
+        monkeypatch.setattr(bc, "_poll_job", AsyncMock(side_effect=bc.BrokerJobPending(1, 120)))
+        for _ in range(2):
+            with pytest.raises(bc.BrokerJobPending):
+                await _ask(**options)
+    assert broker.keys == [key, key]
+    assert len(broker.jobs) == 1
+    assert [call.args[1] for call in bc._poll_job.await_args_list] == [1, 1]
 
-    def handler(request):
-        keys.append(request.headers["Idempotency-Key"])
-        if len(keys) == 1:
-            raise lost("connection dropped", request=request)
-        return httpx.Response(202, json={"job_id": 5})
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("key,lost", [
+    (None, httpx.RemoteProtocolError), (None, httpx.ReadError),
+    ("caller-key", httpx.RemoteProtocolError), ("caller-key", httpx.ReadTimeout),
+])
+async def test_answer_lost_after_send_does_not_make_a_second_job(monkeypatch, caplog, key, lost):
+    broker = _FakeBroker(lost)
     with caplog.at_level("INFO"):
-        async with _transport(monkeypatch, handler):
-            text, _ = await _ask()                     # вызывающий ключа не дал
+        async with _transport(monkeypatch, broker):
+            text, _ = await _ask(**({"idempotency_key": key} if key else {}))
     assert text == "ok"
-    assert len(keys) == 2 and keys[0] == keys[1] and keys[0].startswith("vera-")
-    assert bc._poll_job.await_args.args[1] == 5
+    assert broker.keys == [key, key]
+    assert len(broker.jobs) == 1
+    assert bc._poll_job.await_args.args[1] == 1
     assert SECRET not in caplog.text                   # содержимое запроса в журнал не попадает
 
 
 @pytest.mark.asyncio
-async def test_every_submission_gets_its_own_key(monkeypatch):
+async def test_a_key_returns_even_a_finished_job(monkeypatch):
+    broker = _FakeBroker(httpx.ReadTimeout, finish_before_answer=True)
+    async with _transport(monkeypatch, broker):
+        await _ask(idempotency_key="caller-key")
+    assert broker.keys == ["caller-key"] * 2 and len(broker.jobs) == 1
+
+
+@pytest.mark.asyncio
+async def test_read_timeout_without_a_key_is_not_repeated(monkeypatch):
+    """За срок чтения задание обычно уже посчитано: Брокер не нашёл бы его и создал второе."""
+    broker = _FakeBroker(httpx.ReadTimeout, finish_before_answer=True)
+    async with _transport(monkeypatch, broker):
+        with pytest.raises(bc.BrokerCallFailed) as exc:
+            await _ask()
+    assert exc.value.code == bc.NETWORK
+    assert broker.keys == [None] and len(broker.jobs) == 1
+
+
+@pytest.mark.asyncio
+async def test_conflict_without_a_key_never_invents_one(monkeypatch):
     keys = []
 
     def handler(request):
-        keys.append(request.headers["Idempotency-Key"])
-        return httpx.Response(202, json={"job_id": len(keys)})
+        keys.append(request.headers.get("Idempotency-Key"))
+        return httpx.Response(409, json={"detail": "conflict"})
 
     async with _transport(monkeypatch, handler):
-        await _ask()
-        await _ask()
-        await _ask(idempotency_key="caller-key")
-    assert keys[0] != keys[1] and keys[2] == "caller-key"
+        with pytest.raises(bc.BrokerCallFailed):
+            await _ask()
+    assert keys == [None]
+
+
+@pytest.mark.asyncio
+async def test_full_local_pool_is_not_repeated_and_not_blamed_on_the_broker(monkeypatch):
+    seen = []
+
+    def handler(request):
+        seen.append(request)
+        raise httpx.PoolTimeout("no free connection", request=request)
+
+    async with _transport(monkeypatch, handler):
+        with pytest.raises(bc.BrokerCallFailed) as exc:
+            await _ask(idempotency_key="k")
+    assert len(seen) == 1
+    assert exc.value.code == bc.LOCAL_POOL
+    assert not outage.is_outage_error(str(exc.value), code=exc.value.code)
+
+
+@pytest.mark.asyncio
+async def test_embed_keeps_the_long_read_timeout(monkeypatch):
+    seen = []
+
+    def handler(request):
+        seen.append(request.extensions["timeout"])
+        return httpx.Response(200, json={"embeddings": [[0.1]]})
+
+    monkeypatch.setattr(bc, "get_agent", AsyncMock(
+        return_value={"id": "embedding", "version": 1, "name": "n", "prompt": "p"}))
+    monkeypatch.setattr(bc, "_log_usage", AsyncMock())
+    async with _transport(monkeypatch, handler):
+        assert await bc.embed_via_broker("x") == [[0.1]]
+    assert seen[0]["read"] == bc.BROKER_EMBED_TIMEOUT_S >= 120
+    assert seen[0]["connect"] == bc.BROKER_CONNECT_TIMEOUT_S
 
 
 @pytest.mark.asyncio

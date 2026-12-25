@@ -18,7 +18,6 @@ import os
 import time
 from collections.abc import Awaitable, Callable
 from typing import Any
-from uuid import uuid4
 
 import httpx
 
@@ -26,6 +25,7 @@ from vera_shared.db.engine import get_session
 from vera_shared.db.models import UsageLogRow
 from vera_shared.llm.agent_registry import get_agent, prepare_payload
 from vera_shared.llm.broker_errors import (
+    LOCAL_POOL,
     NETWORK,
     UNREACHABLE,
     BrokerCallFailed,
@@ -59,13 +59,15 @@ BROKER_URL = os.environ.get("BROKER_URL", "").rstrip("/")
 BROKER_PROJECT_KEY = os.environ.get("BROKER_PROJECT_KEY", "")
 # Сроки HTTP раздельно. Один общий срок 120 с держал вызов к недоступному хосту
 # две минуты. Соединение — 5 с; чтение (env BROKER_TIMEOUT_S) длиннее длинного
-# опроса LONG_POLL_S (10 с) и ответа /v1/embed; запись — отправка тела с фото.
+# опроса LONG_POLL_S (10 с); запись — отправка тела с фото.
 BROKER_CONNECT_TIMEOUT_S = 5.0
 BROKER_WRITE_TIMEOUT_S = 30.0
 BROKER_TIMEOUT_S = float(os.environ.get("BROKER_TIMEOUT_S", "60"))
 BROKER_POOL_TIMEOUT_S = 10.0
-# Отправка задания после обрыва связи повторяется столько раз под тем же ключом
-# идемпотентности: Брокер вернёт уже принятое задание, а не посчитает его второй раз.
+# /v1/embed отвечает в том же запросе, а Брокер перебирает до пяти ключей по 60 с:
+# оборвать на 60-й секунде значит бросить оплаченный ответ второго ключа.
+BROKER_EMBED_TIMEOUT_S = max(120.0, BROKER_TIMEOUT_S)
+# Столько раз отправка задания повторяется после обрыва связи; правила — `_send_job`.
 SUBMIT_RETRIES = 1
 SUBMIT_RETRY_PAUSE_S = 0.5
 # submit+poll (/v1/jobs) client-side ceiling — matches the old sync
@@ -99,8 +101,8 @@ async def _client() -> httpx.AsyncClient:
     return _http
 
 
-def _timeouts() -> httpx.Timeout:
-    return httpx.Timeout(connect=BROKER_CONNECT_TIMEOUT_S, read=BROKER_TIMEOUT_S,
+def _timeouts(read: float | None = None) -> httpx.Timeout:
+    return httpx.Timeout(connect=BROKER_CONNECT_TIMEOUT_S, read=read or BROKER_TIMEOUT_S,
                          write=BROKER_WRITE_TIMEOUT_S, pool=BROKER_POOL_TIMEOUT_S)
 
 
@@ -146,7 +148,9 @@ def _refusal(r: httpx.Response) -> dict | None:
 async def _post(c: httpx.AsyncClient, path: str, params: dict[str, str],
                 payload: dict[str, Any], *, idempotency_key: str | None = None) -> dict[str, Any]:
     headers = {}
+    options: dict[str, Any] = {}
     if path == "/v1/embed":
+        options["timeout"] = _timeouts(BROKER_EMBED_TIMEOUT_S)
         entry = await get_agent("embedding", runtime=True)
         version = str(entry["version"])
         headers = {"X-Agent-Id": entry["id"], "X-Prompt-Version": version}
@@ -160,11 +164,13 @@ async def _post(c: httpx.AsyncClient, path: str, params: dict[str, str],
         if not labels.get("agent") or not labels.get("prompt_version"):
             raise ValueError("Anonymous broker jobs are not allowed")
     try:
-        r = await c.post(f"{BROKER_URL}{path}", params=params, json=payload, headers=headers)
+        r = await c.post(f"{BROKER_URL}{path}", params=params, json=payload, headers=headers, **options)
     except Exception as e:
         # Хост не ответил за срок соединения — запрос не ушёл. Прочий сбой связи мог
-        # оборвать уже принятый запрос; текст сообщения — без тела запроса.
+        # оборвать уже принятый запрос; текст сообщения — без тела запроса. Нехватку своих соединений
+        # от сбоя Брокера отличает код: триаж читает только текст и возвращает событие без траты попытки.
         code = (UNREACHABLE if isinstance(e, httpx.ConnectTimeout)
+                else LOCAL_POOL if isinstance(e, httpx.PoolTimeout)
                 else NETWORK if isinstance(e, httpx.TransportError) else None)
         raise BrokerCallFailed(f"broker network: {e}", code=code) from e
     if r.status_code >= 400:
@@ -275,6 +281,9 @@ async def chat_async_via_broker(
     resume_only — только опрос указанного ID, без замены при ошибке или потере.
     on_submitted — сохранить ID и версию промпта после POST, до первого опроса.
     `require_queue` — использовать только указанный маршрут, без отката на capability.
+    `idempotency_key` — уходит Брокеру, только если его дал вызывающий. Без ключа Брокер сам возвращает
+    такое же незавершённое задание (30 минут); случайный ключ отключил бы это, и каждый повтор
+    вызывающего после BrokerJobPending стал бы новым платным заданием.
     """
     if idempotency_key is not None and not idempotency_key:
         raise ValueError("Idempotent submission requires a key")
@@ -321,14 +330,11 @@ async def chat_async_via_broker(
     payload = await prepare_payload(agent, payload, template_vars=template_vars, redact_input=redact_input)
     if expected_prompt_version is not None and payload["labels"]["prompt_version"] != expected_prompt_version:
         raise ValueError("Agent prompt changed before submission")
-    # Ключ есть у каждой отправки: без него повтор после обрыва мог бы создать второе задание.
-    # Свой ключ вызывающего важнее — он одинаков и для его собственных повторов.
-    submit_key = idempotency_key or f"vera-{uuid4().hex}"
     if require_queue and queue:
-        job = await _send_job(c, {"queue": queue}, payload, submit_key)
+        job = await _send_job(c, {"queue": queue}, payload, idempotency_key)
     else:
         job = await _submit_job(c, capability, queue if not model else None, payload,
-                                idempotency_key=submit_key)
+                                idempotency_key=idempotency_key)
     if on_submitted is not None:
         await on_submitted(job["job_id"], payload["labels"]["prompt_version"])
     if not poll_deadline_s:
@@ -341,8 +347,12 @@ async def chat_async_via_broker(
 
 
 async def _send_job(c: httpx.AsyncClient, params: dict[str, str], payload: dict[str, Any],
-                    key: str, *, derive_on_conflict: bool = False) -> dict[str, Any]:
-    """POST /v1/jobs под ключом `key`. Обрыв связи — повтор с тем же ключом, не больше SUBMIT_RETRIES.
+                    key: str | None, *, derive_on_conflict: bool = False) -> dict[str, Any]:
+    """POST /v1/jobs. Обрыв связи — тот же запрос ещё раз, не больше SUBMIT_RETRIES.
+
+    С ключом повтор всегда вернёт то же задание. Без ключа Брокер вернёт его, пока оно не завершено;
+    если задание успело закончиться за паузу SUBMIT_RETRY_PAUSE_S, повтор создаст второе.
+    Поэтому ReadTimeout без ключа не повторяется: за срок чтения задание, скорее всего, уже посчитано.
 
     После повтора 409 не значит «ключ занят другим запросом»: задание могло быть принято
     первой попыткой, поэтому производный ключ тогда не берётся — отказ уходит вызывающему.
@@ -352,12 +362,13 @@ async def _send_job(c: httpx.AsyncClient, params: dict[str, str], payload: dict[
         try:
             return await _post(c, "/v1/jobs", params, payload, idempotency_key=key)
         except BrokerCallFailed as e:
-            if e.code == NETWORK and retries < SUBMIT_RETRIES:
+            repeatable = e.code == NETWORK and (key or not isinstance(e.__cause__, httpx.ReadTimeout))
+            if repeatable and retries < SUBMIT_RETRIES:
                 retries += 1
-                log.info("job submit connection lost (%s) — repeating under the same key", type(e.__cause__).__name__)
+                log.info("job submit connection lost (%s) — repeating the same request", type(e.__cause__).__name__)
                 await asyncio.sleep(SUBMIT_RETRY_PAUSE_S)
                 continue
-            if not (derive_on_conflict and e.status == 409 and not retries):
+            if not (key and derive_on_conflict and e.status == 409 and not retries):
                 raise
             break
     # The prompt or the route changed since the first submit, so its job is not the answer to this request.
@@ -367,10 +378,8 @@ async def _send_job(c: httpx.AsyncClient, params: dict[str, str], payload: dict[
 
 async def _submit_job(c: httpx.AsyncClient, capability: str, queue: str | None,
                       payload: dict[str, Any], *, idempotency_key: str | None = None) -> dict[str, Any]:
-    key = idempotency_key or f"vera-{uuid4().hex}"
-
     async def post(params: dict[str, str]) -> dict[str, Any]:
-        return await _send_job(c, params, payload, key, derive_on_conflict=True)
+        return await _send_job(c, params, payload, idempotency_key, derive_on_conflict=True)
 
     if queue and queue_usable(queue):
         try:

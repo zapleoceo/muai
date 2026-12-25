@@ -3,17 +3,19 @@ from __future__ import annotations
 
 from vera_shared.redact_view import redact_view
 
-#: `code` сбоя связи, после которого запрос мог дойти до Брокера: повтор — только под тем же ключом.
+#: `code` сбоя связи, после которого запрос мог дойти до Брокера. Когда его можно повторить — `_send_job`.
 NETWORK = "network"
 #: `code` сбоя связи, когда хост не ответил за срок соединения: запрос не ушёл, ждать ещё раз незачем.
 UNREACHABLE = "unreachable"
+#: `code` нехватки своих соединений: запрос не ушёл, Брокер ни при чём — не повторяем и сбоем его не считаем.
+LOCAL_POOL = "local_pool"
 
 
 class BrokerCallFailed(Exception):
     """Broker returned non-2xx or all providers exhausted.
 
     `code` — машинная причина: `error.code`/`error.type` отказа, `error_code` джобы
-    или NETWORK/UNREACHABLE для сбоя связи. Текст сообщения — только для людей и запасного разбора."""
+    или NETWORK/UNREACHABLE/LOCAL_POOL для сбоя связи. Текст сообщения — только для людей и запасного разбора."""
 
     def __init__(self, message: str = "", status: int | None = None,
                  refusal: dict | None = None, code: str | None = None) -> None:

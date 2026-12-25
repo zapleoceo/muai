@@ -346,7 +346,7 @@ SELECT id, body->>'state' FROM console_studio_items WHERE kind='inbox_alarm';
 
 | Ответ Брокера | Исход | `sla_state` |
 |---|---|---|
-| 403 (`model_not_allowed`, нет права) | `refused_policy` | `breach_queue` |
+| 403 (`model_not_allowed`, нет права), в том числе на опросе задания | `refused_policy` | `breach_queue` |
 | `{"error": "request_cap_exhausted"}` или текст задания «daily/monthly budget cap reached» (`cap_message` Брокера) — только эти точные коды | `refused_budget` | `breach_queue` |
 | 404 / 503 «очереди нет / выключены» | `queue_absent` | `breach_queue` |
 | «no step answered», клиентский дедлайн | `timeout` | `breach_model` |

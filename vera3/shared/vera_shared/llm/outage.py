@@ -17,7 +17,7 @@ import logging
 import re
 import time
 
-from vera_shared.llm.broker_errors import NETWORK, UNREACHABLE
+from vera_shared.llm.broker_errors import LOCAL_POOL, NETWORK, UNREACHABLE
 
 log = logging.getLogger(__name__)
 
@@ -36,6 +36,8 @@ def is_outage_error(message: str, *, code: str | None = None, status: int | None
     """Сбой самого Брокера: обрыв связи или HTTP 5xx. Сначала код и статус ответа, текст — запасной путь."""
     if code in (NETWORK, UNREACHABLE):
         return True
+    if code == LOCAL_POOL:
+        return False
     if status is not None:
         return status >= 500
     return bool(_OUTAGE_MESSAGE.search(message or ""))
