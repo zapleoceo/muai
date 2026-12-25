@@ -1519,8 +1519,8 @@ sha256sum /var/www/vera3/scripts/vera-backup.sh /usr/local/bin/vera-backup.sh   
 - `vera-backup.sh` отмечает каждый `secrets.tar.gz` (`<project>.secrets`).
 - Дампы БД идут NAS-потоком (`vera-stream-run`), их отмечает обёртка вокруг `pg_dump`.
   Отметка значит «сервер отдал полный дамп», а не «NAS его сохранил»: обратного канала
-  от NAS нет. Исходников `vera-stream`/`vera-stream-run` в репозитории нет, правка
-  делается на сервере.
+  от NAS нет. Исходники обоих скриптов лежат в `scripts/vera-stream` и `scripts/vera-stream-run`,
+  на сервер их ставят руками, шаг 4 ниже.
 
 **Монитор.** Проверка 3a3 `check_backup_freshness` (вход `--check-backup-freshness`) зовёт
 `vera-backup-mark.sh check`. Ожидаемые отметки перечислены в файле
@@ -1535,13 +1535,14 @@ sha256sum /var/www/vera3/scripts/vera-backup.sh /usr/local/bin/vera-backup.sh   
 2. Создать каталог: `install -d -m 0755 /var/lib/vera-backup /var/lib/vera-backup/marks`.
 3. Поставить новый `vera-backup.sh` в `/usr/local/bin` (команды с копией прежнего — в разделе
    выше). После ночного прогона есть три отметки `*.secrets.mark`.
-4. Сохранить копию `/usr/local/bin/vera-stream-run` и обернуть в нём `pg_dump` каждого проекта.
-   Нет утилиты — копия идёт по-старому:
+4. Поставить `vera-stream-run` из репозитория: он сам отмечает дампы, если есть каталог отметок.
+   Сначала сверить, что на сервере не правили прежнюю версию, и сохранить её копию:
 
    ```
-   mark=/var/www/vera3/scripts/vera-backup-mark.sh
-   if [ -f "$mark" ]; then bash "$mark" run vera db -- <прежняя команда pg_dump>
-   else <прежняя команда pg_dump>; fi
+   cd /var/www/vera3/scripts
+   diff /usr/local/bin/vera-stream-run vera-stream-run   # отличается только вызов pg_dump
+   cp -p /usr/local/bin/vera-stream-run /root/vera-stream-run.bak
+   install -m 0755 vera-stream-run /usr/local/bin/vera-stream-run
    ```
 
    После ночи NAS принял все дампы, sha256 на NAS совпал с отметками `*.db.mark`.
