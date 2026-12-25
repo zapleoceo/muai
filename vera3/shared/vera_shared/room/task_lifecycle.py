@@ -23,7 +23,7 @@ from vera_shared.room.jira_only import JiraOnly, is_jira_only, require_not_jira_
 from vera_shared.room.lease_instances import resolve_instance
 from vera_shared.room.office_report import owner_result_text
 from vera_shared.room.owner_block import OwnerBlock, owner_block
-from vera_shared.room.personal import is_personal, same_agent
+from vera_shared.room.personal import is_personal
 from vera_shared.room.privacy import initial_mark
 from vera_shared.room.task_errors import TaskBusy
 from vera_shared.room.task_events import record_event
@@ -80,7 +80,7 @@ async def claim(*, room: str, task_id: str, agent: str, lease_seconds: int,
                 raise TaskBusy("unconfirmed voice source awaits owner answer")
             if attested and (agent != "dot" or title is not None or paths is not None):
                 raise TaskBusy("attested task may only be claimed by dot without edits")
-            own_live = bool(same_agent(row.lease_holder, agent) and row.lease_until
+            own_live = bool(row.lease_holder == agent and row.lease_until
                             and row.lease_until > now)
             if not own_live and (refusal := await check_new_lease(
                     s, row, now, agent=agent, via="claim")) is not None:

@@ -17,7 +17,6 @@ from vera_shared.db.models_room import RoomCursorRow, RoomMessageRow, RoomTaskRo
 from vera_shared.room import block_review_reply
 from vera_shared.room.event_outbox import enqueue_message_event
 from vera_shared.room.lease_instances import resolve_instance
-from vera_shared.room.personal import agent_aliases, plain_agent
 from vera_shared.room.privacy import visible
 from vera_shared.room.session_labels import _exclusive_labels
 from vera_shared.room.work_request import directed_work
@@ -149,13 +148,9 @@ async def post_message(*, room: str, message_id: str, from_agent: str, body: str
 
 
 async def _cursor(agent: str, room: str, consumer: str) -> int:
-    """The agent's own cursor; without one, the cursor its older `hub/X` name left."""
     async with get_session() as s:
-        for name in agent_aliases(agent) if agent == plain_agent(agent) else (agent,):
-            row = await s.get(RoomCursorRow, (name, room, consumer))
-            if row is not None:
-                return row.last_message_id
-        return 0
+        row = await s.get(RoomCursorRow, (agent, room, consumer))
+        return row.last_message_id if row else 0
 
 
 async def ack(*, agent: str, room: str, consumer: str, up_to_id: int) -> int:
@@ -188,15 +183,13 @@ async def inbox(*, agent: str, room: str, consumer: str, limit: int,
         after_id if after_id is not None else since_id)
     async with get_session() as s:
         own_labels = await _exclusive_labels(s, room, agent, reserved)
-        # One agent, one inbox: messages to and from an older `hub/X` are X's (room/personal.py).
-        names = agent_aliases(agent)
-        recipients = [RoomMessageRow.to_agent.is_(None), RoomMessageRow.to_agent.in_(names)]
+        recipients = [RoomMessageRow.to_agent.is_(None), RoomMessageRow.to_agent == agent]
         if own_labels:
             recipients.append(RoomMessageRow.to_agent.in_(own_labels))
         q = select(RoomMessageRow).where(
             RoomMessageRow.room == room, RoomMessageRow.id > after,
-            RoomMessageRow.from_agent.not_in(names) if session is None else or_(
-                RoomMessageRow.from_agent.not_in(names),
+            RoomMessageRow.from_agent != agent if session is None else or_(
+                RoomMessageRow.from_agent != agent,
                 and_(RoomMessageRow.from_session.is_not(None),
                      RoomMessageRow.from_session != session)),
             or_(*recipients), visible(RoomMessageRow.room, RoomMessageRow.task_id),

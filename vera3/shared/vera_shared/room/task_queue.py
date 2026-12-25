@@ -25,7 +25,7 @@ from vera_shared.office.self_pickup import in_self_pickup, is_self_pickup
 from vera_shared.room.claim_gate import answered_questions, check_new_lease
 from vera_shared.room.lease_instances import LeaseIdentity, resolve_instance
 from vera_shared.room.owner_block import answer_requeued
-from vera_shared.room.personal import agent_aliases, is_personal, private_recipient
+from vera_shared.room.personal import is_personal, private_recipient
 from vera_shared.room.privacy import visible
 from vera_shared.room.review_guard import review_condition, under_review
 from vera_shared.room.task_attention import tasks_with_attention
@@ -83,10 +83,8 @@ async def list_tasks(*, room: str, status: str | None, limit: int,
 
 
 async def held_by(*, room: str, agent: str, limit: int = 50) -> list[dict[str, Any]]:
-    """Незавершённые задачи, где agent записан держателем (в т.ч. с истёкшей арендой
-    и под прежним именем `hub/<agent>`)."""
-    q = select(RoomTaskRow).where(RoomTaskRow.room == room,
-                                  RoomTaskRow.lease_holder.in_(agent_aliases(agent)),
+    """Незавершённые задачи, где agent записан держателем (в т.ч. с истёкшей арендой)."""
+    q = select(RoomTaskRow).where(RoomTaskRow.room == room, RoomTaskRow.lease_holder == agent,
                                   RoomTaskRow.status.notin_(FINAL_STATUSES),
                                   visible(RoomTaskRow.room, RoomTaskRow.task_id)).limit(limit)
     async with get_session() as s:
