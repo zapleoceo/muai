@@ -324,7 +324,7 @@ async def test_bad_brief_changed_rules_and_no_executor(sqlite_db, engine, monkey
     event = next(iter(engine.values()))
     assert isinstance(await _run(event, "{}"), roles.Again)
 
-    async def nobody(db, live):
+    async def nobody(db, live, lacking=None):
         return None
 
     monkeypatch.setattr(office_pm, "executor", nobody)

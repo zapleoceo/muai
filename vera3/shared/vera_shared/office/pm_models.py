@@ -78,6 +78,13 @@ def model_fit(model: str | None, models: Collection[str]) -> int:
     return STRONGER if _LEVELS[found] > min(levels) else WEAKER
 
 
+def shortfall(model: str | None, models: Collection[str]) -> int:
+    """How many classes a WEAKER model stands below the brief: Haiku is further from Opus than Sonnet. 0 otherwise."""
+    if model_fit(model, models) != WEAKER:
+        return 0
+    return min(_LEVELS[name] for name in models if name in _LEVELS) - _LEVELS[_ranked_family(model or "") or ""]
+
+
 def _naive(at: datetime) -> datetime:
     return at.astimezone(UTC).replace(tzinfo=None) if at.utcoffset() is not None else at
 
@@ -90,9 +97,10 @@ def waited(since: datetime | None, now: datetime) -> bool:
 @dataclass(frozen=True)
 class Verdict:
     """fit: FAMILY, STRONGER, WEAKER or UNKNOWN_MODEL. quota: the share of the subscription left
-    after the card, None unknown."""
+    after the card, None unknown. short: see `shortfall`."""
     fit: int
     quota: float | None
+    short: int = 0
 
     @property
     def ok(self) -> bool:
@@ -100,9 +108,9 @@ class Verdict:
         return self.quota is None or self.quota >= QUOTA_FLOOR
 
     @property
-    def rank(self) -> tuple[int, bool]:
-        """Lower is better: the model first, then a known quota before an unknown one."""
-        return self.fit, self.quota is None
+    def rank(self) -> tuple[int, int, bool]:
+        """Lower is better: the model first, of two weaker ones the nearer, then a known quota before an unknown one."""
+        return self.fit, self.short, self.quota is None
 
     @property
     def lack(self) -> tuple[str, ...]:
@@ -114,7 +122,7 @@ class Verdict:
         return tuple(found)
 
 
-BEST = (FAMILY, False)
+BEST = (FAMILY, 0, False)
 
 
 async def judge(db: Any, ident: str, model: str | None, models: Collection[str],
@@ -125,7 +133,8 @@ async def judge(db: Any, ident: str, model: str | None, models: Collection[str],
     hand. The model, an unknown quota and an old measurement only put the session lower."""
     from vera_shared.office import batch_quota
 
-    return Verdict(model_fit(model, models), await batch_quota.share_left(db, ident, card))
+    return Verdict(model_fit(model, models), await batch_quota.share_left(db, ident, card),
+                   shortfall(model, models))
 
 
 def lacking(lack: Iterable[str], models: Collection[str]) -> str:
@@ -163,13 +172,15 @@ async def admitted(db: Any, task: Any, ranked: Iterable[str], now: datetime) -> 
 
 
 async def _better_free(db: Any, known: dict[str, tuple[str, str, str | None]], ident: str,
-                       rank: tuple[int, bool], models: Collection[str], task: Any,
+                       rank: tuple[int, int, bool], models: Collection[str], task: Any,
                        now: datetime) -> bool:
     """Another free session that would get this card suits the brief better, so this one leaves
     the card to it.
 
     Free: its leases and the cards it was asked to take leave a slot of its registration.
-    Would get it: `admitted`, and a server executor only in a project it is set up for."""
+    Would get it: `pm_reach`, the rule of `selection.pm_routes`, then `admitted`, and with the
+    batches on a proven room in its subscription, without which the queue gives it nothing."""
+    from vera_shared.office import batch_quota, common_pool, pm_reach
     from vera_shared.office.registry import registry_repo
 
     card = (task.room, task.task_id)
@@ -184,12 +195,16 @@ async def _better_free(db: Any, known: dict[str, tuple[str, str, str | None]], i
         slots = reg.max_parallel if reg else 1
         if leases.get(one, 0) + asked.get(known[one][1].casefold(), 0) < slots:
             free.append(one)
-    for one in await admitted(db, task, free, now):
-        principal, _, model = known[one]
-        if await pm_access.server_barred(db, task.project, principal, one, now):
-            continue
-        verdict = await judge(db, one, model, models, card)
-        if verdict.ok and verdict.rank < rank:
+    if not free:
+        return False
+    # A personal card is never judged, so it does not come here.
+    reach = await pm_reach.look(db, task.room, now, task.project, known, task_id=task.task_id, private=False,
+                                pool=bool(common_pool.evidence(task.project, task.task_id, False)))
+    fixed = pm_reach.watchers(task.project, f"{task.title or ''} {task.next_action or ''}")
+    reachable = [one for one in free if await reach.way(db, one, fixed=fixed)]
+    for one in await admitted(db, task, reachable, now):
+        verdict = await judge(db, one, known[one][2], models, card)
+        if verdict.ok and verdict.rank < rank and await batch_quota.Gate(one).opens(db, card):
             return True
     return False
 
@@ -199,7 +214,7 @@ async def profiles(db, now: datetime, *,
     """Instance -> principal, session, declared model. Never guess from the session name.
 
     unknown: also a live session that has declared no model, with None, for a PM card that only
-    ranks it lower. Every other reader needs the declared model."""
+    ranks it lower and for a personal card. Every other reader needs the declared model."""
     latest = (select(Report.id).where(Report.executor_id == Instance.instance_id)
               .order_by(Report.at.desc(), Report.id.desc())
               .limit(1).correlate(Instance).scalar_subquery())
@@ -295,8 +310,8 @@ async def eligible(db, task, now, ranked):
     private = is_personal(task)
     if not policy and not private:
         return ranked
-    # A personal card keeps its own rule: Duet and DOT with a declared model, nothing is judged.
-    known = await profiles(db, now, unknown=not private)
+    # A personal card keeps its own rule: only Duet and DOT, nothing is judged.
+    known = await profiles(db, now, unknown=True)
     manual = (policy or {}).get("manual")
     # The owner's own choice is not judged. Any other hand-out is ordered by the brief,
     # as in pm_routes.
@@ -376,7 +391,7 @@ async def refusal(db, task, now, agent, session, identity, *, chosen: bool = Fal
     if not policy:
         return None
     private = is_personal(task)
-    known = await profiles(db, now, unknown=not private)
+    known = await profiles(db, now, unknown=True)
     manual = policy.get("manual")
     choices = [ident for ident, (principal, label, _) in known.items()
                if principal == agent and (identity is None or identity.instance_id == ident)

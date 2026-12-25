@@ -535,7 +535,7 @@ async def _retry_automatic(db, item, task, now, *, server_routing=False) -> bool
 
 
 async def _private_wait(db: AsyncSession, now: datetime) -> str:
-    known = await pm_models.profiles(db, now)
+    known = await pm_models.profiles(db, now, unknown=True)
     if not any(pm_models.private_recipient(principal, name) for principal, name, _ in known.values()):
         return "Личные и семейные карточки берут только Дуэт и DOT. Сейчас их нет на связи."
     return ("Личные и семейные карточки берут только Дуэт и DOT. Они на связи, но заняты, на паузе "

@@ -1,0 +1,158 @@
+"""May this session be handed this card. One answer for the hand-out (`selection.pm_routes`) and for the wait for a
+better session (`pm_models._better_free`): nobody waits for a session that the card would never be sent to."""
+from __future__ import annotations
+
+import re
+from collections import Counter
+from collections.abc import Collection
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from typing import NamedTuple
+
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from vera_shared.db.models_office_offers import OfficeOfferRow as Offer
+from vera_shared.db.models_office_registry import OfficeExecutorRow as Registration
+from vera_shared.db.models_room import RoomMessageRow as Message
+from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
+from vera_shared.inbox.project_rules import inbox_project_key
+from vera_shared.office import common_pool, open_pool, pm_access, pm_presence, pool_limits
+from vera_shared.office.pick.rank import limits_exhausted
+from vera_shared.office.registry import registry_repo
+from vera_shared.room.personal import private_recipient
+
+#: They hand cards out and get none from the choice itself.
+COORDINATORS = frozenset({"PM_Astra_Acer", "PM_Astra_Cloud"})
+Profile = tuple[str, str, str | None]  # principal, session, declared model, see pm_models.profiles
+PROJECTS = {"vera": "Vera", "muai": "Vera", "office": "Office", "aibroker": "AIbroker",
+            "veranda": "Veranda", "sim": "SIM"}
+SPECIALTIES = {
+    "Vera": (("Acer_VeraAudio", r"голос|аудио|audio|voice"),
+             ("Acer_Inbox", r"коннектор|подключени|connector"),
+             ("Acer_Panel", r"пульт|панел|интерфейс|dashboard")),
+    "Office": (("Acer_Inbox", r"входящ|inbox"),),
+}
+
+
+def project_name(project: str | None) -> str:
+    """One name for every spelling, so "muai" and "vera" find the sessions of Vera."""
+    return PROJECTS.get(inbox_project_key(project) or "", project or "")
+
+
+def specialists(project: str | None, goal: str) -> list[str]:
+    return [name for name, pattern in SPECIALTIES.get(project_name(project), ()) if re.search(pattern, goal, re.I)]
+
+
+def watchers(project: str | None, goal: str) -> set[str]:
+    """Known sessions that watch this project. DOT works in every one."""
+    named = project_name(project)
+    return {*specialists(project, goal), "DOT", *(["Acer_" + named] if named in PROJECTS.values() else [])}
+
+
+def _ready_expired(reg: Registration, now: datetime) -> bool:
+    return reg.status in {"ready", "busy"} and (not reg.ready_until or reg.ready_until <= now)
+
+
+def _name(principal: str, label: str) -> tuple[str, str]:
+    """DOT works under two accounts. One session in each is not a duplicate."""
+    name = label.casefold()
+    return name, principal if name == "dot" and common_pool.in_directory(principal, "DOT") else ""
+
+
+async def listeners(db, room: str, now: datetime, profiles: dict,
+                    registrations: dict[str, Registration]) -> dict[tuple[str, str], datetime]:
+    """Do not infer listening from a registration, passport update or task write.
+
+    An expired v2 probe does not refute a live Room poll."""
+    if not profiles:
+        return {}
+    counts = Counter(_name(principal, label) for principal, label, _ in profiles.values())
+    found = {}
+    for inst in await db.scalars(select(Instance).where(Instance.instance_id.in_(list(profiles)))):
+        principal, label, _ = profiles[inst.instance_id]
+        if counts[_name(principal, label)] != 1 or inst.principal != principal:
+            continue
+        reg = registrations.get(inst.instance_id)
+        if reg and (reg.principal != principal or reg.paused_until and reg.paused_until > now
+                    or limits_exhausted(reg.quota_state, reg.limits or (), now.replace(tzinfo=UTC))):
+            continue
+        at = pm_presence.listening_at(inst.client_info or {}, inst.epoch, room, now)
+        if at:
+            found[label, principal] = at
+    return found
+
+
+class Way(NamedTuple):
+    """How the card reaches the session. own: the project's own executor, pooled: through the common pool."""
+    own: bool
+    pooled: bool
+    seen_at: datetime
+
+
+@dataclass(frozen=True)
+class Reach:
+    """What is known about the live sessions at the moment of the choice, for one card."""
+    now: datetime
+    project: str | None
+    private: bool
+    pool: bool  # the common pool may take the card
+    profiles: dict[str, Profile]
+    registrations: dict[str, Registration]
+    seen: dict[tuple[str, str], datetime]
+    listening: dict[tuple[str, str], datetime]
+    declined: frozenset[str]
+    names: Counter
+    held: Collection[str]
+
+    async def way(self, db: AsyncSession, ident: str, *, fixed: Collection[str] = (), manual: bool = False,
+                  standby: bool = False) -> Way | None:
+        """None: the card is not sent to this session. Its load, quota and passport are other questions.
+
+        fixed: the sessions that watch this project. manual: the owner named it. standby: only the pool is asked."""
+        principal, label, _ = self.profiles[ident]
+        at = self.seen.get((label, principal))
+        if (not at or ident in self.declined or self.names[_name(principal, label)] != 1
+                or not re.fullmatch(r"[\w.-]{1,128}", label) or label in COORDINATORS
+                or label in common_pool.DIRECTORY and not common_pool.in_directory(principal, label)):
+            return None
+        heard = (label, principal) in self.listening
+        if (self.private and not (heard and private_recipient(principal, label))
+                or await pm_access.server_barred(db, self.project, principal, ident, self.now)):
+            return None
+        # A watcher of another project has its own cards. It is not an extra executor of this one.
+        own = ((label in fixed or label not in common_pool.DIRECTORY)
+               and await common_pool.own_executor(db, self.project, ident, self.now))
+        pooled = not self.private and (standby or not (own or manual or label in fixed))
+        # Nobody watches Room for a session outside the fixed directory. A recent message
+        # does not prove that it will see a pickup request.
+        if own and not heard and not manual and label not in fixed:
+            return None
+        if pooled and (not self.pool or not heard or principal in self.held
+                       or not open_pool.admits(await db.get(Instance, ident), label, self.now)):
+            return None
+        reg = self.registrations.get(ident)
+        if reg and (reg.principal != principal or reg.paused_until and reg.paused_until > self.now
+                    or _ready_expired(reg, self.now) and not heard
+                    or limits_exhausted(reg.quota_state, reg.limits or (), self.now.replace(tzinfo=UTC))):
+            return None
+        return Way(own, pooled, at)
+
+
+async def look(db: AsyncSession, room: str, now: datetime, project: str | None, profiles: dict[str, Profile], *,
+               task_id: str | None, private: bool, pool: bool) -> Reach:
+    declined: set[str] = set()
+    if task_id:
+        declined = set(await db.scalars(select(Offer.executor_id).where(
+            Offer.room == room, Offer.task_id == task_id, Offer.state == "declined")))
+    seen = {(session, principal): at for session, principal, at in await db.execute(
+        select(Message.from_session, Message.from_agent, func.max(Message.created_at)).where(
+            Message.room == room, Message.created_at.between(now - timedelta(minutes=15), now),
+            Message.from_session.is_not(None)).group_by(Message.from_session, Message.from_agent))}
+    registrations = {x.executor_id: x for x in await registry_repo.current_executors(db)}
+    listening = await listeners(db, room, now, profiles, registrations)
+    for key, at in listening.items():
+        seen[key] = max(at, seen.get(key, at))
+    return Reach(now, project, private, pool, profiles, registrations, seen, listening, frozenset(declined),
+                 Counter(_name(principal, label) for principal, label, _ in profiles.values()),
+                 await pool_limits.closed(db, room, now, task_id) if pool else frozenset())

@@ -13,16 +13,19 @@ from office_pm_helpers import listening, quota
 from test_inbox_dispatch import add
 from test_inbox_routing import here
 from test_office_batch_quota import _servers
+from test_open_pool import _join
 from test_pm_access_delivery import _grant
 from test_pm_complexity import ASTRA, SOL, SONNET, TERRA, _profile
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
+from vera_shared.db.models_office_offers import OfficeOfferRow as Offer
 from vera_shared.db.models_office_registry import OfficeExecutorReportRow as Report
 from vera_shared.db.models_office_registry import OfficeExecutorRow as Reg
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
 from vera_shared.office import batch_quota, pm_access, pm_models
 from vera_shared.office.dispatcher_names import SERVER_DISPATCHER
-from vera_shared.room.lease_instances import LeaseIdentity
+from vera_shared.room import task_queue
+from vera_shared.room.lease_instances import LeaseIdentity, register_instance
 from vera_shared.timeutil import utc_naive_now
 
 OPUS = "claude-opus-5-6"
@@ -198,7 +201,7 @@ async def test_a_server_executor_without_limits_in_its_passport_has_the_quota_of
         assert await batch_quota.share_left(db, ident, ("main", "card")) == 50.0
         # Without a declared model it is ranked last, and still a candidate.
         verdict = await pm_models.judge(db, ident, None, COMPLEX, ("main", "card"))
-    assert verdict.ok and verdict.quota == 50.0 and verdict.rank == (U, False)
+    assert verdict.ok and verdict.quota == 50.0 and verdict.rank == (U, 0, False)
 
 
 @pytest.mark.asyncio
@@ -206,7 +209,7 @@ async def test_without_an_answer_of_the_broker_the_server_quota_is_unknown_and_s
     one, _ = await _servers(sqlite_db, answered=120)
     async with sqlite_db() as db:
         verdict = await pm_models.judge(db, one.split("~")[0], OPUS, COMPLEX, ("main", "card"))
-    assert verdict.ok and verdict.lack == (pm_models.QUOTA_UNKNOWN,) and verdict.rank == (F, True)
+    assert verdict.ok and verdict.lack == (pm_models.QUOTA_UNKNOWN,) and verdict.rank == (F, 0, True)
 
 
 def test_the_reason_of_a_wait_without_sessions_and_with_busy_ones():
@@ -241,7 +244,7 @@ async def _refusal(sqlite_db, key, session, agent="dot", offered=None):
 
 @pytest.mark.asyncio
 async def test_a_self_pickup_follows_the_same_order(sqlite_db):
-    await add(sqlite_db, *_card("brief"))
+    await add(sqlite_db, _grant(1, "dot"), *_card("brief"))
     await _session(sqlite_db, "Weak", SOL, quota("Weak", used=0))
     await _session(sqlite_db, "Low", ASTRA, quota("Low", used=85))
     await _session(sqlite_db, "Strong", OPUS, quota("Strong", used=0))
@@ -257,7 +260,7 @@ async def test_a_self_pickup_follows_the_same_order(sqlite_db):
 @pytest.mark.asyncio
 async def test_a_card_without_a_better_free_session_goes_to_anybody_with_access(sqlite_db):
     """No measurement, an unknown model, a weaker one: the card is taken, it does not stop."""
-    await add(sqlite_db, *_card("alone"), *_card("old", minutes=31))
+    await add(sqlite_db, _grant(1, "dot"), *_card("alone"), *_card("old", minutes=31))
     await _session(sqlite_db, "Unknown", None)
     assert await _refusal(sqlite_db, "alone", "Unknown") == (None, ("Unknown",))
     await _session(sqlite_db, "Weak", SOL, quota("Weak", used=0))
@@ -311,7 +314,7 @@ async def test_a_better_session_that_would_not_get_the_card_does_not_make_it_wai
         monkeypatch.setattr(common_pool, "screen", screen)
     else:
         monkeypatch.setattr(fitness, "withheld", withheld)
-    await add(sqlite_db, *_card("fresh"))
+    await add(sqlite_db, _grant(1, "dot"), *_card("fresh"))
     await _session(sqlite_db, "Weak", SOL, quota("Weak", used=0))
     await _session(sqlite_db, "Strong", OPUS, quota("Strong", used=0))
     assert await _refusal(sqlite_db, "fresh", "Weak", offered=("Weak", "Strong")) == (None, ("Weak",))
@@ -347,6 +350,103 @@ async def test_a_personal_card_keeps_its_own_rule(sqlite_db):
     await add(sqlite_db, listening(_profile("DOT", SOL), utc_naive_now()), here("DOT"))
     await _session(sqlite_db, "Strong", OPUS, quota("Strong", used=0))
     assert await _refusal(sqlite_db, "own", "DOT", offered=("Strong", "DOT")) == (None, ("DOT",))
+
+
+async def _taken(sqlite_db, who, agent="dot"):
+    """The real queue request of a registered session."""
+    got = await task_queue.next_task(room="main", agent=agent, session=who[1], instance=who[0], lease_seconds=120,
+                                     project=None, account=None)
+    return got and got["task_id"]
+
+
+async def _live(sqlite_db, name, model, *, listens=True, principal="dot", **passport):
+    info = {"executor_model": model} if model else {}
+    joined = await register_instance(principal=principal, label=name, session=name, client_info=info)
+    async with sqlite_db() as db:
+        inst = await db.get(Instance, joined["instance_id"])
+        if listens:
+            listening(inst, utc_naive_now())
+        db.add(quota(inst.instance_id, principal, epoch=inst.epoch, **{"used": 0, **passport}))
+        await db.commit()
+    return joined["instance"], name
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("why", "takes"), [
+    ("reachable", None), ("silent", "c"), ("coordinator", "c"), ("declined", "c"), ("no grant, no pool", "c")])
+@pytest.mark.parametrize("project", ["muai", "sniffer"])
+async def test_nobody_waits_for_a_session_that_the_choice_would_not_send_the_card_to(
+        sqlite_db, project, why, takes):
+    """`pm_reach` answers both the choice and the wait, so they name the same sessions."""
+    weak = await _live(sqlite_db, "Weak", SOL)
+    name = "PM_Astra_Acer" if why == "coordinator" else "Strong"
+    strong = await _live(sqlite_db, name, ASTRA, listens=why != "silent", provider="openai",
+                         principal="claude" if why.startswith("no grant") else "dot")
+    card, brief = _card("c")
+    card.project = project
+    grant = _grant(1, "dot")
+    grant.project = project
+    await add(sqlite_db, grant, card, brief)
+    if why == "silent":  # a message is no proof of a listener
+        await add(sqlite_db, here("Strong"))
+    if why == "declined":
+        now = utc_naive_now()
+        await add(sqlite_db, Offer(offer_id="no", room="main", task_id="c", executor_id=strong[0].split("~")[0],
+                                   round=1, offer_epoch=1, state="declined", expires_at=now, answered_at=now))
+    async with sqlite_db() as db:
+        routes = await selection.pm_routes(db, utc_naive_now(), project, "Добавить поле", models=COMPLEX,
+                                           skip_task="c", common_pool=True)
+    assert (name in routes) == (takes is None) and "Weak" in routes
+    assert await _taken(sqlite_db, weak) == takes
+
+
+@pytest.mark.asyncio
+async def test_a_better_session_of_the_common_pool_is_waited_for(sqlite_db):
+    weak = await _live(sqlite_db, "Weak", TERRA)
+    await _join(sqlite_db, "claude", "Pooled")  # Sonnet, asks for shared work
+    await add(sqlite_db, *_card("c", models=STANDARD))
+    assert await _taken(sqlite_db, weak) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["off", "on"])
+async def test_with_the_batches_on_nobody_waits_for_a_session_without_a_proven_quota(sqlite_db, monkeypatch, mode):
+    """The queue gives nothing to a session whose measurement is old, so the card would wait for no one."""
+    monkeypatch.setenv("OFFICE_PM_BATCHES", mode)
+    weak = await _live(sqlite_db, "Weak", SOL)
+    strong = await _live(sqlite_db, "Strong", ASTRA, age=45, provider="openai")
+    await add(sqlite_db, _grant(1, "dot"), *_card("c"))
+    if mode == "on":
+        assert await _taken(sqlite_db, strong) is None and await _taken(sqlite_db, weak) == "c"
+    else:
+        assert await _taken(sqlite_db, weak) is None and await _taken(sqlite_db, strong) == "c"
+
+
+@pytest.mark.asyncio
+async def test_of_two_weaker_models_the_nearer_one_is_first(sqlite_db):
+    """Without Opus a complex card goes to Sonnet, whose measurement is old, before a fresh Haiku."""
+    haiku = await _live(sqlite_db, "Haiku", HAIKU)
+    sonnet = await _live(sqlite_db, "Sonnet", SONNET, age=45, provider="openai")
+    await add(sqlite_db, _grant(1, "dot"), *_card("c"))
+    assert list(await _routes(sqlite_db)) == ["Sonnet", "Haiku"]
+    assert await _taken(sqlite_db, haiku) is None and await _taken(sqlite_db, sonnet) == "c"
+    assert [pm_models.shortfall(model, COMPLEX) for model in (OPUS, FABLE, None, SONNET, HAIKU)] == [0, 0, 0, 1, 2]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("model", [None, SOL])
+async def test_dot_takes_a_personal_card_with_or_without_a_declared_model(sqlite_db, model):
+    dot = await _live(sqlite_db, "DOT", model)
+    other = await _live(sqlite_db, "Strong", None, provider="openai")
+    card, brief = _card("own", personal=True)
+    card.project = "personal"
+    await add(sqlite_db, _grant(1, "dot"), card, brief)
+    async with sqlite_db() as db:
+        task, now = await db.get(Task, ("main", "own")), utc_naive_now()
+        assert list(await selection.pm_routes(db, now, "personal", "x", private=True, skip_task="own")) == ["DOT"]
+        idents = tuple(who[0].split("~")[0] for who in (other, dot))
+        assert await pm_models.eligible(db, task, now, idents) == idents[1:]
+    assert await _taken(sqlite_db, other) is None and await _taken(sqlite_db, dot) == "own"
 
 
 def test_the_reason_names_the_model_and_not_the_session():
