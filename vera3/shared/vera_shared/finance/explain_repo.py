@@ -204,19 +204,22 @@ async def add_answer(s, tx, explanation: str, answered_at: datetime) -> bool:
 
 async def _add_answer(s, name: str, words: str, direction: str | None, currency: str | None, account_id: int,
                       source_ref: str, answered_at: datetime, op_type: str | None = None) -> int | None:
-    key = rule_key(name, account_id, direction, currency, op_type)
+    # Прежнее правило того же получателя без вида операции новый ответ заменяет: иначе оно ожило бы после отзыва нового.
+    key, before = rule_key(name, account_id, direction, currency, op_type), rule_key(name, account_id, direction, currency)
     if await s.scalar(text("SELECT id FROM fin_explain_rules WHERE source_ref = :r"), {"r": source_ref}):
         return None
     lock = " FOR UPDATE" if s.bind.dialect.name == "postgresql" else ""
     rows = (await s.execute(text(
-        "SELECT id, explanation, archived, version, answered_at, revoked_at FROM fin_explain_rules"
-        f" WHERE rule_key = :k ORDER BY id{lock}").columns(**_TIMES), {"k": key})).all()
-    live = next((r for r in rows if not r.archived), None)
+        "SELECT id, explanation, archived, version, answered_at, revoked_at, rule_key FROM fin_explain_rules"
+        f" WHERE rule_key IN (:k, :before) ORDER BY id{lock}").columns(**_TIMES), {"k": key, "before": before})).all()
+    acting = [r for r in rows if not r.archived]
+    live = next((r for r in acting if r.rule_key == key), None)
     repeated = live is not None and " ".join(live.explanation.split()) == words
     moments = [at for r in rows for at in (r.answered_at, r.revoked_at) if at is not None]
     acts = not repeated and (not moments or answered_at > max(moments))
-    if acts and live is not None:
-        await s.execute(text("UPDATE fin_explain_rules SET archived = true WHERE id = :i"), {"i": live.id})
+    replaced = acting if acts else []
+    for row in replaced:
+        await s.execute(text("UPDATE fin_explain_rules SET archived = true WHERE id = :i"), {"i": row.id})
     kind, value = (", op_type", ", :kind") if op_type else ("", "")
     ident = await s.scalar(text(
         "INSERT INTO fin_explain_rules (pattern, explanation, direction, currency, archived, created_at, exact,"
@@ -224,10 +227,10 @@ async def _add_answer(s, name: str, words: str, direction: str | None, currency:
         f" VALUES (:p, :e, :d, :c, :old, :now, true, :acc, :k, :v, :r, :at, :by{value}) ON CONFLICT DO NOTHING RETURNING id"),
         {"p": name, "e": words, "d": direction, "c": currency, "old": not acts, "now": utc_naive_now(),
          "acc": account_id, "k": key, "v": max([int(r.version or 0) for r in rows] or [0]) + 1, "r": source_ref,
-         "at": answered_at, "by": None if acts or live is None else live.id, **({"kind": op_type} if op_type else {})})
+         "at": answered_at, "by": None if acts or not acting else (live or acting[0]).id, **({"kind": op_type} if op_type else {})})
     # None: параллельная запись о том же получателе. Действующее правило держит `lock`, поэтому здесь его ещё не было
-    if ident is not None and acts and live is not None:
-        await s.execute(text("UPDATE fin_explain_rules SET superseded_by = :n WHERE id = :i"), {"n": ident, "i": live.id})
+    for row in replaced if ident is not None else ():
+        await s.execute(text("UPDATE fin_explain_rules SET superseded_by = :n WHERE id = :i"), {"n": ident, "i": row.id})
     return None if repeated else ident
 
 

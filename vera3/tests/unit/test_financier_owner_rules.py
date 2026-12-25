@@ -396,9 +396,26 @@ async def test_a_rule_without_a_kind_works_as_before(rules_db):
     card, transfer = [(await deps_ledger.transactions(CTX.refs, tx_id=n))[0] for n in (1, 2)]
     for tx in (card, transfer):
         assert (await deps_plan.rule_explanation(tx))["rule_id"] == old
-    assert await _answer(rules_db, 3, "Новое", NOW + HOUR)
-    assert (await deps_plan.rule_explanation(card))["explanation"] == "Новое"  # свежий ответ своего вида сильнее
-    assert (await deps_plan.rule_explanation(transfer))["rule_id"] == old  # прежнее правило не тронуто
+    assert await _answer(rules_db, 3, "Без отметки", NOW + HOUR, future=False) is False
+    assert [r.id for r in await explain_repo.rules()] == [old]
+
+
+@pytest.mark.parametrize("words", ["Продукты", "Подарки"])
+async def test_a_marked_answer_replaces_the_rule_without_a_kind(rules_db, words):
+    async def before(name="Shop One", account=1, direction="out", ref="tx:9@a"):
+        return await explain_repo.add_rule(name, "Продукты", direction, "USD", account_id=account, source_ref=ref, answered_at=NOW)
+
+    old = await before()
+    others = {await before(name="Shop Two", ref="tx:9@b"), await before(account=2, ref="tx:9@c"), await before(direction="in", ref="tx:9@d")}
+    for ident in (1, 2):
+        await _add(rules_db, ident, name="Shop One")
+    assert await _answer(rules_db, 1, words, NOW + HOUR)
+    new, = {r.id for r in await explain_repo.rules()} - others
+    assert new != old and await sql(rules_db, f"SELECT archived, superseded_by FROM fin_explain_rules WHERE id = {old}") == [(1, new)]
+    assert await explain_repo.revoke_rule(new)
+    assert {r.id for r in await explain_repo.rules()} == others  # прежнее правило после отзыва не ожило
+    tx, = await deps_ledger.transactions(CTX.refs, tx_id=2)
+    assert await deps_plan.rule_explanation(tx) is None
 
 
 async def test_no_rule_before_the_kind_can_be_stored(rules_db):
