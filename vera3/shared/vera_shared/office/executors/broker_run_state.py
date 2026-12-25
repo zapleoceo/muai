@@ -93,6 +93,7 @@ class ActiveRun:
     request: BrokerRunRequest | None = None  # точный запрос: его повтор возвращает тот же прогон
     stale: str | None = None  # card_taken или card_changed: итог прогона карточке уже не нужен
     catch_up: bool = False  # подхвачен после перезапуска: прошлые события в карточку не пишутся
+    unreadable: bool = False  # строка прогона в базе испорчена: карточка возвращается в очередь
     checks: int = 0  # неудачных сверок с Брокером подряд
     unclear_since: datetime | None = None
     next_check: datetime | None = None

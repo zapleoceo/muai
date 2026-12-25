@@ -156,6 +156,68 @@ async def test_a_cancelled_card_closes_its_run(migrated) -> None:
     assert tuple(row) == ("card_closed", None, "{}")
 
 
+async def _next_loop(broker: FakeBroker):
+    ex = _executor(broker)
+    await ex.register()
+    await ex.tick()
+    return ex
+
+
+async def test_the_next_loop_leads_the_live_run_not_the_ended_one(migrated) -> None:
+    """Под одной арендой две строки: законченный прогон 101 и идущий 102."""
+    conn, db = migrated
+    ex, broker = await _running(db)
+    await ex.stop()
+    await conn.execute("""
+        INSERT INTO office_broker_runs (key, room, task_id, principal, holder_instance, fencing, run_id, state,
+                                        context, started_at, updated_at, finished_at)
+        SELECT 'ended', room, task_id, principal, holder_instance, fencing, 100, 'settled',
+               context, started_at - interval '1 minute', updated_at, updated_at FROM office_broker_runs""")
+    ex = await _next_loop(broker)
+    assert ex.runs[("main", "t1")].run_id == 101 and broker.cancelled == []
+
+
+async def test_only_a_later_lease_is_another_loop(migrated) -> None:
+    from vera_shared.office.executors.broker_run_store import save_check
+    from vera_shared.room.task_errors import StaleLease
+
+    conn, db = migrated
+    ex, _ = await _running(db)
+    run = ex.runs[("main", "t1")]
+    await conn.execute("UPDATE office_broker_runs SET holder_instance = 'other', fencing = $1", run.fencing - 1)
+    await save_check(ex.holder, run, "submit: unavailable")
+    await conn.execute("UPDATE office_broker_runs SET fencing = $1", run.fencing + 1)
+    with pytest.raises(StaleLease):
+        await save_check(ex.holder, run, "submit: unavailable")
+
+
+@pytest.mark.parametrize("broken", ["context = '[1]'", "context = 'null'", "context = '{\"card\": 1}'",
+                                    "request = '{\"unknown\": 1}'"])
+async def test_an_unreadable_row_returns_its_card(migrated, broken) -> None:
+    conn, db = migrated
+    ex, broker = await _running(db)
+    await ex.stop()
+    await conn.execute(f"UPDATE office_broker_runs SET {broken}")
+    ex = await _next_loop(broker)
+    row = await conn.fetchrow("SELECT state, request, context::text AS context, finished_at IS NOT NULL AS ended "
+                              "FROM office_broker_runs")
+    assert tuple(row) == ("unreadable", None, "{}", True) and ex.runs == {} and broker.cancelled == []
+    task = await conn.fetchrow("SELECT status, note FROM room_tasks")
+    assert task["status"] == "open" and "broker run 101 is not readable" in task["note"]
+
+
+async def test_a_card_cancelled_between_two_loops_stops_its_run(migrated) -> None:
+    from vera_shared.room.owner_task_actions import cancel_by_owner
+
+    conn, db = migrated
+    ex, broker = await _running(db)
+    await ex.stop()
+    await cancel_by_owner(room="main", task_id="t1", reason="не нужно")
+    await _next_loop(broker)
+    assert broker.cancelled == [101]
+    assert await conn.fetchval("SELECT state FROM office_broker_runs") == "cancel_sent"
+
+
 async def test_pauses_are_kept(migrated) -> None:
     from vera_shared.office.executors.broker_run_store import load_pauses, save_pauses
 

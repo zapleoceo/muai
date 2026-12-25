@@ -22,7 +22,7 @@ from vera_shared.db.models_office_broker_runs import OfficeBrokerRunRow
 from vera_shared.db.models_office_registry import OfficeExecutorRow
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
 from vera_shared.office.executors import (
-    broker_adapter,
+    broker_adopt,
     broker_check,
     broker_journal,
     broker_lease,
@@ -260,7 +260,7 @@ def _old_code(patched) -> None:
         return None
 
     for module, names in ((broker_journal, ("keep_run", "close_left", "finish_run")),
-                          (broker_lease, ("erase_ended",)), (broker_adapter, ("erase_ended",))):
+                          (broker_lease, ("erase_ended",)), (broker_adopt, ("erase_ended",))):
         for name in names:
             patched.setattr(module, name, nothing)
 

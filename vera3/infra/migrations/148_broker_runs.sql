@@ -5,6 +5,7 @@
 -- office_broker_pauses: паузы после сбоев сервера и до сброса лимита подписки.
 -- Накат: scripts/apply_migration.sh infra/migrations/148_broker_runs.sql, до выкладки кода: без таблиц
 -- прогоны не ставятся. Первая выкладка: сначала дождаться конца идущих прогонов, прежний код их отменяет.
+-- Накатывать можно и после 150: таблицы новые, общего у миграций нет.
 -- Откат: infra/migrations/rollback/148_broker_runs.down.sql, после возврата прежнего кода.
 
 \set ON_ERROR_STOP on
@@ -19,7 +20,8 @@ CREATE TABLE IF NOT EXISTS office_broker_runs (
     holder_instance VARCHAR(64)  NOT NULL,     -- кто ведёт сейчас
     fencing         BIGINT       NOT NULL,     -- и под какой арендой
     run_id          BIGINT,                    -- NULL: ответ на постановку не получен
-    state           VARCHAR(16)  NOT NULL,     -- submitting, started, settled, refused, checked, continued, card_closed
+    state           VARCHAR(16)  NOT NULL,     -- submitting, started, settled, refused, checked, continued,
+                                               -- card_closed, cancel_sent, unreadable
     request         JSONB,                     -- точный запрос для повтора, стирается с концом прогона
     context         JSONB        NOT NULL DEFAULT '{}'::jsonb,  -- текст карточки, стирается вместе с request
     checks          INTEGER      NOT NULL DEFAULT 0,  -- неудачных сверок подряд

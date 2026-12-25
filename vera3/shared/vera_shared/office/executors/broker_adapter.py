@@ -21,6 +21,7 @@ from vera_shared.office.dispatch.accept import office_accept, office_decline
 from vera_shared.office.dispatch.canary import executor_projects
 from vera_shared.office.executors.broker_access import WorkspaceChecks
 from vera_shared.office.executors.broker_account_store import save_broker_account
+from vera_shared.office.executors.broker_adopt import adopt_left, cancel_closed
 from vera_shared.office.executors.broker_claim import CLOSED, NO_ROOM, EmptyClaim
 from vera_shared.office.executors.broker_config import (
     HOST_NAME,
@@ -57,11 +58,8 @@ from vera_shared.office.executors.broker_reservations import UNGATED, Admission,
 from vera_shared.office.executors.broker_run_state import ActiveRun, LeaseHolder
 from vera_shared.office.executors.broker_run_store import (
     QUOTA,
-    erase_ended,
-    left_runs,
     load_pauses,
     save_pauses,
-    take_over,
 )
 from vera_shared.office.executors.broker_runs import pump_run, release_run, report
 from vera_shared.office.executors.broker_scale import ScaleBoard
@@ -364,16 +362,14 @@ class BrokerExecutor:
         return waited
 
     async def _adopt(self) -> None:
-        """Прогоны остановленного цикла этого исполнителя: они идут у брокера, их надо довести."""
+        """Прогоны остановленного цикла этого исполнителя: они идут у брокера (broker_adopt.py)."""
         if time.monotonic() < self._adopt_at:
             return
         self._adopt_at = time.monotonic() + CLAIM_EVERY_S
-        h = self._held()
-        await erase_ended()
-        for key, previous in await left_runs(h.principal, h.instance_id):
-            if (run := await take_over(h, key, previous)) is not None:
-                self.runs[(run.room, run.task_id)] = run
-                self._claim_at = 0.0
+        await cancel_closed(self._held(), self._broker)
+        for run in await adopt_left(self._held()):
+            self.runs[(run.room, run.task_id)] = run
+            self._claim_at = 0.0
 
     async def _save_pauses(self) -> None:
         pauses = self._faults.dump()
