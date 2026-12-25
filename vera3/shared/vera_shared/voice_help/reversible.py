@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import re
+from itertools import pairwise
 
 from vera_shared.voice_help.harmless_words import (
     NAMES,
@@ -61,8 +62,8 @@ _DATIVE = re.compile(r"[А-ЯЁ][а-яё]+(?:е|у|ю|ии|ому)")
 _ROOM = re.compile(r"(?:[a-zа-яё]+-)?(?:чат|чатик|групп|канал|бесед|конф)(?:а|у|е|ы|ой|ом|ам|ах|ами)?")
 #: Комната в дательном падеже без предлога — адресат: «напомни завтра группе».
 _ROOM_GIVEN = re.compile(r"(?:[a-zа-яё]+-)?(?:(?:чат|чатик|канал)(?:у|ам)|(?:групп|бесед|конф)(?:е|ам))")
-#: Между «в» и комнатой: «в общий чат», «в нашу группу».
-_ROOM_KIND = re.compile(r"(?:эт|наш|ваш|мо|тво|сво)[а-яё]*|[а-яё]+(?:ий|ый|ой|ая|яя|ую|юю|ом|ем|ое|ее|ей)")
+#: Между «в» и комнатой: «в общий чат», «в нашу группу», «в ватсап группу».
+_ROOM_KIND = re.compile(r"(?:в[ао]тсап|телеграм|тг|вайбер|зало|слак)|(?:эт|наш|ваш|мо|тво|сво)[а-яё]*|[а-яё]+(?:ий|ый|ой|ая|яя|ую|юю|ом|ем|ое|ее|ей)")
 _INTO_PLACE = frozenset(("в", "во", "на"))
 
 #: Действие, названное существительным. Безобидно, только когда о нём спрашивают.
@@ -193,7 +194,7 @@ def _detail(low: str, kind: str) -> bool:
     return bool(kind) and len(words) <= 3 and all(
         TOPIC.fullmatch(word) or TIME.fullmatch(word) or _KIND.fullmatch(word) or word in ("сегодня", "завтра", "вчера", "за", "на", "по")
         or (kind == "memo" and _thing(word) and not _addressee(word, "")) for word in words) and not (
-        kind == "memo" and any(before in _INTO_PLACE and _ROOM.fullmatch(word) for before, word in zip(words, words[1:])))
+        kind == "memo" and any(before in _INTO_PLACE and _ROOM.fullmatch(word) for before, word in pairwise(words)))
 
 
 def irreversible_request(instruction: str) -> bool:
