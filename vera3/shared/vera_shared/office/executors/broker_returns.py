@@ -167,7 +167,6 @@ async def pickup_returns(s: AsyncSession, room: str, task_id: str) -> PickupRetu
     settled: dict[int, Handed] = {}
     submitters: set[str] = set()
     streak: dict[str, int] = {}
-    submitted = False  # хоть раз сдавал серверный исполнитель: чужие карточки ему не возвращают
     for at, kind, agent, fence, text, raw, reset in rows:
         data = raw or {}
         if reset:  # замечания, которых ещё никто не исправил, человек не отменяет
@@ -186,15 +185,13 @@ async def pickup_returns(s: AsyncSession, room: str, task_id: str) -> PickupRetu
             if kind == "qa_submitted":
                 past.handed = _checked(data, past.handed)
         elif (remarks := _remarks(kind, agent, text, data)) is not None:
-            if submitted:
-                past.reworks += not past.rework
-                past.rework, past.remarks = True, (*past.remarks, remarks)
+            past.reworks += not past.rework
+            past.rework, past.remarks = True, (*past.remarks, remarks)
         elif kind == "released" and taken.get(fence) == agent:
             if fence in past.codes:
                 streak[agent] = streak.get(agent, 0) + 1
                 past.paused_until[agent] = at + PAUSES[min(streak[agent], len(PAUSES)) - 1]
             else:
-                submitted = True
                 submitters.add(agent)
                 past.rework, past.remarks = False, ()
                 past.handed = settled.get(fence) or _handed_of(None, text) or past.handed
