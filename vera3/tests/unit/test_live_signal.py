@@ -1,5 +1,4 @@
 """The program's own signal decides whether a session works, is free or is gone."""
-import hashlib
 from datetime import timedelta
 
 import httpx
@@ -7,6 +6,7 @@ import pytest
 from dashboard import pm_presence as watchdog
 from dashboard.console import overview
 from dashboard.console.live_topics import probe_all
+from room_kit import signal_key
 from sqlalchemy import select
 from test_pm_presence import _held
 from vera_mcp.server import build_app
@@ -25,12 +25,6 @@ DOT_TOKEN = "dot-room-token-0123456789-01234567"
 
 def _mark(state, beat, **more):
     return {live_signal.KEY: {"state": state, "beat": beat.isoformat()}, **more}
-
-
-def _key(issued):
-    """What the hook reports for a handle: its id and the digest of its secret."""
-    ident, _, secret = issued["instance"].partition("~")
-    return f"{ident}~{hashlib.sha256(secret.encode()).hexdigest()}"
 
 
 def _state(info, seen, now, status="enrolling", **more):
@@ -98,7 +92,7 @@ async def test_the_route_saves_the_state_and_moves_the_topic(sqlite_db, monkeypa
     monkeypatch.setenv("MCP_TOKENS", f"claude:{MEMORY_TOKEN}")
     monkeypatch.setenv("ROOM_TOKENS", f"claude:{ROOM_TOKEN}")
     issued = await register_instance(principal="claude", session="Claude_Example")
-    ident, key = issued["instance_id"], _key(issued)
+    ident, key = issued["instance_id"], signal_key(issued)
     async with sqlite_db() as db:
         (await db.get(Instance, ident)).last_seen_at = utc_naive_now() - 60 * MIN
     transport = httpx.ASGITransport(app=build_app())
@@ -152,7 +146,7 @@ async def test_a_foreign_key_moves_nothing_and_learns_nothing(sqlite_db, monkeyp
 
     nobody = await send(ROOM_TOKEN, {"li_0000000000000000~" + "0" * 64: "working"})
     for state in ("closed", "working", "free"):
-        for key in (_key(issued), ident, issued["instance"]):
+        for key in (signal_key(issued), ident, issued["instance"]):
             assert await send(ROOM_TOKEN, {key: state}) == nobody
             assert await _marks(sqlite_db) == {ident: None}
     assert (await overview.overview()).registrations[0].presence == "unknown"
@@ -161,10 +155,10 @@ async def test_a_foreign_key_moves_nothing_and_learns_nothing(sqlite_db, monkeyp
         assert row.last_seen_at == old and [d.decision for d in await build_plan(db)] == ["archive:expired"]
     # The owner's own key gets the very same answer, and an id without its handle is not enough for it either.
     assert await send(DOT_TOKEN, {ident: "working"}) == nobody and await _marks(sqlite_db) == {ident: None}
-    assert await send(DOT_TOKEN, {_key(issued): "working"}) == nobody
+    assert await send(DOT_TOKEN, {signal_key(issued): "working"}) == nobody
     assert (await _marks(sqlite_db))[ident]["state"] == "working"
     # Nor can a foreign key close a session that works.
-    assert await send(ROOM_TOKEN, {_key(issued): "closed"}) == nobody
+    assert await send(ROOM_TOKEN, {signal_key(issued): "closed"}) == nobody
     assert (await overview.overview()).registrations[0].presence == "working"
 
 
@@ -172,13 +166,13 @@ async def test_a_foreign_key_moves_nothing_and_learns_nothing(sqlite_db, monkeyp
 async def test_an_old_generation_does_not_move_the_new_one(sqlite_db):
     old = await register_instance(principal="codex", session="S")
     ident = old["instance_id"]
-    await live_signal.record({_key(old): "closed"}, "codex")
+    await live_signal.record({signal_key(old): "closed"}, "codex")
     new = await register_instance(principal="codex", session="S", resume=old["instance"])
     assert new["epoch"] == old["epoch"] + 1 and await _marks(sqlite_db) == {ident: None}
     for state in ("closed", "working"):
-        await live_signal.record({_key(old): state}, "codex")
+        await live_signal.record({signal_key(old): state}, "codex")
         assert await _marks(sqlite_db) == {ident: None}
-    await live_signal.record({_key(old): "closed", _key(new): "working"}, "codex")
+    await live_signal.record({signal_key(old): "closed", signal_key(new): "working"}, "codex")
     assert (await _marks(sqlite_db))[ident]["state"] == "working"
 
 
@@ -189,7 +183,7 @@ async def test_a_closed_session_gets_no_new_work(sqlite_db):
     ident = issued["instance_id"]
     async with sqlite_db() as db:
         assert ident in await pm_models.profiles(db, utc_naive_now())
-    await live_signal.record({_key(issued): "closed"}, "codex")
+    await live_signal.record({signal_key(issued): "closed"}, "codex")
     async with sqlite_db() as db:
         assert ident not in await pm_models.profiles(db, utc_naive_now())
 
@@ -214,7 +208,7 @@ async def test_a_signalling_session_is_not_archived(sqlite_db):
     async with sqlite_db() as db:
         assert [d.decision for d in await build_plan(db)] == ["archive:expired"]
         assert not await db.scalar(select(Instance).where(live_signal.beat_column() >= now.isoformat()))
-    await live_signal.record({_key(issued): "working"}, "codex")
+    await live_signal.record({signal_key(issued): "working"}, "codex")
     async with sqlite_db() as db:
         assert [d.decision for d in await build_plan(db)] == ["keep:recent"]
         assert await db.scalar(select(Instance).where(live_signal.beat_column() >= now.isoformat()))

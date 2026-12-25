@@ -89,11 +89,11 @@ async def test_backlog_failure_is_visible_before_the_first_finished_pass(served,
 @pytest.mark.asyncio
 async def test_presence_changes_on_the_open_map_without_reload(served, chromium):
     """Сигнал программы проходит настоящий поток: опрос экрана раз в 15 с в этот срок не укладывается."""
-    from test_live_signal import _key
+    from room_kit import signal_key
     from vera_shared.office import live_signal
     from vera_shared.room.lease_instances import register_instance
 
-    key = _key(await register_instance(principal="codex", session="Codex Sol", client_info={
+    key = signal_key(await register_instance(principal="codex", session="Codex Sol", client_info={
         "executor_model": "gpt-6.2-sol"}))
     await live_signal.record({key: "free"}, "codex")
     page, errors = await browser.open_console(chromium, served, 1280)

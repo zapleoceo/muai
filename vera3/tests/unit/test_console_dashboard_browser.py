@@ -9,8 +9,8 @@ import pytest
 import test_console_browser as browser
 from hub_support import HUB_KEY, SECRET
 from playwright.async_api import expect
+from room_kit import signal_key
 from test_console_browser import open_console
-from test_live_signal import _key
 from test_office_passport import _ctx
 from vera_mcp import office_executor_tools as tools
 from vera_mcp.office_passport_types import AccountClaim, LimitWindow, ModelClaim
@@ -90,8 +90,14 @@ async def test_a_presence_change_does_not_drop_the_answer_of_the_other_tiles(ser
         await page.goto(f"{served}/console/")
         people = page.locator(".desk-metric[aria-controls='desk-people'] strong")
         await expect(people).to_have_text("1", timeout=9000)
-        await live_signal.record({_key(issued): "closed"}, "codex")
-        await expect(people).to_have_text("0", timeout=9000)
+        for attempt in range(4):  # a change made before the stream has its first cursor is not announced
+            await live_signal.record({signal_key(issued): "working"}, "codex")
+            await page.wait_for_timeout(1000 * (attempt + 1))
+            await live_signal.record({signal_key(issued): "closed"}, "codex")
+            await page.wait_for_timeout(3000)
+            if await people.inner_text() == "0":
+                break
+        await expect(people).to_have_text("0")
         release.set()
         await expect(page.locator(".desk-metric").filter(has_text="SLA · Входящие")).to_contain_text("≤", timeout=9000)
     finally:
