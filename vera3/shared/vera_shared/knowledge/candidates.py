@@ -11,7 +11,7 @@ from vera_shared.knowledge.accounts import load_accounts
 from vera_shared.knowledge.answers import load_questions
 from vera_shared.knowledge.event_context import load_contexts
 from vera_shared.knowledge.events_view import EventView, event_key
-from vera_shared.knowledge.extraction import EventContext, topic_of
+from vera_shared.knowledge.extraction import EventContext, kept_out, topic_of
 from vera_shared.knowledge.facts import Fact, FactStatus, move
 from vera_shared.knowledge.facts_lock import lock_fact_writes
 from vera_shared.knowledge.facts_repo import load_history, save_verdict
@@ -49,7 +49,9 @@ async def load_candidates(rejected: bool = False, reader: Reader = Reader.OWNER)
 
 
 async def decide(fact_id: str, version: int, confirm: bool, reviewer: str) -> FactStatus:
-    """Подтвердить или отклонить ту версию, которую человек видел. Подтверждение заново сверяет источник."""
+    """Подтвердить или отклонить ту версию, которую человек видел. Подтверждение заново сверяет источник.
+
+    Отклонить можно и подтверждённое: так отзывают ошибку."""
     wanted = FactStatus.CONFIRMED if confirm else FactStatus.REJECTED
     async with get_session() as s:
         await lock_fact_writes(s)
@@ -60,7 +62,7 @@ async def decide(fact_id: str, version: int, confirm: bool, reviewer: str) -> Fa
         if row_id is None:
             raise NoSuchFact(fact_id)
         fact = (await load_history(s, fact_id))[-1]
-        if fact.version != version or fact.status not in (*WAITING, FactStatus.REJECTED):
+        if fact.version != version or fact.status not in (*WAITING, FactStatus.CONFIRMED, FactStatus.REJECTED):
             raise FactMoved(fact_id)
         if fact.status is wanted or (confirm and not await _still_said(s, fact, row_id[0])):
             raise FactMoved(fact_id)
@@ -80,4 +82,4 @@ async def _still_said(s: AsyncSession, fact: Fact, row_id: int | None) -> bool:
     question = (await load_questions(s, [view], is_open)).get(view.row_id)
     context = (await load_contexts(s, [view.row_id])).get(view.row_id, EventContext())
     return (tuple(state) == (fact.seq, False) and fact.question == (question.ref if question else None)
-            and fact.entity_id == topic_of(context, question))
+            and not kept_out(view, context, question) and fact.entity_id == topic_of(context, question))

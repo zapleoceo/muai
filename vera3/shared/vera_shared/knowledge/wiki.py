@@ -104,14 +104,13 @@ def _fact(row: Any) -> Statement:
 
 
 def _supported(row: Any) -> bool:
-    """Источник факта на месте: событие, а у ответа и вопрос. Ставшее личным со страницы проекта уходит."""
+    """Источник факта на месте: событие, а у ответа и вопрос. Ставшее личным закрывается."""
     if row["event_id"] is None or row["event_status"] in WITHDRAWN_STATUSES:
         return False
     if row["asked"] and (row["question_id"] is None or row["question_status"] in WITHDRAWN_STATUSES):
         return False
-    private = (personal_mark(row["project"], row["personal"])
-               or personal_mark(row["question_project"], row["question_personal"]))
-    return not (private and entity_of(row["entity_id"]) is None)
+    return not (personal_mark(row["project"], row["personal"])
+                or personal_mark(row["question_project"], row["question_personal"]))
 
 
 async def open_facts(s: AsyncSession, reader: Reader, *statuses: FactStatus) -> tuple[list[Statement], int]:

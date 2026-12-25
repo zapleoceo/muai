@@ -30,9 +30,9 @@ async def cafe(sqlite_db) -> int:
     return await add_entity("Кафе «Волна»", "organization")
 
 
-async def _mark_personal(event: int) -> None:
+async def _mark(event: int, personal: bool | None) -> None:
     async with get_session() as s:
-        s.add(InboxItemRow(source_kind="event", source_ref=str(event), personal=True, occurred_at=NOW))
+        s.add(InboxItemRow(source_kind="event", source_ref=str(event), personal=personal, occurred_at=NOW))
 
 
 @pytest.mark.asyncio
@@ -75,18 +75,19 @@ async def test_an_answer_is_closed_together_with_its_question(cafe, status):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("status", ["proposed", "confirmed"])
-async def test_what_became_personal_leaves_the_project_page(cafe, status):
-    for topic, key in (("project:veranda", "p"), (entity_key(cafe), "own")):
+async def test_what_became_personal_is_closed_everywhere(cafe, status):
+    for topic, key, mark in (("project:veranda", "p", True), (entity_key(cafe), "own", True),
+                             (entity_key(cafe), "undecided", None), (entity_key(cafe), "cleared", False)):
         event = await add_event(key)
         await add_fact(topic, event, key, key=key, status=status)
-        await _mark_personal(event)
+        await _mark(event, mark)
     family = await add_event("fam")
     await add_fact("project:veranda", family, "fam", key="fam", status=status)
     async with get_session() as s:
         (await s.get(EventRow, family)).project = "family"
     found = ({st.text for st in (await load_candidates()).items} if status == "proposed"
              else {st.text for t in (await load_wiki()).topics for st in t.statements})
-    assert found == {"own"}
+    assert found == {"cleared"}
 
 
 @pytest.mark.asyncio

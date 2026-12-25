@@ -1,5 +1,5 @@
 /** «Wiki»: темы, страница темы, поиск и отдельный список непроверенного. У каждого факта есть кнопка источника, она открывает событие. */
-import { api, box, button, errorPanel, fill, h, number, stamp, sub, tag } from "../kit.js";
+import { api, box, button, errorPanel, fill, h, number, stamp, sub, tag, toast } from "../kit.js";
 import { candidatesView } from "./vera-wiki-candidates.js";
 import { eventWindow } from "./vera-event.js";
 
@@ -31,10 +31,21 @@ export function wikiView(root, { open } = {}) {
   const sourceButton = (source) => button(`${source.title}, ${stamp(source.occurred_at)}`,
     () => eventWindow(source.event_id, (entity) => open?.("vera-people", { focus: entity })), "text wiki-source", "links");
 
+  /** Ошибочно подтверждённое уходит со страницы в «Непроверенные» → «Отклонённые». */
+  const recall = (item) => button("Отозвать", async (event) => {
+    const line = event.target.closest("li");
+    try {
+      await api("vera/wiki-candidates", { fact: item.fact, version: item.version, confirm: false });
+      toast("Факт отозван, он в отклонённых");
+      line.remove();
+      if (!page.querySelector(".wiki-facts > li")) { back(); load(); }
+    } catch (error) { toast(error.message); }
+  }, "plain");
+
   const fact = (item) => h("li", {},
     box("wiki-head", h("b", {}, item.label), item.other && button(item.other.title, () => show(item.other.key), "text"),
       item.status && tag(item.status, item.status === "подтверждён" ? "good" : "neutral")),
-    item.text && h("p", {}, item.text), sourceButton(item.source));
+    item.text && h("p", {}, item.text), sourceButton(item.source), item.fact && recall(item));
 
   const topicRow = (topic) => h("li", {},
     h("button", { type: "button", class: "row-link", onclick: () => show(topic.key) },

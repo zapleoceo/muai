@@ -1,7 +1,7 @@
 -- 150: проход разбора фактов по истории и решение о кандидате (docs/knowledge-wiki.md, «Пилот правил»).
 --   knowledge_fact_runs — запуски прохода: правило, сколько событий просили, где курсор, итоги. Текста нет.
 --   knowledge_events    — каким правилом и на какой мутации событие разобрано: смена любого из них вернёт его в проход.
---   knowledge_facts     — правило и запуск, вопрос, на который это ответ, решение по кандидату; состояние rejected.
+--   knowledge_facts     — правило и запуск, каким запуском заменён, вопрос, на который это ответ, решение по кандидату; состояние rejected.
 --     verdict хранится отдельно от status: правка события сменит состояние, а решение для точности останется.
 -- Сама ничего не включает: проход запускают вручную, scripts/knowledge_facts_pilot.py.
 -- breaks-previous-ok: список состояний только расширяется, прошлый код пишет и читает прежние значения
@@ -32,6 +32,7 @@ ALTER TABLE knowledge_events ADD COLUMN IF NOT EXISTS facts_run BIGINT;
 
 ALTER TABLE knowledge_facts ADD COLUMN IF NOT EXISTS rule VARCHAR(40);
 ALTER TABLE knowledge_facts ADD COLUMN IF NOT EXISTS run_id BIGINT;
+ALTER TABLE knowledge_facts ADD COLUMN IF NOT EXISTS replaced_by BIGINT;
 ALTER TABLE knowledge_facts ADD COLUMN IF NOT EXISTS question_key VARCHAR(32);
 ALTER TABLE knowledge_facts ADD COLUMN IF NOT EXISTS question_revision VARCHAR(64);
 ALTER TABLE knowledge_facts ADD COLUMN IF NOT EXISTS verdict VARCHAR(12);

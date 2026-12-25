@@ -15,6 +15,7 @@ from vera_shared.knowledge.extraction import (
     MAX_VALUE,
     EventContext,
     body_of,
+    kept_out,
     make_fact,
     numbered,
     numbers,
@@ -88,6 +89,6 @@ def parse_facts(answer: str, view: EventView, context: EventContext, mutation: M
 
 
 async def model_facts(view: EventView, context: EventContext, mutation: Mutation, key: str, ask: Ask) -> list[Fact]:
-    if context.topic is None:
+    if context.topic is None or kept_out(view, context):
         return []
     return parse_facts(await ask(llm_excerpt(body_of(view)), view.row_id, key), view, context, mutation)

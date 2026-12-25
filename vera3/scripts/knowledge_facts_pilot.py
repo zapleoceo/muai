@@ -7,7 +7,7 @@
         python /scripts/knowledge_facts_pilot.py undo --run N
 
 `report` только читает. `run` пишет непроверенных кандидатов, модель не вызывает и флаги не читает. `undo` снимает
-кандидатов запуска, о которых ещё не решили. Выводятся только числа. Нужны DATABASE_URL и миграция 150.
+кандидатов запуска, о которых ещё не решили, и возвращает тех, кого он заменил. Выводятся только числа. Нужны DATABASE_URL и миграция 150.
 """
 from __future__ import annotations
 
@@ -15,9 +15,15 @@ import argparse
 import asyncio
 import sys
 
-from sqlalchemy.exc import ProgrammingError
 from vera_shared.db.engine import close_engine, init_engine
-from vera_shared.knowledge.facts_pass import MAX_EVENTS, NoSuchRun, run_pass, undo_run
+from vera_shared.knowledge.facts_pass import (
+    MAX_EVENTS,
+    NoSuchRun,
+    PassFailed,
+    error_kind,
+    run_pass,
+    undo_run,
+)
 from vera_shared.knowledge.facts_report import format_report, format_run, read_report
 
 
@@ -36,21 +42,32 @@ async def _act(args: argparse.Namespace) -> str:
     if args.action == "run":
         return format_run(await run_pass(args.events, args.from_id))
     if args.action == "undo":
-        dropped, freed = await undo_run(args.run)
-        return f"Запуск {args.run} отменён: снято кандидатов {dropped}, снова ждут прохода {freed}."
+        dropped, freed, back = await undo_run(args.run)
+        return (f"Запуск {args.run} отменён: снято кандидатов {dropped}, возвращено заменённых {back},"
+                f" снова ждут прохода {freed}.")
     return format_report(await read_report())
 
 
+def _failed(run_id: int | None, kind: str) -> str:
+    where = f"запуск {run_id}" if run_id else "до начала запуска"
+    hint = ". Накатите миграцию 150" if kind.endswith((" 42P01", " 42703")) else ""
+    return f"не выполнено, {where}: {kind}{hint}"
+
+
 async def main(argv: list[str]) -> int:
+    """Трасса не печатается: в тексте ошибки базы стоят параметры запроса."""
     args = _parse(argv)
-    await init_engine()
     try:
+        await init_engine()
         print(await _act(args))
     except NoSuchRun:
         print("такого запуска нет или он уже отменён", file=sys.stderr)
         return 1
-    except ProgrammingError:
-        print("таблиц прохода нет: накатите миграцию 150", file=sys.stderr)
+    except PassFailed as error:
+        print(_failed(error.run_id, error.kind), file=sys.stderr)
+        return 1
+    except Exception as error:
+        print(_failed(getattr(args, "run", None), error_kind(error)), file=sys.stderr)
         return 1
     finally:
         await close_engine()

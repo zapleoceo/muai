@@ -12,6 +12,7 @@ from vera_shared.knowledge.extraction import (
     RULE,
     EventContext,
     Question,
+    kept_out,
     rule_facts,
 )
 from vera_shared.knowledge.facts import FactStatus
@@ -38,7 +39,7 @@ def _answer(*items: dict) -> str:
 
 
 @pytest.mark.parametrize(("context", "topic"), [
-    (WORK, "project:veranda"), (HOME, "entity:5"), (EventContext("other", 5), "entity:5"),
+    (WORK, "project:veranda"), (HOME, None), (EventContext("veranda", 5, personal=True), None), (EventContext("other", 5), "entity:5"),
     (EventContext("unknown", None), None), (EventContext("family", None), None)])
 def test_the_topic_is_a_work_project_or_the_author(context, topic):
     assert context.topic == topic
@@ -96,9 +97,32 @@ def test_a_long_question_is_cut_between_words():
 @pytest.mark.parametrize(("context", "question"), [
     (EventContext("veranda", 5, personal=True), None), (HOME, None),
     (WORK, _asked("Едем?", EventContext("veranda", 5, personal=True))), (WORK, _asked("Едем?", HOME))])
-def test_personal_never_reaches_a_project_page(context, question):
+def test_personal_gives_no_fact_at_all(context, question):
     view = _view("Решили ехать", ("decision", "Едем"))
-    assert [f.entity_id for f in rule_facts(view, context, _mutation(view), question)] == ["entity:5"]
+    assert rule_facts(view, context, _mutation(view), question) == []
+    assert kept_out(view, context, question) == "personal"
+
+
+@pytest.mark.parametrize("text", ["Решили: код входа 482 913", "Решили, пароль: Qwerty-98765", "482913 — решили, это code",
+                                  "Решили, код: AB12CD"])
+def test_a_decision_with_a_sign_in_code_gives_no_fact(text):
+    view = _view(text, ("decision", "Вход открыт"))
+    assert rule_facts(view, WORK, _mutation(view)) == [] and kept_out(view, WORK) == "code"
+
+
+def test_an_answer_to_a_question_with_a_code_gives_no_fact():
+    view = _view("Да")
+    assert rule_facts(view, WORK, _mutation(view), _asked("Код 482913 подошёл?")) == []
+    assert rule_facts(view, WORK, _mutation(view), _asked("Стол на 14 человек?"))
+
+
+@pytest.mark.asyncio
+async def test_the_model_is_not_asked_about_a_code_or_personal():
+    async def ask(*_):
+        raise AssertionError("asked")
+
+    for view, context in ((_view("Решили, код 482913"), WORK), (_view(), HOME)):
+        assert await model_facts(view, context, _mutation(view), "k", ask) == []
 
 
 def test_the_model_answer_is_kept_only_with_a_real_quote_and_a_known_kind():

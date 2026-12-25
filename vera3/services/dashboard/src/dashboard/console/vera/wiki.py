@@ -41,6 +41,7 @@ def _statement(st: Statement, titles: dict[str, str]) -> dict[str, Any]:
     label = role_label(st.label, st.direction) if st.direction else st.label
     return {"key": st.key, "label": label[:1].upper() + label[1:],
             "text": " ".join(filter(None, (st.text, st.unit))), "status": STATUS.get(st.status or ""),
+            **({"fact": st.key.removeprefix("fact:"), "version": st.version} if st.version else {}),
             "other": {"key": st.other, "title": titles[st.other]} if st.other else None,
             "source": {"event_id": st.event_id, "title": resolve_source(st.origin.source).title,
                        "occurred_at": st.occurred_at.isoformat()}}
@@ -74,8 +75,7 @@ async def vera_wiki_candidates(rejected: bool = False, offset: _Offset = 0) -> d
     """Непроверенное отдельно от страниц: в темах, поиске и счётчиках Wiki его нет."""
     found = await load_candidates(rejected)
     after = offset + PAGE
-    items = [{**_statement(st, {}), "fact": st.key.removeprefix("fact:"), "version": st.version,
-              "topic": found.titles[st.topic]} for st in found.items[offset:after]]
+    items = [{**_statement(st, {}), "topic": found.titles[st.topic]} for st in found.items[offset:after]]
     return redact_tree({"items": items, "found": len(found.items), "closed": found.closed,
                         "next_offset": after if after < len(found.items) else None})
 

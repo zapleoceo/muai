@@ -28,7 +28,12 @@ from vera_shared.knowledge.candidates import (
     load_candidates,
 )
 from vera_shared.knowledge.entity_keys import entity_key
-from vera_shared.knowledge.facts_pass import NoSuchRun, run_pass, undo_run
+from vera_shared.knowledge.facts_pass import (
+    NoSuchRun,
+    PassFailed,
+    run_pass,
+    undo_run,
+)
 from vera_shared.knowledge.facts_report import format_report, read_report
 from vera_shared.knowledge.facts_worker import run_facts
 from vera_shared.knowledge.queue import revision_of
@@ -123,13 +128,79 @@ async def test_a_new_rule_reads_everything_again_and_keeps_human_verdicts(db, mo
     one, two, _ = await _waiting()
     await decide(_id(one), one.version, True, "test")
     await decide(_id(two), two.version, False, "test")
-    for module in (extraction, facts_pass, facts_report):
-        monkeypatch.setattr(module, "RULE", "rules-next")
+    _next_rule(monkeypatch)
     run = await run_pass(10)
     assert run.counts["events"] == 3
     assert sorted((f[2], f[3]) for f in await _facts(db)) == [
         ("confirmed", 2), ("proposed", 1), ("proposed", 1), ("proposed", 2), ("rejected", 2), ("superseded", 1)]
     assert len(await _waiting()) == 1 and (await read_report()).candidates == 1
+
+
+def _next_rule(monkeypatch) -> None:
+    for module in (extraction, facts_pass, facts_report):
+        monkeypatch.setattr(module, "RULE", "rules-next")
+
+
+async def test_undo_after_a_new_rule_brings_the_replaced_back(db, monkeypatch):
+    rows = [await _said(db, n) for n in range(1, 6)]
+    await drain()
+    await run_pass(10)
+    first = {st.event_id: st for st in await _waiting()}
+    _next_rule(monkeypatch)
+    # Первому новое правило даёт другое значение, второму — ничего.
+    await db.execute("UPDATE events SET triage_metadata = replace(triage_metadata::text, 'Новый', 'Другой')::jsonb"
+                     " WHERE id = $1", rows[0])
+    await db.execute("UPDATE events SET triage_metadata = '{}' WHERE id = $1", rows[1])
+    run = await run_pass(10)
+    now = {st.event_id: st for st in await _waiting()}
+    assert now[rows[0]].text == "Другой поставщик" and rows[1] not in now
+    await decide(_id(now[rows[2]]), now[rows[2]].version, False, "test")
+    await db.execute("UPDATE events SET content_text = 'Другое' WHERE id = $1", rows[3])
+    await drain()
+    assert await undo_run(run.id) == (3, 5, 3)
+    back = {st.event_id: st for st in await _waiting()}
+    assert {row: st.text for row, st in back.items()} == {rows[0]: VALUE, rows[1]: VALUE, rows[4]: VALUE}
+    assert {st.key for st in back.values()} <= {st.key for st in first.values()}
+    assert await db.fetchval("SELECT count(*) FROM knowledge_facts WHERE current AND status = 'proposed'"
+                             " AND rule = 'rules-1'") == 3
+
+
+async def test_undo_does_not_bring_back_an_undone_run(db, monkeypatch):
+    await _said(db, 1)
+    await drain()
+    old = await run_pass(10)
+    _next_rule(monkeypatch)
+    new = await run_pass(10)
+    await undo_run(old.id)
+    assert await undo_run(new.id) == (1, 1, 0) and await _waiting() == []
+
+
+async def test_a_wrong_confirmation_is_recalled(db):
+    await _said(db, 1)
+    await drain()
+    await run_pass(10)
+    [st] = await _waiting()
+    await decide(_id(st), st.version, True, "test")
+    [shown] = (await load_wiki()).topics[0].statements
+    await decide(_id(shown), shown.version, False, "test")
+    assert (await load_wiki()).topics == () and (await read_report()).verdicts == {"rejected": 1}
+    [again] = (await load_candidates(rejected=True)).items
+    await decide(_id(again), again.version, True, "test")
+    assert len((await load_wiki()).topics) == 1
+
+
+async def test_personal_waits_unmarked_and_a_code_is_examined(db):
+    rows = [await _said(db, 1), await _said(db, 2), await _said(db, 3, "Решили, код 482913"), await _said(db, 4)]
+    for row, mark in ((rows[0], True), (rows[1], None), (rows[3], False)):
+        await db.execute("INSERT INTO inbox_items (source_kind, source_ref, status, steps, personal)"
+                         " VALUES ('event', $1, 'new', '[]', $2)", str(row), mark)
+    await drain()
+    run = await run_pass(10)
+    assert (run.counts["personal"], run.counts["code"], run.counts["facts"]) == (2, 1, 1)
+    assert await db.fetch("SELECT event_row_id FROM knowledge_events WHERE facts_rule IS NULL ORDER BY 1") == [
+        (rows[0],), (rows[1],)]
+    await db.execute("UPDATE inbox_items SET personal = false")
+    assert (await run_pass(10)).counts["facts"] == 2
 
 
 async def test_undo_returns_the_events_but_not_the_verdicts(db):
@@ -139,7 +210,7 @@ async def test_undo_returns_the_events_but_not_the_verdicts(db):
     run = await run_pass(2)
     kept = (await _waiting())[0]
     await decide(_id(kept), kept.version, True, "test")
-    assert await undo_run(run.id) == (1, 2)
+    assert await undo_run(run.id) == (1, 2, 0)
     assert await _waiting() == [] and len((await load_wiki()).topics) == 1
     with pytest.raises(NoSuchRun):
         await undo_run(run.id)
@@ -325,3 +396,17 @@ async def test_the_command_runs_reports_and_undoes(db, capsys):
             await main(wrong.split())
     await run_sql(db, FACTS_PASS_DOWN)
     assert await main(["report"]) == 1
+    assert "миграцию 150" in capsys.readouterr().err
+
+
+async def test_a_database_error_is_named_without_its_values(db, capsys):
+    await _said(db, 1)
+    await drain()
+    await db.execute("ALTER TABLE knowledge_facts ADD CONSTRAINT broken CHECK (value = '') NOT VALID")
+    with pytest.raises(PassFailed) as failed:
+        await run_pass(5)
+    assert failed.value.run_id == 1 and failed.value.__cause__ is None and VALUE not in str(failed.value)
+    assert await runpy.run_path(str(SCRIPT))["main"](["run", "--events", "5"]) == 1
+    shown = capsys.readouterr()
+    assert "запуск 2: IntegrityError 23514" in shown.err and VALUE not in shown.err + shown.out
+    await db.execute("ALTER TABLE knowledge_facts DROP CONSTRAINT broken")

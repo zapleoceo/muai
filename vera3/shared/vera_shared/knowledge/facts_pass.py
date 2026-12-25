@@ -7,7 +7,6 @@ from __future__ import annotations
 
 from collections import Counter
 
-from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db.engine import get_session
@@ -21,14 +20,19 @@ from vera_shared.knowledge.events_view import (
     event_key,
     sift_input,
 )
-from vera_shared.knowledge.extraction import RULE, EventContext, Question, rule_facts
+from vera_shared.knowledge.extraction import (
+    RULE,
+    EventContext,
+    Question,
+    kept_out,
+    rule_facts,
+)
 from vera_shared.knowledge.facts import Fact, FactStatus, move
 from vera_shared.knowledge.facts_lock import lock_fact_writes
 from vera_shared.knowledge.facts_pass_repo import (
     Run,
     Target,
     close_undone,
-    forget_events,
     insert_run,
     last_run,
     lock_run,
@@ -39,27 +43,37 @@ from vera_shared.knowledge.facts_pass_repo import (
 )
 from vera_shared.knowledge.facts_repo import (
     current_facts,
-    retract_facts,
+    restore_replaced,
     save_versions,
     store_facts,
-    supersede_before,
 )
+from vera_shared.knowledge.facts_sweep import drop_moved_on
 from vera_shared.knowledge.intake_repo import load_views
-from vera_shared.knowledge.queue import Change, Mutation, SourceRef
 from vera_shared.knowledge.sift import Route, SeenMutations, sift
 from vera_shared.timeutil import utc_naive_now
 
 MAX_EVENTS = 2000
 BATCH = 100
 #: Исходы, после которых событие считается разобранным. Остальные ждут следующего прохода по истории.
-EXAMINED = frozenset({"facts", "empty", "noise", "review", "model"})
-_MOVED_ON = "(e.retracted OR f.seq < e.seq)"
-_NO_QUESTION = ("f.question_key IS NOT NULL AND (qe.event_key IS NULL OR qe.retracted"
-                " OR qe.revision <> f.question_revision)")
+EXAMINED = frozenset({"facts", "empty", "noise", "review", "code", "model"})
 
 
 class NoSuchRun(ValueError):
     """Запуска нет или он уже отменён."""
+
+
+class PassFailed(RuntimeError):
+    """Запуск прервался. Текст исходной ошибки сюда не попадает: в нём параметры запроса, то есть сами факты."""
+
+    def __init__(self, run_id: int | None, kind: str) -> None:
+        super().__init__(f"run {run_id}: {kind}")
+        self.run_id, self.kind = run_id, kind
+
+
+def error_kind(error: BaseException) -> str:
+    """Вид ошибки и код базы, без значений."""
+    state = getattr(getattr(error, "orig", error), "sqlstate", None)
+    return f"{type(error).__name__} {state}" if state else type(error).__name__
 
 
 async def start_run(asked: int, from_id: int | None = None) -> Run:
@@ -73,31 +87,8 @@ async def start_run(asked: int, from_id: int | None = None) -> Run:
         return await insert_run(s, RULE, asked, min(start, top), utc_naive_now())
 
 
-async def drop_moved_on() -> int:
-    """Снимает факты, чьё событие отозвано или изменилось либо чей вопрос пропал. → сколько снято."""
-    async with get_session() as s:
-        await lock_fact_writes(s)
-        moved = await current_facts(s, _MOVED_ON, {})
-        dropped = 0
-        for source in {fact.source.event: fact.source for fact in moved}.values():
-            dropped += await _drop_event(s, source)
-        orphans = await current_facts(s, _NO_QUESTION, {})
-        # Строка события раньше строк фактов, как везде: иначе взаимная блокировка с решением человека.
-        await forget_events(s, [_key(fact) for fact in orphans])
-        await save_versions(s, [move(fact, FactStatus.SUPERSEDED) for fact in orphans])
-    return dropped + len(orphans)
-
-
-async def _drop_event(s: AsyncSession, source: SourceRef) -> int:
-    key = event_key(*source.event)
-    row = (await s.execute(text("SELECT seq, retracted FROM knowledge_events WHERE event_key = :key FOR UPDATE"),
-                           {"key": key})).one()
-    if row[1]:
-        return len(await retract_facts(s, Mutation(source, Change.RETRACTED, row[0])))
-    return await supersede_before(s, key, row[0])
-
-
-def _judge(head: EventHead | None, target: Target, questions: dict[int, Question | None]) -> str | None:
+def _judge(head: EventHead | None, target: Target, questions: dict[int, Question | None],
+           contexts: dict[int, EventContext]) -> str | None:
     """Почему фактов не будет; None — разбирать правилами."""
     if head is None or head.status in WITHDRAWN_STATUSES:
         return "gone"
@@ -108,6 +99,8 @@ def _judge(head: EventHead | None, target: Target, questions: dict[int, Question
     question = questions.get(head.row_id)
     if head.row_id in questions and question is None:
         return "no_question"
+    if closed := kept_out(head, contexts.get(head.row_id, EventContext()), question):
+        return closed
     route = sift(sift_input(head, target.mutation, question is not None), SeenMutations()).route
     return {Route.DROP: "noise", Route.REVIEW: "review"}.get(route)
 
@@ -118,12 +111,12 @@ async def _examine(s: AsyncSession, run: Run, targets: list[Target]) -> tuple[Co
     views = [h for h in heads.values() if isinstance(h, EventView)]
     questions = await load_questions(s, views, is_open)
     contexts = await load_contexts(s, [v.row_id for v in views])
-    by_model = {_key(f) for f in await current_facts(
+    by_model = {event_key(*f.source.event) for f in await current_facts(
         s, "f.rule IS NULL AND f.event_key = ANY(CAST(:keys AS varchar[]))", {"keys": [t.key for t in targets]})}
     counts, examined = Counter[str](), []
     for target in targets:
         head = heads.get(target.row_id)
-        outcome = _judge(head, target, questions)
+        outcome = _judge(head, target, questions, contexts)
         facts: list[Fact] = []
         if target.key in by_model and (outcome is None or outcome in EXAMINED):
             outcome = "model"
@@ -133,8 +126,9 @@ async def _examine(s: AsyncSession, run: Run, targets: list[Target]) -> tuple[Co
             outcome = "facts" if facts else "empty"
         if outcome in EXAMINED:
             examined.append(target)
-            if outcome != "model":
-                await store_facts(s, target.mutation, facts)
+        # Отметку «личное» снимут — событие разберут, а прежний кандидат уходит сразу.
+        if outcome == "personal" or (outcome in EXAMINED and outcome != "model"):
+            await store_facts(s, target.mutation, facts, run.id)
         counts[outcome or "empty"] += 1
         counts["candidates"] += len(facts)
     return counts, examined
@@ -161,16 +155,22 @@ async def step(run_id: int) -> Run:
 
 
 async def run_pass(asked: int, from_id: int | None = None) -> Run:
-    """Весь ограниченный запуск."""
-    await drop_moved_on()
-    run = await start_run(asked, from_id)
-    while run.finished_at is None:
-        run = await step(run.id)
+    """Весь ограниченный запуск. Сбой называет запуск и вид ошибки: записанные порции остаются."""
+    run: Run | None = None
+    try:
+        await drop_moved_on()
+        run = await start_run(asked, from_id)
+        while run.finished_at is None:
+            run = await step(run.id)
+    except ValueError:
+        raise
+    except Exception as error:
+        raise PassFailed(run.id if run else None, error_kind(error)) from None
     return run
 
 
-async def undo_run(run_id: int) -> tuple[int, int]:
-    """→ (снято непроверенных кандидатов, событий снова ждут прохода). Решённое человеком остаётся."""
+async def undo_run(run_id: int) -> tuple[int, int, int]:
+    """→ (снято кандидатов, событий снова ждут прохода, вернулось заменённых). Решённое человеком остаётся."""
     async with get_session() as s:
         await lock_fact_writes(s)
         if await lock_run(s, run_id) is None:
@@ -178,8 +178,5 @@ async def undo_run(run_id: int) -> tuple[int, int]:
         waiting = await current_facts(s, "f.run_id = :run AND f.status = 'proposed'", {"run": run_id})
         await save_versions(s, [move(fact, FactStatus.SUPERSEDED) for fact in waiting])
         freed = await close_undone(s, run_id, utc_naive_now())
-    return len(waiting), freed
-
-
-def _key(fact: Fact) -> str:
-    return event_key(*fact.source.event)
+        back = await restore_replaced(s, run_id)
+    return len(waiting), freed, back

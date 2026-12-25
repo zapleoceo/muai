@@ -15,6 +15,7 @@ from vera_shared.knowledge.events_view import EventView
 from vera_shared.knowledge.facts import Fact, require_fact
 from vera_shared.knowledge.queue import Mutation, SourceRef
 from vera_shared.knowledge.sift import is_yes_no, mentions_decision
+from vera_shared.login_codes import holds_code
 from vera_shared.projects.rules import VALID_PROJECTS
 from vera_shared.room.personal import private_project
 
@@ -33,7 +34,7 @@ class EventContext:
     """О ком событие: проект и карточка единственного автора. Двух авторов у сообщения не бывает — это ошибка связи."""
     project: str | None = None
     author: int | None = None
-    #: Отметка «личное» во Входящих.
+    #: Отметка «личное» во Входящих, в том числе ещё не решённая.
     personal: bool = False
 
     @property
@@ -42,9 +43,11 @@ class EventContext:
 
     @property
     def topic(self) -> str | None:
-        """Рабочий проект, иначе автор. Личные дела — на странице человека, а не «проекта»."""
+        """Рабочий проект, иначе автор. У личного темы нет, поэтому нет и фактов."""
+        if self.private:
+            return None
         name = (self.project or "").strip().casefold()
-        if name in VALID_PROJECTS - _NOT_TOPICS and not self.private:
+        if name in VALID_PROJECTS - _NOT_TOPICS:
             return project_topic(name)
         return entity_key(self.author) if self.author else None
 
@@ -94,11 +97,18 @@ def topic_of(context: EventContext, question: Question | None) -> str | None:
     return _with_question(context, question).topic
 
 
+def kept_out(view: EventView, context: EventContext, question: Question | None = None) -> str | None:
+    """Почему событие не даёт фактов вообще: `personal` или `code`. Вопрос проверяется вместе с ответом."""
+    if _with_question(context, question).private:
+        return "personal"
+    texts = (view.text, view.transcript or "", question.text if question else "")
+    return "code" if any(holds_code(text) for text in texts) else None
+
+
 def rule_facts(view: EventView, context: EventContext, mutation: Mutation, question: Question | None = None,
                run_id: int | None = None) -> list[Fact]:
-    """`question` — на что отвечает событие. Ответ на личный вопрос на страницу проекта не попадает."""
-    context = _with_question(context, question)
-    if context.topic is None:
+    """`question` — на что отвечает событие. Личное и коды входа фактов не дают."""
+    if context.topic is None or kept_out(view, context, question):
         return []
     found = _decisions(view, context, mutation) or _answer(view, context, mutation, question)
     asked = question.ref if question else None

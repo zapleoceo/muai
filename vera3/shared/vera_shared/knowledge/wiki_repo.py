@@ -11,7 +11,7 @@ from vera_shared.knowledge.facts import FactStatus
 
 _EVENT = ("e.id AS event_id, e.source, e.account, e.metadata->>'board_id' AS board, e.occurred_at, "
           "e.triage_status AS event_status")
-_PERSONAL = ("EXISTS (SELECT 1 FROM inbox_items i WHERE i.source_kind = 'event' AND i.personal"
+_PERSONAL = ("EXISTS (SELECT 1 FROM inbox_items i WHERE i.source_kind = 'event' AND i.personal IS NOT FALSE"
              " AND i.source_ref = CAST({}.id AS text))")
 _RELATIONS = f"""
 SELECT r.id, r.subject_entity_id AS subject, r.object_entity_id AS object, r.predicate, r.fact, {_EVENT}

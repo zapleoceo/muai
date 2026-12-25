@@ -381,7 +381,7 @@ Postgres 603 МБ. После потери 5 000 удалений журнал �
 
 **Тема факта** (`knowledge.extraction`: `EventContext`): рабочий проект события, иначе карточка единственного автора. Нет ни
 того ни другого — фактов нет. Личные проекты темой не бывают, событие с отметкой «личное» во Входящих и ответ на личный вопрос — тоже:
-их факт ложится на страницу автора. Отметка «ещё не решено» тему не меняет. Ключи тем — `knowledge.entity_keys`:
+фактов они не дают вообще. Отметка «ещё не решено» читается как «личное» (миграция 124). Ключи тем — `knowledge.entity_keys`:
 `entity_key`, `project_topic`, `is_topic_key`, `entity_of`.
 
 **Правила** (`rule_facts`, `make_fact`, `body_of`, `numbered`, версия — `RULE`): решения и ответы «да/нет». Решению нужны
@@ -391,6 +391,9 @@ Postgres 603 МБ. После потери 5 000 удалений журнал �
 **Модель** (`knowledge.model_facts`: `ask_broker`, `parse_facts`, `model_facts`, `BadAnswer`): своя очередь Брокера
 `agent.knowledge-facts` (`KNOWLEDGE_FACTS_QUEUE`) без запасного маршрута. Агент `knowledge-facts` есть в реестре, его инструкция
 правится в Пульте. Факт принимается с дословной цитатой из события, где есть все его числа, с известным видом и атрибутом из закрытого списка. Очереди в Брокере пока нет, поэтому режим `model` без неё к модели не обращается.
+
+**Не разбираются** (`kept_out`): личное и события с кодом входа, паролем или ключом, в том числе когда код стоит в вопросе.
+Коды узнаёт `vera_shared.login_codes` (`holds_code`, `code_digits`), это место общее для всех служб. Модель такие события не видит.
 
 **Ответы на вопросы** (`knowledge.answers`: `answering_rows`, `parent_event_id`). Ответом считается сообщение-ответ на
 сообщение с вопросом в том же чате. «Да» без такой связи остаётся `yes_no`. Отсев смотрит на связь, только когда разбор
@@ -414,7 +417,7 @@ Postgres 603 МБ. После потери 5 000 удалений журнал �
 ### Пилот правил: проход по истории
 
 Дата `KNOWLEDGE_FACTS_SINCE` ограничивает только цикл. Историю разбирает отдельный проход (`knowledge.facts_pass`: `run_pass`,
-`start_run`, `step`, `undo_run`, `drop_moved_on`; запросы — `facts_pass_repo`:
+`start_run`, `step`, `undo_run`; `facts_sweep.drop_moved_on`; запросы — `facts_pass_repo`:
 `next_targets`, `Target`, `top_event`, `insert_run`, `lock_run`, `save_progress`, `mark_examined`, `forget_events`, `close_undone`). Его запускают вручную, на флаги он не смотрит,
 модель не вызывает, очередь и `processed_seq` не трогает.
 
@@ -431,9 +434,12 @@ docker compose run --rm --no-deps -v /var/www/vera3/scripts:/scripts brain-triag
   `facts_run`). Такое пропускается, а та же ревизия второй версии факта не даёт.
 - **Поменяли правило — поменяйте `RULE`.** Все события снова ждут прохода. Прежний непроверенный кандидат заменяется, решение
   человека остаётся.
-- **Отмена** (`undo_run`) снимает непроверенных кандидатов запуска, возвращает его события и прежний курсор. Подтверждённое и
-  отклонённое остаётся.
-- Закрытый источник, скрытое, изменившееся событие и ответ без вопроса разобранными не считаются и попадут в следующий круг.
+- **Отмена** (`undo_run`) снимает непроверенных кандидатов запуска, возвращает его события и прежний курсор. Кандидаты,
+  которых запуск заменил или снял (`replaced_by`), снова ждут решения (`restore_replaced`), если их событие не изменилось.
+  Подтверждённое и отклонённое остаётся.
+- **Сбой** (`PassFailed`): скрипт называет номер запуска и вид ошибки (`error_kind`), без текста ошибки и трассы. Записанные
+  порции остаются, следующий запуск продолжит.
+- Закрытый источник, личное, скрытое, изменившееся событие и ответ без вопроса разобранными не считаются и попадут в следующий круг.
 - Перед запуском `drop_moved_on` снимает факты, чьё событие отозвано или изменилось либо чей вопрос пропал.
 - Факты модели проход не заменяет.
 
@@ -442,7 +448,8 @@ docker compose run --rm --no-deps -v /var/www/vera3/scripts:/scripts brain-triag
 моделей `knowledge_facts` не читают, роли `vera_ro` таблица не выдана. Новый читатель таблицы уронит тест
 `test_nobody_else_reads_facts`. Решает владелец в Пульте, агентам ручки не открыты. Подтверждение заново сверяет версию
 (`FactMoved`), ревизию, доступ к источнику, вопрос и тему (`topic_of`). Нет кандидата — `NoSuchFact`, нет запуска — `NoSuchRun`.
-Версии пишет `facts_repo`: `current_facts`, `save_versions`, `save_verdict`. Отклонённое (`rejected`) можно подтвердить позже.
+Версии пишет `facts_repo`: `current_facts`, `save_versions`, `save_verdict`. Отклонённое (`rejected`) можно подтвердить позже, а
+ошибочно подтверждённое — отозвать кнопкой на странице темы: оно уйдёт в отклонённые.
 
 **Отчёт** (`knowledge.facts_report`: `read_report`, `PilotReport`, `Coverage`, `format_report`, `format_run`) — только числа: охват по
 источникам с датами, исходы, кандидаты, решения. Точность = подтверждено / (подтверждено + отклонено). Ждущие в неё не
@@ -460,7 +467,7 @@ docker compose run --rm --no-deps -v /var/www/vera3/scripts:/scripts brain-triag
 `tests/unit/test_knowledge_queue.py`, `test_knowledge_sift.py`, `test_knowledge_facts.py`,
 `test_knowledge_scope.py`, `test_knowledge_planner.py`, `test_knowledge_accounts.py`, `test_knowledge_mode.py`,
 `test_knowledge_views.py`, `test_knowledge_answers.py`, `test_knowledge_extraction.py`, `test_knowledge_facts_worker.py`,
-`test_knowledge_candidates.py`.
+`test_knowledge_candidates.py`, `test_login_codes.py`.
 Postgres: `tests/integration/test_knowledge_intake_pg.py` (архив, правки, замок, обрыв, закрытые источники),
 `test_knowledge_journal_pg.py` (запись событий при триггерах, сбой журнала, права, откат и повторный накат),
 `test_knowledge_rehearsal_pg.py` (репетиция наката, предел журнала, отказ журнала вместе со счётчиком, права),

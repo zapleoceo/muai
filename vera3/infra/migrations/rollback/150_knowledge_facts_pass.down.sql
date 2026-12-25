@@ -8,7 +8,7 @@ UPDATE knowledge_facts SET status = 'superseded' WHERE status = 'rejected';
 ALTER TABLE knowledge_facts DROP CONSTRAINT IF EXISTS knowledge_facts_status_check;
 ALTER TABLE knowledge_facts ADD CONSTRAINT knowledge_facts_status_check
     CHECK (status IN ('proposed', 'confirmed', 'disputed', 'superseded', 'retracted'));
-ALTER TABLE knowledge_facts DROP COLUMN IF EXISTS rule, DROP COLUMN IF EXISTS run_id,
+ALTER TABLE knowledge_facts DROP COLUMN IF EXISTS rule, DROP COLUMN IF EXISTS run_id, DROP COLUMN IF EXISTS replaced_by,
     DROP COLUMN IF EXISTS question_key, DROP COLUMN IF EXISTS question_revision,
     DROP COLUMN IF EXISTS verdict, DROP COLUMN IF EXISTS reviewed_by, DROP COLUMN IF EXISTS reviewed_at;
 ALTER TABLE knowledge_events DROP COLUMN IF EXISTS facts_rule, DROP COLUMN IF EXISTS facts_seq,

@@ -107,6 +107,26 @@ async def test_the_unverified_are_apart_and_wait_for_a_verdict(served, chromium,
     assert problems == []
 
 
+async def test_a_confirmed_fact_is_recalled_from_its_page(served, chromium):
+    await knowledge_tables()
+    cafe = await add_entity("Кафе «Волна»", "organization")
+    await add_fact(entity_key(cafe), await add_event("k"), "ошибка", key="k", status="confirmed")
+    page, problems = await open_console(chromium, served, 375)
+    sent = []
+
+    async def verdict(route):
+        sent.append(route.request.post_data_json)
+        await route.fulfill(json={"ok": True, "status": "отклонён"})
+
+    await page.route(re.compile("/api/vera/wiki-candidates"), verdict)
+    await go(page, "vera", "vera-wiki")
+    view = pane(page, "vera-wiki")
+    await view.get_by_role("button", name=re.compile("^Кафе")).click()
+    await view.get_by_role("button", name="Отозвать").click()
+    await view.get_by_label("Поиск по Wiki").wait_for()
+    assert [(b["version"], b["confirm"]) for b in sent] == [(1, False)] and problems == []
+
+
 async def test_empty_wiki_says_so(served, chromium):
     await knowledge_tables()
     page, problems = await open_console(chromium, served, 375)

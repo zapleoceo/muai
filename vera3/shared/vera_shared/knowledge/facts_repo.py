@@ -34,6 +34,10 @@ _DERIVED = _COLUMNS + (
     " AND f.derived_from @> jsonb_build_array(jsonb_build_object('fact_id', basis.id))"
     " JOIN knowledge_events e ON e.event_key = f.event_key" + _QUESTION
     + "WHERE f.status = ANY(CAST(:live AS varchar[]))")
+_REPLACED = (
+    "f.replaced_by = :run AND f.verdict IS NULL AND NOT e.retracted AND f.seq = e.seq"
+    " AND (f.question_key IS NULL OR (NOT qe.retracted AND qe.revision = f.question_revision))"
+    " AND NOT EXISTS (SELECT 1 FROM knowledge_fact_runs r WHERE r.id = f.run_id AND r.undone_at IS NOT NULL)")
 _ENDED = frozenset({FactStatus.SUPERSEDED, FactStatus.RETRACTED})
 _LIVE = sorted(str(status) for status in LIVE)
 
@@ -137,10 +141,11 @@ def next_versions(history: list[Fact], fact: Fact, mutation: Mutation) -> list[F
     return [old, fresh]
 
 
-async def store_facts(s: AsyncSession, mutation: Mutation, facts: Iterable[Fact]) -> None:
+async def store_facts(s: AsyncSession, mutation: Mutation, facts: Iterable[Fact], run_id: int | None = None) -> None:
     """Полный набор фактов этой ревизии: чего в нём больше нет, становится superseded.
 
-    Подтверждённое на этой же ревизии остаётся: повторный разбор решение человека не отменяет."""
+    Подтверждённое на этой же ревизии остаётся: повторный разбор решение человека не отменяет.
+    `run_id` — запуск прохода: по нему отмена найдёт, кого он заменил."""
     found = {fact.fact_id: fact for fact in facts}
     if any(fact.source.event != mutation.ref.event for fact in found.values()):
         raise WrongEvent("a fact of another event")
@@ -151,6 +156,25 @@ async def store_facts(s: AsyncSession, mutation: Mutation, facts: Iterable[Fact]
     for fact_id, fact in found.items():
         versions += next_versions(await load_history(s, fact_id), fact, mutation)
     await save_versions(s, versions)
+    replaced = [{"run": run_id, "id": f.fact_id, "version": f.version}
+                for f in versions if f.status is FactStatus.SUPERSEDED]
+    if run_id is not None and replaced:
+        await s.execute(text("UPDATE knowledge_facts SET replaced_by = :run"
+                             " WHERE fact_id = :id AND version = :version"), replaced)
+
+
+async def restore_replaced(s: AsyncSession, run_id: int) -> int:
+    """Кандидаты, которых заменил этот запуск, снова ждут решения. → сколько вернулось.
+
+    Не возвращаются: решённые человеком, чьё событие или вопрос с тех пор изменились, и из отменённых запусков."""
+    rows = await s.execute(text(_SELECT + _REPLACED), {"run": run_id})
+    back = []
+    for old in map(_fact, rows):
+        last = (await load_history(s, old.fact_id))[-1]
+        if last.status is FactStatus.SUPERSEDED:
+            back.append(replace(old, status=FactStatus.PROPOSED, version=last.version + 1))
+    await save_versions(s, back)
+    return len(back)
 
 
 async def supersede_before(s: AsyncSession, key: str, seq: int) -> int:
