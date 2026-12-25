@@ -76,7 +76,8 @@ It asks for `gmail.modify` (reading included, used only to remove `UNREAD`) and 
 cookie of the same browser and a one-time state (`google_consent`, `sources.md`). `HideLoginCodes`
 (`access_log.py`, installed by `hide_login_codes`) drops the query from the uvicorn access log: always for the
 login routes (`/login`, `/api/tg_login`, `/dashboard-sso`, `/console-sso`, `/console/login`, `/console/dashboard-login`,
-`/console/auth/*`), elsewhere when it carries `code` or `state`. The host nginx log is configured outside the repository.
+`/console/auth/*`), elsewhere when it carries `code` or `state`. The pult host writes its nginx access log without queries
+(`log_format pult` in `infra/nginx/my.zapleo.com.conf`); other hosts are configured outside the repository.
 
 ## Telegram userbot session
 
