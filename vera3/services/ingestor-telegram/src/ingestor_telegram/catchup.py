@@ -18,7 +18,12 @@ from vera_shared.telegram_accounts import TelegramSlot, telegram_account
 from vera_shared.timeutil import utc_naive_now
 
 from ingestor_telegram.catchup_lag import LaggingChats
-from ingestor_telegram.catchup_read import ChatsUnread, Save, read_missed
+from ingestor_telegram.catchup_read import (
+    ChatsUnread,
+    Save,
+    read_missed,
+    telegram_answers,
+)
 from ingestor_telegram.catchup_store import (
     last_saved_at,
     load_mark,
@@ -44,12 +49,12 @@ def reading_floor(covered: datetime, now: datetime) -> datetime:
     return max(covered - OVERLAP, now - MAX_AGE)
 
 
-async def starting_floor(slot: TelegramSlot) -> datetime:
-    """Call before connecting: the first live message would move `last_saved_at` past the gap."""
-    now = utc_naive_now()
+async def starting_floor(slot: TelegramSlot, now: datetime) -> datetime:
+    """`now` is a moment before connecting: live messages after it say nothing about the gap.
+    An account without a mark and without messages for MAX_AGE starts from `now`."""
     covered = await load_mark(slot.id)
     if covered is None:
-        covered = min(await last_saved_at(telegram_account(slot.id)) or now, now)
+        covered = await last_saved_at(telegram_account(slot.id), now - MAX_AGE, now) or now
         await save_mark(slot.id, covered)
     if now - covered > MAX_AGE:
         log.error("Telegram gap of %d h is deeper than the catch-up, the older part needs a backfill",
@@ -58,26 +63,34 @@ async def starting_floor(slot: TelegramSlot) -> datetime:
 
 
 class Catchup:
-    """One per connection. `save` must keep a message it cannot store; `hold` stops the mark
+    """One per connection, created before connecting. `save` must keep a message it cannot store; `hold` stops the mark
     while such a message exists only in memory."""
 
     def __init__(self, client: Any, slot: TelegramSlot, save: Save,
                  hold: Callable[[], bool] = lambda: False) -> None:
         self._client, self._slot, self._save, self._hold = client, slot, save, hold
         self._lagging = LaggingChats(slot.id)
-        self._floor: datetime | None = None
         self._read_from = utc_naive_now()
 
-    async def prepare(self) -> None:
-        self._floor = await starting_floor(self._slot)
-        await self._lagging.load()
+    async def prepare(self) -> datetime:
+        """The database is asked here, after connecting, so a slow answer delays only the catch-up."""
+        pause = RETRY_FIRST_S
+        while True:
+            try:
+                await self._lagging.load()
+                return await starting_floor(self._slot, self._read_from)
+            except Exception as exc:  # noqa: BLE001 — live messages go on, the start is asked again
+                log.warning("Telegram catch-up not started (%s), again in %d s", type(exc).__name__, pause)
+            await asyncio.sleep(pause)
+            pause = min(pause * 2, RETRY_MAX_S)
 
     async def run(self) -> None:
-        await self._pass(self._floor or utc_naive_now() - OVERLAP)
+        await self._pass(await self.prepare())
         while True:
             for _ in range(int(SWEEP_S // MARK_S)):
                 await asyncio.sleep(MARK_S)
-                await self._mark(utc_naive_now())
+                # Not the current moment: a message lost since the last pass is not found yet.
+                await self._mark(self._read_from)
             # From the start of the last complete pass, however long it and the pauses took.
             await self._pass(self._read_from - OVERLAP, sweep=True)
             await self._lagging_pass()
@@ -90,15 +103,16 @@ class Catchup:
             try:
                 stored += await read_missed(
                     self._client, self._slot.id, lambda chat: None if chat in self._lagging else floor,
-                    floor, self._save, done, sweep=sweep)
+                    floor, self._save, done)
                 break
             except ChatsUnread as exc:
                 failures.update(exc.reasons.keys())
-                # Another chat was read, so Telegram works and the fault is in these chats.
+                stuck = [chat for chat in exc.reasons if failures[chat] >= DIALOG_ATTEMPTS]
                 try:
-                    for chat, reason in exc.reasons.items():
-                        if done and failures[chat] >= DIALOG_ATTEMPTS:
-                            await self._lagging.add(chat, floor, reason)
+                    # Another chat can be read, so Telegram works and the fault is in these chats.
+                    if stuck and (done or await telegram_answers(self._client, exc.reasons)):
+                        for chat in stuck:
+                            await self._lagging.add(chat, floor, exc.reasons[chat])
                 except Exception as error:  # noqa: BLE001 — not recorded, so still not skipped
                     log.warning("Telegram lagging chat not recorded (%s)", type(error).__name__)
                 wait = pause

@@ -1,19 +1,25 @@
-"""Журнал запросов uvicorn без одноразовых кодов входа."""
+"""Журнал запросов uvicorn без данных входа."""
 from __future__ import annotations
 
 import logging
 import re
 
+# Вход дашборда и пульта: параметры не пишутся никогда.
+_LOGIN = re.compile(r"/(?:login|api/tg_login|dashboard-sso|console-sso"
+                    r"|console/(?:login|dashboard-login|auth/[^?]*))/?\?")
+# Остальные пути: ответы OAuth с одноразовым кодом.
 _ONE_TIME = re.compile(r"[?&](?:code|state)=")
 
 
 class HideLoginCodes(logging.Filter):
-    """uvicorn пишет путь вместе с параметрами: у ответов OAuth и входа по коду они отрезаются."""
+    """uvicorn пишет путь вместе с параметрами: у входа и ответов OAuth они отрезаются."""
 
     def filter(self, record: logging.LogRecord) -> bool:
         args = record.args
-        if isinstance(args, tuple) and len(args) == 5 and _ONE_TIME.search(str(args[2])):
-            record.args = (*args[:2], str(args[2]).split("?", 1)[0], *args[3:])
+        if isinstance(args, tuple) and len(args) == 5:
+            path = str(args[2])
+            if _LOGIN.match(path) or _ONE_TIME.search(path):
+                record.args = (*args[:2], path.split("?", 1)[0], *args[3:])
         return True
 
 

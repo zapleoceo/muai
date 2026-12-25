@@ -6,7 +6,8 @@
 холодном кэше под фильтр автора — до 8 с. Для живого вызова оба шага получают
 свой statement_timeout и при превышении деградируют, как при отказе: полнотекст
 — до выборки «без слов» (свежее/окно), ANN — до пустой добавки.
-Обычный поиск (с синтезом на десятки секунд) потолков не меняет.
+В обычном поиске потолок полнотекста тот же, что у смыслового шага: без него
+запрос по частым словам съедает общий срок `/search`.
 """
 from __future__ import annotations
 
@@ -29,11 +30,11 @@ class SearchBudget:
     @property
     def side_step_ms(self) -> int:
         """Потолок добавок к выборке (человек из вопроса, частоты слов): как у полнотекста, а
-        где его нет (обычный поиск) — предел смыслового шага, такой же добавки."""
+        без него — предел смыслового шага, такой же добавки."""
         return self.fts_timeout_ms or vectors.ANN_STATEMENT_TIMEOUT_MS
 
 
-DEFAULT = SearchBudget()
+DEFAULT = SearchBudget(fts_timeout_ms=vectors.ANN_STATEMENT_TIMEOUT_MS)
 LIVE = SearchBudget(fts_timeout_ms=2000, ann_timeout_ms=2000, ann_scoped_k=200)
 
 STATEMENT_TIMEOUT_SQL = text("SELECT set_config('statement_timeout', :timeout, true)")
