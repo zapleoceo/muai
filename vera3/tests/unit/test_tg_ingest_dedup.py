@@ -175,3 +175,29 @@ async def test_unresolved_sender_is_saved_and_unresolved_chat_is_reported():
             await userbot.save_message(SimpleNamespace(), lost, me_id=1)
     [row] = await _rows()
     assert row.source_event_id == "tg:2:9" and "(unknown)" in row.content_text
+
+
+@pytest.mark.usefixtures("sqlite_db")
+@pytest.mark.asyncio
+async def test_hidden_sender_costs_only_the_name():
+    """Отказ назвать отправителя не повод терять сообщение. Сбой самого Telegram — повод повторить."""
+    from ingestor_telegram import userbot
+    from telethon.errors import ChannelPrivateError, ServerError
+
+    client = SimpleNamespace(get_me=AsyncMock(return_value=User(id=1)))
+    chat = User(id=2, first_name="Группа", username=None)
+    with patch.object(userbot, "own_message_count", AsyncMock(return_value=3)), \
+         patch.object(userbot, "min_own_messages", AsyncMock(return_value=1)), \
+         patch.object(userbot, "sync_message_entities", AsyncMock()):
+        msg = _msg(7, chat, None)
+        msg.get_sender = AsyncMock(side_effect=ServerError(None, "INTERNAL", 500))
+        with pytest.raises(ServerError):
+            await userbot.save_message(client, msg)
+        msg.get_sender = AsyncMock(side_effect=ChannelPrivateError(None))
+        assert await userbot.save_message(client, msg)
+        codes = _msg(8, chat, None, "Login code: 12345")
+        codes.sender_id = 777000
+        codes.get_sender = msg.get_sender
+        assert not await userbot.save_message(client, codes)
+    [row] = await _rows()
+    assert "(unknown)" in row.content_text and "привет" in row.content_text

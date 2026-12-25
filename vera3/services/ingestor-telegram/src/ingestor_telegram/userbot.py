@@ -14,6 +14,7 @@ from fastapi import HTTPException
 from fastapi.responses import JSONResponse
 from sqlalchemy import select
 from telethon import TelegramClient, events, utils
+from telethon.errors import BadRequestError, ForbiddenError
 from telethon.sessions import StringSession
 from vera_shared.chat_activity import min_own_messages, own_message_count
 from vera_shared.crypto import decrypt
@@ -78,11 +79,11 @@ async def save_message(client: TelegramClient, msg, slot: TelegramSlot | None = 
     chat = await msg.get_chat()
     try:
         sender = await msg.get_sender()
-    except ValueError:   # Telegram не отдаёт отправителя, повтор не поможет
+    except (ValueError, BadRequestError, ForbiddenError):   # Telegram не отдаёт отправителя, повтор не поможет
         sender = None
 
     # Telegram's service chat can contain account login codes.
-    if getattr(sender, "id", None) == 777000 or getattr(chat, "id", None) == 777000:
+    if 777000 in (getattr(sender, "id", None), getattr(msg, "sender_id", None)) or getattr(chat, "id", None) == 777000:
         return False
 
     sender_name, sender_username = sender_label(sender)
