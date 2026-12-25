@@ -99,7 +99,7 @@ async def test_inbox_route_filter_and_enqueue(served, chromium, width):
     assert posts == ["/console/api/inbox/1/task"]
     await page.get_by_role("button", name="Назад", exact=True).click()
     await view.locator(".inbox-person", has_text="PM Astra Acer").wait_for()
-    await view.get_by_text("Dot", exact=True).wait_for()
+    await view.get_by_text("Дот", exact=True).wait_for()
     assert not await view.get_by_role("button", name="Поставить в очередь").count()
     await view.get_by_role("button", name="Открыть карточку").click()
     await page.locator('[data-card="task:main:T-free"]').wait_for()

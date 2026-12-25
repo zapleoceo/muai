@@ -1,12 +1,9 @@
 """Synthetic data only: real authenticated journal endpoint and privacy projection."""
-import re
 from datetime import datetime, timedelta
-from pathlib import Path
 
 import pytest
 from console_kit import client, console_app
 from dashboard.console import office_journal
-from dashboard.console.journal_names import AGENT_NAMES
 from vera_shared.db.engine import get_session
 from vera_shared.db.models import UsageLogRow as Call
 from vera_shared.db.models_department import DepartmentRunRow as Run
@@ -14,6 +11,7 @@ from vera_shared.db.models_inbox import InboxAttemptRow as Attempt
 from vera_shared.db.models_inbox import InboxItemRow as Inbox
 from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room import RoomTaskRow as Task
+from vera_shared.office.agent_names import PRINCIPALS, agent_name
 
 PATH = "/console/api/office/journal"
 NOW = datetime(2026, 12, 23, 12)
@@ -207,21 +205,15 @@ async def test_search_finds_every_name_the_screen_shows(sqlite_db, monkeypatch):
         db.add_all([Task(room="main", task_id="vera-inbox-77", created_by="dot"),
                     Task(room="main", task_id="trip", created_by="dot", title="Билеты в Далат", personal=True)])
         db.add_all([Event(room="main", task_id="trip", kind="progress", agent=agent, at=NOW - timedelta(minutes=n + 1))
-                    for n, agent in enumerate(AGENT_NAMES)])
+                    for n, agent in enumerate(PRINCIPALS)])
         db.add(Event(room="main", task_id="vera-inbox-77", kind="created", agent="dot", at=NOW))
+        db.add(Event(room="main", task_id="trip", kind="progress", agent="dot", session="PM_Astra_Acer_finance", at=NOW))
     async with client(console_app()) as owner:
         items, _ = await pages(owner)
-        assert {row["who"] for row in items} == set(AGENT_NAMES.values())
+        assert {row["who"] for row in items} == {agent_name(agent) for agent in PRINCIPALS} | {"Codex, Acer: Финансы"}
         assert {row["title"] for row in items} == {"Билеты в Далат", "Входящее 77"}
         for row in items:
             for shown in (row["who"], row["title"], row["action"]):
                 assert row in (await pages(owner, q=shown))[0], shown
         assert len((await pages(owner, q="Входящее 77"))[0]) == 1
-        assert len((await pages(owner, q="диспетчер"))[0]) == 1
-
-
-def test_agent_names_match_the_other_screens():
-    source = (Path(office_journal.__file__).parent / "static/js/ui.js").read_text(encoding="utf-8")
-    block = re.search(r"const NAMES = \{(.+?)\}", source, re.S)[1]
-    names = {key.strip('"'): name for key, name in re.findall(r'("?[\w-]+"?): "([^"]+)"', block)}
-    assert names and names.items() <= AGENT_NAMES.items()
+        assert len((await pages(owner, q="сторож карточек"))[0]) == 1

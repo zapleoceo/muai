@@ -13,6 +13,7 @@ from typing import Any
 
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_office_registry import OfficeExecutorRow
+from vera_shared.office.name_book import remember_place
 from vera_shared.office.ports.executor import ExecutorStatus, QuotaState, SelfStatus
 from vera_shared.office.registry import registry_repo as repo
 from vera_shared.office.registry.passport import (
@@ -87,6 +88,7 @@ async def office_hello(principal: str, instance: str, claim: HelloClaim) -> dict
         complete = None
         if claim.profile is not None:  # MCP передаёт паспорт только в v3, серверный исполнитель — и в v1
             apply_profile(row, claim.profile)
+        await remember_place(s, row)
         if claim.registration_version >= 3:
             complete = passport_complete(row)
         await s.flush()

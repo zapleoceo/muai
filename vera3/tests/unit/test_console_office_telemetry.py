@@ -203,8 +203,8 @@ async def test_office_telemetry_only_observed_values(sqlite_db, monkeypatch):
         assert data["current"]["tasks"]["priorities"] == {"1": 1, "2": 3, "3": 1}
         assert sorted(data["current"]["questions"], key=lambda x: x["agent"]) == [
             {"agent": "Claude", "open": 0, "answered": 1},
-            {"agent": "DOT", "open": 1, "answered": 0},
             {"agent": "Автор не зафиксирован", "open": 1, "answered": 0},
+            {"agent": "Дот", "open": 1, "answered": 0},
         ]
         assert [row["at"][11:16] for row in data["observations"]] == ["11:39", "11:54"]
         assert {(row["inbox"], row["tasks"]) for row in data["observations"]} == {(1, 5)}
@@ -227,8 +227,8 @@ async def test_office_telemetry_only_observed_values(sqlite_db, monkeypatch):
         ] == [
             ("Claude", "06:00", "09:00", "done"),
             ("Codex", "07:00", "10:00", "lease_expired"),
-            ("DOT", "10:00", "12:00", "observed"),
             ("Вера", "05:00", "09:00", "cancelled"),
+            ("Дот", "10:00", "12:00", "observed"),
         ]
         assert data["leases"]["gaps"] == 1
         assert sum(row["counts"].get("created", 0) for row in data["task_flow"]) == 7
@@ -263,7 +263,7 @@ async def test_every_agent_holding_a_card_now_has_a_bar_up_to_now(sqlite_db, mon
         spans = (await owner.get(PATH)).json()["leases"]["spans"]
     assert [(s["agent"], s["start"][11:16], s["end_kind"])
             for s in spans if s["end"] == at_iso(NOW)] == [
-        ("Claude", "11:50", "observed"), ("DOT", "10:00", "observed")]
+        ("Claude", "11:50", "observed"), ("Дот", "10:00", "observed")]
 
 
 def test_delta_requires_two_actual_samples_and_preserves_sign():

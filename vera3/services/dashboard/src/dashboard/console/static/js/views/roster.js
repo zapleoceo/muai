@@ -29,7 +29,7 @@ export function structure(ctx, data) {
       const project = projectTitle(item.project);
       const person = executorOf(item);
       if (![project || "Без проекта", item.project, item.task_id, item.title, item.responsible, item.holder?.session,
-        person?.name, person?.place, person?.model].join(" ").toLowerCase().includes(query)) continue;
+        person?.name, person?.model].join(" ").toLowerCase().includes(query)) continue;
       const key = project?.toLowerCase() ?? null;
       if (!groups.has(key)) groups.set(key, { name: project, rows: [] });
       groups.get(key).rows.push(button(box("copy", h("b", {}, item.title || item.task_id),

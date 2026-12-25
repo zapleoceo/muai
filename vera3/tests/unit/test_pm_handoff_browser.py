@@ -40,7 +40,7 @@ async def test_pm_estimate_on_the_card(served, chromium, width):
         await page.reload()
         await expect(card.locator("[data-key=service]")).to_contain_text("Оценка работы агента")
         await expect(card.locator("[data-key=service]")).to_contain_text("1,5 ч")
-        await expect(card.locator(".task-people")).to_contain_text("example")
+        await expect(card.locator(".task-people")).to_contain_text("Claude")
         await browser.shot(page, f"estimate-{width}")
         assert not problems
     finally:

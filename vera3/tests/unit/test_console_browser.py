@@ -668,7 +668,7 @@ async def test_every_office_section_and_owner_actions(served, chromium, width):
     assert page.url.endswith("#tasks")
 
     directory = await open_directory(page, "s-1")
-    await directory.locator(".ag-found").filter(has_text="s-1").wait_for()
+    await directory.locator('.ag-found[data-key*="s-1"]').wait_for()
     await shot(page, f"{width}-executors")
 
     await go(page, "office", "tasks")
@@ -1283,7 +1283,7 @@ async def test_phone_lands_on_real_cards_and_labels_blockers(served, chromium):
     await shot(page, "390-queue")
     work = board.locator("[data-column='work']")
     await playwright.expect(work.locator(".executor-line")).to_have_text(
-        ["Исполнитель Acer Dot · модель неизвестна"])
+        ["Исполнитель Codex модель неизвестна"])
     blocked = board.locator("[data-column='stuck']")
     assert await blocked.get_by_text("заблокирована", exact=True).count() == 9
     assert await no_sideways_scroll(page)
@@ -1310,12 +1310,16 @@ async def test_executors_distinguish_two_sessions_and_responsibility(served, chr
     panel = window(page, "team").locator(".am-panel")
     await rows.first.wait_for()
     assert await rows.count() == 4
-    await rows.filter(has_text="Fixture_Local").click()
+
+    def person(session: str):  # имена совпадают, поэтому строку находит технический адрес
+        return directory.locator(f'.ag-found[data-key*="{session}"]')
+
+    await person("Fixture_Local").click()
     work = panel.get_by_role("button", name=re.compile("^Общая задача"))
     assert await work.inner_text() == "Общая задача · В работе"
     assert "Устройство или облако" in await panel.inner_text()
     await panel.get_by_role("button", name="К поиску").click()
-    await rows.filter(has=page.get_by_text("Dot", exact=True)).click()
+    await person("Dot").click()
     assert "Задача Dot · Назначена" in await panel.inner_text()
     assert "без сессии" not in await panel.inner_text()
     await shot(page, "375-explicit-dot")
@@ -1324,7 +1328,7 @@ async def test_executors_distinguish_two_sessions_and_responsibility(served, chr
     assert "Общая задача" not in await panel.inner_text()
     await panel.get_by_text("Открытых задач нет").wait_for()
     await panel.get_by_role("button", name="К поиску").click()
-    await rows.filter(has_text="Fixture_Remote").click()
+    await person("Fixture_Remote").click()
     assert await work.inner_text() == "Общая задача · Отвечает"
     assert await no_sideways_scroll(page)
     await shot(page, "375-sessions")
@@ -1332,8 +1336,8 @@ async def test_executors_distinguish_two_sessions_and_responsibility(served, chr
     detail = page.locator("[data-card='task:main:session-live']")
     people = detail.locator(".task-now")
     await playwright.expect(people).to_have_count(1)
-    await playwright.expect(people).to_contain_text("ИсполнительFixture Local")
-    await playwright.expect(detail.locator("[data-key=service]")).to_contain_text("ОтвечаетFixture Remote")
+    await playwright.expect(people).to_contain_text("ИсполнительCodex")
+    await playwright.expect(detail.locator("[data-key=service]")).to_contain_text("ОтвечаетCodex")
     assert problems == []
 
 
@@ -1375,13 +1379,13 @@ async def test_office_people_structure_and_studio_templates(served, chromium, wi
     await directory.locator(".ag-found").first.wait_for(timeout=5000)
     assert "Атлас" not in await content.inner_text()
     await directory.get_by_role("searchbox").fill("Проверить отчёт")
-    await directory.locator(".ag-found").filter(has_text="Local").click()
+    await directory.locator('.ag-found[data-key*="Local"]').click()
     await content.locator(".am-panel").get_by_role("button", name="Проверить отчёт · В работе").wait_for(timeout=4000)
     await shot(page, f"{width}-office-staff")
     await open_legacy_team(page, "org")
     await content.get_by_role("heading", name="Структура по проектам").wait_for(timeout=5000)
     row = content.get_by_role("button").filter(has_text="Проверить отчёт")
-    assert "Исполнитель Local" in " ".join((await row.inner_text(timeout=4000)).split())
+    assert "Исполнитель Codex" in " ".join((await row.inner_text(timeout=4000)).split())
     assert "Remote" not in " ".join((await row.inner_text()).split())
     assert "Атлас" not in await content.inner_text()
     assert await content.evaluate("e => e.scrollWidth <= e.clientWidth + 2")
@@ -1413,7 +1417,7 @@ async def test_directory_keeps_office_when_studio_is_down(served, chromium):
     await page.reload()
     directory = await open_directory(page, "s-1")
     await directory.get_by_text("Studio не отвечает", exact=False).wait_for(timeout=5000)
-    await directory.locator(".ag-found").filter(has_text="s-1").wait_for()
+    await directory.locator('.ag-found[data-key*="s-1"]').wait_for()
 
 
 @pytest.mark.parametrize("width", [320, 375, 1280])
@@ -2109,6 +2113,7 @@ async def test_activity_boundaries_and_hidden_studio(served, chromium, width):
         ],
     }
     await page.route(re.compile("/api/overview$"), lambda route: route.fulfill(json=data))
+    await page.route("**/api/names", lambda route: route.fulfill(json={"test/север": "Север", "test/запад": "Запад"}))
     await page.route(re.compile("/api/studio/team$"), lambda route: route.fulfill(
         json={**STUDIO["team"], "agents": [{**ATLAS, "active": False}]}))
     await page.goto(f"{served}/console/?agents=1#department")

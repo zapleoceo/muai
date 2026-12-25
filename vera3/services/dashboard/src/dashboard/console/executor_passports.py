@@ -1,4 +1,4 @@
-"""Кто за карточкой: понятное имя, место и модель из паспорта исполнителя. Только показ, одним запросом."""
+"""Кто за карточкой: понятное имя и модель из паспорта исполнителя. Только показ, одним запросом."""
 from __future__ import annotations
 
 from sqlalchemy import and_, func, or_, select
@@ -8,7 +8,7 @@ from vera_shared.db.models_office_registry import OfficeExecutorRow as Reg
 from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
-from vera_shared.office.agent_names import agent_parts, model_title
+from vera_shared.office.agent_names import agent_name, model_title
 from vera_shared.office.executors.broker_marks import BROKER_PREFIX
 from vera_shared.room.lease_instances import SESSION_KEY
 
@@ -24,12 +24,10 @@ def _low(value: str | None) -> str:
 
 def _view(principal: str, label: str | None, session: str | None, info: dict, reg: Reg | None) -> ExecutorView:
     passport = passport_view(reg)
-    name = (display_text(label) or display_text(session) or "").replace("_", " ")
-    model, place, own = agent_parts(name, passport.declared_model or display_text(info.get("executor_model")),
-                                    display_text(passport.hardware.get("name")), display_text(reg.machine) if reg else None)
-    if principal.startswith(BROKER_PREFIX) and not session:
-        own = "Серверный агент"  # подпись такого исполнителя это только модель и место
-    return ExecutorView(name=own or name or None, place=place or None, model=model or None)
+    model = passport.declared_model or display_text(info.get("executor_model"))
+    return ExecutorView(name=agent_name(principal, session, display_text(label), display_text(passport.hardware.get("name")),
+                                        display_text(reg.machine) if reg else None),
+                        model=model_title(model) if model else None)
 
 
 async def _launched(s: AsyncSession, rows: list[RoomTaskRow]) -> dict[tuple[str, str], str]:
@@ -75,6 +73,6 @@ async def with_passports(items: list[QueueItem], raws: list[TaskItem]) -> list[Q
             view = (exact.get(row.holder_instance or "")
                     or named.get(_low(row.holder_session or row.lease_holder), {}).get(row.lease_holder))
             if model := launched.get((row.room, row.task_id)):
-                view = (view or ExecutorView(name="Серверный агент")).model_copy(update={"model": model})
+                view = (view or ExecutorView(name=agent_name(row.lease_holder))).model_copy(update={"model": model})
             item.holder.passport = view
     return items

@@ -1,4 +1,5 @@
 /** Как задача выглядит для человека: статус словами, кто делает, проект, короткая фраза. */
+import { knownName } from "./names.js";
 import { batchStatus, batchText, mayBeSilent } from "./batch-stage.js";
 import { h } from "./dom.js";
 import { duration, parseUtc, when } from "./format.js";
@@ -31,8 +32,6 @@ export const GROUPS = [
   ["done", "Готово за 24 ч"],
 ];
 
-const NAMES = { claude: "Claude", "claude-duet": "Duet", dot: "Dot", codex: "Codex", vera: "Вера", owner: "Дима",
-  "broker-claude": "Claude (брокер)", "broker-codex": "Codex (брокер)" };
 // у постоянных исполнителей цвет закреплён, чтобы двое никогда не совпали
 const AGENT_SLOTS = { claude: "--s7", dot: "--s2", codex: "--s4", vera: "--s3", owner: "--s1" };
 
@@ -60,17 +59,18 @@ export function statusOf(item) {
   }
   return batchStatus(item) ?? STATUS[item.state] ?? { word: item.state_label, tone: "neutral", group: "work" };
 }
-export const agentName = (agent) => NAMES[agent] ?? agent;
-export const actorName = ({ agent, session }) => session && session.toLowerCase() !== agent.toLowerCase()
-  ? `${session} (${agentName(agent)})` : agentName(agent);
-
-/** Имя с сервера: модель · место · подпись. Без подписи при входе — метка сессии. Для сверок не годится. */
-export const executorName = (e) => e.name || e.session || e.label || agentName(e.agent);
+/** Имя из книги имён сервера по учётке, метке сессии или подписи. Для сверок не годится. */
+export const agentName = (agent) => knownName(agent) ?? agent?.replaceAll("_", " ");
+const PROGRAM = { dot: "codex", "claude-duet": "claude" };
+/** Метка сессии, которой ещё нет в книге, на экран не попадает: до её обновления видна программа, а не Дот или Дуэт. */
+export const actorName = ({ agent, session }) => session
+  ? knownName(agent + "/" + session) || agentName(PROGRAM[agent] ?? agent) : agentName(agent);
+export const executorName = (e) => e.name || (e.agent ? actorName(e) : agentName(e.session || e.label));
 
 export function executorLabels(executors) {
   const shared = new Set(executors.filter((e) => e.session).map((e) => e.agent));
   return executors.map((e) => ({
-    ...e, label: e.name || actorName(e) + (!e.session && shared.has(e.agent) ? " · без сессии" : ""),
+    ...e, label: executorName(e) + (!e.session && shared.has(e.agent) ? " · без сессии" : ""),
   }));
 }
 

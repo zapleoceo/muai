@@ -8,6 +8,7 @@ from collections.abc import Iterable
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from vera_shared.office.agent_names import PRINCIPALS, agent_name
 from vera_shared.timeutil import parse_iso_naive
 
 STARTS = ("claimed", "rebind", "handoff_accept")
@@ -24,13 +25,7 @@ def at_iso(at: datetime) -> str:
 def agent_label(actor: str | None) -> str:
     if not actor or not _NAME.fullmatch(actor):
         return "Автор не зафиксирован"
-    return {
-        "dot": "DOT",
-        "codex": "Codex",
-        "claude": "Claude",
-        "claude-duet": "Claude Duet",
-        "vera": "Вера",
-    }.get(actor.casefold(), actor)
+    return agent_name(actor) if actor.casefold() in PRINCIPALS else actor
 
 
 def event_buckets(

@@ -11,8 +11,8 @@ from vera_shared.timeutil import utc_naive_now
 pytestmark = pytest.mark.asyncio
 
 
-def _instance(ident, principal, session, **info):
-    return RoomLeaseInstanceRow(instance_id=ident, principal=principal, epoch=1, secret_sha256="0" * 64,
+def _instance(ident, principal, session, label=None, **info):
+    return RoomLeaseInstanceRow(instance_id=ident, principal=principal, label=label, epoch=1, secret_sha256="0" * 64,
                                 client_info={"session": session, **info})
 
 
@@ -24,7 +24,7 @@ async def test_holder_and_responsible_come_from_their_own_passports(sqlite_db):
                            responsible=responsible, **({"lease_until": now + timedelta(hours=1), "holder_epoch": 1, **lease} if lease else {}))
 
     async with sqlite_db() as db:
-        db.add_all([_instance("li_a", "claude", "Acer_Project_Cleanup", executor_model="claude-opus-5-6"),
+        db.add_all([_instance("li_a", "claude", "Acer_Project_Cleanup", executor_model="claude-opus-5-6", label="Порядок в Projects"),
                     _instance("li_b", "codex", "Asus_Build"),
                     _instance("li_c", "claude", "Twin", executor_model="claude-opus-5-6"),
                     _instance("li_d", "codex", "Twin", executor_model="gpt-6.1-sol")])
@@ -35,8 +35,8 @@ async def test_holder_and_responsible_come_from_their_own_passports(sqlite_db):
                     card("four", None, lease_holder="codex", holder_session="Twin")])
         await db.commit()
     board = {item.task_id: item for item in (await board_view(now)).items}
-    assert board["one"].holder.passport.model_dump() == {"name": "Project Cleanup", "place": "Acer", "model": "Claude Opus 5.6"}
-    assert board["one"].assignee.model_dump() == {"name": "Asus Build", "place": None, "model": None}
+    assert board["one"].holder.passport.model_dump() == {"name": "Claude, Acer: Порядок в Projects", "model": "Claude Opus 5.6"}
+    assert board["one"].assignee.model_dump() == {"name": "Codex, Asus", "model": None}
     assert board["two"].assignee is None  # имя носят двое, угадывать нельзя
     assert board["three"].assignee is None
     assert board["four"].holder.passport.model == "GPT-6.1 Sol"
@@ -57,5 +57,5 @@ async def test_server_agent_shows_the_model_of_its_run(sqlite_db):
                     for ident, fence, model in (("run", 2, "claude-sonnet-5"), ("idle", 1, "claude-haiku-5"))])
         await db.commit()
     board = {item.task_id: item.holder.passport.model_dump() for item in (await board_view(now)).items}
-    assert board["run"] == {"name": "Серверный агент", "place": "Hetzner", "model": "Claude Sonnet 5"}
+    assert board["run"] == {"name": "Claude, сервер", "model": "Claude Sonnet 5"}
     assert board["idle"]["model"] == "Claude Opus 5.6"  # прогон прошлой аренды не считается

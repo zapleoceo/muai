@@ -17,7 +17,7 @@ from test_office_accounting import (  # noqa: F401
 from vera_shared.db.engine import get_session
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("office")]
-SESSION, UNMARKED = ({"kind": kind, "agent": "DOT"} for kind in ("session", "unmarked"))
+SESSION, UNMARKED = ({"kind": kind, "agent": "Дот"} for kind in ("session", "unmarked"))
 
 
 def held(seconds: int, marked: int | None, waited: int, unmarked: int | None, at_least: bool = False) -> dict:
@@ -121,8 +121,8 @@ async def test_a_run_of_the_same_session_does_not_cover_its_next_holding(kind, h
 @pytest.mark.parametrize("named", ["li-1", None])
 async def test_a_run_covers_only_the_holding_in_which_it_began(named):
     began, again, end = ago(60), ago(30), ago(0)
-    whole = WorkRun("DOT", "session", began, ((began, end),), session=named)
-    first, second = (cover(Holding("DOT", "li-1", *span), [whole], []) for span in ((began, again), (again, end)))
+    whole = WorkRun("Дот", "session", began, ((began, end),), session=named)
+    first, second = (cover(Holding("Дот", "li-1", *span), [whole], []) for span in ((began, again), (again, end)))
     assert first.full and not second.reported and second.unmarked == end - again
 
 
