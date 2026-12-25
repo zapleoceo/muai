@@ -12,11 +12,13 @@ from dashboard.console.finance import (
     bybit,
     bybit_sync,
     feed_rows,
+    fx_days,
     ledger,
     mono_sync,
     own_transfers,
     poster,
     poster_sync,
+    same_purchase,
     statement_twins,
 )
 from dashboard.console.studio_team import finance_read as fr
@@ -173,8 +175,10 @@ async def read(before_day: str = "", before_id: str = "", *, limit: int | None =
     initial = min([today, *dates])
     if named:
         await feed_rows.attach(operations, account_id)
-    statement_twins.mark(operations)
-    chart = balances.timeline(rows, settings, "", bounds=(initial, today + timedelta(days=1)), confirmed=True)
+    decided = await st.rows(same_purchase.STORE)
+    same_purchase.show(operations, decided)
+    statement_twins.mark(operations, await fx_days.load(), {doc["id"] for doc in decided if doc["same"] is False})
+    chart = balances.timeline(same_purchase.counted(rows, decided), settings, "", bounds=(initial, today + timedelta(days=1)), confirmed=True)
     for row in operations:
         row.pop("keys", None)
     for group in chart["currencies"].values():

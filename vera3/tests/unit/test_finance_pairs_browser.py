@@ -1,0 +1,64 @@
+"""«Это одна покупка» в истории и в дне календаря. Имена и суммы выдуманы."""
+from __future__ import annotations
+
+from datetime import date
+
+import pytest
+import test_console_browser as browser
+from dashboard.console.finance import fx_days, ledger, same_purchase
+from dashboard.console.studio_team import state as st
+
+chromium, served = browser.chromium, browser.served
+pytestmark = pytest.mark.asyncio
+
+
+async def record(key: str, title: str, amount: str, currency: str, day: int) -> None:
+    body = ledger.Record(rev=0, kind="expense", title=title, amount=amount, currency=currency, day=date(2026, 12, day), account="Карта Бета")
+    await st.edit(ledger.STORE, key, 0, {**body.clean(), "source": "Gmail" if key.startswith("evt-") else "Вручную"})
+
+
+@pytest.mark.parametrize(("width", "height"), [(375, 812), (1280, 900)])
+async def test_owner_answers_about_similar_rows(served, chromium, monkeypatch, width, height):
+    monkeypatch.setitem(browser.WIDTHS, width, height)
+    monkeypatch.setattr(ledger, "today", lambda: date(2026, 12, 18))
+    for day in ("2026-12-03", "2026-12-09"):
+        await st.put(fx_days.STORE, day, {"usd": {"VND": "25000"}})
+    await record("evt-1-0", "Письмо о подписке", "10", "USD", 3)
+    await record("charge", "Списание по карте", "251000", "VND", 4)
+    await record("evt-2-0", "Письмо о рекламе", "4", "USD", 9)
+    await record("one", "Списание первое", "100000", "VND", 10)
+    await record("two", "Списание второе", "100000", "VND", 11)
+    page, errors = await browser.open_console(chromium, served, width, "#finance")
+    try:
+        view = browser.window(page, "finance").locator(".fin-page")
+        history = view.get_by_role("region", name="История транзакций")
+        await history.get_by_text("Письмо о рекламе", exact=True).wait_for()
+        await page.wait_for_load_state("networkidle")
+        await history.get_by_role("button", name="Та же покупка? Вариантов: 2").click()
+        twins = history.locator(".fin-twins")
+        assert await twins.locator(".fin-twin").count() == 2
+        assert await view.evaluate("el => el.scrollWidth <= el.clientWidth + 1")
+        assert await twins.locator(".fin-label").evaluate_all("nodes => nodes.every(n => n.clientWidth >= 180)")
+        await twins.scroll_into_view_if_needed()
+        await browser.shot(page, f"finance-pairs-options-{width}")
+        await twins.get_by_role("button", name="Это разные покупки: 100 000 VND, 10 декабря").click()
+        await history.get_by_role("button", name="Та же покупка? Вариантов: 2").wait_for(state="detached")
+        assert [d["same"] for d in await st.rows(same_purchase.STORE)] == [False]
+
+        await view.get_by_role("button", name="Календарь", exact=True).click()
+        await view.locator('[data-key="day:2026-12-03"]').click()
+        panel = view.get_by_role("region", name="Выбранный день")
+        await panel.get_by_role("button", name="Та же покупка?").click()
+        await panel.get_by_role("button", name="Это одна покупка: 251 000 VND, 4 декабря").click()
+        await panel.get_by_text("Переводы и справочные", exact=False).wait_for()
+        assert "уже посчитана в другой строке" in await panel.inner_text()
+        await panel.get_by_role("button", name="Связанная строка").click()
+        assert "Подтвердили вы" in await panel.inner_text()
+        await panel.scroll_into_view_if_needed()
+        await browser.shot(page, f"finance-pairs-linked-{width}")
+        await panel.get_by_role("button", name="Снять связь: 251 000 VND, 4 декабря").click()
+        await panel.get_by_role("button", name="Та же покупка?").wait_for()
+        assert sorted(str(d["same"]) for d in await st.rows(same_purchase.STORE)) == ["False", "None"]
+        assert not errors
+    finally:
+        await page.context.close()

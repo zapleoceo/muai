@@ -21,9 +21,11 @@ from dashboard.console.finance import (
     mono_api,
     obligations_api,
     overview,
+    pairs_api,
     poster_review,
     poster_sync,
     queue_api,
+    same_purchase,
     sources,
 )
 from dashboard.console.financier import api as financier_api
@@ -37,6 +39,7 @@ router.include_router(calendar_month.router)
 router.include_router(fx_api.router)
 router.include_router(feed_api.router)
 router.include_router(queue_api.router)
+router.include_router(pairs_api.router)
 router.include_router(obligations_api.router)
 router.include_router(financier_api.router)
 Month = Annotated[str, Query(pattern=r"^(?:[0-9]{4}-[0-9]{2})?$")]
@@ -45,7 +48,8 @@ Key = Annotated[str, Path(pattern=r"^(?:[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{
 
 @router.get("")
 async def get_dashboard(month: Month = "") -> dict:
-    return ledger.dashboard(await fr.rows(ledger.STORE), month)
+    book = await fr.rows(ledger.STORE)
+    return ledger.dashboard(book, month, same_purchase.uncounted(book, await st.rows(same_purchase.STORE)))
 
 
 @router.get("/overview", dependencies=[Depends(bybit_setup.settings)])
@@ -197,6 +201,7 @@ async def save(key: Key, record: ledger.Record) -> dict:
         body = {**record.clean(), "source": original.get("source", "Вручную"),
                 "proof": original.get("proof", ""), "classification": original.get("classification"),
                 "account_key": original.get("account_key", "")}
+        body.update({k: value for k in ("bank_code", "card") if (value := getattr(record, k) or original.get(k))})
         if old and not old.get("reopened"):
             for field in ("purpose", "rule_exception", "applied_rule", "verified_recipient"):
                 if field in old:

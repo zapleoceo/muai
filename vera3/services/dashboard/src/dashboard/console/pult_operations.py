@@ -32,6 +32,7 @@ GET finance/mono
 GET finance/obligations
 GET finance/obligations/feed
 GET finance/overview
+GET finance/pairs
 GET finance/suggestions
 GET guards
 GET hub/status
@@ -131,6 +132,7 @@ POST finance/history/forget/{key}
 POST finance/history/undo
 POST finance/obligations/plan/{item_id}/edit
 POST finance/obligations/{obligation_id}/edit
+POST finance/pairs
 POST finance/{key}
 POST finance/{key}/undo
 POST guards/{key}

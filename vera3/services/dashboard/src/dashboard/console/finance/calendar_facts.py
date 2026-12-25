@@ -6,7 +6,7 @@ from collections import Counter, defaultdict
 from datetime import date
 from decimal import Decimal
 
-from dashboard.console.finance import ledger, own_transfers, review_queue
+from dashboard.console.finance import ledger, own_transfers, review_queue, same_purchase
 from dashboard.console.finance.recurring import Link, Move
 
 IN, OUT = ("income", "refund", "receivable"), ("expense", "bill", "payable")
@@ -26,7 +26,10 @@ def _owned(row: dict) -> bool:
 
 
 def state(row: dict) -> str:
-    """Проведено — деньги владельца точно двинулись. Переводы, удержания, депозит и чужие счета только показаны."""
+    """Проведено — деньги владельца точно двинулись. Переводы, удержания, депозит и чужие счета только показаны,
+    как и вторая строка той же покупки."""
+    if same_purchase.silent(row):
+        return OTHER
     if review_queue.waiting(row):
         return REVIEW
     if not direction(row):
@@ -92,7 +95,7 @@ def moves(book: list[dict], paid: dict[int, Link]) -> list[Move]:
     found = []
     for row in book:
         side = direction(row)
-        if (not side or not row.get("amount") or row["origin"] in ("deposit", "feed")
+        if (not side or same_purchase.silent(row) or not row.get("amount") or row["origin"] in ("deposit", "feed")
                 or row.get("outside_owner") or "other" in (row.get("payer"), row.get("account_owner"))
                 or row.get("classification") in ("hold", "declined", "offer", "bill")
                 or row.get("status") in ("hold", own_transfers.STATUS)):

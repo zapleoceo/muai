@@ -46,6 +46,8 @@ class Letter:
     party: str = ""
     account: str = ""
     target: str = ""
+    code: str = ""  # код подтверждения карты или номер перевода: тот же стоит в выписке
+    card: str = ""  # последние 4 цифры карты
 
 
 def _text(pattern: re.Pattern, body: str) -> str:
@@ -93,6 +95,7 @@ def _transfer(body: str, matches: list[re.Match]) -> Letter | None:
     return Letter("unknown", first, frozenset(i for i in (second, fee) if i is not None), fee=fee,
                   when=_when(body), party=_text(BENEFICIARY, body),
                   account=_text(DEBITED, body), target=_text(CREDITED, body),
+                  code=number[1] if number else "",
                   reference=f"bidv:{number[1]}" if number and any(c.isdigit() for c in number[1]) else "")
 
 
@@ -104,7 +107,8 @@ def _card(body: str, title: re.Match, matches: list[re.Match]) -> Letter | None:
     # Короткий код подтверждения повторяется: один он операцию не различает.
     reference = f"bidv-card:{card}:{code}:{when.isoformat()}" if when and card and code else ""
     return Letter("refund" if title["refund"] else "expense", amounts[0], reference=reference,
-                  when=when, party=_text(SHOP, body), account=card)
+                  when=when, party=_text(SHOP, body), account=card,
+                  code=code, card=card[-4:] if card[-4:].isdigit() else "")
 
 
 def fingerprint(mailbox: str, number: str) -> str:

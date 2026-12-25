@@ -43,6 +43,8 @@ class Record(BaseModel):
     separate: bool = False
     recipient_code: str = Field(default="", max_length=64)
     remove_link: bool = False
+    bank_code: str = Field(default="", max_length=64, description="Код или номер операции из выписки банка")
+    card: str = Field(default="", pattern=r"^([0-9]{4})?$", description="Последние 4 цифры карты из выписки")
 
     @model_validator(mode="after")
     def check(self) -> Record:
@@ -87,7 +89,7 @@ class Record(BaseModel):
         return self
 
     def clean(self) -> dict:
-        data = self.model_dump(mode="json", exclude={"separate", "recipient_code", "remove_link"})
+        data = self.model_dump(mode="json", exclude={"separate", "recipient_code", "remove_link", "bank_code", "card"})
         for name in ("account", "target", "title", "category"):
             data[name] = redact_view(data[name])
         return data
@@ -175,8 +177,8 @@ def _recurring(rows: list[dict], start: date) -> list[dict]:
     return suggestions
 
 
-def dashboard(rows: list[dict], month: str) -> dict:
-    """Движения за месяц и остатки на его конец в исходных валютах."""
+def dashboard(rows: list[dict], month: str, uncounted: frozenset[str] = frozenset()) -> dict:
+    """Движения за месяц и остатки на его конец в исходных валютах. `uncounted` — видны, но в суммы не входят."""
     start, end = period(month)
     current = today()
     balances = defaultdict(Decimal)
@@ -213,6 +215,8 @@ def dashboard(rows: list[dict], month: str) -> dict:
             currencies.add(r["target_currency"])
         if active:
             shown.append(r)
+        if r["id"] in uncounted:
+            continue
         if r.get("payer", "self") != "self" or r.get("account_owner", "self") != "self":
             if planned and not actual:
                 pending.append(r)

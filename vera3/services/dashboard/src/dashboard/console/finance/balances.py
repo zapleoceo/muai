@@ -11,7 +11,7 @@ from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 from vera_shared.redact_view import redact_view
 
-from dashboard.console.finance import balances_carry, ledger
+from dashboard.console.finance import balances_carry, ledger, same_purchase
 from dashboard.console.studio_team import finance_read as fr
 from dashboard.console.studio_team import state as st
 
@@ -191,7 +191,8 @@ def timeline(rows: list[dict], settings: list[dict], month: str, *,
 
 
 async def read(month: str, rows=fr.rows) -> dict:
-    return timeline(await rows(ledger.STORE), await st.rows(STORE), month)
+    book = same_purchase.counted(await rows(ledger.STORE), await st.rows(same_purchase.STORE))
+    return timeline(book, await st.rows(STORE), month)
 
 
 async def save(change: Selection | Snapshot | Color | Shown) -> dict:

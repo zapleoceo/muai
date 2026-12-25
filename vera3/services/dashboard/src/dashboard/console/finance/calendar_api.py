@@ -11,7 +11,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Query
 
-from dashboard.console.finance import calendar_links, ledger
+from dashboard.console.finance import calendar_links, ledger, same_purchase
 from dashboard.console.finance.recurring import CLOSE
 from dashboard.console.studio_team import finance_read as fr
 from dashboard.console.studio_team import state as st
@@ -111,9 +111,13 @@ def build_forecast(rows: list[dict], month: str, today: date | None = None) -> d
             "incomes": sorted(incomes, key=lambda x: (x["day"], x["title"], x["key"]))}
 
 
+async def _book(rows) -> list[dict]:
+    return same_purchase.counted(await rows(ledger.STORE), await st.rows(same_purchase.STORE))
+
+
 async def refresh_forecast(month: str = "") -> dict:
     """Callable for the scheduler; also refresh on read to avoid stale confirmations."""
-    return build_forecast(await fr.rows(ledger.STORE), month)
+    return build_forecast(await _book(fr.rows), month)
 
 
 @router.get("/calendar")
@@ -136,7 +140,7 @@ async def nightly_refresh(now: datetime | None = None) -> bool:
         previous = await st.find(_SNAPSHOT, "latest")
         if previous and previous["as_of_day"] >= stamp:
             return False
-        snapshot = build_forecast(await st.rows(ledger.STORE), stamp[:7], local.date())
+        snapshot = build_forecast(await _book(st.rows), stamp[:7], local.date())
         await st.put(_SNAPSHOT, "latest", snapshot)
     return True
 

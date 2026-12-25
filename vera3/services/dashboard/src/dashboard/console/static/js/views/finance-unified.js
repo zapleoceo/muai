@@ -49,12 +49,41 @@ function accountChoices(accounts) {
   });
 }
 
+const linkedLabel = pair => pair.counted ? "одна покупка с другой строкой, посчитана один раз" : "уже посчитана в другой строке, в суммы не входит";
+const shortDay = new Intl.DateTimeFormat("ru-RU", {day:"numeric", month:"long", timeZone:"UTC"});
+const other = side => money.format(side.amount)+" "+side.currency+", "+shortDay.format(new Date(side.day+"T12:00:00Z"));
+
+/** Похожие строки с ответом «одна покупка или разные» либо записанная связь, которую можно снять. */
+function twinPanel(row, state, {pair, redraw}) {
+  const options=row.twins||[], link=row.pair;
+  if(!link&&!options.length) return null;
+  const key="pair:"+row.ref, open=state.open===key;
+  const error=h("small",{class:"fin-row-warning",role:"alert"});
+  const act=(label,two,same,about)=>h("button",{type:"button",class:"plain fin-chip","aria-label":label+": "+about,onclick:async event=>{
+    const buttons=event.target.closest(".fin-twins").querySelectorAll("button");
+    error.textContent="";buttons.forEach(b=>b.disabled=true);
+    try { await pair(row,two,same); }
+    catch(err) { buttons.forEach(b=>b.disabled=false);error.textContent=err.message; }
+  }},label);
+  const line=(side,...buttons)=>h("div",{class:"fin-twin"},h("div",{class:"fin-label"},h("strong",{},other(side)),
+    h("small",{},[side.title,side.account&&accountName(side.account),side.source].filter(Boolean).join(" · "))),
+    h("div",{class:"fin-feed-choose"},...buttons));
+  const who=link&&(link.by==="owner"?"Подтвердили вы":link.by==="bank"?link.basis:"Подтвердил агент: "+link.basis);
+  return h("div",{class:"fin-explain"},
+    h("button",{type:"button",class:"ghost","aria-expanded":String(open),"data-key":key,onclick:()=>{state.open=open?"":key;redraw();}},
+      link?"Связанная строка":options.length>1?"Та же покупка? Вариантов: "+options.length:"Та же покупка?"),
+    open?h("div",{class:"fin-twins"},...(link ? [note(who+"."),line(link,act("Снять связь",link.ref,link.by==="bank"?false:null,other(link)))] :
+      [options.length>1?note("Подходит несколько операций. Выберите ту же покупку или отметьте разные."):null,
+        ...options.map(side=>line(side,act("Это одна покупка",side.ref,true,other(side)),act("Это разные покупки",side.ref,false,other(side))))]).filter(Boolean),error):null);
+}
+
 function evidenceLabel(row) {
   if(row.origin==="deposit") return row.note;
   if(row.origin==="feed") return "Операция по счёту, в журнале её нет";
   if(row.origin==="statement") {
     if(row.status==="hold") return "Удержание из выписки";
     if(row.status==="transfer_hint") return "Выписка · возможный перевод";
+    if(row.pair) return "Выписка · "+linkedLabel(row.pair);
     return row.twin==="maybe" ? "Выписка · возможно, те же деньги, что в журнале, посчитаны обе строки" : "Только выписка";
   }
   if(nonMovement(row)) return {declined:"Отклонено · деньги не списаны",hold:"Удержание · списание не подтверждено",bill:"Счёт к оплате · не расход",offer:"Предложение или условие · не операция"}[row.classification];
@@ -63,7 +92,8 @@ function evidenceLabel(row) {
   if(direction(row)==="unknown") return "Направление не подтверждено";
   if(row.confirmed) return ["Подтверждено вами",row.explanation].filter(Boolean).join(" · ");
   if(row.origin==="candidate") return "Требует подтверждения";
-  if(row.twin==="maybe") return "В журнале · возможно, те же деньги, что в выписке, посчитаны обе строки";
+  if(row.pair) return "В журнале · "+linkedLabel(row.pair);
+  if(row.twin==="maybe") return "В журнале · возможно, та же покупка записана ещё раз, посчитаны обе строки";
   return row.statement_verified ? "В журнале · сверено с выпиской" : "В журнале";
 }
 
@@ -80,7 +110,8 @@ export function nested(row, open) {
 }
 
 /** Строка истории. Та же строка стоит в очереди «На разбор» и в дне календаря, с теми же действиями. */
-export function historyRow(row, {edit, review, redraw, decide, classify}, state) {
+export function historyRow(row, actions, state) {
+  const {edit, review, redraw, decide, classify}=actions;
   const verdict=(label,mine)=>h("button",{type:"button",class:"plain",onclick:async event=>{
     event.target.disabled=true;
     try { await decide(row,mine); }
@@ -98,7 +129,8 @@ export function historyRow(row, {edit, review, redraw, decide, classify}, state)
       missing.length>0?confirmed(row)?h("small",{},"Назначение неполное: "+missing.join(", ")):
         h("small",{class:"fin-row-warning"},"Уточнить: "+missing.join(", ")):null),
     h("div",{class:"fin-value"},amount));
-  const props={class:"fin-entry","data-key":row.id,"data-kind":type,"data-direction":type};
+  const props={class:"fin-entry","data-key":row.id,"data-kind":type,"data-direction":type,"data-linked":row.pair&&!row.pair.counted?"":null};
+  const twins=twinPanel(row,state,actions);
   const key=row.id+"/"+row.movement_day, open=state.open===key;
   const explain=answerable(row) ? h("div",{class:"fin-explain"},
     h("button",{type:"button",class:"ghost","aria-expanded":String(open),"data-key":"explain:"+key,
@@ -107,11 +139,11 @@ export function historyRow(row, {edit, review, redraw, decide, classify}, state)
   if (["statement","feed"].includes(row.origin)) return [h("details",props,h("summary",{},label),
     note(row.origin==="feed" ? `Операция по счёту, в журнале её нет. ${account}, ${row.movement_day}, ${amount}.` :
       `Источник: выписка ${row.account_source || "банка"}. ${account}, ${row.movement_day}, ${amount}.`),
-    unclear(row)?null:explain),unclear(row)?explain:null].filter(Boolean);
+    unclear(row)?null:explain),unclear(row)?explain:null,twins].filter(Boolean);
   if (row.origin==="deposit") return [h("div",props,label,
     CHOICES[row.review] ? h("div",{class:"fin-feed-choose"},...CHOICES[row.review].map(([label,mine])=>verdict(label,mine))) :
     row.review==="decided" ? h("div",{class:"fin-feed-choose"},verdict("Вернуть на проверку",null)) : null)];
-  return [h("button",{...props,type:"button",onclick:()=>row.origin==="ledger"?edit(row):review(row)},label),explain,...nested(row,review)].filter(Boolean);
+  return [h("button",{...props,type:"button",onclick:()=>row.origin==="ledger"?edit(row):review(row)},label),explain,twins,...nested(row,review)].filter(Boolean);
 }
 
 const words=row=>[row.title,row.account,row.target,row.source,row.account_source,row.category,row.amount,row.currency,row.explanation,...spoken(row)]
