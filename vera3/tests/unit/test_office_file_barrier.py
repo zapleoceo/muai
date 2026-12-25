@@ -523,7 +523,7 @@ async def test_no_code_writes_a_holder_past_the_barrier() -> None:
                 takes[f"{path.stem}.{fn.name}"] = "enter" in calls and bool(checks & calls)
     assert takes == dict.fromkeys(
         ("task_lifecycle.claim", "task_queue.picker", "broker_pickup._take", "accept.office_accept",
-         "handoff.accept", "late_renewal.regain"), True)
+         "handoff.accept", "late_renewal.regain", "broker_run_store.take_over"), True)
     assert "task_queue.next_task" in enters  # it leases through the picker and has to lock before it reads the visit
 
 

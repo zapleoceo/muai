@@ -19,6 +19,7 @@ from vera_shared.db.models_office_broker_runs import OfficeBrokerPauseRow, Offic
 from vera_shared.db.models_office_offers import OfficeOfferRow
 from vera_shared.db.models_office_registry import OfficeExecutorRow
 from vera_shared.db.models_room import RoomTaskRow
+from vera_shared.office import file_barrier
 from vera_shared.office.batch_claims import BATCH, batch_id
 from vera_shared.office.dispatch.offers_repo import executor_gone
 from vera_shared.office.executors.broker_marks import CHECKED
@@ -127,6 +128,7 @@ def _active(row: Run, task: RoomTaskRow) -> ActiveRun:
 async def take_over(who: LeaseHolder, key: str, previous: str) -> ActiveRun | None:
     """Аренда и прогон переходят этому экземпляру; None — их уже забрал другой цикл."""
     async with get_session() as s:
+        await file_barrier.enter(s)
         ident = await resolve_instance(s, who.principal, who.instance)
         seen = await s.get(Run, key)
         if seen is None:
@@ -140,9 +142,11 @@ async def take_over(who: LeaseHolder, key: str, previous: str) -> ActiveRun | No
                 != (who.principal, previous, row.fencing)):
             return None
         live = task.lease_until is not None and task.lease_until > now
-        # срок вышел, но карточку никто не взял: обычные запреты новой аренды действуют
-        if not live and await check_new_lease(s, task, now, agent=who.principal, via="next",
-                                              broker_offer=True) is not None:
+        # срок вышел, но карточку никто не взял: обычные запреты новой аренды и занятые файлы действуют
+        if not live and (await check_new_lease(
+                s, task, now, agent=who.principal, via="next", broker_offer=True) is not None
+                or await file_barrier.refusal(s, task, file_barrier.Taker(
+                    who.principal, ident.instance_id), via="next") is not None):
             return None
         fence = task.fencing_token
         outcome = apply_claim(task, agent=who.principal, now=now, lease_seconds=LEASE_S,
