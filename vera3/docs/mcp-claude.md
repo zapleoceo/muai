@@ -168,6 +168,22 @@ DDL, GRANT, COPY, SELECT INTO, `FOR UPDATE/SHARE`, несколько опера
 функции `set_config`, `pg_read_file`, `lo_*`, `dblink`, `nextval`,
 advisory-локи, `query_to_xml` и родня (`SqlRejected`).
 
+### Отказы инструментов
+
+Клиент видит текст только у `ToolError`, прочее mcp 2.x прячет за «Error executing tool X». Поэтому все серверы MCP
+создаются как `GuardedServer` (`vera_mcp/tool_boundary.py`): он оборачивает каждую регистрацию в `guarded`, и новый
+инструмент обойти преобразование не может. Текст выбирает `answer_for`:
+
+| Что случилось | Что видит клиент |
+|---|---|
+| отказ из `REFUSALS` или `ROOM_REFUSALS` (`known_refusal`) | его код и текст, например `task_busy: held: …` |
+| `raise` в нашем коде (`raised_by_us`, пакеты из `OURS`) | код по классу и текст: `invalid_request` (`ValueError`), `not_found` (`LookupError`), `not_allowed` (`PermissionError`), `refused` (`RuntimeError`). Секреты маскируются, до 500 символов |
+| всё остальное: зависимость, база, дефект нашего кода, настройки | `internal_error` и номер. Полная ошибка с этим номером есть только в журнале сервиса |
+
+`ToolError` и `MCPError` проходят как есть. Сообщение в `raise` из пакетов `OURS` читает клиент: не вставляйте туда
+текст чужого исключения и личные данные. Сбой поиска поэтому называется общей фразой, а ответ сервиса остаётся в журнале.
+Неверные даты объясняет `moment` (`link_tools.py`).
+
 Отказ `sql_query` клиент видит коротким кодом (`vera_mcp.sql_errors`), а не как
 «Error executing tool sql_query»: mcp 2.x показывает текст только у `ToolError`.
 Текст исключения базы наружу не идёт — в нём имена объектов и куски запроса;

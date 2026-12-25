@@ -27,9 +27,9 @@ from vera_shared.links.read import entity_events, filtered_events
 from vera_shared.memory.find import find as memory_find
 from vera_shared.redact_view import redact_tree, redact_view
 from vera_shared.search_client import SearchUnavailable, search_brain
-from vera_shared.timeutil import parse_iso_naive, utc_naive_now
+from vera_shared.timeutil import utc_naive_now
 
-from vera_mcp.link_tools import LINK_TOOLS, IdList, Kind, Role, link_filter
+from vera_mcp.link_tools import LINK_TOOLS, IdList, Kind, Role, link_filter, moment
 from vera_mcp.sql_errors import explain_sql_error
 from vera_mcp.sql_guard import MAX_ROWS, run_readonly
 
@@ -37,6 +37,9 @@ MAX_EVENTS = 200
 MAX_EDGES = 300
 MAX_MEMBERS = 50
 DEFAULT_TEXT_CHARS = 8_000
+
+
+SEARCH_DOWN = "поиск по памяти временно недоступен, повтори позже"
 
 
 def _search_conf() -> tuple[str, str]:
@@ -59,7 +62,7 @@ async def search(
         data = await search_brain(url, secret, query, limit, retrieve_only=True,
                                   **({"filters": to_dict(flt)} if not flt.empty else {}))
     except SearchUnavailable as e:
-        raise RuntimeError(e.detail) from e
+        raise RuntimeError(SEARCH_DOWN) from e  # the detail is the raw answer of the service
     results = redact_tree(data.get("results") or [])
     owner = await owner_entity_id() if flt.with_owner and context and results else None
     around = await neighbours([r["event_id"] for r in results[:limit]], context, flt, owner)
@@ -80,7 +83,7 @@ async def find(
     try:
         data = await memory_find(url, secret, query, limit, mode)
     except SearchUnavailable as e:
-        raise RuntimeError(e.detail) from e
+        raise RuntimeError(SEARCH_DOWN) from e  # the detail is the raw answer of the service
     results = redact_tree(data.get("results") or [])
     return {"mode": data["mode"], "answer": redact_view(data.get("answer") or ""),
             "results": results[:limit], "count": min(len(results), limit),
@@ -194,8 +197,8 @@ async def timeline(
         raise ValueError("timeline владельца требует период: передайте start и/или end "
                          "(у владельца события — почти весь мозг)")
     now = utc_naive_now()
-    t_end = parse_iso_naive(end) if end else now
-    t_start = parse_iso_naive(start) if start else t_end - timedelta(days=30)
+    t_end = moment(end) or now
+    t_start = moment(start) or t_end - timedelta(days=30)
     events = await entity_events(entity_id, t_start, t_end, limit + 1,
                                  tuple(roles) if roles else ROLES) or []
     if not roles:   # события, до которых индекс ещё не дошёл, берёт прежний поиск по алиасу и имени
