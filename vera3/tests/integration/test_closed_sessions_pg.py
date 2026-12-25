@@ -1,4 +1,4 @@
-"""PostgreSQL: миграция 146. Накат, повтор, закрытие из двух пулов сразу, откат и снова накат."""
+"""PostgreSQL: миграция 147. Накат, повтор, закрытие из двух пулов сразу, откат и снова накат."""
 from __future__ import annotations
 
 import asyncio
@@ -13,8 +13,8 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from test_finance_tables_pg import _sql, _test_url
 from vera_shared.timeutil import utc_naive_now
 
-UP = "146_closed_sessions.sql"
-DOWN = "rollback/146_closed_sessions.down.sql"
+UP = "147_closed_sessions.sql"
+DOWN = "rollback/147_closed_sessions.down.sql"
 SID = "a" * 32
 
 
@@ -50,7 +50,7 @@ async def test_closed_sessions_table_from_the_migration(monkeypatch):
         assert await admin.fetchval("SELECT count(*) FROM closed_sessions") == 3
 
         await admin.execute("CREATE TABLE schema_migrations (version TEXT PRIMARY KEY)")
-        await admin.execute("INSERT INTO schema_migrations VALUES ('146_closed_sessions')")
+        await admin.execute("INSERT INTO schema_migrations VALUES ('147_closed_sessions')")
         await admin.execute(_sql(DOWN))
         assert await admin.fetchval("SELECT to_regclass('closed_sessions')") is None
         assert await admin.fetchval("SELECT count(*) FROM schema_migrations") == 0

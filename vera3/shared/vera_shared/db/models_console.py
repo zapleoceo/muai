@@ -59,7 +59,7 @@ class ConsoleRevokedSessionRow(Base):
 
 
 class ClosedSessionRow(Base):
-    """Закрытый вход Пульта или дашборда (миграция 146); строка `all` — время последнего «Выйти везде»."""
+    """Закрытый вход Пульта или дашборда (миграция 147); строка `all` — время последнего «Выйти везде»."""
     __tablename__ = "closed_sessions"
     __table_args__ = (Index("ix_closed_sessions_at", "closed_at"),)
 

@@ -17,7 +17,7 @@ KEEP = timedelta(days=31)  # дольше самого долгого входа
 async def find(key: str, console_sid: str = "") -> tuple[bool, datetime | None]:
     """(закрыт ли этот вход, время последнего «Выйти везде») одним запросом.
 
-    console_sid ищется и в прежней таблице 081: там выходы, записанные до миграции 146."""
+    console_sid ищется и в прежней таблице 081: там выходы, записанные до миграции 147."""
     query = select(ClosedSessionRow.session_sha256, ClosedSessionRow.closed_at).where(
         ClosedSessionRow.session_sha256.in_([key, ALL]))
     if console_sid:

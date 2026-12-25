@@ -10,7 +10,12 @@ from pydantic import BaseModel, Field
 from sqlalchemy.exc import SQLAlchemyError
 
 from dashboard import closed_sessions
-from dashboard.auth import COOKIE_NAME, LOGOUT_ALL_FAILED, is_owner_session, session_claims
+from dashboard.auth import (
+    COOKIE_NAME,
+    LOGOUT_ALL_FAILED,
+    is_owner_session,
+    session_claims,
+)
 from dashboard.console import direct_login, session, sso_repo
 from dashboard.console.pages import SECURITY_HEADERS, callback_page
 from dashboard.csrf import same_origin_or_403
