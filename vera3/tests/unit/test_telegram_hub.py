@@ -86,7 +86,7 @@ def payload(response):
     return result.get("structuredContent") or json.loads(result["content"][0]["text"])
 
 
-async def test_only_the_six_tools_and_only_for_duet_and_dot(monkeypatch, sqlite_db):
+async def test_only_the_seven_tools_and_only_for_duet_and_dot(monkeypatch, sqlite_db):
     async with apps(monkeypatch) as a:
         for name in ("dot", "claude-duet", "other"):
             await add_agent(name)

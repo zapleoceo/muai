@@ -19,6 +19,7 @@ KIND = "telegram_duet"
 READ_PER_MINUTE = 40
 SEND_PER_MINUTE = 5
 SENDING = ("prepare", "send", "send_direct")
+UNLIMITED = ("file",)  # the owner, 2026-12-25: no limits on files
 
 
 def direct_limits() -> tuple[int, int]:
@@ -90,10 +91,12 @@ def _used(since: timedelta, *where: object) -> object:
 
 
 async def _within_minute_quota(db: AsyncSession, operation: str) -> None:
+    if operation in UNLIMITED:
+        return
     # Each prepare pings the owner's phone, so it has the small quota.
     preparing = operation == "prepare"
     used = await db.scalar(_used(timedelta(minutes=1), McpAuditRow.tool == "prepare" if preparing
-                                 else McpAuditRow.tool.notin_(SENDING)))
+                                 else McpAuditRow.tool.notin_(SENDING + UNLIMITED)))
     if (used or 0) >= (SEND_PER_MINUTE if preparing else READ_PER_MINUTE):
         raise Denied(429, "rate_limited")
 
