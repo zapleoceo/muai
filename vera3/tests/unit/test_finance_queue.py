@@ -198,6 +198,9 @@ async def test_questions_and_proposals_are_counted_apart(sqlite_db, monkeypatch)
         found = await counts(c)
         kinds = [i["kind"] for i in (await c.get(URL + "/financier/questions")).json()["items"]]
         assert (found["questions"], found["proposals"]) == (kinds.count("question"), len(kinds) - kinds.count("question")) == (1, 2)
+        await sql(sqlite_db, "DROP TABLE financier_suggestions")
+        lost = await counts(c)  # журнала нет: числа вопросов неизвестны, остальное меню на месте
+        assert (lost["questions"], lost["proposals"], lost["review"]) == (None, None, found["review"])
 
 
 async def test_a_page_and_a_whole_month_agree(sqlite_db):

@@ -32,7 +32,7 @@ async def get_suggestions() -> dict:
 @router.get("/financier/questions")
 async def get_questions() -> dict:
     """Что Финансист спрашивает и предлагает: полный текст и каждая названная операция."""
-    return {**await open_questions.open_questions(), "available": True}
+    return await open_questions.open_questions()
 
 
 @router.post("/financier/suggestions/{suggestion_id}/reject", dependencies=[Depends(actions.require_same_origin)])

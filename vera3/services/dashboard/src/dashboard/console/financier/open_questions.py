@@ -1,10 +1,12 @@
 """Открытые вопросы и предложения Финансиста вместе с операциями, о которых они. Только чтение."""
 from __future__ import annotations
 
+import logging
 from datetime import datetime
 from decimal import Decimal
 from typing import Any
 
+from sqlalchemy.exc import SQLAlchemyError
 from vera_shared.finance import feed
 
 from dashboard.console.finance import scope
@@ -14,6 +16,7 @@ from dashboard.console.financier.question_text import Operation, question
 from dashboard.console.financier.text_groups import PREFIX
 from dashboard.console.studio_team import state as st
 
+log = logging.getLogger(__name__)
 LIMIT = 200
 ANSWERED = ("question", "explanation")  # на них отвечают объяснением операции, на остальные только отказом
 PARTLY_HIDDEN = "Предложение касается и операций вне личных счетов, поэтому его текст здесь не показан."
@@ -53,11 +56,16 @@ def _settled(item: Row) -> bool:
 
 
 async def open_questions() -> Row:
-    rows = await suggestions.open_list(LIMIT + 1)
+    """Журнал предложений не читается: `available=false`, остальной экран Финансов работает."""
+    try:
+        rows = await suggestions.open_list(LIMIT + 1)
+    except SQLAlchemyError:
+        log.exception("журнал предложений Финансиста не прочитан")
+        return {"items": [], "has_more": False, "available": False}
     shown = rows[:LIMIT]
     known = await feed.named(await scope.confirmed_refs(), {ident for row in shown for ident in named_in(row)})
     return {"items": [item for row in shown if not _settled(item := _view(row, known))],
-            "has_more": len(rows) > LIMIT}
+            "has_more": len(rows) > LIMIT, "available": True}
 
 
 async def _hidden(rows: list[Row]) -> dict[int, int]:
