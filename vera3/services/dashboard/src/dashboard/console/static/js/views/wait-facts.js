@@ -3,7 +3,7 @@
  * причина `attention_reason`, сроки. Переходов состояний здесь нет, дат, людей и зависимостей не дописываем. */
 import { when } from "../format.js";
 import { agentName, plain } from "../ui.js";
-import { gist, human, lead } from "./task-words.js";
+import { human, waitGist, waitLead } from "./task-words.js";
 
 const LIMIT = 160;
 /** Строки, которыми исполнитель сам называет главное в длинной причине. */
@@ -62,16 +62,16 @@ export function shortReason(text) {
   if (!text) return null;
   // Строка «Ждёт:» со служебным текстом не подменяется соседней фразой отчёта.
   if (MARKS.waits.test(text)) return statedWait(text);
-  const whole = gist(text);
+  const whole = waitGist(text);
   if (whole) return clip(whole);
   const first = text.split("\n").map((part) => part.trim()).find(Boolean);
-  return first && first !== text.trim() && gist(first) ? clip(first) : null;
+  return first && first !== text.trim() && waitGist(first) ? clip(first) : null;
 }
 
 /** Помеха после срока: короткий текст или первая понятная фраза. `full` есть, если показано не всё. */
 function obstacle(text) {
   if (!text) return {now: null, full: null};
-  const now = clip(gist(text) ?? lead(text) ?? SOME_OBSTACLE);
+  const now = clip(waitGist(text) ?? waitLead(text) ?? SOME_OBSTACLE);
   return {now, full: clip(text) === now ? null : text};
 }
 

@@ -270,10 +270,14 @@ async def test_coded_text_stays_off_the_face(served, chromium):
             }
           }
           out.plain = waitFacts({...base, attention_reason: 'Ждёт: доступ к БД (код 0a1b2c3)\\nРазблокирует: админ'});
+          // Номер PR это событие, а не код.
+          out.pr = waitFacts({...base, attention_reason: 'Ждёт: ревью PR #927'});
+          out.release = waitFacts({...base, attention_reason: 'Ждёт выпуска #948'});
+          out.blocked = waitFacts({...base, wait_elapsed: true, wait_obstacle: 'Не прошёл CI PR #948'});
           return out;
         }""", CODED)
         for name, facts in found.items():
-            if name == "plain":
+            if name in ("plain", "pr", "release", "blocked"):
                 continue
             key = name.split(",")[0]
             face = _face(facts)
@@ -281,6 +285,9 @@ async def test_coded_text_stays_off_the_face(served, chromium):
             # Одна метка при известном событии ничего не добавляет.
             assert (facts["full"] is None if name == "mark,bare,owner" else CODED[key] in facts["full"]), name
         assert (found["plain"]["waits"], found["plain"]["unblocks"]) == ("доступ к БД", "админ")
+        assert (found["pr"]["waits"], found["pr"]["review"]) == ("ревью PR #927", None)
+        assert (found["release"]["waits"], found["release"]["full"]) == ("Ждёт выпуска #948", None)
+        assert (found["blocked"]["now"], found["blocked"]["full"]) == ("Не прошёл CI PR #948", None)
         assert found["mark,bare"]["review"].startswith("Записана только служебная метка")
         assert errors == []
     finally:
@@ -310,6 +317,8 @@ async def test_board_shows_why_each_card_waits(served, chromium, width):
               attention_reason="Какой домен?", waits_for={"kind": "owner"}),
         _item("w-pause", state="paused", owner_signal="deferred", waiting_until=None,
               attention_reason="Подожди меня", waits_for={"kind": "owner"}),
+        _item("w-pr", attention_reason="Ждёт: ревью PR #927"),
+        _item("w-release", attention_reason="Ждёт выпуска #948"),
         *[_item(key, state="unassigned", wait_elapsed=True, waiting_until="2026-12-25T08:00:00",
                 attention_reason=reason, wait_obstacle=obstacle) for key, reason, obstacle in late],
     ]
@@ -351,6 +360,9 @@ async def test_board_shows_why_each_card_waits(served, chromium, width):
         await expect(block("w-owner").locator("[data-wait-by]")).to_contain_text("Ответ Дмитрия")
         await expect(block("w-pause")).to_have_attribute("data-wait", "pause")
         await expect(block("w-pause").locator("[data-wait-what]")).to_have_text("Ждёт: снятия паузы: Подожди меня")
+
+        await expect(block("w-pr").locator("[data-wait-what]")).to_have_text("Ждёт: ревью PR #927")
+        await expect(block("w-release").locator("[data-wait-what]")).to_have_text("Ждёт: Ждёт выпуска #948")
 
         # Помеха после срока стоит отдельной видимой строкой, служебного текста без раскрытия не видно.
         for key, _, obstacle in late:
