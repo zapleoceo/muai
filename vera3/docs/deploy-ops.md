@@ -515,7 +515,7 @@ Until 2026-08-28 cron ran a hand-installed copy at `/usr/local/bin/vera3-monitor
 that the deploy never touched — the versioned file was decorative and nothing
 said so. Do not reintroduce that copy. The script sources its sibling
 `vera3-monitor-notify.sh` (delivery and routing), deployed by the same rsync.
-Who receives which alert key, night hours and the Office fallback are described
+Who receives which alert key and the Office fallback are described
 in [monitor-notifications.md](monitor-notifications.md).
 
 Checks 12 dimensions:

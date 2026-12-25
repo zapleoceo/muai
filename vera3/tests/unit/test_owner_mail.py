@@ -40,6 +40,7 @@ DAY = datetime(2026, 12, 25, 5)  # noon for the owner
 NIGHT = datetime(2026, 12, 25, 16)  # 23:00 for the owner
 LATE_NIGHT = datetime(2026, 12, 25, 19)  # 02:00 for the owner
 MORNING = datetime(2026, 12, 26, 1)  # 08:00 for the owner
+DIGESTS = [Topic.CLOSURE, Topic.WAITING_CARDS, Topic.INCOMING_DIGEST]
 
 
 async def post(key, topic=Topic.ORDER_DONE, now=DAY, **extra):
@@ -58,11 +59,26 @@ def test_every_topic_has_an_outcome():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("now", [LATE_NIGHT, NIGHT])
-@pytest.mark.parametrize("topic", Topic)
-async def test_ready_mail_of_every_topic_goes_at_any_hour_once(sqlite_db, topic, now):
+@pytest.mark.parametrize("topic", [topic for topic in Topic if topic not in DIGESTS])
+async def test_personal_mail_of_every_topic_goes_at_any_hour_once(sqlite_db, topic, now):
     await post("k", topic, now)
     send = AsyncMock(return_value=1)
     assert await deliver_due(send, now) == 1 and await deliver_due(send, now) == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("topic", DIGESTS)
+async def test_refused_digest_is_repeated_only_in_its_hours(sqlite_db, topic):
+    before = datetime(2026, 12, 25, 14, 59)  # 21:59 for the owner
+    await post("digest", topic, before)
+    refuse = AsyncMock(side_effect=TelegramBadRequest(method=None, message="synthetic"))
+    await deliver_due(refuse, before)
+    await post("alarm", Topic.ALARM, NIGHT)
+    send = AsyncMock(side_effect=[1, 2])
+    for now in (before + timedelta(minutes=21), NIGHT, LATE_NIGHT, MORNING - timedelta(seconds=1)):
+        await deliver_due(send, now)
+    assert refuse.await_count == 1 and [call.args[1] for call in send.await_args_list] == ["alarm"]
+    assert await deliver_due(send, MORNING) == 1 and await deliver_due(send, MORNING) == 0
 
 
 @pytest.mark.parametrize("utc, open_", [

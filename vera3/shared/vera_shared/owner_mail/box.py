@@ -22,7 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
-from vera_shared.owner_mail.policy import OUTCOMES, Outcome, Topic
+from vera_shared.owner_mail.policy import OUTCOMES, Outcome, Topic, digest_time
 from vera_shared.voice_help.chat_echo import times_shown, visible_text
 from vera_shared.voice_help.delivery_claim import classify_send_error
 from vera_shared.voice_help.send_policy import (
@@ -78,12 +78,13 @@ async def posted(key: str) -> bool:
 
 
 async def claim(now: datetime) -> Mail | None:
-    """Отметить отправку до обращения к Telegram. Неотложное идёт первым."""
+    """Отметить отправку до обращения к Telegram. Неотложное идёт первым, сводка и её повтор только в свои часы."""
     body = Item.body
     topic, state = body["topic"].as_string(), body["state"].as_string()
     async with get_session() as db:
         item = await db.scalar(select(Item).where(
             Item.kind == KIND,
+            topic.not_in([each.value for each in Topic if OUTCOMES[each] is Outcome.DIGEST and not digest_time(now)]),
             or_(state == "pending",
                 and_(state == "rejected", body["retry_at"].as_string() <= now.isoformat())),
         ).order_by(case((topic.in_([each.value for each in Topic if OUTCOMES[each] is Outcome.FIRST]), 0), else_=1),
@@ -167,7 +168,7 @@ async def unsent(topic: Topic) -> dict[str, int]:
         rows = await db.execute(select(Item.id, body["attempts"].as_integer()).where(
             Item.kind == KIND, body["topic"].as_string() == topic.value,
             body["state"].as_string().in_(_WAITING)))
-        return dict(rows.tuples().all())
+        return {row[0]: row[1] for row in rows}
 
 
 async def drop(key: str, now: datetime, reason: str) -> None:
