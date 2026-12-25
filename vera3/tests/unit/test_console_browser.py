@@ -830,8 +830,11 @@ async def test_desktop_has_no_task_board_and_ignores_the_saved_area(served, chro
     assert not await page.locator("#launcher").get_by_text("Все задачи").count()
     assert not await page.locator("#launcher").get_by_role("group", name="Область").count()
     assert not [url for url in asked if url.endswith("/api/stuck")]
-    inbox = await summary.locator(".inbox-feed").bounding_box()
+    inbox = await page.locator("#launcher .inbox-feed").bounding_box()
     events = await page.locator("#launcher .now").bounding_box()
+    # Вопрос владельцу стоит выше всего остального на столе.
+    asks, office = [await page.locator(css).bounding_box() for css in ("#launcher .desk-actions", "#launcher .vo-office")]
+    assert asks["y"] + asks["height"] <= office["y"]
     if width > 850:
         assert abs(inbox["y"] - events["y"]) <= 1
         assert inbox["x"] >= events["x"] + events["width"]
@@ -900,7 +903,7 @@ async def test_answer_in_the_summary_clears_the_question(served, chromium):
     await summary.get_by_label("Ответ").fill("my.zapleo.com")
     await summary.get_by_role("button", name="Ответить").click()
     await summary.locator(".desk-actions").wait_for(state="detached")
-    assert await summary.locator(".inbox-feed").is_visible()
+    assert await page.locator("#launcher .inbox-feed").is_visible()
     assert problems == []
 
 

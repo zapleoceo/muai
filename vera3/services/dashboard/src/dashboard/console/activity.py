@@ -33,7 +33,7 @@ LABELS = {
     "done": "Задача выполнена",
     "cancelled": "Задача отменена",
     "lease_expired": "Истёк срок работы исполнителя",
-    "watchdog_action": "Вмешался диспетчер",
+    "watchdog_action": "Вмешался сторож",
     "waiting": "Ожидание",
     "metadata_updated": "Обновлена карточка",
     "recovered": "Задача восстановлена",

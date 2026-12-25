@@ -1,7 +1,7 @@
 import { executorPill } from "../executor.js";
 import { h } from "../kit.js";
 import { patchChildren } from "../patch.js";
-import { avatar, claimPortraits, sessionKey } from "../portraits.js";
+import { avatar, modelOf, ownFace } from "../portraits.js";
 import { ganttData } from "../store.js";
 import { actorName } from "../ui.js";
 import { clock, date, stamp } from "./gantt-time.js";
@@ -23,9 +23,8 @@ function worker(task) {
   if (!held.length) held.push(...task.marks.filter(mark => mark.agent).reverse());
   const names = [...new Set(held.map(actorName))];
   if (!names.length) return null;
-  const face = sessionKey(held[0]);
-  claimPortraits([face]);
-  return h("span", {class:"gantt-who", title:names.join("; ")}, executorPill({name:names[0]}, h("span", {"data-local":face}, avatar(face, names[0]))),
+  const face = ownFace(held[0].agent), model = modelOf(held[0]);
+  return h("span", {class:"gantt-who", title:names.join("; ")}, executorPill({name:names[0]}, h("span", {"data-local":[face, model].join(":")}, avatar(face, model))),
     names.length > 1 && h("small", {}, "и ещё " + (names.length - 1)));
 }
 

@@ -20,6 +20,7 @@ from vera_shared.redact_view import redact_view
 from dashboard.console.activity import LABELS
 from dashboard.console.areas import PERSONAL, area_of, load_rules
 from dashboard.console.employee_tasks import recent_choices
+from dashboard.console.station_signals import StationSignal, station_signals
 
 WINDOW = timedelta(hours=6)
 HANDOFF_WINDOW = timedelta(hours=1)
@@ -66,6 +67,8 @@ class AgentActivityView(BaseModel):
     #: все предложения и принятия за час: счётчику мало последних записей из items
     handoffs: list[AgentActivityItem]
     broker: list[BrokerActivity]
+    #: последний след участков без своей сессии
+    stations: dict[str, StationSignal] = {}
 
 
 def _actor(agent: str | None, session: str | None = None) -> AgentActivityActor | None:
@@ -180,7 +183,9 @@ async def agent_activity() -> AgentActivityView:
                            role=role_for_tool(agent))
             for key, at, agent, ok in receipts if since <= at <= until and agent in CATALOG
         ][:16]
+        stations = await station_signals(db, room, until)
     choices = await recent_choices(since.replace(tzinfo=UTC))
     broker.extend(BrokerActivity(**row) for row in choices)
     broker.sort(key=lambda call: call.at, reverse=True)
-    return AgentActivityView(generated_at=now, items=items, handoffs=handoffs, broker=broker)
+    return AgentActivityView(generated_at=now, items=items, handoffs=handoffs, broker=broker,
+                             stations=stations)

@@ -9,13 +9,11 @@ import { cardKey } from "./virtual-office-model.js";
 import { cardPath } from "./virtual-office-path.js";
 
 const SHOWN = 8, STEP = 20, REREAD = 15_000;
-const SERVICES = {dispatcher:"Диспетчер", "office-dispatcher":"Диспетчер", "office-qa":"ОТК", janitor:"Сторож", watchdog:"Сторож"};
-const actorLabel = agent => SERVICES[agent] ?? agentName(agent);
 
 /** Сервер отдаёт только канал и время. Текст и отправитель остаются в полной карточке. */
-async function incoming({room, id}, area) {
+async function incoming({room, id}) {
   try {
-    const {state, channel, at} = await api.taskOrigin(room, id, area);
+    const {state, channel, at} = await api.taskOrigin(room, id, "all");
     return state === "ready" ? {at, name:channel} : state === "none" ? null : undefined;
   } catch {
     return undefined;
@@ -28,11 +26,11 @@ function pathView(path) {
     path.source, path.missing.length ? "нет записей: " + path.missing.join(", ") : null].filter(Boolean).join(" · ");
   return h("div", {class:"vo-path"},
     h("ol", {"aria-label":"Путь карточки"}, ...path.steps.map(step => h("li", {"data-key":String(step.id), "data-tone":step.tone},
-      h("b", {}, step.word), h("small", {}, [when(step.at), step.name ?? (step.agent ? actorLabel(step.agent) : null)].filter(Boolean).join(" · "))))),
+      h("b", {}, step.word), h("small", {}, [when(step.at), step.name ?? (step.agent ? agentName(step.agent) : null)].filter(Boolean).join(" · "))))),
     gap ? h("p", {class:"vo-note"}, "Журнал карточки: " + gap) : null);
 }
 
-export function cardsPanel({area, close, openTask, changed}) {
+export function cardsPanel({close, openTask, changed}) {
   const title = h("h4", {tabIndex:-1, id:"vo-dept-title"});
   const search = h("input", {type:"search", class:"vo-search", placeholder:"Найти карточку", "aria-label":"Найти карточку",
     hidden:true, oninput:()=>{ limit = SHOWN; changed(); }});
@@ -47,7 +45,7 @@ export function cardsPanel({area, close, openTask, changed}) {
     readAt = Date.now();
     let next;
     try {
-      const [data, from] = await Promise.all([taskData(card.room, card.id), source ?? incoming(card, area())]);
+      const [data, from] = await Promise.all([taskData(card.room, card.id), source ?? incoming(card)]);
       if (opened !== key) return;
       source = from;
       next = {view:cardPath(data, from)};
@@ -102,7 +100,6 @@ export function cardsPanel({area, close, openTask, changed}) {
           h("div", {}, h("strong", {}, view.word), view.chart)) : null,
         view.facts ? h("dl", {class:"vo-facts", "data-key":"facts"},
           ...view.facts.flatMap(([name, value]) => [h("dt", {}, name), h("dd", {}, value)])) : null,
-        view.people?.length ? h("ul", {class:"vo-people", "data-key":"people", "aria-label":"Сессии отдела"}, ...view.people) : null,
         view.fact ? h("p", {"data-key":"fact"}, view.fact) : null,
         cards.length ? h("ul", {class:"vo-dept-leases", "data-key":"cards", "aria-label":"Карточки"},
           ...cards.slice(0, limit).map(row))
@@ -111,8 +108,8 @@ export function cardsPanel({area, close, openTask, changed}) {
         h("p", {class:"vo-note", "data-key":"source"}, view.source),
         view.passport ? h("button", {type:"button", class:"vo-open", "data-key":"passport:" + id, "data-vo-control":"passport",
           onclick:view.passport}, "Паспорт и настройки ↗") : null,
-        view.jump ? h("button", {type:"button", class:"vo-open", "data-key":"window:" + id, "data-vo-dept-window":id, disabled:!view.window,
-          onclick:view.jump}, view.window ? "Открыть окно ↗" : "Отдельного окна для этой области нет") : null,
+        view.jump ? h("button", {type:"button", class:"vo-open", "data-key":"window:" + id, "data-vo-dept-window":id,
+          onclick:view.jump}, "Открыть окно ↗") : null,
       ].filter(Boolean), true);
     },
   };

@@ -3,7 +3,13 @@
 from __future__ import annotations
 
 import pytest
-from test_console_browser import chromium, open_console, served, shot  # noqa: F401
+from test_console_browser import (  # noqa: F401
+    chromium,
+    open_console,
+    playwright,
+    served,
+    shot,
+)
 
 pytestmark = pytest.mark.asyncio
 DOCK = "() => [...document.querySelectorAll('#dock > button[data-id]')]" \
@@ -73,8 +79,14 @@ async def test_desktop_blocks_are_reordered_and_stay(served, chromium, sqlite_db
     assert not await page.evaluate(TOP, pair)
     # за текст блока он не тянется: текст выделяется
     empty = inbox.locator(".feed-empty")
-    await empty.scroll_into_view_if_needed()
-    box = await empty.bounding_box()
+    await empty.evaluate("el => el.scrollIntoView({block: 'center'})")
+    # Сцена и вопросы над блоком догружаются и сдвигают его: жать можно, когда место перестало меняться. По центру его не закрывает док.
+    await playwright.expect(page.locator(".vo-hall:not([aria-busy])")).to_have_count(1, timeout=15000)
+    box, before = await empty.bounding_box(), None
+    while box != before:
+        await page.wait_for_timeout(400)
+        await empty.evaluate("el => el.scrollIntoView({block: 'center'})")
+        box, before = await empty.bounding_box(), box
     await page.mouse.move(box["x"] + 20, box["y"] + box["height"] / 2)
     await page.mouse.down()
     await page.mouse.move(box["x"] + 200, box["y"] + box["height"] / 2, steps=6)

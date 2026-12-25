@@ -25,10 +25,11 @@ from vera_shared.room.attention import (
     NEEDS_OWNER,
     RECOVERY_HOLD,
 )
+from vera_shared.room.qa import KINDS as QA_KINDS
 from vera_shared.room.wait_link import awaited_cards
 
 from dashboard.console.areas import AreaRules, area_of
-from dashboard.console.contracts import BatchStage, WaitsFor
+from dashboard.console.contracts import BatchStage, ReviewPlace, WaitsFor
 from dashboard.tasks_service import TaskItem
 
 FINAL = (DONE, CANCELLED)
@@ -36,6 +37,9 @@ OWNER_NAMES = frozenset({"owner", "dima"})
 QUESTION_WINDOW = timedelta(days=7)
 QUESTION_LIMIT = 500
 _HELD, _WAITING, _OFFER = ("claimed", "handoff_accept"), "waiting", "handoff_offer"
+
+_REVIEW: dict[str, ReviewPlace] = {"qa_submitted": "check", "qa_running": "check", "qa_fallback": "check",
+                                  "qa_passed": "passed", "qa_deployed": "passed"}
 
 Key = tuple[str, str]
 Marks = dict[tuple[str, str, str], datetime]
@@ -47,6 +51,7 @@ class Waits:
     waits_for: dict[Key, WaitsFor] = field(default_factory=dict)
     held_since: dict[Key, datetime] = field(default_factory=dict)
     batch: dict[Key, BatchStage] = field(default_factory=dict)
+    review: dict[Key, ReviewPlace] = field(default_factory=dict)
 
 
 def asks_owner(item: TaskItem) -> bool:
@@ -102,6 +107,20 @@ async def _open_dependencies(s: AsyncSession, rows: list[RoomTaskRow]) -> dict[K
         .where(t.room.in_({r for r, _ in wanted}), t.task_id.in_({d for _, d in wanted}),
                t.status.notin_(FINAL)))
     return {_key(row): row for row in found if _key(row) in wanted}
+
+
+async def _reviews(s: AsyncSession, rows: list[RoomTaskRow]) -> dict[Key, ReviewPlace]:
+    """Место сданной работы по последней записи ОТК. Запись прошлой аренды к нынешней работе не относится."""
+    tokens = {_key(row): row.fencing_token for row in rows if row.lease_holder}
+    if not tokens:
+        return {}
+    e = RoomTaskEventRow
+    last = (select(func.max(e.id))
+            .where(e.room.in_({r for r, _ in tokens}), e.task_id.in_({t for _, t in tokens}), e.kind.in_(QA_KINDS))
+            .group_by(e.room, e.task_id))
+    found = await s.execute(select(e.room, e.task_id, e.kind, e.fencing_token).where(e.id.in_(last)))
+    return {(room, task_id): _REVIEW[kind] for room, task_id, kind, token in found
+            if kind in _REVIEW and tokens.get((room, task_id)) == token}
 
 
 async def _agent_questions(s: AsyncSession, rows: list[RoomTaskRow],
@@ -224,7 +243,7 @@ async def card_batch(row: RoomTaskRow, events: list[RoomTaskEventRow], now: date
 
 
 async def board_waits(items: list[TaskItem], now: datetime, rules: AreaRules) -> Waits:
-    """Ожидания и время взятия для открытых карточек: не больше четырёх запросов на весь набор,
+    """Ожидания и время взятия для открытых карточек: не больше пяти запросов на весь набор,
     ещё два, если среди карточек есть выданные вместе с другими."""
     opened = [item for item in items if item.row.status not in FINAL]
     if not opened:
@@ -234,6 +253,7 @@ async def board_waits(items: list[TaskItem], now: datetime, rules: AreaRules) ->
         marks, batched = await _marks(s, {_key(row) for row in rows})
         found = await _open_dependencies(s, rows)
         questions = await _agent_questions(s, rows, now)
+        review = await _reviews(s, rows)
         batch = await _stages(s, batched, now)
     waits: dict[Key, WaitsFor] = {}
     held: dict[Key, datetime] = {}
@@ -245,4 +265,4 @@ async def board_waits(items: list[TaskItem], now: datetime, rules: AreaRules) ->
         taken = [at for kind in _HELD if (at := marks.get((*key, kind))) is not None]
         if taken and _live(item.row, now):
             held[key] = max(taken)
-    return Waits(waits, held, batch)
+    return Waits(waits, held, batch, review)

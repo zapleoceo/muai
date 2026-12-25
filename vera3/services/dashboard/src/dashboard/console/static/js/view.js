@@ -38,7 +38,10 @@ function keepDrafts(root, page) {
       let list = page.querySelector(".asks");
       if (!list) {
         list = h("ul", { class: "bare asks" });
-        page.querySelector("header").after(list);
+        const header = page.querySelector("header");
+        // Вопросов больше нет, а черновик остался: ему нужен свой блок.
+        if (header) header.after(list);
+        else page.append(h("section", { class: "desk-actions", "data-key": "questions" }, list));
       }
       list.append(h("li", { "data-key": question.dataset.key, "data-draft": "" }));
     } else {

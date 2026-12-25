@@ -80,6 +80,35 @@ async def test_agent_activity_proves_direction_from_room_metadata(sqlite_db):
     assert not any(value in response.text for value in ("hidden-", "abcdefghijklmnop", "fake"))
 
 
+async def test_stations_without_a_session_report_their_last_real_trace(sqlite_db):
+    now = datetime.now(UTC).replace(tzinfo=None)
+
+    def request(message_id, minutes, sender, session, to="codex", status="request"):
+        return Message(room="main", task_id="A", message_id=message_id, from_agent=sender, from_session=session, to_agent=to,
+                       status=status, body="hidden-body", created_at=now - timedelta(minutes=minutes))
+
+    async with client(console_app()) as owner:
+        assert (await owner.get(URL)).json()["stations"] == {}
+        async with get_session() as db:
+            db.add_all([
+                Event(room="main", task_id="A", kind="watchdog_action", at=now - timedelta(minutes=9), data={"action": "escalate"}),
+                Event(room="main", task_id="A", kind="watchdog_action", at=now - timedelta(minutes=4), text="hidden-text",
+                      data={"action": "pm_requeue"}),
+                Event(room="main", task_id="A", kind="watchdog_action", at=now - timedelta(days=2), data={"action": "checkpoint"}),
+                Event(room="main", task_id="A", kind="qa_rejected", at=now - timedelta(hours=9), agent="office-qa"),
+                Event(room="main", task_id="A", kind="qa_passed", at=now - timedelta(days=8), agent="office-qa"),
+                request("old", 30, "claude", "first"), request("lead", 12, "claude", "lead"),
+                # Программа без сессии, ответ и письмо самому себе координацией не считаются.
+                request("program", 1, "watchdog", None), request("info", 2, "dot", "DOT", status="info"),
+                request("self", 3, "codex", "loop"),
+            ])
+        response = await owner.get(URL)
+    found = response.json()["stations"]
+    assert {key: (row["what"], row["agent"], row["session"]) for key, row in found.items()} == {
+        "watch": ("вернул карточку в очередь", None, None), "check": ("вернул на доработку", None, None), "pm": ("дал поручение", "claude", "lead")}
+    assert "hidden" not in response.text
+
+
 async def test_handoff_acceptance_uses_one_exact_prior_offer(sqlite_db):
     now = datetime.now(UTC).replace(tzinfo=None)
     older = now - timedelta(hours=7)
