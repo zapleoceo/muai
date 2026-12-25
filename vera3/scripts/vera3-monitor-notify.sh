@@ -129,6 +129,20 @@ flush_office_fallback() {
     fi
 }
 
+# Начало инцидента → REPLY. Файл бывает пуст или отсутствует (полный диск,
+# перенос отметки): тогда берётся отметка прошлой доставки или текущее время —
+# постоянного значения быть не должно, иначе Офис отбросит сообщение как дубль.
+incident_of() {   # файл состояния
+    local id=""
+    [ -s "$1.incident" ] && read -r id < "$1.incident"
+    if [ -z "$id" ]; then
+        [ -s "$1" ] && read -r id < "$1"
+        [ -n "$id" ] || id="${EPOCHREALTIME//[!0-9]/}"
+        echo "$id" > "$1.incident"
+    fi
+    REPLY="$id"
+}
+
 # ─── alert(key, message, [throttle_min], [min_streak]) ──────────────────────
 # Молчит пока провалов подряд меньше min_streak, и пока с прошлой доставки по
 # этому key не прошло throttle минут.
@@ -169,9 +183,9 @@ alert() {
         fi
     fi
     [ "$key" = migrations_drift ] && event=$(head -c 16 "$state_file.signature")
-    [ -f "$state_file.incident" ] || echo "${EPOCHREALTIME//[!0-9]/}" > "$state_file.incident"
-    read -r incident < "$state_file.incident"
+    incident_of "$state_file"; incident=$REPLY
     [ -f "$state_file" ] && read -r previous < "$state_file"
+    previous="${previous:-0}"
     # Отметки ставятся только после подтверждённой доставки.
     if ! deliver "$key" "$event" "$incident-$previous" "⚠️ Вера" "$msg"; then
         # Пропущенное напоминание об уже принятой тревоге — не повод звать владельца.
@@ -203,7 +217,7 @@ recover() {
     local key="$1"
     local msg="$2"
     local quiet="${3:-}"
-    local state_file="$STATE_DIR/$key" incident=0
+    local state_file="$STATE_DIR/$key"
     clear_streak "$key"       # проверка прошла — серия провалов прервана
     drop "$state_file.undelivered"
     [ -f "$state_file" ] || { clear_ok "$key"; drop "$state_file.incident" "$state_file.closed"; return; }
@@ -214,8 +228,8 @@ recover() {
         return
     fi
     if [ -z "$quiet" ]; then
-        [ -f "$state_file.incident" ] && read -r incident < "$state_file.incident"
-        post_office "$key" ok "$incident" "✅ Восстановление: $msg" ||
+        incident_of "$state_file"
+        post_office "$key" ok "$REPLY" "✅ Восстановление: $msg" ||
             { : > "$state_file.closed"; return; }
     fi
     drop "$state_file" "$state_file.incident" "$state_file.closed"; clear_ok "$key"

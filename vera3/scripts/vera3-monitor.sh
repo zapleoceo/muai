@@ -209,8 +209,14 @@ check_disk_pressure() {
         # Downgrade only after a stable drop. Never report recovery twice.
         bump_ok disk_critical
         if (( REPLY < OK_STREAK )); then return; fi
+        # Начало инцидента переезжает вместе с отметкой.
         mv "$critical" "$warn"
-        rm -f "$critical.full" "$critical.incident" "$critical.closed"
+        if [ -s "$critical.incident" ]; then
+            mv -f "$critical.incident" "$warn.incident"
+        else
+            rm -f "$warn.incident" "$critical.incident"
+        fi
+        rm -f "$critical.full" "$critical.closed" "$warn.closed"
         clear_streak disk_critical
         clear_ok disk_critical
         clear_ok disk_warn
@@ -262,29 +268,53 @@ check_schema_drift() {
 
 # ─── система лежит ──────────────────────────────────────────────────────────
 # Отдельные сбои разбирает Офис. Владельца зовём, когда база, шлюз или сайт не
-# отвечают дольше SYSTEM_DOWN_MIN минут, то есть само не поднялось. Отсчёт
-# сбрасывают только OK_STREAK удачных проходов подряд: мигающая авария — авария.
+# отвечали большую часть проходов за последние SYSTEM_DOWN_MIN минут, то есть
+# само не поднялось. Редкие одиночные сбои (меньшинство проходов) получает Офис.
+# Отсчёт и историю проходов сбрасывают только OK_STREAK удачных проходов подряд.
 SYSTEM_DOWN_MIN="${SYSTEM_DOWN_MIN:-30}"
 
+# Записать проход (1 — не отвечала) и забыть всё старше окна. Задаёт
+# down_passes и all_passes вызывающего.
+note_pass() {
+    local f="$STATE_DIR/system_down.passes" at bad kept=""
+    down_passes=0 all_passes=0
+    if [ -f "$f" ]; then
+        while read -r at bad; do
+            (( at > EPOCHSECONDS - SYSTEM_DOWN_MIN * 60 )) || continue
+            kept+="$at $bad"$'\n'
+            (( all_passes += 1, down_passes += bad ))
+        done < "$f"
+    fi
+    (( all_passes += 1, down_passes += $1 ))
+    printf '%s%s %s\n' "$kept" "$EPOCHSECONDS" "$1" > "$f"
+}
+
 check_system_down() {
-    local what="$1" f="$STATE_DIR/system_down.since" since now
+    local what="$1" f="$STATE_DIR/system_down.since" since="" down_passes all_passes
     if [ -z "$what" ]; then
         if [ -f "$f" ]; then
+            note_pass 0
             bump_ok system_down_since
             (( REPLY < OK_STREAK )) && return
-            drop "$f"; clear_ok system_down_since
+            drop "$f" "$STATE_DIR/system_down.passes"; clear_ok system_down_since
         fi
         local OK_STREAK=1   # спокойствие уже выждано отсчётом
         recover system_down "Система снова отвечает."
+        recover system_flapping "Одиночные сбои прекратились."
         return
     fi
-    now=$EPOCHSECONDS
-    [ -f "$f" ] || echo "$now" > "$f"
+    [ -s "$f" ] || echo "$EPOCHSECONDS" > "$f"
     read -r since < "$f"
+    since="${since:-$EPOCHSECONDS}"
+    note_pass 1
     clear_ok system_down_since
     clear_ok system_down
-    if (( now - since >= SYSTEM_DOWN_MIN * 60 )); then
-        alert system_down "Вера не работает уже $(( (now - since) / 60 )) мин и сама не поднялась: не отвечает ${what}." 720 1
+    (( EPOCHSECONDS - since >= SYSTEM_DOWN_MIN * 60 )) || return
+    # Меньше трёх проходов за окно (cron стоял) — судить о большинстве не по чему.
+    if (( all_passes >= 3 && down_passes * 2 > all_passes )); then
+        alert system_down "Вера не работает уже $(( (EPOCHSECONDS - since) / 60 )) мин и сама не поднялась: не отвечает ${what}." 720 1
+    elif (( down_passes >= 2 && down_passes * 2 <= all_passes )) && [ ! -f "$STATE_DIR/system_down" ]; then
+        alert system_flapping "Вера отвечает с перебоями: ${down_passes} неудачных проходов из ${all_passes}, сейчас не отвечает ${what}." 720 1
     fi
 }
 

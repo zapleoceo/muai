@@ -250,10 +250,21 @@ def test_night_wakes_the_owner_only_for_outage_and_full_disk(tmp_path, hour):
     assert morning.count(OWNER) == len(waiting) + 1
 
 
+def _outage(tmp_path: Path, passes: str, since_min: int = 31) -> None:
+    """Подставить прошлое: начало сбоев и проходы за окно (x — не отвечала, . — отвечала)."""
+    state = tmp_path / "state"
+    state.mkdir(exist_ok=True)
+    now = int(time.time())
+    (state / "system_down.since").write_bytes(f"{now - since_min * 60}\n".encode())
+    lines = [f"{now - (len(passes) - i) * 300 + 60} {int(mark == 'x')}\n"
+             for i, mark in enumerate(passes)]
+    (state / "system_down.passes").write_bytes("".join(lines).encode())
+
+
 def test_system_down_needs_to_last_without_recovering(tmp_path):
     assert _run(tmp_path, ["down", "down"]) == []
     since = tmp_path / "state" / "system_down.since"
-    since.write_bytes(f"{int(time.time()) - 31 * 60}\n".encode())
+    _outage(tmp_path, "xxxxx")
     assert _run(tmp_path, ["down", "down"]) == [OWNER]
     assert _run(tmp_path, ["up"] * 3) == [OK]
     assert not since.exists()
@@ -262,19 +273,15 @@ def test_system_down_needs_to_last_without_recovering(tmp_path):
 
 def test_blinking_outage_does_not_restart_the_countdown(tmp_path):
     since = tmp_path / "state" / "system_down.since"
-    _run(tmp_path, ["down"])
-    started = f"{int(time.time()) - 31 * 60}\n"
-    since.write_bytes(started.encode())
+    _outage(tmp_path, "xx.xx")
+    started = since.read_bytes()
     assert _run(tmp_path, ["up", "down", "up", "up"]) == [OWNER]
-    assert since.read_text(encoding="ascii") == started
+    assert since.read_bytes() == started
 
 
 def test_unaccepted_recovery_does_not_mute_the_next_outage(tmp_path):
-    since = tmp_path / "state" / "system_down.since"
-
     def outage() -> list[str]:
-        _run(tmp_path, ["down"])
-        since.write_bytes(f"{int(time.time()) - 31 * 60}\n".encode())
+        _outage(tmp_path, "xxxxx")
         return _run(tmp_path, ["down"])
 
     assert outage() == [OWNER]
@@ -304,3 +311,50 @@ def test_alert_that_stopped_being_raised_is_forgotten(tmp_path, vanished):
     assert not list((tmp_path / "state").glob("*.undelivered"))
     again = _run(tmp_path, ["fail", "fail", "flush"], office_rc=1, grace=0)
     assert again.count(OWNER) == 1  # запасной путь не заглох
+
+
+def test_rare_single_failures_go_to_the_office_not_the_owner(tmp_path):
+    _outage(tmp_path, "..x..", since_min=90)  # один сбой на три прохода, ночь
+    assert _run(tmp_path, ["down"], hour=3) == [ALERT]
+    assert "с перебоями: 2 неудачных проходов из 6" in _texts(tmp_path)[0]
+    assert _run(tmp_path, ["up", "up", "down"], hour=3) == []
+    assert _run(tmp_path, ["up"] * 3, hour=3) == [OK]
+    assert not (tmp_path / "state" / "system_down.passes").exists()
+
+
+def test_mostly_failing_system_reaches_the_owner(tmp_path):
+    _outage(tmp_path, "x.x.x")
+    assert _run(tmp_path, ["down"], hour=3) == [OWNER]
+
+
+def test_too_few_passes_are_not_a_majority(tmp_path):
+    _outage(tmp_path, "")
+    assert _run(tmp_path, ["down"]) == []
+    assert _run(tmp_path, ["down", "down"]) == [OWNER]
+
+
+def test_downgraded_disk_incident_keeps_its_start_in_the_message_id(tmp_path):
+    state = tmp_path / "state"
+    _run(tmp_path, ["disk-93-0"])
+    started = (state / "disk_critical.incident").read_bytes()
+    _run(tmp_path, ["disk-88-4"] * 3)
+    assert (state / "disk_warn.incident").read_bytes() == started
+    assert _run(tmp_path, ["disk-80-12"] * 6) == [OK]
+    assert _ids(tmp_path) == [f"monitor:disk_warn:ok:{started.decode().strip()}"]
+
+
+@pytest.mark.parametrize("left", [None, b""])
+def test_lost_incident_file_never_gives_a_constant_id(tmp_path, left):
+    """Полный диск оставляет пустой файл; downgrade старой отметки — никакого."""
+    state = tmp_path / "state"
+    state.mkdir()
+    (state / "disk_warn").write_bytes(b"1700000000\n")
+    if left is not None:
+        (state / "disk_warn.incident").write_bytes(left)
+    _run(tmp_path, ["disk-80-12"] * 6)
+    assert _ids(tmp_path) == ["monitor:disk_warn:ok:1700000000"]
+    (state / "selftest.incident").write_bytes(b"")
+    _run(tmp_path, ["fail", "fail"])
+    [first] = _ids(tmp_path)
+    assert first.split(":")[3].split("-")[0]
+    assert (state / "selftest.incident").read_bytes().strip()

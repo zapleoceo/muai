@@ -107,7 +107,9 @@ def test_healthy_stack_says_nothing(box: Box) -> None:
 def test_postgres_down(box: Box) -> None:
     box.flag("pg_down")
     box.seed("postgres_down.streak", 1)
-    box.seed("system_down.since", int(time.time()) - 31 * 60)
+    now = int(time.time())
+    box.seed("system_down.since", now - 31 * 60)
+    box.seed("system_down.passes", f"{now - 600} 1\n{now - 300} 1")
     box.seed("gmail_reauth", 1)  # открытый инцидент, который без базы не проверить
     sent = box.run()
     assert "office monitor:postgres_down:alert:" in sent
