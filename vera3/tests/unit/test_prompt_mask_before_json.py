@@ -56,8 +56,7 @@ WRAPS = {
     "backslash_close": "до\\{}\\после",
 }
 # Такое соседство не ловят сами правила маскирования, и на обычном тексте тоже. Здесь они не меняются.
-NOT_A_SECRET_FOR_THE_MASKS = {("password_suffix", "quotes"), ("password_suffix", "backslash_close"),
-                              ("url_key", "backslash_close")}
+NOT_A_SECRET_FOR_THE_MASKS = {("password_suffix", "quotes"), ("url_key", "backslash_close")}
 
 
 def _row(ident: int, text: str) -> EventRow:

@@ -5,15 +5,25 @@
 """
 from __future__ import annotations
 
+import json
+from collections.abc import Callable
 from typing import Any
 
-from vera_shared.redact_view import redact_view
+from vera_shared.redact_view import redact_tree, redact_view
 
 
 class MaskedText(str):
     """Text masked before JSON encoding. A second pass over the encoded text would eat its escapes."""
 
     __slots__ = ()
+
+
+def masked_json(value: object, *, sort_keys: bool = False,
+                default: Callable[[Any], Any] | None = None) -> MaskedText:
+    """Compact JSON for a model. Masks first: once encoded, a line break is the letters `\\n`
+    and the masks miss the secret after it."""
+    return MaskedText(json.dumps(redact_tree(value), ensure_ascii=False, separators=(",", ":"),
+                                 sort_keys=sort_keys, default=default))
 
 
 def _redact_text(text: str) -> str:
