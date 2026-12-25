@@ -11,6 +11,8 @@
 -- Накат: scripts/apply_migration.sh infra/migrations/144_office_notice_digest.sql, до или после кода.
 -- Откат: infra/migrations/rollback/144_office_notice_digest.down.sql.
 
+-- breaks-previous-ok: список состояний только расширяется, прошлый код пишет и читает прежние значения
+
 \set ON_ERROR_STOP on
 BEGIN;
 SET LOCAL lock_timeout = '5s';
