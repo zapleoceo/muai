@@ -8,6 +8,7 @@ from json import dumps
 
 import pytest
 import test_console_browser as browser
+from dashboard.console.pages import STATIC_VERSION
 from playwright.async_api import expect
 from test_virtual_office_browser import _open
 
@@ -431,7 +432,7 @@ async def test_unknown_is_never_shown_as_confirmed(served, chromium, fault):
             broken.clear()
             broken.update(sources)
             # сводка общая для экранов и несколько секунд отдаётся без запроса
-            await page.evaluate('import("/console/static/js/store.js").then(m => m.invalidate())')
+            await page.evaluate(f'import("/console/static/{STATIC_VERSION}/js/store.js").then(m => m.invalidate())')
             await office.locator("[data-vo-control=refresh]").click()
 
         await lead.click()

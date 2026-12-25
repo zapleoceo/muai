@@ -14,7 +14,7 @@ export function style(name) {
   if (sheets.has(name)) return sheets.get(name);
   const link = document.createElement("link");
   link.rel = "stylesheet";
-  link.href = "static/css/" + name + ".css";
+  link.href = new URL("../css/" + name + ".css", import.meta.url).href;
   const ready = new Promise((resolve, reject) => {
     link.onload = resolve;
     link.onerror = () => { sheets.delete(name); link.remove(); reject(new Error("Не удалось загрузить оформление")); };

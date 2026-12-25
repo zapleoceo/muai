@@ -201,7 +201,7 @@ def test_browser_chrome_colour_has_one_source():
 def test_tokens_load_before_any_other_stylesheet():
     root = Path(STATIC_DIR)
     for page in ("index.html", "login.html", "callback.html"):
-        link = r'rel="stylesheet" href="[^"]*?static/css/([\w-]+)\.css"'
+        link = r'rel="stylesheet" href="[^"]*?static/(?:\w+/)?css/([\w-]+)\.css"'
         sheets = re.findall(link, (root / page).read_text(encoding="utf-8"))
         assert sheets[:2] == ["tokens", "desk"], page
     # страница прямого входа подключает только desk.css и glass.css

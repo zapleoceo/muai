@@ -248,7 +248,12 @@ AIbroker (маршрут `/management/usage` со скоупом `usage:read`); 
 
 Все приватные ответы (`/console…`, `/console-sso`, `/api/tg_login`, включая отказы) идут с
 `Cache-Control: no-store` и `Referrer-Policy: no-referrer` — `PrivateNoStore`, `is_private`.
-Статика идёт с `no-cache`: после деплоя браузер перепроверяет файлы, а не держит старый JS.
+Страницы ссылаются на статику по адресу `static/<сборка>/…`, где сборка — отпечаток всех файлов каталога (`pages.STATIC_VERSION`,
+считается при запуске). Файлы этой сборки браузер хранит год (`immutable`) и не переспрашивает; изменился любой файл — меняются
+все адреса, а HTML (`static_page`) всегда приходит заново. Относительные `import` и `url()` наследуют сборку, адреса из скриптов
+берутся от `import.meta.url`. Прежний адрес без сборки и адрес другой сборки отдают нынешний файл с `no-cache` (`mount.BuildStatic`):
+вкладка, открытая до выкладки, продолжает работать. Модули стартового экрана перечисляет `modulepreload`, список собирает код
+(`start_modules`).
 
 Страницы `login_page` / `shell_page` отдаются с CSP `default-src 'self'`; текст задач
 рисуется только через `textContent` и проходит `redact_view` / `redact_tree`.
