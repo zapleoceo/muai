@@ -1,9 +1,13 @@
 """Проекции Веры и связи с карточкой без копирования входящего текста в Офис."""
 from __future__ import annotations
 
+import asyncio
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import datetime, timedelta
 
-from sqlalchemy import String, and_, cast, func, or_, select
+from sqlalchemy import String, and_, case, cast, func, or_, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import aliased
@@ -36,6 +40,10 @@ from dashboard.console.inbox.store import (
 from dashboard.console.project_filter import DisplayScope
 
 RECEIPT = "inbox_receipt"
+# Шире policy.STEP: база только отсеивает заведомо чужое, решает policy.work по самому значению.
+# re.I в Python считает ſ, İ и ı теми же буквами s и i, Postgres — нет.
+_MAYBE_STEP = "(?i)" + "it[ ._-]?step|sintegrum|sinhrm|sintos|sinos|sin-|step-".replace("s", "[sſ]").replace("i", "[iİı]")
+_REFS: ContextVar[dict | None] = ContextVar("inbox_open_refs", default=None)
 
 
 async def pending_ci(ident: int, body: Row) -> None:
@@ -58,7 +66,9 @@ async def events(*, since: datetime | None = None, before: tuple[datetime, int] 
                  ident: int | None = None, pending_only: bool = False, dispatch: bool = False,
                  unified_since: datetime | None = None, detail: bool = False, wa: str | None = None,
                  oldest: bool = False, project: str = "", ids: list[int] | None = None,
-                 specialists_only: bool = False, tg: str | None = None, scope: DisplayScope | None = None) -> list[Row]:
+                 specialists_only: bool = False, tg: str | None = None, scope: DisplayScope | None = None,
+                 text: bool = True) -> list[Row]:
+    """`text=False`: текст приходит только там, где в нём может быть IT STEP."""
     receipt = receipt_join()
     cols = [E.id, E.received_at, E.source, E.account, E.project, E.occurred_at.label("at"), E.nature,
             E.importance, E.metadata_.label("meta"), E.triage_status.label("status"),
@@ -66,6 +76,9 @@ async def events(*, since: datetime | None = None, before: tuple[datetime, int] 
     if detail and ident is not None:
         cols.extend([E.content_text.label("content"), E.transcript_text, E.source_event_id,
                      E.content_extra.label("extra")])
+    elif not text:
+        snippet = func.substr(E.content_text, 1, 4000)
+        cols.append(case((snippet.regexp_match(_MAYBE_STEP), snippet)).label("content"))
     else:
         cols.append(func.substr(E.content_text, 1, 4000).label("content"))
     stmt = select(*cols).select_from(E).outerjoin(receipt.target, receipt.on).where(E.triage_status != HIDDEN_STATUS, E.source.in_(sources))
@@ -164,13 +177,17 @@ async def details(ids: list[int], keys: list[str]) -> tuple[set[int], dict, dict
     return indexed, context, tasks
 
 
-async def direct_decisions() -> dict[str, str]:
+async def direct_decisions(since: datetime | None = None) -> dict[str, str]:
+    """`since` — создание самой старой карточки ленты: уточнение пишется только в уже открытую."""
+    query = select(Item.body).where(
+        Item.kind == "office_tg_update", Item.body["room"].as_string() == office_room())
+    if since is not None:
+        # body.at — utc isoformat, строки сравниваются в том же порядке, что и время.
+        query = query.where(Item.body["at"].as_string() >= since.isoformat())
     async with get_session() as s:
         rows = await s.execute(direct_receipts())
         decisions = {key: body["reason"] for key, body in rows}
-        updates = await s.scalars(select(Item.body).where(
-            Item.kind == "office_tg_update", Item.body["room"].as_string() == office_room()
-        ).order_by(Item.body["at"].as_string()))
+        updates = await s.scalars(query.order_by(Item.body["at"].as_string()))
         for update in updates:
             decisions[update["task_id"]] = update["reason"]
         return decisions
@@ -248,22 +265,46 @@ async def neighbours(rows: list[Row], days: int = 7) -> list[Row]:
         return [dict(r) for r in (await s.execute(stmt)).mappings()]
 
 
-async def obligation_refs(ids: list[int]) -> dict[int, set[str]]:
-    if not ids:
-        return {}
-    wanted = {str(n): n for n in ids}
+@contextmanager
+def shared_refs() -> Iterator[None]:
+    """Один разбор ссылок открытых карточек на весь запрос ленты: obligation_refs берёт его готовым."""
+    token = _REFS.set({"lock": asyncio.Lock()})
+    try:
+        yield
+    finally:
+        _REFS.reset(token)
+
+
+async def _scan_refs() -> dict[str, set[str]]:
+    """Номер события (строкой) → личные открытые карточки, которые на него ссылаются."""
+    index: dict[str, set[str]] = {}
     async with get_session() as s:
-        rows = await s.scalars(select(Task).where(Task.room == office_room(),
-            Task.status.in_(LIVE_STATUSES)))
+        rows = await s.scalars(select(Task).where(Task.room == office_room(), Task.status.in_(LIVE_STATUSES)))
         rules = load_rules()
-        found: dict[int, set[str]] = {}
         for task in rows:
             if not task.refs or area_of(task, rules) != "personal":
                 continue
             for ref in task.refs:
-                if isinstance(ref, dict) and ref.get("kind") == "event" and str(ref.get("ref")) in wanted:
-                    found.setdefault(wanted[str(ref["ref"])], set()).add(task.task_id)
-        return found
+                if isinstance(ref, dict) and ref.get("kind") == "event":
+                    index.setdefault(str(ref.get("ref")), set()).add(task.task_id)
+    return index
+
+
+async def _open_refs() -> dict[str, set[str]]:
+    cache = _REFS.get()
+    if cache is None:
+        return await _scan_refs()
+    async with cache["lock"]:
+        if "index" not in cache:
+            cache["index"] = await _scan_refs()
+    return cache["index"]
+
+
+async def obligation_refs(ids: list[int]) -> dict[int, set[str]]:
+    if not ids:
+        return {}
+    index = await _open_refs()
+    return {n: set(index[key]) for key, n in {str(n): n for n in ids}.items() if key in index}
 
 
 async def outstanding(keys: set[str] | None = None) -> dict[str, str]:

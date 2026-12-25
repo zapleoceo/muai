@@ -8,11 +8,10 @@ from __future__ import annotations
 import re
 from typing import Annotated, Any, Literal
 
-import httpx
 from fastapi import APIRouter, Depends, HTTPException, Path, Query
 from pydantic import BaseModel, ConfigDict, Field
 
-from dashboard.console import broker_management, session
+from dashboard.console import broker_api, session
 from dashboard.console.actions import require_same_origin
 
 router = APIRouter(prefix="/console/api/studio/broker", dependencies=[Depends(session.require_console)])
@@ -52,33 +51,24 @@ class _Save(BaseModel):
     note: str | None = Field(default=None, max_length=2000)
 
 
-async def _call(method: str, path: str, json: Any = None, params: dict | None = None,
+async def _call(name: str, method: str, path: str, body: Any = None, params: dict | None = None,
                 *, write: bool = False) -> Any:
-    try:
-        async with broker_management._client() as client:
-            reply = await client.request(method, "/management" + path, json=json, params=params,
-                                         timeout=httpx.Timeout(15, connect=3))
-    except httpx.HTTPError:
-        raise HTTPException(503, _UNAVAILABLE) from None
-    if reply.status_code == 422:
+    words = {**_ERRORS, 403: _EDIT_PENDING if write else _READ_PENDING}
+
+    def refuse(reply: broker_api.Reply) -> HTTPException:
+        if reply.status != 422:
+            return broker_api.refusal(reply, words, _UNAVAILABLE)
         if _needs_newer_broker(reply):
-            raise HTTPException(422, _OLD_BROKER)
+            return HTTPException(422, _OLD_BROKER)
         found = _problems(reply)
-        raise HTTPException(422, "Цепочка не прошла проверку: " + "; ".join(found) if found
-                            else "Проверьте поля цепочки.")
-    if reply.status_code == 403:
-        raise HTTPException(403, _EDIT_PENDING if write else _READ_PENDING)
-    if reply.status_code in _ERRORS:
-        raise HTTPException(reply.status_code, _ERRORS[reply.status_code])
-    if reply.status_code != 200:
-        raise HTTPException(503, _UNAVAILABLE)
-    try:
-        return reply.json()
-    except ValueError:
-        raise HTTPException(503, _UNAVAILABLE) from None
+        return HTTPException(422, "Цепочка не прошла проверку: " + "; ".join(found) if found
+                             else "Проверьте поля цепочки.")
+
+    return await broker_api.call("queues." + name, method, path, body, params=params,
+                                 unavailable=_UNAVAILABLE, timeout=15, shape=object, refuse=refuse)
 
 
-def _problems(reply: httpx.Response) -> list[str]:
+def _problems(reply: broker_api.Reply) -> list[str]:
     try:
         detail = reply.json().get("detail")
         return [str(p) for p in detail["problems"]] if isinstance(detail, dict) else []
@@ -86,7 +76,7 @@ def _problems(reply: httpx.Response) -> list[str]:
         return []
 
 
-def _needs_newer_broker(reply: httpx.Response) -> bool:
+def _needs_newer_broker(reply: broker_api.Reply) -> bool:
     """An older Broker requires the two fields an agent chain no longer sends."""
     try:
         detail = reply.json().get("detail")
@@ -100,21 +90,21 @@ async def queue_detail(name: str) -> Any:
     """Read one queue through the scoped Broker client."""
     if not re.fullmatch(_NAME_PATTERN, name):
         raise HTTPException(404, _ERRORS[404])
-    return await _call("GET", f"/queues/{name}")
+    return await _call("detail", "GET", f"/queues/{name}")
 
 
 @router.get("/queues")
 async def queues() -> Any:
-    return await _call("GET", "/queues")
+    return await _call("list", "GET", "/queues")
 
 
 @router.get("/queues/{name}/stats")
 async def queue_stats(name: Annotated[str, _NAME], hours: Annotated[int, Query(ge=1, le=168)] = 24) -> Any:
-    return await _call("GET", f"/queues/{name}/stats", params={"hours": hours})
+    return await _call("stats", "GET", f"/queues/{name}/stats", params={"hours": hours})
 
 
 @router.post("/queues/{name}/save", dependencies=[Depends(require_same_origin)])
 async def queue_save(name: Annotated[str, _NAME], body: _Save) -> Any:
     settings = body.model_dump(exclude_none=True)
     settings["expected_current"] = body.expected_current
-    return await _call("POST", f"/queues/{name}/save", json=settings, write=True)
+    return await _call("save", "POST", f"/queues/{name}/save", settings, write=True)

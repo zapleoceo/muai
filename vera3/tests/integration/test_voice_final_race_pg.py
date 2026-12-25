@@ -275,3 +275,43 @@ async def test_a_delivered_message_is_found_by_the_real_json_queries(pg_db):
         assert await seen_sent("vc-a", at.isoformat()) is None
         await shown(3, 8123456789)
         assert await seen_sent("vc-a", at.isoformat()) in (2, 3)
+
+
+async def _two_commands() -> None:
+    from vera_shared.db.engine import get_session
+    from vera_shared.db.models_voice import VoiceCommandRow
+
+    async with get_session() as s:
+        for n in (1, 2):
+            s.add(VoiceCommandRow(command_id=f"vc-claim{n}", spoken_at=datetime(2026, 1, 1), instruction="test",
+                                  created_at=datetime(2026, 1, 1, 0, n)))
+
+
+async def test_two_workers_never_claim_the_same_command(pg_db):
+    from vera_shared.voice_commands import claim_command
+
+    await _two_commands()
+    rows = await asyncio.gather(*(claim_command(skip=lambda _r: False) for _ in range(4)))
+    taken = [row for row in rows if row is not None]
+    assert len({row.command_id for row in taken}) == len(taken)
+    while (row := await claim_command()) is not None:  # занятую чужой блокировкой строку заберут позже
+        taken.append(row)
+    assert sorted(row.command_id for row in taken) == ["vc-claim1", "vc-claim2"]
+    assert {(row.status, row.attempts) for row in taken} == {("processing", 1)}
+
+
+async def test_worker_goes_past_a_command_held_by_another(pg_db):
+    from sqlalchemy import select
+    from vera_shared.db.engine import get_session
+    from vera_shared.db.models_voice import VoiceCommandRow
+    from vera_shared.voice_commands import claim_command
+
+    await _two_commands()
+    async with get_session() as other:
+        await other.execute(select(VoiceCommandRow).where(
+            VoiceCommandRow.command_id == "vc-claim1").with_for_update())
+        row = await asyncio.wait_for(claim_command(), 5)
+        assert row is not None and row.command_id == "vc-claim2"
+        assert await asyncio.wait_for(claim_command(), 5) is None
+    row = await claim_command()
+    assert row is not None and row.command_id == "vc-claim1"
