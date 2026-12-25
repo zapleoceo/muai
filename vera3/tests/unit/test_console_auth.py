@@ -75,7 +75,7 @@ async def test_telegram_login_returns_to_console_only_for_hex_state(sqlite_db, m
 
 async def test_callback_rejects_foreign_nonce_and_stale_code(sqlite_db, monkeypatch):
     app = console_app()
-    code = session.issue_code(session.state_of("mine"), "0" * 64)
+    code = session.issue_code(session.state_of("mine"), "0" * 64, 1)
     async with browser(app, **{session.NONCE_COOKIE: "other"}) as b:
         assert (await redeem(b, code)).status_code == 403
     async with browser(app) as b:
@@ -91,7 +91,7 @@ async def test_callback_rejects_foreign_nonce_and_stale_code(sqlite_db, monkeypa
 
 async def test_one_code_opens_at_most_one_session_even_in_parallel(sqlite_db):
     app = console_app()
-    code = session.issue_code(session.state_of("mine"), "0" * 64)
+    code = session.issue_code(session.state_of("mine"), "0" * 64, 1)
 
     async def attempt() -> httpx.Response:
         async with browser(app, **{session.NONCE_COOKIE: "mine"}) as b:
@@ -107,7 +107,7 @@ async def test_missing_redemption_table_refuses_login(sqlite_db):
     async with sqlite_db() as s:
         await s.execute(text("DROP TABLE console_sso_redemptions"))
     async with browser(console_app(), **{session.NONCE_COOKIE: "mine"}) as b:
-        reply = await redeem(b, session.issue_code(session.state_of("mine"), "0" * 64))
+        reply = await redeem(b, session.issue_code(session.state_of("mine"), "0" * 64, 1))
     assert reply.status_code == 503 and "set-cookie" not in reply.headers
 
 
@@ -117,7 +117,7 @@ async def test_missing_redemption_table_refuses_login(sqlite_db):
     "sso:x:{state}:1700000000", "sso:169510539:short:1700000000", "sso",
 ])
 async def test_signed_but_malformed_claims_are_refused_not_500(claims):
-    code = sign(claims.format(state=session.state_of("mine")) + ":" + "0" * 64)
+    code = sign(claims.format(state=session.state_of("mine")) + ":" + "0" * 64 + ":1")
     async with browser(console_app(), **{session.NONCE_COOKIE: "mine"}) as b:
         assert (await redeem(b, code)).status_code == 403
 

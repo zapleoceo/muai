@@ -28,7 +28,7 @@ MAX_TTL_S = 7 * 24 * 3600
 ROTATE_AFTER_S = 3600
 CLOCK_SKEW_S = 5
 _STATE = re.compile(r"[0-9a-f]{64}")
-_CODE = re.compile(r"sso:([0-9]{1,20}):([0-9a-f]{64}):([0-9]{10}):([0-9a-f]{64})")
+_CODE = re.compile(r"sso:([0-9]{1,20}):([0-9a-f]{64}):([0-9]{10}):([0-9a-f]{64}):([0-9]{1,10})")
 # sid — у каждого входа свой: по нему выход отзывает именно этот вход. Куки без sid (до 081)
 # не принимаются: после выката все старые входы завершаются, вход один раз заново.
 _SESSION = re.compile(r"console:([0-9]{1,20}):([0-9a-f]{32}):([0-9]{10}):([0-9]{10})")
@@ -50,20 +50,20 @@ def is_state(value: str) -> bool:
     return _STATE.fullmatch(value) is not None
 
 
-def issue_code(state: str, login: str) -> str:
-    """login — ключ входа дашборда, который выдал код: после его закрытия код не принимается."""
-    return sign(f"sso:{OWNER_ID}:{state}:{closed_sessions.login_time()}:{login}")
+def issue_code(state: str, key: str, login_at: int) -> str:
+    """key и login_at — вход дашборда, который выдал код: после его закрытия код не принимается."""
+    return sign(f"sso:{OWNER_ID}:{state}:{int(time.time())}:{key}:{login_at}")
 
 
 def code_login(code: str, nonce: str) -> tuple[str, int] | None:
-    """(ключ входа, выдавшего код, время кода) или None; закрытие проверяет `closed_sessions.open_now`."""
+    """(ключ и время входа, выдавшего код) или None; закрытие проверяет `closed_sessions.admit`."""
     claims = _CODE.fullmatch(read_signed(code) or "")
     if claims is None or claims[1] != str(OWNER_ID):
         return None
     age = time.time() - int(claims[3])
     if claims[2] != state_of(nonce) or not -CLOCK_SKEW_S <= age <= CODE_TTL_S:
         return None
-    return claims[4], int(claims[3])
+    return claims[4], int(claims[5])
 
 
 def set_session(response: Response, login_at: int | None = None, sid: str | None = None) -> None:

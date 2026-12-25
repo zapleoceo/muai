@@ -34,6 +34,7 @@ TTL = 60 * 60 * 24 * 30  # 30 days
 # Telegram widget auth_date — окно 5 минут (раньше было 24 часа).
 WIDGET_AUTH_TTL_S = 300
 LOGIN_USED = "Вход уже использован. Нажмите кнопку ещё раз, если не поможет, подождите до 5 минут."
+LOGIN_STALE = "Вход не подтверждён или устарел. Нажмите кнопку ещё раз, если не поможет, подождите до 5 минут."
 LOGIN_UNAVAILABLE = "Вход сейчас недоступен. Нажмите кнопку ещё раз через минуту."
 LOGOUT_NOT_SAVED = "В этом браузере вы вышли, но сервер не записал выход: база недоступна."
 LOGOUT_ALL_FAILED = "Не удалось закрыть входы: база недоступна. Все входы пока работают, повторите через минуту."
@@ -94,8 +95,8 @@ async def close_session(token: str | None) -> None:
         await closed_sessions.close(claims[0])
 
 
-def issue_session() -> tuple[str, int]:
-    return _sign(f"owner:{OWNER_ID}:{closed_sessions.unique_login_time()}"), TTL
+def issue_session(login_at: int | None = None) -> tuple[str, int]:
+    return _sign(f"owner:{OWNER_ID}:{login_at or closed_sessions.unique_login_time()}"), TTL
 
 
 def verify_telegram_auth(data: dict) -> int | None:

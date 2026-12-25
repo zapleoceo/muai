@@ -39,7 +39,7 @@ async def console_sso(state: str,
         resp.set_cookie(session.SSO_STATE_COOKIE, state, max_age=session.NONCE_TTL_S,
                         httponly=True, secure=True, samesite="lax", path="/")
         return resp
-    code = session.issue_code(state, owner[0])
+    code = session.issue_code(state, *owner)
     resp = RedirectResponse(f"{session.console_base_url()}/auth/callback#code={code}",
                             status_code=303)
     resp.delete_cookie(session.SSO_STATE_COOKIE, path="/")
@@ -79,16 +79,16 @@ async def console_callback(
         return JSONResponse({"error": "code rejected"}, status_code=403)
     try:
         first = await sso_repo.redeem(body.code)
-        still_open = await closed_sessions.open_now(*login)
+        login_at = await closed_sessions.admit(*login) if first else None
     except (SQLAlchemyError, OSError, session.SessionCheckUnavailable):
         log.exception("console sso redemption failed")
         return JSONResponse({"error": "login unavailable"}, status_code=503)
     if not first:
         return JSONResponse({"error": "code already used"}, status_code=403)
-    if not still_open:
+    if login_at is None:
         return JSONResponse({"error": "code rejected"}, status_code=403)
     resp = JSONResponse({"ok": True})
-    session.set_session(resp)
+    session.set_session(resp, login_at)
     resp.delete_cookie(session.NONCE_COOKIE, path="/")
     return resp
 

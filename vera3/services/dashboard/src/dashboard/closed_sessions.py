@@ -8,6 +8,8 @@ import asyncio
 import hashlib
 import logging
 import time
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 
 from sqlalchemy.exc import SQLAlchemyError
@@ -48,18 +50,25 @@ def login_time() -> int:
     return max(int(time.time()), _closed_before + 1)
 
 
-async def _ask(key: str, console_sid: str = "") -> None:
-    """Прочитать из базы закрытие этого входа и время «Выйти везде»."""
+def _remember(key: str, closed: bool, before: datetime | None) -> None:
     global _closed_before
-    try:
-        async with asyncio.timeout(CHECK_TIMEOUT_S):
-            closed, before = await repo.find(key, console_sid)
-    except (SQLAlchemyError, OSError) as error:
-        raise SessionCheckUnavailable(type(error).__name__) from error
     if before is not None:
-        _closed_before = max(_closed_before, int(before.replace(tzinfo=UTC).timestamp()))
+        _closed_before = max(_closed_before, _second(before))
     if closed:
         _closed.add(key)
+
+
+def _second(at: datetime) -> int:
+    return int(at.replace(tzinfo=UTC).timestamp())
+
+
+@asynccontextmanager
+async def _database() -> AsyncIterator[None]:
+    try:
+        async with asyncio.timeout(CHECK_TIMEOUT_S):
+            yield
+    except (SQLAlchemyError, OSError) as error:
+        raise SessionCheckUnavailable(type(error).__name__) from error
 
 
 async def refresh(key: str, login_at: int, console_sid: str = "") -> None:
@@ -70,7 +79,8 @@ async def refresh(key: str, login_at: int, console_sid: str = "") -> None:
     if checked is not None and time.monotonic() - checked < CACHE_S:
         return
     try:
-        await _ask(key, console_sid)
+        async with _database():
+            _remember(key, *await repo.find(key, console_sid))
     except SessionCheckUnavailable as error:
         if checked is None:
             raise
@@ -78,34 +88,33 @@ async def refresh(key: str, login_at: int, console_sid: str = "") -> None:
     _open[key] = time.monotonic()
 
 
-async def open_now(key: str, issued: int) -> bool:
-    """Перед выдачей нового входа: всегда вопрос к базе, без кэша; сбой — SessionCheckUnavailable.
+async def admit(key: str, login_at: int) -> int | None:
+    """Секунда нового входа или None, если выдавший его вход закрыт. Всегда вопрос к базе, без кэша.
 
-    key — вход, который выдал код; у подписи Telegram его нет (пустая строка), важно только время."""
-    await _ask(key)
-    return not is_closed(key, issued)
+    key и login_at — вход, который выдал код. У подписи Telegram его нет: пустой key и время подписи."""
+    def decide(closed: bool, before: datetime | None) -> int | None:
+        _remember(key, closed, before)
+        return None if is_closed(key, login_at) else unique_login_time()
+
+    async with _database():
+        return await repo.admit(key, decide)
 
 
 async def close(key: str, console_sid: str = "") -> None:
     """Закрыть один вход. В этом процессе он закрыт сразу, даже если запись не удалась."""
     _closed.add(key)
-    await _write(key, None, console_sid)
+    async with _database():
+        await repo.revoke(key, console_sid=console_sid)
 
 
 async def close_all(console_sid: str = "") -> None:
     """Закрыть все входы. Без записи в базу ничего не меняется: владелец повторит."""
-    global _closed_before
-    before = max(int(time.time()), _last_login)
-    await _write(repo.ALL, datetime.fromtimestamp(before, UTC).replace(tzinfo=None), console_sid)
-    _closed_before = max(_closed_before, before)
+    def boundary() -> datetime:
+        return datetime.fromtimestamp(max(int(time.time()), _last_login, _closed_before), UTC).replace(tzinfo=None)
 
-
-async def _write(key: str, at: datetime | None, console_sid: str) -> None:
-    try:
-        async with asyncio.timeout(CHECK_TIMEOUT_S):
-            await repo.revoke(key, at, console_sid)
-    except (SQLAlchemyError, OSError) as error:
-        raise SessionCheckUnavailable(type(error).__name__) from error
+    async with _database():
+        before = await repo.revoke(repo.ALL, boundary, console_sid)
+    _remember(repo.ALL, False, before)
 
 
 def forget() -> None:

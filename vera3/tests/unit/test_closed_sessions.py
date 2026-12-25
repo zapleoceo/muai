@@ -52,6 +52,7 @@ def fail_db(monkeypatch) -> None:
         raise OperationalError("SELECT 1", {}, Exception("down"))
     monkeypatch.setattr(closed_sessions_repo, "find", fail)
     monkeypatch.setattr(closed_sessions_repo, "revoke", fail)
+    monkeypatch.setattr(closed_sessions_repo, "admit", fail)
 
 
 def count_queries(monkeypatch) -> list[str]:
@@ -195,6 +196,35 @@ async def test_a_telegram_signature_from_before_logout_everywhere_is_refused(mon
         assert refused.status_code == 403 and "set-cookie" not in refused.headers
         fresh = await enter(c, door, signed(age=-2))
         assert fresh.status_code == 303 and f"{COOKIE[door]}=" in fresh.headers["set-cookie"]
+
+
+@both
+async def test_a_code_taken_while_everything_is_closing_is_refused(monkeypatch, door):
+    """Граница выбрана, запись идёт, секунда сменилась: код выдан ещё открытым входом, но он уже закрывается."""
+    cookie, real, late = token(door), closed_sessions_repo.revoke, []
+
+    async def slow(key, at=utc_naive_now, console_sid=""):
+        boundary = at()
+        now = time.time()
+        with monkeypatch.context() as clock:
+            clock.setattr(time, "time", lambda: now + 2)
+            late.append(await handoff(door, cookie))
+        return await real(key, lambda: boundary, console_sid)
+    monkeypatch.setattr(closed_sessions_repo, "revoke", slow)
+    await closed_sessions.close_all()
+    assert await exchange(late[0]) == (403, False)
+
+
+@both
+async def test_an_old_telegram_signature_says_how_long_to_wait(monkeypatch, door):
+    monkeypatch.setenv("CONSOLE_LOGIN_HOSTS", "testserver")
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="https://testserver",
+                                 cookies={direct_login.TG_NONCE_COOKIE: NONCE}, headers={"accept": "text/html"}) as c:
+        reply = await enter(c, door, signed(age=auth.WIDGET_AUTH_TTL_S + 60))
+        assert reply.status_code == 403 and "подождите до 5 минут" in reply.text
+        await closed_sessions.close_all()
+        reply = await enter(c, door, signed(age=1))
+        assert reply.status_code == 403 and "подождите до 5 минут" in reply.text
 
 
 @pytest.mark.parametrize("path", [OUT[CONSOLE], OUT_ALL[CONSOLE]])

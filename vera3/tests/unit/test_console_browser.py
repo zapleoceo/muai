@@ -1150,7 +1150,7 @@ async def test_sign_in_pages_load_their_styles(served, chromium):
 
 
 async def test_sign_in_code_from_the_fragment_opens_the_console_once(served, chromium):
-    code = session.issue_code(session.state_of("nonce-1"), "0" * 64)
+    code = session.issue_code(session.state_of("nonce-1"), "0" * 64, 1)
     requested: list[str] = []
     context = await chromium.new_context(viewport={"width": 375, "height": 740},
                                          reduced_motion="reduce")

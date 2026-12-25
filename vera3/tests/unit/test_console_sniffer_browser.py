@@ -113,7 +113,7 @@ async def test_sniffer_login_stores_only_valid_bookmarks(served, chromium):
         await page.evaluate("document.querySelector('a[href=login]').addEventListener('click', e => e.preventDefault())")
         await page.get_by_text("Войти через Telegram").click()
         await context.add_cookies([{"name": session.NONCE_COOKIE, "value": "sniffer-test", "url": served}])
-        code = session.issue_code(session.state_of("sniffer-test"), "0" * 64)
+        code = session.issue_code(session.state_of("sniffer-test"), "0" * 64, 1)
         await page.route(re.compile(r"/console/api/sniffer/chain$"), lambda route: route.fulfill(json={"status": "missing"}))
         await page.route(re.compile(r"/console/api/sniffer/requests/41$"), lambda route: route.fulfill(
             json={"item": {"row": ROW, "user": USER, "calls": [], "dialog": []}},

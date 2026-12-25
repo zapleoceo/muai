@@ -10,6 +10,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from dashboard import closed_sessions
 from dashboard.auth import (
     COOKIE_NAME,
+    LOGIN_STALE,
     LOGIN_UNAVAILABLE,
     LOGIN_USED,
     LOGOUT_ALL_FAILED,
@@ -38,8 +39,8 @@ router = APIRouter()
 log = logging.getLogger(__name__)
 
 
-def _set_session_cookie(resp: Response) -> None:
-    cookie, ttl = issue_session()
+def _set_session_cookie(resp: Response, login_at: int) -> None:
+    cookie, ttl = issue_session(login_at)
     resp.set_cookie(
         COOKIE_NAME, cookie,
         max_age=ttl, httponly=True, secure=True, samesite="lax", path="/",
@@ -64,19 +65,19 @@ async def login_page(request: Request):
 
 
 def _login_error(message: str) -> str:
-    page = _LOGIN_REFUSED if message in (LOGIN_USED, LOGIN_UNAVAILABLE) else _AUTH_ERROR
+    page = _LOGIN_REFUSED if message in (LOGIN_STALE, LOGIN_USED, LOGIN_UNAVAILABLE) else _AUTH_ERROR
     return page.replace("__MSG__", message)
 
 
-async def _code_refusal(code: str) -> tuple[str, int] | None:
-    """Почему код моста не принят (текст и код ответа) или None; принятый код гасится."""
+async def _login_by_code(code: str) -> int | tuple[str, int]:
+    """Секунда нового входа или отказ (текст и код ответа); принятый код моста гасится."""
     login = direct_login.dashboard_code_login(code)
     if login is None:
         return "Код входа не принят", 403
     try:
         if not await sso_repo.redeem(code):
             return LOGIN_USED, 403
-        return None if await closed_sessions.open_now(*login) else ("Код входа не принят", 403)
+        return await closed_sessions.admit(*login) or ("Код входа не принят", 403)
     except (SQLAlchemyError, OSError, closed_sessions.SessionCheckUnavailable):
         log.exception("dashboard code redemption failed")
         return LOGIN_UNAVAILABLE, 503
@@ -86,46 +87,44 @@ async def _code_refusal(code: str) -> tuple[str, int] | None:
 async def dashboard_sso(request: Request, code: str, next: str = "/"):
     """Приём кода моста из пульта: один раз, минута; открывает сессию дашборда."""
     private = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"}
-    refusal = await _code_refusal(code)
-    if refusal and not is_owner_session(request.cookies.get(COOKIE_NAME)):
-        message, status = refusal
+    login = await _login_by_code(code)
+    if not isinstance(login, int) and not is_owner_session(request.cookies.get(COOKIE_NAME)):
+        message, status = login
         return HTMLResponse(_login_error(message), status_code=status, headers=private)
     resp = RedirectResponse(direct_login.safe_next(next), status_code=303, headers=private)
-    if refusal is None:
-        _set_session_cookie(resp)
+    if isinstance(login, int):
+        _set_session_cookie(resp, login)
     return resp
 
 
-async def _login_refusal(data: dict[str, str]) -> tuple[str, int] | None:
-    """Почему вход не принят (текст и код ответа) или None; принятая подпись гасится."""
+async def _login_by_telegram(data: dict[str, str]) -> int | tuple[str, int]:
+    """Секунда нового входа или отказ (текст и код ответа); принятая подпись гасится."""
     user_id = verify_telegram_auth(data)
     if user_id is None:
-        return "Невалидная подпись Telegram", 403
+        return LOGIN_STALE, 403
     if user_id != OWNER_ID:
         return f"Доступ запрещён для user_id {user_id}", 403
     try:
-        first = await sso_repo.redeem_signature(data["hash"])
-        fresh = await closed_sessions.open_now("", int(data["auth_date"]))
+        if not await sso_repo.redeem_signature(data["hash"]):
+            return LOGIN_USED, 403
+        return await closed_sessions.admit("", int(data["auth_date"])) or (LOGIN_STALE, 403)
     except (SQLAlchemyError, OSError, closed_sessions.SessionCheckUnavailable):
         log.exception("telegram login redemption failed")
         return LOGIN_UNAVAILABLE, 503
-    if not first:
-        return LOGIN_USED, 403
-    return None if fresh else ("Вход устарел, войдите ещё раз", 403)
 
 
 @router.get("/api/tg_login")
 async def tg_login(request: Request):
-    refusal = await _login_refusal(dict(request.query_params))
+    login = await _login_by_telegram(dict(request.query_params))
     # обновление страницы после входа: работает уже выданная сессия, новая не выдаётся
-    if refusal and not is_owner_session(request.cookies.get(COOKIE_NAME)):
-        message, status = refusal
+    if not isinstance(login, int) and not is_owner_session(request.cookies.get(COOKIE_NAME)):
+        message, status = login
         return HTMLResponse(
             _login_error(message), status_code=status,
         )
     resp = RedirectResponse(url=_after_login(request), status_code=303)
-    if refusal is None:
-        _set_session_cookie(resp)
+    if isinstance(login, int):
+        _set_session_cookie(resp, login)
     return resp
 
 
