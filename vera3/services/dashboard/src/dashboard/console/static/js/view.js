@@ -57,20 +57,25 @@ function keepDrafts(root, page) {
 const unanswered = new Map();
 const typed = (block) => [...block.querySelectorAll("input, textarea, select")].map((field) => field.value).join("\0");
 
-/** Ответа на запись нет. Как только свежие данные покажут, что она прошла (`done`), форма рисуется
- * заново без отправленного черновика; до того остаётся с текстом и кнопками. */
-export function awaitOutcome(block, done) {
-  unanswered.set(block, { sent: typed(block), done });
+/** Ответа на запись нет. Как только свежие данные покажут, что она прошла (`done` из outcome.js дал true),
+ * форма рисуется заново без отправленного черновика; до того остаётся с текстом. `about` — о чём запись, для `awaited`. */
+export function awaitOutcome(block, done, about) {
+  unanswered.set(block, { sent: typed(block), done, about });
 }
+
+/** Записи этого экрана, исход которых ещё неизвестен. */
+export const awaited = (root) => [...unanswered].filter(([block]) => root.contains(block)).map(([, { about }]) => about);
 
 function dropSent(root, data) {
   let dropped = false;
   for (const [block, { sent, done }] of unanswered) {
     if (!block.isConnected) unanswered.delete(block);
-    else if (root.contains(block) && done(data)) {
+    else if (root.contains(block)) {
+      const outcome = done(data);
+      if (outcome === undefined) continue;
       unanswered.delete(block);
-      // Текст, набранный уже после отправки, остаётся.
-      if (typed(block) !== sent) continue;
+      // Запись не прошла или текст набран уже после отправки: он остаётся.
+      if (!outcome || typed(block) !== sent) continue;
       block.remove();
       dropped = true;
     }
@@ -156,7 +161,7 @@ export function liveView(root, load, draw) {
 }
 
 /** Действие с причиной: подписанное поле, кнопка и ошибка сервера рядом с ними.
- * `lost(форма)` вызывается, когда прошла ли запись, неизвестно.
+ * `lost(форма, текст)` вызывается, когда прошла ли запись, неизвестно.
  * Подпись над полем видна всегда: пустое поле без неё принимали за кнопку. */
 export function reasonForm(label, placeholder, submit, { danger = false, caption = null, hint = "", lost } = {}) {
   const input = h("input", { placeholder: hint || placeholder, required: true, maxLength: 2000, "aria-label": placeholder });
@@ -169,11 +174,13 @@ export function reasonForm(label, placeholder, submit, { danger = false, caption
     if (input.readOnly || button.disabled) return;
     button.disabled = true;
     error.textContent = "";
+    const text = input.value.trim();
     try {
-      await submit(input.value.trim());
+      await submit(text);
     } catch (failure) {
-      error.textContent = failure.message;
-      if (failure.unknown) lost?.(form);
+      // Пока ждали, форму мог закрыть keepDrafts: его «Данные изменились» не затираем.
+      if (!failure.unknown || !input.readOnly) error.textContent = failure.message;
+      if (failure.unknown) lost?.(form, text);
     } finally {
       button.disabled = input.readOnly;
     }

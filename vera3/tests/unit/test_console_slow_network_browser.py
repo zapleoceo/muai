@@ -8,8 +8,12 @@ import re
 import pytest
 import test_console_browser as browser
 from playwright.async_api import Error, expect
+from sqlalchemy import update
 from test_console_browser import no_sideways_scroll, open_console, view, window
 from test_console_task_actions_browser import open_card
+from vera_shared.db.engine import get_session
+from vera_shared.db.models_room import RoomTaskRow
+from vera_shared.room import questions
 from vera_shared.room.owner_actions import pause_by_owner
 
 served = browser.served
@@ -188,6 +192,136 @@ async def test_answer_not_done_keeps_the_text(served, chromium, width):
     await expect(ask.get_by_text(UNKNOWN)).to_be_visible()
     await expect(ask.get_by_label("Ответ", exact=True)).to_have_value("Да, берём")
     await expect(ask.get_by_role("button", name="Ответить")).to_be_enabled()
+
+
+async def reread(page) -> None:
+    """Живое обновление: другая запись изменила задачу."""
+    await page.evaluate(f"async () => {{ const {{store, invalidate}} = await {STORE}; invalidate(); await store.topic('tasks', String(Math.random())); }}")
+
+
+async def answer_from_elsewhere() -> None:
+    asked = [q for q in await questions.questions_of("main", "T-held") if q["status"] == "open"]
+    await questions.answer(room="main", task_id="T-held", qid=asked[0]["qid"], text="Нет, не берём")
+
+
+async def draft_kept(block, label: str, text: str) -> None:
+    field = block.get_by_label(label, exact=True)
+    await expect(block.get_by_text(LOCKED)).to_be_visible()
+    await expect(field).to_have_value(text)
+    await expect(field).not_to_be_editable()
+    await expect(block.get_by_text(UNKNOWN)).to_have_count(0)
+
+
+@pytest.mark.parametrize("place", ["card", "summary"])
+async def test_answer_not_done_and_closed_by_another_keeps_the_text(served, chromium, width, place):
+    if place == "card":
+        page, _, screen, _ = await open_card(chromium, served, "T-held")
+        await page.set_viewport_size({"width": width, "height": browser.WIDTHS[width]})
+    else:
+        page, _ = await open_console(chromium, served, width)
+        screen = view(page, "summary")
+    await page.route("**/answer", lambda route: route.abort())
+    ask = screen.locator(".ask")
+    await ask.get_by_label("Ответ", exact=True).fill("Да, берём")
+    await ask.get_by_role("button", name="Ответить").click()
+    await expect(ask.get_by_text(UNKNOWN)).to_be_visible()
+    await answer_from_elsewhere()
+    await reread(page)
+    await draft_kept(ask, "Ответ", "Да, берём")
+    await expect(ask.get_by_role("button", name="Ответить")).to_be_disabled()
+    assert await no_sideways_scroll(page)
+
+
+async def test_summary_stops_reading_the_closed_question(served, chromium, width):
+    page, _ = await open_console(chromium, served, width)
+    ask = view(page, "summary").locator(".ask")
+    await page.route("**/answer", lambda route: route.abort())
+    await ask.get_by_label("Ответ", exact=True).fill("Да, берём")
+    await page.clock.install()
+    await ask.get_by_role("button", name="Ответить").click()
+    await expect(ask.get_by_text(UNKNOWN)).to_be_visible()
+    await answer_from_elsewhere()
+    await reread(page)
+    await draft_kept(ask, "Ответ", "Да, берём")
+    await page.clock.run_for(121000)  # позже сервер ответ уже не запишет
+    await reread(page)
+    await page.wait_for_load_state("networkidle")
+    read: list[str] = []
+    page.on("request", lambda request: read.append(request.url))
+    async with page.expect_response(BOARD):
+        await reread(page)
+    await page.wait_for_load_state("networkidle")
+    assert [url for url in read if "/api/tasks/main/T-held" in url] == []
+    await draft_kept(ask, "Ответ", "Да, берём")
+
+
+@pytest.mark.parametrize("done", [True, False])
+async def test_question_close_without_answer(served, chromium, width, done):
+    async with get_session() as s:  # снять вопрос можно, когда исполнителя нет
+        await s.execute(update(RoomTaskRow).where(RoomTaskRow.task_id == "T-held").values(lease_holder=None, lease_until=None))
+    page, _, card, _ = await open_card(chromium, served, "T-held")
+    await page.set_viewport_size({"width": width, "height": browser.WIDTHS[width]})
+
+    async def lost(route) -> None:
+        if done:
+            await route.fetch()
+        await route.abort()
+
+    await page.route("**/close-question", lost)
+    ask = card.locator(".ask")
+    await ask.get_by_text("Вопрос больше не актуален", exact=True).click()
+    await ask.get_by_label("Причина", exact=True).fill("Уже решили сами")
+    await ask.get_by_role("button", name="Снять вопрос").click()
+    if done:
+        await expect(ask).to_have_count(0)
+        await expect(card.locator(".story-text").filter(has_text="Уже решили сами")).to_be_visible()
+        return
+    await expect(ask.get_by_text(UNKNOWN)).to_be_visible()
+    await answer_from_elsewhere()
+    await reread(page)
+    await draft_kept(ask, "Причина", "Уже решили сами")
+
+
+@pytest.mark.parametrize("done", [True, False])
+async def test_snooze_without_answer_and_another_change(served, chromium, width, done):
+    page, card, _ = await task_card(chromium, served, width)
+
+    async def lost(route) -> None:
+        if done:
+            await route.fetch()
+        await route.abort()
+
+    await page.route("**/actions/snooze", lost)
+    await card.get_by_label(REASON).fill("ждём поставщика")
+    await card.locator("[data-action='snooze']").click()
+    if done:
+        await expect(card.get_by_role("status").filter(has_text="Задача отложена")).to_be_visible()
+        await expect(card.get_by_label(REASON)).to_have_value("")
+        await expect(card.get_by_text(UNKNOWN)).to_have_count(0)
+        return
+    await expect(card.get_by_text(UNKNOWN)).to_be_visible()
+    await pause_by_owner(room="main", task_id="T-held", reason="другое устройство")
+    await reread(page)
+    await draft_kept(card, REASON, "ждём поставщика")
+    await expect(card.get_by_role("status").filter(has_text="Задача отложена")).to_have_count(0)
+
+
+async def test_change_before_the_deadline_keeps_its_message(served, chromium, width):
+    page, _, card, _ = await open_card(chromium, served, "T-held")
+    await page.set_viewport_size({"width": width, "height": browser.WIDTHS[width]})
+    await page.clock.install()
+    held = Held()
+    await page.route("**/answer", held)
+    ask = card.locator(".ask")
+    await ask.get_by_label("Ответ", exact=True).fill("Да, берём")
+    async with page.expect_request("**/answer"):
+        await ask.get_by_role("button", name="Ответить").click()
+    await answer_from_elsewhere()
+    await reread(page)
+    await draft_kept(ask, "Ответ", "Да, берём")
+    await page.clock.run_for(31000)
+    await page.wait_for_load_state("networkidle")
+    await draft_kept(ask, "Ответ", "Да, берём")
 
 
 async def test_snooze_repeated_by_hand_keeps_its_key(served, chromium, width):
