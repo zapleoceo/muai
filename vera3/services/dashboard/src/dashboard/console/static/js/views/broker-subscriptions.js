@@ -2,6 +2,7 @@ import { api, box, button, empty, errorPanel, h, input, label, select, stamp, su
 import { accountModels } from "./broker-account-models.js";
 
 const base = "studio/broker/";
+const SIGN_OUT_MS = 75000;  // сервер сам ждёт отзыва входа до 60 с, общего срока мало
 const accountStates = {
   ok: "Подключена", logged_out: "Требуется вход", broken: "Ошибка проверки",
   stale: "Данные устарели", unknown: "Проверка ожидается",
@@ -11,9 +12,15 @@ const loginStates = {
   code_submitted: "Подтверждение передано", verifying: "Проверяем вход", done: "Вход выполнен",
   failed: "Вход не выполнен", expired: "Время входа истекло", cancelled: "Вход отменён",
 };
-const signInHosts = new Set(["claude.com", "claude.ai", "auth.openai.com"]);
+const signInHosts = new Set(["claude.com", "claude.ai", "auth.openai.com", "opencode.ai"]);
 const accountLabel = account => account.name || account.account_id;
 const accountState = account => accountStates[account.state] ?? "Проверка ожидается";
+// "Вход выполнен" хранится час: после выхода более свежая проверка важнее
+const loginText = (account, panel) => {
+  const signedOut = panel?.state === "done" && account.state === "logged_out"
+    && Date.parse(account.checked_at) > Date.parse(panel.updated_at);
+  return (!signedOut && loginStates[panel?.state]) || accountState(account);
+};
 const priority = account => account.login?.active ? 2 : Number(account.state === "ok");
 
 function groupAccounts(accounts) {
@@ -44,12 +51,12 @@ function modelEvidence(account) {
   return sub(proof.model_id + " · " + label + at);
 }
 
-function authLink(value) {
+function vendorLink(value, text) {
   if (!value) return null;
   try {
     const url = new URL(value);
     if (url.protocol === "https:" && !url.port && !url.username && !url.password && signInHosts.has(url.hostname)) {
-      return h("a", { href: url.href, target: "_blank", rel: "noopener noreferrer", class: "plain" }, "Открыть страницу входа");
+      return h("a", { href: url.href, target: "_blank", rel: "noopener noreferrer", class: "plain" }, text);
     }
   } catch {
     return null;
@@ -57,23 +64,61 @@ function authLink(value) {
   return null;
 }
 
+async function signOut(account) {
+  const stop = new AbortController();
+  const timer = setTimeout(() => stop.abort(), SIGN_OUT_MS);
+  try {
+    const reply = await fetch("api/" + base + "subscriptions/opencode-sub/" + encodeURIComponent(account.account_id) + "/logout",
+      { method: "POST", credentials: "same-origin", cache: "no-store", signal: stop.signal,
+        headers: { "Content-Type": "application/json" }, body: "{}" });
+    if (reply.ok) return;
+    if (reply.status === 401) location.replace("./");
+    const body = await reply.json().catch(() => null);
+    throw Object.assign(new Error(typeof body?.detail === "string" ? body.detail : "Не удалось выйти (" + reply.status + ")"),
+      { status: reply.status });
+  } catch (err) {
+    throw err.status ? err : new Error("Ответа нет. Выход мог выполниться, обновите статус.");
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function billingNotice(account) {
+  return account.notice && box("stack",
+    sub("Перед входом выключите Use balance на странице подписки Go и поставьте бюджет $0. "
+      + "Бюджет закроет и другие платные вызовы этого рабочего пространства."),
+    vendorLink(account.notice_url, "Открыть консоль OpenCode"));
+}
+
 function accountDetails(slot, accounts, refresh) {
   let account = accounts[0], sequence = 0, timer, polling = false, stopped = false;
+  let shown, note;               // нарисованный ответ и строка под ним о сбое
   const visible = () => !stopped && slot.isConnected && !!slot.getClientRects().length;
   const loginPath = () => base + "subscriptions/" + encodeURIComponent(account.provider) + "/" +
     encodeURIComponent(account.account_id) + "/login";
-  const readStatus = () => read(() => api(loginPath()));
+  const readStatus = () => read(() => api(loginPath()), true);
 
-  async function read(action) {
+  async function read(action, quiet) {
     const current = ++sequence;
     clearTimeout(timer);
     timer = null;
     try {
       const panel = await action();
-      if (current === sequence && !stopped) paint(panel ?? {});
+      if (current !== sequence || stopped) return;
+      // тот же ответ не перерисовываем: иначе теряются фокус и выделенный код
+      if (JSON.stringify([account, panel ?? {}]) !== shown) return paint(panel ?? {});
+      note.hidden = true;
     } catch (err) {
-      if (current === sequence && !stopped) view(errorPanel(err, readStatus));
+      if (current !== sequence || stopped) return;
+      if (!shown) return view(errorPanel(err, readStatus));
+      note.textContent = quiet && polling ? "Нет связи. Проверяем дальше." : err.message;
+      note.hidden = false;
     }
+    pollLater();
+  }
+
+  function pollLater() {
+    if (polling) timer = setTimeout(() => { timer = null; if (visible()) void readStatus(); }, 3000);
   }
 
   function view(content) {
@@ -83,6 +128,7 @@ function accountDetails(slot, accounts, refresh) {
     if (profiles) profiles.onchange = () => {
       account = accounts.find(item => item.account_id === profiles.value);
       polling = false;
+      shown = null;
       view(sub("Проверяем вход…"));
       void readStatus();
     };
@@ -90,15 +136,16 @@ function accountDetails(slot, accounts, refresh) {
       sub([account.app, account.plan, account.email].filter(Boolean).join(" · ")),
       modelEvidence(account),
       account.checked_at && sub("Проверка " + stamp(account.checked_at)),
-      profiles && label("Профиль входа", profiles), content, accountModels(account),
+      profiles && label("Профиль входа", profiles), content,
+      account.provider !== "opencode-sub" && accountModels(account),
     ].filter(Boolean));
   }
 
   function paint(panel) {
     const sessionPath = base + "subscription-logins/" + panel.id;
-    const link = panel.wants_code && authLink(panel.auth_url);
-    const code = link && input("", { type: "password", required: true, maxLength: 4000, autocomplete: "off" });
-    const send = link && h("button", { type: "submit", class: "primary" }, "Передать подтверждение");
+    const link = vendorLink(panel.auth_url, "Открыть страницу входа"), wantsCode = link && panel.wants_code;
+    const code = wantsCode && input("", { type: "password", required: true, maxLength: 4000, autocomplete: "off" });
+    const send = wantsCode && h("button", { type: "submit", class: "primary" }, "Передать подтверждение");
     const error = h("p", { class: "error", role: "alert", hidden: true });
     const submit = async event => {
       event.preventDefault();
@@ -117,27 +164,45 @@ function accountDetails(slot, accounts, refresh) {
         send.disabled = false;
       }
     };
+    shown = JSON.stringify([account, panel]);
+    note = h("p", { class: "muted", role: "status", hidden: true });
     view(box("stack",
-      h("p", { role: "status" }, loginStates[panel.state] ?? accountState(account)),
+      h("p", { role: "status" }, loginText(account, panel)),
       link,
-      link && h("form", { class: "stack", onsubmit: submit },
+      link && panel.user_code && h("p", {}, "Проверьте, что на странице тот же код, и подтвердите: ",
+        h("strong", {}, panel.user_code)),
+      wantsCode && h("form", { class: "stack", onsubmit: submit },
         label(account.provider === "codex-sub" ? "Адрес из браузера после входа" : "Код входа", code),
         send, error),
       link && panel.expires_at && sub("Действует до " + stamp(panel.expires_at)),
+      !panel.active && billingNotice(account),
       box("row wrap",
         !panel.active && button(account.state === "ok" ? "Войти заново" : "Войти",
           () => read(() => api(loginPath(), {})), "primary", "exec"),
+        !panel.active && account.can_sign_out && button("Выйти", () => read(async () => {
+          note.textContent = "Выходим…";
+          note.hidden = false;
+          await signOut(account);
+          await refresh();
+          return api(loginPath());
+        }), "plain"),
         panel.active && button("Отменить вход", () => read(() => api(sessionPath + "/cancel", {})), "plain"),
-        button("Обновить статус", readStatus, "plain", "refresh"))));
+        button("Обновить статус", readStatus, "plain", "refresh")), note));
     polling = panel.polling === true;
-    if (polling) timer = setTimeout(() => { timer = null; if (visible()) void readStatus(); }, 3000);
-    else if (panel.state === "done" && account.state !== "ok") refresh();
+    pollLater();
+    if (!polling && panel.state === "done" && account.state !== "ok") refresh();
   }
 
   view(sub("Проверяем вход…"));
   void readStatus();
   return {
     stop: () => { stopped = true; clearTimeout(timer); },
+    update: next => {
+      const was = account;
+      accounts = next;
+      account = next.find(item => item.account_id === was.account_id) ?? next[0];
+      if (account.state !== was.state) void readStatus();
+    },
     resume: () => { if (polling && timer === null && visible()) void readStatus(); },
   };
 }
@@ -179,7 +244,7 @@ export function brokerSubscriptions(root) {
     list.replaceChildren(...(groups.length ? groups.map(group => {
       const account = group.accounts[0];
       const connected = group.accounts.some(item => item.state === "ok");
-      const status = connected ? "Подключена" : (loginStates[account.login?.state] ?? accountState(account));
+      const status = connected ? "Подключена" : loginText(account, account.login);
       return h("button", { type: "button", class: "bs-card", "aria-pressed": String(selected === group.key),
         onclick: () => open(group) },
         box("row between wrap", h("strong", {}, accountLabel(account)), sub(status)),
@@ -195,8 +260,10 @@ export function brokerSubscriptions(root) {
       const { accounts } = await api(base + "subscriptions");
       if (current !== revision) return;
       groups = groupAccounts(accounts);
-      if (selected && !groups.some(group => group.key === selected)) close();
+      const chosen = groups.find(group => group.key === selected);
+      if (selected && !chosen) close();
       else render();
+      if (chosen) detailsController?.update(chosen.accounts);
     } catch (err) {
       if (current === revision) list.replaceChildren(errorPanel(err, load));
     }
