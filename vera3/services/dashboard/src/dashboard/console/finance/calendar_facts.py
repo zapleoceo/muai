@@ -96,7 +96,7 @@ def moves(book: list[dict], paid: dict[int, Link]) -> list[Move]:
         if (not side or same_purchase.silent(row) or not row.get("amount") or row["origin"] in ("deposit", "feed")
                 or row.get("outside_owner") or "other" in (row.get("payer"), row.get("account_owner"))
                 or row.get("classification") in ("hold", "declined", "offer", "bill")
-                or row.get("status") in ("hold", own_transfers.STATUS) or row.get("maybe_transfer")):
+                or row.get("status") in ("hold", own_transfers.STATUS)):
             continue
         said = " ".join(tx[field] or "" for tx in row.get("txs", []) for field in ("explanation", "description"))
         topic = f"{row['title']} {row.get('category') or ''} {said}"

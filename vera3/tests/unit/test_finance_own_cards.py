@@ -1,12 +1,10 @@
 """Карта оформлена на другого человека, а деньги владельца: настройка подключения, баланс, история, переводы."""
 from datetime import UTC, date, datetime, timedelta
-from decimal import Decimal
 
 import pytest
 from console_kit import client, console_app
 from dashboard.console.finance import (
     balances,
-    calendar_facts,
     ledger,
     mono_owner,
     mono_sync,
@@ -165,32 +163,37 @@ async def _transfers() -> list[str]:
     return sorted(r["amount"] for r in (await overview.read())["items"] if r["kind"] == "transfer")
 
 
-async def test_a_purchase_and_somebodys_money_stay_expense_and_income(sqlite_db):
-    await _doubtful(sqlite_db)
-    report = await overview.read()
-    kinds = _kinds(report)
-    assert ("expense", MAIN, "130.00", False) in kinds and ("income", CARD, "130.00", False) in kinds
-    # раньше такая пара была свёрнута, поэтому и теперь в прогноз не идёт
-    assert "130.00" in {r["amount"] for r in report["items"]}
-    assert Decimal(130) not in {move.amount for move in calendar_facts.moves(report["items"], {})}
+FOOD, INCOME, SELF = feed.PRESETS[0], feed.PRESETS[5], feed.TO_SELF
 
 
 @pytest.mark.parametrize(("one", "other", "folded"), [
-    (feed.PRESETS[4], feed.PRESETS[4], True), (own_transfer.TEXT, None, True), (None, "перевод между своими картами", True),
-    (feed.PRESETS[4], "Долг", False), ("Лекарства", None, False)])
-async def test_the_owner_confirms_a_pair_with_any_of_its_halves(sqlite_db, one, other, folded):
+    (None, None, True), (SELF, SELF, True), (own_transfer.TEXT, None, True),
+    ("не расход, свои деньги", "не доход", True),  # свои слова не толкуются: неясно, пара остаётся переводом
+    (FOOD, SELF, True), (FOOD, "за работу", True),  # ответы расходятся или один неясен
+    (FOOD, None, True), (None, INCOME, True),  # половина без ответа сама доходом или расходом не становится
+    (FOOD, INCOME, False)])
+async def test_only_a_direct_no_of_the_owner_parts_a_pair(sqlite_db, one, other, folded):
     await _doubtful(sqlite_db)
     for ident, words in ((1, one), (2, other)):
         if words:
             await _said(sqlite_db, ident, words)
-    assert ("130.00" in await _transfers()) is folded
+    kinds = [row[0] for row in _kinds(await overview.read()) if row[2] == "130.00"]
+    assert kinds == (["transfer"] if folded else ["expense", "income"])
+
+
+async def test_an_answer_written_by_a_rule_does_not_part_a_pair(sqlite_db):
+    await _doubtful(sqlite_db)
+    for ident, words in ((1, FOOD), (2, INCOME)):
+        await _said(sqlite_db, ident, words)
+    await sql(sqlite_db, "UPDATE fin_transactions SET explained_by='rule'")
+    assert "130.00" in await _transfers()
 
 
 @pytest.mark.parametrize("answered, folded", [(8, False), (12, True)])
 async def test_the_later_decision_of_the_owner_wins(sqlite_db, answered, folded):
-    """Отмена записи кода в 10:00, ответ «перевод» раньше или позже неё. Пару 100 банк назвал сам, пару 130 нет."""
+    """Отмена записи кода в 10:00, ответ «перевод» раньше или позже неё."""
     await _doubtful(sqlite_db)
-    assert await _transfers() == ["100.00"]
+    assert await _transfers() == ["100.00", "130.00"]
     for rule in ("transfer:1:2", "transfer:3:4"):
         await sql(sqlite_db, "INSERT INTO fin_auto_journal VALUES (1, :r, 'undone', '2026-12-20 10:00:00.000000')", {"r": rule})
     assert await _transfers() == []

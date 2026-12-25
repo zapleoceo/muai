@@ -23,13 +23,11 @@ that all preceding bank movements arrived.
 `own_transfers.fold` turns two statement rows into one `transfer` row (`account` → `target`, status `own_transfer`), so
 the history counts neither an expense nor an income. Each side is a `Leg`. The rule is the one the Financier uses,
 `explain_rules.own_transfer_pairs`: opposite sums in one currency on two own accounts, the only match within two hours, no more
-than five minutes apart, and no other purpose named by the bank. The bank must also name both sides a transfer between own
-accounts (`explain_rules.named_own`), or the owner must have
-confirmed it: at least one side is explained as a transfer to himself (`repo.explained`, `explain_rules.says_own`, the ready
-answer `TO_SELF` included) and the other is not explained otherwise. The later decision wins: an answer after a refusal or an undo
-folds the pair again. A pair nobody confirmed carries `maybe_transfer` and stays out of the calendar forecast. A purchase and
-somebody's payment of the same sum stay an expense and an income. Held operations are not folded. A pair the owner refused or
-undid (`own_transfer.refused`, found by `pair_key` and `deps_ledger.ids_by_hash`) stays two operations. Nothing is written.
+than five minutes apart, and no other purpose named by the bank. Only a direct «no» of the owner
+keeps the pair as two operations (`own_transfer.parted`, the latest clear word wins): he refused the pair, undid the record of the
+code, or gave both sides a ready answer (`feed.PRESETS`) other than a transfer (`own_transfer.answered`). His own words are not
+interpreted: with an unclear or contradictory answer, or with one side unanswered, the pair stays a transfer and the totals do not
+change. Answers written by a rule or by the code do not count (`repo.owner_answers`). Held operations are not folded. Nothing is written.
 
 ## Balance lines
 
