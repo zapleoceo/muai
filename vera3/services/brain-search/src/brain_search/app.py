@@ -32,13 +32,13 @@ from vera_shared.db.engine import close_engine, init_engine
 
 from brain_search.context.cached import cached_event_context, cached_transaction_context
 from brain_search.context.event_context import EventNotFound
-from brain_search.disconnect import cancel_on_disconnect
 from brain_search.context.models import (
     EventContext,
     EventContextQuery,
     TransactionContext,
     TransactionQuery,
 )
+from brain_search.disconnect import cancel_on_disconnect
 from brain_search.models import AnswerResponse, SearchQuery
 from brain_search.quick import quick_answer
 from brain_search.search_service import InvalidSearchFilters, run_search
