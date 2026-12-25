@@ -123,6 +123,7 @@ async def on_message(message: Message):
     original = message.reply_to_message
     await save_event(chat_id, message.message_id, "user", query,
                      sender_id=user_id, occurred_at=message.date, private=private,
+                     forwarded=message.forward_origin is not None,
                      reply_to_msg_id=original.message_id if original and original.chat.id == chat_id else None)
 
     placeholder = await message.reply("🤔 Думаю…")

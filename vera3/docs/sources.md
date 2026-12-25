@@ -718,6 +718,7 @@ FROM sample
 ## vera_chat
 
 - Not an external source. Bot writes user prompts AND Vera's replies here.
+- `metadata.forwarded` is true for a text the owner forwarded: it is not his own order (`request_terms.from_owner`).
 - Used by `brain-search` to retrieve the last N pairs as conversation context.
 
 ## vera_memory

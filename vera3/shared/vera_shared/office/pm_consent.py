@@ -6,6 +6,8 @@ from __future__ import annotations
 
 import re
 
+from vera_shared.office.request_terms import without_terms
+
 #: Any agent but Duet and DOT, and PM: every word that may mean money. Never make it shorter.
 _MONEY_WIDE = (r"плат[иеёя]|плач[уе]|оплат|заплат|плат[её]ж|деньг|денеж|средств|переве[дс]|перевод|банк|реквизит|"
                r"кошел|куп(?:и|л|ю)|покуп|приобре|подписк|тариф|бюджет|стоимост|сколько стоит|цен[аыуе]\b|расход|долг|кредит|"
@@ -149,11 +151,12 @@ def needs_owner(*texts: str | None) -> bool:
 
 
 def question_needs_owner(question: str, title: str | None, next_action: str | None) -> bool:
-    return needs_owner(question, title, next_action)
+    return needs_owner(question, title, without_terms(next_action))
 
 
 def owner_decides(question: str, title: str | None, next_action: str | None) -> bool:
     """What Duet and DOT may not answer. A list of words is never complete: they still hand over what it misses."""
+    next_action = without_terms(next_action)
     parts = _sentences(_plain(question))
     step = any(_pair(part, _STEP_PAIRS) and (re.search(_ASKS, part) or part.endswith("?") and not _HOW.match(part))
                for part in parts)

@@ -279,7 +279,7 @@ async def issue(db, live: dict, *, unprepared: bool = False) -> None:
                 from dashboard.console.inbox.routing_gate import notify
                 if not await notify(db, task, int(source)):
                     raise ValueError("PM fact does not match the task")
-            label = "Прямое поручение" if live["trusted"] else "Внутренняя оценка"
+            label = "Прямое поручение" if live["trusted"] else "Просьба из входящих"
             await st.put(repo.RECEIPT, source, dict(receipt, pm_preparing=False,
                                                     reason=UNPREPARED if unprepared else f"{label} · ТЗ готово"))
     await st.put(KIND, key, dict(live, state="ready", reason=UNPREPARED if unprepared else "ТЗ выдано",
