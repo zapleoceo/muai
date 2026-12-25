@@ -123,7 +123,8 @@ class MessageSpool:
             try:
                 message = item.message or unpack_message(item.path.read_text("ascii"), self._client)
                 await self._save(message)
-                item.path.unlink(missing_ok=True)
+                if item.path.exists():  # a message kept in memory only may have no folder at all
+                    item.path.unlink(missing_ok=True)
             except Exception as exc:  # noqa: BLE001 — one message must not hold the others
                 item.attempts += 1
                 item.due = monotonic() + min(RETRY_MAX_S, RETRY_FIRST_S * 2 ** min(item.attempts, 10))

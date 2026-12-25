@@ -76,6 +76,21 @@ async def test_disk_failure_keeps_the_message_in_memory(tmp_path):
     assert len(db.saved) == 1 and not spool.only_in_memory
 
 
+async def test_message_without_a_folder_is_saved_once(tmp_path, monkeypatch):
+    """On Linux unlink inside a path that is not a folder raises NotADirectoryError even with missing_ok."""
+    def refuse(self, missing_ok=False):
+        raise NotADirectoryError(self)
+
+    (tmp_path / "busy").write_text("not a folder")
+    db = Database(fail=1)
+    spool = MessageSpool(tmp_path / "busy", CLIENT, db.save)
+    await spool.store(_message())
+    monkeypatch.setattr(message_spool.Path, "unlink", refuse)
+    await spool.retry_due()
+    await spool.retry_due()
+    assert len(db.saved) == 1 and not spool.only_in_memory
+
+
 async def test_pause_grows_and_runner_wakes_up_for_a_new_message(tmp_path, monkeypatch):
     monkeypatch.setattr(message_spool, "RETRY_FIRST_S", 5.0)
     clock = [100.0]
