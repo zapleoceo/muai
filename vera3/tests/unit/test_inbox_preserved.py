@@ -20,7 +20,8 @@ from vera_shared.db.models import EventRow, ProjectMembershipRow
 from vera_shared.db.models_room import RoomMessageRow, RoomTaskRow
 from vera_shared.timeutil import utc_naive_now
 
-pytestmark = pytest.mark.asyncio
+# Путь отката: пакетный разбор worker.tick (INBOX_TRIAGE=legacy).
+pytestmark = [pytest.mark.asyncio, pytest.mark.inbox_legacy]
 
 NEW_TASK = {"action": "new_task", "route": "tech", "brief": "Поправить сборку", "reason": "поручение"}
 

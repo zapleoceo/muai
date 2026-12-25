@@ -19,7 +19,8 @@ from vera_shared.timeutil import utc_naive_now
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from office_mail_fake import MAILBOX, PR_URL, REPO, FakeGithub, add_mail, run_body
 
-pytestmark = pytest.mark.asyncio
+# Путь отката: пакетный разбор worker.tick (INBOX_TRIAGE=legacy).
+pytestmark = [pytest.mark.asyncio, pytest.mark.inbox_legacy]
 
 
 async def mail(db, tag):

@@ -20,7 +20,8 @@ from vera_shared.db.models import EventRow
 from vera_shared.db.models_room import RoomMessageRow, RoomTaskRow
 from vera_shared.timeutil import utc_naive_now
 
-pytestmark = pytest.mark.asyncio
+# Путь отката: пакетный разбор worker.tick и модель dispatch.decide (INBOX_TRIAGE=legacy).
+pytestmark = [pytest.mark.asyncio, pytest.mark.inbox_legacy]
 
 HEAD = "Author: @Dimondra_Ai_Bot [counterparty]\nFrom: My_Ai (@Dimondra_Ai_Bot)\nChat: My_Ai (user)\nDirection: received\n---\n"
 CLOSURE = HEAD + ("✅ Разработка · Telegram · №100\n\nРезультат проверен.\n\n"
