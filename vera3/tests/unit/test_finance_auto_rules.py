@@ -117,7 +117,7 @@ async def test_owner_undo_removes_the_write_and_it_is_not_repeated(sqlite_db):
     assert await auto_journal.undo(4) is None  # снимать больше нечего
     await explain_repo.owner_edit(7, "Подарок")
     assert await auto_journal.undo(7) is None  # ручная правка владельца отменой кода не снимается
-    assert [entry["action"] for entry in await auto_journal.entries()] == ["undone", "applied", "applied"]
+    assert [entry["action"] for entry in await auto_journal.entries(REFS)] == ["undone", "applied", "applied"]
 
 
 async def test_revoking_the_rule_withdraws_what_the_code_wrote(sqlite_db):
@@ -145,7 +145,7 @@ async def test_without_migration_139_nothing_is_written(sqlite_db):
     await _seed(sqlite_db, journal=False)
     assert await explain_repo.run_rules(fixed(REFS)) == 0
     assert await explain_repo.apply_rules_to(4, REFS) is False
-    assert await auto_journal.undo(4) is None and await auto_journal.entries() == []
+    assert await auto_journal.undo(4) is None and await auto_journal.entries(REFS) == []
 
 
 async def test_rule_account_scope_follows_the_owner_narrowing():
@@ -323,3 +323,10 @@ async def test_narrowing_survives_a_revocation_and_a_new_answer(sqlite_db):
     newer = await _answer(sqlite_db, 4, "Подарки", utc_naive_now() + timedelta(seconds=1))
     live, = await explain_repo.rules()
     assert (live.id, live.narrowed) == (newer, True)
+
+
+async def test_journal_shows_only_the_current_accounts(sqlite_db):
+    await _seed(sqlite_db)
+    assert await explain_repo.run_rules(fixed(REFS)) == 2
+    assert [entry["tx_id"] for entry in await auto_journal.entries({"mono:k1"})] == [4]
+    assert await auto_journal.entries(set()) == []

@@ -10,7 +10,8 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
-from vera_shared.finance import explain_rules
+from vera_shared.db.engine import get_session
+from vera_shared.finance import auto_journal, explain_rules
 from vera_shared.timeutil import utc_naive_now
 
 from dashboard.console.financier import deps_ledger, pair_questions, suggestions
@@ -85,11 +86,14 @@ async def pair_of(tx: dict[str, Any], refs: set[str]) -> Pair | None | Unavailab
     return pair if pair and not await suggestions.rejections([pair.key]) else None
 
 
-async def refused(pairs: list[tuple[str, str]]) -> set[tuple[str, str]]:
-    """Какие из пар, названных ключами операций (`external_hash`), владелец отклонил."""
+async def refused(pairs: list[tuple[str, str]]) -> dict[tuple[str, str], datetime]:
+    """Какие из пар, названных ключами операций (`external_hash`), владелец отклонил или отменил и когда последний раз."""
     ids = await deps_ledger.ids_by_hash({key for pair in pairs for key in pair})
     keys = {pair_key(ids[one], ids[other]): (one, other) for one, other in pairs if one in ids and other in ids}
-    return {keys[key] for key in await suggestions.rejections(list(keys))}
+    async with get_session() as s:
+        undone = await auto_journal.undone_at(s, list(keys))
+    rejected = await suggestions.rejections(list(keys))
+    return {keys[key]: max(found[key] for found in (undone, rejected) if key in found) for key in {*undone, *rejected}}
 
 
 async def waiting(operations: list[Row], refs: set[str]) -> list[int] | Unavailable:
@@ -133,6 +137,12 @@ async def propose(pair: Pair) -> int:
     if made is True:
         await pair_questions.close_single(pair.ids, utc_naive_now())
     return int(made is True)
+
+
+async def applied(pair: Pair) -> None:
+    """Код записал пару сам: прежнее предложение и вопросы о половинах больше не нужны."""
+    await suggestions.withdraw("explanation", pair.key)
+    await pair_questions.close_single(pair.ids, utc_naive_now())
 
 
 async def opened(after: int = 0, limit: int = PAGE) -> list[tuple[int, str, list[int]]]:
