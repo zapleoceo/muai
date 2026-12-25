@@ -154,7 +154,7 @@ claude-duet) этим изменением не затронута — приз�
 ## Имена в коде
 
 - `memory/store.py`: `content_hash` (ключ точного повтора), `find_exact` (поиск повтора),
-  `lock_facts` (блокировка записи), `of_owner` (условие «память владельца»), `insert_fact_row` (вставка с разбором занятого ключа), `insert_hidden` (скрытая запись недоверенного факта).
+  `lock_facts` (блокировка записи), `of_owner` (условие «память владельца»), `insert_fact_row` (вставка с разбором занятого ключа; строку пишет общий писатель `vera_shared.ingest.writer.add_event` в той же транзакции), `insert_hidden` (скрытая запись недоверенного факта).
   `is_owner_fact` (та же проверка для заблокированной строки).
 - `memory/neighbour.py`: `find_neighbour` (поиск кандидата `Neighbour`), `is_same` (тот же ли это факт).
 - `memory/judge.py`: `same_fact` (сверка). `memory/model.py`: `memory_queue`, `models_ready`
