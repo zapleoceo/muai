@@ -141,6 +141,9 @@ async def require_review(db, row):
     if _own_verdict(event, row):
         raise TaskBusy("ОТК: заключение дал сам держатель карточки. Сдайте этот SHA ещё раз через "
                        "room_task_qa_submit, его проверит другой агент.")
+    if await _back_for_rework(db, row, event):
+        raise TaskBusy("ОТК: после заключения карточку вернули в очередь. Сдайте итоговый SHA через "
+                       "room_task_qa_submit. Если код не менялся, прежнее заключение подтвердится сразу.")
 
 
 def _technical(event):
@@ -153,6 +156,13 @@ def _same_version(event, data):
     old = event.data or {}
     return (event.kind != "qa_required" and not _technical(event)
             and all(old.get(k) == data[k] for k in ("repo", "pr", "sha", "project")))
+
+
+async def _back_for_rework(db, row, event):
+    """The card went back to the queue after the verdict, so whoever took it next has something to change."""
+    return await db.scalar(select(Event.id).where(
+        Event.room == row.room, Event.task_id == row.task_id, Event.id > event.id, Event.kind == "released",
+        Event.data["status"].as_string() == "open").limit(1)) is not None
 
 
 async def _write(db, row, kind, data, text, agent=WORKER, to=None):
@@ -180,6 +190,9 @@ async def submit(*, room, task_id, agent, fencing_token, repo, pr, sha, instance
         data = {"repo": repo, "pr": pr, "sha": sha, "developer": agent, "project": row.project,
                 "developer_instance": row.holder_instance}
         if _same_version(previous, data) and not _own_verdict(previous, row):
+            if previous.kind in ("qa_passed", "qa_deployed") and await _back_for_rework(db, row, previous):
+                previous = await _write(db, row, previous.kind, {**previous.data, "carried_from": previous.id},
+                                        f"ОТК: SHA {sha} не менялся, прежнее заключение действует")
             return {"status": previous.kind, "revision": previous.id,
                     **({"reason": previous.data["review"]} if previous.kind == "qa_rejected" else {})}
         if previous.kind in ("qa_running", "qa_fallback") and not reserve_over(previous, utc_naive_now()):

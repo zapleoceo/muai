@@ -250,3 +250,15 @@ async def test_technical_refusal_does_not_lock_the_sha_and_a_judged_one_does(sql
     await expire(sqlite_db)
     assert await claimed(other) == 2
     assert await submit(other, 2) == {**refused, "reason": "Проверено"}
+
+
+async def test_card_returned_for_rework_is_not_closed_by_the_old_verdict(sqlite_db):
+    author, codex, other = await developer(sqlite_db), await hello("codex"), await hello()
+    passed = await verdict(await take((await submit(author))["revision"], codex, "codex"), codex, "codex")
+    await tasks.release(**KEY, agent="claude", fencing_token=1, status="open", instance=author)
+    assert await claimed(other) == 2
+    with pytest.raises(tasks.TaskBusy, match="вернули в очередь"):
+        await close(other, 2)
+    same = await submit(other, 2)  # the code did not change, nobody reviews it twice
+    assert same["status"] == "qa_passed" and same["revision"] != passed["revision"]
+    assert await close(other, 2) == "done"
