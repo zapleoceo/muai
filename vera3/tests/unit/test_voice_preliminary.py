@@ -13,8 +13,10 @@ from unittest.mock import AsyncMock, patch
 
 import httpx
 import pytest
-from bot_telegram import help_worker, preliminary, voice_worker
+from bot_telegram import help_worker, preliminary, result_sender, voice_worker
 from bot_telegram.brain import BrainAnswer, BrainError
+from bot_telegram.owner_notices import deliver_notices
+from bot_telegram.result_sender import NOT_FRESH
 from dashboard.office_voice_delivery import DELIVERED, voice_delivery_phase
 from gateway.voice_command import accept_voice_command
 from vera_shared.db.engine import get_session
@@ -22,7 +24,7 @@ from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.db.models_voice import VoiceCommandRow
 from vera_shared.room import tasks
 from vera_shared.room.jira_only import JIRA_NOTICE
-from vera_shared.voice_help import result_state
+from vera_shared.timeutil import utc_naive_now
 from vera_shared.voice_help.preliminary import (
     ANSWER,
     CONFIRM_MARK,
@@ -39,6 +41,7 @@ from vera_shared.voice_help.quick_route import (
     quick_declined,
     quick_question,
 )
+from vera_shared.voice_help.send_policy import REPEAT_NOTE
 from vera_shared.voice_help.status_read import voice_status_for_task
 from voice_help_kit import (
     OWNER,
@@ -63,7 +66,6 @@ def uses_db(test):
 @pytest.fixture(autouse=True)
 def _env(monkeypatch):
     monkeypatch.setenv("VOICE_HELP_ROOM", ROOM)
-    monkeypatch.setenv(result_state.SINCE_ENV, "2000-01-01T00:00:00Z")
 
 
 def _brain(raw: str = "17² = 289.") -> AsyncMock:
@@ -169,7 +171,7 @@ async def test_supplement_is_one_more_message():
 
 
 @uses_db
-async def test_action_gets_handoff_and_confirmation_needs_review():
+async def test_confirmation_of_a_handoff_is_told_as_a_neutral_closing():
     rec, quick, _ = await _open("упал деплой бота, посмотри логи")
     quick.assert_not_awaited()
     assert rec.sent == [handoff_text("упал деплой бота, посмотри логи")]
@@ -177,10 +179,9 @@ async def test_action_gets_handoff_and_confirmation_needs_review():
     out = Recorder()
     row = await queue_row("vc-q1")
     await help_worker.track_help(out, row.task_opened_at + timedelta(minutes=1))
-    assert out.sent == []
-    row = await queue_row("vc-q1")
-    assert (row.help_state, row.source["result_review_reason"]) == (
-        "result_review", "confirm_without_preliminary")
+    [text] = out.sent
+    assert "закрыта. Подробности в карточке." in text and CONFIRM_MARK not in text
+    assert (await queue_row("vc-q1")).help_state == "closed"
 
 
 @pytest.mark.parametrize("brain", [
@@ -297,7 +298,7 @@ async def test_the_card_is_read_again_right_before_sending():
     """The card becomes work after the result text is ready and the send is already reserved."""
     await _open(ACTION)
     await _done("поправил", owner_result="Деплой бота поправлен.")
-    reserve = help_worker.reserve_result
+    reserve = result_sender.reserve_result
 
     async def late(command_id, now):
         held = await reserve(command_id, now)
@@ -305,7 +306,7 @@ async def test_the_card_is_read_again_right_before_sending():
         return held
 
     out = Recorder()
-    with patch.object(help_worker, "reserve_result", late):
+    with patch.object(result_sender, "reserve_result", late):
         await help_worker.track_help(out, NOW)
     await help_worker.track_help(out, NOW + timedelta(minutes=1))
     assert out.sent == [JIRA_NOTICE]
@@ -326,13 +327,13 @@ async def test_a_rejected_notice_is_retried_and_stays_neutral():
 @pytest.mark.parametrize(("exc", "again"), [
     (TelegramBadRequest("bad"), True), (httpx.ReadTimeout("lost"), False)])
 @uses_db
-async def test_it_step_notice_is_repeated_only_after_a_definite_refusal(exc, again):
+async def test_it_step_notice_is_repeated_plainly_after_a_refusal_and_marked_after_a_timeout(exc, again):
     await _open("заведи в джире задачу", send=Broken(exc))
-    async with get_session() as s:
-        (await s.get(VoiceCommandRow, "vc-q1")).next_attempt_at = None
     out = Recorder()
-    assert await voice_worker.process_one(out, OWNER) is again
-    assert out.sent == ([JIRA_NOTICE] if again else [])
+    assert not await voice_worker.process_one(out, OWNER) and out.sent == []
+    for minutes in (2, 3):
+        await deliver_notices(out, utc_naive_now() + timedelta(minutes=minutes))
+    assert out.sent == [JIRA_NOTICE if again else REPEAT_NOTE + JIRA_NOTICE]
     assert (await queue_row("vc-q1")).status == "done" and await tasks_in(ROOM) == []
 
 
@@ -408,12 +409,11 @@ async def test_fresh_contract_detected_by_body_not_by_instruction(wipe):
 
 
 @uses_db
-async def test_invalid_fresh_contract_goes_to_review_without_message():
+async def test_stale_facts_are_sent_with_an_honest_remark():
     out = await _deliver(_fresh(NOW.replace(tzinfo=UTC) - timedelta(hours=2)))
-    assert out.sent == []
-    row = await queue_row("vc-q1")
-    assert (row.help_state, row.source["result_review_reason"]) == (
-        "result_review", "unverified_external_result")
+    [text] = out.sent
+    assert NOT_FRESH in text and "FRESH_FACTS" not in text and "{" not in text
+    assert (await queue_row("vc-q1")).help_state == "closed"
 
 
 @pytest.mark.parametrize("note", [
@@ -422,10 +422,9 @@ async def test_invalid_fresh_contract_goes_to_review_without_message():
 @uses_db
 async def test_protocol_marker_never_reaches_owner(note):
     out = await _deliver(note)
-    assert out.sent == []
-    row = await queue_row("vc-q1")
-    assert row.source["result_review_reason"] == "internal_marker_in_result"
-    assert "delivery" not in row.source
+    [text] = out.sent
+    assert CONFIRM_MARK not in text and "FRESH_FACTS" not in text and "Проверил" not in text
+    assert (await queue_row("vc-q1")).help_state == "closed"
 
 
 @uses_db
