@@ -61,7 +61,8 @@
   (`WRITE_EVERY`), чтобы был виден ход памяти.
 - `ScaleBoard.limit` синхронный: он только собирает строку (`scale_record` → `ScaleRecord`) и отдаёт её
   `ScaleJournal.note`. Пишет `ScaleBoard.flush_log` из такта цикла (`BrokerExecutors.tick`) функцией
-  `write_scale_records`, одной транзакцией.
+  `write_scale_records`, одной транзакцией. Дольше трёх секунд (`WRITE_TIMEOUT_S`) запись такт не
+  держит: она обрывается, строки ждут следующей попытки.
 - Та же транзакция удаляет строки старше 30 дней (`KEEP`, условие по `at`), других строк не трогает.
 - Сбой записи такт не срывает и решение не меняет: WARNING `broker scale: log not written`, строки ждут
   базы (не больше `MAX_PENDING`, 200), повтор не раньше чем через минуту (`RETRY_AFTER`).

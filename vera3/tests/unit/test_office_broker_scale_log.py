@@ -2,6 +2,7 @@
 при смене решения, не реже раза в 15 минут, ничего при off, сбой базы не мешает, уборка 30 дней."""
 from __future__ import annotations
 
+import asyncio
 import logging
 from datetime import timedelta
 
@@ -119,6 +120,42 @@ async def test_a_failing_database_changes_neither_the_decision_nor_the_tick(
     clock.now = NOW + bl.RETRY_AFTER
     await board.flush_log()
     assert [r.at for r in writer.rows] == [NOW] and board.journal.pending == ()
+
+
+@pytest.mark.asyncio
+async def test_a_hanging_database_does_not_hold_the_tick(caplog, monkeypatch) -> None:
+    monkeypatch.delenv("OFFICE_BROKER_EXECUTORS", raising=False)
+    monkeypatch.setattr(bl, "WRITE_TIMEOUT_S", 0.05)
+
+    async def hanging(records, now) -> None:
+        await asyncio.Event().wait()
+
+    m = _member(active=1)
+    board = _board("on", hanging, Clock())
+    runner = BrokerExecutors(lambda: None, access=SyntheticAccess(), board=board)
+    assert board.limit(m) == 1
+    with caplog.at_level(logging.WARNING, logger=bl.__name__):
+        await asyncio.wait_for(runner.tick(), 5)
+    assert "log not written (TimeoutError)" in caplog.text
+    assert board.limit(m) == 1 and len(board.journal.pending) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_stopped_write_keeps_its_rows() -> None:
+    started = asyncio.Event()
+
+    async def hanging(records, now) -> None:
+        started.set()
+        await asyncio.Event().wait()
+
+    board = _board("shadow", hanging, Clock())
+    board.limit(_member())
+    writing = asyncio.create_task(board.flush_log())
+    await started.wait()
+    writing.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await writing
+    assert len(board.journal.pending) == 1
 
 
 @pytest.mark.asyncio

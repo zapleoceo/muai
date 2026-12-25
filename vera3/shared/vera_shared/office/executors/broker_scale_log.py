@@ -4,10 +4,11 @@
 синхронный, поэтому он только запоминает решение (`ScaleJournal.note`), а пишет
 `ScaleJournal.flush` из такта цикла. Строка — при смене решения и не реже раза в `WRITE_EVERY`
 на исполнителя, чтобы был виден ход памяти. При `off` доска сюда ничего не передаёт. Сбой
-записи такт не срывает и решение не меняет: предупреждение в журнал и повтор не раньше
-`RETRY_AFTER`. Строки старше `KEEP` удаляет та же запись."""
+записи и запись дольше `WRITE_TIMEOUT_S` такт не срывают и решение не меняют: предупреждение
+в журнал и повтор не раньше `RETRY_AFTER`. Строки старше `KEEP` удаляет та же запись."""
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
@@ -30,6 +31,8 @@ WRITE_EVERY = timedelta(minutes=15)
 KEEP = timedelta(days=30)
 #: после сбоя записи следующая попытка не раньше этого
 RETRY_AFTER = timedelta(minutes=1)
+#: запись дольше этого обрывается: такт прогонов её не ждёт
+WRITE_TIMEOUT_S = 3.0
 #: столько незаписанных строк ждут базы, старшие отбрасываются
 MAX_PENDING = 200
 
@@ -107,7 +110,11 @@ class ScaleJournal:
             return
         records, self._pending = self._pending, []
         try:
-            await self._writer(records, now)
+            async with asyncio.timeout(WRITE_TIMEOUT_S):
+                await self._writer(records, now)
+        except asyncio.CancelledError:  # бот останавливают: строки ждут следующей записи
+            self._pending = [*records, *self._pending][-MAX_PENDING:]
+            raise
         except Exception as exc:  # запись — справка, такт прогонов важнее
             self._retry_at = now + RETRY_AFTER
             self._pending = [*records, *self._pending][-MAX_PENDING:]
