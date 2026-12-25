@@ -1,6 +1,6 @@
 import { h } from "../dom.js";
 import { when } from "../format.js";
-import { button } from "../kit.js";
+import { button, tool } from "../kit.js";
 import { store } from "../store.js";
 import { promptComparison } from "./prompt-comparison.js";
 
@@ -14,7 +14,7 @@ export function proposalsView(root) {
   const title = "Предложения правил";
   const count = h("span",{class:"pp-count"});
   const notice = h("p",{role:"status",class:"pp-notice"},"Загрузка…");
-  const reload = button("Обновить",()=>refresh({force:true}),"plain","refresh");
+  const reload = tool("Обновить","refresh",()=>refresh({force:true}));
   const body = h("div",{class:"pp-body"});
   root.replaceChildren(h("div",{class:"page pp-page"},
     h("div",{class:"pp-header"},h("h1",{},title), count, reload),notice,body));
