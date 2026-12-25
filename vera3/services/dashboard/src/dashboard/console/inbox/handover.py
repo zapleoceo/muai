@@ -48,6 +48,22 @@ def is_alarm(result: Row) -> bool:
     return bool(mark) and not mark.get("hint")
 
 
+def public_news_alarm(row: Row, result: Row) -> bool:
+    """A third-party broadcast about a general threat is not a threat to the owner."""
+    meta = row.get("meta") or {}
+    triage = row.get("triage") or {}
+    if (row.get("source") != "telegram" or result.get("security")
+            or (result.get("_dispatcher") or {}).get("reaction") != "security_alert"
+            or meta.get("is_channel") is not True or meta.get("is_group") is not False
+            or meta.get("owner_participates") is not False or meta.get("author_role") != "counterparty"
+            or meta.get("direction") != "received" or row.get("owner_answer")
+            or row.get("nature") != "world_event" or row.get("project") != "news"
+            or triage.get("needs_action") is not False):
+        return False
+    signals = triage.get("signals") or []
+    return bool(signals) and all(isinstance(signal, dict) and signal.get("type") == "news" for signal in signals)
+
+
 def _photo_alarm_needs_review(row: Row, result: Row) -> bool:
     """A model-only alarm on captionless, machine-described Telegram media is not evidence of a threat."""
     if (row.get("source") != "telegram" or result.get("security")
@@ -65,6 +81,8 @@ async def outcome(db: AsyncSession, ticket: Row, row: Row, result: Row, route: s
     """Why DOT and Duet get this input, or None when the ordinary route stays."""
     if (result.get("project") in JIRA_ONLY or route == "work" or ticket.get("revisit")
             or is_no_task_answer(row.get("owner_answer"))):
+        return None
+    if public_news_alarm(row, result):
         return None
     if is_alarm(result) and route != "linked":
         return ALARM_REVIEW if _photo_alarm_needs_review(row, result) else ALARM
@@ -119,7 +137,7 @@ def reason(kind: str) -> str:
 
 async def announce(db: AsyncSession, row: Row, result: Row, task: str | None) -> bool:
     """Queue the one Telegram notice. Old or repeated inputs never raise it again."""
-    if (not is_alarm(result) or _photo_alarm_needs_review(row, result)
+    if (not is_alarm(result) or public_news_alarm(row, result) or _photo_alarm_needs_review(row, result)
             or row["received_at"] < utc_naive_now() - ALARM_WINDOW):
         return False
     explained = describe_alarm(row, result)
