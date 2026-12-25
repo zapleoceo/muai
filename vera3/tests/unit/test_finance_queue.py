@@ -92,6 +92,7 @@ async def test_queue_is_rebuilt_only_when_something_changed(sqlite_db, builds):
     async with client(console_app()) as c:
         assert (await counts(c))["review"] == 1
         await counts(c)
+        await letters("Просто письмо", start=50)  # без суммы: в очередь не попадёт, пересобирать нечего
         assert len(await opened(c)) == 1 and len(builds) == 1
         await letters("Transaction 12 USD", start=1)
         assert (await counts(c))["review"] == 2 and len(builds) == 2
@@ -103,6 +104,18 @@ async def test_queue_is_rebuilt_only_when_something_changed(sqlite_db, builds):
         assert (await counts(c))["review"] == 0
         await c.post(f"{URL}/{row['id']}/undo", json={"rev": saved["rev"]})
         assert (await counts(c))["review"] == 1
+
+
+async def test_reading_the_bank_again_does_not_rebuild_the_queue(sqlite_db, builds):
+    account = {"account": "Mono", "currency": "UAH", "cursor": 5, "recent": 5}
+    async with client(console_app()) as c:
+        for moment in (5, 9):
+            await st.put("finance_mono", "self", {"last": moment, "due": moment, "since": 0, "accounts": {"k": {**account, "recent": moment}}})
+            await counts(c)
+        assert len(builds) == 1
+        await st.put("finance_mono", "self", {"last": 9, "since": 0, "accounts": {"k": {**account, "account": "Mono black"}}})
+        await counts(c)
+        assert len(builds) == 2
 
 
 async def test_only_a_changed_letter_is_read_again_and_not_in_the_event_loop(sqlite_db, monkeypatch):
@@ -315,6 +328,31 @@ async def test_failed_numbers_do_not_start_a_circle_of_requests(served, chromium
         await review.locator(".counter").get_by_text("2", exact=True).wait_for()
         await page.wait_for_timeout(1500)
         assert asked.count("/queue/counts") <= 4 and asked.count("/queue") <= 3, asked
+    finally:
+        await page.context.close()
+
+
+async def test_opening_reads_the_numbers_once_and_no_broker_costs(served, chromium, sqlite_db):
+    page, errors = await browser.open_console(chromium, served, 1280, "")
+    try:
+        asked = []
+
+        async def answer(route):
+            asked.append(route.request.url.split("/finance")[-1].split("?")[0])
+            if asked[-1] == "/broker":
+                await route.fulfill(json={"available": False, "reason": "Нет расходов"})
+            else:
+                await route.continue_()
+
+        await page.route("**/finance/**", answer)
+        async with page.expect_response("**/finance/suggestions**"):
+            await page.evaluate("location.hash = '#finance'")
+        await page.wait_for_timeout(1000)
+        assert asked.count("/queue/counts") == asked.count("/overview") == 1 and "/broker" not in asked, asked
+        view = browser.window(page, "finance").locator(".fin-page")
+        await view.get_by_role("button", name="Ручной журнал и исключения").click()
+        await view.get_by_text("Нет расходов").wait_for()
+        assert asked.count("/broker") == 1 and not errors
     finally:
         await page.context.close()
 
