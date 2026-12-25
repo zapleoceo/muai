@@ -26,7 +26,7 @@ async def test_single_financier_owner(monkeypatch, mode, flag, expected):
     for module in (app, service):
         monkeypatch.setattr(module, "init_engine", AsyncMock())
         monkeypatch.setattr(module, "close_engine", AsyncMock())
-    for module in (app.office_pm, app.inbox_worker, app.finance_inbox, app.bybit_worker, app.mono_sync, app.fx_worker,
+    for module in (app.inbox_worker, app.finance_inbox, app.bybit_worker, app.mono_sync, app.fx_worker,
                    app.poster_sync, service.explain_worker):
         monkeypatch.setattr(module, "loop", AsyncMock())
     monkeypatch.setattr(service, "_heartbeat", AsyncMock())
@@ -86,7 +86,7 @@ async def test_console_reads_bybit_history_only_by_its_flag(monkeypatch, mode, f
 
     monkeypatch.setattr(app, "init_engine", AsyncMock())
     monkeypatch.setattr(app, "close_engine", AsyncMock())
-    for module in (app.office_pm, app.inbox_worker, app.finance_inbox, app.mono_sync, app.fx_worker, app.poster_sync):
+    for module in (app.inbox_worker, app.finance_inbox, app.mono_sync, app.fx_worker, app.poster_sync):
         monkeypatch.setattr(module, "loop", AsyncMock())
     monkeypatch.setattr(app.bybit_worker, "loop", forever)
     monkeypatch.setattr(app.bybit_worker, "ledger_loop", forever)

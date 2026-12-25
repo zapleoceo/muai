@@ -274,18 +274,11 @@ def test_a_link_reaches_the_model_without_its_text(ref, sent):
     assert json.loads(request.messages[1]["content"])["refs"] == [sent]
 
 
-def test_brief_request_is_the_request_of_the_queue():
+def test_brief_request_carries_the_messages_of_the_brief():
     row = {"project": "Vera", "title": "Пульт", "goal": "Добавить поле", "event_id": 5, "trusted": True}
     request = pm_role.brief_request(row, "Правила", {"policy": {"version": 1}})
-    assert request.messages == pm_brief.messages(row, "Правила", [])
+    assert request.messages == pm_brief.messages(row, "Правила")
     assert request.options == {"temperature": 0.1}
-
-
-@pytest.mark.parametrize("row,old", [
-    ({}, False), ({"broker_key": None}, False), ({"broker_key": "k", "brief": None}, True),
-    ({"broker_key": "k", "broker_job": 7}, True), ({"broker_key": "k", "brief": "ТЗ"}, False)])
-def test_only_a_reserved_turn_stays_with_the_old_pm(row, old):
-    assert pm_brief.old_pm_finishes(row) is old
 
 
 ORDER = {"id": "c", "event_id": 5, "project": "Vera", "title": "Пульт", "goal": "Добавить поле", "trusted": False}

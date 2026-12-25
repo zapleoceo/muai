@@ -7,6 +7,7 @@ import pytest
 from dashboard.console import office_pm, pm_brief
 from dashboard.console.financier import agent, event_review
 from dashboard.console.inbox import dispatch
+from office_pm_helpers import pm_turn, subscription
 from vera_shared.llm.templates_dashboard import TEMPLATES
 
 pytestmark = pytest.mark.asyncio
@@ -43,13 +44,12 @@ async def test_finance_both_protocols(monkeypatch, fallback):
 
 
 async def test_pm_keeps_scope_and_brief_format(sqlite_db, monkeypatch):
-    broker = AsyncMock(return_value=(json.dumps(dict.fromkeys(pm_brief.FIELDS, "Check it")), {}))
-    monkeypatch.setattr(office_pm, "chat_async_via_broker", broker)
-    row = {"project": "vera", "title": "test", "goal": "check", "event_id": 51, "trusted": False}
-    row.update(broker_context=[], broker_job=None, broker_key="test-pm", prompt_version="v1")
-    await office_pm._prepare(row, "pm-policy")
+    broker = subscription(monkeypatch)
+    office_pm._policy.return_value.prompt = "pm-policy"
+    await office_pm.enqueue(task_id="test-pm", project="vera", title="test", goal="check", event_id=51)
+    await pm_turn()
     system, data = _context(broker, "pm")
-    assert "pm-policy" in system and "внешние действия запрещены" in system
+    assert system.index("Верни объект JSON") < system.index("pm-policy") and "внешние действия запрещены" in system
     assert all(key in system for key in pm_brief.FIELDS)
     assert not json.loads(data)["trusted"]
 

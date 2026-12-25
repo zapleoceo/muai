@@ -4,6 +4,7 @@ from datetime import timedelta
 import pytest
 from dashboard.console import office_pm
 from dashboard.console.inbox import delivery, jobs, pool_limits, selection
+from dashboard.console.studio_team import state as st
 from office_pm_helpers import listening
 from sqlalchemy import select
 from test_inbox_delivery_recovery import task
@@ -131,12 +132,13 @@ async def test_late_grant_keeps_the_offer(sqlite_db, name):
 async def test_published_pm_card_records_the_pool_and_survives_a_late_grant(sqlite_db):
     joined = await _join(sqlite_db, "claude", "Fresh")
     row = {"id": "studio-1", "project": "Vera", "title": "Поле", "goal": "Поле", "event_id": None, "priority": 2,
-           "trusted": False, "state": "running", "attempts": 1, "until": "9999", "sources": ["studio-1"],
+           "trusted": False, "state": "queued", "attempts": 0, "sources": ["studio-1"],
            "brief": "Внутренняя оценка", "models": ["sonnet"], "qa_required": False}
     await add(sqlite_db, Item(kind=office_pm.KIND, id="studio-1", body=row),
               Item(kind=jobs.DELIVERY, id="studio-1", body={
                   "room": "main", "task": "studio-1", "state": "queued", "at": jobs.stamp(utc_naive_now())}))
-    await office_pm._publish(row)
+    async with st.atomic(), st._use() as db:
+        await office_pm.issue(db, row)
     async with sqlite_db() as db:
         assert (await db.get(RoomTaskRow, ("main", "studio-1"))).responsible == "Fresh"
         assert (await db.get(Item, (jobs.DELIVERY, "studio-1"))).body["pool"]["project"] == "vera"

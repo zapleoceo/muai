@@ -7,6 +7,7 @@ import pytest
 from dashboard import pm_presence, pm_supervision
 from dashboard.console import office_pm
 from dashboard.console.inbox import delivery, jobs, routing_gate
+from dashboard.console.studio_team import state as st
 from dashboard.pm_self_pickup import free_ready_cards
 from sqlalchemy import select
 from test_inbox_dispatch import add
@@ -183,11 +184,12 @@ async def test_ticket_ends_without_a_request(sqlite_db):
 
 async def test_prepared_card_needs_no_executor_online(sqlite_db):
     row = {"id": "studio-1", "project": "muai", "title": "Поле", "goal": "Поле", "event_id": None,
-           "priority": 2, "trusted": False, "state": "running", "attempts": 1, "until": "9999",
+           "priority": 2, "trusted": False, "state": "queued", "attempts": 0,
            "sources": ["studio-1"], "brief": "Сделать поле", "models": ["sonnet"],
            "qa_required": False}
     await add(sqlite_db, Item(kind=office_pm.KIND, id="studio-1", body=row))
-    await office_pm._publish(row)
+    async with st.atomic(), st._use() as db:
+        await office_pm.issue(db, row)
     card = await _get(sqlite_db, "studio-1")
     assert (card.responsible, card.auto_pickup) == (SERVER_DISPATCHER, True)
     assert not await _messages(sqlite_db)

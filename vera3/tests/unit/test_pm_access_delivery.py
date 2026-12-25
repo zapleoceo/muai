@@ -5,7 +5,7 @@ import pytest
 from dashboard.console import office_pm as pm
 from dashboard.console.inbox import delivery, pickup_backoff, selection
 from dashboard.console.studio_team import state as st
-from office_pm_helpers import listen, listening, subscription
+from office_pm_helpers import listen, listening, pm_turn, subscription
 from sqlalchemy import select
 from test_inbox_dispatch import add
 from test_inbox_routing import here
@@ -73,7 +73,7 @@ async def test_project_grant_ranks_first_without_waking_old_sessions(sqlite_db, 
               here("Live", "claude"), listening(_profile("Live", SONNET, "claude"), utc_naive_now()))
     key = await pm.enqueue(task_id="access-demo", title="Пульт", goal="Добавить поле",
                            project="Vera", trusted=True)
-    await pm.tick()
+    await pm_turn()
     ready = await st.require(pm.KIND, key)
     assert ready["responsible"] == "Live" and ready["executor_principal"] == "claude"
     await add(sqlite_db, _grant(2, "dot"))
@@ -96,7 +96,7 @@ async def test_rank_and_decline(sqlite_db, monkeypatch):
         await add(sqlite_db, _reg(name, runtime))
     key = await pm.enqueue(task_id="decline-demo", title="Пульт", goal="Добавить поле",
                            project="Vera", trusted=True)
-    await pm.tick()
+    await pm_turn()
     assert (await st.require(pm.KIND, key))["responsible"] == "Acer_Panel"
     now = utc_naive_now()
     await add(sqlite_db, Offer(offer_id="no", room="main", task_id=key, executor_id="Acer_Panel",
@@ -131,7 +131,7 @@ async def test_pm_retries_the_only_executor_after_a_new_signal(sqlite_db, monkey
     await add(sqlite_db, _grant(1, "dot"), _profile("Acer_Panel", SONNET), here("Acer_Panel"))
     key = await pm.enqueue(task_id="one-executor", title="Пульт", goal="Добавить поле",
                            project="Vera", trusted=True)
-    await pm.tick()
+    await pm_turn()
     assert (await st.require(pm.KIND, key))["responsible"] == "Acer_Panel"
     deadline = utc_naive_now()
     async with sqlite_db() as db:

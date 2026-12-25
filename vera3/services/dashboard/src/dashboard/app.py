@@ -17,7 +17,6 @@ from dashboard.access_log import hide_login_codes
 from dashboard.assets_routes import router as assets_router
 from dashboard.auth_routes import router as auth_router
 from dashboard.console import (
-    office_pm,
     office_qa_role,
     office_telemetry,
     pm_server_role,
@@ -60,7 +59,6 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     watchdog = start_watchdog()  # ссылка держится: иначе задачу собирает GC
     review_task = asyncio.create_task(prompt_nightly.loop(), name="prompt-nightly")
     telemetry_task = asyncio.create_task(office_telemetry.office_telemetry_loop(), name="office-telemetry")
-    pm_task = asyncio.create_task(office_pm.loop(), name="office-pm")
     inbox_task = asyncio.create_task(inbox_worker.loop(), name="inbox-worker")
     finance_inbox_task = asyncio.create_task(finance_inbox.loop(), name="finance-inbox")
     app.state.bybit_wake = asyncio.Event()
@@ -92,7 +90,6 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         await stop_scheduler(bybit_ledger_task)
         await stop_scheduler(bybit_task)
         await stop_scheduler(finance_inbox_task)
-        await stop_scheduler(pm_task)
         await stop_scheduler(inbox_task)
         await stop_scheduler(studio_worker)
         await stop_watchdog(watchdog)

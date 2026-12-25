@@ -5,9 +5,9 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
-from dashboard.console import office_pm, studio_tasks
+from dashboard.console import studio_tasks
 from dashboard.console.inbox import dispatch
-from office_pm_helpers import subscription
+from office_pm_helpers import pm_turn, subscription
 from test_inbox_dispatch import add, event
 from test_inbox_routing import here
 from vera_mcp.room_intake_tool import room_task_intake
@@ -51,7 +51,7 @@ async def _studio(priority, ch="a"):
         data["priority"] = priority
     key = (await studio_tasks.create_office_task(
         studio_tasks.NewTask(**data, client_id=ch * 32)))["task_id"]
-    assert await office_pm.tick()
+    assert await pm_turn()
     return key
 
 

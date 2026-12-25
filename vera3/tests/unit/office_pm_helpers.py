@@ -3,7 +3,8 @@ import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
-from dashboard.console import office_pm, pm_brief
+from dashboard.console import office_pm, pm_brief, pm_server_role, studio_broker
+from dashboard.console.department import roles, store, worker
 from sqlalchemy import select
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
 from vera_shared.office import pm_presence
@@ -39,7 +40,19 @@ async def coordinator_on(sqlite_db, at, label="PM_Astra_Acer"):
         listening(inst, at).last_seen_at = at
 
 
+async def pm_turn():
+    """The engine takes the queued briefs, asks the model and applies its answer. Pauses are skipped."""
+    for _ in range(5):
+        for event in await store.rows():
+            if event.get("due"):
+                await store.save({**event, "due": None})
+        await worker.tick(schedule=False)
+    await pm_server_role.intake()  # what the event waits for becomes the reason of the brief
+    return True
+
+
 def subscription(monkeypatch, *, registered=True):
+    """The PM role is on. The returned mock stands for its model: arguments of the request, (text, meta) in reply."""
     if registered:
         async def routes(db, now, project, goal, **kwargs):
             active, _ = await office_pm.selection.presence(now)
@@ -53,5 +66,24 @@ def subscription(monkeypatch, *, registered=True):
         **dict.fromkeys(pm_brief.FIELDS, "Проверить пульт на телефоне"),
         "complexity": "standard", "model": "sonnet", "qa_required": True,
         "decision_reason": "Обычная доработка"}), {}))
-    monkeypatch.setattr(office_pm, "chat_async_via_broker", broker)
+    jobs = {}
+
+    async def request(path, *, post=None, key=None, **params):
+        if path.startswith("queues/"):
+            return {"ready": True, "no_paid": True}
+        if path != "jobs":
+            return jobs[int(path.split("/")[1])]
+        if key not in jobs:
+            text, _ = await broker(agent=post["labels"]["agent"], **post, **params)
+            jobs[key] = len(jobs) // 2 + 1
+            jobs[jobs[key]] = {"job_id": jobs[key], "labels": post["labels"], "trace_id": post["trace_id"],
+                               "status": "done", "text": text}
+        return {"job_id": jobs[key]}
+
+    monkeypatch.setenv("PM_ENGINE", "on")
+    monkeypatch.setattr(roles, "ROLES", {})
+    roles.register(pm_server_role.ROLE)
+    monkeypatch.setattr(studio_broker, "request", request)
+    # test_inbox_recovery and test_outbound_sends still call it by the old name: open PRs 823 and 532 change them.
+    monkeypatch.setattr(office_pm, "tick", pm_turn, raising=False)
     return broker

@@ -1,5 +1,5 @@
-"""PM_ENGINE decides who works as PM: off, the default, keeps the old queue; on starts the role of the engine.
-drain is the step between them: both sides finish what they have and take nothing new.
+"""PM_ENGINE is the switch of the PM role: on works, drain finishes what it has and takes nothing new, off stops it.
+Without the role briefs wait in the queue and questions go to Duet and DOT.
 
 The bot, the dashboard and mcp read the variable, and during a rollout their values may differ. So it only decides
 who takes new work. Who has a started turn is stored in the database: `engine` in the brief, the mark of a question.

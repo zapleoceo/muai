@@ -11,7 +11,7 @@ from console_kit import client, console_app
 from dashboard.console import office_pm
 from dashboard.console.inbox import dispatch, feed, repo, selection, worker
 from dashboard.console.studio_team import state as st
-from office_pm_helpers import subscription
+from office_pm_helpers import pm_turn, subscription
 from sqlalchemy import select
 from test_inbox_agent import agent, card_from, event
 from test_inbox_dispatch import add
@@ -31,7 +31,7 @@ async def complete_pm(monkeypatch):
 
     subscription(monkeypatch)
     monkeypatch.setattr(selection, "select_executor", AsyncMock(return_value=("Acer_Office", "dot", "free")))
-    assert await office_pm.tick()
+    assert await pm_turn()
 
 
 def recording(seen, answer):

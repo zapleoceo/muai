@@ -4,7 +4,6 @@ from __future__ import annotations
 import asyncio
 import json
 import os
-from contextvars import ContextVar
 from datetime import timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -25,7 +24,6 @@ from dashboard.console import (
     studio_broker,
 )
 from dashboard.console.department import role_worker, roles, sending, store, worker
-from dashboard.console.studio_team import repo
 from dashboard.console.studio_team import state as st
 from sqlalchemy import func, select
 from vera_shared.db.engine import close_engine, get_session, init_engine
@@ -45,14 +43,6 @@ BRIEF = json.dumps({**dict.fromkeys(pm_brief.FIELDS, "Проверить пул�
                     "qa_required": True, "decision_reason": "Обычная доработка"})
 RULES = "Справка PM: Берите ДД.ММ"
 WORK = json.dumps({"kind": "fact", "fact": next(iter(pm_role.facts_of(RULES)))})
-
-MODE: ContextVar[str] = ContextVar("pm_mode", default="on")  # one value per task, as in two processes
-
-
-async def _as(mode: str, step):
-    MODE.set(mode)
-    return await step()
-
 
 @pytest_asyncio.fixture
 async def pg(monkeypatch, pg_schema_reset):
@@ -81,55 +71,19 @@ async def _count(table) -> int:
         return await db.scalar(select(func.count()).select_from(table))
 
 
-async def _behind_the_lock(*steps):
-    """Start the steps together while another connection holds the Studio lock, then let them race."""
-    async with get_session() as other:
-        await repo.lock_all(other)
-        running = [asyncio.create_task(step) for step in steps]
-        await asyncio.sleep(0.3)
-        assert not any(task.done() for task in running)
-    return await asyncio.gather(*running)
-
-
-@pytest.mark.parametrize("old_first", [False, True])
-async def test_the_engine_and_the_old_pm_never_share_a_brief(pg, monkeypatch, old_first):
-    await _order()
-    monkeypatch.setattr(pm_engine, "_mode", MODE.get)
-    steps = [_as("on", pm_server_role.intake), _as("off", office_pm._claim)]
-    await _behind_the_lock(*(reversed(steps) if old_first else steps))
-    row = await st.require(office_pm.KIND, "c")
-    events = await store.rows()
-    assert (row["state"] == "running") != bool(row.get("engine"))
-    assert bool(row.get("engine")) == bool(events)
-
-
-async def test_the_old_pm_does_not_take_a_stored_turn_and_a_late_apply_is_refused(pg, monkeypatch):
+async def test_a_late_apply_is_refused_after_off_and_accepted_in_drain(pg, monkeypatch):
     await _order()
     await worker.tick(schedule=False)
     event, = await store.rows()
     assert event["state"] == "running"
     late = await pm_server_role.apply(event, roles.Answer(BRIEF, {}))
     monkeypatch.setenv("PM_ENGINE", "off")
-    assert await office_pm._claim() is None
     with pytest.raises(sending.Superseded):
         await role_worker._finish(event, late)
     assert await _count(RoomTaskRow) == 0 and (await store.require(event["id"]))["state"] == "running"
     monkeypatch.setenv("PM_ENGINE", "drain")
     await role_worker._finish(event, late)
     assert await _count(RoomTaskRow) == 1 and (await st.require(office_pm.KIND, "c"))["state"] == "ready"
-
-
-async def test_the_engine_does_not_take_a_turn_of_the_old_pm(pg, monkeypatch):
-    await _order()
-    monkeypatch.setenv("PM_ENGINE", "off")
-    row = await office_pm._claim()
-    row = await office_pm._reserve(row, {"version": 1}, {"prompt_version": "1", "prompt_hash": "h"})
-    async with st.atomic():
-        await st.put(office_pm.KIND, "c", {**row, "until": ""})
-    monkeypatch.setenv("PM_ENGINE", "on")
-    await worker.tick(schedule=False)
-    assert await store.rows() == []
-    assert (await office_pm._claim())["broker_key"] == row["broker_key"]
 
 
 async def test_a_question_moves_once_from_pm_to_the_curators_and_then_to_the_owner(pg, monkeypatch):

@@ -7,11 +7,10 @@ from dashboard.console import office_pm as pm
 from dashboard.console import pm_brief
 from dashboard.console.inbox import delivery
 from dashboard.console.studio_team import state as st
-from office_pm_helpers import subscription
+from office_pm_helpers import pm_turn, subscription
 from sqlalchemy import select
 from test_inbox_dispatch import add
 from test_inbox_routing import here
-from test_office_pm import retry
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
 from vera_shared.db.models_office_registry import OfficeExecutorReportRow as Report
 from vera_shared.db.models_office_registry import OfficeExecutorRow as Reg
@@ -64,11 +63,11 @@ async def test_recommended_astra_can_be_assigned_to_and_claimed_by_sol(sqlite_db
     broker.return_value = json.dumps(recommendation), {}
     key = await pm.enqueue(task_id="test-urgent", project="Vera", title="Пульт",
                            goal="Поменять цвет иконки", trusted=True, priority=0)
-    assert await pm.tick()
+    assert await pm_turn()
     wait = await st.require(pm.KIND, key)
-    assert wait["state"] == "retry" and pm_models.waiting() in wait["reason"]
+    assert wait["state"] == "queued" and pm_models.waiting() in wait["reason"]
     await add(sqlite_db, here("Acer_Panel"), _profile("Acer_Panel", SOL))
-    await retry(key)
+    await pm_turn()
     ready = await st.require(pm.KIND, key)
     assert ready["state"] == "ready" and ready["executor_model"] == SOL
     assert ready["models"] == ["astra", "opus"] and ready["priority"] == 0
