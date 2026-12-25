@@ -10,6 +10,7 @@ from vera_shared.db.models_room import RoomTaskQuestionRow as Question
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.inbox.clarification import answer_clarification
 from vera_shared.office.intake_common import office_room
+from vera_shared.owner_mail import box
 from vera_shared.redact_view import redact_view
 from vera_shared.room import messages, questions
 from vera_shared.timeutil import utc_naive_now
@@ -19,6 +20,8 @@ UPDATE = "office_tg_update"
 
 
 async def _notice(db: AsyncSession, mid: int) -> str | None:
+    if mail := await box.by_message(db, mid):
+        return mail[1].get("task_id")
     if office_room() != "main" or db.get_bind().dialect.name != "postgresql":
         return None
     if not await db.scalar(text("SELECT to_regclass('office_notice') IS NOT NULL")):

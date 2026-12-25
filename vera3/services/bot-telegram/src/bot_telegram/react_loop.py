@@ -11,11 +11,11 @@ import logging
 from collections.abc import Awaitable, Callable
 from datetime import timedelta
 
-from aiogram import Bot
 from vera_shared import flags
 from vera_shared.db import react_context, react_feed, react_log, react_rules
 from vera_shared.db.models import EventRow
 from vera_shared.db.react_rules import Rule
+from vera_shared.owner_mail.box import Letter
 from vera_shared.telegram_react import settings, urgent
 from vera_shared.telegram_react.match import Incoming, incoming_from_event, match
 from vera_shared.timeutil import utc_naive_now
@@ -27,7 +27,7 @@ log = logging.getLogger(__name__)
 # so a short poll of the indexed id range is the trigger.
 INTERVAL_S = 5.0
 BATCH = 200
-DraftHook = Callable[[Bot, int, Incoming, Rule], Awaitable[str]]
+DraftHook = Callable[[int, Incoming, Rule], Awaitable[tuple[str, list[Letter]]]]
 
 
 def max_age() -> timedelta:
@@ -35,7 +35,7 @@ def max_age() -> timedelta:
     return timedelta(minutes=flags.number("TELEGRAM_REACT_MAX_AGE_MINUTES"))
 
 
-async def _react(bot: Bot, owner_id: int, event: EventRow, rules: list[Rule],
+async def _react(owner_id: int, event: EventRow, rules: list[Rule],
                  draft: DraftHook) -> str | None:
     item = incoming_from_event(event)
     if item is None or item.at < utc_naive_now() - max_age():
@@ -59,24 +59,24 @@ async def _react(bot: Bot, owner_id: int, event: EventRow, rules: list[Rule],
     if rule.action == "digest":
         return react_feed.QUEUED if await react_feed.claim(
             event, rule.id, rule.action, react_feed.QUEUED) else None
-    # Whoever inserts this row acts, once. It is written before anything leaves, so neither
-    # a second worker, a crash, nor the same message stored as another event can repeat it.
+    # Whoever inserts this row acts, once: neither a second worker, a crash, nor the same
+    # message stored as another event can repeat it. The letter to the owner is saved with it.
+    if rule.action == "notify":
+        outcome, letters = await react_notify.notice(item, rule)
+        return outcome if await react_feed.claim(event, rule.id, rule.action, outcome, letters) else None
     if not await react_feed.claim(event, rule.id, rule.action, react_feed.CLAIMED):
         return None
     try:
-        if rule.action == "draft":
-            outcome = await draft(bot, owner_id, item, rule)
-        else:
-            outcome = await react_notify.notify(bot, owner_id, item, rule)
+        outcome, letters = await draft(owner_id, item, rule)
     except Exception:
-        # Telegram may have accepted the message before failing: never retried on its own.
-        log.exception("telegram react: event %s, delivery unknown", event.id)
-        outcome = react_feed.UNKNOWN
-    await react_feed.settle(event.id, outcome)
+        # The model has been paid for: never retried on its own.
+        log.exception("telegram react: event %s, draft outcome unknown", event.id)
+        outcome, letters = react_feed.UNKNOWN, []
+    await react_feed.settle(event.id, outcome, letters)
     return outcome
 
 
-async def _finish_context(bot: Bot, owner_id: int) -> list[str]:
+async def _finish_context(owner_id: int) -> list[str]:
     sent = []
     for event, rule_id in await react_feed.urgent_due(utc_naive_now() - urgent.BURST, BATCH):
         item = incoming_from_event(event)
@@ -84,28 +84,19 @@ async def _finish_context(bot: Bot, owner_id: int) -> list[str]:
         if (not item or not rule or rule.id != rule_id or rule.instructions != settings.URGENT_PRIVATE
                 or not urgent.eligible(event, item, rule, owner_id)
                 or not await urgent.personal(item.chat_id, item.text)):
-            if claimed := await react_feed.take_context((event.id,), rule_id):
-                await react_feed.settle(claimed, react_feed.DROPPED)
+            await react_feed.take_context((event.id,), rule_id, react_feed.DROPPED)
             continue
         history = await react_context.chat_lines(item.chat_id, event.id, urgent.CONTEXT_LINES,
                                                  after=urgent.BURST)
         reply = urgent.dialog_reply(history, event.id)
-        claimed = await react_feed.take_context(reply.event_ids, rule_id)
-        if claimed is None:
-            continue
-        outcome = react_feed.DROPPED
-        if reply.summary:
-            try:
-                outcome = await react_notify.notify(bot, owner_id, item, rule, answer=reply.summary)
-                sent.append(outcome)
-            except Exception:
-                log.exception("telegram react: event %s, delivery unknown", claimed)
-                outcome = react_feed.UNKNOWN
-        await react_feed.settle(claimed, outcome)
+        outcome, letters = (await react_notify.notice(item, rule, answer=reply.summary) if reply.summary
+                            else (react_feed.DROPPED, []))
+        if await react_feed.take_context(reply.event_ids, rule_id, outcome, letters) and reply.summary:
+            sent.append(outcome)
     return sent
 
 
-async def tick(bot: Bot, owner_id: int, draft: DraftHook | None = None) -> list[str]:
+async def tick(owner_id: int, draft: DraftHook | None = None) -> list[str]:
     """One pass: outcomes of the reactions it made. With the switch off it does nothing."""
     if not settings.enabled():
         return []
@@ -118,19 +109,19 @@ async def tick(bot: Bot, owner_id: int, draft: DraftHook | None = None) -> list[
     rules = await react_rules.enabled_rules()
     outcomes = []
     for event in await react_feed.new_events(last, BATCH):
-        outcome = await _react(bot, owner_id, event, rules, draft or react_draft.handle)
+        outcome = await _react(owner_id, event, rules, draft or react_draft.handle)
         if outcome is not None:
             outcomes.append(outcome)
         await react_log.advance(event.id)
-    await react_notify.send_due_digests(bot, owner_id, rules)
-    outcomes.extend(await _finish_context(bot, owner_id))
+    await react_notify.post_due_digests(rules)
+    outcomes.extend(await _finish_context(owner_id))
     return outcomes
 
 
-async def run_forever(bot: Bot, owner_id: int, interval_s: float = INTERVAL_S) -> None:
+async def run_forever(owner_id: int, interval_s: float = INTERVAL_S) -> None:
     while True:
         try:
-            await tick(bot, owner_id)
+            await tick(owner_id)
         except asyncio.CancelledError:
             raise
         except Exception:

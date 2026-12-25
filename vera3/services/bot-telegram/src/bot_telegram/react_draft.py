@@ -13,10 +13,11 @@ import os
 from datetime import timedelta
 
 import httpx
-from aiogram import Bot
 from vera_shared.db import react_context, react_log, react_rules
 from vera_shared.db.react_rules import Rule
 from vera_shared.llm.client import LLMCallFailed
+from vera_shared.owner_mail.box import Letter
+from vera_shared.owner_mail.policy import Topic
 from vera_shared.telegram_react import settings
 from vera_shared.telegram_react.match import Incoming, match
 from vera_shared.timeutil import utc_naive_now
@@ -57,9 +58,8 @@ async def save_in_chat(rule_id: int, incoming: Incoming, reply_to: int | None, t
     return str(body.get("status") or body.get("detail") or f"http_{response.status_code}")
 
 
-async def _say(bot: Bot, owner_id: int, html: str, outcome: str) -> str:
-    await bot.send_message(owner_id, html)
-    return outcome
+def _say(incoming: Incoming, html: str, outcome: str) -> tuple[str, list[Letter]]:
+    return outcome, [Letter(f"react:{incoming.event_id}", Topic.INCOMING, html)]
 
 
 async def current(rule: Rule, incoming: Incoming) -> Rule | None:
@@ -70,55 +70,55 @@ async def current(rule: Rule, incoming: Incoming) -> Rule | None:
     return fresh
 
 
-async def handle(bot: Bot, owner_id: int, incoming: Incoming, rule: Rule) -> str:
-    """Outcome for react_log; only the owner gets a message from here."""
+async def handle(owner_id: int, incoming: Incoming, rule: Rule) -> tuple[str, list[Letter]]:
+    """Outcome for react_log and letters; only the owner gets a message from here."""
     if owner_id == 0:
         raise RuntimeError("OWNER_TELEGRAM_ID not set — refusing to send")
     since = utc_naive_now() - timedelta(hours=1)
     if await react_log.count_since("draft", since, MODEL_OUTCOMES) >= settings.draft_per_hour():
-        return "rate_limited"
+        return "rate_limited", []
     rule = await current(rule, incoming)
     if rule is None:
-        return "rule_inactive"
+        return "rule_inactive", []
     if not rule.allow_llm:
-        return await _say(bot, owner_id, notice_html(
+        return _say(incoming, notice_html(
             incoming, rule, "Новое сообщение; черновик без модели выключен (нет allow_llm)"),
             "notified_no_llm")
     if not os.environ.get("DUET_APPROVAL_SECRET", ""):
-        return await _say(bot, owner_id, notice_html(
+        return _say(incoming, notice_html(
             incoming, rule, "Новое сообщение; черновик не записать: нет DUET_APPROVAL_SECRET"),
             "notified_no_secret")
     lines = await react_context.chat_lines(incoming.chat_id, incoming.event_id, HISTORY)
     # Re-read right before the model sees the chat: allow_llm may have been switched off.
     rule = await current(rule, incoming)
     if rule is None or not rule.allow_llm:
-        return "rule_inactive"
+        return "rule_inactive", []
     try:
         text = await compose(rule, incoming.chat_title, lines)
     except LLMCallFailed as exc:
         log.warning("react draft: model unavailable for event %s: %s",
                     incoming.event_id, type(exc).__name__)
-        return await _say(bot, owner_id, notice_html(
+        return _say(incoming, notice_html(
             incoming, rule, "Новое сообщение; черновик не получился: модель недоступна"),
             "notified_llm_failed")
     if not text:
-        return await _say(bot, owner_id, notice_html(
+        return _say(incoming, notice_html(
             incoming, rule, "Новое сообщение; модель вернула пустой черновик"), "notified_empty")
     reply_to = await react_context.source_message_id(incoming.event_id)
     rule = await current(rule, incoming)
     if rule is None or not rule.allow_llm:
-        return "rule_inactive"
+        return "rule_inactive", []
     status = await save_in_chat(rule.id, incoming, reply_to, text)
     chat = incoming.chat_title or str(incoming.chat_id)
     if status == "draft_saved":
-        return await _say(bot, owner_id, notice_html(
+        return _say(incoming, notice_html(
             incoming, rule, f"Черновик в чате {chat} готов"), "draft_saved")
     if status == "owner_draft_kept":
-        return await _say(bot, owner_id, notice_html(
+        return _say(incoming, notice_html(
             incoming, rule, f"В чате {chat} уже есть твой черновик, не трогаю.",
             text), "owner_draft_kept")
     if status == "rule_inactive":
-        return "rule_inactive"
-    return await _say(bot, owner_id, notice_html(
+        return "rule_inactive", []
+    return _say(incoming, notice_html(
         incoming, rule, f"Черновик в чат {chat} не записан ({status}).", text),
         "draft_failed")

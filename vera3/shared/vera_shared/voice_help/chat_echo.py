@@ -49,3 +49,9 @@ async def bot_messages(since: datetime) -> list[tuple[str, int]]:
         if type(message_id) is int and message_id > 0:
             found.append((body, message_id))
     return found
+
+
+async def shown_since(since: datetime, *texts: str) -> int | None:
+    """Номер сообщения бота после `since` с одним из этих текстов."""
+    same = {" ".join(text.split()) for text in texts}
+    return next((number for body, number in await bot_messages(since) if " ".join(body.split()) in same), None)

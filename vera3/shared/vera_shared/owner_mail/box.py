@@ -1,0 +1,142 @@
+"""Исходящие владельцу: одна запись на постоянный ключ, пока Telegram не подтвердит доставку.
+
+Записи лежат в `console_studio_items` рядом с квитанциями вопросов Офиса, отдельной таблицы нет.
+Запись создаётся в одной транзакции с тем, о чём она сообщает: перезапуск её не теряет и не повторяет.
+
+pending → sending → sent | rejected (точный отказ, повтор по времени) | unknown (исход неясен: сверка
+с чатом, затем один повтор с пометкой) | failed (сутки отказов).
+"""
+from __future__ import annotations
+
+from collections.abc import Iterable
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from typing import Any
+
+from sqlalchemy import and_, case, delete, or_, select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from vera_shared.db.engine import get_session
+from vera_shared.db.models_console import ConsoleStudioItemRow as Item
+from vera_shared.owner_mail.policy import OUTCOMES, Outcome, Topic, may_send
+from vera_shared.voice_help.chat_echo import shown_since, visible_text
+from vera_shared.voice_help.delivery_claim import classify_send_error
+from vera_shared.voice_help.send_policy import (
+    CLAIM_TIMEOUT,
+    MAX_RESULT_AGE,
+    REPEAT_AFTER,
+    REPEAT_NOTE,
+    retry_delay,
+    stamp,
+)
+
+KIND = "owner_mail"
+KEEP = timedelta(days=90)
+_TEXT = ("html", "plain")
+
+
+@dataclass(frozen=True)
+class Mail:
+    key: str
+    html: str
+    plain: str
+
+
+@dataclass(frozen=True)
+class Letter:
+    """Готовое сообщение для тех, кто пишет его вместе со своей записью."""
+    key: str
+    topic: Topic
+    html: str
+
+
+async def post_all(db: AsyncSession, letters: Iterable[Letter], now: datetime) -> None:
+    for letter in letters:
+        await post(db, letter.key, letter.topic, letter.html, now)
+
+
+async def post(db: AsyncSession, key: str, topic: Topic, html: str, now: datetime, *,
+               plain: str | None = None, task_id: str | None = None) -> bool:
+    """Записать в транзакции вызывающего. False: сообщение с этим ключом уже есть."""
+    insert = pg_insert if db.get_bind().dialect.name == "postgresql" else sqlite_insert
+    made = await db.scalar(insert(Item).values(kind=KIND, id=key, body={
+        "state": "pending", "topic": topic.value, "html": html, "plain": plain or visible_text(html),
+        "task_id": task_id, "at": now.isoformat(), "attempts": 0,
+    }).on_conflict_do_nothing(index_elements=["kind", "id"]).returning(Item.id))
+    return made is not None
+
+
+async def claim(now: datetime) -> Mail | None:
+    """Отметить отправку до обращения к Telegram. Неотложное идёт первым."""
+    body = Item.body
+    topic, state = body["topic"].as_string(), body["state"].as_string()
+    async with get_session() as db:
+        item = await db.scalar(select(Item).where(
+            Item.kind == KIND, topic.in_([each.value for each in Topic if may_send(each, now)]),
+            or_(state == "pending",
+                and_(state == "rejected", body["retry_at"].as_string() <= now.isoformat())),
+        ).order_by(case((topic.in_([each.value for each in Topic if OUTCOMES[each] is Outcome.NOW]), 0), else_=1),
+                   body["at"].as_string(), Item.id).limit(1).with_for_update(skip_locked=True))
+        if item is None:
+            return None
+        note = REPEAT_NOTE if item.body.get("repeated") else ""
+        item.body = {**item.body, "state": "sending", "claimed_at": now.isoformat(),
+                     "attempts": item.body["attempts"] + 1}
+        return Mail(item.id, note + item.body["html"], note + item.body["plain"])
+
+
+def _closed(body: dict[str, Any], state: str, **facts: Any) -> dict[str, Any]:
+    """Итог без текста: он больше не нужен."""
+    return {**{k: v for k, v in body.items() if k not in (*_TEXT, "retry_at", "repeat_at")}, "state": state, **facts}
+
+
+async def settle(key: str, receipt: int | None, error: Exception | None, now: datetime) -> None:
+    async with get_session() as db:
+        item = await db.get(Item, (KIND, key), with_for_update=True)
+        if item is None or item.body["state"] != "sending":
+            return
+        body = item.body
+        if type(receipt) is int and receipt > 0:
+            item.body = _closed(body, "sent", message_id=receipt)
+        elif error is None or classify_send_error(error) != "error":
+            item.body = {**body, "state": "unknown", "repeat_at": (now + REPEAT_AFTER).isoformat()}
+        elif now - (stamp(body["at"]) or now) > MAX_RESULT_AGE:
+            item.body = _closed(body, "failed", reason=f"Telegram отказывал сутки: {type(error).__name__}")
+        else:
+            retry = now + retry_delay(error, body["attempts"])
+            item.body = {**body, "state": "rejected", "retry_at": retry.isoformat()}
+
+
+async def settle_unclear(now: datetime) -> None:
+    """Отправки без исхода: дошедшие закрыть по чату, остальные вернуть в очередь один раз с пометкой."""
+    body = Item.body
+    state = body["state"].as_string()
+    async with get_session() as db:
+        rows = await db.scalars(select(Item).where(Item.kind == KIND, or_(
+            and_(state == "sending", body["claimed_at"].as_string() <= (now - CLAIM_TIMEOUT).isoformat()),
+            and_(state == "unknown", body["repeat_at"].as_string() <= now.isoformat()),
+        )).with_for_update(skip_locked=True))
+        for item in rows.all():
+            claimed = stamp(item.body["claimed_at"]) or now
+            if await shown_since(claimed, visible_text(item.body["html"]), item.body["plain"]):
+                item.body = _closed(item.body, "sent")
+            elif item.body.get("repeated") or now - claimed > MAX_RESULT_AGE:
+                item.body = _closed(item.body, "unknown", reason="Telegram не подтвердил доставку")
+            else:
+                item.body = {**item.body, "state": "pending", "repeated": True}
+
+
+async def by_message(db: AsyncSession, message_id: int) -> tuple[str, dict[str, Any]] | None:
+    """Ключ и запись сообщения, на которое ответил владелец."""
+    item = await db.scalar(select(Item).where(
+        Item.kind == KIND, Item.body["message_id"].as_integer() == message_id).limit(1))
+    return (item.id, item.body) if item else None
+
+
+async def forget_old(now: datetime) -> None:
+    async with get_session() as db:
+        await db.execute(delete(Item).where(
+            Item.kind == KIND, Item.body["state"].as_string().in_(("sent", "failed", "unknown")),
+            Item.body["at"].as_string() < (now - KEEP).isoformat()))

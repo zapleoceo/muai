@@ -1,6 +1,7 @@
 """What the reaction loop reads and queues: new Telegram events and digest rows."""
 from __future__ import annotations
 
+from collections.abc import Callable, Iterable
 from datetime import datetime, timedelta
 
 from sqlalchemy import func, select, update
@@ -9,6 +10,7 @@ from sqlalchemy.exc import IntegrityError
 from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow
 from vera_shared.db.models_react import TelegramReactLog
+from vera_shared.owner_mail.box import Letter, post_all
 from vera_shared.telegram_react.match import marked_chat_id
 from vera_shared.timeutil import utc_naive_now
 
@@ -35,14 +37,6 @@ async def new_events(after_id: int, limit: int) -> list[EventRow]:
             EventRow.id).limit(limit))).all())
 
 
-async def events_by_ids(event_ids: list[int]) -> list[EventRow]:
-    if not event_ids:
-        return []
-    async with get_session() as db:
-        return list((await db.scalars(select(EventRow).where(
-            EventRow.id.in_(event_ids)).order_by(EventRow.id))).all())
-
-
 async def queued_digests() -> dict[int, list[tuple[int, datetime]]]:
     """Rule id → (event id, queued at) of messages waiting for that rule's digest."""
     async with get_session() as db:
@@ -65,28 +59,32 @@ def message_key(event: EventRow) -> str | None:
     return f"{chat_id}:{msg_id}"
 
 
-async def claim(event: EventRow, rule_id: int, action: str, outcome: str) -> bool:
+async def claim(event: EventRow, rule_id: int, action: str, outcome: str,
+                letters: Iterable[Letter] = ()) -> bool:
     """The journal row that lets exactly one caller act on a message; False if it is taken.
 
     Unique on the event and on the message key, so neither a replay of the event nor the
-    message's second spelling gets through.
+    message's second spelling gets through. The letters to the owner are saved with the row.
     """
     try:
         async with get_session() as db:
             db.add(TelegramReactLog(event_id=event.id, rule_id=rule_id, action=action,
                                     outcome=outcome, created_at=utc_naive_now(),
                                     message_key=message_key(event)))
+            await db.flush()
+            await post_all(db, letters, utc_naive_now())
     except IntegrityError:
         return False
     return True
 
 
-async def settle(event_id: int, outcome: str) -> None:
+async def settle(event_id: int, outcome: str, letters: Iterable[Letter] = ()) -> None:
     """The claimed row gets its real outcome once the action is over."""
     async with get_session() as db:
         await db.execute(update(TelegramReactLog).where(
             TelegramReactLog.event_id == event_id, TelegramReactLog.outcome == CLAIMED).values(
             outcome=outcome))
+        await post_all(db, letters, utc_naive_now())
 
 
 async def urgent_due(before: datetime, limit: int) -> list[tuple[EventRow, int]]:
@@ -100,7 +98,8 @@ async def urgent_due(before: datetime, limit: int) -> list[tuple[EventRow, int]]
         return [(event, rule_id) for event, rule_id in rows if rule_id is not None]
 
 
-async def take_context(event_ids: tuple[int, ...], rule_id: int) -> int | None:
+async def take_context(event_ids: tuple[int, ...], rule_id: int, outcome: str = CLAIMED,
+                       letters: Iterable[Letter] = ()) -> int | None:
     """Take one notification for the whole reply and settle the other queued fragments."""
     async with get_session() as db:
         rows = list(await db.scalars(select(TelegramReactLog).where(
@@ -115,18 +114,23 @@ async def take_context(event_ids: tuple[int, ...], rule_id: int) -> int | None:
                 row.outcome = "grouped"
             return None
         first, *duplicates = candidates
-        first.outcome = CLAIMED
+        first.outcome = outcome
         for row in duplicates:
             row.outcome = "grouped"
+        await post_all(db, letters, utc_naive_now())
         return first.event_id
 
 
-async def take_digest(event_ids: list[int]) -> list[int]:
-    """queued → digested before the summary is sent; only the rows this caller won."""
+async def take_digest(event_ids: list[int],
+                      compose: Callable[[list[EventRow]], Letter | None]) -> list[int]:
+    """queued → digested together with the summary of the rows this caller won."""
     async with get_session() as db:
         taken = (await db.scalars(update(TelegramReactLog).where(
             TelegramReactLog.event_id.in_(event_ids), TelegramReactLog.outcome == QUEUED).values(
             outcome=DIGESTED).returning(TelegramReactLog.event_id))).all()
+        events = await db.scalars(select(EventRow).where(EventRow.id.in_(taken)).order_by(EventRow.id))
+        if taken and (letter := compose(list(events.all()))):
+            await post_all(db, [letter], utc_naive_now())
     return sorted(taken)
 
 

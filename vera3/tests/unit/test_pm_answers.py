@@ -28,7 +28,7 @@ from vera_shared.room.task_fields import ASSIGNED
 from vera_shared.timeutil import utc_naive_now
 from vera_shared.voice_help import hold
 
-pytestmark = pytest.mark.asyncio
+pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("owner_awake")]
 R, T = "main", "t"
 
 

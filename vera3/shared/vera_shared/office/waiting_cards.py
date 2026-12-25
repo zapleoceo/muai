@@ -79,7 +79,7 @@ async def _free(db: AsyncSession, task: Task, now: datetime) -> bool:
     return refusal is None
 
 
-def _title(task: Task) -> str:
+def shown_title(task: Task) -> str:
     """Titles of incoming messages and voice requests retell somebody's words, so they stay in Office."""
     kinds = {ref.get("kind") for ref in task.refs or () if isinstance(ref, dict)}
     if task.task_id.startswith("help-") or kinds & {"voice_event", "voice_command"}:
@@ -176,6 +176,6 @@ async def waiting_cards(db: AsyncSession, room: str, now: datetime, *, told: Map
             quota = await nobody_has_room(db, (room, key))
         reason = FILES_BUSY if waits else NO_QUOTA if quota else await _reason(db, task, replied)
         found.append((task.priority > _URGENT, since, WaitingCard(
-            key, task.fencing_token, _title(task), is_personal(task), since, reason)))
+            key, task.fencing_token, shown_title(task), is_personal(task), since, reason)))
     cards = [card for *_, card in sorted(found, key=lambda entry: entry[:2])]
     return cards, fresh[PER_PASS - 1][0] if len(fresh) > PER_PASS else ""
