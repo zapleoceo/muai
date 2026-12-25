@@ -7,6 +7,7 @@ from datetime import timedelta
 from typing import Any
 
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskRow
@@ -185,6 +186,23 @@ async def update(*, room: str, task_id: str, agent: str, fencing_token: int,
                  project: str | None = None, depends_on: list[str] | None = None,
                  auto_pickup: bool | None = None,
                  responsible: str | None = None, instance: str | None = None) -> dict[str, Any]:
+    async with get_session() as s:
+        if project is not None:
+            await file_barrier.enter(s)
+        row = await held_row(s, room, task_id, agent, fencing_token, instance, text=note)
+        return await update_held(
+            s, row, status=status, note=note, extend_seconds=extend_seconds, next_action=next_action,
+            priority=priority, refs=refs, project=project, depends_on=depends_on,
+            auto_pickup=auto_pickup, responsible=responsible)
+
+
+async def update_held(s: AsyncSession, row: RoomTaskRow, *, status: str | None = None, note: str | None = None,
+                      extend_seconds: int | None = None, next_action: str | None = None,
+                      priority: int | None = None, refs: list[dict[str, Any]] | None = None,
+                      project: str | None = None, depends_on: list[str] | None = None,
+                      auto_pickup: bool | None = None, responsible: str | None = None) -> dict[str, Any]:
+    """Строку заблокировал и сверил `held_row`. При переносе в проект барьер файлов взят до неё."""
+    room, task_id, agent, fencing_token = row.room, row.task_id, row.lease_holder, row.fencing_token
     if priority is not None and not 0 <= priority <= 3:
         raise ValueError("priority must be 0..3 (0 most urgent, default 2)")
     clean_refs = validate_refs(refs) if refs is not None else None
@@ -194,112 +212,108 @@ async def update(*, room: str, task_id: str, agent: str, fencing_token: int,
     clean_resp = clean_responsible(responsible)
     if status is not None and status not in HELD_STATUSES:
         raise ValueError(f"status while holding must be one of {', '.join(HELD_STATUSES)}")
-    async with get_session() as s:
-        if clean_project is not None:
-            await file_barrier.enter(s)
-        row = await held_row(s, room, task_id, agent, fencing_token, instance, text=note)
-        if (await attestation_for(s, room, task_id)
-                and (agent != "dot" or status is not None or note is not None
-                     or next_action is not None or priority is not None or refs is not None
-                     or project is not None or depends_on is not None
-                     or auto_pickup is not None or responsible is not None)):
-            raise TaskBusy("attested task permits only dot lease renewal")
-        if (_unconfirmed_voice(row.refs)
-                and (auto_pickup is True or (clean_refs is not None
-                                             and not _unconfirmed_voice(clean_refs)))):
-            raise TaskBusy("unconfirmed voice source cannot remove hold")
-        if status == "in_progress" and (await owner_block(s, row)).active:
-            raise OwnerBlock(f"update: task {task_id!r} awaits the owner; "
-                             "status in_progress needs the owner's resolution first")
-        if (clean_project is not None and is_jira_only(project=clean_project)
-                and not is_jira_only(project=row.project)):
-            raise JiraOnly()  # перенос в IT STEP; старая карточка IT STEP живёт как раньше
-        key = project_key_or_none(clean_project) if batch_mode() != "off" else None
-        if key is not None and key != project_key_or_none(row.project):
-            # files collide inside one project, so a card that moves with its holder is checked again
-            taker = file_barrier.Taker(agent, row.holder_instance, row.holder_session)
-            if reason := await file_barrier.refusal(s, row, taker, via="move",
-                                                    card=replace(Card.of(row), project=key)):
-                raise TaskBusy(reason)
-        now = utc_naive_now()
-        if (note is not None or status is not None) and status != "blocked" and (
-                reason := await not_its_turn(s, row, now)):
+    if (await attestation_for(s, room, task_id)
+            and (agent != "dot" or status is not None or note is not None
+                 or next_action is not None or priority is not None or refs is not None
+                 or project is not None or depends_on is not None
+                 or auto_pickup is not None or responsible is not None)):
+        raise TaskBusy("attested task permits only dot lease renewal")
+    if (_unconfirmed_voice(row.refs)
+            and (auto_pickup is True or (clean_refs is not None
+                                         and not _unconfirmed_voice(clean_refs)))):
+        raise TaskBusy("unconfirmed voice source cannot remove hold")
+    if status == "in_progress" and (await owner_block(s, row)).active:
+        raise OwnerBlock(f"update: task {task_id!r} awaits the owner; "
+                         "status in_progress needs the owner's resolution first")
+    if (clean_project is not None and is_jira_only(project=clean_project)
+            and not is_jira_only(project=row.project)):
+        raise JiraOnly()  # перенос в IT STEP; старая карточка IT STEP живёт как раньше
+    key = project_key_or_none(clean_project) if batch_mode() != "off" else None
+    if key is not None and key != project_key_or_none(row.project):
+        # files collide inside one project, so a card that moves with its holder is checked again
+        taker = file_barrier.Taker(agent, row.holder_instance, row.holder_session)
+        if reason := await file_barrier.refusal(s, row, taker, via="move",
+                                                card=replace(Card.of(row), project=key)):
             raise TaskBusy(reason)
-        prev_status = row.status
-        renewal = renewal_note(row, now)
-        # The first request must stay known: the choice of a device does not follow notes of the holder.
-        replaced = ({"before": {"next_action": row.next_action or ""}}
-                    if next_action is not None and next_action != row.next_action else {})
-        metadata_changed = any(value is not None and value != getattr(row, key)
-                               for key, value in (
-                                   ("next_action", next_action), ("responsible", clean_resp),
-                                   ("priority", priority), ("project", clean_project),
-                                   ("refs", clean_refs), ("depends_on", clean_deps),
-                                   ("auto_pickup", auto_pickup)))
-        if status is not None:
-            move(row, status, by=By.HOLDER)
-        if note is not None:
-            row.note = note
-        if extend_seconds is not None:
-            from vera_shared.room.qa import preserve_review_lease
-            previous_until = row.lease_until
-            row.lease_until = now + timedelta(seconds=extend_seconds)
-            await preserve_review_lease(s, row, previous_until)
-        if next_action is not None:
-            row.next_action = next_action
-        if priority is not None:
-            row.priority = priority
-        if clean_refs is not None:
-            row.refs = clean_refs
-        if clean_project is not None and clean_project != row.project:
-            # A move never opens a card. The mark is cleared on its own, see privacy.mark_card.
-            row.personal = is_personal(row)
-            row.project = clean_project
-        if clean_deps is not None:
-            row.depends_on = clean_deps
-        if auto_pickup is not None:
-            row.auto_pickup = auto_pickup
-        if clean_resp is not None:
-            row.responsible = clean_resp
-        row.updated_at = row.holder_seen_at = now
-        ended: dict[str, str] = {}
-        if status is not None or note is not None:
-            # Only substantive progress can clear a wait or advance last_progress_at.
-            row.last_progress_at = now
-            row.last_progress_text = note if note is not None else f"status: {status}"
-            ended = ended_wait(clear_holder_wait(row), now)
-            kind = "progress"
-            # переход блокировки пишется раньше progress: Гантт не рисует вспышку работы
-            flip = ("blocked" if status == "blocked" and prev_status != "blocked" else
-                    "unblocked" if prev_status == "blocked" and status == "in_progress"
-                    else None)
-            if flip:
-                await record_event(s, room=room, task_id=task_id, kind=flip, agent=agent,
-                                   session=row.holder_session, account=row.holder_account,
-                                   fencing_token=fencing_token, text=note if flip == "blocked" else None,
-                                   data={"status": status})
-        else:
-            kind = "metadata_updated"
-        data: dict[str, Any] | None = {"status": status} if status is not None else None
-        if kind == "metadata_updated":
-            data = {"metadata_changed": True}
-        if auto_pickup is not None:
-            data = {**(data or {}), "auto_pickup": auto_pickup}
-        if replaced:
-            data = {**(data or {}), **replaced}
-        if kind == "progress" or metadata_changed:
-            await record_event(s, room=room, task_id=task_id, kind=kind, agent=agent,
+    now = utc_naive_now()
+    if (note is not None or status is not None) and status != "blocked" and (
+            reason := await not_its_turn(s, row, now)):
+        raise TaskBusy(reason)
+    prev_status = row.status
+    renewal = renewal_note(row, now)
+    # The first request must stay known: the choice of a device does not follow notes of the holder.
+    replaced = ({"before": {"next_action": row.next_action or ""}}
+                if next_action is not None and next_action != row.next_action else {})
+    metadata_changed = any(value is not None and value != getattr(row, key)
+                           for key, value in (
+                               ("next_action", next_action), ("responsible", clean_resp),
+                               ("priority", priority), ("project", clean_project),
+                               ("refs", clean_refs), ("depends_on", clean_deps),
+                               ("auto_pickup", auto_pickup)))
+    if status is not None:
+        move(row, status, by=By.HOLDER)
+    if note is not None:
+        row.note = note
+    if extend_seconds is not None:
+        from vera_shared.room.qa import preserve_review_lease
+        previous_until = row.lease_until
+        row.lease_until = now + timedelta(seconds=extend_seconds)
+        await preserve_review_lease(s, row, previous_until)
+    if next_action is not None:
+        row.next_action = next_action
+    if priority is not None:
+        row.priority = priority
+    if clean_refs is not None:
+        row.refs = clean_refs
+    if clean_project is not None and clean_project != row.project:
+        # A move never opens a card. The mark is cleared on its own, see privacy.mark_card.
+        row.personal = is_personal(row)
+        row.project = clean_project
+    if clean_deps is not None:
+        row.depends_on = clean_deps
+    if auto_pickup is not None:
+        row.auto_pickup = auto_pickup
+    if clean_resp is not None:
+        row.responsible = clean_resp
+    row.updated_at = row.holder_seen_at = now
+    ended: dict[str, str] = {}
+    if status is not None or note is not None:
+        # Only substantive progress can clear a wait or advance last_progress_at.
+        row.last_progress_at = now
+        row.last_progress_text = note if note is not None else f"status: {status}"
+        ended = ended_wait(clear_holder_wait(row), now)
+        kind = "progress"
+        # переход блокировки пишется раньше progress: Гантт не рисует вспышку работы
+        flip = ("blocked" if status == "blocked" and prev_status != "blocked" else
+                "unblocked" if prev_status == "blocked" and status == "in_progress"
+                else None)
+        if flip:
+            await record_event(s, room=room, task_id=task_id, kind=flip, agent=agent, at=now,
                                session=row.holder_session, account=row.holder_account,
-                               fencing_token=fencing_token, text=note,
-                               data=data)
-        if kind != "progress" and renewal:
-            await record_event(s, room=room, task_id=task_id, kind="heartbeat", agent=agent,
-                               session=row.holder_session, account=row.holder_account,
-                               fencing_token=fencing_token, data=renewal)
-        await keep_waiting(s, row, now)
-        await s.flush()
-        await s.refresh(row)
-        return {**task_dict(row), **ended}
+                               fencing_token=fencing_token, text=note if flip == "blocked" else None,
+                               data={"status": status})
+    else:
+        kind = "metadata_updated"
+    data: dict[str, Any] | None = {"status": status} if status is not None else None
+    if kind == "metadata_updated":
+        data = {"metadata_changed": True}
+    if auto_pickup is not None:
+        data = {**(data or {}), "auto_pickup": auto_pickup}
+    if replaced:
+        data = {**(data or {}), **replaced}
+    if kind == "progress" or metadata_changed:
+        await record_event(s, room=room, task_id=task_id, kind=kind, agent=agent, at=now,
+                           session=row.holder_session, account=row.holder_account,
+                           fencing_token=fencing_token, text=note,
+                           data=data)
+    if kind != "progress" and renewal:
+        await record_event(s, room=room, task_id=task_id, kind="heartbeat", agent=agent, at=now,
+                           session=row.holder_session, account=row.holder_account,
+                           fencing_token=fencing_token, data=renewal)
+    await keep_waiting(s, row, now)
+    await s.flush()
+    await s.refresh(row)
+    return {**task_dict(row), **ended}
 
 
 async def release(*, room: str, task_id: str, agent: str, fencing_token: int,
@@ -307,6 +321,18 @@ async def release(*, room: str, task_id: str, agent: str, fencing_token: int,
                   instance: str | None = None, keep_wait: bool = True,
                   executor_quota_seconds: int | None = None, pause_self: bool = False) -> dict[str, Any]:
     """keep_wait=False: ожидание было частью работы самого отпускающего и кончилось вместе с ней."""
+    async with get_session() as s:
+        row = await held_row(s, room, task_id, agent, fencing_token, instance, files=False,
+                             text="\n".join(filter(None, (note, owner_result))))
+        return await release_held(s, row, status=status, note=note, owner_result=owner_result, keep_wait=keep_wait,
+                                  executor_quota_seconds=executor_quota_seconds, pause_self=pause_self)
+
+
+async def release_held(s: AsyncSession, row: RoomTaskRow, *, status: str, note: str | None = None,
+                       owner_result: str | None = None, keep_wait: bool = True,
+                       executor_quota_seconds: int | None = None, pause_self: bool = False) -> dict[str, Any]:
+    """Строку заблокировал и сверил `held_row` в этой же транзакции."""
+    room, task_id, agent, fencing_token = row.room, row.task_id, row.lease_holder, row.fencing_token
     delivery: dict[str, Any] = {"status": status}
     if executor_quota_seconds is not None:
         if status != "open" or not 60 <= executor_quota_seconds <= 7 * 86400:
@@ -318,60 +344,57 @@ async def release(*, room: str, task_id: str, agent: str, fencing_token: int,
         delivery["owner_result"] = owner_result_text(owner_result)
     if status not in RELEASE_STATUSES:
         raise ValueError(f"release status must be one of {', '.join(RELEASE_STATUSES)}")
-    async with get_session() as s:
-        row = await held_row(s, room, task_id, agent, fencing_token, instance, files=False,
-                             text="\n".join(filter(None, (note, owner_result))))
-        if await attestation_for(s, room, task_id) and (status != "open" or executor_quota_seconds is not None):
-            raise TaskBusy("attested task needs receipt completion or open release")
-        state = await owner_block(s, row)
-        if state.active and status != "blocked":
-            raise OwnerBlock(f"release({status}): task {task_id!r} awaits the owner "
-                             f"({', '.join(state.reasons())}); release only to blocked")
-        if status == "done":
-            from vera_shared.room.qa import require_review
-            await require_review(s, row)
-            if reason := await not_its_turn(s, row, utc_naive_now()):
-                raise TaskBusy(reason)
-        now = utc_naive_now()
-        capacity_wait = (row.auto_pickup and quota_only(row.waiting_reason) and not row.waiting_decision_owner
-                         and not await awaited_ci(s, row) and not await unresolved(s, room, task_id))
-        if executor_quota_seconds is not None:
-            if not row.auto_pickup:
-                raise TaskBusy("manual-pickup card retains its holder wait")
-            if row.pending_handoff_to or await unresolved(s, room, task_id):
-                raise TaskBusy("confirm the previous run or handoff before returning the card for quota")
-            from vera_shared.office.dispatch.waits_repo import record_quota_pause
-            from vera_shared.office.registry.registry_repo import executor_for_update
+    if await attestation_for(s, room, task_id) and (status != "open" or executor_quota_seconds is not None):
+        raise TaskBusy("attested task needs receipt completion or open release")
+    state = await owner_block(s, row)
+    if state.active and status != "blocked":
+        raise OwnerBlock(f"release({status}): task {task_id!r} awaits the owner "
+                         f"({', '.join(state.reasons())}); release only to blocked")
+    if status == "done":
+        from vera_shared.room.qa import require_review
+        await require_review(s, row)
+        if reason := await not_its_turn(s, row, utc_naive_now()):
+            raise TaskBusy(reason)
+    now = utc_naive_now()
+    capacity_wait = (row.auto_pickup and quota_only(row.waiting_reason) and not row.waiting_decision_owner
+                     and not await awaited_ci(s, row) and not await unresolved(s, room, task_id))
+    if executor_quota_seconds is not None:
+        if not row.auto_pickup:
+            raise TaskBusy("manual-pickup card retains its holder wait")
+        if row.pending_handoff_to or await unresolved(s, room, task_id):
+            raise TaskBusy("confirm the previous run or handoff before returning the card for quota")
+        from vera_shared.office.dispatch.waits_repo import record_quota_pause
+        from vera_shared.office.registry.registry_repo import executor_for_update
 
-            # A caller may pause only its own witnessed instance and epoch.
-            if pause_self and row.holder_instance:
-                registered = await executor_for_update(s, row.holder_instance)
-                if (registered and registered.principal == agent
-                        and registered.epoch == row.holder_epoch):
-                    until = now + timedelta(seconds=executor_quota_seconds)
-                    registered.paused_until = max(registered.paused_until or now, until)
-                    record_quota_pause(s, registered.executor_id, now, until)
-        drop_lease(row, (*LEASE, *HANDOFF))
-        if status != OPEN:
-            move(row, status, by=By.RELEASE)
-        if (status != "open" or not keep_wait or not row.waiting_until or row.waiting_until <= now
-                or capacity_wait):
-            clear_holder_wait(row)
-            if capacity_wait:
-                await record_event(s, room=room, task_id=task_id, kind="wait_resolved", agent=agent,
-                                   session=row.holder_session, account=row.holder_account,
-                                   fencing_token=fencing_token, data={"executor_quota": True})
-        if note is not None:
-            row.note = note
-        row.updated_at = now
-        await record_event(
-            s, room=room, task_id=task_id, kind="done" if status == "done" else "released",
-            agent=agent, session=row.holder_session, account=row.holder_account,
-            fencing_token=fencing_token, text=note, data=delivery,
-        )
-        await keep_waiting(s, row, row.updated_at)
-        if status == OPEN:  # last: the journal and the rest of the batch still need the holder
-            return_to_queue(row, by=By.RELEASE, now=now)
-            await s.flush()
-        await s.refresh(row)
-        return task_dict(row)
+        # A caller may pause only its own witnessed instance and epoch.
+        if pause_self and row.holder_instance:
+            registered = await executor_for_update(s, row.holder_instance)
+            if (registered and registered.principal == agent
+                    and registered.epoch == row.holder_epoch):
+                until = now + timedelta(seconds=executor_quota_seconds)
+                registered.paused_until = max(registered.paused_until or now, until)
+                record_quota_pause(s, registered.executor_id, now, until)
+    drop_lease(row, (*LEASE, *HANDOFF))
+    if status != OPEN:
+        move(row, status, by=By.RELEASE)
+    if (status != "open" or not keep_wait or not row.waiting_until or row.waiting_until <= now
+            or capacity_wait):
+        clear_holder_wait(row)
+        if capacity_wait:
+            await record_event(s, room=room, task_id=task_id, kind="wait_resolved", agent=agent, at=now,
+                               session=row.holder_session, account=row.holder_account,
+                               fencing_token=fencing_token, data={"executor_quota": True})
+    if note is not None:
+        row.note = note
+    row.updated_at = now
+    await record_event(
+        s, room=room, task_id=task_id, kind="done" if status == "done" else "released",
+        agent=agent, at=now, session=row.holder_session, account=row.holder_account,
+        fencing_token=fencing_token, text=note, data=delivery,
+    )
+    await keep_waiting(s, row, row.updated_at)
+    if status == OPEN:  # last: the journal and the rest of the batch still need the holder
+        return_to_queue(row, by=By.RELEASE, now=now)
+        await s.flush()
+    await s.refresh(row)
+    return task_dict(row)
