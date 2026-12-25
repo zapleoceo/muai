@@ -484,6 +484,73 @@ async def test_slow_subscriber_does_not_hold_the_fast_one(receiver, monkeypatch)
     assert [r["json"]["data"]["task_id"] for r in receiver.events] == ["T1", "T2"]
 
 
+async def _slow_then_fast(monkeypatch: pytest.MonkeyPatch, secret: str, slow_tasks: int) -> None:
+    """Сначала очередь медленного claude, потом подписывается быстрый claude-duet и приходит F."""
+    monkeypatch.setenv("ROOM_TOKENS", "claude:room-claude-0123456789-0123456789,"
+                                      "claude-duet:room-duet-0123456789-0123456789-0")
+    await _subscription("claude", secret)
+    for n in range(slow_tasks):
+        await new_task(f"S{n}")
+    await _subscription("claude-duet", secret)
+    await new_task("F")
+
+
+async def test_each_subscriber_gets_its_own_portion(receiver, monkeypatch):
+    """Замечание 1: limit — порция на подписчика; длинная очередь медленного не вытесняет быстрого."""
+    await _slow_then_fast(monkeypatch, receiver.secret, slow_tasks=4)
+    _slow_post(monkeypatch, "/claude")
+    await deliver_due(limit=3)
+    fast = [(r.task_id, r.status) for r in await rows() if r.subscription_id == "sub_claude-duet"]
+    assert fast == [("F", "delivered")]
+    assert [r["json"]["data"]["task_id"] for r in receiver.events] == ["F"]
+
+
+async def test_lease_is_taken_right_before_sending(receiver, monkeypatch):
+    """Замечание 2: подписчик, ждавший очереди, бронирует строку от момента отправки, не от начала прохода."""
+    await _slow_then_fast(monkeypatch, receiver.secret, slow_tasks=1)
+    _slow_post(monkeypatch, "/claude")
+    monkeypatch.setattr(events_deliver, "MAX_CONCURRENCY", 1)
+    monkeypatch.setattr(events_deliver, "backoff_delay", lambda attempt, rand=None: 0.0)
+    held: list[bool] = []
+    slow_or_real = events_deliver.post_pinned
+
+    async def post(url: str, addresses: list[str], **kw):
+        if url.endswith("/claude-duet"):
+            held.extend(r.next_attempt_at > utc_naive_now() for r in await rows()
+                        if r.subscription_id == "sub_claude-duet")
+        return await slow_or_real(url, addresses, **kw)
+
+    monkeypatch.setattr(events_deliver, "post_pinned", post)
+    await deliver_due()
+    assert held == [True]  # вторая копия не видит строку созревшей, пока её отправляют
+    fast = [(r.status, r.attempts) for r in await rows() if r.subscription_id == "sub_claude-duet"]
+    assert fast == [("delivered", 1)]
+
+
+async def test_failure_in_one_attempt_spends_only_that_row(receiver, monkeypatch):
+    """Замечание 3: исключение на первой строке не сжигает попытки остальных и не роняет проход."""
+    await subscribed(receiver)
+    for task_id in ("T1", "T2", "T3"):
+        await new_task(task_id)
+    real = events_deliver.check_callback_url
+    calls = 0
+
+    async def flaky(url: str) -> list[str]:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise RuntimeError("boom")
+        return await real(url)
+
+    monkeypatch.setattr(events_deliver, "check_callback_url", flaky)
+    assert await deliver_due() == 3
+    assert [(r.task_id, r.status, r.attempts, r.last_error) for r in await rows()] == [
+        ("T1", "pending", 1, events_deliver.INTERNAL_ERROR),
+        ("T2", "delivered", 1, None),
+        ("T3", "delivered", 1, None)]
+    assert [r["json"]["data"]["task_id"] for r in receiver.events] == ["T2", "T3"]
+
+
 async def test_last_attempt_cut_by_deadline_fails_with_reason(receiver, monkeypatch):
     await subscribed(receiver)
     await new_task()

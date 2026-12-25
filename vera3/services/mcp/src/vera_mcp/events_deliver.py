@@ -1,8 +1,8 @@
 """Доставка MCP Events из outbox: подпись на каждую попытку, backoff, 410/413 без повторов.
 
 Функция `deliver_due` вызывается из существующего poll-цикла; сама ничего не запускает.
-Попытка засчитывается до отправки отдельным коммитом (FOR UPDATE SKIP LOCKED), запрос
-наружу идёт вне транзакции, итог пишется ещё одним коммитом.
+Каждая строка бронируется прямо перед своей попыткой (FOR UPDATE SKIP LOCKED, attempts+1
+отдельным коммитом), запрос наружу идёт вне транзакции, итог пишется ещё одним коммитом.
 """
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 
 import httpx
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 from vera_shared.backoff import exp_backoff
 from vera_shared.crypto import decrypt
 from vera_shared.db.engine import get_session
@@ -46,6 +46,8 @@ MAX_CONCURRENCY = 5
 SUBSCRIBER_DEADLINE_S = 20.0
 # итог строки, у которой последняя попытка оборвалась без ответа (падение службы)
 NO_OUTCOME = "no_outcome"
+# итог попытки, которую оборвало исключение внутри службы (не ответ приёмника)
+INTERNAL_ERROR = "internal_error"
 
 
 def backoff_delay(attempt: int, rand: Callable[[], float] = random.random) -> float:
@@ -87,40 +89,30 @@ def principal_still_authorised(principal: str, room: str) -> bool:
     return principal in configured_agents(include_internal=False) and room in allowed_rooms()
 
 
-async def _claim(row_ids: list[int], moment: datetime) -> list[int]:
-    """Забирает порцию подписчика и сразу коммитит attempts+1 и срок следующей попытки.
+async def _claim(row_id: int, at: datetime) -> bool:
+    """Бронь одной строки прямо перед отправкой: attempts+1 и срок отдельным коммитом.
 
-    Срок берёт с запасом на сам проход: вторая копия службы не возьмёт строку, пока эта
-    её отправляет. Строка, у которой попытки уже кончились, закрывается без отправки.
+    Срок считается от момента брони, а не от начала прохода, с запасом на всю попытку
+    (она не дольше SUBSCRIBER_DEADLINE_S): вторая копия службы строку не возьмёт, пока
+    эта её отправляет. Строка, у которой попытки уже кончились, закрывается без отправки.
     """
-    claimed: list[int] = []
     async with get_session() as s:
         q = (select(RoomEventOutboxRow)
-             .where(RoomEventOutboxRow.id.in_(row_ids), RoomEventOutboxRow.status == "pending",
-                    RoomEventOutboxRow.next_attempt_at <= moment)
-             .order_by(RoomEventOutboxRow.id).with_for_update(skip_locked=True))
-        for row in (await s.execute(q)).scalars():
-            if row.attempts >= MAX_ATTEMPTS:
-                _close(row, "failed", NO_OUTCOME, moment)
-                log.warning("mcp event %s sub=%s failed: %s", row.event_id, row.subscription_id,
-                            NO_OUTCOME)
-                continue
-            row.attempts += 1
-            pause = SUBSCRIBER_DEADLINE_S + backoff_delay(row.attempts)
-            row.next_attempt_at = moment + timedelta(seconds=pause)
-            claimed.append(row.id)
-    return claimed
-
-
-async def _release(row_ids: list[int], moment: datetime) -> None:
-    """Строки, до которых проход не дошёл: попытка не засчитана, ждут следующего прохода."""
-    if not row_ids:
-        return
-    async with get_session() as s:
-        await s.execute(update(RoomEventOutboxRow)
-                        .where(RoomEventOutboxRow.id.in_(row_ids),
-                               RoomEventOutboxRow.status == "pending")
-                        .values(attempts=RoomEventOutboxRow.attempts - 1, next_attempt_at=moment))
+             .where(RoomEventOutboxRow.id == row_id, RoomEventOutboxRow.status == "pending",
+                    RoomEventOutboxRow.next_attempt_at <= at)
+             .with_for_update(skip_locked=True))
+        row = (await s.execute(q)).scalars().first()
+        if row is None:
+            return False
+        if row.attempts >= MAX_ATTEMPTS:
+            _close(row, "failed", NO_OUTCOME, at)
+            log.warning("mcp event %s sub=%s failed: %s", row.event_id, row.subscription_id,
+                        NO_OUTCOME)
+            return False
+        row.attempts += 1
+        pause = SUBSCRIBER_DEADLINE_S + backoff_delay(row.attempts)
+        row.next_attempt_at = at + timedelta(seconds=pause)
+        return True
 
 
 async def _prepare(row_id: int, now: datetime) -> _Ready | None:
@@ -204,37 +196,59 @@ async def _attempt(row_id: int, now: datetime) -> None:
         await _revoke_all(ready.sub_id)
 
 
-async def _deliver_subscriber(row_ids: list[int], moment: datetime) -> int:
-    """Строки одного подписчика строго по очереди, не дольше SUBSCRIBER_DEADLINE_S."""
-    claimed = await _claim(row_ids, moment)
-    left = list(claimed)
+async def _deliver_subscriber(row_ids: list[int], clock: Callable[[], datetime]) -> int:
+    """Строки одного подписчика строго по очереди, не дольше SUBSCRIBER_DEADLINE_S.
 
-    async def run() -> None:
-        while left:
-            await _attempt(left[0], moment)
-            left.pop(0)
-
-    try:
-        await asyncio.wait_for(run(), SUBSCRIBER_DEADLINE_S)
-    except TimeoutError:
-        log.warning("mcp event delivery: subscriber exceeded %ss deadline", SUBSCRIBER_DEADLINE_S)
-        if left:
-            await _settle(left[0], "timeout", moment)
-            await _release(left[1:], moment)
-            return len(claimed) - len(left[1:])
-    return len(claimed)
+    Срок отсчитывается с начала работы с этим подписчиком, а не с начала прохода. Каждая
+    строка бронируется прямо перед своей попыткой; строки, до которых проход не дошёл,
+    не тронуты. Сбой одной попытки тратит попытку только этой строки, остальные идут дальше.
+    """
+    loop = asyncio.get_running_loop()
+    stop_at = loop.time() + SUBSCRIBER_DEADLINE_S
+    spent = 0
+    for row_id in row_ids:
+        left = stop_at - loop.time()
+        if left <= 0:
+            break
+        if not await _claim(row_id, clock()):
+            continue
+        spent += 1
+        try:
+            await asyncio.wait_for(_attempt(row_id, clock()), left)
+        except TimeoutError:
+            log.warning("mcp event delivery: subscriber exceeded %ss deadline",
+                        SUBSCRIBER_DEADLINE_S)
+            await _settle(row_id, "timeout", clock())
+            break
+        except Exception:
+            log.exception("mcp event delivery: attempt failed row=%s", row_id)
+            await _settle(row_id, INTERNAL_ERROR, clock())
+    return spent
 
 
 async def deliver_due(*, now: datetime | None = None, limit: int = 50) -> int:
     """Одна итерация: созревшие pending-строки, по одной попытке. Возвращает число засчитанных попыток.
 
-    Подписчики идут параллельно (не больше MAX_CONCURRENCY), строки одного — по очереди.
+    `limit` — порция на каждого подписчика, а не на весь проход: подписчик с длинной
+    очередью не вытесняет остальных. Подписчики идут параллельно (не больше
+    MAX_CONCURRENCY), строки одного — по очереди.
     """
     moment = now or utc_naive_now()
+    loop = asyncio.get_running_loop()
+    began = loop.time()
+
+    def clock() -> datetime:
+        return moment + timedelta(seconds=loop.time() - began)
+
+    rank = func.row_number().over(partition_by=RoomEventOutboxRow.subscription_id,
+                                  order_by=RoomEventOutboxRow.id).label("place")
+    ranked = (select(RoomEventOutboxRow.id, RoomEventOutboxRow.subscription_id, rank)
+              .where(RoomEventOutboxRow.status == "pending",
+                     RoomEventOutboxRow.next_attempt_at <= moment)
+              .subquery())
+    q = (select(ranked.c.id, ranked.c.subscription_id)
+         .where(ranked.c.place <= limit).order_by(ranked.c.id))
     async with get_session() as s:
-        q = (select(RoomEventOutboxRow.id, RoomEventOutboxRow.subscription_id)
-             .where(RoomEventOutboxRow.status == "pending", RoomEventOutboxRow.next_attempt_at <= moment)
-             .order_by(RoomEventOutboxRow.id).limit(limit))
         due = [(r[0], r[1]) for r in (await s.execute(q)).all()]
     per_sub: dict[str, list[int]] = {}
     for row_id, sub_id in due:
@@ -243,6 +257,10 @@ async def deliver_due(*, now: datetime | None = None, limit: int = 50) -> int:
 
     async def bounded(row_ids: list[int]) -> int:
         async with gate:
-            return await _deliver_subscriber(row_ids, moment)
+            try:
+                return await _deliver_subscriber(row_ids, clock)
+            except Exception:
+                log.exception("mcp event delivery: subscriber pass failed")
+                return 0
 
     return sum(await asyncio.gather(*(bounded(ids) for ids in per_sub.values())))
