@@ -1,9 +1,8 @@
 """SQL переподключения Gmail: новый refresh-токен ящика, его право и список ящиков для пульта."""
 from __future__ import annotations
 
-import hashlib
-
 from sqlalchemy import func, select
+from vera_shared.crypto import fingerprint
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_console import ConsoleSecretRow
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
@@ -12,10 +11,6 @@ from vera_shared.hub.google_calendar import personal_calendar_account
 
 CONSENT = "gmail_consent"  # console_secrets: только счётчик начатых входов, значения там нет
 _KIND = "gmail_grant"  # id — строка gmail_accounts, body.token — отпечаток токена с правом modify
-
-
-def _print(refresh_enc: str) -> str:
-    return hashlib.sha256(refresh_enc.encode()).hexdigest()[:24]
 
 
 async def load_gmail_mailbox(mailbox: int) -> GmailAccountRow | None:
@@ -42,7 +37,7 @@ async def save_gmail_refresh_token(email: str, refresh_enc: str, *, can_mark: bo
         row.is_active, row.needs_reauth, row.last_error = True, False, None
         await s.flush()
         await s.merge(Item(kind=_KIND, id=str(row.id),
-                           body={"token": _print(refresh_enc) if can_mark else None}))
+                           body={"token": fingerprint(refresh_enc) if can_mark else None}))
         return row.id
 
 
@@ -59,7 +54,7 @@ async def list_gmail_mailboxes() -> list[dict]:
         result.append({
             "id": row.id, "name": row.email, "work": not personal,
             "state": "connected" if usable else "expired" if row.is_active else "inactive",
-            "can_mark": grants.get(str(row.id)) == _print(row.refresh_token_enc),
+            "can_mark": grants.get(str(row.id)) == fingerprint(row.refresh_token_enc),
             # Рабочему ящику новый вход нужен, только если старый доступ больше не действует.
             "reconnect": personal or not usable})
     return result

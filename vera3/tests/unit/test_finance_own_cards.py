@@ -1,5 +1,5 @@
 """Карта оформлена на другого человека, а деньги владельца: настройка подключения, баланс, история, переводы."""
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 
 import pytest
@@ -24,6 +24,12 @@ from vera_shared.finance.scope import is_own
 pytestmark = pytest.mark.asyncio
 CARD, MAIN = "Карта родственника", "Своя карта"
 SENT, CAME = "Переказ на картку", "З білої картки"  # так банк называет перевод себе
+TODAY = date(2026, 2, 1)  # постоянный день: параметры считаются при сборе тестов, до полуночи, а тест может идти после
+
+
+@pytest.fixture(autouse=True)
+def fixed_today(monkeypatch):
+    monkeypatch.setattr(ledger, "today", lambda: TODAY)
 
 
 def _tx(at: datetime, amount: str, **extra) -> dict:
@@ -32,12 +38,12 @@ def _tx(at: datetime, amount: str, **extra) -> dict:
 
 
 def _noon() -> datetime:
-    return datetime.combine(ledger.today() - timedelta(days=1), datetime.min.time(), st.TZ) + timedelta(hours=12)
+    return datetime.combine(TODAY - timedelta(days=1), datetime.min.time(), st.TZ) + timedelta(hours=12)
 
 
-async def _seed(*extra: tuple[str, dict]) -> str:
-    at = _noon()
-    day = ledger.today().isoformat()
+async def _seed(*extra: tuple[str, dict], at: datetime | None = None) -> str:
+    at = at or _noon()
+    day = TODAY.isoformat()
     await st.put(mono_sync.STORE, "self", {"since": 1, "accounts": {"own": {"account": MAIN, "currency": "UAH", "cursor": 0}}})
     await st.put(mono_sync.STORE, "mother", {"since": 1, "accounts": {"rel": {"account": CARD, "currency": "UAH", "cursor": 0}}})
     months: dict[str, dict] = {}
@@ -202,6 +208,15 @@ async def test_doubtful_pair_is_not_folded(sqlite_db, third):
     await _seed((third[0], dict(third[1])))
     await mono_owner.assign("mother", True)
     assert "transfer" not in {r["kind"] for r in (await overview.read())["items"]}
+
+
+async def test_pair_across_midnight_and_month_is_one_transfer(sqlite_db):
+    """Списание в последнюю секунду месяца, зачисление в первую секунду следующего: день разный, перевод один."""
+    midnight = datetime.combine(TODAY, datetime.min.time(), st.TZ)
+    await _seed(at=midnight - timedelta(seconds=1))
+    await mono_owner.assign("mother", True)
+    [move] = [r for r in (await overview.read())["items"] if r["amount"] == "100.00"]
+    assert (move["kind"], move["day"], move["target"]) == ("transfer", "2026-01-31", CARD)
 
 
 async def test_statement_coverage_reads_every_own_connection(sqlite_db):

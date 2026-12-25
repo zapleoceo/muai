@@ -80,10 +80,10 @@ async def _author(get_session, event_ids: list[int]) -> int:
 async def test_matching_accounts_come_from_the_index_walk(pg_db):
     from brain_search.accounts import fetch_matching_accounts
 
-    await _events(pg_db, [("zaporozec_d@itstep.org", "a", 1), ("ops@veranda.my", "b", 1),
-                          ("zaporozec_d@itstep.org", "c", 2), ("userbot", "d", 1)])
+    await _events(pg_db, [("petrov_d@itstep.org", "a", 1), ("ops@veranda.my", "b", 1),
+                          ("petrov_d@itstep.org", "c", 2), ("userbot", "d", 1)])
     async with pg_db() as s:
-        assert await fetch_matching_accounts(s, ["ItStep"]) == ["zaporozec_d@itstep.org"]
+        assert await fetch_matching_accounts(s, ["ItStep"]) == ["petrov_d@itstep.org"]
         assert await fetch_matching_accounts(s, ["бали"]) == []
 
 
@@ -91,7 +91,7 @@ async def test_matching_accounts_come_from_the_index_walk(pg_db):
 async def test_account_match_without_shared_words_still_comes_first(pg_db):
     from brain_search.retrieval import fetch_candidates
 
-    ids = await _events(pg_db, [("zaporozec_d@itstep.org", "invoice attached", 5),
+    ids = await _events(pg_db, [("petrov_d@itstep.org", "invoice attached", 5),
                                 ("userbot", "оплата за курс", 1)])
     found = await fetch_candidates(ts_query="оплата:*", acc_words=["itstep"], time_range=None,
                                    project=None, q_vec=None, limit=15)

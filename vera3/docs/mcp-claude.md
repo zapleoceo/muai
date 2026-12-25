@@ -59,13 +59,14 @@ vera3-mcp :8000 (хост 127.0.0.1:8007)          services/mcp, пакет vera
   комнаты делят десятки сессий. При прежних 10 новые сессии получали 429 на
   подключении (2026-11-11). После смены лимита нужен ручной
   `nginx -t && systemctl reload nginx` на хосте.
-- Роль `vera_ro` (sql_query) ограничена `CONNECTION LIMIT 4`.
+- Роль `vera_ro` (sql_query) ограничена `CONNECTION LIMIT 4`. Соединение живёт один вызов (`NullPool`), больше
+  `MAX_CONNECTIONS` = 4 одновременно не открывается (`ro_connection`): лишний вызов ждёт.
 - `ROOM_TOKENS` — отдельные токены комнаты агентов: тот же `/mcp`, но только
   `room_*`-инструменты, без памяти (см. [agent-room.md](./agent-room.md)).
 - Токены живут только в `infra/.env` на сервере (в git не попадают).
 - MCP-хаб (`/hub/mcp`, [mcp-hub.md](./mcp-hub.md)) ходит сюда сервисным токеном `hub`;
   для клиентов из `HUB_DELEGATE_CLIENTS` заголовок `X-Vera-Hub-Agent` превращает имя
-  клиента в `hub/<агент>` (`delegated_client`), у остальных токенов заголовок ничего не меняет.
+  клиента в `<агент>` (`delegated_client`), у остальных токенов заголовок ничего не меняет.
   Отозвать клиента = убрать его пару и перезапустить сервис `mcp`.
 
 ## Инструменты
@@ -161,12 +162,30 @@ vera3-mcp :8000 (хост 127.0.0.1:8007)          services/mcp, пакет vera
 
 Остальные слои: транзакция `SET TRANSACTION READ ONLY` и
 `SET LOCAL statement_timeout = 10000`, потолок 500 строк (`LIMIT` снаружи
-подзапроса, `truncated` честно сообщает об обрезке), ячейки до 2000 символов,
-и разбор текста (`sql_guard.validate_sql`) как защита вглубь: комментарии и
-литералы вырезаются, остаётся один оператор на SELECT/WITH, отвергаются DML,
-DDL, GRANT, COPY, SELECT INTO, `FOR UPDATE/SHARE`, несколько операторов и
-функции `set_config`, `pg_read_file`, `lo_*`, `dblink`, `nextval`,
-advisory-локи, `query_to_xml` и родня (`SqlRejected`).
+подзапроса, `truncated` честно сообщает об обрезке), ячейки до 2000 символов.
+Транзакция всегда откатывается, а соединение закрывается, поэтому настройки и блокировки сеанса
+следующему вызову не достаются.
+
+Разбор текста (`sql_guard.validate_sql`) короткий: комментарии и литералы вырезаются, остаётся один оператор
+SELECT/WITH со сбалансированными скобками. Изменение данных, DDL, `FOR UPDATE/SHARE`, последовательности и файлы
+сервера отвергает сама база, поэтому слова вроде `copy` и `update` в именах запросу не мешают. По имени отвергаются
+только функции, которые роль и `READ ONLY` не останавливают: `_FORBIDDEN_FUNCS` (`SqlRejected`).
+
+### Отказы инструментов
+
+Клиент видит текст только у `ToolError`, прочее mcp 2.x прячет за «Error executing tool X». Поэтому все серверы MCP
+создаются как `GuardedServer` (`vera_mcp/tool_boundary.py`): он оборачивает каждую регистрацию в `guarded`, и новый
+инструмент обойти преобразование не может. Текст выбирает `answer_for`:
+
+| Что случилось | Что видит клиент |
+|---|---|
+| отказ из `REFUSALS` или `ROOM_REFUSALS` (`known_refusal`) | его код и текст, например `task_busy: held: …` |
+| `raise` в нашем коде (`raised_by_us`, пакеты из `OURS`) | код по классу и текст: `invalid_request` (`ValueError`), `not_found` (`LookupError`), `not_allowed` (`PermissionError`), `refused` (`RuntimeError`). Секреты маскируются, до 500 символов |
+| всё остальное: зависимость, база, дефект нашего кода, настройки | `internal_error` и номер. Полная ошибка с этим номером есть только в журнале сервиса |
+
+`ToolError` и `MCPError` проходят как есть. Сообщение в `raise` из пакетов `OURS` читает клиент: не вставляйте туда
+текст чужого исключения и личные данные. Сбой поиска поэтому называется общей фразой, а ответ сервиса остаётся в журнале.
+Неверные даты объясняет `moment` (`link_tools.py`).
 
 Отказ `sql_query` клиент видит коротким кодом (`vera_mcp.sql_errors`), а не как
 «Error executing tool sql_query»: mcp 2.x показывает текст только у `ToolError`.
@@ -346,10 +365,11 @@ brain-search (`retrieval.py`, `agent.py`, `reports.py`, история чата 
 Статус `hidden` не берёт ни триаж (клеймит только `pending`), ни сторож.
 Скрытие не трогает граф: связи снимаются отдельно (`relationship_retire`).
 
-## Журнал запросов /mcp
+## Журнал запросов сервиса
 
 `vera_mcp.request_log.RequestLogMiddleware` (чистый ASGI, снаружи
-`BearerAuthMiddleware`) пишет одну INFO-строку на каждый запрос к `/mcp`
+`BearerAuthMiddleware`) пишет одну INFO-строку на каждый запрос к сервису:
+`/mcp`, память, Telegram, Google, сигналы сессий, приём Офиса, регистрация и токены OAuth. Не пишется только `/healthz`
 (логгер `vera_mcp.request`; старт запроса — DEBUG `mcp_start`). Нужен, чтобы
 клиентское «user cancelled MCP tool call» сопоставить с тем, что увидел сервер.
 
@@ -360,10 +380,13 @@ mcp_request cid=3f9a… method=POST path=/mcp actor=claude ua=claude-code/2.1 rp
 - `cid` — `X-Request-ID` (или `X-Correlation-ID`) клиента, если он ≤64 символов
   `[A-Za-z0-9._-]`; иначе `uuid4().hex[:16]`. Возвращается заголовком ответа
   `X-Request-ID`. Функция `pick_cid`.
+- `path` — путь без строки запроса (`path_label`). Известный пишется как есть, в адресах Офиса номера заменены
+  на `*` (`/office/v1/tasks/*/answers`), незнакомый записывается как `other`: в нём может оказаться секрет.
 - `actor` — имя клиента из токена/OAuth (`claude`, `codex`, `dot`), не токен;
-  `-` при 401 (auth отклонил запрос).
+  `-` при 401 (auth отклонил запрос) и на путях OAuth.
 - `rpc`, `tool`, `rpc_id` — метод JSON-RPC, имя инструмента только для
-  `tools/call`, id; из первых 64 КБ тела (`rpc_summary`). Тело уходит приложению
+  `tools/call`, id; из первых 64 КБ тела (`rpc_summary`), только на путях MCP (`RPC_PATHS`): тела
+  OAuth, Офиса и сигналов журнал не читает. Тело уходит приложению
   без изменений; params/arguments и тела в лог не попадают.
 - `outcome`: `ok`; `http_error` (статус ≥400); `client_disconnected` (клиент
   оборвал соединение до конца ответа); `server_exception` (исключение
@@ -372,7 +395,7 @@ mcp_request cid=3f9a… method=POST path=/mcp actor=claude ua=claude-code/2.1 rp
   пользователя).
 
 **Персистентный журнал.** Каждая строка дублируется в таблицу `mcp_request_log`
-(миграция 052): `at` (UTC), `cid`, `method`, `actor`, `ua`, `rpc`, `tool`,
+(миграции 052 и 143): `at` (UTC), `cid`, `method`, `path` (пусто у строк до миграции 143), `actor`, `ua`, `rpc`, `tool`,
 `rpc_id`, `status`, `ms`, `outcome` — те же очищенные и обрезанные значения, что
 в INFO-строке; тел, params/arguments, заголовков и токенов в таблице нет.
 Запись — фоновой задачей `request_log_store.schedule_insert` (SQL в
@@ -383,7 +406,7 @@ WARNING в минуту и строка теряется. Пул БД общий
 (`scripts/prune_usage_log.sql`).
 
 ```sql
-SELECT at, method, actor, rpc, tool, status, ms, outcome
+SELECT at, method, path, actor, rpc, tool, status, ms, outcome
 FROM mcp_request_log WHERE cid = '<cid>' ORDER BY at;
 ```
 

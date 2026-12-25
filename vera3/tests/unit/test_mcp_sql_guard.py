@@ -19,17 +19,9 @@ REJECTED = [
     "COPY events TO '/tmp/x'",
     "SELECT 1; SELECT 2",
     "SELECT 1; DROP TABLE events",
-    "SELECT * INTO newtable FROM events",
     "SELECT set_config('transaction_read_only', 'off', false)",
-    "SELECT pg_read_file('/etc/passwd')",
-    "SELECT nextval('events_id_seq')",
-    "SELECT * FROM events FOR UPDATE",
-    "SELECT * FROM events FOR SHARE",
-    "WITH d AS (DELETE FROM events RETURNING id) SELECT * FROM d",
-    "WITH d AS (UPDATE events SET importance = 1 RETURNING id) SELECT id FROM d",
     "SET TRANSACTION READ WRITE",
     "SELECT query_to_xml('select 1', true, false, '')",
-    "SELECT cursor_to_xml(c, 1, false, false, '') FROM x",
     "VACUUM",
     "EXPLAIN SELECT 1",
     "",
@@ -58,6 +50,9 @@ ACCEPTED = [
     'SELECT 1 AS "set"',
     "SELECT 1 AS set",
     "SELECT 1 AS reset",
+    # слова изменений больше не ищутся: такие запросы отвергает база (integration/test_mcp_postgres.py)
+    "SELECT 1 AS copy",
+    "SELECT u.update, u.into FROM usage_log u",
     "SELECT 'it''s; fine'",
     "SELECT 1 -- DELETE FROM events",
     "SELECT /* DROP TABLE x */ 1",
@@ -212,3 +207,37 @@ def test_unbalanced_parentheses_are_rejected(query):
 
 def test_parentheses_inside_literals_and_comments_do_not_count():
     assert validate_sql("SELECT ')' AS a, '(' AS b /* ) */ -- (")
+
+
+@pytest.mark.asyncio
+async def test_every_call_opens_its_own_connection(sqlite_db, ro_env):
+    from sqlalchemy.pool import NullPool
+    from vera_mcp.ro_engine import get_ro_engine, ro_connection
+
+    assert isinstance((await get_ro_engine()).pool, NullPool)
+    async with ro_connection() as conn:
+        await conn.exec_driver_sql("CREATE TEMP TABLE left_behind (a int)")
+        await conn.commit()
+    async with ro_connection() as conn:
+        kept = await conn.exec_driver_sql("SELECT count(*) FROM sqlite_temp_master")
+        assert kept.scalar_one() == 0
+
+
+@pytest.mark.asyncio
+async def test_calls_above_the_limit_of_the_role_wait(sqlite_db, ro_env):
+    import asyncio
+
+    from vera_mcp.ro_engine import MAX_CONNECTIONS, ro_connection
+
+    open_now, peak = 0, 0
+
+    async def call():
+        nonlocal open_now, peak
+        async with ro_connection():
+            open_now += 1
+            peak = max(peak, open_now)
+            await asyncio.sleep(0.05)
+            open_now -= 1
+
+    await asyncio.gather(*(call() for _ in range(MAX_CONNECTIONS * 3)))
+    assert peak == MAX_CONNECTIONS

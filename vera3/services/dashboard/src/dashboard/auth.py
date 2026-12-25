@@ -12,6 +12,8 @@ import time
 
 from fastapi import Cookie, HTTPException, Request
 
+from dashboard import closed_sessions
+
 
 def _required_secret(name: str) -> str:
     # Пустой секрет делает HMAC подделываемым: cookie и Telegram-подпись для
@@ -31,6 +33,11 @@ COOKIE_NAME = "vera3_session"
 TTL = 60 * 60 * 24 * 30  # 30 days
 # Telegram widget auth_date — окно 5 минут (раньше было 24 часа).
 WIDGET_AUTH_TTL_S = 300
+LOGIN_USED = "Вход уже использован. Нажмите кнопку ещё раз, если не поможет, подождите до 5 минут."
+LOGIN_STALE = "Вход не подтверждён или устарел. Нажмите кнопку ещё раз, если не поможет, подождите до 5 минут."
+LOGIN_UNAVAILABLE = "Вход сейчас недоступен. Нажмите кнопку ещё раз через минуту."
+LOGOUT_NOT_SAVED = "В этом браузере вы вышли, но сервер не записал выход: база недоступна."
+LOGOUT_ALL_FAILED = "Не удалось закрыть входы: база недоступна. Все входы пока работают, повторите через минуту."
 
 
 def _sign(payload: str) -> str:
@@ -55,27 +62,41 @@ def is_owner_session(token: str | None) -> bool:
     return _verify(token)
 
 
-def _verify(token: str | None) -> bool:
-    """HMAC + срок + binding к OWNER_ID."""
+def session_claims(token: str | None) -> tuple[str, int] | None:
+    """(ключ входа, время входа) по подписи, сроку и OWNER_ID; закрытие здесь не проверяется.
+
+    Номер входа — сама подписанная строка: формат прежний, cookie годится и до, и после выкладки."""
     payload = read_signed(token)
     if payload is None:
-        return False
+        return None
     # payload = "owner:<owner_id>:<issued_ts>"
     parts = payload.split(":")
     if len(parts) != 3 or parts[0] != "owner":
-        return False
+        return None
     try:
         owner_in_token = int(parts[1])
         issued = int(parts[2])
     except ValueError:
-        return False
-    if owner_in_token != OWNER_ID:
-        return False
-    return time.time() - issued <= TTL
+        return None
+    if owner_in_token != OWNER_ID or time.time() - issued > TTL:
+        return None
+    return closed_sessions.key_of(payload), issued
 
 
-def issue_session() -> tuple[str, int]:
-    return _sign(f"owner:{OWNER_ID}:{int(time.time())}"), TTL
+def _verify(token: str | None) -> bool:
+    """Подпись, срок, владелец и не закрыт ли вход (память, которую обновляет `SessionCheck`)."""
+    claims = session_claims(token)
+    return claims is not None and not closed_sessions.is_closed(*claims)
+
+
+async def close_session(token: str | None) -> None:
+    claims = session_claims(token)
+    if claims is not None:
+        await closed_sessions.close(claims[0])
+
+
+def issue_session(login_at: int | None = None) -> tuple[str, int]:
+    return _sign(f"owner:{OWNER_ID}:{login_at or closed_sessions.unique_login_time()}"), TTL
 
 
 def verify_telegram_auth(data: dict) -> int | None:

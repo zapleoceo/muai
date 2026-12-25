@@ -209,6 +209,8 @@ class HttpBrokerJobs:
             body["model"] = req.model
         if req.publish_message:
             body["publish_message"] = req.publish_message
+        if req.base_branch and req.base_sha:
+            body |= {"base_branch": req.base_branch, "base_sha": req.base_sha}
         entry = await get_agent("office_executor", runtime=True)
         if not req.prompt.strip() or not req.task_id or not req.project_key:
             raise ValueError("Executor requires a project, task and instructions")

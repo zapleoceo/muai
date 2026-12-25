@@ -38,6 +38,7 @@ from vera_shared.office.dispatch.canary import accepts_offers
 from vera_shared.office.dispatch.offer_batches import on_accept
 from vera_shared.office.executors.broker_marks import BROKER_PREFIX, unresolved
 from vera_shared.office.executors.broker_reservations import take_turn
+from vera_shared.office.executors.broker_returns import SUBMITTED, pickup_returns
 from vera_shared.office.pick.rank import limits_exhausted
 from vera_shared.office.ports.executor import (
     Accepted,
@@ -100,6 +101,9 @@ async def office_accept(principal: str, instance: str, offer_id: str, offer_epoc
         if (not principal.startswith(BROKER_PREFIX)
                 and await unresolved(s, task.room, task.task_id)):
             raise OfferLost("an earlier broker run is unresolved")
+        if (principal.startswith(BROKER_PREFIX) and not await unresolved(s, task.room, task.task_id)
+                and (await pickup_returns(s, task.room, task.task_id)).submitted):
+            raise OfferLost(SUBMITTED)  # работу сдали, пока офер ждал
         if reason := await pm_models.refusal(s, task, now, principal, None, ident):
             raise OfferLost(reason)
         if await pm_models.owner_chose_other(s, task, ident.instance_id):
@@ -119,8 +123,8 @@ async def office_accept(principal: str, instance: str, offer_id: str, offer_epoc
                 "executor_id": offer.executor_id, "round": offer.round}
         await record_event(s, room=task.room, task_id=task.task_id, kind="claimed",
                            agent=principal, fencing_token=task.fencing_token,
-                           data={"via": "office_accept", **data, **(
-                               {"instance_id": ident.instance_id, BATCH: companions.id} if companions else {})})
+                           data={"via": "office_accept", "instance_id": ident.instance_id, **data,
+                                 **({BATCH: companions.id} if companions else {})})
         await record_event(s, room=task.room, task_id=task.task_id, kind="offer_accepted",
                            agent=principal, fencing_token=task.fencing_token, data=data)
         await offers_repo.withdraw_open(s, task.room, task.task_id, now, "accepted")

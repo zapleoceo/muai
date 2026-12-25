@@ -32,9 +32,10 @@ def test_authorship_rules_keep_negated_status_out_of_done():
 
 
 def test_synthesis_prompt_carries_negation_rule_in_stable_prefix():
-    prompt = build_prompt(question="Q-UNIQUE", self_ctx="CFG", context="CTX",
-                          history_block="", notes="")
-    assert "Открыто / ждёт решения" in prompt
+    system, user = build_prompt(question="Q-UNIQUE", self_ctx="CFG", context="CTX",
+                                history_block="", notes="")
+    assert "Открыто / ждёт решения" in system["content"]
+    prompt = system["content"] + "\n" + user["content"]
     assert prompt.index("Открыто / ждёт решения") < prompt.index("### Твоя конфигурация")
     assert prompt.index("Открыто / ждёт решения") < prompt.index("Q-UNIQUE")
 

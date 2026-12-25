@@ -1,6 +1,9 @@
 """A message to the owner himself reaches him through the bot as it is: no buttons, no send as him."""
 from __future__ import annotations
 
+from datetime import timedelta
+from unittest.mock import AsyncMock
+
 import pytest
 from aiogram.exceptions import TelegramNetworkError, TelegramRetryAfter
 from bot_telegram import duet_approval, own_messages
@@ -13,9 +16,11 @@ from vera_shared.db import duet_direct, duet_own, duet_pending
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_duet_pending import DuetPendingSend
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
+from vera_shared.owner_mail import policy
 from vera_shared.timeutil import utc_naive_now
+from vera_shared.voice_help.send_policy import REPEAT_NOTE
 
-pytestmark = pytest.mark.asyncio
+pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("owner_awake")]
 TEXT = "Список <дел>:\n" + "1. проверить & закрыть\n" * 10
 
 
@@ -122,8 +127,7 @@ async def test_clear_refusal_waits_and_a_day_old_message_expires(monkeypatch, sq
             raise TelegramRetryAfter(method=None, message="busy", retry_after=1)
 
         bot.send_message = busy
-        with pytest.raises(TelegramRetryAfter):
-            await duet_approval.sync(bot, OWNER)
+        await duet_approval.sync(bot, OWNER)
         assert await duet_own.queued() == [made["pending_id"]]
         async with get_session() as db:
             await db.execute(update(DuetPendingSend).values(expires_at=utc_naive_now()))
@@ -168,3 +172,47 @@ async def test_message_that_expires_after_it_was_listed_is_not_sent(monkeypatch,
         await own_messages.deliver_queued(bot, OWNER)
         item = await duet_pending.get(made["pending_id"])
         assert item.status == "expired" and item.text is None and not bot.sent
+
+
+async def _taken_long_ago():
+    async with get_session() as db:
+        await db.execute(update(DuetPendingSend).values(decided_at=utc_naive_now() - timedelta(minutes=6)))
+
+
+async def test_bot_stopped_before_the_receipt_repeats_once_with_a_note(monkeypatch, sqlite_db):
+    async with in_process_apps(monkeypatch) as apps:
+        bot = BotDouble()
+        made = await invoke(apps, await _token(apps), "send_prepare", chat_id=OWNER, text=TEXT)
+        assert await duet_own.take(made["pending_id"], OWNER)
+        await duet_approval.sync(bot, OWNER)
+        assert not bot.sent
+        await _taken_long_ago()
+        await duet_approval.sync(bot, OWNER)
+        await duet_approval.sync(bot, OWNER)
+        assert [text for _, text, _ in bot.sent] == [REPEAT_NOTE + TEXT]
+        assert (await duet_pending.get(made["pending_id"])).status == "sent"
+
+
+async def test_message_seen_in_the_chat_is_not_repeated(monkeypatch, sqlite_db):
+    async with in_process_apps(monkeypatch) as apps:
+        bot = BotDouble()
+        made = await invoke(apps, await _token(apps), "send_prepare", chat_id=OWNER, text=TEXT)
+        assert await duet_own.take(made["pending_id"], OWNER)
+        await _taken_long_ago()
+        monkeypatch.setattr(own_messages, "shown_since", AsyncMock(return_value=41))
+        await duet_approval.sync(bot, OWNER)
+        assert not bot.sent and (await duet_pending.get(made["pending_id"])).status == "sent"
+
+
+@pytest.mark.parametrize("answer", [False, True])
+async def test_at_night_only_an_answer_to_the_owner_is_delivered(monkeypatch, sqlite_db, answer):
+    async with in_process_apps(monkeypatch) as apps:
+        bot = BotDouble()
+        await invoke(apps, await _token(apps), "send_prepare", chat_id=OWNER, text=TEXT,
+                     **({"reply_to": 5} if answer else {}))
+        monkeypatch.setattr(policy, "EVENING", 0)
+        await duet_approval.sync(bot, OWNER)
+        assert len(bot.sent) == answer
+        monkeypatch.setattr(policy, "EVENING", 24)
+        await duet_approval.sync(bot, OWNER)
+        assert len(bot.sent) == 1

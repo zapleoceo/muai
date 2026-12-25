@@ -1,4 +1,0 @@
-# dashboard и dispatcher: instagrapi 3.1.0 требует pydantic<2.14.
--c base.txt
-pydantic==2.13.5
-pydantic-core==2.46.5

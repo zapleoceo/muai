@@ -6,7 +6,7 @@ from contextlib import nullcontext
 from datetime import timedelta
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, or_, select
 
 from vera_shared import flags
 from vera_shared.db.engine import get_session
@@ -15,7 +15,24 @@ from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.office.full_brief import whole_step
 from vera_shared.redact_view import redact_view
 from vera_shared.room.messages import add_message
+from vera_shared.room.owner_block import owner_continue_event
 from vera_shared.room.privacy import visible
+from vera_shared.room.qa_independence import (
+    LEASE,
+    RESERVE,
+    authors_of,
+    back_to_server,
+    free_for_person,
+    is_author,
+    may_review,
+    require_independent,
+    reserve_over,
+    reserved_by,
+    reserved_until,
+    reviewer_of,
+    same_worker,
+    verdict_by,
+)
 from vera_shared.room.task_attention import attention_map
 from vera_shared.room.task_errors import TaskBusy
 from vera_shared.room.task_events import record_event
@@ -23,9 +40,6 @@ from vera_shared.room.task_lease import held_row
 from vera_shared.room.task_store import _locked
 from vera_shared.timeutil import utc_naive_now
 
-REVIEWERS = ("dot", "claude-duet")
-RESERVE = timedelta(minutes=20)
-LEASE = timedelta(minutes=90)
 TRIAL = re.compile(r"\S+@[0-9a-f]{40}")
 
 
@@ -76,10 +90,6 @@ async def _guard(db, row):
         raise TaskBusy("ОТК приостановлен")
 
 
-def _expired(event, now):
-    return event.kind == "qa_fallback" and event.data.get("manual") and event.at + RESERVE <= now
-
-
 KINDS = ("qa_required", "qa_submitted", "qa_running", "qa_fallback", "qa_passed", "qa_rejected", "qa_deployed")
 WORKER = "office-qa"
 REPOS = ("muai", "AIbroker", "sniffer")
@@ -105,18 +115,58 @@ def no_code(event) -> bool:
 
 
 REVIEW_REQUIRED = ("ОТК: сдайте PR и SHA через room_task_qa_submit и дождитесь заключения о коде. "
-                   "Если задача выполнена без изменения кода, попросите DOT или Duet "
+                   "Если задача выполнена без изменения кода, попросите другого агента "
                    "подтвердить это через room_task_qa_no_code.")
 
 
+def _confirmed(event, row):
+    """Work without code has no version, so the confirmation belongs to the one who did it."""
+    return (no_code(event) and event.data.get("project") == row.project
+            and same_worker((event.data.get("developer"), event.data.get("developer_instance")),
+                            (row.lease_holder, row.holder_instance)))
+
+
+def _own_verdict(event, row):
+    return is_author((row.lease_holder, row.holder_instance), verdict_by(event.data))
+
+
 async def require_review(db, row):
+    """A verdict belongs to the submitted SHA: neither a new lease number nor a new holder cancels it."""
     event = await latest(db, row)
     if not event or event.kind == "qa_required" and (event.data or {}).get("qa_required") is False:
         return
-    if ((event.kind not in ("qa_passed", "qa_deployed") and not no_code(event))
-            or event.fencing_token != row.fencing_token
-            or event.data.get("project") != row.project or event.data.get("developer") != row.lease_holder):
+    if _confirmed(event, row):
+        return
+    if event.kind not in ("qa_passed", "qa_deployed") or event.data.get("project") != row.project:
         raise TaskBusy(REVIEW_REQUIRED)
+    if _own_verdict(event, row):
+        raise TaskBusy("ОТК: заключение дал сам держатель карточки. Сдайте этот SHA ещё раз через "
+                       "room_task_qa_submit, его проверит другой агент.")
+    if await _back_for_rework(db, row, event):
+        raise TaskBusy("ОТК: после заключения карточку вернули в очередь. Сдайте итоговый SHA через "
+                       "room_task_qa_submit. Если код не менялся, прежнее заключение подтвердится сразу.")
+
+
+def _technical(event):
+    """Nobody judged the code: the model did not finish, or its source could not be read."""
+    return event.kind == "qa_rejected" and not (event.data or {}).get("review")
+
+
+def _same_version(event, data):
+    """The same code needs no second review, whoever submits it now. A technical refusal is not a review."""
+    old = event.data or {}
+    return (event.kind != "qa_required" and not _technical(event)
+            and all(old.get(k) == data[k] for k in ("repo", "pr", "sha", "project")))
+
+
+async def _back_for_rework(db, row, event):
+    """The card went back to work after the verdict, so whoever took it next has something to change.
+    A lease that only ran out is not a return."""
+    returned = or_(and_(Event.kind == "released", Event.data["status"].as_string() == "open"),
+                   and_(Event.kind == "watchdog_action", Event.data["action"].as_string() == "pm_requeue"),
+                   Event.kind == "recovered", owner_continue_event())
+    return await db.scalar(select(Event.id).where(
+        Event.room == row.room, Event.task_id == row.task_id, Event.id > event.id, returned).limit(1)) is not None
 
 
 async def _write(db, row, kind, data, text, agent=WORKER, to=None):
@@ -141,13 +191,18 @@ async def submit(*, room, task_id, agent, fencing_token, repo, pr, sha, instance
         if not previous or (previous.data or {}).get("qa_required") is False:
             return {"status": "qa_not_required"}
         await _guard(db, row)
-        data = {"repo": repo, "pr": pr, "sha": sha, "developer": agent, "project": row.project}
-        if previous.fencing_token == fencing_token and previous.kind != "qa_required":
-            old = previous.data or {}
-            if all(old.get(k) == v for k, v in data.items()):
-                return {"status": previous.kind, "revision": previous.id}
-            if previous.kind in ("qa_running", "qa_fallback") and not _expired(previous, utc_naive_now()):
-                raise TaskBusy("ОТК уже проверяет версию")
+        data = {"repo": repo, "pr": pr, "sha": sha, "developer": agent, "project": row.project,
+                "developer_instance": row.holder_instance}
+        if _same_version(previous, data) and not _own_verdict(previous, row):
+            if previous.kind in ("qa_passed", "qa_deployed") and await _back_for_rework(db, row, previous):
+                previous = await _write(db, row, previous.kind, {**previous.data, "carried_from": previous.id},
+                                        f"ОТК: SHA {sha} не менялся, прежнее заключение действует")
+            return {"status": previous.kind, "revision": previous.id,
+                    **({"reason": previous.data["review"]} if previous.kind == "qa_rejected" else {})}
+        if previous.kind in ("qa_running", "qa_fallback") and not reserve_over(previous, utc_naive_now()):
+            raise TaskBusy(f"ОТК уже проверяет версию {previous.data.get('sha')}, резерв до "
+                           f"{reserved_until(previous):%H:%M} UTC. Новый SHA можно сдать после заключения или "
+                           "этого срока.")
         row.lease_until = max(row.lease_until, utc_naive_now() + LEASE)
         event = await _write(db, row, "qa_submitted", data, f"ОТК {repo} #{pr} {sha}", agent)
         return {"status": event.kind, "revision": event.id, "urgent": row.priority == 0}
@@ -161,8 +216,8 @@ async def confirm_no_code(*, room, task_id, reviewer, reason, instance=None):
     reason = (reason or "").strip()
     if not reason:
         raise ValueError("Нужно обоснование: что проверено и почему изменения кода не требовались")
-    if reviewer not in REVIEWERS:
-        raise TaskBusy("Подтвердить задачу без кода может только независимый ОТК: DOT или Duet")
+    if reviewer == WORKER:
+        raise TaskBusy("Подтвердить задачу без кода может только агент, который проверил результат")
     async with get_session() as db:
         row = await _locked(db, room, task_id)
         if not row:
@@ -170,8 +225,8 @@ async def confirm_no_code(*, room, task_id, reviewer, reason, instance=None):
         if (row.status not in ("in_progress", "blocked") or not row.lease_holder
                 or not row.lease_until or row.lease_until <= utc_naive_now()):
             raise TaskBusy("Нет действующей аренды разработчика по карточке")
-        if reviewer == row.lease_holder:
-            raise TaskBusy("Свою работу подтвердить нельзя: нужен другой проверяющий")
+        who = await reviewer_of(db, reviewer, instance)
+        await require_independent(db, row, who, no_code=True)
         previous = await latest(db, row)
         if not previous:
             raise TaskBusy("ОТК по карточке не назначен")
@@ -183,58 +238,56 @@ async def confirm_no_code(*, room, task_id, reviewer, reason, instance=None):
             raise TaskBusy("По карточке уже сдан PR. Нужен обычный ОТК кода, "
                            "подтверждение без кода недоступно.")
         await _guard(db, row)
-        if (no_code(previous) and previous.fencing_token == row.fencing_token
-                and previous.data.get("developer") == row.lease_holder
-                and previous.data.get("project") == row.project):
+        if _confirmed(previous, row):
             return {"status": NO_CODE, "revision": previous.id}
         note = redact_view(reason)[:1500]
-        data = {"no_code": True, "reason": note, "reviewer": reviewer, "reviewer_instance": instance,
-                "developer": row.lease_holder, "project": row.project}
+        data = {"no_code": True, "reason": note, "reviewer": reviewer, "reviewer_instance": who[1],
+                "developer": row.lease_holder, "developer_instance": row.holder_instance, "project": row.project}
         text = f"ОТК: задача выполнена без изменения кода, PR не требуется. Подтвердил {reviewer}. {note}"
         event = await _write(db, row, "qa_required", data, text, reviewer, row.lease_holder)
         return {"status": NO_CODE, "revision": event.id}
 
 
 async def pending(room: str, after: int = 0, *, review_only: bool = False, urgent_only=False,
-                  reviewer=None, cutoff=None, reservations=None) -> list[dict[str, Any]]:
-    if reviewer is not None and reviewer not in REVIEWERS:
-        raise TaskBusy("Нужен независимый ОТК")
-    states = ["qa_submitted", "qa_fallback"]
-    if not reviewer:
-        states.append("qa_running")
-        if not review_only:
-            states.append("qa_passed")
+                  reviewer=None, instance=None, cutoff=None, reservations=None) -> list[dict[str, Any]]:
+    """The queue of the server, or of one `reviewer`: what he may take now and his own reserves."""
+    states = ["qa_submitted", "qa_fallback", "qa_running"]
+    if not reviewer and not review_only:
+        states.append("qa_passed")
     fields = ("repo", "pr", "sha", "ci", "base", "tree")
     if review_only:
         fields += ("job", "run", "developer")
     now = utc_naive_now()
     items = []
     async with get_session() as db:
+        who = await reviewer_of(db, reviewer, instance) if reviewer else None
         ids = select(func.max(Event.id)).where(Event.room == room, Event.kind.in_(KINDS)).group_by(Event.task_id)
         q = select(Event, Task).join(Task, (Task.room == Event.room) & (Task.task_id == Event.task_id)).where(
             Event.id.in_(ids), Event.kind.in_(states), visible(Event.room, Event.task_id),
-            Task.fencing_token == Event.fencing_token, Task.lease_until > now,
+            Task.lease_until > now,
             Task.status.in_(("in_progress", "blocked"))).order_by(Event.id).limit(30)
         if urgent_only:
             q = q.where((Task.priority == 0) | (Event.kind == "qa_running"))
         while rows := (await db.execute(q.where(Event.id > after))).all():
             labels = await attention_map(db, [row for _, row in rows], now)
+            authors = await authors_of(db, [row for _, row in rows]) if who else {}
             for e, row in rows:
                 after = e.id
-                if (row.lease_holder != e.data["developer"] or row.project != e.data["project"]
-                        or _paused(row, labels[room, row.task_id]) or reviewer == row.lease_holder):
+                if row.project != e.data["project"] or _paused(row, labels[room, row.task_id]):
                     continue
                 extra = {}
-                if e.kind == "qa_fallback":
-                    if _expired(e, now):
-                        if reviewer:
-                            continue
-                    elif not reviewer or e.data.get("manual") and e.data.get("recipient") != reviewer:
-                        if reservations is not None and row.priority == 0 and e.data.get("manual"):
-                            reservations.append(e.at + RESERVE)
+                manual = e.kind == "qa_fallback" and e.data.get("manual")
+                if who:
+                    mine = manual and reserved_by(e, who) and not reserve_over(e, now)
+                    if (not (mine or free_for_person(e, now))
+                            or await may_review(db, row, who, authors[row.task_id])):
                         continue
-                    elif e.data.get("manual"):
-                        extra["manual_until"] = (e.at + RESERVE).isoformat() + "Z"
+                    if mine:
+                        extra["manual_until"] = reserved_until(e).isoformat() + "Z"
+                elif e.kind == "qa_fallback" and not back_to_server(e, now):
+                    if reservations is not None and row.priority == 0 and manual:
+                        reservations.append(reserved_until(e))
+                    continue
                 ready = e.at + RESERVE if e.kind == "qa_fallback" else e.at
                 if cutoff and row.priority != 0 and e.kind != "qa_running" and ready >= cutoff:
                     continue
@@ -250,49 +303,63 @@ async def pending(room: str, after: int = 0, *, review_only: bool = False, urgen
 async def _current(db, room, task_id, revision, kinds):
     row = await _locked(db, room, task_id)
     event = await latest(db, row) if row else None
-    if (not event or event.id != revision or event.kind not in kinds
-            or event.fencing_token != row.fencing_token or row.status not in ("in_progress", "blocked")
-            or not row.lease_until or row.lease_until <= utc_naive_now()
-            or row.lease_holder != event.data["developer"] or row.project != event.data["project"]):
-        raise TaskBusy("Состояние ОТК или аренда изменились")
+    if not event:
+        raise TaskBusy("По этой карточке нет сдачи в ОТК")
+    if event.id != revision or event.kind not in kinds:
+        raise TaskBusy(f"Состояние ОТК изменилось: сейчас {event.kind}, revision {event.id}")
+    if (row.status not in ("in_progress", "blocked") or not row.lease_holder or not row.lease_until
+            or row.lease_until <= utc_naive_now()):
+        raise TaskBusy("У карточки нет действующей аренды. Сдача сохранена: проверка продолжится, "
+                       "когда исполнитель продлит карточку или её возьмёт другой")
+    if row.project != event.data["project"]:
+        raise TaskBusy("У карточки сменился проект, работу нужно сдать заново")
     await _guard(db, row)
     return row, event
 
 
-async def take(room, task_id, revision, sha, reviewer):
+async def take(room, task_id, revision, sha, reviewer, instance=None):
     async with get_session() as db:
-        row, old = await _current(db, room, task_id, revision, ("qa_submitted", "qa_fallback"))
-        if old.data.get("manual"):
-            raise TaskBusy("Проверку уже взял " + old.data["recipient"])
-        if reviewer not in REVIEWERS or reviewer == row.lease_holder or sha != old.data["sha"]:
-            raise TaskBusy("Нужен независимый ОТК актуального SHA")
+        row, old = await _current(db, room, task_id, revision, ("qa_submitted", "qa_fallback", "qa_running"))
+        who = await reviewer_of(db, reviewer, instance)
+        await require_independent(db, row, who)
+        if not free_for_person(old, utc_naive_now()):
+            raise TaskBusy(f"Проверку уже взял {old.data.get('recipient') or WORKER}, резерв до "
+                           f"{reserved_until(old):%H:%M} UTC. После этого срока её можно взять")
+        if sha != old.data["sha"]:
+            raise TaskBusy(f"Сдан другой SHA: {old.data['sha']}")
         if old.kind == "qa_submitted":
             row.lease_until = max(row.lease_until, utc_naive_now() + LEASE)
         # The run and the job of a failed automatic review stay behind: an expired reserve starts a new one.
         data = {**{k: old.data[k] for k in ("repo", "pr", "sha", "developer", "project")},
-                "manual": True, "recipient": reviewer, "submission": old.data.get("submission", old.id),
-                "ci": None, "tree": None, "base": None}
+                "developer_instance": old.data.get("developer_instance"),
+                "manual": True, "recipient": reviewer, "recipient_instance": who[1],
+                "submission": old.data.get("submission", old.id), "ci": None, "tree": None, "base": None}
         event = await _write(db, row, "qa_fallback", data, "Ручная проверка на 20 минут", reviewer)
         return {"status": event.kind, "revision": event.id, "sha": sha, "urgent": row.priority == 0,
-                "manual_until": (event.at + RESERVE).isoformat() + "Z"}
+                "manual_until": reserved_until(event).isoformat() + "Z"}
 
 
-def _assigned(old, reviewer, sha):
-    if (reviewer not in REVIEWERS or reviewer != old.data.get("recipient")
-            or reviewer == old.data["developer"] or _expired(old, utc_naive_now()) or sha != old.data["sha"]):
-        raise TaskBusy("Проверяющий или версия изменились")
+async def _assigned(db, row, old, reviewer, instance, sha):
+    """A late verdict counts while the revision is current: another reviewer would have changed it."""
+    who = await reviewer_of(db, reviewer, instance)
+    await require_independent(db, row, who)
+    if not reserved_by(old, who):
+        raise TaskBusy(f"Проверка записана на {old.data.get('recipient')}. Возьмите её через room_task_qa_take")
+    if sha != old.data["sha"]:
+        raise TaskBusy(f"Сдан другой SHA: {old.data['sha']}")
+    return who
 
 
-async def assignment(room, task_id, revision, reviewer, sha):
+async def assignment(room, task_id, revision, reviewer, sha, instance=None):
     async with get_session() as db:
-        _, old = await _current(db, room, task_id, revision, ("qa_fallback",))
-        _assigned(old, reviewer, sha)
+        row, old = await _current(db, room, task_id, revision, ("qa_fallback",))
+        await _assigned(db, row, old, reviewer, instance, sha)
         return dict(old.data)
 
 
 async def _server(db, room, task_id, revision):
     row, old = await _current(db, room, task_id, revision, ("qa_submitted", "qa_running", "qa_fallback"))
-    if old.kind == "qa_fallback" and not _expired(old, utc_naive_now()):
+    if old.kind == "qa_fallback" and not back_to_server(old, utc_naive_now()):
         raise TaskBusy("Идёт ручная проверка")
     return row, old
 
@@ -314,6 +381,7 @@ async def start(room, task_id, revision, ci, base, tree, *, run=None, session=No
         data = {**old.data, "ci": ci, "base": base, "tree": tree, "submission": old.data.get("submission", old.id)}
         data.pop("manual", None)
         data.pop("recipient", None)
+        data.pop("recipient_instance", None)
         data.pop("run", None)
         if run is not None:
             data["run"] = run
@@ -335,9 +403,8 @@ async def running(room, task_id, run):
         row = await _locked(db, room, task_id)
         event = await latest(db, row) if row else None
         if (not event or event.kind != "qa_running" or event.data.get("run") != run
-                or event.fencing_token != row.fencing_token or row.status not in ("in_progress", "blocked")
-                or not row.lease_until or row.lease_until <= utc_naive_now()
-                or row.lease_holder != event.data["developer"] or row.project != event.data["project"]):
+                or row.status not in ("in_progress", "blocked") or not row.lease_holder
+                or not row.lease_until or row.lease_until <= utc_naive_now() or row.project != event.data["project"]):
             return None
         await _guard(db, row)
         return event.id, dict(event.data), f"{row.title}\n{await whole_step(db, row.room, row.task_id, row.next_action) or ''}"
@@ -376,7 +443,7 @@ async def note_ci(room, task_id, revision, run, conclusion, *, stuck=False):
                 "Перезапустите CI или сдайте исправленный SHA.")
         await _write(db, row, "ci_failed", {"sha": sha, "run_id": run, "repo": event.data["repo"],
                                              **({"stuck": True} if stuck else {})}, text,
-                     to=event.data["developer"])
+                     to=row.lease_holder)
         return True
 
 
@@ -387,7 +454,7 @@ async def reject_source(room, task_id, revision, reason, *, session=None):
         if old.data.get("job"):
             raise TaskBusy("ОТК уже проверяет версию")
         event = await _write(db, row, "qa_rejected", old.data, f"ОТК не прочитал код. {reason}",
-                             to=old.data["developer"])
+                             to=row.lease_holder)
         return {"status": event.kind, "revision": event.id}
 
 
@@ -412,14 +479,15 @@ async def instructions(room, tasks):
                 for e in events}
 
 
-async def finish(room, task_id, revision, approved, reason, *, reviewer=WORKER, evidence=None, session=None):
+async def finish(room, task_id, revision, approved, reason, *, reviewer=WORKER, instance=None, evidence=None,
+                 session=None):
     async with _session(session) as db:
         row, old = await _current(db, room, task_id, revision,
                                   ("qa_running",) if reviewer == WORKER else ("qa_fallback",))
         data = dict(old.data)
         if reviewer != WORKER:
             proof = evidence or {}
-            _assigned(old, reviewer, proof.get("sha"))
+            _, data["reviewer_instance"] = await _assigned(db, row, old, reviewer, instance, proof.get("sha"))
             if (type(approved) is not bool or not proof.get("ci")
                     or proof.get("ci_status") not in ("success", "failure")
                     or approved and proof["ci_status"] != "success"
@@ -433,7 +501,7 @@ async def finish(room, task_id, revision, approved, reason, *, reviewer=WORKER, 
         ref = f"https://github.com/zapleoceo/{data['repo']}/pull/{data['pr']} {data['sha']}"
         if approved is None and data["ci"] is None:
             event = await _write(db, row, "qa_rejected", data, f"ОТК {ref}. Проверка модели не завершилась. {reason}",
-                                 to=data["developer"])
+                                 to=row.lease_holder)
         elif approved is None:
             recipient = "dot" if data["developer"] == "claude-duet" else "claude-duet"
             data["recipient"] = recipient
@@ -447,7 +515,7 @@ async def finish(room, task_id, revision, approved, reason, *, reviewer=WORKER, 
             result = "Принято" if approved else "Верните на доработку в этой же карточке"
             text = f"ОТК {ref}. {result}. {redact_view(reason.strip())[:1500]}"
             event = await _write(db, row, "qa_passed" if approved else "qa_rejected", data,
-                                 text, reviewer, data["developer"])
+                                 text, reviewer, row.lease_holder)
         return {"status": event.kind, "revision": event.id}
 
 
@@ -462,5 +530,5 @@ async def delivery(room, task_id, revision, sha, merge, tree, ci, deploy, probe)
         text = (f"{url}/pull/{data['pr']} · ОТК {sha} · CI {url}/actions/runs/{ci} · "
                 f"Прод {merge} · {url}/actions/runs/{deploy} · HTTP 200")
         event = await _write(db, row, "qa_deployed", {**data, "merge": merge, "deploy": deploy,
-                             "http": probe}, text, to=data["developer"])
+                             "http": probe}, text, to=row.lease_holder)
         return {"status": event.kind, "revision": event.id}

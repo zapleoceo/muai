@@ -23,9 +23,10 @@ from vera_shared.room import estimate
 from vera_shared.room.claim_gate import broker_run_refusal, check_new_lease
 from vera_shared.room.lease_instances import resolve_instance
 from vera_shared.room.messages import add_message
+from vera_shared.room.personal import plain_agent
 from vera_shared.room.task_events import record_event
-from vera_shared.room.task_lease import held_row
-from vera_shared.room.tasks import _locked, _require_lease, clear_holder_wait, task_dict
+from vera_shared.room.task_lease import held_row, require_lease
+from vera_shared.room.tasks import _locked, clear_holder_wait, task_dict
 from vera_shared.timeutil import utc_naive_now
 from vera_shared.voice_help.attest_state import attestation_for
 
@@ -71,6 +72,7 @@ async def offer(*, room: str, task_id: str, agent: str, fencing_token: int, to_a
                 note: str | None = None, instance: str | None = None,
                 estimate_hours: float | str | None = None,
                 owner_check: Callable[[RoomTaskRow], None] | None = None) -> dict[str, Any]:
+    to_agent = plain_agent(to_agent) or to_agent
     if to_agent == agent:
         raise ValueError("cannot hand off a task to yourself")
     async with get_session() as s:
@@ -178,13 +180,15 @@ async def _clear(room: str, task_id: str, agent: str, action: str,
                  fencing_token: int | None, reason: str | None,
                  instance: str | None = None, offer_id: str | None = None) -> dict[str, Any]:
     async with get_session() as s:
+        if action == "cancel":  # a late sender renews his lease, and the barrier comes before the row
+            await file_barrier.enter(s)
         row = await _locked(s, room, task_id)
         to = _pending(row, task_id)
         if action == "decline" and to != agent:
             raise HandoffError(f"handoff of {task_id!r} is not offered to {agent}")
         if action == "cancel":
-            _require_lease(row, room, task_id, agent, fencing_token or 0,
-                           await resolve_instance(s, agent, instance))
+            await require_lease(s, row, room, task_id, agent, fencing_token or 0,
+                                await resolve_instance(s, agent, instance))
         current = (await _attempt(s, room, task_id, to, offer_id)).get("offer_id")
         row.pending_handoff_to = None
         row.updated_at = utc_naive_now()

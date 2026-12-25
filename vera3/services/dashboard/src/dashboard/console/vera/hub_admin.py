@@ -26,7 +26,6 @@ from vera_shared.hub.status import connector_view
 
 from dashboard.console.session import dashboard_base_url
 from dashboard.console.vera.gate import WRITE, section_router
-from dashboard.console.vera.hub_access_repo import save_client
 from dashboard.console.vera.hub_catalog import visible_in_personal_hub
 from dashboard.gmail_oauth_service import gmail_oauth_configured
 from dashboard.hub_forms import grants_from_form, upstream_from_form
@@ -207,14 +206,7 @@ async def vera_hub_agent(body: AgentBody, response: Response) -> dict[str, Any]:
     try:
         if body.id is None:
             return {"ok": True, "token": await create_agent(body.name.strip(), grants, body.note or "")}
-        if body.allow is None:
-            await save_client(body.id, body.enabled, body.note)
-            return {"ok": True}
-        agent = next((a for a in await list_agents() if a.id == body.id), None)
-        if agent is None:
-            raise LookupError(f"agent {body.id} not found")
-        await update_agent(body.id, grants, agent.enabled if body.enabled is None else body.enabled,
-                           agent.note if body.note is None else body.note)
+        await update_agent(body.id, None if body.allow is None else grants, body.enabled, body.note)
     except LookupError as error:
         raise HTTPException(404, NOT_FOUND) from error
     except HubNameError as error:

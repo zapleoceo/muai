@@ -241,3 +241,34 @@ async def test_a_claim_among_300_cards_stays_quick(pg_db, monkeypatch):  # noqa:
         found[mode] = tuple(round(statistics.median(spent) * 1000, 1) for spent in (times, again))
     print(f"claim and renewal, ms: {found}")
     assert found["on"][0] < found["off"][0] + 500
+
+
+@pytest.mark.parametrize("late_first", [True, False])
+@pytest.mark.parametrize("freed", [True, False])
+async def test_late_write_and_a_claim_over_its_files_never_both_win(pg_db, monkeypatch, late_first, freed):  # noqa: F811
+    """Two cards, two connections: the rows differ, so only the barrier can tell them apart."""
+    from vera_shared.db.models_room import RoomTaskEventRow as Event
+    from vera_shared.db.models_room import RoomTaskRow as Task
+    from vera_shared.room import tasks, watchdog
+    from vera_shared.timeutil import utc_naive_now
+
+    _rule_on(monkeypatch)
+    await _setup(pg_db, [{"task_id": key, "paths": ["src/a.py"]} for key in ("mine", "theirs")], 0)
+    await _claim("mine", "gemini")
+    async with pg_db() as s:
+        await s.execute(update(Task).where(Task.task_id == "mine").values(lease_until=utc_naive_now() - HOUR))
+    if freed:
+        await watchdog.check_task("main", "mine", utc_naive_now() + 9 * HOUR)
+    _slow_check(monkeypatch)
+    late = tasks.update(room="main", task_id="mine", agent="gemini", fencing_token=1, note="поздний итог")
+    first, second = (late, _claim("theirs", "codex")) if late_first else (_claim("theirs", "codex"), late)
+    one = asyncio.create_task(first)
+    await asyncio.sleep(0.15)
+    results = await asyncio.gather(one, second, return_exceptions=True)
+    assert isinstance(results[0], dict), results
+    assert "files_busy" in str(results[1])
+    assert await _live(pg_db) == (["mine"] if late_first else ["theirs"])
+    if not late_first:
+        assert isinstance(results[1], tasks.StaleLease)
+        async with pg_db() as s:
+            assert await s.scalar(select(Event.data).where(Event.text == "поздний итог")) == {"late_text": True}

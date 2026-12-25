@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import ast
 import logging
+import re
+import unicodedata
 from datetime import timedelta
 from pathlib import Path
 
@@ -23,9 +25,17 @@ from vera_shared.office import batch_quota, file_barrier, fitness, quota_order
 from vera_shared.office.files_in_work import files_busy
 from vera_shared.office.ports.executor import OfferLost
 from vera_shared.office.waiting_cards import FILES_BUSY, waiting_cards
-from vera_shared.room import handoff, privacy, task_queue, tasks, visit
+from vera_shared.room import (
+    handoff,
+    privacy,
+    task_progress,
+    task_queue,
+    tasks,
+    visit,
+    watchdog,
+)
 from vera_shared.room.lease_instances import register_instance
-from vera_shared.room.tasks import TaskBusy
+from vera_shared.room.tasks import StaleLease, TaskBusy
 from vera_shared.timeutil import utc_naive_now
 
 pytestmark = pytest.mark.asyncio
@@ -439,6 +449,59 @@ async def test_a_refusal_leaves_no_trace_in_the_journal(sqlite_db) -> None:
     assert (await _row(sqlite_db, "second")).title is None
 
 
+async def test_a_late_holder_does_not_come_back_onto_busy_files(sqlite_db) -> None:
+    await _add(sqlite_db, _card("first", **FILES), _card("second", **FILES))
+    await _claim("first")
+    assert (await watchdog.run_once(utc_naive_now() + timedelta(hours=9)))["actions"]
+    await _claim("second", "codex")
+    late = {"room": "main", "task_id": "first", "agent": "claude", "fencing_token": 1, "note": "late"}
+    with pytest.raises(StaleLease, match="second"):
+        await tasks.update(**late)
+    assert (await _row(sqlite_db, "first")).lease_holder is None
+    await tasks.release(room="main", task_id="second", agent="codex", fencing_token=1, status="done")
+    assert (await tasks.update(**late))["lease_holder"] == "claude"
+
+
+@pytest.mark.parametrize("write", ["update", "progress", "cancel_offer"])
+async def test_a_late_write_does_not_renew_a_held_card_over_busy_files(sqlite_db, write) -> None:
+    await _add(sqlite_db, _card("first", **FILES), _card("second", **FILES))
+    await _claim("first")
+    held = {"room": "main", "task_id": "first", "agent": "claude", "fencing_token": 1}
+    await handoff.offer(**held, to_agent="dot")
+    await _set(sqlite_db, "first", lease_until=utc_naive_now() - timedelta(minutes=1))
+    await _claim("second", "codex")
+    calls = {"update": lambda: tasks.update(**held, note="итог"),
+             "progress": lambda: task_progress.progress(**held, result="итог"),
+             "cancel_offer": lambda: handoff.cancel(**held)}
+    with pytest.raises(StaleLease, match="files_busy.*second"):
+        await calls[write]()
+    row = await _row(sqlite_db, "first")
+    assert row.lease_until < utc_naive_now() and (row.status, row.note) == ("in_progress", None)
+    async with sqlite_db() as db:
+        kept = list(await db.scalars(select(RoomTaskEventRow.text).where(RoomTaskEventRow.text == "итог")))
+    assert len(kept) == (write != "cancel_offer")
+    await tasks.release(room="main", task_id="second", agent="codex", fencing_token=1, status="done")
+    assert (await tasks.update(**held, note="итог"))["lease_holder"] == "claude"
+
+
+@pytest.mark.parametrize("freed", [True, False])
+@pytest.mark.parametrize("status", ["open", "done", "blocked"])
+async def test_a_late_holder_returns_or_closes_the_card_over_busy_files(sqlite_db, status, freed) -> None:
+    await _add(sqlite_db, _card("first", **FILES), _card("second", **FILES))
+    await _claim("first")
+    await _set(sqlite_db, "first", lease_until=utc_naive_now() - timedelta(minutes=1))
+    if freed:
+        await watchdog.check_task("main", "first", utc_naive_now() + timedelta(hours=9))
+        assert (await _row(sqlite_db, "first")).status == "open"
+    await _claim("second", "codex")
+    held = {"room": "main", "task_id": "first", "agent": "claude", "fencing_token": 1}
+    with pytest.raises(StaleLease, match="files_busy"):
+        await tasks.update(**held, note="ещё")
+    row = await tasks.release(**held, status=status, note="итог")
+    assert (row["status"], row["lease_holder"], row["note"]) == (status, None, "итог")
+    assert (await _row(sqlite_db, "second")).lease_holder == "codex"
+
+
 async def test_no_code_writes_a_holder_past_the_barrier() -> None:
     """A new path to a lease must call the barrier: both `enter` and the check, in the same function.
     A function inside a function runs in the transaction of the outer one, so it is judged with it."""
@@ -446,7 +509,7 @@ async def test_no_code_writes_a_holder_past_the_barrier() -> None:
     takes, enters = {}, set()
     root = SHARED.parents[1]
     for path in (*SHARED.rglob("*.py"), *root.glob("services/*/src/**/*.py")):
-        for fn in _outer_functions(ast.parse(path.read_text(encoding="utf-8"))):
+        for fn in _outer_functions(_judged(path.read_text(encoding="utf-8"))):
             calls = {node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, "id", "")
                      for node in ast.walk(fn) if isinstance(node, ast.Call)}
             if "enter" in calls:
@@ -460,8 +523,21 @@ async def test_no_code_writes_a_holder_past_the_barrier() -> None:
                 takes[f"{path.stem}.{fn.name}"] = "enter" in calls and bool(checks & calls)
     assert takes == dict.fromkeys(
         ("task_lifecycle.claim", "task_queue.picker", "broker_pickup._take", "accept.office_accept",
-         "handoff.accept"), True)
+         "handoff.accept", "late_renewal.regain"), True)
     assert "task_queue.next_task" in enters  # it leases through the picker and has to lock before it reads the visit
+
+
+@pytest.mark.parametrize("write", ["row.lease_holder = name", "row.\uff4cease_holder = name", "apply_cl\uff41im(row)"])
+async def test_a_holder_written_in_lookalike_letters_is_judged_too(write) -> None:
+    """Python reads such letters as the plain ones."""
+    fn, = _outer_functions(_judged(f"def take(row, name):\n    {write}\n"))
+    assert {"lease_holder", "apply_claim"} & {getattr(node, "attr", getattr(node, "id", "")) for node in ast.walk(fn)}
+
+
+def _judged(text: str) -> ast.Module:
+    """The source without parsing it when it has none of the names that decide something in the test above."""
+    named = re.search(r"\b(?:lease_holder|apply_claim|enter)\b", unicodedata.normalize("NFKC", text))
+    return ast.parse(text if named else "")
 
 
 def _outer_functions(node: ast.AST):
