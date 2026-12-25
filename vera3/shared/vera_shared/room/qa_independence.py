@@ -9,11 +9,11 @@ from sqlalchemy import select
 from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.room.lease_instances import resolve_instance
+from vera_shared.room.qa_authors import Worker, workers_of
 from vera_shared.room.task_errors import TaskBusy
 
 RESERVE = timedelta(minutes=20)
 LEASE = timedelta(minutes=90)
-Worker = tuple[str, str | None]  # account and instance id
 
 
 def same_worker(one: Worker, other: Worker) -> bool:
@@ -31,16 +31,8 @@ def verdict_by(data: dict[str, Any]) -> list[Worker]:
 
 
 async def authors_of(db, rows: list[Task]) -> dict[str, list[Worker]]:
-    """The holder of each card and everyone who ever submitted its code. The cards are of one room."""
-    found: dict[str, list[Worker]] = {
-        row.task_id: [(row.lease_holder, row.holder_instance)] if row.lease_holder else [] for row in rows}
-    if rows:
-        events = await db.execute(select(Event.task_id, Event.data).where(
-            Event.room == rows[0].room, Event.task_id.in_(found), Event.kind == "qa_submitted"))
-        for task_id, data in events:
-            if (data or {}).get("developer"):
-                found[task_id].append((data["developer"], data.get("developer_instance")))
-    return found
+    """The holder of each card, everyone who held it and everyone who submitted its code. The cards are of one room."""
+    return await workers_of(db, rows)
 
 
 async def reviewer_of(db, agent: str, handle: str | None) -> Worker:
@@ -52,7 +44,7 @@ async def reviewer_of(db, agent: str, handle: str | None) -> Worker:
 async def require_independent(db, row: Task, who: Worker) -> None:
     if is_author(who, (await authors_of(db, [row]))[row.task_id]):
         hint = "" if who[1] else " Другая сессия того же имени должна передать свой instance."
-        raise TaskBusy("Свою работу проверить нельзя: её держит или сдавал этот же исполнитель. "
+        raise TaskBusy("Свою работу проверить нельзя: её держит, держал или сдавал этот же исполнитель. "
                        f"Нужен другой агент.{hint}")
 
 

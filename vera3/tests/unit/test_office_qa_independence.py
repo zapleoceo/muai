@@ -5,10 +5,11 @@ from datetime import timedelta
 
 import pytest
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
-from vera_shared.room import qa, tasks
+from vera_shared.room import handoff, qa, tasks
 from vera_shared.room.lease_instances import StaleInstance, register_instance
-from vera_shared.room.qa_independence import LEASE, RESERVE, same_worker
+from vera_shared.room.qa_independence import LEASE, RESERVE, authors_of, same_worker
 from vera_shared.room.task_events import record_event
+from vera_shared.room.task_progress import progress
 
 pytestmark = pytest.mark.asyncio
 KEY = {"room": "main", "task_id": "indep"}
@@ -152,3 +153,55 @@ async def test_silent_automatic_review_and_technical_offer_do_not_hold_the_card(
     await older(sqlite_db, offer, RESERVE)
     assert not await qa.pending("main", review_only=True)  # the model would fail again, a person decides
     assert (await submit(author, sha=NEW))["status"] == "qa_submitted"
+
+
+@pytest.mark.parametrize("worked", [True, False])
+async def test_holder_who_returned_the_card_is_an_author_only_after_work(sqlite_db, worked):
+    first, author = await hello("codex"), await hello()
+    await claimed(first, "codex")
+    if worked:
+        await progress(**KEY, agent="codex", fencing_token=1, result="Написал половину", instance=first)
+    await tasks.release(**KEY, agent="codex", fencing_token=1, status="open", instance=first)
+    await claimed(author)
+    async with sqlite_db() as db:
+        await record_event(db, **KEY, kind="qa_required", data={"role": "developer"})
+    revision = (await submit(author, 2))["revision"]
+    if worked:
+        with pytest.raises(tasks.TaskBusy, match="Свою работу"):
+            await take(revision, first, "codex")
+    else:
+        assert await take(revision, first, "codex")
+
+
+@pytest.mark.parametrize("worked", [True, False])
+async def test_sender_of_a_handoff_is_an_author_only_after_work(sqlite_db, worked):
+    dot, author = await hello("dot"), await hello()
+    await claimed(dot, "dot")
+    if worked:
+        await progress(**KEY, agent="dot", fencing_token=1, result="Начал", instance=dot)
+    await handoff.offer(**KEY, agent="dot", fencing_token=1, to_agent="claude", instance=dot)
+    await handoff.accept(**KEY, agent="claude", instance=author)
+    async with sqlite_db() as db:
+        row = await db.get(RoomTaskRow, ("main", "indep"))
+        authors = (await authors_of(db, [row]))["indep"]
+    assert (("dot", dot.split("~")[0]) in authors) is worked
+
+
+async def test_holder_who_lost_the_card_in_silence_is_an_author(sqlite_db):
+    author, codex = await developer_after_silence(sqlite_db), await hello("codex")
+    revision = (await submit(author, 2))["revision"]
+    async with sqlite_db() as db:
+        row = await db.get(RoomTaskRow, ("main", "indep"))
+        names = {name for name, _ in (await authors_of(db, [row]))["indep"]}
+    assert names == {"gemini", "claude"}
+    assert await take(revision, codex, "codex")
+
+
+async def developer_after_silence(sqlite_db):
+    await claimed(await hello("gemini"), "gemini")
+    await expire(sqlite_db)
+    author = await hello()
+    assert await claimed(author) == 2
+    async with sqlite_db() as db:
+        await record_event(db, **KEY, kind="qa_required", data={"role": "developer"})
+    return author
