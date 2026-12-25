@@ -7,9 +7,8 @@ from __future__ import annotations
 from typing import Any
 
 from vera_shared.db.models import EventRow
-from vera_shared.llm.prompt_json import prompt_json
 from vera_shared.llm.templates_core import TEMPLATES
-from vera_shared.llm.untrusted_block import untrusted_block, untrusted_tag
+from vera_shared.llm.untrusted_block import untrusted_json_message
 from vera_shared.projects.rules import PROJECTS
 from vera_shared.text_chunks import llm_excerpt
 
@@ -98,17 +97,10 @@ def _event_data(row: EventRow, content: str) -> dict[str, Any]:
     }
 
 
-def _user(data: dict[str, Any], note: str = "") -> str:
-    """Only the caller's own words stand outside the block. The label is new on every call."""
-    tag = untrusted_tag("EVENT")
-    lead = f"{note}\n" if note else ""
-    return f"{lead}{untrusted_block(prompt_json(data), tag)}\nТолько JSON."
-
-
 def build_single_prompt(row: EventRow) -> list[dict[str, str]]:
     system = VOICE_TRIAGE_PROMPT_TEMPLATE if row.source == "voice" else TRIAGE_PROMPT_TEMPLATE
-    user = _user(_event_data(row, llm_excerpt(row.content_text or "")))
-    return [{"role": "system", "content": system}, {"role": "user", "content": user}]
+    data = _event_data(row, llm_excerpt(row.content_text or ""))
+    return [{"role": "system", "content": system}, untrusted_json_message("EVENT", data)]
 
 
 def build_batch_prompt(rows: list[EventRow]) -> list[dict[str, str]]:
@@ -119,4 +111,4 @@ def build_batch_prompt(rows: list[EventRow]) -> list[dict[str, str]]:
     ]
     note = _BULK_NOTE if all(is_bulk(r) for r in rows) else ""
     system = TRIAGE_BATCH_PROMPT_HEADER.format(n=len(rows))
-    return [{"role": "system", "content": system}, {"role": "user", "content": _user({"events": events}, note)}]
+    return [{"role": "system", "content": system}, untrusted_json_message("EVENT", {"events": events}, note)]

@@ -10,6 +10,16 @@ from typing import Any
 from vera_shared.redact_view import redact_view
 
 
+class MaskedText(str):
+    """Text masked before JSON encoding. A second pass over the encoded text would eat its escapes."""
+
+    __slots__ = ()
+
+
+def _redact_text(text: str) -> str:
+    return text if isinstance(text, MaskedText) else redact_view(text)
+
+
 def _redact_part(part: Any) -> Any:
     is_text = isinstance(part, dict) and part.get("type") in ("text", "input_text")
     if is_text and isinstance(part.get("text"), str):
@@ -36,7 +46,7 @@ def redact_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
         new = dict(msg)
         content = msg.get("content")
         if isinstance(content, str):
-            new["content"] = redact_view(content)
+            new["content"] = _redact_text(content)
         elif isinstance(content, list):
             new["content"] = [_redact_part(p) for p in content]
         if "tool_calls" in msg:

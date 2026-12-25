@@ -6,9 +6,8 @@ import json
 from collections import Counter
 from dataclasses import dataclass, field
 
-from vera_shared.llm.prompt_json import prompt_json
 from vera_shared.llm.templates_graph import TEMPLATES
-from vera_shared.llm.untrusted_block import untrusted_block, untrusted_tag
+from vera_shared.llm.untrusted_block import untrusted_json_message
 
 # Первое лицо в тексте («я работаю в X») — это АВТОР сообщения, не сущность
 # с именем «Я». Раньше «Я» резолвилось по имени и все такие связи падали на
@@ -44,10 +43,8 @@ BODY_POINTER = (
 def rel_extract_messages(body: str) -> tuple[list[dict[str, str]], dict[str, str]]:
     """Messages and template values for one call: rules as the system message, text as data."""
     template_vars = {"preds": ", ".join(PREDICATES), "body": BODY_POINTER}
-    tag = untrusted_tag("MESSAGE")
-    user = untrusted_block(prompt_json({"text": body[:BODY_CHARS]}), tag) + "\nТолько JSON."
     messages = [{"role": "system", "content": PROMPT.format(**template_vars)},
-                {"role": "user", "content": user}]
+                untrusted_json_message("MESSAGE", {"text": body[:BODY_CHARS]})]
     return messages, template_vars
 
 # json_schema вместо json_object — форсит grammar-constrained decoding у
