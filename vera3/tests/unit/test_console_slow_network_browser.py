@@ -506,6 +506,8 @@ async def test_agents_list_does_not_wait_for_a_slow_part(served, chromium, width
     page, _ = await open_console(chromium, served, width)
     await page.locator("#dock [data-id='team']").wait_for()
     await page.clock.install()
+    # Часы стоят: идущие сами дошли бы до второго перечитывания экрана (30 с), оно удалось бы раньше клика и убрало кнопку.
+    await page.clock.pause_at(await page.evaluate("Date.now() / 1000 + 1"))
     await page.route(OVERVIEW, held)
     await page.evaluate(f"async () => (await {STORE}).invalidate()")
     await page.evaluate("location.hash = 'agents-live'")
@@ -518,14 +520,22 @@ async def test_agents_list_does_not_wait_for_a_slow_part(served, chromium, width
     await expect(screen.get_by_text("Офис не отвечает", exact=False)).to_have_count(0)
     assert await no_sideways_scroll(page)
 
-    await page.clock.run_for(26000)
+    read: set[str] = set()
+    page.on("requestfinished", lambda request: read.add(request.url.split("/console/api/")[-1]))
+    await page.clock.run_for(16000)  # экран перечитал остальное, «Офис» ещё ждёт первого ответа
+    async with asyncio.timeout(20):
+        while not read >= {"agents", "agents/roles", "agents/activity", "finance/financier", "studio/settings"}:
+            await asyncio.sleep(0.05)
+    await expect(waiting).to_have_text("Загружаем: Офис…")
+    await page.clock.run_for(10000)
     failed = screen.locator("[data-key='extras-failed']")
     await expect(failed).to_contain_text("Не ответили: Офис.")
     await expect(waiting).to_have_count(0)
     assert await page.evaluate(top) == before
     assert await no_sideways_scroll(page)
+    async with page.expect_request(OVERVIEW):
+        await failed.get_by_role("button", name="Повторить").click()
     held.free.set()
-    await failed.get_by_role("button", name="Повторить").click()
     await expect(failed).to_have_count(0)
     assert await page.evaluate(top) == before
 
