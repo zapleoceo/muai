@@ -248,15 +248,16 @@ async def test_undo_keeps_edits_made_after_the_merge():
         assert (await s.execute(select(VoiceSpeakerMapRow))).scalar_one().entity_id == other
 
 
-@pytest.mark.parametrize("table", ["knowledge_facts", "fin_parties", "inbox_items"])
-async def test_a_card_referenced_outside_the_graph_is_not_merged_away(table):
+@pytest.mark.parametrize(("table", "column"), [("knowledge_facts", "entity_id"), ("knowledge_facts", "author"),
+                                               ("fin_parties", "entity_id"), ("inbox_items", None)])
+async def test_a_card_referenced_outside_the_graph_is_not_merged_away(table, column):
     _, drop = await twins(1)
     async with get_session() as s:
         if table == "inbox_items":
             s.add(InboxItemRow(source_kind="event", source_ref="1", counterparty_entity_id=drop))
         else:
-            await s.execute(text(f"CREATE TABLE {table} (entity_id {'TEXT' if table == 'knowledge_facts' else 'BIGINT'})"))
-            await s.execute(text(f"INSERT INTO {table} VALUES (:v)"),
+            await s.execute(text(f"CREATE TABLE {table} (entity_id, author)"))
+            await s.execute(text(f"INSERT INTO {table} ({column}) VALUES (:v)"),
                             {"v": f"entity:{drop}" if table == "knowledge_facts" else drop})
     before = await alive()
     report = await auto_merge.run(apply=True)
@@ -336,7 +337,7 @@ async def test_journal_rows_without_the_id_list_mean_everything_up_to_the_last_n
 async def outside() -> dict[str, list]:
     async with get_session() as s:
         return {"facts": sorted((await s.execute(text(
-                    "SELECT fact_id, entity_id, derived_from FROM knowledge_facts"))).tuples()),
+                    "SELECT fact_id, version, entity_id, author, derived_from FROM knowledge_facts"))).tuples()),
                 "parties": sorted((await s.execute(text("SELECT id, entity_id, name FROM fin_parties"))).tuples()),
                 "inbox": sorted((await s.execute(select(
                     InboxItemRow.id, InboxItemRow.counterparty_entity_id))).tuples())}
@@ -345,7 +346,8 @@ async def outside() -> dict[str, list]:
 async def test_merge_moves_links_outside_the_graph_and_undo_returns_them():
     keep, drop, other = await add("K"), await add("D"), await add("X")
     basis = f'[{{"fact_id": "{fact_id(drop, "e1")}", "source": ["vera_chat", "me", "e1", "r"]}}]'
-    await add_facts((drop, "e1", "[]"), (keep, "e2", "[]"), (other, "e3", basis))
+    await add_facts((drop, "e1", "[]"), (keep, "e2", "[]"), (other, "e3", basis),
+                    author=entity_key(drop))
     async with get_session() as s:
         await s.execute(text("CREATE TABLE fin_parties (id INTEGER PRIMARY KEY, entity_id BIGINT, name TEXT)"))
         await s.execute(text("INSERT INTO fin_parties VALUES (1, :d, 'a'), (2, :k, 'b')"), {"d": drop, "k": keep})
@@ -356,8 +358,11 @@ async def test_merge_moves_links_outside_the_graph_and_undo_returns_them():
     done = await apply_merge(keep, [drop], "x", "test")
 
     after = await outside()
-    assert (fact_id(keep, "e1"), entity_key(keep), "[]") in after["facts"]
-    assert fact_id(keep, "e1") in next(d for i, _, d in after["facts"] if i == fact_id(other, "e3"))
+    assert (fact_id(keep, "e1"), 1, entity_key(keep), entity_key(keep), "[]") in after["facts"]
+    [derived] = [row for row in after["facts"] if row[0] == fact_id(other, "e3")]
+    assert derived[3] == entity_key(keep) and fact_id(keep, "e1") in derived[4]
+    assert (done["counts"]["knowledge_facts_moved"], done["counts"]["fin_parties_moved"],
+            done["counts"]["inbox_items_moved"]) == (3, 1, 1)
     assert after["parties"] == [(1, keep, "a"), (2, keep, "b")]
     assert {entity for _, entity in after["inbox"]} == {keep}
     await undo(done["audit_id"])
@@ -381,3 +386,39 @@ async def test_undo_in_a_chain_names_the_later_merge():
     await undo(second["audit_id"])
     await undo(first["audit_id"])
     assert await alive() == {a, b, d}
+
+
+async def test_what_the_target_card_got_after_the_merge_stays_with_it():
+    keep, drop = await add("K"), await add("D")
+    await add_facts((drop, "e1", "[]"), author=entity_key(drop))
+    async with get_session() as s:
+        s.add(InboxItemRow(source_kind="event", source_ref="1", counterparty_entity_id=drop))
+    done = await apply_merge(keep, [drop], "x", "test")
+
+    await add_facts((keep, "e2", "[]"), author=entity_key(keep))
+    async with get_session() as s:
+        s.add(InboxItemRow(source_kind="event", source_ref="2", counterparty_entity_id=keep))
+        # Новая версия перенесённого факта: её событие при отмене вернётся прежнему автору.
+        await s.execute(text("UPDATE knowledge_facts SET current = false WHERE fact_id = :id"), {"id": fact_id(keep, "e1")})
+        await s.execute(text("INSERT INTO knowledge_facts SELECT fact_id, 2, true, event_key, 'r2', 2, entity_id, attribute,"
+                             " 'v2', unit, author, status, derived_from FROM knowledge_facts WHERE fact_id = :id"),
+                        {"id": fact_id(keep, "e1")})
+    await undo(done["audit_id"])
+
+    async with get_session() as s:
+        facts = (await s.execute(text("SELECT fact_id, version, entity_id, author FROM knowledge_facts"))).tuples().all()
+        inbox = dict((await s.execute(select(InboxItemRow.source_ref, InboxItemRow.counterparty_entity_id))).tuples().all())
+    old, new = entity_key(drop), entity_key(keep)
+    assert set(facts) == {(fact_id(drop, "e1"), 1, old, old), (fact_id(drop, "e1"), 2, old, old),
+                          (fact_id(keep, "e2"), 1, new, new)}
+    assert inbox == {"1": drop, "2": keep}
+
+
+async def test_undo_refuses_when_the_old_fact_was_written_again():
+    keep, drop = await add("K"), await add("D")
+    await add_facts((drop, "e1", "[]"))
+    done = await apply_merge(keep, [drop], "x", "test")
+    await add_facts((drop, "e1", "[]"))
+    with pytest.raises(UndoRefused, match="записан заново"):
+        await undo(done["audit_id"])
+    assert await alive() == {keep}
