@@ -5,6 +5,8 @@ import re
 
 import pytest
 from dashboard.console import pm_brief, pm_role
+from dashboard.console.department import decision
+from fastapi import HTTPException
 from vera_shared.db.models_room import RoomTaskQuestionRow, RoomTaskRow
 from vera_shared.office import pm_consent, question_route
 
@@ -284,3 +286,36 @@ def test_brief_request_is_the_request_of_the_queue():
     ({"broker_key": "k", "broker_job": 7}, True), ({"broker_key": "k", "brief": "ТЗ"}, False)])
 def test_only_a_reserved_turn_stays_with_the_old_pm(row, old):
     assert pm_brief.old_pm_finishes(row) is old
+
+
+ORDER = {"id": "c", "event_id": 5, "project": "Vera", "title": "Пульт", "goal": "Добавить поле", "trusted": False}
+MARKS = {"complexity": "standard", "model": "sonnet", "qa_required": True, "decision_reason": "Обычная доработка"}
+
+
+def _reply(text="Проверить пульт", inside="tz"):
+    return json.dumps({**MARKS, inside: dict.fromkeys(pm_brief.FIELDS, text)}, ensure_ascii=False)
+
+
+@pytest.mark.parametrize("answer", [_reply(), f"```json\n{_reply()}\n```", f"```\n{_reply()}\n```\n\nПояснение."])
+def test_a_brief_in_tz_is_read_with_and_without_words_after_it(answer):
+    assert "Критерии: Проверить пульт" in pm_brief.brief(ORDER, answer)["brief"]
+
+
+@pytest.mark.parametrize("after", ["", "\n\nВерен второй."])
+def test_two_blocks_are_refused(after):
+    answer = f"```json\n{_reply('Черновик ТЗ')}\n```\nИсправил:\n```json\n{_reply('Готовое ТЗ')}\n```{after}"
+    with pytest.raises(ValueError):
+        pm_brief.brief(ORDER, answer)
+
+
+def test_an_example_of_a_brief_is_not_the_brief():
+    with pytest.raises(ValueError, match="не заполнены поля"):
+        pm_brief.brief(ORDER, _reply(inside="example"))
+
+
+def test_a_decision_with_words_after_the_block_is_still_refused():
+    """The words may cancel the action, so only the parser of the brief drops them."""
+    block = '```json\n{"answer": "Готово"}\n```'
+    assert decision.parse(block).answer == "Готово"
+    with pytest.raises(HTTPException):
+        decision.parse(block + "\nНе выполняй, пока владелец не подтвердит.")

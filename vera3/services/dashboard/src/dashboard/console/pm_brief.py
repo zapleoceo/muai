@@ -7,12 +7,14 @@ from __future__ import annotations
 import json
 import re
 
-from vera_shared.llm.prompt_json import prompt_json, unfenced
+from vera_shared.llm.prompt_json import prompt_json
 from vera_shared.office import pm_models
 from vera_shared.office.full_brief import NEXT_ACTION_MAX
 from vera_shared.redact_view import redact_view
 
 FIELDS = ("Цель", "Сейчас", "Нужно", "Контекст", "Зависимости и доступы", "Критерии", "Тесты", "Проверка в проде")
+# Words after the block are dropped. Greedy: with two blocks nothing parses, so a draft is never taken for the brief.
+_FENCED = re.compile(r"```(?:json)?(.*)```.*", re.S | re.I)
 
 
 class InvalidBrief(ValueError):
@@ -85,15 +87,14 @@ def decision(row, data):
 
 
 def _flat(data: dict) -> dict:
-    """Some models put the fields of the brief into an object of their own, for example `tz`."""
-    if any(k in data for k in FIELDS):
-        return data
-    inner = [v for v in data.values() if isinstance(v, dict) and any(k in v for k in FIELDS)]
-    return {**inner[0], **data} if len(inner) == 1 else data
+    """The model may put the fields of the brief into the object `tz`. No other object counts: it may be an example."""
+    inner = data.get("tz")
+    return {**inner, **data} if isinstance(inner, dict) and not any(k in data for k in FIELDS) else data
 
 
 def brief(row: dict, answer: str) -> dict:
-    data = json.loads(unfenced(answer))
+    raw = answer.strip()
+    data = json.loads(found[1] if (found := _FENCED.fullmatch(raw)) else raw)
     if not isinstance(data, dict):
         raise ValueError("нужен объект JSON")
     data = _flat(data)

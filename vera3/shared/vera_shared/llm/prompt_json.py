@@ -11,6 +11,6 @@ def prompt_json(value: object) -> str:
 
 
 def unfenced(text: str) -> str:
-    """The reply without the Markdown fence some models put around it and the words after that fence."""
+    """The reply without the Markdown fence some models put around it."""
     raw = text.strip()
-    return found[1] if (found := _FENCE.fullmatch(raw) or _FENCE.match(raw)) else raw
+    return found[1] if (found := _FENCE.fullmatch(raw)) else raw
