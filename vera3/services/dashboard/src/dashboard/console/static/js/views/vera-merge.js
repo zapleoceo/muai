@@ -1,13 +1,14 @@
 /** «Это тот же человек» и «Связи не про него»: поиск, предпросмотр без записи, подтверждение, откат. */
 import { api, box, button, fill, form, h, hide, input, modal, sub, toast } from "../kit.js";
 
-const COUNT_NAMES = { relationships: "связей", aliases: "идентификаторов", events: "событий", suggestions: "предложений" };
+const COUNT_NAMES = { relationships_moved: "связей", entity_aliases_moved: "идентификаторов", merge_suggestions_moved: "предложений",
+  inbox_items_moved: "входящих", fin_parties_moved: "контрагентов Финансов", knowledge_facts_moved: "фактов" };
 const OUTCOMES = { retired: "такая уже есть, склеится", revived: "была погашена, вернётся" };
 
 const personLine = (p) => `${p.name}${p.username ? " @" + p.username : ""} · №${p.id}`;
 const failure = (root) => (error) => root.replaceChildren(h("p", { class: "error", role: "alert" }, error.message));
 
-function countsText(counts) {
+export function countsText(counts) {
   return Object.entries(counts ?? {}).filter(([key]) => COUNT_NAMES[key])
     .map(([key, value]) => `${COUNT_NAMES[key]}: ${value}`).join(", ") || "ничего, кроме карточки";
 }

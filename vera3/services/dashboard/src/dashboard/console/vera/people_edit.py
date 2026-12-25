@@ -91,7 +91,10 @@ async def vera_merge_preview(body: MergePair) -> dict[str, Any]:
     recommended = recommend_keep(people[body.a], people[body.b])
     keep = body.keep_id if body.keep_id in (body.a, body.b) else recommended
     drop = body.b if keep == body.a else body.a
-    plan = await preview_merge(keep, [drop], REASON)
+    try:
+        plan = await preview_merge(keep, [drop], REASON)
+    except MergeError as error:
+        raise _refused(error) from error
     return redact_tree({"keep": people[keep], "drop": people[drop], "recommended_keep": recommended,
                         "counts": plan["counts"], "blockers": plan["blockers"],
                         "would_be_refused": plan["would_be_refused"]})

@@ -16,6 +16,7 @@ from sqlalchemy import delete, insert, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from vera_shared.db.engine import get_session
+from vera_shared.finance import auto_journal
 from vera_shared.timeutil import utc_naive_now
 
 from dashboard.console.financier.deps import Unavailable, has_table
@@ -120,6 +121,8 @@ async def reject(suggestion_id: int, by: str = "owner", *, seen: str | None = No
             raise Changed(suggestion_id)
         await s.execute(update(suggestions_table).where(t.id == suggestion_id).values(
             status="rejected", decided_at=utc_naive_now(), decided_by=by[:64]))
+        if row["key"].startswith(RULE_PREFIX):  # проход F5 мог записать правило, пока предложение было открыто
+            await auto_journal.undo_in(s, row["tx_id"])
         await s.commit()
     return True
 

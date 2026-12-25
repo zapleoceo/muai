@@ -42,7 +42,7 @@ try {
     Write-Host ""
     Write-Host "На другом ноутбуке:"
     Write-Host "  1. распакуй папку куда угодно"
-    Write-Host "  2. создай %USERPROFILE%\.vera\listener.env с VERA_GATEWAY_URL и INTERNAL_SECRET"
+    Write-Host "  2. создай %USERPROFILE%\.vera\listener.env с VERA_GATEWAY_URL и VERA_LISTENER_TOKEN"
     Write-Host "  3. .\VeraListener.exe --probe 15   (из своей сессии Windows!)"
     Write-Host "  4. .\install.ps1 -ExePath <путь к VeraListener.exe>  — автозапуск"
     Write-Host ""

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import re
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
@@ -31,9 +32,11 @@ from dashboard.console.inbox import (
     ci,
     delivery,
     dispatch,
+    doubts,
     handover,
     history_scope,
     jobs,
+    limits,
     mark_read,
     markers,
     own_grant,
@@ -46,6 +49,7 @@ from dashboard.console.inbox import (
     security,
     selection,
     store,
+    unapplied,
 )
 from dashboard.console.inbox import (
     routing_gate as gate,
@@ -62,11 +66,9 @@ from dashboard.console.inbox.policy import (
 from dashboard.console.inbox.triage_mode import unified
 from dashboard.console.studio_team import state as st
 
+log = logging.getLogger(__name__)
 MODEL_SECONDS = 6.0
 ANSWER_ATTEMPTS = 3
-# The free fallback model has nobody stronger to ask, so the service looks again on the next checks.
-DOUBTS = ("rule:low_confidence", "rule:no_text")
-DOUBT_RECHECKS = 2
 WAITING_TEXT = ("pending", "processing", "media_pending")
 # The media worker always ends with a text or a refusal and wakes the job. This check covers a lost wake-up.
 MEDIA_CHECK = timedelta(minutes=5)
@@ -148,16 +150,6 @@ def _triaged_meanwhile(row: Row, result: Row, status: str) -> bool:
     return result.get("reaction") == TRIAGE and row.get("status") in ("pending", "processing") and status == "done"
 
 
-def _recheck(ticket: Row, result: Row, *, fallback: bool) -> Row:
-    """An outage says nothing about the input: look again later instead of asking the owner."""
-    audit = result.get("_dispatcher") or {}
-    doubt = fallback and audit.get("by") in DOUBTS and ticket.get("rechecks", 0) < DOUBT_RECHECKS
-    if audit.get("by") not in OUTAGES and not doubt:
-        return result
-    return {**result, "route": "fallback", "reaction": TRIAGE, "review": False, "question": None,
-            "_dispatcher": {**audit, "reaction": None}}
-
-
 async def _reaction(row: Row, budget: float, agent: DecisionAgent | None = None) -> Row:
     if veranda_mail(row):
         return {"route": "memory", "save": True, "project": "veranda", "project_rule": "veranda_mail"}
@@ -219,17 +211,6 @@ async def _reaction(row: Row, budget: float, agent: DecisionAgent | None = None)
                     "own", "dispatcher_reaction")
         if key in item
     }
-
-
-def _fallback(row: Row) -> Row:
-    # An ambiguous failure gets another pass through the existing triage pipeline.
-    if (
-        row["nature"] == "my_intent"
-        or (row["triage"] or {}).get("needs_action") is True
-        or any(signal.get("type") == "task" for signal in signals(row))
-    ):
-        return {"route": "ops", "reaction": "internal_review"}
-    return {"route": "fallback", "reaction": TRIAGE}
 
 
 async def _prepare(row: Row, result: Row) -> None:
@@ -386,11 +367,12 @@ async def _commit(ticket: Row, row: Row, result: Row, *, target_ms: int = DECISI
                               else ("memory", "Источник скрыт или недоступен · без разбора"))
             jobs.finish(job, "excluded")
             return None
+        # The locked event: a repeated triage may have found a request after the model was asked.
+        latest = {**row, "triage": fresh.triage_metadata, "status": fresh.triage_status, "nature": fresh.nature,
+                  "importance": fresh.importance, "meta": fresh.metadata_ or {}, "content": fresh.content_text}
         if result["route"] == "to_finance" and not result.get("review"):
-            # The locked event: a repeated triage may have found a request after the model was asked.
-            await business.keep_in_project(db, {
-                **row, "triage": fresh.triage_metadata, "status": fresh.triage_status, "nature": fresh.nature,
-                "meta": fresh.metadata_ or {}, "content": fresh.content_text}, result)
+            await business.keep_in_project(db, latest, result)
+        result = doubts.recheck_quiet(result, latest)
         route = "ask" if result.get("review") else result["route"]
         task = None
         level = result.get("importance")
@@ -453,11 +435,11 @@ async def _commit(ticket: Row, row: Row, result: Row, *, target_ms: int = DECISI
             reason = "Гостевая оплата Veranda сохранена"
         elif result.get("project_rule") == "veranda_mail":
             fresh.project = "veranda"
-            reason = VERANDA_REASON
+            reason = reason if hand else VERANDA_REASON
         elif result.get("project_rule") == business.RULE and not hand:
             fresh.project = result["project"]
             reason = business.REASON
-        extra = {k: result[k] for k in ("policy", "evidence", "pm_preparing") if k in result}
+        extra = {k: result[k] for k in ("policy", "evidence", "pm_preparing", "low_confidence") if k in result}
         if public_advisory:
             extra.update(dispatcher_reaction="no_action", public_advisory=True)
         if settled:
@@ -511,9 +493,8 @@ async def _commit(ticket: Row, row: Row, result: Row, *, target_ms: int = DECISI
                     extra.update(clarification=True, review=False)
                 else:
                     job.body = {**job.body, "answer_attempts": tried}
-                    reason = f"Ответ получен, но применить его не удалось: {detail}. Создайте карточку вручную."
-                    extra.update(clarification=True, review=True, answer_unresolved=True,
-                                 dispatcher_reaction="needs_owner")
+                    extra.update(unapplied.unresolved(detail))
+                    reason = extra["reason"]
             else:
                 extra.update(await gate.question(db, row, result))
                 reason = extra["reason"]
@@ -551,7 +532,6 @@ async def _commit(ticket: Row, row: Row, result: Row, *, target_ms: int = DECISI
                     "news",
                     "archive",
                     "notice",
-                    "internal_review",
                     TRIAGE,
                 )
                 else "assign" if route == "finance" else route,
@@ -578,11 +558,12 @@ async def _commit(ticket: Row, row: Row, result: Row, *, target_ms: int = DECISI
         if state == "specialist" and result.get("reaction") == MEDIA and row.get("status") == "media_pending":
             # The text may have arrived during this pass, when its wake-up found nothing to wake.
             wait = MEDIA_CHECK if fresh.triage_status == "media_pending" else timedelta(0)
-            jobs.finish(job, state, due=now + wait, rechecks=1, task=task, **facts)
+            limits.wait_media(job, now, wait, task=task, **facts)
         elif decision == "pending" and _triaged_meanwhile(row, result, fresh.triage_status):
             jobs.finish(job, state, due=now, rechecks=job.body.get("rechecks", 0) + 1, task=task, **facts)
         else:
-            jobs.finish_input(job, state, task=task, **facts)
+            job.body = {**job.body, **{key: result[key] for key in ("doubts", "triage_waits") if result.get(key)}}
+            jobs.finish_input(job, state, task=task, **facts, **limits.crash(job, result.get("_failure")))
         if audit:
             return DispatcherReceipt(audit["item_id"], "ready" if task else None, task)
     return None
@@ -656,10 +637,11 @@ async def process_event(ticket: Row, *, agent: DecisionAgent | None = None,
         async with asyncio.timeout(max(1, budget + 1)):
             result = await _reaction(row, budget, agent)
             if unified():
-                result = _recheck(ticket, result, fallback=fallback)
+                result = doubts.recheck(ticket, result, fallback=fallback)
     except Exception as exc:
-        result = _fallback(row)
-        result["_failure"] = type(exc).__name__
+        # The input was not judged at all, so it is judged again later, whatever it looks like.
+        log.warning("inbox pass failed: %s", type(exc).__name__)
+        result = {"route": "fallback", "reaction": TRIAGE, "_failure": type(exc).__name__}
     # Пометка тратит только остаток общего срока после разбора.
     left = target_s - age - (utc_naive_now() - started).total_seconds()
     if result.get("project_rule") != "veranda_sepay":
