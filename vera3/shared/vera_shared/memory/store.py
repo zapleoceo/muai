@@ -13,11 +13,11 @@ from typing import Any
 
 from sqlalchemy import ColumnElement, func, select
 from sqlalchemy import text as sa_text
-from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db.models import EventRow
 from vera_shared.events.visibility import HIDDEN_STATUS, hide_values
+from vera_shared.ingest.writer import add_event
 from vera_shared.memory.agent_memory import (
     AGENT_MEMORY_SOURCE,
     AGENT_WRITER,
@@ -80,12 +80,10 @@ async def find_exact(s: AsyncSession, text: str, sources: Sequence[str], *,
 
 async def insert_fact_row(s: AsyncSession, values: dict[str, Any], *, key: str) -> int:
     """Вызывается под `lock_facts` после `find_exact`. Ключ может быть занят строкой,
-    чей текст уже поправили, — тогда пишем под свободным ключом."""
+    чей текст уже поправили, — тогда пишем под свободным ключом. Строку пишет
+    общий писатель (`vera_shared.ingest.writer.add_event`) в этой же транзакции."""
     for candidate in (key, f"{key}:{uuid.uuid4().hex[:8]}"):
-        event_id = (await s.execute(
-            pg_insert(EventRow).values(**values, source_event_id=candidate)
-            .on_conflict_do_nothing(index_elements=["source", "source_event_id"])
-            .returning(EventRow.id))).scalar_one_or_none()
+        event_id = await add_event(s, {**values, "source_event_id": candidate})
         if event_id is not None:
             return event_id
     raise RuntimeError("memory fact row was not written: both keys are taken")

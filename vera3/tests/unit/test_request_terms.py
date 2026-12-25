@@ -436,3 +436,43 @@ def test_personal_pieces_are_cut_from_the_gist(text):
     "Исправить getSessionProfileForExecutorName сейчас", "Исправить SessionProfileForExecutorRepository сейчас"])
 def test_dates_sums_and_names_of_code_stay(text):
     assert context.goal(text) == text
+
+
+_GAPS = (" ", "\u00a0", "\u202f", "\n", ".", "-", "\u2010", "\u2011", "–", "—", "  ", " - ")
+_NUMBERS = [gap.join(groups) for gap in _GAPS for groups in (
+    ("8", "900", "000", "000"), ("84", "900", "000", "000"), ("+84", "900", "000", "000"), ("8", "900", "000", "00", "00"),
+    ("900", "000", "000"), ("090", "000", "00", "00"), ("8", "(900)", "000", "000"), ("+7", "(900)", "000", "00", "00"),
+    ("8", "900", "000", "(00", "00"))] + ["84900000000", "+84900000000", "8(900)0000000"]
+
+
+@pytest.mark.parametrize("after", ["сегодня", "должны", "долгову", "европейскому", "рубашка", "тысячелетие", "донгфенг", "р.п."])
+def test_a_phone_number_is_cut_whole(after):
+    """Номер вырезается целиком."""
+    left = {number: gist for number in _NUMBERS
+            if (gist := context.goal(f"Набрать {number} {after}")) != f"Набрать [скрыто] {after}"}
+    assert not left
+
+
+@pytest.mark.parametrize("text", [
+    "1 250 000", "12 250 000", "1.250.000", "1 250 000 - 1 500 000", "1 250 000 – 1 500 000", "500 000 рублей", "500 000 руб", "500 000 руб.",
+    "8 900 000 000 руб.", "1 рубль", "300 000 долларов", "300 000 дол.", "2 000 000 донгов", "100 тысяч", "100 000 тыс.", "15 млн", "100000 грн", "100000 р.",
+    "100 000 евро", "100 000 EUR", "1500000 VND", "250 000₽", "€100 000", "1.250.000,50 руб.", "25.12.2026", "25.12.2026 14:30", "2026-12-25",
+    "2026-12-25 – 2026-12-31", "01.12.2026-25.12.2026", "25.12", "PULT-1234", "office-95d5bc3481d3", "#885", "PR 885", "№12",
+    "pm_brief.order_terms()", "test_a_1.py", "queue_item", "waitFacts", "MAX_TITLE", "shared/vera_shared/redact_view.py"])
+def test_a_sum_a_date_and_a_name_stay(text):
+    """Сумма, дата, номер карточки и имя из кода остаются."""
+    assert context.goal(f"Проверить {text} сегодня") == f"Проверить {text} сегодня"
+    assert context.goal(f"Проверить {text.replace(' ', chr(0xa0))} сегодня") == f"Проверить {text} сегодня"
+
+
+@pytest.mark.parametrize("word", ["ключ", "ключа", "ключу", "ключом", "ключе", "ключи", "ключей", "ключам", "ключами", "ключах", "ключик", "ключики",
+                                  "ключі", "ключів", "ключем", "ключеві ключі", "ключевать", "API-ключ", "ключевой токен"])
+def test_a_key_is_handed_over_by_the_owner(word):
+    assert owner_decides(f"Отправить {word}?", None, None) and owner_decides(f"Надіслати {word}?", None, None)
+
+
+@pytest.mark.parametrize("word", ["ключевой", "ключевая", "ключевое", "ключевые", "ключевого", "ключевому", "ключевым", "ключевыми", "ключевых", "ключевую",
+                                  "ключевою", "ключевом", "ключовий", "ключова", "ключове", "ключові", "ключового", "ключовому", "ключовим",
+                                  "ключовими", "ключових", "ключову", "ключовою", "ключовій"])
+def test_an_adjective_is_not_a_key(word):
+    assert not owner_decides(f"Отправить {word} часть отчёта?", None, None)

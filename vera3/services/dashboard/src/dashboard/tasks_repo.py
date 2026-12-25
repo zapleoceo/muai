@@ -7,6 +7,7 @@ from datetime import datetime
 from sqlalchemy import ColumnElement, Row, and_, func, literal, or_, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
+from vera_shared.room.task_status import FINAL_STATUSES
 
 CLOSED_LIMIT = 500
 EVENTS_LIMIT = 200
@@ -15,7 +16,7 @@ EVENTS_LIMIT = 200
 async def all_tasks(s: AsyncSession, *, archive_filter=True) -> list[RoomTaskRow]:
     # Ограничиваем только архив. Задачу нельзя вытеснить из очереди потоком закрытий.
     t = RoomTaskRow
-    closed = t.status.in_(("done", "cancelled"))
+    closed = t.status.in_(FINAL_STATUSES)
     order = (t.updated_at.desc(), t.room, t.task_id)
     archive = select(t.room, t.task_id).where(closed, archive_filter).order_by(*order).limit(CLOSED_LIMIT)
     q = select(t).where(or_(~closed, tuple_(t.room, t.task_id).in_(archive))).order_by(*order)
@@ -32,13 +33,13 @@ async def recent_done_rows(s: AsyncSession, since: datetime, *, predicate=True) 
 def _on_board(since: datetime) -> ColumnElement[bool]:
     # Только недавнее завершение может ещё показывать результат как ожидающий доставки.
     t = RoomTaskRow
-    return or_(t.status.notin_(("done", "cancelled")), and_(t.status == "done", t.updated_at >= since))
+    return or_(t.status.notin_(FINAL_STATUSES), and_(t.status == "done", t.updated_at >= since))
 
 
 def _in_archive() -> ColumnElement[bool]:
     """Последние CLOSED_LIMIT закрытых: фильтр экрана отбирает уже из них."""
     t = RoomTaskRow
-    newest = (select(t.room, t.task_id).where(t.status.in_(("done", "cancelled")))
+    newest = (select(t.room, t.task_id).where(t.status.in_(FINAL_STATUSES))
               .order_by(t.updated_at.desc(), t.room, t.task_id).limit(CLOSED_LIMIT))
     return tuple_(t.room, t.task_id).in_(newest)
 

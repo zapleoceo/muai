@@ -26,7 +26,6 @@ from vera_shared import crypto
 from vera_shared.db.duet_grants import family_may_send
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_duet_pending import DuetPendingSend
-from vera_shared.owner_mail.policy import Topic, opens_at
 from vera_shared.timeutil import utc_naive_now
 from vera_shared.voice_help.send_policy import CLAIM_TIMEOUT, MAX_RESULT_AGE
 
@@ -123,8 +122,7 @@ async def create(client_id: str, grant_family: str, chat_id: int, chat_title: st
                           text=crypto.encrypt(text, secret=_key()),
                           payload_hash=payload_hash(chat_id, reply_to, text),
                           status=status, created_at=now,
-                          # The owner's minutes run from the time he can see the preview, not at night.
-                          expires_at=opens_at(Topic.APPROVAL, now) + TTL if status == "pending" else now + CHECK_TTL)
+                          expires_at=now + (TTL if status == "pending" else CHECK_TTL))
     try:
         async with get_session() as db:
             db.add(row)

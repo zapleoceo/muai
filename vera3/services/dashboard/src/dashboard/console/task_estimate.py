@@ -8,12 +8,13 @@ from typing import Any
 from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.redact_view import redact_view
 from vera_shared.room.intervals import BLOCKED, PAUSED, REVIEW, UNKNOWN, WAITING, WORK
+from vera_shared.room.task_status import FINAL_STATUSES
 
 from dashboard.console.card_coverage import MARK_GAP
 from dashboard.console.contracts import EstimatePoint, EstimateView, WaitTime
 from dashboard.console.task_effort import active_time, load_events, timeline
 
-CLOSED = ("done", "cancelled")
+CLOSED = FINAL_STATUSES
 WAIT_KINDS = (WAITING, BLOCKED, REVIEW, PAUSED)
 
 

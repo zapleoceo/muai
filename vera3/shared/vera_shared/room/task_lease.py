@@ -14,12 +14,12 @@ from vera_shared.room.late_text import keep_text
 from vera_shared.room.lease_instances import LeaseIdentity, resolve_instance
 from vera_shared.room.owner_block import owner_wait
 from vera_shared.room.task_errors import LateRefused, StaleLease, TaskBusy, TaskNotFound
+from vera_shared.room.task_status import IN_PROGRESS, OPEN
 from vera_shared.room.task_store import _locked
+from vera_shared.room.transitions import HANDOFF, By, drop_lease, give_lease, move
 from vera_shared.timeutil import utc_naive_now
 from vera_shared.voice_help.policy import SOURCE_CONFIRMED, SOURCE_UNCERTAIN_PREFIX
 
-RELEASE_STATUSES = ("open", "done", "blocked")
-HELD_STATUSES = ("in_progress", "blocked")
 INSTANCE_REQUIRED_ENV = "ROOM_LEASE_INSTANCE_REQUIRED"
 ClaimOutcome = Literal["claimed", "heartbeat", "renewed", "rebind", "takeover"]
 
@@ -97,21 +97,19 @@ def apply_claim(row: RoomTaskRow, *, agent: str, now: datetime, lease_seconds: i
     late = not live and identity is not None and row.lease_holder == agent and same_instance(row, identity)
     outcome: ClaimOutcome = (_same_principal_mode(row, identity, takeover) if live
                              else "renewed" if late else "claimed")
+    until = now + timedelta(seconds=lease_seconds)
     if outcome in ("heartbeat", "renewed"):
         row.holder_session = session or row.holder_session
         row.holder_account = account or row.holder_account
     else:
-        row.fencing_token = (row.fencing_token or 0) + 1
-        row.lease_holder = agent
-        row.holder_instance = _instance_of(identity)
-        row.holder_epoch = identity.epoch if identity else None
-        row.holder_session, row.holder_account = session, account
+        give_lease(row, agent, until=until, session=session, account=account,
+                   instance=_instance_of(identity), epoch=identity.epoch if identity else None)
     if outcome in ("claimed", "renewed"):
         clear_holder_wait(row)
-        row.pending_handoff_to = None
-        if row.status == "open":
-            row.status = "in_progress"
-    row.lease_until = now + timedelta(seconds=lease_seconds)
+        drop_lease(row, HANDOFF)
+        if row.status == OPEN:
+            move(row, IN_PROGRESS, by=By.CLAIM)
+    row.lease_until = until
     row.updated_at = row.holder_seen_at = now
     return outcome
 

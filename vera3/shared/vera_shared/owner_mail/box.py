@@ -21,7 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
-from vera_shared.owner_mail.policy import OUTCOMES, Outcome, Topic, may_send
+from vera_shared.owner_mail.policy import OUTCOMES, Outcome, Topic
 from vera_shared.voice_help.chat_echo import times_shown, visible_text
 from vera_shared.voice_help.delivery_claim import classify_send_error
 from vera_shared.voice_help.send_policy import (
@@ -84,10 +84,10 @@ async def claim(now: datetime) -> Mail | None:
     topic, state = body["topic"].as_string(), body["state"].as_string()
     async with get_session() as db:
         item = await db.scalar(select(Item).where(
-            Item.kind == KIND, topic.in_([each.value for each in Topic if may_send(each, now)]),
+            Item.kind == KIND,
             or_(state == "pending",
                 and_(state == "rejected", body["retry_at"].as_string() <= now.isoformat())),
-        ).order_by(case((topic.in_([each.value for each in Topic if OUTCOMES[each] is Outcome.NOW]), 0), else_=1),
+        ).order_by(case((topic.in_([each.value for each in Topic if OUTCOMES[each] is Outcome.FIRST]), 0), else_=1),
                    body["at"].as_string(), Item.id).limit(1).with_for_update(skip_locked=True))
         if item is None:
             return None

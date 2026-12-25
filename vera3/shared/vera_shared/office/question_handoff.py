@@ -21,6 +21,7 @@ from vera_shared.office.intake_common import office_room
 from vera_shared.office.question_route import first_responder, in_jira, jira_only
 from vera_shared.room.messages import add_message
 from vera_shared.room.questions import question_message_id
+from vera_shared.room.task_status import FINAL_STATUSES
 from vera_shared.timeutil import utc_naive_now
 
 log = logging.getLogger(__name__)
@@ -90,7 +91,7 @@ async def route_next(now: datetime, failed: set[int]) -> bool:
     query = (select(Question, Task, mark).join(Task, and_(Task.room == Question.room, Task.task_id == Question.task_id))
              .outerjoin(mark, pm_engine.mark_of(mark)).outerjoin(delivery, pm_engine.sent_to_owner(delivery))
              .where(Question.room == office_room(), Question.status == "open",
-                    Task.status.not_in(("done", "cancelled")), delivery.id.is_(None), ~pm_engine.owner_turn(mark),
+                    Task.status.not_in(FINAL_STATUSES), delivery.id.is_(None), ~pm_engine.owner_turn(mark),
                     or_(left, and_(state == pm_engine.WITH_PRIVATE, mark.body[pm_engine.REPEATED].as_string().is_(None),
                                    mark.body["until"].as_string() <= now.isoformat(timespec="seconds"))))
              .order_by(Question.qid).limit(1).with_for_update(of=(Task, Question), skip_locked=True))

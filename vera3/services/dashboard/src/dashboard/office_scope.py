@@ -11,6 +11,7 @@ from functools import cache
 from typing import Any
 
 from vera_shared import flags
+from vera_shared.room.task_status import FINAL_STATUSES
 
 from dashboard.office_card_details import HIDDEN_DEPENDENCY
 from dashboard.office_status import StatusInfo
@@ -112,7 +113,7 @@ def apply_scope(rows: list[Any], now: datetime, cfg: ScopeConfig | None = None,
     excluded = inactive = 0
     hidden_keys: set[tuple[str, str]] = set()
     for row in rows:
-        open_row = row.status not in ("done", "cancelled")
+        open_row = row.status not in FINAL_STATUSES
         if is_excluded(row, cfg):
             excluded += open_row
             hidden_keys.add((row.room, row.task_id))
