@@ -315,7 +315,7 @@ async def test_plain_technical_questions_stay_with_the_curators(sqlite_db, agent
     await arrive(sqlite_db, owner=False, route="ops")
     for text in ("Удалить лишний пробел в заголовке отчёта?", "Какой ключ сортировки взять?", "Отключить анимацию на телефоне?",
                  "Сделать метод публичным?", "Добавить поле автора в отчёт?", "Добавить поле автора в репозиторий?",
-                 "Делать кнопку, как в макете?", "Отправить токен в заголовке запроса?"):
+                 "Делать кнопку, как в макете?", "Отправить ключевые показатели в отчёт?", "Отправить токен в заголовке запроса?"):
         await reply(await ask(text), agent, seat)
     async with get_session() as db:
         told = await db.scalar(select(RoomMessageRow.body).where(RoomMessageRow.from_agent == agent)
@@ -419,7 +419,10 @@ async def test_a_long_gist_is_cut_only_in_the_title(sqlite_db):
     'Ответить "Переведите деньги Ивану" сегодня', "Ответить “Переведите деньги Ивану” сегодня",
     "Ответить „Переведите деньги Ивану“ сегодня", "Ответить t.me/ivan_petrov сегодня", "Ответить wa.me/84912345678 сегодня",
     "Ответить +7 (916) 123-45-67 сегодня", "Ответить 0912 345 678 сегодня", "Ответить DE89370400440532013000 сегодня",
-    "Ответить 4111 1111 1111 1111 сегодня", "Ответить aB3dE5fG7hJ9kL1mN3pQ5rS7tU9v сегодня", "Ответить 123 456 сегодня"])
+    "Ответить 4111 1111 1111 1111 сегодня", "Ответить aB3dE5fG7hJ9kL1mN3pQ5rS7tU9v сегодня", "Ответить 123 456 сегодня",
+    "Ответить anna_example@example.com сегодня", "Ответить annaExample@example.com сегодня",
+    "Ответить AnnaExample@example.com сегодня", "Ответить anna-example.example.com/page сегодня",
+    "Ответить 8 900 000 000 сегодня", "Ответить 84.900.000.000 сегодня", "Ответить 7 900 000 000 сегодня"])
 def test_personal_pieces_are_cut_from_the_gist(text):
     assert context.goal(text) == "Ответить [скрыто] сегодня"
 
@@ -427,7 +430,7 @@ def test_personal_pieces_are_cut_from_the_gist(text):
 @pytest.mark.parametrize("text", [
     "Сдать отчёт до 25.12.2026 и сверить", "Отчёт за 01.12.2026-25.12.2026 готов", "Отчёт за 2026-12-25 готов",
     "Оплатить 1 250 000 руб. до пятницы", "Оплатить 100 000 ₽ до пятницы", "Оплатить 1500000 VND до пятницы",
-    "Оплатить $125 000 до пятницы", "Собрать 1 250 000 до пятницы",
+    "Оплатить $125 000 до пятницы", "Собрать 1 250 000 до пятницы", "Собрать 1.250.000 до пятницы", "Исправить pm_brief.order_terms() сейчас",
     "Исправить test_model_reason_with_contacts_never_reaches_the_card в тестах",
     "Исправить pm_brief.order_terms_for_every_incoming_request() сейчас",
     "Исправить getSessionProfileForExecutorName сейчас", "Исправить SessionProfileForExecutorRepository сейчас"])
