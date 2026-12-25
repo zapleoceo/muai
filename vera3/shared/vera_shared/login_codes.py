@@ -18,8 +18,9 @@ _DIGITS = r"(?<!\d)\d(?:[ -]?\d){3,7}(?!\d)"
 _NEAR = re.compile(rf"{_WORD}\D{{0,40}}({_DIGITS})|({_DIGITS})\D{{0,40}}{_WORD}", re.I)
 _MIXED = re.compile(rf"{_WORD}[\s:=—–-]{{1,5}}(?=[a-z-]{{0,11}}\d)(?=[\d-]{{0,11}}[a-z])[a-z\d-]{{4,12}}(?!\w)", re.I)
 
-_PASSWORD_ROOT = re.compile(r"парол|passw|passcode|mật khẩu|mat khau", re.I)
-_CODE_ROOT = re.compile(r"код|code|(?<![^\W\d_])(?:otp|pin|пін|пин)(?:s|у|а|и|ы|і|ом|ів|ов)?(?![^\W\d_])", re.I)
+_PASSWORD_ROOT = re.compile(r"парол|passw|passcode|pass(?:es)?(?![^\W\d_])|пасс(?:ы|а|у|ом|ворд\w*)?(?![^\W\d_])"
+                            r"|mật khẩu|mat khau|mã xác|ma xac|kata sandi", re.I)
+_CODE_ROOT = re.compile(r"код|code|kode|(?<![^\W\d_])(?:otp|pin|пін|пин)(?:s|у|а|и|ы|і|ом|ів|ов)?(?![^\W\d_])", re.I)
 _FOUR_DIGITS = re.compile(r"\d(?:[\W_]{0,3}\d){3}")
 # Буквы вместе с цифрой, слово латиницей заглавными или значение после двоеточия.
 _VALUE = re.compile(r"(?=[^\W_]*\d)(?=\d*[^\W\d_])[^\W_]{4,}|\b[A-Z]{4,}\b|[:=]\s*[A-Za-z]{4,}")

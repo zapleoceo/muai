@@ -32,14 +32,19 @@ def test_digits_are_returned_without_separators():
     # en
     "code 4821", "codes: 4821", "4821 and 9912 are the codes", "code 48-21", "code AB12CD", "code: sunflower",
     "backup codes ABCD EFGH", "password sunflower", "passwords are sunflower and qwerty12", "passcode 48 21", "pins 4821 9912",
-    "OTP 4821", "sunflower is the password"])
+    "OTP 4821", "sunflower is the password",
+    "wifi pass sunflower", "pass: qwerty12", "пасс от сети ромашка", "пассы 4821",
+    # vi, id
+    "mật khẩu wifi là hoahong", "mat khau wifi hoahong", "mã xác nhận 4821", "ma xac thuc 48-21", "4821 là mã xác minh",
+    "kata sandi wifi melati", "kode 4821", "4821 kode masuk"])
 def test_facts_skip_anything_that_may_be_a_code(text):
     assert may_hold_code(text) and may_hold_code(text.upper())
 
 
 @pytest.mark.parametrize("text", [
     "", "Решили поднять цену до 1 200 000", "Код написали и проверили", "Дресс-код вечерний", "Shopping 14 December 2026",
-    "Звоните +84 90 123 45 67"])
+    "Звоните +84 90 123 45 67",
+    "Passport 4821 is ready", "Passengers: 4821", "Пассажиров 4821"])
 def test_facts_keep_ordinary_text(text):
     assert not may_hold_code(text)
 
