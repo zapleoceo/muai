@@ -381,8 +381,8 @@ jobs:
         env:
           CONSOLE_E2E: "1"
           PYTEST_SHARD: ${{ matrix.shard }}/3
-        # Все *_browser.py по маске: новые браузерные тесты (K2, R2, I2, финансы) попадают сюда сами.
-        run: pytest tests/unit/*_browser.py tests/unit/test_console_login_e2e.py tests/unit/test_console_gestures.py tests/unit/test_console_windows.py -q
+        # Отбор по фикстуре chromium, а не по имени: по маске *_browser.py 13 файлов не запускались нигде.
+        run: pytest $(grep -lw chromium tests/unit/test_*.py) -q
 
   # ─── 4. Early Docker validation on PRs ──────────────────────────────────
   image-plan:

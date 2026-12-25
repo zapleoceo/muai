@@ -72,7 +72,7 @@ async def test_insert_scheduled_with_sanitized_fields(monkeypatch) -> None:
     assert row["ua"] == "cl_ient/1__"
     assert (row["status"], row["outcome"]) == (200, "ok")
     assert isinstance(row["ms"], int)
-    assert set(row) == {"cid", "method", "actor", "ua", "rpc", "tool", "rpc_id",
+    assert set(row) == {"cid", "method", "path", "actor", "ua", "rpc", "tool", "rpc_id",
                         "status", "ms", "outcome"}
 
 
