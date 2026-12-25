@@ -148,7 +148,7 @@ async def test_an_oversized_body_is_refused_while_it_is_read():
     chunks = endless()
 
     async def receive():
-        return {"type": "http.request", "body": await anext(chunks), "more_body": True}
+        return {"type": "http.request", "body": await chunks.__anext__(), "more_body": True}
 
     answers = []
 
