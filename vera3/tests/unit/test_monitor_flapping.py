@@ -37,19 +37,24 @@ def _run(tmp_path: Path, steps: list[str], *, office_rc: int = 0,
     stub = r"""
         curl() {
             cat >> "$TRACE_FILE.stdin"
-            printf '%s\\0' "$@" >> "$TRACE_FILE.argv"
-            printf 'owner\\0%s\\0' "${@: -1}" >> "$TRACE_FILE"
+            printf '%s\0' "$@" >> "$TRACE_FILE.argv"
+            printf 'owner\0%s\0' "${@: -1}" >> "$TRACE_FILE"
             printf '%s' "$REPLY_BODY"
         }
-        logger() { printf '%s\\n' "$*" >> "$TRACE_FILE.log"; }
+        logger() { printf '%s\n' "$*" >> "$TRACE_FILE.log"; }
         docker() {
             case "$*" in *monitor_notice*)
-                printf '%s\\0' "${@: -2}" >> "$TRACE_FILE"
+                printf '%s\0' "${@: -2}" >> "$TRACE_FILE"
                 return "$OFFICE_RC" ;;
             esac
         }
-        source "$0" "$@"
+        monitor="$1"; shift
+        source "$monitor" "$@"
     """
+    # Файлом, а не через bash -c: на Windows передача аргумента съедает косую
+    # черту, и заглушка вела бы себя не так, как на Linux.
+    runner = tmp_path / "stub.sh"
+    runner.write_bytes(stub.encode())
     env_file = tmp_path / "env"
     env_file.write_text("TELEGRAM_BOT_TOKEN=sekret-token\nOWNER_TELEGRAM_ID=1\n",
                         encoding="utf-8")
@@ -57,7 +62,7 @@ def _run(tmp_path: Path, steps: list[str], *, office_rc: int = 0,
                REPLY_BODY=reply, OWNER_HOUR=f"{hour:02d}", OFFICE_GRACE_MIN=str(grace),
                SYSTEM_DOWN_MIN="30", ENV_FILE=env_file.as_posix(),
                STATE_DIR=(tmp_path / "state").as_posix())
-    subprocess.run(["bash", "-c", stub, MONITOR.as_posix(), "--selftest-notify", *steps],
+    subprocess.run(["bash", runner.as_posix(), MONITOR.as_posix(), "--selftest-notify", *steps],
                    capture_output=True, text=True, env=env, timeout=120, check=True)
     out = []
     for to, event, text in _sent(trace):
