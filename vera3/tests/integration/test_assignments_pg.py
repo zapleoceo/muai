@@ -10,8 +10,6 @@ from unittest.mock import AsyncMock
 
 import asyncpg
 import pytest
-from dashboard.console import assignments
-from dashboard.console.studio_team import state as st
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 MIGRATION = Path(__file__).resolve().parents[2] / "infra/migrations/084_console_studio_items.sql"
@@ -21,8 +19,18 @@ pytestmark = [pytest.mark.asyncio, pytest.mark.skipif(
     reason="requires isolated PostgreSQL")]
 
 
+@pytest.fixture
+def assignments(monkeypatch):
+    # The console reads TOKEN_SECRET on import, the integration run does not set it.
+    monkeypatch.setenv("TOKEN_SECRET", os.environ.get("TOKEN_SECRET") or "x" * 64)
+    from dashboard.console import assignments as module
+    return module
+
+
 @asynccontextmanager
-async def _database(monkeypatch):
+async def _database(monkeypatch, assignments):
+    from dashboard.console.studio_team import state as st
+
     schema = "assign_" + uuid.uuid4().hex
     admin = await asyncpg.connect(URL.replace("postgresql+asyncpg:", "postgresql:", 1))
     await admin.execute(f"CREATE SCHEMA {schema}; SET search_path TO {schema}")
@@ -47,7 +55,7 @@ async def _database(monkeypatch):
         await admin.close()
 
 
-async def test_parallel_calls_with_one_key_pay_once(monkeypatch):
+async def test_parallel_calls_with_one_key_pay_once(monkeypatch, assignments):
     gate = asyncio.Event()
 
     async def work(job):
@@ -58,7 +66,7 @@ async def test_parallel_calls_with_one_key_pay_once(monkeypatch):
     monkeypatch.setattr(assignments, "assign_employee", paid)
     key = str(uuid.uuid4())
     job = assignments.NewAssignment(role="translator", task="Hello", request_id=key)
-    async with _database(monkeypatch) as admin:
+    async with _database(monkeypatch, assignments) as admin:
         old = '{"id":"old-row-1","at":"2020-01-01T00:00:00.000+00:00","state":"done"}'
         await admin.execute("INSERT INTO console_studio_items VALUES ('assignment', 'old-row-1', $1::jsonb)", old)
         rows = await asyncio.gather(*[assignments.assign(job) for _ in range(6)])
