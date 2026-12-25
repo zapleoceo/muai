@@ -156,6 +156,17 @@ def _own_assignments():
 
 
 @pytest.fixture(autouse=True)
+def _fresh_outbound_failures():
+    """Свёртка повторов сбоев пульта (`dashboard.console.outbound`) живёт на процесс: без сброса
+    одинаковый сбой прошлого теста прятал бы строку журнала, которую ждёт следующий."""
+    if module := sys.modules.get("dashboard.console.outbound"):
+        module.forget()
+    yield
+    if module := sys.modules.get("dashboard.console.outbound"):
+        module.forget()
+
+
+@pytest.fixture(autouse=True)
 def _generic_triage_context(monkeypatch):
     """Разбор читает личный контекст из базы на каждый вызов; тестам разбора база не нужна.
     Настоящее чтение проверяет test_triage_owner_context.py."""
