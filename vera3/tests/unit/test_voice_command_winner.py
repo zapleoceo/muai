@@ -36,7 +36,6 @@ async def test_parallel_repeat_returns_the_winners_event(sqlite_db, monkeypatch)
         s.add(VoiceCommandRow(command_id=spec["source_event_id"], event_id=won["event_id"],
                               instruction="купи хлеб", spoken_at=AT))
         await s.flush()
-        return None
 
     monkeypatch.setattr(voice_commands, "add_event", rival_wrote_first)
     got = await voice_commands.create_command("vc-race", "купи хлеб", AT,
