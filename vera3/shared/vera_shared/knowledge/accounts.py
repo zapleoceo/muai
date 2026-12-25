@@ -7,9 +7,11 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterable
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 
 from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db.engine import get_session
 from vera_shared.db.models import ProjectMembershipRow
@@ -70,10 +72,11 @@ class SourceAccounts:
         return origin_allowed(Origin(source, account, None), Reader.OWNER, self.registry([pair]))
 
 
-async def load_accounts() -> SourceAccounts:
+async def load_accounts(session: AsyncSession | None = None) -> SourceAccounts:
+    """`session` — состояние подключений той же транзакции, в которой по нему принимают решение."""
     links: dict[Pair, Link] = {
-        ("telegram", telegram_account(slot.id)): Link(slot.active) for slot in await telegram_slots()}
-    async with get_session() as s:
+        ("telegram", telegram_account(slot.id)): Link(slot.active) for slot in await telegram_slots(session)}
+    async with nullcontext(session) if session else get_session() as s:
         for email, active, stale in await s.execute(select(
                 GmailAccountRow.email, GmailAccountRow.is_active, GmailAccountRow.needs_reauth)):
             links[("gmail", email.casefold())] = Link(active, revoked=stale)

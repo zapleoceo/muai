@@ -20,6 +20,7 @@ TEST_DB_URL = os.environ.get(
 DSN = TEST_DB_URL.replace("+asyncpg", "")
 MIGRATIONS = Path(__file__).resolve().parents[1] / "infra" / "migrations"
 UP, DOWN = "129_knowledge_queue.sql", "rollback/129_knowledge_queue.down.sql"
+FACTS_INDEX = "135_knowledge_facts_index.sql"
 SECRET_TEXT = "Договорились встретиться у синего фонтана в четверг"
 MAILBOX = "box@example.org"
 
@@ -46,6 +47,7 @@ async def knowledge_base(monkeypatch: Any, reset: Any) -> AsyncIterator[Any]:
                          "version text PRIMARY KEY, note text, applied_at timestamp DEFAULT now())")
         await run_sql(db, DOWN)
         await run_sql(db, UP)
+        await run_sql(db, FACTS_INDEX)
         yield db
     finally:
         await run_sql(db, DOWN)

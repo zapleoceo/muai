@@ -117,6 +117,8 @@
 | `MEMORY_MODELS` | toggle | `off` | on, off | постоянный | gateway, mcp, brain-search | Модели памяти. |
 | `MEMORY_AGENT_QUEUE` | text | `agent.memory` | текст | постоянный | gateway, mcp, brain-search | Очередь моделей памяти. |
 | `KNOWLEDGE_QUEUE` | mode | `off` | off, shadow | постоянный | brain-triage | Очередь знаний в тени. |
+| `KNOWLEDGE_FACTS` | mode | `off` | off, rules, model | постоянный | brain-triage | Разбор фактов: только правила или правила и модель; нужны дата и очередь знаний. |
+| `KNOWLEDGE_FACTS_SINCE` | text | пусто | текст | постоянный | brain-triage | Дата начала разбора фактов, UTC; пусто — не разбирать. |
 | `TRIAGE_PAIR_ROLES_ENABLED` | toggle | `off` | on, off | постоянный | brain-triage | Роли пар по истории переписки. |
 | `CONTEXT_CACHE` | toggle | `off` | on, off | постоянный | brain-search | Кэш контекста поиска. |
 | `AVATAR_BACKFILL_ENABLED` | toggle | `on` | on, off | постоянный | ingestor-telegram | Докачка аватаров Telegram. |

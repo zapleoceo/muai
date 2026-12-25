@@ -63,10 +63,10 @@ class Plan:
 
 class _Planner:
     def __init__(self, known: Iterable[Tracked], is_open: Callable[[str, str], bool],
-                 now: datetime) -> None:
+                 now: datetime, answers: frozenset[int]) -> None:
         self.known = {t.key: t for t in known}
         self.by_row = {t.row_id: t.key for t in self.known.values() if t.row_id is not None}
-        self.is_open, self.now, self.plan = is_open, now, Plan()
+        self.is_open, self.now, self.plan, self.answers = is_open, now, Plan(), answers
 
     def _save(self, tracked: Tracked) -> None:
         old = self.known.get(tracked.key)
@@ -125,7 +125,7 @@ class _Planner:
                 self._save(replace(tracked, row_id=view.row_id))
             self.plan.counts["unchanged"] += 1
             return
-        verdict = sift(sift_input(view, mutation), SeenMutations())
+        verdict = sift(sift_input(view, mutation, view.row_id in self.answers), SeenMutations())
         score = priority(mutation.change, importance=view.core_importance, decision=verdict.decision,
                          occurred_at=view.occurred_at, now=self.now)
         fresh = Tracked(ref.source, ref.account, ref.event_id, view.row_id, state_after(mutation))
@@ -137,11 +137,12 @@ class _Planner:
 
 
 def plan_batch(row_ids: Iterable[int], views: Iterable[EventHead], known: Iterable[Tracked],
-               is_open: Callable[[str, str], bool], now: datetime) -> Plan:
-    """`row_ids` — о каких строках речь; для которых нет `views`, событие удалено.
+               is_open: Callable[[str, str], bool], now: datetime,
+               answers: frozenset[int] = frozenset()) -> Plan:
+    """`row_ids` — о каких строках речь; для которых нет `views`, событие удалено. `answers` — ответы на вопросы.
 
     Закрытый источник ничего не ставит, но отзыв проходит всегда: он только снимает."""
-    planner = _Planner(known, is_open, now)
+    planner = _Planner(known, is_open, now, answers)
     found = {view.row_id: view for view in views}
     for row_id in dict.fromkeys(row_ids):
         view = found.get(row_id)

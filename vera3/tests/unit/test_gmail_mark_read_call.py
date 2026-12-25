@@ -219,7 +219,7 @@ async def test_letter_decided_before_triage_waits_for_it(sqlite_db, monkeypatch,
 
 
 async def test_every_service_of_the_path_gets_the_switch():
-    compose = yaml.safe_load((Path(__file__).parents[2] / "infra/docker-compose.yml").read_text())
+    compose = yaml.safe_load((Path(__file__).parents[2] / "infra/docker-compose.yml").read_text(encoding="utf-8"))
     for service in ("ingestor-gmail", "dashboard", "dispatcher"):
         environment = compose["services"][service]["environment"]
         assert environment["GMAIL_MARK_READ"] == "${GMAIL_MARK_READ:-off}"
