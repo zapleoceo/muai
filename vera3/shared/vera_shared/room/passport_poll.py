@@ -137,7 +137,7 @@ async def touch(principal: str, instance: str | None) -> None:
                 handle_owner(principal, instance), Client.last_seen_at <= utc_naive_now() - TOUCH_EVERY)
                 .with_for_update())
             if row is not None:
-                row.last_seen_at = utc_naive_now()  # After the lock: later than a mark set while we waited.
+                row.last_seen_at = utc_naive_now()  # After the lock: later than anything written while we waited.
     except (SQLAlchemyError, TimeoutError):  # the mark must not fail the call itself
         log.warning("last contact of an instance was not saved")
 

@@ -66,6 +66,8 @@ async def issue(db: AsyncSession, task: Task, attempt: int, *, reserve: bool = F
     target = task.responsible
     if reserve:
         pick = await coordinator.choose(db, utc_naive_now(), DISPATCHER)
+        if not pick.recipient:
+            return recipient or ""  # every coordinator is gone, the card itself shows that nobody took it
         target, recipient = pick.name, recipient or pick.recipient
     if not target or not recipient and target not in PRINCIPALS:
         raise ValueError("unknown delivery route")
@@ -625,6 +627,9 @@ async def _advance(db: AsyncSession, item: Item, task: Task, now: datetime, *,
         # A card that already waits follows the pauses of pickup_backoff before the next request.
         misfit = (not chosen.ready or details["state"] == "waiting_executor" if chosen
                   else await _unfit_name(db, task, needs, now))
+    if (automatic and not task.responsible and not server_dispatcher
+            and (await coordinator.choose(db, now, selection.PM)).owner not in PRINCIPALS):
+        task.responsible = SERVER_DISPATCHER
     server_routing = automatic and (server_dispatcher or private or grant or withdrawn or misfit
                                     or task.responsible == SERVER_DISPATCHER)
     if server_routing and not server_dispatcher and (await live_dispatcher.read_state(db))["owner_paused"]:
@@ -656,7 +661,7 @@ async def _advance(db: AsyncSession, item: Item, task: Task, now: datetime, *,
         if not task.auto_pickup:
             jobs.finish(item, "manual")
             return False
-        task.responsible = (await coordinator.choose(db, now, selection.PM)).owner
+        task.responsible = (await coordinator.choose(db, now, selection.PM)).owner or SERVER_DISPATCHER
     if details.get("escalated_at"):
         if not policy and await _retry_automatic(db, item, task, now, server_routing=server_routing):
             return False

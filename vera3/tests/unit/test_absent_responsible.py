@@ -1,0 +1,293 @@
+"""An archived or long silent executor is neither responsible for open cards nor asked to check them."""
+from __future__ import annotations
+
+from datetime import timedelta
+
+import pytest
+from dashboard import pm_supervision as pm
+from dashboard.absent_responsible import ACTION, replace_absent
+from dashboard.console.inbox import coordinator, selection
+from dashboard.watchdog_blocked import dispatch_blocked
+from office_pm_helpers import coordinator_on
+from room_kit import signal_key
+from sqlalchemy import select
+from vera_shared.db.models_room import RoomMessageRow, RoomTaskEventRow, RoomTaskRow
+from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
+from vera_shared.office import live_signal
+from vera_shared.office.absence import presence_of
+from vera_shared.office.dispatcher_names import SERVER_DISPATCHER
+from vera_shared.office.pm_presence import KEY
+from vera_shared.room.lease_instances import register_instance
+from vera_shared.room.session_forget import forget_silent
+from vera_shared.room.task_events import record_event
+from vera_shared.room.task_queue import next_task
+from vera_shared.room.tasks import claim
+from vera_shared.timeutil import utc_naive_now
+
+pytestmark = pytest.mark.asyncio
+PM = selection.PM
+DAYS = timedelta(days=3)
+
+
+async def _register(sqlite_db, session, principal="dot", silent=DAYS, **info):
+    issued = await register_instance(principal=principal, session=session, label=session)
+    async with sqlite_db() as db:
+        row = await db.get(Instance, issued["instance_id"])
+        row.last_seen_at = utc_naive_now() - silent
+        row.client_info = {**row.client_info, **info}
+    return issued
+
+
+async def _card(sqlite_db, key="card", **fields):
+    values = {"title": "Работа", "status": "open", "created_by": "claude", "project": "muai", "responsible": PM,
+              "auto_pickup": True, "personal": False, **fields}
+    async with sqlite_db() as db:
+        db.add(RoomTaskRow(room="main", task_id=key, **values))
+
+
+async def _all_coordinators_gone(sqlite_db):
+    for name in (PM, "Acer_Dispatcher"):
+        await _register(sqlite_db, name)
+
+
+async def _state(sqlite_db, key="card"):
+    async with sqlite_db() as db:
+        row = await db.get(RoomTaskRow, ("main", key))
+        return {column.name: getattr(row, column.name) for column in RoomTaskRow.__table__.columns}
+
+
+async def _messages(sqlite_db):
+    async with sqlite_db() as db:
+        return list(await db.scalars(select(RoomMessageRow).order_by(RoomMessageRow.id)))
+
+
+async def test_automatic_card_returns_to_the_pool_and_is_issued(sqlite_db):
+    await _register(sqlite_db, PM)
+    await _card(sqlite_db)
+    before = await _state(sqlite_db)
+    assert await replace_absent() == ["card"]
+    assert await _state(sqlite_db) == {**before, "responsible": SERVER_DISPATCHER}
+    async with sqlite_db() as db:
+        event = await db.scalar(select(RoomTaskEventRow).where(RoomTaskEventRow.task_id == "card"))
+        assert event.data == {"action": ACTION, "previous": PM, "responsible": SERVER_DISPATCHER}
+    assert await replace_absent() == []
+    taken = await next_task(room="main", agent="claude", project=None, lease_seconds=600, session="Dev", account=None)
+    assert taken["task_id"] == "card" and taken["lease_holder"] == "claude"
+
+
+async def test_live_lease_stays_and_its_holder_becomes_responsible(sqlite_db):
+    await _register(sqlite_db, PM)
+    await _card(sqlite_db)
+    await claim(room="main", task_id="card", agent="claude", session="Dev", lease_seconds=3600)
+    before = await _state(sqlite_db)
+    assert await replace_absent() == ["card"]
+    assert await _state(sqlite_db) == {**before, "responsible": "Dev"}
+
+
+@pytest.mark.parametrize("wait", [
+    {"waiting_until": utc_naive_now() + timedelta(days=2), "waiting_reason": "Замер"},
+    {"waiting_decision_owner": "owner", "waiting_reason": "Решение владельца"},
+    {"depends_on": ["other"], "status": "blocked"},
+    {"refs": [{"kind": "pr", "ref": "zapleoceo/muai#1"}], "waiting_reason": "CI",
+     "waiting_until": utc_naive_now() + timedelta(hours=1)},
+])
+async def test_a_real_wait_keeps_every_field_but_the_name(sqlite_db, wait):
+    await _register(sqlite_db, PM)
+    await _card(sqlite_db, **wait)
+    before = await _state(sqlite_db)
+    assert await replace_absent() == ["card"]
+    assert await _state(sqlite_db) == {**before, "responsible": SERVER_DISPATCHER}
+    assert await next_task(room="main", agent="claude", project=None, lease_seconds=600, session="Dev",
+                           account=None) is None
+
+
+async def test_the_timer_of_the_silent_session_is_left_to_its_own_return(sqlite_db):
+    await _register(sqlite_db, "Dev", "claude")
+    await _card(sqlite_db, responsible="Dev", holder_session="Dev", status="in_progress", auto_pickup=False,
+                waiting_until=utc_naive_now() + timedelta(days=2), waiting_reason="Замер")
+    assert await replace_absent() == []
+
+
+async def test_manual_card_gets_a_coordinator_who_can_take_it(sqlite_db):
+    await _all_coordinators_gone(sqlite_db)
+    await _card(sqlite_db, auto_pickup=False)
+    assert await replace_absent() == []  # nobody to name yet, and the card must not lose its last name
+    dot = await _register(sqlite_db, "DOT", silent=timedelta(hours=2))
+    assert await replace_absent() == ["card"]
+    assert (await _state(sqlite_db))["responsible"] == "DOT"
+    assert await next_task(room="main", agent="claude", project=None, lease_seconds=600, session="Dev",
+                           account=None) is None
+    taken = await next_task(room="main", agent="dot", project=None, lease_seconds=600, session="DOT", account=None,
+                            instance=dot["instance"])
+    assert taken["task_id"] == "card"
+
+
+async def test_personal_owner_chosen_final_and_unknown_names_stay(sqlite_db):
+    await _register(sqlite_db, PM)
+    await _card(sqlite_db, "private", personal=True)
+    await _card(sqlite_db, "done", status="done")
+    await _card(sqlite_db, "person", responsible="Дмитрий")
+    await _card(sqlite_db, "chosen")
+    async with sqlite_db() as db:
+        await record_event(db, room="main", task_id="chosen", kind="metadata_updated", agent="owner",
+                           source_kind="human", data={"before": {"responsible": None}, "after": {"responsible": PM}})
+    assert await replace_absent() == []
+
+
+async def test_presence_counts_the_day_the_archive_and_unregistered_writers(sqlite_db):
+    now = utc_naive_now()
+    hour = timedelta(hours=1)
+    await _register(sqlite_db, "Day", silent=23 * hour)
+    await _register(sqlite_db, "Old", silent=25 * hour)
+    await _register(sqlite_db, "Answered", silent=2 * hour, **{KEY: {"epoch": 1, "status": "archived"}})
+    await _register(sqlite_db, "Quiet", silent=2 * hour, **{KEY: {"epoch": 1, "status": "offline"}})
+    await _register(sqlite_db, "Writer")
+    await _message(sqlite_db, "Claude Duet", agent="claude-duet", ago=DAYS)  # A signature, never a registration.
+    async with sqlite_db() as db:
+        db.add(RoomMessageRow(room="main", message_id="m", from_agent="dot", from_session="Writer", body="b",
+                              status="info", created_at=now - hour))
+    async with sqlite_db() as db:
+        found = await presence_of(db, ["Day", "Old", "Answered", "Quiet", "Writer", "Nobody", "Claude Duet"], now)
+    assert found == {"Day": True, "Old": False, "Answered": False, "Quiet": True, "Writer": True}
+
+
+async def test_the_watchdog_writes_to_the_present_stand_in_and_never_to_the_archive(sqlite_db):
+    await _all_coordinators_gone(sqlite_db)
+    await _register(sqlite_db, "Mail", "claude-duet", silent=timedelta(hours=3))
+    past = utc_naive_now() - timedelta(hours=1)
+    await _card(sqlite_db, "stuck", project="Vera", status="blocked", responsible=None, updated_at=past)
+    assert await dispatch_blocked() == ["stuck"]
+    assert await pm.reconcile_office(utc_naive_now() + timedelta(minutes=20)) == ["stuck"]
+    messages = await _messages(sqlite_db)
+    assert {(m.to_agent, m.body.split(",")[0]) for m in messages} == {("claude-duet", "claude-duet")}
+    assert len(messages) == 2 and (await _state(sqlite_db, "stuck"))["responsible"] == "claude-duet"
+
+
+async def test_nobody_is_written_to_until_a_coordinator_returns(sqlite_db):
+    await _all_coordinators_gone(sqlite_db)
+    past = utc_naive_now() - timedelta(hours=1)
+    await _card(sqlite_db, "stuck", project="Vera", status="blocked", responsible=None, updated_at=past)
+    now = utc_naive_now()
+    async with sqlite_db() as db:
+        assert await coordinator.choose(db, now, PM) == ("", False, "", "")
+    assert await dispatch_blocked(now) == []
+    assert await pm.reconcile_office(now) == ["stuck"]
+    assert await pm.reconcile_office(now + timedelta(hours=3)) == []
+    assert await _messages(sqlite_db) == []
+    async with sqlite_db() as db:
+        texts = list(await db.scalars(select(RoomTaskEventRow.text).where(RoomTaskEventRow.task_id == "stuck")))
+    assert len(texts) == 1 and "Сообщение не отправлено" in texts[0]
+    await coordinator_on(sqlite_db, now + timedelta(hours=4))
+    assert await pm.reconcile_office(now + timedelta(hours=4)) == ["stuck"]
+    assert [m.body.split(",")[0] for m in await _messages(sqlite_db)] == [PM]
+
+
+async def test_a_new_card_without_an_executor_goes_to_the_pool_once_the_coordinator_is_gone(sqlite_db):
+    assert (await selection.select_executor("Vera", "tech", "Работа"))[0] == PM
+    await _register(sqlite_db, PM)
+    assert (await selection.select_executor("Vera", "tech", "Работа"))[:2] == (SERVER_DISPATCHER, None)
+
+
+async def test_a_removed_coordinator_stays_absent(sqlite_db):
+    """Its registration is gone. Only the history of Room still says that the name was a session."""
+    issued = await _register(sqlite_db, PM)
+    await _register(sqlite_db, "Acer_Dispatcher")
+    old = utc_naive_now() - DAYS
+    async with sqlite_db() as db:
+        await record_event(db, room="main", task_id="past", kind="claimed", agent="dot", session=PM, at=old)
+        db.add(RoomMessageRow(room="main", message_id="old", from_agent="dot", from_session="Acer_Dispatcher", body="b",
+                              status="info", created_at=old))
+    assert (await forget_silent())["sessions"] == 2
+    async with sqlite_db() as db:
+        assert await db.get(Instance, issued["instance_id"]) is None
+        assert await presence_of(db, [PM, "Acer_Dispatcher", "Дмитрий"], utc_naive_now()) == {
+            PM: False, "Acer_Dispatcher": False}
+        assert await coordinator.choose(db, utc_naive_now(), PM) == ("", False, "", "")
+    assert (await selection.select_executor("Vera", "tech", "Работа"))[:2] == (SERVER_DISPATCHER, None)
+    await _card(sqlite_db)
+    assert await replace_absent() == ["card"]
+    assert (await _state(sqlite_db))["responsible"] == SERVER_DISPATCHER
+    await _register(sqlite_db, PM, silent=timedelta(0))  # It came back under its own name.
+    async with sqlite_db() as db:
+        assert await presence_of(db, [PM], utc_naive_now()) == {PM: True}
+
+
+async def _message(sqlite_db, session, *, agent="dot", ago=timedelta(hours=1)):
+    async with sqlite_db() as db:
+        db.add(RoomMessageRow(room="main", message_id=f"{agent}-{session}-{ago}", from_agent=agent, from_session=session,
+                              body="b", status="info", created_at=utc_naive_now() - ago))
+
+
+async def _here(sqlite_db, *names):
+    async with sqlite_db() as db:
+        return await presence_of(db, names, utc_naive_now())
+
+
+async def test_a_message_from_before_the_archive_does_not_restore_presence(sqlite_db):
+    issued = await _register(sqlite_db, PM, silent=timedelta(minutes=5), **{KEY: {"epoch": 1, "status": "archived"}})
+    await _message(sqlite_db, PM)
+    assert await _here(sqlite_db, PM) == {PM: False}
+    await _card(sqlite_db)
+    assert await replace_absent() == ["card"]
+    await register_instance(principal="dot", session=PM, label=PM, resume=issued["instance"])
+    assert await _here(sqlite_db, PM) == {PM: True}  # The mark belongs to the previous epoch.
+
+
+async def test_a_message_from_before_the_removal_does_not_restore_presence(sqlite_db):
+    issued = await _register(sqlite_db, PM)
+    await _message(sqlite_db, PM)
+    async with sqlite_db() as db:
+        await db.delete(await db.get(Instance, issued["instance_id"]))
+    assert await _here(sqlite_db, PM) == {PM: False}
+    await register_instance(principal="dot", session=PM, label=PM)
+    assert await _here(sqlite_db, PM) == {PM: True}
+
+
+async def test_another_live_session_of_the_account_is_not_this_one(sqlite_db):
+    await _register(sqlite_db, PM)
+    await _register(sqlite_db, "Other", silent=timedelta(0))
+    await _message(sqlite_db, "Other")
+    await _message(sqlite_db, PM, agent="claude")
+    assert await _here(sqlite_db, PM, "Other") == {PM: False, "Other": True}
+    assert (await forget_silent())["sessions"] == 1
+    assert await _here(sqlite_db, PM, "Other") == {PM: False, "Other": True}
+
+
+async def test_an_old_client_that_only_writes_is_neither_removed_nor_absent(sqlite_db):
+    issued = await _register(sqlite_db, "Writer")
+    await _message(sqlite_db, "Writer")
+    await _card(sqlite_db, responsible="Writer")
+    assert await forget_silent() == {}
+    assert await _here(sqlite_db, "Writer") == {"Writer": True}
+    assert await replace_absent() == []
+    async with sqlite_db() as db:
+        assert await db.get(Instance, issued["instance_id"]) is not None
+
+
+@pytest.mark.parametrize("archived", [False, True])
+async def test_a_responsible_whose_program_signals_is_not_replaced(sqlite_db, archived):
+    """Days of work without one Office call, even after its manager answered that it is archived."""
+    issued = await _register(sqlite_db, "Dev", "claude", **(
+        {KEY: {"epoch": 1, "status": "archived"}} if archived else {}))
+    await _card(sqlite_db, responsible="Dev")
+    before = await _state(sqlite_db)
+    await live_signal.record({signal_key(issued): "working"}, "claude")
+    assert await _here(sqlite_db, "Dev") == {"Dev": True}
+    assert await replace_absent() == [] and await _state(sqlite_db) == before
+    async with sqlite_db() as db:
+        row = await db.get(Instance, issued["instance_id"])
+        row.client_info = {**row.client_info, live_signal.KEY: {
+            "state": "working", "beat": (utc_naive_now() - timedelta(hours=25)).isoformat()}}
+    assert await replace_absent() == ["card"]
+
+
+async def test_the_journal_names_both_as_people_see_them(sqlite_db):
+    issued = await register_instance(principal="claude", session="claude-mail-20261220", label="Разбор почты")
+    async with sqlite_db() as db:
+        (await db.get(Instance, issued["instance_id"])).last_seen_at = utc_naive_now() - DAYS
+    await _card(sqlite_db, responsible="claude-mail-20261220")
+    assert await replace_absent() == ["card"]
+    async with sqlite_db() as db:
+        event = await db.scalar(select(RoomTaskEventRow).where(RoomTaskEventRow.task_id == "card"))
+    assert event.text == ("Claude: Разбор почты в архиве или не на связи больше суток. Ответственный теперь Диспетчер.")
+    assert event.data["previous"] == "claude-mail-20261220"

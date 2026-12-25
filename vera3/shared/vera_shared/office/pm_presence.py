@@ -15,8 +15,6 @@ MAX_POLL_S = 1800
 REPORT_INTERVAL = timedelta(minutes=30)
 SYNC_GRACE = timedelta(minutes=2)
 POLL_KEY = "_passport_poll"
-#: Server-only archive mark: {"at", "reason"}, see room.registration_cleanup.
-ARCHIVED_KEY = "_archived"
 OFFLINE = "offline"
 #: No signal and no recent call: the session may well be working, nobody can tell.
 UNKNOWN = "unknown"
@@ -113,12 +111,6 @@ def listening_at(info: dict, epoch: int, room: str, now: datetime) -> datetime |
 def pool_ready(info: dict, epoch: int, room: str, now: datetime) -> bool:
     """The session asked for common pool work in its current Room poll. Polling alone is not consent."""
     return bool(listening_at(info, epoch, room, now) and info[LISTENER].get("pool") is True)
-
-
-def is_archived(info: dict | None, seen: datetime) -> bool:
-    """The mark holds while the instance stays silent. Any later contact brings it back."""
-    mark = (info or {}).get(ARCHIVED_KEY)
-    return isinstance(mark, dict) and last_heard(info, seen).isoformat() <= mark.get("at", "")
 
 
 def detached(info: dict, epoch: int, seen: datetime, now: datetime | None = None) -> bool:

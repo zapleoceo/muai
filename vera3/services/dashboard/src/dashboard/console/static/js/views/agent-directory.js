@@ -54,8 +54,8 @@ function studio({profiles, local = []}) {
 export function agentDirectory(pick) {
   const state = {open:false, term:"", scope:"", status:"", archive:false};
   let data = {};
-  const stale = item => !item.tasks.length && (item.registration?.archived ||
-    archived(item.registration ? item.registration.raw_label || item.label : item.person.session, item.last, utc(data.officeAt)));
+  const stale = item => !item.tasks.length &&
+    archived(item.registration ? item.registration.raw_label || item.label : item.person.session, item.last, utc(data.officeAt));
 
   function row(item) {
     return h("button", {type:"button", class:"ag-found", "data-key":item.id, onclick:() => pick(item)},

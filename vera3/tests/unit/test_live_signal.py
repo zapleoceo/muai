@@ -16,8 +16,9 @@ from vera_shared.db.models_office_registry import OfficeExecutorRow as Reg
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
 from vera_shared.office import live_signal, pm_models
 from vera_shared.office import pm_presence as pulse
+from vera_shared.office.absence import presence_of
 from vera_shared.room.lease_instances import register_instance
-from vera_shared.room.registration_cleanup import build_plan
+from vera_shared.room.session_forget import forget_silent
 from vera_shared.timeutil import utc_naive_now
 
 SEC, MIN = timedelta(seconds=1), timedelta(minutes=1)
@@ -154,7 +155,8 @@ async def test_a_foreign_key_moves_nothing_and_learns_nothing(sqlite_db, monkeyp
     assert (await overview.overview()).registrations[0].presence == "unknown"
     async with sqlite_db() as db:
         row = await db.get(Instance, ident)
-        assert row.last_seen_at == old and [d.decision for d in await build_plan(db)] == ["archive:expired"]
+        assert row.last_seen_at == old
+        assert await presence_of(db, ["Codex_Example"], utc_naive_now()) == {"Codex_Example": False}
     # The owner's own key gets the very same answer, and an id without its handle is not enough for it either.
     assert await send(DOT_TOKEN, {ident: "working"}) == nobody and await _marks(sqlite_db) == {ident: None}
     assert await send(DOT_TOKEN, {signal_key(issued): "working"}) == nobody
@@ -221,19 +223,21 @@ async def test_long_work_without_office_calls_is_not_silence(sqlite_db, state, a
 
 
 @pytest.mark.asyncio
-async def test_a_signalling_session_is_not_archived(sqlite_db):
+async def test_a_signalling_session_is_neither_forgotten_nor_absent(sqlite_db):
     now = utc_naive_now()
     issued = await register_instance(principal="codex", session="S")
     ident = issued["instance_id"]
     async with sqlite_db() as db:
         (await db.get(Instance, ident)).last_seen_at = now - timedelta(days=3)
     async with sqlite_db() as db:
-        assert [d.decision for d in await build_plan(db)] == ["archive:expired"]
-        assert not await db.scalar(select(Instance).where(live_signal.beat_column() >= now.isoformat()))
+        assert await presence_of(db, ["S"], now) == {"S": False}
     await live_signal.record({signal_key(issued): "working"}, "codex")
+    assert await forget_silent() == {}
     async with sqlite_db() as db:
-        assert [d.decision for d in await build_plan(db)] == ["keep:recent"]
-        assert await db.scalar(select(Instance).where(live_signal.beat_column() >= now.isoformat()))
+        assert await presence_of(db, ["S"], utc_naive_now()) == {"S": True}
+        row = await db.get(Instance, ident)
+        row.client_info = {**row.client_info, **_mark("working", now - timedelta(days=3))}
+    assert (await forget_silent())["sessions"] == 1
 
 
 @pytest.mark.asyncio

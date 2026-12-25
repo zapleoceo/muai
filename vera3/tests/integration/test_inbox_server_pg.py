@@ -29,6 +29,7 @@ from sqlalchemy import text
 from sqlalchemy.engine import make_url
 from vera_shared.db.engine import close_engine, get_session, init_engine
 from vera_shared.ingest import insert_events
+from vera_shared.room.lease_instances import register_instance
 from vera_shared.room.task_lifecycle import claim
 from vera_shared.room.task_open import open_task
 from vera_shared.timeutil import utc_naive_now
@@ -104,7 +105,8 @@ async def _exercise(conn, monkeypatch):
         "PASS new Telegram event before triage, duplicate, two workers, atomic delivery", flush=True
     )
     key = receipt["task_id"]
-    await claim(room=ROOM, task_id=key, agent="dot", session=selection.PM, lease_seconds=300)
+    pm = await register_instance(principal="dot", session=selection.PM, label=selection.PM)
+    await claim(room=ROOM, task_id=key, agent="dot", session=selection.PM, lease_seconds=300, instance=pm["instance"])
     await _due(conn)
     assert await server.run_one(jobs.DELIVERY)
     assert (await st.rows(jobs.DELIVERY))[0]["state"] == "accepted"

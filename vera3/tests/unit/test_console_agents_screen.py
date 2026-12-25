@@ -152,7 +152,7 @@ async def test_agents_grouped_by_account_with_model_limits_state(sqlite_db):
         "opus-5.5", "high", "acer", 2, 4)
     assert s["passport_complete"] is True and s["stale"] is False and s["alive"] is True
     # Рассказ сессии о своих карточках без аренды и сигнала работой не считается.
-    assert body["counters"] == {"total": 3, "alive": 3, "busy": 0, "unassigned_cards": 0, "archived": 0}
+    assert body["counters"] == {"total": 3, "alive": 3, "busy": 0, "unassigned_cards": 0}
 
 
 async def test_reset_mismatch_between_sessions_of_one_account(sqlite_db):

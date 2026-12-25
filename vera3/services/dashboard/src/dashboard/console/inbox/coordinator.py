@@ -9,6 +9,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
 from vera_shared.office import pm_models
+from vera_shared.office.absence import presence_of
 from vera_shared.office.dispatcher_names import (
     DISPATCHER,
     LEGACY_DISPATCHER,
@@ -23,13 +24,15 @@ from dashboard.console.inbox import selection
 RECIPIENT = "dot"
 # Server_Dispatcher is a queue. Nobody reads a message addressed to it.
 _NAMES = [name for name in dict.fromkeys((selection.PM, DISPATCHER, LEGACY_DISPATCHER)) if name != SERVER_DISPATCHER]
+# Who answers for the coordinators when all of them are gone: the DOT session, then the account of Duet.
+_RESERVE = {"DOT": RECIPIENT, "claude-duet": "claude-duet"}
 
 
 class Pick(NamedTuple):
     name: str
     live: bool
     recipient: str = RECIPIENT
-    # The name for the card itself. A stand-in only answers the message.
+    # The name for the card itself. A stand-in only answers the message, unless every coordinator is gone.
     owner: str = selection.PM
 
 
@@ -48,7 +51,8 @@ async def _offered(db: AsyncSession, now: datetime, profiles: dict[str, tuple[st
 async def choose(db: AsyncSession, now: datetime, first: str) -> Pick:
     """The preferred coordinator if it listens, else another one, else DOT or a Duet session ready for shared work.
 
-    Without any listener it is the usual name with live=False."""
+    Without any listener it is the usual name with live=False. A coordinator that is archived or silent for a day
+    is never named: DOT or Duet replaces it. If they are gone too, the names are empty and nobody is written to."""
     names = sorted(_NAMES, key=lambda name: name != first)
     registrations = {reg.executor_id: reg for reg in await registry_repo.current_executors(db)}
     profiles = await pm_models.profiles(db, now)
@@ -56,9 +60,14 @@ async def choose(db: AsyncSession, now: datetime, first: str) -> Pick:
     for name in names:
         if (name, RECIPIENT) in live:
             return Pick(name, True, owner=name)
+    here = await presence_of(db, [*names, *_RESERVE], now)
+    present = [name for name in names if here.get(name, True)]
     offered = await _offered(db, now, profiles) if live else set()
     stand_ins = {key: at for key, at in live.items() if key in offered}
     if stand_ins:
         name, principal = max(stand_ins, key=lambda key: (stand_ins[key], key))
-        return Pick(name, True, principal, names[0])
-    return Pick(names[0], False, owner=names[0])
+        return Pick(name, True, principal, present[0] if present else name)
+    if present:
+        return Pick(present[0], False, owner=present[0])
+    reserve = next((name for name in _RESERVE if here.get(name)), "")
+    return Pick(reserve, False, _RESERVE.get(reserve, ""), reserve)

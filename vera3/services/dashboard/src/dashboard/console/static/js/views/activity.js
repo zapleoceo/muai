@@ -101,7 +101,7 @@ function archiveToggle(ctx, hidden) {
 export function activity(ctx, office, sessions, disconnected) {
   const now = utc(office.generated_at);
   const all = roster(sessions, office.registrations || [], now);
-  const stale = row => row.reg?.archived || archived(row.reg ? row.reg.raw_label || row.reg.label : row.session?.session, row.last, now);
+  const stale = row => archived(row.reg ? row.reg.raw_label || row.reg.label : row.session?.session, row.last, now);
   const { live, offline, unknown } = Object.fromEntries(Object.entries(all).map(([k, list]) =>
     [k, ctx.showArchive ? list : list.filter(row => !stale(row))]));
   const shown = disconnected ? [...all.offline, ...all.unknown] : all.live;

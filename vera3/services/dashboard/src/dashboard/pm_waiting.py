@@ -6,11 +6,13 @@ from datetime import datetime, timedelta
 from typing import Any
 
 COORDINATOR = "coordinator"
+NOBODY = "nobody"
 DEPENDENCIES = "dependencies"
 PRIVATE = "private"
 REVIEWER = "reviewer"
 ABSENT = ("Координатор не на связи. Сообщение отправлено один раз, повтор уйдёт, "
           "когда он начнёт слушать Room.")
+GONE = "Никого из координаторов нет на связи больше суток. Сообщение не отправлено, оно уйдёт, когда кто-то вернётся."
 REASONS = {
     DEPENDENCIES: "Срок ожидания истёк. Блокировка сохранена до завершения зависимостей.",
     PRIVATE: ("Личная карточка заблокирована. Снять блокировку может владелец либо Дуэт или DOT. "

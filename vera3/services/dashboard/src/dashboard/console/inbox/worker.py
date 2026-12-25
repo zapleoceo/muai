@@ -21,7 +21,6 @@ from dashboard.console.inbox import (
     mirror,
     repo,
     security,
-    selection,
 )
 from dashboard.console.inbox import (
     routing_gate as gate,
@@ -151,8 +150,8 @@ async def tick(*, specialists_only: bool = False) -> int:
             await dispatch.process(rows, cfg.get("job"), cfg["lock"])
             cfg["pending"] -= len(rows)
             delay = 2
-        cfg["detail"] = (f"Осталось разобрать {cfg['pending']} · контроль {selection.PM}"
-                         if cfg["pending"] else f"Разбор включён · контроль {selection.PM}")
+        cfg["detail"] = (f"Осталось разобрать {cfg['pending']} · контроль координатора"
+                         if cfg["pending"] else "Разбор включён · контроль координатора")
         for key in ("job", "job_project", "job_policy", "ids", "batch", "error"):
             cfg.pop(key, None)
     except LLMJobPending as exc:
