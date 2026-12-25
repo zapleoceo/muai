@@ -18,6 +18,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from sqlalchemy.exc import SQLAlchemyError
 
+from dashboard import closed_sessions
 from dashboard.auth import (
     LOGIN_UNAVAILABLE,
     LOGIN_USED,
@@ -179,7 +180,7 @@ async def console_dashboard_login(request: Request, next: str = "/") -> Response
     if not signed_in:
         return RedirectResponse("/", status_code=303)
     target = next if _NEXT.fullmatch(next) else "/"
-    code = sign(f"dash:{OWNER_ID}:{int(time.time())}")
+    code = sign(f"dash:{OWNER_ID}:{closed_sessions.login_time()}")
     return RedirectResponse(f"{session.dashboard_base_url()}/dashboard-sso?code={code}&next={target}",
                             status_code=303)
 
@@ -191,6 +192,8 @@ def dashboard_login_url(next_path: str) -> str:
 def dashboard_code_ok(code: str) -> bool:
     parts = (read_signed(code) or "").split(":")
     if len(parts) != 3 or parts[0] != "dash" or parts[1] != str(OWNER_ID) or not parts[2].isdigit():
+        return False
+    if closed_sessions.issued_before_close_all(int(parts[2])):
         return False
     return -session.CLOCK_SKEW_S <= time.time() - int(parts[2]) <= DASHBOARD_CODE_TTL_S
 

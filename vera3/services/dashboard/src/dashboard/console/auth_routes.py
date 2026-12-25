@@ -9,7 +9,8 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 from pydantic import BaseModel, Field
 from sqlalchemy.exc import SQLAlchemyError
 
-from dashboard.auth import COOKIE_NAME, is_owner_session
+from dashboard import closed_sessions
+from dashboard.auth import COOKIE_NAME, LOGOUT_ALL_FAILED, is_owner_session
 from dashboard.console import direct_login, session, sso_repo
 from dashboard.console.pages import SECURITY_HEADERS, callback_page
 from dashboard.csrf import same_origin_or_403
@@ -92,5 +93,21 @@ async def console_logout(request: Request) -> Response:
         resp = JSONResponse({"ok": True})
     except session.SessionCheckUnavailable:
         resp = JSONResponse({"detail": "выход не записан: проверка входа недоступна"}, status_code=503)
+    resp.delete_cookie(session.CONSOLE_COOKIE, path="/")
+    return resp
+
+
+@router.post("/console/logout-all", response_model=None)
+async def console_logout_all(request: Request) -> Response:
+    """Закрыть все входы: Пульт и дашборд, на всех устройствах. Без записи в базу входы остаются."""
+    if (denied := same_origin_or_403(request)) is not None:
+        return denied
+    try:
+        if await session.active_session(request.cookies.get(session.CONSOLE_COOKIE)) is None:
+            return JSONResponse({"detail": "unauthorized"}, status_code=401)
+        await closed_sessions.close_all()
+    except session.SessionCheckUnavailable:
+        return JSONResponse({"detail": LOGOUT_ALL_FAILED}, status_code=503)
+    resp = JSONResponse({"ok": True})
     resp.delete_cookie(session.CONSOLE_COOKIE, path="/")
     return resp

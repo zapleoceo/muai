@@ -7,11 +7,15 @@ from fastapi import APIRouter, Request, Response
 from fastapi.responses import HTMLResponse, RedirectResponse
 from sqlalchemy.exc import SQLAlchemyError
 
+from dashboard import closed_sessions
 from dashboard.auth import (
     COOKIE_NAME,
     LOGIN_UNAVAILABLE,
     LOGIN_USED,
+    LOGOUT_ALL_FAILED,
+    LOGOUT_NOT_SAVED,
     OWNER_ID,
+    close_session,
     get_bot_username,
     is_owner_session,
     issue_session,
@@ -24,7 +28,10 @@ from dashboard.render import (
     _AUTH_ERROR,
     _LOGIN_HTML,
     _LOGIN_REFUSED,
+    _LOGOUT_ALL,
+    _NOTICE,
     FAVICON_LINKS,
+    owner_or_redirect,
 )
 
 router = APIRouter()
@@ -116,12 +123,41 @@ async def tg_login(request: Request):
     return resp
 
 
+def _logout_failed(message: str) -> str:
+    return _NOTICE.replace("__TITLE__", "Выход не записан").replace("__MSG__", message)
+
+
 @router.post("/api/logout", response_model=None)
 async def logout(request: Request):
     """Только POST со страницы дашборда: GET-выход позволял чужому сайту разлогинить владельца
     картинкой или ссылкой."""
     if (denied := same_origin_or_403(request)) is not None:
         return denied
+    try:
+        await close_session(request.cookies.get(COOKIE_NAME))
+        resp: Response = RedirectResponse(url="/login", status_code=303)
+    except closed_sessions.SessionCheckUnavailable:
+        resp = HTMLResponse(_logout_failed(LOGOUT_NOT_SAVED), status_code=503)
+    resp.delete_cookie(COOKIE_NAME, path="/")
+    return resp
+
+
+@router.get("/api/logout-all", response_model=None)
+async def logout_all_confirm(request: Request) -> Response:
+    if (denied := owner_or_redirect(request)) is not None:
+        return denied
+    return HTMLResponse(_LOGOUT_ALL)
+
+
+@router.post("/api/logout-all", response_model=None)
+async def logout_all(request: Request) -> Response:
+    """Закрыть все входы: дашборд и Пульт, на всех устройствах."""
+    if (denied := same_origin_or_403(request) or owner_or_redirect(request)) is not None:
+        return denied
+    try:
+        await closed_sessions.close_all()
+    except closed_sessions.SessionCheckUnavailable:
+        return HTMLResponse(_logout_failed(LOGOUT_ALL_FAILED), status_code=503)
     resp = RedirectResponse(url="/login", status_code=303)
     resp.delete_cookie(COOKIE_NAME, path="/")
     return resp

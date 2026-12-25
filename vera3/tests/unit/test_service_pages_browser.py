@@ -401,6 +401,11 @@ async def test_file_upload_page_and_logout(dashboard, chromium, monkeypatch, wid
     await page.get_by_role("button", name="Передать").click()
     await page.get_by_text("Файл доступен исполнителю").wait_for()
     await tab.looks_right(f"files-sent-{width}")
+    await page.get_by_role("link", name="Выйти везде").click()
+    await page.get_by_role("heading", name="Выйти везде?").wait_for()
+    await tab.looks_right(f"logout-all-{width}")
+    await page.get_by_role("button", name="Выйти везде").wait_for()
+    await page.goto(dashboard + "/office/files")
     await page.get_by_role("button", name="Выйти").click()
     await page.wait_for_url(dashboard + "/login")
     assert COOKIE_NAME not in {c["name"] for c in await page.context.cookies()}

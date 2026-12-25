@@ -12,10 +12,11 @@ import secrets
 import time
 
 from fastapi import HTTPException, Request, Response
-from sqlalchemy.exc import SQLAlchemyError
 
+from dashboard import closed_sessions
 from dashboard.auth import OWNER_ID, read_signed, sign
-from dashboard.console import known_browsers, session_repo
+from dashboard.closed_sessions import SessionCheckUnavailable
+from dashboard.console import known_browsers
 
 CONSOLE_COOKIE = "vera3_console"
 NONCE_COOKIE = "vera3_console_nonce"
@@ -50,26 +51,29 @@ def is_state(value: str) -> bool:
 
 
 def issue_code(state: str) -> str:
-    return sign(f"sso:{OWNER_ID}:{state}:{int(time.time())}")
+    return sign(f"sso:{OWNER_ID}:{state}:{closed_sessions.login_time()}")
 
 
 def code_matches(code: str, nonce: str) -> bool:
     claims = _CODE.fullmatch(read_signed(code) or "")
     if claims is None or claims[1] != str(OWNER_ID):
         return False
+    if closed_sessions.issued_before_close_all(int(claims[3])):
+        return False
     age = time.time() - int(claims[3])
     return claims[2] == state_of(nonce) and -CLOCK_SKEW_S <= age <= CODE_TTL_S
 
 
 def set_session(response: Response, login_at: int | None = None, sid: str | None = None) -> None:
-    now = int(time.time())
-    token = sign(f"console:{OWNER_ID}:{sid or secrets.token_hex(16)}:{login_at or now}:{now}")
+    login_at = login_at or closed_sessions.login_time()
+    issued = max(int(time.time()), login_at)
+    token = sign(f"console:{OWNER_ID}:{sid or secrets.token_hex(16)}:{login_at}:{issued}")
     response.set_cookie(CONSOLE_COOKIE, token, max_age=IDLE_TTL_S, httponly=True,
                         secure=True, samesite="lax", path="/")
 
 
-class SessionCheckUnavailable(RuntimeError):
-    """Таблица отзывов недоступна: действителен ли вход — неизвестно, данных не отдаём."""
+def _key(sid: str) -> str:
+    return closed_sessions.key_of(f"console:{sid}")
 
 
 def _claims(token: str | None) -> tuple[str, int, int] | None:
@@ -97,22 +101,17 @@ async def active_session(token: str | None) -> tuple[str, int, int] | None:
     claims = _claims(token)
     if claims is None:
         return None
-    try:
-        revoked = await session_repo.is_revoked(claims[0])
-    except (SQLAlchemyError, OSError) as error:
-        raise SessionCheckUnavailable(type(error).__name__) from error
-    return None if revoked else claims
+    sid, login_at, _ = claims
+    key = _key(sid)
+    await closed_sessions.refresh(key, login_at, sid)
+    return None if closed_sessions.is_closed(key, login_at) else claims
 
 
 async def revoke(token: str | None) -> None:
-    """Выход: отозвать этот вход в БД; повтор и параллельный выход — без ошибки."""
+    """Выход: закрыть этот вход; повтор и параллельный выход — без ошибки."""
     claims = _claims(token)
-    if claims is None:
-        return
-    try:
-        await session_repo.revoke(claims[0], keep_s=MAX_TTL_S)
-    except (SQLAlchemyError, OSError) as error:
-        raise SessionCheckUnavailable(type(error).__name__) from error
+    if claims is not None:
+        await closed_sessions.close(_key(claims[0]))
 
 
 async def require_console(request: Request, response: Response) -> None:

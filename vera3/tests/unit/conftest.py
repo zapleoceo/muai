@@ -114,6 +114,23 @@ def _fresh_broker_outage():
     reset_outage()
 
 
+@pytest.fixture(autouse=True)
+def _fresh_closed_sessions(monkeypatch):
+    """Память закрытых входов живёт на процесс: «Выйти везде» одного теста закрыло бы входы следующих.
+    У теста без базы закрытых входов нет."""
+    import vera_shared.db.engine as engine_mod
+    from dashboard import closed_sessions, closed_sessions_repo
+    find = closed_sessions_repo.find
+
+    async def found(key, console_sid=""):
+        return (False, None) if engine_mod._engine is None else await find(key, console_sid)
+
+    monkeypatch.setattr(closed_sessions_repo, "find", found)
+    closed_sessions.forget()
+    yield
+    closed_sessions.forget()
+
+
 @pytest_asyncio.fixture
 async def ro_env(sqlite_db, monkeypatch):
     """`MCP_RO_DATABASE_URL` на той же SQLite, что у теста: sql_query ходит

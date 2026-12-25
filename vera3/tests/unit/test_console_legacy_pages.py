@@ -132,7 +132,7 @@ async def test_preserve_clients_pass_through_the_redirect_layer():
 async def test_service_pages_gates_and_menu(monkeypatch):
     monkeypatch.setenv("CONSOLE_BASE_URL", "https://console.example")
     menu = nav("office")
-    assert menu.count("href=") == 1 and "https://console.example/#summary" in menu
+    assert menu.count("href=") == 2 and "/api/logout-all" in menu and "https://console.example/#summary" in menu
     assert 'action="/api/logout"' in menu
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
                                  base_url="https://testserver") as client:
