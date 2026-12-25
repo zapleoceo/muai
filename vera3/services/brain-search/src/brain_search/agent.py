@@ -159,7 +159,7 @@ async def run_agent(
 
     step = 0
     out_of_time = final = False
-    while step < max_steps and not final:
+    while not final and (step < max_steps or out_of_time):
         left = ends_at - monotonic()
         final = out_of_time or left <= FINAL_ANSWER_RESERVE_S
         # обычный шаг не заходит в хвост, отложенный на последний ответ

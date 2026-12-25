@@ -4,6 +4,7 @@ from unittest.mock import AsyncMock
 import pytest
 from console_kit import client, console_app
 from dashboard.console import employee_tasks as tasks
+from vera_shared.search_client import SEARCH_DEADLINE_S
 
 pytestmark = pytest.mark.asyncio
 _URL = "/console/api/agents/assign"
@@ -64,3 +65,22 @@ async def test_existing_search_modes(tool, quick, agent, monkeypatch):
     monkeypatch.setattr(tasks.httpx.AsyncClient, "post", mock)
     assert await tasks._execute(tool, "запрос") == "Ответ"
     assert mock.await_args.kwargs["json"] == {"q": "запрос", "use_agent": agent, "quick": quick}
+
+
+async def test_search_client_outwaits_the_server(monkeypatch):
+    waits = []
+
+    class Client:
+        def __init__(self, *, timeout):
+            waits.append(timeout)
+
+        async def __aenter__(self):
+            raise RuntimeError("stop")
+
+        async def __aexit__(self, *_exc):
+            return False
+
+    monkeypatch.setattr(tasks.httpx, "AsyncClient", Client)
+    with pytest.raises(RuntimeError):
+        await tasks._execute("search", "запрос")
+    assert waits[0] > SEARCH_DEADLINE_S
