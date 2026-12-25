@@ -144,14 +144,17 @@ async def undo_in(s, tx_id: int, by: tuple[str, ...] = (BY_RULE, BY_CODE)) -> di
     обе половины."""
     if not await ready(s):
         return None
+
     async def written() -> tuple[str, list[int]]:
         rule = await s.scalar(text("SELECT rule FROM fin_explanations WHERE tx_id = :t AND explained_by = :by"),
                               {"t": tx_id, "by": BY_CODE}) or ""
         return rule, [int(i) for i in rule.removeprefix(TRANSFER).split(":")] if rule.startswith(TRANSFER) else [tx_id]
 
-    await lock_all(s, (await written())[1])
-    rule, ids = await written()  # до блокировки код мог записать пару
-    await lock_all(s, ids)
+    seen = (await written())[1]
+    await lock_all(s, seen)
+    rule, ids = await written()
+    if not set(ids) <= set(seen):  # пару записали после решения владельца: вторую половину сейчас занимать нельзя,
+        return None  # порядок блокировок нарушился бы. Владелец этой записи ещё не видел
     rows = {r.tx_id: r for r in (await s.execute(text(
         "DELETE FROM fin_explanations WHERE tx_id IN :ids AND explained_by IN :by AND NOT edited_by_owner"
         f"{' AND rule = :rule' if len(ids) > 1 else ''} RETURNING tx_id, rule, explanation").bindparams(
