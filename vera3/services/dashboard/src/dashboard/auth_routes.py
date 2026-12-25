@@ -9,6 +9,8 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from dashboard.auth import (
     COOKIE_NAME,
+    LOGIN_UNAVAILABLE,
+    LOGIN_USED,
     OWNER_ID,
     get_bot_username,
     is_owner_session,
@@ -18,7 +20,12 @@ from dashboard.auth import (
 from dashboard.console import direct_login, sso_repo
 from dashboard.console.session import SSO_STATE_COOKIE, is_state
 from dashboard.csrf import same_origin_or_403
-from dashboard.render import _AUTH_ERROR, _LOGIN_HTML, FAVICON_LINKS
+from dashboard.render import (
+    _AUTH_ERROR,
+    _LOGIN_HTML,
+    _LOGIN_REFUSED,
+    FAVICON_LINKS,
+)
 
 router = APIRouter()
 log = logging.getLogger(__name__)
@@ -49,14 +56,33 @@ async def login_page(request: Request):
     )
 
 
+def _login_error(message: str) -> str:
+    page = _LOGIN_REFUSED if message in (LOGIN_USED, LOGIN_UNAVAILABLE) else _AUTH_ERROR
+    return page.replace("__MSG__", message)
+
+
+async def _code_refusal(code: str) -> tuple[str, int] | None:
+    """Почему код моста не принят (текст и код ответа) или None; принятый код гасится."""
+    if not direct_login.dashboard_code_ok(code):
+        return "Код входа не принят", 403
+    try:
+        return None if await sso_repo.redeem(code) else (LOGIN_USED, 403)
+    except (SQLAlchemyError, OSError):
+        log.exception("dashboard code redemption failed")
+        return LOGIN_UNAVAILABLE, 503
+
+
 @router.get("/dashboard-sso", response_model=None)
-async def dashboard_sso(code: str, next: str = "/"):
+async def dashboard_sso(request: Request, code: str, next: str = "/"):
     """Приём кода моста из пульта: один раз, минута; открывает сессию дашборда."""
-    if not direct_login.dashboard_code_ok(code) or not await sso_repo.redeem(code):
-        return HTMLResponse("Код входа не принят", status_code=403, headers={"Cache-Control": "no-store"})
-    resp = RedirectResponse(direct_login.safe_next(next), status_code=303,
-                            headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
-    _set_session_cookie(resp)
+    private = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"}
+    refusal = await _code_refusal(code)
+    if refusal and not is_owner_session(request.cookies.get(COOKIE_NAME)):
+        message, status = refusal
+        return HTMLResponse(_login_error(message), status_code=status, headers=private)
+    resp = RedirectResponse(direct_login.safe_next(next), status_code=303, headers=private)
+    if refusal is None:
+        _set_session_cookie(resp)
     return resp
 
 
@@ -71,8 +97,8 @@ async def _login_refusal(data: dict[str, str]) -> tuple[str, int] | None:
         first = await sso_repo.redeem_signature(data["hash"])
     except (SQLAlchemyError, OSError):
         log.exception("telegram login redemption failed")
-        return "Вход сейчас недоступен, попробуйте позже", 503
-    return None if first else ("Эта ссылка входа уже использована, войдите ещё раз", 403)
+        return LOGIN_UNAVAILABLE, 503
+    return None if first else (LOGIN_USED, 403)
 
 
 @router.get("/api/tg_login")
@@ -82,8 +108,7 @@ async def tg_login(request: Request):
     if refusal and not is_owner_session(request.cookies.get(COOKIE_NAME)):
         message, status = refusal
         return HTMLResponse(
-            _AUTH_ERROR.replace("__MSG__", message).replace("__FAVICON__", FAVICON_LINKS),
-            status_code=status,
+            _login_error(message), status_code=status,
         )
     resp = RedirectResponse(url=_after_login(request), status_code=303)
     if refusal is None:

@@ -133,3 +133,6 @@ _LOGIN_HTML = standalone_html("Vera 3.0 — вход", """
 _AUTH_ERROR = standalone_html("Доступ запрещён", """
 <h1 class="err">Доступ запрещён</h1><p>__MSG__</p>
 <p><a href="/login">← вернуться</a></p>""")
+_LOGIN_REFUSED = standalone_html("Вход не выполнен", """
+<h1>Вход не выполнен</h1><p>__MSG__</p>
+<p><a role="button" href="/login">Войти ещё раз</a></p>""")

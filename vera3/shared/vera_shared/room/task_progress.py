@@ -31,7 +31,7 @@ async def progress(*, room: str, task_id: str, agent: str, fencing_token: int, r
         raise ValueError(f"next_checkpoint_seconds must be {MIN_CHECKPOINT_S}.."
                          f"{MAX_CHECKPOINT_S}")
     async with get_session() as s:
-        row = await held_row(s, room, task_id, agent, fencing_token, instance)
+        row = await held_row(s, room, task_id, agent, fencing_token, instance, text=result)
         if await attestation_for(s, room, task_id):
             raise ValueError("attested task permits only receipt completion")
         now = utc_naive_now()
@@ -57,7 +57,7 @@ async def set_state(*, room: str, task_id: str, agent: str, fencing_token: int, 
     if state not in STATE_KINDS:
         raise ValueError(f"state must be one of {', '.join(STATE_KINDS)}")
     async with get_session() as s:
-        row = await held_row(s, room, task_id, agent, fencing_token, instance)
+        row = await held_row(s, room, task_id, agent, fencing_token, instance, text=reason)
         if await attestation_for(s, room, task_id):
             raise ValueError("attested task permits only receipt completion")
         if state in ("resumed", "unblocked") and (await owner_block(s, row)).active:

@@ -58,8 +58,8 @@ class _Session:
 
 
 def test_matching_accounts_is_a_case_insensitive_substring():
-    known = ["zaporozec_d@itstep.org", "ops@veranda.my", "userbot"]
-    assert accounts.matching_accounts(known, ["ItStep"]) == ["zaporozec_d@itstep.org"]
+    known = ["petrov_d@itstep.org", "ops@veranda.my", "userbot"]
+    assert accounts.matching_accounts(known, ["ItStep"]) == ["petrov_d@itstep.org"]
     assert accounts.matching_accounts(known, ["бали"]) == []
 
 

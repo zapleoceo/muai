@@ -529,8 +529,8 @@ def pulls(monkeypatch) -> list[tuple]:
     """Прошлый PR открыт, его ветка — исполнителя. Список — какие PR просил Офис: (ветка, основа, прежний)."""
     asked: list[tuple] = []
 
-    async def previous(project, url):
-        assert (project, url) == ("office", PR)
+    async def previous(project, task_id, url):
+        assert (project, task_id, url) == ("office", "t1", PR)
         return OwnPull(True, BRANCH, HEAD, "master", "c" * 40)
 
     async def opened(published, base, task_id, replaces):
@@ -640,3 +640,22 @@ async def test_first_run_of_a_card_names_no_branch(sqlite_db, pickup, pulls) -> 
     await open_task(sqlite_db, "t1")
     await ex.tick()
     assert [(req.base_branch, req.base_sha) for req in broker.submitted] == [(None, None)]
+
+
+@pytest.mark.parametrize("past", [OwnPull(False, BRANCH, HEAD, "master", "c" * 40), None])
+async def test_merged_or_deleted_previous_branch_gives_a_new_pull_request(
+        sqlite_db, pickup, pulls, monkeypatch, past) -> None:  # noqa: F811
+    """PR слит, закрыт вместе с удалением ветки или не прочитан: прогон с основной ветки и новый PR."""
+    async def gone(*_):
+        return past
+
+    monkeypatch.setattr(broker_continue, "previous_pull", gone)
+    ex, broker = await _rework(sqlite_db)
+    (req,) = broker.submitted
+    assert (req.base_branch, req.base_sha) == (None, None) and broker_returns.FROM_BASE in req.prompt
+    broker.emit(101, "workspace.ready", project_key="office", head_sha="a" * 40, branch="master")
+    broker.emit(101, "workspace.published", project_key="office", branch="office/office/run-101",
+                head_sha="d" * 40, files=1)
+    broker.emit(101, "run.completed", final_text="done")
+    await ex.tick()
+    assert pulls == [("office/office/run-101", "master", PR)]

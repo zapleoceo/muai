@@ -1,0 +1,17 @@
+#!/bin/sh
+# Forced command for the verastream key (NAS pull of DB dumps).
+# The key can do exactly one thing: ask for "stream <project>" for one of four fixed
+# projects (owner approval 23.10.2026: Vera, aibroker, stepan2, Sniffer). Anything else
+# is refused, so a stolen NAS key cannot open a shell, run commands or reach other data.
+case "${SSH_ORIGINAL_COMMAND-}" in
+    "stream vera")     project=vera ;;
+    "stream aibroker") project=aibroker ;;
+    "stream stepan2")  project=stepan2 ;;
+    "stream sniffer")  project=sniffer ;;
+    *)
+        logger -t vera-stream -- "denied" 2>/dev/null || true
+        echo "vera-stream: denied" >&2
+        exit 64
+        ;;
+esac
+exec /usr/bin/sudo -n /usr/local/bin/vera-stream-run "$project" </dev/null

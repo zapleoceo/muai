@@ -5,8 +5,7 @@ request needs the GitHub API, so Office does it with its own token file. Without
 repository mapping the branch stays pushed and the checkpoint names it instead of a PR.
 A lost answer or a 422 may hide a PR that exists, so the open PR is then looked up by branch.
 A rework that continued the branch of the previous PR updated that PR, and no new one is opened. A rework
-that started from the base branch gets a new PR that names the previous one, and Office then closes the
-previous one with a link. It closes only its own branches: a PR of a person or a live agent stays open.
+that started from the base branch gets a new PR that names the previous one.
 """
 from __future__ import annotations
 
@@ -116,14 +115,16 @@ class OwnPull:
     base_sha: str
 
 
-async def read_own_pull(client: httpx.AsyncClient, repo: str, project: str, number: int) -> OwnPull | None:
-    """None: a branch of a person, a live agent or a fork, or GitHub gave no usable answer."""
+async def read_own_pull(client: httpx.AsyncClient, repo: str, project: str, task_id: str,
+                        number: int) -> OwnPull | None:
+    """None: another card, a branch of a person, a live agent or a fork, or GitHub gave no usable answer."""
     try:
         r = await client.get(f"{API}/repos/{repo}/pulls/{number}")
         pull = r.raise_for_status().json()
         head, base = pull["head"], pull["base"]
         if ((head["repo"] or {}).get("full_name", "").casefold() != repo.casefold()
-                or not re.fullmatch(rf"office/{re.escape(project)}/run-[1-9]\d{{0,18}}", head["ref"])):
+                or not re.fullmatch(rf"office/{re.escape(project)}/run-[1-9]\d{{0,18}}", head["ref"])
+                or public_ref(task_id) not in f"{pull['title']} {pull.get('body') or ''}"):
             return None
         return OwnPull(pull["state"] == "open", head["ref"], head["sha"], base["ref"], base["sha"])
     except (httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError) as exc:
@@ -131,7 +132,7 @@ async def read_own_pull(client: httpx.AsyncClient, repo: str, project: str, numb
         return None
 
 
-async def previous_pull(project: str, url: str | None, *,
+async def previous_pull(project: str, task_id: str, url: str | None, *,
                         transport: httpx.AsyncBaseTransport | None = None) -> OwnPull | None:
     """The PR a card handed in earlier, read now."""
     repo, token = github_repos().get(project), _token()
@@ -140,18 +141,7 @@ async def previous_pull(project: str, url: str | None, *,
         return None
     async with httpx.AsyncClient(timeout=TIMEOUT_S, transport=transport, headers=github_headers(token),
                                  follow_redirects=False) as client:
-        return await read_own_pull(client, repo, project, number)
-
-
-async def _close_replaced(client: httpx.AsyncClient, repo: str, old: int, new: int) -> None:
-    """The new PR is already open, so a failure here only leaves the old one for a person."""
-    try:
-        r = await client.post(f"{API}/repos/{repo}/issues/{old}/comments", json={"body": f"Заменён на #{new}."})
-        r.raise_for_status()
-        r = await client.patch(f"{API}/repos/{repo}/pulls/{old}", json={"state": "closed"})
-        r.raise_for_status()
-    except httpx.HTTPError as exc:
-        log.warning("office PR #%s replaced by #%s is not closed: %s", old, new, type(exc).__name__)
+        return await read_own_pull(client, repo, project, task_id, number)
 
 
 async def open_pull_request(published: dict, base_branch: str, task_id: str,
@@ -175,7 +165,7 @@ async def open_pull_request(published: dict, base_branch: str, task_id: str,
                                      headers=github_headers(token),
                                      follow_redirects=False) as client:
             project = str(published["project_key"])
-            past = await read_own_pull(client, repo, project, old) if old is not None else None
+            past = await read_own_pull(client, repo, project, task_id, old) if old is not None else None
             if past is not None and past.branch == branch:   # the whole PR is reviewed, not one commit
                 published, base_branch = {**published, "base_sha": past.base_sha}, past.base
             notice = await review_notice(client, f"{API}/repos/{repo}", published)
@@ -186,9 +176,6 @@ async def open_pull_request(published: dict, base_branch: str, task_id: str,
                 "body": pull_request_body(task_id, notice, old), "draft": False})
             if pr.url is None and pr.reason in LOOKUP_REASONS:
                 pr = PullRequest(await _find_open(client, repo, str(branch)), pr.reason)
-            new = _number(pr.url, repo)
-            if past is not None and past.open and old is not None and new is not None and old != new:
-                await _close_replaced(client, repo, old, new)
     except (httpx.HTTPError, httpx.InvalidURL, ValueError) as exc:
         log.warning("office PR lookup failed: %s", type(exc).__name__)
     if pr.url:

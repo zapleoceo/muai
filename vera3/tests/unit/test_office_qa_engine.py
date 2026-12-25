@@ -439,6 +439,9 @@ async def test_same_sha_of_a_new_holder_keeps_the_verdict(engine, github):
     await poll()
     await drive([answer(False, "Ошибка в расчёте")])
     token = await change_holder(engine, "codex")
+    refused = await submit("codex", token)  # judged code stays judged for the next holder too
+    assert (refused["status"], refused["reason"]) == ("qa_rejected", "Ошибка в расчёте")
+    await submit("codex", token, sha=BASE)
     await submit("codex", token)
     await poll()
     first, carried = await events(engine, "qa_rejected")
@@ -460,7 +463,7 @@ async def test_verdict_of_a_person_is_not_carried_to_that_person(engine, github)
     token = await change_holder(engine, "codex")
     await submit("codex", token)
     await poll()
-    assert (await events(engine, "qa_passed"))[-1].data["reviewed_by"] == qa.WORKER
+    assert (await events(engine, "qa_passed"))[-1].data["reviewer"] == qa.WORKER
 
 
 async def test_failed_engine_event_is_given_to_a_person(engine, github):
@@ -475,11 +478,22 @@ async def test_failed_engine_event_is_given_to_a_person(engine, github):
     assert "Лимит подписки исчерпан" in fallback.text
 
 
+async def test_review_of_the_code_survives_a_new_holder(engine, github):
+    await card(engine)
+    await submit()
+    await poll()
+    token = await change_holder(engine, "codex")
+    await drive([answer()])
+    assert await state() == "qa_passed"
+    assert (await tasks.release(**KEY, agent="codex", fencing_token=token, status="done"))["status"] == "done"
+
+
 async def test_review_ends_quietly_when_the_card_moved_on(engine, github):
     await card(engine)
     await submit()
     await poll()
-    await change_holder(engine, "codex")
+    async with engine() as s:
+        (await s.get(RoomTaskRow, ("main", "code"))).project = "sniffer"
     asked, _ = await drive([answer()])
     assert not asked and not await events(engine, "qa_passed")
     assert (await store.rows())[0]["state"] == "done"

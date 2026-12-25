@@ -14,8 +14,11 @@ async def test_source_data_is_text(served, chromium, width):
     requests = []
 
     async def answer(route):
-        requests.append(route.request.post_data_json)
-        await route.fulfill(json={"role": "otk", "tool": "otk",
+        body = route.request.post_data_json
+        requests.append({k: v for k, v in body.items() if k != "request_id"})
+        await route.fulfill(json={"id": body["request_id"], "at": "2026-12-25T10:00:00.000+00:00",
+                                  "state": "done", "task": body["task"], "read_only": True,
+                                  "role": "otk", "tool": "otk",
                                   "reason": "Источник · office__issues__read",
                                   "result": "Готово <img src=bad>"})
 

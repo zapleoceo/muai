@@ -68,11 +68,10 @@ async def test_holder_cannot_confirm_own_work(sqlite_db):
 
 
 @pytest.mark.asyncio
-async def test_other_agent_cannot_confirm(sqlite_db):
+async def test_service_and_empty_reason_cannot_confirm(sqlite_db):
     await setup_dev(sqlite_db)
-    for agent in ("codex", "office-qa", "claude"):
-        with pytest.raises(tasks.TaskBusy, match="DOT или Duet"):
-            await confirm(agent)
+    with pytest.raises(tasks.TaskBusy, match="агент, который проверил"):
+        await confirm("office-qa")
     with pytest.raises(ValueError):
         await qa.confirm_no_code(**KEY, reviewer="claude-duet", reason="  ")
     assert len(await qa_events(sqlite_db)) == 1
@@ -96,10 +95,14 @@ async def test_refused_after_pr_submission(sqlite_db):
 @pytest.mark.asyncio
 async def test_holder_change_after_confirmation_needs_new_review(sqlite_db):
     await setup_dev(sqlite_db)
-    await confirm()
+    confirmed = (await confirm())["revision"]
     async with sqlite_db() as db:
         row = await db.get(RoomTaskRow, ("main", KEY["task_id"]))
-        row.lease_holder, row.fencing_token = "codex", 2
+        row.fencing_token = 2
+    assert (await confirm())["revision"] == confirmed  # the same developer, only the lease number is new
+    async with sqlite_db() as db:
+        row = await db.get(RoomTaskRow, ("main", KEY["task_id"]))
+        row.lease_holder = "codex"
     with pytest.raises(tasks.TaskBusy, match="room_task_qa_no_code"):
         await tasks.release(**KEY, agent="codex", fencing_token=2, status="done")
 

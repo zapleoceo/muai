@@ -560,47 +560,29 @@ async def test_branch_lookup_needs_a_repo_a_token_and_a_plain_name(github, monke
                                               transport=transport) == "unknown"
 
 
-OLD = {"state": "open", "base": {"ref": "master", "sha": "c" * 40},
+OLD = {"state": "open", "title": f"office {public_ref('t1')}", "body": None, "base": {"ref": "master", "sha": "c" * 40},
        "head": {"ref": "office/vera3/run-4", "sha": "a" * 40, "repo": {"full_name": "zapleo/muai"}}}
 
 
-@pytest.mark.parametrize(("old", "closed"), [
-    (OLD, True), ({**OLD, "state": "closed"}, False),
-    ({**OLD, "head": {**OLD["head"], "ref": "claude/fix"}}, False),
-    ({**OLD, "head": {**OLD["head"], "repo": {"full_name": "someone/muai"}}}, False),
-])
-async def test_rework_names_the_previous_pull_request_and_closes_its_own(github, old, closed) -> None:
+@pytest.mark.parametrize("state", ["open", "closed"])
+async def test_rework_from_the_base_names_the_previous_pull_request_and_leaves_it(github, state) -> None:
     import json
 
     sent: list[tuple] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
         if request.method == "GET":
-            return httpx.Response(200, json=old if request.url.path.endswith("/pulls/8") else {})
-        sent.append((request.method, request.url.path.removeprefix("/repos/zapleo/muai"),
-                     json.loads(request.content)))
+            return httpx.Response(200, json={**OLD, "state": state} if request.url.path.endswith("/pulls/8") else {})
+        sent.append((request.method, request.url.path, json.loads(request.content)))
         return httpx.Response(201, json={"html_url": "https://github.com/zapleo/muai/pull/9"})
 
     pr = await broker_pr.open_pull_request({**PUBLISHED, "project_key": "vera3"}, "master", "t1",
                                            "https://github.com/zapleo/muai/pull/8",
                                            transport=httpx.MockTransport(handler))
     assert pr.url == "https://github.com/zapleo/muai/pull/9"
-    assert sent[0][1] == "/pulls" and "доработка #8" in sent[0][2]["body"]
-    assert sent[1:] == ([("POST", "/issues/8/comments", {"body": "Заменён на #9."}),
-                         ("PATCH", "/pulls/8", {"state": "closed"})] if closed else [])
-
-
-async def test_previous_pull_request_stays_when_the_new_one_failed(github) -> None:
-    methods: list[str] = []
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        methods.append(request.method)
-        return httpx.Response(403)
-
-    pr = await broker_pr.open_pull_request({**PUBLISHED, "project_key": "vera3"}, "master", "t1",
-                                           "https://github.com/zapleo/muai/pull/8",
-                                           transport=httpx.MockTransport(handler))
-    assert pr.url is None and "PATCH" not in methods
+    ((method, path, body),) = sent
+    assert (method, path, body["base"]) == ("POST", "/repos/zapleo/muai/pulls", "master")
+    assert "доработка #8" in body["body"]
 
 
 @pytest.mark.parametrize("state", ["open", "closed"])
@@ -636,6 +618,7 @@ async def test_a_continued_branch_keeps_its_open_pull_request(github, state) -> 
     (OLD, True), ({**OLD, "state": "closed"}, False), ({}, False),
     ({**OLD, "head": {**OLD["head"], "ref": "claude/fix"}}, False),
     ({**OLD, "head": {**OLD["head"], "ref": "office/other/run-4"}}, False),
+    ({**OLD, "title": f"office {public_ref('t2')}"}, False),
     ({**OLD, "head": {**OLD["head"], "ref": "master"}}, False),
     ({**OLD, "head": {**OLD["head"], "repo": {"full_name": "someone/muai"}}}, False),
 ])
@@ -648,7 +631,7 @@ async def test_only_an_open_pull_request_of_an_executor_is_continued(github, mon
     asked = httpx.MockTransport(lambda _: httpx.Response(200, json=pull))
     monkeypatch.setattr(broker_continue, "previous_pull", partial(broker_pr.previous_pull, transport=asked))
     first = Rework(f"Доработка. {FROM_BASE}", ("нет теста",), "https://github.com/zapleo/muai/pull/8")
-    rework = await broker_continue.continue_previous("vera3", first)
+    rework = await broker_continue.continue_previous("vera3", "t1", first)
     if continued:
         assert (rework.branch, rework.sha) == ("office/vera3/run-4", "a" * 40)
         assert broker_continue.CONTINUED in rework.brief and FROM_BASE not in rework.brief

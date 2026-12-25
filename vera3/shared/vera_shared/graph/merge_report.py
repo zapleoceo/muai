@@ -57,6 +57,8 @@ class MergeReport:
             for item in items:
                 key = f"{item['table']}_{kind}"
                 out[key] = out.get(key, 0) + 1
+        if events := sum(len(group["event_ids"]) for group in self.event_links):
+            out["event_entities_moved"] = events
         for table, moved in self._outside_ids().items():
             out[f"{table}_moved"] = len(moved)
         return out

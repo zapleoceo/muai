@@ -9,12 +9,18 @@
 """
 from __future__ import annotations
 
+import asyncio
 import os
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 
 from sqlalchemy import text
-from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, create_async_engine
+from sqlalchemy.pool import NullPool
 
 ENV_NAME = "MCP_RO_DATABASE_URL"
+#: CONNECTION LIMIT роли vera_ro (миграция 037): лишний вызов ждёт здесь, а не получает отказ базы.
+MAX_CONNECTIONS = 4
 
 
 class ReadOnlyUnavailable(RuntimeError):
@@ -22,6 +28,24 @@ class ReadOnlyUnavailable(RuntimeError):
 
 
 _cached: tuple[str, AsyncEngine] | None = None
+_gate: tuple[asyncio.AbstractEventLoop, asyncio.Semaphore] | None = None
+
+
+def _slots() -> asyncio.Semaphore:
+    global _gate
+    loop = asyncio.get_running_loop()
+    if _gate is None or _gate[0] is not loop:
+        _gate = (loop, asyncio.Semaphore(MAX_CONNECTIONS))
+    return _gate[1]
+
+
+@asynccontextmanager
+async def ro_connection() -> AsyncIterator[AsyncConnection]:
+    """Новое соединение на один вызов: настройки и блокировки сеанса закрываются вместе с ним."""
+    async with _slots():
+        engine = await get_ro_engine()
+        async with engine.connect() as conn:
+            yield conn
 
 
 async def _assert_not_superuser(engine: AsyncEngine) -> None:
@@ -47,9 +71,7 @@ async def get_ro_engine() -> AsyncEngine:
             "role vera_ro is configured (see docs/mcp-claude.md).")
     if _cached is not None and _cached[0] == url:
         return _cached[1]
-    kwargs = {} if url.startswith("sqlite") else {
-        "pool_size": 2, "max_overflow": 2, "pool_pre_ping": True, "pool_recycle": 1800}
-    engine = create_async_engine(url, **kwargs)
+    engine = create_async_engine(url, poolclass=NullPool)
     try:
         await _assert_not_superuser(engine)
     except BaseException:

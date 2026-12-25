@@ -20,12 +20,12 @@ CONTINUED = ("Каталог прогона продолжает ветку пр
              "сверь их по PR и перенеси нужное.")
 
 
-async def continue_previous(project: str, rework: Rework) -> Rework:
+async def continue_previous(project: str, task_id: str, rework: Rework) -> Rework:
     """Доработка с веткой и текущим коммитом прошлого PR; без них — если продолжить нельзя."""
     if rework.from_base:
         return rework
     try:
-        past = await previous_pull(project, rework.replaces)
+        past = await previous_pull(project, task_id, rework.replaces)
     except (httpx.HTTPError, httpx.InvalidURL, ValueError) as exc:
         log.warning("previous PR of a rework not read: %s", type(exc).__name__)
         return rework

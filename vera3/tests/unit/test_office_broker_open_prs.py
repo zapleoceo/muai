@@ -6,6 +6,7 @@ import pytest
 from office_broker_fake import FakeBroker
 from office_e4_synthetic import open_task
 from test_office_broker_executor import PRINCIPAL, _ready, env  # noqa: F401
+from test_office_broker_rework import BACK, QA, SUBMIT, TAKE, _hand_in, _write
 from test_office_self_pickup_broker import pickup  # noqa: F401
 from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.office.executors import broker_open_prs, broker_pr
@@ -85,3 +86,43 @@ async def test_open_list_is_read_by_pages_once_a_minute() -> None:
     assert seen == ["1", "2"]
     assert await broker_open_prs.open_numbers(
         "o/x", transport=httpx.MockTransport(lambda _: httpx.Response(403))) is None
+
+
+FREED = {"status": "open"}
+REFUSED = ("qa_rejected", "office-qa", {**QA, "review": "Нет теста"})
+
+
+@pytest.mark.parametrize("events", [
+    (TAKE, SUBMIT, REFUSED, ("released", "claude-duet", FREED, "ОТК отказала по #833, свободна")),
+    (TAKE, SUBMIT, REFUSED, ("progress", "claude-duet", None, "#833 отклонён ОТК"), ("released", "claude-duet", FREED)),
+    (TAKE, BACK, ("progress", "claude-duet", None, "вернул #833")),
+])
+@pytest.mark.parametrize("other", [False, True])
+async def test_own_returned_pull_request_is_not_someone_elses_work(
+        sqlite_db, pickup, monkeypatch, events, other) -> None:  # noqa: F811
+    """Открыт и другой PR живого агента — карточка ждёт, только свой прежний — доработка идёт."""
+    _opened(monkeypatch, frozenset({833, 900}))
+    broker = FakeBroker()
+    ex = await _ready(sqlite_db, broker)
+    await open_task(sqlite_db, "t1")
+    await _hand_in(sqlite_db)
+    await _write(sqlite_db, *events)
+    if other:
+        await _say(sqlite_db, ("progress", "claude-duet", "делаю сам в #900", None))
+    async with sqlite_db() as s:
+        (await s.get(RoomTaskRow, ("main", "t1"))).status = "open"
+        await s.commit()
+    await ex.tick()
+    assert len(broker.submitted) == (not other)
+
+
+async def test_returned_pull_request_of_a_live_agent_does_not_stop_the_rework(
+        sqlite_db, pickup, monkeypatch) -> None:  # noqa: F811
+    _opened(monkeypatch, frozenset({833}))
+    broker = FakeBroker()
+    ex = await _ready(sqlite_db, broker)
+    await open_task(sqlite_db, "t1")
+    await _write(sqlite_db, TAKE, SUBMIT, REFUSED, BACK)
+    await _say(sqlite_db, ("progress", "claude-duet", "вернул #833", None))
+    await ex.tick()
+    assert len(broker.submitted) == 1
