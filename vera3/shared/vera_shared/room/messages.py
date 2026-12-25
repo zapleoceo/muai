@@ -17,6 +17,7 @@ from vera_shared.db.models_room import RoomCursorRow, RoomMessageRow, RoomTaskRo
 from vera_shared.room import block_review_reply
 from vera_shared.room.event_outbox import enqueue_message_event
 from vera_shared.room.lease_instances import resolve_instance
+from vera_shared.room.personal import addressee
 from vera_shared.room.privacy import visible
 from vera_shared.room.session_labels import _exclusive_labels
 from vera_shared.room.work_request import directed_work
@@ -103,6 +104,7 @@ async def post_message(*, room: str, message_id: str, from_agent: str, body: str
     settle: запись вместе с сообщением, одна транзакция. Её ошибка отменяет и сообщение, повтор её не запускает."""
     if status not in MESSAGE_STATUSES:
         raise ValueError(f"status must be one of {', '.join(MESSAGE_STATUSES)}")
+    to_agent = addressee(to_agent)
     requires_task = status == "request" or directed_work(body, to_agent)
     if requires_task and not (task_id or "").strip():
         raise RequestTaskRequired

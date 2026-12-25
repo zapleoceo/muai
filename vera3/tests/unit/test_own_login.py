@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 from bot_telegram import office_alarms
+from bot_telegram.owner_mail_worker import deliver_due
 from console_kit import client, console_app, console_token
 from dashboard.console import known_browsers, session
 from dashboard.console.inbox import own_login, own_login_past, rapid, repo
@@ -192,7 +193,7 @@ async def alarmed(db):
         s.add(InboxItemRow(source_kind="event", source_ref="1", status="decided", kind="security",
                            reaction="security_alert", received_at=utc_naive_now(), steps=[], kv_receipt=receipt))
     send = AsyncMock(return_value=77)
-    assert await office_alarms.send_alarm(send)
+    assert await office_alarms.post_alarm() and await deliver_due(send, utc_naive_now()) == 1
     assert office_alarms.ASK in send.await_args.args[1]
 
 

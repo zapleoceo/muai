@@ -54,6 +54,10 @@ async def _set_owner_pause(room: str, task_id: str, reason: str, *, paused: bool
         return {**task_dict(row), "changed": changed, "owner_paused": paused}
 
 
+# Причина, которую Пульт пишет за владельца, если он её не набрал; это не его слова.
+OWNER_DEFAULT_REASON = "решение владельца в Пульте"
+
+
 async def pause_by_owner(*, room: str, task_id: str, reason: str,
                          actor: str = OWNER_AGENT, via: str = "dashboard") -> dict[str, Any]:
     """Пауза владельца; повтор при уже стоящей паузе — без новой записи."""
@@ -72,9 +76,9 @@ async def _answers_of(s: Any, q: RoomTaskQuestionRow) -> list[Any]:
 
 async def resolve_wait_by_owner(*, room: str, task_id: str, reason: str,
                                 actor: str = OWNER_AGENT) -> dict[str, Any]:
-    """Снимает ожидание владельца (S5 w): событие `wait_resolved{by:owner}`, статус не меняется.
+    """Владелец снимает любое ожидание (S5 w): событие `wait_resolved{by:owner}`, статус не меняется.
 
-    Аренда не нужна. Если ожидания владельца нет — записи нет (changed=False)."""
+    Аренда не нужна. Если ожидания нет — записи нет (changed=False)."""
     reason = _clean_reason(reason)
     async with get_session() as s:
         row = await _locked(s, room, task_id)
@@ -82,7 +86,7 @@ async def resolve_wait_by_owner(*, room: str, task_id: str, reason: str,
             raise TaskNotFound(room, task_id)
         if row.status in FINAL_STATUSES:
             raise TaskBusy(f"task {task_id!r} is already {row.status}")
-        changed = owner_wait(row)
+        changed = owner_wait(row) or row.waiting_until is not None
         if changed:
             was = {"decision_owner": row.waiting_decision_owner,
                    "reason": row.waiting_reason,
