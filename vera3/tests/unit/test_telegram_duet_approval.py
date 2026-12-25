@@ -235,10 +235,9 @@ class RefusingBot(BotDouble):
         return await super().send_message(chat_id, text, **options)
 
 
-async def _older(pending_id):
+async def _older(pending_id, **values):
     async with get_session() as db:
-        await db.execute(update(DuetPendingSend).where(DuetPendingSend.id == pending_id).values(
-            created_at=utc_naive_now() - timedelta(seconds=61)))
+        await db.execute(update(DuetPendingSend).where(DuetPendingSend.id == pending_id).values(**values))
 
 
 async def test_preview_without_a_receipt_is_repeated_once_and_the_button_works(monkeypatch, sqlite_db):
@@ -248,7 +247,7 @@ async def test_preview_without_a_receipt_is_repeated_once_and_the_button_works(m
         for _ in range(3):
             await duet_approval.sync(bot, OWNER)
         assert bot.tries == 1
-        await _older(pending_id)
+        await _older(pending_id, notice_message_id=duet_pending._claimed_at(utc_naive_now() - timedelta(seconds=61)))
         for _ in range(3):
             await duet_approval.sync(bot, OWNER)
         assert bot.tries == 2 and not bot.sent
@@ -261,7 +260,11 @@ async def test_repeated_preview_says_so(monkeypatch, sqlite_db):
         bot = RefusingBot(TimeoutError())
         pending_id = await prepared(apps, bearer((await connect(apps.public, apps.client_id))["access_token"]))
         await duet_approval.sync(bot, OWNER)
-        await _older(pending_id)
+        # A preview that waited long before it was claimed is not repeated right after the claim.
+        await _older(pending_id, created_at=utc_naive_now() - timedelta(minutes=5))
+        await duet_approval.sync(bot, OWNER)
+        assert bot.tries == 1
+        await _older(pending_id, notice_message_id=duet_pending._claimed_at(utc_naive_now() - timedelta(seconds=61)))
         await duet_approval.sync(bot, OWNER)
         await duet_approval.sync(bot, OWNER)
         [(_, html, _)] = bot.sent
