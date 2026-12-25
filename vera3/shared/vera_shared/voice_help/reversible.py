@@ -63,6 +63,9 @@ _ROOM = re.compile(r"(?:[a-zа-яё]+-)?(?:чат|чатик|групп|кана
 _ROOM_GIVEN = re.compile(r"(?:[a-zа-яё]+-)?(?:(?:чат|чатик|канал)(?:у|ам)|(?:групп|бесед|конф)(?:е|ам))")
 #: Куда: «в чат», «в группы», а не где: «в чате».
 _ROOM_TARGET = re.compile(r"(?:[a-zа-яё]+-)?(?:(?:чат|чатик|канал)[ыи]?|(?:групп|бесед|конф)[уы])")
+#: Мессенджер или личка: «напомни в телеграме» — может быть, другому, «напомни мне в телеграме» — себе.
+_MESSENGER = re.compile(r"(?:телеграмм?|в[ао](?:тс|цс)апп?|вайбер|слак|инстаграмм?|директ|мессенджер)[ае]?|(?:телег|личк)[уие]"
+                        r"|тг|лс|зало|telegram|whatsapp|viber|zalo|slack|instagram")
 _INTO_PLACE = frozenset(("в", "во", "на", "через"))
 
 #: Действие, названное существительным. Безобидно, только когда о нём спрашивают.
@@ -148,7 +151,7 @@ def _all_harmless(raw: str, skip: int = 0) -> bool:
 def _addressee(word: str, before: str) -> bool:
     """Похоже на того, кому напомнить: «клиентам», «всем», «Олегу». Неоднозначное считается адресатом."""
     low = word.casefold()
-    if before in _GOVERNS or low in ("мне", "там", "сам", "все", "кому", "чему") or (low[-1] in "ую" and before[-2:] in ("ую", "юю")):
+    if before in _GOVERNS or _MESSENGER.fullmatch(low) or low in ("мне", "там", "сам", "все", "кому", "чему") or (low[-1] in "ую" and before[-2:] in ("ую", "юю")):
         return False
     if (low in ("всем", "нам", "вам", "им", "ей", "тебе", "ему", "каждому") or _GIVEN.fullmatch(low) or _ROOM_GIVEN.fullmatch(low)
             or re.fullmatch(r"[а-яё]+[ая]м", low)):
@@ -159,6 +162,8 @@ def _addressee(word: str, before: str) -> bool:
 
 def _read_by_others(room: str, place: str, *, mine: bool, doing: bool, themed: bool, attached: bool) -> bool:
     """Комната после «в», «на», «через»: место самого напоминания или часть дела владельца. Неясное — место."""
+    if _MESSENGER.fullmatch(room):
+        return not mine and not (doing and attached and place != "через" and room[-1] != "е")
     target = place != "через" and bool(_ROOM_TARGET.fullmatch(room))
     if doing:
         return not mine and not (attached and target)  # «заглянуть в группу», но «сдать отчёт в чате»
@@ -170,13 +175,13 @@ def _note(raw: str, *, reminder: bool, before: str, mine: bool) -> bool:
 
     `mine` — «напомни мне»: только тогда адресат после дела относится к делу («позвонить маме»).
     В напоминании есть одно дело неопределённой формой, если до него сказано только когда: «завтра оплатить хостинг».
-    Напоминание, где названо место с чатом или группой, прочтут другие (`_read_by_others`)."""
+    Напоминание, где названо место с чатом, группой или мессенджером, прочтут другие (`_read_by_others`)."""
     timely, doing, themed = before not in _THEME, False, before in _THEME or before == "что"
     place, attached = before if before in _INTO_PLACE else "", False
     for word in re.findall(r"[\w-]+", raw):
         low = word.casefold()
         mine = mine or low == "мне"
-        if place and _ROOM.fullmatch(low):
+        if place and (_ROOM.fullmatch(low) or _MESSENGER.fullmatch(low)):
             if reminder and _read_by_others(low, place, mine=mine, doing=doing, themed=themed, attached=attached):
                 return False
         elif reminder and not (mine and doing) and _addressee(word, before):
