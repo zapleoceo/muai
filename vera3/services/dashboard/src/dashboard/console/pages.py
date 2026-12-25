@@ -12,9 +12,26 @@ from dashboard.console.library import has_icons
 STATIC_DIR = Path(__file__).parent / "static"
 
 
+START_CSS = "css/start.css"  # собирается из списка в index.html, на диске такого файла нет
+_SHEET = re.compile(r'<link rel="stylesheet" href="static/(css/[^"]+)">\n?')
+_NESTED = re.compile(r"""^\s*@import\s+(?:url\()?["']([^"']+)["']\)?\s*;""", re.MULTILINE)
+
+
+def _sheet(path: Path) -> str:
+    """Стиль вместе с вложенными `@import`: внутри общего файла браузер их не читает. BOM испортил бы первое правило."""
+    return _NESTED.sub(lambda found: _sheet(path.parent / found[1]), path.read_text(encoding="utf-8-sig"))
+
+
+@cache
+def start_styles() -> str:
+    """Стили стартового экрана одним файлом в порядке `index.html`. Лежит рядом с ними, поэтому `url()` те же."""
+    names = _SHEET.findall((STATIC_DIR / "index.html").read_text(encoding="utf-8"))
+    return "\n".join(_sheet(STATIC_DIR / name) for name in names)
+
+
 def _fingerprint() -> str:
-    """Отпечаток всех файлов статики: одинаков у всех копий сборки и меняется с любым файлом."""
-    total = sha256()
+    """Отпечаток всех файлов статики и собранного стиля: одинаков у всех копий сборки и меняется с любым файлом."""
+    total = sha256(start_styles().encode())
     for path in sorted(p for p in STATIC_DIR.rglob("*") if p.is_file()):
         total.update(f"{path.relative_to(STATIC_DIR).as_posix()}:{sha256(path.read_bytes()).hexdigest()}\n".encode())
     return total.hexdigest()[:12]
@@ -50,7 +67,9 @@ def static_page(name: str) -> str:
 def shell_page() -> str:
     """`data-icons` разрешает брать значки из библиотеки: без папки браузер её не запрашивает."""
     preload = "".join(f'<link rel="modulepreload" href="static/{STATIC_VERSION}/{name}">\n' for name in start_modules())
-    page = static_page("index.html").replace('<script type="module"', preload + '<script type="module"', 1)
+    styles = f'<link rel="stylesheet" href="static/{STATIC_VERSION}/{START_CSS}">\n'
+    page = _SHEET.sub("", (STATIC_DIR / "index.html").read_text(encoding="utf-8")).replace("static/", f"static/{STATIC_VERSION}/")
+    page = page.replace('<script type="module"', styles + preload + '<script type="module"', 1)
     return page.replace('<body class="dark">', '<body class="dark" data-icons>') if has_icons() else page
 
 
