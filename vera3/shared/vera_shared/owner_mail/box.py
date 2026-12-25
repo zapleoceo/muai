@@ -162,13 +162,13 @@ async def settle_unclear(now: datetime) -> None:
 
 
 async def unsent(topic: Topic) -> dict[str, bool]:
-    """Ключи ждущих отправки или повтора → могло ли сообщение уже дойти. Точный отказ значит, что не дошло."""
+    """Ключи ждущих отправки или повтора → был ли неясный исход, который чат не подтвердил."""
     body = Item.body
     async with get_session() as db:
         rows = await db.execute(select(Item.id, Item.body).where(
             Item.kind == KIND, body["topic"].as_string() == topic.value,
             body["state"].as_string().in_(_WAITING)))
-        return {key: saved["state"] == "unknown" or bool(saved.get("repeated")) for key, saved in rows}
+        return {key: bool(saved.get("repeated")) for key, saved in rows}
 
 
 async def drop(key: str, now: datetime, reason: str) -> None:
@@ -178,13 +178,15 @@ async def drop(key: str, now: datetime, reason: str) -> None:
             item.body = _closed(item.body, "dropped", now, reason=reason)
 
 
-async def undelivered(topic: Topic, now: datetime) -> list[str]:
-    """Ключи сообщений, доставка которых не подтверждена дольше суток."""
+async def undelivered(topic: Topic, now: datetime) -> dict[str, bool]:
+    """Доставка не подтверждена дольше суток или повторов больше не будет. → могло ли сообщение всё же дойти."""
+    body = Item.body
     async with get_session() as db:
-        return list(await db.scalars(select(Item.id).where(
-            Item.kind == KIND, Item.body["topic"].as_string() == topic.value,
-            Item.body["state"].as_string().not_in(("sent", "dropped")),
-            Item.body["at"].as_string() <= (now - MAX_RESULT_AGE).isoformat()).order_by(Item.id)))
+        rows = await db.execute(select(Item.id, Item.body).where(
+            Item.kind == KIND, body["topic"].as_string() == topic.value, body["state"].as_string() != "sent",
+            or_(body["state"].as_string() == "dropped",
+                body["at"].as_string() <= (now - MAX_RESULT_AGE).isoformat())).order_by(Item.id))
+        return {key: saved["state"] == "unknown" or bool(saved.get("repeated")) for key, saved in rows}
 
 
 async def by_message(db: AsyncSession, message_id: int) -> tuple[str, dict[str, Any]] | None:

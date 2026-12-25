@@ -390,13 +390,32 @@ async def test_alarm_stops_when_settled_but_a_closed_card_never_hides_what_was_r
     await _expected(7, "pult-mcp")
     send = AsyncMock(side_effect=[1, 2, 3, 4])
     later = DAY + timedelta(days=3)
-    assert (6 in [found.event_id for found in await alarm.undelivered_alarms(later)]) is not came
     await deliver_due(send, later)
     assert sorted(call.args[1][-7:] for call in send.await_args_list) == [
         *([] if came else ["Почта 6"]), "Почта 7", "Почта 8"]
     assert [(await body(f"alarm:{event}"))["state"] for event in (5, 6)] == ["dropped", "dropped" if came else "sent"]
+    left = await alarm.undelivered_alarms(later)
+    assert [(found.event_id, found.may_have_come) for found in left] == ([(6, True)] if came else [])
+    await _expected(6, "owner")
     assert "html" not in await body("alarm:5") and not await alarm.undelivered_alarms(later)
 
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("came", [True, False])
+async def test_unclear_alarm_of_a_closed_card_is_not_repeated_and_stays_in_the_pult(sqlite_db, came):
+    async with get_session() as db:
+        await alarm.raise_alarm(db, 5, channel="Почта", task_id="t")
+        db.add(RoomTaskRow(room=office_room(), task_id="t", title="x", created_by="claude", status="done"))
+    await alarm.mail_alarm(DAY, lambda found: ("<b>Тревога</b>", "Тревога"))
+    send = AsyncMock(side_effect=TimeoutError)
+    await deliver_due(send, DAY)
+    if came:
+        await _in_chat(90210, DAY + timedelta(seconds=1))
+    for seconds in (2, 62, 64, 9000):
+        await deliver_due(send, DAY + timedelta(seconds=seconds))
+    assert send.await_count == 1
+    assert [found.may_have_come for found in await alarm.undelivered_alarms(DAY + timedelta(seconds=9000))] == (
+        [] if came else [True])
 
 @pytest.mark.asyncio
 async def test_alarm_expected_before_the_first_attempt_is_not_sent(sqlite_db):
