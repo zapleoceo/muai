@@ -193,7 +193,7 @@ export function peopleView(root) {
   const stage = box("vera-map-frame", map.element, note);
   const blank = box("vera-map-empty", "Здесь появятся люди, с которыми есть переписка или записанная связь.");
   blank.hidden = true;
-  note.append(periods, h("span", {}, "Чем ближе к центру, тем чаще и недавнее переписка. Это расчёт, а не оценка отношений. Бледные точки — давно не общались."));
+  note.append(periods, h("span", {}, "Чем ближе к центру, тем чаще и позже вы общались. Это расчёт, а не оценка отношений. Бледные точки — давно не общались."));
   root.replaceChildren(h("div", { class: "page vera-map-page" },
     box("vera-map-header", back, box("vera-map-title", title, status), home, search),
     circles,
