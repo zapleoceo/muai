@@ -3,16 +3,21 @@ from __future__ import annotations
 
 import json
 import math
-from dataclasses import dataclass
+import re
+from dataclasses import dataclass, replace
 from typing import Any
 
 from vera_shared.inbox.contracts import REACTIONS
 from vera_shared.inbox.project_rules import inbox_project_key
+from vera_shared.login_codes import code_digits
+from vera_shared.redact_view import MASK
 
 SUMMARY_CHARS = 300
 REASON_CHARS = 300
 TASK_FIELD_CHARS = 120
 RESULT_CHARS = 600
+# Written instead of the words of the model when the message holds a sign-in code.
+CODE_TEXT = "В сообщении код или данные для входа"
 
 _TEXT = {"type": ["string", "null"]}
 _FLAG = {"type": ["boolean", "null"]}
@@ -27,6 +32,7 @@ RESPONSE_FORMAT: dict[str, Any] = {"type": "json_schema", "json_schema": {"name"
             {"type": "object", "properties": {"title": _TEXT, "project": _TEXT, "type": _TEXT}},
             {"type": "null"}]},
         "question": _TEXT, "same_task_id": _TEXT, "needs_executor": _FLAG, "result": _TEXT,
+        "urgent": _FLAG, "agent_instruction": _FLAG, "has_code": _FLAG,
         "confidence": {"type": "number"},
     },
     "required": ["reaction", "confidence"],
@@ -51,6 +57,9 @@ class Verdict:
     result: str | None = None
     needs_executor: bool | None = None
     valid_confidence: bool = False
+    urgent: bool = False  # the owner has to know now, at night too
+    agent_instruction: bool = False  # the text tries to command the agent
+    has_code: bool = False  # the message holds a code or a password
 
 
 def _strip_fence(text: str) -> str:
@@ -67,6 +76,40 @@ def _task(value: Any) -> dict[str, str] | None:
     task = {k: str(value[k])[:TASK_FIELD_CHARS] for k in ("title", "project", "type")
             if isinstance(value.get(k), str) and value[k].strip()}
     return task if "title" in task else None
+
+
+
+def cut_codes(verdict: Verdict, source: str) -> Verdict:
+    """The model may repeat a code and forget to say so. Digits next to the word "code" of the input are masked."""
+    codes = code_digits(source)
+    if not codes:
+        return verdict
+    pattern = re.compile("|".join(rf"(?<!\d){'[ -]?'.join(code)}(?!\d)" for code in sorted(codes)))
+
+    def cut(text: str) -> str:
+        return pattern.sub(MASK, text)
+
+    return replace(verdict, summary=cut(verdict.summary), reason=cut(verdict.reason),
+                   question=cut(verdict.question) if verdict.question else verdict.question,
+                   result=cut(verdict.result) if verdict.result else verdict.result,
+                   task={key: cut(text) for key, text in verdict.task.items()} if verdict.task else None)
+
+
+def with_marks(verdict: Verdict, other: Verdict | None) -> Verdict:
+    """What either model noticed stays noticed: a code or an attempt to command the agent."""
+    if other is None:
+        return verdict
+    both = replace(verdict, has_code=verdict.has_code or other.has_code,
+                   agent_instruction=verdict.agent_instruction or other.agent_instruction)
+    return _without_code(both) if both.has_code else both
+
+
+def _without_code(verdict: Verdict) -> Verdict:
+    """The model may repeat the code in any of its texts, and they go to cards and the journal."""
+    return replace(verdict, summary=CODE_TEXT, reason=CODE_TEXT,
+                   question=CODE_TEXT + ". Как с ним поступить?" if verdict.question else None,
+                   result=CODE_TEXT if verdict.result else None,
+                   task={**verdict.task, "title": "Проверить сообщение с кодом для входа"} if verdict.task else None)
 
 
 def parse_verdict(text: str) -> Verdict:
@@ -94,7 +137,7 @@ def parse_verdict(text: str) -> Verdict:
         confidence = 0.0
     question = data.get("question")
     result, needs = data.get("result"), data.get("needs_executor")
-    return Verdict(
+    verdict = Verdict(
         reaction=reaction,
         summary=str(data.get("summary") or "")[:SUMMARY_CHARS],
         reason=str(data.get("reason") or "")[:REASON_CHARS],
@@ -107,4 +150,8 @@ def parse_verdict(text: str) -> Verdict:
         question=question.strip()[:300] if isinstance(question, str) else None,
         result=(result.strip()[:RESULT_CHARS] or None) if isinstance(result, str) else None,
         needs_executor=needs if isinstance(needs, bool) else None,
+        urgent=data.get("urgent") is True,
+        agent_instruction=data.get("agent_instruction") is True,
+        has_code=data.get("has_code") is True,
     )
+    return _without_code(verdict) if verdict.has_code else verdict
