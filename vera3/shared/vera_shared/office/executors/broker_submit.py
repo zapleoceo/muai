@@ -17,6 +17,7 @@ from vera_shared.inbox.policy import load_policy
 from vera_shared.office.batch_quota import room_for_new_run
 from vera_shared.office.executors.broker_alerts import alert_stopped
 from vera_shared.office.executors.broker_config import PROVIDERS, BrokerWorker
+from vera_shared.office.executors.broker_continue import continue_previous
 from vera_shared.office.executors.broker_faults import (
     FAULT_LIMIT,
     SUBMIT_DENIED,
@@ -98,7 +99,8 @@ async def _settle_earlier(who: LeaseHolder, broker: BrokerJobs, run: ActiveRun,
                           prior: Submission) -> Result | None:
     """Итог разбора прогона с известным номером; None — он кончился ничем, можно ставить новый."""
     old = replace(run, run_id=prior.run_id or 0, key=prior.key, repo=prior.repo, adopted=True,
-                  card=prior.card, usage={}, bounds={}, submitter=prior.principal)
+                  card=prior.card, usage={}, bounds={}, submitter=prior.principal,
+                  rework=prior.rework)
     try:
         events, old.after_seq = await read_rest(broker, old.run_id, 0)
     except BrokerRefused as exc:
@@ -196,7 +198,7 @@ async def submit_run(who: LeaseHolder, w: BrokerWorker, broker: BrokerJobs, task
             run.submitter, placed = prior.principal, True
             if prior.card and not prior.changed and not prior.retaken:
                 run.card = {name: prior.card.get(name) for name in CARD_FIELDS}
-                task = replace(task, **run.card)
+                task = replace(task, **run.card, rework=prior.rework)
         if not may_start:
             return await _no_room(who, run, prior, "busy")
         policy = await load_policy(task.project, w.principal)
@@ -214,6 +216,9 @@ async def submit_run(who: LeaseHolder, w: BrokerWorker, broker: BrokerJobs, task
         if recheck is not None and (
                 why := await recheck(task, project, prior is not None)) is not None:
             return await _no_room(who, run, prior, why)
+        if prior is None and task.rework is not None:  # повтор идёт с той же веткой, что и постановка
+            task = replace(task, rework=await continue_previous(project, task.task_id, task.rework))
+        run.rework = task.rework
         await journal(who, run, "submitting")
         placed = True
         parts = (policy.prompt, RETAKEN if run.retaken else "", task_prompt(task))
@@ -221,7 +226,9 @@ async def submit_run(who: LeaseHolder, w: BrokerWorker, broker: BrokerJobs, task
             capability=w.capability, account_id=w.account_id, project_key=project,
             task_id=task.task_id, prompt="\n\n".join(p for p in parts if p),
             idempotency_key=run.key, model=run.pick.launched,
-            publish_message=publish_message(task.task_id)), again=own)
+            publish_message=publish_message(task.task_id),
+            base_branch=run.rework.branch if run.rework else None,
+            base_sha=run.rework.sha if run.rework else None), again=own)
     except (StaleLease, TaskNotFound):
         return "lost", None
     except BrokerRefused as exc:
