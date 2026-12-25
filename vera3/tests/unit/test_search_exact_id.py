@@ -123,8 +123,9 @@ def test_sampled_search_does_not_license_absence_claim():
     from brain_search.agent import SYSTEM_PROMPT
     from brain_search.synthesis import build_prompt
 
-    prompt = build_prompt(question="Did a new notice arrive?", self_ctx="",
-                          context="(no selected candidates)", history_block="", notes="")
+    system, _user = build_prompt(question="Did a new notice arrive?", self_ctx="",
+                                 context="(no selected candidates)", history_block="", notes="")
+    prompt = system["content"]
     assert "Поиск возвращает ограниченную выборку" in prompt
     assert "не попало в результаты этого поиска" in prompt
     assert EVIDENCE_RULES in SYSTEM_PROMPT

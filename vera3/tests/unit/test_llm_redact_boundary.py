@@ -102,10 +102,10 @@ def test_redact_messages_keeps_non_text_content():
 async def test_brain_search_history_and_synthesis_prompt(wire):
     from brain_search.models import HistoryItem
     from brain_search.synthesis import _history_block, build_prompt
-    prompt = build_prompt(question="q", self_ctx="", context=BODY, notes="",
-                          history_block=_history_block([HistoryItem(role="user", content=BODY)], "x"))
-    assert CANARY in prompt
-    await chat_async([{"role": "user", "content": prompt}], capability="chat:smart")
+    messages = build_prompt(question="q", self_ctx="", context=BODY, notes="",
+                            history_block=_history_block([HistoryItem(role="user", content=BODY)], "x"))
+    assert CANARY in messages[-1]["content"]
+    await chat_async(messages, capability="chat:smart")
     assert CANARY not in _wire_text(wire)
 
 
