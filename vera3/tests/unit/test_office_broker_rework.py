@@ -14,6 +14,7 @@ from test_office_broker_executor import (  # noqa: F401
     env,
 )
 from test_office_self_pickup_broker import pickup  # noqa: F401
+from vera_mcp import room_task_tools, short_task_tools
 from vera_shared.db.models_room import RoomMessageRow, RoomTaskEventRow, RoomTaskRow
 from vera_shared.office.executors import broker_queue
 from vera_shared.office.executors.broker_prompt import PROMPT_MAX, task_prompt
@@ -27,9 +28,9 @@ from vera_shared.office.executors.broker_returns import (
     SUBMITTED,
     Rework,
     pickup_returns,
+    return_hint,
     without_brokers,
 )
-from vera_mcp import room_task_tools, short_task_tools
 from vera_shared.room import tasks
 from vera_shared.room.source_kind import HUMAN
 from vera_shared.room.task_events import record_event
@@ -424,18 +425,24 @@ async def test_person_returns_work_after_a_technical_refusal(sqlite_db, pickup) 
     assert len(broker.submitted) == 1 and PR in broker.submitted[0].prompt
 
 
-@pytest.mark.parametrize(("submitted", "agent", "note", "hinted"), [
-    (True, "claude-duet", "Нет теста", True), (True, "claude-duet", "Возврат на доработку: нет теста", False),
-    (True, PRINCIPAL, "Нет теста", False), (False, "claude-duet", "Нет теста", False),
+@pytest.mark.parametrize(("submitted", "note", "hinted"), [
+    (True, "Нет теста", True), (True, "Возврат на доработку: нет теста", False), (False, "Нет теста", False),
 ])
-async def test_a_lost_return_is_explained(sqlite_db, monkeypatch, submitted, agent, note, hinted) -> None:
+async def test_a_lost_return_is_explained(sqlite_db, monkeypatch, submitted, note, hinted) -> None:
     """Возврат без явного начала исполнитель не увидит: вернувший узнаёт об этом сразу, в обоих наборах."""
-    monkeypatch.setattr(room_task_tools, "client_of", lambda ctx: agent)
+    monkeypatch.setattr(room_task_tools, "client_of", lambda ctx: "claude-duet")
     await open_task(sqlite_db, "t1")
     for finish in (room_task_tools.room_task_release, short_task_tools.task_finish):
         if submitted:
             await _hand_in(sqlite_db)
         await _reopen(sqlite_db)
-        held = await tasks.claim(room="main", task_id="t1", agent=agent, lease_seconds=600)
+        held = await tasks.claim(room="main", task_id="t1", agent="claude-duet", lease_seconds=600)
         done = await finish("t1", held["fencing_token"], None, status="open", note=note)
         assert done.get("hint") == (RETURN_HINT if hinted else None)
+
+
+async def test_an_executor_gets_no_hint_about_its_own_return(sqlite_db) -> None:
+    await open_task(sqlite_db, "t1")
+    await _hand_in(sqlite_db)
+    assert await return_hint("main", "t1", "claude-duet", "open") == RETURN_HINT
+    assert await return_hint("main", "t1", PRINCIPAL, "open") is None

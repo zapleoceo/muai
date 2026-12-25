@@ -75,9 +75,9 @@ class Rework:
 @dataclass
 class PickupReturns:
     """После последнего возврата карточки человеком. codes: fencing аренды → причина.
-    barred — чей прогон сорвался, by_broker — сдавал серверный исполнитель, submitted — работа сдана и не возвращена, rework — доработка открыта
-    и ещё не сдана, reworks — которая она у карточки, remarks — её замечания, handed — последняя
-    сданная версия."""
+    barred — чей прогон сорвался, by_broker — сдавал серверный исполнитель, submitted — работа сдана
+    и не возвращена, rework — доработка открыта и ещё не сдана, reworks — которая она у карточки,
+    remarks — её замечания, handed — последняя сданная версия."""
     codes: dict[int, str] = field(default_factory=dict)
     barred: frozenset[str] = frozenset()
     paused_until: dict[str, datetime] = field(default_factory=dict)
