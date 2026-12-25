@@ -60,7 +60,7 @@ def is_urgent(row: Row, result: Row) -> bool:
 
 
 def _talk(row: Row) -> str:
-    return sha256(repr(context.thread(row)).encode()).hexdigest()
+    return sha256(repr(context.thread({"account": None, "meta": {}, **row})).encode()).hexdigest()
 
 
 def public_news_alarm(row: Row, result: Row) -> bool:
