@@ -20,6 +20,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+from time import monotonic, time
 
 from vera_shared.db.engine import init_engine
 from vera_shared.db.models_sources import SlackConversationRow
@@ -33,7 +34,13 @@ from vera_shared.timeutil import utc_naive_now
 from ingestor_slack import auth, store
 from ingestor_slack.client import SlackAuthError, SlackClient
 from ingestor_slack.mapper import parse_ts
-from ingestor_slack.slack_cursor import UNREADABLE_RETRY_H, newest_ts, skip_unreadable
+from ingestor_slack.slack_cursor import (
+    UNREADABLE_RETRY_H,
+    listing_floor,
+    newer_than,
+    newest_ts,
+    skip_unreadable,
+)
 from ingestor_slack.slack_events import (
     PERMALINK_CONCURRENCY,
     PERMALINK_TIMEOUT_S,
@@ -68,6 +75,11 @@ MAX_PAGES = int(os.environ.get("SLACK_MAX_PAGES", "20"))
 THREADS_PER_RUN = int(os.environ.get("SLACK_THREADS_PER_RUN", "20"))
 THREAD_WATCH_DAYS = int(os.environ.get("SLACK_THREAD_WATCH_DAYS", "21"))
 PERMALINK_POLL_BUDGET_S = 10
+# Первый ответ может прийти, когда корень уже прочитан: тогда виден только сам корень с `latest_reply`.
+# Каждый опрос перечитывает сутки (та же одна страница), раз в час — весь срок наблюдения.
+THREAD_LOOKBACK_S = 86400
+THREAD_DEEP_EVERY_S = 3600
+_deep_at: dict[str, float] = {}
 DENY_CHANNELS = frozenset(
     x.strip().lstrip("#").lower()
     for x in os.environ.get("SLACK_DENY_CHANNELS", "").split(",") if x.strip()
@@ -133,10 +145,12 @@ async def poll_conversation(client: SlackClient, row: SlackConversationRow,
                             me_id: str, account: str, names: Profiles,
                             budget: PermalinkBudget | None = None) -> int:
     budget = budget or PermalinkBudget()
+    deep = monotonic() >= _deep_at.get(row.conversation_id, 0.0)
+    lookback = THREAD_WATCH_DAYS * 86400 if deep else THREAD_LOOKBACK_S
     try:
-        messages, complete = await client.history(
-            row.conversation_id, oldest=row.last_ts or bootstrap_ts(),
-            max_pages=MAX_PAGES,
+        listed, complete = await client.history(
+            row.conversation_id, max_pages=MAX_PAGES,
+            oldest=listing_floor(row.last_ts, time(), lookback) if row.last_ts else bootstrap_ts(),
         )
     except SlackAuthError:
         raise
@@ -149,17 +163,21 @@ async def poll_conversation(client: SlackClient, row: SlackConversationRow,
         await store.save_cursor(row.conversation_id, None, str(e)[:500])
         return 0
 
+    messages = [m for m in listed if newer_than(str(m.get("ts") or ""), row.last_ts)]
+    # История идёт от новых к старым: дошли до прочитанного — новое получено целиком.
+    complete = complete or len(messages) < len(listed)
     saved = len(await store.save_events(
         await _events_from(messages, row, me_id, account, names, client, budget),
         profiles=names))
 
     # Корневые сообщения тредов — под наблюдение, ответы придут отдельно.
-    for message in messages:
+    for message in listed:
         ts = str(message.get("ts") or "")
         if ts and str(message.get("thread_ts") or "") == ts:
-            await store.watch_thread(row.conversation_id, ts,
-                                     str(message.get("latest_reply") or "") or None,
-                                     parse_ts(ts))
+            latest = str(message.get("latest_reply") or "") or None
+            await store.watch_thread(row.conversation_id, ts, latest, parse_ts(latest or ts))
+    if deep and row.last_ts:
+        _deep_at[row.conversation_id] = monotonic() + THREAD_DEEP_EVERY_S
 
     if not complete:
         log.warning("slack/%s: бэклог глубже %d страниц — курсор не двигаю",

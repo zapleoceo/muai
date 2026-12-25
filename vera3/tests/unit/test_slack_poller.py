@@ -350,6 +350,48 @@ class TestThreads:
         assert len(client.reply_calls) == 2
 
 
+class _LiveClient(_FakeClient):
+    """История отдаёт только сообщения новее `oldest`, как настоящая."""
+
+    async def history(self, channel, *, oldest, max_pages):
+        messages, complete = await super().history(channel, oldest=oldest, max_pages=max_pages)
+        return [m for m in messages if m["ts"] > oldest], complete
+
+
+@pytest.mark.usefixtures("sqlite_db")
+class TestFirstReplyAfterTheRootWasRead:
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("age_s", [3600, 10 * 86400])
+    async def test_first_reply_is_found(self, age_s, monkeypatch):
+        """Корень прочитан без ответов и под наблюдение не попал. Первый ответ пришёл позже."""
+        monkeypatch.setattr(poller, "_deep_at", {})
+        cid, root = f"F{age_s}", _ts(-age_s)
+        row = await _conversation(cid=cid, cursor=root)          # курсор стоит на корне
+        client = _LiveClient(history={cid: ([_msg(root, "кто сделает?")], True)})
+        assert await _run(client, row) == 0 and await _watched(cid) == []
+        reply = _ts(-10)
+        client = _LiveClient(
+            history={cid: ([_msg(root, "кто сделает?", thread_ts=root, latest_reply=reply)], True)},
+            replies={(cid, root): ([_msg(root), _msg(reply, "я", user="UANN")], True)})
+        monkeypatch.setattr(poller, "_deep_at", {})              # прошёл час
+        assert await _run(client, row) == 1
+        assert await _cursor(cid) == root                        # корень не стал новым событием
+
+    @pytest.mark.asyncio
+    async def test_deep_listing_is_hourly_and_never_holds_the_cursor(self, monkeypatch):
+        monkeypatch.setattr(poller, "_deep_at", {})
+        cursor = _ts(-60)
+        row = await _conversation(cid="F1", cursor=cursor)
+        # Глубокое чтение упёрлось в потолок страниц, но до курсора дошло.
+        client = _FakeClient(history={"F1": ([_msg(_ts(-10)), _msg(_ts(-900))], False)})
+        assert await _run(client, row) == 1
+        assert await _cursor("F1") == _ts(-10)
+        await _run(client, row)
+        depth = [round((_NOW - float(call["oldest"])) / 86400) for call in client.history_calls]
+        assert depth == [poller.THREAD_WATCH_DAYS, 1]
+
+
 @pytest.mark.usefixtures("sqlite_db")
 class TestConversationList:
 
