@@ -23,6 +23,7 @@ from vera_shared.room.qa_independence import (
     back_to_server,
     free_for_person,
     is_author,
+    may_review,
     require_independent,
     reserve_over,
     reserved_by,
@@ -202,7 +203,7 @@ async def confirm_no_code(*, room, task_id, reviewer, reason, instance=None):
                 or not row.lease_until or row.lease_until <= utc_naive_now()):
             raise TaskBusy("Нет действующей аренды разработчика по карточке")
         who = await reviewer_of(db, reviewer, instance)
-        await require_independent(db, row, who)
+        await require_independent(db, row, who, no_code=True)
         previous = await latest(db, row)
         if not previous:
             raise TaskBusy("ОТК по карточке не назначен")
@@ -255,7 +256,8 @@ async def pending(room: str, after: int = 0, *, review_only: bool = False, urgen
                 manual = e.kind == "qa_fallback" and e.data.get("manual")
                 if who:
                     mine = manual and reserved_by(e, who) and not reserve_over(e, now)
-                    if is_author(who, authors[row.task_id]) or not (mine or free_for_person(e, now)):
+                    if (not (mine or free_for_person(e, now))
+                            or await may_review(db, row, who, authors[row.task_id])):
                         continue
                     if mine:
                         extra["manual_until"] = reserved_until(e).isoformat() + "Z"

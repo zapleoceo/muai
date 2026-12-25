@@ -155,6 +155,34 @@ async def test_silent_automatic_review_and_technical_offer_do_not_hold_the_card(
     assert (await submit(author, sha=NEW))["status"] == "qa_submitted"
 
 
+async def step(sqlite_db, text):
+    async with sqlite_db() as db:
+        (await db.get(RoomTaskRow, ("main", "indep"))).next_action = text
+
+
+async def test_work_without_code_needs_another_name(sqlite_db):
+    author, twin, codex = await developer(sqlite_db), await hello(), await hello("codex")
+    for own in (author, twin):
+        with pytest.raises(tasks.TaskBusy, match="Свою работу"):
+            await qa.confirm_no_code(**KEY, reviewer="claude", reason="Готово", instance=own)
+    await qa.confirm_no_code(**KEY, reviewer="codex", reason="Проверено", instance=codex)
+    assert await close(author, 1) == "done"
+
+
+@pytest.mark.parametrize("text", ["Выдать доступ бухгалтеру", "Поменять пароль базы", "Вернуть оплату клиенту"])
+async def test_money_secrets_and_access_need_another_name(sqlite_db, text):
+    author, twin, codex = await developer(sqlite_db), await hello(), await hello("codex")
+    await step(sqlite_db, text)
+    # the author rewrites the step, the first wording still counts
+    await tasks.update(**KEY, agent="claude", fencing_token=1, next_action="Поправить отчёт", instance=author)
+    revision = (await submit(author))["revision"]
+    assert not await qa.pending("main", reviewer="claude", instance=twin)
+    with pytest.raises(tasks.TaskBusy, match="с другим именем"):
+        await take(revision, twin)
+    assert await qa.pending("main", reviewer="codex", instance=codex)
+    assert (await verdict(await take(revision, codex, "codex"), codex, "codex"))["status"] == "qa_passed"
+
+
 @pytest.mark.parametrize("worked", [True, False])
 async def test_holder_who_returned_the_card_is_an_author_only_after_work(sqlite_db, worked):
     first, author = await hello("codex"), await hello()
