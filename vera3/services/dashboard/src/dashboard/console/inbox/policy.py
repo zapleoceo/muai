@@ -27,6 +27,8 @@ VERA = ("manual", "vera_memory", "vera_chat", "vera")
 SYSTEM = ("deploy", "health", "monitor")
 CHANNELS = (*VERA, *(k for k in NAMES if k not in ("office", "vera", "system")))
 STEP = re.compile(r"(?<!\w)(?:it[ ._-]?step|sintegrum|sinhrm|sintos|sinos|sin-\d+|step-\d+)(?!\w)", re.I)
+# Поля события, где ищем IT STEP кроме текста; те же читает repo.day_groups.
+STEP_HINTS = ("subject", "from", "to", "chat_title", "window_title", "project_dir")
 MESSENGERS = ("telegram", "whatsapp", "zalo", "instagram", "slack", "gmail")
 # Приёмники, которые при подключении отдают прежнюю переписку с пометкой history.
 LINKED = ("whatsapp", "zalo")
@@ -64,7 +66,7 @@ def work(row: Row, chats: set[str], rules: AreaRules | None = None) -> bool:
     if row["source"] == "slack" or (rules or load_rules()).is_work_project(row["project"]):
         return True
     meta = row["meta"] or {}
-    hints = [meta.get(k) for k in ("subject", "from", "to", "chat_title", "window_title", "project_dir")]
+    hints = [meta.get(k) for k in STEP_HINTS]
     if any(STEP.search(str(v)) for v in (*hints, row.get("content") or "", *signals(row)) if v):
         return True
     account = (row["account"] or "").casefold()

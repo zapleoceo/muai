@@ -382,9 +382,8 @@ async def _feed(source: str, decision: str, q: str, before: str, owner: str,
     rules = load_rules()
     include_archive = cards and source in ("", "office") and decision in ("", "action") and not (reaction or waiting)
     # Independent reads, each with its own short-lived session. Never share a session between tasks.
-    # Счётчикам текст не нужен: признак IT STEP в тексте база отдаёт меткой.
     daily, (office, lookup) = await asyncio.gather(
-        repo.events(since=now - timedelta(days=1), sources=CHANNELS + SYSTEM, text=False),
+        repo.day_groups(now - timedelta(days=1), CHANNELS + SYSTEM),
         _office(now, counts, last, scope, include_archive=include_archive,
                 link_messages=decision not in (*TASK_FILTERS, UNDECIDED), cards=cards),
     )
@@ -396,10 +395,9 @@ async def _feed(source: str, decision: str, q: str, before: str, owner: str,
             if not scope.matches(shown_project, work=label == "work"):
                 continue
             name = channel(row["source"])
-            last.setdefault(name, row["at"])
-            counts[name] += 1
-            counts[label] += 1
-    del daily
+            last[name] = max(row["at"], last.get(name, row["at"]))
+            counts[name] += row["n"]
+            counts[label] += row["n"]
     owners = Counter(m["task"]["holder"] or m["task"]["responsible"] or ""
                      for m in office if m["task"]["group"] and decision in ("open", m["task"]["group"]))
     projects.update(row["project"] or "-" for row in office if row["task"]["group"])

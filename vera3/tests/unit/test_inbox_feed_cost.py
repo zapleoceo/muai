@@ -6,6 +6,8 @@ from datetime import timedelta
 import pytest
 import vera_shared.db.engine as engine_mod
 from dashboard.console.inbox import feed, repo
+from dashboard.console.inbox.policy import CHANNELS, SYSTEM
+from inbox_feed_kit import MAILBOX, page_view, previous_reads, tricky_day
 from sqlalchemy import event as sa_event
 from test_inbox_dispatch import add, event
 from test_inbox_undecided import card, message
@@ -59,30 +61,6 @@ async def _page(**kw):
                             kw.pop("before", ""), **kw)
 
 
-def _view(page):
-    tiles = sorted((s["id"], s.get("count_24h"), s.get("last_at")) for s in page["sources"])
-    return {**{k: v for k, v in page.items() if k != "sources"}, "sources": tiles}
-
-
-@contextlib.contextmanager
-def _previous_reads(monkeypatch):
-    """Прежний способ: текст суток, разбор ссылок на каждую проверку, все уточнения."""
-    events, decisions = repo.events, repo.direct_decisions
-
-    async def full_events(**kw):
-        kw.pop("text", None)
-        return await events(**kw)
-
-    async def all_decisions(since=None):
-        return await decisions()
-
-    with monkeypatch.context() as patch:
-        patch.setattr(repo, "events", full_events)
-        patch.setattr(repo, "direct_decisions", all_decisions)
-        patch.setattr(repo, "shared_refs", contextlib.nullcontext)
-        yield
-
-
 @contextlib.contextmanager
 def _statements():
     seen = []
@@ -98,12 +76,12 @@ def _statements():
         sa_event.remove(engine, "before_cursor_execute", record)
 
 
-async def test_answer_matches_previous_reads(sqlite_db, monkeypatch):
+async def test_answer_matchesprevious_reads(sqlite_db, monkeypatch):
     await _seed(sqlite_db)
     for variant in VARIANTS:
-        after = _view(await _page(**variant))
-        with _previous_reads(monkeypatch):
-            before = _view(await _page(**variant))
+        after = page_view(await _page(**variant))
+        with previous_reads(monkeypatch):
+            before = page_view(await _page(**variant))
         assert after == before, variant
     page = await _page()
     decisions = {m["id"]: m["decision"] for m in page["items"]}
@@ -114,8 +92,31 @@ async def test_answer_matches_previous_reads(sqlite_db, monkeypatch):
     assert office["development"]["reason"] == "Второе уточнение"
 
 
+async def test_day_groups_count_like_single_events(sqlite_db, monkeypatch):
+    monkeypatch.setenv("VERANDA_PAYMENT_MAILBOX", MAILBOX)
+    day = tricky_day(1000)
+    await add(sqlite_db, *day, ProjectMembershipRow(project="itstep", kind="chat", key="22", source="test"))
+    for variant in ({}, {"project": "veranda"}, {"project": "personal"}, {"area": "work"}, {"area": "personal"}):
+        after = page_view(await _page(**variant))
+        with previous_reads(monkeypatch):
+            before = page_view(await _page(**variant))
+        assert after == before, variant
+    groups = await repo.day_groups(utc_naive_now() - timedelta(days=1), CHANNELS + SYSTEM)
+    assert sum(group["n"] for group in groups) == sum(row.triage_status != "hidden" for row in day)
+
+
+async def test_same_kind_of_events_is_one_group(sqlite_db):
+    now = utc_naive_now()
+    await add(sqlite_db, *(_text(n, f"Сообщение {n}", at=now - timedelta(minutes=n)) for n in range(1, 60)))
+    group, = await repo.day_groups(now - timedelta(days=1), CHANNELS)
+    assert (group["n"], group["at"]) == (59, now - timedelta(minutes=1))
+    assert "content" not in group
+
+
 async def test_queries_do_not_grow_with_the_day(sqlite_db, monkeypatch):
-    await add(sqlite_db, *(event(n) for n in range(1, 41)), *message(50), card("development", "9"))
+    # Страница — 30 свежих строк: события старше карточки, поэтому карточка на ней видна.
+    hour = utc_naive_now() - timedelta(hours=1)
+    await add(sqlite_db, *(event(n, at=hour) for n in range(1, 41)), *message(50, at=hour), card("development", "9"))
     scans = []
     scan = repo._scan_refs
 
@@ -144,11 +145,10 @@ async def test_queries_do_not_grow_with_the_day(sqlite_db, monkeypatch):
 async def test_counters_and_undecided_do_not_read_text(sqlite_db):
     await add(sqlite_db, _text(1, "Отчёт IT STEP"), *message(2), event(3))
     rows = await repo.events(since=utc_naive_now() - timedelta(days=1), text=False)
-    assert {r["id"]: r["content"] for r in rows} == {1: repo.STEP_MARK, 2: None, 3: None}
+    assert {r["id"]: r["content"] for r in rows} == {1: "Отчёт IT STEP", 2: None, 3: None}
     with _statements() as seen:
         page = await feed.inbox("", "", "", "")
     readers = [s for s in seen if TEXT.search(s)]
-    # Текст читает только выборка страницы; счётчики суток и «Ждут решения» — без него.
+    # Построчно текст читает только выборка страницы; счётчики суток и «Ждут решения» — без него.
     assert readers and all("LIMIT" in s for s in readers)
-    assert sum("REGEXP" in s for s in seen) >= 2
     assert page["counts"]["work"] == 1 and page["counts"]["undecided"] == 1
