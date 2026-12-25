@@ -297,7 +297,7 @@ async def join_group(tx: dict[str, Any], refs: set[str], similar: dict[str, Any]
     назван: объяснение одной операции к другим не относится, подходит только вопрос."""
     asked, rest = await pair_questions.join(
         refs, similar, ("question", "explanation") if identifies(tx["counterparty_raw"]) else ("question",))
-    if rest and not asked:
+    if rest and not asked and not await pair_questions.returning(tx["id"]):
         await _ask_rest(tx, rest)
     # Получателя источник назвал позже: прежний вопрос об одной операции не остаётся рядом с общим о группе.
     await pair_questions.close_covered(tx["id"], utc_naive_now())
