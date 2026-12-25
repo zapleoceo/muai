@@ -11,6 +11,7 @@ from __future__ import annotations
 from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from hashlib import sha256
 from typing import Any
 
 from sqlalchemy import and_, case, delete, or_, select
@@ -21,7 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
 from vera_shared.owner_mail.policy import OUTCOMES, Outcome, Topic, may_send
-from vera_shared.voice_help.chat_echo import shown_since, visible_text
+from vera_shared.voice_help.chat_echo import times_shown, visible_text
 from vera_shared.voice_help.delivery_claim import classify_send_error
 from vera_shared.voice_help.send_policy import (
     CLAIM_TIMEOUT,
@@ -93,9 +94,28 @@ async def claim(now: datetime) -> Mail | None:
         return Mail(item.id, note + item.body["html"], note + item.body["plain"])
 
 
-def _closed(body: dict[str, Any], state: str, **facts: Any) -> dict[str, Any]:
-    """Итог без текста: он больше не нужен."""
-    return {**{k: v for k, v in body.items() if k not in (*_TEXT, "retry_at", "repeat_at")}, "state": state, **facts}
+def _print(body: dict[str, Any]) -> str:
+    return sha256(visible_text(body["html"]).encode()).hexdigest()
+
+
+def _closed(body: dict[str, Any], state: str, now: datetime, **facts: Any) -> dict[str, Any]:
+    """Итог без текста: он больше не нужен, остаётся отпечаток."""
+    return {**{k: v for k, v in body.items() if k not in (*_TEXT, "retry_at", "repeat_at")},
+            "state": state, "print": _print(body), "closed_at": now.isoformat(), **facts}
+
+
+async def _shown(db: AsyncSession, item: Item, since: datetime) -> bool:
+    """Есть ли в чате это сообщение, а не такое же другое.
+
+    Номера сообщений у бота и у владельца разные, поэтому сравнивается количество: одинаковых в чате должно быть
+    больше, чем попыток у уже доставленных с тем же текстом. Ошибка здесь даёт лишний повтор, а не потерю."""
+    body = Item.body
+    others = await db.scalars(select(body["attempts"].as_integer()).where(
+        Item.kind == KIND, Item.id != item.id, body["state"].as_string() == "sent",
+        body["print"].as_string() == _print(item.body),
+        body["closed_at"].as_string() >= (since - CLAIM_TIMEOUT).isoformat()))
+    texts = (visible_text(item.body["html"]), item.body["plain"])
+    return await times_shown(since, *texts, *(REPEAT_NOTE + each for each in texts)) > sum(others)
 
 
 async def settle(key: str, receipt: int | None, error: Exception | None, now: datetime) -> None:
@@ -105,12 +125,12 @@ async def settle(key: str, receipt: int | None, error: Exception | None, now: da
             return
         body = item.body
         if type(receipt) is int and receipt > 0:
-            item.body = _closed(body, "sent", message_id=receipt)
+            item.body = _closed(body, "sent", now, message_id=receipt)
         elif error is None or classify_send_error(error) != "error":
             wait = ALARM_EVERY if body["topic"] == Topic.ALARM and body.get("repeated") else REPEAT_AFTER
             item.body = {**body, "state": "unknown", "repeat_at": (now + wait).isoformat()}
         elif now - (stamp(body["at"]) or now) > MAX_RESULT_AGE:
-            item.body = _closed(body, "failed", reason=f"Telegram отказывал сутки: {type(error).__name__}")
+            item.body = _closed(body, "failed", now, reason=f"Telegram отказывал сутки: {type(error).__name__}")
         else:
             retry = now + retry_delay(error, body["attempts"])
             item.body = {**body, "state": "rejected", "retry_at": retry.isoformat()}
@@ -127,14 +147,13 @@ async def settle_unclear(now: datetime) -> None:
         )).with_for_update(skip_locked=True))
         for item in rows.all():
             claimed = stamp(item.body["claimed_at"]) or now
-            texts = (visible_text(item.body["html"]), item.body["plain"])
             alarm = item.body["topic"] == Topic.ALARM
             # A late echo of any earlier attempt also ends the repeats of an alarm.
             since = (stamp(item.body["at"]) or claimed) if alarm else claimed
-            if await shown_since(since, *texts, *(REPEAT_NOTE + each for each in texts)):
-                item.body = _closed(item.body, "sent")
+            if await _shown(db, item, since):
+                item.body = _closed(item.body, "sent", now)
             elif not alarm and (item.body.get("repeated") or now - claimed > MAX_RESULT_AGE):
-                item.body = _closed(item.body, "unknown", reason="Telegram не подтвердил доставку")
+                item.body = _closed(item.body, "unknown", now, reason="Telegram не подтвердил доставку")
             else:
                 item.body = {**item.body, "state": "pending", "repeated": True}
 

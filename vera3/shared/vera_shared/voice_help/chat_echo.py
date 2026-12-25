@@ -51,7 +51,16 @@ async def bot_messages(since: datetime) -> list[tuple[str, int]]:
     return found
 
 
+async def _same(since: datetime, texts: tuple[str, ...]) -> list[int]:
+    same = {" ".join(text.split()) for text in texts}
+    return [number for body, number in await bot_messages(since) if " ".join(body.split()) in same]
+
+
 async def shown_since(since: datetime, *texts: str) -> int | None:
     """Номер сообщения бота после `since` с одним из этих текстов."""
-    same = {" ".join(text.split()) for text in texts}
-    return next((number for body, number in await bot_messages(since) if " ".join(body.split()) in same), None)
+    return next(iter(await _same(since, texts)), None)
+
+
+async def times_shown(since: datetime, *texts: str) -> int:
+    """Сколько таких сообщений бота после `since`."""
+    return len(await _same(since, texts))

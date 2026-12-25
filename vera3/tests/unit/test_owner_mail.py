@@ -12,6 +12,7 @@ from bot_telegram import office_closures as view
 from bot_telegram import office_followup
 from bot_telegram.owner_mail_worker import SharedPause, deliver_due
 from vera_shared.db.engine import get_session
+from vera_shared.db.models import EventRow
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
 from vera_shared.db.models_room import (
     RoomTaskEventRow,
@@ -23,6 +24,7 @@ from vera_shared.owner_mail import box, policy
 from vera_shared.owner_mail.policy import OUTCOMES, Outcome, Topic
 from vera_shared.room import office_closures
 from vera_shared.room.office_closures import Card, plain_title
+from vera_shared.voice_help.chat_echo import VERA_BOT
 from vera_shared.voice_help.send_policy import (
     CLAIM_TIMEOUT,
     MAX_RESULT_AGE,
@@ -102,12 +104,12 @@ async def test_one_key_is_one_message_and_the_text_is_forgotten(sqlite_db):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("seen, sent", [(None, 1), (41, 0)])
+@pytest.mark.parametrize("seen, sent", [(0, 1), (1, 0)])
 async def test_bot_stopped_while_sending(sqlite_db, monkeypatch, seen, sent):
     """The chat decides: a message that is there is not sent again, a missing one is repeated once with a note."""
     await post("k")
     assert await box.claim(DAY)
-    monkeypatch.setattr(box, "shown_since", AsyncMock(return_value=seen))
+    monkeypatch.setattr(box, "times_shown", AsyncMock(return_value=seen))
     send = AsyncMock(return_value=78)
     assert await deliver_due(send, DAY + timedelta(minutes=1)) == 0
     for _ in range(2):
@@ -145,11 +147,38 @@ async def test_alarm_seen_in_the_chat_is_not_repeated_again(sqlite_db, monkeypat
     lost = AsyncMock(side_effect=TimeoutError())
     for minute in range(3):
         await deliver_due(lost, DAY + timedelta(minutes=minute))
-    seen = AsyncMock(return_value=41)
-    monkeypatch.setattr(box, "shown_since", seen)
+    seen = AsyncMock(return_value=1)
+    monkeypatch.setattr(box, "times_shown", seen)
     await deliver_due(lost, DAY + timedelta(hours=2))
     assert (await body("alarm"))["state"] == "sent" and lost.await_count == 2
     assert seen.await_args.args[0] == DAY and f"{REPEAT_NOTE}alarm" in seen.await_args.args
+
+
+async def _in_chat(number, at):
+    async with get_session() as db:
+        db.add(EventRow(source="telegram", source_event_id=f"tg:1:{number}", occurred_at=at,
+                        content_text="Author: Vera\n---\nТревога", metadata_={
+                            "direction": "received", "chat_kind": "private", "msg_id": number,
+                            "sender_username": VERA_BOT}))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("receipt", [False, True])
+async def test_one_message_in_the_chat_confirms_one_of_two_equal_alarms(sqlite_db, monkeypatch, receipt):
+    """The chat numbers its messages differently from the receipts of the bot, so the numbers never match."""
+    monkeypatch.delenv("TELEGRAM_BOT_USERNAME", raising=False)
+    async with get_session() as db:
+        for key in ("first", "second"):
+            await box.post(db, key, Topic.ALARM, "<b>Тревога</b>", DAY, plain=f"Тревога {key}")
+    await deliver_due(AsyncMock(side_effect=[7 if receipt else TimeoutError(), TimeoutError()]), DAY)
+    await _in_chat(90210, DAY + timedelta(seconds=1))
+    send = AsyncMock(side_effect=TimeoutError())
+    await deliver_due(send, DAY + REPEAT_AFTER)
+    assert sorted([(await body(key))["state"] for key in ("first", "second")]) == ["sent", "unknown"]
+    assert send.await_count == 1
+    await _in_chat(90211, DAY + REPEAT_AFTER)
+    await deliver_due(send, DAY + 2 * REPEAT_AFTER + box.ALARM_EVERY)
+    assert {(await body(key))["state"] for key in ("first", "second")} == {"sent"} and send.await_count == 1
 
 
 @pytest.mark.asyncio
