@@ -7,7 +7,9 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db.engine import get_session
+from vera_shared.db.models_hub import HubUpstreamRow
 from vera_shared.db.models_mcp import McpAuditRow
+from vera_shared.hub.names import access_level
 from vera_shared.journal import audit
 from vera_shared.pult_bridge import ACTOR
 
@@ -21,18 +23,28 @@ async def _note(s: AsyncSession, action: str, subject: str, name: str, before: d
                        kind=KIND, target_id=int(ident) if ident.isdecimal() else None, before=before, after=after)
 
 
+async def _with_changes(s: AsyncSession, old: Iterable[str], new: Iterable[str]) -> dict:
+    """Права и что они значат сейчас. Перечень сохраняется: позже коннектор могут добавить, переименовать или удалить."""
+    rows = await s.execute(select(HubUpstreamRow.project, HubUpstreamRow.slug, HubUpstreamRow.title)
+                           .order_by(HubUpstreamRow.id))
+    levels = [(f"{project}/{slug}", title) for project, slug, title in rows]
+    return {"allow": sorted(set(new)), "changes": [
+        {"id": key, "title": title or key, "was": was, "level": level} for key, title in levels
+        if (was := access_level(old, key)) != (level := access_level(new, key))]}
+
+
 async def note_access(s: AsyncSession, subject: str, name: str, before: Iterable[str], after: Iterable[str],
                       by: str | None = None) -> None:
     """Без `by` автор — агент, вызвавший Пульт, иначе владелец. Права без изменений не пишутся."""
     old, new = sorted(set(before)), sorted(set(after))
     if old != new:
-        await _note(s, "access", subject, name, {"allow": old}, {"allow": new}, by)
+        await _note(s, "access", subject, name, {"allow": old}, await _with_changes(s, old, new), by)
 
 
 async def note_event(s: AsyncSession, action: str, client_id: int, name: str, allow: Iterable[str] = (),
                      by: str | None = None) -> None:
     """`created`, `enabled`, `disabled`, `token`. Сам токен сюда не передаётся."""
-    await _note(s, action, f"client:{client_id}", name, {}, {"allow": sorted(set(allow))} if allow else {}, by)
+    await _note(s, action, f"client:{client_id}", name, {}, await _with_changes(s, (), allow) if allow else {}, by)
 
 
 async def recent(limit: int) -> list[McpAuditRow]:

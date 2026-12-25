@@ -6,7 +6,7 @@ from console_kit import client, console_app
 from sqlalchemy import select
 from test_hub_access import PATH, put, read, seed, stored
 from vera_hub import cli
-from vera_shared.db.models_hub import HubAgentRow
+from vera_shared.db.models_hub import HubAgentRow, HubUpstreamRow
 from vera_shared.db.models_mcp import McpAuditRow
 from vera_shared.hub import access_log
 from vera_shared.hub.repo_agents import create_agent, update_agent
@@ -55,6 +55,44 @@ async def test_a_revoke_from_the_star_is_one_closed_connector(sqlite_db):
         await put(api, "aib/broker", "none")
         [row] = await entries(api)
     assert moved(row) == {"aib/broker": ("read", "none")} and row["future"] is False
+
+
+async def test_later_changes_of_the_connector_list_do_not_rewrite_history(sqlite_db):
+    await seed(sqlite_db, ["*"])
+    async with client(console_app()) as api:
+        await put(api, "aib/broker", "none")
+        await put(api, "aib/broker", "read")
+        said = await entries(api)
+        async with sqlite_db() as db:
+            db.add(HubUpstreamRow(id=9, project="aib", slug="fresh", title="Fresh", url="https://private.example"))
+            await db.delete(await db.get(HubUpstreamRow, 1))
+            await db.commit()
+        assert await entries(api) == said
+    assert [[(c["id"], c["title"], c["level"]) for c in row["changes"]] for row in said] == [
+        [("aib/broker", "Broker", "read")], [("aib/broker", "Broker", "none")]]
+
+
+async def test_rights_are_not_saved_when_the_history_fails(sqlite_db, monkeypatch):
+    await seed(sqlite_db, ["vera"])
+
+    async def broken(*args, **kwargs):
+        raise RuntimeError("journal is down")
+
+    async with client(console_app()) as api:
+        rev = (await read(api))["rev"]
+        monkeypatch.setattr(access_log.audit, "record", broken)
+        with pytest.raises(RuntimeError):
+            await put(api, "aib/broker", "read", rev)
+    with pytest.raises(RuntimeError):
+        await update_agent(1, add=["aib/broker"])
+    assert await stored(sqlite_db) == ["vera"]
+
+
+async def test_the_same_rights_sent_again_leave_no_trace(sqlite_db):
+    await seed(sqlite_db, ["aib/broker", "vera"])
+    await update_agent(1, ["vera", "aib/broker"])
+    await update_agent(1, add=["vera"])
+    assert await access_log.recent(10) == []
 
 
 async def test_a_refused_or_empty_change_leaves_no_trace(sqlite_db):

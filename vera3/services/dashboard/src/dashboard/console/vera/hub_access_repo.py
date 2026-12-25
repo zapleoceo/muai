@@ -11,8 +11,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_hub import HubAgentRow, HubUpstreamRow
 from vera_shared.hub.access_log import note_access
+from vera_shared.hub.names import access_level
 
-from dashboard.console.vera.hub_access_rules import access_level, access_via
+from dashboard.console.vera.hub_access_rules import access_via
 from dashboard.console.vera.hub_catalog import visible_in_personal_hub
 
 Inventory = dict[str, HubUpstreamRow]

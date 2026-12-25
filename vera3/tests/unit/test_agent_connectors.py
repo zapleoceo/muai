@@ -5,6 +5,7 @@ import pytest
 from console_kit import client, console_app
 from dashboard.console import sniffer
 from vera_shared.db.models_hub import HubAgentRow, HubUpstreamRow
+from vera_shared.hub import access_log
 from vera_shared.hub.agent_access import allowed_connectors, connector_allowed
 from vera_shared.office.agents import builder
 from vera_shared.office.agents.draft import agent_draft_from
@@ -103,6 +104,17 @@ async def test_role_inheritance_revoke_and_new_generation(sqlite_db, monkeypatch
         assert not await allowed_connectors(TOOL)
         assert not await allowed_connectors(ROLE)
         assert (await api.post(PATH, json=change(stale))).status_code == 409
+
+
+async def test_every_switch_is_written_to_the_history(sqlite_db, monkeypatch):
+    await setup(sqlite_db, monkeypatch)
+    async with client(console_app()) as api:
+        assert (await api.post(PATH, json=change((await read(api))[TOOL]))).status_code == 200
+        assert (await api.post(PATH, json=change((await read(api))[TOOL], False))).status_code == 200
+    rows = await access_log.recent(10)
+    assert [(row.client, row.args["subject"]) for row in rows] == [("owner", TOOL)] * 2
+    assert [[(c["id"], c["was"], c["level"]) for c in row.after["changes"]] for row in rows] == [
+        [(TARGET, "read", "none")], [(TARGET, "none", "read")]]
 
 
 async def test_profiles_and_sniffer_are_independent(sqlite_db, monkeypatch):

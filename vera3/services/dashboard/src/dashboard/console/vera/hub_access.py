@@ -8,7 +8,12 @@ from fastapi import HTTPException, Response
 from pydantic import BaseModel, ConfigDict, Field
 from vera_shared.db.models_mcp import McpAuditRow
 from vera_shared.hub import access_log
-from vera_shared.hub.names import EXACT_GRANT_UPSTREAMS, WRITE_GRANT_UPSTREAMS
+from vera_shared.hub.names import (
+    EXACT_GRANT_UPSTREAMS,
+    WRITE_GRANT_UPSTREAMS,
+    Level,
+    split_connector,
+)
 from vera_shared.hub.repo_categories import list_categories
 from vera_shared.hub.status import build_status
 from vera_shared.redact_view import redact_view
@@ -21,12 +26,8 @@ from dashboard.console.vera.hub_access_repo import (
     read_access,
     shown,
 )
-from dashboard.console.vera.hub_access_rules import (
-    Level,
-    access_level,
-    change_access,
-    grant_all,
-)
+from dashboard.console.vera.hub_access_rules import change_access, grant_all
+from dashboard.console.vera.hub_catalog import visible_in_personal_hub
 
 router = section_router()
 LOG_ROWS = 100
@@ -59,12 +60,11 @@ async def vera_hub_access(response: Response) -> dict[str, Any]:
     return {"categories": groups, "clients": clients}
 
 
-def _log_entry(row: McpAuditRow, inventory: Inventory) -> dict[str, Any]:
-    """Что изменилось на деле: отзыв из общего права — один закрытый коннектор, а не список выданных взамен."""
+def _log_entry(row: McpAuditRow) -> dict[str, Any]:
+    """Перечень записан вместе с правкой: по нынешнему списку коннекторов история менялась бы задним числом."""
     old, new = ((side or {}).get("allow") or [] for side in (row.before, row.after))
-    levels = [(key, item, access_level(old, key), access_level(new, key)) for key, item in inventory.items()]
-    changes = [{"id": key, "title": redact_view(item.title), "was": was, "level": level}
-               for key, item, was, level in levels if was != level]
+    changes = [{**item, "title": redact_view(item["title"])} for item in (row.after or {}).get("changes", [])
+               if visible_in_personal_hub(*split_connector(item["id"]))]
     return {"id": row.id, "at": row.created_at, "by": row.client, "action": row.tool,
             "subject": redact_view(row.args.get("name", "")), "changes": changes,
             "future": ("*" in new) if ("*" in new) != ("*" in old) else None}
@@ -74,8 +74,7 @@ def _log_entry(row: McpAuditRow, inventory: Inventory) -> dict[str, Any]:
 async def vera_hub_access_log(response: Response) -> dict[str, Any]:
     """Последние изменения прав: клиенты хаба, агенты Веры и должности."""
     response.headers.update(NO_STORE)
-    _, inventory = await read_access()
-    return {"entries": [_log_entry(row, inventory) for row in await access_log.recent(LOG_ROWS)]}
+    return {"entries": [_log_entry(row) for row in await access_log.recent(LOG_ROWS)]}
 
 
 async def _edit(target: AccessTarget, change: Callable[[list[str], Inventory], list[str]]) -> dict[str, Any]:

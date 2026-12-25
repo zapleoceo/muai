@@ -2,7 +2,7 @@
 import { api } from "../api.js";
 import { box, errorPanel, h, stamp, sub } from "../kit.js";
 
-const READ_MS = 15000;
+const READ_MS = 15000, SHOWN = 100;  // столько отдаёт сервер, LOG_ROWS
 const EVENTS = {created:"Агент добавлен", enabled:"Агент включён", disabled:"Агент выключен", token:"Выдан новый токен"};
 const KINDS = [["Открыт доступ: ", row => row.was === "none" && row.level === "read"],
   ["Открыты чтение и запись: ", row => row.level === "write"], ["Осталось только чтение: ", row => row.was === "write" && row.level === "read"],
@@ -32,7 +32,8 @@ export function accessLog() {
     try {
       const {entries} = await api.hubAccessLog(AbortSignal.timeout(READ_MS));
       if (current !== reads) return;
-      body.replaceChildren(entries.length ? h("ul", {class:"bare"}, ...entries.map(row)) : sub("Изменений пока нет."));
+      body.replaceChildren(entries.length ? h("ul", {class:"bare"}, ...entries.map(row)) : sub("Изменений пока нет."),
+        ...(entries.length >= SHOWN ? [sub("Показаны последние " + SHOWN + " изменений.")] : []));
     } catch (error) {
       if (current === reads) body.replaceChildren(errorPanel(error, load));
     }
