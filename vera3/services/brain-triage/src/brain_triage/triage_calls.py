@@ -63,10 +63,8 @@ def _parse_json_object(response_text: str) -> dict[str, Any]:
 
 async def triage_one(event_row: EventRow) -> dict[str, Any] | None:
     """Триаж одного события. Возвращает metadata."""
-    prompt = build_single_prompt(event_row)
-
     response_text, meta = await chat_async(
-        messages=[{"role": "user", "content": prompt}],
+        messages=build_single_prompt(event_row),
         capability=await resolve_triage_capability() or "chat:fast",
         queue=TRIAGE_QUEUE,
         long_poll=True,
@@ -104,10 +102,8 @@ async def triage_group_batch(rows: list[EventRow]) -> dict[int, dict[str, Any] |
     """
     if not rows:
         return {}
-    prompt = build_batch_prompt(rows)
-
     response_text, meta = await chat_async(
-        messages=[{"role": "user", "content": prompt}],
+        messages=build_batch_prompt(rows),
         capability=await resolve_triage_capability() or "chat:fast",
         queue=TRIAGE_QUEUE,
         long_poll=True,
