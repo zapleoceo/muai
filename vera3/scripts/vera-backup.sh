@@ -39,6 +39,26 @@ WWW_ROOT=${WWW_ROOT:-/var/www}              # корень .env проектов
 
 TODAY=$(date +%F)
 
+# Отметка свежести (vera-backup-mark.sh, docs/deploy-ops.md «Свежесть копий»): после
+# каждого архива секретов — время, размер, sha256 в $BACKUP_MARK_DIR. Утилиты или
+# каталога нет — копия делается как раньше, в лог предупреждение.
+BACKUP_MARK_TOOL=${BACKUP_MARK_TOOL:-$WWW_ROOT/vera3/scripts/vera-backup-mark.sh}
+mark_copy() {  # project kind path
+  if [ ! -f "$BACKUP_MARK_TOOL" ]; then
+    echo "  WARN: нет $BACKUP_MARK_TOOL — отметка $1.$2 не записана"; return 0
+  fi
+  bash "$BACKUP_MARK_TOOL" file "$1" "$2" "$3" || echo "  WARN: отметка $1.$2 не записана"
+}
+
+# Шифрование архива секретов — ПОДГОТОВЛЕНО, НЕ ВКЛЮЧЕНО. Где хранить закрытый ключ,
+# решает владелец (вопрос у claude-duet, карточка pult-r1-backup-freshness-20261225).
+# Пусто (дефолт) — secrets.tar.gz как раньше. Задан файл получателей age (только
+# ОТКРЫТЫЕ ключи, age1…) — пишется secrets.tar.gz.age, открытого архива нет. Нет age
+# или ключа при включённом шифровании — открытый архив НЕ пишется, прогон с кодом 1,
+# ротация пропускается (прошлые копии остаются).
+SECRETS_AGE_RECIPIENTS=${SECRETS_AGE_RECIPIENTS:-}
+secrets_failed=0
+
 dump_failed=0  # секреты сохраняем и при отказе Docker, но прогон завершаем ошибкой
 dump() {  # container db user outdir [pg_dump extra args...]
   local container=$1 db=$2 user=$3 outdir=$4 running; shift 4
@@ -79,9 +99,23 @@ backup_project() {  # project container db user env_path [pg_dump extra...]
     dump "$container" "$db" "$user" "$out" "$@"
   fi
   # Секреты проекта: без TOKEN_SECRET зашифрованные токены в дампе — мусор.
-  if [ -f "$env_path" ]; then
+  if [ -f "$env_path" ] && [ -n "$SECRETS_AGE_RECIPIENTS" ]; then
+    if ! command -v age >/dev/null 2>&1 || [ ! -s "$SECRETS_AGE_RECIPIENTS" ]; then
+      echo "ERROR: шифрование секретов включено, но нет age или файла $SECRETS_AGE_RECIPIENTS — секреты $project НЕ сохранены"
+      secrets_failed=1
+    elif tar -czf - -C / "${env_path#/}" | age -R "$SECRETS_AGE_RECIPIENTS" > "$out/secrets.tar.gz.age.part" \
+         && mv -f "$out/secrets.tar.gz.age.part" "$out/secrets.tar.gz.age"; then
+      echo "  secrets tarred+encrypted ($project)"
+      mark_copy "$project" secrets "$out/secrets.tar.gz.age"
+    else
+      rm -f "$out/secrets.tar.gz.age.part"
+      echo "ERROR: шифрование секретов $project не удалось — секреты НЕ сохранены"
+      secrets_failed=1
+    fi
+  elif [ -f "$env_path" ]; then
     tar -czf "$out/secrets.tar.gz" -C / "${env_path#/}" \
-      && echo "  secrets tarred ($project)"
+      && echo "  secrets tarred ($project)" \
+      && mark_copy "$project" secrets "$out/secrets.tar.gz"
   fi
   ( cd "$out" && sha256sum ./* > SHA256SUMS ) 2>/dev/null || true
 }
@@ -155,6 +189,9 @@ fi
 if [ "$dump_failed" = 1 ]; then
   rotate=0; echo "ERROR: новых дампов нет — ROTATION SKIPPED, ничего не удалено"
 fi
+if [ "$secrets_failed" = 1 ]; then
+  rotate=0; echo "ERROR: новые архивы секретов не записаны — ROTATION SKIPPED, ничего не удалено"
+fi
 
 if [ "$rotate" = 1 ] && { [ "$have_manifest" = 1 ] || [ "$RETAINED_REQUIRED" != 0 ]; }; then
   if ! command -v flock >/dev/null 2>&1; then
@@ -210,4 +247,5 @@ if [ "$rotate" = 1 ]; then
   done
 fi
 echo "[$(date)] done: total=$(du -sh "$DEST" | cut -f1)"
+[ "$secrets_failed" = 0 ] || exit 1
 exit "$dump_failed"

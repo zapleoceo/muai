@@ -1380,6 +1380,84 @@ sha256sum /var/www/vera3/scripts/vera-backup.sh /usr/local/bin/vera-backup.sh   
 Тест: `vera3/tests/unit/test_backup_skip_db.py` (заглушка `docker`, временный
 `DEST`).
 
+### Свежесть копий, учебное восстановление, пересчёт векторов (MEM-06, 2026-12-25)
+
+Карточка `pult-r1-backup-freshness-20261225`. Существующие копии ничто из этого не
+удаляет и не меняет.
+
+**Отметка копии.** `vera3/scripts/vera-backup-mark.sh` после каждой копии пишет
+`/var/lib/vera-backup/marks/<project>.<kind>.mark` (время окончания, размер,
+sha256; формат — в заголовке скрипта). Отметка ставится только за полную непустую
+копию: упала команда или оборвалась передача — остаётся прежняя.
+
+- `vera-backup.sh` отмечает каждый `secrets.tar.gz` (`<project>.secrets`).
+- Дампы БД идут NAS-потоком (`vera-stream-run`), и их отмечает обёртка вокруг
+  `pg_dump`: `bash /var/www/vera3/scripts/vera-backup-mark.sh run <project> db -- <прежняя команда pg_dump>`.
+  Отметка значит «сервер отдал полный дамп», а не «NAS его сохранил»: обратного
+  канала от NAS нет (см. `vera-backup-prune.sh`). **Пока не подключено.** Исходники
+  `vera-stream`/`vera-stream-run` есть только в `/usr/local/bin` сервера, в
+  репозитории их нет. Их перенос в репозиторий (без секретов и адресов) и
+  подключение обёртки ждут доступа к серверу.
+
+**Монитор.** Проверка 3a3 `check_backup_freshness` (`vera3-monitor.sh`, тестовый вход
+`--check-backup-freshness`) зовёт `vera-backup-mark.sh check`. Если отметке больше
+`BACKUP_MARK_MAX_AGE_H` (26) часов, её нет или она битая, срабатывает тревога
+`backup_stale`. Она уходит в Офис, владелец её не получает (`route_of`), повтор не
+чаще 6 ч. Ожидаемые отметки задаёт `BACKUP_MARK_EXPECT` (дефолт `vera.db aibroker.db
+stepan2.db sniffer.db vera.secrets aibroker.secrets stepan2.secrets`). Пока нет
+каталога отметок, проверка молчит. Включает её установка:
+
+```
+install -d -m 0755 /var/lib/vera-backup /var/lib/vera-backup/marks
+```
+
+Каталог создают, когда подключены и `vera-backup.sh`, и `vera-stream-run`. Иначе
+отметки `*.db` будут «отметки нет», и тревога в Офис будет повторяться. До этого можно
+сузить список: `BACKUP_MARK_EXPECT="vera.secrets aibroker.secrets stepan2.secrets"`
+в окружении крона монитора.
+
+**Учебное восстановление.** `vera3/scripts/vera-restore-drill.sh --dump <файл> [--sha256 <hex>]`.
+Скрипт создаёт временную базу `vera_restore_drill_<epoch>_<pid>` в `vera3-postgres`
+и восстанавливает в неё копию (`pg_restore --no-owner --no-privileges --exit-on-error`).
+Потом считает строки `DRILL_TABLES` (дефолт `events entities event_entities usage_log
+app_control gmail_accounts`) в копии и в рабочей базе. В рабочую базу уходят только
+`SELECT count(*)` в транзакции `READ ONLY`. Если расхождение больше
+`DRILL_TOLERANCE_PCT` (5%), таблица в копии пуста при непустой рабочей или таблицы нет,
+это провал. `event_embeddings` в дамп не входит: её число строк печатается и не
+сверяется. Временную базу скрипт удаляет сам, и при ошибке тоже. Удаляет он только
+базу, созданную в этом прогоне, по шаблону имени. Итог уходит в Офис через
+`vera_shared.office.monitor_notice`, владельцу не идёт. Коды возврата: 0 — сошлось,
+1 — провал, 2 — ошибка запуска. Ежемесячный крон, например
+`0 5 2 * * bash /var/www/vera3/scripts/vera-restore-drill.sh --dump <файл> >> /var/log/vera-restore-drill.log 2>&1`,
+**не поставлен**: на сервере дампов нет, они на NAS. Откуда брать файл, решает PM
+(варианты в карточке).
+
+**Пересчёт векторов после восстановления.** Таблица `event_embeddings` после restore
+пустая. Фоновый `brain_triage.reembed` заполнял бы её неделями. Пачками с курсором:
+
+```
+docker exec -i vera3-brain-triage-1 python - --estimate < /var/www/vera3/scripts/reembed_missing.py
+docker exec -i vera3-brain-triage-1 python - --batch 64 --pause 0.5 < /var/www/vera3/scripts/reembed_missing.py
+```
+
+Отбор событий тот же, что у триажа. Курсор лежит в `--cursor-file` (дефолт
+`/tmp/reembed_missing.cursor` в контейнере), перезапуск продолжает с него. Если брокер
+не вернул векторы, курсор не сдвигается и код возврата 1. После векторов идут куски:
+`backfill_chunks.py`. Затем индекс: `backfill_pgvector.py --index`. Расход идёт из
+пула ключей voyage, как у триажа.
+
+**Шифрование архива секретов — подготовлено, выключено.** Если задать
+`SECRETS_AGE_RECIPIENTS=<файл открытых ключей age>` в окружении крона
+`vera-backup.sh`, вместо `secrets.tar.gz` будет писаться `secrets.tar.gz.age`. Если
+нет `age` или файла ключей, открытый архив не пишется, прогон завершается с кодом 1 и
+ротация пропускается. Где хранить закрытый ключ, решает владелец: вопрос передан
+claude-duet. До включения нужно добавить `*.age` в счёт объёма монитора
+(`backup_scan_total`) и в `vera-backup-prune.sh`, а также проверить, что NAS-pull
+забирает новое имя.
+
+Тесты: `test_backup_mark.py`, `test_backup_secrets_mark.py`, `test_restore_drill.py`,
+`test_reembed_missing.py` (`vera3/tests/unit/`).
+
 ### Удерживаемый архив (retained archive) — манифест (2026-10-24)
 
 Контекст. После cutover на NAS-поток (23–24.10) на сервере остались исторические

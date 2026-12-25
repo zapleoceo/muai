@@ -461,6 +461,31 @@ if [ "${1:-}" = "--check-backup-pending" ]; then
     exit 0
 fi
 
+# ─── check_backup_freshness: отметки резервных копий ────────────────────────
+# После каждой копии vera-backup-mark.sh пишет отметку (время, размер, sha256).
+# Отметке больше BACKUP_MARK_MAX_AGE_H часов (26: суточная копия плюс запас),
+# её нет или она битая — тревога backup_stale в Офис (route_of: не владельцу).
+# Каталога отметок нет — проверка ещё не включена установкой, молчим.
+BACKUP_MARK_TOOL="${BACKUP_MARK_TOOL:-$(dirname "$0")/vera-backup-mark.sh}"
+check_backup_freshness() {
+    local out
+    if [ ! -f "$BACKUP_MARK_TOOL" ]; then
+        alert "backup_stale" "Монитор не может проверить свежесть копий: нет утилиты ${BACKUP_MARK_TOOL}." 360
+        return
+    fi
+    if out=$(bash "$BACKUP_MARK_TOOL" check 2>&1); then
+        recover "backup_stale" "Отметки резервных копий снова свежие."
+        return
+    fi
+    out=$(printf '%s\n' "$out" | head -n 10 | paste -sd ';' - | sed 's/;/; /g')
+    alert "backup_stale" "Резервные копии несвежие: ${out}" 360
+}
+
+if [ "${1:-}" = "--check-backup-freshness" ]; then
+    check_backup_freshness
+    exit 0
+fi
+
 # Прогноз «через сколько дней df покажет 92%» (ceil, т.е. рубеж 91%+). Темп роста берётся из истории
 # замеров (файл "epoch used_kb"): самый старый замер vs текущий, если разброс
 # ≥ 1 суток и рост положителен; иначе фиксированный DISK_GROWTH_GB_DAY (0.45 —
@@ -546,6 +571,9 @@ fi
 
 # ─── 3a2. Неподтверждённые бэкапы на диске ───────────────────────────────────
 check_backup_pending
+
+# ─── 3a3. Свежесть резервных копий ──────────────────────────────────────────
+check_backup_freshness
 
 # ─── 3b. Память хоста ────────────────────────────────────────────────────────
 # Бокс — 3.7 ГиБ на ТРИ стека (vera3, aibroker, stepan2). До 2026-09-01 у
