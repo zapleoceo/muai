@@ -39,6 +39,7 @@ from vera_shared.office.intake_input import (
     clean_text,
     payload_hash,
 )
+from vera_shared.office.owner_task import keep_request
 from vera_shared.redact import redact_secrets
 from vera_shared.room.jira_only import is_jira_only
 from vera_shared.room.messages import MessageConflict, add_message
@@ -96,7 +97,7 @@ async def _open_room_task(s: AsyncSession, principal: OfficePrincipal, room: str
                           image_indexes: list[int] | None = None, *,
                           priority: int | None = None, assignee: str | None = None,
                           suggested: str | None = None,
-                          refs: list[dict[str, str]] | None = None) -> str:
+                          refs: list[dict[str, str]] | None = None, event_id: int | None = None) -> str:
     """Карточка и просьба в транзакции вызывающего → статус карточки. Origin сюда не передаётся."""
     from vera_shared.office.task_intake import route_for  # цикл: task_intake зовёт create_task
 
@@ -112,7 +113,7 @@ async def _open_room_task(s: AsyncSession, principal: OfficePrincipal, room: str
     receiver = DASHBOARD_UPLOAD_RECEIVER if dashboard_upload else assignee or suggested or route.responsible
     manual = ("Ожидается приём вложения адресатом" if dashboard_upload
               else route.waiting_reason)
-    card, _ = await open_in_session(
+    card, created = await open_in_session(
         s, room=room, task_id=task_id, agent=principal.name, title=title[:MAX_TITLE],
         project=principal.project, priority=priority, auto_pickup=pickup, responsible=receiver,
         waiting_reason=None if pickup else manual, require_assignment=True,
@@ -120,6 +121,8 @@ async def _open_room_task(s: AsyncSession, principal: OfficePrincipal, room: str
                      else clean[:NEXT_ACTION_MAX]),
         refs=[{"kind": "source", "ref": f"office:{principal.name}:{client_task_id}"},
               *(refs or [])])
+    if created and event_id is not None:
+        await keep_request(s, room, task_id, event_id)
     if not (assignee or suggested):  # адресную просьбу отправляет вызывающий (request_pickup)
         await _post_request(s, principal, room, task_id, f"{clean}\n\n{note}" if note else clean,
                             DASHBOARD_UPLOAD_RECEIVER if dashboard_upload else None)
@@ -150,7 +153,8 @@ async def create_task(principal: OfficePrincipal, client_task_id: str, title: st
                       task_id: str | None = None, priority: int | None = None,
                       assignee: str | None = None,
                       suggested: str | None = None,
-                      refs: list[dict[str, str]] | None = None) -> dict[str, Any]:
+                      refs: list[dict[str, str]] | None = None,
+                      event_id: int | None = None) -> dict[str, Any]:
     """Не вызывать из каналов напрямую: вход — `task_intake.submit`.
 
     created=True — новая задача; повтор с тем же содержимым — существующая; иное — конфликт."""
@@ -168,7 +172,7 @@ async def create_task(principal: OfficePrincipal, client_task_id: str, title: st
                 "revision": 0, "created": False}
     has_images = bool(images.expected_images(files))
     routing: dict[str, Any] = {"priority": priority, "assignee": assignee,
-                               "suggested": suggested, "refs": refs}
+                               "suggested": suggested, "refs": refs, "event_id": event_id}
     task_id = task_id or f"{TASK_PREFIX}{uuid.uuid4()}"
     # Источник, карточка и просьба — одна транзакция: сбой не оставляет ничего.
     async with get_session() as s:

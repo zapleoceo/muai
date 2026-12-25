@@ -286,7 +286,7 @@ async def test_free_message_saves_reply_chain_and_bot_role(monkeypatch):
     post = AsyncMock(return_value=NS(status_code=200))
     monkeypatch.setattr(brain.httpx.AsyncClient, "post", post)
     msg = reply(103, "Сверь срок", sender=OWNER)
-    msg.date = None
+    msg.date = msg.forward_origin = None
     msg.reply.return_value = NS(edit_text=AsyncMock(return_value=NS(message_id=502)))
     await bot.on_message(msg)
     user, vera = (c.kwargs["json"]["metadata"] for c in post.await_args_list)

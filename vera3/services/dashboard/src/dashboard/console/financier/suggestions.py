@@ -123,6 +123,11 @@ async def reject(suggestion_id: int, by: str = "owner", *, seen: str | None = No
             status="rejected", decided_at=utc_naive_now(), decided_by=by[:64]))
         if row["key"].startswith(RULE_PREFIX):  # проход F5 мог записать правило, пока предложение было открыто
             await auto_journal.undo_in(s, row["tx_id"])
+        elif row["key"].startswith((auto_journal.TRANSFER, "bank:")):  # или сам код
+            named = row["payload"].get("tx_ids") or (row["payload"].get("similar") or {}).get("tx_ids", [])
+            await auto_journal.lock_all(s, named)
+            for tx_id in named:
+                await auto_journal.undo_in(s, tx_id, by=(auto_journal.BY_CODE,))
         await s.commit()
     return True
 
@@ -140,6 +145,19 @@ async def ask_owner(tx_id: int, payload: dict[str, Any]) -> bool | Unavailable:
         return bool(result.rowcount)
 
 
+async def group_open(similar: dict[str, Any], kinds: tuple[str, ...] = ("question", "explanation")) -> bool:
+    """Есть ли открытая строка об этой группе, в которую войдёт новая операция (`widen_group`)."""
+    t, ids = suggestions_table.c, set(similar["tx_ids"])
+    async with st._use() as s:
+        rows = (await s.execute(select(t.tx_id, t.payload).where(
+            t.status == "open", t.kind.in_(kinds), t.tx_id.is_not(None)))).all()
+    return any(_about(ids, tx_id, payload) for tx_id, payload in rows)
+
+
+def _about(ids: set[int], tx_id: int, payload: dict[str, Any]) -> bool:
+    return "similar" in payload and bool(ids.intersection([tx_id, *payload["similar"].get("tx_ids", ())]))
+
+
 async def widen_group(similar: dict[str, Any], kinds: tuple[str, ...] = ("question", "explanation")) -> bool:
     """Новая операция группы входит в уже открытый вопрос или объяснение: решение владельца относится и к ней.
 
@@ -154,7 +172,7 @@ async def widen_group(similar: dict[str, Any], kinds: tuple[str, ...] = ("questi
         open_rows = (await s.execute(select(t.id, t.tx_id, t.payload).where(
             t.status == "open", t.kind.in_(kinds), t.tx_id.is_not(None)))).all()
         for ident, tx_id, payload in open_rows:
-            if "similar" in payload and ids.intersection([tx_id, *payload["similar"].get("tx_ids", ())]):
+            if _about(ids, tx_id, payload):
                 widened = True
                 await s.execute(update(suggestions_table).where(t.id == ident, t.status == "open").values(
                     payload={**payload, "similar": json.loads(json.dumps(similar, default=str))}))
