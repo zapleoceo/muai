@@ -17,6 +17,7 @@ from vera_shared.office.executors.broker_marks import (
     last_open,
     mark_state,
 )
+from vera_shared.room.task_status import FINAL_STATUSES
 
 Ready = Callable[[AsyncSession, RoomTaskRow], Awaitable[bool]]
 FIELDS = tuple(getattr(RoomTaskRow, name) for name in (
@@ -46,7 +47,7 @@ async def in_work(s: AsyncSession, room: str, now: datetime, project: str | None
     running = task.task_id.in_(marked)
     return list((await s.execute(select(
         *FIELDS, task.lease_holder, task.holder_instance, task.holder_session, running.label("running"),
-    ).where(task.room == room, _in_project(project), task.status.not_in(("done", "cancelled")),
+    ).where(task.room == room, _in_project(project), task.status.not_in(FINAL_STATUSES),
             or_(task.lease_until > now, running)))).all())
 
 

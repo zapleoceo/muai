@@ -258,7 +258,7 @@ class TestStoreSummary:
         import gateway.claude_session as cs
 
         sess = _Sess()
-        with patch("gateway.claude_session_repo.get_session", lambda: sess):
+        with patch("vera_shared.ingest.writer.get_session", lambda: sess):
             event_id = await cs.store_summary(_Row(), _FULL, {"windows": 1})
 
         assert event_id == 101
@@ -274,7 +274,7 @@ class TestStoreSummary:
         import gateway.claude_session as cs
 
         sess = _Sess()
-        with patch("gateway.claude_session_repo.get_session", lambda: sess):
+        with patch("vera_shared.ingest.writer.get_session", lambda: sess):
             await cs.store_summary(_Row(), _FULL, {})
 
         assert sess.params["source_event_id"] == "session:26014a1e-94fe"
@@ -285,7 +285,7 @@ class TestStoreSummary:
         import gateway.claude_session as cs
 
         sess = _Sess()
-        with patch("gateway.claude_session_repo.get_session", lambda: sess):
+        with patch("vera_shared.ingest.writer.get_session", lambda: sess):
             await cs.store_summary(_Row(), _FULL, {})
 
         assert sess.params["triage_status"] == "pending"
@@ -298,7 +298,7 @@ class TestStoreSummary:
         import gateway.claude_session as cs
 
         sess = _Sess()
-        with patch("gateway.claude_session_repo.get_session", lambda: sess):
+        with patch("vera_shared.ingest.writer.get_session", lambda: sess):
             await cs.store_summary(_Row(turn_count=9), _FULL,
                                    {"windows": 3, "truncated": False})
 

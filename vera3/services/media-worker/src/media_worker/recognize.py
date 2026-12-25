@@ -18,6 +18,7 @@ from vera_shared.llm.broker_errors import BrokerJobCancelled, BrokerJobErrored
 from vera_shared.llm.client import LLMCallFailed, LLMJobPending, chat_async
 from vera_shared.llm.queue_route import MEDIA_VISION_QUEUE
 from vera_shared.llm.templates_core import TEMPLATES
+from vera_shared.redact_cut import mask_then_cut
 
 from media_worker.repository import LeaseLost, _keep_job, _submit_key
 
@@ -77,7 +78,7 @@ async def _download(chat_id: int, msg_id: int, slot: str = "primary") -> tuple[b
             headers={"X-Internal-Secret": INTERNAL_SECRET},
         )
     if r.status_code >= 400:
-        return None, None, f"HTTP {r.status_code}: {r.text[:200]}"
+        return None, None, f"HTTP {r.status_code}: {mask_then_cut(r.text, 200)}"
     data = r.json()
     if "error" in data:
         return None, None, data["error"]
@@ -150,7 +151,7 @@ async def _recognize_audio(audio_bytes: bytes, mime: str) -> str:
             files=files, data=fields, headers=headers,
         )
     if r.status_code >= 400:
-        raise RuntimeError(f"broker whisper HTTP {r.status_code}: {r.text[:200]}")
+        raise RuntimeError(f"broker whisper HTTP {r.status_code}: {mask_then_cut(r.text, 200)}")
     return (r.json().get("text") or "").strip() or _EMPTY_TRANSCRIPT
 
 

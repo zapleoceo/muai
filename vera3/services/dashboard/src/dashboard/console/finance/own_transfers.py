@@ -8,7 +8,8 @@ from typing import Any
 
 from vera_shared.finance.explain_rules import Tx, own_transfer_pairs
 
-from dashboard.console.financier import own_transfer
+from dashboard.console.finance import scope
+from dashboard.console.financier import deps_ledger, own_transfer
 
 STATUS = "own_transfer"
 
@@ -29,15 +30,26 @@ def _pairs(legs: list[Leg]) -> list[tuple[Leg, Leg]]:
     return [(legs[one], legs[other]) for one, other in found.items() if legs[one].tx["amount"].startswith("-")]
 
 
+async def _parted(pairs: list[tuple[Leg, Leg]]) -> set[tuple[str, str]]:
+    """Пары, о которых владелец прямо сказал, что это не перевод."""
+    ids = await deps_ledger.ids_by_hash({leg.key for pair in pairs for leg in pair})
+    known = {own_transfer.pair_key(ids[out.key], ids[into.key]): (out, into) for out, into in pairs
+             if out.key in ids and into.key in ids}
+    parted = await own_transfer.refused({key: [ids[leg.key] for leg in pair] for key, pair in known.items()},
+                                       await scope.confirmed_refs())
+    return {(known[key][0].key, known[key][1].key) for key in parted}
+
+
 async def fold(operations: list[dict[str, Any]], legs: list[Leg]) -> list[dict[str, Any]]:
-    """Сворачивает пары в переводы. Пара, которую владелец отклонил, остаётся двумя операциями."""
+    """Сворачивает пары в переводы. Двумя операциями остаётся только пара, о которой владелец прямо сказал «не перевод»
+    (`own_transfer.refused`): неясный ответ и половина без ответа расходом или доходом сами не становятся."""
     pairs = _pairs(legs)
     if not pairs:
         return operations
-    refused = await own_transfer.refused([(out.key, into.key) for out, into in pairs])
+    parted = await _parted(pairs)
     folded = set()
     for out, into in pairs:
-        if (out.key, into.key) in refused:
+        if (out.key, into.key) in parted:
             continue
         out.row.update(kind="transfer", title=own_transfer.TEXT, status=STATUS, target=into.row["account"],
                        target_id=into.row["account_id"], target_currency=into.row["currency"],

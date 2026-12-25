@@ -18,7 +18,7 @@ from vera_shared.db.engine import get_session
 from vera_shared.db.models_inbox import InboxItemRow as Item
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.office.intake_common import office_room
-from vera_shared.room.lease_instances import instance_profile
+from vera_shared.room.lease_instances import instance_profile, resolve_instance
 from vera_shared.room.personal import (
     PRIVATE_PROJECTS,
     is_personal,
@@ -27,6 +27,7 @@ from vera_shared.room.personal import (
 )
 from vera_shared.room.task_errors import PersonalCard, TaskNotFound
 from vera_shared.room.task_events import record_event
+from vera_shared.timeutil import utc_naive_now
 
 _INBOX_CARD = re.compile(r"vera-inbox-([1-9][0-9]{0,18})")
 _EVENT_ID = re.compile(r"[1-9][0-9]{0,18}")
@@ -144,6 +145,21 @@ async def personal_card_events(db: AsyncSession, event_ids: set[int]) -> set[int
     items = await db.execute(select(Item.source_ref, Item.task_id).where(_items(wanted)))
     linked = {ref for ref, task_id in items if task_id in personal}
     return {int(ident) for ident in wanted & linked.union(*personal.values())}
+
+
+async def holds_card_of(event_id: int, principal: str, instance: str | None) -> bool:
+    """The caller holds the card the server made from this item now. Anybody may write refs, so only the number of
+    the card counts. A personal card or item stays closed."""
+    if not instance:
+        return False
+    async with get_session() as s:
+        who = await resolve_instance(s, principal, instance)
+        card = await s.get(Task, (office_room(), f"vera-inbox-{event_id}"))
+        mark = await s.scalar(select(Item.personal).where(_items({str(event_id)})))
+        return (who is not None and card is not None and card.created_by == "office_dashboard" and mark is not True
+                and not is_personal(card) and card.lease_holder == principal
+                and (card.holder_instance, card.holder_epoch) == (who.instance_id, who.epoch)
+                and card.lease_until is not None and card.lease_until > utc_naive_now())
 
 
 async def _mark(db: AsyncSession, card: Task, personal: bool, agent: str, source_kind: str | None) -> None:

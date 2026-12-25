@@ -15,12 +15,12 @@ from vera_shared.db.models import EventRow
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
 from vera_shared.db.models_office_mail import OfficeMailCursorRow, OfficeMailItemRow
 from vera_shared.db.models_room import RoomTaskRow
-from vera_shared.office.mail_intake.ci_rules import LIVE_STATUSES
 from vera_shared.room.jira_only import is_jira_only
 from vera_shared.room.messages import add_message
 from vera_shared.room.privacy import initial_mark
 from vera_shared.room.source_kind import SERVICE
 from vera_shared.room.task_events import record_event
+from vera_shared.room.task_status import LIVE_STATUSES
 
 AGENT = "intake"
 ROOM = "main"

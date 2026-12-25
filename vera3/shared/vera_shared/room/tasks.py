@@ -15,8 +15,6 @@ from __future__ import annotations
 from vera_shared.room.task_attested import complete_attested
 from vera_shared.room.task_errors import StaleLease, TaskBusy, TaskNotFound
 from vera_shared.room.task_lease import (
-    HELD_STATUSES,
-    RELEASE_STATUSES,
     _unconfirmed_voice,
     apply_claim,
     clear_holder_wait,
@@ -24,6 +22,7 @@ from vera_shared.room.task_lease import (
 )
 from vera_shared.room.task_lifecycle import claim, release, update
 from vera_shared.room.task_open import open_task
+from vera_shared.room.task_status import HELD_STATUSES, RELEASE_STATUSES
 from vera_shared.room.task_store import _locked
 from vera_shared.room.task_view import task_dict
 

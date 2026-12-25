@@ -177,6 +177,13 @@ async def _give_back(refs: set[str], row: Row, back: dict[int, Row], now: dateti
         await ask(s, payload, list(back), now)
 
 
+async def returning(tx_id: int) -> bool:
+    """Вопрос об операции закрыла пара перевода, и он ещё вернётся прежним (`_return`): новый не нужен."""
+    t = suggestions_table.c
+    return any(row["status"] == CLOSED and tx_id in row["payload"]["closed"]["moved"]
+               for row in await _questions(t.key.startswith(MOVED)))
+
+
 async def _return(refs: set[str], version: str, now: datetime, paired: Iterable[int]) -> None:
     t = suggestions_table.c
     closed = [row for row in await _questions(t.key.startswith(MOVED)) if row["status"] == CLOSED]

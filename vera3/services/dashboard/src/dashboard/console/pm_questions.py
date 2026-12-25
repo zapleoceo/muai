@@ -21,6 +21,7 @@ from vera_shared.office.question_handoff import pass_on
 from vera_shared.office.question_route import first_responder, in_jira
 from vera_shared.room import questions
 from vera_shared.room.messages import add_message
+from vera_shared.room.task_status import FINAL_STATUSES
 from vera_shared.room.task_store import _locked
 
 from dashboard.console import office_pm, pm_role
@@ -32,7 +33,7 @@ log = logging.getLogger(__name__)
 QUESTION = "question"
 FAILURES = 3  # repeats of writing a ready answer, under two minutes with the pauses of the engine
 _DOWN = "PM недоступен, вопрос передан Дуэту и DOT"
-_FINAL = ("done", "cancelled")
+_FINAL = FINAL_STATUSES
 Row = dict[str, Any]
 
 
