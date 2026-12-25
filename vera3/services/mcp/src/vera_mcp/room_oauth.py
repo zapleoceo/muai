@@ -30,7 +30,7 @@ from mcp.server.auth.provider import (
     RegistrationError,
     TokenError,
 )
-from sqlalchemy import delete
+from sqlalchemy import delete, select
 from vera_shared import telegram_duet as duet
 from vera_shared.crypto import decrypt, encrypt
 from vera_shared.db.duet_grants import current_grant
@@ -82,12 +82,49 @@ from vera_mcp.room_source_kind import static_source_kind
 __all__ = [
     "ACCESS_SECONDS", "CODE_SECONDS", "INTERNAL_AGENTS", "MAX_CLIENT_METADATA_BYTES",
     "MAX_CLIENT_NAME", "MAX_REDIRECT_URIS", "MAX_REDIRECT_URI_LEN", "PENDING_SECONDS",
-    "PUBLIC_ORIGIN", "REFRESH_SECONDS", "RESOURCE", "SCOPES", "RoomOAuthProvider",
-    "allowed_actors", "allowed_redirect_hosts", "configured_agents", "enabled",
-    "settings", "validate_config",
+    "PUBLIC_ORIGIN", "PURGE_BATCH", "REFRESH_SECONDS", "RESOURCE", "SCOPES",
+    "RoomOAuthProvider", "allowed_actors", "allowed_redirect_hosts", "configured_agents",
+    "enabled", "purge_expired_grants", "settings", "validate_config",
 ]
 
 log = logging.getLogger(__name__)
+
+PURGE_BATCH = 500
+
+
+async def purge_expired_grants(limit: int = PURGE_BATCH) -> int:
+    """Delete up to `limit` expired grants in a short transaction of its own; never raises.
+
+    Rows are taken in one fixed order (expires_at, token_hash) with FOR UPDATE SKIP
+    LOCKED: concurrent sign-ins skip each other's rows instead of waiting in a cycle
+    (deadlock on POST /token, 25.12). Runs after the token is issued and committed, so
+    a cleanup failure only lands in the log — by exception type, never with values.
+    """
+    try:
+        async with get_session() as db:
+            now = datetime.now(UTC)
+            hashes = list((await db.scalars(
+                select(RoomOAuthGrant.token_hash)
+                .where(RoomOAuthGrant.expires_at < now)
+                .order_by(RoomOAuthGrant.expires_at, RoomOAuthGrant.token_hash)
+                .limit(limit)
+                .with_for_update(skip_locked=True))).all())
+            if not hashes:
+                return 0
+            await db.execute(delete(RoomOAuthGrant).where(
+                RoomOAuthGrant.token_hash.in_(hashes), RoomOAuthGrant.expires_at < now))
+            return len(hashes)
+    except Exception as exc:
+        # Cleanup must never fail a sign-in; the next one retries it.
+        log.warning("room OAuth expired-grant cleanup failed: %s", type(exc).__name__)
+        return 0
+
+
+def _issuable(client_id: str, actor: str | None, resource: str | None) -> bool:
+    """Whether this client may still receive tokens for this actor and resource."""
+    realm = realm_of_resource(resource)
+    return (realm is not None and actor in actors_for(realm)
+            and bool(duet.client_for_realm(realm, client_id)))
 
 
 class RoomOAuthProvider(RoomOAuthConsentMixin):
@@ -134,12 +171,11 @@ class RoomOAuthProvider(RoomOAuthConsentMixin):
             "resource": RESOURCES[realm],
             "scopes": scopes}).model_dump(mode="json")
         async with get_session() as db:
-            await db.execute(delete(RoomOAuthGrant).where(
-                RoomOAuthGrant.expires_at < datetime.now(UTC)))
             db.add(RoomOAuthGrant(
                 token_hash=grant_hash(ticket), kind="pending", client_id=client.client_id,
                 data_json=json.dumps(data), expires_at=expiry_after(PENDING_SECONDS),
             ))
+        await purge_expired_grants()
         return f"{PUBLIC_ORIGIN}/room/oauth/consent?{urlencode({'ticket': ticket})}"
 
     async def load_authorization_code(self, client: OAuthClientInformationFull,
@@ -153,15 +189,26 @@ class RoomOAuthProvider(RoomOAuthConsentMixin):
 
     async def exchange_authorization_code(self, client: OAuthClientInformationFull,
                                           authorization_code: AuthorizationCode) -> OAuthToken:
+        # The SDK's TokenError is a frozen dataclass: raised inside `get_session()`,
+        # contextlib's re-raise assigns __traceback__ and turns a 400 into a 500. So the
+        # session only records the refusal; it is raised after the block has exited.
+        refusal: str | None = None
         async with get_session() as db:
             row = await db.get(RoomOAuthGrant, grant_hash(authorization_code.code),
                                with_for_update=True)
-            if not grant_alive(row) or row.kind != "code" or row.client_id != client.client_id:
-                raise TokenError("invalid_grant")
-            await db.delete(row)
-            await db.flush()
-            return await self._issue(db, client.client_id, row.actor, authorization_code.scopes,
-                                     authorization_code.resource, row.source_kind)
+            if (not grant_alive(row) or row.kind != "code" or row.client_id != client.client_id
+                    or not _issuable(client.client_id, row.actor, authorization_code.resource)):
+                refusal = "invalid_grant"
+            else:
+                await db.delete(row)
+                await db.flush()
+                token = await self._issue(db, client.client_id, row.actor,
+                                          authorization_code.scopes,
+                                          authorization_code.resource, row.source_kind)
+        if refusal:
+            raise TokenError(refusal)
+        await purge_expired_grants()
+        return token
 
     async def load_refresh_token(self, client: OAuthClientInformationFull,
                                  refresh_token: str) -> RefreshToken | None:
@@ -178,22 +225,32 @@ class RoomOAuthProvider(RoomOAuthConsentMixin):
     async def exchange_refresh_token(self, client: OAuthClientInformationFull,
                                      refresh_token: RefreshToken,
                                      scopes: list[str]) -> OAuthToken:
+        refusal: str | None = None  # raised after the session block, see the code exchange
         async with get_session() as db:
             row = await db.get(RoomOAuthGrant, grant_hash(refresh_token.token),
                                with_for_update=True)
             if not grant_alive(row) or row.kind != "refresh" or row.client_id != client.client_id:
-                raise TokenError("invalid_grant")
-            stored = json.loads(row.data_json)
-            original = stored["scopes"]
-            requested = scopes or original
-            if not set(requested).issubset(set(original)):
-                raise TokenError("invalid_scope")
-            # Revoke the old family, including an access token still in flight.
-            await db.execute(delete(RoomOAuthGrant).where(
-                RoomOAuthGrant.family_id == row.family_id))
-            await db.flush()
-            return await self._issue(db, client.client_id, row.actor, requested,
-                                     stored.get("resource", RESOURCE), row.source_kind)
+                refusal = "invalid_grant"
+            else:
+                stored = json.loads(row.data_json)
+                original = stored["scopes"]
+                requested = scopes or original
+                resource = stored.get("resource", RESOURCE)
+                if not set(requested).issubset(set(original)):
+                    refusal = "invalid_scope"
+                elif not _issuable(client.client_id, row.actor, resource):
+                    refusal = "invalid_grant"
+            if refusal is None:
+                # Revoke the old family, including an access token still in flight.
+                await db.execute(delete(RoomOAuthGrant).where(
+                    RoomOAuthGrant.family_id == row.family_id))
+                await db.flush()
+                token = await self._issue(db, client.client_id, row.actor, requested,
+                                          resource, row.source_kind)
+        if refusal:
+            raise TokenError(refusal)
+        await purge_expired_grants()
+        return token
 
     async def load_access_token(self, token: str) -> RoomAccessToken | None:
         """SDK lookup including revocation. Each resource enforces its own audience."""
@@ -249,12 +306,9 @@ class RoomOAuthProvider(RoomOAuthConsentMixin):
 
     async def _issue(self, db, client_id: str, actor: str, scopes: list[str],
                      resource: str | None, source_kind: str) -> OAuthToken:
+        # Callers check `_issuable` first and refuse outside the session block.
         realm = realm_of_resource(resource)
-        if (realm is None or actor not in actors_for(realm)
-                or not duet.client_for_realm(realm, client_id)):
-            raise TokenError("invalid_grant")
-        await db.execute(delete(RoomOAuthGrant).where(
-            RoomOAuthGrant.expires_at < datetime.now(UTC)))
+        # Expired rows are purged by the caller after commit (purge_expired_grants).
         access, refresh = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
         family = uuid.uuid4().hex
         for token, kind, ttl in ((access, "access", ACCESS_SECONDS),

@@ -79,7 +79,8 @@ async def test_owner_undoes_and_narrows_what_his_rule_wrote(served, chromium, sq
                              " VALUES (5, 'neko', 'Кофе', 1, 1, 'tx:1@a', 'statement')"))
         await s.execute(text("INSERT INTO fin_explanations (tx_id, status, explanation, explained_by, rule)"
                              " VALUES (7, 'explained', 'Кофе', 'owner_rule', 'owner_rule:5'),"
-                             " (8, 'explained', 'Кофе', 'owner_rule', 'owner_rule:5')"))
+                             " (8, 'explained', 'Кофе', 'owner_rule', 'owner_rule:5'),"
+                             " (4, 'explained', 'Проценты', 'code', 'bank:interest')"))
         await s.commit()
     page, errors = await browser.open_console(chromium, served, width, "#finance")
     try:
@@ -99,17 +100,71 @@ async def test_owner_undoes_and_narrows_what_his_rule_wrote(served, chromium, sq
         await entry.locator("summary").first.click()
         await browser.shot(page, f"fin-history-owner-rule-{width}")
         await entry.get_by_role("button", name="Отменить", exact=True).click()
-        assert await left(1) == [7]
+        assert await left(2) == [4, 7]
         # операция снова ждёт ответа владельца, у неё прежняя кнопка
         await history.locator('[data-key^="explain:feed:8/"]').first.wait_for(state="attached")
         entry = history.locator('.fin-entry[data-key="feed:7"]')
         await entry.locator("summary").first.click()
         await entry.get_by_role("button", name="Правило только для счёта ответа").click()
-        assert await left(0) == []  # запись была на другом счёте
+        assert await left(1) == [4]  # запись была на другом счёте
+        entry = history.locator('.fin-entry[data-key="feed:4"]')
+        assert "решил код" in await entry.inner_text()
+        await entry.locator("summary").first.click()
+        assert await entry.get_by_role("button", name="Отозвать правило").count() == 0
+        await entry.get_by_role("button", name="Отменить", exact=True).click()
+        assert await left(0) == []
         async with sqlite_db() as s:
             actions = [tuple(r) for r in (await s.execute(text("SELECT tx_id, action FROM fin_auto_journal ORDER BY id"))).all()]
-        assert actions == [(8, "undone"), (7, "revoked")]
+        assert actions == [(8, "undone"), (7, "revoked"), (4, "undone")]
         assert await browser.no_sideways_scroll(page)
         assert not errors
+    finally:
+        await page.close()
+
+
+@pytest.mark.asyncio
+async def test_owner_widens_and_revokes_the_rule(served, chromium, sqlite_db, monkeypatch):
+    monkeypatch.setenv("FINANCE_FEED", "on")
+    monkeypatch.setenv("FINANCE_EXPLAIN", "on")
+    monkeypatch.setattr(scope, "confirmed_refs", refs)
+    await seed(sqlite_db, ROWS)
+    async with sqlite_db() as s:
+        for statement in (*DDL, *M139):
+            if any(f" {name} " in statement for name in ("fin_explanations", "fin_explain_rules", "fin_auto_journal")):
+                await s.execute(text(statement))
+        await s.execute(text("INSERT INTO fin_explain_rules (id, pattern, explanation, exact, account_id, source_ref, op_type,"
+                             " narrowed) VALUES (5, 'neko', 'Кофе', 1, 1, 'tx:1@a', 'statement', 1)"))
+        await s.execute(text("INSERT INTO fin_explanations (tx_id, status, explanation, explained_by, rule)"
+                             " VALUES (8, 'explained', 'Кофе', 'owner_rule', 'owner_rule:5')"))
+        await s.commit()
+
+    async def rule(page, field, value):
+        for _ in range(100):
+            async with sqlite_db() as s:
+                if (await s.scalar(text(f"SELECT {field} FROM fin_explain_rules"))) == value:
+                    return
+            await page.wait_for_timeout(100)
+        raise AssertionError(field)
+
+    page, errors = await browser.open_console(chromium, served, 375, "#finance")
+    try:
+        entry = page.locator('.fin-entry[data-key="feed:8"]')
+        await rows(page, 6)
+        await entry.locator("summary").first.click()
+        await entry.get_by_role("button", name="Правило для всех своих счетов").click()
+        await rule(page, "narrowed", 0)
+        await entry.get_by_role("button", name="Правило только для счёта ответа").wait_for()
+        await browser.shot(page, "fin-rule-buttons-375")
+        assert "Отзыв снимет записей по правилу: 1" in await entry.inner_text()
+        buttons = await page.evaluate("""async () => {
+          const {autoPanel} = await import('./static/js/views/finance-feed.js');
+          const half = (id, pair) => ({id, auto_rule:{id:null, narrowed:true, pair}});
+          const count = txs => autoPanel({txs}, () => {}).querySelectorAll('button').length;
+          return [count([half(1, 'transfer:1:2'), half(2, 'transfer:1:2')]), count([half(1, null), half(2, null)])];
+        }""")
+        assert buttons == [1, 2]  # свёрнутый перевод отменяется одной кнопкой
+        await entry.get_by_role("button", name="Отозвать правило").click()
+        await rule(page, "archived", 1)
+        assert await browser.no_sideways_scroll(page) and not errors
     finally:
         await page.close()
