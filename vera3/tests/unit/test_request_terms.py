@@ -25,6 +25,7 @@ from vera_shared.office.pm_consent import owner_decides, question_needs_owner
 from vera_shared.office.request_terms import OWNER_WAITS, from_owner, terms
 from vera_shared.projects.rules import OWNER_TG_ID
 from vera_shared.room import questions, tasks
+from vera_shared.room.qa_independence import guarded
 from vera_shared.timeutil import utc_naive_now
 
 ROOM, CARD = "main", "vera-inbox-1"
@@ -229,3 +230,13 @@ def test_the_terms_do_not_turn_every_question_into_one_for_the_owner(owner):
     assert not question_needs_owner("Какой формат файла выбрать?", "Список", step)
     assert not owner_decides("Какой вариант выбрать?", "Список", step)
     assert owner_decides("Какой вариант выбрать?", "Список", step + " Оплатить счёт.")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("owner", [True, False])
+@pytest.mark.parametrize(("work", "money"), [("Собрать список", False), ("Оплатить счёт", True)])
+async def test_the_terms_do_not_make_a_card_about_money(sqlite_db, owner, work, money):
+    await tasks.open_task(room=ROOM, task_id=CARD, agent="office_dashboard", title="Просьба", project="Vera", paths=None,
+                          next_action=f"{work}. {terms(owner=owner)}")
+    async with get_session() as db:
+        assert await guarded(db, await db.get(RoomTaskRow, (ROOM, CARD))) is money
