@@ -468,6 +468,7 @@ async def test_linked_record_of_someone_else_does_not_hide_own_payment(sqlite_db
     fact, rows = await linked_records(sqlite_db, monkeypatch, fields)
     assert fact == {"VND": 9000}
     assert [r["origin"] for r in rows if r["state"] == "fact"] == ["statement"] and len(rows) == 2
+    assert all(r["conflict"] for r in rows)
 
 
 @pytest.mark.parametrize("fields", [{"kind": "income"}, {"kind": "expense"}, {"kind": "receivable", "settled": "2026-12-10"}])
