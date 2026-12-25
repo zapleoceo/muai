@@ -1,6 +1,7 @@
 """Проекции Веры и связи с карточкой без копирования входящего текста в Офис."""
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timedelta
 
 from sqlalchemy import String, and_, cast, func, or_, select
@@ -18,6 +19,7 @@ from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.db.models_voice import VoiceCommandRow as Voice
 from vera_shared.events.visibility import HIDDEN_STATUS
 from vera_shared.office.intake_common import office_room
+from vera_shared.redact_cut import mask_then_cut
 from vera_shared.redact_view import redact_view
 from vera_shared.telegram_accounts import telegram_account
 from vera_shared.telegram_peer import marked_chat_id, stored_chat_ids
@@ -35,6 +37,18 @@ from dashboard.console.inbox.store import (
 from dashboard.console.project_filter import DisplayScope
 
 RECEIPT = "inbox_receipt"
+
+
+#: Сколько знаков текста берут списки событий и соседи.
+LIST_CHARS, NEIGHBOUR_CHARS = 4000, 600
+
+
+def _clip(rows: list[Row], limit: int) -> list[Row]:
+    """Длинный текст режется после маски (эти строки уходят и модели); короткий не трогается."""
+    for row in rows:
+        if len(row["content"] or "") > limit:
+            row["content"] = mask_then_cut(row["content"], limit)
+    return rows
 
 
 async def pending_ci(ident: int, body: Row) -> None:
@@ -66,7 +80,7 @@ async def events(*, since: datetime | None = None, before: tuple[datetime, int] 
         cols.extend([E.content_text.label("content"), E.transcript_text, E.source_event_id,
                      E.content_extra.label("extra")])
     else:
-        cols.append(func.substr(E.content_text, 1, 4000).label("content"))
+        cols.append(E.content_text.label("content"))
     stmt = select(*cols).select_from(E).outerjoin(receipt.target, receipt.on).where(E.triage_status != HIDDEN_STATUS, E.source.in_(sources))
     if missing_job_since is not None:
         # The writer still owns KV even when the dashboard reads the mirror.
@@ -129,7 +143,8 @@ async def events(*, since: datetime | None = None, before: tuple[datetime, int] 
     async with get_session() as s:
         ordering = (E.occurred_at.asc(), E.id.asc()) if oldest else (E.occurred_at.desc(), E.id.desc())
         result = await s.execute(stmt.order_by(*ordering).limit(limit))
-        return [dict(r) for r in result.mappings()]
+        rows = [dict(r) for r in result.mappings()]
+    return rows if detail and ident is not None else await asyncio.to_thread(_clip, rows, LIST_CHARS)
 
 
 async def first_origin(ids: list[int]) -> tuple[str, datetime] | None:
@@ -237,14 +252,15 @@ async def neighbours(rows: list[Row], days: int = 7) -> list[Row]:
     start = min(r["at"] for r in rows) - timedelta(days=days)
     receipt = receipt_join()
     stmt = (select(E.id, E.source, E.account, E.occurred_at.label("at"), E.project, E.metadata_.label("meta"),
-                   E.triage_metadata.label("triage"), func.substr(E.content_text, 1, 600).label("content"),
+                   E.triage_metadata.label("triage"), E.content_text.label("content"),
                    receipt.body.label("receipt"))
             .select_from(E).outerjoin(receipt.target, receipt.on)
             .where(E.triage_status != HIDDEN_STATUS, E.occurred_at >= start,
                    E.id.not_in([r["id"] for r in rows]), or_(*terms))
             .order_by(E.occurred_at.desc()).limit(1000))
     async with get_session() as s:
-        return [dict(r) for r in (await s.execute(stmt)).mappings()]
+        rows = [dict(r) for r in (await s.execute(stmt)).mappings()]
+    return await asyncio.to_thread(_clip, rows, NEIGHBOUR_CHARS)
 
 
 async def obligation_refs(ids: list[int]) -> dict[int, set[str]]:

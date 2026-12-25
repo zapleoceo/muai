@@ -8,7 +8,7 @@ from decimal import Decimal
 
 from vera_shared.ingest.envelope import message_body
 from vera_shared.money.amounts import MONEY, parse_money
-from vera_shared.redact_cut import mask_window
+from vera_shared.redact_cut import MaskedWindows
 
 from brain_search.context.models import Candidate, Match, TransactionQuery
 from brain_search.context.tx_repo import GROUP_SEP, Row, integer_pattern
@@ -58,7 +58,7 @@ def counterparty_tokens(raw: str | None) -> list[str]:
 
 
 def _excerpt(body: str, hit: Hit) -> str:
-    return " ".join(mask_window(body, hit.start, hit.end, EXCERPT_RADIUS).split())
+    return MaskedWindows(body).around(hit.start, hit.end, EXCERPT_RADIUS)
 
 
 def _date_score(at: datetime, occurred: datetime, window_days: int) -> float:

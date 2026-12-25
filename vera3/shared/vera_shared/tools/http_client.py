@@ -11,6 +11,7 @@ from typing import Any
 
 import httpx
 
+from vera_shared.redact_cut import mask_then_cut
 from vera_shared.tools.base import Tool, ToolSpec
 
 INTERNAL_SECRET = os.environ.get("INTERNAL_SECRET", "")
@@ -33,5 +34,5 @@ class HTTPTool(Tool):
                 headers={"X-Internal-Secret": INTERNAL_SECRET},
             )
         if r.status_code >= 400:
-            return {"error": f"HTTP {r.status_code}", "body": r.text[:500]}
+            return {"error": f"HTTP {r.status_code}", "body": mask_then_cut(r.text, 500)}
         return r.json()

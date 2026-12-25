@@ -13,7 +13,7 @@ from decimal import Decimal
 
 from vera_shared.ingest.envelope import message_body
 from vera_shared.money.amounts import MONEY, parse_money
-from vera_shared.redact_cut import mask_window
+from vera_shared.redact_cut import MaskedWindows
 
 #: Потолок на событие: в выписке на сто строк нужны суммы, а не вся таблица.
 MAX_FACTS = 50
@@ -56,6 +56,7 @@ def extract_facts(content_text: str | None) -> list[Fact]:
     marks = _marks(body)
     seen: set[tuple[Decimal, str, str]] = set()
     facts: list[Fact] = []
+    windows: MaskedWindows | None = None
     for m in MONEY.finditer(body):
         parsed = parse_money(m)
         if parsed is None:
@@ -66,9 +67,9 @@ def extract_facts(content_text: str | None) -> list[Fact]:
         if key in seen:
             continue
         seen.add(key)
-        excerpt = mask_window(body, m.start(), m.end(), EXCERPT_RADIUS)
+        windows = windows or MaskedWindows(body)  # маска один раз на событие
         facts.append(Fact(amount.quantize(Decimal("0.01")), currency[:8], origin,
-                          " ".join(excerpt.split())))
+                          windows.around(m.start(), m.end(), EXCERPT_RADIUS)))
         if len(facts) >= MAX_FACTS:
             break
     return facts

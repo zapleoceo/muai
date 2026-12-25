@@ -19,7 +19,8 @@ from sqlalchemy.exc import DBAPIError
 from vera_shared.db import vectors
 from vera_shared.db.engine import get_session
 from vera_shared.db.vectors import as_pg_vector
-from vera_shared.redact_view import MASK, redact_view
+from vera_shared.redact_cut import masked_position
+from vera_shared.redact_view import redact_view
 
 from brain_search.accounts import fetch_matching_accounts
 from brain_search.ann import merge_candidates, vec_sim_column
@@ -249,19 +250,6 @@ _TRANSCRIPTS = text(
 ).bindparams(bindparam("ids", expanding=True))
 
 
-def _masked_position(raw: str, masked: str, at: int) -> int:
-    """Где в замаскированном тексте место raw[at]; закрытое маской — сама маска."""
-    end = shift = 0
-    for i, piece in enumerate(masked.split(MASK)):
-        start = raw.find(piece, end) if i else 0
-        if at < start:
-            return max(shift - len(MASK), 0)
-        if at < start + len(piece):
-            return shift + at - start
-        end, shift = start + len(piece), shift + len(piece) + len(MASK)
-    return max(len(masked) - 1, 0)
-
-
 def _transcript_excerpt(row: Any, phrase: str) -> str:
     """Сначала маска всей расшифровки, потом выбор места: вырезать можно где угодно."""
     raw = row.transcript_text or ""
@@ -270,7 +258,7 @@ def _transcript_excerpt(row: Any, phrase: str) -> str:
     if at < 0:  # совпала словоформа
         marks = (m.find(START_SEL) for m in (row.russian, row.indonesian) if m)
         at = next((found for found in marks if found >= 0), 0)
-    start = max(_masked_position(raw, masked, at) - TRANSCRIPT_AROUND, 0)
+    start = max(masked_position(raw, masked, at) - TRANSCRIPT_AROUND, 0)
     return "Transcript: " + masked[start:start + len(phrase) + 2 * TRANSCRIPT_AROUND]
 
 

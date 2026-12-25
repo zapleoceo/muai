@@ -65,4 +65,4 @@ class BrokerJobCancelled(BrokerCallFailed):
 def _short(body: str, limit: int = 200) -> str:
     """Тело ошибки для сообщения: одна строка. HTML-страница Cloudflare
     иначе растекалась многострочником по логам и triage_error. Маска до обрезки."""
-    return mask_then_cut(body, lambda text: " ".join(text.split())[:limit])
+    return mask_then_cut(" ".join(body.split()), limit)

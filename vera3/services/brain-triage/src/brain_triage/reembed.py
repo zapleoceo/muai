@@ -24,6 +24,7 @@ import logging
 from sqlalchemy import text
 from vera_shared.db.engine import get_session
 from vera_shared.llm.circuit import llm_cooldown_remaining_s
+from vera_shared.redact_cut import mask_then_cut
 from vera_shared.text_chunks import llm_excerpt
 from vera_shared.text_quality import is_contentless
 
@@ -105,7 +106,7 @@ async def reembed_once(cursor: int | None = None) -> tuple[int | None, int]:
     picked = head_picked + tail_picked
     if not picked:
         return next_cursor, 0
-    vectors = await _embed_batch([llm_excerpt(body) for _, _, body in picked])
+    vectors = await _embed_batch([mask_then_cut(body, llm_excerpt) for _, _, body in picked])
     pairs = [(eid, vec) for (eid, _, _), vec in zip(picked, vectors, strict=True)
              if vec is not None]
     if not pairs:
