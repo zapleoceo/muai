@@ -9,7 +9,14 @@ from test_session_runs import USED, receipts
 from test_short_tools import CARD, office  # noqa: F401
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
-from vera_shared.room import session_runs, task_change, task_lifecycle, task_progress, task_wait, tasks
+from vera_shared.room import (
+    session_runs,
+    task_change,
+    task_lifecycle,
+    task_progress,
+    task_wait,
+    tasks,
+)
 from vera_shared.room.ci_wait import CiCheck
 from vera_shared.room.task_errors import StaleLease, TaskBusy
 from vera_shared.room.transitions import HOLDER
