@@ -15,6 +15,7 @@ from decimal import Decimal
 from typing import Any
 
 from vera_shared.finance.explain_rules import identifies
+from vera_shared.finance.recipient_name import numbered, seller_name
 from vera_shared.inbox.policy import Policy, load_policy
 from vera_shared.timeutil import utc_naive_now
 
@@ -273,7 +274,7 @@ async def _ask_rest(tx: dict[str, Any], similar: dict[str, Any]) -> None:
     """Прежний отказ касался других операций: о новых задаётся свой вопрос, без модели."""
     if tx["id"] in similar["tx_ids"]:
         name = tx["counterparty_raw"]
-        question = (f"Новые операции получателя «{name}», о них ещё не спрашивали. Что это за платежи?" if identifies(name)
+        question = (f"Новые операции получателя «{seller_name(name)}», о них ещё не спрашивали. Что это за платежи?" if identifies(name)
                     else f"Операции, где вместо имени получателя указано «{name}». Что это за платежи? Ответ нужен на каждую.")
         await suggestions.ask_owner(tx["id"], {
             "question": question, "source": "group_rest", "similar": plain(similar)})
@@ -282,7 +283,7 @@ async def _ask_rest(tx: dict[str, Any], similar: dict[str, Any]) -> None:
 async def _join_group(tx: dict[str, Any], similar: dict[str, Any], refused: bool) -> None:
     """Группу уже разбирали. Получатель не назван: разбор одной операции других не объясняет, о них спрашивают всегда."""
     if identifies(tx["counterparty_raw"]):
-        asked = await suggestions.widen_group(similar) or not refused
+        asked = await suggestions.widen_group(similar) or not (refused or numbered(tx["counterparty_raw"]))
     else:
         asked = await suggestions.widen_group(similar, ("question",))
     if not asked:

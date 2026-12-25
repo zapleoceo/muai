@@ -1,6 +1,8 @@
 """Открытые вопросы и предложения Финансиста вместе с операциями, о которых они. Только чтение."""
 from __future__ import annotations
 
+from datetime import datetime
+from decimal import Decimal
 from typing import Any
 
 from vera_shared.finance import feed
@@ -9,6 +11,9 @@ from dashboard.console.finance import scope
 from dashboard.console.financier import suggestions
 from dashboard.console.financier.deps import Unavailable
 from dashboard.console.financier.journal import named_in
+from dashboard.console.financier.question_text import Operation, question
+from dashboard.console.financier.text_groups import PREFIX
+from dashboard.console.studio_team import state as st
 
 LIMIT = 200
 ANSWERED = ("question", "explanation")  # на них отвечают объяснением операции, на остальные только отказом
@@ -16,8 +21,16 @@ PARTLY_HIDDEN = "Предложение касается и операций в�
 Row = dict[str, Any]
 
 
-def _text(row: Row) -> str:
+def _asked(tx: Row) -> Operation:
+    return Operation(tx["counterparty"], tx["description"], Decimal(tx["amount"]), tx["currency"],
+                     datetime.fromisoformat(tx["at"]).astimezone(st.TZ).date())
+
+
+def _text(row: Row, operations: list[Row]) -> str:
+    """Вопрос собран из операций, которые ещё ждут ответа. Вопросы по тексту банка уже собрал `text_groups`."""
     payload = row["payload"]
+    if row["kind"] == "question" and not row["key"].startswith(PREFIX) and (waiting := [tx for tx in operations if tx["open"]]):
+        return question(map(_asked, waiting))
     return str(payload.get("question") or payload.get("explanation") or payload.get("excerpt") or "")
 
 
@@ -29,7 +42,7 @@ def _view(row: Row, known: dict[int, Row]) -> Row:
                   for ident, tx in known.items() if ident in named]
     hidden = len(named) - len(operations)
     # Текст писался обо всей группе: при скрытых операциях он выдал бы их суммы и получателей
-    return {"id": row["id"], "kind": row["kind"], "text": PARTLY_HIDDEN if hidden else _text(row),
+    return {"id": row["id"], "kind": row["kind"], "text": PARTLY_HIDDEN if hidden else _text(row, operations),
             "note": None if hidden else row["payload"].get("note"), "operations": operations, "hidden": hidden,
             "seen": None if hidden else suggestions.content_mark(row)}
 

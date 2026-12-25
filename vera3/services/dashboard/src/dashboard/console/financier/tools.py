@@ -123,6 +123,9 @@ async def _plan_open(c: Ctx, a: dict[str, Any]) -> Any:
 
 async def _propose(c: Ctx, kind: str, key: str, payload: dict[str, Any], **fields: Any) -> Any:
     write = {"kind": kind, "key": key, "payload": payload, **fields}
+    rival = {"question": "explanation", "explanation": "question"}.get(kind)
+    if any(w["kind"] == rival for w in c.writes or ()) or await suggestions.spoken_for(kind, fields.get("tx_id")):
+        return False
     if c.writes is None:
         return await (suggestions.ask_owner(fields["tx_id"], payload) if kind == "question" else suggestions.suggest(**write))
     free = await suggestions.available(**write)
@@ -195,7 +198,7 @@ TOOLS: tuple[Tool, ...] = (
          lambda c, a: forecast_compute(c.refs, c.today, int(a.get("days") or 30))),
     Tool("suggest.plan_paid", "предложить владельцу: текущая операция закрывает платёж плана",
          {"item_id": "число", **_WHY}, _suggest_plan),
-    Tool("suggest.explanation", "предложить объяснение текущей операции", {"explanation": "строка",
+    Tool("suggest.explanation", "предложить объяснение текущей операции", {"explanation": "короткая фраза без номеров операций",
                                                                            "confidence": "0..1"},
          _suggest_explanation),
     Tool("suggest.obligation", "предложить новое обязательство",

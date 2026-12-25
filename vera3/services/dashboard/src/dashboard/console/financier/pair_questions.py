@@ -16,7 +16,13 @@ from sqlalchemy import select, update
 from vera_shared.finance import repo
 
 from dashboard.console.financier import backlog_queue, suggestions
-from dashboard.console.financier.journal import columns, in_pairs, named_in, naming
+from dashboard.console.financier.journal import (
+    columns,
+    in_pairs,
+    named_in,
+    naming,
+    offered,
+)
 from dashboard.console.financier.tables import CLOSED, REVISION, suggestions_table
 from dashboard.console.financier.text_groups import PREFIX
 from dashboard.console.studio_team import state as st
@@ -38,13 +44,30 @@ async def _opened() -> list[Row]:
     return await _questions(t.status == "open", ~t.key.startswith(PREFIX))
 
 
-async def _operations(refs: set[str], ids: Iterable[int]) -> dict[int, Row]:
+async def operations(refs: set[str], ids: Iterable[int]) -> dict[int, Row]:
     wanted = sorted(ids)
     found = [tx for named in (True, False) for tx in await backlog_queue.operations(refs, named=named, only=wanted)]
     return {tx["id"]: tx for tx in sorted(found, key=lambda tx: tx["id"])}
 
 
-async def _ask(s: Any, payload: Row, tx_ids: list[int], now: datetime) -> str | None:
+async def whole(refs: set[str], row: Row) -> dict[int, Row] | None:
+    """Все операции строки. None: часть сейчас не видна, например счёт на время выпал из личного контура.
+
+    Такую строку проход не меняет: скрытая операция не вошла бы в новую ревизию и потерялась."""
+    named = named_in(row)
+    found = await operations(refs, named)
+    return found if found.keys() == named else None
+
+
+async def askable(s: Any, tx_ids: Iterable[int], closing: Iterable[int] = ()) -> bool:
+    """Останется ли для вопроса ключ, когда строки `closing` закроются. Иначе `ask` вернёт None."""
+    t = suggestions_table.c
+    wanted = {str(ident) for ident in tx_ids}
+    taken = await s.scalars(select(t.key).where(t.kind == "question", t.key.in_(wanted), t.id.not_in(list(closing))))
+    return bool(wanted.difference(taken))
+
+
+async def ask(s: Any, payload: Row, tx_ids: list[int], now: datetime) -> str | None:
     """Новая ревизия вопроса. None: о каждой из операций уже есть свой вопрос."""
     t = suggestions_table.c
     taken = set(await s.scalars(select(t.key).where(t.kind == "question", t.key.in_([str(i) for i in tx_ids]))))
@@ -57,7 +80,7 @@ async def _ask(s: Any, payload: Row, tx_ids: list[int], now: datetime) -> str | 
     return str(first)
 
 
-async def _revise(row: Row, found: dict[int, Row], moved: set[int], now: datetime, reason: str = "transfer") -> None:
+async def revise(row: Row, found: dict[int, Row], moved: set[int], now: datetime, reason: str = "transfer") -> None:
     """Закрыть строку и, если остались операции `found`, спросить о них. Решение владельца не меняется."""
     t = suggestions_table.c
     async with st._use() as s:
@@ -69,7 +92,7 @@ async def _revise(row: Row, found: dict[int, Row], moved: set[int], now: datetim
             return
         if found:
             similar = backlog_queue.summary(list(found.values()))
-            closed["next"] = await _ask(s, {**row["payload"], "similar": similar}, list(found), now)
+            closed["next"] = await ask(s, {**row["payload"], "similar": similar}, list(found), now)
             await s.execute(update(suggestions_table).where(t.id == row["id"]).values(
                 payload={**row["payload"], "closed": closed}))
 
@@ -78,7 +101,7 @@ async def close_single(tx_ids: list[int], now: datetime) -> None:
     """Вопросы о самих операциях закрываются сразу, общие сверяет проход очереди."""
     for row in await _questions(suggestions_table.c.status == "open", suggestions_table.c.tx_id.in_(tx_ids)):
         if "similar" not in row["payload"]:
-            await _revise(row, {}, named_in(row), now)
+            await revise(row, {}, named_in(row), now)
 
 
 async def close_covered(tx_id: int, now: datetime) -> None:
@@ -97,7 +120,7 @@ async def close_covered(tx_id: int, now: datetime) -> None:
                 and not await repo.owner_answered(s, [tx_id], "id")):
             for row in rows:
                 if row["kind"] == "question" and row["tx_id"] == tx_id and "similar" not in row["payload"]:
-                    await _revise(row, {}, named_in(row), now)
+                    await revise(row, {}, named_in(row), now)
 
 
 async def _release(refs: set[str], now: datetime) -> None:
@@ -105,16 +128,16 @@ async def _release(refs: set[str], now: datetime) -> None:
     opened = await _opened()
     ids = sorted({ident for row in opened for ident in named_in(row)})
     held = await in_pairs(ids)
-    alone = {ident for ident, tx in (await _operations(refs, ids)).items()
+    alone = {ident for ident, tx in (await operations(refs, ids)).items()
              if backlog_queue.settled_alone(tx)}
     for row in opened:
         moved = named_in(row) & (held | alone if "similar" in row["payload"] else held)
         if not moved:
             continue
-        left = named_in(row) - moved
-        found = await _operations(refs, left)
-        if found or not left:
-            await _revise(row, found, moved, now, "transfer" if moved & held else "settled")
+        found = await whole(refs, row)
+        if found is not None:
+            left = {ident: tx for ident, tx in found.items() if ident not in moved}
+            await revise(row, left, moved, now, "transfer" if moved & held else "settled")
 
 
 async def _covered(ids: list[int]) -> set[int]:
@@ -126,14 +149,14 @@ async def _covered(ids: list[int]) -> set[int]:
 async def _give_back(refs: set[str], row: Row, back: dict[int, Row], now: datetime) -> None:
     """Операции возвращаются в открытый вопрос, где остались их соседи, иначе вопрос задаётся снова."""
     home = next((one for one in await _opened() if "similar" in one["payload"] and named_in(one) & named_in(row)), None)
-    if home:
-        await _revise(home, await _operations(refs, named_in(home) | back.keys()), set(), now, "revision")
+    if home and (found := await whole(refs, home)) is not None:
+        await revise(home, dict(sorted((found | back).items())), set(), now, "revision")
         return
     payload = {k: v for k, v in row["payload"].items() if k != "closed"}
     if "similar" in payload:
         payload["similar"] = backlog_queue.summary(list(back.values()))
     async with st._use() as s:
-        await _ask(s, payload, list(back), now)
+        await ask(s, payload, list(back), now)
 
 
 async def _return(refs: set[str], version: str, now: datetime, paired: Iterable[int]) -> None:
@@ -142,16 +165,16 @@ async def _return(refs: set[str], version: str, now: datetime, paired: Iterable[
     ids = sorted({ident for row in closed for ident in row["payload"]["closed"]["moved"]})
     if not ids:
         return
-    operations = await _operations(refs, ids)
+    found = await operations(refs, ids)
     due = set(await backlog_queue.due(refs, version, now, fresh=now.replace(tzinfo=UTC), limit=len(ids),
                                       paired=paired, only=ids))
-    ready = {ident for ident, tx in operations.items() if tx["outcome"] == "done" and ident not in due}
-    waits = await in_pairs(ids, "open")
+    ready = {ident for ident, tx in found.items() if tx["outcome"] == "done" and ident not in due}
+    waits = await in_pairs(ids, "open") | await offered(ids)
     for row in closed:
         moved = set(row["payload"]["closed"]["moved"])
-        covered = await _covered(sorted(moved))
-        back = {ident: operations[ident] for ident in sorted((moved & ready) - waits - covered)
-                if not operations[ident]["known"]}
+        covered = await _covered(sorted(moved)) - waits  # пара или объяснение ещё открыты: решит владелец
+        back = {ident: found[ident] for ident in sorted((moved & ready) - waits - covered)
+                if not found[ident]["known"]}
         left = sorted(moved - covered - (ready - waits))
         if back:
             await _give_back(refs, row, back, now)

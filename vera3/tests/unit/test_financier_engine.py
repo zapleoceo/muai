@@ -106,8 +106,9 @@ async def broker(sqlite_db, monkeypatch):
 
 
 async def _one_operation(db, monkeypatch):
-    await _sim(db, monkeypatch)
+    f7 = await _sim(db, monkeypatch)
     await sql(db, "DELETE FROM fin_transactions WHERE id<>1")
+    return f7
 
 
 async def _tick(times=1, *, intake=False):
@@ -126,7 +127,8 @@ async def _written(db):
 
 
 async def test_a_question_is_written_once_with_the_end_of_the_review(sqlite_db, monkeypatch, broker):
-    await _one_operation(sqlite_db, monkeypatch)
+    f7 = await _one_operation(sqlite_db, monkeypatch)
+    f7.feed.clear()  # объяснение по плану и вопрос рядом не стоят
     broker.replies = [QUESTION, DONE]
     await _tick(2, intake=True)
     assert len(broker.posts) == 1 and ("question", 1) not in await _written(sqlite_db)

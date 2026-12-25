@@ -31,6 +31,28 @@ def recipient(name: str | None) -> str:
     return charge[1] if charge else said
 
 
+# Эти продавцы ставят после звёздочки номер заказа. Чужих магазинов они там не пишут, в отличие от PAYPAL и XDT.
+_ORDER = re.compile(r"(grab|airbnb|ebay o) ?\* ?(?=[a-z-]*\d)[a-z\d-]{8,}")
+
+
+def numbered(name: str | None) -> bool:
+    """Продавец назван вместе с номером заказа: операции с ним похожи, но ответ об одной других не объясняет."""
+    return _ORDER.fullmatch(recipient(name)) is not None
+
+
+def seller(name: str | None) -> str:
+    """Продавец для группы вопросов: `recipient` без номера заказа. Правила владельца сравнивают `recipient`."""
+    said = recipient(name)
+    order = _ORDER.fullmatch(said)
+    return order[1] if order else said
+
+
+def seller_name(name: str) -> str:
+    """Продавец для показа, без номера заказа или списания."""
+    said = " ".join(name.split())
+    return said if seller(said) == said.casefold() else said.partition("*")[0].strip()
+
+
 def _fold(said: str) -> str:
     """Без надстрочных знаков: «платёж» и «платеж», «thẻ» и «the» пишут по-разному."""
     plain = unicodedata.normalize("NFKD", said).casefold().replace("đ", "d")

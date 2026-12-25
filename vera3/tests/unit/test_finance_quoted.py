@@ -172,6 +172,15 @@ async def test_same_quotes_need_the_same_header(sqlite_db, change, both, rows):
         assert len(_tree(await _items(c))) == rows and len(await _reach(c)) == 2
 
 
+@pytest.mark.parametrize("letters", [1, 2])
+async def test_equal_quotes_of_one_letter_are_two_payments(sqlite_db, letters):
+    paid = "Look\n" + SAME.split("\n")[1] + "\n> I paid 30 USD\nThat was lunch, and this is dinner:\n> I paid 30 USD"
+    await seed_receipts([_mail(paid, 8 + n) for n in range(letters)])
+    async with client(console_app()) as c:
+        assert [len(copies) for copies in _tree(await _items(c)).values()] == [letters - 1] * 2
+        assert len(await _reach(c)) == 2 * letters
+
+
 async def test_another_sum_in_the_quote_is_another_payment(sqlite_db):
     await seed_receipts([_mail(QUOTE), _mail(f"Ok\n{HEADER}\n> I paid 31 USD\n> The price is 32 USD", 9)])
     async with client(console_app()) as c:

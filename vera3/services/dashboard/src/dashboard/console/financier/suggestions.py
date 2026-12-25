@@ -19,6 +19,7 @@ from vera_shared.db.engine import get_session
 from vera_shared.timeutil import utc_naive_now
 
 from dashboard.console.financier.deps import Unavailable, has_table
+from dashboard.console.financier.journal import naming
 from dashboard.console.financier.tables import (
     refused_by_owner,
     seen_table,
@@ -70,8 +71,21 @@ async def available(kind: str, key: str, *, tx_id: int | None = None, target_id:
         return (await s.execute(select(t.id).where(taken).limit(1))).first() is None
 
 
+async def spoken_for(kind: str, tx_id: int | None) -> bool:
+    """Об операции уже открыто объяснение, а предлагается вопрос, или наоборот, либо она уже в общем вопросе.
+
+    Предложение по тексту банка (`bank:`) не считается: его и вопрос рядом сверяет `bank_offers`, снять могут и его."""
+    if kind not in ("question", "explanation") or tx_id is None:
+        return False
+    return any(row["kind"] != kind or row["key"] != str(tx_id) and "similar" in row["payload"]
+               for row in await naming([tx_id]) if row["status"] == "open" and row["kind"] in ("question", "explanation")
+               and not row["key"].startswith("bank:"))
+
+
 async def apply(write: dict[str, Any]) -> None:
     """Сохранить предложение, которое модель выбрала во время разбора."""
+    if await spoken_for(write["kind"], write.get("tx_id")):
+        return
     if write["kind"] == "question":
         await ask_owner(write["tx_id"], write["payload"])
     else:
