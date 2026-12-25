@@ -190,7 +190,11 @@ async def _office(now: datetime, count: Counter, last: dict, scope: DisplayScope
                   include_archive: bool, link_messages: bool, cards: bool = True) -> tuple[list, dict]:
     tabs = await load_tabs(now, archive_filter=scope.predicate(RoomTaskRow.project))
     stages = await item_stages([*tabs["me"], *tabs["work"]], now)
-    decisions = await repo.direct_decisions()
+    created = [raw.row.created_at for tab in ("me", "work", "done") for raw in tabs[tab]]
+    # Уточнения старше самой старой карточки ленты ни к одной строке не относятся. Сутки запаса:
+    # created_at ставит сервер базы, body.at — процесс бота (UTC).
+    since = min(created) - timedelta(days=1) if created and all(created) else None
+    decisions = await repo.direct_decisions(since=since)
     rows, lookup, problems, free = [], {}, {}, {}
     rules = load_rules()
     room = office_room()
@@ -251,7 +255,7 @@ async def _undecided(scope: DisplayScope, chats: set[str], asked: set[int]) -> l
     if not ids:
         return []
     found = []
-    for row in await repo.events(ids=sorted(ids), sources=CHANNELS + SYSTEM, scope=scope):
+    for row in await repo.events(ids=sorted(ids), sources=CHANNELS + SYSTEM, scope=scope, text=False):
         if (not visible(row) or work(row, chats) or (row["receipt"] or {}).get("task_id")
                 or not scope.matches(_display_project(row, ""))):
             continue
@@ -373,6 +377,14 @@ async def inbox(source: str, decision: str, q: str, before: str, owner: str = ""
                 oldest: bool = False, project: str = "", tg: str | None = None, area: str = "",
                 cards: bool = True) -> Row:
     """`cards=False` убирает карточки Офиса из ленты и её счётчиков: их место на доске «Задачи»."""
+    with repo.shared_refs():
+        return await _feed(source, decision, q, before, owner, wa, reaction, waiting, oldest=oldest,
+                           project=project, tg=tg, area=area, cards=cards)
+
+
+async def _feed(source: str, decision: str, q: str, before: str, owner: str,
+                wa: str | None, reaction: str, waiting: bool, *,
+                oldest: bool, project: str, tg: str | None, area: str, cards: bool) -> Row:
     scope = await display_scope(area, project)
     now = utc_naive_now()
     chats = await repo.work_chats()
@@ -383,7 +395,7 @@ async def inbox(source: str, decision: str, q: str, before: str, owner: str = ""
     include_archive = cards and source in ("", "office") and decision in ("", "action") and not (reaction or waiting)
     # Independent reads, each with its own short-lived session. Never share a session between tasks.
     daily, (office, lookup) = await asyncio.gather(
-        repo.events(since=now - timedelta(days=1), sources=CHANNELS + SYSTEM),
+        repo.events(since=now - timedelta(days=1), sources=CHANNELS + SYSTEM, text=False),
         _office(now, counts, last, scope, include_archive=include_archive,
                 link_messages=decision not in (*TASK_FILTERS, UNDECIDED), cards=cards),
     )
@@ -398,7 +410,7 @@ async def inbox(source: str, decision: str, q: str, before: str, owner: str = ""
             last.setdefault(name, row["at"])
             counts[name] += 1
             counts[label] += 1
-    del daily  # Release message bodies before loading and enriching the page.
+    del daily
     owners = Counter(m["task"]["holder"] or m["task"]["responsible"] or ""
                      for m in office if m["task"]["group"] and decision in ("open", m["task"]["group"]))
     projects.update(row["project"] or "-" for row in office if row["task"]["group"])
