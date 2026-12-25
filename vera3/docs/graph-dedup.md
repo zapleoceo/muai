@@ -123,9 +123,9 @@ the triage transaction commits.
 ### Validation before write — `vera_shared.graph.rel_validate` (2026-09-13)
 
 Until 2026-09-03 structured calls were served mostly by mistral-small, and
-it wrote a lot of junk that breaks on endpoint types: «Olga Kryachko /
-Sintegrum works_at Olga Kryachko», «Ольга Крячко (JIRA) reports_to Vadim
-Kudryavtsev», «Link works_at OpenRouter, Inc», «OpenRouter Team works_at
+it wrote a lot of junk that breaks on endpoint types: «Olga Smyachko /
+Sintegrum works_at Olga Smyachko», «Ольга Смячко (JIRA) reports_to Vadim
+Rumyantsev», «Link works_at OpenRouter, Inc», «OpenRouter Team works_at
 OpenRouter». Entity types that actually exist in `entities` (prod
 2026-09-13): person 11519, organization 218, supergroup 56, bot 50, group
 44, channel 27 — there is no «place» type.

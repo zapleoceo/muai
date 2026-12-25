@@ -76,7 +76,7 @@ async def world(sqlite_db):
 async def test_initials_and_patronymic_forms_are_found_in_addressing():
     assert initials("Виктор", "Павлович") == "ВП"
     forms = patronymic_forms(["Виктор Павлович, добрый день", "Виктору Павловичу — на подпись",
-                              "Дмитрий Александрович не он"], "Виктор Корчагин")
+                              "Дмитрий Антонович не он"], "Виктор Корчагин")
     assert forms == {("Виктор", "Павлович"): 1}
 
 

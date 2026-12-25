@@ -117,12 +117,12 @@ async def test_find_alias_collisions_real_db(db):
 @pytest.mark.asyncio
 async def test_get_entity_context_returns_identity_fields(db):
     from vera_shared.graph.dedup import get_entity_context
-    eid = await _seed_person("Дима Груздев", "user:1", "devgruz", 424690620)
+    eid = await _seed_person("Дима Грибов", "user:1", "devgrib", 100000620)
     ctx = await get_entity_context(eid)
-    assert ctx["name"] == "Дима Груздев"
+    assert ctx["name"] == "Дима Грибов"
     assert ctx["type"] == "person"
-    assert ctx["username"] == "devgruz"
-    assert str(ctx["tg_id"]) == "424690620"
+    assert ctx["username"] == "devgrib"
+    assert str(ctx["tg_id"]) == "100000620"
 
 
 def test_msg_snippet_strips_header():

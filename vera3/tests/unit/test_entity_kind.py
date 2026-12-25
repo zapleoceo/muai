@@ -31,7 +31,7 @@ def test_service_addresses_are_organizations(addr):
     "jane.doe1987@example.com",
     "kovalenko_k@corp.example",
     "rina@vendor.example",
-    "ericsimons@bolt.new",
+    "johndoe@bolt.new",
     "petrov@corp.example",
 ])
 def test_real_people_stay_person(addr):

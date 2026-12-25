@@ -34,7 +34,7 @@ from vera_shared.links.name_forms import name_group
 from vera_shared.links.names import NameResolver
 from vera_shared.links.scope import ChatContext
 
-CANDIDATES = {1: "Виктор Корчагин", 2: "Соня Ветрова", 3: "Иван Ковальчук"}
+CANDIDATES = {1: "Виктор Корчагин", 2: "Соня Ветрова", 3: "Иван Кедровчук"}
 
 
 def test_asr_fixes_a_mangled_surname_with_lowered_confidence():
@@ -121,7 +121,7 @@ def test_base_links_give_author_and_recipients_by_alias():
 
 def test_voice_links_skip_anonymous_speakers_and_the_owner_as_participant():
     v = EventView(11, "voice", "", {"voices": ["Соня Ветрова", "Собеседник 2"],
-                                    "counterparts": ["Иван Ковальчук"]},
+                                    "counterparts": ["Иван Кедровчук"]},
                   {"utterances": [{"speaker": "Соня Ветрова", "text": "a"},
                                   {"speaker": "Соня Ветрова", "text": "b"},
                                   {"speaker": "Собеседник 2", "text": "c"},
@@ -129,7 +129,7 @@ def test_voice_links_skip_anonymous_speakers_and_the_owner_as_participant():
     assert speakers_of(v) == {"Соня Ветрова": 2, "Собеседник 2": 1}
     assert is_anonymous("собеседник 3") and not is_anonymous("Соня")
     known = {"Соня Ветрова": (3, "voiceprint", 0.9)}
-    links = voice_links(v, 1, known.get, lambda name: 5 if name == "Иван Ковальчук" else None,
+    links = voice_links(v, 1, known.get, lambda name: 5 if name == "Иван Кедровчук" else None,
                         asr_matches("Арчагин", CANDIDATES))
     by = {(x.entity_id, x.role): x for x in links}
     assert by[(1, AUTHOR)].source == ALIAS

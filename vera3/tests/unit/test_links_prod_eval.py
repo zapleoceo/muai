@@ -50,7 +50,7 @@ async def event(gs, n: int, source: str, body: str, day: int = 1, **kw) -> int:
 async def world(sqlite_db):
     gs = sqlite_db
     w = {"gs": gs, "owner": await person("Dmitry Testov", OWNER_TG),
-         "director": await person("Дмитрий Корчевский", "300"), "sonya": await person("Соня Ветрова", "200")}
+         "director": await person("Дмитрий Боржевский", "300"), "sonya": await person("Соня Ветрова", "200")}
     async with gs() as s:
         low, high = ordered(w["owner"], w["director"])
         s.add(PairStatsRow(entity_a=low, entity_b=high, active_days=30))
@@ -83,8 +83,8 @@ async def test_text_words_are_applied_before_the_limit_not_to_the_newest_slice(w
 
 async def test_call_counterparts_resolve_by_surname_and_by_a_global_phrase_nickname(world):
     gs, director = world["gs"], world["director"]
-    by_surname = await event(gs, 1, "voice", "созвон", meta={"counterparts": ["Собеседник 1", "Корчевский"]})
-    by_phrase = await event(gs, 2, "voice", "Участники: Дмитрий Александрович", meta={"counterparts": ["Дмитрий Александрович", "Дмитрий"]})
+    by_surname = await event(gs, 1, "voice", "созвон", meta={"counterparts": ["Собеседник 1", "Боржевский"]})
+    by_phrase = await event(gs, 2, "voice", "Участники: Дмитрий Антонович", meta={"counterparts": ["Дмитрий Антонович", "Дмитрий"]})
     await reindex_all(world)
     async def participants(eid):
         async with gs() as s:
@@ -93,18 +93,18 @@ async def test_call_counterparts_resolve_by_surname_and_by_a_global_phrase_nickn
         return {r.entity_id for r in rows}
     assert await participants(by_surname) == {director}
     assert await participants(by_phrase) == set()                  # фразы-прозвища ещё нет, «Дмитрий» неоднозначно
-    await add_nickname(director, "Дмитрий Александрович", scope_kind="global")
-    assert await index.reindex_token("Дмитрий Александрович") == 1
+    await add_nickname(director, "Дмитрий Антонович", scope_kind="global")
+    assert await index.reindex_token("Дмитрий Антонович") == 1
     assert await participants(by_phrase) == {director}
 
 
 def test_surname_resolution_needs_a_unique_person_inside_the_circle():
-    persons = [PersonNames(1, "Дмитрий Корчевский"), PersonNames(2, "Иван Корчевский"), PersonNames(3, "Олег Громов")]
+    persons = [PersonNames(1, "Дмитрий Боржевский"), PersonNames(2, "Иван Боржевский"), PersonNames(3, "Олег Громов")]
     r = NameResolver(persons)
     assert r.surname("Громовым", {1, 3}) == 3 and r.surname("Громов", {1}) is None
-    assert r.surname("Корчевский", {1, 2}) is None                 # двое — не гадаем
-    assert r.surname("Корчевский", {1, 3}) == 1 and r.surname("Иван", {1, 2}) is None
-    assert r.resolve("Корчевский", {1, 3}) == (1, "surname")
+    assert r.surname("Боржевский", {1, 2}) is None                 # двое — не гадаем
+    assert r.surname("Боржевский", {1, 3}) == 1 and r.surname("Иван", {1, 2}) is None
+    assert r.resolve("Боржевский", {1, 3}) == (1, "surname")
 
 
 async def test_adding_a_nickname_through_the_tool_links_existing_events_at_once(world):
@@ -143,7 +143,7 @@ async def test_the_question_period_can_be_overridden_and_defaults_to_september(w
 
 async def test_reindex_source_rebuilds_only_that_sources_events(world):
     gs = world["gs"]
-    call = await event(gs, 1, "voice", "созвон", meta={"counterparts": ["Корчевский"]})
+    call = await event(gs, 1, "voice", "созвон", meta={"counterparts": ["Боржевский"]})
     other = await event(gs, 2, "telegram", "привет", meta={"chat_type": "user", "chat_id": "200", "sender_id": "200"})
     assert await index.reindex_source("voice") == 1
     async with gs() as s:

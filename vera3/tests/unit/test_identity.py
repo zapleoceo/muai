@@ -421,31 +421,31 @@ async def test_graph_snapshot_includes_membership_edges(db):
 async def test_upsert_entity_upgrades_fallback_name(db):
     from vera_shared.graph import repo
     eid = await repo.upsert_entity(
-        type="person", name="dkorchevskyi", source="telegram",
+        type="person", name="dborzhevskyi", source="telegram",
         identifier="user:217", attributes={"tg_id": 217,
-                                           "username": "dkorchevskyi"})
+                                           "username": "dborzhevskyi"})
     # live-путь увидел настоящее имя → фолбэк обновился
     same = await repo.upsert_entity(
-        type="person", name="Дмитрий Корчевский", source="telegram",
+        type="person", name="Дмитрий Боржевский", source="telegram",
         identifier="user:217", attributes={"tg_id": 217,
-                                           "username": "dkorchevskyi"})
+                                           "username": "dborzhevskyi"})
     assert same == eid
     async with __import__("vera_shared.db.engine", fromlist=["get_session"]).get_session() as s:
         from sqlalchemy import text as _t
         name = (await s.execute(_t(
             "SELECT name FROM entities WHERE id=:i"), {"i": eid})).scalar_one()
-    assert name == "Дмитрий Корчевский"
+    assert name == "Дмитрий Боржевский"
 
     # обратно настоящее имя фолбэком НЕ перетирается
     await repo.upsert_entity(
-        type="person", name="dkorchevskyi", source="telegram",
+        type="person", name="dborzhevskyi", source="telegram",
         identifier="user:217", attributes={"tg_id": 217,
-                                           "username": "dkorchevskyi"})
+                                           "username": "dborzhevskyi"})
     async with __import__("vera_shared.db.engine", fromlist=["get_session"]).get_session() as s:
         from sqlalchemy import text as _t
         name2 = (await s.execute(_t(
             "SELECT name FROM entities WHERE id=:i"), {"i": eid})).scalar_one()
-    assert name2 == "Дмитрий Корчевский"
+    assert name2 == "Дмитрий Боржевский"
 
 
 # ─── clusters: исключение сверх-хабов ───────────────────────────────────────

@@ -147,10 +147,10 @@ async def test_agent_tool_result_carries_identifier_note(monkeypatch):
     assert "НЕЛЬЗЯ отвечать" in obs["identifier_note"]
 
 
-def _gladkyi() -> Candidate:
+def _jira_author() -> Candidate:
     return _cand(510732, "Мерчант школы открытый вопрос. До решения поток 2 не включаем.",
                  author_role="counterparty", direction="received",
-                 author_label='"Igor Gladkyi (JIRA)" <jira@itstep.atlassian.net>')
+                 author_label='"Igor Ploskyi (JIRA)" <jira@itstep.atlassian.net>')
 
 
 def _result(event_id: int) -> SearchResult:
@@ -159,12 +159,12 @@ def _result(event_id: int) -> SearchResult:
 
 
 def test_author_comes_from_metadata_not_mailbox_owner():
-    c = _gladkyi()
+    c = _jira_author()
     tag = author_tag(c)
-    assert "Igor Gladkyi" in tag and "counterparty" in tag and "входящее" in tag
+    assert "Igor Ploskyi" in tag and "counterparty" in tag and "входящее" in tag
     context = build_context([_result(510732)], {510732: c})
     assert "author=" in context
-    assert "Igor Gladkyi" in context
+    assert "Igor Ploskyi" in context
     assert "Дима" not in context
 
 
@@ -178,7 +178,7 @@ def test_event_without_metadata_has_no_author_tag():
 
 
 def test_prompt_keeps_modality_and_authorship_rules_before_variable_data():
-    context = build_context([_result(510732)], {510732: _gladkyi()})
+    context = build_context([_result(510732)], {510732: _jira_author()})
     prompt = build_prompt(question="Q-UNIQUE", self_ctx="CFG", context=context,
                           history_block="", notes="\nNOTE-TAIL")
     assert AUTHORSHIP_RULES in prompt
