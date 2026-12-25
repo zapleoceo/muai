@@ -84,6 +84,7 @@ function evidenceLabel(row) {
     if(row.status==="hold") return "Удержание из выписки";
     if(row.status==="transfer_hint") return "Выписка · возможный перевод";
     if(row.pair) return "Выписка · "+linkedLabel(row.pair);
+    if(row.conflict) return "Выписка · связанная запись журнала расходится с ней, сверьте";
     return row.twin==="maybe" ? "Выписка · возможно, те же деньги, что в журнале, посчитаны обе строки" : "Только выписка";
   }
   if(nonMovement(row)) return {declined:"Отклонено · деньги не списаны",hold:"Удержание · списание не подтверждено",bill:"Счёт к оплате · не расход",offer:"Предложение или условие · не операция"}[row.classification];
@@ -92,8 +93,9 @@ function evidenceLabel(row) {
   if(direction(row)==="unknown") return "Направление не подтверждено";
   if(row.confirmed) return ["Подтверждено вами",row.explanation].filter(Boolean).join(" · ");
   if(row.origin==="candidate") return "Требует подтверждения";
-  if(row.copy) return "В журнале · ещё одна запись той же операции банка, в суммы не входит";
   if(row.pair) return "В журнале · "+linkedLabel(row.pair);
+  if(row.conflict) return "В журнале · связана с операцией банка, но данные расходятся, сверьте";
+  if(row.copy) return "В журнале · ещё одна запись той же операции банка, в суммы не входит";
   if(row.twin==="maybe") return "В журнале · возможно, та же покупка записана ещё раз, посчитаны обе строки";
   return row.statement_verified ? "В журнале · сверено с выпиской" : "В журнале";
 }

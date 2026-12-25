@@ -74,14 +74,16 @@ def owned(row: dict) -> bool:
 
 
 def verified_by(records: list[dict], key: str, account: dict, tx: dict, own: bool) -> dict | None:
-    """Запись, которая заменяет операцию банка. Своя операция уступает только своей записи: чужая в факт не идёт, и
-    деньги бы пропали. Остальные записи с той же связью — повтор: они видны, но не считаются."""
-    ours = [r for r in records if owned(r) or not own]
-    linked = next((r for r in ours if matches_statement(r, key, account, tx)), None)
-    for row in ours:
-        if linked and row["id"] != linked["id"] and (row.get("repeat") != "monthly" or row["movement_day"] == tx["day"]):
-            row["copy"] = True
-    return linked
+    """Запись, которая заменяет операцию банка: совпали все её поля и владелец. Ещё одна такая же — повтор (`copy`).
+    Связь есть, а данные или владелец другие — расхождение (`conflict`): строка остаётся со своей суммой, решает человек."""
+    here = [r for r in records if r.get("repeat") != "monthly" or r["movement_day"] == tx["day"]]
+    same = [r for r in here if owned(r) == own and matches_statement(r, key, account, tx)]
+    for row in here:
+        if not any(row is r for r in same):
+            row["conflict"] = True
+    for row in same[1:]:
+        row["copy"] = True
+    return same[0] if same else None
 
 
 async def read(before_day: str = "", before_id: str = "", *, limit: int | None = 500, named: bool = False) -> dict:
@@ -134,8 +136,8 @@ async def read(before_day: str = "", before_id: str = "", *, limit: int | None =
             if tx["day"] > through:
                 continue
             stamp = statement_key(key, native)
-            records = proven.get("mono:v1:" + stamp, [])
-            if not tx.get("hold") and (linked := verified_by(records, stamp, account, tx, own)):
+            records = [] if tx.get("hold") else proven.get("mono:v1:" + stamp, [])
+            if linked := verified_by(records, stamp, account, tx, own):
                 linked.update(statement_verified=True, account_id=account_id("mono", key), account_source="Mono",
                               keys=["mono:" + native])
                 continue
@@ -146,7 +148,7 @@ async def read(before_day: str = "", before_id: str = "", *, limit: int | None =
                 "amount": tx["amount"].lstrip("-+"), "kind": "expense" if tx["amount"].startswith("-") else "income",
                 "title": "Операция из выписки Mono", "origin": "statement", "outside_owner": not own,
                 "status": "hold" if tx.get("hold") else "transfer_hint" if tx.get("transfer") else "bank",
-                "keys": ["mono:" + native],
+                "keys": ["mono:" + native], **({"conflict": True} if any(r.get("conflict") for r in records) else {}),
             })
             if own and tx.get("at") and not tx.get("hold"):
                 legs.append(own_transfers.Leg(operations[-1], "mono:" + native, tx))
