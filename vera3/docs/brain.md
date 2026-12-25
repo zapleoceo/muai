@@ -901,7 +901,9 @@ into the synthesis context instead of an unrelated call summary. Only for the
 rows that are returned, `fill_transcripts()` reads the whole transcript, masks it
 whole in a worker thread and then cuts around the phrase (`ts_headline` marks
 locate another word form); event and link previews are likewise masked before
-they are cut. Matched
+they are cut. Transcripts are read four per query, and `ts_headline` runs only
+when the exact phrase is not in the text; the excerpt starts from the first mark
+inside that fragment. Matched
 phrases are ordered by event recency, including bot-authored events, before
 synthesis. This path does not request an embedding or run the agent's broader
 search loop. Ordinary unquoted queries keep their FTS OR terms, ANN candidates,

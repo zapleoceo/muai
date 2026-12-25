@@ -67,6 +67,9 @@ async def quote_pg_events(monkeypatch):
                 {"id": 900408, "body": "Fourth unrelated summary",
                  "transcript": "other words " * 300 + "password: Zk9synthetic88 eyJ" + "a1B2" * 400
                                + ".eyJ" + "c3D4" * 100 + ".sign12345 the walrus compass arrived"},
+                # слово запроса раньше фразы: вырезка берётся у фразы
+                {"id": 900409, "body": "Fifth unrelated summary",
+                 "transcript": "Менеджер пришёл. " + "other words " * 300 + "менеджеры позвонили клиенту"},
             ]
             await conn.execute(text("""
                 INSERT INTO events
@@ -170,6 +173,7 @@ async def test_transcript_only_phrase_reaches_synthesis_context(quote_pg_events)
 @pytest.mark.parametrize(("phrase", "event_id", "seen"), [
     ("falcon", 900407, "password: [скрыто] was sent"),
     ("walrus compass", 900408, "[скрыто] the walrus compass arrived"),
+    ("менеджер позвонил", 900409, "менеджеры позвонили клиенту"),
 ])
 @pytest.mark.asyncio
 async def test_transcript_is_masked_whole_before_the_excerpt(quote_pg_events, phrase, event_id, seen):
