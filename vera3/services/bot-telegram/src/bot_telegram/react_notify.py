@@ -4,11 +4,12 @@ from __future__ import annotations
 import logging
 from datetime import timedelta
 from functools import partial
+from hashlib import sha256
 
 from vera_shared.db import react_feed, react_log
 from vera_shared.db.models import EventRow
 from vera_shared.db.react_rules import Rule
-from vera_shared.owner_mail.box import Letter
+from vera_shared.owner_mail.box import Letter, posted
 from vera_shared.owner_mail.policy import Topic, may_send
 from vera_shared.telegram_react import settings, urgent
 from vera_shared.telegram_react.match import Incoming, incoming_from_event
@@ -51,17 +52,21 @@ def urgent_html(item: Incoming, answer: str | None) -> str:
 
 
 async def notify(item: Incoming, rule: Rule, *, answer: str | None = None) -> tuple[str, list[Letter]]:
-    """Outcome and letters: one per message within the hourly limit; over it, one note per hour."""
+    """Outcome and letters: one per message within the hourly limit; over it, one note per hour.
+
+    An urgent private message has no limit, only the same words about the same chat come once an hour."""
     now = utc_naive_now()
+    if rule.instructions == settings.URGENT_PRIVATE:
+        html = urgent_html(item, answer)
+        key = f"react-urgent:{item.chat_id}:{sha256(html.encode()).hexdigest()[:16]}:{now:%Y-%m-%dT%H}"
+        return (react_feed.GROUPED, []) if await posted(key) else (
+            NOTIFIED, [Letter(key, Topic.CLOSE_URGENT, html)])
     since = now - timedelta(hours=1)
     if await react_log.count_since("notify", since, (NOTIFIED,)) >= settings.notify_per_hour():
         silent = await react_feed.outcomes_since(RATE_LIMITED, since)
         return RATE_LIMITED, [] if silent else [
             Letter(f"react-limit:{now:%Y-%m-%dT%H}", Topic.INCOMING, LIMIT_NOTE)]
-    urgent_private = rule.instructions == settings.URGENT_PRIVATE
-    return NOTIFIED, [Letter(
-        f"react:{item.event_id}", Topic.CLOSE_URGENT if urgent_private else Topic.INCOMING,
-        urgent_html(item, answer) if urgent_private else notice_html(item, rule))]
+    return NOTIFIED, [Letter(f"react:{item.event_id}", Topic.INCOMING, notice_html(item, rule))]
 
 
 def digest_html(rule: Rule, items: list[Incoming]) -> str:

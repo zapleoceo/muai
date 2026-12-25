@@ -40,7 +40,10 @@ class SharedPause(BaseRequestMiddleware):
 async def deliver_due(send: Send, now: datetime) -> int:
     """Отправить всё, чему пора. → сколько подтверждено. Отказ одному не держит остальные."""
     sent = 0
-    await box.settle_unclear(now)
+    try:
+        await box.settle_unclear(now)
+    except Exception as exc:  # the new mail, an alarm first of all, does not wait for the old one
+        log.warning("owner mail recovery failed: %s", type(exc).__name__)
     for _ in range(PER_PASS):
         mail = await box.claim(now)
         if mail is None:

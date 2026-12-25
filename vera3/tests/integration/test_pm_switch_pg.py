@@ -40,7 +40,8 @@ from vera_shared.room import messages, questions, tasks
 from vera_shared.timeutil import utc_naive_now
 
 URL = os.environ.get("TEST_DATABASE_URL")
-pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("owner_awake"), pytest.mark.skipif(not URL, reason="requires local PostgreSQL test database")]
+pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("owner_awake"),
+              pytest.mark.skipif(not URL, reason="requires local PostgreSQL test database")]
 BRIEF = json.dumps({**dict.fromkeys(pm_brief.FIELDS, "Проверить пульт"), "complexity": "standard", "model": "sonnet",
                     "qa_required": True, "decision_reason": "Обычная доработка"})
 RULES = "Справка PM: Берите ДД.ММ"

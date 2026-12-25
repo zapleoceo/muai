@@ -342,7 +342,6 @@ async def test_a_card_that_became_work_later_is_not_sent(sqlite_db, monkeypatch,
 
 @pytest.mark.parametrize("project,reminded", [("muai", True), ("itstep", False)])
 async def test_no_reminder_about_a_work_question(sqlite_db, monkeypatch, project, reminded):
-    monkeypatch.setattr(bot, "awake", lambda now: True)
     monkeypatch.setattr(bot, "in_self_pickup", lambda column: column.is_not(None))
     qid = await _ask("Оплатить счёт?", project=project)
     async with get_session() as db:
@@ -365,7 +364,6 @@ async def test_the_text_of_a_work_question_is_not_copied(sqlite_db, tid, copied)
 
 @pytest.mark.parametrize("work", [False, True])
 async def test_a_voice_confirmation_is_sent_only_from_a_personal_card(sqlite_db, monkeypatch, work):
-    monkeypatch.setattr(bot, "awake", lambda now: True)
     await tasks.open_task(room=R, task_id=T, agent="vera", title="Просьба", paths=None, project="muai", next_action="x",
                           responsible="Claude", priority=0)
     await hold.ask_owner_once(R, T)
@@ -524,7 +522,6 @@ async def test_with_on_a_passed_question_goes_at_once(sqlite_db, monkeypatch):
 
 async def test_with_on_the_owner_still_gets_one_reminder_after_a_day(sqlite_db, monkeypatch):
     monkeypatch.setenv("PM_ENGINE", "on")
-    monkeypatch.setattr(bot, "awake", lambda now: True)
     qid = await _ask(project="muai")
     await _mark(qid, "private", until=pm_engine.private_until(utc_naive_now()))
     await _old(qid, 25 * 60)

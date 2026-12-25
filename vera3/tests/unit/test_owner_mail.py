@@ -142,6 +142,13 @@ async def test_refusal_of_one_message_does_not_hold_the_others(sqlite_db):
 
 
 @pytest.mark.asyncio
+async def test_failed_recovery_does_not_hold_the_alarm(sqlite_db, monkeypatch):
+    await post("alarm", Topic.ALARM, NIGHT)
+    monkeypatch.setattr(box, "settle_unclear", AsyncMock(side_effect=RuntimeError))
+    assert await deliver_due(AsyncMock(return_value=1), NIGHT) == 1
+
+
+@pytest.mark.asyncio
 async def test_429_stops_every_sender_until_the_pause_is_over(sqlite_db):
     now = DAY
     pause = SharedPause(lambda: now)

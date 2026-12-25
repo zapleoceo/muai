@@ -68,6 +68,11 @@ async def post(db: AsyncSession, key: str, topic: Topic, html: str, now: datetim
     return made is not None
 
 
+async def posted(key: str) -> bool:
+    async with get_session() as db:
+        return await db.get(Item, (KIND, key)) is not None
+
+
 async def claim(now: datetime) -> Mail | None:
     """Отметить отправку до обращения к Telegram. Неотложное идёт первым."""
     body = Item.body

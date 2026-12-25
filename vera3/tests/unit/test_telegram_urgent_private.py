@@ -19,6 +19,7 @@ from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow, ProjectMembershipRow
 from vera_shared.db.models_react import TelegramReactLog
 from vera_shared.db.react_context import ChatLine, chat_lines
+from vera_shared.owner_mail import policy
 from vera_shared.telegram_react import urgent
 from vera_shared.timeutil import utc_naive_now
 
@@ -114,6 +115,35 @@ async def test_one_notification_only_to_owner(sqlite_db, live):
     async with get_session() as db:
         [row] = (await db.scalars(select(TelegramReactLog))).all()
         assert (row.action, row.outcome) == ("notify", react_notify.NOTIFIED)
+
+
+@pytest.mark.asyncio
+async def test_urgent_passes_the_hourly_limit_at_night_but_the_same_words_come_once(sqlite_db, live, monkeypatch):
+    monkeypatch.setenv("TELEGRAM_REACT_NOTIFY_PER_HOUR", "0")
+    monkeypatch.setattr(policy, "EVENING", 0)  # night at any hour
+    now = datetime(2026, 12, 25, 16, 5)
+    monkeypatch.setattr(react_notify, "utc_naive_now", lambda: now)
+    rule = await react_rules.set_rule(**urgent.preset())
+    bot = SimpleNamespace(send_message=AsyncMock(return_value=SimpleNamespace(message_id=7)))
+    await tick(bot, OWNER)
+
+    async def write(number, text):
+        async with get_session() as db:
+            db.add(EventRow(source="telegram", account="userbot", source_event_id=f"tg:{PEER}:{number}",
+                            content_text=text, occurred_at=utc_naive_now(),
+                            metadata_={"sender_id": PEER, "chat_id": PEER, "chat_kind": "private", "msg_id": number,
+                                       "chat_type": "user", "direction": "received", "author_role": "counterparty",
+                                       "author_label": "Тест", "urgent_private_rule": rule.id}))
+        return await tick(bot, OWNER)
+
+    assert await write(1, "Срочно! Перезвони") == ["notified"]
+    for number in range(2, 5):
+        assert await write(number, "Срочно! Перезвони") == ["grouped"]
+    assert bot.send_message.await_count == 1
+    assert await write(5, "Срочно! Ответь") == ["notified"]
+    now += timedelta(hours=1)
+    assert await write(6, "Срочно! Перезвони") == ["notified"]
+    assert bot.send_message.await_count == 3
 
 
 @pytest.mark.asyncio

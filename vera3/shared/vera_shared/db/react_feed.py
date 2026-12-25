@@ -22,6 +22,7 @@ DROPPED = "dropped"
 CONTEXT_PENDING = "context_pending"
 NOTIFIED = "notified"
 RATE_LIMITED = "rate_limited"
+GROUPED = "grouped"  # the owner was already told the same
 _NOTICE_HANDLED = (CLAIMED, UNKNOWN, NOTIFIED, RATE_LIMITED)
 # Ids are handed out before commit: a row younger than this may still have an older,
 # uncommitted neighbour, and moving the cursor past it would lose that neighbour.
@@ -111,12 +112,12 @@ async def take_context(event_ids: tuple[int, ...], rule_id: int, outcome: str = 
             return None
         if any(row.outcome in _NOTICE_HANDLED for row in rows):
             for row in candidates:
-                row.outcome = "grouped"
+                row.outcome = GROUPED
             return None
         first, *duplicates = candidates
         first.outcome = outcome
         for row in duplicates:
-            row.outcome = "grouped"
+            row.outcome = GROUPED
         await post_all(db, letters, utc_naive_now())
         return first.event_id
 
