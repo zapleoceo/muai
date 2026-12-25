@@ -119,7 +119,7 @@ export function widgets(ctx) {
   const asks = h("div", { class: "ov desk-asks", "data-view": "summary" });
   const feed = h("section", { class: "now" },
     h("header", {}, h("h2", {}, "Сейчас в Офисе"), hint), events);
-  const side = h("section", { class: "desk-side" }, schedule.root, inboxFeedWidget());
+  const side = h("section", { class: "desk-side" }, schedule.root);
   const officeMap = virtualOffice(ctx, () => visible() && !ctx.focus());
   const unified=h("div", { id: "vo-unified-dashboard", class: "desk-grid" },
     h("div", { class: "desk-metrics" }, inboxSla.node, devSla.node, cost.node, people.node, health.node, names, connectorDetails), feed, side);
@@ -208,7 +208,11 @@ export function widgets(ctx) {
     if (!visible()) return;
     officeMap.refresh();
     const current = ++version;
-    if (!home) home = homeView(asks);
+    if (!home) {
+      // Лента читает входящие сама, поэтому появляется вместе с первым показом стола.
+      side.append(inboxFeedWidget());
+      home = homeView(asks);
+    }
     else home.refresh({ keepInput: true });
     if (Date.now() - lastStats > 5000) {
       lastStats = Date.now();

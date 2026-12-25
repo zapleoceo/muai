@@ -10,7 +10,7 @@ from dashboard.console.areas import PERSONAL, AreaRules, area_of
 # NAMES in static/js/ui.js repeats a part of this: other screens draw it without a server name. A test compares them.
 AGENT_NAMES = {
     "claude": "Claude", "claude-duet": "Duet", "dot": "Dot", "codex": "Codex", "vera": "Вера", "owner": "Дима",
-    "watchdog": "Диспетчер", "janitor": "Сторож карточек", "system": "Система", "office_dashboard": "Пульт",
+    "dispatcher": "Диспетчер", "watchdog": "Сторож", "janitor": "Сторож карточек", "system": "Система", "office_dashboard": "Пульт",
     "office-qa": "ОТК", "broker-claude": "Claude (брокер)", "broker-codex": "Codex (брокер)",
 }
 _INBOX = "vera-inbox-"
