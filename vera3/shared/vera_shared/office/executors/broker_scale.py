@@ -61,6 +61,7 @@ from vera_shared.office.executors.broker_reservations import (
     one_at_a_time,
     read_load,
 )
+from vera_shared.office.executors.broker_scale_log import ScaleJournal, scale_record
 
 log = logging.getLogger(__name__)
 
@@ -395,9 +396,12 @@ class ScaleBoard:
     def __init__(self, settings: ScaleSettings | None = None, *,
                  sampler: Callable[[], HostSample | None] = read_host,
                  clock: Callable[[], datetime] = lambda: datetime.now(UTC),
-                 reader: Callable[[datetime], Awaitable[Load]] = read_load) -> None:
+                 reader: Callable[[datetime], Awaitable[Load]] = read_load,
+                 journal: ScaleJournal | None = None) -> None:
         self.settings = settings if settings is not None else configured_settings()
         self._sampler, self._clock, self._reader = sampler, clock, reader
+        #: записи расчёта в базе (broker_scale_log.py); пишет `flush_log`
+        self.journal = journal if journal is not None else ScaleJournal()
         self.history = HostHistory()
         self.load: Load | None = None
         self._turn = asyncio.Lock()
@@ -468,10 +472,29 @@ class ScaleBoard:
             return member.static_parallel
         plan = self.plan(member)
         said = (plan.limit, plan.known)
-        if self._said.get(member.principal) != said:
+        changed = self._said.get(member.principal) != said
+        if changed:
             self._said[member.principal] = said
             log.info("broker scale %s %s: %s", self.mode, member.principal, plan.text())
+        self._remember(member, plan, changed)
         return plan.limit if self.gated else member.static_parallel
+
+    def _remember(self, member: Scaled, plan: ScalePlan, changed: bool) -> None:
+        """Строка для базы при смене решения и раз в WRITE_EVERY. На решение не влияет."""
+        now = self._clock()
+        if not self.journal.due(member.principal, now, changed=changed):
+            return
+        try:
+            used = quota_view(member, self._members.values(), now).used
+            self.journal.note(scale_record(now, self.mode, member.principal, plan,
+                                           self.history.view(now), used))
+        except Exception as exc:  # запись — справка, решение важнее
+            log.warning("broker scale: log line not built (%s)", type(exc).__name__)
+
+    async def flush_log(self) -> None:
+        """Записи расчёта в базу, из такта цикла. При off ничего не пишет."""
+        if self.mode != "off":
+            await self.journal.flush(self._clock())
 
     def resumes(self, principal: str) -> bool:
         """Исполнителя ждёт карточка с его незакрытым прогоном: её берут и без места."""
