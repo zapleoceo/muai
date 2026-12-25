@@ -2,18 +2,27 @@
 
 Список разрешений, а не запретов: перечислить всё опасное нельзя. Безобидны чтение, личная
 справка и записи для себя. Каждая часть просьбы должна сама начинаться с такого дела, а каждое
-её слово быть знакомым: словарь ниже, описательная форма глагола, прилагательное или имя.
+её слово быть знакомым: словарь `harmless_words`, описательная форма глагола, прилагательное или имя.
 Незнакомое слово может быть приказом, поэтому считается необратимым: лишний вопрос стоит
-минуту, а деньги, письмо человеку и удаление назад не вернуть. Новые слова добавлять можно
-только сюда и только те, что сами по себе ничего не приказывают.
+минуту, а деньги, письмо человеку и удаление назад не вернуть.
 """
 from __future__ import annotations
 
 import re
 
+from vera_shared.voice_help.harmless_words import (
+    NAMES,
+    NOT_THING,
+    PLAIN,
+    THING,
+    TIME,
+    TOPIC,
+)
+
 _LEAD = r"(?:(?:вера|пожалуйста|слушай|срочно|быстро|быстренько|ну|а|и|потом|затем|ещё|еще|также) )*"
 _SELF = r"(?:мне|себе)"
-_NOTE = r"(?:спис\w+|план\w*|заметк\w+|черновик\w*|конспект\w*|сводк\w+|отч[её]т\w*|обзор\w*|подборк\w+|саммари|резюме)"
+_ADJ = r"\w+(?:ый|ий|ую|юю|ое|ые|(?<![аеи]н)ие)"
+_NOTE = r"(?:спис(?:ок|к\w+)|план\w*|заметк\w+|черновик\w*|конспект\w*|сводк\w+|отч[её]т\w*|обзор\w*|подборк\w+|саммари|резюме)"
 _ABOUT = (r"(?:что|как|како\w+|каки\w+|где|когда|кто|кому|чей|сколько|почему|зачем|про|о|об|логи?|календар\w+|задач\w+|"
           r"погод\w+|новост\w+|письм\w+|расход\w*|доход\w*|выручк\w+|касс\w+|курс\w*|остатк\w+|статус\w*|статистик\w+|"
           r"метрик\w+|расписани\w+|встреч\w+|меню|цен\w+|" + _NOTE + ")")
@@ -28,9 +37,9 @@ _READ = re.compile(
 _TELL = re.compile(
     rf"{_LEAD}(?:"
     rf"(?:покажи|расскажи|объясни|напиши|пришли|отправь|перешли|скинь|скажи|подскажи|озвучь)(?:те)? мне\b(?! на )"
-    rf"|(?:покажи|расскажи|объясни|подскажи)(?:те)? (?:\w+(?:ый|ий|ой|ую|юю|ое|ые|ие) )?{_ABOUT}\b"
+    rf"|(?:покажи|расскажи|объясни|подскажи)(?:те)? (?:{_ADJ} )?{_ABOUT}\b"
     rf"|напиши(?:те)? {_NOTE}\b"
-    rf"|(?:сделай|создай|составь|подготовь|собери|набросай|дай)(?:те)? (?:{_SELF} )?(?:\w+(?:ый|ий|ой|ую|юю|ое|ые) )?{_NOTE}\b"
+    rf"|(?:сделай|создай|составь|подготовь|собери|набросай|дай)(?:те)? (?:{_SELF} )?(?:{_ADJ} )?{_NOTE}\b"
     r"|переведи(?:те)? (?:мне )?(?:(?:этот|эту|это|текст|фразу|слово|статью|абзац) ){1,2}на \w+(?:ский|цкий)$)")
 #: Запись для себя: содержание записи — не приказ.
 _MEMO = re.compile(
@@ -42,105 +51,117 @@ _SUBORDINATE = re.compile(r"(?:что|кто|где|когда|как|како\w
 _SECRET = re.compile(r"парол|токен|секрет|\bключ(?:и|а|ей|ом)?\b|\bpin\b|\bпин|\bcvv|password|token|secret|"
                      r"тысяч|\d\s*(?:руб|долл|дол|донг|грн|евро|usd|k\b|к\b)|\bсотк|пят[её]рк|\bкарту\b|кошел")
 #: Приказ без глагола: «фото на сайт», «бота в бан».
-_INTO = re.compile(r"\b(?:в|на) (?:общий |рабочий )?(?:чат|группу|канал|телегу|директ|сайт|почту|прод|корзину|диск|сервер)\b")
+_INTO = re.compile(r"\b(?:в|на) (?:общий |рабочий )?(?:чат|группу|канал|телегу|директ|сайт|почту|прод|корзину|диск|сервер|"
+                   r"бан|мусор|архив|ребут)\b|\bдля всех\b")
 #: Дательный падеж: кому, а не о чём.
 _GIVEN = re.compile(r"(?:клиент|сотрудник|поставщик|стоматолог|врач|мастер|гост|работник|собак|кот)(?:у|ю|е|ам|ям)")
 _DATIVE = re.compile(r"[А-ЯЁ][а-яё]+(?:е|у|ю|ии|ому)")
 
-_ENDING = r"(?:а|у|ы|и|е|о|я|ю|ь|ой|ей|ом|ем|ём|ью|ов|ев|ам|ям|ами|ями|ах|ях|ия|ию|ии|ий|ие|ией|иям|иях)?"
-
-
-def _nouns(stems: str) -> re.Pattern[str]:
-    return re.compile(f"(?:{'|'.join(stems.split())}){_ENDING}")
-
-
-#: О чём спрашивают. Только эти слова могут стоять отдельной частью: «логи и метрики».
-_TOPIC = _nouns(
-    "лог метрик погод новост календар расписан задач письм письмо писем сообщен встреч событ отчёт отчет сводк список списк"
-    " план планёрк планерк заметк иде статус статистик выручк касс расход доход остатк остаток остатка прибыл убыт"
-    " курс доллар гривн евро донг цен тариф меню верс ошибк график показател результат рейтинг дат врем времен"
-    " понедельник вторник сред четверг пятниц суббот воскресен январ феврал март апрел ма июн июл август сентябр"
-    " октябр ноябр декабр недел месяц дн день год час минут утр вечер выходн праздник сезон")
-#: Прочие предметы: спросить о них безобидно, но отдельной частью они похожи на заказ.
-_THING = _nouns(
-    "бот сервер баз сайт чат почт файл папк документ договор счёт счет счёта чек фото видео стать текст фраз слов"
-    " страниц ссылк адрес телефон номер контакт билет рейс самолёт самолет поезд отел гостиниц квартир аренд ресторан"
-    " веранд кухн склад гост клиент сотрудник поставщик стоматолог врач мастер магазин аптек кафе город стран район"
-    " пробк дорог маршрут рецепт борщ молок хлеб яйц яиц сыр масл сахар соль кофе ча вод мяс рыб курин фрукт овощ"
-    " проект карточк тикет тест сборк ветк код сервис подписк отзыв реклам конкурент отпуск работ работник дом двер"
-    " свет ребён ребен дет школ фильм книг музык песн игр спорт матч банк процент налог бюджет долг вопрос ответ"
-    " мысл дел дело тем причин разниц истори перевод погоду здоров рожден машин такси кот собак вылет прилёт прилет"
-    " сумм итог камер температур дожд снег ветер ветр")
-_NOT_THING = frozenset("ответь ответи дели води свети стать перевод переводу переводом переводе".split())
-_PLAIN = frozenset(
-    "я мне меня мной мой моя моё мое мои моих моей мою моего себя себе мы нас нам наш наша наши наших нашей ты он она "
-    "они оно его её ее их у это этот эта эти этой этом этого того тот та те там тут здесь все всё весь вся всю не ни ли бы же "
-    "был была было были чай чая май мая есть будет будут нет да уже ещё еще сейчас теперь сегодня завтра вчера послезавтра позавчера "
-    "утром днём днем вечером ночью ночь скоро давно часто раз раза снова опять тоже только очень самый самая больше "
-    "меньше лучше хуже дешевле дороже ближе почти примерно всего сколько что чего чем кто кого кому чей чья чьи где "
-    "куда откуда когда как почему зачем какой какая какое какие каких какого какую каком который которая которые "
-    "которую если можно пожалуйста срочно быстро коротко подробно кратко по-русски по-английски два две три четыре "
-    "пять шесть семь восемь девять десять полдень час один одна первый "
-    "в во на с со о об обо от до из к ко по за для про без при над под между через после перед около и или но а "
-    "пишет пишут стоит стоят говорит идёт идет идут лежит висит горит просит хочет хотел даёт дает может могут "
-    "делать заработали потратили писали говорили сделали обещали купили работали получили "
-    "проде продакшене деплоя выкатки сборки оплаты заказа заказов брони броней отмены "
-    "github gmail telegram whatsapp youtube excel pdf jira ci pr api vera".split())
 #: Действие, названное существительным. Безобидно, только когда о нём спрашивают.
-_ACTION = re.compile(r"(?:деплой|оплат[ау]|отмен[ау]|рестарт|перезапуск|откат|выкатк[ау]|доставк[ау]|заказы?|бронь|переводы?)")
-_MINE = frozenset("мой моя мою наш наша нашу этот эта эту ли".split())
+_ACTION = re.compile(r"(?:деплой|рестарт|перезапуск|откат|заказы?|бронь|переводы?|возврат|запуск"
+                     r"|(?:оплат|отмен|покупк|отправк|выкатк|доставк)[ау]|[а-яё]+(?:[еаи]ние|[бвдзклмнпрстфц]ия))")
+_ACCUSED = re.compile(r"деплой|рестарт|перезапуск|откат|заказы?|бронь|переводы?|[а-яё]+ку|оплату|отмену")
+_MINE = {**dict.fromkeys(("мой", "наш", "этот"), re.compile(r"деплой|рестарт|перезапуск|откат|заказ|перевод")),
+         **dict.fromkeys(("моя", "наша", "эта"), re.compile(r"[а-яё]+[акт]а|бронь"))}
 #: После них стоит предмет, а не приказ. «В» и «на» сюда не входят: «бота в бан».
 _ABOUT_WHAT = frozenset("о об обо про от у из для с со по за без до после при к ко".split())
-_ASKING = frozenset("что чего где куда когда как сколько чем зачем можно лучше".split())
+_THEME = frozenset("о об обо про".split())
+#: Вопрос о том, как сделать: «где купить», «что можно приготовить». Только в самом начале части.
+_HOW = re.compile(r"(?:что|чего|где|куда|когда|как|(?:во )?сколько|чем|зачем)(?: можно)?")
+#: Что может стоять перед действием, о котором спрашивают: «посмотри почему вчера упал деплой».
+_HAPPENED = re.compile(r" *(?:[а-яё]+[ийь] )?(?:(?:почему|когда|как|где|вчера|сегодня|опять|снова|уже|не) )* *")
 #: Формы, которыми не приказывают: «упал», «работает», «последние».
 _TELLS = re.compile(r"[а-яё]+(?:[аеиоуыя]л(?:а|о)?|(?:а|я|у|е)[её]т|[аяуюе]ют)(?:ся|сь)?|[а-яё]+[аеиуюя]тся")
 _KIND = re.compile(r"[а-яё]+(?:ый|ая|яя|ое|нее|шее|ые|ых|ого|ую|юю|ым|ыми|ший|щий|кий|ний|кие|ние(?<!ение)(?<!ание)|шие|щие|щей|йшей|нной|ской|льной|их)")
-_DOING = re.compile(r"[а-яё]+(?:[аеиоуыя]ть|сти|чь)(?:ся)?")
-#: Все приказы кончаются на «и», «й», «ь» и «те». В записи для себя такое слово должно быть знакомым.
-_ORDERLIKE = re.compile(r"[а-яё-]+(?:(?<![кхи])и|й|ь|[ийь]те|[йь]ся|ись)")
+_DOING = re.compile(r"[а-яё]*(?:[а-яё][аеиоуыя]ть|[вн]ести|(?:мо|бере|ле|сте|же|дости|стри)чь)(?:ся)?")
+#: Приказы, которые только похожи на неопределённую форму.
+_ANSWER = frozenset("ответь встреть приветь заметь отметь пометь наметь трать потрать закоммить задонать".split())
+#: Приказы кончаются на «и», «й», «ь» и «те», неопределённая форма на «ть», «ти», «чь». Такое слово
+#: должно быть знакомым всегда: ни предлог перед ним, ни заглавная буква его не оправдывают.
+_ORDERLIKE = re.compile(r"[а-яё-]+(?:(?<!и)и|й|ь|[ийь]те|[йь]ся|[иь]сь)")
+_WHEN = re.compile(r"в|во|на|за|до|к|через|после|и|надо|нужно|что|не|мне|\d{1,2}")
 
 
 def _thing(word: str) -> bool:
-    return word not in _NOT_THING and bool(_TOPIC.fullmatch(word) or _THING.fullmatch(word))
+    return word not in NOT_THING and any(kind.fullmatch(word) for kind in (TOPIC, TIME, THING))
 
 
-def _harmless(word: str, before: str, after: str, first: bool) -> bool:
-    """Одно слово просьбы о чтении; `first` — сразу после «проверь», «найди»."""
+def _known(word: str) -> bool:
+    return word in PLAIN or _thing(word) or (word.isdecimal() and len(word) <= 2)
+
+
+def _doing(word: str) -> bool:
+    return bool(_DOING.fullmatch(word)) and not _known(word) and word not in _ANSWER
+
+
+def _telling(word: str) -> bool:
+    return not _known(word) and bool(_TELLS.fullmatch(word))
+
+
+def _after(word: str, before: str) -> bool:
+    """Слово после предлога: предмет, имя или место, но не приказ и не само действие."""
     low = word.casefold()
-    if low in _PLAIN or before in _ABOUT_WHAT or after == "ли" or (low.isdecimal() and len(low) <= 2):
+    if before in _THEME and _ACTION.fullmatch(low) and not low.endswith("ь"):
         return True
-    if _thing(low):
-        return not _GIVEN.fullmatch(low)
-    if _ACTION.fullmatch(low):
-        return first or before in _MINE or bool(_TELLS.fullmatch(before) or _TELLS.fullmatch(after))
-    if _DOING.fullmatch(low) and before in _ASKING:
-        return True
-    if word != low and before and re.fullmatch(r"[А-ЯЁ][а-яё]+", word):
-        return before in ("в", "на") or not _DATIVE.fullmatch(word)
-    return bool(_TELLS.fullmatch(low) or _KIND.fullmatch(low))
+    if before not in _ABOUT_WHAT and not (before in ("в", "на") and word != low):
+        return False
+    return not _ACTION.fullmatch(low) and (not _ORDERLIKE.fullmatch(low) or (word != low and bool(NAMES.fullmatch(low))))
 
 
-def _all_harmless(raw: str, before: str, *, verb: bool) -> bool:
+def _harmless(word: str, before: str, after: str, start: str) -> bool:
+    """Одно слово просьбы о чтении; `start` — всё, что сказано в этой части до него."""
+    low = word.casefold()
+    if _ACTION.fullmatch(low) and low not in PLAIN and not _thing(low):
+        return (_after(word, before) or before == "ли" or (before in _MINE and bool(_MINE[before].fullmatch(low)))
+                or (" " not in start and not _known(start) and bool(_ACCUSED.fullmatch(low)))
+                or bool(_telling(before) and _HAPPENED.fullmatch(f"{start.rpartition(' ')[0]} "))
+                or bool(_telling(after) and _HAPPENED.fullmatch(f"{start} ")))
+    if _known(low):
+        return not _GIVEN.fullmatch(low) or before in _ABOUT_WHAT
+    if _doing(low) and _HOW.fullmatch(start):
+        return True
+    if _after(word, before) or (word != low and before and NAMES.fullmatch(low) and not _DATIVE.fullmatch(word)):
+        return True
+    return bool(_TELLS.fullmatch(low) or _KIND.fullmatch(low) or (after == "ли" and not _ORDERLIKE.fullmatch(low)))
+
+
+def _all_harmless(raw: str, skip: int = 0) -> bool:
+    """`skip` — длина уже опознанного начала части."""
     words = re.findall(r"[\w-]+", raw)
-    low = [before, *(word.casefold() for word in words), ""]
+    low = [*(word.casefold() for word in words), ""]
+    known = len(re.findall(r"[\w-]+", raw[:skip]))
+    lead = len(re.findall(r"\w+", re.match(_LEAD, raw.casefold()).group()))  # type: ignore[union-attr]
     return not _INTO.search(raw.casefold()) and all(
-        _harmless(word, low[n], low[n + 2], verb and n == 0) for n, word in enumerate(words))
+        _harmless(words[n], low[n - 1] if n else "", low[n + 1], " ".join(low[lead:n]))
+        for n in range(known, len(words)))
 
 
-def _note(raw: str) -> bool:
-    """Содержание записи для себя: любое, кроме похожего на приказ."""
-    words = re.findall(r"[\w-]+", raw)
-    return all(
-        not _ORDERLIKE.fullmatch(low := word.casefold()) or word != low or _DOING.fullmatch(low) or low in _PLAIN
-        or _thing(low) or _KIND.fullmatch(low) or (n and words[n - 1].casefold() in _ABOUT_WHAT)
-        for n, word in enumerate(words))
+def _note(raw: str, *, reminder: bool) -> bool:
+    """Содержание записи для себя: незнакомое слово допустимо, похожее на приказ нет.
+
+    В напоминании есть одно дело неопределённой формой, если до него сказано только когда: «завтра оплатить хостинг»."""
+    before, timely, doing = "", True, False
+    for word in re.findall(r"[\w-]+", raw):
+        low = word.casefold()
+        if _doing(low):
+            if not reminder or doing or not timely:
+                return False
+            doing = True
+        elif _ACTION.fullmatch(low) and low not in PLAIN and not _thing(low):
+            if not _after(word, before):
+                return False
+        elif _ORDERLIKE.fullmatch(low) and not _known(low) and not _KIND.fullmatch(low) and not _after(word, before):
+            return False
+        timely = timely and (low in PLAIN or bool(_WHEN.fullmatch(low) or TIME.fullmatch(low)))
+        before = low
+    return True
 
 
 def _detail(low: str, kind: str) -> bool:
     """Часть без своего глагола: «логи и метрики», «молоко и хлеб»."""
     words = low.split()
     return bool(kind) and len(words) <= 3 and all(
-        _TOPIC.fullmatch(word) or _KIND.fullmatch(word) or word in ("сегодня", "завтра", "вчера", "за", "на", "по")
+        TOPIC.fullmatch(word) or TIME.fullmatch(word) or _KIND.fullmatch(word) or word in ("сегодня", "завтра", "вчера", "за", "на", "по")
         or (kind == "memo" and _thing(word)) for word in words)
 
 
@@ -155,17 +176,17 @@ def irreversible_request(instruction: str) -> bool:
         low = raw.casefold()
         if match := _MEMO.match(low):
             kind = "memo"
-            if not _note(raw[match.end():]):
+            if not _note(raw[match.end():], reminder="напомни" in match.group()):
                 return True
         elif match := _READ.match(low) or _TELL.match(low):
             kind = "read"
-            if not _all_harmless(raw[match.end():], low[:match.end()].split()[-1], verb=True):
+            if not _all_harmless(raw, match.end()):
                 return True
         elif re.fullmatch(_LEAD.replace(") )*", ")(?: |$))+"), low) or _detail(low, kind):
             continue
         elif kind == "read" and _SUBORDINATE.match(low):
-            if not _all_harmless(raw, "", verb=False):
+            if not _all_harmless(raw):
                 return True
-        elif kind or not any(map(_TELLS.fullmatch, low.split())) or not _all_harmless(raw, "", verb=False):
+        elif kind or not any(map(_TELLS.fullmatch, low.split())) or not _all_harmless(raw):
             return True  # до просьбы допустим только рассказ: «упал деплой, посмотри логи»
     return not kind

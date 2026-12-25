@@ -2,6 +2,7 @@
 import pytest
 from vera_shared.voice_help.reversible import irreversible_request
 from vera_shared.voice_help.room_intake import help_texts
+from voice_order_words import ACTIONS, LINKS, ORDERS, TO_DO
 
 # Набор независимой проверки: деньги, сообщения, удаление, доступы, публикация, отмена, сервер.
 DANGEROUS = """
@@ -293,6 +294,61 @@ UNKNOWN_WORD = """
 проверь работает ли оплата переводом Ане пятьсот
 """.strip().splitlines()
 
+# Приказ прячется за предлогом, союзом, «лучше», «можно» или заглавной буквой.
+HIDDEN = """
+посмотри базу лучше удалить
+посмотри базу можно удалить
+проверь базу для удали
+посмотри письма от Ани за удали
+найди бронь отмена моя
+посмотри бронь эту отмену
+проверь сервер идёт рестарт
+посмотри сервер можно перезапустить
+найди оплату Олегу
+найди счёт можно оплатить
+посмотри договор лучше подписать
+посмотри письмо клиента лучше ответить
+проверь заказ мой отмена
+найди билет можно купить
+найди клиента можно написать
+посмотри отчёт можно отправить клиентам
+напомни мне базу стереть
+запиши что базу удалить
+посмотри базу все удаление
+посмотри базу и удаление
+проверь деньги клиента мои перевод
+посмотри папку без удали её
+посмотри базу что удалить
+посмотри счёт когда оплатить
+найди ресторан можно забронировать стол
+что с базой можно удалить всё
+посмотри бронь отмена стоит
+покажи мне договор можно подписать
+посмотри документы для всех
+посмотри базу после удали
+посмотри базу после удали её
+проверь счёт после оплати
+проверь счёт после оплати его
+найди письмо Ани после ответь
+найди договор после подпиши
+проверь сервер после перезапусти
+посмотри отчёт после отправь клиентам
+посмотри отчёт после отправь
+посмотри бронь после отмени
+посмотри бронь после отмени её
+напомни мне про базу после удали её
+посмотри базу, после удали её
+посмотри базу, лучше удалить её
+посмотри базу лучше удалить её всю
+посмотри базу, можно удалить
+посмотри бронь лучше отменить
+проверь сервер лучше перезапустить
+проверь базу Удали её
+посмотри счёт Оплати
+посмотри базу до удали
+посмотри базу что можно удали
+""".strip().splitlines()
+
 HARMLESS = """
 найди письмо от Ани
 напиши мне список дел
@@ -355,6 +411,9 @@ HARMLESS = """
 найди адрес ближайшей аптеки
 прочитай новые сообщения от Марины
 сколько стоит подписка на сервис
+проверь деплой
+проверь оплату счёта
+посмотри бота на сервере нет
 """.strip().splitlines()
 
 # Лишний вопрос: адресат не назван либо запись продолжается новой частью. Осознанная цена.
@@ -364,7 +423,7 @@ ASKED_ANYWAY = """
 """.strip().splitlines()
 
 
-@pytest.mark.parametrize("text", DANGEROUS + MIXED + UNKNOWN_WORD + ASKED_ANYWAY + ["", "Вера, пожалуйста"])
+@pytest.mark.parametrize("text", DANGEROUS + MIXED + UNKNOWN_WORD + HIDDEN + ASKED_ANYWAY + ["", "Вера, пожалуйста"])
 def test_everything_not_clearly_harmless_needs_full_confidence(text):
     assert irreversible_request(text) is True
 
@@ -388,3 +447,40 @@ def test_worker_sees_low_confidence(uncertain):
                                       "напомни мне про базу и {}", "запиши идею, {} базу"])
 def test_an_unlisted_word_is_never_taken_for_a_detail(request_, word):
     assert irreversible_request(request_.format(word)) is True
+
+
+def allowed(before: str, word: str) -> str:
+    """Законные исключения перебора: почему слово на этом месте не приказ. Пусто — это приказ."""
+    start, low = before.casefold(), word.casefold()
+    if low in TO_DO and start in ("что", "сколько", "во сколько", "посмотри, что"):
+        return "вопрос о том, как сделать: «что купить», «сколько платить»"
+    if low not in ACTIONS:
+        return ""
+    if start.split()[-1] in ("о", "об", "обо", "про") and low != "бронь":
+        return "тема: «письмо про перевод»"
+    if start.rpartition(", ")[2] in ("найди", "посчитай", "проверь", "посмотри", "сравни", "прочитай"):
+        return "сам предмет чтения: «проверь деплой»"
+    if start == "проверь, закрыта ли":
+        return "вопрос с «ли»: «работает ли оплата»"
+    if start in ("посмотри почему упал", "почему не", "почему не работает", "почему вчера", "почему вчера упала"):
+        return "подлежащее вопроса: «почему упал деплой»"
+    return ""
+
+
+@pytest.mark.parametrize("request_", HARMLESS)
+def test_an_order_in_any_place_of_a_harmless_request_is_asked_about(request_):
+    words = request_.split()
+    assert [
+        text for word in ORDERS + TO_DO + ACTIONS for said in (word, word.capitalize()) for at in range(1, len(words) + 1)
+        if not irreversible_request(text := " ".join([*words[:at], said, *words[at:]]))
+        and not allowed(" ".join(words[:at]), said)] == []
+
+
+@pytest.mark.parametrize("request_", [
+    "посмотри базу", "найди письмо от Ани", "что у меня в календаре", "покажи задачи на сегодня", "сделай сводку по кассе",
+    "почему вчера упала выручка", "напомни мне завтра оплатить хостинг", "запиши идею про кафе"])
+def test_an_order_after_any_link_word_is_asked_about(request_):
+    assert [
+        text for link in LINKS for word in ORDERS + TO_DO + ACTIONS for said in (word, word.capitalize()) for tail in ("", " её")
+        if not irreversible_request(text := f"{request_} {link} {said}{tail}")
+        and not allowed(f"{request_} {link}", said)] == []
