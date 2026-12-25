@@ -119,14 +119,14 @@ def test_copy_is_restored_in_its_own_limited_container(tmp_path: Path) -> None:
     assert _left(tmp_path) == []
 
     calls = _calls(tmp_path)
-    (run,) = [c for c in calls if c.startswith("run ")]
+    (run,) = (c for c in calls if c.startswith("run "))
     for part in ("--rm", "--pull never", "--network none", "--memory 768m", "--memory-swap 768m",
                  "--cpus 1", "--oom-score-adj 1000", "--log-driver none",
                  "--label vera.restore-drill=1", "--entrypoint timeout sha256:live-image"):
         assert part in run
     live = [c for c in calls if c.startswith("exec") and " vera3-postgres " in c]
     assert live and all("default_transaction_read_only=on" in c and " psql " in c for c in live)
-    (restore,) = [c for c in calls if "pg_restore" in c]
+    (restore,) = (c for c in calls if "pg_restore" in c)
     assert restore.startswith("exec -i vera-restore-drill-")
 
 
