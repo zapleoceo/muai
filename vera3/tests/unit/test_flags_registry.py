@@ -1,12 +1,13 @@
 """Переключатели: разбор значений и совпадение реестра с кодом, docker-compose и docs/flags.md."""
 from __future__ import annotations
 
+import ast
 import datetime
 import re
 
 import pytest
 import yaml
-from flag_reads import PACKAGES, ROOT, constants, reachable, scan
+from flag_reads import PACKAGES, ROOT, aliases, constants, reachable, scan
 from vera_shared import flags
 from vera_shared.flags.office import INBOX, OFFICE
 from vera_shared.flags.spec import PERMANENT, Flag
@@ -138,6 +139,11 @@ def test_flags_are_read_only_through_the_package() -> None:
     unknown = {m: found for m, names in direct.items() if (found := names - NOT_FLAGS)}
     assert not unknown, "опишите переключатель в vera_shared/flags или внесите имя в NOT_FLAGS"
     assert "INBOX_TRIAGE" in constants()["dashboard.console.inbox.triage_mode"].values()  # разбор констант работает
+
+
+def test_the_environment_is_seen_under_other_names() -> None:
+    found = aliases(ast.parse("from os import getenv as g\nenv = os.environ\nread = os.environ.get\nother = d.get"))
+    assert found == {"g", "env", "read"}
 
 
 def test_compose_gives_every_flag_to_its_services_and_to_nobody_else() -> None:

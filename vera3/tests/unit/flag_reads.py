@@ -60,9 +60,21 @@ def _names(module: str, node: ast.expr) -> set[str]:
     return {found} if found else set()
 
 
-def _is_environ(node: ast.AST) -> bool:
-    return any(isinstance(n, ast.Attribute) and n.attr == "environ" or isinstance(n, ast.Name) and n.id == "environ"
-               for n in ast.walk(node))
+def _is_environ(node: ast.AST, aliases: frozenset[str] = frozenset()) -> bool:
+    return any(isinstance(n, ast.Attribute) and n.attr == "environ"
+               or isinstance(n, ast.Name) and (n.id == "environ" or n.id in aliases) for n in ast.walk(node))
+
+
+def aliases(tree: ast.Module) -> frozenset[str]:
+    """Другие имена окружения: `from os import getenv as g`, `env = os.environ`, `read = os.environ.get`."""
+    found = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and node.module == "os":
+            found.update(a.asname or a.name for a in node.names if a.name in ("environ", "getenv"))
+        elif isinstance(node, ast.Assign) and isinstance(node.value, ast.Attribute) and (
+                node.value.attr in ("environ", "getenv") or node.value.attr == "get" and _is_environ(node.value)):
+            found.update(t.id for t in node.targets if isinstance(t, ast.Name))
+    return frozenset(found)
 
 
 @cache
@@ -72,7 +84,13 @@ def scan() -> tuple[dict[str, set[tuple[str, str]]], dict[str, set[str]], dict[s
     direct: dict[str, set[str]] = {}
     keyed: dict[str, set[str]] = {}
     for module, tree in modules().items():
+        known = aliases(tree)
         for node in ast.walk(tree):
+            if isinstance(node, ast.Call) and node.args and isinstance(node.func, ast.Name) and node.func.id in known:
+                names = _names(module, node.args[0])
+                direct.setdefault(module, set()).update(names)
+                keyed.setdefault(module, set()).update(names)
+                continue
             if isinstance(node, ast.Subscript):
                 names, owner = _names(module, node.slice), node.value
             elif isinstance(node, ast.Call) and node.args and isinstance(node.func, ast.Attribute):
@@ -87,7 +105,7 @@ def scan() -> tuple[dict[str, set[tuple[str, str]]], dict[str, set[str]], dict[s
             else:
                 continue
             keyed.setdefault(module, set()).update(names)
-            if _is_environ(owner):
+            if _is_environ(owner, known):
                 direct.setdefault(module, set()).update(names)
     return through, direct, keyed
 

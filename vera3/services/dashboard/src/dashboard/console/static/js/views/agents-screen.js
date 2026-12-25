@@ -84,7 +84,6 @@ export function dispatcherCard(d, now, chain = null) {
       h("small", { class: "ag-state", "data-alive": String(d.alive) },
         d.available ? state : "Источник данных недоступен")), d.available && icon("next", 14));
   if (!d.available) return h("div", { class: "ag-dispatcher ag-node", "data-key": "dispatcher" }, summary);
-  const activity = d.pulse_source === "inbox_attempts" ? "последняя попытка" : "последняя проверка";
   const miss = Object.entries(d.misses).map(([k, n]) => `${k}: ${n}`).join(", ");
   const modelAt = d.model_served ? d.last_result_at : d.model_at;
   const time = modelAt ? ` · ${when(modelAt)}` : "";
@@ -92,7 +91,7 @@ export function dispatcherCard(d, now, chain = null) {
     ["Настроенный режим", MODE[d.requested_mode] || "Не подтверждён"],
     ["Рабочий режим", MODE[d.mode] || "Не определён"],
     ["Где запущен", d.host || "Не подтверждено"],
-    ["Пульс", d.pulse_at ? `${activity} ${ago(d.pulse_at, now)}` : "Нет отметки"],
+    ["Пульс", d.pulse_at ? `последняя проверка ${ago(d.pulse_at, now)}` : "Нет отметки"],
     ["Связь с Room", d.room_status === "ready" ? "Запись карточки подтверждена" : "Нет подтверждённой записи"],
     modelEvidence(d, time) || ["Модель ответа", "Для последнего решения модель не подтверждена"],
     ["Последнее решение", d.last_result_at ? when(d.last_result_at) : "Нет отметки"],

@@ -109,7 +109,7 @@ async def test_migration_mirror_and_parity(pg_schema_reset, monkeypatch):
         from dashboard.console.inbox import feed, live_feed, store
 
         answers, desktop = [], []
-        for mode in store.MODES:
+        for mode in ("kv", "tables"):
             monkeypatch.setenv("INBOX_STORE", mode)
             page = await feed.inbox("", "", "", "")
             answers.append({k: v for k, v in page.items() if k != "sources"})
