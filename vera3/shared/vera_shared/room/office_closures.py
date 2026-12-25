@@ -17,7 +17,7 @@ from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.office.owner_task import OWNER, owner_words
 from vera_shared.office.waiting_cards import shown_title
 from vera_shared.owner_mail import box
-from vera_shared.owner_mail.policy import Topic, last_morning, may_send
+from vera_shared.owner_mail.policy import Topic, digest_time, last_morning
 from vera_shared.room.office_notice import ORDINARY, digest_ready
 from vera_shared.room.personal import is_personal
 from vera_shared.voice_help.policy import help_task_id
@@ -98,8 +98,8 @@ async def sort_closures(since: datetime, now: datetime, render: Render) -> int:
 
 
 async def post_digest(since: datetime, now: datetime, render: Callable[[list[Card]], str]) -> int:
-    """Закрытое до начала сегодняшнего рабочего окна, по строке на карточку."""
-    if not may_send(Topic.CLOSURE, now):
+    """Закрытое до 08:00, по строке на карточку. Собирается по расписанию сводок."""
+    if not digest_time(now):
         return 0
     async with get_session() as db:
         if not await digest_ready(db):

@@ -162,7 +162,7 @@
 | [stall-board.md](./stall-board.md) | Пульт зависших задач |
 | [office-agents.md](./office-agents.md) | Конструктор агентов и AgentRunner |
 | [office-short-tools.md](./office-short-tools.md) | Короткий набор инструментов Офиса |
-| [owner-mail.md](./owner-mail.md) | Сообщения владельцу от бота: сразу, в рабочее окно или в сводке; тихие часы, исходящие, общая пауза Telegram (миграция 144) |
+| [owner-mail.md](./owner-mail.md) | Сообщения владельцу от бота: личное сразу в любой час, сводки по расписанию; исходящие, общая пауза Telegram (миграция 144) |
 | [office-outbound.md](./office-outbound.md) | Отправка людям от имени владельца |
 | [office-telegram-answers.md](./office-telegram-answers.md) | Вопросы Офиса в Telegram |
 | [office-closure-notices.md](./office-closure-notices.md) | Отчёты о закрытии карточек |
@@ -184,6 +184,7 @@
 | Doc | Scope |
 |---|---|
 | [office-panel.md](./office-panel.md) | Пульт my.zapleo.com: вход, API, экраны |
+| [pult-worker.md](./pult-worker.md) | Фоновые циклы Пульта: список, отдельная служба, один владелец |
 | [console-desktop.md](./console-desktop.md) | Рабочий стол владельца |
 | [console-dashboard.md](./console-dashboard.md) | Дашборд пульта |
 | [console-activity.md](./console-activity.md) | Лента Офиса на рабочем столе |

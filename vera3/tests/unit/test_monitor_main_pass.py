@@ -78,7 +78,7 @@ class Box:
             os.environ, STUB=self.stub.as_posix(), STATE_DIR=self.state.as_posix(),
             ENV_FILE=(tmp / "env").as_posix(), COMPOSE_DIR=tmp.as_posix(),
             MEMINFO=(tmp / "meminfo").as_posix(), BACKUP_ROOT=(tmp / "none").as_posix(),
-            MIGRATIONS_DIR=(tmp / "migrations").as_posix(), OWNER_HOUR="12",
+            MIGRATIONS_DIR=(tmp / "migrations").as_posix(),
             OFFICE_GRACE_MIN="0")
 
     def seed(self, name: str, value: object) -> None:
