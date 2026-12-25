@@ -1,3 +1,4 @@
+# ruff: noqa: E402
 """Сводка коннекторов на живом Postgres: оборванный запрос, занятый пул, чужая блокировка."""
 from __future__ import annotations
 
@@ -10,6 +11,9 @@ import asyncpg
 import pytest
 import pytest_asyncio
 import vera_shared.db.engine as engine_mod
+# Пульт читает их при импорте; значения те же, что в tests/unit/conftest.py.
+for name, value in {"TOKEN_SECRET": "0" * 44, "TELEGRAM_BOT_TOKEN": "1:test", "OWNER_TELEGRAM_ID": "169510539"}.items():
+    os.environ.setdefault(name, value)
 from dashboard.console import connectors
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from vera_shared.db import (  # noqa: F401
