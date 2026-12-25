@@ -115,9 +115,8 @@ export function tasksView(root, ctx) {
       hint.hidden = true;
     } else {
       hint.hidden = false;
-      const narrowed=filtered();
-      hintText.textContent=narrowed?"Нет задач по выбранным фильтрам.":"Открытых задач нет";
-      hintReset.hidden=!narrowed;
+      hintText.textContent = active.length ? "Фильтры скрыли задачи · " + active.length : "Открытых задач нет";
+      hintReset.hidden = !active.length;
     }
     clear.hidden = !filtered() || (!hint.hidden && !hintReset.hidden);
     const groups = groupTasks(shownItems);
