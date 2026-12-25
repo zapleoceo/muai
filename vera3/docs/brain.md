@@ -80,6 +80,40 @@ number is lost and the retry makes a second job.
 The order does not bring back free-model quota that a mailing has already spent: on 2026-12-24, 374 Jira letters took
 one `chat:fast` call each within 20 minutes, and live messages that arrived afterwards waited for the keys to recover.
 
+### Личный контекст разбора в базе (2026-12-25)
+
+Репозиторий открытый, поэтому в коде правил нет имён близких, должности, переезда, доли в бизнесе и рабочих адресов, там общий текст. Значения владельца лежат
+в `console_studio_items`: kind=`triage_owner`, id=`context`, body `{"context": …, "family": …}`. `triage_one()` и
+`triage_group_batch()` читают запись на каждый вызов, `personalize()` вставляет значения в системное сообщение как есть,
+после `.format()`. С прежними значениями запрос побайтно совпадает с прежним (`test_triage_owner_context.py`).
+
+Записи нет, она испорчена или база не ответила: разбор продолжается по общему тексту, а DOT и Duet получают сообщение в комнате `main`,
+одно в сутки на причину; при сбое базы сообщение уходит, когда она снова отвечает. Имя, адрес или телефон в файлах правил роняет `test_triage_rules_no_personal_data.py`.
+
+**Выкладка: одна команда ДО слияния**, из корня рабочей копии с этим кодом, в bash (в PowerShell нет `<`):
+
+```bash
+ssh hetzner-root 'docker exec -i vera3-brain-triage-1 python -' < vera3/scripts/seed_triage_owner_context.py
+```
+
+Скрипт берёт значения из работающего старого кода, пишет запись, перечитывает её и фиксирует одной транзакцией. Сами
+значения не печатает.
+
+- `OK: …` (код 0): запись в базе и подтверждена, можно сливать. Повторный запуск ничего не меняет.
+- `NOTHING WRITTEN: …` (код 1): ничего не записано, сливать нельзя. Причина в строке: в контейнере уже новый код,
+  в базе другая запись или у старого промпта неожиданный вид.
+- `NOT CONFIRMED: …` (код 1): ошибка базы. Повторить ту же команду, до `OK` не сливать.
+
+Опоздали со скриптом или запись испорчена: откат не нужен. Вернуть строку из ночной копии базы, а если её там нет,
+внести вручную в `psql`. Значения взять из `prompts.py` до переноса (`git log -- <путь>`): `context` — весь текст
+`_TRIAGE_CONTEXT`, `family` — часть `_TRIAGE_RULES` между `family — ` и `;`. Действует со следующего события.
+
+```sql
+INSERT INTO console_studio_items (kind, id, body)
+VALUES ('triage_owner', 'context', jsonb_build_object('context', $v$…$v$, 'family', $v$…$v$))
+ON CONFLICT (kind, id) DO UPDATE SET body = excluded.body;
+```
+
 ## Structured output: json_schema, not json_object
 
 2026-07-02: both `worker.py::triage_one` (workflow=`triage`) and

@@ -1,8 +1,9 @@
 #!/bin/bash
 # Automated test — 10 разнообразных вопросов Вере 3.0 через search API
-# Запуск: ssh hetzner-root bash /var/www/vera3/scripts/test_10_questions.sh
+# Запуск: ssh hetzner-root bash /var/www/vera3/scripts/test_10_questions.sh "Имя Фамилия"
 
 set -u
+PERSON="${1:?укажите имя и фамилию знакомого Вере человека}"
 
 ask() {
   local Q="$1"
@@ -21,7 +22,7 @@ ask() {
   sleep 2
 }
 
-ask "кто такой Дмитрий Егоров"
+ask "кто такой $PERSON"
 ask "что было с переездом в Индонезию"
 ask "что Маша мне писала в последнее время"
 ask "какие были обсуждения по Veranda бару"

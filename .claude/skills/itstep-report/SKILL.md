@@ -160,7 +160,7 @@ at night, never appear in any report at all.
   (missed on 2026-07-22 → "отвратительный отчет"). Email carries whole
   threads that never appear in Telegram: tax/payment approvals (Галина,
   Мардар, Корень), petty-cash approvals (Марина), HQ threads (Катерина,
-  Егоров), Дарья's written meeting summaries, Read AI meeting summaries
+  the director's manager), the team's written meeting summaries, Read AI meeting summaries
   (subject "Read Meeting Report" — gives topics/time of calls that
   otherwise leave no trace), Sintegrum reminders, Meta ad approvals. Skim
   all of it; skip pure marketing/newsletter noise.
