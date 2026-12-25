@@ -22,11 +22,11 @@ CREATE TABLE IF NOT EXISTS fin_auto_journal (
     id           BIGSERIAL    PRIMARY KEY,
     tx_id        BIGINT       NOT NULL REFERENCES fin_transactions(id) ON DELETE CASCADE,
     rule         VARCHAR(64)  NOT NULL,             -- owner_rule:<id>
-    action       VARCHAR(16)  NOT NULL,             -- applied | undone | revoked
+    action       VARCHAR(16)  NOT NULL,             -- applied | undone | revoked | rolled_back (откат 139)
     explanation  TEXT,
     run_id       VARCHAR(36),
     at           TIMESTAMP    NOT NULL DEFAULT (now() AT TIME ZONE 'UTC'),
-    CONSTRAINT ck_fin_auto_journal_action CHECK (action IN ('applied', 'undone', 'revoked'))
+    CONSTRAINT ck_fin_auto_journal_action CHECK (action IN ('applied', 'undone', 'revoked', 'rolled_back'))
 );
 CREATE INDEX IF NOT EXISTS ix_fin_auto_journal_tx ON fin_auto_journal (tx_id, rule);
 CREATE INDEX IF NOT EXISTS ix_fin_auto_journal_at ON fin_auto_journal (at DESC);

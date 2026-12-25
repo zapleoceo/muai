@@ -270,3 +270,56 @@ async def test_different_answers_on_other_accounts_explain_nothing():
     assert explain_rules.owner_rule(tx, [first, legacy]) is None  # прежний ответ расходится: нужен вопрос
     assert explain_rules.owner_rule(tx, [first, rule(5, "Подарки", 2, narrowed=True)]).rule == "owner_rule:1"
     assert explain_rules.owner_rule(tx, [first, other, rule(6, "Ремонт", 3)]).rule == "owner_rule:6"  # свой счёт первым
+
+
+async def test_after_a_revocation_the_rule_of_another_account_does_not_step_in(sqlite_db):
+    first = await _seed(sqlite_db)
+    at = utc_naive_now() - timedelta(minutes=50)
+    await _set(sqlite_db, "UPDATE fin_transactions SET at = :at WHERE id = 7", at=at)
+    second = await _answer(sqlite_db, 7, "Продукты", at)  # тот же ответ на втором счёте
+    await _set(sqlite_db, "UPDATE fin_explain_rules SET auto_from = :at", at=at)
+    assert await explain_repo.run_rules(fixed(REFS)) == 1
+    assert (await explain_repo.explanation_of(4))["rule"] == f"owner_rule:{first}"
+    assert await explain_repo.revoke_rule(first)
+    await _set(sqlite_db, "INSERT INTO fin_transactions (id, account_id, op_type, at, amount, currency, counterparty_raw)"
+                          " VALUES (10, 1, 'statement', :at, -4, 'USD', 'SILPO')", at=utc_naive_now())
+    assert await explain_repo.run_rules(fixed(REFS)) == 0  # ни снятая операция, ни новая на этом счёте
+    assert await explain_repo.apply_rules_to(4, REFS) is False and await explain_repo.apply_rules_to(10, REFS) is False
+    assert second in {r.id for r in await explain_repo.rules()}
+
+
+async def test_a_new_answer_keeps_the_owner_narrowing(sqlite_db):
+    rule = await _seed(sqlite_db)
+    assert await explain_repo.narrow_rule(rule)
+    newer = await _answer(sqlite_db, 4, "Подарки", utc_naive_now() - timedelta(minutes=9))
+    live, = await explain_repo.rules()
+    assert (live.id, live.narrowed) == (newer, True)
+    await _set(sqlite_db, "UPDATE fin_explain_rules SET auto_from = answered_at")
+    assert await explain_repo.run_rules(fixed(REFS)) == 0  # на другом счёте новая версия тоже не действует
+
+
+async def test_half_of_an_own_transfer_is_not_explained_by_a_rule(sqlite_db):
+    await _seed(sqlite_db)
+    await _set(sqlite_db, "INSERT INTO fin_transactions (id, account_id, op_type, at, amount, currency, counterparty_raw)"
+                          " SELECT 11, 2, 'statement', at, 7, 'USD', 'Зачисление' FROM fin_transactions WHERE id = 4")
+    assert await explain_repo.run_rules(fixed(REFS)) == 1
+    assert await explain_repo.explanation_of(4) is None and await explain_repo.explanation_of(7) is not None
+
+
+async def test_migration_rollback_is_not_an_owner_decision(sqlite_db):
+    await _seed(sqlite_db)
+    assert await explain_repo.run_rules(fixed(REFS)) == 2
+    assert await auto_journal.undo(7)
+    await _set(sqlite_db, "INSERT INTO fin_auto_journal (tx_id, rule, action, at)"  # как `rollback/139_…down.sql`
+                          " SELECT tx_id, rule, 'rolled_back', :at FROM fin_explanations", at=utc_naive_now())
+    await _set(sqlite_db, "DELETE FROM fin_explanations")
+    assert await explain_repo.run_rules(fixed(REFS)) == 1  # 4 записана снова, отмена 7 не забыта
+    assert await explain_repo.explanation_of(7) is None and await explain_repo.explanation_of(4) is not None
+
+
+async def test_narrowing_survives_a_revocation_and_a_new_answer(sqlite_db):
+    rule = await _seed(sqlite_db)
+    assert await explain_repo.narrow_rule(rule) and await explain_repo.revoke_rule(rule)
+    newer = await _answer(sqlite_db, 4, "Подарки", utc_naive_now() + timedelta(seconds=1))
+    live, = await explain_repo.rules()
+    assert (live.id, live.narrowed) == (newer, True)

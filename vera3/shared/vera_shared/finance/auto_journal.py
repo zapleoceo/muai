@@ -23,6 +23,7 @@ BY_CODE = "code"  # запись без правила: перевод межд�
 TRANSFER = "transfer:"  # правило пары: `transfer:<операция>:<операция>`, отмена одной половины снимает обе
 MIGRATION = "139_fin_auto_journal"
 APPLIED, UNDONE, REVOKED = "applied", "undone", "revoked"
+BY_OWNER = f"('{UNDONE}', '{REVOKED}')"  # решения владельца; снятое откатом миграции (`rolled_back`) к ним не относится
 
 
 async def columns(s, table: str) -> set[str]:
@@ -56,11 +57,13 @@ async def record(s, tx_id: int, rule: str, action: str, explanation: str | None 
 
 
 async def undone(s, tx_ids: list[int] | None = None) -> set[tuple[int, str]]:
-    """Какие пары (операция, правило) владелец отменил. Без списка — все."""
+    """Операции и правила, запись которых снята: отменой владельца, отзывом или сужением правила. Без списка — все.
+
+    Откат миграции сюда не входит: владелец ничего не отменял."""
     if tx_ids == []:
         return set()
-    stmt, args = text(f"SELECT tx_id, rule FROM {TABLE} WHERE action = :a{'' if tx_ids is None else ' AND tx_id IN :ids'}"
-                      ), {"a": UNDONE}
+    stmt, args = text(f"SELECT tx_id, rule FROM {TABLE} WHERE action IN {BY_OWNER}{'' if tx_ids is None else ' AND tx_id IN :ids'}"
+                      ), {}
     if tx_ids is not None:
         stmt, args = stmt.bindparams(bindparam("ids", expanding=True)), {**args, "ids": sorted(tx_ids)}
     return {(r.tx_id, r.rule) for r in (await s.execute(stmt, args)).all()}
@@ -76,7 +79,7 @@ async def undone_at(s, rules: list[str]) -> dict[str, datetime]:
 
 
 async def refused(s, tx_ids: list[int]) -> set[int]:
-    """Операции, где владелец отменил запись кода или отклонил предложение по правилу: само туда ничего не пишется."""
+    """Операции, где запись кода снята или владелец отклонил предложение по правилу: само туда ничего не пишется."""
     found = {tx_id for tx_id, _ in await undone(s, tx_ids)}
     if tx_ids and await columns(s, "financier_suggestions"):
         found |= set((await s.execute(text(

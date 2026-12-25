@@ -89,6 +89,7 @@ async def _by_rules(refs: set[str], only: Iterable[int] | None = None) -> dict[s
     if rules_mod is None or not (rules or gone) or not refs:
         return found
     undone = await deps_plan.undone_rules()
+    withdrawn = {tx_id for tx_id, _ in undone}
     async with get_session() as s:
         created = dict((await s.execute(text("SELECT id, created_at FROM fin_explain_rules WHERE NOT archived")
                                         .columns(created_at=DateTime()))).all())
@@ -102,7 +103,7 @@ async def _by_rules(refs: set[str], only: Iterable[int] | None = None) -> dict[s
         fits = [r for r in rules if deps_plan.by_rules(rules_mod, tx, [r])]
         if fits:
             # Подходящие правила с разными ответами операцию не объясняют, отменённое владельцем тоже.
-            chosen = deps_plan.by_rules(rules_mod, tx, rules)
+            chosen = deps_plan.by_rules(rules_mod, tx, rules, gone, withdrawn)
             if chosen and (tx["id"], chosen.rule) not in undone:
                 found["ruled"].append(tx["id"])
             if tx["seen_at"] and any(created.get(r.id) and created[r.id] > tx["seen_at"] for r in fits):
@@ -131,7 +132,8 @@ async def _due(s: Any) -> str:
         cases.append("WHEN EXISTS (SELECT 1 FROM fin_explanations x WHERE x.tx_id = t.id"
                      " AND x.explained_at > s.updated_at) THEN 'explained'")
     if await auto_journal.ready(s):
-        cases.append("WHEN EXISTS (SELECT 1 FROM fin_auto_journal j WHERE j.tx_id = t.id AND j.action <> 'applied'"
+        cases.append("WHEN EXISTS (SELECT 1 FROM fin_auto_journal j WHERE j.tx_id = t.id"
+                     f" AND j.action IN {auto_journal.BY_OWNER}"
                      " AND j.at > s.updated_at) THEN 'undone'")
     cases += ["WHEN t.id IN :renewed THEN 'owner_rule'", "WHEN t.id IN :paired THEN 'transfer'"]
     if await has_table("fin_tx_links"):

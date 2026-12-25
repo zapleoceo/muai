@@ -271,7 +271,8 @@ async def propose(tx: dict[str, Any], found: Assessment) -> int:
     near = found.events if found.vera.get("window") == "operation" else []
     made = await _suggest(tx, found.item, near, found.out["explained"])
     rule = found.rule
-    if rule and rule.get("source_ref") and await deps_plan.apply_rule(tx["id"], found.refs):
+    # Половину пары, похожей на перевод себе, правило само не объясняет: оно только предлагается, решает владелец.
+    if rule and rule.get("source_ref") and not found.pair and await deps_plan.apply_rule(tx["id"], found.refs):
         rule, found.out["auto"] = None, rule["rule_id"]  # записано кодом: прежнее открытое предложение снимается
     made += await suggestions.rule_offer(tx["id"], rule)
     if found.undone:
@@ -333,7 +334,7 @@ async def _ask_undone(tx: dict[str, Any]) -> int:
     about = question([Operation(tx.get("counterparty_raw"), tx.get("description"), Decimal(str(tx["amount"])),
                                 tx.get("currency"), _tx_day(tx))])
     return int(await suggestions.ask_owner(tx["id"], {
-        "question": f"Прежнее объяснение вы отменили. {about}", "source": UNDONE}) is True)
+        "question": f"Прежнее объяснение снято. {about}", "source": UNDONE}) is True)
 
 
 async def review_tx(tx: dict[str, Any], ctx: Ctx, ask: agent.Ask | Handoff | None = None,

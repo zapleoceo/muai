@@ -1,4 +1,5 @@
 """FIN-07 в разборе Финансиста: запись по правилу, отмена с вопросом владельцу, отказ и показ. Данные выдуманные."""
+from dataclasses import replace
 from datetime import timedelta
 from types import SimpleNamespace
 
@@ -137,3 +138,41 @@ async def test_engine_asks_about_an_undone_operation_without_the_model(auto_db, 
     await done.effect()
     row, = await suggestions.open_list()
     assert (row["kind"], row["payload"]["source"]) == ("question", "undone")
+
+
+async def test_operation_withdrawn_by_a_revocation_becomes_a_question(auto_db, clock):  # noqa: F811
+    await sql(auto_db, "UPDATE fin_accounts SET provider_ref = 'mono:k2' WHERE id = 2")
+    refs = {*CTX.refs, "mono:k2"}
+    ctx = replace(CTX, refs=refs)
+    await _add(auto_db, 1, name="Shop One", at="2026-01-05 09:00:00")
+    await _add(auto_db, 3, name="Shop One", at="2026-01-05 10:00:00")
+    await sql(auto_db, "UPDATE fin_transactions SET account_id = 2 WHERE id = 3")
+    await _answer(auto_db, 1, "Продукты", NOW)
+    await _answer(auto_db, 3, "Продукты", NOW + timedelta(minutes=1))
+    await _add(auto_db, 2, name="Shop One", at="2026-12-19 10:30:00")
+    clock.now = NOW + 60 * HOUR
+    await backlog.backlog_pass(ctx)
+    rule = (await explain_repo.explanation_of(2))["rule"]
+    clock.now += HOUR
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(explain_repo, "utc_naive_now", clock)
+        assert await explain_repo.revoke_rule(int(rule.partition(":")[2]))
+    for _ in range(2):
+        clock.now += HOUR
+        await backlog.backlog_pass(ctx)
+    assert await explain_repo.explanation_of(2) is None
+    assert [(r["kind"], r["tx_id"], r["payload"]["source"]) for r in await suggestions.open_list() if r["tx_id"] == 2] == [
+        ("question", 2, "undone")]
+
+
+async def test_half_of_an_own_transfer_only_gets_the_offer_of_the_rule(auto_db, clock):  # noqa: F811
+    await _add(auto_db, 1, name="Shop One", at="2026-01-05 09:00:00")
+    await _answer(auto_db, 1, "Продукты", NOW)
+    await _add(auto_db, 2, name="Shop One", at="2026-12-19 10:30:00")
+    await _add(auto_db, 3, name="Зачисление", amount="7", at="2026-12-19 10:31:00")
+    await sql(auto_db, "UPDATE fin_accounts SET provider_ref = 'mono:k2' WHERE id = 2")
+    await sql(auto_db, "UPDATE fin_transactions SET account_id = 2 WHERE id = 3")
+    clock.now = NOW + 60 * HOUR
+    await backlog.backlog_pass(replace(CTX, refs={*CTX.refs, "mono:k2"}))
+    assert await explain_repo.explanation_of(2) is None
+    assert [offer[1] for offer in await _offers()] == [2]

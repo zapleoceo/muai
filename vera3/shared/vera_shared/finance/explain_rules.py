@@ -8,7 +8,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from decimal import Decimal
@@ -130,7 +130,10 @@ def _fits(rule: OwnerRule, tx: Tx, text: str, name: str, direction: str) -> bool
     return rule.pattern.casefold() in text
 
 
-def owner_rule(tx: Tx, rules: Iterable[OwnerRule]) -> Explained | None:
+def owner_rule(tx: Tx, rules: Iterable[OwnerRule], revoked: Iterable[OwnerRule] = (),
+               withdrawn: Collection[int] = ()) -> Explained | None:
+    """`revoked` — отозванные правила, `withdrawn` — операции, с которых запись кода снята: правило другого счёта там
+    не действует, пока владелец не ответил на этом счёте снова."""
     text = f"{tx.counterparty_raw or ''} {tx.description or ''}".casefold()
     direction = "in" if tx.amount > 0 else "out"
     name = recipient(tx.counterparty_raw)
@@ -139,6 +142,9 @@ def owner_rule(tx: Tx, rules: Iterable[OwnerRule]) -> Explained | None:
     # Чужие счета сюда не приходят, их отсекает контур вызывающего: «другой счёт» здесь тоже свой.
     wide = [r for r in found if r.exact and not r.narrowed]
     if not own and wide:
+        if tx.id in withdrawn or any(r.exact and r.account_id == tx.account_id and _fits(r, tx, text, name, direction)
+                                     for r in revoked):
+            return None
         # Прежний ответ (вид не записан) на другой счёт не переходит, но показывает, что ответы расходятся.
         said = [*wide, *(r for r in found if r.exact and r.op_type is None)]
         if len({" ".join(r.explanation.split()).casefold() for r in said}) > 1:
@@ -152,6 +158,12 @@ def owner_rule(tx: Tx, rules: Iterable[OwnerRule]) -> Explained | None:
 
 
 def explain(tx: Tx, others: Iterable[Tx], rules: Iterable[OwnerRule],
-            confirmed: Iterable[frozenset[int]] = ()) -> Explained | None:
-    """Порядок: правило владельца, затем подтверждённый перевод. Кандидат на перевод правило владельца не перекрывает."""
-    return owner_rule(tx, rules) or own_transfer(tx, others, confirmed)
+            confirmed: Iterable[frozenset[int]] = (), revoked: Iterable[OwnerRule] = (),
+            withdrawn: Collection[int] = ()) -> Explained | None:
+    """Порядок: правило владельца, затем подтверждённый перевод. Кандидат на перевод явное правило не перекрывает, а
+    правило из ответа (`exact`) половину пары, похожей на перевод себе, не объясняет: оно только о получателе."""
+    others, rules = list(others), list(rules)
+    by_rule = owner_rule(tx, rules, revoked, withdrawn)
+    if by_rule and tx.id in own_transfer_pairs([*others, tx]):
+        by_rule = owner_rule(tx, [r for r in rules if not r.exact])
+    return by_rule or own_transfer(tx, others, confirmed)
