@@ -6,6 +6,8 @@ from typing import Annotated, Any
 
 from fastapi import HTTPException, Response
 from pydantic import BaseModel, ConfigDict, Field
+from vera_shared.db.models_mcp import McpAuditRow
+from vera_shared.hub import access_log
 from vera_shared.hub.names import EXACT_GRANT_UPSTREAMS, WRITE_GRANT_UPSTREAMS
 from vera_shared.hub.repo_categories import list_categories
 from vera_shared.hub.status import build_status
@@ -19,9 +21,15 @@ from dashboard.console.vera.hub_access_repo import (
     read_access,
     shown,
 )
-from dashboard.console.vera.hub_access_rules import Level, change_access, grant_all
+from dashboard.console.vera.hub_access_rules import (
+    Level,
+    access_level,
+    change_access,
+    grant_all,
+)
 
 router = section_router()
+LOG_ROWS = 100
 NO_STORE = {"Cache-Control": "no-store"}
 STALE = "Доступ или список коннекторов изменился. Проверьте и повторите"
 
@@ -49,6 +57,25 @@ async def vera_hub_access(response: Response) -> dict[str, Any]:
                                "exact_only": c["id"] in EXACT_GRANT_UPSTREAMS} for c in group["connectors"]]}
               for group in status["categories"] if group["connectors"]]
     return {"categories": groups, "clients": clients}
+
+
+def _log_entry(row: McpAuditRow, inventory: Inventory) -> dict[str, Any]:
+    """Что изменилось на деле: отзыв из общего права — один закрытый коннектор, а не список выданных взамен."""
+    old, new = ((side or {}).get("allow") or [] for side in (row.before, row.after))
+    levels = [(key, item, access_level(old, key), access_level(new, key)) for key, item in inventory.items()]
+    changes = [{"id": key, "title": redact_view(item.title), "was": was, "level": level}
+               for key, item, was, level in levels if was != level]
+    return {"id": row.id, "at": row.created_at, "by": row.client, "action": row.tool,
+            "subject": redact_view(row.args.get("name", "")), "changes": changes,
+            "future": ("*" in new) if ("*" in new) != ("*" in old) else None}
+
+
+@router.get("/hub/access/log")
+async def vera_hub_access_log(response: Response) -> dict[str, Any]:
+    """Последние изменения прав: клиенты хаба, агенты Веры и должности."""
+    response.headers.update(NO_STORE)
+    _, inventory = await read_access()
+    return {"entries": [_log_entry(row, inventory) for row in await access_log.recent(LOG_ROWS)]}
 
 
 async def _edit(target: AccessTarget, change: Callable[[list[str], Inventory], list[str]]) -> dict[str, Any]:
