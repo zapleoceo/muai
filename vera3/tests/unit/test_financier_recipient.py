@@ -4,15 +4,14 @@ from dataclasses import replace
 from datetime import timedelta
 
 import pytest
-from dashboard.console.financier import backlog, backlog_queue, owner_rules, suggestions
+from dashboard.console.financier import backlog, backlog_queue, suggestions
 from financier_support import NOW, sql
-from test_financier_owner_rules import rules_db  # noqa: F401 — фикстура
+from test_financier_owner_rules import _answer, rules_db  # noqa: F401 — фикстура
 from test_financier_pair_questions import ASK
 from test_financier_text_questions import (  # noqa: F401 — фикстура clock
     CTX,
     DONE,
     _add,
-    _answer,
     _model,
     _open,
     clock,
@@ -85,7 +84,7 @@ async def test_the_answer_about_a_hidden_account_stays_with_its_operation(rules_
     assert await _pass(clock, ask) == {"explained": 1}
     asked, = await _open()
     assert (asked["kind"], asked["payload"]["similar"]["tx_ids"]) == ("question", [2, 3])
-    assert await explain_repo.rules() == [] and await owner_rules.learn(CTX.refs) == 0
+    assert await explain_repo.rules() == []
     assert await _pass(clock, ask) == {} and await _open() == [asked]
     await _named(rules_db, 4, HIDDEN)
     await _pass(clock, ask)

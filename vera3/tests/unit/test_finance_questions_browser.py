@@ -6,6 +6,8 @@ from dashboard.console.financier import suggestions
 from financier_support import create_tables
 from sqlalchemy import text
 from test_finance_feed import REFS, ROWS, seed
+from test_financier_owner_rules import F5
+from vera_shared.finance import explain_repo
 
 chromium = browser.chromium
 served = browser.served
@@ -53,7 +55,7 @@ async def test_owner_reads_and_answers_only_what_he_picked(served, chromium, sql
             done = (await s.execute(text(
                 "SELECT id FROM fin_transactions WHERE explained_by='owner' ORDER BY id"))).scalars().all()
         assert list(done) == [2]
-        assert await group.locator("input[type=checkbox]").count() == 2
+        assert await group.locator(".fin-question-op input").count() == 2
         assert await panel.locator("[data-kind=event_link]").count() == 0
         await view.get_by_role("button", name="Предложения", exact=True).click()
         link = panel.locator("[data-kind=event_link]")
@@ -64,6 +66,53 @@ async def test_owner_reads_and_answers_only_what_he_picked(served, chromium, sql
         await panel.get_by_text("Закрыто без ответа").wait_for()
         assert await suggestions.count("event_link") == 0
         assert await browser.no_sideways_scroll(page)
+        assert not errors
+    finally:
+        await page.close()
+
+
+@pytest.mark.asyncio
+async def test_only_the_visible_mark_makes_a_rule(served, chromium, sqlite_db, monkeypatch):
+    monkeypatch.setenv("FINANCE_FEED", "on")
+    monkeypatch.setattr(scope, "confirmed_refs", refs)
+    await seed(sqlite_db, [(1, 3, "card", 1, "-5", "Shop One", "unknown"), (2, 3, "card", 2, "-6", "Shop One", "unknown"),
+                           (3, 1, "statement", 3, "70", "Іван Зразок", "unknown"),
+                           (4, 1, "statement", 4, "80", "Іван Зразок", "unknown"),
+                           (5, 1, "statement", 5, "-9", "Card *1234", "unknown")])
+    async with sqlite_db() as s:
+        await s.execute(text(F5[0]))
+        await s.commit()
+    await create_tables()
+    for name, ids in (("shop", [1, 2]), ("person", [3, 4]), ("number", [5])):
+        await suggestions.suggest("question", "text:" + name, {"question": name, "tx_ids": ids})
+    page, errors = await browser.open_console(chromium, served, 1280, "#finance")
+    try:
+        view = browser.window(page, "finance").locator(".fin-page")
+        await view.get_by_role("button", name="Вопросы", exact=True).click()
+        panel = view.locator(".fin-questions")
+        shop, person, number = (panel.locator(".fin-question", has_text=name) for name in ("Shop One", "Іван Зразок", "Card *1234"))
+        mark = "И для следующих таких же"
+        await shop.wait_for()
+        assert await number.get_by_label(mark).count() == 0  # получатель не назван, правила не бывает
+        assert not await shop.get_by_label(mark).is_checked()
+        for group in (shop, person):
+            await group.get_by_role("button", name="Выбрать все").click()
+        assert await shop.get_by_label(mark).is_checked()  # магазин и вся группа
+        assert not await person.get_by_label(mark).is_checked()
+        await browser.shot(page, "fin-questions-future")
+        await person.locator(".fin-question-op input").nth(1).click()  # ответ об одном переводе
+        await person.get_by_role("button", name="Доход").click()
+        await panel.get_by_text("Записано операций: 1", exact=True).wait_for()
+        assert await explain_repo.rules() == []
+        await shop.get_by_role("button", name="Дом и быт").click()
+        await panel.get_by_text("Следующие такие же Вера предложит").wait_for()
+        assert [(r.pattern, r.explanation) for r in await explain_repo.rules()] == [("shop one", "Дом и быт")]
+        await person.locator(".fin-question-op input").check()
+        assert not await person.get_by_label(mark).is_checked()
+        await person.get_by_label(mark).check()
+        await person.get_by_role("button", name="Перевод между своими").click()
+        await person.wait_for(state="detached")
+        assert {r.pattern for r in await explain_repo.rules()} == {"shop one", "іван зразок"}
         assert not errors
     finally:
         await page.close()
@@ -107,7 +156,7 @@ async def test_long_list_keeps_ticks_and_buttons_in_place(served, chromium, sqli
         rows = view.locator(".fin-question-list")
         await rows.wait_for()
         assert await rows.locator(".fin-question").count() == len(groups)
-        assert await rows.locator("input[type=checkbox]").count() == 84
+        assert await rows.locator(".fin-question-op input").count() == 84
         assert await page.evaluate("matchMedia('(pointer: coarse)').matches")
         assert await rows.evaluate(LAYOUT) == []
         await view.get_by_role("button", name="Баланс", exact=True).click()

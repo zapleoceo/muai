@@ -37,7 +37,7 @@ CREATE TABLE fin_explain_rules (id bigint PRIMARY KEY, pattern text, archived bo
   explanation text DEFAULT 'Магазин', direction text, currency text);
 INSERT INTO fin_accounts VALUES (1, 'mono:mine'), (2, 'mono:other');
 INSERT INTO events VALUES (7, 'done', 'telegram', 'me', '{}');
-INSERT INTO fin_transactions SELECT n, CASE WHEN n = 9 THEN 2 ELSE 1 END, 'statement', '2026-01-05 09:00+00',
+INSERT INTO fin_transactions SELECT n, CASE WHEN n = 9 THEN 2 ELSE 1 END, CASE WHEN n < 3 THEN 'card' ELSE 'statement' END, '2026-01-05 09:00+00',
   '2026-01-05', -n, 'UAH', CASE WHEN n < 3 THEN 'Магазин' END, NULL, '2026-01-06' FROM generate_series(1, 9) n;
 """
 

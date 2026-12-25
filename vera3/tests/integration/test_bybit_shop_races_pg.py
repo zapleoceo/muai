@@ -17,7 +17,6 @@ from dashboard.console.financier import (
     deps_plan,
     journal,
     open_questions,
-    owner_rules,
     pair_questions,
     suggestions,
 )
@@ -291,7 +290,7 @@ async def group(pg_schema_reset, monkeypatch):
         monkeypatch.setattr(feed_api.scope, "confirmed_refs", confirmed)
         ids = [await conn.fetchval(
             "INSERT INTO fin_transactions (account_id, external_hash, op_type, at, day, amount, currency, counterparty_raw)"
-            " SELECT id, $1, 'statement', '2026-01-05 09:00+00', '2026-01-05', -5, 'UAH', 'Shop One' FROM fin_accounts"
+            " SELECT id, $1, 'card', '2026-01-05 09:00+00', '2026-01-05', -5, 'UAH', 'Shop One' FROM fin_accounts"
             " WHERE provider_ref = 'mono:k1' RETURNING id", f"race:{n}") for n in "abc"]
         similar = {"tx_ids": ids, "count": 3}
         await suggestions.ask_owner(ids[0], {"question": "?", "similar": similar})
@@ -303,17 +302,16 @@ async def group(pg_schema_reset, monkeypatch):
         await _close_test_connections(conn)
 
 
-async def _classify(tx_id):
+async def _classify(tx_id, *, future=False):
     """Обработчик HTTP; импорт после фикстуры `group`, она задаёт TOKEN_SECRET."""
     from dashboard.console.finance import feed_api
 
-    await feed_api.classify(tx_id, feed_api.Classify(explanation="Еда"))
+    return (await feed_api.classify(tx_id, feed_api.Classify(explanation="Еда", future=future)))["rule"]
 
 
 async def _answer_route(answered, ids):
-    """Весь путь ответа: обработчик HTTP, затем шаги прохода: правило, общее предложение, предложения по правилу."""
-    await _classify(answered)
-    assert await owner_rules.learn(REFS) == 1
+    """Весь путь ответа: обработчик HTTP с правилом, затем шаги прохода: общее предложение, предложения по правилу."""
+    assert await _classify(answered, future=True)
     await backlog._share_answers(REFS)
     for tx in await deps_ledger.transactions(REFS, ids=[ident for ident in ids if ident != answered]):
         assert await suggestions.rule_offer(tx["id"], await deps_plan.rule_explanation(tx))

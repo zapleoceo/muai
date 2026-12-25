@@ -106,7 +106,7 @@ async def test_open_single_questions_become_one(rules_db, clock):  # noqa: F811
     assert closed == [(REVISION, 4)] and await journal.refused_in([3, 4, 5, 6]) == set()
     told = await sql(rules_db, "SELECT explanation FROM fin_transactions WHERE id < 7 ORDER BY id")
     assert told == [("Поездка домой",), ("Ужин",), (None,), (None,), (None,), (None,)]
-    assert {rule.pattern for rule in await explain_repo.rules()} == {recipient(RIDE.format(i)) for i in (1, 2)}
+    assert await explain_repo.rules() == []
     await _stable(rules_db, clock, ask)
 
     await _answer(rules_db, 3, "Другое", clock.now + HOUR / 2)  # ответили на одну: остальные всё ещё ждут
@@ -326,7 +326,7 @@ def test_the_text_names_who_how_many_the_sum_and_the_period():
 def test_the_owner_sees_the_built_text_about_what_still_waits():
     def tx(ident, status):
         return {"id": ident, "at": "2026-01-05T20:00:00+00:00", "account": {}, "amount": "-7", "currency": "USD", "sign": "out",
-                "counterparty": RIDE.format(ident), "description": None, "explanation": None, "status": status}
+                "counterparty": RIDE.format(ident), "description": None, "explanation": None, "status": status, "future": None}
 
     row = {"id": 1, "kind": "question", "key": "1", "tx_id": 1, "target_id": None,
            "payload": {"question": "Операция №1, confirmed=0", "similar": {"tx_ids": [1, 2]}}}

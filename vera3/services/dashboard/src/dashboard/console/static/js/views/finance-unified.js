@@ -100,7 +100,7 @@ export function historyRow(row, {edit, review, redraw, decide, classify}, state)
   const explain=answerable(row) ? h("div",{class:"fin-explain"},
     h("button",{type:"button",class:"ghost","aria-expanded":String(open),"data-key":"explain:"+key,
       onclick:()=>{state.open=open?"":key;redraw();}},unclear(row)?"Разобрать":"Объяснить"),
-    open?chooser(text=>classify(row,text)):null) : null;
+    open?chooser((text,future)=>classify(row,text,future),row):null) : null;
   if (["statement","feed"].includes(row.origin)) return [h("details",props,h("summary",{},label),
     note(row.origin==="feed" ? `Операция по счёту, в журнале её нет. ${account}, ${row.movement_day}, ${amount}.` :
       `Источник: выписка ${row.account_source || "банка"}. ${account}, ${row.movement_day}, ${amount}.`),

@@ -621,8 +621,8 @@ export function financeView(root,ctx) {
       unified={...unified,items:unified.items.map(r=>r.id===saved.id?{...r,...saved}:r)};
       if(primary==="unresolved") await loadQueue();else {queue=null;recount(month);preserve(page,draw);}
     },
-    async classify(row,text) {
-      const closed=await classify(finance,row,text);
+    async classify(row,text,future) {
+      const closed=await classify(finance,row,text,future);
       if(feedOn?.enabled) feedOn.review=Math.max(0,feedOn.review-closed);
       filters.open=queueFilters.open="";
       queue=null;recount(month);

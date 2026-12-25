@@ -1,10 +1,11 @@
 /** Вопросы и предложения Финансиста: полный текст, каждая названная операция и ответ владельца по выбранным. */
 import { h } from "../dom.js";
+import { futureBox } from "./finance-feed.js";
 
 const KIND = {question:"Вопрос", explanation:"Предлагает объяснение", event_link:"Нашёл событие Веры",
   plan_paid:"Нашёл оплату по плану"};
 const LIMIT = 300;
-const st = {proposals:null, items:null, available:true, more:false, error:"", said:"", busy:false, picked:new Map(), draft:new Map(), refuse:null};
+const st = {proposals:null, items:null, available:true, more:false, error:"", said:"", busy:false, picked:new Map(), draft:new Map(), future:new Map(), refuse:null};
 const money = (x, c) => Number(x).toLocaleString("ru-RU", {maximumFractionDigits:8}) + " " + (c || "");
 const when = iso => new Date(iso).toLocaleString("ru-RU", {timeZone:"Asia/Ho_Chi_Minh", day:"numeric", month:"short",
   year:"numeric", hour:"2-digit", minute:"2-digit"});
@@ -17,6 +18,13 @@ function picked(item) {
     st.picked.set(item.id, new Set(only.length === 1 ? [only[0].id] : []));
   }
   return st.picked.get(item.id);
+}
+
+/** Станет ли ответ правилом. Сам отмечен только ответ на всю группу покупок у магазина; null — правила не бывает. */
+function future(item) {
+  const all = open(item);
+  if (!all.length || all.some(tx => tx.future === null)) return null;
+  return st.future.get(item.id) ?? (all.length > 1 && picked(item).size === all.length && all.every(tx => tx.future));
 }
 
 /** Вопросы и предложения — разные пункты меню с одной вёрсткой; `onShown` получает число строк на экране. */
@@ -59,11 +67,12 @@ export function questionsPanel({finance, presets, onAnswered, onShown, proposals
     const explanation = text.trim();
     const ids = [...picked(item)];
     if (!explanation || !ids.length) return;
-    let saved = 0;
+    const next = future(item) === true;
+    let saved = 0, rule = false;
     const failed = [];
     for (const id of ids) {
       try {
-        await finance("/feed/" + id + "/classify", {explanation});
+        rule = (await finance("/feed/" + id + "/classify", {explanation, future:next})).rule || rule;
         saved += 1;
         picked(item).delete(id);
       } catch (err) {
@@ -71,8 +80,8 @@ export function questionsPanel({finance, presets, onAnswered, onShown, proposals
       }
     }
     if (saved) {
-      st.said = "Записано операций: " + saved;
-      if (!failed.length) st.draft.delete(item.id);
+      st.said = "Записано операций: " + saved + (rule ? ". Следующие такие же Вера предложит разобрать так же" : "");
+      if (!failed.length) { st.draft.delete(item.id); st.future.delete(item.id); }
       onAnswered();
     }
     if (failed.length) st.error = "Не записано операций: " + failed.length + ". " + [...new Set(failed)].join(" ");
@@ -106,6 +115,7 @@ export function questionsPanel({finance, presets, onAnswered, onShown, proposals
   function reply(item) {
     const count = picked(item).size;
     const off = st.busy || !count;
+    const next = future(item);
     const free = h("input", {type:"text", maxLength:LIMIT, placeholder:"Свой вариант", "aria-label":"Свой ответ",
       value:st.draft.get(item.id) || "", oninput:ev => st.draft.set(item.id, ev.target.value)});
     return h("div", {class:"fin-feed-choose", role:"group", "aria-label":"Ответ Финансисту"},
@@ -115,7 +125,9 @@ export function questionsPanel({finance, presets, onAnswered, onShown, proposals
       }}, "Взять его объяснение") : null,
       ...presets().map(p => h("button", {type:"button", class:"plain fin-chip", disabled:off, onclick:() => answer(item, p)}, p)),
       h("span", {class:"fin-feed-free"}, free,
-        h("button", {type:"button", class:"plain", disabled:off, onclick:() => answer(item, free.value)}, "Ответить · " + count)));
+        h("button", {type:"button", class:"plain", disabled:off, onclick:() => answer(item, free.value)}, "Ответить · " + count)),
+      next === null ? null : futureBox({"data-focus":"future-" + item.id, checked:next, disabled:st.busy,
+        onchange:ev => { st.future.set(item.id, ev.target.checked); }}));
   }
 
   function card(item) {

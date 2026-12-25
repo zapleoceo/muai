@@ -157,7 +157,7 @@ export function financeCalendar(ctx) {
   /** Действия строк те же, что в истории, но после них перечитывается и календарь. */
   const actions = {...ctx.rowActions, redraw:() => preserve(root, draw),
     decide:async (row, mine) => { await ctx.rowActions.decide(row, mine); await load(); },
-    classify:async (row, text) => { await ctx.rowActions.classify(row, text); state.open = ""; await load(); }};
+    classify:async (row, text, future) => { await ctx.rowActions.classify(row, text, future); state.open = ""; await load(); }};
 
   function draw() {
     const current = (data?.today || ctx.today).slice(0, 7);
