@@ -102,13 +102,18 @@ export function toast(msg,tone="info"){
   delete el.dataset.stale;el.textContent=msg;el.hidden=false;clearTimeout(timer);
   timer=setTimeout(()=>el.hidden=true,3300);
 }
-/** Код или оформление действия не загрузились: вкладка открыта до выкладки новой сборки.
+/** Незаписанный ввод: обновление страницы его сотрёт. */
+const typed=()=>[...document.querySelectorAll("textarea,input:not([type]),input[type=text]")].some(f=>f.value!==f.defaultValue);
+/** Код или оформление действия не загрузились. «Пульт обновился» говорим, только когда это доказано:
+ * код чужой сборки сервер не отдаёт (404). Без связи и при прочих сбоях сообщение нейтральное.
+ * Браузер помнит неудачный импорт, поэтому в обоих случаях помогает новая страница; действие не повторяется.
  * Подсказка не исчезает сама, её сменит следующее сообщение или перезагрузка. */
-export function staleBuild(){
+export async function loadFailed(){
+  const foreign=await fetch(new URL("./kit.js",import.meta.url),{cache:"no-store"}).then(r=>r.status===404,()=>false);
   const el=$("#toast");
-  el.setAttribute("role","alert");el.dataset.tone="info";el.dataset.stale="";
-  el.replaceChildren(h("span",{},"Пульт обновился. Обновите страницу"),
-    button("Обновить страницу",()=>location.reload(),"plain"));
+  el.setAttribute("role","alert");el.dataset.tone=foreign?"info":"error";el.dataset.stale="";
+  el.replaceChildren(h("span",{},foreign?"Пульт обновился. Обновите страницу":"Не удалось загрузить. Обновите страницу"),
+    button("Обновить страницу",()=>{if(!typed()||confirm("Незаписанный ввод пропадёт. Обновить страницу?"))location.reload();},"plain"));
   el.hidden=false;clearTimeout(timer);
 }
 const activePanel=()=>$(".win.front:not([hidden]) .inspector");

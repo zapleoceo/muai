@@ -3,7 +3,7 @@
 import { style } from "../apps.js";
 import { invalidate } from "../store.js";
 import { inputSummary, splitAgent, titles } from "./agent-fields.js";
-import { api, staleBuild, toast } from "../kit.js";
+import { api, loadFailed, toast } from "../kit.js";
 
 const POLL_MS = 4000;
 const LIVE_SECTIONS = ["log", "approvals", "schedule", "jobs", "flows", "org", "dispatch", "department", "disconnected"];
@@ -52,14 +52,14 @@ export function studioContext(desk, { task }) {
   }
 
   // Не открывать поздний ответ импорта в другом окне.
-  // Сбой загрузки кода или стилей — старая вкладка после выкладки; ошибки render показываются как есть.
+  // Сбой загрузки кода или стилей разбирает loadFailed; ошибки render показываются как есть.
   async function show(module, render) {
     const id = desk.focus(), panel = desk.windows.get(id);
     const section = panel?.section;
     let view;
     try {
       [view] = await Promise.all([module, id === "team" && style("agents")]);
-    } catch { staleBuild(); return; }
+    } catch { loadFailed(); return; }
     try {
       if (panel && desk.focus() === id && panel.section === section) await render(view);
     } catch (err) { toast(err.message); }
