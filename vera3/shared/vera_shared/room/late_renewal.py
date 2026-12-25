@@ -16,7 +16,7 @@ from vera_shared.room.lease_instances import LeaseIdentity
 from vera_shared.room.task_errors import LateRefused
 from vera_shared.room.task_events import record_event
 from vera_shared.room.task_status import IN_PROGRESS
-from vera_shared.room.transitions import HOLDER, By, drop_lease, give_back, left_by, move
+from vera_shared.room.transitions import HOLDER, By, drop_lease, resume_lease, left_by, move
 from vera_shared.room.work_start import BATCH
 
 #: Поздняя запись продлевает аренду на столько же, на сколько её берёт обычный claim.
@@ -75,7 +75,7 @@ async def regain(s: AsyncSession, row: RoomTaskRow, agent: str, identity: LeaseI
         taker = file_barrier.Taker(agent, identity.instance_id if identity else None, was["holder_session"])
         if reason := await file_barrier.refusal(s, row, taker, via="claim"):
             return reason
-    give_back(row, agent, was)
+    resume_lease(row, agent, was)
     return None
 
 

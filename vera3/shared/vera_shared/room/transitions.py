@@ -103,7 +103,7 @@ def left_by(row: RoomTaskRow) -> dict[str, Any]:
     return {name: getattr(row, name) for name in (*SESSION, *DEVICE)}
 
 
-def give_back(row: RoomTaskRow, agent: str, left: Mapping[str, Any]) -> None:
+def resume_lease(row: RoomTaskRow, agent: str, left: Mapping[str, Any]) -> None:
     """Прежний держатель продолжает ту же аренду: `fencing_token` прежний, срок назначит вызывающий."""
     row.lease_holder, row.lease_until = agent, None
     for name in (*SESSION, *DEVICE):

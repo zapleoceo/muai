@@ -23,7 +23,7 @@ from vera_shared.room.transitions import (
     SESSION,
     By,
     ForbiddenTransition,
-    give_back,
+    resume_lease,
     give_lease,
     left_by,
     move,
@@ -93,7 +93,7 @@ def test_return_to_queue_leaves_nothing_of_the_holder():
     assert return_to_queue(row, by=By.WATCHDOG, now=NOW) == "in_progress"
     assert row.status == "open" and not [name for name in HOLDER if getattr(row, name) is not None]
     assert row.updated_at == NOW and row.fencing_token == 4
-    give_back(row, "claude", {**left, "holder": "claude"})
+    resume_lease(row, "claude", {**left, "holder": "claude"})
     assert (row.lease_holder, row.lease_until, row.fencing_token) == ("claude", None, 4)
     assert left_by(row) == left and left["holder_instance"] == "i"
 
