@@ -89,12 +89,13 @@ async def test_backlog_failure_is_visible_before_the_first_finished_pass(served,
 @pytest.mark.asyncio
 async def test_presence_changes_on_the_open_map_without_reload(served, chromium):
     """Сигнал программы проходит настоящий поток: опрос экрана раз в 15 с в этот срок не укладывается."""
+    from test_live_signal import _key
     from vera_shared.office import live_signal
     from vera_shared.room.lease_instances import register_instance
 
-    ident = (await register_instance(principal="codex", session="Codex Sol", client_info={
-        "executor_model": "gpt-6.2-sol"}))["instance_id"]
-    await live_signal.record({ident: "free"})
+    key = _key(await register_instance(principal="codex", session="Codex Sol", client_info={
+        "executor_model": "gpt-6.2-sol"}))
+    await live_signal.record({key: "free"}, "codex")
     page, errors = await browser.open_console(chromium, served, 1280)
     try:
         await page.evaluate("location.hash='agents-live'")
@@ -102,10 +103,10 @@ async def test_presence_changes_on_the_open_map_without_reload(served, chromium)
         await graph.get_by_role("button", name="Разработка", exact=True).press("Enter")
         node = graph.locator(".am-cluster .am-node").filter(has_text="gpt-6.2-sol")
         await expect(node).to_contain_text("Свободен")
-        await live_signal.record({ident: "working"})
+        await live_signal.record({key: "working"}, "codex")
         await expect(node).to_contain_text("Работает", timeout=9000)
         await browser.shot(page, "agents-presence-1280")
-        await live_signal.record({ident: "closed"})
+        await live_signal.record({key: "closed"}, "codex")
         await expect(node).to_have_count(0, timeout=9000)
         assert not errors
     finally:

@@ -59,20 +59,25 @@ def beat_column() -> ColumnElement[str]:
     return func.coalesce(Instance.client_info[KEY]["beat"].as_string(), "")
 
 
-async def record(states: Mapping[str, str]) -> list[str]:
-    """Save the signals of known instances. The screens are woken only when a state changes."""
+async def record(states: Mapping[str, str], principal: str) -> None:
+    """Save the signals of this principal's own instances. The screens are woken only when a state changes.
+
+    A key is `<instance_id>~<sha256 of the handle's secret>`. Every epoch has its own secret, so a program that
+    holds a replaced handle can no longer move the mark, and an id seen elsewhere is not enough to do it."""
     async with get_session() as db:
-        rows = list(await db.scalars(select(Instance).where(Instance.instance_id.in_(states))
+        rows = list(await db.scalars(select(Instance).where(
+            Instance.principal == principal, Instance.instance_id.in_({key.partition("~")[0] for key in states}))
                                      .order_by(Instance.instance_id).with_for_update()))
         now, changed = utc_naive_now(), False
         for row in rows:
-            before, state = signal_of(row.client_info), states[row.instance_id]
+            if (state := states.get(f"{row.instance_id}~{row.secret_sha256}")) is None:
+                continue
+            before = signal_of(row.client_info)
             changed |= before is None or before.state != state or before.state != CLOSED and not before.fresh(now)
             row.client_info = {**(row.client_info or {}), KEY: {"state": state, "beat": now.isoformat()}}
         if changed and db.get_bind().dialect.name == "postgresql":
             await db.execute(text("SELECT pg_notify('console_live', 'presence')"))
         await db.commit()
-        return [row.instance_id for row in rows]
 
 
 __all__ = ["BEAT_S", "CLOSED", "FREE", "KEY", "STATES", "TTL_S", "WORKING", "Signal", "beat_column", "gone",

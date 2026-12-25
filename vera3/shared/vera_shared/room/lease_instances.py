@@ -354,6 +354,7 @@ async def register_instance(*, principal: str, label: str | None = None,
             info = _clean_info(client_info) if client_info is not None else row.client_info
             kept = _kept_recovery(row.client_info)
             info = {**info, **kept}
+            info.pop("_signal", None)  # The mark belongs to the replaced handle.
             rotate = await _not_revoked(s, rotate)
             if issue_recovery and bound and not rotate and not kept:
                 fresh_key = secrets.token_urlsafe(32)

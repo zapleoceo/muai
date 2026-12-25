@@ -18,6 +18,7 @@ from vera_shared.db.models_console import ConsoleStudioItemRow as Item
 from vera_shared.db.models_office_registry import OfficeExecutorRow as Reg
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
+from vera_shared.office import live_signal
 from vera_shared.pult_bridge import VIA_MCP
 from vera_shared.room.lease_instances import (
     NAME_FREED,
@@ -75,6 +76,7 @@ async def free_session(reference: str, *, live_lease_confirmed: bool = False, by
         if row is None or row.epoch != epoch:
             raise HTTPException(409, _GONE)
         info = dict(row.client_info or {})
+        info.pop(live_signal.KEY, None)
         name, label = info.pop(SESSION_KEY, None), row.label
         if not name and not label:
             raise HTTPException(409, _GONE)

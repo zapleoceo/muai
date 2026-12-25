@@ -124,6 +124,7 @@ export function widgets(ctx) {
 
   let version = 0;
   let lastStats = 0;
+  let rosterVersion = 0;
   let home;
   function visible() { return !document.hidden && !root.hidden; }
   let serviceVersion = 0;
@@ -210,10 +211,15 @@ export function widgets(ctx) {
     }
     return updateFeed(current);
   }
+  /** У исполнителей свой счётчик: их перечитывают чаще, чем плитки сводки, и ответ плиток не должен пропасть. */
+  function refreshRoster() {
+    const current = ++rosterVersion;
+    return overviewData().then(data => { if (rosterVersion === current) roster(data); },
+      error => { if (rosterVersion === current) throw error; });
+  }
   function updateStats(id) {
     schedule.refresh();
-    overviewData().then(data => { if (lastStats === id) roster(data); })
-      .catch(() => { if (lastStats === id) roster(null); });
+    refreshRoster().catch(() => roster(null));
     daySla().then(day => {
       if (lastStats !== id) return;
       for (const [tile, stage, label, goal] of [
@@ -255,10 +261,7 @@ export function widgets(ctx) {
   /** Сменилось присутствие: перечитать только исполнителей, без паузы между обновлениями сводки. */
   function presenceChanged() {
     if (!visible()) return;
-    lastStats = Date.now();
-    const id = lastStats;
-    return Promise.all([officeMap.presenceChanged(),
-      overviewData().then(data => { if (lastStats === id) roster(data); }).catch(() => {})]);
+    return Promise.all([officeMap.presenceChanged(), refreshRoster().catch(() => {})]);
   }
   return {show,changed,presenceChanged,refreshHub,inboxChanged:()=>officeMap.refresh(),areaChanged:officeMap.areaChanged};
 }

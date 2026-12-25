@@ -72,7 +72,7 @@ async def counted() -> AsyncIterator[list[str]]:
     seen: list[str] = []
 
     def note(_conn, _cursor, statement, *_rest) -> None:
-        if statement.lstrip().upper().startswith("SELECT"):
+        if statement.lstrip().upper().startswith(("SELECT", "WITH")):
             seen.append(statement)
 
     engine = get_engine().sync_engine

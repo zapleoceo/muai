@@ -1,18 +1,23 @@
 """K3 в настоящем браузере: коннекторы N из M, лимиты исполнителей."""
 from __future__ import annotations
 
+import asyncio
+import re
 from datetime import UTC, datetime
 
 import pytest
 import test_console_browser as browser
 from hub_support import HUB_KEY, SECRET
+from playwright.async_api import expect
 from test_console_browser import open_console
+from test_live_signal import _key
 from test_office_passport import _ctx
 from vera_mcp import office_executor_tools as tools
 from vera_mcp.office_passport_types import AccountClaim, LimitWindow, ModelClaim
 from vera_shared.hub.repo_categories import save_category
 from vera_shared.hub.repo_upstreams import save_upstream, set_health
 from vera_shared.hub.spec import UpstreamSpec
+from vera_shared.office import live_signal
 from vera_shared.room.lease_instances import register_instance
 
 served = browser.served
@@ -67,6 +72,31 @@ async def test_dashboard_tiles_and_limits(served, chromium, sqlite_db, monkeypat
     limits = page.locator("#launcher .desk-limit")
     await limits.filter(has_text="5-hour limit: 74%").wait_for()
     assert problems == []
+
+
+async def test_a_presence_change_does_not_drop_the_answer_of_the_other_tiles(served, chromium):
+    issued = await register_instance(principal="codex", session="Codex Sol", client_info={"executor_model": "gpt-6.2-sol"})
+    release = asyncio.Event()
+    context = await chromium.new_context(viewport={"width": 1280, "height": 900})
+    await context.add_cookies([{"name": browser.session.CONSOLE_COOKIE, "value": browser.console_token(), "url": served}])
+
+    async def slow(route):
+        await release.wait()
+        await route.continue_()
+
+    await context.route(re.compile(r"/console/api/sla\b"), slow)
+    page = await context.new_page()
+    try:
+        await page.goto(f"{served}/console/")
+        people = page.locator(".desk-metric[aria-controls='desk-people'] strong")
+        await expect(people).to_have_text("1", timeout=9000)
+        await live_signal.record({_key(issued): "closed"}, "codex")
+        await expect(people).to_have_text("0", timeout=9000)
+        release.set()
+        await expect(page.locator(".desk-metric").filter(has_text="SLA · Входящие")).to_contain_text("≤", timeout=9000)
+    finally:
+        release.set()
+        await context.close()
 
 
 async def test_connector_tile_groups_missing_setup_and_waiting_without_an_outage(served, chromium, sqlite_db):

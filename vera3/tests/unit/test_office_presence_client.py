@@ -1,6 +1,7 @@
 """Хуки присутствия на компьютере: что уходит, когда и как они ставятся."""
 from __future__ import annotations
 
+import hashlib
 import http.client
 import json
 import os
@@ -18,8 +19,9 @@ import office_presence_install as install
 import office_presence_state as state
 import office_presence_watch as watch
 
-IDENT = "li_0123456789abcdef"
-REPLY = json.dumps({"instance": f"{IDENT}~SECRET", "rules": "текст правил"})
+HANDLE = "li_0123456789abcdef~SECRET_-1"
+IDENT = "li_0123456789abcdef~" + hashlib.sha256(b"SECRET_-1").hexdigest()
+REPLY = json.dumps({"instance": HANDLE, "rules": "текст правил"})
 
 
 def _event(name: str, session: str = "s1", **more) -> dict:
@@ -32,19 +34,19 @@ def _session_file(folder: Path, status: str, session: str = "s1", pid: int | Non
         {"pid": pid or os.getpid(), "sessionId": session, "status": status}), encoding="utf-8")
 
 
-@pytest.mark.parametrize("reply", [REPLY, {"structuredContent": {"instance": f"{IDENT}~SECRET"}},
+@pytest.mark.parametrize("reply", [REPLY, {"structuredContent": {"instance": HANDLE}},
                                    {"content": [{"type": "text", "text": REPLY}]}])
 def test_the_record_has_no_content_and_no_secret(reply):
     record = hook.note("claude", {"session_id": "s1", "hook_event_name": "PostToolUse", "cwd": "D:/private",
                                   "prompt": "личное", "tool_input": {"text": "письмо"}, "tool_response": reply})
     assert record["instance"] == IDENT and set(record) == {
-        "kind", "session", "agent", "event", "instance", "folder", "pid"}
+        "kind", "session", "agent", "event", "instance", "turn", "journal", "folder", "pid"}
     assert not any(word in json.dumps(record, ensure_ascii=False) for word in ("SECRET", "личное", "письмо", "private"))
 
 
 def test_any_office_call_names_the_connection():
-    assert hook.instance_of({"tool_input": {"instance": f"{IDENT}~SECRET"}, "tool_response": "[]"}) == IDENT
-    assert hook.instance_of({"tool_response": {"instance": IDENT}}) is None  # чужой номер приходит без секрета
+    assert hook.instance_of({"tool_input": {"instance": HANDLE}, "tool_response": "[]"}) == IDENT
+    assert hook.instance_of({"tool_response": {"instance": IDENT.partition("~")[0]}}) is None  # чужой номер приходит без секрета
 
 
 def test_the_session_file_decides_and_a_dead_process_closes(tmp_path, monkeypatch):
@@ -127,9 +129,9 @@ def test_a_broken_answer_does_not_stop_the_watcher(monkeypatch, error):
     def fail(*_, **__):
         raise error
 
-    monkeypatch.setattr(watch, "access", lambda _home: ("https://x.test/mcp", "Bearer one"))
+    monkeypatch.setattr(watch, "access", lambda *_: ("https://x.test/mcp", "Bearer one"))
     monkeypatch.setattr(watch.urllib.request, "urlopen", fail)
-    assert watch.send({IDENT: "free"}) is False
+    assert watch.send(("claude", None), {IDENT: "free"}) is False
 
 
 def test_codex_has_no_process_of_its_own():
@@ -141,6 +143,59 @@ def test_codex_has_no_process_of_its_own():
     assert known.states() == {IDENT: "closed"} and not known.has("codex")
 
 
+def _line(kind: str, turn: str, **more) -> str:
+    return json.dumps({"timestamp": "2026-12-25T00:00:00Z", "ordinal": 1, "type": "event_msg",
+                       "payload": {"type": kind, "turn_id": turn, **more}}, separators=(",", ":")) + "\n"
+
+
+@pytest.mark.parametrize("end", ["task_complete", "turn_aborted"])
+def test_the_codex_journal_ends_a_turn_without_its_hook(tmp_path, end):
+    known, journal = state.Sessions(), tmp_path / "rollout.jsonl"
+
+    def shown(now, *lines):
+        with journal.open("a", encoding="utf-8") as file:
+            file.writelines(lines)
+        known.refresh(now, True)
+        return known.states()[IDENT]
+
+    def begins(now, turn):
+        known.apply(_event("UserPromptSubmit", kind="codex", instance=IDENT, turn=turn, journal=str(journal),
+                           pid=os.getpid()), now)
+
+    start = time.time()
+    begins(start, "t1")
+    known.refresh(start, True)
+    assert known.states() == {IDENT: "working"}  # новый разговор: журнала ещё нет
+    quoted = _line("agent_message", "t1", message='"task_complete"')
+    assert shown(start + 1, _line("task_started", "t1"), quoted) == "working"
+    assert shown(start + 2, _line(end, "t1")[:40]) == "working"  # строка ещё пишется
+    assert shown(start + 3, _line(end, "t1", last_agent_message="личное")[40:]) == "free"
+    begins(start + 4, "t2")
+    assert shown(start + 4) == "working"  # прошлый конец хода новый не гасит
+    assert shown(start + 5, _line("task_started", "t2"), "x" * 50 + "\n") == "working"
+    assert "личное" not in json.dumps(known.items, ensure_ascii=False)
+    journal.unlink()
+    known.refresh(start + 6, True)
+    assert known.states() == {IDENT: "working"}
+    known.refresh(start + 6 + state.MISSING_S + 1, True)
+    assert known.states() == {IDENT: "closed"}
+
+
+def test_only_the_tail_of_a_big_journal_is_read(tmp_path, monkeypatch):
+    journal = tmp_path / "rollout.jsonl"
+    journal.write_text(_line("task_complete", "t0") + "y" * 500 + "\n" + _line("task_started", "t1"), encoding="utf-8")
+    monkeypatch.setattr(state, "TAIL_B", 300)
+    size = journal.stat().st_size
+    assert state.turn_mark(journal, -1) == (size, "working", "t1")
+    assert state.turn_mark(journal, size) == (size, None, None)
+
+
+def test_the_codex_hook_brings_its_journal_and_turn():
+    event = {"session_id": "s1", "hook_event_name": "Stop", "transcript_path": "D:/x.jsonl", "turn_id": "t1"}
+    assert {key: hook.note("codex", event)[key] for key in ("journal", "turn")} == {"journal": "D:/x.jsonl", "turn": "t1"}
+    assert hook.note("claude", event)["journal"] is None
+
+
 def test_process_alive_knows_a_reused_number():
     assert state.process_alive(os.getpid(), time.time())
     if os.name == "nt":
@@ -150,7 +205,7 @@ def test_process_alive_knows_a_reused_number():
 def test_changes_go_at_once_and_repeats_by_the_beat(tmp_path, monkeypatch):
     clock, sent, works = [1000.0], [], [True]
     monkeypatch.setattr(watch.time, "monotonic", lambda: clock[0])
-    monkeypatch.setattr(watch, "send", lambda states: sent.append(dict(states)) or works[0])
+    monkeypatch.setattr(watch, "send", lambda _client, states: sent.append(dict(states)) or works[0])
     monkeypatch.setattr(watch, "codex_running", lambda: True)
     watcher = watch.Watcher(tmp_path)
 
@@ -176,14 +231,66 @@ def test_changes_go_at_once_and_repeats_by_the_beat(tmp_path, monkeypatch):
     assert watch.Watcher(tmp_path).sessions.states() == {IDENT: "closed"}
 
 
-def test_the_key_comes_from_the_client_settings(tmp_path):
-    assert watch.access(tmp_path) is None
-    (tmp_path / ".vera").mkdir()
-    (tmp_path / ".vera" / "room.env").write_text("ROOM_MCP_TOKEN=one\n", encoding="utf-8")
-    assert watch.access(tmp_path) == (watch.DEFAULT_URL, "Bearer one")
-    (tmp_path / ".claude.json").write_text(json.dumps({"mcpServers": {"vera-room": {
-        "url": "https://x.test/mcp/", "headers": {"Authorization": "Bearer two"}}}}), encoding="utf-8")
-    assert watch.access(tmp_path) == ("https://x.test/mcp", "Bearer two")
+CLAUDE_KEY = {"mcpServers": {"vera-room": {"url": "https://x.test/mcp/", "headers": {"Authorization": "Bearer claude"}}}}
+
+
+def _codex_config(folder: Path, line: str) -> None:
+    folder.mkdir(exist_ok=True)
+    (folder / "config.toml").write_text(
+        f'[mcp_servers.vera-room]\nurl = "https://x.test/mcp"\n{line}\n', encoding="utf-8")
+
+
+def test_each_program_uses_its_own_key(tmp_path, monkeypatch):
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setenv("CODEX_ROOM_KEY", "codex")
+    monkeypatch.setenv("CODEX_ROOM_HEADER", "Bearer codex")
+    claude, codex, own = tmp_path / ".claude", tmp_path / ".codex", tmp_path / "own"
+    assert watch.access("claude", str(claude)) is watch.access("codex", str(codex)) is None
+    (tmp_path / ".claude.json").write_text(json.dumps(CLAUDE_KEY), encoding="utf-8")
+    assert watch.access("claude", str(claude)) == ("https://x.test/mcp", "Bearer claude")
+    assert watch.access("codex", str(codex)) is watch.access("claude", str(own)) is None  # чужой ключ не берётся
+    own.mkdir()
+    (own / ".claude.json").write_text(json.dumps(CLAUDE_KEY), encoding="utf-8")
+    assert watch.access("claude", str(own)) == ("https://x.test/mcp", "Bearer claude")
+    for line in ('bearer_token_env_var = "CODEX_ROOM_KEY"', 'http_headers = { Authorization = "Bearer codex" }',
+                 'env_http_headers = { Authorization = "CODEX_ROOM_HEADER" }'):
+        _codex_config(codex, line)
+        assert watch.access("codex", str(codex)) == ("https://x.test/mcp", "Bearer codex")
+    for line in ('bearer_token_env_var = "NOT_SET_ANYWHERE"', "", "broken"):
+        _codex_config(codex, line)
+        assert watch.access("codex", str(codex)) is None
+
+
+def test_states_go_apart_and_a_program_without_a_key_stays_silent(tmp_path, monkeypatch):
+    other, sent = "li_ffffffffffffffff~" + "f" * 64, []
+
+    class Answer:
+        __enter__ = __exit__ = lambda *_: None
+
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setattr(watch, "codex_running", lambda: True)
+    monkeypatch.setattr(watch.urllib.request, "urlopen", lambda request, timeout: sent.append(
+        (request.get_header("Authorization"), json.loads(request.data)["sessions"])) or Answer())
+    (tmp_path / ".claude.json").write_text(json.dumps(CLAUDE_KEY), encoding="utf-8")
+    watcher, codex = watch.Watcher(tmp_path / "presence"), tmp_path / ".codex"
+    hook.save(watcher.home, _event("Stop", instance=IDENT, folder=str(tmp_path / ".claude")))
+    watcher.tick()
+    hook.save(watcher.home, _event("Stop", "s2", kind="codex", instance=other, folder=str(codex)))
+    watcher.tick()
+    assert sent == [("Bearer claude", {IDENT: "free"})]
+    _codex_config(codex, 'http_headers = { Authorization = "Bearer codex" }')
+    watcher.failed_at.clear()
+    watcher.tick()
+    assert sent[1:] == [("Bearer codex", {other: "free"})]
+
+
+def test_the_installer_says_which_program_has_no_key(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    (tmp_path / ".claude.json").write_text(json.dumps(CLAUDE_KEY), encoding="utf-8")
+    install.warn_without_key("claude", tmp_path / ".claude")
+    assert not capsys.readouterr().out
+    install.warn_without_key("codex", tmp_path / ".codex")
+    assert "Неизвестно" in capsys.readouterr().out
 
 
 def test_install_keeps_foreign_settings_and_repeats_cleanly(tmp_path, monkeypatch):

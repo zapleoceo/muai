@@ -5,7 +5,7 @@ import hashlib
 from datetime import datetime, timedelta
 from typing import Any
 
-from sqlalchemy import and_, exists, func, or_, select
+from sqlalchemy import and_, case, exists, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 from vera_shared.db.models_office_registry import OfficeExecutorRow as Reg
@@ -23,22 +23,27 @@ from vera_shared.timeutil import utc_naive_now
 HORIZON = timedelta(seconds=pm_presence.MAX_POLL_S + pm_presence.PULSE_TTL_S)
 
 
-def lease_end(now: datetime, *, started: bool = False) -> Any:
-    """Колонка: конец самой долгой живой аренды экземпляра. `started` — только карточек, работа над которыми начата:
-    выданная пачкой и ещё не начатая карточка занятостью не считается (batch_stages.reserved)."""
-    bound = or_(
-        and_(Task.holder_instance == Instance.instance_id, Task.holder_epoch == Instance.epoch),
-        and_(Task.holder_instance.is_(None), Task.holder_session.is_not(None),
-             Task.holder_session == Instance.client_info["session"].as_string()))
-    query = select(func.max(Task.lease_until)).where(
-        Task.room == office_room(), Task.lease_until > now, Task.lease_holder == Instance.principal, bound)
-    if started:
-        claim, batch = aliased(Event), batch_now(Task)  # переподключение меняет аренду, но не пачку
-        query = query.where(or_(batch.is_(None), exists().where(
-            Event.room == Task.room, Event.task_id == Task.task_id, confirms_start(Event),
-            claim.room == Event.room, claim.task_id == Event.task_id, claim.fencing_token == Event.fencing_token,
-            claim.kind.in_(CLAIMS), claim.data[BATCH].as_string() == batch)))
-    return query.correlate(Instance).scalar_subquery()
+def lease_ends(now: datetime) -> tuple[Any, Any]:
+    """Колонки: конец самой долгой живой аренды экземпляра и отдельно только карточек, работа над которыми начата.
+
+    Выданная пачкой и ещё не начатая карточка занятостью не считается (batch_stages.reserved). Отбор идёт от карточек
+    с живой арендой: их десятки, пачка и начало ищутся для каждой один раз, а не для каждого подключения."""
+    held = select(
+        Task.task_id, Task.lease_until, Task.lease_holder, Task.holder_instance, Task.holder_epoch,
+        Task.holder_session, batch_now(Task).label("batch")).where(
+            Task.room == office_room(), Task.lease_until > now, Task.lease_holder.is_not(None)).cte("held").c
+    claim = aliased(Event)  # переподключение меняет аренду, но не пачку
+    begun = exists().where(
+        Event.room == office_room(), Event.task_id == held.task_id, confirms_start(Event),
+        claim.room == Event.room, claim.task_id == Event.task_id, claim.fencing_token == Event.fencing_token,
+        claim.kind.in_(CLAIMS), claim.data[BATCH].as_string() == held.batch)
+    card = select(held.lease_until, held.lease_holder, held.holder_instance, held.holder_epoch, held.holder_session,
+                  case((or_(held.batch.is_(None), begun), held.lease_until)).label("work_until")).cte("card").c
+    mine = and_(card.lease_holder == Instance.principal, or_(
+        and_(card.holder_instance == Instance.instance_id, card.holder_epoch == Instance.epoch),
+        and_(card.holder_instance.is_(None), card.holder_session == Instance.client_info["session"].as_string())))
+    return tuple(select(func.max(end)).where(mine).correlate(Instance).scalar_subquery()
+                 for end in (card.lease_until, card.work_until))
 
 
 def presence_now(principal: str, epoch: int, info: dict | None, seen: datetime,
@@ -57,12 +62,11 @@ async def presence_version(s: AsyncSession) -> str:
     cut = now - HORIZON
     rows = await s.execute(
         select(Instance.instance_id, Instance.principal, Instance.epoch, Instance.client_info,
-               Instance.last_seen_at, Reg, lease_end(now), lease_end(now, started=True))
+               Instance.last_seen_at, Reg, *lease_ends(now))
         .outerjoin(Reg, Reg.executor_id == Instance.instance_id)
         .where(or_(Instance.last_seen_at >= cut, Reg.last_seen_at >= cut,
                    live_signal.beat_column() >= cut.isoformat()))
         .order_by(Instance.instance_id).execution_options(populate_existing=True))
-    states = [(ident, state) for ident, principal, epoch, info, seen, reg, held, work in rows
-              if (state := presence_now(principal, epoch, info, seen, reg, held, work, now).state)
-              != pm_presence.OFFLINE]
+    states = [(ident, found.state) for ident, principal, epoch, info, seen, reg, held, work in rows
+              if (found := presence_now(principal, epoch, info, seen, reg, held, work, now)).alive]
     return hashlib.sha1(repr(states).encode()).hexdigest()[:16]

@@ -69,7 +69,7 @@ export function stateOf({cards, presence, status, sources}) {
       : {state:"unknown", word:"неизвестно"};
   }
   const word = PRESENCE[presence].toLowerCase();
-  if (presence === "offline") return {state:"unknown", word};
+  if (presence === "offline" || presence === "unknown") return {state:"unknown", word};
   if (main && main.stage !== "work") return {state:main.stage, word};
   return {state:status === "quota" ? "stuck" : presence === "working" ? "work" : "free", word};
 }

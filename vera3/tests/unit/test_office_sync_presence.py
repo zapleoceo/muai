@@ -34,9 +34,9 @@ async def test_no_early_pm_warning_or_duplicate(sqlite_db, busy):
                    status="busy" if busy else "enrolling", runtime="Room MCP", machine="test",
                    last_seen_at=row.last_seen_at, model={"declared": TERRA}))
     reg, = (await overview.overview()).registrations
-    assert not reg.alive and reg.presence == "offline" and reg.presence_until is None
+    assert not reg.alive and reg.presence == "unknown" and reg.presence_until is None
     session, = (s for group in (await agents_screen()).accounts for s in group.sessions)
-    assert not session.alive and session.presence == "offline"
+    assert not session.alive and session.presence == "unknown"
     with pytest.raises(RegistrationConflict):
         await register_instance(principal="codex", label=SESSION, session="duplicate")
     assert await watchdog.check_presence(now + 11 * MIN) == 0

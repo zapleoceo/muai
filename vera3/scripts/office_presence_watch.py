@@ -1,7 +1,7 @@
 """Наблюдатель присутствия: один на компьютер, раз в секунду сверяет сессии и шлёт их состояние в Офис.
 
-Смена состояния уходит сразу, повтор раз в BEAT_S. Ключ Комнаты читается из настроек клиента при каждой
-отправке и нигде не сохраняется. Без живых сессий процесс завершается, следующий хук поднимет его снова."""
+Смена состояния уходит сразу, повтор раз в BEAT_S. О сессиях Claude Code сообщает его ключ, о сессиях
+Codex ключ Codex: чужому ключу сервер не верит. Ключ читается при каждой отправке и нигде не сохраняется. Без живых сессий процесс завершается, следующий хук поднимет его снова."""
 from __future__ import annotations
 
 import contextlib
@@ -25,25 +25,39 @@ RETRY_S = 5.0
 IDLE_EXIT_S = 600.0
 CODEX_CHECK_S = 10.0
 TIMEOUT_S = 5.0
-DEFAULT_URL = "https://dima.veranda.my/mcp"
+SERVER = "vera-room"
 USER_AGENT = "vera-presence/1"  # Cloudflare отвечает 403 на Python-urllib
 
 
-def access(home: Path) -> tuple[str, str] | None:
-    """Адрес и заголовок Authorization из подключения vera-room клиента, иначе из ~/.vera/room.env."""
-    with contextlib.suppress(OSError, ValueError, KeyError, TypeError):
-        server = json.loads((home / ".claude.json").read_text(encoding="utf-8"))["mcpServers"]["vera-room"]
-        return server["url"].rstrip("/"), server["headers"]["Authorization"]
-    with contextlib.suppress(OSError):
-        lines = (home / ".vera" / "room.env").read_text(encoding="utf-8-sig").splitlines()
-        found = {key.strip(): value.strip().strip("\"'") for key, _, value in (line.partition("=") for line in lines)}
-        if token := found.get("ROOM_MCP_TOKEN"):
-            return found.get("VERA_MCP_URL", DEFAULT_URL).rstrip("/"), f"Bearer {token}"
-    return None
+def _claude(folder: Path) -> tuple[str, str]:
+    usual = folder == Path.home() / ".claude"  # своя папка настроек держит этот файл внутри
+    path = (Path.home() if usual else folder) / ".claude.json"
+    server = json.loads(path.read_text(encoding="utf-8"))["mcpServers"][SERVER]
+    return server["url"], server["headers"]["Authorization"]
 
 
-def send(states: dict[str, str]) -> bool:
-    if (found := access(Path.home())) is None:
+def _codex(folder: Path) -> tuple[str, str]:
+    import tomllib
+
+    server = tomllib.loads((folder / "config.toml").read_text(encoding="utf-8"))["mcp_servers"][SERVER]
+    if variable := server.get("bearer_token_env_var"):
+        return server["url"], f"Bearer {os.environ[variable]}"
+    if variable := server.get("env_http_headers", {}).get("Authorization"):
+        return server["url"], os.environ[variable]
+    return server["url"], server["http_headers"]["Authorization"]
+
+
+def access(kind: str, folder: str | Path | None) -> tuple[str, str] | None:
+    """Адрес и Authorization подключения vera-room этой программы. None: своего ключа у неё нет."""
+    try:
+        url, authorization = (_codex if kind == "codex" else _claude)(Path(folder or ""))
+        return url.rstrip("/"), authorization
+    except (ImportError, OSError, ValueError, KeyError, TypeError, AttributeError):
+        return None
+
+
+def send(client: tuple[str, str | None], states: dict[str, str]) -> bool:
+    if (found := access(*client)) is None:
         return False
     url, authorization = found
     request = urllib.request.Request(
@@ -91,7 +105,9 @@ class Watcher:
             saved = json.loads((home / "sessions.json").read_text(encoding="utf-8"))
         self.sessions = Sessions(saved)
         self.sent: dict[str, str] = {}
-        self.beat_at = self.failed_at = self.codex_at = float("-inf")
+        self.beat_at: dict[tuple, float] = {}
+        self.failed_at: dict[tuple, float] = {}
+        self.codex_at = float("-inf")
         self.codex, self.used_at = True, time.monotonic()
 
     def _collect(self) -> bool:
@@ -103,12 +119,25 @@ class Watcher:
                 path.unlink()
         return bool(paths)
 
-    def _due(self, now: float) -> dict[str, str]:
-        states = self.sessions.states()
+    def _due(self, client: tuple, beat: bool) -> dict[str, str]:
+        states = self.sessions.states(client)
         changed = {ident: state for ident, state in states.items() if self.sent.get(ident, CLOSED) != state}
-        if now - self.beat_at >= BEAT_S:
+        if beat:
             changed.update({ident: state for ident, state in states.items() if state != CLOSED})
         return changed
+
+    def _report(self, client: tuple, now: float) -> None:
+        if now - self.failed_at.get(client, float("-inf")) < RETRY_S:
+            return
+        beat = now - self.beat_at.get(client, float("-inf")) >= BEAT_S
+        if not (due := self._due(client, beat)):
+            return
+        if not send(client, due):
+            self.failed_at[client] = now
+            return
+        self.sent.update(due)
+        if beat:
+            self.beat_at[client] = now
 
     def tick(self) -> bool:
         """False: живых сессий давно нет или установщик просит выйти."""
@@ -120,12 +149,8 @@ class Watcher:
         if self.sessions.has("codex") and now - self.codex_at >= CODEX_CHECK_S:
             self.codex, self.codex_at = codex_running(), now
         self.sessions.refresh(time.time(), self.codex)
-        if now - self.failed_at >= RETRY_S and (due := self._due(now)):
-            if send(due):
-                self.sent.update(due)
-                self.beat_at = now if now - self.beat_at >= BEAT_S else self.beat_at
-            else:
-                self.failed_at = now
+        for client in self.sessions.clients():
+            self._report(client, now)
         if fresh:
             with contextlib.suppress(OSError):
                 (self.home / "sessions.json").write_text(json.dumps(self.sessions.items), encoding="utf-8")
