@@ -30,8 +30,10 @@ def _message(alarm: Alarm) -> tuple[str, str]:
     tail = "\n\nDOT и Claude Duet получили карточку." if alarm.task_id else ""
     if alarm.login:
         tail = f"\n\n{ASK}{tail}"
-    return (f"{card(title, blocks=[alarm.title])}\n\n{styled_link('Сообщение в Пульте', link)}{tail}",
-            f"{title}\n\n{alarm.title}\n\nСообщение в Пульте {link}{tail}")
+    blocks = [alarm.title, *([alarm.description] if alarm.description else [])]
+    plain = "\n".join(blocks)
+    return (f"{card(title, blocks=blocks)}\n\n{styled_link('Сообщение в Пульте', link)}{tail}",
+            f"{title}\n\n{plain}\n\nСообщение в Пульте {link}{tail}")
 
 
 async def send_alarm(send: Send) -> bool:

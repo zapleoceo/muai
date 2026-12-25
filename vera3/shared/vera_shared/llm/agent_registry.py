@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_console import ConsoleStudioItemRow as Document
 from vera_shared.llm.employee_roles import ROLE_BY_TOOL, ROLES
+from vera_shared.llm.queue_route import KNOWLEDGE_FACTS_QUEUE
 from vera_shared.llm.templates_core import TEMPLATES as CORE
 from vera_shared.llm.templates_dashboard import TEMPLATES as DASHBOARD
 from vera_shared.llm.templates_graph import TEMPLATES as GRAPH
@@ -50,6 +51,7 @@ CATALOG = {
     "search-quick": ("Быстрый ответ", "search", None),
     "agent-loop": ("Поиск с уточнениями", "agent_loop", None),
     "memory-judge": ("Сверка фактов памяти", "memory", "agent.memory"),
+    "knowledge-facts": ("Факты из событий", "knowledge_facts", KNOWLEDGE_FACTS_QUEUE),
     "graph-clusters": ("Сообщества", "graph_clusters", None),
     "identity": ("Сопоставление людей", "identity", None),
     "pair-roles": ("Роли собеседников", "pair_roles", None),

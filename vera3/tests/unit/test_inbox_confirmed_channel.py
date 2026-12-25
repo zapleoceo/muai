@@ -11,7 +11,8 @@ from vera_shared.db.models_console import ConsoleStudioItemRow as Item
 from vera_shared.inbox import policy
 from vera_shared.inbox.clarification import KIND, request_clarification
 
-pytestmark = pytest.mark.asyncio
+# Путь отката: прежние вопросы владельцу и модель dispatch.decide (INBOX_TRIAGE=legacy).
+pytestmark = [pytest.mark.asyncio, pytest.mark.inbox_legacy]
 
 
 async def test_broadcast_rule_applies_before_both_dispatchers(sqlite_db):

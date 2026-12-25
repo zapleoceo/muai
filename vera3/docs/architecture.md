@@ -259,6 +259,47 @@ it's unit-testable (`tests/unit/test_db_engine.py`) without needing a
 real Postgres connection — the branch that calls it is skipped entirely
 for SQLite, which is what the test suite runs on.
 
+## Сроки запросов к Postgres
+
+Каждое соединение `init_engine` получает сроки через `server_settings` asyncpg
+(`_server_settings`, `_connect_args`; на SQLite их нет). `0` снимает срок, не число — ERROR в журнал и умолчание. Все
+службы получают эти переменные из `.env` через блок `x-db-limits` в `docker-compose.yml`:
+сменить срок можно без выкладки кода, пересозданием контейнера.
+
+| Настройка Postgres | Env | По умолчанию |
+|---|---|---|
+| `statement_timeout` | `DB_STATEMENT_TIMEOUT_S` | 30 с |
+| `lock_timeout`, в том числе на `pg_advisory_xact_lock` | `DB_LOCK_TIMEOUT_S` | 10 с |
+| `idle_in_transaction_session_timeout` | `DB_IDLE_IN_TRANSACTION_TIMEOUT_S` | 60 с |
+| `application_name` | `DB_APPLICATION_NAME` | `vera3 <модуль>`, без аргументов запуска |
+
+Кому законно нужно дольше, вызывает `vera_shared.db.engine.allow_longer(db, statement_s=, lock_s=,
+idle_s=)` первым в своей транзакции: это `SET LOCAL`, он кончается вместе с ней. Ожидание замка
+Postgres считает частью запроса, поэтому `lock_s` без `statement_s` продлевает и срок запроса.
+
+| Где | Что дольше | Почему |
+|---|---|---|
+| `graph/pair_stats.refresh_pair_stats` | запрос 120 с | пересборка таблицы целиком |
+| `links/context_data.chat_authors` | запрос 120 с | авторы чатов за всю историю |
+| `graph/merge_links` | запрос 120 с | перенос десятков тысяч связей одной правкой |
+| `links/index.reindex_token_report` | запрос 300 с | поиск слова по тексту всех событий |
+| `money/backfill.run`, `scripts/{backfill_chunks,reembed_voyage4,reindex_rels,media_requeue}.py`, счёт и перебор в `backfill_pgvector.py` | запрос 300 с | дозаполнение и полные проходы |
+| `sync_projects` (`BULK_STATEMENT_S`, `BULK_LOCK_S`) | запрос 1800 с, замок 120 с | массовая правка `events` |
+| `console/studio_team/repo.lock_all` | замок 60 с | очередь за замком Студии |
+| `finance/bybit_guard.hold` | замок `wait_s`, простой 300 с | замок держится, пока читается Bybit |
+| `hub/repo_oauth.renew_grant` | замок и простой 120 с | строка заперта на время ответа чужого сервера |
+| `bot_telegram/dispatcher.dispatch_one` | простой 300 с | замок прохода, работа идёт в других сессиях |
+| `backfill_lock.exclusive_backfill`, `pair_roles_loop` | простой без срока | замок на весь прогон |
+
+`backfill_pgvector.py --index` строит индекс в AUTOCOMMIT, там сроки сняты `SET` на соединение.
+Поиск ставит себе сроки короче общих (`db/vectors`, `brain_search/budget`, `context/deadline`).
+Полный проход `events` на проде 25.12.2026 занимал 4–8 с. Новый код не держит транзакцию
+открытой во время обращения к модели или чужому серверу. Тесты: `tests/unit/test_db_engine.py`,
+`tests/integration/test_db_limits_pg.py`.
+
+`console/overview.overview` читает не больше `READ_CONCURRENCY` (3) запросов одновременно:
+десять сразу занимали весь пул службы.
+
 ## Self-healing
 
 - `vera3-monitor.sh` (cron `*/5`) — technical alerts go to the Office, the owner

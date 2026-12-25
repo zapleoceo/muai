@@ -3,9 +3,9 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 
 from sqlalchemy import bindparam, inspect, text
+from vera_shared import flags
 from vera_shared.db.engine import get_session
 from vera_shared.finance import explain_repo
 from vera_shared.inbox.contracts import InboxItem
@@ -19,7 +19,7 @@ async def _available(table: str) -> bool:
 
 
 async def _reviews(items: dict[str, InboxItem]) -> dict[int, str]:
-    if os.getenv("FINANCIER", "").strip().lower() != "on" or not await _available("financier_seen"):
+    if not flags.on("FINANCIER") or not await _available("financier_seen"):
         return {}
     stmt = text("SELECT subject, fingerprint, outcome FROM financier_seen WHERE subject IN :keys").bindparams(
         bindparam("keys", expanding=True))
@@ -45,7 +45,7 @@ async def results(items: list[InboxItem], visible: dict[int, dict], refs: set[st
     if not selected:
         return {}
     found = await _reviews(selected)
-    if os.getenv("FINANCE_EXPLAIN", "").strip().lower() == "on" and await _available("fin_explanations"):
+    if flags.on("FINANCE_EXPLAIN") and await _available("fin_explanations"):
         ids = [i.tx_id for i in selected.values() if i.tx_id is not None]
         explanations = await explain_repo.visible_explanations(ids, refs)
         for item in selected.values():

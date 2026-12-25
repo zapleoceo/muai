@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock
 import pytest
 from bot_telegram import office_alarms
 from dashboard.console.inbox import (
+    alarm_context,
     handover,
     jobs,
     mirror,
@@ -176,6 +177,47 @@ def test_doubt_of_the_free_model_is_rechecked_twice():
     assert rapid._recheck({}, doubt, fallback=False) is doubt
 
 
+def _broadcast_news():
+    return {"source": "telegram", "nature": "world_event", "project": "news",
+            "meta": {"is_channel": True, "is_group": False, "owner_participates": False,
+                     "author_role": "counterparty", "direction": "received"},
+            "triage": {"needs_action": False, "signals": [{"type": "news"}]}}
+
+
+@pytest.mark.asyncio
+async def test_public_third_party_warning_does_not_alert_or_create_card(sqlite_db, one):
+    news = _broadcast_news()
+    await incoming(sqlite_db, source=news["source"], project=news["project"], nature=news["nature"],
+                   meta=news["meta"], action=False)
+    async with sqlite_db() as db:
+        event_row = await db.get(EventRow, 1)
+        assert event_row is not None
+        event_row.triage_metadata = news["triage"]
+    receipt = await run(said("security_alert", route="ops"))
+    assert receipt["decision"] == "memory" and receipt["dispatcher_reaction"] == "no_action"
+    assert receipt["public_advisory"] is True and not receipt["task_id"]
+    assert await card() is None and not await st.find(alarm.KIND, "1")
+
+
+@pytest.mark.parametrize("change", [
+    {"meta": {"is_channel": False}},
+    {"meta": {"owner_participates": True}},
+    {"triage": {"needs_action": True, "signals": [{"type": "security_alert"}]}},
+    {"project": "personal"},
+    {"owner_answer": "Please investigate"},
+])
+def test_broadcast_filter_does_not_hide_owner_specific_alerts(change):
+    row = _broadcast_news()
+    for key, val in change.items():
+        if key == "meta":
+            row[key].update(val)
+        else:
+            row[key] = val
+    assert not handover.public_news_alarm(row, said("security_alert", route="ops"))
+    assert not handover.public_news_alarm(_broadcast_news(),
+                                          said("security_alert", route="ops", security={"system": "bybit"}))
+
+
 @pytest.mark.asyncio
 async def test_alarm_goes_to_the_owner_exactly_once(sqlite_db, one):
     await incoming(sqlite_db)
@@ -191,6 +233,55 @@ async def test_alarm_goes_to_the_owner_exactly_once(sqlite_db, one):
     html, plain = send.await_args.args
     assert "#event:1" in html and "#event:1" in plain and "private 1" not in html + plain
     assert (await st.find(alarm.KIND, "1"))["state"] == "sent"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("caption,triage,security,expected", [
+    ("", {"needs_action": False, "signals": []}, None, handover.ALARM_REVIEW),
+    ("", {}, None, handover.ALARM_REVIEW),
+    ("Срочно: мой аккаунт взломан", {"needs_action": False}, None, handover.ALARM),
+    ("", {"needs_action": True, "signals": [{"type": "security_alert"}]}, None, handover.ALARM),
+    ("", {"needs_action": False}, {"system": "bybit", "action": "login", "hint": None}, handover.ALARM),
+])
+async def test_photo_alarm_requires_evidence_before_owner_notice(monkeypatch, caption, triage, security, expected):
+    row = {"id": 42, "source": "telegram", "received_at": utc_naive_now(), "triage": triage,
+           "content": f"Author: Contact\nDirection: received\n---\n[photo]{caption and ' ' + caption}"
+                      "\n--- recognized photo ---\nНа фото несколько предметов."}
+    result = said("security_alert", route="ops", security=security)
+    db, send = AsyncMock(), AsyncMock(return_value=True)
+    monkeypatch.setattr(handover, "raise_alarm", send)
+    assert await handover.outcome(db, {}, row, result, "ops") == expected
+    assert await handover.announce(db, row, result, "vera-inbox-42") is (expected == handover.ALARM)
+    assert send.await_count == (1 if expected == handover.ALARM else 0)
+    if expected == handover.ALARM_REVIEW:
+        assert handover.marks(expected)["dispatcher_reaction"] == "assign"
+
+
+@pytest.mark.asyncio
+async def test_withdrawal_notice_has_context_without_secrets(sqlite_db):
+    row = {"id": 42, "source": "gmail", "received_at": utc_naive_now(),
+           "meta": {"from": "Test <notice@email-service.bybit.com>", "sender_verified": "email-service.bybit.com",
+                    "subject": "[Bybit]Запрос на вывод"},
+           "content": "Сумма вывода: 123 USDT Адрес зачисления: 87654321 Код подтверждения: 654321"}
+    async with get_session() as db:
+        assert await handover.announce(db, row, said("security_alert", route="ops"), "test-card")
+    recorded = await st.find(alarm.KIND, "42")
+    assert "123 USDT" in recorded["description"]
+    send = AsyncMock(return_value=88)
+    assert await office_alarms.send_alarm(send)
+    for output in send.await_args.args:
+        assert "bybit: запрошен вывод средств" in output and "123 USDT" in output
+        assert "не подтверждение исполнения" in output and "#event:42" in output
+        assert "87654321" not in output and "654321" not in output
+    assert "87654321" not in str(recorded) and "654321" not in str(recorded)
+
+
+def test_unverified_sender_never_exposes_amount_or_raw_message():
+    row = {"source": "gmail", "meta": {"from": "Test <notice@bybit.com>", "subject": "Запрос на вывод"},
+           "content": "Сумма вывода: 123 USDT Код подтверждения: 654321"}
+    detail = alarm_context.describe_alarm(row, said("security_alert"))
+    assert detail.system is None and "операции с деньгами" in detail.description
+    assert "123" not in detail.description and "654321" not in detail.description
 
 
 @pytest.mark.asyncio

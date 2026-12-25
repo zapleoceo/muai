@@ -46,36 +46,27 @@ def lease_length(lease_until: datetime, claimed_at: datetime | None) -> timedelt
 
 def decide(task: Any, att: Attention, *, now: datetime, claimed_at: datetime | None,
            expired_seen: bool,
-           notices: dict[str, datetime | None], mode: str = "off",
+           notices: dict[str, datetime | None],
            escalate: bool = True) -> list[Action]:
     """Для каждой точки текущей аренды хранится время запроса или None после эскалации.
     escalate=False — на одну точку только запрос держателю."""
     if task.waiting_decision_owner:
         return []
     if att.state == LEASE_EXPIRED and task.lease_until is not None:
-        return _expired(task, att, now, claimed_at, expired_seen, mode)
+        return _expired(task, att, now, claimed_at, expired_seen)
     if att.state in (IN_PROGRESS, STALE_PROGRESS):
         return _checkpoint(task, now, claimed_at, notices, escalate)
     return []
 
 
 def _expired(task: Any, att: Attention, now: datetime, claimed_at: datetime | None,
-             expired_seen: bool, mode: str = "off") -> list[Action]:
+             expired_seen: bool) -> list[Action]:
     marks = [t for t in (task.last_progress_at, claimed_at) if t is not None]
     base = max(marks) if marks else task.lease_until
     idle = now - base
     limit = RECOVERY_FACTOR * lease_length(task.lease_until, claimed_at)
     reopen = idle >= limit
     out: list[Action] = []
-    if mode != "off":
-        # режим on (§2.5): сторож только обнаруживает; reopen нет, продолжает владелец через recover
-        if not expired_seen:
-            out.append(Action("lease_expired", att.label_ru,
-                              {"holder": task.lease_holder, "escalated": True}))
-            out.append(Action("watchdog_action",
-                              f"аренда {task.lease_holder} истекла: нужен recover владельца",
-                              {"action": "recovery_pending", "holder": task.lease_holder}))
-        return out
     if not expired_seen:
         out.append(Action("lease_expired", att.label_ru,
                           {"holder": task.lease_holder, "escalated": not reopen},

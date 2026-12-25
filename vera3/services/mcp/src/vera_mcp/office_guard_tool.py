@@ -7,11 +7,11 @@
 """
 from __future__ import annotations
 
-import os
 from typing import Annotated, Any, Literal
 
 from mcp.server.mcpserver import Context
 from pydantic import Field
+from vera_shared import flags
 from vera_shared.office.policy.action import GuardAction, GuardFacts, InvalidAction
 from vera_shared.office.policy.service import check_action
 
@@ -22,7 +22,7 @@ Name = Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_./-]{0,99}$")]
 
 
 def owner_voice_principals() -> frozenset[str]:
-    raw = os.environ.get("OFFICE_OWNER_VOICE_PRINCIPALS", "sim")
+    raw = flags.text("OFFICE_OWNER_VOICE_PRINCIPALS")
     return frozenset(p.strip() for p in raw.split(",") if p.strip())
 
 

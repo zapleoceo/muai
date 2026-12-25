@@ -8,11 +8,11 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import os
 from datetime import UTC, datetime, timedelta
 from uuid import NAMESPACE_URL, uuid5
 
 from fastapi import HTTPException
+from vera_shared import flags
 from vera_shared.llm.usage_receipts import save_receipt
 
 from dashboard.console import studio_broker
@@ -104,7 +104,7 @@ async def advance_runs() -> None:
 
 
 def schedule_enabled() -> bool:
-    return os.environ.get(FLAG, "0").strip() == "1"
+    return flags.on(FLAG)
 
 
 async def tick(*, schedule: bool | None = None) -> None:

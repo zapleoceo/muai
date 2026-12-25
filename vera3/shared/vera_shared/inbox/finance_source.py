@@ -7,13 +7,13 @@
 
 from __future__ import annotations
 
-import os
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
 from sqlalchemy import DateTime, bindparam, text
 
+from vera_shared import flags
 from vera_shared.db.engine import get_session
 from vera_shared.finance.scope import POSTING_KINDS
 from vera_shared.inbox.contracts import InboxCandidate
@@ -28,18 +28,12 @@ KINDS = ", ".join(f"'{k}'" for k in POSTINGS)
 
 
 def enabled() -> bool:
-    value = os.getenv("FINANCE_INBOX", "off").strip().lower() or "off"
-    if value not in ("off", "on"):
-        raise ValueError(f"FINANCE_INBOX={value!r}: ожидается off или on")
-    return value == "on"
+    return flags.on("FINANCE_INBOX")
 
 
 def shown() -> bool:
-    """Для показа: неверное значение флага — как off, ленту не ломаем."""
-    try:
-        return enabled()
-    except ValueError:
-        return False
+    """Показывать ли операции в ленте Входящих."""
+    return enabled()
 
 
 def summary(source: str, amount: Decimal, currency: str | None, description: str | None) -> str:

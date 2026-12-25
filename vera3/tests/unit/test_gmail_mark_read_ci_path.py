@@ -131,3 +131,16 @@ async def test_permit_applies_the_same_rule(sqlite_db, monkeypatch, reaction, co
     assert await mark_read_permit.refusal(asked) == code
     monkeypatch.setenv("OFFICE_MAIL_ACCOUNTS", "")
     assert await mark_read_permit.refusal(asked) == (code or "not_admitted")
+
+
+@pytest.mark.parametrize("intake", ["off", "dry"])
+async def test_without_the_intake_the_dispatcher_decision_is_enough(sqlite_db, monkeypatch, intake):
+    google, _, calls = await world(monkeypatch, "dry_run")
+    monkeypatch.setenv("OFFICE_MAIL_INTAKE", intake)
+    await arrive()
+    await rapid.process_event(await lease(1))
+    for task in list(caller._running):
+        await task
+    receipt = await st.find(repo.RECEIPT, "1")
+    assert (receipt["decision"], receipt["reaction"], receipt.get("ci_key")) == ("memory", "ci", None)
+    assert [row.args["result"] for row in await audit()] == ["would_mark"] and len(calls) == 1

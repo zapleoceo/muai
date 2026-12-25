@@ -12,6 +12,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Mount, Route
 from starlette.types import ASGIApp, Receive, Scope, Send
+from vera_shared import flags
 from vera_shared import telegram_duet as duet
 from vera_shared.auth import internal_secret_ok
 from vera_shared.hub import google as google_hub
@@ -133,7 +134,7 @@ def build_room_mcp(oauth: RoomOAuthProvider | None = None) -> MCPServer:
     if scope or access_tools_enabled():
         for tool in ACCESS_TOOLS:
             mcp.tool()(tool)
-    if os.environ.get("ROOM_METADATA_ENABLED", "").strip() == "1":
+    if flags.on("ROOM_METADATA_ENABLED"):
         mcp.tool()(room_refusals(require_executor(room_task_metadata_correct)))
     register_events(mcp)
     if oauth:

@@ -7,13 +7,13 @@ workspace: принципал из его токена, экземпляр и э
 hello_required, tools_disabled — tool_errors), без текста исключения."""
 from __future__ import annotations
 
-import os
 import re
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any
 
 from mcp.server.mcpserver import Context
 from pydantic import Field
+from vera_shared import flags
 from vera_shared.office.registry.access_contract import (
     AccessBinding,
     AttestationRejected,
@@ -36,7 +36,7 @@ _ROOM_RE = re.compile(r"^[a-z0-9_-]{1,64}$")
 
 
 def allowed_principals() -> frozenset[str]:
-    return frozenset(p.strip() for p in os.environ.get(ENV, "").split(",") if p.strip())
+    return frozenset(p.strip() for p in flags.text(ENV).split(",") if p.strip())
 
 
 def enabled() -> bool:

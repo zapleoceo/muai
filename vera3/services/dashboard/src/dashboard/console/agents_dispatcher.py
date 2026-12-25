@@ -1,7 +1,6 @@
 """Карточка Сервер-диспетчера на уже существующих данных: inbox_items и inbox_attempts (только чтение)."""
 from __future__ import annotations
 
-import os
 import re
 from collections import Counter
 from datetime import UTC, datetime, timedelta
@@ -10,6 +9,7 @@ from typing import Any
 from sqlalchemy import DateTime, func, select, text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
+from vera_shared import flags
 from vera_shared.db.models_console import ConsoleStudioItemRow
 from vera_shared.db.models_inbox import InboxAttemptRow as Attempt
 from vera_shared.db.models_inbox import InboxItemRow as Item
@@ -88,8 +88,7 @@ async def _shadow_at(s: AsyncSession) -> datetime | None:
 
 async def dispatcher_runtime(s: AsyncSession, now: datetime) -> dict[str, Any]:
     state = await live_dispatcher.read_state(s)
-    configured = os.getenv("DISPATCHER_MODE", "").strip().lower()
-    requested = configured if configured in ("off", "shadow", "live") else None
+    requested: str = flags.mode("DISPATCHER_MODE")
     if requested == "live" and state.get("owner_paused"):
         requested = "paused"
     shadow_at = await _shadow_at(s) if requested == "shadow" else None
@@ -97,8 +96,7 @@ async def dispatcher_runtime(s: AsyncSession, now: datetime) -> dict[str, Any]:
     legacy = legacy_row.body if legacy_row and isinstance(legacy_row.body, dict) else {}
     legacy_at = _at(legacy.get("checked"))
     # The pulse comes from the watch of the single path or from the old batch, whichever INBOX_TRIAGE runs.
-    legacy_enabled = (legacy.get("enabled") is True and (unified() or os.getenv(
-        "INBOX_LEGACY_TICK", "on").strip().lower() not in ("off", "0", "false", "no")))
+    legacy_enabled = (legacy.get("enabled") is True and (unified() or flags.on("INBOX_LEGACY_TICK")))
     legacy_alive = (legacy_enabled and legacy_at is not None and not legacy.get("error")
                     and 0 <= (now - legacy_at).total_seconds() <= LEGACY_PULSE_SECONDS)
     active = state.get("active") is True
@@ -163,9 +161,6 @@ async def dispatcher_card(s: AsyncSession, now: datetime) -> DispatcherCard:
             .where(Item.id == latest_item))).first()):
         model_served = confirmed_model(_label(receipt.served, 128), last_ok.at if last_ok else None,
                                        receipt.decided_at)
-    if not runtime.get("pulse_at") and not runtime.get("mode"):
-        pulse = await s.scalar(select(func.max(Attempt.at)))
-        runtime.update(pulse_at=pulse, pulse_source="inbox_attempts" if pulse else "none")
     if last_ok and runtime.get("mode") == "legacy":
         runtime["queue_name"] = last_ok.queue
     errors = [AgentError(item_id=r.item_id, at=r.at, queue=r.queue, provider=r.provider, model=r.model,

@@ -8,7 +8,6 @@
 from __future__ import annotations
 
 import asyncio
-import os
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
@@ -18,6 +17,7 @@ from urllib.parse import urlsplit
 
 import httpx
 from cryptography.fernet import InvalidToken
+from vera_shared import flags
 from vera_shared.db.models_hub import HubUpstreamRow
 from vera_shared.hub.repo_oauth import open_grant
 from vera_shared.hub.repo_upstreams import list_upstreams
@@ -92,7 +92,7 @@ class Upstream:
 
 
 def internal_hosts() -> frozenset[str]:
-    raw = os.environ.get("HUB_INTERNAL_HOSTS", "mcp")
+    raw = flags.text("HUB_INTERNAL_HOSTS")
     return frozenset(h.strip() for h in raw.split(",") if h.strip())
 
 

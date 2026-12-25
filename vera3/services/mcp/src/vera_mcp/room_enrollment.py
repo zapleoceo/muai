@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-import os
 from typing import Annotated, Any
 
 from mcp.server.mcpserver import Context
 from pydantic import Field
+from vera_shared import flags
 from vera_shared.db.engine import get_session
 from vera_shared.office.batch_capacity import invited
 from vera_shared.office.name_book import registered_name
@@ -32,7 +32,7 @@ RULES_HINT = (
 
 def _strict(actor: str) -> bool:
     names = {
-        item.strip() for item in os.getenv("ROOM_RULES_REQUIRED_ACTORS", "").split(",")
+        item.strip() for item in flags.text("ROOM_RULES_REQUIRED_ACTORS").split(",")
     }
     return actor == "claude-cloud" or actor in names or "*" in names
 

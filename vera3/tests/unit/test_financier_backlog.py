@@ -458,7 +458,7 @@ async def test_dry_run_reports_without_writing(queue):
         assert await sql(queue, f"SELECT count(*) FROM {table}") == [(0,)]
 
 
-@pytest.mark.parametrize("value", [None, "off", "yes"])
+@pytest.mark.parametrize("value", [None, "off", "maybe"])
 async def test_switch_is_off_by_default_and_touches_nothing(queue, monkeypatch, value):
     if value is None:
         monkeypatch.delenv("FINANCIER_BACKLOG")

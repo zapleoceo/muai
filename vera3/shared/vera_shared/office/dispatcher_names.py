@@ -5,10 +5,9 @@
 Оба имени принимаются всегда (`DISPATCHERS`): доставка и старые карточки работают."""
 from __future__ import annotations
 
-import os
+from vera_shared import flags
 
 LEGACY_DISPATCHER = "Acer_Dispatcher"
 SERVER_DISPATCHER = "Server_Dispatcher"
 DISPATCHERS = frozenset({LEGACY_DISPATCHER, SERVER_DISPATCHER})
-_chosen = os.environ.get("DISPATCHER_NAME", LEGACY_DISPATCHER)
-DISPATCHER = _chosen if _chosen in DISPATCHERS else LEGACY_DISPATCHER
+DISPATCHER = flags.mode("DISPATCHER_NAME")

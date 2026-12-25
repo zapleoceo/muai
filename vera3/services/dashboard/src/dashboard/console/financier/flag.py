@@ -7,24 +7,20 @@ FINANCIER_BACKLOG — очередь старых операций, работа
 """
 from __future__ import annotations
 
-import os
+from vera_shared import flags
 
 ENV = "FINANCIER"
 BACKLOG_ENV = "FINANCIER_BACKLOG"
 ENGINE_ENV = "FINANCIER_ENGINE"
 
 
-def _on(name: str) -> bool:
-    return (os.environ.get(name) or "off").strip().lower() == "on"
-
-
 def enabled() -> bool:
-    return _on(ENV)
+    return flags.on(ENV)
 
 
 def engine_on() -> bool:
-    return enabled() and _on(ENGINE_ENV)
+    return enabled() and flags.on(ENGINE_ENV)
 
 
 def backlog_enabled() -> bool:
-    return enabled() and _on(BACKLOG_ENV)
+    return enabled() and flags.on(BACKLOG_ENV)

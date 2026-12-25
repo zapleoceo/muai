@@ -34,6 +34,9 @@ from vera_shared.room.task_lifecycle import claim
 from vera_shared.room.task_open import open_task
 from vera_shared.timeutil import utc_naive_now
 
+# Путь отката: сервер Пульта с моделью dispatch.decide и пакетным разбором (INBOX_TRIAGE=legacy).
+# Боевой путь целиком проверяет test_inbox_live_path_pg.py.
+pytestmark = pytest.mark.inbox_legacy
 _DECIDE = dispatch.decide
 ROOM = "dispatch-test"
 

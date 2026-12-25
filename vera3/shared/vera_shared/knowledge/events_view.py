@@ -83,8 +83,10 @@ def _signal(view: EventView) -> Signal | None:
     return Signal.DECISION if "decision" in kinds else None
 
 
-def sift_input(view: EventView, mutation: Mutation) -> SiftInput:
-    """Текст без шапки ингестора, у длинного — начало и конец: отсев не должен занимать воркер надолго."""
+def sift_input(view: EventView, mutation: Mutation, answers: bool = False) -> SiftInput:
+    """`answers` — событие отвечает на вопрос (`answers.answering_rows`).
+
+    Текст без шапки ингестора, у длинного — начало и конец: отсев не должен занимать воркер надолго."""
     meta, sender = view.metadata, _sender(view)
     bulk = meta.get("bulk")
     return SiftInput(
@@ -97,4 +99,5 @@ def sift_input(view: EventView, mutation: Mutation) -> SiftInput:
         list_unsubscribe=isinstance(bulk, list) and "list-unsubscribe" in bulk,
         importance=view.core_importance,
         signal=_signal(view),
+        answers_question=answers,
     )

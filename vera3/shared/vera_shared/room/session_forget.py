@@ -13,7 +13,6 @@
 from __future__ import annotations
 
 import logging
-import os
 from datetime import datetime, timedelta
 from typing import Any, Literal
 
@@ -21,6 +20,7 @@ from sqlalchemy import and_, delete, exists, func, or_, select, union
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
+from vera_shared import flags
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_office_access import OfficeAccessProbeRow, OfficeAccessResultRow
 from vera_shared.db.models_office_offers import OfficeOfferRow as Offer
@@ -57,8 +57,7 @@ TRACES = tuple((model, model.executor_id) for model in (
 
 def forget_mode() -> Literal["off", "dry_run", "on"]:
     """Незнакомое значение равно off: опечатка не должна включить удаление."""
-    value = (os.environ.get(ENV) or "").strip().lower()
-    return value if value in ("dry_run", "on") else "off"  # type: ignore[return-value]
+    return flags.mode(ENV)  # type: ignore[return-value]
 
 
 def _held() -> Any:

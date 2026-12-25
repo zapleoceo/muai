@@ -9,11 +9,11 @@
 """
 from __future__ import annotations
 
-import os
 import re
 from datetime import timedelta
 from typing import Any
 
+from vera_shared import flags
 from vera_shared.listener_device import TRUSTED, UNPAIRED
 from vera_shared.office.areas import load_rules, names_work
 from vera_shared.projects.rules import match_context, project_from_query
@@ -84,7 +84,7 @@ def attested_action(reply: str) -> str:
 
 def help_room() -> str:
     """Комната задач. В тестах — `voice-test`: боевую `main` они не трогают."""
-    return os.environ.get("VOICE_HELP_ROOM", "main")
+    return flags.text("VOICE_HELP_ROOM")
 
 
 def project_for(app: str | None, window_title: str | None) -> str:

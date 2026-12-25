@@ -71,7 +71,7 @@ STUDIO_SECTIONS = {
     "vera": ["sources", "processing", "hub", "hublog", "connected"],
     "team": ["agents-live", "schedule", "approvals", "access", "policy", "log"],
 }
-OFFICE_SECTIONS = ["inbox", "tasks", "connectors", "events"]
+OFFICE_SECTIONS = ["inbox", "tasks", "connectors", "office-journal"]
 
 
 @pytest_asyncio.fixture
@@ -693,27 +693,6 @@ async def test_every_office_section_and_owner_actions(served, chromium, width):
     await page.wait_for_url("**/#connectors")
     await sites.get_by_role("heading", name="Сайты и Cloudflare").wait_for()
 
-    await go(page, "office", "events")
-    rules = view(page, "events")
-    await rules.get_by_role("button", name="Настроить правила").click()
-    guard = rules.locator("[data-guard='protected_branch']")
-    choice = guard.get_by_label("Режим protected_branch")
-    assert await choice.locator("option[value='enforce']").is_disabled()
-    await choice.select_option("off")
-    await guard.get_by_label("Почему меняем").fill("пора")
-    await guard.get_by_role("button", name="Применить").click()
-    await guard.locator("p.faint", has_text="пора").wait_for()
-    assert await choice.input_value() == "off"
-    changed = rules.get_by_role("button", name="Изменён режим правила «Защита ветки»")
-    await changed.click()
-    await rules.locator("[data-rollback='protected_branch:1']").click()
-    await rules.get_by_label("Почему откатываем").fill("рано")
-    await rules.get_by_role("button", name="Откатить").click()
-    await guard.locator("p.faint", has_text="рано").wait_for()
-    assert await choice.input_value() == "observe"
-    await rules.get_by_role("button", name="Правило «Деньги и секреты» против: платёж").wait_for()
-    await shot(page, f"{width}-guard-log")
-
     for section in OFFICE_SECTIONS:
         assert await window(page, "office").locator(f".sections-menu option[value='{section}']").count() == 1
     assert not await window(page, "office").locator(".sections-menu option[value='settings']").count()
@@ -985,10 +964,8 @@ async def test_hash_opens_the_matching_app_section_or_task(served, chromium):
     assert await window(page, "office").is_visible()
 
     phone, phone_problems = await open_console(chromium, served, 375, "#settings")
-    await phone.wait_for_url("**/#events")
-    rules = view(phone, "events")
-    await rules.get_by_role("button", name="Правило «Деньги и секреты» против: платёж").wait_for()
-    assert not await view(phone, "settings").count()
+    await window(phone, "office").wait_for()  # убранный «Журнал правил»: старая закладка ведёт в «Офис»
+    assert not await view(phone, "events").count() and not await view(phone, "settings").count()
     await phone.evaluate("location.hash = 'tasks'")
     await view(phone, "tasks").locator(".board").wait_for()
     await phone.evaluate("location.hash = 'home'")

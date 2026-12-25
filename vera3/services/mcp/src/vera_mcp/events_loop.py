@@ -4,10 +4,10 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
-import os
 import time
 from collections.abc import AsyncIterator
 
+from vera_shared import flags
 from vera_shared.db.engine import get_session
 from vera_shared.office.file_repository import prune_expired
 from vera_shared.room.event_outbox import prune_outbox
@@ -23,7 +23,7 @@ PRUNE_EVERY_S = 6 * 3600.0
 
 
 def delivery_enabled() -> bool:
-    return os.environ.get("MCP_EVENTS_DELIVERY", "1").strip() != "0"
+    return flags.on("MCP_EVENTS_DELIVERY")
 
 
 async def _prune() -> None:

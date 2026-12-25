@@ -33,7 +33,6 @@ from vera_shared.room.attention import (
 from vera_shared.room.messages import add_message
 from vera_shared.room.owner_block import owner_wait
 from vera_shared.room.review_guard import under_review
-from vera_shared.room.single_executor import single_executor_mode
 from vera_shared.room.source_kind import SERVICE
 from vera_shared.room.task_attention import attention_map
 from vera_shared.room.task_events import record_event
@@ -132,7 +131,7 @@ async def check_task(room: str, task_id: str, now: datetime) -> list[Action]:
                 and (claimed := await batch_claims.turn(s, row, batch, now)) is None):
             return []
         actions = decide(row, att, now=now, claimed_at=claimed, expired_seen=expired,
-                         notices=notices, mode=single_executor_mode(), escalate=not own)
+                         notices=notices, escalate=not own)
         if actions and (att.owner_paused or await under_review(s, row)
                         or await attestation_for(s, room, task_id)):
             return []

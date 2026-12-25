@@ -5,11 +5,13 @@ import hashlib
 import os
 import re
 import secrets
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from datetime import timedelta
 
 from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.crypto import encrypt
 from vera_shared.db.engine import get_session
@@ -69,9 +71,10 @@ async def _rows(db, *, lock=False):
             yield row, {"id": "primary", "name": "Основной"}
 
 
-async def telegram_slots() -> list[TelegramSlot]:
+async def telegram_slots(session: AsyncSession | None = None) -> list[TelegramSlot]:
+    """`session` — прочитать в уже открытой транзакции."""
     result = []
-    async with get_session() as db:
+    async with nullcontext(session) if session else get_session() as db:
         async for row, profile in _rows(db):
             state = "inactive"
             if row.is_active:

@@ -12,7 +12,6 @@
 from __future__ import annotations
 
 import logging
-import os
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
@@ -21,6 +20,7 @@ from typing import Any
 import httpx
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from vera_shared import flags
 from vera_shared.db.engine import get_session
 from vera_shared.office.mail_intake import ci_github, ci_rules, trust
 from vera_shared.office.mail_intake import repository as repo
@@ -48,8 +48,7 @@ class Verified:
 
 def mode() -> str:
     """off | on | dry; неизвестное значение — off."""
-    value = os.environ.get("OFFICE_MAIL_INTAKE", "off").strip().lower()
-    return value if value in ("on", "dry") else "off"
+    return flags.mode("OFFICE_MAIL_INTAKE")
 
 
 async def _verify(http: httpx.AsyncClient, ci: CiMail) -> Verified:

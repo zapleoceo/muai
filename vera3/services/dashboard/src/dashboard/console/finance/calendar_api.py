@@ -1,6 +1,5 @@
 """Owner calendar forecast from the confirmed personal ledger only."""
 import logging
-import os
 import time
 from calendar import monthrange
 from collections import defaultdict
@@ -10,6 +9,7 @@ from statistics import median
 from typing import Annotated
 
 from fastapi import APIRouter, Query
+from vera_shared import flags
 
 from dashboard.console.finance import calendar_links, ledger, same_purchase
 from dashboard.console.finance.recurring import CLOSE
@@ -149,7 +149,7 @@ async def nightly_refresh(now: datetime | None = None) -> bool:
 async def nightly_tick() -> None:
     """Independent opt-in inside the existing dashboard worker, with bounded retry."""
     global _next_check
-    if os.environ.get(_NIGHTLY_FLAG, "0").strip() != "1":
+    if not flags.on(_NIGHTLY_FLAG):
         return
     if (now := time.monotonic()) < _next_check:
         return

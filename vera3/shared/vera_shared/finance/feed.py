@@ -7,12 +7,12 @@ status unknown | needs_owner -> explained, explained_by=owner. Личный ко
 
 from __future__ import annotations
 
-import os
 from datetime import UTC, datetime
 from typing import Any
 
 from sqlalchemy import DateTime, bindparam, text
 
+from vera_shared import flags
 from vera_shared.db.engine import get_session
 from vera_shared.finance import explain_repo
 from vera_shared.finance.scope import POSTING_KINDS
@@ -31,25 +31,16 @@ PRESETS = ("Еда и кафе", "Транспорт", "Подписки и се
 
 
 def enabled() -> bool:
-    value = os.getenv("FINANCE_FEED", "off").strip().lower() or "off"
-    if value not in ("off", "on"):
-        raise ValueError(f"FINANCE_FEED={value!r}: ожидается off или on")
-    return value == "on"
+    return flags.on("FINANCE_FEED")
 
 
 def shown() -> bool:
-    """Неверное значение флага — как off: интерфейс не ломаем."""
-    try:
-        return enabled()
-    except ValueError:
-        return False
+    """Показывать ли ленту в Пульте."""
+    return enabled()
 
 
 async def _f5_available(s) -> bool:
-    try:
-        enabled = explain_repo.enabled()
-    except ValueError:
-        return False
+    enabled = explain_repo.enabled()
     return enabled and await explain_repo.storage_available(s)
 
 

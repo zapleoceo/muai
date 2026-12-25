@@ -1,6 +1,6 @@
 """Обработка очереди знаний: взять строку, записать факты, снять отозванное, повторить после сбоя.
 
-На этапе 2 её никто не зовёт: разбор фактов появится на этапе 3. Правила очереди живут здесь:
+Зовёт её разбор фактов (`facts_worker`), по умолчанию выключенный. Правила очереди живут здесь:
 обработанный `seq` (он же след отзыва) меняется в одной транзакции с фактами.
 """
 from __future__ import annotations
@@ -16,8 +16,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.engine import get_session
 from vera_shared.knowledge.accounts import SourceAccounts, load_accounts
 from vera_shared.knowledge.events_view import EventView
-from vera_shared.knowledge.facts import Fact
-from vera_shared.knowledge.facts_repo import retract_facts, store_facts
+from vera_shared.knowledge.facts import LIVE, Fact
+from vera_shared.knowledge.facts_repo import (
+    retract_facts,
+    store_facts,
+    supersede_before,
+)
 from vera_shared.knowledge.intake_repo import load_views
 from vera_shared.knowledge.origins import readable_rows
 from vera_shared.knowledge.queue import (
@@ -39,9 +43,33 @@ CHANGED_RETRY = timedelta(minutes=1)
 _CLAIM = """
 SELECT e.source, e.account, e.event_id, q.revision, q.change, q.seq, q.attempts, e.event_row_id, q.queue_key,
        q.change <> 'retracted' AND (e.retracted OR q.seq < e.seq OR q.seq <= e.processed_seq) AS outdated
-FROM knowledge_queue q JOIN knowledge_events e ON e.event_key = q.event_key
-WHERE q.status = 'pending' AND (q.retry_at IS NULL OR q.retry_at <= :now)
+FROM knowledge_queue q JOIN knowledge_events e ON e.event_key = q.event_key{join}
+WHERE q.status = 'pending' AND (q.retry_at IS NULL OR q.retry_at <= :now){scope}
 ORDER BY q.priority, q.created_at LIMIT :n FOR UPDATE OF q SKIP LOCKED"""
+
+
+# Отзыв снимает факты, поэтому ждёт только даты своей записи: строки события у него может уже не быть.
+# Устаревшая строка берётся, чтобы её закрыть. Автора события пишет `links_loop`: до его прохода разбирать рано.
+# «Ответ» ждёт решения о том, как хранить вопрос: без него ответ «да» — не факт.
+_IN_SCOPE = """
+  AND q.created_at >= :since AND (q.change = 'retracted' OR e.retracted OR q.seq < e.seq OR q.seq <= e.processed_seq
+      OR (ev.received_at >= :since AND ev.id <= (SELECT l.event_id FROM link_cursor l WHERE l.name = 'forward')
+      AND q.route <> 'review' AND q.reason <> 'answer' AND (q.route = 'model' OR q.reason = 'money') = :model))"""
+
+
+# Правка могла уйти на проверку или ждать модель, но прежний текст события уже не действует.
+_STALE = """
+SELECT DISTINCT q.event_key FROM knowledge_queue q JOIN knowledge_events e ON e.event_key = q.event_key
+JOIN knowledge_facts f ON f.event_key = q.event_key AND f.current AND f.seq < q.seq
+    AND f.status = ANY(CAST(:live AS varchar[]))
+WHERE q.status = 'pending' AND q.change <> 'retracted' AND q.created_at >= :since AND NOT e.retracted LIMIT :n"""
+
+
+@dataclass(frozen=True)
+class ClaimScope:
+    """Что брать в разбор: принятое не раньше `since`; `needs_model` — строки, которые правилам не по силам."""
+    since: datetime
+    needs_model: bool = False
 
 
 @dataclass(frozen=True)
@@ -80,12 +108,16 @@ async def _close(s: AsyncSession, key: str, status: QueueStatus, outcome: str, n
         {"status": status, "outcome": outcome, "now": now, "key": key})
 
 
-async def claim_items(limit: int, reader: Reader = Reader.OWNER) -> list[Claimed]:
+async def claim_items(limit: int, reader: Reader = Reader.OWNER, scope: ClaimScope | None = None) -> list[Claimed]:
     """Доступ проверяется до выдачи строки. Отзыв проходит без проверки: он ничего не раскрывает, а снимает."""
-    accounts, now, lease = await load_accounts(), utc_naive_now(), uuid4().hex
+    now, lease = utc_naive_now(), uuid4().hex
+    query = _CLAIM.format(join=" LEFT JOIN events ev ON ev.id = e.event_row_id" if scope else "",
+                          scope=_IN_SCOPE if scope else "")
+    limits = {"since": scope.since, "model": scope.needs_model} if scope else {}
     async with get_session() as s:
+        accounts = await load_accounts(s)
         await _release_stuck(s, now)
-        rows = (await s.execute(text(_CLAIM), {"now": now, "n": limit})).all()
+        rows = (await s.execute(text(query), {"now": now, "n": limit, **limits})).all()
         for row in rows:
             if row[9]:
                 await _close(s, row[8], QueueStatus.SKIPPED, "outdated", now)
@@ -104,6 +136,21 @@ async def claim_items(limit: int, reader: Reader = Reader.OWNER) -> list[Claimed
     return list(ready.values())
 
 
+async def drop_stale_facts(since: datetime, limit: int) -> int:
+    """Снимает факты прежней ревизии, не дожидаясь разбора новой: сама строка остаётся ждать. → сколько снято."""
+    async with get_session() as s:
+        keys = (await s.scalars(text(_STALE), {"live": sorted(map(str, LIVE)), "since": since, "n": limit})).all()
+    dropped = 0
+    for key in keys:
+        async with get_session() as s:
+            row = (await s.execute(text("SELECT seq, retracted FROM knowledge_events WHERE event_key = :key FOR UPDATE"),
+                                   {"key": key})).first()
+            # Отозванное снимает сам отзыв: вместе с фактами он снимает и всё выведенное из них.
+            if row is not None and not row[1]:
+                dropped += await supersede_before(s, key, row[0])
+    return dropped
+
+
 async def _same_revision(s: AsyncSession, row_id: int, mutation: Mutation, accounts: SourceAccounts) -> bool:
     """Событие могли изменить, а очередь об этом ещё не знает. Закрыть строку нельзя: правку могут и вернуть."""
     views = await load_views(s, [row_id], accounts.is_open)
@@ -115,7 +162,7 @@ async def finish_item(item: Claimed, facts: Iterable[Fact] = (), reader: Reader 
 
     Порядок обработки не равен порядку мутаций: есть мутация старше или событие отозвано — строка
     закрывается без фактов. Строку, которую уже выдали другому, не трогает."""
-    accounts, now, mutation = await load_accounts(), utc_naive_now(), item.mutation
+    now, mutation = utc_naive_now(), item.mutation
     async with get_session() as s:
         row = (await s.execute(text(
             "SELECT e.event_key, e.processed_seq, e.retracted, e.event_row_id, e.seq FROM knowledge_events e"
@@ -124,6 +171,7 @@ async def finish_item(item: Claimed, facts: Iterable[Fact] = (), reader: Reader 
             {"key": item.key, "lease": item.lease})).first()
         if row is None:
             return False
+        accounts = await load_accounts(s)
         retraction = mutation.change is Change.RETRACTED
         if not applies(row[1], mutation) or (not retraction and (row[2] or row[4] > mutation.seq)):
             await _close(s, item.key, QueueStatus.SKIPPED, "outdated", now)
@@ -143,6 +191,18 @@ async def finish_item(item: Claimed, facts: Iterable[Fact] = (), reader: Reader 
             {"seq": mutation.seq, "now": now, "key": row[0]})
         await _close(s, item.key, QueueStatus.DONE, "applied", now)
     return True
+
+
+async def postpone_item(item: Claimed, outcome: str, delay: timedelta) -> bool:
+    """Строка вернётся через `delay`, попытка не тратится. False — её уже выдали другому."""
+    now = utc_naive_now()
+    async with get_session() as s:
+        mine = await s.scalar(text("SELECT queue_key FROM knowledge_queue WHERE queue_key = :key"
+                                   " AND status = 'processing' AND lease = :lease FOR UPDATE"),
+                              {"key": item.key, "lease": item.lease})
+        if mine:
+            await _postpone(s, [item.key], outcome, now, delay)
+    return mine is not None
 
 
 async def fail_item(item: Claimed, reason: str) -> QueueStatus | None:

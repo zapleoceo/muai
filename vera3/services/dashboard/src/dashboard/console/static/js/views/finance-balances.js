@@ -1,5 +1,6 @@
 /** Daily closing balances. The server computes the totals, including missing days. */
 import { h } from "../dom.js";
+import { CURRENCY_FIELD } from "./finance-chart-kit.js";
 
 const palette = ["#209d8b","#6791e6","#eba44d","#9e7bd4","#d57390","#64b7cc","#879a46","#ae816c"];
 const amount = new Intl.NumberFormat("ru-RU",{maximumFractionDigits:8});
@@ -179,7 +180,7 @@ export function balanceChart({data,code,finance,onChange}){
   const account=h("input",{required:true,maxLength:100,placeholder:"Название без номера"});
   account.setAttribute("list",names.id);
   const iso=h("input",{type:"date",required:true,min:days[0],max:days.at(-1),value:days[day]});
-  const currency=h("input",{value:code,required:true,pattern:"[A-Za-z]{3}",maxLength:3});
+  const currency=h("input",{value:code,required:true,...CURRENCY_FIELD});
   const value=h("input",{inputMode:"text",required:true,placeholder:"Например, −1500"});
   const field=(text,el)=>h("label",{},text,el);
   const form=h("form",{class:"fin-centres-form",autocomplete:"off"},

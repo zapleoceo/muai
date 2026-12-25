@@ -2,10 +2,10 @@
 проверка живой аренды (principal × instance × epoch × fencing), снятие ожидания держателя."""
 from __future__ import annotations
 
-import os
 from datetime import datetime, timedelta
 from typing import Any, Literal
 
+from vera_shared import flags
 from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.room.lease_instances import LeaseIdentity, resolve_instance
 from vera_shared.room.owner_block import owner_wait
@@ -116,7 +116,7 @@ def claim_event(outcome: ClaimOutcome) -> str:
 
 def instance_required(agent: str) -> bool:
     """Канарейка: перечисленным principal старый режим без instance закрыт."""
-    raw = os.environ.get(INSTANCE_REQUIRED_ENV, "")
+    raw = flags.text(INSTANCE_REQUIRED_ENV)
     return agent in {p.strip() for p in raw.split(",") if p.strip()}
 
 

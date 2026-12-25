@@ -62,6 +62,7 @@ async def sqlite_db(tmp_path):
         models,
         models_department,
         models_duet_pending,
+        models_fx,
         models_graph,
         models_inbox,
         models_links,

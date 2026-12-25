@@ -19,11 +19,11 @@ async def test_start_background_loops_keeps_strong_refs():
     bl._bg_tasks.clear()
     tasks = bl.start_background_loops()
     try:
-        assert len(tasks) == 7
+        assert len(tasks) == 8
         assert set(tasks) <= bl._bg_tasks, "задача не взята под ссылку"
         assert {t.get_name() for t in tasks} == {
             "triage-watchdog", "triage-retry", "triage-reembed", "triage-pair-stats",
-            "triage-links", "triage-pair-roles", "triage-knowledge"}
+            "triage-links", "triage-pair-roles", "triage-knowledge", "triage-facts"}
     finally:
         for t in tasks:
             t.cancel()
