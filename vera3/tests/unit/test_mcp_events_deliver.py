@@ -13,6 +13,7 @@ import pytest
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp_events_support import (
     FakeReceiver,
+    LoopClock,
     new_secret,
     open_client,
     rpc,
@@ -436,19 +437,26 @@ async def test_dot_hears_about_personal_messages_addressed_to_it_and_nothing_els
     assert "личный текст" not in event["body"].decode()
 
 
-def _slow_post(monkeypatch: pytest.MonkeyPatch, suffix: str, seen: list[int] | None = None) -> None:
-    """Адрес, оканчивающийся на suffix, не отвечает; остальные идут к FakeReceiver."""
+def _slow_post(monkeypatch: pytest.MonkeyPatch, suffix: str, seen: list[int] | None = None,
+               after: int = 0) -> LoopClock:
+    """Адрес, оканчивающийся на suffix, не отвечает; остальные идут к FakeReceiver.
+
+    Срок медленного выходит сразу, как только при нём доставлено `after` строк другим."""
     real = events_deliver.post_pinned
+    clock = LoopClock(monkeypatch)
 
     async def post(url: str, addresses: list[str], **kw):
         if url.endswith(suffix):
             if seen is not None:
                 seen.extend(r.attempts for r in await rows())
-            await asyncio.sleep(30)
+            while sum(r.status == "delivered" for r in await rows()) < after:
+                await asyncio.sleep(0.01)
+            clock.skipped += events_deliver.SUBSCRIBER_DEADLINE_S
+            await asyncio.Event().wait()
         return await real(url, addresses, **kw)
 
     monkeypatch.setattr(events_deliver, "post_pinned", post)
-    monkeypatch.setattr(events_deliver, "SUBSCRIBER_DEADLINE_S", 0.3)
+    return clock
 
 
 async def test_deadline_cut_counts_as_attempt_and_waits_before_retry(receiver, monkeypatch):
@@ -471,10 +479,9 @@ async def test_slow_subscriber_does_not_hold_the_fast_one(receiver, monkeypatch)
         await _subscription(principal, receiver.secret)
     await new_task("T1")
     await new_task("T2")
-    _slow_post(monkeypatch, "/claude")
-    started = asyncio.get_running_loop().time()
+    clock = _slow_post(monkeypatch, "/claude", after=2)
     assert await deliver_due() == 3
-    assert asyncio.get_running_loop().time() - started < 5
+    assert clock.skipped   # быстрый закончил, пока медленный ещё ждал ответа
     state = {(r.subscription_id, r.task_id): (r.status, r.attempts, r.last_error) for r in await rows()}
     assert state == {
         ("sub_claude-duet", "T1"): ("delivered", 1, None),
@@ -498,7 +505,7 @@ async def _slow_then_fast(monkeypatch: pytest.MonkeyPatch, secret: str, slow_tas
 async def test_each_subscriber_gets_its_own_portion(receiver, monkeypatch):
     """Замечание 1: limit — порция на подписчика; длинная очередь медленного не вытесняет быстрого."""
     await _slow_then_fast(monkeypatch, receiver.secret, slow_tasks=4)
-    _slow_post(monkeypatch, "/claude")
+    _slow_post(monkeypatch, "/claude", after=1)
     await deliver_due(limit=3)
     fast = [(r.task_id, r.status) for r in await rows() if r.subscription_id == "sub_claude-duet"]
     assert fast == [("F", "delivered")]
@@ -508,7 +515,7 @@ async def test_each_subscriber_gets_its_own_portion(receiver, monkeypatch):
 async def test_lease_is_taken_right_before_sending(receiver, monkeypatch):
     """Замечание 2: подписчик, ждавший очереди, бронирует строку от момента отправки, не от начала прохода."""
     await _slow_then_fast(monkeypatch, receiver.secret, slow_tasks=1)
-    _slow_post(monkeypatch, "/claude")
+    clock = _slow_post(monkeypatch, "/claude")
     monkeypatch.setattr(events_deliver, "MAX_CONCURRENCY", 1)
     monkeypatch.setattr(events_deliver, "backoff_delay", lambda attempt, rand=None: 0.0)
     held: list[bool] = []
@@ -516,7 +523,7 @@ async def test_lease_is_taken_right_before_sending(receiver, monkeypatch):
 
     async def post(url: str, addresses: list[str], **kw):
         if url.endswith("/claude-duet"):
-            held.extend(r.next_attempt_at > utc_naive_now() for r in await rows()
+            held.extend(r.next_attempt_at > utc_naive_now() + timedelta(seconds=clock.skipped) for r in await rows()
                         if r.subscription_id == "sub_claude-duet")
         return await slow_or_real(url, addresses, **kw)
 

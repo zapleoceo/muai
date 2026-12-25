@@ -13,6 +13,7 @@ from mcp_events_support import (
     HOST,
     URL,
     FakeReceiver,
+    LoopClock,
     new_secret,
     open_client,
     rpc,
@@ -195,12 +196,10 @@ async def test_slow_endpoint_does_not_stall_others(receiver, monkeypatch):
     done: list[int] = []
     running = peak = 0
     full = asyncio.Event()
-    loop = asyncio.get_running_loop()
-    real_time, skipped = loop.time, 0.0
-    monkeypatch.setattr(loop, "time", lambda: real_time() + skipped)
+    clock = LoopClock(monkeypatch)
 
     async def fake_attempt(row_id: int, _now) -> None:
-        nonlocal running, peak, skipped
+        nonlocal running, peak
         running += 1
         peak = max(peak, running)
         try:
@@ -212,7 +211,7 @@ async def test_slow_endpoint_does_not_stall_others(receiver, monkeypatch):
             await full.wait()
             done.append(row_id)
             if len(done) == 7:   # срок медленного выходит, только когда остальные закончили при нём
-                skipped = events_deliver.SUBSCRIBER_DEADLINE_S
+                clock.skipped = events_deliver.SUBSCRIBER_DEADLINE_S
         finally:
             running -= 1
 
