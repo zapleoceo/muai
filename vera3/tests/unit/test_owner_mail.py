@@ -23,7 +23,7 @@ from vera_shared.inbox import alarm
 from vera_shared.office import owner_task
 from vera_shared.office.intake_common import office_room
 from vera_shared.owner_mail import box, policy
-from vera_shared.owner_mail.policy import Topic
+from vera_shared.owner_mail.policy import OUTCOMES, Outcome, Topic
 from vera_shared.room import office_closures
 from vera_shared.room.office_closures import Card, plain_title
 from vera_shared.voice_help.chat_echo import VERA_BOT
@@ -48,6 +48,10 @@ async def post(key, topic=Topic.ORDER_DONE, now=DAY, **extra):
 async def body(key):
     async with get_session() as db:
         return (await db.get(Item, (box.KIND, key))).body
+
+
+def test_every_topic_has_an_outcome():
+    assert set(OUTCOMES) == set(Topic) and set(OUTCOMES.values()) == set(Outcome)
 
 
 @pytest.mark.asyncio

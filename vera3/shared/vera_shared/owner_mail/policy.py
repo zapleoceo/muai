@@ -12,6 +12,12 @@ from vera_shared.timeutil import owner_local
 DIGEST_FROM, DIGEST_TO = 8, 22  # расписание сводок, часы владельца
 
 
+class Outcome(StrEnum):
+    FIRST = "first"  # сразу и раньше остальных в очереди
+    NOW = "now"  # сразу
+    DIGEST = "digest"  # сводка, её собирают по расписанию
+
+
 class Topic(StrEnum):
     ALARM = "alarm"
     ORDER_FAILED = "order_failed"
@@ -25,7 +31,18 @@ class Topic(StrEnum):
     CLOSURE = "closure"
 
 
-URGENT = (Topic.ALARM, Topic.ORDER_FAILED, Topic.CLOSE_URGENT, Topic.ANSWER)  # в очереди идут первыми
+OUTCOMES = {
+    Topic.ALARM: Outcome.FIRST,
+    Topic.ORDER_FAILED: Outcome.FIRST,
+    Topic.CLOSE_URGENT: Outcome.FIRST,
+    Topic.ANSWER: Outcome.FIRST,
+    Topic.ORDER_DONE: Outcome.NOW,
+    Topic.APPROVAL: Outcome.NOW,
+    Topic.INCOMING: Outcome.NOW,
+    Topic.RULE_CHANGED: Outcome.NOW,
+    Topic.WAITING_CARDS: Outcome.DIGEST,
+    Topic.CLOSURE: Outcome.DIGEST,
+}
 
 
 def digest_time(now: datetime) -> bool:
