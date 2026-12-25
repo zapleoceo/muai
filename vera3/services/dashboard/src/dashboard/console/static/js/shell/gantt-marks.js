@@ -3,8 +3,8 @@ import { h, icon } from "../kit.js";
 import { actorName } from "../ui.js";
 import { hours, stamp } from "./gantt-time.js";
 
-// Самое широкое число занимает около 30 пикселей, поэтому центры стоят дальше друг от друга.
-const GAP = 34, EDGE = 15, LISTED = 8;
+// Пятизначное число занимает до 37 пикселей (шрифт Linux), поэтому центры стоят дальше друг от друга.
+const GAP = 40, EDGE = 19, LISTED = 8;
 /** Порядок важен: группу красит самое значимое событие в ней. */
 const SIGN = { ask:"help", done:"check", check:"search", hand:"next", take:"play", note:"" };
 
