@@ -110,13 +110,15 @@ class DispatcherModeBody(BaseModel):
 
 async def _run(call: Callable[[], Awaitable[Any]]) -> dict[str, bool]:
     try:
-        await call()
+        result = await call()
     except (TaskNotFound, QuestionNotFound, GuardNotFound) as e:
         raise HTTPException(404, str(e)) from e
     except (TaskBusy, StaleLease, HandoffError, QuestionState, GuardConflict, NotAvailable) as e:
         raise HTTPException(409, str(e)) from e
     except ValueError as e:
         raise HTTPException(422, str(e)) from e
+    if isinstance(result, dict) and result.get("changed") is False:
+        return {"ok": True, "changed": False}  # Пульт не пишет об успехе
     return {"ok": True}
 
 

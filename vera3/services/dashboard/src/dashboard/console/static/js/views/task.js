@@ -92,7 +92,9 @@ function actions(card, reload) {
   const error = h("span", { class: "error", role: "alert" });
   const buttons = [];
   const button = (props, text) => {
-    const node = h("button", { type: "button", ...props }, text);
+    const { onclick } = props;
+    // второй щелчок двойного клика не нажимает кнопку, появившуюся под курсором
+    const node = h("button", { type: "button", ...props, onclick: (event) => { if (event.detail < 2) onclick(); } }, text);
     buttons.push(node);
     return node;
   };
@@ -100,16 +102,22 @@ function actions(card, reload) {
     if (buttons.some((b) => b.disabled)) return;
     error.textContent = "";
     for (const b of buttons) b.disabled = true;
+    let result;
     try {
-      await api.act(room, id, action, reason.value.trim());
+      result = await api.act(room, id, action, reason.value.trim());
     } catch (failure) {
       // сервер отказал: задача прежняя, кнопки снова доступны, текст причины не теряется
       error.textContent = failure.message || "Не получилось. Попробуйте ещё раз.";
       for (const b of buttons) b.disabled = false;
       return;
     }
-    recent.set(key, { action, undone, at: Date.now() });
-    reason.value = "";
+    if (result?.changed === false) {
+      recent.delete(key);
+      error.textContent = "Менять было нечего: задача уже в этом состоянии.";
+    } else {
+      recent.set(key, { action, undone, at: Date.now() });
+      reason.value = "";
+    }
     invalidate();
     try {
       await reload();
@@ -129,14 +137,14 @@ function actions(card, reload) {
       if (action !== "cancel") return run(action);
       slot.replaceChildren(confirm);
       // фокус на отказе: удержанный или двойной Enter не должен отменить задачу
-      no.focus();
+      no.focus({ preventScroll: true }); // прокрутка подставила бы «Да» под курсор
     },
   }, ACTIONS[action])));
   const notice = last ? h("p", { role: "status", class: "muted done" }, last.undone ? "Действие отменено. " + DONE[last.action] : DONE[last.action],
     undo ? " " : null,
     undo ? button({ class: "plain", "data-undo": undo, onclick: () => run(undo, true) }, "Вернуть как было") : null) : null;
   // форма — ради keepDrafts: набранная причина переживает живое обновление; Enter ничего не отправляет
-  return h("section", { "data-key": "actions", "data-local": JSON.stringify([card.actions, last ?? null]) },
+  return h("section", { "data-key": "actions", "data-actions": JSON.stringify(card.actions), "data-local": JSON.stringify([card.actions, last ?? null]) },
     h("form", { class: "form", onsubmit: (event) => event.preventDefault() },
       toolbar, slot, notice,
       h("label", { class: "field" }, h("span", { class: "faint" }, "Причина (необязательно)"), reason), error));

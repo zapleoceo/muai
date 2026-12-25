@@ -90,12 +90,13 @@ async def test_optional_reason_is_sent_when_typed(served, chromium):  # noqa: F8
 
 
 @pytest.mark.asyncio
-async def test_wait_resolve_in_one_click(served, chromium):  # noqa: F811
+@pytest.mark.parametrize("decision_owner", ["owner", "client", None])
+async def test_wait_resolve_in_one_click(served, chromium, decision_owner):  # noqa: F811
     key = {"room": "main", "task_id": "T-wait"}
     await open_task(**key, title="Ждёт решения", project="Vera", agent="test", paths=None)
     lease = await claim(**key, agent="test", lease_seconds=600)
     await wait(**key, agent="test", fencing_token=lease["fencing_token"], until_seconds=3600,
-               reason="Нужно решение", decision_owner="owner")
+               reason="Нужно решение", decision_owner=decision_owner)
     page, problems, card, sent = await open_card(chromium, served, "T-wait")
     await card.locator("[data-action='wait_resolve']").click()
     await card.get_by_role("status").filter(has_text="Ожидание снято").wait_for()
@@ -165,4 +166,87 @@ async def test_keyboard_cannot_cancel_by_accident(served, chromium, gesture):  #
     assert sent == []
     assert await card.locator("[data-action='cancel']").is_enabled()
     assert not problems
+    await page.context.close()
+
+
+async def centre(locator) -> tuple[float, float]:
+    box = await locator.bounding_box()
+    return box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+
+
+@pytest.mark.asyncio
+async def test_nothing_changed_is_not_reported_as_success(served, chromium):  # noqa: F811
+    page, problems, card, sent = await open_card(chromium, served, "T-held")
+    await pause_by_owner(room="main", task_id="T-held", reason="с другого устройства")
+    await card.locator("[data-action='pause']").click()
+    await card.get_by_role("alert").filter(has_text="Менять было нечего").wait_for()
+    assert not await card.get_by_role("status").filter(has_text="Задача на паузе").count()
+    assert not problems
+    await page.context.close()
+
+
+@pytest.mark.asyncio
+async def test_double_click_on_pause_does_not_resume(served, chromium):  # noqa: F811
+    page, problems, card, sent = await open_card(chromium, served, "T-held")
+    pause = card.locator("[data-action='pause']")
+    await pause.scroll_into_view_if_needed()
+    spot = await centre(pause)
+    await page.mouse.click(*spot)
+    await card.locator("[data-action='resume']").wait_for()
+    await page.wait_for_timeout(200)
+    await page.mouse.down(click_count=2)  # второй щелчок того же двойного клика
+    await page.mouse.up(click_count=2)
+    await page.wait_for_timeout(500)
+    assert [action for action, _ in sent] == ["pause"]
+    assert not problems
+    await page.context.close()
+
+
+@pytest.mark.asyncio
+async def test_two_clicks_on_cancel_in_a_low_window_do_not_cancel(served, chromium):  # noqa: F811
+    page, problems, card, sent = await open_card(chromium, served, "T-free")
+    await page.set_viewport_size({"width": 375, "height": 320})
+    cancel = card.locator("[data-action='cancel']")
+    # кнопка у самого низа окна: ряд подтверждения появляется за краем
+    await cancel.evaluate("el => el.scrollIntoView({block: 'end'})")
+    spot = await centre(cancel)
+    await page.mouse.click(*spot)
+    await page.wait_for_timeout(250)
+    await page.mouse.click(*spot)
+    await page.wait_for_timeout(500)
+    assert sent == []
+    assert not problems
+    await page.context.close()
+
+
+@pytest.mark.asyncio
+async def test_reason_draft_survives_an_expired_notice(served, chromium):  # noqa: F811
+    page, problems, card, sent = await open_card(chromium, served, "T-free")
+    await page.add_init_script("""window.EventSource = class extends EventTarget {
+      constructor() { super(); window.stream = this; }
+      emit(type, id) { this.dispatchEvent(new MessageEvent(type, {lastEventId: String(id)})); }
+      close() {}
+    };""")
+    title = ["До"]
+
+    async def detail(route) -> None:
+        body = await (await route.fetch()).json()
+        body["item"]["title"] = title[0]
+        await route.fulfill(json=body)
+
+    await page.route("**/api/tasks/main/T-free", detail)
+    await page.reload()
+    await card.locator("[data-action='snooze']").click()
+    await card.get_by_role("status").filter(has_text="Задача отложена").wait_for()
+    field = card.get_by_label("Причина (необязательно)")
+    await field.fill("черновик")
+    await page.wait_for_load_state("networkidle")
+    await page.evaluate("() => { const now = Date.now; Date.now = () => now() + 130000; }")
+    title[0] = "После"
+    await page.evaluate("stream.emit('hello', 10); stream.emit('change', 11)")
+    await card.get_by_role("heading", name="После").wait_for()
+    await card.get_by_role("status").filter(has_text="Задача отложена").wait_for(state="detached")
+    assert await field.input_value() == "черновик"
+    assert await field.is_editable()
+    assert await card.locator("[data-action='snooze']").is_enabled()
     await page.context.close()

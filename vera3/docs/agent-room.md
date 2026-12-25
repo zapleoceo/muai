@@ -941,7 +941,7 @@ pause / resume / wait-resolve / question close с причиной. Без ми�
 
 | Маршрут | Поля | Действие |
 |---|---|---|
-| `POST /console/api/tasks/{room}/{id}/actions/wait_resolve` | `reason` | `resolve_wait_by_owner`: снимает ожидание владельца, `wait_resolved{by:owner}`, статус не меняется; нет ожидания владельца — записи нет |
+| `POST /console/api/tasks/{room}/{id}/actions/wait_resolve` | `reason` | `resolve_wait_by_owner`: снимает любое ожидание (чьё бы ни было), `wait_resolved{by:owner}`, статус не меняется; нет ожидания — записи нет и ответ `changed: false` |
 | `POST …/close-question` (пульт) | `reason`, `expected_fencing_token` | `close_question_by_owner`: вопрос `withdrawn`, `ack_by=owner`, событие `question_closed`; текст и ответы целы, статус задачи не меняется; живая аренда любого держателя — 409; повтор — без записи |
 | `POST /tasks/{room}/{task_id}/broker-run/close` (`task_broker_run_close`, страница `/office/hourly`) | `reason`, `expected_fencing_token`, `run_ended` | `close_run_by_owner`: прогон брокера сверен, без `run_ended` незаконченный по записи Офиса — 409, событие `progress` с `broker_run.state=checked`; статус не меняется; живая аренда — 409; нет незакрытого прогона — записи нет ([office-broker-executors.md](./office-broker-executors.md)) |
 | `POST …/recover` (`task_recover`) | `expected_fencing_token`, `stop_source`, `effects`, `residual_risk_ack`, `run_ref?`, `stop_ref?` | `recovery.recover`: только для истёкшей аренды, `fencing+1`, `lease_*`/`holder_*`/`pending_handoff_to` обнуляются, `recovery_hold=true`, событие `recovered` (`source=manual_override`, `proof=owner_attested`, `external_effects_unverified`); статус, ожидание, вопросы, паузы и поля очереди не трогаются |

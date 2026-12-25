@@ -282,7 +282,7 @@ AIbroker (маршрут `/management/usage` со скоупом `usage:read`); 
 | `GET /console/api/overview` | `Overview`: `HourFlow`, `Executor`, `ActiveTask`, `SlaDay` | `get_overview` → `overview` |
 | `GET /console/api/tasks/{room}/{id}` | `TaskCard` (`EventView`, `QuestionView`, `AnswerView`, `Holder`) | `task_card` → `load_detail` |
 | `POST …/{id}/answer` | `AnswerBody` | `answer` |
-| `POST …/{id}/actions/{continue\|snooze\|pause\|resume\|wait_resolve\|cancel}` | `TaskActionBody`: владельцу причина по желанию, пустая пишется как `OWNER_DEFAULT_REASON` («решение владельца в Пульте»); агенту через MCP (`ACTOR`) пустая причина — 422, как прежде | `task_action` |
+| `POST …/{id}/actions/{continue\|snooze\|pause\|resume\|wait_resolve\|cancel}` | `TaskActionBody`: владельцу причина по желанию, пустая пишется как `OWNER_DEFAULT_REASON` («решение владельца в Пульте»); агенту через MCP (`ACTOR`) пустая причина — 422, как прежде; если менять было нечего, ответ несёт `changed: false` и Пульт не пишет об успехе | `task_action` |
 | `GET /console/api/inbox/dispatcher-route` | `OfficeDispatcherRoute` с версией и шагами `RouteStep` | `get_dispatcher_route` → `office_dispatcher_route`, `dispatcher_runtime` и `queue_detail` |
 | `GET /console/api/sla?days=1..90` | `SlaView` | `sla_view` → `created_and_first_claim`, `summarize` |
 | `GET /console/api/guards` | `GuardsView`: `Guard`, `GuardChange`, `GuardHit` | порт `GuardStore.view` |

@@ -366,7 +366,7 @@ async def test_close_acked_question_is_refused(sqlite_db):
 
 # ---- wait/resolve: ST9 ------------------------------------------------------------------
 
-async def test_st9_wait_resolve_clears_owner_wait_only_and_is_idempotent(sqlite_db):
+async def test_st9_wait_resolve_clears_owner_wait_and_is_idempotent(sqlite_db):
     tok = (await claim())["fencing_token"]
     await wait(room=R, task_id=T, agent="claude", fencing_token=tok, until_seconds=3600,
                reason="жду решения", decision_owner="owner")
@@ -383,12 +383,14 @@ async def test_st9_wait_resolve_clears_owner_wait_only_and_is_idempotent(sqlite_
     assert len(await events("wait_resolved")) == 1
 
 
-async def test_wait_resolve_leaves_holder_wait_and_validates(sqlite_db):
+@pytest.mark.parametrize("decision_owner", [None, "client"])
+async def test_wait_resolve_clears_any_wait_and_validates(sqlite_db, decision_owner):
     tok = (await claim())["fencing_token"]
     await wait(room=R, task_id=T, agent="claude", fencing_token=tok, until_seconds=3600,
-               reason="CI")
+               reason="CI", decision_owner=decision_owner)
     got = await owner_actions.resolve_wait_by_owner(room=R, task_id=T, reason="r")
-    assert got["changed"] is False and got["waiting_reason"] == "CI"
+    assert got["changed"] is True and got["waiting_until"] is None
+    assert (await owner_actions.resolve_wait_by_owner(room=R, task_id=T, reason="r"))["changed"] is False
     with pytest.raises(ValueError):
         await owner_actions.resolve_wait_by_owner(room=R, task_id=T, reason=" ")
     with pytest.raises(tasks.TaskNotFound):
