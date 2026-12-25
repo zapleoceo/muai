@@ -4,28 +4,37 @@ from datetime import timedelta
 import pytest
 from dashboard import watchdog_blocked as wd
 from legacy_cards import legacy_jira_cards
-from sqlalchemy import select
+from sqlalchemy import func, select, update
 from vera_shared.db.engine import get_session
-from vera_shared.db.models_room import RoomMessageRow, RoomTaskRow
+from vera_shared.db.models_room import RoomMessageRow, RoomTaskEventRow, RoomTaskRow
 from vera_shared.room import task_progress, tasks
 from vera_shared.timeutil import utc_naive_now
 
 pytestmark = pytest.mark.asyncio
 
 
-async def _state(key, state):
+async def _happened(key, at):
+    """The database stamps events with its own clock. The last one gets the time of the test, however slow the run is."""
+    async with get_session() as db:
+        last = select(func.max(RoomTaskEventRow.id)).where(RoomTaskEventRow.task_id == key).scalar_subquery()
+        await db.execute(update(RoomTaskEventRow).where(RoomTaskEventRow.id == last).values(at=at))
+
+
+async def _state(key, state, at=None):
     await task_progress.set_state(room="main", task_id=key, agent="claude", fencing_token=1,
                                   state=state, reason="test")
+    if at:
+        await _happened(key, at)
 
 
-async def _block(key):
+async def _block(key, at=None):
     await tasks.claim(room="main", task_id=key, agent="claude", lease_seconds=3600)
-    await _state(key, "blocked")
+    await _state(key, "blocked", at)
 
 
 async def test_one_signal_per_block(sqlite_db):
-    await _block("b")
     now = utc_naive_now()
+    await _block("b", now)
     late = now + timedelta(seconds=61)
     assert not await wd.dispatch_blocked(now + timedelta(seconds=55))
     assert await wd.dispatch_blocked(late) == ["b"]
@@ -40,9 +49,10 @@ async def test_one_signal_per_block(sqlite_db):
         msg = (await db.scalars(select(RoomMessageRow))).one()
         assert (msg.to_agent, msg.status, msg.task_id) == ("dot", "blocked", "b")
         assert "Acer_Dispatcher" in msg.body
-    await _state("b", "unblocked")
-    await _state("b", "blocked")
-    assert await wd.dispatch_blocked(late + timedelta(seconds=10)) == ["b"]
+    await _state("b", "unblocked", late)
+    await _state("b", "blocked", late)
+    assert not await wd.dispatch_blocked(late + timedelta(seconds=59))
+    assert await wd.dispatch_blocked(late + timedelta(seconds=61)) == ["b"]
 
 
 async def test_pauses_waits_work_and_backlog(sqlite_db):
@@ -95,11 +105,12 @@ async def test_direct_release_and_rollback(sqlite_db, monkeypatch, caplog):
 
 async def test_a_new_episode_without_a_block_event_gets_its_own_signal(sqlite_db):
     """The status came back to blocked with no event and under the same fence: a second message, not a duplicate key."""
-    await _block("b")
-    late = utc_naive_now() + timedelta(seconds=61)
+    now = utc_naive_now()
+    await _block("b", now)
+    late = now + timedelta(seconds=61)
     assert await wd.dispatch_blocked(late) == ["b"]
     for _ in range(3):
-        await _state("b", "unblocked")
+        await _state("b", "unblocked", now)
         async with get_session() as db:
             (await db.get(RoomTaskRow, ("main", "b"))).status = "blocked"
         assert await wd.dispatch_blocked(late) == ["b"]
@@ -112,8 +123,9 @@ async def test_a_new_episode_without_a_block_event_gets_its_own_signal(sqlite_db
 
 @pytest.mark.parametrize("minutes", [1.5, 30])
 async def test_one_failed_card_does_not_stop_the_pass(sqlite_db, monkeypatch, caplog, minutes):
+    now = utc_naive_now()
     for key in ("a", "b", "c"):
-        await _block(key)
+        await _block(key, now)
     send = wd.add_message
 
     async def fail(db, **message):
@@ -121,7 +133,7 @@ async def test_one_failed_card_does_not_stop_the_pass(sqlite_db, monkeypatch, ca
             raise RuntimeError("no luck")
         return await send(db, **message)
 
-    late = utc_naive_now() + timedelta(minutes=minutes)
+    late = now + timedelta(minutes=minutes)
     with monkeypatch.context() as patch:
         patch.setattr(wd, "add_message", fail)
         assert await wd.dispatch_blocked(late) + await wd.dispatch_blocked(late) == ["b", "c"]
