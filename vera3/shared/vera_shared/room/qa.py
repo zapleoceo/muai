@@ -143,11 +143,16 @@ async def require_review(db, row):
                        "room_task_qa_submit, его проверит другой агент.")
 
 
+def _technical(event):
+    """Nobody judged the code: the model did not finish, or its source could not be read."""
+    return event.kind == "qa_rejected" and not (event.data or {}).get("review")
+
+
 def _same_version(event, data):
-    """The same code needs no second review, whoever submits it now. A new holder may contest a refusal."""
+    """The same code needs no second review, whoever submits it now. A technical refusal is not a review."""
     old = event.data or {}
-    return (event.kind != "qa_required" and all(old.get(k) == data[k] for k in ("repo", "pr", "sha", "project"))
-            and (event.kind != "qa_rejected" or old.get("developer") == data["developer"]))
+    return (event.kind != "qa_required" and not _technical(event)
+            and all(old.get(k) == data[k] for k in ("repo", "pr", "sha", "project")))
 
 
 async def _write(db, row, kind, data, text, agent=WORKER, to=None):
@@ -175,7 +180,8 @@ async def submit(*, room, task_id, agent, fencing_token, repo, pr, sha, instance
         data = {"repo": repo, "pr": pr, "sha": sha, "developer": agent, "project": row.project,
                 "developer_instance": row.holder_instance}
         if _same_version(previous, data) and not _own_verdict(previous, row):
-            return {"status": previous.kind, "revision": previous.id}
+            return {"status": previous.kind, "revision": previous.id,
+                    **({"reason": previous.data["review"]} if previous.kind == "qa_rejected" else {})}
         if previous.kind in ("qa_running", "qa_fallback") and not reserve_over(previous, utc_naive_now()):
             raise TaskBusy(f"ОТК уже проверяет версию {previous.data.get('sha')}, резерв до "
                            f"{reserved_until(previous):%H:%M} UTC. Новый SHA можно сдать после заключения или "

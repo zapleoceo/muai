@@ -233,3 +233,20 @@ async def developer_after_silence(sqlite_db):
     async with sqlite_db() as db:
         await record_event(db, **KEY, kind="qa_required", data={"role": "developer"})
     return author
+
+
+async def test_technical_refusal_does_not_lock_the_sha_and_a_judged_one_does(sqlite_db):
+    author, codex, other = await developer(sqlite_db), await hello("codex"), await hello()
+    first = (await submit(author))["revision"]
+    assert (await qa.reject_source("main", "indep", first, "GitHub не ответил"))["status"] == "qa_rejected"
+    again = await submit(author)
+    assert again["status"] == "qa_submitted" and again["revision"] != first
+    running, _, _ = await qa.start(**KEY, revision=again["revision"], ci=None, base=BASE, tree=None)
+    assert (await qa.finish(**KEY, revision=running, approved=None, reason="Лимит"))["status"] == "qa_rejected"
+    third = await submit(author)
+    assert third["status"] == "qa_submitted"
+    refused = await verdict(await take(third["revision"], codex, "codex"), codex, "codex", approved=False)
+    assert await submit(author) == {**refused, "reason": "Проверено"}
+    await expire(sqlite_db)
+    assert await claimed(other) == 2
+    assert await submit(other, 2) == {**refused, "reason": "Проверено"}

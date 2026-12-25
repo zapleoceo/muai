@@ -439,6 +439,9 @@ async def test_same_sha_of_a_new_holder_keeps_the_verdict(engine, github):
     await poll()
     await drive([answer(False, "Ошибка в расчёте")])
     token = await change_holder(engine, "codex")
+    refused = await submit("codex", token)  # judged code stays judged for the next holder too
+    assert (refused["status"], refused["reason"]) == ("qa_rejected", "Ошибка в расчёте")
+    await submit("codex", token, sha=BASE)
     await submit("codex", token)
     await poll()
     first, carried = await events(engine, "qa_rejected")
