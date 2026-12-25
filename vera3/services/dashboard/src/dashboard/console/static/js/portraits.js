@@ -2,9 +2,8 @@
 import { h } from "./dom.js";
 import { colorOf } from "./ui.js";
 
-/** Постоянный id агента или роли → портрет, имя и роль. Владелец — живой человек, портрета у него нет. */
+/** Постоянный id агента или роли → портрет, имя и роль. */
 export const AGENTS = {
-  owner:{name:"Владелец", role:"Отвечает на вопросы агентов"},
   dispatcher:{portrait:"mail_sorter", name:"Диспетчер", role:"Разбирает входящие и раздаёт работу"},
   pm:{portrait:"manager_assistant", name:"Координация", role:"Готовит задания и координирует исполнителей"},
   developer:{portrait:"automation", name:"Разработчики", role:"Выполняют задачи разработки"},

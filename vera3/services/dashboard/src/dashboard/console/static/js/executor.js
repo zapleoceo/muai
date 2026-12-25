@@ -8,8 +8,12 @@ const DISPATCHER = "server_dispatcher", FINAL = ["done", "cancelled"];
 // Владелец и диспетчер не модели: спрашивать у них паспорт незачем.
 const PLAIN = {[DISPATCHER]: AGENTS.dispatcher.name, owner: "Дмитрий", dima: "Дмитрий"};
 
+// Так же сервер называет брокерного исполнителя в паспорте (executor_passports.py).
+const SERVER_AGENT = "Серверный агент";
+
 /** Имя для человека: без подчёркиваний и служебных меток. */
-export const humanName = (id) => PLAIN[id.toLowerCase()] ?? agentName(id).replaceAll("_", " ");
+export const humanName = (id) => PLAIN[id.toLowerCase()]
+  ?? (/^broker-/i.test(id) ? SERVER_AGENT : agentName(id).replaceAll("_", " "));
 
 function who(id, role, agent, passport, face) {
   const plain = PLAIN[id.toLowerCase()], name = plain ?? passport?.name ?? humanName(id), program = agent && agentName(agent);

@@ -1,13 +1,9 @@
-/** Очередь и ответы владельца на рабочем столе. */
+/** Входящие и ответы владельца на рабочем столе. */
 import { api } from "../api.js";
-import { waitingTitle } from "../batch-stage.js";
-import { areaSwitch, inArea, loadArea, saveArea } from "../area.js";
 import { h } from "../dom.js";
-import { executorOf } from "../executor.js";
-import { hoursLabel } from "../format.js";
-import { icon, svg } from "../kit.js";
+import { icon } from "../kit.js";
 import { inboxFeedWidget } from "./inbox-feed.js";
-import { invalidate, snapshot, stuckData, taskData } from "../store.js";
+import { invalidate, snapshot, taskData } from "../store.js";
 import { agentName, plural } from "../ui.js";
 import { liveView, reasonForm } from "../view.js";
 
@@ -44,73 +40,11 @@ function askRows(asks, reload) {
   ]);
 }
 
-const NOT_STUCK = ["owner", "card", "paused", "blocked", "handoff", "progress", "reserved"];
-
-/** Всё, что не вошло в «Застряли», названо своим именем: «ждут срока 2 · ждут другую карточку 1». */
-function waitingNote({ groups }) {
-  const named = groups.filter((g) => NOT_STUCK.includes(g.key) && g.count);
-  return named.length ? named.map((g) => `${g.label} ${g.count}`).join(" · ") : null;
-}
-
-function board(groups, closed, open, area, stuck) {
-  const lanes = [
-    ["new", "Новые"], ["work", "В работе"], ["me", "Ждут меня"],
-    ["waiting", waitingTitle(groups.waiting)], ["stuck", "Застряли"], ["done", "За 24 ч"],
-  ];
-  const count = group => group === "done" ? closed : group === "stuck" ? stuck?.areas[area].count : groups[group].length;
-  const peak = Math.max(1, ...lanes.map(([group]) => count(group) || 0));
-  function lane([group, title]) {
-    const cards = groups[group];
-    const unknown = group === "stuck" && !stuck;
-    const total = count(group);
-    const waiting = group === "stuck" && stuck ? waitingNote(stuck.areas[area]) : null;
-    const caption = group === "done" ? "закрыто за 24 ч" : title.toLowerCase();
-    const go = () => { saveArea(loadArea()); open("tasks", { group }); };
-    return h("section", { class: "lane", "data-key": group, "data-lane": group },
-      h("button", { class: "lane-head", type: "button", onclick: go, "data-figure": caption },
-        h("span", {}, title), h("b", {}, unknown ? "—" : String(total))),
-      !unknown && svg("svg", { class:"desk-volume", "aria-hidden":"true", height:4 },
-        svg("rect", { width:(100 * total / peak) + "%", height:4, rx:2 })),
-      waiting && h("small", { class: "lane-note", title: "Другие задачи по состояниям" }, waiting),
-      ...cards.slice(0, 2).map(item => {
-        const owner = executorOf(item)?.name;
-        return h("button", { class: "ticket", type: "button", title: item.title,
-          "data-key": JSON.stringify([item.room, item.task_id]), onclick: () =>
-            open("task", { room: item.room, taskId: item.task_id }) },
-          h("small", {}, [item.project, owner, item.remaining_hours != null && "осталось ≈ " + hoursLabel(item.remaining_hours)]
-            .filter(Boolean).join(" · ") || "Без исполнителя"),
-          h("span", {}, item.title || item.task_id));
-      }),
-      total > 2 && h("button", { class: "lane-more", type: "button", onclick: go }, "Ещё " + (total - 2)),
-      unknown && h("span", { class: "lane-empty" }, "Нет данных"));
-  }
-  return h("section", { class: "desk-kanban" },
-    h("div", { class: "desk-toolbar" },
-      h("button", { class: "all-tasks", onclick: () => open("tasks") }, "Все задачи ↗"),
-      areaSwitch(area, saveArea)),
-    h("div", { class: "lane-grid", "aria-label": "Доска задач" }, ...lanes.map(lane)));
-}
-
-function only(groups, area) {
-  return Object.fromEntries(Object.entries(groups).map(([key, items]) => [key, items.filter((i) => inArea(i, area))]));
-}
-
-export function homeView(root, ctx) {
-  return liveView(root, async () => {
-    const [data, stuck] = await Promise.all([snapshot(), stuckData().catch(() => null)]);
-    const area = loadArea();
-    const groups = only(data.groups, area);
-    // «Застряли» считает сервер по честному правилу (1 ч, без ждущих), числа и список — по области.
-    // Без ответа сервера прежнее правило не подставляем: колонка пишет «Нет данных».
-    groups.stuck = stuck ? stuck.areas[area].items : [];
-    return { ...data, area, groups, stuck, asks: await questions(groups.me) };
-  }, ({ groups, asks, area, doneDay, stuck }, reload) => {
-    const closed = doneDay?.[area] ?? groups.done.length;
-    return [h("div", { class: "home" },
-      board(groups, closed, ctx.open, area, stuck),
+export function homeView(root) {
+  return liveView(root, async () => ({ asks: await questions((await snapshot()).groups.me) }),
+    ({ asks }, reload) => [h("div", { class: "home" },
       inboxFeedWidget(),
       asks.length > 0 && h("section", { class: "desk-actions", "data-key": "questions" },
         headline(asks),
-        h("ul", { class: "bare asks" }, ...askRows(asks, reload))))];
-  });
+        h("ul", { class: "bare asks" }, ...askRows(asks, reload))))]);
 }

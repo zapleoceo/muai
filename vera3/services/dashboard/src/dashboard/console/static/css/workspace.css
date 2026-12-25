@@ -62,7 +62,6 @@
 .metric-icon.flows{color:var(--green);background:var(--green-soft)}
 .metric-icon.approvals{color:var(--serious);background:var(--warn-soft)}
 .filters{grid-template-columns:1fr 182px 155px;gap:10px}
-.filters select{height:38px;font-size:var(--fs-m);padding:6px 10px}
 .staff-row{display:grid;align-items:center;width:100%;grid-template-columns:minmax(185px,1.25fr) minmax(138px,1fr) 106px 85px 95px 15px;gap:12px;padding:11px 12px;border-bottom:1px solid var(--line)}
 .staff-row>:first-child{min-width:0}
 .staff-row .tag{justify-self:start}
@@ -134,7 +133,7 @@
 
 progress{width:100%;height:10px;accent-color:var(--accent)}
 
-.tool,.inspector .return{min-height:var(--target);min-width:var(--target)}
+.tool,.inspector .return{min-height:max(28px,var(--target));min-width:max(28px,var(--target))}
 .inspector[open]{scroll-padding:78px 0 84px}
 @container(max-width:740px){
   .section-strip{display:flex;flex:none;align-items:center;gap:5px;padding:3px 6px;
@@ -160,7 +159,7 @@ progress{width:100%;height:10px;accent-color:var(--accent)}
 .sections-menu{display:none}
 /* An outward ring gets cropped by the horizontal section scroller and the dock. */
 #bar :focus-visible,
-:is(.section-strip,.desk-timeline,.desk-actions,.lane-grid,.desk-accounts,.subsections) :focus-visible {
+:is(.section-strip,.desk-timeline,.desk-actions,.desk-accounts,.subsections) :focus-visible {
   outline:2px solid var(--focus); outline-offset:-3px;
 }
 #bar :focus-visible, #dock :focus-visible { outline-color:var(--shell-ink); }

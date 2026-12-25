@@ -7,7 +7,7 @@ from vera_shared.redact_view import redact_view
 
 from dashboard.console.areas import PERSONAL, AreaRules, area_of
 
-# The first six repeat NAMES in static/js/ui.js: other screens draw them without a server name. A test compares them.
+# NAMES in static/js/ui.js repeats a part of this: other screens draw it without a server name. A test compares them.
 AGENT_NAMES = {
     "claude": "Claude", "claude-duet": "Duet", "dot": "Dot", "codex": "Codex", "vera": "Вера", "owner": "Дима",
     "watchdog": "Диспетчер", "janitor": "Сторож карточек", "system": "Система", "office_dashboard": "Пульт",
