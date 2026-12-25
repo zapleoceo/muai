@@ -140,7 +140,7 @@ def timeline(rows: list[dict], settings: list[dict], month: str, *,
         for entry in ledger._occurrences(row, start):
             kind = entry["kind"]
             actual = entry.get("settled") if kind in ledger.PLANS else entry["day"]
-            if not actual or (day := date.fromisoformat(actual)) >= end or ledger.ref(entry) in uncounted:
+            if not actual or (day := date.fromisoformat(actual)) >= end or uncounted and ledger.ref(entry) in uncounted:
                 continue
             name = entry["account"]
             if (name.casefold() == BYBIT_CARD_CHANNEL.casefold()

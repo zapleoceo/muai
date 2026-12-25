@@ -12,9 +12,9 @@ chromium, served = browser.chromium, browser.served
 pytestmark = pytest.mark.asyncio
 
 
-async def record(key: str, title: str, amount: str, currency: str, day: int) -> None:
+async def record(key: str, title: str, amount: str, currency: str, day: int, proof: str = "") -> None:
     body = ledger.Record(rev=0, kind="expense", title=title, amount=amount, currency=currency, day=date(2026, 12, day), account="Карта Бета")
-    await st.edit(ledger.STORE, key, 0, {**body.clean(), "source": "Gmail" if key.startswith("evt-") else "Вручную"})
+    await st.edit(ledger.STORE, key, 0, {**body.clean(), "source": "Gmail" if key.startswith("evt-") else "Вручную", "proof": proof})
 
 
 @pytest.mark.parametrize(("width", "height"), [(375, 812), (1280, 900)])
@@ -59,6 +59,34 @@ async def test_owner_answers_about_similar_rows(served, chromium, monkeypatch, w
         await panel.get_by_role("button", name="Снять связь: 251 000 VND, 4 декабря").click()
         await panel.get_by_role("button", name="Та же покупка?").wait_for()
         assert sorted(str(d["same"]) for d in await st.rows(same_purchase.STORE)) == ["False", "None"]
+        assert not errors
+    finally:
+        await page.context.close()
+
+
+@pytest.mark.parametrize(("width", "height"), [(375, 812), (1280, 900)])
+async def test_receipt_letter_and_charge_are_joined_one_by_one(served, chromium, monkeypatch, width, height):
+    """Чек продавца, письмо и списание: после первой связи третья строка ещё предлагается, потом видны обе связи."""
+    monkeypatch.setitem(browser.WIDTHS, width, height)
+    monkeypatch.setattr(ledger, "today", lambda: date(2026, 12, 18))
+    await st.put(fx_days.STORE, "2026-12-03", {"usd": {"VND": "25000"}})
+    await record("evt-1-0", "Письмо о подписке", "10", "USD", 3, proof="номер банка")
+    await record("evt-2-0", "Чек за подписку", "10", "USD", 3)
+    await record("charge", "Списание по карте", "251000", "VND", 4)
+    page, errors = await browser.open_console(chromium, served, width, "#finance")
+    try:
+        view = browser.window(page, "finance").locator(".fin-page")
+        history = view.get_by_role("region", name="История транзакций")
+        charge = history.locator(".fin-explain", has=page.locator('[data-key="pair:charge"]'))
+        await charge.get_by_role("button", name="Та же покупка? Вариантов: 2").click()
+        await charge.get_by_role("button", name="Это одна покупка: 10 USD, 3 декабря").first.click()
+        await charge.get_by_role("button", name="Связано · похожа ещё одна строка").click()
+        assert await charge.locator(".fin-twin").count() == 2
+        assert await view.evaluate("el => el.scrollWidth <= el.clientWidth + 1")
+        await charge.scroll_into_view_if_needed()
+        await browser.shot(page, f"finance-pairs-third-{width}")
+        await charge.get_by_role("button", name="Это одна покупка: 10 USD, 3 декабря").click()
+        await charge.get_by_role("button", name="Связанные строки: 2").wait_for()
         assert not errors
     finally:
         await page.context.close()
