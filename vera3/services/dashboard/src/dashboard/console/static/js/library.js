@@ -7,7 +7,7 @@ export const ICONS = {
   "app:finance": "payroll", "app:vera": "module-ai",
   // Офис
   inbox: "inbox", tasks: "tasks", projects: "planned-projects",
-  "prompt-proposals": "planned-proposals", connectors: "integrations", sla: "planned-checkup",
+  "prompt-proposals": "planned-proposals", connectors: "integrations", "agent-access": "personal-tokens", sla: "planned-checkup",
   "office-journal": "planned-daily-reports", events: "audit",
   // Агенты
   "agents-live": "org-chart", "agent-usage": "module-stats", schedule: "calendar", approvals: "approvals",
@@ -23,8 +23,7 @@ export const ICONS = {
   sources: "directory", processing: "system-settings", "vera-progress": "recruiting-tracks",
   "vera-connect": "extension", "vera-search": "module-recruiting", "vera-wiki": "lms-library", "vera-events": "news",
   "family-tree": "people", "vera-people": "candidates", "vera-dupes": "one-on-ones",
-  "vera-approvals": "attestation", hub: "workflows-admin", hublog: "planned-calls", connected: "personal-tokens",
-  "vera-hub-edit": "desk-settings", sniffer: "planned-competitors",
+  "vera-approvals": "attestation", sniffer: "planned-competitors",
   // действия меню
   "do:desktop": "desktop", "do:reset": "launchpad", "do:new-task": "review", "do:new-agent": "ai-support",
   "do:exit": "offboarding",

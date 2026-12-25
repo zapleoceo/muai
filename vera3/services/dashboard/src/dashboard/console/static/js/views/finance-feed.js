@@ -2,7 +2,7 @@
 import { h } from "../dom.js";
 
 let ready = [];
-const BY = {rule:"правило", agent:"агент", vera:"Вера", owner:"вы"};
+const BY = {rule:"правило", agent:"агент", vera:"Вера", owner:"вы", owner_rule:"ваше правило"};
 const when = iso => new Date(iso).toLocaleString("ru-RU", {timeZone:"Asia/Ho_Chi_Minh", day:"numeric", month:"short",
   hour:"2-digit", minute:"2-digit"});
 
@@ -28,6 +28,27 @@ export function txNotes(row) {
       tx.explanation ? " " + tx.explanation : ""),
     tx.links.length ? h("small", {}, "События Веры: " + tx.links.map(l => "#" + l.event_id).join(", ")) : null].filter(Boolean);
   });
+}
+
+/** Запись по правилу владельца: отменить её или оставить правило только на том счёте, где он ответил. */
+export function autoPanel(row, act) {
+  const found = (row.txs || []).filter(tx => tx.auto_rule);
+  if (!found.length) return null;
+  const error = h("small", {class:"fin-row-warning", role:"alert"});
+  const root = h("div", {class:"fin-feed-choose", role:"group", "aria-label":"Записано по вашему правилу"});
+  const button = (label, path, body) => h("button", {type:"button", class:"plain", onclick:async () => {
+    if (root.hasAttribute("aria-busy")) return;
+    root.setAttribute("aria-busy", "true");
+    error.textContent = "";
+    try { await act(path, body); }
+    catch (err) { error.textContent = err.message; }
+    finally { root.removeAttribute("aria-busy"); }
+  }}, label);
+  for (const tx of found) root.append(button("Отменить", "/financier/auto/" + tx.id + "/undo", {}),
+    ...(tx.auto_rule.narrowed ? [] : [button("Правило только для счёта ответа",
+      "/financier/rules/" + tx.auto_rule.id + "/narrow", {narrowed:true})]));
+  root.append(error);
+  return root;
 }
 
 /** «И для следующих таких же»: только с этой отметкой ответ становится правилом. */

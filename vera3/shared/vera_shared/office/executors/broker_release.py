@@ -70,7 +70,7 @@ async def request_release(*, owner: str, sender: str, room: str, task_id: str, r
             body=f"Запрос на выпуск. Карточка {task_id}, PR {pr_url}, SHA {sha or 'неизвестен'}."
                  f"{first} Возьми карточку через room_task_claim, сдай PR в ОТК через "
                  "room_task_qa_submit и сливай только после вердикта. Нужна доработка: верни "
-                 "карточку в очередь (status=open) с заметкой «На доработку: …» и замечаниями.")
+                 "карточку в очередь (status=open) с заметкой «Возврат на доработку: …» и замечаниями.")
     except Exception as exc:
         log.warning("release request of broker run %s: %s", run_id, type(exc).__name__)
         await _say_unsent(room, task_id, f"Запрос на выпуск для {owner} не подтверждён")

@@ -4,7 +4,7 @@ from __future__ import annotations
 from datetime import datetime
 
 import httpx
-from dashboard.console import session
+from dashboard.console import office_telemetry, session
 from dashboard.console.mount import mount_console
 from fastapi import FastAPI
 from question_kit import for_the_owner
@@ -18,6 +18,8 @@ BASE = "http://testserver"
 
 
 def console_app() -> FastAPI:
+    """Как новый процесс Пульта: снимок телеметрии от прежнего приложения не виден."""
+    office_telemetry.snapshots.clear()
     app = FastAPI()
     mount_console(app)
     return app

@@ -22,8 +22,9 @@ def _check_transitions(tmp_path: Path) -> None:
     env_file = tmp_path / "env"
     env_file.write_text("TELEGRAM_BOT_TOKEN=synthetic\nOWNER_TELEGRAM_ID=0\n")
     for name, body in {
-        "docker": "exit 0", "logger": "exit 0",
-        "curl": 'printf "%s\\n" "$*" >> "$CAPTURE"',
+        "docker": 'case "$*" in *monitor_notice*) printf "%s\\n" "${@: -1}" >> "$CAPTURE";; esac',
+        "logger": "exit 0",
+        "curl": 'printf "%s\\n" "$*" >> "$CAPTURE"; echo \'{"ok":true}\'',
     }.items():
         fake = bindir / name
         fake.write_text("#!/bin/bash\n" + body + "\n")

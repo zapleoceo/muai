@@ -7,7 +7,7 @@ import { api, loadFailed, toast } from "../kit.js";
 
 const POLL_MS = 4000;
 const LIVE_SECTIONS = ["log", "approvals", "schedule", "jobs", "flows", "org", "dispatch", "department", "disconnected"];
-const STILL_SECTIONS = ["models", "hublog", "access"];
+const STILL_SECTIONS = ["models", "access"];
 
 /** Флаг общего планировщика сервера: в `studio/team` или в `studio/settings` (объектом или строкой списка).
  * Нет флага — планировщик считается выключенным, обещать «следующий запуск» нельзя. */

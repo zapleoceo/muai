@@ -1,15 +1,14 @@
 """Слияние сущностей графа — одной транзакцией и с возможностью отката.
 
-Отличие от `dedup.merge_entities` (кнопка на /entities/duplicates): слить можно
-сразу несколько сущностей в одну, а возвращаемый `MergeReport` достаточен для
+Слить можно сразу несколько сущностей в одну, а возвращаемый `MergeReport` достаточен для
 `unmerge.unmerge` — удалённые сущности вернутся с прежними id.
 
 События на сущности по id не ссылаются: `events` хранит `entity_hints` как
 идентификаторы (email, @handle) и `metadata.sender_id` как telegram-id, а
 `relationships.derived_from_event_id` указывает на событие, не на сущность.
-Поэтому переносить за пределами графа нечего, и этот модуль трогает ровно
-шесть таблиц: алиасы, членства, связи, аватары, узлы идентичности, предложения; плюс отметки
-пар (041) и данные связей событий (042–044, `merge_links`).
+Модуль трогает алиасы, членства, связи, аватары, узлы идентичности, предложения; плюс отметки
+пар (041) и данные связей событий (042–044, `merge_links`),
+роли пар (045, `merge_pair_roles`) и ссылки вне графа (`merge_outside`).
 """
 from __future__ import annotations
 
@@ -24,6 +23,8 @@ from vera_shared.graph import merge_children as children
 from vera_shared.graph.merge_codec import row_dict
 from vera_shared.graph.merge_errors import MergeError
 from vera_shared.graph.merge_links import merge_event_entities, merge_nicknames, merge_voice_map
+from vera_shared.graph.merge_outside import move_outside_refs
+from vera_shared.graph.merge_pair_roles import drop_pair_roles
 from vera_shared.graph.merge_report import MergeReport, Recorder
 from vera_shared.graph.merge_suppressions import merge_suppressions
 from vera_shared.timeutil import utc_naive_now
@@ -72,7 +73,8 @@ async def _merge(s: AsyncSession, keep_id: int, drop_ids: list[int],
     for step in (children.merge_aliases, children.merge_memberships,
                  children.merge_relationships, children.merge_avatars,
                  children.move_identity_nodes, children.merge_suggestions,
-                 merge_suppressions, merge_nicknames, merge_voice_map, merge_event_entities):
+                 merge_suppressions, merge_nicknames, merge_voice_map, merge_event_entities,
+                 drop_pair_roles, move_outside_refs):
         await step(s, rec, keep_id, drop_ids)
 
     keep.attributes = union_attributes(dict(keep.attributes or {}), drops)
@@ -81,6 +83,7 @@ async def _merge(s: AsyncSession, keep_id: int, drop_ids: list[int],
     for drop in drops:
         await s.delete(drop)
     await s.flush()
+    await rec.finish(s)
     return report
 
 

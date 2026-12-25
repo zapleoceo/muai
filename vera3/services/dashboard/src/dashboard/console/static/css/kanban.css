@@ -13,6 +13,7 @@
 .kcol-head { display:flex; align-items:center; justify-content:space-between; gap:5px; padding:3px 4px;
   color:var(--ink); font-size:var(--fs-m); font-weight:var(--fw-semibold); overflow-wrap:anywhere; }
 .ov .kcol-head { font-size:var(--fs-m); }
+.kcol-range { display:inline-block; color:var(--muted); font-size:var(--fs-s); font-weight:var(--fw-regular); }
 .kcol-head .count { color:var(--muted); background:var(--control); border-radius:var(--radius-pill); flex:none;
   min-width:22px; padding:1px 5px; font-size:var(--fs-s); text-align:center; font-variant-numeric:tabular-nums; }
 .kcol[data-column=me] .count { color:var(--warning); background:var(--tint); }

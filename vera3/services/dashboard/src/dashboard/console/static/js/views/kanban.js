@@ -8,6 +8,7 @@ import { duration, hoursLabel, parseUtc, when } from "../format.js";
 import { reconcile } from "../keyed.js";
 import { taskKey } from "../store.js";
 import { checkpointText, firstSentence, GROUPS, statusPill, statusText, statusTitle } from "../ui.js";
+import { RANGES } from "./column-time.js";
 
 const TITLES = { me:"Ждут ответа", new:"Новые", work:"В работе", waiting:"Ждут срока", stuck:"Проблемы", done:"Готово" };
 const COLUMNS = GROUPS.map(([id]) => [id, TITLES[id]]);
@@ -58,7 +59,9 @@ function card(item, open) {
 
 function column([id, title]) {
   return h("section", { class: "kcol", "data-column": id, "aria-label": title },
-    h("h2", { class: "kcol-head" }, h("span", { class: "kcol-title" }, title), h("span", { class: "count" }, "0")),
+    h("h2", { class: "kcol-head" },
+      h("span", {}, h("span", { class: "kcol-title" }, title), " ", RANGES[id] ? h("span", { class: "kcol-range" }) : null),
+      h("span", { class: "count" }, "0")),
     h("ul", { class: "kcards" }));
 }
 
@@ -120,6 +123,18 @@ export function kanbanBoard({ firstColumn = null, open, loadCompleted }) {
     setText(archiveError, completed.error ?? "");
   }
 
+  let shownGroups = {}, clock = null;
+  /** Срок приближается и без новых данных: пока он на экране, подпись раз в минуту считается заново. */
+  function ranges() {
+    clearTimeout(clock);
+    for (const [id, text] of Object.entries(RANGES)) {
+      setText(board.querySelector(`[data-column="${id}"] .kcol-range`), text(shownGroups[id] || []));
+    }
+    if (board.querySelector("[data-column=waiting] .kcol-range").textContent) {
+      clock = setTimeout(() => root.isConnected && ranges(), 60000);
+    }
+  }
+
   /** @returns {boolean} held — часть правки ждёт, пока пользователь закончит с карточкой. */
   function update(groups, completed = null) {
     let held = false;
@@ -132,6 +147,8 @@ export function kanbanBoard({ firstColumn = null, open, loadCompleted }) {
     const waiting = columns[COLUMNS.findIndex(([id]) => id === "waiting")], title = waitingTitle(groups.waiting);
     setText(waiting.querySelector(".kcol-title"), title);
     if (waiting.getAttribute("aria-label") !== title) waiting.setAttribute("aria-label", title);
+    shownGroups = groups;
+    ranges();
     counts(completed);
     archiveControls(completed);
     reveal();

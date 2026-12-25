@@ -40,6 +40,7 @@ from vera_shared.office.dispatch.shadow import (
     PASS_INTERVAL_S,
     ROOM,
     decide_bounded,
+    pass_snapshot,
     shadow_pass,
 )
 from vera_shared.office.dispatch.shadow_repo import START_EPOCH
@@ -77,8 +78,9 @@ async def live_pass(router: Router, *, room: str = ROOM) -> int:
                                                   projects=projects, limit=BATCH)
         again = await offers_repo.reopened(s, room, since=since, now=now, limit=BATCH)
     sent = 0
-    for task_id in dict.fromkeys([*due, *again]):
-        sent += await offer_due(router, room, task_id)
+    with pass_snapshot(router):  # реестр исполнителей — один раз на проход
+        for task_id in dict.fromkeys([*due, *again]):
+            sent += await offer_due(router, room, task_id)
     return sent
 
 

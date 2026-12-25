@@ -43,7 +43,7 @@ REJECT = ("qa_rejected", "office-qa", {**QA, "review": REVIEW})
 PASS = ("qa_passed", "office-qa", {**QA, "review": "Принято"})
 TAKE = ("claimed", "claude-duet", None)
 FREE = ("released", "claude-duet", {"status": "open"})
-BACK = (*FREE, "Возврат в очередь на доработку #833. Что исправить: пустой список")
+BACK = (*FREE, "Возврат на доработку: #833, пустой список")
 
 
 @pytest.fixture(autouse=True)
@@ -400,11 +400,22 @@ async def test_long_texts_do_not_cut_the_remarks(step, note) -> None:
 
 
 @pytest.mark.parametrize(("note", "returns"), [
-    ("На доработку: нет теста", True), ("Возврат на доработку по замечанию DOT #1. Не сливать", True),
-    ("Возвращаю в очередь на доработку #833", True), ("На доработку: тест не проходит", True),
-    ("На доработку, тест не проходит", True), ("На доработку не нужно", False),
-    ("На доработку возвращать не нужно", False), ("На доработку #833 не требуется", False),
-    ("Лимит подписки, на доработку не похоже", False),
+    ("Возврат на доработку: нет теста", True), ("возврат на доработку: без индекса не будет работать", True),
+    ("На доработку: не нужно", False), ("На доработку не нужно", False),
+    ("Возврат на доработку не нужен: всё готово", False), ("Лимит подписки, на доработку не похоже", False),
 ])
 async def test_return_note(note, returns) -> None:
     assert bool(REWORK_NOTE.match(note)) is returns
+
+
+async def test_person_returns_work_after_a_technical_refusal(sqlite_db, pickup) -> None:  # noqa: F811
+    ex, broker = await _submitted_card(sqlite_db)
+    await _write(sqlite_db, TAKE, SUBMIT, TECHNICAL, FREE)
+    await ex.tick()
+    assert broker.submitted == []
+    async with sqlite_db() as s:
+        await record_event(s, room="main", task_id="t1", kind="unblocked", source_kind=HUMAN)
+        await s.commit()
+    await ex.tick()
+    await ex.tick()
+    assert len(broker.submitted) == 1 and PR in broker.submitted[0].prompt
