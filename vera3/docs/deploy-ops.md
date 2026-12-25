@@ -1393,8 +1393,8 @@ sha256sum /var/www/vera3/scripts/vera-backup.sh /usr/local/bin/vera-backup.sh   
 - `vera-backup.sh` отмечает каждый `secrets.tar.gz` (`<project>.secrets`).
 - Дампы БД идут NAS-потоком (`vera-stream-run`), их отмечает обёртка вокруг `pg_dump`.
   Отметка значит «сервер отдал полный дамп», а не «NAS его сохранил»: обратного канала
-  от NAS нет. Исходников `vera-stream`/`vera-stream-run` в репозитории нет, правка
-  делается на сервере.
+  от NAS нет. Исходники обоих скриптов лежат в `scripts/vera-stream` и `scripts/vera-stream-run`,
+  на сервер их ставят руками: `install -m 0755 scripts/vera-stream* /usr/local/bin/`.
 
 **Монитор.** Проверка 3a3 `check_backup_freshness` (вход `--check-backup-freshness`) зовёт
 `vera-backup-mark.sh check`. Ожидаемые отметки перечислены в файле
