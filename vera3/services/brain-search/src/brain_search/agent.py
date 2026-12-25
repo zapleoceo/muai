@@ -26,6 +26,7 @@ from typing import Any
 from vera_shared.hub.connector_reads import Observation, read_context
 from vera_shared.llm.client import LLMCallFailed, chat_async
 from vera_shared.llm.prompt_json import prompt_json
+from vera_shared.llm.redact_boundary import masked_json
 from vera_shared.llm.templates_search import TEMPLATES
 from vera_shared.memory.model import memory_chat
 from vera_shared.search_client import SEARCH_DEADLINE_S
@@ -261,7 +262,7 @@ async def run_agent(
 
             trace.steps.append({"step": step, **parsed, "observation": obs})
             transcript.append({"role": "assistant",
-                                "content": prompt_json(parsed)[:2000]})
+                                "content": masked_json(parsed)[:2000]})
             transcript.append({"role": "tool",
                                 "content": f"{name} → {_observation_text(name, obs)}"})
             continue
@@ -269,7 +270,7 @@ async def run_agent(
         # Unknown action — record and continue
         trace.steps.append({"step": step, "raw": parsed, "error": "no action"})
         transcript.append({"role": "assistant",
-                            "content": prompt_json(parsed)[:1000]})
+                            "content": masked_json(parsed)[:1000]})
 
     if not trace.answer and (final or out_of_time):
         trace.answer = _LATE_STEP

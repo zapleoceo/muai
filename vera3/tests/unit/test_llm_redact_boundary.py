@@ -104,7 +104,7 @@ async def test_brain_search_history_and_synthesis_prompt(wire):
     from brain_search.synthesis import _history_block, build_prompt
     messages = build_prompt(question="q", self_ctx="", context=BODY, notes="",
                             history_block=_history_block([HistoryItem(role="user", content=BODY)], "x"))
-    assert CANARY in messages[-1]["content"]
+    assert CANARY not in messages[-1]["content"]  # скрыто до упаковки в блок
     await chat_async(messages, capability="chat:smart")
     assert CANARY not in _wire_text(wire)
 

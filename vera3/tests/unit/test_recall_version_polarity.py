@@ -61,7 +61,7 @@ async def test_synthesis_sends_full_fix_sentence_with_polarity_rules(monkeypatch
         return ""
 
     async def chat(*, messages, **kwargs):
-        sent["prompt"] = messages[0]["content"]
+        sent["prompt"] = "\n\n".join(m["content"] for m in messages)
         return "ok", {"provider": "test", "cost_usd": 0.0}
 
     monkeypatch.setattr(synthesis, "self_context", self_context)
