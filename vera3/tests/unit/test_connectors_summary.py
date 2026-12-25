@@ -11,10 +11,12 @@ import pytest
 import pytest_asyncio
 import vera_shared.db.engine as engine_mod
 from dashboard.console import (
+    connector_guard,
     connectors,
     connectors_repo,
     listener_devices,
     receiver_socket,
+    secrets_repo,
     whatsapp,
     zalo,
     zalo_personal,
@@ -24,6 +26,8 @@ from dashboard.gmail_oauth_repo import list_gmail_mailboxes
 from dashboard.source_registry import CATALOG
 from fastapi import HTTPException
 from sqlalchemy import text
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from sqlalchemy.pool import AsyncAdaptedQueuePool
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_sources import (
     GmailAccountRow,
@@ -36,7 +40,7 @@ from vera_shared.telegram_accounts import telegram_slots
 pytestmark = pytest.mark.asyncio
 PRIVATE = "fixture-private"
 PHONE = "+10000000000"
-LOGGER = "dashboard.console.connectors"
+LOGGER = "dashboard.console.connector_guard"
 
 
 @pytest_asyncio.fixture
@@ -260,7 +264,7 @@ async def test_failure_and_deadline_of_each_source(sqlite_db, monkeypatch, caplo
         _receivers(monkeypatch)
     else:
         monkeypatch.delenv("WA_SOCKET", raising=False)
-    monkeypatch.setattr(connectors, "RECEIVER_DEADLINE", 0.2)
+    monkeypatch.setattr(connector_guard, "RECEIVER_DEADLINE", 0.2)
     before = {row["key"]: row for row in await connectors.connector_list()}
     assert before[key]["state"] != "unknown"
     _break(monkeypatch, case)
@@ -299,3 +303,73 @@ async def test_receiver_socket_logs_code_without_body_or_path(monkeypatch, caplo
         await receiver_socket.ask(None, "status", {}, name="Zalo")
     assert "receiver=Zalo action=status error=NotConfigured" in caplog.text
     assert PRIVATE not in caplog.text and "fixture-wa.sock" not in caplog.text
+
+
+@asynccontextmanager
+async def _busy_pool(monkeypatch, wait: float):
+    """Единственное соединение пула занято другим. Отдаёт список попыток взять сеанс."""
+    engine = create_async_engine(engine_mod.get_engine().url, poolclass=AsyncAdaptedQueuePool,
+                                 pool_size=1, max_overflow=0, pool_timeout=wait)
+    factory, tries = async_sessionmaker(engine, expire_on_commit=False), []
+
+    def session():
+        tries.append(1)
+        return factory()
+
+    try:
+        async with engine.connect():
+            monkeypatch.setattr(engine_mod, "AsyncSessionLocal", session)
+            yield tries
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.parametrize(("wait", "deadline"), [(0.3, 10), (30, 0.3)], ids=["refused", "deadline"])
+async def test_busy_pool_costs_one_wait_for_the_whole_database_part(sqlite_db, monkeypatch, caplog, wait, deadline):
+    await _seed(monkeypatch)
+    _receivers(monkeypatch)
+    monkeypatch.setattr(connectors, "DATABASE_DEADLINE", deadline)
+    async with _busy_pool(monkeypatch, wait) as tries:
+        started = asyncio.get_running_loop().time()
+        rows = {row["key"]: row for row in await connectors.connector_list()}
+        spent = asyncio.get_running_loop().time() - started
+    assert spent < 1 and len(tries) == 1   # раньше ожидания складывались
+    assert {key for key, row in rows.items() if row["state"] == "unknown"} == {
+        "listener", "gmail", "telegram", "slack", "zalo"}
+    assert rows["whatsapp"]["state"] == rows["zalo_personal"]["state"] == "new"
+    assert "source=database error=TimeoutError" in caplog.text
+
+
+async def test_deadline_keeps_what_was_read(sqlite_db, monkeypatch):
+    await _seed(monkeypatch)
+    _receivers(monkeypatch)
+    monkeypatch.setattr(connectors, "DATABASE_DEADLINE", 1)
+    monkeypatch.setattr(zalo, "zalo_summary", _hang)
+    rows = {row["key"]: row for row in await connectors.connector_list()}
+    assert rows["zalo"]["state"] == "unknown"
+    assert rows["gmail"]["state"] == "partial" and rows["listener"]["state"] != "unknown"
+
+
+@pytest.mark.parametrize("module", [whatsapp, zalo_personal])
+async def test_unexpected_receiver_reply_is_logged(monkeypatch, caplog, module):
+    """Настоящая `summary`/`rows`: приёмник ответил состоянием, которого пульт не знает."""
+    _receivers(monkeypatch)
+
+    async def strange(action, **body):
+        return {"state": PRIVATE}
+
+    monkeypatch.setattr(module, "call", strange)
+    if module is whatsapp:
+        assert await whatsapp.summary() == {"state": "unknown", "server": True}
+    else:
+        assert [row["state"] for row in await zalo_personal.rows()] == ["unknown"]
+    source = "whatsapp" if module is whatsapp else "zalo_personal"
+    assert f"source={source} error=ValueError" in caplog.text and PRIVATE not in caplog.text
+
+
+async def test_unreadable_zalo_secret_is_logged(sqlite_db, caplog):
+    async with get_session() as s:
+        await s.execute(text(f"DROP TABLE {secrets_repo.ConsoleSecretRow.__tablename__}"))
+    assert (await zalo.zalo_summary())["state"] == "unknown"
+    assert "source=zalo error=OperationalError" in caplog.text
+    assert secrets_repo.ConsoleSecretRow.__tablename__ not in caplog.text
