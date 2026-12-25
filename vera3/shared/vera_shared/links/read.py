@@ -21,6 +21,7 @@ from vera_shared.links.builders import speakers_of
 from vera_shared.links.context import EventView, owner_entity_id
 from vera_shared.links.filters import EventFilter, build_where
 from vera_shared.links.model import KIND_SOURCES, MENTIONED, PRESENCE_ROLES, ROLES
+from vera_shared.redact_view import redact_view
 
 log = logging.getLogger(__name__)
 
@@ -47,7 +48,7 @@ def json_dict(value: Any) -> dict[str, Any] | None:
 
 
 def _preview(r: Any, chars: int | None = PREVIEW_CHARS) -> dict[str, Any]:
-    body = " ".join(message_body(r["content_text"]).split())
+    body = " ".join(redact_view(message_body(r["content_text"])).split())  # маска до вырезки
     return {"id": r["id"], "source": r["source"], "account": r["account"],
             "occurred_at": _iso(r["occurred_at"]), "chat": r["chat"],
             "content_preview": body if chars is None else body[:chars],

@@ -20,7 +20,7 @@ from vera_shared.telegram_react import settings
 from vera_shared.timeutil import utc_naive_now
 from vera_shared.voice_help.send_policy import REPEAT_NOTE
 
-pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("owner_awake")]
+pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("digest_hours")]
 OWNER = 123456
 TEXT = "synthetic private line " + "x" * 300
 SERVICES = Path(__file__).parents[2] / "services"
@@ -35,6 +35,13 @@ class BotDouble:
     async def send_message(self, chat_id, text, **options):
         self.sent.append((chat_id, text))
         return SimpleNamespace(message_id=len(self.sent))
+
+
+@pytest.fixture
+def digest_hours(monkeypatch):
+    """Digests at any hour: the result does not depend on when the test runs."""
+    monkeypatch.setattr(policy, "DIGEST_FROM", 0)
+    monkeypatch.setattr(policy, "DIGEST_TO", 24)
 
 
 @pytest.fixture
@@ -267,21 +274,22 @@ async def test_digest_is_taken_together_with_its_letter(monkeypatch, sqlite_db, 
     assert sum(posted) == 1 and len(bot.sent) == 1
 
 
-async def test_ordinary_message_waits_for_the_morning(monkeypatch, sqlite_db, on):
+async def test_ordinary_message_comes_at_night_and_the_digest_on_its_schedule_once(monkeypatch, sqlite_db, on):
     bot = BotDouble()
     await a_rule()
     await a_rule(action="digest", digest_minutes=15, chat_ids=[-6], priority=1)
     await started(bot)
-    monkeypatch.setattr(policy, "EVENING", 0)  # night all day long
+    monkeypatch.setattr(policy, "DIGEST_TO", 0)  # night all day long
     await stored()
     await stored(chat_id=-6)
-    assert await tick(bot, OWNER) == ["notified", "queued"] and not bot.sent
+    assert await tick(bot, OWNER) == ["notified", "queued"] and len(bot.sent) == 1
     async with get_session() as db:
         await db.execute(update(TelegramReactLog).values(created_at=utc_naive_now() - timedelta(minutes=16)))
     await tick(bot, OWNER)
-    assert not bot.sent and [outcome for *_, outcome in await journal()] == ["notified", "queued"]
-    monkeypatch.setattr(policy, "EVENING", 24)
-    await tick(bot, OWNER)
+    assert len(bot.sent) == 1 and [outcome for *_, outcome in await journal()] == ["notified", "queued"]
+    monkeypatch.setattr(policy, "DIGEST_TO", 24)
+    for _ in range(2):
+        await tick(bot, OWNER)
     assert len(bot.sent) == 2
 
 

@@ -16,6 +16,8 @@ from vera_shared.flags.table import render
 DOC = ROOT / "docs" / "flags.md"
 SERVICES = yaml.safe_load((ROOT / "infra" / "docker-compose.yml").read_text(encoding="utf-8"))["services"]
 ENV = {name: {k: str(v) for k, v in (one.get("environment") or {}).items()} for name, one in SERVICES.items()}
+#: Та же программа и то же окружение, что у dashboard: в реестре отдельно не называется.
+WORKER = ENV.pop("pult-worker")
 
 #: Окружение без выбора поведения: секреты, адреса, данные настройки, размеры и сроки.
 #: Новая переменная, которая включает, выключает или выбирает поведение, описывается в vera_shared/flags.
@@ -31,7 +33,7 @@ INTERNAL_SECRET KNOWLEDGE_FACTS_BATCH KNOWLEDGE_QUEUE_BATCH
 KNOWLEDGE_QUEUE_INTERVAL_S KNOWLEDGE_QUEUE_START_DELAY_S LOG_LEVEL MCP_RO_DATABASE_URL MEDIA_BATCH MEDIA_LEASE_MIN
 MEDIA_POLL_S MEDIA_VISION_DEADLINE_S OFFICE_BROKER_EXECUTORS OFFICE_BROKER_EXECUTOR_KEY OFFICE_BROKER_URL
 OFFICE_GITHUB_TOKEN_FILE OFFICE_PROBE_BINDING OFFICE_SERVICE_TOKENS OWNER_TELEGRAM_ID OWN_BOT_IDS OWN_BOT_USERNAMES
-PULT_MCP_KEY QUICK_ANSWER_DEADLINE_S ROOM_OAUTH_INTERNAL_URL ROOM_OAUTH_KEY ROOM_PUSH_TARGETS ROSTER_CHAT_DELAY_S
+PULT_MCP_KEY PULT_WORKER_HEARTBEAT QUICK_ANSWER_DEADLINE_S ROOM_OAUTH_INTERNAL_URL ROOM_OAUTH_KEY ROOM_PUSH_TARGETS ROSTER_CHAT_DELAY_S
 ROSTER_MEMBER_CAP SEARCH_DEADLINE_S SEARCH_URL SESSION_SECRET SLACK_BOOTSTRAP_DAYS SLACK_DENY_CHANNELS SLACK_MAX_PAGES SLACK_POLL_S
 SLACK_THREADS_PER_RUN SLACK_THREAD_WATCH_DAYS SLACK_UNREADABLE_RETRY_H SLACK_USER_TOKEN SNIFFER_CONNECTOR_KEY
 SNIFFER_OWNER_HUB_TOKEN TELEGRAM_API_HASH TELEGRAM_API_ID TELEGRAM_BOT_TOKEN TELEGRAM_BOT_USERNAME
@@ -149,6 +151,10 @@ def test_the_environment_is_seen_under_other_names() -> None:
 def test_compose_gives_every_flag_to_its_services_and_to_nobody_else() -> None:
     for flag in flags.FLAGS:
         assert {name for name, env in ENV.items() if flag.name in env} == set(flag.services), flag.name
+
+
+def test_the_worker_has_the_environment_of_the_console() -> None:
+    assert {k: v for k, v in WORKER.items() if k not in ("DB_POOL_SIZE", "DB_MAX_OVERFLOW")} == ENV["dashboard"]
 
 
 def _compose_default(name: str, value: str) -> str:
