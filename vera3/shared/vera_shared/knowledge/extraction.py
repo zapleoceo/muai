@@ -19,7 +19,7 @@ from vera_shared.login_codes import may_hold_code
 from vera_shared.projects.rules import VALID_PROJECTS
 from vera_shared.room.personal import private_project
 
-RULE = "rules-1"
+RULE = "rules-2"
 DECISION, ANSWER = "решение", "ответ"
 MAX_VALUE = 500
 MAX_QUESTION = 300
