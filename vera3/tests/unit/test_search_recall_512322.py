@@ -62,6 +62,12 @@ async def test_exact_title_survives_more_than_ten_noisy_fts_rows(monkeypatch):
 @pytest.mark.asyncio
 async def test_candidate_pipeline_merges_exact_title_under_date_and_link_scope(monkeypatch):
     class Session:
+        def begin_nested(self):
+            return self
+
+        async def execute(self, *_args):
+            return None
+
         async def __aenter__(self):
             return self
 
