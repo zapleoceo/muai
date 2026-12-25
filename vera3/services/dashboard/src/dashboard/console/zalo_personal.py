@@ -14,7 +14,7 @@ from typing import Literal
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, ConfigDict, StrictBool
 
-from dashboard.console import receiver_socket
+from dashboard.console import connector_guard, receiver_socket
 from dashboard.console.cf_routes import require_console_origin
 
 KEY, TITLE = "zalo_personal", "Личный Zalo"
@@ -65,7 +65,10 @@ async def rows() -> list[dict]:
     row = {"key": KEY, "title": TITLE, "server": True}
     try:
         info = _summary(await call("status"))
-    except (HTTPException, TypeError, ValueError):
+    except HTTPException:  # записан в receiver_socket
+        return [{**row, "state": "unknown"}]
+    except (TypeError, ValueError) as exc:
+        connector_guard.report(KEY, exc)
         return [{**row, "state": "unknown"}]
     if not info["linked"] and info["state"] in _FORM_STATES:
         info["state"] = "new"

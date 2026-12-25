@@ -48,7 +48,20 @@ async def test_submit_sends_the_profile_and_project_with_its_own_key(sqlite_db) 
     assert (body["profile"], body["project_key"], body["idempotency_key"]) == (
         "agent-executor", "office", "office:main:t1:3")
     assert body["model"] == "claude-sonnet-5-5"
+    assert not {"base_branch", "base_sha"} & set(body)
     assert "allowed_tools" not in body and seen[0].headers["X-Project-Key"] == KEY
+
+
+async def test_submit_names_the_branch_to_continue(sqlite_db) -> None:
+    sent: list[dict] = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        sent.append(json.loads(req.content))
+        return httpx.Response(202, json={"run_id": 7, "status": "pending"})
+
+    await _client(handler).submit(BrokerRunRequest(
+        "agent:claude", "acc", "office", "t1", "do it", "k", base_branch="office/office/run-7", base_sha="a" * 40))
+    assert (sent[0]["base_branch"], sent[0]["base_sha"]) == ("office/office/run-7", "a" * 40)
 
 
 async def test_capacity_and_events_are_parsed() -> None:

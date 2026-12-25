@@ -22,7 +22,7 @@ from vera_shared.ingest.gmail_ids import event_key
 from vera_shared.room import questions, tasks
 from vera_shared.timeutil import utc_naive_now
 
-pytestmark = pytest.mark.asyncio
+pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("owner_awake")]
 
 
 def _reply(original: str, text: str, mid: int = 42):

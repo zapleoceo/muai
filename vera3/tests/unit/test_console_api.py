@@ -8,6 +8,7 @@ from console_kit import client, console_app, seed_guard_hit, seed_tasks
 from dashboard.console.sla import summarize
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_office_guards import OfficeGuardChangeRow
+from vera_shared.pult_bridge import ACTOR
 from vera_shared.room import tasks
 
 CARD = "/console/api/tasks/main/T-held"
@@ -68,8 +69,7 @@ async def test_actions_are_validated_and_owner_only(sqlite_db):
     qid = await seed_tasks()
     async with client(console_app()) as c:
         assert (await c.post(f"{CARD}/actions/destroy", json={"reason": "x"})).status_code == 404
-        assert (await c.post(f"{CARD}/actions/pause", json={"reason": ""})).status_code == 422
-        assert (await c.post(f"{CARD}/actions/pause", json={"reason": "  "})).status_code == 422
+        assert (await c.post(f"{CARD}/actions/pause", json={"reason": "x" * 2001})).status_code == 422
         assert (await c.post(f"{CARD}/answer", json={"qid": qid + 99, "text": "x"})
                 ).status_code == 404
         foreign = await c.post(f"{CARD}/actions/cancel", json={"reason": "x"},
@@ -77,6 +77,43 @@ async def test_actions_are_validated_and_owner_only(sqlite_db):
     assert foreign.status_code == 403
     async with client(console_app(), signed_in=False) as c:
         assert (await c.post(f"{CARD}/actions/cancel", json={"reason": "x"})).status_code == 401
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("body", [{}, {"reason": ""}, {"reason": "  "}, None])
+async def test_owner_action_without_reason_is_logged_as_console_decision(sqlite_db, body):
+    await seed_tasks()
+    async with client(console_app()) as c:
+        sent = await (c.post(f"{CARD}/actions/pause") if body is None
+                      else c.post(f"{CARD}/actions/pause", json=body))
+        card = (await c.get(CARD)).json()
+    assert sent.status_code == 200 and "resume" in card["actions"]
+    paused = [e for e in card["events"] if e["kind"] == "paused"]
+    assert [e["text"] for e in paused] == ["решение владельца в Пульте"]
+
+
+@pytest.mark.asyncio
+async def test_owner_reason_is_kept_when_given(sqlite_db):
+    await seed_tasks()
+    async with client(console_app()) as c:
+        assert (await c.post(f"{CARD}/actions/pause", json={"reason": " дубль "})).status_code == 200
+        card = (await c.get(CARD)).json()
+    assert [e["text"] for e in card["events"] if e["kind"] == "paused"] == ["дубль"]
+
+
+@pytest.mark.asyncio
+async def test_agent_through_mcp_still_must_give_a_reason(sqlite_db):
+    await seed_tasks()
+    mark = ACTOR.set("hub/dot")
+    try:
+        async with client(console_app()) as c:
+            empty = await c.post(f"{CARD}/actions/pause", json={"reason": " "})
+            missing = await c.post(f"{CARD}/actions/pause")
+            given = await c.post(f"{CARD}/actions/pause", json={"reason": "по плану"})
+    finally:
+        ACTOR.reset(mark)
+    assert empty.status_code == missing.status_code == 422
+    assert given.status_code == 200
 
 
 @pytest.mark.asyncio
