@@ -38,6 +38,14 @@ _TARGETS = re.compile(rf"\b(?:drop table (?:if exists )?|truncate (?:table )?(?:
                       rf"|alter table (?:if exists )?(?:only )?)({NAME}(?: ?, ?{NAME})*)")
 _DYNAMIC = re.compile(r"(?<!grant )(?<!revoke )\bexecute (?!function\b|procedure\b|on\b)")
 _CONCURRENT = re.compile(r"\bcreate (?:unique )?index concurrently (?:if not exists )?(\w+)")
+_CREATED = re.compile(rf"\bcreate (?:(?:local |global )?temp(?:orary)? |unlogged )?table (?:if not exists )?({NAME})")
+_UNIQUE_INDEX = re.compile(rf"\bcreate unique index (?:concurrently )?(?:(?:if not exists )?\w+ )?on (?:only )?({NAME})")
+_ALTERED = re.compile(rf"\balter (?:foreign )?table (?:if exists )?(?:only )?({NAME})(?: \*)? ")
+_NEW_RULE = re.compile(r"add (?:constraint \w+ )?(?:check|unique|primary key|exclude)\b")
+_NEW_COLUMN = re.compile(r"add (?:column )?(?:if not exists )?(?!constraint\b|foreign\b)\w+ ")
+_FILLED = re.compile(r"\b(?:default|generated|(?:small|big)?serial[248]?)\b")
+_MOVED = re.compile(r"\balter [^;]*\bset schema\b|\bdrop (?:function|procedure|routine|aggregate) (?!(?:if exists )?pg_temp\.)")
+_ALWAYS_TRUE = re.compile(r"[( ]*(?:true|not false|(\w+) ?= ?\1|.*\bor true)[) ]*(?:returning\b.*)?$")
 _LONG_LOCK = re.compile(r"\balter (?:table|type)\b|\block\b|\btrigger\b|\bdrop (?!index concurrently)|\btruncate\b"
                         r"|\bcreate (?:unique )?index (?!concurrently)|\bupdate\b|\bdelete\b|\bdo\b")
 
@@ -93,16 +101,43 @@ def _meta(word: str) -> str:
     return "drop owned by_psql_include" if word.startswith(("\\i", "\\!", "\\copy")) and word != "\\if" else ""
 
 
+def _outer(text: str) -> str:
+    """То, что вне скобок, до скобки, закрывающей чужой блок. Внутренность — пробелы: места не сдвигаются."""
+    depth, outer = 0, []
+    for char in text:
+        depth += {"(": 1, ")": -1}.get(char, 0)
+        if depth < 0:
+            break
+        outer.append(char if depth == 0 else " ")
+    return "".join(outer)
+
+
 def _whole_table_update(statement: str) -> bool:
     for match in _UPDATE.finditer(statement):
-        depth, outer = 0, []
-        for char in statement[match.end():]:
-            depth += {"(": 1, ")": -1}.get(char, 0)
-            if depth < 0:
-                break
-            if depth == 0:
-                outer.append(char)
-        if not re.search(r"\bwhere\b", "".join(outer)):
+        rest = statement[match.end():]
+        outer = _outer(rest)
+        where = re.search(r"\bwhere\b", outer)
+        if not where or _ALWAYS_TRUE.match(rest[where.end():len(outer)]):
+            return True
+    return False
+
+
+def _table(name: str) -> str:
+    return name.removeprefix("public.")
+
+
+def _narrows_existing_table(statement: str, created: set[str]) -> bool:
+    """Новое ограничение таблицы, которая была до этого файла: запись прошлой версии кода может его нарушить."""
+    if any(_table(match.group(1)) not in created for match in _UNIQUE_INDEX.finditer(statement)):
+        return True
+    alter = _ALTERED.search(statement)
+    if not alter or _table(alter.group(1)) in created:
+        return False
+    for action in _outer(statement[alter.end():]).split(","):
+        action = re.sub(r"\s+", " ", action).strip()
+        if _NEW_RULE.match(action):
+            return True
+        if _NEW_COLUMN.match(action) and re.search(r"\bnot null\b|\bprimary key\b", action) and not _FILLED.search(action):
             return True
     return False
 
@@ -125,30 +160,33 @@ def _check(statement: str) -> str | None:
         return REMOVAL
     if alter and (_COLUMN_TYPE.search(plain, alter.end()) or "set not null" in plain):
         return BREAKING
-    return BREAKING if _RENAME.search(plain) else None
+    return BREAKING if _RENAME.search(plain) or _MOVED.search(plain) else None
 
 
-def scan(sql: str) -> list[Found]:
+def scan(sql: str, created: set[str] | None = None) -> list[Found]:
     code, strings, bodies = _lex(sql)
     found: list[Found] = []
     temporary: set[str] = set()
+    created = set() if created is None else created   # таблицы этого файла: прошлый код их не знает
     for statement in (part.strip() for part in code.split(";")):
-        mark = _check(statement)
+        mark = _check(statement) or (BREAKING if _narrows_existing_table(statement, created) else None)
         if mark and not _only_temporary(statement, temporary):
             found.append(Found(mark, statement[:120]))
         dropped = re.match(rf"drop table (?:if exists )?({NAME})", statement)
         if dropped:
             temporary.discard(dropped.group(1))
+            created.discard(_table(dropped.group(1)))
+        created.update(_table(match.group(1)) for match in _CREATED.finditer(statement))
         temporary.update(match.group(1) for match in _TEMP.finditer(statement))
         view = re.search(rf"\bdrop view (?:if exists )?({NAME})", statement)
         if view and not mark and not re.search(rf"\bcreate (?:or replace )?view {re.escape(view.group(1))}\b", code):
             found.append(Found(BREAKING, statement[:120]))
     for body in bodies:
-        found += scan(body)
+        found += scan(body, created)
     # Старый вид тела: DO '…' и AS '…'. Динамический SQL может собираться из любых строк рядом.
     if _DYNAMIC.search(code) or re.search(r"\b(?:do|as) ''", code):
-        found += scan(" ".join(strings))
-        found += [item for text in strings for item in scan(text) if item not in found]
+        found += scan(" ".join(strings), created)
+        found += [item for text in strings for item in scan(text, created) if item not in found]
     return found
 
 

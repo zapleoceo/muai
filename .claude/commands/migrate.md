@@ -18,7 +18,9 @@ Add a SQL migration to Vera 3. The deploy applies it: the author does not run an
 3. Add the matching ORM change. `tests/integration/test_migration_chain_pg.py` compares both.
 4. Check the marks: `python3 vera3/scripts/migration_scan.py <file>` prints commands that need one.
    - `-- destructive-ok: reason` for a removal of data. Ask the owner before removing data.
-   - `-- breaks-previous-ok: reason` for a rename, a type change or `SET NOT NULL`.
+   - `-- breaks-previous-ok: reason` for a rename, a type change, `SET NOT NULL`,
+     a new `NOT NULL` column without a default, a new `CHECK` or unique index on an existing table,
+     `SET SCHEMA`, `DROP FUNCTION`.
    - `-- deferred-until: YYYY-MM-DD` for a long run that needs its own window.
 5. Put an index on a large table in a file of its own: `CREATE INDEX CONCURRENTLY IF NOT EXISTS`,
    without `BEGIN` and without its own `lock_timeout`.

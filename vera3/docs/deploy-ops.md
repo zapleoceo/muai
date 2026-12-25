@@ -994,8 +994,8 @@ Server `.env` at `/var/www/vera3/infra/.env` (mode 600):
 |---|---|
 | ничего особенного | накатывает |
 | `-- deferred-until: ГГГГ-ММ-ДД` | пропускает с сообщением до этой даты включительно; после даты — обычная миграция, накатит сама |
-| удаление данных: `DROP TABLE/COLUMN/SCHEMA/TYPE/EXTENSION/SEQUENCE`, `DROP … CASCADE`, `TRUNCATE`, `DELETE`, `MERGE … DELETE`, `DETACH PARTITION`, `UPDATE` без `WHERE` | нужна метка `-- destructive-ok: причина` |
-| ломает прошлую версию кода: `RENAME`, смена типа, `SET NOT NULL`, `DROP VIEW` без замены | нужна метка `-- breaks-previous-ok: причина` |
+| удаление данных: `DROP TABLE/COLUMN/SCHEMA/TYPE/EXTENSION/SEQUENCE`, `DROP … CASCADE`, `TRUNCATE`, `DELETE`, `MERGE … DELETE`, `DETACH PARTITION`, `UPDATE` без `WHERE` или с `WHERE true` | нужна метка `-- destructive-ok: причина` |
+| ломает прошлую версию кода: `RENAME`, `SET SCHEMA`, смена типа, `SET NOT NULL`, `ADD COLUMN … NOT NULL` без значения, новый `CHECK`, `UNIQUE` или уникальный индекс, `DROP FUNCTION`, `DROP VIEW` без замены | нужна метка `-- breaks-previous-ok: причина` |
 
 Нет метки или причины в ней — выкладка останавливается, не накатив **ни одной** миграции, старая
 версия работает. `destructive-ok` ставьте, когда предыдущая версия кода без этих данных работает,
@@ -1004,7 +1004,10 @@ Server `.env` at `/var/www/vera3/infra/.env` (mode 600):
 
 Команды ищет `scripts/migration_scan.py`: убирает комментарии и строки, затем разбирает код, тела
 функций и динамический `EXECUTE`. Триггеру с `DELETE` внутри тоже нужна метка. Временные таблицы,
-созданные выше в том же файле, метки не требуют. Что нужно вашему файлу:
+созданные выше в том же файле, метки не требуют. Новые ограничения таблицы, созданной в этом же файле,
+тоже: прошлый код её не знает. Расширение списка в `CHECK` (снять и поставить заново) сканер от сужения
+не отличает, поэтому метка нужна и ему. `UPDATE … WHERE id > 0` он не остановит: от такой ошибки
+защищает [копия базы](#копия-перед-миграциями). Что нужно вашему файлу:
 `python3 vera3/scripts/migration_scan.py <файл>`.
 
 Обычный накат ждёт замок таблицы 5 секунд (`MIGRATION_LOCK_TIMEOUT` или `SET` в файле): за ожидающим
