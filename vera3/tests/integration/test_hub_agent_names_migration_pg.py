@@ -12,7 +12,7 @@ from sqlalchemy import select
 from test_finance_tables_pg import _sql, _test_url
 from vera_mcp import hub_delegate
 from vera_shared.db.engine import close_engine, get_session, init_engine
-from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
+from vera_shared.db.models_room import RoomMessageRow, RoomTaskEventRow, RoomTaskRow
 from vera_shared.office import pm_models
 from vera_shared.room import handoff, lease_instances, messages, qa, tasks
 from vera_shared.timeutil import utc_naive_now
@@ -45,6 +45,9 @@ async def rename(pg_schema_reset):
 async def _post(mid: str, sender: str, to: str | None, session: str | None = None) -> int:
     row, _ = await messages.post_message(room="main", message_id=mid, from_agent=sender, body=mid, to_agent=to,
                                          from_session=session)
+    if to and to.startswith("hub/"):  # как писал прежний код: нынешний приводит получателя к X сам
+        async with get_session() as s:
+            (await s.get(RoomMessageRow, row["id"])).to_agent = to
     return row["id"]
 
 
@@ -127,6 +130,8 @@ async def test_a_lone_cursor_and_the_session_address_move(rename):
 async def test_a_handoff_offered_to_the_old_name_is_accepted(rename):
     await _card("H1", "codex")
     await handoff.offer(room="main", task_id="H1", agent="codex", fencing_token=3, to_agent="hub/claude")
+    await rename.conn.execute("UPDATE room_tasks SET pending_handoff_to = 'hub/claude'")
+    await rename.conn.execute("UPDATE room_task_events SET data = jsonb_set(data::jsonb, '{to}', '\"hub/claude\"')")
     await rename()
     assert (await handoff.accept(room="main", task_id="H1", agent="claude"))["lease_holder"] == "claude"
 
@@ -199,7 +204,7 @@ async def test_the_check_after_the_release_sees_every_column(rename):
 
 async def test_a_letter_to_the_old_name_after_the_rename_reaches_the_agent(rename):
     await rename()
-    await _post("late", "codex", "hub/claude")
+    await messages.post_message(room="main", message_id="late", from_agent="codex", body="late", to_agent="hub/claude")
     await _card("H2", "codex")
     await handoff.offer(room="main", task_id="H2", agent="codex", fencing_token=3, to_agent="hub/claude")
     assert "late" in await _inbox("claude")
