@@ -34,8 +34,9 @@ async def current_dialogs(client: TelegramClient, peers: list[Any]) -> set[int]:
     except errors.ChannelPrivateError:
         return set()
     live = {utils.get_peer_id(d.peer) for d in current.dialogs if d.top_message}
+    # A channel can be asked about without being in it. A basic group the owner was removed from stays in the list.
     left = {utils.get_peer_id(c) for c in current.chats
-            if getattr(c, "left", False) or isinstance(c, (types.ChatForbidden, types.ChannelForbidden))}
+            if isinstance(c, types.ChannelForbidden) or (isinstance(c, types.Channel) and c.left)}
     return live - left
 
 
