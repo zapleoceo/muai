@@ -25,6 +25,7 @@ from dashboard.console.office_telemetry_repo import (
 )
 from dashboard.console.office_telemetry_snapshot import Snapshots
 from dashboard.console.office_telemetry_timing import WINDOWS
+from dashboard.loops import pause
 
 router = APIRouter(
     prefix="/console/api/office", dependencies=[Depends(session.require_console)]
@@ -76,4 +77,4 @@ async def office_telemetry_loop() -> None:
                 await record_queue_sample(db, office_room(), utc_naive_now())
         except (SQLAlchemyError, OSError) as error:
             log.warning("Office telemetry sample skipped: %s", type(error).__name__)
-        await asyncio.sleep(SAMPLE_SECONDS)
+        await pause(SAMPLE_SECONDS)

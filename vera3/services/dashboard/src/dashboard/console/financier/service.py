@@ -19,6 +19,7 @@ from dashboard.console.financier import agent, backlog, flag, passes, resume, ru
 from dashboard.console.financier.deps import Unavailable
 from dashboard.console.financier.handoff import Handoff
 from dashboard.console.financier.tools import Ctx
+from dashboard.loops import pause
 
 log = logging.getLogger(__name__)
 
@@ -84,4 +85,4 @@ async def loop() -> None:
             await tick(datetime.now(UTC))
         except Exception as exc:  # noqa: BLE001 — воркер не должен падать; тип ошибки виден в журнале
             log.warning("financier: %s", type(exc).__name__)
-        await asyncio.sleep(DAILY_EVERY_S)
+        await pause(DAILY_EVERY_S)

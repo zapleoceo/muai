@@ -9,6 +9,7 @@ from uuid import uuid4
 from vera_shared.timeutil import utc_naive_now
 
 from dashboard.console.studio_team import state
+from dashboard.loops import pause
 
 log = logging.getLogger(__name__)
 KIND = "prompt_nightly"
@@ -134,4 +135,4 @@ async def loop() -> None:
             await tick()
         except Exception as exc:
             log.warning("Nightly prompt worker: %s", type(exc).__name__)
-        await asyncio.sleep(60)
+        await pause(60)

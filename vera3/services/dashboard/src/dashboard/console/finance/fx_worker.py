@@ -6,6 +6,7 @@ import logging
 
 from dashboard.console.finance import fx_days, fx_service, ledger, same_purchase
 from dashboard.console.studio_team import state as st
+from dashboard.loops import pause
 
 log = logging.getLogger(__name__)
 HOUR = 3600
@@ -25,4 +26,4 @@ async def loop() -> None:
         except Exception as exc:  # noqa: BLE001 — воркер не должен падать
             log.warning("fx worker: %s", type(exc).__name__)
             delay = RETRY
-        await asyncio.sleep(delay)
+        await pause(delay)

@@ -13,6 +13,7 @@ from vera_shared import crypto
 
 from dashboard.console.finance import balances, mono
 from dashboard.console.studio_team import state as st
+from dashboard.loops import pause
 
 STORE = "finance_mono"
 CACHE = "finance_mono_month"
@@ -186,4 +187,4 @@ async def loop() -> None:
                         doc = await st.find(STORE, owner)
                         if doc:
                             await st.put(STORE, owner, {**doc, "retry": True, "due": int(time.time()) + 300})
-        await asyncio.sleep(15)
+        await pause(15)

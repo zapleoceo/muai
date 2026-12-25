@@ -1086,8 +1086,7 @@ pause / resume / wait-resolve / question close с причиной. Без ми�
 ## Трекер задач — шаг 6 — сторож
 
 Сторож не зависит от исполнителей: цикл `watchdog_loop` (`dashboard/watchdog_loop.py`,
-`INTERVAL_S` = 60) запускается в lifespan дашборда через `start_watchdog`, ссылка на
-`asyncio.Task` держится до `stop_watchdog`. Проход — `watchdog.run_once` (`vera_shared/room/
+`INTERVAL_S` = 60) запускается вместе с остальными циклами Пульта (`pult-worker.md`). Проход — `watchdog.run_once` (`vera_shared/room/
 watchdog.py`): кандидаты — задачи `in_progress`/`blocked` с держателем
 (`CANDIDATE_STATUSES`); каждая обрабатывается в своей транзакции под `FOR UPDATE`
 (`check_task`), решения принимает чистая `watchdog_rules.decide` (время — аргумент).
