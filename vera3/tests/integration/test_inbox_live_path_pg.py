@@ -24,6 +24,7 @@ from server_dispatcher.owner_rules import OwnerRules
 from server_dispatcher.queue_client import QueueResult
 from sqlalchemy.engine import make_url
 from vera_shared.db.engine import close_engine, get_session, init_engine
+from vera_shared.inbox import repo as items
 from vera_shared.inbox.parity import mismatches
 from vera_shared.ingest import insert_events
 from vera_shared.room import qa
@@ -73,13 +74,13 @@ async def rules() -> OwnerRules:
 
 
 async def _schema(conn: asyncpg.Connection, pg_schema_reset, engine) -> None:
-    """The real inbox triggers (087, 091) and the closure outbox (065) over an empty schema."""
+    """The real inbox triggers (087, 091, 092) and the closure outbox (065) over an empty schema."""
     async with engine.begin() as db:
         await pg_schema_reset(db)
     await conn.execute("DROP TABLE IF EXISTS inbox_attempts; DROP TABLE IF EXISTS inbox_items; "
                        "DROP TABLE IF EXISTS office_notice")
     for name in ("087_inbox_dispatch.sql", "090_inbox_items.sql", "091_inbox_items_mirror.sql",
-                 "065_office_notice.sql"):
+                 "092_owner_actions.sql", "065_office_notice.sql"):
         sql = (MIGRATIONS / name).read_text(encoding="utf8")
         await conn.execute("\n".join(x for x in sql.splitlines() if not x.startswith("\\")))
     await conn.execute("ALTER TABLE inbox_items ADD personal boolean")  # 124
@@ -116,8 +117,9 @@ async def test_input_reaches_the_owner_through_the_live_path(pg_schema_reset, mo
         assert receipt is not None and receipt.task_id == key
         kept = await st.find(store.RECEIPT, str(ident))
         assert (kept["decision"], kept["task_id"], kept["dispatcher_reaction"]) == ("action", key, "assign")
-        item = await conn.fetchrow("SELECT task_id, decided_by FROM inbox_items WHERE source_ref=$1", str(ident))
-        assert item["task_id"] == key and item["decided_by"].startswith("queue:agent.office")
+        item = await items.get("event", str(ident))  # the reader of the console: the author is in the receipt
+        assert (item.task_id, item.decision, item.reaction) == (key, "action", "assign")
+        assert item.decided_by.startswith("queue:agent.office")
         assert await mismatches() == (0, [])
 
         # Карточка: открыта, ссылается на входящее; PM требует ОТК.

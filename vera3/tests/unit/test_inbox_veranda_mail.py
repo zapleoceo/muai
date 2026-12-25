@@ -1,11 +1,13 @@
 """Почта проекта не уходит в модель или Финансисту. D2 работает независимо."""
 import pytest
-from dashboard.console.inbox import dispatch, feed, jobs, rapid, repo, worker
+from dashboard.console.inbox import dispatch, feed, handover, jobs, rapid, repo, worker
 from dashboard.console.inbox.project_sources import known_inbox_project
 from dashboard.console.studio_team import state as st
 from server_dispatcher import live
 from test_inbox_dispatch import add, event
 from vera_shared.db.models import EventRow
+from vera_shared.db.models_console import ConsoleStudioItemRow as Item
+from vera_shared.inbox.alarm import KIND
 
 ADDRESS = "payments+1@example.invalid"
 
@@ -41,15 +43,24 @@ async def test_veranda_before_model_and_security_kept(sqlite_db, monkeypatch, mo
         else:
             await rapid.process_event(ticket)
     result = await st.find(repo.RECEIPT, "17")
-    assert result["decision"] == "memory" and result["project"] == "veranda"
-    assert result["project_rule"] == "veranda_mail" and not result["task_id"]
+    # An exchange notice that no recorded owner action explains is an alarm on the live path, for project
+    # mail too (docs/server-dispatcher.md, «Тревога»). The model and the Financier still get nothing.
+    alarm = security and mode != "worker"
+    decision = "action" if alarm else "memory"
+    assert result["decision"] == decision and result["project"] == "veranda"
+    assert result["project_rule"] == "veranda_mail"
+    assert result["task_id"] == ("vera-inbox-17" if alarm else None)
+    assert result.get("handover") == (handover.ALARM if alarm else None)
+    async with sqlite_db() as db:
+        raised = await db.get(Item, (KIND, "17"))
+    assert (raised is not None) is alarm
     assert ("security" in result) is security
     if security:
         assert result["security"]["action"] == "login_new_device"
     async with sqlite_db() as db:
         assert (await db.get(EventRow, 17)).project == "veranda"
     entry, = (await feed.inbox("gmail", "", "", "", project="veranda"))["items"]
-    assert entry["project"] == "veranda" and entry["decision"] == "memory"
+    assert entry["project"] == "veranda" and entry["decision"] == decision
     assert "_project_mail" not in entry
 
 
