@@ -35,7 +35,7 @@ const cardSig = item => JSON.stringify([item.title, statusText(item), item.state
   executorOf(item), item.attention_reason, checkpointText(item), item.age_s == null ? null : duration(item.age_s), item.janitor,
   item.remaining_hours, batchText(item), waitFacts(item)]);
 
-/** «Ждёт», «Разблокирует», «Срок» коротко; полная причина в раскрытии. Раскрытие не открывает карточку. */
+/** «Ждёт», «Сейчас мешает», «Разблокирует», «Срок» коротко; полная причина в раскрытии. Раскрытие не открывает карточку. */
 function waitBlock(facts) {
   if (!facts) return null;
   const row = (name, value, extra = {}) => value ? h("p", { class: "kwait-row", ...extra },
@@ -43,6 +43,7 @@ function waitBlock(facts) {
   const summary = h("summary", { "aria-expanded": "false" }, "Полная причина");
   return h("div", { class: "kwait", "data-wait": facts.kind },
     row("Ждёт", facts.waits, { "data-wait-what": "" }),
+    row("Сейчас мешает", facts.now, { "data-wait-now": "" }),
     row("Разблокирует", facts.unblocks, { "data-wait-by": "" }),
     row(facts.kind === "pause" ? "Пауза" : "Срок и проверка", facts.next, { "data-wait-next": "" }),
     facts.review ? h("p", { class: "kwait-review", role: "note" }, facts.review) : null,

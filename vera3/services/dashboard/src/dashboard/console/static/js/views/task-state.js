@@ -93,7 +93,7 @@ export function headline(card, item) {
   if (item.waiting_until) {
     const late = item.wait_elapsed ?? item.state === "stale_progress", event = last(card, "waiting");
     return {tone: late ? "serious" : tone, word: late ? "Срок ожидания вышел" : "Ждёт",
-      ...why(card, item, card.waiting_reason, item.attention_reason), by: author(event), side: deadline(item.waiting_until)};
+      ...why(card, item, card.waiting_reason, item.attention_reason, !card.waiting_reason && item.wait_obstacle), by: author(event), side: deadline(item.waiting_until)};
   }
   if (finished(item)) {
     const event = item.state === "cancelled" ? last(card, "cancelled") : null;

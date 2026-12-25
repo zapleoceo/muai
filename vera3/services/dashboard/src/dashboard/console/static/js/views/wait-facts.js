@@ -3,7 +3,7 @@
  * причина `attention_reason`, сроки. Переходов состояний здесь нет, дат, людей и зависимостей не дописываем. */
 import { when } from "../format.js";
 import { agentName, plain } from "../ui.js";
-import { gist } from "./task-words.js";
+import { gist, human, lead } from "./task-words.js";
 
 const LIMIT = 160;
 /** Строки, которыми исполнитель сам называет главное в длинной причине. */
@@ -17,16 +17,23 @@ const REVIEW = "Нужен разбор: исполнитель не запис�
 const QUOTA = "Записан только лимит исполнителя. Он не причина ожидания задачи, нужен разбор";
 const NOT_SHORT = "Коротко не записано, полная причина ниже";
 const PLACEHOLDER = "Причина ожидания не указана";  // подставляет сервер, когда причины нет
-const MARK_ONLY = "Записана только метка события, сервер его не видит. Нужен разбор: ";
+const IN_CODE = "Записано служебным текстом, он ниже в раскрытии";
+const MARK_ONLY = "Записана только служебная метка, а события по ней не видно. Нужен разбор";
+const SOME_OBSTACLE = "Есть другая помеха, она описана ниже в раскрытии";
 const LEADING_MARKS = /^(?:\s*(?:depends_on|question)=[^\s,;]+[\s,;]*)+/;  // как `_MARK` в wait_link.py
 
 const clip = (text) => {
   const clean = plain(text).replace(/\s+/g, " ").trim();
   return clean.length > LIMIT ? clean.slice(0, LIMIT - 1) + "…" : clean;
 };
+/** Метка простыми словами. Пути, JSON и `ключ=значение` на лицевую сторону не выходят, они остаются в раскрытии. */
+const say = (text) => {
+  const words = human(text);
+  return words && clip(words);
+};
 const marked = (text, kind) => {
   const found = (text || "").match(MARKS[kind])?.[1];
-  return found && clip(found) || null;
+  return say(found);
 };
 
 /** Строка «Ждёт: …», которой исполнитель сам назвал главное, или null. */
@@ -45,7 +52,7 @@ export function statedMarks(text) {
   while (to < lines.length - 1 && mark(lines[to + 1])) to += 1;
   const found = {};
   for (const line of lines.slice(from, to + 1)) {
-    for (const kind of Object.keys(MARKS)) found[kind] ??= take(line, kind) && clip(take(line, kind)) || undefined;
+    for (const kind of Object.keys(MARKS)) found[kind] ??= say(take(line, kind)) ?? undefined;
   }
   return found;
 }
@@ -53,12 +60,19 @@ export function statedMarks(text) {
 /** Короткая причина: строка «Ждёт: …», иначе весь текст, если он короткий, иначе его первая строка. */
 export function shortReason(text) {
   if (!text) return null;
-  const line = statedWait(text);
-  if (line) return line;
+  // Строка «Ждёт:» со служебным текстом не подменяется соседней фразой отчёта.
+  if (MARKS.waits.test(text)) return statedWait(text);
   const whole = gist(text);
   if (whole) return clip(whole);
   const first = text.split("\n").map((part) => part.trim()).find(Boolean);
   return first && first !== text.trim() && gist(first) ? clip(first) : null;
+}
+
+/** Помеха после срока: короткий текст или первая понятная фраза. `full` есть, если показано не всё. */
+function obstacle(text) {
+  if (!text) return {now: null, full: null};
+  const now = clip(gist(text) ?? lead(text) ?? SOME_OBSTACLE);
+  return {now, full: clip(text) === now ? null : text};
 }
 
 /** Есть ли у карточки ожидание, о котором говорит сервер. Ответ получен — ход за исполнителем, ожидания нет. */
@@ -93,7 +107,8 @@ function event(wait, stated, elapsed) {
 
 /**
  * @returns {null | {kind:string, waits:string, unblocks:string, next:string|null, full:string|null,
- *   review:string|null}}
+ *   review:string|null, now:string|null}}
+ * now: помеха, которая держит карточку после вышедшего срока (`wait_obstacle`).
  * kind: owner (ответ владельца), pause (пауза или отложено владельцем), agent, task, decision, time, missing.
  */
 export function waitFacts(item) {
@@ -102,10 +117,13 @@ export function waitFacts(item) {
   // Метки события (`depends_on=`, `question=`) служебные: их смысл уже назван в «Разблокирует».
   const reason = given?.replace(LEADING_MARKS, "").trim() || null;
   const short = shortReason(reason);
-  const full = reason && clip(reason) !== short ? given.replace(LEADING_MARKS, "") : null;  // короткая причина целиком — раскрывать нечего
+  const {now, full: hidden} = obstacle(item.wait_obstacle);
+  // В раскрытии всё, что не поместилось на лицевую сторону: причина и помеха.
+  const unfold = (text) => [text, hidden && "Сейчас: " + hidden].filter(Boolean).join("\n\n") || null;
+  const full = unfold(reason && clip(reason) !== short ? given.replace(LEADING_MARKS, "") : null);
   const marks = statedMarks(reason);
   const next = [marks.next, checkpoint(item), deadline(item)].filter(Boolean).join(" · ") || null;
-  const facts = (kind, waits, unblocks, extra = {}) => ({kind, waits, unblocks, next, full, review: null, ...extra});
+  const facts = (kind, waits, unblocks, extra = {}) => ({kind, waits, unblocks, next, full, now, review: null, ...extra});
   const own = (what) => what + (short ? ": " + short : "");
 
   if (item.owner_signal === "question" || item.asks_owner) {
@@ -130,9 +148,13 @@ export function waitFacts(item) {
   }
   const kind = wait?.kind === "owner" ? "decision" : wait?.kind ?? "time";
   const [what, unblocks] = event(wait, kind === "time" ? marks.unblocks : null, item.wait_elapsed);
+  if (!reason && given && !known) {
+    return facts("missing", MISSING, "Неизвестно", {review: MARK_ONLY, full: unfold(given.trim())});
+  }
   // Длинная причина без строки «Ждёт:» не режется на полуслове: суть смотрят в полном тексте.
   // Текст без основания (`wait_basis`) событие не заменяет: в «Ждёт» тогда событие с сервера.
-  const waits = item.wait_basis ? what : short || (reason ? NOT_SHORT : what);
-  if (waits === MISSING) return facts("missing", MISSING, "Неизвестно", {review: given ? MARK_ONLY + given.trim() : REVIEW});
+  const coded = reason && (MARKS.waits.test(reason) || reason.length <= LIMIT && !human(reason));
+  const waits = item.wait_basis ? what : short || (reason && !known ? coded ? IN_CODE : NOT_SHORT : what);
+  if (waits === MISSING) return facts("missing", MISSING, "Неизвестно", {review: REVIEW});
   return facts(kind, waits, unblocks);
 }

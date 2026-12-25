@@ -26,6 +26,13 @@ REPORT = "Замер RAM на сервере: пик 7,1 ГБ при сборк�
 STRAY = ("Сборка прошла, тесты зелёные.\nПроверка: pytest 412 passed\nРазблокирует: никто, всё готово\n"
          + "Строка отчёта. " * 20)
 # «Ждёт:» есть, но «Проверка:» стоит далеко, в теле отчёта: это не метка ожидания.
+# Служебный текст: на лицевой стороне карточки его быть не должно, в раскрытии он целиком.
+CODED = {
+    "path": "/opt/vera/releases/current", "win": "D:\\Projects\\muai", "file": "обновить queue-view.py",
+    "json": '{"state": "waiting", "question": 812}', "list": '["ci", "deploy"]', "pair": '"state": "waiting"',
+    "mark": "question=812", "flag": "запуск с --force", "limit": "EXECUTOR_QUOTA",
+}
+OBSTACLE = "Нет свободного исполнителя"
 FAR = "Ждёт: доступ к стенду\nРазблокирует: админ стенда\n\nОтчёт.\nПроверка: линтер чистый"
 
 
@@ -57,19 +64,24 @@ async def test_written_reason_outlives_its_deadline(sqlite_db):
     past = now - timedelta(hours=1)
     async with sqlite_db() as db:
         for key, reason, live in (("held", "Ждём окно релиза", True), ("free", "Ждём окно релиза", False),
+                                  ("bare", None, False),
                                   ("quota", "executor_quota", True), ("empty", None, True)):
             db.add(RoomTaskRow(room="main", task_id=key, title=key, created_by="codex",
                                status="in_progress" if live else "open", waiting_until=past, waiting_reason=reason,
                                **({"lease_holder": "codex", "holder_session": "s-1", "last_progress_at": now,
                                    "lease_until": now + timedelta(minutes=15)} if live else {})))
-        db.add(ConsoleStudioItemRow(kind="inbox_delivery", id="d-1", body={
-            "room": "main", "task": "free", "state": "waiting_executor", "reason": "Нет свободного исполнителя",
-            "at": now.isoformat()}))
+        for key in ("free", "bare"):
+            db.add(ConsoleStudioItemRow(kind="inbox_delivery", id=f"d-{key}", body={
+                "room": "main", "task": key, "state": "waiting_executor", "reason": OBSTACLE, "at": now.isoformat()}))
     board = {item.task_id: item for item in (await board_view(now)).items}
     assert all(item.wait_elapsed and item.waiting_until == past for item in board.values())
     assert (board["held"].attention_reason, board["held"].wait_basis) == ("Ждём окно релиза", None)
     # Нынешняя помеха не теряется.
-    assert board["free"].attention_reason == "Ждём окно релиза\nСейчас: Нет свободного исполнителя"
+    assert (board["free"].attention_reason, board["free"].wait_obstacle) == ("Ждём окно релиза", OBSTACLE)
+    # Без записанной причины помеха остаётся помехой и за причину ожидания не выдаётся.
+    assert (board["bare"].attention_reason, board["bare"].wait_obstacle) == (None, OBSTACLE)
+    assert board["bare"].wait_basis == "missing" and board["held"].wait_obstacle is None
+    assert "wait_obstacle" not in board["held"].model_dump()
     assert (board["quota"].attention_reason, board["quota"].wait_basis) == ("executor_quota", "quota")
     assert (board["empty"].attention_reason, board["empty"].wait_basis) == (None, "missing")
 
@@ -161,7 +173,8 @@ async def test_facts_of_every_kind(served, chromium):
         assert (found["basisOwner"]["kind"], found["basisOwner"]["unblocks"]) == ("decision", "Решение Дмитрия")
         # Служебная метка не выдаётся за полную причину.
         assert found["mark"]["full"] is None and found["markLong"]["full"] == REPORT
-        assert found["markLost"]["full"] is None and found["markLost"]["review"].endswith("depends_on=T-9")
+        assert found["markLost"]["full"] == "depends_on=T-9"
+        assert "Нужен разбор" in found["markLost"]["review"] and "=" not in found["markLost"]["review"]
         assert found["badDate"]["next"].startswith("Срок ")
         for name in ("basisAgent", "basisQuota"):
             facts = found[name]
@@ -188,6 +201,92 @@ async def test_facts_of_every_kind(served, chromium):
         await page.context.close()
 
 
+def _face(facts: dict) -> str:
+    """Всё, что видно без раскрытия."""
+    return " | ".join(facts[key] or "" for key in ("waits", "unblocks", "next", "now", "review"))
+
+
+async def test_obstacle_after_the_deadline_has_its_own_line(served, chromium):
+    page, errors = await browser.open_console(chromium, served, 1280)
+    reasons = {"stated": LONG, "long": REPORT, "mark": "depends_on=T-9", "short": "Ждём окно", "none": None,
+               **{f"coded-{key}": f"Ждёт: {text}" for key, text in CODED.items()}}
+    obstacles = {"plain": OBSTACLE, "long": OBSTACLE + " уже второй день. " + "Подробности доставки. " * 20, **CODED}
+    task = {"kind": "task", "task_id": "T-9"}
+    try:
+        found = await page.evaluate("""async ({reasons, obstacles, task}) => {
+          const {waitFacts} = await import('./static/js/views/wait-facts.js');
+          const out = {};
+          for (const [r, reason] of Object.entries(reasons)) for (const [o, text] of Object.entries(obstacles))
+            for (const waits_for of [undefined, task]) out[[r, o, waits_for ? 'task' : 'time']] = waitFacts({
+              state: 'unassigned', waiting_until: '2026-12-24T10:00:00', wait_elapsed: true, waits_for,
+              attention_reason: reason, wait_obstacle: text, ...(reason ? {} : {wait_basis: 'missing'})});
+          return out;
+        }""", {"reasons": reasons, "obstacles": obstacles, "task": task})
+        assert len(found) == len(reasons) * len(obstacles) * 2
+        for name, facts in found.items():
+            reason, obstacle, kind = name.split(",")
+            face = _face(facts)
+            for text in CODED.values():
+                assert text not in face, name
+            assert "depends_on" not in face and "question=" not in face, name
+            if obstacle == "plain":
+                assert facts["now"] == OBSTACLE, name
+            elif obstacle == "long":
+                assert facts["now"] == OBSTACLE + " уже второй день.", name
+            else:
+                assert facts["now"] == "Есть другая помеха, она описана ниже в раскрытии", name
+            if obstacle != "plain":  # показано не всё, остальное целиком в раскрытии
+                assert facts["full"].endswith("Сейчас: " + obstacles[obstacle]), name
+            # Помеха не занимает место причины.
+            assert OBSTACLE not in facts["waits"], name
+            waits = {"stated": "замер Codex после сброса лимита 27.12", "short": "Ждём окно"}.get(reason)
+            if waits is None and kind == "task":
+                waits = "закрытия карточки T-9"
+            elif waits is None:
+                waits = {"long": "Коротко не записано, полная причина ниже"}.get(
+                    reason, "Причина не указана" if reason in ("mark", "none")
+                    else "Записано служебным текстом, он ниже в раскрытии")
+            assert facts["waits"] == waits, name
+            if reason.startswith("coded-") or reason in ("stated", "long"):
+                assert reasons[reason] in facts["full"], name
+        assert errors == []
+    finally:
+        await page.context.close()
+
+
+async def test_coded_text_stays_off_the_face(served, chromium):
+    page, errors = await browser.open_console(chromium, served, 1280)
+    try:
+        found = await page.evaluate("""async (coded) => {
+          const {waitFacts} = await import('./static/js/views/wait-facts.js');
+          const base = {state: 'waiting', waiting_until: '2026-12-27T10:00:00', wait_elapsed: false};
+          const out = {};
+          for (const [key, text] of Object.entries(coded)) {
+            const all = {bare: text, stated: 'Ждёт: ' + text,
+              report: 'Сборка прошла.\\nЖдёт: ' + text + '\\nРазблокирует: ' + text + '\\nПроверка: ' + text};
+            for (const [shape, attention_reason] of Object.entries(all)) {
+              out[key + ',' + shape] = waitFacts({...base, attention_reason});
+              out[key + ',' + shape + ',owner'] = waitFacts({...base, attention_reason, owner_signal: 'question'});
+            }
+          }
+          out.plain = waitFacts({...base, attention_reason: 'Ждёт: доступ к БД (код 0a1b2c3)\\nРазблокирует: админ'});
+          return out;
+        }""", CODED)
+        for name, facts in found.items():
+            if name == "plain":
+                continue
+            key = name.split(",")[0]
+            face = _face(facts)
+            assert CODED[key] not in face and "Сборка прошла" not in face, name
+            # Одна метка при известном событии ничего не добавляет.
+            assert (facts["full"] is None if name == "mark,bare,owner" else CODED[key] in facts["full"]), name
+        assert (found["plain"]["waits"], found["plain"]["unblocks"]) == ("доступ к БД", "админ")
+        assert found["mark,bare"]["review"].startswith("Записана только служебная метка")
+        assert errors == []
+    finally:
+        await page.context.close()
+
+
 def _item(key: str, **more) -> dict:
     until = (NOW + timedelta(hours=5)).replace(tzinfo=None).isoformat()
     return {"room": "main", "task_id": key, "title": f"Карточка {key}", "area": "work", "project": "Demo",
@@ -198,6 +297,9 @@ def _item(key: str, **more) -> dict:
 @pytest.mark.parametrize("width", [375, 1280])
 async def test_board_shows_why_each_card_waits(served, chromium, width):
     page, errors = await browser.open_console(chromium, served, width)
+    late = [("o-stated", LONG, OBSTACLE), ("o-long", REPORT, OBSTACLE), ("o-mark", "depends_on=T-9", OBSTACLE),
+            ("o-path", "Ждёт: " + CODED["path"], OBSTACLE), ("o-json", "Ждёт: " + CODED["json"], CODED["json"]),
+            ("o-question", "question=812", OBSTACLE)]
     items = [
         _item("w-long", attention_reason=LONG, waits_for={"kind": "time"}),
         _item("w-report", attention_reason=REPORT, waits_for={"kind": "time"}),
@@ -208,6 +310,8 @@ async def test_board_shows_why_each_card_waits(served, chromium, width):
               attention_reason="Какой домен?", waits_for={"kind": "owner"}),
         _item("w-pause", state="paused", owner_signal="deferred", waiting_until=None,
               attention_reason="Подожди меня", waits_for={"kind": "owner"}),
+        *[_item(key, state="unassigned", wait_elapsed=True, waiting_until="2026-12-25T08:00:00",
+                attention_reason=reason, wait_obstacle=obstacle) for key, reason, obstacle in late],
     ]
     data = {"items": items}
 
@@ -247,6 +351,18 @@ async def test_board_shows_why_each_card_waits(served, chromium, width):
         await expect(block("w-owner").locator("[data-wait-by]")).to_contain_text("Ответ Дмитрия")
         await expect(block("w-pause")).to_have_attribute("data-wait", "pause")
         await expect(block("w-pause").locator("[data-wait-what]")).to_have_text("Ждёт: снятия паузы: Подожди меня")
+
+        # Помеха после срока стоит отдельной видимой строкой, служебного текста без раскрытия не видно.
+        for key, _, obstacle in late:
+            line = block(key).locator("[data-wait-now]")
+            await expect(line).to_be_visible()
+            await expect(line).to_have_text("Сейчас мешает: " + (
+                OBSTACLE if obstacle == OBSTACLE else "Есть другая помеха, она описана ниже в раскрытии"))
+            face = await root.locator(f"[data-task={key}]").inner_text()
+            assert not any(text in face for text in ("/opt", "{", "question=", "depends_on")), (key, face)
+            await expect(block(key).locator(".kwait-text")).to_be_hidden()
+        await expect(block("w-long").locator("[data-wait-now]")).to_have_count(0)
+        await expect(block("o-question").locator(".kwait-text")).to_have_text("question=812")
 
         # Полная причина раскрывается на месте и карточку не открывает; открытое раскрытие переживает обновление.
         await long.locator("summary").click()

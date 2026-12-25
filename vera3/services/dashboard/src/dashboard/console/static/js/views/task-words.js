@@ -5,7 +5,10 @@ const LIMIT = 200;
 /** Номера прогонов, версии, код, пути, таблицы: по ним вывода не сделать. */
 const TECHNICAL = [
   /\b(?=[0-9a-f]*\d)[0-9a-f]{7,40}\b/i, /https?:\/\//, /#\d{2,}/, /\d{6,}/, /[|{}<>=]/,
-  /\b(?:PR|CI|SHA|run|job)\s*[#№:]?\s*\d/i, /прогон\p{L}*\s*[#№:]?\s*\d/iu, /\b[a-z0-9]+(?:_[a-z0-9]+)+\b/, /[a-z][\w.-]*\/[\w.-]+/i,
+  /\b(?:PR|CI|SHA|run|job)\s*[#№:]?\s*\d/i, /прогон\p{L}*\s*[#№:]?\s*\d/iu, /\b[a-z0-9]+(?:_[a-z0-9]+)+\b/i, /[a-z][\w.-]*\/[\w.-]+/i,
+  // Путь от корня и Windows, имя файла, ключ командной строки, JSON без фигурных скобок.
+  /(?:^|[\s"'(:])[/~]\/?[a-z]/i, /[a-z]:\\|\\\w/i, /\b[a-z][\w-]*\.(?:py|js|ts|css|html|json|ya?ml|toml|md|sh|sql|log|txt|env|conf|db)\b/,
+  /(?:^|\s)--[a-z]/i, /"[\w-]+"\s*:|\[\s*["\d[\]]/,
 ];
 const technical = (text) => TECHNICAL.some((rule) => rule.test(text));
 
@@ -16,6 +19,12 @@ export const service = ({text, data}) => Boolean(data?.broker_run || data?.sessi
 function clean(text) {
   return (text ?? "").replace(/^\s*(?:#+|[-*•]|\d+[.)])\s+/gm, "").replace(/\*\*|__|`/g, "")
     .replace(/\s*\([^()]*\)/g, (part) => technical(part) ? "" : part).trim();
+}
+
+/** Одна строка простыми словами или null: технический текст целиком не показываем и не переписываем. */
+export function human(text) {
+  const words = clean(plain(text));
+  return /[\p{L}\p{N}]/u.test(words) && !technical(words) ? words : null;
 }
 
 const sentences = (text) => clean(text).split(/(?<=[.!?…])\s+|\n+/).map((part) => part.trim()).filter(Boolean);

@@ -40,6 +40,7 @@
 .kwait-row { margin:0; overflow-wrap:anywhere; line-height:1.35; }
 .kwait-name { color:var(--text-3); }
 .kwait-row[data-wait-what] .kwait-value { color:var(--ink); font-weight:var(--fw-semibold); }
+.kwait-row[data-wait-now] .kwait-value { color:var(--ink); }
 .kwait[data-wait=missing] { border-left-color:var(--warning); }
 .kwait[data-wait=missing] [data-wait-what] .kwait-value, .kwait-review { color:var(--warning); }
 .kwait[data-wait=owner] { border-left-color:var(--accent); }
