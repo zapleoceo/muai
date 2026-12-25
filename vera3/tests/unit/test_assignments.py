@@ -18,6 +18,13 @@ KEY = "0c5a4c5e-6d5e-4e0f-9a53-6f3f0c1f2a11"
 JOB = {"role": "translator", "task": "На русский: Hello"}
 
 
+@pytest.fixture(autouse=True)
+def own_rows(monkeypatch):
+    """Another file in this process may leave its unsaved rows and tasks of a closed loop."""
+    monkeypatch.setattr(assignments, "_live", {})
+    monkeypatch.setattr(assignments, "_tasks", set())
+
+
 @pytest.fixture
 def model(monkeypatch):
     """A model that answers only after `gate` opens."""
@@ -30,8 +37,7 @@ def model(monkeypatch):
     call = AsyncMock(side_effect=answer)
     monkeypatch.setattr(employee_tasks, "chat_async_via_broker", call)
     call.gate = gate
-    yield call
-    assignments._live.clear()
+    return call
 
 
 async def _settle():
