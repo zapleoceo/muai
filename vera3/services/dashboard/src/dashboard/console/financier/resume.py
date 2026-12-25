@@ -14,6 +14,7 @@ from vera_shared.db.engine import get_session
 from vera_shared.db.models_console import ConsoleStudioItemRow as Doc
 from vera_shared.llm.agent_registry import get_agent
 from vera_shared.llm.broker_errors import BrokerJobPending
+from vera_shared.llm.redact_boundary import redact_messages
 from vera_shared.timeutil import utc_naive_now
 
 from dashboard.console.financier.handoff import Handoff, unfinished
@@ -71,7 +72,7 @@ class Broker:
                                                        "capability": self.capability})
 
     async def __call__(self, messages: list[dict]) -> tuple[str, dict]:
-        options = {"agent": "finance", "messages": messages, "capability": self.capability,
+        options = {"agent": "finance", "messages": redact_messages(messages), "capability": self.capability,
                    "response_format": {"type": "json_object"}, "max_tokens": 800, "temperature": 0,
                    "workflow": self.workflow, "queue": "agent.office", "require_queue": True}
         if self.workflow == BACKLOG:
@@ -79,7 +80,7 @@ class Broker:
         if not self.subject:
             return await self.send(**options)
         version = (await get_agent("finance", runtime=True))["version"]
-        signature = fingerprint(self.subject, self.context, version, {**options, "messages": _stable(messages)})
+        signature = fingerprint(self.subject, self.context, version, {**options, "messages": _stable(options["messages"])})
         i = self.index
         if i and self.steps and self.steps[0]["version"] != version:
             await forget(self.subject)
