@@ -11,6 +11,9 @@ from datetime import datetime
 from pathlib import Path
 
 import pytest
+from sqlalchemy import select
+from vera_shared.db.engine import get_session
+from vera_shared.db.models import EventRow
 from vera_shared.ingest import START_STATUSES, clean_text, event_values, insert_events
 from vera_shared.text_chunks import MAX_CONTENT_CHARS, MAX_TRANSCRIPT_CHARS
 
@@ -96,17 +99,67 @@ class TestStartStatus:
             event_values(_spec(triage_status=status))
 
     @pytest.mark.asyncio
-    async def test_batch_drops_a_bad_status_instead_of_failing(self, sqlite_db):
+    async def test_batch_keeps_an_event_with_a_bad_status_as_pending(self, sqlite_db, caplog):
+        """Опечатка в статусе у ингестора не теряет событие: pending и ERROR в логе."""
         fresh = await insert_events([_spec(source_event_id="ok"),
                                      _spec(source_event_id="bad", triage_status="bogus")])
-        assert [row["source_event_id"] for row in fresh] == ["ok"]
+        assert [row["source_event_id"] for row in fresh] == ["ok", "bad"]
+        assert (await _stored("bad")).triage_status == "pending"
+        assert any(r.levelname == "ERROR" and "bogus" in r.getMessage()
+                   for r in caplog.records)
+
+
+async def _stored(source_event_id: str) -> EventRow:
+    async with get_session() as s:
+        return (await s.execute(
+            select(EventRow).where(EventRow.source_event_id == source_event_id)
+        )).scalar_one()
 
 
 class TestShape:
     def test_unknown_field_is_refused(self):
-        """`metadata` вместо `metadata_` молча ушёл бы мимо колонки."""
+        """Одиночный вход (шлюз, память, поручения) по-прежнему строгий."""
         with pytest.raises(ValueError):
-            event_values(_spec(metadata={"a": 1}))
+            event_values(_spec(metdata={"a": 1}))
+
+    def test_metadata_becomes_metadata_(self):
+        """`metadata` — имя колонки; раньше оно молча ушло бы мимо неё."""
+        row = event_values(_spec(metadata={"a": "1\x00"}))
+        assert row["metadata_"] == {"a": "1"} and "metadata" not in row
+
+    def test_both_metadata_names_are_refused_one_by_one(self):
+        with pytest.raises(ValueError):
+            event_values(_spec(metadata={"a": 1}, metadata_={"b": 2}))
+
+    @pytest.mark.asyncio
+    async def test_batch_writes_metadata_into_the_column(self, sqlite_db):
+        fresh = await insert_events([_spec(source_event_id="m", metadata={"chat": "x"})])
+        assert len(fresh) == 1
+        assert (await _stored("m")).metadata_ == {"chat": "x"}
+
+    @pytest.mark.asyncio
+    async def test_batch_drops_an_unknown_key_and_keeps_the_event(self, sqlite_db, caplog):
+        fresh = await insert_events([_spec(source_event_id="u", content_text="текст",
+                                           chat_title="лишнее")])
+        assert [row["source_event_id"] for row in fresh] == ["u"]
+        assert (await _stored("u")).content_text == "текст"
+        assert any(r.levelname == "ERROR" and "chat_title" in r.getMessage()
+                   for r in caplog.records)
+
+    @pytest.mark.asyncio
+    async def test_batch_with_both_metadata_names_keeps_metadata_(self, sqlite_db, caplog):
+        await insert_events([_spec(source_event_id="b", metadata={"old": 1},
+                                   metadata_={"new": 2})])
+        assert (await _stored("b")).metadata_ == {"new": 2}
+        assert any(r.levelname == "ERROR" for r in caplog.records)
+
+    @pytest.mark.asyncio
+    async def test_batch_still_drops_an_event_without_its_key(self, sqlite_db):
+        """Без ключа дедупа писать нечего — это единственная потеря."""
+        bad = _spec()
+        bad.pop("source_event_id")
+        fresh = await insert_events([_spec(source_event_id="k"), bad])
+        assert [row["source_event_id"] for row in fresh] == ["k"]
 
     @pytest.mark.parametrize("missing", ["source", "source_event_id", "occurred_at"])
     def test_required_fields(self, missing):
