@@ -4,7 +4,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from vera_shared.office import common_pool, pm_engine, pm_models
+from vera_shared.office import pm_engine, pm_models
 from vera_shared.redact_view import redact_view
 
 from dashboard.console import office_pm, pm_role
@@ -14,7 +14,6 @@ from dashboard.console.studio_team import state as st
 
 SOURCE = "office"
 BRIEF = "brief"
-RETRY = 15
 FAILURES = 6  # repeats in a row, about a quarter of an hour with the pauses of the engine
 GONE = "ТЗ уже выдано или передано прежней очереди"
 FAILED = "PM не смог подготовить ТЗ"
@@ -102,13 +101,15 @@ async def _quota_to_pool(row: Row, event: Row) -> bool:
 
 
 async def _unprepared(row: Row, why: str) -> Row | None:
-    """The card without a brief: the owner's own words. None: it must not go to the common pool, because the text
-    came from outsiders or names a device, the engine takes nothing new or PM is barred in the project.
+    """The card without a brief: the owner's own words. None: it must not be opened, because the text came from
+    outsiders, the engine takes nothing new or PM is barred in the project.
+
+    A device in the text is no reason to keep the card out of Room. The delivery keeps such a card from the common
+    pool (`common_pool.card_closed`) and binds it to a machine only on the owner's explicit request.
 
     Do not invent implementation details or discard any part of the goal. Without the PM's assessment, select
     the conservative tier and QA."""
-    if (not row.get("trusted") or not pm_engine.takes_new()
-            or common_pool.device_closed(row["project"], row["title"], row["goal"])):
+    if not row.get("trusted") or not pm_engine.takes_new():
         return None
     policy, basis = await _basis(row["project"])
     if not policy.allowed:
@@ -173,10 +174,9 @@ async def _basis(project: str) -> tuple[Any, Row]:
     return policy, {"policy": policy.receipt, **await office_pm._version()} if policy.allowed else {}
 
 
-async def _issue(event: Row, row: Row, ready: Row) -> roles.Done | roles.Wait:
-    async with st._use() as db:
-        if not await office_pm.executor(db, row):
-            return _wait(event, office_pm.waiting_reason(row), ready, RETRY)
+async def _issue(event: Row, row: Row, ready: Row) -> roles.Done:
+    """A ready brief becomes a card at once. Without a free executor it waits in the queue of Room, not here:
+    `office_pm.issue` opens it with the reason and the delivery ticket of the card picks the executor."""
 
     async def effect() -> None:
         async with st._use() as db:

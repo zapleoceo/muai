@@ -688,7 +688,7 @@ async def test_on_off_on_gives_the_brief_one_holder_at_a_time(broker, monkeypatc
     assert (await brief_doc())["state"] == "ready"
 
 
-async def test_drain_takes_nothing_new_and_returns_a_brief_without_an_executor(broker, monkeypatch):
+async def test_drain_takes_nothing_new_and_a_brief_without_an_executor_is_a_card(broker, monkeypatch):
     monkeypatch.setenv("PM_ENGINE", "drain")
     qid = await ask()
     await order()
@@ -696,21 +696,52 @@ async def test_drain_takes_nothing_new_and_returns_a_brief_without_an_executor(b
     assert await store.rows() == [] and await office_pm._claim() is None and await to_owner_when_confirmed(qid)
     monkeypatch.setenv("PM_ENGINE", "on")
     broker.replies = [BRIEF]
-    real = office_pm.executor
     monkeypatch.setattr(office_pm, "executor", AsyncMock(return_value=None))
+    assert (await drive())["state"] == "done"  # no wait for an executor before the card
+    doc = await brief_doc()
+    assert doc["state"] == "ready" and doc["stage"] == office_pm.CHOOSING and doc["qa_required"]
+    assert doc["policy"] == {"version": 1} and doc["prompt_version"]
+    async with get_session() as db:
+        task = await db.get(RoomTaskRow, ("main", "c"))
+        assert task.status == "open" and task.auto_pickup and task.lease_holder is None
+        assert task.responsible == SERVER_DISPATCHER and task.waiting_until is None
+        assert office_pm.CHOOSING in (await st.require(repo.RECEIPT, "c"))["reason"]
+    for _ in range(3):  # a repeat or a restart of the engine opens no second card and calls no model
+        await worker.tick(schedule=False)
+    monkeypatch.setenv("PM_ENGINE", "off")
+    assert not await office_pm.tick()
+    async with get_session() as db:
+        assert await db.scalar(select(func.count()).select_from(RoomTaskRow).where(RoomTaskRow.task_id == "c")) == 1
+    assert len(broker.bodies) == 1
+
+
+async def test_a_repeated_issue_of_one_brief_opens_one_card(broker, monkeypatch):
+    """A restart may run the effect again: the brief id is the card id, the second call only confirms it."""
+    broker.replies = [BRIEF]
+    monkeypatch.setattr(office_pm, "executor", AsyncMock(return_value=None))
+    await order()
+    assert (await drive())["state"] == "done"
+    doc = await brief_doc()
+    async with st.atomic(), st._use() as db:
+        await office_pm.issue(db, {**doc, "state": "running"})
+    async with get_session() as db:
+        assert await db.scalar(select(func.count()).select_from(RoomTaskRow).where(RoomTaskRow.task_id == "c")) == 1
+        shown = (await db.scalars(select(RoomTaskEventRow).where(
+            RoomTaskEventRow.task_id == "c", RoomTaskEventRow.kind == "metadata_updated",
+            RoomTaskEventRow.text.startswith(office_pm.CHOOSING)))).all()
+    assert len(shown) == 1 and (await brief_doc())["reason"] == office_pm.EXISTS
+
+
+async def test_a_project_barred_for_the_pm_gets_no_card(broker, monkeypatch):
+    monkeypatch.setattr(office_pm, "_policy", AsyncMock(return_value=SimpleNamespace(
+        allowed=False, prompt="", project_rules="", receipt={})))
+    monkeypatch.setattr(office_pm, "executor", AsyncMock(return_value=None))
+    await order()
     for _ in range(3):
         await worker.tick(schedule=False)
-    event, = await store.rows()
-    assert event["state"] == "running" and event["due"]  # waits for an executor
-    monkeypatch.setenv("PM_ENGINE", "drain")
-    assert (await drive())["state"] == "done"
-    assert (await brief_doc())["brief"] and not (await brief_doc())["engine"]
-    monkeypatch.setattr(office_pm, "executor", real)
-    monkeypatch.setattr(office_pm, "_version", AsyncMock(return_value={
-        k: (await brief_doc())[k] for k in ("prompt_version", "prompt_hash")}))
-    monkeypatch.setenv("PM_ENGINE", "off")
-    assert await office_pm.tick()
-    assert (await brief_doc())["state"] == "ready" and len(broker.bodies) == 1  # no second model turn
+    assert broker.bodies == [] and (await brief_doc())["state"] in office_pm.ACTIVE
+    async with get_session() as db:
+        assert await db.get(RoomTaskRow, ("main", "c")) is None
 
 
 async def test_a_late_reply_of_the_model_changes_nothing_after_the_handover(broker, monkeypatch):
