@@ -13,7 +13,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from vera_shared import crypto
 from vera_shared.timeutil import utc_naive_now
 
-from dashboard.console import secrets_repo
+from dashboard.console import connector_guard, secrets_repo
 
 _SECRET = "zalo_oa"
 _INFO = "https://openapi.zalo.me/v2.0/oa/getoa"
@@ -91,7 +91,8 @@ async def zalo_summary() -> dict:
     """Обновление списка не вызывает Zalo и не меняет доступ."""
     try:
         return (await _access()).public()
-    except SQLAlchemyError:
+    except SQLAlchemyError as exc:
+        connector_guard.report("zalo", exc)
         return {"key": "zalo", "title": "Zalo", "state": "unknown", "personal": "unsupported"}
 
 

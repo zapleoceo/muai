@@ -9,7 +9,13 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 from pydantic import BaseModel, Field
 from sqlalchemy.exc import SQLAlchemyError
 
-from dashboard.auth import COOKIE_NAME, is_owner_session
+from dashboard import closed_sessions
+from dashboard.auth import (
+    COOKIE_NAME,
+    LOGOUT_ALL_FAILED,
+    is_owner_session,
+    session_claims,
+)
 from dashboard.console import direct_login, session, sso_repo
 from dashboard.console.pages import SECURITY_HEADERS, callback_page
 from dashboard.csrf import same_origin_or_403
@@ -27,12 +33,13 @@ async def console_sso(state: str,
     if direct_login.login_hosts():
         # вход пульта переехал на свой домен: старый адрес только отправляет туда
         return RedirectResponse(f"{session.console_base_url()}/login", status_code=303)
-    if not is_owner_session(owner_cookie):
+    owner = session_claims(owner_cookie)
+    if owner is None or not is_owner_session(owner_cookie):
         resp = RedirectResponse("/login", status_code=303)
         resp.set_cookie(session.SSO_STATE_COOKIE, state, max_age=session.NONCE_TTL_S,
                         httponly=True, secure=True, samesite="lax", path="/")
         return resp
-    code = session.issue_code(state)
+    code = session.issue_code(state, *owner)
     resp = RedirectResponse(f"{session.console_base_url()}/auth/callback#code={code}",
                             status_code=303)
     resp.delete_cookie(session.SSO_STATE_COOKIE, path="/")
@@ -67,17 +74,21 @@ async def console_callback(
         nonce: str | None = Cookie(default=None, alias=session.NONCE_COOKIE)) -> Response:
     if (denied := same_origin_or_403(request)) is not None:
         return denied
-    if not nonce or not session.code_matches(body.code, nonce):
+    login = session.code_login(body.code, nonce) if nonce else None
+    if login is None:
         return JSONResponse({"error": "code rejected"}, status_code=403)
     try:
         first = await sso_repo.redeem(body.code)
-    except SQLAlchemyError:
+        login_at = await closed_sessions.admit(*login) if first else None
+    except (SQLAlchemyError, OSError, session.SessionCheckUnavailable):
         log.exception("console sso redemption failed")
         return JSONResponse({"error": "login unavailable"}, status_code=503)
     if not first:
         return JSONResponse({"error": "code already used"}, status_code=403)
+    if login_at is None:
+        return JSONResponse({"error": "code rejected"}, status_code=403)
     resp = JSONResponse({"ok": True})
-    session.set_session(resp)
+    session.set_session(resp, login_at)
     resp.delete_cookie(session.NONCE_COOKIE, path="/")
     return resp
 
@@ -92,5 +103,22 @@ async def console_logout(request: Request) -> Response:
         resp = JSONResponse({"ok": True})
     except session.SessionCheckUnavailable:
         resp = JSONResponse({"detail": "выход не записан: проверка входа недоступна"}, status_code=503)
+    resp.delete_cookie(session.CONSOLE_COOKIE, path="/")
+    return resp
+
+
+@router.post("/console/logout-all", response_model=None)
+async def console_logout_all(request: Request) -> Response:
+    """Закрыть все входы: Пульт и дашборд, на всех устройствах. Без записи в базу входы остаются."""
+    if (denied := same_origin_or_403(request)) is not None:
+        return denied
+    try:
+        claims = await session.active_session(request.cookies.get(session.CONSOLE_COOKIE))
+        if claims is None:
+            return JSONResponse({"detail": "unauthorized"}, status_code=401)
+        await closed_sessions.close_all(claims[0])
+    except session.SessionCheckUnavailable:
+        return JSONResponse({"detail": LOGOUT_ALL_FAILED}, status_code=503)
+    resp = JSONResponse({"ok": True})
     resp.delete_cookie(session.CONSOLE_COOKIE, path="/")
     return resp
