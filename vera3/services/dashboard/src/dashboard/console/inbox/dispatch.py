@@ -12,7 +12,7 @@ from vera_shared.inbox.clarification import KIND as CLARIFICATION
 from vera_shared.inbox.clarification import is_answered
 from vera_shared.inbox.policy import confidence_threshold
 from vera_shared.llm.client import chat_async
-from vera_shared.llm.prompt_json import prompt_json
+from vera_shared.llm.redact_boundary import masked_json
 from vera_shared.llm.templates_dashboard import TEMPLATES
 from vera_shared.office import fitness
 from vera_shared.office.acl import OfficePrincipal
@@ -148,7 +148,7 @@ async def _decide_project(rows: list[Row], prompt: str, job: int | str | None,
     prompt = "\n".join((prompt, rows[0]["_policy"].prompt, runtime))
     raw, _ = await chat_async(
         agent="legacy-dispatcher", messages=[{"role": "system", "content": prompt},
-                                              {"role": "user", "content": prompt_json(payload)}],
+                                              {"role": "user", "content": masked_json(payload)}],
         capability="chat:fast", workflow="inbox-dispatch", event_id=rows[0]["id"],
         interactive=routing is not None,
         free_only=routing is not None or live_dispatcher.configured_live(),

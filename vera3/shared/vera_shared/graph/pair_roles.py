@@ -40,6 +40,7 @@ from vera_shared.graph.pair_roles_types import Evidence, PairInference
 from vera_shared.graph.pair_stats import PairStats, ordered, stats_within
 from vera_shared.links.context import owner_entity_id
 from vera_shared.llm.client import LLMCallFailed, chat_async
+from vera_shared.llm.redact_boundary import MaskedText
 from vera_shared.timeutil import utc_naive_now
 
 log = logging.getLogger(__name__)
@@ -89,7 +90,7 @@ async def infer_pair(a: int, b: int, *, force: bool = False, dry_run: bool = Fal
             await touch_run(low, high, marker)
         return PairInference(low, high, digest=evidence.digest, skipped="пакет улик не изменился")
     template_vars = pair_template_vars(evidence)
-    prompt = PROMPT.format(**template_vars)
+    prompt = MaskedText(PROMPT.format(**template_vars))
     try:
         raw, meta = await chat_async(
             agent="pair-roles", template_vars=template_vars,
