@@ -19,31 +19,31 @@ from vera_listener.counterpart import (
 class TestSlack:
     def test_real_title_from_the_log(self):
         assert counterpart_name(
-            "slack.exe", "Viktor Gavrylenko - Sintegrum Team - Slack"
-        ) == "Viktor Gavrylenko"
+            "slack.exe", "Viktor Gordylenko - Sintegrum Team - Slack"
+        ) == "Viktor Gordylenko"
 
     def test_dm_marker_is_stripped(self):
         assert counterpart_name(
-            "slack.exe", "Viktor Gavrylenko (DM) - Sintegrum Team - Slack"
-        ) == "Viktor Gavrylenko"
+            "slack.exe", "Viktor Gordylenko (DM) - Sintegrum Team - Slack"
+        ) == "Viktor Gordylenko"
 
     def test_unread_counter_is_stripped(self):
         assert counterpart_name(
             "slack.exe",
-            "Viktor Gavrylenko (DM) - Sintegrum Team - 1 new item - Slack"
-        ) == "Viktor Gavrylenko"
+            "Viktor Gordylenko (DM) - Sintegrum Team - 1 new item - Slack"
+        ) == "Viktor Gordylenko"
 
     def test_cyrillic_name(self):
         assert counterpart_name(
-            "slack.exe", "Вадим Кудрявцев - Sintegrum Team - Slack"
-        ) == "Вадим Кудрявцев"
+            "slack.exe", "Вадим Румянцев - Sintegrum Team - Slack"
+        ) == "Вадим Румянцев"
 
     def test_ukrainian_capital_letter(self):
         # Реальный заголовок 22.09.2026: «І» не входила в А-ЯЁ, и личный
         # звонок остался без единого имени.
         assert counterpart_name(
-            "slack.exe", "Клига Ігор - Sintegrum Team - Slack"
-        ) == "Клига Ігор"
+            "slack.exe", "Квіта Ігор - Sintegrum Team - Slack"
+        ) == "Квіта Ігор"
 
     def test_channel_is_not_a_person(self):
         """Канал — не человек: записать его голосом одного из участников
@@ -56,13 +56,13 @@ class TestSlack:
 
 class TestTelegram:
     def test_plain_chat_name(self):
-        assert counterpart_name("telegram.exe", "Оля Кричко") == "Оля Кричко"
+        assert counterpart_name("telegram.exe", "Оля Чижко") == "Оля Чижко"
 
     def test_unread_counter_is_stripped(self):
-        assert counterpart_name("telegram.exe", "Оля Кричко (3)") == "Оля Кричко"
+        assert counterpart_name("telegram.exe", "Оля Чижко (3)") == "Оля Чижко"
 
     def test_group_name_is_indistinguishable_and_that_is_admitted(self):
-        """Регулярка тут бессильна: «Кайфушники Нячанга» и «Оля Кричко»
+        """Регулярка тут бессильна: «Кайфушники Нячанга» и «Оля Чижко»
         выглядят одинаково. Имя для разметки берём, но права запомнить голос
         не даём — вся защита в `is_direct`, а не в форме строки."""
         found = counterpart("telegram.exe", "Кайфушники Нячанга")
@@ -90,18 +90,18 @@ class TestAppAndTitleMustAgree:
         Slack. Взять имя из чужого заголовка значило бы назвать собеседника
         человеком из соседнего окна."""
         assert counterpart_name(
-            "telegram.exe", "Viktor Gavrylenko (DM) - Sintegrum Team - Slack") is None
+            "telegram.exe", "Viktor Gordylenko (DM) - Sintegrum Team - Slack") is None
 
     def test_slack_app_with_foreign_title_is_refused(self):
         assert counterpart_name("slack.exe", "Meet - Google Chrome") is None
 
     def test_unknown_app_gives_nothing(self):
-        assert counterpart_name("zoom.exe", "Viktor Gavrylenko") is None
+        assert counterpart_name("zoom.exe", "Viktor Gordylenko") is None
 
 
 class TestMissingInput:
     def test_no_app(self):
-        assert counterpart_name(None, "Viktor Gavrylenko - Sintegrum Team - Slack") is None
+        assert counterpart_name(None, "Viktor Gordylenko - Sintegrum Team - Slack") is None
 
     def test_no_title(self):
         assert counterpart_name("slack.exe", None) is None
@@ -112,7 +112,7 @@ class TestMissingInput:
 
 class TestLooksLikePerson:
     def test_two_capitalised_words(self):
-        assert looks_like_person("Viktor Gavrylenko")
+        assert looks_like_person("Viktor Gordylenko")
 
     def test_three_words_allowed(self):
         assert looks_like_person("Анна Мария Петрова")
@@ -122,7 +122,7 @@ class TestLooksLikePerson:
         assert looks_like_person("Ґалина Їжакова")
 
     def test_ukrainian_lowercase_inside_a_word(self):
-        assert looks_like_person("Віталій Ємець")
+        assert looks_like_person("Віталій Єжинець")
         assert looks_like_person("Ґжегож Їґєїі")
 
     def test_single_ukrainian_word_is_not_enough(self):
@@ -136,7 +136,7 @@ class TestLooksLikePerson:
         assert not looks_like_person("general")
 
     def test_lowercase_is_rejected(self):
-        assert not looks_like_person("viktor gavrylenko")
+        assert not looks_like_person("viktor gordylenko")
 
     def test_channel_hash_is_rejected(self):
         assert not looks_like_person("#general")
@@ -150,11 +150,11 @@ class TestDirectMessageConfidence:
 
     def test_slack_person_is_a_confirmed_direct_message(self):
         """У Slack канал отличим по форме, значит имя человека = личка."""
-        found = counterpart("slack.exe", "Viktor Gavrylenko - Sintegrum Team - Slack")
+        found = counterpart("slack.exe", "Viktor Gordylenko - Sintegrum Team - Slack")
         assert found is not None and found.is_direct is True
 
     def test_telegram_is_never_confirmed(self):
-        found = counterpart("telegram.exe", "Оля Кричко")
+        found = counterpart("telegram.exe", "Оля Чижко")
         assert found is not None and found.is_direct is False
 
     def test_meet_gives_nothing_at_all(self):
@@ -170,8 +170,8 @@ class TestUnreadMarker:
 
     def test_star_prefix_still_gives_the_person(self):
         found = counterpart(
-            "slack.exe", "* Volodymyr Klym (DM) - Sintegrum Team - 2 new items - Slack")
-        assert found == Counterpart(name="Volodymyr Klym", is_direct=True)
+            "slack.exe", "* Volodymyr Hlib (DM) - Sintegrum Team - 2 new items - Slack")
+        assert found == Counterpart(name="Volodymyr Hlib", is_direct=True)
 
     def test_star_does_not_turn_a_channel_into_a_person(self):
         assert counterpart(

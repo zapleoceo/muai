@@ -117,9 +117,9 @@ class TestPersonTwin:
 
     @pytest.mark.asyncio
     async def test_telegram_and_work_person_become_a_suggestion_not_a_merge(self):
-        tg = await _person("Виктор Гавриленко", [("telegram", "user:11")], {"tg_id": 11})
-        work = await _person("Viktor Gavrylenko", [("gmail", "vg@itstep.org")])
-        assert await twin_suggest.suggest_person_twin(work, "Viktor Gavrylenko") == tg
+        tg = await _person("Виктор Гордиленко", [("telegram", "user:11")], {"tg_id": 11})
+        work = await _person("Viktor Gordylenko", [("gmail", "vg@itstep.org")])
+        assert await twin_suggest.suggest_person_twin(work, "Viktor Gordylenko") == tg
         [row] = await _suggestions()
         assert (row.entity_a, row.entity_b) == (min(tg, work), max(tg, work))
         assert row.status == "pending"
@@ -128,10 +128,10 @@ class TestPersonTwin:
 
     @pytest.mark.asyncio
     async def test_namesakes_are_not_suggested(self):
-        await _person("Katerina Kravchenko", [("telegram", "user:1")])
-        await _person("Катерина Кравченко", [("telegram", "user:2")])
-        work = await _person("Kateryna Kravchenko", [("gmail", "kk@itstep.org")])
-        assert await twin_suggest.suggest_person_twin(work, "Kateryna Kravchenko") is None
+        await _person("Katerina Tkachenko", [("telegram", "user:1")])
+        await _person("Катерина Ткаченко", [("telegram", "user:2")])
+        work = await _person("Kateryna Tkachenko", [("gmail", "kt@itstep.org")])
+        assert await twin_suggest.suggest_person_twin(work, "Kateryna Tkachenko") is None
         assert await _suggestions() == []
 
     @pytest.mark.asyncio

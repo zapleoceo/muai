@@ -401,7 +401,7 @@ free tier keeps 7-day point-in-time recovery in the Aura console.
 
 | Symptom | Likely cause | Fix |
 |---|---|---|
-| `Episode add failed: No gemini tokens` | All Gemini keys in cooldown (free tier RPM exhausted) | Wait 60s, or check that `gemini/demoniwwwe` paid key billing is active. Verify `tokens.cooldown_until` in DB. |
+| `Episode add failed: No gemini tokens` | All Gemini keys in cooldown (free tier RPM exhausted) | Wait 60s, or check that `gemini/main` paid key billing is active. Verify `tokens.cooldown_until` in DB. |
 | `Episode add failed: ... reduced rate limits of 3 RPM and 10K TPM` (Voyage) | Voyage account has no payment method | Visit dashboard.voyageai.com → Settings → Payment → add card. 200M free tokens stay; payment method unlocks Tier 1. |
 | Gmail poller `invalid_grant` for all accounts | Google revoked refresh tokens (idle > 7 days while app is in "Testing") | Re-authorize via `/api/gmail/oauth/start` per account. Long-term fix: publish OAuth app to "Production" in Google Cloud Console. |
 | Disk fills up | Old Docker images, build cache | `vera-deploy` auto-prunes. Manual: `docker image prune -af && docker builder prune --keep-storage=1gb -f`. |
@@ -442,7 +442,7 @@ a message on Dima's behalf.
 {
   "speaker": "dima",
   "listener_entity_id": 4711,        // resolved Person/Chat in entities
-  "listener_label": "Маша",
+  "listener_label": "Катя",
   "based_on_n_messages": 234,
   "formality": "ty",                 // 'vy' | 'ty' | 'mixed'
   "avg_length_chars": 86,
@@ -503,7 +503,7 @@ Write the message. Plain text. {length_hint or 'aim for avg_length_chars ±30%'}
 - Style is never `'auto-send'`. Drafts always require explicit owner ✅
   before the corresponding send tool fires (Telegram, Gmail, IG).
 - Style is **observed, not configured.** Dima can override a profile
-  field in chat ("с Машей я теперь на вы"); the editor agent writes a
+  field in chat ("с Катей я теперь на вы"); the editor agent writes a
   Correction edge and the next nightly rebuild respects it.
 - Style profiles are derivable. They are NOT a source of truth — they
   are a cache over `events.direction='sent'`. Drop the row, the next

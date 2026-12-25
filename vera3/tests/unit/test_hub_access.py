@@ -4,13 +4,12 @@ from __future__ import annotations
 import pytest
 from console_kit import client, console_app
 from dashboard.console.vera.hub_access_rules import (
-    access_level,
     access_via,
     change_access,
     grant_all,
 )
 from vera_shared.db.models_hub import HubAgentRow, HubCategoryRow, HubUpstreamRow
-from vera_shared.hub.names import allowed, tool_allowed
+from vera_shared.hub.names import access_level, allowed, tool_allowed
 
 pytestmark = pytest.mark.asyncio
 PATH = "/console/api/vera/hub/access"

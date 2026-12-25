@@ -2,7 +2,7 @@
 """Вопросы владельца общими инструментами: сколько отвечается (только чтение, ничего не пишет).
 
     docker compose run --rm --no-deps -v /var/www/vera3/scripts:/scripts brain-triage \
-        python /scripts/eval_owner_questions.py --lisa 123 --director 456 --oleg 789 --topic "CRM"
+        python /scripts/eval_owner_questions.py --sonya 123 --director 456 --oleg 789 --topic "CRM"
 
 Двенадцать вопросов разной формы — `vera_shared/links/eval_questions.py`; каждый исполняется
 цепочкой тех же функций, что стоят за MCP-инструментами (`search` оффлайн = фильтры + слова запроса
@@ -28,7 +28,7 @@ from vera_shared.links.eval_questions import (
     run_case,
 )
 
-ROLES = ("lisa", "director", "oleg")
+ROLES = ("sonya", "director", "oleg")
 
 
 async def _names(ids: list[int]) -> dict[int, str]:

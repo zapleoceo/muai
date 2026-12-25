@@ -34,8 +34,8 @@ def test_single_token_name(name, single):
 
 @pytest.mark.parametrize(("fact", "names", "expected"), [
     ("Позвони Андрею завтра", ["Andrey Petrov"], True),
-    ("Настя написала мне", ["Настя Ким"], True),
-    ("Viktor Gavrylenko wrote", ["Виктор Гавриленко"], True),
+    ("Настя написала мне", ["Настя Лим"], True),
+    ("Viktor Gordylenko wrote", ["Виктор Гордиленко"], True),
     ("совсем другой текст", ["Андрей Петров"], False),
     ("Ли пришёл", ["Ли"], True),
     ("the group is here", ["Group Inc"], False),

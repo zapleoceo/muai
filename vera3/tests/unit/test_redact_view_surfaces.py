@@ -195,7 +195,7 @@ async def _run_answer(monkeypatch, *, reply: str, agent: bool = False):
     prompts: list[str] = []
 
     async def fake_chat(*, messages, **_kw):
-        prompts.append(messages[0]["content"])
+        prompts.append("\n".join(m["content"] for m in messages))
         return reply, {"provider": "t", "cost_usd": 0.0}
 
     trace = SimpleNamespace(answer=reply, provider_last="t", cost_usd=0.0, final_step=1,
