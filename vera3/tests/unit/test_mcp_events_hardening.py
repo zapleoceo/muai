@@ -194,20 +194,32 @@ async def test_slow_endpoint_does_not_stall_others(receiver, monkeypatch):
             await open_task(f"T{n}")
     done: list[int] = []
     running = peak = 0
+    full = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    real_time, skipped = loop.time, 0.0
+    monkeypatch.setattr(loop, "time", lambda: real_time() + skipped)
 
     async def fake_attempt(row_id: int, _now) -> None:
-        nonlocal running, peak
+        nonlocal running, peak, skipped
         running += 1
         peak = max(peak, running)
         try:
-            await asyncio.sleep(10 if row_id == 1 else 0.01)
+            if running == events_deliver.MAX_CONCURRENCY and not full.is_set():
+                await asyncio.sleep(0.1)   # место лишнему, если бы предела не было
+                full.set()
+            if row_id == 1:
+                await asyncio.Event().wait()   # не ответит никогда
+            await full.wait()
             done.append(row_id)
+            if len(done) == 7:   # срок медленного выходит, только когда остальные закончили при нём
+                skipped = events_deliver.SUBSCRIBER_DEADLINE_S
         finally:
             running -= 1
 
     monkeypatch.setattr(events_deliver, "_attempt", fake_attempt)
-    monkeypatch.setattr(events_deliver, "SUBSCRIBER_DEADLINE_S", 0.3)
-    assert await deliver_due() == 8
+    # Предел лишь для поломки: если медленный держит остальных, часы не двинутся. Он больше их сдвига.
+    async with asyncio.timeout(events_deliver.SUBSCRIBER_DEADLINE_S + 15):
+        assert await deliver_due() == 8
     assert 1 not in done and len(done) == 7
     assert peak == events_deliver.MAX_CONCURRENCY
     async with get_session() as s:

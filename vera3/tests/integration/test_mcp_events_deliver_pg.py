@@ -96,7 +96,8 @@ async def test_two_copies_never_send_one_event_twice(outbox):
 async def test_one_copy_keeps_the_order_of_a_subscriber(outbox):
     assert await deliver_due() == len(PRINCIPALS) * PER_SUB
     for p in PRINCIPALS:
-        assert [e for e in outbox if e.startswith(f"{p}-")] == [f"{p}-{n}" for n in range(PER_SUB)]
+        # Точный подписчик: начало «claude-» есть и у «claude-duet-0».
+        assert [e for e in outbox if e.rpartition("-")[0] == p] == [f"{p}-{n}" for n in range(PER_SUB)]
 
 
 async def test_row_locked_by_another_copy_is_skipped(outbox):
