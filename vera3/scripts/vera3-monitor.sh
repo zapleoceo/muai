@@ -1,7 +1,8 @@
 #!/bin/bash
 # vera3-monitor: каждые 5 минут проверяет состояние стека и шлёт алерт в
-#                Telegram при поломке. Throttle: один alert per key per 30 min.
-#                Расхождение миграций — техническое: идёт в Офис (post_office).
+#                тревожит при поломке. Техническое получает координатор Офиса,
+#                владелец — только то, что без него не решить (таблица route_of
+#                в vera3-monitor-notify.sh).
 #
 # Установка — крон зовёт ЭТОТ файл прямо из развёрнутого дерева:
 #   crontab -e → */5 * * * * bash /var/www/vera3/scripts/vera3-monitor.sh >> /var/log/vera3-monitor.log 2>&1
@@ -18,6 +19,9 @@
 #
 # Конфиг — берётся из /var/www/vera3/infra/.env (TELEGRAM_BOT_TOKEN, OWNER_TELEGRAM_ID).
 set -u
+
+# Целое без ведущих нулей: только такое безопасно для (( )) и [ -lt ].
+is_int() { [[ "$1" =~ ^(0|[1-9][0-9]*)$ ]]; }
 
 ENV_FILE="${ENV_FILE:-/var/www/vera3/infra/.env}"
 STATE_DIR="${STATE_DIR:-/var/lib/vera3-monitor}"
@@ -75,6 +79,11 @@ check_containers() (
     # подоболочку, и счётчик problems терялся бы вместе с ней.
     while read -r svc want; do
         [ -z "$svc" ] && continue
+        if ! is_int "$want"; then
+            echo "$svc: число реплик в compose не читается («$want»)"
+            problems=$(( problems + 1 ))
+            continue
+        fi
         running=$(docker compose ps --status running -q "$svc" 2>/dev/null | grep -c .)
         if [ "$running" -lt "$want" ]; then
             echo "$svc: живых контейнеров $running из $want"
@@ -148,7 +157,14 @@ setting() {
     local key="$1"; local def="$2"; local v
     v=$(docker exec vera3-postgres psql -U vera -d vera -tAc \
         "SELECT value FROM app_control WHERE key='${key}'" 2>/dev/null | tr -d '[:space:]')
-    if [ -z "$v" ]; then echo "$def"; else echo "$v"; fi
+    if [ -z "$v" ]; then
+        echo "$def"
+    elif is_int "$def" && ! is_int "$v"; then
+        logger -t "$LOG_TAG" "setting $key is not a number, using $def"
+        echo "$def"
+    else
+        echo "$v"
+    fi
 }
 
 # Глобальная частота повтора алертов — из настройки (дефолт 30 мин).
@@ -169,118 +185,8 @@ FAIL_STREAK=$(setting monitor_fail_streak 2)
 # уже значат.
 OK_STREAK=$(setting monitor_ok_streak 3)
 
-# ─── streak-счётчики подряд идущих провалов ─────────────────────────────────
-bump_streak() {   # key → печатает новое значение
-    local f="$STATE_DIR/${1}.streak" n=0
-    [ -f "$f" ] && n=$(cat "$f" 2>/dev/null || echo 0)
-    n=$(( n + 1 ))
-    echo "$n" > "$f"
-    echo "$n"
-}
-clear_streak() { rm -f "$STATE_DIR/${1}.streak"; }
-bump_ok()      { local f="$STATE_DIR/${1}.ok" n=0
-                 [ -f "$f" ] && n=$(cat "$f" 2>/dev/null || echo 0)
-                 n=$(( n + 1 )); echo "$n" > "$f"; echo "$n"; }
-clear_ok()     { rm -f "$STATE_DIR/${1}.ok"; }
-
-post_telegram() {
-    local title="$1" msg="$2" text
-    printf -v text '%s\n%s' "$title" "$msg"
-    curl -s -m 10 "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" \
-         -d "chat_id=${OWNER_TELEGRAM_ID}" \
-         -d "parse_mode=HTML" \
-         --data-urlencode "text=$text" \
-         -o /dev/null || true
-}
-
-# ─── post_office(key, событие, текст) ───────────────────────────────────────
-# Чисто техническое расхождение разбирает координатор, а не владелец: сообщение
-# уходит в комнату Офиса для dot (vera_shared.office.monitor_notice). Повтор с тем
-# же ключом, событием и часом второго сообщения не создаёт. Не 0 — не доставлено:
-# состояние не меняем, следующий запуск монитора повторит.
-post_office() {
-    docker exec vera3-bot-telegram python -m vera_shared.office.monitor_notice \
-        "monitor:$1:$2:$(date -u +%Y%m%d%H)" "$3" >/dev/null 2>&1 && return 0
-    logger -t "$LOG_TAG" "OFFICE not delivered ($1), will retry: $3"
-    return 1
-}
-
-# ─── alert(key, message, [throttle_min], [min_streak]) ──────────────────────
-# Молчит пока провалов подряд меньше min_streak, и пока с прошлого алерта по
-# этому key не прошло throttle минут.
-alert() {
-    local key="$1"
-    local msg="$2"
-    local throttle="${3:-$THROTTLE_MIN}"   # опц. кастомный throttle в минутах
-    local min_streak="${4:-$FAIL_STREAK}"
-    local state_file="$STATE_DIR/$key"
-    local now streak
-    streak=$(bump_streak "$key")
-    clear_ok "$key"           # авария продолжается — серия успехов прервана
-    if [ "$streak" -lt "$min_streak" ]; then
-        logger -t "$LOG_TAG" "ALERT held ($key, streak $streak/$min_streak): $msg"
-        return
-    fi
-    now=$(date +%s)
-    if [ -f "$state_file" ]; then
-        local last
-        last=$(cat "$state_file")
-        local diff=$(( (now - last) / 60 ))
-        if [ "$diff" -lt "$throttle" ]; then
-            logger -t "$LOG_TAG" "ALERT throttled ($key, $diff min ago): $msg"
-            return
-        fi
-    fi
-    # Brief return to normal must not reset the non-critical reminder clock.
-    if [[ "$key" == disk_warn || "$key" == migrations_drift ]]; then
-        if [[ "$throttle" -gt 0 && ! -f "$state_file" && -f "$state_file.last" ]]; then
-            local sent_at
-            read -r sent_at < "$state_file.last"
-            if [[ "$sent_at" =~ ^[0-9]+$ ]] && (( now - sent_at < 3600 )); then return; fi
-        fi
-        if [ "$key" = migrations_drift ]; then
-            post_office "$key" "$(head -c 16 "$state_file.signature")" "$msg" || return
-        fi
-        echo "$now" > "$state_file.last"
-    fi
-    echo "$now" > "$state_file"
-    if [ "$key" = migrations_drift ]; then
-        # A -> B -> A during one deploy must not send a third notice.
-        printf '%s %s\n' "$now" "$(cat "$state_file.signature")" >> "$state_file.history"
-        awk -v cut="$((now - 43200))" '$1 > cut' "$state_file.history" > "$state_file.history.tmp" &&
-            mv "$state_file.history.tmp" "$state_file.history"
-    fi
-    logger -t "$LOG_TAG" "ALERT $key: $msg"
-    [ "$key" = migrations_drift ] && return
-    post_telegram "⚠️ <b>Вера</b>" "$msg"
-}
-
-# ─── recover(key) ────────────────────────────────────────────────────────────
-# Если когда-то был алерт по key, а сейчас всё OK — шлём recovery и чистим.
-# `quiet` = не слать сообщение, только погасить алерт: для парных ключей
-# (mem_warn + mem_critical), где иначе уходят два одинаковых «recovered».
-recover() {
-    local key="$1"
-    local msg="$2"
-    local quiet="${3:-}"
-    local state_file="$STATE_DIR/$key"
-    clear_streak "$key"       # проверка прошла — серия провалов прервана
-    [ -f "$state_file" ] || { clear_ok "$key"; return; }
-    local ok
-    ok=$(bump_ok "$key")
-    if [ "$ok" -lt "$OK_STREAK" ]; then
-        logger -t "$LOG_TAG" "RECOVER held ($key, ok $ok/$OK_STREAK): $msg"
-        return
-    fi
-    if [ "$key" = migrations_drift ]; then
-        post_office "$key" ok "$msg" || return
-        quiet=quiet
-    fi
-    rm -f "$state_file"; clear_ok "$key"
-    logger -t "$LOG_TAG" "RECOVER $key: $msg"
-    [ -n "$quiet" ] && return
-    post_telegram "✅ <b>Вера · восстановление</b>" "$msg"
-}
+# shellcheck source=vera3-monitor-notify.sh
+source "$(dirname "${BASH_SOURCE[0]}")/vera3-monitor-notify.sh"
 
 # Usage and projected runway describe one disk incident. Keep the previous
 # timestamps across deployments so an active incident is not announced again.
@@ -306,7 +212,7 @@ check_disk_pressure() {
         if (( pct >= 97 )) && [ ! -f "$critical.full" ]; then
             repeat=0
         fi
-        alert disk_critical "Диск / заполнен на <b>$pct%</b>. Критически мало места." "$repeat" 1
+        alert disk_critical "Диск / заполнен на $pct%. Критически мало места." "$repeat" 1
         if (( pct >= 97 )) && [ -f "$critical" ]; then touch "$critical.full"; fi
         return
     fi
@@ -316,9 +222,16 @@ check_disk_pressure() {
             return
         fi
         # Downgrade only after a stable drop. Never report recovery twice.
-        if (( $(bump_ok disk_critical) < OK_STREAK )); then return; fi
+        bump_ok disk_critical
+        if (( REPLY < OK_STREAK )); then return; fi
+        # Начало инцидента переезжает вместе с отметкой.
         mv "$critical" "$warn"
-        rm -f "$critical.full"
+        if [ -s "$critical.incident" ]; then
+            mv -f "$critical.incident" "$warn.incident"
+        else
+            rm -f "$warn.incident" "$critical.incident"
+        fi
+        rm -f "$critical.full" "$critical.closed" "$warn.closed"
         clear_streak disk_critical
         clear_ok disk_critical
         clear_ok disk_warn
@@ -359,12 +272,78 @@ check_schema_drift() {
         *) (( failures < 3 )) && failures=3 ;;
     esac
     # Keep counting uninterrupted failures even if the reported set oscillates.
-    if (( $(bump_streak migrations_signature) >= failures )) && [ -f "$state.history" ] &&
+    bump_streak migrations_signature
+    if (( REPLY >= failures )) && [ -f "$state.history" ] &&
             ! awk -v h="$signature" -v cut="$(($(date +%s) - 43200))" \
                 '$1 > cut && $2 == h {seen=1} END {exit !seen}' "$state.history"; then
         limit=0
     fi
     alert migrations_drift "Миграции расходятся с учётом: $issues" "$limit" "$failures"
+}
+
+# ─── система лежит ──────────────────────────────────────────────────────────
+# Отдельные сбои разбирает Офис. Владельца зовём, когда база, шлюз или сайт не
+# отвечали большую часть проходов за последние SYSTEM_DOWN_MIN минут, то есть
+# само не поднялось. Редкие одиночные сбои (меньшинство проходов) получает Офис.
+# Отсчёт и историю проходов сбрасывают только OK_STREAK удачных проходов подряд.
+SYSTEM_DOWN_MIN="${SYSTEM_DOWN_MIN:-30}"
+is_int "$SYSTEM_DOWN_MIN" || SYSTEM_DOWN_MIN=30
+
+# Записать проход (1 — не отвечала) и забыть всё старше окна. Задаёт
+# down_passes и all_passes вызывающего.
+note_pass() {
+    local f="$STATE_DIR/system_down.passes" at bad kept=""
+    down_passes=0 all_passes=0
+    if [ -f "$f" ]; then
+        while read -r at bad; do
+            is_int "$at" && is_int "$bad" || continue
+            (( at > EPOCHSECONDS - SYSTEM_DOWN_MIN * 60 )) || continue
+            kept+="$at $bad"$'\n'
+            (( all_passes += 1, down_passes += bad ))
+        done < "$f"
+    fi
+    (( all_passes += 1, down_passes += $1 ))
+    printf '%s%s %s\n' "$kept" "$EPOCHSECONDS" "$1" > "$f"
+}
+
+check_system_down() {
+    judge_system "$1"
+    # Непринятый сигнал о перебоях ждёт отправки и на удачных проходах: иначе
+    # общий сброс забудет его, и при лежащем Офисе о перебоях не узнает никто.
+    local f="$STATE_DIR/system_flapping.undelivered" at text
+    [ -f "$f" ] && [[ "$FAILED_KEYS" != *" system_flapping "* ]] || return 0
+    { read -r at; read -r text; } < "$f"
+    alert system_flapping "$text" 720 1
+}
+
+judge_system() {
+    local what="$1" f="$STATE_DIR/system_down.since" since="" down_passes all_passes
+    if [ -z "$what" ]; then
+        if [ -f "$f" ]; then
+            note_pass 0
+            bump_ok system_down_since
+            (( REPLY < OK_STREAK )) && return
+            drop "$f" "$STATE_DIR/system_down.passes"; clear_ok system_down_since
+        fi
+        local OK_STREAK=1   # спокойствие уже выждано отсчётом
+        recover system_down "Система снова отвечает."
+        [ -f "$STATE_DIR/system_flapping.undelivered" ] ||
+            recover system_flapping "Одиночные сбои прекратились."
+        return
+    fi
+    [ -s "$f" ] || echo "$EPOCHSECONDS" > "$f"
+    read -r since < "$f"
+    is_int "$since" || since=$EPOCHSECONDS
+    note_pass 1
+    clear_ok system_down_since
+    clear_ok system_down
+    (( EPOCHSECONDS - since >= SYSTEM_DOWN_MIN * 60 )) || return
+    # Меньше трёх проходов за окно (cron стоял) — судить о большинстве не по чему.
+    if (( all_passes >= 3 && down_passes * 2 > all_passes )); then
+        alert system_down "Вера не работает уже $(( (EPOCHSECONDS - since) / 60 )) мин и сама не поднялась: не отвечает ${what}." 720 1
+    elif (( down_passes >= 2 && down_passes * 2 <= all_passes )) && [ ! -f "$STATE_DIR/system_down" ]; then
+        alert system_flapping "Вера отвечает с перебоями: ${down_passes} неудачных проходов из ${all_passes}, сейчас не отвечает ${what}." 720 1
+    fi
 }
 
 # Тестовый вход, как и --check-containers: прогнать последовательность
@@ -379,6 +358,11 @@ if [ "${1:-}" = "--selftest-notify" ]; then
             drift-*) check_schema_drift "${step#drift-}" ;;
             fail) alert   "selftest" "RAM 95%" ;;
             ok)   recover "selftest" "RAM back to 31%" ;;
+            fail:*) alert "${step#fail:}" "сбой ${step#fail:}" ;;
+            ok:*)   recover "${step#ok:}" "норма ${step#ok:}" ;;
+            down)   check_system_down "Postgres" ;;
+            up)     check_system_down "" ;;
+            flush)  flush_office_fallback ;;
         esac
     done
     exit 0
@@ -406,6 +390,7 @@ RETAINED_MANIFEST="${RETAINED_MANIFEST:-$BACKUP_ROOT/RETAINED.manifest}"
 RETAINED_TOOL="${RETAINED_TOOL:-$(dirname "$0")/vera-retained-manifest.sh}"
 RETAINED_REQUIRED="${RETAINED_REQUIRED:-1}"
 RETAINED_ALERT_THROTTLE_MIN="${RETAINED_ALERT_THROTTLE_MIN:-720}"
+is_int "$RETAINED_ALERT_THROTTLE_MIN" || RETAINED_ALERT_THROTTLE_MIN=720
 RETAINED_CACHE="${RETAINED_CACHE:-$STATE_DIR/retained.verified}"
 export RETAINED_MANIFEST RETAINED_CACHE
 
@@ -428,6 +413,13 @@ check_backup_pending() {
             unverified=$(kv unverified_files "$out"); cstate=$(kv cache "$out")
             changed_list=$(paths_of CHANGED "$out"); missing_list=$(paths_of MISSING "$out")
             unverified_list=$(paths_of UNVERIFIED "$out")
+            local value
+            for value in "$pending_bytes" "$retained_bytes" "$missing" "$changed" "$unverified"; do
+                is_int "$value" && continue
+                mstate=error err="утилита вернула нечисловое значение «${value}»"
+                pending_bytes=$(backup_scan_total) retained_bytes=0 missing=0 changed=0 unverified=0
+                break
+            done
         else
             mstate=error
             if [ -f "$RETAINED_TOOL" ]; then err=$(printf '%s' "$out" | head -c 200); else err="нет утилиты $RETAINED_TOOL"; fi
@@ -447,17 +439,17 @@ check_backup_pending() {
     # silently; use a separate key so only verified manifest recovery is sent.
     recover "backup_pending" "Legacy combined backup alert retired." quiet
     if [ "$mstate" = error ]; then
-        alert "backup_manifest" "Backup manifest <b>unreadable/invalid</b> (${RETAINED_MANIFEST}: ${err}). Pending volume UNKNOWN, retained archive not verified; all files on disk: ${pending_gb} GB in ${BACKUP_ROOT}."
+        alert "backup_manifest" "Backup manifest unreadable/invalid (${RETAINED_MANIFEST}: ${err}). Pending volume UNKNOWN, retained archive not verified; all files on disk: ${pending_gb} GB in ${BACKUP_ROOT}."
     elif [ "$mstate" = ok ]; then
         recover "backup_manifest" "Backup manifest is readable and valid again."
     fi
     if [ "$mstate" = ok ] && [ "$missing" -gt 0 ]; then
-        alert "backup_retained_missing" "Retained backup archive: <b>${missing}</b> file(s) listed in ${RETAINED_MANIFEST} are missing on disk: ${missing_list}" "$RETAINED_ALERT_THROTTLE_MIN"
+        alert "backup_retained_missing" "Retained backup archive: ${missing} file(s) listed in ${RETAINED_MANIFEST} are missing on disk: ${missing_list}" "$RETAINED_ALERT_THROTTLE_MIN"
     else
         recover "backup_retained_missing" "Retained archive: no missing files."
     fi
     if [ "$mstate" = ok ] && [ $(( changed + unverified )) -gt 0 ]; then
-        alert "backup_retained_changed" "Retained file changed/unverified: <b>${changed}</b> differ from ${RETAINED_MANIFEST} in size/mtime (${changed_list}); <b>${unverified}</b> not verified by full sha256 (${unverified_list}; verify cache: ${cstate}). Counted as pending until <code>vera-retained-manifest.sh verify</code> passes." "$RETAINED_ALERT_THROTTLE_MIN"
+        alert "backup_retained_changed" "Retained file changed/unverified: ${changed} differ from ${RETAINED_MANIFEST} in size/mtime (${changed_list}); ${unverified} not verified by full sha256 (${unverified_list}; verify cache: ${cstate}). Counted as pending until vera-retained-manifest.sh verify passes." "$RETAINED_ALERT_THROTTLE_MIN"
     else
         recover "backup_retained_changed" "Retained archive: no changed files."
     fi
@@ -475,6 +467,7 @@ fi
 # замеренный темп 2026-10). Ротация бэкапов даёт пилу, поэтому окно длинное.
 DISK_GROWTH_GB_DAY="${DISK_GROWTH_GB_DAY:-0.45}"
 DISK_RUNWAY_ALERT_DAYS="${DISK_RUNWAY_ALERT_DAYS:-7}"
+is_int "$DISK_RUNWAY_ALERT_DAYS" || DISK_RUNWAY_ALERT_DAYS=7
 project_days() { # $1 history, $2 now, $3 used_kb, $4 total_kb → целые дни до 92%
     local first
     first=$(head -n1 "$1" 2>/dev/null || true)
@@ -505,9 +498,11 @@ else
 fi
 
 # ─── 2. Health endpoints ─────────────────────────────────────────────────────
+system_dead=""
 for svc in gateway brain-search dashboard mcp; do
     if ! docker exec "vera3-$svc" python -c "import urllib.request,sys;sys.exit(0 if urllib.request.urlopen('http://localhost:8000/healthz',timeout=5).status==200 else 1)" 2>/dev/null; then
         alert "healthz_$svc" "/healthz failed for vera3-$svc"
+        [ "$svc" = gateway ] && system_dead+=" шлюз"
     else
         recover "healthz_$svc" "vera3-$svc /healthz OK."
     fi
@@ -517,6 +512,7 @@ done
 http_code=$(curl -sf -o /dev/null -w "%{http_code}" -m 10 https://dima.veranda.my/login || echo "000")
 if ! echo "$http_code" | grep -qE "^(200|303)$"; then
     alert "https_dashboard" "https://dima.veranda.my/login returned HTTP $http_code"
+    system_dead+=" сайт"
 else
     recover "https_dashboard" "HTTPS dashboard reachable ($http_code)."
 fi
@@ -533,13 +529,20 @@ hist="$STATE_DIR/disk_history"
 now_ts=$(date +%s)
 read -r used_kb total_kb < <(df -Pk / | awk 'NR==2 {print $3, $3+$4}')
 last_ts=$(tail -n1 "$hist" 2>/dev/null | awk '{print $1}')
-if [ -z "${last_ts:-}" ] || [ $(( now_ts - last_ts )) -ge 3300 ]; then
+if ! is_int "$used_kb"; then
+    :   # в историю роста мусор не пишем
+elif ! is_int "${last_ts:-}" || [ $(( now_ts - last_ts )) -ge 3300 ]; then
     echo "$now_ts $used_kb" >> "$hist"
     awk -v cut=$(( now_ts - 14*86400 )) '$1 >= cut' "$hist" > "$hist.tmp" && mv "$hist.tmp" "$hist"
 fi
 runway_days=$(project_days "$hist" "$now_ts" "$used_kb" "$total_kb")
 echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) disk_runway days_to_92pct=${runway_days} threshold_days=${DISK_RUNWAY_ALERT_DAYS}"
-check_disk_pressure "$disk_pct" "$runway_days" "$DISK_RUNWAY_ALERT_DAYS"
+readable disk "занятость диска" "$disk_pct" "$used_kb" "$total_kb" "$runway_days"
+# Без прогноза процент всё равно судим; «дней = порог» не тревожит и не гасит.
+is_int "$runway_days" || runway_days=$DISK_RUNWAY_ALERT_DAYS
+if is_int "$disk_pct"; then
+    check_disk_pressure "$disk_pct" "$runway_days" "$DISK_RUNWAY_ALERT_DAYS"
+fi
 
 # ─── 3a2. Неподтверждённые бэкапы на диске ───────────────────────────────────
 check_backup_pending
@@ -571,13 +574,14 @@ check_backup_pending
 MEM_WARN_PCT=$(setting monitor_mem_warn_pct 94)
 MEM_CRIT_PCT=$(setting monitor_mem_crit_pct 97)
 
-mem_total=$(awk '/^MemTotal:/ {print $2}' /proc/meminfo)
-mem_avail=$(awk '/^MemAvailable:/ {print $2}' /proc/meminfo)
-if [ -n "$mem_total" ] && [ "$mem_total" -gt 0 ]; then
+MEMINFO="${MEMINFO:-/proc/meminfo}"
+mem_total=$(awk '/^MemTotal:/ {print $2}' "$MEMINFO")
+mem_avail=$(awk '/^MemAvailable:/ {print $2}' "$MEMINFO")
+if readable memory "память хоста" "$mem_total" "$mem_avail" && [ "$mem_total" -gt 0 ]; then
     mem_used_pct=$(( (mem_total - mem_avail) * 100 / mem_total ))
     mem_avail_mb=$(( mem_avail / 1024 ))
     if [ "$mem_used_pct" -ge "$MEM_CRIT_PCT" ]; then
-        alert "mem_critical" "RAM <b>${mem_used_pct}%</b> занято, свободно ${mem_avail_mb} МБ. OOM-killer близко."
+        alert "mem_critical" "RAM ${mem_used_pct}% занято, свободно ${mem_avail_mb} МБ. OOM-killer близко."
     elif [ "$mem_used_pct" -ge "$MEM_WARN_PCT" ]; then
         alert "mem_warn" "RAM ${mem_used_pct}% занято, свободно ${mem_avail_mb} МБ."
     else
@@ -596,9 +600,9 @@ fi
 # Забитая подкачка опасна сама по себе: ядру некуда вытеснять страницы, и
 # следующий же скачок идёт сразу в OOM, минуя торможение.
 SWAP_WARN_PCT=$(setting monitor_swap_warn_pct 90)
-swap_total=$(awk '/^SwapTotal:/ {print $2}' /proc/meminfo)
-swap_free=$(awk '/^SwapFree:/ {print $2}' /proc/meminfo)
-if [ -n "$swap_total" ] && [ "$swap_total" -gt 0 ]; then
+swap_total=$(awk '/^SwapTotal:/ {print $2}' "$MEMINFO")
+swap_free=$(awk '/^SwapFree:/ {print $2}' "$MEMINFO")
+if readable swap "подкачку хоста" "$swap_total" "$swap_free" && [ "$swap_total" -gt 0 ]; then
     swap_used_pct=$(( (swap_total - swap_free) * 100 / swap_total ))
     swap_used_mb=$(( (swap_total - swap_free) / 1024 ))
     if [ "$swap_used_pct" -ge "$SWAP_WARN_PCT" ]; then
@@ -625,33 +629,53 @@ if command -v journalctl >/dev/null 2>&1; then
 fi
 
 # ─── 4. Postgres reachable ───────────────────────────────────────────────────
+db_up=1
 if ! docker exec vera3-postgres pg_isready -U vera -d vera -q 2>/dev/null; then
+    db_up=""
+    system_dead+=" база"
     alert "postgres_down" "Postgres pg_isready failed."
 else
     recover "postgres_down" "Postgres OK."
 fi
+check_system_down "${system_dead# }"
+
+# Проверки 5–7 читают базу. Без неё пустой ответ выглядел бы как «всё
+# переподключено» или «событий нет», поэтому они пропускаются.
+if [ -n "$db_up" ]; then
 
 # ─── 5a. Gmail polling freshness — только живые ящики ───────────────────────
 # needs_reauth исключаем: это известное состояние (см. 5b), не «поллинг сломан».
-stale_gmail=$(docker exec vera3-postgres psql -U vera -d vera -tAc \
-    "SELECT email FROM gmail_accounts WHERE is_active AND NOT needs_reauth AND (last_polled_at IS NULL OR last_polled_at < now() - interval '30 minutes')" \
-    2>/dev/null | tr '\n' ',' | sed 's/,$//' )
-if [ -n "$stale_gmail" ]; then
-    alert "gmail_stale" "Gmail accounts not polled &gt;30 min: $stale_gmail"
+# Неудачный запрос — не пустой ответ: иначе он выглядел бы восстановлением.
+query() { docker exec vera3-postgres psql -U vera -d vera -tAc "$1" 2>/dev/null; }
+sql_failed() {   # имя чего
+    alert "check_$1" "Монитор не может прочитать ${2}: запрос к базе не выполнился."
+}
+if stale_gmail=$(query "SELECT email FROM gmail_accounts WHERE is_active AND NOT needs_reauth AND (last_polled_at IS NULL OR last_polled_at < now() - interval '30 minutes')"); then
+    recover "check_gmail_poll" "Монитор снова читает опрос почты."
+    stale_gmail=${stale_gmail//$'\n'/,}
+    if [ -n "$stale_gmail" ]; then
+        alert "gmail_stale" "Gmail accounts not polled >30 min: $stale_gmail"
+    else
+        recover "gmail_stale" "Gmail polling fresh."
+    fi
 else
-    recover "gmail_stale" "Gmail polling fresh."
+    sql_failed gmail_poll "опрос почты"
 fi
 
 # ─── 5b. Gmail re-auth needed — мягкое напоминание раз в 12ч ─────────────────
 # Отдельный класс: токен отозван/без scope. Действие — кнопка в дашборде.
 # Throttle 720 мин чтобы не спамить (Дима уже знает, чинит по кнопке).
-reauth_gmail=$(docker exec vera3-postgres psql -U vera -d vera -tAc \
-    "SELECT email FROM gmail_accounts WHERE is_active AND needs_reauth" \
-    2>/dev/null | tr '\n' ',' | sed 's/,$//' )
-if [ -n "$reauth_gmail" ]; then
-    alert "gmail_reauth" "Gmail ящики ждут переподключения: ${reauth_gmail}%0AОткрой https://dima.veranda.my/sources → «Переподключить Gmail» (оставь все галки)." 720
+if reauth_gmail=$(query "SELECT email FROM gmail_accounts WHERE is_active AND needs_reauth"); then
+    recover "check_gmail_auth" "Монитор снова читает состояние входа в почту."
+    reauth_gmail=${reauth_gmail//$'\n'/,}
+    if [ -n "$reauth_gmail" ]; then
+        alert "gmail_reauth" "Почта ждёт повторного входа: ${reauth_gmail}
+Откройте https://dima.veranda.my/sources → «Переподключить Gmail» (все галки оставить)." 720
+    else
+        recover "gmail_reauth" "Все Gmail ящики переподключены."
+    fi
 else
-    recover "gmail_reauth" "Все Gmail ящики переподключены."
+    sql_failed gmail_auth "состояние входа в почту"
 fi
 
 # ─── 6. Telegram userbot — события льются ────────────────────────────────────
@@ -661,30 +685,31 @@ fi
 # Пустых трёх часов подряд в измерениях не было ни разу, так что сигнал
 # остаётся честным, а ложные ночные срабатывания уходят.
 TG_SILENCE_H=$(setting monitor_tg_silence_h 3)
-tg_count=$(docker exec vera3-postgres psql -U vera -d vera -tAc \
-    "SELECT COUNT(*) FROM events WHERE source='telegram' AND received_at > now() - interval '${TG_SILENCE_H} hours'" \
-    2>/dev/null || echo "0")
-if [ "${tg_count:-0}" -eq 0 ]; then
-    alert "telegram_silent" "No new telegram events in last ${TG_SILENCE_H}h. Userbot possibly disconnected."
-else
-    recover "telegram_silent" "Telegram events flowing ($tg_count in last ${TG_SILENCE_H}h)."
+tg_count=$(query "SELECT COUNT(*) FROM events WHERE source='telegram' AND received_at > now() - interval '${TG_SILENCE_H} hours'")
+if readable telegram "поток Telegram" "$tg_count"; then
+    if [ "$tg_count" -eq 0 ]; then
+        alert "telegram_silent" "No new telegram events in last ${TG_SILENCE_H}h. Userbot possibly disconnected."
+    else
+        recover "telegram_silent" "Telegram events flowing ($tg_count in last ${TG_SILENCE_H}h)."
+    fi
 fi
 
 # ─── 7. Triage queue (пороги + частота настраиваются в дашборде) ─────────────
 BACKLOG_ENABLED=$(setting monitor_backlog_enabled 1)
 BACKLOG_WARN=$(setting triage_backlog_warn 5000)
 BACKLOG_HUGE=$(setting triage_backlog_huge 10000)
-pending=$(docker exec vera3-postgres psql -U vera -d vera -tAc \
-    "SELECT COUNT(*) FROM events WHERE triage_status='pending'" 2>/dev/null || echo "0")
-if [ "$BACKLOG_ENABLED" = "1" ]; then
-    if [ "${pending:-0}" -gt "$BACKLOG_HUGE" ]; then
+pending=$(query "SELECT COUNT(*) FROM events WHERE triage_status='pending'")
+if [ "$BACKLOG_ENABLED" = "1" ] && readable backlog "очередь разбора" "$pending"; then
+    if [ "$pending" -gt "$BACKLOG_HUGE" ]; then
         alert "triage_backlog" "Triage backlog HUGE: ${pending} pending events."
-    elif [ "${pending:-0}" -gt "$BACKLOG_WARN" ]; then
+    elif [ "$pending" -gt "$BACKLOG_WARN" ]; then
         alert "triage_warn" "Triage backlog ${pending} pending."
     else
         recover "triage_backlog" "Triage backlog OK (${pending})."
         recover "triage_warn" "Triage backlog OK (${pending})."
     fi
+fi
+
 fi
 
 # ─── 8. AIbroker reachable ──────────────────────────────────────────────────
@@ -698,14 +723,11 @@ else
     streak_file="$STATE_DIR/broker_fail_streak"
     if curl -sf -m 7 -o /dev/null "${BROKER_URL_VAL}/healthz"; then
         # success — сброс счётчика + recover-alert если был сбой
-        if [ -f "$streak_file" ] && [ "$(cat "$streak_file")" -gt 0 ]; then
-            echo 0 > "$streak_file"
-            recover "broker_offline" "AIbroker (${BROKER_URL_VAL}) снова отвечает."
-        else
-            echo 0 > "$streak_file"
-        fi
+        echo 0 > "$streak_file"
+        recover "broker_offline" "AIbroker (${BROKER_URL_VAL}) снова отвечает."
     else
         prev=$(cat "$streak_file" 2>/dev/null || echo 0)
+        is_int "$prev" || prev=0
         streak=$(( prev + 1 ))
         echo "$streak" > "$streak_file"
         # Первый промах — молча; со второго подряд (=≥10 мин при cron */5) — алерт.
@@ -718,24 +740,30 @@ else
 fi
 
 # ─── 9. Container restart loop detection ────────────────────────────────────
-restarting=$(docker ps --filter 'status=restarting' --filter 'name=vera3' --format '{{.Names}}')
-if [ -n "$restarting" ]; then
-    alert "containers_restarting" "Containers in restart loop: $restarting"
+if restarting=$(docker ps --filter 'status=restarting' --filter 'name=vera3' --format '{{.Names}}'); then
+    recover "check_restarts" "Монитор снова читает список перезапусков."
+    if [ -n "$restarting" ]; then
+        alert "containers_restarting" "Containers in restart loop: $restarting"
+    else
+        recover "containers_restarting" "No restart loops."
+    fi
 else
-    recover "containers_restarting" "No restart loops."
+    alert "check_restarts" "Монитор не может прочитать список перезапусков: docker ps не выполнился."
 fi
 
 # ─── 10. SSL cert expiry на dima.veranda.my (origin cert) ────────────────────
-if [ -f /etc/ssl/vera/cert.pem ]; then
-    end_date=$(openssl x509 -in /etc/ssl/vera/cert.pem -noout -enddate 2>/dev/null | cut -d= -f2)
-    if [ -n "$end_date" ]; then
-        end_epoch=$(date -d "$end_date" +%s 2>/dev/null || echo "0")
-        now_epoch=$(date +%s)
+CERT_FILE="${CERT_FILE:-/etc/ssl/vera/cert.pem}"
+if [ -f "$CERT_FILE" ]; then
+    end_date=$(openssl x509 -in "$CERT_FILE" -noout -enddate 2>/dev/null | cut -d= -f2)
+    end_epoch=""   # date -d "" отдал бы сегодняшнюю полночь
+    [ -n "$end_date" ] && end_epoch=$(date -d "$end_date" +%s 2>/dev/null)
+    if readable cert "срок сертификата" "$end_epoch"; then
+        now_epoch=$EPOCHSECONDS
         days_left=$(( (end_epoch - now_epoch) / 86400 ))
-        if [ "$days_left" -lt 14 ] && [ "$days_left" -gt 0 ]; then
-            alert "cert_expiring" "Vera Origin cert expires in ${days_left} days."
-        elif [ "$days_left" -lt 0 ]; then
-            alert "cert_expired" "Vera Origin cert EXPIRED ${days_left} days ago."
+        if (( end_epoch <= now_epoch )); then
+            alert "cert_expired" "Сертификат сайта (Vera Origin) истёк: сам не продлился, нужен новый." 1440
+        elif [ "$days_left" -lt 14 ]; then
+            alert "cert_expiring" "Сертификат сайта (Vera Origin) истекает через ${days_left} дн. и сам не продлился." 1440
         else
             recover "cert_expiring" "Cert OK (${days_left} days)."
             recover "cert_expired" "Cert OK."
@@ -744,14 +772,23 @@ if [ -f /etc/ssl/vera/cert.pem ]; then
 fi
 
 # ─── 11. Daily LLM spend cap warning ────────────────────────────────────────
-spent_today=$(docker exec vera3-postgres psql -U vera -d vera -tAc \
-    "SELECT COALESCE(ROUND(SUM(cost_usd)::numeric, 2), 0) FROM usage_log WHERE created_at::date = current_date" \
-    2>/dev/null || echo "0")
-global_cap=$(grep ^VERA_DAILY_GLOBAL_CAP_USD "$ENV_FILE" 2>/dev/null | cut -d= -f2- || echo "2.0")
-# alert at 90% of cap
-threshold=$(echo "$global_cap * 0.9" | bc 2>/dev/null || echo "1.8")
-if awk "BEGIN { exit !($spent_today >= $threshold) }"; then
-    alert "llm_cap_warn" "LLM spend today: \$${spent_today} (cap \$${global_cap})."
+# Нет лимита в .env — действует 2.0. Считает awk: пустой ввод bc давал пустой
+# порог, и проверка падала с синтаксической ошибкой, выглядя как «в пределах».
+if [ -n "$db_up" ]; then
+    spent_today=$(query "SELECT COALESCE(ROUND(SUM(cost_usd)::numeric, 2), 0) FROM usage_log WHERE created_at::date = current_date")
+    global_cap=$(grep ^VERA_DAILY_GLOBAL_CAP_USD= "$ENV_FILE" 2>/dev/null | cut -d= -f2- | tr -d '\r "'"'"'')
+    global_cap="${global_cap:-2.0}"
+    money='^[0-9]+([.][0-9]+)?$'
+    if [[ "$spent_today" =~ $money && "$global_cap" =~ $money ]]; then
+        recover "check_llm" "Монитор снова читает расход на модели."
+        if awk -v spent="$spent_today" -v cap="$global_cap" 'BEGIN { exit !(spent >= cap * 0.9) }'; then
+            alert "llm_cap_warn" "Расход на модели сегодня \$${spent_today} из лимита \$${global_cap}." 1440
+        else
+            recover "llm_cap_warn" "Расход на модели в пределах лимита (\$${spent_today})." quiet
+        fi
+    else
+        alert "check_llm" "Монитор не может прочитать расход на модели: расход «${spent_today}», лимит «${global_cap}»."
+    fi
 fi
 
 # ─── 12. Учёт миграций сходится с репозиторием ─────────────────────────────
@@ -765,5 +802,7 @@ if [ "$?" -ne 0 ] && [ -z "$migrations_bad" ]; then
     migrations_bad="Проверка не читается: scripts/check_migrations.sh"
 fi
 check_schema_drift "$migrations_bad"
+
+flush_office_fallback
 
 exit 0

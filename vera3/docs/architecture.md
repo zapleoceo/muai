@@ -302,8 +302,8 @@ Postgres считает частью запроса, поэтому `lock_s` б�
 
 ## Self-healing
 
-- `vera3-monitor.sh` (cron `*/5`) — 11 dimensions, alerts to TG with
-  state-file throttle. See `deploy-ops.md`.
+- `vera3-monitor.sh` (cron `*/5`) — technical alerts go to the Office, the owner
+  gets only what needs him (`monitor-notifications.md`). See `deploy-ops.md`.
 - `vera3-prune` — docker housekeeping.
 - Each service has `restart: unless-stopped`.
 - `usage_log` is append-only — never lost.
