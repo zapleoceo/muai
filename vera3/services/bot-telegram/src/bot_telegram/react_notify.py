@@ -10,7 +10,7 @@ from vera_shared.db import react_feed, react_log
 from vera_shared.db.models import EventRow
 from vera_shared.db.react_rules import Rule
 from vera_shared.owner_mail.box import Letter, posted
-from vera_shared.owner_mail.policy import Topic, may_send
+from vera_shared.owner_mail.policy import Topic, digest_time
 from vera_shared.telegram_react import settings, urgent
 from vera_shared.telegram_react.match import Incoming, incoming_from_event
 from vera_shared.timeutil import utc_naive_now
@@ -88,9 +88,9 @@ def digest_html(rule: Rule, items: list[Incoming]) -> str:
 async def post_due_digests(rules: list[Rule]) -> int:
     """One summary per digest rule once its oldest waiting message is digest_minutes old.
 
-    At night the messages go on waiting, so the morning brings one summary."""
+    A summary has its own schedule: what came at night makes one in the morning."""
     now = utc_naive_now()
-    if not may_send(Topic.INCOMING, now):
+    if not digest_time(now):
         return 0
     by_id = {rule.id: rule for rule in rules if rule.action == "digest"}
     posted = 0

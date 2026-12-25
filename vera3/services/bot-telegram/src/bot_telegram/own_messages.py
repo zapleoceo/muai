@@ -18,7 +18,6 @@ from vera_shared.db import duet_own as own
 from vera_shared.db import duet_pending as pending
 from vera_shared.hub.telegram import family_agent
 from vera_shared.office import outbound
-from vera_shared.owner_mail.policy import Topic, may_send
 from vera_shared.telegram_text import MAX_UNITS, utf16_len
 from vera_shared.timeutil import utc_naive_now
 from vera_shared.voice_help.chat_echo import shown_since
@@ -83,11 +82,6 @@ async def _recover(now: datetime) -> None:
 async def deliver_queued(bot: Bot, owner_id: int) -> None:
     await _recover(utc_naive_now())
     for key in await own.queued():
-        waiting = await pending.get(key)
-        # An answer to the owner's own message goes at once, everything else waits for the morning.
-        topic = Topic.ANSWER if waiting and waiting.reply_to else Topic.AGENT_MESSAGE
-        if not may_send(topic, utc_naive_now()):
-            continue
         item = await own.take(key, owner_id)
         if item is None:
             continue
