@@ -6,7 +6,7 @@ from collections import Counter, defaultdict
 from datetime import date
 from decimal import Decimal
 
-from dashboard.console.finance import ledger, own_transfers, review_queue
+from dashboard.console.finance import ledger, own_transfers, review_queue, statement_twins
 from dashboard.console.finance.recurring import Link, Move
 
 IN, OUT = ("income", "refund", "receivable"), ("expense", "bill", "payable")
@@ -29,7 +29,7 @@ def state(row: dict) -> str:
     """Проведено — деньги владельца точно двинулись. Переводы, удержания, депозит и чужие счета только показаны."""
     if review_queue.waiting(row):
         return REVIEW
-    if not direction(row):
+    if not direction(row) or row.get("twin") == statement_twins.SAME:
         return OTHER
     if row["origin"] == "candidate":
         return FACT if row.get("confirmed") else OTHER

@@ -15,6 +15,8 @@ def test_statement_identity_and_reconciliation_not_based_on_amount_alone():
     assert not matches_statement(booked, key, account, tx)
     assert matches_statement({**booked, "proof": "mono:v1:" + key}, key, account, tx)
     assert not matches_statement({**booked, "proof": "mono:v1:" + key, "currency": "VND"}, key, account, tx)
+    received = {**booked, "proof": "mono:v1:" + key, "kind": "receivable"}
+    assert matches_statement(received, key, account, {**tx, "amount": "10.00"}) and not matches_statement(received, key, account, tx)
 
 
 @pytest.mark.asyncio

@@ -17,6 +17,7 @@ from dashboard.console.finance import (
     own_transfers,
     poster,
     poster_sync,
+    statement_twins,
 )
 from dashboard.console.studio_team import finance_read as fr
 from dashboard.console.studio_team import state as st
@@ -60,8 +61,8 @@ def matches_statement(row: dict, key: str, account: dict, tx: dict) -> bool:
     # Historic notification fingerprints do not establish statement identity.
     return (row.get("proof") == "mono:v1:" + key and row["account"] == account["account"]
             and row["currency"] == account["currency"] and row["movement_day"] == tx["day"]
-            and row["kind"] in ("expense", "income", "refund")
-            and (row["kind"] == "expense") == tx["amount"].startswith("-")
+            and row["kind"] in ("expense", "income", "refund", *ledger.PLANS)
+            and (row["kind"] in ("expense", "bill", "payable")) == tx["amount"].startswith("-")
             and Decimal(row["amount"]) == abs(Decimal(tx["amount"])))
 
 
@@ -170,9 +171,10 @@ async def read(before_day: str = "", before_id: str = "", *, limit: int | None =
     dates = [date.fromisoformat(row["day"]) for row in rows if row.get("day")]
     dates.extend(date.fromisoformat(point["day"]) for doc in settings for point in doc.get("snapshots", []))
     initial = min([today, *dates])
-    chart = balances.timeline(rows, settings, "", bounds=(initial, today + timedelta(days=1)), confirmed=True)
     if named:
         await feed_rows.attach(operations, account_id)
+    bank_days = statement_twins.mark(operations)
+    chart = balances.timeline(rows, settings, "", bounds=(initial, today + timedelta(days=1)), confirmed=True, bank_days=bank_days)
     for row in operations:
         row.pop("keys", None)
     for group in chart["currencies"].values():

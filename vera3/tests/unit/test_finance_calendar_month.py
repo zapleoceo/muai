@@ -6,7 +6,7 @@ from decimal import Decimal
 
 import pytest
 from console_kit import client, console_app
-from dashboard.console.finance import calendar_facts, ledger, mono_sync, scope
+from dashboard.console.finance import balances, calendar_facts, ledger, mono_sync, scope
 from dashboard.console.studio_team import state as st
 from sqlalchemy import text
 from test_finance import URL, entry
@@ -349,6 +349,56 @@ async def test_money_is_expected_exactly_once(sqlite_db, monkeypatch, source, ki
         await s.execute(text("INSERT INTO fin_plan_items VALUES (99,2,'owed_to_me','2027-01-12',NULL,NULL,100,0,:c,'planned',NULL)"), {"c": code})
         await s.commit()
     await check({code: "100"}, ("100", code, False))
+
+
+@pytest.mark.parametrize(("fields", "count", "twin"), [
+    ({}, 1, "same"),
+    ({"kind": "income", "title": "ACME", "account": ""}, 1, "same"),
+    ({"title": "Мне должны"}, 2, "maybe"),  # другой плательщик
+    ({"account": "Наличные"}, 2, "maybe"),
+    ({"settled": "2026-12-14"}, 2, None),  # четыре дня
+    ({"amount": "8999"}, 2, None),
+    ({"currency": "USD"}, 2, None)])
+async def test_received_money_is_counted_once_in_every_place(sqlite_db, monkeypatch, fields, count, twin):
+    """Поступление 9000 VND по выписке 10 декабря и та же сумма, записанная в журнал полученной."""
+    await bank(sqlite_db, monkeypatch, ("ACME", "Зарплата", 9000, 10), title="Лодка", planned=False)
+    record = {"kind": "receivable", "title": "Зарплата ACME", "amount": "9000", "currency": "VND", "account": "Карта",
+              "day": "2026-12-10", "settled": "2026-12-10", **fields}
+    if record["kind"] == "income":
+        record["settled"] = None
+    await journal("got", **record)
+    before = await dump()
+    data = await month()
+    got = data["totals"]["fact"]["in"]["by"]
+    want = {"VND": Decimal(9000)}
+    if count == 2:
+        want[record["currency"]] = want.get(record["currency"], Decimal(0)) + Decimal(record["amount"])
+    assert {c: Decimal(v) for c, v in got.items()} == want
+    async with client(console_app()) as c:
+        report = (await c.get(URL + "/overview")).json()
+    [row] = [r for r in report["items"] if r["id"] == "got"]
+    assert row.get("twin") == twin and next(r for r in data["rows"] if r["id"] == "got").get("twin") == twin
+    assert await dump() == before
+
+
+@pytest.mark.parametrize("settled", ["2026-12-08", "2026-12-10", "2026-12-12"])
+async def test_chart_does_not_add_the_record_over_the_bank_balance(sqlite_db, monkeypatch, settled):
+    await bank(sqlite_db, monkeypatch, ("ACME", "Зарплата", 9000, 10), title="Лодка", planned=False)
+    await st.put(balances.STORE, "VND", {"snapshots": [
+        {"account": "Карта", "day": "2026-12-07", "balance": "100", "mono": "k1"},
+        {"account": "Карта", "day": "2026-12-10", "balance": "9100", "mono": "k1"}]})
+    await journal("got", kind="receivable", title="Зарплата ACME", amount="9000", currency="VND", account="Карта",
+                  day="2026-12-10", settled=settled)
+    async with client(console_app()) as c:
+        [line] = (await c.get(URL + "/overview")).json()["balances"]["currencies"]["VND"]["accounts"]
+    assert {Decimal(v) for v in line["values"] if v} == {Decimal(100), Decimal(9100)}
+
+
+async def test_one_bank_payment_closes_one_record(sqlite_db, monkeypatch):
+    await bank(sqlite_db, monkeypatch, ("ACME", "Зарплата", 9000, 10), title="Лодка", planned=False)
+    for key in ("one", "two"):
+        await journal(key, kind="income", title="ACME", amount="9000", currency="VND", account="", day="2026-12-10")
+    assert (await month())["totals"]["fact"]["in"]["by"] == {"VND": "18000"}
 
 
 async def test_unknown_rate_keeps_the_exact_sum(sqlite_db):
