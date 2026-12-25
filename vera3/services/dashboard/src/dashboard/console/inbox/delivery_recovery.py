@@ -13,6 +13,7 @@ from vera_shared.db.models_room import RoomMessageRow as Message
 from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.inbox import live_dispatcher
+from vera_shared.inbox.wake import FAILED
 from vera_shared.office import pm_models
 from vera_shared.office.dispatcher_names import DISPATCHERS
 from vera_shared.office.intake_common import auto_pickup, office_room
@@ -28,7 +29,13 @@ from vera_shared.room.task_events import record_event
 from vera_shared.timeutil import utc_naive_now
 
 from dashboard.console.areas import PERSONAL, area_of, load_rules
-from dashboard.console.inbox import delivery, history_scope, jobs, pickup_backoff
+from dashboard.console.inbox import (
+    delivery,
+    delivery_retry,
+    history_scope,
+    jobs,
+    pickup_backoff,
+)
 from dashboard.console.studio_team import repo
 
 PAGE = 16
@@ -103,7 +110,8 @@ async def _dispatch(db, job, task, now):
     return True
 
 
-async def _resume(room: str, task_id: str, event_id: int, *, nudge=False, dispatch=False) -> bool:
+async def _resume(room: str, task_id: str, event_id: int, *, nudge=False, dispatch=False,
+                  manual=False) -> bool:
     async with get_session() as db:
         cfg = await repo.get_body(db, "inbox", "config", lock=False)
         if not cfg or not cfg.get("enabled") or not cfg.get("fast_dispatch") or cfg.get("fast_paused"):
@@ -154,7 +162,9 @@ async def _resume(room: str, task_id: str, event_id: int, *, nudge=False, dispat
                     and task.auto_pickup and await delivery._safe(db, task)):
                 jobs.finish(job, body["state"], due=utc_naive_now())
                 return True
-            if (body.get("state") not in RETURNED or body.get("due") or body.get("fence")
+            back = body.get("state") in RETURNED or (
+                manual and body.get("state") == FAILED or await delivery_retry.renewed(db, job, task))
+            if (not back or body.get("due") or body.get("fence")
                     or (body.get("room"), body.get("task")) != (room, task_id)):
                 return False
         await _repair_owner_wait(db, task)
@@ -182,12 +192,12 @@ async def _resume(room: str, task_id: str, event_id: int, *, nudge=False, dispat
         return True
 
 
-async def recheck_delivery(room: str, task_id: str, *, dispatch=False) -> bool:
+async def recheck_delivery(room: str, task_id: str, *, dispatch=False, manual=False) -> bool:
     """Revisit one overdue PM ticket after releasing the task lock, preserving the job fence."""
     async with get_session() as db:
         ident = await db.scalar(select(func.min(Event.id)).where(
             Event.room == room, Event.task_id == task_id, Event.kind == "created"))
-    return bool(ident and await _resume(room, task_id, ident, nudge=True, dispatch=dispatch))
+    return bool(ident and await _resume(room, task_id, ident, nudge=True, dispatch=dispatch, manual=manual))
 
 
 async def recover_deliveries(after: str = "") -> str:
@@ -210,7 +220,7 @@ async def recover_deliveries(after: str = "") -> str:
                     or_(Task.waiting_until.is_(None), Task.waiting_until <= utc_naive_now()),
                     Task.pending_handoff_to.is_(None),
                     Task.recovery_hold.is_(False), ~review_condition(), created.is_not(None),
-                    or_(Item.id.is_(None), Item.body["state"].as_string().in_(RETURNED)))
+                    or_(Item.id.is_(None), Item.body["state"].as_string().in_((*RETURNED, FAILED))))
             .order_by(Task.task_id).limit(PAGE)
         )).all()
     for task_id, ident in rows:

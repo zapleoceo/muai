@@ -1,5 +1,6 @@
 """Repeats of the inbox end: one last state with a reason and one card for DOT and Duet."""
 from datetime import timedelta
+from unittest.mock import AsyncMock
 
 import pytest
 from dashboard.console.inbox import failed, jobs, limits, recovery, repo, stuck_signal
@@ -9,7 +10,7 @@ from test_inbox_dispatch import add, event
 from test_inbox_recovery import configure, lease
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
-from vera_shared.db.models_room import RoomTaskRow
+from vera_shared.db.models_room import RoomMessageRow, RoomTaskRow
 from vera_shared.inbox.clarification import answer_clarification, request_clarification
 from vera_shared.inbox.wake import FAILED, MEDIA, wake
 from vera_shared.timeutil import utc_naive_now
@@ -118,6 +119,46 @@ async def test_spent_attempts_reach_dot_and_duet_in_one_card(sqlite_db, monkeypa
     # Повтор вручную, который снова исчерпан, это новый сбой и новый сигнал.
     await st.put(jobs.INPUT, "1", {**last, "failed_at": jobs.stamp(later)})
     assert await stuck_signal.signal(await failed.find_failed(later, stuck_signal.SCAN), later)
+
+
+@pytest.mark.asyncio
+async def test_a_stalled_recognition_is_signalled_once_until_it_leaves_the_scan(sqlite_db):
+    start = utc_naive_now()
+    await configure()
+    await add(sqlite_db, event(1, received_at=start))
+    await st.put(repo.RECEIPT, "1", {"decision": "pending"})
+    stalled = [{"id": 1, "stage": "media_stalled", "age_s": 3700}]
+    assert await stuck_signal.signal(stalled, start + timedelta(seconds=3700))
+    end = start + limits.MEDIA_SPAN + timedelta(hours=1)
+    await st.put(jobs.INPUT, "1", {"state": FAILED, "failed_at": jobs.stamp(end), "failed_why": limits.why("media")})
+    for hours in range(0, 60, 2):
+        now = end + timedelta(hours=hours)
+        assert await stuck_signal.signal(await failed.find_failed(now, stuck_signal.SCAN), now) is None
+
+
+@pytest.mark.asyncio
+async def test_a_failed_reading_of_an_open_question_is_named_although_its_input_is_decided(sqlite_db):
+    now = utc_naive_now()
+    await configure()
+    ticket = await lease(1, at=jobs.stamp(now), revisit={"source": 2, "project": "personal"},
+                         failures=limits.FAULTS - 1)
+    await st.put(repo.RECEIPT, "1", {"decision": "memory", "review": True})
+    await jobs.retry(jobs.INPUT, ticket, KeyError("private"))
+    [found] = await failed.find_failed(now + timedelta(seconds=5), stuck_signal.SCAN)
+    assert found["stage"] == failed.REVISIT in stuck_signal.LABELS and "private" not in str(found)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("broken", [False, True])
+async def test_a_broken_delivery_is_told_past_the_delivery(sqlite_db, monkeypatch, broken):
+    if broken:
+        monkeypatch.setattr(stuck_signal, "add_message", AsyncMock(side_effect=OSError("private")))
+    items = [{"id": "9", "name": "карточка some-card", "mark": "9", "stage": "delivery_failed", "age_s": 1}]
+    key = await stuck_signal.signal(items, utc_naive_now())
+    [card] = await signalled()
+    async with get_session() as db:
+        sent = (await db.scalars(select(RoomMessageRow).where(RoomMessageRow.task_id == key))).all()
+    assert card.task_id == key and {m.to_agent for m in sent} == (set() if broken else {"dot", "claude-duet"})
 
 
 @pytest.mark.asyncio

@@ -61,7 +61,7 @@ def finish(item: Item, state: str, *, due: datetime | None = None, **facts: obje
     body.pop("due", None)
     if item.kind == DELIVERY and "failures" not in facts:
         # A pass without an error starts a new count: the limit is for errors in a row.
-        for key in ("failures", "error", "retry_since"):
+        for key in ("failures", "error", "retry_since", "failed_for"):
             body.pop(key, None)
     if due:
         body["due"] = stamp(due)

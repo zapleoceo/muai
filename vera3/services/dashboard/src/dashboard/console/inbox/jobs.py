@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.backoff import exp_backoff
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
+from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.inbox.sla import DECISION_SLA_MS
 from vera_shared.inbox.wake import COUNTERS
 from vera_shared.timeutil import utc_naive_now
@@ -78,6 +79,12 @@ async def ensure_cutover() -> None:
             await st.put("inbox", "recovery", {"since": stamp(utc_naive_now())})
 
 
+async def _responsible(db: AsyncSession, job: Item) -> str | None:
+    """Another executor of the card is a reason to deliver it again."""
+    return await db.scalar(select(Task.responsible).where(
+        Task.room == job.body.get("room"), Task.task_id == job.body.get("task")))
+
+
 async def reserve(kind: str) -> Row | None:
     """Never hold a row lock or a database connection while waiting for a model.
 
@@ -103,7 +110,7 @@ async def reserve(kind: str) -> Row | None:
             failures = job.body.get("failures", 0) + 1
             if failures >= QUICK_FAILURES:
                 if kind == DELIVERY:
-                    limits.fault(job, now, "LeaseExpired")
+                    limits.fault(job, now, "LeaseExpired", failed_for=await _responsible(db, job))
                 else:
                     limits.recheck(job, "fallback", now, failures=failures, error="LeaseExpired")
                 return None
@@ -195,7 +202,7 @@ async def retry(kind: str, ticket: Row, error: Exception) -> None:
         now, name = utc_naive_now(), type(error).__name__
         overdue = elapsed(datetime.fromisoformat(item.body["at"]), now) > DECISION_SLA_MS
         if kind == DELIVERY:
-            limits.fault(item, now, name, overdue=overdue)
+            limits.fault(item, now, name, overdue=overdue, failed_for=await _responsible(db, item))
             return
         failures = item.body.get("failures", 0) + 1
         if failures >= QUICK_FAILURES:

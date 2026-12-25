@@ -13,7 +13,7 @@ from dashboard.console.inbox import (
     repo,
 )
 from dashboard.console.studio_team import state as st
-from test_inbox_one_triage import card, incoming, one, run, said  # noqa: F401
+from test_inbox_one_triage import card, incoming, run, said
 from test_inbox_recovery import lease
 from vera_shared.db.engine import get_session
 from vera_shared.inbox.clarification import (
@@ -119,7 +119,7 @@ def test_confirmed_it_step_is_shown_without_a_question_or_an_alarm(reaction, sec
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("status", ["done", "pending"])
-async def test_a_triage_that_changed_meanwhile_reopens_a_quiet_doubt(sqlite_db, one, status):
+async def test_a_triage_that_changed_meanwhile_reopens_a_quiet_doubt(sqlite_db, status):
     await incoming(sqlite_db, status=status)  # an explicit request, the models saw the row before it was found
     calm = first("no_action")
     receipt = await run(doubts.settle(said(by=UNSURE), QUIET, calm, calm))
