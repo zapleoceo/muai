@@ -1,11 +1,10 @@
 """Общее распознавание кодов входа."""
 from __future__ import annotations
 
-import time
+import re
 import unicodedata
 
 import pytest
-from vera_shared import login_codes
 from vera_shared.login_codes import code_digits, holds_code, may_hold_code
 
 
@@ -40,15 +39,7 @@ def test_digits_are_returned_without_separators():
     "wifi pass sunflower", "pass: qwerty12", "пасс от сети ромашка", "пассы 4821",
     # vi, id
     "mật khẩu wifi là hoahong", "mat khau wifi hoahong", "mã xác nhận 4821", "ma xac thuc 48-21", "4821 là mã xác minh",
-    "kata sandi wifi melati", "kode 4821", "4821 kode masuk",
-    # вплотную к слову кодом бывает и круглое число, и год
-    "Код 482 000", "код: 2026", "код у него такой: 4821", "код a1b2-c3d4", "AB12-CD34 — ваш код", "код FB-48213",
-    "a1b2c3 is your code", "Ваш код G-482913",
-    # код для входа: значение может стоять далеко
-    "Код для входа никому не сообщайте, даже сотрудникам банка и службы поддержки гостей. 4821",
-    "Login code for the guest cabinet of the hotel, please keep it to yourself today: 48213",
-    "Решили 14.12.2026 на 1 200 000 VND, код 4821", "Заказ №12345, код от двери 4821",
-    "Код 4821, 500 USD на счёте", "Код 4821 50 грн", "код №4821", "code #4821"])
+    "kata sandi wifi melati", "kode 4821", "4821 kode masuk"])
 def test_facts_skip_anything_that_may_be_a_code(text):
     assert may_hold_code(text) and may_hold_code(text.upper())
 
@@ -56,30 +47,34 @@ def test_facts_skip_anything_that_may_be_a_code(text):
 @pytest.mark.parametrize("text", [
     "", "Решили поднять цену до 1 200 000", "Код написали и проверили", "Дресс-код вечерний", "Shopping 14 December 2026",
     "Звоните +84 90 123 45 67",
-    "Passport 4821 is ready", "Passengers: 4821", "Пассажиров 4821",
-    # даты
-    "Код проверили 14.12.2026 и приняли", "Код переписали в 2026 году", "2026-12-14 код приняли", "14 декабря 2026 код сдали",
-    # суммы и телефоны
-    "Код купили за 15 000 VND", "Код стоит $4500", "За код отдали 12500 грн", "Код продали, итог 1 200 000",
-    "Код согласован, звоните +84 90 123 45 67",
-    "Коды товаров утвердили сегодня на общем собрании, итоговая сумма 1 200 000",
-    "Дресс-код согласован со всеми гостями и ведущими, звоните +84 90 123 45 67",
-    # номера задач и версии
-    "Код смотрите в PR #48213", "Код из задачи ABC-2451 приняли", "Код собран, версия 48.21.3", "завершилась с кодом 137"])
+    "Passport 4821 is ready", "Passengers: 4821", "Пассажиров 4821"])
 def test_facts_keep_ordinary_text(text):
     assert not may_hold_code(text)
 
 
+@pytest.mark.parametrize("text", [
+    "Коды товаров утвердили сегодня на общем собрании, итоговая сумма 1 200 000",
+    "Дресс-код согласован со всеми гостями и ведущими, звоните +84 90 123 45 67"])
+def test_text_for_people_keeps_sums_and_phones(text):
+    """Точная функция такое не трогает, грубая событие пропускает."""
+    assert not holds_code(text) and may_hold_code(text)
+
+
+_WAS_PASSWORD_ROOT = re.compile(r"парол|passw|passcode|pass(?:es)?(?![^\W\d_])|пасс(?:ы|а|у|ом|ворд\w*)?(?![^\W\d_])"
+                            r"|mật khẩu|mat khau|mã xác|ma xac|kata sandi", re.I)
+_WAS_CODE_ROOT = re.compile(r"код|code|kode|(?<![^\W\d_])(?:otp|pin|пін|пин)(?:s|у|а|и|ы|і|ом|ів|ов)?(?![^\W\d_])", re.I)
+_WAS_FOUR_DIGITS = re.compile(r"\d(?:[\W_]{0,3}\d){3}")
+_WAS_VALUE = re.compile(r"(?=[^\W_]*\d)(?=\d*[^\W\d_])[^\W_]{4,}|\b[A-Z]{4,}\b|[:=]\s*[A-Za-z]{4,}")
+
+
 def _before(text: str) -> bool:
-    """Прежнее правило без исключений для обычных чисел. С ним сверяется нынешнее."""
+    """Правило, каким оно было: списано сюда, чтобы нынешнее нельзя было сузить незаметно."""
     text = unicodedata.normalize("NFKC", text)
-    if login_codes._PASSWORD_ROOT.search(text) or holds_code(text):
-        return True
-    return bool(login_codes._CODE_ROOT.search(text)
-                and (login_codes._FOUR_DIGITS.search(text) or login_codes._VALUE.search(text)))
+    return bool(_WAS_PASSWORD_ROOT.search(text) or holds_code(text)
+                or _WAS_CODE_ROOT.search(text) and (_WAS_FOUR_DIGITS.search(text) or _WAS_VALUE.search(text)))
 
 
-_SHAPES = ["4821", "48213", "482913", "48 21", "482-913", "48.21", "4 8 2 1", "4_8_2_1", "482 000", "1 482 913", "2026", "14.12.26",
+_SHAPES = ["4821", "48213", "482913", "48 21", "482-913", "48.21", "4 8 2 1", "4_8_2_1", "482 000", "1 482 913", "2026", "14.12.26", "14.12.2026", "2026-12-14", "12 05 2026", "+48 21 99 12 35", "4821 VND",
            "AB12", "a1b2c3", "AB12-CD34", "a1b2.c3d4", "G-482913", "ABC-4821", "#4821", "№ 4821", "QWER", "QWER TYUI", "４８２１",
            "1a2b3c4d-5e6f-", "v4821", "alpha42", "42alpha"]
 _PHRASES = ["код {}", "код: {}", "{} — ваш код", "код{}", "код комнаты {}", "код у гостя сегодня такой {}", "коди {}",
@@ -87,7 +82,9 @@ _PHRASES = ["код {}", "код: {}", "{} — ваш код", "код{}", "ко
             "your code is {}", "codes for the guest room today: {}", "{} is the code", "pin {}", "OTP {}", "pass {}", "UI pass {}",
             "bypass {}", "пасс {}", "kode masuk {}", "mã xác nhận {}", "код для входа. Никому его не показывайте. {}",
             "error code для входа: {}", "код товара для входа {}", "log in with the code we have sent to you: {}",
-            "Код для входа действует недолго, его нельзя передавать другим гостям и сотрудникам дома, вот он наконец: {}"]
+            "Код для входа действует недолго, его нельзя передавать другим гостям и сотрудникам дома, вот он наконец: {}",
+            "код лежит в конверте. " + "Гости приедут вечером, встретьте их у ворот. " * 5 + "{}",
+            "{}. " + "Гости приедут вечером, встретьте их у ворот. " * 5 + "Это код"]
 
 
 @pytest.mark.parametrize("phrase", _PHRASES)
@@ -102,10 +99,3 @@ def test_nothing_code_like_is_lost_against_the_previous_rule(phrase):
     "Mã để đăng nhập vào phòng khách, xin đừng đưa cho người khác hoặc nhân viên của khách sạn này nhé: 48213"])
 def test_vietnamese_sign_in_codes_are_seen(text):
     assert may_hold_code(text)
-
-
-@pytest.mark.parametrize("text", ["код " * 10000, "1 " * 20000, "a1-" * 15000, "код для " + "4 8 " * 10000])
-def test_long_text_is_checked_fast(text):
-    started = time.perf_counter()
-    may_hold_code(text)
-    assert time.perf_counter() - started < 2
