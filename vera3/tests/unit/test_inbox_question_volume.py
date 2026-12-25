@@ -10,7 +10,8 @@ from test_inbox_recovery import configure, lease
 from vera_shared.inbox.clarification import KIND, answer_clarification, owner_answer
 from vera_shared.timeutil import utc_naive_now
 
-pytestmark = pytest.mark.asyncio
+# Путь отката: прежние вопросы владельцу и пакетный разбор (INBOX_TRIAGE=legacy).
+pytestmark = [pytest.mark.asyncio, pytest.mark.inbox_legacy]
 
 
 async def _ready():

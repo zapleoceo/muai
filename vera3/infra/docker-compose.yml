@@ -7,6 +7,12 @@ x-logging: &default-logging
   driver: json-file
   options: {max-size: 10m, max-file: "3"}
 
+# Сроки запросов к Postgres (docs/architecture.md). Пусто: умолчания кода, 0: без срока.
+x-db-limits: &db-limits
+  DB_STATEMENT_TIMEOUT_S: ${DB_STATEMENT_TIMEOUT_S:-}
+  DB_LOCK_TIMEOUT_S: ${DB_LOCK_TIMEOUT_S:-}
+  DB_IDLE_IN_TRANSACTION_TIMEOUT_S: ${DB_IDLE_IN_TRANSACTION_TIMEOUT_S:-}
+
 # ─── Про mem_limit ───────────────────────────────────────────────────────────
 # До 2026-09-01 лимитов памяти не было НИ У ОДНОГО контейнера. На боксе 3.7 ГиБ
 # и три стека (vera3, aibroker, stepan2), поэтому утечка или разовый тяжёлый
@@ -84,6 +90,7 @@ services:
       MEMORY_MODELS: ${MEMORY_MODELS:-off}
       AGENT_QUEUES: ${AGENT_QUEUES:-off}
       MEMORY_AGENT_QUEUE: ${MEMORY_AGENT_QUEUE:-agent.memory}
+      <<: *db-limits
       DATABASE_URL: postgresql+asyncpg://vera:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}@postgres:5432/vera
       INTERNAL_SECRET: ${INTERNAL_SECRET:?INTERNAL_SECRET must be set}
       TOKEN_SECRET: ${TOKEN_SECRET:?TOKEN_SECRET must be set}
@@ -128,6 +135,7 @@ services:
       PULT_MCP_KEY: "${PULT_MCP_KEY:-}"
       OFFICE_NOTICE_CUTOVER_UTC: ${OFFICE_NOTICE_CUTOVER_UTC:-}
       OFFICE_NOTICE_ROOM_PERMITS: ${OFFICE_NOTICE_ROOM_PERMITS:-0}
+      <<: *db-limits
       DATABASE_URL: postgresql+asyncpg://vera:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}@postgres:5432/vera
       # отдельный секрет клиентов MCP, не INTERNAL_SECRET: "claude:<hex>,codex:<hex>"
       MCP_TOKEN: ${MCP_TOKEN:-}
@@ -211,6 +219,7 @@ services:
       postgres:
         condition: service_healthy
     environment:
+      <<: *db-limits
       DATABASE_URL: postgresql+asyncpg://vera:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}@postgres:5432/vera
       # ключ шифрования секретов апстримов: только у mcp-hub и dashboard
       HUB_SECRET_KEY: ${HUB_SECRET_KEY:-}
@@ -264,6 +273,7 @@ services:
       # Очередь agent.triage: шаг по 12 с вместо 60, зависший вызов не держит входящее минуту.
       AGENT_QUEUES: ${AGENT_QUEUES:-off}
       VERANDA_PAYMENT_MAILBOX: "${VERANDA_PAYMENT_MAILBOX:-}"
+      <<: *db-limits
       DATABASE_URL: postgresql+asyncpg://vera:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}@postgres:5432/vera
       TOKEN_SECRET: ${TOKEN_SECRET:?TOKEN_SECRET must be set}
       TRIAGE_POLL_INTERVAL_S: ${TRIAGE_POLL_INTERVAL_S:-5}
@@ -315,6 +325,7 @@ services:
       AGENT_QUEUES: ${AGENT_QUEUES:-off}
       MEMORY_AGENT_QUEUE: ${MEMORY_AGENT_QUEUE:-agent.memory}
       VERANDA_PAYMENT_MAILBOX: "${VERANDA_PAYMENT_MAILBOX:-}"
+      <<: *db-limits
       DATABASE_URL: postgresql+asyncpg://vera:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}@postgres:5432/vera
       TOKEN_SECRET: ${TOKEN_SECRET:?TOKEN_SECRET must be set}
       VERA_DAILY_GLOBAL_CAP_USD: ${VERA_DAILY_GLOBAL_CAP_USD:-2.0}
@@ -347,6 +358,7 @@ services:
       gateway:
         condition: service_started
     environment:
+      <<: *db-limits
       DATABASE_URL: postgresql+asyncpg://vera:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}@postgres:5432/vera
       TOKEN_SECRET: ${TOKEN_SECRET:?TOKEN_SECRET must be set}
       TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:?TELEGRAM_BOT_TOKEN must be set}
@@ -425,6 +437,7 @@ services:
         condition: service_healthy
     environment:
       VERANDA_PAYMENT_MAILBOX: "${VERANDA_PAYMENT_MAILBOX:-}"
+      <<: *db-limits
       DATABASE_URL: postgresql+asyncpg://vera:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}@postgres:5432/vera
       TOKEN_SECRET: ${TOKEN_SECRET:?TOKEN_SECRET must be set}
       GMAIL_CLIENT_ID: ${GMAIL_CLIENT_ID}
@@ -452,6 +465,7 @@ services:
       postgres:
         condition: service_healthy
     environment:
+      <<: *db-limits
       DATABASE_URL: postgresql+asyncpg://vera:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}@postgres:5432/vera
       TOKEN_SECRET: ${TOKEN_SECRET:?TOKEN_SECRET must be set}
       TELEGRAM_API_ID: ${TELEGRAM_API_ID}
@@ -501,6 +515,7 @@ services:
       gateway:
         condition: service_started
     environment:
+      <<: *db-limits
       DATABASE_URL: postgresql+asyncpg://vera:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}@postgres:5432/vera
       TOKEN_SECRET: ${TOKEN_SECRET:?TOKEN_SECRET must be set}
       GATEWAY_URL: http://gateway:8000
@@ -529,6 +544,7 @@ services:
       postgres:
         condition: service_healthy
     environment:
+      <<: *db-limits
       DATABASE_URL: postgresql+asyncpg://vera:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}@postgres:5432/vera
       # Без ключа контейнер не падает, а ждёт: обязательная переменная (:?)
       # уронила бы весь `compose up`, то есть всю Веру, из-за одного источника.
@@ -549,6 +565,7 @@ services:
       postgres:
         condition: service_healthy
     environment:
+      <<: *db-limits
       DATABASE_URL: postgresql+asyncpg://vera:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}@postgres:5432/vera
       # Токен подключается из дашборда и лежит в slack_auth зашифрованным —
       # без этого ключа контейнер его не расшифрует. Пропустил при вводе UI:
@@ -587,6 +604,7 @@ services:
       ingestor-telegram:
         condition: service_started
     environment:
+      <<: *db-limits
       DATABASE_URL: postgresql+asyncpg://vera:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}@postgres:5432/vera
       TOKEN_SECRET: ${TOKEN_SECRET:?TOKEN_SECRET must be set}
       INTERNAL_SECRET: ${INTERNAL_SECRET:?INTERNAL_SECRET must be set}
@@ -724,6 +742,7 @@ services:
       FINANCIER_BACKLOG: "${FINANCIER_BACKLOG:-off}"
       FINANCIER_ENGINE: "${FINANCIER_ENGINE:-off}"
       FINANCIER_NIGHT_HOUR: "${FINANCIER_NIGHT_HOUR:-3}"
+      <<: *db-limits
       DATABASE_URL: postgresql+asyncpg://vera:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}@postgres:5432/vera
       TOKEN_SECRET: ${TOKEN_SECRET:?TOKEN_SECRET must be set}
       TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:?TELEGRAM_BOT_TOKEN must be set}
@@ -817,6 +836,7 @@ services:
       # Токена бота здесь нет: номер основного бота тоже должен быть в списке (docs/owner-inbox.md).
       OWN_BOT_IDS: ${OWN_BOT_IDS:-}
       GMAIL_MARK_READ: "${GMAIL_MARK_READ:-off}"
+      <<: *db-limits
       DATABASE_URL: postgresql+asyncpg://vera:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}@postgres:5432/vera
       BROKER_URL: ${BROKER_URL:-}
       # Ключ проекта Веры, общий лимит Веры (#13630). Тень тратит деньги на модели. Пусто = простой.
@@ -845,6 +865,7 @@ services:
     environment:
       FINANCE_EXPLAIN: "${FINANCE_EXPLAIN:-off}"
       VERANDA_PAYMENT_MAILBOX: "${VERANDA_PAYMENT_MAILBOX:-}"
+      <<: *db-limits
       DATABASE_URL: postgresql+asyncpg://vera:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}@postgres:5432/vera
       TOKEN_SECRET: ${TOKEN_SECRET:?TOKEN_SECRET must be set}
       FINANCE_SYNC: "${FINANCE_SYNC:-inproc}"

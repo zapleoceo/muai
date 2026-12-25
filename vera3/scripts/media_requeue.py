@@ -36,7 +36,7 @@ from sqlalchemy import bindparam, select, text
 from vera_shared import media_backlog
 from vera_shared.chat_activity import min_own_messages, own_message_count
 from vera_shared.control import set_control
-from vera_shared.db.engine import get_session, init_engine
+from vera_shared.db.engine import allow_longer, get_session, init_engine
 from vera_shared.db.models import EventRow
 from vera_shared.media_policy import (
     RECOGNIZED_MEDIA_KINDS,
@@ -65,11 +65,16 @@ TARGET = int(os.environ.get("VERA_MEDIA_QUEUE_TARGET", "800"))
 #: проверяться тестами на SQLite, где такого каста нет.
 
 
+#: Проход по тексту всех событий, дольше общего срока запроса.
+SCAN_S = 300
+
+
 async def _rows(sql: str, _expanding: tuple[str, ...] = (), **params) -> list[dict]:
     stmt = text(sql)
     if _expanding:
         stmt = stmt.bindparams(*(bindparam(n, expanding=True) for n in _expanding))
     async with get_session() as s:
+        await allow_longer(s, statement_s=SCAN_S)
         return [dict(r) for r in (await s.execute(stmt, params)).mappings().all()]
 
 

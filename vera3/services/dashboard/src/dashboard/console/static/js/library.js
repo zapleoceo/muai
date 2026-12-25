@@ -13,7 +13,7 @@ export const ICONS = {
   "agents-live": "org-chart", "agent-usage": "module-stats", schedule: "calendar", approvals: "approvals",
   access: "access-roles", policy: "scripts", log: "time", department: "meetings", disconnected: "timeoff",
   org: "vacancies", duties: "time-team", dispatch: "report-catalog", tools: "module-ops",
-  knowledge: "lms-library", flows: "review-setup",
+  knowledge: "planned-websites", flows: "review-setup",
   // Брокер
   usage: "overview", "broker-requests": "omnichat", "broker-admin": "file-settings", pool: "planned-warehouse",
   "broker-models": "modules", models: "billing-ai", assignment: "people-settings",
@@ -21,7 +21,7 @@ export const ICONS = {
   finance: "finance-operations",
   // Вера
   sources: "directory", processing: "system-settings", "vera-progress": "recruiting-tracks",
-  "vera-connect": "extension", "vera-search": "module-recruiting", "vera-events": "news",
+  "vera-connect": "extension", "vera-search": "module-recruiting", "vera-wiki": "lms-library", "vera-events": "news",
   "family-tree": "people", "vera-people": "candidates", "vera-dupes": "one-on-ones",
   "vera-approvals": "attestation", hub: "workflows-admin", hublog: "planned-calls", connected: "personal-tokens",
   "vera-hub-edit": "desk-settings", sniffer: "planned-competitors",

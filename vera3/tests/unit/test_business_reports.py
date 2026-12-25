@@ -134,6 +134,7 @@ async def test_ordinary_report_asks_nothing_fast(sqlite_db, one, name):
         assert (await db.get(EventRow, 1)).project == "veranda"
 
 
+@pytest.mark.inbox_legacy  # dispatch.process — пакетный разбор
 @pytest.mark.parametrize("name", QUIETED)
 async def test_ordinary_report_asks_nothing_batch(sqlite_db, monkeypatch, name):
     await bind(sqlite_db)
@@ -165,6 +166,7 @@ async def test_problem_or_payment_keeps_its_route_fast(sqlite_db, one, name):
     assert "project_rule" not in receipt
 
 
+@pytest.mark.inbox_legacy  # dispatch.process — пакетный разбор
 @pytest.mark.parametrize("name", KEPT)
 async def test_problem_or_payment_keeps_its_route_batch(sqlite_db, monkeypatch, name):
     await bind(sqlite_db)

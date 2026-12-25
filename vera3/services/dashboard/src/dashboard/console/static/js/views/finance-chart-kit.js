@@ -2,6 +2,8 @@
 import { h } from "../dom.js";
 
 export const SLOTS = 8;
+/** Поле кода валюты: три буквы или USDT, как `ledger.Currency`. */
+export const CURRENCY_FIELD = {maxLength:4, pattern:"[A-Za-z]{3}|[Uu][Ss][Dd][Tt]"};
 export const money = new Intl.NumberFormat("ru-RU", {maximumFractionDigits:2});
 export const compact = new Intl.NumberFormat("ru-RU", {notation:"compact", maximumFractionDigits:1});
 const utc = (iso, format) => new Date(iso+"T12:00:00Z").toLocaleDateString("ru-RU", {...format, timeZone:"UTC"});

@@ -16,7 +16,8 @@ from dashboard.console.studio_team import state as st
 STORE = "finance"
 DEBTS = ("payable", "receivable")
 PLANS = (*DEBTS, "bill")
-Currency = Annotated[str, Field(pattern=r"^[A-Z]{3}$")]
+# Кроме трёхбуквенных кодов принимается только USDT: это счёт, а не любая четырёхбуквенная строка.
+Currency = Annotated[str, Field(pattern=r"^(?:[A-Z]{3}|USDT)$")]
 Amount = Annotated[Decimal, Field(gt=0, max_digits=23, decimal_places=8)]
 Name = Annotated[str, Field(max_length=100)]
 

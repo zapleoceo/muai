@@ -1,13 +1,9 @@
-/* Журналы Офиса: одна плотная таблица, на узком экране строка занимает две линии. */
+/* Журнал работы Офиса: одна плотная таблица, на узком экране строка занимает две линии. */
 /* Место при обновлении держит journal-table.js: своя поправка браузера сдвинула бы список второй раз. */
 .jr-page { container-type:inline-size; gap:var(--space-3); overflow-anchor:none; }
 .jr-head { display:flex; flex-wrap:wrap; align-items:center; gap:var(--space-2) var(--space-4); }
 .jr-head h1 { font-size:var(--fs-xl); line-height:var(--lh-tight); }
-.jr-head p { flex-basis:100%; color:var(--muted); font-size:var(--fs-m); }
 .jr-head input { flex:1 1 220px; min-width:0; max-width:420px; min-height:var(--target); font-size:var(--fs-m); }
-.jr-tools { display:flex; flex-wrap:wrap; align-items:center; gap:var(--space-2) var(--space-4); }
-.jr-settings p.faint { margin-top:var(--space-2); }
-.jr-settings .rows > li { padding:var(--space-2) 0; }
 .jr-table { width:100%; border-collapse:collapse; table-layout:fixed; text-align:left; font-size:var(--fs-m); }
 .jr-table[hidden] { display:none; }
 .jr-table th { height:var(--target); color:var(--muted); font-size:var(--fs-s); font-weight:var(--fw-medium); }
@@ -25,7 +21,6 @@
   overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .jr-open:focus-visible { outline:2px solid var(--focus); outline-offset:-2px; }
 .jr-open[aria-expanded=true] { font-weight:var(--fw-semibold); }
-.jr-count { flex:none; color:var(--muted); font-size:var(--fs-s); font-variant-numeric:tabular-nums; }
 .jr-table a { color:var(--accent); }
 .jr-more > td { padding:var(--space-2) var(--space-2) var(--space-3) 108px; border-bottom:var(--border-w) solid var(--line);
   background:var(--pane); overflow-wrap:anywhere; }
