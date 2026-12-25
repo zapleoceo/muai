@@ -5,8 +5,11 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 from typing import Any, Literal
 
+from sqlalchemy.ext.asyncio import AsyncSession
+
 from vera_shared import flags
 from vera_shared.db.models_room import RoomTaskRow
+from vera_shared.room.late_renewal import in_queue, regain, renew_late, same_instance
 from vera_shared.room.lease_instances import LeaseIdentity, resolve_instance
 from vera_shared.room.owner_block import owner_wait
 from vera_shared.room.task_errors import StaleLease, TaskBusy, TaskNotFound
@@ -17,7 +20,7 @@ from vera_shared.voice_help.policy import SOURCE_CONFIRMED, SOURCE_UNCERTAIN_PRE
 RELEASE_STATUSES = ("open", "done", "blocked")
 HELD_STATUSES = ("in_progress", "blocked")
 INSTANCE_REQUIRED_ENV = "ROOM_LEASE_INSTANCE_REQUIRED"
-ClaimOutcome = Literal["claimed", "heartbeat", "rebind", "takeover"]
+ClaimOutcome = Literal["claimed", "heartbeat", "renewed", "rebind", "takeover"]
 
 
 def _unconfirmed_voice(refs: list[dict[str, Any]] | None) -> bool:
@@ -83,14 +86,17 @@ def apply_claim(row: RoomTaskRow, *, agent: str, now: datetime, lease_seconds: i
 
     Продление меняет только поля аренды (S1). Новая аренда: open -> in_progress,
     blocked остаётся blocked, ожидание владельца не трогается (S2). rebind/takeover
-    растят fencing и переносят аренду на (instance, epoch), не трогая статус и ожидания."""
+    растят fencing и переносят аренду на (instance, epoch), не трогая статус и ожидания.
+    renewed: срок вышел, но карточку никто не взял, и её берёт тот же экземпляр. fencing прежний.
+    Без экземпляра того же держателя не узнать, поэтому legacy получает новую аренду."""
     live = bool(row.lease_holder and row.lease_until and row.lease_until > now)
     if live and row.lease_holder != agent:
         raise TaskBusy(f"task {row.task_id!r} is held by {row.lease_holder} "
                        f"until {row.lease_until.isoformat()}Z")
+    late = not live and identity is not None and row.lease_holder == agent and same_instance(row, identity)
     outcome: ClaimOutcome = (_same_principal_mode(row, identity, takeover) if live
-                             else "claimed")
-    if outcome == "heartbeat":
+                             else "renewed" if late else "claimed")
+    if outcome in ("heartbeat", "renewed"):
         row.holder_session = session or row.holder_session
         row.holder_account = account or row.holder_account
     else:
@@ -99,7 +105,7 @@ def apply_claim(row: RoomTaskRow, *, agent: str, now: datetime, lease_seconds: i
         row.holder_instance = _instance_of(identity)
         row.holder_epoch = identity.epoch if identity else None
         row.holder_session, row.holder_account = session, account
-    if outcome == "claimed":
+    if outcome in ("claimed", "renewed"):
         clear_holder_wait(row)
         row.pending_handoff_to = None
         if row.status == "open":
@@ -110,8 +116,8 @@ def apply_claim(row: RoomTaskRow, *, agent: str, now: datetime, lease_seconds: i
 
 
 def claim_event(outcome: ClaimOutcome) -> str:
-    """takeover пишется как rebind: в журнале один вид смены экземпляра, режим — в data."""
-    return "rebind" if outcome == "takeover" else outcome
+    """takeover и renewed пишутся как rebind, режим — в data."""
+    return "rebind" if outcome in ("takeover", "renewed") else outcome
 
 
 def instance_required(agent: str) -> bool:
@@ -126,25 +132,45 @@ def require_instance_if_canary(agent: str, identity: LeaseIdentity | None) -> No
                        "and pass instance=<handle>")
 
 
-def _require_lease(row: RoomTaskRow | None, room: str, task_id: str, agent: str,
-                   fencing_token: int, identity: LeaseIdentity | None = None) -> RoomTaskRow:
-    if row is None:
-        raise TaskNotFound(room, task_id)
-    now = utc_naive_now()  # зовётся уже под блокировкой строки
-    if (row.lease_holder != agent or row.fencing_token != fencing_token
-            or row.lease_until is None or row.lease_until <= now):
-        raise StaleLease(f"no live lease on {task_id!r} for {agent} with fencing_token "
+def _require_holder(row: RoomTaskRow, task_id: str, agent: str, fencing_token: int,
+                    identity: LeaseIdentity | None) -> None:
+    if row.lease_holder != agent or row.fencing_token != fencing_token:
+        raise StaleLease(f"no lease on {task_id!r} for {agent} with fencing_token "
                          f"{fencing_token} (current {row.fencing_token})")
-    if (row.holder_instance != _instance_of(identity)
-            or (identity is not None and row.holder_epoch != identity.epoch)):
+    if not same_instance(row, identity):
         raise StaleLease(f"lease on {task_id!r} belongs to another instance or epoch of "
                          f"{agent}; re-claim with your current instance to rebind")
+
+
+async def require_lease(s: AsyncSession, row: RoomTaskRow | None, room: str, task_id: str, agent: str,
+                        fencing_token: int, identity: LeaseIdentity | None = None, *,
+                        renew: bool = True) -> RoomTaskRow:
+    """Строка уже заблокирована. Вышедший срок не мешает держателю, пока карточку никто не взял:
+    запись проходит и продлевает аренду. renew=False: только сверка, живой ли срок."""
+    if row is None:
+        raise TaskNotFound(room, task_id)
+    now = utc_naive_now()
+    _require_holder(row, task_id, agent, fencing_token, identity)
+    if row.lease_until is None or row.lease_until <= now:
+        if not renew:
+            raise StaleLease(f"lease on {task_id!r} for {agent} has expired")
+        await renew_late(s, row, agent, now)
     return row
 
 
-async def held_row(s: Any, room: str, task_id: str, agent: str, fencing_token: int,
-                   instance: str | None) -> RoomTaskRow:
-    """Строка под блокировкой с живой арендой именно этого (principal, instance, epoch)."""
+async def held_row(s: AsyncSession, room: str, task_id: str, agent: str, fencing_token: int,
+                   instance: str | None, *, renew: bool = True) -> RoomTaskRow:
+    """Строка под блокировкой с арендой именно этого (principal, instance, epoch)."""
+    from vera_shared.office import file_barrier
+
     identity = await resolve_instance(s, agent, instance)
-    return _require_lease(await _locked(s, room, task_id), room, task_id, agent,
-                          fencing_token, identity)
+    row = await _locked(s, room, task_id)
+    if renew and row is not None and in_queue(row) and row.fencing_token == fencing_token:
+        await s.rollback()  # the barrier comes before every other lock, and nothing is written yet
+        await file_barrier.enter(s)
+        identity = await resolve_instance(s, agent, instance)
+        row = await _locked(s, room, task_id)
+        if row is not None and row.fencing_token == fencing_token and (
+                reason := await regain(s, row, agent, identity)):
+            raise StaleLease(f"lease on {task_id!r} expired and the card may not be continued: {reason}")
+    return await require_lease(s, row, room, task_id, agent, fencing_token, identity, renew=renew)

@@ -39,9 +39,15 @@ async def test_expired_lease_without_progress_is_reopened_once(sqlite_db):
     again = await watchdog.run_once(late + timedelta(minutes=1))
     assert again["actions"] == []
     assert (await kinds("W1")).count("lease_expired") == 1
+    await tasks.update(room="main", task_id="W1", agent="claude", fencing_token=1, note="проснулся")
+    r = await row_of("W1")
+    assert (r.status, r.lease_holder, r.fencing_token) == ("in_progress", "claude", 1)
+    # the journal opened the holding again, so the next silence is noticed again
+    assert (await watchdog.run_once(late))["actions"] == [("main", "W1", "lease_expired"),
+                                                          ("main", "W1", "watchdog_action")]
+    await tasks.claim(room="main", task_id="W1", agent="codex", lease_seconds=900)
     with pytest.raises(StaleLease):
-        await tasks.update(room="main", task_id="W1", agent="claude", fencing_token=1,
-                           note="проснулся")
+        await tasks.update(room="main", task_id="W1", agent="claude", fencing_token=1, note="поздно")
 
 
 async def test_expired_lease_with_recent_progress_is_escalated_not_reopened(sqlite_db):

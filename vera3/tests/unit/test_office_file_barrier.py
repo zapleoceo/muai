@@ -23,9 +23,9 @@ from vera_shared.office import batch_quota, file_barrier, fitness, quota_order
 from vera_shared.office.files_in_work import files_busy
 from vera_shared.office.ports.executor import OfferLost
 from vera_shared.office.waiting_cards import FILES_BUSY, waiting_cards
-from vera_shared.room import handoff, privacy, task_queue, tasks, visit
+from vera_shared.room import handoff, privacy, task_queue, tasks, visit, watchdog
 from vera_shared.room.lease_instances import register_instance
-from vera_shared.room.tasks import TaskBusy
+from vera_shared.room.tasks import StaleLease, TaskBusy
 from vera_shared.timeutil import utc_naive_now
 
 pytestmark = pytest.mark.asyncio
@@ -439,6 +439,19 @@ async def test_a_refusal_leaves_no_trace_in_the_journal(sqlite_db) -> None:
     assert (await _row(sqlite_db, "second")).title is None
 
 
+async def test_a_late_holder_does_not_come_back_onto_busy_files(sqlite_db) -> None:
+    await _add(sqlite_db, _card("first", **FILES), _card("second", **FILES))
+    await _claim("first")
+    assert (await watchdog.run_once(utc_naive_now() + timedelta(hours=9)))["actions"]
+    await _claim("second", "codex")
+    late = {"room": "main", "task_id": "first", "agent": "claude", "fencing_token": 1, "note": "late"}
+    with pytest.raises(StaleLease, match="second"):
+        await tasks.update(**late)
+    assert (await _row(sqlite_db, "first")).lease_holder is None
+    await tasks.release(room="main", task_id="second", agent="codex", fencing_token=1, status="done")
+    assert (await tasks.update(**late))["lease_holder"] == "claude"
+
+
 async def test_no_code_writes_a_holder_past_the_barrier() -> None:
     """A new path to a lease must call the barrier: both `enter` and the check, in the same function.
     A function inside a function runs in the transaction of the outer one, so it is judged with it."""
@@ -460,7 +473,7 @@ async def test_no_code_writes_a_holder_past_the_barrier() -> None:
                 takes[f"{path.stem}.{fn.name}"] = "enter" in calls and bool(checks & calls)
     assert takes == dict.fromkeys(
         ("task_lifecycle.claim", "task_queue.picker", "broker_pickup._take", "accept.office_accept",
-         "handoff.accept"), True)
+         "handoff.accept", "late_renewal.regain"), True)
     assert "task_queue.next_task" in enters  # it leases through the picker and has to lock before it reads the visit
 
 

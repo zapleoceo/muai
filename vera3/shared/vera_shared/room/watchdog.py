@@ -59,10 +59,11 @@ async def _context(s: AsyncSession, row: RoomTaskRow,
                    ) -> tuple[datetime | None, str | None, bool, dict[str, datetime | None]]:
     ev = RoomTaskEventRow
     base = (ev.room == row.room, ev.task_id == row.task_id, ev.fencing_token == row.fencing_token)
-    taken = (await s.execute(select(ev.at, ev.data).where(
+    taken = (await s.execute(select(ev.at, ev.data, ev.id).where(
         *base, ev.kind.in_(("claimed", "handoff_accept", "rebind"))).order_by(ev.id.desc()).limit(1)
     )).first()
-    expired = (await s.execute(select(ev.id).where(*base, ev.kind == "lease_expired")
+    # a holder that wrote late goes on under the same number, so only an expiry after that counts
+    expired = (await s.execute(select(ev.id).where(*base, ev.kind == "lease_expired", ev.id > (taken.id if taken else 0))
                                .limit(1))).scalar_one_or_none()
     acts = await s.execute(select(ev.at, ev.data).where(*base, ev.kind == "watchdog_action")
                            .order_by(ev.id))
@@ -73,7 +74,7 @@ async def _context(s: AsyncSession, row: RoomTaskRow,
                 notices[mark] = None
             else:
                 notices[mark] = datetime.fromisoformat(data["sent_at"]) if "sent_at" in data else at
-    claimed, data = taken or (None, None)
+    claimed, data = taken[:2] if taken else (None, None)
     return claimed, (data or {}).get(batch_claims.BATCH), expired is not None, notices
 
 

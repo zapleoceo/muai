@@ -334,11 +334,10 @@ async def test_expired_lease_is_taken_over_and_old_holder_is_fenced(sqlite_db):
         await r.room_task_release("T1", 1, CLAUDE)
 
 
-async def test_expired_lease_rejects_even_the_same_token(sqlite_db):
+async def test_expired_lease_nobody_took_accepts_its_holder(sqlite_db):
     await r.room_task_claim("T1", CLAUDE)
     await expire_lease("T1")
-    with pytest.raises(StaleLease):
-        await r.room_task_update("T1", 1, CLAUDE, note="too late")
+    assert (await r.room_task_release("T1", 1, CLAUDE, note="finished late"))["task"]["status"] == "done"
 
 
 async def test_update_and_release_with_current_token(sqlite_db):

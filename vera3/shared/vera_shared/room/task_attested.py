@@ -7,7 +7,7 @@ from vera_shared.db.engine import get_session
 from vera_shared.room.lease_instances import resolve_instance
 from vera_shared.room.task_errors import TaskBusy, TaskNotFound
 from vera_shared.room.task_events import record_event
-from vera_shared.room.task_lease import _require_lease
+from vera_shared.room.task_lease import require_lease
 from vera_shared.room.task_store import (
     _locked,
     last_done_event,
@@ -40,8 +40,8 @@ async def complete_attested(*, room: str, task_id: str, agent: str, fencing_toke
             if data.get("receipt_id") == receipt_id and data.get("reply_text") == reply_text:
                 return {"task": task_dict(row), "replayed": True}
             raise TaskBusy("task already completed with another receipt")
-        _require_lease(row, room, task_id, agent, fencing_token,
-                       await resolve_instance(s, agent, instance))
+        await require_lease(s, row, room, task_id, agent, fencing_token,
+                            await resolve_instance(s, agent, instance))
         await lock_receipt(s, receipt_id)
         if await receipt_already_used(s, receipt_id):
             raise TaskBusy("receipt is already bound to another completed task")

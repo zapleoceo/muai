@@ -10,6 +10,7 @@ from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.room import task_progress, tasks
 from vera_shared.room.tasks import StaleLease
+from vera_shared.timeutil import utc_naive_now
 
 pytestmark = pytest.mark.asyncio
 
@@ -46,16 +47,16 @@ async def test_progress_sets_fields_and_heartbeat_does_not(sqlite_db):
     assert await kinds() == ["created", "claimed", "progress"]
 
 
-async def test_progress_requires_live_lease_and_current_token(sqlite_db):
+async def test_progress_requires_the_holder_and_current_token(sqlite_db):
     await r.room_task_claim("T1", CLAUDE)
     with pytest.raises(StaleLease):
         await r.room_task_progress("T1", 1, CODEX, "mine now")
     with pytest.raises(StaleLease):
         await r.room_task_progress("T1", 2, CLAUDE, "wrong token")
     await expire_lease("T1")
-    with pytest.raises(StaleLease):
-        await r.room_task_progress("T1", 1, CLAUDE, "too late")
     assert "progress" not in await kinds()
+    task = (await r.room_task_progress("T1", 1, CLAUDE, "late, nobody took the card"))["task"]
+    assert task["fencing_token"] == 1 and task["lease_until"] > utc_naive_now().isoformat()
 
 
 @pytest.mark.parametrize("seconds", [59, 86_401])

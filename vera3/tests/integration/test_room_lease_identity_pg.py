@@ -275,3 +275,58 @@ async def test_one_handoff_receipt_for_two_accepting_instances(pg_db):
     inbox, _ = await messages.inbox(room=ROOM, agent="claude", consumer="test", limit=100, since_id=None)
     receipts = [m for m in inbox if m["status"] == "info" and m["message_id"].startswith("accepted-")]
     assert len(receipts) == len({m["in_reply_to"] for m in receipts}) == 10
+
+
+async def _expire(get_session) -> None:
+    from datetime import timedelta
+
+    from vera_shared.db.models_room import RoomTaskRow
+    from vera_shared.timeutil import utc_naive_now
+    async with get_session() as s:
+        (await s.get(RoomTaskRow, (ROOM, TASK))).lease_until = utc_naive_now() - timedelta(seconds=1)
+
+
+async def _behind_lock(get_session, *calls):
+    """The calls queue on separate connections behind the row lock, in the given order."""
+    from vera_shared.room.task_store import _locked
+    async with get_session() as s:
+        await _locked(s, ROOM, TASK)
+        waiting = []
+        for call in calls:
+            waiting.append(asyncio.create_task(call))
+            await asyncio.sleep(0.4)
+        assert not any(task.done() for task in waiting)
+    return await asyncio.gather(*waiting, return_exceptions=True)
+
+
+@pytest.mark.parametrize("holder_first", [True, False])
+async def test_late_write_and_another_claim_never_both_win(pg_db, holder_first):
+    from vera_shared.room.tasks import StaleLease, TaskBusy, update
+
+    mine, other = await _hello(), await _hello("codex")
+    await _claim(mine["instance"])
+    await _expire(pg_db)
+    late = update(room=ROOM, task_id=TASK, agent="claude", fencing_token=1, note="late", instance=mine["instance"])
+    seize = _claim(other["instance"], agent="codex")
+    results = await _behind_lock(pg_db, *((late, seize) if holder_first else (seize, late)))
+    won, lost = results
+    assert (won["lease_holder"], won["fencing_token"]) == (("claude", 1) if holder_first else ("codex", 2))
+    assert isinstance(lost, TaskBusy if holder_first else StaleLease)
+
+
+async def test_late_write_races_the_watchdog_and_keeps_the_card(pg_db):
+    from datetime import timedelta
+
+    from vera_shared.room import watchdog
+    from vera_shared.room.tasks import update
+    from vera_shared.timeutil import utc_naive_now
+
+    mine = await _hello()
+    await _claim(mine["instance"])
+    await _expire(pg_db)
+    freed, late = await _behind_lock(
+        pg_db, watchdog.check_task(ROOM, TASK, utc_naive_now() + timedelta(hours=3)),
+        update(room=ROOM, task_id=TASK, agent="claude", fencing_token=1, note="late", instance=mine["instance"]))
+    assert [a.kind for a in freed] == ["lease_expired", "watchdog_action"]
+    assert (late["lease_holder"], late["status"], late["fencing_token"]) == ("claude", "in_progress", 1)
+    assert await _events(pg_db, "rebind") == 1
