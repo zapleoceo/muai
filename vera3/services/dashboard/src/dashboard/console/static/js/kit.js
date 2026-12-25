@@ -99,8 +99,17 @@ let timer;
 export function toast(msg,tone="info"){
   const el=$("#toast");
   el.setAttribute("role",tone==="error"?"alert":"status");el.dataset.tone=tone==="error"||tone==="success"?tone:"info";
-  el.textContent=msg;el.hidden=false;clearTimeout(timer);
+  delete el.dataset.stale;el.textContent=msg;el.hidden=false;clearTimeout(timer);
   timer=setTimeout(()=>el.hidden=true,3300);
+}
+/** Код или оформление действия не загрузились: вкладка открыта до выкладки новой сборки.
+ * Подсказка не исчезает сама, её сменит следующее сообщение или перезагрузка. */
+export function staleBuild(){
+  const el=$("#toast");
+  el.setAttribute("role","alert");el.dataset.tone="info";el.dataset.stale="";
+  el.replaceChildren(h("span",{},"Пульт обновился. Обновите страницу"),
+    button("Обновить страницу",()=>location.reload(),"plain"));
+  el.hidden=false;clearTimeout(timer);
 }
 const activePanel=()=>$(".win.front:not([hidden]) .inspector");
 export function back(){

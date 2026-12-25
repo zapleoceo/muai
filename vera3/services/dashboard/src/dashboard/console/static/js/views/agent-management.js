@@ -2,7 +2,7 @@
 import { fullPersona } from "./agent-fields.js";
 import { style } from "../apps.js";
 import { h } from "../dom.js";
-import { button, icon, modal, sub, toast } from "../kit.js";
+import { button, icon, modal, staleBuild, sub, toast } from "../kit.js";
 import { agentForm, rotateHubToken } from "./vera-hub-edit.js";
 import { snifferChainState } from "./sniffer-overview.js";
 import { chainTitle } from "./broker-labels.js";
@@ -112,9 +112,13 @@ export function connectedAgents(data, ctx, reload, saved, mounted, finance, regi
     cards.push(agentCard("hub:" + a.id, a.name, [a.enabled ? "Включён" : "Выключен", "Хаб", scope].join(" · "),
       [hubActions(a, reload)]));
   }
+  // Сбой загрузки кода или стилей — старая вкладка после выкладки; ошибки самого действия показываются как есть.
   async function studio(path, action) {
+    let mod;
     try {
-      const [mod] = await Promise.all([import(path), style("agents")]);
+      [mod] = await Promise.all([import(path), style("agents")]);
+    } catch { staleBuild(); return; }
+    try {
       action(mod);
     } catch (error) { toast(error.message); }
   }
