@@ -54,7 +54,8 @@ def _env(tmp: Path, **extra: str) -> dict[str, str]:
     for name, body in (
         ("curl", f'echo "$@" >> "{sent.as_posix()}"\necho \'{{"ok":true}}\'\nexit 0\n'),
         ("logger", f'echo "$@" >> "{logs.as_posix()}"\nexit 0\n'),
-        ("docker", 'if [ "$1" = ps ]; then exit 0; fi\nexit 1\n'),
+        ("docker", f'case "$*" in *monitor_notice*) echo "${{@: -1}}" >> "{sent.as_posix()}"; exit 0;; esac\n'
+                   'if [ "$1" = ps ]; then exit 0; fi\nexit 1\n'),
     ):
         path = bindir / name
         path.write_bytes(f"#!/bin/bash\n{body}".encode())
@@ -126,7 +127,7 @@ def _verified(tmp: Path, env: dict[str, str], lst: Path) -> None:
 
 
 def _monitor(tmp: Path, env: dict[str, str], runs: int = 2) -> tuple[str, str]:
-    """Два прогона (FAIL_STREAK=2) → stdout последнего и тексты, ушедшие в TG."""
+    """Два прогона (FAIL_STREAK=2) → stdout последнего и тексты тревог (эти ключи идут в Офис)."""
     out = ""
     for _ in range(runs):
         r = _sh(["bash", str(MONITOR), "--check-backup-pending"], env=env, check=True)

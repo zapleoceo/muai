@@ -17,6 +17,7 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -27,61 +28,66 @@ pytestmark = pytest.mark.skipif(shutil.which("bash") is None, reason="нужен
 
 
 def _run(tmp_path: Path, steps: list[str], *, office_rc: int = 0,
-         reply: str = '{"ok":true}') -> list[str]:
-    """Прогнать последовательность проверок; вернуть ушедшие в TG сообщения."""
-    sent = tmp_path / "sent.txt"
+         reply: str = '{"ok":true}', hour: int = 12, grace: int = 15) -> list[str]:
+    """Прогнать проверки; вернуть попытки доставки по порядку, в оба адреса."""
+    trace = tmp_path / "trace"
+    trace.unlink(missing_ok=True)
     # Git Bash prepends its own curl to PATH. Stub commands inside the shell
     # before sourcing the real monitor, so no platform can reach Telegram.
     stub = r"""
-        curl() { printf '%s\0' "$@" >> "$TRACE_FILE"; cat >> "$TRACE_FILE.stdin"; printf '%s' "$REPLY_BODY"; }
-        logger() { printf '%s\n' "$*" >> "$TRACE_FILE.log"; }
+        curl() {
+            cat >> "$TRACE_FILE.stdin"
+            printf '%s\\0' "$@" >> "$TRACE_FILE.argv"
+            printf 'owner\\0%s\\0' "${@: -1}" >> "$TRACE_FILE"
+            printf '%s' "$REPLY_BODY"
+        }
+        logger() { printf '%s\\n' "$*" >> "$TRACE_FILE.log"; }
         docker() {
             case "$*" in *monitor_notice*)
-                printf '%s\0' "${@: -2}" >> "$TRACE_FILE.office"
+                printf '%s\\0' "${@: -2}" >> "$TRACE_FILE"
                 return "$OFFICE_RC" ;;
             esac
         }
         source "$0" "$@"
     """
     env_file = tmp_path / "env"
-    env_file.write_text("TELEGRAM_BOT_TOKEN=sekret-token\nOWNER_TELEGRAM_ID=1\n", encoding="utf-8")
-
-    env = dict(os.environ)
-    env["TRACE_FILE"] = sent.as_posix()
-    env["OFFICE_RC"] = str(office_rc)
-    env["REPLY_BODY"] = reply
-    env["ENV_FILE"] = env_file.as_posix()
-    env["STATE_DIR"] = (tmp_path / "state").as_posix()
+    env_file.write_text("TELEGRAM_BOT_TOKEN=sekret-token\nOWNER_TELEGRAM_ID=1\n",
+                        encoding="utf-8")
+    env = dict(os.environ, TRACE_FILE=trace.as_posix(), OFFICE_RC=str(office_rc),
+               REPLY_BODY=reply, OWNER_HOUR=f"{hour:02d}", OFFICE_GRACE_MIN=str(grace),
+               SYSTEM_DOWN_MIN="30", ENV_FILE=env_file.as_posix(),
+               STATE_DIR=(tmp_path / "state").as_posix())
     subprocess.run(["bash", "-c", stub, MONITOR.as_posix(), "--selftest-notify", *steps],
-                   capture_output=True, text=True, env=env, timeout=60, check=True)
-    if not sent.exists():
-        return []
+                   capture_output=True, text=True, env=env, timeout=120, check=True)
     out = []
-    for argument in sent.read_text(encoding="utf-8").split("\0"):
-        if not argument.startswith("text="):
-            continue
-        assert "%0A" not in argument
-        if argument.startswith("text=⚠️ Вера\n"):
-            out.append("alert")
-        elif argument.startswith("text=✅ Вера · восстановление\n"):
-            out.append("recover")
-        else:
-            pytest.fail("Неизвестный формат уведомления монитора")
+    for to, event, text in _sent(trace):
+        if to == "owner":
+            assert "%0A" not in text and "<b>" not in text
+        out.append(f"{to}:{event}")
     return out
 
 
-def _office(tmp_path: Path) -> list[tuple[str, str]]:
-    """Попытки сообщить в Офис: (событие из message_id, текст)."""
-    trace = tmp_path / "sent.txt.office"
+def _sent(trace: Path) -> list[tuple[str, str, str]]:
     if not trace.exists():
         return []
     args = trace.read_text(encoding="utf-8").split("\0")[:-1]
     out = []
-    for message_id, body in zip(args[::2], args[1::2], strict=True):
-        source, key, event, hour = message_id.split(":")
-        assert (source, key, len(hour)) == ("monitor", "migrations_drift", 10)
-        out.append((event, body))
+    for first, text in zip(args[::2], args[1::2], strict=True):
+        if first == "owner":
+            assert text.startswith("text=⚠️ Вера\n")
+            out.append(("owner", "alert", text.removeprefix("text=")))
+        else:
+            source, _key, event, hour = first.split(":")
+            assert (source, len(hour)) == ("monitor", 10)
+            out.append(("office", "ok" if event == "ok" else "alert", text))
     return out
+
+
+def _texts(tmp_path: Path) -> list[str]:
+    return [text for _, _, text in _sent(tmp_path / "trace")]
+
+
+ALERT, OK, OWNER = "office:alert", "office:ok", "owner:alert"
 
 
 def test_single_blink_says_nothing(tmp_path):
@@ -90,42 +96,42 @@ def test_single_blink_says_nothing(tmp_path):
 
 
 def test_sustained_failure_alerts_once(tmp_path):
-    assert _run(tmp_path, ["fail", "fail", "fail", "fail"]) == ["alert"]
+    assert _run(tmp_path, ["fail", "fail", "fail", "fail"]) == [ALERT]
 
 
 def test_recovery_needs_a_streak_not_one_good_sample(tmp_path):
     """Ровно баг 02.09: авария мигает, и на каждый проблеск уходит «✅»."""
     steps = ["fail", "fail"] + ["ok", "fail", "fail"] * 3
-    assert _run(tmp_path, steps) == ["alert"]
+    assert _run(tmp_path, steps) == [ALERT]
 
 
 def test_recovery_is_announced_after_enough_calm(tmp_path):
-    assert _run(tmp_path, ["fail", "fail", "ok", "ok", "ok"]) == ["alert", "recover"]
+    assert _run(tmp_path, ["fail", "fail", "ok", "ok", "ok"]) == [ALERT, OK]
 
 
 def test_alert_can_fire_again_after_a_real_recovery(tmp_path):
     """Гашение не должно запирать монитор: новая авария обязана прозвучать."""
     steps = ["fail", "fail", "ok", "ok", "ok", "fail", "fail"]
-    assert _run(tmp_path, steps) == ["alert", "recover", "alert"]
+    assert _run(tmp_path, steps) == [ALERT, OK, ALERT]
 
 
 def test_disk_runway_and_usage_share_an_incident(tmp_path):
     # Short pressure spikes, then three sustained bad readings by either metric.
     steps = ["disk-85-9", "disk-84-8"] * 2 + ["disk-86-6", "disk-84-5", "disk-85-6"]
     steps += ["disk-84-8", "disk-85-7", "disk-82-8"] + ["disk-82-9"] * 6
-    assert _run(tmp_path, steps) == ["alert", "recover"]
+    assert _run(tmp_path, steps) == [ALERT, OK]
 
 
 def test_disk_severity_bypasses_reminders_and_recovers_once(tmp_path):
     steps = ["disk-86-5"] * 3 + ["disk-92-0", "disk-91-0", "disk-92-0", "disk-97-0", "disk-97-0"]
     steps += ["disk-88-4"] * 3 + ["disk-80-12"] * 6
-    assert _run(tmp_path, steps) == ["alert", "alert", "alert", "recover"]
-    assert _office(tmp_path) == []  # настоящая авария остаётся у владельца
+    # предупреждение — Офису, критический уровень — владельцу
+    assert _run(tmp_path, steps) == [ALERT, OWNER, OWNER, OK]
 
 
 def test_disk_critical_immediate_even_after_a_recent_warning_recovery(tmp_path):
     steps = ["disk-85-8"] * 3 + ["disk-82-10"] * 6 + ["disk-86-8"] * 3 + ["disk-92-0"]
-    assert _run(tmp_path, steps) == ["alert", "recover", "alert"]
+    assert _run(tmp_path, steps) == [ALERT, OK, OWNER]
 
 
 def test_disk_legacy_files_have_one_recovery(tmp_path):
@@ -133,53 +139,111 @@ def test_disk_legacy_files_have_one_recovery(tmp_path):
     state.mkdir()
     for name in ("disk_warn", "disk_runway", "disk_critical"):
         (state / name).write_text("9999999999", encoding="ascii")
-    assert _run(tmp_path, ["disk-81-11"] * 9) == ["recover"]
+    assert _run(tmp_path, ["disk-81-11"] * 9) == [OK]
 
 
 def test_migrations_wait_for_stable_status_and_notify_on_changed_issue(tmp_path):
     steps = ["drift-a"] * 2 + ["drift-"] + ["drift-a"] * 4 + ["drift-"] * 3
     steps += ["drift-a"] * 3 + ["drift-b"] * 3 + ["drift-a"] * 3 + ["drift-"] * 6
-    assert _run(tmp_path, steps) == []  # владельцу — ничего
-    first, second, last = _office(tmp_path)
-    assert first[1] == "Миграции расходятся с учётом: a"
-    assert second[1] == "Миграции расходятся с учётом: b" and first[0] != second[0]
-    assert last == ("ok", "Учёт миграций сходится с репозиторием.")
+    assert _run(tmp_path, steps) == [ALERT, ALERT, OK]
+    assert _texts(tmp_path) == [
+        "Миграции расходятся с учётом: a",
+        "Миграции расходятся с учётом: b",
+        "✅ Восстановление: Учёт миграций сходится с репозиторием.",
+    ]
 
 
 def test_recurrent_migration_does_not_reset_the_reminder(tmp_path):
     steps = ["drift-a"] * 3 + ["drift-"] * 6 + ["drift-a"] * 3
-    assert _run(tmp_path, steps) == []
-    assert len(_office(tmp_path)) == 2
+    assert _run(tmp_path, steps) == [ALERT, OK]
 
 
 def test_undelivered_migration_notice_is_retried_not_lost(tmp_path):
-    assert _run(tmp_path, ["drift-a"] * 4, office_rc=1) == []
-    assert len(_office(tmp_path)) == 2  # третий и четвёртый замеры
-    assert _run(tmp_path, ["drift-a"] * 3) == []
-    assert len(_office(tmp_path)) == 3  # доставлено, дальше действует пауза
-    assert _run(tmp_path, ["drift-"] * 7, office_rc=1) == []
-    assert _run(tmp_path, ["drift-"] * 2) == []
-    assert [event for event, _ in _office(tmp_path)[3:]] == ["ok"] * 3
+    assert _run(tmp_path, ["drift-a"] * 4, office_rc=1) == [ALERT] * 2
+    assert _run(tmp_path, ["drift-a"] * 3) == [ALERT]  # доставлено, дальше пауза
+    assert _run(tmp_path, ["drift-"] * 7, office_rc=1) == [OK] * 2
+    assert _run(tmp_path, ["drift-"] * 2) == [OK]
 
 
 @pytest.mark.parametrize("reply", ['{"ok":false}', ""])
 def test_unconfirmed_owner_message_is_retried_until_confirmed(tmp_path, reply):
-    assert len(_run(tmp_path, ["fail"] * 4, reply=reply)) == 3  # по разу на проход
-    assert not (tmp_path / "state" / "selftest").exists()
-    (tmp_path / "sent.txt").unlink()
-    assert _run(tmp_path, ["fail"] * 3) == ["alert"]
+    step = "fail:gmail_reauth"
+    assert _run(tmp_path, [step] * 4, reply=reply) == [OWNER] * 3  # по разу на проход
+    assert not (tmp_path / "state" / "gmail_reauth").exists()
+    assert _run(tmp_path, [step] * 3) == [OWNER]
 
 
 def test_unconfirmed_recovery_keeps_the_incident_open(tmp_path):
-    assert _run(tmp_path, ["fail", "fail"]) == ["alert"]
-    _run(tmp_path, ["ok"] * 3, reply="")
+    assert _run(tmp_path, ["fail", "fail"]) == [ALERT]
+    _run(tmp_path, ["ok"] * 3, office_rc=1)
     assert (tmp_path / "state" / "selftest").exists()
-    _run(tmp_path, ["ok"])
+    assert _run(tmp_path, ["ok"]) == [OK]
     assert not (tmp_path / "state" / "selftest").exists()
 
 
 def test_token_stays_out_of_argv_and_log(tmp_path):
-    _run(tmp_path, ["fail", "fail"], reply="")
-    assert "sekret-token" in (tmp_path / "sent.txt.stdin").read_text(encoding="utf-8")
-    for name in ("sent.txt", "sent.txt.log"):
+    _run(tmp_path, ["fail:gmail_reauth"] * 2, reply="")
+    assert "sekret-token" in (tmp_path / "trace.stdin").read_text(encoding="utf-8")
+    for name in ("trace.argv", "trace.log"):
         assert "sekret-token" not in (tmp_path / name).read_text(encoding="utf-8")
+
+
+OWNER_KEYS = ["gmail_reauth", "disk_critical", "llm_cap_warn", "cert_expiring",
+              "cert_expired", "system_down"]
+TECH_KEYS = ["containers_down", "healthz_gateway", "https_dashboard", "disk_warn",
+             "backup_manifest", "mem_critical", "swap_full", "oom_kill", "postgres_down",
+             "gmail_stale", "telegram_silent", "triage_backlog", "broker_offline",
+             "broker_not_configured", "containers_restarting", "something_new"]
+
+
+def test_routing_table(tmp_path):
+    assert _run(tmp_path, [f"fail:{k}" for k in OWNER_KEYS] * 2) == [OWNER] * len(OWNER_KEYS)
+    tech = [f"fail:{k}" for k in TECH_KEYS if k != "disk_warn"]
+    assert _run(tmp_path, tech * 2) == [ALERT] * len(tech)
+    assert _run(tmp_path, ["ok:gmail_reauth"] * 3) == [OK]  # восстановления — в Офис
+
+
+def test_office_outage_falls_back_to_one_owner_message(tmp_path):
+    steps = ["fail:containers_down", "fail:postgres_down", "flush"]
+    first = _run(tmp_path, steps * 3, office_rc=1, grace=0)
+    assert first.count(OWNER) == 1
+    assert "containers_down" in _texts(tmp_path)[first.index(OWNER)]
+    assert "postgres_down" in _texts(tmp_path)[first.index(OWNER)]
+    later = _run(tmp_path, ["fail:swap_full", "fail:swap_full", "flush"] * 2,
+                 office_rc=1, grace=0)
+    assert OWNER not in later  # тот же инцидент
+    _run(tmp_path, ["ok:swap_full", "fail:containers_down", "fail:postgres_down", "flush"])
+    assert not (tmp_path / "state" / "office_fallback").exists()
+    again = _run(tmp_path, ["fail:oom_kill", "fail:oom_kill", "flush"], office_rc=1, grace=0)
+    assert again.count(OWNER) == 1
+
+
+def test_short_office_outage_does_not_reach_the_owner(tmp_path):
+    assert OWNER not in _run(tmp_path, ["fail", "fail", "flush"] * 2, office_rc=1)
+
+
+def test_unconfirmed_fallback_is_retried(tmp_path):
+    steps = ["fail", "fail", "flush"]
+    _run(tmp_path, steps, office_rc=1, grace=0, reply="")
+    assert OWNER in _run(tmp_path, ["flush"], grace=0)
+
+
+@pytest.mark.parametrize("hour", [22, 0, 7])
+def test_night_wakes_the_owner_only_for_outage_and_full_disk(tmp_path, hour):
+    waiting = [f"fail:{k}" for k in OWNER_KEYS if k not in ("system_down", "disk_critical")]
+    assert _run(tmp_path, waiting * 2, hour=hour) == []
+    urgent = ["fail:system_down", "fail:disk_critical"]
+    assert _run(tmp_path, urgent * 2, hour=hour) == [OWNER] * 2
+    assert _run(tmp_path, ["fail", "fail", "flush"], office_rc=1, grace=0, hour=hour) == [ALERT]
+    morning = _run(tmp_path, [*waiting, "flush"], office_rc=1, grace=0, hour=8)
+    assert morning.count(OWNER) == len(waiting) + 1
+
+
+def test_system_down_needs_to_last_without_recovering(tmp_path):
+    assert _run(tmp_path, ["down", "down"]) == []
+    since = tmp_path / "state" / "system_down.since"
+    since.write_text(f"{int(time.time()) - 31 * 60}\n", encoding="ascii")
+    assert _run(tmp_path, ["down", "down"]) == [OWNER]
+    assert _run(tmp_path, ["up"] * 3) == [OK]
+    assert not since.exists()
+    assert _run(tmp_path, ["down"]) == []  # отсчёт заново

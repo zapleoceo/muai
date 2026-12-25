@@ -315,9 +315,9 @@ immediately at first call — fail-fast.
 `vera3-monitor.sh` (cron `*/5 * * * *`) probes `${BROKER_URL}/healthz`.
 Logic:
 - 1 failed probe → silent (transient — maybe deploy in progress).
-- 2 consecutive failures (≥10 min down) → Telegram alert
-  `broker_offline` with throttle 60 min.
-- First successful probe after a streak → `recover` Telegram message.
+- 2 consecutive failures, then the common alert streak → `broker_offline`
+  alert to the Office with throttle 60 min.
+- `monitor_ok_streak` successful probes in a row → recovery notice to the Office.
 
 State counter: `/var/lib/vera3-monitor/broker_fail_streak`.
 
@@ -337,8 +337,8 @@ events pile up in `triage_status='pending'` and drain once the broker is
 back. There is no local fallback by design (Vera has no keys). The fix is
 always "restore the broker", not "fail over inside Vera". The broker
 itself has the redundancy: many keys across many providers, free-first
-chains, health monitoring. `vera3-monitor.sh` alerts on Telegram if the
-broker's `/healthz` is unreachable for ~10 min.
+chains, health monitoring. `vera3-monitor.sh` alerts the Office if the
+broker's `/healthz` stays unreachable (see `monitor-notifications.md`).
 
 ## Verifying it's working
 
