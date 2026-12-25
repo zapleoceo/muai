@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import time
+import unicodedata
 
 import pytest
+from vera_shared import login_codes
 from vera_shared.login_codes import code_digits, holds_code, may_hold_code
 
 
@@ -60,19 +62,46 @@ def test_facts_skip_anything_that_may_be_a_code(text):
     # суммы и телефоны
     "Код купили за 15 000 VND", "Код стоит $4500", "За код отдали 12500 грн", "Код продали, итог 1 200 000",
     "Код согласован, звоните +84 90 123 45 67",
-    # номера и чужие «коды»
-    "Код смотрите в PR #48213", "Код из SINOS-2451 приняли", "Код ошибки 5023", "завершилась с кодом 137", "exit code 1024",
-    "status code 5030", "исходный код занял 4821 строку", "QR-код 4821", "Промокод 4821", "Код товара 48213",
-    "Время: 10:20:30 - Код: 1a2b3c4d-5e6f- - Имя", "Кодекс 4821", "Кодирование 4821", "bypass 4821", "UI pass 4821"])
+    "Коды товаров утвердили сегодня на общем собрании, итоговая сумма 1 200 000",
+    "Дресс-код согласован со всеми гостями и ведущими, звоните +84 90 123 45 67",
+    # номера задач и версии
+    "Код смотрите в PR #48213", "Код из задачи ABC-2451 приняли", "Код собран, версия 48.21.3", "завершилась с кодом 137"])
 def test_facts_keep_ordinary_text(text):
     assert not may_hold_code(text)
 
 
+def _before(text: str) -> bool:
+    """Прежнее правило без исключений для обычных чисел. С ним сверяется нынешнее."""
+    text = unicodedata.normalize("NFKC", text)
+    if login_codes._PASSWORD_ROOT.search(text) or holds_code(text):
+        return True
+    return bool(login_codes._CODE_ROOT.search(text)
+                and (login_codes._FOUR_DIGITS.search(text) or login_codes._VALUE.search(text)))
+
+
+_SHAPES = ["4821", "48213", "482913", "48 21", "482-913", "48.21", "4 8 2 1", "4_8_2_1", "482 000", "1 482 913", "2026", "14.12.26",
+           "AB12", "a1b2c3", "AB12-CD34", "a1b2.c3d4", "G-482913", "ABC-4821", "#4821", "№ 4821", "QWER", "QWER TYUI", "４８２１",
+           "1a2b3c4d-5e6f-", "v4821", "alpha42", "42alpha"]
+_PHRASES = ["код {}", "код: {}", "{} — ваш код", "код{}", "код комнаты {}", "код у гостя сегодня такой {}", "коди {}",
+            "код ошибки {}", "код товара {}", "промокод {}", "QR-код {}", "исходный код {}", "exit code {}", "code {}",
+            "your code is {}", "codes for the guest room today: {}", "{} is the code", "pin {}", "OTP {}", "pass {}", "UI pass {}",
+            "bypass {}", "пасс {}", "kode masuk {}", "mã xác nhận {}", "код для входа. Никому его не показывайте. {}",
+            "error code для входа: {}", "код товара для входа {}", "log in with the code we have sent to you: {}",
+            "Код для входа действует недолго, его нельзя передавать другим гостям и сотрудникам дома, вот он наконец: {}"]
+
+
+@pytest.mark.parametrize("phrase", _PHRASES)
+def test_nothing_code_like_is_lost_against_the_previous_rule(phrase):
+    lost = [text for shape in _SHAPES for text in (phrase.format(shape), phrase.format(shape).upper())
+            if _before(text) and not may_hold_code(text)]
+    assert not lost
+
+
 @pytest.mark.parametrize("text", [
-    "Коды товаров утвердили сегодня на общем собрании, итоговая сумма 1 200 000",
-    "Дресс-код согласован со всеми гостями и ведущими, звоните +84 90 123 45 67"])
-def test_sums_and_phones_near_other_codes_stay(text):
-    assert not holds_code(text) and not may_hold_code(text)
+    "mã đăng nhập 4821", "Đăng nhập bằng mã 4821", "ma dang nhap 4821", "mã đăng nhập: a1b2c3", "mã xác minh 48-21",
+    "Mã để đăng nhập vào phòng khách, xin đừng đưa cho người khác hoặc nhân viên của khách sạn này nhé: 48213"])
+def test_vietnamese_sign_in_codes_are_seen(text):
+    assert may_hold_code(text)
 
 
 @pytest.mark.parametrize("text", ["код " * 10000, "1 " * 20000, "a1-" * 15000, "код для " + "4 8 " * 10000])

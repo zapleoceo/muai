@@ -25,6 +25,16 @@ MAX_VALUE = 500
 MAX_QUESTION = 300
 _QUESTION = re.compile(r"[^.!?\n]*\?+")
 _NO = ("нет", "no")
+#: Изложение само говорит о решении: названо словом или начинается с указания («использовать…»).
+_DECIDED = re.compile(
+    r"(?<!\w)(?:реш(?:ил|ен|ени)|договор(?:ил|енн)|согласован|утвержд|одобр|выбра[нл]|прин(?:ят|ял)|разреш|запре[тщ]|отказ|отлож"
+    r"|отмен|условил|decid|agree|approv|chose|reject|allow|forbid|postpon)|\A\W*(?:не\s+)?[а-яё]+(?:ть|ти|чь)(?:ся|сь)?(?!\w)", re.I)
+#: Отчёт о ходе работы: сделано, проверено, выложено, сменился статус задачи.
+_PROGRESS = re.compile(
+    r"(?<!\w)(?:сдела[нл]|реализова[нл]|разработа[нл]|исправ(?:ил|лен)|провер(?:ил|ен)|протестирова[нл]|вылож(?:ил|ен)|опубликова[нл]"
+    r"|завершен|завершён|заверш(?:ил|ен)|влит|влил|внедр(?:ил|ен|ён)|добав(?:ил|лен)|обнов(?:ил|лен|лён)|созда[нл]|удал(?:ил|ен|ён)"
+    r"|запу(?:стил|щен)|законч|закры[тл]|переведен|переведён|перев[её]л|начат|начал|implemented|fixed|deployed|merged|released|completed"
+    r"|finished|created|updated|added|tested)\w*|(?<!\w)(?:pipeline|пайплайн)|ready to prod|stage test", re.I)
 #: Не темы: «прочее» и «новости» собирают несвязанное.
 _NOT_TOPICS = frozenset({"other", "news"})
 
@@ -131,6 +141,11 @@ def _tail(question: str) -> str:
     return question if len(question) <= MAX_QUESTION else "…" + question[-MAX_QUESTION:].partition(" ")[2]
 
 
+def states_decision(summary: str) -> bool:
+    """Решение, договорённость или указание, а не отчёт о сделанном."""
+    return bool(_DECIDED.search(summary)) and not _PROGRESS.search(summary)
+
+
 def _decisions(view: EventView, context: EventContext, mutation: Mutation) -> list[Fact]:
     """Изложение пишет разбор входящих, то есть модель: число, которого нет в событии, фактом не станет."""
     signals, body = view.triage.get("signals"), body_of(view)
@@ -140,6 +155,6 @@ def _decisions(view: EventView, context: EventContext, mutation: Mutation) -> li
     facts = []
     for signal in signals:
         summary = str(signal.get("summary") or "").strip()[:MAX_VALUE] if isinstance(signal, dict) else ""
-        if summary and signal.get("type") == "decision" and numbers(summary) <= numbers(body):
+        if summary and signal.get("type") == "decision" and states_decision(summary) and numbers(summary) <= numbers(body):
             facts.append(make_fact("decision", numbered(DECISION, taken), summary, view, context, mutation))
     return facts

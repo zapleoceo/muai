@@ -45,7 +45,7 @@ pytestmark = [
                        reason="Set RUN_INTEGRATION_TESTS=1 + provide TEST_DATABASE_URL"),
     pytest.mark.asyncio,
 ]
-VALUE = "Новый поставщик"
+VALUE = "Выбран новый поставщик"
 SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "knowledge_facts_pilot.py"
 
 
@@ -149,12 +149,12 @@ async def test_undo_after_a_new_rule_brings_the_replaced_back(db, monkeypatch):
     first = {st.event_id: st for st in await _waiting()}
     _next_rule(monkeypatch)
     # Первому новое правило даёт другое значение, второму — ничего.
-    await db.execute("UPDATE events SET triage_metadata = replace(triage_metadata::text, 'Новый', 'Другой')::jsonb"
+    await db.execute("UPDATE events SET triage_metadata = replace(triage_metadata::text, 'новый', 'другой')::jsonb"
                      " WHERE id = $1", rows[0])
     await db.execute("UPDATE events SET triage_metadata = '{}' WHERE id = $1", rows[1])
     run = await run_pass(10)
     now = {st.event_id: st for st in await _waiting()}
-    assert now[rows[0]].text == "Другой поставщик" and rows[1] not in now
+    assert now[rows[0]].text == "Выбран другой поставщик" and rows[1] not in now
     await decide(_id(now[rows[2]]), now[rows[2]].version, False, "test")
     await db.execute("UPDATE events SET content_text = 'Другое' WHERE id = $1", rows[3])
     await drain()
@@ -260,8 +260,9 @@ async def test_an_answer_needs_its_question(db):
 
 
 async def test_a_slack_thread_answers_its_root(db):
-    async def say(ts: str, text: str, root: str | None = None, value: str | None = None) -> int:
-        row = await add_event(db, f"C1:{ts}", text, source="slack", account="team/me", project="veranda", metadata={
+    async def say(ts: str, text: str, root: str | None = None, value: str | None = None,
+                  project: str = "veranda") -> int:
+        row = await add_event(db, f"C1:{ts}", text, source="slack", account="team/me", project=project, metadata={
             "channel_id": "C1", "ts": ts, "thread_ts": root, "in_thread": bool(root) and root != ts})
         if value:
             signals = json.dumps({"signals": [{"type": "decision", "summary": value}]}, ensure_ascii=False)
@@ -275,9 +276,12 @@ async def test_a_slack_thread_answers_its_root(db):
     await say("2.1", "Обсудим поставку", "2.1")
     await say("2.2", "Решили сменить поставщика", "2.1", VALUE)
     await say("3.2", "Да", "3.1")
+    await say("4.1", "Обсудим поездку", "4.1", project="family")
+    await say("4.2", "Решили сменить поставщика", "4.1", VALUE)
     await drain()
     run = await run_pass(10)
     assert run.counts["no_question"] == 1, "корня ветки нет"
+    assert run.counts["personal"] == 2, "личный корень закрывает и ответ, хотя вопроса в нём нет"
     assert {(st.text, st.question_id) for st in await _waiting()} == {("Едем в четверг? — да", asked), (VALUE, None)}
 
 
