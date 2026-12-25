@@ -340,6 +340,19 @@ async def test_failure_committed_after_its_younger_neighbour_is_not_lost(sqlite_
 
 
 @pytest.mark.asyncio
+async def test_question_right_after_the_stop_comes_alone(sqlite_db, monkeypatch):
+    monkeypatch.setattr(office_closures, "owner_words", AsyncMock(return_value="просьба"))
+    assert await office_closures.post_failures(DAY, view.failed_html) == 0
+    async with get_session() as db:
+        db.add(RoomTaskRow(room="main", task_id="t", title="t", created_by="office_dashboard", project="Vera"))
+        db.add(RoomTaskEventRow(room="main", task_id="t", kind="blocked", agent="claude", at=DAY, data={}))
+    assert await office_closures.post_failures(DAY + timedelta(seconds=2), view.failed_html) == 0
+    async with get_session() as db:
+        db.add(RoomTaskQuestionRow(room="main", task_id="t", asked_by="claude", question="?", status="open"))
+    assert await office_closures.post_failures(DAY + timedelta(seconds=10), view.failed_html) == 0
+
+
+@pytest.mark.asyncio
 async def test_alarm_undelivered_for_a_day_is_shown_in_the_pult_and_still_repeated(sqlite_db):
     async with get_session() as db:
         for event in (5, 6):

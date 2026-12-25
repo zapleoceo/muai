@@ -26,6 +26,7 @@ ROOM = "main"
 MARK = "owner_mail_mark"  # started: первый запуск этих правил, читает миграция 144; failures: курсор событий
 PER_PASS = 50
 PER_MESSAGE = 25  # строк в одном сообщении сводки
+SETTLE = timedelta(seconds=5)  # вопрос по остановленной карточке задают следом: тогда придёт только он
 LATE = timedelta(hours=1)  # номер события выдаётся до фиксации транзакции: столько ждём её соседей с меньшим номером
 FAILED = ("blocked", "cancelled")
 #: Внутренняя метка в начале названия: «F5: …», «PRM-15 · …», «[R3] …»; номер входящего в конце.
@@ -121,6 +122,7 @@ async def post_failures(now: datetime, render: Callable[[Card, str], str]) -> in
         seen = {int(key): at for key, at in mark.body.get("seen", {}).items()}
         rows = (await db.scalars(select(Event).where(
             Event.id > mark.body["event"], Event.id.not_in(seen), Event.room == ROOM, Event.kind.in_(FAILED),
+            Event.at <= now - SETTLE,
             or_(Event.agent.is_(None), Event.agent != OWNER), Event.task_id.not_like(help_task_id("%")),
         ).order_by(Event.id).limit(PER_PASS))).all()
         posted = 0
