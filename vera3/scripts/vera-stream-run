@@ -99,13 +99,14 @@ done
 
 excl=()
 for t in "${EXCLUDE_DATA[@]}"; do excl+=("--exclude-table-data=$t"); done
-dump=(timeout "$MAX_DUMP" docker exec -e PGAPPNAME="$APP" "$CONTAINER"
+dump=(docker exec -e PGAPPNAME="$APP" "$CONTAINER"
     pg_dump -U "$ROLE" -d "$DB" -w -Fc --snapshot="$snap" --lock-wait-timeout=60s "${excl[@]}")
 # Freshness mark (docs/deploy-ops.md): switched on by creating the directory, never changes the dump.
 if [ -f "$MARK_TOOL" ] && [ -d "$MARK_DIR" ]; then
-    bash "$MARK_TOOL" run "$PROJECT" db -- "${dump[@]}" 9>&-
+    # the limit is outside: it must also stop the tool that waits for a stalled reader
+    timeout "$MAX_DUMP" bash "$MARK_TOOL" run "$PROJECT" db -- "${dump[@]}" 9>&-
 else
-    "${dump[@]}" 9>&-
+    timeout "$MAX_DUMP" "${dump[@]}" 9>&-
 fi
 
 # The dump is complete and consistent at this point (pg_dump imported the snapshot);
