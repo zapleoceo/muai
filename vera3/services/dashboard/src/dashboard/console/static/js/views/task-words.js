@@ -23,7 +23,7 @@ function clean(text) {
 
 /** Одна строка простыми словами или null: технический текст целиком не показываем и не переписываем. */
 export function human(text) {
-  const words = clean(plain(text));
+  const words = plain(clean(text));
   return /[\p{L}\p{N}]/u.test(words) && !technical(words) ? words : null;
 }
 
