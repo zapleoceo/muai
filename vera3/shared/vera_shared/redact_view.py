@@ -45,6 +45,16 @@ _LABEL_GAP = re.compile(
     rf"(?i)((?<![^\W_])(?:{_LABELS})(?:[ \t]+[\w.@-]{{1,40}}){{1,3}}[\"']?\s*[:=]\s*[\"']?)"
     rf"(?!(?:null|none|true|false){_VALUE_END}|[0-9]+{_VALUE_END}|https?://"
     rf"|(?-i:[a-zа-яё]{{1,6}}){_VALUE_END})[^\s\"',;&]{{4,500}}")
+# Метки во множественном числе чаще проза, поэтому значением считается только слово с цифрой
+# или знаком; числа, даты, URL и адреса почты остаются. Список значений закрывается целиком.
+_PLURALS = (r"passwords|passwds|tokens|secrets|api[ _-]?keys"
+            r"|парол(?:и|ей|ям|ями|ях)|(?:токен|секрет)(?:ы|ов|ам|ами|ах)")
+_PLURAL_VALUE = (
+    rf"(?!https?://|[0-9][0-9.,:/-]*[a-zа-яё%]{{0,4}}{_VALUE_END}|[\w.+-]+@[\w-]+\.)"
+    r"""(?=[^\s"',;&]{0,499}[0-9!@#$%^*+=_])[^\s"',;&]{4,500}""")
+_LABEL_PLURAL = re.compile(
+    rf"(?i)((?<![^\W_])(?:{_PLURALS})(?:[ \t]+[\w.@()/-]{{1,40}}){{0,5}}[\"']?[ \t]*[:=]\s*[\"']?)"
+    rf"{_PLURAL_VALUE}(?:[,;]?[ \t]+(?:(?:и|and)[ \t]+)?{_PLURAL_VALUE}){{0,9}}")
 _AUTH = re.compile(
     r"(?i)((?<![^\W_])authorization[\"']?\s*[:=]\s*[\"']?(?:(?:bearer|basic|token)[ \t]+)?)"
     r"[^\s\"',;]{4,2000}")
@@ -108,7 +118,7 @@ def redact_view(text: str) -> str:
     out = _PEM.sub(MASK, redact_passwords(text, MASK))
     out = _KEYS.sub(MASK, out)
     out = _TG.sub(MASK, out)
-    for rx in (_AUTH, _BEARER, _ENV, _ENV_TOKEN, _LABEL, _LABEL_GAP, _PARAM, _KEY_PARAM):
+    for rx in (_AUTH, _BEARER, _ENV, _ENV_TOKEN, _LABEL, _LABEL_GAP, _LABEL_PLURAL, _PARAM, _KEY_PARAM):
         out = rx.sub(rf"\g<1>{MASK}", out)
     out = _CHUNK.sub(_mask_code, out)
     return _USERINFO.sub(rf"\g<1>{MASK}", out)

@@ -264,3 +264,33 @@ def test_numeric_env_passwords_masked(text):
 
 def test_numeric_token_limit_intact():
     assert redact_view("MAX_TOKEN=4096") == "MAX_TOKEN=4096"
+
+
+@pytest.mark.parametrize("text", [
+    "Пароли от нового тестового сервера: Zk9synthetic77",
+    "пароли: Zk9synthetic77",
+    "passwords for the staging box (eu): Zk9synthetic77",
+    "Токены бота на этой неделе = Zk9_synthetic77",
+    "секреты для стенда:\nZk9synthetic77",
+    "api keys of the sandbox: Zk9synthetic77",
+    "Пароли от стендов: Zk9synthetic77, Zk9synthetic88 и Zk9synthetic99",
+])
+def test_plural_labels_with_extra_words_are_masked(text):
+    out = redact_view(text)
+    assert MASK in out and "synthetic" not in out
+
+
+@pytest.mark.parametrize("text", [
+    "Пароли от почты: спросить завтра",
+    "Passwords must be changed: every quarter",
+    "Tokens spent per day: 4096",
+    "Токены за неделю: 12,5k",
+    "Секреты успеха: Терпение",
+    "tokens by provider: DeepSeek",
+    "Passwords reset on: 2026-12-26",
+    "Пароли обновили, подробности: https://example.org/a1",
+    "Пароли прислать на адрес: user1@example.org",
+    "Secrets of the trade: patience.",
+])
+def test_plain_phrases_with_plural_labels_stay(text):
+    assert redact_view(text) == text
