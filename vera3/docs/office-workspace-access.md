@@ -73,7 +73,11 @@ Dot (room #8826, #8939): проверка под учётными данными
 текущий (`current_executor`) с той же эпохой и принципалом, его машина — машина
 workspace. С `session=` (транзакция `office_accept`) читает в ней под `FOR SHARE`.
 Снимок для выбора спрашивает всех сразу: `proven(epochs, now)` (порт `ProvenProjects`) берёт
-неистёкшие результаты комнаты одним запросом (`live_results`) и проверяет те же привязки.
+неистёкшие результаты комнаты вместе с проверкой тех же привязок одним запросом
+(`access_repo.proven_results`: join с workspace, текущим исполнителем и наибольшей версией
+допуска) — вместо трёх запросов `binding_holds` на каждый результат. `live_results` —
+те же результаты без проверки привязок. Индекс `ix_office_access_results_live`
+(room, expires_at) — миграция 141.
 
 Отзыв:
 - **workspace** — `revoke_workspace` (`access_workspaces_cli revoke`): `revoked_at`,

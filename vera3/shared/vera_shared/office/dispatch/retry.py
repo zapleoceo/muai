@@ -30,7 +30,12 @@ from vera_shared.office.dispatch.canary import canary_projects, is_canary, offer
 from vera_shared.office.dispatch.give_up_summary import summarise_give_ups
 from vera_shared.office.dispatch.issue import awaits_executor, issue_offer, offer_deadline
 from vera_shared.office.dispatch.schedule import LAST_ROUND
-from vera_shared.office.dispatch.shadow import DISPATCHER_AGENT, ROOM, decide_bounded
+from vera_shared.office.dispatch.shadow import (
+    DISPATCHER_AGENT,
+    ROOM,
+    decide_bounded,
+    pass_snapshot,
+)
 from vera_shared.office.files_in_work import files_busy
 from vera_shared.office.ports.router import DEFAULT_TASK_TYPE, RouteContext, Router
 from vera_shared.room.source_kind import SERVICE
@@ -101,11 +106,12 @@ async def retry_pass(router: Router, *, room: str = ROOM) -> int:
         waiting = await retry_repo.candidates(s, room, now=utc_naive_now(), projects=projects,
                                             missed=offers_missed())
     sent, deadline = 0, time.monotonic() + RETRY_BUDGET_S
-    for task_id in _batch(room, waiting):
-        _seen[room].add(task_id)
-        sent += await retry_due(router, room, task_id)
-        if time.monotonic() >= deadline:
-            break
+    with pass_snapshot(router):  # реестр исполнителей — один раз на проход
+        for task_id in _batch(room, waiting):
+            _seen[room].add(task_id)
+            sent += await retry_due(router, room, task_id)
+            if time.monotonic() >= deadline:
+                break
     await summarise_give_ups(room, utc_naive_now())
     return sent
 
