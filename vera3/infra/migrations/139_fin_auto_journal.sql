@@ -1,9 +1,11 @@
 -- 139: правила владельца применяются сами, с журналом и отменой (Финансист, FIN-07, решение владельца 25.12).
--- Только добавляет, идемпотентна. fin_transactions не меняется, записанные объяснения не меняются.
+-- Только добавляет, идемпотентна. fin_transactions, записанные объяснения и прежние ответы не меняются.
 --
--- fin_explain_rules.narrowed — владелец сузил правило до счёта из ответа. По умолчанию false: правило действует на
--- любой свой счёт. fin_auto_journal — журнал того, что код записал сам: применение, отмена владельцем, снятие при
--- отзыве правила. Отменённое владельцем по той же операции и тому же правилу код больше не применяет.
+-- fin_explain_rules.narrowed — правило только для счёта из ответа. Прежние правила остаются на своём счёте (true),
+-- новые действуют на любой свой счёт (false).
+-- fin_explain_rules.auto_from — раньше этого момента правило само ничего не записывает. У прежних правил это накат.
+-- fin_auto_journal — журнал того, что код записал сам: применение, отмена владельцем, снятие при отзыве или сужении
+-- правила. Операцию с отменой код сам больше не объясняет.
 -- Накат: scripts/apply_migration.sh infra/migrations/139_fin_auto_journal.sql (после 133).
 -- Откат: infra/migrations/rollback/139_fin_auto_journal.down.sql (сначала вернуть прежний код).
 
@@ -11,7 +13,10 @@
 BEGIN;
 SET LOCAL lock_timeout = '5s';
 
-ALTER TABLE fin_explain_rules ADD COLUMN IF NOT EXISTS narrowed BOOLEAN NOT NULL DEFAULT false;
+-- Значение по умолчанию в ADD COLUMN получают прежние строки; повторный накат колонку и решения владельца не трогает.
+ALTER TABLE fin_explain_rules ADD COLUMN IF NOT EXISTS narrowed BOOLEAN NOT NULL DEFAULT true;
+ALTER TABLE fin_explain_rules ALTER COLUMN narrowed SET DEFAULT false;
+ALTER TABLE fin_explain_rules ADD COLUMN IF NOT EXISTS auto_from TIMESTAMP NOT NULL DEFAULT (now() AT TIME ZONE 'UTC');
 
 CREATE TABLE IF NOT EXISTS fin_auto_journal (
     id           BIGSERIAL    PRIMARY KEY,

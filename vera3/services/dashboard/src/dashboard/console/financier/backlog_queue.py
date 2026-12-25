@@ -2,7 +2,7 @@
 
 Поводы: bank_rule — банк сам назвал платёж, а разбор этого ещё не учёл;
 new — не разбиралась; error — был сбой; changed — изменилась сама операция или ответ владельца;
-explained — появилось объяснение F5; owner_rule — новое правило владельца подходит к операции;
+explained — появилось объяснение F5; undone — владелец отменил запись кода или сузил правило; owner_rule — новое правило владельца подходит к операции;
 transfer — нашлась вторая половина перевода между своими
 счетами или владелец отклонил эту пару; receipt — подтверждён чек; document — в Вере появилась та же сумма; rules — модель решала по прежним правилам.
 """
@@ -16,6 +16,7 @@ from typing import Any
 from sqlalchemy import BigInteger, DateTime, Numeric, bindparam, text
 from vera_shared.db.engine import get_session
 from vera_shared.events.visibility import not_hidden_sql
+from vera_shared.finance import auto_journal
 from vera_shared.finance.explain_repo import OWNER_ANSWER, SHOP
 from vera_shared.finance.explain_rules import identifies
 from vera_shared.finance.recipient_name import numbered
@@ -87,6 +88,7 @@ async def _by_rules(refs: set[str], only: Iterable[int] | None = None) -> dict[s
     gone = await deps_plan.revoked_rules()
     if rules_mod is None or not (rules or gone) or not refs:
         return found
+    undone = await deps_plan.undone_rules()
     async with get_session() as s:
         created = dict((await s.execute(text("SELECT id, created_at FROM fin_explain_rules WHERE NOT archived")
                                         .columns(created_at=DateTime()))).all())
@@ -99,7 +101,10 @@ async def _by_rules(refs: set[str], only: Iterable[int] | None = None) -> dict[s
     for tx in operations:
         fits = [r for r in rules if deps_plan.by_rules(rules_mod, tx, [r])]
         if fits:
-            found["ruled"].append(tx["id"])
+            # Подходящие правила с разными ответами операцию не объясняют, отменённое владельцем тоже.
+            chosen = deps_plan.by_rules(rules_mod, tx, rules)
+            if chosen and (tx["id"], chosen.rule) not in undone:
+                found["ruled"].append(tx["id"])
             if tx["seen_at"] and any(created.get(r.id) and created[r.id] > tx["seen_at"] for r in fits):
                 found["renewed"].append(tx["id"])
                 continue
@@ -125,6 +130,9 @@ async def _due(s: Any) -> str:
     if await has_table("fin_explanations"):
         cases.append("WHEN EXISTS (SELECT 1 FROM fin_explanations x WHERE x.tx_id = t.id"
                      " AND x.explained_at > s.updated_at) THEN 'explained'")
+    if await auto_journal.ready(s):
+        cases.append("WHEN EXISTS (SELECT 1 FROM fin_auto_journal j WHERE j.tx_id = t.id AND j.action <> 'applied'"
+                     " AND j.at > s.updated_at) THEN 'undone'")
     cases += ["WHEN t.id IN :renewed THEN 'owner_rule'", "WHEN t.id IN :paired THEN 'transfer'"]
     if await has_table("fin_tx_links"):
         cases.append("WHEN EXISTS (SELECT 1 FROM fin_tx_links l JOIN events e ON e.id = l.event_id"
@@ -254,12 +262,13 @@ async def groups(refs: set[str]) -> dict[str, list[dict[str, Any]]]:
 async def answers(refs: set[str]) -> dict[str, GroupAnswer]:
     """Группы, где владелец объяснил хотя бы одну операцию, с последним ответом и его отказом, если он был. Только чтение."""
     result, gone = {}, await deps_plan.revoked_rules()
+    undone = {tx_id for tx_id, _ in await deps_plan.undone_rules()}  # о них отдельный вопрос, общий ответ не для них
     for group, found in (await groups(refs)).items():
         given = [r for r in found if r["explanation"]]
         if given:
             last = max(given, key=lambda r: (r["explained_at"] or datetime.min, r["id"]))
             result[group] = GroupAnswer(last["id"], last["explanation"], [r["id"] for r in found],
-                                        summary([r for r in found if not r["known"]]), _revoked_at(last, gone),
+                                        summary([r for r in found if not r["known"] and r["id"] not in undone]), _revoked_at(last, gone),
                                         _one_purpose(last) and not _differ(given))
     # Отказы, данные до разделения групп по счетам и видам операций, записаны с прежним ключом и остаются в силе.
     keys = {group: [answer_key(g, a.explanation) for g in (group, group.partition("#")[0], group.partition("@")[0])] for group, a in result.items()}

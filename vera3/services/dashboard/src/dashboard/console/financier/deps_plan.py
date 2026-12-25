@@ -50,11 +50,20 @@ async def owner_rules() -> list[Any]:
 
 async def apply_rule(tx_id: int, refs: set[str]) -> bool:
     """Правило из ответа владельца записывается само (FIN-07, миграция 139): без вопроса и предложения, с журналом
-    и отменой. False — записи нет: хранилище без 139, операция раньше ответа или владелец эту запись отменил."""
+    и отменой. False — записи нет, остаётся предложение: `FINANCE_EXPLAIN=off`, хранилище без 139, операция раньше
+    ответа, прежнее правило без отметки «и для следующих» или отказ владельца."""
     repo = module("vera_shared.finance.explain_repo")
-    if repo is None or not hasattr(repo, "apply_rules_to") or not await has_table("fin_explanations"):
+    if repo is None or not repo.enabled() or not await has_table("fin_explanations"):
         return False
     return bool(await repo.apply_rules_to(tx_id, refs))
+
+
+async def undone_rules(tx_ids: list[int] | None = None) -> set[tuple[int, str]]:
+    """Операции и правила, запись которых владелец отменил: это правило их больше не объясняет."""
+    repo = module("vera_shared.finance.explain_repo")
+    if repo is None or not hasattr(repo, "undone") or not await has_table("fin_explain_rules"):
+        return set()
+    return await repo.undone(tx_ids)
 
 
 async def revoked_rules() -> list[Any]:
@@ -88,7 +97,7 @@ async def rule_explanation(tx: dict[str, Any]) -> dict[str, Any] | None | Unavai
             return dict(known)
     rules = await owner_rules()
     found = by_rules(rules_mod, tx, rules)
-    if found is None:
+    if found is None or (tx["id"], found.rule) in await undone_rules([tx["id"]]):
         return None
     out = {"explanation": found.explanation, "explained_by": found.explained_by, "rule": found.rule}
     rule = next((r for r in rules if f"owner_rule:{r.id}" == found.rule), None)
