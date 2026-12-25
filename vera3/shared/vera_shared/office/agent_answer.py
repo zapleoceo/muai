@@ -79,7 +79,7 @@ async def submit_in(db: AsyncSession, room: str, task_id: str, qid: int, text: s
         mark = await db.get(Item, (pm_engine.MARK, str(qid)))
         # Duet and DOT decide what only sounds like a matter of the owner. The wide word list is for the others.
         matter = (owner_decides if curator else question_needs_owner)(
-            question.question, task.title, await whole_step(db, task_id, task.next_action))
+            question.question, task.title, await whole_step(db, room, task_id, task.next_action))
         if (matter or question.asked_by == VOICE or owner_wait(task) or (mark and mark.body.get("owner_only"))
                 or await db.scalar(select(pm_engine.confirmation()).where(Question.qid == qid))):
             raise questions.QuestionState(REFUSED)

@@ -38,6 +38,7 @@ from vera_shared.office.dispatcher_names import SERVER_DISPATCHER
 from vera_shared.room import messages, questions, task_queue, tasks
 from vera_shared.room.lease_instances import register_instance
 from vera_shared.room.task_card import read_card
+from vera_shared.room.task_events import record_event
 
 pytestmark = pytest.mark.asyncio
 ENDED = ("done", "failed", "cancelled")
@@ -346,8 +347,8 @@ async def test_a_long_brief_in_a_code_fence_is_issued_whole_at_once(broker):
         history = await db.scalar(select(RoomTaskEventRow.text).where(RoomTaskEventRow.kind == "metadata_updated"))
         assert len(card.next_action) == full_brief.NEXT_ACTION_MAX and card.next_action.startswith(full_brief.HEAD)
         assert "я" * 2500 in history and "Проверка в проде" in history and card.note is None
-        assert await full_brief.whole_step(db, "c", card.next_action) == history  # the reviewer sees all of it
-        assert await full_brief.whole_step(db, "c", "Свой шаг") == "Свой шаг"
+        assert await full_brief.whole_step(db, "main", "c", card.next_action) == history  # the reviewer sees all of it
+        assert await full_brief.whole_step(db, "main", "c", "Свой шаг") == "Свой шаг"
         card.note = "Начал"  # the executor writes its own notes, the brief does not depend on them
     read = task_view((await read_card(room="main", task_id="c", events=1))["task"])
     assert read["full_brief"] == history and read["note"] == "Начал"
@@ -369,8 +370,9 @@ async def test_money_after_the_beginning_of_a_brief_is_still_a_matter_of_the_own
         task.next_action = full_brief.card_step(text)
         question = await db.get(RoomTaskQuestionRow, qid)
         assert await question_route.first_responder(db, task, question) == pm_engine.WITH_PM
-    async with st.atomic():
-        await st.put(office_pm.KIND, "t", {"brief": text, "state": "ready"})
+    async with get_session() as db:
+        await record_event(db, room="main", task_id="t", kind="metadata_updated", agent=full_brief.WRITER,
+                           source_kind="service", text=text, data={"action": full_brief.ACTION})
     async with get_session() as db:
         task, question = await db.get(RoomTaskRow, ("main", "t")), await db.get(RoomTaskQuestionRow, qid)
         assert await question_route.first_responder(db, task, question) == pm_engine.WITH_PRIVATE

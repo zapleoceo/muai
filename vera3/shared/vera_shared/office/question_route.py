@@ -47,5 +47,5 @@ async def first_responder(db: AsyncSession, task: Task, question: Question) -> s
     if question.asked_by == VOICE or asks_approval(question.question, named=named):
         return WITH_OWNER
     ours = is_personal(task) or named or question_needs_owner(
-        question.question, task.title, await whole_step(db, task.task_id, task.next_action))
+        question.question, task.title, await whole_step(db, task.room, task.task_id, task.next_action))
     return WITH_PRIVATE if ours else WITH_PM

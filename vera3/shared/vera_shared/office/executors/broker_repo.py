@@ -107,4 +107,4 @@ async def offered_task(s: AsyncSession, executor_id: str, offer_id: str) -> Offe
     if row is None:
         return None
     found = OfferedTask(offer_id, *row)
-    return replace(found, next_action=await whole_step(s, found.task_id, found.next_action))
+    return replace(found, next_action=await whole_step(s, found.room, found.task_id, found.next_action))

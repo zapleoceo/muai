@@ -323,7 +323,7 @@ async def start(room, task_id, revision, ci, base, tree, *, run=None, session=No
         # The engine may need several turns for a long change, so it holds the lease like the submission did.
         row.lease_until = max(row.lease_until, utc_naive_now() + (RESERVE if run is None else LEASE))
         event = await _write(db, row, "qa_running", data, "Независимый ОТК")
-        return event.id, data, f"{row.title}\n{await whole_step(db, row.task_id, row.next_action) or ''}"
+        return event.id, data, f"{row.title}\n{await whole_step(db, row.room, row.task_id, row.next_action) or ''}"
 
 
 async def running(room, task_id, run):
@@ -340,7 +340,7 @@ async def running(room, task_id, run):
                 or row.lease_holder != event.data["developer"] or row.project != event.data["project"]):
             return None
         await _guard(db, row)
-        return event.id, dict(event.data), f"{row.title}\n{await whole_step(db, row.task_id, row.next_action) or ''}"
+        return event.id, dict(event.data), f"{row.title}\n{await whole_step(db, row.room, row.task_id, row.next_action) or ''}"
 
 
 async def prior_verdict(room, task_id, repo, sha, developer):

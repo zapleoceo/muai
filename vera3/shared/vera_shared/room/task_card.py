@@ -23,7 +23,7 @@ async def read_card(*, room: str, task_id: str, events: int) -> dict[str, Any]:
         if row is None:
             raise TaskNotFound(room, task_id)
         [card] = await tasks_with_attention(s, [row], utc_naive_now())
-        if (whole := await whole_step(s, task_id, row.next_action)) != row.next_action:
+        if (whole := await whole_step(s, room, task_id, row.next_action)) != row.next_action:
             card["full_brief"] = whole
         latest = (await s.execute(select(RoomTaskEventRow).where(
             RoomTaskEventRow.room == room, RoomTaskEventRow.task_id == task_id,

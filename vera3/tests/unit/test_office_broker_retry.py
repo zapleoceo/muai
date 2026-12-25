@@ -23,7 +23,6 @@ from test_office_broker_executor import (  # noqa: E402, F401
     _row,
     env,
 )
-from vera_shared.db.models_console import ConsoleStudioItemRow  # noqa: E402
 from vera_shared.db.models_office_dispatch import OfficeTaskDispatchRow  # noqa: E402
 from vera_shared.db.models_office_offers import OfficeOfferRow  # noqa: E402
 from vera_shared.db.models_office_registry import (  # noqa: E402
@@ -42,7 +41,8 @@ from vera_shared.office.executors.broker_repo import (  # noqa: E402
     offered_task,
     open_submission,
 )
-from vera_shared.office.full_brief import HEAD, card_step  # noqa: E402
+from vera_shared.office.full_brief import ACTION, HEAD, WRITER, card_step  # noqa: E402
+from vera_shared.room.task_events import record_event  # noqa: E402
 
 pytestmark = pytest.mark.asyncio
 KEY = ("main", "t1")
@@ -197,7 +197,8 @@ async def test_the_next_run_after_a_return_gets_the_whole_brief(sqlite_db, env, 
     await open_task(sqlite_db, "t1")
     async with sqlite_db() as s:
         (await s.get(RoomTaskRow, KEY)).next_action = card_step(brief)
-        s.add(ConsoleStudioItemRow(kind="office_pm", id="t1", body={"brief": brief}))
+        await record_event(s, room="main", task_id="t1", kind="metadata_updated", agent=WRITER,
+                           source_kind="service", text=brief, data={"action": ACTION})
         await s.commit()
     assert await live.offer_due(router(), "main", "t1") == 1
     await ex.tick()
