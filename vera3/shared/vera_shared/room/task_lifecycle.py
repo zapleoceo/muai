@@ -44,7 +44,6 @@ from vera_shared.room.task_status import FINAL_STATUSES, HELD_STATUSES, OPEN, RE
 from vera_shared.room.task_store import _locked
 from vera_shared.room.task_view import task_dict
 from vera_shared.room.transitions import (
-    CHECKPOINT,
     HANDOFF,
     LEASE,
     By,
@@ -352,13 +351,9 @@ async def release(*, room: str, task_id: str, agent: str, fencing_token: int,
                     until = now + timedelta(seconds=executor_quota_seconds)
                     registered.paused_until = max(registered.paused_until or now, until)
                     record_quota_pause(s, registered.executor_id, now, until)
-            # A pre-existing genuine dependency is independent of this return.
-            drop_lease(row, CHECKPOINT)
-        if status == OPEN:
-            return_to_queue(row, by=By.RELEASE, reset=(*LEASE, *HANDOFF), now=now)
-        else:
+        drop_lease(row, (*LEASE, *HANDOFF))
+        if status != OPEN:
             move(row, status, by=By.RELEASE)
-            drop_lease(row, (*LEASE, *HANDOFF))
         if (status != "open" or not keep_wait or not row.waiting_until or row.waiting_until <= now
                 or capacity_wait):
             clear_holder_wait(row)
@@ -375,5 +370,8 @@ async def release(*, room: str, task_id: str, agent: str, fencing_token: int,
             fencing_token=fencing_token, text=note, data=delivery,
         )
         await keep_waiting(s, row, row.updated_at)
+        if status == OPEN:  # last: the journal and the rest of the batch still need the holder
+            return_to_queue(row, by=By.RELEASE, now=now)
+            await s.flush()
         await s.refresh(row)
         return task_dict(row)
