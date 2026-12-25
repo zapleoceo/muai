@@ -446,7 +446,11 @@ async def test_no_code_writes_a_holder_past_the_barrier() -> None:
     takes, enters = {}, set()
     root = SHARED.parents[1]
     for path in (*SHARED.rglob("*.py"), *root.glob("services/*/src/**/*.py")):
-        for fn in _outer_functions(ast.parse(path.read_text(encoding="utf-8"))):
+        text = path.read_text(encoding="utf-8")
+        # Every name judged below is written in the source as is: a file without any of them is not parsed.
+        if not any(word in text for word in ("lease_holder", "apply_claim", "enter")):
+            continue
+        for fn in _outer_functions(ast.parse(text)):
             calls = {node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, "id", "")
                      for node in ast.walk(fn) if isinstance(node, ast.Call)}
             if "enter" in calls:
