@@ -142,7 +142,7 @@ def timeline(rows: list[dict], settings: list[dict], month: str, *,
         for entry in ledger._occurrences(row, start):
             kind = entry["kind"]
             actual = entry.get("settled") if kind in ledger.PLANS else entry["day"]
-            actual = (bank_days or {}).get((entry["id"], actual or ""), actual)
+            actual = (bank_days or {}).get((entry.get("id", ""), actual or ""), actual)
             if not actual or (day := date.fromisoformat(actual)) >= end:
                 continue
             name = entry["account"]

@@ -125,13 +125,16 @@ def salary(moves: list[Move], month: str, here: list[Claim]) -> list[dict]:
     lasts = {i["key"]: last[places[int(i["key"].rpartition(":")[2])]] for i in items if i["currency"]}
     names = {(calendar_links.payer(m.name), m.currency) for m in lasts.values()}
     banked = [m for m in lasts.values() if m.bank]
+    # Поступления по выписке, у которых есть свой прогноз, но слово «зарплата» нигде не сказано.
+    unsaid = {(m.amount, m.currency, m.day) for s in recurring.find((m for m in moves if not _is_pay(m)), ledger.today())
+              if s.bank and s.last.direction == "in" and not s.last.purpose for m in s.moves}
     for item in items:
         if item["status"] == "received":
             continue
         twice = False
         if move := lasts.get(item["key"]):
             state = calendar_links.salary(move, here, sum(code == move.currency for _, code in names) == 1)
-            twice = not move.bank and calendar_links.doubled(move, banked)
+            twice = not move.bank and (calendar_links.doubled(move, banked) or (move.amount, move.currency, move.day) in unsaid)
         else:  # только обычный срок без суммы: поступлений ещё не было
             planned_pay = any(c.direction == "in" and c.purpose == purpose.SALARY for c in here)
             state = calendar_links.COVERED if planned_pay else calendar_links.FREE

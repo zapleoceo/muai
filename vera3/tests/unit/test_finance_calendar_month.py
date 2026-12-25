@@ -305,6 +305,29 @@ async def test_salary_in_the_statement_and_in_the_journal_is_counted_once(sqlite
     assert [(e["amount"], e["currency"]) for e in data["expected"] if e["unconfirmed"]] == [(amount, currency)]
 
 
+@pytest.mark.parametrize("statement", [True, False])
+async def test_nameless_salary_record_of_unexplained_bank_money_is_a_doubt(sqlite_db, monkeypatch, statement):
+    await bank(sqlite_db, monkeypatch, *([("ACME", None, 9000, 10)] if statement else []), title="Лодка", planned=False)
+    await received("Зарплата", "9000", "VND", 10)
+    data = await month("2027-01")
+    assert data["totals"]["expected"]["in"]["by"] == {"VND": "9000"}
+    assert [e["title"] for e in data["expected"] if e["unconfirmed"]] == (["Зарплата"] if statement else [])
+
+
+@pytest.mark.parametrize(("accounts", "total"), [
+    (("А", "А", "Б", "Б"), "1000"),  # карту сменили в ноябре
+    (("А", "", "А", ""), "1000"),  # счёт записан не везде
+    (("А", "Б", "А", "А"), "1000"),
+    (("А", "А", "А Б", "А Б"), "2000")])  # две зарплаты в одни месяцы
+async def test_salary_on_another_account_is_one_salary_unless_months_overlap(sqlite_db, accounts, total):
+    for number, names in enumerate(accounts, 9):
+        for name in names.split(" "):
+            await journal(f"pay-{number}{name}", kind="income", title="ACME", category="Зарплата", amount="1000", account=name,
+                          day=f"2026-{number:02}-10")
+    for value in ("2027-01", "2027-02"):
+        assert (await month(value))["totals"]["expected"]["in"]["by"] == {"USD": total}
+
+
 WORDS = {"salary": "Зарплата", "debt": "Погашение долга", "dividend": "Дивиденды", "compensation": "Возмещение расходов"}
 
 
@@ -333,6 +356,9 @@ async def test_money_is_expected_exactly_once(sqlite_db, monkeypatch, source, ki
         assert all(listed.count(plan) == 1 for plan in plans)
         if total == forecast:
             assert listed.count((amount, past, False)) == 1  # оценка видна, даже когда она под вопросом
+        else:  # свой план: то же назначение в той же валюте и погашение долга он заменяет, остальное видно под вопросом
+            doubts = [(e["amount"], e["currency"]) for e in data["expected"] if e["unconfirmed"]]
+            assert doubts.count((amount, past)) == (0 if same or kind == "debt" else 1)
 
     await check(forecast)
     plan = {"kind": "receivable", "amount": "100", "currency": code, "day": "2027-01-12"}
@@ -345,7 +371,8 @@ async def test_money_is_expected_exactly_once(sqlite_db, monkeypatch, source, ki
     await check({code: "100"}, ("100", code, False))
     async with get_session() as s:
         await s.execute(text("DELETE FROM console_studio_items WHERE id = 'mine'"))
-        await s.execute(text("INSERT INTO fin_obligations VALUES (2,'ACME',:k,'owed_to_me',:c,'active','manual:self')"), {"k": kind, "c": code})
+        await s.execute(text("INSERT INTO fin_obligations VALUES (2,:t,:k,'owed_to_me',:c,'active','manual:self')"),
+                        {"t": f"{said} ACME" if kind == "dividend" else "ACME", "k": kind, "c": code})  # вида «дивиденды» нет
         await s.execute(text("INSERT INTO fin_plan_items VALUES (99,2,'owed_to_me','2027-01-12',NULL,NULL,100,0,:c,'planned',NULL)"), {"c": code})
         await s.commit()
     await check({code: "100"}, ("100", code, False))
