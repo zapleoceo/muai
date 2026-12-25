@@ -61,6 +61,7 @@ class BatchStage(BaseModel):
 
 # check: у проверяющего; passed: принята и ждёт выпуска
 ReviewPlace = Literal["check", "passed"]
+WaitBasis = Literal["missing", "quota"]
 
 
 class QueueItem(BaseModel):
@@ -104,11 +105,14 @@ class QueueItem(BaseModel):
     batch: BatchStage | None = None
     # Где работа, сданная на проверку. У остальных поля в ответе нет.
     review: ReviewPlace | None = None
+    # Только у карточки со сроком ожидания без законного основания (docs/office-wait-reason.md):
+    # missing — причина не записана, quota — записан лишь лимит исполнителя.
+    wait_basis: WaitBasis | None = None
 
     @model_serializer(mode="wrap")
     def _without_empty(self, dump: SerializerFunctionWrapHandler) -> dict[str, Any]:
         data = dump(self)
-        for key in ("batch", "review"):
+        for key in ("batch", "review", "wait_basis"):
             if data.get(key) is None:
                 data.pop(key, None)
         return data

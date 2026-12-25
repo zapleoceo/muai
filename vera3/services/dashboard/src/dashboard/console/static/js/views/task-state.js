@@ -3,6 +3,7 @@ import { batchStatus, batchText } from "../batch-stage.js";
 import { duration, parseUtc, when } from "../format.js";
 import { actorName, plain, since, statusOf } from "../ui.js";
 import { gist, lead } from "./task-words.js";
+import { statedWait } from "./wait-facts.js";
 
 const FINAL = ["done", "cancelled"];
 const EXPLAINED = ["answered", "handoff_pending", "needs_owner", "recovery_hold"];
@@ -29,12 +30,14 @@ function deadline(value) {
 const last = (card, ...kinds) => card.events.findLast((event) => kinds.includes(event.kind));
 const lasts = (at) => at ? "уже " + duration(since(at)) : null;
 
-/** Причина простыми словами: готовый короткий текст, иначе другое поле карточки, иначе целая фраза. Полный текст рядом. */
+/** Причина простыми словами: строка «Ждёт:» или готовый короткий текст, иначе другое поле карточки, иначе целая фраза.
+ * Полный текст рядом. Строку «Ждёт:» берёт и доска (wait-facts.js), так причина везде одна. */
 function why(card, item, ...texts) {
   const full = texts.find(Boolean);
   if (!full) return {text: null};
   const next = gist(item.next_step);
-  const ready = [...texts, card.waiting_reason].filter(Boolean).map(gist).find(Boolean);
+  const given = [...texts, card.waiting_reason].filter(Boolean);
+  const ready = given.map(statedWait).find(Boolean) || given.map(gist).find(Boolean);
   const text = ready || (next ? "Дальше: " + next : lead(full) || UNCLEAR);
   return {text: bare(text), full};
 }
