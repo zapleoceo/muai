@@ -26,7 +26,11 @@ from vera_shared.office.executors import (
 from vera_shared.office.executors.broker_ci import CONFLICT, NO_CI, CiWatch
 from vera_shared.office.executors.broker_ci_github import full_ci
 from vera_shared.office.executors.broker_pr import OwnPull, PullRequest
-from vera_shared.office.executors.broker_returns import AUTHOR_FIRST, REWORK_LIMIT, SUBMITTED
+from vera_shared.office.executors.broker_returns import (
+    AUTHOR_FIRST,
+    REWORK_LIMIT,
+    SUBMITTED,
+)
 from vera_shared.room import ci_hand_in
 from vera_shared.timeutil import utc_naive_now
 
