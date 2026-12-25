@@ -63,17 +63,17 @@ def _context(run: ActiveRun) -> dict[str, Any]:
 async def keep_run(s: AsyncSession, who: LeaseHolder, run: ActiveRun, state: str) -> None:
     """Строка прогона рядом со следом в журнале. Карточка уже заблокирована вызывающим."""
     now = utc_naive_now()
-    row = await s.scalar(select(Run).where(Run.key == run.key).with_for_update())
-    if row is None:
-        row = Run(key=run.key, room=run.room, task_id=run.task_id,
-                  principal=run.submitter or who.principal, started_at=now)
-        s.add(row)
-    row.holder_instance, row.fencing, row.state = who.instance_id, run.fencing, state
-    row.run_id, row.context, row.updated_at = run.run_id or None, _context(run), now
-    row.checks, row.unclear_since, row.unclear_reason = 0, run.unclear_since, None
+    stored = await s.scalar(select(Run).where(Run.key == run.key).with_for_update())
+    if stored is None:
+        stored = Run(key=run.key, room=run.room, task_id=run.task_id,
+                     principal=run.submitter or who.principal, started_at=now)
+        s.add(stored)
+    stored.holder_instance, stored.fencing, stored.state = who.instance_id, run.fencing, state
+    stored.run_id, stored.context, stored.updated_at = run.run_id or None, _context(run), now
+    stored.checks, stored.unclear_since, stored.unclear_reason = 0, run.unclear_since, None
     ended = state in _ENDED
-    row.finished_at = now if ended else None
-    row.request = null() if ended or run.request is None else asdict(run.request)
+    stored.finished_at = now if ended else None
+    stored.request = null() if ended or run.request is None else asdict(run.request)
 
 
 async def close_left(s: AsyncSession, run: ActiveRun) -> None:
@@ -216,12 +216,12 @@ async def take_over(who: LeaseHolder, key: str, previous: str) -> ActiveRun | No
         if seen is None:
             return None
         task = await _locked(s, seen.room, seen.task_id)
-        row = await s.scalar(select(Run).where(Run.key == key).with_for_update()
-                             .execution_options(populate_existing=True))
+        stored = await s.scalar(select(Run).where(Run.key == key).with_for_update()
+                                .execution_options(populate_existing=True))
         now = utc_naive_now()
-        if (task is None or row is None or ident is None or row.holder_instance != previous
+        if (task is None or stored is None or ident is None or stored.holder_instance != previous
                 or (task.lease_holder, task.holder_instance, task.fencing_token)
-                != (who.principal, previous, row.fencing)):
+                != (who.principal, previous, stored.fencing)):
             return None
         live = task.lease_until is not None and task.lease_until > now
         # срок вышел, но карточку никто не взял: обычные запреты новой аренды и занятые файлы действуют
@@ -241,20 +241,20 @@ async def take_over(who: LeaseHolder, key: str, previous: str) -> ActiveRun | No
         fence = task.fencing_token
         outcome = apply_claim(task, agent=who.principal, now=now, lease_seconds=LEASE_S,
                               session=None, account=None, identity=ident, takeover=True)
-        batch = await batch_id(s, row.room, row.task_id, fence)
+        batch = await batch_id(s, stored.room, stored.task_id, fence)
         await record_event(
-            s, room=row.room, task_id=row.task_id, kind="rebind", agent=who.principal,
+            s, room=stored.room, task_id=stored.task_id, kind="rebind", agent=who.principal,
             fencing_token=task.fencing_token,
-            text=f"broker: прогон {row.run_id or row.key} продолжается после перезапуска",
+            text=f"broker: прогон {stored.run_id or stored.key} продолжается после перезапуска",
             data={"mode": outcome, "from_instance": previous, "to_instance": ident.instance_id,
                   "epoch": ident.epoch, "from_fencing": fence, **({BATCH: batch} if batch else {})})
         # принятый офер идёт за арендой: иначе возврат карточки считался бы постоянным
         await s.execute(update(OfficeOfferRow).where(
-            OfficeOfferRow.room == row.room, OfficeOfferRow.task_id == row.task_id,
+            OfficeOfferRow.room == stored.room, OfficeOfferRow.task_id == stored.task_id,
             OfficeOfferRow.state == "accepted", OfficeOfferRow.accepted_fencing == fence,
         ).values(executor_id=ident.instance_id, accepted_fencing=task.fencing_token))
-        row.holder_instance, row.fencing, row.updated_at = ident.instance_id, task.fencing_token, now
-        run = _restored(row, task)
+        stored.holder_instance, stored.fencing, stored.updated_at = ident.instance_id, task.fencing_token, now
+        run = _restored(stored, task)
         await s.commit()
         return run
 
