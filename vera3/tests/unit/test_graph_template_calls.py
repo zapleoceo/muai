@@ -1,10 +1,12 @@
 """Capture real graph requests up to the redaction boundary, with no external calls."""
+import json
 from string import Formatter
 from unittest.mock import AsyncMock
 
 import pytest
 from vera_shared.graph import clusters, identity, pair_roles, rel_extract, rel_verify
 from vera_shared.graph.pair_roles_types import Evidence, PackMessage, PairSide
+from vera_shared.graph.rel_extract_schema import BODY_POINTER
 from vera_shared.llm import client
 from vera_shared.llm.templates_graph import TEMPLATES
 
@@ -18,7 +20,12 @@ async def test_graph_template_calls(monkeypatch):
         template = TEMPLATES[agent]
         assert {k for _, k, _, _ in Formatter().parse(template) if k} == set(template_vars)
         assert all(isinstance(v, str) for v in template_vars.values())
-        assert messages == [{"role": "user", "content": template.format(**template_vars)}]
+        if agent == "rel-extract":   # правила системой, текст сообщения — данными пользователя
+            assert messages[0] == {"role": "system", "content": template.format(**template_vars)}
+            assert [m["role"] for m in messages] == ["system", "user"]
+            calls["rel-extract-user"] = messages[1]["content"]
+        else:
+            assert messages == [{"role": "user", "content": template.format(**template_vars)}]
         return {"graph-clusters": '{"label":"test"}', "identity": '{"verdict":"unsure"}',
                 "pair-roles": '{"roles":[]}', "rel-extract": '{"relationships":[]}',
                 "rel-verify": '{"verdict":"no"}'}[agent], {}
@@ -38,6 +45,8 @@ async def test_graph_template_calls(monkeypatch):
     await pair_roles.infer_pair(1, 2, dry_run=True)
     await rel_extract.extract_and_store(1, "{body}" * 500)
     await rel_verify.verify_edge(rel_verify.EdgeQuery(1, "Alice", "boss", "Bob"), "Alice works for Bob.")
+    user = calls.pop("rel-extract-user")
     assert set(calls) == set(TEMPLATES) == {"graph-clusters", "identity", "pair-roles", "rel-extract", "rel-verify"}
     assert calls["identity"]["signal"] == "{signal}"
-    assert len(calls["rel-extract"]["body"]) == 2000
+    assert calls["rel-extract"]["body"] == BODY_POINTER
+    assert json.loads(user.split("\n", 1)[1].rsplit("\n", 2)[0]) == {"text": "{body}" * 333 + "{b"}
