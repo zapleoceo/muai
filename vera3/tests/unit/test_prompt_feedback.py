@@ -28,13 +28,13 @@ END = START + timedelta(days=1)
 
 def _clarification(n, **flags):
     body = {"room": "main", "event_id": n, "status": "answered", "answered_at": START.isoformat(),
-            "question": "Реквизиты третьего лица и оплата?", "answer": "Не дублировать", "project": "personal"}
+            "question": "Реквизиты третьего лица и оплата?", "answer": "Не дублировать", "project": "vera"}
     return Doc(kind="inbox_clarification", id=str(n), body={**body, **flags})
 
 
 async def test_inbox_scope_privacy_and_boundaries(sqlite_db):
-    await add(sqlite_db, event(1), event(2, project="sim"), event(3, status="hidden"),
-              event(4), event(5), event(6), event(7), event(8), event(9),
+    await add(sqlite_db, event(2, project="sim"), event(3, status="hidden", project="vera"),
+              *(event(n, project="vera") for n in (1, 4, 5, 6, 7, 8, 9)),
               _clarification(1, answer="Не дублировать! user@example.invalid 9999999 https://private.invalid\n> Цитата"),
               _clarification(2), _clarification(3), _clarification(4, room="another"),
               _clarification(5, via_mcp=True), _clarification(6, status="open"),
@@ -113,14 +113,39 @@ async def test_editor_only_saves_topics_and_ignores_runtime_and_mcp(sqlite_db):
 
 
 async def test_security_reaction_uses_decision_time_without_parameters(sqlite_db):
-    await add(sqlite_db, event(41),
+    await add(sqlite_db, event(41, project="vera"),
               OwnerActionRow(id=1, at=START - timedelta(days=1), source="owner_retro", recorded_by="owner",
                              used_event_id=41, system="sample", account="sample@example.invalid",
                              action="private-action", params={"extra": "private-parameter"}),
-              InboxItemRow(source_kind="event", source_ref="41", owner_action_id=1, decided_at=START))
+              InboxItemRow(source_kind="event", source_ref="41", personal=False, owner_action_id=1, decided_at=START))
     rows = await feedback.collect_feedback(START, END)
     assert [item["kind"] for item in rows] == ["expected"]
     assert "private" not in json.dumps(rows)
+
+
+async def test_personal_inbox_gives_neither_answers_nor_actions(sqlite_db):
+    def item(n, personal, **kw):
+        return InboxItemRow(source_kind="event", source_ref=str(n), personal=personal, **kw)
+
+    def card(key, **kw):
+        row = _task(key, "Vera", "open")
+        row.personal = True
+        for name, value in kw.items():
+            setattr(row, name, value)
+        return row
+
+    # 1 and 2 are work; 3 marked, 4 undecided, 5 private project, 6-8 a personal card, 9 personal by its answer.
+    await add(sqlite_db, *(event(n, project="personal" if n == 5 else "vera") for n in range(1, 10)),
+              item(1, False), item(3, True), item(4, None), item(5, False), item(6, False),
+              item(8, False, task_id="named"),
+              card("vera-inbox-6"), card("by-ref", refs=[{"kind": "event", "ref": "7"}]), card("named"),
+              *(_clarification(n) for n in range(1, 9)), _clarification(9, project="personal"),
+              *(Doc(kind=feedback.JOURNAL, id=f"r{n}", body={
+                  "id": f"r{n}", "at": START.isoformat(), "room": "main", "kind": "retry", "project": None,
+                  "agent": "dispatcher", "event_id": n, "topics": "", "revert": False}) for n in range(1, 9)))
+    rows = await feedback.collect_feedback(START, END)
+    assert sorted((r["kind"], r["evidence"]) for r in rows) == [
+        ("clarification", "#event:1"), ("clarification", "#event:2"), ("retry", "#event:1"), ("retry", "#event:2")]
 
 
 async def test_card_with_hidden_event_and_owner_text_is_excluded(sqlite_db):

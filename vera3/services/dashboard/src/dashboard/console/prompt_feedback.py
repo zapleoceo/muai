@@ -21,6 +21,7 @@ from vera_shared.db.models_room import RoomTaskQuestionRow as Question
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.inbox.clarification import KIND as CLARIFICATION
 from vera_shared.inbox.project_rules import inbox_project_key
+from vera_shared.knowledge.event_context import load_contexts
 from vera_shared.llm.employee_roles import ROLE_BY_TOOL, ROLES
 from vera_shared.office.intake_common import office_room
 from vera_shared.office.question_route import jira_only
@@ -28,6 +29,7 @@ from vera_shared.pult_bridge import VIA_MCP
 from vera_shared.redact_view import MASK, redact_view
 from vera_shared.room.owner_actions import OWNER_DEFAULT_REASON
 from vera_shared.room.personal import is_personal, private_project
+from vera_shared.room.privacy import personal_card_events
 from vera_shared.timeutil import utc_naive_now
 
 from dashboard.console.studio_team import state
@@ -202,6 +204,14 @@ async def _eligible(db, ids):
     return eligible
 
 
+async def _personal_events(db, ids):
+    """Events that are personal themselves, undecided ones included, or have a personal card."""
+    if not ids:
+        return set()
+    contexts = await load_contexts(db, ids)
+    return {ident for ident, context in contexts.items() if context.private} | await personal_card_events(db, set(ids))
+
+
 async def _inbox(db, start, end, pending):
     from dashboard.console.inbox import history_scope
 
@@ -213,10 +223,12 @@ async def _inbox(db, start, end, pending):
             Doc.body["answered_at"].as_string() < end.isoformat())):
         event_id = body.get("event_id")
         if (type(event_id) is int and 0 < event_id < 2**63 and str(event_id) == key and not body.get("via_mcp")
-                and isinstance(body.get("answer"), str) and not history_scope.protected_facts(body)):
+                and isinstance(body.get("answer"), str) and not history_scope.protected_facts(body)
+                and not private_project(body.get("project"))):
             answers[event_id] = body
     ids = sorted(set(answers) | {p[0] for p in pending if type(p[0]) is int})
-    eligible = await _eligible(db, ids)
+    personal = await _personal_events(db, ids)
+    eligible = await _eligible(db, [ident for ident in ids if ident not in personal])
     rows = []
     for ident, (project, agent) in eligible.items():
         if body := answers.get(ident):

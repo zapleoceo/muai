@@ -135,6 +135,17 @@ async def event_open(event_id: int) -> bool:
         return await s.scalar(select(Item.personal).where(_items({str(event_id)}))) is False
 
 
+async def personal_card_events(db: AsyncSession, event_ids: set[int]) -> set[int]:
+    """Which of these events have a personal Office card made from them."""
+    wanted = {str(ident) for ident in event_ids}
+    cards = await db.execute(select(Task.task_id, Task.refs, Task.project, Task.personal).where(
+        Task.room == office_room(), Task.personal.is_not(False)))
+    personal = {card.task_id: _event_ids(card.task_id, card.refs) for card in cards if is_personal(card)}
+    items = await db.execute(select(Item.source_ref, Item.task_id).where(_items(wanted)))
+    linked = {ref for ref, task_id in items if task_id in personal}
+    return {int(ident) for ident in wanted & linked.union(*personal.values())}
+
+
 async def _mark(db: AsyncSession, card: Task, personal: bool, agent: str, source_kind: str | None) -> None:
     changed, card.personal = is_personal(card) != personal, personal
     if changed:
