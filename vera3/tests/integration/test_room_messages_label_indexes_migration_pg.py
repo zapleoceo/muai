@@ -2,12 +2,13 @@
 по индексам без последовательного прохода и читают единицы строк; ответ тот же, что у
 старого расчёта; накат повторяем, откат снимает индексы.
 
-Число прочитанных строк печатается (pytest -s) — его и переносят в описание PR."""
+Число прочитанных строк есть в сводке предупреждений pytest — его и переносят в описание PR."""
 from __future__ import annotations
 
 import json
 import os
 import re
+import warnings
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -46,6 +47,7 @@ async def conn(pg_schema_reset):
     db = await asyncpg.connect(DSN)
     await db.execute("CREATE TABLE IF NOT EXISTS schema_migrations ("
                      "version text PRIMARY KEY, applied_at timestamptz DEFAULT now(), note text)")
+    await _run(db, DOWN)  # reset_schema строит индексы из ORM; тест начинает как прод до 146
     yield db
     await db.close()
 
@@ -58,8 +60,12 @@ async def _run(db: asyncpg.Connection, path: Path) -> None:
 
 
 async def _indexes(db: asyncpg.Connection) -> set[str]:
-    rows = await db.fetch("SELECT indexname FROM pg_indexes WHERE tablename = 'room_messages'")
-    return {r["indexname"] for r in rows} & INDEXES
+    return set(await _definitions(db))
+
+
+async def _definitions(db: asyncpg.Connection) -> dict[str, str]:
+    rows = await db.fetch("SELECT indexname, indexdef FROM pg_indexes WHERE tablename = 'room_messages'")
+    return {r["indexname"]: r["indexdef"] for r in rows if r["indexname"] in INDEXES}
 
 
 async def _fill(db: asyncpg.Connection) -> None:
@@ -137,7 +143,8 @@ async def _old_labels(s: AsyncSession, room: str, agent: str, reserved=()) -> se
 
 def _report(title: str, plans: list[dict]) -> int:
     total = sum(p["read"] for p in plans)
-    print(f"\n{title}: запросов {len(plans)}, прочитано строк {total}")
+    # Предупреждение, а не print: под xdist CI показывает только их.
+    warnings.warn(f"{title}: запросов {len(plans)}, прочитано строк {total}", stacklevel=2)
     for p in plans:
         print(f"  {p['read']:>7}  {p['scans']}")
     return total
@@ -150,6 +157,16 @@ async def test_146_applies_twice_and_rolls_back(conn):
     assert await _indexes(conn) == INDEXES
     await _run(conn, DOWN)
     assert await _indexes(conn) == set()
+
+
+async def test_orm_describes_the_same_indexes(conn, pg_schema_reset):
+    await _run(conn, UP)
+    migrated = await _definitions(conn)
+    engine = create_async_engine(URL)
+    async with engine.begin() as c:
+        await pg_schema_reset(c)
+    await engine.dispose()
+    assert await _definitions(conn) == migrated and set(migrated) == INDEXES
 
 
 @pytest.mark.parametrize("agent,reserved", [("claude", ("vera",)), ("codex", ()),
