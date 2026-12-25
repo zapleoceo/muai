@@ -1,3 +1,4 @@
+# ruff: noqa: E402
 """PostgreSQL: лента «Входящие» за сутки из 20 тысяч событий — тот же ответ и цена чтения до и после.
 
 Замер виден в сводке предупреждений pytest одной строкой FEED.
@@ -15,7 +16,9 @@ from typing import Any
 import pytest
 import pytest_asyncio
 
-os.environ.setdefault("TOKEN_SECRET", "0" * 44)  # Пульт читает при импорте; то же значение в unit/conftest
+# Пульт читает их при импорте; значения те же, что в tests/unit/conftest.py.
+for name, value in {"TOKEN_SECRET": "0" * 44, "TELEGRAM_BOT_TOKEN": "1:test", "OWNER_TELEGRAM_ID": "169510539"}.items():
+    os.environ.setdefault(name, value)
 from dashboard.console.inbox import feed, repo, store
 from dashboard.console.inbox.policy import CHANNELS, SYSTEM, visible, work
 from inbox_feed_kit import (
