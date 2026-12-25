@@ -1,4 +1,5 @@
 /** Хаб MCP: правка апстримов и агентов. Секрет апстрима не читается, токен агента показывается один раз. */
+import { LONG_MS } from "../api.js";
 import { api, box, button, form, h, hide, input, label, modal, select, span, sub, toast } from "../kit.js";
 import { invalidate } from "../store.js";
 import { forgetButton, saveAndCheck } from "./hub-save.js";
@@ -29,7 +30,7 @@ export function loginButton(item) {
     if (tab) tab.opener = null;
     control.disabled = true;
     try {
-      const { url } = await api("vera/hub/oauth/start", {id: item.id});
+      const { url } = await api("vera/hub/oauth/start", {id: item.id}, {ms: LONG_MS});
       (tab || window).location.assign(url);
     } catch (error) { tab?.close(); toast(error.message); }
     finally { control.disabled = false; }

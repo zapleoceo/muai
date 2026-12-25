@@ -9,6 +9,7 @@ import { balanceLines } from "./finance-lines.js";
 import { classify, feedState, presets } from "./finance-feed.js";
 import { questionsPanel } from "./finance-questions.js";
 import { paintCount, watchCounts } from "./finance-menu.js";
+import { exchange, LONG_MS } from "../api.js";
 import { h } from "../dom.js";
 import { preserve } from "../preserve.js";
 import { historyView, sourceCoverage } from "./finance-history.js";
@@ -36,11 +37,14 @@ const bar = (value, max, label) => h("progress", {max:Math.max(max,1e-8),value,"
 const card = (...children) => div("card", ...children);
 const pair = (left,right) => div("pair",left,right);
 
+// Биржа и банк отвечают до минуты, пересчёт истории ждёт очередь записей. Чтения месяца тоже бывают долгими.
+const SLOW = /^\/(bybit|mono|history)\//;
+
 async function finance(path, payload) {
-  const res = await fetch("api/finance" + path, {credentials:"same-origin",cache:"no-store",
-    ...(payload ? {method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(payload)} : {})});
+  const {response:res, body:data} = await exchange("api/finance" + path, {cache:"no-store",
+    ...(payload ? {method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(payload)} : {})},
+  payload && !SLOW.test(path) ? {} : {ms:LONG_MS});
   if (res.status === 401) throw new Error("Сессия завершена. Войдите в пульт заново.");
-  const data = await res.json().catch(() => null);
   if (!res.ok || !data) {
     const detail = data?.detail;
     throw new Error(typeof detail === "string" ? detail :

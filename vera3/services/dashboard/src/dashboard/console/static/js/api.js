@@ -1,21 +1,56 @@
 /** Единственный вход в API очереди. Типы ответов — `console/contracts.py`. */
 
-async function request(path, options, badGatewayDelays = []) {
-  const fetchOptions = { credentials: "same-origin", ...options };
-  let response = await fetch(path, fetchOptions);
+const READ_MS = 25000;
+const WRITE_MS = 30000;
+/** Сервер сам ждёт чужую систему или очередь дольше обычного срока: проверка ключа, чтение биржи, перенос. */
+export const LONG_MS = 75000;
+const NO_DATA = "Нет ответа. Проверьте соединение и обновите данные.";
+const NO_ANSWER = "Ответа нет. Действие могло выполниться, проверьте карточку";
+
+/** Запрос со сроком на весь ответ, вместе с телом. Сам не повторяется.
+ * Запись без ответа могла выполниться, и сообщение говорит об этом. `write: false` у POST, который только читает.
+ * `late` у ошибки: вышел срок. Отмену самим экраном получает экран, без замены текста. */
+export async function exchange(path, { signal, ...options } = {}, limits = {}) {
+  const { write = (options.method ?? "GET") !== "GET" } = limits;
+  const own = new AbortController();
+  const stop = () => own.abort();
+  const timer = setTimeout(stop, limits.ms ?? (write ? WRITE_MS : READ_MS));
+  if (signal?.aborted) stop();
+  signal?.addEventListener("abort", stop);
+  const lost = (more) => Object.assign(new Error(write ? NO_ANSWER : NO_DATA), more);
+  try {
+    const response = await fetch(path, { credentials: "same-origin", ...options, signal: own.signal });
+    const body = await response.json().catch((error) => {
+      if (error instanceof SyntaxError) return null;
+      throw error;
+    });
+    // Ответил не Пульт, а сервер перед ним: дошла ли запись, неизвестно.
+    if (write && response.status > 500 && typeof body?.detail !== "string") throw lost({ status: response.status });
+    return { response, body };
+  } catch (error) {
+    if (error.status || (signal?.aborted && signal.reason?.name !== "TimeoutError")) throw error;
+    throw lost({ late: own.signal.aborted, cause: error });
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", stop);
+  }
+}
+
+/** Код этой вкладки сервер больше не отдаёт: вышла новая сборка. Метка в адресе обходит копию в Cloudflare. */
+export const foreignBuild = () => fetch(new URL("./kit.js?check=" + Date.now(), import.meta.url),
+  { cache: "no-store", signal: AbortSignal.timeout(5000) }).then((r) => r.status === 404, () => false);
+
+async function request(path, options, { badGatewayDelays = [], ...limits } = {}) {
+  let { response, body } = await exchange(path, options, limits);
   for (const delay of badGatewayDelays) {
     if (response.status !== 502) break;
     await new Promise(resolve => setTimeout(resolve, delay));
-    response = await fetch(path, fetchOptions);
+    ({ response, body } = await exchange(path, options, limits));
   }
   if (response.status === 401) {
     location.reload();
     throw new Error("Сессия закончилась");
   }
-  const body = await response.json().catch((error) => {
-    if (options?.signal?.aborted) throw error;
-    return null;
-  });
   if (!response.ok) {
     const detail = typeof body?.detail === "string" ? body.detail : `Ошибка ${response.status}`;
     throw Object.assign(new Error(detail), {status:response.status});
@@ -23,11 +58,11 @@ async function request(path, options, badGatewayDelays = []) {
   return body;
 }
 
-const post = (path, payload, signal) => request(path, {
+const post = (path, payload, signal, limits) => request(path, {
   method: "POST", signal,
   headers: { "Content-Type": "application/json" },
   body: JSON.stringify(payload ?? {}),
-});
+}, limits);
 
 const put = (path, payload) => request(path, {
   method: "PUT",
@@ -39,26 +74,22 @@ const enc = encodeURIComponent;
 const taskPath = (room, id) => `api/tasks/${enc(room)}/${enc(id)}`;
 
 async function queueRequest(path) {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 25000);
   try {
-    return await request(path, { signal: controller.signal });
+    return await request(path);
   } catch (error) {
-    if (controller.signal.aborted) throw new Error("Задачи не загрузились за 25 с. Обновите доску.");
+    if (error.late) throw new Error("Задачи не загрузились за 25 с. Обновите доску.");
     throw error;
-  } finally {
-    clearTimeout(timer);
   }
 }
 
 export const api = {
   names: () => request("api/names"),
   promptProposals: () => request("api/prompt-proposals", {cache:"no-store",signal:AbortSignal.timeout(15000)}),
-  decidePrompt: (id, decision) => post("api/prompt-proposals/" + enc(id), decision),
+  decidePrompt: (id, decision) => post("api/prompt-proposals/" + enc(id), decision, undefined, {ms:LONG_MS}),
   officeProjects: () => request("api/office-projects"),
   createOfficeProject: data => post("api/office-projects/create", data),
-  previewOfficeTransfer: data => post("api/office-projects/preview", data),
-  transferOfficeProject: data => post("api/office-projects/transfer", data),
+  previewOfficeTransfer: data => post("api/office-projects/preview", data, undefined, {write:false}),
+  transferOfficeProject: data => post("api/office-projects/transfer", data, undefined, {ms:LONG_MS}),
   saveOfficeProject: (key, scope, data) => put("api/office-projects/" + enc(key) + "?scope=" + enc(scope), data),
   connectors: () => request("api/connectors"),
   telegramRevoke: (id, revision) => post("api/connectors/telegram/revoke", {id, revision, confirmed:true}),
@@ -127,7 +158,7 @@ export const api = {
   desktopGantt: (period,offset) => request("api/desktop/gantt?" + new URLSearchParams(offset ? {period,offset} : {period}),
     {signal:AbortSignal.timeout(10000)}),
   sniffer: (part, signal) => request("api/sniffer/" + part,
-    { signal, cache: "no-store", redirect: "error" }, [2000, 4000, 8000]),
+    { signal, cache: "no-store", redirect: "error" }, { badGatewayDelays: [2000, 4000, 8000] }),
   snifferRetry: (key, op) => post("api/sniffer/reject-retry", { key, request_id: op }),
   snifferSessionStart: phone => post("api/sniffer/session/start", { phone }),
   snifferSessionVerify: (flowId, code, password) =>
@@ -145,7 +176,7 @@ export const api = {
   agentRoles: signal => request("api/agents/roles", { signal }),
   agentConnectors: signal => request("api/agents/connectors", { signal, cache:"no-store" }),
   setAgentConnector: (payload, signal) => post("api/agents/connectors", payload, signal),
-  assignAgent: payload => post("api/agents/assign", payload, AbortSignal.timeout(30000)),
+  assignAgent: payload => post("api/agents/assign", payload),
   assignments: signal => request("api/agents/assignments", {signal, cache:"no-store"}),
   assignment: (id, signal) => request("api/agents/assignments/" + enc(id), {signal, cache:"no-store"}),
   setDispatcherMode: mode => put("api/agents/dispatcher-mode", { mode }),
@@ -156,7 +187,7 @@ export const api = {
   duetWakeSave: (address, token) => post("api/duet-wake", { address, token }),
   duetWakeCheck: () => post("api/duet-wake/check", {}),
   cloudflare: () => request("api/sites/cloudflare"),
-  cloudflareConnect: (token) => post("api/sites/cloudflare", { token }),
+  cloudflareConnect: (token) => post("api/sites/cloudflare", { token }, undefined, {ms:LONG_MS}),
   cloudflareDisconnect: () => request("api/sites/cloudflare", { method: "DELETE" }),
   logout: () => post("logout"),
 };

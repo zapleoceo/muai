@@ -1,6 +1,7 @@
 /** Project directory. Keep the selection and unsaved drafts across Office section switches. */
 import { api } from "../api.js";
 import { h } from "../dom.js";
+import { showStale } from "../stale.js";
 
 import { projectAction } from "./office-project-actions.js";
 
@@ -11,7 +12,7 @@ const text = (rows, value, placeholder) => h("textarea", {value, rows, placehold
 const norm = value => value.toLowerCase().trim();
 
 export function projectsView(root) {
-  let data, current, dirty = false, busy = false, generation = 0;
+  let data, current, dirty = false, busy = false, generation = 0, readAt;
   const list = h("div", {class:"pr-list"});
   const editor = h("section", {class:"pr-editor", "aria-label":"Настройки проекта"});
   const search = h("input", {type:"search", placeholder:"Найти проект", "aria-label":"Найти проект", oninput:renderList});
@@ -148,6 +149,7 @@ export function projectsView(root) {
       const response = await api.officeProjects();
       if (ticket !== generation || dirty || busy) return;
       data = response;
+      readAt = Date.now();
       const item = data.projects.find(p => p.key === current?.key) || data.projects[0];
       root.replaceChildren(panel);
       if (item) select(item);
@@ -161,7 +163,9 @@ export function projectsView(root) {
         else editor.prepend(h("p", {role:"status"}, notice));
       }
     } catch (err) {
-      if (!data && ticket === generation) root.replaceChildren(h("p", {role:"alert"}, (typeof notice === "string" ? notice + " " : "") + err.message),
+      if (ticket !== generation) return;
+      if (data) showStale(root, readAt, () => refresh());
+      else root.replaceChildren(h("p", {role:"alert"}, (typeof notice === "string" ? notice + " " : "") + err.message),
         h("button", {onclick:refresh}, "Повторить"));
     }
   }

@@ -11,6 +11,7 @@ async function enter() {
     credentials: "same-origin",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ code }),
+    signal: AbortSignal.timeout(30000),
   });
   return response.ok;
 }

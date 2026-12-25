@@ -43,7 +43,7 @@ export function systemPassport(actor, data, actors = new Map(), items = [], choo
     h("div", {class:"am-identity"}, avatar("vera"),
       h("div", {}, h("h2", {}, actor.label), h("small", {}, "Центр управления Офисом"))),
     h("dl", {class:"am-signals"},
-      h("dt", {}, "Задачи Room"), h("dd", {}, data.roomAvailable ? "Данные получены" : "Нет данных"),
+      h("dt", {}, "Задачи Room"), h("dd", {}, data.roomAvailable ? "Данные получены" : data.roomAvailable === undefined ? "Загружаем…" : "Нет данных"),
       h("dt", {}, "Диспетчер"), h("dd", {}, state)),
     h("nav", {"aria-label":"Разделы Веры"},
       link("jobs","Входящие Офиса",()=>open("inbox"),
@@ -52,7 +52,7 @@ export function systemPassport(actor, data, actors = new Map(), items = [], choo
         data.counters?.unassigned_cards != null ? "Без исполнителя " + data.counters.unassigned_cards : null,"tasks"),
       link("links","Источники Веры",()=>open("sources"),null,"sources")),
     h("h3", {}, "Связи по событиям"),
-    !peers.size && h("small", {}, data.activity ? "Нет прямых связей в журнале" : "Журнал недоступен"),
+    !peers.size && h("small", {}, data.activity ? "Нет прямых связей в журнале" : data.activity === null ? "Журнал недоступен" : "Загружаем журнал…"),
     ...[...peers].map(([peer,n]) => link(peer.symbol || "team",peer.label,()=>choose(peer.id),
       "Событий " + n,peer.id)),
     dispatcher && !peers.has(dispatcher) && link("settings","Настройки диспетчера",()=>choose(dispatcher.id),
@@ -74,7 +74,7 @@ export function mapData(data, registry) {
       project:item.project, id:item.id, name:item.name, description:item.workflow, queue_name:item.queue,
     });
   }
-  return {...data, managed, hubs:data.hubs?.filter(hub => !linked.has(hub.name)) ?? null};
+  return {...data, managed, hubs:data.hubs && data.hubs.filter(hub => !linked.has(hub.name))};
 }
 
 function editorKey(actor) {
@@ -169,9 +169,11 @@ export function groupPassport(actor, data, choose, open) {
   return h("div", {class:"am-passport ag-team-summary"},
     h("strong", {}, "На связи · " + people.length),
     people.length ? h("ul", {class:"bare am-members", "aria-label":"Исполнители на связи"}, ...members)
-      : h("small", {class:"muted"}, data.roomAvailable ? "Нет подключённых исполнителей" : "Данные Room недоступны"),
+      : h("small", {class:"muted"}, data.roomAvailable ? "Нет подключённых исполнителей"
+        : data.roomAvailable === undefined ? "Загружаем данные Room…" : "Данные Room недоступны"),
     services.length ? h("ul", {class:"bare am-members", "aria-label":"Профили группы"},
       ...services.map(a => h("li", {"data-key":a.id}, button(a), h("small", {},
         [a.profile?.policy?.role || a.detail, a.profile?.active === false && "Выключен"].filter(Boolean).join(" · ")))))
-      : h("small", {class:"muted"}, data.profiles === null ? "Состав группы недоступен" : "Нет подтверждённых профилей группы"));
+      : h("small", {class:"muted"}, data.profiles === null ? "Состав группы недоступен"
+        : data.profiles === undefined ? "Загружаем состав группы…" : "Нет подтверждённых профилей группы"));
 }

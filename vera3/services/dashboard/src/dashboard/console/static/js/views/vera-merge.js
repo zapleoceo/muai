@@ -34,7 +34,7 @@ export function finished(title, ids, done) {
 
 function mergePreview(current, other, keepId, done) {
   const root = modal("Объединить карточки", h("p", { class: "muted" }, "Считаю, что переедет…"));
-  api("vera/people/merge/preview", { a: current.id, b: other.id, keep_id: keepId }).then((plan) => {
+  api("vera/people/merge/preview", { a: current.id, b: other.id, keep_id: keepId }, { write: false }).then((plan) => {
     const swap = button("Поменять местами", () => mergePreview(current, other, plan.keep.id === current.id ? other.id : current.id, done), "plain");
     fill(root, h("p", {}, `Останется главной: ${personLine(plan.keep)}`), h("p", {}, `Вольётся: ${personLine(plan.drop)}`),
       movesLine(plan.counts),
@@ -50,7 +50,7 @@ function mergePreview(current, other, keepId, done) {
 
 function movePreview(current, other, done) {
   const root = modal("Связи не про этого человека", h("p", { class: "muted" }, "Ищу связи из упоминаний имени…"));
-  api("vera/people/move/preview", { from_id: current.id, to_id: other.id }).then((plan) => {
+  api("vera/people/move/preview", { from_id: current.id, to_id: other.id }, { write: false }).then((plan) => {
     if (plan.relationships.length === 0) {
       root.replaceChildren(h("p", {}, "Переносить нечего: нет связей, взятых из упоминаний имени."));
       return;

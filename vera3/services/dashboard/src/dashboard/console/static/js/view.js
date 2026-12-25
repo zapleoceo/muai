@@ -2,6 +2,7 @@
 import { h } from "./dom.js";
 import { patchChildren } from "./patch.js";
 import { preserve } from "./preserve.js";
+import { clearStale, showStale } from "./stale.js";
 
 /** Набранный, но не отправленный текст не должен пропадать при автообновлении. */
 function isEditing(root) {
@@ -60,6 +61,7 @@ function keepDrafts(root, page) {
 export function liveView(root, load, draw) {
   let sequence = 0;
   let previous;
+  let readAt;
   const board = root.matches("[data-view=tasks]");
   let opening = false;
   let pending = false;
@@ -81,6 +83,8 @@ export function liveView(root, load, draw) {
       if ((board && !root.isConnected) || current !== sequence || (background && editable && isEditing(root))) return;
       const version = JSON.stringify(data);
       root.querySelector(":scope > .load-error")?.remove();
+      clearStale(root);
+      readAt = Date.now();
       if (background && previous === version) return;
       const nodes = draw(data, () => refresh(), background ? root : null);
       const apply = () => {
@@ -103,7 +107,8 @@ export function liveView(root, load, draw) {
       previous = version;
     } catch (error) {
       if ((board && !root.isConnected) || current !== sequence) return;
-      if (!background) {
+      if (background) showStale(root, readAt, () => refresh({ keepInput: true }));
+      else {
         root.querySelector(":scope > .load-error")?.remove();
         if (opening) root.replaceChildren();
         root.prepend(h("p", { class: "error load-error", role: "alert" }, error.message));
