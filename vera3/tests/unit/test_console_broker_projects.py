@@ -3,8 +3,8 @@ from __future__ import annotations
 
 import httpx
 import pytest
+from broker_kit import upstream
 from console_kit import client, console_app
-from dashboard.console import broker_management
 
 pytestmark = pytest.mark.asyncio
 BASE = "/console/api/studio/broker"
@@ -19,10 +19,7 @@ async def test_project_management_owner_only_same_origin_and_fixed_routes(sqlite
             return httpx.Response(204)
         return httpx.Response(200, json={"id": 3})
 
-    def upstream() -> httpx.AsyncClient:
-        return httpx.AsyncClient(base_url="https://aib.invalid", transport=httpx.MockTransport(broker))
-
-    monkeypatch.setattr(broker_management, "_client", upstream)
+    upstream(monkeypatch, broker)
     app = console_app()
     async with client(app, signed_in=False) as guest:
         assert (await guest.get(BASE + "/projects/3/detail")).status_code == 401

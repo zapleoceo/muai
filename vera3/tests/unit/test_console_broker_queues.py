@@ -2,12 +2,11 @@
 from __future__ import annotations
 
 import json
-import secrets
 
 import httpx
 import pytest
+from broker_kit import upstream
 from console_kit import client, console_app
-from dashboard.console import broker_management as management
 
 pytestmark = pytest.mark.asyncio
 BASE = "/console/api/studio/broker/queues"
@@ -17,14 +16,9 @@ SETTINGS = {"expected_current": None, "op": "a" * 32, "capability": "chat:fast",
 
 @pytest.fixture
 def broker(monkeypatch):
-    key = secrets.token_hex(32)
-    monkeypatch.setenv("BROKER_MANAGEMENT_KEY", key)
-    monkeypatch.setenv("BROKER_URL", "https://aib.zapleo.com")
-    monkeypatch.setenv("BROKER_PROJECT_KEY", "separate")
     state = {"seen": [], "reply": httpx.Response(200, json=[])}
-    original = management._client
 
-    def upstream(request):
+    def handler(request):
         assert request.headers["x-console-key"] == key
         assert not {"cookie", "authorization", "x-admin-key", "x-project-key"} & request.headers.keys()
         state["seen"].append(request)
@@ -33,12 +27,7 @@ def broker(monkeypatch):
             raise reply
         return reply
 
-    def fake_client():
-        configured = original()
-        return httpx.AsyncClient(base_url=configured.base_url, headers=configured.headers,
-                                 transport=httpx.MockTransport(upstream))
-
-    monkeypatch.setattr(management, "_client", fake_client)
+    key = upstream(monkeypatch, handler)
     return state
 
 

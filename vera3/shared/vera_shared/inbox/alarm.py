@@ -12,7 +12,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
-from vera_shared.inbox.owner_actions import LOGIN_SYSTEMS
+from vera_shared.db.models_room import RoomTaskRow
+from vera_shared.inbox.owner_actions import LOGIN_SYSTEMS, expected_events
+from vera_shared.office.intake_common import office_room
 from vera_shared.owner_mail import box
 from vera_shared.owner_mail.policy import Topic
 from vera_shared.timeutil import utc_naive_now
@@ -73,6 +75,22 @@ async def mail_alarm(now: datetime, render: Callable[[Alarm], tuple[str, str]]) 
         item.body = {**item.body, "state": "mailed", "at": now.isoformat()}
         await box.post(db, f"{MAIL}{item.id}", Topic.ALARM, html, now, plain=plain)
         return True
+
+
+async def undelivered_alarms(now: datetime) -> list[Alarm]:
+    """Alarms Telegram has not confirmed for a day, until the owner or the card settles them."""
+    keys = [key.removeprefix(MAIL) for key in await box.undelivered(Topic.ALARM, now)]
+    settled = await expected_events([int(key) for key in keys])
+    found = []
+    async with get_session() as db:
+        for key in keys:
+            item = await db.get(Item, (KIND, key))
+            if item is None or int(key) in settled:
+                continue
+            task = await db.get(RoomTaskRow, (office_room(), item.body["task_id"] or ""))
+            if task is None or task.status not in ("done", "cancelled"):
+                found.append(Alarm(int(key), item.body["title"], item.body["task_id"]))
+    return found
 
 
 async def alarm_event(message_id: int) -> int | None:

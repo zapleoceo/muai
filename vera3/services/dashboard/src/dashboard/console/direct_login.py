@@ -18,7 +18,9 @@ from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from sqlalchemy.exc import SQLAlchemyError
 
+from dashboard import closed_sessions
 from dashboard.auth import (
+    LOGIN_STALE,
     LOGIN_UNAVAILABLE,
     LOGIN_USED,
     OWNER_ID,
@@ -93,7 +95,7 @@ class Refusal(NamedTuple):
 
 OTHER_ATTEMPT = Refusal("login attempt not started in this browser", 403,
                         "Вход устарел или начат в другой вкладке. Войдите ещё раз.")
-FORBIDDEN = Refusal("forbidden", 403, "Вход не подтверждён или устарел.")
+FORBIDDEN = Refusal("forbidden", 403, LOGIN_STALE)
 USED = Refusal("login already used", 403, LOGIN_USED)
 UNAVAILABLE = Refusal("login unavailable", 503, LOGIN_UNAVAILABLE)
 CHECK_UNAVAILABLE = Refusal("login check unavailable", 503, LOGIN_UNAVAILABLE)
@@ -110,8 +112,8 @@ def _refuse(request: Request, refusal: Refusal, root: str = "../") -> Response:
     return JSONResponse({"error": refusal.error}, status_code=refusal.status)
 
 
-async def _login_refusal(request: Request) -> Refusal | None:
-    """Почему вход не принят или None; принятая подпись гасится."""
+async def _login(request: Request) -> int | Refusal:
+    """Секунда нового входа или отказ; принятая подпись гасится."""
     fields = dict(request.query_params)
     state = fields.pop("state", "")
     nonce = request.cookies.get(TG_NONCE_COOKIE)
@@ -122,11 +124,12 @@ async def _login_refusal(request: Request) -> Refusal | None:
     if user_id is None or user_id != OWNER_ID:
         return FORBIDDEN
     try:
-        first = await sso_repo.redeem_signature(fields["hash"])
-    except (SQLAlchemyError, OSError):
+        if not await sso_repo.redeem_signature(fields["hash"]):
+            return USED
+        return await closed_sessions.admit("", int(fields["auth_date"])) or FORBIDDEN
+    except (SQLAlchemyError, OSError, session.SessionCheckUnavailable):
         log.exception("telegram login redemption failed")
         return UNAVAILABLE
-    return None if first else USED
 
 
 async def _signed_in(request: Request) -> bool:
@@ -138,7 +141,8 @@ async def console_tg_login(request: Request) -> Response:
     """Возврат виджета: подпись Telegram и владелец → сессия пульта, host-only cookie."""
     if not is_direct_host(request):
         return JSONResponse({"error": "not found"}, status_code=404)
-    if (refusal := await _login_refusal(request)) is not None:
+    login = refusal = await _login(request)
+    if isinstance(refusal, Refusal):
         # обновление страницы после входа: работает уже выданная сессия, новая не выдаётся
         try:
             if await _signed_in(request):
@@ -150,7 +154,7 @@ async def console_tg_login(request: Request) -> Response:
             return RedirectResponse("refused", status_code=303)
         return _refuse(request, refusal)
     resp = RedirectResponse("/", status_code=303)
-    session.set_session(resp)
+    session.set_session(resp, login)
     resp.delete_cookie(TG_NONCE_COOKIE, path="/")
     return resp
 
@@ -173,13 +177,13 @@ async def console_dashboard_login(request: Request, next: str = "/") -> Response
     Нужен, когда виджет живёт только на my.zapleo.com: страницам `/sources/.../connect` и
     OAuth на dima.veranda.my тоже нужна сессия дашборда."""
     try:
-        signed_in = await _signed_in(request)
+        claims = await session.active_session(request.cookies.get(session.CONSOLE_COOKIE))
     except session.SessionCheckUnavailable:
         return _refuse(request, CHECK_UNAVAILABLE, root="")
-    if not signed_in:
+    if claims is None:
         return RedirectResponse("/", status_code=303)
     target = next if _NEXT.fullmatch(next) else "/"
-    code = sign(f"dash:{OWNER_ID}:{int(time.time())}")
+    code = sign(f"dash:{OWNER_ID}:{int(time.time())}:{session.login_key(claims[0])}:{claims[1]}")
     return RedirectResponse(f"{session.dashboard_base_url()}/dashboard-sso?code={code}&next={target}",
                             status_code=303)
 
@@ -188,11 +192,14 @@ def dashboard_login_url(next_path: str) -> str:
     return f"{session.console_base_url()}/dashboard-login?next={next_path}"
 
 
-def dashboard_code_ok(code: str) -> bool:
+def dashboard_code_login(code: str) -> tuple[str, int] | None:
+    """(ключ и время входа Пульта, выдавшего код) или None; закрытие проверяет `closed_sessions.admit`."""
     parts = (read_signed(code) or "").split(":")
-    if len(parts) != 3 or parts[0] != "dash" or parts[1] != str(OWNER_ID) or not parts[2].isdigit():
-        return False
-    return -session.CLOCK_SKEW_S <= time.time() - int(parts[2]) <= DASHBOARD_CODE_TTL_S
+    if len(parts) != 5 or parts[0] != "dash" or parts[1] != str(OWNER_ID):
+        return None
+    if not -session.CLOCK_SKEW_S <= time.time() - int(parts[2]) <= DASHBOARD_CODE_TTL_S:
+        return None
+    return parts[3], int(parts[4])
 
 
 def safe_next(value: str) -> str:
