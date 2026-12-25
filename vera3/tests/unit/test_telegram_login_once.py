@@ -6,6 +6,7 @@ import hashlib
 import hmac
 import time
 from datetime import timedelta
+from pathlib import Path
 from urllib.parse import urlencode
 
 import httpx
@@ -146,3 +147,63 @@ async def test_old_records_are_removed_and_recent_ones_stay(sqlite_db):
         kept = set((await s.scalars(select(TelegramLoginRedemptionRow.signature_sha256))).all())
     assert kept == {"recent", hashlib.sha256(b"new").hexdigest()}
     assert sso_repo.KEEP.total_seconds() > auth.WIDGET_AUTH_TTL_S
+
+
+PAGE = {"accept": "text/html,application/xhtml+xml"}
+
+
+async def test_a_browser_sees_a_page_and_the_api_keeps_json(sqlite_db):
+    fields = signed()
+    await fresh(CONSOLE, fields)
+    api = await fresh(CONSOLE, fields)
+    assert (api.status_code, api.json()) == (403, {"error": "login already used"})
+    async with browser(CONSOLE) as b:
+        b.headers.update(PAGE)
+        hop = await enter(b, CONSOLE, fields)
+        assert (hop.status_code, hop.headers["location"]) == (303, "refused") and "set-cookie" not in hop.headers
+        page = await b.get("/console/auth/refused")
+        assert page.status_code == 403 and auth.LOGIN_USED in page.text and 'href="../login"' in page.text
+        stale = await enter(b, CONSOLE, signed(age=600))
+        assert stale.status_code == 403 and "Войти ещё раз" in stale.text
+        other = await b.get(f"/console/auth/tg?state={'a' * 64}")
+        assert other.status_code == 403 and "в другой вкладке" in other.text
+
+
+async def test_a_parallel_request_of_the_same_browser_ends_at_home(sqlite_db):
+    """Второй запрос ушёл до cookie первого: отказ, но следующий шаг видит уже выданную сессию."""
+    fields = signed()
+    first = await fresh(CONSOLE, fields)
+    async with browser(CONSOLE) as b:
+        b.headers.update(PAGE)
+        assert (await enter(b, CONSOLE, fields)).headers["location"] == "refused"
+        b.cookies.set(session.CONSOLE_COOKIE, first.cookies[session.CONSOLE_COOKIE])
+        home = await b.get("/console/auth/refused")
+    assert (home.status_code, home.headers["location"]) == (303, "/") and "set-cookie" not in home.headers
+
+
+async def test_unavailable_tables_show_a_page_with_a_retry(sqlite_db):
+    async with sqlite_db() as s:
+        await s.execute(text("DROP TABLE telegram_login_redemptions"))
+        await s.execute(text("DROP TABLE console_revoked_sessions"))
+    async with browser(CONSOLE) as b:
+        b.headers.update(PAGE)
+        replies = [await enter(b, CONSOLE, signed())]
+        b.cookies.set(session.CONSOLE_COOKIE, console_token())
+        replies += [await b.get("/console/auth/refused"), await b.get("/console/dashboard-login")]
+    assert [r.status_code for r in replies] == [503] * 3
+    assert all(auth.LOGIN_UNAVAILABLE in r.text for r in replies)
+    assert 'href="login"' in replies[2].text and '"static/' in replies[2].text
+
+
+async def test_the_dashboard_login_explains_a_used_signature(sqlite_db):
+    fields = signed()
+    await fresh(DASHBOARD, fields)
+    assert auth.LOGIN_USED in (await fresh(DASHBOARD, fields)).text
+
+
+async def test_the_pult_nginx_log_has_no_query():
+    conf = (Path(__file__).parents[2] / "infra/nginx/my.zapleo.com.conf").read_text(encoding="utf-8")
+    line = conf.split("log_format pult", 1)[1].split(";", 1)[0]
+    assert "$uri" in line
+    assert not [v for v in ("$request ", '$request"', "$request_uri", "args", "query_string", "referer") if v in line]
+    assert conf.count("access_log /var/log/nginx/access.log pult;") == conf.count("server {") == 2

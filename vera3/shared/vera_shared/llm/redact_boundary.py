@@ -18,11 +18,29 @@ class MaskedText(str):
     __slots__ = ()
 
 
+def _by_key(key: Any, value: Any) -> Any:
+    """The value beside its key, as the masks saw it in a JSON text: `"пароль":"…"`, `"wifi password":"…"`."""
+    if not isinstance(key, str) or isinstance(value, bool) or not isinstance(value, str | int | float):
+        return _mask_keys(value)
+    quote = '"' if isinstance(value, str) else ""
+    head, text = f"{json.dumps(key, ensure_ascii=False)}:{quote}", f"{value}{quote}"
+    out = redact_view(head + text)
+    if out == head + text or not out.startswith(head):
+        return value
+    return out[len(head):].removesuffix(quote)
+
+
+def _mask_keys(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {redact_view(k) if isinstance(k, str) else k: _by_key(k, v) for k, v in value.items()}
+    return [_mask_keys(v) for v in value] if isinstance(value, list) else value
+
+
 def masked_json(value: object, *, sort_keys: bool = False,
                 default: Callable[[Any], Any] | None = None) -> MaskedText:
     """Compact JSON for a model. Masks first: once encoded, a line break is the letters `\\n`
     and the masks miss the secret after it."""
-    return MaskedText(json.dumps(redact_tree(value), ensure_ascii=False, separators=(",", ":"),
+    return MaskedText(json.dumps(_mask_keys(redact_tree(value)), ensure_ascii=False, separators=(",", ":"),
                                  sort_keys=sort_keys, default=default))
 
 
