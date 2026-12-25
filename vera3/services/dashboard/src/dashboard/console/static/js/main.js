@@ -125,7 +125,7 @@ topBar(ctx);
 const dock = document.getElementById("dock");
 arrange({ name: "dock", container: dock, items: () => [...dock.querySelectorAll(":scope > button[data-id]")],
   key: (el) => el.dataset.id, fail: toast });
-const board = widgets(ctx, officeOpen);
+const board = widgets(ctx);
 reloadArrangement();
 desk.onReveal = board.show;
 const loginDestination = returnCard();
@@ -133,10 +133,7 @@ if (!route(location.hash || loginDestination)) desk.reveal();
 addEventListener("hashchange", () => { if (!location.hash || !route(location.hash)) desk.reveal(); });
 store.subscribe("tasks", badge);
 watchSignOut();
-// Выбор области общий у стола и доски.
-addEventListener(AREA_EVENT, () => {
-  board.areaChanged();
-});
+addEventListener(AREA_EVENT, () => board.areaChanged());
 /** Тема `tasks` (или все темы) — ещё и экраны вне хранилища: сводка, SLA, открытая карточка. */
 startLive(async (topics) => {
   if (topics === null || topics.has("tasks")) await refreshNames();

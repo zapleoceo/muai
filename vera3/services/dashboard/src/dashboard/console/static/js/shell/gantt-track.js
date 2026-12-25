@@ -4,7 +4,7 @@ import { actorName } from "../ui.js";
 import { markNodes } from "./gantt-marks.js";
 import { span, stamp } from "./gantt-time.js";
 
-const GROUP = { running:"work", reserved:"held", review:"waiting", blocked:"waiting" };
+const GROUP = { running:"work", reserved:"held", review:"waiting" };
 export const groupOf = bar => GROUP[bar.kind] ?? bar.kind;
 const REACH = 12;
 

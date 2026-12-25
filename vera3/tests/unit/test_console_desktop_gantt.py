@@ -162,8 +162,8 @@ async def test_work_and_holding_look_different(served, chromium, width):
     """Каждая строка легенды выглядит по-своему, а близкие состояния сведены в одну."""
     page, errors = await browser.open_console(chromium, served, width)
     try:
-        names = {"work": "Делает", "held": "Держит", "waiting": "Ждёт", "paused": "Перерыв", "unknown": "Нет сведений"}
-        kinds = [*names, "running", "reserved", "review", "blocked"]
+        names = {"work": "Делает", "held": "Держит", "waiting": "Ждёт", "blocked": "Нужна помощь", "paused": "Перерыв", "unknown": "Нет сведений"}
+        kinds = [*names, "running", "reserved", "review"]
         bars = [{"kind": kind, "label": kind, "agent": "claude", "session": "acer-finance", "start": f"2026-12-15T{hour:02}:00:00Z",
                  "end": f"2026-12-15T{hour + 1:02}:00:00Z"} for hour, kind in enumerate(kinds)]
         sample = {"start": "2026-12-15T00:00:00Z", "now": "2026-12-15T09:00:00Z", "end": "2026-12-15T09:00:00Z",
@@ -173,9 +173,9 @@ async def test_work_and_holding_look_different(served, chromium, width):
         await panel.get_by_role("button", name="7 дней").click()
         await expect(panel.get_by_role("group", name="Полосы и отметки").get_by_role("button")).to_have_text(list(names.values()))
         looks = {await panel.locator(f".gantt-bar[data-kind={kind}]").first.evaluate(
-            "el => { const s = getComputedStyle(el); return s.backgroundColor + s.height + s.boxShadow; }") for kind in names}
+            "el => { const s = getComputedStyle(el); return s.background + s.height + s.boxShadow; }") for kind in names}
         assert len(looks) == len(names)
-        await expect(panel.locator(".gantt-bar[data-kind=waiting]")).to_have_count(3)
+        await expect(panel.locator(".gantt-bar[data-kind=waiting]")).to_have_count(2)
         assert await browser.no_sideways_scroll(page)
         await panel.scroll_into_view_if_needed()
         await browser.shot(page, f"gantt-kinds-{width}")

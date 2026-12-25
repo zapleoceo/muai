@@ -12,7 +12,7 @@ const PERIODS = [
   ["month","30 дней","30 д"], ["quarter","90 дней","90 д"], ["year","Год","Год"]
 ];
 /** Что видно в легенде. Разницу внутри группы объясняет фраза под указателем: её присылает сервер. */
-const LEGEND = { work:"Делает", held:"Держит", waiting:"Ждёт", paused:"Перерыв", unknown:"Нет сведений", plan:"План" };
+const LEGEND = { work:"Делает", held:"Держит", waiting:"Ждёт", blocked:"Нужна помощь", paused:"Перерыв", unknown:"Нет сведений", plan:"План" };
 const MARKS = { take:"Взял", hand:"Передал", ask:"Вопрос", check:"Проверка", done:"Готово", note:"Сообщение" };
 const month = new Intl.DateTimeFormat("ru-RU", {month:"2-digit",year:"2-digit"});
 const formats = {hour:clock, day:clock, week:date, month:date, quarter:date, year:month};

@@ -1,5 +1,6 @@
 /* Журналы Офиса: одна плотная таблица, на узком экране строка занимает две линии. */
-.jr-page { container-type:inline-size; gap:var(--space-3); }
+/* Место при обновлении держит journal-table.js: своя поправка браузера сдвинула бы список второй раз. */
+.jr-page { container-type:inline-size; gap:var(--space-3); overflow-anchor:none; }
 .jr-head { display:flex; flex-wrap:wrap; align-items:center; gap:var(--space-2) var(--space-4); }
 .jr-head h1 { font-size:var(--fs-xl); line-height:var(--lh-tight); }
 .jr-head p { flex-basis:100%; color:var(--muted); font-size:var(--fs-m); }

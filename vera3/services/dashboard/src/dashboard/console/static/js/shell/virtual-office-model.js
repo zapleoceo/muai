@@ -7,9 +7,9 @@ const ROUTED = new Set(["handoff_offer","handoff_accept","offer_sent","offer_acc
 const STEPS = new Set(["claimed","blocked","unblocked","done"]);
 const ACTOR = new Map([
   ["dispatcher","dispatch"],["office-dispatcher","dispatch"],["pm","pm"],["finance","finance"],
-  ["financier","finance"],["otk","otk"],["office_executor","dev"],["owner","owner"],["vera","vera"],
+  ["financier","finance"],["otk","otk"],["office_executor","dev"],["vera","vera"],
   ["office-qa","otk"],["claude","dev"],["codex","dev"],["broker-claude","dev"],["broker-codex","dev"],
-  ["dot","dot"],["duet","duet"],["claude-duet","duet"],["janitor","watch"],
+  ["dot","dot"],["duet","duet"],["claude-duet","duet"],["janitor","watch"],["watchdog","watch"],
 ]);
 export const zoneOf = actor => ACTOR.get(actor?.agent);
 export const cardKey = (room, id) => JSON.stringify([room, id]);
@@ -39,13 +39,12 @@ export function flowStage(item) {
 
 export function mapData(board, inbox, area) {
   const scoped = Array.isArray(board?.items) ? {...board, items:board.items.filter(i => inArea(i,area))} : null;
-  const keys = ["total","work","new","wait","problems","owner"];
+  const keys = ["total","work","new","wait","problems"];
   const metrics = Object.fromEntries(keys.map(k=>[k,scoped ? 0 : null]));
   for (const item of scoped?.items ?? []) {
     if (["done","cancelled"].includes(item.state)) continue;
     metrics.total++;
     const stage = flowStage(item);
-    if (item.asks_owner) metrics.owner++;
     if (stage) metrics[stage]++;
   }
   metrics.closed = Number.isInteger(board?.done_day?.[area]) ? board.done_day[area] : null;
@@ -102,22 +101,22 @@ export function departmentOfLease(item, now) {
   return DEPT_HOLDERS.has(role) ? role : null;
 }
 
-const STAGE_OF_GROUP = {work:"work", stuck:"stuck", done:"done"};
+const STAGE_OF_GROUP = {me:"asks", work:"work", stuck:"stuck", done:"done"};
 export function cardView(item) {
   const status = statusOf(item);
   return {room:item.room, id:item.task_id, title:item.title, word:status.word,
-    stage:item.state === "waiting" || item.state === "paused" ? "waiting" : STAGE_OF_GROUP[status.group] ?? "waiting"};
+    stage:status.group !== "me" && (item.state === "waiting" || item.state === "paused") ? "waiting" : STAGE_OF_GROUP[status.group] ?? "waiting"};
 }
 export const openCards = board => (board?.items ?? []).filter(i => !["done","cancelled"].includes(i.state));
 
-/** Карточки агента: у Владельца вопросы к нему, у Сторожа все проблемные, у остальных действующие аренды. */
+/** Карточки агента: у Сторожа все проблемные, у остальных действующие аренды. */
 export function agentCards(board, id, now) {
-  const mine = {owner:i=>i.asks_owner, watch:i=>statusOf(i).group === "stuck"}[id] ?? (i=>roleOfLease(i,now) === id);
+  const mine = id === "watch" ? i=>statusOf(i).group === "stuck" : i=>roleOfLease(i,now) === id;
   return openCards(board).filter(mine).map(cardView);
 }
 
 export function cardLoad(cards) {
-  const load = {work:0, waiting:0, stuck:0};
+  const load = {work:0, waiting:0, asks:0, stuck:0};
   for (const card of cards) load[card.stage]++;
   return load;
 }

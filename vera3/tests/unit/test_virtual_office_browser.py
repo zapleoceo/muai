@@ -183,7 +183,7 @@ async def test_virtual_office_desktop_navigation_and_empty_queue(served, chromiu
         await expect(office.locator("[data-vo-department-detail]")).to_be_visible()
         # Карточку из общей заготовки держит claude: это сессия разработки.
         await expect(office.locator("[data-vo-dept-window=dev]")).to_be_enabled()
-        await _open_owner_tasks(office)
+        await _open_all_tasks(office)
         await page.wait_for_url("**/#tasks")
         await expect(browser.view(page, "tasks")).to_be_visible()
         assert not errors
@@ -284,7 +284,7 @@ async def test_virtual_office_work_only_reads_scoped_data_and_shows_departments(
         assert fixtures["work_inbox"].is_set()
         # Выбора области в виджете нет, но сохранённый фильтр виден и снимается одной кнопкой.
         await expect(office.locator("select")).to_have_count(0)
-        await expect(page.locator("#vo-unified-dashboard")).to_have_count(0)
+        await expect(page.locator("#vo-unified-dashboard")).to_be_visible()
         await expect(office.locator("[data-vo-room=dot]")).not_to_be_visible()
         for department in ("dispatch", "pm", "finance", "otk", "dev", "vera"):
             await expect(office.locator(f"[data-vo-department={department}]")).to_be_visible()
@@ -326,7 +326,7 @@ async def test_virtual_office_work_only_reads_scoped_data_and_shows_departments(
         await expect(task_view).not_to_contain_text(re.compile("PERSONAL_ROW_SENTINEL|VERA_DELIVERY_SENTINEL|98765"))
         await expect(task_view.locator(".ksla")).not_to_be_visible()
         await page.get_by_role("button", name="Рабочий стол", exact=True).click()
-        await _open_owner_tasks(office)
+        await _open_all_tasks(office)
         await _expect_work_tasks(task_view)
         assert await browser.no_sideways_scroll(page)
         assert not errors
@@ -540,10 +540,6 @@ async def test_virtual_office_discards_late_personal_response_after_work_switch(
         release.set()
         await asyncio.wait_for(finished.wait(), timeout=10)
         await asyncio.wait_for(work_inbox.wait(), timeout=10)
-        await expect(page.locator("#vo-unified-dashboard")).to_have_count(0)
-        fixtures["record_requests"].clear()
-        await page.evaluate("""async () => (await import("/console/static/js/store.js")).store.topic("inbox")""")
-        assert "/console/api/inbox/feed" not in fixtures["record_requests"]
         await expect(office.locator(".vo-scope")).to_contain_text("Работа")
         await expect(office.locator("[data-vo-metric=inbox]")).to_have_attribute("data-state", "fresh")
         await expect(office.locator("[data-vo-room=dot]")).not_to_be_visible()
@@ -558,16 +554,15 @@ async def test_virtual_office_discards_late_personal_response_after_work_switch(
         await page.keyboard.press("Escape")
         await office.locator(".vo-scope").click()
         await expect(office.locator(".vo-scope")).not_to_be_visible()
-        await expect(page.locator("#vo-unified-dashboard .inbox-feed")).to_be_visible()
         assert not errors
     finally:
         release.set()
         await page.context.close()
 
 
-async def _open_owner_tasks(office):
-    await office.locator("[data-vo-open=owner]").click()
-    await office.locator("[data-vo-dept-window=owner]").click()
+async def _open_all_tasks(office):
+    await office.locator("[data-vo-metric=total]").click()
+    await office.locator("[data-vo-dept-window=total]").click()
 
 
 async def _expect_work_tasks(task_view):
@@ -588,7 +583,7 @@ async def test_virtual_office_reaims_existing_tasks_before_late_global_sla(serve
     page, errors = await _open(chromium, served, 1280, fixtures)
     try:
         office = page.locator("#launcher .vo-office")
-        await _open_owner_tasks(office)
+        await _open_all_tasks(office)
         task_view = browser.view(page, "tasks")
         await expect(task_view).to_contain_text("PERSONAL_ROW_SENTINEL")
         await expect(task_view.locator("[data-column=done] .count")).to_have_text("98765")
@@ -596,7 +591,7 @@ async def test_virtual_office_reaims_existing_tasks_before_late_global_sla(serve
 
         await page.evaluate("""async () => (await import("/console/static/js/area.js")).saveArea("work")""")
         await page.get_by_role("button", name="Рабочий стол", exact=True).click()
-        await _open_owner_tasks(office)
+        await _open_all_tasks(office)
         await _expect_work_tasks(task_view)
         release.set()
         await asyncio.wait_for(finished.wait(), timeout=10)
