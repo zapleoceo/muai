@@ -1,40 +1,23 @@
-"""SQL для `/event/{source}` и `/api/events/{id}`.
+"""Хранилище для `/event/{source}`, `/api/events/{id}` и сигналов присутствия.
 
-Дедупликация через ON CONFLICT DO NOTHING (UNIQUE `uq_event_source_id` в
-db/models.py) — это закрывает гонку check-and-insert между параллельными
-backfill и poller.
+Запись события идёт через общий писатель `vera_shared.ingest.writer` — тот же,
+что у ингесторов, памяти и голоса: дедуп ON CONFLICT (UNIQUE
+`uq_event_source_id`), чистка NUL, потолки длины и правило пустого текста.
 """
 from __future__ import annotations
 
 from typing import Any
 
-from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow
 from vera_shared.db.models_console import ConsoleStudioItemRow
+from vera_shared.ingest.writer import write_event_once
 
 
 async def insert_event_once(values: dict[str, Any]) -> tuple[int | None, bool]:
-    """(id события, был ли это дедуп). При конфликте RETURNING пуст —
-    тогда подбираем id уже существующей строки."""
-    async with get_session() as s:
-        stmt = (
-            pg_insert(EventRow)
-            .values(**values)
-            .on_conflict_do_nothing(index_elements=["source", "source_event_id"])
-            .returning(EventRow.id)
-        )
-        event_id = (await s.execute(stmt)).scalar_one_or_none()
-        if event_id is not None:
-            return event_id, False
-        existing = await s.execute(
-            select(EventRow.id).where(
-                EventRow.source == values["source"],
-                EventRow.source_event_id == values["source_event_id"],
-            )
-        )
-        return existing.scalar_one_or_none(), True
+    """(id события, был ли это дедуп). При повторе — id уже существующей строки."""
+    return await write_event_once(values)
 
 
 async def get_event_row(event_id: int) -> EventRow | None:
@@ -42,8 +25,13 @@ async def get_event_row(event_id: int) -> EventRow | None:
         return await s.get(EventRow, event_id)
 
 
+async def store_connector_presence(connector: str, body: dict[str, Any]) -> None:
+    """Одна строка присутствия коннектора: без переписки и без событий."""
+    async with get_session() as s:
+        stmt = pg_insert(ConsoleStudioItemRow).values(kind="connector", id=connector, body=body)
+        await s.execute(stmt.on_conflict_do_update(index_elements=["kind", "id"], set_={"body": body}))
+
+
 async def store_whatsapp_status(body: dict[str, Any]) -> None:
     """Один heartbeat привязки, без переписки и без новых событий памяти."""
-    async with get_session() as s:
-        stmt = pg_insert(ConsoleStudioItemRow).values(kind="connector", id="whatsapp", body=body)
-        await s.execute(stmt.on_conflict_do_update(index_elements=["kind", "id"], set_={"body": body}))
+    await store_connector_presence("whatsapp", body)

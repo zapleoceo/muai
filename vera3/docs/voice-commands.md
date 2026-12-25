@@ -32,6 +32,9 @@
 
 - `create_command` — событие (текст — `event_text`) и строка очереди в одной
   транзакции; повтор того же `command_id` — дубль, второго ответа нет.
+  Событие пишет общий писатель `vera_shared.ingest.writer.add_event`
+  (`ON CONFLICT DO NOTHING`); параллельный повтор получает событие победителя.
+  Текст поручения и `source` строки очереди тоже без NUL.
 - `claim_command` — взять одну строку: `pending`, попытки не исчерпаны,
   `next_attempt_at` наступило.
 - `mark_acked` — «Услышала» ушло; `mark_answered` — ответ ушёл. После

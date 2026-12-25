@@ -9,8 +9,52 @@ Each source has its own container and writes to the same `events` table.
 
 | Модуль | Что даёт |
 |---|---|
-| `writer` | `insert_events()` — запись событий с атомарным дедупом (`INSERT … ON CONFLICT (source, source_event_id) DO NOTHING`) и `valid_spec()` для отсева кривых спецификаций |
+| `writer` | единственное место записи в `events` для всех источников (см. ниже). `insert_events()` — пачка с атомарным дедупом (`INSERT … ON CONFLICT (source, source_event_id) DO NOTHING`) и `valid_spec()` для отсева кривых спецификаций |
 | `writer.storable` | текст и JSON события без NUL и одиночных суррогатов: из-за одного такого символа Postgres отвергал всю пачку |
+| `writer.event_values` | одно правило подготовки строки события: NUL, потолки длины, пустой текст (`clean_text`), начальный статус (`START_STATUSES`) |
+| `writer.add_event` / `write_event` / `write_event_once` | одно событие: в сессии вызывающего, в своей сессии, в своей сессии с id уже существующей строки при повторе |
+
+### Одно место записи события (с 2026-12-26)
+
+До этого в `events` писали шесть мест, и каждое по-своему: шлюз
+(`gateway/events_repo.py`, `gateway/voice.py`, `gateway/claude_session_repo.py`),
+пакетный писатель ингесторов, память (`memory/store.py`) и голосовые поручения
+(`voice_commands.py`). Теперь все шесть зовут `vera_shared.ingest.writer`, а
+маршруты шлюза SQL не держат.
+
+| Вход | Вызов |
+|---|---|
+| `POST /event/{source}` | `events_repo.insert_event_once` → `write_event_once` |
+| `POST /v1/voice/session` | `write_event` |
+| выжимка сессии Claude | `claude_session_repo.upsert_session_event` → `write_event(update=…, where=…)` |
+| ингесторы | `insert_events` |
+| факт памяти | `memory.store.insert_fact_row` → `add_event` в транзакции под `lock_facts` |
+| голосовое поручение | `voice_commands.create_command` → `add_event` в одной транзакции со строкой очереди |
+
+Правило строки (`event_values`):
+
+- **NUL и одиночные суррогаты** убираются из всех текстовых значений: текст,
+  стенограмма, `account`, `category`, ключи и значения `metadata`,
+  `content_extra`, `entity_hints`, `triage_metadata`.
+- **Длина.** `content_text` режется по `MAX_CONTENT_CHARS`, `transcript_text` —
+  по `MAX_TRANSCRIPT_CHARS`, короткие строковые колонки (`account`, `category`,
+  …) — по своей длине в модели. Ключ дедупа `source` / `source_event_id` не
+  режется: обрезанный ключ склеил бы два разных события.
+- **Пустой текст** (`clean_text`): нет текста, пустая строка или одни пробелы —
+  событие пишется с `content_text = ""`. Непустой текст по краям не
+  обрезается.
+- **Начальный статус** — из `START_STATUSES`, то есть из статусов events
+  (`domain-model.md`). Обычный старт — `pending` (по умолчанию) и
+  `media_pending`; память пишет `hidden` (факт агента ждёт владельца) и
+  `superseded` (рядом с занятой похожей записью); `done` и прочие — для засева
+  уже разобранных событий. Неизвестная строка — `ValueError`; в пачке такая
+  спецификация отбрасывается с записью в лог.
+- **Поля** — только атрибуты `EventRow` (`metadata_`, не `metadata`).
+
+Дедуп, коды ответов и форма таблицы не менялись. Общий набор тестов на все
+шесть входов — `tests/event_writer_cases.py`: на SQLite
+(`tests/unit/test_event_writer.py`) и на Postgres
+(`tests/integration/test_event_writer_pg.py`).
 | `authors` | `sync_author_entities()` — автор события → сущность в графе; дедуп по identifier за прогон, сбой графа не роняет приём |
 | `loop` | `poll_forever()` — цикл опроса, который не падает без ключа |
 | `authorship` | `resolve_author()` — таблица «источник → автор события» для графа |
