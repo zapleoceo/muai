@@ -213,14 +213,6 @@ async def _held(row: dict) -> dict | None:
     return None
 
 
-def _since(live: dict) -> datetime | None:
-    """When the assignment came: the brief waits for its family from then on."""
-    try:
-        return datetime.fromisoformat(live["at"]) if live.get("at") else None
-    except (TypeError, ValueError):
-        return None
-
-
 async def executor(db, live: dict, lacking: Counter | None = None) -> tuple[str, Any, dict | None] | None:
     """Who gets this brief now: the name, the route and the reason for the common pool.
 
@@ -234,7 +226,7 @@ async def executor(db, live: dict, lacking: Counter | None = None) -> tuple[str,
             else common_pool.evidence(project, live["id"], private_project(project)))
     routes = await selection.pm_routes(db, utc_naive_now(), project, goal, common_pool=bool(pool),
                                        skip_task=live["id"], models=live.get("models") or (),
-                                       since=_since(live), lacking=lacking)
+                                       lacking=lacking)
     target = next((name for name in routes if name != selection.PM), None)
     return (target, routes[target], pool if routes[target].pooled else None) if target else None
 
@@ -267,6 +259,8 @@ async def issue(db, live: dict, *, unprepared: bool = False) -> None:
         raise Waiting(lacking)
     target, route, pool = found
     why = selection.route_reason(route) if route and live.get("models") else None
+    if route and live.get("models") and route.below and live["trusted"]:
+        live = dict(live, qa_required=True)  # a model below the brief is checked by QA, as the reason says
     live = dict(live, executor_model=route.model if route else None,
                 executor_principal=route.principal if route else None, access_required=live["trusted"],
                 executor_reason=why)
@@ -288,7 +282,7 @@ async def issue(db, live: dict, *, unprepared: bool = False) -> None:
         await record_event(db, room=room, task_id=key, kind="metadata_updated", agent="office_dashboard",
                            source_kind="service", text=why,
                            data={"executor_model": route.model, "models": live["models"], "quota": route.quota,
-                                 "reserve": route.reserve})
+                                 "reserve": route.reserve, "below": route.below})
     if route:
         now = utc_naive_now()
         task.next_checkpoint_at = now + delivery.ACK

@@ -1,7 +1,9 @@
-"""A PM card goes only to a live session with the recommended family, or a stronger one, and a confirmed quota.
+"""A PM card always finds a live session with access. The brief orders the candidates, it does not leave them out.
 
-One rule (`pm_models.judge`) for the first choice, an offer, a return and a self-pickup. The quota is the one of
-`batch_quota.share_left`: fresh, of the whole account, with the cards it holds, from the Broker for a server."""
+One rule (`pm_models.judge`) for the first choice, an offer, a return and a self-pickup. Only no access, no
+connection and a quota that is surely below 10% after the card leave a session out. An unknown quota, an old
+measurement, a weaker or an unknown model only put it lower. The quota is the one of `batch_quota.share_left`:
+fresh, of the whole account, with the cards it holds, from the Broker for a server."""
 from collections import Counter
 from datetime import timedelta
 
@@ -14,32 +16,31 @@ from test_office_batch_quota import _servers
 from test_pm_access_delivery import _grant
 from test_pm_complexity import ASTRA, SOL, SONNET, TERRA, _profile
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
+from vera_shared.db.models_office_registry import OfficeExecutorReportRow as Report
+from vera_shared.db.models_office_registry import OfficeExecutorRow as Reg
 from vera_shared.db.models_room import RoomTaskRow as Task
-from vera_shared.office import batch_quota, pm_models
+from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
+from vera_shared.office import batch_quota, pm_access, pm_models
 from vera_shared.office.dispatcher_names import SERVER_DISPATCHER
 from vera_shared.room.lease_instances import LeaseIdentity
 from vera_shared.timeutil import utc_naive_now
 
 OPUS = "claude-opus-5-6"
-COMPLEX = ("astra", "opus")
+ODD = "Claude Opus 4.1 (1M context)"  # an unusual spelling of a known family
+SIMPLE, STANDARD, COMPLEX = (pm_models.CLASSES[level] for level in ("simple", "standard", "complex"))
 SHARED = "team@example.test"
+F, S, W, U = pm_models.FAMILY, pm_models.STRONGER, pm_models.WEAKER, pm_models.UNKNOWN_MODEL
 
 
 @pytest.mark.parametrize(("model", "models", "fit"), [
-    (ASTRA, COMPLEX, 0), (OPUS, COMPLEX, 0),
-    (SOL, COMPLEX, None), (TERRA, ("sonnet", "sol"), None),
-    (OPUS, ("sonnet", "sol"), 1), (SONNET, ("terra", "haiku"), 1), (OPUS, ("terra", "haiku"), 1),
-    ("unknown-model", ("terra", "haiku"), None), (None, ("terra", "haiku"), None), (ASTRA, (), None),
+    (ASTRA, COMPLEX, F), (OPUS, COMPLEX, F), (ODD, COMPLEX, F), ("opus", COMPLEX, F),
+    ("codex-sub/gpt-6.2-sol-high", STANDARD, F), ("claude-sonnet-4-5-20250929", STANDARD, F),
+    (SOL, COMPLEX, W), (TERRA, STANDARD, W),
+    (OPUS, STANDARD, S), (SONNET, SIMPLE, S), (OPUS, SIMPLE, S),
+    ("unknown-model", SIMPLE, U), (None, SIMPLE, U), ("claude-sonnet-5-5-opus", COMPLEX, U), (ASTRA, (), F),
 ])
-def test_family_or_a_stronger_reserve(model, models, fit):
+def test_the_model_only_ranks(model, models, fit):
     assert pm_models.model_fit(model, models) == fit
-
-
-def test_the_wait_for_the_family_has_an_end():
-    now = utc_naive_now()
-    assert not pm_models.waited(None, now)
-    assert not pm_models.waited(now - pm_models.FALLBACK_AFTER + timedelta(seconds=1), now)
-    assert pm_models.waited(now - pm_models.FALLBACK_AFTER, now)
 
 
 async def _session(sqlite_db, name, model, *rows):
@@ -53,26 +54,54 @@ async def _routes(sqlite_db, models=COMPLEX, **kwargs):
         return await selection.pm_routes(db, utc_naive_now(), "Vera", "Добавить поле", models=models, **kwargs)
 
 
-@pytest.mark.asyncio
-async def test_only_a_suitable_session_with_a_quota_is_a_route(sqlite_db):
+def _bare(instance_id):
+    """A registration whose passport has no limits: no get_usage measurement at all."""
+    return Reg(executor_id=instance_id, principal="dot", epoch=1, runtime="Room MCP", machine="box")
+
+
+async def _as_in_life(sqlite_db):
+    """Sessions as they are: most without a fresh measurement, one with an unusual model name, one without a
+    declared model at all, one whose subscription is surely exhausted."""
     await add(sqlite_db, _grant(1, "dot"))
-    await _session(sqlite_db, "Weak", SOL, quota("Weak", used=10))
-    await _session(sqlite_db, "Low", ASTRA, quota("Low", used=85))
-    await _session(sqlite_db, "Unknown", ASTRA)
-    await _session(sqlite_db, "Foreign", ASTRA, quota("Foreign", principal="claude"))
-    await _session(sqlite_db, "Archived", ASTRA, quota("Archived", status="offline"))
-    await _session(sqlite_db, "Stale", ASTRA, quota("Stale", age=31))
-    await _session(sqlite_db, "Strong", OPUS, quota("Strong", used=60))
+    await _session(sqlite_db, "NoMeasure", SOL, _bare("NoMeasure"))
+    await _session(sqlite_db, "Stale", ASTRA, quota("Stale", age=45))
+    await _session(sqlite_db, "Plain", None, _bare("Plain"))
+    await _session(sqlite_db, "Odd", ODD, quota("Odd", used=20))
+    await _session(sqlite_db, "Low", OPUS, quota("Low", used=85))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("models", [SIMPLE, STANDARD, COMPLEX])
+async def test_a_card_of_every_complexity_gets_an_executor(sqlite_db, models):
+    await _as_in_life(sqlite_db)
     lacking = Counter()
-    routes = await _routes(sqlite_db, lacking=lacking)
-    plain = await _routes(sqlite_db, models=())
-    assert list(routes) == ["Strong"]
-    # 100 - 60 used - 10 for this card in the 5-hour window.
-    assert routes["Strong"].quota == 30.0 and not routes["Strong"].reserve
-    assert lacking[pm_models.MODEL] == 1 and lacking[pm_models.QUOTA_LOW] == 1
-    assert lacking[pm_models.QUOTA_UNKNOWN] == 2  # no passport, and a measurement of 31 minutes ago
-    # Without a brief nothing changes for the other hand-outs.
-    assert {"Weak", "Unknown", "Strong", "Stale"} <= set(plain)
+    routes = await _routes(sqlite_db, models=models, lacking=lacking)
+    # A known quota first, the unusual name is read. Nobody with access and a connection is left out but Low.
+    assert list(routes)[0] == "Odd" and routes["Odd"].quota == 70.0
+    assert set(routes) == {"Odd", "NoMeasure", "Stale", "Plain"}
+    assert list(routes)[-1] == "Plain" and routes["Plain"].model is None
+    assert lacking == Counter({pm_models.QUOTA_LOW: 1})
+
+
+@pytest.mark.asyncio
+async def test_a_complex_card_prefers_its_family_and_a_known_quota(sqlite_db):
+    await _as_in_life(sqlite_db)
+    routes = await _routes(sqlite_db)
+    assert list(routes) == ["Odd", "Stale", "NoMeasure", "Plain"]
+    why = selection.route_reason(routes["NoMeasure"])
+    assert "ниже рекомендованной" in why and "ОТК" in why and "не подтверждён" in why
+    assert "acer" not in why.casefold()
+    assert "не распознано" in selection.route_reason(routes["Plain"])
+
+
+@pytest.mark.asyncio
+async def test_without_any_measurement_the_card_still_gets_an_executor(sqlite_db):
+    await add(sqlite_db, _grant(1, "dot"))
+    await _session(sqlite_db, "One", OPUS, _bare("One"))
+    await _session(sqlite_db, "Two", SOL, quota("Two", age=45))
+    for models in (SIMPLE, STANDARD, COMPLEX):
+        assert set(await _routes(sqlite_db, models=models)) == {"One", "Two"}
+    assert list(await _routes(sqlite_db))[0] == "One"
 
 
 @pytest.mark.asyncio
@@ -81,17 +110,23 @@ async def test_recommended_family_before_a_stronger_reserve_and_free_before_paid
     await _session(sqlite_db, "Reserve", OPUS, quota("Reserve", used=0))
     await _session(sqlite_db, "Paid", SONNET, quota("Paid", used=50, runtime="aibroker-paid"))
     await _session(sqlite_db, "Local", SOL, quota("Local", used=50))
-    routes = await _routes(sqlite_db, models=("sonnet", "sol"))
+    routes = await _routes(sqlite_db, models=STANDARD)
     assert list(routes) == ["Local", "Paid", "Reserve"]
     assert routes["Reserve"].reserve and not routes["Local"].reserve
 
 
 @pytest.mark.asyncio
-async def test_a_stronger_model_takes_a_simple_card(sqlite_db):
+async def test_a_busy_session_waits_and_a_free_one_takes_the_card(sqlite_db):
     await add(sqlite_db, _grant(1, "dot"))
-    await _session(sqlite_db, "Strong", OPUS, quota("Strong", used=0))
-    routes = await _routes(sqlite_db, models=("terra", "haiku"))
-    assert list(routes) == ["Strong"] and routes["Strong"].reserve
+    await _session(sqlite_db, "Busy", OPUS, quota("Busy", used=0))
+    await _session(sqlite_db, "Free", SOL, quota("Free", used=0))
+    now = utc_naive_now()
+    await add(sqlite_db, Task(room="main", task_id="held", project="Vera", created_by="owner",
+                              status="in_progress", lease_holder="dot", holder_session="Busy",
+                              holder_instance="Busy", holder_epoch=1, lease_until=now + timedelta(hours=1)))
+    lacking = Counter()
+    assert list(await _routes(sqlite_db, lacking=lacking)) == ["Free"]
+    assert lacking[selection.BUSY] == 1
 
 
 @pytest.mark.asyncio
@@ -117,112 +152,145 @@ async def test_one_account_of_several_sessions_is_counted_with_its_cards(sqlite_
 
 
 @pytest.mark.asyncio
+async def test_a_report_without_limits_does_not_erase_the_measurement(sqlite_db):
+    """The session sent its passport without get_usage. The measurement of 10 minutes ago still holds."""
+    await add(sqlite_db, _grant(1, "dot"))
+    await _session(sqlite_db, "Keeps", OPUS, quota("Keeps", used=30, age=10))
+    async with sqlite_db() as db:
+        reg = await db.get(Reg, "Keeps")
+        account = {"provider": reg.account_provider, "label": reg.account_label}
+        measured, at = reg.limits, utc_naive_now()
+        db.add(Report(executor_id="Keeps", at=at - timedelta(minutes=10), body={
+            "account": account, "broker_account": None, "limits": measured, "limits_source": "get_usage"}))
+        db.add(Report(executor_id="Keeps", at=at, body={
+            "account": account, "broker_account": None, "limits": None, "limits_source": "unknown"}))
+        reg.limits = reg.limits_source = reg.limits_measured_at = None
+        await db.commit()
+    async with sqlite_db() as db:
+        assert await batch_quota.share_left(db, "Keeps", ("main", "card")) == 60.0
+        # Limits of another account in the journal are never taken back.
+        (await db.get(Reg, "Keeps")).account_label = "new@example.test"
+        await db.flush()
+        assert await batch_quota.share_left(db, "Keeps", ("main", "card")) is None
+
+
+@pytest.mark.asyncio
 async def test_a_server_executor_without_limits_in_its_passport_has_the_quota_of_the_broker(sqlite_db):
     one, _ = await _servers(sqlite_db)
     ident = one.split("~")[0]
     async with sqlite_db() as db:
         # 40% used of the 5-hour window by the answer of the Broker, 10% for this card.
         assert await batch_quota.share_left(db, ident, ("main", "card")) == 50.0
-        verdict = await pm_models.judge(db, ident, OPUS, COMPLEX, ("main", "card"), utc_naive_now())
-    assert verdict.ok and verdict.quota == 50.0
+        # Without a declared model it is ranked last, and still a candidate.
+        verdict = await pm_models.judge(db, ident, None, COMPLEX, ("main", "card"))
+    assert verdict.ok and verdict.quota == 50.0 and verdict.rank == (False, U)
 
 
 @pytest.mark.asyncio
-async def test_without_an_answer_of_the_broker_the_server_quota_is_unknown(sqlite_db):
+async def test_without_an_answer_of_the_broker_the_server_quota_is_unknown_and_still_ok(sqlite_db):
     one, _ = await _servers(sqlite_db, answered=120)
     async with sqlite_db() as db:
-        verdict = await pm_models.judge(db, one.split("~")[0], OPUS, COMPLEX, ("main", "card"), utc_naive_now())
-    assert verdict.lack == (pm_models.QUOTA_UNKNOWN,)
-
-
-@pytest.mark.asyncio
-async def test_after_the_wait_a_free_session_with_access_takes_the_card_with_a_note(sqlite_db):
-    await add(sqlite_db, _grant(1, "dot"))
-    await _session(sqlite_db, "Weak", SOL, quota("Weak", used=0))
-    now = utc_naive_now()
-    lacking = Counter()
-    assert not await _routes(sqlite_db, since=now - timedelta(minutes=5), lacking=lacking)
-    assert lacking[pm_models.MODEL] == 1
-    routes = await _routes(sqlite_db, since=now - pm_models.FALLBACK_AFTER)
-    assert list(routes) == ["Weak"] and routes["Weak"].weaker
-    why = selection.route_reason(routes["Weak"])
-    assert "ниже рекомендованной" in why and "ОТК" in why and "acer" not in why.casefold()
-    # A session of the family that comes back is chosen again, the weaker one is left.
-    await _session(sqlite_db, "Strong", OPUS, quota("Strong", used=0))
-    assert list(await _routes(sqlite_db, since=now - pm_models.FALLBACK_AFTER)) == ["Strong"]
-
-
-@pytest.mark.asyncio
-async def test_the_unknown_quota_of_everybody_names_what_is_missing(sqlite_db):
-    await add(sqlite_db, _grant(1, "dot"))
-    await _session(sqlite_db, "One", OPUS)
-    await _session(sqlite_db, "Two", ASTRA, quota("Two", age=45))
-    lacking = Counter()
-    assert not await _routes(sqlite_db, lacking=lacking, since=utc_naive_now() - timedelta(hours=2))
-    assert lacking == Counter({pm_models.QUOTA_UNKNOWN: 2})
-    waiting = selection.waiting_for(COMPLEX, lacking)
-    assert waiting.startswith("Ожидает исполнителя") and "Astra / Opus" in waiting
-    assert "Не хватает: остаток подписки не подтверждён свежим замером — 2" in waiting
-    assert "acer" not in waiting.casefold()
+        verdict = await pm_models.judge(db, one.split("~")[0], OPUS, COMPLEX, ("main", "card"))
+    assert verdict.ok and verdict.lack == (pm_models.QUOTA_UNKNOWN,) and verdict.rank == (True, F)
 
 
 def test_the_reason_of_a_wait_without_sessions_and_with_busy_ones():
-    assert "нет живой сессии с доступом к проекту" in selection.waiting_for(COMPLEX)
-    busy = selection.waiting_for(COMPLEX, Counter({selection.BUSY: 1, pm_models.MODEL: 2}))
-    assert "модель ниже Astra / Opus — 2" in busy and "подходящие заняты — 1" in busy
+    nobody = selection.waiting_for(COMPLEX)
+    assert nobody.startswith("Ожидает исполнителя") and "нет живой сессии с доступом к проекту" in nobody
+    busy = selection.waiting_for(COMPLEX, Counter({selection.BUSY: 1, pm_models.QUOTA_LOW: 2}))
+    assert "меньше 10% подписки — 2" in busy and "подходящие заняты — 1" in busy
+    assert "Astra / Opus" in busy and "acer" not in busy.casefold()
 
 
 @pytest.mark.asyncio
 async def test_the_owner_choice_is_not_judged(sqlite_db):
     await add(sqlite_db, _grant(1, "dot"))
-    await _session(sqlite_db, "Chosen", SOL)
+    await _session(sqlite_db, "Chosen", SOL, quota("Chosen", used=85))
     assert list(await _routes(sqlite_db, manual="Chosen")) == ["Chosen"]
 
 
-def _card(key, minutes=0, models=COMPLEX):
+def _card(key, minutes=0, models=COMPLEX, **fields):
     created = utc_naive_now() - timedelta(minutes=minutes)
     return (Task(room="main", task_id=key, project="Vera", responsible=SERVER_DISPATCHER,
-                 created_by="office_dashboard", auto_pickup=True, created_at=created),
+                 created_by="office_dashboard", auto_pickup=True, created_at=created, **fields),
             Item(kind="office_pm", id=key, body={"models": list(models), "access_required": True}))
 
 
-async def _refusal(sqlite_db, key, session):
+async def _refusal(sqlite_db, key, session, agent="dot", offered=None):
     async with sqlite_db() as db:
         task = await db.get(Task, ("main", key))
         now = utc_naive_now()
-        return (await pm_models.refusal(db, task, now, "dot", session, LeaseIdentity(session, 1)),
-                await pm_models.eligible(db, task, now, (session,)))
+        return (await pm_models.refusal(db, task, now, agent, session, LeaseIdentity(session, 1)),
+                await pm_models.eligible(db, task, now, offered or (session,)))
 
 
 @pytest.mark.asyncio
-async def test_a_self_pickup_meets_the_same_requirements(sqlite_db):
+async def test_a_self_pickup_follows_the_same_order(sqlite_db):
     await add(sqlite_db, *_card("brief"))
     await _session(sqlite_db, "Weak", SOL, quota("Weak", used=0))
     await _session(sqlite_db, "Low", ASTRA, quota("Low", used=85))
-    await _session(sqlite_db, "Unknown", OPUS)
     await _session(sqlite_db, "Strong", OPUS, quota("Strong", used=0))
-    for session, words in (("Weak", "модель ниже Astra / Opus"), ("Low", "меньше 10%"),
-                           ("Unknown", "не подтверждён")):
-        refused, offered = await _refusal(sqlite_db, "brief", session)
-        assert refused.startswith("pm_requirements") and words in refused and not offered
+    refused, offered = await _refusal(sqlite_db, "brief", "Low")
+    assert refused.startswith("pm_requirements") and "меньше 10%" in refused and not offered
+    # A weaker session leaves a fresh card to the better free one, it is offered after it.
+    refused, offered = await _refusal(sqlite_db, "brief", "Weak", offered=("Weak", "Strong"))
+    assert refused.startswith("pm_requirements") and "лучше подходит" in refused
+    assert offered == ("Strong", "Weak")
     assert await _refusal(sqlite_db, "brief", "Strong") == (None, ("Strong",))
 
 
 @pytest.mark.asyncio
-async def test_a_weaker_session_takes_a_card_that_waited_only_while_nobody_better_is_free(sqlite_db):
-    await add(sqlite_db, *_card("old", minutes=31))
+async def test_a_card_without_a_better_free_session_goes_to_anybody_with_access(sqlite_db):
+    """No measurement, an unknown model, a weaker one: the card is taken, it does not stop."""
+    await add(sqlite_db, *_card("alone"), *_card("old", minutes=31))
+    await _session(sqlite_db, "Unknown", None)
+    assert await _refusal(sqlite_db, "alone", "Unknown") == (None, ("Unknown",))
     await _session(sqlite_db, "Weak", SOL, quota("Weak", used=0))
-    assert await _refusal(sqlite_db, "old", "Weak") == (None, ("Weak",))
     await _session(sqlite_db, "Strong", OPUS, quota("Strong", used=0))
-    refused, _ = await _refusal(sqlite_db, "old", "Weak")
-    assert "рекомендованной моделью" in refused
+    # After FALLBACK_AFTER the weaker one takes the card even while the better one is free.
+    assert (await _refusal(sqlite_db, "old", "Weak"))[0] is None
+    # A better session that is busy does not hold the card.
+    now = utc_naive_now()
+    await add(sqlite_db, Task(room="main", task_id="held", project="Vera", created_by="owner",
+                              status="in_progress", lease_holder="dot", holder_session="Strong",
+                              holder_instance="Strong", holder_epoch=1, lease_until=now + timedelta(hours=1)))
+    assert (await _refusal(sqlite_db, "alone", "Weak"))[0] is None
+
+
+@pytest.mark.asyncio
+async def test_a_server_executor_without_a_passport_takes_a_card(sqlite_db, monkeypatch):
+    async def granted(db, project, principal, ident, now):
+        return False  # its access to the project is the subject of test_pm_access_delivery
+
+    monkeypatch.setattr(pm_access, "server_barred", granted)
+    one, _ = await _servers(sqlite_db)
+    ident = one.split("~")[0]
     async with sqlite_db() as db:
-        task = await db.get(Task, ("main", "old"))
-        assert await pm_models.eligible(db, task, utc_naive_now(), ("Weak", "Strong")) == ("Strong",)
+        inst = await db.get(Instance, ident)
+        inst.label, inst.last_seen_at = "Server_Claude", utc_naive_now()
+        (await db.get(Reg, ident)).last_seen_at = inst.last_seen_at  # a registration without a passport
+        epoch = inst.epoch
+    for level, models in (("s", SIMPLE), ("m", STANDARD), ("c", COMPLEX)):
+        await add(sqlite_db, *_card("server-" + level, models=models))
+        async with sqlite_db() as db:
+            task = await db.get(Task, ("main", "server-" + level))
+            now = utc_naive_now()
+            who = LeaseIdentity(ident, epoch)
+            assert await pm_models.refusal(db, task, now, "broker-claude", None, who) is None
+            assert await pm_models.eligible(db, task, now, (ident,)) == (ident,)
+
+
+@pytest.mark.asyncio
+async def test_a_personal_card_keeps_its_own_rule(sqlite_db):
+    """Only Duet and DOT, and the brief does not judge them: the personal circuit is not touched."""
+    await add(sqlite_db, *_card("own", personal=True))
+    await add(sqlite_db, listening(_profile("DOT", SOL), utc_naive_now()), here("DOT"))
+    await _session(sqlite_db, "Strong", OPUS, quota("Strong", used=0))
+    assert await _refusal(sqlite_db, "own", "DOT", offered=("Strong", "DOT")) == (None, ("DOT",))
 
 
 def test_the_reason_names_the_model_and_not_the_session():
-    route = selection._Route("dot", OPUS, utc_naive_now() - timedelta(minutes=1), "Acer_Vera", True, 42.4, True)
+    route = selection._Route("dot", OPUS, utc_naive_now() - timedelta(minutes=1), "Acer_Vera", True, 42.4, S)
     why = selection.route_reason(route)
     assert OPUS in why and "42%" in why and "резерв" in why and "общий пул" in why
     assert "acer" not in why.casefold()

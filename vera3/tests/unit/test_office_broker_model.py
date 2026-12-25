@@ -36,7 +36,7 @@ def chosen(sqlite_db, monkeypatch):
     import office_e4_synthetic
     import test_office_broker_executor as kit
 
-    async def profiles(db, _now):
+    async def profiles(db, _now, **_):
         return {i.instance_id: (i.principal, i.label, OPUS) for i in await db.scalars(select(RoomLeaseInstanceRow))}
 
     async def share_left(s, instance_id, card):

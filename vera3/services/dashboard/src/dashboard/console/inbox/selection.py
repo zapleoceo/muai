@@ -189,42 +189,54 @@ async def declared_models(db, now: datetime) -> dict[str, str]:
 @dataclass(frozen=True)
 class _Route:
     principal: str
-    model: str
+    model: str | None
     seen_at: datetime | None = None
     instance_id: str | None = None
     pooled: bool = False
     quota: float | None = None
-    reserve: bool = False  # a stronger family than the PM recommended, none of those was free
-    weaker: bool = False  # below the brief: nobody of its family came during pm_models.FALLBACK_AFTER
+    fit: int = pm_models.FAMILY  # how the model suits the brief, see pm_models.model_fit
+
+    @property
+    def reserve(self) -> bool:
+        """A stronger family than the PM recommended."""
+        return self.fit == pm_models.STRONGER
+
+    @property
+    def below(self) -> bool:
+        """A weaker family, or a model that is not known: nobody better was free."""
+        return self.fit in (pm_models.WEAKER, pm_models.UNKNOWN_MODEL)
 
 
 def route_reason(route: _Route) -> str:
     """Why the card went to this session, for the card. Only the model and the facts, not the session name."""
-    parts = [f"Назначено по требованиям ТЗ: модель {route.model}"]
+    parts = [f"Назначено по требованиям ТЗ: модель {route.model or 'не заявлена'}"]
     if route.reserve:
         parts.append("более сильный резерв, рекомендованного семейства нет среди свободных")
-    if route.weaker:
-        minutes = pm_models.FALLBACK_AFTER.total_seconds() / 60
-        parts.append(f"модель ниже рекомендованной: подходящей свободной сессии не было {minutes:.0f} минут, "
-                     "результат проверит ОТК")
+    if route.fit == pm_models.WEAKER:
+        parts.append("модель ниже рекомендованной: более подходящей свободной сессии нет, нужна проверка ОТК")
+    if route.fit == pm_models.UNKNOWN_MODEL:
+        parts.append("семейство модели не распознано: более подходящей свободной сессии нет, нужна проверка ОТК")
     if route.quota is not None:
         parts.append(f"после карточки останется {route.quota:.0f}% подписки")
+    else:
+        parts.append("остаток подписки не подтверждён свежим замером")
     parts.append("общий пул" if route.pooled else "своя сессия проекта")
     return ", ".join(parts) + "."
 
 
-# What else keeps a card waiting, besides pm_models.lacking.
+# What else keeps a card waiting, besides pm_models.QUOTA_LOW.
 NOBODY, BUSY = "nobody", "busy"
 
 
 def waiting_for(models: Collection[str], lacking: Counter | None = None) -> str:
-    """The reason of a card that waits: nobody fits the brief now, and what the live sessions lack."""
+    """The reason of a card that waits: no live free session with access whose quota is not surely low."""
     families = " / ".join(name.title() for name in models)
-    need = (f"Ожидает исполнителя: нужна живая сессия с доступом к проекту, моделью {families} или сильнее "
-            f"и подтверждённой квотой не ниже {pm_models.QUOTA_FLOOR:.0f}% после карточки.")
+    need = (f"Ожидает исполнителя: нужна живая свободная сессия с доступом к проекту, у которой после карточки "
+            f"останется не меньше {pm_models.QUOTA_FLOOR:.0f}% подписки. Предпочтительно {families}.")
     lacking = lacking or Counter()
-    found = [f"{pm_models.lacking([one], models)} — {lacking[one]}"
-             for one in (pm_models.MODEL, pm_models.QUOTA_UNKNOWN, pm_models.QUOTA_LOW) if lacking[one]]
+    found = []
+    if lacking[pm_models.QUOTA_LOW]:
+        found.append(f"{pm_models.lacking([pm_models.QUOTA_LOW], models)} — {lacking[pm_models.QUOTA_LOW]}")
     if lacking[BUSY]:
         found.append(f"подходящие заняты — {lacking[BUSY]}")
     if not found:
@@ -235,22 +247,22 @@ def waiting_for(models: Collection[str], lacking: Counter | None = None) -> str:
 async def pm_routes(db, now, project, goal, *, private=None, skip_task=None, manual=None, specialist=None,
                     standby=False, common_pool=False, busy: set[str] | None = None, account=None,
                     avoid: Collection[str] = (), needs: fitness.Needs | None = None,
-                    models: Collection[str] = (), since: datetime | None = None,
-                    lacking: Counter | None = None):
+                    models: Collection[str] = (), lacking: Counter | None = None):
     """Live sessions that can take this card. The project's own executors come first.
 
     standby returns only the common pool. common_pool adds it after the project's own sessions.
     busy collects suitable sessions that are left out only because of their load.
     account is the one to keep for DOT while its sessions under both accounts listen, avoid is left out.
     needs comes from the card, without it from the words of the goal. A manual or a private choice is not checked.
-    models are the families recommended by the PM brief, checked by `pm_models.judge` as on every other hand-out:
-    a session needs one of them or a stronger one, and the share of its subscription after the card is at least
-    QUOTA_FLOOR. Then the earliest finish wins before the price. since: when the card started to wait. After
-    FALLBACK_AFTER a weaker session with access takes it, only while nobody of the brief is free.
-    lacking counts, per session that has access, what it misses (pm_models.MODEL and so on, BUSY)."""
-    models = () if manual else tuple(models or ())
+    models are the families recommended by the PM brief, judged by `pm_models.judge` as on every other hand-out.
+    They only order: a known quota before an unknown one, then the family, a stronger reserve, a weaker one and
+    an unknown model, then the earliest finish (the share of busy slots), then the price. Only a quota that is
+    surely below QUOTA_FLOOR leaves a session with access out. A session without a declared model takes part.
+    lacking counts the sessions with access that are left out (pm_models.QUOTA_LOW, BUSY)."""
     room = office_room()
     private = private_project(project) if private is None else private
+    # The owner's choice and a personal card are not judged by the brief.
+    models = () if manual or private else tuple(models or ())
     if private or manual:
         needs = fitness.Needs()
     elif needs is None:
@@ -262,7 +274,8 @@ async def pm_routes(db, now, project, goal, *, private=None, skip_task=None, man
     fixed = {*specialists, "DOT"}
     if named in PROJECTS.values():
         fixed.add("Acer_" + named)
-    profiles = await pm_models.profiles(db, now)
+    # A PM card does not leave out a live session that has declared no model, the rest stays as it was.
+    profiles = await pm_models.profiles(db, now, unknown=bool(models))
     if not profiles:
         return {}
     declined = set()
@@ -316,15 +329,13 @@ async def pm_routes(db, now, project, goal, *, private=None, skip_task=None, man
                     or _ready_expired(reg, now) and not heard
                     or limits_exhausted(reg.quota_state, reg.limits or (), now.replace(tzinfo=UTC))):
             continue
-        fit, quota = 0, None
+        verdict = pm_models.Verdict(pm_models.FAMILY, None)
         if models:
-            # An unknown quota or model is never assumed to be enough.
-            verdict = await pm_models.judge(db, ident, model, models, (room, skip_task or ""), now, since)
-            if not verdict.ok:
+            verdict = await pm_models.judge(db, ident, model, models, (room, skip_task or ""))
+            if not verdict.ok:  # the quota is surely below QUOTA_FLOOR
                 if lacking is not None:
-                    lacking.update(verdict.lack)
+                    lacking[pm_models.QUOTA_LOW] += 1
                 continue
-            fit, quota = verdict.fit, verdict.quota
         load = leases.get(ident, 0) + reservations[label.casefold()]
         slots = reg.max_parallel if reg else 1
         if load >= slots:
@@ -335,13 +346,11 @@ async def pm_routes(db, now, project, goal, *, private=None, skip_task=None, man
             continue
         quality = label not in specialists
         price = price_class(reg.runtime) if reg else 0
-        # With a brief the earliest finish, the share of busy slots, comes before the price.
-        cost = (fit, load / slots, price) if models else (price, load / slots)
+        # With a brief: the quota and the model, then the earliest finish, the share of busy slots, then the price.
+        cost = (*verdict.rank, load / slots, price) if models else (price, load / slots)
         ranked.append((not own, pooled, quality, *cost, now - at, label,
-                       _Route(principal, model, at, ident, pooled, quota, fit == 1, fit == pm_models.WEAKER)))
-    if any(not entry[-1].weaker for entry in ranked):
-        ranked = [entry for entry in ranked if not entry[-1].weaker]
-    dots =[entry for entry in ranked if entry[-2].casefold() == "dot"]
+                       _Route(principal, model, at, ident, pooled, verdict.quota, verdict.fit)))
+    dots = [entry for entry in ranked if entry[-2].casefold() == "dot"]
     if len(dots) > 1:
         chosen = max(dots, key=lambda entry: ((entry[-2], entry[-1].principal) in listening,
                                               entry[-1].principal == account, entry[-1].seen_at))

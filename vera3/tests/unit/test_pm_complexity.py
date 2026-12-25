@@ -41,6 +41,16 @@ def test_risk_never_bypasses_qa(scope):
     assert result["models"] == ["astra", "opus"]
 
 
+@pytest.mark.parametrize("words", [
+    "Доступы к проекту и рабочему месту не проверены", "Оценить сложность", "Возврат на доработку после ОТК",
+    "Таблица карточек на экране", "Схема JSON ответа", "Учесть токены модели", "Действуй в пределах полномочий",
+    "Исправить правку подписи", "Безопасно повторить подбор"])
+def test_words_of_every_brief_are_no_risk(words):
+    row = {"trusted": True, "title": "Пульт", "goal": "добавить поле"}
+    data = dict(SIMPLE, **{"Зависимости и доступы": words}, complexity="standard", model="sol")
+    assert pm_brief.decision(row, data)["complexity"] == "standard"
+
+
 def test_ordinary_and_ambiguous():
     row = {"trusted": True, "title": "Пульт", "goal": "добавить поле"}
     normal = pm_brief.decision(row, dict(SIMPLE, complexity="standard", model="sol"))
@@ -51,12 +61,15 @@ def test_ordinary_and_ambiguous():
     assert pm_brief.decision(row, dict(SIMPLE, model="unknown"))["complexity"] == "complex"
     assert pm_brief.decision(row, SIMPLE)["qa_required"]
     assert not pm_brief.decision(dict(row, trusted=False), SIMPLE)["qa_required"]
-    assert pm_models.family("sonnet") is None
-    assert pm_models.family("claude-sonnet-5-5-opus") is None
+    assert pm_models.family("sonnet") == "sonnet" and pm_models.family("Claude Opus 4.1") == "opus"
+    assert pm_models.family("claude-sonnet-5-5-opus") is None  # two families: nobody guesses
+    assert pm_models.family("gpt-6") is None
 
 
 @pytest.mark.asyncio
-async def test_recommended_astra_waits_for_astra_and_never_goes_to_sol(sqlite_db, monkeypatch):
+async def test_a_complex_card_waits_only_for_a_live_session_and_prefers_astra(sqlite_db, monkeypatch):
+    """Without any session the card waits in «Новые». A weaker free session takes it with a note and QA, a
+    session of the recommended family that has come is offered first."""
     broker = subscription(monkeypatch, registered=False)
     recommendation = dict(SIMPLE, complexity="complex", model="astra", qa_required=True)
     broker.return_value = json.dumps(recommendation), {}
@@ -69,15 +82,11 @@ async def test_recommended_astra_waits_for_astra_and_never_goes_to_sol(sqlite_db
     await add(sqlite_db, here("Acer_Panel"), _profile("Acer_Panel", SOL))
     await add(sqlite_db, quota("Acer_Panel"))
     await retry(key)
-    assert (await st.require(pm.KIND, key))["state"] == "retry"  # Sol is not enough for a complex card
-    async with sqlite_db() as db:
-        profile = await db.get(Instance, "Acer_Panel")
-        profile.client_info = {**profile.client_info, "executor_model": ASTRA}
-    await retry(key)
     ready = await st.require(pm.KIND, key)
-    assert ready["state"] == "ready" and ready["executor_model"] == ASTRA
-    assert ASTRA in ready["executor_reason"] and "acer" not in ready["executor_reason"].casefold()
-    assert ready["models"] == ["astra", "opus"] and ready["priority"] == 0
+    assert ready["state"] == "ready" and ready["executor_model"] == SOL
+    assert SOL in ready["executor_reason"] and "ниже рекомендованной" in ready["executor_reason"]
+    assert "acer" not in ready["executor_reason"].casefold()
+    assert ready["models"] == ["astra", "opus"] and ready["priority"] == 0 and ready["qa_required"]
     assert broker.await_count == 1
     async with sqlite_db() as db:
         task = await db.get(pm.Task, ("main", key))
@@ -87,12 +96,13 @@ async def test_recommended_astra_waits_for_astra_and_never_goes_to_sol(sqlite_db
         assert ready["executor_reason"] in await db.scalars(select(Event.text))
         now = utc_naive_now()
         assert await pm_models.eligible(db, task, now, ("Acer_Panel",)) == ("Acer_Panel",)
-        profile = await db.get(Instance, "Acer_Panel")
-        profile.client_info = {**profile.client_info, "executor_model": SOL}
-        await db.flush()
-        # A session that changed to a weaker model is not offered the card again.
-        assert await pm_models.eligible(db, task, now, ("Acer_Panel",)) == ()
-        profile.client_info = {**profile.client_info, "executor_model": ASTRA}
+    await add(sqlite_db, here("Acer_Vera"), _profile("Acer_Vera", ASTRA), quota("Acer_Vera"))
+    async with sqlite_db() as db:
+        task = await db.get(pm.Task, ("main", key))
+        # The recommended family is offered before the weaker one, nobody is left out.
+        assert await pm_models.eligible(db, task, utc_naive_now(), ("Acer_Panel", "Acer_Vera")) == (
+            "Acer_Vera", "Acer_Panel")
+    # The session the card was handed to keeps it.
     lease = await claim(room="main", task_id=key, agent="dot", session="Acer_Panel", lease_seconds=300)
     assert lease["fencing_token"] == 1
 

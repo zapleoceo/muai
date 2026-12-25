@@ -237,7 +237,7 @@ async def _own_report(s: AsyncSession, instance_id: str, first: CardKey, now: da
     """By the passports of the sessions themselves, of those that named the same provider and address."""
     row, inst, report = OfficeExecutorRow, RoomLeaseInstanceRow, OfficeExecutorReportRow
     # each passport with its reports: no 5-hour window of a day ago still holds, so older ones are not needed
-    current = select(row, report.at, report.body["limits"]).join(
+    current = select(row, report.at, report.body).join(
         inst, and_(inst.instance_id == row.executor_id, inst.epoch == row.epoch)).outerjoin(
         report, and_(report.executor_id == row.executor_id,
                      report.at >= now.replace(tzinfo=None) - timedelta(days=1))).order_by(report.at, report.id)
@@ -250,14 +250,18 @@ async def _own_report(s: AsyncSession, instance_id: str, first: CardKey, now: da
         row.executor_id != instance_id, func.lower(func.trim(row.account_label)) == mine.account_label.strip().lower(),
         row.limits_measured_at >= now.replace(tzinfo=None) - QUOTA_STALE))).all()]  # an old passport may name an old plan
     reports: dict[OfficeExecutorRow, list[tuple[datetime | None, Any]]] = {}
-    for one, at, limits in rows:
+    measured: dict[OfficeExecutorRow, list[Any]] = {}
+    for one, at, body in rows:
         if subscription_of(one.account_provider, one.account_label) == key:
+            limits = body.get("limits") if isinstance(body, dict) else None
             reports.setdefault(one, []).append((at, limits))
+            if _same_account(one, body) and isinstance(limits, list) and limits:
+                measured[one] = limits  # the reports go by time, so the last one stays
     if len({one.plan.strip().casefold() for one in reports if one.plan}) > 1:
         return None  # one address may have a personal and a team subscription
     # one subscription: a session that registered again repeats a measurement the server already has
     first_at = first_received(sorted((pair for seen in reports.values() for pair in seen if pair[0]), key=itemgetter(0)))
-    sessions = [quota_user(one, key, now, first_at) for one in reports]
+    sessions = [quota_user(one, key, now, first_at, measured.get(one)) for one in reports]
     view = quota_view(sessions[0], sessions, now)
     if view.measured_at is None:
         return None
@@ -269,6 +273,17 @@ async def _own_report(s: AsyncSession, instance_id: str, first: CardKey, now: da
     served = [accounts[run.principal].login[0] if run.principal in accounts else None for run in runs]
     return _Known(view, await _with_broker(s, view, key[0], accounts, now),
                   whose.count(key), served.count(key[0]), sum(others) + served.count(None))
+
+
+def _same_account(row: OfficeExecutorRow, body: Any) -> bool:
+    """A report of get_usage made for the account the passport names now. Limits of an earlier
+    account, which `apply_profile` has dropped, are never taken back from the journal."""
+    if not isinstance(body, dict) or body.get("limits_source") != "get_usage":
+        return False
+    account = body.get("account") if isinstance(body.get("account"), dict) else {}
+    named = (account.get("provider"), account.get("label"))
+    return (named == (row.account_provider, row.account_label)
+            and body.get("broker_account") == row.broker_account)
 
 
 async def _with_broker(s: AsyncSession, view: QuotaView, provider: str, accounts: dict[str, StoredAccount],
