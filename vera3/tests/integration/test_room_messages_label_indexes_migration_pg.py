@@ -86,6 +86,10 @@ async def _fill(db: asyncpg.Connection) -> None:
     await db.execute("VACUUM ANALYZE room_messages")
 
 
+#: Имя индекса есть только у этих узлов: у Bitmap Heap Scan его нет.
+BY_INDEX = {"Index Scan", "Index Only Scan", "Bitmap Index Scan"}
+
+
 def _scans(node: dict) -> Iterator[dict]:
     if node.get("Node Type", "").endswith("Scan"):
         yield node
@@ -120,7 +124,8 @@ async def _profile(labels_fn, *args) -> tuple[set[str], list[dict]]:
             plan = (json.loads(value) if isinstance(value, str) else value)[0]["Plan"]
             plans.append({"sql": statement, "plan": plan,
                           "scans": [(n["Node Type"], n.get("Index Name")) for n in _scans(plan)],
-                          "read": sum(_read(n) for n in _scans(plan))})
+                          # строки Bitmap Index Scan уже посчитаны в его Bitmap Heap Scan
+                          "read": sum(_read(n) for n in _scans(plan) if n["Node Type"] != "Bitmap Index Scan")})
     await engine.dispose()
     return got, plans
 
@@ -184,7 +189,7 @@ async def test_146_labels_read_by_index_on_50k_messages(conn, agent, reserved):
     after = _report(f"{agent}: ROOM-07 с 146", new_plans)
     for p in new_plans:
         assert all("Seq Scan" not in kind for kind, _ in p["scans"]), p["plan"]
-        assert all(index in INDEXES for _, index in p["scans"]), p["plan"]
+        assert all(index in INDEXES for kind, index in p["scans"] if kind in BY_INDEX), p["plan"]
     # Старый читал всю комнату трижды; новый — строки своего агента, спорной метки и агента с именем метки.
     assert before >= 3 * TOTAL * 0.9
     assert after <= TOTAL // 5
