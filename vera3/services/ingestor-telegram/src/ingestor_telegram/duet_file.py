@@ -34,15 +34,27 @@ async def read(client: TelegramClient, args: ReadFile) -> dict[str, Any]:
     file = getattr(message, "file", None)
     if file is None:
         raise Denied(404, "no_file")
-    data = bytearray()
-    async for chunk in client.iter_download(file.media, offset=args.part * PART,
-                                            limit=PART // REQUEST, request_size=REQUEST):
-        data += chunk
+    data, size, more = await _part(client, message, file, args.part)
     if not data:
         raise Denied(404, "no_such_part" if args.part else "no_file")
-    size = file.size or None
-    more = args.part * PART + len(data) < size if size else len(data) == PART
     return {"chat_id": args.chat_id, "message_id": args.message_id, "name": file.name,
             "mime": media_mime(message) or "application/octet-stream", "size": size,
             "part": args.part, "next_part": args.part + 1 if more else None,
-            "content": b64encode(bytes(data)).decode("ascii")}
+            "content": b64encode(data).decode("ascii")}
+
+
+async def _part(client: TelegramClient, message: Any, file: Any,
+                part: int) -> tuple[bytes, int | None, bool]:
+    start = part * PART
+    if message.photo:
+        # iter_download takes the last size in the list, download_media the largest one.
+        photo = await client.download_media(file.media, file=bytes) or b""
+        return photo[start:start + PART], len(photo), start + PART < len(photo)
+    size = file.size or None
+    data = bytearray()
+    # With no size known, one more request shows whether there is a next part.
+    async for chunk in client.iter_download(file.media, offset=start, request_size=REQUEST,
+                                            limit=PART // REQUEST + (size is None)):
+        data += chunk
+    more = start + PART < size if size else len(data) > PART
+    return bytes(data[:PART]), size, more

@@ -10,6 +10,8 @@ from sqlalchemy import select
 from telegram_duet_support import SECRET as INTERNAL
 from test_telegram_duet_userbot import CHAT
 from test_telegram_hub import add_agent, apps, call
+from vera_mcp import telegram_hub_tools
+from vera_shared.db import duet_usage
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_mcp import McpAuditRow
 
@@ -32,7 +34,12 @@ def holds(a, found):
         for start in range(offset, min(len(media), offset + limit * request_size), request_size):
             yield media[start:start + request_size]
 
+    async def download_media(media, *, file):
+        assert file is bytes
+        return media
+
     a.telegram.get_messages, a.telegram.iter_download = get_messages, iter_download
+    a.telegram.download_media = download_media
 
 
 async def result(a, agent="dot", **args):
@@ -60,13 +67,27 @@ async def test_the_original_comes_back_as_a_native_block(monkeypatch, sqlite_db,
         assert [(r.target_id, r.after, r.status) for r in rows] == [(CHAT, {"message_id": 5}, "done")] * 4
 
 
-async def test_a_large_file_comes_whole_in_parts(monkeypatch, sqlite_db):
-    monkeypatch.setattr(duet_file, "REQUEST", 4)
-    monkeypatch.setattr(duet_file, "PART", 8)
+async def test_a_text_that_is_not_utf8_keeps_its_bytes(monkeypatch, sqlite_db):
     async with apps(monkeypatch) as a:
         await add_agent("dot")
-        data = bytes(range(20))
-        holds(a, message(data, "video/mp4"))
+        for data in ("Выписка;100".encode("cp1251"), b"a" * (telegram_hub_tools.TEXT_BYTES + 1)):
+            holds(a, message(data, "text/csv"))
+            got = (await result(a))["content"][1]["resource"]
+            assert base64.b64decode(got["blob"]) == data
+
+
+@pytest.mark.parametrize("length", [16, 20])
+@pytest.mark.parametrize("known", [True, False])
+async def test_a_large_file_comes_whole_in_parts(monkeypatch, sqlite_db, length, known):
+    monkeypatch.setattr(duet_file, "REQUEST", 4)
+    monkeypatch.setattr(duet_file, "PART", 8)
+    monkeypatch.setattr(duet_usage, "READ_PER_MINUTE", 1)
+    async with apps(monkeypatch) as a:
+        await add_agent("dot")
+        data = bytes(range(length))
+        found = message(data, "video/mp4")
+        found.file.size = len(data) if known else None
+        holds(a, found)
         joined, part = b"", 0
         while part is not None:
             got = await result(a, part=part)
