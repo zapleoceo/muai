@@ -8,7 +8,8 @@ emit STRICT JSON:
 or
   {"thought": "...", "action": "answer", "text": "..."}
 
-Loop until 'answer' or max_steps. Telemetry logged per step.
+Loop until 'answer', max_steps or the request deadline: the tail of the deadline
+is kept for one answer-only step. Telemetry logged per step.
 """
 from __future__ import annotations
 
@@ -19,6 +20,7 @@ import os
 import re
 from dataclasses import dataclass, field
 from functools import partial
+from time import monotonic
 from typing import Any
 
 from vera_shared.hub.connector_reads import Observation, read_context
@@ -26,6 +28,7 @@ from vera_shared.llm.client import LLMCallFailed, chat_async
 from vera_shared.llm.prompt_json import prompt_json
 from vera_shared.llm.templates_search import TEMPLATES
 from vera_shared.memory.model import memory_chat
+from vera_shared.search_client import SEARCH_DEADLINE_S
 from vera_shared.timeutil import utc_naive_now
 
 from brain_search.agent_tools import (
@@ -42,6 +45,12 @@ log = logging.getLogger(__name__)
 
 # Потолок на ОДИН шаг агента — иначе зависший брокер-вызов вешает /search навсегда.
 AGENT_STEP_TIMEOUT_S = float(os.environ.get("AGENT_STEP_TIMEOUT_S", "90"))
+#: Хвост общего срока на ответ по уже собранному.
+FINAL_ANSWER_RESERVE_S = 25.0
+
+_LATE_STEP = "LLM не ответил вовремя (агентный шаг превысил таймаут)."
+_OUT_OF_TIME = ("\n\nВремя на поиск вышло, инструменты больше недоступны: ответь по уже "
+                "собранному, только action='answer'.")
 
 @dataclass
 class AgentTrace:
@@ -118,8 +127,11 @@ async def run_agent(
     max_steps: int = 6,
     allow_connectors: bool = True,
     memory_only: bool = False,
+    timeout_s: float = SEARCH_DEADLINE_S,
 ) -> AgentTrace:
-    """`memory_only` — модель только по очереди памяти, её отказ уходит вызывающему."""
+    """`memory_only` — модель только по очереди памяти, её отказ уходит вызывающему.
+    `timeout_s` — остаток общего срока запроса."""
+    ends_at = monotonic() + timeout_s
     ask = memory_chat if memory_only else partial(chat_async, capability="chat:smart")
     evidence = await read_context("tool:vera:agent-loop", user_query) if allow_connectors else Observation()
     # A connector observation may only lead to an answer, never to another tool or memory write.
@@ -145,7 +157,14 @@ async def run_agent(
         + "Верни СТРОГО JSON для текущего шага. Только JSON, без префиксов."
     )
 
-    for step in range(1, max_steps + 1):
+    step = 0
+    out_of_time = final = False
+    while step < max_steps and not final:
+        left = ends_at - monotonic()
+        final = out_of_time or left <= FINAL_ANSWER_RESERVE_S
+        # обычный шаг не заходит в хвост, отложенный на последний ответ
+        timeout = max(left, 0.0) if final else min(AGENT_STEP_TIMEOUT_S, left - FINAL_ANSWER_RESERVE_S)
+        step += 1
         step_prompt = base_prompt
         if transcript:
             step_prompt += "\n\n### История твоих шагов и наблюдений:\n"
@@ -155,6 +174,8 @@ async def run_agent(
                 "\nСледующий шаг — снова СТРОГО ОДИН JSON. Если уже знаешь "
                 "ответ — action='answer'."
             )
+        if final:
+            step_prompt += _OUT_OF_TIME
 
         try:
             raw, meta = await asyncio.wait_for(ask(
@@ -163,13 +184,17 @@ async def run_agent(
                 max_tokens=1200,
                 temperature=0.2,
                 workflow="agent_loop", agent="agent-loop", no_shell=bool(evidence.text),
-            ), timeout=AGENT_STEP_TIMEOUT_S)
+            ), timeout=timeout)
             trace.provider_last = meta.get("provider")
             trace.cost_usd += float(meta.get("cost_usd") or 0)
         except asyncio.TimeoutError:
+            if not final and timeout < AGENT_STEP_TIMEOUT_S:
+                out_of_time = True
+                step -= 1
+                continue
             if memory_only:
                 raise
-            trace.answer = "LLM не ответил вовремя (агентный шаг превысил таймаут)."
+            trace.answer = _LATE_STEP
             return trace
         except LLMCallFailed as e:
             if memory_only:
@@ -210,6 +235,8 @@ async def run_agent(
         if evidence.text:
             trace.answer = "Не удалось получить ответ по данным коннектора."
             return trace
+        if final:
+            break
 
         if action == "tool":
             name = parsed.get("name", "")
@@ -219,7 +246,13 @@ async def run_agent(
                 obs = {"error": f"unknown tool: {name}",
                        "available": list(tools_by_name.keys())}
             else:
-                obs = await execute_tool(tool, params)
+                try:
+                    obs = await asyncio.wait_for(
+                        execute_tool(tool, params),
+                        max(ends_at - monotonic() - FINAL_ANSWER_RESERVE_S, 0.0))
+                except asyncio.TimeoutError:
+                    obs = {"error": "tool did not finish in time"}
+                    out_of_time = True
 
             trace.steps.append({"step": step, **parsed, "observation": obs})
             transcript.append({"role": "assistant",
@@ -233,6 +266,8 @@ async def run_agent(
         transcript.append({"role": "assistant",
                             "content": prompt_json(parsed)[:1000]})
 
+    if not trace.answer and (final or out_of_time):
+        trace.answer = _LATE_STEP
     # Out of steps
     if not trace.answer:
         trace.answer = (

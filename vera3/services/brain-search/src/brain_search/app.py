@@ -26,12 +26,13 @@ import os
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, Header, HTTPException
+from fastapi import FastAPI, Header, HTTPException, Request
 from vera_shared.auth import internal_secret_ok
 from vera_shared.db.engine import close_engine, init_engine
 
 from brain_search.context.cached import cached_event_context, cached_transaction_context
 from brain_search.context.event_context import EventNotFound
+from brain_search.disconnect import cancel_on_disconnect
 from brain_search.context.models import (
     EventContext,
     EventContextQuery,
@@ -74,9 +75,17 @@ async def healthz():
 
 
 @app.post("/search", response_model=AnswerResponse)
+async def search_route(
+    query: SearchQuery,
+    request: Request,
+    x_internal_secret: str | None = Header(default=None),
+) -> AnswerResponse:
+    return await cancel_on_disconnect(request, search(query, x_internal_secret))
+
+
 async def search(
     query: SearchQuery,
-    x_internal_secret: str | None = Header(default=None),
+    x_internal_secret: str | None,
 ) -> AnswerResponse:
     """Гибридный поиск + LLM-синтез ответа."""
     check_internal_secret(x_internal_secret)

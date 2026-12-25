@@ -121,6 +121,9 @@ bypass the 2MB body cap entirely.
 Returns `AnswerResponse` with `answer`, `results`, `provider`, `cost_usd`,
 `agent_steps`, `agent_trace`.
 
+Ответ укладывается в общий срок `SEARCH_DEADLINE_S` (85 с); клиенту стоит ждать не
+меньше срока + 10 с. Обрыв соединения отменяет работу. Подробнее — `brain.md`.
+
 Необязательное поле `filters` (`SearchQuery.filters`) — фильтр по людям, виду и периоду
 (`vera_shared.links.filters`: `participant_ids`, `mentioned_ids`, `author_ids`, `with_owner`,
 `source`, `kind` = `call` | `message` | `email`, `start`, `end`, `project`, `account`,
@@ -138,7 +141,7 @@ Returns `AnswerResponse` with `answer`, `results`, `provider`, `cost_usd`,
 
 Необязательное поле `budget`: `"default"` (по умолчанию) | `"live"`. `"live"` — только
 для живого звонка (SIM): полнотекст и смысловой шаг под потолком 2 с (`budget.LIVE`),
-превышение обедняет выдачу вместо ожидания. Иное значение — 422. Подробнее — `brain.md`
+превышение обедняет выдачу вместо ожидания. В `"default"` полнотекст ограничен 8 с. Иное значение — 422. Подробнее — `brain.md`
 → «Задержка живого поиска».
 
 ### `POST /context/event` и `POST /context/transaction` (часть V1 «Офиса с нуля»)
