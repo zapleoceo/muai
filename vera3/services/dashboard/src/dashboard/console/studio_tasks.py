@@ -9,6 +9,9 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy import select
+from vera_shared.db.engine import get_session
+from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.office import fitness
 from vera_shared.office.acl import OfficePrincipal
 from vera_shared.office.intake_common import IntakeConflict, office_room
@@ -95,6 +98,11 @@ async def create_office_task(body: NewTask) -> dict[str, Any]:
 @router.get("/pm-preparations")
 async def preparations() -> dict[str, Any]:
     rows = await st.rows(office_pm.KIND, states=(*office_pm.ACTIVE, office_pm.FAILED))
+    if failed := [row["id"] for row in rows if row["state"] == office_pm.FAILED]:
+        async with get_session() as db:  # somebody has opened the card by hand, nothing is left to repeat
+            opened = set(await db.scalars(select(Task.task_id).where(
+                Task.room == office_room(), Task.task_id.in_(failed))))
+        rows = [row for row in rows if row["state"] != office_pm.FAILED or row["id"] not in opened]
     fields = ("title", "project", "at", "attempts", "reason", "complexity", "models",
               "qa_required", "decision_reason", "executor_model", "priority")
     return {"items": [{"task_id": row["id"], "status": row["state"],

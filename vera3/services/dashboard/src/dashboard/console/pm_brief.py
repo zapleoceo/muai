@@ -13,6 +13,7 @@ from vera_shared.office.full_brief import NEXT_ACTION_MAX
 from vera_shared.redact_view import redact_view
 
 FIELDS = ("Цель", "Сейчас", "Нужно", "Контекст", "Зависимости и доступы", "Критерии", "Тесты", "Проверка в проде")
+NOT_GIVEN = "PM не указал, уточни перед началом работы"
 
 
 class InvalidBrief(ValueError):
@@ -92,13 +93,24 @@ def _flat(data: dict) -> dict:
     return {**inner[0], **data} if len(inner) == 1 else data
 
 
+def _words(value: object) -> str:
+    """A field of the brief as text. Some models give a list of points."""
+    if isinstance(value, list):
+        value = "; ".join(v.strip() for v in value if isinstance(v, str) and v.strip())
+    return value.strip() if isinstance(value, str) else ""
+
+
 def brief(row: dict, answer: str) -> dict:
     data = json.loads(unfenced(answer))
     if not isinstance(data, dict):
         raise ValueError("нужен объект JSON")
     data = _flat(data)
-    if missing := [k for k in FIELDS if not isinstance(data.get(k), str) or len(data[k].strip()) < 5]:
-        raise ValueError(f"не заполнены поля: {', '.join(missing)}")
+    data = {**data, **{k: _words(data.get(k)) for k in FIELDS}}
+    if missing := [k for k in FIELDS if len(data[k]) < 5]:
+        if "Цель" in missing and "Нужно" in missing:
+            raise ValueError(f"не заполнены поля: {', '.join(missing)}")
+        # The rest is still a usable brief. Without a full one the estimate is not trusted.
+        data = {**data, **dict.fromkeys(missing, NOT_GIVEN), "complexity": None}
     source = f"Событие №{row['event_id']}" if row["event_id"] is not None else row["id"]
     header = f"Проект {row['project']} · {source}"
     if not row["trusted"]:
