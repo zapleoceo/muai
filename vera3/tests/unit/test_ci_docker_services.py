@@ -22,7 +22,8 @@ SERVICES = {"dashboard", "dispatcher", "gateway", "ingestor-whatsapp", "ingestor
     ([], set()),
     (["vera3/docs/deploy-ops.md", "vera3/tests/unit/test_health.py"], set()),
     (
-        ["vera3/infra/deploy.sh", "vera3/infra/deploy_entrypoint.sh",
+        ["vera3/infra/deploy.sh", "vera3/infra/deploy_entrypoint.sh", "vera3/infra/deploy_cleanup.sh",
+         "vera3/infra/deploy_detached.sh", "vera3/infra/deploy_rollback.sh", "vera3/infra/deploy_verify.sh",
          "vera3/scripts/ci_docker_services.py", "vera3/scripts/ci_install.sh",
          "vera3/scripts/ci_gate_docs.sh"],
         set(),

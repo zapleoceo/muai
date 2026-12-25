@@ -18,7 +18,11 @@ NON_IMAGE_FILES = {
     "vera3/README.md",
     "vera3/STATUS.md",
     "vera3/infra/deploy.sh",
+    "vera3/infra/deploy_cleanup.sh",
+    "vera3/infra/deploy_detached.sh",
     "vera3/infra/deploy_entrypoint.sh",
+    "vera3/infra/deploy_rollback.sh",
+    "vera3/infra/deploy_verify.sh",
 }
 COMPOSE_ALIASES = {"dashboard": "finance"}
 BUILD_INPUTS = {"Dockerfile", ".dockerignore", "pyproject.toml", "package.json", "package-lock.json"}
