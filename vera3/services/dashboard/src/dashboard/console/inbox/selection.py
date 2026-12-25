@@ -193,17 +193,41 @@ class _Route:
     seen_at: datetime | None = None
     instance_id: str | None = None
     pooled: bool = False
+    quota: float | None = None
+    reserve: bool = False  # a stronger family than the PM recommended, none of those was free
+
+
+def route_reason(route: _Route) -> str:
+    """Why the card went to this session, for the card. Only the model and the facts, not the session name."""
+    parts = [f"Назначено по требованиям ТЗ: модель {route.model}"]
+    if route.reserve:
+        parts.append("более сильный резерв, рекомендованного семейства нет среди свободных")
+    if route.quota is not None:
+        parts.append(f"квота {route.quota:.0f}%")
+    parts.append("общий пул" if route.pooled else "своя сессия проекта")
+    return ", ".join(parts) + "."
+
+
+def waiting_for(models: Collection[str]) -> str:
+    """The reason of a card that waits: nobody fits the brief now."""
+    families = " / ".join(name.title() for name in models)
+    return (f"Ожидает исполнителя: нужна живая сессия с доступом к проекту, моделью {families} или сильнее "
+            f"и подтверждённой квотой не ниже {pm_models.QUOTA_FLOOR:.0f}%. Подбор повторится автоматически.")
 
 
 async def pm_routes(db, now, project, goal, *, private=None, skip_task=None, manual=None, specialist=None,
                     standby=False, common_pool=False, busy: set[str] | None = None, account=None,
-                    avoid: Collection[str] = (), needs: fitness.Needs | None = None):
+                    avoid: Collection[str] = (), needs: fitness.Needs | None = None,
+                    models: Collection[str] = ()):
     """Live sessions that can take this card. The project's own executors come first.
 
     standby returns only the common pool. common_pool adds it after the project's own sessions.
     busy collects suitable sessions that are left out only because of their load.
     account is the one to keep for DOT while its sessions under both accounts listen, avoid is left out.
-    needs comes from the card, without it from the words of the goal. A manual or a private choice is not checked."""
+    needs comes from the card, without it from the words of the goal. A manual or a private choice is not checked.
+    models are the families recommended by the PM brief: a session needs one of them or a stronger one
+    and a confirmed quota of at least QUOTA_FLOOR. Then the earliest finish wins before the price."""
+    models = () if manual else tuple(models or ())
     room = office_room()
     private = private_project(project) if private is None else private
     if private or manual:
@@ -271,6 +295,12 @@ async def pm_routes(db, now, project, goal, *, private=None, skip_task=None, man
                     or _ready_expired(reg, now) and not heard
                     or limits_exhausted(reg.quota_state, reg.limits or (), now.replace(tzinfo=UTC))):
             continue
+        fit, quota = 0, None
+        if models:
+            # An unknown quota or model is never assumed to be enough.
+            fit, quota = pm_models.model_fit(model, models), pm_models.quota_of(reg, principal, now)
+            if not pm_models.enough(model, models, quota):
+                continue
         load = leases.get(ident, 0) + reservations[label.casefold()]
         slots = reg.max_parallel if reg else 1
         if load >= slots:
@@ -279,8 +309,10 @@ async def pm_routes(db, now, project, goal, *, private=None, skip_task=None, man
             continue
         quality = label not in specialists
         price = price_class(reg.runtime) if reg else 0
-        ranked.append((not own, pooled, quality, price, load / slots, now - at, label,
-                       _Route(principal, model, at, ident, pooled)))
+        # With a brief the earliest finish, the share of busy slots, comes before the price.
+        cost = (fit, load / slots, price) if models else (price, load / slots)
+        ranked.append((not own, pooled, quality, *cost, now - at, label,
+                       _Route(principal, model, at, ident, pooled, quota, bool(fit))))
     dots = [entry for entry in ranked if entry[-2].casefold() == "dot"]
     if len(dots) > 1:
         chosen = max(dots, key=lambda entry: ((entry[-2], entry[-1].principal) in listening,

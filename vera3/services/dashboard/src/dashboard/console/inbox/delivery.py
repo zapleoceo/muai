@@ -283,7 +283,7 @@ async def _deliver_pm(db, item, task, now, policy):
     find = partial(
         selection.pm_routes, db, now, task.project, policy["title"] + " " + policy["goal"],
         skip_task=task.task_id, manual=policy.get("manual"), common_pool=bool(pool), busy=busy,
-        account=policy.get("executor_principal"), needs=needs)
+        account=policy.get("executor_principal"), needs=needs, models=policy.get("models") or ())
     routes = await find()
     target = task.responsible
     deadline = datetime.fromisoformat(details["deadline"]) if details.get("deadline") else None
@@ -347,6 +347,8 @@ async def _deliver_pm(db, item, task, now, policy):
             return False
         reason = (pm_models.waiting(is_personal(task)) if not policy.get("manual")
                   else "Назначенный владельцем исполнитель пока недоступен.")
+        if not policy.get("manual") and policy.get("models"):
+            reason = selection.waiting_for(policy["models"]) + " " + reason
         if exhausted:
             reason = pickup_backoff.reason(exhausted)
         if not policy.get("manual") and await common_pool.card_closed(db, task):
@@ -382,7 +384,8 @@ async def _deliver_pm(db, item, task, now, policy):
     task.next_checkpoint_at = now + ACK
     pm = await db.get(Item, ("office_pm", task.task_id))
     pm.body = {**pm.body, "responsible": replacement, "executor_principal": route.principal,
-               "executor_model": route.model}
+               "executor_model": route.model,
+               "executor_reason": selection.route_reason(route) if policy.get("models") else None}
     await issue(db, task, attempt, recipient=route.principal)
     item.body = {k: v for k, v in details.items() if k != "reason"} | retry_context
     await _record_sent(db, item, task, now, attempt, recipient=route.principal,

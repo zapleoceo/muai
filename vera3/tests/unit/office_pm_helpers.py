@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock
 
 from dashboard.console import office_pm, pm_brief
 from sqlalchemy import select
+from vera_shared.db.models_office_registry import OfficeExecutorRow as Reg
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
 from vera_shared.office import pm_presence
 from vera_shared.room.lease_instances import register_instance
@@ -20,6 +21,12 @@ def listening(instance, at, room="main", pool=False, poll_s=0):
         "epoch": instance.epoch, "session": info["session"], "room": room, "at": at.isoformat(), "pool": pool,
         **({"poll_s": poll_s} if poll_s else {})}}
     return instance
+
+
+def quota(instance_id, principal="dot", used=40, runtime="Room MCP", epoch=1, **fields):
+    """The registration of a session with a reported quota. A PM card needs it to be handed out."""
+    return Reg(executor_id=instance_id, principal=principal, epoch=epoch, runtime=runtime, machine="box",
+               limits=[{"window": "5h", "percent_used": used}], **fields)
 
 
 async def listen(sqlite_db, label, at=None):

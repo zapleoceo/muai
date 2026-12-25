@@ -5,7 +5,7 @@ import pytest
 from dashboard.console import office_pm
 from dashboard.console.inbox import dispatch, rapid, repo, selection
 from dashboard.console.studio_team import state as st
-from office_pm_helpers import subscription
+from office_pm_helpers import quota, subscription
 from sqlalchemy import select
 from test_inbox_dispatch import add, event
 from test_inbox_recovery import configure, lease
@@ -56,6 +56,7 @@ async def test_private_pm_brief_waits_for_a_listening_recipient(sqlite_db, monke
 async def test_first_pm_delivery(sqlite_db, monkeypatch, project):
     subscription(monkeypatch, registered=False)
     await add(sqlite_db, _profile("DOT", SONNET, "codex"))
+    await add(sqlite_db, quota("DOT", "codex"))
     if project == "vera":
         await add(sqlite_db, _grant(1, "other"), here("DOT", "codex"))
     else:

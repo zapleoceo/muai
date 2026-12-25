@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import re
-from datetime import datetime, timedelta
+from collections.abc import Collection, Iterable
+from datetime import UTC, datetime, timedelta
+from typing import Any
 
 from sqlalchemy import or_, select
 
@@ -14,6 +16,7 @@ from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
 from vera_shared.office import device_route, pm_access, pm_presence
 from vera_shared.office.dispatcher_names import DISPATCHERS
 from vera_shared.office.intake_common import office_room
+from vera_shared.office.pick.rank import FULL_PERCENT
 from vera_shared.office.self_pickup import is_self_pickup
 from vera_shared.room.personal import is_personal, private_recipient
 from vera_shared.room.task_fields import ASSIGNED
@@ -31,6 +34,62 @@ def family(model: str) -> str | None:
         r"(?:claude-sub/)?claude-(haiku|sonnet|opus)-[0-9]+(?:[.-][0-9]+)?)"
         r"(?:-[0-9]{4}-[0-9]{2}-[0-9]{2})?", model.casefold())
     return (match[1] or match[2]) if match else None
+
+
+# A PM card goes only to a session that has at least this share of its subscription left.
+QUOTA_FLOOR = 10.0
+_LEVELS = {name: level for level, names in enumerate(CLASSES.values()) for name in names}
+
+
+def model_fit(model: str | None, models: Collection[str]) -> int | None:
+    """0: a recommended family, 1: a stronger family as a reserve, None: the model does not do.
+
+    An unknown model is never assumed to be strong enough."""
+    found = family(model) if model else None
+    levels = [_LEVELS[name] for name in models if name in _LEVELS]
+    if found is None or not levels:
+        return None
+    if found in models:
+        return 0
+    return 1 if _LEVELS[found] > min(levels) else None
+
+
+def _reset_passed(raw: Any, now: datetime) -> bool:
+    if not isinstance(raw, str) or not raw:
+        return False
+    try:
+        at = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    return (at if at.utcoffset() is not None else at.replace(tzinfo=UTC)) <= now
+
+
+def quota_left(quota_state: str | None, limits: Iterable[Any] | None, now: datetime) -> float | None:
+    """The smallest share left over the reported windows, None when the session reported none.
+
+    `now` is aware UTC. A window past its reset counts as full again."""
+    if quota_state == "exhausted":
+        return 0.0
+    left = []
+    for window in limits or ():
+        used = window.get("percent_used") if isinstance(window, dict) else None
+        if isinstance(used, int | float) and not isinstance(used, bool):
+            full = _reset_passed(window.get("resets_at"), now)
+            left.append(FULL_PERCENT if full else max(0.0, FULL_PERCENT - float(used)))
+    return min(left) if left else None
+
+
+def quota_of(reg: Reg | None, principal: str, now: datetime) -> float | None:
+    """The quota of this registration, None when it is unknown or belongs to another account."""
+    if not reg or reg.principal != principal:
+        return None
+    aware = now.replace(tzinfo=UTC) if now.utcoffset() is None else now
+    return quota_left(reg.quota_state, reg.limits, aware)
+
+
+def enough(model: str | None, models: Collection[str], quota: float | None) -> bool:
+    """The session may get a card with these recommended families."""
+    return model_fit(model, models) is not None and quota is not None and quota >= QUOTA_FLOOR
 
 
 async def profiles(db, now: datetime) -> dict[str, tuple[str, str, str]]:
@@ -134,12 +193,16 @@ async def eligible(db, task, now, ranked):
         return ranked
     known = await profiles(db, now)
     manual = (policy or {}).get("manual")
+    # The owner's own choice is not judged. Any other hand-out needs the family and the quota of the brief.
+    models = () if manual else (policy or {}).get("models") or ()
     result = []
     for ident in ranked:
         if ident not in known:
             continue
-        principal, label, _ = known[ident]
+        principal, label, model = known[ident]
         if private and not private_recipient(principal, label):
+            continue
+        if models and not enough(model, models, quota_of(await db.get(Reg, ident), principal, now)):
             continue
         if not manual or label == manual:
             result.append(ident)

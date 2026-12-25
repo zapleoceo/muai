@@ -5,7 +5,7 @@ import pytest
 from dashboard.console import office_pm as pm
 from dashboard.console.inbox import delivery, pickup_backoff, selection
 from dashboard.console.studio_team import state as st
-from office_pm_helpers import listen, listening, subscription
+from office_pm_helpers import listen, listening, quota, subscription
 from sqlalchemy import select
 from test_inbox_dispatch import add
 from test_inbox_routing import here
@@ -30,7 +30,8 @@ def _grant(version, *names):
 
 
 def _reg(name, runtime="Room MCP"):
-    return Reg(executor_id=name, principal="dot", epoch=1, runtime=runtime, machine="Acer")
+    return Reg(executor_id=name, principal="dot", epoch=1, runtime=runtime, machine="Acer",
+               limits=[{"percent_used": 40}])
 
 
 @pytest.mark.parametrize(("project", "principal", "name"), [
@@ -71,6 +72,7 @@ async def test_project_grant_ranks_first_without_waking_old_sessions(sqlite_db, 
     await add(sqlite_db, _grant(1, "claude"), here("Acer_Panel"), _profile("Acer_Panel", SONNET),
               here("Archive", "claude", minutes=16), _profile("Archive", SONNET, "claude"),
               here("Live", "claude"), listening(_profile("Live", SONNET, "claude"), utc_naive_now()))
+    await add(sqlite_db, quota("Acer_Panel"), quota("Live", "claude"))
     key = await pm.enqueue(task_id="access-demo", title="Пульт", goal="Добавить поле",
                            project="Vera", trusted=True)
     await pm.tick()
@@ -129,6 +131,7 @@ async def test_external_assessment_does_not_need_a_checkout(sqlite_db):
 async def test_pm_retries_the_only_executor_after_a_new_signal(sqlite_db, monkeypatch):
     subscription(monkeypatch, registered=False)
     await add(sqlite_db, _grant(1, "dot"), _profile("Acer_Panel", SONNET), here("Acer_Panel"))
+    await add(sqlite_db, quota("Acer_Panel"))
     key = await pm.enqueue(task_id="one-executor", title="Пульт", goal="Добавить поле",
                            project="Vera", trusted=True)
     await pm.tick()

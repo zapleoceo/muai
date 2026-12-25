@@ -5,14 +5,12 @@ from datetime import timedelta
 import pytest
 from dashboard.console import office_pm as pm
 from dashboard.console import pm_brief
-from dashboard.console.inbox import delivery
 from dashboard.console.studio_team import state as st
-from office_pm_helpers import subscription
+from office_pm_helpers import quota, subscription
 from sqlalchemy import select
 from test_inbox_dispatch import add
 from test_inbox_routing import here
 from test_office_pm import retry
-from vera_shared.db.models_console import ConsoleStudioItemRow as Item
 from vera_shared.db.models_office_registry import OfficeExecutorReportRow as Report
 from vera_shared.db.models_office_registry import OfficeExecutorRow as Reg
 from vera_shared.db.models_room import RoomTaskEventRow as Event
@@ -58,7 +56,7 @@ def test_ordinary_and_ambiguous():
 
 
 @pytest.mark.asyncio
-async def test_recommended_astra_can_be_assigned_to_and_claimed_by_sol(sqlite_db, monkeypatch):
+async def test_recommended_astra_waits_for_astra_and_never_goes_to_sol(sqlite_db, monkeypatch):
     broker = subscription(monkeypatch, registered=False)
     recommendation = dict(SIMPLE, complexity="complex", model="astra", qa_required=True)
     broker.return_value = json.dumps(recommendation), {}
@@ -67,10 +65,18 @@ async def test_recommended_astra_can_be_assigned_to_and_claimed_by_sol(sqlite_db
     assert await pm.tick()
     wait = await st.require(pm.KIND, key)
     assert wait["state"] == "retry" and pm_models.waiting() in wait["reason"]
+    assert wait["reason"].startswith("Ожидает исполнителя") and "Astra / Opus" in wait["reason"]
     await add(sqlite_db, here("Acer_Panel"), _profile("Acer_Panel", SOL))
+    await add(sqlite_db, quota("Acer_Panel"))
+    await retry(key)
+    assert (await st.require(pm.KIND, key))["state"] == "retry"  # Sol is not enough for a complex card
+    async with sqlite_db() as db:
+        profile = await db.get(Instance, "Acer_Panel")
+        profile.client_info = {**profile.client_info, "executor_model": ASTRA}
     await retry(key)
     ready = await st.require(pm.KIND, key)
-    assert ready["state"] == "ready" and ready["executor_model"] == SOL
+    assert ready["state"] == "ready" and ready["executor_model"] == ASTRA
+    assert ASTRA in ready["executor_reason"] and "acer" not in ready["executor_reason"].casefold()
     assert ready["models"] == ["astra", "opus"] and ready["priority"] == 0
     assert broker.await_count == 1
     async with sqlite_db() as db:
@@ -78,17 +84,15 @@ async def test_recommended_astra_can_be_assigned_to_and_claimed_by_sol(sqlite_db
         assert task.responsible == "Acer_Panel" and task.priority == 0
         assert "Рекомендация по модели: Astra / Opus" in task.next_action
         assert "qa_required" in await db.scalars(select(Event.kind))
+        assert ready["executor_reason"] in await db.scalars(select(Event.text))
         now = utc_naive_now()
         assert await pm_models.eligible(db, task, now, ("Acer_Panel",)) == ("Acer_Panel",)
         profile = await db.get(Instance, "Acer_Panel")
-        profile.client_info = {**profile.client_info, "executor_model": SONNET}
-        await db.flush()
-        item = Item(kind="inbox_delivery", id=key, body={"state": "sent", "target": task.responsible,
-                    "at": now.isoformat(), "deadline": (now + timedelta(seconds=30)).isoformat(), "attempt": 0})
-        assert not await delivery._advance(db, item, task, now)
-        assert item.body["state"] == "sent" and item.body["attempt"] == 0
-        assert task.responsible == "Acer_Panel"
         profile.client_info = {**profile.client_info, "executor_model": SOL}
+        await db.flush()
+        # A session that changed to a weaker model is not offered the card again.
+        assert await pm_models.eligible(db, task, now, ("Acer_Panel",)) == ()
+        profile.client_info = {**profile.client_info, "executor_model": ASTRA}
     lease = await claim(room="main", task_id=key, agent="dot", session="Acer_Panel", lease_seconds=300)
     assert lease["fencing_token"] == 1
 
