@@ -1,4 +1,4 @@
-/** Общая таблица журналов Офиса: «Журнал правил» и «Журнал работы».
+/** Таблица журнала работы Офиса.
  * Строка — это время, фраза, карточка, кто и итог. Служебное показывается по нажатию на строку. */
 import { fill, h } from "../dom.js";
 import { parseUtc, when } from "../format.js";
@@ -49,7 +49,7 @@ export async function catchUp(known, keyOf, read) {
 }
 
 /**
- * @typedef {{key: string, at: string, what: string, count?: number, card?: Node|string|null,
+ * @typedef {{key: string, at: string, what: string, card?: Node|string|null,
  *   who?: string|null, result?: string|null, tone?: string, details: () => Node[]}} JournalRow
  * @param {{label: string, more?: () => void}} options more — дочитать следующую страницу
  */
@@ -65,8 +65,7 @@ export function journalTable({ label, more }) {
     const button = h("button", { type: "button", class: "jr-open", title: row.what }, row.what);
     const node = h("tr", { class: "jr-row", "data-key": row.key },
       h("td", { class: "jr-at" }, h("time", { dateTime: row.at, title: exactTime(row.at) }, when(row.at))),
-      h("td", { class: "jr-what" }, h("div", {}, button,
-        row.count > 1 ? h("span", { class: "jr-count", title: `Подряд: ${row.count}` }, `×${row.count}`) : null)),
+      h("td", { class: "jr-what" }, h("div", {}, button)),
       h("td", { class: "jr-card" }, row.card ?? "—"),
       h("td", { class: "jr-who", title: row.who }, row.who ?? "—"),
       h("td", { class: `jr-result tone-${row.tone ?? "neutral"}` }, row.result ?? "—"));

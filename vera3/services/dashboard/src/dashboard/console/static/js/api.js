@@ -152,10 +152,5 @@ export const api = {
   cloudflare: () => request("api/sites/cloudflare"),
   cloudflareConnect: (token) => post("api/sites/cloudflare", { token }),
   cloudflareDisconnect: () => request("api/sites/cloudflare", { method: "DELETE" }),
-  guards: (before = null) => request("api/guards" + (before ? "?before=" + enc(before) : "")),
-  setGuard: (key, mode, reason, version) =>
-    post(`api/guards/${enc(key)}`, { mode, reason, expected_version: version }),
-  rollbackGuard: (key, toVersion, reason, version) =>
-    post(`api/guards/${enc(key)}/rollback`, { to_version: toVersion, reason, expected_version: version }),
   logout: () => post("logout"),
 };
