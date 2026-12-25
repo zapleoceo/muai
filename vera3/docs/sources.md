@@ -10,6 +10,7 @@ Each source has its own container and writes to the same `events` table.
 | Модуль | Что даёт |
 |---|---|
 | `writer` | `insert_events()` — запись событий с атомарным дедупом (`INSERT … ON CONFLICT (source, source_event_id) DO NOTHING`) и `valid_spec()` для отсева кривых спецификаций |
+| `writer.storable` | текст и JSON события без NUL и одиночных суррогатов: из-за одного такого символа Postgres отвергал всю пачку |
 | `authors` | `sync_author_entities()` — автор события → сущность в графе; дедуп по identifier за прогон, сбой графа не роняет приём |
 | `loop` | `poll_forever()` — цикл опроса, который не падает без ключа |
 | `authorship` | `resolve_author()` — таблица «источник → автор события» для графа |
@@ -120,6 +121,15 @@ telegram/slack/trello свои `[:8000]` сохранили: у них до по
   message read do not create arrivals. Only read operations are used on mail.
   Discard spam, trash and drafts at retrieval time. A 404 on a single message
   means it disappeared. Other GET failures prevent checkpoint advancement.
+- Quarantine (2026-12-25, `quarantine.py`): one unreadable letter used to stop its mailbox for good. Now a failure of a
+  single letter (`is_letter_fault`: parsing, a rejected row, an HTTP refusal for that letter) is counted in `BadLetter`,
+  the other letters are saved and the cursor stands still. Attempts repeat after 30, 60, 120, 240 s. After the fifth
+  `quarantine_event` writes a stub with the letter's own key: sender, subject, reason, `metadata.quarantine`
+  (`reason`, `attempts`, `message_id`), and the cursor moves. An HTTP refusal must also last 6 hours, because it may be
+  an outage. Network errors, 401, 403, 429 and a silent database still back off the whole mailbox. `fault_reason` names
+  only the error type. Find the stubs with `SELECT id, metadata->'quarantine' FROM events WHERE source='gmail' AND metadata ? 'quarantine'`.
+- Charset (2026-12-25, `charset.py`): `decode_text` tries UTF-8, then the charset of the part (`declared_charset`:
+  windows-1251, koi8-r, utf-16), then UTF-8 with replacement marks, or cp1251 when the bytes are clearly not UTF-8.
 - On first connection, reconnection or a 404 on history, take a profile watermark
   **before** listing. Scan seven days for a new connection or the last completed
   scan with a 24-hour overlap (`GMAIL_CURSOR_OVERLAP_H`). A change during the
@@ -433,6 +443,9 @@ FROM sample
   привозит код раньше, чем накатывается миграция, и это окно повторится с
   каждым новым источником — в лог идёт одна строка «накати миграцию 025», а не
   трейсбек asyncpg, и поллер берёт токен из окружения.
+- Сбой одного канала (2026-12-25) не обрывает обход: `poll_once` пишет в `slack_conversations.last_error` имя ошибки,
+  курсор этого канала не двигается, остальные каналы читаются. То же с тредом в `poll_threads`: сбойный уходит в конец
+  очереди со своим курсором. Отказ в доступе (`SlackAuthError`) по-прежнему останавливает весь прогон.
 - **Контейнеру нужен `TOKEN_SECRET`** — тем же ключом дашборд шифрует токен при
   подключении. Пропустишь в compose — строка в `slack_auth` есть, а поллер
   пишет «нечем расшифровать токен». Такую ошибку он НЕ считает порчей строки и

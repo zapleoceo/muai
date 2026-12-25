@@ -15,6 +15,7 @@ from vera_shared.projects.source_identity import is_veranda_mail
 from vera_shared.text_chunks import clip_content
 from vera_shared.timeutil import utc_naive_now
 
+from ingestor_gmail.charset import declared_charset, decode_text
 from ingestor_gmail.html_text import has_diff_markup, is_jira_sender
 from ingestor_gmail.html_text import html_to_text as _html_to_text
 from ingestor_gmail.sender_proof import verified_sender
@@ -30,7 +31,7 @@ def _decode_part(payload: dict, message_id: str) -> str | None:
     if not data:
         return None
     try:
-        return base64.urlsafe_b64decode(data + "===").decode("utf-8", errors="ignore")
+        return decode_text(base64.urlsafe_b64decode(data + "==="), declared_charset(payload))
     except ValueError as e:
         log.warning("gmail message %s: часть %s не декодируется: %s",
                     message_id or "?", payload.get("mimeType"), e)

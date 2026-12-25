@@ -52,6 +52,12 @@ from ingestor_gmail.message_parse import (
     _html_to_text,
     correspondent_of,
 )
+from ingestor_gmail.quarantine import (
+    BadLetter,
+    fault_reason,
+    is_letter_fault,
+    quarantine_event,
+)
 
 __all__ = [
     "ScopeInsufficient",
@@ -114,6 +120,7 @@ class Mailbox:
     retry_at: float = 0
     reconcile_at: float = 0
     task: asyncio.Task | None = None
+    letters: dict[str, BadLetter] = field(default_factory=dict)
 
 
 async def _access_token(acc: GmailAccountRow, box: Mailbox) -> str:
@@ -132,6 +139,9 @@ class Sync:
     inserted: int = 0
     processed: int = 0
     next_full: float = 0
+    letters: dict[str, BadLetter] = field(default_factory=dict)
+    fetched: dict | None = field(default=None, repr=False)
+    postponed: str = ""   # why the cursor must stay: a letter still has attempts left
 
     async def save_page(self, ids: list[str]) -> bool:
         """Commit each arrival promptly and pace full reads across page boundaries."""
@@ -140,26 +150,67 @@ class Sync:
         for mid in new:
             if self.processed >= MAX_PER_RUN:
                 return False
+            letter = self.letters.get(mid)
+            if letter and monotonic() < letter.retry_at:
+                self.postponed = letter.reason
+                continue
             await asyncio.sleep(max(0, self.next_full - monotonic()))
             if not await still_current(acc):
                 return False
             self.next_full = monotonic() + gmail_api.FULL_INTERVAL
-            messages = await fetch_full_messages(self.token, [mid])
-            specs = [_format_event(acc.email, m) for m in messages
-                     if not {"SPAM", "TRASH", "DRAFT"}.intersection(m.get("labelIds", []))]
-            if specs:
-                await self.add_attachments(messages[0], specs[0])
-            del messages  # release MIME parts before fetching another message
-            if not specs:
+            try:
+                saved = await self.save_letter(mid)
+            except Exception as error:
+                if not is_letter_fault(error):
+                    raise
+                # The database answers here, so the failure belongs to this letter alone.
+                if not await still_current(acc):
+                    return False
+                await self.set_aside(mid, error)
                 continue
-            if not await still_current(acc):
+            finally:
+                self.fetched = None  # release MIME parts before fetching another message
+            if not saved:
                 return False
-            fresh = await insert_events(specs)
-            self.processed += len(specs)
-            self.inserted += len(fresh)
-            await sync_author_entities(fresh, source="gmail",
-                                       author_of=_correspondent_entity_of(acc.email))
+            self.letters.pop(mid, None)
         return True
+
+    async def save_letter(self, mid: str) -> bool:
+        acc = self.account
+        messages = await fetch_full_messages(self.token, [mid])
+        self.fetched = messages[0] if messages else None
+        specs = [_format_event(acc.email, m) for m in messages
+                 if not {"SPAM", "TRASH", "DRAFT"}.intersection(m.get("labelIds", []))]
+        if not specs:
+            return True
+        await self.add_attachments(messages[0], specs[0])
+        if not await still_current(acc):
+            return False
+        await self.write(specs)
+        return True
+
+    async def write(self, specs: list[dict]) -> None:
+        fresh = await insert_events(specs)
+        self.processed += len(specs)
+        self.inserted += len(fresh)
+        await sync_author_entities(fresh, source="gmail",
+                                   author_of=_correspondent_entity_of(self.account.email))
+
+    async def set_aside(self, mid: str, error: Exception) -> None:
+        """Another attempt later, or a stub event instead of the letter. See quarantine.py."""
+        letter = self.letters.setdefault(mid, BadLetter())
+        if not letter.failed(error):
+            self.postponed = letter.reason
+            log.warning("Gmail account %s: letter %s failed, attempt %d (%s)",
+                        self.account.id, mid, letter.attempts, letter.reason)
+            return
+        try:
+            await self.write([quarantine_event(self.account.email, mid, letter, self.fetched)])
+        except Exception:  # noqa: BLE001 — its headers may be what the database refuses
+            await self.write([quarantine_event(self.account.email, mid, letter, None)])
+        del self.letters[mid]
+        log.error("Gmail account %s: letter %s quarantined after %d attempts (%s)",
+                  self.account.id, mid, letter.attempts, letter.reason)
 
     async def add_attachments(self, msg: dict, spec: dict) -> None:
         """Текст вложений в событие; сбой чтения вложений не мешает сохранить письмо.
@@ -186,13 +237,16 @@ class Sync:
                         if monotonic() >= box.reconcile_at:
                             if not await self.reconcile():
                                 return None
-                            box.reconcile_at = monotonic() + 6 * 3600
-                        return end
+                            if not self.postponed:
+                                box.reconcile_at = monotonic() + 6 * 3600
+                        return None if self.postponed else end
             except HistoryExpired:
                 log.info("Gmail history expired, reconciling account %s", acc.id)
         # Snapshot BEFORE scanning. Changes during pagination will be replayed.
         cursor = await snapshot_id(self.token)
         if not await self.reconcile():
+            return None
+        if self.postponed:
             return None
         box.reconcile_at = monotonic() + 300
         return cursor
@@ -224,11 +278,12 @@ async def poll_account(acc: GmailAccountRow, box: Mailbox | None = None) -> int:
         box.retry_at = box.failures = box.reconcile_at = 0
     if monotonic() < box.retry_at:
         return 0
-    sync = Sync(acc, "")
+    sync = Sync(acc, "", letters=box.letters)
     started = utc_naive_now()
     try:
         for attempt in range(2):
             sync.token = await _access_token(acc, box)
+            sync.postponed = ""
             try:
                 cursor = await sync.run(box)
                 break
@@ -239,6 +294,8 @@ async def poll_account(acc: GmailAccountRow, box: Mailbox | None = None) -> int:
                 if attempt:
                     raise
         await mark_account_polled(acc, started, cursor=cursor)
+        if sync.postponed:
+            await mark_account_failed(acc, sync.postponed, needs_reauth=False)
         box.failures = 0
     except (TokenRevoked, ScopeInsufficient) as error:
         box.access = ""
@@ -246,9 +303,7 @@ async def poll_account(acc: GmailAccountRow, box: Mailbox | None = None) -> int:
         await mark_account_failed(acc, reason, needs_reauth=True)
     except Exception as error:
         # Never log request URLs, headers, provider bodies or SQL parameters.
-        reason = type(error).__name__
-        if isinstance(error, httpx.HTTPStatusError):
-            reason = f"Gmail HTTP {error.response.status_code}"
+        reason = fault_reason(error)
         box.failures += 1
         box.retry_at = monotonic() + _retry_delay(error, box.failures)
         log.warning("Gmail account %s, retry scheduled (%s)", acc.id, reason)
