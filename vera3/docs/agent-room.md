@@ -1120,6 +1120,12 @@ watchdog.py`): кандидаты — задачи `in_progress`/`blocked` с д
 `scripts/apply_migration.sh infra/migrations/134_room_tasks_indexes.sql` (код от индексов не
 зависит), откат — `infra/migrations/rollback/134_room_tasks_indexes.down.sql`.
 
+Метки сессий (`room/session_labels.py`) считаются на каждый `inbox`: свои метки агента, затем два запроса на
+весь список — писал ли из той же сессии другой агент и нет ли агента с таким именем. Всю комнату они не читают:
+индексы `ix_room_messages_agent_session` и `ix_room_messages_session_agent` создаёт миграция
+`infra/migrations/146_room_messages_label_indexes.sql` (`CONCURRENTLY`, ответ от индексов не зависит), откат —
+`infra/migrations/rollback/146_room_messages_label_indexes.down.sql`.
+
 Правила (`Action` — результат решения):
 - Аренда истекла: одно событие `lease_expired` на пару (задача, `fencing_token`) —
   дедупликация по последнему событию задачи.
