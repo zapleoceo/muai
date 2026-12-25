@@ -82,7 +82,7 @@ async def _numbers(db) -> dict:
     people = [e for e in overview["executors"] if e["tasks"] or e.get("reserved")]
     groups = {g["key"]: g["count"] for g in stuck["areas"]["all"]["groups"]}
     states = telemetry["current"]["tasks"]["states"]
-    last = [max(lane["bars"], key=lambda bar: bar["end"])["kind"] for lane in gantt["items"]]
+    last = [max(lane["bars"], key=lambda bar: bar["end"])["kind"] for lane in gantt["items"] if lane["bars"]]
     return {
         "board": (stages.count("active"), sum(s in ("given", "next", "waiting") for s in stages)),
         "header": (sum(len(e["tasks"]) for e in people), sum(len(e.get("reserved", [])) for e in people)),

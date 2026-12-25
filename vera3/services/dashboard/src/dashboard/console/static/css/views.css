@@ -48,7 +48,7 @@
 .tone-accent { color: var(--accent); } .tone-good { color: var(--good); }
 .tone-warning { color: var(--warning); } .tone-serious { color: var(--serious); }
 .tone-critical { color: var(--critical); } .tone-neutral { color: var(--text-2); }
-.tone-wait { color: var(--s4); }
+.tone-wait { color: var(--s4-text); }
 
 /* карточка задачи */
 .task-head { display: flex; flex-direction: column; gap: 8px; }

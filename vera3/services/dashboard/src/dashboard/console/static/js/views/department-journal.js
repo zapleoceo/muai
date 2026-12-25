@@ -1,5 +1,5 @@
 /** Полный журнал с данными и результатами запрашивается только при раскрытии события. */
-import {api, box, button, empty, errorPanel, h, icon, select, span, stamp, sub, toast} from "../kit.js";
+import {api, box, button, empty, errorPanel, h, icon, select, span, stamp, sub, toast, tool} from "../kit.js";
 
 import {eventName} from "./event-names.js";
 
@@ -35,7 +35,7 @@ export function dispatch(ctx, data, send) {
     box("row between wrap", h("h1", {}, "События"), button("Отправить событие", send, "primary", "play")),
     sub("Здесь показаны запуски правил и агентов. Решения по сообщениям и поручениям находятся в разделе «Офис → Входящие»."),
     box("row between wrap", h("h2", {}, "Журнал запусков"), box("row wrap dept-filters", source, filter,
-      button("Обновить", () => ctx.reload(), "plain", "refresh"))), list);
+      tool("Обновить", "refresh", () => ctx.reload()))), list);
 }
 
 function eventCard(ctx, data, row) {

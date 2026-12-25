@@ -1,5 +1,5 @@
 import { api, box, button, empty, errorPanel, form, h, input, label, modal, number,
-  select, span, stamp, sub, tabs, toast, usd } from "../kit.js";
+  select, span, stamp, sub, tabs, toast, usd, tool } from "../kit.js";
 import { capabilityName as capName } from "./broker-labels.js";
 
 const base = "studio/broker/";
@@ -186,7 +186,7 @@ export function brokerProviders(root, ctx) {
   const add = button("Добавить ключ", null, "plain", "plus");
   add.disabled = true;
   root.replaceChildren(box("br bp-pool pad stack", box("row between wrap", h("h1", {}, "Провайдеры"),
-    box("row wrap", add, button("Обновить", () => load(), "plain", "refresh"))), filters, list));
+    box("row wrap", add, tool("Обновить", "refresh", () => load()))), filters, list));
 
   function openKeyForm(provider) {
     const choices = catalogue.filter(row => !archived.has(row.provider) || row.provider === provider);

@@ -1,5 +1,5 @@
 /** Брокер → Цепочки. */
-import { api, box, button, h, icon, number, usd } from "../kit.js";
+import { api, box, button, h, icon, number, usd, tool } from "../kit.js";
 import { chainName, chainTitle } from "./broker-labels.js";
 import { stepModelSelect } from "./broker-step-model.js";
 import { stepHandle } from "./broker-step-order.js";
@@ -52,8 +52,7 @@ export function brokerQueues(root, ctx) {
   const list = box("bq-list"), detail = box("bq-detail");
   root.replaceChildren(box("bq-wrap",
     box("bq-bar", icon("links", 19), h("h2", {}, "Цепочки"),
-      h("button", { type: "button", class: "bq-reload", "aria-label": "Обновить цепочки",
-        title: "Обновить цепочки", onclick: () => load() }, icon("refresh", 17)),
+      tool("Обновить цепочки", "refresh", () => load()),
       !fixed && button("Новая цепочка", () => newQueue(), "bq-new", "plus")),
     status, fixed ? detail : box("bq-body", list, detail)));
 

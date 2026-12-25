@@ -6,6 +6,7 @@
 .content .tile { padding: var(--space-3); border-radius: var(--radius-card); }
 .content .record { min-height: 42px; gap: 9px; padding: 8px 3px; }
 .content .empty { padding: 12px 4px; text-align: left; }
+.content .empty .plain { margin-inline: 0; }
 .content .pad h1, .content .lead.small h1 { font-size: var(--fs-xl); line-height: var(--lh-tight); }
 .content .pad h2, .content .page h2 { font-size: var(--fs-l); }
 .content .page h2 { margin-bottom: 6px; }
