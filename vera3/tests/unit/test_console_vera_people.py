@@ -12,6 +12,7 @@ from dashboard.console.vera import duplicates, people_edit
 from dashboard.console.vera.gate import PREFIX
 from dashboard.duplicates_repo import QueueItem
 from sqlalchemy import select
+from sqlalchemy.exc import OperationalError
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_graph import EntityRow, MergeSuggestionRow
 from vera_shared.graph import merge_outside, repo, unmerge
@@ -208,3 +209,21 @@ async def test_the_merge_preview_names_everything_that_moves():
     script = (Path(people_edit.__file__).parents[1] / "static/js/views/vera-merge.js").read_text(encoding="utf-8")
     moving = {t for t in unmerge._TABLES if not t.startswith("pair_role_")} | {*merge_outside._LINKS, "knowledge_facts"}
     assert [t for t in sorted(moving) if f"{t}_moved:" not in script] == []
+
+
+async def test_a_database_failure_leaves_the_pair_in_the_queue_for_another_try(sqlite_db):
+    a, b, _ = await _pair()
+    await propose_merge(a, b, confidence=0.9, reason="похожи")
+    async with get_session() as s:
+        ident = (await s.execute(select(MergeSuggestionRow.id))).scalar_one()
+    body = {"a": a, "b": b, "keep": a, "suggestion_id": ident}
+    async with client(console_app()) as owner:
+        timeout = OperationalError("SELECT", {}, TimeoutError("lock timeout"))
+        with patch.object(duplicates, "apply_merge", AsyncMock(side_effect=timeout)):
+            failed = await owner.post(f"{PREFIX}/duplicates/merge", json=body)
+        assert failed.status_code == 503 and "попробуйте ещё раз" in failed.json()["detail"]
+        async with get_session() as s:
+            assert (await s.get(MergeSuggestionRow, ident)).status == "pending"
+        assert (await owner.post(f"{PREFIX}/duplicates/merge", json=body)).status_code == 200
+    async with get_session() as s:
+        assert await s.get(MergeSuggestionRow, ident) is None
