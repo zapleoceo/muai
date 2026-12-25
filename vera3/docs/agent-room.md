@@ -1113,6 +1113,29 @@ watchdog.py`): кандидаты — задачи `in_progress`/`blocked` с д
 карточек Офиса ([office-janitor.md](./office-janitor.md)); его сбой пишется в лог и цикл
 сторожа задач не останавливает.
 
+Шаги прохода (с 25.12.2026, рефакторинг Пульта, этап 0) — один список `steps()` из
+`WatchdogStep` (имя, функция, срок, период в проходах): `pm_presence` 20 с,
+`room_watchdog` 60 с, `absent_responsible` 20 с, `blocked_dispatch` 30 с,
+`office_reconcile` 60 с, `janitor` 120 с раз в `JANITOR_EVERY`, `mail_intake` 90 с,
+`forget_sessions` 30 с, `clip_retention` 60 с раз в `CLIP_RETENTION_EVERY`. Каждый шаг
+выполняет `run_step` под `asyncio.timeout(срок)`: сбой пишется в журнал как
+`watchdog step <имя> failed after <N>s` (с трассой), истечение срока — как
+`watchdog step <имя> timed out after <N>s (limit <срок>s)`; остальные шаги и следующий проход
+идут дальше. Свой `TimeoutError` шага (не истечение срока) считается сбоем. `CancelledError`
+(остановка дашборда) не глотается. `janitor_pass`, `mail_intake_pass`, `forget_pass`,
+`clip_retention_pass` — прежние имена, теперь это `run_step` соответствующего шага.
+Тесты: `tests/unit/test_watchdog_steps.py`, `tests/unit/test_office_janitor_loop.py`.
+
+Индексы `room_tasks` (миграция 134, `infra/migrations/134_room_tasks_indexes.sql`,
+`CREATE INDEX CONCURRENTLY IF NOT EXISTS`, те же в ORM `RoomTaskRow`): до неё был только
+первичный ключ. `ix_room_tasks_room_status` (room, status) без `done`/`cancelled` — открытые
+карточки комнаты по статусу; `ix_room_tasks_holder` (lease_holder) — держатель
+аренды (`live_leases`, сторож; без `lease_until`: его меняет каждое продление, и обновления
+перестали бы быть HOT); `ix_room_tasks_project` (room, project) — очередь и правила по
+проекту; `ix_room_tasks_waiting_until` — отложенные до срока. Накат
+`scripts/apply_migration.sh infra/migrations/134_room_tasks_indexes.sql` (код от индексов не
+зависит), откат — `infra/migrations/rollback/134_room_tasks_indexes.down.sql`.
+
 Правила (`Action` — результат решения):
 - Аренда истекла: одно событие `lease_expired` на пару (задача, `fencing_token`) —
   дедупликация по последнему событию задачи.

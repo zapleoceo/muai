@@ -7,12 +7,15 @@ from typing import Any
 import httpx
 from sqlalchemy import update
 
-from vera_shared.db.engine import get_session
+from vera_shared.db.engine import allow_longer, get_session
 from vera_shared.db.models_console import ConsoleSecretRow
 from vera_shared.db.models_hub import HubUpstreamRow
 from vera_shared.hub.secrets import seal, unseal
 from vera_shared.hub.upstream_oauth import OAuthError, refresh_grant
 from vera_shared.timeutil import utc_naive_now
+
+#: Обмен токена у чужого сервера: до 15 с на каждую фазу запроса (`upstream_oauth.TIMEOUT_S`).
+RENEW_S = 120
 
 
 class LoginRequired(Exception):
@@ -45,6 +48,8 @@ async def renew_grant(upstream_id: int, stale: str, http: httpx.AsyncClient) -> 
     """Сменить токен `stale`. Строка заперта на время обмена: обновляет только один, остальные
     получают уже сохранённый грант. Новый грант записан до того, как его кто-то увидит."""
     async with get_session() as session:
+        # Замок строки держат, пока чужой сервер отвечает: ждать его и простаивать под ним законно.
+        await allow_longer(session, lock_s=RENEW_S, idle_s=RENEW_S)
         row = await session.get(HubUpstreamRow, upstream_id, with_for_update=True)
         if row is None or row.auth_kind != "oauth" or not row.secret_enc:
             raise LoginRequired

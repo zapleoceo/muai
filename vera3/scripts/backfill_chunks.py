@@ -22,13 +22,15 @@ from brain_triage.chunks import embed_event_chunks
 from brain_triage.postprocess import SKIP_EMBED_SOURCES
 from sqlalchemy import text
 from vera_shared.db.chunk_vectors import CHUNK_TABLE, chunk_table_available
-from vera_shared.db.engine import get_session, init_engine
+from vera_shared.db.engine import allow_longer, get_session, init_engine
 from vera_shared.text_chunks import CHUNK_THRESHOLD, split_chunks
 
 log = logging.getLogger("backfill-chunks")
 
 #: Грубая оценка для смеси русского и английского у voyage-4.
 CHARS_PER_TOKEN = 3.0
+#: Проход по тексту всех событий, дольше общего срока запроса.
+SCAN_S = 300
 
 _PENDING = f"""
     SELECT e.id, e.content_text FROM events e
@@ -42,6 +44,7 @@ _PENDING = f"""
 
 async def fetch_pending(after: int, n: int) -> list[tuple[int, str]]:
     async with get_session() as s:
+        await allow_longer(s, statement_s=SCAN_S)
         rows = (await s.execute(text(_PENDING), {
             "after": after, "threshold": CHUNK_THRESHOLD, "n": n,
             "skip": sorted(SKIP_EMBED_SOURCES)})).all()

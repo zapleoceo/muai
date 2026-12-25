@@ -32,6 +32,7 @@ WINDOW = timedelta(hours=24)
 HOURS = 25  # 23 полных часа и два края окна, включая текущий час.
 SLA_DAYS = 14
 ONLINE = timedelta(minutes=15)
+READ_CONCURRENCY = 3  # соединений пула на одну сводку
 
 
 def _hour(at: datetime) -> datetime:
@@ -112,14 +113,14 @@ def executors(leases: list[tuple[Actor, ActiveTask]], done: list[tuple[Actor | N
     return sorted(result, key=lambda e: (order[e.state], -e.done_7d, e.agent, e.session or ""))
 
 
-async def _read[T](query: Callable[..., Awaitable[T]], *args: Any) -> T:
-    async with get_session() as s:
+async def _read[T](gate: asyncio.Semaphore, query: Callable[..., Awaitable[T]], *args: Any) -> T:
+    async with gate, get_session() as s:
         return await query(s, *args)
 
 
-async def _tasks(now: datetime) -> tuple[list[RoomTaskRow], dict[Actor, tuple[str, str, str]],
-                                         list[RoomTaskRow], set[Key]]:
-    async with get_session() as s:
+async def _tasks(gate: asyncio.Semaphore, now: datetime) -> tuple[
+        list[RoomTaskRow], dict[Actor, tuple[str, str, str]], list[RoomTaskRow], set[Key]]:
+    async with gate, get_session() as s:
         leases = await repo.live_leases(s, now)
         live = [row for row, _ in leases]
         return (live, await overview_repo.environments(s, live), await overview_repo.assigned_tasks(s),
@@ -129,15 +130,18 @@ async def _tasks(now: datetime) -> tuple[list[RoomTaskRow], dict[Actor, tuple[st
 async def overview() -> Overview:
     now = utc_naive_now()
     day, week = now - WINDOW, now - timedelta(days=7)
-    # Чтения не зависят друг от друга: на своих соединениях они идут одновременно,
-    # и ответ ждёт самое долгое из них, а не сумму.
+    # Чтения не зависят друг от друга и идут одновременно, но не больше READ_CONCURRENCY
+    # соединений разом: десять сразу забирали весь пул службы (3 + 7) у остальных запросов.
+    gate = asyncio.Semaphore(READ_CONCURRENCY)
     (created, done, seen, kinds, registered, pairs, names, sessions, receipts,
      (live, environments, assigned_rows, waiting)) = await asyncio.gather(
-        _read(overview_repo.created_since, day), _read(overview_repo.done_since, week),
-        _read(overview_repo.last_seen, week), _read(overview_repo.writer_kinds, now - KIND_WINDOW),
-        _read(registrations, now), _read(repo.created_and_first_claim, now - timedelta(days=SLA_DAYS)),
-        _read(executor_names, now), _read(overview_repo.current_sessions),
-        _read(role_activity, now), _tasks(now))
+        _read(gate, overview_repo.created_since, day), _read(gate, overview_repo.done_since, week),
+        _read(gate, overview_repo.last_seen, week),
+        _read(gate, overview_repo.writer_kinds, now - KIND_WINDOW),
+        _read(gate, registrations, now),
+        _read(gate, repo.created_and_first_claim, now - timedelta(days=SLA_DAYS)),
+        _read(gate, executor_names, now), _read(gate, overview_repo.current_sessions),
+        _read(gate, role_activity, now), _tasks(gate, now))
     leases = [(actor(r.lease_holder, r.holder_session),
                ActiveTask(room=r.room, task_id=r.task_id, title=redact_view(r.title or r.task_id),
                           brief=overview_repo.task_brief(r),
