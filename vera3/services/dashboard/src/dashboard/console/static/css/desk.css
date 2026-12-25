@@ -119,6 +119,8 @@ dialog>header h2{font-size:var(--fs-l)}dialog>.body{padding:var(--space-4)}
 #toast{position:fixed;z-index:var(--z-toast);top:calc(var(--desk-top) + 10px);right:max(12px,env(safe-area-inset-right));
   display:flex;align-items:center;width:344px;max-width:calc(100vw - 24px);min-height:52px;padding:10px 16px;
   border-radius:var(--radius-toast);font-size:var(--fs-m);font-weight:var(--fw-medium);overflow-wrap:anywhere}
+#toast[data-stale]{gap:12px;justify-content:space-between}
+#toast[data-stale] button{flex:none}
 #toast[data-tone=success]{background:linear-gradient(color-mix(in srgb,var(--green) 14%,transparent) 0 0),var(--glass-dialog);box-shadow:inset 3px 0 var(--green),var(--shadow-menu)}
 #toast[data-tone=error]{background:linear-gradient(color-mix(in srgb,var(--red) 14%,transparent) 0 0),var(--glass-dialog);box-shadow:inset 3px 0 var(--red),var(--shadow-menu)}
 @media(pointer:coarse){#popover .item,.item{min-height:44px}}

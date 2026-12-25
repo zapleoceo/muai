@@ -2,7 +2,7 @@
  * Разделы Офиса — наши экраны (`views/`): монтируются один раз и живут, пока открыто окно,
  * поэтому набранный текст не теряется при переключении. Разделы Брокера, Веры и Агентов
  * рисуются заново модулями Vera Studio (`static/js/views/`). Ключ раздела уникален на всё
- * приложение: он же адрес в `#hash` (`#tasks`, `#settings`, `#hub`). */
+ * приложение: он же адрес в `#hash` (`#tasks`, `#hub`). */
 import { snifferRoute } from "./sniffer-route.js";
 
 // Окно загружает код только выбранного раздела. Пока модуль в пути,
@@ -68,7 +68,6 @@ function lazy(load, key, css) {
 const connectorsView = lazy(() => import("./views/connectors.js"), "connectorsView", "connectors");
 const inboxView = lazy(() => import("./views/inbox.js"), "inboxView", "inbox");
 const proposalsView = lazy(() => import("./views/prompt-proposals.js"), "proposalsView", "prompt-proposals");
-const guardLogView = lazy(() => import("./views/rules-journal.js"), "guardLogView", "journal");
 const agentUsageView = lazy(() => import("./views/agent-usage.js"), "agentUsage", "agent-usage");
 const agentsScreenView = lazy(() => import("./views/agents-screen.js"), "agentsView", ["agents-screen", "agents-orbit", "agents-settings"]);
 const slaView = lazy(() => import("./views/sla.js"), "slaView");
@@ -109,7 +108,6 @@ export const APPS = {
       ["connectors", "Коннекторы", "links", connectorsView],
       ["sla", "SLA", "gauge", slaView],
       ["office-journal", "Журнал работы", "clock", officeJournalView],
-      ["events", "Журнал правил", "jobs", guardLogView],
     ],
   },
   team: {
@@ -198,7 +196,7 @@ export function parseRoute(key) {
   // «Сайты» — блок внутри «Коннекторов»: ссылка ведёт прямо к нему.
   if (key === "sites" || key === "cloudflare") return { app: "office", section: "connectors", params: { key: "sites" } };
   key = MOVED.get(key) ?? key;
-  if (key === "settings") key = "events";
+  if (key === "settings" || key === "events") key = "office";  // убранный раздел
   if (["broker-holds", "broker-audit", "broker-settings", "jobs"].includes(key)) key = "broker-requests";
   const inbox = /^inbox:([1-9][0-9]{0,18})$/.exec(key);
   if (inbox && BigInt(inbox[1]) <= 9223372036854775807n)
