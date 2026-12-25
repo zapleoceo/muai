@@ -9,7 +9,7 @@ from vera_shared.redact_view import redact_view
 
 from dashboard.console import office_pm, pm_role
 from dashboard.console.department import roles, routing, store
-from dashboard.console.pm_brief import brief
+from dashboard.console.pm_brief import brief, order_terms
 from dashboard.console.studio_team import state as st
 
 SOURCE = "office"
@@ -113,7 +113,7 @@ async def _unprepared(row: Row, why: str) -> Row | None:
         return None
     return {**basis, "brief": f"Исходное доверенное поручение; {why}. "
                               "Уточни контекст, оцени сложность, выполни с обязательным ОТК.\n"
-                              + redact_view(row["goal"]),
+                              + "\n".join(filter(None, (order_terms(row), redact_view(row["goal"])))),
             "complexity": "complex", "models": list(pm_models.CLASSES["complex"]), "qa_required": True,
             "decision_reason": f"{why}; исходная доверенная задача, независимая проверка.", "executor_model": None}
 

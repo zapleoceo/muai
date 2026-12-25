@@ -9,13 +9,18 @@ import re
 
 from vera_shared.llm.redact_boundary import masked_json
 from vera_shared.office import pm_models
-from vera_shared.office.full_brief import NEXT_ACTION_MAX
+from vera_shared.office.full_brief import FIELDS, NEXT_ACTION_MAX
+from vera_shared.office.request_terms import terms
 from vera_shared.redact_view import redact_view
 
-FIELDS = ("Цель", "Сейчас", "Нужно", "Контекст", "Зависимости и доступы", "Критерии", "Тесты", "Проверка в проде")
 NOT_GIVEN = "PM не указал, уточни перед началом работы"
 # Words after the block are dropped. Greedy: with two blocks nothing parses, so a draft is never taken for the brief.
 _FENCED = re.compile(r"```(?:json)?(.*)```.*", re.S | re.I)
+
+
+def order_terms(row: dict) -> str:
+    """An order given in the console needs none: the general rules of the Office already hold for it."""
+    return "" if row["trusted"] and row["event_id"] is None else terms(owner=row["trusted"])
 
 
 def messages(row: dict, prompt: str, *, correction: str | None = None, previous: str | None = None) -> list[dict]:
@@ -24,8 +29,7 @@ def messages(row: dict, prompt: str, *, correction: str | None = None, previous:
     correction: why the previous answer was refused.
     previous: that answer. Without it the model writes a new brief and makes a new mistake.
     """
-    scope = ("Подготовь ТЗ разработчику." if row["trusted"] else
-             "Только внутренняя проверка сигнала и оценка. Любая реализация, изменение и внешние действия запрещены.")
+    scope = f"Подготовь ТЗ разработчику. {order_terms(row)}".strip()
     protocol = (f"Верни объект JSON. Итоговое ТЗ с заголовком и названиями полей должно поместиться в {NEXT_ACTION_MAX} "
                         "символов. Строковые поля: "
                         + ", ".join(FIELDS),
@@ -78,7 +82,7 @@ def decision(row, data):
     allowed = pm_models.CLASSES[level]
     return {"complexity": level, "models": sorted(allowed, key=lambda m: m != model),
             "decision_reason": redact_view(reason.strip())[:300], "executor_model": None,
-            "qa_required": row["trusted"] and (level == "complex" or data["qa_required"])}
+            "qa_required": level == "complex" or data["qa_required"] or not row["trusted"]}
 
 
 def _flat(data: dict) -> dict:
@@ -109,12 +113,11 @@ def brief(row: dict, answer: str) -> dict:
         data = {**data, **dict.fromkeys(missing, NOT_GIVEN), "complexity": None}
     source = f"Событие №{row['event_id']}" if row["event_id"] is not None else row["id"]
     header = f"Проект {row['project']} · {source}"
-    if not row["trusted"]:
-        header += "\nТолько внутренняя оценка. Реализация, изменения, платежи и отправка сообщений запрещены."
+    if rules := order_terms(row):
+        header += "\n" + rules
     text = "\n".join([header, *(f"{k}: {redact_view(data[k].strip())}" for k in FIELDS)])
     chosen = decision(row, data)
-    if row["trusted"]:
-        families = " / ".join(name.title() for name in chosen["models"])
-        qa = "ОТК обязателен" if chosen["qa_required"] else "без отдельного ОТК"
-        text = f"PM · Рекомендация по модели: {families} · {qa} · штатный CI/CD и проверка в проде.\n" + text
+    families = " / ".join(name.title() for name in chosen["models"])
+    qa = "ОТК обязателен" if chosen["qa_required"] else "без отдельного ОТК"
+    text = f"PM · Рекомендация по модели: {families} · {qa} · штатный CI/CD и проверка в проде.\n" + text
     return {"brief": text, **chosen}

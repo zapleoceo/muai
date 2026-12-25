@@ -36,6 +36,7 @@ from vera_shared.llm import agent_registry
 from vera_shared.llm.agent_registry import TEMPLATES
 from vera_shared.office import agent_answer, full_brief, pm_engine, question_route
 from vera_shared.office.dispatcher_names import SERVER_DISPATCHER
+from vera_shared.office.request_terms import OWNER_WAITS
 from vera_shared.room import messages, questions, task_queue, tasks
 from vera_shared.room.lease_instances import register_instance
 from vera_shared.room.task_card import read_card
@@ -585,7 +586,7 @@ async def test_a_brief_inside_an_object_of_its_own_is_accepted(broker, after):
     assert len(broker.bodies) == 1
     async with get_session() as db:
         card, = await db.scalars(select(RoomTaskRow))
-    assert "Только внутренняя оценка" in card.next_action and data["Критерии"] in card.next_action
+    assert OWNER_WAITS in card.next_action and data["Критерии"] in card.next_action
 
 
 async def test_the_stop_and_its_messages_are_one_transaction(broker, monkeypatch):
