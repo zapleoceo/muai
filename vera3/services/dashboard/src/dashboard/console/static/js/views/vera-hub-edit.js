@@ -23,7 +23,7 @@ export function hubConnectionStatus(item) {
 }
 
 /** Вкладку открываем до запроса: после ответа браузер счёл бы её всплывающим окном. */
-function loginButton(item) {
+export function loginButton(item) {
   const control = button("Войти через браузер", async () => {
     const tab = window.open("about:blank", "_blank");
     if (tab) tab.opener = null;
@@ -134,14 +134,12 @@ function upstreamForm(item, {projects, categories = []}, done, saved) {
 
 export function agentForm(item, done) {
   const name = input("Имя: a-z, 2–32", { value: item?.name ?? "", maxLength: 32, required: true, disabled: Boolean(item) });
-  const allow = input("vera, sniffer/catalog", { value: (item?.allow ?? []).join(", "), maxLength: 2000 });
-  const note = input(item?.has_note ? "Заметка задана. Оставьте пустой, чтобы не менять" : "Заметка", { maxLength: 500 });
+  const note = input(item ? "Пусто: оставить прежнюю" : "Заметка", { maxLength: 500 });
   const enabled = h("input", { type: "checkbox", checked: item?.enabled ?? true });
   modal(item ? `Агент ${item.name}` : "Новый агент", form("Сохранить", async (close) => {
-    const grants = allow.value.split(",").map((s) => s.trim()).filter(Boolean);
-    const result = await api("vera/hub/agent", { ...(item ? { id: item.id, enabled: enabled.checked } : { name: name.value.trim() }), allow: grants, ...(note.value.trim() ? { note: note.value.trim() } : {}) });
-    if (close()) { done(); if (result.token) tokenWindow(name.value.trim(), result.token); else toast("Сохранено"); }
-  }, label("Имя", name), label("Разрешённые серверы через запятую", allow), item && label("Включён", enabled), label("Заметка", note)));
+    const result = await api("vera/hub/agent", { ...(item ? { id: item.id, enabled: enabled.checked } : { name: name.value.trim() }), ...(note.value.trim() ? { note: note.value.trim() } : {}) });
+    if (close()) { done(name.value.trim()); if (result.token) tokenWindow(name.value.trim(), result.token); else toast("Сохранено"); }
+  }, label("Имя", name), item && label("Включён", enabled), label("Заметка", note)));
 }
 
 export function rotateHubToken(a, load) {
@@ -150,44 +148,4 @@ export function rotateHubToken(a, load) {
       const result = await api("vera/hub/agent/rotate", { id: a.id });
       if (close()) { tokenWindow(a.name, result.token); load(); }
     }, sub("Подтвердите замену")));
-}
-
-export function hubEditView(root) {
-  const body = box("stack");
-  let latest = 0;
-  async function load() {
-    const request = ++latest;
-    try {
-      const data = await api("vera/hub/admin");
-      if (request !== latest) return;
-      const personal = data.upstreams.filter(u => u.personal_hub !== false);
-      function list(title, items) {
-        if (!items.length) return null;
-        const rows = items.map(u => {
-          const info = box("copy", h("b", {}, u.title || u.slug), sub(`${u.project}/${u.slug} · ${u.transport}`));
-          const controls = box("toolbar",
-            u.login && loginButton(u),
-            button("Подключить", () => upstreamForm(u, data, load), "plain"), hubSwitch(u, load));
-          return h("li", {}, box("row between wrap", info, hubConnectionStatus(u), controls));
-        });
-        return box("stack", h("h3", {}, title), h("ul", {class: "rows"}, ...rows));
-      }
-      body.replaceChildren(
-        h("section", {}, box("row between wrap", h("h2", {}, "Серверы"), button("Добавить сервер", () => upstreamForm(null, data, load), "primary")),
-          list("Включённые", personal.filter(u => u.enabled && !hubNeedsSetup(u))),
-          list("Требуют настройки", personal.filter(hubNeedsSetup)),
-          list("Выключенные", personal.filter(u => !u.enabled)),
-          !personal.length && sub("Серверов нет")),
-        h("section", {}, box("row between wrap", h("h2", {}, "Агенты"), button("Добавить агента", () => agentForm(null, load), "primary")),
-          data.agents.length > 0 ? h("ul", { class: "rows" }, ...data.agents.map((a) => h("li", {}, box("row between wrap",
-            button(`${a.name} · ${a.token_prefix}…`, () => agentForm(a, load), "text"),
-            box("toolbar", sub(`${a.enabled ? "включён" : "выключен"} · ${(a.allow ?? []).join(", ") || "нет прав"}`),
-              button("Новый токен", () => rotateHubToken(a, load), "plain")))))) : sub("Агентов нет")));
-    } catch (error) {
-      if (request === latest) body.replaceChildren(h("p", { class: "error", role: "alert" }, error.message));
-    }
-  }
-  root.replaceChildren(h("div", { class: "page vera-page" }, h("h1", {}, "Настройка хаба MCP"), body));
-  load();
-  return { refresh: ({ keepInput = true } = {}) => keepInput ? true : load() };
 }

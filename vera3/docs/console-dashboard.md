@@ -7,7 +7,7 @@
 
 | Блок | Источник | Где в коде |
 |---|---|---|
-| «Коннекторы: N из M» | `GET /console/api/hub/status` (`total`, `ok`; тот же ответ у экрана «Хаб») | `static/js/shell/desktop.js`, `hubData` в `store.js` |
+| «Коннекторы: N из M» | `GET /console/api/hub/status` (`total`, `ok`; тот же ответ у экрана «Подключения») | `static/js/shell/desktop.js`, `hubData` в `store.js` |
 | Список неработающих | тот же ответ, коннекторы с `state != ok`; `error` — уже очищенный `public_error` (вид ошибки и код HTTP, без адресов, ключей и ответов провайдера) | `desktop.js`, `vera_shared/hub/status.py` |
 | Лимиты исполнителей | `registrations` → паспорт сессии (`passport.limits`), группировка по аккаунту провайдера, окна со временем сброса | `static/js/shell/accounts.js` (без изменений) |
 | «Застряли» | `GET /console/api/stuck` (`get_stuck`) | `console/stuck.py`, `console/stuck_view.py` |
