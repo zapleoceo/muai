@@ -453,7 +453,7 @@ async def _commit(ticket: Row, row: Row, result: Row, *, target_ms: int = DECISI
             reason = "Гостевая оплата Veranda сохранена"
         elif result.get("project_rule") == "veranda_mail":
             fresh.project = "veranda"
-            reason = VERANDA_REASON
+            reason = reason if hand else VERANDA_REASON
         elif result.get("project_rule") == business.RULE and not hand:
             fresh.project = result["project"]
             reason = business.REASON
