@@ -61,8 +61,6 @@ def server(monkeypatch):
     for module in (office_executor_tools, room_admission, room_enrollment, room_instance_tools,
                    room_passport, room_task_tools, session_probe):
         monkeypatch.setattr(module, "client_of", lambda ctx: "claude")
-    for module in (room_enrollment, room_instance_tools):  # call_tool без HTTP-запроса
-        monkeypatch.setattr(module, "oauth_client_of", lambda ctx: None)
     monkeypatch.setattr(accept, "office_accept",
                         functools.partial(accept.office_accept, access=SyntheticAccess()))
     monkeypatch.setenv(office_executor_tools.ENV, "claude")

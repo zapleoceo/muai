@@ -173,8 +173,12 @@ def client_of(ctx: Any) -> str:
 
 
 def oauth_client_of(ctx: Any) -> str | None:
-    """The OAuth client id that the issuer confirmed. None for a static token. It grants nothing."""
-    return ctx.request_context.request.scope.get(OAUTH_CLIENT_SCOPE_KEY)
+    """The OAuth client id that the issuer confirmed. None for a static token or without a web request. It grants nothing."""
+    try:
+        request = ctx.request_context.request
+    except ValueError:  # the SDK: no request in this context
+        return None
+    return request.scope.get(OAUTH_CLIENT_SCOPE_KEY) if request is not None else None
 
 
 MEMORY_PATH = "/mcp/memory"
