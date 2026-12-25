@@ -185,7 +185,7 @@ async def list_obligations(refs: set[str], direction: str) -> list[dict[str, Any
 async def plan_feed(refs: set[str], start: date, end: date) -> list[dict[str, Any]]:
     """Лента платежей по сроку; плавающие — по крайнему сроку и с пометкой floating."""
     stmt = text(
-        "SELECT p.id, p.obligation_id, o.title, p.direction, p.due_on, p.due_text, p.due_latest, p.amount,"
+        "SELECT p.id, p.obligation_id, o.title, o.kind, p.direction, p.due_on, p.due_text, p.due_latest, p.amount,"
         " p.amount_is_estimate, p.currency, p.status, p.due_on IS NULL AS floating"
         " FROM fin_plan_items p JOIN fin_obligations o ON o.id = p.obligation_id"
         " WHERE o.scope_ref IN :allowed AND p.status IN :open"
@@ -195,6 +195,23 @@ async def plan_feed(refs: set[str], start: date, end: date) -> list[dict[str, An
     async with get_session() as s:
         rows = await s.execute(stmt, {"allowed": allowed_scope(refs), "open": list(FEED), "start": start, "end": end})
         return [dict(r) for r in rows.mappings()]
+
+
+async def live_titles(refs: set[str]) -> list[dict[str, Any]]:
+    """Действующие обязательства контура без сумм: название, вид, направление, валюта."""
+    stmt = text("SELECT title, kind, direction, currency FROM fin_obligations WHERE scope_ref IN :allowed AND status IN :live"
+                " ORDER BY id").bindparams(*(bindparam(name, expanding=True) for name in ("allowed", "live")))
+    async with get_session() as s:
+        rows = await s.execute(stmt, {"allowed": allowed_scope(refs), "live": list(LIVE)})
+        return [dict(r) for r in rows.mappings()]
+
+
+async def paid_tx_ids(refs: set[str]) -> set[int]:
+    """Операции, привязанные к платежам обязательств контура, в том числе уже закрытых."""
+    stmt = text("SELECT p.tx_id FROM fin_plan_items p JOIN fin_obligations o ON o.id = p.obligation_id"
+                " WHERE o.scope_ref IN :allowed AND p.tx_id IS NOT NULL").bindparams(bindparam("allowed", expanding=True))
+    async with get_session() as s:
+        return set((await s.scalars(stmt, {"allowed": allowed_scope(refs)})).all())
 
 
 async def undo_import(batch: str) -> dict[str, Any]:

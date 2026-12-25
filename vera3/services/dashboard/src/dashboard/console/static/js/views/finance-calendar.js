@@ -15,6 +15,7 @@ const utc = iso => new Date(iso + "T12:00:00Z");
 const date = iso => iso.split("-").reverse().join(".");
 const note = (text, cls = "") => h("p", {class:"fin-note" + cls}, text);
 const button = (label, onclick, cls = "ghost", attrs = {}) => h("button", {type:"button", onclick, class:cls, ...attrs}, label);
+const DOUBT = "Под вопросом, в итоги не входит";
 const SIGN = {in:"+", out:"−"}, TONE = {in:"fin-plus", out:"fin-minus"};
 const capital = text => text[0].toUpperCase() + text.slice(1);
 
@@ -86,7 +87,7 @@ export function financeCalendar(ctx) {
       SIGN[side] + (fact[side].usd == null ? "…" : short(fact[side].usd))));
     const plans = ["out", "in"].filter(side => some(expected[side])).map(side => h("span", {class:"fin-cell-plan"},
       SIGN[side] + (expected[side].usd == null ? "…" : short(expected[side].usd))));
-    if (ahead && !plans.length) plans.push(h("span", {class:"fin-cell-plan"}, "+?"));
+    if (ahead && !plans.length) plans.push(h("span", {class:"fin-cell-plan"}, "?"));
     const content = [h("span", {class:"fin-cell-day"}, String(Number(d.day.slice(-2)))), ...sums, ...plans,
       d.review ? h("span", {class:"fin-cell-review"}, String(d.review)) : null];
     return h("button", {type:"button", class:"fin-cell" + (d.day > today ? " ahead" : ""), onclick:() => {
@@ -113,7 +114,7 @@ export function financeCalendar(ctx) {
 
   function dayPanel() {
     const rows = data.rows.filter(r => r.movement_day === state.day), d = data.days.find(x => x.day === state.day);
-    const entries = data.expected.filter(e => e.day === state.day);
+    const entries = data.expected.filter(e => e.day === state.day), sure = entries.filter(e => !e.unconfirmed);
     const part = (name, wanted, hint) => {
       const found = rows.filter(r => r.state === wanted);
       return found.length ? h("div", {class:"fin-day-part", "data-state":wanted}, h("h3", {}, name + " · " + found.length), hint ? note(hint) : null,
@@ -128,18 +129,20 @@ export function financeCalendar(ctx) {
       part("Проведено", "fact"),
       part("На разбор", "review", "Ещё не подтверждены и в суммы дня не входят."),
       part("Переводы и справочные", "other", "Свои переводы, удержания, депозит и чужие счета. В потраченное и полученное не входят."),
-      ahead("Ожидается", entries),
+      ahead("Ожидается", sure), ahead(DOUBT, entries.filter(e => e.unconfirmed)),
       rows.length || entries.length ? null : note("В этот день операций и ожидаемых платежей нет."));
   }
 
   function aheadPanel() {
-    const late = data.expected.filter(e => e.status !== "expected"), rest = data.expected.filter(e => e.status === "expected");
+    const sure = data.expected.filter(e => !e.unconfirmed);
+    const late = sure.filter(e => e.status !== "expected"), rest = sure.filter(e => e.status === "expected");
     const here = rest.filter(e => e.day.startsWith(data.month)), next = rest.filter(e => !e.day.startsWith(data.month));
     return h("section", {class:"fin-card fin-day-panel", "aria-label":"Впереди"},
       h("header", {class:"fin-panel-header"}, h("h2", {}, "Впереди"),
         h("div", {class:"fin-month-add"}, button("Запланировать", () => ctx.add("bill"), "plain"),
           button("Я должен", () => ctx.add("payable"), "plain"), button("Мне должны", () => ctx.add("receivable"), "plain"))),
       ahead("Просрочено", late), ahead("В этом месяце", here), ahead("В следующем месяце", next),
+      ahead(DOUBT, data.expected.filter(e => e.unconfirmed)),
       data.expected.length ? note("Прогноз ничего не списывает и не попадает в журнал. Он исчезнет сам, если платежи прекратятся.") :
         note(data.month < data.today.slice(0, 7) ? "За прошедший месяц неоплаченных планов нет." : "Регулярных платежей, планов и долгов со сроком не найдено."));
   }

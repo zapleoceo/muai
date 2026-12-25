@@ -13,6 +13,7 @@ from dashboard.console.finance import (
     bybit_setup,
     calendar_expected,
     calendar_facts,
+    calendar_links,
     fx_repo,
     ledger,
     overview,
@@ -39,7 +40,7 @@ def _sides(sums: calendar_facts.Sums, rates: Rates) -> dict:
 def _awaited(entries: list[dict]) -> calendar_facts.Sums:
     sums: calendar_facts.Sums = {"in": {}, "out": {}}
     for e in entries:
-        if e["amount"] and e["currency"] and not e["outside"]:
+        if e["amount"] and e["currency"] and not e["outside"] and not e["unconfirmed"]:
             side = sums[e["direction"]]
             side[e["currency"]] = side.get(e["currency"], Decimal(0)) + Decimal(e["amount"])
     return sums
@@ -56,7 +57,7 @@ async def read(month: str = "") -> dict:
     records = await fr.rows(ledger.STORE)
     book = (await overview.read(limit=None, named=True))["items"]
     rows = calendar_facts.month_rows(book, (await review_queue.read(month))["items"], month)
-    expected = await calendar_expected.read(records, calendar_facts.moves(book), month)
+    expected = await calendar_expected.read(records, calendar_facts.moves(book, await calendar_links.paid_tx_ids()), month)
     rates = await _rates({r["currency"] for r in [*rows, *expected] if r.get("currency")})
     grouped = calendar_facts.by_day(rows)
     days = []

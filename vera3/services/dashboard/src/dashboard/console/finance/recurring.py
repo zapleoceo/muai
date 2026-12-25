@@ -1,6 +1,6 @@
 """Регулярные платежи и доходы, найденные в операциях: только чтение, ничего не проводит и не сохраняет.
 
-Ряд — одно имя в одной валюте, операции примерно раз в месяц и близкие по сумме. Магазин, куда ходят каждый день,
+Ряд — одно имя в одной валюте с одним назначением, операции примерно раз в месяц и близкие по сумме. Магазин, куда ходят каждый день,
 рядом не считается: операций между первой и последней больше, чем вдвое против месячных.
 """
 from __future__ import annotations
@@ -14,6 +14,8 @@ from datetime import date, timedelta
 from decimal import Decimal
 
 from vera_shared.finance.recipient_name import identifies, recipient
+
+from dashboard.console.finance import purpose
 
 STEP = (25, 36)  # дней между соседними операциями ряда
 CLOSE = Decimal("0.6")  # меньшая сумма соседней пары к большей
@@ -33,6 +35,11 @@ class Move:
     name: str
     account: str = ""
     topic: str = ""  # категория или объяснение: подсказывает подписку и коммуналку
+    linked: bool = False  # закрывает долг или платёж обязательства: своего ряда не даёт
+
+    @property
+    def purpose(self) -> str:
+        return purpose.of(f"{self.name} {self.topic}")
 
 
 @dataclass(frozen=True)
@@ -86,9 +93,9 @@ def _series(moves: list[Move]) -> Series | None:
 
 def find(moves: Iterable[Move], today: date) -> list[Series]:
     """Живые ряды: следующая операция ещё впереди или задержалась не больше чем на `LATE`."""
-    groups: dict[tuple[str, str, str], list[Move]] = defaultdict(list)
+    groups: dict[tuple[str, str, str, str], list[Move]] = defaultdict(list)
     for move in moves:
-        if move.day <= today and move.amount > 0 and identifies(move.name):
-            groups[key(move.name), move.currency, move.direction].append(move)
+        if not move.linked and move.day <= today and move.amount > 0 and identifies(move.name):
+            groups[key(move.name), move.currency, move.direction, move.purpose].append(move)
     found = [s for group in groups.values() if (s := _series(group)) and s.alive(today)]
     return sorted(found, key=lambda s: (s.last.day, s.last.name))

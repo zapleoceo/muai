@@ -6,7 +6,7 @@ from collections import Counter, defaultdict
 from datetime import date
 from decimal import Decimal
 
-from dashboard.console.finance import own_transfers, review_queue
+from dashboard.console.finance import ledger, own_transfers, review_queue
 from dashboard.console.finance.recurring import Move
 
 IN, OUT = ("income", "refund", "receivable"), ("expense", "bill", "payable")
@@ -77,8 +77,14 @@ def _name(row: dict) -> str:
     return row["title"].partition(" · ")[2] if row["origin"] == "candidate" else row["title"]
 
 
-def moves(book: list[dict]) -> list[Move]:
-    """Материал для поиска регулярных: всё, что прошло по счетам владельца, и покупки по карте, даже не разобранные."""
+def _settles(row: dict, paid: set[int]) -> bool:
+    """Операция закрывает долг, повторяющийся план или платёж обязательства: связь записана в данных."""
+    return (row["kind"] in ledger.DEBTS or row["kind"] in ledger.PLANS and row.get("repeat") == "monthly"
+            or any(tx["id"] in paid for tx in row.get("txs", [])))
+
+
+def moves(book: list[dict], paid: set[int]) -> list[Move]:
+    """`paid` — операции, которыми закрыты обязательства. Материал для поиска регулярных: всё, что прошло по счетам владельца, и покупки по карте, даже не разобранные."""
     found = []
     for row in book:
         side = direction(row)
@@ -87,10 +93,10 @@ def moves(book: list[dict]) -> list[Move]:
                 or row.get("classification") in ("hold", "declined", "offer", "bill")
                 or row.get("status") in ("hold", own_transfers.STATUS)):
             continue
-        said = " ".join(tx["explanation"] or "" for tx in row.get("txs", []))
+        said = " ".join(tx[field] or "" for tx in row.get("txs", []) for field in ("explanation", "description"))
         topic = f"{row['title']} {row.get('category') or ''} {said}"
         if _TO_SELF.search(topic):
             continue
         found.append(Move(date.fromisoformat(row["movement_day"]), Decimal(row["amount"]), row["currency"], side, _name(row),
-                          row.get("account") or "", topic))
+                          row.get("account") or "", topic, _settles(row, paid)))
     return found

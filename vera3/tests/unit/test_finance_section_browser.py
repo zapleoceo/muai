@@ -202,3 +202,26 @@ async def test_balance_without_a_connection_is_set_in_the_list(served, chromium,
         assert not errors
     finally:
         await page.context.close()
+
+
+@pytest.mark.parametrize("width", [375, 1280])
+async def test_possible_repeat_of_a_debt_stands_apart_from_the_totals(served, chromium, household, width):
+    await journal("owes", kind="receivable", title="Мастерская Дуб", amount="90", currency="EUR", day=date(2027, 1, 15))
+    for n in range(1, 4):
+        await journal(f"oak-{n}", kind="income", title="Мастерская Дуб", amount="100", day=back(date(2026, 12, 18), n).replace(day=20),
+                      account="Карта Бета")
+    page, errors = await browser.open_console(chromium, served, width, "#finance")
+    try:
+        view = browser.window(page, "finance").locator(".fin-page")
+        await view.get_by_role("button", name="Календарь", exact=True).click()
+        doubt = view.locator(".fin-ahead-group", has=page.get_by_role("heading", name="Под вопросом, в итоги не входит"))
+        await doubt.scroll_into_view_if_needed()
+        text = (await doubt.inner_text()).replace("\xa0", " ")
+        assert "Мастерская Дуб" in text and "≈ +100 USD" in text and "Неподтверждённая оценка" in text
+        tile = view.locator(".fin-tile", has_text="Ещё ждём поступлений")
+        assert "100" not in await tile.inner_text()
+        await fits(view)
+        await browser.shot(page, f"fin-doubt-{width}")
+        assert not errors
+    finally:
+        await page.context.close()
