@@ -18,6 +18,7 @@ from vera_shared.db.engine import get_session
 from vera_shared.db.models_hub import HubUpstreamRow
 from vera_shared.db.models_sources import GmailAccountRow
 from vera_shared.hub import google_calendar as cal
+from vera_shared.inbox import owner_actions
 
 pytestmark = pytest.mark.asyncio
 BASE = "https://dashboard.invalid"
@@ -138,6 +139,8 @@ async def test_calendar_never_changes_gmail_or_installs_unverified_grants(config
             assert (await secrets_repo.read(cal.SECRET_NAME) is not None) == (expected == 200)
         replay = await browser.get(CALLBACK, params={"state": params["state"], "code": "code"})
         assert replay.status_code == 403
+    [made] = await owner_actions.recent()  # one for the only success
+    assert (made.system, made.account, made.params) == ("google", EMAIL, {"scope": "calendar"})
     stored, _ = await secrets_repo.read(cal.SECRET_NAME)
     assert EMAIL not in stored and "calendar-only" not in stored
     assert json.loads(decrypt(stored)) == {"email": EMAIL, "refresh": "calendar-only"}
