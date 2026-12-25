@@ -27,6 +27,7 @@ _TOOLS = {
     "agent-loop": "Сопоставить несколько источников памяти в несколько шагов.",
 }
 _KIND = "employee_choices"
+WAIT_S = 115
 _SEARCH_URL = os.environ.get("SEARCH_URL", "http://brain-search:8000")
 _INTERNAL_SECRET = os.environ.get("INTERNAL_SECRET", "")
 
@@ -106,10 +107,8 @@ async def recent_choices(since: datetime) -> list[dict]:
 
 
 async def assign_employee(job: Assignment) -> dict:
-    if redact_view(job.task) != job.task:
-        raise HTTPException(422, "Удалите из поручения секреты и данные доступа.")
     try:
-        async with asyncio.timeout(115):
+        async with asyncio.timeout(WAIT_S) as limit:
             if job.read_only:
                 subject = "tool:vera:" + job.tool if job.tool else "role:vera:" + job.role
                 observation = await read_context(subject, job.task)
@@ -128,4 +127,7 @@ async def assign_employee(job: Assignment) -> dict:
                 await _remember(tool, ok)
             return {"tool": tool, "role": role_for_tool(tool), "reason": reason, "result": redact_view(result)}
     except (httpx.HTTPError, TimeoutError, BrokerCallFailed, ValueError, AttributeError) as exc:
+        if limit.expired():
+            raise HTTPException(503, f"Сотрудник не ответил за {WAIT_S} секунд. "
+                                     "Сократите поручение или поручите ещё раз.") from exc
         raise HTTPException(503, "Не удалось получить проверяемый результат от инструмента.") from exc
