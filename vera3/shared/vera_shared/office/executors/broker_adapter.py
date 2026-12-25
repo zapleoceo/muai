@@ -57,6 +57,7 @@ from vera_shared.office.executors.broker_reservations import UNGATED, Admission,
 from vera_shared.office.executors.broker_run_state import ActiveRun, LeaseHolder
 from vera_shared.office.executors.broker_run_store import (
     QUOTA,
+    erase_ended,
     left_runs,
     load_pauses,
     save_pauses,
@@ -368,6 +369,7 @@ class BrokerExecutor:
             return
         self._adopt_at = time.monotonic() + CLAIM_EVERY_S
         h = self._held()
+        await erase_ended()
         for key, previous in await left_runs(h.principal, h.instance_id):
             if (run := await take_over(h, key, previous)) is not None:
                 self.runs[(run.room, run.task_id)] = run

@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Awaitable, Callable
+from contextlib import suppress
 from dataclasses import replace
 
 from vera_shared.inbox.policy import load_policy
@@ -134,6 +135,14 @@ async def _refused(who: LeaseHolder, run: ActiveRun, exc: BrokerRefused, again: 
     return f"refused:{exc.code}", None
 
 
+async def _lost(who: LeaseHolder, run: ActiveRun, exc: Exception, placed: bool) -> None:
+    """Прогон не поставлен. Аренда ещё наша — карточка возвращается с причиной, а не молчит до её конца."""
+    log.warning("%s: no broker run for %s: %s", who.principal, run.task_id, exc)
+    if not placed and await lease_held(who, run):
+        with suppress(StaleLease, TaskNotFound):
+            await release_run(who, run, "open", f"checkpoint: broker run not placed: {exc}", "busy")
+
+
 async def _no_room(who: LeaseHolder, run: ActiveRun, prior: Submission | None,
                    why: DeclineReason) -> Result:
     note = f"checkpoint: no room for a new broker run on this server or subscription ({why})"
@@ -238,7 +247,8 @@ async def submit_run(who: LeaseHolder, w: BrokerWorker, broker: BrokerJobs, task
             await journal(who, run, "submitting")
             placed = True
             run.run_id = await _place(who, w, broker, run, run.request, again=own)
-    except (StaleLease, TaskNotFound):
+    except (StaleLease, TaskNotFound) as exc:
+        await _lost(who, run, exc, placed)
         return "lost", None
     except BrokerRefused as exc:
         return await _refused(who, run, exc, again=prior is not None)

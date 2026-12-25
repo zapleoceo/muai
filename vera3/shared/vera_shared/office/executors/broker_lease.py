@@ -7,6 +7,7 @@ from vera_shared.db.engine import get_session
 from vera_shared.office.dispatch import retry_repo
 from vera_shared.office.executors.broker_returns import record_return
 from vera_shared.office.executors.broker_run_state import ActiveRun, LeaseHolder
+from vera_shared.office.executors.broker_run_store import erase_ended
 from vera_shared.room import task_lifecycle, task_progress
 from vera_shared.room.owner_block import OwnerBlock
 from vera_shared.room.task_errors import StaleLease, TaskBusy, TaskNotFound
@@ -50,6 +51,7 @@ async def release_run(who: LeaseHolder, run: ActiveRun, status: str, note: str,
         await release("blocked")
     except TaskBusy:  # заверенная карточка: можно только open, автоподбор её не выдаёт
         await release("open")
+    await erase_ended()
 
 
 async def lease_held(who: LeaseHolder, run: ActiveRun) -> bool:
