@@ -9,14 +9,17 @@ from datetime import datetime
 from typing import Any
 
 from telethon.errors import (
+    ChannelBannedError,
+    ChannelIdInvalidError,
     ChannelInvalidError,
     ChannelPrivateError,
+    ChannelPublicGroupNaError,
+    ChatAdminRequiredError,
     ChatForbiddenError,
     ChatIdInvalidError,
     FloodPremiumWaitError,
     FloodWaitError,
     PeerIdInvalidError,
-    UserBannedInChannelError,
 )
 from vera_shared.ingest_policy import is_ignored_chat
 
@@ -32,9 +35,11 @@ PAUSE_S = 1.0
 STALE_STREAK = 20
 PROBES = 3
 SERVICE_CHAT = 777000
-#: The owner is out of the chat or it no longer exists. Every other refusal may pass.
-CLOSED = (ChannelInvalidError, ChannelPrivateError, ChatForbiddenError, ChatIdInvalidError,
-          PeerIdInvalidError, UserBannedInChannelError)
+#: Reading is refused for good: no such chat, or the owner has no access to it. A refusal to write
+#: (UserBannedInChannelError) is not here. What is missing here only lags, nothing is lost.
+CLOSED = (ChannelBannedError, ChannelIdInvalidError, ChannelInvalidError, ChannelPrivateError,
+          ChannelPublicGroupNaError, ChatAdminRequiredError, ChatForbiddenError, ChatIdInvalidError,
+          PeerIdInvalidError)
 
 Save = Callable[[Any], Awaitable[bool]]
 

@@ -9,10 +9,14 @@ from unittest.mock import AsyncMock
 
 import pytest
 from telethon.errors import (
+    ChannelBannedError,
     ChannelPrivateError,
+    ChannelPublicGroupNaError,
+    ChatAdminRequiredError,
     FloodWaitError,
     ServerError,
     TimedOutError,
+    UserBannedInChannelError,
 )
 from vera_shared.ingest import insert_events
 from vera_shared.timeutil import utc_naive_now
@@ -308,3 +312,21 @@ async def test_no_chat_can_be_read_so_nobody_lags():
     stored = []
     await catchup.Catchup(client, SLOT, _saver(stored))._pass(utc_naive_now() - timedelta(hours=1))
     assert stored == [2] and await catchup_store.load_lagging("primary") == {}
+
+
+@pytest.mark.parametrize("error", [ChatAdminRequiredError, ChannelPublicGroupNaError, ChannelBannedError])
+async def test_permanent_refusal_drops_the_chat_at_once(error):
+    old = utc_naive_now() - timedelta(hours=1)
+    client = Client({1: [_message(1, minutes=9)], 2: [_message(2, minutes=9)]}, {2: [error(None)] * 9})
+    stored = []
+    job = catchup.Catchup(client, SLOT, _saver(stored))
+    await job._pass(old)
+    assert stored == [1] and client.reads.count(2) == 1
+    assert await catchup_store.load_lagging("primary") == {} and await catchup_store.load_mark("primary") > old
+
+
+async def test_ban_on_writing_does_not_close_the_chat_for_reading():
+    client = Client({1: [_message(1, minutes=9)]}, {1: [UserBannedInChannelError(None)]})
+    stored = []
+    await catchup.Catchup(client, SLOT, _saver(stored))._pass(utc_naive_now() - timedelta(hours=1))
+    assert stored == [1]
