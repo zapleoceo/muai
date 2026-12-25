@@ -17,7 +17,8 @@ from typing import Annotated, Any, Literal
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError
 from vera_shared.memory.remember import remember_fact
-from vera_shared.redact_view import redact_tree, redact_view
+from vera_shared.redact_cut import mask_then_cut
+from vera_shared.redact_view import redact_tree
 from vera_shared.timeutil import utc_naive_now
 
 from brain_search.evidence import (
@@ -159,7 +160,7 @@ async def _exec_http_telegram(tool_name: str, params: dict[str, Any]) -> dict[st
     except httpx.HTTPError as e:
         return {"error": f"{type(e).__name__}: {e}"}
     if r.status_code >= 400:
-        return {"error": f"HTTP {r.status_code}", "body": redact_view(r.text)[:300]}
+        return {"error": f"HTTP {r.status_code}", "body": mask_then_cut(r.text, 300)}
     return r.json()
 
 
@@ -184,6 +185,10 @@ def date_window(date_from: str | None,
     return start, end
 
 
+def _preview(content: str | None, limit: int, terms: list[str]) -> str:
+    return mask_then_cut(content, lambda text: evidence_excerpt(text, limit, terms))
+
+
 async def _exec_search_events(args: SearchEventsArgs) -> dict[str, Any]:
     _found, ranked = await search_ranked(
         args.q, limit=args.limit, source=args.source,
@@ -203,8 +208,8 @@ async def _exec_search_events(args: SearchEventsArgs) -> dict[str, Any]:
              "author_label": c.author_label,
             "direction": c.direction,
              "chat_title": c.chat_title,
-             "preview": evidence_excerpt(  # маска до вырезки: половина секрета не узнаётся
-                 redact_view(c.content_text or ""), PRIMARY_CHARS if i < 3 else SECONDARY_CHARS, terms)}
+             "preview": _preview(c.content_text, PRIMARY_CHARS if i < 3 else SECONDARY_CHARS,
+                                 terms)}
             for i, (_score, c) in enumerate(ranked)
         ],
     }
@@ -243,4 +248,4 @@ async def execute_tool(tool: ToolDescriptor, params: Any) -> dict[str, Any]:
                                     include_context=False)[:5]}
     except Exception as e:  # граница: падение инструмента не должно ронять /search
         log.exception("agent tool %s failed", tool.name)
-        return {"error": redact_view(f"{type(e).__name__}: {e}")[:300]}
+        return {"error": mask_then_cut(f"{type(e).__name__}: {e}", 300)}

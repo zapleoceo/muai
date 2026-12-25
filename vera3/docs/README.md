@@ -144,6 +144,7 @@
 | [office-registry-adapter.md](./office-registry-adapter.md) | Реестр исполнителей для тени |
 | [office-registry-sol-b.md](./office-registry-sol-b.md) | Executor readiness: first slice |
 | [office-routing-sol-a.md](./office-routing-sol-a.md) | Routing and triage: first slice |
+| [room-transitions.md](./room-transitions.md) | Карточка Офиса: кто и куда меняет статус, что стирает возврат в очередь (`vera_shared/room/transitions.py`) |
 | [office-lease-identity.md](./office-lease-identity.md) | Аренда по экземплярам: principal × instance × epoch |
 | [office-self-pickup.md](./office-self-pickup.md) | Исполнители берут карточки сами |
 | [office-reliable-pickup.md](./office-reliable-pickup.md) | Возврат в очередь и приём задачи |

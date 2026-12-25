@@ -25,6 +25,7 @@ from vera_shared.links.filters import to_dict
 from vera_shared.links.model import ROLES
 from vera_shared.links.read import entity_events, filtered_events
 from vera_shared.memory.find import find as memory_find
+from vera_shared.redact_cut import mask_then_cut
 from vera_shared.redact_view import redact_tree, redact_view
 from vera_shared.search_client import SearchUnavailable, search_brain
 from vera_shared.timeutil import utc_naive_now
@@ -124,8 +125,8 @@ async def get_event(
         "account": row.account, "category": row.category,
         "occurred_at": row.occurred_at.isoformat(),
         "received_at": row.received_at.isoformat() if row.received_at else None,
-        "content_text": redact_view(text[:max_chars]), "content_truncated": len(text) > max_chars,
-        "transcript_text": redact_view(transcript[:max_chars]),
+        "content_text": mask_then_cut(text, max_chars), "content_truncated": len(text) > max_chars,
+        "transcript_text": mask_then_cut(transcript, max_chars),
         "transcript_truncated": len(transcript) > max_chars,
         "metadata": redact_tree(row.metadata_), "content_extra": redact_tree(row.content_extra),
         "hidden": row.triage_status == HIDDEN_STATUS,

@@ -22,7 +22,9 @@ from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.db.models_voice import VoiceCommandRow as Voice
 from vera_shared.events.visibility import HIDDEN_STATUS
 from vera_shared.office.intake_common import office_room
+from vera_shared.redact_cut import mask_then_cut
 from vera_shared.redact_view import redact_view
+from vera_shared.room.task_status import FINAL_STATUSES, LIVE_STATUSES
 from vera_shared.telegram_accounts import telegram_account
 from vera_shared.telegram_peer import marked_chat_id, stored_chat_ids
 
@@ -42,8 +44,19 @@ RECEIPT = "inbox_receipt"
 # Шире policy.STEP: база только отсеивает заведомо чужое, решает policy.work по самому значению.
 # re.I в Python считает ſ, İ и ı теми же буквами s и i, Postgres — нет.
 _MAYBE_STEP = "(?i)" + "it[ ._-]?step|sintegrum|sinhrm|sintos|sinos|sin-|step-".replace("s", "[sſ]").replace("i", "[iİı]")
-_OPEN = ("open", "in_progress", "blocked")
 _REFS: ContextVar[dict | None] = ContextVar("inbox_open_refs", default=None)
+
+
+#: Сколько знаков текста берут списки событий и соседи.
+LIST_CHARS, NEIGHBOUR_CHARS = 4000, 600
+
+
+def _clip(rows: list[Row], limit: int) -> list[Row]:
+    """Длинный текст режется после маски (эти строки уходят и модели); короткий не трогается."""
+    for row in rows:
+        if len(row["content"] or "") > limit:
+            row["content"] = mask_then_cut(row["content"], limit)
+    return rows
 
 
 async def pending_ci(ident: int, body: Row) -> None:
@@ -77,10 +90,10 @@ async def events(*, since: datetime | None = None, before: tuple[datetime, int] 
         cols.extend([E.content_text.label("content"), E.transcript_text, E.source_event_id,
                      E.content_extra.label("extra")])
     elif not text:
-        snippet = func.substr(E.content_text, 1, 4000)
-        cols.append(case((snippet.regexp_match(_MAYBE_STEP), snippet)).label("content"))
+        # По всему тексту: маска укорачивает секрет, и метка из хвоста может попасть в выдержку.
+        cols.append(case((E.content_text.regexp_match(_MAYBE_STEP), E.content_text)).label("content"))
     else:
-        cols.append(func.substr(E.content_text, 1, 4000).label("content"))
+        cols.append(E.content_text.label("content"))
     stmt = select(*cols).select_from(E).outerjoin(receipt.target, receipt.on).where(E.triage_status != HIDDEN_STATUS, E.source.in_(sources))
     if missing_job_since is not None:
         # The writer still owns KV even when the dashboard reads the mirror.
@@ -143,7 +156,8 @@ async def events(*, since: datetime | None = None, before: tuple[datetime, int] 
     async with get_session() as s:
         ordering = (E.occurred_at.asc(), E.id.asc()) if oldest else (E.occurred_at.desc(), E.id.desc())
         result = await s.execute(stmt.order_by(*ordering).limit(limit))
-        return [dict(r) for r in result.mappings()]
+        rows = [dict(r) for r in result.mappings()]
+    return rows if detail and ident is not None else await asyncio.to_thread(_clip, rows, LIST_CHARS)
 
 
 async def first_origin(ids: list[int]) -> tuple[str, datetime] | None:
@@ -215,7 +229,7 @@ async def finished(ids: list[int]) -> set[int]:
         return set()
     async with get_session() as s:
         over = set(await s.scalars(select(Task.task_id).where(
-            Task.room == office_room(), Task.task_id.in_(keys.values()), Task.status.in_(("done", "cancelled")))))
+            Task.room == office_room(), Task.task_id.in_(keys.values()), Task.status.in_(FINAL_STATUSES))))
     return {ident for ident, key in keys.items() if key in over}
 
 
@@ -255,14 +269,15 @@ async def neighbours(rows: list[Row], days: int = 7) -> list[Row]:
     start = min(r["at"] for r in rows) - timedelta(days=days)
     receipt = receipt_join()
     stmt = (select(E.id, E.source, E.account, E.occurred_at.label("at"), E.project, E.metadata_.label("meta"),
-                   E.triage_metadata.label("triage"), func.substr(E.content_text, 1, 600).label("content"),
+                   E.triage_metadata.label("triage"), E.content_text.label("content"),
                    receipt.body.label("receipt"))
             .select_from(E).outerjoin(receipt.target, receipt.on)
             .where(E.triage_status != HIDDEN_STATUS, E.occurred_at >= start,
                    E.id.not_in([r["id"] for r in rows]), or_(*terms))
             .order_by(E.occurred_at.desc()).limit(1000))
     async with get_session() as s:
-        return [dict(r) for r in (await s.execute(stmt)).mappings()]
+        rows = [dict(r) for r in (await s.execute(stmt)).mappings()]
+    return await asyncio.to_thread(_clip, rows, NEIGHBOUR_CHARS)
 
 
 @contextmanager
@@ -279,7 +294,7 @@ async def _scan_refs() -> dict[str, set[str]]:
     """Номер события (строкой) → личные открытые карточки, которые на него ссылаются."""
     index: dict[str, set[str]] = {}
     async with get_session() as s:
-        rows = await s.scalars(select(Task).where(Task.room == office_room(), Task.status.in_(_OPEN)))
+        rows = await s.scalars(select(Task).where(Task.room == office_room(), Task.status.in_(LIVE_STATUSES)))
         rules = load_rules()
         for task in rows:
             if not task.refs or area_of(task, rules) != "personal":
@@ -310,7 +325,7 @@ async def obligation_refs(ids: list[int]) -> dict[int, set[str]]:
 async def outstanding(keys: set[str] | None = None) -> dict[str, str]:
     async with get_session() as s:
         query = select(Task).where(
-            Task.room == office_room(), Task.status.in_(("open", "in_progress", "blocked"))
+            Task.room == office_room(), Task.status.in_(LIVE_STATUSES)
         ).order_by(Task.updated_at.desc())
         items = await s.scalars(query.where(Task.task_id.in_(keys)) if keys is not None else query.limit(100))
         rules = load_rules()
@@ -324,7 +339,7 @@ async def card_facts(keys: set[str]) -> dict[str, Row]:
         return {}
     async with get_session() as s:
         items = await s.scalars(select(Task).where(
-            Task.room == office_room(), Task.status.in_(("open", "in_progress", "blocked")), Task.task_id.in_(keys)))
+            Task.room == office_room(), Task.status.in_(LIVE_STATUSES), Task.task_id.in_(keys)))
         rules = load_rules()
         return {r.task_id: {"title": redact_view(r.title or "")[:115],
                             "last": redact_view(r.last_progress_text or "")[:150]}

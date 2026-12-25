@@ -29,6 +29,7 @@ from vera_shared.room.messages import add_message
 from vera_shared.room.personal import private_project
 from vera_shared.room.task_events import record_event
 from vera_shared.room.task_open import open_in_session
+from vera_shared.room.task_status import LIVE_STATUSES
 from vera_shared.timeutil import utc_naive_now
 
 from dashboard.console.inbox import delivery, repo, selection
@@ -116,7 +117,7 @@ async def _version() -> dict:
 async def related(db, row: dict) -> list[dict]:
     """Open cards of the project with the same title."""
     tasks = await db.execute(select(Task.task_id, Task.title).where(
-        Task.room == office_room(), Task.project == row["project"], Task.status.in_(("open", "in_progress", "blocked")),
+        Task.room == office_room(), Task.project == row["project"], Task.status.in_(LIVE_STATUSES),
         Task.title == row["title"]).order_by(Task.task_id).limit(5))
     return [{"id": key, "title": redact_view(title)} for key, title in tasks]
 

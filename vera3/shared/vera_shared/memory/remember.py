@@ -35,6 +35,7 @@ from vera_shared.db.engine import get_session
 from vera_shared.db.vectors import embedding_upsert
 from vera_shared.events import edit as event_edit
 from vera_shared.events.visibility import HIDDEN_STATUS
+from vera_shared.ingest.writer import clean_text
 from vera_shared.memory.agent_memory import AGENT_MEMORY_SOURCE
 from vera_shared.memory.neighbour import Neighbour, find_neighbour, is_same
 from vera_shared.memory.store import (
@@ -93,7 +94,10 @@ async def remember_fact(text: str, kind: Kind = "fact",
     обновление похожей или возврат из скрытия), но не при точном дубле: запись
     журнала MCP либо появляется вместе с фактом, либо не появляется вовсе.
     `trusted=False` — факт из недоверенного контекста, ложится скрытым."""
-    text = text.strip()
+    # Сверка повтора идёт по тексту, поэтому чистим его ровно так, как его
+    # сохранит общий писатель: иначе факт с NUL или длиннее потолка не
+    # совпал бы сам с собой и ложился бы вторым под запасным ключом.
+    text = clean_text(text).strip()
     meta = _metadata(kind, context, tags)
     async with get_session() as s:
         await lock_facts(s)

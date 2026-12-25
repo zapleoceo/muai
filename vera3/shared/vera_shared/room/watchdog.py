@@ -38,6 +38,7 @@ from vera_shared.room.source_kind import SERVICE
 from vera_shared.room.task_attention import attention_map
 from vera_shared.room.task_events import record_event
 from vera_shared.room.task_lease import _unconfirmed_voice, clear_holder_wait
+from vera_shared.room.transitions import HANDOFF, LEASE, By, return_to_queue
 from vera_shared.room.watchdog_rules import Action, decide
 from vera_shared.timeutil import utc_naive_now
 from vera_shared.voice_help.attest_state import attestation_for
@@ -84,10 +85,7 @@ async def _apply(s: AsyncSession, row: RoomTaskRow, a: Action, now: datetime) ->
                        fencing_token=row.fencing_token, text=a.text, data=a.data,
                        source_kind=SERVICE)
     if a.reopen:
-        row.status = "open"
-        row.lease_holder, row.lease_until = None, None
-        row.pending_handoff_to = None
-        row.updated_at = now
+        return_to_queue(row, by=By.WATCHDOG, reset=(*LEASE, *HANDOFF), now=now)
     if (a.notify or a.broadcast) and not await attestation_for(s, row.room, row.task_id):
         text = a.text
         if a.reopen:
