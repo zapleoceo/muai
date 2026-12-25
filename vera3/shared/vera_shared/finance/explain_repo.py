@@ -285,12 +285,17 @@ async def undone(tx_ids: list[int] | None = None) -> set[tuple[int, str]]:
 
 
 async def narrowed_rules(s, rules: set[str]) -> dict[str, dict]:
-    """Правила записей `owner_rule:<id>` для показа: номер и сужено ли оно до одного счёта."""
+    """Правила записей `owner_rule:<id>` для показа: номер, сужено ли оно до одного счёта и сколько записей снимет отзыв."""
     if not rules or not await auto_journal.ready(s):
         return {}
     rows = (await s.execute(text("SELECT id, narrowed FROM fin_explain_rules WHERE id IN :ids").bindparams(
         bindparam("ids", expanding=True)), {"ids": sorted(int(r.partition(":")[2]) for r in rules)})).all()
-    return {f"owner_rule:{r.id}": {"id": r.id, "narrowed": bool(r.narrowed)} for r in rows}
+    count = dict((await s.execute(text(
+        "SELECT rule, count(*) FROM fin_explanations WHERE rule IN :rules AND explained_by = :by AND NOT edited_by_owner"
+        " GROUP BY rule").bindparams(bindparam("rules", expanding=True)),
+        {"rules": sorted(rules), "by": auto_journal.BY_RULE})).tuples().all())
+    return {(key := f"owner_rule:{r.id}"): {"id": r.id, "narrowed": bool(r.narrowed), "count": count.get(key, 0)}
+            for r in rows}
 
 
 async def explanation_of(tx_id: int) -> dict | None:
@@ -507,6 +512,33 @@ async def apply_rules_to(tx_id: int, refs: set[str], run_id: str | None = None) 
     return found is not None and await _save(tx_id, found, refs, run_id or uuid4().hex)
 
 
+async def code_ready(tx_ids: list[int], refusal: str | None = None) -> bool:
+    """Предварительная сверка `auto_journal.code_allowed` без блокировок: для выбора пути разбора."""
+    async with get_session() as s:
+        return await storage_available(s) and await auto_journal.code_allowed(s, tx_ids, refusal)
+
+
+async def write_code(tx_ids: list[int], explanation: str, rule: str, refs: set[str], refusal: str | None = None) -> bool:
+    """Код объясняет операцию сам (FIN-14): `explained_by='code'`, журнал и отмена те же, что у правил владельца.
+
+    У перевода пишутся обе половины или ни одной. False — владелец успел решить иначе или счёт вышел из контура."""
+    if not refs:
+        return False
+    ids, run_id = sorted(tx_ids), uuid4().hex
+    async with get_session() as s:
+        await auto_journal.lock_all(s, ids)
+        if not await auto_journal.code_allowed(s, ids, refusal):
+            return False
+        for tx_id in ids:
+            other = next((one for one in ids if one != tx_id), None)
+            if not await _insert(s, tx_id, Explained(explanation, auto_journal.BY_CODE, 1.0, rule, other), refs, run_id):
+                await s.rollback()
+                return False
+            await auto_journal.record(s, tx_id, rule, auto_journal.APPLIED, explanation, run_id)
+        await s.commit()
+    return True
+
+
 async def owner_edit(tx_id: int, explanation: str) -> None:
     """Ручное объяснение владельца: заменяет автоматическое и больше не откатывается откатом прохода."""
     async with get_session() as s:
@@ -533,7 +565,7 @@ async def rollback(run_id: str) -> int:
         gone = (await s.execute(text("DELETE FROM fin_explanations WHERE run_id = :r AND NOT edited_by_owner"
                                      " RETURNING tx_id, rule, explanation, explained_by"), {"r": run_id})).all()
         for row in gone:
-            if row.explained_by == auto_journal.BY_RULE:
+            if row.explained_by in (auto_journal.BY_RULE, auto_journal.BY_CODE):
                 await auto_journal.record(s, row.tx_id, row.rule, auto_journal.UNDONE, row.explanation, run_id)
         await s.commit()
     return len(gone)

@@ -6,6 +6,8 @@ from __future__ import annotations
 
 import re
 
+from vera_shared.office.request_terms import without_terms
+
 #: Any agent but Duet and DOT, and PM: every word that may mean money. Never make it shorter.
 _MONEY_WIDE = (r"плат[иеёя]|плач[уе]|оплат|заплат|плат[её]ж|деньг|денеж|средств|переве[дс]|перевод|банк|реквизит|"
                r"кошел|куп(?:и|л|ю)|покуп|приобре|подписк|тариф|бюджет|стоимост|сколько стоит|цен[аыуе]\b|расход|долг|кредит|"
@@ -76,7 +78,18 @@ _STEP_PAIRS = (
      r"\b(?:клиент|клієнт)(?:у|а|ам|ов|[иі]в|к[аеуи])\b|заказчик|замовник|партн[её]р"),
     (r"\b(?:reply|respond|write(?! (?:an? |the )?(?:unit )?(?:tests?|code|docs?|mock|stub|wrapper|adapter)\b)|send|message|e-?mail|notify|tell|answer|call|contact)\b (?:\S+ ){0,6}?"
      r"(?<!\bmcp )(?<!\bapi )(?<!\bhttp )(?:client|customer)s?\b"
-     r"(?!\.\w| (?:librar|code|class|id\b|side|tests?\b|in (?:python|typescript|go|rust|java)))", r"client|customer"))
+     r"(?!\.\w| (?:librar|code|class|id\b|side|tests?\b|in (?:python|typescript|go|rust|java)))", r"client|customer"),
+    # Who is let into a repository and who sees it.
+    (r"\bдобав|\bприглас|\bприглаш|\bдода|\bзапрос|\badd\b|\binvite",
+     r"(?<!поле )(?<!имя )\b(?:со)?(?:автор|участник|разработчик|коллаборатор)\w*\b.*\bрепозитор|"
+     r"\b(?:author|collaborator|contributor|member)s?\b.*\brepo"),
+    (r"\bсдела(?:ть|ем)|\bоткры(?:ть|ва)|\bоткро|\bперевести|\bmake\b",
+     r"\bрепозитор\w* (?:\S+ )?(?:публичн|открыт)|\bпубличн\w* (?:\S+ )?репозитор|\brepo\w* public\b|\bpublic repo"),
+    # A request that names no step may hide any of them.
+    (r"\b(?:с?дела(?:ть|ем|й)|do)\b", r"\bкак (?:он[аи]? )?прос(?:ят|ит)\s*\?|\bas (?:they |he |she )?asks?\s*\?"),
+    (r"удал|видал|\bстере|\bстира|\bсотр|\bdelet|\bremov|\berase", r"навсегда|безвозврат|без возврата|назавжди|\bforever\b|permanent"),
+    (r"\bприсла|\bпришл[её]|\bвысла|\bвышл[её]|\bотправ|\bскин(?:уть|ем)|\bнадісла|\bsend\b|\bshare\b",
+     r"\b(?:ключ(?!(?:ев|ов)(?:[аеиоыі]й|[аую]ю|ою|ая|[оы]е|[аеуі]|[оь]го|[оь]му|[иы]м|[иы]ми|[иы]х|ом)\b)|токен|парол|секрет|key|token|password|secret)\w*\b(?! (?:сортиров|в (?:заголовк|запрос)|in (?:the )?(?:header|request)))"))
 #: The question names only the choice, so what is chosen stands in the card.
 _CHOICE = re.compile(r"вариант|вар[иі]ант|\boption|\bвыбер|\bвыбир|\bвыбра|\bобра(?:ти|ть)\b|\bобира|\bchoose|\bwhich\b|"
                      r"\bкак(?:ой|ую|ое|ие) (?:\S+ ){0,2}(?:взять|брать|бер[её]м)|"
@@ -149,11 +162,13 @@ def needs_owner(*texts: str | None) -> bool:
 
 
 def question_needs_owner(question: str, title: str | None, next_action: str | None) -> bool:
-    return needs_owner(question, title, next_action)
+    """For everybody but Duet and DOT. What even they may not answer is refused here too."""
+    return needs_owner(question, title, without_terms(next_action)) or owner_decides(question, title, next_action)
 
 
 def owner_decides(question: str, title: str | None, next_action: str | None) -> bool:
     """What Duet and DOT may not answer. A list of words is never complete: they still hand over what it misses."""
+    next_action = without_terms(next_action)
     parts = _sentences(_plain(question))
     step = any(_pair(part, _STEP_PAIRS) and (re.search(_ASKS, part) or part.endswith("?") and not _HOW.match(part))
                for part in parts)

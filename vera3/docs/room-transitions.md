@@ -26,7 +26,7 @@
 | `receipt` | dot по квитанции подтверждённого ответа | `open` `in_progress` `blocked` | `done` |
 | `cancel` | держатель, создатель свободной карточки, владелец, разбор входящих | `open` `in_progress` `blocked` | `cancelled` |
 | `voice_denied` | владелец ответил, что голос не его | `open` `in_progress` `blocked` | `cancelled` |
-| `answer_requeue` | ответ на вопрос карточки без живой аренды | `open` `in_progress` `blocked` | `open` |
+| `answer_requeue` | ответ на вопрос карточки без живой аренды; голосовая просьба, которую за сутки после ответа владельца никто не взял | `open` `in_progress` `blocked` | `open` |
 | `watchdog` | сторож: аренда истекла, прогресса нет | `open` `in_progress` `blocked` | `open` |
 | `janitor` | сторож карточек: держатель пропал | `open` `in_progress` `blocked` | `open` |
 | `pm_recovery` | PM: помеха доказанно исчезла | `open` `in_progress` `blocked` | `open` |

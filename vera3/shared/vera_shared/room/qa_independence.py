@@ -8,7 +8,8 @@ from sqlalchemy import select
 
 from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room import RoomTaskRow as Task
-from vera_shared.office.full_brief import whole_step
+from vera_shared.office.full_brief import whole_step, without_names
+from vera_shared.office.request_terms import without_terms
 from vera_shared.office.send_topics import owner_topic
 from vera_shared.room.lease_instances import resolve_instance
 from vera_shared.room.qa_authors import Worker, workers_of
@@ -45,7 +46,7 @@ async def guarded(db, row: Task) -> bool:
         Event.kind.in_(("created", "metadata_updated", "progress"))))
     for kind, text, data in events:
         texts.append(text if kind == "created" else ((data or {}).get("before") or {}).get("next_action"))
-    return any(owner_topic(text) for text in texts if isinstance(text, str))
+    return any(owner_topic(without_names(without_terms(text))) for text in texts if isinstance(text, str))
 
 
 async def may_review(db, row: Task, who: Worker, authors: list[Worker], *, no_code: bool = False) -> str | None:

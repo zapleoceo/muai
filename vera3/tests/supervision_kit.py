@@ -8,7 +8,7 @@ from typing import Any
 from dashboard import pm_supervision as pm
 from dashboard import pm_waiting
 from dashboard import watchdog_blocked as wd
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import and_, delete, func, or_, select, update
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_console import ConsoleStudioItemRow
 from vera_shared.db.models_room import (
@@ -155,9 +155,12 @@ def read_whole_history(monkeypatch: Any) -> None:
             row.room == room, row.task_id.in_(keys), row.kind.in_(kinds)).order_by(row.id.desc())
 
     def episodes(room: str, keys: list[str]) -> Any:
-        return select(row.task_id, row.kind, row.id, row.at, row.data).where(
-            row.room == room, row.task_id.in_(keys),
-            row.kind.in_((*wd._RESET, "blocked", "released", "watchdog_action"))).order_by(row.id)
+        return select(row.task_id, row.kind, row.id, row.at).where(
+            row.room == room, row.task_id.in_(keys), or_(
+                row.kind.in_(("claimed", "unblocked", "resumed", "blocked")),
+                and_(row.kind == "released", row.data["status"].as_string() == "blocked"),
+                and_(row.kind == "watchdog_action", row.data["action"].as_string().in_(
+                    ("blocked_dispatch", "pm_followup"))))).order_by(row.id)
 
     monkeypatch.setattr(pm, "_history", signals)
     monkeypatch.setattr(pm, "_too_early", lambda *_: False)

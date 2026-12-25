@@ -23,6 +23,7 @@ from vera_shared.db.models_room import (
 )
 from vera_shared.inbox.clarification import learn_from_card
 from vera_shared.office.pm_engine import PM, stand_in
+from vera_shared.office.question_matter import MATTERS, named
 from vera_shared.office.question_route import jira_only
 from vera_shared.pult_bridge import VIA_MCP
 from vera_shared.room.answer_requeue import requeue_after_answer
@@ -95,8 +96,12 @@ async def _answers_of(s: AsyncSession, q: RoomTaskQuestionRow) -> list[RoomTaskA
 
 
 async def ask(*, room: str, task_id: str, agent: str, fencing_token: int, question: str,
-              refs: list[dict[str, Any]] | None = None, instance: str | None = None) -> dict[str, Any]:
+              refs: list[dict[str, Any]] | None = None, instance: str | None = None,
+              matter: str | None = None) -> dict[str, Any]:
+    """matter: the kind of a step that needs the owner (`question_matter`)."""
     question = question.strip()
+    if matter is not None and matter not in MATTERS:
+        raise ValueError(f"matter must be one of {', '.join(MATTERS)}")
     if not question or len(question) > MAX_QUESTION_CHARS:
         raise ValueError(f"question must be 1..{MAX_QUESTION_CHARS} characters")
     clean_refs = validate_refs(refs) if refs is not None else None
@@ -115,6 +120,9 @@ async def ask(*, room: str, task_id: str, agent: str, fencing_token: int, questi
             RoomTaskQuestionRow.status.in_(("open", "answered")),
         ).order_by(RoomTaskQuestionRow.qid))
         if existing:
+            if matter and not await named(s, existing):
+                await record_event(s, room=room, task_id=task_id, kind="metadata_updated", agent=agent,
+                                   data={"qid": existing.qid, "matter": matter})
             return question_dict(existing, await _answers_of(s, existing))
         q = RoomTaskQuestionRow(room=room, task_id=task_id, asked_by=agent,
                                 question=question, status="open")
@@ -126,9 +134,9 @@ async def ask(*, room: str, task_id: str, agent: str, fencing_token: int, questi
         await record_event(s, room=room, task_id=task_id, kind="question", agent=agent,
                            session=row.holder_session, account=row.holder_account,
                            fencing_token=fencing_token, text=shown,
-                           data={"qid": q.qid, "refs": clean_refs,
-                                 **({"instance_id": row.holder_instance, "epoch": row.holder_epoch}
-                                    if row.holder_instance else {})})
+                            data={"qid": q.qid, "refs": clean_refs, **({"matter": matter} if matter else {}),
+                                  **({"instance_id": row.holder_instance, "epoch": row.holder_epoch}
+                                     if row.holder_instance else {})})
         await add_message(s, room=room, message_id=question_message_id(q.qid),
                           from_agent=agent, task_id=task_id, status="question",
                           body=f"[вопрос #{q.qid} по {task_id}] {shown}")

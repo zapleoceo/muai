@@ -318,7 +318,7 @@ export function inboxView(root, ctx) {
     else if (notice.firstChild) notice.replaceChildren();
     data = {...state.meta, items: state.order.map(id => state.items.get(id))};
     patchChildren(alarms, (data.alarms || []).map(alarm => h("p", {"data-key":alarm.event_id},
-      "Тревога безопасности не дошла в Telegram: " + alarm.title + ". ", h("a", {href:"#event:" + alarm.event_id}, "Открыть"))));
+      (alarm.may_have_come ? "Тревога безопасности, возможно, не дошла в Telegram: " : "Тревога безопасности не дошла в Telegram: ") + alarm.title + ". ", h("a", {href:"#event:" + alarm.event_id}, "Открыть"))));
     questionInfo.textContent = showQuestions(questions, data.clarifications);
     const count = data.clarifications?.length || 0;
     if (!count) pending.open = false;

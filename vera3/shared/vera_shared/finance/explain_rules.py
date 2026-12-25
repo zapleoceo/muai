@@ -111,6 +111,27 @@ def own_transfer_pairs(operations: Iterable[Tx]) -> dict[int, int]:
             and not any(names_other_purpose(known[side]) for side in (one, other))}
 
 
+# Так банк называет обе стороны перевода себе: «Переказ на картку» и «З білої картки». Вид карты или валюта счёта
+# обязательны: «З картки <имя>» — чужой перевод. Совпадение целиком, поэтому имя рядом признак снимает.
+_ACCOUNT = r"(?:картк|карт|рахун|сч[её]т)\w*"
+_SORT = (r"(?:біл[оу]|чорн[оу]|платинов|залізн|золот|доларов|гривнев|євро|злотов|валютн|бел[оу]|ч[её]рн[оу]|железн"
+         r"|долларов)\w*")
+_SENT = re.compile(rf"(?:переказ|перевод)\s+на\s+(?:{_SORT}\s+)?{_ACCOUNT}", re.IGNORECASE)
+_CAME = re.compile(rf"(?:з|із|зі|с|со)\s+{_SORT}\s+{_ACCOUNT}", re.IGNORECASE)
+
+
+TO_SELF = "Перевод между своими"  # готовый ответ владельца в ленте
+# Готовые ответы ленты «в одно нажатие»; «Другое» — свой текст
+PRESETS = ("Еда и кафе", "Транспорт", "Подписки и сервисы", "Дом и быт", TO_SELF, "Доход", "Налоги и сборы")
+
+
+def named_own(one: Tx, other: Tx) -> bool:
+    """Банк сам назвал пару переводом между счетами владельца: в обеих половинах, без магазина и другого человека."""
+    out, into = sorted((one, other), key=lambda tx: tx.amount)
+    return all(tx.op_type != "card" and not (tx.counterparty_raw or "").strip()
+               and said.fullmatch((tx.description or "").strip()) for tx, said in ((out, _SENT), (into, _CAME)))
+
+
 def own_transfer(tx: Tx, others: Iterable[Tx], confirmed: Iterable[frozenset[int]] = ()) -> Explained | None:
     """Перевод между своими счетами — только для подтверждённой пары (общий идентификатор или иной признак,
     который устанавливает вызывающий). Совпавшая по сумме и времени пара без подтверждения — лишь кандидат."""

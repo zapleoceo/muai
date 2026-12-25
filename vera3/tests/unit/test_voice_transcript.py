@@ -98,7 +98,7 @@ class TestStored:
         sess = _Sess()
         with patch.object(fold_mod, "chat_async",
                           AsyncMock(return_value=(json.dumps(_SUMMARY), {}))), \
-             patch("gateway.voice.get_session", lambda: sess), \
+             patch("vera_shared.ingest.writer.get_session", lambda: sess), \
              patch("gateway.voice.check_internal_secret", lambda s: None):
             await v.ingest_voice_session(_session(), x_internal_secret="ok")
 
@@ -114,7 +114,7 @@ class TestStored:
         sess = _Sess()
         with patch.object(fold_mod, "chat_async",
                           AsyncMock(return_value=(json.dumps(_SUMMARY), {}))), \
-             patch("gateway.voice.get_session", lambda: sess), \
+             patch("vera_shared.ingest.writer.get_session", lambda: sess), \
              patch("gateway.voice.check_internal_secret", lambda s: None):
             await v.ingest_voice_session(_session(), x_internal_secret="ok")
 
@@ -131,7 +131,7 @@ class TestStored:
         sess = _Sess()
         with patch.object(fold_mod, "chat_async",
                           AsyncMock(return_value=(json.dumps(_SUMMARY), {}))), \
-             patch("gateway.voice.get_session", lambda: sess), \
+             patch("vera_shared.ingest.writer.get_session", lambda: sess), \
              patch("gateway.voice.check_internal_secret", lambda s: None):
             await v.ingest_voice_session(_session(), x_internal_secret="ok")
 
@@ -180,7 +180,7 @@ class TestSearchableTranscript:
         sess = _Sess(event_id=5)
         with patch.object(fold_mod, "chat_async",
                           AsyncMock(side_effect=LLMCallFailed("down"))), \
-             patch("gateway.voice.get_session", lambda: sess), \
+             patch("vera_shared.ingest.writer.get_session", lambda: sess), \
              patch("gateway.voice.check_internal_secret", lambda s: None):
             await v.ingest_voice_session(_session(), x_internal_secret="ok")
 
