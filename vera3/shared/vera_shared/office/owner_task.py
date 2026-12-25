@@ -25,6 +25,7 @@ from vera_shared.voice_help.policy import (
     SOURCE_CONFIRMED,
     help_task_id,
     source_trusted,
+    source_uncertain,
 )
 
 CONSOLE = "office_dashboard"
@@ -75,9 +76,10 @@ async def _voice(db: AsyncSession, row: RoomTaskRow) -> str | None:
     command = await db.get(VoiceCommandRow, row.task_id.removeprefix(prefix))
     if command is None:
         return None
-    # Отправка наружу строже карточки: сомнение в полноте текста тоже требует ответа владельца.
+    # Отправка наружу строже карточки: сомнение в тексте и уверенность ниже общего порога
+    # тоже требуют ответа владельца.
     sure = (source_trusted(command.confidence, command.source)
-            and not (command.source or {}).get("doubts"))
+            and not source_uncertain(command.confidence, (command.source or {}).get("doubts") or []))
     if not sure and not await _voice_confirmed(db, row):
         return None
     return command.instruction

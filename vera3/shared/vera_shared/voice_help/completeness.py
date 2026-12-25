@@ -32,7 +32,13 @@ from vera_shared.llm.prompt_json import prompt_json
 from vera_shared.llm.templates_core import TEMPLATES
 from vera_shared.timeutil import utc_naive_now
 from vera_shared.voice_commands import EVENT_PREFIX
-from vera_shared.voice_help.policy import DEFAULT_QUESTION, source_trusted, text_incomplete
+from vera_shared.voice_help.policy import (
+    DEFAULT_QUESTION,
+    IRREVERSIBLE_KEY,
+    source_trusted,
+    text_incomplete,
+)
+from vera_shared.voice_help.reversible import irreversible_request
 
 log = logging.getLogger(__name__)
 
@@ -177,7 +183,8 @@ async def resolve(row: VoiceCommandRow, now: datetime) -> Verdict | None:
         fresh = await s.get(VoiceCommandRow, row.command_id, with_for_update=True)
         if fresh is None or not undecided(fresh):
             return None
-        fresh.source = {**(fresh.source or {}),
+        # Вместе с соседними обрывками просьба могла стать необратимой: порог уже другой.
+        fresh.source = {**(fresh.source or {}), IRREVERSIBLE_KEY: irreversible_request(text),
                         KEY: {"kind": verdict.kind, "question": verdict.question,
                               "joined": [cid for cid, _ in before]}}
         fresh.updated_at, fresh.attempts, fresh.next_attempt_at = done, 0, None
