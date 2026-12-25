@@ -16,6 +16,7 @@ from vera_shared.db.models_graph import EntityRow, MergeSuggestionRow
 from vera_shared.graph import repo
 from vera_shared.graph.avatars import upsert_avatar
 from vera_shared.graph.suggestions import propose_merge
+from wiki_kit import add_facts
 
 pytestmark = pytest.mark.asyncio
 
@@ -187,3 +188,15 @@ async def test_suggestion_decision_is_made_once_and_never_overwritten(sqlite_db)
             first = (await s.execute(select(MergeSuggestionRow.status).where(
                 MergeSuggestionRow.id == ids[0]))).scalar_one()
         assert status == "pending" and first == "rejected"
+
+
+async def test_the_console_names_the_reason_when_facts_prevent_a_merge(sqlite_db):
+    a, b, _ = await _pair()
+    await add_facts((a, "e1", "[]"), (b, "e1", "[]"))
+    async with client(console_app()) as owner:
+        answers = [await owner.get(f"{PREFIX}/duplicates/pair", params={"a": a, "b": b}),
+                   await owner.post(f"{PREFIX}/duplicates/merge", json={"a": a, "b": b, "keep": a}),
+                   await owner.post(f"{PREFIX}/people/merge/preview", json={"a": a, "b": b}),
+                   await owner.post(f"{PREFIX}/people/merge/apply", json={"keep_id": a, "drop_id": b})]
+    for answer in answers:
+        assert answer.status_code == 409 and "один и тот же факт" in answer.json()["detail"]

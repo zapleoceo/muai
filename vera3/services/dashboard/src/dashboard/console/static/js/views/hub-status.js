@@ -2,30 +2,17 @@
 import {parseUtc} from "../format.js";
 import {span} from "../kit.js";
 
-const SERVER = {
-  ok: ["Доступен", "ok"], healthy: ["Доступен", "ok"], down: ["Не отвечает", "warn"],
-  needs_secret: ["Нужен ключ", "warn"], needs_login: ["Нужно войти", "warn"], needs_config: ["Не настроен", "warn"],
-  disabled: ["Отключён", ""], unknown: ["Нет проверки", ""],
-};
 const CALL = {
   ok: ["Успешно", "ok"], denied: ["Отказано", "warn"], timeout: ["Нет ответа вовремя", "warn"],
   busy: ["Сервер занят", "warn"], error: ["Сбой сервера", "warn"], tool_error: ["Ошибка инструмента", "warn"],
 };
 
-function badge(table, code) {
-  const [text, tone] = table[code] || ["Неизвестно", "warn"];
+export function callStatus(code) {
+  const [text, tone] = CALL[code] || ["Неизвестно", "warn"];
   const tag = span(text, "tag " + tone);
   if (code) tag.title = code;
   return tag;
 }
-
-export function serverStatus(server) {
-  if (!server.enabled) return badge(SERVER, "disabled");
-  if (!server.health_at || !server.health) return badge(SERVER, "unknown");
-  return badge(SERVER, server.health);
-}
-
-export const callStatus = code => badge(CALL, code);
 
 /** Журнал пишет только tools/list и tools/call; initialize и ping видны лишь по last_seen клиента. */
 export function lastCallNote(events, members, stamp) {

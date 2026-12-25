@@ -111,15 +111,15 @@ async def test_hub_wakes_waiters_and_counts_topics():
 async def test_queue_cursor_is_read_before_rows_so_a_racing_event_reaches_the_delta(sqlite_db, monkeypatch):
     from dashboard.console import queue_view
 
-    real = queue_view.load_tabs
+    real = queue_view.load_queue
 
-    async def racing(now):
-        rows = await real(now)
+    async def racing(now, **filters):
+        rows = await real(now, **filters)
         # событие между чтением курсора и строк: в снимок не попало, в дельту обязано
         await tasks.claim(room="main", task_id="T-race", agent="claude", lease_seconds=900, title="Гонка")
         return rows
 
-    monkeypatch.setattr(queue_view, "load_tabs", racing)
+    monkeypatch.setattr(queue_view, "load_queue", racing)
     view = await queue_view.queue_view("active")
     assert "T-race" not in [i.task_id for i in view.items]
     delta = await queue_changes.queue_changes(view.cursor)

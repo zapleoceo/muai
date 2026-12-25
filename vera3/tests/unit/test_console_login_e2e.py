@@ -14,6 +14,7 @@ import json
 import os
 import time
 from collections.abc import AsyncIterator
+from urllib.parse import urlencode
 
 import pytest
 import pytest_asyncio
@@ -104,7 +105,8 @@ async def log_in(chromium, base: str, fields: dict[str, str]):
 
 
 async def test_widget_login_through_public_path_opens_console(public, chromium):
-    context, page, problems, widget = await log_in(chromium, public, signed(auth.OWNER_ID))
+    fields = signed(auth.OWNER_ID)
+    context, page, problems, widget = await log_in(chromium, public, fields)
     await page.wait_for_selector("body")
     await page.wait_for_function("location.pathname === '/' && !location.search")
     assert widget and not [p for p in problems if "Content Security Policy" in p]
@@ -112,6 +114,9 @@ async def test_widget_login_through_public_path_opens_console(public, chromium):
     assert session.CONSOLE_COOKIE in names and "vera3_console_tg" not in names
     reply = await context.request.get(f"{public}/api/activity")
     assert reply.status != 401
+    # тот же адрес возврата ещё раз: открывается пульт по выданной сессии, а не ошибка
+    again = await context.request.get(f"{public}/auth/tg?{urlencode({**fields, 'state': 'a' * 64})}", max_redirects=0)
+    assert again.status == 303 and again.headers["location"] == "/" and "set-cookie" not in again.headers
     await context.close()
 
 

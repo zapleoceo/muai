@@ -61,12 +61,20 @@ def _parse_json_object(response_text: str) -> dict[str, Any]:
     return parsed
 
 
+def usable_importance(answer: dict[str, Any]) -> int | None:
+    """The importance as an integer from 0 to 100; "75" and 75.0 count, anything else is None.
+    A string or null in the column breaks the write of the whole claimed batch, and the batch is paid for again."""
+    value = answer.get("importance")
+    if (isinstance(value, str) and re.fullmatch(r"\s*[0-9]{1,3}\s*", value)) or (
+            isinstance(value, float) and value.is_integer()):
+        value = int(value)
+    return value if type(value) is int and 0 <= value <= 100 else None
+
+
 async def triage_one(event_row: EventRow) -> dict[str, Any] | None:
     """Триаж одного события. Возвращает metadata."""
-    prompt = build_single_prompt(event_row)
-
     response_text, meta = await chat_async(
-        messages=[{"role": "user", "content": prompt}],
+        messages=build_single_prompt(event_row),
         capability=await resolve_triage_capability() or "chat:fast",
         queue=TRIAGE_QUEUE,
         long_poll=True,
@@ -84,6 +92,9 @@ async def triage_one(event_row: EventRow) -> dict[str, Any] | None:
     # Если LLM вернул не dict (массив, строку) — ошибка
     if not isinstance(parsed, dict):
         raise ValueError(f"Expected JSON object, got {type(parsed).__name__}")
+    if (importance := usable_importance(parsed)) is None:
+        raise ValueError("importance is not an integer from 0 to 100")
+    parsed["importance"] = importance
 
     parsed = postprocess_triage(parsed, event_row.source, event_row.metadata_)
     parsed["triaged_by_provider"] = meta.get("provider")
@@ -104,10 +115,8 @@ async def triage_group_batch(rows: list[EventRow]) -> dict[int, dict[str, Any] |
     """
     if not rows:
         return {}
-    prompt = build_batch_prompt(rows)
-
     response_text, meta = await chat_async(
-        messages=[{"role": "user", "content": prompt}],
+        messages=build_batch_prompt(rows),
         capability=await resolve_triage_capability() or "chat:fast",
         queue=TRIAGE_QUEUE,
         long_poll=True,
@@ -136,8 +145,9 @@ async def triage_group_batch(rows: list[EventRow]) -> dict[int, dict[str, Any] |
         eid = item.get("event_id")
         if type(eid) is not int or eid not in row_by_id or ids[eid] > 1:
             continue  # LLM выдумала или повторила event_id
-        if type(item.get("importance")) is not int:
+        if (importance := usable_importance(item)) is None:
             continue  # негодная запись: событие разберётся одно, остальные из пачки не страдают
+        item["importance"] = importance
         item.pop("event_id", None)
         item = postprocess_triage(item, row_by_id[eid].source, row_by_id[eid].metadata_)
         item["triaged_by_provider"] = meta.get("provider")

@@ -25,6 +25,9 @@ log = logging.getLogger("vera_shared.llm.broker_client")
 _POLL_TRANSIENT = frozenset({429, 500, 502, 503, 504})
 LONG_POLL_S = 10.0  # столько Брокер держит запрос открытым; ответ приходит сразу, как джоба готова
 LONG_POLL_RETRY_S = 2.0  # пауза между длинными опросами, в том числе после 429 (Retry-After: 2)
+# Срочный опрос после сбоя: первая пауза, дальше вдвое до LONG_POLL_RETRY_S. Ровные 0,25 с
+# при лежащем Брокере давали четыре запроса в секунду на каждый ожидающий ответ.
+INTERACTIVE_RETRY_S = 0.25
 
 
 async def poll_job(c: httpx.AsyncClient, base_url: str, job_id: int | str, *,
@@ -40,11 +43,14 @@ async def poll_job(c: httpx.AsyncClient, base_url: str, job_id: int | str, *,
     долгой джобы.
 
     `long_poll` — ждать готовности внутри запроса (`?wait=`), а не спать между опросами.
-    `interactive` — то же для ответа владельцу: после сбоя повтор почти сразу (вместе с `long_poll` — обычная пауза).
+    `interactive` — то же для ответа владельцу: после сбоя первый повтор почти сразу, каждый следующий
+    сбой подряд удваивает паузу до LONG_POLL_RETRY_S (вместе с `long_poll` — обычная пауза).
     """
     deadline = time.monotonic() + ceiling
     url = f"{base_url}/v1/jobs/{job_id}"
     waits = long_poll or interactive
+    urgent = interactive and not long_poll
+    backoff = INTERACTIVE_RETRY_S
     if waits:
         poll_after_s = 0
     while True:
@@ -53,7 +59,9 @@ async def poll_job(c: httpx.AsyncClient, base_url: str, job_id: int | str, *,
         await asyncio.sleep(poll_after_s)
         try:
             if waits:
-                poll_after_s = 0.25 if interactive and not long_poll else LONG_POLL_RETRY_S
+                # Пауза на случай сбоя этого опроса; ответ «pending» задаёт свою.
+                poll_after_s = backoff if urgent else LONG_POLL_RETRY_S
+                backoff = min(backoff * 2, LONG_POLL_RETRY_S)
                 remaining = deadline - time.monotonic()
                 async with asyncio.timeout(remaining):
                     r = await c.get(url, params={"wait": min(LONG_POLL_S, max(0, remaining))})
@@ -71,17 +79,18 @@ async def poll_job(c: httpx.AsyncClient, base_url: str, job_id: int | str, *,
                 raise BrokerJobPending(job_id, ceiling)
             continue
         if r.status_code >= 400:
-            raise BrokerCallFailed(f"broker poll {r.status_code}: {_short(r.text)}")
+            raise BrokerCallFailed(f"broker poll {r.status_code}: {_short(r.text)}", r.status_code)
 
         data = r.json()
         status = data.get("status")
         if status == "pending":
             if time.monotonic() > deadline:
                 raise BrokerJobPending(job_id, ceiling)
+            backoff = INTERACTIVE_RETRY_S  # Брокер ответил: следующий сбой — снова с короткой паузы
             poll_after_s = LONG_POLL_RETRY_S if long_poll else float(data.get("poll_after_s") or poll_after_s)
             continue
         if status == "error":
-            raise BrokerJobErrored(job_id, data.get("error"))
+            raise BrokerJobErrored(job_id, data.get("error"), data.get("error_code"))
         if status == "cancelled":
             raise BrokerJobCancelled(job_id)
         if status != "done":

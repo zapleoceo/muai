@@ -1,10 +1,12 @@
 """Делегированное подтверждение dot: границы, идемпотентность, owner-путь не тронут."""
 from __future__ import annotations
 
+from datetime import timedelta
 from unittest.mock import AsyncMock, patch
 
 import pytest
-from bot_telegram import dispatcher, voice_worker
+from bot_telegram import dispatcher, help_worker, voice_worker
+from bot_telegram.owner_notices import deliver_notices
 from gateway.voice_command import accept_voice_command
 from sqlalchemy import select
 from vera_shared.db.engine import get_session
@@ -15,6 +17,7 @@ from vera_shared.room import (
     handoff,
     messages,
     questions,
+    task_attested,
     task_progress,
     task_wait,
     tasks,
@@ -47,6 +50,23 @@ def _env(monkeypatch, sqlite_db):
     monkeypatch.setenv("VOICE_HELP_ROOM", ROOM)
     monkeypatch.setenv("ROOM_ATTEST_ENABLED", "1")
     monkeypatch.delenv("ROOM_ATTEST_ACTORS", raising=False)
+
+
+async def test_owner_gets_nothing_after_dot_has_answered_himself():
+    qid = await _open()
+    await _call(qid)
+    held = await tasks.claim(room=ROOM, task_id=TID, agent="dot", lease_seconds=60)
+    await task_attested.complete_attested(
+        room=ROOM, task_id=TID, agent="dot", fencing_token=held["fencing_token"],
+        reply_text=attest_reply_text(SAFE), receipt_id="r1")
+    send, now = Recorder(), utc_naive_now()
+    for minute in (0, 1, 5):
+        await help_worker.track_help(send, now + timedelta(minutes=minute))
+        await deliver_notices(send, now + timedelta(minutes=minute))
+    async with get_session() as s:
+        row = await s.get(VoiceCommandRow, "vc-a")
+    assert send.sent == [] and row.help_state == "closed"
+    assert row.source["execution_outcome"] == "attested_reply"
 
 
 async def _open(instruction: str = SAFE, cid: str = "vc-a") -> int:

@@ -14,6 +14,7 @@ from datetime import datetime
 
 import httpx
 from vera_shared.redact_view import redact_view
+from vera_shared.search_client import SEARCH_TIMEOUT_S
 from vera_shared.timeutil import utc_naive_now
 from vera_shared.voice_help.fact_route import external_facts
 
@@ -47,7 +48,7 @@ async def ask_brain(query: str, chat_id: int, user_id: int, *,
                 "Нужен свежий источник с датой, временем и типом курса. "
                 "Передайте проверку существующему уполномоченному исполнителю.",
             provider="external-source-required", cost_usd=0, n_results=0, n_history=0)
-    async with httpx.AsyncClient(timeout=QUICK_TIMEOUT_S if quick else 120.0) as c:
+    async with httpx.AsyncClient(timeout=QUICK_TIMEOUT_S if quick else SEARCH_TIMEOUT_S) as c:
         r = await c.post(
             f"{SEARCH_URL}/search",
             json={

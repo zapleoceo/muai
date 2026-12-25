@@ -16,6 +16,7 @@ from vera_shared.db.models_office_access import (
     OfficeAccessWorkspaceRow,
 )
 from vera_shared.db.models_office_registry import OfficeExecutorRow
+from vera_shared.db.models_office_routing import OfficeProjectGrantRow
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow
 from vera_shared.office.routing import policy_repo
 
@@ -115,6 +116,38 @@ async def live_results(s: AsyncSession, room: str, now: datetime
     return (await s.execute(select(OfficeAccessResultRow).where(
         OfficeAccessResultRow.room == room, OfficeAccessResultRow.expires_at > now,
     ))).scalars().all()
+
+
+async def proven_results(s: AsyncSession, room: str, now: datetime
+                         ) -> Sequence[tuple[str, int, str]]:
+    """(instance_id, epoch, project_key) живых результатов комнаты, чьи привязки держатся.
+
+    Те же условия, что access_truth.binding_holds, но одним запросом на всю комнату:
+    workspace не отозван и совпадает по комнате, проекту, репозиторию и принципалу;
+    версия допуска текущая (наибольшая); экземпляр текущий с той же эпохой и принципалом;
+    машина исполнителя та, за которой закреплён workspace."""
+    result, ws, executor = OfficeAccessResultRow, OfficeAccessWorkspaceRow, OfficeExecutorRow
+    grant = OfficeProjectGrantRow
+    latest = (select(func.max(grant.version))
+              .where(grant.room == result.room, grant.project == result.project_key)
+              .correlate(result).scalar_subquery())
+    q = (select(result.instance_id, result.epoch, result.project_key)
+         .join(ws, ws.workspace_id == result.workspace_id)
+         .join(executor, executor.executor_id == result.instance_id)
+         .join(RoomLeaseInstanceRow,
+               RoomLeaseInstanceRow.instance_id == executor.executor_id)
+         .where(result.room == room, result.expires_at > now,
+                ws.revoked_at.is_(None), ws.room == result.room,
+                ws.project_key == result.project_key, ws.repo == result.repo,
+                ws.principal == result.principal,
+                executor.status != "disabled",
+                executor.epoch == RoomLeaseInstanceRow.epoch,
+                executor.principal == RoomLeaseInstanceRow.principal,
+                executor.principal == result.principal, executor.epoch == result.epoch,
+                executor.machine == ws.machine,
+                result.grant_version == latest)
+         .order_by(result.instance_id, result.project_key))
+    return [(i, int(e), p) for i, e, p in (await s.execute(q)).all()]
 
 
 async def forget_project_result(s: AsyncSession, room: str, instance_id: str,

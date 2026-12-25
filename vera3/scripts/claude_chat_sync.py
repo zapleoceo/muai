@@ -41,7 +41,8 @@ CLAUDE_ROOT = HOME / ".claude" / "projects"
 STATE_FILE = HOME / ".claude" / "vera_sync_state.json"
 ENV_FILE = HOME / ".claude" / "vera_sync.env"
 #: Конфиг слушателя на том же ноутбуке уже держит адрес шлюза и секрет. Читаем
-#: его как запасной, чтобы секрет не копировали руками во второй файл.
+#: его как запасной. Слушателю со своим ключом секрет не нужен: убирая его оттуда,
+#: сначала перенеси INTERNAL_SECRET в ENV_FILE (docs/listener.md, «Ключ слушателя»).
 LISTENER_ENV_FILE = HOME / ".vera" / "listener.env"
 _SHARED_KEYS = ("VERA_GATEWAY_URL", "INTERNAL_SECRET")
 

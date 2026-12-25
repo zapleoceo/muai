@@ -155,3 +155,71 @@ async def test_full_prompt_shared_prefix_requires_consent_and_both_versions(sqli
     await ar.save_combined("secretary", "dispatcher", text + "!", 1, 1)
     saved = await ar.get_agent("dispatcher", runtime=True)
     assert (saved["prompt"], saved["employee_version"], saved["tool_version"]) == (text + "!", 1, 2)
+
+
+# ─── DB-08: рабочая запись агента живёт в процессе 30–60 с ─────────────────
+
+
+def _counting_sessions(monkeypatch) -> list[int]:
+    opened = []
+    real = ar.get_session
+
+    def counted():
+        opened.append(1)
+        return real()
+
+    monkeypatch.setattr(ar, "get_session", counted)
+    return opened
+
+
+async def _edit_from_another_process(agent: str, prompt: str) -> None:
+    """Правка в Пульте другого процесса: строка в базе меняется, кэш этого процесса — нет."""
+    from vera_shared.db.engine import get_session
+    async with get_session() as db:
+        db.add(ar.Document(kind=ar.KIND, id=agent, body={"version": 1, "prompt": prompt}))
+
+
+async def test_runtime_entry_is_read_from_the_database_once_per_ttl(sqlite_db, monkeypatch):
+    assert 30 <= ar.RUNTIME_CACHE_TTL_S <= 60
+    opened = _counting_sessions(monkeypatch)
+    payload = {"messages": [{"role": "user", "content": ar.TEMPLATES["translate"] + "\nInput"}]}
+    for _ in range(5):
+        await ar.prepare_payload("translate", payload)
+    assert len(opened) == 1
+    first = await ar.get_agent("translate", runtime=True)
+    first["prompt"] = "испорчено вызывающим"
+    assert (await ar.get_agent("translate", runtime=True))["prompt"] != "испорчено вызывающим"
+    await ar.get_agent("translate")                    # редактор Пульта читает базу всегда
+    assert len(opened) == 2
+
+
+async def test_edit_elsewhere_reaches_the_process_when_the_entry_expires(sqlite_db):
+    assert (await ar.get_agent("translate", runtime=True))["tool_version"] == 0
+    await _edit_from_another_process("translate", "Переводи дословно.")
+    assert (await ar.get_agent("translate", runtime=True))["tool_version"] == 0   # ещё в сроке
+    stamp, entry = ar._runtime_cache["translate"]
+    ar._runtime_cache["translate"] = (stamp - ar.RUNTIME_CACHE_TTL_S - 1, entry)  # срок вышел
+    fresh = await ar.get_agent("translate", runtime=True)
+    assert (fresh["tool_version"], fresh["tool_prompt"]) == (1, "Переводи дословно.")
+
+
+async def test_edit_in_this_process_is_seen_at_once(sqlite_db):
+    assert (await ar.get_agent("translate", runtime=True))["tool_version"] == 0
+    await ar.save_prompt("translate", "Переводи точно.", 0)
+    assert (await ar.get_agent("translate", runtime=True))["tool_prompt"] == "Переводи точно."
+    await ar.save_role("translator", "Роль переводчика.", 0)
+    assert (await ar.get_agent("translate", runtime=True))["role_prompt"] == "Роль переводчика."
+    await ar.save_combined("translator", "translate", "Роль переводчика.\n\nПереводи иначе.", 1, 1)
+    assert (await ar.get_agent("translate", runtime=True))["tool_prompt"] == "Переводи иначе."
+
+
+async def test_a_read_that_started_before_a_save_does_not_cache_the_old_entry(sqlite_db, monkeypatch):
+    real = ar.get_session
+
+    def save_meanwhile():
+        ar.forget_agents()        # сохранение случилось, пока шло чтение
+        return real()
+
+    monkeypatch.setattr(ar, "get_session", save_meanwhile)
+    await ar.get_agent("translate", runtime=True)
+    assert "translate" not in ar._runtime_cache

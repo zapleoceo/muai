@@ -7,6 +7,9 @@
 # тогда выкладка узнаёт проверенный код и не гоняет тесты заново (ci_reuse_tests.py).
 set -euo pipefail
 
+# shellcheck source=migration_lib.sh
+source "$(dirname "${BASH_SOURCE[0]}")/migration_lib.sh"
+
 [ $# -gt 0 ] || { echo "usage: release_train.sh PR:SHA [PR:SHA …]"; exit 2; }
 for item in "$@"; do
   [[ "$item" =~ ^[0-9]+:[0-9a-f]{40}$ ]] || { echo "нужен вид PR:полный-SHA, получено: $item"; exit 2; }
@@ -60,27 +63,33 @@ done
 [ -n "$TAKEN" ] || { echo "пакет пуст"; exit 1; }
 echo "Вошли:$TAKEN"
 
-# Выкладка миграции не накатывает: код пакета #602 вышел раньше своей миграции 128.
+# Миграции накатывает сама выкладка (apply_pending_migrations.sh). Здесь — что она сделает с новыми.
 MIGRATIONS="$(git diff --name-only --diff-filter=A "$BASE" HEAD -- 'vera3/infra/migrations/*.sql' ":(exclude)vera3/infra/migrations/rollback/*")"
-# Пометка deferred-until (check_migrations.sh): миграцию накатывают после слияния, в своё окно. Срок прошёл — уже не отложена.
-BEFORE=""
+AUTO=""
 DEFERRED=""
+BLOCKED=""
 while IFS= read -r file; do
   [ -n "$file" ] || continue
-  until="$(sed -nE 's/^-- deferred-until: ([0-9]{4}-[0-9]{2}-[0-9]{2}).*/\1/p' "$(git rev-parse --show-toplevel)/$file" | head -n 1)"
-  if [ -n "$until" ] && [[ ! "$(date -u +%F)" > "$until" ]]; then
+  path="$(git rev-parse --show-toplevel)/$file"
+  if deferred_until "$path"; then
     DEFERRED="$DEFERRED"$'\n'"- $file"
+  elif ! found="$(unmarked_statements "$path")" || [ -n "$found" ]; then
+    BLOCKED="$BLOCKED"$'\n'"- $file"$'\n'"${found:-файл не разобран}"
   else
-    BEFORE="$BEFORE"$'\n'"- $file"
+    AUTO="$AUTO"$'\n'"- $file"
   fi
 done <<< "$MIGRATIONS"
-if [ -n "$BEFORE" ]; then
-  TAKEN="$TAKEN"$'\n\n'"Миграции, накатить на сервере ДО слияния (apply_migration.sh):$BEFORE"
-  echo "Миграции, накатить ДО слияния:$BEFORE"
+if [ -n "$BLOCKED" ]; then
+  echo "Командам нужна метка «-- destructive-ok: причина» или «-- breaks-previous-ok: причина», иначе выкладка остановится. Пакет не собран:$BLOCKED"
+  exit 1
+fi
+if [ -n "$AUTO" ]; then
+  TAKEN="$TAKEN"$'\n\n'"Миграции, выкладка накатит сама до подмены контейнеров:$AUTO"
+  echo "Миграции, выкладка накатит сама:$AUTO"
 fi
 if [ -n "$DEFERRED" ]; then
-  TAKEN="$TAKEN"$'\n\n'"Отложенные миграции, до слияния НЕ накатывать, срок и порядок в файле:$DEFERRED"
-  echo "Отложенные миграции, до слияния НЕ накатывать:$DEFERRED"
+  TAKEN="$TAKEN"$'\n\n'"Отложенные миграции, выкладка пропустит до срока в файле:$DEFERRED"
+  echo "Отложенные миграции, выкладка пропустит:$DEFERRED"
 fi
 [ "${TRAIN_DRY_RUN:-0}" != 1 ] || exit 0
 

@@ -139,6 +139,7 @@ POST guards/{key}
 POST guards/{key}/rollback
 POST hub/categories
 POST hub/check
+POST inbox/delivery/{task_id}/retry
 POST inbox/owner-actions
 POST inbox/rules/revert
 POST inbox/{event_id}/clarification

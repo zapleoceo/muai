@@ -55,15 +55,15 @@ async def test_full_sso_handoff_opens_a_console_session(sqlite_db):
         assert session.NONCE_COOKIE not in b.cookies
 
 
-async def test_telegram_login_returns_to_console_only_for_hex_state(monkeypatch):
+async def test_telegram_login_returns_to_console_only_for_hex_state(sqlite_db, monkeypatch):
     from dashboard import auth_routes
     monkeypatch.setattr(auth_routes, "verify_telegram_auth", lambda data: auth_routes.OWNER_ID)
     state = "a" * 64
     async with browser(dashboard_app, **{session.SSO_STATE_COOKIE: state}) as b:
-        ok = await b.get("/api/tg_login?id=1")
+        ok = await b.get("/api/tg_login?id=1&hash=one")
     assert ok.headers["location"] == f"/console-sso?state={state}"
     async with browser(dashboard_app, **{session.SSO_STATE_COOKIE: "//evil.example"}) as b:
-        bad = await b.get("/api/tg_login?id=1")
+        bad = await b.get("/api/tg_login?id=1&hash=two")
     assert bad.headers["location"] == "/"
 
 
@@ -216,7 +216,7 @@ async def widget_attempt(b: httpx.AsyncClient, host: str = "my.zapleo.com") -> s
     return page.text.split("/auth/tg?state=")[1].split('"')[0]
 
 
-async def test_direct_login_serves_widget_and_opens_session_only_on_listed_host(monkeypatch):
+async def test_direct_login_serves_widget_and_opens_session_only_on_listed_host(sqlite_db, monkeypatch):
     from dashboard.console import direct_login
     monkeypatch.setenv("CONSOLE_LOGIN_HOSTS", "my.zapleo.com")
     monkeypatch.setattr(direct_login, "verify_telegram_auth", lambda data: direct_login.OWNER_ID)
@@ -229,7 +229,7 @@ async def test_direct_login_serves_widget_and_opens_session_only_on_listed_host(
         state = await widget_attempt(b)
         other = await b.get(f"/console/auth/tg?id=1&state={state}", headers={"host": "evil.example"})
         assert other.status_code == 404 and session.CONSOLE_COOKIE not in b.cookies
-        ok = await b.get(f"/console/auth/tg?id=1&state={state}", headers={"host": "my.zapleo.com:8443"})
+        ok = await b.get(f"/console/auth/tg?id=1&hash=one&state={state}", headers={"host": "my.zapleo.com:8443"})
         assert ok.status_code == 303 and ok.headers["location"] == "/"
         assert session.session_times(ok.cookies[session.CONSOLE_COOKIE]) is not None
         assert direct_login.TG_NONCE_COOKIE not in b.cookies

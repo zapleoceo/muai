@@ -118,7 +118,7 @@ jobs:
           echo "Diff base: $BASE → $CI_HEAD (event: $CI_EVENT)"
           CHANGED="$(git diff --name-only --no-renames "$BASE" "$CI_HEAD" -- \
             .github/workflows/deploy.yml vera3/scripts/ci_install.sh \
-            vera3/scripts/vera3-monitor.sh 'vera3/tests/unit/test_monitor*.py')"
+            'vera3/scripts/vera3-monitor*.sh' 'vera3/tests/unit/test_monitor*.py')"
           if [ -n "$CHANGED" ]; then
             echo "monitor=true" >> "$GITHUB_OUTPUT"
           fi
@@ -146,7 +146,10 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
-          cache-dependency-path: vera3/scripts/ci_install.sh
+          cache-dependency-path: |
+            vera3/scripts/ci_install.sh
+            vera3/scripts/ci_constraints.txt
+            vera3/shared/constraints/*.txt
       - name: Install linters
         run: bash vera3/scripts/ci_install.sh lint
 
@@ -227,7 +230,10 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
-          cache-dependency-path: vera3/scripts/ci_install.sh
+          cache-dependency-path: |
+            vera3/scripts/ci_install.sh
+            vera3/scripts/ci_constraints.txt
+            vera3/shared/constraints/*.txt
       - name: Install
         # Обычно минута. Зависла (пакет #689 потерял 20 минут) — прерываем и ставим ещё раз.
         run: timeout -k 10 240 bash vera3/scripts/ci_install.sh test || timeout -k 10 480 bash vera3/scripts/ci_install.sh test
@@ -271,7 +277,10 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
-          cache-dependency-path: vera3/scripts/ci_install.sh
+          cache-dependency-path: |
+            vera3/scripts/ci_install.sh
+            vera3/scripts/ci_constraints.txt
+            vera3/shared/constraints/*.txt
       - name: Install
         run: bash vera3/scripts/ci_install.sh report
       - uses: actions/download-artifact@v8
@@ -314,7 +323,10 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
-          cache-dependency-path: vera3/scripts/ci_install.sh
+          cache-dependency-path: |
+            vera3/scripts/ci_install.sh
+            vera3/scripts/ci_constraints.txt
+            vera3/shared/constraints/*.txt
       - name: Install
         run: bash vera3/scripts/ci_install.sh typecheck
       - name: Type check with mypy (informational)
@@ -340,7 +352,10 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
-          cache-dependency-path: vera3/scripts/ci_install.sh
+          cache-dependency-path: |
+            vera3/scripts/ci_install.sh
+            vera3/scripts/ci_constraints.txt
+            vera3/shared/constraints/*.txt
       - name: Install
         # Обычно минута. Зависла (пакет #689 потерял 20 минут) — прерываем и ставим ещё раз.
         # apt первой попытки запущен через sudo и переживает timeout: держит замок, вторая падает с кодом 100.

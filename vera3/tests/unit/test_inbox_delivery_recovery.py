@@ -6,17 +6,20 @@ from dashboard.console import repo, stuck_view
 from dashboard.console.inbox import (
     delivery,
     delivery_recovery,
+    delivery_retry,
     feed,
     jobs,
     pickup_backoff,
     selection,
 )
 from dashboard.console.studio_team import state as st
+from fastapi import HTTPException
 from sqlalchemy import select
 from test_inbox_dispatch import add
 from test_inbox_recovery import configure
 from vera_shared.db.models_console import ConsoleStudioItemRow
 from vera_shared.db.models_room import RoomMessageRow, RoomTaskEventRow, RoomTaskRow
+from vera_shared.inbox.wake import FAILED
 from vera_shared.office.dispatcher_names import (
     DISPATCHER,
     LEGACY_DISPATCHER,
@@ -198,7 +201,7 @@ async def test_live_card_of_a_protected_project_gets_its_delivery_back(sqlite_db
     # A ticket of another card is not proof that this card was issued live.
     other = await st.put(jobs.DELIVERY, "95", {"id": "95", "room": "main", "task": "another", "state": state,
                                               "sent_at": "old"})
-    # Trigger 087 creates a ticket for every new card, so an unsent ticket proves nothing either.
+    # Without the boundary of the live intake an unsent ticket proves nothing either.
     silent = await st.put(jobs.DELIVERY, "96", {"id": "96", "room": "main", "task": "unsent", "state": state})
     await delivery_recovery.recover_deliveries()
     ticket = await st.find(jobs.DELIVERY, "94")
@@ -206,6 +209,32 @@ async def test_live_card_of_a_protected_project_gets_its_delivery_back(sqlite_db
     assert ticket.get(pickup_backoff.MISSES) == (misses if state == "protected" else None)
     assert await st.find(jobs.DELIVERY, "95") == other
     assert await st.find(jobs.DELIVERY, "96") == silent
+
+
+@pytest.mark.parametrize("project", ["SIM", "Veranda"])
+@pytest.mark.parametrize("ticket", [None, {"state": "protected"}, {"state": "reassigned", "attempt": 0}])
+async def test_new_card_of_a_protected_project_is_delivered_without_the_first_request(sqlite_db, project, ticket):
+    await configure()
+    now = utc_naive_now()
+    await st.put("inbox", "recovery", {"since": jobs.stamp(now - timedelta(days=1))})
+    new, old = task("vera-inbox-7", created_at=now), task("vera-inbox-8", created_at=now - timedelta(days=2))
+    for card in (new, old):
+        card.project, card.title = project, "Личный текст"
+        card.refs = [{"kind": "event", "ref": card.task_id.removeprefix("vera-inbox-")}]
+    await add(sqlite_db, new, event(new.task_id, "created", id=97), old, event(old.task_id, "created", id=98))
+    if ticket:
+        for key, card in (("97", new), ("98", old)):
+            await st.put(jobs.DELIVERY, key, {"id": key, "room": "main", "task": card.task_id, **ticket})
+    untouched = await st.find(jobs.DELIVERY, "98")
+    await delivery_recovery.recover_deliveries()
+    assert (await st.find(jobs.DELIVERY, "97"))["state"] == "queued"
+    assert await st.find(jobs.DELIVERY, "98") == untouched
+    async with sqlite_db() as db:
+        item = await db.get(ConsoleStudioItemRow, (jobs.DELIVERY, "97"))
+        await delivery._advance(db, item, await db.get(RoomTaskRow, ("main", new.task_id)), now)
+        sent = (await db.scalars(select(RoomMessageRow))).all()
+    assert item.body["state"] == "sent" and len(sent) == 1
+    assert "Личный" not in sent[0].body and project not in sent[0].body and "Личный" not in str(item.body)
 
 
 @pytest.mark.parametrize("proof", ["accepted_at", "issued", "request", "foreign_request"])
@@ -420,3 +449,40 @@ async def test_live_dispatcher_takes_legacy_card_without_posting_to_old_agent(sq
         assert item.body["state"] == "sent"
         request = await db.scalar(select(RoomMessageRow).where(RoomMessageRow.task_id == "legacy"))
         assert request.body.startswith("Acer_Office") and request.to_agent == "dot"
+
+
+@pytest.mark.parametrize("change", [None, "executor", "released", "old_release", "hand"])
+async def test_a_failed_delivery_returns_by_hand_or_when_the_card_has_changed(sqlite_db, change):
+    await configure()
+    at = utc_naive_now() - timedelta(hours=1)
+    card = task("stopped")
+    await add(sqlite_db, card, event("stopped", "created", id=99, at=at - timedelta(hours=3)))
+    body = {"id": "99", "room": "main", "task": "stopped", "state": FAILED, "sent_at": "old", "attempt": 3,
+            "failures": 19, "failed_at": jobs.stamp(at), "failed_why": "сбой OSError",
+            "failed_for": "Acer_Panel" if change == "executor" else "Acer_Inbox"}
+    await st.put(jobs.DELIVERY, "99", body)
+    if change in ("released", "old_release"):
+        shift = timedelta(minutes=5 if change == "released" else -5)
+        await add(sqlite_db, event("stopped", "released", at=at + shift))
+    await delivery_recovery.recover_deliveries()
+    if change in (None, "old_release", "hand"):
+        assert await st.find(jobs.DELIVERY, "99") == body
+    if change == "hand":
+        assert await delivery_retry.retry_delivery("stopped") == {"queued": True}
+        with pytest.raises(HTTPException):
+            await delivery_retry.retry_delivery("stopped")
+    ticket = await st.find(jobs.DELIVERY, "99")
+    if change in ("executor", "released", "hand"):
+        assert ticket["state"] == "queued" and ticket["due"] and ticket["attempt"] == 6
+        assert not {"failed_at", "failures", "failed_for"} & ticket.keys()
+
+
+async def test_a_failure_remembers_the_executor_and_a_good_pass_forgets_it(sqlite_db):
+    await configure()
+    await add(sqlite_db, task("card"), event("card", "created", id=99))
+    ticket = {"id": "99", "room": "main", "task": "card", "state": "queued", "at": jobs.stamp(utc_naive_now()),
+              "fence": "f"}
+    await st.put(jobs.DELIVERY, "99", ticket)
+    await jobs.retry(jobs.DELIVERY, ticket, OSError("private"))
+    saved = await st.find(jobs.DELIVERY, "99")
+    assert saved["failed_for"] == "Acer_Inbox" and saved["error"] == "OSError"
