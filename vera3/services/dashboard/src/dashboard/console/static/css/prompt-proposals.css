@@ -8,7 +8,7 @@
 .pp-notice[data-result=ok] {color:var(--green)}
 .pp-notice[data-result=sending] {color:var(--muted)}
 .pp-context a {color:var(--accent); text-decoration:underline; text-underline-offset:3px}
-.pp-empty {padding:36px 4px; color:var(--muted); text-align:center}
+.pp-empty {padding:12px 4px; color:var(--muted); text-align:left}
 .pp-body,.pp-input {display:grid; gap:14px; grid-template-columns:minmax(0,1fr)}
 .pp-body {margin-top:14px}
 .pp-body select {max-width:100%; min-width:0; width:100%; text-overflow:ellipsis}

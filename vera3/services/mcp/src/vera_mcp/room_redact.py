@@ -8,7 +8,7 @@ from typing import Any
 from vera_shared.redact_view import redact_fields
 
 _MESSAGE_TEXT = ("body",)
-_TASK_TEXT = ("title", "note", "next_action", "last_progress_text", "waiting_reason")
+_TASK_TEXT = ("title", "note", "next_action", "full_brief", "last_progress_text", "waiting_reason")
 _EVENT_TEXT = ("text",)
 _QUESTION_TEXT = ("question",)
 # Свободный текст внутри event.data: до/после правки метаданных, заметка, причина, передача.

@@ -10,6 +10,7 @@ from typing import Any
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
 from vera_shared.inbox.project_rules import inbox_project_key
+from vera_shared.office.full_brief import whole_step
 from vera_shared.office.janitor.notes import janitor_notes
 from vera_shared.office.routing.project_key import project_key_or_none
 from vera_shared.redact_view import redact_tree, redact_view
@@ -283,6 +284,7 @@ async def task_card(room: str, task_id: str, now: datetime | None = None) -> Tas
     async with get_session() as s:
         owner_paused = (await pause_state(s, room, task_id))[BY_OWNER]
         number = await task_number(s, room, task_id)
+        whole = await whole_step(s, room, task_id, row.next_action)
         journal = list(await task_effort.load_events(s, room, task_id, now))
         effort = await task_effort.task_effort(s, room, task_id, now, journal)
         estimate = await task_estimate.task_estimate(s, row, now, journal)
@@ -297,7 +299,7 @@ async def task_card(room: str, task_id: str, now: datetime | None = None) -> Tas
         handoff=None if item.attention.owner_paused or any(q.status in ("open", "answered") for q, _ in questions)
         else pm_handoff.options(row, now),
         question_close_version=row.fencing_token if can_close else None,
-        item=shown[0], note=_text(row.note),
+        item=shown[0], note=_text(row.note), full_brief=_text(whole) if whole != row.next_action else None,
         responsible=_text(row.responsible),
         owner=row.owner, personal=is_personal(row), created_by=row.created_by, created_at=row.created_at,
         waiting_until=row.waiting_until, waiting_reason=_text(row.waiting_reason),

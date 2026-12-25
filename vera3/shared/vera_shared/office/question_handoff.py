@@ -106,7 +106,7 @@ async def route_next(now: datetime, failed: set[int]) -> bool:
                     held.body = {**held.body, pm_engine.REPEATED: now.isoformat(timespec="seconds")}
                     await _request(db, question, repeat=True)
                 else:
-                    await pass_on(db, question, first_responder(task, question))
+                    await pass_on(db, question, await first_responder(db, task, question))
         except Exception as exc:
             log.warning("Question #%s was not handed over: %s", qid, type(exc).__name__)
             failed.add(qid)

@@ -21,6 +21,7 @@ from vera_shared.llm.broker_client import (
 from vera_shared.llm.templates_dashboard import TEMPLATES
 from vera_shared.office import common_pool, fitness, pm_engine, pm_models
 from vera_shared.office.dispatcher_names import SERVER_DISPATCHER
+from vera_shared.office.full_brief import ACTION, WRITER, card_step
 from vera_shared.office.intake_common import office_room
 from vera_shared.office.owner_task import by_owner
 from vera_shared.office.self_pickup import is_self_pickup
@@ -253,12 +254,16 @@ async def issue(db, live: dict, *, unprepared: bool = False) -> None:
     target, route, pool = found
     live = dict(live, executor_model=route.model if route else None,
                 executor_principal=route.principal if route else None, access_required=live["trusted"])
+    step = card_step(live["brief"])
     _, created = await open_in_session(db, room=room, task_id=key, agent="office_dashboard",
         title=live["title"], project=live["project"], priority=live["priority"], auto_pickup=True,
-        responsible=target, next_action=live["brief"], refs=refs)
+        responsible=target, next_action=step, refs=refs)
     if not created:
         raise ValueError("room task id conflict")
     task = await db.get(Task, (room, key), with_for_update=True)
+    if step != live["brief"]:
+        await record_event(db, room=room, task_id=key, kind="metadata_updated", agent=WRITER,
+                           source_kind="service", text=live["brief"], data={"action": ACTION})
     if live["qa_required"]:
         await record_event(db, room=room, task_id=key, kind="qa_required", agent="office_dashboard",
                            source_kind="service", data={"role": "developer", **{k: live[k] for k in (

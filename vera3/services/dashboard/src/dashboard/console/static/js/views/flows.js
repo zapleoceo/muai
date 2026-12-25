@@ -119,7 +119,7 @@ function showRun(ctx,row){
       ...r.steps.map((s,i)=>box("row",face(s.agent),box("copy",h("b",{},(i+1)+". "+name(ctx,s.agent)),sub(s.prompt)),r.jobs[i]&&button("№"+r.jobs[i],()=>ctx.job(r.jobs[i],ctx.team.attempts.find(x=>x.job_id===r.jobs[i])),"text"),i===r.index&&state(r))),
       (review||r.state==="done")&&result,
       review&&box("note",name(ctx,r.steps[r.index].agent)+" → "+name(ctx,r.steps[r.index+1].agent)+" · будет передано до 24 000 символов."),
-      box("row wrap",review&&yes,["queued","running","review"].includes(r.state)&&no,button("Обновить",refresh,"plain","refresh")),err,
+      box("row wrap",review&&yes,["queued","running","review"].includes(r.state)&&no,tool("Обновить","refresh",refresh)),err,
       h("h3",{},"События"),...r.events.slice().reverse().map(e=>box("row wrap",sub(stamp(e.at)),h("b",{},name(ctx,r.steps[e.index].agent)),span(e.message)))));
     clearTimeout(slot.timer);if(live(r))slot.timer=setTimeout(refresh,4000);
   }
