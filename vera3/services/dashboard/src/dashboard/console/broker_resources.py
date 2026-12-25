@@ -13,7 +13,7 @@ router = APIRouter(prefix="/console/api/studio/broker", dependencies=[Depends(se
 _WRITE = [Depends(require_same_origin)]
 _Id = Annotated[int, Path(gt=0, le=2**63 - 1)]
 _Account = Annotated[str, Path(pattern=r"^[A-Za-z0-9_-]{1,64}$")]
-_Provider = Literal["codex-sub", "claude-sub"]
+_Provider = Literal["codex-sub", "claude-sub", "opencode-sub"]
 _ERRORS = {
     403: "Управление ещё не подключено.",
     404: "Запись не найдена. Обновите список.",
@@ -24,10 +24,11 @@ _ERRORS = {
 _UNAVAILABLE = "Управление Брокером временно недоступно."
 
 
-async def _relay(method: str, path: str, body: dict[str, Any] | None = None) -> dict[str, Any]:
+async def _relay(method: str, path: str, body: dict[str, Any] | None = None,
+                 timeout: float = 10) -> dict[str, Any]:
     try:
         async with broker_management._client() as client:
-            reply = await client.request(method, "/management" + path, json=body)
+            reply = await client.request(method, "/management" + path, json=body, timeout=timeout)
         if reply.status_code in _ERRORS:
             raise HTTPException(reply.status_code, _ERRORS[reply.status_code])
         if reply.status_code == 204:
@@ -81,6 +82,11 @@ async def subscription_login(provider: _Provider, account_id: _Account) -> dict[
 @router.post("/subscriptions/{provider}/{account_id}/login", dependencies=_WRITE)
 async def start_subscription_login(provider: _Provider, account_id: _Account) -> dict[str, Any]:
     return await _relay("POST", f"/subscriptions/{provider}/{account_id}/login")
+
+
+@router.post("/subscriptions/opencode-sub/{account_id}/logout", dependencies=_WRITE)
+async def subscription_sign_out(account_id: _Account) -> dict[str, Any]:
+    return await _relay("POST", f"/subscriptions/opencode-sub/{account_id}/logout", timeout=60)     # the CLI revokes the token
 
 
 @router.post("/subscription-logins/{login_id}/code", dependencies=_WRITE)
