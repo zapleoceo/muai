@@ -24,12 +24,12 @@ from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.db.models_voice import VoiceCommandRow as Voice
 from vera_shared.events.visibility import HIDDEN_STATUS
 from vera_shared.office.intake_common import office_room
-from vera_shared.redact_view import redact_view
 from vera_shared.projects.rules import OWNER_TG_ID
 from vera_shared.projects.source_identity import (
     VERANDA_MAIL_FIELDS,
     veranda_mail_pattern,
 )
+from vera_shared.redact_view import redact_view
 from vera_shared.telegram_accounts import telegram_account
 from vera_shared.telegram_peer import marked_chat_id, stored_chat_ids
 
