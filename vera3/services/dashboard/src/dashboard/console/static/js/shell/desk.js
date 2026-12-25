@@ -3,7 +3,7 @@
  * Карточки и формы открываются в рабочей области окна (`dialog.inspector`, см. `modal`). */
 import { resetArrangement } from "./arrange.js";
 import { box, button, empty, errorPanel, h, hide, icon, span, tool } from "../kit.js";
-import { APPS, MOVED, appOf, menuSections, parentOf, sectionOf } from "../apps.js";
+import { APPS, MOVED, appOf, menuSections, parentOf, reloadPage, sectionOf } from "../apps.js";
 import { patchChildren } from "../patch.js";
 import { preserve } from "../preserve.js";
 
@@ -383,7 +383,7 @@ export function desktop({ render, mount, onChange, layout }) {
       }
       w.updated = Date.now();
     } catch (err) {
-      if (version === w.version && !background) w.rendered.replaceChildren(errorPanel(err, () => state.reload()));
+      if (version === w.version && !background) w.rendered.replaceChildren(err.stale ? reloadPage() : errorPanel(err, () => state.reload()));
     } finally {
       clearTimeout(timer);
     }

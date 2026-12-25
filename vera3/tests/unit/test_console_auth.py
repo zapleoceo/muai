@@ -11,6 +11,7 @@ from console_kit import BASE, client, console_app, console_token
 from dashboard.app import app as dashboard_app
 from dashboard.auth import COOKIE_NAME, issue_session, sign
 from dashboard.console import session
+from dashboard.console.pages import STATIC_VERSION
 from sqlalchemy import text
 
 pytestmark = pytest.mark.asyncio
@@ -47,7 +48,7 @@ async def test_full_sso_handoff_opens_a_console_session(sqlite_db):
 
         assert callback.query == "" and callback.fragment.startswith("code=")
         page = await b.get("/console/auth/callback")
-        assert "static/js/callback.js" in page.text
+        assert f"static/{STATIC_VERSION}/js/callback.js" in page.text
         done = await redeem(b, callback.fragment.removeprefix("code="))
         assert done.status_code == 200
         assert session.session_times(b.cookies[session.CONSOLE_COOKIE]) is not None
@@ -188,7 +189,7 @@ async def test_index_shows_login_until_signed_in_and_sets_csp(sqlite_db):
         assert "default-src 'self'" in page.headers["content-security-policy"]
         assert (await c.get("/console/api/queue")).status_code == 401
     async with client(app) as c:
-        assert "static/js/main.js" in (await c.get("/console/")).text
+        assert f"static/{STATIC_VERSION}/js/main.js" in (await c.get("/console/")).text
         assert (await c.get("/console/static/js/main.js")).status_code == 200
 
 

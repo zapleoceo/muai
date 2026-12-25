@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import pytest
+from dashboard.console.pages import STATIC_VERSION
 from test_console_browser import (  # noqa: F401
     chromium,
     open_console,
@@ -150,7 +151,7 @@ async def test_a_late_reading_does_not_undo_a_newer_move(served, chromium, sqlit
         held.append((route, await route.fetch()))  # ответ снят до перестановки, отдан после
 
     await page.route("**/api/prefs", hold)
-    await page.evaluate("import('./static/js/shell/arrange.js').then(m => { m.reloadArrangement(); })")
+    await page.evaluate(f"import('./static/{STATIC_VERSION}/js/shell/arrange.js').then(m => {{ m.reloadArrangement(); }})")
     while not held:
         await page.wait_for_timeout(50)
     await page.locator(f"#dock [data-id='{before[0]}']").focus()
@@ -173,7 +174,7 @@ async def test_a_failed_reset_is_shown(served, chromium, sqlite_db):
     async with page.expect_response("**/api/prefs/dock"):
         await page.keyboard.press("Control+Shift+ArrowLeft")
     await page.route("**/api/prefs/dock", lambda route: route.fulfill(status=500, json={"detail": "нет"}))
-    await page.evaluate("import('./static/js/shell/arrange.js').then(m => m.resetArrangement())")
+    await page.evaluate(f"import('./static/{STATIC_VERSION}/js/shell/arrange.js').then(m => m.resetArrangement())")
     await page.locator("#toast").get_by_text("Порядок не сбросился.").wait_for()
     await page.context.close()
 
