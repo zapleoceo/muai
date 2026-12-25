@@ -1,13 +1,19 @@
 """После подключения юзербот дочитывает пропущенное: без дублей, без дыр, без остановки на одном чате."""
 from __future__ import annotations
 
+import asyncio
 import os
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
-from telethon.errors import ChannelPrivateError, FloodWaitError
+from telethon.errors import (
+    ChannelPrivateError,
+    FloodWaitError,
+    ServerError,
+    TimedOutError,
+)
 from vera_shared.ingest import insert_events
 from vera_shared.timeutil import utc_naive_now
 
@@ -15,7 +21,12 @@ os.environ.setdefault("TELEGRAM_API_ID", "1")
 os.environ.setdefault("TELEGRAM_API_HASH", "test")
 os.environ.setdefault("TELEGRAM_PHONE", "+10000000000")
 
-from ingestor_telegram import catchup, catchup_store  # noqa: E402
+from ingestor_telegram import (  # noqa: E402
+    catchup,
+    catchup_lag,
+    catchup_read,
+    catchup_store,
+)
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("sqlite_db")]
 SLOT = SimpleNamespace(id="primary")
@@ -81,6 +92,11 @@ def _saver(stored: list):
     return save
 
 
+async def _read(client, stored, *, sweep=False, **ago):
+    floor = utc_naive_now() - timedelta(**(ago or {"hours": 1}))
+    return await catchup_read.read_missed(client, "primary", lambda _c: floor, floor, _saver(stored), set(), sweep=sweep)
+
+
 async def _event(key: str, **ago) -> None:
     await insert_events([{"source": "telegram", "source_event_id": key, "account": "userbot",
                           "content_text": "x", "occurred_at": _ago(**ago).replace(tzinfo=None)}])
@@ -91,16 +107,16 @@ async def test_only_unknown_messages_after_the_floor_are_saved():
     client = Client({5: [_message(1, hours=3), _message(2, minutes=5), _message(3, minutes=2)],
                      6: [_message(9, days=30)]})
     stored = []
-    result = await catchup.read_missed(client, "primary", utc_naive_now() - timedelta(minutes=20), _saver(stored))
-    assert (result, stored, client.reads) == ((1, 1), [3], [5])
+    result = await _read(client, stored, minutes=20)
+    assert (result, stored, client.reads) == (1, [3], [5])
 
 
 async def test_long_dialog_is_read_to_the_end_in_turns(monkeypatch):
-    monkeypatch.setattr(catchup, "CHUNK", 2)
+    monkeypatch.setattr(catchup_read, "CHUNK", 2)
     client = Client({-7: [_message(i, minutes=10) for i in range(1, 6)], 5: [_message(50, minutes=1)]},
                     **{"c-7": {"kind": "group"}})
     stored = []
-    await catchup.read_missed(client, "primary", utc_naive_now() - timedelta(hours=1), _saver(stored))
+    await _read(client, stored)
     assert stored == [50, 1, 2, 3, 4, 5]   # люди раньше групп, хвост группы не потерян
 
 
@@ -108,29 +124,29 @@ async def test_flood_wait_and_closed_chat_do_not_stop_the_others(pauses):
     client = Client({1: [_message(1, minutes=1)], 2: [_message(2, minutes=1)], 3: [_message(3, minutes=1)]},
                     {1: [FloodWaitError(None, capture=90)], 2: [ChannelPrivateError(None)] * 9})
     stored = []
-    await catchup.read_missed(client, "primary", utc_naive_now() - timedelta(hours=1), _saver(stored))
+    await _read(client, stored)
     assert stored == [1, 3]
-    assert 91 in pauses and client.reads.count(2) == catchup.DIALOG_ATTEMPTS
+    assert 91 in pauses and client.reads.count(2) == 1
 
 
 async def test_dialog_listing_stops_after_old_ones_but_not_on_pinned():
     dialogs = {1: [_message(1, days=300)], 2: [_message(2, minutes=1)]}
     dialogs |= {i: [_message(i, days=3)] for i in range(10, 60)}
     client = Client(dialogs, c1={"pinned": True})
-    found = await catchup.active_dialogs(client, utc_naive_now() - timedelta(hours=1))
-    assert [d.id for d in found] == [2] and client.listed == 2 + catchup.STALE_STREAK
+    found = await catchup_read.active_dialogs(client, utc_naive_now() - timedelta(hours=1))
+    assert [d.id for d in found] == [2] and client.listed == 2 + catchup_read.STALE_STREAK
 
 
 async def test_service_chat_with_login_codes_is_never_opened():
     client = Client({777000: [_message(1, minutes=1)]})
-    assert await catchup.active_dialogs(client, utc_naive_now() - timedelta(hours=1)) == []
+    assert await catchup_read.active_dialogs(client, utc_naive_now() - timedelta(hours=1)) == []
 
 
 async def test_sweep_opens_only_dialogs_with_unknown_top():
     await _event("tg:5:2", minutes=5)
     client = Client({5: [_message(2, minutes=5)], 6: [_message(3, minutes=5)]})
     stored = []
-    await catchup.read_missed(client, "primary", utc_naive_now() - timedelta(hours=1), _saver(stored), sweep=True)
+    await _read(client, stored, sweep=True)
     assert (stored, client.reads) == ([3], [6])
 
 
@@ -164,7 +180,7 @@ async def test_mark_moves_only_after_a_complete_pass(monkeypatch):
         seen.append(await catchup_store.load_mark("primary"))
         if len(seen) == 1:
             raise ConnectionError
-        return 1, 1
+        return 1
 
     monkeypatch.setattr(catchup, "read_missed", read)
     job = catchup.Catchup(Client({}), SLOT, AsyncMock())
@@ -179,3 +195,93 @@ async def test_mark_waits_for_a_message_kept_only_in_memory():
     await catchup_store.save_mark("primary", old)
     await catchup.Catchup(Client({}), SLOT, AsyncMock(), hold=lambda: True)._mark(utc_naive_now())
     assert await catchup_store.load_mark("primary") == old
+
+
+TEMPORARY = [ServerError(None, "INTERNAL", 500), TimedOutError(None, "Timeout", 503),
+             ValueError("Request was unsuccessful 5 time(s)")]
+
+
+@pytest.mark.parametrize("error", TEMPORARY, ids=lambda e: type(e).__name__)
+async def test_temporary_refusal_holds_the_mark_until_the_chat_is_read(error, pauses):
+    old = utc_naive_now() - timedelta(hours=1)
+    await catchup_store.save_mark("primary", old)
+    client = Client({1: [_message(1, minutes=1)]}, {1: [error] * 6})
+    stored, marks = [], []
+
+    async def watch(message):
+        marks.append(await catchup_store.load_mark("primary"))
+        return await _saver(stored)(message)
+
+    job = catchup.Catchup(client, SLOT, watch)
+    await job.prepare()
+    await job._pass(old)
+    assert (stored, marks) == ([1], [old]) and client.reads.count(1) == 7
+    assert [p for p in pauses if p >= 5] == [5, 10, 20, 40, 80, 160]   # никто не ответил: ждём, не бросаем
+    assert await catchup_store.load_mark("primary") > old
+
+
+async def test_one_broken_chat_lags_alone_and_is_read_later():
+    old = utc_naive_now() - timedelta(hours=1)
+    client = Client({1: [_message(1, minutes=9)], 2: [_message(2, minutes=9)]},
+                    {2: [ServerError(None, "INTERNAL", 500)] * 4})
+    stored = []
+    job = catchup.Catchup(client, SLOT, _saver(stored))
+    await job.prepare()
+    await job._pass(old)
+    assert stored == [1] and client.reads.count(1) == 1              # прочитанное не перечитывается
+    assert await catchup_store.load_mark("primary") > old            # отметка аккаунта ушла вперёд
+
+    later = catchup.Catchup(client, SLOT, _saver(stored))            # перезапуск: отставший чат помнит база
+    await later.prepare()
+    await later._pass(old)
+    assert client.reads.count(2) == 3 and later._lagging.due() == {}
+    for expected in ([1, 1], [1, 1, 2]):                             # ещё сбой, затем успех
+        for row in later._lagging._chats.values():
+            row["next"] = old.isoformat()
+        assert later._lagging.due() == {2: old}
+        await later._lagging_pass()
+        assert stored == expected
+    assert await catchup_store.load_lagging("primary") == {}
+
+
+async def test_mark_stays_when_the_lagging_chat_cannot_be_recorded(monkeypatch):
+    old = utc_naive_now() - timedelta(hours=1)
+    client = Client({1: [_message(1, minutes=9)], 2: [_message(2, minutes=9)]},
+                    {2: [ServerError(None, "INTERNAL", 500)] * 5})
+    monkeypatch.setattr(catchup_lag, "save_lagging", AsyncMock(side_effect=ConnectionError))
+    stored = []
+    job = catchup.Catchup(client, SLOT, _saver(stored))
+    await job._pass(old)
+    assert stored == [1, 2]
+
+
+async def test_service_messages_are_skipped_like_in_live_updates():
+    service = _message(1, minutes=2)
+    service.action = object()
+    stored = []
+    await _read(Client({1: [service, _message(2, minutes=1)]}), stored)
+    assert stored == [2]
+
+
+async def test_sweep_starts_from_the_last_complete_pass(monkeypatch):
+    floors = []
+
+    async def read(_c, _s, _f, floor, *_a, **_kw):
+        floors.append(floor)
+        if len(floors) == 2:
+            raise asyncio.CancelledError
+        return 0
+
+    monkeypatch.setattr(catchup, "read_missed", read)
+    job = catchup.Catchup(Client({}), SLOT, AsyncMock())
+    await job.prepare()
+    clock = [utc_naive_now()]
+    began = clock[0]
+    monkeypatch.setattr(catchup, "utc_naive_now", lambda: clock[0])
+
+    async def sleep(seconds):
+        clock[0] += timedelta(seconds=seconds * 5)                   # минутные паузы растянулись впятеро
+    monkeypatch.setattr(catchup.asyncio, "sleep", sleep)
+    with pytest.raises(asyncio.CancelledError):
+        await job.run()
+    assert floors[1] == began - catchup.OVERLAP

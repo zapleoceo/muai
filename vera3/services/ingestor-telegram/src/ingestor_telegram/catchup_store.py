@@ -1,6 +1,7 @@
 """SQL of the Telegram catch-up: how far an account is covered and which messages are stored."""
 from __future__ import annotations
 
+import json
 from datetime import datetime
 
 from sqlalchemy import func, select
@@ -9,6 +10,7 @@ from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow
 
 _MARK = "telegram_covered:"
+_LAGGING = "telegram_lagging:"
 
 
 async def load_mark(slot_id: str) -> datetime | None:
@@ -22,6 +24,14 @@ async def load_mark(slot_id: str) -> datetime | None:
 
 async def save_mark(slot_id: str, at: datetime) -> None:
     await set_control(_MARK + slot_id, at.isoformat())
+
+
+async def load_lagging(slot_id: str) -> dict[str, dict]:
+    return json.loads(await get_control(_LAGGING + slot_id, "{}"))
+
+
+async def save_lagging(slot_id: str, chats: dict[str, dict]) -> None:
+    await set_control(_LAGGING + slot_id, json.dumps(chats))
 
 
 async def last_saved_at(account: str) -> datetime | None:

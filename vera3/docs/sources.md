@@ -72,9 +72,16 @@ Each source has its own container and writes to the same `events` table.
   with a message after the floor (usually one request), people first, then groups, then channels. `read_missed` reads
   each of them oldest first, 200 messages per turn, one request a second, and passes to `save_message` only messages
   whose key is unknown (`known_keys`), so nothing already stored is triaged or reacted to again. A FloodWait is waited out.
-  A chat that cannot be read is dropped after 3 attempts with a warning. The mark moves only after a complete pass, then
-  once a minute while connected, so an interrupted pass starts over. Every 30 minutes a sweep repeats the listing and
-  opens only dialogs whose newest message is not stored: this covers Telethon's own silent reconnects.
+  A closed chat (`CLOSED`: private, banned, invalid peer) is dropped with a warning. Any other failure is temporary:
+  `ChatsUnread` repeats the pass after 5, 10, 20 s up to 15 minutes, reads only the chats still unread, and the mark
+  stands still. When other chats were read and one failed 3 times, that chat alone gets its own mark (`LaggingChats` in
+  `catchup_lag.py`, `app_control` key `telegram_lagging:<slot>`, `load_lagging` / `save_lagging`) and the account moves
+  on. A lagging chat is retried from its own mark after 30 minutes, then rarer, down to once a day, is never given up,
+  and each failure is an ERROR in the log. The reading itself is in `catchup_read.py`. Service messages (joined, pinned)
+  are skipped, as in live updates. The mark moves only after a complete pass, then once a minute while connected, so an
+  interrupted pass starts over. Every 30 minutes a sweep repeats the listing from the start of the previous complete pass
+  minus 20 minutes and opens only dialogs whose newest message is not stored: this covers Telethon's own silent
+  reconnects. Lagging chats that are due are tried after it.
   A caught-up message older than `TELEGRAM_REACT_MAX_AGE_MINUTES` is stored and triaged but gets no reaction.
 - Unsaved messages (2026-12-25, `message_spool.py`): when `save_message` fails (database restart, chat not resolved),
   `MessageSpool` keeps the message as an encrypted file (`pack_message` / `unpack_message`, key `TOKEN_SECRET`) in

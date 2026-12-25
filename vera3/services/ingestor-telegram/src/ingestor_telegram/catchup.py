@@ -9,23 +9,21 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections import deque
-from collections.abc import Awaitable, Callable
+from collections import Counter
+from collections.abc import Callable
 from datetime import datetime, timedelta
 from typing import Any
 
-from telethon.errors import FloodWaitError, RPCError
-from vera_shared.ingest_policy import is_ignored_chat
 from vera_shared.telegram_accounts import TelegramSlot, telegram_account
 from vera_shared.timeutil import utc_naive_now
 
+from ingestor_telegram.catchup_lag import LaggingChats
+from ingestor_telegram.catchup_read import ChatsUnread, Save, read_missed
 from ingestor_telegram.catchup_store import (
-    known_keys,
     last_saved_at,
     load_mark,
     save_mark,
 )
-from ingestor_telegram.message_parts import telegram_event_key
 
 log = logging.getLogger("tg")
 
@@ -34,19 +32,11 @@ log = logging.getLogger("tg")
 OVERLAP = timedelta(minutes=20)
 #: As deep as Gmail and Slack go after an outage. Older history: `python -m ingestor_telegram.backfill`.
 MAX_AGE = timedelta(days=7)
-#: Messages per turn of one dialog. A busy group gives way to the others and continues later.
-CHUNK = 200
-PAUSE_S = 1.0
 MARK_S = 60.0
 SWEEP_S = 1800.0
 RETRY_FIRST_S = 5.0
 RETRY_MAX_S = 900.0
 DIALOG_ATTEMPTS = 3
-#: Dialogs come newest first, but a pinned or a drafted one can stand above its date.
-STALE_STREAK = 20
-SERVICE_CHAT = 777000
-
-Save = Callable[[Any], Awaitable[bool]]
 
 
 def reading_floor(covered: datetime, now: datetime) -> datetime:
@@ -67,76 +57,6 @@ async def starting_floor(slot: TelegramSlot) -> datetime:
     return reading_floor(covered, now)
 
 
-def _rank(dialog: Any) -> int:
-    """People first, then groups, then channels."""
-    return 0 if dialog.is_user else 1 if dialog.is_group else 2
-
-
-async def active_dialogs(client: Any, floor: datetime) -> list[Any]:
-    found, stale = [], 0
-    async for dialog in client.iter_dialogs():
-        if dialog.date and dialog.date.replace(tzinfo=None) >= floor:
-            stale = 0
-            if dialog.id != SERVICE_CHAT and not is_ignored_chat(
-                    getattr(dialog.entity, "username", None), dialog.name or ""):
-                found.append(dialog)
-        elif not dialog.pinned:
-            stale += 1
-            if stale >= STALE_STREAK:
-                break
-    return sorted(found, key=_rank)
-
-
-async def _read_chunk(client: Any, dialog: Any, floor: datetime, after: int) -> list[Any]:
-    """Oldest first, so an interrupted dialog has no hole in the middle."""
-    start = {"min_id": after} if after else {"offset_date": floor}
-    return [m async for m in client.iter_messages(
-        dialog.input_entity, limit=CHUNK, reverse=True, wait_time=PAUSE_S, **start)]
-
-
-async def _without_stored_top(slot_id: str, dialogs: list[Any]) -> list[Any]:
-    tops = {d.id: telegram_event_key(slot_id, d.id, d.message.id) for d in dialogs if d.message}
-    known = await known_keys(list(tops.values()))
-    return [d for d in dialogs if tops.get(d.id) not in known]
-
-
-async def read_missed(client: Any, slot_id: str, floor: datetime, save: Save,
-                      *, sweep: bool = False) -> tuple[int, int]:
-    """(dialogs read, messages stored). A sweep opens only dialogs whose newest message is unknown."""
-    dialogs = await active_dialogs(client, floor)
-    if sweep:
-        dialogs = await _without_stored_top(slot_id, dialogs)
-    queue = deque((dialog, 0, 0) for dialog in dialogs)
-    stored = 0
-    while queue:
-        dialog, after, failures = queue.popleft()
-        try:
-            batch = await _read_chunk(client, dialog, floor, after)
-        except FloodWaitError as exc:
-            log.warning("Telegram catch-up told to wait %d s", exc.seconds)
-            queue.appendleft((dialog, after, failures))
-            await asyncio.sleep(exc.seconds + 1)
-            continue
-        except (RPCError, ValueError) as exc:
-            failures += 1
-            log.warning("Telegram catch-up: chat %s not read, attempt %d of %d (%s)",
-                        dialog.id, failures, DIALOG_ATTEMPTS, type(exc).__name__)
-            if failures < DIALOG_ATTEMPTS:
-                queue.append((dialog, after, failures))
-            await asyncio.sleep(PAUSE_S)
-            continue
-        by_key = {telegram_event_key(slot_id, dialog.id, m.id): m for m in batch}
-        known = await known_keys(list(by_key))
-        for key, message in by_key.items():
-            if key not in known:
-                stored += bool(await save(message))
-        if len(batch) >= CHUNK:
-            queue.append((dialog, batch[-1].id, 0))
-        if queue:
-            await asyncio.sleep(PAUSE_S)
-    return len(dialogs), stored
-
-
 class Catchup:
     """One per connection. `save` must keep a message it cannot store; `hold` stops the mark
     while such a message exists only in memory."""
@@ -144,10 +64,13 @@ class Catchup:
     def __init__(self, client: Any, slot: TelegramSlot, save: Save,
                  hold: Callable[[], bool] = lambda: False) -> None:
         self._client, self._slot, self._save, self._hold = client, slot, save, hold
+        self._lagging = LaggingChats(slot.id)
         self._floor: datetime | None = None
+        self._read_from = utc_naive_now()
 
     async def prepare(self) -> None:
         self._floor = await starting_floor(self._slot)
+        await self._lagging.load()
 
     async def run(self) -> None:
         await self._pass(self._floor or utc_naive_now() - OVERLAP)
@@ -155,28 +78,59 @@ class Catchup:
             for _ in range(int(SWEEP_S // MARK_S)):
                 await asyncio.sleep(MARK_S)
                 await self._mark(utc_naive_now())
-            since = utc_naive_now() - timedelta(seconds=SWEEP_S)
-            await self._pass(since - OVERLAP, sweep=True)
+            # From the start of the last complete pass, however long it and the pauses took.
+            await self._pass(self._read_from - OVERLAP, sweep=True)
+            await self._lagging_pass()
 
     async def _pass(self, floor: datetime, *, sweep: bool = False) -> None:
-        """Repeat with a growing pause until the whole pass succeeds, then move the mark."""
-        pause = RETRY_FIRST_S
+        """Repeat with a growing pause until every chat is read or lags, then move the mark."""
+        pause, done, failures = RETRY_FIRST_S, set(), Counter()
+        stored, started = 0, utc_naive_now()
         while True:
-            started = utc_naive_now()
             try:
-                dialogs, stored = await read_missed(
-                    self._client, self._slot.id, floor, self._save, sweep=sweep)
+                stored += await read_missed(
+                    self._client, self._slot.id, lambda chat: None if chat in self._lagging else floor,
+                    floor, self._save, done, sweep=sweep)
+                break
+            except ChatsUnread as exc:
+                failures.update(exc.reasons.keys())
+                # Another chat was read, so Telegram works and the fault is in these chats.
+                try:
+                    for chat, reason in exc.reasons.items():
+                        if done and failures[chat] >= DIALOG_ATTEMPTS:
+                            await self._lagging.add(chat, floor, reason)
+                except Exception as error:  # noqa: BLE001 — not recorded, so still not skipped
+                    log.warning("Telegram lagging chat not recorded (%s)", type(error).__name__)
+                wait = pause
             except Exception as exc:  # noqa: BLE001 — the mark stays, nothing is skipped
                 wait = max(pause, getattr(exc, "seconds", 0) or 0)
                 log.warning("Telegram catch-up interrupted (%s), again in %d s", type(exc).__name__, wait)
-                await asyncio.sleep(wait)
-                pause = min(pause * 2, RETRY_MAX_S)
-                continue
-            if stored or not sweep:
-                log.info("Telegram catch-up (primary=%s, sweep=%s): %d dialogs read, %d missed messages stored",
-                         self._slot.id == "primary", sweep, dialogs, stored)
-            await self._mark(started)
+            await asyncio.sleep(wait)
+            pause = min(pause * 2, RETRY_MAX_S)
+        if stored or not sweep:
+            log.info("Telegram catch-up (primary=%s, sweep=%s): %d dialogs read, %d missed messages stored",
+                     self._slot.id == "primary", sweep, len(done), stored)
+        self._read_from = started
+        await self._mark(started)
+
+    async def _lagging_pass(self) -> None:
+        """One try for each lagging chat that is due, from its own mark."""
+        due = self._lagging.due()
+        if not due:
             return
+        done: set[int] = set()
+        try:
+            try:
+                await read_missed(self._client, self._slot.id, due.get, min(due.values()), self._save, done)
+                done = set(due)   # a chat missing from the list has nothing new or is gone
+            except ChatsUnread as exc:
+                for chat, reason in exc.reasons.items():
+                    await self._lagging.add(chat, due[chat], reason)
+                done = set(due) - set(exc.reasons)
+            for chat in done:
+                await self._lagging.drop(chat)
+        except Exception as exc:  # noqa: BLE001 — the records stay, the next sweep tries again
+            log.warning("Telegram lagging chats not read (%s)", type(exc).__name__)
 
     async def _mark(self, at: datetime) -> None:
         if self._hold() or not self._client.is_connected():
