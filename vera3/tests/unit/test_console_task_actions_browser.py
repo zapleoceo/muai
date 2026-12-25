@@ -1,4 +1,4 @@
-"""Действия владельца с задачей в Пульте: одно нажатие, причина по желанию, «Отменить», сбой сервера."""
+"""Действия владельца с задачей в Пульте: одно нажатие, причина по желанию, «Вернуть как было», сбой сервера."""
 import json
 
 import pytest
@@ -39,10 +39,10 @@ async def test_pause_in_one_click_with_undo(served, chromium):  # noqa: F811
     await no_reason_form(card)
     await card.get_by_role("status").filter(has_text="Задача на паузе").wait_for()
     await card.locator(".story-text").filter(has_text=DEFAULT).first.wait_for()
-    await card.get_by_role("button", name="Отменить", exact=True).click()
+    await card.get_by_role("button", name="Вернуть как было", exact=True).click()
     await card.locator("[data-action='pause']").wait_for()
     await card.get_by_role("status").filter(has_text="Действие отменено. Пауза снята").wait_for()
-    assert not await card.get_by_role("button", name="Отменить", exact=True).count()
+    assert not await card.get_by_role("button", name="Вернуть как было", exact=True).count()
     assert sent == [("pause", {"reason": ""}), ("resume", {"reason": ""})]
     assert not problems
     await page.context.close()
@@ -56,7 +56,7 @@ async def test_resume_in_one_click_with_undo(served, chromium):  # noqa: F811
     await card.locator("[data-action='pause']").wait_for()
     await no_reason_form(card)
     await card.get_by_role("status").filter(has_text="Пауза снята").wait_for()
-    assert await card.get_by_role("button", name="Отменить", exact=True).count() == 1
+    assert await card.get_by_role("button", name="Вернуть как было", exact=True).count() == 1
     assert sent == [("resume", {"reason": ""})]
     assert not problems
     await page.context.close()
@@ -70,8 +70,8 @@ async def test_move_in_one_click_without_undo(served, chromium, action, notice):
     await card.locator(f"[data-action='{action}']").click()
     await card.get_by_role("status").filter(has_text=notice).wait_for()
     await no_reason_form(card)
-    # обратного действия на сервере нет — кнопку «Отменить» не обещаем
-    assert not await card.get_by_role("button", name="Отменить", exact=True).count()
+    # обратного действия на сервере нет — кнопку «Вернуть как было» не обещаем
+    assert not await card.get_by_role("button", name="Вернуть как было", exact=True).count()
     assert sent == [(action, {"reason": ""})]
     assert not problems
     await page.context.close()
@@ -145,4 +145,24 @@ async def test_server_failure_shows_message_and_keeps_state(served, chromium):  
     assert sent == [("pause", {"reason": "проверка"})]
     # отказ 500 здесь ожидаемый: браузер сам пишет его в консоль
     assert not [p for p in problems if "status of 500" not in p]
+    await page.context.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("gesture", ["hold-enter", "double-enter", "double-space"])
+async def test_keyboard_cannot_cancel_by_accident(served, chromium, gesture):  # noqa: F811
+    page, problems, card, sent = await open_card(chromium, served, "T-free")
+    await card.locator("[data-action='cancel']").focus()
+    if gesture == "hold-enter":
+        for _ in range(5):  # повторный keydown без keyup — это автоповтор удержанной клавиши
+            await page.keyboard.down("Enter")
+        await page.keyboard.up("Enter")
+    else:
+        key = "Enter" if gesture == "double-enter" else "Space"
+        await page.keyboard.press(key)
+        await page.keyboard.press(key)
+    await page.wait_for_timeout(500)
+    assert sent == []
+    assert await card.locator("[data-action='cancel']").is_enabled()
+    assert not problems
     await page.context.close()

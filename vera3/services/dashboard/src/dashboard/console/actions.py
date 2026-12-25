@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field
 from vera_shared.office import agent_answer
 from vera_shared.room import privacy
 from vera_shared.room.handoff import HandoffError
+from vera_shared.room.owner_actions import OWNER_DEFAULT_REASON
 from vera_shared.room.questions import QuestionNotFound, QuestionState
 from vera_shared.room.source_kind import HUMAN
 from vera_shared.room.tasks import StaleLease, TaskBusy, TaskNotFound
@@ -75,9 +76,6 @@ class ReasonBody(BaseModel):
 
 
 # Кнопки задачи в Пульте: владельцу причина по желанию; агенту через MCP (ACTOR) — по-прежнему обязательна.
-OWNER_DEFAULT_REASON = "решение владельца в Пульте"
-
-
 class TaskActionBody(BaseModel):
     reason: str = Field(default="", max_length=2000)
 

@@ -18,6 +18,7 @@ from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.llm import agent_registry
 from vera_shared.pult_bridge import VIA_MCP
 from vera_shared.room import questions
+from vera_shared.room.owner_actions import OWNER_DEFAULT_REASON
 from vera_shared.timeutil import utc_naive_now
 
 pytestmark = pytest.mark.asyncio
@@ -141,3 +142,13 @@ async def test_answers_of_pm_and_agents_are_not_feedback_of_the_owner(sqlite_db)
     found = json.dumps(await feedback.collect_feedback(now - timedelta(minutes=2), now + timedelta(minutes=2)),
                        ensure_ascii=False)
     assert "Ответ owner" in found and "Ответ pm" not in found and "claude-duet" not in found
+
+
+async def test_default_console_reason_is_not_quoted_as_the_owner(sqlite_db):
+    tid = "office-item-20261225"
+    await add(sqlite_db, _task(tid, "Vera", "open"),
+              *(Change(room="main", task_id=tid, agent="owner", at=START, kind=kind, source_kind="human",
+                       text=text, data={})
+                for kind, text in (("paused", OWNER_DEFAULT_REASON), ("cancelled", "Это дубль"))))
+    rows = {r["kind"]: r["feedback"] for r in await feedback.collect_feedback(START, END)}
+    assert rows == {"paused": "Пауза", "cancelled": "Это дубль"}
