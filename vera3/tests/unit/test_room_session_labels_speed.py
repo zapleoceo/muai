@@ -97,16 +97,24 @@ async def test_new_labels_equal_old(sqlite_db, case, caplog):
 
 
 @pytest.mark.asyncio
-async def test_many_labels_cross_the_chunk(sqlite_db, monkeypatch):
-    """Длинный список меток делится на части; ответ тот же, что у старого расчёта."""
-    monkeypatch.setattr(session_labels, "_CHUNK", 3)
-    messages = [("claude", f"s{i}") for i in range(10)]
-    messages += [("codex", "s4"), ("codex", "s9"), ("s7", None)]
+async def test_hundreds_of_labels_take_three_reads(sqlite_db, monkeypatch):
+    """У агента 400 меток: ответ прежний, число запросов от числа меток не зависит."""
+    calls = []
+    messages = [("claude", f"s{i}") for i in range(400)]
+    messages += [("codex", "s4"), ("codex", "s399"), ("s7", None)]
     async with sqlite_db() as s:
         await _fill(s, messages)
         want, _ = await _old_labels(s, ROOM, "claude", ("s2",))
+        real = s.execute
+
+        async def counted(*args, **kwargs):
+            calls.append(args[0])
+            return await real(*args, **kwargs)
+
+        monkeypatch.setattr(s, "execute", counted)
         assert await _exclusive_labels(s, ROOM, "claude", ("s2",)) == want
-        assert want == {f"s{i}" for i in (0, 1, 3, 5, 6, 8)}
+    assert want == {f"s{i}" for i in range(400)} - {"s2", "s4", "s7", "s399"}
+    assert len(calls) == 3
 
 
 @pytest.mark.asyncio

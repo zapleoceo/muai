@@ -168,9 +168,28 @@ async def test_146_labels_read_by_index_on_50k_messages(conn, agent, reserved):
     for p in new_plans:
         assert all("Seq Scan" not in kind for kind, _ in p["scans"]), p["plan"]
         assert all(index in INDEXES for _, index in p["scans"]), p["plan"]
-    # Старый читал всю комнату трижды; новый — диапазон своего агента и по строке на проверку.
+    # Старый читал всю комнату трижды; новый — строки своего агента, спорной метки и агента с именем метки.
     assert before >= 3 * TOTAL * 0.9
-    assert after <= TOTAL // len(AGENTS) + 100
+    assert after <= TOTAL // 5
+
+
+async def test_146_an_agent_with_400_labels_takes_three_reads(conn):
+    """На проде у одного агента сотни меток: запросов столько же, последовательных проходов нет."""
+    await _fill(conn)
+    await conn.execute("""
+        INSERT INTO room_messages (room, message_id, from_agent, from_session, status, body)
+        SELECT $1, 'busy' || g, 'busy', 'busy-s' || g % 400, 'info', repeat('x', 200)
+        FROM generate_series(1, 2000) g""", ROOM)
+    await conn.execute("""
+        INSERT INTO room_messages (room, message_id, from_agent, from_session, status, body)
+        VALUES ($1, 'taken', 'codex', 'busy-s7', 'info', 'x'), ($1, 'named', 'busy-s8', NULL, 'info', 'x')""", ROOM)
+    await _run(conn, UP)
+    await conn.execute("VACUUM ANALYZE room_messages")
+    got, plans = await _profile(_exclusive_labels, ROOM, "busy", ("busy-s9",))
+    _report("busy: 400 меток", plans)
+    assert got == {f"busy-s{i}" for i in range(400)} - {"busy-s7", "busy-s8", "busy-s9"}
+    assert len(plans) == 3
+    assert all("Seq Scan" not in kind for p in plans for kind, _ in p["scans"])
 
 
 async def test_without_146_old_reads_are_sequential(conn):
