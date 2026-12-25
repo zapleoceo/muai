@@ -13,6 +13,7 @@ from vera_shared.office.full_brief import NEXT_ACTION_MAX
 from vera_shared.redact_view import redact_view
 
 FIELDS = ("Цель", "Сейчас", "Нужно", "Контекст", "Зависимости и доступы", "Критерии", "Тесты", "Проверка в проде")
+NOT_GIVEN = "PM не указал, уточни перед началом работы"
 # Words after the block are dropped. Greedy: with two blocks nothing parses, so a draft is never taken for the brief.
 _FENCED = re.compile(r"```(?:json)?(.*)```.*", re.S | re.I)
 
@@ -92,14 +93,26 @@ def _flat(data: dict) -> dict:
     return {**inner, **data} if isinstance(inner, dict) and not any(k in data for k in FIELDS) else data
 
 
+def _words(value: object) -> str:
+    """A field of the brief as text. Some models give a list of points."""
+    if isinstance(value, list):
+        value = "; ".join(v.strip() for v in value if isinstance(v, str) and v.strip())
+    return value.strip() if isinstance(value, str) else ""
+
+
 def brief(row: dict, answer: str) -> dict:
     raw = answer.strip()
     data = json.loads(found[1] if (found := _FENCED.fullmatch(raw)) else raw)
     if not isinstance(data, dict):
         raise ValueError("нужен объект JSON")
     data = _flat(data)
-    if missing := [k for k in FIELDS if not isinstance(data.get(k), str) or len(data[k].strip()) < 5]:
-        raise ValueError(f"не заполнены поля: {', '.join(missing)}")
+    data = {**data, **{k: _words(data.get(k)) for k in FIELDS}}
+    if missing := [k for k in FIELDS if len(data[k]) < 5]:
+        # An order of outsiders without a full brief is not work for the pool: Duet and DOT look at it by hand.
+        if not row["trusted"] or ("Цель" in missing and "Нужно" in missing):
+            raise ValueError(f"не заполнены поля: {', '.join(missing)}")
+        # The rest is still a usable brief. Without a full one the estimate is not trusted.
+        data = {**data, **dict.fromkeys(missing, NOT_GIVEN), "complexity": None}
     source = f"Событие №{row['event_id']}" if row["event_id"] is not None else row["id"]
     header = f"Проект {row['project']} · {source}"
     if not row["trusted"]:

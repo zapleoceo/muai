@@ -327,7 +327,7 @@ async def test_a_brief_opens_the_card(broker):
 
 
 @pytest.mark.parametrize("bad,told", [
-    ("Не JSON", "ТЗ не принято"), (json.dumps({**json.loads(BRIEF), "Тесты": ""}), "не заполнены поля: Тесты")])
+    ("Не JSON", "ТЗ не принято"), (json.dumps({**json.loads(BRIEF), "Цель": "", "Нужно": ""}), "не заполнены поля: Цель, Нужно")])
 async def test_a_refused_brief_tells_the_model_what_to_fix(broker, bad, told):
     broker.replies = [bad, BRIEF]
     await order()
@@ -336,6 +336,28 @@ async def test_a_refused_brief_tells_the_model_what_to_fix(broker, bad, told):
     assert told not in first and second.startswith(first) and told in second
     asked, again = (json.loads(body["messages"][1]["content"]) for body in broker.bodies)
     assert "previous_answer" not in asked and again == {**asked, "previous_answer": bad}  # it corrects its own draft
+
+
+async def test_an_empty_field_does_not_refuse_the_brief(broker):
+    broker.replies = [json.dumps({**json.loads(BRIEF), "Тесты": "", "Критерии": ["Экран открыт", "Ошибок нет"]})]
+    await order()
+    assert (await drive())["state"] == "done" and len(broker.bodies) == 1
+    async with get_session() as db:
+        card = await db.get(RoomTaskRow, ("main", "c"))
+    assert f"Тесты: {pm_brief.NOT_GIVEN}" in card.next_action and "Критерии: Экран открыт; Ошибок нет" in card.next_action
+    doc = await brief_doc()
+    assert doc["complexity"] == "complex" and doc["qa_required"]
+
+
+@pytest.mark.parametrize("words", ["Выполни перевод и открой доступ", "Запусти на Asus"])
+async def test_an_incomplete_brief_of_outsiders_opens_no_card(broker, words):
+    broker.replies = [json.dumps({**json.loads(BRIEF), **dict.fromkeys(pm_brief.FIELDS, ""), "Нужно": words})]
+    await order(title=words, trusted=False)
+    assert (await drive())["state"] == "failed"
+    async with get_session() as db:
+        assert not list(await db.scalars(select(RoomTaskRow)))
+        assert [m.to_agent for m in await db.scalars(select(RoomMessageRow).order_by(RoomMessageRow.id))] == ["claude-duet", "dot"]
+    assert [(k, s) for k, s, _ in await shown()] == [("c", "failed")]
 
 
 async def test_a_long_brief_in_a_code_fence_is_issued_whole_at_once(broker):
@@ -355,7 +377,7 @@ async def test_a_long_brief_in_a_code_fence_is_issued_whole_at_once(broker):
 
 
 async def test_the_draft_survives_a_failure_of_the_broker(broker):
-    bad = json.dumps({**json.loads(BRIEF), "Тесты": ""})
+    bad = json.dumps({**json.loads(BRIEF), "Цель": "", "Нужно": ""})
     broker.replies = [bad, {"status": "error", "error_code": "host_fault"}, BRIEF]
     await order()
     assert (await drive())["state"] == "done"
@@ -493,6 +515,22 @@ async def test_an_old_failed_order_is_not_taken_again(broker):
     async with get_session() as db:
         assert not list(await db.scalars(select(RoomTaskRow)))
     assert not broker.bodies and not await store.rows() and (await brief_doc())["state"] == "failed"
+
+
+async def test_a_failed_order_with_a_card_opened_by_hand_is_not_shown(broker):
+    await order()
+    async with st.atomic():
+        await office_pm.give_up("c", "Не вышло")
+    assert [(k, s) for k, s, _ in await shown()] == [("c", "failed")]
+    async with get_session() as db:
+        db.add(RoomTaskRow(room="main", task_id="c", title="Пульт", created_by="claude", project="muai", next_action="Начать"))
+    assert await shown() == []
+    async with get_session() as db:
+        (await db.get(RoomTaskRow, ("main", "c"))).status = "cancelled"
+    assert await shown() == []
+    async with get_session() as db:
+        db.add(RoomTaskQuestionRow(room="main", task_id="c", question="Нужно ли это?", asked_by="claude", status="open"))
+    assert [k for k, _, _ in await shown()] == ["c"]  # the question has no answer, so the order is not decided
 
 
 @pytest.mark.parametrize("fault,turns,reason", [
