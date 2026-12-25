@@ -317,25 +317,15 @@ async def test_dashboard_session_comes_from_console_bridge_once(sqlite_db, monke
 
 async def test_broker_usage_is_fetched_server_side_with_management_key(sqlite_db, monkeypatch):
     """Расход в пульте берёт сервер ключом управления, а не cookie Брокера в браузере."""
-    import dashboard.console.broker_management as bm
-    key = "ab" * 32
-    monkeypatch.setenv("BROKER_MANAGEMENT_KEY", key)
-    monkeypatch.setenv("BROKER_URL", "https://aib.zapleo.com")
+    from broker_kit import upstream
     seen: list[httpx.Request] = []
     report = {"scope": "owner", "currency": "USD", "total": {}}
 
     def broker(request: httpx.Request) -> httpx.Response:
         seen.append(request)
-        return httpx.Response(200, json=report) if "bad" not in str(request.url) else httpx.Response(404)
+        return httpx.Response(200, json=report)
 
-    original = bm._client
-
-    def mocked() -> httpx.AsyncClient:
-        configured = original()  # проверка ключа и адреса настоящая
-        return httpx.AsyncClient(base_url=str(configured.base_url), headers=configured.headers,
-                                 transport=httpx.MockTransport(broker))
-
-    monkeypatch.setattr(bm, "_client", mocked)
+    key = upstream(monkeypatch, broker)  # проверка ключа и адреса настоящая
     async with client(console_app()) as c:
         ok = await c.get("/console/api/studio/broker/usage?from=2026-12-01&to=2026-12-08")
         assert ok.status_code == 200 and ok.json() == report, ok.text

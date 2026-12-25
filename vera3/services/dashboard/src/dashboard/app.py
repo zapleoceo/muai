@@ -17,6 +17,7 @@ from dashboard.access_log import hide_login_codes
 from dashboard.assets_routes import router as assets_router
 from dashboard.auth_routes import router as auth_router
 from dashboard.console import (
+    broker_api,
     office_pm,
     office_qa_role,
     office_telemetry,
@@ -97,6 +98,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         await stop_scheduler(studio_worker)
         await stop_watchdog(watchdog)
         await finance_read_stats.stop()
+        await broker_api.close()
         await close_engine()
 
 
