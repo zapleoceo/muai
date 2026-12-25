@@ -41,7 +41,7 @@ async def test_group_chunk_marks_missing_events_with_batch_miss():
 
 def test_backoff_ladder_is_fully_used():
     # Two-phase: schedule берёт BACKOFF[rc] (SQL [rc+1]) для rc=0..4,
-    # release инкрементит rc; rc>=MAX_RETRIES → dead. Все 5 ступеней живые.
+    # и там же инкрементит rc; rc>=MAX_RETRIES → dead. Все 5 ступеней живые.
     assert BACKOFF_MINUTES == [1, 5, 30, 120, 720]
     assert MAX_RETRIES == 5
     for rc in range(MAX_RETRIES):

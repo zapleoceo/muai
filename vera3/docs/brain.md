@@ -194,7 +194,8 @@ always timed out was paid for forever. Now a timeout, a refusal or an unusable a
 and sets `triage_next_retry_at` (`after_failure`: 1, 5, 30, 120, 720 min, then `dead`); the claim skips an event until
 that time. The first batch miss is free and is retried singly at once. An outage (`NO_CAPACITY`: cap, cooldown, 429,
 Broker down) spends no attempt: `after_outage` waits a tenth of the event's age, 30 s to 30 min. `JOB_RUNNING` waits 15 s.
-Success resets the counter. `dead` is no longer a trap: `dead_until` gives one more try a day, 3 times
+Success resets the counter. An exception (`error`) is counted the same way by `retry_errors`. `dead` is no longer
+a trap: `dead_until` gives one more try a day, exactly 3 times, 9 calls in all
 (`release_dead`, events received within 14 days), then it is final with the reason in `triage_error`. Editing the text
 (`events/edit.py`) requeues a dead event with a clean counter. Events that were dead before this change stay dead.
 

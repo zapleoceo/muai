@@ -1,7 +1,7 @@
 """When a failed event is tried again and when it is given up.
 
-One counter, `events.triage_retry_count`, for every failure of the event itself: a timeout,
-a refusal, an unusable answer, an exception. An outage of the model is nobody's fault and
+One counter, `events.triage_retry_count`, counts the failures of the event itself: a timeout,
+a refusal, an unusable answer, an exception (counted by the retry loop). An outage of the model is nobody's fault and
 costs only a pause.
 """
 from __future__ import annotations
@@ -21,7 +21,7 @@ OUTAGE_PAUSE_MAX = timedelta(minutes=30)
 
 def dead_until(attempts: int, now: datetime) -> datetime | None:
     """The next try of a dead event, None when it stays dead."""
-    return now + DEAD_PAUSE if attempts < MAX_RETRIES + DEAD_RETRIES else None
+    return now + DEAD_PAUSE if attempts <= MAX_RETRIES + DEAD_RETRIES else None
 
 
 def after_failure(attempts: int, now: datetime) -> dict[str, Any]:

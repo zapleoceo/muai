@@ -22,10 +22,12 @@ DEAD_MAX_AGE = timedelta(days=14)
 #: A media worker may still be writing the text.
 EMPTY_AFTER = timedelta(minutes=10)
 
-# Two phases, so every attempt waits its own backoff.
+# Two phases, so every attempt waits its own backoff. The failure is counted in the first one,
+# with the same thresholds as retry_policy.after_failure.
 _SCHEDULE = text("""
     UPDATE events SET
       triage_status = CASE WHEN triage_retry_count >= :max_retries THEN 'dead' ELSE triage_status END,
+      triage_retry_count = triage_retry_count + 1,
       triage_next_retry_at = CASE
         WHEN triage_retry_count >= :final THEN NULL
         WHEN triage_retry_count >= :max_retries THEN NOW() + INTERVAL '1 day'
@@ -35,7 +37,7 @@ _SCHEDULE = text("""
     RETURNING id, triage_status
 """)
 _RELEASE = text("""
-    UPDATE events SET triage_status = 'pending', triage_retry_count = triage_retry_count + 1,
+    UPDATE events SET triage_status = 'pending',
       triage_started_at = NULL, triage_next_retry_at = NULL
     WHERE triage_status = 'error' AND triage_next_retry_at < NOW()
     RETURNING id

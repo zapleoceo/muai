@@ -76,19 +76,37 @@ async def test_outage_spends_no_attempt_and_success_resets(pg_db, model):  # noq
 
 
 @pytest.mark.asyncio
-async def test_dead_is_released_then_final(pg_db):  # noqa: F811
+@pytest.mark.parametrize("error", [LLMCallFailed("model refused"), RuntimeError("bad answer")], ids=["refusal", "exception"])
+async def test_dead_gets_exactly_three_more_tries(pg_db, model, error):  # noqa: F811
+    """Настоящий круг: триаж и цикл повторов. Тест двигает только сроки."""
     from brain_triage.retry_loop import release_dead, retry_errors
+    from brain_triage.worker import process_pending
+    eid = await _add(pg_db)
+    model.side_effect = error
+    seen = []
+    for _ in range(60):
+        await process_pending()
+        await retry_errors()
+        row = await _get(pg_db, eid)
+        if model.await_count > len(seen):
+            pause = row.triage_next_retry_at
+            seen.append(pause and round((pause - utc_naive_now()).total_seconds() / 60))
+        async with pg_db() as s:
+            await s.execute(update(EventRow).where(EventRow.triage_next_retry_at.is_not(None))
+                            .values(triage_next_retry_at=utc_naive_now() - timedelta(minutes=1)))
+        await retry_errors()
+        await release_dead()
+    # Первая попытка, пять повторов, затем по одной в сутки три раза.
+    assert seen == [1, 5, 30, 120, 720, 1440, 1440, 1440, None] and model.await_count == 9
+    assert (row.triage_status, row.triage_retry_count) == ("dead", 9)
+
+
+@pytest.mark.asyncio
+async def test_old_dead_event_is_not_released(pg_db):  # noqa: F811
+    from brain_triage.retry_loop import release_dead
     past = utc_naive_now() - timedelta(minutes=1)
-    due = await _add(pg_db, triage_status="dead", triage_retry_count=6, triage_next_retry_at=past)
-    old = await _add(pg_db, triage_status="dead", triage_next_retry_at=past, received_at=past - timedelta(days=60))
-    failed = [await _add(pg_db, triage_status="error", triage_retry_count=n) for n in (0, 5, 8)]
-    assert await release_dead() == 1
-    await retry_errors()
-    assert (await _get(pg_db, due)).triage_status == "pending"
-    assert (await _get(pg_db, old)).triage_status == "dead"
-    rows = [await _get(pg_db, eid) for eid in failed]
-    assert [r.triage_status for r in rows] == ["error", "dead", "dead"]
-    assert rows[1].triage_next_retry_at and rows[2].triage_next_retry_at is None
+    await _add(pg_db, triage_status="dead", triage_next_retry_at=past, received_at=past - timedelta(days=60))
+    assert await release_dead() == 0
 
 
 @pytest.mark.asyncio
