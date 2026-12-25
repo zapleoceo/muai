@@ -92,9 +92,10 @@ class Recorder:
         """Слияние создало строку: откат её удалит. `keys` — полный первичный ключ."""
         self.report.created.append({"table": table, "keys": keys})
 
-    def deleted(self, row: DeclarativeBase) -> None:
+    def deleted(self, row: DeclarativeBase, hidden: dict[str, Any] | None = None) -> None:
+        """`hidden` — чем заменить поля, которым не место в журнале."""
         self.report.deleted.append(
-            {"table": row.__tablename__, "row": row_dict(row)})
+            {"table": row.__tablename__, "row": {**row_dict(row), **(hidden or {})}})
 
     def before_update(self, row: DeclarativeBase, fields: Iterable[str]) -> None:
         pk = _pk(row)

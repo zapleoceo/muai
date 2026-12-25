@@ -26,6 +26,7 @@ from vera_shared.db.models_graph import (
     RelationshipRow,
 )
 from vera_shared.db.models_links import EntityNicknameRow, EventEntityRow, VoiceSpeakerMapRow
+from vera_shared.db.models_pair_roles import PairRoleInferenceRow, PairRoleRunRow
 from vera_shared.graph.merge import union_attributes
 from vera_shared.graph.merge_codec import decode_values, row_dict
 from vera_shared.graph.merge_links import MOVE_S
@@ -45,6 +46,8 @@ _TABLES: dict[str, type] = {
     "entity_nicknames": EntityNicknameRow,
     "voice_speaker_map": VoiceSpeakerMapRow,
     "event_entities": EventEntityRow,
+    "pair_role_inferences": PairRoleInferenceRow,
+    "pair_role_runs": PairRoleRunRow,
 }
 
 
@@ -128,6 +131,12 @@ async def _event_exists(s: AsyncSession, event_id: int) -> bool:
     return (await s.execute(select(EventRow.id).where(EventRow.id == event_id))).first() is not None
 
 
+async def _pair_exists(s: AsyncSession, row: dict[str, Any]) -> bool:
+    """Второго человека пары могли тем временем влить в другого."""
+    ends = {row["entity_a"], row["entity_b"]}
+    return set((await s.execute(select(EntityRow.id).where(EntityRow.id.in_(ends)))).scalars()) == ends
+
+
 async def _return_event_links(s: AsyncSession, report: MergeReport) -> None:
     """Производные связи с событиями обратно к удалённой сущности, пачками."""
     if report.event_links:
@@ -179,6 +188,8 @@ async def _unmerge(s: AsyncSession, report: MergeReport) -> None:
     for gone in reversed(report.deleted):
         row = decode_values(gone["row"])
         if gone["table"] == "event_entities" and not await _event_exists(s, row["event_id"]):
+            continue
+        if gone["table"].startswith("pair_role_") and not await _pair_exists(s, row):
             continue
         if gone["table"] == "relationships":
             await _drop_pruned_event_link(s, row)

@@ -6,6 +6,7 @@ from datetime import datetime
 import pytest
 from dashboard import duplicates_repo
 from sqlalchemy import select, text
+from sqlalchemy.exc import OperationalError
 from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow
 from vera_shared.db.models_graph import (
@@ -20,6 +21,7 @@ from vera_shared.db.models_links import (
     VoiceSpeakerMapRow,
 )
 from vera_shared.db.models_mcp import McpAuditRow
+from vera_shared.db.models_pair_roles import PairRoleInferenceRow, PairRoleRunRow
 from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.graph import auto_merge, collisions, guess_handover
 from vera_shared.graph.merge_actions import apply_merge
@@ -256,3 +258,62 @@ async def test_a_card_referenced_outside_the_graph_is_not_merged_away(table):
     report = await auto_merge.run(apply=True)
     assert (report["would_merge"], report["referenced"]) == (0, 1)
     assert await alive() == before
+
+
+async def test_undo_returns_pair_roles_but_quotes_never_reach_the_journal():
+    keep, drop, other = await add("K"), await add("D"), await add("X")
+    async with get_session() as s:
+        s.add_all([
+            PairRoleInferenceRow(entity_a=drop, entity_b=other, predicate="boss_of", direction="a_to_b",
+                                 confidence=0.8, quotes=["личная цитата"], rationale="личная цитата",
+                                 model="m", evidence_hash="h"),
+            PairRoleRunRow(entity_a=drop, entity_b=other, evidence_hash="h", summary="личная цитата",
+                           roles_found=1, cost_usd=0.1)])
+    done = await apply_merge(keep, [drop], "x", "test")
+    async with get_session() as s:
+        assert not (await s.execute(select(PairRoleRunRow))).scalars().all()
+        assert "цитата" not in str((await s.get(McpAuditRow, done["audit_id"])).before)
+    await undo(done["audit_id"])
+    async with get_session() as s:
+        role = (await s.execute(select(PairRoleInferenceRow))).scalar_one()
+        run = (await s.execute(select(PairRoleRunRow))).scalar_one()
+    assert (role.entity_a, role.entity_b, role.predicate, role.confidence) == (drop, other, "boss_of", 0.8)
+    assert (run.entity_a, run.roles_found, run.evidence_hash) == (drop, 1, "")
+
+
+async def test_a_database_error_on_one_pair_does_not_stop_the_pass(monkeypatch):
+    bad, good = await twins(1), await twins(2)
+
+    async def flaky(keep, drops, reason, client):
+        if keep == bad[0]:
+            raise OperationalError("x", {}, Exception("lock timeout"))
+        return await apply_merge(keep, drops, reason, client)
+
+    monkeypatch.setattr(auto_merge, "apply_merge", flaky)
+    report = await auto_merge.run(apply=True)
+    assert report["failed"] == [{"keep": bad[0], "drop": bad[1], "error": "OperationalError"}]
+    assert len(report["audit_ids"]) == 1 and good[1] not in await alive()
+
+
+async def test_a_failed_handover_keeps_the_report(monkeypatch):
+    async def broken():
+        raise OperationalError("x", {}, Exception("gone"))
+
+    await twins(1)
+    monkeypatch.setattr(auto_merge, "hand_over", broken)
+    report = await auto_merge.run(apply=True)
+    assert (len(report["audit_ids"]), report["guess_error"]) == (1, "OperationalError")
+
+
+async def test_a_guess_returned_by_undo_is_not_hidden_by_a_later_handed_one():
+    a, b, c, d = [await add(n) for n in "ABCD"]
+    await propose_merge(a, b, confidence=0.7, reason="первая")
+    await reject_pair(a, c, "занять номер: SQLite отдал бы его заново")
+    done = await apply_merge(a, [b], "x", "test")
+    await propose_merge(c, d, confidence=0.7, reason="вторая")
+    first = await guess_handover.hand_over()
+    await undo(done["audit_id"])
+    assert [i.reason for i in await duplicates_repo.load_queue()] == ["первая"]
+    second = await guess_handover.hand_over()
+    assert second not in (None, first)
+    assert await duplicates_repo.load_queue() == []

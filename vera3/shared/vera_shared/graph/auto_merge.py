@@ -14,6 +14,8 @@ from collections import Counter
 from dataclasses import dataclass
 from typing import Any
 
+from sqlalchemy.exc import SQLAlchemyError
+
 from vera_shared.db.engine import close_engine, get_session, init_engine
 from vera_shared.graph.collisions import find_email_collisions
 from vera_shared.graph.dedup import find_alias_collisions
@@ -109,19 +111,24 @@ async def run(apply: bool = False, limit: int = MAX_PER_PASS) -> dict[str, Any]:
     report: dict[str, Any] = {
         "applied": apply, "would_merge": len(pairs), "by_kind": dict(Counter(p.kind for p in pairs)),
         "protected": protected, "referenced": referenced, "limit": limit, "guesses": len(await waiting_guesses()),
-        "audit_ids": [], "failed": 0, "guess_task": None}
+        "audit_ids": [], "failed": [], "guess_task": None, "guess_error": None}
     if not apply:
         return report
     for pair in pairs[:limit]:
         try:
             done = await apply_merge(pair.keep, [pair.drop], f"авто: {pair.reason}", CLIENT)
-        except (MergeBlocked, MergeError) as error:
+        except (MergeBlocked, MergeError, SQLAlchemyError, OSError) as error:
             log.warning("авто-слияние %s в %s не выполнено: %s", pair.drop, pair.keep,
                         type(error).__name__)
-            report["failed"] += 1
+            report["failed"].append({"keep": pair.keep, "drop": pair.drop,
+                                     "error": type(error).__name__})
             continue
         report["audit_ids"].append(done["audit_id"])
-    report["guess_task"] = await hand_over()
+    try:
+        report["guess_task"] = await hand_over()
+    except (SQLAlchemyError, OSError) as error:
+        log.warning("догадки не отданы в Офис: %s", type(error).__name__)
+        report["guess_error"] = type(error).__name__
     return report
 
 
