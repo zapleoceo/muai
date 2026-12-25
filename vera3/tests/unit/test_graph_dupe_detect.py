@@ -41,7 +41,7 @@ class TestKeys:
     def test_translit_pairs_collapse(self):
         pairs = [("Виктор Гавриленко", "Viktor Gavrylenko"),
                  ("Вадим Кудрявцев", "Vadim Kudryavtsev"),
-                 ("Дмитрий Егоров", "Dmitriy Yegorov"),
+                 ("Дмитрий Ефимов", "Dmitriy Yefimov"),
                  ("Юлія Гринь", "Yuliia Hryn"),
                  ("Tania Troshchylo", "Таня Трощило")]
         for a, b in pairs:

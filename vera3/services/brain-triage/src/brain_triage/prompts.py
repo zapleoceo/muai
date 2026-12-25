@@ -14,19 +14,20 @@ from vera_shared.text_chunks import llm_excerpt
 
 from brain_triage.claim import is_bulk
 from brain_triage.config import BATCH_EVENT_CHARS
+from brain_triage.owner_context import OwnerContext
 
 _PROJECT_ENUM = "|".join(PROJECTS)
 
+# Generic text for the public repository: personalize() puts in the owner's values from the database.
 _TRIAGE_CONTEXT = (
-    "Контекст Димы: Branch Director IT STEP Academy Jakarta (апрель 2026, "
-    "проект itstep), переезд в Индонезию/виза, совладелец бара Veranda во "
-    "Вьетнаме (проект veranda), жена Маша и дочь Лиза (family), босс "
-    "Дмитрий Егоров (yegorov@itstep.org)."
+    "Контекст Димы: работа в IT STEP Academy (проект itstep), бар Veranda "
+    "(проект veranda), семья (family)."
 )
+_FAMILY_RULE = "family — семья/родители;"
 _TRIAGE_RULES = (
     "Правила project: itstep — академия в Джакарте (группы/студенты/"
     "должники/лиды/команда); veranda — бар во Вьетнаме (смены/заказы/"
-    "выручка/поставки); family — Маша/Лиза/родители; personal — личные "
+    "выручка/поставки); " + _FAMILY_RULE + " personal — личные "
     "дела Димы; news — новости/рассылки; other — всё прочее.\n"
     "Правила nature: world_event — факт мира; my_intent — Дима сам "
     "формулирует запрос/идею.\n"
@@ -97,18 +98,27 @@ def _event_data(row: EventRow, content: str) -> dict[str, Any]:
     }
 
 
-def build_single_prompt(row: EventRow) -> list[dict[str, str]]:
+def personalize(system: str, owner: OwnerContext | None) -> str:
+    """The owner's values go in as they are, after any .format(). Without them the text stays generic."""
+    if owner is None:
+        return system
+    # Family first: the context stands earlier in the text, so neither value can be mistaken for a slot.
+    system = system.replace(_FAMILY_RULE, f"family — {owner.family};", 1)
+    return system.replace(_TRIAGE_CONTEXT, owner.context, 1)
+
+
+def build_single_prompt(row: EventRow, owner: OwnerContext | None = None) -> list[dict[str, str]]:
     system = VOICE_TRIAGE_PROMPT_TEMPLATE if row.source == "voice" else TRIAGE_PROMPT_TEMPLATE
     data = _event_data(row, llm_excerpt(row.content_text or ""))
-    return [{"role": "system", "content": system}, untrusted_json_message("EVENT", data)]
+    return [{"role": "system", "content": personalize(system, owner)}, untrusted_json_message("EVENT", data)]
 
 
-def build_batch_prompt(rows: list[EventRow]) -> list[dict[str, str]]:
+def build_batch_prompt(rows: list[EventRow], owner: OwnerContext | None = None) -> list[dict[str, str]]:
     # event_id at the start of every entry, so the model ties each result to its own event.
     events = [
         {"event_id": r.id, **_event_data(r, llm_excerpt(r.content_text or "", BATCH_EVENT_CHARS))}
         for r in rows
     ]
     note = _BULK_NOTE if all(is_bulk(r) for r in rows) else ""
-    system = TRIAGE_BATCH_PROMPT_HEADER.format(n=len(rows))
+    system = personalize(TRIAGE_BATCH_PROMPT_HEADER.format(n=len(rows)), owner)
     return [{"role": "system", "content": system}, untrusted_json_message("EVENT", {"events": events}, note)]

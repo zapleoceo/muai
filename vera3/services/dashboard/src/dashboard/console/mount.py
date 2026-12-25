@@ -5,7 +5,7 @@ import os
 import re
 
 from fastapi import APIRouter, FastAPI, HTTPException
-from fastapi.responses import RedirectResponse
+from fastapi.responses import RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from starlette.types import Scope
 
@@ -76,6 +76,11 @@ class BuildStatic(StaticFiles):
         if build != pages.STATIC_VERSION and rest.endswith((".js", ".css")):
             raise HTTPException(404)
         return rest
+
+    async def get_response(self, path: str, scope: Scope) -> Response:
+        if path.replace(os.sep, "/") == pages.START_CSS:
+            return Response(pages.start_styles(), media_type="text/css")
+        return await super().get_response(path, scope)
 
 
 def mount_console(app: FastAPI) -> None:

@@ -227,6 +227,10 @@ async def test_retract_after_lease_only_by_original_instance(sqlite_db, expired)
             await qt.room_task_answer_ack("T1", version, qid, CLAUDE, withdraw=True, instance=bad)
     result = await qt.room_task_answer_ack("T1", token, qid, CLAUDE, withdraw=True, instance=handle)
     assert result["question"]["status"] == "withdrawn"
+    if expired:  # nobody took the card, so its holder goes on
+        assert (await task_row()).status == "in_progress"
+        assert (await kinds())[-1] == "unblocked"
+        return
     assert (await task_row()).status == "blocked"
     assert (await kinds())[-1] == "ack_answer"
     assert (await r.room_task_claim("T1", CODEX))["task"]["fencing_token"] > token

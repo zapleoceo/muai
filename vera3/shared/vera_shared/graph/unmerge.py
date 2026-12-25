@@ -32,6 +32,7 @@ from vera_shared.graph.merge_codec import decode_values, row_dict
 from vera_shared.graph.merge_links import MOVE_S
 from vera_shared.graph.merge_outside import return_outside_refs
 from vera_shared.graph.merge_report import MergeReport
+from vera_shared.knowledge.facts_lock import lock_fact_moves
 from vera_shared.links.model import MANUAL
 
 CHUNK = 1000
@@ -153,6 +154,7 @@ async def _return_event_links(s: AsyncSession, report: MergeReport) -> None:
 
 
 async def _unmerge(s: AsyncSession, report: MergeReport) -> None:
+    await lock_fact_moves(s)
     keep = await s.get(EntityRow, report.keep_id)
     if keep is None:
         raise UnmergeError(f"keep {report.keep_id} уже не существует: если карточку влили в другую, "

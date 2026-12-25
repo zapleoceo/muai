@@ -228,7 +228,7 @@ async def test_recent_events_rejects_bad_secret():
 @pytest.mark.asyncio
 async def test_entity_context_composes_full_response():
     entity = SimpleNamespace(
-        id=42, name="Дмитрий Егоров", type="person",
+        id=42, name="Дмитрий Петров", type="person",
         canonical_id=None, attributes={},
         last_seen_at=datetime(2026, 7, 3),
     )
@@ -244,7 +244,7 @@ async def test_entity_context_composes_full_response():
         result = await entity_context(name="Дмитрий",
                                        x_internal_secret="test-internal-secret")
     assert result["entity_id"] == 42
-    assert result["name"] == "Дмитрий Егоров"
+    assert result["name"] == "Дмитрий Петров"
     assert result["recent_30d_messages"] == 3
     assert result["relationships"][0]["predicate"] == "coworker_of"
     assert result["aliases"] == ctx["aliases"]
