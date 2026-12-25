@@ -45,7 +45,8 @@ def _claim_sql(only: str = "") -> str:
     return f"""
             UPDATE events
             SET triage_status = 'processing',
-                triage_started_at = NOW()
+                triage_started_at = NOW(),
+                triage_next_retry_at = NULL
             WHERE id IN (
               SELECT id FROM events
               WHERE triage_status = 'pending' AND content_text != '' {only}
@@ -55,7 +56,7 @@ def _claim_sql(only: str = "") -> str:
             )
             RETURNING id, source, source_event_id, account, category,
                       content_text, occurred_at, importance, metadata,
-                      triage_started_at, triage_error
+                      triage_started_at, triage_error, triage_retry_count, received_at
             """
 
 
@@ -96,7 +97,9 @@ async def _claim_batch(limit: int = BATCH_SIZE) -> list[EventRow]:
         mappings: list[RowMapping] = []
         skipped: list[str] = []     # занятые пачки: их место в этом захвате достаётся другим событиям
         while (room := limit - len(mappings)) > 0:
-            free = "AND COALESCE(triage_error, '') != ALL(CAST(:skipped AS text[]))"
+            # Ждущую пачку добирает _claim_waiting, там пауза отдельного события не важна.
+            free = ("AND COALESCE(triage_error, '') != ALL(CAST(:skipped AS text[])) "
+                    "AND (triage_next_retry_at IS NULL OR triage_next_retry_at <= NOW())")
             rs = await s.execute(text(_claim_sql(f"{_LIVE_SQL} {free}")),
                                  {"batch": room, "live_since": since, "skipped": skipped})
             taken = list(rs.mappings().all())
@@ -123,6 +126,7 @@ async def _claim_batch(limit: int = BATCH_SIZE) -> list[EventRow]:
             # для fence финальных UPDATE'ов и исключения batch-miss из групп
             triage_started_at=m["triage_started_at"],
             triage_error=m["triage_error"],
+            triage_retry_count=m["triage_retry_count"], received_at=m["received_at"],
         )
         out.append(ev)
     return out

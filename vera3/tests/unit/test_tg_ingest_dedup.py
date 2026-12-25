@@ -155,3 +155,23 @@ async def test_live_group_and_backfill_use_same_peer(kind, marked):
     [row] = await _rows()
     assert row.source_event_id == f"tg:{marked}:71"
     assert row.metadata_["chat_id"] == marked
+
+
+@pytest.mark.usefixtures("sqlite_db")
+@pytest.mark.asyncio
+async def test_unresolved_sender_is_saved_and_unresolved_chat_is_reported():
+    """Раньше любая ошибка get_chat/get_sender молча выбрасывала сообщение."""
+    from ingestor_telegram import userbot
+
+    chat = User(id=2, first_name="Аня", username="anya")
+    msg = _msg(9, chat, None)
+    msg.get_sender.side_effect = ValueError("no input entity")
+    with patch.object(userbot, "sync_message_entities", AsyncMock()):
+        assert await userbot.save_message(SimpleNamespace(), msg, me_id=1) is True
+        assert await userbot.save_message(SimpleNamespace(), msg, me_id=1) is False
+        lost = _msg(10, chat, None)
+        lost.get_chat.side_effect = ConnectionError
+        with pytest.raises(ConnectionError):
+            await userbot.save_message(SimpleNamespace(), lost, me_id=1)
+    [row] = await _rows()
+    assert row.source_event_id == "tg:2:9" and "(unknown)" in row.content_text
