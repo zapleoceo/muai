@@ -29,6 +29,7 @@ async def pg_db(monkeypatch, pg_schema_reset):
         models,
         models_graph,
         models_links,
+        models_pair_roles,
         models_sources,
     )
     from vera_shared.db.engine import close_engine, get_session, init_engine

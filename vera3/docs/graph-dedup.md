@@ -35,6 +35,15 @@ name. Returns groups of ≥2 candidates ordered by size.
 Старое слияние из `graph/dedup.py`, которое
 удаляло строку сущности без журнала и теряло прозвища, голоса и связи с событиями, убрано 25.12.2026.
 
+**Ссылки вне графа** (`merge_outside.move_outside_refs`, `return_outside_refs`). Любое слияние переносит на
+победителя `inbox_items.counterparty_entity_id`, `fin_parties.entity_id` (только номер карточки, суммы и имена
+не меняются) и факты: у них вместе с карточкой пересчитывается `fact_id` и ссылки на него в `derived_from`.
+Откат возвращает всё обратно. Если у обеих карточек есть один и тот же факт из одного события, слияние
+отказывает (`MergeError`).
+Таблиц, которых в базе ещё нет, шаг не касается (`outside_refs.existing_tables`).
+
+Цепочка «B в A, затем A в D» отменяется с конца: отмена первого слияния называет номер второго.
+
 **Производные данные пары.**
 - `pair_stats` слияние удаляет каскадом, откат не возвращает: таблица пересобирается целиком из событий,
   алиасов и членств (`pair_stats_loop`, по умолчанию раз в 6 часов; сразу — `scripts/refresh_pair_stats.py`).
@@ -52,7 +61,7 @@ name. Returns groups of ≥2 candidates ordered by size.
 Группы из трёх и более, решённые пары и пары, чьё слияние отменили (`merge_actions.settled_pairs`),
 не трогаются. Владелец и узлы личности остаются за `merge_guard`. Пара пропускается (`referenced` в отчёте),
 если на удаляемую карточку ссылаются вне графа (`outside_refs.referenced_outside`): `knowledge_facts.entity_id`,
-`fin_parties.entity_id`, `inbox_items.counterparty_entity_id`. Слияние эти ссылки не переносит.
+`fin_parties.entity_id`, `inbox_items.counterparty_entity_id`: такую пару решает агент или человек.
 
 `run()` по умолчанию только считает и отдаёт числа без имён. `run(apply=True)` сливает за проход не
 больше `MAX_PER_PASS` (20) пар. Расписания нет, запуск ручной:
@@ -68,7 +77,7 @@ docker compose run --rm --no-deps brain-triage python -m vera_shared.graph.auto_
 `guess_handover.hand_over` заводит личную карточку Офиса с номерами пар, `waiting_guesses` — ещё не
 отданные. Отданное не показывается в очереди владельца. Отданные номера хранят строки
 `mcp_audit` с `tool='merge_guesses'` (`handed_ids`), поэтому предложение, вернувшееся после отмены
-слияния, не теряется.
+слияния, не теряется. В старых записях списка нет: отданным считается всё до `target_id`.
 
 Сбой базы на одной паре проход не останавливает: пара попадает в `failed` (номера и вид ошибки), сбой
 передачи догадок — в `guess_error`.

@@ -12,7 +12,12 @@ from vera_shared.timeutil import utc_naive_now
 @pytest_asyncio.fixture
 async def db(tmp_path):
     import vera_shared.db.engine as engine_mod
-    from vera_shared.db import models, models_graph, models_links  # noqa: F401
+    from vera_shared.db import (  # noqa: F401
+        models,
+        models_graph,
+        models_links,
+        models_pair_roles,
+    )
     from vera_shared.db.engine import Base, init_engine
 
     engine_mod._engine = None
