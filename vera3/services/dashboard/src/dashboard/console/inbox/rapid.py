@@ -367,11 +367,13 @@ async def _commit(ticket: Row, row: Row, result: Row, *, target_ms: int = DECISI
                               else ("memory", "Источник скрыт или недоступен · без разбора"))
             jobs.finish(job, "excluded")
             return None
+        # The locked event: a repeated triage may have found a request after the model was asked.
+        latest = {**row, "triage": fresh.triage_metadata, "status": fresh.triage_status, "nature": fresh.nature,
+                  "importance": fresh.importance, "meta": fresh.metadata_ or {}, "content": fresh.content_text}
         if result["route"] == "to_finance" and not result.get("review"):
-            # The locked event: a repeated triage may have found a request after the model was asked.
-            await business.keep_in_project(db, {
-                **row, "triage": fresh.triage_metadata, "status": fresh.triage_status, "nature": fresh.nature,
-                "meta": fresh.metadata_ or {}, "content": fresh.content_text}, result)
+            await business.keep_in_project(db, latest, result)
+        if doubts.overtaken(result, latest):
+            result = doubts.wait_triage(result)
         route = "ask" if result.get("review") else result["route"]
         task = None
         level = result.get("importance")

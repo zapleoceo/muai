@@ -23,9 +23,11 @@ from vera_shared.inbox.clarification import (
     answer_clarification,
     request_clarification,
 )
+from vera_shared.inbox.wake import TRIAGE
 
 UNSURE, SILENT, NO_TEXT = "rule:low_confidence", "rule:second_unavailable", "rule:no_text"
-QUIET = {"source": "telegram", "triage": {}, "nature": None, "importance": 10, "content": "ок", "meta": {}}
+QUIET = {"source": "telegram", "status": "done", "triage": {"needs_action": False}, "nature": None, "importance": 10,
+         "content": "ок", "meta": {}}
 
 
 def first(reaction, reason="обычный разговор"):
@@ -56,7 +58,7 @@ def test_an_outage_has_no_separate_count(by):
     ("to_finance", None), ("security_alert", None), ("needs_owner", None)])
 def test_only_the_reversible_is_applied(reaction, route):
     unsure = said(by=UNSURE)
-    result = doubts.settle(unsure, QUIET, first(reaction))
+    result = doubts.settle(unsure, QUIET, first(reaction), first("no_action"))
     if route is None:
         assert result is unsure
     else:
@@ -66,15 +68,60 @@ def test_only_the_reversible_is_applied(reaction, route):
 
 def test_a_sure_model_and_an_answer_of_the_owner_stay_as_they_are():
     sure = said("needs_owner")
-    assert doubts.settle(sure, QUIET, first("no_action")) is sure
+    calm = first("no_action")
+    assert doubts.settle(sure, QUIET, calm, calm) is sure
+    for project in ("personal", "itstep"):
+        unsure = said(by=UNSURE, project=project)
+        assert doubts.settle(unsure, {**QUIET, "owner_answer": "сделай"}, calm, calm, confirmed=True) is unsure
+        assert doubts.settle(unsure, QUIET, None) is unsure
+
+
+@pytest.mark.parametrize("second", ["assign", "to_finance", "security_alert", "needs_owner", None])
+def test_the_stronger_model_is_heard(second):
     unsure = said(by=UNSURE)
-    assert doubts.settle(unsure, {**QUIET, "owner_answer": "сделай"}, first("no_action")) is unsure
-    assert doubts.settle(unsure, QUIET, None) is unsure
+    result = doubts.settle(unsure, QUIET, first("no_action"), first(second) if second else None)
+    assert result["review"] and result["route"] == unsure["route"] and "low_confidence" not in result
+    assert (result.get("question") == doubts.THREAT) == (second == "security_alert")
 
 
-def test_it_step_is_shown_without_a_question():
-    result = doubts.settle(said(by=UNSURE, project="itstep"), QUIET, first("assign"))
+@pytest.mark.parametrize("over", [
+    {"importance": 65}, {"content": "Счёт на 300 $"}, {"content": "Нужно решить до 5 августа"},
+    {"content": "Ваш пароль изменён"}, {"triage": {"needs_action": False, "topics": ["Финансы"]}},
+    {"triage": {"needs_action": False, "topics": ["здоровье"]}}, {"triage": {}}, {"status": "error"},
+    {"triage": {"needs_action": False, "signals": [{"type": "event", "date": "2026-12-30"}]}},
+    {"triage": {"needs_action": False, "signals": [{"type": "decision"}]}}])
+def test_money_dates_threats_and_people_are_never_closed_on_a_doubt(over):
+    unsure, calm = said(by=UNSURE), first("no_action")
+    assert doubts.settle(unsure, {**QUIET, **over}, calm, calm) is unsure
+
+
+@pytest.mark.parametrize("status", ["pending", "processing"])
+def test_a_quiet_doubt_waits_for_the_first_triage(status):
+    calm = first("no_action")
+    result = doubts.settle(said(by=UNSURE), {**QUIET, "status": status, "triage": {}}, calm, calm)
+    assert (result["route"], result["reaction"], result["review"]) == ("fallback", TRIAGE, False)
+    assert result["_dispatcher"]["reaction"] is None and "low_confidence" not in result
+
+
+@pytest.mark.parametrize("reaction,second,kept", [
+    ("assign", None, "assign"), ("security_alert", None, None), ("no_action", "security_alert", None)])
+def test_confirmed_it_step_is_shown_without_a_question_or_an_alarm(reaction, second, kept):
+    unsure = said(by=UNSURE, project="itstep")
+    models = first(reaction), first(second) if second else None
+    result = doubts.settle(unsure, QUIET, *models, confirmed=True)
     assert result["route"] == "work" and not result["review"] and result["low_confidence"]
+    assert result["_dispatcher"]["reaction"] == kept and not handover.is_alarm(result)
+    assert doubts.settle(unsure, QUIET, *models) is unsure  # a guessed project closes nothing
+
+
+@pytest.mark.asyncio
+async def test_a_triage_that_changed_meanwhile_reopens_a_quiet_doubt(sqlite_db):
+    await incoming(sqlite_db)  # an explicit request, the pass has read the row before it was found
+    calm = first("no_action")
+    receipt = await run(doubts.settle(said(by=UNSURE), QUIET, calm, calm))
+    job = await st.find(jobs.INPUT, "1")
+    assert receipt["decision"] == "pending" and receipt["reaction"] == TRIAGE and "low_confidence" not in receipt
+    assert job["state"] == "fallback" and job["due"]
 
 
 @pytest.mark.asyncio
@@ -94,8 +141,8 @@ async def test_silent_second_model_waits_then_goes_to_the_coordinators(sqlite_db
 
 @pytest.mark.asyncio
 async def test_an_unsure_quiet_input_is_marked_and_stays_unread(sqlite_db):
-    await incoming(sqlite_db, action=False)
-    receipt = await run(doubts.settle(said(by=UNSURE), QUIET, first("no_action")))
+    await incoming(sqlite_db, action=False, importance=10)
+    receipt = await run(doubts.settle(said(by=UNSURE), QUIET, first("no_action"), first("spam")))
     assert receipt["decision"] == "memory" and receipt["low_confidence"] and "не уверен" in receipt["reason"]
     assert "low_confidence" in mark_read_gate.OPEN
     assert await card() is None and not await st.find(QUESTION, "1")

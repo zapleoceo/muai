@@ -168,7 +168,8 @@ async def decide_row(ports: Ports, ticket: Row, row: Row, budget: float) -> tupl
         decision = await decide(item, ports, idem_prefix=prefix, live=True, project=project, unplaced=unplaced,
                                 policy=policy, owner_answer=answer, renew_budget=bool(row.get("_renew_budget")), **extra)
     result = {**(_route_unplaced if unplaced else _route)(decision), "evidence": choice.evidence}
-    return doubts.settle(result, row, decision.verdict), decision
+    return doubts.settle(result, row, decision.verdict, decision.second,
+                         confirmed=choice.reason == "verified"), decision
 
 
 async def _handle(ports: Ports, ticket: Row) -> tuple[rapid.DispatcherReceipt | None, datetime, str | None]:

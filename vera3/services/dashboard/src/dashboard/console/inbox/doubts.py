@@ -6,12 +6,15 @@ from typing import Protocol
 from vera_shared.inbox.routing import LOW_CONFIDENCE, NO_TEXT, OUTAGES, SECOND_OUTAGE
 from vera_shared.inbox.wake import TRIAGE
 
-from dashboard.console.inbox import context
+from dashboard.console.inbox import context, mark_read_gate
 from dashboard.console.inbox.handover import JIRA_ONLY
 from dashboard.console.inbox.policy import Row
-from dashboard.console.inbox.routing_gate import important
+from dashboard.console.inbox.routing_gate import is_simple
 
 DOUBT_RECHECKS = 2
+# Topics of the first triage about the lives of people.
+PEOPLE = frozenset({"семья", "здоровье", "персонал", "найм"})
+THREAT = "Вторая модель видит возможную угрозу, но не уверена. Это угроза?"
 
 
 def recheck(ticket: Row, result: Row, *, fallback: bool) -> Row:
@@ -24,9 +27,14 @@ def recheck(ticket: Row, result: Row, *, fallback: bool) -> Row:
     doubt = by == SECOND_OUTAGE or fallback and by in (LOW_CONFIDENCE, NO_TEXT)
     if by not in OUTAGES and not (doubt and doubts < DOUBT_RECHECKS):
         return result
-    kept = {key: value for key, value in result.items() if key != "low_confidence"}
+    return {**wait_triage(result), **({"doubts": doubts + 1} if doubt else {})}
+
+
+def wait_triage(result: Row) -> Row:
+    """No decision yet: the input is looked at again, at once when its first triage ends."""
+    kept = {key: value for key, value in result.items() if key not in ("low_confidence", "outcome")}
     return {**kept, "route": "fallback", "reaction": TRIAGE, "review": False, "question": None,
-            **({"doubts": doubts + 1} if doubt else {}), "_dispatcher": {**audit, "reaction": None}}
+            "_dispatcher": {**(result.get("_dispatcher") or {}), "reaction": None}}
 
 
 class Verdict(Protocol):
@@ -37,21 +45,44 @@ class Verdict(Protocol):
     def reason(self) -> str: ...
 
 
-def settle(result: Row, row: Row, first: Verdict | None) -> Row:
+def quiet(row: Row) -> bool:
+    """The first triage is complete and sees no request, money, date, threat or person's matter in the input."""
+    topics = (row.get("triage") or {}).get("topics") or []
+    return (is_simple(row) and not mark_read_gate.sensitive(row)
+            and PEOPLE.isdisjoint(str(topic).casefold() for topic in topics))
+
+
+def settle(result: Row, row: Row, first: Verdict | None, second: Verdict | None = None, *,
+           confirmed: bool = False) -> Row:
     """An unsure verdict is applied, with a mark, where a mistake can be undone: nothing is deleted or sent.
 
-    `first` is the verdict of the first model. The rest stays for the card of DOT and Duet."""
+    `first` and `second` are the verdicts of the two models, `confirmed` says that the source itself names the
+    project. The rest stays for DOT and Duet."""
     audit = result.get("_dispatcher") or {}
-    if first is None or audit.get("by") not in (LOW_CONFIDENCE, SECOND_OUTAGE) or first.reaction == "needs_owner":
+    if (first is None or audit.get("by") not in (LOW_CONFIDENCE, SECOND_OUTAGE) or first.reaction == "needs_owner"
+            or row.get("owner_answer")):
         return result
-    reaction = first.reaction
+    said = {verdict.reaction for verdict in (first, second) if verdict}
     if result.get("project") in JIRA_ONLY:
-        # The Office opens no cards there, so the input is only shown.
-        route, outcome = "work", ""
-    elif reaction in ("no_action", "spam") and not row.get("owner_answer") and not important(row):
+        if not confirmed:
+            return result
+        # The Office opens no cards there, so the input is only shown. An unsure threat does not alarm the owner.
+        route, outcome, reaction = "work", "", None if "security_alert" in said else first.reaction
+    elif second and said <= {"no_action", "spam"}:
+        if row.get("status") in ("pending", "processing"):
+            return wait_triage(result)
+        if not quiet(row):
+            return result
         route, reaction = "memory", "no_action"
         outcome = f"не уверен, {context.outcome(first.reason) or 'действий не видно'}"
+    elif second and second.reaction == "security_alert":
+        return {**result, "question": THREAT}
     else:
         return result
     return {**result, "route": route, "review": False, "question": None, "save": True, "outcome": outcome,
             "low_confidence": True, "_dispatcher": {**audit, "reaction": reaction}}
+
+
+def overtaken(result: Row, fresh: Row) -> bool:
+    """The input was closed on a doubt, and its triage changed while the models were asked."""
+    return bool(result.get("low_confidence") and result.get("route") == "memory" and not quiet(fresh))

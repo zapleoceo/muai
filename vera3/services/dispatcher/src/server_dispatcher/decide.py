@@ -73,6 +73,8 @@ class Decision:
     usage: list[dict[str, Any]] = field(default_factory=list)
     served_model: str | None = None
     policy: Policy | None = None
+    # What the stronger model thought when it was not sure either.
+    second: Verdict | None = None
 
 
 def _attempts(queue: str, result: QueueResult) -> list[dict[str, Any]]:
@@ -110,26 +112,26 @@ def _sure(verdict: Verdict) -> bool:
 
 async def _second_look(ports: Ports, messages: list[dict[str, str]], left_s: float, idem_key: str, trace: Trace,
                        attempts: list[dict[str, Any]], usage: list[dict[str, Any]],
-                       ) -> tuple[Verdict, QueueResult, str] | str:
-    """The same question to a stronger model. A string is the rule that names why there is no sure answer."""
+                       ) -> tuple[Verdict, QueueResult, str] | tuple[str, Verdict | None]:
+    """The same question to a stronger model. Without a sure answer: the rule that names why, and its unsure verdict."""
     if ports.second is None or left_s < MIN_MODEL_S:
         trace.add("second_look", "skip", "no_time" if ports.second else "off")
-        return SECOND_OUTAGE if ports.second else LOW_CONFIDENCE
+        return SECOND_OUTAGE if ports.second else LOW_CONFIDENCE, None
     result = await ports.second.ask(messages, left_s, idem_key + "-second")
     if result.usage.get("job_id"):
         usage.append(result.usage)
     attempts.extend(_attempts(ports.second.queue, result))
     if result.outcome != "ok":
         trace.add("second_look", "fail", result.outcome)
-        return SECOND_OUTAGE
+        return SECOND_OUTAGE, None
     try:
         verdict = parse_verdict(result.text)
     except BadVerdict as e:
         trace.add("second_look", "fail", f"bad_json:{e}")
-        return SECOND_OUTAGE
+        return SECOND_OUTAGE, None
     sure = _sure(verdict)
     trace.add("second_look", "ok" if sure else "fail", None if sure else "low_confidence")
-    return (verdict, result, ports.second.queue) if sure else LOW_CONFIDENCE
+    return (verdict, result, ports.second.queue) if sure else (LOW_CONFIDENCE, verdict)
 
 
 async def decide(item: InboxItem, ports: Ports, *, idem_prefix: str, live: bool = False,
@@ -211,8 +213,8 @@ async def decide(item: InboxItem, ports: Ports, *, idem_prefix: str, live: bool 
             trace.add("model", "fail", "low_confidence")
             look = await _second_look(ports, prompt.messages(), budget.left_s(MODEL_UNTIL_MS), idem_key,
                                       trace, attempts, usage)
-            if isinstance(look, str):
-                return done("needs_owner", look, verdict=verdict,
+            if len(look) == 2:
+                return done("needs_owner", look[0], verdict=verdict, second=look[1],
                             rules_version=rules.version, attempts=attempts, served_model=result.served_model)
             verdict, result, queue = look
         if unplaced:

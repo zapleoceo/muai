@@ -28,6 +28,14 @@ _SENSITIVE = re.compile(
     r"contract|agreement|document|visa|passport|\btax|expir|until|renew", re.I)
 
 
+def sensitive(row: Row) -> bool:
+    """Money, documents, dates or sign-in in the subject, the text or the topics of an input of any source."""
+    text = _URL.sub(" ", f"{(row.get('meta') or {}).get('subject') or ''} {row.get('content') or ''}")
+    topics = (row.get("triage") or {}).get("topics") or []
+    return bool(_SENSITIVE.search(text) or _TOPICS & {str(topic).casefold() for topic in topics}
+                or any(pattern.search(text) for pattern, _ in security.SUBJECTS))
+
+
 def _final(receipt: Row) -> bool:
     reaction = receipt.get("dispatcher_reaction")
     return (receipt.get("decision") in ("memory", "noise")

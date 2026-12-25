@@ -32,6 +32,7 @@ from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.inbox import repo as items
 from vera_shared.inbox.clarification import KIND, request_clarification
 from vera_shared.inbox.parity import mismatches
+from vera_shared.inbox.wake import TRIAGE, wake
 from vera_shared.room import task_open
 from vera_shared.timeutil import utc_naive_now
 
@@ -49,10 +50,10 @@ class Unsure(Queue):
                            route={"queue": self.queue, "version": 1})
 
 
-async def _pass(queue):
+async def _pass(queue, second=None):
     ticket = await jobs.reserve(jobs.INPUT)
     assert ticket is not None
-    await live._handle(Ports(Context(), queue, rules), ticket)
+    await live._handle(Ports(Context(), queue, rules, second=second), ticket)
 
 
 async def test_a_long_outage_ends_with_one_card_and_no_question(conn):  # noqa: F811
@@ -76,9 +77,30 @@ async def test_a_long_outage_ends_with_one_card_and_no_question(conn):  # noqa: 
     assert await stuck_signal.check() is None
 
 
+async def _triaged(conn, key, status="done", importance=10, **triage):  # noqa: F811
+    await conn.execute("UPDATE events SET triage_status=$2, importance=$3, triage_metadata=$4::jsonb WHERE id=$1",
+                       int(key), status, importance, json.dumps(triage))
+
+
+@pytest.mark.parametrize("status", ["pending", "processing"])
+async def test_a_quiet_doubt_waits_for_the_triage_and_then_sees_what_matters(conn, status):  # noqa: F811
+    key = str(await _arrive("ок"))
+    await _triaged(conn, key, status)
+    await _pass(Unsure(), Unsure())
+    receipt = await st.find(store.RECEIPT, key)
+    assert (receipt["decision"], receipt["reaction"]) == ("pending", TRIAGE)
+    await _triaged(conn, key, importance=90, needs_action=True)
+    assert await wake(int(key), TRIAGE)
+    await _pass(Unsure(), Unsure())
+    receipt = await st.find(store.RECEIPT, key)
+    assert (receipt["decision"], receipt["handover"]) == ("action", "owner")
+    assert await mismatches() == (0, [])
+
+
 async def test_an_unsure_verdict_is_kept_with_a_mark(conn):  # noqa: F811
     key = str(await _arrive("ок"))
-    await _pass(Unsure())
+    await _triaged(conn, key, needs_action=False)
+    await _pass(Unsure(), Unsure())
     receipt = await st.find(store.RECEIPT, key)
     assert (receipt["decision"], receipt["low_confidence"]) == ("memory", True)
     assert (await items.get("event", key)).decision == "memory" and await mismatches() == (0, [])
