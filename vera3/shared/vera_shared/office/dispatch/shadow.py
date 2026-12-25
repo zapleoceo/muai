@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from contextlib import AbstractContextManager, nullcontext
 from datetime import datetime, timedelta
 
 from vera_shared.db.engine import get_session
@@ -42,6 +43,13 @@ async def shadow_pass(router: Router, *, room: str = ROOM) -> int:
     for task in waiting:
         written += await _record_due(router, task)
     return written
+
+
+def pass_snapshot(router: Router) -> AbstractContextManager[None]:
+    """Один снимок реестра на проход: Router с pass_scope (PickRouter) читает каталог
+    исполнителей один раз, а не на каждую карточку; прочие Router — без изменений."""
+    scope = getattr(router, "pass_scope", None)
+    return scope() if scope is not None else nullcontext()
 
 
 async def decide_bounded(router: Router, ctx: RouteContext, now: datetime) -> RouteOutcome:

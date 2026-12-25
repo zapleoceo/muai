@@ -8,6 +8,7 @@ from typing import Any
 from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from vera_shared.db.models_office_access import OfficeAccessResultRow
 from vera_shared.db.models_office_registry import (
     OfficeExecutorEventRow,
     OfficeExecutorReportRow,
@@ -104,6 +105,29 @@ async def current_executors(s: AsyncSession, *, principals: frozenset[str] | Non
          .order_by(OfficeExecutorRow.executor_id))
     if principals is not None:
         q = q.where(OfficeExecutorRow.principal.in_(sorted(principals)))
+    return (await s.execute(q)).scalars().all()
+
+
+async def pick_executors(s: AsyncSession, room: str, now: datetime
+                         ) -> Sequence[OfficeExecutorRow]:
+    """current_executors для подбора, но без мёртвого хвоста реестра (миграция 141).
+
+    Берутся только те, кто может повлиять на подбор: срок готовности не истёк, или есть
+    неистёкший результат проверки доступа в комнате (без него проекта у исполнителя нет,
+    а с ним мёртвый исполнитель даёт ответ none_free вместо no_access — как и раньше).
+    Отключённые и записи прошлых эпох (архив) не попадают, как в current_executors."""
+    alive = (select(OfficeExecutorRow.executor_id)
+             .where(OfficeExecutorRow.ready_until > now)
+             .union(select(OfficeAccessResultRow.instance_id).where(
+                 OfficeAccessResultRow.room == room, OfficeAccessResultRow.expires_at > now))
+             .subquery())
+    q = (select(OfficeExecutorRow)
+         .join(RoomLeaseInstanceRow,
+               RoomLeaseInstanceRow.instance_id == OfficeExecutorRow.executor_id)
+         .where(OfficeExecutorRow.executor_id.in_(select(alive.c.executor_id)),
+                OfficeExecutorRow.status != "disabled",
+                OfficeExecutorRow.epoch == RoomLeaseInstanceRow.epoch)
+         .order_by(OfficeExecutorRow.executor_id))
     return (await s.execute(q)).scalars().all()
 
 

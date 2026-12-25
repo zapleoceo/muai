@@ -36,6 +36,20 @@
 по запросу на каждого исполнителя выбор при 246 записях реестра занимал около секунды и не
 укладывался в `ROUTER_TIMEOUT_S`.
 
+Только живые (этап 6 Пульта): каталог читает `registry_repo.pick_executors` — те же
+исполнители текущей эпохи, что `current_executors`, но только с неистёкшим `ready_until`
+или с неистёкшим результатом проверки доступа в комнате. Остальные на подбор не влияют
+(без доступа исполнитель не кандидат), а мёртвый исполнитель с доступом оставлен, чтобы
+ответ остался `none_free`, а не `no_access`. Записи реестра не удаляются; индексы —
+миграция 141 (`ix_office_executors_ready_until`, `ix_office_access_results_live`).
+
+Один снимок на проход: `PgPickDirectory.pass_scope()` (через `PickRouter.pass_scope()` и
+`pass_snapshot(router)` в `office/dispatch/shadow.py`) — `live_pass` и `retry_pass` читают
+реестр один раз на проход, а не на каждую карточку и раунд: три запроса (исполнители,
+аренды, доказанный доступ) при любом числе карточек. Снимок старше `SNAPSHOT_MAX_AGE`
+(4 с, меньше окна раунда) перечитывается. Офер ничего не выдаёт: `office_accept` заново
+проверяет доступ под блокировкой, а `_send` — занятость и квоту.
+
 `PickRouter` (`office/pick/router.py`) реализует порт Router диспетчера: `decide(ctx, now)`
 отвечает `RouteOutcome(reason, rule_version, ranked)`, `choose(project, now)` отдаёт сам `Pick`. Сборка для прода — `pick_router()` в `office/dispatch/wiring.py`;
 теневой и боевой цикл бота (`OFFICE_DISPATCH=shadow`) идут на нём. Прежний
