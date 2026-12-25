@@ -7,6 +7,7 @@ from vera_shared.inbox.routing import LOW_CONFIDENCE, NO_TEXT, OUTAGES, SECOND_O
 from vera_shared.inbox.wake import TRIAGE
 
 from dashboard.console.inbox import context, mark_read_gate
+from dashboard.console.inbox.automated import is_automated
 from dashboard.console.inbox.handover import JIRA_ONLY
 from dashboard.console.inbox.policy import Row
 from dashboard.console.inbox.routing_gate import is_simple
@@ -58,9 +59,11 @@ class Verdict(Protocol):
 
 
 def quiet(row: Row) -> bool:
-    """The first triage is complete and sees no request, money, date, threat or person's matter in the input."""
+    """No person wrote it, the first triage is complete and sees no request, money, date, threat or person's matter.
+
+    Words never prove that a live person wants nothing, so a doubt about a person always goes to DOT and Duet."""
     topics = (row.get("triage") or {}).get("topics") or []
-    return (is_simple(row) and not mark_read_gate.sensitive(row)
+    return (is_automated(row) and is_simple(row) and not mark_read_gate.sensitive(row)
             and PEOPLE.isdisjoint(str(topic).casefold() for topic in topics))
 
 
@@ -81,7 +84,7 @@ def settle(result: Row, row: Row, first: Verdict | None, second: Verdict | None 
         # The Office opens no cards there, so the input is only shown. An unsure threat does not alarm the owner.
         route, outcome, reaction = "work", "", None if "security_alert" in said else first.reaction
     elif second and said <= {"no_action", "spam"}:
-        if row.get("status") in UNTRIAGED and waits < TRIAGE_WAITS:
+        if is_automated(row) and row.get("status") in UNTRIAGED and waits < TRIAGE_WAITS:
             return {**wait_triage(result), "triage_waits": waits + 1}
         if not quiet(row):
             return result

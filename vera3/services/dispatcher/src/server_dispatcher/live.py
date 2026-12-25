@@ -173,7 +173,7 @@ async def decide_row(ports: Ports, ticket: Row, row: Row, budget: float) -> tupl
     result = doubts.settle(
         result, row, decision.verdict, decision.second,
         confirmed=choice.reason == "verified", waits=ticket.get("triage_waits", 0))
-    return await addressing.apply(result, row), decision
+    return await addressing.apply(result, row, waits=ticket.get("triage_waits", 0)), decision
 
 
 async def _handle(ports: Ports, ticket: Row) -> tuple[rapid.DispatcherReceipt | None, datetime, str | None]:

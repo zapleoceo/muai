@@ -79,9 +79,10 @@ async def test_a_long_outage_ends_with_one_card_and_no_question(conn):  # noqa: 
     assert await stuck_signal.check() is None
 
 
-async def _triaged(conn, key, status="done", importance=10, **triage):  # noqa: F811
-    await conn.execute("UPDATE events SET triage_status=$2, importance=$3, triage_metadata=$4::jsonb WHERE id=$1",
-                       int(key), status, importance, json.dumps(triage))
+async def _triaged(conn, key, status="done", importance=10, chat="channel", **triage):  # noqa: F811
+    await conn.execute("UPDATE events SET triage_status=$2, importance=$3, triage_metadata=$4::jsonb, "
+                       "metadata=$5::jsonb WHERE id=$1",
+                       int(key), status, importance, json.dumps(triage), json.dumps({"chat_kind": chat}))
 
 
 @pytest.mark.parametrize("status", ["pending", "processing"])
@@ -101,6 +102,7 @@ async def test_a_quiet_doubt_waits_for_the_triage_and_then_sees_what_matters(con
 
 async def test_a_triage_that_never_ends_gives_a_card_after_two_calls(conn):  # noqa: F811
     key, first, second = str(await _arrive("ок")), Unsure(), Unsure()
+    await _triaged(conn, key, "pending")
     for waits in range(1, doubts.TRIAGE_WAITS + 1):
         await _pass(first, second)
         job = await st.find(jobs.INPUT, key)
@@ -111,6 +113,15 @@ async def test_a_triage_that_never_ends_gives_a_card_after_two_calls(conn):  # n
     receipt = await st.find(store.RECEIPT, key)
     assert (receipt["decision"], receipt["handover"]) == ("action", "owner")
     assert len(first.calls) == len(second.calls) == 2 and not await st.find(KIND, key)
+
+
+@pytest.mark.parametrize("status", ["done", "pending"])
+async def test_a_doubt_about_a_person_is_a_card_at_once(conn, status):  # noqa: F811
+    key = str(await _arrive("Жду от тебя ответ по аренде"))
+    await _triaged(conn, key, status, chat="private", needs_action=False)
+    await _pass(Unsure(), Unsure())
+    receipt = await st.find(store.RECEIPT, key)
+    assert (receipt["decision"], receipt["handover"]) == ("action", "owner") and not await st.find(KIND, key)
 
 
 async def test_an_unsure_verdict_is_kept_with_a_mark(conn):  # noqa: F811

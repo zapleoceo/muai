@@ -27,7 +27,7 @@ from vera_shared.inbox.wake import TRIAGE
 
 UNSURE, SILENT, NO_TEXT = "rule:low_confidence", "rule:second_unavailable", "rule:no_text"
 QUIET = {"source": "telegram", "status": "done", "triage": {"needs_action": False}, "nature": None, "importance": 10,
-         "content": "ок", "meta": {}}
+         "content": "ок", "meta": {"chat_kind": "channel"}}
 
 
 def first(reaction, reason="обычный разговор"):
@@ -148,7 +148,7 @@ async def test_silent_second_model_waits_then_goes_to_the_coordinators(sqlite_db
 
 @pytest.mark.asyncio
 async def test_an_unsure_quiet_input_is_marked_and_stays_unread(sqlite_db):
-    await incoming(sqlite_db, action=False, importance=10)
+    await incoming(sqlite_db, action=False, importance=10, meta=QUIET["meta"])
     receipt = await run(doubts.settle(said(by=UNSURE), QUIET, first("no_action"), first("spam")))
     assert receipt["decision"] == "memory" and receipt["low_confidence"] and "не уверен" in receipt["reason"]
     assert "low_confidence" in mark_read_gate.OPEN
@@ -197,3 +197,68 @@ async def test_an_unusable_answer_gets_a_card_from_the_system(sqlite_db, project
     assert (await st.find(QUESTION, "1"))["status"] == "answered"
     await continuity.restore_pending()
     assert await st.find(repo.RECEIPT, "1") == receipt
+
+
+@pytest.mark.parametrize("source,meta,automated", [
+    ("telegram", {"chat_kind": "channel"}, True), ("telegram", {"chat_kind": "private", "sender_username": "some_bot"}, True),
+    ("telegram", {"chat_kind": "group", "sender_username": "some_bot", "reply_to_msg_id": 3}, True),
+    ("gmail", {"bulk": ["list-unsubscribe"]}, True), ("gmail", {"from": "Shop <no-reply@shop.example>"}, True),
+    ("slack", {"is_bot": "true"}, True), ("gmail", {"kind": "digest"}, True), ("whatsapp", {"notification": True}, True),
+    ("telegram", {"chat_kind": "private"}, False), ("telegram", {"chat_kind": "group"}, False), ("whatsapp", {}, False),
+    ("gmail", {"from": "Person <person@mail.example>"}, False), ("telegram", {}, False), ("gmail", {}, False),
+    ("gmail", {"bulk": ["list-id"], "in_reply_to": "<x>"}, False),
+    ("gmail", {"from": "Person <notifications@tracker.example>", "in_reply_to": "<x>"}, False),
+    ("telegram", {"chat_kind": "channel", "reply_to_msg_id": 3}, False),
+    ("telegram", {"chat_kind": "channel", "author_role": "self"}, False)])
+def test_only_a_mailing_a_channel_and_a_bot_are_closed_on_a_doubt(source, meta, automated):
+    unsure, calm = said(by=UNSURE), first("no_action")
+    item = {**QUIET, "source": source, "meta": meta}
+    result = doubts.settle(unsure, item, calm, calm)
+    assert (result["route"] == "memory" and not result["review"]) == automated == (result is not unsure)
+    # A person's input does not even wait for the first triage: the coordinators get it at once.
+    waiting = doubts.settle(unsure, {**item, "status": "pending", "triage": None}, calm, calm)
+    assert (waiting["route"] == "fallback") == automated == (waiting is not unsure)
+
+
+PHRASES = """Позвони мне сегодня вечером
+Жду от тебя ответ по аренде
+Скинь файл с планом
+Верни ключи, хозяин уже едет
+К понедельнику хочу увидеть макет
+Можешь забрать ребёнка из школы в пять
+Мама в больнице, набери её
+Ответь клиентке, она третий день пишет
+Встречаемся завтра в 10 у нотариуса
+Без твоего ок мы не начинаем
+Перезвоните клиенту, он уходит к другим
+Сервер лежит, никто не может зайти
+Закончились деньги на карте, повара без зарплаты
+Последний день подачи заявки сегодня
+Если не ответишь до вечера, снимаем бронь
+Дай знать, приедешь ли
+Глянь мою презентацию перед показом
+Хозяин помещения поднимает цену с января
+Забронируй столик на 12 человек
+Не забудь поздравить коллегу
+Потрібно підписати акт сьогодні
+Чекаю на відповідь щодо оренди
+Передзвони мені терміново
+Tolong kirim laporan besok pagi
+Mohon segera dibayar
+Need your approval by Friday
+Let me know if this works for you
+Waiting for your reply on the offer
+Call me back asap
+Гость отравился, просит жалобную книгу
+Полиция приехала в кафе
+Завтра в 9 собеседование с поваром
+Проверка из санстанции в среду
+Мы расторгаем аренду с первого числа""".splitlines()
+
+
+@pytest.mark.parametrize("kind", ["private", "group"])
+def test_no_words_of_a_person_are_closed_on_a_doubt(kind):
+    unsure, calm = said(by=UNSURE), first("no_action")
+    closed = [text for text in PHRASES
+              if doubts.settle(unsure, {**QUIET, "content": text, "meta": {"chat_kind": kind}}, calm, calm) is not unsure]
+    assert len(PHRASES) == 34 and closed == []
