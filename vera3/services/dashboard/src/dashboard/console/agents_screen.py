@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+import logging
 from collections.abc import Collection
 from datetime import UTC, datetime
 from typing import Any
@@ -33,6 +34,7 @@ from vera_shared.room.qa_broker import QUEUE as OFFICE_QA_QUEUE
 from vera_shared.room.task_status import HELD_STATUSES
 from vera_shared.timeutil import utc_naive_now
 
+from dashboard.console import outbound
 from dashboard.console.agents_contracts import (
     AccountGroup,
     AgentCounters,
@@ -47,6 +49,7 @@ from dashboard.console.overview_contracts import RegisteredExecutor
 from dashboard.console.overview_repo import task_brief
 from dashboard.console.registrations import registration_reference, registrations
 
+log = logging.getLogger(__name__)
 STALE_AFTER_S = int(pm_presence.REPORT_INTERVAL.total_seconds())
 SAME_RESET_S = 60
 
@@ -259,11 +262,15 @@ async def _unassigned(s: AsyncSession, now: datetime) -> int:
 
 
 async def _dispatcher(s: AsyncSession, now: datetime) -> DispatcherCard:
-    """Нет таблиц или ошибка чтения — карточка «нет данных», остальной экран не страдает."""
+    """Нет таблиц или ошибка чтения — карточка «нет данных», остальной экран не страдает.
+    Сбой пишется в журнал (`outbound`): вид ошибки и длительность, без текста."""
     try:
-        async with s.begin_nested():
+        async with (
+            outbound.watch("agents screen source failed", logger=log, source="dispatcher"),
+            s.begin_nested(),
+        ):
             return await dispatcher_card(s, now)
-    except Exception:  # noqa: BLE001 — недоступность источника не должна ронять экран
+    except Exception:  # noqa: BLE001 — записан в журнал; недоступность источника не роняет экран
         return DispatcherCard(available=False)
 
 

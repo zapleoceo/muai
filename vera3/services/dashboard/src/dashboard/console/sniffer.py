@@ -9,7 +9,7 @@ import httpx
 from fastapi import APIRouter, Depends, HTTPException, Path, Request
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from dashboard.console import broker_queues, session
+from dashboard.console import broker_queues, outbound, session
 from dashboard.console.actions import require_same_origin
 
 log = logging.getLogger(__name__)
@@ -71,16 +71,18 @@ async def _payload(request: Request, model: type[Payload]) -> dict[str, Any]:
     return parsed.model_dump()
 
 
-def _report(tool: str, error: str, status: int | str = "-") -> None:
-    # Ни токена, ни адреса Хаба, ни тела ответа: только инструмент, тип ошибки и код.
-    log.warning("sniffer call failed tool=%s error=%s status=%s", tool, error, status)
+def _report(tool: str, error: str, status: int | None = None, started: float | None = None) -> None:
+    # Ни токена, ни адреса Хаба, ни тела ответа: только инструмент, тип ошибки, код и длительность.
+    outbound.note("sniffer call failed", error=error, status=status, started=started, logger=log, tool=tool)
 
 
 async def _call(tool: str, arguments: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Сбой уже записан в журнал: 503 помечен `outbound.noted`, вызывающий его не повторит."""
     token = os.getenv("SNIFFER_OWNER_HUB_TOKEN", "").strip()
     if not token:
         _report(tool, "NotConfigured")
-        raise HTTPException(503, "Подключение Sniffer к Хабу ещё не настроено.")
+        raise outbound.noted(HTTPException(503, "Подключение Sniffer к Хабу ещё не настроено."))
+    started = outbound.now()
     try:
         async with httpx.AsyncClient(timeout=httpx.Timeout(20, connect=3), trust_env=False) as client:
             reply = await client.post(
@@ -96,11 +98,11 @@ async def _call(tool: str, arguments: dict[str, Any] | None = None) -> dict[str,
         data = result.get("structuredContent") if isinstance(result, dict) and not result.get("isError") else None
         if isinstance(data, dict):
             return data
-        _report(tool, "InvalidReply", reply.status_code)
+        _report(tool, "InvalidReply", reply.status_code, started)
     except (httpx.HTTPError, ValueError) as exc:
         _report(tool, type(exc).__name__,
-                exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else "-")
-    raise HTTPException(503, _UNAVAILABLE)
+                exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else None, started)
+    raise outbound.noted(HTTPException(503, _UNAVAILABLE))
 
 
 @router.get("/overview")
@@ -128,7 +130,7 @@ async def session_status() -> dict[str, Any]:
     return await _call("session_status")
 
 
-def _settings_result(data: dict[str, Any]) -> dict[str, Any]:
+def _settings_result(data: dict[str, Any], tool: str) -> dict[str, Any]:
     if data.get("error") == "version_conflict":
         raise HTTPException(409, "Настройки SnifferBot уже изменились. Обновите карточку.")
     if data.get("error") == "invalid_settings":
@@ -136,19 +138,20 @@ def _settings_result(data: dict[str, Any]) -> dict[str, Any]:
     try:
         return _AgentSnapshot.model_validate(data).model_dump()
     except ValidationError:
-        raise HTTPException(503, _UNAVAILABLE) from None
+        _report(tool, "InvalidReply")
+        raise outbound.noted(HTTPException(503, _UNAVAILABLE)) from None
 
 
 @router.get("/agent-settings")
 async def agent_settings() -> dict[str, Any]:
-    return _settings_result(await _call("agent_settings"))
+    return _settings_result(await _call("agent_settings"), "agent_settings")
 
 
 @router.post("/agent-settings", dependencies=[Depends(require_same_origin)])
 async def update_agent_settings(request: Request) -> dict[str, Any]:
     # Sniffer is the only source of truth. Never mirror a failed save in Studio.
     options = await _payload(request, _AgentUpdate)
-    return _settings_result(await _call("agent_settings_update", options))
+    return _settings_result(await _call("agent_settings_update", options), "agent_settings_update")
 
 
 @router.get("/chain")
