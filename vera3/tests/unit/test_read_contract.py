@@ -155,11 +155,7 @@ async def test_a_list_holds_nothing_personal(sqlite_db, name, actor, session):
             arguments = {**arguments, "resume": joined["instance"]}
         ok, text = await _answer(_tools(server.build_room_mcp())[name], joined, actor, **arguments)
         assert not _leaks(text), text
-        # Only the two reviewers have a review queue at all.
-        if name == "room_task_qa_available" and actor != "dot":
-            assert not ok, text
-        else:
-            assert ok and ordinary in text, text
+        assert ok and ordinary in text, text
 
 
 @pytest.mark.asyncio
