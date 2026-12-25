@@ -61,6 +61,12 @@ def _parse_json_object(response_text: str) -> dict[str, Any]:
     return parsed
 
 
+def usable_importance(answer: dict[str, Any]) -> bool:
+    """A string or null here breaks the write of the whole claimed batch, and the batch is paid for again."""
+    value = answer.get("importance")
+    return type(value) is int and 0 <= value <= 100
+
+
 async def triage_one(event_row: EventRow) -> dict[str, Any] | None:
     """Триаж одного события. Возвращает metadata."""
     prompt = build_single_prompt(event_row)
@@ -84,6 +90,8 @@ async def triage_one(event_row: EventRow) -> dict[str, Any] | None:
     # Если LLM вернул не dict (массив, строку) — ошибка
     if not isinstance(parsed, dict):
         raise ValueError(f"Expected JSON object, got {type(parsed).__name__}")
+    if not usable_importance(parsed):
+        raise ValueError("importance is not an integer from 0 to 100")
 
     parsed = postprocess_triage(parsed, event_row.source, event_row.metadata_)
     parsed["triaged_by_provider"] = meta.get("provider")
@@ -136,7 +144,7 @@ async def triage_group_batch(rows: list[EventRow]) -> dict[int, dict[str, Any] |
         eid = item.get("event_id")
         if type(eid) is not int or eid not in row_by_id or ids[eid] > 1:
             continue  # LLM выдумала или повторила event_id
-        if type(item.get("importance")) is not int:
+        if not usable_importance(item):
             continue  # негодная запись: событие разберётся одно, остальные из пачки не страдают
         item.pop("event_id", None)
         item = postprocess_triage(item, row_by_id[eid].source, row_by_id[eid].metadata_)

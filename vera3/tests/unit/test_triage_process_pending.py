@@ -259,3 +259,27 @@ async def test_only_a_finished_triage_wakes_the_dispatcher(sqlite_db, monkeypatc
     await worker.process_pending()
 
     assert order == ["project"] + [(row.id, worker.TRIAGE)] * woken
+
+
+@pytest.mark.parametrize("bad", ['"high"', "null", "true", "70.5", "1e99", "99999999999"])
+@pytest.mark.asyncio
+async def test_bad_importance_costs_one_event_not_the_batch(sqlite_db, monkeypatch, bad):
+    """Два одиночных события в одной пачке: у первого негодная важность, второе записано."""
+    from brain_triage import triage_calls
+    rows = [await _seed(sqlite_db, source_event_id=f"tg:{n}", content_text=f"событие {n}") for n in (1, 2)]
+    single = worker._process_one_with_sem
+    _wire(monkeypatch, rows[0], result=None, vectors=[[0.1], [0.1]])
+    monkeypatch.setattr(worker, "_process_one_with_sem", single)
+    monkeypatch.setattr(worker, "_claim_batch", AsyncMock(return_value=rows))
+    monkeypatch.setattr(worker, "_safe_rel_extract", AsyncMock())
+    monkeypatch.setattr(triage_calls, "resolve_triage_capability", AsyncMock(return_value="chat:fast"))
+
+    async def chat(**kw):
+        value = bad if kw["event_id"] == rows[0].id else "10"
+        return f'{{"importance": {value}, "nature": "world_event"}}', {}
+
+    monkeypatch.setattr(triage_calls, "chat_async", chat)
+    assert await worker.process_pending() == 1
+    async with sqlite_db() as s:
+        got = {r.source_event_id: r.triage_status for r in await s.scalars(select(EventRow))}
+    assert got == {"tg:1": "error", "tg:2": "done"}
