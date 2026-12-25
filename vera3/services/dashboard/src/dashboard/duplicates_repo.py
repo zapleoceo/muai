@@ -1,5 +1,7 @@
 """Очередь проверки дублей: настоящие предложения и точные совпадения идентификаторов.
 
+Предложения, отданные агенту в Офис (`guess_handover`), владельцу не показываются.
+
 Совпадения только по имени сюда не попадают (601 группа тёзок — почти всегда разные люди):
 остальных людей находят поиском в карточке. Очередь строится в том же порядке при каждом
 запросе, поэтому позиция `n` в адресе остаётся осмысленной; после решения пара уходит из
@@ -11,7 +13,7 @@ from dataclasses import dataclass
 
 from vera_shared.graph.collisions import find_email_collisions
 from vera_shared.graph.dedup import find_alias_collisions, get_entity_dossiers
-from vera_shared.graph.identity import list_pending_suggestions
+from vera_shared.graph.guess_handover import waiting_guesses
 from vera_shared.graph.suggestions import list_decided_pairs
 
 
@@ -32,7 +34,7 @@ def _pairs(groups: list[dict]) -> list[tuple[int, int]]:
 
 
 async def load_queue() -> list[QueueItem]:
-    suggestions = await list_pending_suggestions()
+    suggestions = sorted(await waiting_guesses(), key=lambda g: -g["confidence"])
     items = [QueueItem(sg["entity_a"], sg["entity_b"], sg["reason"], "suggestion",
                        sg["confidence"], sg["id"], sg["verdict"]) for sg in suggestions]
     seen = {tuple(sorted((i.a, i.b))) for i in items} | await list_decided_pairs()

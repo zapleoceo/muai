@@ -13,36 +13,61 @@ talking via DM + 2 groups + 1 channel = 4 entities.
 
 ### Code layout (с 2026-11-12)
 
-`graph/dedup.py` — фасад: все прежние пути импорта (`graph.dedup.merge_entities`,
-`find_alias_collisions`, `get_entity_dossiers`, `_as_dict`, …) работают, плюс
-авто-политика `merge_username_collision_pairs`. Реализация разложена по модулям:
+`graph/dedup.py` — фасад для чтения (`find_alias_collisions`, `get_entity_dossiers`, `_as_dict`, …).
+Слияние — `merge_actions.apply_merge`. Модули:
 
 | Модуль | Что внутри |
 |---|---|
 | `dedup_detect.py` | `normalize_name`, `find_duplicates_by_name`, чистая группировка `group_alias_collisions` |
 | `dedup_read.py` | read-модели ревью: `get_entity_dossiers` / `get_entity_dossier`, `get_entity_context`. Поле `recent_30d_messages` — `vera_shared.links.activity.authored_messages_count` за `RECENT_WINDOW` (30 дней): счёт по индексу связей (роль автора) условием `build_where`, то есть ровно то, что вернул бы `recent_events(author_ids=…, kind="message")`. Скрытые события, связи вне области (`scope_ok=false`), письма и звонки не считаются. До 13.12.2026 счёт шёл по сырому `metadata.sender_id` и из-за префикса `user:` в алиасе был 0 у всех |
-| `dedup_merge.py` | `merge_entities` — оркестрация шагов слияния в одной транзакции |
 | `dedup_store.py` | SQL чтения: `load_entity_names`, `load_entity_handles`, `load_dossier_entities`, `load_sender_samples`, `load_sender_chats`, `load_sender_projects`, `load_review_context` |
-| `dedup_merge_store.py` | SQL слияния, каждый шаг на общей сессии: `load_attribute_pair`, `write_attributes`, `move_aliases`, `move_memberships`, `move_relationships`, `delete_entity_row` |
 
 ### Detection — `vera_shared.graph.dedup.find_duplicates_by_name`
 Groups entity rows by case-folded, diacritics-stripped, ё→е/й→и normalized
 name. Returns groups of ≥2 candidates ordered by size.
 
-### Merge — `vera_shared.graph.dedup.merge_entities(keeper_id, merged_id)`
-1. Move aliases that don't conflict on `(source, identifier)` UNIQUE → keeper
-2. Drop remaining conflicting aliases on merged
-3. Move memberships (both member side and group side)
-4. Re-point relationships (subject + object)
-5. Delete the merged entity row
-Returns count of what moved. Idempotent on the uniqueness constraints.
+### Merge — `vera_shared.graph.merge_actions.apply_merge`
+Единственный путь слияния для пульта, агентов, скрипта и автомата. В одной транзакции: защита
+(`merge_guard`: владелец и узлы личности), перенос всех строк (`graph/merge.py`) и запись отчёта в
+`mcp_audit`. Откат — `undo` по номеру записи: сущность возвращается с прежним id, вместе с ней алиасы,
+связи, прозвища, карта голосов и связи с событиями. Поля, которые поправили после слияния, откат не
+трогает. Пока в ту же карточку позже влита другая, откат отказывает: сначала отменяется позднее слияние.
+Старое слияние из `graph/dedup.py`, которое
+удаляло строку сущности без журнала и теряло прозвища, голоса и связи с событиями, убрано 25.12.2026.
+
+### Слияние без владельца — `vera_shared.graph.auto_merge`
+`find_pairs` берёт только пары с доказательством:
+- один рабочий email (не бесплатная почта) и одинаковый `name_key`;
+- один @username и общий числовой номер Telegram (алиасы и `attributes.tg_id`). Без общего номера ник мог
+  перейти к другому человеку или каналу. Ник сравнивается только между сущностями Telegram;
+- заглушка `tg_user_<id>` и переезд группы в супергруппу с доказательством (`dupe_detect`, случаи 3 и 4).
+
+Группы из трёх и более, решённые пары и пары, чьё слияние отменили (`merge_actions.settled_pairs`),
+не трогаются. Владелец и узлы личности остаются за `merge_guard`. Пара пропускается (`referenced` в отчёте),
+если на удаляемую карточку ссылаются вне графа (`outside_refs.referenced_outside`): `knowledge_facts.entity_id`,
+`fin_parties.entity_id`, `inbox_items.counterparty_entity_id`. Слияние эти ссылки не переносит.
+
+`run()` по умолчанию только считает и отдаёт числа без имён. `run(apply=True)` сливает за проход не
+больше `MAX_PER_PASS` (20) пар. Расписания нет, запуск ручной:
+
+```
+docker compose run --rm --no-deps brain-triage python -m vera_shared.graph.auto_merge
+docker compose run --rm --no-deps brain-triage python -m vera_shared.graph.auto_merge --apply
+```
+
+`--apply` запускать только после проверки отчёта claude-duet.
+
+Догадки по имени (`merge_suggestions`: `twin_suggest`, судья `identity`) проход с `--apply` отдаёт агенту:
+`guess_handover.hand_over` заводит личную карточку Офиса с номерами пар, `waiting_guesses` — ещё не
+отданные. Отданное не показывается в очереди владельца. До какого номера отдано, хранит строка
+`mcp_audit` с `tool='merge_guesses'` (`handed_up_to`).
 
 ### Owner UI — «Вера» → «Дубли»
 С 2026-10-05 это очередь проверки: одна пара за раз, три кнопки («Это один человек», «Разные люди»,
-«Пропустить»), только настоящие предложения и точные совпадения идентификаторов (`load_queue`), без дампа групп по имени.
+«Пропустить»), только ещё не отданные в Офис предложения и точные совпадения идентификаторов (`load_queue`), без дампа групп по имени.
 Подробности — `api.md`, «Объединение людей».
 
-Manual-by-design — auto-merge would be reckless given name collisions
+Name-only merges stay manual: auto-merge would be reckless given name collisions
 ("Алексей" the brother vs "Алексей" @mastermiks the colleague).
 
 ### Relationship extraction — `vera_shared.graph.rel_extract.extract_and_store`
@@ -120,7 +145,7 @@ queue degree (`avatars.list_entities_needing_avatar`) filter it too, so a
 quarantined edge disappears from the card, the /graph page and degree
 counts. `upsert_relationship` does not revive it (it only touches
 `last_seen_at`), and the validator stops the same edge from being written
-again. Merge (`dedup.merge_entities`) moves such rows like any other.
+again. Merge (`merge_actions.apply_merge`) moves such rows like any other.
 
 Dry-run on prod 2026-09-13 (read-only): 4406 current -> **2115 to mark**,
 2291 stay. By reason: type_mismatch 1987, service_account 67, self_loop 56,

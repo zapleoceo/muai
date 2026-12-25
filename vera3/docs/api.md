@@ -245,7 +245,7 @@ joined `entity_aliases` with `entities` in the worker — both now call
 SQL against a graph table again. Routes only shape JSON / HTML.
 
 Within the `graph/` package itself raw SQL is fine and deliberate:
-`merge_entities`, collision handling and dossiers are not expressible as
+entity merging (`graph/merge.py`), collision handling and dossiers are not expressible as
 repository CRUD, and wrapping them would hide transactional logic. The
 point of the boundary is that swapping the store is an edit to one package. `IN` clauses use expanding bindparams
 so the queries run on both Postgres (prod) and SQLite (tests).
@@ -351,7 +351,7 @@ slack/instagram — `sender_id`, gmail — адрес в `from` ИЛИ `to`. С�
 петля или уже существующая тройка гасит запись (`retired`). Откат возвращает концы (`restore_relationship`).
 
 **Очередь дублей** («Вера» → «Дубли», `console/vera/duplicates.py`) — `duplicates_repo.load_queue`: ожидающие
-`merge_suggestions`, затем точные совпадения email и @username из двух карточек (`QueueItem`); решённые пары
+`merge_suggestions`, ещё не отданные агенту в Офис (`guess_handover.waiting_guesses`), затем точные совпадения email и @username из двух карточек (`QueueItem`); решённые пары
 (`suggestions.list_decided_pairs`) не возвращаются. Слияние и предпросмотр — `merge_actions.preview_merge` /
 `apply_merge`; защита от слияния владельца и узлов личности — `merge_guard.merge_blockers` (`MergeBlocked`),
 MCP `entity_merge` вызывает те же функции.

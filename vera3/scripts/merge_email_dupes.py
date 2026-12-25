@@ -5,8 +5,8 @@
 детерминированный дубль, а не догадка. Подробности и почему они вообще
 появились: `shared/vera_shared/graph/collisions.py`, `docs/identity.md`.
 
-    python scripts/merge_email_dupes.py --dry-run   # что будет слито и почему
-    python scripts/merge_email_dupes.py             # слить
+    python scripts/merge_email_dupes.py             # что будет слито и почему
+    python scripts/merge_email_dupes.py --apply     # слить, откат через undo по номеру журнала
 
 Группы из трёх и более сущностей на один адрес НЕ сливаются: там уже не «пара»,
 и разбирать их должен владелец на /entities/duplicates.
@@ -38,7 +38,7 @@ def _show(title: str, d: dict) -> None:
         print(f"        о чём: {sample[:110]}")
 
 
-async def main(dry_run: bool) -> None:
+async def main(apply: bool) -> None:
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
     await init_engine()
 
@@ -61,20 +61,18 @@ async def main(dry_run: bool) -> None:
         _show("оставляю", book[keeper["id"]])
         _show("сливаю  ", book[merged["id"]])
 
-    if dry_run:
-        print("\n[dry-run] ничего не изменено")
+    if not apply:
+        print("\nничего не изменено, слить: --apply")
         return
 
-    done = await merge_email_collision_pairs()
-    print(f"\nслито пар: {len(done)}")
+    done = await merge_email_collision_pairs(dry_run=False)
+    print(f"\nслито пар: {sum('audit_id' in d for d in done)}")
     for d in done:
-        moved = d.get("moved") or {}
-        print(f"    {d['email']}: #{d['merged']} → #{d['keeper']} "
-              f"(алиасов {moved.get('aliases_moved', '?')}, "
-              f"связей {moved.get('relationships_moved', '?')})")
+        outcome = d.get("blocked") or f"журнал {d['audit_id']}"
+        print(f"    #{d['merged']} → #{d['keeper']}: {outcome}")
 
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
-    ap.add_argument("--dry-run", action="store_true")
-    asyncio.run(main(ap.parse_args().dry_run))
+    ap.add_argument("--apply", action="store_true", help="слить; без ключа только отчёт")
+    asyncio.run(main(ap.parse_args().apply))
