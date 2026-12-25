@@ -35,7 +35,7 @@ _MAX_AUDIO_BYTES = 25 * 1024 * 1024   # Whisper limit, mirror broker's guard
 # долгой: работа сгорает, а фото уходит в ретрай и через три круга деградирует.
 # 900с подобраны в сентябре 2026 под локальную модель брокера, её убрали
 # 23.12.2026 (AIbroker #327), новый потолок не замеряли. Лиз на claim
-# (MEDIA_LEASE_MIN) обязан покрывать BATCH * этот дедлайн.
+# (MEDIA_LEASE_MIN) короче: пока фото в работе, бронь продлевается.
 VISION_DEADLINE_S = float(os.environ.get("MEDIA_VISION_DEADLINE_S", "900"))
 _EMPTY_TRANSCRIPT = "(тишина/неразборчиво)"
 
@@ -155,6 +155,11 @@ async def _recognize_audio(audio_bytes: bytes, mime: str) -> str:
     return (r.json().get("text") or "").strip() or _EMPTY_TRANSCRIPT
 
 
+def _job_notes(meta: dict) -> dict:
+    """The broker job of the earlier attempts: with it the next one takes the same answer."""
+    return {k: meta[k] for k in ("media_job_id", "media_submit_key") if k in meta}
+
+
 async def _process_one(row: dict) -> tuple[str, dict, str | None]:
     """Returns (new_text_segment, extra_metadata, error)."""
     meta = row["metadata"] or {}
@@ -165,7 +170,7 @@ async def _process_one(row: dict) -> tuple[str, dict, str | None]:
         return "", {}, "missing chat_id/msg_id/media_kind in metadata"
 
     # Until the job is known to be over, the next attempt needs its id and key, or it would pay for a second one.
-    unsettled = {k: meta[k] for k in ("media_job_id", "media_submit_key") if k in meta}
+    unsettled = _job_notes(meta)
     slot = meta.get("telegram_slot", "primary")
     raw, mime, err = (await _download(chat_id, msg_id) if slot == "primary"
                       else await _download(chat_id, msg_id, slot))
