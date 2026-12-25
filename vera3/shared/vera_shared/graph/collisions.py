@@ -2,7 +2,7 @@
 
 Рабочий email глобально уникален: две person-сущности, претендующие на один
 адрес, — это один человек, попавший в граф дважды. Тот же класс, что коллизия
-`@username` в telegram (`dedup.merge_username_collision_pairs`), и решается так
+`@username` в telegram, и решается так
 же: однозначные пары сливаются, неоднозначные группы остаются владельцу.
 
 Откуда берутся. `upsert_entity` заводит НОВУЮ сущность, если своего алиаса ещё
@@ -16,8 +16,8 @@
 * алиас `(gmail, <адрес>)` — так его держит почтовый ингестор;
 * `attributes.email` — так его записывает профиль Slack.
 
-Слияние НЕ автоматическое: функции вызываются кнопкой на `/entities/duplicates`
-либо вручную. Разрушительную операцию запускает владелец.
+`merge_email_collision_pairs` вызывает только ручной скрипт. Без владельца пары сливает
+`auto_merge`: там кроме адреса должно совпасть имя.
 """
 from __future__ import annotations
 
@@ -32,9 +32,14 @@ from vera_shared.db.models_graph import (
     MembershipRow,
     RelationshipRow,
 )
-from vera_shared.graph.dedup import merge_entities
+from vera_shared.graph.merge_actions import apply_merge, settled_pairs
+from vera_shared.graph.merge_errors import MergeError
+from vera_shared.graph.merge_guard import MergeBlocked
 
 log = logging.getLogger(__name__)
+
+MAX_PER_PASS = 20
+CLIENT = "merge-email"
 
 
 def normalize_email(value: str | None) -> str:
@@ -93,28 +98,31 @@ async def find_email_collisions(min_group: int = 2) -> list[dict]:
 def pick_keeper(candidates: list[dict]) -> tuple[dict, dict]:
     """→ (кого оставляем, кого сливаем).
 
-    Оставляем сущность с более богатым графом: `merge_entities` отбрасывает
-    КОНФЛИКТУЮЩИЕ связи и членства, поэтому чем богаче keeper, тем меньше
-    может быть отброшено. При равенстве — та, что старше по id.
+    Оставляем сущность с более богатым графом: переносить придётся меньше строк. При равенстве — та, что старше по id.
     """
     ranked = sorted(candidates, key=lambda c: (-c["weight"], c["id"]))
     return ranked[0], ranked[1]
 
 
-async def merge_email_collision_pairs(dry_run: bool = False) -> list[dict]:
+async def merge_email_collision_pairs(dry_run: bool = True) -> list[dict]:
     """Слить однозначные пары: ровно ДВЕ person-сущности на один email.
 
     Группы из трёх и более не трогаем — там уже не «пара», и разбирать их
-    должен владелец глазами. Возвращает список решений (в dry_run — что было
-    бы сделано).
+    должен владелец глазами. По умолчанию только считает; за проход сливает не больше
+    `MAX_PER_PASS` пар через `apply_merge` (журнал, откат `undo`). `blocked` в решении:
+    слияние отклонено защитой.
     """
     done: list[dict] = []
+    settled = await settled_pairs()
     for group in await find_email_collisions(min_group=2):
         if group["size"] != 2:
-            log.warning("email %s: %d сущностей — не пара, оставляю владельцу",
-                        group["email"], group["size"])
+            log.warning("email: %d сущностей на один адрес, не пара", group["size"])
             continue
         keeper, merged = pick_keeper(group["candidates"])
+        if tuple(sorted((keeper["id"], merged["id"]))) in settled:
+            continue
+        if not dry_run and len(done) >= MAX_PER_PASS:
+            break
         decision = {
             "email": group["email"],
             "keeper": keeper["id"], "keeper_name": keeper["name"],
@@ -123,8 +131,14 @@ async def merge_email_collision_pairs(dry_run: bool = False) -> list[dict]:
             "merged_sources": merged["sources"],
         }
         if not dry_run:
-            decision["moved"] = await merge_entities(keeper["id"], merged["id"])
-            log.info("email %s: сущность #%s слита в #%s",
-                     group["email"], merged["id"], keeper["id"])
+            try:
+                result = await apply_merge(keeper["id"], [merged["id"]], "один рабочий email", CLIENT)
+            except (MergeBlocked, MergeError) as error:
+                decision["blocked"] = str(error)
+            else:
+                decision["moved"] = result["counts"]
+                decision["audit_id"] = result["audit_id"]
+                log.info("сущность #%s слита в #%s, журнал %s", merged["id"], keeper["id"],
+                         result["audit_id"])
         done.append(decision)
     return done

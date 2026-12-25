@@ -24,17 +24,13 @@ const descriptions = {
     "Выберите нужный ящик в Google и разрешите доступ. Если вход отменён или срок подтверждения истёк, откройте форму заново."],
   slack: ["Участник рабочего пространства", "Каналы и ответы в обсуждениях Slack.",
     "Используйте пользовательский доступ в защищённой форме Веры. Доступ бота не подходит."],
-  instagram: ["Аккаунт Instagram", "Проверка личных сообщений.",
-    "Войдите в форме Веры и пройдите проверку Instagram. Для опроса сообщений на сервере должен быть включён сервис Instagram."],
-  trello: ["Аккаунт с доступом к доскам", "Изменения карточек и сроки на досках.",
-    "Доступ настраивается на сервере. Пульт показывает только сведения о досках из последнего опроса."],
 };
 const states = {
   online:"На связи", silent:"Нет свежего сигнала", unlisted:"Нет привязки к пульту", unverified:"Ждём сигнал",
   new:"Не подключён", inactive:"Отключён", connected:"Подключён", partial:"Часть аккаунтов недоступна",
   expired:"Нужен повторный вход", error:"Сбой связи", unknown:"Статус недоступен",
   disconnected:"Нет связи", stale:"Нет свежего сигнала", pairing:"Ждёт привязки", connecting:"Идёт проверка",
-  manual:"Нет активных досок", boards:"Доски найдены", unsupported:"Пока недоступен",
+  unsupported:"Пока недоступен",
   replaced:"Уступает Zalo в браузере",
 };
 const attention = s => ["expired","error","partial","unknown","stale","disconnected","pairing"].includes(s.state);
@@ -65,7 +61,6 @@ function hint(s, guide) {
     if (s.linked) return "Проверьте связанные устройства на телефоне и обновите статус.";
     return guide;
   }
-  if (s.key === "trello") return (s.usable ? "Активных досок — " + s.usable + ". " : "") + guide;
   if (!s.connect) return "Вход недоступен. Для подключения нужна настройка сервера.";
   if (s.state === "partial") return "Работают " + s.usable + " из " + s.active + ". Войдите ещё раз в ящики, которым нужен доступ.";
   if (s.state === "error") return "Последний опрос завершился ошибкой. Проверьте доступ и обновите статус.";
@@ -207,6 +202,7 @@ export function connectorsView(host, ctx) {
     },
   };
   function render() {
+    ctx.editing?.(Boolean(view.editing));
     if (view.editing) {
       sites.node.remove();
       wake.remove();
@@ -217,7 +213,7 @@ export function connectorsView(host, ctx) {
       return;
     }
     if (!wake.parentNode) host.append(sites.node, wake);
-    const heading = line(h("h1", {}, "Коннекторы"), line(
+    const heading = line(h("h2", {}, "Источники данных"), line(
       btn("Добавить Listener", () => view.edit("approve")), btn("Обновить статус", () => refresh())));
     const visible = rows.filter(s => filter === "all" || (filter === "attention" ? attention(s) : connected(s)));
     const filters = line(...[["all","Все",rows.length], ["attention","Проверить",rows.filter(attention).length],
@@ -287,7 +283,7 @@ export function connectorsView(host, ctx) {
   }
   root.replaceChildren(note("Проверяем подключения…"));
   refresh();
-  return {refresh(options) {
+  return {reveal, refresh(options) {
     sites.refresh(options);
     return refresh(options);
   }, aim(params) {

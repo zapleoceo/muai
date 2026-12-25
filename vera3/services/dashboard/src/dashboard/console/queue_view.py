@@ -9,10 +9,8 @@ from typing import Any
 
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
-from vera_shared.inbox.project_rules import inbox_project_key
 from vera_shared.office.full_brief import whole_step
 from vera_shared.office.janitor.notes import janitor_notes
-from vera_shared.office.routing.project_key import project_key_or_none
 from vera_shared.redact_view import redact_tree, redact_view
 from vera_shared.room.attention import (
     BLOCKED,
@@ -44,6 +42,7 @@ from dashboard.console.contracts import (
 )
 from dashboard.console.executor_passports import with_passports
 from dashboard.console.project_filter import display_scope
+from dashboard.console.queue_filter import queue_filter
 from dashboard.console.registrations import registration_reference
 from dashboard.console.waits import Waits, asks_owner, board_waits, card_batch
 from dashboard.tasks_questions_view import Questions
@@ -51,11 +50,11 @@ from dashboard.tasks_service import (
     TABS,
     TaskItem,
     filtered_completed_count,
+    load_archive,
     load_board,
     load_completed_page,
     load_detail,
-    load_recent_done,
-    load_tabs,
+    load_queue,
 )
 
 DONE_LIMIT = 100
@@ -70,11 +69,6 @@ def _text(value: str | None) -> str | None:
 
 def _age(since: datetime | None, now: datetime) -> int | None:
     return None if since is None else max(int((now - since).total_seconds()), 0)
-
-
-def canonical_project(name: str | None) -> str | None:
-    """Office project key: muai and vera are one project, as in office.common_pool."""
-    return inbox_project_key(name) or project_key_or_none(name)
 
 
 def queue_item(item: TaskItem, now: datetime, rules: AreaRules | None = None,
@@ -129,22 +123,12 @@ async def queue_view(tab: str, now: datetime | None = None,
     rules = load_rules()
     async with get_session() as s:
         cursor = await live_repo.last_event_id(s)
+        # ignore_project_case compares canonical keys: case, spaces and the muai alias of vera.
+        predicate = await queue_filter(s, now - DONE_DAY, rules, area=area, project=project,
+                                       ignore_project_case=ignore_project_case)
 
-    # ignore_project_case compares canonical keys: case, spaces and the muai alias of vera.
-    project_filter = canonical_project(project) if ignore_project_case and project is not None else project
-
-    def matches(item: TaskItem) -> bool:
-        item_project = item.row.project or ""
-        if ignore_project_case:
-            item_project = canonical_project(item_project)
-        return ((project_filter is None or item_project == project_filter)
-                and (area is None or area_of(item.row, rules) == area))
-
-    tabs = await load_tabs(now)
-    recent_done = await load_recent_done(now, now - DONE_DAY)
-    if area is not None or project is not None:
-        tabs = {k: [i for i in v if matches(i)] for k, v in tabs.items()}
-        recent_done = [i for i in recent_done if matches(i)]
+    tabs, closed = await load_queue(now, predicate=predicate)
+    recent_done = tabs["done"]
     items = tabs["me"] + tabs["work"] if tab == "active" else tabs[tab]
     if tab == "done":
         # Доска показывает свежие закрытия. Приоритет старых и отменённых задач
@@ -152,12 +136,12 @@ async def queue_view(tab: str, now: datetime | None = None,
         today = [i for i in recent_done if is_closed_24h(i, now)]
         today.sort(key=lambda i: (i.row.room, i.row.task_id))
         today.sort(key=lambda i: i.row.updated_at, reverse=True)
-        archive = [i for i in items if not is_closed_24h(i, now)]
+        archive = await load_archive(now, now - DONE_DAY, DONE_LIMIT - len(today), predicate=predicate)
         items = (today + archive)[:DONE_LIMIT]
     notes = await janitor_notes([(i.row.room, i.row.task_id) for i in items], now)
     projects = done_projects(recent_done, now, rules)
     return QueueView(generated_at=now, tab=tab, cursor=cursor,
-                     counts={k: len(v) for k, v in tabs.items()},
+                     counts={"work": len(tabs["work"]), "me": len(tabs["me"]), "done": closed},
                      done_day=done_day(projects),
                      done_projects=projects,
                      items=await with_passports([queue_item(i, now, rules, notes.get((i.row.room, i.row.task_id)))

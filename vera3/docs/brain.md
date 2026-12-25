@@ -192,8 +192,12 @@ and indexed the array off by one (1m step unused, ladder shifted).
 **One retry counter (2026-12-25, `retry_policy.py`)**: an event returned to `pending` used to have no counter, so one that
 always timed out was paid for forever. Now a timeout, a refusal or an unusable answer adds 1 to `triage_retry_count`
 and sets `triage_next_retry_at` (`after_failure`: 1, 5, 30, 120, 720 min, then `dead`); the claim skips an event until
-that time. The first batch miss is free and is retried singly at once. An outage (`NO_CAPACITY`: cap, cooldown, 429,
+that time. Only the very first batch miss, before any other failure, is free and is retried singly at once. An outage (`NO_CAPACITY`: cap, cooldown, 429,
 Broker down) spends no attempt: `after_outage` waits a tenth of the event's age, 30 s to 30 min. `JOB_RUNNING` waits 15 s.
+A 5xx from the Broker (`is_server_error`, status `SERVER_FAULT`) is judged by `server_fault.settle`: it costs an attempt only when the Broker
+answered this replica for another event in the same pass or after this 5xx (then the next 5xx of the event is charged); a batch is split
+into single calls first. An answer from before the 5xx proves nothing, so the start of an outage spends no attempts and splits no batches.
+An answer whose `importance` is not an integer from 0 to 100 (`usable_importance`) fails that event only; `"75"` and `75.0` are taken as 75.
 Success resets the counter. An exception (`error`) is counted the same way by `retry_errors`. `dead` is no longer
 a trap: `dead_until` gives one more try a day, exactly 3 times, 9 calls in all
 (`release_dead`, events received within 14 days), then it is final with the reason in `triage_error`. Editing the text
@@ -790,8 +794,16 @@ events (706 МБ, 445 тыс. строк) не переписывается.
   - Tools available: `search_events`, `memory.remember`, plus everything from `ingestor-telegram` via `/tools/spec` HTTP discovery.
   - Max 6 steps. Returns AnswerResponse with provider, cost, agent_trace.
   - Each step is wrapped in `asyncio.wait_for(..., timeout=AGENT_STEP_TIMEOUT_S)`
-    (default 90s, env-overridable) — a hung broker call used to block
-    `/search` indefinitely; now it returns "LLM не ответил вовремя" instead.
+    (default 90s, env-overridable) and never longer than what is left of the request
+    deadline; a tool call is bounded the same way.
+
+**Общий срок `/search`** — `SEARCH_DEADLINE_S` (`vera_shared.search_client`, по умолчанию
+85 с), отсчёт с разбора запроса. Агент держит последние 25 с (`FINAL_ANSWER_RESERVE_S`)
+на ответ по уже собранному без инструментов; прямой синтез получает остаток. Не успела и
+на это — «LLM не ответил вовремя». Клиенты (бот, шлюз, MCP) ждут срок + 10 с
+(`SEARCH_TIMEOUT_S`): вместе это меньше 100 с Cloudflare. Обрыв клиента отменяет работу
+(`disconnect.py`). Полнотекст обычного поиска ограничен 8 с (`budget.DEFAULT`), при
+превышении выдача идёт без слов, как у бюджета живого вызова.
 
 **Answer evidence (2026-10):** `evidence_excerpt()` builds the bounded source text. The API result card still shows a 400-character
 preview, but synthesis uses a bounded excerpt of the stored event text: up to
@@ -902,8 +914,8 @@ monthly report; exact-search refusals still apply. SIM uses it for СимДим�
 - **Бюджет живого вызова** — только по явному `budget: "live"` в запросе `/search`
   (`SearchQuery.budget`, по умолчанию `"default"`). Шлёт его SIM на звонке: собеседник
   ждёт ответа в реальном времени, и неполная память лучше паузы. Остальные клиенты
-  `retrieve_only` (голосовой предварительный ответ Веры и т.п.) получают полную выдачу
-  без потолков. `budget.LIVE`: полнотекст под `statement_timeout` 2 с; ANN — потолок
+  `retrieve_only` (голосовой предварительный ответ Веры и т.п.) получают обычную выдачу:
+  у полнотекста там свой потолок 8 с (`budget.DEFAULT`). `budget.LIVE`: полнотекст под `statement_timeout` 2 с; ANN — потолок
   2 с и запас 200 под фильтр (`ann_scoped_k`, вместо 300). Превышение — деградация, как
   при отказе: полнотекст — выборка без слов (свежее/окно), ANN — пустая добавка; в
   логе `retrieval: полнотекст не уложился…` / `ann: смысловой шаг пропущен
@@ -1061,7 +1073,7 @@ from sums rather than silently treated as zero.
 | `frequent_terms.py` | `drop_frequent_terms`: слова в ≥ `FREQUENT_TERM_SHARE` событий вне полнотекста (оценка планировщика, `informative_terms`) |
 | `semantic.py` | ANN по векторам событий и кускам параллельно, `merge_legs` |
 | `accounts.py` | account, совпавшие со словами запроса (`fetch_matching_accounts`, подстрока — `matching_accounts`) |
-| `budget.py` | `SearchBudget`: `DEFAULT` и `LIVE` (потолки `retrieve_only`); `is_canceled` — таймаут, а не блокировка |
+| `budget.py` | `SearchBudget`: `DEFAULT` (полнотекст 8 с) и `LIVE` (потолки живого вызова); `is_canceled` — таймаут, а не блокировка |
 | `retrieval_filters.py` | WHERE-фрагменты: `project_clause`, `account_clause`, `semantic_filter`, `source_clause`, `NOT_A_WORLD_EVENT` |
 | `rows.py` | `Candidate` (NamedTuple строки выборки) и `META_COLUMNS` |
 | `scoring.py` | `score_candidates` (строки) и `score_rows` (превью для ответа) |

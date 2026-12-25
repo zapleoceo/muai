@@ -67,27 +67,33 @@ Each source has its own container and writes to the same `events` table.
   deploy, a crash or a broken connection used to be lost. After every connection `Catchup` reads it in the background,
   live messages are handled in parallel. `starting_floor` takes the covered mark (`app_control`, key
   `telegram_covered:<slot>`, functions `load_mark` / `save_mark`); without a mark it takes the newest stored message
-  of the account (`last_saved_at`), a new account starts from now. `reading_floor` steps back 20 minutes and never goes
+  of the account within 7 days (`last_saved_at`), otherwise it starts from now. The database is asked after connecting,
+  so a slow query never blocks the connection. `reading_floor` steps back 20 minutes and never goes
   deeper than 7 days (an older gap is logged as an error and needs a manual backfill). `active_dialogs` lists the dialogs
   with a message after the floor (usually one request), people first, then groups, then channels. `read_missed` reads
   each of them oldest first, 200 messages per turn, one request a second, and passes to `save_message` only messages
-  whose key is unknown (`known_keys`), so nothing already stored is triaged or reacted to again. A FloodWait is waited out.
-  A closed chat (`CLOSED`: private, banned, invalid peer) is dropped with a warning. Any other failure is temporary:
+  whose key is unknown (`known_keys`) and whose date is not before the floor, so nothing already stored and no old
+  history is triaged or reacted to. A FloodWait is waited out.
+  A closed chat (`CLOSED`: private, banned, no rights, invalid peer) is dropped with a warning. Any other failure is temporary:
   `ChatsUnread` repeats the pass after 5, 10, 20 s up to 15 minutes, reads only the chats still unread, and the mark
-  stands still. When other chats were read and one failed 3 times, that chat alone gets its own mark (`LaggingChats` in
+  stands still. When one chat failed 3 times and another can be read
+  (one read in this pass, or `telegram_answers` reads one message of up to 3 others), that chat alone gets its own mark (`LaggingChats` in
   `catchup_lag.py`, `app_control` key `telegram_lagging:<slot>`, `load_lagging` / `save_lagging`) and the account moves
   on. A lagging chat is retried from its own mark after 30 minutes, then rarer, down to once a day, is never given up,
   and each failure is an ERROR in the log. The reading itself is in `catchup_read.py`. Service messages (joined, pinned)
-  are skipped, as in live updates. The mark moves only after a complete pass, then once a minute while connected, so an
-  interrupted pass starts over. Every 30 minutes a sweep repeats the listing from the start of the previous complete pass
-  minus 20 minutes and opens only dialogs whose newest message is not stored: this covers Telethon's own silent
-  reconnects. Lagging chats that are due are tried after it.
+  are skipped, as in live updates. The mark is the start of the last complete pass (saved again every minute, in case
+  the first write was held back or failed), never the current moment, so an interrupted pass starts over and a message
+  lost inside an open connection is still looked for after a restart. Every 30 minutes a sweep repeats the listing from the start of the previous complete pass
+  minus 20 minutes and reads every dialog active since then, one request a second. A stored newest message proves nothing
+  about the ones before it, and this way Telethon's own silent reconnects leave no hole. Lagging chats that are due are
+  tried after it.
   A caught-up message older than `TELEGRAM_REACT_MAX_AGE_MINUTES` is stored and triaged but gets no reaction.
 - Unsaved messages (2026-12-25, `message_spool.py`): when `save_message` fails (database restart, chat not resolved),
-  `MessageSpool` keeps the message as an encrypted file (`pack_message` / `unpack_message`, key `TOKEN_SECRET`) in
+  `MessageSpool` keeps the message as an encrypted file (`pack_message` / `unpack_message`, key `TOKEN_SECRET`, bytes of Telethon's own format; `read_message` asks
+  Telegram again by the chat and message ids in the file name when a new version cannot read them) in
   `/sessions/unsaved/<slot>/` on the `vera3_tg_sessions` volume and retries after 5, 10, 20 s and so on up to 15 minutes
-  until it is stored. A changed session raises `SessionChanged`, so the file waits for the next connection.
-  After 10 attempts and 3 days the file moves to `stuck/` next to the others with an ERROR; it is never deleted. Moved
+  until it is stored. A refusal to name the sender is no failure: the message is stored as `(unknown)`. A changed session raises `SessionChanged`, so the file waits for the next connection.
+  A database outage (`Fault.OUTAGE`) spends no attempt. After 10 attempts and 3 days the file moves to `stuck/` next to the others with an ERROR; it is never deleted. Moved
   back, it is retried after a restart. Files survive a deploy. If the disk refuses the file, the message stays in memory
   and the covered mark stands still, so the catch-up reads it again after a restart. Logs name only the error type and
   the count.
@@ -136,10 +142,14 @@ telegram/slack/trello свои `[:8000]` сохранили: у них до по
   the other letters are saved and the cursor stands still. Attempts repeat after 30, 60, 120, 240 s. After the fifth
   `quarantine_event` writes a stub with the letter's own key: sender, subject, reason, `metadata.quarantine`
   (`reason`, `attempts`, `message_id`), and the cursor moves. An HTTP refusal must also last 6 hours, because it may be
-  an outage. A database fault (`is_database_fault`: connection, lock, timeout) never spends an attempt, the letter only
-  waits; refused data (SQLSTATE 22, 23, 54) does. While a letter waits, the full listing runs when that letter is due, not
+  an outage. `fault_of` (`vera_shared/db/faults.py`, shared with the Telegram spool) sorts database errors into three kinds of `Fault`. `OUTAGE` (connection, lock,
+  restart, full disk) never spends an attempt, the letter only waits. `RECORD` (refused data, SQLSTATE 22, 23, 54, or
+  values that cannot become parameters) spends it. `UNCLEAR` (statement timeout 57014, a driver error without
+  SQLSTATE) spends it too, but like an HTTP refusal it must also last 6 hours. While a letter waits, the full listing runs
+  when that letter is due, not
   on every tick; if the stored cursor is absent or expired, history is read from a cursor kept in memory.
-  Network errors, 401, 403, 429 and a silent database still back off the whole mailbox. `fault_reason` names
+  A download that breaks off or cannot be unpacked is counted the same way, with the same 6 hours; the second one in a
+  row, a missing connection, 401, 403, 429 and a silent database still back off the whole mailbox. `fault_reason` names
   only the error type. Find the stubs with `SELECT id, metadata->'quarantine' FROM events WHERE source='gmail' AND metadata ? 'quarantine'`.
 - Charset (2026-12-25, `charset.py`): `decode_text` tries UTF-8, then the charset of the part (`declared_charset`:
   windows-1251, koi8-r, utf-16), then UTF-8 with replacement marks, or cp1251 when the bytes are clearly not UTF-8.
@@ -442,6 +452,14 @@ FROM sample
 полноту: `SLACK_THREADS_PER_RUN` (20 тредов на канал за прогон, первыми — те,
 что дольше всех не проверялись) и `SLACK_THREAD_WATCH_DAYS` (21 день с
 последней активности). Ответ в старом треде приходит с задержкой, а не теряется.
+Тред, чей корень есть в прочитанной истории, читается только при `latest_reply` новее `last_reply_ts`
+(`has_unread_replies`, 2026-12-25) и иначе места в прогоне не занимает. Корень старше прочитанного:
+`latest_reply` неизвестен, тред читается как раньше.
+
+Первый ответ часто приходит, когда корень уже прочитан без ответов (2026-12-25). Поэтому история читается глубже
+курсора (`listing_floor`): каждый опрос на сутки (`THREAD_LOOKBACK_S`), раз в час (`THREAD_DEEP_EVERY_S`) на весь срок
+наблюдения. Событиями становятся только сообщения новее курсора (`newer_than`), у остальных берётся лишь тред. Первый
+ответ на корень старше суток виден с задержкой до часа, на корень старше 21 дня не виден.
 
 ### Что становится событием
 

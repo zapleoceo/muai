@@ -155,7 +155,7 @@ async def test_hub_signal_refreshes_tile_and_visible_connectors(served, chromium
     tile = page.locator("#launcher .desk-metric").filter(has_text="Коннекторы")
     await tile.get_by_text("1 из 1", exact=True).wait_for(state="attached")
     await page.evaluate("location.hash = 'hub'")
-    window = browser.window(page, "vera")
+    window = browser.window(page, "office")
     await window.get_by_text("Инструментов 4", exact=False).wait_for()
     search = window.get_by_role("searchbox")
     await search.fill("Memory")

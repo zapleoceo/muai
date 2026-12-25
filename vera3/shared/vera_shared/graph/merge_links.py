@@ -6,13 +6,12 @@
   удаляется, у победителя остаётся его строка);
 - `voice_speaker_map` — карта голосов: то же;
 - `event_entities`: ручные связи (`manual`) переносятся поштучно с записью в отчёт — `unmerge`
-  вернёт их; ПРОИЗВОДНЫЕ связи переводятся на победителя одним UPDATE без поштучного следа
-  (их десятки тысяч, отчёт слияния лежит в журнале целиком) — после слияния или отката
-  точность возвращает пересчёт индекса (`backfill_event_links.py --reset`).
+  вернёт их; ПРОИЗВОДНЫЕ связи переводятся на победителя одним UPDATE, в отчёте остаются только
+  их ключи, сгруппированные по роли и токену: их бывают десятки тысяч.
 """
 from __future__ import annotations
 
-from sqlalchemy import delete, select, update
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db.engine import allow_longer
@@ -29,18 +28,24 @@ def _key(row: EventEntityRow) -> tuple:
     return tuple(getattr(row, c) for c in _KEY)
 
 
-async def _merge_derived(s: AsyncSession, keep_id: int, drop_id: int) -> None:
+async def _merge_derived(s: AsyncSession, rec: Recorder, keep_id: int, drop_id: int) -> None:
     """Производные связи drop → keep; у победителя такой ключ уже есть — строка drop лишняя."""
     keep = EventEntityRow.__table__.alias("k")
     exists = select(keep.c.event_id).where(
         keep.c.event_id == EventEntityRow.event_id, keep.c.entity_id == keep_id,
         keep.c.role == EventEntityRow.role, keep.c.token == EventEntityRow.token).exists()
     await allow_longer(s, statement_s=MOVE_S)
-    await s.execute(update(EventEntityRow).where(
+    moved = (await s.execute(update(EventEntityRow).where(
         EventEntityRow.entity_id == drop_id, EventEntityRow.source_of_link != MANUAL,
-        ~exists).values(entity_id=keep_id))
-    await s.execute(delete(EventEntityRow).where(
-        EventEntityRow.entity_id == drop_id, EventEntityRow.source_of_link != MANUAL))
+        ~exists).values(entity_id=keep_id)
+        .returning(EventEntityRow.role, EventEntityRow.token, EventEntityRow.event_id)
+        .execution_options(synchronize_session=False))).all()
+    rec.event_links_moved(drop_id, moved)
+    for row in (await s.execute(select(EventEntityRow).where(
+            EventEntityRow.entity_id == drop_id, EventEntityRow.source_of_link != MANUAL)
+            .execution_options(populate_existing=True))).scalars().all():
+        rec.deleted(row)
+        await s.delete(row)
 
 
 async def merge_event_entities(s: AsyncSession, rec: Recorder, keep_id: int,
@@ -68,7 +73,7 @@ async def merge_event_entities(s: AsyncSession, rec: Recorder, keep_id: int,
                 "event_id": row.event_id, "entity_id": keep_id, "role": row.role,
                 "token": row.token})
         await s.flush()
-        await _merge_derived(s, keep_id, drop_id)
+        await _merge_derived(s, rec, keep_id, drop_id)
     await s.flush()
 
 

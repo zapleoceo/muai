@@ -12,7 +12,7 @@ from time import monotonic
 from typing import Any
 
 import httpx
-from sqlalchemy.exc import DBAPIError, SQLAlchemyError
+from vera_shared.db.faults import Fault, fault_of
 from vera_shared.ingest.gmail_ids import event_key
 from vera_shared.timeutil import utc_naive_now
 
@@ -21,25 +21,18 @@ from ingestor_gmail.gmail_api import HistoryExpired, ScopeInsufficient, TokenRev
 MAX_ATTEMPTS = 5
 FIRST_PAUSE_S = 30.0
 MAX_PAUSE_S = 900.0
-#: A refusal from Google may be an outage, so it needs this much time besides the attempts.
-HTTP_PATIENCE_S = 6 * 3600.0
+#: A refusal from Google, a broken download or a slow query may be an outage, so it needs this much time besides the attempts.
+PATIENCE_S = 6 * 3600.0
 _MAILBOX_CODES = (401, 403, 429)
-#: Postgres refuses this very content: bad data, a broken constraint, a value over a limit.
-_REFUSED_DATA = ("22", "23", "54")
+#: No connection at all. A download that breaks off or cannot be unpacked may be this letter alone.
+_NO_CONNECTION = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout, httpx.ProxyError)
 
 
 def is_letter_fault(error: Exception) -> bool:
     """False when the whole mailbox or the network is at fault: the caller backs off instead."""
     if isinstance(error, httpx.HTTPStatusError):
         return error.response.status_code not in _MAILBOX_CODES
-    return not isinstance(error, (httpx.HTTPError, TokenRevoked, ScopeInsufficient, HistoryExpired))
-
-
-def is_database_fault(error: Exception) -> bool:
-    """A broken connection, a lock or a timeout says nothing about the letter. Refused data does."""
-    if isinstance(error, DBAPIError):
-        return not str(getattr(error.orig, "sqlstate", None) or "").startswith(_REFUSED_DATA)
-    return isinstance(error, (SQLAlchemyError, OSError))   # OSError: no connection, a timeout
+    return not isinstance(error, (*_NO_CONNECTION, TokenRevoked, ScopeInsufficient, HistoryExpired))
 
 
 def fault_reason(error: Exception) -> str:
@@ -58,14 +51,18 @@ class BadLetter:
     reason: str = ""
 
     def failed(self, error: Exception) -> bool:
-        """Count one attempt. True when it is time to give up. A database fault only waits."""
+        """Count one attempt. True when it is time to give up. A database outage only waits."""
         self.reason = fault_reason(error)
         self.waits += 1
         self.retry_at = monotonic() + min(MAX_PAUSE_S, FIRST_PAUSE_S * 2 ** min(self.waits - 1, 10))
-        if is_database_fault(error):
+        fault = fault_of(error)
+        if fault is Fault.OUTAGE:
             return False
         self.attempts += 1
-        patient = isinstance(error, httpx.HTTPStatusError) and monotonic() - self.first_at < HTTP_PATIENCE_S
+        if self.attempts == 1:
+            self.first_at = monotonic()
+        unsure = fault is Fault.UNCLEAR or isinstance(error, httpx.HTTPError)
+        patient = unsure and monotonic() - self.first_at < PATIENCE_S
         return self.attempts >= MAX_ATTEMPTS and not patient
 
 

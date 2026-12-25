@@ -121,6 +121,9 @@ bypass the 2MB body cap entirely.
 Returns `AnswerResponse` with `answer`, `results`, `provider`, `cost_usd`,
 `agent_steps`, `agent_trace`.
 
+Ответ укладывается в общий срок `SEARCH_DEADLINE_S` (85 с); клиенту стоит ждать не
+меньше срока + 10 с. Обрыв соединения отменяет работу. Подробнее — `brain.md`.
+
 Необязательное поле `filters` (`SearchQuery.filters`) — фильтр по людям, виду и периоду
 (`vera_shared.links.filters`: `participant_ids`, `mentioned_ids`, `author_ids`, `with_owner`,
 `source`, `kind` = `call` | `message` | `email`, `start`, `end`, `project`, `account`,
@@ -138,7 +141,7 @@ Returns `AnswerResponse` with `answer`, `results`, `provider`, `cost_usd`,
 
 Необязательное поле `budget`: `"default"` (по умолчанию) | `"live"`. `"live"` — только
 для живого звонка (SIM): полнотекст и смысловой шаг под потолком 2 с (`budget.LIVE`),
-превышение обедняет выдачу вместо ожидания. Иное значение — 422. Подробнее — `brain.md`
+превышение обедняет выдачу вместо ожидания. В `"default"` полнотекст ограничен 8 с. Иное значение — 422. Подробнее — `brain.md`
 → «Задержка живого поиска».
 
 ### `POST /context/event` и `POST /context/transaction` (часть V1 «Офиса с нуля»)
@@ -169,7 +172,7 @@ score, excerpt}], degraded}`. Скрытое событие для `/context/eve
 | Path | Method | Auth | Description |
 |---|---|---|---|
 | `/login` | GET | none | TG Login Widget |
-| `/api/tg_login` | GET | TG widget signature | Callback → session cookie |
+| `/api/tg_login` | GET | TG widget signature | Callback → session cookie. Подпись действует один раз; повтор при открытой сессии ведёт на главную |
 | `/logout` | GET | none | Clear cookie |
 | `/api/slack/start` | GET | owner cookie | Форма ввода user-токена Slack (`slack_start_form`) — со списком нужных прав |
 | `/api/slack/start` | POST | owner cookie | Проверка токена через `auth.test` и сохранение в `slack_auth` под шифрованием (`slack_start`). Токен не логируется и в ответ не возвращается |
@@ -239,7 +242,7 @@ joined `entity_aliases` with `entities` in the worker — both now call
 SQL against a graph table again. Routes only shape JSON / HTML.
 
 Within the `graph/` package itself raw SQL is fine and deliberate:
-`merge_entities`, collision handling and dossiers are not expressible as
+entity merging (`graph/merge.py`), collision handling and dossiers are not expressible as
 repository CRUD, and wrapping them would hide transactional logic. The
 point of the boundary is that swapping the store is an edit to one package. `IN` clauses use expanding bindparams
 so the queries run on both Postgres (prod) and SQLite (tests).
@@ -345,7 +348,7 @@ slack/instagram — `sender_id`, gmail — адрес в `from` ИЛИ `to`. С�
 петля или уже существующая тройка гасит запись (`retired`). Откат возвращает концы (`restore_relationship`).
 
 **Очередь дублей** («Вера» → «Дубли», `console/vera/duplicates.py`) — `duplicates_repo.load_queue`: ожидающие
-`merge_suggestions`, затем точные совпадения email и @username из двух карточек (`QueueItem`); решённые пары
+`merge_suggestions`, ещё не отданные агенту в Офис (`guess_handover.waiting_guesses`), затем точные совпадения email и @username из двух карточек (`QueueItem`); решённые пары
 (`suggestions.list_decided_pairs`) не возвращаются. Слияние и предпросмотр — `merge_actions.preview_merge` /
 `apply_merge`; защита от слияния владельца и узлов личности — `merge_guard.merge_blockers` (`MergeBlocked`),
 MCP `entity_merge` вызывает те же функции.
