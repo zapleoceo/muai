@@ -23,8 +23,8 @@ sent. See [voice-preliminary.md](voice-preliminary.md).
 ## Delivery
 
 The bot reports closures by the rules of [owner-mail.md](owner-mail.md): a card ordered by the
-owner himself gets its own message, by day at once and at night after 08:00. Every other closure
-is one line of the morning digest. The quiet hours are 22:00–08:00 of the owner's time.
+owner himself gets its own message, at once and at any hour. Every other closure is one line of
+the morning digest, which is made after 08:00 of the owner's time.
 
 States of `office_notice` after migration 144: `pending` (new), `digest` (waits for the morning),
 `queued` (handed over, `mail_key` names the outgoing message), `closed` (not to be sent, see

@@ -77,7 +77,7 @@ export function inboxView(root, ctx) {
   const rules = inboxRulesEditor();
   const filters = div("filters"), list = div("list"), pager = div("pager");
   const newer = button("", () => release(), {class:"primary inbox-newer", hidden:true});
-  const notice = h("div", {class:"error", role:"alert"});
+  const notice = h("div", {class:"error", role:"alert"}), alarms = h("div", {class:"error inbox-alarms", role:"alert"});
   const resetAll = button(icon("close", 15), () => {
     decision = UNDECIDED;
     source = reaction = sourceSelect.value = reactionSelect.value = search.value = "";
@@ -109,7 +109,7 @@ export function inboxView(root, ctx) {
   const pending = h("details", {class:"inbox-pending", hidden:true}, questionCount, rereadQuestions(), questions);
   pending.ontoggle = () => { review.textContent = pending.open ? "Свернуть" : "Разобрать"; };
   questions.hidden = preparing.hidden = true;
-  root.replaceChildren(div("screen", header, notice, pending, preparing, backlog,
+  root.replaceChildren(div("screen", header, notice, alarms, pending, preparing, backlog,
     div("toolbar", div("mode-row", modes, mine, toBoard)),
     div("search", div("find", icon("search", 17), search), optionsToggle, resetAll),
     options, filters, columns, div("newer-slot", newer), list, pager));
@@ -317,6 +317,8 @@ export function inboxView(root, ctx) {
     if (state.error) notice.replaceChildren(state.error.message, button("Повторить", () => store.refresh("inbox")));
     else if (notice.firstChild) notice.replaceChildren();
     data = {...state.meta, items: state.order.map(id => state.items.get(id))};
+    patchChildren(alarms, (data.alarms || []).map(alarm => h("p", {"data-key":alarm.event_id},
+      (alarm.may_have_come ? "Тревога безопасности, возможно, не дошла в Telegram: " : "Тревога безопасности не дошла в Telegram: ") + alarm.title + ". ", h("a", {href:"#event:" + alarm.event_id}, "Открыть"))));
     questionInfo.textContent = showQuestions(questions, data.clarifications);
     const count = data.clarifications?.length || 0;
     if (!count) pending.open = false;

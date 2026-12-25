@@ -12,7 +12,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
-from vera_shared.inbox.owner_actions import LOGIN_SYSTEMS
+from vera_shared.db.models_room import RoomTaskRow
+from vera_shared.inbox.owner_actions import LOGIN_SYSTEMS, expected_events
+from vera_shared.office.intake_common import office_room
 from vera_shared.owner_mail import box
 from vera_shared.owner_mail.policy import Topic
 
@@ -34,6 +36,7 @@ class Alarm:
     task_id: str | None
     login: bool = False
     description: str = ""
+    may_have_come: bool = False
 
 
 async def raise_alarm(db: AsyncSession, event_id: int, *, channel: str, system: str | None = None,
@@ -61,6 +64,39 @@ async def mail_alarm(now: datetime, render: Callable[[Alarm], tuple[str, str]]) 
         item.body = {**item.body, "state": "mailed", "at": now.isoformat()}
         await box.post(db, f"{MAIL}{item.id}", Topic.ALARM, html, now, plain=plain)
         return True
+
+
+async def _card_closed(db: AsyncSession, item: Item) -> bool:
+    task = await db.get(RoomTaskRow, (office_room(), item.body["task_id"] or ""))
+    return task is not None and task.status in ("done", "cancelled")
+
+
+async def stop_settled(now: datetime) -> None:
+    """No more repeats after the owner called the alarm expected or its card is closed.
+
+    A closed card stops only an alarm that may have reached the owner. It stays in the Pult: an agent closed the card."""
+    if not (waiting := await box.unsent(Topic.ALARM)):
+        return
+    expected = await expected_events([int(key.removeprefix(MAIL)) for key in waiting], by_owner=True)
+    for key, may_have_come in waiting.items():
+        async with get_session() as db:
+            item = await db.get(Item, (KIND, key.removeprefix(MAIL)))
+            closed = may_have_come and item is not None and await _card_closed(db, item)
+        if closed or int(key.removeprefix(MAIL)) in expected:
+            await box.drop(key, now, "Карточка закрыта" if closed else "Владелец отметил: это ожидаемо")
+
+
+async def undelivered_alarms(now: datetime) -> list[Alarm]:
+    """Alarms Telegram has not confirmed, until it does or the owner himself settles them. A closed card hides none."""
+    waiting = {key.removeprefix(MAIL): came for key, came in (await box.undelivered(Topic.ALARM, now)).items()}
+    settled = await expected_events([int(key) for key in waiting], by_owner=True)
+    found = []
+    async with get_session() as db:
+        for key, came in waiting.items():
+            item = await db.get(Item, (KIND, key))
+            if item is not None and int(key) not in settled:
+                found.append(Alarm(int(key), item.body["title"], item.body["task_id"], may_have_come=came))
+    return found
 
 
 async def alarm_event(message_id: int) -> int | None:

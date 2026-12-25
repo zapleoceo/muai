@@ -16,6 +16,7 @@ from vera_shared.office.name_book import shown_name
 from vera_shared.room.personal import is_personal
 from vera_shared.room.source_kind import SERVICE
 from vera_shared.room.task_events import record_event
+from vera_shared.room.task_status import FINAL_STATUSES
 from vera_shared.timeutil import utc_naive_now
 
 from dashboard.console.inbox import coordinator, selection
@@ -23,7 +24,7 @@ from dashboard.pm_recovery import is_external
 
 log = logging.getLogger(__name__)
 ACTION = "responsible_replaced"
-_FINAL = ("done", "cancelled")
+_FINAL = FINAL_STATUSES
 
 
 def _own_timer(row: Task) -> bool:

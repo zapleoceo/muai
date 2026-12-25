@@ -60,7 +60,8 @@ def test_ordinary_and_ambiguous():
     assert pm_brief.decision(row, review)["qa_required"]
     assert pm_brief.decision(row, dict(SIMPLE, model="unknown"))["complexity"] == "complex"
     assert pm_brief.decision(row, SIMPLE)["qa_required"]
-    assert not pm_brief.decision(dict(row, trusted=False), SIMPLE)["qa_required"]
+    stranger = pm_brief.decision(dict(row, trusted=False), dict(SIMPLE, complexity="standard", model="sol"))
+    assert stranger["qa_required"] and stranger["complexity"] == "standard"
     assert pm_models.family("sonnet") == "sonnet" and pm_models.family("Claude Opus 4.1") == "opus"
     assert pm_models.family("claude-sonnet-5-5-opus") is None  # two families: nobody guesses
     assert pm_models.family("gpt-6") is None

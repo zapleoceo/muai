@@ -21,8 +21,8 @@ from sqlalchemy.exc import IntegrityError
 
 from vera_shared.backoff import exp_backoff
 from vera_shared.db.engine import get_session
-from vera_shared.db.models import EventRow
 from vera_shared.db.models_voice import VoiceCommandRow
+from vera_shared.ingest.writer import add_event, storable
 from vera_shared.timeutil import utc_naive_now
 from vera_shared.voice_command_audio import AUDIO_KEY
 from vera_shared.voice_help.policy import IRREVERSIBLE_KEY, source_trusted
@@ -79,7 +79,12 @@ async def create_command(command_id: str, instruction: str, spoken_at: datetime,
                          audio: dict[str, Any] | None = None,
                          device: dict[str, str] | None = None,
                          ) -> tuple[int | None, bool]:
-    """→ (event_id, повтор ли это). Повтор той же команды ничего не пишет."""
+    """→ (event_id, повтор ли это). Повтор той же команды ничего не пишет.
+
+    Событие пишет общий писатель (`vera_shared.ingest.writer.add_event`) в той же
+    транзакции, что и строку очереди. Строка очереди получает те же текст и
+    источник без NUL: Postgres отверг бы из-за него обе вставки сразу."""
+    instruction = storable(instruction)
     async with get_session() as s:
         existing = (await s.execute(
             select(VoiceCommandRow.event_id)
@@ -87,29 +92,30 @@ async def create_command(command_id: str, instruction: str, spoken_at: datetime,
         )).first()
         if existing is not None:
             return existing[0], True
-        full_source = {**(source or {}), "app": app, "window_title": window_title,
-                       "doubts": list(doubts or []), "guard": guard,
-                       "guard_version": guard_version,
-                       IRREVERSIBLE_KEY: irreversible_request(instruction),
-                       **({"device": device} if device else {}),
-                       **({AUDIO_KEY: audio} if audio else {})}
+        full_source = storable({**(source or {}), "app": app, "window_title": window_title,
+                                "doubts": list(doubts or []), "guard": guard,
+                                "guard_version": guard_version,
+                                IRREVERSIBLE_KEY: irreversible_request(instruction),
+                                **({"device": device} if device else {}),
+                                **({AUDIO_KEY: audio} if audio else {})})
         role, label = author_for(confidence, full_source)
-        event = EventRow(
-            source=SOURCE, source_event_id=command_id, account="laptop",
-            category="command", content_text=event_text(instruction),
-            occurred_at=spoken_at,
-            metadata_={"app": app, "window_title": window_title,
-                       "author_role": role, "author_label": label,
-                       "guard": guard, "guard_version": guard_version,
-                       "kind": kind, "confidence": confidence,
-                       "fragment": fragment or []},
-            triage_status="pending",
-        )
-        s.add(event)
+        # Параллельный повтор той же команды упирается в уникальный ключ события
+        # первым: ON CONFLICT ждёт чужую транзакцию и отдаёт None.
+        event_id = await add_event(s, {
+            "source": SOURCE, "source_event_id": command_id, "account": "laptop",
+            "category": "command", "content_text": event_text(instruction),
+            "occurred_at": spoken_at,
+            "metadata_": {"app": app, "window_title": window_title,
+                          "author_role": role, "author_label": label,
+                          "guard": guard, "guard_version": guard_version,
+                          "kind": kind, "confidence": confidence,
+                          "fragment": fragment or []},
+            "triage_status": "pending",
+        })
+        if event_id is None:
+            return await _winner(s, command_id)
         try:
-            # Concurrent retries can collide on the event's unique source id first.
-            await s.flush()
-            s.add(VoiceCommandRow(command_id=command_id, event_id=event.id,
+            s.add(VoiceCommandRow(command_id=command_id, event_id=event_id,
                                   instruction=instruction, spoken_at=spoken_at,
                                   status="pending", kind=kind, confidence=confidence,
                                   source=full_source,
@@ -117,11 +123,16 @@ async def create_command(command_id: str, instruction: str, spoken_at: datetime,
             await s.flush()
         except IntegrityError:
             await s.rollback()
-            winner = await s.get(VoiceCommandRow, command_id)
-            if winner is None:
-                raise
-            return winner.event_id, True
-        return event.id, False
+            return await _winner(s, command_id)
+        return event_id, False
+
+
+async def _winner(s: Any, command_id: str) -> tuple[int | None, bool]:
+    """Поручение записал параллельный повтор — отдаём его событие."""
+    winner = await s.get(VoiceCommandRow, command_id)
+    if winner is None:
+        raise RuntimeError(f"voice command {command_id}: event exists without its queue row")
+    return winner.event_id, True
 
 
 def retry_delay(attempts: int) -> timedelta:
@@ -140,28 +151,23 @@ async def claim_command(
                or_(VoiceCommandRow.next_attempt_at.is_(None),
                    VoiceCommandRow.next_attempt_at <= now))
     async with get_session() as s:
-        if skip is not None:
-            rows = (await s.execute(select(VoiceCommandRow).where(due))).scalars()
-            allowed = [row.command_id for row in rows if not skip(row)]
-            if not allowed:
+        passed: list[str] = []
+        while True:
+            row = (await s.execute(
+                select(VoiceCommandRow)
+                .where(due, VoiceCommandRow.command_id.not_in(passed))
+                .order_by(VoiceCommandRow.created_at)
+                .limit(1)
+                .with_for_update(skip_locked=True)
+            )).scalar_one_or_none()
+            if row is None:
                 return None
-            due = and_(due, VoiceCommandRow.command_id.in_(allowed))
-        chosen = (await s.execute(
-            select(VoiceCommandRow.command_id)
-            .where(due)
-            .order_by(VoiceCommandRow.created_at)
-            .limit(1)
-            .with_for_update(skip_locked=True)
-        )).scalar_one_or_none()
-        if chosen is None:
-            return None
-        return (await s.execute(
-            update(VoiceCommandRow)
-            .where(VoiceCommandRow.command_id == chosen)
-            .values(status="processing", attempts=VoiceCommandRow.attempts + 1,
-                    updated_at=now)
-            .returning(VoiceCommandRow)
-        )).scalar_one_or_none()
+            if skip is None or not skip(row):
+                break
+            passed.append(row.command_id)
+        row.status, row.attempts, row.updated_at = "processing", row.attempts + 1, now
+        await s.flush()
+        return row
 
 
 async def _set(command_id: str, **values: object) -> None:

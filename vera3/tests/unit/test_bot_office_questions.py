@@ -16,13 +16,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow
 from vera_shared.db.models_room import RoomTaskRow
-from vera_shared.owner_mail import policy
 from vera_shared.room import messages, questions, tasks
 from vera_shared.timeutil import utc_naive_now
 from vera_shared.voice_help.chat_echo import VERA_BOT
 from vera_shared.voice_help.send_policy import REPEAT_NOTE
 
-pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("owner_awake")]
+pytestmark = pytest.mark.asyncio
 OWNER = 7321000001
 BOT = bot.bot.id
 
@@ -287,7 +286,7 @@ async def test_free_message_saves_reply_chain_and_bot_role(monkeypatch):
     post = AsyncMock(return_value=NS(status_code=200))
     monkeypatch.setattr(brain.httpx.AsyncClient, "post", post)
     msg = reply(103, "Сверь срок", sender=OWNER)
-    msg.date = None
+    msg.date = msg.forward_origin = None
     msg.reply.return_value = NS(edit_text=AsyncMock(return_value=NS(message_id=502)))
     await bot.on_message(msg)
     user, vera = (c.kwargs["json"]["metadata"] for c in post.await_args_list)
@@ -305,7 +304,7 @@ async def test_reply_to_visible_number_after_ambiguous_delivery(sqlite_db):
     assert (await questions.questions_of("main", "order"))[0]["status"] == "answered"
 
 
-async def test_question_open_for_a_day_gets_one_reminder(sqlite_db, monkeypatch):
+async def test_question_open_for_a_day_gets_one_reminder(sqlite_db):
     asked = {project: await ask(project) for project in ("muai", "Vera")}
     sender = AsyncMock(side_effect=[101, 102, 103])
     assert await office.send_next(sender, OWNER, BOT) and await office.send_next(sender, OWNER, BOT)
@@ -315,9 +314,6 @@ async def test_question_open_for_a_day_gets_one_reminder(sqlite_db, monkeypatch)
             (await db.get(RoomTaskRow, ("main", project))).project = project
             question = await db.get(office.Question, info["qid"])
             question.asked_at = question.asked_at - office.REMIND_AFTER
-    monkeypatch.setattr(policy, "EVENING", 0)
-    assert not await office.send_next(sender, OWNER, BOT)
-    monkeypatch.setattr(policy, "EVENING", 24)
     assert await office.send_next(sender, OWNER, BOT)
     assert not await office.send_next(sender, OWNER, BOT)
     _, plain = sender.await_args.args
@@ -417,13 +413,12 @@ async def test_a_receipt_after_the_claim_was_given_up_still_counts(sqlite_db):
     assert (body["state"], body["message_id"]) == ("sent", 106) and "repeat_at" not in body
 
 
-async def test_at_night_only_a_question_about_his_own_voice_request_is_sent(sqlite_db, monkeypatch):
-    await ask("order")
-    monkeypatch.setattr(policy, "EVENING", 0)
+async def test_question_and_its_reminder_come_at_any_hour_once(sqlite_db, owner_night):
+    asked = await ask("muai")
     sender = AsyncMock(side_effect=[101, 102])
-    assert not await office.send_next(sender, OWNER, BOT)
-    voice = await ask("help-vc-1")
     assert await office.send_next(sender, OWNER, BOT) and not await office.send_next(sender, OWNER, BOT)
-    assert f"№{voice['qid']} " in sender.await_args.args[1]
-    monkeypatch.setattr(policy, "EVENING", 24)
-    assert await office.send_next(sender, OWNER, BOT)
+    async with get_session() as db:
+        (await db.get(RoomTaskRow, ("main", "muai"))).project = "muai"
+        (await db.get(office.Question, asked["qid"])).asked_at = owner_night - office.REMIND_AFTER
+    assert await office.send_next(sender, OWNER, BOT) and not await office.send_next(sender, OWNER, BOT)
+    assert "Напоминание" in sender.await_args.args[1]

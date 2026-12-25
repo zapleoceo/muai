@@ -20,7 +20,7 @@ nginx и SSO у Студии больше нет. Интерфейс (`static/js
 | `studio_team/api.py` | команда, права, процессы, запуски: `team`, `policy`, `preview`, `save_plan`, `start`, `plan_action`, `run_detail`, `decision`, `backfill`; формы `Toggle`, `Launch`, `Decision`, `Revision` |
 | `studio_team/plans.py` | `Policy`, `Step`, `Plan`, `roster`, `current`, `save_policy`, `next_time`, `validate`, `save` |
 | `studio_team/engine.py` | отправка и переходы запусков: `check_agent`, `send`, `enqueue`, `change`, `transition`, `advance`, `dispatch`, `cancel_quietly`; отказ по дневному лимиту `LimitReached` |
-| `studio_team/scheduler.py` | фоновый исполнитель: `advance_runs`, `due`, `poll`, `tick`, `loop`, `schedule_enabled`, `start_scheduler`, `stop_scheduler` |
+| `studio_team/scheduler.py` | фоновый исполнитель: `advance_runs`, `due`, `poll`, `tick`, `loop`, `schedule_enabled` |
 | `studio_team/sources.py` | семь узких источников для агентов: `inputs`, `runtime`, `hub`, `office`, `performance`, `activity`, `access`, `spend`, `collect`; `source_row` — строка коннектора только для чтения |
 | `studio_team/state.py` | документы Студии и транзакции: `clock`, `atomic`, `find`, `require`, `rows`, `recent_runs`, `put`, `edit`, `day_start`, `used_today`, `policy` |
 | `studio_team/repo.py` | весь SQL Студии: `field`, `lock_all`, `get_body`, `upsert`, `list_bodies`, `count_attempts`, `hub_rows` |
@@ -65,8 +65,9 @@ Listener, источники каталога, WhatsApp и Zalo. `inputs` бер
 `source_row` оставляет только `key`, `id`, `title`, `state`, `connected`, `broken`, `how` и
 `last_seen`: ссылок входа, счётчиков аккаунтов и модели устройства в ответе нет. Группы
 состояний совпадают с `static/js/connector-states.js`, откуда экран «Источники» берёт
-подписи. `connector_list` опрашивает источники параллельно, поэтому ожидание приёмника
-WhatsApp (до 2 с) не складывается с чтением таблиц.
+подписи. `connector_list` опрашивает приёмники WhatsApp и личного Zalo параллельно с чтением
+таблиц, поэтому их ожидание (до 2 с, предел сводки 3 с) не складывается с чтением. Таблицы
+читаются по очереди, не больше одного сеанса базы за раз ([подробнее](office-panel.md)).
 
 Коды хаба переводит `static/js/views/hub-status.js`, исходный код виден в подсказке метки:
 `ok` — «Доступен», `down` — «Не отвечает», `needs_secret` — «Нужен ключ», `needs_config` —
@@ -198,7 +199,7 @@ SHA-256 и одобренные разрешения `projects:read` и `limits:
 
 ## Фоновый исполнитель и `CONSOLE_STUDIO_SCHEDULER`
 
-`start_scheduler` запускается в lifespan дашборда всегда; каждые 8 с `tick`:
+`loop` работает всегда (`pult-worker.md`); каждые 8 с `tick`:
 
 - `advance_runs` — всегда: отправляет этапы `queued`, опрашивает задания `running`, после
   согласования ведёт цепочку дальше, помечает зависшие (`sending` > 3 мин, `running` > 3 ч).

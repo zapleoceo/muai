@@ -58,6 +58,16 @@ class ConsoleRevokedSessionRow(Base):
         DateTime, nullable=False, server_default=func.now())
 
 
+class ClosedSessionRow(Base):
+    """Закрытый вход Пульта или дашборда (миграция 147); строка `all` — время последнего «Выйти везде»."""
+    __tablename__ = "closed_sessions"
+    __table_args__ = (Index("ix_closed_sessions_at", "closed_at"),)
+
+    session_sha256: Mapped[str] = mapped_column(String(64), primary_key=True)
+    closed_at: Mapped[datetime] = mapped_column(
+        DateTime, nullable=False, server_default=func.now())
+
+
 class ConsoleStudioItemRow(Base):
     """Документ Студии (миграция 084): kind — policy, plan, run или attempt; id — ключ внутри kind.
 

@@ -54,7 +54,10 @@
 The body of `/event/<source>` is a `RawEvent` (`shared/vera_shared/events/schema.py`).
 Note that the ingestors do NOT go through this endpoint — they write via
 `vera_shared.ingest.insert_events()`; see [sources.md](./sources.md). The
-endpoint serves webhooks and the bot's `vera_chat` writes.
+endpoint serves webhooks and the bot's `vera_chat` writes. Both paths (and
+voice, Claude sessions, memory, voice commands) end in the same writer,
+`vera_shared.ingest.writer` — one rule for NUL, length, empty text and start
+status; see "Одно место записи события" in [sources.md](./sources.md).
 
 ```json
 {

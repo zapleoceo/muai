@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import re
 from collections import Counter
 from datetime import datetime, timedelta
@@ -11,6 +12,7 @@ from fastapi import HTTPException
 from sqlalchemy.exc import SQLAlchemyError
 from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.inbox import owner_actions
+from vera_shared.inbox.alarm import undelivered_alarms
 from vera_shared.office.batch_stages import NOT_STARTED
 from vera_shared.office.intake_common import office_room
 from vera_shared.redact_view import redact_view
@@ -51,6 +53,7 @@ from dashboard.console.studio_team import state as st
 from dashboard.console.waits import item_stages
 from dashboard.tasks_service import TaskItem, load_tabs
 
+log = logging.getLogger(__name__)
 PAGE = 30
 STUCK = {"blocked", "stale_progress", "lease_expired", "recovery_hold"}
 DECISIONS = ("pending", "action", "memory", "noise", "work")
@@ -187,7 +190,11 @@ async def _office(now: datetime, count: Counter, last: dict, scope: DisplayScope
                   include_archive: bool, link_messages: bool, cards: bool = True) -> tuple[list, dict]:
     tabs = await load_tabs(now, archive_filter=scope.predicate(RoomTaskRow.project))
     stages = await item_stages([*tabs["me"], *tabs["work"]], now)
-    decisions = await repo.direct_decisions()
+    created = [raw.row.created_at for tab in ("me", "work", "done") for raw in tabs[tab]]
+    # Уточнения старше самой старой карточки ленты ни к одной строке не относятся. Сутки запаса:
+    # created_at ставит сервер базы, body.at — процесс бота (UTC).
+    since = min(created) - timedelta(days=1) if created and all(created) else None
+    decisions = await repo.direct_decisions(since=since)
     rows, lookup, problems, free = [], {}, {}, {}
     rules = load_rules()
     room = office_room()
@@ -248,7 +255,7 @@ async def _undecided(scope: DisplayScope, chats: set[str], asked: set[int]) -> l
     if not ids:
         return []
     found = []
-    for row in await repo.events(ids=sorted(ids), sources=CHANNELS + SYSTEM, scope=scope):
+    for row in await repo.events(ids=sorted(ids), sources=CHANNELS + SYSTEM, scope=scope, text=False):
         if (not visible(row) or work(row, chats) or (row["receipt"] or {}).get("task_id")
                 or not scope.matches(_display_project(row, ""))):
             continue
@@ -356,11 +363,29 @@ async def _enrich(items: list, lookup: dict) -> None:
                            and m["decision"] not in ("work", "pending"))
 
 
+async def _alarms(now: datetime) -> list[Row]:
+    """Тревоги, не дошедшие в Telegram. Сбой их чтения ленту не закрывает."""
+    try:
+        return [{"event_id": str(alarm.event_id), "title": alarm.title, "may_have_come": alarm.may_have_come}
+                for alarm in await undelivered_alarms(now)]
+    except Exception as exc:
+        log.warning("undelivered alarms not read: %s", type(exc).__name__)
+        return []
+
+
 async def inbox(source: str, decision: str, q: str, before: str, owner: str = "",
                 wa: str | None = None, reaction: str = "", waiting: bool = False, *,
                 oldest: bool = False, project: str = "", tg: str | None = None, area: str = "",
                 cards: bool = True) -> Row:
     """`cards=False` убирает карточки Офиса из ленты и её счётчиков: их место на доске «Задачи»."""
+    with repo.shared_refs():
+        return await _feed(source, decision, q, before, owner, wa, reaction, waiting, oldest=oldest,
+                           project=project, tg=tg, area=area, cards=cards)
+
+
+async def _feed(source: str, decision: str, q: str, before: str, owner: str,
+                wa: str | None, reaction: str, waiting: bool, *,
+                oldest: bool, project: str, tg: str | None, area: str, cards: bool) -> Row:
     scope = await display_scope(area, project)
     now = utc_naive_now()
     chats = await repo.work_chats()
@@ -371,7 +396,7 @@ async def inbox(source: str, decision: str, q: str, before: str, owner: str = ""
     include_archive = cards and source in ("", "office") and decision in ("", "action") and not (reaction or waiting)
     # Independent reads, each with its own short-lived session. Never share a session between tasks.
     daily, (office, lookup) = await asyncio.gather(
-        repo.events(since=now - timedelta(days=1), sources=CHANNELS + SYSTEM),
+        repo.events(since=now - timedelta(days=1), sources=CHANNELS + SYSTEM, text=False),
         _office(now, counts, last, scope, include_archive=include_archive,
                 link_messages=decision not in (*TASK_FILTERS, UNDECIDED), cards=cards),
     )
@@ -386,7 +411,7 @@ async def inbox(source: str, decision: str, q: str, before: str, owner: str = ""
             last.setdefault(name, row["at"])
             counts[name] += 1
             counts[label] += 1
-    del daily  # Release message bodies before loading and enriching the page.
+    del daily
     owners = Counter(m["task"]["holder"] or m["task"]["responsible"] or ""
                      for m in office if m["task"]["group"] and decision in ("open", m["task"]["group"]))
     projects.update(row["project"] or "-" for row in office if row["task"]["group"])
@@ -459,7 +484,9 @@ async def inbox(source: str, decision: str, q: str, before: str, owner: str = ""
     if "finance" in last:
         sources.append({"id": "finance", "title": "Финансы", "connected": True, "detail": "Операции Mono и Bybit личного контура",
                         "last_at": last["finance"].isoformat() + "Z", "count_24h": counts["finance"]})
-    return {"restricted_work": bool(counts["restricted"]), "clarifications": questions, "items": items, "next": cursor, "owners": dict(owners), "sources": sources, "projects": sorted(projects),
+    return {"restricted_work": bool(counts["restricted"]), "clarifications": questions,
+            "alarms": await _alarms(now),
+            "items": items, "next": cursor, "owners": dict(owners), "sources": sources, "projects": sorted(projects),
             "counts": {k: counts[k] for k in (*DECISIONS, *TASK_FILTERS, UNDECIDED)}, "sla": sla,
             "automation": {"enabled": bool(config.get("enabled")),
                            "detail": config.get("detail", "Автопостановка выключена")}}

@@ -1,11 +1,12 @@
 """One dispatcher signal per unresolved personal block, in the existing watchdog."""
 from __future__ import annotations
 
+import logging
 from datetime import datetime, timedelta
 from hashlib import sha256
 from typing import Any
 
-from sqlalchemy import Select, and_, func, or_, select, union_all
+from sqlalchemy import Select, and_, case, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskEventRow as Event
@@ -27,6 +28,7 @@ from dashboard.console.areas import PERSONAL, AreaRules, area_of, load_rules
 from dashboard.console.inbox import coordinator
 from dashboard.pm_recovery import recover
 
+log = logging.getLogger(__name__)
 _GRACE = timedelta(minutes=1)
 _CONTROL = timedelta(minutes=15)
 _RESET = ("claimed", "unblocked", "resumed")
@@ -34,33 +36,32 @@ _FOLLOWED = ("blocked_dispatch", "pm_followup")
 
 
 def _history(room: str, keys: list[str]) -> Select[Any]:
-    """Three events decide an episode: the last restart, the first block after it and the last follow-up."""
-    ours = (Event.room == room, Event.task_id.in_(keys))
-    restarts = select(Event.task_id, func.max(Event.id).label("last")).where(
-        *ours, Event.kind.in_(_RESET)).group_by(Event.task_id).subquery()
-    followed = select(func.max(Event.id)).where(
-        *ours, Event.kind == "watchdog_action", Event.data["action"].as_string().in_(_FOLLOWED)).group_by(Event.task_id)
-    blocks = select(func.min(Event.id)).outerjoin(restarts, restarts.c.task_id == Event.task_id).where(
-        *ours, Event.id > func.coalesce(restarts.c.last, 0),
-        or_(Event.kind == "blocked", and_(Event.kind == "released", Event.data["status"].as_string() == "blocked")),
-    ).group_by(Event.task_id)
-    return select(Event.task_id, Event.kind, Event.id, Event.at, Event.data).where(
-        Event.id.in_(union_all(select(restarts.c.last), followed, blocks))).order_by(Event.id)
+    """What happened on a card since its last restart, the restart included. One walk over the history."""
+    restart = func.max(case((Event.kind.in_(_RESET), Event.id))).over(partition_by=Event.task_id)
+    found = select(Event.task_id, Event.kind, Event.id, Event.at, restart.label("restart")).where(
+        Event.room == room, Event.task_id.in_(keys), or_(
+            Event.kind.in_((*_RESET, "blocked")),
+            and_(Event.kind == "released", Event.data["status"].as_string() == "blocked"),
+            and_(Event.kind == "watchdog_action", Event.data["action"].as_string().in_(_FOLLOWED)))).subquery()
+    return select(found.c.task_id, found.c.kind, found.c.id, found.c.at).where(
+        found.c.id >= func.coalesce(found.c.restart, 0)).order_by(found.c.id)
 
 
 async def _episodes(db: AsyncSession, rows: list[Task]) -> dict[str, tuple[int, datetime]]:
-    """Ignore heartbeats, repeated blocked and release-to-blocked in one episode."""
+    """The event that opened the episode and its time. Heartbeats, a repeated block and release-to-blocked do not count.
+
+    A card may be blocked again with no block event and under the same fence, so the restart itself names the episode."""
     episodes = {r.task_id: (0, r.updated_at) for r in rows}
-    for key, kind, ident, at, data in await db.execute(_history(rows[0].room, list(episodes))):
+    blocked: set[str] = set()
+    for key, kind, ident, at in await db.execute(_history(rows[0].room, list(episodes))):
         if kind in _RESET:
-            episodes[key] = (0, at)
-        elif kind == "watchdog_action":
-            if (data or {}).get("action") in _FOLLOWED:
-                episodes.pop(key, None)
-        elif key in episodes and not episodes[key][0] and (
-            kind == "blocked" or (data or {}).get("status") == "blocked"
-        ):
             episodes[key] = (ident, at)
+            blocked.discard(key)
+        elif kind == "watchdog_action":
+            episodes.pop(key, None)
+        elif key in episodes and key not in blocked:
+            episodes[key] = (ident, at)
+            blocked.add(key)
     return episodes
 
 
@@ -125,7 +126,7 @@ async def _send(room: str, key: str, now: datetime, rules: AreaRules | None = No
 
 
 async def dispatch_blocked(now: datetime | None = None) -> list[str]:
-    """New blocks take priority. Catch up at most one historical block per pass."""
+    """New blocks take priority. Catch up at most one historical block per pass. A failed card does not stop the others."""
     now = now or utc_naive_now()
     room = office_room()
     rules = load_rules()
@@ -141,7 +142,12 @@ async def dispatch_blocked(now: datetime | None = None) -> list[str]:
     sent = []
     due.sort(key=lambda item: now - item[0] >= 2 * _GRACE)
     for at, key in due:
-        if await _send(room, key, now, rules):
+        try:
+            done = await _send(room, key, now, rules)
+        except Exception:
+            log.exception("Blocked card %s/%s: the signal failed", room, key)
+            continue
+        if done:
             sent.append(key)
             if now - at >= 2 * _GRACE:
                 break

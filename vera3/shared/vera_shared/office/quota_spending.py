@@ -17,6 +17,7 @@ from vera_shared.db.models_office_registry import OfficeExecutorRow
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
 from vera_shared.office.executors.broker_marks import BROKER_PREFIX
 from vera_shared.office.executors.broker_reservations import CardKey, load_in
+from vera_shared.room.task_status import FINAL_STATUSES
 
 #: who starts to hold a card, and what only its holder writes
 STARTS = ("claimed", "rebind", "handoff_accept")
@@ -44,7 +45,7 @@ async def session_cards(s: AsyncSession, since: datetime) -> list[Spent]:
     task, at = RoomTaskRow, since.astimezone(UTC).replace(tzinfo=None)
     held = {(room, task_id, instance): (agent, epoch) for room, task_id, agent, instance, epoch in await s.execute(
         select(task.room, task.task_id, task.lease_holder, task.holder_instance, task.holder_epoch).where(
-            task.lease_until > at, task.lease_holder.is_not(None), task.status.not_in(("done", "cancelled"))))}
+            task.lease_until > at, task.lease_holder.is_not(None), task.status.not_in(FINAL_STATUSES)))}
     found = {**await _worked_on(s, at), **held}
     found = {key: value for key, value in found.items() if not value[0].startswith(BROKER_PREFIX)}
     row = OfficeExecutorRow

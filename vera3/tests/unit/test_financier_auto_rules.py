@@ -120,7 +120,7 @@ async def test_feed_tells_which_rule_wrote_and_how_wide_it_is(auto_db, clock):  
     rule, = await explain_repo.rules()
     shown = await feed.named(CTX.refs, {1, 2})
     assert shown[1]["auto_rule"] is None
-    assert (shown[2]["explained_by"], shown[2]["auto_rule"]) == ("owner_rule", {"id": rule.id, "narrowed": False})
+    assert (shown[2]["explained_by"], shown[2]["auto_rule"]) == ("owner_rule", {"id": rule.id, "narrowed": False, "count": 1})
 
 
 async def test_inbox_names_the_owner_rule(auto_db, clock, monkeypatch):  # noqa: F811
@@ -176,3 +176,22 @@ async def test_half_of_an_own_transfer_only_gets_the_offer_of_the_rule(auto_db, 
     await backlog.backlog_pass(replace(CTX, refs={*CTX.refs, "mono:k2"}))
     assert await explain_repo.explanation_of(2) is None
     assert [offer[1] for offer in await _offers()] == [2]
+
+
+async def test_late_half_of_a_transfer_takes_the_text_of_the_rule_back(auto_db, clock):  # noqa: F811
+    await sql(auto_db, "UPDATE fin_accounts SET provider_ref = 'mono:k2' WHERE id = 2")
+    ctx = replace(CTX, refs={*CTX.refs, "mono:k2"})
+    await _add(auto_db, 1, name="Shop One", at="2026-01-05 09:00:00")
+    await _answer(auto_db, 1, "Продукты", NOW)
+    await _add(auto_db, 2, name="Shop One", at="2026-12-19 10:30:00")
+    clock.now = NOW + 60 * HOUR
+    await backlog.backlog_pass(ctx)
+    assert (await explain_repo.explanation_of(2))["explained_by"] == "owner_rule"
+    await _add(auto_db, 3, name="Зачисление", amount="7", at="2026-12-19 10:31:00")
+    await sql(auto_db, "UPDATE fin_transactions SET account_id = 2 WHERE id = 3")
+    for _ in range(3):
+        clock.now += HOUR
+        await backlog.backlog_pass(ctx)
+        assert await explain_repo.explanation_of(2) is None
+    assert [offer[1] for offer in await _offers()] == [2]
+    assert [r["action"] for r in await auto_journal.entries(ctx.refs)] == ["rolled_back", "applied"]

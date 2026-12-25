@@ -1,4 +1,4 @@
-"""PM as a role of the department engine. Registered in `dashboard.app`, works only with PM_ENGINE=on."""
+"""PM as a role of the department engine. Registered in `dashboard.background`, works only with PM_ENGINE=on."""
 from __future__ import annotations
 
 from dataclasses import replace

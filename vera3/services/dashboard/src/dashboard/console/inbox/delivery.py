@@ -40,6 +40,7 @@ from vera_shared.room.review_guard import under_review
 from vera_shared.room.task_attention import attention_map
 from vera_shared.room.task_events import record_event
 from vera_shared.room.task_lease import _unconfirmed_voice
+from vera_shared.room.task_status import FINAL_STATUSES
 from vera_shared.timeutil import utc_naive_now
 from vera_shared.voice_help.attest_state import attestation_for
 
@@ -589,7 +590,7 @@ async def _advance(db: AsyncSession, item: Item, task: Task, now: datetime, *,
                    server_dispatcher: bool = False) -> bool:
     details = item.body
     origin = datetime.fromisoformat(details["at"])
-    if task.status in ("done", "cancelled"):
+    if task.status in FINAL_STATUSES:
         jobs.finish(item, task.status)
         return False
     recipient = details.get("recipient") if details.get("target") == task.responsible else None

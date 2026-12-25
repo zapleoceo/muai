@@ -14,11 +14,12 @@ from vera_shared.room.owner_block import (
     SNOOZE_ACTION,
     parse_snooze,
 )
+from vera_shared.room.task_status import FINAL_STATUSES
 from vera_shared.room.work_law import Span, clip, total, union, without
 
 from dashboard.console.office_telemetry_timing import ENDS, STARTS
 
-FINAL = ("done", "cancelled")
+FINAL = FINAL_STATUSES
 # A moment that belongs to several parts is counted once, in the first of them.
 LAYERS = ("work", "ci", "closed", "paused", "blocked", "handoff", "waiting", "review", "check", "release",
           "held", "queue")

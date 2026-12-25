@@ -17,7 +17,7 @@ from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.office.owner_task import OWNER, owner_words
 from vera_shared.office.waiting_cards import shown_title
 from vera_shared.owner_mail import box
-from vera_shared.owner_mail.policy import Topic, last_morning, may_send
+from vera_shared.owner_mail.policy import Topic, digest_time, last_morning
 from vera_shared.room.office_notice import ORDINARY, digest_ready
 from vera_shared.room.personal import is_personal
 from vera_shared.voice_help.policy import help_task_id
@@ -26,7 +26,8 @@ ROOM = "main"
 MARK = "owner_mail_mark"  # started: первый запуск этих правил, читает миграция 144; failures: курсор событий
 PER_PASS = 50
 PER_MESSAGE = 25  # строк в одном сообщении сводки
-SETTLE = timedelta(seconds=5)  # номер события выдаётся до фиксации транзакции
+SETTLE = timedelta(seconds=5)  # вопрос по остановленной карточке задают следом: тогда придёт только он
+LATE = timedelta(hours=1)  # номер события выдаётся до фиксации транзакции: столько ждём её соседей с меньшим номером
 FAILED = ("blocked", "cancelled")
 #: Внутренняя метка в начале названия: «F5: …», «PRM-15 · …», «[R3] …»; номер входящего в конце.
 _LABEL = re.compile(r"^(?:\[[A-ZА-Я]{1,6}-?\d+[a-zа-я]?\]\s*|[A-ZА-Я]{1,6}-?\d+[a-zа-я]?\s*[:·—]\s*)+|\s*·\s*№\d+$")
@@ -97,8 +98,8 @@ async def sort_closures(since: datetime, now: datetime, render: Render) -> int:
 
 
 async def post_digest(since: datetime, now: datetime, render: Callable[[list[Card]], str]) -> int:
-    """Закрытое до начала сегодняшнего рабочего окна, по строке на карточку."""
-    if not may_send(Topic.CLOSURE, now):
+    """Закрытое до 08:00, по строке на карточку. Собирается по расписанию сводок."""
+    if not digest_time(now):
         return 0
     async with get_session() as db:
         if not await digest_ready(db):
@@ -118,8 +119,10 @@ async def post_failures(now: datetime, render: Callable[[Card, str], str]) -> in
         if mark is None:  # прежние сбои не рассылаются
             db.add(Item(kind=MARK, id="failures", body={"event": await db.scalar(select(func.max(Event.id))) or 0}))
             return 0
+        seen = {int(key): at for key, at in mark.body.get("seen", {}).items()}
         rows = (await db.scalars(select(Event).where(
-            Event.id > mark.body["event"], Event.room == ROOM, Event.kind.in_(FAILED), Event.at <= now - SETTLE,
+            Event.id > mark.body["event"], Event.id.not_in(seen), Event.room == ROOM, Event.kind.in_(FAILED),
+            Event.at <= now - SETTLE,
             or_(Event.agent.is_(None), Event.agent != OWNER), Event.task_id.not_like(help_task_id("%")),
         ).order_by(Event.id).limit(PER_PASS))).all()
         posted = 0
@@ -132,6 +135,10 @@ async def post_failures(now: datetime, render: Callable[[Card, str], str]) -> in
                 posted += await box.post(db, f"failed:{event.id}", Topic.ORDER_FAILED,
                                          render(Card(task.task_id, plain_title(task)), event.kind), now,
                                          task_id=task.task_id)
-        if rows:
-            mark.body = {"event": rows[-1].id}
+            seen[event.id] = event.at.isoformat()
+        # The cursor passes an event only when no older one can still be committed.
+        old = {key for key, at in seen.items() if at <= (now - LATE).isoformat()}
+        if rows or old:
+            mark.body = {"event": max(old, default=mark.body["event"]),
+                         "seen": {str(key): at for key, at in seen.items() if key not in old}}
         return posted

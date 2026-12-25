@@ -7,6 +7,7 @@ from vera_shared.finance import auto_journal, explain_repo
 from vera_shared.timeutil import utc_naive_now
 
 from dashboard.console import actions
+from dashboard.console.finance import scope
 from dashboard.console.financier import open_questions, suggestions
 from dashboard.console.financier.card import FinancierCard, financier_card
 from dashboard.console.financier.deps import Unavailable, has_table
@@ -92,7 +93,7 @@ async def narrow_rule(body: Narrowing, rule_id: int = Path(ge=1)) -> dict:
 @router.get("/financier/auto")
 async def get_auto_journal() -> dict:
     """Что код записал сам по правилам владельца, что владелец отменил и что снято отзывом правила."""
-    return {"items": await auto_journal.entries()}
+    return {"items": await auto_journal.entries(await scope.confirmed_refs())}
 
 
 @router.post("/financier/auto/{tx_id}/undo", dependencies=[Depends(actions.require_same_origin)])

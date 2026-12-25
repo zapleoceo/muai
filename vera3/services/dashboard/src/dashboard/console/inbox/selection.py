@@ -26,6 +26,7 @@ from vera_shared.office.pick.rank import limits_exhausted, price_class
 from vera_shared.office.registry import registry_repo
 from vera_shared.room.messages import post_message
 from vera_shared.room.personal import private_project
+from vera_shared.room.task_status import LIVE_STATUSES
 from vera_shared.timeutil import utc_naive_now
 
 from dashboard.console.areas import area_of, load_rules
@@ -415,7 +416,7 @@ async def active_goal(project: str, title: str, goal: str) -> str | None:
         rows = await s.scalars(select(Task).where(
             Task.room == office_room(), Task.created_by == "office_dashboard",
             Task.project == project, Task.title == title, Task.next_action == goal,
-            Task.status.in_(("open", "in_progress", "blocked")),
+            Task.status.in_(LIVE_STATUSES),
             Task.task_id.startswith("studio-")).order_by(Task.created_at))
         rules = load_rules()
         return next((task.task_id for task in rows if area_of(task, rules) == "personal"), None)

@@ -1,9 +1,13 @@
 """Проекции Веры и связи с карточкой без копирования входящего текста в Офис."""
 from __future__ import annotations
 
+import asyncio
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import datetime, timedelta
 
-from sqlalchemy import String, and_, cast, func, or_, select
+from sqlalchemy import String, and_, case, cast, func, or_, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import aliased
@@ -18,7 +22,9 @@ from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.db.models_voice import VoiceCommandRow as Voice
 from vera_shared.events.visibility import HIDDEN_STATUS
 from vera_shared.office.intake_common import office_room
+from vera_shared.redact_cut import mask_then_cut
 from vera_shared.redact_view import redact_view
+from vera_shared.room.task_status import FINAL_STATUSES, LIVE_STATUSES
 from vera_shared.telegram_accounts import telegram_account
 from vera_shared.telegram_peer import marked_chat_id, stored_chat_ids
 
@@ -35,6 +41,22 @@ from dashboard.console.inbox.store import (
 from dashboard.console.project_filter import DisplayScope
 
 RECEIPT = "inbox_receipt"
+# Шире policy.STEP: база только отсеивает заведомо чужое, решает policy.work по самому значению.
+# re.I в Python считает ſ, İ и ı теми же буквами s и i, Postgres — нет.
+_MAYBE_STEP = "(?i)" + "it[ ._-]?step|sintegrum|sinhrm|sintos|sinos|sin-|step-".replace("s", "[sſ]").replace("i", "[iİı]")
+_REFS: ContextVar[dict | None] = ContextVar("inbox_open_refs", default=None)
+
+
+#: Сколько знаков текста берут списки событий и соседи.
+LIST_CHARS, NEIGHBOUR_CHARS = 4000, 600
+
+
+def _clip(rows: list[Row], limit: int) -> list[Row]:
+    """Длинный текст режется после маски (эти строки уходят и модели); короткий не трогается."""
+    for row in rows:
+        if len(row["content"] or "") > limit:
+            row["content"] = mask_then_cut(row["content"], limit)
+    return rows
 
 
 async def pending_ci(ident: int, body: Row) -> None:
@@ -57,7 +79,9 @@ async def events(*, since: datetime | None = None, before: tuple[datetime, int] 
                  ident: int | None = None, pending_only: bool = False, dispatch: bool = False,
                  unified_since: datetime | None = None, detail: bool = False, wa: str | None = None,
                  oldest: bool = False, project: str = "", ids: list[int] | None = None,
-                 specialists_only: bool = False, tg: str | None = None, scope: DisplayScope | None = None) -> list[Row]:
+                 specialists_only: bool = False, tg: str | None = None, scope: DisplayScope | None = None,
+                 text: bool = True) -> list[Row]:
+    """`text=False`: текст приходит только там, где в нём может быть IT STEP."""
     receipt = receipt_join()
     cols = [E.id, E.received_at, E.source, E.account, E.project, E.occurred_at.label("at"), E.nature,
             E.importance, E.metadata_.label("meta"), E.triage_status.label("status"),
@@ -65,8 +89,11 @@ async def events(*, since: datetime | None = None, before: tuple[datetime, int] 
     if detail and ident is not None:
         cols.extend([E.content_text.label("content"), E.transcript_text, E.source_event_id,
                      E.content_extra.label("extra")])
+    elif not text:
+        # По всему тексту: маска укорачивает секрет, и метка из хвоста может попасть в выдержку.
+        cols.append(case((E.content_text.regexp_match(_MAYBE_STEP), E.content_text)).label("content"))
     else:
-        cols.append(func.substr(E.content_text, 1, 4000).label("content"))
+        cols.append(E.content_text.label("content"))
     stmt = select(*cols).select_from(E).outerjoin(receipt.target, receipt.on).where(E.triage_status != HIDDEN_STATUS, E.source.in_(sources))
     if missing_job_since is not None:
         # The writer still owns KV even when the dashboard reads the mirror.
@@ -129,7 +156,8 @@ async def events(*, since: datetime | None = None, before: tuple[datetime, int] 
     async with get_session() as s:
         ordering = (E.occurred_at.asc(), E.id.asc()) if oldest else (E.occurred_at.desc(), E.id.desc())
         result = await s.execute(stmt.order_by(*ordering).limit(limit))
-        return [dict(r) for r in result.mappings()]
+        rows = [dict(r) for r in result.mappings()]
+    return rows if detail and ident is not None else await asyncio.to_thread(_clip, rows, LIST_CHARS)
 
 
 async def first_origin(ids: list[int]) -> tuple[str, datetime] | None:
@@ -163,13 +191,17 @@ async def details(ids: list[int], keys: list[str]) -> tuple[set[int], dict, dict
     return indexed, context, tasks
 
 
-async def direct_decisions() -> dict[str, str]:
+async def direct_decisions(since: datetime | None = None) -> dict[str, str]:
+    """`since` — создание самой старой карточки ленты: уточнение пишется только в уже открытую."""
+    query = select(Item.body).where(
+        Item.kind == "office_tg_update", Item.body["room"].as_string() == office_room())
+    if since is not None:
+        # body.at — utc isoformat, строки сравниваются в том же порядке, что и время.
+        query = query.where(Item.body["at"].as_string() >= since.isoformat())
     async with get_session() as s:
         rows = await s.execute(direct_receipts())
         decisions = {key: body["reason"] for key, body in rows}
-        updates = await s.scalars(select(Item.body).where(
-            Item.kind == "office_tg_update", Item.body["room"].as_string() == office_room()
-        ).order_by(Item.body["at"].as_string()))
+        updates = await s.scalars(query.order_by(Item.body["at"].as_string()))
         for update in updates:
             decisions[update["task_id"]] = update["reason"]
         return decisions
@@ -197,7 +229,7 @@ async def finished(ids: list[int]) -> set[int]:
         return set()
     async with get_session() as s:
         over = set(await s.scalars(select(Task.task_id).where(
-            Task.room == office_room(), Task.task_id.in_(keys.values()), Task.status.in_(("done", "cancelled")))))
+            Task.room == office_room(), Task.task_id.in_(keys.values()), Task.status.in_(FINAL_STATUSES))))
     return {ident for ident, key in keys.items() if key in over}
 
 
@@ -237,38 +269,63 @@ async def neighbours(rows: list[Row], days: int = 7) -> list[Row]:
     start = min(r["at"] for r in rows) - timedelta(days=days)
     receipt = receipt_join()
     stmt = (select(E.id, E.source, E.account, E.occurred_at.label("at"), E.project, E.metadata_.label("meta"),
-                   E.triage_metadata.label("triage"), func.substr(E.content_text, 1, 600).label("content"),
+                   E.triage_metadata.label("triage"), E.content_text.label("content"),
                    receipt.body.label("receipt"))
             .select_from(E).outerjoin(receipt.target, receipt.on)
             .where(E.triage_status != HIDDEN_STATUS, E.occurred_at >= start,
                    E.id.not_in([r["id"] for r in rows]), or_(*terms))
             .order_by(E.occurred_at.desc()).limit(1000))
     async with get_session() as s:
-        return [dict(r) for r in (await s.execute(stmt)).mappings()]
+        rows = [dict(r) for r in (await s.execute(stmt)).mappings()]
+    return await asyncio.to_thread(_clip, rows, NEIGHBOUR_CHARS)
+
+
+@contextmanager
+def shared_refs() -> Iterator[None]:
+    """Один разбор ссылок открытых карточек на весь запрос ленты: obligation_refs берёт его готовым."""
+    token = _REFS.set({"lock": asyncio.Lock()})
+    try:
+        yield
+    finally:
+        _REFS.reset(token)
+
+
+async def _scan_refs() -> dict[str, set[str]]:
+    """Номер события (строкой) → личные открытые карточки, которые на него ссылаются."""
+    index: dict[str, set[str]] = {}
+    async with get_session() as s:
+        rows = await s.scalars(select(Task).where(Task.room == office_room(), Task.status.in_(LIVE_STATUSES)))
+        rules = load_rules()
+        for task in rows:
+            if not task.refs or area_of(task, rules) != "personal":
+                continue
+            for ref in task.refs:
+                if isinstance(ref, dict) and ref.get("kind") == "event":
+                    index.setdefault(str(ref.get("ref")), set()).add(task.task_id)
+    return index
+
+
+async def _open_refs() -> dict[str, set[str]]:
+    cache = _REFS.get()
+    if cache is None:
+        return await _scan_refs()
+    async with cache["lock"]:
+        if "index" not in cache:
+            cache["index"] = await _scan_refs()
+    return cache["index"]
 
 
 async def obligation_refs(ids: list[int]) -> dict[int, set[str]]:
     if not ids:
         return {}
-    wanted = {str(n): n for n in ids}
-    async with get_session() as s:
-        rows = await s.scalars(select(Task).where(Task.room == office_room(),
-            Task.status.in_(("open", "in_progress", "blocked"))))
-        rules = load_rules()
-        found: dict[int, set[str]] = {}
-        for task in rows:
-            if not task.refs or area_of(task, rules) != "personal":
-                continue
-            for ref in task.refs:
-                if isinstance(ref, dict) and ref.get("kind") == "event" and str(ref.get("ref")) in wanted:
-                    found.setdefault(wanted[str(ref["ref"])], set()).add(task.task_id)
-        return found
+    index = await _open_refs()
+    return {n: set(index[key]) for key, n in {str(n): n for n in ids}.items() if key in index}
 
 
 async def outstanding(keys: set[str] | None = None) -> dict[str, str]:
     async with get_session() as s:
         query = select(Task).where(
-            Task.room == office_room(), Task.status.in_(("open", "in_progress", "blocked"))
+            Task.room == office_room(), Task.status.in_(LIVE_STATUSES)
         ).order_by(Task.updated_at.desc())
         items = await s.scalars(query.where(Task.task_id.in_(keys)) if keys is not None else query.limit(100))
         rules = load_rules()
@@ -282,7 +339,7 @@ async def card_facts(keys: set[str]) -> dict[str, Row]:
         return {}
     async with get_session() as s:
         items = await s.scalars(select(Task).where(
-            Task.room == office_room(), Task.status.in_(("open", "in_progress", "blocked")), Task.task_id.in_(keys)))
+            Task.room == office_room(), Task.status.in_(LIVE_STATUSES), Task.task_id.in_(keys)))
         rules = load_rules()
         return {r.task_id: {"title": redact_view(r.title or "")[:115],
                             "last": redact_view(r.last_progress_text or "")[:150]}
