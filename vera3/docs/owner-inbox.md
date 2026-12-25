@@ -342,7 +342,7 @@ unclaimed (нет подтверждения, включая доставку), 
 ## Чья просьба и что ждёт владельца
 
 Правило лежит в одном месте: `shared/vera_shared/office/request_terms.py`. Текст `terms` получают карточка из быстрого
-разбора (`rapid`), из `dispatch.enqueue` и ТЗ PM (`pm_brief`).
+разбора (`rapid`), из `dispatch.enqueue` и ТЗ PM (`pm_brief.order_terms`; поручению из Пульта он ничего не добавляет).
 
 `from_owner` решает по источнику, а не по каналу, имени или словам:
 
