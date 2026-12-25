@@ -9,6 +9,7 @@
       -e GMAIL_CLIENT_ID=... \\
       -e GMAIL_CLIENT_SECRET=... \\
       -e TOKEN_SECRET=... \\
+      -e TOKEN_STORAGE_KEY=... \\
       -e DATABASE_URL=... \\
       -e BACKFILL_DAYS=30 \\
       -w /work python:3.12-slim sh -c \\

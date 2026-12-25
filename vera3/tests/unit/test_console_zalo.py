@@ -138,6 +138,7 @@ async def test_transient_and_malformed_never_saved(sqlite_db, provider):
 async def test_unavailable_key_and_storage(sqlite_db, provider, monkeypatch):
     assert await oa.change_oa("connect", PAYLOAD) == "verified"
     monkeypatch.setattr(crypto, "token_secret", lambda: "")
+    monkeypatch.delenv("TOKEN_STORAGE_KEY", raising=False)
     assert await oa.change_oa("connect", {**PAYLOAD, "version": 1}) == "setup"
     summary = await oa.zalo_summary()
     assert summary["state"] == "unknown" and not summary["ready"] and summary["stored"]

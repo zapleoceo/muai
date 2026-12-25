@@ -50,8 +50,7 @@ case "$MODE" in
     pip install 'pytest>=8.0'
     ;;
   test)
-    # Одно окружение на все службы, поэтому набор пульта: instagrapi не ставится с pydantic 2.14.
-    use_pins shared/constraints/instagrapi.txt "$TEST_PINS"
+    use_pins shared/constraints/default.txt "$TEST_PINS"
     pip install -e "$ROOT/shared[dev]" aiosqlite "$XDIST"
     pip install -e "$ROOT/services/gateway[dev]"
     for svc in dashboard media-worker ingestor-telegram ingestor-gmail \
@@ -72,7 +71,7 @@ case "$MODE" in
     check_pins
     ;;
   e2e)
-    use_pins shared/constraints/instagrapi.txt "$TEST_PINS"
+    use_pins shared/constraints/default.txt "$TEST_PINS"
     pip install -e "$ROOT/shared[dev]" aiosqlite
     pip install -e "$ROOT/services/dashboard" playwright==1.66.0
     check_pins

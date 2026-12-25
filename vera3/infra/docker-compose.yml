@@ -13,6 +13,12 @@ x-db-limits: &db-limits
   DB_LOCK_TIMEOUT_S: ${DB_LOCK_TIMEOUT_S:-}
   DB_IDLE_IN_TRANSACTION_TIMEOUT_S: ${DB_IDLE_IN_TRANSACTION_TIMEOUT_S:-}
 
+# Ключи хранения токенов вида «версия:секрет» (docs/security.md, смена ключа). Пусто: пишем и читаем
+# ключом TOKEN_SECRET. Нужны каждой службе, которая открывает сохранённые токены, и только ей.
+x-storage-keys: &storage-keys
+  TOKEN_STORAGE_KEY: ${TOKEN_STORAGE_KEY:-}
+  TOKEN_STORAGE_KEY_READ: ${TOKEN_STORAGE_KEY_READ:-}
+
 # ─── Про mem_limit ───────────────────────────────────────────────────────────
 # До 2026-09-01 лимитов памяти не было НИ У ОДНОГО контейнера. На боксе 3.7 ГиБ
 # и три стека (vera3, aibroker, stepan2), поэтому утечка или разовый тяжёлый
@@ -464,7 +470,7 @@ services:
         condition: service_healthy
     environment:
       VERANDA_PAYMENT_MAILBOX: "${VERANDA_PAYMENT_MAILBOX:-}"
-      <<: *db-limits
+      <<: [*db-limits, *storage-keys]
       DATABASE_URL: postgresql+asyncpg://vera:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}@postgres:5432/vera
       TOKEN_SECRET: ${TOKEN_SECRET:?TOKEN_SECRET must be set}
       GMAIL_CLIENT_ID: ${GMAIL_CLIENT_ID}
@@ -492,7 +498,7 @@ services:
       postgres:
         condition: service_healthy
     environment:
-      <<: *db-limits
+      <<: [*db-limits, *storage-keys]
       DATABASE_URL: postgresql+asyncpg://vera:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}@postgres:5432/vera
       TOKEN_SECRET: ${TOKEN_SECRET:?TOKEN_SECRET must be set}
       TELEGRAM_API_ID: ${TELEGRAM_API_ID}
@@ -535,7 +541,7 @@ services:
       postgres:
         condition: service_healthy
     environment:
-      <<: *db-limits
+      <<: [*db-limits, *storage-keys]
       DATABASE_URL: postgresql+asyncpg://vera:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}@postgres:5432/vera
       # Токен подключается из дашборда и лежит в slack_auth зашифрованным —
       # без этого ключа контейнер его не расшифрует. Пропустил при вводе UI:
@@ -667,7 +673,7 @@ services:
       postgres:
         condition: service_healthy
     environment:
-      <<: [*office-env, *inbox-env, *db-limits]
+      <<: [*office-env, *inbox-env, *db-limits, *storage-keys]
       CONSOLE_LIBRARY_DIR: /run/library
       PULT_MCP_CLIENTS: "${PULT_MCP_CLIENTS:-}"
       PULT_MCP_KEY: "${PULT_MCP_KEY:-}"
@@ -814,7 +820,7 @@ services:
       postgres:
         condition: service_healthy
     environment:
-      <<: [*office-env, *inbox-env, *db-limits]
+      <<: [*office-env, *inbox-env, *db-limits, *storage-keys]
       FINANCE_EXPLAIN: "${FINANCE_EXPLAIN:-off}"
       VERANDA_PAYMENT_MAILBOX: "${VERANDA_PAYMENT_MAILBOX:-}"
       DATABASE_URL: postgresql+asyncpg://vera:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}@postgres:5432/vera

@@ -22,11 +22,6 @@ class Source:
     connect_label: str | None = None
     reconnect_label: str = "Переподключить"
     note: str = ""
-    #: источник включают по желанию (compose-профиль, ключ в .env). Пока он не
-    #: подключён, это выбор владельца, а не поломка: серая плашка `off_label`,
-    #: без тревоги в статусной строке.
-    optional: bool = False
-    off_label: str = "выключен"
 
 
 CATALOG: tuple[Source, ...] = (

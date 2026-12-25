@@ -68,7 +68,7 @@ this project's own "~200 lines, one responsibility per file" convention):
 | `events_repo.py` | SQL «Входящего»: `fetch_event_page` (текстовый поиск ограничен `statement_timeout` 5с на Postgres; таймаут — `None`, а не 500) и `get_event_card_row` |
 | `events_view.py` | Постраничный курсор событий: `cursor_of`, `parse_cursor` |
 | `ui/` | Тема служебных страниц (вход, подключение источников, `/office/*`) без внешнего CSS-фреймворка: `ui/css_base.py` (токены, сброс, типографика, навигация), `ui/css_controls.py` (кнопки, поля, карточки, таблицы, `dialog.dlg`), `ui/js_core.py` (подтверждение формы с `data-confirm`), `ui/tz.py` (`<time data-utc>` в поясе браузера), `ui/components.py`, `ui/shell.py` (`page`, `standalone_html`, `nav`), `ui/theme.py` (версия статики) |
-| `source_registry.py` | Каталог источников данными: ключ, название, как получаем, порог свежести, ссылка на подключение. `optional` + `off_label` — источник по желанию |
+| `source_registry.py` | Каталог источников данными: ключ, название, как получаем, порог свежести, ссылка на подключение. |
 | `event_text.py` | `parse_content` / `describe` / `clean_name` / `one_line` / `snippet_of` — `content_text` → заголовок + тело → «кто, где, что» |
 | `event_view.py` | `mail_addresses` — адреса из From/To/Cc события |
 | `people_undo.py` | Отмена последней правки людей. `remember_edit` выдаёт подписанную cookie на пять минут, `matches_edit` сверяет время, маршрут и весь набор записей. После отмены `forget_edit` удаляет cookie. |

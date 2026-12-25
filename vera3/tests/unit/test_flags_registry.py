@@ -7,7 +7,7 @@ import re
 
 import pytest
 import yaml
-from flag_reads import PACKAGES, ROOT, aliases, constants, reachable, scan
+from flag_reads import PACKAGES, ROOT, aliases, constants, modules, reachable, scan
 from vera_shared import flags
 from vera_shared.flags.office import INBOX, OFFICE
 from vera_shared.flags.spec import PERMANENT, Flag
@@ -37,7 +37,7 @@ SLACK_THREADS_PER_RUN SLACK_THREAD_WATCH_DAYS SLACK_UNREADABLE_RETRY_H SLACK_USE
 SNIFFER_OWNER_HUB_TOKEN TELEGRAM_API_HASH TELEGRAM_API_ID TELEGRAM_BOT_TOKEN TELEGRAM_BOT_USERNAME
 TELEGRAM_DUET_CLIENT_ID TELEGRAM_DUET_DIRECT_PER_DAY TELEGRAM_DUET_DIRECT_PER_MINUTE TELEGRAM_PHONE
 TELEGRAM_SESSION_DIR TELEGRAM_TOOLS_URL TG_SEND_ALLOWED_CHATS TG_SEND_SECRET TOKEN_SECRET
- TRIAGE_BATCH_SIZE TRIAGE_CONCURRENCY
+TOKEN_STORAGE_KEY TOKEN_STORAGE_KEY_READ TRIAGE_BATCH_SIZE TRIAGE_CONCURRENCY
 TRIAGE_GROUP_BATCH_MAX_CHARS TRIAGE_GROUP_BATCH_SIZE TRIAGE_HEARTBEAT_FILE TRIAGE_HEARTBEAT_STALE_S
 TRIAGE_LINKS_BATCH TRIAGE_LINKS_INTERVAL_S TRIAGE_LINKS_MAX_BATCHES TRIAGE_LINKS_START_DELAY_S TRIAGE_PACE_S
 TRIAGE_PAIR_ROLES_BATCH TRIAGE_PAIR_ROLES_INTERVAL_S TRIAGE_PAIR_ROLES_START_DELAY_S TRIAGE_PAIR_STATS_INTERVAL_S
@@ -187,6 +187,19 @@ def test_shared_code_does_not_leave_an_office_service_with_a_silent_default() ->
         read = {n for m, reads in through.items() if m in reachable(service) for _, n in reads}
         known = {f.name for f in flags.FLAGS if service in (*f.services, *f.gaps)}
         assert read - known == IDLE[service], service
+
+
+def test_the_storage_keys_reach_every_service_that_opens_saved_tokens() -> None:
+    """Служба без нового ключа не прочитала бы токены после его включения. mcp и хаб берут свои ключи."""
+    sealed = {m for m, tree in modules().items() if any(
+        isinstance(n, ast.Call) and not any(k.arg == "secret" for k in n.keywords)
+        and (getattr(n.func, "id", "") in {"encrypt", "decrypt"} or isinstance(n.func, ast.Attribute)
+             and n.func.attr in {"encrypt", "decrypt"} and getattr(n.func.value, "id", "") == "crypto")
+        for n in ast.walk(tree))}
+    owners = {name for name, packages in PACKAGES.items() if any(m.partition(".")[0] in packages for m in sealed)}
+    given = {name for name, env in ENV.items() if "TOKEN_STORAGE_KEY" in env}
+    assert given == owners | {"finance"} == {n for n, env in ENV.items() if "TOKEN_STORAGE_KEY_READ" in env}
+    assert all("TOKEN_SECRET" in ENV[name] for name in given)
 
 
 def test_shared_settings_hold_no_secrets_and_are_equal_everywhere() -> None:

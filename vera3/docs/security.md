@@ -14,9 +14,18 @@ admin path checks against it:
 
 | Asset | Storage | Encryption |
 |---|---|---|
-| Gmail refresh tokens | `gmail_accounts.refresh_token_enc` | Fernet (key from `TOKEN_SECRET`) |
-| TG MTProto session | `telegram_sessions.session_string_enc` | Fernet |
-| Instagram sessionid | `instagram_sessions.session_json_enc` | Fernet |
+| Gmail tokens | `gmail_accounts.refresh_token_enc`, `access_token_enc` | storage key |
+| TG MTProto session | `telegram_sessions.session_string_enc` | storage key |
+| Instagram sessionid | `instagram_sessions.session_json_enc` | storage key |
+| Slack token | `slack_auth.token_enc` | storage key |
+| Console secrets (Cloudflare, Bybit, Zalo, Google Calendar) | `console_secrets.value_enc` | storage key |
+| Mono token | `console_studio_items`, kind `finance_mono`, `body.encrypted` | storage key |
+| Unsaved Telegram messages | `/sessions/unsaved/**/*.msg`, volume `vera3_tg_sessions` | storage key |
+| Hub upstreams and hub logins | `hub_upstreams.secret_enc`, `console_secrets` `hub_oauth:*` | `HUB_SECRET_KEY` |
+| Duet wake target | `console_secrets` `duet_wake` | derived from `PULT_MCP_KEY` |
+| Room OAuth clients, MCP event subscriptions | `room_oauth_clients.encrypted_info`, `encrypted_secret` | `ROOM_OAUTH_KEY` |
+| Duet drafts | see `telegram-duet.md` | derived from `DUET_APPROVAL_SECRET` |
+| WhatsApp and Zalo receivers | SQLite in their own volumes | key file in a separate volume |
 | Service-to-service | `INTERNAL_SECRET` env on every container | none (intra-host) |
 
 MCP-hub upstream secrets (`hub_upstreams.secret_enc`) use the same Fernet
@@ -24,8 +33,23 @@ format but a **separate key**, `HUB_SECRET_KEY`, passed only to `mcp-hub` and
 `dashboard`; the admin form is write-only and agents never see upstream
 secrets — see [mcp-hub.md](./mcp-hub.md#секреты).
 
-`TOKEN_SECRET` itself lives in `.env` (mode 600). If it leaks, ALL of the
-above need rotation.
+"Storage key" is `TOKEN_STORAGE_KEY`; while it is not set, the key is `TOKEN_SECRET`,
+which also signs dashboard sessions. Where `sources.md` names `TOKEN_SECRET` for unsaved Telegram
+messages or the Slack token, it means this key. All of them live in `.env` (mode 600). If the key in
+use leaks, everything marked "storage key" needs rotation.
+
+Two formats (`vera_shared/crypto.py`), both always readable:
+
+- `enc1:<payload>`: Fernet, key is sha256 of `TOKEN_SECRET` or of a service's own key.
+- `enc2:<version>:<payload>`: Fernet, key is HKDF-SHA256 of the storage secret with the
+  purpose label `vera/token-storage`. Written only when `TOKEN_STORAGE_KEY` is set.
+  `write_prefix` tells the format used now.
+
+`TOKEN_STORAGE_KEY` writes and reads, `TOKEN_STORAGE_KEY_READ` only reads. The value of both is
+`<version>:<secret>`, for example `1:` and `openssl rand -hex 32`. A new secret always takes a new
+version. Compose passes them to the services that open these tokens (`x-storage-keys`).
+A missing or malformed key is `StorageKeyError` (a `ValueError`), a wrong one is `InvalidToken`
+with the version in the text; neither contains values.
 
 ### Fail-closed secrets
 
@@ -132,16 +156,45 @@ source=`monitor` or `vera_memory`.
 
 ## Encryption key rotation
 
-Never rotate `TOKEN_SECRET` without re-encrypting every encrypted column.
-Procedure:
+Changing keys on the server is a separate step and needs the owner's consent. Services below:
+`dashboard`, `ingestor-gmail`, `ingestor-telegram`, `ingestor-slack`, and `finance` and
+`ingestor-instagram` if their profiles are on. "Restart" is `docker compose up -d <services>`.
 
-1. Stop all ingestors.
-2. Decrypt every encrypted column with the OLD secret.
-3. Re-encrypt with the NEW secret.
-4. Update `.env`, restart.
+**First storage key.** The release with `enc2` support must already run everywhere.
 
-There's no automated migration for this. If you ever need to do it, write
-the script and commit it.
+1. Put the new secret into `TOKEN_STORAGE_KEY_READ=1:<secret>` and restart. Nothing is written
+   in the new format yet, but every service can already read it.
+2. Move the same value to `TOKEN_STORAGE_KEY`, clear `TOKEN_STORAGE_KEY_READ`, restart. New
+   records are `enc2:1`, old ones are still read.
+3. Make a database dump. Look at the counts, then write:
+
+   ```
+   docker exec -i vera3-ingestor-telegram python - < scripts/reencrypt_tokens.py
+   docker exec -i vera3-ingestor-telegram python - --apply < scripts/reencrypt_tokens.py
+   ```
+
+   The script runs in `ingestor-telegram` because the unsaved messages are on its volume. It
+   prints places, formats and counts only. Services may keep running; Telegram reconnects once.
+   Each record is replaced on its own, so after a stop run it again. Exit code 1 means some
+   records were not read or the database failed; those records are unchanged.
+4. Run the preview again: the total must have no `enc1` and nothing left to re-encrypt.
+   Only now may `TOKEN_SECRET` change. That signs everybody out of the dashboard and does not
+   touch the tokens. Keep the old `TOKEN_SECRET` while dumps made before step 3 are kept.
+
+**Next key.** The same with the next version: `TOKEN_STORAGE_KEY_READ=2:<new>`, restart; then
+`TOKEN_STORAGE_KEY=2:<new>` and `TOKEN_STORAGE_KEY_READ=1:<old>`, restart; `--apply`; when the
+preview shows only `enc2:2`, clear `TOKEN_STORAGE_KEY_READ` and restart.
+
+**Rollback.** Code from before `enc2` cannot read `enc2`, and the accounts would have to be
+reconnected. After step 1 roll back freely. After step 2 first return the records: move the key to
+`TOKEN_STORAGE_KEY_READ`, leave `TOKEN_STORAGE_KEY` empty, restart, run `--apply` (without a
+writing key it converts back to `enc1`), check that the preview has no `enc2`, then roll back the code.
+
+Rotation protects against the old key, not against tokens somebody has already decrypted: after
+a leak reconnect the accounts too. A new column with ciphertext must be added to `PLACES` or
+`OTHER_KEYS` of the script; `test_reencrypt_tokens.py` checks it. Code asks `is_encrypted`
+and never looks at the prefix itself (`test_crypto.py`): a check for `enc1` hides `enc2` records.
+The one exception is the CHECK of `hub_upstreams`, whose own key always writes `enc1`.
 
 ## Redaction of search output (`redact_view`)
 

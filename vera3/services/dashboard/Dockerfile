@@ -3,13 +3,13 @@ WORKDIR /app
 RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates && rm -rf /var/lib/apt/lists/*
 COPY shared/constraints/ /constraints/
 COPY shared/ /tmp/shared/
-RUN pip install --no-cache-dir -c /constraints/instagrapi.txt /tmp/shared && rm -rf /tmp/shared
+RUN pip install --no-cache-dir -c /constraints/default.txt /tmp/shared && rm -rf /tmp/shared
 # Запасной разбор входящих в пульте идёт тем же кодом, что и служба диспетчера.
 COPY services/dispatcher/ /tmp/dispatcher/
-RUN pip install --no-cache-dir -c /constraints/instagrapi.txt /tmp/dispatcher && rm -rf /tmp/dispatcher
+RUN pip install --no-cache-dir -c /constraints/default.txt /tmp/dispatcher && rm -rf /tmp/dispatcher
 COPY services/dashboard/pyproject.toml ./
 COPY services/dashboard/src/ ./src/
-RUN pip install --no-cache-dir -c /constraints/instagrapi.txt -e .
+RUN pip install --no-cache-dir -c /constraints/default.txt -e .
 EXPOSE 8000
 # Непривилегированный пользователь. Раньше все контейнеры шли под root — на
 # хосте с общим демоном и смонтированным docker.sock (контейнер prune) это
