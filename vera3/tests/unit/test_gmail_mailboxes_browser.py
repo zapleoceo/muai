@@ -31,7 +31,7 @@ async def test_access_and_reconnect_per_mailbox(served, chromium, sqlite_db, mon
     assert await links.count() == 2  # none for the work mailbox
     assert (await links.first.get_attribute("href")).endswith(f"/sources/gmail/connect/{reader}")
     assert await panel.get_by_role("link", name="Добавить ящик").count() == 1
-    assert "synthetic" not in await panel.inner_text()
+    assert "a.very.long.synthetic.name@example.test" in await panel.inner_text()
     await panel.scroll_into_view_if_needed()
     assert await section.evaluate("el => el.scrollWidth <= el.clientWidth")
     assert await panel.evaluate("el => el.scrollWidth <= el.clientWidth")

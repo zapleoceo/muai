@@ -103,7 +103,7 @@ async def test_success_swaps_one_token_and_keeps_the_cursor(sqlite_db, boxes, go
             svc.MODIFY, "https://www.googleapis.com/auth/userinfo.email", "openid"}
         assert asked["include_granted_scopes"] == "false" and asked["access_type"] == "offline"
         page = await finish(tab, asked["state"], OWN)
-    assert page.status_code == 200 and "ow…e@example.test" in page.text and OWN not in page.text
+    assert page.status_code == 200 and OWN in page.text
     assert page.headers["referrer-policy"] == "no-referrer"
     assert consent.challenge(google.exchanges[0]["code_verifier"][0]) == asked["code_challenge"]
     assert await tokens(sqlite_db) == {**UNCHANGED, OWN: "new-" + OWN}
@@ -215,7 +215,7 @@ async def test_links_and_listing(sqlite_db, boxes):
     async with client(pult) as c:
         c.cookies.set(auth.COOKIE_NAME, auth.issue_session()[0])
         listing = await c.get("/console/api/connectors")
-        assert "ow…e@example.test" in listing.text and OWN not in listing.text
+        assert OWN in listing.text
         link = await c.get(f"/sources/gmail/connect/{boxes[0]}")
         assert link.headers["location"] == f"/api/gmail/start?mailbox={boxes[0]}"
         assert (await c.get("/sources/gmail/connect/0")).status_code == 404
