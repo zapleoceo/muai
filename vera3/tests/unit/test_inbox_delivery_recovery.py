@@ -198,7 +198,7 @@ async def test_live_card_of_a_protected_project_gets_its_delivery_back(sqlite_db
     # A ticket of another card is not proof that this card was issued live.
     other = await st.put(jobs.DELIVERY, "95", {"id": "95", "room": "main", "task": "another", "state": state,
                                               "sent_at": "old"})
-    # Trigger 087 creates a ticket for every new card, so an unsent ticket proves nothing either.
+    # Without the boundary of the live intake an unsent ticket proves nothing either.
     silent = await st.put(jobs.DELIVERY, "96", {"id": "96", "room": "main", "task": "unsent", "state": state})
     await delivery_recovery.recover_deliveries()
     ticket = await st.find(jobs.DELIVERY, "94")
@@ -206,6 +206,32 @@ async def test_live_card_of_a_protected_project_gets_its_delivery_back(sqlite_db
     assert ticket.get(pickup_backoff.MISSES) == (misses if state == "protected" else None)
     assert await st.find(jobs.DELIVERY, "95") == other
     assert await st.find(jobs.DELIVERY, "96") == silent
+
+
+@pytest.mark.parametrize("project", ["SIM", "Veranda"])
+@pytest.mark.parametrize("ticket", [None, {"state": "protected"}, {"state": "reassigned", "attempt": 0}])
+async def test_new_card_of_a_protected_project_is_delivered_without_the_first_request(sqlite_db, project, ticket):
+    await configure()
+    now = utc_naive_now()
+    await st.put("inbox", "recovery", {"since": jobs.stamp(now - timedelta(days=1))})
+    new, old = task("vera-inbox-7", created_at=now), task("vera-inbox-8", created_at=now - timedelta(days=2))
+    for card in (new, old):
+        card.project, card.title = project, "Личный текст"
+        card.refs = [{"kind": "event", "ref": card.task_id.removeprefix("vera-inbox-")}]
+    await add(sqlite_db, new, event(new.task_id, "created", id=97), old, event(old.task_id, "created", id=98))
+    if ticket:
+        for key, card in (("97", new), ("98", old)):
+            await st.put(jobs.DELIVERY, key, {"id": key, "room": "main", "task": card.task_id, **ticket})
+    untouched = await st.find(jobs.DELIVERY, "98")
+    await delivery_recovery.recover_deliveries()
+    assert (await st.find(jobs.DELIVERY, "97"))["state"] == "queued"
+    assert await st.find(jobs.DELIVERY, "98") == untouched
+    async with sqlite_db() as db:
+        item = await db.get(ConsoleStudioItemRow, (jobs.DELIVERY, "97"))
+        await delivery._advance(db, item, await db.get(RoomTaskRow, ("main", new.task_id)), now)
+        sent = (await db.scalars(select(RoomMessageRow))).all()
+    assert item.body["state"] == "sent" and len(sent) == 1
+    assert "Личный" not in sent[0].body and project not in sent[0].body and "Личный" not in str(item.body)
 
 
 @pytest.mark.parametrize("proof", ["accepted_at", "issued", "request", "foreign_request"])

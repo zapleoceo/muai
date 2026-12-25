@@ -70,6 +70,14 @@ async def _issued(db: AsyncSession, job: Item, task: Task) -> bool:
         Message.status == "request", Message.message_id.startswith("inbox-issue-")).limit(1)))
 
 
+async def _opened_live(db: AsyncSession, task: Task) -> bool:
+    """A card opened after the live intake began is not history, even when its first request never went out.
+
+    Without the boundary the two cannot be told apart, so the card stays where it is."""
+    since = (await repo.get_body(db, "inbox", "recovery", lock=False) or {}).get("since")
+    return bool(since and task.created_at and jobs.stamp(task.created_at) >= since)
+
+
 async def _dispatch(db, job, task, now):
     # Same ticket and task locks as D1. No second issue or artificial claim.
     await db.flush()
@@ -121,14 +129,16 @@ async def _resume(room: str, task_id: str, event_id: int, *, nudge=False, dispat
         if not job:
             job = await db.get(Item, key)
         issued = bool(job and await _issued(db, job, task))
-        if not issued and history_scope.protected_facts({"project": task.project}):
+        # The request names only the card. No text and no fact of a protected project leaves with it.
+        live = issued or await _opened_live(db, task)
+        if not live and history_scope.protected_facts({"project": task.project}):
             return False
         refs = {str(ref.get("ref")) for ref in task.refs or [] if isinstance(ref, dict) and ref.get("kind") == "event"}
         if task_id.startswith("vera-inbox-"):
             refs.add(task_id.removeprefix("vera-inbox-"))
         if refs:
             ids = [int(ref) for ref in refs if ref.isdecimal() and len(ref) < 20 and int(ref) < 2**63]
-            if len(ids) != len(refs) or not issued and await history_scope.excluded(db, ids):
+            if len(ids) != len(refs) or not live and await history_scope.excluded(db, ids):
                 return False
         if job:
             body = job.body
