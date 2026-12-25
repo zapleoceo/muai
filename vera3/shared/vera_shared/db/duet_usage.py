@@ -18,7 +18,6 @@ from vera_shared.timeutil import utc_naive_now
 KIND = "telegram_duet"
 READ_PER_MINUTE = 40
 SEND_PER_MINUTE = 5
-FILES_PER_HOUR = 10  # one file on the owner's request, never an export
 SENDING = ("prepare", "send", "send_direct")
 
 
@@ -74,10 +73,6 @@ async def reserve(token: str | HubCaller, operation: str, chat_id: int | None) -
             await _within_direct_limits(db)
         else:
             await _within_minute_quota(db, operation)
-        if operation == "file":
-            files = await db.scalar(_used(timedelta(hours=1), McpAuditRow.tool == "file"))
-            if (files or 0) >= FILES_PER_HOUR:
-                raise Denied(429, "file_limit_per_hour")
 
         row = McpAuditRow(client=duet.ACTOR, tool=operation, target_kind=KIND,
                           target_id=chat_id,
