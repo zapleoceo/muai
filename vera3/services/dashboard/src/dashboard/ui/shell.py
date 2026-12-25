@@ -27,7 +27,8 @@ def nav(active: str) -> str:
 
     return (f'<nav class="top"><a href="{escape(console_base_url())}/#summary" '
             'rel="noreferrer">В пульт</a><form method="post" action="/api/logout">'
-            '<button type="submit" class="out">Выйти</button></form></nav>')
+            '<button type="submit" class="out">Выйти</button></form>'
+            '<a class="out" href="/api/logout-all">Выйти везде</a></nav>')
 
 
 def page(active: str, body: str, wide: bool = False) -> str:

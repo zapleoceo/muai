@@ -160,7 +160,7 @@ async def test_broker_link_survives_login(served, chromium, fragment, expected):
         if not expected:
             return
         await context.add_cookies([{"name": session.NONCE_COOKIE, "value": "test-link", "url": served}])
-        code = session.issue_code(session.state_of("test-link"))
+        code = session.issue_code(session.state_of("test-link"), "0" * 64, 1)
         await page.goto(f"{served}/console/auth/callback#code={code}")
         app = browser.window(page, "broker")
         titles = {"#usage": "Расходы API", "#models": "Каталог моделей",
@@ -189,7 +189,7 @@ async def test_message_link_survives_login(served, chromium, sqlite_db):
         await page.evaluate("document.querySelector('a').addEventListener('click', e=>e.preventDefault())")
         await page.get_by_text("Войти через Telegram").click()
         await context.add_cookies([{"name": session.NONCE_COOKIE, "value": "test-card", "url": served}])
-        code = session.issue_code(session.state_of("test-card"))
+        code = session.issue_code(session.state_of("test-card"), "0" * 64, 1)
         await page.goto(f"{served}/console/auth/callback#code={code}")
         await page.locator("[data-card='event:72']").get_by_text("private 72", exact=True).wait_for()
         assert page.url.endswith("/console/#event:72")

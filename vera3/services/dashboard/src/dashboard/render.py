@@ -133,6 +133,15 @@ _LOGIN_HTML = standalone_html("Vera 3.0 — вход", """
 _AUTH_ERROR = standalone_html("Доступ запрещён", """
 <h1 class="err">Доступ запрещён</h1><p>__MSG__</p>
 <p><a href="/login">← вернуться</a></p>""")
+_NOTICE = standalone_html("Vera 3.0", """
+<h1>__TITLE__</h1><p>__MSG__</p><p><a href="/">В Пульт</a></p>""")
+_LOGOUT_ALL = standalone_html("Выйти везде", """
+<h1>Выйти везде?</h1>
+<p>Закроются все входы в Пульт и на этот сайт, на всех устройствах и в этом браузере тоже.
+Потом нужно будет войти заново через Telegram. Агенты продолжат работать.</p>
+<form method="post" action="/api/logout-all" class="inline">
+<button type="submit" class="danger-solid">Выйти везде</button> <a href="/">Отмена</a>
+</form>""")
 _LOGIN_REFUSED = standalone_html("Вход не выполнен", """
 <h1>Вход не выполнен</h1><p>__MSG__</p>
 <p><a role="button" href="/login">Войти ещё раз</a></p>""")

@@ -46,15 +46,19 @@ def awaited_cards(row: RoomTaskRow) -> set[str]:
     return marked if marked <= set(row.depends_on or []) - {row.task_id} else set()
 
 
+async def _wait_events(s: AsyncSession, rows: list[RoomTaskRow]) -> dict[str, RoomTaskEventRow]:
+    """The events that set the waits the cards of one room have now: same lease, same reason."""
+    if not rows:
+        return {}
+    event, cards = RoomTaskEventRow, {row.task_id: row for row in rows}
+    last = select(func.max(event.id)).where(
+        event.room == rows[0].room, event.task_id.in_(cards), event.kind == "waiting").group_by(event.task_id)
+    return {wait.task_id: wait for wait in await s.scalars(select(event).where(event.id.in_(last)))
+            if (wait.fencing_token, wait.text) == (cards[wait.task_id].fencing_token, cards[wait.task_id].waiting_reason)}
+
+
 async def _wait_event(s: AsyncSession, row: RoomTaskRow) -> RoomTaskEventRow | None:
-    """The event that set the wait the card has now: same lease, same reason."""
-    event = RoomTaskEventRow
-    wait = await s.scalar(select(event).where(
-        event.room == row.room, event.task_id == row.task_id, event.kind == "waiting",
-    ).order_by(event.id.desc()).limit(1))
-    if wait is None or (wait.fencing_token, wait.text) != (row.fencing_token, row.waiting_reason):
-        return None
-    return wait
+    return (await _wait_events(s, [row])).get(row.task_id)
 
 
 async def awaited_finished(s: AsyncSession, row: RoomTaskRow) -> bool:
@@ -86,11 +90,14 @@ async def awaited_answered(s: AsyncSession, row: RoomTaskRow) -> bool:
     return asked is not None and answered is not None and asked < wait.id < answered
 
 
+async def awaited_checks(s: AsyncSession, rows: list[RoomTaskRow]) -> dict[str, CiCheck]:
+    """The checks that the server tied to the waits the cards of one room have now."""
+    return {key: CiCheck(**stored) for key, wait in (await _wait_events(s, rows)).items()
+            if (stored := (wait.data or {}).get("ci"))}
+
+
 async def awaited_ci(s: AsyncSession, row: RoomTaskRow) -> CiCheck | None:
-    """The check that the server tied to the wait the card has now."""
-    wait = await _wait_event(s, row)
-    stored = (wait.data or {}).get("ci") if wait else None
-    return CiCheck(**stored) if stored else None
+    return (await awaited_checks(s, [row])).get(row.task_id)
 
 
 async def _named(s: AsyncSession, row: RoomTaskRow, words: set[str]) -> dict[str, str]:

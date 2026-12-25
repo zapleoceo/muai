@@ -233,7 +233,7 @@ async def open_connectors(page) -> None:
 
 async def sign_out(page) -> None:
     await page.locator("#bar .brand").click()
-    await page.locator("#popover").get_by_role("button", name="Выйти").click()
+    await page.locator("#popover").get_by_role("button", name="Выйти", exact=True).click()
 
 
 async def no_sideways_scroll(page) -> bool:
@@ -1094,6 +1094,39 @@ async def test_sign_out_closes_the_stream_here_and_in_other_tabs(served, chromiu
     assert problems == other_problems == []
 
 
+@pytest.mark.parametrize("dark", [True, False], ids=["dark", "light"])
+@pytest.mark.parametrize("width", [375, 1280])
+async def test_sign_out_everywhere_asks_first_and_closes_other_browsers(served, chromium, width, dark):
+    page, problems = await open_console(chromium, served, width)
+    await page.evaluate("dark => localStorage.setItem('vera-os.dark', dark)", str(dark).lower())
+    await page.reload()
+    elsewhere, _ = await open_console(chromium, served, 1280)
+    for tab in (page, elsewhere):
+        await tab.locator('html[data-live="online"]').wait_for(state="attached")
+        await tab.wait_for_load_state("networkidle")
+
+    async def ask():
+        await page.locator("#bar .brand").click()
+        await page.locator("#popover").get_by_role("button", name="Выйти везде").scroll_into_view_if_needed()
+        await shot(page, f"menu-{'dark' if dark else 'light'}-{width}")
+        await page.locator("#popover").get_by_role("button", name="Выйти везде").click()
+        return page.get_by_role("dialog", name="Выйти везде?")
+
+    dialog = await ask()
+    assert "на всех устройствах" in await dialog.inner_text() and await no_sideways_scroll(page)
+    await shot(page, f"confirm-{'dark' if dark else 'light'}-{width}")
+    await dialog.get_by_role("button", name="Отмена").click()
+    await dialog.wait_for(state="detached")
+    assert (await page.request.get(f"{served}/console/api/prefs")).status == 200
+
+    await (await ask()).get_by_role("button", name="Выйти везде").click()
+    await page.get_by_text("Войти через Telegram").wait_for()
+    assert (await elsewhere.request.get(f"{served}/console/api/prefs")).status == 401
+    # поток в другом браузере закрывается сам, вкладка уходит на страницу входа
+    await elsewhere.get_by_text("Войти через Telegram").wait_for(timeout=30000)
+    assert problems == []
+
+
 async def test_sign_in_pages_load_their_styles(served, chromium):
     context = await chromium.new_context(viewport={"width": 375, "height": 740})
     page = await context.new_page()
@@ -1116,7 +1149,7 @@ async def test_sign_in_pages_load_their_styles(served, chromium):
 
 
 async def test_sign_in_code_from_the_fragment_opens_the_console_once(served, chromium):
-    code = session.issue_code(session.state_of("nonce-1"))
+    code = session.issue_code(session.state_of("nonce-1"), "0" * 64, 1)
     requested: list[str] = []
     context = await chromium.new_context(viewport={"width": 375, "height": 740},
                                          reduced_motion="reduce")
