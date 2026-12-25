@@ -1,9 +1,14 @@
 """Экран «Входящие» открывается на сообщениях без решения, исполнители видны на доске."""
+from datetime import timedelta
+
 import pytest
 import test_console_browser as browser
 from playwright.async_api import expect
 from test_inbox_dispatch import add
 from test_inbox_undecided import card, message
+from vera_shared.db.engine import get_session
+from vera_shared.inbox import alarm
+from vera_shared.timeutil import utc_naive_now
 
 served = browser.served
 chromium = browser.chromium
@@ -36,6 +41,21 @@ async def test_undecided_message_and_linked_card(served, chromium, sqlite_db, wi
         await expect(board.locator('[data-task="vera-inbox-2"]')).to_be_visible()
         await expect(board.locator('[data-task="T-free"]')).to_be_visible()
         assert not errors
+    finally:
+        await page.context.close()
+
+
+async def test_alarm_that_did_not_reach_telegram_is_on_top(served, chromium, sqlite_db):
+    old = utc_naive_now() - timedelta(days=2)
+    async with get_session() as db:
+        await alarm.raise_alarm(db, 1, channel="Почта")
+    assert await alarm.mail_alarm(old, lambda found: (found.title, found.title))
+    page, errors = await browser.open_console(chromium, served, 375, "#inbox")
+    try:
+        line = browser.view(page, "inbox").locator(".inbox-alarms")
+        await expect(line).to_contain_text("Тревога безопасности не дошла в Telegram: Почта")
+        await expect(line.get_by_role("link", name="Открыть")).to_have_attribute("href", "#event:1")
+        assert await browser.no_sideways_scroll(page) and not errors
     finally:
         await page.context.close()
 

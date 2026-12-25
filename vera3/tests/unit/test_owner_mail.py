@@ -19,7 +19,9 @@ from vera_shared.db.models_room import (
     RoomTaskQuestionRow,
     RoomTaskRow,
 )
+from vera_shared.inbox import alarm
 from vera_shared.office import owner_task
+from vera_shared.office.intake_common import office_room
 from vera_shared.owner_mail import box, policy
 from vera_shared.owner_mail.policy import OUTCOMES, Outcome, Topic
 from vera_shared.room import office_closures
@@ -316,3 +318,53 @@ async def test_the_bot_sends_mail_without_link_previews(monkeypatch):
     assert await bot.send_to_owner("<b>x</b>", "x", preview=False) == 5
     options = api.send_message.await_args.kwargs
     assert options["link_preview_options"].is_disabled and "reply_markup" not in options
+
+
+@pytest.mark.asyncio
+async def test_failure_committed_after_its_younger_neighbour_is_not_lost(sqlite_db, monkeypatch):
+    monkeypatch.setattr(office_closures, "owner_words", AsyncMock(return_value="просьба"))
+    async with get_session() as db:
+        db.add_all([RoomTaskRow(room="main", task_id=key, title=key, created_by="office_dashboard", project="Vera")
+                    for key in ("slow", "quick")])
+    assert await office_closures.post_failures(DAY, view.failed_html) == 0
+    # The slow transaction took number 1 half an hour before the quick one took number 2 and was committed.
+    for number, key, minutes in ((2, "quick", 0), (1, "slow", -30)):
+        async with get_session() as db:
+            db.add(RoomTaskEventRow(id=number, room="main", task_id=key, kind="blocked", agent="claude",
+                                    at=DAY + timedelta(minutes=minutes), data={}))
+        assert await office_closures.post_failures(DAY + timedelta(minutes=1), view.failed_html) == 1
+    for later in (DAY + timedelta(minutes=2), DAY + 2 * office_closures.LATE, DAY + 3 * office_closures.LATE):
+        assert await office_closures.post_failures(later, view.failed_html) == 0
+    async with get_session() as db:
+        assert (await db.get(Item, (office_closures.MARK, "failures"))).body == {"event": 2, "seen": {}}
+
+
+@pytest.mark.asyncio
+async def test_question_right_after_the_stop_comes_alone(sqlite_db, monkeypatch):
+    monkeypatch.setattr(office_closures, "owner_words", AsyncMock(return_value="просьба"))
+    assert await office_closures.post_failures(DAY, view.failed_html) == 0
+    async with get_session() as db:
+        db.add(RoomTaskRow(room="main", task_id="t", title="t", created_by="office_dashboard", project="Vera"))
+        db.add(RoomTaskEventRow(room="main", task_id="t", kind="blocked", agent="claude", at=DAY, data={}))
+    assert await office_closures.post_failures(DAY + timedelta(seconds=2), view.failed_html) == 0
+    async with get_session() as db:
+        db.add(RoomTaskQuestionRow(room="main", task_id="t", asked_by="claude", question="?", status="open"))
+    assert await office_closures.post_failures(DAY + timedelta(seconds=10), view.failed_html) == 0
+
+
+@pytest.mark.asyncio
+async def test_alarm_undelivered_for_a_day_is_shown_in_the_pult_and_still_repeated(sqlite_db):
+    async with get_session() as db:
+        for event in (5, 6):
+            await alarm.raise_alarm(db, event, channel="Почта", task_id="closed" if event == 6 else None)
+        db.add(RoomTaskRow(room=office_room(), task_id="closed", title="x", created_by="claude", status="done"))
+    for _ in range(2):
+        assert await alarm.mail_alarm(DAY, lambda found: (found.title, found.title))
+    refuse = AsyncMock(side_effect=TelegramBadRequest(method=None, message="synthetic"))
+    await deliver_due(refuse, DAY)
+    assert not await alarm.undelivered_alarms(DAY + MAX_RESULT_AGE - timedelta(seconds=1))
+    late = DAY + MAX_RESULT_AGE + timedelta(minutes=5)
+    await deliver_due(refuse, late)
+    assert [found.event_id for found in await alarm.undelivered_alarms(late)] == [5]
+    assert await deliver_due(AsyncMock(side_effect=[1, 2]), late + timedelta(hours=2)) == 2
+    assert not await alarm.undelivered_alarms(late + timedelta(hours=2))

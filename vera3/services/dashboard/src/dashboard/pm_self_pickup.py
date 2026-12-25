@@ -15,7 +15,7 @@ from vera_shared.room.ci_wait import CiVerdict
 from vera_shared.room.task_attention import attention_map
 
 from dashboard.ci_waits import next_verdict
-from dashboard.pm_recovery import recover
+from dashboard.pm_recovery import recover, worth_locking
 
 log = logging.getLogger(__name__)
 
@@ -33,11 +33,24 @@ async def _free(room: str, key: str, now: datetime, ci: CiVerdict | None = None)
         return bool(await recover(db, row, label, now, ci=ci))
 
 
+async def _ready(rows: list[Task], now: datetime) -> list[str]:
+    """Cards worth a lock, in the same order. One unreadable card must not stop the others: then all are tried."""
+    try:
+        async with get_session() as db:
+            labels = await attention_map(db, rows, now)
+            found = await worth_locking(db, rows, labels, now)
+        return [row.task_id for row in rows if row.task_id in found
+                or labels[row.room, row.task_id].state == ANSWERED and is_self_pickup(row.project)]
+    except Exception as exc:
+        log.warning("Waiting cards are read one by one: %s", type(exc).__name__)
+        return [row.task_id for row in rows]
+
+
 async def free_ready_cards(now: datetime) -> list[str]:
     """A finished dependency, a finished CI check or an expired wait returns the card to the queue."""
     room = office_room()
     async with get_session() as db:
-        keys = list(await db.scalars(select(Task.task_id).where(
+        rows = list(await db.scalars(select(Task).where(
             Task.room == room, Task.status.in_(("open", "in_progress", "blocked")),
             or_(Task.lease_until.is_(None), Task.lease_until <= now,
                 Task.waiting_reason.ilike("сброс лимита%"),
@@ -53,7 +66,7 @@ async def free_ready_cards(now: datetime) -> list[str]:
                 Task.waiting_until > now),
         ).order_by(Task.task_id)))
     freed = []
-    for key in keys:
+    for key in await _ready(rows, now):
         try:
             if await _free(room, key, now):
                 freed.append(key)
