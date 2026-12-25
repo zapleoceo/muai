@@ -335,12 +335,22 @@ async def test_pm_card_with_a_device_never_moves_to_the_pool(sqlite_db):
 
 
 @pytest.mark.asyncio
-async def test_new_pm_card_waits_with_a_reason_that_can_be_met(sqlite_db, monkeypatch):
+async def test_new_pm_card_is_in_the_queue_with_a_reason_that_can_be_met(sqlite_db, monkeypatch):
+    """A mention of a device is no binding: the card is in Room at once, only the pool stays closed."""
     subscription(monkeypatch, registered=False)
     await _join(sqlite_db, "claude", "Fresh")
     key = await office_pm.enqueue(task_id="studio-2", project="Vera", title="Звук на Acer",
                                   goal="Проверить звук", trusted=False, priority=2)
     assert await office_pm.tick()
-    waiting = await st.require(office_pm.KIND, key)
-    assert waiting["state"] == "retry" and office_pm._DEVICE in waiting["reason"]
-    assert "назначит" not in waiting["reason"]
+    doc = await st.require(office_pm.KIND, key)
+    assert doc["state"] == "ready" and doc["stage"] == office_pm.CHOOSING
+    assert office_pm._DEVICE in doc["reason"] and "назначит" not in doc["reason"]
+    async with sqlite_db() as db:
+        card = await db.get(RoomTaskRow, ("main", key))
+        assert card.status == "open" and card.responsible == SERVER_DISPATCHER and card.lease_holder is None
+        shown = (await db.scalars(select(RoomTaskEventRow.text).where(
+            RoomTaskEventRow.task_id == key, RoomTaskEventRow.kind == "metadata_updated"))).all()
+        assert any(office_pm.CHOOSING in (text or "") for text in shown)
+    assert await office_pm.tick() is False  # a repeat finds nothing to do
+    async with sqlite_db() as db:
+        assert len((await db.scalars(select(RoomTaskRow).where(RoomTaskRow.task_id == key))).all()) == 1

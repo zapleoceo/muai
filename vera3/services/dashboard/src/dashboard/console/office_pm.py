@@ -42,6 +42,10 @@ ENDED = ("done", "failed", "cancelled")  # final states of an engine event
 EXISTS = "Карточка уже есть"
 UNPREPARED = "Исходное поручение в общем пуле, контекст уточнит исполнитель"
 FAILED = "failed"  # the role gave up: the reason stays visible until the owner sends the assignment again
+# The PM writes the brief while the state is in ACTIVE. Then the card is in Room: without a free executor it
+# stands in the queue with CHOOSING, with a route it is ISSUED.
+CHOOSING = "ТЗ готово, выбираем исполнителя"
+ISSUED = "ТЗ выдано"
 
 
 async def required(project: str, title: str, goal: str) -> bool:
@@ -242,16 +246,19 @@ async def already_issued(db, live: dict) -> bool:
 async def issue(db, live: dict, *, unprepared: bool = False) -> None:
     """Open the Room card with a ready brief. Joins the caller's `st.atomic()`.
 
-    `unprepared`: the PM wrote no brief, so the card goes to the common queue without a route."""
+    `unprepared`: the PM wrote no brief, so the card goes to the common queue without a route.
+    Without a free executor the card is opened all the same: it stands in the queue of Server_Dispatcher with
+    the reason on it, and the delivery ticket of the new card picks the executor later. The card id is the brief
+    id, so a repeat or a restart finds the same card."""
     if await already_issued(db, live):
         return
     key, room = live["id"], office_room()
     refs = [{"kind": "source", "ref": "office_pm:" + key}]
     if live["event_id"] is not None:
         refs.append({"kind": "event", "ref": str(live["event_id"])})
-    if not (found := (SERVER_DISPATCHER, None, None) if unprepared else await executor(db, live)):
-        raise Waiting
-    target, route, pool = found
+    found = (SERVER_DISPATCHER, None, None) if unprepared else await executor(db, live)
+    choosing = found is None
+    target, route, pool = found or (SERVER_DISPATCHER, None, None)
     live = dict(live, executor_model=route.model if route else None,
                 executor_principal=route.principal if route else None, access_required=live["trusted"])
     step = card_step(live["brief"])
@@ -268,6 +275,12 @@ async def issue(db, live: dict, *, unprepared: bool = False) -> None:
         await record_event(db, room=room, task_id=key, kind="qa_required", agent="office_dashboard",
                            source_kind="service", data={"role": "developer", **{k: live[k] for k in (
                                "complexity", "models", "qa_required", "decision_reason", "executor_model")}})
+    why = f"{CHOOSING}. {waiting_reason(live)}" if choosing else None
+    if why:
+        await record_event(db, room=room, task_id=key, kind="metadata_updated", agent="office_dashboard",
+                           source_kind="service", text=why,
+                           data={"responsible": SERVER_DISPATCHER, "delivery": "awaiting_executor",
+                                 "brief_id": key, "prompt_version": live.get("prompt_version")})
     if route:
         now = utc_naive_now()
         task.next_checkpoint_at = now + delivery.ACK
@@ -280,10 +293,10 @@ async def issue(db, live: dict, *, unprepared: bool = False) -> None:
                 if not await notify(db, task, int(source)):
                     raise ValueError("PM fact does not match the task")
             label = "Прямое поручение" if live["trusted"] else "Внутренняя оценка"
-            await st.put(repo.RECEIPT, source, dict(receipt, pm_preparing=False,
-                                                    reason=UNPREPARED if unprepared else f"{label} · ТЗ готово"))
-    await st.put(KIND, key, dict(live, state="ready", reason=UNPREPARED if unprepared else "ТЗ выдано",
-                                 responsible=target))
+            await st.put(repo.RECEIPT, source, dict(receipt, pm_preparing=False, reason=(
+                UNPREPARED if unprepared else f"{label} · {CHOOSING}" if choosing else f"{label} · ТЗ готово")))
+    await st.put(KIND, key, dict(live, state="ready", stage=CHOOSING if choosing else ISSUED,
+                                 reason=UNPREPARED if unprepared else why or ISSUED, responsible=target))
 
 
 async def give_up(key: str, reason: str) -> None:
@@ -336,13 +349,13 @@ async def _publish(row: dict) -> None:
             await issue(db, live)
 
 
-# There is no Room card yet, so nobody can be assigned.
-_DEVICE = ("В поручении названо устройство, поэтому общему пулу оно не выдаётся. "
-           "Карточка появится, когда освободится своя сессия проекта.")
+# A mention of a device keeps the card from the common pool only. It is no binding: the card is in Room at once.
+_DEVICE = ("В поручении названо устройство, поэтому общему пулу карточка не выдаётся. "
+           "Её возьмёт своя сессия проекта.")
 
 
 class Waiting(Exception):
-    """No available executor yet. Reuse the completed brief."""
+    """No longer raised: a brief without a free executor is a card in the queue, see `issue`. Kept for old imports."""
 
 
 def waiting_reason(row: dict) -> str:
@@ -379,23 +392,20 @@ async def tick() -> bool:
                 if not (live := await _held(row)):
                     return True
                 row = await st.put(KIND, row["id"], dict(live, **ready, broker_context=None))
-        reason = "ТЗ готово, ожидается свободный исполнитель и доставка в Room"
+        reason = "ТЗ готово, ожидается доставка в Room"
         current = await _policy(row["project"])
         if not current.allowed or current.receipt != policy.receipt or await _version() != version:
             raise ValueError("PM instructions changed before delivery")
         await _publish(row)
     except Exception as exc:  # noqa: BLE001 - keep a durable retry for broker, policy and delivery failures
-        if isinstance(exc, Waiting):
-            reason = waiting_reason(row)
-        else:
-            log.warning("PM %s retry: %s", row["id"], type(exc).__name__)
+        log.warning("PM %s retry: %s", row["id"], type(exc).__name__)
         async with st.atomic():
             if live := await _held(row):
                 if isinstance(exc, (BrokerJobGone, BrokerJobErrored, InvalidBrief)):
                     live.update(broker_key=None, broker_job=None, broker_context=None)
                 elif isinstance(exc, BrokerJobPending) and live.get("broker_job") is None:
                     live["broker_job"] = exc.job_id
-                delay = 15 if isinstance(exc, Waiting) else min(600, 15 * 2 ** min(6, row["attempts"] - 1))
+                delay = min(600, 15 * 2 ** min(6, row["attempts"] - 1))
                 await st.put(KIND, row["id"], dict(live, state="retry", reason=reason,
                                                    until=_after(delay)))
     return True
