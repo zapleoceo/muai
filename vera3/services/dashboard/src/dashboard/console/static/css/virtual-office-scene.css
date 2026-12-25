@@ -46,7 +46,7 @@ body.dark .vo-office {
 .vo-plaque { display:flex; gap:6px; align-items:baseline; justify-content:center; font-size:var(--fs-s); }
 .vo-plaque b { font-weight:var(--fw-semibold); overflow-wrap:anywhere; }
 .vo-plaque strong { font-size:var(--fs-l); line-height:1.1; font-variant-numeric:tabular-nums; }
-.vo-station[data-state="unknown"] :is(.portrait,.vo-art) { opacity:.6; }
+.vo-station:is([data-state="unknown"],[data-state="loading"]) :is(.portrait,.vo-art) { opacity:.6; }
 .vo-word { color:var(--muted); font-size:var(--fs-xs); line-height:1.25; }
 .vo-trays { display:grid; justify-items:start; margin-top:3px; color:var(--muted); font-size:var(--fs-xs); line-height:1.3; }
 .vo-trays b { color:var(--ink); font-weight:var(--fw-semibold); }
@@ -62,17 +62,23 @@ body.dark .vo-office {
 .vo-service .vo-furniture .vo-stack { right:8px; bottom:18px; scale:.45; transform-origin:right bottom; }
 
 /* Направление движения по полу. */
-.vo-way { z-index:1; display:grid; align-self:start; justify-self:end; margin:44px -21px 0 0; color:var(--accent); pointer-events:none; }
-.vo-way[data-way="in"] { grid-area:in; } .vo-way[data-way="dispatch"] { grid-area:pm; justify-self:center; margin:-14px 0 0; rotate:90deg; }
-.vo-way[data-way="pm"] { grid-area:3/3; justify-self:center; margin:-14px 0 0; rotate:-90deg; } .vo-way[data-way="queue"] { grid-area:queue; } .vo-way[data-way="hall"] { grid-area:hall; }
+.vo-way { z-index:1; display:grid; place-items:center; width:24px; height:24px; align-self:start; justify-self:end; margin:44px -24px 0 0; border-radius:50%; background:var(--accent); color:var(--on-accent); pointer-events:none; }
+.vo-way svg { width:15px; height:15px; stroke-width:3; }
+.vo-way[data-way="in"] { grid-area:in; } .vo-way[data-way="dispatch"] { grid-area:pm; justify-self:center; margin:-20px 0 0; rotate:90deg; }
+.vo-way[data-way="pm"] { grid-area:pm; margin:22px -24px 0 0; rotate:-50deg; } .vo-way[data-way="queue"] { grid-area:queue; } .vo-way[data-way="hall"] { grid-area:hall; }
 .vo-way[data-way="check"] { grid-area:release; justify-self:center; margin:-14px 0 0; rotate:90deg; }
 
 /* Рабочая комната: ковёр и столы. Люди сидят на постоянных местах. */
-.vo-hall { grid-area:hall; min-width:0; padding:8px 12px 12px; border-radius:var(--radius-card); background:var(--vo-rug); }
+.vo-hall { grid-area:hall; align-self:stretch; display:flex; flex-direction:column; min-width:0; min-height:0; padding:8px 12px 12px; border-radius:var(--radius-card); background:var(--vo-rug); }
 .vo-office .vo-hall h3 { display:flex; gap:7px; align-items:baseline; margin:0 0 8px; font-size:var(--fs-s); }
 .vo-hall h3 strong { font-size:var(--fs-l); }
-.vo-desks { display:grid; grid-template-columns:repeat(auto-fill,minmax(min(100%,166px),1fr)); gap:14px 12px; margin:0; padding:0; list-style:none; }
-.vo-desks li { min-width:0; border-radius:var(--radius-card); }
+.vo-desks { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,166px),1fr)); gap:14px 12px; width:100%; margin:auto 0; padding:0; list-style:none; }
+.vo-desks li { min-width:0; max-width:330px; border-radius:var(--radius-card); }
+/* Заготовка до первого ответа: спокойные полосы без движения. */
+.vo-blank { display:grid; grid-template-columns:46px minmax(0,1fr); gap:8px 12px; align-content:center; min-height:104px; padding:4px; opacity:.55; --portrait:46px; }
+.vo-blank .portrait { grid-row:1/span 2; }
+.vo-blank i { height:9px; border-radius:5px; background:var(--line-strong); }
+.vo-blank i:last-child { width:60%; }
 .vo-office .vo-person {
   display:grid; grid-template-columns:70px minmax(0,1fr); grid-template-rows:1fr auto; gap:0 9px; width:100%; height:100%; padding:4px 4px 0;
   border:0; border-radius:var(--radius-card); background:none; text-align:left; --portrait:46px;
@@ -108,10 +114,10 @@ body.dark .vo-office {
     grid-template-columns:repeat(4,minmax(0,1fr)); grid-template-rows:auto;
     grid-template-areas:"wall wall wall wall" "in dispatch pm queue" "hall hall hall hall" "service service check release";
   }
-  .vo-way { rotate:none; justify-self:end; margin:44px -21px 0 0; }
-  .vo-way[data-way="dispatch"] { grid-area:dispatch; rotate:none; justify-self:end; margin:44px -21px 0 0; }
-  .vo-way[data-way="pm"] { grid-area:pm; rotate:none; justify-self:end; margin:44px -21px 0 0; }
-  .vo-way[data-way="check"] { grid-area:check; rotate:none; justify-self:end; margin:44px -21px 0 0; }
+  .vo-way { rotate:none; justify-self:end; margin:44px -24px 0 0; }
+  .vo-way[data-way="dispatch"] { grid-area:dispatch; rotate:none; justify-self:end; margin:44px -24px 0 0; }
+  .vo-way[data-way="pm"] { grid-area:pm; rotate:none; justify-self:end; margin:44px -24px 0 0; }
+  .vo-way[data-way="check"] { grid-area:check; rotate:none; justify-self:end; margin:44px -24px 0 0; }
   .vo-way:is([data-way="queue"],[data-way="hall"]) { align-self:end; justify-self:center; margin:0 0 -18px; rotate:90deg; }
 }
 /* Телефон: тот же путь сверху вниз, рисунок слева, подпись справа. */

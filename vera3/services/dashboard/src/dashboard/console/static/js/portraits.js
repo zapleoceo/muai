@@ -27,15 +27,19 @@ export const ownFace = agent => OWN[agent] ?? null;
 const loaded = new Map();
 const picture = src => h("img", {src, alt:"", draggable:false});
 
-/** Файл запрашивается один раз за жизнь страницы. Пока его нет, виден запасной портрет. */
+const PENDING = null, MISSING = "";
+
+/** Файл запрашивается один раз за жизнь страницы. Пока он в пути, виден силуэт; буквы появляются, только если файла нет. */
 function request(portrait) {
   const src = `library/avatars/${portrait}-128.webp`;
-  loaded.set(portrait, null);
-  const probe = new Image();
-  probe.onload = () => {
-    loaded.set(portrait, src);
-    for (const node of document.querySelectorAll(`[data-portrait="${portrait}"]`)) node.replaceChildren(picture(src));
+  loaded.set(portrait, PENDING);
+  const settle = (value, content) => {
+    loaded.set(portrait, value);
+    for (const node of document.querySelectorAll(`[data-portrait="${portrait}"]`)) node.replaceChildren(content(node));
   };
+  const probe = new Image();
+  probe.onload = () => settle(src, () => picture(src));
+  probe.onerror = () => settle(MISSING, node => node.dataset.letters);
   probe.src = src;
 }
 
@@ -45,7 +49,7 @@ export function avatar(id, model) {
   if (isBot(id)) return h("span", {class:"portrait", "aria-hidden":"true", "data-maker":"bot"}, bot(id));
   const own = AGENTS[id]?.portrait, family = own ? null : familyOf(model), portrait = own ?? (family && "face-" + family.id);
   if (portrait && !loaded.has(portrait)) request(portrait);
-  const src = portrait && loaded.get(portrait);
-  return h("span", {class:"portrait", "aria-hidden":"true", "data-portrait":portrait, "data-maker":own ? "own" : family?.maker ?? "none"},
-    src ? picture(src) : own ? AGENTS[id].name.slice(0, 2) : family ? family.name.slice(0, 2) : silhouette());
+  const src = portrait && loaded.get(portrait), letters = (own ? AGENTS[id].name : family?.name)?.slice(0, 2);
+  return h("span", {class:"portrait", "aria-hidden":"true", "data-portrait":portrait, "data-letters":letters, "data-maker":own ? "own" : family?.maker ?? "none"},
+    src ? picture(src) : src === MISSING ? letters : silhouette());
 }

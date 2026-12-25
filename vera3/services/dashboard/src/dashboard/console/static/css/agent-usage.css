@@ -9,7 +9,7 @@
 .au-content,.au-stack,.au-ranks,.au-review { display:grid; gap:14px; grid-template-columns:minmax(0,1fr); }
 .au-content { margin-top:16px; }
 .au-controls button,.au-refresh { background:transparent; border:1px solid var(--control-line);
-  min-height:var(--target); border-radius:var(--radius-pill); padding:4px 16px; color:inherit; }
+  min-height:var(--target); border-radius:var(--radius-control); padding:1px 12px; color:inherit; }
 .au-controls button:hover,.au-refresh:hover { background:var(--hover); border-color:var(--line-strong); }
 .au-refresh { display:flex; gap:6px; align-items:center; }
 .au-filters select { flex:1 1 140px; max-width:100%; min-width:0; }

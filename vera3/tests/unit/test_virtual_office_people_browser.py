@@ -482,8 +482,10 @@ async def test_open_panel_follows_the_holder_when_the_registry_answers(served, c
     late = routes["**/console/api/overview"]
 
     async def overview(route):
-        await answered.wait()
-        await late(route)
+        if answered.is_set():
+            await late(route)
+        else:
+            await route.fulfill(status=503, json={"detail": "Синтетический сбой"})
 
     routes["**/console/api/overview"] = overview
     page, errors = await _open(chromium, served, 1280, {"inbox_error": False, "routes": routes})
@@ -493,10 +495,65 @@ async def test_open_panel_follows_the_holder_when_the_registry_answers(served, c
         panel = office.locator("#vo-dept-detail")
         await expect(panel.locator("dt:text-is('Связь') + dd")).to_have_text("неизвестно")
         answered.set()
+        await office.locator("[data-vo-control=refresh]").click()
         await expect(panel.locator("dt:text-is('Связь') + dd")).to_contain_text("на связи")
         await expect(panel).not_to_contain_text("больше не на связи")
         await expect(office.locator(".vo-hall .vo-person[aria-expanded=true]")).to_contain_text("Claude-A")
         assert not errors
     finally:
-        answered.set()
+        await page.context.close()
+
+
+async def test_first_load_is_a_calm_blank_and_stations_name_real_work(served, chromium):
+    """До первого ответа нет ни «неизвестно», ни имён. После него участки называют свой последний след."""
+    routes, gate = _routes(), asyncio.Event()
+
+    def held(answer):
+        async def handler(route):
+            await gate.wait()
+            await answer(route)
+        return handler
+
+    async def activity(route):
+        lead = {"agent": "claude", "session": "Claude-A"}
+        items = [{"id": f"event:{n}", "at": _iso(minutes=n), "kind": "progress", "label": "Отчёт о работе", "room": "main", "task_id": "T-1",
+                  "title": "Собрать отчёт", "offer_id": None, "source": source, "target": None}
+                 for n, source in enumerate((lead, {"agent": "claude", "session": "claude_technical_name"}), 1)]
+        await route.fulfill(json={"generated_at": _iso(), "broker": [], "items": items, "handoffs": [], "stations": {
+            "watch": {"at": _iso(minutes=6), "what": "напомнил координатору"}, "pm": {"at": _iso(minutes=12), "what": "дал поручение", **lead}}})
+
+    async def money(route):
+        await route.fulfill(json={"enabled": True, "available": True, "alive": True, "queue": 0, "model": "gemini-fixture",
+                                  "last_daily_at": _iso(minutes=4)})
+
+    routes["**/console/api/agents/activity"] = activity
+    routes["**/console/api/finance/financier"] = money
+    routes[re.compile(r"/console/api/inbox(?:\?|$)")] = lambda route: route.fulfill(
+        json={"etag": "e", "items": [], "next": None, "clarifications": [], "counts": {"undecided": 0}, "owners": {}, "sources": [],
+              "projects": [], "sla": {}})
+    page, errors = await _open(chromium, served, 1280, {
+        "inbox_error": False, "routes": {pattern: held(answer) for pattern, answer in routes.items()}})
+    try:
+        office = page.locator("#launcher .vo-office")
+        await expect(office.locator(".vo-blank")).to_have_count(4)
+        await expect(office.locator("[data-vo-station][data-state=loading]")).to_have_count(9)
+        await expect(office).not_to_contain_text(re.compile("неизвестно|нет данных|без работы", re.I))
+        gate.set()
+        await expect(office.locator(".vo-blank")).to_have_count(0)
+        watch, lead, finance = (office.locator(f"[data-vo-station={key}]") for key in ("watch", "pm", "finance"))
+        # Проблемная карточка чужая: сторож за ней следит, сам он не заблокирован.
+        await expect(watch).to_have_attribute("data-state", "free")
+        await expect(watch).to_contain_text("напомнил координатору 6 мин назад")
+        await expect(watch).to_contain_text("под присмотром проблемных: 1")
+        await expect(watch.locator(".vo-tasks i")).to_have_count(0)
+        await expect(lead).to_contain_text("дал поручение 12 мин назад")
+        await expect(lead).to_contain_text("Claude-A")
+        await expect(finance).to_contain_text("проверил деньги 4 мин назад")
+        await expect(finance.locator(".portrait")).to_have_attribute("data-portrait", "face-gemini")
+        await expect(office.locator(".vo-feed li")).to_have_count(2)
+        await expect(office.locator(".vo-feed")).to_contain_text("Claude-A · Отчёт о работе")
+        await expect(office.locator(".vo-feed")).not_to_contain_text("claude_technical_name")
+        assert not errors
+    finally:
+        gate.set()
         await page.context.close()

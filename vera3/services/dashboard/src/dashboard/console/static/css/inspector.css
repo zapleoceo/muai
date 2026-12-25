@@ -1,4 +1,6 @@
 /* Use the application window width, including when resized on a large screen. */
+/* Карточка сужает содержимое окна: без этого браузер подстраивает прокрутку и «Назад» возвращает не туда. */
+.frame > .content { overflow-anchor:none; }
 .frame > .inspector[open] { overflow-wrap:anywhere; background:transparent; }
 .inspector > header { background:var(--bg); }
 .inspector > header > h2 { min-width:0; }

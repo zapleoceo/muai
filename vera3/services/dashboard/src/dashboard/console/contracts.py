@@ -14,6 +14,13 @@ class Availability(BaseModel):
     stage: str | None = None
 
 
+class ExecutorView(BaseModel):
+    """Исполнитель для показа; None означает, что в паспорте этого нет."""
+    name: str | None = None
+    place: str | None = None
+    model: str | None = None
+
+
 class Holder(BaseModel):
     agent: str
     session: str | None
@@ -21,6 +28,7 @@ class Holder(BaseModel):
     lease_until: datetime | None
     #: регистрация держателя, та же метка, что в сводке; None — аренда без экземпляра
     reference: str | None = None
+    passport: ExecutorView | None = None
 
 
 class JanitorNote(BaseModel):
@@ -83,6 +91,8 @@ class QueueItem(BaseModel):
     progress_age_s: int | None
     holder: Holder | None
     responsible: str | None = None
+    # паспорт ответственного; пусто, если имя не нашлось или принадлежит разным агентам
+    assignee: ExecutorView | None = None
     next_step: str | None
     # последняя оценка остатка работы агента; у закрытых пусто
     remaining_hours: float | None = None
@@ -142,6 +152,7 @@ class EventView(BaseModel):
     at: datetime
     kind: str
     agent: str | None
+    session: str | None = None
     text: str | None
     data: dict[str, Any] | None
 
@@ -199,9 +210,18 @@ class HoldingView(BaseModel):
     at_least: bool
 
 
+class PerformerView(BaseModel):
+    """First and last moment with the card in hand. Pauses between them are not listed."""
+    name: str
+    agent: str
+    since: datetime
+    until: datetime
+
+
 class TaskCard(BaseModel):
     task_number: int | None = None
     performers: list[str] = []
+    performed: list[PerformerView] = []
     work_seconds: int | None = None  # only recorded runs, None without one
     work_partial: bool = False
     work_paused: int = 0  # a pause was recorded during a confirmed run: inside `work_seconds`, a conflict
@@ -285,6 +305,9 @@ class GuardHit(BaseModel):
     action: str
     room: str | None
     task_id: str | None
+    # имя агента и название карточки для экрана; у рабочей карточки названия нет
+    who: str | None = None
+    title: str | None = None
     reason: str
     at: datetime
 
@@ -293,3 +316,4 @@ class GuardsView(Availability):
     items: list[Guard] = []
     history: list[GuardChange] = []
     hits: list[GuardHit] = []
+    hits_next: int | None = None  # курсор следующей страницы срабатываний

@@ -76,11 +76,11 @@ function movesFact(sent, got) {
 }
 
 /** Факты участника для правой панели. events — передачи за час, null — журнал неизвестен. */
-export function personFacts(person, {now, events}) {
+export function personFacts(person, {now, events, nameOf = actorLabel}) {
   const {sent, got} = exchanged(events ?? [], person.actor, now), main = person.cards.length && mainCard(person.cards);
   return [
     ["Сейчас", main ? main.title || main.id : doingOf(person)],
-    ["Последнее действие", person.last ? joined(eventText(person.last, actorLabel), time(utcMs(person.last.at)))
+    ["Последнее действие", person.last ? joined(eventText(person.last, nameOf), time(utcMs(person.last.at)))
       : !events ? UNKNOWN : "в последних записях журнала нет"],
     ["Модель", person.model ? joined(person.model, person.effort,
       person.reportedAt ? "по отчёту сессии от " + time(person.reportedAt) : "указана при входе") : person.known.agents ? "сессия не сообщила" : UNKNOWN],
@@ -96,7 +96,7 @@ export function personFacts(person, {now, events}) {
 }
 
 /** Факты участка: диспетчер и серверные роли сессий не имеют, их след — пульс и обращения к модели. */
-export function stationFacts(id, {now, call, dispatcher, note}) {
+export function stationFacts(id, {now, call, dispatcher, note, model}) {
   const own = dispatcher?.available && dispatcher;
   return [
     ["Роль", STATIONS[id].role ?? AGENTS[STATIONS[id].face].role],
@@ -106,6 +106,6 @@ export function stationFacts(id, {now, call, dispatcher, note}) {
     own ? ["Среда", own.host || "не подтверждена"] : null,
     own?.p50_s != null ? ["Время решения", "обычно " + duration(own.p50_s)] : null,
     call ? ["Обращение к модели", joined(call.title, time(call.at), call.failed ? "ошибка" : "ответ получен")] : null,
-    call && !own ? ["Модель", call.model || "провайдер не назвал"] : null,
+    model || call && !own ? ["Модель", model || call.model || "провайдер не назвал"] : null,
   ].filter(Boolean);
 }

@@ -182,6 +182,7 @@ async def test_virtual_office_moves_only_on_a_new_journal_entry(served, chromium
         news = office.locator(".vo-news")
         # История и тот же ответ второй раз движения не дают.
         await expect(office.locator(".vo-feed li")).to_have_count(1)
+        await expect(office.locator(".vo-hall .vo-person").first).to_be_visible()
         await refresh.click()
         await expect(refresh).to_be_enabled()
         await expect(news).to_have_text("")

@@ -1,6 +1,6 @@
 /** Кто сейчас в Офисе: сессии и карточки в одной строке на участника. Чистые функции, время приходит параметром. */
 import { lasting, utcMs } from "../format.js";
-import { executorName } from "../ui.js";
+import { agentName, executorName } from "../ui.js";
 import { ownFace } from "../portraits.js";
 import { accountView } from "../views/agent-accounts.js";
 import { workers } from "../views/agent-directory.js";
@@ -137,7 +137,7 @@ export function officePeople({board, agents, overview}, {now, sources, events}) 
     }));
   }
   for (const {holder, cards} of loose.values()) {
-    people.push(person({id:"holder:" + identity(holder), actor:holder, name:executorName(holder), face:ownFace(holder.agent), cards,
+    people.push(person({id:"holder:" + identity(holder), actor:holder, name:holder.passport?.name ?? executorName(holder), face:ownFace(holder.agent), cards,
       alive:null, windows:[]}));
   }
   function person(p) {
@@ -154,6 +154,16 @@ export function officePeople({board, agents, overview}, {now, sources, events}) 
     return {...p, known, ...stateOf({...p, sources}), zone:zoneOf(p.actor) ?? "dev", last, problems, limit};
   }
   return people.sort((a, b) => a.name.localeCompare(b.name, "ru") || a.id.localeCompare(b.id));
+}
+
+/** Подпись любой известной сессии, и на связи, и ушедшей: та же, что в списке участников. */
+export function namesOf(overview) {
+  const names = new Map();
+  for (const {registration:r, person:e, label} of latest(workers({people:overview?.executors, registrations:overview?.registrations}))) {
+    const actor = r ? {agent:r.principal, session:r.session_name} : e;
+    if (actor.session && label !== actor.session && (r?.alive || !names.has(identity(actor)))) names.set(identity(actor), r ? label : e.name ?? agentName(e.agent));
+  }
+  return names;
 }
 
 /** Последнее обращение роли к модели: у серверных ролей это единственный след работы. */

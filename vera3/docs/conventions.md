@@ -131,20 +131,10 @@ TEST_DATABASE_URL=postgresql+asyncpg://postgres:test@localhost:5433/postgres \
 - Comments in commit messages — write a real message
 - TODO/FIXME with no owner or date
 
-## Pre-commit hooks
+## Pre-push hook
 
-`.pre-commit-config.yaml` is at the repo root. To enable locally:
-
-```bash
-pip install pre-commit
-pre-commit install            # ruff + format + leak guards on commit
-pre-commit install -t pre-push  # plus pytest unit run on push
-```
-
-Hooks: trailing whitespace, EOL fixer, YAML syntax, large-file guard,
-merge-conflict markers, `detect-private-key` (blocks accidental .pem /
-id_rsa commits), `ruff --fix` on `vera3/`, `ruff format` on `vera3/`,
-`pytest -x` on push.
+`git config core.hooksPath vera3/scripts/hooks` enables it once per repository, see
+[deploy-ops.md](deploy-ops.md#проверка-перед-отправкой-git-хук-pre-push).
 
 Строгий ruff в CI закреплён на версии из `vera3/scripts/ci_install.sh`
 (`RUFF`, сейчас 0.7.4). Локально проверяй той же версией: свежий ruff и
@@ -152,7 +142,7 @@ id_rsa commits), `ruff --fix` on `vera3/`, `ruff format` on `vera3/`,
 C416). Коммит без изменений файлов (`--allow-empty`) конвейер не запускает —
 перезапуск деплоя делается коммитом с реальной правкой.
 
-Перед пушем — весь `tests/unit`, а не только тесты затронутого модуля.
+Перед пушем хук гоняет связанные тесты, полный набор — только CI: на ноутбуке он забивает процессор.
 
 ## Process
 

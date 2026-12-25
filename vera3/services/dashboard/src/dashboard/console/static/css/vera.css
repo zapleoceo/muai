@@ -33,12 +33,6 @@
   .vera-page .vera-endpoint > .tag { margin-inline-start: 0; }
 }
 
-.guard-page { container-type: inline-size; overflow-wrap: anywhere; }
-.guard-page > section { background: var(--glass-card, var(--surface)); border-radius: var(--radius-card); padding: 12px 16px; }
-.guard-page .guard-row > div { min-width: 0; }
-.guard-page .guard-row select { max-width: 100%; }
 @container (max-width: 430px) {
-  .guard-page > section { padding: 12px; }
-  .guard-page .guard-row select { min-width: 0; }
   .vera-page .toolbar select { width: 100%; }
 }
