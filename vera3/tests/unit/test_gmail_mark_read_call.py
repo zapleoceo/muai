@@ -37,6 +37,48 @@ async def test_quiet_newsletter_is_admitted():
 
 
 @pytest.mark.parametrize("changes", [
+    # Footers of every mailing speak of passwords, prices and requests: the body is the model's job.
+    {"content": "Please do not reply. Forgot your password? Prices from $19, terms until 12.01"},
+    {"meta__subject": "New vacancy for you", "triage__topics": ["найм"]},
+    {"triage__signals": [{"type": "offer"}]},
+    {"triage__signals": [{"type": "event", "date": "2027-01-01"}]},
+    {"receipt__importance": None},
+])
+async def test_what_a_mailing_may_carry(changes):
+    assert may_mark_read(*letter(**changes))
+
+
+CI = {"meta__bulk": None, "meta__from": "Dev <notifications@github.com>",
+      "meta__subject": "[zapleoceo/muai] PR run failed: CI - branch (abcdef1)", "importance": 70,
+      "triage__needs_action": True, "triage__signals": [{"type": "anomaly"}],
+      "receipt__decision": "memory", "receipt__reaction": "ci", "receipt__importance": None}
+
+
+async def test_failed_run_decided_without_a_card_is_admitted():
+    assert may_mark_read(*letter(**CI))
+    startup = "[zapleoceo/muai] Run failed at startup: CI - main (abcdef1)"
+    assert may_mark_read(*letter(**{**CI, "meta__subject": startup}))
+    # A link is not the owner's work, whatever words its address has.
+    assert may_mark_read(*letter(**{**CI, "content": "https://example.test/itstep/runs/1"}))
+
+
+@pytest.mark.parametrize("changes", [
+    {"receipt__decision": "action"},
+    {"receipt__decision": "pending"},
+    {"receipt__task_id": "card"},
+    {"receipt__fallback": "TimeoutError"},
+    {"meta__from": "GitHub <noreply@github.com>"},
+    {"meta__subject": "[GitHub] A fine-grained personal access token has been added"},
+    {"meta__subject": "[zapleoceo/muai] Run failed: deploy is broken, can you look? (Issue #12)",
+     "triage__signals": [{"type": "question"}]},
+    {"meta__direction": "sent"},
+    {"project": "itstep"},
+])
+async def test_doubt_keeps_a_failed_run_unread(changes):
+    assert not may_mark_read(*letter(**{**CI, **changes}))
+
+
+@pytest.mark.parametrize("changes", [
     {"meta__bulk": []},  # personal letter
     {"meta__bulk": True},
     {"meta__bulk": "list-unsubscribe"},
@@ -45,26 +87,23 @@ async def test_quiet_newsletter_is_admitted():
     {"meta__direction": "sent"},
     {"source": "telegram"},
     {"account": WORK},
-    {"content": "Your invoice 123 is ready"},
-    {"content": "Special price $19"},
-    {"content": "Оплата по тарифу"},
     {"meta__subject": "New sign-in to your account"},
-    {"content": "Your verification code"},
-    {"meta__subject": "New vacancy for you"},
-    {"content": "Договор действует до 12.01"},
-    {"content": "Can you reply?"},
+    {"meta__subject": "Your invoice 123 is ready"},
+    {"meta__subject": "Special price $19"},
+    {"meta__subject": "Ваш код - 557963"},
+    {"meta__subject": "Новый вход в Instagram"},
+    {"meta__subject": "Unrecognized device signed in to your account"},
+    {"meta__subject": "Договор продлён"},
+    {"triage__topics": ["документы"]},
     {"triage__topics": ["финансы"]},
     {"triage__needs_action": True},
     {"triage__needs_action": None},
     {"triage__signals": [{"type": "task"}]},
-    {"triage__signals": [{"type": "offer"}]},
-    {"triage__signals": [{"type": "event"}]},
     {"triage__signals": [{"type": "decision"}]},
     {"triage__signals": [{}]},
     {"triage__signals": [{"type": "anomaly"}]},
     {"triage__signals": [{"type": "question"}]},
     {"triage__signals": [{"type": "security_alert"}]},
-    {"triage__signals": [{"type": "news", "date": "2027-01-01"}]},
     {"triage__signals": None},
     {"triage__topics": None},
     {"triage": None},
@@ -76,8 +115,6 @@ async def test_quiet_newsletter_is_admitted():
     {"importance": True},
     {"importance": "10"},
     {"importance": 50},
-    {"receipt__importance": 70},
-    {"receipt__importance": None},
     {"receipt__decision": "pending"},
     {"receipt__decision": "action"},
     {"receipt__task_id": "card"},
