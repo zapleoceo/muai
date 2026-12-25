@@ -191,6 +191,7 @@ async def test_slow_brain_does_not_hold_dispatch_loop():
     with patch.object(voice_worker, "revive_stale", AsyncMock()), \
          patch.object(voice_worker, "notify_failed", AsyncMock()), \
          patch.object(voice_worker, "track_help", AsyncMock()), \
+         patch.object(voice_worker, "deliver_notices", AsyncMock()), \
          patch.object(voice_worker, "process_one", slow_command), \
          patch.object(dispatcher, "dispatch_one", dispatch):
         voice = asyncio.create_task(voice_worker.run_forever(AsyncMock(), OWNER))

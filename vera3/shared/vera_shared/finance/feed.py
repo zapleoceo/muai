@@ -86,7 +86,7 @@ def _view(r: Any, links: dict[int, list[dict]], rules: dict[str, dict]) -> dict[
             "status": r.status or "pending", "explanation": r.explanation, "explained_by": r.explained_by,
             "confidence": r.confidence, "future": explain_repo.for_next(r.op_type, r.counterparty_raw), "links": links.get(r.id, []),
             # Записано кодом: запись можно отменить, правило из ответа — сузить до его счёта
-            "auto_rule": {"id": None, "narrowed": True} if r.explained_by == auto_journal.BY_CODE
+            "auto_rule": {"id": None, "narrowed": True, "pair": r.rule if r.rule.startswith(auto_journal.TRANSFER) else None} if r.explained_by == auto_journal.BY_CODE
             else rules.get(r.rule) if r.explained_by == auto_journal.BY_RULE else None}
 
 

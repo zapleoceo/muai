@@ -103,7 +103,7 @@ vera3-mcp :8000 (хост 127.0.0.1:8007)          services/mcp, пакет vera
 | `entity_add_alias(entity_id, source, identifier, display_name)` | Алиас (`telegram`+`user:123`, `gmail`+адрес); чужой алиас отвергается (это слияние) |
 | `relationship_set(subject_id, object_id, predicate, fact, confidence)` | Создать/обновить связь, предикат из `PREDICATES` (`boss_of`, `works_at`, `spouse_of`, …), делает её текущей |
 | `relationship_retire(relationship_id)` | `is_current=false` после подтверждения владельцем в «Вера» → «Согласования»; сам вызов только возвращает `proposal_id` |
-| `entity_merge(keep_id, drop_ids, reason, dry_run, force)` | Слияние дублей (`graph.merge.merge_entities` в транзакции журнала): алиасы, членства, связи, аватары переезжают к победителю. По умолчанию `dry_run=true`: настоящее слияние в транзакции, которая откатывается, — отдаёт имена keep/drops и точные счётчики, ничего не меняя и не журналируя; `dry_run=false` проверяет то же и записывает предложение (`proposal_id`), а слияние выполняется только после подтверждения владельцем в «Вера» → «Согласования». Слияние с сущностью владельца или с сущностью, у которой есть identity-узлы, отклоняется без `force=true` (`MergeBlocked`; dry run перечисляет причины в `blockers`). В журнал (`before`) кладётся весь `MergeReport` |
+| `entity_merge(keep_id, drop_ids, reason, dry_run, force)` | Слияние дублей (`graph/merge.py` в транзакции журнала): алиасы, членства, связи, аватары переезжают к победителю. По умолчанию `dry_run=true`: настоящее слияние в транзакции, которая откатывается, — отдаёт имена keep/drops и точные счётчики, ничего не меняя и не журналируя; `dry_run=false` проверяет то же и записывает предложение (`proposal_id`), а слияние выполняется только после подтверждения владельцем в «Вера» → «Согласования». Слияние с сущностью владельца или с сущностью, у которой есть identity-узлы, отклоняется без `force=true` (`MergeBlocked`; dry run перечисляет причины в `blockers`). В журнал (`before`) кладётся весь `MergeReport` |
 | `entity_unmerge(merge_audit_id, force)` | Обратное слияние по `unmerge`: удалённые сущности возвращаются с прежними id. То же делает `undo` записи слияния; отказ, если победителя переименовали после слияния (без `force`) или id уже занят |
 | `voice_speaker_set(event_id, label, entity_id)` | Назвать голос в созвоне: ярлык говорящего («Собеседник 2» из `unresolved_speakers`) → сущность; участник сразу появляется в связях события (`manual`). Откатывается `undo` |
 | `entity_add_nickname(entity_id, token, scope, chats, case_sensitive)` | Прозвище или инициалы с областью: `work` (рабочие чаты и личка с сильными контактами), `contacts`, `chats` (`telegram:<chat_id>`), `global`; регистрозависимо. Упоминания пересчитываются сразу (`reindexed_events`, `reindex_truncated` — если совпало больше 5000, остальное: `manage_nicknames.py reindex`). Откатывается `undo` |
@@ -293,7 +293,7 @@ bearer_token_env_var = "VERA_MCP_TOKEN"
   `DATABASE_URL`.
 - Миграции `036_mcp_audit` и `037_mcp_ro_role` накатываются вручную
   (`scripts/apply_migration.sh`) ДО первого вызова записывающих инструментов и
-  `sql_query`; деплой миграции не катит. После 037 задать пароль роли
+  `sql_query`. После 037 задать пароль роли
   `vera_ro` и `MCP_RO_DATABASE_URL` (см. выше).
 - nginx: сначала один раз `include /var/www/vera3/infra/nginx/vera3-mcp-zones.conf;`
   в `http {}` (зоны `limit_req`/`limit_conn`; без них следующий шаг не пройдёт

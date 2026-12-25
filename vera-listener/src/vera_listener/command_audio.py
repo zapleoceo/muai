@@ -32,7 +32,8 @@ def mic_ring_for(config: Config) -> MicRing | None:
     if not config.voice_commands:
         return None
     if not config.audio_token:
-        log.info("VERA_LISTENER_AUDIO_TOKEN не задан — поручения уходят без клипа")
+        log.info("VERA_LISTENER_TOKEN (или VERA_LISTENER_AUDIO_TOKEN) не задан — "
+                 "поручения уходят без клипа")
         return None
     return MicRing()
 

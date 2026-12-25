@@ -5,7 +5,11 @@
 """
 from __future__ import annotations
 
-from vera_listener import tray
+import sys
+import time
+from types import SimpleNamespace
+
+from vera_listener import device, tray
 from vera_listener.status import DEAF, IDLE, OFFLINE, TALKING, Status
 
 
@@ -87,6 +91,13 @@ class TestTooltip:
         assert "отсеяно" not in tray.tooltip(self._snap())
         assert "отсеяно" in tray.tooltip(self._snap(dropped=3))
 
+    def test_long_reasons_fit_the_windows_limit(self):
+        """Длиннее 127 знаков UTF-16 Windows не берёт, и иконка переставала обновляться."""
+        text = tray.tooltip(self._snap(
+            problems=[device.clock_problem(300.0), "🔑" * 100], last_error="x" * 200))
+        assert len(text.encode("utf-16-le")) // 2 <= 127
+        assert "часы ноутбука спешат на 300 с" in text
+
     def test_never_sent_says_so_instead_of_lying(self):
         assert "ещё ничего" in tray.tooltip(self._snap())
 
@@ -107,6 +118,66 @@ class TestHuman:
 
     def test_never(self):
         assert tray._human(None) == "ещё ничего"
+
+
+class _Icon:
+    """Подмена pystray.Icon: как Windows, не принимает подсказку длиннее 127 знаков."""
+
+    def __init__(self, _name, _image, title):
+        self.updates: list[list[str]] = []
+        self._title = title
+
+    @property
+    def title(self):
+        return self._title
+
+    @title.setter
+    def title(self, value):
+        if len(value) > 127:
+            raise ValueError("string too long")
+        self._title = value
+
+    def update_menu(self):
+        self.updates.append([str(item.text()) for item in self.menu if callable(item.text)])
+
+    def run(self):
+        self.on_run(self)
+
+
+def _menu(*items):
+    return items
+
+
+_menu.SEPARATOR = SimpleNamespace(text="")
+
+
+def test_a_new_reason_reaches_the_tooltip_and_the_menu(monkeypatch, tmp_path):
+    status = Status()
+
+    def wait_for(ready) -> None:
+        deadline = time.monotonic() + 5
+        while not ready() and time.monotonic() < deadline:
+            time.sleep(0.01)
+
+    def on_run(icon):
+        reason = device.clock_problem(300.0)
+        wait_for(lambda: icon.updates)
+        status.note_problem("clock", reason)
+        wait_for(lambda: len(icon.updates) > 1)
+        time.sleep(0.05)
+        assert "часы ноутбука спешат" in icon.title
+        assert len(icon.updates) == 2 and any(reason in text for text in icon.updates[-1])
+
+    _Icon.on_run = staticmethod(on_run)
+    monkeypatch.setitem(sys.modules, "pystray", SimpleNamespace(
+        Icon=_Icon, Menu=_menu,
+        MenuItem=lambda text, *_a, **_kw: SimpleNamespace(text=text)))
+    monkeypatch.setitem(sys.modules, "PIL", SimpleNamespace(Image=None))
+    monkeypatch.setattr(tray, "_icon_image", lambda state: state)
+    monkeypatch.setattr(tray, "REFRESH_S", 0.01)
+    monkeypatch.setattr(tray.screen, "create", lambda: None)
+    assert tray.run(status, log_file=tmp_path / "l.log", queue_dir=tmp_path,
+                    on_quit=lambda: None)
 
 
 class TestGracefulDegradation:

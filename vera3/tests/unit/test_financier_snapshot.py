@@ -19,6 +19,7 @@ from test_financier_backlog import (  # noqa: F401 — фикстура clock
 )
 from test_financier_by_code import (  # noqa: F401 — фикстура code_db
     FEE,
+    _half,
     _op,
     _pass,
     code_db,
@@ -43,8 +44,8 @@ async def _ledger(db):
         await _add(db, ident, name="Lone Store", amount=f"-{ident}", at="2026-03-06 09:00:00")
     for ident in range(20, 26):
         await _add(db, ident, name="Ivan P", amount=f"-{ident}", at="2026-04-06 09:00:00", kind="statement")
-    await _op(db, 30, "-900")
-    await _op(db, 31, "900", 2, "09:01:00")
+    await _half(db, 30, "-900")
+    await _half(db, 31, "900", 2, "09:01:00")
     for ident in (40, 41, 42):
         await _add(db, ident, name=None, amount=f"-{ident}", at="2026-05-06 09:00:00")
     for ident in (60, 61):

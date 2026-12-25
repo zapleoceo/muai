@@ -32,7 +32,9 @@ export function txNotes(row) {
 
 /** Запись по правилу владельца: отменить её или оставить правило только на том счёте, где он ответил. */
 export function autoPanel(row, act) {
-  const found = (row.txs || []).filter(tx => tx.auto_rule);
+  // Отмена одной половины перевода снимает обе, поэтому кнопка у пары одна.
+  const found = (row.txs || []).filter((tx, n, all) => tx.auto_rule &&
+    !(tx.auto_rule.pair && all.slice(0, n).some(other => other.auto_rule?.pair === tx.auto_rule.pair)));
   if (!found.length) return null;
   const error = h("small", {class:"fin-row-warning", role:"alert"});
   const root = h("div", {class:"fin-feed-choose", role:"group", "aria-label":"Записано без вопроса"});
@@ -48,6 +50,7 @@ export function autoPanel(row, act) {
     ...(tx.auto_rule.id === null ? [] : [
       button(tx.auto_rule.narrowed ? "Правило для всех своих счетов" : "Правило только для счёта ответа",
         "/financier/rules/" + tx.auto_rule.id + "/narrow", {narrowed:!tx.auto_rule.narrowed}),
+      h("small", {}, "Отзыв снимет записей по правилу: " + tx.auto_rule.count),
       button("Отозвать правило", "/financier/rules/" + tx.auto_rule.id + "/revoke", {})]));
   root.append(error);
   return root;

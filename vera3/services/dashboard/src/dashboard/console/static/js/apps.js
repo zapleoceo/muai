@@ -2,7 +2,7 @@
  * Разделы Офиса — наши экраны (`views/`): монтируются один раз и живут, пока открыто окно,
  * поэтому набранный текст не теряется при переключении. Разделы Брокера, Веры и Агентов
  * рисуются заново модулями Vera Studio (`static/js/views/`). Ключ раздела уникален на всё
- * приложение: он же адрес в `#hash` (`#tasks`, `#hub`). */
+ * приложение: он же адрес в `#hash` (`#tasks`, `#connectors`). */
 import { snifferRoute } from "./sniffer-route.js";
 
 // Окно загружает код только выбранного раздела. Пока модуль в пути,
@@ -65,7 +65,8 @@ function lazy(load, key, css) {
   };
 }
 
-const connectorsView = lazy(() => import("./views/connectors.js"), "connectorsView", "connectors");
+const connectorsView = lazy(() => import("./views/connections.js"), "connectionsView", ["connectors", "vera"]);
+const agentAccessView = lazy(() => import("./views/agent-access.js"), "agentAccessView", ["vera", "agent-access"]);
 const inboxView = lazy(() => import("./views/inbox.js"), "inboxView", "inbox");
 const proposalsView = lazy(() => import("./views/prompt-proposals.js"), "proposalsView", "prompt-proposals");
 const agentUsageView = lazy(() => import("./views/agent-usage.js"), "agentUsage", "agent-usage");
@@ -91,7 +92,6 @@ const peopleView = lazy(() => import("./views/vera-people.js"), "peopleView", "v
 const dupesView = lazy(() => import("./views/vera-dupes.js"), "dupesView", "vera");
 const approvalsView = lazy(() => import("./views/vera-approvals.js"), "approvalsView", "vera");
 const progressView = lazy(() => import("./views/vera-progress.js"), "progressView", "vera");
-const hubEditView = lazy(() => import("./views/vera-hub-edit.js"), "hubEditView", "vera");
 const connectView = lazy(() => import("./views/vera-connect.js"), "connectView", "vera");
 const snifferView = lazy(() => import("./views/sniffer.js"), "snifferView", "sniffer");
 const veraView = drawn(() => import("./views/vera.js"), "veraView");
@@ -105,7 +105,7 @@ export const APPS = {
       ["tasks", "Задачи", "tasks", tasksView],
       ["projects", "Проекты", "zones", projectsView],
       ["prompt-proposals", "Предложения правил", "edit", proposalsView],
-      ["connectors", "Коннекторы", "links", connectorsView],
+      ["connectors", "Коннекторы", "links", connectorsView], ["agent-access", "Доступ агентов", "lock", agentAccessView],
       ["sla", "SLA", "gauge", slaView],
       ["office-journal", "Журнал работы", "clock", officeJournalView],
     ],
@@ -153,8 +153,7 @@ export const APPS = {
       ["family-tree", "Семейное дерево", "team", familyView],
       ["vera-people", "Люди", "team", peopleView], ["vera-dupes", "Дубли", "overview", dupesView],
       ["vera-approvals", "Согласования", "check", approvalsView],
-      ["hub", "Хаб MCP", "zones"], ["hublog", "Вызовы хаба", "clock"], ["connected", "Подключения", "lock"],
-      ["vera-hub-edit", "Настройка хаба", "edit", hubEditView], ["sniffer", "SnifferBot", "search", snifferView],
+      ["sniffer", "SnifferBot", "search", snifferView],
     ],
   },
 };
@@ -166,13 +165,17 @@ const PARENT = {
   org: "agents-live", duties: "agents-live",
   models: "pool", assignment: "pool",
   processing: "sources", "vera-progress": "sources", "vera-connect": "sources",
-  hublog: "hub", connected: "hub", "vera-hub-edit": "hub",
+  "agent-access": "connectors",
 };
 export const parentOf = key => PARENT[key] ?? key;
 
 // Удалённые разделы. Сохранённые ссылки открывают их замену.
 export const MOVED = new Map([["people", "agents-live"], ["executors", "agents-live"], ["agents-now", "tasks"],
-  ["office-telemetry", "sla"], ["cloudflare", "connectors"], ["sites", "connectors"]]);
+  ["office-telemetry", "sla"], ["cloudflare", "connectors"], ["sites", "connectors"],
+  ["hub", "connectors"], ["connected", "connectors"], ["vera-hub-edit", "connectors"], ["hublog", "connectors"]]);
+// Прежний раздел стал блоком «Подключений»: ссылка ведёт прямо к нему.
+const BLOCKS = new Map([["sites", "sites"], ["cloudflare", "sites"],
+  ["hub", "hub"], ["connected", "hub"], ["vera-hub-edit", "hub"], ["hublog", "hublog"]]);
 
 // Старые ссылки и переходы из профилей Studio продолжают работать вне общего меню.
 const legacyTeam = [
@@ -193,8 +196,7 @@ export const appOf = (section) => Object.keys(APPS).find(id => sectionOf(id, sec
 /** Разбор `#hash`: `task:комната:id` — карточка задачи; ключ раздела; имя приложения; старые адреса сохраняются. */
 export function parseRoute(key) {
   if (["home", "summary", "desktop"].includes(key)) return { desktop: true };
-  // «Сайты» — блок внутри «Коннекторов»: ссылка ведёт прямо к нему.
-  if (key === "sites" || key === "cloudflare") return { app: "office", section: "connectors", params: { key: "sites" } };
+  if (BLOCKS.has(key)) return { app: "office", section: "connectors", params: { key: BLOCKS.get(key) } };
   key = MOVED.get(key) ?? key;
   if (key === "settings" || key === "events") key = "office";  // убранный раздел
   if (["broker-holds", "broker-audit", "broker-settings", "jobs"].includes(key)) key = "broker-requests";

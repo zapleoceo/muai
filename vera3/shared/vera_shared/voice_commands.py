@@ -25,7 +25,8 @@ from vera_shared.db.models import EventRow
 from vera_shared.db.models_voice import VoiceCommandRow
 from vera_shared.timeutil import utc_naive_now
 from vera_shared.voice_command_audio import AUDIO_KEY
-from vera_shared.voice_help.policy import source_trusted
+from vera_shared.voice_help.policy import IRREVERSIBLE_KEY, source_trusted
+from vera_shared.voice_help.reversible import irreversible_request
 
 log = logging.getLogger(__name__)
 
@@ -89,6 +90,7 @@ async def create_command(command_id: str, instruction: str, spoken_at: datetime,
         full_source = {**(source or {}), "app": app, "window_title": window_title,
                        "doubts": list(doubts or []), "guard": guard,
                        "guard_version": guard_version,
+                       IRREVERSIBLE_KEY: irreversible_request(instruction),
                        **({"device": device} if device else {}),
                        **({AUDIO_KEY: audio} if audio else {})}
         role, label = author_for(confidence, full_source)

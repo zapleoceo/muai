@@ -285,12 +285,17 @@ async def undone(tx_ids: list[int] | None = None) -> set[tuple[int, str]]:
 
 
 async def narrowed_rules(s, rules: set[str]) -> dict[str, dict]:
-    """Правила записей `owner_rule:<id>` для показа: номер и сужено ли оно до одного счёта."""
+    """Правила записей `owner_rule:<id>` для показа: номер, сужено ли оно до одного счёта и сколько записей снимет отзыв."""
     if not rules or not await auto_journal.ready(s):
         return {}
     rows = (await s.execute(text("SELECT id, narrowed FROM fin_explain_rules WHERE id IN :ids").bindparams(
         bindparam("ids", expanding=True)), {"ids": sorted(int(r.partition(":")[2]) for r in rules)})).all()
-    return {f"owner_rule:{r.id}": {"id": r.id, "narrowed": bool(r.narrowed)} for r in rows}
+    count = dict((await s.execute(text(
+        "SELECT rule, count(*) FROM fin_explanations WHERE rule IN :rules AND explained_by = :by AND NOT edited_by_owner"
+        " GROUP BY rule").bindparams(bindparam("rules", expanding=True)),
+        {"rules": sorted(rules), "by": auto_journal.BY_RULE})).tuples().all())
+    return {(key := f"owner_rule:{r.id}"): {"id": r.id, "narrowed": bool(r.narrowed), "count": count.get(key, 0)}
+            for r in rows}
 
 
 async def explanation_of(tx_id: int) -> dict | None:

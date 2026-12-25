@@ -146,27 +146,33 @@ class TestChunkGroupRows:
 # ─── build_batch_prompt ─────────────────────────────────────────────────
 
 
+def _batch_data(rows) -> list[dict]:
+    """События из блока данных сообщения пользователя."""
+    user = build_batch_prompt(rows)[1]["content"]
+    return json.loads(user.split("\n", 1)[1].rsplit("\n", 2)[0])["events"]
+
+
 class TestBuildBatchPrompt:
     def test_includes_all_event_ids(self):
         rows = [_row(1), _row(2), _row(3)]
-        prompt = build_batch_prompt(rows)
-        for r in rows:
-            assert f"[event_id={r.id}]" in prompt
+        assert [e["event_id"] for e in _batch_data(rows)] == [1, 2, 3]
 
     def test_includes_event_count(self):
         rows = [_row(1), _row(2)]
-        prompt = build_batch_prompt(rows)
-        assert "2 коротких сообщений" in prompt
+        system = build_batch_prompt(rows)[0]
+        assert system["role"] == "system" and "2 коротких сообщений" in system["content"]
 
     def test_includes_content(self):
         rows = [_row(1, content="УНИКАЛЬНЫЙ_ТЕКСТ_42")]
-        assert "УНИКАЛЬНЫЙ_ТЕКСТ_42" in build_batch_prompt(rows)
+        system, user = build_batch_prompt(rows)
+        assert "УНИКАЛЬНЫЙ_ТЕКСТ_42" in user["content"]
+        assert "УНИКАЛЬНЫЙ_ТЕКСТ_42" not in system["content"]
 
     def test_long_content_keeps_head_and_tail(self):
         content = "НАЧАЛО " + "x" * 9000 + " СРОК_В_КОНЦЕ"
-        prompt = build_batch_prompt([_row(1, content=content)])
-        assert "НАЧАЛО" in prompt and "СРОК_В_КОНЦЕ" in prompt
-        assert prompt.count("x") < 4000
+        text = _batch_data([_row(1, content=content)])[0]["content"]
+        assert "НАЧАЛО" in text and "СРОК_В_КОНЦЕ" in text
+        assert text.count("x") < 4000
 
 
 # ─── TRIAGE_BATCH_JSON_SCHEMA structure ─────────────────────────────────
@@ -336,7 +342,7 @@ class TestGmailRoute:
         chat = AsyncMock(return_value=(json.dumps({"importance": 50}), {}))
         with patch("brain_triage.triage_calls.chat_async", chat):
             await triage_one(_row(source="gmail", content=content))
-        prompt = chat.call_args.kwargs["messages"][0]["content"]
+        prompt = chat.call_args.kwargs["messages"][1]["content"]
         assert "НАЧАЛО_ПИСЬМА" in prompt
         assert "оплатить 4200 USD до 15 января ФАКТ_В_ХВОСТЕ" in prompt
         assert len(prompt) < 12_000

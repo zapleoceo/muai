@@ -37,6 +37,7 @@ from dashboard.tasks_service import (
     owner_pause,
     owner_resolve_wait,
     submit_answer,
+    task_exists,
 )
 
 
@@ -45,8 +46,13 @@ def require_same_origin(request: Request) -> None:
         raise HTTPException(403, "cross-origin request refused")
 
 
-async def writable_task(room: str, task_id: str) -> TaskCard:
-    """Load the Office card independently of its project label."""
+async def existing_task(room: str, task_id: str) -> None:
+    """Any project label is accepted. The card itself is not built."""
+    if not await task_exists(room, task_id):
+        raise HTTPException(404, "задача не найдена")
+
+
+async def full_task(room: str, task_id: str) -> TaskCard:
     task = await task_card(room, task_id)
     if task is None:
         raise HTTPException(404, "задача не найдена")
@@ -58,7 +64,7 @@ def editable_guard(key: str) -> None:
         raise HTTPException(403, protected.GUARD_REFUSED)
 
 
-TASK_WRITE = [Depends(writable_task)]
+TASK_WRITE = [Depends(existing_task)]
 GUARD_WRITE = [Depends(editable_guard)]
 router = APIRouter(prefix="/console/api", dependencies=[
     Depends(session.require_console), Depends(require_same_origin)])
@@ -133,7 +139,7 @@ async def dispatcher_mode(body: DispatcherModeBody) -> dict[str, bool]:
 
 @router.post("/tasks/{room}/{task_id}/handoff")
 async def offer_task(room: str, task_id: str, body: pm_handoff.OfferBody,
-                     card: Annotated[TaskCard, Depends(writable_task)]) -> dict[str, bool]:
+                     card: Annotated[TaskCard, Depends(full_task)]) -> dict[str, bool]:
     if not card.handoff or not card.item.holder:
         raise HTTPException(409, "Нет доступной для передачи аренды PM")
     if body.to not in card.handoff.recipients:

@@ -7,12 +7,13 @@ import pytest
 from dashboard.console.department import roles
 from dashboard.console.financier import (
     agent,
+    backlog,
     engine_role,
     event_review,
     passes,
     suggestions,
 )
-from financier_support import NOW
+from financier_support import NOW, sql
 from test_financier_backlog import (  # noqa: F401 — фикстуры
     DONE,
     _add,
@@ -59,6 +60,44 @@ async def test_engine_asks_once_about_similar_new_operations(queue):  # noqa: F8
     assert isinstance(second, roles.Done)
     await second.effect()
     assert await _questions() == [(1, [1, 2])]
+
+
+@pytest.mark.parametrize("explain", ["on", "off"])
+@pytest.mark.parametrize("answered", [True, False])
+async def test_known_recipient_without_an_open_question_is_reviewed(queue, monkeypatch, explain, answered):  # noqa: F811
+    """Ответ без «и для следующих» либо первый разбор без вопроса: войти новой операции некуда, она разбирается."""
+    monkeypatch.setenv("FINANCE_EXPLAIN", explain)
+    await _shop(queue, 1, 2)
+    ask, calls = _model(*([QUESTION] if answered else []), DONE)
+    await passes.daily_pass(CTX, ask)
+    if answered:
+        await sql(queue, "UPDATE fin_transactions SET status='explained', explained_by='owner', explanation='Кофе'")
+        await sql(queue, "DELETE FROM financier_suggestions")
+    spent = len(calls)
+    await _shop(queue, 3)
+    again, more = _model(QUESTION, DONE)
+    await passes.daily_pass(CTX, again)
+    assert len(calls) == spent and len(more) == 2
+    (tx_id, about), = await _questions()
+    assert tx_id == 3 and 3 in about
+
+
+async def test_engine_reviews_a_known_recipient_without_an_open_question(queue):  # noqa: F811
+    await _shop(queue, 1, 2)
+    ask, _ = _model(DONE)
+    await passes.daily_pass(CTX, ask)
+    await _shop(queue, 3)
+    memo = await engine_role._begin({"tx_id": 3, "backlog": False}, CTX)
+    assert not isinstance(memo, roles.Done) and 3 in memo["similar"]["tx_ids"]
+
+
+async def test_backlog_asks_when_the_first_review_did_not(queue, clock):  # noqa: F811
+    for ident in (1, 2, 3):
+        await _add(queue, ident, name="Shop One")
+    ask, calls = _model(DONE)
+    await backlog.backlog_pass(CTX, ask)
+    assert len(calls) == 1
+    assert [about for _, about in await _questions()] == [[1, 2, 3]]
 
 
 async def test_each_path_says_once_when_to_ask():

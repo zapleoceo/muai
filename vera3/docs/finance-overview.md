@@ -23,8 +23,10 @@ that all preceding bank movements arrived.
 `own_transfers.fold` turns two statement rows into one `transfer` row (`account` → `target`, status `own_transfer`), so
 the history counts neither an expense nor an income. Each side is a `Leg`. The rule is the one the Financier uses,
 `explain_rules.own_transfer_pairs`: opposite sums in one currency on two own accounts, the only match within two hours, no more
-than five minutes apart, and no other purpose named by the bank. Held operations are not folded. A pair the owner
-refused (`own_transfer.refused`, found by `pair_key` and `deps_ledger.ids_by_hash`) stays two operations. Nothing is written.
+than five minutes apart, and no other purpose named by the bank. The bank must also name both sides a transfer between own
+accounts (`explain_rules.named_own`), or the owner must have confirmed both as one (`repo.owner_explanations`). A purchase and
+somebody's payment of the same sum stay an expense and an income. Held operations are not folded. A pair the owner refused or
+undid (`own_transfer.refused`, found by `pair_key` and `deps_ledger.ids_by_hash`) stays two operations. Nothing is written.
 
 ## Balance lines
 

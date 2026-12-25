@@ -52,7 +52,7 @@ def model(monkeypatch):
     answers: list[str] = []
 
     async def chat(messages, **_):
-        prompts.append(messages[0]["content"])
+        prompts.append("\n".join(m["content"] for m in messages))
         return json.dumps({"project": answers.pop(0), "importance": 70, "signals": []}), {}
 
     async def capability() -> str:
@@ -80,11 +80,15 @@ def test_voice_note_separates_the_two_academies():
 
 
 def test_note_precedes_the_event_and_only_for_voice():
-    prompt = build_single_prompt(_event(1, PULT, WORK_WINDOW))
-    assert prompt.index(_VOICE_NOTE) < prompt.index(PULT) < prompt.index(WORK_WINDOW)
+    system, user = build_single_prompt(_event(1, PULT, WORK_WINDOW))
+    assert system["content"].endswith(_VOICE_NOTE) and PULT not in system["content"]
+    assert user["content"].index(PULT) < user["content"].index(WORK_WINDOW)
     letter = _event(1, PULT, WORK_WINDOW, source="gmail")
-    assert build_single_prompt(letter) == TRIAGE_PROMPT_TEMPLATE.format(
-        source="gmail", account="laptop", occurred_at="2026-01-01T00:00:00", content=letter.content_text)
+    system, user = build_single_prompt(letter)
+    assert system == {"role": "system", "content": TRIAGE_PROMPT_TEMPLATE}
+    data = json.loads(user["content"].split("\n", 1)[1].rsplit("\n", 2)[0])
+    assert data == {"source": "gmail", "account": "laptop", "occurred_at": "2026-01-01T00:00:00",
+                    "content": letter.content_text}
 
 
 @pytest.mark.asyncio

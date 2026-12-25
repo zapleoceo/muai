@@ -155,6 +155,14 @@ async def test_owner_widens_and_revokes_the_rule(served, chromium, sqlite_db, mo
         await rule(page, "narrowed", 0)
         await entry.get_by_role("button", name="Правило только для счёта ответа").wait_for()
         await browser.shot(page, "fin-rule-buttons-375")
+        assert "Отзыв снимет записей по правилу: 1" in await entry.inner_text()
+        buttons = await page.evaluate("""async () => {
+          const {autoPanel} = await import('./static/js/views/finance-feed.js');
+          const half = (id, pair) => ({id, auto_rule:{id:null, narrowed:true, pair}});
+          const count = txs => autoPanel({txs}, () => {}).querySelectorAll('button').length;
+          return [count([half(1, 'transfer:1:2'), half(2, 'transfer:1:2')]), count([half(1, null), half(2, null)])];
+        }""")
+        assert buttons == [1, 2]  # свёрнутый перевод отменяется одной кнопкой
         await entry.get_by_role("button", name="Отозвать правило").click()
         await rule(page, "archived", 1)
         assert await browser.no_sideways_scroll(page) and not errors

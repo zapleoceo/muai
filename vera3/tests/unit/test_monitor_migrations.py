@@ -117,7 +117,7 @@ def test_recorded_version_without_file_is_reported(tmp_path):
     """Переименованный или удалённый файл — тоже расхождение, а не тишина."""
     code, lines = _run(tmp_path, applied=["025_slack_auth", "026_old_name"],
                        existing=[], files=["025_slack_auth"])
-    assert code == 1
+    assert code == 3   # не 1: после отката база новее кода, выкладку это не проваливает
     assert lines == ["026_old_name: записана в учёт, но файла в репозитории нет"]
 
 

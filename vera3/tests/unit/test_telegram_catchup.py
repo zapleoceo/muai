@@ -9,10 +9,14 @@ from unittest.mock import AsyncMock
 
 import pytest
 from telethon.errors import (
+    ChannelBannedError,
     ChannelPrivateError,
+    ChannelPublicGroupNaError,
+    ChatAdminRequiredError,
     FloodWaitError,
     ServerError,
     TimedOutError,
+    UserBannedInChannelError,
 )
 from vera_shared.ingest import insert_events
 from vera_shared.timeutil import utc_naive_now
@@ -74,14 +78,13 @@ class Client:
             self.listed += 1
             yield dialog
 
-    async def iter_messages(self, chat, *, limit, reverse, wait_time, offset_date=None, min_id=0):
-        assert reverse
+    async def iter_messages(self, chat, *, limit, reverse=False, wait_time=None, offset_date=None, min_id=0):
         self.reads.append(chat)
         if self.failures.get(chat):
             raise self.failures[chat].pop(0)
         wanted = [m for m in self.messages[chat] if m.id > min_id
                   and (offset_date is None or m.date.replace(tzinfo=None) >= offset_date)]
-        for message in wanted[:limit]:
+        for message in (wanted if reverse else wanted[::-1])[:limit]:
             yield message
 
 
@@ -92,9 +95,9 @@ def _saver(stored: list):
     return save
 
 
-async def _read(client, stored, *, sweep=False, **ago):
+async def _read(client, stored, **ago):
     floor = utc_naive_now() - timedelta(**(ago or {"hours": 1}))
-    return await catchup_read.read_missed(client, "primary", lambda _c: floor, floor, _saver(stored), set(), sweep=sweep)
+    return await catchup_read.read_missed(client, "primary", lambda _c: floor, floor, _saver(stored), set())
 
 
 async def _event(key: str, **ago) -> None:
@@ -142,31 +145,33 @@ async def test_service_chat_with_login_codes_is_never_opened():
     assert await catchup_read.active_dialogs(client, utc_naive_now() - timedelta(hours=1)) == []
 
 
-async def test_sweep_opens_only_dialogs_with_unknown_top():
-    await _event("tg:5:2", minutes=5)
-    client = Client({5: [_message(2, minutes=5)], 6: [_message(3, minutes=5)]})
+async def test_hole_before_a_stored_top_is_found():
+    """Связь молча пропала, потом живое сообщение пришло и сохранилось: дыра перед ним не видна по верхнему."""
+    await _event("tg:5:1", minutes=9)
+    await _event("tg:5:3", minutes=5)
+    client = Client({5: [_message(1, minutes=9), _message(2, minutes=7), _message(3, minutes=5)]})
     stored = []
-    await _read(client, stored, sweep=True)
-    assert (stored, client.reads) == ([3], [6])
+    await catchup.Catchup(client, SLOT, _saver(stored))._pass(utc_naive_now() - timedelta(hours=1), sweep=True)
+    assert stored == [2]
 
 
 async def test_first_start_continues_from_the_last_stored_message():
     await _event("tg:5:2", hours=2)
-    floor = await catchup.starting_floor(SLOT)
+    floor = await catchup.starting_floor(SLOT, utc_naive_now())
     assert abs(floor - (utc_naive_now() - timedelta(hours=2) - catchup.OVERLAP)) < timedelta(seconds=5)
     # живое сообщение пришло раньше дочитки: отметка уже записана и не сдвигается за дыру
     await _event("tg:5:9", seconds=1)
-    assert await catchup.starting_floor(SLOT) - floor < timedelta(seconds=5)
+    assert await catchup.starting_floor(SLOT, utc_naive_now()) - floor < timedelta(seconds=5)
 
 
 async def test_new_account_does_not_pull_its_history():
-    floor = await catchup.starting_floor(SimpleNamespace(id="a" * 16))
+    floor = await catchup.starting_floor(SimpleNamespace(id="a" * 16), utc_naive_now())
     assert utc_naive_now() - floor < catchup.OVERLAP + timedelta(seconds=5)
 
 
 async def test_long_outage_is_bounded_and_reported(caplog):
     await catchup_store.save_mark("primary", utc_naive_now() - timedelta(days=30))
-    floor = await catchup.starting_floor(SLOT)
+    floor = await catchup.starting_floor(SLOT, utc_naive_now())
     assert utc_naive_now() - floor < catchup.MAX_AGE + timedelta(seconds=5)
     assert "needs a backfill" in caplog.text
 
@@ -285,3 +290,116 @@ async def test_sweep_starts_from_the_last_complete_pass(monkeypatch):
     with pytest.raises(asyncio.CancelledError):
         await job.run()
     assert floors[1] == began - catchup.OVERLAP
+
+
+@pytest.mark.parametrize("sweep", [False, True])
+async def test_healthy_chat_without_news_proves_that_telegram_works(sweep):
+    """Здоровому чату читать нечего: его верхнее сообщение уже в базе. Второй чат вечно отвечает 5xx."""
+    old = utc_naive_now() - timedelta(hours=1)
+    ago = {"minutes": 9} if sweep else {"days": 2}                   # в обычный проход он просто не попадает
+    client = Client({1: [_message(1, **ago)], 2: [_message(2, minutes=9)]},
+                    {2: [ServerError(None, "INTERNAL", 500)] * 50})
+    await _event("tg:1:1")
+    stored = []
+    job = catchup.Catchup(client, SLOT, _saver(stored))
+    await job._pass(old, sweep=sweep)
+    assert client.reads.count(2) == catchup.DIALOG_ATTEMPTS and stored == []
+    assert await catchup_store.load_mark("primary") > old
+    assert (await catchup_store.load_lagging("primary"))["2"]["since"] == old.isoformat()
+
+
+async def test_no_chat_can_be_read_so_nobody_lags():
+    error = ServerError(None, "INTERNAL", 500)
+    client = Client({1: [_message(1, days=2)], 2: [_message(2, minutes=9)]}, {1: [error] * 50, 2: [error] * 6})
+    stored = []
+    await catchup.Catchup(client, SLOT, _saver(stored))._pass(utc_naive_now() - timedelta(hours=1))
+    assert stored == [2] and await catchup_store.load_lagging("primary") == {}
+
+
+@pytest.mark.parametrize("error", [ChatAdminRequiredError, ChannelPublicGroupNaError, ChannelBannedError])
+async def test_permanent_refusal_drops_the_chat_at_once(error):
+    old = utc_naive_now() - timedelta(hours=1)
+    client = Client({1: [_message(1, minutes=9)], 2: [_message(2, minutes=9)]}, {2: [error(None)] * 9})
+    stored = []
+    job = catchup.Catchup(client, SLOT, _saver(stored))
+    await job._pass(old)
+    assert stored == [1] and client.reads.count(2) == 1
+    assert await catchup_store.load_lagging("primary") == {} and await catchup_store.load_mark("primary") > old
+
+
+async def test_ban_on_writing_does_not_close_the_chat_for_reading():
+    client = Client({1: [_message(1, minutes=9)]}, {1: [UserBannedInChannelError(None)]})
+    stored = []
+    await catchup.Catchup(client, SLOT, _saver(stored))._pass(utc_naive_now() - timedelta(hours=1))
+    assert stored == [1]
+
+
+async def test_start_ignores_live_messages_and_old_history():
+    """Запрос ограничен окном. Живое сообщение, пришедшее после подключения, не сдвигает начало."""
+    connected = utc_naive_now() - timedelta(minutes=5)
+    await _event("tg:5:1", days=30)
+    assert await catchup_store.last_saved_at("userbot", connected - catchup.MAX_AGE, connected) is None
+    await _event("tg:5:2", hours=2)
+    await _event("tg:5:3", minutes=1)
+    floor = await catchup.starting_floor(SLOT, connected)
+    assert abs(floor - (utc_naive_now() - timedelta(hours=2) - catchup.OVERLAP)) < timedelta(seconds=5)
+
+
+async def test_failing_start_query_is_repeated(monkeypatch, pauses):
+    real, faults = catchup.last_saved_at, [TimeoutError(), TimeoutError()]
+
+    async def slow(*args):
+        if faults:
+            raise faults.pop()
+        return await real(*args)
+
+    monkeypatch.setattr(catchup, "last_saved_at", slow)
+    job = catchup.Catchup(Client({}), SLOT, AsyncMock())
+    began = job._read_from
+    assert await job.prepare() == began - catchup.OVERLAP and pauses == [5, 10]
+    assert await catchup_store.load_mark("primary") == began
+
+
+async def test_mark_does_not_run_ahead_of_the_last_reading(monkeypatch):
+    """Пропущенное внутри соединения ищет следующий проход, в том числе после перезапуска."""
+    began, marks = utc_naive_now(), []
+    clock = [began]
+    monkeypatch.setattr(catchup, "utc_naive_now", lambda: clock[0])
+    monkeypatch.setattr(catchup, "read_missed", AsyncMock(return_value=0))
+
+    async def sleep(seconds):
+        marks.append(await catchup_store.load_mark("primary"))
+        clock[0] += timedelta(seconds=seconds)
+        if len(marks) == 20:
+            raise asyncio.CancelledError
+    monkeypatch.setattr(catchup.asyncio, "sleep", sleep)
+    with pytest.raises(asyncio.CancelledError):
+        await catchup.Catchup(Client({}), SLOT, AsyncMock()).run()
+    assert set(marks) == {began}
+
+
+async def test_mark_held_back_after_the_pass_is_saved_later(monkeypatch):
+    old, held, slept = utc_naive_now() - timedelta(hours=1), [True], []
+    await catchup_store.save_mark("primary", old)
+
+    async def sleep(_seconds):
+        slept.append(await catchup_store.load_mark("primary"))
+        held[0] = False
+        if len(slept) == 2:
+            raise asyncio.CancelledError
+    monkeypatch.setattr(catchup.asyncio, "sleep", sleep)
+    job = catchup.Catchup(Client({}), SLOT, AsyncMock(), hold=lambda: held[0])
+    with pytest.raises(asyncio.CancelledError):
+        await job.run()
+    assert slept == [old, job._read_from]
+
+
+async def test_history_older_than_the_floor_is_not_stored():
+    class Generous(Client):
+        async def iter_messages(self, chat, *, offset_date=None, **kw):   # граница не соблюдена
+            async for message in super().iter_messages(chat, **kw):
+                yield message
+
+    stored = []
+    await _read(Generous({5: [_message(1, days=90), _message(2, minutes=5)]}), stored)
+    assert stored == [2]

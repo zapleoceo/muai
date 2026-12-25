@@ -388,3 +388,62 @@ async def test_answer_is_atomic_when_failing_after_questions_write(monkeypatch):
     assert again["replayed"] and again["revision"] == done["revision"]
     assert await _state(made["task_id"]) == {"answers": 1, "keys": 1, "events": 1,
                                              "messages": 1, "open": 0}
+
+
+async def test_message_failure_leaves_nothing_and_retry_makes_one_task(monkeypatch):
+    from vera_shared.db.models_room import RoomMessageRow
+    from vera_shared.office import intake_create
+
+    async def boom(*_a, **_k):
+        raise RuntimeError("message failed")
+
+    with monkeypatch.context() as broken:
+        broken.setattr(intake_create, "add_message", boom)
+        with pytest.raises(RuntimeError, match="message failed"):
+            await _create()
+    models = (RoomTaskOriginRow, RoomTaskRow, RoomMessageRow)
+    assert [await _count(m) for m in models] == [0, 0, 0]
+    made, again = await _create(), await _create()
+    assert made["created"] and again["task_id"] == made["task_id"]
+    assert [await _count(m) for m in models] == [1, 1, 1]
+
+
+async def _drop_card(task_id: str) -> None:
+    """Состояние, которое оставлял прежний приём: источник есть, карточки нет."""
+    from sqlalchemy import delete
+    from vera_shared.db.engine import get_session
+    from vera_shared.db.models_room import RoomMessageRow
+    async with get_session() as s:
+        await s.execute(delete(RoomMessageRow).where(RoomMessageRow.task_id == task_id))
+        await s.execute(delete(RoomTaskRow).where(RoomTaskRow.task_id == task_id))
+
+
+async def test_lost_race_never_reports_pending_media_without_images(monkeypatch):
+    made = await _create()
+    await _drop_card(made["task_id"])
+    real, calls = repository.origin_by_client, []
+
+    async def blind_once(s, principal, client_task_id):
+        calls.append(1)
+        return None if len(calls) == 1 else await real(s, principal, client_task_id)
+
+    monkeypatch.setattr(repository, "origin_by_client", blind_once)
+    again = await _create()
+    assert (again["task_id"], again["status"], again["created"]) == (made["task_id"], "open", False)
+    assert await _count(RoomTaskRow) == 1
+
+
+async def test_existing_card_without_origin_is_linked_not_duplicated():
+    async def submit():
+        return await intake.create_task(BOT, "known", "Вода", "Заказать воду", ORIGIN, RECIPIENT,
+                                        task_id="known")
+
+    await tasks.open_task(room=ROOM, task_id="known", agent="claude", title="Старая", paths=None)
+    await tasks.claim(room=ROOM, task_id="known", agent="claude", lease_seconds=300)
+    first, again = await submit(), await submit()
+    assert first["task_id"] == again["task_id"] == "known"
+    assert first["status"] == again["status"] == "in_progress"
+    from vera_shared.db.engine import get_session
+    async with get_session() as s:
+        card = await s.get(RoomTaskRow, (ROOM, "known"))
+    assert card.title == "Старая" and await _count(RoomTaskRow) == 1

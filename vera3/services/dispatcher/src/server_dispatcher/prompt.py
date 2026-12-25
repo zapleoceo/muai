@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from vera_shared.inbox.contracts import REACTIONS, InboxItem
-from vera_shared.llm.prompt_json import prompt_json
+from vera_shared.llm.redact_boundary import masked_json
 from vera_shared.llm.templates_core import TEMPLATES
 
 from server_dispatcher.owner_rules import OwnerRules
@@ -73,7 +73,7 @@ def build_prompt(rules: OwnerRules, item: InboxItem, context: dict[str, Any] | N
         stable += "\n\n" + GUIDE
     author = (context or {}).get("author")
     author = author if isinstance(author, dict) else {}
-    variable = prompt_json({
+    variable = masked_json({
         "source": item.source,
         "account": item.account,
         "kind": item.kind,

@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 from vera_shared.llm import outage
 from vera_shared.llm.broker_client import BrokerCallFailed
+from vera_shared.llm.broker_errors import LOCAL_POOL
 from vera_shared.llm.circuit import (
     classify_broker_error,
     llm_cooldown_remaining_s,
@@ -35,6 +36,45 @@ def test_is_outage_error():
     assert not outage.is_outage_error("broker 429: slow down")
     assert not outage.is_outage_error("job 5 failed: model said no")
     assert not outage.is_outage_error("")
+
+
+def test_outage_is_decided_by_status_and_code_before_the_text():
+    from vera_shared.llm.broker_errors import NETWORK, UNREACHABLE
+
+    assert outage.is_outage_error("upstream said hello", status=502)
+    assert not outage.is_outage_error("broker 500 lookalike", status=429)
+    assert outage.is_outage_error("", code=NETWORK)
+    assert outage.is_outage_error("", code=UNREACHABLE)
+    assert outage.is_outage_error("broker network: reset")  # без статуса и кода — по тексту, как раньше
+
+
+@pytest.mark.asyncio
+async def test_client_passes_the_broker_status_to_the_breaker():
+    """Отказ 503 с непривычным текстом всё равно считается сбоем Брокера."""
+    broker = AsyncMock(side_effect=BrokerCallFailed("gateway page", 503))
+    with (patch("vera_shared.llm.client.broker_enabled", return_value=True),
+          patch("vera_shared.llm.client.chat_async_via_broker", broker),
+          patch("vera_shared.llm.circuit.get_control", AsyncMock(return_value="")),
+          patch("vera_shared.llm.circuit.set_control", AsyncMock())):
+        for _ in range(outage.OUTAGE_THRESHOLD):
+            with pytest.raises(LLMCallFailed):
+                await chat_async([{"role": "user", "content": "x"}])
+    assert outage.outage_remaining_s() > 0
+
+
+@pytest.mark.asyncio
+async def test_full_local_pool_does_not_open_the_breaker():
+    """Кончились свои соединения — Брокер исправен, закрывать все вызовы не за что."""
+    broker = AsyncMock(side_effect=BrokerCallFailed("broker network: PoolTimeout", code=LOCAL_POOL))
+    with (patch("vera_shared.llm.client.broker_enabled", return_value=True),
+          patch("vera_shared.llm.client.chat_async_via_broker", broker),
+          patch("vera_shared.llm.circuit.get_control", AsyncMock(return_value="")),
+          patch("vera_shared.llm.circuit.set_control", AsyncMock())):
+        for _ in range(outage.OUTAGE_THRESHOLD + 1):
+            with pytest.raises(LLMCallFailed):
+                await chat_async([{"role": "user", "content": "x"}])
+    assert broker.await_count == outage.OUTAGE_THRESHOLD + 1
+    assert outage.outage_remaining_s() == 0
 
 
 def test_pause_grows_and_caps():

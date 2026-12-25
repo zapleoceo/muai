@@ -52,6 +52,13 @@ async def _op(db, ident, amount, account=1, at="09:00:00", *, name="Shop", kind=
               {"a": account, "c": currency, "i": ident})
 
 
+async def _half(db, ident, amount, account=1, at="09:00:00", *, said=None, **more):
+    """Половина перевода себе: имени нет, так её называет банк."""
+    await _op(db, ident, amount, account, at, name="", **more)
+    words = said or ("Переказ на картку" if amount.startswith("-") else "З білої картки")
+    await sql(db, "UPDATE fin_transactions SET description = :d WHERE id = :i", {"d": words, "i": ident})
+
+
 async def _written(*ids):
     return [found and found["explained_by"] for found in [await explain_repo.explanation_of(i) for i in ids]]
 
@@ -63,15 +70,15 @@ async def _pass(clock, ask=None):  # noqa: F811
 
 async def test_the_only_pair_is_written_for_both_halves(code_db, clock):  # noqa: F811
     ask, calls = _model(DONE)
-    await _op(code_db, 1, "-100")
-    await _op(code_db, 2, "100", 2, "09:01:00")
+    await _half(code_db, 1, "-100")
+    await _half(code_db, 2, "100", 2, "09:01:00")
     await _pass(clock, ask)
     assert await _written(1, 2) == ["code", "code"]
     assert (await explain_repo.explanation_of(1))["linked_tx_id"] == 2
     assert await suggestions.open_list() == [] and not calls
     assert [(r["tx_id"], r["action"]) for r in await auto_journal.entries(CTX.refs)] == [(2, "applied"), (1, "applied")]
     shown = (await feed.named(CTX.refs, {1}))[1]
-    assert (shown["explained_by"], shown["auto_rule"]) == ("code", {"id": None, "narrowed": True})
+    assert (shown["explained_by"], shown["auto_rule"]) == ("code", {"id": None, "narrowed": True, "pair": "transfer:1:2"})
 
 
 @pytest.mark.parametrize(("halves", "why"), [
@@ -85,14 +92,34 @@ async def test_the_only_pair_is_written_for_both_halves(code_db, clock):  # noqa
 async def test_a_doubtful_pair_is_never_written(code_db, clock, halves, why):  # noqa: F811
     await sql(code_db, "INSERT INTO fin_accounts (id, name, currency, provider_ref) VALUES (9, 'Чужая', 'USD', 'mono:other')")
     for ident, (amount, account, at, currency) in enumerate(halves, 1):
-        await _op(code_db, ident, amount, account, at, currency=currency)
+        await _half(code_db, ident, amount, account, at, currency=currency)
     await _pass(clock)
     assert await _written(*range(1, len(halves) + 1)) == [None] * len(halves), why
 
 
+@pytest.mark.parametrize(("out", "into"), [
+    ({"name": "Аптека", "said": "Аптека"}, {"name": "Другой Человек", "said": "Від: Другой Человек"}),
+    ({"name": "Аптека", "said": "Аптека"}, {}),
+    ({}, {"name": "Другой Человек", "said": "Від: Другой Человек"}),
+    ({"kind": "card"}, {}),
+    ({"said": "Переказ на картку Другой Человек"}, {}),
+    ({}, {"said": "З картки Другого"}),
+    ({"said": "-"}, {"said": "-"}),
+])
+async def test_a_shop_or_another_person_leaves_the_question(code_db, clock, out, into):  # noqa: F811
+    for ident, amount, account, at, half in ((1, "-130", 1, "09:00:00", out), (2, "130", 2, "09:04:00", into)):
+        half = dict(half)
+        name = half.pop("name", "")
+        await _half(code_db, ident, amount, account, at, **half)
+        await sql(code_db, "UPDATE fin_transactions SET counterparty_raw = :n WHERE id = :i", {"n": name, "i": ident})
+    await _pass(clock)
+    assert await _written(1, 2) == [None, None]
+    assert [r["key"] for r in await suggestions.open_list()] == ["transfer:1:2"]
+
+
 async def test_nothing_before_the_migration_is_touched(code_db, clock):  # noqa: F811
-    await _op(code_db, 1, "-100", at="23:59:00", day="2026-12-17")
-    await _op(code_db, 2, "100", 2, "00:00:30", day="2026-12-18")  # вторая половина уже после наката
+    await _half(code_db, 1, "-100", at="23:59:00", day="2026-12-17")
+    await _half(code_db, 2, "100", 2, "00:00:30", day="2026-12-18")  # вторая половина уже после наката
     await _op(code_db, 3, "-9", 7, kind="card", day="2026-12-17")
     await _pass(clock)
     assert await _written(1, 2, 3) == [None] * 3
@@ -101,20 +128,27 @@ async def test_nothing_before_the_migration_is_touched(code_db, clock):  # noqa:
 
 async def test_switched_off_explanations_leave_the_offer(code_db, clock, monkeypatch):  # noqa: F811
     monkeypatch.setenv("FINANCE_EXPLAIN", "off")
-    await _op(code_db, 1, "-100")
-    await _op(code_db, 2, "100", 2)
+    await _half(code_db, 1, "-100")
+    await _half(code_db, 2, "100", 2)
     await _pass(clock)
     assert await _written(1, 2) == [None, None]
     assert [r["key"] for r in await suggestions.open_list()] == ["transfer:1:2"]
 
 
 async def test_undoing_one_half_undoes_both_for_good(code_db, clock):  # noqa: F811
-    await _op(code_db, 1, "-100")
-    await _op(code_db, 2, "100", 2)
+    await _half(code_db, 1, "-100")
+    await _half(code_db, 2, "100", 2)
     await _pass(clock)
     clock.now += timedelta(hours=1)
     assert (await auto_journal.undo(2))["rule"] == "transfer:1:2"
     assert await _written(1, 2) == [None, None]
+    for _ in range(2):
+        await _pass(clock)
+    assert await _written(1, 2) == [None, None]
+    offer, = await suggestions.open_list()  # прежнее предложение вернулось
+    assert offer["key"] == "transfer:1:2"
+    clock.now += timedelta(hours=1)
+    assert await suggestions.reject(offer["id"])
     for _ in range(2):
         await _pass(clock)
     assert await _written(1, 2) == [None, None]
@@ -150,8 +184,8 @@ async def test_refused_bank_offer_is_stronger_than_code(code_db, clock, monkeypa
 
 async def test_refusing_an_offer_withdraws_what_code_wrote_meanwhile(code_db, clock, monkeypatch):  # noqa: F811
     monkeypatch.setenv("FINANCE_EXPLAIN", "off")
-    await _op(code_db, 1, "-100")
-    await _op(code_db, 2, "100", 2)
+    await _half(code_db, 1, "-100")
+    await _half(code_db, 2, "100", 2)
     await _pass(clock)
     offer, = await suggestions.open_list()
     assert await explain_repo.write_code([1, 2], "Перевод", "transfer:1:2", CTX.refs, "transfer:1:2")
@@ -164,10 +198,13 @@ async def test_only_named_bybit_card_purchases_are_written(code_db, clock):  # n
     await _op(code_db, 1, "-9", 7, kind="card", name="Shop One")
     await _op(code_db, 2, "9.5", 7, kind="card", name="Shop Two")  # возврат
     await _op(code_db, 3, "-8", 1, kind="card", name="Shop Three")  # не Bybit
+    await _op(code_db, 4, "-7", 7, name="Shop Four")  # не покупка по карте
+    await _op(code_db, 5, "-6", 7, kind="card", name="*1234")  # магазин не назван
+    await _op(code_db, 6, "-5", name="Shop, проценты по кредиту")  # не слова банка целиком
     await _pass(clock, ask)
-    assert await _written(1, 2, 3) == ["code", None, None]
+    assert await _written(1, 2, 3, 4, 5, 6) == ["code", *[None] * 5]
     assert (await explain_repo.explanation_of(1))["explanation"] == "Покупка: Shop One"
-    assert len(calls) == 2
+    assert len(calls) == 5
 
 
 async def test_engine_writes_without_the_model(code_db, clock):  # noqa: F811

@@ -4,9 +4,10 @@ from __future__ import annotations
 import base64
 import os
 
+import httpx
 import pytest
 from sqlalchemy import select
-from sqlalchemy.exc import DBAPIError, OperationalError
+from sqlalchemy.exc import DBAPIError
 from vera_shared.db.models import EventRow
 from vera_shared.ingest.writer import storable
 
@@ -24,6 +25,13 @@ from test_gmail_incremental import (  # noqa: E402, F401
     ready,
     reload,
 )
+
+
+def _refusal(code: str) -> DBAPIError:
+    orig = Exception()
+    orig.sqlstate = code
+    return DBAPIError("INSERT", {}, orig)
+
 
 TEXT = "Оплатите счёт до пятницы, спасибо"
 
@@ -122,7 +130,7 @@ async def test_google_refusal_is_not_quarantined_quickly(api, sqlite_db, monkeyp
         api.queue = [{"history": [added("a")], "historyId": "105"}, 500]
         await poller.poll_account(row, box)
     assert await _rows(sqlite_db) == {} and (await reload(sqlite_db, row)).history_id == "100"
-    box.letters["a"].first_at -= quarantine.HTTP_PATIENCE_S
+    box.letters["a"].first_at -= quarantine.PATIENCE_S
     api.queue = [{"history": [added("a")], "historyId": "105"}, 500]
     await poller.poll_account(row, box)
     assert len(await _rows(sqlite_db)) == 1 and (await reload(sqlite_db, row)).history_id == "105"
@@ -131,7 +139,7 @@ async def test_google_refusal_is_not_quarantined_quickly(api, sqlite_db, monkeyp
 @pytest.mark.asyncio
 async def test_database_fault_spends_no_attempt(api, sqlite_db, monkeypatch):  # noqa: F811
     monkeypatch.setattr(quarantine, "FIRST_PAUSE_S", 0.0)
-    real, faults = poller.insert_events, [OperationalError("INSERT", {}, Exception())] * 9 + [ConnectionResetError()]
+    real, faults = poller.insert_events, [_refusal("57P01")] * 9 + [ConnectionResetError()]
 
     async def insert(specs):
         if specs[0]["source_event_id"].endswith("a") and faults:
@@ -155,14 +163,28 @@ async def test_database_fault_spends_no_attempt(api, sqlite_db, monkeypatch):  #
     assert (await reload(sqlite_db, row)).history_id == "105"
 
 
-def test_refused_data_is_the_letters_fault():
-    def error(code):
-        orig = Exception()
-        orig.sqlstate = code
-        return DBAPIError("INSERT", {}, orig)
+@pytest.mark.asyncio
+async def test_letter_that_always_times_out_ends_in_quarantine(api, sqlite_db, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(quarantine, "FIRST_PAUSE_S", 0.0)
+    real = poller.insert_events
 
-    assert [quarantine.is_database_fault(error(c)) for c in ("22021", "23505", "54000")] == [False] * 3
-    assert [quarantine.is_database_fault(error(c)) for c in ("57P01", "08006", "40P01", None)] == [True] * 4
+    async def insert(specs):
+        if "quarantine" not in specs[0]["metadata_"]:
+            raise _refusal("57014")
+        return await real(specs)
+
+    monkeypatch.setattr(poller, "insert_events", insert)
+    row, box = await account(sqlite_db), ready()
+    for _ in range(quarantine.MAX_ATTEMPTS + 2):           # пик нагрузки: рано сдаваться
+        api.queue = [{"history": [added("a")], "historyId": "105"}, msg("a")]
+        await poller.poll_account(row, box)
+    assert await _rows(sqlite_db) == {}
+    box.letters["a"].first_at -= quarantine.PATIENCE_S
+    api.queue = [{"history": [added("a")], "historyId": "105"}, msg("a")]
+    await poller.poll_account(row, box)
+    [stub] = (await _rows(sqlite_db)).values()
+    assert stub.metadata_["quarantine"]["message_id"] == "a"
+    assert (await reload(sqlite_db, row)).history_id == "105"
 
 
 @pytest.mark.asyncio
@@ -199,3 +221,53 @@ async def test_letter_gone_from_the_mailbox_releases_the_cursor(api, sqlite_db, 
     api.queue = [{"historyId": "105"}, {"messages": []}]
     await poller.poll_account(row, box)
     assert not box.letters and (await reload(sqlite_db, row)).history_id == "105"
+
+
+@pytest.fixture
+def broken_download(monkeypatch):
+    """Письма из набора не скачиваются никогда: заданная ошибка на каждом."""
+    real, bad = poller.fetch_full_messages, {}
+
+    async def fetch(token, ids):
+        if ids[0] in bad:
+            raise bad[ids[0]]
+        return await real(token, ids)
+
+    monkeypatch.setattr(poller, "fetch_full_messages", fetch)
+    return bad
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("error", [httpx.ReadTimeout("slow"), httpx.DecodingError("gzip"),
+                                   httpx.RemoteProtocolError("cut")], ids=lambda e: type(e).__name__)
+async def test_letter_that_never_downloads_does_not_hold_the_mailbox(
+        api, sqlite_db, monkeypatch, broken_download, error):  # noqa: F811
+    monkeypatch.setattr(quarantine, "FIRST_PAUSE_S", 0.0)
+    broken_download["bad"] = error
+    row, box = await account(sqlite_db), ready()
+    page = {"history": [added("bad", "good")], "historyId": "105"}
+    api.queue = [page, msg("good")]
+    assert await poller.poll_account(row, box) == 1            # соседнее письмо сохранено
+    for _ in range(quarantine.MAX_ATTEMPTS + 1):
+        api.queue = [page]
+        await poller.poll_account(row, box)
+    assert len(await _rows(sqlite_db)) == 1 and (await reload(sqlite_db, row)).history_id == "100"
+    box.letters["bad"].first_at -= quarantine.PATIENCE_S
+    api.queue = [page]
+    await poller.poll_account(row, box)
+    assert len(await _rows(sqlite_db)) == 2 and (await reload(sqlite_db, row)).history_id == "105"
+
+
+@pytest.mark.asyncio
+async def test_broken_network_backs_off_the_mailbox(api, sqlite_db, broken_download):  # noqa: F811
+    row, box = await account(sqlite_db), ready()
+    broken_download.update({mid: httpx.ReadTimeout("slow") for mid in "abcdef"})
+    api.queue = [{"history": [added(*"abcdef")], "historyId": "105"}]
+    await poller.poll_account(row, box)
+    assert sorted(box.letters) == ["a", "b"] and box.failures == 1      # два обрыва подряд, дальше не пробуем
+    box.retry_at = 0
+    broken_download.update({mid: httpx.ConnectError("down") for mid in "cdef"})
+    api.queue = [{"history": [added(*"abcdef")], "historyId": "105"}]
+    await poller.poll_account(row, box)
+    assert sorted(box.letters) == ["a", "b"] and box.failures == 2      # нет связи: письма ни при чём
+    assert (await reload(sqlite_db, row)).history_id == "100"

@@ -10,7 +10,8 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
-from vera_shared.finance import explain_rules
+from vera_shared.db.engine import get_session
+from vera_shared.finance import auto_journal, explain_rules
 from vera_shared.timeutil import utc_naive_now
 
 from dashboard.console.financier import deps_ledger, pair_questions, suggestions
@@ -78,10 +79,12 @@ async def pair_of(tx: dict[str, Any], refs: set[str]) -> Pair | None:
 
 
 async def refused(pairs: list[tuple[str, str]]) -> set[tuple[str, str]]:
-    """Какие из пар, названных ключами операций (`external_hash`), владелец отклонил."""
+    """Какие из пар, названных ключами операций (`external_hash`), владелец отклонил или отменил."""
     ids = await deps_ledger.ids_by_hash({key for pair in pairs for key in pair})
     keys = {pair_key(ids[one], ids[other]): (one, other) for one, other in pairs if one in ids and other in ids}
-    return {keys[key] for key in await suggestions.rejections(list(keys))}
+    async with get_session() as s:
+        undone = await auto_journal.undone_at(s, list(keys))
+    return {keys[key] for key in {*undone, *await suggestions.rejections(list(keys))}}
 
 
 async def waiting(operations: list[Row], refs: set[str]) -> list[int]:
