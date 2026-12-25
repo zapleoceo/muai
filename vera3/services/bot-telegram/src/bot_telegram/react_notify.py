@@ -50,7 +50,7 @@ def urgent_html(item: Incoming, answer: str | None) -> str:
                 note="Собеседнику ничего не отправлено.")
 
 
-async def notice(item: Incoming, rule: Rule, *, answer: str | None = None) -> tuple[str, list[Letter]]:
+async def notify(item: Incoming, rule: Rule, *, answer: str | None = None) -> tuple[str, list[Letter]]:
     """Outcome and letters: one per message within the hourly limit; over it, one note per hour."""
     now = utc_naive_now()
     since = now - timedelta(hours=1)

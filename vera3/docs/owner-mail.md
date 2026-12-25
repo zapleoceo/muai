@@ -50,12 +50,13 @@
 
 ## Закрытия и сбои
 
-`vera_shared/room/office_closures.py`, тексты в `bot_telegram/office_closures.py`, цикл `closures_loop`.
+`vera_shared/room/office_closures.py`, тексты в `bot_telegram/office_closures.py` (`done_html`, `failed_html`, `digest_html`), цикл `closures_loop`.
 
+- `digest_ready` проверяет, что миграция 144 накатана.
 - `sort_closures` разбирает новые закрытия. Поручение владельца (`owner_words`: решают записи сервера, не поля
   карточки) уходит отдельным сообщением, остальное получает состояние `digest`.
 - `post_digest` после 08:00 собирает закрытое до 08:00: строка на карточку, ссылка в Пульт, до 25 строк в сообщении.
-  Текст строки: `owner_result`, без него название без внутренних меток (`plain_title`).
+  Текст строки: `owner_result`, без него название без внутренних меток (`plain_title` поверх `shown_title`).
 - `post_failures` читает события `blocked` и `cancelled` карточек владельца. Если по карточке открыт вопрос, придёт
   только вопрос. Голосовые просьбы сообщают о сбое своим путём.
 

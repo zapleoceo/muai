@@ -62,7 +62,7 @@ async def _react(owner_id: int, event: EventRow, rules: list[Rule],
     # Whoever inserts this row acts, once: neither a second worker, a crash, nor the same
     # message stored as another event can repeat it. The letter to the owner is saved with it.
     if rule.action == "notify":
-        outcome, letters = await react_notify.notice(item, rule)
+        outcome, letters = await react_notify.notify(item, rule)
         return outcome if await react_feed.claim(event, rule.id, rule.action, outcome, letters) else None
     if not await react_feed.claim(event, rule.id, rule.action, react_feed.CLAIMED):
         return None
@@ -89,7 +89,7 @@ async def _finish_context(owner_id: int) -> list[str]:
         history = await react_context.chat_lines(item.chat_id, event.id, urgent.CONTEXT_LINES,
                                                  after=urgent.BURST)
         reply = urgent.dialog_reply(history, event.id)
-        outcome, letters = (await react_notify.notice(item, rule, answer=reply.summary) if reply.summary
+        outcome, letters = (await react_notify.notify(item, rule, answer=reply.summary) if reply.summary
                             else (react_feed.DROPPED, []))
         if await react_feed.take_context(reply.event_ids, rule_id, outcome, letters) and reply.summary:
             sent.append(outcome)
