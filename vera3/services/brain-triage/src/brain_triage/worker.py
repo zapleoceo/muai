@@ -36,11 +36,7 @@ from vera_shared.text_chunks import llm_excerpt
 from vera_shared.text_quality import is_contentless
 from vera_shared.timeutil import utc_naive_now
 
-from brain_triage.background_loops import (
-    _safe_rel_extract,
-    start_background_loops,
-    track,
-)
+from brain_triage.background_loops import start_background_loops
 from brain_triage.chunks import embed_event_chunks
 from brain_triage.claim import (
     _claim_batch,
@@ -70,6 +66,7 @@ from brain_triage.embeddings import write_embeddings
 from brain_triage.heartbeat import beat
 from brain_triage.postprocess import NATURE_BY_SOURCE, SKIP_EMBED_SOURCES
 from brain_triage.project_override import apply_project_override
+from brain_triage.relations_loop import enqueue as enqueue_relations
 from brain_triage.retry_policy import after_failure, after_outage
 from brain_triage.server_fault import settle
 from brain_triage.triage_calls import _embed_batch
@@ -167,7 +164,7 @@ async def process_pending() -> int:
     done_ids: list[int] = []
     fenced_out = 0
     emb_writes: list[tuple[int, list[float]]] = []  # → event_embeddings upsert
-    rel_candidates: list[tuple[int, str]] = []       # → rel-extract после коммита триажа
+    rel_queued = 0
     rel_skipped: Counter[str] = Counter()
     async with get_session() as s:
         for event_id, status, metadata, error in results:
@@ -196,9 +193,8 @@ async def process_pending() -> int:
                         triage_retry_count=0,
                     )
                 )
-                # Собираем кандидатов на rel-extract — запускаем ПОСЛЕ коммита
-                # триажа (иначе фоновая задача читает событие до записи nature/
-                # project). Только для high-signal событий (шкала 0-100, порог
+                # Кандидат на rel-extract — той же транзакцией, что и итог: разберёт
+                # relations_loop. Только для high-signal событий (шкала 0-100, порог
                 # в config.py) и только если наш результат реально записался
                 # (не отфенсен).
                 if ((res.rowcount or 0) > 0 and metadata
@@ -209,7 +205,8 @@ async def process_pending() -> int:
                     if skip:
                         rel_skipped[skip] += 1
                     else:
-                        rel_candidates.append((event_id, row.content_text))
+                        await enqueue_relations(s, event_id)
+                        rel_queued += 1
             else:  # error
                 # nature детерминируема по source даже без LLM
                 err_nature = NATURE_BY_SOURCE.get(
@@ -248,13 +245,9 @@ async def process_pending() -> int:
         body_by_id = {r.id: r.content_text or "" for r in rows}
         await embed_event_chunks([(eid, body_by_id[eid]) for eid, _ in emb_writes])
 
-    # Rel-extract — после коммита триажа, со ссылкой в _bg_tasks (иначе задачу
-    # может собрать GC и связи молча потеряются).
-    if rel_candidates or rel_skipped:
-        log.info("[%s] rel-extract: в работу %d, отсеяно гейтом %s",
-                 WORKER_ID, len(rel_candidates), dict(rel_skipped))
-    for eid, body in rel_candidates:
-        track(asyncio.create_task(_safe_rel_extract(eid, body)))
+    if rel_queued or rel_skipped:
+        log.info("[%s] rel-extract: в очередь %d, отсеяно гейтом %s",
+                 WORKER_ID, rel_queued, dict(rel_skipped))
 
     # Детерминированный оверрайд project по папкам/аккаунтам — своя
     # транзакция, см. project_override.py.

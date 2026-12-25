@@ -82,6 +82,7 @@ class Verdict:
     verdict: str
     quote: str = ""
     cost_usd: float = 0.0
+    failure: LLMCallFailed | None = None   # при `error`: модель не ответила; None — ответ негодный
 
 
 Cache = dict[str, Verdict]
@@ -158,7 +159,7 @@ async def verify_edge(query: EdgeQuery, text: str, *, cache: Cache | None = None
             poll_deadline_s=poll_deadline_s)
     except LLMCallFailed as e:
         log.warning("rel_verify event=%s: LLM не ответила: %s", query.event_id, e)
-        return Verdict(ERROR)
+        return Verdict(ERROR, failure=e)
     verdict = _parse(raw, text)
     cost = float((meta or {}).get("cost_usd") or 0.0)
     verdict = Verdict(verdict.verdict, verdict.quote, cost)

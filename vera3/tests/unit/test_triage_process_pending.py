@@ -3,21 +3,20 @@
 Ядро триажа до сих пор не исполнялось ни одним тестом — только соседние
 чистые функции. Здесь LLM-часть и Postgres-специфичные запросы (claim,
 project-override) подменены, а записи статусов и эмбеддингов идут в
-настоящую сессию, поэтому проверяются реальные UPDATE'ы, fence и то, что
-rel-extract запускается ПОД ССЫЛКОЙ, а не голым create_task.
+настоящую сессию, поэтому проверяются реальные UPDATE'ы, fence и то, какие
+события попадают в очередь связей.
 """
 from __future__ import annotations
 
-import asyncio
 from datetime import datetime
 from unittest.mock import AsyncMock
 
 import pytest
-from brain_triage import background_loops as bl
-from brain_triage import worker
+from brain_triage import relations_loop, worker
 from brain_triage.config import REL_EXTRACT_MIN_IMPORTANCE
 from sqlalchemy import select
 from vera_shared.db.models import EventRow
+from vera_shared.db.models_console import ConsoleStudioItemRow
 from vera_shared.timeutil import utc_naive_now
 
 
@@ -42,6 +41,13 @@ async def _seed(get_session, **over) -> EventRow:
     return row
 
 
+async def _queued(get_session) -> list[str]:
+    """События, чьи связи ждут разбора."""
+    async with get_session() as s:
+        return list(await s.scalars(select(ConsoleStudioItemRow.id).where(
+            ConsoleStudioItemRow.kind == relations_loop.KIND)))
+
+
 def _wire(monkeypatch, row: EventRow, *, result, vectors=None):
     """Подменить всё, что ходит наружу: claim (Postgres-only SQL), брокер и
     project-override. Запись статуса/эмбеддинга остаётся настоящей."""
@@ -62,7 +68,6 @@ async def test_done_result_writes_status_and_clears_fence(sqlite_db, monkeypatch
     row = await _seed(sqlite_db)
     meta = {"importance": 80, "nature": "world_event", "project": "itstep"}
     _wire(monkeypatch, row, result=(row.id, "done", meta, None))
-    monkeypatch.setattr(worker, "_safe_rel_extract", AsyncMock())
 
     assert await worker.process_pending() == 1
 
@@ -73,31 +78,6 @@ async def test_done_result_writes_status_and_clears_fence(sqlite_db, monkeypatch
     assert got.project == "itstep"
     assert got.triage_started_at is None
     assert got.triage_error is None
-
-
-@pytest.mark.asyncio
-async def test_rel_extract_task_is_tracked_not_dangling(sqlite_db, monkeypatch):
-    """Ссылка на фоновую задачу — единственное, что не даёт GC её собрать."""
-    row = await _seed(sqlite_db)
-    _wire(monkeypatch, row,
-          result=(row.id, "done", {"importance": 80, "nature": "world_event"}, None))
-
-    started = asyncio.Event()
-
-    async def _slow(eid: int, body: str) -> None:
-        started.set()
-        await asyncio.sleep(0.05)
-
-    monkeypatch.setattr(worker, "_safe_rel_extract", _slow)
-    bl._bg_tasks.clear()
-
-    await worker.process_pending()
-
-    assert len(bl._bg_tasks) == 1, "rel-extract запущен без ссылки"
-    await asyncio.wait_for(started.wait(), timeout=1)
-    await asyncio.gather(*list(bl._bg_tasks), return_exceptions=True)
-    await asyncio.sleep(0)
-    assert not bl._bg_tasks, "ссылка не снята после завершения"
 
 
 @pytest.mark.parametrize(("importance", "spawns"), [
@@ -117,14 +97,10 @@ async def test_rel_extract_respects_importance_threshold(
     row = await _seed(sqlite_db)
     _wire(monkeypatch, row,
           result=(row.id, "done", {"importance": importance, "nature": "world_event"}, None))
-    monkeypatch.setattr(worker, "_safe_rel_extract", AsyncMock())
-    bl._bg_tasks.clear()
 
     await worker.process_pending()
 
-    assert bool(bl._bg_tasks) is spawns
-    for t in list(bl._bg_tasks):
-        t.cancel()
+    assert await _queued(sqlite_db) == ([str(row.id)] if spawns else [])
 
 
 @pytest.mark.asyncio
@@ -134,12 +110,10 @@ async def test_channel_post_never_reaches_rel_extract(sqlite_db, monkeypatch):
     row = await _seed(sqlite_db, metadata_={"chat_kind": "channel"})
     _wire(monkeypatch, row,
           result=(row.id, "done", {"importance": 95, "nature": "world_event"}, None))
-    monkeypatch.setattr(worker, "_safe_rel_extract", AsyncMock())
-    bl._bg_tasks.clear()
 
     await worker.process_pending()
 
-    assert not bl._bg_tasks
+    assert await _queued(sqlite_db) == []
 
 
 @pytest.mark.parametrize("over", [
@@ -159,13 +133,11 @@ async def test_rel_gate_skips_events_without_relations(sqlite_db, monkeypatch, c
     row = await _seed(sqlite_db, **over)
     _wire(monkeypatch, row,
           result=(row.id, "done", {"importance": 95, "nature": "world_event"}, None))
-    monkeypatch.setattr(worker, "_safe_rel_extract", AsyncMock())
-    bl._bg_tasks.clear()
 
     with caplog.at_level("INFO"):
         await worker.process_pending()
 
-    assert not bl._bg_tasks
+    assert await _queued(sqlite_db) == []
     assert "отсеяно гейтом" in caplog.text
 
 
@@ -178,7 +150,6 @@ async def test_error_result_gets_nature_from_source(sqlite_db, monkeypatch, sour
     """nature детерминируема по источнику даже когда LLM не ответила."""
     row = await _seed(sqlite_db, source=source, source_event_id=f"{source}:1")
     _wire(monkeypatch, row, result=(row.id, "error", None, "boom"))
-    monkeypatch.setattr(worker, "_safe_rel_extract", AsyncMock())
 
     assert await worker.process_pending() == 0
 
@@ -203,14 +174,14 @@ async def test_stale_result_is_fenced_out(sqlite_db, monkeypatch, status):
         fresh.triage_status = "processing"
 
     _wire(monkeypatch, row, result=(row.id, status, {"importance": 80}, None))
-    for name in ("_safe_rel_extract", "write_embeddings", "embed_event_chunks"):
+    for name in ("write_embeddings", "embed_event_chunks"):
         monkeypatch.setattr(worker, name, AsyncMock())
 
     assert await worker.process_pending() == 0
     worker.write_embeddings.assert_not_awaited()
     worker.embed_event_chunks.assert_not_awaited()
     worker.apply_project_override.assert_not_awaited()
-    worker._safe_rel_extract.assert_not_called()
+    assert await _queued(sqlite_db) == []
 
     async with sqlite_db() as s:
         got = (await s.execute(select(EventRow).where(EventRow.id == row.id))).scalar_one()
@@ -272,7 +243,6 @@ async def test_bad_importance_costs_one_event_not_the_batch(sqlite_db, monkeypat
     _wire(monkeypatch, rows[0], result=None, vectors=[[0.1], [0.1]])
     monkeypatch.setattr(worker, "_process_one_with_sem", single)
     monkeypatch.setattr(worker, "_claim_batch", AsyncMock(return_value=rows))
-    monkeypatch.setattr(worker, "_safe_rel_extract", AsyncMock())
     monkeypatch.setattr(triage_calls, "resolve_triage_capability", AsyncMock(return_value="chat:fast"))
 
     async def chat(**kw):
