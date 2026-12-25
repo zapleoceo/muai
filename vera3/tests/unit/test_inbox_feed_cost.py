@@ -7,7 +7,13 @@ import pytest
 import vera_shared.db.engine as engine_mod
 from dashboard.console.inbox import feed, repo
 from dashboard.console.inbox.policy import CHANNELS, SYSTEM
-from inbox_feed_kit import MAILBOX, page_view, previous_reads, tricky_day
+from inbox_feed_kit import (
+    MAILBOX,
+    page_view,
+    previous_reads,
+    tricky_day,
+    waiting_for_owner,
+)
 from sqlalchemy import event as sa_event
 from test_inbox_dispatch import add, event
 from test_inbox_undecided import card, message
@@ -103,6 +109,12 @@ async def test_day_groups_count_like_single_events(sqlite_db, monkeypatch):
         assert after == before, variant
     groups = await repo.day_groups(utc_naive_now() - timedelta(days=1), CHANNELS + SYSTEM)
     assert sum(group["n"] for group in groups) == sum(row.triage_status != "hidden" for row in day)
+    await add(sqlite_db, *waiting_for_owner(day))
+    for variant in ({}, {"decision": "undecided"}):
+        after = page_view(await _page(**variant))
+        with previous_reads(monkeypatch):
+            assert after == page_view(await _page(**variant)), variant
+    assert after["counts"]["undecided"] > 30
 
 
 async def test_same_kind_of_events_is_one_group(sqlite_db):

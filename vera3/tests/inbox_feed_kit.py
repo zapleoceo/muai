@@ -6,6 +6,7 @@ from datetime import timedelta
 
 from dashboard.console.inbox import repo
 from vera_shared.db.models import EventRow
+from vera_shared.db.models_inbox import InboxItemRow
 from vera_shared.projects.rules import OWNER_TG_ID
 from vera_shared.timeutil import utc_naive_now
 
@@ -39,7 +40,10 @@ def tricky_day(first: int) -> list[EventRow]:
     """По событию на каждое поле, от которого зависят видимость, IT STEP, Веранда и решение."""
     signal = {"summary": "Ответить"}
     cases = [
-        *({"text": text} for text in ("Отчёт IT STEP", "Задача SIN-42", "наitstep слитно", "basin-1 рядом", "it\nstep")),
+        *({"text": text} for text in ("Отчёт IT STEP", "Задача SIN-42", "наitstep слитно", "basin-1 рядом", "it\nstep",
+                                     "SiNtOs", "ſintos", "SİNOS", "ıt step", "яsinos", "sinosя", "(sinos)", "_sinos", "sin-٣", "sin-x",
+                                     # policy.work видит первые 4000 знаков: метка целиком, разрезана, граница слова на разрезе
+                                     "я" * 3992 + " IT STEP", "я" * 3994 + " IT STEP", "я" * 3994 + " sintosя")),
         *({"source": "gmail", "meta": {key: value}} for key in ("subject", "from", "to", "window_title", "project_dir")
           for value in ("Курс IT STEP", "обычное")),
         {"source": "gmail", "meta": {"to": ["a@example.org", "it-step@example.org"]}},
@@ -74,6 +78,13 @@ def tricky_day(first: int) -> list[EventRow]:
             triage_status=case.get("status", "done"), importance=case.get("importance", 50),
             triage_metadata=case.get("triage", {"topics": []})))
     return rows
+
+
+def waiting_for_owner(rows: list[EventRow]) -> list[InboxItemRow]:
+    """Каждое событие ждёт решения: отбор «Ждут решения» проверяет все."""
+    return [InboxItemRow(source_kind="event", source_ref=str(row.id), status="decided", steps=[],
+                         kv_receipt={"decision": "memory", "reason": "Проверка", "dispatcher_reaction": "needs_owner"})
+            for row in rows]
 
 
 def page_view(page: dict) -> dict:

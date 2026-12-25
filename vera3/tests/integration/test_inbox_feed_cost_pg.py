@@ -14,8 +14,14 @@ from typing import Any
 import pytest
 import pytest_asyncio
 from dashboard.console.inbox import feed, repo, store
-from dashboard.console.inbox.policy import CHANNELS, SYSTEM
-from inbox_feed_kit import MAILBOX, page_view, previous_reads, tricky_day
+from dashboard.console.inbox.policy import CHANNELS, SYSTEM, visible, work
+from inbox_feed_kit import (
+    MAILBOX,
+    page_view,
+    previous_reads,
+    tricky_day,
+    waiting_for_owner,
+)
 from sqlalchemy import text
 from sqlalchemy.engine import make_url
 from vera_shared.db.engine import close_engine, get_session, init_engine
@@ -81,11 +87,20 @@ async def _answers_match(monkeypatch, *variants: dict) -> None:
 
 async def test_day_groups_count_like_single_events(base, monkeypatch):
     day = tricky_day(1000)
+    ids = [row.id for row in day]
     async with get_session() as db:
         db.add_all([*day, ProjectMembershipRow(project="itstep", kind="chat", key="22", source="test")])
     await _answers_match(monkeypatch, {}, {"project": "veranda"}, {"area": "work"}, {"area": "personal"})
-    groups = await repo.day_groups(utc_naive_now() - timedelta(days=1), CHANNELS + SYSTEM)
+    sources = CHANNELS + SYSTEM
+    groups = await repo.day_groups(utc_naive_now() - timedelta(days=1), sources)
     assert sum(group["n"] for group in groups) == sum(row.triage_status != "hidden" for row in day)
+    # База отсеивает, решает work(): на каждой строке он обязан ответить так же, как по полному тексту.
+    full, short = [{row["id"]: (visible(row), work(row, {"22"})) for row in await repo.events(ids=ids, sources=sources, text=text)}
+                   for text in (True, False)]
+    assert short == full and {decided for _, decided in full.values()} == {True, False}
+    async with get_session() as db:
+        db.add_all(waiting_for_owner(day))
+    await _answers_match(monkeypatch, {}, {"decision": "undecided"})
 
 
 async def _measure(call: Callable[[], Awaitable[Any]]) -> tuple[int, Any]:

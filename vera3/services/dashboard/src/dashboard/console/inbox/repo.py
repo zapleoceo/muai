@@ -47,7 +47,8 @@ from dashboard.console.project_filter import DisplayScope
 
 RECEIPT = "inbox_receipt"
 # Шире policy.STEP: база только отсеивает заведомо чужое, решает policy.work по самому значению.
-_MAYBE_STEP = r"(?i)it[ ._-]?step|sintegrum|sinhrm|sintos|sinos|sin-|step-"
+# re.I в Python считает ſ, İ и ı теми же буквами s и i, Postgres — нет.
+_MAYBE_STEP = "(?i)" + "it[ ._-]?step|sintegrum|sinhrm|sintos|sinos|sin-|step-".replace("s", "[sſ]").replace("i", "[iİı]")
 _OPEN = ("open", "in_progress", "blocked")
 _REFS: ContextVar[dict | None] = ContextVar("inbox_open_refs", default=None)
 
@@ -190,10 +191,12 @@ def _day_facts(dialect: str, decision: Any) -> Any:
                              _field(meta, key))) for key in VERANDA_MAIL_FIELDS}
     whole = {**common, "signals": signals, "content": text,
              **{key: _field(meta, key) for key in (*STEP_HINTS, *VERANDA_MAIL_FIELDS)}}
-    seen = func.coalesce(text, "")
+    # Текст отдельно: приклеивать к нему короткие поля дороже, чем проверить дважды.
+    hints: Any = literal("", String)
     for value in (*(meta[key].as_string() for key in STEP_HINTS), triage["signals"].as_string()):
-        seen = seen + " " + func.coalesce(value, "")
-    return case((seen.regexp_match(_MAYBE_STEP), _pack(dialect, whole)), else_=_pack(dialect, plain))
+        hints = hints + " " + func.coalesce(value, "")
+    step = or_(text.regexp_match(_MAYBE_STEP), hints.regexp_match(_MAYBE_STEP))
+    return case((step, _pack(dialect, whole)), else_=_pack(dialect, plain))
 
 
 async def day_groups(since: datetime, sources: tuple[str, ...]) -> list[Row]:
