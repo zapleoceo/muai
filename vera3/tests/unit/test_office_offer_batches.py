@@ -155,7 +155,7 @@ async def test_without_the_mode_nothing_is_looked_at(sqlite_db, canary, monkeypa
     assert (await _ask(one))["reason"] == "Примите адресное предложение через office_accept до начала работы."
     _, given = await _accept(one, offer, batch=3)
     assert given is None and await _held(sqlite_db) == ["a1"]
-    assert set((await _events(sqlite_db))["a1"].data) == {"via", "offer_id", "offer_epoch", "executor_id", "round"}
+    assert set((await _events(sqlite_db))["a1"].data) == {"via", "instance_id", "offer_id", "offer_epoch", "executor_id", "round"}
 
 
 async def test_a_session_that_named_no_number_gets_one_card(sqlite_db, canary, on) -> None:  # noqa: F811

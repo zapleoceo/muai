@@ -150,6 +150,98 @@ async def test_database_refuses_even_when_the_parser_is_bypassed(pg_db, monkeypa
     assert content == "quarterly budget"
 
 
+# разбор их пропускает: отказывает сама база
+REFUSED_BY_DATABASE = [
+    "SELECT * INTO newtable FROM events",
+    "SELECT * FROM events FOR UPDATE",
+    "SELECT * FROM events FOR SHARE",
+    "WITH d AS (DELETE FROM events RETURNING id) SELECT * FROM d",
+    "WITH d AS (UPDATE events SET importance = 1 RETURNING id) SELECT id FROM d",
+    "SELECT nextval('events_id_seq')",
+    "SELECT setval('events_id_seq', 1)",
+    "SELECT pg_read_binary_file('/etc/passwd')",
+    "SELECT * FROM pg_ls_dir('/')",
+    "SELECT * FROM pg_stat_file('/etc/passwd')",
+    "SELECT lo_import('/etc/passwd')",
+    "SELECT lo_export(1, '/tmp/x')",
+    "SELECT lo_get(1)",
+    "SELECT * FROM dblink('dbname=vera', 'select 1') AS t(a int)",
+    "SELECT pg_reload_conf()",
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sql", REFUSED_BY_DATABASE)
+async def test_database_refuses_what_the_parser_no_longer_looks_for(pg_db, sql):
+    from sqlalchemy.exc import DBAPIError
+    from vera_mcp.sql_guard import run_readonly
+
+    await _seed()
+    with pytest.raises(DBAPIError):
+        await run_readonly(sql)
+    async with pg_db() as s:
+        assert (await s.execute(text("SELECT count(*) FROM events"))).scalar_one() == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sql", ["COMMIT", "SELECT 1; COMMIT", "SELECT 1) AS q; COMMIT; SELECT (1",
+                                 "SELECT set_config('transaction_read_only', 'off', false)",
+                                 "SELECT set_config('role', 'vera', false)",
+                                 "SELECT set_config('session_authorization', 'vera', false)"])
+async def test_transaction_and_role_cannot_be_left_even_without_the_parser(pg_db, monkeypatch, sql):
+    from sqlalchemy.exc import DBAPIError
+    from vera_mcp import sql_guard
+
+    monkeypatch.setattr(sql_guard, "validate_sql", lambda s: s)
+    with pytest.raises(DBAPIError):
+        await sql_guard.run_readonly(sql)
+
+
+@pytest.mark.asyncio
+async def test_notification_never_leaves_the_rolled_back_call(pg_db):
+    import asyncpg
+    from vera_mcp.sql_guard import run_readonly
+
+    heard = []
+    dsn = make_url(TEST_DB_URL).set(drivername="postgresql").render_as_string(hide_password=False)
+    listener = await asyncpg.connect(dsn)
+    try:
+        await listener.add_listener("probe", lambda *args: heard.append(args[-1]))
+        await run_readonly("SELECT pg_notify('probe', 'from sql_query')")
+        await listener.execute("NOTIFY probe, 'last'")
+        for _ in range(50):
+            if heard:
+                break
+            await asyncio.sleep(0.1)
+    finally:
+        await listener.close()
+    assert heard == ["last"]
+
+
+@pytest.mark.asyncio
+async def test_session_state_does_not_reach_the_next_call(pg_db, monkeypatch):
+    from vera_mcp import sql_guard
+
+    read = ("SELECT pg_backend_pid(), current_setting('application_name'), "
+            "(SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND objid = 42)")
+    monkeypatch.setattr(sql_guard, "validate_sql", lambda s: s)
+    first = (await sql_guard.run_readonly(
+        "SELECT pg_backend_pid(), set_config('application_name', 'left', false), pg_advisory_lock(42)::text"))["rows"][0]
+    second = (await sql_guard.run_readonly(read))["rows"][0]
+    assert second[0] != first[0] and second[1] != "left" and second[2] == 0
+
+
+@pytest.mark.asyncio
+async def test_more_calls_than_the_role_may_connect_all_get_an_answer(pg_db):
+    from vera_mcp.ro_engine import MAX_CONNECTIONS
+    from vera_mcp.sql_guard import run_readonly
+
+    limit = await run_readonly("SELECT rolconnlimit FROM pg_roles WHERE rolname = current_user")
+    assert limit["rows"] == [[MAX_CONNECTIONS]]
+    answers = await asyncio.gather(*(run_readonly(f"SELECT {n}, pg_sleep(0.1)::text") for n in range(20)))
+    assert [a["rows"][0][0] for a in answers] == list(range(20))
+
+
 REFUSALS = [
     ("SELECT FROM WHERE", "syntax_error", "42601"),
     ("SELECT * FROM no_such_table", "undefined_table", "42P01"),

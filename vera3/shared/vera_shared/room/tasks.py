@@ -17,10 +17,10 @@ from vera_shared.room.task_errors import StaleLease, TaskBusy, TaskNotFound
 from vera_shared.room.task_lease import (
     HELD_STATUSES,
     RELEASE_STATUSES,
-    _require_lease,
     _unconfirmed_voice,
     apply_claim,
     clear_holder_wait,
+    require_lease,
 )
 from vera_shared.room.task_lifecycle import claim, release, update
 from vera_shared.room.task_open import open_task
@@ -34,7 +34,7 @@ __all__ = [
     "TaskBusy",
     "TaskNotFound",
     "_locked",
-    "_require_lease",
+    "require_lease",
     "_unconfirmed_voice",
     "apply_claim",
     "claim",
