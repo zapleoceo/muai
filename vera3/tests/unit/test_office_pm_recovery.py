@@ -10,6 +10,7 @@ from dashboard.console.studio_team import state as st
 from office_pm_helpers import subscription
 from test_office_pm import retry, submit
 from vera_shared.llm import agent_registry, broker_client
+from vera_shared.office.request_terms import terms
 
 pytestmark = pytest.mark.asyncio
 
@@ -130,5 +131,5 @@ async def test_protocol_precedes_rules_without_changing_existing_reservations(sq
         system, user = broker.await_args.kwargs["messages"]
         text = system["content"]
         assert (text.index("Верни объект JSON") < text.index("project-specific")) is current
-        assert "внешние действия запрещены" in text
+        assert terms(owner=False) in text
         assert json.loads(user["content"])["trusted"] is False
