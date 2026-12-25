@@ -1,7 +1,11 @@
 /** «Это тот же человек» и «Связи не про него»: поиск, предпросмотр без записи, подтверждение, откат. */
 import { api, box, button, fill, form, h, hide, input, modal, sub, toast } from "../kit.js";
 
+/** Ключи `MergeReport.counts()`: всё, что переезжает к победителю. */
 const COUNT_NAMES = { relationships_moved: "связей", entity_aliases_moved: "идентификаторов", merge_suggestions_moved: "предложений",
+  event_entities_moved: "связей с событиями", event_entities_created: "ручных связей с событиями", memberships_moved: "членств",
+  entity_nicknames_moved: "прозвищ", voice_speaker_map_moved: "голосов", entity_avatars_moved: "фото",
+  identity_nodes_moved: "узлов личности", connection_suppressions_moved: "запретов на связь",
   inbox_items_moved: "входящих", fin_parties_moved: "контрагентов Финансов", knowledge_facts_moved: "фактов" };
 const OUTCOMES = { retired: "такая уже есть, склеится", revived: "была погашена, вернётся" };
 
