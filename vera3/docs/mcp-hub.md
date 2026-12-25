@@ -867,6 +867,7 @@ bearer_token_env_var = "VERA_HUB_TOKEN"
 | `shared/vera_shared/hub/secrets.py` | `hub_key`, `HubKeyMissing`, `seal`, `unseal`, `new_agent_token`, `token_hash` |
 | `shared/vera_shared/hub/spec.py` | `UpstreamSpec` (`validate`), `needs_secret`, `takes_key` |
 | `shared/vera_shared/hub/repo_upstreams.py` | `list_upstreams`, `save_upstream`, `set_health` |
+| `shared/vera_shared/hub/access_log.py` | `note_access`, `note_event`, `recent`: журнал прав, см. `console-agent-connectors.md` |
 | `shared/vera_shared/hub/repo_agents.py` | `list_agents`, `create_agent`, `update_agent`, `rotate_agent`, `agent_by_token`, `agent_rights`, `touch_agent`, `insert_call`, `recent_calls` |
 | `services/mcp-hub/src/vera_hub/app.py` | `build_app`: `/hub/mcp`, `/healthz`, `/hub/status`, lifespan с `health_loop` |
 | `services/mcp-hub/src/vera_hub/rpc.py` | `HubRpc` (`handle`), `error` — JSON-RPC-ответ с ошибкой |

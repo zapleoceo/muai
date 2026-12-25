@@ -87,3 +87,31 @@ def test_without_a_good_copy_no_migration_runs(stack, fault, said):
     assert _names(stack) == []   # недописанное не выдаётся за копию
     assert not _calls(stack, "compose up")
     assert (stack.running(), stack.latest(), stack.tree()) == ({"img-v1"}, {"img-v1"}, "v1")
+
+
+@pytest.mark.parametrize("enough_after_cleanup", [True, False])
+def test_the_unfinished_rest_is_removed_before_the_space_is_measured(stack, enough_after_cleanup):
+    copies = stack.state / "copies"
+    rest = copies / ".vera-pre-migration-Ab12Cd"
+    rest.mkdir(parents=True)
+    (rest / "vera.dump").write_bytes(b"cut")
+    ready = {"vera-pre-migration-20260101-101010-7.dump": b"x", "vera-pre-migration-20260101-101010-7.dump.sha256": b"y"}
+    for name, body in ready.items():
+        (copies / name).write_bytes(body)
+    # остаток занимает место только в папке копий: проверка места перед сборкой проходит
+    state = stack.state.as_posix()
+    after = f"cat '{state}/free'" if enough_after_cleanup else "echo 3221225472"
+    (stack.bin / "df").write_bytes(
+        f"""#!/bin/bash
+echo Avail
+if [ "${{@: -1}}" != "{copies.as_posix()}" ]; then cat '{state}/free'
+elif [ -d "{rest.as_posix()}" ]; then echo 1073741824
+else {after}; fi
+""".encode())
+    done = stack.deploy(stack.commit("v2", ADD))
+    assert done.returncode == (0 if enough_after_cleanup else 22), done.stdout + done.stderr
+    assert not rest.exists()
+    assert {name: (copies / name).read_bytes() for name in ready} == ready
+    if not enough_after_cleanup:
+        assert "мало места: свободно 3.00 ГБ" in done.stdout
+        assert stack.get("sql") == []

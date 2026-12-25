@@ -50,7 +50,7 @@ hit every point.
    between named threads so the report reads as one continuous day, not a
    list of unrelated incidents.
 2. **Say what Dima personally checked, analyzed, or decided**, not just what
-   happened or what the team did. "Ситра прислала отчёт" is a fact; "я
+   happened or what the team did. "Нина прислала отчёт" is a fact; "я
    посмотрел отчёт и увидел X, поэтому решил Y" is the report.
 3. **For any ongoing saga** (a running "history with X"), state today's
    concrete actions and the explicit outcome, not just that it "closed" or
@@ -102,7 +102,7 @@ hit every point.
     the explicit reason for no update, don't let it silently drop out of the
     narrative.
 18. **When delegating a task to someone, describe how/when Dima will verify
-    or accept the result** (e.g. checking Sergey's ad-copy change), not just
+    or accept the result** (e.g. checking a colleague's ad-copy change), not just
     that the task was handed off.
 
 ## Hard accuracy rules (learned 2026-07-21 after a report full of mismatches)
@@ -113,15 +113,15 @@ hit every point.
 - **Before writing "жду ответа" on any thread, check the rest of the day** —
   the counterparty may have replied minutes later. Follow every open thread
   to its actual end-of-day state.
-- **Attribute proposals to who actually made them.** If Zee proposed the
-  meeting time and asked to include Lisa, don't write "я назначил встречу с
-  Лизой". Check the `author_role` of the proposing message.
+- **Attribute proposals to who actually made them.** If a colleague proposed the
+  meeting time and asked to include someone else, don't write "я назначил встречу с
+  коллегой". Check the `author_role` of the proposing message.
 - **Count things from the source, don't remember them.** Three creatives is
   not two. Re-read the message that enumerates items before writing a number.
 - **Completed vs. requested**: "I asked X for help installing" is not
   "installed". Report the actual state, not the expected trajectory.
 - **Don't add participants to a conversation who weren't in it** (e.g.
-  "с Мальцевым и Сергеем" when only Мальцев spoke that day on that topic).
+  "с Петровым и Олегом" when only Петров spoke that day on that topic).
 - These errors came from composing off 450-char truncated excerpts and
   partial mid-day reads. When a thread matters for the report, re-query it
   with a longer `left(content_text, ...)` window (600+) and read the whole
@@ -158,26 +158,23 @@ at night, never appear in any report at all.
   for previously-saved atomic facts (e.g. team-meeting notes).
 - **ALWAYS query Gmail too (`source = 'gmail'`), every report, no exceptions**
   (missed on 2026-07-22 → "отвратительный отчет"). Email carries whole
-  threads that never appear in Telegram: tax/payment approvals (Галина,
-  Мардар, Корень), petty-cash approvals (Марина), HQ threads (Катерина,
-  the director's manager), the team's written meeting summaries, Read AI meeting summaries
+  threads that never appear in Telegram: tax/payment approvals (finance),
+  petty-cash approvals, HQ threads (including the director's manager), the
+  team's written meeting summaries, Read AI meeting summaries
   (subject "Read Meeting Report" — gives topics/time of calls that
   otherwise leave no trace), Sintegrum reminders, Meta ad approvals. Skim
   all of it; skip pure marketing/newsletter noise.
 - **Don't over-trust the known-chats list — it's a floor, not a ceiling.**
-  New chats appear (JAKARTA <> MARKETING HQ TEAM, JAKARTA - PAYMENT IT STEP,
-  Studing Jakarta internal, ITStep Asia 3, Zee, Excel, Сергей @iTStep_Asian,
-  Sergey @Serhii_Shabaldas, Александр/Мальцев, Юлия/Мардар). After the main
-  fetch, list ALL of the day's chats and check every unfamiliar title for
-  itstep relevance (1:1 chats with HQ/team people count) before dismissing
-  it. Known non-itstep: Veranda-set (Старшие и отчеты, Веранда*, Viktoria,
-  Ли), Быть Или, news channels, Ilya (personal).
+  New chats appear. Список чатов и людей лежит в памяти Веры, событие 636194 (`get_event`).
+  After the main fetch, list ALL of the day's chats and check every unfamiliar
+  title for itstep relevance (1:1 chats with HQ/team people count) before
+  dismissing it.
 - **Author truth is `metadata->>'author_role'` (`self`|`counterparty`).**
   In a 1:1 chat, `chat_title` is the COUNTERPARTY's name, never the speaker —
-  a `self` line in chat "Marina" is Dima speaking TO Marina, not Marina.
-  Reversed authorship has recurred repeatedly (HeyGen/Zee, Дарья, Marina) —
+  a `self` line in chat "Nina" is Dima speaking TO Nina, not Nina.
+  Reversed authorship has recurred repeatedly (four different chats) —
   it happens when composing prose off rows where the mind collapses
-  "message in Marina's chat" → "Marina said".
+  "message in Nina's chat" → "Nina said".
 ## Authorship: mechanical, not disciplinary (rebuilt 2026-08-11)
 
 Five reports in a row reversed who said what, even after the "print the
@@ -197,9 +194,9 @@ ssh hetzner-root "docker exec -i vera3-postgres psql -U vera -d vera -t -A -F'\t
        WHERE ts_utc > TIMESTAMP '<cutoff_utc>' AND source='telegram' ORDER BY ts_utc\"" > window.tsv
 ```
 
-**2. Never filter by `chat_title` alone.** Titles are not unique: «Дмитрий»
-is 8 different chats, «Алексей» 5, «Дарья» 2 (Степаненко from HQ and
-Белікова from Aromika — the second is not ITSTEP and leaked into a report).
+**2. Never filter by `chat_title` alone.** Titles are not unique: one
+first name is 8 different chats, another 5, a third 2 (one from HQ, one from
+outside — the second is not ITSTEP and leaked into a report).
 Filter on `peer_key`, or check `v_chat_title_collisions` first.
 
 **3. Run the linter before delivering. Non-zero exit means do not send.**
@@ -216,7 +213,7 @@ in a report needs an entry there, and a linter complaint about an unknown
 name is a real finding, not noise.
 
 - **MANDATORY — print DIRECTION, not columns.** A separate `sender` column is
-  not enough: it has failed four times (Zee, Дарья, Marina, Алексей), because
+  not enough: it has failed four times, because
   `chat_title` sits next to the message text and the mind collapses "message
   in Alexey's chat" → "Alexey said". Remove the ambiguity from the output
   itself. Every telegram fetch MUST render one directional string per row:
@@ -252,15 +249,9 @@ name is a real finding, not noise.
 - **A chat with only `ДИМА -->` rows means the counterparty stayed silent.**
   Say so ("ответа не было"), never invent their reply or reverse the thread.
 - Filter chats to the itstep-relevant set before reading — the raw dump is
-  dominated by unrelated chats. Known itstep-relevant `chat_title` values so
-  far: `J Branch Internal`, `Дарья`, `Maya`, `citra`, `Vasil CRM`,
-  `Jakarta sales`, `J_ID Target`, `Jakarta: sms report`, `KBB`/`Бага`, `Lisa`,
-  `Mentor Jakarta Branch`, `Vibe Coding Event`. Known noise to exclude:
-  `Старшие и отчеты` (Veranda restaurant finance, not itstep), `Stepan`
-  channel's lead-stage-change spam (`Manager X moved the lead to Y`, high
-  volume, low signal), `ITS | Tech4You` (a different, unrelated project
-  despite the similar name), `Мелентьев` (Veranda/personal — restaurant,
-  hotel, performers), `Maria`/`@ivmari` (Veranda: Grab, кальян, Poster).
+  dominated by unrelated chats. Relevant titles and known noise (Veranda,
+  personal, unrelated projects with similar names, automatic lead-stage
+  messages) are in the same list. Список чатов и людей лежит в памяти Веры, событие 636194 (`get_event`).
 - **A keyword is not project membership.** A chat entered the 2026-07-31
   report because one message said "реклама" and "карта" — but the chat was
   Veranda's. Before pulling an unfamiliar chat into the report, read its

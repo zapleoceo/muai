@@ -25,7 +25,7 @@ from vera_shared.office.mail_intake.ci_rules import (
 from vera_shared.timeutil import utc_naive_now
 
 SHA = "d8a8bd9" + "0" * 33
-META = {"from": "Dmitriy Zaporozhets <notifications@github.com>",
+META = {"from": "Dmitriy Testov <notifications@github.com>",
         "subject": "[zapleoceo/muai] PR run failed: Deploy vera3 to Hetzner - "
                    "fix(telegram-duet): reaction rules (d8a8bd9)"}
 TEXT = ("[zapleoceo/muai] Deploy vera3 to Hetzner workflow run\r\n\r\n"

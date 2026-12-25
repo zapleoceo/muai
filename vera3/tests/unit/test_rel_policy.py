@@ -64,7 +64,7 @@ class TestSources:
 
 class TestMachineSender:
     @pytest.mark.parametrize("meta", [
-        {"from": '"Olga Kryachko (JIRA)" <jira@itstep.atlassian.net>'},
+        {"from": '"Olga Smyachko (JIRA)" <jira@itstep.atlassian.net>'},
         {"from": "Viktor <jira@itstep.atlassian.net>"},
         {"from": "Anthropic <no-reply-x@mail.anthropic.com>"},
         {"from": "Google Calendar <calendar-notification@google.com>"},
@@ -77,7 +77,7 @@ class TestMachineSender:
 
     @pytest.mark.parametrize("meta", [
         {"from": "Ruslan Ivanov <ivanov_r@corp.example>"},
-        {"sender_username": "zapleosoft"},
+        {"sender_username": "owner_account"},
         {"from": ""},
         {},
         None,

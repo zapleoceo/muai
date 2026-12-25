@@ -44,7 +44,7 @@ async def person(name: str, tg: str, email: str | None = None) -> int:
 async def world(sqlite_db):
     gs = sqlite_db
     w = {"owner": await person("Dmitry Testov", OWNER_TG, "owner@mine.example"),
-         "lisa": await person("Лиза Ветрова", "200", "lisa@corp.example"),
+         "sonya": await person("Соня Ветрова", "200", "sonya@corp.example"),
          "director": await person("Виктор Кронов", "300", "boss@corp.example"),
          "oleg": await person("Олег Громов", "400", "oleg@corp.example"), "topic": "CRM"}
     async with gs() as s:
@@ -69,9 +69,9 @@ async def world(sqlite_db):
     await event("telegram", "Дима, пришли статус по проекту", 6, metadata_={**group, "sender_id": "200"})
     await event("telegram", "проект CRM ведёт Олег Громов", 7, metadata_={**group, "sender_id": "200"})
     await event("gmail", "Subject: план\n---\nпоручение", 8,
-                metadata_={"from": "Лиза <lisa@corp.example>", "to": "boss@corp.example"})
+                metadata_={"from": "Соня <sonya@corp.example>", "to": "boss@corp.example"})
     await event("gmail", "Subject: Alpha\n---\nпривет", 9,
-                metadata_={"from": "Лиза <lisa@corp.example>", "to": "oleg@corp.example"})
+                metadata_={"from": "Соня <sonya@corp.example>", "to": "oleg@corp.example"})
     await event("telegram", "Прошу подготовить регламент CRM и отправить мне", 10,
                 metadata_={**dm, "sender_id": "300", "direction": "received"})
     await event("voice", "Созвон про миграцию CRM", 11,
@@ -97,7 +97,7 @@ async def test_every_question_is_answered_by_generic_tools_after_the_links(world
 
 
 async def test_questions_render_with_names_and_chains_pass_the_event_between_steps(world):
-    names = {"topic": "CRM", "lisa": "Лиза", "director": "Виктор", "oleg": "Олег"}
+    names = {"topic": "CRM", "sonya": "Соня", "director": "Виктор", "oleg": "Олег"}
     assert render_question(CASES[0], names) == "Кто был на созвоне, где мы обсуждали CRM?"
     first = await run_case(CASES[0], world)
     assert [s["tool"] for s in first.steps] == ["filtered", "participants"] and first.answerable

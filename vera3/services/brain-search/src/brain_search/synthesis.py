@@ -29,6 +29,7 @@ from brain_search.identifiers import (
     identifier_note,
 )
 from brain_search.models import AnswerResponse, HistoryItem, SearchQuery, SearchResult
+from brain_search.prompt_messages import data_tag, owner_message, system_message
 from brain_search.recency import recency_weight
 from brain_search.rows import Candidate
 from brain_search.scoring import score_rows
@@ -83,16 +84,15 @@ def _history_block(history: list[HistoryItem], question: str) -> str:
 
 
 def build_prompt(*, question: str, self_ctx: str, context: str,
-                 history_block: str, notes: str) -> str:
-    """Стабильные инструкции спереди (prompt cache), данные запроса и notes — в хвосте."""
-    return (
-        f"{TEMPLATES['search']}\n"
-        f"### Твоя конфигурация (твоя реальная, не из писем!)\n{self_ctx}\n\n"
-        f"{history_block}"
-        f"### Текущий вопрос Димы:\n{question}\n\n"
-        f"### Найденные события:\n{context}\n"
-        f"{notes}"
-    )
+                 history_block: str, notes: str, evidence: str = "") -> list[dict[str, str]]:
+    """Системное: шаблон и правила спереди (prompt cache), затем конфигурация.
+    Пользователь: вопрос, найденное (история, события, коннектор) блоком данных, notes — после блока."""
+    data = f"{history_block}### Найденные события:\n{context}\n{evidence}"
+    return [
+        system_message(TEMPLATES["search"],
+                       f"### Твоя конфигурация (твоя реальная, не из писем!)\n{self_ctx}"),
+        owner_message(question, data, data_tag(), notes),
+    ]
 
 
 def build_context(results: list[SearchResult], by_id: dict[int, Candidate],
@@ -158,7 +158,7 @@ async def answer(
 
     notes = (_SUMMARY_NOTE if summary else "") + identifier_note(hits) + identifier_miss_note(identifiers, hits)
     if project:
-        notes += (f"\n\nВопрос про проект «{project}». Все события ниже уже "
+        notes += (f"\n\nВопрос про проект «{project}». Все события в блоке данных уже "
                   f"отобраны как относящиеся к нему (рабочие ящики + чаты). "
                   f"Отвечай по ним.")
 
@@ -170,7 +170,8 @@ async def answer(
                 user_query=query.q,
                 initial_context=context,
                 self_context=self_ctx,
-                history_block=history_block + notes,
+                history_block=history_block,
+                notes=notes,
                 max_steps=query.max_steps,
                 allow_connectors=not (query.filters or query.memory_only),
                 memory_only=query.memory_only,
@@ -192,11 +193,11 @@ async def answer(
     scoped = project or summary or query.filters or query.memory_only
     ask = memory_chat if query.memory_only else partial(chat_async, capability="chat:smart")
     evidence = Observation() if scoped else await read_context("tool:vera:search", query.q)
-    prompt = build_prompt(question=query.q, self_ctx=self_ctx, context=context,
-                          history_block=history_block, notes=notes) + evidence.context()
+    messages = build_prompt(question=query.q, self_ctx=self_ctx, context=context,
+                            history_block=history_block, notes=notes, evidence=evidence.context())
     try:
         answer_text, meta = await asyncio.wait_for(
-            ask(messages=[{"role": "user", "content": prompt}], max_tokens=900,
+            ask(messages=messages, max_tokens=900,
                 temperature=0.5, workflow="search", agent="search", no_shell=bool(evidence.text)),
             timeout=query.time_left(),
         )

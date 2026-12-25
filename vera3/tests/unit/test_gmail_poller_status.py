@@ -85,7 +85,7 @@ async def test_success_returns_tokens(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_fetch_403_insufficient_scope_raises(monkeypatch):
-    # Сценарий demoniwwwe: токен валиден, но без gmail-scope → 403
+    # Сценарий: токен валиден, но без gmail-scope → 403
     monkeypatch.setattr(
         poller.httpx, "AsyncClient",
         lambda *a, **kw: _FakeClient(_FakeResp(
