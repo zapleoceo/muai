@@ -8,14 +8,8 @@ import pytest
 import pytest_asyncio
 from test_finance_tables_pg import _sql, _test_url
 from vera_shared.db.engine import close_engine, get_session, init_engine
-from vera_shared.db.models_office_discipline import OfficeDisciplineLogRow  # noqa: F401  таблица для наката
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
-from vera_shared.room import handoff, messages, qa, tasks
-from vera_shared.room.lease_instances import (
-    RegistrationConflict,
-    register_instance,
-    resolve_instance,
-)
+from vera_shared.room import handoff, lease_instances, messages, qa, tasks
 from vera_shared.timeutil import utc_naive_now
 
 pytestmark = pytest.mark.asyncio
@@ -133,27 +127,27 @@ async def test_a_handoff_offered_to_the_old_name_is_accepted(rename):
 
 
 async def test_the_old_entry_keeps_working(rename):
-    old = await register_instance(principal="hub/claude", session="S1", issue_recovery=True)
+    old = await lease_instances.register_instance(principal="hub/claude", session="S1", issue_recovery=True)
     await tasks.claim(room="main", task_id="L1", agent="hub/claude", lease_seconds=600, instance=old["instance"])
     await rename()
     async with get_session() as s:
-        assert await resolve_instance(s, "claude", old["instance"])
+        assert await lease_instances.resolve_instance(s, "claude", old["instance"])
     held = await tasks.claim(room="main", task_id="L1", agent="claude", lease_seconds=600, instance=old["instance"])
     assert held["lease_holder"] == "claude"
-    assert await register_instance(principal="claude", session="S1", recovery=old["recovery_key"])
+    assert await lease_instances.register_instance(principal="claude", session="S1", recovery=old["recovery_key"])
 
 
 async def test_one_session_under_both_names_stays_with_the_latest_entry(rename):
-    direct = await register_instance(principal="dot", session="DOT", issue_recovery=True)
-    hub = await register_instance(principal="hub/dot", session="dot", issue_recovery=True)
-    other = await register_instance(principal="dot", session="Other", issue_recovery=True)
+    direct = await lease_instances.register_instance(principal="dot", session="DOT", issue_recovery=True)
+    hub = await lease_instances.register_instance(principal="hub/dot", session="dot", issue_recovery=True)
+    other = await lease_instances.register_instance(principal="dot", session="Other", issue_recovery=True)
     await rename.conn.execute("UPDATE room_lease_instances SET last_seen_at = last_seen_at - interval '1 hour' "
                               "WHERE instance_id = $1", direct["instance"].partition("~")[0])
     await rename()
-    with pytest.raises(RegistrationConflict):
-        await register_instance(principal="dot", session="DOT", recovery=direct["recovery_key"])
-    assert await register_instance(principal="dot", session="dot", recovery=hub["recovery_key"])
-    assert await register_instance(principal="dot", session="Other", recovery=other["recovery_key"])
+    with pytest.raises(lease_instances.RegistrationConflict):
+        await lease_instances.register_instance(principal="dot", session="DOT", recovery=direct["recovery_key"])
+    assert await lease_instances.register_instance(principal="dot", session="dot", recovery=hub["recovery_key"])
+    assert await lease_instances.register_instance(principal="dot", session="Other", recovery=other["recovery_key"])
 
 
 async def test_rollback_removes_only_the_record_of_the_run(rename):
