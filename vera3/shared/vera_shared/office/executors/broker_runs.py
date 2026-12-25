@@ -250,7 +250,7 @@ async def pump_run(who: LeaseHolder, broker: BrokerJobs, run: ActiveRun,
             except BrokerRefused as exc:
                 return await unclear(who, run, f"events: {exc.code}")
             run.read_at = time.monotonic()
-            await answered(run)
+            await answered(who, run)
             await _observe(who, run, batch.events, evidence)
         if batch is not None:
             run.after_seq = batch.next_after_seq

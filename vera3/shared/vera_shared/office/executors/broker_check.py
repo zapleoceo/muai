@@ -47,14 +47,14 @@ async def unclear(who: LeaseHolder, run: ActiveRun, why: str) -> bool:
         run.next_check = now + DELAYS[min(run.checks, len(DELAYS) - 1)]
         run.checks += 1
         log.warning("%s: %s not clear yet (%s)", who.principal, run.run_id or run.key, why)
-        await save_check(run, why)
+        await save_check(who, run, why)
     return False
 
 
-async def answered(run: ActiveRun) -> None:
+async def answered(who: LeaseHolder, run: ActiveRun) -> None:
     if run.unclear_since is not None:
         run.checks, run.unclear_since, run.next_check = 0, None, None
-        await save_check(run, None)
+        await save_check(who, run, None)
 
 
 async def not_started(who: LeaseHolder, run: ActiveRun, code: str) -> None:
@@ -80,7 +80,7 @@ async def locate(who: LeaseHolder, broker: BrokerJobs, run: ActiveRun) -> bool:
             await not_started(who, run, exc.code)
             return True
         return await unclear(who, run, f"submit: {exc.code}")
-    await answered(run)
+    await answered(who, run)
     run.catch_up = True
     await journal(who, run, "started")
     return False

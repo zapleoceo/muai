@@ -19,7 +19,7 @@ from vera_shared.office.executors.broker_marks import card_sha
 from vera_shared.office.executors.broker_port import BrokerEvent, BrokerJobs
 from vera_shared.office.executors.broker_progress import full_sha, outcome_of
 from vera_shared.office.executors.broker_run_state import ActiveRun, LeaseHolder
-from vera_shared.office.executors.broker_run_store import finish_run, keep_run
+from vera_shared.office.executors.broker_run_store import close_left, finish_run, keep_run
 from vera_shared.room.task_events import record_event
 from vera_shared.room.task_lease import held_row
 
@@ -73,11 +73,12 @@ async def journal(who: LeaseHolder, run: ActiveRun,
                 f"{' ту же сессию' if run.resumed else ''}")
     async with get_session() as s:
         await held_row(s, run.room, run.task_id, who.principal, run.fencing, who.instance)
+        if replaces is not None:
+            await finish_run(s, replaces, "continued")
+        await close_left(s, run)
         await record_event(s, room=run.room, task_id=run.task_id, kind="progress",
                            agent=who.principal, fencing_token=run.fencing,
                            text=text, data={"broker_run": mark})
-        if replaces is not None:
-            await finish_run(s, replaces, "continued")
         await keep_run(s, who, run, state)
         await s.commit()
 

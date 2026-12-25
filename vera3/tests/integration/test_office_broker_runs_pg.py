@@ -133,6 +133,27 @@ async def test_a_card_has_one_unfinished_run(migrated) -> None:
                                  started_at=now, updated_at=now))
         with pytest.raises(IntegrityError):
             await s.commit()
+        await s.rollback()
+
+
+async def test_an_ended_run_keeps_no_card_text(migrated) -> None:
+    conn, db = migrated
+    ex, broker = await _running(db)
+    broker.emit(101, "run.completed", final_text="done")
+    await ex.pump()
+    row = await conn.fetchrow("SELECT state, request, context::text AS context FROM office_broker_runs")
+    assert tuple(row) == ("settled", None, "{}")
+
+
+async def test_a_cancelled_card_closes_its_run(migrated) -> None:
+    from vera_shared.office.executors.broker_run_store import erase_ended
+
+    conn, db = migrated
+    await _running(db)
+    await conn.execute("UPDATE room_tasks SET status = 'cancelled', lease_holder = NULL, lease_until = NULL")
+    await erase_ended()
+    row = await conn.fetchrow("SELECT state, request, context::text AS context FROM office_broker_runs")
+    assert tuple(row) == ("card_closed", None, "{}")
 
 
 async def test_pauses_are_kept(migrated) -> None:

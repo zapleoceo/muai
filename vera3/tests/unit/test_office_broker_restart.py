@@ -5,7 +5,7 @@ import asyncio
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from test_office_broker_executor import FakeBroker, _executor, _offered, _ready
 from test_office_broker_publication import (  # noqa: F401
     BRANCH,
@@ -19,16 +19,29 @@ from test_office_broker_publication import (  # noqa: F401
     opened,
 )
 from vera_shared.db.models_office_broker_runs import OfficeBrokerRunRow
-from vera_shared.db.models_room import RoomTaskEventRow
-from vera_shared.office.executors import broker_check, broker_runs
+from vera_shared.db.models_office_registry import OfficeExecutorRow
+from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
+from vera_shared.office.executors import (
+    broker_adapter,
+    broker_check,
+    broker_journal,
+    broker_lease,
+    broker_runs,
+)
 from vera_shared.office.executors.broker_continue_lost import CONTINUE_LIMIT, RESUME
 from vera_shared.office.executors.broker_faults import WHOLE
+from vera_shared.office.executors.broker_repo import OfferedTask, open_submission
 from vera_shared.office.executors.broker_run_store import (
+    erase_ended,
     left_runs,
     load_pauses,
+    save_check,
     take_over,
 )
-from vera_shared.room import attention
+from vera_shared.office.executors.broker_submit import submit_run
+from vera_shared.room import attention, tasks
+from vera_shared.room.task_errors import StaleLease
+from vera_shared.timeutil import utc_naive_now
 
 pytestmark = pytest.mark.asyncio
 CARD = ("main", "t1")
@@ -210,9 +223,7 @@ async def test_pauses_survive_a_restart(sqlite_db, env) -> None:  # noqa: F811
 async def test_a_pull_request_waits_for_a_check_without_an_alarm(
         sqlite_db, env, opened) -> None:  # noqa: F811
     from dashboard.watchdog_blocked import dispatch_blocked
-    from vera_shared.db.models_room import RoomTaskRow
     from vera_shared.room.task_attention import attention_map
-    from vera_shared.timeutil import utc_naive_now
 
     ex, _ = await _completed(sqlite_db)
     await ex.pump()
@@ -221,3 +232,152 @@ async def test_a_pull_request_waits_for_a_check_without_an_alarm(
         (seen,) = (await attention_map(s, rows, utc_naive_now())).values()
     assert (rows[0].status, seen.state, seen.label_ru) == ("blocked", "waiting", attention.IN_REVIEW)
     assert await dispatch_blocked(utc_naive_now() + timedelta(minutes=30)) == []
+
+
+async def _private(db) -> list[tuple]:
+    """Что осталось от текста карточки: (состояние, запрос, контекст)."""
+    r = OfficeBrokerRunRow
+    async with db() as s:
+        return [tuple(x) for x in await s.execute(select(r.state, r.request, r.context).order_by(r.started_at))]
+
+
+async def _submit_again(db, ex) -> tuple:
+    async with db() as s:
+        await s.execute(update(RoomTaskRow).values(status="open"))
+        await s.commit()
+    held = await tasks.claim(room="main", task_id="t1", agent=PRINCIPAL, instance=ex.holder.instance,
+                             lease_seconds=900)
+    row = await _task(db)
+    task = OfferedTask("", 0, row.room, row.task_id, row.project, row.title, row.note, row.next_action)
+    async with db() as s:
+        prior = await open_submission(s, task)
+    return await submit_run(ex.holder, ex.worker, ex._broker, task, held["fencing_token"], prior)
+
+
+def _old_code(patched) -> None:
+    """Код до миграции 148: журнал карточки тот же, про таблицу он не знает."""
+    async def nothing(*_, **__) -> None:
+        return None
+
+    for module, names in ((broker_journal, ("keep_run", "close_left", "finish_run")),
+                          (broker_lease, ("erase_ended",)), (broker_adapter, ("erase_ended",))):
+        for name in names:
+            patched.setattr(module, name, nothing)
+
+
+async def test_a_rollback_and_a_new_release_do_not_stop_the_card(
+        sqlite_db, env, opened, monkeypatch) -> None:  # noqa: F811
+    ex, broker = await _completed(sqlite_db)
+    with monkeypatch.context() as patched:
+        _old_code(patched)
+        await ex.pump()
+    assert [row[2:] for row in await _rows(sqlite_db)] == [("started", False)]
+    result, run = await _submit_again(sqlite_db, ex)
+    assert (result, run.run_id, len(broker.submitted)) == ("accepted", 102, 2)
+    assert sorted((row[1], row[2], row[3]) for row in await _rows(sqlite_db)) == [
+        (101, "settled", True), (102, "started", False)]
+
+
+async def test_a_second_run_is_refused_aloud(sqlite_db, env, monkeypatch, caplog) -> None:  # noqa: F811
+    """Прежний прогон и в журнале не закрыт: нового нет, а карточка возвращается с причиной."""
+    ex, broker = await _running(sqlite_db)
+
+    async def conflict(*_) -> None:
+        raise StaleLease("'t1' already has the unfinished broker run k")
+
+    async def nothing(*_) -> None:
+        return None
+
+    monkeypatch.setattr(broker_journal, "keep_run", nothing)
+    broker.emit(101, "run.failed", error_class="agent_error", message="m")
+    await ex.pump()
+    monkeypatch.setattr(broker_journal, "close_left", conflict)
+    assert await _submit_again(sqlite_db, ex) == ("lost", None)
+    task = await _task(sqlite_db)
+    assert (task.status, len(broker.submitted)) == ("open", 1)
+    assert "already has the unfinished broker run k" in task.note and "no broker run for t1" in caplog.text
+
+
+async def test_the_card_text_does_not_outlive_the_run(sqlite_db, env, opened) -> None:  # noqa: F811
+    ex, _ = await _completed(sqlite_db)
+    ((_, request, context),) = await _private(sqlite_db)
+    assert request and context["card"]
+    await ex.pump()
+    assert await _private(sqlite_db) == [("settled", None, {})]
+
+
+async def test_a_card_cancelled_in_the_middle_leaves_no_text(sqlite_db, env) -> None:  # noqa: F811
+    ex, broker = await _running(sqlite_db)
+    async with sqlite_db() as s:
+        await s.execute(update(RoomTaskRow).values(status="cancelled", lease_holder=None, lease_until=None))
+        await s.commit()
+    await erase_ended()
+    assert await _private(sqlite_db) == [("card_closed", None, {})]
+    await ex.pump()
+    assert broker.cancelled == [101] and ex.runs == {}
+
+
+async def test_an_unreleased_result_keeps_what_the_next_loop_needs(
+        sqlite_db, env, opened, monkeypatch) -> None:  # noqa: F811
+    async def killed(*_, **__):
+        raise asyncio.CancelledError
+
+    ex, broker = await _completed(sqlite_db)
+    with monkeypatch.context() as patched:
+        patched.setattr(broker_runs, "release_run", killed)
+        with pytest.raises(asyncio.CancelledError):
+            await ex.pump()
+    await erase_ended()
+    ((state, _, context),) = await _private(sqlite_db)
+    assert state == "settled" and context["card"]
+    await ex.stop()
+    await _next_loop(broker)
+    assert (await _task(sqlite_db)).status == "blocked"
+    assert await _private(sqlite_db) == [("settled", None, {})]
+
+
+async def _left(db) -> tuple:
+    ex, broker = await _running(db)
+    await ex.stop()
+    following = _executor(broker)
+    await following.register()
+    ((key, previous),) = await left_runs(PRINCIPAL, following.holder.instance_id)
+    return ex, following, key, previous
+
+
+async def test_a_loop_that_came_back_keeps_its_run(sqlite_db, env) -> None:  # noqa: F811
+    """Прежний экземпляр снова вышел на связь между left_runs и take_over."""
+    _, following, key, previous = await _left(sqlite_db)
+    async with sqlite_db() as s:
+        await s.execute(update(OfficeExecutorRow).where(OfficeExecutorRow.executor_id == previous).values(
+            status="ready", last_seen_at=utc_naive_now()))
+        await s.commit()
+    before = (await _task(sqlite_db)).fencing_token
+    assert await take_over(following.holder, key, previous) is None
+    task = await _task(sqlite_db)
+    assert (task.fencing_token, task.holder_instance) == (before, previous)
+
+
+async def test_a_revoked_grant_stops_the_take_over(sqlite_db, env) -> None:  # noqa: F811
+    from test_office_broker_publication import _grant
+
+    _, following, key, previous = await _left(sqlite_db)
+    await _grant("claude-duet")
+    assert await take_over(following.holder, key, previous) is None
+    await _grant(PRINCIPAL)
+    assert await take_over(following.holder, key, previous) is not None
+
+
+async def test_the_old_loop_cannot_overwrite_a_check(sqlite_db, env) -> None:  # noqa: F811
+    ex, broker = await _running(sqlite_db)
+    run, holder = ex.runs[CARD], ex.holder
+    await ex.stop()
+    ex = await _next_loop(broker)
+    before = await _private(sqlite_db)
+    run.checks, run.card = 7, None
+    with pytest.raises(StaleLease):
+        await save_check(holder, run, "late")
+    assert await _private(sqlite_db) == before
+    async with sqlite_db() as s:
+        assert await s.scalar(select(OfficeBrokerRunRow.checks)) == 0
+    await save_check(ex.holder, ex.runs[CARD], None)

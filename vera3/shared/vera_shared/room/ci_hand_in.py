@@ -34,13 +34,17 @@ class HandIn:
     was_red: str | None = None
 
 
+def wait_reason(check: CiCheck) -> str:
+    return f"полный CI на SHA {check.head_sha[:SHORT]}"
+
+
 async def start(s: AsyncSession, row: RoomTaskRow, agent: str, check: CiCheck, hand_in: HandIn,
                 action: str | None = None) -> bool:
     """Строка карточки заблокирована вызывающим. False — карточка ждёт владельца, это ожидание важнее."""
     if owner_wait(row):
         return False
     now = utc_naive_now()
-    row.waiting_until, row.waiting_reason = now + CI_WAIT, f"полный CI на SHA {check.head_sha[:SHORT]}"
+    row.waiting_until, row.waiting_reason = now + CI_WAIT, wait_reason(check)
     row.updated_at = now
     data: dict[str, Any] = {"until_seconds": int(CI_WAIT.total_seconds()), "ci": asdict(check),
                             "hand_in": asdict(hand_in)}

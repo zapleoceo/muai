@@ -350,3 +350,20 @@ async def test_the_office_loop_looks_at_the_ci(sqlite_db, pickup, github, monkey
     monkeypatch.setattr(office, "reconcile", running)
     await office.tick()  # сбой GitHub такт не роняет
     assert looked == [1]
+
+
+async def test_a_wait_for_the_owner_is_not_replaced(sqlite_db, pickup, github) -> None:  # noqa: F811
+    """Ожидание владельца важнее ожидания CI: запрос на выпуск уходит сразу, как раньше."""
+    broker = FakeBroker()
+    ex = await _ready(sqlite_db, broker)
+    await open_task(sqlite_db, "t1")
+    await ex.tick()
+    async with sqlite_db() as s:
+        await s.execute(update(RoomTaskRow).values(waiting_decision_owner="owner", waiting_reason="решение",
+                                                   waiting_until=utc_naive_now() + timedelta(days=1)))
+        await s.commit()
+    await _finish(ex, broker)
+    card = await _card(sqlite_db)
+    assert (card.status, card.waiting_reason) == ("blocked", "решение")
+    (request,) = await _messages(sqlite_db)
+    assert request.message_id == "office-release:101"

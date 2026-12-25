@@ -11,7 +11,7 @@ from dataclasses import asdict
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import delete, null, select, update
+from sqlalchemy import and_, case, delete, exists, func, null, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db.engine import get_session
@@ -22,12 +22,15 @@ from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.office import file_barrier
 from vera_shared.office.batch_claims import BATCH, batch_id
 from vera_shared.office.dispatch.offers_repo import executor_gone
-from vera_shared.office.executors.broker_marks import CHECKED
+from vera_shared.office.executors.broker_config import ACCESS_ROOM
+from vera_shared.office.executors.broker_marks import CHECKED, open_mark
 from vera_shared.office.executors.broker_port import BrokerRunRequest
 from vera_shared.office.executors.broker_returns import Rework
 from vera_shared.office.executors.broker_run_state import ActiveRun, LeaseHolder, ModelPick
+from vera_shared.office.registry.registry_repo import executor_for_update
+from vera_shared.office.routing import policy_repo
 from vera_shared.office.routing.project_key import project_key_or_none
-from vera_shared.room.claim_gate import check_new_lease
+from vera_shared.room.claim_gate import FINAL_STATUSES, check_new_lease
 from vera_shared.room.lease_instances import resolve_instance
 from vera_shared.room.task_errors import StaleLease
 from vera_shared.room.task_events import record_event
@@ -40,6 +43,7 @@ log = logging.getLogger(__name__)
 LEASE_S = 900
 QUOTA = "@quota"
 _ENDED = ("settled", "refused", CHECKED)
+CARD_CLOSED = "card_closed"  # карточку закончили или отменили посреди прогона
 Run = OfficeBrokerRunRow
 
 
@@ -58,10 +62,6 @@ async def keep_run(s: AsyncSession, who: LeaseHolder, run: ActiveRun, state: str
     now = utc_naive_now()
     row = await s.scalar(select(Run).where(Run.key == run.key).with_for_update())
     if row is None:
-        other = await s.scalar(select(Run.key).where(
-            Run.room == run.room, Run.task_id == run.task_id, Run.finished_at.is_(None)))
-        if other is not None:
-            raise StaleLease(f"{run.task_id!r} already has the unfinished broker run {other}")
         row = Run(key=run.key, room=run.room, task_id=run.task_id,
                   principal=run.submitter or who.principal, started_at=now)
         s.add(row)
@@ -73,21 +73,61 @@ async def keep_run(s: AsyncSession, who: LeaseHolder, run: ActiveRun, state: str
     row.request = null() if ended or run.request is None else asdict(run.request)
 
 
+async def close_left(s: AsyncSession, run: ActiveRun) -> None:
+    """Перед записью следа run: другая незаконченная строка карточки. Прежний код таблицы не знал и мог
+    довести прогон, не закрыв строку. Решает журнал: открыт там другой прогон или никакой — строка закрывается."""
+    other = await s.scalar(select(Run.key).where(
+        Run.room == run.room, Run.task_id == run.task_id, Run.finished_at.is_(None), Run.key != run.key))
+    if other is None:
+        return
+    mark = await open_mark(s, run.room, run.task_id)
+    if mark is not None and mark.data["broker_run"]["key"] == other:
+        raise StaleLease(f"{run.task_id!r} already has the unfinished broker run {other}")
+    await finish_run(s, other, "settled")
+
+
 async def finish_run(s: AsyncSession, key: str, state: str) -> None:
     await s.execute(update(Run).where(Run.key == key).values(
-        state=state, finished_at=utc_naive_now(), request=null()))
+        state=state, finished_at=utc_naive_now(), request=null(), context={}))
 
 
-async def save_check(run: ActiveRun, why: str | None) -> None:
-    """Неудачная сверка с Брокером; why нет — он ответил. Без записи прогон идёт дальше."""
+async def erase_ended() -> None:
+    """Текст карточки и запрос не переживают прогон. Итог без освобождения (settled) ещё нужен новому
+    циклу, поэтому его строка ждёт конца аренды. Строки законченных и отменённых карточек закрываются."""
+    task = RoomTaskRow
+    needed = exists().where(
+        task.room == Run.room, task.task_id == Run.task_id, task.status.not_in(FINAL_STATUSES),
+        or_(Run.finished_at.is_(None), and_(
+            Run.state == "settled", task.lease_holder.is_not(None),
+            task.holder_instance == Run.holder_instance, task.fencing_token == Run.fencing)))
     try:
         async with get_session() as s:
-            await s.execute(update(Run).where(Run.key == run.key).values(
-                checks=run.checks, unclear_since=run.unclear_since, unclear_reason=why,
-                context=_context(run)))
+            await s.execute(update(Run).where(
+                or_(Run.finished_at.is_(None), Run.context != {}), ~needed,
+            ).values(state=case((Run.finished_at.is_(None), CARD_CLOSED), else_=Run.state),
+                     finished_at=func.coalesce(Run.finished_at, utc_naive_now()), request=null(), context={},
+                     ).execution_options(synchronize_session=False))
+            await s.commit()
+    except Exception as exc:
+        log.warning("ended broker runs not erased: %s", type(exc).__name__)
+
+
+async def save_check(who: LeaseHolder, run: ActiveRun, why: str | None) -> None:
+    """Неудачная сверка с Брокером; why нет — он ответил. Без записи прогон идёт дальше.
+    StaleLease — прогон уже ведёт другой цикл: его строку трогать нельзя, этот цикл прогон бросает."""
+    try:
+        async with get_session() as s:
+            mine = await s.execute(update(Run).where(
+                Run.key == run.key, Run.holder_instance == who.instance_id, Run.fencing == run.fencing,
+                Run.finished_at.is_(None),
+            ).values(checks=run.checks, unclear_since=run.unclear_since, unclear_reason=why,
+                     context=_context(run)))
             await s.commit()
     except Exception as exc:
         log.warning("check of run %s not stored: %s", run.key, type(exc).__name__)
+        return
+    if not mine.rowcount and await led_by_another(who, run):
+        raise StaleLease(f"run {run.key} is led by another loop")
 
 
 async def stored_request(s: AsyncSession, key: str) -> BrokerRunRequest | None:
@@ -147,6 +187,14 @@ async def take_over(who: LeaseHolder, key: str, previous: str) -> ActiveRun | No
                 s, task, now, agent=who.principal, via="next", broker_offer=True) is not None
                 or await file_barrier.refusal(s, task, file_barrier.Taker(
                     who.principal, ident.instance_id), via="next") is not None):
+            return None
+        # прежний экземпляр мог снова выйти на связь, а допуск — кончиться уже после left_runs
+        ex = await executor_for_update(s, previous)
+        if ex is not None and not executor_gone(ex.status, ex.last_seen_at, now):
+            return None
+        grant = await policy_repo.current_grant(s, ACCESS_ROOM, task.project or "")
+        if who.principal not in policy_repo.principals_of(grant):
+            log.warning("%s: run %s not continued, no grant for the project", who.principal, key)
             return None
         fence = task.fencing_token
         outcome = apply_claim(task, agent=who.principal, now=now, lease_seconds=LEASE_S,
