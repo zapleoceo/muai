@@ -654,9 +654,8 @@ async def test_every_office_section_and_owner_actions(served, chromium, width):
     assert await board.is_visible() == (width == 1280)
     assert page.url.endswith("#task:main:T-held")
     assert await card.get_by_role("button", name="Ответить").count() == 1
+    await card.get_by_label("Причина (необязательно)").fill("проверка пульта")
     await card.locator("[data-action='pause']").click()
-    await card.get_by_label("Причина").fill("проверка пульта")
-    await card.get_by_label("Причина").press("Enter")
     await card.locator("[data-action='resume']").wait_for()
     await card.get_by_label("Ответ").fill("my.zapleo.com")
     await card.get_by_role("button", name="Ответить").click()

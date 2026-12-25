@@ -275,7 +275,7 @@ AIbroker (маршрут `/management/usage` со скоупом `usage:read`); 
 | `GET /console/api/overview` | `Overview`: `HourFlow`, `Executor`, `ActiveTask`, `SlaDay` | `get_overview` → `overview` |
 | `GET /console/api/tasks/{room}/{id}` | `TaskCard` (`EventView`, `QuestionView`, `AnswerView`, `Holder`) | `task_card` → `load_detail` |
 | `POST …/{id}/answer` | `AnswerBody` | `answer` |
-| `POST …/{id}/actions/{continue\|snooze\|pause\|resume\|wait_resolve\|cancel}` | `ReasonBody` | `task_action` |
+| `POST …/{id}/actions/{continue\|snooze\|pause\|resume\|wait_resolve\|cancel}` | `TaskActionBody`: владельцу причина по желанию, пустая пишется как `OWNER_DEFAULT_REASON` («решение владельца в Пульте»); агенту через MCP (`ACTOR`) пустая причина — 422, как прежде | `task_action` |
 | `GET /console/api/inbox/dispatcher-route` | `OfficeDispatcherRoute` с версией и шагами `RouteStep` | `get_dispatcher_route` → `office_dispatcher_route`, `dispatcher_runtime` и `queue_detail` |
 | `GET /console/api/sla?days=1..90` | `SlaView` | `sla_view` → `created_and_first_claim`, `summarize` |
 | `GET /console/api/guards` | `GuardsView`: `Guard`, `GuardChange`, `GuardHit` | порт `GuardStore.view` |
@@ -402,7 +402,7 @@ AIbroker (маршрут `/management/usage` со скоупом `usage:read`); 
 |---|---|
 | Задачи (`tasks.js`, `kanban.js`, `css/kanban.css`) | Канбан, см. ниже; кнопка «Новая задача» у доски |
 | Рабочий стол | Виджеты, лента, ответы на вопросы и график за сутки. Подробности в `console-desktop.md` |
-| Карточка задачи (`task.js`, `task-summary.js`) | Строка состояния, открытый вопрос с полем ответа, путь, что сделано и что дальше, время и люди (см. `console-inspector.md`), действия по статусу с подписанным полем причины, ход работы; служебное — в раскрытии |
+| Карточка задачи (`task.js`, `task-summary.js`) | Строка состояния, открытый вопрос с полем ответа, путь, что сделано и что дальше, время и люди (см. `console-inspector.md`), действия по статусу в одно нажатие (поле причины необязательно; «Отменить задачу» — с одним подтверждением; после паузы и снятия паузы — кнопка «Отменить»), ход работы; служебное — в раскрытии |
 | Исполнители (`agent-directory.js`, `agent-record.js`, `executors.js`) | В правой панели карты агентов: поиск, регистрации, аренда, ответственные и график закрытий за неделю |
 | Скорость захвата (`sla.js`) | см. раздел ниже |
 | Коннекторы (`connections.js`: серверы MCP `hub-servers.js`, источники `connectors.js`; права `agent-access.js`), блок «Сайты и Cloudflare» (`sites.js`, `cloudflare.js`) | Подключения; посещаемость сайтов, см. «Сайты» ниже |
