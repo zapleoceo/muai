@@ -191,7 +191,13 @@ async def confirmed(items: Iterable[dict]) -> dict[str, dict]:
     return {hashes[key]: {"confirmed": True, "explanation": words, "needs_review": False} for key, words in said.items()}
 
 
-async def append_review(page: dict, month: str) -> dict:
+async def review(month: str, size: int | None = sources.PAGE) -> dict:
+    """Письма месяца и операции карты Bybit. Журнал читается один раз."""
+    rows = await st.rows(ledger.STORE)
+    return await append_review(await sources.BudgetAgent.review(month, size=size, rows=rows), month, rows)
+
+
+async def append_review(page: dict, month: str, rows: list[dict]) -> dict:
     scope = bybit.account_scope()
     if not scope:
         return page
@@ -200,7 +206,6 @@ async def append_review(page: dict, month: str) -> dict:
     if not cache:
         return page
     through = min(datetime.combine(last, time(), st.TZ), datetime.now(UTC) - READ_LAG)
-    rows = await st.rows(ledger.STORE)
     answered = await confirmed(cache["items"].values())
     known = sources.known_signatures(rows) | {sources.signature(r) for r in page["items"]}
     existing = {r["id"]: r for r in rows}

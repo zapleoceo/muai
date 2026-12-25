@@ -1,7 +1,7 @@
 /** Под графиком: текущий баланс, каждый счёт с остатком и источником данных, источники без счёта и подключения. */
 import { h } from "../dom.js";
-import { getStored, remember } from "../kit.js";
 import { bybitPanel } from "./finance-bybit.js";
+import { accountName } from "./finance-chart-kit.js";
 import { monoPanel } from "./finance-mono.js";
 import { totalNotes } from "./finance-totals.js";
 
@@ -10,8 +10,6 @@ const cents = new Intl.NumberFormat("ru-RU", {maximumFractionDigits:2});
 const money = (value, code) => digits.format(value) + " " + code;
 const day = iso => iso.split("-").reverse().join(".");
 const note = (text, cls = "") => h("p", {class:"fin-note" + cls}, text);
-const ZERO = "finance.zeroBalances";
-const LINK_AGE = 3 * 3600e3;  // прямой источник читается каждый час
 const MAIN = ["VND", "USD", "UAH", "EUR"];
 const PANELS = {Mono:".fin-mono", Bybit:".fin-bybit"};
 const moment = value => new Date(typeof value === "number" ? value * 1000 : value).valueOf();
@@ -31,13 +29,13 @@ function latest(account, days) {
     anchored:known >= 0 && account.anchors.includes(days[at])};
 }
 
-/** Скрыть можно только ноль, прочитанный сегодня через работающий источник. Неизвестное и устаревшее видно всегда. */
-function confirmedZero(point, source) {
-  const now = Date.now();
-  if (!point?.anchored || Number(point.value) !== 0 || source.error ||
-    point.day !== new Date(now).toLocaleDateString("en-CA", {timeZone:"Asia/Ho_Chi_Minh"})) return false;
-  return !source.connection || Boolean(source.contact) && now - moment(source.contact) < LINK_AGE;
+function count(n, one, few, many) {
+  const d = n % 10, t = n % 100;
+  return n + " " + (d === 1 && t !== 11 ? one : d >= 2 && d <= 4 && (t < 12 || t > 14) ? few : many);
 }
+
+/** Ноль и неизвестный остаток стоят под свёрнутой строкой; ошибка чтения названа и на ней. */
+const empty = point => !point || Number(point.value) === 0;
 
 function origin(source) {
   if (source.connection) return "Прямое подключение · " + source.connection;
@@ -82,7 +80,7 @@ function channel(c) {
 
 /**
  * @param {object} report ответ `/overview`
- * @param {object} ctx finance, state (что раскрыто), redraw, reload, refresh, stale, coverage и сведения для подключений
+ * @param {object} ctx finance, state (что раскрыто), redraw, reload, refresh, coverage и сведения для подключений
  */
 export function accountsPanel(report, ctx) {
   const {finance, state, redraw} = ctx;
@@ -92,21 +90,27 @@ export function accountsPanel(report, ctx) {
     const account = group?.accounts.find(a => a.account === source.account);
     return {source, group, account, point:account ? latest(account, days) : null};
   });
-  const showZero = getStored(ZERO, true);
-  const zeros = ctx.stale ? [] : rows.filter(r => confirmedZero(r.point, r.source));
-  const seen = showZero ? rows : rows.filter(r => !zeros.includes(r));
+  const funded = rows.filter(r => !empty(r.point)), rest = rows.filter(r => empty(r.point));
   const codes = order([...new Set(rows.map(r => r.source.currency))]);
 
   const total = usd?.totals.at(-1);
-  const tiles = codes.filter(code => currencies[code]).map(code => {
+  const tile = code => {
     const sum = currencies[code].totals.at(-1), carried = currencies[code].carried?.at(-1);
     return h("div", {class:"fin-tile", "data-key":"tile:" + code}, h("span", {}, code),
       h("strong", {}, sum == null ? "—" : (carried ? "≈ " : "") + digits.format(sum)));
-  });
+  };
+  const listed = codes.filter(code => currencies[code]);
+  const idle = listed.filter(code => !Number(currencies[code].totals.at(-1)) && !funded.some(r => r.source.currency === code));
+  const tiles = listed.filter(code => !idle.includes(code)).map(tile);
+  const broken = idle.filter(code => rows.some(r => r.source.currency === code && r.source.error)).length;
+  const folded = (name, title, content) => h("details", {class:"fin-coverage", "data-key":"fin-" + name}, h("summary", {}, title), content);
   const now = h("section", {class:"fin-card fin-now", "aria-label":"Текущий баланс"},
     h("header", {class:"fin-panel-header"}, h("h2", {}, "Текущий баланс"), h("small", {}, days.length ? "на " + day(days.at(-1)) : "")),
     h("div", {class:"fin-now-row"}, h("strong", {class:"fin-now-total"}, total == null ? "—" : "≈ " + cents.format(total) + " USD"),
       tiles.length ? h("div", {class:"fin-tiles"}, ...tiles) : null),
+    idle.length ? folded("idle", "Ещё " + count(idle.length, "валюта", "валюты", "валют") + ": ноль или остаток неизвестен" +
+      (broken ? " · с ошибкой чтения: " + broken : ""),
+      h("div", {class:"fin-tiles"}, ...idle.map(tile))) : null,
     ...(total != null ? ["Все валюты вместе по последнему курсу.", ...totalNotes(usd, days.length - 1, days)] :
       usd?.gaps?.length ? ["Нет курса: " + usd.gaps.map(g => g.currency).join(", ") + ". Остатки по валютам точные."] :
         totalNotes(usd, days.length - 1, days)).map(text => note(text)));
@@ -116,25 +120,26 @@ export function accountsPanel(report, ctx) {
     const outside = account?.excluded;
     const setup = PANELS[source.connection];
     return h("li", {class:"fin-source-row", "data-key":key},
-      h("div", {class:"fin-source-account"}, h("strong", {}, source.account), note(origin(source))),
+      h("div", {class:"fin-source-account"}, h("strong", {}, accountName(source.account)), note(origin(source))),
       h("div", {class:"fin-source-balance"},
         h("strong", {class:Number(point?.value) < 0 ? "negative" : ""}, point ? (point.estimated ? "≈ " : "") + money(point.value, source.currency) : "— " + source.currency),
         point?.estimated || outside ? note([point?.estimated ? "оценка" : "", outside ? "не входит в итог" : ""].filter(Boolean).join(", ")) : null),
       h("div", {class:"fin-source-state"}, h("div", {}, note(updated(source, point)),
         source.error ? note(source.error, " fin-row-warning") : null),
-        setup ? h("button", {type:"button", class:"ghost", "aria-label":"Настроить: " + source.account, onclick:() => configure(setup)}, "Настроить") :
-          source.connection ? null : h("button", {type:"button", class:"ghost", "aria-expanded":String(open), "aria-label":"Указать остаток: " + source.account,
+        setup ? h("button", {type:"button", class:"ghost", "aria-label":"Настроить: " + accountName(source.account), onclick:() => configure(setup)}, "Настроить") :
+          source.connection ? null : h("button", {type:"button", class:"ghost", "aria-expanded":String(open), "aria-label":"Указать остаток: " + accountName(source.account),
             onclick:() => { state.balance = open ? "" : key; redraw(); }}, "Указать остаток")),
       open && !source.connection ? balanceForm({finance, account:source.account, code:source.currency, group:group || {}, today,
         done:async () => { state.balance = ""; await ctx.reload(); }, close:() => { state.balance = ""; redraw(); }}) : null);
   }
-  const accounts = h("section", {class:"fin-card fin-accounts", "aria-label":"Счета"},
-    h("header", {class:"fin-panel-header"}, h("h2", {}, "Счета"),
-      rows.length ? h("label", {class:"fin-zero-toggle"}, h("input", {type:"checkbox", checked:showZero,
-        onchange:ev => { remember(ZERO, ev.target.checked); redraw(); }}), "Показывать нулевые балансы") : null),
-    h("ul", {class:"fin-source-list bare"}, ...codes.flatMap(code => seen.filter(r => r.source.currency === code).map(row))),
-    rows.length ? null : note("Подтверждённых счетов пока нет. Подключите банк ниже или укажите остаток в ручном журнале."),
-    !showZero && zeros.length ? note("Скрыто счетов с нулём: " + zeros.length + ". Общий итог не меняется.") : null);
+  const list = found => h("ul", {class:"fin-source-list bare"},
+    ...codes.flatMap(code => found.filter(r => r.source.currency === code).map(row)));
+  const failed = rest.filter(r => r.source.error).length;
+  const accounts = h("section", {class:"fin-card fin-accounts", "aria-label":"Счета"}, h("h2", {}, "Счета"),
+    funded.length ? list(funded) : null,
+    rest.length ? folded("rest", "Ещё " + count(rest.length, "счёт", "счёта", "счетов") + ": ноль или остаток неизвестен" +
+      (failed ? " · с ошибкой чтения: " + failed : ""), list(rest)) : null,
+    rows.length ? null : note("Подтверждённых счетов пока нет. Подключите банк ниже или укажите остаток в ручном журнале."));
 
   // Раскрытое подключение и набранный в нём ключ переживают перерисовку экрана.
   if (!state.panels || state.month !== ctx.month || state.bybit !== ctx.bybit) Object.assign(state, {month:ctx.month, bybit:ctx.bybit,

@@ -92,7 +92,7 @@ async def test_balance_accounts_and_calendar(served, chromium, monkeypatch, hous
         chart = view.get_by_role("region", name="Остатки счетов")
         assert "хотя бы за два дня" in await chart.inner_text() and (await chart.bounding_box())["height"] < 220
         assert await view.get_by_role("button", name="Обновить", exact=False).count() == 0
-        assert await accounts.locator(".fin-source-row").count() == 4
+        assert await accounts.locator(":scope > ul .fin-source-row").count() == 3  # пустая карта свёрнута
         mono = accounts.locator(".fin-source-row", has_text="Карта Альфа")
         for words in ("Прямое подключение · Mono", "Обновлено", "Последняя проверка банка не удалась"):
             assert words in await mono.inner_text()

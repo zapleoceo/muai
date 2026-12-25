@@ -5,7 +5,7 @@ import asyncio
 import hashlib
 import time as clock
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, time
+from datetime import UTC, date, datetime, time
 from weakref import WeakKeyDictionary
 
 from vera_shared.finance import deposit_repo, feed
@@ -28,7 +28,9 @@ from dashboard.console.financier.deps import Unavailable
 from dashboard.console.inbox import repo
 from dashboard.console.studio_team import state as st
 
-KINDS = (ledger.STORE, "finance_review", bybit_sync.STORE, mono_sync.STORE, mono_sync.CACHE, poster_review.STORE)
+KINDS = (ledger.STORE, "finance_review", bybit_sync.STORE, mono_sync.CACHE, poster_review.STORE)
+# Mono отмечает в подключении каждое чтение банка. На строки очереди эти часы не влияют.
+CLOCKS = {"last", "due", "retry", "next_profile", "profile", "recent", "cursor"}
 # Письмо той же переписки за другой месяц отпечаток не видит, поэтому сборка живёт недолго.
 MAX_AGE_S = 600
 KEEP_MONTHS = 3
@@ -52,8 +54,8 @@ def waiting(row: dict) -> bool:
 
 
 async def _collect(month: str) -> list[dict]:
-    page = await bybit_sync.append_review(await sources.BudgetAgent.review(month, size=None), month)
-    book, found = await overview.read(limit=None), {r["id"]: r for r in page["items"]}
+    page, book = await asyncio.gather(bybit_sync.review(month, size=None), overview.read(limit=None))
+    found = {r["id"]: r for r in page["items"]}
     attached = page.get("attached", {})
     rows = {}
     for row in book["items"]:  # новые сверху: у ежемесячной записи остаётся последний срок
@@ -64,19 +66,40 @@ async def _collect(month: str) -> list[dict]:
     return sorted(kept, key=lambda r: r["movement_day"], reverse=True)
 
 
+def _still(doc: dict) -> dict:
+    return {k: v for k, v in doc.items() if k not in CLOCKS}
+
+
+async def _connections() -> list[dict]:
+    """Подключения Mono без времени чтения банка."""
+    return [{**_still(doc), "accounts": {key: _still(account) for key, account in sorted(doc.get("accounts", {}).items())}}
+            for doc in await st.rows(mono_sync.STORE)]
+
+
+async def _letters(start: date, end: date) -> list:
+    if not sources.enabled():
+        return []
+    left, right = (datetime.combine(d, time(), st.TZ).astimezone(UTC).replace(tzinfo=None) for d in (start, end))
+    return [await review_queue_repo.letters_mark(left - receipt.EARLY, right + receipt.LATE), sorted(await repo.work_chats())]
+
+
+async def _answers() -> list:
+    """Ответ в ленте лежит вне документов Финансов."""
+    if not (scope := bybit.account_scope()):
+        return []
+    cards = [item for doc in await st.rows(bybit_sync.STORE) if doc["id"].startswith(scope + "/") for item in doc["items"].values()]
+    return sorted((key, said["explanation"]) for key, said in (await bybit_sync.confirmed(cards)).items())
+
+
+async def _cafe() -> list:
+    return await deposit_repo.entries(poster_sync.SOURCE + ":" + poster.account_scope()) if poster.configured() else []
+
+
 async def _mark(month: str) -> str:
     """Дешёвый отпечаток всего, от чего зависят строки. Не изменился — очередь не пересобирается."""
     start, end = ledger.period(month)
-    parts = [str(start), str(ledger.today()), bybit.account_scope(), await review_queue_repo.documents_mark(KINDS)]
-    if sources.enabled():
-        left, right = (datetime.combine(d, time(), st.TZ).astimezone(UTC).replace(tzinfo=None) for d in (start, end))
-        parts += [await review_queue_repo.letters_mark(left - receipt.EARLY, right + receipt.LATE), sorted(await repo.work_chats())]
-    if scope := bybit.account_scope():  # ответ в ленте лежит вне документов Финансов
-        cards = [item for doc in await st.rows(bybit_sync.STORE) if doc["id"].startswith(scope + "/") for item in doc["items"].values()]
-        parts.append(sorted((key, said["explanation"]) for key, said in (await bybit_sync.confirmed(cards)).items()))
-    if poster.configured():
-        parts.append(await deposit_repo.entries(poster_sync.SOURCE + ":" + poster.account_scope()))
-    return hashlib.sha256(repr(parts).encode()).hexdigest()
+    parts = await asyncio.gather(review_queue_repo.documents_mark(KINDS), _connections(), _letters(start, end), _answers(), _cafe())
+    return hashlib.sha256(repr([str(start), str(ledger.today()), bybit.account_scope(), *parts]).encode()).hexdigest()
 
 
 @dataclass
@@ -106,10 +129,13 @@ async def read(month: str = "") -> dict:
         return built
 
 
+async def _asked() -> dict | Unavailable:
+    return await open_questions.open_questions() if feed.shown() else {"items": [], "has_more": False}
+
+
 async def counts(month: str = "") -> dict:
     """Числа для меню. `None` — неизвестно, это не ноль."""
-    queue = await read(month)
-    asked = await open_questions.open_questions() if feed.shown() else {"items": [], "has_more": False}
+    queue, asked = await asyncio.gather(read(month), _asked())
     numbers = {"month": queue["month"], "cursor": queue["cursor"], "review": queue["count"]}
     if isinstance(asked, Unavailable):
         return {**numbers, "questions": None, "proposals": None, "more": False}
