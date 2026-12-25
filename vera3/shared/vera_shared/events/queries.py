@@ -13,6 +13,7 @@ from sqlalchemy import select, text
 from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow
 from vera_shared.events.visibility import HIDDEN_STATUS
+from vera_shared.redact_view import redact_view
 from vera_shared.timeutil import utc_naive_now
 
 PREVIEW_CHARS = 300
@@ -24,7 +25,7 @@ def event_preview(row: Any) -> dict[str, Any]:
         "source": row.source,
         "account": row.account,
         "occurred_at": row.occurred_at.isoformat(),
-        "content_preview": (row.content_text or "")[:PREVIEW_CHARS],
+        "content_preview": redact_view(row.content_text or "")[:PREVIEW_CHARS],  # маска до вырезки
         "importance": row.importance,
         "project": row.project,
     }
