@@ -14,11 +14,10 @@ DONE = (2, "done", {"importance": 1}, None)
 
 
 @pytest.fixture(autouse=True)
-def clock(monkeypatch):
-    now = [10_000.0]
-    monkeypatch.setattr(server_fault, "monotonic", lambda: now[0])
-    monkeypatch.setattr(server_fault, "_answered_at", float("-inf"))
-    return now
+def fresh(monkeypatch):
+    monkeypatch.setattr(server_fault, "_pass", 0)
+    monkeypatch.setattr(server_fault, "_answered", 0)
+    monkeypatch.setattr(server_fault, "_unjudged", {})
 
 
 @pytest.mark.parametrize(("error", "status"), [
@@ -35,15 +34,38 @@ def test_only_an_answer_with_5xx_is_a_server_fault(error, status):
 
 
 def test_outage_costs_nothing():
-    assert server_fault.settle([FAULT], set()) == [(1, NO_CAPACITY, None, ERROR)]
+    for _ in range(5):
+        assert server_fault.settle([FAULT], set()) == [(1, NO_CAPACITY, None, ERROR)]
 
 
-def test_event_is_at_fault_while_others_get_answers(clock):
+def test_event_is_at_fault_when_another_is_answered_in_the_same_pass():
     assert server_fault.settle([FAULT, DONE], set()) == [(1, "pending", None, ERROR), DONE]
-    clock[0] += 29 * 60
-    assert server_fault.settle([FAULT], set())[0][1] == "pending"
-    clock[0] += 2 * 60
+
+
+def test_event_is_at_fault_when_others_were_answered_after_its_5xx():
+    """Событие всегда одно в своём проходе: первый 5xx ничего не стоит, следующий уже попытка."""
     assert server_fault.settle([FAULT], set())[0][1] == NO_CAPACITY
+    server_fault.settle([DONE], set())
+    assert server_fault.settle([FAULT], set())[0][1] == "pending"
+    assert server_fault.settle([FAULT], set())[0][1] == NO_CAPACITY   # с тех пор никто не ответил
+
+
+def test_start_of_an_outage_costs_nothing():
+    """Брокер только что отвечал и упал: ни попыток, ни дробления пачек, сколько бы он ни лежал."""
+    server_fault.settle([DONE], set())
+    for _ in range(5):
+        batch = [(n, SERVER_FAULT, None, ERROR) for n in (3, 4)]
+        got = server_fault.settle([FAULT, *batch], {3, 4})
+        assert [(status, error) for _, status, _, error in got] == [(NO_CAPACITY, ERROR)] * 3
+    recovered = [(n, "done", {"importance": 1}, None) for n in (1, 3, 4)]
+    assert server_fault.settle(recovered, {3, 4}) == recovered
+    assert server_fault._unjudged == {}
+
+
+def test_memory_of_unjudged_faults_is_bounded(monkeypatch):
+    monkeypatch.setattr(server_fault, "_REMEMBERED", 2)
+    server_fault.settle([(n, SERVER_FAULT, None, ERROR) for n in (1, 2, 3)], set())
+    assert list(server_fault._unjudged) == [2, 3]
 
 
 def test_batch_is_split_before_anybody_is_blamed():

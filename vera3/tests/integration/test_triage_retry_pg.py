@@ -150,7 +150,7 @@ async def test_event_the_broker_always_fails_on_dies(pg_db, model, monkeypatch):
     """Остальные события Брокер разбирает, значит это не простой."""
     from brain_triage import server_fault
     from brain_triage.worker import process_pending
-    monkeypatch.setattr(server_fault, "_answered_at", float("-inf"))
+    monkeypatch.setattr(server_fault, "_unjudged", {})
     bad = await _add(pg_db)
 
     async def answer(row):

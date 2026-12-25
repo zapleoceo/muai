@@ -194,9 +194,9 @@ always timed out was paid for forever. Now a timeout, a refusal or an unusable a
 and sets `triage_next_retry_at` (`after_failure`: 1, 5, 30, 120, 720 min, then `dead`); the claim skips an event until
 that time. Only the very first batch miss, before any other failure, is free and is retried singly at once. An outage (`NO_CAPACITY`: cap, cooldown, 429,
 Broker down) spends no attempt: `after_outage` waits a tenth of the event's age, 30 s to 30 min. `JOB_RUNNING` waits 15 s.
-A 5xx from the Broker (`is_server_error`, status `SERVER_FAULT`) is judged by `server_fault.settle`: when this replica has triaged any event
-within the last 30 minutes, the Broker works and the fault is in the event, so it costs an attempt (a batch is split into single
-calls first). Otherwise it is an outage.
+A 5xx from the Broker (`is_server_error`, status `SERVER_FAULT`) is judged by `server_fault.settle`: it costs an attempt only when the Broker
+answered this replica for another event in the same pass or after this 5xx (then the next 5xx of the event is charged); a batch is split
+into single calls first. An answer from before the 5xx proves nothing, so the start of an outage spends no attempts and splits no batches.
 An answer whose `importance` is not an integer from 0 to 100 (`usable_importance`) fails that event only; `"75"` and `75.0` are taken as 75.
 Success resets the counter. An exception (`error`) is counted the same way by `retry_errors`. `dead` is no longer
 a trap: `dead_until` gives one more try a day, exactly 3 times, 9 calls in all
