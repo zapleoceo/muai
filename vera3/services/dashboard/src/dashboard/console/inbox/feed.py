@@ -58,7 +58,7 @@ DECISIONS = ("pending", "action", "memory", "noise", "work")
 
 TASK_FILTERS = ("open", "unclaimed", "working", "waiting", "stuck")
 UNDECIDED = "undecided"
-BACKLOG_PAGES = 10
+BACKLOG_LIMIT = 500
 
 
 def security_view(receipt: Row | None) -> Row:
@@ -244,15 +244,7 @@ async def _office(now: datetime, count: Counter, last: dict, scope: DisplayScope
 
 async def _undecided(scope: DisplayScope, chats: set[str], asked: set[int]) -> list[int]:
     """Единый отбор «Ждут решения»: по нему считается счётчик и выводятся строки."""
-    backlog: set[int] = set()
-    before = 0
-    for _ in range(BACKLOG_PAGES):
-        page = await recovery.backlog(before)
-        backlog.update(item["event_id"] for item in page["items"])
-        before = page.get("next") or 0
-        if not before:
-            break
-    ids = await marks.undecided_ids(asked | backlog)
+    ids = await marks.undecided_ids(asked | await recovery.unfinished_ids(BACKLOG_LIMIT))
     if not ids:
         return []
     found = []

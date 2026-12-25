@@ -73,10 +73,10 @@ async def queue(sqlite_db, monkeypatch, clock):
     return sqlite_db
 
 
-async def _add(db, ident, name="Shop", amount="-7", at="2026-01-05 09:00:00"):
+async def _add(db, ident, name="Shop", amount="-7", at="2026-01-05 09:00:00", kind="card"):
     await sql(db, "INSERT INTO fin_transactions (id, account_id, op_type, at, day, amount, currency, counterparty_raw)"
-                  " VALUES (:i, 1, 'statement', :at, :day, :m, 'USD', :n)",
-              {"i": ident, "at": at, "day": at[:10], "m": amount, "n": name})
+                  " VALUES (:i, 1, :k, :at, :day, :m, 'USD', :n)",
+              {"i": ident, "k": kind, "at": at, "day": at[:10], "m": amount, "n": name})
 
 
 def _model(*replies):

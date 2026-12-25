@@ -20,6 +20,7 @@ def _on() -> None:
 
 class Classify(BaseModel):
     explanation: str = Field(min_length=1, max_length=feed.MAX_EXPLANATION)
+    future: bool = False  # «и для следующих таких же»
 
 
 @router.get("/state")
@@ -43,11 +44,11 @@ async def get_feed(account: Annotated[int, Query(ge=0)] = 0, sign: Annotated[str
 @router.post("/{tx_id}/classify", dependencies=[Depends(_on), Depends(actions.require_same_origin)])
 async def classify(tx_id: Annotated[int, Path(ge=1)], body: Classify) -> dict:
     try:
-        await feed.classify(await scope.confirmed_refs(), tx_id, body.explanation)
+        rule = await feed.classify(await scope.confirmed_refs(), tx_id, body.explanation, future=body.future)
     except feed.NotFound:
         raise HTTPException(404, "Операция не найдена") from None
     except feed.AlreadyDecided:
         raise HTTPException(409, "Операция уже разобрана. Обновите список") from None
     except ValueError as err:
         raise HTTPException(422, str(err)) from None
-    return {"updated": [tx_id]}
+    return {"updated": [tx_id], "rule": rule}

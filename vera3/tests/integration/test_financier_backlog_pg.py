@@ -37,7 +37,7 @@ CREATE TABLE fin_explain_rules (id bigint PRIMARY KEY, pattern text, archived bo
   explanation text DEFAULT 'Магазин', direction text, currency text);
 INSERT INTO fin_accounts VALUES (1, 'mono:mine'), (2, 'mono:other');
 INSERT INTO events VALUES (7, 'done', 'telegram', 'me', '{}');
-INSERT INTO fin_transactions SELECT n, CASE WHEN n = 9 THEN 2 ELSE 1 END, 'statement', '2026-01-05 09:00+00',
+INSERT INTO fin_transactions SELECT n, CASE WHEN n = 9 THEN 2 ELSE 1 END, CASE WHEN n < 3 THEN 'card' ELSE 'statement' END, '2026-01-05 09:00+00',
   '2026-01-05', -n, 'UAH', CASE WHEN n < 3 THEN 'Магазин' END, NULL, '2026-01-06' FROM generate_series(1, 9) n;
 """
 
@@ -76,7 +76,7 @@ async def test_queue_selection_on_postgres(db, monkeypatch):  # noqa: F811
         await conn.execute("UPDATE fin_explain_rules SET created_at = '2026-12-21'")
         assert (await backlog_queue.progress(REFS, "aaaaaaaa", NOW))["reasons"]["owner_rule"] == 2
         assert 8 in await backlog_queue.due(REFS, "aaaaaaaa", NOW + timedelta(days=2), fresh=fresh)
-        found = await backlog_queue.similar(REFS, {"account_id": 1, "amount": "-1", "currency": "UAH",
+        found = await backlog_queue.similar(REFS, {"account_id": 1, "amount": "-1", "currency": "UAH", "op_type": "card",
                                                   "counterparty_raw": "магазин "})
         assert found["count"] == 2 and found["tx_ids"] == [1, 2] and found["amount_max"] == 2
         assert await backlog_queue.answers(REFS) == {}

@@ -30,32 +30,36 @@ export function txNotes(row) {
   });
 }
 
-export function chooser(send) {
+/** «И для следующих таких же»: только с этой отметкой ответ становится правилом. */
+export const futureBox = props => h("label", {class:"fin-feed-next"}, h("input", {type:"checkbox", ...props}), h("span", {}, "И для следующих таких же"));
+
+export function chooser(send, row) {
   const error = h("small", {class:"fin-row-warning", role:"alert"});
   const root = h("div", {class:"fin-feed-choose", role:"group", "aria-label":"Что это за операция"});
+  const next = row.txs.some(tx => kindOf(tx) !== "explained" && tx.future !== null) ? futureBox({}) : null;
   async function answer(text) {
     if (!text.trim() || root.hasAttribute("aria-busy")) return;
     root.setAttribute("aria-busy", "true");
     error.textContent = "";
-    try { await send(text.trim()); }
+    try { await send(text.trim(), Boolean(next?.firstChild.checked)); }
     catch (err) { error.textContent = err.message; }
     finally { root.removeAttribute("aria-busy"); }
   }
   const free = h("input", {type:"text", maxLength:300, placeholder:"Свой вариант", "aria-label":"Своё объяснение",
     onkeydown:ev => { if (ev.key === "Enter") { ev.preventDefault(); answer(free.value); } }});
-  root.append(...ready.map(p => h("button", {type:"button", class:"plain fin-chip", onclick:() => answer(p)}, p)),
+  root.append(...(next ? [next] : []), ...ready.map(p => h("button", {type:"button", class:"plain fin-chip", onclick:() => answer(p)}, p)),
     h("span", {class:"fin-feed-free"}, free,
       h("button", {type:"button", class:"plain", onclick:() => answer(free.value)}, "Готово")), error);
   return root;
 }
 
 /** Ответ владельца по всем сторонам строки, на которые ещё можно ответить. Возвращает число закрытых неизвестных. */
-export async function classify(finance, row, explanation) {
+export async function classify(finance, row, explanation, future = false) {
   let closed = 0;
   for (const tx of row.txs) {
     const kind = kindOf(tx);
     if (kind === "explained") continue;
-    await finance("/feed/" + tx.id + "/classify", {explanation});
+    await finance("/feed/" + tx.id + "/classify", {explanation, future});
     Object.assign(tx, {status:"explained", explanation, explained_by:"owner", confidence:1});
     if (kind === "unknown") closed += 1;
   }

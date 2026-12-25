@@ -138,7 +138,7 @@ async def recognised(refs: set[str], only: list[int] | None = None) -> list[dict
     if not refs or not all([await has_table(name) for name in ("fin_transactions", "financier_seen")]):
         return None
     stmt = text(
-        "SELECT t.id, t.account_id, t.day, t.amount, t.currency, t.counterparty_raw, t.description, s.outcome, b.fingerprint AS mark"
+        "SELECT t.id, t.account_id, t.day, t.amount, t.currency, t.counterparty_raw, t.description, t.op_type, s.outcome, b.fingerprint AS mark"
         " FROM fin_transactions t JOIN fin_accounts a ON a.id = t.account_id"
         " LEFT JOIN financier_seen s ON s.subject = 'tx:' || CAST(t.id AS TEXT)"
         " LEFT JOIN financier_seen b ON b.subject = 'bank:' || CAST(t.id AS TEXT)"

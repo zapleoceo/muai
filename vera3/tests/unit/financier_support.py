@@ -108,6 +108,7 @@ class FTx:
     currency: str | None
     counterparty_raw: str | None
     description: str | None
+    op_type: str | None
 
 
 @dataclass(frozen=True)
