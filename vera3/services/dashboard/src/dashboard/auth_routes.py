@@ -1,13 +1,17 @@
 """Login/logout routes — pairs with the auth/session logic in `auth.py`."""
 from __future__ import annotations
 
+import logging
+
 from fastapi import APIRouter, Request, Response
 from fastapi.responses import HTMLResponse, RedirectResponse
+from sqlalchemy.exc import SQLAlchemyError
 
 from dashboard.auth import (
     COOKIE_NAME,
     OWNER_ID,
     get_bot_username,
+    is_owner_session,
     issue_session,
     verify_telegram_auth,
 )
@@ -17,6 +21,7 @@ from dashboard.csrf import same_origin_or_403
 from dashboard.render import _AUTH_ERROR, _LOGIN_HTML, FAVICON_LINKS
 
 router = APIRouter()
+log = logging.getLogger(__name__)
 
 
 def _set_session_cookie(resp: Response) -> None:
@@ -55,24 +60,34 @@ async def dashboard_sso(code: str, next: str = "/"):
     return resp
 
 
-@router.get("/api/tg_login")
-async def tg_login(request: Request):
-    data = dict(request.query_params)
+async def _login_refusal(data: dict[str, str]) -> tuple[str, int] | None:
+    """Почему вход не принят (текст и код ответа) или None; принятая подпись гасится."""
     user_id = verify_telegram_auth(data)
     if user_id is None:
-        return HTMLResponse(
-            _AUTH_ERROR.replace("__MSG__", "Невалидная подпись Telegram")
-                       .replace("__FAVICON__", FAVICON_LINKS),
-            status_code=403,
-        )
+        return "Невалидная подпись Telegram", 403
     if user_id != OWNER_ID:
+        return f"Доступ запрещён для user_id {user_id}", 403
+    try:
+        first = await sso_repo.redeem_signature(data["hash"])
+    except (SQLAlchemyError, OSError):
+        log.exception("telegram login redemption failed")
+        return "Вход сейчас недоступен, попробуйте позже", 503
+    return None if first else ("Эта ссылка входа уже использована, войдите ещё раз", 403)
+
+
+@router.get("/api/tg_login")
+async def tg_login(request: Request):
+    refusal = await _login_refusal(dict(request.query_params))
+    # обновление страницы после входа: работает уже выданная сессия, новая не выдаётся
+    if refusal and not is_owner_session(request.cookies.get(COOKIE_NAME)):
+        message, status = refusal
         return HTMLResponse(
-            _AUTH_ERROR.replace("__MSG__", f"Доступ запрещён для user_id {user_id}")
-                       .replace("__FAVICON__", FAVICON_LINKS),
-            status_code=403,
+            _AUTH_ERROR.replace("__MSG__", message).replace("__FAVICON__", FAVICON_LINKS),
+            status_code=status,
         )
     resp = RedirectResponse(url=_after_login(request), status_code=303)
-    _set_session_cookie(resp)
+    if refusal is None:
+        _set_session_cookie(resp)
     return resp
 
 
