@@ -158,11 +158,13 @@ then poll gateway `/healthz` for 60s.
 > of hotfixes in 2026-07, one of which was masking a production crash that
 > promptly returned. Commit the same fix before calling an incident closed.
 
-Migrations are **never** run by the deploy. See
-[`.claude/commands/migrate.md`](.claude/commands/migrate.md). Applied
-migrations are recorded in `schema_migrations` (migration 021; apply with
-`vera3/scripts/apply_migration.sh`); `vera3/scripts/check_migrations.sh`
-compares that table with the files. Still write migrations idempotently.
+The deploy applies pending migrations (`vera3/scripts/apply_pending_migrations.sh`)
+before the new containers start; a dangerous one needs a mark. See
+[`.claude/commands/migrate.md`](.claude/commands/migrate.md) and
+[`vera3/docs/deploy-ops.md`](vera3/docs/deploy-ops.md#миграции-учёт-и-дрейф). Applied
+migrations are recorded in `schema_migrations` (migration 021);
+`vera3/scripts/check_migrations.sh` compares that table with the files. Still
+write migrations idempotently.
 
 Monitor: `vera3/scripts/vera3-monitor.sh`, run by root cron `*/5` straight
 from the deployed tree (`/var/www/vera3/scripts/`, no `/usr/local/bin`

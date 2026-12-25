@@ -6,13 +6,14 @@
 владельцу, готовые и отменённые задачи (attention их не пропускает в правила).
 Ответ владельца на карточку без живой аренды возвращает её в очередь в любом проекте.
 В проектах OFFICE_SELF_PICKUP вышедший срок освобождает карточку молча, а живая аренда
-без прогресса получает один запрос держателю без эскалации. Из пачки спрашивается одна карточка:
+без прогресса получает один запрос держателю без эскалации. Запросы одного прохода к одной сессии идут одним сообщением. Из пачки спрашивается одна карточка:
 та, которую сессия ведёт сейчас (`batch_claims.turn`).
 """
 from __future__ import annotations
 
 import logging
 import uuid
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
@@ -30,14 +31,17 @@ from vera_shared.room.attention import (
     LEASE_EXPIRED,
     STALE_PROGRESS,
     Attention,
+    humanize,
 )
 from vera_shared.room.messages import add_message
 from vera_shared.room.owner_block import owner_wait
+from vera_shared.room.personal import is_personal
 from vera_shared.room.review_guard import under_review
 from vera_shared.room.source_kind import SERVICE
 from vera_shared.room.task_attention import attention_map
 from vera_shared.room.task_events import record_event
 from vera_shared.room.task_lease import _unconfirmed_voice, clear_holder_wait
+from vera_shared.room.transitions import HANDOFF, LEASE, By, return_to_queue
 from vera_shared.room.watchdog_rules import Action, decide
 from vera_shared.timeutil import utc_naive_now
 from vera_shared.voice_help.attest_state import attestation_for
@@ -84,10 +88,7 @@ async def _apply(s: AsyncSession, row: RoomTaskRow, a: Action, now: datetime) ->
                        fencing_token=row.fencing_token, text=a.text, data=a.data,
                        source_kind=SERVICE)
     if a.reopen:
-        row.status = "open"
-        row.lease_holder, row.lease_until = None, None
-        row.pending_handoff_to = None
-        row.updated_at = now
+        return_to_queue(row, by=By.WATCHDOG, reset=(*LEASE, *HANDOFF), now=now)
     if (a.notify or a.broadcast) and not await attestation_for(s, row.room, row.task_id):
         text = a.text
         if a.reopen:
@@ -98,6 +99,84 @@ async def _apply(s: AsyncSession, row: RoomTaskRow, a: Action, now: datetime) ->
             s, room=row.room, message_id=f"watchdog-{uuid.uuid4().hex[:16]}",
             from_agent=AGENT, to_agent=a.notify, task_id=row.task_id,
             body=f"Сторож: {text} ({row.task_id})", status="request")
+
+
+@dataclass(frozen=True)
+class Reminder:
+    """Запрос держателю, который ждёт отправки: карточка, какой её увидел проход, и текст."""
+    row: RoomTaskRow
+    action: Action
+
+
+def _same_silence(old: RoomTaskRow, new: RoomTaskRow) -> bool:
+    return all(getattr(old, name) == getattr(new, name) for name in (
+        "status", "fencing_token", "lease_holder", "holder_session", "last_progress_at", "next_checkpoint_at",
+        "waiting_until", "waiting_decision_owner"))
+
+
+def _reminder_text(sent: list[Reminder], now: datetime) -> str:
+    if len(sent) == 1:
+        return f"Сторож: {sent[0].action.text} ({sent[0].row.task_id})"
+    row = sent[0].row
+    cards = "\n".join(
+        f"- {one.row.task_id}: {humanize(now - datetime.fromisoformat(one.action.data['checkpoint']))} назад" for one in sent)
+    return (f"Сторож: {row.holder_session or row.lease_holder}, срок обновления прошёл по карточкам:\n{cards}\n"
+            "Запишите прогресс в каждой или укажите, какая нужна помощь.")
+
+
+async def _note(s: AsyncSession, one: Reminder) -> Reminder | None:
+    """Событие в карточке. None: с момента прохода она изменилась, или её уже спросили."""
+    row = await s.get(RoomTaskRow, (one.row.room, one.row.task_id), with_for_update={"skip_locked": True})
+    if (row is None or not _same_silence(one.row, row)
+            or one.action.data["checkpoint"] in (await _context(s, row))[3]):
+        return None
+    await record_event(s, room=row.room, task_id=row.task_id, kind=one.action.kind,
+                       fencing_token=row.fencing_token, text=one.action.text, data=one.action.data,
+                       source_kind=SERVICE)
+    return Reminder(row, one.action)
+
+
+async def _remind(group: list[Reminder], now: datetime, errors: list[str]) -> list[tuple[str, str, str]]:
+    """Одно сообщение сессии и событие в каждой карточке, в одной транзакции. Сбойная карточка ждёт следующего прохода."""
+    sent: list[Reminder] = []
+    async with get_session() as s:
+        for one in sorted(group, key=lambda one: one.row.task_id):
+            try:
+                async with s.begin_nested():
+                    noted = await _note(s, one)
+            except Exception as e:
+                errors.append(_failed(one.row.room, one.row.task_id, e))
+                continue
+            if noted:
+                sent.append(noted)
+        if sent:
+            first = sent[0].row
+            await add_message(s, room=first.room, message_id=f"watchdog-{uuid.uuid4().hex[:16]}", from_agent=AGENT,
+                              to_agent=first.lease_holder, task_id=first.task_id, body=_reminder_text(sent, now),
+                              status="request")
+    return [(one.row.room, one.row.task_id, one.action.kind) for one in sent]
+
+
+def _failed(room: str, cards: str, e: Exception) -> str:
+    log.warning("watchdog: reminder about %s/%s failed: %s", room, cards, e)
+    return f"{room}/{cards}: {type(e).__name__}: {e}"
+
+
+async def _remind_sessions(reminders: list[Reminder], now: datetime) -> tuple[list[tuple[str, str, str]], list[str]]:
+    """По сообщению на сессию, о личных карточках отдельно: их сообщение видно не всем. Сбой одной сессии не мешает другим."""
+    groups: dict[tuple[str | bool | None, ...], list[Reminder]] = {}
+    for one in reminders:
+        row = one.row
+        key = (row.room, row.lease_holder, row.holder_session or row.holder_instance, is_personal(row))
+        groups.setdefault(key, []).append(one)
+    done: list[tuple[str, str, str]] = []
+    errors: list[str] = []
+    for group in groups.values():
+        try:
+            done += await _remind(group, now, errors)
+        except Exception as e:
+            errors.append(_failed(group[0].row.room, ", ".join(one.row.task_id for one in group), e))
+    return done, errors
 
 
 async def _return_answer(s: AsyncSession, row: RoomTaskRow, att: Attention, now: datetime) -> list[Action]:
@@ -125,7 +204,9 @@ async def _free_expired(s: AsyncSession, row: RoomTaskRow, att: Attention,
     return [freed]
 
 
-async def check_task(room: str, task_id: str, now: datetime) -> list[Action]:
+async def check_task(room: str, task_id: str, now: datetime,
+                     reminders: list[Reminder] | None = None) -> list[Action]:
+    """С `reminders` запрос держателю не уходит сразу: он попадает в список для общего сообщения сессии."""
     async with get_session() as s:
         row = await s.get(RoomTaskRow, (room, task_id), with_for_update=True)
         if row is None or row.status not in (*CANDIDATE_STATUSES, "blocked"):
@@ -146,6 +227,9 @@ async def check_task(room: str, task_id: str, now: datetime) -> list[Action]:
                          notices=notices, escalate=not own)
         if actions and (att.owner_paused or await under_review(s, row)
                         or await attestation_for(s, room, task_id)):
+            return []
+        if reminders is not None and (asked := [a for a in actions if a.notify]):
+            reminders += [Reminder(row, a) for a in asked]
             return []
         for a in actions:
             await _apply(s, row, a, now)
@@ -174,6 +258,7 @@ async def run_once(now: datetime | None = None) -> dict[str, Any]:
     now = now or utc_naive_now()
     errors: list[str] = []
     done: list[tuple[str, str, str]] = []
+    reminders: list[Reminder] = []
     try:
         async with get_session() as s:
             ids = await _candidates(s, now)
@@ -183,9 +268,12 @@ async def run_once(now: datetime | None = None) -> dict[str, Any]:
         return {"checked": 0, "actions": [], "error": str(e)}
     for room, task_id in ids:
         try:
-            done += [(room, task_id, a.kind) for a in await check_task(room, task_id, now)]
+            done += [(room, task_id, a.kind) for a in await check_task(room, task_id, now, reminders)]
         except Exception as e:
             log.warning("watchdog: task %s/%s failed: %s", room, task_id, e)
             errors.append(f"{room}/{task_id}: {type(e).__name__}: {e}")
+    asked, failed = await _remind_sessions(reminders, now)
+    done += asked
+    errors += failed
     await save_state("; ".join(errors)[:500] or None, now)
     return {"checked": len(ids), "actions": done, "error": errors[0] if errors else None}

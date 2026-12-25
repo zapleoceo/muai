@@ -27,6 +27,7 @@ class Topic(StrEnum):
     APPROVAL = "approval"
     WAITING_CARDS = "waiting_cards"
     INCOMING = "incoming"
+    INCOMING_DIGEST = "incoming_digest"
     RULE_CHANGED = "rule_changed"
     CLOSURE = "closure"
 
@@ -42,11 +43,12 @@ OUTCOMES = {
     Topic.RULE_CHANGED: Outcome.NOW,
     Topic.WAITING_CARDS: Outcome.DIGEST,
     Topic.CLOSURE: Outcome.DIGEST,
+    Topic.INCOMING_DIGEST: Outcome.DIGEST,
 }
 
 
 def digest_time(now: datetime) -> bool:
-    """Пора ли собирать сводки. Личных сообщений не касается."""
+    """Пора ли собирать и отправлять сводки. Личных сообщений не касается."""
     return DIGEST_FROM <= owner_local(now).hour < DIGEST_TO
 
 

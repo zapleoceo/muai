@@ -23,7 +23,7 @@ from vera_shared.timeutil import utc_naive_now
 pytestmark = pytest.mark.asyncio
 
 # Так repo.events читает текст события; без текста там CASE … REGEXP.
-TEXT = re.compile(r"substr\(events\.content_text, \?, \?\) AS content")
+TEXT = re.compile(r"events\.content_text AS content")
 VARIANTS = ({}, {"decision": "undecided"}, {"decision": "history"}, {"decision": "pending"},
             {"decision": "work"}, {"decision": "action"}, {"decision": "open"}, {"q": "Повтор"},
             {"project": "Vera"}, {"project": "-"}, {"area": "personal"}, {"area": "work"},

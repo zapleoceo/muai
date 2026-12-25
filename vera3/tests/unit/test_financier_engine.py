@@ -12,6 +12,7 @@ from dashboard.console import studio_broker
 from dashboard.console.department import role_worker, roles, store, worker
 from dashboard.console.financier import (
     agent,
+    backlog_queue,
     card,
     engine_role,
     event_review,
@@ -25,6 +26,7 @@ from dashboard.console.financier import (
 from dashboard.console.studio_team import repo
 from fastapi import HTTPException
 from financier_support import NOW, REFS, TODAY, sql
+from test_financier_backlog import COLUMNS
 from test_financier_events import _body, _seed
 from test_financier_passes import CTX, _sim
 from vera_shared.llm import subscription_route
@@ -157,6 +159,8 @@ async def test_the_request_has_one_instruction_and_no_paid_or_private_fields(sql
 
 async def test_failed_write_keeps_the_answer_and_repeats_without_the_model(sqlite_db, monkeypatch, broker):
     await _one_operation(sqlite_db, monkeypatch)
+    for statement in COLUMNS:
+        await sql(sqlite_db, statement)
     broker.replies = [EXPLAIN, DONE]
     real, broken = suggestions.remember_receipts, [True]
 
@@ -436,7 +440,7 @@ async def test_backlog_keeps_its_workflow_and_remembers_the_group(sqlite_db, mon
     monkeypatch.setenv("VERA_FINANCE_SOURCES", '[["telegram","me"]]')
     monkeypatch.setattr(engine_role.review, "plan_item_for", lambda *_: None)
     tx, = await passes.deps_ledger.transactions(REFS, tx_id=1)
-    group = engine_role.backlog_queue.account_group(tx)
+    group = engine_role.account_group(tx)
     policy = await engine_role.review.finance_policy()
     found = await engine_role.review.assess(tx, CTX)
     gate = engine_role.review.Gate(1)
@@ -444,7 +448,7 @@ async def test_backlog_keeps_its_workflow_and_remembers_the_group(sqlite_db, mon
     async def similar(_refs, _tx):
         return {"count": 1, "tx_ids": [1], "first_day": TODAY}
 
-    monkeypatch.setattr(engine_role.backlog_queue, "similar", similar)
+    monkeypatch.setattr(backlog_queue, "similar", similar)
     with pytest.raises(resume.Deferred):
         await engine_role.review.review_tx(tx, CTX, service._ask("chat:fast", resume.BACKLOG), gate)
     assert not found.evidence and gate.busy == {group}
