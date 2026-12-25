@@ -21,14 +21,12 @@ from vera_shared.room.personal import is_personal
 from vera_shared.timeutil import utc_naive_now
 
 from dashboard.console.inbox.ci import ci_notice
-from dashboard.console.inbox.mark_read_gate import OPEN, may_mark_read
+from dashboard.console.inbox.mark_read_gate import OPEN, RUN_SUBJECT, may_mark_read
 from dashboard.console.inbox.policy import Row, visible, work
 from dashboard.console.waits import OWNER_NAMES
 
 # Why a checked run needs nobody: it was green at the check. Cancelled, stale and the rest are not here.
 NOTHING_TO_DO = (SUCCEEDED, SUPERSEDED)
-# "Run failed: workflow - branch (sha)". A title written by a person ends with "(Issue #N)" and the like.
-_RUN_SUBJECT = re.compile(r"\[[^\]]+\] (?:PR )?[Rr]un failed: .+ - .+ \([0-9a-f]{7}\)")
 _HOLDERS = ("responsible", "lease_holder", "owner", "waiting_decision_owner", "pending_handoff_to")
 LINKED = ("notified", "card_opened")
 
@@ -39,7 +37,7 @@ def checked_key(row: Row, receipt: Row) -> str | None:
     repository = failure_repo(meta.get("from"), meta.get("subject"))
     if (row.get("source") != "gmail" or repository not in trust.office_repos()
             or not trust.trusted_mailbox(row.get("account")) or meta.get("direction") != "received"
-            or not _RUN_SUBJECT.fullmatch(str(meta.get("subject")).strip())
+            or not RUN_SUBJECT.fullmatch(str(meta.get("subject")).strip())
             or meta.get("attachment_names") or row.get("status") != "done"
             or not visible(row) or work(row, set())):
         return None

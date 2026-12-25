@@ -16,12 +16,14 @@ OPEN = ("task_id", "question", "review", "clarification", "fallback", "handover"
 # Money, documents: the owner reads these himself.
 _TOPICS = frozenset({"финансы", "должники", "зарплата", "документы", "виза"})
 _URL = re.compile(r"https?://\S+", re.I)
+# "Run failed: workflow - branch (sha)". A title written by a person ends with "(Issue #N)" and the like.
+RUN_SUBJECT = re.compile(r"\[[^\]]+\] (?:PR )?[Rr]un failed(?: at startup)?: .+ - .+ \([0-9a-f]{7}\)")
 # Judged by the subject only: footers of every mailing speak of passwords, prices and terms.
 _SENSITIVE = re.compile(
     r"[$€₫₽₴]|оплат|плат[её]ж|сч[её]т|квитанц|чек\b|списан|задолж|долг|тариф|invoice|payment|receipt|billing|"
     r"charged|subscription|refund|"
     r"безопасност|парол|код\b|вход[ае]?\b|войти|подозрительн|взлом|security|password|"
-    r"sign.?in|log.?in|verification|one.time|\bcode\b|\botp\b|2fa|"
+    r"sign(?:ed)?.?in|log(?:ged)?.?in|verification|one.time|\bcode\b|\botp\b|2fa|"
     r"договор|контракт|документ|виза|паспорт|налог|штраф|истека|до \d{1,2}[ ./]|"
     r"contract|agreement|document|visa|passport|\btax|expir|until|renew", re.I)
 
@@ -68,7 +70,12 @@ def may_mark_read(row: Row, receipt: Row | None) -> bool:
     if (row.get("source") != "gmail" or row.get("status") != "done" or not receipt
             or not meta or not row.get("triage") or not meta.get("subject")
             or meta.get("direction") != "received" or meta.get("attachment_names")
-            or not _final(receipt) or not visible(row) or work(row, set())):
+            or not _final(receipt)):
+        return False
+    # A link to somebody's page is not the owner's work.
+    plain = {**row, "content": _URL.sub(" ", str(row.get("content") or ""))}
+    if not visible(plain) or work(plain, set()):
         return False
     # A failed run is nobody's letter. One the Office has checked is admitted by mark_read_ci.
-    return ci_notice(row) or _plain_news(row)
+    failed_run = ci_notice(row) and RUN_SUBJECT.fullmatch(str(meta["subject"]).strip())
+    return bool(failed_run) or _plain_news(row)

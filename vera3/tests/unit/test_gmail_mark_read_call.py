@@ -56,6 +56,10 @@ CI = {"meta__bulk": None, "meta__from": "Dev <notifications@github.com>",
 
 async def test_failed_run_decided_without_a_card_is_admitted():
     assert may_mark_read(*letter(**CI))
+    startup = "[zapleoceo/muai] Run failed at startup: CI - main (abcdef1)"
+    assert may_mark_read(*letter(**{**CI, "meta__subject": startup}))
+    # A link is not the owner's work, whatever words its address has.
+    assert may_mark_read(*letter(**{**CI, "content": "https://example.test/itstep/runs/1"}))
 
 
 @pytest.mark.parametrize("changes", [
@@ -65,6 +69,8 @@ async def test_failed_run_decided_without_a_card_is_admitted():
     {"receipt__fallback": "TimeoutError"},
     {"meta__from": "GitHub <noreply@github.com>"},
     {"meta__subject": "[GitHub] A fine-grained personal access token has been added"},
+    {"meta__subject": "[zapleoceo/muai] Run failed: deploy is broken, can you look? (Issue #12)",
+     "triage__signals": [{"type": "question"}]},
     {"meta__direction": "sent"},
     {"project": "itstep"},
 ])
@@ -86,6 +92,7 @@ async def test_doubt_keeps_a_failed_run_unread(changes):
     {"meta__subject": "Special price $19"},
     {"meta__subject": "Ваш код - 557963"},
     {"meta__subject": "Новый вход в Instagram"},
+    {"meta__subject": "Unrecognized device signed in to your account"},
     {"meta__subject": "Договор продлён"},
     {"triage__topics": ["документы"]},
     {"triage__topics": ["финансы"]},
