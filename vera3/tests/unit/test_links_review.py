@@ -96,6 +96,7 @@ async def test_merge_moves_nicknames_voice_map_and_manual_links_and_unmerge_rest
     assert [(r.entity_id, r.event_id, r.token) for r in manual] == [(keep, world["call"], "Собеседник 2")]
     assert any(r.entity_id == keep and r.role == "author" and r.event_id == world["chat"] for r in links)
     assert report.counts()["event_entities_created"] == 1
+    assert report.counts()["event_entities_moved"] == 1
 
     await unmerge.unmerge(report)
     nicknames = {(r.entity_id, r.token, r.scope_kind) for r in await rows_of(gs, EntityNicknameRow)}
