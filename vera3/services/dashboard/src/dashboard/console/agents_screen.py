@@ -31,6 +31,7 @@ from vera_shared.office.batch_stages import batch_now, reserved
 from vera_shared.office.intake_common import office_room
 from vera_shared.office.registry.passport import RuntimeSettings
 from vera_shared.room.qa_broker import QUEUE as OFFICE_QA_QUEUE
+from vera_shared.room.task_status import HELD_STATUSES
 from vera_shared.timeutil import utc_naive_now
 
 from dashboard.console.agents_contracts import (
@@ -240,7 +241,7 @@ async def _live_tasks(s: AsyncSession, now: datetime) -> tuple[dict[str, list[Ro
              Instance.created_at <= task.updated_at))
     query = select(Instance.instance_id, Instance.epoch, task, batch_now(task)).join(
         task, and_(task.lease_holder == Instance.principal, binding)).where(
-            task.room == office_room(), task.status.in_(("in_progress", "blocked")), task.lease_until > now
+            task.room == office_room(), task.status.in_(HELD_STATUSES), task.lease_until > now
         ).order_by(task.updated_at.desc(), task.task_id)
     matches: dict[str, list[tuple[str, RoomTaskRow]]] = {}
     held = []

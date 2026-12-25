@@ -1,6 +1,6 @@
-"""Когда владелец получает сообщение бота: сразу, в рабочее окно или в сводке. Единственное место с этим решением.
+"""Сообщения бота владельцу: личное уходит сразу в любой час, сводки собираются по расписанию.
 
-Правила владельца от 25.12.2026: docs/owner-mail.md.
+Правила владельца от 26.12.2026: docs/owner-mail.md.
 """
 from __future__ import annotations
 
@@ -9,13 +9,13 @@ from enum import StrEnum
 
 from vera_shared.timeutil import owner_local
 
-MORNING, EVENING = 8, 22  # часы владельца; между EVENING и MORNING тихо
+DIGEST_FROM, DIGEST_TO = 8, 22  # расписание сводок, часы владельца
 
 
 class Outcome(StrEnum):
-    NOW = "now"  # сразу, и ночью
-    WINDOW = "window"  # днём сразу, ночью ждёт утра
-    DIGEST = "digest"  # строкой в утренней сводке
+    FIRST = "first"  # сразу и раньше остальных в очереди
+    NOW = "now"  # сразу
+    DIGEST = "digest"  # сводка, её собирают по расписанию
 
 
 class Topic(StrEnum):
@@ -24,53 +24,38 @@ class Topic(StrEnum):
     CLOSE_URGENT = "close_urgent"
     ANSWER = "answer"
     ORDER_DONE = "order_done"
-    QUESTION = "question"
     APPROVAL = "approval"
-    AGENT_MESSAGE = "agent_message"
-    SENT_FOR_OWNER = "sent_for_owner"
     WAITING_CARDS = "waiting_cards"
     INCOMING = "incoming"
+    INCOMING_DIGEST = "incoming_digest"
     RULE_CHANGED = "rule_changed"
     CLOSURE = "closure"
 
 
 OUTCOMES = {
-    Topic.ALARM: Outcome.NOW,
-    Topic.ORDER_FAILED: Outcome.NOW,
-    Topic.CLOSE_URGENT: Outcome.NOW,
-    Topic.ANSWER: Outcome.NOW,
-    Topic.ORDER_DONE: Outcome.WINDOW,
-    Topic.QUESTION: Outcome.WINDOW,
-    Topic.APPROVAL: Outcome.WINDOW,
-    Topic.AGENT_MESSAGE: Outcome.WINDOW,
-    Topic.SENT_FOR_OWNER: Outcome.WINDOW,
-    Topic.WAITING_CARDS: Outcome.WINDOW,
-    Topic.INCOMING: Outcome.WINDOW,
-    Topic.RULE_CHANGED: Outcome.WINDOW,
+    Topic.ALARM: Outcome.FIRST,
+    Topic.ORDER_FAILED: Outcome.FIRST,
+    Topic.CLOSE_URGENT: Outcome.FIRST,
+    Topic.ANSWER: Outcome.FIRST,
+    Topic.ORDER_DONE: Outcome.NOW,
+    Topic.APPROVAL: Outcome.NOW,
+    Topic.INCOMING: Outcome.NOW,
+    Topic.RULE_CHANGED: Outcome.NOW,
+    Topic.WAITING_CARDS: Outcome.DIGEST,
     Topic.CLOSURE: Outcome.DIGEST,
+    Topic.INCOMING_DIGEST: Outcome.DIGEST,
 }
 
 
-def awake(now: datetime) -> bool:
-    return MORNING <= owner_local(now).hour < EVENING
-
-
-def may_send(topic: Topic, now: datetime) -> bool:
-    return OUTCOMES[topic] is Outcome.NOW or awake(now)
+def digest_time(now: datetime) -> bool:
+    """Пора ли собирать и отправлять сводки. Личных сообщений не касается."""
+    return DIGEST_FROM <= owner_local(now).hour < DIGEST_TO
 
 
 def last_morning(now: datetime) -> datetime:
-    """Последнее начало рабочего окна, наивный UTC. Сводка берёт закрытое до него."""
+    """Последнее время утренней сводки, наивный UTC. Она берёт закрытое до него."""
     local = owner_local(now)
-    start = local.replace(hour=MORNING, minute=0, second=0, microsecond=0)
+    start = local.replace(hour=DIGEST_FROM, minute=0, second=0, microsecond=0)
     if start > local:
         start -= timedelta(days=1)
-    return start.astimezone(UTC).replace(tzinfo=None)
-
-
-def opens_at(topic: Topic, now: datetime) -> datetime:
-    """Когда сообщение можно показать, если оно готово сейчас. Наивный UTC."""
-    if may_send(topic, now):
-        return now
-    start = owner_local(last_morning(now)) + timedelta(days=1)
     return start.astimezone(UTC).replace(tzinfo=None)

@@ -195,14 +195,9 @@ async def test_a_cookie_of_one_answer_does_not_reach_the_next_request(monkeypatc
 async def test_the_pool_is_closed_when_the_console_stops(monkeypatch):
     from dashboard import app
 
-    monkeypatch.setenv("FINANCE_SYNC", "service")
-    for name in ("init_engine", "close_engine", "stop_watchdog"):
+    monkeypatch.setenv("PULT_LOOPS", "service")  # no background loops here
+    for name in ("init_engine", "close_engine"):
         monkeypatch.setattr(app, name, AsyncMock())
-    for name in ("start_watchdog", "start_scheduler"):
-        monkeypatch.setattr(app, name, lambda: None)
-    for module in (app.prompt_nightly, app.office_pm, app.inbox_worker, app.finance_inbox):
-        monkeypatch.setattr(module, "loop", AsyncMock())
-    monkeypatch.setattr(app.office_telemetry, "office_telemetry_loop", AsyncMock())
     upstream(monkeypatch, lambda _: httpx.Response(200, json={}))
     async with app.lifespan(app.app):
         await broker_api.call("test.call", "GET", "/thing")
@@ -225,6 +220,7 @@ _MB = 1_000_000
     (lambda: broker_projects.project_options(), 10, 128_000),
     (lambda: broker_projects.project_edit(1, {}), 10, 128_000),
     (lambda: broker_resources.providers(), 10, 2 * _MB),
+    (lambda: broker_resources.subscription_sign_out("owner"), 60, 2 * _MB),
     (lambda: broker_management.broker_projects(), 10, 2 * _MB),
     (lambda: broker_management.broker_usage(Response(), None, None), 10, 2 * _MB),
     (lambda: broker_management.broker_project_limits(

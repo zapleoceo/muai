@@ -34,6 +34,7 @@ async def test_facts_and_relations_follow_their_events(db):
     await run_pass(10)
     [item] = await claim_items(10)
     assert await finish_item(item, [Fact(entity_key(anna), "решение", "Новая смена", "Вера", item.mutation.ref)])
+    await db.execute("UPDATE knowledge_facts SET status = 'confirmed'")
 
     async def shown() -> tuple[set[str], int, int]:
         wiki = await load_wiki()

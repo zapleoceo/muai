@@ -1,4 +1,4 @@
-"""Фоновый цикл сторожа задач: раз в минуту, из lifespan дашборда.
+"""Фоновый цикл сторожа задач: раз в минуту. Где он идёт, решает `background`.
 
 Шаги надзора — один список `steps()`: имя, функция, срок, период (каждый какой проход).
 Каждый шаг идёт под `asyncio.timeout(срок)` в `run_step`: сбой или истечение срока
@@ -16,7 +16,6 @@ import asyncio
 import logging
 import time
 from collections.abc import Awaitable, Callable
-from contextlib import suppress
 from dataclasses import dataclass
 
 from vera_shared.office.janitor.service import run_once as janitor_once
@@ -28,6 +27,7 @@ from vera_shared.voice_clip_retention import purge_expired_clips
 from dashboard.absent_responsible import replace_absent
 from dashboard.console.inbox.mark_read import after_ci
 from dashboard.console.inbox.mark_read_later import ask_later
+from dashboard.loops import pause
 from dashboard.pm_presence import check_presence
 from dashboard.pm_supervision import reconcile_office
 from dashboard.watchdog_blocked import dispatch_blocked
@@ -104,7 +104,7 @@ async def watchdog_loop(interval_s: float = INTERVAL_S,
             if tick % step.every == 0:
                 await run_step(step)
         tick += 1
-        await asyncio.sleep(interval_s)
+        await pause(interval_s)
 
 
 async def janitor_pass() -> None:
@@ -124,13 +124,3 @@ async def clip_retention_pass() -> None:
 async def forget_pass() -> None:
     """Давно молчащие исполнители удаляются, их карточки возвращаются в очередь (OFFICE_FORGET_SESSIONS)."""
     await run_step(_step("forget_sessions"))
-
-
-def start_watchdog() -> asyncio.Task[None]:
-    return asyncio.create_task(watchdog_loop(), name="room-watchdog")
-
-
-async def stop_watchdog(task: asyncio.Task[None]) -> None:
-    task.cancel()
-    with suppress(asyncio.CancelledError):
-        await task

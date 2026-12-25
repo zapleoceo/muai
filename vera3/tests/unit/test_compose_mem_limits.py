@@ -23,6 +23,7 @@ IMPORT_FLOOR_MB = {
     "bot-telegram": 169,
     "ingestor-telegram": 106,
     "dashboard": 75,
+    "pult-worker": 145,
     "gateway": 68,
     "mcp": 82,
     # без mcp SDK: starlette + httpx + sqlalchemy/asyncpg (замер импорта vera_hub.app)

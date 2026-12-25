@@ -10,12 +10,16 @@ from datetime import datetime
 
 from sqlalchemy import and_, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 from vera_shared.db.models import EventRow
 from vera_shared.db.models_console import ConsolePrefRow
 from vera_shared.db.models_hub import HubCategoryRow, HubUpstreamRow
 from vera_shared.db.models_inbox import InboxAttemptRow, InboxItemRow
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
 from vera_shared.office.batch_stages import batch_at, batch_mates
+
+# Лента входящих (`inbox/live_feed.py`) показывает 30 строк из 60 последних: запас сверху
+FEED_ITEMS = 64
 
 _VISIBLE = and_(RoomTaskRow.room == RoomTaskEventRow.room,
                 RoomTaskRow.task_id == RoomTaskEventRow.task_id)
@@ -43,13 +47,18 @@ async def last_inbox_event_id(s: AsyncSession) -> int:
 
 
 async def inbox_items_version(s: AsyncSession) -> str:
-    """Курсор ленты входящих: правка строки двигает updated_at, попытка очереди — число и время попыток."""
+    """Курсор ленты входящих: правка строки двигает updated_at, попытка очереди — число попыток.
+
+    Попытки считаются только у FEED_ITEMS последних входящих: диапазон по первому столбцу
+    ключа (item_id, n), а не полный подсчёт таблицы. Лента показывает лишь свежие строки."""
+    recent = aliased(InboxItemRow)
+    since = func.coalesce(select(recent.id).order_by(recent.id.desc())
+                          .offset(FEED_ITEMS - 1).limit(1).scalar_subquery(), 0)
     row = (await s.execute(select(
         func.max(InboxItemRow.updated_at), func.max(InboxItemRow.id),
-        select(func.count()).select_from(InboxAttemptRow).scalar_subquery(),
-        select(func.max(InboxAttemptRow.at)).scalar_subquery()))).one()
-    top, tries = row[:2], row[2:]
-    return f"{top[0].isoformat() if top[0] else ''}|{top[1] or 0}|{tries[0]}|{tries[1].isoformat() if tries[1] else ''}"
+        select(func.count()).select_from(InboxAttemptRow)
+        .where(InboxAttemptRow.item_id >= since).scalar_subquery()))).one()
+    return f"{row[0].isoformat() if row[0] else ''}|{row[1] or 0}|{row[2]}"
 
 
 async def prefs_version(s: AsyncSession) -> str:
