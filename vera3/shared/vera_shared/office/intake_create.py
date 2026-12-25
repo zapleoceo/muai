@@ -5,10 +5,12 @@ from __future__ import annotations
 import uuid
 from typing import Any
 
+from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db.engine import get_session
-from vera_shared.db.models_room import RoomTaskRow
+from vera_shared.db.models_room import RoomMessageRow, RoomTaskRow
 from vera_shared.office import images
 from vera_shared.office import repository as repo
 from vera_shared.office.acl import (
@@ -39,17 +41,19 @@ from vera_shared.office.intake_input import (
 )
 from vera_shared.redact import redact_secrets
 from vera_shared.room.jira_only import is_jira_only
-from vera_shared.room.messages import post_message
-from vera_shared.room.tasks import open_task
+from vera_shared.room.messages import MessageConflict, add_message
+from vera_shared.room.task_open import open_in_session
+from vera_shared.voice_help.attest_state import attestation_for
 
 BODY_ACTION_CHARS = 1500
 #: status ответа приёма, когда вход относится к IT STEP и карточка не заводится
 JIRA_ONLY_STATUS = "jira_only"
 
 
-async def _resolve_existing(principal: OfficePrincipal, client_task_id: str, digest: str,
-                            ) -> tuple[dict[str, Any], bool]:
-    """(ответ, задача комнаты есть). Чужое содержимое — payload_mismatch."""
+async def _replay(principal: OfficePrincipal, client_task_id: str, digest: str, title: str,
+                  body: str, files: list[dict[str, Any]], **routing: Any) -> dict[str, Any]:
+    """Повтор client_task_id: та же карточка. Чужое содержимое — payload_mismatch."""
+    has_images = bool(images.expected_images(files))
     async with get_session() as s:
         row = await repo.origin_by_client(s, principal.name, client_task_id)
         if row is None:
@@ -57,19 +61,43 @@ async def _resolve_existing(principal: OfficePrincipal, client_task_id: str, dig
         if row.payload_hash != digest:
             raise IntakeConflict("payload_mismatch",
                                  "client_task_id already used with a different payload")
-        task = await s.get(RoomTaskRow, (row.room, row.task_id))
-        return ({"task_id": row.task_id, "client_task_id": client_task_id,
-                 "status": task.status if task else "pending_media", "created": False,
-                 "revision": await repo.revision_of(s, row.room, row.task_id)}, task is not None)
+        room, task_id = row.room, row.task_id
+        task = await s.get(RoomTaskRow, (room, task_id))
+        if task is not None:
+            status = task.status
+        elif has_images:
+            status = "pending_media"
+        else:  # источник без карточки остался от прежнего приёма: достраиваем
+            status = await _open_room_task(s, principal, room, task_id, title, body,
+                                           client_task_id, **routing)
+        revision = await repo.revision_of(s, room, task_id)
+    if status == "pending_media" and await complete_image_task(principal, room, task_id, files):
+        status = "open"
+    return {"task_id": task_id, "client_task_id": client_task_id, "status": status,
+            "created": False, "revision": revision}
 
 
-async def _open_room_task(principal: OfficePrincipal, room: str, task_id: str, title: str,
-                          body: str, client_task_id: str,
+async def _post_request(s: AsyncSession, principal: OfficePrincipal, room: str, task_id: str,
+                        body: str, to_agent: str | None) -> None:
+    """Просьба пишется один раз: строка карточки уже под блокировкой этой транзакции."""
+    if await attestation_for(s, room, task_id):
+        raise MessageConflict("attested task cannot receive an intake request")
+    prior = (await s.execute(select(RoomMessageRow).where(
+        RoomMessageRow.room == room, RoomMessageRow.message_id == task_id))).scalar_one_or_none()
+    if prior is None:
+        await add_message(s, room=room, message_id=task_id, from_agent=principal.name,
+                          to_agent=to_agent, task_id=task_id, status="request", body=body)
+    elif (prior.from_agent, prior.body) != (principal.name, body):
+        raise MessageConflict(f"message_id {task_id!r} already used with a different payload")
+
+
+async def _open_room_task(s: AsyncSession, principal: OfficePrincipal, room: str, task_id: str,
+                          title: str, body: str, client_task_id: str,
                           image_indexes: list[int] | None = None, *,
                           priority: int | None = None, assignee: str | None = None,
                           suggested: str | None = None,
-                          refs: list[dict[str, str]] | None = None) -> None:
-    """Единственное место записи карточки приёма. Origin сюда не передаётся."""
+                          refs: list[dict[str, str]] | None = None) -> str:
+    """Карточка и просьба в транзакции вызывающего → статус карточки. Origin сюда не передаётся."""
     from vera_shared.office.task_intake import route_for  # цикл: task_intake зовёт create_task
 
     clean = redact_secrets(body)
@@ -84,20 +112,18 @@ async def _open_room_task(principal: OfficePrincipal, room: str, task_id: str, t
     receiver = DASHBOARD_UPLOAD_RECEIVER if dashboard_upload else assignee or suggested or route.responsible
     manual = ("Ожидается приём вложения адресатом" if dashboard_upload
               else route.waiting_reason)
-    await open_task(
-        room=room, task_id=task_id, agent=principal.name, title=title[:MAX_TITLE], paths=None,
+    card, _ = await open_in_session(
+        s, room=room, task_id=task_id, agent=principal.name, title=title[:MAX_TITLE],
         project=principal.project, priority=priority, auto_pickup=pickup, responsible=receiver,
         waiting_reason=None if pickup else manual, require_assignment=True,
         next_action=(f"{clean[:BODY_ACTION_CHARS]}\n\n{note}" if note
                      else clean[:NEXT_ACTION_MAX]),
         refs=[{"kind": "source", "ref": f"office:{principal.name}:{client_task_id}"},
               *(refs or [])])
-    if assignee or suggested:  # адресную просьбу отправляет вызывающий (request_pickup)
-        return
-    await post_message(room=room, message_id=task_id, from_agent=principal.name,
-                       to_agent=DASHBOARD_UPLOAD_RECEIVER if dashboard_upload else None,
-                       task_id=task_id, status="request",
-                       body=f"{clean}\n\n{note}" if image_indexes else clean)
+    if not (assignee or suggested):  # адресную просьбу отправляет вызывающий (request_pickup)
+        await _post_request(s, principal, room, task_id, f"{clean}\n\n{note}" if note else clean,
+                            DASHBOARD_UPLOAD_RECEIVER if dashboard_upload else None)
+    return str(card["status"])
 
 
 async def complete_image_task(principal: OfficePrincipal, room: str, task_id: str,
@@ -109,12 +135,11 @@ async def complete_image_task(principal: OfficePrincipal, room: str, task_id: st
         if (origin is None or origin.creator_principal != principal.name
                 or origin.creator_project != principal.project or origin.room != room):
             raise IntakeNotFound("task not found")
-        title, body = origin.pending_title, origin.pending_body
-        client_task_id = origin.client_task_id
-    if title is None or body is None:
-        raise IntakeConflict("payload_mismatch", "image task has no pending content")
-    await _open_room_task(principal, room, task_id, title, body, client_task_id,
-                          list(images.expected_images(attachments)))
+        if origin.pending_title is None or origin.pending_body is None:
+            raise IntakeConflict("payload_mismatch", "image task has no pending content")
+        await _open_room_task(s, principal, room, task_id, origin.pending_title,
+                              origin.pending_body, origin.client_task_id,
+                              list(images.expected_images(attachments)))
     return True
 
 
@@ -141,44 +166,30 @@ async def create_task(principal: OfficePrincipal, client_task_id: str, title: st
         # IT STEP ведётся только в Jira: вход принят и обработан, карточки и origin нет.
         return {"task_id": None, "client_task_id": client_task_id, "status": JIRA_ONLY_STATUS,
                 "revision": 0, "created": False}
-    async with get_session() as s:
-        known = await repo.origin_by_client(s, principal.name, client_task_id)
-    if known is not None:
-        existing, has_task = await _resolve_existing(principal, client_task_id, digest)
-        if not has_task:  # сбой между origin и задачей: достраиваем, а не дублируем
-            if images.expected_images(files):
-                if await complete_image_task(principal, room, existing["task_id"], files):
-                    existing["status"] = "open"
-            else:
-                await _open_room_task(principal, room, existing["task_id"], title, body,
-                                      client_task_id, priority=priority, assignee=assignee,
-                                      suggested=suggested, refs=refs)
-                existing["status"] = "open"
-        return existing
+    has_images = bool(images.expected_images(files))
+    routing: dict[str, Any] = {"priority": priority, "assignee": assignee,
+                               "suggested": suggested, "refs": refs}
     task_id = task_id or f"{TASK_PREFIX}{uuid.uuid4()}"
-    try:
-        async with get_session() as s:
-            await repo.insert_origin(
-                s, room=room, task_id=task_id, creator_principal=principal.name,
-                creator_project=principal.project,
-                client_task_id=client_task_id, payload_hash=digest, origin=origin,
-                result_recipient=recipient, context=ctx, attachments=files,
-                pending_title=title if images.expected_images(files) else None,
-                pending_body=body if images.expected_images(files) else None,
-                correlation_id=f"{room}/{task_id}",
-                causation_id=causation_id)
-    except IntegrityError:
-        return (await _resolve_existing(principal, client_task_id, digest))[0]
-    if images.expected_images(files):
-        return {"task_id": task_id, "client_task_id": client_task_id,
-                "status": "pending_media", "revision": 0, "created": True}
-    try:
-        await _open_room_task(principal, room, task_id, title, body, client_task_id,
-                              priority=priority, assignee=assignee, suggested=suggested, refs=refs)
-    except Exception:
-        async with get_session() as s:
-            await repo.drop_origin(s, room, task_id)
-        raise
+    # Источник, карточка и просьба — одна транзакция: сбой не оставляет ничего.
     async with get_session() as s:
-        return {"task_id": task_id, "client_task_id": client_task_id, "status": "open",
-                "revision": await repo.revision_of(s, room, task_id), "created": True}
+        known = await repo.origin_by_client(s, principal.name, client_task_id) is not None
+        if not known:
+            try:
+                await repo.insert_origin(
+                    s, room=room, task_id=task_id, creator_principal=principal.name,
+                    creator_project=principal.project,
+                    client_task_id=client_task_id, payload_hash=digest, origin=origin,
+                    result_recipient=recipient, context=ctx, attachments=files,
+                    pending_title=title if has_images else None,
+                    pending_body=body if has_images else None,
+                    correlation_id=f"{room}/{task_id}",
+                    causation_id=causation_id)
+            except IntegrityError:  # параллельный создатель успел раньше
+                await s.rollback()
+                known = True
+        if not known:
+            status = "pending_media" if has_images else await _open_room_task(
+                s, principal, room, task_id, title, body, client_task_id, **routing)
+            return {"task_id": task_id, "client_task_id": client_task_id, "status": status,
+                    "revision": await repo.revision_of(s, room, task_id), "created": True}
+    return await _replay(principal, client_task_id, digest, title, body, files, **routing)
