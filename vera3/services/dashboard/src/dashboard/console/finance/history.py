@@ -256,7 +256,8 @@ async def apply_history(choice: HistoryChoice) -> dict:
                                        day=row["day"], title=label["name"], payer=row["payer"],
                                        account_owner=row["account_owner"])
                 body = {**record.clean(), "source": row["source"], "proof": item["proof"],
-                        "classification": item["classification"], "account_key": item.get("account_key", "")}
+                        "classification": item["classification"], "account_key": item.get("account_key", ""),
+                        **{k: item[k] for k in ("bank_code", "card") if item.get(k)}}
             body.pop("applied_rule", None)
             body.update(title=label["name"], category=label["category"], purpose=label["name"],
                         rule_exception=choice.action == "except", can_undo=False)

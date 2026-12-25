@@ -13,6 +13,7 @@ from studio_kit import install_staff
 from vera_shared.db import engine as db_engine
 
 pytestmark = pytest.mark.asyncio
+_OPEN: list[sqlite3.Connection] = []  # иначе сборщик мусора закроет базу и уберёт журнал WAL посреди копирования
 _SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "import_studio_state.py"
 
 
@@ -25,6 +26,7 @@ def _module():
 
 def _archive(path: Path) -> Path:
     conn = sqlite3.connect(path, isolation_level=None)
+    _OPEN.append(conn)
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("CREATE TABLE items(kind TEXT NOT NULL, id TEXT NOT NULL, body TEXT NOT NULL, "
                  "PRIMARY KEY(kind,id))")

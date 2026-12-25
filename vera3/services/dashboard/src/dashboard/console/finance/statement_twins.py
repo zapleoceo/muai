@@ -1,31 +1,114 @@
-"""Записи журнала, похожие на операцию выписки. Сходство — не доказательство: сумма остаётся, сомнение видно в строке."""
+"""Строки, похожие на одну покупку. Сходство — не доказательство: считаются все, сомнение видно в строке.
+
+Подбор один к одному: вариант, при котором другой строке пары уже не достанется, не предлагается. Осталось
+несколько вариантов — показаны все, выбирает человек.
+"""
 from __future__ import annotations
 
-from datetime import date
-from decimal import Decimal
+from collections.abc import Callable
 from typing import Any
 
-NEAR = 3  # дней между записью журнала и операцией выписки
+from dashboard.console.finance import fx_days, same_purchase
+from dashboard.console.finance.same_purchase import (
+    CHARGE,
+    LETTER,
+    RECEIPT,
+    STATEMENT,
+    Groups,
+    coded,
+    days_apart,
+    equal,
+    exchanged,
+    ref,
+    sort,
+)
+
 MAYBE = "maybe"
-_IN, _OUT = ("income", "refund", "receivable"), ("expense", "bill", "payable")
+Row = dict[str, Any]
+Edges = dict[int, list[int]]
 
 
-def _personal(row: dict[str, Any]) -> bool:
-    return all(row.get(who) in (None, "self") for who in ("payer", "account_owner")) and not row.get("outside_owner")
+def _grow(edges: Edges, start: int, taken: dict[int, int], seen: set[int]) -> bool:
+    for right in edges[start]:
+        if right not in seen:
+            seen.add(right)
+            if right not in taken or _grow(edges, taken[right], taken, seen):
+                taken[right] = start
+                return True
+    return False
 
 
-def _alike(record: dict[str, Any], tx: dict[str, Any]) -> bool:
-    apart = date.fromisoformat(record["movement_day"]) - date.fromisoformat(tx["movement_day"])
-    return (record["currency"] == tx["currency"] and Decimal(record["amount"]) == Decimal(tx["amount"])
-            and (record["kind"] in _IN) == (tx["kind"] in _IN) and abs(apart.days) <= NEAR)
+def possible(edges: Edges) -> list[tuple[int, int]]:
+    """Пары, при которых сложится столько же пар, сколько и всего возможно."""
+    taken: dict[int, int] = {}
+    for left in edges:
+        _grow(edges, left, taken, set())
+    busy = set(taken.values())
+
+    def fits(left: int, right: int) -> bool:
+        if taken.get(right) == left or right not in taken or left not in busy:
+            return True
+        rest = {r: owner for r, owner in taken.items() if r != right and owner != left}
+        free, seen = edges.keys() - set(rest.values()) - {left}, {right}
+        return any(_grow(edges, other, rest, seen) for other in free)
+    return [(left, right) for left, options in edges.items() for right in options if fits(left, right)]
 
 
-def mark(operations: list[dict[str, Any]]) -> None:
-    """Ставит `twin: maybe` обеим строкам: и записи журнала, и операции выписки. Доказанную пару (`proof`) раньше сводит `overview.matches_statement`."""
-    bank = [r for r in operations if r["origin"] == "statement" and r["status"] == "bank" and _personal(r)]
-    book = [r for r in operations if r["origin"] == "ledger" and r["kind"] in (*_IN, *_OUT)
-            and not r.get("statement_verified") and not r.get("copy") and _personal(r)]
-    for record in book:
-        for tx in bank:
-            if _alike(record, tx):
-                record["twin"] = tx["twin"] = MAYBE
+def find(groups: Groups, days: fx_days.Days) -> list[tuple[Row, Row]]:
+    """Похожие и ещё не решённые пары строк. Строка, чья покупка уже собрана частично, остаётся в подборе."""
+    kinds: dict[str, list[Row]] = {LETTER: [], RECEIPT: [], CHARGE: [], STATEMENT: []}
+    for row in groups.rows.values():
+        if not row.get("statement_verified") and not row.get("stub"):
+            kinds[sort(row)].append(row)
+
+    def open_(one: Row, two: Row) -> bool:
+        return groups.joinable(ref(one), ref(two))
+
+    def paid(note: Row, charge: Row) -> bool:
+        return days_apart(note, charge) >= 0 and (equal(note, charge) or exchanged(note, charge, days) or coded(note, charge))
+
+    def pairs(left: str, right: str, alike: Callable[[Row, Row], bool]) -> list[tuple[Row, Row]]:
+        ones = [r for r in kinds[left] if right not in map(sort, groups.of[ref(r)])]
+        twos = [r for r in kinds[right] if left not in map(sort, groups.of[ref(r)])]
+        edges = {i: [j for j, two in enumerate(twos) if alike(one, two) and open_(one, two)] for i, one in enumerate(ones)}
+        return [(ones[i], twos[j]) for i, j in possible(edges)]
+
+    receipts = kinds[RECEIPT]
+    return [*pairs(LETTER, STATEMENT, equal), *pairs(RECEIPT, STATEMENT, equal), *pairs(CHARGE, STATEMENT, equal),
+            *pairs(LETTER, CHARGE, paid), *pairs(RECEIPT, CHARGE, paid), *pairs(RECEIPT, LETTER, equal),
+            *((one, two) for n, one in enumerate(receipts) for two in receipts[n + 1:] if equal(one, two) and open_(one, two))]
+
+
+def options(groups: Groups, days: fx_days.Days) -> dict[str, dict[str, Row]]:
+    """Варианты каждой строки. Связанные строки — одна покупка и один вариант."""
+    found: dict[str, dict[str, Row]] = {}
+    for one, two in find(groups, days):
+        for row, other in ((one, two), (two, one)):
+            main = groups.main(ref(other))
+            found.setdefault(ref(row), {})[ref(main)] = main
+    return found
+
+
+def _alone(groups: Groups, found: dict[str, dict[str, Row]], side: str) -> bool:
+    return len({main for row in groups.of[side] for main in found.get(ref(row), {})}) == 1
+
+
+def suggested(groups: Groups, days: fx_days.Days) -> dict[str, tuple[Row, Row, bool]]:
+    """Покупки, которые, возможно, одна: что связать, с чем и единственный ли это вариант. Письма о разных видах операций
+    (покупка в кафе и перевод человеку) единственным вариантом не считаются."""
+    found = options(groups, days)
+    pairs = {}
+    for side, choices in found.items():
+        for other in choices.values():
+            keep, extra = sorted((groups.main(side), other), key=same_purchase.order)
+            differ = same_purchase.letter(keep) and same_purchase.letter(extra) and any(
+                keep.get(name) and extra.get(name) and keep[name] != extra[name] for name in ("category", "classification"))
+            pairs[same_purchase.key(ref(keep), ref(extra))] = (
+                extra, keep, _alone(groups, found, ref(keep)) and _alone(groups, found, ref(extra)) and not differ)
+    return pairs
+
+
+def mark(groups: Groups, days: fx_days.Days) -> None:
+    """Ставит похожим строкам `twin: maybe` и варианты `twins`."""
+    for side, choices in options(groups, days).items():
+        groups.rows[side].update(twin=MAYBE, ref=side, twins=[same_purchase.brief(other) for other in choices.values()])

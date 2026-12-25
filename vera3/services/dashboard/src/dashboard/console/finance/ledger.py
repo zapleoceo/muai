@@ -43,6 +43,8 @@ class Record(BaseModel):
     separate: bool = False
     recipient_code: str = Field(default="", max_length=64)
     remove_link: bool = False
+    bank_code: str = Field(default="", max_length=64, description="Код или номер операции из выписки банка")
+    card: str = Field(default="", pattern=r"^([0-9]{4})?$", description="Последние 4 цифры карты из выписки")
 
     @model_validator(mode="after")
     def check(self) -> Record:
@@ -87,7 +89,7 @@ class Record(BaseModel):
         return self
 
     def clean(self) -> dict:
-        data = self.model_dump(mode="json", exclude={"separate", "recipient_code", "remove_link"})
+        data = self.model_dump(mode="json", exclude={"separate", "recipient_code", "remove_link", "bank_code", "card"})
         for name in ("account", "target", "title", "category"):
             data[name] = redact_view(data[name])
         return data
@@ -149,6 +151,26 @@ def _occurrences(row: dict, start: date):
         yield {**row, "day": due.isoformat(), "series_start": row["day"], "settled": paid.get(month)}
 
 
+def posted(rows: list[dict], through: str) -> list[dict]:
+    """Движения журнала по этот день: у ежемесячного платежа каждое исполнение отдельно."""
+    return [
+        {**row, "movement_day": actual, "origin": "ledger"}
+        for record in rows if record.get("kind") and not record.get("archived") and not record.get("reopened")
+        for row in _occurrences(record, date.fromisoformat(through))
+        if row["kind"] not in ("budget", "opening") and (actual := moved_on(row)) and actual <= through
+    ]
+
+
+def moved_on(row: dict) -> str:
+    """День фактического движения; у неисполненного плана пусто."""
+    return row.get("movement_day") or (row.get("settled") if row["kind"] in PLANS else row["day"]) or ""
+
+
+def ref(row: dict) -> str:
+    """Ежемесячный платёж — одна запись на все месяцы, поэтому его исполнение различает ещё и день."""
+    return f"{row['id']}@{moved_on(row)}" if row.get("repeat") == "monthly" else row["id"]
+
+
 def _recurring(rows: list[dict], start: date) -> list[dict]:
     """Два соседних месяца с сопоставимой датой. Подсказка не меняет календарь."""
     groups = defaultdict(dict)
@@ -175,8 +197,8 @@ def _recurring(rows: list[dict], start: date) -> list[dict]:
     return suggestions
 
 
-def dashboard(rows: list[dict], month: str) -> dict:
-    """Движения за месяц и остатки на его конец в исходных валютах."""
+def dashboard(rows: list[dict], month: str, uncounted: frozenset[str] = frozenset()) -> dict:
+    """Движения за месяц и остатки на его конец в исходных валютах. `uncounted` (`ref`) — видны, но в суммы не входят."""
     start, end = period(month)
     current = today()
     balances = defaultdict(Decimal)
@@ -213,6 +235,8 @@ def dashboard(rows: list[dict], month: str) -> dict:
             currencies.add(r["target_currency"])
         if active:
             shown.append(r)
+        if ref(r) in uncounted:
+            continue
         if r.get("payer", "self") != "self" or r.get("account_owner", "self") != "self":
             if planned and not actual:
                 pending.append(r)
