@@ -78,6 +78,18 @@ async def test_the_author_cannot_review_its_own_work_under_the_other_name(rename
     assert [row["task_id"] for row in await qa.pending("main")] == ["Q1"]
 
 
+async def test_the_reviewer_in_the_journal_is_the_agent_itself(rename):
+    await _card("R1", "claude")
+    verdict = {"repo": "muai", "sha": SHA, "reviewed_by": "hub/claude", "ci_status": "success", "review": "ok"}
+    async with get_session() as s:
+        s.add(RoomTaskEventRow(room="main", task_id="R1", kind="qa_passed", agent="hub/claude", fencing_token=3,
+                               data=verdict))
+    await rename()
+    assert await qa.prior_verdict("main", "R1", "muai", SHA, "claude") is None
+    kept = await qa.prior_verdict("main", "R1", "muai", SHA, "codex")
+    assert kept["reviewed_by"] == "claude" and kept["reason"] == "ok"
+
+
 async def test_a_letter_unread_under_the_old_name_is_not_lost(rename):
     await _post("unread", "codex", "hub/claude")
     await _read("claude", await _post("read", "codex", "claude"))

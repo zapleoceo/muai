@@ -66,10 +66,16 @@ WHERE pending_handoff_to ~ '^hub/[a-z][a-z0-9_-]{1,31}$';
 UPDATE room_tasks SET responsible = substr(responsible, 5) WHERE responsible ~ '^hub/[a-z][a-z0-9_-]{1,31}$';
 
 UPDATE room_task_events SET agent = substr(agent, 5) WHERE agent ~ '^hub/[a-z][a-z0-9_-]{1,31}$';
--- Автора сданной версии ОТК берёт из данных события, а не из столбца.
-UPDATE room_task_events SET data = jsonb_set(data, '{developer}', to_jsonb(substr(data ->> 'developer', 5)))
-WHERE data ->> 'developer' ~ '^hub/[a-z][a-z0-9_-]{1,31}$';
-
+-- Автора и проверяющего ОТК берёт из данных события, а не из столбца.
+UPDATE room_task_events AS e
+SET data = e.data || (
+    SELECT jsonb_object_agg(f.key, substr(f.value, 5)) FROM jsonb_each_text(e.data) AS f
+    WHERE f.key IN ('developer', 'reviewer', 'reviewed_by', 'recipient', 'to', 'by', 'holder')
+      AND f.value ~ '^hub/[a-z][a-z0-9_-]{1,31}$')
+WHERE jsonb_typeof(e.data) = 'object' AND EXISTS (
+    SELECT 1 FROM jsonb_each_text(CASE jsonb_typeof(e.data) WHEN 'object' THEN e.data ELSE '{}' END) AS f
+    WHERE f.key IN ('developer', 'reviewer', 'reviewed_by', 'recipient', 'to', 'by', 'holder')
+      AND f.value ~ '^hub/[a-z][a-z0-9_-]{1,31}$');
 UPDATE room_task_questions SET asked_by = substr(asked_by, 5) WHERE asked_by ~ '^hub/[a-z][a-z0-9_-]{1,31}$';
 UPDATE room_task_questions SET ack_by = substr(ack_by, 5) WHERE ack_by ~ '^hub/[a-z][a-z0-9_-]{1,31}$';
 UPDATE room_task_answers SET answered_by = substr(answered_by, 5) WHERE answered_by ~ '^hub/[a-z][a-z0-9_-]{1,31}$';
