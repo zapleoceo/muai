@@ -1,0 +1,189 @@
+"""Очередь, «Застряло», проверка карточки и телеметрия читают только нужное, а ответ тот же, что раньше."""
+from __future__ import annotations
+
+import asyncio
+from contextlib import contextmanager
+from datetime import datetime, timedelta
+from unittest.mock import AsyncMock
+
+import pytest
+from console_kit import client, console_app
+from dashboard import tasks_service
+from dashboard.console import actions, office_telemetry, queue_view, stuck, stuck_view
+from dashboard.console.areas import area_of, load_rules
+from dashboard.console.office_telemetry_snapshot import Snapshots
+from dashboard.console.queue_filter import canonical_project
+from dashboard.console.waits import item_stages
+from fastapi import HTTPException
+from sqlalchemy import event
+from sqlalchemy.engine import Engine
+from vera_shared.db.models_room import RoomTaskRow
+
+pytestmark = pytest.mark.asyncio
+NOW = datetime(2026, 12, 25, 12, 0)
+ARCHIVE = 560   # больше CLOSED_LIMIT
+
+
+@contextmanager
+def reads():
+    """Счётчик запросов и строк room_tasks, собранных целиком."""
+    seen = {"queries": 0, "cards": 0}
+
+    def query(*_args):
+        seen["queries"] += 1
+
+    def card(_row, _context):
+        seen["cards"] += 1
+
+    event.listen(Engine, "after_cursor_execute", query)
+    event.listen(RoomTaskRow, "load", card)
+    try:
+        yield seen
+    finally:
+        event.remove(Engine, "after_cursor_execute", query)
+        event.remove(RoomTaskRow, "load", card)
+
+
+def _card(key: str, status: str, age: timedelta, **values) -> RoomTaskRow:
+    return RoomTaskRow(**{"room": "main", "task_id": key, "created_by": "dot", "title": key, "status": status,
+                          "updated_at": NOW - age, "created_at": NOW - age, **values})
+
+
+async def _seed(db) -> None:
+    projects = ["muai", "Vera", "vera ", "SintOS", None, "", "academy"]
+    rows = [_card(f"old-{n}", "cancelled" if n % 5 == 0 else "done", timedelta(days=2, minutes=n),
+                  project=projects[n % 7], priority=n % 4,
+                  last_progress_at=NOW - timedelta(days=9 - n % 5) if n % 3 else None,
+                  refs=[{"kind": "url", "ref": "https://gitlab.itstep.org/x"}] if n % 11 == 0 else [])
+            for n in range(ARCHIVE)]
+    rows += [_card(f"day-{n}", "cancelled" if n % 4 == 0 else "done", timedelta(hours=n), project=projects[n % 7])
+             for n in range(1, 24)]
+    rows += [_card(f"open-{n}", ("open", "in_progress", "blocked")[n % 3], timedelta(hours=n),
+                   project=projects[n % 7], room="main" if n % 6 else "other",
+                   paths=["D:/Projects/SintOS/api"] if n % 5 == 0 else []) for n in range(21)]
+    rows += [_card("SIN-7", "open", timedelta(hours=1), project="muai"),
+             _card("ahead", "done", timedelta(hours=-1), project="muai")]
+    async with db() as s:
+        s.add_all(rows)
+
+
+async def _before(tab: str, area, project, ignore_case: bool) -> tuple[dict, dict, list[tuple[str, str]]]:
+    """Прежний расчёт: все карточки в память, фильтр в Python, потом обрезка."""
+    rules = load_rules()
+    key = canonical_project(project) if ignore_case and project is not None else project
+
+    def fits(item) -> bool:
+        name = item.row.project or ""
+        name = canonical_project(name) if ignore_case else name
+        return (key is None or name == key) and (area is None or area_of(item.row, rules) == area)
+
+    tabs = {k: [i for i in v if fits(i)] for k, v in (await tasks_service.load_tabs(NOW)).items()}
+    recent = [i for i in await tasks_service.load_recent_done(NOW, NOW - queue_view.DONE_DAY) if fits(i)]
+    items = tabs["me"] + tabs["work"] if tab == "active" else tabs[tab]
+    if tab == "done":
+        today = [i for i in recent if queue_view.is_closed_24h(i, NOW)]
+        today.sort(key=lambda i: (i.row.room, i.row.task_id))
+        today.sort(key=lambda i: i.row.updated_at, reverse=True)
+        items = (today + [i for i in items if not queue_view.is_closed_24h(i, NOW)])[:queue_view.DONE_LIMIT]
+    return ({k: len(v) for k, v in tabs.items()}, queue_view.done_projects(recent, NOW, rules),
+            [(i.row.room, i.row.task_id) for i in items])
+
+
+@pytest.mark.parametrize(("area", "project", "ignore_case"), [
+    (None, None, False), (None, "muai", False), (None, "vera", True), (None, "", False), (None, "нет/такого", True),
+    ("work", None, False), ("personal", None, True), ("work", "muai", True), (None, "ghost", True)])
+async def test_answer_is_the_same_as_with_all_cards_in_memory(sqlite_db, area, project, ignore_case):
+    await _seed(sqlite_db)
+    for tab in ("work", "me", "active", "done"):
+        view = await queue_view.queue_view(tab, NOW, area, project, ignore_project_case=ignore_case)
+        counts, projects, items = await _before(tab, area, project, ignore_case)
+        assert (view.counts, view.done_projects) == (counts, projects), tab
+        assert [(i.room, i.task_id) for i in view.items] == items, tab
+
+
+async def test_queue_and_stuck_do_not_build_the_archive(sqlite_db, monkeypatch):
+    await _seed(sqlite_db)
+    open_cards, day = 22, 18 + 1           # незакрытые и завершённые за сутки, с «ahead»
+    with reads() as before:
+        await tasks_service.load_tabs(NOW)
+        await tasks_service.load_recent_done(NOW, NOW - queue_view.DONE_DAY)
+    assert before["cards"] >= 500 + open_cards
+    with reads() as work:
+        await queue_view.queue_view("work", NOW)
+    assert work["cards"] <= open_cards + day
+    with reads() as filtered:
+        await queue_view.queue_view("work", NOW, "work", "muai", ignore_project_case=True)
+    assert filtered["cards"] < work["cards"] / 2
+    with reads() as done:
+        await queue_view.queue_view("done", NOW)
+    assert done["cards"] <= open_cards + day + queue_view.DONE_LIMIT
+    monkeypatch.setattr(stuck_view, "utc_naive_now", lambda: NOW)
+    with reads() as stuck_reads:
+        view = await stuck_view.stuck_view()
+    assert stuck_reads["cards"] <= open_cards + day
+    tabs = await tasks_service.load_tabs(NOW)
+    items = [*tabs["me"], *tabs["work"]]
+    groups = [g for _, g in stuck.assign(items, NOW, await item_stages(items, NOW))]
+    assert {g.key: g.count for g in view.areas["all"].groups if g.count} == {g: groups.count(g) for g in set(groups)}
+
+
+async def test_write_checks_the_card_with_one_query(sqlite_db):
+    await _seed(sqlite_db)
+    [before_write] = actions.TASK_WRITE
+    with reads() as full:
+        await actions.full_task("main", "open-1")
+    with reads() as check:
+        await before_write.dependency("main", "open-1")
+    assert check == {"queries": 1, "cards": 0} and full["queries"] > 5
+    with pytest.raises(HTTPException) as missing:
+        await before_write.dependency("main", "нет такой")
+    assert missing.value.status_code == 404
+
+
+async def test_telemetry_is_computed_once_per_five_minutes(sqlite_db, monkeypatch):
+    office_telemetry.snapshots.clear()
+    clock = [1000.0]
+    monkeypatch.setattr("dashboard.console.office_telemetry_snapshot.monotonic", lambda: clock[0])
+    url = "/console/api/office/telemetry"
+    async with client(console_app()) as c:
+        first = (await c.get(url)).json()
+        with reads() as again:
+            assert (await c.get(url)).json() == first       # и момент снимка `now` тот же
+        await c.get(url, params={"period": "7d"})
+        monkeypatch.setenv("STALL_EXCLUDE_PROJECTS", "muai")
+        with reads() as other_scope:
+            await c.get(url)
+        clock[0] += office_telemetry.SAMPLE_SECONDS
+        with reads() as later:
+            assert (await c.get(url)).json()["now"] != first["now"]
+        denied = await client(console_app(), signed_in=False).get(url)
+    assert again["queries"] <= 1 < 10 < later["queries"]    # проверка входа своя у каждого запроса
+    assert other_scope["queries"] > 10                      # другой состав карточек, другой снимок
+    assert denied.status_code == 401
+    office_telemetry.snapshots.clear()
+
+
+async def test_office_rooms_never_share_a_snapshot(sqlite_db, monkeypatch):
+    office_telemetry.snapshots.clear()
+    data = AsyncMock(side_effect=lambda _db, room, *_a: {"room": room})
+    monkeypatch.setattr(office_telemetry, "office_telemetry_data", data)
+    for room in ("main", "other", "main"):
+        monkeypatch.setattr(office_telemetry, "office_room", lambda room=room: room)
+        assert await office_telemetry.office_telemetry("24h") == {"room": room}
+    assert data.await_count == 2
+    office_telemetry.snapshots.clear()
+
+
+async def test_simultaneous_requests_share_one_calculation_and_a_failure_is_not_kept():
+    store, calls = Snapshots(300), []
+
+    async def build():
+        calls.append(1)
+        await asyncio.sleep(0)
+        if len(calls) == 1:
+            raise ConnectionError
+        return len(calls)
+
+    with pytest.raises(ConnectionError):
+        await store.get("key", build)
+    assert await asyncio.gather(*(store.get("key", build) for _ in range(5))) == [2] * 5

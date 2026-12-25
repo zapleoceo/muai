@@ -108,11 +108,45 @@ async def _items(s: AsyncSession, rows: list[RoomTaskRow], now: datetime) -> lis
             for r in rows for key in [(r.room, r.task_id)]]
 
 
+async def _board_items(s: AsyncSession, now: datetime, predicate=True) -> list[TaskItem]:
+    return await _items(s, await tasks_repo.board_rows(s, now - DELIVERY_CHECK_WINDOW, predicate=predicate), now)
+
+
 async def load_board(now: datetime) -> tuple[dict[str, list[TaskItem]], int]:
     async with get_session() as s:
-        rows = await tasks_repo.board_rows(s, now - DELIVERY_CHECK_WINDOW)
-        items = await _items(s, rows, now)
+        items = await _board_items(s, now)
         return split_tabs(items), await _completed_count(s, items)
+
+
+async def load_open(now: datetime) -> list[TaskItem]:
+    """Незакрытые карточки и завершённые, чей результат ещё доставляется. Архив не читается."""
+    async with get_session() as s:
+        return [item for item in await _board_items(s, now) if classify(item.attention) != "done"]
+
+
+async def load_queue(now: datetime, *, predicate=True) -> tuple[dict[str, list[TaskItem]], int]:
+    """Вкладки, где в done только закрытое за сутки, и размер архива из последних CLOSED_LIMIT закрытий."""
+    async with get_session() as s:
+        items = await _board_items(s, now, predicate)
+        archive = await tasks_repo.count_archive(s, predicate=predicate)
+        return split_tabs(items), max(0, archive - _delivering(items))
+
+
+async def load_archive(now: datetime, since: datetime, limit: int, *, predicate=True) -> list[TaskItem]:
+    if limit <= 0:
+        return []
+    async with get_session() as s:
+        rows = await tasks_repo.archive_rows(s, now, since, limit, predicate=predicate)
+        return await _done_items(s, rows, now)
+
+
+async def task_exists(room: str, task_id: str) -> bool:
+    async with get_session() as s:
+        return await tasks_repo.task_exists(s, room, task_id)
+
+
+def _delivering(items: list[TaskItem]) -> int:
+    return sum(item.row.status == DONE and classify(item.attention) != "done" for item in items)
 
 
 async def completed_count(items: list[TaskItem]) -> int:
@@ -121,8 +155,7 @@ async def completed_count(items: list[TaskItem]) -> int:
 
 
 async def _completed_count(s: AsyncSession, items: list[TaskItem]) -> int:
-    delivering = sum(item.row.status == DONE and classify(item.attention) != "done" for item in items)
-    return max(0, await tasks_repo.count_completed(s) - delivering)
+    return max(0, await tasks_repo.count_completed(s) - _delivering(items))
 
 
 async def load_items(keys: list[tuple[str, str]], now: datetime) -> list[TaskItem]:

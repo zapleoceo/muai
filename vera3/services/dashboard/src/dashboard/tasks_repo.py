@@ -1,9 +1,10 @@
 """SQL страницы `/tasks`: строки задач и журнал событий, только чтение."""
 from __future__ import annotations
 
+from collections.abc import Sequence
 from datetime import datetime
 
-from sqlalchemy import ColumnElement, and_, func, or_, select, tuple_
+from sqlalchemy import ColumnElement, Row, and_, func, literal, or_, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
 
@@ -28,12 +29,51 @@ async def recent_done_rows(s: AsyncSession, since: datetime, *, predicate=True) 
     return list((await s.execute(q)).scalars().all())
 
 
-async def board_rows(s: AsyncSession, since: datetime) -> list[RoomTaskRow]:
-    t = RoomTaskRow
+def _on_board(since: datetime) -> ColumnElement[bool]:
     # Только недавнее завершение может ещё показывать результат как ожидающий доставки.
-    q = select(t).where(or_(t.status.notin_(("done", "cancelled")),
-                            and_(t.status == "done", t.updated_at >= since)))
+    t = RoomTaskRow
+    return or_(t.status.notin_(("done", "cancelled")), and_(t.status == "done", t.updated_at >= since))
+
+
+def _in_archive() -> ColumnElement[bool]:
+    """Последние CLOSED_LIMIT закрытых: фильтр экрана отбирает уже из них."""
+    t = RoomTaskRow
+    newest = (select(t.room, t.task_id).where(t.status.in_(("done", "cancelled")))
+              .order_by(t.updated_at.desc(), t.room, t.task_id).limit(CLOSED_LIMIT))
+    return tuple_(t.room, t.task_id).in_(newest)
+
+
+async def board_rows(s: AsyncSession, since: datetime, *, predicate=True) -> list[RoomTaskRow]:
+    t = RoomTaskRow
+    q = select(t).where(_on_board(since), predicate).order_by(t.updated_at.desc(), t.room, t.task_id)
     return list(await s.scalars(q))
+
+
+async def count_archive(s: AsyncSession, *, predicate=True) -> int:
+    return (await s.scalar(select(func.count()).select_from(RoomTaskRow).where(_in_archive(), predicate))) or 0
+
+
+async def archive_rows(s: AsyncSession, now: datetime, since: datetime, limit: int, *,
+                       predicate=True) -> list[RoomTaskRow]:
+    """Начало архива в порядке очереди, без завершённых за окно `since`..`now`: они показаны выше."""
+    t = RoomTaskRow
+    fresh = and_(t.status == "done", t.updated_at.between(since, now))
+    q = (select(t).where(_in_archive(), ~fresh, predicate)
+         .order_by(t.priority, func.coalesce(t.last_progress_at, t.updated_at).desc(),
+                   t.updated_at.desc(), t.room, t.task_id).limit(limit))
+    return list(await s.scalars(q))
+
+
+async def project_names(s: AsyncSession) -> list[str]:
+    return list(await s.scalars(select(RoomTaskRow.project).where(RoomTaskRow.project.is_not(None)).distinct()))
+
+
+async def area_fields(s: AsyncSession, since: datetime, *, predicate=True) -> Sequence[Row]:
+    """То, по чему `area_of` узнаёт область карточки, без её текстов."""
+    t = RoomTaskRow
+    q = (select(t.room, t.task_id, t.project, t.refs, t.paths)
+         .where(or_(_on_board(since), _in_archive()), predicate))
+    return (await s.execute(q)).all()
 
 
 async def count_completed(s: AsyncSession, *, predicate=True) -> int:
@@ -61,6 +101,11 @@ async def tasks_by_keys(s: AsyncSession, keys: list[tuple[str, str]]) -> list[Ro
 
 async def one_task(s: AsyncSession, room: str, task_id: str) -> RoomTaskRow | None:
     return await s.get(RoomTaskRow, (room, task_id))
+
+
+async def task_exists(s: AsyncSession, room: str, task_id: str) -> bool:
+    t = RoomTaskRow
+    return await s.scalar(select(literal(1)).where(t.room == room, t.task_id == task_id)) is not None
 
 
 def _story(room: str, task_id: str) -> tuple[ColumnElement[bool], ...]:

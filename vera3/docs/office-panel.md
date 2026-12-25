@@ -267,7 +267,7 @@ AIbroker (маршрут `/management/usage` со скоупом `usage:read`); 
 
 | Метод и путь | Ответ / тело | Откуда данные |
 |---|---|---|
-| `GET /console/api/queue?tab=active\|work\|me\|done[&area=work\|personal][&project=...]` | `QueueView` из `QueueItem` | `queue_view` → `load_tabs`, `queue_item`, `area_of` |
+| `GET /console/api/queue?tab=active\|work\|me\|done[&area=work\|personal][&project=...]` | `QueueView` из `QueueItem` | `queue_view` → `queue_filter`, `load_queue`, `load_archive`, `queue_item` |
 | `GET /console/api/overview` | `Overview`: `HourFlow`, `Executor`, `ActiveTask`, `SlaDay` | `get_overview` → `overview` |
 | `GET /console/api/tasks/{room}/{id}` | `TaskCard` (`EventView`, `QuestionView`, `AnswerView`, `Holder`) | `task_card` → `load_detail` |
 | `POST …/{id}/answer` | `AnswerBody` | `answer` |
@@ -344,8 +344,15 @@ AIbroker (маршрут `/management/usage` со скоупом `usage:read`); 
 этом (`data-area-note`). `?area=work|personal` у `GET /console/api/queue` оставляет в
 списке **и в `counts`** только эту область; другое значение — 422, без параметра — все.
 
-Очередь в `tasks_repo.all_tasks` включает все незавершённые задачи. Ограничение
-`CLOSED_LIMIT` в 500 строк применяется только к архиву `done` и `cancelled` вместе.
+Очередь включает все незавершённые задачи. Ограничение `CLOSED_LIMIT` в 500 строк применяется
+только к архиву `done` и `cancelled` вместе. Проект и область отбирает база: `console/queue_filter.py`
+(`queue_filter`) строит условие SQL. Проект без учёта регистра сравнивается по `canonical_project` со списком
+имён из `project_names`. Область знает только `area_of`, поэтому для неё сначала читаются лёгкие строки
+`area_fields` (проект, ссылки и пути без текстов). `load_queue` читает открытые карточки, закрытые за сутки и
+число архивных (`count_archive`). Страницу архива `load_archive` → `archive_rows` читает только вкладка `done`,
+ровно столько строк, сколько не хватает до `DONE_LIMIT`.
+Перед записью `existing_task` спрашивает базу один раз, есть ли карточка (`task_exists`, `SELECT 1` по первичному
+ключу). Полную карточку (`full_task`) собирает только предложение задачи исполнителю.
 Суточные итоги по проектам и областям считает отдельная выборка всех закрытий за последние 24 часа
 через `load_recent_done`, `queue_view.done_projects` и `queue_view.done_day`. Свежие закрытия идут
 перед историей и отменами. В блоке решений рабочего стола остаются только вопросы и счётчик. Суточная статистика доступна в API сводки.
@@ -619,7 +626,7 @@ SQL — `secrets_repo`: `read`, `generation`, `write_if`, `clear`). Наружу
 присутствие исполнителей приходит темой `presence` ([live-presence.md](live-presence.md)).
 Журнал читается в том же контуре видимости, что очередь:
 событие учитывается, только если его задача есть в `room_tasks` (`live_repo`, тот же
-источник, что `tasks_repo.all_tasks`):
+источник, что у очереди):
 
 ```
 retry: 3000
