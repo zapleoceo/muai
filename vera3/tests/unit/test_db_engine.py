@@ -21,6 +21,7 @@ from vera_shared.db.engine import (
     _pool_kwargs,
     _process_name,
     _server_settings,
+    _statement_with_wait,
     allow_longer,
 )
 
@@ -118,7 +119,14 @@ async def test_allow_longer_sets_local_only_what_is_asked():
     await allow_longer(conn)  # нечего менять — запроса нет
     (sql, params), = conn.calls
     assert sql.count(", true)") == 3  # все три — set_config(..., is_local=true), т.е. SET LOCAL
-    assert params == {"statement": None, "lock": "60000ms", "idle": None}
+    assert params == {"statement": "90000ms", "lock": "60000ms", "idle": None}
+
+
+@pytest.mark.parametrize(("usual", "lock_s", "expected"), [
+    ("30", 60, 90), ("0", 60, 0), ("30", 0, 0)])
+def test_lock_wait_fits_into_the_statement_limit(monkeypatch, usual, lock_s, expected):
+    monkeypatch.setenv("DB_STATEMENT_TIMEOUT_S", usual)
+    assert _statement_with_wait(lock_s) == expected
 
 
 def test_every_database_service_can_change_the_limits():

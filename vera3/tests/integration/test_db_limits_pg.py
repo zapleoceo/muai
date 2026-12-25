@@ -26,7 +26,7 @@ pytestmark = [pytest.mark.asyncio, pytest.mark.skipif(
 
 @pytest.fixture
 def engine(monkeypatch):
-    monkeypatch.setenv("DB_STATEMENT_TIMEOUT_S", "0.3")
+    monkeypatch.setenv("DB_STATEMENT_TIMEOUT_S", "0.6")
     monkeypatch.setenv("DB_LOCK_TIMEOUT_S", "0.3")
     monkeypatch.setenv("DB_IDLE_IN_TRANSACTION_TIMEOUT_S", "60")
     monkeypatch.setenv("DB_APPLICATION_NAME", "vera3-limits-test")
@@ -52,7 +52,7 @@ async def test_every_connection_gets_the_limits(engine):
                 "SELECT current_setting('application_name'), current_setting('statement_timeout'),"
                 " current_setting('lock_timeout'),"
                 " current_setting('idle_in_transaction_session_timeout')"))).one()
-        assert tuple(got) == ("vera3-limits-test", "300ms", "300ms", "1min")
+        assert tuple(got) == ("vera3-limits-test", "600ms", "300ms", "1min")
     finally:
         await engine.dispose()
 
@@ -75,7 +75,7 @@ async def test_allow_longer_waits_for_the_advisory_lock(engine):
     holder = await _holder(KEY)
 
     async def release_later() -> None:
-        await asyncio.sleep(1.0)  # дольше общего lock_timeout 0.3 с
+        await asyncio.sleep(1.0)  # дольше общих lock_timeout 0.3 с и statement_timeout 0.6 с
         await holder.execute("COMMIT")
 
     try:
@@ -117,7 +117,7 @@ async def test_statement_timeout_and_allow_longer(engine):
         assert _sqlstate(caught.value) == QUERY_CANCELED
         async with engine.begin() as conn:
             await allow_longer(conn, statement_s=5, idle_s=0)
-            await conn.execute(text("SELECT pg_sleep(0.6)"))
+            await conn.execute(text("SELECT pg_sleep(0.9)"))
             assert (await conn.execute(text(
                 "SHOW idle_in_transaction_session_timeout"))).scalar_one() == "0"
     finally:

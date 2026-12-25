@@ -118,6 +118,12 @@ def _connect_args(url: str) -> dict[str, dict[str, str]]:
     return {"server_settings": _server_settings()}
 
 
+def _statement_with_wait(lock_s: float) -> float:
+    """Срок запроса, который сначала ждёт замок до `lock_s`. 0 — без срока."""
+    usual = _env_seconds("DB_STATEMENT_TIMEOUT_S", STATEMENT_TIMEOUT_S)
+    return lock_s + usual if lock_s and usual else 0
+
+
 async def allow_longer(db: AsyncSession | AsyncConnection, *,
                        statement_s: float | None = None,
                        lock_s: float | None = None,
@@ -126,12 +132,15 @@ async def allow_longer(db: AsyncSession | AsyncConnection, *,
     (`set_config(..., true)`) statement_timeout, lock_timeout и/или
     idle_in_transaction_session_timeout до конца текущей транзакции.
     None — оставить как есть, 0 — без срока. lock_timeout действует и на
-    ожидание pg_advisory_xact_lock. На SQLite (и подставках тестов) ничего не делает.
+    ожидание pg_advisory_xact_lock. Ожидание замка входит в statement_timeout, поэтому
+    `lock_s` без `statement_s` продлевает и его: иначе запрос оборвался бы раньше. На SQLite (и подставках тестов) ничего не делает.
     """
     bind = db.bind if isinstance(db, AsyncSession) else db
     dialect = getattr(getattr(bind, "dialect", None), "name", "")
     if dialect != "postgresql" or (statement_s is None and lock_s is None and idle_s is None):
         return
+    if lock_s is not None and statement_s is None:
+        statement_s = _statement_with_wait(lock_s)
     await db.execute(_LIMITS_SQL, {
         "statement": None if statement_s is None else _ms(statement_s),
         "lock": None if lock_s is None else _ms(lock_s),

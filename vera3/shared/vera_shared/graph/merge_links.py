@@ -15,10 +15,13 @@ from __future__ import annotations
 from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from vera_shared.db.engine import allow_longer
 from vera_shared.db.models_links import EntityNicknameRow, EventEntityRow, VoiceSpeakerMapRow
 from vera_shared.graph.merge_report import Recorder
 from vera_shared.links.model import MANUAL
 
+#: Связи победителю переходят одной правкой, их бывают десятки тысяч.
+MOVE_S = 120
 _KEY = ("event_id", "role", "token")
 
 
@@ -32,6 +35,7 @@ async def _merge_derived(s: AsyncSession, keep_id: int, drop_id: int) -> None:
     exists = select(keep.c.event_id).where(
         keep.c.event_id == EventEntityRow.event_id, keep.c.entity_id == keep_id,
         keep.c.role == EventEntityRow.role, keep.c.token == EventEntityRow.token).exists()
+    await allow_longer(s, statement_s=MOVE_S)
     await s.execute(update(EventEntityRow).where(
         EventEntityRow.entity_id == drop_id, EventEntityRow.source_of_link != MANUAL,
         ~exists).values(entity_id=keep_id))

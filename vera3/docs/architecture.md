@@ -274,12 +274,14 @@ for SQLite, which is what the test suite runs on.
 | `application_name` | `DB_APPLICATION_NAME` | `vera3 <модуль>`, без аргументов запуска |
 
 Кому законно нужно дольше, вызывает `vera_shared.db.engine.allow_longer(db, statement_s=, lock_s=,
-idle_s=)` первым в своей транзакции: это `SET LOCAL`, он кончается вместе с ней.
+idle_s=)` первым в своей транзакции: это `SET LOCAL`, он кончается вместе с ней. Ожидание замка
+Postgres считает частью запроса, поэтому `lock_s` без `statement_s` продлевает и срок запроса.
 
 | Где | Что дольше | Почему |
 |---|---|---|
 | `graph/pair_stats.refresh_pair_stats` | запрос 120 с | пересборка таблицы целиком |
 | `links/context_data.chat_authors` | запрос 120 с | авторы чатов за всю историю |
+| `graph/merge_links` | запрос 120 с | перенос десятков тысяч связей одной правкой |
 | `links/index.reindex_token_report` | запрос 300 с | поиск слова по тексту всех событий |
 | `money/backfill.run`, `scripts/{backfill_chunks,reembed_voyage4,reindex_rels,media_requeue}.py`, счёт и перебор в `backfill_pgvector.py` | запрос 300 с | дозаполнение и полные проходы |
 | `sync_projects` (`BULK_STATEMENT_S`, `BULK_LOCK_S`) | запрос 1800 с, замок 120 с | массовая правка `events` |
