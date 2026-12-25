@@ -14,11 +14,11 @@ import logging
 import time
 from datetime import UTC, datetime
 
-from vera_shared.db.engine import get_session
 from vera_shared.llm.usage_receipts import save_receipt
-from vera_shared.office.dispatch import retry_repo
 from vera_shared.office.executors.broker_alerts import alert_quota_cycle, alert_stopped
 from vera_shared.office.executors.broker_branch import look_up_branch
+from vera_shared.office.executors.broker_check import answered, locate, too_early, unclear
+from vera_shared.office.executors.broker_continue_lost import continue_lost
 from vera_shared.office.executors.broker_evidence import WorkspaceEvidenceSink, evidence_from
 from vera_shared.office.executors.broker_faults import (
     FAULT_LIMIT,
@@ -28,9 +28,15 @@ from vera_shared.office.executors.broker_faults import (
 )
 from vera_shared.office.executors.broker_guard import handover_problem
 from vera_shared.office.executors.broker_instructions import UNCHECKED
-from vera_shared.office.executors.broker_journal import journal
+from vera_shared.office.executors.broker_journal import journal, read_rest
+from vera_shared.office.executors.broker_lease import lease_held, release_run, report
 from vera_shared.office.executors.broker_marks import UNREAD_MAX_S
-from vera_shared.office.executors.broker_port import BrokerEvent, BrokerJobs, BrokerRefused
+from vera_shared.office.executors.broker_port import (
+    BrokerEvent,
+    BrokerEvents,
+    BrokerJobs,
+    BrokerRefused,
+)
 from vera_shared.office.executors.broker_pr import PullRequest, open_pull_request
 from vera_shared.office.executors.broker_progress import (
     QUOTA_EXHAUSTED,
@@ -41,69 +47,19 @@ from vera_shared.office.executors.broker_progress import (
     progress_text,
 )
 from vera_shared.office.executors.broker_release import release_target, request_release
-from vera_shared.office.executors.broker_returns import record_return
 from vera_shared.office.executors.broker_run_state import (
-    CLOSE_HINT,
     ActiveRun,
     LeaseHolder,
     settled,
-    with_publication,
 )
-from vera_shared.room import task_lifecycle, task_progress
-from vera_shared.room.owner_block import OwnerBlock
-from vera_shared.room.task_errors import StaleLease, TaskBusy, TaskNotFound
-from vera_shared.room.task_lease import held_row
+from vera_shared.office.executors.broker_run_store import LEASE_S, led_by_another
+from vera_shared.room import task_lifecycle
+from vera_shared.room.task_errors import StaleLease
 from vera_shared.voice_help.attest_state import is_attested
 
 log = logging.getLogger(__name__)
 
-LEASE_S = 900
 EXTEND_EVERY_S = LEASE_S / 3
-
-
-async def report(who: LeaseHolder, run: ActiveRun, text: str) -> None:
-    await task_progress.progress(room=run.room, task_id=run.task_id, agent=who.principal,
-                                 fencing_token=run.fencing, result=text, instance=who.instance)
-
-
-async def _mark_temporary(who: LeaseHolder, run: ActiveRun, code: str) -> None:
-    """До release: проход диспетчера сразу после него уже видит причину возврата."""
-    try:
-        async with get_session() as s:
-            if not await retry_repo.mark_returned(s, run.room, run.task_id, who.instance_id,
-                                                  run.fencing, code):
-                await record_return(s, run.room, run.task_id, who.principal, run.fencing, code)
-            await s.commit()
-    except Exception as exc:  # без пометки возврат постоянный, но аренду отпустить надо
-        log.warning("return of %s not marked: %s", run.task_id, type(exc).__name__)
-
-
-async def release_run(who: LeaseHolder, run: ActiveRun, status: str, note: str,
-                      temporary: str | None = None) -> None:
-    """temporary — код временной причины (retry_repo.TEMPORARY): карточку предложат снова."""
-    if temporary in retry_repo.TEMPORARY:
-        await _mark_temporary(who, run, temporary)
-
-    async def release(as_status: str) -> None:
-        await task_lifecycle.release(room=run.room, task_id=run.task_id, agent=who.principal,
-                                     fencing_token=run.fencing, status=as_status, note=note,
-                                     instance=who.instance)
-    try:
-        await release(status)
-    except OwnerBlock:  # карточка ждёт владельца: open запрещён, и повтор ничего не изменит
-        await release("blocked")
-    except TaskBusy:  # заверенная карточка: можно только open, автоподбор её не выдаёт
-        await release("open")
-
-
-async def lease_held(who: LeaseHolder, run: ActiveRun) -> bool:
-    try:
-        async with get_session() as s:
-            await held_row(s, run.room, run.task_id, who.principal, run.fencing, who.instance,
-                           renew=False)  # a silent broker must lose the card, the check may not prolong it
-    except (StaleLease, TaskNotFound):
-        return False
-    return True
 
 
 async def _cancel_quietly(broker: BrokerJobs, run_id: int) -> None:
@@ -113,11 +69,15 @@ async def _cancel_quietly(broker: BrokerJobs, run_id: int) -> None:
         log.warning("broker run %s cancel refused: %s", run_id, exc.code)
 
 
-async def _drop(broker: BrokerJobs, run: ActiveRun) -> None:
-    """Аренда чужая: в карточку писать нельзя, известная ветка остаётся только в журнале."""
+async def _drop(who: LeaseHolder, broker: BrokerJobs, run: ActiveRun) -> None:
+    """Аренда чужая: в карточку писать нельзя, известная ветка остаётся только в журнале.
+    Прогон, который подхватил другой цикл, идёт дальше."""
+    if await led_by_another(who, run):
+        log.info("broker run %s goes on under another loop", run.run_id or run.key)
+        return
     log.warning("lease of %s/%s lost; dropping broker run %s, branch %s", run.room, run.task_id,
                 run.run_id, (run.publication or {}).get("branch") if run.may_have_branch else None)
-    if run.active:
+    if run.active and run.run_id:
         await _cancel_quietly(broker, run.run_id)
 
 
@@ -147,9 +107,23 @@ async def _hand_over(who: LeaseHolder, run: ActiveRun, published: dict) -> None:
         run.release_to, run.release_request = await release_target(run.project_key)
 
 
+async def release_stale(who: LeaseHolder, run: ActiveRun, outcome: RunOutcome) -> None:
+    """Прогон сделал прежнюю карточку. Его итог назван в заметке, а карточка снова в очереди."""
+    await journal(who, run, "settled")
+    pub = run.publication or {}
+    left = f"; its branch {pub.get('branch')} at {full_sha(pub)} is left as it is" if pub else ""
+    await release_run(who, run, "open", (
+        f"checkpoint: earlier broker run {run.run_id} ({outcome.kind}) not adopted: the card was "
+        f"{'taken by another holder' if run.stale == 'card_taken' else 'changed'} since{left}. "
+        "The next run does the card as it is now"), "busy")
+
+
 async def release_settled(who: LeaseHolder, run: ActiveRun, outcome: RunOutcome) -> None:
     """Освобождает карточку с итогом и только потом просит о выпуске: раньше её не взять."""
     status, note = settled(run, outcome)
+    if run.stale and status == "blocked" and outcome.kind != "mismatch":
+        await release_stale(who, run, outcome)
+        return
     temporary: str | None = None
     faults, stopped, why = 0, False, ""
     if status == "open":
@@ -157,8 +131,9 @@ async def release_settled(who: LeaseHolder, run: ActiveRun, outcome: RunOutcome)
         temporary, why = temporary_return(run, outcome, faults)
         stopped = not outcome.out_of_quota and faults >= FAULT_LIMIT
     await journal(who, run, "settled")
+    handed_in = status == "blocked" and not stopped and run.pr is not None and run.pr.url
     await release_run(who, run, "blocked" if stopped else status, note[:4000 - len(why)] + why,
-                      temporary)
+                      temporary, review=handed_in or None)
     if outcome.out_of_quota and faults >= QUOTA_ALERT_LIMIT:
         await alert_quota_cycle(who, run, faults)
     if stopped:
@@ -170,15 +145,15 @@ async def release_settled(who: LeaseHolder, run: ActiveRun, outcome: RunOutcome)
 
 
 async def _finish(who: LeaseHolder, broker: BrokerJobs, run: ActiveRun,
-                  outcome: RunOutcome) -> None:
+                  outcome: RunOutcome) -> bool:
+    """False — отмена не подтверждена: карточка ждёт, иначе рядом встал бы второй прогон."""
     if run.active:
+        if too_early(run):
+            return False
         try:
             await broker.cancel(run.run_id)
-        except Exception:
-            await release_run(who, run, "blocked", with_publication(
-                run, outcome.kind,
-                f"checkpoint: verify cancellation of broker run {run.run_id}{CLOSE_HINT}"))
-            return
+        except Exception as exc:
+            return await unclear(who, run, f"cancel: {getattr(exc, 'code', type(exc).__name__)}")
         run.cancelled = True
     await _confirm_branch(run)
     pub = run.publication
@@ -191,9 +166,11 @@ async def _finish(who: LeaseHolder, broker: BrokerJobs, run: ActiveRun,
                            note={"input_min": 1} if run.usage.get("input_min") else None,
                            success=outcome.kind == "completed" and not unpublished)
     # отправленная ветка идёт на ревью и после worker_lost или отмены: работа в ней сделана
-    if outcome.kind != "mismatch" and not unpublished and pub and pub.get("branch"):
+    if outcome.kind != "mismatch" and not run.stale and not unpublished and pub and pub.get("branch"):
         await _hand_over(who, run, pub)
-    await release_settled(who, run, outcome)
+    if not await continue_lost(who, run, outcome):
+        await release_settled(who, run, outcome)
+    return True
 
 
 async def _observe(who: LeaseHolder, run: ActiveRun, events: tuple[BrokerEvent, ...],
@@ -237,11 +214,18 @@ async def _extend(who: LeaseHolder, run: ActiveRun) -> None:
     run.extended_at = now
 
 
+async def _read(broker: BrokerJobs, run: ActiveRun) -> BrokerEvents:
+    if not run.catch_up:
+        return await broker.events(run.run_id, run.after_seq)
+    events, last = await read_rest(broker, run.run_id, run.after_seq)
+    return BrokerEvents(events, last, False)
+
+
 async def pump_run(who: LeaseHolder, broker: BrokerJobs, run: ActiveRun,
                    evidence: WorkspaceEvidenceSink) -> bool:
     """Один шаг прогона; True — прогон для Офиса закончен (аренда отпущена или потеряна)."""
     if not await lease_held(who, run):
-        await _drop(broker, run)
+        await _drop(who, broker, run)
         return True
     # Такой карточке офер не выдаётся; проверка — чтобы запрет записи не держал аренду вечно.
     attested = await is_attested(run.room, run.task_id)
@@ -249,23 +233,29 @@ async def pump_run(who: LeaseHolder, broker: BrokerJobs, run: ActiveRun,
     try:
         if not attested:  # до чтения: молчание брокера не стоит живому прогону аренды
             await _extend(who, run)
+        if not run.run_id:
+            return await locate(who, broker, run)
         if run.outcome is None:
-            batch = await broker.events(run.run_id, run.after_seq)
+            try:
+                batch = await _read(broker, run)
+            except BrokerRefused as exc:
+                return await unclear(who, run, f"events: {exc.code}")
             run.read_at = time.monotonic()
+            await answered(run)
             await _observe(who, run, batch.events, evidence)
         if batch is not None:
             run.after_seq = batch.next_after_seq
             run.end(outcome_of(batch.events) or (
                 RunOutcome("failed", "run finished without terminal") if batch.finished else None))
-            if not attested:
+            if not attested and not run.catch_up:
                 await _report_quietly(who, run, batch.events)
+            run.catch_up = False
         if attested and run.outcome is None:
             await _cancel_quietly(broker, run.run_id)
             run.outcome = RunOutcome("cancelled", "attested card: only dot may finish it")
         if run.outcome is not None:
-            await _finish(who, broker, run, run.outcome)
-            return True
+            return await _finish(who, broker, run, run.outcome)
     except StaleLease:
-        await _drop(broker, run)
+        await _drop(who, broker, run)
         return True
     return False

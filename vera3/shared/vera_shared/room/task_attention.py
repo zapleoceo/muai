@@ -20,6 +20,7 @@ from vera_shared.office import pm_engine
 from vera_shared.office.question_route import jira_only
 from vera_shared.room.attention import Attention, attention, attention_dict
 from vera_shared.room.owner_block import BY_OWNER, fold_pauses, parse_snooze, snooze_event
+from vera_shared.room.review_guard import handed_in
 from vera_shared.room.task_view import task_dict
 from vera_shared.room.work_start import BATCH
 from vera_shared.timeutil import parse_iso_naive
@@ -93,6 +94,9 @@ async def attention_map(s: AsyncSession, rows: list[RoomTaskRow],
             snoozed[(room, tid)] = parse_snooze(data)
         else:
             pauses.setdefault((room, tid), []).append((kind, data))
+    held = [r.task_id for r in rows if r.status == "blocked"]
+    review = {tuple(key) for key in await s.execute(select(RoomTaskRow.room, RoomTaskRow.task_id).where(
+        RoomTaskRow.room.in_(rooms), RoomTaskRow.task_id.in_(held), handed_in()))} if held else set()
     folded = {key: fold_pauses(evs) for key, evs in pauses.items()}
     paused = {key: any(st.values()) for key, st in folded.items()}
     found = {(r.room, r.task_id): attention(
@@ -103,7 +107,8 @@ async def attention_map(s: AsyncSession, rows: list[RoomTaskRow],
         owner_paused=folded.get((r.room, r.task_id), {}).get(BY_OWNER, False),
         snoozed_until=snoozed.get((r.room, r.task_id)),
         claimed_at=claimed.get((r.room, r.task_id)),
-        answered_at=answered.get((r.room, r.task_id))) for r in rows}
+        answered_at=answered.get((r.room, r.task_id)),
+        in_review=(r.room, r.task_id) in review) for r in rows}
     return found | {key: replace(found[key], batched=True) for key in batched & found.keys()}
 
 

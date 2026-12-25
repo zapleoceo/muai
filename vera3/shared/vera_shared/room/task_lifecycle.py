@@ -298,8 +298,10 @@ async def update(*, room: str, task_id: str, agent: str, fencing_token: int,
 async def release(*, room: str, task_id: str, agent: str, fencing_token: int,
                   status: str, note: str | None = None, owner_result: str | None = None,
                   instance: str | None = None, keep_wait: bool = True,
-                  executor_quota_seconds: int | None = None, pause_self: bool = False) -> dict[str, Any]:
-    """keep_wait=False: ожидание было частью работы самого отпускающего и кончилось вместе с ней."""
+                  executor_quota_seconds: int | None = None, pause_self: bool = False,
+                  review: str | None = None) -> dict[str, Any]:
+    """keep_wait=False: ожидание было частью работы самого отпускающего и кончилось вместе с ней.
+    review: что сдано на проверку. Карточка ждёт проверяющего, а не помощи."""
     delivery: dict[str, Any] = {"status": status}
     if executor_quota_seconds is not None:
         if status != "open" or not 60 <= executor_quota_seconds <= 7 * 86400:
@@ -365,6 +367,9 @@ async def release(*, room: str, task_id: str, agent: str, fencing_token: int,
             agent=agent, session=row.holder_session, account=row.holder_account,
             fencing_token=fencing_token, text=note, data=delivery,
         )
+        if review is not None:
+            await record_event(s, room=room, task_id=task_id, kind="review", agent=agent,
+                               fencing_token=fencing_token, text=f"Сдано на проверку: {review}")
         await keep_waiting(s, row, row.updated_at)
         await s.refresh(row)
         return task_dict(row)

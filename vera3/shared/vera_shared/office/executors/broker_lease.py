@@ -1,0 +1,62 @@
+"""Карточка под арендой прогона: строка отчёта, проверка аренды и освобождение."""
+from __future__ import annotations
+
+import logging
+
+from vera_shared.db.engine import get_session
+from vera_shared.office.dispatch import retry_repo
+from vera_shared.office.executors.broker_returns import record_return
+from vera_shared.office.executors.broker_run_state import ActiveRun, LeaseHolder
+from vera_shared.room import task_lifecycle, task_progress
+from vera_shared.room.owner_block import OwnerBlock
+from vera_shared.room.task_errors import StaleLease, TaskBusy, TaskNotFound
+from vera_shared.room.task_lease import held_row
+
+log = logging.getLogger(__name__)
+
+
+async def report(who: LeaseHolder, run: ActiveRun, text: str) -> None:
+    await task_progress.progress(room=run.room, task_id=run.task_id, agent=who.principal,
+                                 fencing_token=run.fencing, result=text, instance=who.instance)
+
+
+async def _mark_temporary(who: LeaseHolder, run: ActiveRun, code: str) -> None:
+    """До release: проход диспетчера сразу после него уже видит причину возврата."""
+    try:
+        async with get_session() as s:
+            if not await retry_repo.mark_returned(s, run.room, run.task_id, who.instance_id,
+                                                  run.fencing, code):
+                await record_return(s, run.room, run.task_id, who.principal, run.fencing, code)
+            await s.commit()
+    except Exception as exc:  # без пометки возврат постоянный, но аренду отпустить надо
+        log.warning("return of %s not marked: %s", run.task_id, type(exc).__name__)
+
+
+async def release_run(who: LeaseHolder, run: ActiveRun, status: str, note: str,
+                      temporary: str | None = None, *, review: str | None = None) -> None:
+    """temporary — код временной причины (retry_repo.TEMPORARY): карточку предложат снова.
+    review — PR сдан: карточка ждёт проверки, а не помощи."""
+    if temporary in retry_repo.TEMPORARY:
+        await _mark_temporary(who, run, temporary)
+
+    async def release(as_status: str) -> None:
+        await task_lifecycle.release(room=run.room, task_id=run.task_id, agent=who.principal,
+                                     fencing_token=run.fencing, status=as_status, note=note,
+                                     instance=who.instance,
+                                     review=review if as_status == "blocked" else None)
+    try:
+        await release(status)
+    except OwnerBlock:  # карточка ждёт владельца: open запрещён, и повтор ничего не изменит
+        await release("blocked")
+    except TaskBusy:  # заверенная карточка: можно только open, автоподбор её не выдаёт
+        await release("open")
+
+
+async def lease_held(who: LeaseHolder, run: ActiveRun) -> bool:
+    try:
+        async with get_session() as s:
+            await held_row(s, run.room, run.task_id, who.principal, run.fencing, who.instance,
+                           renew=False)  # a silent broker must lose the card, the check may not prolong it
+    except (StaleLease, TaskNotFound):
+        return False
+    return True

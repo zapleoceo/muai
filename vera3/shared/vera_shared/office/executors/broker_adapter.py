@@ -55,6 +55,13 @@ from vera_shared.office.executors.broker_repo import (
 )
 from vera_shared.office.executors.broker_reservations import UNGATED, Admission, offered_mark
 from vera_shared.office.executors.broker_run_state import ActiveRun, LeaseHolder
+from vera_shared.office.executors.broker_run_store import (
+    QUOTA,
+    left_runs,
+    load_pauses,
+    save_pauses,
+    take_over,
+)
 from vera_shared.office.executors.broker_runs import pump_run, release_run, report
 from vera_shared.office.executors.broker_scale import ScaleBoard
 from vera_shared.office.executors.broker_stop import stop_runs
@@ -143,6 +150,7 @@ class BrokerExecutor:
         self._claimed: frozenset[str] = frozenset()
         self._claim_at = 0.0
         self._pick_at = 0.0
+        self._adopt_at = 0.0
         self._empty = EmptyClaim(worker.principal)
         self._account: BrokerAccount | None = None
         self._account_at = float("-inf")
@@ -204,12 +212,16 @@ class BrokerExecutor:
 
     async def register(self) -> dict[str, Any]:
         w = self.worker
+        pauses = await load_pauses(w.principal, w.account_id)
+        self._quota_until = pauses.pop(QUOTA, (None, 0))[0]
+        self._faults.restore(pauses)
         issued = await register_instance(principal=w.principal, label=w.display_name,
                                          client_info={"runtime": w.runtime, "account": w.account_id})
         self.holder = LeaseHolder(w.principal, issued["instance"], issued["instance_id"],
                                   issued["epoch"], w.capability)
         self._reported, self._reported_at = None, float("-inf")  # новая эпоха — лимиты пусты
         self._stored_at = float("-inf")
+        self._adopt_at = 0.0
         if self._board is not None and self._board.gated and self._capacity is None:
             with suppress(BrokerRefused):  # без ёмкости места нет, и первая заявка вышла бы пустой
                 self._seen(await self._broker.capacity(w.capability))
@@ -341,6 +353,7 @@ class BrokerExecutor:
             self._checks.poke(self._held())
         for probe in waited["probes"]:
             await self._answer(probe)
+        await self._adopt()
         for offer in waited["offers"]:
             await self.consider(offer)
         await self.pump()
@@ -348,6 +361,23 @@ class BrokerExecutor:
         await self._pick()
         await self._store_account()
         return waited
+
+    async def _adopt(self) -> None:
+        """Прогоны остановленного цикла этого исполнителя: они идут у брокера, их надо довести."""
+        if time.monotonic() < self._adopt_at:
+            return
+        self._adopt_at = time.monotonic() + CLAIM_EVERY_S
+        h = self._held()
+        for key, previous in await left_runs(h.principal, h.instance_id):
+            if (run := await take_over(h, key, previous)) is not None:
+                self.runs[(run.room, run.task_id)] = run
+                self._claim_at = 0.0
+
+    async def _save_pauses(self) -> None:
+        pauses = self._faults.dump()
+        if self._quota_until is not None:
+            pauses[QUOTA] = (self._quota_until, 0)
+        await save_pauses(self.worker.principal, self.worker.account_id, pauses)
 
     async def _answer(self, probe: dict[str, Any]) -> None:
         try:
@@ -450,11 +480,13 @@ class BrokerExecutor:
                                        may_start=(room.fresh if prior is None else
                                                   room.resubmits(task.room, task.task_id)),
                                        recheck=self._recheck)
-        if run is None:
+        if run is not None:
+            self.runs[(task.room, task.task_id)] = run
+        if result not in ("accepted", "adopted"):
             await note_refusal(self._faults, h, task.room, task.task_id,
                                project_key_or_none(task.project) or "", result)
-        else:
-            self.runs[(task.room, task.task_id)] = run
+            await self._save_pauses()
+        elif run is not None:
             try:
                 await report(h, run, f"broker: прогон {run.run_id} поставлен ({w.capability})"
                                     f"{run.pick.note if run.pick else ''}")
@@ -486,9 +518,6 @@ class BrokerExecutor:
         for key, run in list(self.runs.items()):
             try:
                 done = await pump_run(h, self._broker, run, self._evidence)
-            except BrokerRefused as exc:
-                log.warning("%s: events of run %s: %s", h.principal, run.run_id, exc.code)
-                continue
             except Exception as exc:  # the run keeps its outcome; other runs still move
                 log.warning("%s: run %s not settled (%s), will retry", h.principal, run.run_id,
                             type(exc).__name__)
@@ -497,18 +526,23 @@ class BrokerExecutor:
                 until = quota_until(run.outcome.not_before, datetime.now(UTC))
                 # соседний прогон без срока не сокращает уже названный
                 self._quota_until = max(until, self._quota_until or until)
-            if done:
+            if done and run.followed_by is not None:
+                self.runs[key] = run.followed_by
+            elif done:
                 del self.runs[key]
                 self._claim_at = self._pick_at = 0.0
                 await note_end(self._faults, h, run)
+                await self._save_pauses()
 
-    async def stop(self) -> None:
-        """Отзыв или остановка: прогоны отменяются и освобождаются с настоящим итогом."""
+    async def stop(self, *, cancel: bool = False) -> None:
+        """Прогоны остаются у брокера, их подхватит следующий цикл. cancel — исполнителя убрали из
+        настройки: подхватить некому, прогоны отменяются и освобождаются с настоящим итогом."""
         if self.holder is None:
             return
         if self._checks is not None:
             await self._checks.close()
         h = self.holder
-        await stop_runs(h, self._broker, list(self.runs.values()))
+        if cancel:
+            await stop_runs(h, self._broker, list(self.runs.values()))
         self.runs.clear()
         await enrollment.office_state(h.principal, h.instance, "offline", "ok", None)

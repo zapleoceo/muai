@@ -374,10 +374,7 @@ async def test_unclear_submission_is_repeated_word_for_word(sqlite_db, pickup) -
     broker.refuse_submit = "unavailable"
     await ex.tick()
     broker.refuse_submit = None
-    async with sqlite_db() as s:
-        await s.execute(update(RoomTaskRow).values(status="open"))
-        await record_event(s, room="main", task_id="t1", kind="unblocked", source_kind=HUMAN)
-        await s.commit()
+    ex.runs[("main", "t1")].next_check = None
     await ex.tick()
     assert len(asked) == 2 and asked[0] == asked[1] and "доработка №2" in asked[0].prompt
 
@@ -638,7 +635,7 @@ async def test_unclear_submission_repeats_the_same_branch(sqlite_db, pickup, pul
         return OwnPull(True, BRANCH, "f" * 40, "master", "c" * 40)
 
     monkeypatch.setattr(broker_continue, "previous_pull", moved)
-    await _reopen(sqlite_db)
+    ex.runs[("main", "t1")].next_check = None
     await ex.tick()
     assert [req.base_sha for req in broker.submitted] == [HEAD]
     assert [run.run_id for run in ex.runs.values()] == [101]

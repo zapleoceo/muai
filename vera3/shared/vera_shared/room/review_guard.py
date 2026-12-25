@@ -26,5 +26,12 @@ def review_condition(room: Any = Task.room, task_id: Any = Task.task_id) -> Any:
     return or_(last(*SUBMISSIONS) != REJECTED, last("review", REJECTED, *REVIEW_END) == "review")
 
 
+def handed_in(room: Any = Task.room, task_id: Any = Task.task_id) -> Any:
+    """The last word on the card is a hand-in for review. A later block or release is newer news."""
+    last = select(Event.kind).where(Event.room == room, Event.task_id == task_id, Event.kind.in_(
+        ("review", "blocked", "released", *SUBMISSIONS, *REVIEW_END))).order_by(Event.id.desc()).limit(1)
+    return last.scalar_subquery() == "review"
+
+
 async def under_review(db: AsyncSession, row: Task) -> bool:
     return bool(await db.scalar(select(review_condition(row.room, row.task_id))))

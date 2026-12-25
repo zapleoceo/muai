@@ -30,6 +30,7 @@ class FakeBroker:
         self.events_refusal: str | None = None
         self.ends_on_cancel = True
         self.lose_answer = False
+        self.keeps_sessions = True  # False — 400 на session_id, прогон не создан
         self._keys: dict[str, tuple[int, BrokerRunRequest]] = {}
         self.checkout: dict[str, str] = {}
         #: None — как старый брокер без поля account
@@ -62,6 +63,8 @@ class FakeBroker:
             if req != first:
                 raise BrokerRefused("busy")  # 409: ключ уже занят другим заданием
             return run_id
+        if req.session_id and not self.keeps_sessions:
+            raise BrokerRefused("unavailable", no_run=True)
         self.submitted.append(req)
         run_id = 100 + len(self.submitted)
         self._keys[req.idempotency_key] = (run_id, req)

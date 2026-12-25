@@ -2,8 +2,8 @@
 
 Кончилось место на диске или пропал аккаунт — так же кончится и следующий прогон. Поэтому карточка
 возвращается по временной причине, а исполнитель не берёт новых, пока идёт пауза: она растёт от
-сбоя к сбою до PAUSE_MAX и сбрасывается первым нормальным концом. Паузы живут в памяти: после
-перезапуска их снова включит первая же такая ошибка. Сбои карточки считаются по базе."""
+сбоя к сбою до PAUSE_MAX и сбрасывается первым нормальным концом. Паузы хранятся в
+office_broker_pauses и переживают перезапуск. Сбои карточки считаются по базе."""
 from __future__ import annotations
 
 import logging
@@ -73,6 +73,15 @@ class FaultPauses:
         self._until: dict[str, datetime] = {}
         self._streak: dict[str, int] = {}
 
+    def restore(self, pauses: dict[str, tuple[datetime, int]]) -> None:
+        self._until = {scope: until for scope, (until, _) in pauses.items()}
+        self._streak = {scope: streak for scope, (_, streak) in pauses.items() if streak}
+
+    def dump(self) -> dict[str, tuple[datetime, int]]:
+        """Пауза с её счётом: счёт нужен и после конца паузы, пока его не сбросит удачный прогон."""
+        return {scope: (until, self._streak[scope]) for scope, until in self._until.items()
+                if scope in self._streak}
+
     def held(self, now: datetime) -> frozenset[str]:
         return frozenset(key for key, until in self._until.items() if now < until)
 
@@ -123,6 +132,8 @@ def temporary_return(run: ActiveRun, outcome: RunOutcome,
     if run.base_moved:
         return "busy", BASE_MOVED_NOTE
     if not faults:
+        if outcome.kind == "failed" and run.resumed:  # сессия могла не подняться: дальше с чистого листа
+            return "run_lost", "; it continued an interrupted session, the next run starts afresh"
         return None, ""
     code = "run_lost" if outcome.error_class in LOST else "host_fault"
     if faults >= FAULT_LIMIT:
