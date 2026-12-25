@@ -29,15 +29,16 @@ async def room_task_qa_submit(task_id: Ident, fencing_token: Positive, repo: Lit
 
 
 async def room_task_qa_available(ctx: Context, after: Annotated[int, Field(ge=0)] = 0,
-                                 room: Room = "main") -> dict[str, Any]:
-    """Dot/Duet — свободные версии и свои резервы. Следующая страница по последнему revision."""
-    return {"items": await qa.pending(_room(room), after, reviewer=client_of(ctx))}
+                                 room: Room = "main", instance: Instance = None) -> dict[str, Any]:
+    """Чужие сдачи, которые можно взять на проверку, и свои резервы. Проверяет любой агент, кроме автора.
+    Следующая страница по последнему revision."""
+    return {"items": await qa.pending(_room(room), after, reviewer=client_of(ctx), instance=instance)}
 
 
 async def room_task_qa_take(task_id: Ident, revision: Positive, sha: Sha, ctx: Context,
-                            room: Room = "main") -> dict[str, Any]:
-    """Dot/Duet — взять актуальный PR на независимую проверку на 20 минут. Вернёт новый revision."""
-    result = await qa.take(_room(room), task_id, revision, sha, client_of(ctx))
+                            room: Room = "main", instance: Instance = None) -> dict[str, Any]:
+    """Взять чужой актуальный PR на независимую проверку на 20 минут. Вернёт новый revision."""
+    result = await qa.take(_room(room), task_id, revision, sha, client_of(ctx), instance)
     if result.pop("urgent"):
         asyncio.get_running_loop().call_later(qa.RESERVE.total_seconds(), wake_review)
     return result
@@ -46,18 +47,19 @@ async def room_task_qa_take(task_id: Ident, revision: Positive, sha: Sha, ctx: C
 async def room_task_qa_verdict(task_id: Ident, revision: Positive, sha: Sha, ci: Positive,
                                approved: Annotated[bool, Field(strict=True)],
                                reason: Annotated[str, Field(min_length=1, max_length=1500)], ctx: Context,
-                               room: Room = "main") -> dict[str, Any]:
-    """Dot/Duet — revision резерва, полный SHA, ci — ID запуска GitHub Actions, reason — что проверено."""
+                               room: Room = "main", instance: Instance = None) -> dict[str, Any]:
+    """Заключение по взятой проверке: revision резерва, полный SHA, ci — ID запуска GitHub Actions, reason — что проверено."""
     reviewer = client_of(ctx)
     room = _room(room)
-    item = await qa.assignment(room, task_id, revision, reviewer, sha)
+    item = await qa.assignment(room, task_id, revision, reviewer, sha, instance)
     evidence = await manual_proof(item, ci, approved)
-    return await qa.finish(room, task_id, revision, approved, reason, reviewer=reviewer, evidence=evidence)
+    return await qa.finish(room, task_id, revision, approved, reason, reviewer=reviewer, instance=instance,
+                           evidence=evidence)
 
 
 async def room_task_qa_no_code(task_id: Ident, reason: Annotated[str, Field(min_length=1, max_length=1500)],
                                ctx: Context, room: Room = "main", instance: Instance = None) -> dict[str, Any]:
-    """Dot/Duet — подтвердить, что чужая задача с qa_required выполнена без изменения кода и PR.
+    """Подтвердить, что чужая задача с qa_required выполнена без изменения кода и PR.
     reason — что проверено. После сдачи PR недоступно, нужен обычный ОТК."""
     return await qa.confirm_no_code(room=_room(room), task_id=task_id, reviewer=client_of(ctx),
                                     reason=reason, instance=instance)

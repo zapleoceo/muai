@@ -1,7 +1,7 @@
 """Явные отказы контракта исполнителя — наружу фиксированным кодом и текстом.
 
 mcp 2.x показывает клиенту текст только у ToolError, остальное — «Error executing tool X».
-Так и должно остаться для неожиданных ошибок: их текст может прийти из зависимостей
+Неожиданные ошибки получает `tool_boundary`: наружу идёт только номер, их текст может прийти из зависимостей
 (Dot, room #8862). Клиенту нужны лишь эти отказы, чтобы решить «новый экземпляр / повторный
 hello / выход / офер упущен»; они уходят кодом из REFUSALS, а не текстом исключения."""
 from __future__ import annotations
@@ -108,6 +108,13 @@ def room_refusal_text(exc: Exception) -> str:
     code = next(code for kind, code in ROOM_REFUSALS if isinstance(exc, kind))
     detail = str(exc) or "открой карточку через room_task_open и передай её task_id"
     return f"{code}: {detail}"[:ROOM_TEXT_CHARS]
+
+
+def known_refusal(exc: Exception) -> str | None:
+    """The contract text of a listed refusal. StaleInstance is also a StaleLease, so the fixed codes go first."""
+    if isinstance(exc, _KINDS):
+        return refusal_text(exc)
+    return room_refusal_text(exc) if isinstance(exc, _ROOM_KINDS) else None
 
 
 def room_refusals(tool: Callable[P, Awaitable[R]]) -> Callable[P, Awaitable[R]]:

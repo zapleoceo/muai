@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from sqlalchemy import func, select
+from sqlalchemy import ColumnElement, and_, exists, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db.models_room import (
@@ -113,6 +113,13 @@ async def requeue_after_answer(s: AsyncSession, row: RoomTaskRow, qid: int) -> b
                        data={"requeue": PM_REQUEUE if instead else ANSWER_REQUEUE, "qid": qid, "was": prior},
                        source_kind=SERVICE)
     return True
+
+
+def left_with_answer(now: datetime) -> ColumnElement[bool]:
+    """Условие SQL для сторожа: на вопрос ответили, а живой аренды нет, подтвердить ответ некому."""
+    q, t = RoomTaskQuestionRow, RoomTaskRow
+    return and_(t.status.in_(("in_progress", "blocked")), or_(t.lease_until.is_(None), t.lease_until <= now),
+                exists().where(q.room == t.room, q.task_id == t.task_id, q.status == "answered"))
 
 
 async def requeue_answered(s: AsyncSession, row: RoomTaskRow) -> bool:

@@ -1,0 +1,160 @@
+"""A holder that comes late keeps the card while nobody took it (races are in integration/*_pg)."""
+from __future__ import annotations
+
+from datetime import timedelta
+
+import pytest
+from sqlalchemy import select
+from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
+from vera_shared.office.executors import broker_runs
+from vera_shared.room import (
+    handoff,
+    owner_actions,
+    task_cancel,
+    task_progress,
+    tasks,
+    watchdog,
+)
+from vera_shared.room.lease_instances import register_instance
+from vera_shared.timeutil import utc_naive_now
+
+pytestmark = pytest.mark.asyncio
+KEY = {"room": "main", "task_id": "late"}
+
+
+async def hello(principal="claude", **kw):
+    return (await register_instance(principal=principal, **kw))["instance"]
+
+
+async def take(instance, agent="claude", **kw):
+    return await tasks.claim(**KEY, agent=agent, lease_seconds=600, instance=instance, **kw)
+
+
+async def write(instance, token=1, agent="claude"):
+    return await tasks.update(**KEY, agent=agent, fencing_token=token, note="сделано", instance=instance)
+
+
+async def expire(sqlite_db, **changes):
+    async with sqlite_db() as db:
+        row = await db.get(RoomTaskRow, ("main", "late"))
+        row.lease_until = utc_naive_now() - timedelta(minutes=5)
+        for key, value in changes.items():
+            setattr(row, key, value)
+
+
+async def events(sqlite_db):
+    async with sqlite_db() as db:
+        return list(await db.scalars(select(RoomTaskEventRow).where(
+            RoomTaskEventRow.task_id == "late").order_by(RoomTaskEventRow.id)))
+
+
+async def free(sqlite_db):
+    """Two lease terms without progress: the watchdog returns the card to the queue."""
+    assert (await watchdog.run_once(utc_naive_now() + timedelta(hours=3)))["actions"]
+
+
+async def test_write_after_the_term_renews_the_same_lease(sqlite_db):
+    mine, other = await hello(), await hello()
+    await take(mine)
+    await expire(sqlite_db)
+    with pytest.raises(tasks.StaleLease, match="another instance"):
+        await write(other)
+    with pytest.raises(tasks.StaleLease):
+        await write(mine, token=2)
+    row = await write(mine)
+    assert row["fencing_token"] == 1 and row["lease_until"] > utc_naive_now().isoformat()
+    assert [e.kind for e in await events(sqlite_db)] == ["created", "claimed", "progress"]
+
+
+async def test_claim_again_after_the_term_keeps_the_number_for_the_same_instance_only(sqlite_db):
+    mine = await hello()
+    await take(mine)
+    await expire(sqlite_db)
+    assert (await take(mine))["fencing_token"] == 1
+    last = (await events(sqlite_db))[-1]
+    assert (last.kind, last.data["mode"], last.fencing_token) == ("rebind", "renewed", 1)
+    await expire(sqlite_db)
+    assert (await take(await hello()))["fencing_token"] == 2
+    with pytest.raises(tasks.StaleLease):
+        await write(mine)
+
+
+async def test_sessions_without_an_instance_are_not_taken_for_one(sqlite_db):
+    await take(None)
+    await expire(sqlite_db)
+    assert (await take(None))["fencing_token"] == 2
+
+
+async def test_card_freed_by_the_term_goes_back_to_its_holder(sqlite_db):
+    mine = await hello()
+    await take(mine)
+    await free(sqlite_db)
+    with pytest.raises(tasks.StaleLease):
+        await write(await hello())
+    row = await write(mine)
+    assert (row["lease_holder"], row["status"], row["fencing_token"]) == ("claude", "in_progress", 1)
+    await free(sqlite_db)
+    assert (await take(mine))["fencing_token"] == 1
+
+
+async def test_released_or_taken_card_is_not_regained(sqlite_db):
+    mine = await hello()
+    await take(mine)
+    await free(sqlite_db)
+    codex = await hello("codex")
+    assert (await take(codex, "codex"))["fencing_token"] == 2
+    with pytest.raises(tasks.StaleLease):
+        await write(mine)
+    await tasks.release(**KEY, agent="codex", fencing_token=2, status="open", instance=codex)
+    with pytest.raises(tasks.StaleLease):
+        await write(codex, 2, "codex")
+    assert (await take(codex, "codex"))["fencing_token"] == 3
+
+
+async def test_pause_of_the_owner_stops_the_return_of_a_freed_card(sqlite_db):
+    mine = await hello()
+    await take(mine)
+    await free(sqlite_db)
+    await owner_actions.pause_by_owner(**KEY, reason="подождать")
+    with pytest.raises(tasks.StaleLease, match="paused by the owner"):
+        await write(mine)
+    async with sqlite_db() as db:
+        assert (await db.get(RoomTaskRow, ("main", "late"))).lease_holder is None
+
+
+async def test_late_holder_cancels_and_withdraws_the_offer(sqlite_db):
+    mine = await hello()
+    await take(mine)
+    await handoff.offer(**KEY, agent="claude", fencing_token=1, to_agent="codex", instance=mine)
+    await expire(sqlite_db)
+    assert (await handoff.cancel(**KEY, agent="claude", fencing_token=1, instance=mine))["pending_handoff_to"] is None
+    await expire(sqlite_db, created_by="dot")
+    assert (await task_cancel.cancel(**KEY, agent="claude", fencing_token=1, reason="не нужно"))["status"] == "cancelled"
+
+
+async def test_check_of_a_broker_run_does_not_prolong_its_lease(sqlite_db):
+    from types import SimpleNamespace
+    mine = await hello()
+    await take(mine)
+    who, run = SimpleNamespace(principal="claude", instance=mine), SimpleNamespace(**KEY, fencing=1)
+    assert await broker_runs.lease_held(who, run)
+    await expire(sqlite_db)
+    assert not await broker_runs.lease_held(who, run)
+    await task_progress.progress(**KEY, agent="claude", fencing_token=1, result="ok", instance=mine)
+    assert await broker_runs.lease_held(who, run)
+
+
+async def test_pause_of_the_owner_stops_a_late_write_to_a_held_card_and_keeps_its_text(sqlite_db):
+    mine = await hello()
+    await take(mine)
+    await owner_actions.pause_by_owner(**KEY, reason="подождать")
+    await write(mine)  # a live lease is not touched by the pause
+    await expire(sqlite_db)
+    for _ in range(2):
+        with pytest.raises(tasks.StaleLease, match="paused by the owner.*сохранён в истории"):
+            await tasks.update(**KEY, agent="claude", fencing_token=1, note="поздний итог", instance=mine)
+    kept = [e for e in await events(sqlite_db) if e.text == "поздний итог"]
+    assert [(e.kind, e.data) for e in kept] == [("metadata_updated", {"late_text": True})]  # a repeat adds nothing
+    async with sqlite_db() as db:
+        row = await db.get(RoomTaskRow, ("main", "late"))
+    assert row.note == "сделано" and row.lease_until < utc_naive_now()
