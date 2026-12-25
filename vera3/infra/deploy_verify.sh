@@ -90,7 +90,11 @@ verify_gateway() {
         sleep 2
     done
     echo "ПЛОХО: шлюз не ответил на /healthz"
-    docker logs vera3-gateway --tail 30
+    # Лог службы может содержать данные, а этот вывод уходит в открытый журнал CI.
+    if i=$(private_log gateway); then
+        docker logs vera3-gateway --tail 200 > "$i" 2>&1 || true
+        echo "      лог шлюза на сервере: $i"
+    fi
     return 1
 }
 

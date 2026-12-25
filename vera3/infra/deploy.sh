@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Деплой Vera 3: снимок образов → rsync → build → МИГРАЦИИ → up → ПРОВЕРКА. Живёт в репозитории, потому что
+# Деплой Vera 3: снимок образов → место на диске → rsync → build → МИГРАЦИИ → up → ПРОВЕРКА. Живёт в репозитории, потому что
 # это код, а не настройка сервера: его надо ревьюить и уметь исправить пушем.
 #
 # На сервере `/usr/local/bin/vera3-deploy` — тонкая обёртка, прибитая к ключу
@@ -39,6 +39,10 @@ set -euo pipefail
 
 INFRA_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SCRIPTS_DIR="$INFRA_DIR/../scripts"
+# shellcheck source=../scripts/private_log.sh
+source "$SCRIPTS_DIR/private_log.sh"
+# shellcheck source=deploy_detached.sh
+source "$INFRA_DIR/deploy_detached.sh"
 # shellcheck source=deploy_verify.sh
 source "$INFRA_DIR/deploy_verify.sh"
 # shellcheck source=deploy_cleanup.sh
@@ -172,6 +176,7 @@ deploy_release() {
         plan='*'
     fi
     snapshot_release "$healthy"
+    enough_space || stop_before_swap "мало места на диске" "$healthy"
     echo "--- rsync vera3 → $TARGET_DIR ---"
     git -C "$CHECKOUT_DIR" log --oneline -1
     sync_tree "$CHECKOUT_DIR/vera3" || stop_before_swap "дерево не скопировалось" "$healthy"
@@ -197,6 +202,14 @@ deploy_release() {
 }
 
 
+deploy_and_clean() {
+    deploy_release
+    echo "деплой в порядке: все сервисы живы и на свежих образах"
+    # Уборка best-effort: её сбой не переворачивает вердикт успешного деплоя.
+    collect_garbage || true
+}
+
+
 main() {
     take_lock
     if [ "$VERIFY_ONLY" -eq 1 ]; then
@@ -207,10 +220,7 @@ main() {
         echo "все сервисы живы и на свежих образах"
         return 0
     fi
-    deploy_release
-    echo "деплой в порядке: все сервисы живы и на свежих образах"
-    # Уборка best-effort: её сбой не переворачивает вердикт успешного деплоя.
-    collect_garbage || true
+    run_detached deploy deploy_and_clean
 }
 
 # Источник для тестов и rollback_release.sh: main только при прямом вызове.

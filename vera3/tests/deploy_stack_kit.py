@@ -8,10 +8,13 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
+import sys
+import time
 from pathlib import Path
 
 VERA3 = Path(__file__).resolve().parents[1]
 SCRIPTS = ("infra/deploy.sh", "infra/deploy_verify.sh", "infra/deploy_cleanup.sh", "infra/deploy_rollback.sh",
+           "infra/deploy_detached.sh", "scripts/private_log.sh", "scripts/migration_scan.py",
            "scripts/migration_lib.sh", "scripts/apply_migration.sh", "scripts/apply_pending_migrations.sh",
            "scripts/check_migrations.sh", "scripts/rollback_release.sh")
 MIGRATIONS = "vera3/infra/migrations"
@@ -27,6 +30,8 @@ case "$*" in
     fail build && exit 1
     for s in gateway worker; do cat "$S/next" > "$S/tags/vera3-$s@latest"; done ;;
   "compose up"*)
+    fail hang_up && kill -HUP $PPID
+    if fail slow; then touch "$S/swapping"; while [ ! -f "$S/client_gone" ]; do sleep 0.1; done; fi
     if fail up && [[ "$*" != *--no-build* ]]; then exit 1; fi
     if fail restore && [[ "$*" == *--no-build* ]]; then exit 1; fi
     for s in gateway worker; do cat "$S/tags/vera3-$s@latest" > "$S/containers/$s"; done ;;
@@ -47,7 +52,8 @@ case "$*" in
   *"SELECT version FROM schema_migrations") fail db && exit 2; cat "$S/ledger" ;;
   *"SELECT EXISTS"*) echo f ;;
   *"INSERT INTO schema_migrations"*) sed "s/.*VALUES ('\([^']*\)'.*/\1/" <<< "${@: -1}" >> "$S/ledger" ;;
-  *"ON_ERROR_STOP=1")
+  *indisvalid*) ;;
+  *"VERBOSITY=verbose")
     sql=$(cat); echo "containers: $(cat "$S/containers/gateway") sql: $sql" >> "$S/sql"
     [[ "$sql" != *BOOM* ]] ;;
 esac
@@ -70,7 +76,8 @@ class Stack:
         for path in (self.origin, self.target, self.state / "tags", self.state / "containers", self.bin):
             path.mkdir(parents=True)
         for name, body in (("docker", _DOCKER.replace("__STATE__", self.state.as_posix())),
-                           ("rsync", _RSYNC), ("flock", "#!/bin/bash\nexit ${TEST_LOCK_BUSY:-0}\n")):
+                           ("rsync", _RSYNC), ("flock", "#!/bin/bash\nexit ${TEST_LOCK_BUSY:-0}\n"),
+                           ("df", f"#!/bin/bash\necho Avail; cat '{self.state.as_posix()}/free'\n")):
             (self.bin / name).write_bytes(body.encode())
             (self.bin / name).chmod(0o755)
         for name in ("broken", "ledger"):
@@ -86,6 +93,7 @@ class Stack:
         git(self.checkout, "update-ref", "refs/vera3/deployed", self.first)
         shutil.copytree(self.checkout / "vera3", self.target, dirs_exist_ok=True)
         self.set("ledger", "001_base")
+        self.set("free", str(17 * 1024**3))
         for service in ("gateway", "worker"):
             self.set(f"tags/vera3-{service}@latest", "img-v1")
             self.set(f"containers/{service}", "img-v1")
@@ -109,20 +117,38 @@ class Stack:
         self.set("next", f"img-{version}")
         return git(self.origin, "rev-parse", "HEAD")
 
-    def _bash(self, script: str, *args: str, **extra: str) -> subprocess.CompletedProcess[str]:
-        env = {**os.environ, "PATH": f"{self.bin.as_posix()}{os.pathsep}{os.environ['PATH']}",
+    def _env(self, **extra: str) -> dict[str, str]:
+        return {**os.environ, "PATH": f"{self.bin.as_posix()}{os.pathsep}{os.environ['PATH']}",
                "CHECKOUT_DIR": self.checkout.as_posix(), "TARGET_DIR": self.target.as_posix(),
                "LOCK_FILE": (self.state / "lock").as_posix(), "SETTLE_S": "0", "GATEWAY_TRIES": "1",
-               "TODAY": "2026-12-25", **extra}
-        return subprocess.run(["bash", "-c", script, "bash", *args], cwd=self.checkout, env=env,
+               "TODAY": "2026-12-25",
+               "PYTHON": Path(sys.executable).as_posix(), "DEPLOY_LOG_DIR": (self.state / "logs").as_posix(), **extra}
+
+    def _bash(self, script: str, *args: str, **extra: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(["bash", "-c", script, "bash", *args], cwd=self.checkout, env=self._env(**extra),
                               capture_output=True, text=True, encoding="utf-8", timeout=120)
 
     def deploy(self, sha: str) -> subprocess.CompletedProcess[str]:
         entrypoint = (VERA3 / "infra" / "deploy_entrypoint.sh").as_posix()
         return self._bash('source "$1"; deploy_checkout "$2"', entrypoint, sha)
 
-    def rollback(self, **extra: str) -> subprocess.CompletedProcess[str]:
-        return self._bash('bash "$1"', (self.checkout / "vera3/scripts/rollback_release.sh").as_posix(), **extra)
+    def deploy_and_lose_client(self, sha: str) -> int:
+        """Клиент закрывает канал посреди подмены контейнеров. Возвращает код выкладки."""
+        self.set("fail_slow", "")
+        entrypoint = (VERA3 / "infra" / "deploy_entrypoint.sh").as_posix()
+        proc = subprocess.Popen(["bash", "-c", 'source "$1"; deploy_checkout "$2"', "bash", entrypoint, sha],
+                                cwd=self.checkout, env=self._env(), stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        deadline = time.monotonic() + 100
+        while not (self.state / "swapping").exists():
+            assert proc.poll() is None and time.monotonic() < deadline, "до подмены не дошло"
+            time.sleep(0.1)
+        proc.stdout.close()
+        (self.state / "client_gone").touch()
+        return proc.wait(timeout=120)
+
+    def rollback(self, *args: str, **extra: str) -> subprocess.CompletedProcess[str]:
+        script = (self.checkout / "vera3/scripts/rollback_release.sh").as_posix()
+        return self._bash('bash "$@"', script, *args, **extra)
 
     def verify_only(self) -> subprocess.CompletedProcess[str]:
         return self._bash('bash "$1" --verify-only', (self.target / "infra/deploy.sh").as_posix())

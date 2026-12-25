@@ -38,7 +38,7 @@ def test_migrations_run_after_build_and_before_new_containers(stack):
 
 
 @pytest.mark.parametrize(("sql", "said"), [
-    ("DROP TABLE users;", "DROP TABLE users"),
+    ("DROP TABLE users;", "destructive-ok: drop table users"),
     ("SELECT BOOM;", "не накатилась"),
 ])
 def test_bad_migration_stops_before_the_swap(stack, sql, said):
@@ -83,6 +83,54 @@ def test_unhealthy_release_returns_the_previous_one(stack, fault):
     again = stack.deploy(fixed)
     assert again.returncode == 0, again.stdout + again.stderr
     assert stack.ref("previous") == stack.first
+
+
+def test_lost_client_does_not_cancel_the_return(stack):
+    """SSH оборвался после начала подмены: сломанная версия всё равно снята, код сохранён."""
+    stack.set("broken", "img-v2")
+    assert stack.deploy_and_lose_client(stack.commit("v2")) == 12
+    assert (stack.running(), stack.tree(), stack.ref("deployed")) == ({"img-v1"}, "v1", stack.first)
+    log = next((stack.state / "logs").glob("deploy-*.log")).read_text(encoding="utf-8")
+    assert "Возвращена прошлая версия" in log
+
+
+def test_lost_client_does_not_spoil_a_good_release(stack):
+    second = stack.commit("v2")
+    stack.deploy_and_lose_client(second)
+    assert (stack.running(), stack.ref("deployed"), stack.ref("previous")) == ({"img-v2"}, second, stack.first)
+    assert not (stack.checkout / ".git/vera3-deploy-dirty").exists()
+
+
+def test_hang_up_signal_is_ignored(stack):
+    stack.set("fail_hang_up", "")
+    assert stack.deploy(stack.commit("v2")).returncode == 0
+    assert stack.running() == {"img-v2"}
+
+
+def test_low_disk_stops_before_the_build(stack):
+    stack.set("free", str(3 * 1024**3))
+    done = stack.deploy(stack.commit("v2", {"002_a": "SELECT 2;"}))
+    assert done.returncode == 22, done.stdout + done.stderr
+    assert "свободно 3 ГБ, для сборки нужно 9" in done.stdout
+    assert "image prune -f" in stack.get("calls")
+    assert not [call for call in stack.get("calls") if call.startswith("compose build")]
+    _untouched(stack)
+
+
+def test_rollback_says_when_the_healthy_version_already_runs(stack):
+    second = stack.commit("v2")
+    assert stack.deploy(second).returncode == 0
+    stack.set("broken", "img-v3")
+    assert stack.deploy(stack.commit("v3")).returncode == 12
+    ups = len([call for call in stack.get("calls") if call.startswith("compose up")])
+    for _ in range(2):   # повтор не уводит дальше
+        done = stack.rollback()
+        assert done.returncode == 20, done.stdout + done.stderr
+        assert "НИЧЕГО НЕ ИЗМЕНЕНО" in done.stdout
+    assert len([call for call in stack.get("calls") if call.startswith("compose up")]) == ups
+    assert stack.rollback("--previous").returncode == 0
+    assert (stack.running(), stack.ref("deployed")) == ({"img-v1"}, stack.first)
+    assert stack.rollback("--wrong").returncode == 2
 
 
 def test_failed_return_asks_for_a_person(stack):

@@ -93,8 +93,7 @@ Production releases run one at a time, so ready pull requests ship together.
    only shows the result. Before pushing it runs `preflight.sh --quick` on the whole batch and
    stops on a failure: the docs name check compares the whole batch, so a pull request that
    passed alone can fail in it. New migrations are listed in two groups: those the deploy applies itself, and those marked
-   `-- deferred-until:`, which it skips until that date. A migration that removes data without the
-   `-- destructive-ok:` mark stops the script: the deploy would refuse it. A pull request also needs a GitHub review
+   `-- deferred-until:`, which it skips until that date. A migration with a dangerous command and no mark stops the script: the deploy would refuse it. A pull request also needs a GitHub review
    of exactly that SHA from the owner or a collaborator with the separate
    line `VERDICT: PASS`. A quote or the words "CODE PASS" inside a sentence are not a verdict. `VERDICT: BLOCK`, requested
    changes, or the word BLOCK in a review without a verdict line keep it out until a later `VERDICT: PASS` on the same SHA.
@@ -184,6 +183,7 @@ The wrapper does:
 `deploy.sh` делает:
 
 1. Снимок: образы работающих контейнеров получают тег `rollback-<коммит>`.
+   Затем проверку места: меньше 9 ГБ (`MIN_FREE_GB`) — сначала уборка, не помогла — остановка.
 2. `rsync vera3/ → /var/www/vera3/` preserving `.env`, sessions, pycache.
 3. Сборку образов затронутых сервисов. Если база не подтверждена, Compose собирает все
    включённые сервисы.
@@ -195,8 +195,14 @@ The wrapper does:
 работает, дерево и теги образов возвращены к ней. Сбой на шагах 5–6 возвращает весь стек на
 прошлые образы: код **12**. Код **21** — вернуть не удалось, нужен человек.
 
-Логика разложена по файлам: `deploy.sh` (порядок шагов), `deploy_verify.sh`, `deploy_rollback.sh`,
-`deploy_cleanup.sh`. Обёртку на сервере для этого менять не нужно.
+**Обрыв связи выкладку не отменяет.** Работа пишет в закрытый журнал на сервере,
+`/var/log/vera3-deploy/deploy-<время>.log`, а клиент видит его копию (`run_detached`). Клиент пропал —
+проверка и автовозврат всё равно дойдут до конца, итог в журнале. CI с живой связью получает тот же
+код выхода. Туда же, с правами 600, идут ответы psql и лог шлюза: журнал GitHub Actions открыт, а
+в них бывают строки таблиц. Наружу печатаются только имя, код ошибки и путь к файлу.
+
+Логика разложена по файлам: `deploy.sh` (порядок шагов), `deploy_detached.sh`, `deploy_verify.sh`,
+`deploy_rollback.sh`, `deploy_cleanup.sh`. Обёртку на сервере для этого менять не нужно.
 
 Только проверка, без деплоя: `bash /var/www/vera3/infra/deploy.sh --verify-only`.
 
@@ -245,10 +251,12 @@ ssh hetzner-root bash /var/www/muai-checkout/vera3/scripts/rollback_release.sh
 
 Возвращает предыдущую здоровую версию: её дерево, её образы (без сборки), затем та же проверка,
 что после выкладки. Идёт под замком выкладки. Коды: 0 — откачено, 12 — проверка не прошла,
-15 — идёт выкладка, 19 — сохранённых образов нет.
+15 — идёт выкладка, 19 — сохранённых образов нет, 20 — здоровая версия уже работает, ничего не
+изменено.
 
 - Цель — `refs/vera3/previous`. После сорванной выкладки (есть флаг `vera3-deploy-dirty`) цель —
-  `refs/vera3/deployed`, последняя здоровая. Прерванный откат можно запустить ещё раз.
+  `refs/vera3/deployed`, последняя здоровая. Обычно её уже поднял автовозврат, тогда ответ — код 20.
+  Уйти ещё на версию раньше: та же команда с `--previous`. Прерванный откат можно запустить ещё раз.
 - Хранится **одна** предыдущая версия: диск мал. Второй откат подряд ответит кодом 19.
 - После отката `refs/vera3/deployed` указывает на возвращённый коммит, поэтому обёртка примет
   следующий релиз из `master`. `HEAD` чекаута остаётся на отменённом коммите: что работает,
@@ -986,15 +994,24 @@ Server `.env` at `/var/www/vera3/infra/.env` (mode 600):
 |---|---|
 | ничего особенного | накатывает |
 | `-- deferred-until: ГГГГ-ММ-ДД` | пропускает с сообщением до этой даты включительно; после даты — обычная миграция, накатит сама |
-| `DROP TABLE/COLUMN/SCHEMA`, `TRUNCATE`, `DELETE FROM` | останавливается, не накатив **ни одной**; старая версия работает |
-| то же и `-- destructive-ok: причина` | накатывает; без причины метка не действует |
+| удаление данных: `DROP TABLE/COLUMN/SCHEMA/TYPE/EXTENSION/SEQUENCE`, `DROP … CASCADE`, `TRUNCATE`, `DELETE`, `MERGE … DELETE`, `DETACH PARTITION`, `UPDATE` без `WHERE` | нужна метка `-- destructive-ok: причина` |
+| ломает прошлую версию кода: `RENAME`, смена типа, `SET NOT NULL`, `DROP VIEW` без замены | нужна метка `-- breaks-previous-ok: причина` |
 
-Удаление ищется и внутри функций: триггеру с `DELETE` тоже нужна метка. Ставьте её, только когда
-предыдущая версия кода без этих данных работает ([откат](#откат-одна-команда)).
+Нет метки или причины в ней — выкладка останавливается, не накатив **ни одной** миграции, старая
+версия работает. `destructive-ok` ставьте, когда предыдущая версия кода без этих данных работает,
+`breaks-previous-ok` — когда она переживёт изменение: автовозврат вернёт её на новую схему
+([откат](#откат-одна-команда)).
 
-Замок таблицы накат ждёт 5 секунд (`lock_timeout`, меняется `MIGRATION_LOCK_TIMEOUT` или в самом
-файле): за ожидающим DDL встала бы в очередь вся работа с таблицей. Не дождался — выкладка
-остановлена, запустите её ещё раз. `statement_timeout` снят, сроки из `db/engine.py` на psql не
+Команды ищет `scripts/migration_scan.py`: убирает комментарии и строки, затем разбирает код, тела
+функций и динамический `EXECUTE`. Триггеру с `DELETE` внутри тоже нужна метка. Временные таблицы,
+созданные выше в том же файле, метки не требуют. Что нужно вашему файлу:
+`python3 vera3/scripts/migration_scan.py <файл>`.
+
+Обычный накат ждёт замок таблицы 5 секунд (`MIGRATION_LOCK_TIMEOUT` или `SET` в файле): за ожидающим
+DDL встала бы в очередь вся работа с таблицей. Не дождался — код ошибки `55P03`, выкладка остановлена:
+запустите её ещё раз, когда таблица освободится. Файл, где только `CREATE INDEX CONCURRENTLY`, ждёт
+5 минут (`MIGRATION_INDEX_LOCK_TIMEOUT`): чтение и запись он не держит. Свой короткий `lock_timeout` в
+такой файл не пишите, он сорвёт построение. `statement_timeout` снят, сроки из `db/engine.py` на psql не
 действуют. Многочасовой накат в выкладку не ставьте: у job 25 минут. Ему `deferred-until` и ручной
 запуск в своё окно.
 
@@ -1062,12 +1079,11 @@ Server `.env` at `/var/www/vera3/infra/.env` (mode 600):
 **CONCURRENTLY.** Индекс на большой горячей таблице — `CREATE INDEX
 CONCURRENTLY` без `BEGIN/COMMIT` (в транзакции он запрещён; `apply_migration.sh`
 шлёт файл в psql без `-1`, команды идут по одной). 029 переписана так до
-наката. Ловушка: упавшее построение оставляет индекс INVALID, и `IF NOT
-EXISTS` при повторе его молча пропустит. Поэтому `apply_migration.sh` после
-выполнения файла проверяет `pg_index.indisvalid` по всей базе и при любом
-невалидном индексе **не пишет миграцию в учёт** и выходит с ошибкой —
-удалить индекс `DROP INDEX CONCURRENTLY` и накатить заново (тест
-`test_apply_migration.py`).
+наката. Ловушка: упавшее построение оставляет индекс INVALID, и `IF NOT EXISTS` при повторе его молча
+пропустит. Поэтому `apply_migration.sh` смотрит `pg_index.indisvalid` **до** наката: недостроенный
+индекс этой же миграции убирает и строит заново, так что сорванный накат достаточно повторить. Чужой
+невалидный индекс останавливает накат до первой команды: проверьте, не строит ли его кто-то сейчас,
+затем удалите `DROP INDEX CONCURRENTLY` (тест `test_apply_migration.py`).
 
 Ограничение сверки: `check_migrations.sh` находит объекты только по
 неквалифицированным именам без кавычек. Объект `public.x` или `"X"` не будет

@@ -78,6 +78,22 @@ running_images() {
 }
 
 
+# Истина, если все контейнеры уже на образах этой версии.
+runs_release() {
+    local rows service id ref image expected
+    rows=$(running_images) || return 1
+    while read -r image; do
+        expected=$(docker image inspect -f '{{.Id}}' "$image:rollback-$1" </dev/null) || return 1
+        while IFS=$'\t' read -r service id ref; do
+            if [ "vera3-$service" = "$image" ] && [ "$id" != "$expected" ]; then
+                return 1
+            fi
+        done <<< "$rows"
+        grep -q "^${image#vera3-}"$'\t' <<< "$rows" || return 1
+    done < "$(snapshot_file "$1")"
+}
+
+
 # Возвращает дерево и теги образов версии. Контейнеры не трогает.
 restore_release_files() {
     local release="$1" file image tree rc=0
