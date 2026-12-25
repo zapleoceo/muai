@@ -9,10 +9,13 @@ import pytest
 import test_console_browser as browser
 from console_kit import console_token
 from dashboard.console import session
+from dashboard.console.pages import STATIC_VERSION
 
 served = browser.served
 chromium = browser.chromium
 pytestmark = pytest.mark.asyncio
+# тот же экземпляр модуля, что у страницы: он помнит, какие поля трогал владелец
+PRESERVE = f"import('./static/{STATIC_VERSION}/js/preserve.js')"
 
 STREAM = """window.streams = [];
   window.EventSource = class extends EventTarget {
@@ -145,7 +148,7 @@ async def test_preserve_helper_restores_user_state_after_rerender(served, chromi
       free.setSelectionRange(1, 3);
     }""")
     result = await page.evaluate("""async () => {
-      const { preserve } = await import('./static/js/preserve.js');
+      const { preserve } = await PRESERVE;
       const html = probe.innerHTML.replace(' open=""', '');
       preserve(probe, () => { probe.innerHTML = html; });
       const free = probe.querySelector('#free');
@@ -158,7 +161,7 @@ async def test_preserve_helper_restores_user_state_after_rerender(served, chromi
         open: probe.querySelector('details').open,
         pick: probe.querySelector('#pick').value,
       };
-    }""")
+    }""".replace("PRESERVE", PRESERVE))
     assert result == {"scroll": 120, "note": "черновик", "free": "абвгд", "focused": True, "range": [1, 3],
                       "open": True, "pick": "b"}
     assert not problems
@@ -173,11 +176,11 @@ RECORDS = """(html) => {
   document.body.append(root);
 }"""
 RERENDER = """async (html) => {
-  const { preserve } = await import('./static/js/preserve.js');
+  const { preserve } = await PRESERVE;
   preserve(probe, () => { probe.innerHTML = html; });
   return Object.fromEntries([...probe.querySelectorAll('input, select')].map(
     (el) => [el.closest('li')?.dataset.key ?? el.id ?? el.name, el.value]));
-}"""
+}""".replace("PRESERVE", PRESERVE)
 
 
 def rows(keys, tag="li", attr=' data-key="{k}"'):

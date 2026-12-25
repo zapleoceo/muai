@@ -88,6 +88,11 @@ def same_account(one: Row, two: Row) -> bool:
     return bool(one.get("account")) and one["account"].strip().casefold() == (two.get("account") or "").strip().casefold()
 
 
+def proven_account(one: Row, two: Row) -> bool:
+    """Один и тот же постоянный признак счёта у обеих записей. Одинаковое название этого не доказывает."""
+    return (account := facts(one)[4]).startswith(ID) and account == facts(two)[4]
+
+
 def exchanged(note: Row, charge: Row, days: fx_days.Days) -> bool:
     """Письмо в валюте покупки и списание в валюте того же счёта: курс дня письма, списание не раньше письма."""
     if (note["currency"] == charge["currency"] or facts(note)[0] != facts(charge)[0] or not same_account(note, charge)
@@ -134,7 +139,7 @@ class Groups:
             if row.get("bank_code"):
                 codes[row["bank_code"].casefold()][not letter(row)].append(row)
         return [(a, b) for letters, charges in codes.values() if len(letters) == len(charges) == 1 for a, b in [(letters[0], charges[0])]
-                if a.get("card") and a["card"] == b.get("card") and same_account(a, b) and coded(a, b)
+                if a.get("card") and a["card"] == b.get("card") and proven_account(a, b) and coded(a, b)
                 and (equal(a, b) or exchanged(a, b, days))]
 
     def joinable(self, one: str, two: str) -> bool:
