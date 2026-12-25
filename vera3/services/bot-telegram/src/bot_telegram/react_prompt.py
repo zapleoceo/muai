@@ -15,7 +15,7 @@ CAPABILITIES = ("chat:fast", "chat:smart")
 
 def _line(line: ChatLine) -> str:
     who = "owner" if line.own else (line.author or "them")
-    return f"[{who}] {redact_view(line.text)}"  # по строке: «password:» не съедает следующую
+    return f"[{redact_view(who)}] {redact_view(line.text)}"  # по строке: «password:» не съедает следующую
 
 
 def build_messages(rule: Rule, chat_title: str, lines: list[ChatLine]) -> list[dict[str, str]]:

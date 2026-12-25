@@ -32,7 +32,9 @@ from vera_shared.graph.identity_store import (
     save_suggestion,
     set_suggestion_status,
 )
+from vera_shared.llm.redact_boundary import MaskedText
 from vera_shared.llm.templates_graph import TEMPLATES
+from vera_shared.redact_view import redact_view
 
 __all__ = [
     "IDENTITY_JSON_SCHEMA",
@@ -86,12 +88,13 @@ async def judge_pair(a_id: int, b_id: int, signal: str) -> dict[str, Any]:
     chat_async (submit+poll /v1/jobs) — брокер удалил синхронный /v1/chat."""
     from vera_shared.llm.client import chat_async
     dossiers = await get_entity_dossiers([a_id, b_id])
+    # A и B маскируются по отдельности: «password:» в конце A съедал слово «Сущность» перед B
     template_vars = {
-        "a_id": str(a_id), "a_block": _dossier_block(dossiers[a_id]),
-        "b_id": str(b_id), "b_block": _dossier_block(dossiers[b_id]),
-        "signal": signal,
+        "a_id": str(a_id), "a_block": redact_view(_dossier_block(dossiers[a_id])),
+        "b_id": str(b_id), "b_block": redact_view(_dossier_block(dossiers[b_id])),
+        "signal": redact_view(signal),
     }
-    prompt = _JUDGE_PROMPT.format(**template_vars)
+    prompt = MaskedText(_JUDGE_PROMPT.format(**template_vars))
     answer, _meta = await chat_async(
         agent="identity", template_vars=template_vars,
         messages=[{"role": "user", "content": prompt}],

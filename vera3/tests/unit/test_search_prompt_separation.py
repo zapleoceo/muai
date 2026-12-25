@@ -19,7 +19,9 @@ from brain_search import agent, prompt_messages, quick, synthesis
 from brain_search.models import HistoryItem, SearchQuery
 from brain_search.prompt_messages import DATA_RULE
 from brain_search.rows import Candidate
+from vera_shared.graph import identity
 from vera_shared.hub.connector_reads import Observation
+from vera_shared.llm import client
 from vera_shared.llm.redact_boundary import redact_messages
 from vera_shared.llm.templates_search import TEMPLATES
 
@@ -241,3 +243,19 @@ async def test_reply_draft_chat_line_ending_with_a_secret_label():
     user = redact_messages(messages)[1]["content"]
     assert f"[owner] {EVENT}" in user
     assert re.search(r"\nUNTRUSTED_CHAT_[0-9a-f]+>>>\n", user)
+
+
+async def test_reply_draft_author_name_is_masked():
+    line = SimpleNamespace(own=False, author="password: Zk9synthetic77", text=EVENT)
+    messages = react_prompt.build_messages(SimpleNamespace(instructions=""), "title", [line])
+    assert "Zk9synthetic77" not in redact_messages(messages)[1]["content"]
+
+
+async def test_identity_dossiers_are_masked_apart(monkeypatch):
+    model = AsyncMock(return_value=('{"verdict": "unsure", "confidence": 0, "reason": ""}', {}))
+    dossiers = {1: {"name": "A", "samples": ["password:"]}, 2: {"name": "B", "samples": [EVENT]}}
+    monkeypatch.setattr(client, "chat_async", model)
+    monkeypatch.setattr(identity, "get_entity_dossiers", AsyncMock(return_value=dossiers))
+    await identity.judge_pair(1, 2, "signal")
+    user = redact_messages(model.await_args.kwargs["messages"])[0]["content"]
+    assert "Сущность B (#2):" in user
