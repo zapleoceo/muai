@@ -15,7 +15,7 @@ from vera_shared.inbox.clarification import KIND, is_answered
 from vera_shared.office.intake_common import office_room
 from vera_shared.timeutil import utc_naive_now
 
-from dashboard.console.inbox import jobs, recovery, repo
+from dashboard.console.inbox import jobs, recovery, recovery_query, repo
 from dashboard.console.inbox.policy import CHANNELS
 from dashboard.console.studio_team import state as st
 
@@ -56,7 +56,7 @@ async def _restore(ident, now):
         if (receipt.get("task_id") or receipt.get("pm_preparing")
                 or receipt.get("tx_id") is not None or receipt.get("owner_action_id")
                 or receipt.get("dispatcher_reaction") == "to_finance" or receipt.get("reaction") == "finance"
-                or await db.scalar(select(recovery._protected(key)))
+                or await db.scalar(select(recovery_query.protected(key)))
                 or await recovery._linked(db, ident)):
             return False
         if not answered:
@@ -101,7 +101,7 @@ async def _restore(ident, now):
 def _from_receipt(receipt, key):
     # The text key alone makes PostgreSQL read all events. The numeric one starts from the receipts.
     return ((receipt.kind == repo.RECEIPT) & (receipt.id == key)
-            & (Event.id == recovery.item_event_id(receipt)))
+            & (Event.id == recovery_query.item_event_id(receipt)))
 
 
 def _pending(after: int, now: datetime):
