@@ -17,7 +17,7 @@ from vera_shared import telegram_duet as duet
 from vera_shared.db import duet_own as own
 from vera_shared.db import duet_pending as pending
 from vera_shared.hub.telegram import family_agent
-from vera_shared.office import outbound
+from vera_shared.office import outbound, outbound_journal, outbound_message
 from vera_shared.telegram_text import MAX_UNITS, utf16_len
 from vera_shared.timeutil import utc_naive_now
 from vera_shared.voice_help.chat_echo import shown_since
@@ -29,11 +29,11 @@ log = logging.getLogger(__name__)
 async def _journal(item: pending.Pending, status: str) -> None:
     """The outcome in the card, if there is one. A failed write never turns into a second send."""
     try:
-        card = await outbound.find(item.id)
+        card = await outbound_journal.find(item.id)
         if card is not None:
             await outbound.finish(card.room, card.task_id, item.id,
-                                  outbound.coordinator(family_agent(item.grant_family) or duet.ACTOR),
-                                  status if status in outbound.OUTCOMES else outbound.FAILED)
+                                  outbound_message.coordinator(family_agent(item.grant_family) or duet.ACTOR),
+                                  status if status in outbound_message.OUTCOMES else outbound_message.FAILED)
     except Exception:
         log.exception("message to the owner %s: card journal failed", item.id)
 
