@@ -12,6 +12,7 @@ from vera_shared.db.models import ProjectMembershipRow
 from vera_shared.db.models_graph_entities import MembershipRow
 from vera_shared.db.models_graph_relations import PairStatsRow
 from vera_shared.graph import repo
+from vera_shared.graph.manual_roles import set_manual_role
 from vera_shared.graph.pair_stats import PairStats, ordered
 from vera_shared.graph.people_map import (
     FAMILY,
@@ -47,12 +48,12 @@ def test_circles_put_everyone_once_and_prefer_groups_of_close_people():
     roles = {1: {"spouse_of", "friend_of"}, 8: {"friend_of"}}
     groups = {(90, "Дальние"): {5, 6, 7}, (91, "Двор"): {1, 2, 3, 4}}
     names, assign = assign_circles(rings, roles, {"veranda": {2}}, groups)
-    assert names == [FAMILY, "Veranda", FRIENDS, OTHER]  # от «Двора» осталось двое, «Дальние» все в последнем кольце
+    assert names == [FAMILY, FRIENDS, "Проект: Veranda", OTHER]  # от «Двора» осталось двое, «Дальние» все в последнем кольце
     assert set(assign) == set(rings)
-    assert names[assign[1]] == FAMILY and names[assign[2]] == "Veranda"
+    assert names[assign[1]] == FAMILY and names[assign[2]] == "Проект: Veranda"
     assert names[assign[8]] == FRIENDS and names[assign[9]] == OTHER
     names, _ = assign_circles(rings, roles, {}, groups)
-    assert names == [FAMILY, "Двор", FRIENDS, OTHER]
+    assert names == [FAMILY, FRIENDS, "Чат: Двор", OTHER]
 
 
 def test_no_people_means_no_circles():
@@ -80,11 +81,11 @@ async def test_map_endpoint_centers_on_owner_and_on_anyone(sqlite_db):
     await _contact(owner, near, 40)
     await _contact(owner, far, 1, ago=300)
     await _contact(near, far, 12)
-    await repo.upsert_relationship(subject_entity_id=owner, object_entity_id=role, predicate="coworker_of", confidence=0.9)
+    await set_manual_role(owner, role, "coworkers", "console")
     await repo.upsert_relationship(subject_entity_id=owner, object_entity_id=group, predicate="works_at", confidence=0.9)
     async with get_session() as s:
-        s.add(ProjectMembershipRow(project="veranda", kind="chat", key="500", source="test"))
-        s.add(ProjectMembershipRow(project="veranda", kind="person", key="11", source="test"))
+        s.add(ProjectMembershipRow(project="veranda", kind="chat", key="500", source="name:veranda"))
+        s.add(ProjectMembershipRow(project="veranda", kind="person", key="11", source="derived:chat"))
         await s.commit()
     async with client(console_app()) as c:
         data = (await c.get(f"{PREFIX}/people/map")).json()
@@ -92,7 +93,7 @@ async def test_map_endpoint_centers_on_owner_and_on_anyone(sqlite_db):
         assert [p["id"] for p in data["people"]] == [near, far, role]
         first = data["people"][0]
         assert first["ring"] == 0 and first["days"] == 40 and first["last_at"] and not first["has_avatar"]
-        assert data["circles"][first["circle"]] == {"name": "Veranda", "count": 1, "other": False}
+        assert data["circles"][first["circle"]] == {"name": "Проект: Veranda", "count": 1, "other": False}
         assert data["people"][2]["role"] == "работает с" and data["people"][2]["last_at"] is None
         around = (await c.get(f"{PREFIX}/people/map", params={"center": far})).json()
         assert around["center"]["id"] == far and {p["id"] for p in around["people"]} == {owner, near}
@@ -125,20 +126,20 @@ async def test_circle_is_a_chat_or_project_only_when_the_centre_is_in_it(sqlite_
     await join(MembershipRow(parent_entity_id=group, child_entity_id=center, source="telegram", is_current=False))
     assert await _circles(center, owner) == {OTHER: names}  # вышел из чата
     await join(MembershipRow(parent_entity_id=group, child_entity_id=owner, source="telegram"))
-    assert await _circles(owner, owner) == {"Двор": names} and await _circles(center, owner) == {OTHER: names}
+    assert await _circles(owner, owner) == {"Чат: Двор": names} and await _circles(center, owner) == {OTHER: names}
 
-    await join(*(ProjectMembershipRow(project="veranda", kind="person", key=str(20 + n), source="test") for n in range(3)),
-               ProjectMembershipRow(project="veranda", kind="chat", key="500", source="test"))
-    assert await _circles(owner, owner) == {"Veranda": names}  # чаты проектов — из диалогов владельца
+    await join(*(ProjectMembershipRow(project="veranda", kind="person", key=str(20 + n), source="derived:chat") for n in range(3)),
+               ProjectMembershipRow(project="veranda", kind="chat", key="500", source="name:veranda"))
+    assert await _circles(owner, owner) == {"Проект: Veranda": names}  # чаты проектов — из диалогов владельца
     assert await _circles(center, owner) == {OTHER: names}
-    await join(ProjectMembershipRow(project="veranda", kind="person", key="11", source="test"))
-    assert await _circles(center, owner) == {"Veranda": names}
+    await join(ProjectMembershipRow(project="veranda", kind="person", key="11", source="derived:chat"))
+    assert await _circles(center, owner) == {"Проект: Veranda": names}
 
 
 @pytest.mark.asyncio
 async def test_relatives_stay_near_and_are_marked_as_not_ranked_by_contact(sqlite_db):
     owner, kin = await _person("Лев Примеров", str(OWNER_ID)), await _person("Арва Ветров", "11")
-    await repo.upsert_relationship(subject_entity_id=owner, object_entity_id=kin, predicate="spouse_of", confidence=0.9)
+    await set_manual_role(owner, kin, "spouses", "console")
     row = (await people_map(owner, owner))["people"][0]
     assert (row["ring"], row["lifted"]) == (2, True)
     await _contact(owner, kin, 40)
