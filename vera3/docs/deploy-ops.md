@@ -69,7 +69,8 @@ edits under `vera3/docs/` skip this workflow on pushes and pull requests.
    They run only during pre-merge verification or manual recovery, and only if
    `ci_browser_scope.py` finds console assets, UI entry points/contracts, or browser
    tests in the exact diff. `is_interface` declares the production path rules and
-   `needs_browser` also checks changed test files in both revisions.
+   `needs_browser` also checks actual Chromium fixture references in changed tests
+   in both revisions. A mention in a fixture string does not trigger the browser suite.
    Regular pull request updates run `docs` and `quality`. The full suite starts on
    `release/*` pull requests or the `ready_for_review` event on an individual PR.
 4. **`image-plan` and `build` jobs** — on pre-merge pull request runs, the exact

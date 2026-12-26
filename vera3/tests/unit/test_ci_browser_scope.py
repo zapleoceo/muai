@@ -41,7 +41,8 @@ def test_only_interface_changes_and_browser_test_diffs_need_chromium(tmp_path, m
     git("config", "user.email", "ci@example.invalid")
     base = commit("README.md", "test fixture")
     backend = commit("vera3/shared/vera_shared/room/task_take.py", "def choose(): pass")
-    unit = commit("vera3/tests/unit/test_math.py", "def test_add(): assert 1 + 1 == 2")
+    unit = commit("vera3/tests/unit/test_fixture_generator.py",
+                  "def test_example_source(): return 'async def test_example(chromium): pass'")
     ui = commit("vera3/services/dashboard/src/dashboard/console/static/js/views/tasks.js", "let tasks;")
     browser = commit("vera3/tests/unit/test_display.py", "async def test_window(chromium): pass")
     git("rm", "-q", "vera3/tests/unit/test_display.py")
