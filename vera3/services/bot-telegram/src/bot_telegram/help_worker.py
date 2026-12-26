@@ -31,9 +31,12 @@ from vera_shared.voice_help.queue_state import (
     STALLED,
     STALLED_FOR,
     STALLED_FROM,
+    WAIT_FROM,
+    WAIT_ROUND,
     Watched,
     load_help,
     mark_escalated,
+    mark_holder_lost,
     mark_returned,
     mark_seen,
     mark_stalled,
@@ -54,11 +57,12 @@ from vera_shared.voice_help.return_card import (
     waits_for_owner,
 )
 from vera_shared.voice_help.room_intake import escalate, normal_action
-from vera_shared.voice_help.send_policy import MAX_RESULT_AGE, due
+from vera_shared.voice_help.send_policy import MAX_RESULT_AGE, due, stamp
 from vera_shared.voice_help.tracking import (
     CLOSED,
     ESCALATE,
     FINAL_TASK_STATUSES,
+    LOST,
     TAKEN,
     next_step,
     task_holder,
@@ -82,10 +86,11 @@ NOT_TAKEN_TEXT = ("После твоего ответа за голосовую 
 RETURNED = "returned"
 REASON_CHARS = 300
 
-#: Просьбу, которая двигалась недавно, проверяем на каждом проходе.
-FRESH = timedelta(minutes=10)
-#: Дальше пауза — шестидесятая часть простоя: через час минута, через десять часов десять минут.
-PAUSE_SHARE, PAUSE_MAX = 60, timedelta(minutes=10)
+#: Просьбу, которая двигалась только что, проверяем на каждом проходе.
+FRESH = timedelta(seconds=30)
+#: Дальше пауза — десятая часть простоя: через минуту 6 с, через пять минут 30 с, с десяти минут — минута.
+#: Новая просьба и любое движение (ответ исполнителя, итог) меняют `Watched.mark` и проверяются сразу.
+PAUSE_SHARE, PAUSE_MAX = 10, timedelta(minutes=1)
 #: После сбоя ждать полную паузу нельзя: могла сорваться отправка готового итога.
 RETRY_PAUSE = timedelta(seconds=30)
 STALL_AFTER = timedelta(hours=24)
@@ -202,13 +207,19 @@ async def _track_one(send: Send, row: VoiceCommandRow, now: datetime, idle: time
     if await take_details(help_room(), row.task_id):
         log.info("help-worker: %s владелец уточнил поручение", row.command_id)
     holder, status = await task_holder(help_room(), row.task_id)
-    elapsed = now - (row.task_opened_at or now)
+    source = row.source or {}
+    # Ожидание исполнителя: с открытия или с момента, когда взявший пропал.
+    elapsed = now - (stamp(source.get(WAIT_FROM)) or row.task_opened_at or now)
+    wait_round = int(source.get(WAIT_ROUND) or 0)
     step = next_step(row.help_state, elapsed, holder, status)
     if step != CLOSED and row.help_state != UNKNOWN:
         if idle >= STALL_AFTER:
             return await _stall(row, now)
-        if SEEN_AT not in (row.source or {}):
+        if SEEN_AT not in source:
             await mark_seen(row.command_id, row.help_state or "", now)
+    if step == LOST:
+        # Владельцу не пишем: исполнителя снова ищет комната, повышение срочности — раз на это ожидание.
+        return LOST if await mark_holder_lost(row.command_id, now, wait_round + 1) else None
     if step != CLOSED and row.help_state in ("taken", ERROR, UNKNOWN):
         return None  # Принятие уже отмечено; ждём только итог.
     if step == TAKEN and holder:
@@ -217,7 +228,7 @@ async def _track_one(send: Send, row: VoiceCommandRow, now: datetime, idle: time
     elif step == ESCALATE:
         if await awaits_owner(help_room(), row.task_id):
             return None
-        await escalate(task_id=row.task_id)
+        await escalate(task_id=row.task_id, wait_round=wait_round)
         await mark_escalated(row.command_id, now)
     elif step == CLOSED:
         if status == "done":

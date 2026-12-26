@@ -93,19 +93,40 @@ async def test_five_waiting_requests_cost_about_one_query_per_pass():
     await help_worker.track_help(sender, start + HOUR)      # эскалация
     await help_worker.track_help(sender, later)
     with queries() as seen:
-        for second in range(2, 62, 2):
+        for second in range(2, 60, 2):   # минута паузы: до неё виток пустой
             await help_worker.track_help(sender, later + timedelta(seconds=second))
-    assert len(seen) == 30
+    assert len(seen) == 29
+    with queries() as seen:
+        await help_worker.track_help(sender, later + timedelta(seconds=60))
+    assert len(seen) > 1                  # пауза кончилась: просьбы проверены снова
 
 
 @pytest.mark.parametrize(("idle", "pause"), [
-    (timedelta(minutes=9), timedelta(0)),
+    (timedelta(seconds=20), timedelta(0)),
+    (timedelta(minutes=1), timedelta(seconds=6)),
+    (timedelta(minutes=5), timedelta(seconds=30)),
     (HOUR, timedelta(minutes=1)),
-    (5 * HOUR, timedelta(minutes=5)),
-    (20 * HOUR, timedelta(minutes=10)),
+    (20 * HOUR, timedelta(minutes=1)),
 ])
 async def test_pause_grows_with_idle_time(idle, pause):
     assert help_worker.check_pause(idle) == pause
+
+
+async def test_new_request_and_executor_reply_are_checked_on_the_next_pass():
+    start = await opened("vc-1")
+    later = start + 12 * HOUR
+    with patch.object(help_worker, "_track_one", AsyncMock(return_value=None)) as check:
+        await help_worker.track_help(Recorder(), later)
+        await help_worker.track_help(Recorder(), later + timedelta(seconds=2))
+        assert [c.args[1].command_id for c in check.await_args_list] == ["vc-1"]
+        await opened("vc-2")
+        await help_worker.track_help(Recorder(), later + timedelta(seconds=4))
+        assert [c.args[1].command_id for c in check.await_args_list] == ["vc-1", "vc-2"]
+        async with get_session() as s:
+            s.add(RoomTaskEventRow(room=ROOM, task_id="help-vc-1", kind="progress", agent="codex",
+                                   at=later + timedelta(seconds=5)))
+        await help_worker.track_help(Recorder(), later + timedelta(seconds=6))
+        assert [c.args[1].command_id for c in check.await_args_list][2:] == ["vc-1"]
 
 
 async def test_new_request_is_checked_on_every_pass():
@@ -419,6 +440,23 @@ async def test_claim_reads_only_the_oldest_row():
     row = await voice_commands.claim_command(skip=skip)
     assert row is not None and looked == [row.command_id]
     assert (row.status, row.attempts) == ("processing", 1)
+
+
+async def test_claim_reads_the_text_of_the_taken_row_only():
+    await accept_voice_command(help_cmd("vc-1"), x_internal_secret=SECRET)
+    with queries() as seen:
+        row = await voice_commands.claim_command(skip=undecided)
+    reads = [q for q in seen if q.lstrip().upper().startswith("SELECT")]
+    assert row is not None and row.command_id == "vc-1" and row.instruction
+    assert ["instruction" in q for q in reads] == [False, True]   # кандидат узко, взятая целиком
+    assert (row.status, row.attempts) == ("processing", 1)
+
+
+async def test_nothing_stale_costs_one_select_and_no_update():
+    await accept_voice_command(help_cmd("vc-1"), x_internal_secret=SECRET)
+    with queries() as seen:
+        assert await voice_commands.revive_stale() == 0
+    assert len(seen) == 1 and seen[0].lstrip().upper().startswith("SELECT")
 
 
 async def test_claim_passes_a_skipped_row_and_leaves_it_untouched():

@@ -5,6 +5,8 @@
 `fencing_token` после последнего предложения (аттестованная задача не передаётся: там
 хватает живого `claimed` держателя на текущем токене). Квитанция доставки (ack), старый
 `claimed` агента с истёкшей арендой и сам диспетчер («Взял: vera» не бывает) — не в счёт.
+
+Взявший пропал (аренда истекла, держателя нет, карточка жива) — `LOST`: просьба снова ждёт исполнителя.
 """
 from __future__ import annotations
 
@@ -20,7 +22,7 @@ from vera_shared.timeutil import utc_naive_now
 from vera_shared.voice_help.attest_state import attestation_for
 from vera_shared.voice_help.policy import AGENT, ESCALATE_AFTER
 
-TAKEN, ESCALATE, CLOSED = "taken", "escalate", "closed"
+TAKEN, ESCALATE, CLOSED, LOST = "taken", "escalate", "closed", "lost"
 FINAL_TASK_STATUSES = FINAL_STATUSES
 
 
@@ -67,6 +69,8 @@ def next_step(state: str, elapsed: timedelta, holder: str | None,
         return TAKEN
     if task_status is None or task_status in FINAL_TASK_STATUSES:
         return CLOSED
+    if state == "taken":
+        return LOST
     if state == "opened" and elapsed >= ESCALATE_AFTER:
         return ESCALATE
     return None

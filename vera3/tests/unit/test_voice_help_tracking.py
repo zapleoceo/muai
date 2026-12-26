@@ -13,7 +13,7 @@ from gateway.voice_command import accept_voice_command
 from vera_shared.room import tasks
 from vera_shared.room.tasks import TaskBusy
 from vera_shared.voice_help.policy import about_it_step, project_for
-from vera_shared.voice_help.tracking import CLOSED, ESCALATE, TAKEN, next_step
+from vera_shared.voice_help.tracking import CLOSED, ESCALATE, LOST, TAKEN, next_step
 from voice_help_kit import (
     OWNER,
     ROOM,
@@ -37,6 +37,7 @@ TASK = "help-vc-help1"
 @pytest.fixture(autouse=True)
 def _test_room(monkeypatch):
     monkeypatch.setenv("VOICE_HELP_ROOM", ROOM)
+    help_worker._checks.clear()
 
 
 async def _opened() -> tuple[Recorder, object]:
@@ -147,6 +148,78 @@ def test_next_step_rules():
     assert next_step("reminded", 60 * m, None, "open") is None
     assert next_step("opened", 1 * m, None, "cancelled") == CLOSED
     assert next_step("opened", 1 * m, None, None) == CLOSED
+    assert next_step("taken", 1 * m, None, "in_progress") == LOST
+    assert next_step("taken", 1 * m, "x", "in_progress") == TAKEN
+    assert next_step("taken", 1 * m, None, "done") == CLOSED
+
+
+async def _lease_lapsed(task_id: str) -> None:
+    """Исполнитель пропал: аренда истекла, держатель в строке остался."""
+    from vera_shared.db.engine import get_session
+    from vera_shared.db.models_room import RoomTaskRow
+    from vera_shared.timeutil import utc_naive_now
+
+    async with get_session() as s:
+        card = await s.get(RoomTaskRow, (ROOM, task_id))
+        card.lease_until = utc_naive_now() - timedelta(seconds=5)
+
+
+async def _escalations() -> list[str]:
+    return sorted(m.message_id for m in await messages_in(ROOM)
+                  if m.to_agent == "dot" and "-escalate" in m.message_id)
+
+
+@uses_db
+async def test_lost_executor_returns_the_request_to_waiting_and_the_count_starts_again():
+    from vera_shared.voice_help.owner_notice import KEY as NOTICE
+    from vera_shared.voice_help.queue_state import WAIT_FROM, WAIT_ROUND
+
+    rec, opened = await _opened()
+    await hand_to(ROOM, TASK, "claude")
+    assert await help_worker.track_help(rec, opened + timedelta(minutes=1)) == 1
+    assert (await queue_row("vc-help1")).help_state == "taken"
+    await _lease_lapsed(TASK)
+    lost = opened + timedelta(minutes=10)
+    assert await help_worker.track_help(rec, lost) == 1
+    row = await queue_row("vc-help1")
+    assert (row.help_state, row.source[WAIT_ROUND], row.source[WAIT_FROM]) == ("opened", 1, lost.isoformat())
+    # Десять минут с открытия уже прошли, но ожидание новое: до повышения срочности снова пять минут.
+    assert await help_worker.track_help(rec, lost + timedelta(minutes=4)) == 0
+    assert await _escalations() == []
+    assert await help_worker.track_help(rec, lost + timedelta(minutes=5)) == 1
+    assert await _escalations() == [f"{TASK}-escalate-1"]
+    assert rec.sent == [] and not (await queue_row("vc-help1")).source.get(NOTICE)
+
+
+@uses_db
+async def test_another_executor_after_the_loss_makes_the_request_taken_again():
+    rec, opened = await _opened()
+    await hand_to(ROOM, TASK, "claude")
+    await help_worker.track_help(rec, opened + timedelta(minutes=1))
+    await _lease_lapsed(TASK)
+    await help_worker.track_help(rec, opened + timedelta(minutes=2))
+    assert (await queue_row("vc-help1")).help_state == "opened"
+    await hand_to(ROOM, TASK, "codex")
+    assert await help_worker.track_help(rec, opened + timedelta(minutes=3)) == 1
+    row = await queue_row("vc-help1")
+    assert (row.help_state, row.taken_by) == ("taken", "codex")
+    assert await help_worker.track_help(rec, opened + timedelta(minutes=30)) == 0
+    assert rec.sent == [] and await _escalations() == []
+
+
+@uses_db
+async def test_urgency_is_raised_once_per_wait_even_after_a_loss():
+    rec, opened = await _opened()
+    assert await help_worker.track_help(rec, opened + timedelta(minutes=5)) == 1
+    await hand_to(ROOM, TASK, "claude")
+    await help_worker.track_help(rec, opened + timedelta(minutes=6))
+    await _lease_lapsed(TASK)
+    lost = opened + timedelta(minutes=8)
+    await help_worker.track_help(rec, lost)
+    for minute in (5, 6, 7, 30, 120):
+        await help_worker.track_help(rec, lost + timedelta(minutes=minute))
+    assert await _escalations() == [f"{TASK}-escalate", f"{TASK}-escalate-1"]
+    assert (await queue_row("vc-help1")).help_state == "escalated" and rec.sent == []
 
 
 @pytest.mark.parametrize(("app", "window", "project"), [
@@ -185,11 +258,11 @@ async def test_one_failing_row_does_not_stop_the_pass():
     real = help_worker.escalate
     calls = []
 
-    async def flaky(*, task_id: str) -> None:
+    async def flaky(*, task_id: str, wait_round: int = 0) -> None:
         calls.append(task_id)
         if len(calls) == 1:
             raise RuntimeError("комната недоступна")
-        await real(task_id=task_id)
+        await real(task_id=task_id, wait_round=wait_round)
     with patch.object(help_worker, "escalate", flaky):
         assert await help_worker.track_help(rec, opened + timedelta(minutes=30)) == 1
     assert len(calls) == 2
