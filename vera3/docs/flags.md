@@ -14,7 +14,7 @@
 
 - «Включено» везде одинаково: `1`, `true`, `yes`, `on`. «Выключено»: `0`, `false`, `no`, `off`. Регистр и пробелы не важны.
 - Пустое значение равно умолчанию. Исключение: списки и имена (`text`), где пусто может значить «никому».
-- Незнакомое значение: одна запись ERROR в журнал и умолчание. Исключение: `INBOX_TRIAGE` и `INBOX_STORE`, их чтение
+- Незнакомое значение: одна запись ERROR в журнал и умолчание. Исключение: `INBOX_STORE`, его чтение
   падает с ошибкой. Пульт при этом запускается, останавливается только разбор Входящих («отказ запуска» в таблице).
 - `OFFICE_DISPATCH=new` останавливает запуск бота: живой выдачи пока нет.
 - Числа автомасштаба (`OFFICE_BROKER_SCALE_MAX` и соседние) проверяет `broker_scale`: с неверным числом серверные
@@ -75,13 +75,11 @@
 | `OFFICE_MAIL_INTAKE` | mode | `off` | off, dry, on | постоянный | dashboard, dispatcher, finance | Письма GitHub о падении CI становятся событиями Офиса. |
 | `OFFICE_MAIL_ACCOUNTS` | text | пусто | текст | постоянный | dashboard, dispatcher, finance | Ящики приёма почты; пусто — приём ничего не берёт. |
 | `OFFICE_MAIL_REPOS` | text | пусто | текст | постоянный | dashboard, dispatcher, finance | Репозитории приёма почты; пусто — список в коде. |
-| `INBOX_TRIAGE` | mode | `one` | one, legacy, иначе отказ запуска | 2027-03-31 | dashboard, dispatcher, finance | Один разбор входящих или прежний пакетный. |
-| `INBOX_STORE` | mode | пусто | kv, tables, иначе отказ запуска | 2027-03-31 | dashboard, dispatcher, finance | Откуда читать разбор; пусто — таблицы при one, KV при legacy. |
-| `INBOX_LEGACY_TICK` | toggle | `on` | on, off | 2027-03-31 | dashboard | Прежний пакетный разбор работает; важно только при INBOX_TRIAGE=legacy. |
+| `INBOX_STORE` | mode | пусто | kv, tables, иначе отказ запуска | 2027-03-31 | dashboard, dispatcher, finance | Откуда читать разбор; пусто — таблицы. |
 | `INBOX_OWNER_RULES` | text | пусто | текст | постоянный | dashboard, dispatcher, mcp, bot-telegram, finance | Правила владельца, если их нет в Пульте; пусто — правила в коде. |
 | `GMAIL_MARK_READ` | mode | `off` | off, dry_run, on | постоянный | dashboard, dispatcher, finance, ingestor-gmail | Отмечать разобранные рассылки прочитанными в Gmail. |
 | `GMAIL_ATTACHMENT_TEXT` | toggle | `off` | on, off | постоянный | ingestor-gmail | Читать текст вложений личных ящиков. |
-| `DISPATCHER_MODE` | mode | `off` | off, shadow, live | постоянный | dashboard, dispatcher | Сервер-диспетчер входящих. |
+| `DISPATCHER_MODE` | mode | `off` | off, live | постоянный | dashboard, dispatcher | Сервер-диспетчер входящих. |
 | `DISPATCHER_NAME` | mode | `Acer_Dispatcher` | Acer_Dispatcher, Server_Dispatcher | постоянный | dashboard, dispatcher, mcp, bot-telegram, finance | Имя, под которым пишет диспетчер. |
 | `DISPATCHER_QUEUE` | text | `agent.office` | текст | постоянный | dispatcher | Очередь Брокера для решения. |
 | `DISPATCHER_SECOND_QUEUE` | text | `agent.office.qa` | текст | постоянный | dispatcher | Очередь второго взгляда; off — без него. |

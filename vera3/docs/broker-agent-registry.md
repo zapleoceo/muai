@@ -19,7 +19,7 @@
 
 | Должность | Идентификатор | Инструменты |
 | --- | --- | --- |
-| Секретарь | `secretary` | `choose-tool`, `draft`, `dispatcher`, `legacy-dispatcher`, `triage`, `triage-batch`, `telegram-react-draft`, `voice-completeness` |
+| Секретарь | `secretary` | `choose-tool`, `draft`, `dispatcher`, `triage`, `triage-batch`, `telegram-react-draft`, `voice-completeness` |
 | Переводчик | `translator` | `translate` |
 | Расшифровщик | `transcriber` | `media_transcribe`, `media-vision`, `voice-session`, `voice-merge`, `claude-session`, `claude-merge` |
 | Сыщик-поисковик | `investigator` | `search`, `search-quick`, `agent-loop`, `knowledge-facts`, `embedding`, `graph-clusters`, `identity`, `pair-roles`, `rel-extract`, `rel-verify` |
@@ -90,7 +90,7 @@ source_identity вычисляет отпечаток чата или отпра
 
 | Ситуация | Передача |
 | --- | --- |
-| Продолжение открытой задачи | Диспетчер указывает `assign` и `same_task_id` для текущей карточки. Резервный диспетчер использует `fact_to_card`. |
+| Продолжение открытой задачи | Диспетчер указывает `assign` и `same_task_id` для текущей карточки. |
 | Новая разработка | PM готовит ТЗ. Разработчик передаёт изменения и доказательства в ОТК. Замечания возвращаются разработчику в той же карточке. После одобрения требуется выпуск через CI/CD и проверка в проде. |
 | Финансовая операция | Диспетчер выбирает `to_finance`. Финансист сверяет данные, предлагает решение через `suggest.*` и при необходимости задаёт вопрос через `owner.ask`. |
 | Требуется решение владельца | Сначала проверить историю, правила и доступные свидетельства. Оставшийся конкретный выбор с последствиями передать в `needs_owner`. |
@@ -105,7 +105,7 @@ source_identity вычисляет отпечаток чата или отпра
 В выводе перечислены идентификаторы и версии без самих инструкций.
 
 Для согласованного обновления предусмотрен параметр `--apply`. Область ограничена
-`dispatcher`, `legacy-dispatcher`, `triage` и `triage-batch`. Для версии 1 проверяется
+`dispatcher`, `triage` и `triage-batch`. Для версии 1 проверяется
 прежнее начало шаблона из `2febd7d1`. Обновляется только эта часть. Индивидуальные
 правила остаются дословно. Запись через `save_prompt` использует одну транзакцию
 и проверку версии каждой строки. При несовместимости или конфликте обновление

@@ -4,7 +4,10 @@ from __future__ import annotations
 from datetime import timedelta
 from typing import Any
 
+from sqlalchemy.ext.asyncio import AsyncSession
+
 from vera_shared.db.engine import get_session
+from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.office.batch_claims import keep_waiting, not_its_turn
 from vera_shared.room import estimate
 from vera_shared.room.owner_block import BY_HOLDER, PAUSE_KINDS, OwnerBlock, owner_block
@@ -34,46 +37,64 @@ async def progress(*, room: str, task_id: str, agent: str, fencing_token: int, r
                          f"{MAX_CHECKPOINT_S}")
     async with get_session() as s:
         row = await held_row(s, room, task_id, agent, fencing_token, instance, text=result)
-        if await attestation_for(s, room, task_id):
-            raise ValueError("attested task permits only receipt completion")
-        now = utc_naive_now()
-        if reason := await not_its_turn(s, row, now):
-            raise TaskBusy(reason)
-        row.last_progress_at, row.last_progress_text, row.updated_at = now, result, now
-        ended = ended_wait(clear_holder_wait(row), now)  # результат закрывает ожидание держателя, не владельца
-        if next_checkpoint_seconds is not None:
-            row.next_checkpoint_at = now + timedelta(seconds=next_checkpoint_seconds)
-        estimated = estimate.record(row, remaining_hours, estimate_reason)
-        await record_event(s, room=room, task_id=task_id, kind="progress", agent=agent,
-                           session=row.holder_session, account=row.holder_account,
-                           fencing_token=fencing_token, text=result,
-                           data={"next_checkpoint_seconds": next_checkpoint_seconds, **estimated})
-        await keep_waiting(s, row, now)
-        await s.refresh(row)
-        return {**task_dict(row), **ended, **estimate.hint_field(
-            estimate.progress_hint(row, remaining_hours, estimated))}
+        return await progress_held(s, row, result=result, next_checkpoint_seconds=next_checkpoint_seconds,
+                                   remaining_hours=remaining_hours, estimate_reason=estimate_reason)
+
+
+async def progress_held(s: AsyncSession, row: RoomTaskRow, *, result: str,
+                        next_checkpoint_seconds: int | None = None,
+                        remaining_hours: float | str | None = None,
+                        estimate_reason: str | None = None) -> dict[str, Any]:
+    """Строку заблокировал и сверил `held_row` в этой же транзакции."""
+    if await attestation_for(s, row.room, row.task_id):
+        raise ValueError("attested task permits only receipt completion")
+    now = utc_naive_now()
+    if reason := await not_its_turn(s, row, now):
+        raise TaskBusy(reason)
+    row.last_progress_at, row.last_progress_text, row.updated_at = now, result, now
+    ended = ended_wait(clear_holder_wait(row), now)  # результат закрывает ожидание держателя, не владельца
+    if next_checkpoint_seconds is not None:
+        row.next_checkpoint_at = now + timedelta(seconds=next_checkpoint_seconds)
+    estimated = estimate.record(row, remaining_hours, estimate_reason)
+    await record_event(s, room=row.room, task_id=row.task_id, kind="progress", agent=row.lease_holder, at=now,
+                       session=row.holder_session, account=row.holder_account,
+                       fencing_token=row.fencing_token, text=result,
+                       data={"next_checkpoint_seconds": next_checkpoint_seconds, **estimated})
+    await keep_waiting(s, row, now)
+    await s.refresh(row)
+    return {**task_dict(row), **ended, **estimate.hint_field(
+        estimate.progress_hint(row, remaining_hours, estimated))}
+
+
+def check_state(state: str) -> None:
+    if state not in STATE_KINDS:
+        raise ValueError(f"state must be one of {', '.join(STATE_KINDS)}")
 
 
 async def set_state(*, room: str, task_id: str, agent: str, fencing_token: int, state: str,
                     reason: str, instance: str | None = None) -> dict[str, Any]:
-    if state not in STATE_KINDS:
-        raise ValueError(f"state must be one of {', '.join(STATE_KINDS)}")
+    check_state(state)
     async with get_session() as s:
         row = await held_row(s, room, task_id, agent, fencing_token, instance, text=reason)
-        if await attestation_for(s, room, task_id):
-            raise ValueError("attested task permits only receipt completion")
-        if state in ("resumed", "unblocked") and (await owner_block(s, row)).active:
-            raise OwnerBlock(f"set_state({state}): task {task_id!r} awaits the owner; "
-                             "only the owner's resolution lifts the block")
-        if state in STATE_TO_STATUS:
-            move(row, STATE_TO_STATUS[state], by=By.HOLDER)
-        row.updated_at = utc_naive_now()
-        await record_event(s, room=room, task_id=task_id, kind=state, agent=agent,
-                           session=row.holder_session, account=row.holder_account,
-                           fencing_token=fencing_token, text=reason,
-                           data={"by": BY_HOLDER} if state in PAUSE_KINDS else None)
-        await s.refresh(row)
-        return task_dict(row)
+        return await set_state_held(s, row, state=state, reason=reason)
+
+
+async def set_state_held(s: AsyncSession, row: RoomTaskRow, *, state: str, reason: str) -> dict[str, Any]:
+    check_state(state)
+    if await attestation_for(s, row.room, row.task_id):
+        raise ValueError("attested task permits only receipt completion")
+    if state in ("resumed", "unblocked") and (await owner_block(s, row)).active:
+        raise OwnerBlock(f"set_state({state}): task {row.task_id!r} awaits the owner; "
+                         "only the owner's resolution lifts the block")
+    if state in STATE_TO_STATUS:
+        move(row, STATE_TO_STATUS[state], by=By.HOLDER)
+    row.updated_at = utc_naive_now()
+    await record_event(s, room=row.room, task_id=row.task_id, kind=state, agent=row.lease_holder, at=row.updated_at,
+                       session=row.holder_session, account=row.holder_account,
+                       fencing_token=row.fencing_token, text=reason,
+                       data={"by": BY_HOLDER} if state in PAUSE_KINDS else None)
+    await s.refresh(row)
+    return task_dict(row)
 
 
 async def history(*, room: str, task_id: str, since_id: int | None,

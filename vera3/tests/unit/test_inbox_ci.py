@@ -3,13 +3,15 @@ from __future__ import annotations
 
 import sys
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 import pytest
-from dashboard.console.inbox import dispatch, feed, repo, worker
+from dashboard.console.inbox import dispatch, feed, rapid, repo
 from dashboard.console.studio_team import state as st
 from fastapi import HTTPException
 from sqlalchemy import select
 from test_inbox_dispatch import add, event
+from test_inbox_recovery import configure, lease
 from vera_shared.db.models import EventRow
 from vera_shared.db.models_room import RoomMessageRow, RoomTaskEventRow, RoomTaskRow
 from vera_shared.office.mail_intake import ci_service
@@ -19,8 +21,7 @@ from vera_shared.timeutil import utc_naive_now
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from office_mail_fake import MAILBOX, PR_URL, REPO, FakeGithub, add_mail, run_body
 
-# Путь отката: пакетный разбор worker.tick (INBOX_TRIAGE=legacy).
-pytestmark = [pytest.mark.asyncio, pytest.mark.inbox_legacy]
+pytestmark = pytest.mark.asyncio
 
 
 async def mail(db, tag):
@@ -32,6 +33,14 @@ async def mail(db, tag):
     return ident
 
 
+async def settle(*idents):
+    """The live path reads the notice again while its check is not known; the model never sees it."""
+    agent = AsyncMock()
+    for ident in idents:
+        await rapid.process_event(await lease(ident, rechecks=1), agent=agent)
+    agent.assert_not_awaited()
+
+
 async def test_one_wake_for_two_mails_and_telegram_then_new_attempt(sqlite_db, monkeypatch):
     from datetime import timedelta
 
@@ -40,7 +49,7 @@ async def test_one_wake_for_two_mails_and_telegram_then_new_attempt(sqlite_db, m
     gh = FakeGithub()
     gh.runs[19] = run_body(19)
     await ci_service.run_once(gh.transport())
-    await worker.configure(True)
+    await configure()
     await open_task(room="main", task_id="active-pr", agent="author", title="Fix", paths=None,
                     refs=[{"kind": "url", "ref": PR_URL}])
     async with sqlite_db() as s:
@@ -52,12 +61,12 @@ async def test_one_wake_for_two_mails_and_telegram_then_new_attempt(sqlite_db, m
     other = event(99)
     other.content_text = f"Run failed https://github.com/{REPO}/actions/runs/19/attempts/1"
     await add(sqlite_db, other)
-    await worker.tick()
+    await settle(first, second, 99)
     assert (await st.find(repo.RECEIPT, "99"))["decision"] == "pending"
     assert (await ci_service.run_once(gh.transport()))["notified"] == 1
     await repo.pending_ci(first, {"decision": "pending"})
-    await worker.tick()
-    await worker.tick()
+    await settle(first, second, 99)
+    await settle(first, second, 99)
     for n in [first, second, 99]:
         receipt = await st.find(repo.RECEIPT, str(n))
         assert receipt["ci_key"] == f"ci:{REPO}:19:1"
@@ -70,7 +79,7 @@ async def test_one_wake_for_two_mails_and_telegram_then_new_attempt(sqlite_db, m
     gh.runs[19] = run_body(19, attempt=2)
     third = await mail(sqlite_db, "three")
     assert (await ci_service.run_once(gh.transport()))["notified"] == 1
-    await worker.tick()
+    await settle(third)
     assert (await st.find(repo.RECEIPT, str(third)))["ci_key"] == f"ci:{REPO}:19:2"
     assert (await st.find(repo.RECEIPT, str(first)))["ci_key"] == f"ci:{REPO}:19:1"
     async with sqlite_db() as s:
@@ -83,12 +92,12 @@ async def test_one_wake_for_two_mails_and_telegram_then_new_attempt(sqlite_db, m
 async def test_disabled_intake_never_makes_a_task_or_calls_broker(sqlite_db, monkeypatch):
     monkeypatch.setenv("OFFICE_MAIL_INTAKE", "off")
     monkeypatch.delenv("OFFICE_MAIL_ACCOUNTS", raising=False)
-    await worker.configure(True)
+    await configure()
     n = await mail(sqlite_db, "disabled")
     other = event(7)
     other.content_text = "CI failed https://github.com/some/foreign/actions/runs/19"
     await add(sqlite_db, other)
-    assert await worker.tick() == 30
+    await settle(n, 7)
     assert (await st.find(repo.RECEIPT, str(n)))["decision"] == "memory"
     assert "однозначной" in (await st.find(repo.RECEIPT, "7"))["reason"]
     with pytest.raises(HTTPException):

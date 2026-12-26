@@ -39,6 +39,7 @@ RAW_SQL_TABLES = {
     "knowledge_changes", "knowledge_cursors", "knowledge_events", "knowledge_fact_runs", "knowledge_facts",
     "knowledge_queue",
     "hub_agents_pre103",  # копия hub_agents, которую 103 оставляет для отката
+    "dispatcher_shadow",  # тень диспетчера удалена (DEC-17), данные остались
 }
 # Законные расхождения колонок: «таблица.колонка» → (в миграциях, в ORM, причина). None — колонки нет.
 KNOWN = {

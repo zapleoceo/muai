@@ -42,7 +42,8 @@ def raised_by_us(exc: BaseException) -> bool:
     return ours and tb.tb_frame.f_code.co_code[tb.tb_lasti] == _RAISE
 
 
-def answer_for(exc: Exception, tool: str) -> str:
+def answer_for(exc: Exception, tool: str, *, undone: bool = False) -> str:
+    """undone: the caller knows that nothing was written."""
     if text := known_refusal(exc):
         return text
     code = next((code for kind, code in CODES if isinstance(exc, kind)), None)
@@ -53,8 +54,9 @@ def answer_for(exc: Exception, tool: str) -> str:
         return redact_view(f"{code}: {detail}")[:TEXT_CHARS]
     number = uuid.uuid4().hex[:12]
     log.error("tool %s failed, error %s", tool, number, exc_info=exc)
-    return (f"internal_error: внутренняя ошибка сервера, номер {number}. Запись могла пройти: "
-            "проверь результат перед повтором. Если повторится, передай номер разработчику.")
+    check = "" if undone else "Запись могла пройти: проверь результат перед повтором. "
+    return (f"internal_error: внутренняя ошибка сервера, номер {number}. {check}"
+            "Если повторится, передай номер разработчику.")
 
 
 def guarded(tool: Callable[..., Any]) -> Callable[..., Any]:

@@ -45,7 +45,7 @@ async def test_the_number_of_queries_does_not_follow_the_number_of_messages(sqli
         for first, count in ((1, 3), (4, 3 * recovery.PAGE)):
             await _silent(sqlite_db, first, count)
             asked.clear()
-            found = await recovery.unfinished_ids(feed.BACKLOG_LIMIT)
+            found, _ = await recovery.unfinished_ids(feed.BACKLOG_LIMIT)
             seen.append((len(found), len(asked)))
     finally:
         sql_event.remove(engine, "before_cursor_execute", note)

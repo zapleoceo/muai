@@ -53,7 +53,7 @@ _REACT = {"TELEGRAM_REACT_ENABLED", "TELEGRAM_REACT_NOTIFY_PER_HOUR", "TELEGRAM_
 _BOT = {*_SCALE, *_REACT, "OFFICE_OFFER_MISSED"}
 _BOT_AND_MCP = {*_BOT, "OFFICE_BROKER_GITHUB_REPOS", "OFFICE_BROKER_PROJECT_ACCESS", "OFFICE_OWNER_DISPATCH_CHATS",
                 "TELEGRAM_DUET_SETUP"}
-_PULT = {*_BOT_AND_MCP, "FINANCE_INBOX", "FINANCE_READ", "INBOX_LEGACY_TICK", "OFFICE_JANITOR_REPOS", "OFFICE_QA_ENGINE",
+_PULT = {*_BOT_AND_MCP, "FINANCE_INBOX", "FINANCE_READ", "OFFICE_JANITOR_REPOS", "OFFICE_QA_ENGINE",
          "PULT_MCP_CLIENTS", "ROOM_OAUTH_ENABLED"}
 #: Модуль с чтением загружается, но служба эту функцию не зовёт. Вызов появился — имя переезжает в services.
 IDLE = {
@@ -95,10 +95,9 @@ def test_an_unknown_value_is_an_error_in_the_log_and_the_default(caplog, read, n
     assert record.levelname == "ERROR" and name in record.getMessage()
 
 
-@pytest.mark.parametrize("name", ["INBOX_TRIAGE", "INBOX_STORE"])
-def test_an_unknown_inbox_path_stops_the_start(name) -> None:
-    with pytest.raises(ValueError, match=name):
-        flags.mode(name, {name: "maybe"})
+def test_an_unknown_inbox_store_stops_the_start() -> None:
+    with pytest.raises(ValueError, match="INBOX_STORE"):
+        flags.mode("INBOX_STORE", {"INBOX_STORE": "maybe"})
 
 
 def test_the_reviewer_trial_and_the_dispatcher_name_keep_their_spelling() -> None:
@@ -111,7 +110,7 @@ def test_a_flag_without_a_description_or_of_another_type_cannot_be_read() -> Non
     with pytest.raises(KeyError):
         flags.on("OFFICE_NEW_THING")
     with pytest.raises(TypeError):
-        flags.on("INBOX_TRIAGE")
+        flags.on("INBOX_STORE")
 
 
 @pytest.mark.parametrize("flag", flags.FLAGS, ids=lambda f: f.name)
@@ -140,7 +139,7 @@ def test_flags_are_read_only_through_the_package() -> None:
     assert not {m: found for m, names in keyed.items() if (found := names & set(flags.REGISTRY))}
     unknown = {m: found for m, names in direct.items() if (found := names - NOT_FLAGS)}
     assert not unknown, "опишите переключатель в vera_shared/flags или внесите имя в NOT_FLAGS"
-    assert "INBOX_TRIAGE" in constants()["dashboard.console.inbox.triage_mode"].values()  # разбор констант работает
+    assert "FINANCE_BYBIT_LEDGER" in constants()["dashboard.console.finance.bybit_worker"].values()  # разбор констант работает
 
 
 def test_the_environment_is_seen_under_other_names() -> None:

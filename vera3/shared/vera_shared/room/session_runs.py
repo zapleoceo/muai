@@ -4,6 +4,7 @@
 пока карточка непрерывно у этого экземпляра. Начало без конца работой не считается."""
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Literal
 
@@ -98,16 +99,41 @@ async def report_run(*, room: str, task_id: str, agent: str, fencing_token: int,
     """Повтор начала или конца возвращает прежнюю запись."""
     async with get_session() as s:
         row = await held_row(s, room, task_id, agent, fencing_token, instance)
-        last = await _last(s, row, agent)
-        if last is not None and await _left_since(s, row, last):
-            last = None
-        repeated = last is not None and last.data[FIELD]["state"] == state
-        mark = last if repeated else await _step(s, row, agent, last, state, stage, usage)
-        began = mark if state == "start" else await s.get_one(Event, mark.data[FIELD]["run_id"])
-        await s.refresh(row)
-        task = task_dict(row)
-    run = {"id": began.id, "started_at": f"{began.at.isoformat()}Z"}
-    if state == "stop":
-        await _save_usage(room, task_id, agent, began, mark)
-        run["stopped_at"] = f"{mark.at.isoformat()}Z"
-    return {"task": task, "run": {**run, "repeated": True} if repeated else run}
+        task, run = await run_held(s, row, state=state, stage=stage, usage=usage)
+    await run.save_usage()
+    return {"task": task, "run": run.view()}
+
+
+@dataclass(frozen=True)
+class MarkedRun:
+    """Начало прогона и последняя отметка. Квитанции пишутся после фиксации отметки."""
+    began: Event
+    mark: Event
+    repeated: bool
+
+    @property
+    def stopped(self) -> bool:
+        return self.mark.data[FIELD]["state"] == "stop"
+
+    def view(self) -> dict[str, Any]:
+        return {"id": self.began.id, "started_at": f"{self.began.at.isoformat()}Z",
+                **({"stopped_at": f"{self.mark.at.isoformat()}Z"} if self.stopped else {}),
+                **({"repeated": True} if self.repeated else {})}
+
+    async def save_usage(self) -> None:
+        if self.stopped:
+            await _save_usage(self.mark.room, self.mark.task_id, self.mark.agent, self.began, self.mark)
+
+
+async def run_held(s: AsyncSession, row: RoomTaskRow, *, state: RunState, stage: RunStage = "work",
+                   usage: list[dict[str, Any]] | None = None) -> tuple[dict[str, Any], MarkedRun]:
+    """Строку заблокировал и сверил `held_row` в этой же транзакции."""
+    agent = row.lease_holder
+    last = await _last(s, row, agent)
+    if last is not None and await _left_since(s, row, last):
+        last = None
+    repeated = last is not None and last.data[FIELD]["state"] == state
+    mark = last if repeated else await _step(s, row, agent, last, state, stage, usage)
+    began = mark if state == "start" else await s.get_one(Event, mark.data[FIELD]["run_id"])
+    await s.refresh(row)
+    return task_dict(row), MarkedRun(began, mark, repeated)

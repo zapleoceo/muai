@@ -32,7 +32,6 @@ class DispatcherCard(BaseModel):
     host: str | None = None
     room_status: str | None = None
     runtime_error: str | None = None
-    shadow_at: datetime | None = None
     last_result_at: datetime | None = None
     queue_name: str | None = None
     model_at: datetime | None = None

@@ -60,11 +60,11 @@ async def marks(event_ids: list[int]) -> dict[int, dict]:
     return found
 
 
-async def undecided_ids(asked: set[int]) -> set[int]:
+async def undecided_ids(asked: set[int]) -> tuple[set[int], bool]:
     """Сообщения без окончательного решения: разбор не завершён либо решение за владельцем.
 
     `asked` — события с открытым вопросом или из остатка разбора: им достаточно не быть закрытыми.
-    Закрытое и связанное с карточкой сообщение решено всегда.
+    Закрытое и связанное с карточкой сообщение решено всегда. Второе значение: есть записи за пределом отбора.
     """
     event = Item.source_kind == "event"
     outcome = Item.kv_receipt["decision"].as_string()
@@ -73,14 +73,14 @@ async def undecided_ids(asked: set[int]) -> set[int]:
     waiting = or_(outcome == "pending", outcome.is_(None) & Item.status.in_(("new", "deciding")),
                   _EVENT_REACTION.in_(WAITING))
     async with get_session() as s:
-        refs = await s.scalars(select(Item.source_ref).where(event, ~settled, waiting)
-                               .order_by(Item.id.desc()).limit(UNDECIDED_LIMIT))
-        found = {int(ref) for ref in refs}
+        refs = list(await s.scalars(select(Item.source_ref).where(event, ~settled, waiting)
+                                    .order_by(Item.id.desc()).limit(UNDECIDED_LIMIT + 1)))
+        found = {int(ref) for ref in refs[:UNDECIDED_LIMIT]}
         if asked:
             done = await s.scalars(select(Item.source_ref).where(
                 event, settled, Item.source_ref.in_([str(i) for i in asked])))
             found |= asked - {int(ref) for ref in done}
-    return found
+    return found, len(refs) > UNDECIDED_LIMIT
 
 
 async def decision_samples(s, since, now):
@@ -111,12 +111,9 @@ async def sla_summary() -> dict:
     since = now - timedelta(days=1)
     async with get_session() as s:
         rows = await decision_samples(s, since, now)
-        waiting = (await s.execute(select(Item.source_kind, Item.source_ref).where(
-            _EVENT_REACTION.in_(WAITING), Item.status != "closed", Item.received_at >= since))).all()
-    finished = await repo.finished([int(ref) for kind, ref in waiting if kind == "event"])
     times = [ms for _, ms, _ in rows if ms is not None]
     late = sum(not ok for _, _, ok in rows)
     return {"target_ms": DECISION_SLA_MS, "decided": len(times), "total": len(rows), "late": late,
             "pending_late": len(rows) - len(times),
             "in_time_share": round(1 - late / len(rows), 3) if rows else None,
-            "median_ms": int(median(times)) if times else None, "waiting": len(waiting) - len(finished)}
+            "median_ms": int(median(times)) if times else None}
