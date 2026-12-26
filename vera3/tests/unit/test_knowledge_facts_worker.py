@@ -28,7 +28,7 @@ def desk(monkeypatch):
     monkeypatch.setenv("KNOWLEDGE_FACTS", "model")
     monkeypatch.setenv("KNOWLEDGE_FACTS_SINCE", "2026-12-24")
     log: list[tuple] = []
-    state = {"found": (VIEW, EventContext("veranda", 5)), "change": Change.NEW, "usable": True}
+    state = {"found": (VIEW, EventContext("veranda", 5), {}), "change": Change.NEW, "usable": True}
 
     async def claim(limit, scope):
         return [Claimed(Mutation(VIEW.ref, state["change"], 1), 0, 1, "lease")] if scope.needs_model else []

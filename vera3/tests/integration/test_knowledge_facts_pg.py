@@ -22,6 +22,7 @@ from vera_shared.graph.merge import merge_entities
 from vera_shared.graph.unmerge import unmerge
 from vera_shared.knowledge import facts_worker
 from vera_shared.knowledge.entity_keys import entity_key
+from vera_shared.knowledge.events_view import event_key
 from vera_shared.knowledge.facts import Fact, evidence_of
 from vera_shared.knowledge.facts_lock import lock_fact_moves
 from vera_shared.knowledge.facts_repo import load_history
@@ -183,6 +184,30 @@ async def test_off_leaves_the_queue_as_it_was(db, monkeypatch):
     before = await queue_rows(db)
     assert not await run_facts(10, _forbidden)
     assert await queue_rows(db) == before and await _facts(db) == []
+
+
+async def test_the_model_does_not_see_a_reply_to_a_closed_message(db, monkeypatch):
+    monkeypatch.setenv("KNOWLEDGE_FACTS", "model")
+    monkeypatch.setattr(facts_worker, "queue_usable", lambda _: True)
+    roots = {1: ("Пароль от стенда лежит у дежурного", "veranda"), 2: ("Обсудим поездку", "family"),
+             3: ("Обсудим поставку", "veranda")}
+    for number, (body, project) in roots.items():
+        await add_event(db, f"tg:1:{number}", body, project=project, metadata={"msg_id": number})
+        await add_event(db, f"tg:1:{number + 10}", f"Оплатили {number}00 USD", project="veranda",
+                        metadata={"msg_id": number + 10, "reply_to_msg_id": number})
+    await run_pass(10)
+    seen = []
+
+    async def ask(prompt, *_):
+        seen.append(prompt)
+        return json.dumps({"facts": [{"kind": "transaction", "attribute": "сумма", "value": "300", "unit": "USD",
+                                      "quote": "Оплатили 300 USD"}]}, ensure_ascii=False)
+
+    while await run_facts(10, ask):
+        pass
+    assert seen == ["Оплатили 300 USD"]
+    assert [tuple(r) for r in await db.fetch("SELECT event_key, question_key FROM knowledge_facts WHERE current")] == [
+        (event_key("vera_chat", "dima", "tg:1:13"), event_key("vera_chat", "dima", "tg:1:3"))]
 
 
 async def test_money_waits_for_the_model(db, monkeypatch):
