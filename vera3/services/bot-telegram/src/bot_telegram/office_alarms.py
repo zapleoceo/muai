@@ -23,7 +23,7 @@ _MINE = re.compile(
 
 def _message(alarm: Alarm) -> tuple[str, str]:
     link = f"https://my.zapleo.com/#event:{alarm.event_id}"
-    title = "Тревога безопасности"
+    title = "Срочное сообщение" if alarm.urgent else "Тревога безопасности"
     tail = "\n\nDOT и Claude Duet получили карточку." if alarm.task_id else ""
     if alarm.login:
         tail = f"\n\n{ASK}{tail}"

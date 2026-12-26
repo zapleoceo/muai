@@ -3,8 +3,9 @@ from __future__ import annotations
 
 from typing import Any
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import and_, exists, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room import RoomTaskRow as Task
@@ -26,11 +27,12 @@ def review_condition(room: Any = Task.room, task_id: Any = Task.task_id) -> Any:
     return or_(last(*SUBMISSIONS) != REJECTED, last("review", REJECTED, *REVIEW_END) == "review")
 
 
-def handed_in(room: Any = Task.room, task_id: Any = Task.task_id) -> Any:
-    """The last word on the card is a hand-in for review. A later block or release is newer news."""
-    last = select(Event.kind).where(Event.room == room, Event.task_id == task_id, Event.kind.in_(
-        ("review", "blocked", "released", *SUBMISSIONS, *REVIEW_END))).order_by(Event.id.desc()).limit(1)
-    return last.scalar_subquery() == "review"
+def handed_in() -> Any:
+    """The event is a hand-in for review and still the last word on its card. A later block or release is newer news."""
+    later = aliased(Event)
+    return and_(Event.kind == "review", ~exists().where(
+        later.room == Event.room, later.task_id == Event.task_id, later.id > Event.id,
+        later.kind.in_(("review", "blocked", "released", *SUBMISSIONS, *REVIEW_END))))
 
 
 async def under_review(db: AsyncSession, row: Task) -> bool:

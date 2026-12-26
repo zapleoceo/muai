@@ -377,7 +377,7 @@ async def test_a_parked_card_does_not_hold_the_rest_in_silence(sqlite_db, on) ->
     assert (await _row(sqlite_db, "a2")).lease_until == kept
     await _set(sqlite_db, "a2", lease_until=FAR)
     await _park(one, "a1", 7 * 86400)
-    assert await _watch(sqlite_db, 25) == ["a2"]
+    assert await _watch(sqlite_db, 26) == ["a2"]
 
 
 async def test_when_all_are_parked_nobody_is_asked(sqlite_db, on) -> None:  # noqa: F811
@@ -386,7 +386,7 @@ async def test_when_all_are_parked_nobody_is_asked(sqlite_db, on) -> None:  # no
     await _ask(one)
     for key in ("a1", "a2"):
         await _park(one, key, 86400)
-    assert await _watch(sqlite_db, 25) == []
+    assert await _watch(sqlite_db, 26) == []
 
 
 async def test_a_dead_session_loses_the_waiting_cards_in_half_an_hour(sqlite_db, on) -> None:  # noqa: F811
@@ -394,7 +394,7 @@ async def test_a_dead_session_loses_the_waiting_cards_in_half_an_hour(sqlite_db,
     result = await _ask(await _join("One"), lease_seconds=4 * 3600)
     limit = (utc_naive_now() + WAIT_LEASE).isoformat()
     assert all(card["lease_until"] < limit for card in result["batch"]["cards"][1:])
-    assert await _watch(sqlite_db, 20) == ["a1"]
+    assert await _watch(sqlite_db, 26) == ["a1"]
     assert await _watch(sqlite_db, 31) == []
     assert [(await _row(sqlite_db, f"a{n}")).status for n in range(1, 5)] == ["in_progress", "open", "open", "open"]
     assert (await _ask(await _join("Two")))["task"]["task_id"] == "a2"
@@ -459,16 +459,16 @@ async def test_one_card_of_the_batch_is_asked_about_at_a_time(sqlite_db, on) -> 
     await _ask(one)
     for n in range(1, 5):
         await _set(sqlite_db, f"a{n}", lease_until=utc_naive_now() + timedelta(hours=8))
-    assert await _watch(sqlite_db, 16) == ["a1"]
+    assert await _watch(sqlite_db, 26) == ["a1"]
     assert await _watch(sqlite_db, 200) == []  # one request, no stream
     past = utc_naive_now() - timedelta(minutes=40)
     async with sqlite_db() as s:
         await s.execute(update(RoomTaskEventRow).values(at=past))
     await _finish("a1", "dot", one)
-    assert await _watch(sqlite_db, 14) == []  # the turn of the next card starts when this one ends
-    assert await _watch(sqlite_db, 16) == ["a2"]
+    assert await _watch(sqlite_db, 24) == []  # the turn of the next card starts when this one ends
+    assert await _watch(sqlite_db, 26) == ["a2"]
     await _progress(sqlite_db, one, "a4")  # the session chose another card, so that one is led now
-    assert await _watch(sqlite_db, 16) == ["a4"]
+    assert await _watch(sqlite_db, 26) == ["a4"]
 
 
 async def test_a_reconnect_keeps_the_batch(sqlite_db, on) -> None:  # noqa: F811

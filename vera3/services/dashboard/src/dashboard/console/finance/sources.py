@@ -292,7 +292,7 @@ def extract(row: dict, chats: set[str], own: frozenset[str] = frozenset()) -> li
         return []
     if (row["source"], row["account"]) not in _scope():
         return []
-    if row["project"] != "personal" or not policy.visible(row) or policy.work(row, chats):
+    if row["project"] != "personal" or not policy.visible(row) or policy.work_source(row, chats) or policy.names_work(row):
         return []
     meta = row["meta"] or {}
     subject = str(meta.get("subject") or "")

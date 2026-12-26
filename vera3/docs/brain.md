@@ -12,10 +12,11 @@ The "intelligence layer" — three sub-services that turn events into useful ans
 - Concurrency: `TRIAGE_CONCURRENCY=10` events in parallel per worker
   (was 5; bumped 2026-07-01 for backfill drainage — Mistral latency
   ~1.1s, 0.05% error rate leaves plenty of headroom).
-- Scale: replicas. Default `BRAIN_TRIAGE_REPLICAS=5` in compose (was 3);
+- Scale: replicas. Default `BRAIN_TRIAGE_REPLICAS=2` in compose
+  (`replicas: ${BRAIN_TRIAGE_REPLICAS:-2}`; it was 3, then 5);
   `docker compose up -d --scale brain-triage=N` still works. `SELECT FOR
   UPDATE SKIP LOCKED` guarantees no two workers claim the same event.
-- Combined ceiling: 5 replicas × 10 concurrency = 50 in-flight LLM
+- Combined ceiling: 2 replicas × 10 concurrency = 20 in-flight LLM
   calls at any time; practical throughput bounded by broker rate limits
   (~10-14k triage/hour on the current key pool).
 - If you need to walk it down (broker/Postgres pressure): edit the
@@ -277,8 +278,8 @@ embedding and chunk writes, project overrides, or the `try_wake(id, TRIAGE)` cal
 that releases the waiting inbox job after a `done` result. This check happens at
 the status update. The subsequent writes use separate transactions.
 
-`rel_extract` is **not** batched (fires per-event, fire-and-forget,
-unaffected either way).
+`rel_extract` is **not** batched: one call per event, from its own queue
+(see «rel-extract queue»).
 
 ### rel-extract admission threshold
 
@@ -331,7 +332,7 @@ that is the very call we are trying to save.
 #### Validation before writing and run counters
 
 `extract_and_store` returns `RelExtractOutcome` (`returned`, `unresolved`,
-`rejected` by reason, `inserted`, `llm_failed`) and logs it at INFO for
+`rejected` by reason, `inserted`, `llm_failed`, `error`, `unjudged`) and logs it at INFO for
 every run — a zero output is visible, not buried in DEBUG. LLM failure and
 an off-schema answer are WARNING (the raw answer is not logged: it carries
 facts from private correspondence). Each resolved tuple goes through
@@ -553,28 +554,45 @@ claude_chat 155), ~3.1 тыс. кусков в месяц при старом п
 длинных событий (032)».
 
 
-### rel-extract concurrency ceiling
+### rel-extract queue
 
-Admitted events are dispatched **fire-and-forget** (`_safe_rel_extract`,
-never awaited). The `asyncio.Semaphore` inside `process_pending()` does not
-bound them: it is recreated on every call and only wraps the foreground
-triage calls, so background tasks accumulated *between* calls. With
-`PACE_BETWEEN_S=0.5` and no sleep while there is work, `process_pending()`
-cycles every ~1-3s, while one rel-extract can run up to the broker's
-`BROKER_JOB_DEADLINE_S` (120s) — dozens of tasks in flight, each opening up
-to ~10 DB sessions against a 10-connection pool (`pool_size=3 +
-max_overflow=7`) that also serves the claim query, the status writes, the
-watchdog and the retry loop. Exhausting it stalls the foreground too.
+`relations_queue.py` (the rows) and `relations_loop.py` (the work). Until 2026-12-26 an admitted event was handed to an in-memory task, so a restart,
+a timeout or a model failure lost its relationships for good. Now `process_pending()` writes a row to
+`console_studio_items` (`kind = 'rel_extract'`, `id` = event id) in the transaction that stores the triage
+result, and the loop `triage-relations` works through the rows. The row has no message text. Old events are
+not queued; `scripts/reindex_rels.py` covers them.
+
+| Outcome | Attempt | Next step |
+|---|---|---|
+| Done, or the event is hidden or gone | | the row is deleted |
+| No capacity, broker outage, unfinished job (`no_model`) | not spent | pause = half of the silence so far, 1 minute to 6 hours; after 3 days of it `failed` |
+| Planned stop (SIGTERM) | not spent | due at once |
+| `timeout`, `server_error`, `refused`, `bad_answer`, `judge_failed`, `error:<type>` | spent | after 5, then 30 minutes |
+| Third spent attempt | | `state = failed` with `reason` and `failed_at`, WARNING in the log, no further attempts |
+
+- `claim()` uses `FOR UPDATE SKIP LOCKED` and the partial index `ix_studio_inbox_due`. It sets a `lease`
+  token and moves `due` past the attempt timeout, so another replica takes the row only after its worker died.
+  Three deaths end in `worker_lost`. Every write checks the token; a new triage of the event resets the row.
+- `server_error`: a 5xx is the event's own fault when the model has answered since its previous 5xx, or already
+  answered in this attempt. Otherwise it counts as an outage (the rule of `server_fault.py`).
+- The broker job ids are stored in the row as soon as a job is accepted: `job_id` for the extraction, `judge_jobs`
+  for the checks of links (`JudgeJobs`, `remember_judge_job`; keys are hashes, no names). A repeat collects those answers
+  and orders nothing. A new job is ordered only when the last one failed or its answer was unusable.
+- `judge_failed`: the check of a one-word name got no usable answer. Such a link used to be dropped as `weak_name`.
+- Failed rows are removed after 30 days (`sweep`, hourly).
+- Nothing is claimed while the pipeline is paused or the `structured` circuit is open.
+- `upsert_relationship` is idempotent, so a repeat after a partial write adds no second link.
+
+Failed rows by reason: `SELECT body->>'reason', count(*) FROM console_studio_items WHERE kind = 'rel_extract'
+AND body->>'state' = 'failed' GROUP BY 1`.
 
 Two bounds, both in `brain_triage/config.py`:
 
-- `REL_EXTRACT_CONCURRENCY` (`TRIAGE_REL_CONCURRENCY`, default **3**) — a
-  module-level semaphore, deliberately *not* per-cycle.
-- `REL_EXTRACT_TIMEOUT_S` (`TRIAGE_REL_TIMEOUT_S`, default **180**) — the
-  foreground path has had an `asyncio.wait_for` all along
-  (`concurrency.py`); the background path had none and relied on the broker
-  client's own ceiling. Kept above `JOB_POLL_DEADLINE_S` so it cuts hung
-  calls, not healthy slow ones — a test asserts that ordering.
+- `REL_EXTRACT_CONCURRENCY` (`TRIAGE_REL_CONCURRENCY`, default **3**): rows per pass, and a pass waits for all
+  of them. Each run opens up to ~10 DB sessions against a 10-connection pool that also serves the claim query,
+  the status writes, the watchdog and the retry loop.
+- `REL_EXTRACT_TIMEOUT_S` (`TRIAGE_REL_TIMEOUT_S`, default **180**): one attempt. Kept above
+  `JOB_POLL_DEADLINE_S` so it cuts hung calls, not healthy slow ones; a test asserts that ordering.
 
 `extract_and_store()` also memoises name→entity within a single event: the
 same person usually appears in several facts in a row, and each resolve is
@@ -897,7 +915,13 @@ quotation uses the same path. The quotation uses indexed PostgreSQL phrase
 matching (`phraseto_tsquery`) on `content_text` and `transcript_text`;
 only contiguous lexical matches enter the bounded candidate set. For a
 transcript-only hit, the candidate carries a bounded excerpt around the phrase
-into the synthesis context instead of an unrelated call summary. Matched
+into the synthesis context instead of an unrelated call summary. Only for the
+rows that are returned, `fill_transcripts()` reads the whole transcript, masks it
+whole in a worker thread and then cuts around the phrase (`ts_headline` marks
+locate another word form); event and link previews are likewise masked before
+they are cut. Transcripts are read four per query, and `ts_headline` runs only
+when the exact phrase is not in the text; the excerpt starts from the first mark
+inside that fragment. Matched
 phrases are ordered by event recency, including bot-authored events, before
 synthesis. This path does not request an embedding or run the agent's broader
 search loop. Ordinary unquoted queries keep their FTS OR terms, ANN candidates,
@@ -1109,7 +1133,7 @@ from sums rather than silently treated as zero.
 | `budget.py` | `SearchBudget`: `DEFAULT` (полнотекст 8 с) и `LIVE` (потолки живого вызова); `is_canceled` — таймаут, а не блокировка |
 | `retrieval_filters.py` | WHERE-фрагменты: `project_clause`, `account_clause`, `semantic_filter`, `source_clause`, `NOT_A_WORLD_EVENT` |
 | `rows.py` | `Candidate` (NamedTuple строки выборки) и `META_COLUMNS` |
-| `scoring.py` | `score_candidates` (строки) и `score_rows` (превью для ответа) |
+| `scoring.py` | `score_candidates` (строки) и `score_rows` (превью для ответа: первые `limit`, затем `mask_then_cut` до `PREVIEW_CHARS`) |
 | `agent.py` / `agent_tools.py` | цикл ReAct / инструменты, их модели аргументов и `execute_tool` |
 
 **Служебные слова.** «bagaimana», «який», «who», «what» в OR-запросе

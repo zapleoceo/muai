@@ -25,7 +25,7 @@ NON_IMAGE_FILES = {
     "vera3/infra/deploy_rollback.sh",
     "vera3/infra/deploy_verify.sh",
 }
-COMPOSE_ALIASES = {"dashboard": "finance"}
+COMPOSE_ALIASES = {"dashboard": ("finance", "pult-worker")}
 BUILD_INPUTS = {"Dockerfile", ".dockerignore", "pyproject.toml", "package.json", "package-lock.json"}
 
 
@@ -114,7 +114,7 @@ def main() -> None:
         print("*")
     else:
         aliases = {
-            alias for image, alias in COMPOSE_ALIASES.items() if image in selected
+            alias for image, names in COMPOSE_ALIASES.items() if image in selected for alias in names
         }
         for name in sorted(selected | aliases):
             print(name)

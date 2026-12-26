@@ -22,7 +22,7 @@ from vera_shared.db.models_office_broker_runs import OfficeBrokerRunRow
 from vera_shared.db.models_office_registry import OfficeExecutorRow
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
 from vera_shared.office.executors import (
-    broker_adapter,
+    broker_adopt,
     broker_check,
     broker_journal,
     broker_lease,
@@ -260,7 +260,7 @@ def _old_code(patched) -> None:
         return None
 
     for module, names in ((broker_journal, ("keep_run", "close_left", "finish_run")),
-                          (broker_lease, ("erase_ended",)), (broker_adapter, ("erase_ended",))):
+                          (broker_lease, ("erase_ended",)), (broker_adopt, ("erase_ended",))):
         for name in names:
             patched.setattr(module, name, nothing)
 
@@ -381,3 +381,18 @@ async def test_the_old_loop_cannot_overwrite_a_check(sqlite_db, env) -> None:  #
     async with sqlite_db() as s:
         assert await s.scalar(select(OfficeBrokerRunRow.checks)) == 0
     await save_check(ex.holder, ex.runs[CARD], None)
+
+
+async def test_of_two_finished_runs_the_last_one_is_continued(sqlite_db, env) -> None:  # noqa: F811
+    """Оба закончились под одной арендой, карточку не вернули: готовая ветка у последнего."""
+    _, following, key, previous = await _left(sqlite_db)
+    now = utc_naive_now()
+    async with sqlite_db() as s:
+        first = await s.get(OfficeBrokerRunRow, key)
+        first.state, first.finished_at = "settled", now
+        s.add(OfficeBrokerRunRow(
+            key="again", room=first.room, task_id=first.task_id, principal=first.principal, run_id=102,
+            holder_instance=first.holder_instance, fencing=first.fencing, state="settled", context=first.context,
+            started_at=first.started_at + timedelta(minutes=1), updated_at=now, finished_at=now))
+        await s.commit()
+    assert await left_runs(PRINCIPAL, following.holder.instance_id) == [("again", previous)]

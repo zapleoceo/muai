@@ -86,3 +86,23 @@ async def test_wait_since_sees_bump_and_times_out(sqlite_db) -> None:
     assert await room_wake.wait_since(seen, 0.1) is False
     asyncio.get_running_loop().call_later(0.05, lambda: asyncio.ensure_future(room_wake.bump()))
     assert await room_wake.wait_since(seen, 2) is True
+
+
+async def test_a_held_message_is_checked_soon(sqlite_db, monkeypatch) -> None:
+    """Откат чужой транзакции сигнала не шлёт, поэтому ждать RECHECK_S нельзя."""
+    waits: list[float] = []
+
+    async def held(_room: str) -> bool:
+        return not waits
+
+    async def wait_since(_seen: int, timeout: float) -> bool:
+        waits.append(timeout)
+        await asyncio.sleep(0.6)
+        return False
+
+    monkeypatch.setattr(w.messages, "held_back", held)
+    monkeypatch.setattr(w.room_wake, "wait_since", wait_since)
+    monkeypatch.setattr(w, "RECHECK_S", 1.5)
+    monkeypatch.setattr(w, "HELD_RECHECK_S", 0.1)
+    await w.room_inbox_wait(_ctx("claude"), timeout_s=1)
+    assert waits[0] == 0.1 and waits[1] > 0.1

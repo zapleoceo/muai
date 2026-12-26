@@ -12,7 +12,13 @@ from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode
 from aiogram.exceptions import TelegramBadRequest
 from aiogram.filters import Command
-from aiogram.types import CallbackQuery, ForceReply, LinkPreviewOptions, Message
+from aiogram.types import (
+    CallbackQuery,
+    ForceReply,
+    LinkPreviewOptions,
+    Message,
+    ReplyParameters,
+)
 from vera_shared.office.dispatch import live as office_dispatch
 from vera_shared.office.dispatch.mode import dispatch_mode
 from vera_shared.office.dispatch.wiring import pick_router
@@ -126,6 +132,7 @@ async def on_message(message: Message):
     original = message.reply_to_message
     await save_event(chat_id, message.message_id, "user", query,
                      sender_id=user_id, occurred_at=message.date, private=private,
+                     forwarded=message.forward_origin is not None,
                      reply_to_msg_id=original.message_id if original and original.chat.id == chat_id else None)
 
     placeholder = await message.reply("🤔 Думаю…")
@@ -163,11 +170,14 @@ async def on_message(message: Message):
             log.exception("Failed to deliver error message to Telegram")
 
 
-async def send_to_owner(html: str, plain: str, *, question: bool = False, preview: bool = True) -> int:
+async def send_to_owner(html: str, plain: str, *, question: bool = False, preview: bool = True,
+                        reply_to: int | None = None) -> int:
     """Единственный путь, которым бот пишет первым, — и только владельцу."""
     if OWNER_ID == 0:
         raise RuntimeError("OWNER_TELEGRAM_ID not set — refusing to send")
     options: dict[str, Any] = {}
+    if reply_to:
+        options["reply_parameters"] = ReplyParameters(message_id=reply_to, allow_sending_without_reply=True)
     if question or not preview:
         options["link_preview_options"] = LinkPreviewOptions(is_disabled=True)
     if question:

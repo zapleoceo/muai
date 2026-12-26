@@ -235,10 +235,10 @@ async def test_worker_always_starts_schedules_follow_the_flag(monkeypatch):
         ticks.append(scheduler.schedule_enabled())
 
     monkeypatch.setattr(scheduler, "tick", tick)
-    task = scheduler.start_scheduler()
+    task = asyncio.create_task(scheduler.loop())
     await asyncio.sleep(0)
-    await scheduler.stop_scheduler(task)
+    task.cancel()
+    await asyncio.gather(task, return_exceptions=True)
     assert task.cancelled() and ticks == [False]
-    await scheduler.stop_scheduler(None)
     monkeypatch.setenv(scheduler.FLAG, "1")
     assert scheduler.schedule_enabled()

@@ -1,6 +1,22 @@
 # Sources (ingestors)
 
-Each source has its own container and writes to the same `events` table.
+Every source writes to the same `events` table. Telegram, Gmail, Slack,
+WhatsApp and Zalo have their own container (`infra/docker-compose.yml`);
+`voice`, `dot`, `claude_chat`, `vera_chat` and `vera_memory` have none and
+arrive through the gateway.
+
+| Source | Container | Path into `events` |
+|---|---|---|
+| telegram | `vera3-ingestor-telegram` | `insert_events()` (`ingestor_telegram/userbot.py`) |
+| gmail | `vera3-ingestor-gmail` | `insert_events()` (`ingestor_gmail/poller.py`) |
+| slack | `vera3-ingestor-slack` | `insert_events()` (`ingestor_slack/store.py`) |
+| whatsapp | `vera3-ingestor-whatsapp` | `POST /event/whatsapp` (`ingestor-whatsapp/delivery.mjs`) |
+| zalo | `vera3-ingestor-zalo` | `POST /event/zalo` (`ingestor-zalo/delivery.mjs`) |
+| vera_chat | `vera3-bot-telegram` | `POST /event/vera_chat` (`bot_telegram/brain.py`) |
+| voice | — (listener on the laptop) | `POST /v1/voice/session` |
+| dot | — | `POST /event/dot` |
+| claude_chat | — (sync on the laptop) | `POST /v1/claude/session`: one event per session, a resend with more turns updates it (`claude-ingestor.md`) |
+| vera_memory, claude | — | only `POST /v1/memory/remember`; `/event/…` refuses them |
 
 ## Ядро ингестора — `vera_shared.ingest`
 
@@ -9,11 +25,103 @@ Each source has its own container and writes to the same `events` table.
 
 | Модуль | Что даёт |
 |---|---|
-| `writer` | `insert_events()` — запись событий с атомарным дедупом (`INSERT … ON CONFLICT (source, source_event_id) DO NOTHING`) и `valid_spec()` для отсева кривых спецификаций |
+| `writer` | единственное место записи в `events` для всех источников (см. ниже). `insert_events()` — пачка с атомарным дедупом (`INSERT … ON CONFLICT (source, source_event_id) DO NOTHING`) и `valid_spec()` для отсева кривых спецификаций |
 | `writer.storable` | текст и JSON события без NUL и одиночных суррогатов: из-за одного такого символа Postgres отвергал всю пачку |
+| `writer.event_values` | одно правило подготовки строки события: NUL, потолки длины, пустой текст (`clean_text`), начальный статус (`START_STATUSES`) |
+| `writer.add_event` / `write_event` / `write_event_once` | одно событие: в сессии вызывающего, в своей сессии, в своей сессии с id уже существующей строки при повторе |
 | `authors` | `sync_author_entities()` — автор события → сущность в графе; дедуп по identifier за прогон, сбой графа не роняет приём |
 | `loop` | `poll_forever()` — цикл опроса, который не падает без ключа |
 | `authorship` | `resolve_author()` — таблица «источник → автор события» для графа |
+
+### Одно место записи события (с 2026-12-26)
+
+До этого в `events` писали шесть мест, и каждое по-своему: шлюз
+(`gateway/events_repo.py`, `gateway/voice.py`, `gateway/claude_session_repo.py`),
+пакетный писатель ингесторов, память (`memory/store.py`) и голосовые поручения
+(`voice_commands.py`). Теперь все шесть зовут `vera_shared.ingest.writer`, а
+маршруты шлюза SQL не держат.
+
+| Вход | Вызов |
+|---|---|
+| `POST /event/{source}` | `events_repo.insert_event_once` → `write_event_once` |
+| `POST /v1/voice/session` | `write_event` |
+| выжимка сессии Claude | `claude_session_repo.upsert_session_event` → `write_event(update=…, where=…)` |
+| ингесторы | `insert_events` |
+| факт памяти | `memory.store.insert_fact_row` → `add_event` в транзакции под `lock_facts` |
+| голосовое поручение | `voice_commands.create_command` → `add_event` в одной транзакции со строкой очереди |
+
+Правило строки (`event_values`):
+
+- **NUL и одиночные суррогаты** убираются из всех текстовых значений: текст,
+  стенограмма, `account`, `category`, ключи и значения `metadata`,
+  `content_extra`, `entity_hints`, `triage_metadata`.
+- **Длина.** `content_text` режется по `MAX_CONTENT_CHARS`, `transcript_text` —
+  по `MAX_TRANSCRIPT_CHARS`, короткие строковые колонки (`account`, `category`,
+  …) — по своей длине в модели. Ключ дедупа `source` / `source_event_id` не
+  режется: обрезанный ключ склеил бы два разных события.
+- **Вложения Gmail.** `attachments.apply_blocks` дописывает текст вложений после
+  тела письма блоками `--- attachment: имя ---` (`attachment_text.ATTACHMENT_OPEN`),
+  и сумма счёта часто есть только там (`money.facts`). Поэтому `MAX_CONTENT_CHARS`
+  действует только на текст до первого блока, а под блоки добавлено
+  `attachment_text.MAX_ATTACHMENT_CHARS` (41 000: бюджет Gmail 40 000 знаков плюс
+  заголовки до пяти блоков). Текст вместе с блоками — не больше 73 000 знаков;
+  место, которое тело не заняло, достаётся блокам. Так вложение сохраняется, и
+  когда строка `--- attachment: … ---` есть в самом теле письма.
+- **Пустой текст** (`clean_text`): нет текста, пустая строка или одни пробелы —
+  событие пишется с `content_text = ""`. Непустой текст по краям не
+  обрезается.
+- **Начальный статус** — из `START_STATUSES`, то есть из статусов events
+  (`domain-model.md`). Обычный старт — `pending` (по умолчанию) и
+  `media_pending`; память пишет `hidden` (факт агента ждёт владельца) и
+  `superseded` (рядом с занятой похожей записью); `done` и прочие — для засева
+  уже разобранных событий. У одиночных входов (шлюз, память, поручения)
+  неизвестная строка — `ValueError`. В пачке (`insert_events`) событие не
+  теряется: оно пишется как `pending`, в лог — ERROR с источником и статусом.
+- **Поля** — только атрибуты `EventRow`. `metadata` (имя колонки) принимается
+  и переводится в `metadata_`. У одиночного входа лишний ключ или оба имени
+  сразу — `ValueError`; в пачке лишний ключ отбрасывается, при обоих именах
+  берётся `metadata_`, событие пишется, в лог — ERROR с источником и именами
+  ключей (без значений: в ключе gmail адрес ящика). Пачка теряет только
+  событие без `source`, `source_event_id` или `occurred_at`.
+
+Дедуп `ON CONFLICT (source, source_event_id)`, форма ответов и схема таблицы не
+менялись, миграций нет. Коды ответов изменились там, где запись раньше падала
+(см. ниже). Общий набор тестов на все шесть входов —
+`tests/event_writer_cases.py`: на SQLite (`tests/unit/test_event_writer.py`) и
+на Postgres (`tests/integration/test_event_writer_pg.py`). Вложения —
+`tests/unit/test_event_money.py`, гонка голосового поручения (`_winner`) —
+`tests/unit/test_voice_command_winner.py`.
+
+#### Чем запись отличается от прежней
+
+- **Коды ответов.** `/event/{source}` с NUL в `account`, `category` или
+  `metadata`, с одиночным суррогатом, с `account` или `category` длиннее колонки:
+  было 500, стало 201. `/v1/voice/session` и `/v1/voice/command` с NUL: было 500,
+  стало 200. Текст длиннее 32 000 знаков обрезается, в ответе признака обрезки нет.
+- **NUL и одиночные суррогаты** теперь чистятся на всех шести входах и во всех
+  текстовых и jsonb-полях. Раньше это делал один вход; на остальных Postgres
+  отвергал строку (у ингестора — всю пачку).
+- **Потолок `content_text` 32 000** теперь ставит писатель на всех входах.
+  Раньше каждый резал сам или не резал вовсе. Gmail резал тело до 32 000 и
+  ставил шапку (`Author:`, `From:`, `Subject:` …) поверх, теперь 32 000 — вместе
+  с шапкой: у письма длиннее потолка хвост тела короче на длину шапки (обычно
+  несколько сотен знаков). Вложения не режутся общим потолком (см. выше).
+- **Текст с блоками вложений Gmail** ограничен 73 000 знаков вместе. Раньше потолка
+  в записи не было, был только бюджет `attachments.MAX_TOTAL_CHARS` = 40 000
+  при чтении вложений; на этом бюджете ничего не меняется.
+- **Короткие колонки** (`account`, `category`, …) режутся по длине в модели.
+  Раньше слишком длинное значение давало ошибку базы и потерю записи.
+- **Пустой текст** на всех входах — `""`; событие пишется.
+- **Начальный статус** проверяется по `START_STATUSES`. Неизвестный: одиночный
+  вход — `ValueError`, пачка — `pending` с ERROR в логе.
+- **Лишние поля**: `metadata` становится `metadata_`. Неизвестный ключ:
+  одиночный вход — `ValueError`, пачка — ключ отброшен с ERROR, событие
+  записано.
+
+Не изменилось и закреплено тестом: голосовое поручение при гонке. Если
+параллельный повтор успел записать событие первым, вызов отдаёт id его события и
+признак повтора (`voice_commands._winner`); событие без строки очереди —
+`RuntimeError`.
 
 Появилось 2026-08-26 по итогам ревизии. До этого в репозитории лежали ТРИ
 контракта источника — две абстрактные базы (`shared/vera_shared/sources/base.py`
@@ -21,8 +129,12 @@ Each source has its own container and writes to the same `events` table.
 них не реализовывал ни один ингестор; этот же файл при этом велел новому
 источнику реализовать первую. Все три удалены (миграция 023).
 
-**Записывают событие через ядро, а не через шлюз.** `gateway /event/<source>`
-остаётся для вебхуков и записей бота (`vera_chat`); ингесторы пишут
+**Python-ингесторы записывают событие через ядро, а не через шлюз.**
+`gateway /event/<source>` остаётся для вебхуков, записей бота (`vera_chat`),
+Node-ингесторов WhatsApp и Zalo (у них нет доступа к базе) и внешних
+отправителей (`dot`). Сессии Claude Code (`claude_chat`) идут не сюда, а в
+`POST /v1/claude/session`: на сессию одно событие, и повтор с новыми репликами
+его обновляет, а не пропускается (`claude-ingestor.md`). telegram, gmail и slack пишут
 `insert_events()`. Раньше каждый носил свою копию дедупа — `SELECT … IN (:ids)`
 плюс `s.add()`, то есть check-then-insert. У gmail это была реальная гонка:
 `scripts/gmail_backfill.py` вставляет тем же способом и ходит параллельно
@@ -434,8 +546,13 @@ FROM sample
   теряется при всплеске активности (та же грабля, что у gmail с date-granular
   `after:`). Первый прогон берёт `SLACK_BOOTSTRAP_DAYS` (7) назад.
 - Бэклог глубже страницы разбирается пагинацией по `next_cursor` в том же
-  прогоне, до `SLACK_MAX_PAGES` (20). Не хватило — курсор **не двигается**,
-  прогон помечается неполным и добирается в следующий раз.
+  прогоне, до `SLACK_MAX_PAGES` (20) на канал. Каждая страница пишется сразу, той же
+  транзакцией меняются курсор и недочитанный промежуток (`load_gaps`, `save_cursor`;
+  документ `slack_history_gaps` в `console_studio_items`). Slack отдаёт историю от новых к
+  старым, поэтому курсор встаёт на самое новое, а середина между ним и прежним
+  курсором остаётся промежутком. Следующий обход читает новое, затем промежутки
+  с места остановки, в том же пределе страниц; под курсор за корнями тредов
+  заглядывает, когда промежутков нет.
 
 ### Треды — обязательная часть, а не тонкость
 
@@ -449,9 +566,10 @@ FROM sample
 Поэтому корневые сообщения тредов берутся под наблюдение в `slack_threads`
 (миграция 024), и ветки опрашиваются отдельно через `conversations.replies` со
 своим курсором `last_reply_ts`. Два потолка, оба про расход вызовов, а не про
-полноту: `SLACK_THREADS_PER_RUN` (20 тредов на канал за прогон, первыми — те,
-что дольше всех не проверялись) и `SLACK_THREAD_WATCH_DAYS` (21 день с
-последней активности). Ответ в старом треде приходит с задержкой, а не теряется.
+полноту: `SLACK_THREADS_PER_RUN` (20 тредов на канал за прогон) и `SLACK_THREAD_WATCH_DAYS` (21 день с
+последней активности). Живые треды (ответ за `THREAD_LIVE`, 2 дня) занимают прогон первыми, четверть мест
+остаётся давним (`pick_threads`); внутри группы первыми идут те, что дольше не проверялись. До 30 живых тредов
+канала проверяются за два обхода. Ответ в давнем треде приходит с задержкой, а не теряется.
 Тред, чей корень есть в прочитанной истории, читается только при `latest_reply` новее `last_reply_ts`
 (`has_unread_replies`, 2026-12-25) и иначе места в прогоне не занимает. Корень старше прочитанного:
 `latest_reply` неизвестен, тред читается как раньше.
@@ -500,11 +618,11 @@ FROM sample
 |---|---|
 | `client.py` | `SlackClient` — только транспорт: токен, ретраи, 429 по `Retry-After`, пагинация. `SlackAuthError` на `invalid_auth`/`token_revoked`/`missing_scope` (ретраить бессмысленно), `SlackApiError` на остальное. Slack отвечает 200 даже на ошибку, поэтому разбирается тело, а не статус |
 | `mapper.py` | `message_to_event()` — упаковка в контракт `events`; `unwrap()` — разметка Slack → текст; `is_noise()` — служебное и ботовое; `parse_ts()` — `ts` → наивный UTC |
-| `store.py` | Состояние обхода: `upsert_conversations()`, `save_cursor()`, `watch_thread()`, `due_threads()`, `save_thread_cursor()`, `save_events()`; `kind_of()` — тип канала |
+| `store.py` | Состояние обхода: `upsert_conversations()`, `load_gaps()`, `save_cursor()`, `watch_thread()`, `due_threads()`, `save_thread_cursor()`, `save_events()`; `kind_of()` — тип канала |
 | `poller.py` | `poll_conversation()` — прогон по каналу и решение о курсоре; `poll_threads()` — догон ответов в наблюдаемых тредах; `PermalinkBudget`; `bootstrap_ts()`; `main_loop()`. Реэкспортирует имена из трёх модулей ниже |
 | `slack_profiles.py` | `Profiles` — кэш профилей (имя плюс email/телефон/должность для связывания каналов) |
 | `slack_events.py` | `events_from()` — сообщения канала → спеки событий плюс permalink в пределах `PermalinkBudget` |
-| `slack_cursor.py` | `newest_ts()`, `skip_unreadable()` — чистые решения о курсоре и нечитаемом канале |
+| `slack_cursor.py` | `newest_ts()`, `oldest_ts()`, `pick_threads()`, `skip_unreadable()` — чистые решения о курсоре, очереди тредов и нечитаемом канале |
 
 Состояние обхода — `SlackConversationRow` и `SlackThreadRow`
 (`shared/vera_shared/db/models_sources.py`, таблицы `slack_conversations` и
@@ -515,6 +633,15 @@ FROM sample
 Личный Zalo: `vera3-ingestor-zalo`, неофициальный клиент zca-js, события через `POST /event/zalo`.
 Ключ дедупликации — хэш аккаунта, чата и номера сообщения. Автор — алиас `(zalo, user:<id>)`.
 Подробности, риск и отключение: [zalo-personal.md](zalo-personal.md).
+
+Доставка в gateway у WhatsApp и Zalo одна (`outbox.mjs`, две одинаковые копии, сверяет `tests/unit/test_messenger_outbox.py`): ответ 4xx, кроме 401, 403, 404, 408 и 429, — окончательный отказ, событие остаётся зашифрованным на диске с кодом и временем, не повторяется и считается в статусе как `rejected`; 401, 403, 404, 408, 429, 5xx, обрыв сети и неверный ответ повторяются с паузой от 3 с до 5 мин, и только они включают `delivery_error`. Пульт показывает `rejected` у WhatsApp (и у каждого аккаунта) и у личного Zalo строкой «Не принято: N», только когда число больше нуля. Колонки отказа (`rejected`, `rejected_at`) старая база получает через `upgrade` одной транзакцией: обрыв посередине оставляет прежнюю таблицу, следующий запуск повторяет шаг целиком; базу, где есть только `rejected`, он дополняет.
+
+## whatsapp
+
+Личный WhatsApp: `vera3-ingestor-whatsapp` на Baileys (Node), события через
+`POST /event/whatsapp`, состояние подключения — `POST /event/whatsapp/status`
+(`gateway/events.py`). Медиа media-worker читает через сокет `wa_control`.
+Подробности: [owner-inbox.md](owner-inbox.md), [event-money.md](event-money.md).
 
 ## voice (ноутбук)
 
@@ -575,19 +702,19 @@ FROM sample
   `other` не ложный проект: Офис ищет проект по названиям в тексте
   (`resolve_project`), а без них передаёт запись на уточнение. Финансовую академию
   `resolve_project` по названию не знает, её записи идут на уточнение.
-  Защита IT STEP (`console/inbox/policy.work`) прежняя: названия IT STEP,
-  Sintegrum, SintOS, SINOS, SinHRM латиницей в тексте или заголовке окна не пускают
-  запись в личный Офис при любом ответе модели. Написанное кириллицей («Синтегрум»,
-  «ИТ степ») она не ловит, там решает `project=itstep` от модели. Старые записи не
-  переразбираются.
+  Названия IT STEP, Sintegrum, SintOS, SINOS, SinHRM в тексте или заголовке окна это догадка
+  (`console/inbox/policy.names_work`): пока решения нет, запись скрыта от личных списков, рабочая она или личная,
+  решает диспетчер ([server-dispatcher.md](server-dispatcher.md#слова-it-step-и-sinos)). Старые записи не переразбираются.
 
 ## claude_chat (транскрипты Claude Code)
 
 - Контейнера нет: `scripts/claude_chat_sync.py` живёт на ноутбуке — файлы
-  `~/.claude/projects/**/*.jsonl` есть только там. Пишет в
-  `POST /event/claude_chat`. Отличается от источника `claude`: тот — факты,
-  которые агент сохраняет через MCP (`/v1/claude/remember`), а этот — сама
-  переписка.
+  `~/.claude/projects/**/*.jsonl` есть только там. Шлёт сессию целиком в
+  `POST /v1/claude/session` (статус — `GET /v1/claude/session/{id}`); шлюз пишет
+  одно событие-выжимку на сессию и при повторе с новыми репликами обновляет его
+  (`claude-ingestor.md`). Отличается от источника `claude`: тот — факты,
+  которые агент сохраняет через MCP (`/v1/memory/remember`, прежнее имя
+  `/v1/claude/remember`), а этот — выжимка переписки.
 - Курсор — смещение в БАЙТАХ по каждому файлу, в `~/.claude/vera_sync_state.json`.
 - Три грабли, все поймано вживую 2026-08-26 (синк не работал ни разу с момента
   появления, 259 событий в мозге были от другого пути):
@@ -629,6 +756,7 @@ FROM sample
 ## vera_chat
 
 - Not an external source. Bot writes user prompts AND Vera's replies here.
+- `metadata.forwarded` is true for a text the owner forwarded: it is not his own order (`request_terms.from_owner`).
 - Used by `brain-search` to retrieve the last N pairs as conversation context.
 
 ## vera_memory
@@ -747,8 +875,9 @@ Migration that backfills both fields + the content_text prefix:
 6. `vera3/scripts/ci_install.sh` — `pip install -e` (единственный список
    зависимостей CI; `PYTHONPATH` у тестов задаёт `tests/unit/conftest.py`). Забудешь — тесты источника не запустятся, а гейт покрытия при
    этом пройдёт.
-7. `docs/sources.md` (этот файл), `architecture.md`, `domain-model.md` —
-   иначе docs-гейт блокирует деплой.
+7. `docs/sources.md` (этот файл), `architecture.md`, `domain-model.md`.
+   Новые переменные окружения и таблицы источника docs-гейт без упоминания
+   в доке не пропустит (`docs/README.md`, «Docs gate»).
 
 **Контракт события:** `author_role` + `author_label` в metadata и префикс
 `Author:` первой строкой `content_text` (см. «Authorship contract» выше);

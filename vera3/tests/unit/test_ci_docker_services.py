@@ -76,7 +76,8 @@ def test_current_dockerfiles_copy_only_inputs_covered_by_the_plan():
 def test_compose_alias_points_to_dashboard_dockerfile():
     compose_path = VERA / "infra" / "docker-compose.yml"
     services = yaml.safe_load(compose_path.read_text(encoding="utf-8"))["services"]
-    assert services["finance"]["build"] == services["dashboard"]["build"]
+    same = {name for name, one in services.items() if one.get("build") == services["dashboard"]["build"]}
+    assert same - {"dashboard"} == set(runpy.run_path(str(PLANNER))["COMPOSE_ALIASES"]["dashboard"]) == {"finance", "pult-worker"}
 
 
 @pytest.mark.parametrize("output", ("ci", "compose"))

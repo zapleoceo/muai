@@ -35,12 +35,13 @@ from vera_shared.db.models_room import (
 from vera_shared.llm.agent_registry import TEMPLATES
 from vera_shared.office import agent_answer, full_brief, pm_engine, question_route
 from vera_shared.office.dispatcher_names import SERVER_DISPATCHER
+from vera_shared.office.request_terms import OWNER_WAITS
 from vera_shared.room import messages, questions, task_queue, tasks
 from vera_shared.room.lease_instances import register_instance
 from vera_shared.room.task_card import read_card
 from vera_shared.room.task_events import record_event
 
-pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("owner_awake")]
+pytestmark = pytest.mark.asyncio
 ENDED = ("done", "failed", "cancelled")
 BRIEF = json.dumps({**dict.fromkeys(pm_brief.FIELDS, "Проверить пульт"), "complexity": "standard", "model": "sonnet",
                     "qa_required": True, "decision_reason": "Обычная доработка"})
@@ -573,7 +574,7 @@ async def test_a_brief_inside_an_object_of_its_own_is_accepted(broker, after):
     assert len(broker.bodies) == 1
     async with get_session() as db:
         card, = await db.scalars(select(RoomTaskRow))
-    assert "Только внутренняя оценка" in card.next_action and data["Критерии"] in card.next_action
+    assert OWNER_WAITS in card.next_action and data["Критерии"] in card.next_action
 
 
 async def test_the_stop_and_its_messages_are_one_transaction(broker, monkeypatch):

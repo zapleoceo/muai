@@ -9,7 +9,8 @@ builds the production images and verifies the running stack. Markdown-only
 edits under `vera3/docs/` skip this workflow on pushes and pull requests.
 
 1. **`docs` job** — any file changed under `vera3/services/` or
-   `vera3/shared/` must be matched by a change under `vera3/docs/`.
+   `vera3/shared/` must be matched by a change under `vera3/docs/`; new MCP
+   tools, environment variables and tables must also be named there.
    Opt-out per commit: literal `docs-not-needed`.
 2. **`quality` job** runs strict static analysis on the diff and a short monitor check.
    - **Secret scan** on added lines (bot tokens, `sk-…`, AWS keys, private
@@ -321,6 +322,8 @@ start. Два источника обрыва:
 
 ### Остановка пульта (graceful shutdown)
 
+Фоновые циклы могут идти в отдельной службе `vera3-pult-worker` со своим сроком остановки: `pult-worker.md`.
+
 Симптом (2026-12-23): каждый перезапуск `vera3-dashboard` заканчивался SIGKILL через 10с (exit 137). Вкладка пульта
 держит открытым `GET /console/api/stream`, а uvicorn без срока ждёт все соединения. До завершения lifespan дело не
 доходило: фоновые задачи обрывались, `finance_read_stats` не ставил `stopped_at`.
@@ -515,7 +518,7 @@ Until 2026-08-28 cron ran a hand-installed copy at `/usr/local/bin/vera3-monitor
 that the deploy never touched — the versioned file was decorative and nothing
 said so. Do not reintroduce that copy. The script sources its sibling
 `vera3-monitor-notify.sh` (delivery and routing), deployed by the same rsync.
-Who receives which alert key, night hours and the Office fallback are described
+Who receives which alert key and the Office fallback are described
 in [monitor-notifications.md](monitor-notifications.md).
 
 Checks 12 dimensions:
@@ -1081,25 +1084,9 @@ docker compose up -d --no-build && VERA3_DEPLOY_LOCK_HELD=1 bash deploy.sh --ver
 
 Файл накатывается **только под своим настоящим именем**: версия в учёте — это
 имя файла, и скрипт отказывается работать с именем, которого нет в
-`infra/migrations`. 26.09.2026 миграцию 034 накатили из копий `/tmp/mig/034.sql`
-и `034b.sql` — в учёт легли версии `034` и `034b`, и монитор дважды в сутки
-сообщал о расхождении. Лишние строки удалены 27.09; копировать файл на сервер
-можно, но под тем же именем, что в репозитории.
-
-**Что случилось (замер 13.09.2026).** Учёт на проде кончался на
-`025_slack_auth`, файлы в репозитории — до 030:
-
-| версия | реальность | учёт |
-|---|---|---|
-| 026 `claude_session_queue` | таблица и `ix_claude_queue_status` есть | нет |
-| 027 `ix_events_tg_chat_sent` | индекс есть | нет |
-| 028 `ix_membership_child` | нет | нет |
-| 029 `ix_usage_created_at` | нет | нет |
-| 030 pgvector | расширение `vector` есть, колонки `embedding_vec` нет | нет |
-
-026/027 накатывали psql-ом мимо скрипта; 028/029 не накатывал никто, хотя код,
-который на них рассчитан (граф, окно в агрегате дашборда), уже работал.
-Заметить было нечем: ни деплой, ни монитор учёт не смотрели.
+`infra/migrations`. Копировать файл на сервер можно, но под тем же именем,
+что в репозитории. Почему это правило появилось и как учёт разошёлся с базой
+в сентябре 2026 — [history/2026-09-13-migrations-drift.md](history/2026-09-13-migrations-drift.md).
 
 **Почему раньше катили руками и что изменилось (25.12.2026).** Боялись DDL с блокировкой на
 горячей таблице и миграции, упавшей посреди выкладки. На деле ручной шаг забывали: код пакета #602
@@ -1176,20 +1163,8 @@ CONCURRENTLY` без `BEGIN/COMMIT` (в транзакции он запрещё
 40 4 * * * docker exec -i vera3-postgres psql -qU vera -d vera < /var/www/vera3/scripts/prune_usage_log.sql >> /var/log/vera-usage-prune.log 2>&1
 ```
 
-**Строка реально появилась в кроне только 04.09.2026, и до того не чистилось
-ничего.** Скрипт написан 01.09 вместе с этим разделом, и оба — и его шапка, и
-текст здесь — описывали крон-строку так, будто она есть. Её не было ни в
-`crontab`, ни в `/etc/cron.*`, ни в compose: `grep` по имени скрипта не
-находил НИ ОДНОГО вызова на всей машине.
-
-Заметить было нечем. Таблице к тому моменту как раз исполнялось 90 дней,
-поэтому «строк старше срока: 0» выглядело как исправно работающая ретенция —
-а означало, что срок ещё не наступил ни для одной строки.
-
-Мораль общая: написанный скрипт ретенции и запланированная ретенция — разные
-вещи, и отличает их ровно одна проверка — кто его вызывает. Признак живой
-чистки — её лог (`/var/log/vera-usage-prune.log`), а не отсутствие старых
-строк.
+Признак живой чистки — её лог (`/var/log/vera-usage-prune.log`), а не
+отсутствие старых строк. Почему: [history/2026-09-04-usage-log-cron-missing.md](history/2026-09-04-usage-log-cron-missing.md).
 
 Время 40 минут, а не 15: в `15 4` уже стоит `aibroker-prune-jobs.sh`, а обе
 задачи ходят в один демон и в соседние базы.
@@ -1207,29 +1182,12 @@ WAL; на пустом хвосте выходит с первой итерац�
 в логе раз в минуту `mcp_request_log persist failed`, ответы клиентам не страдают.
 То же относится к `143_mcp_request_log_path.sql` (колонка `path`): сначала миграция, потом код.
 
-## Мёртвый юнит `vera-backfill.service` (снят 04.09.2026)
+## Падающие systemd-юниты
 
-Systemd-юнит `vera-backfill.service` звал `docker exec … vera-vera-core-1` —
-контейнер из дерева Веры 2, удалённого 20.08.2026. С тех пор он падал сразу,
-`Restart=always` поднимал его снова через 30 секунд, и так по кругу:
-**9868 перезапусков** с последней перезагрузки (аптайм 3.4 суток), то есть
-2880 в сутки, каждый — впустую.
-
-Единственным следом были 11 МБ одинаковых строк «No such container» в
-`/var/log/vera-brain-backfill.log`, который не попадал под `logrotate.d/vera`
-(там перечислены четыре файла поимённо, этого среди них нет).
-
-Проверено перед снятием, что за юнитом не осталось настоящей работы: событий
-без вектора 605 из 435 893 (0.14%), и они размазаны с 28.06 по 02.09 ровным
-слоем — это отдельные осечки встраивания, а не хвост незаконченного бэкфила.
-Вера 3 считает вектора по ходу приёма, отдельный догоняющий процесс ей не
-нужен.
-
-Снят `systemctl disable --now`; файл юнита оставлен на месте как след.
-
-**Чем ловить такое впредь:** монитор следит за контейнерами, а не за
-systemd-юнитами, поэтому падающий юнит для него невидим. Признак — растущий
-лог без ротации и `systemctl list-units --all | grep activating`.
+Монитор следит за контейнерами, а не за systemd-юнитами, поэтому падающий
+юнит для него невидим. Признак — растущий лог без ротации и
+`systemctl list-units --all | grep activating`. Случай, после которого это
+записано: [history/2026-09-04-vera-backfill-dead-unit.md](history/2026-09-04-vera-backfill-dead-unit.md).
 
 ## pgvector: накат и откат
 

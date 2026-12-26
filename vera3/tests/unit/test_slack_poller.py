@@ -48,9 +48,10 @@ class _FakeClient:
         self.permalink_calls: list[tuple[str, str]] = []
         self.permalink_error: Exception | None = None
 
-    async def history(self, channel, *, oldest, max_pages):
+    async def history(self, channel, *, oldest, latest=None, cursor=None):
         self.history_calls.append({"channel": channel, "oldest": oldest})
-        return self._history.get(channel, ([], True))
+        messages, complete = self._history.get(channel, ([], True))
+        return messages, None if complete else "next"
 
     async def replies(self, channel, thread_ts, *, oldest, max_pages):
         self.reply_calls.append({"channel": channel, "ts": thread_ts, "oldest": oldest})
@@ -115,6 +116,7 @@ async def test_slow_permalink_page_keeps_all_messages_and_cancels_lookups(monkey
     cursor = AsyncMock()
     monkeypatch.setattr(poller, "PERMALINK_POLL_BUDGET_S", 0.02)
     monkeypatch.setattr(store, "save_events", save_events)
+    monkeypatch.setattr(store, "load_gaps", AsyncMock(return_value=[]))
     monkeypatch.setattr(store, "save_cursor", cursor)
     monkeypatch.setattr(poller, "poll_threads", AsyncMock(return_value=0))
     assert await poller.poll_conversation(client, row, ME, "acme/dima",
@@ -215,12 +217,14 @@ class TestHistory:
         assert await _cursor() == _ts(-100)
 
     @pytest.mark.asyncio
-    async def test_incomplete_backlog_keeps_cursor(self):
+    async def test_incomplete_backlog_keeps_its_unread_gap(self, monkeypatch):
+        monkeypatch.setattr(poller, "MAX_PAGES", 1)
         row = await _conversation(cid="C2", cursor=_ts(-7200))
         client = _FakeClient(history={"C2": ([_msg(_ts(-200))], False)})
         await _run(client, row)
-        # Хвост не разобран — курсор остаётся, иначе середина потеряется молча.
-        assert await _cursor("C2") == _ts(-7200)
+        # Курсор на новом сообщении, а недочитанная середина записана рядом.
+        assert await _cursor("C2") == _ts(-200)
+        assert await store.load_gaps("C2") == [[_ts(-7200), _ts(-200)]]
 
     @pytest.mark.asyncio
     async def test_repoll_of_same_messages_inserts_nothing(self):
@@ -374,9 +378,9 @@ class TestThreads:
 class _LiveClient(_FakeClient):
     """История отдаёт только сообщения новее `oldest`, как настоящая."""
 
-    async def history(self, channel, *, oldest, max_pages):
-        messages, complete = await super().history(channel, oldest=oldest, max_pages=max_pages)
-        return [m for m in messages if m["ts"] > oldest], complete
+    async def history(self, channel, *, oldest, latest=None, cursor=None):
+        messages, following = await super().history(channel, oldest=oldest)
+        return [m for m in messages if m["ts"] > oldest], following
 
 
 @pytest.mark.usefixtures("sqlite_db")
@@ -402,6 +406,7 @@ class TestFirstReplyAfterTheRootWasRead:
     @pytest.mark.asyncio
     async def test_deep_listing_is_hourly_and_never_holds_the_cursor(self, monkeypatch):
         monkeypatch.setattr(poller, "_deep_at", {})
+        monkeypatch.setattr(poller, "MAX_PAGES", 1)
         cursor = _ts(-60)
         row = await _conversation(cid="F1", cursor=cursor)
         # Глубокое чтение упёрлось в потолок страниц, но до курсора дошло.
@@ -622,7 +627,7 @@ async def test_broken_channel_does_not_stop_the_others_and_keeps_its_cursor(monk
     channels = [{"id": f"C{i}", "name": f"ch{i}"} for i in (1, 2, 3)]
     client = SimpleNamespace(
         list_conversations=AsyncMock(return_value=channels),
-        history=AsyncMock(side_effect=lambda cid, **_kw: ([_msg(_ts(-60), text=cid)], True)))
+        history=AsyncMock(side_effect=lambda cid, **_kw: ([_msg(_ts(-60), text=cid)], None)))
     names = SimpleNamespace(resolve=AsyncMock(), known={}, profile=lambda _id: {})
     session = SimpleNamespace(me_id="U1", account="w/me", auth_row=None, reset=lambda: None,
                               connect=AsyncMock(return_value=(client, names)))

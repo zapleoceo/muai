@@ -12,8 +12,7 @@ import logging
 from datetime import UTC, datetime
 from typing import Any
 
-from vera_shared.db.models import ClaudeSessionQueueRow, EventRow
-from vera_shared.text_chunks import clip_content
+from vera_shared.db.models import ClaudeSessionQueueRow
 from vera_shared.timeutil import utc_naive_now
 
 from gateway.claude_session_models import ClaudeSession, ClaudeSessionStatus
@@ -90,10 +89,9 @@ async def store_summary(row: ClaudeSessionQueueRow, distilled: dict[str, Any],
                         report: dict[str, Any]) -> int | None:
     """Выжимка → событие. Одна сессия остаётся одним событием.
 
-    Ключи набора — сами атрибуты, а не их имена: строка "metadata" резолвится в
-    `EventRow.metadata`, то есть в объект SQLAlchemy MetaData, и UPDATE падает с
-    «has no attribute _bulk_update_tuples». Колонка в БД зовётся metadata, а
-    атрибут — metadata_.
+    Ключи набора — имена атрибутов `EventRow`, как у всех спецификаций общего
+    писателя: `metadata_`, а не `metadata`. Строка "metadata" резолвилась бы в
+    объект SQLAlchemy MetaData; писатель сам переводит атрибут в имя колонки.
     """
     metadata = {
         "session_id": row.session_id,
@@ -109,21 +107,21 @@ async def store_summary(row: ClaudeSessionQueueRow, distilled: dict[str, Any],
         **report,
     }
     fresh = {
-        EventRow.content_text: clip_content(body_text(distilled, row.project_dir,
-                                                      row.git_branch)),
-        EventRow.metadata_: metadata,
-        EventRow.occurred_at: row.started_at,
-        EventRow.triage_status: "pending",
-        EventRow.triage_error: None,
-        EventRow.triage_started_at: None,
+        # Потолок MAX_CONTENT_CHARS ставит общий писатель (vera_shared.ingest.writer).
+        "content_text": body_text(distilled, row.project_dir, row.git_branch),
+        "metadata_": metadata,
+        "occurred_at": row.started_at,
+        "triage_status": "pending",
+        "triage_error": None,
+        "triage_started_at": None,
         # Новый текст начинает попытки заново, как при правке события (events/edit.py).
-        EventRow.triage_retry_count: 0,
-        EventRow.triage_next_retry_at: None,
+        "triage_retry_count": 0,
+        "triage_next_retry_at": None,
     }
     identity = {
-        EventRow.source: SOURCE,
-        EventRow.source_event_id: f"session:{row.session_id}",
-        EventRow.account: "laptop",
-        EventRow.category: "session",
+        "source": SOURCE,
+        "source_event_id": f"session:{row.session_id}",
+        "account": "laptop",
+        "category": "session",
     }
     return await upsert_session_event(identity, fresh, row.turn_count)

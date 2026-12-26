@@ -15,6 +15,8 @@ from typing import Any
 
 import httpx
 
+from vera_shared.redact_cut import mask_then_cut
+
 #: Общий срок одного `/search`. Вместе с запасом клиента — меньше 100 с, на которых
 #: Cloudflare перед шлюзом обрывает ответ без данных.
 SEARCH_DEADLINE_S = float(os.environ.get("SEARCH_DEADLINE_S", "85"))
@@ -54,5 +56,5 @@ async def search_brain(base_url: str, secret: str, q: str, limit: int = 15,
         raise SearchUnavailable(502, f"brain-search unreachable: {e}") from e
 
     if r.status_code >= 400:
-        raise SearchUnavailable(r.status_code, f"brain-search error: {r.text[:300]}")
+        raise SearchUnavailable(r.status_code, f"brain-search error: {mask_then_cut(r.text, 300)}")
     return r.json()

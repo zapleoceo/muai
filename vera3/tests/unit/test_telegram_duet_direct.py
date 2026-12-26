@@ -23,7 +23,7 @@ from vera_shared.db.engine import get_session
 from vera_shared.db.models_duet_pending import DuetPendingSend
 from vera_shared.office.policy.action import Decision
 
-pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("owner_awake")]
+pytestmark = pytest.mark.asyncio
 LONG = "synthetic direct text " * 10
 
 
@@ -40,6 +40,15 @@ async def notices():
     async with get_session() as db:
         return (await db.scalars(select(DuetPendingSend).where(
             DuetPendingSend.status.like("direct_%")))).all()
+
+
+async def test_notice_about_a_direct_send_comes_at_any_hour_once(monkeypatch, sqlite_db, owner_night):
+    async with in_process_apps(monkeypatch) as apps:
+        await direct(apps, bearer((await connect(apps.public, apps.client_id, direct=True))["access_token"]))
+        bot = BotDouble()
+        await duet_approval.sync(bot, OWNER)
+        await duet_approval.sync(bot, OWNER)
+        assert len(bot.sent) == 1
 
 
 async def test_owner_checkbox_alone_grants_direct_sending(monkeypatch, sqlite_db):

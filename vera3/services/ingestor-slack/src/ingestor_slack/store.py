@@ -11,13 +11,17 @@ from typing import Any
 
 from sqlalchemy import select, update
 from vera_shared.db.engine import get_session
+from vera_shared.db.models_console import ConsoleStudioItemRow
 from vera_shared.db.models_sources import SlackConversationRow, SlackThreadRow
 from vera_shared.ingest import insert_events, sync_author_entities
 from vera_shared.timeutil import utc_naive_now
 
-from ingestor_slack.slack_cursor import has_unread_replies
+from ingestor_slack.slack_cursor import has_unread_replies, pick_threads
 
 log = logging.getLogger("slack")
+
+GAPS = "slack_history_gaps"
+THREAD_LIVE = timedelta(days=2)
 
 
 def kind_of(conversation: dict[str, Any]) -> str:
@@ -68,7 +72,16 @@ async def upsert_conversations(
     return [r for r in rows if r.is_active]
 
 
-async def save_cursor(conversation_id: str, cursor: str | None, error: str | None) -> None:
+async def load_gaps(conversation_id: str) -> list[list[str]]:
+    """Недочитанные промежутки истории `[от, до]`, новые первыми. Оба края уже прочитаны."""
+    async with get_session() as s:
+        row = await s.get(ConsoleStudioItemRow, (GAPS, conversation_id))
+        return list(row.body["gaps"]) if row else []
+
+
+async def save_cursor(conversation_id: str, cursor: str | None, error: str | None,
+                      gaps: list[list[str]] | None = None) -> None:
+    """Курсор и недочитанные промежутки меняются одной транзакцией. `gaps=None` их не трогает."""
     values: dict[str, Any] = {"last_polled_at": utc_naive_now(), "last_error": error}
     if cursor:
         values["last_ts"] = cursor
@@ -78,6 +91,15 @@ async def save_cursor(conversation_id: str, cursor: str | None, error: str | Non
             .where(SlackConversationRow.conversation_id == conversation_id)
             .values(**values)
         )
+        if gaps is None:
+            return
+        row = await s.get(ConsoleStudioItemRow, (GAPS, conversation_id))
+        if row and gaps:
+            row.body = {"gaps": gaps}
+        elif row:
+            await s.delete(row)
+        elif gaps:
+            s.add(ConsoleStudioItemRow(kind=GAPS, id=conversation_id, body={"gaps": gaps}))
 
 
 async def watch_thread(conversation_id: str, thread_ts: str,
@@ -99,7 +121,7 @@ async def watch_thread(conversation_id: str, thread_ts: str,
 
 async def due_threads(conversation_id: str, *, limit: int, watch_days: int,
                       latest: dict[str, str] | None = None) -> list[SlackThreadRow]:
-    """Треды к проверке: сначала те, что дольше всех не проверялись.
+    """Треды к проверке: сначала живые (ответ за `THREAD_LIVE`), среди них те, что дольше не проверялись.
 
     Ограничение по числу за прогон — сознательное: следить за КАЖДЫМ тредом
     каждые пять минут значило бы сотни лишних вызовов. Ответ в двухнедельном
@@ -109,15 +131,16 @@ async def due_threads(conversation_id: str, *, limit: int, watch_days: int,
     ответ уже записан, не читается и места в прогоне не занимает.
     """
     latest = latest or {}
-    since = utc_naive_now() - timedelta(days=watch_days)
+    now = utc_naive_now()
     async with get_session() as s:
         watched = (await s.execute(
             select(SlackThreadRow)
             .where(SlackThreadRow.conversation_id == conversation_id)
-            .where(SlackThreadRow.last_activity_at >= since)
+            .where(SlackThreadRow.last_activity_at >= now - timedelta(days=watch_days))
             .order_by(SlackThreadRow.last_polled_at.asc().nullsfirst())
         )).scalars().all()
-    return [t for t in watched if has_unread_replies(t.last_reply_ts, latest.get(t.thread_ts))][:limit]
+    queue = [t for t in watched if has_unread_replies(t.last_reply_ts, latest.get(t.thread_ts))]
+    return pick_threads(queue, limit, now - THREAD_LIVE)
 
 
 async def save_thread_cursor(thread_id: int, last_reply_ts: str | None,

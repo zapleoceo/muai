@@ -8,11 +8,12 @@ from __future__ import annotations
 import logging
 import time
 from dataclasses import asdict
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from sqlalchemy import and_, case, delete, exists, func, null, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_office_broker_runs import OfficeBrokerPauseRow, OfficeBrokerRunRow
@@ -23,7 +24,7 @@ from vera_shared.office import file_barrier
 from vera_shared.office.batch_claims import BATCH, batch_id
 from vera_shared.office.dispatch.offers_repo import executor_gone
 from vera_shared.office.executors.broker_config import ACCESS_ROOM
-from vera_shared.office.executors.broker_marks import CHECKED, open_mark
+from vera_shared.office.executors.broker_marks import CHECKED, UNREAD_MAX_S, open_mark
 from vera_shared.office.executors.broker_port import BrokerRunRequest
 from vera_shared.office.executors.broker_returns import Rework
 from vera_shared.office.executors.broker_run_state import ActiveRun, LeaseHolder, ModelPick
@@ -44,6 +45,8 @@ LEASE_S = 900
 QUOTA = "@quota"
 _ENDED = ("settled", "refused", CHECKED)
 CARD_CLOSED = "card_closed"  # карточку закончили или отменили посреди прогона
+CANCEL_SENT = "cancel_sent"  # и Брокер принял отмену этого прогона
+UNREADABLE = "unreadable"  # строку не прочитать: карточка возвращена, прогон сверит следующая постановка
 Run = OfficeBrokerRunRow
 
 
@@ -60,17 +63,17 @@ def _context(run: ActiveRun) -> dict[str, Any]:
 async def keep_run(s: AsyncSession, who: LeaseHolder, run: ActiveRun, state: str) -> None:
     """Строка прогона рядом со следом в журнале. Карточка уже заблокирована вызывающим."""
     now = utc_naive_now()
-    row = await s.scalar(select(Run).where(Run.key == run.key).with_for_update())
-    if row is None:
-        row = Run(key=run.key, room=run.room, task_id=run.task_id,
-                  principal=run.submitter or who.principal, started_at=now)
-        s.add(row)
-    row.holder_instance, row.fencing, row.state = who.instance_id, run.fencing, state
-    row.run_id, row.context, row.updated_at = run.run_id or None, _context(run), now
-    row.checks, row.unclear_since, row.unclear_reason = 0, run.unclear_since, None
+    stored = await s.scalar(select(Run).where(Run.key == run.key).with_for_update())
+    if stored is None:
+        stored = Run(key=run.key, room=run.room, task_id=run.task_id,
+                     principal=run.submitter or who.principal, started_at=now)
+        s.add(stored)
+    stored.holder_instance, stored.fencing, stored.state = who.instance_id, run.fencing, state
+    stored.run_id, stored.context, stored.updated_at = run.run_id or None, _context(run), now
+    stored.checks, stored.unclear_since, stored.unclear_reason = 0, run.unclear_since, None
     ended = state in _ENDED
-    row.finished_at = now if ended else None
-    row.request = null() if ended or run.request is None else asdict(run.request)
+    stored.finished_at = now if ended else None
+    stored.request = null() if ended or run.request is None else asdict(run.request)
 
 
 async def close_left(s: AsyncSession, run: ActiveRun) -> None:
@@ -112,6 +115,24 @@ async def erase_ended() -> None:
         log.warning("ended broker runs not erased: %s", type(exc).__name__)
 
 
+async def closed_runs(principal: str) -> list[tuple[str, int]]:
+    """(ключ, номер) прогонов, чью карточку закрыли, а отмену Брокер ещё не принял. Старше UNREAD_MAX_S
+    не нужны: такой прогон кончился по своему сроку."""
+    since = utc_naive_now() - timedelta(seconds=UNREAD_MAX_S)
+    async with get_session() as s:
+        rows = await s.execute(select(Run.key, Run.run_id).where(
+            Run.principal == principal, Run.state == CARD_CLOSED, Run.run_id.is_not(None),
+            Run.finished_at > since).order_by(Run.started_at))
+        return [(row.key, row.run_id) for row in rows]
+
+
+async def cancel_sent(key: str) -> None:
+    async with get_session() as s:
+        await s.execute(update(Run).where(Run.key == key, Run.state == CARD_CLOSED)
+                        .values(state=CANCEL_SENT))
+        await s.commit()
+
+
 async def save_check(who: LeaseHolder, run: ActiveRun, why: str | None) -> None:
     """Неудачная сверка с Брокером; why нет — он ответил. Без записи прогон идёт дальше.
     StaleLease — прогон уже ведёт другой цикл: его строку трогать нельзя, этот цикл прогон бросает."""
@@ -131,13 +152,18 @@ async def save_check(who: LeaseHolder, run: ActiveRun, why: str | None) -> None:
 
 
 async def stored_request(s: AsyncSession, key: str) -> BrokerRunRequest | None:
+    """Испорченный запрос — как потерянный: постановка сверится по записи журнала с тем же ключом."""
     raw = await s.scalar(select(Run.request).where(Run.key == key))
-    return BrokerRunRequest(**raw) if raw else None
+    try:
+        return BrokerRunRequest(**raw) if raw else None
+    except TypeError as exc:
+        log.warning("request of run %s is not readable: %s", key, type(exc).__name__)
+        return None
 
 
 async def left_runs(principal: str, own: str) -> list[tuple[str, str]]:
     """(ключ, прежний экземпляр) прогонов, чью аренду держит уже пропавший экземпляр принципала."""
-    task, ex = RoomTaskRow, OfficeExecutorRow
+    task, ex, going = RoomTaskRow, OfficeExecutorRow, aliased(Run)
     async with get_session() as s:
         rows = await s.execute(select(Run.key, Run.holder_instance, ex.status, ex.last_seen_at).join(
             task, (task.room == Run.room) & (task.task_id == Run.task_id)
@@ -145,6 +171,10 @@ async def left_runs(principal: str, own: str) -> list[tuple[str, str]]:
         ).outerjoin(ex, ex.executor_id == Run.holder_instance).where(
             task.lease_holder == principal, task.status.in_(("in_progress", "blocked")),
             Run.holder_instance != own, Run.state.in_(("submitting", "started", "settled")),
+            # после законченного прогона под той же арендой мог быть поставлен новый: ведётся последний
+            or_(Run.finished_at.is_(None), ~exists().where(
+                going.room == Run.room, going.task_id == Run.task_id, or_(going.finished_at.is_(None), and_(
+                    going.state == "settled", going.fencing == Run.fencing, going.started_at > Run.started_at)))),
         ).order_by(Run.started_at))
         now = utc_naive_now()
         return [(key, holder) for key, holder, status, seen in rows
@@ -154,6 +184,8 @@ async def left_runs(principal: str, own: str) -> list[tuple[str, str]]:
 def _active(row: Run, task: RoomTaskRow) -> ActiveRun:
     """Прогон из базы: события читаются с начала, но в карточку второй раз не пишутся."""
     c = row.context
+    if c.get("card") is not None and not isinstance(c["card"], dict):
+        raise TypeError("card is not an object")
     age = (utc_naive_now() - row.started_at).total_seconds()
     return ActiveRun(
         row.room, row.task_id, task.fencing_token, row.run_id or 0,
@@ -165,6 +197,17 @@ def _active(row: Run, task: RoomTaskRow) -> ActiveRun:
         catch_up=True, checks=row.checks, unclear_since=row.unclear_since)
 
 
+def _restored(row: Run, task: RoomTaskRow) -> ActiveRun:
+    """Строку не прочитать — она закрывается, а прогон без текстов нужен, чтобы вернуть карточку."""
+    try:
+        return _active(row, task)
+    except Exception as exc:
+        log.error("run %s is not readable: %s", row.key, type(exc).__name__)
+    row.state, row.finished_at, row.request, row.context = UNREADABLE, utc_naive_now(), null(), {}
+    return ActiveRun(row.room, row.task_id, task.fencing_token, row.run_id or 0, key=row.key,
+                     adopted=True, submitter=row.principal, unreadable=True)
+
+
 async def take_over(who: LeaseHolder, key: str, previous: str) -> ActiveRun | None:
     """Аренда и прогон переходят этому экземпляру; None — их уже забрал другой цикл."""
     async with get_session() as s:
@@ -174,12 +217,12 @@ async def take_over(who: LeaseHolder, key: str, previous: str) -> ActiveRun | No
         if seen is None:
             return None
         task = await _locked(s, seen.room, seen.task_id)
-        row = await s.scalar(select(Run).where(Run.key == key).with_for_update()
-                             .execution_options(populate_existing=True))
+        stored = await s.scalar(select(Run).where(Run.key == key).with_for_update()
+                                .execution_options(populate_existing=True))
         now = utc_naive_now()
-        if (task is None or row is None or ident is None or row.holder_instance != previous
+        if (task is None or stored is None or ident is None or stored.holder_instance != previous
                 or (task.lease_holder, task.holder_instance, task.fencing_token)
-                != (who.principal, previous, row.fencing)):
+                != (who.principal, previous, stored.fencing)):
             return None
         live = task.lease_until is not None and task.lease_until > now
         # срок вышел, но карточку никто не взял: обычные запреты новой аренды и занятые файлы действуют
@@ -199,29 +242,30 @@ async def take_over(who: LeaseHolder, key: str, previous: str) -> ActiveRun | No
         fence = task.fencing_token
         outcome = apply_claim(task, agent=who.principal, now=now, lease_seconds=LEASE_S,
                               session=None, account=None, identity=ident, takeover=True)
-        batch = await batch_id(s, row.room, row.task_id, fence)
+        batch = await batch_id(s, stored.room, stored.task_id, fence)
         await record_event(
-            s, room=row.room, task_id=row.task_id, kind="rebind", agent=who.principal,
+            s, room=stored.room, task_id=stored.task_id, kind="rebind", agent=who.principal,
             fencing_token=task.fencing_token,
-            text=f"broker: прогон {row.run_id or row.key} продолжается после перезапуска",
+            text=f"broker: прогон {stored.run_id or stored.key} продолжается после перезапуска",
             data={"mode": outcome, "from_instance": previous, "to_instance": ident.instance_id,
                   "epoch": ident.epoch, "from_fencing": fence, **({BATCH: batch} if batch else {})})
         # принятый офер идёт за арендой: иначе возврат карточки считался бы постоянным
         await s.execute(update(OfficeOfferRow).where(
-            OfficeOfferRow.room == row.room, OfficeOfferRow.task_id == row.task_id,
+            OfficeOfferRow.room == stored.room, OfficeOfferRow.task_id == stored.task_id,
             OfficeOfferRow.state == "accepted", OfficeOfferRow.accepted_fencing == fence,
         ).values(executor_id=ident.instance_id, accepted_fencing=task.fencing_token))
-        row.holder_instance, row.fencing, row.updated_at = ident.instance_id, task.fencing_token, now
-        run = _active(row, task)
+        stored.holder_instance, stored.fencing, stored.updated_at = ident.instance_id, task.fencing_token, now
+        run = _restored(stored, task)
         await s.commit()
         return run
 
 
 async def led_by_another(who: LeaseHolder, run: ActiveRun) -> bool:
-    """Прогон ведёт другой цикл: отменять его нельзя, хотя аренда уже не наша."""
+    """Прогон ведёт другой цикл: отменять его нельзя, хотя аренда уже не наша. Строка под более ранней
+    арендой — не другой цикл: карточка перешла сюда, а строку ещё не переписали."""
     async with get_session() as s:
         holder = await s.scalar(select(Run.holder_instance).where(
-            Run.key == run.key, Run.finished_at.is_(None)))
+            Run.key == run.key, Run.finished_at.is_(None), Run.fencing > run.fencing))
     return holder is not None and holder != who.instance_id
 
 

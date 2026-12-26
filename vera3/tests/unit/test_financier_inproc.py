@@ -4,12 +4,28 @@ import asyncio
 import os
 import subprocess
 import sys
+from contextlib import asynccontextmanager
 from pathlib import Path
 from unittest.mock import AsyncMock
 
 import pytest
-from dashboard import app
+from dashboard import app, background, loops_owner, watchdog_loop
 from dashboard.console.finance import service
+
+
+@asynccontextmanager
+async def _owned():
+    yield asyncio.Event()
+
+
+def _quiet(monkeypatch):
+    """Замок всегда наш, чужие циклы ничего не делают."""
+    monkeypatch.setattr(loops_owner, "ownership", _owned)
+    for module in (background.office_pm, background.inbox_worker, background.finance_inbox, background.mono_sync,
+                   background.fx_worker, background.poster_sync, background.scheduler, background.prompt_nightly):
+        monkeypatch.setattr(module, "loop", AsyncMock())
+    monkeypatch.setattr(watchdog_loop, "watchdog_loop", AsyncMock())
+    monkeypatch.setattr(background.office_telemetry, "office_telemetry_loop", AsyncMock())
 
 
 @pytest.mark.asyncio
@@ -26,23 +42,20 @@ async def test_single_financier_owner(monkeypatch, mode, flag, expected):
     for module in (app, service):
         monkeypatch.setattr(module, "init_engine", AsyncMock())
         monkeypatch.setattr(module, "close_engine", AsyncMock())
-    for module in (app.office_pm, app.inbox_worker, app.finance_inbox, app.bybit_worker, app.mono_sync, app.fx_worker,
-                   app.poster_sync, service.explain_worker):
+    for module in (background.bybit_worker, service.explain_worker):
         monkeypatch.setattr(module, "loop", AsyncMock())
+    _quiet(monkeypatch)
     monkeypatch.setattr(service, "_heartbeat", AsyncMock())
-    monkeypatch.setattr(app, "start_watchdog", lambda: None)
-    monkeypatch.setattr(app, "stop_watchdog", AsyncMock())
-    monkeypatch.setattr(app, "start_scheduler", lambda: None)
 
     async def run():
         owners.append(current)
         if current == "dashboard":
             await asyncio.Event().wait()
 
-    monkeypatch.setattr(app.financier, "loop", run)
+    monkeypatch.setattr(background.financier, "loop", run)
     current = "dashboard"
     async with app.lifespan(app.app):
-        await asyncio.sleep(0)
+        await asyncio.sleep(0.05)
     assert all(t.get_name() != "financier" for t in asyncio.all_tasks())
     current = "finance"
     await service.main()
@@ -86,15 +99,11 @@ async def test_console_reads_bybit_history_only_by_its_flag(monkeypatch, mode, f
 
     monkeypatch.setattr(app, "init_engine", AsyncMock())
     monkeypatch.setattr(app, "close_engine", AsyncMock())
-    for module in (app.office_pm, app.inbox_worker, app.finance_inbox, app.mono_sync, app.fx_worker, app.poster_sync):
-        monkeypatch.setattr(module, "loop", AsyncMock())
-    monkeypatch.setattr(app.bybit_worker, "loop", forever)
-    monkeypatch.setattr(app.bybit_worker, "ledger_loop", forever)
-    monkeypatch.setattr(app, "start_watchdog", lambda: None)
-    monkeypatch.setattr(app, "stop_watchdog", AsyncMock())
-    monkeypatch.setattr(app, "start_scheduler", lambda: None)
+    _quiet(monkeypatch)
+    monkeypatch.setattr(background.bybit_worker, "loop", forever)
+    monkeypatch.setattr(background.bybit_worker, "ledger_loop", forever)
     async with app.lifespan(app.app):
-        await asyncio.sleep(0)
+        await asyncio.sleep(0.05)
         assert ("history" in started) is runs
         assert ("card" in started) is (mode == "inproc")  # история не занимает место цикла карты
     assert all(t.get_name() != "finance-bybit-ledger" for t in asyncio.all_tasks())

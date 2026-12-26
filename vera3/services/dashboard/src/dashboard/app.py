@@ -13,33 +13,20 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, Response
 from vera_shared.db.engine import close_engine, init_engine
 
+from dashboard import background
 from dashboard.access_log import hide_login_codes
 from dashboard.assets_routes import router as assets_router
 from dashboard.auth_routes import router as auth_router
-from dashboard.console import (
-    broker_api,
-    office_pm,
-    office_qa_role,
-    office_telemetry,
-    pm_server_role,
-    prompt_nightly,
-)
-from dashboard.console.department import roles
-from dashboard.console.finance import bybit_worker, fx_worker, mono_sync, poster_sync
-from dashboard.console.finance import service as finance_service
-from dashboard.console.financier import engine_role as financier_role
-from dashboard.console.financier import flag as financier_flag
-from dashboard.console.financier import service as financier
-from dashboard.console.inbox import finance_worker as finance_inbox
+from dashboard.console import broker_api
+from dashboard.console.headers import SecurityHeaders
 from dashboard.console.inbox import mark_read_permit
-from dashboard.console.inbox import worker as inbox_worker
 from dashboard.console.legacy_pages import RetiredPages
 from dashboard.console.mount import mount_console
 from dashboard.console.pult_bridge import router as pult_bridge_router
 from dashboard.console.studio_team import finance_read_stats
-from dashboard.console.studio_team.scheduler import start_scheduler, stop_scheduler
 from dashboard.entities_routes import router as entities_router
 from dashboard.gmail_oauth import router as gmail_oauth_router
+from dashboard.loops_owner import Owner
 from dashboard.office_agents_routes import router as office_agents_router
 from dashboard.office_files_routes import router as office_files_router
 from dashboard.office_guards_routes import router as office_guards_router
@@ -52,64 +39,30 @@ from dashboard.source_actions import router as source_actions_router
 from dashboard.tasks_owner_routes import router as tasks_owner_router
 from dashboard.telegram_login import router as telegram_login_router
 from dashboard.voice_command_routes import router as voice_command_router
-from dashboard.watchdog_loop import start_watchdog, stop_watchdog
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     await init_engine()
-    watchdog = start_watchdog()  # ссылка держится: иначе задачу собирает GC
-    review_task = asyncio.create_task(prompt_nightly.loop(), name="prompt-nightly")
-    telemetry_task = asyncio.create_task(office_telemetry.office_telemetry_loop(), name="office-telemetry")
-    pm_task = asyncio.create_task(office_pm.loop(), name="office-pm")
-    inbox_task = asyncio.create_task(inbox_worker.loop(), name="inbox-worker")
-    finance_inbox_task = asyncio.create_task(finance_inbox.loop(), name="finance-inbox")
     app.state.bybit_wake = asyncio.Event()
-    bybit_task: asyncio.Task[None] | None = None
-    bybit_ledger_task: asyncio.Task[None] | None = None
-    mono_task: asyncio.Task[None] | None = None
-    fx_task: asyncio.Task[None] | None = None
-    poster_task: asyncio.Task[None] | None = None
-    financier_task: asyncio.Task[None] | None = None
-    if finance_service.runs_in_console():  # FINANCE_SYNC=service — циклы в vera3-finance
-        bybit_task = asyncio.create_task(bybit_worker.loop(app.state.bybit_wake), name="finance-bybit")
-        if bybit_worker.ledger_enabled():
-            bybit_ledger_task = asyncio.create_task(bybit_worker.ledger_loop(), name="finance-bybit-ledger")
-        mono_task = asyncio.create_task(mono_sync.loop(), name="finance-mono")
-        fx_task = asyncio.create_task(fx_worker.loop(), name="finance-fx")
-        poster_task = asyncio.create_task(poster_sync.loop(), name="finance-poster")
-        if financier_flag.enabled():
-            financier_task = asyncio.create_task(financier.loop(), name="financier")
-    studio_worker = start_scheduler()  # расписания Студии — только с CONSOLE_STUDIO_SCHEDULER=1
+    # PULT_LOOPS=service — циклы ведёт vera3-pult-worker
+    loops = Owner(lambda: background.specs(app.state.bybit_wake)) if background.runs_in_console() else None
     try:
         yield
     finally:
-        await stop_scheduler(telemetry_task)
-        await stop_scheduler(review_task)
-        await stop_scheduler(financier_task)
-        await stop_scheduler(poster_task)
-        await stop_scheduler(fx_task)
-        await stop_scheduler(mono_task)
-        await stop_scheduler(bybit_ledger_task)
-        await stop_scheduler(bybit_task)
-        await stop_scheduler(finance_inbox_task)
-        await stop_scheduler(pm_task)
-        await stop_scheduler(inbox_task)
-        await stop_scheduler(studio_worker)
-        await stop_watchdog(watchdog)
+        if loops:
+            await loops.stop()
         await finance_read_stats.stop()
         await broker_api.close()
         await close_engine()
 
 
-roles.register(office_qa_role.ROLE)
-roles.register(financier_role.ROLE)
-roles.register(pm_server_role.ROLE)
-
 hide_login_codes()
 app = FastAPI(title="Vera 3.0 Dashboard", lifespan=lifespan)
 app.add_middleware(SessionCheck)
 app.add_middleware(RetiredPages)
+# последней — снаружи: заголовки защиты получают и ответы двух слоёв выше, и все страницы приложения
+app.add_middleware(SecurityHeaders)
 
 for router in (
     auth_router, assets_router, entities_router, gmail_oauth_router,

@@ -32,8 +32,6 @@ from vera_shared.room.task_errors import TaskBusy
 from vera_shared.room.task_events import record_event
 from vera_shared.room.task_fields import clean_responsible, validate_depends_on, validate_project
 from vera_shared.room.task_lease import (
-    HELD_STATUSES,
-    RELEASE_STATUSES,
     _unconfirmed_voice,
     apply_claim,
     claim_event,
@@ -44,8 +42,17 @@ from vera_shared.room.task_lease import (
     require_instance_if_canary,
 )
 from vera_shared.room.task_refs import validate_refs
+from vera_shared.room.task_status import FINAL_STATUSES, HELD_STATUSES, OPEN, RELEASE_STATUSES
 from vera_shared.room.task_store import _locked
 from vera_shared.room.task_view import task_dict
+from vera_shared.room.transitions import (
+    HANDOFF,
+    LEASE,
+    By,
+    drop_lease,
+    move,
+    return_to_queue,
+)
 from vera_shared.room.wait_link import awaited_ci
 from vera_shared.timeutil import utc_naive_now
 from vera_shared.voice_help.attest_state import attestation_for
@@ -74,7 +81,7 @@ async def claim(*, room: str, task_id: str, agent: str, lease_seconds: int,
                 s.add(row)
                 await record_event(s, room=room, task_id=task_id, kind="created",
                                    agent=agent, text=title)
-            elif row.status in ("done", "cancelled"):
+            elif row.status in FINAL_STATUSES:
                 raise TaskBusy(f"task {task_id!r} is {row.status}; open a new task_id")
             attested = bool(row is not None and await attestation_for(s, room, task_id))
             if (row is not None and _unconfirmed_voice(row.refs)
@@ -232,7 +239,7 @@ async def update(*, room: str, task_id: str, agent: str, fencing_token: int,
                                    ("refs", clean_refs), ("depends_on", clean_deps),
                                    ("auto_pickup", auto_pickup)))
         if status is not None:
-            row.status = status
+            move(row, status, by=By.HOLDER)
         if note is not None:
             row.note = note
         if extend_seconds is not None:
@@ -350,11 +357,9 @@ async def release(*, room: str, task_id: str, agent: str, fencing_token: int,
                     until = now + timedelta(seconds=executor_quota_seconds)
                     registered.paused_until = max(registered.paused_until or now, until)
                     record_quota_pause(s, registered.executor_id, now, until)
-            # A pre-existing genuine dependency is independent of this return.
-            row.next_checkpoint_at = None
-        row.status = status
-        row.lease_holder = None
-        row.lease_until = None
+        drop_lease(row, (*LEASE, *HANDOFF))
+        if status != OPEN:
+            move(row, status, by=By.RELEASE)
         if (status != "open" or not keep_wait or not row.waiting_until or row.waiting_until <= now
                 or capacity_wait):
             clear_holder_wait(row)
@@ -362,7 +367,6 @@ async def release(*, room: str, task_id: str, agent: str, fencing_token: int,
                 await record_event(s, room=room, task_id=task_id, kind="wait_resolved", agent=agent,
                                    session=row.holder_session, account=row.holder_account,
                                    fencing_token=fencing_token, data={"executor_quota": True})
-        row.pending_handoff_to = None
         if note is not None:
             row.note = note
         row.updated_at = now
@@ -377,5 +381,8 @@ async def release(*, room: str, task_id: str, agent: str, fencing_token: int,
             if ci is not None:
                 await ci_hand_in.start(s, row, agent, *ci)
         await keep_waiting(s, row, row.updated_at)
+        if status == OPEN:  # last: the journal and the rest of the batch still need the holder
+            return_to_queue(row, by=By.RELEASE, now=now)
+            await s.flush()
         await s.refresh(row)
         return task_dict(row)

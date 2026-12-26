@@ -77,16 +77,19 @@ async def attention_map(s: AsyncSession, rows: list[RoomTaskRow],
         select(RoomTaskEventRow.room, RoomTaskEventRow.task_id, RoomTaskEventRow.kind,
                RoomTaskEventRow.at, RoomTaskEventRow.data)
         .where(RoomTaskEventRow.room.in_(rooms), RoomTaskEventRow.task_id.in_(ids),
-               RoomTaskEventRow.kind.in_(("paused", "resumed", "claimed")) | snooze_event())
+               RoomTaskEventRow.kind.in_(("paused", "resumed", "claimed")) | snooze_event() | handed_in())
         .order_by(RoomTaskEventRow.id))).all()
     pauses: dict[tuple[str, str], list[tuple[str, dict[str, Any] | None]]] = {}
     claimed: dict[tuple[str, str], datetime] = {}
     batched: set[tuple[str, str]] = set()
+    review: set[tuple[str, str]] = set()
     snoozed: dict[tuple[str, str], datetime | None] = {}
     for room, tid, kind, at, data in events:
         if kind == "claimed":
             claimed[(room, tid)] = at
             (batched.add if (data or {}).get(BATCH) else batched.discard)((room, tid))
+        elif kind == "review":
+            review.add((room, tid))
         elif kind == "unblocked":
             snoozed.pop((room, tid), None)
         elif kind == "watchdog_action":
@@ -94,9 +97,6 @@ async def attention_map(s: AsyncSession, rows: list[RoomTaskRow],
             snoozed[(room, tid)] = parse_snooze(data)
         else:
             pauses.setdefault((room, tid), []).append((kind, data))
-    held = [r.task_id for r in rows if r.status == "blocked"]
-    review = {tuple(key) for key in await s.execute(select(RoomTaskRow.room, RoomTaskRow.task_id).where(
-        RoomTaskRow.room.in_(rooms), RoomTaskRow.task_id.in_(held), handed_in()))} if held else set()
     folded = {key: fold_pauses(evs) for key, evs in pauses.items()}
     paused = {key: any(st.values()) for key, st in folded.items()}
     found = {(r.room, r.task_id): attention(
@@ -108,7 +108,7 @@ async def attention_map(s: AsyncSession, rows: list[RoomTaskRow],
         snoozed_until=snoozed.get((r.room, r.task_id)),
         claimed_at=claimed.get((r.room, r.task_id)),
         answered_at=answered.get((r.room, r.task_id)),
-        in_review=(r.room, r.task_id) in review) for r in rows}
+        in_review=r.status == "blocked" and (r.room, r.task_id) in review) for r in rows}
     return found | {key: replace(found[key], batched=True) for key in batched & found.keys()}
 
 
