@@ -25,6 +25,8 @@ from vera_mcp.room_tools import room_inbox
 MAX_WAIT_S = 85
 #: Подстраховка, если LISTEN-соединение молча умерло: перечитать БД хотя бы так часто.
 RECHECK_S = 15.0
+#: Сообщение ждёт конца чужой транзакции, а её откат сигнала не шлёт.
+HELD_RECHECK_S = 1.0
 #: Один текст для всех: ни карточки, ни проекта, ни причины отказа в подсказке нет.
 WORK_HINT = (
     "Проверь выдачу через room_task_next со своим instance и session. "
@@ -48,6 +50,7 @@ async def room_inbox_wait(
     pulse_due = loop.time()
     while True:
         seen = room_wake.version()
+        recheck_s = HELD_RECHECK_S if await messages.held_back(room) else RECHECK_S
         result = await room_inbox(ctx, room=room, consumer=consumer, limit=limit,
                                   after_id=after_id, session=session, to=to, instance=instance,
                                   exclude_system=exclude_system, max_body_chars=max_body_chars)
@@ -69,7 +72,7 @@ async def room_inbox_wait(
             ready = True
         if ready or remaining <= 0:
             return {**result, "timed_out": not ready}
-        await room_wake.wait_since(seen, min(remaining, RECHECK_S))
+        await room_wake.wait_since(seen, min(remaining, recheck_s))
 
 
 async def _work_available(actor: str, room: str, to: str | None, instance: str, session: str) -> bool:

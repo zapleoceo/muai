@@ -5,6 +5,7 @@ from datetime import datetime
 
 import httpx
 from dashboard.console import office_telemetry, session
+from dashboard.console.headers import SecurityHeaders
 from dashboard.console.mount import mount_console
 from fastapi import FastAPI
 from question_kit import for_the_owner
@@ -22,6 +23,7 @@ def console_app() -> FastAPI:
     office_telemetry.snapshots.clear()
     app = FastAPI()
     mount_console(app)
+    app.add_middleware(SecurityHeaders)  # как в `dashboard.app`
     return app
 
 
