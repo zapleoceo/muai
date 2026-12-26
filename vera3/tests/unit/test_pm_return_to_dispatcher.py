@@ -4,7 +4,7 @@ from datetime import timedelta
 import pytest
 from dashboard.console import office_pm
 from dashboard.console.inbox import delivery, jobs, pickup_backoff
-from office_pm_helpers import listening, pm_turn, subscription
+from office_pm_helpers import listening, pm_turn, quota, subscription
 from sqlalchemy import select
 from test_inbox_dispatch import add
 from test_inbox_routing import here
@@ -25,6 +25,7 @@ pytestmark = pytest.mark.asyncio
 async def _issued(sqlite_db, monkeypatch):
     subscription(monkeypatch, registered=False)
     await add(sqlite_db, _grant(1, "dot"), _profile("Acer_Panel", SONNET), here("Acer_Panel"))
+    await add(sqlite_db, quota("Acer_Panel"))
     key = await office_pm.enqueue(task_id="late-pm", title="Пульт", goal="Добавить поле",
                                   project="Vera", trusted=True)
     await pm_turn()
@@ -89,7 +90,7 @@ async def test_pm_timeout_returns_once_and_next_candidate_gets_new_request(sqlit
             assert ticket.body["due"] == jobs.stamp(deadline + timedelta(seconds=dt + 15))
         events = await db.scalars(select(Event).where(Event.task_id == key, Event.kind == "metadata_updated"))
         assert sum((e.data or {}).get("delivery") == "waiting_model" for e in events) == 1
-        db.add_all([_profile("Acer_Vera", SONNET), here("Acer_Vera")])
+        db.add_all([_profile("Acer_Vera", SONNET), here("Acer_Vera"), quota("Acer_Vera")])
         await db.flush()
         await delivery._advance(db, ticket, task, deadline + timedelta(seconds=30))
         assert task.responsible == ticket.body["target"] == pm.body["responsible"] == "Acer_Vera"
@@ -150,7 +151,7 @@ async def test_pm_explicit_assignment_remains_in_place(sqlite_db, monkeypatch):
         pm = await db.get(Item, (office_pm.KIND, key))
         await record_event(db, room="main", task_id=key, kind="metadata_updated", agent="owner", source_kind="human",
                            data={"before": {"responsible": "Other"}, "after": {"responsible": "Acer_Panel"}})
-        db.add_all([_profile("Acer_Vera", SONNET), here("Acer_Vera")])
+        db.add_all([_profile("Acer_Vera", SONNET), here("Acer_Vera"), quota("Acer_Vera")])
         await _read(db, deadline - timedelta(seconds=30))
         await delivery._advance(db, ticket, task, deadline)
         assert task.responsible == ticket.body["target"] == pm.body["responsible"] == "Acer_Panel"

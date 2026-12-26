@@ -6,7 +6,7 @@ import pytest
 from dashboard.console import office_pm
 from dashboard.console.inbox import delivery, jobs
 from dashboard.console.studio_team import state as st
-from office_pm_helpers import listening, pm_turn, subscription
+from office_pm_helpers import listening, pm_turn, quota, subscription
 from sqlalchemy import select
 from test_device_delivery import _setup
 from test_inbox_delivery_recovery import task
@@ -140,7 +140,8 @@ async def _own(sqlite_db, computer="Acer"):
     """The project's own session. Its passport names the computer."""
     joined = await _join(sqlite_db, "dot", "Acer_Vera")
     await add(sqlite_db, Reg(executor_id=joined["instance_id"], principal="dot", epoch=joined["epoch"],
-                             runtime="Room MCP", machine="", hardware={"name": computer} if computer else None))
+                             runtime="Room MCP", machine="", hardware={"name": computer} if computer else None,
+                             limits=[{"percent_used": 40}]))  # a PM card needs a reported quota
     return joined
 
 
@@ -317,6 +318,7 @@ async def _publish(sqlite_db, **text):
 @pytest.mark.asyncio
 async def test_brief_of_the_model_does_not_choose_the_device(sqlite_db):
     fresh = await _join(sqlite_db, "claude", "Fresh")
+    await add(sqlite_db, quota(fresh["instance_id"], "claude", epoch=fresh["epoch"]))
     await _publish(sqlite_db, brief="Проверить звук на Acer")
     assert (await _claim(fresh, "studio-1"))["lease_holder"] == "claude"
 

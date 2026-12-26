@@ -5,7 +5,7 @@ import pytest
 from dashboard.console import office_pm
 from dashboard.console.inbox import delivery, jobs, pool_limits, selection
 from dashboard.console.studio_team import state as st
-from office_pm_helpers import listening
+from office_pm_helpers import listening, quota
 from sqlalchemy import select
 from test_inbox_delivery_recovery import task
 from test_inbox_dispatch import add
@@ -131,6 +131,7 @@ async def test_late_grant_keeps_the_offer(sqlite_db, name):
 
 async def test_published_pm_card_records_the_pool_and_survives_a_late_grant(sqlite_db):
     joined = await _join(sqlite_db, "claude", "Fresh")
+    await add(sqlite_db, quota(joined["instance_id"], "claude", epoch=joined["epoch"]))
     row = {"id": "studio-1", "project": "Vera", "title": "Поле", "goal": "Поле", "event_id": None, "priority": 2,
            "trusted": False, "state": "queued", "attempts": 0, "sources": ["studio-1"],
            "brief": "Внутренняя оценка", "models": ["sonnet"], "qa_required": False}
