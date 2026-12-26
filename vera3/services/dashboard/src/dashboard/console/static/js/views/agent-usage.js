@@ -1,5 +1,6 @@
 /** Только агрегаты. Выбор срезов и показателей не вызывает новых запросов. */
 import { api, box, button, h, number, tool } from "../kit.js";
+import { staleText } from "../stale.js";
 import { agentName } from "../ui.js";
 import { atLeast } from "./accounting-parts.js";
 
@@ -214,7 +215,7 @@ export function agentUsage(root) {
       updated=Date.now();
       status.textContent="По местному времени · обновлено "+new Date(data.as_of).toLocaleString("ru");
     } catch (e) {
-      if (current===version) status.textContent="Не удалось обновить данные. Повторите запрос.";
+      if (current===version) status.textContent=(updated ? staleText(updated)+" " : "")+"Не удалось обновить данные. Повторите запрос.";
     } finally { if(current===version) pending=false; }
   }
   void load();

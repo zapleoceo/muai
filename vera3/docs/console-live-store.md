@@ -32,7 +32,9 @@ store.define(key, {
 });
 
 const off = store.subscribe(key, (state, diff) => { ... });
-// state = {items: Map<key,item>, order: key[], meta, cursor, ready, error}
+// state = {items: Map<key,item>, order: key[], meta, cursor, ready, error, lost, at}
+// error — последнее чтение не удалось (и полное, и дельта), данные прежние; at — когда они прочитаны, мс
+// lost — сорвалось чтение целиком; после сбоя одних изменений Офис на Главной показывает прочитанную доску дальше
 // diff  = {added: Set, changed: Set, removed: Set, full: boolean}
 store.get(key); store.params(key);
 await store.current(key);           // состояние после идущей загрузки — для чтения вне подписки

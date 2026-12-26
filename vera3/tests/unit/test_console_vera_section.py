@@ -120,6 +120,12 @@ async def test_no_secrets_in_hub_admin_list_and_token_is_shown_once(hub_key, sql
         assert SECRET in stored.url and stored.secret_enc
         rotated = await owner.post(f"{PREFIX}/hub/agent/rotate", json={"id": agent["id"]})
         assert rotated.json()["token"] != token and rotated.headers["cache-control"] == "no-store"
+        keyed = {"id": agent["id"], "request_id": "a" * 32}
+        first, again = [await owner.post(f"{PREFIX}/hub/agent/rotate", json=keyed) for _ in range(2)]
+        other = await owner.post(f"{PREFIX}/hub/agent/rotate", json={**keyed, "request_id": "b" * 32})
+        assert first.json()["token"] == again.json()["token"] != other.json()["token"]
+        from vera_shared.hub import access_log
+        assert sum(row.tool == "token" for row in await access_log.recent(20)) == 3  # повтор не записан
 
 
 async def test_new_key_always_wins_and_only_forget_erases_it(hub_key, sqlite_db):

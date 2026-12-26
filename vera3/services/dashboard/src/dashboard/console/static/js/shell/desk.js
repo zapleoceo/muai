@@ -6,6 +6,7 @@ import { box, button, empty, errorPanel, h, hide, icon, span, tool } from "../ki
 import { APPS, MOVED, appOf, menuSections, parentOf, reloadPage, sectionOf } from "../apps.js";
 import { patchChildren } from "../patch.js";
 import { preserve } from "../preserve.js";
+import { showStale } from "../stale.js";
 
 const COMPACT_NAV = 740;
 const primaryTab = { sources: "Состояние", connectors: "Подключения", settings: "Режимы",
@@ -381,9 +382,11 @@ export function desktop({ render, mount, onChange, layout }) {
         w.rendered.replaceChildren(node);
         w.body.scrollTop = quiet ? scroll : 0;
       }
-      w.updated = Date.now();
+      w.updated = w.readAt = Date.now();
     } catch (err) {
-      if (version === w.version && !background) w.rendered.replaceChildren(err.stale ? reloadPage() : errorPanel(err, () => state.reload()));
+      if (version !== w.version) return;
+      if (background) showStale(current, w.readAt, () => state.reload());
+      else w.rendered.replaceChildren(err.code ? reloadPage(err) : errorPanel(err, () => state.reload()));
     } finally {
       clearTimeout(timer);
     }
