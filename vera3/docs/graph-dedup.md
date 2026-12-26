@@ -20,7 +20,35 @@ talking via DM + 2 groups + 1 channel = 4 entities.
 |---|---|
 | `dedup_detect.py` | `normalize_name`, `find_duplicates_by_name`, чистая группировка `group_alias_collisions` |
 | `dedup_read.py` | read-модели ревью: `get_entity_dossiers` / `get_entity_dossier`, `get_entity_context`. Поле `recent_30d_messages` — `vera_shared.links.activity.authored_messages_count` за `RECENT_WINDOW` (30 дней): счёт по индексу связей (роль автора) условием `build_where`, то есть ровно то, что вернул бы `recent_events(author_ids=…, kind="message")`. Скрытые события, связи вне области (`scope_ok=false`), письма и звонки не считаются. До 13.12.2026 счёт шёл по сырому `metadata.sender_id` и из-за префикса `user:` в алиасе был 0 у всех |
-| `dedup_store.py` | SQL чтения: `load_entity_names`, `load_entity_handles`, `load_dossier_entities`, `load_sender_samples`, `load_sender_chats`, `load_sender_projects`, `load_review_context` |
+| `dedup_store.py` | SQL чтения: `load_entity_names`, `load_handle_candidates` (сущности Telegram из групп с общим @username), `load_dossier_entities`, `load_sender_samples`, `load_sender_chats`, `load_sender_projects`, `load_review_context` |
+| `collision_groups.py` | общая часть поиска по email (`collisions.find_email_collisions`) и по @username (`find_alias_collisions`): `sql_normalized`, `colliding_ids`, `chunked`, `collect_groups` |
+
+### Поиск по email и @username без чтения всего графа (с 2026-12-26)
+
+До 26.12.2026 каждое открытие «Вера» → «Дубли» читало в память всех людей, все алиасы, связи и
+членства, а для @username — все сущности Telegram с атрибутами. Теперь поиск идёт в два шага:
+
+1. База группирует ключи обычными `GROUP BY` и `HAVING count(*) >= min_group` (`colliding_ids`) и
+   отдаёт только номера сущностей из групп. Ключ email — первый по id алиас gmail, а если его нет или
+   он пуст — `attributes.email`; ключ ника — `attributes.username` у сущностей с алиасом Telegram.
+   Нормализация в SQL (`sql_normalized`): `lower(trim(...))`, перед этим табуляция, переводы строк и
+   неразрывный пробел заменяются пробелом.
+2. Люди, алиасы, вес (связи и членства) читаются только для этих номеров, частями по `CHUNK` (500)
+   номеров на запрос. Python считает точный ключ (`normalize_email`, `strip().lower()`) и группирует
+   заново (`collect_groups`).
+
+Группы, порядок групп (по размеру, при равенстве — по наименьшему id), кандидаты и вес прежние: это
+проверяет `tests/unit/test_collision_parity.py`, где прежняя реализация сравнивается с новой. Одно
+уточнение: прежний запрос шёл без `ORDER BY`, и на Postgres порядок равных групп зависел от порядка
+строк в таблице. Теперь он всегда по id.
+
+Известное ограничение грубого ключа: `lower()` в SQLite и в Postgres с локалью `C` меняет регистр
+только латиницы, поэтому адреса, отличающиеся лишь регистром нелатинских букв, могут не попасть в одну
+группу. Прежний поиск их объединял. Другие редкие пробелы Unicode по краям адреса тоже не снимаются.
+
+Индекса для шага 1 нет: база всё ещё просматривает всех людей и алиасы gmail, но в память сервиса
+уходят только группы. Если просмотр станет медленным, нужен индекс по выражению (миграция), отдельной
+карточкой.
 
 ### Detection — `vera_shared.graph.dedup.find_duplicates_by_name`
 Groups entity rows by case-folded, diacritics-stripped, ё→е/й→и normalized
