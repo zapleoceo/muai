@@ -221,7 +221,7 @@ def test_watch_is_dropped_even_if_closing_the_session_fails(tmp_path, monkeypatc
     def boom(*_a, **_k):
         raise RuntimeError("judge упал")
 
-    monkeypatch.setattr("vera_listener.app.judge", boom)
+    monkeypatch.setattr("vera_listener.recognition.judge", boom)
     closed = SimpleNamespace(session=SimpleNamespace(app="zoom.exe"))
     with pytest.raises(RuntimeError):
         listener._run_job(("close", path, closed, {}, None, [], 0.0, None))
