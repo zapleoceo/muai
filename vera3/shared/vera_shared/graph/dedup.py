@@ -20,11 +20,7 @@ Layout: `dedup_detect` (кандидаты), `dedup_read` (досье и кон�
 from __future__ import annotations
 
 from vera_shared.db.engine import get_session
-from vera_shared.graph.dedup_detect import (
-    find_duplicates_by_name,
-    group_alias_collisions,
-    normalize_name,
-)
+from vera_shared.graph.dedup_detect import group_alias_collisions, normalize_name
 from vera_shared.graph.dedup_read import (
     _msg_snippet,
     get_entity_context,
@@ -38,7 +34,6 @@ __all__ = [
     "_msg_snippet",
     "find_alias_collisions",
     "group_alias_collisions",
-    "find_duplicates_by_name",
     "get_entity_context",
     "get_entity_dossier",
     "get_entity_dossiers",
