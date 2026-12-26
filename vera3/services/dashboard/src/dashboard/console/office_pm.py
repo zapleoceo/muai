@@ -317,8 +317,9 @@ async def issue(db, live: dict, *, unprepared: bool = False) -> None:
     if previous is not None:
         task = previous
         task.auto_pickup, task.responsible, task.next_action = True, target, step
-        if task.waiting_reason == MISSING_ESTIMATE and task.waiting_until is None and not task.waiting_decision_owner:
+        if task.waiting_reason == MISSING_ESTIMATE and not task.waiting_decision_owner:
             task.waiting_reason = None
+            task.waiting_until = None
         task.updated_at = utc_naive_now()
     else:
         _, created = await open_in_session(db, room=room, task_id=key, agent="office_dashboard",

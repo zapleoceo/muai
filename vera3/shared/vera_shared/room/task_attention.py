@@ -90,7 +90,8 @@ def _head_changed(qa: LastEvent, snapshot: Snapshot | None) -> bool:
 
 
 def _board_stage(row: RoomTaskRow, att: Attention, now: datetime, marks: dict[str, LastEvent],
-                 batch: Stage | None, snapshot: Snapshot | None, awaits_release: bool) -> BoardStage:
+                 batch: Stage | None, snapshot: Snapshot | None, *,
+                 awaits_release: bool, estimate_pending: bool) -> BoardStage:
     """Одна стадия для доски и списка агентов поверх исходного состояния карточки."""
     if att.state in (DONE, CANCELLED):
         return "done"
@@ -98,7 +99,8 @@ def _board_stage(row: RoomTaskRow, att: Attention, now: datetime, marks: dict[st
         return "paused"
     if att.question_blocked or att.dependency_blocked:
         return "stuck"
-    if att.state == NEEDS_OWNER or att.question_with or row.waiting_decision_owner == "owner":
+    owner_wait = row.waiting_decision_owner == "owner" and row.waiting_until is not None and bool(row.waiting_reason)
+    if att.state == NEEDS_OWNER or owner_wait:
         return "me"
     qa = marks.get(_LATEST_QA)
     if qa and qa[1] in _READY_TO_RELEASE:
@@ -110,6 +112,9 @@ def _board_stage(row: RoomTaskRow, att: Attention, now: datetime, marks: dict[st
         return "release" if facts.get("ci") == "success" and facts.get("review") == "pass" else "check"
     if att.state == RECOVERY_HOLD:
         return "stuck"
+    if (estimate_pending and row.status == "open" and not row.lease_holder
+            and not row.waiting_decision_owner and row.waiting_reason == MISSING_ESTIMATE):
+        return "new"
     if row.waiting_decision_owner or att.state == WAITING or row.waiting_until and row.waiting_until > now:
         return "waiting"
     if batch and batch.name in NOT_STARTED and att.state in (IN_PROGRESS, STALE_PROGRESS) and not row.waiting_until:
@@ -131,8 +136,8 @@ def _board_action(row: RoomTaskRow, att: Attention, stage: BoardStage, now: date
         owner = "owner" if att.owner_paused else held
         return {"role": "Пауза", "actor": owner, "availability": "configured" if att.owner_paused
                 else "leased" if held else "unknown", "condition": "Подтвердить продолжение"}
-    if stage == "me":
-        actor = att.question_with or row.waiting_decision_owner or "owner"
+    if stage == "me" or (stage == "waiting" and att.question_with):
+        actor = "owner" if stage == "me" else att.question_with
         return {"role": "Ответ", "actor": redact_view(actor), "availability": "configured", "condition": "Дать ответ"}
     if stage == "new" and pending:
         return {"role": "Подготовка", "actor": pm_engine.PM, "availability": "configured", "condition": MISSING_ESTIMATE}
@@ -294,9 +299,10 @@ async def attention_map(s: AsyncSession, rows: list[RoomTaskRow],
         for key, row in cards.items():
             batch = stages.get(key)
             snapshot = snapshots.get(evidence[key]) if key in evidence else None
-            stage = _board_stage(row, found[key], now, last.get(key, {}), batch, snapshot, key in release)
             brief = pm.get(key, {})
             pending = brief.get("estimate_pending") is True
+            stage = _board_stage(row, found[key], now, last.get(key, {}), batch, snapshot,
+                                 awaits_release=key in release, estimate_pending=pending)
             action = _board_action(row, found[key], stage, now, last.get(key, {}).get(_LATEST_QA), snapshot, pending)
             found[key] = replace(found[key], board_stage=stage, batch_stage=batch,
                                  board_action=action,

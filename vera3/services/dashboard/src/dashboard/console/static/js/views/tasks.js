@@ -23,7 +23,7 @@ export function tasksView(root, ctx) {
   const completed = new Map();
   let archiveNext = null, archiveError = null, archiveTotal = null, archiveLoaded = false, archiveBusy = false;
   let archiveRequestedCount = null;
-  const hits = new Map();
+  let hits = new Map(), searchDepth = 0, refreshPending = false;
   let query = "", searchNext = null, searchError = null, searchTotal = 0, searchBusy = false;
   let timer = null, request = null, generation = 0, observedCursor = null;
   let mounted = false, destroyed = false, waiting = false;
@@ -46,7 +46,7 @@ export function tasksView(root, ctx) {
       groups = groupTasks(hits.values(), {archive: true});
       groups.done = [...hits.values()].filter(item => item.board_stage
         ? item.board_stage === "done" : ["done", "cancelled"].includes(item.state));
-      notice.textContent = searchError || (searchBusy && !hits.size ? "Ищем…" : searchTotal ? "Найдено: " + searchTotal : "Ничего не найдено");
+      notice.textContent = searchError?.message || (searchBusy && !hits.size ? "Ищем…" : searchTotal ? "Найдено: " + searchTotal : "Ничего не найдено");
       more.hidden = !searchNext && !searchError;
       more.disabled = searchBusy;
       more.textContent = searchError ? "Повторить" : "Показать ещё";
@@ -78,54 +78,72 @@ export function tasksView(root, ctx) {
     generation++;
   }
 
-  function scheduleSearch() {
-    cancelSearch();
+  function scheduleSearch(refresh = null) {
     searchBusy = true;
     const revision = generation;
-    timer = setTimeout(() => fetchSearch(revision), SEARCH_DELAY_MS);
+    timer = setTimeout(() => fetchSearch(revision, null, refresh), SEARCH_DELAY_MS);
+  }
+
+  function refreshSearch() {
+    if (!refreshPending || searchBusy || searchError) return;
+    refreshPending = false;
+    scheduleSearch({hits: new Map(), remaining: searchDepth});
   }
 
   function searchChanged() {
     const next = search.value.trim();
     if (next === query) return;
+    cancelSearch();
     query = next;
     hits.clear();
     searchNext = searchError = null;
-    searchTotal = 0;
-    searchBusy = false;
+    searchDepth = searchTotal = 0;
+    searchBusy = refreshPending = false;
     board.clearScopeRows();
     if (query) scheduleSearch();
-    else cancelSearch();
     draw(store.get("tasks"));
   }
 
-  async function fetchSearch(revision, before = null) {
+  async function fetchSearch(revision, before, refresh = null) {
     const controller = new AbortController();
     request = controller;
     searchBusy = true;
     searchError = null;
     draw(store.get("tasks"));
     try {
-      const data = await api.queueSearch(query, before, controller.signal);
-      if (revision !== generation || destroyed) return;
-      if (!Array.isArray(data?.items) || !Number.isFinite(data.total)) throw new Error("Неполный ответ поиска");
-      if (before === null) hits.clear();
-      for (const item of data.items) hits.set(taskKey(item), item);
-      searchNext = data.next ?? null;
-      searchTotal = data.total;
+      const target = refresh?.hits ?? hits;
+      for (;;) {
+        const data = await api.queueSearch(query, before, controller.signal);
+        if (revision !== generation || destroyed) return;
+        if (!Array.isArray(data?.items) || !Number.isFinite(data.total)) throw new Error("Неполный ответ поиска");
+        for (const item of data.items) target.set(taskKey(item), item);
+        const next = data.next ?? null;
+        if (refresh && --refresh.remaining > 0 && next) {
+          before = next;
+          continue;
+        }
+        hits = target;
+        if (!refresh) searchDepth++;
+        searchNext = next;
+        searchTotal = data.total;
+        break;
+      }
     } catch (error) {
-      if (revision === generation && !destroyed) searchError = error.message;
+      if (revision === generation && !destroyed) searchError = {message: error.message, before, refresh};
     } finally {
       if (revision === generation && !destroyed) {
         request = null;
         searchBusy = false;
+        refreshSearch();
         draw(store.get("tasks"));
       }
     }
   }
 
   function loadMore() {
-    if (!searchBusy && query) void fetchSearch(generation, searchError ? null : searchNext);
+    if (searchBusy || !query) return;
+    if (searchError) void fetchSearch(generation, searchError.before, searchError.refresh);
+    else if (searchNext) void fetchSearch(generation, searchNext);
   }
 
   async function loadCompleted() {
@@ -158,7 +176,10 @@ export function tasksView(root, ctx) {
       cleanup();
       return;
     }
-    if (query && observedCursor !== null && observedCursor !== state.cursor) scheduleSearch();
+    if (query && observedCursor !== null && observedCursor !== state.cursor) {
+      refreshPending = true;
+      refreshSearch();
+    }
     observedCursor = state.cursor ?? null;
     draw(state);
   });

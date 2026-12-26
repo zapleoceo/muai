@@ -23,7 +23,7 @@ Text = Annotated[str | None, Field(min_length=1, max_length=4000)]
 Hours = Annotated[float | None, Field(gt=0, le=10_000)]
 STEPS = {"run": "начало или конец работы (run)", "fields": "поля карточки", "progress": "ход работы и оценка",
          "estimate_only": "оценка остатка", "state": "состояние (state)", "wait": "ожидание"}
-NO_ESTIMATE = "Впиши, сколько часов твоей работы осталось: remaining_hours."
+NO_ESTIMATE = "Впиши первую оценку оставшихся часов в remaining_hours. При увеличении укажи estimate_reason."
 
 
 async def task_update(

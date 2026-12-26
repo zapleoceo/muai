@@ -310,6 +310,11 @@ async def test_board_delta_and_room_distinguish_wait_review_release_and_pause(sq
     reviewed = {"repo": "muai", "pr": 51, "sha": "a" * 40, "project": "muai"}
     await _seed(sqlite_db,
                 _card("event", now, waiting_until=now + timedelta(hours=2)), _event("event", "waiting", before),
+                _card("owner", now, waiting_decision_owner="owner", waiting_reason="Нужен выбор",
+                      waiting_until=now + timedelta(hours=2)), _event("owner", "waiting", before),
+                _card("helper", now), RoomTaskQuestionRow(room="main", task_id="helper", asked_by="claude",
+                                                          question="Какой домен?", asked_at=before),
+                _event("helper", "question", before),
                 _card("review", now), _event("review", "qa_fallback", before,
                                             data={"manual": True, "recipient": "reviewer"}),
                 _card("expired", now), _event("expired", "qa_fallback", now - timedelta(minutes=21),
@@ -324,11 +329,15 @@ async def test_board_delta_and_room_distinguish_wait_review_release_and_pause(sq
                 Snapshot(repo="muai", number=51, checked=now, attempted=now, facts={"sha": "b" * 40}),
                 _card("pause", now), _event("pause", "qa_passed", before))
     await pause_by_owner(room="main", task_id="pause", reason="подождать")
-    expected = {"event": "waiting", "review": "check", "expired": "check", "queued": "check", "engine": "check",
+    expected = {"event": "waiting", "owner": "me", "helper": "waiting",
+                "review": "check", "expired": "check", "queued": "check", "engine": "check",
                 "release": "release", "pack": "release", "moved": "check", "pause": "paused"}
     board = await _board(now)
     assert {key: item.board_stage for key, item in board.items()} == expected
     actions = {key: item.board_action.model_dump() for key, item in board.items()}
+    assert actions["owner"]["actor"] == "owner" and board["owner"].asks_owner
+    assert actions["helper"]["actor"] == board["helper"].question_with
+    assert actions["helper"]["role"] == "Ответ" and not board["helper"].asks_owner
     assert actions["review"]["actor"] == "reviewer" and actions["review"]["availability"] == "reserved"
     assert actions["expired"]["actor"] is None and actions["expired"]["availability"] == "unknown"
     assert actions["queued"]["actor"] is None and actions["queued"]["availability"] == "unknown"

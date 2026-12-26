@@ -87,7 +87,7 @@ async def test_claim_confirms_the_pm_estimate_or_records_why_it_changed(sqlite_d
     assert (await log())[-1]["data"]["estimate_reason"] == "Дополнительная проверка"
 
 
-async def test_progress_requires_a_reason_to_change_the_remaining_pm_estimate(sqlite_db):
+async def test_progress_requires_a_reason_only_to_increase_the_remaining_pm_estimate(sqlite_db):
     async with sqlite_db() as db:
         db.add(RoomTaskRow(**KEY, created_by="dot", status="open",
                            refs=[{"kind": "source", "ref": "office_pm:est"}]))
@@ -97,34 +97,42 @@ async def test_progress_requires_a_reason_to_change_the_remaining_pm_estimate(sq
     first = await report(remaining_hours=2)
     await task_wait.wait(**KEY, agent="dot", fencing_token=1, until_seconds=300, reason="Ждём CI")
     with pytest.raises(ValueError, match="estimate_reason"):
-        await report(remaining_hours=1.5)
+        await report(remaining_hours=2.5)
     assert (await log())[-1]["kind"] == "waiting"
     async with sqlite_db() as db:
         row = await db.get(RoomTaskRow, (KEY["room"], KEY["task_id"]))
         assert row.estimate_hours == 2 and row.waiting_reason == "Ждём CI"
         assert row.last_progress_at.isoformat() == first["last_progress_at"]
-    assert (await report(remaining_hours=1.5, estimate_reason="Проверена форма"))["estimate_hours"] == 1.5
-    assert (await log())[-1]["data"]["estimate_reason"] == "Проверена форма"
+    assert (await report(remaining_hours=1.5))["estimate_hours"] == 1.5
+    assert "estimate_reason" not in (await log())[-1]["data"]
+    assert (await report(remaining_hours=2.5, estimate_reason="Нужна проверка формы"))["estimate_hours"] == 2.5
+    assert (await log())[-1]["data"]["estimate_reason"] == "Нужна проверка формы"
 
 
 async def test_changing_only_the_estimate_preserves_the_wait_and_progress(sqlite_db, monkeypatch):
     monkeypatch.setattr(short_task_update, "client_of", lambda ctx: "dot")
     monkeypatch.setattr(short_task_update, "after_write", AsyncMock(return_value={}))
-    await tasks.claim(**KEY, agent="dot", lease_seconds=600, estimate_hours=2)
+    await tasks.claim(**KEY, agent="dot", lease_seconds=600)
     previous = await report()
     waiting = await task_wait.wait(**KEY, agent="dot", fencing_token=1, until_seconds=300, reason="Ждём выдачи")
     args = {"task_id": KEY["task_id"], "ctx": None, "fencing_token": 1}
 
+    for hours in (2, 1.5):
+        answer = await short_task_update.task_update(**args, remaining_hours=hours)
+        assert answer["waiting_until"] == waiting["waiting_until"]
+    before_growth = await log()
+    assert [event["data"]["previous_estimate_hours"] for event in before_growth[-2:]] == [None, 2]
+    assert [event["data"]["estimate_hours"] for event in before_growth[-2:]] == [2, 1.5]
     with pytest.raises(ToolError):
         await short_task_update.task_update(**args, remaining_hours=3)
-    assert (await log())[-1]["kind"] == "waiting"
+    assert await log() == before_growth
     answer = await short_task_update.task_update(**args, remaining_hours=3, estimate_reason="Уточнены проверки")
     assert answer["waiting_until"] == waiting["waiting_until"]
     assert (await short_task_update.task_update(**args, remaining_hours=3))["waiting_until"] == waiting["waiting_until"]
 
     events = await log()
-    assert [event["kind"] for event in events[-3:]] == ["waiting", "metadata_updated", "metadata_updated"]
-    assert events[-2]["data"]["previous_estimate_hours"] == 2
+    assert [event["kind"] for event in events[-2:]] == ["metadata_updated", "metadata_updated"]
+    assert events[-2]["data"]["previous_estimate_hours"] == 1.5
     assert events[-2]["data"]["estimate_hours"] == 3
     assert events[-2]["data"]["estimate_reason"] == "Уточнены проверки"
     async with sqlite_db() as db:
@@ -205,9 +213,10 @@ async def test_the_time_after_a_silent_lease_is_named_unknown(sqlite_db):
     assert (result.remaining_seconds, result.unmarked_seconds, result.ready_at) == (3000, 1200, None)
 
 
-async def test_a_fresh_estimate_is_the_whole_remainder(sqlite_db):
+@pytest.mark.parametrize("waiting_until", [None, ago(60)])
+async def test_a_fresh_estimate_is_the_whole_remainder(sqlite_db, waiting_until):
     result = await view(
-        sqlite_db, card(lease_until=NOW + timedelta(hours=1)),
+        sqlite_db, card(lease_until=NOW + timedelta(hours=1), waiting_until=waiting_until),
         event(30, "claimed", estimate_hours=1.0, previous_estimate_hours=None))
     assert result.remaining_seconds == 3600 and result.ready_at == NOW + timedelta(hours=1)
 

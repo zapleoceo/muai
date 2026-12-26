@@ -105,3 +105,64 @@ async def test_board_search_debounces_and_finds_archived_tasks(chromium, served,
     finally:
         release_stale.set()
         await context.close()
+
+
+async def test_board_search_preserves_loaded_pages_and_retries_the_failed_cursor(chromium, served):
+    context, page, problems = await new_page(chromium, served, 1280)
+    original, older = task(1), task(2)
+    newer, refreshed = task(3), task(2, title="Обновлена на второй странице")
+    calls = []
+
+    async def respond(route):
+        args = parse_qs(urlsplit(route.request.url).query)
+        before = args.get("before", [None])[0]
+        calls.append(before)
+        if len(calls) in (2, 5):
+            await route.fulfill(status=503, json={"detail": "Ошибка страницы поиска"})
+            return
+        items, after = {
+            1: ([original], "original-cursor"),
+            3: ([older], None),
+            4: ([newer], "updated-cursor"),
+            6: ([refreshed], None),
+        }[len(calls)]
+        await route.fulfill(json={"items": items, "next": after, "total": 2})
+
+    try:
+        await context.route("**/api/queue/board", lambda route: route.fulfill(json={
+            "items": [original], "cursor": 10, "completed_count": 0, "done_day": {"all": 0},
+        }))
+        await context.route("**/api/queue/changes?**", lambda route: route.fulfill(json={
+            "items": [newer], "removed": [], "cursor": 11, "completed_count": 0, "done_day": {"all": 0},
+        }))
+        await context.route("**/api/queue/search?**", respond)
+        await page.goto(f"{served}/console/#tasks")
+        view = browser.view(page, "tasks")
+        search = view.get_by_role("searchbox", name="Поиск задач")
+        rows = view.locator(".board [data-task]")
+        retry = view.get_by_role("button", name="Повторить", exact=True)
+        await expect(rows).to_have_count(1)
+        await search.fill("слово из ТЗ")
+        await view.get_by_role("button", name="Показать ещё", exact=True).click()
+        await expect(retry).to_be_visible()
+        await expect(rows).to_have_count(1)
+        await retry.click()
+        await expect(rows).to_have_count(2)
+        assert calls == [None, "original-cursor", "original-cursor"]
+
+        await page.evaluate("emit('hello', {cursor: 10, topics: {tasks: '10'}}, 10)")
+        await page.evaluate("emit('change', {topic: 'tasks', cursor: '11'}, 11)")
+        await expect(retry).to_be_visible()
+        await expect(view.locator("[data-task=T-1]")).to_be_visible()
+        await expect(view.locator("[data-task=T-2]")).to_be_visible()
+        await expect(view.locator("[data-task=T-3]")).to_have_count(0)
+        await retry.click()
+        await expect(view.get_by_text("Обновлена на второй странице", exact=True)).to_be_visible()
+        await expect(view.locator("[data-task=T-3]")).to_be_visible()
+        await expect(view.locator("[data-task=T-1]")).to_have_count(0)
+        await expect(rows).to_have_count(2)
+        await expect(search).to_have_value("слово из ТЗ")
+        assert calls == [None, "original-cursor", "original-cursor", None, "updated-cursor", "updated-cursor"]
+        assert not problems
+    finally:
+        await context.close()

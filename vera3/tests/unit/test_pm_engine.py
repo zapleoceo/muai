@@ -851,14 +851,22 @@ async def test_a_trusted_brief_without_estimate_cannot_be_taken(broker, project,
         assert await _next(who) is None
 
 
-async def test_pm_estimate_releases_the_same_preparation_card_without_a_second_open(broker):
+@pytest.mark.parametrize("preparation_timer", [False, True])
+async def test_pm_estimate_releases_the_same_preparation_card_without_a_second_open(broker, preparation_timer):
     await order()
     without = json.dumps({**json.loads(BRIEF), "work_estimate": None})
     async with st.atomic(), st._use() as db:
         live = await brief_doc()
         await office_pm.issue(db, {**live, **pm_brief.brief(live, without)})
+    if preparation_timer:
+        async with get_session() as db:
+            card = await db.get(RoomTaskRow, ("main", "c"))
+            card.waiting_until = bot.utc_naive_now() + pm_engine.WINDOW
     found = await read_card(room="main", task_id="c", events=5)
-    assert found["task"]["attention"]["estimate_pending"]
+    attention = found["task"]["attention"]
+    assert attention["estimate_pending"] and attention["board_stage"] == "new"
+    assert attention["board_action"]["role"] == "Подготовка"
+    assert attention["board_action"]["actor"] == pm_engine.PM
     who = await _worker("DOT")
     assert await _next(who) is None
     async with st.atomic(), st._use() as db:
@@ -868,6 +876,7 @@ async def test_pm_estimate_releases_the_same_preparation_card_without_a_second_o
     async with get_session() as db:
         card = await db.get(RoomTaskRow, ("main", "c"))
         assert card.estimate_hours is None  # оценка PM не является подтверждённым остатком исполнителя
+        assert card.waiting_until is None
         events = list(await db.scalars(select(RoomTaskEventRow).where(RoomTaskEventRow.task_id == "c")))
     assert sum(event.kind == "created" for event in events) == 1
     assert [event.data["pm_work_estimate"]["hours"] for event in events if (event.data or {}).get("pm_work_estimate")] == [2.5]

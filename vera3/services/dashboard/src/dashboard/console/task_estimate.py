@@ -39,7 +39,7 @@ def _ready_at(row: Any, segments: list, holds: list, left: timedelta,
               now: datetime) -> datetime | None:
     if row.status == "blocked" or any(a <= now <= b for a, b in holds):
         return None
-    if row.waiting_until or row.waiting_decision_owner:
+    if row.waiting_decision_owner or (row.waiting_until is not None and row.waiting_until > now):
         return None  # контроль внешнего условия не назначает время начала работы
     live = row.lease_until is not None and row.lease_until > now
     working = any(s.holding and s.end == now for s in segments)

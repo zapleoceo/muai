@@ -57,7 +57,7 @@ async def progress_held(s: AsyncSession, row: RoomTaskRow, *, result: str,
         pm = (await pm_rows(s, [row])).get((row.room, row.task_id), {})
         if initial := shown_estimate(pm):
             previous = estimated["previous_estimate_hours"]
-            if estimated["estimate_hours"] != (initial["hours"] if previous is None else previous):
+            if estimated["estimate_hours"] > (initial["hours"] if previous is None else previous):
                 raise ValueError("Укажите причину новой оценки в estimate_reason.")
     row.last_progress_at, row.last_progress_text, row.updated_at = now, result, now
     ended = ended_wait(clear_holder_wait(row), now)  # результат закрывает ожидание держателя, не владельца
@@ -85,7 +85,7 @@ async def estimate_held(s: AsyncSession, row: RoomTaskRow, *, remaining_hours: f
         pm = (await pm_rows(s, [row])).get((row.room, row.task_id), {})
         if initial := shown_estimate(pm):
             previous = initial["hours"]
-    if hours != previous and not reason:
+    if previous is not None and hours > previous and not reason:
         raise ValueError("Укажите причину новой оценки в estimate_reason.")
     data = estimate.record(row, hours, reason)
     if not data:
