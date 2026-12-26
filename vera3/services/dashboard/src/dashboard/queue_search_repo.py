@@ -5,8 +5,10 @@ from datetime import datetime
 
 from sqlalchemy import (
     ColumnElement,
+    String,
     and_,
     case,
+    cast,
     func,
     literal,
     or_,
@@ -50,22 +52,29 @@ async def search_page(s: AsyncSession, terms: tuple[str, ...], before: SearchKey
                       size: int) -> tuple[int, list[SearchKey]]:
     task, note = RoomTaskRow, RoomTaskEventRow
     at, room, task_id = task.updated_at, task.room, task.task_id
+    dialect = s.get_bind().dialect.name
+    order_at = at
+    if dialect == "sqlite":
+        # SQLite's CURRENT_TIMESTAMP omits the fraction used by SQLAlchemy datetime binds.
+        stamp_text = cast(at, String)
+        order_at = case((func.length(stamp_text) == 19, stamp_text + ".000000"), else_=stamp_text)
     owner_notes = (select(func.aggregate_strings(note.text, "\n")).where(
         note.room == room, note.task_id == task_id, note.kind == "metadata_updated",
         note.agent == "owner", note.data["owner_note_id"].as_string().is_not(None),
     ).correlate(task).scalar_subquery())
     fields = (task.title, func.coalesce(_full_brief(), task.next_action), task.note, owner_notes)
     candidates = ()
-    if s.get_bind().dialect.name == "postgresql":
+    if dialect == "postgresql":
         candidates = tuple(or_(*(_ascii_candidate(field, term) for field in fields))
                            for term in terms if term.isascii())
     after = true()
     if before is not None:
         stamp, prior_room, prior_id = before
-        after_tie = and_(at == stamp, tuple_(room, task_id) > (prior_room, prior_id))
-        after = or_(at < stamp, after_tie)
+        prior_stamp = stamp.isoformat(sep=" ", timespec="microseconds") if dialect == "sqlite" else stamp
+        after_tie = and_(order_at == prior_stamp, tuple_(room, task_id) > (prior_room, prior_id))
+        after = or_(order_at < prior_stamp, after_tie)
     query = (select(at, room, task_id, after, *fields).where(*candidates)
-             .order_by(at.desc(), room, task_id))
+             .order_by(order_at.desc(), room, task_id))
     total, page = 0, []
     folded = tuple(term.casefold() for term in terms)
     rows = await s.stream(query.execution_options(yield_per=100))
