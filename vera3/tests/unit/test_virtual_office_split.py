@@ -105,7 +105,7 @@ async def test_closed_office_stops_its_timer_and_keeps_its_face(served, chromium
             afterClose: String(await office.refresh())};
         }""", f"./static/{pages.STATIC_VERSION}/js/shell/virtual-office.js")
         assert found == {"exports": ["virtualOffice"], "returned": ["root", "refresh", "presenceChanged"], "ticks": 1,
-                         "stopped": True, "controls": ["Обновить", "Свернуть"],
+                         "stopped": True, "controls": ["Обновить", "Свернуть", "Закрыть"],
                          "kinds": ["SECTION", "AsyncFunction", "AsyncFunction"], "afterClose": "undefined"}
         assert not errors
     finally:
