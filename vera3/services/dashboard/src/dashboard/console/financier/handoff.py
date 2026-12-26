@@ -7,7 +7,6 @@ from typing import Any
 
 from dashboard.console.department import store
 from dashboard.console.financier import suggestions
-from dashboard.console.financier.deps import has_table
 from dashboard.console.studio_team import state as st
 
 ID = "finance"
@@ -47,8 +46,6 @@ def _over(row: dict[str, Any]) -> bool:
 
 async def unfinished(*, backlog: bool) -> list[int]:
     """Operations whose engine events are not finished. After a rollback the old pass picks them up from here."""
-    if not await has_table("department_runs"):
-        return []
     found = []
     for row in await store.rows(states=st.ACTIVE):
         if row["agent"] != ID or row["kind"] != TRANSACTION or row["data"]["payload"]["backlog"] != backlog:

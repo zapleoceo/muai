@@ -16,7 +16,6 @@ from vera_shared.finance.explain_rules import PRESETS, TO_SELF
 from vera_shared.timeutil import utc_naive_now
 
 from dashboard.console.financier import deps_ledger, pair_questions, suggestions
-from dashboard.console.financier.deps import Unavailable
 from dashboard.console.financier.deps_plan import as_tx
 from dashboard.console.studio_team import state as st
 
@@ -57,34 +56,27 @@ class Pair:
                 "seconds_apart": int(abs(self.into.at - self.out.at).total_seconds())}
 
 
-async def pairs_of(operations: list[Row], refs: set[str]) -> dict[int, Pair] | Unavailable:
+async def pairs_of(operations: list[Row], refs: set[str]) -> dict[int, Pair]:
     """Пары перечисленных операций, такие же, как при сверке всего журнала.
 
     Читаются не больше двух встречных операций на каждую и не больше двух на её единственную вторую половину.
     """
     asked = {tx["id"] for tx in operations if tx.get("currency")}
     near = await deps_ledger.opposite(refs, sorted(asked), explain_rules.OWN_TRANSFER_WINDOW)
-    if isinstance(near, Unavailable):
-        return near
     alike = Counter(tx["for_id"] for tx in near)
     halves = {tx["id"] for tx in near if alike[tx["for_id"]] == 1}
     back = await deps_ledger.opposite(refs, sorted(halves), explain_rules.OWN_TRANSFER_WINDOW)
-    if isinstance(back, Unavailable):
-        return back
-    found = {tx["id"]: as_tx(explain_rules, tx) for tx in (*operations, *near, *back)}
+    found = {tx["id"]: as_tx(tx) for tx in (*operations, *near, *back)}
     return {one: Pair(*sorted((found[one], found[other]), key=lambda tx: tx.amount))
             for one, other in explain_rules.own_transfer_pairs(found.values()).items() if one in asked}
 
 
-async def pair_of(tx: dict[str, Any], refs: set[str]) -> Pair | None | Unavailable:
+async def pair_of(tx: dict[str, Any], refs: set[str]) -> Pair | None:
     """Перевод, половиной которого может быть операция, если владелец эту пару не отклонил."""
     if not tx.get("currency"):
         return None
     current = await deps_ledger.transactions(refs, ids=[tx["id"]], limit=1)
-    pairs = current if isinstance(current, Unavailable) else await pairs_of(current, refs)
-    if isinstance(pairs, Unavailable):
-        return pairs
-    pair = pairs.get(tx["id"])
+    pair = (await pairs_of(current, refs)).get(tx["id"])
     return pair if pair and not await suggestions.rejections([pair.key]) else None
 
 
@@ -117,11 +109,9 @@ async def refused(pairs: dict[str, list[int]], refs: set[str]) -> set[str]:
     return found
 
 
-async def waiting(operations: list[Row], refs: set[str]) -> list[int] | Unavailable:
+async def waiting(operations: list[Row], refs: set[str]) -> list[int]:
     """Какие из операций пора разобрать снова: пара нашлась после разбора или владелец её отклонил."""
     pairs = await pairs_of(operations, refs)
-    if isinstance(pairs, Unavailable):
-        return pairs
     rejected = await suggestions.rejections([pair.key for pair in pairs.values()])
     seen = await suggestions.seen_at([name for one, pair in pairs.items() for name in (f"tx:{one}", pair.mark(one))])
 
@@ -133,18 +123,13 @@ async def waiting(operations: list[Row], refs: set[str]) -> list[int] | Unavaila
     return [one for one, pair in pairs.items() if waits(one, pair)]
 
 
-async def unreviewed(refs: set[str]) -> list[int] | Unavailable:
+async def unreviewed(refs: set[str]) -> list[int]:
     """То же по всему журналу. Только для отчёта `dry_run`: проход читает журнал частями (`transfer_scan`)."""
     found: list[int] = []
     after = 0
     while True:
         page = await deps_ledger.transactions(refs, after_id=after, limit=PAGE)
-        if isinstance(page, Unavailable):
-            return page
-        part = await waiting(page, refs)
-        if isinstance(part, Unavailable):
-            return part
-        found += part
+        found += await waiting(page, refs)
         if len(page) < PAGE:
             return found
         after = page[-1]["id"]

@@ -1,20 +1,22 @@
 """Открытые вопросы и предложения Финансиста вместе с операциями, о которых они. Только чтение."""
 from __future__ import annotations
 
+import logging
 from datetime import datetime
 from decimal import Decimal
 from typing import Any
 
+from sqlalchemy.exc import SQLAlchemyError
 from vera_shared.finance import feed
 
 from dashboard.console.finance import scope
 from dashboard.console.financier import suggestions
-from dashboard.console.financier.deps import Unavailable
 from dashboard.console.financier.journal import named_in
 from dashboard.console.financier.question_text import Operation, question
 from dashboard.console.financier.text_groups import PREFIX
 from dashboard.console.studio_team import state as st
 
+log = logging.getLogger(__name__)
 LIMIT = 200
 ANSWERED = ("question", "explanation")  # на них отвечают объяснением операции, на остальные только отказом
 PARTLY_HIDDEN = "Предложение касается и операций вне личных счетов, поэтому его текст здесь не показан."
@@ -53,14 +55,17 @@ def _settled(item: Row) -> bool:
             and not any(tx["open"] for tx in item["operations"]))
 
 
-async def open_questions() -> Row | Unavailable:
-    rows = await suggestions.open_list(LIMIT + 1)
-    if isinstance(rows, Unavailable):
-        return rows
+async def open_questions() -> Row:
+    """Журнал предложений не читается: `available=false`, остальной экран Финансов работает."""
+    try:
+        rows = await suggestions.open_list(LIMIT + 1)
+    except SQLAlchemyError:
+        log.exception("журнал предложений Финансиста не прочитан")
+        return {"items": [], "has_more": False, "available": False}
     shown = rows[:LIMIT]
     known = await feed.named(await scope.confirmed_refs(), {ident for row in shown for ident in named_in(row)})
     return {"items": [item for row in shown if not _settled(item := _view(row, known))],
-            "has_more": len(rows) > LIMIT}
+            "has_more": len(rows) > LIMIT, "available": True}
 
 
 async def _hidden(rows: list[Row]) -> dict[int, int]:
@@ -69,11 +74,9 @@ async def _hidden(rows: list[Row]) -> dict[int, int]:
     return {row["id"]: len(named_in(row) - known.keys()) for row in rows}
 
 
-async def scoped_suggestions() -> list[Row] | Unavailable:
+async def scoped_suggestions() -> list[Row]:
     """Сырые строки журнала. От строки, где названа операция вне личных счетов, остаются вид, время и их число."""
     rows = await suggestions.open_list()
-    if isinstance(rows, Unavailable):
-        return rows
     hidden = await _hidden(rows)
     return [{**{key: row[key] for key in ("id", "kind", "status", "created_at")},
              "payload": {"hidden": hidden[row["id"]], "text": PARTLY_HIDDEN}} if hidden[row["id"]]
@@ -89,6 +92,6 @@ async def _all_shown(row: Row) -> None:
         raise NamesHidden(row["id"])
 
 
-async def refuse(suggestion_id: int, seen: str) -> bool | Unavailable:
+async def refuse(suggestion_id: int, seen: str) -> bool:
     """Отказ владельца только от прочитанного: личные счета и содержание сверяются под блокировкой строки."""
     return await suggestions.reject(suggestion_id, seen=seen, check=_all_shown)

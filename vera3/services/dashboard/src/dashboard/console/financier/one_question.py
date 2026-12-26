@@ -14,7 +14,6 @@ from typing import Any
 from vera_shared.finance.recipient_name import identifies, numbered
 
 from dashboard.console.financier import backlog_queue, pair_questions, suggestions
-from dashboard.console.financier.deps import has_table
 from dashboard.console.financier.journal import columns, named_in, refused_in
 from dashboard.console.financier.matching import account_group
 from dashboard.console.financier.question_text import Operation, question
@@ -96,7 +95,7 @@ def _text(found: list[Row]) -> str:
 
 async def refresh(refs: set[str], version: str, now: datetime) -> None:
     """Повтор без перемен ничего не пишет."""
-    if not refs or not await has_table("financier_suggestions"):
+    if not refs:
         return
     async with st.atomic():  # два прохода не зададут один вопрос дважды
         opened = await _opened()

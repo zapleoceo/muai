@@ -2,6 +2,7 @@
 import pytest
 import test_console_browser as browser
 from dashboard.console.finance import scope
+from financier_support import create_tables
 from sqlalchemy import text
 from test_finance_auto_rules import DDL, M139
 from test_finance_feed import ROWS, seed
@@ -29,6 +30,7 @@ async def test_history_filters_search_and_two_tap_review(served, chromium, sqlit
     monkeypatch.setenv("FINANCE_FEED", "on")
     monkeypatch.setattr(scope, "confirmed_refs", refs)
     await seed(sqlite_db, ROWS)
+    await create_tables()
     page, errors = await browser.open_console(chromium, served, width, "#finance")
     try:
         view = browser.window(page, "finance").locator(".fin-page")
@@ -71,6 +73,7 @@ async def test_owner_undoes_and_narrows_what_his_rule_wrote(served, chromium, sq
     monkeypatch.setenv("FINANCE_EXPLAIN", "on")
     monkeypatch.setattr(scope, "confirmed_refs", refs)
     await seed(sqlite_db, ROWS)
+    await create_tables()
     async with sqlite_db() as s:
         for statement in (*DDL, *M139):
             if any(f" {name} " in statement for name in ("fin_explanations", "fin_explain_rules", "fin_auto_journal")):
@@ -128,6 +131,7 @@ async def test_owner_widens_and_revokes_the_rule(served, chromium, sqlite_db, mo
     monkeypatch.setenv("FINANCE_EXPLAIN", "on")
     monkeypatch.setattr(scope, "confirmed_refs", refs)
     await seed(sqlite_db, ROWS)
+    await create_tables()
     async with sqlite_db() as s:
         for statement in (*DDL, *M139):
             if any(f" {name} " in statement for name in ("fin_explanations", "fin_explain_rules", "fin_auto_journal")):

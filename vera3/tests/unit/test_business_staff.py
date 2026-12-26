@@ -12,7 +12,6 @@ from dashboard.console.financier import (
     media_wait,
     owner_evidence,
 )
-from dashboard.console.financier.deps import Unavailable
 from dashboard.console.inbox import dispatch, finance_reports, repo
 from dashboard.console.studio_team import state as st
 from financier_support import LEDGER_DDL, NOW, ddl, sql
@@ -335,7 +334,7 @@ async def test_without_a_ledger_nothing_is_closed_and_nobody_is_asked(sqlite_db,
         elif broken == "no_table":
             await sql(sqlite_db, "DROP TABLE fin_transactions")
         else:
-            patch.setattr(owner_evidence, "matched", AsyncMock(return_value=Unavailable("F1")))
+            patch.setattr(owner_evidence, "matched", AsyncMock(side_effect=OSError("database")))
         if old:
             await finance_reports.close_reports()
             assert await asked() == "open" and await saved() == before

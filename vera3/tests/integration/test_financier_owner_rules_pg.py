@@ -34,6 +34,11 @@ CREATE TABLE fin_accounts (id bigint PRIMARY KEY, provider_ref text);
 CREATE TABLE fin_transactions (id bigint PRIMARY KEY, account_id bigint, op_type varchar(32), at timestamptz, day date,
   amount numeric(38, 8), currency varchar(16), counterparty_raw text, description text, updated_at timestamp,
   status text, explained_by text, explanation text, explained_at timestamp);
+CREATE TABLE events (id bigint PRIMARY KEY, triage_status text, source text, account text, metadata jsonb);
+CREATE TABLE event_money (event_id bigint, amount numeric(20, 2), currency varchar(8), occurred_at timestamp, created_at timestamp);
+CREATE TABLE fin_tx_links (tx_id bigint, event_id bigint, kind text);
+CREATE TABLE fin_plan_items (id bigint PRIMARY KEY, tx_id bigint);
+CREATE TABLE fin_auto_journal (tx_id bigint, rule text, action text, at timestamp);
 INSERT INTO fin_accounts VALUES (1, 'mono:mine'), (2, 'mono:other');
 INSERT INTO fin_transactions (id, account_id, op_type, at, day, amount, currency, counterparty_raw, updated_at) VALUES
   (1, 1, 'statement', '2026-01-05 09:00+00', '2026-01-05', -7, 'UAH', 'Shop One', '2026-01-06'),
