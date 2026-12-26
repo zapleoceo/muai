@@ -28,8 +28,27 @@ async def test_broker_observability_views(served, chromium, sqlite_db, width):
         if path == "requests":
             result = {"items": [ROW], "next_page": None if query.get("page") else 1}
         elif path == "requests/job-4":
-            result = {"summary": ROW, "job": {"id": 4, "status": "done", "retry_count": 0},
-                      "attempts": [{"model": "confirmed-model", "status": "ok"}]}
+            result = {
+                "summary": {**ROW, "model_served": "served-model"},
+                "job": {"id": 4, "status": "done", "retry_count": 0, "route": {
+                    "queue": "agent.office.qa", "version": 3,
+                    "chosen": {"provider": "codex-sub", "model": "selected-model"},
+                    "steps": [
+                        {"provider": "openrouter", "model": "timed-out-model", "outcome": "timeout", "ms": 20},
+                        {"provider": "codex-sub", "model": "selected-model", "outcome": "ok", "ms": 8},
+                    ],
+                    "plan": {"deadline_ms": 90000, "steps": [
+                        {"provider": "openrouter", "model": "timed-out-model", "timeout_ms": 45000, "tier": "free"},
+                        {"provider": "codex-sub", "model": "pinned-model", "timeout_ms": 60000, "follow_latest": True},
+                    ]},
+                    "skipped_steps": [
+                        {"provider": "opencode-sub", "model": "go-model", "timeout_ms": 1800000,
+                         "reason": "dispatcher_quick"},
+                        {"provider": "codex-sub", "model": "text-only-model", "reason": "media_capability"},
+                    ],
+                }},
+                "attempts": [{"model": "confirmed-model", "status": "ok"}],
+            }
         else:
             result = {"by_status": {"pending": 2, "running": 1}}
         await route.fulfill(json=result)
@@ -57,6 +76,27 @@ async def test_broker_observability_views(served, chromium, sqlite_db, width):
     await table.get_by_role("button", name="job-4", exact=True).click()
     drawer = page.get_by_role("complementary", name="job-4")
     await drawer.get_by_text("confirmed-model").wait_for()
+    await drawer.get_by_text("Версия цепочки", exact=True).wait_for()
+    assert await drawer.get_by_text("Версия цепочки", exact=True).evaluate(
+        "element => element.nextElementSibling.textContent"
+    ) == "3"
+    for value in ("agent.office.qa", "test-model", "served-model", "selected-model"):
+        await drawer.locator(".breq-facts").get_by_text(value, exact=True).wait_for()
+    plan = drawer.get_by_role("region", name="Кандидаты маршрута")
+    assert await plan.locator(".breq-attempt strong").all_text_contents() == [
+        "timed-out-model", "Запасная модель pinned-model",
+    ]
+    assert "Бюджет на запуск шага 90 000 мс" in (await plan.inner_text()).replace("\xa0", " ")
+    planned_step = plan.locator(".breq-attempt").filter(has_text="timed-out-model")
+    assert "Тайм-аут 45 000 мс" in (await planned_step.inner_text()).replace("\xa0", " ")
+    await planned_step.get_by_text("Бесплатный уровень").wait_for()
+    await plan.get_by_text("Автообновление модели").wait_for()
+    skipped_go = drawer.locator(".breq-attempt").filter(has_text="go-model")
+    await skipped_go.get_by_text("Пропущен при быстрой проверке").wait_for()
+    assert "Тайм-аут по настройке 1 800 000 мс" in (await skipped_go.inner_text()).replace("\xa0", " ")
+    skipped_media = drawer.locator(".breq-attempt").filter(has_text="text-only-model")
+    await skipped_media.get_by_text("Модель не поддерживает тип вложения").wait_for()
+    await drawer.locator(".breq-attempt").filter(has_text="timed-out-model").get_by_text("Время 20 мс").wait_for()
     await drawer.get_by_text("Фоновое задание", exact=True).wait_for()
     await drawer.get_by_text("Векторизация", exact=True).wait_for()
     assert await table.is_visible()

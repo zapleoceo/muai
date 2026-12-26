@@ -45,6 +45,7 @@ export function stepModelSelect(capability, step, index, chosen) {
     saved.hidden = !fallback;
     saved.value = "__saved__";
     saved.textContent = step.model || [step.provider, "модель по умолчанию"].join(" · ");
+    if (loaded && fallback && step.model && !note) saved.textContent += " · сейчас недоступна";
     control.value = fallback ? saved.value : key;
     if (note) {
       const model = byKey.get(key);

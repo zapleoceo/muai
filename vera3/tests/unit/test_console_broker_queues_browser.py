@@ -84,6 +84,7 @@ async def test_queues_view_hides_revision_controls_and_locks_system_queue(served
 
     await view.get_by_role("button", name=re.compile("Быстрый чат")).click()
     await view.get_by_text("Системная цепочка").wait_for()
+    await view.get_by_text("Версия 0").wait_for()
     await view.get_by_text("Данные о расходе временно недоступны.").wait_for()
     assert await view.locator("form").count() == 0
     assert all(method == "GET" for method, _ in calls)
