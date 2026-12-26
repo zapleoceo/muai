@@ -44,7 +44,7 @@ from vera_shared.links import read as links_read
 from vera_shared.llm.broker_errors import _short
 from vera_shared.money.facts import EXCERPT_RADIUS, extract_facts
 from vera_shared.redact import redact_secrets
-from vera_shared.redact_cut import MaskedWindows, mask_then_cut
+from vera_shared.redact_cut import MaskedWindows, mask_then_cut, masked_line
 from vera_shared.redact_view import MASK, redact_view
 from vera_shared.search_client import SearchUnavailable, search_brain
 from vera_shared.timeutil import utc_naive_now
@@ -94,6 +94,17 @@ def test_cut_may_be_a_function_and_the_mask_may_be_the_room_one():
     assert mask_then_cut(text, lambda masked: masked[-20:]) == redact_view(text)[-20:]
     assert mask_then_cut(text, 50, mask=redact_secrets) == redact_secrets(text)[:50]
     assert mask_then_cut(None, 10) == ""
+
+
+def test_a_pem_header_does_not_open_the_rest_of_a_list():
+    listed = "пароли:\nZq1synthetic77\nZq2synthetic88\n-----BEGIN CERTIFICATE-----"
+    assert masked_line(listed) == redact_view(" ".join(listed.split()))
+    assert "synthetic" not in masked_line(listed)
+    assert "synthetic" not in MaskedWindows(listed).around(0, len(listed), 10)
+
+
+def test_a_multiline_pem_is_hidden_before_the_line_breaks_go():
+    assert "QQQQ" not in masked_line(f"вот ключ\n{PEM}\nконец")
 
 
 def test_window_edge_inside_a_key_hides_the_whole_key():

@@ -126,10 +126,15 @@ def _mask_value(m: re.Match[str]) -> str:
     return label + "".join(part if i % 2 else _REST.sub(MASK, part) for i, part in enumerate(parts))
 
 
+def hide_pem(text: str) -> str:
+    """Только ключи PEM: их узнают по переносам строк, поэтому закрывают до схлопывания."""
+    return _PEM.sub(MASK, text)
+
+
 def redact_view(text: str) -> str:
     if not text:
         return text
-    out = _PEM.sub(MASK, redact_passwords(text, MASK))
+    out = hide_pem(redact_passwords(text, MASK))
     out = _KEYS.sub(MASK, out)
     out = _TG.sub(MASK, out)
     for rx in (_AUTH, _BEARER, _ENV, _ENV_TOKEN, _LABEL):
