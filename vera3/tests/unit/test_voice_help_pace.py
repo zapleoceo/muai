@@ -7,7 +7,7 @@ from datetime import timedelta
 from unittest.mock import AsyncMock, patch
 
 import pytest
-from bot_telegram import help_worker, voice_worker
+from bot_telegram import help_worker, voice_step, voice_worker
 from bot_telegram.owner_notices import deliver_notices
 from gateway.voice_command import accept_voice_command
 from sqlalchemy import event, select, update
@@ -62,10 +62,10 @@ def queries():
 async def opened(*ids: str, **kw):
     for ident in ids:
         await accept_voice_command(help_cmd(ident, **kw), x_internal_secret=SECRET)
-    with patch.object(voice_worker, "ask_brain", AsyncMock(return_value=answer())), \
-            patch.object(voice_worker, "save_event", AsyncMock()):
+    with patch.object(voice_step, "ask_brain", AsyncMock(return_value=answer())), \
+            patch.object(voice_step, "save_event", AsyncMock()):
         for _ in ids:
-            await voice_worker.process_one(Recorder(), OWNER)
+            await voice_step.process_one(Recorder(), OWNER)
     return (await queue_row(ids[-1])).task_opened_at
 
 

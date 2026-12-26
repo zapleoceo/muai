@@ -21,7 +21,7 @@ from vera_shared.db import duet_pending as pending
 from vera_shared.db import duet_usage as usage
 from vera_shared.db.duet_grants import DuetGrant, family_may_send
 from vera_shared.db.engine import get_session
-from vera_shared.office import outbound
+from vera_shared.office import outbound, outbound_message
 from vera_shared.office.intake_common import office_room
 from vera_shared.telegram_text import MAX_UNITS, utf16_len
 
@@ -98,10 +98,10 @@ async def _journal(args: SendDirect, key: str, title: str, outcome: str,
         return
     try:
         await outbound.record_direct(
-            office_room(), args.task_id, outbound.Message(
+            office_room(), args.task_id, outbound_message.Message(
                 key, pending.payload_hash(args.chat_id, None, args.text), "telegram", title),
-            outbound.coordinator(duet.ACTOR), outcome,
-            outbound.telegram_link(args.chat_id, message_id))
+            outbound_message.coordinator(duet.ACTOR), outcome,
+            outbound_message.telegram_link(args.chat_id, message_id))
     except Exception:
         log.exception("telegram_duet direct send %s: card journal failed", message_id)
 
@@ -122,7 +122,7 @@ async def _to_owner(client: TelegramClient, token: str, grant: DuetGrant, claim:
     except Exception:
         log.exception("telegram_duet message to the owner was not queued")
         await usage.finish(audit_id, "failed")
-        await duet_own.journal(args.task_id, claim.id, args.chat_id, args.text, duet.ACTOR, outbound.FAILED)
+        await duet_own.journal(args.task_id, claim.id, args.chat_id, args.text, duet.ACTOR, outbound_message.FAILED)
         await notices.release(claim.id)
         raise usage.Denied(502, "telegram_unavailable") from None
     await usage.finish(audit_id, "done")
@@ -163,10 +163,10 @@ async def send_direct(client: TelegramClient, token: str, body: Any) -> dict[str
     except Exception:
         await usage.finish(audit_id, "unknown")
         await notices.mark_unknown(claim.id)
-        await _journal(args, claim.id, "", outbound.UNKNOWN)
+        await _journal(args, claim.id, "", outbound_message.UNKNOWN)
         raise usage.Denied(502, "telegram_unavailable_check_history") from None
     recorded = await _after_telegram(audit_id, claim.id, title, message_id)
-    await _journal(args, claim.id, title, outbound.SENT, message_id)
+    await _journal(args, claim.id, title, outbound_message.SENT, message_id)
     # Sent to the recipient is final here; the owner's notice is only queued until the bot
     # shows it, which telegram_send_status(send_id) reports as owner_notice=delivered.
     return {"status": "sent", "chat_id": args.chat_id, "message_id": message_id,

@@ -26,7 +26,7 @@ from vera_shared.office.dispatch.offers_repo import executor_gone
 from vera_shared.office.executors.broker_config import ACCESS_ROOM
 from vera_shared.office.executors.broker_marks import CHECKED, UNREAD_MAX_S, open_mark
 from vera_shared.office.executors.broker_port import BrokerRunRequest
-from vera_shared.office.executors.broker_returns import Rework
+from vera_shared.office.executors.broker_return_kinds import Rework
 from vera_shared.office.executors.broker_run_state import ActiveRun, LeaseHolder, ModelPick
 from vera_shared.office.registry.registry_repo import executor_for_update
 from vera_shared.office.routing import policy_repo

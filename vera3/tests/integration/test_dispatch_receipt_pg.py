@@ -54,7 +54,7 @@ async def _dispatch_ids() -> list[str]:
 
 
 async def _row(task_id: str) -> dict:
-    from vera_shared.room.task_queue import list_tasks
+    from vera_shared.room.queue_list import list_tasks
 
     return next(t for t in await list_tasks(room=ROOM, status=None, limit=500)
                 if t["task_id"] == task_id)

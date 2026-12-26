@@ -6,7 +6,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from dashboard.console.department import store
-from dashboard.console.financier import suggestions
+from dashboard.console.financier import review_memory
 from dashboard.console.studio_team import state as st
 
 ID = "finance"
@@ -51,8 +51,8 @@ async def unfinished(*, backlog: bool) -> list[int]:
         if row["agent"] != ID or row["kind"] != TRANSACTION or row["data"]["payload"]["backlog"] != backlog:
             continue
         tx_id = row["data"]["payload"]["tx_id"]
-        memory = await suggestions.seen(await suggestions.failure_subject(tx_id))
-        done = await suggestions.seen(f"tx:{tx_id}")
+        memory = await review_memory.seen(await review_memory.failure_subject(tx_id))
+        done = await review_memory.seen(f"tx:{tx_id}")
         created = datetime.fromisoformat(row["created"]).astimezone(UTC).replace(tzinfo=None)
         if all(m is None or m["updated_at"] < created for m in (memory, done)):
             found.append(tx_id)

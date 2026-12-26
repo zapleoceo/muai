@@ -12,7 +12,12 @@ from typing import Any
 from sqlalchemy import String, cast, select, update
 from vera_shared.finance.explain_rules import identifies
 
-from dashboard.console.financier import backlog_reads, deps_plan, suggestions
+from dashboard.console.financier import (
+    backlog_reads,
+    deps_plan,
+    review_memory,
+    suggestions,
+)
 from dashboard.console.financier.pair_questions import PAST
 from dashboard.console.financier.tables import REVISION, suggestions_table
 from dashboard.console.studio_team import state as st
@@ -55,7 +60,7 @@ async def narrow(refs: set[str], now: datetime) -> None:
         async with st.atomic(), st._use() as s:
             if await _narrow(s, row, now):
                 rest = set(row["payload"]["similar"]["tx_ids"]) - {row["tx_id"]}
-                await suggestions.forget([f"tx:{ident}" for ident in sorted(rest)])
+                await review_memory.forget([f"tx:{ident}" for ident in sorted(rest)])
 
 
 async def _by_rule() -> dict[int, set[int]]:
@@ -86,4 +91,4 @@ async def recheck_rules(refs: set[str]) -> None:
         # Незаконченный разбор сам остаётся в очереди, его счётчик сбоев не сбрасывается.
         if tx["outcome"] == "done" and any(deps_plan.by_rules(tx, [rule]) is None for rule in rules):
             stale.append(f"tx:{tx['id']}")
-    await suggestions.forget(stale)
+    await review_memory.forget(stale)

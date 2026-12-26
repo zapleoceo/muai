@@ -272,7 +272,7 @@ async def test_query_vector_cache_is_keyed_by_embedding_model(monkeypatch):
 
 
 async def test_embed_remembers_model_of_last_answer(monkeypatch):
-    from vera_shared.llm import broker_client as bc
+    from vera_shared.llm import broker_embed as emb
 
     async def fake_post(_c, _path, _params, _payload):
         return {"model": "voyage-3", "embeddings": [[0.1]]}
@@ -282,8 +282,8 @@ async def test_embed_remembers_model_of_last_answer(monkeypatch):
 
     async def no_log(*_a):
         return None
-    monkeypatch.setattr(bc, "_post", fake_post)
-    monkeypatch.setattr(bc, "_client", fake_client)
-    monkeypatch.setattr(bc, "_log_usage", no_log)
-    assert await bc.embed_via_broker("x") == [[0.1]]
-    assert bc.last_embed_model() == "voyage-3"
+    monkeypatch.setattr(emb, "_post", fake_post)
+    monkeypatch.setattr(emb, "_client", fake_client)
+    monkeypatch.setattr(emb, "_log_usage", no_log)
+    assert await emb.embed_via_broker("x") == [[0.1]]
+    assert emb.last_embed_model() == "voyage-3"

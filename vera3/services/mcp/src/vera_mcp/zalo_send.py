@@ -9,13 +9,13 @@ import os
 import re
 
 import httpx
-from vera_shared.office import outbound
-from vera_shared.office.outbound import SendRefused
+from vera_shared.office import outbound_message
+from vera_shared.office.outbound_message import SendRefused
 
 CHANNEL = "zalo"
 _RECIPIENT = re.compile(r"(user|group):(\d{1,30})")
 _READY_TIMEOUT, _SEND_TIMEOUT = 3, 60
-_OUTCOMES = {"sent": outbound.SENT, "rejected": outbound.FAILED, "offline": outbound.FAILED}
+_OUTCOMES = {"sent": outbound_message.SENT, "rejected": outbound_message.FAILED, "offline": outbound_message.FAILED}
 
 
 def recipient_of(value: str) -> tuple[str, str]:
@@ -52,7 +52,7 @@ async def send(recipient: str, text: str) -> str:
     try:
         answer = await _ask("send", {"kind": kind, "id": ident, "text": text}, _SEND_TIMEOUT)
     except httpx.ConnectError:
-        return outbound.FAILED
+        return outbound_message.FAILED
     except (httpx.HTTPError, OSError, ValueError):
-        return outbound.UNKNOWN
-    return _OUTCOMES.get(str(answer.get("result")), outbound.UNKNOWN)
+        return outbound_message.UNKNOWN
+    return _OUTCOMES.get(str(answer.get("result")), outbound_message.UNKNOWN)

@@ -33,7 +33,7 @@ from sqlalchemy import text
 from vera_shared.db.engine import allow_longer, get_session
 from vera_shared.db.models_office import RoomTaskOriginRow
 from vera_shared.office.dispatcher_names import SERVER_DISPATCHER
-from vera_shared.room import task_queue, tasks
+from vera_shared.room import queue_list, task_queue, tasks
 from vera_shared.room.source_kind import SERVICE, writing_as
 from vera_shared.timeutil import parse_iso_naive, utc_naive_now
 from vera_shared.voice_help.policy import AGENT, DEFAULT_PROJECT, help_room
@@ -107,7 +107,7 @@ async def _settle(task: dict[str, Any]) -> bool:
 
 
 async def _pending() -> list[dict[str, Any]]:
-    return [t for t in await task_queue.held_by(room=help_room(), agent=AGENT)
+    return [t for t in await queue_list.held_by(room=help_room(), agent=AGENT)
             if t["status"] == "in_progress" and _ref_value(t["refs"], NEXT_AT_PREFIX)]
 
 

@@ -15,6 +15,7 @@ from dashboard.console.financier import (
     backlog_reads,
     bank_rule,
     cancelled,
+    review_memory,
     suggestions,
 )
 from dashboard.console.financier.bank_texts import CANCELLED, recognise
@@ -144,5 +145,5 @@ async def refresh(refs: set[str]) -> int:
             narrowed.append({**row, "tx_id": tx_id, "payload": {**row["payload"], "similar": rest}})
     created = await _save({key: _payload(key, found, made, links.get(key, {})) for key, found in groups.items()},
                           stale, narrowed)
-    await suggestions.forget(sorted(asked))
+    await review_memory.forget(sorted(asked))
     return created

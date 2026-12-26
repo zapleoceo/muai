@@ -8,7 +8,7 @@ from datetime import timedelta
 from unittest.mock import AsyncMock, patch
 
 import pytest
-from bot_telegram import help_worker, voice_worker
+from bot_telegram import help_worker, voice_step
 from gateway.voice_command import accept_voice_command
 from vera_shared.room import tasks
 from vera_shared.room.tasks import TaskBusy
@@ -43,9 +43,9 @@ def _test_room(monkeypatch):
 async def _opened() -> tuple[Recorder, object]:
     await accept_voice_command(help_cmd(), x_internal_secret=SECRET)
     rec = Recorder()
-    with patch.object(voice_worker, "ask_brain", AsyncMock(return_value=answer())), \
-         patch.object(voice_worker, "save_event", AsyncMock()):
-        await voice_worker.process_one(rec, OWNER)
+    with patch.object(voice_step, "ask_brain", AsyncMock(return_value=answer())), \
+         patch.object(voice_step, "save_event", AsyncMock()):
+        await voice_step.process_one(rec, OWNER)
     rec.sent.clear()
     return rec, (await queue_row("vc-help1")).task_opened_at
 
@@ -339,8 +339,8 @@ def test_open_work_window_is_a_place_not_a_topic(text, work):
 async def test_one_failing_row_does_not_stop_the_pass():
     rec, opened = await _opened()
     await accept_voice_command(help_cmd("vc-help2"), x_internal_secret=SECRET)
-    with patch.object(voice_worker, "ask_brain", AsyncMock(return_value=answer())),          patch.object(voice_worker, "save_event", AsyncMock()):
-        await voice_worker.process_one(rec, OWNER)
+    with patch.object(voice_step, "ask_brain", AsyncMock(return_value=answer())),          patch.object(voice_step, "save_event", AsyncMock()):
+        await voice_step.process_one(rec, OWNER)
     real = help_worker.escalate
     calls = []
 

@@ -8,7 +8,7 @@ from dashboard.console.financier import (
     deps_io,
     deps_ledger,
     deps_plan,
-    suggestions,
+    review_memory,
 )
 from financier_support import (
     F5_DDL,
@@ -81,7 +81,7 @@ async def test_inbox_reads_by_cursor(sqlite_db):
                          " (3, 'transaction', 'tx:2', 'decided', 'to_finance', 2, '[]')")
     assert [i["id"] for i in await deps_io.finance_inbox()] == [1, 3]
     assert await deps_io.inbox_count() == 2
-    await suggestions.remember("inbox:1", "x", "done")
+    await review_memory.remember("inbox:1", "x", "done")
     assert [i["id"] for i in await deps_io.finance_inbox(after_id=1)] == [3]
     assert await deps_io.inbox_count() == 1
 

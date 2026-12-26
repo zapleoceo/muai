@@ -11,7 +11,8 @@
 /* Вопросы владельцу — первый блок стола. Пока их нет, места он не занимает. */
 .desktop .desk-asks { width:min(1170px,100%); margin:0 auto; padding:0; background:none; }
 .desktop .desk-asks .home { max-width:none; }
-.desktop .desk-asks>.muted { display:none; }
+/* Hide the empty/loading placeholder, not the stale notice with its retry button. */
+.desktop .desk-asks>.muted:not(.load-stale) { display:none; }
 .desktop .desk-metrics { grid-row:1; gap:0; padding:5px; }
 .desktop .desk-metric { position:relative; min-width:0; padding:9px clamp(8px,1vw,16px);
   background:transparent; border:0; border-radius:0; }

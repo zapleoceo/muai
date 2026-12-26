@@ -7,9 +7,17 @@ import pytest
 import test_console_browser as browser
 from dashboard.console.finance import fx_days, ledger, same_purchase
 from dashboard.console.studio_team import state as st
+from page_clock import on_day
 
-chromium, served = browser.chromium, browser.served
+real_chromium, served = browser.chromium, browser.served
 pytestmark = pytest.mark.asyncio
+TODAY = date(2026, 12, 18)
+
+
+@pytest.fixture
+def chromium(real_chromium):
+    """Страница живёт в том же дне, что и записи теста."""
+    return on_day(real_chromium, TODAY)
 
 
 async def record(key: str, title: str, amount: str, currency: str, day: int, proof: str = "") -> None:
@@ -20,7 +28,7 @@ async def record(key: str, title: str, amount: str, currency: str, day: int, pro
 @pytest.mark.parametrize(("width", "height"), [(375, 812), (1280, 900)])
 async def test_owner_answers_about_similar_rows(served, chromium, monkeypatch, width, height):
     monkeypatch.setitem(browser.WIDTHS, width, height)
-    monkeypatch.setattr(ledger, "today", lambda: date(2026, 12, 18))
+    monkeypatch.setattr(ledger, "today", lambda: TODAY)
     for day in ("2026-12-03", "2026-12-09"):
         await st.put(fx_days.STORE, day, {"usd": {"VND": "25000"}})
     await record("evt-1-0", "Письмо о подписке", "10", "USD", 3)
@@ -68,7 +76,7 @@ async def test_owner_answers_about_similar_rows(served, chromium, monkeypatch, w
 async def test_receipt_letter_and_charge_are_joined_one_by_one(served, chromium, monkeypatch, width, height):
     """Чек продавца, письмо и списание: после первой связи третья строка ещё предлагается, потом видны обе связи."""
     monkeypatch.setitem(browser.WIDTHS, width, height)
-    monkeypatch.setattr(ledger, "today", lambda: date(2026, 12, 18))
+    monkeypatch.setattr(ledger, "today", lambda: TODAY)
     await st.put(fx_days.STORE, "2026-12-03", {"usd": {"VND": "25000"}})
     await record("evt-1-0", "Письмо о подписке", "10", "USD", 3, proof="номер банка")
     await record("evt-2-0", "Чек за подписку", "10", "USD", 3)

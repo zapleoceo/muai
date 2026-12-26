@@ -42,6 +42,17 @@
 `broker_returned`). `pickup_returns` собирает `PickupReturns`: пауза того же исполнителя растёт от
 минуты до часа.
 
+Код возвратов лежит в `office/executors` по обязанностям:
+
+- `broker_return_kinds.py` — виды возврата и разбор записей: `Handed`, `Rework`, `REWORK_NOTE`,
+  `REWORK_LIMIT`; `other_agent` (чья запись может вернуть работу), `rework_remarks` (замечания возврата),
+  `checked_version`, `same_version` и `handed_of` (какая версия сдана);
+- `broker_returns.py` — чтение журнала для подбора: `pickup_returns` разбирает события по порядку, по
+  шагу на вид события;
+- `broker_return_state.py` — `PickupReturns` и строки отказа (`SUBMITTED`, `FAILED`, `OVER_LIMIT`);
+- `broker_return_record.py` — запись временного возврата (`record_return`);
+- `broker_return_hint.py` — подсказка `return_hint`; `broker_return_offers.py` — `without_brokers`.
+
 ### Сдача и доработка
 
 Работа сдана, когда серверный исполнитель отправил ветку или закончил прогон без правок, карточку сдали в

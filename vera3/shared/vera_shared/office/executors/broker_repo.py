@@ -19,7 +19,8 @@ from vera_shared.office.executors.broker_marks import (
     submitter_of,
 )
 from vera_shared.office.executors.broker_port import BrokerRunRequest
-from vera_shared.office.executors.broker_returns import Rework, pickup_returns
+from vera_shared.office.executors.broker_return_kinds import Rework
+from vera_shared.office.executors.broker_returns import pickup_returns
 from vera_shared.office.executors.broker_run_state import ModelPick
 from vera_shared.office.executors.broker_run_store import rework_of, stored_request
 from vera_shared.office.full_brief import whole_step
@@ -39,7 +40,7 @@ class OfferedTask:
     note: str | None
     next_action: str | None = None
     personal: bool | None = None
-    #: доработка после проверки: прошлая сдача (broker_returns.PickupReturns.rework_brief)
+    #: доработка после проверки: прошлая сдача (broker_return_state.PickupReturns.rework_brief)
     rework: Rework | None = None
 
 

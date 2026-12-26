@@ -1,7 +1,7 @@
 """F8: предложения владельцу — повтор и отказ не создают их снова; операция, платёж и чек заняты не дважды."""
 import pytest
 from dashboard.console import actions
-from dashboard.console.financier import api, suggestions
+from dashboard.console.financier import api, review_memory, suggestions
 from fastapi import FastAPI
 from financier_support import create_tables
 from httpx import ASGITransport, AsyncClient
@@ -47,14 +47,14 @@ async def test_guards_and_owner_rejection(sqlite_db):
 
 async def test_seen_memory_and_attempts(sqlite_db):
     await create_tables()
-    assert not suggestions.settled(None, "p")
-    await suggestions.remember("tx:1", "p", "error")
-    await suggestions.remember("tx:1", "p", "error")
-    assert (await suggestions.seen("tx:1"))["attempts"] == 2
-    assert not suggestions.settled(await suggestions.seen("tx:1"), "p")
-    await suggestions.remember("tx:1", "p", "error")
-    assert suggestions.settled(await suggestions.seen("tx:1"), "p")  # сдались после MAX_ATTEMPTS
-    await suggestions.remember("tx:1", "q", "done")
-    memory = await suggestions.seen("tx:1")
-    assert memory["attempts"] == 0 and suggestions.settled(memory, "q") and not suggestions.settled(memory, "new")
+    assert not review_memory.settled(None, "p")
+    await review_memory.remember("tx:1", "p", "error")
+    await review_memory.remember("tx:1", "p", "error")
+    assert (await review_memory.seen("tx:1"))["attempts"] == 2
+    assert not review_memory.settled(await review_memory.seen("tx:1"), "p")
+    await review_memory.remember("tx:1", "p", "error")
+    assert review_memory.settled(await review_memory.seen("tx:1"), "p")  # сдались после MAX_ATTEMPTS
+    await review_memory.remember("tx:1", "q", "done")
+    memory = await review_memory.seen("tx:1")
+    assert memory["attempts"] == 0 and review_memory.settled(memory, "q") and not review_memory.settled(memory, "new")
     assert suggestions.fingerprint(1, "a") == suggestions.fingerprint(1, "a") != suggestions.fingerprint(2, "a")

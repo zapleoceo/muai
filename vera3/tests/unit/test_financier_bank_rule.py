@@ -14,6 +14,7 @@ from dashboard.console.financier import (
     engine_role,
     gate,
     passes,
+    review_memory,
     suggestions,
 )
 from financier_support import NOW, sql
@@ -278,7 +279,7 @@ async def _before_an_outage(db):
     await backlog.backlog_pass(CTX)
     await _said(db, 2)
     await suggestions.ask_owner(2, {"question": "Что это?"})
-    await suggestions.remember("bank:2", f"{bank_rule.VERSION}:offer", "done")
+    await review_memory.remember("bank:2", f"{bank_rule.VERSION}:offer", "done")
     return await _stored(db)
 
 
@@ -334,8 +335,8 @@ async def test_the_engine_ends_the_review_without_the_model(queue):  # noqa: F81
     done = await engine_role._prepare_operation({"data": {"payload": {"tx_id": 1, "backlog": True}}}, CTX)
     assert isinstance(done, roles.Done)
     await done.effect()
-    assert (await suggestions.seen("tx:1"))["fingerprint"].startswith("d:")
-    assert (await suggestions.seen("bank:1"))["fingerprint"] == f"{bank_rule.VERSION}:offer"
+    assert (await review_memory.seen("tx:1"))["fingerprint"].startswith("d:")
+    assert (await review_memory.seen("bank:1"))["fingerprint"] == f"{bank_rule.VERSION}:offer"
 
 
 async def test_changed_phrases_return_recognised_operations_once(queue, monkeypatch):  # noqa: F811
@@ -408,7 +409,7 @@ async def test_an_offer_keeps_only_operations_still_waiting_for_review(queue, mo
     await backlog.backlog_pass(CTX)
     offer, = await _open()
     _forget_the_phrases(monkeypatch)
-    await suggestions.remember("bank:1", "v-next:other", "done")
+    await review_memory.remember("bank:1", "v-next:other", "done")
     assert await bank_offers.refresh(CTX.refs) == 0
     left, = await _open()
     assert left["id"] == offer["id"] and left["payload"]["explanation"] == offer["payload"]["explanation"]

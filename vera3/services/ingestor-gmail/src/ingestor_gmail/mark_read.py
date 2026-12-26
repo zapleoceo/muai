@@ -45,7 +45,8 @@ async def _permit(asked: MarkRead) -> None:
         answer = response.json() if response.status_code == 200 else None
     except (httpx.RequestError, ValueError):
         answer = None
-    if not isinstance(answer, dict) or "refused" not in answer:
+    if (not isinstance(answer, dict) or "refused" not in answer
+            or asked.exact and answer.get("scope") != "exact"):
         raise HTTPException(502, "permit_unavailable")
     if answer["refused"] is not None:
         raise HTTPException(409, str(answer["refused"]))
@@ -117,6 +118,8 @@ async def _modify(client: httpx.AsyncClient, headers: dict[str, str],
 async def _perform(body: MarkRead, mode: str, facts: dict[str, Any]) -> str:
     if mode == "off":
         raise HTTPException(409, "mark_read_off")
+    if not gmail_mark_read.scoped(body, gmail_mark_read.exact_scope()):
+        raise HTTPException(409, "outside_exact_scope")
     row = await hub_http._account(body.account)
     facts["account_id"] = row.id
     await _permit(body)
@@ -136,6 +139,8 @@ async def _perform(body: MarkRead, mode: str, facts: dict[str, Any]) -> str:
             raise HTTPException(409, reason)
         if mode == "dry_run":
             return "would_mark"
+        if not gmail_mark_read.scoped(body, gmail_mark_read.exact_scope()):
+            raise HTTPException(409, "outside_exact_scope")
         await _permit(body)  # the decision may have changed while Gmail was answering
         facts["after"] = None  # unknown if the write fails halfway
         facts["after"] = await _modify(client, headers, body.message_id)

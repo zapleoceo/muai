@@ -14,7 +14,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import pytest
-from bot_telegram import help_worker, voice_worker
+from bot_telegram import help_worker, voice_step, voice_texts
 from gateway.voice_command import VoiceCommand, accept_voice_command
 from pydantic import ValidationError
 from sqlalchemy import update
@@ -58,9 +58,9 @@ def _test_room(monkeypatch):
 
 async def _run(send, times: int = 1, brain: AsyncMock | None = None) -> list[bool]:
     brain = brain or AsyncMock(return_value=answer())
-    with patch.object(voice_worker, "ask_brain", brain), \
-         patch.object(voice_worker, "save_event", AsyncMock()):
-        return [await voice_worker.process_one(send, OWNER) for _ in range(times)]
+    with patch.object(voice_step, "ask_brain", brain), \
+         patch.object(voice_step, "save_event", AsyncMock()):
+        return [await voice_step.process_one(send, OWNER) for _ in range(times)]
 
 
 def _uncertain_refs(task) -> list[str]:
@@ -127,7 +127,7 @@ async def test_repeat_and_bot_restart_give_one_task_and_one_question():
     for _ in range(2):
         await accept_voice_command(help_cmd(doubts=["blind"]), x_internal_secret=SECRET)
     rec = Recorder()
-    with patch.object(voice_worker, "hold_command",
+    with patch.object(voice_step, "hold_command",
                       AsyncMock(side_effect=ConnectionRefusedError("бот упал до «Открыл»"))):
         assert await _run(rec) == [True]
     row = await queue_row("vc-help1")
@@ -171,7 +171,7 @@ async def test_reprompt_asks_again_without_task():
                                x_internal_secret=SECRET)
     rec = Recorder()
     await _run(rec)
-    assert rec.sent == [voice_worker.REPROMPT_TEXT]
+    assert rec.sent == [voice_texts.REPROMPT_TEXT]
     assert await tasks_in(ROOM) == []
     assert (await queue_row("vc-r")).status == "done"
 
@@ -191,7 +191,7 @@ async def test_legacy_listener_keeps_old_path():
     await accept_voice_command(help_cmd("vc-old", confidence=None), x_internal_secret=SECRET)
     rec = Recorder()
     await _run(rec)
-    assert rec.sent[0] == voice_worker.ack_text(INSTRUCTION)
+    assert rec.sent[0] == voice_texts.ack_text(INSTRUCTION)
     assert await tasks_in(ROOM) == []
 
 

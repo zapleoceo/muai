@@ -15,7 +15,16 @@ from vera_shared.ingest.gmail_ids import event_key, message_id
 os.environ.setdefault("GMAIL_CLIENT_ID", "test")
 os.environ.setdefault("GMAIL_CLIENT_SECRET", "test")
 
-from ingestor_gmail import gmail_api, poller
+from ingestor_gmail import (
+    gmail_api,
+    gmail_cursor,
+    gmail_store,
+    mailbox,
+    mailbox_poll,
+    mailbox_sync,
+    message_parse,
+    poller,
+)
 
 pytestmark = pytest.mark.asyncio
 START = datetime(2026, 5, 1)
@@ -56,7 +65,7 @@ def api(monkeypatch):
     stub = Transport()
     cls = httpx.AsyncClient
     monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: cls(transport=httpx.MockTransport(stub), **kw))
-    monkeypatch.setattr(poller, "decrypt", lambda _: "fake")
+    monkeypatch.setattr(mailbox, "decrypt", lambda _: "fake")
     monkeypatch.setattr(gmail_api, "FULL_INTERVAL", 0)
     return stub
 
@@ -75,15 +84,15 @@ async def reload(db, row):
 
 
 def ready():
-    return poller.Mailbox(credential="a", reconcile_at=float("inf"))
+    return mailbox.Mailbox(credential="a", reconcile_at=float("inf"))
 
 
 async def test_snapshot_precedes_listing_then_replays_inflight_delivery(api, sqlite_db):
     a = await account(sqlite_db, cursor=None)
-    box = poller.Mailbox()
+    box = mailbox.Mailbox()
     api.queue = [{"historyId": "105"}, {"messages": [{"id": "a1"}], "nextPageToken": "b"},
                  msg("a1"), {"messages": [{"id": "a1"}]}]
-    assert await poller.poll_account(a, box) == 1
+    assert await mailbox_poll.poll_account(a, box) == 1
     a = await reload(sqlite_db, a)
     assert a.history_id == "105"
     assert [p for p, _ in api.calls] == ["profile", "messages", "messages/a1", "messages"]
@@ -91,7 +100,7 @@ async def test_snapshot_precedes_listing_then_replays_inflight_delivery(api, sql
     assert api.calls[3][1]["pageToken"] == "b"
     api.queue = [{"history": [added("a1", "a2", "a2")], "nextPageToken": "page", "historyId": "106"},
                  msg("a2"), {"history": [added("a2")], "historyId": "109"}]
-    assert await poller.poll_account(a, box) == 1
+    assert await mailbox_poll.poll_account(a, box) == 1
     assert api.calls[-1][1]["startHistoryId"] == "105"
     assert api.calls[-1][1]["pageToken"] == "page"
     assert (await reload(sqlite_db, a)).history_id == "109"
@@ -107,15 +116,15 @@ async def test_snapshot_precedes_listing_then_replays_inflight_delivery(api, sql
 
 async def test_expired_cursor_and_recovery_limit(api, sqlite_db, monkeypatch):
     a = await account(sqlite_db)
-    monkeypatch.setattr(poller, "MAX_PER_RUN", 1)
+    monkeypatch.setattr(mailbox_sync, "MAX_PER_RUN", 1)
     page = {"messages": [{"id": "a"}, {"id": "b"}]}
     api.queue = [404, {"historyId": "220"}, page, msg("a")]
-    assert await poller.poll_account(a) == 1
+    assert await mailbox_poll.poll_account(a) == 1
     stale = await reload(sqlite_db, a)
     assert stale.history_id == "100" and stale.last_polled_at == START
-    assert api.calls[2][1]["q"] == poller.build_query(START)
+    assert api.calls[2][1]["q"] == gmail_cursor.build_query(START)
     api.queue = [404, {"historyId": "223"}, page, msg("b")]
-    assert await poller.poll_account(stale) == 1
+    assert await mailbox_poll.poll_account(stale) == 1
     assert (await reload(sqlite_db, a)).history_id == "223"
 
 
@@ -123,11 +132,11 @@ async def test_page_failure_replays_only_unwritten_ids(api, sqlite_db):
     a = await account(sqlite_db)
     first = {"history": [added("a")], "nextPageToken": "next"}
     api.queue = [first, msg("a"), 503]
-    assert await poller.poll_account(a, ready()) == 1
+    assert await mailbox_poll.poll_account(a, ready()) == 1
     stale = await reload(sqlite_db, a)
     assert stale.history_id == "100" and stale.last_polled_at == START and stale.last_error
     api.queue = [first, {"history": [added("b")], "historyId": "103"}, msg("b")]
-    assert await poller.poll_account(stale, ready()) == 1
+    assert await mailbox_poll.poll_account(stale, ready()) == 1
     assert [path for path, _ in api.calls].count("messages/a") == 1
     row = await reload(sqlite_db, a)
     assert row.history_id == "103" and not row.last_error
@@ -138,17 +147,17 @@ async def test_throttle_partial_get_and_database_error_hold_watermark(api, sqlit
     box = ready()
     page = {"history": [added("a")], "historyId": "105"}
     api.queue = [page, 429]
-    assert await poller.poll_account(a, box) == 0
-    assert box.retry_at >= poller.monotonic() + 125
-    assert await poller.poll_account(a, box) == 0 and len(api.calls) == 2
+    assert await mailbox_poll.poll_account(a, box) == 0
+    assert box.retry_at >= mailbox_poll.monotonic() + 125
+    assert await mailbox_poll.poll_account(a, box) == 0 and len(api.calls) == 2
     api.queue = [page, {"id": "wrong"}, page, msg("a")]
-    assert await poller.poll_account(a, ready()) == 0
+    assert await mailbox_poll.poll_account(a, ready()) == 0
 
     async def broken(_):
         raise RuntimeError("never expose private details")
 
-    monkeypatch.setattr(poller, "insert_events", broken)
-    assert await poller.poll_account(a, ready()) == 0
+    monkeypatch.setattr(mailbox_sync, "insert_events", broken)
+    assert await mailbox_poll.poll_account(a, ready()) == 0
     current = await reload(sqlite_db, a)
     assert current.history_id == "100" and current.last_error == "RuntimeError"
 
@@ -159,7 +168,7 @@ async def test_deleted_spam_trash_drafts_and_unread_are_not_arrivals(api, sqlite
                                  {"message": {"id": "f"}, "labelIds": ["UNREAD"]}]}
     api.queue = [{"historyId": "118", "history": [added("a", "b", "c", "d"), restore]},
                  404, msg("b", ["TRASH"]), msg("c", ["DRAFT"]), msg("d", ["SPAM"]), msg("e")]
-    assert await poller.poll_account(a, ready()) == 1
+    assert await mailbox_poll.poll_account(a, ready()) == 1
     assert (await reload(sqlite_db, a)).history_id == "118"
     assert not api.queue and len(api.calls) == 6
 
@@ -171,11 +180,11 @@ async def test_old_keys_do_not_hide_another_mailbox_or_break_attachments(api, sq
         s.add(EventRow(source="gmail", source_event_id="aa", account=a.email, occurred_at=START))
     page = {"historyId": "104", "history": [added("aa")]}
     api.queue = [page, page, msg("aa"), {}]
-    assert await poller.poll_account(a, ready()) == 0
-    assert await poller.poll_account(b) == 1
+    assert await mailbox_poll.poll_account(a, ready()) == 0
+    assert await mailbox_poll.poll_account(b) == 1
     b = await reload(sqlite_db, b)
     api.queue = [{"historyId": "106", "history": [added("aa")]}, {}]
-    assert await poller.poll_account(b) == 0
+    assert await mailbox_poll.poll_account(b) == 0
     assert [p for p, _ in api.calls].count("messages/aa") == 1
     assert message_id(b.email, event_key(b.email, "aa")) == "aa"
     assert message_id(a.email, event_key(b.email, "aa")) == ""
@@ -187,7 +196,7 @@ async def test_matching_ids_in_two_new_mailboxes(api, sqlite_db):
     for label in ("a", "b"):
         row = await account(sqlite_db, label)
         api.queue = [{"historyId": "110", "history": [added("aa")]}, msg("aa"), {}]
-        assert await poller.poll_account(row) == 1
+        assert await mailbox_poll.poll_account(row) == 1
     async with sqlite_db() as s:
         ids = set(await s.scalars(select(EventRow.source_event_id)))
         assert len(ids) == 2
@@ -197,15 +206,15 @@ async def test_pause_and_rotated_credentials_block_stale_writes(api, sqlite_db):
     row = await account(sqlite_db)
     async with sqlite_db() as s:
         await s.execute(update(GmailAccountRow).values(is_active=False))
-    assert await poller.load_pollable_accounts() == []
+    assert await gmail_store.load_pollable_accounts() == []
     api.queue = [{"historyId": "110", "history": [added("aa")]}]
-    assert await poller.poll_account(row, ready()) == 0
+    assert await mailbox_poll.poll_account(row, ready()) == 0
     assert (await reload(sqlite_db, row)).history_id == "100"
     async with sqlite_db() as s:
         await s.execute(update(GmailAccountRow).values(is_active=True, refresh_token_enc="new"))
-    await poller.mark_account_failed(row, "revoked", needs_reauth=True)
-    assert len(await poller.load_pollable_accounts()) == 1
-    await poller.mark_account_polled(row, START, cursor="110")
+    await gmail_store.mark_account_failed(row, "revoked", needs_reauth=True)
+    assert len(await gmail_store.load_pollable_accounts()) == 1
+    await gmail_store.mark_account_polled(row, START, cursor="110")
     assert (await reload(sqlite_db, row)).history_id == "100"
 
 
@@ -213,18 +222,18 @@ async def test_token_expiry_revocation_and_restart(api, sqlite_db, monkeypatch):
     a = await account(sqlite_db)
     api.queue = [401, {"historyId": "103"}]
     box = ready()
-    assert await poller.poll_account(a, box) == 0
+    assert await mailbox_poll.poll_account(a, box) == 0
     assert api.refreshes == 2 and (await reload(sqlite_db, a)).history_id == "103"
     a = await reload(sqlite_db, a)
 
     async def revoked(_):
-        raise poller.TokenRevoked("invalid_grant")
+        raise gmail_api.TokenRevoked("invalid_grant")
 
-    monkeypatch.setattr(poller, "refresh_access", revoked)
+    monkeypatch.setattr(mailbox, "refresh_access", revoked)
     box.expires = 0
-    assert await poller.poll_account(a, box) == 0
+    assert await mailbox_poll.poll_account(a, box) == 0
     assert (await reload(sqlite_db, a)).needs_reauth
-    assert await poller.load_pollable_accounts() == []
+    assert await gmail_store.load_pollable_accounts() == []
 
 
 async def test_nonblocking_schedule_and_no_overlap(sqlite_db, monkeypatch):
@@ -255,12 +264,12 @@ async def test_nonblocking_schedule_and_no_overlap(sqlite_db, monkeypatch):
 
 async def test_bad_dates_and_history_cannot_advance(api, sqlite_db):
     for date in (None, -1, "x", "9" * 16, True):
-        spec = poller._format_event("a", {"id": "b", "internalDate": date})
+        spec = message_parse._format_event("a", {"id": "b", "internalDate": date})
         assert spec["metadata_"]["gmail_internal_date_ms"] is None
     row = await account(sqlite_db)
     for sequence in ([{"historyId": "90"}], [{"historyId": ""}],
                      [{"nextPageToken": "p"}, {"nextPageToken": "p"}]):
         api.queue = list(sequence)
-        assert await poller.poll_account(row, ready()) == 0
+        assert await mailbox_poll.poll_account(row, ready()) == 0
         current = await reload(sqlite_db, row)
         assert current.last_error == "ValueError" and current.history_id == "100"

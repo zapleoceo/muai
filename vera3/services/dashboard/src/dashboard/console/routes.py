@@ -29,6 +29,7 @@ from dashboard.console.cloudflare_rum import AnalyticsError
 from dashboard.console.contracts import (
     CompletedQueue,
     GuardsView,
+    OwnerQuestions,
     QueueChanges,
     QueueView,
     SlaView,
@@ -37,6 +38,7 @@ from dashboard.console.contracts import (
 from dashboard.console.desktop_gantt import DesktopGantt, Period, desktop_gantt
 from dashboard.console.overview import overview
 from dashboard.console.overview_contracts import Overview
+from dashboard.console.owner_questions import owner_questions
 from dashboard.console.pages import (
     SECURITY_HEADERS,
     STATIC_VERSION,
@@ -106,6 +108,11 @@ async def get_names() -> dict[str, str]:
 @api.get("/desktop/gantt", response_model=DesktopGantt)
 async def get_desktop_gantt(period: Period = "day", offset: Annotated[int, Query(ge=0)] = 0) -> DesktopGantt:
     return await desktop_gantt(period, offset)
+
+
+@api.get("/desktop/questions", response_model=OwnerQuestions)
+async def get_owner_questions() -> OwnerQuestions:
+    return await owner_questions()
 
 
 @api.get("/queue", response_model=QueueView)

@@ -10,7 +10,7 @@ from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock, patch
 
 import pytest
-from bot_telegram import voice_worker
+from bot_telegram import voice_failures, voice_step, voice_worker
 from bot_telegram.brain import BrainAnswer
 from bot_telegram.owner_notices import deliver_notices
 from fastapi import HTTPException
@@ -155,10 +155,10 @@ class TestWorker:
         await accept_voice_command(_cmd(), x_internal_secret=SECRET)
         send = _Send()
         ask = AsyncMock(return_value=_answer())
-        with patch.object(voice_worker, "ask_brain", ask), \
-             patch.object(voice_worker, "save_event", AsyncMock()) as saved:
-            assert await voice_worker.process_one(send, OWNER) is True
-            assert await voice_worker.process_one(send, OWNER) is False
+        with patch.object(voice_step, "ask_brain", ask), \
+             patch.object(voice_step, "save_event", AsyncMock()) as saved:
+            assert await voice_step.process_one(send, OWNER) is True
+            assert await voice_step.process_one(send, OWNER) is False
         assert send.sent[0] == f"Услышала: „{TEST_INSTRUCTION}“. Делаю."
         assert send.sent[1].startswith("Пишу: всё в порядке.")
         assert len(send.sent) == 2
@@ -175,8 +175,8 @@ class TestWorker:
         await accept_voice_command(_cmd(spoken_at=spoken), x_internal_secret=SECRET)
         send = _Send()
         ask = AsyncMock(return_value=_answer())
-        with patch.object(voice_worker, "ask_brain", ask),              patch.object(voice_worker, "save_event", AsyncMock()):
-            assert await voice_worker.process_one(send, OWNER) is True
+        with patch.object(voice_step, "ask_brain", ask),              patch.object(voice_step, "save_event", AsyncMock()):
+            assert await voice_step.process_one(send, OWNER) is True
         ask.assert_not_awaited()
         assert len(send.sent) == 1
         assert send.sent[0].startswith("Поручение дошло с опозданием (120 мин)")
@@ -190,8 +190,8 @@ class TestWorker:
         await accept_voice_command(_cmd(spoken_at=spoken), x_internal_secret=SECRET)
         send = _Send()
         ask = AsyncMock(return_value=_answer())
-        with patch.object(voice_worker, "ask_brain", ask),              patch.object(voice_worker, "save_event", AsyncMock()):
-            await voice_worker.process_one(send, OWNER)
+        with patch.object(voice_step, "ask_brain", ask),              patch.object(voice_step, "save_event", AsyncMock()):
+            await voice_step.process_one(send, OWNER)
         ask.assert_awaited_once()
 
     @pytest.mark.asyncio
@@ -199,13 +199,13 @@ class TestWorker:
         await accept_voice_command(_cmd(), x_internal_secret=SECRET)
         send = _Send()
         ask = AsyncMock(side_effect=[RuntimeError("search down"), _answer()])
-        with patch.object(voice_worker, "ask_brain", ask), \
-             patch.object(voice_worker, "save_event", AsyncMock()):
-            await voice_worker.process_one(send, OWNER)
+        with patch.object(voice_step, "ask_brain", ask), \
+             patch.object(voice_step, "save_event", AsyncMock()):
+            await voice_step.process_one(send, OWNER)
             [row] = await _rows(sqlite_db, VoiceCommandRow)
             assert row.status == "pending"
             await _make_due(sqlite_db)
-            await voice_worker.process_one(send, OWNER)
+            await voice_step.process_one(send, OWNER)
         assert sum(m.startswith("Услышала") for m in send.sent) == 1
         [row] = await _rows(sqlite_db, VoiceCommandRow)
         assert row.status == "done"
@@ -214,10 +214,10 @@ class TestWorker:
     async def test_retry_waits_instead_of_running_back_to_back(self, sqlite_db):
         await accept_voice_command(_cmd(), x_internal_secret=SECRET)
         ask = AsyncMock(side_effect=RuntimeError("search down"))
-        with patch.object(voice_worker, "ask_brain", ask), \
-             patch.object(voice_worker, "save_event", AsyncMock()):
-            assert await voice_worker.process_one(_Send(), OWNER) is True
-            assert await voice_worker.process_one(_Send(), OWNER) is False
+        with patch.object(voice_step, "ask_brain", ask), \
+             patch.object(voice_step, "save_event", AsyncMock()):
+            assert await voice_step.process_one(_Send(), OWNER) is True
+            assert await voice_step.process_one(_Send(), OWNER) is False
         assert ask.await_count == 1
 
     @pytest.mark.asyncio
@@ -225,12 +225,12 @@ class TestWorker:
         await accept_voice_command(_cmd(), x_internal_secret=SECRET)
         send = _Send()
         ask = AsyncMock(side_effect=RuntimeError(f"search down: {TEST_INSTRUCTION}"))
-        with patch.object(voice_worker, "ask_brain", ask), \
-             patch.object(voice_worker, "save_event", AsyncMock()):
+        with patch.object(voice_step, "ask_brain", ask), \
+             patch.object(voice_step, "save_event", AsyncMock()):
             for _ in range(3):
                 await _make_due(sqlite_db)
-                await voice_worker.process_one(send, OWNER)
-        await voice_worker.notify_failed(send)
+                await voice_step.process_one(send, OWNER)
+        await voice_failures.notify_failed(send)
         [row] = await _rows(sqlite_db, VoiceCommandRow)
         assert (row.status, row.instruction) == ("error", "")
         assert row.notified_at is not None
@@ -243,10 +243,10 @@ class TestWorker:
         await accept_voice_command(_cmd(), x_internal_secret=SECRET)
         await _set_row(sqlite_db, status="error", attempts=3)
         flaky = AsyncMock(side_effect=[RuntimeError("telegram down"), 1])
-        assert await voice_worker.notify_failed(flaky) == 0
+        assert await voice_failures.notify_failed(flaky) == 0
         [row] = await _rows(sqlite_db, VoiceCommandRow)
         assert row.notified_at is not None and TEST_INSTRUCTION in row.source["owner_notice"]["text"]
-        assert await voice_worker.notify_failed(flaky) == 0 and flaky.await_count == 1
+        assert await voice_failures.notify_failed(flaky) == 0 and flaky.await_count == 1
         later = utc_naive_now() + timedelta(minutes=2)
         assert await deliver_notices(flaky, later) == 1
         assert await deliver_notices(flaky, later) == 0
@@ -258,7 +258,7 @@ class TestWorker:
         await accept_voice_command(_cmd("vc-2"), x_internal_secret=SECRET)
         await _set_row(sqlite_db, status="error", attempts=3)
         flaky = AsyncMock(side_effect=[RuntimeError("telegram down"), 1])
-        assert await voice_worker.notify_failed(flaky) == 1
+        assert await voice_failures.notify_failed(flaky) == 1
 
     @pytest.mark.asyncio
     async def test_no_failure_message_over_a_delivered_answer(self, sqlite_db):
@@ -266,11 +266,11 @@ class TestWorker:
         await accept_voice_command(_cmd(), x_internal_secret=SECRET)
         await _set_row(sqlite_db, attempts=2)
         send = _Send()
-        with patch.object(voice_worker, "ask_brain", AsyncMock(return_value=_answer())), \
-             patch.object(voice_worker, "save_event",
+        with patch.object(voice_step, "ask_brain", AsyncMock(return_value=_answer())), \
+             patch.object(voice_step, "save_event",
                           AsyncMock(side_effect=RuntimeError("gateway down"))):
-            await voice_worker.process_one(send, OWNER)
-        await voice_worker.notify_failed(send)
+            await voice_step.process_one(send, OWNER)
+        await voice_failures.notify_failed(send)
         assert not any(m.startswith("Не смогла") for m in send.sent)
         [row] = await _rows(sqlite_db, VoiceCommandRow)
         assert row.status == "error" and row.notified_at is not None
@@ -283,10 +283,10 @@ class TestWorker:
                        updated_at=datetime(2026, 1, 1))
         send = _Send()
         assert await voice_commands.revive_stale() == 1
-        await voice_worker.notify_failed(send)
+        await voice_failures.notify_failed(send)
         [row] = await _rows(sqlite_db, VoiceCommandRow)
         assert (row.status, row.instruction) == ("error", "")
-        assert await voice_worker.process_one(send, OWNER) is False
+        assert await voice_step.process_one(send, OWNER) is False
         assert send.sent == [f"Не смогла выполнить поручение: „{TEST_INSTRUCTION}“."]
 
     @pytest.mark.asyncio
@@ -306,9 +306,9 @@ class TestWorker:
                        answered_at=datetime(2026, 9, 30))
         send = _Send()
         ask = AsyncMock(return_value=_answer())
-        with patch.object(voice_worker, "ask_brain", ask), \
-             patch.object(voice_worker, "save_event", AsyncMock()):
-            assert await voice_worker.process_one(send, OWNER) is True
+        with patch.object(voice_step, "ask_brain", ask), \
+             patch.object(voice_step, "save_event", AsyncMock()):
+            assert await voice_step.process_one(send, OWNER) is True
         assert send.sent == [] and ask.await_count == 0
         [row] = await _rows(sqlite_db, VoiceCommandRow)
         assert row.status == "done"
@@ -316,7 +316,7 @@ class TestWorker:
     @pytest.mark.asyncio
     async def test_no_owner_means_no_work(self):
         claim = AsyncMock()
-        with patch.object(voice_worker, "claim_command", claim):
+        with patch.object(voice_step, "claim_command", claim):
             await voice_worker.run_forever(_Send(), 0)
         claim.assert_not_awaited()
 
