@@ -1,18 +1,17 @@
-"""Предложения Финансиста владельцу и память о разобранном (миграция 108).
+"""Предложения Финансиста владельцу (миграция 108): создать, проверить, отклонить, снять, прочитать.
 
 Финансист денежных фактов не пишет: ни оплату платежа плана, ни связь с чеком, ни объяснение.
 Он предлагает; применяет владелец. Отклонённое (`reject`) помнится по (kind, key) и не создаётся снова.
+Предложения о группе похожих операций — `suggestion_groups`, память о разобранном — `review_memory`.
 """
 from __future__ import annotations
 
 import hashlib
 import json
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
-from datetime import datetime, timedelta
 from typing import Any
 
-from sqlalchemy import delete, insert, select, update
+from sqlalchemy import delete, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from vera_shared.db.engine import get_session
@@ -20,16 +19,10 @@ from vera_shared.finance import auto_journal
 from vera_shared.timeutil import utc_naive_now
 
 from dashboard.console.financier.journal import naming
-from dashboard.console.financier.tables import (
-    refused_by_owner,
-    seen_table,
-    suggestions_table,
-)
+from dashboard.console.financier.tables import suggestions_table
 from dashboard.console.studio_team import state as st
 
 KINDS = ("plan_paid", "event_link", "explanation", "obligation", "question")
-MAX_ATTEMPTS = 3
-RETRY_AFTER = timedelta(hours=24)
 
 
 def fingerprint(*parts: Any) -> str:
@@ -135,105 +128,12 @@ async def ask_owner(tx_id: int, payload: dict[str, Any]) -> bool:
         return bool(result.rowcount)
 
 
-async def group_open(similar: dict[str, Any], kinds: tuple[str, ...] = ("question", "explanation")) -> bool:
-    """Есть ли открытая строка об этой группе, в которую войдёт новая операция (`widen_group`)."""
-    t, ids = suggestions_table.c, set(similar["tx_ids"])
-    async with st._use() as s:
-        rows = (await s.execute(select(t.tx_id, t.payload).where(
-            t.status == "open", t.kind.in_(kinds), t.tx_id.is_not(None)))).all()
-    return any(_about(ids, tx_id, payload) for tx_id, payload in rows)
-
-
-def _about(ids: set[int], tx_id: int, payload: dict[str, Any]) -> bool:
-    return "similar" in payload and bool(ids.intersection([tx_id, *payload["similar"].get("tx_ids", ())]))
-
-
-async def widen_group(similar: dict[str, Any], kinds: tuple[str, ...] = ("question", "explanation")) -> bool:
-    """Новая операция группы входит в уже открытый вопрос или объяснение: решение владельца относится и к ней.
-
-    Состав заменяется целиком, поэтому строки с операциями вне группы заранее отсеивает `pair_questions.join`.
-    Получатель не назван: `kinds` только вопрос, объяснение остаётся своей операции. False: открытого нет.
-    """
-    widened = False
-    t, ids = suggestions_table.c, set(similar["tx_ids"])
-    async with st.atomic(), st._use() as s:  # строк несколько: общий замок вместо порядка их блокировки
-        open_rows = (await s.execute(select(t.id, t.tx_id, t.payload).where(
-            t.status == "open", t.kind.in_(kinds), t.tx_id.is_not(None)))).all()
-        for ident, tx_id, payload in open_rows:
-            if _about(ids, tx_id, payload):
-                widened = True
-                await s.execute(update(suggestions_table).where(t.id == ident, t.status == "open").values(
-                    payload={**payload, "similar": json.loads(json.dumps(similar, default=str))}))
-    return widened
-
-
-@dataclass(frozen=True)
-class GroupAnswer:
-    """Последний ответ владельца в группе похожих операций."""
-
-    tx_id: int
-    explanation: str
-    tx_ids: list[int]  # все операции группы
-    rest: dict[str, Any] | None  # сводка ещё не объяснённых
-    rejected_at: datetime | None = None  # владелец отказался распространять этот ответ на группу
-    shared: bool = True  # покупка у названного магазина; перевод или номер карты вместо имени — нет, ответ остаётся своей операции
-
-    @property
-    def spreads(self) -> bool:
-        return self.shared and self.rejected_at is None
-
-
-def answer_key(group: str, explanation: str) -> str:
-    return f"{group}:{fingerprint(explanation)}"
-
-
 async def withdraw(kind: str, key: str) -> bool:
     """Снять одно открытое предложение. Решённое владельцем не меняется."""
     t = suggestions_table.c
     async with st._use() as s:
         return bool((await s.execute(delete(suggestions_table).where(
             t.kind == kind, t.key == key, t.status == "open"))).rowcount)
-
-
-async def rejections(keys: list[str]) -> dict[str, datetime]:
-    """Какие из общих предложений владелец отклонил и когда."""
-    if not keys:
-        return {}
-    t = suggestions_table.c
-    async with get_session() as s:
-        return dict((await s.execute(select(t.key, t.decided_at).where(
-            t.kind == "explanation", refused_by_owner(), t.key.in_(keys)))).all())
-
-
-async def share_answer(group: str, answer: GroupAnswer) -> bool:
-    """Одно общее предложение: ответ владельца по одной операции — основание для остальных той же группы.
-
-    Открытые вопросы и объяснения, заданные обо всей группе до ответа, и предложения с другим текстом снимаются.
-    После отказа владельца предложения нет, а новый вопрос о группе остаётся. Решённые предложения не меняются.
-    True: что-то снято.
-    """
-    t, key = suggestions_table.c, answer_key(group, answer.explanation)
-    similar = answer.rest if answer.spreads else None
-    async with st.atomic(), st._use() as s:  # как в `widen_group`
-        opened = (await s.execute(select(t.id, t.kind, t.key, t.tx_id, t.payload).where(
-            t.status == "open", t.kind.in_(("question", "explanation"))))).all()
-        members = set(answer.tx_ids) if answer.spreads else set()
-        stale = [r.id for r in opened if ((r.key.startswith(f"{group}:") or r.payload.get("answered_tx_id") in answer.tx_ids)
-                                          and (r.key != key or not similar))
-                 or (r.tx_id in members and "similar" in r.payload)]
-        # Получатель не назван: предложение модели снимается только у самой операции с ответом, группу это не меняет.
-        known = set() if answer.shared else set(answer.tx_ids).difference((answer.rest or {}).get("tx_ids", ()))
-        own = [r.id for r in opened if r.kind == "explanation" and r.tx_id in known and r.key == str(r.tx_id)]
-        if stale or own:
-            await s.execute(delete(suggestions_table).where(t.id.in_([*stale, *own]), t.status == "open"))
-        if similar:
-            payload = json.loads(json.dumps({"explanation": answer.explanation, "source": "owner_answer",
-                                             "answered_tx_id": answer.tx_id, "similar": similar}, default=str))
-            stmt = _insert(s).values(kind="explanation", key=key, payload=payload, status="open",
-                                     created_at=utc_naive_now())
-            await s.execute(stmt.on_conflict_do_update(
-                index_elements=["kind", "key"], set_={"payload": stmt.excluded.payload}, where=t.status == "open"))
-    return bool(stale)
 
 
 RULE_PREFIX = "owner_rule:"
@@ -265,18 +165,6 @@ async def rule_offer(tx_id: int, rule: dict[str, Any] | None) -> bool:
     return made
 
 
-async def remember_receipts(tx_id: int, event_ids: set[int], print_: str) -> None:
-    if not event_ids:
-        return
-    async with st._use() as s:
-        factory = pg_insert if s.bind.dialect.name == "postgresql" else sqlite_insert
-        stmt = factory(seen_table).values([
-            {"subject": f"receipt:{tx_id}:{event_id}", "fingerprint": print_, "outcome": "done",
-             "updated_at": utc_naive_now()} for event_id in sorted(event_ids)
-        ])
-        await s.execute(stmt.on_conflict_do_nothing(index_elements=["subject"]))
-
-
 async def open_list(limit: int = 100) -> list[dict[str, Any]]:
     async with get_session() as s:
         rows = await s.execute(select(suggestions_table).where(suggestions_table.c.status == "open")
@@ -293,76 +181,6 @@ async def open_with(kind: str, prefix: str, *, after: int, limit: int) -> list[d
         return [dict(r) for r in found.mappings()]
 
 
-async def reviewed_by_code(subjects: list[str]) -> list[str]:
-    """Что из перечисленного разобрано без модели: снова разобрать это ничего не стоит и ничего не теряет."""
-    t = seen_table.c
-    async with st._use() as s:
-        return list((await s.execute(select(t.subject).where(
-            t.subject.in_(subjects), t.outcome == "done", t.fingerprint.startswith("d:")))).scalars())
-
-
 async def count(kind: str | None = None) -> int:
     found = await open_list(1000)
     return sum(1 for r in found if kind in (None, r["kind"]))
-
-
-async def seen(subject: str) -> dict[str, Any] | None:
-    async with st._use() as s:
-        row = (await s.execute(select(seen_table).where(seen_table.c.subject == subject))).mappings().first()
-    return dict(row) if row else None
-
-
-async def seen_at(subjects: list[str]) -> dict[str, datetime]:
-    """Когда разобрано каждое из перечисленного."""
-    if not subjects:
-        return {}
-    t = seen_table.c
-    async with get_session() as s:
-        return dict((await s.execute(select(t.subject, t.updated_at).where(
-            t.subject.in_(subjects), t.outcome == "done"))).all())
-
-
-async def failure_subject(tx_id: int) -> str:
-    """Где считаются сбои: сбой повторного разбора не стирает прежний подтверждённый результат."""
-    memory = await seen(f"tx:{tx_id}")
-    return f"retry:tx:{tx_id}" if memory and memory["outcome"] == "done" else f"tx:{tx_id}"
-
-
-async def settled_before(subjects: list[str], moment: datetime) -> list[str]:
-    """Что из перечисленного разобрано раньше указанного времени."""
-    t = seen_table.c
-    async with get_session() as s:
-        return list((await s.execute(select(t.subject).where(
-            t.subject.in_(subjects), t.outcome == "done", t.updated_at < moment))).scalars())
-
-
-async def forget(subjects: list[str]) -> None:
-    """Вернуть в очередь: отметки разбора нет, операция снова новая."""
-    if subjects:
-        async with st._use() as s:
-            await s.execute(delete(seen_table).where(seen_table.c.subject.in_(subjects)))
-
-
-def _core(print_: str) -> str:
-    # Перед отпечатком может стоять отметка способа разбора (`d:` или `m<версия правил>:`), вход она не меняет.
-    return print_.rsplit(":", 1)[-1]
-
-
-def settled(memory: dict[str, Any] | None, print_: str) -> bool:
-    """Разбирать снова не нужно: тот же вход уже разобран, или сбоев с ним больше предела."""
-    if memory is None or _core(memory["fingerprint"]) != _core(print_):
-        return False
-    return memory["outcome"] == "done" or memory["attempts"] >= MAX_ATTEMPTS
-
-
-async def remember(subject: str, print_: str, outcome: str, *, at: datetime | None = None) -> None:
-    """`at` — начало разбора: сведения, пришедшие во время него, остаются поводом для пересмотра."""
-    before = await seen(subject)
-    attempts = 0 if outcome == "done" else (before["attempts"] if before and before["fingerprint"] == print_ else 0) + 1
-    values = {"fingerprint": print_, "attempts": attempts, "outcome": outcome,
-              "updated_at": at or utc_naive_now()}
-    async with st._use() as s:
-        if before is None:
-            await s.execute(insert(seen_table).values(subject=subject, **values))
-        else:
-            await s.execute(update(seen_table).where(seen_table.c.subject == subject).values(**values))

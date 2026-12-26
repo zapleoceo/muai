@@ -1,6 +1,8 @@
 """Contract of the only Gmail write, removing UNREAD: switch, addresses, request, bulk reasons."""
 from __future__ import annotations
 
+import json
+import re
 from typing import Annotated
 
 from pydantic import BaseModel, Field
@@ -27,6 +29,49 @@ class MarkRead(BaseModel):
     message_id: Annotated[str, Field(pattern=r"^[0-9a-fA-F]{1,32}$")]
     account: Annotated[str, Field(min_length=3, max_length=255)]
     decision: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+    exact: bool = False  # caller and both services must agree on the pilot mode
+
+
+MAX_EXACT = 10
+
+
+def _unique_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    values = dict(pairs)
+    if len(values) != len(pairs):
+        raise ValueError("duplicate exact-scope key")
+    return values
+
+
+def exact_scope() -> frozenset[tuple[str, str]] | None:
+    """Absent => existing mode. Explicit malformed/empty list => nobody. Never log the list."""
+    raw = flags.optional_text("GMAIL_MARK_READ_EXACT")
+    if raw is None:
+        return None
+    if len(raw) > 4096:
+        return frozenset()
+    try:
+        items = json.loads(raw, object_pairs_hook=_unique_object)
+    except (ValueError, RecursionError):
+        return frozenset()
+    if not isinstance(items, list) or len(items) > MAX_EXACT:
+        return frozenset()
+    found = set()
+    for item in items:
+        if not isinstance(item, dict) or set(item) != {"account", "message_id"}:
+            return frozenset()
+        account, letter = item["account"], item["message_id"]
+        if (not isinstance(account, str) or not 3 <= len(account) <= 255
+                or account != account.strip() or not isinstance(letter, str)
+                or not re.fullmatch(r"[0-9a-fA-F]{1,32}", letter)):
+            return frozenset()
+        found.add((account.casefold(), letter))
+    return frozenset(found)
+
+
+def scoped(asked: MarkRead, scope: frozenset[tuple[str, str]] | None) -> bool:
+    """Fail closed if caller and service configurations disagree, before contacting Gmail."""
+    return (not asked.exact if scope is None else
+            asked.exact and (asked.account.casefold(), asked.message_id) in scope)
 
 
 def mode() -> str:

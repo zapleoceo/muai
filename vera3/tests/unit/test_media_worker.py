@@ -1003,7 +1003,7 @@ async def test_photo_answer_is_taken_as_soon_as_the_broker_has_it(monkeypatch):
     """Through the real client: the first poll goes at once and holds the request open, nothing sleeps."""
     import httpx
     from vera_shared.llm import broker_client as bc
-    from vera_shared.llm import broker_jobs, client
+    from vera_shared.llm import broker_job_calls, broker_jobs, client
 
     polls, pauses = [], []
 
@@ -1023,7 +1023,7 @@ async def test_photo_answer_is_taken_as_soon_as_the_broker_has_it(monkeypatch):
     monkeypatch.setattr(bc, "prepare_payload", AsyncMock(return_value={"labels": {"prompt_version": "1"}}))
     monkeypatch.setattr(bc, "_submit_job", submit)
     monkeypatch.setattr(bc, "_client", AsyncMock(return_value=AsyncMock(get=get)))
-    monkeypatch.setattr(bc, "_log_usage", AsyncMock())
+    monkeypatch.setattr(broker_job_calls, "_log_usage", AsyncMock())
     monkeypatch.setattr(broker_jobs.asyncio, "sleep", sleep)
     assert await rec._recognize_photo("b64", "image/jpeg") == "чек"
     assert polls == [{"wait": broker_jobs.LONG_POLL_S}]

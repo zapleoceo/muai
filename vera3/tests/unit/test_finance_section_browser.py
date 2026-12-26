@@ -9,13 +9,21 @@ import pytest_asyncio
 import test_console_browser as browser
 from dashboard.console.finance import balances, fx_repo, ledger, mono_sync
 from dashboard.console.studio_team import state as st
+from page_clock import on_day
 from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow
 from vera_shared.timeutil import utc_naive_now
 
-chromium, served = browser.chromium, browser.served
+real_chromium, served = browser.chromium, browser.served
 pytestmark = pytest.mark.asyncio
+TODAY = date(2026, 12, 18)
 RATES = {"USD": "1", "VND": "0.00004", "UAH": "0.025", "EUR": "1.1"}
+
+
+@pytest.fixture
+def chromium(real_chromium):
+    """Страница живёт в том же дне, что и данные `household`."""
+    return on_day(real_chromium, TODAY)
 
 
 def back(day: date, months: int) -> date:
@@ -38,7 +46,7 @@ async def household(served, monkeypatch) -> date:
 
     monkeypatch.setattr(fx_repo, "lookup", lookup)
     monkeypatch.setenv("VERA_FINANCE_SOURCES", '[["gmail","fixture"]]')
-    today = date(2026, 12, 18)
+    today = TODAY
     monkeypatch.setattr(ledger, "today", lambda: today)
     stamp = int(time.time())
     await st.put(mono_sync.STORE, "self", {"since": 1, "last": stamp, "retry": stamp + 60, "accounts": {

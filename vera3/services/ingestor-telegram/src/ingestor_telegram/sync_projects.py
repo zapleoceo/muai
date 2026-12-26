@@ -17,7 +17,7 @@ from __future__ import annotations
 import asyncio
 import logging
 
-from ingestor_telegram.userbot import API_ID, API_HASH, load_session_string
+from ingestor_telegram.userbot_session import API_ID, API_HASH, load_session_string
 from sqlalchemy import text
 from telethon import TelegramClient
 from telethon.sessions import StringSession

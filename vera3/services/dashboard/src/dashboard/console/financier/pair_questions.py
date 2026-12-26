@@ -19,6 +19,7 @@ from dashboard.console.financier import (
     backlog_answers,
     backlog_queue,
     backlog_reads,
+    suggestion_groups,
     suggestions,
 )
 from dashboard.console.financier.journal import (
@@ -104,7 +105,7 @@ async def revise(row: Row, found: dict[int, Row], moved: set[int], now: datetime
 
 
 async def join(refs: set[str], similar: Row, kinds: tuple[str, ...] = ("question", "explanation")) -> tuple[bool, Row | None]:
-    """Новая операция группы входит в открытую строку о группе (`suggestions.widen_group`).
+    """Новая операция группы входит в открытую строку о группе (`suggestion_groups.widen_group`).
 
     Строка, которая видна не вся или называет операции другой группы, не меняется: новый состав вытеснил бы их.
     Ответ: вошла ли операция и операции группы, которых в таких строках нет."""
@@ -116,9 +117,9 @@ async def join(refs: set[str], similar: Row, kinds: tuple[str, ...] = ("question
                 if found is None or len({account_group(tx) for tx in found.values()}) > 1:
                     kept |= named_in(row)
         if not kept:
-            return await suggestions.widen_group(similar, kinds), similar
+            return await suggestion_groups.widen_group(similar, kinds), similar
         rest = backlog_answers.summary(list((await operations(refs, set(similar["tx_ids"]) - kept)).values()))
-        return bool(rest) and await suggestions.widen_group(rest, kinds), rest
+        return bool(rest) and await suggestion_groups.widen_group(rest, kinds), rest
 
 
 async def close_single(tx_ids: list[int], now: datetime) -> None:

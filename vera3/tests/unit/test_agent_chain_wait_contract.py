@@ -11,6 +11,8 @@ from unittest.mock import AsyncMock
 import httpx
 import pytest
 import vera_shared.llm.broker_client as bc
+import vera_shared.llm.broker_conn as conn
+import vera_shared.llm.broker_job_calls as jc
 from server_dispatcher.queue_client import QueueClient, broker_http
 from vera_shared.llm.broker_errors import BrokerJobPending
 
@@ -53,11 +55,11 @@ def broker(monkeypatch):
     monkeypatch.setattr("vera_shared.llm.broker_jobs.asyncio.sleep", sleep)
     fake = Broker(time.monotonic)
     http = httpx.AsyncClient(transport=httpx.MockTransport(fake), base_url="https://example.test")
-    monkeypatch.setattr(bc, "BROKER_URL", "https://example.test")
+    monkeypatch.setattr(conn, "BROKER_URL", "https://example.test")
     monkeypatch.setattr(bc, "JOB_POLL_DEADLINE_S", 120.0)
     monkeypatch.setattr(bc, "_client", AsyncMock(return_value=http))
     monkeypatch.setattr(bc, "prepare_payload", AsyncMock(return_value={"labels": {"agent": "memory-judge", "prompt_version": "1"}}))
-    monkeypatch.setattr(bc, "_log_usage", AsyncMock())
+    monkeypatch.setattr(jc, "_log_usage", AsyncMock())
     return fake
 
 

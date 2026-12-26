@@ -18,8 +18,11 @@ from vera_shared.db.models_console import ConsoleStudioItemRow
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow
 from vera_shared.office import batch_quota, pm_models
+from vera_shared.office.executors import broker_model
+from vera_shared.office.executors.broker_config import parse_workers
 from vera_shared.office.executors.broker_http import HttpBrokerJobs
 from vera_shared.office.executors.broker_port import BrokerRefused
+from vera_shared.office.executors.broker_run_state import ModelPick
 
 pytestmark = pytest.mark.asyncio
 CATALOG = ("codex-sub/gpt-6-astra", "codex-sub/gpt-6.2-astra", "claude-sub/claude-opus-5-5",
@@ -78,10 +81,26 @@ async def test_the_choice_of_pm_is_launched(sqlite_db, env, chosen):  # noqa: F8
     assert all(m["model"] == {"launched": OPUS, "chosen": "opus", "why": None} for m in marks)
 
 
+async def test_a_complex_task_takes_the_second_model_of_pm(sqlite_db, env, chosen):  # noqa: F811
+    """broker-claude runs claude-sonnet-5-5, PM chose (astra, opus): astra is of the Codex subscription."""
+    chosen("astra", "opus")
+    broker = FakeBroker()
+    broker.catalog = CATALOG
+    _, task, marks = await _launch(sqlite_db, broker)
+    why = "вторая модель PM (opus), потому что astra работает по другой подписке"
+    assert [r.model for r in broker.submitted] == [OPUS] and task.lease_holder == PRINCIPAL
+    assert task.last_progress_text == f"broker: прогон 101 поставлен (agent:claude). PM выбрал astra, запущена {OPUS}: {why}"
+    assert all(m["model"] == {"launched": OPUS, "chosen": "astra", "why": why} for m in marks)
+
+
 @pytest.mark.parametrize(("models", "catalog", "why"), [
-    (("astra", "opus"), CATALOG, "astra работает по другой подписке"),
-    (("haiku", "terra"), CATALOG, "haiku сейчас недоступна в каталоге Брокера"),
-    (("opus", "astra"), None, "каталог моделей Брокера не ответил")])
+    (("astra", "terra"), CATALOG, "astra работает по другой подписке; terra сейчас недоступна в каталоге Брокера"),
+    (("astra", "opus"), CATALOG[:2],
+     "astra работает по другой подписке; opus сейчас недоступна в каталоге Брокера"),
+    (("haiku", "terra"), CATALOG,
+     "haiku сейчас недоступна в каталоге Брокера; terra сейчас недоступна в каталоге Брокера"),
+    (("opus", "astra"), None, "каталог моделей Брокера не ответил"),
+    (("astra", "opus"), None, "каталог моделей Брокера не ответил")])
 async def test_the_executor_keeps_its_model_and_says_why(sqlite_db, env, chosen, models, catalog, why):  # noqa: F811
     chosen(*models)
     broker = FakeBroker()
@@ -89,6 +108,45 @@ async def test_the_executor_keeps_its_model_and_says_why(sqlite_db, env, chosen,
     _, task, _ = await _launch(sqlite_db, broker)
     assert [r.model for r in broker.submitted] == [MODEL] and task.lease_holder == PRINCIPAL
     assert task.last_progress_text.endswith(f"PM выбрал {models[0]}, запущена {MODEL}: {why}")
+
+
+FULL = (*CATALOG, "codex-sub/gpt-6.1-terra", "claude-sub/claude-haiku-5-5", "claude-sub/claude-haiku-5-0")
+CODEX = "broker-codex=codex:gpt-6.1-sol@acc-2"
+CLAUDE = f"{PRINCIPAL}=claude:{MODEL}@acc-main"
+SECOND = "вторая модель PM ({}), потому что {} работает по другой подписке"
+
+
+@pytest.mark.parametrize(("worker", "models", "launched", "why"), [
+    (CLAUDE, ("astra", "opus"), OPUS, SECOND.format("opus", "astra")),
+    (CLAUDE, ("sonnet", "sol"), MODEL, None),
+    (CLAUDE, ("terra", "haiku"), "claude-haiku-5-5", SECOND.format("haiku", "terra")),
+    (CODEX, ("astra", "opus"), "gpt-6.2-astra", None),
+    (CODEX, ("sonnet", "sol"), "gpt-6.1-sol", SECOND.format("sol", "sonnet")),
+    (CODEX, ("terra", "haiku"), "gpt-6.1-terra", None),
+    (CODEX, ("opus", "astra"), "gpt-6.2-astra", SECOND.format("astra", "opus"))])
+async def test_each_class_of_pm_on_each_executor(monkeypatch, worker, models, launched, why):
+    async def _chosen(room, task_id):
+        return models
+
+    monkeypatch.setattr(broker_model, "_chosen", _chosen)
+    (w,) = parse_workers(worker)
+    broker = FakeBroker()
+    broker.catalog = FULL
+    assert await broker_model.pick_model(w, broker, "main", "t1") == ModelPick(launched, models[0], why)
+
+
+@pytest.mark.parametrize("catalog", [None, (), FULL])
+async def test_without_a_choice_of_pm_the_model_of_the_settings_runs(monkeypatch, catalog):
+    async def _chosen(room, task_id):
+        return ()
+
+    monkeypatch.setattr(broker_model, "_chosen", _chosen)
+    for worker, model in ((CLAUDE, MODEL), (CODEX, "gpt-6.1-sol")):
+        (w,) = parse_workers(worker)
+        broker = FakeBroker()
+        broker.catalog = catalog
+        pick = await broker_model.pick_model(w, broker, "main", "t1")
+        assert (pick, pick.note) == (ModelPick(model), "")
 
 
 async def test_its_own_family_needs_no_catalog(sqlite_db, env, chosen):  # noqa: F811
@@ -143,7 +201,8 @@ async def _taken_by_other(db, broker):
 
 
 @pytest.mark.parametrize(("models", "launched"), [
-    (("opus", "astra"), "gpt-6.1-sol"), (("astra", "opus"), "gpt-6.2-astra")])
+    (("opus", "astra"), "gpt-6.2-astra"), (("astra", "opus"), "gpt-6.2-astra"),
+    (("sonnet", "sol"), "gpt-6.1-sol"), (("opus", "haiku"), "gpt-6.1-sol")])
 async def test_another_executor_chooses_the_model_again(
         sqlite_db, env, chosen, monkeypatch, models, launched):  # noqa: F811
     """The request of broker-claude has not reached the Broker, broker-codex takes the card."""
@@ -177,7 +236,7 @@ async def test_a_card_back_at_the_first_executor_drops_the_model_of_the_second(
     broker.refuse_submit, broker.forbidden_models = None, {"gpt-6.2-astra"}  # not for the Claude profile
     ex = await _next_executor(sqlite_db, broker)
     task = await _task(sqlite_db)
-    assert [r.model for r in broker.submitted] == [MODEL], task.note
+    assert [r.model for r in broker.submitted] == [OPUS], task.note  # its own pick, not gpt-6.2-astra
     assert (task.lease_holder, ex.runs[("main", "t1")].run_id) == (PRINCIPAL, 101)
 
 

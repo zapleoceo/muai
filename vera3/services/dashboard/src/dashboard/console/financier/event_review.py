@@ -27,11 +27,8 @@ from dashboard.console.financier.event_queue import (
 )
 from dashboard.console.financier.handoff import EVENT, Handoff
 from dashboard.console.financier.minimal import event_fields, tx_fields
-from dashboard.console.financier.suggestions import (
-    MAX_ATTEMPTS,
-    RETRY_AFTER,
-    fingerprint,
-)
+from dashboard.console.financier.review_memory import MAX_ATTEMPTS, RETRY_AFTER
+from dashboard.console.financier.suggestions import fingerprint
 from dashboard.console.financier.tools import Ctx
 from dashboard.console.studio_team import repo
 from dashboard.console.studio_team import state as st

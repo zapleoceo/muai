@@ -41,7 +41,7 @@ from vera_shared.graph.pair_roles_trace import explain_payload
 from vera_shared.graph.pair_roles_types import A_TO_B, BOTH, PairInference
 from vera_shared.graph.pair_stats import PairStats, ordered, stats_within
 from vera_shared.links.context import owner_entity_id
-from vera_shared.llm.broker_client import broker_enabled
+from vera_shared.llm.broker_conn import broker_enabled
 from vera_shared.timeutil import utc_naive_now
 
 

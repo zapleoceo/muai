@@ -39,8 +39,10 @@
 | [pinned-versions.md](./pinned-versions.md) | Закреплённые версии библиотек для образов и CI |
 | [monitor-notifications.md](./monitor-notifications.md) | Уведомления монитора: кому, пауза, один инцидент |
 | [llm-broker.md](./llm-broker.md) | Chat/embed через AIbroker |
+| [llm-broker-client.md](./llm-broker-client.md) | Клиент Брокера по модулям: что где лежит и куда ставить подмены в тестах |
 | [brain.md](./brain.md) | Triage worker, agent loop, search synthesis, memory |
 | [media-worker.md](./media-worker.md) | Распознавание фото/голоса, повторы и деградация |
+| [media-requeue.md](./media-requeue.md) | Уход за очередью медиа: какой шаг в каком модуле |
 | [knowledge-wiki.md](./knowledge-wiki.md) | Единый слой знаний и сквозная очередь фактов |
 | [memory-entry.md](./memory-entry.md) | Память: один вход «запомни» и «найди» |
 | [links.md](./links.md) | Связи событий с людьми (`event_entities`) |
@@ -60,10 +62,12 @@
 | [voice-commands.md](./voice-commands.md) | Голосовые поручения «Вера, мне нужна помощь» |
 | [voice-preliminary.md](./voice-preliminary.md) | Предварительный ответ Веры и проверка исполнителем |
 | [voice-result-repair.md](./voice-result-repair.md) | Кто владеет результатом голосового поручения и доставкой |
+| [voice-worker-modules.md](./voice-worker-modules.md) | Голосовой цикл бота: модули и где подменять в тестах |
 | [gmail-poller.md](./gmail-poller.md) | Приём почты Gmail: модули поллера и их обязанности |
 | [claude-ingestor.md](./claude-ingestor.md) | Рабочие сессии Claude Code в мозг |
 | [telegram-chat-ids.md](./telegram-chat-ids.md) | Telegram: единые ключи диалогов |
 | [telegram-react.md](./telegram-react.md) | Реакция Веры на новые сообщения Telegram |
+| [telegram-userbot.md](./telegram-userbot.md) | Приём Telegram: модули userbot и их обязанности |
 | [telegram-duet.md](./telegram-duet.md) | Telegram в Claude Duet |
 | [telegram-duet-modules.md](./telegram-duet-modules.md) | Модули входа агентов в Telegram-диалоги в ингесторе |
 | [bot-message-style.md](./bot-message-style.md) | Вид сообщений бота Веры |
@@ -95,6 +99,7 @@
 | [finance-obligations.md](./finance-obligations.md) | Обязательства и план платежей |
 | [finance-calendar-status.md](./finance-calendar-status.md) | Статус обновления календаря |
 | [financier.md](./financier.md) | Агент «Финансист» |
+| [financier-modules.md](./financier-modules.md) | Финансист: модули предложений и разбора одной операции |
 | [console-finance.md](./console-finance.md) | Личные финансы владельца в Пульте |
 
 ## MCP и агенты
@@ -168,6 +173,7 @@
 | [office-short-tools.md](./office-short-tools.md) | Короткий набор инструментов Офиса |
 | [owner-mail.md](./owner-mail.md) | Сообщения владельцу от бота: личное сразу в любой час, сводки по расписанию; исходящие, общая пауза Telegram (миграция 144) |
 | [office-outbound.md](./office-outbound.md) | Отправка людям от имени владельца |
+| [office-outbound-modules.md](./office-outbound-modules.md) | Отправка от имени владельца: модули кода и их назначение |
 | [office-telegram-answers.md](./office-telegram-answers.md) | Вопросы Офиса в Telegram |
 | [office-closure-notices.md](./office-closure-notices.md) | Отчёты о закрытии карточек |
 | [office-images.md](./office-images.md) | Передача изображений в карточках |
@@ -190,7 +196,7 @@
 |---|---|
 | [office-panel.md](./office-panel.md) | Пульт my.zapleo.com: вход, API, экраны |
 | [pult-worker.md](./pult-worker.md) | Фоновые циклы Пульта: список, отдельная служба, один владелец |
-| [console-desktop.md](./console-desktop.md) | Рабочий стол владельца |
+| [console-desktop.md](./console-desktop.md) | Рабочий стол владельца: окна, раскладка, стек, разделы и обновление |
 | [console-dashboard.md](./console-dashboard.md) | Дашборд пульта |
 | [console-activity.md](./console-activity.md) | Лента Офиса на рабочем столе |
 | [desktop-timeline.md](./desktop-timeline.md) | События сессий за час |
@@ -203,9 +209,10 @@
 | [console-live-store.md](./console-live-store.md) | Живое обновление: хранилище, темы, точечная правка |
 | [console-typed-text.md](./console-typed-text.md) | Набранный, но не отправленный текст при обновлении экрана |
 | [console-list-performance.md](./console-list-performance.md) | Стоимость чтения списков |
-| [console-broker-requests.md](./console-broker-requests.md) | Экран «Запросы» Брокера: что и когда читается |
+| [console-broker-requests.md](./console-broker-requests.md) | Экран «Запросы» Брокера: что и когда читается, из каких модулей состоит |
 | [console-route-map.md](./console-route-map.md) | Справка → Маршруты Пульта |
 | [console-inspector.md](./console-inspector.md) | Подробности в Пульте |
+| [console-task-card-modules.md](./console-task-card-modules.md) | Экран карточки задачи по модулям |
 | [console-projects.md](./console-projects.md) | Проекты в Офисе |
 | [console-project-filters.md](./console-project-filters.md) | Фильтры во Входящих и на доске задач |
 | [console-task-source.md](./console-task-source.md) | Источник задачи в Пульте |

@@ -1,0 +1,88 @@
+/** Панель под сценой: что выбрано, подробности участка, участника или числа и возврат фокуса. */
+import { avatar } from "../portraits.js";
+import { chart, personFacts, stationFacts, STATIONS, stationName, wordOf } from "./virtual-office-details.js";
+import { pulse as activityOf, linkOf, stateOf } from "./virtual-office-people.js";
+import { FLOW, flowCards, inboxList } from "./virtual-office-flow.js";
+import { PERSON, SOURCE, STATUS, when } from "./virtual-office-state.js";
+
+// Куда ведёт «Открыть окно» и кого показывает страница «Карта связей», где живут паспорт и настройки.
+const WINDOW = {in:["office","inbox"], dispatch:["office","inbox"], pm:["office","tasks"], queue:["office","tasks",{group:"new"}],
+  check:["office","tasks",{group:"work"}], release:["office","tasks",{group:"done"}], finance:["finance","finance"], vera:["vera","sources"],
+  watch:["office","tasks",{group:"stuck"}]};
+const PASSPORT = {dispatch:"dispatcher", pm:"pm", check:"otk", finance:"finance", vera:"coordinator"};
+const NO_BOARD = "Неизвестно: доска задач сейчас недоступна.";
+
+/** Выбор и показ панели. Что выбрано и куда вернуть фокус, хранит `officeState`. */
+export function officePanel(s,{ctx,panel,closed,cells,floor,media}) {
+  const {safeData,sourceState,nameOf,peopleSources}=s;
+
+  function mark(id) {
+    for (const [key,{el}] of Object.entries(cells)) el.setAttribute("aria-expanded",String(key===id));
+    for (const el of floor.querySelectorAll("[data-vo-station]")) el.setAttribute("aria-expanded",String(el.dataset.voStation===id));
+    for (const el of floor.querySelectorAll(".vo-person")) el.setAttribute("aria-expanded",String(PERSON+el.dataset.voPerson===id));
+  }
+  function select(id,trigger=null) {
+    if (s.selected===id && trigger) id=null;
+    s.selected=id;
+    if(trigger)s.returnTo=trigger;
+    mark(id);
+    closed.reset(); panel.hide(); s.lastSeen=null;
+    if(!id){s.returnTo?.focus();return;}
+    if(id==="release")closed.load();
+    renderPanel(Date.now());
+    panel.focus();
+    panel.root.scrollIntoView({block:innerWidth<=1080?"start":"nearest",behavior:media.matches?"instant":"smooth"});
+  }
+
+  const sourceLine=(from,now)=>SOURCE[from]+" · "+(s.data[from]?when(s.data[from].at??s.data[from].readAt):"время неизвестно")+" · "+STATUS[sourceState(from,now)];
+  function renderPanel(now) {
+    if(!s.selected)return;
+    if(FLOW[s.selected])renderFlow(s.selected,now);
+    else if(s.selected.startsWith(PERSON))renderPerson(now);
+    else renderStation(s.selected,now);
+  }
+
+  function renderStation(id,now) {
+    const at=s.stations[id], face=STATIONS[id].face, call=s.calls[id==="check"?"otk":id], from=id==="in"?"inbox":id==="dispatch"?"agents":"board";
+    const list=id==="in"?inboxList(safeData("inbox")):id==="release"?released(at):{cards:at.cards??[],
+      empty:id==="dispatch"?"Сообщения, которые ждут решения, лежат на участке «Вход».":!safeData("board")?NO_BOARD
+        :id==="watch"?"Проблемных карточек нет.":"Карточек здесь сейчас нет."};
+    panel.show(id,{...list, title:stationName(id), portrait:face?avatar(face,at.model):null,
+      word:[at.word,at.note].filter(Boolean).join(" · "), chart:chart(activityOf(call?.points,now)),
+      facts:stationFacts(id,{now,call,model:at.model,dispatcher:id==="dispatch"&&safeData("agents")?.dispatcher,
+        note:id==="finance"&&at.count!==null?"В очереди личного финансиста: "+at.count:null}),
+      search:(list.cards?.length??0)>8, source:sourceLine(from,now), passport:PASSPORT[id]?()=>openPassport({agent:PASSPORT[id]}):null,
+      jump:()=>ctx.open(...WINDOW[id])});
+  }
+  /** На выпуске сначала принятое, но не закрытое, за ним закрытое за сутки. */
+  function released(at) {
+    const day=closed.view();
+    return {...day,cards:[...(at.cards??[]),...day.cards]};
+  }
+  const openPassport=target=>ctx.open("team","agents-live",{...target,routeKey:"agents-live"});
+
+  /** Ушедший со сцены: его присутствие по-прежнему называет реестр. */
+  const presenceOf=person=>safeData("overview")?.registrations.find(r=>r.reference===person.link?.reference)?.presence;
+  function renderPerson(now) {
+    const sources=peopleSources(now);
+    const person=s.lastSeen=s.people.find(p=>PERSON+p.id===s.selected)??(s.lastSeen&&{...s.lastSeen,cards:[],gone:true,
+      ...stateOf({cards:[],presence:presenceOf(s.lastSeen),sources})});
+    if(!person){select(null);return;}
+    const lost=person.gone&&sources!=="fresh";
+    panel.show(s.selected,{
+      title:person.name, portrait:avatar(person.face,person.model), word:wordOf(person,now,nameOf), chart:person.gone?null:chart(person.activity),
+      facts:person.gone?[]:personFacts(person,{now,events:s.handed,link:linkOf(person,s.transfers),nameOf}), cards:person.cards,
+      empty:lost?"Неизвестно: сведения об участнике сейчас недоступны.":person.gone?"Карточек участник больше не держит.":!safeData("board")?NO_BOARD:"Карточек сейчас нет.",
+      source:"Задачи: "+STATUS[sourceState("board",now)]+" · сессии: "+STATUS[sources],
+      passport:person.link?()=>openPassport(person.link):null,
+    });
+  }
+
+  function renderFlow(id,now) {
+    const {title,group}=FLOW[id], board=safeData("board");
+    panel.show(id,{source:sourceLine("board",now),cards:flowCards(board,id),empty:board?"Таких карточек сейчас нет.":NO_BOARD,
+      title,search:true,jump:()=>ctx.open("office","tasks",group&&{group})});
+  }
+
+  return {select,renderPanel};
+}

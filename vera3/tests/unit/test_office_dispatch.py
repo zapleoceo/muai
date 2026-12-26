@@ -12,6 +12,7 @@ from bot_telegram import (
     dispatch_state,
     dispatcher,
     help_worker,
+    voice_step,
     voice_worker,
 )
 from bot_telegram.dispatcher import dispatch_one
@@ -445,9 +446,9 @@ async def test_secret_in_title_is_redacted_in_post():
 async def test_vera_claim_sends_no_taken_to_owner():
     await accept_voice_command(help_cmd(), x_internal_secret=SECRET)
     rec = Recorder()
-    with patch.object(voice_worker, "ask_brain", AsyncMock(return_value=answer())), \
-         patch.object(voice_worker, "save_event", AsyncMock()):
-        await voice_worker.process_one(rec, OWNER)
+    with patch.object(voice_step, "ask_brain", AsyncMock(return_value=answer())), \
+         patch.object(voice_step, "save_event", AsyncMock()):
+        await voice_step.process_one(rec, OWNER)
     rec.sent.clear()
     assert await dispatch_one() is True
     assert any(m.message_id.startswith("dispatch-help-") for m in await messages_in(ROOM))

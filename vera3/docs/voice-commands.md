@@ -25,7 +25,7 @@
 | `gateway/voice_command.py` | `accept_voice_command` — вход `POST /v1/voice/command`, тело `VoiceCommand`, ответ `VoiceCommandResult`. Проверяет `X-Internal-Secret`, сам ничего не исполняет |
 | `vera_shared/db/models_voice.py` | `VoiceCommandRow` — строка очереди (миграция 035) |
 | `vera_shared/voice_commands.py` | операции с очередью, см. ниже |
-| `bot_telegram/voice_worker.py` | воркер бота: забирает поручение и отвечает владельцу |
+| `bot_telegram/voice_worker.py` | воркер бота: цикл, который забирает поручения и отвечает владельцу. Части — `voice_step.py`, `voice_open.py`, `voice_failures.py`, `voice_texts.py`, см. [voice-worker-modules.md](./voice-worker-modules.md) |
 | `bot_telegram/brain.py` | `ask_brain` — вопрос мозгу тем же путём, что и текстовое сообщение боту; ответ — `BrainAnswer`, сбой — `BrainError`. `save_event` пишет ответ Веры событием |
 
 ### Очередь (`vera_shared/voice_commands.py`)
@@ -48,7 +48,7 @@
 - `pending_notifications` / `mark_notified` — ошибки, о которых владельцу ещё
   не сообщили, и отметка, что сообщили.
 
-### Тексты владельцу (`bot_telegram/voice_worker.py`)
+### Тексты владельцу (`bot_telegram/voice_texts.py`)
 
 - `ack_text` — «Услышала: „…“. Делаю.» (команда старого слушателя, без карточки), затем ответ мозга.
 - `NOT_DONE_TEXT` — такая же команда при окне IT STEP: одна строка, что просьба не выполнена и её надо повторить. Мозг не спрашиваем, строка очереди закрывается.
@@ -332,7 +332,7 @@ title, next_action, refs (`source_ref`, сомнения) и пост. Собы�
 Postgres (`tests/integration/test_voice_help_pg.py`): на SQLite `FOR UPDATE`
 пуст, и два одновременных `claim` там проходят оба.
 
-**Бот** (`bot_telegram/voice_worker.py` → `open_and_notify`, затем
+**Бот** (`bot_telegram/voice_open.py` → `open_and_notify`, затем
 `bot_telegram/help_worker.py` в том же голосовом цикле) открывает задачу и
 отмечает `opened`. При сомнении в источнике отдельного сообщения от голосового цикла нет,
 вопрос доставляет `office_questions`. `track_help` отмечает реальное принятие внутри

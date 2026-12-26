@@ -268,3 +268,24 @@ data: {"topic":"inbox","cursor":"90212"}
 - `prefs.py`: `get_prefs`, `put_pref`, `read_prefs`, тело `PrefValue` (`value`, `updated_at`), `CHANGED_ELSEWHERE`;
   `prefs_repo.py`: `prefs_with_versions`, `version_text`, `put_pref_seen`, `update_pref`, `put_pref`, `delete_pref`;
   модель `ConsolePrefRow` (`vera_shared/db/models_console.py`).
+
+### Questions on the desktop
+
+The owner desktop reads `GET /console/api/desktop/questions` once per refresh.
+`get_owner_questions` serves the `OwnerQuestions` response containing individual
+`OwnerQuestion` entries, built by `owner_questions` from the same owner-visible
+board projection. This read-only contract is separate from the full task detail.
+The existing owner-session guard, board ordering, `asks_owner` filter, open
+question status and text masking are the same as before. The endpoint loads
+attention as a batch and fetches the matching question rows in one query, rather
+than asking for each complete task card (its history, estimates and accounting).
+Only an uncertain answer submission needs a separate detail read to verify its
+outcome. Confirmed answers are removed immediately. A failed read keeps drafts
+and the previous list with the standard stale notice. A confirmed expired 401
+keeps the draft under the existing session notice (see console-typed-text.md);
+403 clears private questions and shows access denied. A revoked/unknown 401
+clears the screen and redirects to sign-in. Task queue delta keys invalidate
+related cached details. Displayed cards and the desktop refresh in parallel
+with the queue; only displayed details bypass their cache before the delta arrives.
+Full/unknown updates retain the broad cache invalidation fallback. The
+`invalidateNonTaskReads` helper refreshes widget caches without clearing other task details.

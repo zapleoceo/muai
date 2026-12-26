@@ -9,7 +9,7 @@ from functools import cache
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-READERS = {"on", "mode", "text", "number"}
+READERS = {"on", "mode", "text", "optional_text", "number"}
 #: служба compose → пакеты её образа с собственным кодом
 PACKAGES = {
     "gateway": ("gateway",), "mcp": ("vera_mcp",), "mcp-hub": ("vera_hub",), "brain-triage": ("brain_triage",),

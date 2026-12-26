@@ -7,7 +7,7 @@ from typing import Any
 
 from vera_shared.db import duet_pending as pending
 from vera_shared.db.duet_usage import Denied
-from vera_shared.office import outbound
+from vera_shared.office import outbound, outbound_journal, outbound_message
 from vera_shared.office.intake_common import office_room
 
 log = logging.getLogger(__name__)
@@ -25,19 +25,19 @@ def preview(chat_id: int) -> dict[str, Any]:
 
 
 async def require_card(task_id: str) -> None:
-    if not await outbound.exists(office_room(), task_id):
+    if not await outbound_journal.exists(office_room(), task_id):
         raise Denied(404, "task_not_found")
 
 
 async def journal(task_id: str | None, key: str, chat_id: int, text: str, agent: str,
-                  step: str = outbound.STARTED) -> None:
+                  step: str = outbound_message.STARTED) -> None:
     """The card gets the action without the text, before the bot can see the row and add the outcome."""
     if task_id is None:
         return
     try:
         await outbound.record_direct(
-            office_room(), task_id, outbound.Message(
+            office_room(), task_id, outbound_message.Message(
                 key, pending.payload_hash(chat_id, None, text), "telegram", TITLE),
-            outbound.coordinator(agent), step)
+            outbound_message.coordinator(agent), step)
     except Exception:
         log.exception("telegram_duet message to the owner: card journal failed")

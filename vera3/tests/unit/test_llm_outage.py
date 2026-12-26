@@ -9,8 +9,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 from vera_shared.llm import outage
-from vera_shared.llm.broker_client import BrokerCallFailed
-from vera_shared.llm.broker_errors import LOCAL_POOL
+from vera_shared.llm.broker_errors import LOCAL_POOL, BrokerCallFailed
 from vera_shared.llm.circuit import (
     classify_broker_error,
     llm_cooldown_remaining_s,

@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock
 import pytest
 from bot_telegram import office_questions as office
 from console_kit import client, console_app
-from dashboard.console import prompt_feedback
+from dashboard.console import prompt_feedback_inbox
 from dashboard.console.financier import event_review
 from dashboard.console.inbox import (
     continuity,
@@ -370,7 +370,7 @@ async def test_an_agent_answer_is_no_example_and_no_feedback_of_the_owner(sqlite
     assert bool((await _body(ident)).get("revisit_requested")) == (by == OWNER)
     now = utc_naive_now()
     async with get_session() as db:
-        rows = await prompt_feedback._inbox(db, now - timedelta(hours=1), now + timedelta(hours=1), [])
+        rows = await prompt_feedback_inbox._inbox(db, now - timedelta(hours=1), now + timedelta(hours=1), [])
     assert bool(rows) == (by == OWNER)
 
 

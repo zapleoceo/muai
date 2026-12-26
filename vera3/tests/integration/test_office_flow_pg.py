@@ -31,7 +31,7 @@ from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomMessageRow
 from vera_shared.office import task_intake
 from vera_shared.office.acl import OfficePrincipal
-from vera_shared.office.outbound import SendRefused
+from vera_shared.office.outbound_message import SendRefused
 from vera_shared.office.owner_task import console_origin, owner_acts
 from vera_shared.room import watchdog
 from vera_shared.room.task_errors import StaleLease, TaskBusy

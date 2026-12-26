@@ -5,7 +5,8 @@ from unittest.mock import AsyncMock
 import pytest
 from console_kit import client, console_app
 from dashboard.console import prompt_catalog as catalog
-from dashboard.console import prompt_feedback as feedback
+from dashboard.console import prompt_feedback_collect as collector
+from dashboard.console import prompt_feedback_effect as measure
 from dashboard.console import prompt_proposals as review
 from dashboard.console.studio_team import state
 from fastapi import HTTPException
@@ -77,7 +78,7 @@ async def test_external_retry_checks_actual_result_before_resending(sqlite_db, m
     assert await review.decide(ident, review.Decision(action="accept")) == {"status": "accepted"}
     save.assert_awaited_once()
     now = utc_naive_now()
-    rows = await feedback.collect_feedback(now - timedelta(minutes=2), now + timedelta(minutes=2))
+    rows = await collector.collect_feedback(now - timedelta(minutes=2), now + timedelta(minutes=2))
     assert [(r["kind"], r["agents"]) for r in rows] == [("nightly_accepted", ["sniffer"])]
 
 
@@ -89,7 +90,7 @@ async def test_accepted_proposal_returns_as_a_signal_with_before_and_after(sqlit
     assert await review.decide(edited, review.Decision(action="accept", text="Своё")) == {"status": "accepted"}
     assert await review.decide(declined, review.Decision(action="reject")) == {"status": "rejected"}
     await review.note_accepted(await state.require(review.KIND, accepted), edited=False)  # a repeat adds nothing
-    rows = await feedback.collect_feedback(start, utc_naive_now() + timedelta(minutes=1))
+    rows = await collector.collect_feedback(start, utc_naive_now() + timedelta(minutes=1))
     assert sorted(r["feedback"] for r in rows) == [
         "Владелец принял ночное предложение · без изменений · обработка входящих",
         "Владелец принял ночное предложение · с правкой владельца · обработка входящих"]
@@ -104,8 +105,8 @@ async def test_accepted_proposal_returns_as_a_signal_with_before_and_after(sqlit
     assert {item["id"] for item in items} == {accepted, edited}
     for item in items:
         assert item["status"] == "accepted" and "after" not in item
-        assert item["effect"]["questions"]["text"] == feedback.LITTLE
-        assert item["effect"]["rejections"]["text"] == feedback.LITTLE
+        assert item["effect"]["questions"]["text"] == measure.LITTLE
+        assert item["effect"]["rejections"]["text"] == measure.LITTLE
     assert next(i for i in items if i["id"] == edited)["effect"]["project"] == "office"
 
 
@@ -154,9 +155,9 @@ async def test_an_undone_change_has_no_numbers(sqlite_db):
 
 
 async def test_the_screen_and_the_text_show_the_same_percent():
-    for whole in range(feedback.EFFECT_MIN, 201):
+    for whole in range(measure.EFFECT_MIN, 201):
         for part in range(whole + 1):
             side = {"cards": whole, "asked": part}
-            share = feedback._compare(side, side, "asked", "cards")
+            share = measure._compare(side, side, "asked", "cards")
             shown = int(share["before"] * 100 + 0.5)  # Math.round in prompt-proposals.js
             assert share["text"] == f"До {shown}% из {whole}, после {shown}% из {whole}"

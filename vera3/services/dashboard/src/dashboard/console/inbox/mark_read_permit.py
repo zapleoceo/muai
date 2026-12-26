@@ -42,6 +42,8 @@ async def refusal(asked: gmail_mark_read.MarkRead) -> str | None:
     """A reason code, or None when this very letter may be marked now."""
     if gmail_mark_read.mode() == "off":
         return "mark_read_off"
+    if not gmail_mark_read.scoped(asked, gmail_mark_read.exact_scope()):
+        return "outside_exact_scope"
     rows = await repo.events(ident=asked.event_id, detail=True)
     if not rows:
         return "event_not_found"
@@ -61,7 +63,7 @@ async def refusal(asked: gmail_mark_read.MarkRead) -> str | None:
     if (stamp(receipt) != asked.decision or mark.get("reaction") not in quiet
             or mark.get("expected") or mark.get("tx_id")):
         return "decision_changed"
-    return None if await admitted(row, receipt) else gmail_mark_read.NOT_ADMITTED
+    return None if await admitted(row, receipt, exact=asked.exact) else gmail_mark_read.NOT_ADMITTED
 
 
 @router.post(gmail_mark_read.PERMIT_PATH, include_in_schema=False)
@@ -69,4 +71,8 @@ async def permit(request: Request, asked: gmail_mark_read.MarkRead) -> dict[str,
     if not internal_secret_ok(request.headers.get("x-internal-secret"),
                               os.environ.get("INTERNAL_SECRET")):
         raise HTTPException(401, "invalid_grant")
-    return {"refused": await refusal(asked)}
+    # A pre-pilot dashboard must not accidentally grant the stricter mode to a newer ingestor.
+    result = {"refused": await refusal(asked)}
+    if asked.exact:
+        result["scope"] = "exact"
+    return result

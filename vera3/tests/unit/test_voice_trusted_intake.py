@@ -17,7 +17,7 @@ from datetime import timedelta
 from unittest.mock import AsyncMock, patch
 
 import pytest
-from bot_telegram import help_worker, voice_worker
+from bot_telegram import help_worker, voice_failures, voice_step, voice_worker
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from fastapi import FastAPI
 from gateway.voice_command import router
@@ -106,9 +106,9 @@ async def send(command_id: str, key: Ed25519PrivateKey | None = None, *, header:
 
 
 async def run(rec: Recorder) -> None:
-    with patch.object(voice_worker, "ask_brain", AsyncMock()), \
-         patch.object(voice_worker, "save_event", AsyncMock()):
-        while await voice_worker.process_one(rec, OWNER):
+    with patch.object(voice_step, "ask_brain", AsyncMock()), \
+         patch.object(voice_step, "save_event", AsyncMock()):
+        while await voice_step.process_one(rec, OWNER):
             pass
 
 
@@ -280,7 +280,7 @@ async def due(command_id: str, **values) -> None:
 async def _silent_wait(rec: Recorder, command_id: str, instruction: str) -> VoiceCommandRow:
     """Строка ждёт, наружу ничего не вышло."""
     assert await help_worker.track_help(rec, utc_naive_now() + timedelta(hours=5)) == 0
-    assert await voice_worker.notify_failed(rec) == 0
+    assert await voice_failures.notify_failed(rec) == 0
     assert await tasks_in(ROOM) == [] and await messages_in(ROOM) == []
     assert await owner_questions() == [] and rec.sent == []
     row = await queue_row(command_id)
@@ -423,8 +423,8 @@ async def test_hanging_model_does_not_delay_a_full_command(model, monkeypatch):
     await pair(key)
     await send("vc-frag", key, instruction="ну и вот", doubts=["mid_sentence"], at=(1, 4))
     rec = Recorder()
-    with patch.object(voice_worker, "ask_brain", AsyncMock()), \
-         patch.object(voice_worker, "save_event", AsyncMock()):
+    with patch.object(voice_step, "ask_brain", AsyncMock()), \
+         patch.object(voice_step, "save_event", AsyncMock()):
         loop = asyncio.create_task(voice_worker.run_forever(rec, OWNER))
         try:
             await asyncio.wait_for(started.wait(), 5)
@@ -465,8 +465,8 @@ class Gauge:
 async def working(rec: Recorder):
     """Настоящий цикл воркера. Выход — смерть процесса вместе с фоновым разбором."""
     before = asyncio.all_tasks()
-    with patch.object(voice_worker, "ask_brain", AsyncMock()), \
-         patch.object(voice_worker, "save_event", AsyncMock()), \
+    with patch.object(voice_step, "ask_brain", AsyncMock()), \
+         patch.object(voice_step, "save_event", AsyncMock()), \
          patch.object(voice_worker, "POLL_S", 0.01):
         loop = asyncio.create_task(voice_worker.run_forever(rec, OWNER))
         try:
@@ -548,7 +548,7 @@ async def test_busy_judge_leaves_fragments_untouched_in_the_queue(model):
     await _batch(key)
     slot = asyncio.create_task(asyncio.sleep(60))
     try:
-        assert await voice_worker.process_one(Recorder(), OWNER, {slot}) is False
+        assert await voice_step.process_one(Recorder(), OWNER, {slot}) is False
     finally:
         slot.cancel()
     assert model.await_count == 0
