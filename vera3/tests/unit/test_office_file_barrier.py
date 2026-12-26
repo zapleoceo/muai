@@ -505,7 +505,7 @@ async def test_a_late_holder_returns_or_closes_the_card_over_busy_files(sqlite_d
 async def test_no_code_writes_a_holder_past_the_barrier() -> None:
     """A new path to a lease must call the barrier: both `enter` and the check, in the same function.
     A function inside a function runs in the transaction of the outer one, so it is judged with it."""
-    checks, givers = {"refusal", "allows"}, {"apply_claim", "give_lease"}
+    checks, givers = {"refusal", "allows"}, {"apply_claim", "give_lease", "resume_lease"}
     takes, enters = {}, set()
     root = SHARED.parents[1]
     for path in (*SHARED.rglob("*.py"), *root.glob("services/*/src/**/*.py")):

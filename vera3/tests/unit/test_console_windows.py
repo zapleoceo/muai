@@ -93,7 +93,7 @@ async def test_reset_to_defaults_is_the_exact_rollback(sqlite_db):
 
 async def test_reset_with_nothing_saved_writes_nothing(sqlite_db):
     async with client(console_app()) as c:
-        assert (await put(c, None)).json() == {"prefs": {}, "cursor": ""}
+        assert (await put(c, None)).json() == {"prefs": {}, "versions": {}, "cursor": ""}
 
 
 async def race(first, second, at_a: int, at_b: int):
@@ -168,7 +168,7 @@ async def test_no_secrets_stored_value_is_allowlisted_and_size_limited(sqlite_db
 
 async def test_nothing_breaks_without_saved_prefs_server_side(sqlite_db):
     async with client(console_app()) as c:
-        assert (await c.get("/console/api/prefs")).json() == {"prefs": {}, "cursor": ""}
+        assert (await c.get("/console/api/prefs")).json() == {"prefs": {}, "versions": {}, "cursor": ""}
         assert (await put(c, None)).json()["prefs"] == {}
         assert (await c.get("/console/api/queue", params={"tab": "active"})).status_code == 200
 

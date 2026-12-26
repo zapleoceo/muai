@@ -60,7 +60,7 @@ async def test_active_board_delta_counts_closed_without_returning_the_card(sqlit
 async def test_prefs_roundtrip_limit_and_delete(sqlite_db):
     async with client(console_app()) as c:
         empty = (await c.get("/console/api/prefs")).json()
-        assert empty == {"prefs": {}, "cursor": ""}
+        assert empty == {"prefs": {}, "versions": {}, "cursor": ""}
         saved = (await c.put("/console/api/prefs/board", json={"value": {"inbox": [10, 20, 600, 400]}})).json()
         assert saved["prefs"] == {"board": {"inbox": [10, 20, 600, 400]}} and saved["cursor"]
         again = (await c.put("/console/api/prefs/board", json={"value": {"inbox": [0, 0, 1, 1]}})).json()
@@ -73,6 +73,50 @@ async def test_prefs_roundtrip_limit_and_delete(sqlite_db):
         assert gone["prefs"] == {}
     async with client(console_app(), signed_in=False) as c:
         assert (await c.get("/console/api/prefs")).status_code == 401
+
+
+async def test_prefs_edit_from_a_second_tab_is_refused_not_lost(sqlite_db):
+    """Обе вкладки видели одну версию: правка второй, сделанная по устаревшей версии, — 409, первая цела."""
+    url = "/console/api/prefs/board"
+    async with client(console_app()) as tab_a, client(console_app()) as tab_b:
+        created = await tab_a.put(url, json={"value": {"column": "work"}, "updated_at": None})
+        assert created.status_code == 200
+        seen = created.json()["versions"]["board"]
+        assert (await tab_b.get("/console/api/prefs")).json()["versions"]["board"] == seen
+        first = await tab_a.put(url, json={"value": {"column": "done"}, "updated_at": seen})
+        assert first.status_code == 200 and first.json()["versions"]["board"] != seen
+        late = await tab_b.put(url, json={"value": {"column": "me"}, "updated_at": seen})
+        assert late.status_code == 409 and "другой вкладке" in late.json()["detail"]
+        stored = (await tab_b.get("/console/api/prefs")).json()
+        assert stored["prefs"]["board"] == {"column": "done"}
+        # по свежей версии правка проходит; удаление по устаревшей тоже отказ
+        fresh = stored["versions"]["board"]
+        assert (await tab_b.put(url, json={"value": None, "updated_at": seen})).status_code == 409
+        again = await tab_b.put(url, json={"value": {"column": "me"}, "updated_at": fresh})
+        assert again.status_code == 200 and again.json()["prefs"]["board"] == {"column": "me"}
+        # «настройки не было» (null), а она уже есть — тоже отказ, а не перезапись
+        assert (await tab_a.put(url, json={"value": {"column": "x"}, "updated_at": None})).status_code == 409
+        gone = await tab_a.put(url, json={"value": None, "updated_at": again.json()["versions"]["board"]})
+        assert gone.status_code == 200 and "board" not in gone.json()["prefs"]
+
+
+async def test_prefs_repeat_with_current_version_writes_nothing(sqlite_db):
+    url = "/console/api/prefs/area"
+    async with client(console_app()) as c:
+        saved = (await c.put(url, json={"value": "work", "updated_at": None})).json()
+        same = (await c.put(url, json={"value": "work", "updated_at": saved["versions"]["area"]})).json()
+    assert same["versions"] == saved["versions"] and same["cursor"] == saved["cursor"]
+
+
+async def test_prefs_old_client_without_version_writes_as_before(sqlite_db):
+    url = "/console/api/prefs/area"
+    async with client(console_app()) as c:
+        await c.put(url, json={"value": "work"})
+        over = await c.put(url, json={"value": "personal"})
+        assert over.status_code == 200 and over.json()["prefs"]["area"] == "personal"
+        assert (await c.put(url, json={"value": None})).json()["prefs"] == {}
+        bad = await c.put(url, json={"value": "work", "updated_at": "не время"})
+        assert bad.status_code == 422
 
 
 async def test_topic_probes_follow_prefs(sqlite_db):

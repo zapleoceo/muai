@@ -30,9 +30,11 @@ from vera_shared.inbox.clarification import (
     request_clarification,
 )
 from vera_shared.inbox.contracts import InboxCandidate
-from vera_shared.inbox.project_rules import load_project_rules
+from vera_shared.inbox.policy import QUESTION as QUESTION_TEXT
+from vera_shared.inbox.project_rules import PROJECT_RULES_KIND, load_project_rules
 from vera_shared.inbox.wake import MEDIA, TRIAGE, wake
 from vera_shared.office.intake_common import office_room
+from vera_shared.pult_bridge import VIA_MCP
 from vera_shared.room.personal import private_project
 from vera_shared.timeutil import utc_naive_now
 
@@ -92,7 +94,7 @@ class Thread:
     async def event(self, event_id: int, _budget_ms: int, /) -> ContextResult:
         text = self.case.later.get("text", self.case.text)
         thread = [{"event_id": event_id, "at": "", "author": self.case.sender, "text": t}
-                  for t in (*self.case.thread, text)]
+                  for t in (*self.case.thread, text, *self.case.after)]
         cards = [OPEN_CARD] if self.case.open_card else []
         return ContextResult({"thread": thread, "author": {"name": self.case.sender, "role": None},
                               "open_tasks": cards, "degraded": False}, "ok")
@@ -151,10 +153,16 @@ async def _arrive(case: Case, ident: int) -> None:
 
 async def _answered(case: Case, ident: int) -> None:
     await st.put(inbox.RECEIPT, str(ident), {"decision": "memory", "review": True, "dispatcher_reaction": "needs_owner"})
+    if case.learned:
+        await st.put(PROJECT_RULES_KIND, case.learned, {"text": "Вопросы проекта ведёт исполнитель."})
     async with get_session() as db:
-        assert await request_clarification(db, ident, "Как поступить с этим сообщением?")
-    async with get_session() as db:
-        assert await answer_clarification(db, ident, case.answer)
+        assert await request_clarification(db, ident, QUESTION_TEXT if case.learned else "Как поступить с этим сообщением?")
+    by = VIA_MCP.set(case.helper)
+    try:
+        async with get_session() as db:
+            assert await answer_clarification(db, ident, case.answer)
+    finally:
+        VIA_MCP.reset(by)
 
 
 async def _pass(case: Case, ident: int, ports: Ports) -> None:
