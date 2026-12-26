@@ -12,7 +12,13 @@ from vera_shared.db.models_office_offers import OfficeOfferRow as Offer
 from vera_shared.db.models_room import RoomMessageRow as Message
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.inbox import live_dispatcher
-from vera_shared.office import common_pool, device_route, fitness, pm_access, pm_models
+from vera_shared.office import (
+    common_pool,
+    device_route,
+    fitness,
+    pm_access,
+    pm_owner_choice,
+)
 from vera_shared.office.dispatch import offers_repo
 from vera_shared.office.dispatch.canary import is_canary
 from vera_shared.office.dispatcher_names import DISPATCHERS, SERVER_DISPATCHER
@@ -77,7 +83,7 @@ async def _advance(db: AsyncSession, item: Item, task: Task, now: datetime, *,
         from dashboard.console.inbox.device_delivery import deliver_device
         await deliver_device(db, item, task, now, machine)
         return False
-    policy = await pm_models.policy_for(db, task)
+    policy = await pm_owner_choice.policy_for(db, task)
     if policy and "access_required" in policy:
         return await delivery_pm._deliver_pm(db, item, task, now, policy)
     if policy and not policy.get("manual"):
@@ -86,7 +92,7 @@ async def _advance(db: AsyncSession, item: Item, task: Task, now: datetime, *,
             return rerouted
     # Server_Dispatcher is a queue, never a recipient. A dashboard worker
     # inheriting a ticket must keep the same checks and ACK clock.
-    automatic = not policy and task.auto_pickup and not await pm_models.owner_assigned(db, task)
+    automatic = not policy and task.auto_pickup and not await pm_owner_choice.owner_assigned(db, task)
     private = is_personal(task)
     grant = bool(automatic and await pm_access.configured(db, task.project))
     addressed = bool(recipient and details.get("sent_at") and details.get("deadline"))

@@ -7,7 +7,7 @@ from datetime import datetime, timedelta
 from functools import partial
 
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
-from vera_shared.office import common_pool, fitness, pm_models
+from vera_shared.office import common_pool, fitness, pm_lease_refusal
 from vera_shared.office.dispatch import offers_repo
 from vera_shared.office.dispatch.canary import is_canary
 from vera_shared.office.dispatcher_names import DISPATCHERS, SERVER_DISPATCHER
@@ -104,7 +104,7 @@ async def _deliver_pm(db, item, task, now, policy):
         if (deadline and now >= deadline and recipient and recipient == policy.get("executor_principal")
                 and await delivery_hold._hold(db, item, task, now, before)):
             return False
-        reason = (pm_models.waiting(is_personal(task)) if not policy.get("manual")
+        reason = (pm_lease_refusal.waiting(is_personal(task)) if not policy.get("manual")
                   else "Назначенный владельцем исполнитель пока недоступен.")
         if not policy.get("manual") and policy.get("models"):
             reason = selection.waiting_for(policy["models"], lacking) + " " + reason

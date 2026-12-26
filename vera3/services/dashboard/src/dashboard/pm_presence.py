@@ -12,7 +12,7 @@ from vera_shared.db.models_office_registry import OfficeExecutorRow as Reg
 from vera_shared.db.models_room import RoomMessageRow as Message
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
-from vera_shared.office import pm_models
+from vera_shared.office import pm_model_fit, pm_owner_choice
 from vera_shared.office.intake_common import office_room
 from vera_shared.office.live_signal import WORKING, signal_of
 from vera_shared.office.pm_presence import (
@@ -52,7 +52,7 @@ def _manager(info, reg):
               if isinstance(m, str) and m}
     if len(models) != 1:
         return None
-    model = pm_models.family(models.pop())
+    model = pm_model_fit.family(models.pop())
     if model in ("terra", "sol", "astra"):
         return "dot"
     if model in ("haiku", "sonnet", "opus"):
@@ -110,7 +110,7 @@ async def _check(db, key, now, may_ask):
             or area_of(task, load_rules()) != PERSONAL
             or any(isinstance(ref, dict) and ref.get("kind") == "jira" for ref in task.refs or ())):
         return False
-    policy = await pm_models.policy_for(db, task)
+    policy = await pm_owner_choice.policy_for(db, task)
     if policy and (policy.get("manual") or not policy.get("trusted")):
         return False
     client = await _binding(db, task)

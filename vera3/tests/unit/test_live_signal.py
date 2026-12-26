@@ -14,7 +14,7 @@ from test_pm_presence import _held
 from vera_mcp.server import build_app
 from vera_shared.db.models_office_registry import OfficeExecutorRow as Reg
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
-from vera_shared.office import live_signal, pm_models
+from vera_shared.office import live_signal, pm_executor_profiles
 from vera_shared.office import pm_presence as pulse
 from vera_shared.office.absence import presence_of
 from vera_shared.room.lease_instances import register_instance
@@ -186,10 +186,10 @@ async def test_a_closed_session_gets_no_new_work(sqlite_db):
                                      client_info={"executor_model": "gpt-6.1-terra"})
     ident = issued["instance_id"]
     async with sqlite_db() as db:
-        assert ident in await pm_models.profiles(db, utc_naive_now())
+        assert ident in await pm_executor_profiles.profiles(db, utc_naive_now())
     await live_signal.record({signal_key(issued): "closed"}, "codex")
     async with sqlite_db() as db:
-        assert ident not in await pm_models.profiles(db, utc_naive_now())
+        assert ident not in await pm_executor_profiles.profiles(db, utc_naive_now())
 
 
 @pytest.mark.asyncio
@@ -203,13 +203,13 @@ async def test_a_signal_brings_no_switched_off_or_released_session_back(sqlite_d
     await live_signal.record({signal_key(issued): "working"}, "codex")
     assert (await overview.overview()).registrations[0].presence == "offline"
     async with sqlite_db() as db:
-        assert ident not in await pm_models.profiles(db, utc_naive_now())
+        assert ident not in await pm_executor_profiles.profiles(db, utc_naive_now())
         (await db.get(Reg, ident)).status = "enrolling"
     await free_session(registration_reference(ident, 1), live_lease_confirmed=True)
     await live_signal.record({signal_key(issued): "working"}, "codex")
     assert await _marks(sqlite_db) == {ident: None}
     async with sqlite_db() as db:
-        assert ident not in await pm_models.profiles(db, utc_naive_now())
+        assert ident not in await pm_executor_profiles.profiles(db, utc_naive_now())
 
 
 @pytest.mark.asyncio

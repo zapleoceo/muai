@@ -16,7 +16,7 @@ from vera_shared.db.models_office_registry import OfficeExecutorRow as Reg
 from vera_shared.db.models_room import RoomMessageRow as Message
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
-from vera_shared.office import device_route, pm_models, pm_presence, task_intake
+from vera_shared.office import device_route, pm_lease_refusal, pm_presence, task_intake
 from vera_shared.office.acl import OfficePrincipal
 from vera_shared.office.registry.access_workspaces_service import revoke_workspace
 from vera_shared.room import tasks
@@ -58,9 +58,9 @@ async def test_live_device_requires_matching_epoch_and_receipt(sqlite_db, monkey
         msgs = (await db.scalars(select(Message).where(Message.to_agent == "claude"))).all()
         assert len(msgs) == 1 and msgs[0].body.startswith("Local,")
         for wrong in (None, LeaseIdentity(ident, epoch + 1), LeaseIdentity("other", epoch)):
-            assert await pm_models.refusal(db, task, now, "claude", "Local", wrong)
+            assert await pm_lease_refusal.refusal(db, task, now, "claude", "Local", wrong)
         for principal, session in (("dot", "Local"), ("claude", None), ("claude", "Other")):
-            assert await pm_models.refusal(db, task, now, principal, session,
+            assert await pm_lease_refusal.refusal(db, task, now, principal, session,
                                            LeaseIdentity(ident, epoch))
         assert not await delivery_accept._accepted(db, task, now)
     await tasks.claim(room="main", task_id=key, agent="claude", session="Local",
@@ -84,7 +84,7 @@ async def test_wait_without_matching_workspace(sqlite_db, monkeypatch, machine):
         await delivery._advance(db, ticket, task, now, server_dispatcher=True)
         assert ticket.body["state"] == "waiting_executor" and ticket.body["reason"]
         assert not await db.scalar(select(Message).where(Message.to_agent.is_not(None)))
-        assert await pm_models.refusal(db, task, now, "claude", "Local", LeaseIdentity(ident, epoch))
+        assert await pm_lease_refusal.refusal(db, task, now, "claude", "Local", LeaseIdentity(ident, epoch))
 
 
 @pytest.mark.parametrize(("wording", "machine", "state"), [
@@ -97,13 +97,13 @@ async def test_bound_card_for_two_devices(sqlite_db, monkeypatch, wording, machi
         assert await device_route.requested_machine(db, task) == machine
         await delivery._advance(db, ticket, task, now, server_dispatcher=True)
         assert ticket.body["state"] == state
-        refused = await pm_models.refusal(db, task, now, "claude", "Local", LeaseIdentity(ident, epoch))
+        refused = await pm_lease_refusal.refusal(db, task, now, "claude", "Local", LeaseIdentity(ident, epoch))
         assert bool(refused) is (machine == "?")
         if machine == "?":
             assert "устройства acer и asus" in ticket.body["reason"]
         (await db.get(Reg, ident)).machine = "LAB-7"
         await db.flush()
-        assert await pm_models.refusal(db, task, now, "claude", "Local", LeaseIdentity(ident, epoch))
+        assert await pm_lease_refusal.refusal(db, task, now, "claude", "Local", LeaseIdentity(ident, epoch))
 
 
 async def test_missed_request_can_retry_after_fresh_poll(sqlite_db, monkeypatch):
@@ -114,7 +114,7 @@ async def test_missed_request_can_retry_after_fresh_poll(sqlite_db, monkeypatch)
         await delivery._advance(db, ticket, task, now, server_dispatcher=True)
         deadline = now + delivery_issue.ACK
         who = LeaseIdentity(ident, epoch)
-        assert await pm_models.refusal(db, task, deadline, "claude", "Local", who)
+        assert await pm_lease_refusal.refusal(db, task, deadline, "claude", "Local", who)
         for at in (deadline, deadline + timedelta(seconds=5), deadline + delivery_issue.ACK):
             await delivery._advance(db, ticket, task, at, server_dispatcher=True)
             assert ticket.body["state"] == "waiting_executor"
@@ -204,7 +204,7 @@ async def test_only_automatic_ordinary_intake(sqlite_db, monkeypatch):
                            agent="owner", source_kind="human",
                            data={"after": {"responsible": "Manual"}})
         assert await device_route.requested_machine(db, task) is None
-        assert not await pm_models.refusal(db, task, utc_naive_now(), "dot", "Manual", None)
+        assert not await pm_lease_refusal.refusal(db, task, utc_naive_now(), "dot", "Manual", None)
 
 
 async def test_existing_legacy_lease_can_return(sqlite_db, monkeypatch):

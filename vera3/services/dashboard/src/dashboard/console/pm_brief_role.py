@@ -4,7 +4,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from vera_shared.office import common_pool, pm_engine, pm_models
+from vera_shared.office import common_pool, pm_engine, pm_model_fit
 from vera_shared.redact_view import redact_view
 
 from dashboard.console import office_pm, pm_role
@@ -115,7 +115,7 @@ async def _unprepared(row: Row, why: str) -> Row | None:
     return {**basis, "brief": f"Исходное доверенное поручение; {why}. "
                               "Уточни контекст, оцени сложность, выполни с обязательным ОТК.\n"
                               + "\n".join(filter(None, (order_terms(row), redact_view(row["goal"])))),
-            "complexity": "complex", "models": list(pm_models.CLASSES["complex"]), "qa_required": True,
+            "complexity": "complex", "models": list(pm_model_fit.CLASSES["complex"]), "qa_required": True,
             "decision_reason": f"{why}; исходная доверенная задача, независимая проверка.", "executor_model": None}
 
 

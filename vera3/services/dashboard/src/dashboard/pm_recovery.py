@@ -11,7 +11,7 @@ from vera_shared.db import models_office_registry  # noqa: F401 — office_offer
 from vera_shared.db.models_office_offers import OfficeOfferRow as Offer
 from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room import RoomTaskRow as Task
-from vera_shared.office import pm_models
+from vera_shared.office import pm_owner_choice
 from vera_shared.office.dispatch.offers_repo import withdraw_open
 from vera_shared.office.executors.broker_marks import unresolved
 from vera_shared.office.intake_common import auto_pickup
@@ -62,7 +62,7 @@ async def _scheduled_return(db, row):
             or not row.holder_session or row.holder_session != row.responsible
             or row.waiting_decision_owner or not auto_pickup()
             or (row.project or "").casefold() not in {"office", "vera", "muai", "academy"}
-            or await pm_models.owner_assigned(db, row) or await pm_models.policy_for(db, row)):
+            or await pm_owner_choice.owner_assigned(db, row) or await pm_owner_choice.policy_for(db, row)):
         return False
     events = select(Event).where(Event.room == row.room, Event.task_id == row.task_id)
     wait = await db.scalar(events.where(Event.kind == "waiting").order_by(Event.id.desc()).limit(1))
@@ -176,7 +176,7 @@ async def _parked_for_quota(db: AsyncSession, row: Task, label: Attention, now: 
     if (not _event_counts(row, label) or label.state != "waiting" or not row.auto_pickup
             or not row.lease_holder or not row.lease_until or row.lease_until <= now
             or row.pending_handoff_to or row.waiting_decision_owner or not quota_only(row.waiting_reason)
-            or await pm_models.owner_assigned(db, row) or await awaited_ci(db, row)
+            or await pm_owner_choice.owner_assigned(db, row) or await awaited_ci(db, row)
             or await unresolved(db, row.room, row.task_id)):
         return False
     events = select(Event).where(Event.room == row.room, Event.task_id == row.task_id)

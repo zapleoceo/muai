@@ -8,7 +8,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskRow as Task
-from vera_shared.office import pm_models
+from vera_shared.office import pm_owner_choice
 from vera_shared.office.absence import presence_of
 from vera_shared.office.dispatcher_names import SERVER_DISPATCHER
 from vera_shared.office.intake_common import office_room
@@ -47,7 +47,7 @@ async def _replace(room: str, key: str, now: datetime) -> bool:
         row = await db.get(Task, (room, key), with_for_update={"skip_locked": True})
         if (not row or row.status in _FINAL or not row.responsible or row.pending_handoff_to or is_personal(row) or is_external(row)
                 or _own_timer(row) or (await presence_of(db, [row.responsible], now)).get(row.responsible, True)
-                or await pm_models.owner_assigned(db, row)):
+                or await pm_owner_choice.owner_assigned(db, row)):
             return False
         previous, chosen = row.responsible, await _successor(db, row, now)
         if not chosen or chosen == previous:

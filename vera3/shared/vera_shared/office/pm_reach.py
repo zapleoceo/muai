@@ -1,5 +1,5 @@
 """May this session be handed this card. One answer for the hand-out (`selection.pm_routes`) and for the wait for a
-better session (`pm_models._better_free`): nobody waits for a session that the card would never be sent to."""
+better session (`pm_lease_refusal._better_free`): nobody waits for a session that the card would never be sent to."""
 from __future__ import annotations
 
 import re
@@ -23,7 +23,7 @@ from vera_shared.room.personal import private_recipient
 
 #: They hand cards out and get none from the choice itself.
 COORDINATORS = frozenset({"PM_Astra_Acer", "PM_Astra_Cloud"})
-Profile = tuple[str, str, str | None]  # principal, session, declared model, see pm_models.profiles
+Profile = tuple[str, str, str | None]  # principal, session, declared model, see pm_executor_profiles.profiles
 PROJECTS = {"vera": "Vera", "muai": "Vera", "office": "Office", "aibroker": "AIbroker",
             "veranda": "Veranda", "sim": "SIM"}
 SPECIALTIES = {
