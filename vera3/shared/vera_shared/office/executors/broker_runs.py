@@ -18,6 +18,7 @@ from vera_shared.llm.usage_receipts import save_receipt
 from vera_shared.office.executors.broker_alerts import alert_quota_cycle, alert_stopped
 from vera_shared.office.executors.broker_branch import look_up_branch
 from vera_shared.office.executors.broker_check import answered, locate, too_early, unclear
+from vera_shared.office.executors.broker_ci_github import full_ci
 from vera_shared.office.executors.broker_continue_lost import continue_lost
 from vera_shared.office.executors.broker_evidence import WorkspaceEvidenceSink, evidence_from
 from vera_shared.office.executors.broker_faults import (
@@ -54,6 +55,7 @@ from vera_shared.office.executors.broker_run_state import (
 )
 from vera_shared.office.executors.broker_run_store import LEASE_S, led_by_another
 from vera_shared.room import task_lifecycle
+from vera_shared.room.ci_hand_in import HandIn
 from vera_shared.room.task_errors import StaleLease
 from vera_shared.voice_help.attest_state import is_attested
 
@@ -104,6 +106,10 @@ async def _hand_over(who: LeaseHolder, run: ActiveRun, published: dict) -> None:
             log.warning("PR of broker run %s: %s", run.run_id, type(exc).__name__)
             run.pr = PullRequest(None, "internal_error", UNCHECKED)
     if run.pr.url and run.release_request is None:
+        run.ci = full_ci(run.project_key, run.pr.url, full_sha(published))
+        if run.ci is not None:
+            run.release_request = "Запрос на выпуск уйдёт после полного CI"
+            return
         run.release_to, run.release_request = await release_target(run.project_key)
 
 
@@ -132,8 +138,11 @@ async def release_settled(who: LeaseHolder, run: ActiveRun, outcome: RunOutcome)
         stopped = not outcome.out_of_quota and faults >= FAULT_LIMIT
     await journal(who, run, "settled")
     handed_in = status == "blocked" and not stopped and run.pr is not None and run.pr.url
-    await release_run(who, run, "blocked" if stopped else status, note[:4000 - len(why)] + why,
-                      temporary, review=handed_in or None)
+    ci = (run.ci, HandIn(run.run_id, run.project_key, run.pr.notice)) if run.ci and run.pr else None
+    waits = await release_run(who, run, "blocked" if stopped else status, note[:4000 - len(why)] + why,
+                              temporary, review=handed_in or None, ci=ci if handed_in else None)
+    if run.ci is not None and handed_in and not waits:  # карточка ждёт владельца: ожидания CI нет
+        run.release_to, _ = await release_target(run.project_key)
     if outcome.out_of_quota and faults >= QUOTA_ALERT_LIMIT:
         await alert_quota_cycle(who, run, faults)
     if stopped:

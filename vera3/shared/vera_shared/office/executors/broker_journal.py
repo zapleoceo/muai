@@ -62,6 +62,8 @@ async def journal(who: LeaseHolder, run: ActiveRun,
         mark["work"] = work
     if state == "settled" and (handed := _handed(run)):
         mark["handed"] = handed
+        if run.session:
+            mark["session"] = run.session
     if state == "settled" and run.base_moved:
         mark["base_moved"] = True
     text = _TEXT[state].format(run.run_id)

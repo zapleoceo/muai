@@ -43,6 +43,7 @@ class By(StrEnum):
     FORGOTTEN = "executor_forgotten"
     OWNER_CONTINUE = "owner_continue"
     OWNER_START = "owner_start"
+    CI = "ci_red"
 
 
 #: Кто → (из каких статусов, в какие). Чего здесь нет, того карточка не делает.
@@ -57,6 +58,7 @@ TRANSITIONS: dict[By, tuple[tuple[str, ...], tuple[str, ...]]] = {
     By.RECEIPT: (LIVE_STATUSES, (DONE,)),
     By.CANCEL: (LIVE_STATUSES, (CANCELLED,)),
     By.VOICE_DENIED: (LIVE_STATUSES, (CANCELLED,)),
+    By.CI: ((BLOCKED,), (OPEN,)),
     **{by: (LIVE_STATUSES, (OPEN,)) for by in (
         By.ANSWER, By.WATCHDOG, By.JANITOR, By.PM, By.FORGOTTEN, By.OWNER_CONTINUE, By.OWNER_START)},
 }
