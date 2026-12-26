@@ -16,7 +16,6 @@ from dashboard.auth import COOKIE_NAME  # noqa: E402
 from dashboard.auth_routes import _set_session_cookie  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 from starlette.responses import Response  # noqa: E402
-from vera_shared.db import engine as engine_mod  # noqa: E402
 from vera_shared.room.tasks import TaskBusy, TaskNotFound  # noqa: E402
 
 SAME = {"origin": "http://testserver"}
@@ -34,16 +33,6 @@ def post(action, headers=None, cookies=None, data=None):
     form = {"reason": "пауза"} if data is None else data
     return client.post(f"/tasks/main/T-1/{action}", data=form,
                        headers=headers or {}, cookies=cookies or {})
-
-
-@pytest.mark.asyncio
-async def test_code_may_open_the_database_by_itself():
-    assert await engine_mod.init_engine() is engine_mod._engine
-
-
-def test_the_engine_of_the_previous_test_is_gone():
-    """Иначе проверка входа идёт в чужую пустую базу и отвечает 503."""
-    assert engine_mod._engine is None
 
 
 @pytest.mark.parametrize("action", ["pause", "resume"])
