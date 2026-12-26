@@ -19,8 +19,9 @@ from sqlalchemy import BigInteger, DateTime, Numeric, bindparam, text
 from vera_shared.db.engine import get_session
 from vera_shared.events.visibility import not_hidden_sql
 from vera_shared.finance import auto_journal
-from vera_shared.finance.explain_repo import OWNER_ANSWER, SHOP
+from vera_shared.finance.explain_questions import SHOP
 from vera_shared.finance.explain_rules import identifies
+from vera_shared.finance.explain_view import OWNER_ANSWER
 from vera_shared.finance.recipient_name import numbered
 from vera_shared.inbox.finance_source import POSTINGS
 from vera_shared.projects.source_identity import veranda_mail_pattern

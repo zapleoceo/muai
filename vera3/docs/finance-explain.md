@@ -28,7 +28,19 @@
 ## Шаг 2. Таблица объяснений (миграция 106, флаг `FINANCE_EXPLAIN`)
 Миграция `106_fin_explanations.sql` (добавляющая; откат — `rollback/106_fin_explanations.down.sql`) создаёт `fin_explanations`
 (объяснение операции: статус, кем, правило, уверенность, связанная операция) и `fin_explain_rules` (правила владельца).
-`fin_transactions` не пишется. Репозиторий — `vera_shared.finance.explain_repo`:
+`fin_transactions` не пишется. Запросы разделены по обязанностям (пульт, этап 8; поведение, SQL и транзакции прежние):
+
+| Модуль `vera_shared.finance.…` | Что в нём |
+|---|---|
+| `explain_view` | флаг `enabled`, `storage_available`, `OWNER_ANSWER`, `explanation_join`, `explanation_field`; чтение для экрана: `visible_explanations`, `explanation_of`, `owner_answer`, `narrowed_rules` |
+| `explain_questions` | вопрос «и для следующих таких же»: `for_next`, `SHOP`, `PATTERN_MAX` |
+| `explain_owner_rules` | правила владельца: `rules`, `revoked`, `rule_history`, `learning_ready`, `LEARNED`; решения о правиле `revoke_rule`, `narrow_rule` |
+| `explain_answers` | ответы владельца: `add_rule`, `add_answer`, `rule_key`, ручное объяснение `owner_edit` |
+| `explain_write` | запись в живом контуре (`_save`, `_live`, `LOCK_SCOPE`), объяснение кодом `code_ready`, `write_code`; отмена: `rollback`, `undone` |
+| `explain_pass` | проход правил: `run_rules`, `apply_rules_to`, `LOOKBACK_LIMIT`, `RefsProvider` |
+
+Набор внешних функций и их параметры проверяет `tests/unit/test_finance_explain_split.py`.
+
 - Правило из ответа владельца (`source_ref`) без миграции 139 `run_rules` не записывает (предложение `rule_offer`
   Финансиста). С ней (решение владельца 25.12, FIN-07) правило с отметкой «и для следующих» записывается само с
   `explained_by='owner_rule'`. Условия, счета, журнал `fin_auto_journal` (`vera_shared.finance.auto_journal`) и отмена
@@ -62,4 +74,5 @@
 используются в списке, фильтрах, подсчёте «На разбор» и записи ручного ответа. Ручное решение имеет приоритет над
 автоматическим, из двух ручных версий видна более свежая. Лента до применения 106 использует прежние поля проводки.
 
-Тесты: `tests/unit/test_finance_explain_repo.py`, `tests/integration/test_finance_explanations_pg.py`.
+Тесты: `tests/unit/test_finance_explain_repo.py`, `tests/unit/test_finance_explain_split.py`,
+`tests/integration/test_finance_explanations_pg.py`.

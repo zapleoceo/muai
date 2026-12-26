@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException, Path
 from pydantic import BaseModel, Field
-from vera_shared.finance import auto_journal, explain_repo
+from vera_shared.finance import auto_journal, explain_owner_rules
 from vera_shared.timeutil import utc_naive_now
 
 from dashboard.console import actions
@@ -51,13 +51,13 @@ async def reject_suggestion(body: Refusal, suggestion_id: int = Path(ge=1)) -> d
 @router.get("/financier/rules")
 async def get_rules() -> dict:
     """Правила из ответов владельца: действующие, заменённые более поздним ответом и отозванные."""
-    return {"items": await explain_repo.rule_history()}
+    return {"items": await explain_owner_rules.rule_history()}
 
 
 @router.post("/financier/rules/{rule_id}/revoke", dependencies=[Depends(actions.require_same_origin)])
 async def revoke_rule(rule_id: int = Path(ge=1)) -> dict:
     """Отзыв владельца: новые операции по правилу не объясняются, подходившие один раз возвращаются в разбор."""
-    if not await explain_repo.revoke_rule(rule_id):
+    if not await explain_owner_rules.revoke_rule(rule_id):
         raise HTTPException(404, "нет действующего правила")
     return {"ok": True}
 
@@ -70,7 +70,7 @@ class Narrowing(BaseModel):
 @router.post("/financier/rules/{rule_id}/narrow", dependencies=[Depends(actions.require_same_origin)])
 async def narrow_rule(body: Narrowing, rule_id: int = Path(ge=1)) -> dict:
     """Решение владельца о счетах правила. По умолчанию правило из ответа действует на любой свой счёт."""
-    if not await explain_repo.narrow_rule(rule_id, body.narrowed):
+    if not await explain_owner_rules.narrow_rule(rule_id, body.narrowed):
         raise HTTPException(404, "нет действующего правила из ответа")
     return {"ok": True}
 

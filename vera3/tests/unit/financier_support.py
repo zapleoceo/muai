@@ -119,7 +119,7 @@ class Rule:
 
 
 def fake_f5(rules: list[Rule] | None = None, known: dict[int, dict[str, Any]] | None = None) -> dict[str, Any]:
-    """explain_rules (#312) и explain_repo (#322): правило владельца по подстроке, как в F5."""
+    """explain_rules (#312) и модули запросов F5 (#322), которые зовёт deps_plan: правило владельца по подстроке."""
     def explain(tx: Any, others: Any, owner: list[Rule], **_: Any) -> Any:
         hay = f"{tx.counterparty_raw or ''} {tx.description or ''}".casefold()
         hit = [r for r in owner if r.pattern.casefold() in hay]
@@ -141,10 +141,12 @@ def fake_f5(rules: list[Rule] | None = None, known: dict[int, dict[str, Any]] | 
     async def revoked() -> list[Rule]:
         return []
 
+    # При выключенном F5 apply_rules_to (explain_pass) и code_ready (explain_write) не зовутся.
     return {"vera_shared.finance.explain_rules": SimpleNamespace(Tx=FTx, explain=explain),
-            "vera_shared.finance.explain_repo": SimpleNamespace(rules=owner_rules, explanation_of=explanation_of,
-                                                                owner_answer=owner_answer, undone=undone,
-                                                                revoked=revoked, enabled=lambda: False)}
+            "vera_shared.finance.explain_owner_rules": SimpleNamespace(rules=owner_rules, revoked=revoked),
+            "vera_shared.finance.explain_view": SimpleNamespace(explanation_of=explanation_of,
+                                                                owner_answer=owner_answer, enabled=lambda: False),
+            "vera_shared.finance.explain_write": SimpleNamespace(undone=undone)}
 
 
 def install(monkeypatch: Any, f7: FakeF7 | None = None, f5: dict[str, Any] | None = None) -> None:

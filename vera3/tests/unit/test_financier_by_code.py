@@ -25,7 +25,13 @@ from test_financier_backlog import (  # noqa: F401 — фикстура clock
 from test_financier_owner_rules import rules_db  # noqa: F401 — фикстура
 from test_financier_passes import CTX as ONE
 from vera_shared.db.models_console import ConsoleStudioItemRow as Doc
-from vera_shared.finance import auto_journal, explain_repo, feed
+from vera_shared.finance import (
+    auto_journal,
+    explain_answers,
+    explain_view,
+    explain_write,
+    feed,
+)
 
 pytestmark = pytest.mark.asyncio
 CTX = replace(ONE, refs={"mono:k1", "mono:k2", "bybit:S"})
@@ -61,7 +67,7 @@ async def _half(db, ident, amount, account=1, at="09:00:00", *, said=None, **mor
 
 
 async def _written(*ids):
-    return [found and found["explained_by"] for found in [await explain_repo.explanation_of(i) for i in ids]]
+    return [found and found["explained_by"] for found in [await explain_view.explanation_of(i) for i in ids]]
 
 
 async def _pass(clock, ask=None):  # noqa: F811
@@ -75,7 +81,7 @@ async def test_the_only_pair_is_written_for_both_halves(code_db, clock):  # noqa
     await _half(code_db, 2, "100", 2, "09:01:00")
     await _pass(clock, ask)
     assert await _written(1, 2) == ["code", "code"]
-    assert (await explain_repo.explanation_of(1))["linked_tx_id"] == 2
+    assert (await explain_view.explanation_of(1))["linked_tx_id"] == 2
     assert await suggestions.open_list() == [] and not calls
     assert [(r["tx_id"], r["action"]) for r in await auto_journal.entries(CTX.refs)] == [(2, "applied"), (1, "applied")]
     shown = (await feed.named(CTX.refs, {1}))[1]
@@ -222,7 +228,7 @@ async def test_refusing_an_offer_withdraws_what_code_wrote_meanwhile(code_db, cl
     await _half(code_db, 2, "100", 2)
     await _pass(clock)
     offer, = await suggestions.open_list()
-    assert await explain_repo.write_code([1, 2], "Перевод", "transfer:1:2", CTX.refs, "transfer:1:2")
+    assert await explain_write.write_code([1, 2], "Перевод", "transfer:1:2", CTX.refs, "transfer:1:2")
     assert await suggestions.reject(offer["id"])
     assert await _written(1, 2) == [None, None]
 
@@ -237,7 +243,7 @@ async def test_only_named_bybit_card_purchases_are_written(code_db, clock):  # n
     await _op(code_db, 6, "-5", name="Shop, проценты по кредиту")  # не слова банка целиком
     await _pass(clock, ask)
     assert await _written(1, 2, 3, 4, 5, 6) == ["code", *[None] * 5]
-    assert (await explain_repo.explanation_of(1))["explanation"] == "Покупка: Shop One"
+    assert (await explain_view.explanation_of(1))["explanation"] == "Покупка: Shop One"
     assert len(calls) == 5
 
 
@@ -254,7 +260,7 @@ async def test_owner_decision_during_the_review_wins(code_db, clock):  # noqa: F
     await _op(code_db, 1, "-9", 7, kind="card", name="Shop One")
     tx = await engine_role._operation(CTX, 1)
     found = await review.assess(tx, CTX)
-    await explain_repo.owner_edit(1, "Подарок")
+    await explain_answers.owner_edit(1, "Подарок")
     with pytest.raises(RuntimeError):
         await review.propose(tx, found)
     assert await _written(1) == ["owner"]
