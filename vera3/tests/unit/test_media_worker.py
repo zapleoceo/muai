@@ -11,7 +11,7 @@ os.environ.setdefault("INTERNAL_SECRET", "test-internal-secret")
 os.environ.setdefault("BROKER_URL", "https://aib.zapleo.com")
 os.environ.setdefault("BROKER_PROJECT_KEY", "aib_prj_test")
 
-from unittest.mock import AsyncMock, patch  # noqa: E402
+from unittest.mock import AsyncMock, MagicMock, patch  # noqa: E402
 
 import pytest  # noqa: E402
 
@@ -32,6 +32,13 @@ def broker_notes(monkeypatch):
     """The notes about the broker job go to the database, which most tests here do not have."""
     monkeypatch.setattr(rec, "_submit_key", AsyncMock(return_value="key-1"))
     monkeypatch.setattr(rec, "_keep_job", AsyncMock())
+
+
+@pytest.fixture(autouse=True)
+def upkeep(monkeypatch):
+    """The loop looks after the queue as well, its queries are checked in test_media_requeue."""
+    monkeypatch.setattr(mw.media_requeue, "run", run := AsyncMock(return_value=True))
+    return run
 
 
 def test_main_module_wires_up():
@@ -208,7 +215,7 @@ async def test_claim_limits_telegram_before_lease(voice_only):
     sess = _FakeClaimSession()
     with patch.object(repo, "get_session", lambda: sess):
         await repo._claim_batch(1, voice_only=voice_only)
-    selection = sess.sql.split("SELECT id FROM events")[1].split("FOR UPDATE")[0]
+    selection = sess.sql.split("AS died FROM events")[1].split("FOR UPDATE")[0]
     assert "source = 'telegram'" in selection.split("ORDER BY")[0]
 
 
@@ -225,15 +232,11 @@ async def test_claim_batch_builds_kind_filter_only_when_voice_only():
         assert "media_kind' IN ('voice','audio')" in sess2.sql.split("ORDER BY")[0]
 
 
-def test_lease_covers_worst_case_batch():
-    """Строка не должна дожить до конца обработки с протухшим лизом — иначе её
-    подхватит соседняя реплика и работа сгорит дважды (двойного текста не
-    будет, finalize сверяет triage_status). Батч идёт параллельно, поэтому его
-    длительность — максимум по строкам: дедлайн vision плюс скачивание."""
-    worst_row_s = rec.VISION_DEADLINE_S + 60      # + скачивание (таймаут 55с)
-    assert worst_row_s <= repo.LEASE_MIN * 60
-    # Запас держим и на случай возврата к последовательной обработке.
-    assert repo.LEASE_MIN * 60 >= repo.BATCH * rec.VISION_DEADLINE_S
+def test_lease_is_short_and_outlives_a_voice_without_renewals():
+    """Второй вызов whisper, пока идёт первый, — вторая оплата: у голосового нет номера задания."""
+    voice_s = 60 + 120   # скачивание и ответ
+    assert voice_s < repo.LEASE_MIN * 60 <= 600
+    assert repo.RENEW_S * 3 < repo.LEASE_MIN * 60, "одна неудачная запись не должна стоить брони"
 
 
 def test_vision_deadline_exceeds_the_client_default():
@@ -705,7 +708,8 @@ async def test_giving_up_forgets_the_broker_job():
     sess = _FakeSession()
     with patch.object(repo, "get_session", lambda: sess):
         await repo._on_failure(9, {"media_retry_count": 2}, "vision: x", {"media_submit_key": "key-1"})
-    assert "- 'media_job_id' - 'media_submit_key'," in sess.calls[0][0]
+    sql, params = sess.calls[0]
+    assert "- 'media_job_id' - 'media_submit_key')" in sql and params["kept"] == "{}"
 
 
 @pytest.mark.asyncio
@@ -1091,3 +1095,117 @@ async def test_unsaved_job_id_does_not_break_the_recognition(monkeypatch):
 
     monkeypatch.setattr(repo, "get_session", broken)
     await repo._keep_job({"id": 5, "metadata": {}}, 77)
+
+
+# --- lease renewal, cut off attempts, upkeep of the queue ---
+
+
+@pytest.fixture
+def one_row(monkeypatch):
+    row = {"id": 5, "metadata": {"media_lease_id": "mine"}}
+    monkeypatch.setattr(mw, "RENEW_S", 0.01)
+    monkeypatch.setattr(mw, "llm_cooldown_remaining_s", AsyncMock(return_value=0))
+    monkeypatch.setattr(mw, "_claim_limit", AsyncMock(return_value=1))
+    monkeypatch.setattr(mw, "_claim_batch", AsyncMock(return_value=[row]))
+    return row
+
+
+@pytest.mark.asyncio
+async def test_lease_is_renewed_while_the_row_is_in_work(monkeypatch, one_row):
+    import asyncio
+
+    renewed, enough = [], asyncio.Event()
+
+    async def renew(row):
+        renewed.append(row)
+        if len(renewed) == 1:
+            raise RuntimeError("db")   # one failed renewal must not be the last one
+        if len(renewed) == 3:
+            enough.set()
+
+    async def handle(_row):
+        await asyncio.wait_for(enough.wait(), 3)
+
+    monkeypatch.setattr(mw, "_renew", renew)
+    monkeypatch.setattr(mw, "_handle_row", handle)
+    assert await mw._turn() == 0
+    assert renewed == [one_row] * 3
+    await asyncio.sleep(0.05)
+    assert len(renewed) == 3, "a finished row is still held"
+
+
+@pytest.mark.asyncio
+async def test_renewal_ends_when_the_lease_is_lost(monkeypatch, one_row):
+    import asyncio
+
+    monkeypatch.setattr(mw, "_renew", renew := AsyncMock(side_effect=repo.LeaseLost("5")))
+    monkeypatch.setattr(mw, "_handle_row", lambda _row: asyncio.sleep(0.1))
+    assert await mw._turn() == 0
+    assert renew.await_count == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("rowcount", [0, 1])
+async def test_renew_checks_the_owner(monkeypatch, rowcount):
+    sess = _FakeSession(rowcount)
+    monkeypatch.setattr(repo, "get_session", lambda: sess)
+    row = {"id": 5, "metadata": {"media_lease_id": "mine"}}
+    if rowcount:
+        await repo._renew(row)
+    else:
+        with pytest.raises(repo.LeaseLost):
+            await repo._renew(row)
+    sql, params = sess.calls[0]
+    assert "metadata->>'media_lease_id' = :lease" in sql and params == {"id": 5, "lease": "mine"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("spent,action", [(0, "retry#1 in 2m"), (1, "retry#2 in 15m"), (2, "degraded")])
+async def test_a_cut_off_attempt_is_spent_without_a_new_call(monkeypatch, spent, action):
+    """The worker died with the row. The limit is the same as for failures, and the broker job stays known."""
+    import json
+
+    notes = {"media_job_id": 7, "media_submit_key": "key-1"}
+    sess = _FakeSession()
+    monkeypatch.setattr(repo, "get_session", lambda: sess)
+    monkeypatch.setattr(mw, "_process_one", process := AsyncMock())
+    monkeypatch.setattr(mw, "try_wake", wake := AsyncMock())
+    monkeypatch.setattr(mw.log, "warning", said := MagicMock())
+    await mw._handle_row({"id": 5, "died": True, "metadata": {
+        "media_lease_id": "new", "media_retry_count": spent, **notes}})
+    process.assert_not_awaited()
+    [(_, params)] = sess.calls
+    assert params["lease"] == "new" and "cut off" in params["err"]
+    assert json.loads(params.get("kept") or params["carry"]) == notes
+    assert said.call_args.args[-1] == action
+    assert wake.await_count == (action == "degraded")
+    if action == "degraded":
+        assert params["perm"] == "false"
+    else:
+        assert params["cnt"] == spent + 1
+
+
+@pytest.mark.asyncio
+async def test_failed_write_does_not_put_the_text_into_the_log(monkeypatch, caplog):
+    monkeypatch.setattr(mw, "_process_one", AsyncMock(return_value=("secret words", {}, None)))
+    monkeypatch.setattr(mw, "_on_success", AsyncMock(side_effect=RuntimeError("[parameters: secret words]")))
+    await mw._handle_row({"id": 5, "metadata": {}})
+    assert "finalize event 5 failed" in caplog.text and "secret" not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_worker_looks_after_the_queue_until_the_stop(monkeypatch, upkeep):
+    import asyncio
+
+    stop = asyncio.Event()
+
+    async def run(**kwargs):
+        assert kwargs == {"only_if_due": True}
+        if upkeep.await_count == 1:
+            raise RuntimeError("db")   # the next check comes all the same
+        stop.set()
+
+    upkeep.side_effect = run
+    monkeypatch.setattr(mw, "REQUEUE_CHECK_S", 0)
+    await asyncio.wait_for(mw._upkeep(stop), 3)
+    assert upkeep.await_count == 2

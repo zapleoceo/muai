@@ -151,6 +151,7 @@ ALLOWED = {
     (MEDIA, "facts"): "запись в базу",
     (MEDIA, "extra_meta or {}"): "запись в базу",
     (MEDIA, "carry_meta or {}"): "запись в базу",
+    (MEDIA, "carry_meta if keep_job and carry_meta else {}"): "запись в базу",
     (SHARED + "office/agents/vera_runner.py", "payload"): "сервисы его пока не вызывают",
     (SHARED + "graph/rel_verify.py", "[self.event_id, self.subject, self.predicate, self.object]"): "ключ кэша",
     (SHARED + "agent_runtime/prompt.py", "value"): "каталог инструментов из кода",
