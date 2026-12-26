@@ -258,9 +258,15 @@ def _grouped(golden: Case) -> Case:
 
 
 async def test_the_golden_inbox_asks_the_owner_no_more_and_loses_nothing(named_owner):
-    """Every golden case with one model call keeps an allowed outcome, now that the owner's username is known."""
-    judged = [_grouped(golden) for golden in load_cases()
+    """Every golden case with one model call keeps an allowed outcome, now that the owner's username is known.
+
+    A case marked `xfail` is a known defect of master that test_golden_inbox.py keeps failing on purpose. None of
+    them is a group chat, so the addressee never touches them, and they are left out here."""
+    single = [golden for golden in load_cases()
               if golden.calls == 1 and isinstance(golden.model, dict) and not golden.later and not golden.answer]
+    known = [golden for golden in single if golden.xfail]
+    assert not [golden.id for golden in known if _grouped(golden) is not golden]
+    judged = [_grouped(golden) for golden in single if not golden.xfail]
     await prepare_inbox()
     seen = {golden.id: (await run_case(golden, n, scripted_ports(golden))).outcome for n, golden in enumerate(judged, 1)}
     assert {name: got for name, got in seen.items()
