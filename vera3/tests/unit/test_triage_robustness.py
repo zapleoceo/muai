@@ -72,7 +72,8 @@ def test_claim_returning_carries_fence_fields():
 def test_worker_updates_are_fenced():
     import inspect
 
-    from brain_triage import worker
-    src = inspect.getsource(worker.process_pending)
-    assert "EventRow.triage_started_at == started_by_id[event_id]" in src
+    from brain_triage import result_write
+    src = inspect.getsource(result_write)
+    assert "EventRow.triage_started_at == row.triage_started_at" in src
+    assert src.count("update(EventRow).where(*_fence(row))") == 2   # итог и замена отвергнутого итога
     assert "fenced_out" in src

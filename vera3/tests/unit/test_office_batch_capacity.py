@@ -1,6 +1,9 @@
 """A session names its number once. After that the normal request, without the argument, gives a batch."""
 from __future__ import annotations
 
+import asyncio
+from types import SimpleNamespace
+
 import pytest
 from sqlalchemy import select
 from test_office_batch_delivery import _ask, _ids, _listen, _set
@@ -17,6 +20,7 @@ from vera_shared.db.models_room_lease import RoomLeaseInstanceRow
 from vera_shared.office import batch_capacity, batch_quota
 from vera_shared.office.batch_capacity import INVITATION, KEY
 from vera_shared.office.batch_delivery import MAX_CARDS
+from vera_shared.room import visit
 from vera_shared.room.lease_instances import register_instance
 from vera_shared.room.source_kind import AGENT, writing_as
 from vera_shared.room.task_queue import next_task
@@ -122,6 +126,10 @@ async def test_every_way_to_work_invites_only_in_the_mode(sqlite_db, office, mon
         return batch_quota.Left(9, "reserve")
 
     monkeypatch.setattr(batch_quota, "cards_left", _plenty)
+    # Проба подсказки молча сдаётся через 1,5 с; первый прогон на занятом CI бывает дольше
+    # (KeyError 'work_hint' в [off], PR #992). Как `_slow_machine` в test_room_idle_hint.py.
+    real_timeout = asyncio.timeout
+    monkeypatch.setattr(visit, "asyncio", SimpleNamespace(timeout=lambda _seconds: real_timeout(30)))
     monkeypatch.setenv("OFFICE_PM_BATCHES", mode)
     async with office() as o:
         entered = await o.call("claude", "hello", model="fixture-1", session="Laptop")

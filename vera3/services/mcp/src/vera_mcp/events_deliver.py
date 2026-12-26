@@ -16,6 +16,7 @@ from datetime import datetime, timedelta
 
 import httpx
 from sqlalchemy import func, select, update
+from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.backoff import exp_backoff
 from vera_shared.crypto import decrypt
 from vera_shared.db.engine import get_session
@@ -75,13 +76,29 @@ def _reason(outcome: int | str) -> str:
     return f"http_{outcome}" if isinstance(outcome, int) else str(outcome)
 
 
-async def _revoke_all(sub_id: str) -> None:
-    async with get_session() as s:
-        await s.execute(update(RoomEventSubscriptionRow)
-                        .where(RoomEventSubscriptionRow.id == sub_id).values(status="revoked"))
-        await s.execute(update(RoomEventOutboxRow)
-                        .where(RoomEventOutboxRow.subscription_id == sub_id,
-                               RoomEventOutboxRow.status == "pending").values(status="revoked"))
+async def _revoke_others(s: AsyncSession, row: RoomEventOutboxRow) -> None:
+    """Отзыв подписки строки и её прочих pending в той же транзакции, что и итог строки."""
+    await s.execute(update(RoomEventSubscriptionRow)
+                    .where(RoomEventSubscriptionRow.id == row.subscription_id)
+                    .values(status="revoked"))
+    await s.execute(update(RoomEventOutboxRow).where(
+        RoomEventOutboxRow.subscription_id == row.subscription_id,
+        RoomEventOutboxRow.status == "pending", RoomEventOutboxRow.id != row.id)
+        .values(status="revoked"))
+
+
+async def _held(s: AsyncSession, row_id: int, attempt: int) -> RoomEventOutboxRow | None:
+    """Строка под замком, если она ещё pending и бронь этой попытки никто не перехватил.
+
+    Бронь могла истечь, пока попытка шла, и строку взяла новая попытка (attempts вырос):
+    тогда старая попытка строку не трогает. Замок держится до коммита итога, поэтому
+    проверка номера и запись итога атомарны относительно чужого `_claim`.
+    """
+    q = (select(RoomEventOutboxRow)
+         .where(RoomEventOutboxRow.id == row_id, RoomEventOutboxRow.status == "pending",
+                RoomEventOutboxRow.attempts == attempt)
+         .with_for_update())
+    return (await s.execute(q)).scalars().first()
 
 
 def principal_still_authorised(principal: str, room: str) -> bool:
@@ -89,12 +106,14 @@ def principal_still_authorised(principal: str, room: str) -> bool:
     return principal in configured_agents(include_internal=False) and room in allowed_rooms()
 
 
-async def _claim(row_id: int, at: datetime) -> bool:
+async def _claim(row_id: int, at: datetime) -> int | None:
     """Бронь одной строки прямо перед отправкой: attempts+1 и срок отдельным коммитом.
 
     Срок считается от момента брони, а не от начала прохода, с запасом на всю попытку
     (она не дольше SUBSCRIBER_DEADLINE_S): вторая копия службы строку не возьмёт, пока
     эта её отправляет. Строка, у которой попытки уже кончились, закрывается без отправки.
+    Возвращает номер забронированной попытки: по нему `_prepare` и `_settle` отличают
+    свою бронь от более поздней.
     """
     async with get_session() as s:
         q = (select(RoomEventOutboxRow)
@@ -103,23 +122,23 @@ async def _claim(row_id: int, at: datetime) -> bool:
              .with_for_update(skip_locked=True))
         row = (await s.execute(q)).scalars().first()
         if row is None:
-            return False
+            return None
         if row.attempts >= MAX_ATTEMPTS:
             _close(row, "failed", NO_OUTCOME, at)
             log.warning("mcp event %s sub=%s failed: %s", row.event_id, row.subscription_id,
                         NO_OUTCOME)
-            return False
+            return None
         row.attempts += 1
         pause = SUBSCRIBER_DEADLINE_S + backoff_delay(row.attempts)
         row.next_attempt_at = at + timedelta(seconds=pause)
-        return True
+        return row.attempts
 
 
-async def _prepare(row_id: int, now: datetime) -> _Ready | None:
-    """Проверки до отправки; закрытая строка или чужой статус дают None."""
+async def _prepare(row_id: int, attempt: int, now: datetime) -> _Ready | None:
+    """Проверки до отправки; закрытая строка, чужой статус или чужая бронь дают None."""
     async with get_session() as s:
-        row = await s.get(RoomEventOutboxRow, row_id)
-        if row is None or row.status != "pending":
+        row = await _held(s, row_id, attempt)
+        if row is None:
             return None
         sub = await s.get(RoomEventSubscriptionRow, row.subscription_id)
         if sub is None or sub.status != "active" or (sub.expires_at and sub.expires_at <= now):
@@ -129,11 +148,8 @@ async def _prepare(row_id: int, now: datetime) -> _Ready | None:
             _close(row, "dropped", "body_too_large", now)
             return None
         if not principal_still_authorised(sub.principal, sub.room):
-            sub.status = "revoked"
             _close(row, "revoked", "principal_not_authorised", now)
-            await s.execute(update(RoomEventOutboxRow).where(
-                RoomEventOutboxRow.subscription_id == sub.id, RoomEventOutboxRow.status == "pending",
-                RoomEventOutboxRow.id != row.id).values(status="revoked"))
+            await _revoke_others(s, row)
             return None
         if not await may_notify(s, sub.principal, sub.room, row.task_id,
                                 message=announces_message(row, sub.room)):
@@ -156,18 +172,25 @@ async def _post(ready: _Ready, addresses: list[str]) -> int | str:
     return resp.status_code
 
 
-async def _settle(row_id: int, outcome: int | str, now: datetime) -> None:
-    """Итог попытки отдельным коммитом. Пауза до повтора считается от конца попытки."""
+async def _settle(row_id: int, attempt: int, outcome: int | str, now: datetime) -> bool:
+    """Итог попытки отдельным коммитом. Пауза до повтора считается от конца попытки.
+
+    Итог пишется, только если строка ещё за этой попыткой (`_held`); запоздалый итог после
+    чужой брони отбрасывается и даёт False. 410 отзывает подписку в той же транзакции.
+    """
     async with get_session() as s:
-        row = await s.get(RoomEventOutboxRow, row_id)
-        if row is None or row.status != "pending":
-            return
+        row = await _held(s, row_id, attempt)
+        if row is None:
+            log.info("mcp event row=%s attempt=%s outcome=%s: stale, ignored", row_id, attempt,
+                     outcome)
+            return False
         if isinstance(outcome, int) and 200 <= outcome < 300:
             _close(row, "delivered", None, now)
         elif outcome == 413:
             _close(row, "dropped", "http_413", now)
         elif outcome == 410:
             _close(row, "revoked", "http_410", now)
+            await _revoke_others(s, row)
         elif isinstance(outcome, str) and outcome.startswith("rejected:"):
             _close(row, "dropped", outcome.removeprefix("rejected:"), now)
         elif row.attempts >= MAX_ATTEMPTS:
@@ -178,22 +201,21 @@ async def _settle(row_id: int, outcome: int | str, now: datetime) -> None:
             row.next_attempt_at = later
         log.info("mcp event %s sub=%s attempt=%s outcome=%s", row.event_id, row.subscription_id,
                  row.attempts, outcome)
+        return True
 
 
-async def _attempt(row_id: int, now: datetime) -> None:
+async def _attempt(row_id: int, attempt: int, now: datetime) -> None:
     """Одна засчитанная попытка: проверки, запрос вне транзакции, итог."""
-    ready = await _prepare(row_id, now)
+    ready = await _prepare(row_id, attempt, now)
     if ready is None:
         return
     try:
         addresses = await check_callback_url(ready.callback_url)
     except CallbackRejected as exc:
-        await _settle(row_id, f"rejected:{exc.reason}", now)
+        await _settle(row_id, attempt, f"rejected:{exc.reason}", now)
         return
     outcome = await _post(ready, addresses)
-    await _settle(row_id, outcome, now)
-    if outcome == 410:
-        await _revoke_all(ready.sub_id)
+    await _settle(row_id, attempt, outcome, now)
 
 
 async def _deliver_subscriber(row_ids: list[int], clock: Callable[[], datetime]) -> int:
@@ -207,22 +229,25 @@ async def _deliver_subscriber(row_ids: list[int], clock: Callable[[], datetime])
     stop_at = loop.time() + SUBSCRIBER_DEADLINE_S
     spent = 0
     for row_id in row_ids:
-        left = stop_at - loop.time()
-        if left <= 0:
+        if stop_at - loop.time() <= 0:
             break
-        if not await _claim(row_id, clock()):
+        attempt = await _claim(row_id, clock())
+        if attempt is None:
             continue
         spent += 1
+        # Остаток считается после брони: ожидание соединения и замка в `_claim` уже
+        # потрачено, и попытка не должна пережить срок подписчика (и свою бронь).
+        left = stop_at - loop.time()
         try:
-            await asyncio.wait_for(_attempt(row_id, clock()), left)
+            await asyncio.wait_for(_attempt(row_id, attempt, clock()), left)
         except TimeoutError:
             log.warning("mcp event delivery: subscriber exceeded %ss deadline",
                         SUBSCRIBER_DEADLINE_S)
-            await _settle(row_id, "timeout", clock())
+            await _settle(row_id, attempt, "timeout", clock())
             break
         except Exception:
             log.exception("mcp event delivery: attempt failed row=%s", row_id)
-            await _settle(row_id, INTERNAL_ERROR, clock())
+            await _settle(row_id, attempt, INTERNAL_ERROR, clock())
     return spent
 
 

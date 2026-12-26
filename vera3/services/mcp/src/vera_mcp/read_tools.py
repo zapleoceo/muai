@@ -158,11 +158,15 @@ async def entity_context(
     name: Annotated[str | None, Field(min_length=2)] = None,
     raw_relationships: bool = False, include_mentions: bool = False,
 ) -> dict[str, Any]:
-    """Что известно о сущности: алиасы, членства, связи-пары (роли с весом и взаимодействиями), активность (по id или имени). raw_relationships=true добавляет записи relationships по одной (с id для relationship_retire); include_mentions=true — события, где человека упомянули (не его сообщения), с источником связи, и счёт «в области / вне области» для прозвищ. Everything known about one entity; connections are one per counterpart."""
+    """Что известно о сущности: алиасы, членства, связи-пары (роли с весом и взаимодействиями), активность (по id или имени; если имени подходят несколько — ответ ambiguous=true со списком candidates до 10 id и имён, повтори с entity_id). raw_relationships=true добавляет записи relationships по одной (с id для relationship_retire); include_mentions=true — события, где человека упомянули (не его сообщения), с источником связи, и счёт «в области / вне области» для прозвищ. Everything known about one entity; connections are one per counterpart."""
     if entity_id is None:
         if not name:
             raise ValueError("pass entity_id or name")
-        entity_id = await find_entity_by_name(name)
+        match = await find_entity_by_name(name)
+        if match.ambiguous:   # тёзки: список вместо случайного выбора
+            return redact_tree({**match.ambiguity(),
+                                "hint": "несколько совпадений: повтори с entity_id"})
+        entity_id = match.entity_id
         if entity_id is None:
             raise LookupError(f"no entity matching '{name}'")
     payload = await entity_context_payload(entity_id, raw_relationships=raw_relationships,

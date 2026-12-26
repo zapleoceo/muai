@@ -9,13 +9,14 @@ from collections.abc import Collection
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import Row, and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import load_only
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomMessageRow, RoomTaskEventRow, RoomTaskRow
 from vera_shared.office.batch_claims import BATCH, HIDDEN
 from vera_shared.office.batch_stages import Stage, batch_stages
+from vera_shared.pult_bridge import ACTOR, SEAT
 from vera_shared.redact_view import redact_view
 from vera_shared.room.attention import (
     ANSWERED,
@@ -25,6 +26,8 @@ from vera_shared.room.attention import (
     NEEDS_OWNER,
     RECOVERY_HOLD,
 )
+from vera_shared.room.personal import is_personal, private_recipient
+from vera_shared.room.privacy import may_name
 from vera_shared.room.qa import KINDS as QA_KINDS
 from vera_shared.room.wait_link import awaited_cards
 
@@ -102,7 +105,7 @@ async def _open_dependencies(s: AsyncSession, rows: list[RoomTaskRow]) -> dict[K
         return {}
     t = RoomTaskRow
     found = await s.scalars(
-        select(t).options(load_only(t.room, t.task_id, t.project, t.refs, t.paths, t.lease_holder,
+        select(t).options(load_only(t.room, t.task_id, t.project, t.personal, t.refs, t.paths, t.lease_holder,
                                     t.holder_session, t.lease_until))
         .where(t.room.in_({r for r, _ in wanted}), t.task_id.in_({d for _, d in wanted}),
                t.status.notin_(FINAL)))
@@ -166,15 +169,26 @@ def _by_holder(question, row: RoomTaskRow | None, now: datetime) -> bool:
     return waits or row.last_progress_at is None or row.last_progress_at <= question.created_at
 
 
+def reads_personal() -> bool:
+    """Агент читает Пульт под своим именем, без имени это сам владелец."""
+    actor, seat = ACTOR.get(), SEAT.get() or {}
+    return actor is None or private_recipient(actor, seat.get("session"))
+
+
+def reader_may_name(card: RoomTaskRow | Row) -> bool:
+    """Правило `room.privacy` для того, кто сейчас читает Пульт."""
+    return may_name(card) and (reads_personal() or not is_personal(card))
+
+
 def _dependency(row: RoomTaskRow, keys: Collection[str], found: dict[Key, RoomTaskRow], rules: AreaRules,
                 now: datetime, since: datetime | None = None) -> WaitsFor | None:
-    """Карточку другой области или с похожим на секрет номером не называем: только сам факт ожидания."""
+    """Карточку другой области, с номером-секретом или невидимую читателю не называем: только факт ожидания."""
     cards = [found[(row.room, str(d))] for d in keys
              if str(d) != row.task_id and (row.room, str(d)) in found]
     if not cards:
         return None
     area = area_of(row, rules)
-    shown = next((c for c in cards if area_of(c, rules) == area and _name(c.task_id)), None)
+    shown = next((c for c in cards if area_of(c, rules) == area and _name(c.task_id) and reader_may_name(c)), None)
     if shown is None:
         return WaitsFor(kind="task", since=since)
     live = _live(shown, now)

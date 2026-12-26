@@ -31,8 +31,15 @@ BROWSER = re.compile(r'^\s*(?:from|import) playwright|importorskip\("playwright'
 BASE_LIMIT_S = 25.0
 TEST_S = 0.3  # оценка на тест, пока файла нет в замерах
 FILE_LIMIT_S = 60.0  # для --deep: один файл шёл 12 минут и закрыл собой 730 других
-#: Реестр переключателей читает весь код с диска, по импортам его не найти. Цепочке миграций нужна база.
-ALWAYS = ("vera3/tests/unit/test_flags_registry.py", "vera3/tests/integration/test_migration_chain_pg.py")
+#: Общие сторожа: обходят весь код или сверяют общие правила, поэтому ломаются от чужих файлов, а по импортам
+#: их не найти. Идут первыми, быстрые раньше. Новый такой тест добавляйте сюда. Цепочке миграций нужна база.
+GUARDS = tuple(f"vera3/tests/{name}.py" for name in (
+    "unit/test_docs_index", "unit/test_graph_boundary", "unit/test_room_transitions", "unit/test_memory_entry",
+    "unit/test_crypto", "unit/test_timeutil", "unit/test_prompt_json_builders",
+    "unit/test_console_no_dangling_references", "unit/test_flags_registry", "unit/test_room_source_kind",
+    "unit/test_console_static_layout", "unit/test_mask_then_cut", "unit/test_office_offer_quota",
+    "unit/test_knowledge_candidates", "unit/test_console_library", "unit/test_office_file_barrier",
+    "unit/test_supervision_history", "integration/test_migration_chain_pg"))
 _FROM = re.compile(r"^[ \t]*from ([\w.]+) import (\([^)]*\)|[^\n#]*)", re.M)
 _IMPORT = re.compile(r"^[ \t]*import (\w+)", re.M)
 _BY_NAME = re.compile(r"import_module\(\s*['\"](\w+)['\"]")
@@ -115,8 +122,10 @@ def distances(start: list[str], graph: dict[str, set[str]]) -> dict[str, int]:
 
 def ranked_deep(changed: list[str], tests: dict[str, str], graph: dict[str, set[str]],
                 timings: dict[str, float]) -> list[str]:
-    """Все тесты, до которых изменение доходит через импорты. Первыми те, что на секунду работы вернее поймают
-    поломку: близкие к изменённому файлу, если от него зависит мало тестов, и быстрые."""
+    """Общие сторожа, изменённые тесты, затем все, до которых изменение доходит через импорты.
+
+    Внутри двух последних групп первыми те, что на секунду работы вернее поймают поломку: близкие
+    к изменённому файлу, если от него зависит мало тестов, и быстрые."""
     users: dict[str, set[str]] = defaultdict(set)
     for path, used in graph.items():
         for other in used:
@@ -133,8 +142,10 @@ def ranked_deep(changed: list[str], tests: dict[str, str], graph: dict[str, set[
         for step in sorted(layers):
             seen += sum(cost[test] for test in layers[step])
             chance.update(dict.fromkeys(layers[step], 1 / seen))
-    return sorted((p for p in tests if chance[p] or p in ALWAYS),
-                  key=lambda p: (p not in ALWAYS, -chance[p] / cost[p], p))
+    guards = [p for p in GUARDS if p in tests]
+    rest = sorted((p for p in tests if chance[p] and p not in GUARDS),
+                  key=lambda p: (p not in changed, -chance[p] / cost[p], p))
+    return guards + rest
 
 
 def merged_prs(base: str, head: str) -> dict[str, set[str]]:
@@ -214,14 +225,16 @@ def _sqlite_without_disk_journal() -> None:
             cursor.close()
 
 
-def run(paths: list[str], limit: float, *, to_the_end: bool = False) -> tuple[list[str], dict[str, str]]:
-    """Гоняет файлы по очереди, обычно до первого с падением. Возвращает падения и причины «не проверено»."""
+def run(paths: list[str], limit: float, *, to_the_end: bool = False) -> tuple[list[str], dict[str, str], list[str]]:
+    """Гоняет файлы по очереди, обычно до первого с падением. Возвращает падения, причины «не проверено» и
+    файлы, которые дошли до конца."""
     import pytest
 
     _sqlite_without_disk_journal()
     deadline = time.monotonic() + limit
     failed: list[str] = []
     unchecked: dict[str, str] = {}
+    done: list[str] = []
     for path in paths:
         if failed and not to_the_end:
             unchecked[path] = "сначала исправьте упавшее"
@@ -237,7 +250,9 @@ def run(paths: list[str], limit: float, *, to_the_end: bool = False) -> tuple[li
             unchecked[path] = f"нет библиотеки {watch.missing}"
         elif watch.cut:
             unchecked[path] = "не хватило времени" if time.monotonic() > deadline else "файл идёт дольше минуты"
-    return failed, unchecked
+        else:
+            done.append(path)
+    return failed, unchecked, done
 
 
 def run_apart(project: Path, files: list[str], limit: float) -> tuple[set[str], set[str]]:
@@ -282,7 +297,7 @@ def main() -> int:
     parser.add_argument("--report", type=Path)
     args = parser.parse_args()
     if args.files:
-        failed, skipped = run(args.files, args.limit, to_the_end=True)
+        failed, skipped, _ = run(args.files, args.limit, to_the_end=True)
         args.report.write_text(json.dumps([failed, list(skipped)]), encoding="utf-8")
         return 0
 
@@ -307,14 +322,22 @@ def main() -> int:
     unchecked = {p: "нужна база или браузер" for p in order if needs_ci(p, tests[p])}
     local = [p.removeprefix(f"{PROJECT}/") for p in order if p not in unchecked]
     os.chdir(PROJECT)
-    failed, skipped = run(local, args.limit, to_the_end=args.deep)
-    unchecked |= skipped
+    failed, skipped, finished = run(local, args.limit, to_the_end=args.deep)
+    # Тесты идут из vera3, а списки выше — от корня репозитория
+    unchecked |= {f"{PROJECT}/{p}": why for p, why in skipped.items()}
+    done = {f"{PROJECT}/{p}" for p in finished}
     spare = max(BASE_LIMIT_S, args.limit / 4)
     known, uncompared = failing_on_base(base, failed, spare) if failed else (set(), set())
     new = [name for name in failed if name not in known]
     # Файл, который проходит отдельно, упал из-за соседей по процессу или нагрузки: пакет в этом не виноват.
     again, unrepeated = run_apart(Path(), _files(new), spare) if args.deep and new else (set(new), set())
-    print(f"\nтесты: связанных файлов {len(order)}, проверено {len(order) - len(unchecked)}")
+    print(f"\nтесты: связанных файлов {len(order)}, проверено {len(done)}")
+    if args.deep:
+        for title, group in (("общие сторожа", {*GUARDS} & {*order}), ("изменённые тесты", {*changed} - {*GUARDS})):
+            files = [p for p in order if p in group]
+            print(f"тесты: {title} — проверено {len(done.intersection(files))} из {len(files)}")
+        late = sum(why == "не хватило времени" for why in unchecked.values())
+        print(f"тесты: не успело файлов {late}. Это не полный CI, он идёт после отправки")
     for reason in dict.fromkeys(unchecked.values()):
         names = [p.rsplit("/", 1)[-1] for p, why in unchecked.items() if why == reason]
         print(f"НЕ ПРОВЕРЕНО ({reason}): {len(names)} — {', '.join(names[:8])}{' …' if len(names) > 8 else ''}")

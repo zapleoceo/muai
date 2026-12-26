@@ -39,6 +39,12 @@ _VALUE_END = r"(?![^\s\"',;&])"
 _LABEL = re.compile(
     rf"(?i)((?<![^\W_])(?<!(?-i:[A-Z0-9]_))(?:{_LABELS})[\"']?\s*[:=]\s*[\"']?)"
     r"(?!(?:null|none|true|false)(?![\w]))[^\s\"',;&]{4,}")
+# Счётчик расхода («input=1200») внутри закрытого списка остаётся виден, остальное скрыто.
+_COUNTER = re.compile(
+    r"(?i)(?<!\S)((?:(?:input|output|prompt|completion|reasoning|total|cached?|read|write"
+    r"|вход|выход|всего|кэш)[_-]?){1,4}(?:tokens?)?=[0-9]{1,12}(?:\.[0-9]{1,3})?[kmкм%]?\.?)(?=[,;]?(?:\s|$))")
+_COUNTED = re.compile(r"(?i)token|токен")
+_REST = re.compile(r"[^\s,;](?:.*[^\s,;])?")
 # С лишними словами между меткой и «:» («token limit: 4096») фраза часто обычная
 # речь: числа, URL и короткие строчные слова не маскируются.
 _LABEL_GAP = re.compile(
@@ -112,13 +118,30 @@ def _mask_code(m: re.Match[str]) -> str:
     return chunk
 
 
+def _mask_value(m: re.Match[str]) -> str:
+    label, value = m.group(1), m.group(0)[len(m.group(1)):]
+    if not _COUNTED.search(label):
+        return label + MASK
+    parts = _COUNTER.split(value)
+    return label + "".join(part if i % 2 else _REST.sub(MASK, part) for i, part in enumerate(parts))
+
+
+def hide_pem(text: str) -> str:
+    """Только ключи PEM: их узнают по переносам строк, поэтому закрывают до схлопывания."""
+    return _PEM.sub(MASK, text)
+
+
 def redact_view(text: str) -> str:
     if not text:
         return text
-    out = _PEM.sub(MASK, redact_passwords(text, MASK))
+    out = hide_pem(redact_passwords(text, MASK))
     out = _KEYS.sub(MASK, out)
     out = _TG.sub(MASK, out)
-    for rx in (_AUTH, _BEARER, _ENV, _ENV_TOKEN, _LABEL, _LABEL_GAP, _LABEL_PLURAL, _PARAM, _KEY_PARAM):
+    for rx in (_AUTH, _BEARER, _ENV, _ENV_TOKEN, _LABEL):
+        out = rx.sub(rf"\g<1>{MASK}", out)
+    for rx in (_LABEL_GAP, _LABEL_PLURAL):
+        out = rx.sub(_mask_value, out)
+    for rx in (_PARAM, _KEY_PARAM):
         out = rx.sub(rf"\g<1>{MASK}", out)
     out = _CHUNK.sub(_mask_code, out)
     return _USERINFO.sub(rf"\g<1>{MASK}", out)
