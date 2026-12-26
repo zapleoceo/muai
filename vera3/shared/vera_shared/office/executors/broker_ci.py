@@ -1,0 +1,206 @@
+"""Полный CI сданного PR до запроса на выпуск.
+
+Зелёный — координатор получает запрос на выпуск. Красный — в ветку один раз вливается master: причину могли
+там уже исправить. Красный и после этого — карточка возвращается тому, кто её сдал, в ту же сессию и ветку,
+с именами упавших тестов. Возвраты считает pickup_returns, предел общий с доработками (REWORK_LIMIT).
+Снятый прогон не красный. Нет итога за CI_WAIT — запрос уходит с пометкой, что полного CI не было."""
+from __future__ import annotations
+
+import logging
+import time
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from dataclasses import dataclass, replace
+from datetime import datetime, timedelta
+
+import httpx
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from vera_shared.db.engine import get_session
+from vera_shared.db.models_room import RoomTaskRow
+from vera_shared.office.dispatch.retry_repo import CI_RED
+from vera_shared.office.executors.broker_alerts import post_alert
+from vera_shared.office.executors.broker_ci_github import (
+    CiState,
+    ci_state,
+    failures,
+    merge_master,
+)
+from vera_shared.office.executors.broker_config import ACCESS_ROOM
+from vera_shared.office.executors.broker_pr import TIMEOUT_S, _token, github_headers
+from vera_shared.office.executors.broker_release import MAX_NOTE, release_target, request_release
+from vera_shared.office.executors.broker_returns import REWORK_LIMIT, pickup_returns
+from vera_shared.room import ci_hand_in
+from vera_shared.room.ci_hand_in import HandIn
+from vera_shared.room.ci_wait import OWNER, CiCheck
+from vera_shared.room.source_kind import SERVICE
+from vera_shared.room.task_events import record_event
+from vera_shared.room.task_lease import clear_holder_wait
+from vera_shared.room.task_store import _locked
+from vera_shared.timeutil import utc_naive_now
+
+log = logging.getLogger(__name__)
+
+EVERY_S = 60.0
+#: GitHub вливает master за секунды; дольше — не влил
+MERGE_WAIT = timedelta(minutes=10)
+NO_CI = "Полного CI не было"
+DENIED = ("GitHub не дал влить master в ветку красного PR. Токену Офиса нужно право Pull requests: Read and write "
+          "на репозиторий {repo}. Пока его нет, красные PR возвращаются исполнителю без вливания. "
+          "Больше об этом не напишу.")
+CONFLICT = "Master в ветку не вливается: конфликт. Следующий прогон начнёт с master."
+
+
+@dataclass(frozen=True)
+class _Card:
+    room: str
+    task_id: str
+    agent: str
+    event_id: int
+    since: datetime
+    until: datetime
+    check: CiCheck
+    hand_in: HandIn
+
+    @property
+    def url(self) -> str:
+        return f"https://github.com/{OWNER}/{self.check.repo}/pull/{self.check.pr}"
+
+
+async def _cards() -> list[_Card]:
+    async with get_session() as s:
+        return [_Card(row.room, row.task_id, event.agent, event.id, event.at, row.waiting_until,
+                      CiCheck(**event.data["ci"]), HandIn(**event.data["hand_in"]))
+                for row, event in await ci_hand_in.waiting(s, ACCESS_ROOM)]
+
+
+@asynccontextmanager
+async def _still(card: _Card) -> AsyncIterator[tuple[AsyncSession, RoomTaskRow] | None]:
+    """Карточка под блокировкой, если она всё ещё ждёт именно этого CI."""
+    async with get_session() as s:
+        row = await _locked(s, card.room, card.task_id)
+        same = row is not None and any(
+            event.id == card.event_id for found, event in await ci_hand_in.waiting(s, card.room)
+            if found.task_id == card.task_id)
+        yield (s, row) if row is not None and same else None
+
+
+async def _finish(card: _Card, line: str) -> None:
+    async with _still(card) as held:
+        if held is None:
+            return
+        s, row = held
+        clear_holder_wait(row)
+        row.note = f"{line}. {row.note or ''}"[:MAX_NOTE]
+        await record_event(s, room=card.room, task_id=card.task_id, kind="metadata_updated",
+                           source_kind=SERVICE, text=line, data={"action": "ci_checked"})
+        await s.commit()
+
+
+async def _watch(card: _Card, check: CiCheck, hand_in: HandIn, action: str | None = None) -> None:
+    async with _still(card) as held:
+        if held is not None and await ci_hand_in.start(held[0], held[1], card.agent, check, hand_in, action):
+            await held[0].commit()
+
+
+async def _request(card: _Card, line: str, notice: str | None) -> None:
+    """Сначала сообщение: его номер постоянный, поэтому повтор после сбоя второго не пишет."""
+    owner, said = await release_target(card.hand_in.project)
+    if owner is not None:
+        sent = await request_release(owner=owner, sender=card.agent, room=card.room, task_id=card.task_id,
+                                     run_id=card.hand_in.run_id, pr_url=card.url, sha=card.check.head_sha,
+                                     notice=". ".join(filter(None, (notice, card.hand_in.notice))) or None)
+        said = f"Запрос на выпуск {'отправлен' if sent else 'не подтверждён:'} {owner}"
+    await _finish(card, f"{line}. {said}")
+
+
+async def _give_back(card: _Card, remarks: str, *, from_base: bool = False) -> None:
+    about = f"Полный CI красный на SHA {card.check.head_sha}, {card.url}"
+    async with _still(card) as held:
+        if held is None:
+            return
+        s, row = held
+        past = await pickup_returns(s, card.room, card.task_id)
+        if past.reworks < REWORK_LIMIT:
+            clear_holder_wait(row)
+            row.status, row.updated_at = "open", utc_naive_now()
+            row.note = f"{about}. Карточка вернулась исполнителю."
+            await record_event(s, room=card.room, task_id=card.task_id, kind="unblocked", agent=card.agent,
+                               source_kind=SERVICE, text=about,
+                               data={"action": CI_RED, "remarks": f"{about}\n{remarks}",
+                                     "from_base": from_base})
+            await s.commit()
+            return
+    if await post_alert(
+            f"broker-reworks:{card.room}:{card.task_id}:{past.reworks + 1}", card.agent,
+            f"Карточка {card.task_id}: {about}. Доработок уже {past.reworks}, больше серверные исполнители "
+            f"сами не берут. {remarks}\nРешите, кто её доведёт: другой исполнитель, человек, или задачу нужно "
+            "переписать.", room=card.room, task_id=card.task_id):
+        await _finish(card, f"{about}, доработок больше {REWORK_LIMIT}: карточка у координатора")
+
+
+async def _red(client: httpx.AsyncClient, card: _Card, state: CiState) -> None:
+    done = card.hand_in
+    if done.merging and utc_naive_now() - card.since < MERGE_WAIT:
+        return
+    remarks = await failures(client, card.check, state.run or {})
+    try:
+        merged = "current" if done.merging or done.merged else await merge_master(client, card.check)
+    except httpx.HTTPError as exc:
+        log.warning("master is not merged into %s: %s", card.url, type(exc).__name__)
+        if utc_naive_now() < card.until:  # пройдёт само: следующий проход повторит, возврат не тратится
+            return
+        merged = "current"
+    if merged == "started":
+        await _watch(card, card.check, replace(done, merging=True, was_red=remarks))
+    elif merged == "conflict":
+        await _give_back(card, f"{CONFLICT}\n{remarks}", from_base=True)
+    else:
+        if merged == "denied":
+            repo = card.check.repo
+            await post_alert(f"broker-merge-denied:{repo}", card.agent, DENIED.format(repo=f"{OWNER}/{repo}"),
+                             room=card.room)
+        await _give_back(card, remarks)
+
+
+async def _look(client: httpx.AsyncClient, card: _Card) -> None:
+    done = card.hand_in
+    try:
+        state = await ci_state(client, card.check)
+        if state.outcome == "red":
+            return await _red(client, card, state)
+    except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
+        log.warning("CI of %s#%s not read: %s", card.check.repo, card.check.pr, type(exc).__name__)
+        state = CiState("pending", card.check.head_sha)
+    if state.outcome == "green":
+        await _request(card, "Полный CI зелёный", None)
+    elif state.outcome == "moved":
+        await _watch(card, replace(card.check, head_sha=state.head_sha),
+                     replace(done, merging=False, merged=done.merging),
+                     ci_hand_in.CI_MERGED if done.merging else None)
+    elif state.outcome == "closed":
+        await _finish(card, "PR закрыт, полный CI больше не нужен")
+    elif utc_naive_now() >= card.until:
+        before = f"{NO_CI}. До вливания master он был красным: {done.was_red}" if done.was_red else NO_CI
+        await _request(card, NO_CI, before)
+    return None
+
+
+class CiWatch:
+    """Один проход в минуту по всем сданным карточкам. Сбой одной не мешает остальным."""
+
+    def __init__(self, transport: httpx.AsyncBaseTransport | None = None) -> None:
+        self._transport, self._at = transport, 0.0
+
+    async def poke(self) -> None:
+        if time.monotonic() < self._at:
+            return
+        self._at = time.monotonic() + EVERY_S
+        token = _token()
+        async with httpx.AsyncClient(timeout=TIMEOUT_S, transport=self._transport,
+                                     headers=github_headers(token) if token else None) as client:
+            for card in await _cards():
+                try:
+                    await _look(client, card)
+                except Exception as exc:
+                    log.warning("CI of card %s: %s", card.task_id, type(exc).__name__)
