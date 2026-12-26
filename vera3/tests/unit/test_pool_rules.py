@@ -3,7 +3,13 @@ from datetime import timedelta
 
 import pytest
 from dashboard.console import office_pm
-from dashboard.console.inbox import delivery, jobs, pool_limits, selection
+from dashboard.console.inbox import (
+    delivery,
+    delivery_issue,
+    jobs,
+    pool_limits,
+    selection,
+)
 from office_pm_helpers import listening, quota
 from sqlalchemy import select
 from test_inbox_delivery_recovery import task
@@ -44,7 +50,7 @@ async def _step(sqlite_db, now, key="work"):
 
 def test_directory_covers_every_named_session():
     assert set(common_pool.DIRECTORY) >= selection.PROFILES
-    assert delivery.PRINCIPALS == common_pool.DIRECTORY
+    assert delivery_issue.PRINCIPALS == common_pool.DIRECTORY
 
 
 @pytest.mark.parametrize("project", ["Vera", "vera", "VERA", "muai", "Muai"])
@@ -98,7 +104,7 @@ async def test_unanswered_offer_reaches_the_account_counter(sqlite_db):
     assert await _offer(sqlite_db) == ("Fresh", "sent")
     async with sqlite_db() as db:
         listening(await db.get(Instance, joined["instance_id"]), utc_naive_now() + timedelta(seconds=1), pool=True)
-    await _step(sqlite_db, utc_naive_now() + delivery.ACK + timedelta(seconds=1))
+    await _step(sqlite_db, utc_naive_now() + delivery_issue.ACK + timedelta(seconds=1))
     async with sqlite_db() as db:
         assert (await db.get(Item, (pool_limits.KIND, "claude"))).body["count"] == 1
 

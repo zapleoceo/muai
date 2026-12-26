@@ -11,7 +11,7 @@
 | Голос | Быстрый ответ, уточнение, поручение | voice_help/{quick_route,room_intake}.py |
 | Расписание и мониторинг | Шаг плана или проверка состояния задач | studio_team/scheduler.py, watchdog_loop.py |
 | Ответ владельца | Повтор разбора, подтверждение чтения, продолжение, отмена | inbox/clarification.py, room/attention.py, console/inbox/delivery_recovery.py |
-| Приход разработчика | Регистрация, правила, паспорт, выдача, отчёт и освобождение | vera_mcp/room_enrollment.py, room/task_queue.py, console/inbox/delivery.py |
+| Приход разработчика | Регистрация, правила, паспорт, выдача, отчёт и освобождение | vera_mcp/room_enrollment.py, room/task_queue.py, console/inbox/delivery*.py |
 
 У входящего и у карточки разные состояния. Время решения диспетчера не измеряет задержку начала работы. Ответственный, готовая сессия, действующая аренда и подтверждённый результат проверяются отдельно.
 

@@ -35,7 +35,7 @@ from dashboard import pm_review_wait, pm_waiting
 from dashboard.console.areas import PERSONAL, AreaRules, area_of, load_rules
 from dashboard.console.inbox import (
     coordinator,
-    delivery,
+    delivery_hold,
     delivery_recovery,
     selection,
 )
@@ -311,7 +311,7 @@ async def _answer_recipient(db: AsyncSession, row: Task, now: datetime, *,
     routes = await selection.pm_routes(
         db, now, row.project, row.title or "", skip_task=row.task_id,
         private=is_personal(row),
-        manual=row.responsible if fixed else None, common_pool=bool(await delivery.shared(db, row)),
+        manual=row.responsible if fixed else None, common_pool=bool(await delivery_hold.shared(db, row)),
         account=(policy or {}).get("executor_principal"), needs=await fitness.card_needs(db, row),
         models=(policy or {}).get("models") or ())
     # The dispatcher may have asked one of them already. A second session must not get the same card.

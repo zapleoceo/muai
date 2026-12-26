@@ -68,7 +68,7 @@ async def _next(agent: str) -> dict | None:
 
 async def test_card_with_a_live_run_is_not_claimed_around_the_broker(
         sqlite_db, env) -> None:  # noqa: F811
-    from dashboard.console.inbox import delivery
+    from dashboard.console.inbox import delivery_safety
     from vera_shared.room.claim_gate import check_new_lease
     from vera_shared.timeutil import utc_naive_now
 
@@ -81,7 +81,7 @@ async def test_card_with_a_live_run_is_not_claimed_around_the_broker(
         for agent in ("vera", "codex", PRINCIPAL):  # vera — доставка с дашборда
             got = await check_new_lease(s, row, utc_naive_now(), agent=agent, via="next")
             assert got is not None and got.code == "broker_run_open"
-    assert delivery.check_new_lease is check_new_lease
+    assert delivery_safety.check_new_lease is check_new_lease
     assert (await _task(sqlite_db)).lease_holder is None
 
 
