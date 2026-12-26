@@ -8,8 +8,11 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import logging
 import time
-from collections.abc import Awaitable, Callable
+from collections import Counter
+from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Protocol
@@ -29,6 +32,8 @@ from vera_hub.errors import UpstreamError
 from vera_hub.upstream_http import HttpUpstream
 from vera_hub.upstream_stdio import StdioUpstream
 from vera_hub.upstream_token import OAuthToken
+
+log = logging.getLogger(__name__)
 
 CONFIG_TTL_S = 15.0
 BUSY_WAIT_S = 2.0
@@ -60,6 +65,11 @@ class Upstream:
     cache_ttl_s: int = field(default=0, compare=False)
     # Грант OAuth меняется при каждом обновлении токена; это тот же коннектор, а не новая настройка.
     grant_enc: str | None = field(default=None, repr=False, compare=False)
+    # Что о проверке уже записано в базе (health.py).
+    health: str | None = field(default=None, compare=False)
+    health_error: str | None = field(default=None, compare=False)
+    health_at: datetime | None = field(default=None, compare=False)
+    tool_count: int | None = field(default=None, compare=False)
 
     @classmethod
     def of(cls, row: HubUpstreamRow) -> Upstream:
@@ -68,7 +78,8 @@ class Upstream:
                    tuple(row.command or ()), row.auth_kind, row.auth_header,
                    None if oauth else row.secret_enc,
                    row.enabled, row.timeout_s, row.max_concurrency, row.updated_at,
-                   int(getattr(row, "cache_ttl_s", None) or 0), row.secret_enc if oauth else None)
+                   int(getattr(row, "cache_ttl_s", None) or 0), row.secret_enc if oauth else None,
+                   row.health, row.health_error, row.health_at, row.tool_count)
 
     def blocker(self) -> str | None:
         """Почему апстрим не вызывается: disabled | needs_login | needs_secret | needs_config."""
@@ -129,35 +140,61 @@ class Registry:
         self._load_lock = asyncio.Lock()
         self._clients: dict[int, tuple[Upstream, Client]] = {}
         self._gates: dict[int, tuple[int, asyncio.Semaphore]] = {}
-        self._build_locks: dict[int, asyncio.Lock] = {}
+        self._busy: Counter[Client] = Counter()  # идущие вызовы
+        self._retired: list[Client] = []  # заменённые и выключенные, ждут конца своих вызовов
 
     async def upstreams(self, fresh: bool = False) -> list[Upstream]:
         async with self._load_lock:
             if fresh or time.monotonic() - self._loaded_at > CONFIG_TTL_S:
                 self._cache = [Upstream.of(r) for r in await self._loader()]
                 self._loaded_at = time.monotonic()
+                live = {u.id for u in self._cache if u.blocker() is None}
+                for uid in [uid for uid in self._clients if uid not in live]:
+                    self._retired.append(self._clients.pop(uid)[1])
+                await self._close_retired()
             return list(self._cache)
 
     async def find(self, project: str, slug: str) -> Upstream | None:
         return next((u for u in await self.upstreams()
                      if u.project == project and u.slug == slug), None)
 
-    async def _client(self, up: Upstream) -> Client:
-        # замок на апстрим: два вызова после правки настроек не строят два клиента
-        # (лишний stdio-процесс остался бы без хозяина)
-        async with self._build_locks.setdefault(up.id, asyncio.Lock()):
-            cached = self._clients.get(up.id)
-            if cached and cached[0] == up:
-                return cached[1]
-            if cached:
-                await cached[1].close()
-                del self._clients[up.id]
+    async def _close_retired(self) -> None:
+        # выбор и изъятие без await между ними: закрывать могут сразу несколько вызовов
+        while (client := next((c for c in self._retired if not self._busy[c]), None)) is not None:
+            self._retired.remove(client)
             try:
-                client = _build(up, self._http)
-            except (InvalidToken, HubKeyMissing, ValueError) as exc:
-                raise UpstreamError("down", "upstream secret cannot be decrypted") from exc
-            self._clients[up.id] = (up, client)
-            return client
+                await client.close()
+            except Exception as exc:  # чужой клиент не должен ронять этот вызов
+                log.warning("hub: closing a replaced client failed: %s", type(exc).__name__)
+
+    def _client(self, up: Upstream) -> Client:
+        # без await внутри: два вызова после правки настроек не строят два клиента
+        # (лишний stdio-процесс остался бы без хозяина)
+        cached = self._clients.get(up.id)
+        if cached and cached[0] == up:
+            return cached[1]
+        if cached:
+            self._retired.append(self._clients.pop(up.id)[1])
+        try:
+            client = _build(up, self._http)
+        except (InvalidToken, HubKeyMissing, ValueError) as exc:
+            raise UpstreamError("down", "upstream secret cannot be decrypted") from exc
+        self._clients[up.id] = (up, client)
+        return client
+
+    @contextlib.asynccontextmanager
+    async def _using(self, up: Upstream) -> AsyncIterator[Client]:
+        """Клиент на время вызова: пока вызов идёт, его не закроют."""
+        client = self._client(up)
+        self._busy[client] += 1
+        try:
+            await self._close_retired()
+            yield client
+        finally:
+            self._busy[client] -= 1
+            if not self._busy[client]:
+                del self._busy[client]
+            await self._close_retired()
 
     def _gate(self, up: Upstream) -> asyncio.Semaphore:
         size, sem = self._gates.get(up.id, (0, None))
@@ -177,19 +214,20 @@ class Registry:
         except TimeoutError:
             raise UpstreamError("busy", "upstream is at its concurrency limit") from None
         try:
-            client = await self._client(up)
-            if authorize is not None and not await authorize():
-                raise PermissionError("Connector access revoked")
-            extra = {AGENT_HEADER: agent} if agent else None
-            return await asyncio.wait_for(client.request(method, params, extra),
-                                          timeout_s or up.timeout_s)
+            async with self._using(up) as client:
+                if authorize is not None and not await authorize():
+                    raise PermissionError("Connector access revoked")
+                extra = {AGENT_HEADER: agent} if agent else None
+                return await asyncio.wait_for(client.request(method, params, extra),
+                                              timeout_s or up.timeout_s)
         except TimeoutError:
             raise UpstreamError("timeout", f"upstream did not answer in {timeout_s or up.timeout_s}s") from None
         finally:
             sem.release()
 
     async def close(self) -> None:
-        for _, client in self._clients.values():
+        for client in [*(c for _, c in self._clients.values()), *self._retired]:
             await client.close()
         self._clients.clear()
+        self._retired.clear()
         await self._http.aclose()
