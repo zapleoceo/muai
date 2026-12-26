@@ -1382,7 +1382,8 @@ async def test_phone_lands_on_real_cards_and_labels_blockers(served, chromium):
     assert not await view(page, "tasks").locator(".kjump").count()
     counts = await board.locator("[data-column] .count").evaluate_all(
         "nodes => Object.fromEntries(nodes.map(n => [n.closest('[data-column]').dataset.column, n.textContent]))")
-    assert counts == {"me": "0", "new": "8", "work": "1", "waiting": "0", "stuck": "9", "done": "0"}
+    assert counts == {"new": "8", "work": "1", "check": "0", "release": "0", "waiting": "0",
+                      "me": "0", "stuck": "9", "paused": "0", "done": "0"}
     assert await board.locator("[data-task='T-0']").evaluate("e=>e.getBoundingClientRect().width > 300")
     await shot(page, "390-queue")
     work = board.locator("[data-column='work']")
