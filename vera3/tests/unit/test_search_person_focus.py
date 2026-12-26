@@ -13,7 +13,7 @@ from brain_search.context.deadline import Deadline
 from brain_search.identifier_rows import IDENTIFIER_RANK
 from brain_search.models import SearchQuery
 from brain_search.person_names import name_pattern, name_tokens
-from brain_search.retrieval import Candidates
+from brain_search.retrieval_select import Candidates
 from brain_search.rows import Candidate
 from brain_search.scoring import score_candidates
 from sqlalchemy.exc import OperationalError

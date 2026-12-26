@@ -71,18 +71,18 @@ async def _database() -> AsyncIterator[None]:
         raise SessionCheckUnavailable(type(error).__name__) from error
 
 
-async def refresh(key: str, login_at: int, console_sid: str = "") -> None:
+async def refresh(key: str, login_at: int, console_sid: str = "", *, fresh: bool = False) -> None:
     """Сверить вход с базой не чаще раза в CACHE_S. Сбой базы оставляет в силе прошлый ответ."""
     if is_closed(key, login_at):
         return
     checked = _open.get(key)
-    if checked is not None and time.monotonic() - checked < CACHE_S:
+    if not fresh and checked is not None and time.monotonic() - checked < CACHE_S:
         return
     try:
         async with _database():
             _remember(key, *await repo.find(key, console_sid))
     except SessionCheckUnavailable as error:
-        if checked is None:
+        if fresh or checked is None:
             raise
         log.warning("session check failed, last answer kept: %s", error)
     _open[key] = time.monotonic()

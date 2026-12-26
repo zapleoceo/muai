@@ -13,7 +13,7 @@ from vera_shared.room import office_rules
 from dashboard.console import session, studio_broker
 from dashboard.console.actions import require_same_origin
 from dashboard.console.department import plan_runs
-from dashboard.console.finance.sources import BudgetAgent
+from dashboard.console.finance.budget_agent import BudgetAgent
 from dashboard.console.studio_team import catalog, engine, plans, scheduler, sources
 from dashboard.console.studio_team import state as st
 

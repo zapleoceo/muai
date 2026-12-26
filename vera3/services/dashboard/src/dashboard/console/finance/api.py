@@ -9,6 +9,7 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Path, Query, Reques
 from dashboard.console import actions, session, studio_broker
 from dashboard.console.finance import (
     balances,
+    budget_agent,
     bybit_ledger,
     bybit_setup,
     bybit_sync,
@@ -18,6 +19,8 @@ from dashboard.console.finance import (
     fx_api,
     history,
     ledger,
+    letter_decisions,
+    letter_read,
     mono_api,
     obligations_api,
     overview,
@@ -26,7 +29,6 @@ from dashboard.console.finance import (
     poster_sync,
     queue_api,
     same_purchase,
-    sources,
 )
 from dashboard.console.financier import api as financier_api
 from dashboard.console.studio_team import finance_read as fr
@@ -119,7 +121,7 @@ async def sync_bybit(month: str = Body(embed=True, pattern=r"^[0-9]{4}-[0-9]{2}$
 
 @router.get("/suggestions", dependencies=[Depends(bybit_setup.settings)])
 async def suggestions(month: Month = "", before: str = Query("", pattern=r"^[0-9]{0,18}$")) -> dict:
-    return await (sources.collect(month, before) if before else bybit_sync.review(month))
+    return await (budget_agent.collect(month, before) if before else bybit_sync.review(month))
 
 
 @router.get("/evidence/{key}", dependencies=[Depends(bybit_setup.settings)])
@@ -176,7 +178,7 @@ def _validate_candidate(record: ledger.Record, candidate: dict, rows: list[dict]
         raise HTTPException(422, "Подтверждения нет. Можно только отклонить предложение")
     if not {"payer", "account_owner"}.issubset(record.model_fields_set):
         raise HTTPException(422, "Проверьте плательщика и владельца счёта")
-    if not record.separate and sources.signature(candidate) in sources.known_signatures(rows):
+    if not record.separate and letter_decisions.signature(candidate) in letter_decisions.known_signatures(rows):
         raise HTTPException(409, "Уже есть запись с этой суммой. Подтвердите отдельную операцию")
 
 
@@ -193,7 +195,7 @@ async def save(key: Key, record: ledger.Record) -> dict:
             if not candidate:
                 raise HTTPException(404, "Предложение недоступно. Обновите список")
             rows = await st.rows(ledger.STORE)
-            _validate_candidate(record, candidate, rows, await sources.posted_proofs(rows))
+            _validate_candidate(record, candidate, rows, await letter_read.posted_proofs(rows))
             original = candidate
         if record.kind in ("opening", "budget"):
             ledger.validate_unique(record, key, await st.rows(ledger.STORE))
@@ -208,13 +210,13 @@ async def save(key: Key, record: ledger.Record) -> dict:
         if record.remove_link:
             body.pop("verified_recipient", None)
         elif record.recipient_code and not record.archived:
-            candidate = await sources.proposal(key) if key.startswith("evt-") else None
+            candidate = await letter_read.proposal(key) if key.startswith("evt-") else None
             if not candidate:
                 raise HTTPException(422, "Нужен доступный первоисточник")
-            body["verified_recipient"] = sources.bind_recipient(candidate, record.recipient_code)
+            body["verified_recipient"] = letter_decisions.bind_recipient(candidate, record.recipient_code)
         if not record.archived and key.startswith("evt-") and (not old or old.get("reopened")):
             state = await st.find(history.STORE, history.KEY) or {}
-            rule = sources.rule_for(original, body, state)
+            rule = letter_decisions.rule_for(original, body, state)
             if rule and not record.separate and body["kind"] == original["kind"] and body["category"] in ("", rule["category"]):
                 body.update(category=rule["category"], purpose=rule["name"], applied_rule=rule["name"])
         if old and (old.get("category") != body["category"] or record.remove_link or record.recipient_code):

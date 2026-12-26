@@ -89,8 +89,9 @@ async def quote_pg_events(monkeypatch):
             async def no_embed(_question):
                 return None
 
-            from brain_search import pipeline, retrieval
+            from brain_search import pipeline, retrieval, transcripts
             monkeypatch.setattr(retrieval, "get_session", session)
+            monkeypatch.setattr(transcripts, "get_session", session)
             monkeypatch.setattr(pipeline, "embed_query", no_embed)
             yield
             await conn.rollback()
@@ -103,7 +104,7 @@ async def quote_pg_events(monkeypatch):
 async def test_context_preserves_quote_with_source_account_day_scope(quote_pg_events, limit):
     from brain_search.pipeline import query_terms, search_ranked
     from brain_search.query_parse import parse_time_range, resolve_project
-    from brain_search.retrieval import LinkScope
+    from brain_search.retrieval_filters import LinkScope
     from vera_shared.links.filters import EventFilter
 
     scope = LinkScope(EventFilter(source="telegram", account="test-account",
@@ -133,7 +134,7 @@ async def test_explicit_phrase_is_contiguous_and_scoped(
     quote_pg_events, question, source, account, expected,
 ):
     from brain_search.pipeline import search_ranked
-    from brain_search.retrieval import LinkScope
+    from brain_search.retrieval_filters import LinkScope
     from vera_shared.links.filters import EventFilter
 
     scope = LinkScope(EventFilter(source=source, account=account,
@@ -148,7 +149,7 @@ async def test_explicit_phrase_is_contiguous_and_scoped(
 async def test_transcript_only_phrase_reaches_synthesis_context(quote_pg_events):
     from brain_search.models import SearchResult
     from brain_search.pipeline import search_ranked
-    from brain_search.retrieval import LinkScope
+    from brain_search.retrieval_filters import LinkScope
     from brain_search.scoring import score_rows
     from brain_search.synthesis import build_context
     from vera_shared.links.filters import EventFilter
@@ -178,7 +179,7 @@ async def test_transcript_only_phrase_reaches_synthesis_context(quote_pg_events)
 @pytest.mark.asyncio
 async def test_transcript_is_masked_whole_before_the_excerpt(quote_pg_events, phrase, event_id, seen):
     from brain_search.pipeline import search_ranked
-    from brain_search.retrieval import LinkScope
+    from brain_search.retrieval_filters import LinkScope
     from vera_shared.links.filters import EventFilter
 
     scope = LinkScope(EventFilter(source="telegram", account="test-account"))

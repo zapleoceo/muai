@@ -3,7 +3,7 @@ from datetime import timedelta
 
 import pytest
 from dashboard.console import office_pm as pm
-from dashboard.console.inbox import delivery, pickup_backoff, selection
+from dashboard.console.inbox import delivery, delivery_issue, pickup_backoff, selection
 from dashboard.console.studio_team import state as st
 from office_pm_helpers import listen, listening, quota, subscription
 from sqlalchemy import select
@@ -50,7 +50,7 @@ async def test_shared_grant_never_makes_a_developer_private(sqlite_db, project, 
         item = Item(kind="inbox_delivery", id=key, body={
             "room": "main", "task": key, "at": now.isoformat(), "target": name, "state": "sent",
             "sent_at": now.isoformat(), "recipient": principal,
-            "deadline": (now + delivery.ACK).isoformat()})
+            "deadline": (now + delivery_issue.ACK).isoformat()})
         db.add(item)
         assert not await selection.pm_routes(db, now, project, "test", skip_task=key)
         assert not await pm_models.eligible(db, task, now, [instance["instance_id"]])
@@ -138,12 +138,12 @@ async def test_pm_retries_the_only_executor_after_a_new_signal(sqlite_db, monkey
     async with sqlite_db() as db:
         task = await db.get(pm.Task, ("main", key))
         ticket = Item(kind="inbox_delivery", id=key, body={
-            "state": "sent", "target": task.responsible, "at": (deadline - delivery.ACK).isoformat(),
+            "state": "sent", "target": task.responsible, "at": (deadline - delivery_issue.ACK).isoformat(),
             "deadline": deadline.isoformat(), "attempt": 3,
         })
         await delivery._advance(db, ticket, task, deadline)
         assert ticket.body["state"] == "waiting_model"
-        await delivery._advance(db, ticket, task, deadline + delivery.ACK)
+        await delivery._advance(db, ticket, task, deadline + delivery_issue.ACK)
         assert ticket.body["state"] == "waiting_model"
         fresh = here("Acer_Panel")
         fresh.message_id = "new-signal"
@@ -152,7 +152,7 @@ async def test_pm_retries_the_only_executor_after_a_new_signal(sqlite_db, monkey
         await db.flush()
         await delivery._advance(db, ticket, task, deadline + timedelta(seconds=6))
         assert ticket.body["state"] == "waiting_model"
-        await delivery._advance(db, ticket, task, deadline + delivery.ACK)
+        await delivery._advance(db, ticket, task, deadline + delivery_issue.ACK)
         assert ticket.body["state"] == "sent" and ticket.body["attempt"] == 6
         assert ticket.body["recipient"] == "dot" and ticket.body["unanswered"] == []
 
@@ -206,13 +206,13 @@ async def test_server_retries_a_personal_card_when_dot_reconnects(sqlite_db):
         item = Item(kind="inbox_delivery", id=key, body={
             "room": "main", "task": key, "at": sent.isoformat(),
             "target": name, "state": "sent", "recipient": "dot", "sent_at": sent.isoformat(),
-            "deadline": (sent + delivery.ACK).isoformat(), "wait_until": now.isoformat(),
+            "deadline": (sent + delivery_issue.ACK).isoformat(), "wait_until": now.isoformat(),
         })
         db.add(item)
         await delivery._advance(db, item, row, now, server_dispatcher=True)
         assert item.body["state"] == "waiting_executor" and "не подтвердил" in item.body["reason"]
         assert "deadline" not in item.body and "wait_until" not in item.body
-        await delivery._advance(db, item, row, now + delivery.ACK, server_dispatcher=True)
+        await delivery._advance(db, item, row, now + delivery_issue.ACK, server_dispatcher=True)
         assert item.body["state"] == "waiting_executor"
         fresh = here(name, "dot")
         fresh.message_id = "reconnected"
@@ -220,7 +220,7 @@ async def test_server_retries_a_personal_card_when_dot_reconnects(sqlite_db):
         db.add(fresh)
         listening(await db.scalar(select(Instance).where(Instance.label == name)), fresh.created_at)
         await db.flush()
-        await delivery._advance(db, item, row, now + delivery.ACK, server_dispatcher=True)
+        await delivery._advance(db, item, row, now + delivery_issue.ACK, server_dispatcher=True)
         assert row.responsible == name and not row.lease_holder
         assert item.body["state"] == "sent" and item.body["recipient"] == "dot"
         assert item.body["unanswered"] == [] and "reason" not in item.body

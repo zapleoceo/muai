@@ -16,20 +16,35 @@ export function progressView(root) {
   const body = box("stack");
   const note = h("p", { class: "error", role: "alert" });
   let timer;
+  let paused = false;
+  // Поле лимита и его ряд живут дольше одного чтения: обновление раз в 30 с не стирает правку и фокус.
+  let edited = false;
+  const rate = h("input", { type: "number", min: 0, step: 50, placeholder: "пусто = без лимита", "aria-label": "Запросов в час",
+    oninput: () => { edited = true; } });
+  const state = h("b", {});
+  const pause = button("", async () => {
+    try { await api("studio/backfill", { paused: !paused }); await load(); } catch (error) { toast(error.message); }
+  }, "plain");
+  const toolbar = box("toolbar", state, pause, rate, button("Сохранить лимит", async () => {
+    try {
+      await api("studio/settings/backfill_max_per_hour", { value: Math.max(0, Number(rate.value) || 0) });
+      edited = false;
+      toast("Лимит сохранён");
+      await load();
+    } catch (error) { toast(error.message); }
+  }, "plain"));
 
   async function load() {
     try {
       const d = await api("vera/progress");
       note.textContent = "";
-      const rate = h("input", { type: "number", min: 0, step: 50, value: d.max_per_hour > 0 ? d.max_per_hour : "", placeholder: "пусто = без лимита", "aria-label": "Запросов в час" });
-      body.replaceChildren(
-        box("toolbar", h("b", {}, d.paused ? "Разбор на паузе" : "Разбор идёт"),
-          button(d.paused ? "Продолжить" : "Поставить на паузу", async () => {
-            try { await api("studio/backfill", { paused: !d.paused }); await load(); } catch (error) { toast(error.message); }
-          }, "plain"),
-          rate, button("Сохранить лимит", async () => {
-            try { await api("studio/settings/backfill_max_per_hour", { value: Math.max(0, Number(rate.value) || 0) }); toast("Лимит сохранён"); await load(); } catch (error) { toast(error.message); }
-          }, "plain")),
+      paused = d.paused;
+      state.textContent = d.paused ? "Разбор на паузе" : "Разбор идёт";
+      pause.textContent = d.paused ? "Продолжить" : "Поставить на паузу";
+      if (!edited && document.activeElement !== rate) rate.value = d.max_per_hour > 0 ? d.max_per_hour : "";
+      if (!toolbar.isConnected) body.append(toolbar);
+      for (const node of [...body.children]) if (node !== toolbar) node.remove();
+      body.append(
         box("source-grid",
           cell("Приходят события", `+${number(d.ingest_1h)} за час`, `${number(d.ingest_24h)} за 24 часа`),
           cell("Разбирает ИИ", `${number(d.triage_1h)} в час`, `${number(d.triage_24h)} за 24 часа`),
@@ -45,7 +60,10 @@ export function progressView(root) {
         h("section", {}, h("h2", {}, "Почтовые ящики"), d.gmail.length > 0
           ? h("ul", { class: "rows" }, ...d.gmail.map((g) => h("li", {}, `${g.email} · ${g.minutes_ago === null ? "ещё не опрашивался" : `опрос ${g.minutes_ago} мин назад`}`)))
           : sub("Ящиков нет")));
-    } catch (error) { note.textContent = error.message; }
+    } catch (error) {
+      // Сессия закончилась: говорит плашка поверх экрана, данные остаются прежними.
+      if (!error.session) note.textContent = error.message;
+    }
   }
 
   function tick() {

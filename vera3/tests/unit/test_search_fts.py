@@ -117,11 +117,11 @@ class _CapturingSession:
 
 @pytest.mark.asyncio
 async def test_retrieval_fts_branch_uses_multilingual_sql():
-    from brain_search import retrieval
+    from brain_search import retrieval_primary
     s = _CapturingSession()
-    found = await retrieval._primary(s, ts_query="pembayaran:*", acc_words=[],
-                                     time_range=None, project=None, q_vec=None,
-                                     with_vec=False, limit=10)
+    found = await retrieval_primary._primary(s, ts_query="pembayaran:*", acc_words=[],
+                                             time_range=None, project=None, q_vec=None,
+                                             with_vec=False, limit=10)
     assert found.mode == "fts"
     assert fts_match_sql() in s.sql[0]
     assert f"{fts_rank_sql()} AS rank" in s.sql[0]

@@ -238,7 +238,7 @@ events LEFT JOIN event_embeddings`, скоринг, кэш самоописан�
 | `search_service.py` | ветки `/search`: `try_report` (точный помесячный отчёт по чату), точные id событий, цитата, время, эмбеддинг; `link_scope` проверяет фильтр до тяжёлой выборки; при точном запросе без точного попадания — честный отказ вместо синтеза по шуму. `run_search` — вся маршрутизация вопроса |
 | `models.py` | `SearchQuery` / `AnswerResponse` / `SearchResult`; остаток общего срока запроса |
 | `disconnect.py` | клиент ушёл — отмена работы над его запросом (`cancel_on_disconnect`, маршрут `search_route`) |
-| `retrieval.py` | `fetch_candidates()` — ОДНА форма запроса и явные режимы (`project`/`fts`/`time`/`vector`/`recent`) вместо шести копий |
+| `retrieval.py` | `fetch_candidates()` — вход выборки кандидатов; ОДНА форма запроса (`retrieval_select.py`) и явные режимы (`project`/`fts`/`time`/`vector`/`recent`, `retrieval_primary.py`) вместо шести копий; точные id и цитата — `retrieval_exact.py`, вырезка расшифровки — `transcripts.py` |
 | `ann.py` | смысловые кандидаты из всего корпуса: HNSW по битам → точный пересчёт по halfvec, объединение с основным режимом (`fetch_ann_rows`, `merge_candidates`); включается только при валидном индексе — см. `brain.md`, «pgvector и смысловой поиск» |
 | `scoring.py` | `row_similarity()` (косинус из БД `vec_sim`; без него 0), `score_rows()` |
 | `self_context.py` | «кто я и что подключено» + кэш (иначе `COUNT(*)` на каждый /search) |

@@ -8,7 +8,7 @@ from vera_shared.office.registry import registry_repo
 from vera_shared.room.personal import is_personal
 from vera_shared.room.task_events import record_event
 
-from dashboard.console.inbox import delivery, jobs, pickup_backoff, selection
+from dashboard.console.inbox import delivery_issue, jobs, pickup_backoff, selection
 
 
 async def deliver_device(db, item, task, now, machine):
@@ -28,7 +28,7 @@ async def deliver_device(db, item, task, now, machine):
                                        account=account, needs=needs)
     expired = info.get("deadline") and now >= datetime.fromisoformat(info["deadline"])
     # Old two-element entries have no expiry. Give them one bounded cooldown.
-    retry_at = jobs.stamp(now + delivery.ACK)
+    retry_at = jobs.stamp(now + delivery_issue.ACK)
     missed = {}
     for ident, epoch, *expiry in info.get("device_missed", ()):
         until = expiry[0] if expiry else retry_at
@@ -57,7 +57,7 @@ async def deliver_device(db, item, task, now, machine):
         ready[label] = {"device_route": machine, "responsible": label, "recipient": principal,
                         "instance": ident, "epoch": reg.epoch, "fence": task.fencing_token}
     if previous and ready.get(task.responsible) == previous and not expired:
-        jobs.finish(item, "sent", due=now + delivery.CHECK)
+        jobs.finish(item, "sent", due=now + delivery_issue.CHECK)
         return
     await offers_repo.withdraw_open(db, task.room, task.task_id, now, "reassigned")
     item.body = {**info, "device_missed": [[*pair, until] for pair, until in missed.items()],
@@ -86,9 +86,9 @@ async def deliver_device(db, item, task, now, machine):
     binding = ready[target]
     task.responsible, task.updated_at = target, now
     attempt = info.get("attempt", 0) + 3
-    await delivery.issue(db, task, attempt, recipient=binding["recipient"])
+    await delivery_issue.issue(db, task, attempt, recipient=binding["recipient"])
     await record_event(db, room=task.room, task_id=task.task_id, kind="metadata_updated",
                        agent="office_dashboard", source_kind="service",
-                       data={**binding, "until": jobs.stamp(now + delivery.ACK)})
+                       data={**binding, "until": jobs.stamp(now + delivery_issue.ACK)})
     item.body = {**item.body, "device_binding": binding, "reason": None}
-    await delivery._record_sent(db, item, task, now, attempt, recipient=binding["recipient"])
+    await delivery_issue._record_sent(db, item, task, now, attempt, recipient=binding["recipient"])
