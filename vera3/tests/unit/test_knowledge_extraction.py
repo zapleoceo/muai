@@ -46,27 +46,38 @@ def test_the_topic_is_a_work_project_or_the_author(context, topic):
 
 
 def test_a_decision_becomes_a_proposed_fact_of_its_event():
-    view = _view("Решили сменить поставщика", ("decision", "Новый поставщик"), ("task", "Позвонить"),
-                 ("decision", "Старый договор закрыт"))
+    view = _view("Решили сменить поставщика", ("decision", "Выбран новый поставщик"), ("task", "Позвонить"),
+                 ("decision", "Отказ от старого договора"))
     facts = rule_facts(view, WORK, _mutation(view))
     assert [(f.entity_id, f.attribute, f.value) for f in facts] == [
-        ("project:veranda", "решение", "Новый поставщик"), ("project:veranda", "решение 2", "Старый договор закрыт")]
+        ("project:veranda", "решение", "Выбран новый поставщик"), ("project:veranda", "решение 2", "Отказ от старого договора")]
     assert {(f.source, f.seq, f.status, f.valid_from, f.author) for f in facts} == {
         (view.ref, 3, FactStatus.PROPOSED, DAY, "entity:5")}
 
 
 def test_no_fact_without_the_signal_the_word_or_a_topic():
-    said = _view("Решили сменить поставщика", ("decision", "Новый поставщик"))
+    said = _view("Решили сменить поставщика", ("decision", "Выбран новый поставщик"))
     for view, context in ((_view("Решили сменить поставщика"), WORK),
-                          (_view("Может, сменим поставщика", ("decision", "Новый поставщик")), WORK),
+                          (_view("Может, сменим поставщика", ("decision", "Выбран новый поставщик")), WORK),
                           (said, EventContext())):
         assert rule_facts(view, context, _mutation(view)) == []
 
 
 def test_a_summary_with_a_number_the_event_does_not_have_is_dropped():
-    view = _view("Решили поднять цену до 1 200 000", ("decision", "Цена 1200000"), ("decision", "Цена 1300000"),
-                 ("decision", "Цена 1200000 " + "а" * (MAX_VALUE - 15) + " 1200000"))
-    assert [f.value for f in rule_facts(view, WORK, _mutation(view))] == ["Цена 1200000"], "и обрезанное число тоже"
+    view = _view("Решили поднять цену до 1 200 000", ("decision", "Утверждена цена 1200000"), ("decision", "Утверждена цена 1300000"),
+                 ("decision", "Утверждена цена 1200000 " + "а" * (MAX_VALUE - 26) + " 1200000"))
+    assert [f.value for f in rule_facts(view, WORK, _mutation(view))] == ["Утверждена цена 1200000"], "и обрезанное число тоже"
+
+
+@pytest.mark.parametrize(("summary", "kept"), [
+    ("Решено закупать кофе у другого поставщика", True), ("Договорились о гибком графике", True), ("Отказ от бумажных меню", True),
+    ("Использовать общий прайс", True), ("Не хранить черновики", True), ("Утверждён новый график", True),
+    ("Запрет на курение в зале", True), ("Agreed to close on Mondays", True),
+    ("Реализован импорт, проверен и выложен", False), ("Завершена задача по меню, решение принято", False),
+    ("Обновлён прайс", False), ("Меню стало длиннее", False), ("Реализация общего прайса", False), ("Deployed the approved menu", False)])
+def test_a_report_of_work_is_not_a_decision(summary, kept):
+    view = _view("Решили по меню", ("decision", summary))
+    assert bool(rule_facts(view, WORK, _mutation(view))) is kept
 
 
 def _asked(text: str, context: EventContext = WORK) -> Question:
@@ -98,7 +109,7 @@ def test_a_long_question_is_cut_between_words():
     (EventContext("veranda", 5, personal=True), None), (HOME, None),
     (WORK, _asked("Едем?", EventContext("veranda", 5, personal=True))), (WORK, _asked("Едем?", HOME))])
 def test_personal_gives_no_fact_at_all(context, question):
-    view = _view("Решили ехать", ("decision", "Едем"))
+    view = _view("Решили ехать", ("decision", "Решено ехать"))
     assert rule_facts(view, context, _mutation(view), question) == []
     assert kept_out(view, context, question) == "personal"
 
@@ -107,7 +118,7 @@ def test_personal_gives_no_fact_at_all(context, question):
                                   "Решили, код: AB12CD",
                                   "Решили: коди входу 4821 9912", "Решили, codes: 4821", "Решили, пароль від wifi qwerty12"])
 def test_a_decision_with_a_sign_in_code_gives_no_fact(text):
-    view = _view(text, ("decision", "Вход открыт"))
+    view = _view(text, ("decision", "Разрешён вход"))
     assert rule_facts(view, WORK, _mutation(view)) == [] and kept_out(view, WORK) == "code"
 
 
@@ -115,7 +126,7 @@ def test_an_answer_to_a_question_with_a_code_gives_no_fact():
     view = _view("Да")
     assert rule_facts(view, WORK, _mutation(view), _asked("Код 482913 подошёл?")) == []
     assert rule_facts(view, WORK, _mutation(view), _asked("Стол на 14 человек?"))
-    split = _view("Решили, 482913", ("decision", "482913"))
+    split = _view("Решили, 482913", ("decision", "Принят 482913"))
     assert rule_facts(split, WORK, _mutation(split), _asked("Какие коды?")) == []
 
 

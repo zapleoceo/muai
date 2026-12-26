@@ -37,6 +37,18 @@ def listing_floor(cursor: str, now: float, lookback_s: float) -> str:
     return min(cursor, f"{now - lookback_s:.6f}") if cursor[0].isdigit() else cursor
 
 
+def oldest_ts(messages: list[dict]) -> str | None:
+    return min((str(m["ts"]) for m in messages if m.get("ts")), default=None)
+
+
+def pick_threads(queue: list, limit: int, live_since: datetime) -> list:
+    """Живые треды занимают прогон первыми, четверть мест остаётся давним. Внутри групп порядок очереди сохраняется."""
+    live = [t for t in queue if t.last_activity_at >= live_since]
+    quiet = [t for t in queue if t.last_activity_at < live_since]
+    quiet = quiet[:max(limit // 4, limit - len(live))]
+    return live[:limit - len(quiet)] + quiet
+
+
 def has_unread_replies(last_reply_ts: str | None, latest_reply: str | None) -> bool:
     """`latest_reply` неизвестен, когда корень треда не попал в прочитанную историю: тогда тред надо спросить."""
     return not latest_reply or latest_reply > (last_reply_ts or "")

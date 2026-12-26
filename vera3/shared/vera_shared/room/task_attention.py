@@ -20,6 +20,7 @@ from vera_shared.office import pm_engine
 from vera_shared.office.question_route import jira_only
 from vera_shared.room.attention import Attention, attention, attention_dict
 from vera_shared.room.owner_block import BY_OWNER, fold_pauses, parse_snooze, snooze_event
+from vera_shared.room.review_guard import handed_in
 from vera_shared.room.task_view import task_dict
 from vera_shared.room.work_start import BATCH
 from vera_shared.timeutil import parse_iso_naive
@@ -76,16 +77,19 @@ async def attention_map(s: AsyncSession, rows: list[RoomTaskRow],
         select(RoomTaskEventRow.room, RoomTaskEventRow.task_id, RoomTaskEventRow.kind,
                RoomTaskEventRow.at, RoomTaskEventRow.data)
         .where(RoomTaskEventRow.room.in_(rooms), RoomTaskEventRow.task_id.in_(ids),
-               RoomTaskEventRow.kind.in_(("paused", "resumed", "claimed")) | snooze_event())
+               RoomTaskEventRow.kind.in_(("paused", "resumed", "claimed")) | snooze_event() | handed_in())
         .order_by(RoomTaskEventRow.id))).all()
     pauses: dict[tuple[str, str], list[tuple[str, dict[str, Any] | None]]] = {}
     claimed: dict[tuple[str, str], datetime] = {}
     batched: set[tuple[str, str]] = set()
+    review: set[tuple[str, str]] = set()
     snoozed: dict[tuple[str, str], datetime | None] = {}
     for room, tid, kind, at, data in events:
         if kind == "claimed":
             claimed[(room, tid)] = at
             (batched.add if (data or {}).get(BATCH) else batched.discard)((room, tid))
+        elif kind == "review":
+            review.add((room, tid))
         elif kind == "unblocked":
             snoozed.pop((room, tid), None)
         elif kind == "watchdog_action":
@@ -103,7 +107,8 @@ async def attention_map(s: AsyncSession, rows: list[RoomTaskRow],
         owner_paused=folded.get((r.room, r.task_id), {}).get(BY_OWNER, False),
         snoozed_until=snoozed.get((r.room, r.task_id)),
         claimed_at=claimed.get((r.room, r.task_id)),
-        answered_at=answered.get((r.room, r.task_id))) for r in rows}
+        answered_at=answered.get((r.room, r.task_id)),
+        in_review=r.status == "blocked" and (r.room, r.task_id) in review) for r in rows}
     return found | {key: replace(found[key], batched=True) for key in batched & found.keys()}
 
 

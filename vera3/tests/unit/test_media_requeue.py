@@ -1,4 +1,4 @@
-"""scripts/media_requeue.py — одна политика на уборку, пересмотр и доливку очереди.
+"""vera_shared/media_requeue.py — одна политика на уборку, пересмотр и доливку очереди.
 
 Раньше отбор жил условиями SQL в кроне и был копией питоновского денилиста
 названий чатов. Тесты держат главное: в очередь не попадает то, что политика
@@ -8,26 +8,21 @@
 from __future__ import annotations
 
 import importlib.util
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 import pytest
-from vera_shared import chat_activity
+from vera_shared import chat_activity, media_requeue
 
 _SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "media_requeue.py"
 _T0 = datetime(2026, 8, 27, 9, 0)
 
 
-def _load():
-    spec = importlib.util.spec_from_file_location("media_requeue", _SCRIPT)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
 @pytest.fixture
 def requeue():
-    return _load()
+    return media_requeue
 
 
 @pytest.fixture(autouse=True)
@@ -424,3 +419,75 @@ async def test_retag_rechecks_source_and_status_at_write(sqlite_db, requeue, mon
     assert await _status(sqlite_db, "tg:101:photo:done:") == ("media_pending", None)
     assert await _status(sqlite_db, "tg:102:photo:done:") == ("done", None)
     assert await _status(sqlite_db, "tg:103:photo:pending:") == ("pending", None)
+
+
+@pytest.fixture
+def steps(sqlite_db, monkeypatch):
+    monkeypatch.setattr(media_requeue, "_steps", steps := AsyncMock())
+    return steps
+
+
+@pytest.mark.asyncio
+async def test_worker_waits_the_whole_period_after_any_run(steps, monkeypatch):
+    """Крон, ручной запуск и служба не складываются: иначе провалы шли бы на новый круг чаще."""
+    now = _T0
+    monkeypatch.setattr(media_requeue, "utc_naive_now", lambda: now)
+    assert await media_requeue.run(only_if_due=True)          # проходов ещё не было
+    assert not await media_requeue.run(only_if_due=True)
+    now += media_requeue.EVERY / 2
+    assert await media_requeue.run()                          # вручную или кроном, срок не смотрим
+    now += media_requeue.EVERY - timedelta(minutes=1)
+    assert not await media_requeue.run(only_if_due=True)
+    now += timedelta(minutes=1)
+    assert await media_requeue.run(only_if_due=True)
+    assert steps.await_count == 3
+
+
+@pytest.mark.asyncio
+async def test_dry_or_failed_run_does_not_move_the_time(steps):
+    assert await media_requeue.run(dry_run=True)
+    steps.side_effect = RuntimeError("db")
+    with pytest.raises(RuntimeError):
+        await media_requeue.run(only_if_due=True)
+    steps.side_effect = None
+    assert await media_requeue.run(only_if_due=True)
+
+
+@pytest.mark.asyncio
+async def test_busy_lock_means_no_second_run(steps, monkeypatch):
+    @asynccontextmanager
+    async def busy(_key):
+        yield False
+
+    monkeypatch.setattr(media_requeue, "try_advisory_lock", busy)
+    assert not await media_requeue.run()
+    steps.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_script_runs_the_same_function(steps, monkeypatch):
+    spec = importlib.util.spec_from_file_location("media_requeue_script", _SCRIPT)
+    script = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(script)
+    monkeypatch.setattr(script, "init_engine", AsyncMock())
+    await script.main(True)
+    steps.assert_awaited_once_with(True)
+
+
+@pytest.mark.asyncio
+async def test_refill_keeps_the_broker_job_and_drops_the_old_lease(sqlite_db, requeue, monkeypatch):
+    """Задание осталось от оборванной попытки: следующая заберёт его ответ, а не оплатит новое."""
+    from sqlalchemy import select
+    from vera_shared.db.models import EventRow
+
+    _wire(monkeypatch, requeue, sqlite_db)
+    await _event(sqlite_db, chat_id=50, chat_kind="private", media_kind="photo", status="done", recognition="failed")
+    async with sqlite_db() as s:
+        row = (await s.execute(select(EventRow))).scalar_one()
+        row.metadata_ = {**row.metadata_, "media_job_id": 7, "media_submit_key": "key-1",
+                         "media_retry_count": 2, "media_lease_id": "old"}
+    assert (await requeue.top_up(min_own=5, dry_run=False))[1] == 1
+    async with sqlite_db() as s:
+        meta = (await s.execute(select(EventRow))).scalar_one().metadata_
+    assert (meta["media_job_id"], meta["media_submit_key"]) == (7, "key-1")
+    assert not {"media_retry_count", "media_lease_id"} & set(meta)

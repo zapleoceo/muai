@@ -38,6 +38,16 @@ def _deny(status: int, message: str, headers: dict[str, str] | None = None) -> J
     return JSONResponse({"error": message}, status_code=status, headers=headers or _NO_STORE)
 
 
+async def _body(request: Request) -> bytes | None:
+    """Тело запроса; None — больше MAX_REQUEST, остаток не читается и в память не попадает."""
+    body = bytearray()
+    async for chunk in request.stream():
+        if len(body) + len(chunk) > MAX_REQUEST:
+            return None
+        body.extend(chunk)
+    return bytes(body)
+
+
 def build_app(registry: Registry | None = None, auth: AgentAuth | None = None,
               background: bool = True,
               meta: Callable[[Registry, Catalog], MetaTools] = MetaTools) -> Starlette:
@@ -55,8 +65,7 @@ def build_app(registry: Registry | None = None, auth: AgentAuth | None = None,
             return _deny(401, "unauthorized", _CHALLENGE)
         if request.method != "POST":
             return Response(status_code=405, headers={"Allow": "POST", **_NO_STORE})
-        body = await request.body()
-        if len(body) > MAX_REQUEST:
+        if (body := await _body(request)) is None:
             return _deny(413, "request too large")
         try:
             msg = json.loads(body)

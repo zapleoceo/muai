@@ -1,6 +1,7 @@
 """Общие заглушки MCP Events: локальный ASGI-«получатель» и вызов JSON-RPC по проводу."""
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 import os
@@ -90,3 +91,13 @@ async def rpc(c: httpx.AsyncClient, who: str, method: str, params: dict | None =
 def subscribe_params(secret: str, url: str = URL, name: str = "ready", **arguments: Any) -> dict:
     return {"name": name, "arguments": {"room": "main", **arguments},
             "delivery": {"mode": "webhook", "url": url, "secret": secret}, "cursor": None}
+
+
+class LoopClock:
+    """Часы цикла событий, которые тест сдвигает сам: сроки не зависят от скорости машины."""
+
+    def __init__(self, monkeypatch) -> None:
+        loop = asyncio.get_running_loop()
+        real = loop.time
+        self.skipped = 0.0
+        monkeypatch.setattr(loop, "time", lambda: real() + self.skipped)

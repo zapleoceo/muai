@@ -19,11 +19,13 @@ RefusalCode = Literal["busy", "quota", "not_allowed", "no_repo", "disabled", "un
 
 class BrokerRefused(RuntimeError):
     """Брокер не принял прогон; `code` — короткая причина без текста ответа.
-    retry_after_s — срок из Retry-After, если брокер его назвал."""
+    retry_after_s — срок из Retry-After, если брокер его назвал.
+    no_run — прогона с этим ключом у брокера точно нет."""
 
-    def __init__(self, code: RefusalCode, retry_after_s: int | None = None) -> None:
+    def __init__(self, code: RefusalCode, retry_after_s: int | None = None, *,
+                 no_run: bool = False) -> None:
         super().__init__(code)
-        self.code, self.retry_after_s = code, retry_after_s
+        self.code, self.retry_after_s, self.no_run = code, retry_after_s, no_run
 
 
 @dataclass(frozen=True)
@@ -84,6 +86,8 @@ class BrokerRunRequest:
     #: продолжить ветку прежнего прогона ровно с этого коммита; старый брокер поля не читает
     base_branch: str | None = None
     base_sha: str | None = None
+    #: продолжить сессию прежнего прогона той же учётки (session.assigned)
+    session_id: str | None = None
 
 
 @dataclass(frozen=True)

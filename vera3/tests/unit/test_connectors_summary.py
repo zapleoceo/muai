@@ -367,6 +367,26 @@ async def test_unexpected_receiver_reply_is_logged(monkeypatch, caplog, module):
     assert f"source={source} error=ValueError" in caplog.text and PRIVATE not in caplog.text
 
 
+@pytest.mark.parametrize("module", [whatsapp, zalo_personal])
+async def test_refused_events_reach_the_summary_apart_from_the_delivery_error(monkeypatch, module):
+    """Отказ шлюза не поднимает флаг ошибки доставки, поэтому его число обязано дойти до пульта."""
+    _receivers(monkeypatch)
+    reply = {"state": "connected", "linked": True, "pending": 0, "delivered": 5, "rejected": 2,
+             "delivery_error": False}
+
+    async def status(action, **body):
+        return {**reply, "accounts": [{**reply, "id": "primary", "name": "Основной"}]}
+
+    monkeypatch.setattr(module, "call", status)
+    if module is whatsapp:
+        row = await whatsapp.summary()
+        assert row["accounts"][0]["rejected"] == 2
+    else:
+        [row] = await zalo_personal.rows()
+    assert (row["rejected"], row["pending"], row["delivery_error"]) == (2, 0, False)
+    assert module._summary({"state": "new"})["rejected"] == 0
+
+
 async def test_unreadable_zalo_secret_is_logged(sqlite_db, caplog):
     async with get_session() as s:
         await s.execute(text(f"DROP TABLE {secrets_repo.ConsoleSecretRow.__tablename__}"))

@@ -91,7 +91,7 @@ async def test_old_heartbeat_rows_are_still_read(sqlite_db) -> None:
 async def test_defer_until_concurrent_writer_finishes(sqlite_db, monkeypatch) -> None:
     await _claim("A")
     with monkeypatch.context() as m:
-        m.setattr(task_changes, "_writer_pending", AsyncMock(return_value=True))
+        m.setattr(task_changes, "settled", AsyncMock(return_value=0))
         for cursor in (0, None):
             page = await r.room_task_changes(after_id=cursor)
             assert page["retry"] and not page["changes"] and page["next_after_id"] == cursor

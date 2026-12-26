@@ -100,11 +100,13 @@ async def stats_within(ids: list[int]) -> dict[tuple[int, int], PairStats]:
     return {(r["entity_a"], r["entity_b"]): _stats(r) for r in rows}
 
 
-async def refresh_pair_stats(owner_tg_id: int | None = None) -> int | None:
+async def refresh_pair_stats(owner_tg_id: int | None = None, *,
+                             older_than_s: float | None = None) -> int | None:
     """Пересобрать таблицу одной транзакцией; читатели видят старую до коммита.
     Возвращает число пар, None — пересборку уже ведёт другая реплика (advisory-замок:
     без него два DELETE+INSERT подряд упёрлись бы в первичный ключ). Без владельца
-    (нет `OWNER_TELEGRAM_ID`) личка не считается."""
+    (нет `OWNER_TELEGRAM_ID`) личка не считается. `older_than_s` — срок периодической задачи:
+    таблицу моложе не трогаем (тоже None), её только что собрала другая реплика."""
     owner = str(owner_tg_id if owner_tg_id is not None
                 else os.environ.get("OWNER_TELEGRAM_ID", "0"))
     params = {"owner": owner, "max_authors": MAX_CHAT_AUTHORS,
@@ -112,6 +114,10 @@ async def refresh_pair_stats(owner_tg_id: int | None = None) -> int | None:
     async with get_session() as s:
         if not (await s.execute(text("SELECT pg_try_advisory_xact_lock(:k)"),
                                 {"k": REFRESH_LOCK_KEY})).scalar_one():
+            return None
+        if older_than_s is not None and (await s.execute(text(
+                "SELECT max(computed_at) > LOCALTIMESTAMP - make_interval(secs => :s) FROM pair_stats"),
+                {"s": older_than_s})).scalar_one():
             return None
         await allow_longer(s, statement_s=REFRESH_STATEMENT_S)
         # Кэш, не правда: пересобирается целиком и атомарно — DELETE и INSERT в одной транзакции.

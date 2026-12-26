@@ -3,6 +3,12 @@ import { h } from "../dom.js";
 import { deviceInfo } from "./connectorDevices.js";
 
 const note = text => h("p", {class:"muted"}, text);
+const REFUSED_HINT = "Вера не приняла эти сообщения. Они сохранены в приёмнике и сами не повторяются.";
+
+/** Число сообщений, которые Вера отказалась принять. Пусто, пока таких нет. */
+export function refusedNote(s) {
+  return s.rejected > 0 ? h("p", {class:"muted", title:REFUSED_HINT}, "Не принято: " + s.rejected) : null;
+}
 
 // Render the ephemeral matrix locally under the existing self-only content policy.
 function paint({size, pixels}) {
@@ -28,7 +34,8 @@ export function whatsappAccounts(row, view, states) {
     const detail = info.querySelector("summary");
     const text = account.delivery_error ? "Доставка задерживается" :
       state === "duplicate" ? "Проверьте аккаунт" : states[state] || states.unknown;
-    detail.replaceChildren(h("span", {}, name), h("span", {}, text));
+    detail.replaceChildren(h("span", {}, name), h("span", {}, text),
+      ...(account.rejected > 0 ? [h("span", {title:REFUSED_HINT}, "Не принято: " + account.rejected)] : []));
     info.dataset.tone = state === "connected" && !account.delivery_error ? "ok" : "off";
     if (!linked && row.accounts.length > 1) {
       info.append(button(state === "pairing" ? "Продолжить привязку" : "Подключить WhatsApp", () => edit(account)));

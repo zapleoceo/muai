@@ -18,6 +18,7 @@ from dashboard.access_log import hide_login_codes
 from dashboard.assets_routes import router as assets_router
 from dashboard.auth_routes import router as auth_router
 from dashboard.console import broker_api
+from dashboard.console.headers import SecurityHeaders
 from dashboard.console.inbox import mark_read_permit
 from dashboard.console.legacy_pages import RetiredPages
 from dashboard.console.mount import mount_console
@@ -60,6 +61,8 @@ hide_login_codes()
 app = FastAPI(title="Vera 3.0 Dashboard", lifespan=lifespan)
 app.add_middleware(SessionCheck)
 app.add_middleware(RetiredPages)
+# последней — снаружи: заголовки защиты получают и ответы двух слоёв выше, и все страницы приложения
+app.add_middleware(SecurityHeaders)
 
 for router in (
     auth_router, assets_router, entities_router, gmail_oauth_router,

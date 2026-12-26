@@ -4,9 +4,7 @@ from __future__ import annotations
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
-from sqlalchemy import text
-
-from vera_shared.db.engine import get_engine
+from vera_shared.db.advisory import try_advisory_lock
 
 __all__ = ["LINKS_LOCK_KEY", "LinksBusyError", "links_lock", "require_links_lock"]
 
@@ -19,22 +17,8 @@ class LinksBusyError(RuntimeError):
 
 @asynccontextmanager
 async def links_lock() -> AsyncIterator[bool]:
-    """Замок уровня сессии на отдельном соединении в AUTOCOMMIT: открытой транзакции на время
-    прохода нет (idle-in-transaction держал бы снимок и мешал вакууму). На не-Postgres
-    (тесты) замка нет — проход свободен."""
-    engine = get_engine()
-    if engine.dialect.name != "postgresql":
-        yield True
-        return
-    async with engine.connect() as conn:
-        conn = await conn.execution_options(isolation_level="AUTOCOMMIT")
-        got = bool((await conn.execute(text("SELECT pg_try_advisory_lock(:k)"),
-                                       {"k": LINKS_LOCK_KEY})).scalar_one())
-        try:
-            yield got
-        finally:
-            if got:
-                await conn.execute(text("SELECT pg_advisory_unlock(:k)"), {"k": LINKS_LOCK_KEY})
+    async with try_advisory_lock(LINKS_LOCK_KEY) as got:
+        yield got
 
 
 @asynccontextmanager

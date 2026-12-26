@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import logging
+from html import escape
 
 import httpx
 from fastapi import APIRouter, Form, Request
@@ -50,9 +51,12 @@ async def verify(token: str) -> tuple[dict, str | None]:
         data = r.json()
     except (httpx.HTTPError, ValueError) as e:
         return {}, f"Slack не ответил: {type(e).__name__}"
+    if not isinstance(data, dict):
+        return {}, "Slack ответил не по форме"
     if data.get("ok"):
         return data, None
-    code = str(data.get("error") or "unknown")
+    # код — из чужого ответа: в HTML уходит только экранированным (`slack_start`), длина ограничена
+    code = str(data.get("error") or "unknown")[:200]
     return {}, _REASONS.get(code, f"Slack ответил: {code}")
 
 
@@ -124,9 +128,9 @@ async def slack_start(request: Request, token: str = Form(...)):
 
     who, reason = await verify(token)
     if reason is not None:
-        # Причина отказа в HTML — да, сам токен — никогда.
-        log.warning("slack connect отклонён: %s", reason)
-        return _page(_FORM.format(error=f'<div class="err">{reason}</div>'), code=400)
+        # Причина отказа в HTML — да, сам токен — никогда. В причине код ошибки из ответа Slack: только экранированным.
+        log.warning("slack connect отклонён: %r", reason)
+        return _page(_FORM.format(error=f'<div class="err">{escape(reason)}</div>'), code=400)
 
     await save_token(token, who)
     log.info("slack подключён: %s / %s", who.get("team"), who.get("user"))

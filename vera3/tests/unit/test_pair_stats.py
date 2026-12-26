@@ -57,7 +57,8 @@ def test_chat_size_cap_and_work_projects_are_documented_constants():
 async def test_loop_survives_a_failed_refresh_and_keeps_running():
     calls = []
 
-    async def refresh():
+    async def refresh(*, older_than_s):
+        assert older_than_s == loop.PAIR_STATS_INTERVAL_S
         calls.append(1)
         if len(calls) == 1:
             raise OperationalError("select", {}, Exception("no table"))

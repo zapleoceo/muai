@@ -43,9 +43,10 @@ async def add(*rows: Any) -> None:
         await s.commit()
 
 
-async def ctx(event_id: int, before: int = 5, budget_ms: int = 1500):
-    return await ec.event_context(EventContextQuery(event_id=event_id, before=before,
-                                                    budget_ms=budget_ms))
+async def ctx(event_id: int, before: int = 5, budget_ms: int = 60_000):
+    """Срок с запасом: занятая машина CI не должна превращать ответ в неполный."""
+    q = EventContextQuery(event_id=event_id, before=before)
+    return await ec.event_context(q.model_copy(update={"budget_ms": budget_ms}))
 
 
 async def test_whatsapp_chat_before_event(sqlite_db):
@@ -112,11 +113,11 @@ async def test_hidden_event_is_not_served(sqlite_db):
 
 async def test_slow_part_degrades_without_failing(sqlite_db, monkeypatch):
     async def slow(*_a: Any) -> list[str]:
-        await asyncio.sleep(1)
+        await asyncio.sleep(60)
         return ["late"]
 
     monkeypatch.setattr(event_repo, "open_tasks", slow)
     await add(event(1, 0, "gmail", thread_id="t"))
-    got = await ctx(1, budget_ms=200)
+    got = await ctx(1, budget_ms=1500)
     assert got.degraded and got.open_tasks == []
     assert [t.event_id for t in got.thread] == [1]

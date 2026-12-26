@@ -116,7 +116,7 @@ async def test_card_that_keeps_meeting_server_faults_waits_for_a_person(
     broker = FakeBroker()
     ex = await _ready(sqlite_db, broker)
     await _offered(sqlite_db, ex)
-    codes = ("worker_lost", "workspace_busy", "model_unavailable")
+    codes = ("workspace_lost", "workspace_busy", "model_unavailable")
     assert len(codes) == FAULT_LIMIT
     for number, code in enumerate(codes, start=1):
         broker.emit(100 + number, "run.failed", error_class=code, message="m")
@@ -139,7 +139,7 @@ async def test_card_that_keeps_meeting_server_faults_waits_for_a_person(
     await continue_by_owner(room="main", task_id="t1", reason="Сервер исправлен")
     assert await live.offer_due(router(), "main", "t1") == 1  # счёт начинается заново
     await ex.tick()
-    broker.emit(104, "run.failed", error_class="worker_lost", message="m")
+    broker.emit(104, "run.failed", error_class="workspace_lost", message="m")
     await ex.tick()
     assert (await _row(sqlite_db, RoomTaskRow, KEY)).status == "open"
 
@@ -154,7 +154,7 @@ async def test_repeated_finish_counts_the_same_fault_once(
     broker = FakeBroker()
     ex = await _ready(sqlite_db, broker)
     await _offered(sqlite_db, ex)
-    broker.emit(101, "run.failed", error_class="worker_lost", message="m")
+    broker.emit(101, "run.failed", error_class="workspace_lost", message="m")
     with monkeypatch.context() as patched:
         patched.setattr(broker_runs.task_lifecycle, "release", broken)
         await ex.pump()
@@ -302,17 +302,15 @@ async def test_card_returns_after_403_until_the_fault_limit(sqlite_db, env) -> N
 
 
 async def test_refusal_over_an_open_run_says_to_close_it_first(sqlite_db, env) -> None:  # noqa: F811
-    from vera_shared.room.owner_task_actions import continue_by_owner
+    from test_office_broker_recovery import _next_executor
 
     broker = FakeBroker()
     broker.lose_answer = True  # прогон начался, но номера Офис не узнал
     ex = await _ready(sqlite_db, broker)
     await _offered(sqlite_db, ex)
     broker.refuse_submit = "not_allowed"
-    await continue_by_owner(room="main", task_id="t1", reason="Проверить")
-    assert await live.offer_due(router(), "main", "t1") == 1
-    await ex.tick()
-    assert (await _row(sqlite_db, RoomTaskRow, KEY)).status == "blocked"
+    await _next_executor(sqlite_db, broker)
+    assert (await _row(sqlite_db, RoomTaskRow, KEY)).status == "in_progress"
     (alert,) = await _alerts(sqlite_db)
     assert "Сначала сверьте его у брокера" in alert.body
     assert "«Прогон сверен, закрыть»" in alert.body and "вручную" not in alert.body

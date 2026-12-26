@@ -1,5 +1,5 @@
-"""Комната агентов на живом Postgres: порядок фиксации, время после ожидания лока,
-одновременный захват одной задачи.
+"""Комната агентов на живом Postgres: время после ожидания лока, одновременный захват
+одной задачи. Порядок ленты: test_room_commit_order_pg.py.
 
 На SQLite эти гонки не воспроизводятся: там один писатель на базу, нет
 advisory-локов и `SELECT … FOR UPDATE`. В CI Postgres поднимается сервисом
@@ -42,35 +42,6 @@ async def pg_db(monkeypatch, pg_schema_reset):
         await pg_schema_reset(conn)
     yield get_session
     await close_engine()
-
-
-async def test_post_waits_for_an_open_writer_so_ids_follow_commit_order(pg_db):
-    from vera_shared.room.messages import _lock_room, inbox, post_message
-
-    get_session = pg_db
-    async with get_session() as s:
-        await _lock_room(s, "main")  # чужая запись в комнату держит лок до коммита
-        late = asyncio.create_task(post_message(
-            room="main", message_id="b", from_agent="claude", body="second"))
-        await asyncio.sleep(BLOCKED_S)
-        assert not late.done(), "запись должна ждать открытую транзакцию комнаты"
-        await s.execute(text(
-            "INSERT INTO room_messages (room, message_id, from_agent, status, body) "
-            "VALUES ('main', 'a', 'claude', 'info', 'first')"))
-    msg, _ = await late
-    items, _ = await inbox(agent="codex", room="main", consumer="default", limit=10)
-    assert [m["body"] for m in items] == ["first", "second"]
-    assert items[-1]["id"] == msg["id"]
-
-
-async def test_other_rooms_are_not_serialized(pg_db):
-    from vera_shared.room.messages import _lock_room, post_message
-
-    async with pg_db() as s:
-        await _lock_room(s, "main")
-        msg, _ = await asyncio.wait_for(post_message(
-            room="other", message_id="x", from_agent="claude", body="free"), timeout=5)
-    assert msg["room"] == "other"
 
 
 async def test_claim_reads_the_clock_after_waiting_for_the_row_lock(pg_db):

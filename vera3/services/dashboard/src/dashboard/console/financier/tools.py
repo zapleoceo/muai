@@ -18,7 +18,6 @@ from typing import Any
 from vera_shared.finance.explain_rules import identifies
 
 from dashboard.console.financier import deps, deps_ledger, deps_plan, suggestions
-from dashboard.console.financier.deps import Unavailable
 from dashboard.console.financier.forecast import compute as forecast_compute
 from dashboard.console.financier.minimal import (
     event_fields,
@@ -66,7 +65,7 @@ def _dec(value: Any) -> Decimal | None:
 
 async def _own_tx(c: Ctx, tx_id: Any) -> dict[str, Any]:
     found = await deps_ledger.transactions(c.refs, tx_id=int(tx_id), limit=1)
-    if isinstance(found, Unavailable) or not found:
+    if not found:
         raise OutOfScope
     return found[0]
 
@@ -81,8 +80,7 @@ async def receipts(c: Ctx) -> list[dict[str, Any]]:
     """Чеки, уже связанные с текущей операцией (D3 или владелец). Кандидаты по сумме сюда не входят:
     совпадение суммы и времени не доказывает, что событие относится к этой операции."""
     tx = await _current(c)
-    linked = await deps.linked_receipts(tx["id"])
-    return [] if isinstance(linked, Unavailable) else [event_fields(e, True, texts=c.texts) for e in linked]
+    return [event_fields(e, True, texts=c.texts) for e in await deps.linked_receipts(tx["id"])]
 
 
 async def _event(c: Ctx, a: dict[str, Any]) -> Any:
@@ -97,7 +95,7 @@ async def _tx_search(c: Ctx, a: dict[str, Any]) -> Any:
     found = await deps_ledger.transactions(
         c.refs, since=datetime.combine(since, datetime.min.time()), amount=_dec(a.get("amount")),
         currency=a.get("currency"), counterparty=a.get("counterparty"), limit=int(a.get("limit") or 20))
-    return found if isinstance(found, Unavailable) else [tx_fields(t, texts=c.texts) for t in found]
+    return [tx_fields(t, texts=c.texts) for t in found]
 
 
 async def _tx_get(c: Ctx, a: dict[str, Any]) -> Any:
@@ -106,19 +104,16 @@ async def _tx_get(c: Ctx, a: dict[str, Any]) -> Any:
 
 async def _ob_find(c: Ctx, a: dict[str, Any]) -> Any:
     found = await deps_plan.obligations(c.refs)
-    if isinstance(found, Unavailable):
-        return found
     needle = str(a.get("query") or "").lower()
     return [obligation_fields(o, texts=c.texts) for o in found if not needle or needle in str(o.get("title") or "").lower()]
 
 
-async def _plan_feed(c: Ctx) -> list[dict[str, Any]] | Unavailable:
+async def _plan_feed(c: Ctx) -> list[dict[str, Any]]:
     return await deps_plan.open_plan(c.refs, c.today - PLAN_HORIZON, c.today + PLAN_HORIZON)
 
 
 async def _plan_open(c: Ctx, a: dict[str, Any]) -> Any:
-    feed = await _plan_feed(c)
-    return feed if isinstance(feed, Unavailable) else [plan_fields(i) for i in feed]
+    return [plan_fields(i) for i in await _plan_feed(c)]
 
 
 async def _propose(c: Ctx, kind: str, key: str, payload: dict[str, Any], **fields: Any) -> Any:
@@ -129,17 +124,16 @@ async def _propose(c: Ctx, kind: str, key: str, payload: dict[str, Any], **field
     if c.writes is None:
         return await (suggestions.ask_owner(fields["tx_id"], payload) if kind == "question" else suggestions.suggest(**write))
     free = await suggestions.available(**write)
-    if free is True and kind != "question" and any((w["kind"], w["key"]) == (kind, key) for w in c.writes):
+    if free and kind != "question" and any((w["kind"], w["key"]) == (kind, key) for w in c.writes):
         return False
-    if free is True:
+    if free:
         c.writes.append(plain(write))
     return free
 
 
 async def _suggest_plan(c: Ctx, a: dict[str, Any]) -> Any:
     tx = await _current(c)
-    feed = await _plan_feed(c)
-    item = None if isinstance(feed, Unavailable) else next((i for i in feed if i["id"] == int(a["item_id"])), None)
+    item = next((i for i in await _plan_feed(c) if i["id"] == int(a["item_id"])), None)
     if item is None:
         raise OutOfScope
     return await _propose(c, "plan_paid", f"{tx['id']}:{item['id']}",
@@ -149,7 +143,7 @@ async def _suggest_plan(c: Ctx, a: dict[str, Any]) -> Any:
 
 async def _suggest_explanation(c: Ctx, a: dict[str, Any]) -> Any:
     tx = await _current(c)
-    if isinstance(await deps_plan.rule_explanation(tx), dict):
+    if await deps_plan.rule_explanation(tx):
         return {"skipped": "уже объяснена правилом владельца или F5"}
     payload: dict[str, Any] = {"explanation": str(a["explanation"])[:2000]}
     if c.similar and identifies(tx["counterparty_raw"]):  # иначе одно «нет» закрыло бы операции с разными людьми
@@ -216,8 +210,6 @@ def catalog() -> list[dict[str, Any]]:
 
 
 def plain(value: Any) -> Any:
-    if isinstance(value, Unavailable):
-        return value.as_dict()
     return json.loads(json.dumps(value, default=str))
 
 

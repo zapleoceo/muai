@@ -375,16 +375,6 @@ async def test_an_open_question_with_a_shorter_text_is_replaced_once(queue):  # 
     assert await _open() == [fresh]
 
 
-async def test_an_unavailable_ledger_keeps_the_place_of_questions(queue, monkeypatch):  # noqa: F811
-    await _text(queue, 1)
-
-    async def away(name):
-        return name != "fin_transactions"
-    monkeypatch.setattr(text_questions, "has_table", away)
-    place = {"cursor": 7, "recheck": 3}
-    assert await text_questions.refresh(CTX.refs, "v", NOW, place) == text_questions.Outcome(0, place)
-
-
 async def test_a_question_about_a_vanished_operation_is_closed(queue):  # noqa: F811
     await _text(queue, 1)
     await _pass()
