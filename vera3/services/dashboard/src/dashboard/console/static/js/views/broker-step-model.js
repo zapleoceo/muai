@@ -31,7 +31,8 @@ function supportsCapability(model, capability) {
 
 const optionKey = (provider, id) => id ? JSON.stringify([provider, id]) : "";
 
-export function stepModelSelect(capability, step, index, chosen) {
+/** extra — модели только этой цепочки: Брокер отдаёт их вместе с ней, в общем каталоге их нет. */
+export function stepModelSelect(capability, step, index, chosen, extra = []) {
   const prompt = h("option", { value: "", disabled: true }, "Загружаем модели…");
   const saved = h("option", { hidden: true });
   const control = h("select", { class: "bq-model-picker", "aria-label": "Модель шага " + (index + 1) }, prompt, saved);
@@ -60,7 +61,7 @@ export function stepModelSelect(capability, step, index, chosen) {
     if (loading || loaded) return;
     loading = true;
     try {
-      const models = (await getModels()).filter(model => supportsCapability(model, capability));
+      const models = [...await getModels(), ...extra].filter(model => supportsCapability(model, capability));
       if (!control.isConnected) return;
       const groups = new Map();
       models.sort((a, b) => a.owned_by.localeCompare(b.owned_by) || (a.name || a.id).localeCompare(b.name || b.id));
