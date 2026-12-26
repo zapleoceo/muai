@@ -17,8 +17,8 @@ from dashboard.console.finance import (
     mono_sync,
     overview,
     poster,
+    poster_names,
     poster_review,
-    poster_sync,
     receipt,
     review_queue_repo,
     sources,
@@ -91,7 +91,7 @@ async def _answers() -> list:
 
 
 async def _cafe() -> list:
-    return await deposit_repo.entries(poster_sync.SOURCE + ":" + poster.account_scope()) if poster.configured() else []
+    return await deposit_repo.entries(poster_names.SOURCE + ":" + poster.account_scope()) if poster.configured() else []
 
 
 async def _mark(month: str) -> str:

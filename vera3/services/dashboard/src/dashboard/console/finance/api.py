@@ -22,8 +22,8 @@ from dashboard.console.finance import (
     obligations_api,
     overview,
     pairs_api,
+    poster_overview,
     poster_review,
-    poster_sync,
     queue_api,
     same_purchase,
     sources,
@@ -109,7 +109,7 @@ async def bybit_history() -> dict:
 @router.post("/poster/review", dependencies=[Depends(actions.require_same_origin)])
 async def review_poster(change: poster_review.Decision) -> dict:
     """Владелец решает, его ли это операция кафе. В Poster ничего не меняется."""
-    return await poster_sync.decide(change)
+    return await poster_overview.decide(change)
 
 
 @router.post("/bybit/sync", dependencies=[Depends(actions.require_same_origin), Depends(bybit_setup.settings)])
