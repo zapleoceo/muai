@@ -12,29 +12,24 @@ prompts.py (templates), schemas.py (json_schema defs), postprocess.py
 (nature/project validation), claim.py (claim-batch query + group
 classification/chunking), triage_calls.py (LLM calls), concurrency.py
 (semaphore wrappers), project_override.py (deterministic project fixup),
-background_loops.py (watchdog + retry). This file only owns
-process_pending()'s orchestration — claim → embed → dispatch → write —
-and main_loop(); its transaction boundaries (triage-status write /
-embedding upsert / project override each in their OWN session) are
-deliberate, see comments below.
+background_loops.py (watchdog + retry), result_write.py (triage-status
+write, a savepoint per event). This file only owns process_pending()'s
+orchestration — claim → embed → dispatch → write — and main_loop(); its
+transaction boundaries (triage-status write / embedding upsert / project
+override each in their OWN session) are deliberate, see comments below.
 """
 from __future__ import annotations
 
 import asyncio
 import logging
-from collections import Counter
 from typing import Any
 
-from sqlalchemy import update
 from vera_shared.control import is_backfill_paused, reserve_backfill_allowance
-from vera_shared.db.engine import get_session, init_engine
-from vera_shared.db.models import EventRow
-from vera_shared.graph.rel_policy import rel_extract_skip_reason
+from vera_shared.db.engine import init_engine
 from vera_shared.inbox.wake import TRIAGE, try_wake
 from vera_shared.redact_cut import mask_then_cut
 from vera_shared.text_chunks import llm_excerpt
 from vera_shared.text_quality import is_contentless
-from vera_shared.timeutil import utc_naive_now
 
 from brain_triage.background_loops import start_background_loops
 from brain_triage.chunks import embed_event_chunks
@@ -48,8 +43,6 @@ from brain_triage.claim import (
 )
 from brain_triage.concurrency import (
     BATCH_MISS_ERROR,
-    JOB_RUNNING,
-    NO_CAPACITY,
     _process_group_chunk_with_sem,
     _process_one_with_sem,
 )
@@ -59,33 +52,17 @@ from brain_triage.config import (
     CONCURRENCY,
     PACE_BETWEEN_S,
     POLL_INTERVAL_S,
-    REL_EXTRACT_MIN_IMPORTANCE,
     WORKER_ID,
 )
 from brain_triage.embeddings import write_embeddings
 from brain_triage.heartbeat import beat
-from brain_triage.postprocess import NATURE_BY_SOURCE, SKIP_EMBED_SOURCES
+from brain_triage.postprocess import SKIP_EMBED_SOURCES
 from brain_triage.project_override import apply_project_override
-from brain_triage.relations_queue import enqueue as enqueue_relations
-from brain_triage.retry_policy import after_failure, after_outage
+from brain_triage.result_write import Result, write_results
 from brain_triage.server_fault import settle
 from brain_triage.triage_calls import _embed_batch
 
 log = logging.getLogger(__name__)
-RETURNED = ("pending", NO_CAPACITY, JOB_RUNNING)
-
-
-def _returned_values(row: EventRow, status: str, error: str | None) -> dict[str, Any]:
-    """Статус, счётчик и пауза события, на которое нет ответа."""
-    now = utc_naive_now()
-    if status != "pending":
-        return after_outage(row.received_at, now, job_running=status == JOB_RUNNING)
-    failures = row.triage_retry_count or 0
-    if error == BATCH_MISS_ERROR and row.triage_error != BATCH_MISS_ERROR and not failures:
-        # Самый первый промах пачки: сразу повтор поодиночке. После другого сбоя промах уже попытка,
-        # иначе чередование сбоев удваивало бы число вызовов.
-        return {"triage_status": "pending"}
-    return after_failure(failures, now)
 
 
 async def process_pending() -> int:
@@ -144,125 +121,64 @@ async def process_pending() -> int:
 
     sem = asyncio.Semaphore(CONCURRENCY)
     # Семафор пускает в порядке постановки: сначала всё живое, и одиночное, и пачками, потом остальное.
-    units = [(is_live(row), _process_one_with_sem(sem, row)) for row in single_rows]
-    units += [(any(map(is_live, chunk)), _process_group_chunk_with_sem(sem, chunk))
+    units = [(is_live(row), [row.id], _process_one_with_sem(sem, row)) for row in single_rows]
+    units += [(any(map(is_live, chunk)), [r.id for r in chunk], _process_group_chunk_with_sem(sem, chunk))
               for chunk in chunk_by_job(group_rows) + bulk_chunks]
     units.sort(key=lambda unit: not unit[0])
-    nested_results = await asyncio.gather(*(task for _, task in units), return_exceptions=False)
-    results = settle([item for sub in nested_results for item in sub], group_ids)
+    # Сбой одной части (один вызов модели, один разбор) не отменяет остальные: их ответы оплачены.
+    outcomes = await asyncio.gather(*(task for _, _, task in units), return_exceptions=True)
+    results = settle(_flatten(units, outcomes), group_ids)
 
-    src_by_id = {r.id: r.source for r in rows}
-    row_by_id = {r.id: r for r in rows}
-    # Fence: финальный UPDATE матчит только НАШ claim (triage_started_at из
-    # RETURNING). Если watchdog вернул событие в pending (и его уже забрала
-    # другая реплика) — обработка длилась > STUCK_AFTER_S — наш стейл-результат
-    # не затирает чужой; 0 строк = молча уступаем.
-    started_by_id = {r.id: r.triage_started_at for r in rows}
-    processed = 0
-    llm_exhausted = 0
-    accepted_ids: list[int] = []
-    done_ids: list[int] = []
-    fenced_out = 0
-    emb_writes: list[tuple[int, list[float]]] = []  # → event_embeddings upsert
-    rel_queued = 0
-    rel_skipped: Counter[str] = Counter()
-    async with get_session() as s:
-        for event_id, status, metadata, error in results:
-            fence = (EventRow.id == event_id,
-                     EventRow.triage_started_at == started_by_id[event_id])
-            if status in RETURNED:
-                # LLM пул занят / batch-miss — вернём в pending; ошибку пишем,
-                # чтобы batch-miss ретраился одиночно (см. group_ids выше)
-                res = await s.execute(
-                    update(EventRow).where(*fence).values(
-                        **_returned_values(row_by_id[event_id], status, error),
-                        triage_started_at=None,
-                        triage_error=error,
-                    )
-                )
-            elif status == "done":
-                res = await s.execute(
-                    update(EventRow).where(*fence).values(
-                        triage_status="done",
-                        triage_metadata=metadata,
-                        importance=metadata.get("importance") if metadata else None,
-                        nature=metadata.get("nature") if metadata else None,
-                        project=metadata.get("project") if metadata else None,
-                        triage_started_at=None,
-                        triage_error=None,
-                        triage_retry_count=0,
-                    )
-                )
-                # Кандидат на rel-extract — той же транзакцией, что и итог: разберёт
-                # relations_loop. Только для high-signal событий (шкала 0-100, порог
-                # в config.py) и только если наш результат реально записался
-                # (не отфенсен).
-                if ((res.rowcount or 0) > 0 and metadata
-                        and metadata.get("importance", 0) >= REL_EXTRACT_MIN_IMPORTANCE):
-                    row = next((r for r in rows if r.id == event_id), None)
-                    skip = rel_extract_skip_reason(row.source, row.metadata_,
-                                                   row.content_text) if row else "missing"
-                    if skip:
-                        rel_skipped[skip] += 1
-                    else:
-                        await enqueue_relations(s, event_id)
-                        rel_queued += 1
-            else:  # error
-                # nature детерминируема по source даже без LLM
-                err_nature = NATURE_BY_SOURCE.get(
-                    src_by_id.get(event_id, ""), "world_event")
-                res = await s.execute(
-                    update(EventRow).where(*fence).values(
-                        triage_status="error",
-                        triage_error=error,
-                        nature=err_nature,
-                        triage_started_at=None,
-                    )
-                )
-            if (res.rowcount or 0) == 0:
-                fenced_out += 1
-                continue
-            # Только победитель UPDATE может менять производные данные и счётчики.
-            accepted_ids.append(event_id)
-            if status in RETURNED:
-                llm_exhausted += 1
-            elif status == "done":
-                processed += 1
-                done_ids.append(event_id)
-            embedding = embeddings_by_id.get(event_id)
-            if embedding is not None and status in ("done", "error"):
-                emb_writes.append((event_id, embedding))
-    if fenced_out:
-        log.warning("[%s] %d stale results fenced out (watchdog re-pended mid-run)",
-                    WORKER_ID, fenced_out)
+    # Точка сохранения на событие, простой базы и отмена — как раньше (result_write.py).
+    written = await write_results(rows, results, embeddings_by_id)
+    if written.write_failed:
+        log.warning("[%s] %d results refused by the database, %d left to the watchdog",
+                    WORKER_ID, written.write_failed, written.unsaved)
 
     # Эмбеддинги — ОТДЕЛЬНОЙ транзакцией после коммита статусов: одно битое
     # событие в event_embeddings не должно откатывать triage_status всего батча
     # (иначе события зависают в processing до watchdog). Savepoint на строку.
-    if emb_writes:
-        await write_embeddings(emb_writes)
+    if written.emb_writes:
+        await write_embeddings(written.emb_writes)
         # Куски длинных — после вектора события (см. chunks.py).
         body_by_id = {r.id: r.content_text or "" for r in rows}
-        await embed_event_chunks([(eid, body_by_id[eid]) for eid, _ in emb_writes])
+        await embed_event_chunks([(eid, body_by_id[eid]) for eid, _ in written.emb_writes])
 
-    if rel_queued or rel_skipped:
+    if written.rel_queued or written.rel_skipped:
         log.info("[%s] rel-extract: в очередь %d, отсеяно гейтом %s",
-                 WORKER_ID, rel_queued, dict(rel_skipped))
+                 WORKER_ID, written.rel_queued, dict(written.rel_skipped))
 
     # Детерминированный оверрайд project по папкам/аккаунтам — своя
     # транзакция, см. project_override.py.
-    if accepted_ids:
-        await apply_project_override(accepted_ids)
-    # После оверрайда: диспетчер должен увидеть уже окончательный проект.
-    for eid in done_ids:
+    if written.accepted_ids:
+        await apply_project_override(written.accepted_ids)
+    # После фиксации и оверрайда, только сохранённые done: диспетчер должен увидеть окончательный проект.
+    for eid in written.done_ids:
         await try_wake(eid, TRIAGE)
 
-    log.info("[%s] processed: %d done, %d exhausted, %d errors",
-             WORKER_ID, processed, llm_exhausted, len(accepted_ids) - processed - llm_exhausted)
+    processed = written.processed
+    log.info("[%s] processed: %d done, %d exhausted, %d errors", WORKER_ID, processed,
+             written.llm_exhausted, len(written.accepted_ids) - processed - written.llm_exhausted)
 
     if PACE_BETWEEN_S > 0:
         await asyncio.sleep(PACE_BETWEEN_S)
     return processed
+
+
+def _flatten(units: list[tuple[bool, list[int], Any]], outcomes: list[Any]) -> list[Result]:
+    """Итоги частей пачки одним списком. Упавшая часть даёт error своим событиям, без текста ошибки:
+    в нём бывает текст сообщения. Отмена и выход процесса пробрасываются."""
+    flat: list[Result] = []
+    for (_, ids, _), outcome in zip(units, outcomes, strict=True):
+        if not isinstance(outcome, BaseException):
+            flat += outcome
+            continue
+        if not isinstance(outcome, Exception):
+            raise outcome   # CancelledError, KeyboardInterrupt, SystemExit
+        reason = f"triage failed: {type(outcome).__name__}"
+        log.warning("[%s] %s (%d events), the rest of the batch is kept", WORKER_ID, reason, len(ids))
+        flat += [(eid, "error", None, reason) for eid in ids]
+    return flat
 
 
 async def main_loop() -> None:

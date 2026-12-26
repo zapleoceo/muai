@@ -18,7 +18,7 @@ from test_office_qa_engine import (  # noqa: F401
 )
 from vera_mcp import qa_worker
 from vera_shared.db.models_room import RoomTaskEventRow
-from vera_shared.room import qa, qa_landing, qa_source
+from vera_shared.room import qa_landing, qa_source, qa_take, qa_verdict
 from vera_shared.room.task_errors import TaskBusy
 
 pytestmark = pytest.mark.asyncio
@@ -212,15 +212,15 @@ async def test_a_person_accepts_a_merged_revision_but_never_the_own_one(engine, 
     await card(engine)  # the developer is dot
     revision = (await submit())["revision"]
     with pytest.raises(TaskBusy):
-        await qa.take("main", "code", revision, SHA, "dot")
+        await qa_take.take("main", "code", revision, SHA, "dot")
     with pytest.raises(TaskBusy):
-        await qa.take("main", "code", revision, OTHER, "claude-duet")
-    taken = await qa.take("main", "code", revision, SHA, "claude-duet")
-    assigned = await qa.assignment("main", "code", taken["revision"], "claude-duet", SHA)
+        await qa_take.take("main", "code", revision, OTHER, "claude-duet")
+    taken = await qa_take.take("main", "code", revision, SHA, "claude-duet")
+    assigned = await qa_take.assignment("main", "code", taken["revision"], "claude-duet", SHA)
     github.runs = [run(conclusion="failure")]
     with pytest.raises(qa_worker.ReviewSourceMismatch, match="CI"):
         await qa_worker.manual_proof(assigned, 29, True)
     github.runs = [run()]
     proof = await qa_worker.manual_proof(assigned, 29, True)
-    await qa.finish("main", "code", taken["revision"], True, "Проверено", reviewer="claude-duet", evidence=proof)
+    await qa_verdict.finish("main", "code", taken["revision"], True, "Проверено", reviewer="claude-duet", evidence=proof)
     assert await state() == "qa_passed"

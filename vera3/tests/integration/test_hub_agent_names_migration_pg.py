@@ -20,7 +20,9 @@ from vera_shared.room import (
     lease_instances,
     lease_names,
     messages,
-    qa,
+    qa_queue,
+    qa_submit,
+    qa_take,
     tasks,
 )
 from vera_shared.timeutil import utc_naive_now
@@ -80,12 +82,12 @@ async def test_the_author_cannot_review_its_own_work_under_the_other_name(rename
     async with get_session() as s:
         s.add(RoomTaskEventRow(room="main", task_id="Q1", kind="qa_required", agent="owner", fencing_token=3,
                                data={"qa_required": True}))
-    sent = await qa.submit(room="main", task_id="Q1", agent="hub/claude-duet", fencing_token=3, repo="muai", pr=1, sha=SHA)
+    sent = await qa_submit.submit(room="main", task_id="Q1", agent="hub/claude-duet", fencing_token=3, repo="muai", pr=1, sha=SHA)
     await rename()
     with pytest.raises(tasks.TaskBusy):
-        await qa.take("main", "Q1", sent["revision"], SHA, "claude-duet")
+        await qa_take.take("main", "Q1", sent["revision"], SHA, "claude-duet")
     await tasks.claim(room="main", task_id="Q1", agent="claude-duet", lease_seconds=600)
-    assert [row["task_id"] for row in await qa.pending("main")] == ["Q1"]
+    assert [row["task_id"] for row in await qa_queue.pending("main")] == ["Q1"]
 
 
 async def test_the_reviewer_in_the_journal_is_the_agent_itself(rename):
@@ -95,8 +97,8 @@ async def test_the_reviewer_in_the_journal_is_the_agent_itself(rename):
         s.add(RoomTaskEventRow(room="main", task_id="R1", kind="qa_passed", agent="hub/claude", fencing_token=3,
                                data=verdict))
     await rename()
-    assert await qa.prior_verdict("main", "R1", "muai", SHA, "claude") is None
-    kept = await qa.prior_verdict("main", "R1", "muai", SHA, "codex")
+    assert await qa_queue.prior_verdict("main", "R1", "muai", SHA, "claude") is None
+    kept = await qa_queue.prior_verdict("main", "R1", "muai", SHA, "codex")
     assert kept["reviewed_by"] == "claude" and kept["reason"] == "ok"
 
 

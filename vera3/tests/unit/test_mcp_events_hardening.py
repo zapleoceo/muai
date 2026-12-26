@@ -198,7 +198,7 @@ async def test_slow_endpoint_does_not_stall_others(receiver, monkeypatch):
     full = asyncio.Event()
     clock = LoopClock(monkeypatch)
 
-    async def fake_attempt(row_id: int, _now) -> None:
+    async def fake_attempt(row_id: int, _attempt: int, _now) -> None:
         nonlocal running, peak
         running += 1
         peak = max(peak, running)

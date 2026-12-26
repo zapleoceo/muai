@@ -10,7 +10,16 @@ from typing import Any
 
 import httpx
 from vera_shared.office.mail_intake import ci_github
-from vera_shared.room import qa, qa_broker, qa_coverage, qa_landing, qa_source
+from vera_shared.room import (
+    qa,
+    qa_broker,
+    qa_coverage,
+    qa_landing,
+    qa_queue,
+    qa_source,
+    qa_switch,
+    qa_verdict,
+)
 from vera_shared.room.task_errors import TaskBusy
 from vera_shared.timeutil import utc_naive_now
 
@@ -135,14 +144,14 @@ async def review_pass(cutoff=None) -> int | None:
     # Cards of one batch PR share a SHA: the diff is read once per pass, every card still gets its own review.
     reads: dict[tuple[str, int, str], tuple[str, str] | ReviewSourceMismatch] = {}
     async with ci_github.client() as http:
-        while items := await qa.pending("main", after, review_only=True, urgent_only=cutoff is None,
-                                        cutoff=cutoff, reservations=reservations):
+        while items := await qa_queue.pending("main", after, review_only=True, urgent_only=cutoff is None,
+                                              cutoff=cutoff, reservations=reservations):
             for item in items:
                 task_id = item["task_id"]
                 if task_id in seen:
                     continue
                 seen.add(task_id)
-                if not item["job"] and qa.engine_takes(task_id, item["state"], item):
+                if not item["job"] and qa_switch.engine_takes(task_id, item["state"], item):
                     continue  # the engine starts reviews; here only the jobs already sent are finished
                 revision = item["revision"]
                 try:
@@ -169,7 +178,7 @@ async def review_pass(cutoff=None) -> int | None:
                             if read.cause == "base_moved":
                                 retry = retry or 45  # the submission is still current, only the read is not
                                 continue
-                            await qa.reject_source("main", task_id, revision, str(read))
+                            await qa_verdict.reject_source("main", task_id, revision, str(read))
                             continue
                         base, diff = read
                         result = await qa_broker.check("main", task_id, revision, None, base, None, diff, verify=verify)

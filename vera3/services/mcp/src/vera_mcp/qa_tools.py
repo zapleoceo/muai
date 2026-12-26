@@ -6,7 +6,15 @@ from typing import Annotated, Any, Literal
 
 from mcp.server.mcpserver import Context
 from pydantic import Field
-from vera_shared.room import qa
+from vera_shared.room import (
+    qa_independence,
+    qa_no_code,
+    qa_queue,
+    qa_release,
+    qa_submit,
+    qa_take,
+    qa_verdict,
+)
 from vera_shared.room.qa_broker import check
 
 from vera_mcp.auth import client_of
@@ -21,8 +29,8 @@ async def room_task_qa_submit(task_id: Ident, fencing_token: Positive, repo: Lit
                               pr: Positive, sha: Sha, ctx: Context, room: Room = "main",
                               instance: Instance = None) -> dict[str, Any]:
     """Отдать код на независимый ОТК по номеру PR и полному SHA, сохранив аренду."""
-    result = await qa.submit(room=_room(room), task_id=task_id, agent=client_of(ctx), fencing_token=fencing_token,
-                             repo=repo, pr=pr, sha=sha, instance=instance)
+    result = await qa_submit.submit(room=_room(room), task_id=task_id, agent=client_of(ctx),
+                                    fencing_token=fencing_token, repo=repo, pr=pr, sha=sha, instance=instance)
     if result.pop("urgent", False):
         wake_review()
     return result
@@ -32,15 +40,15 @@ async def room_task_qa_available(ctx: Context, after: Annotated[int, Field(ge=0)
                                  room: Room = "main", instance: Instance = None) -> dict[str, Any]:
     """Чужие сдачи, которые можно взять на проверку, и свои резервы. Проверяет любой агент, кроме автора.
     Следующая страница по последнему revision."""
-    return {"items": await qa.pending(_room(room), after, reviewer=client_of(ctx), instance=instance)}
+    return {"items": await qa_queue.pending(_room(room), after, reviewer=client_of(ctx), instance=instance)}
 
 
 async def room_task_qa_take(task_id: Ident, revision: Positive, sha: Sha, ctx: Context,
                             room: Room = "main", instance: Instance = None) -> dict[str, Any]:
     """Взять чужой актуальный PR на независимую проверку на 20 минут. Вернёт новый revision."""
-    result = await qa.take(_room(room), task_id, revision, sha, client_of(ctx), instance)
+    result = await qa_take.take(_room(room), task_id, revision, sha, client_of(ctx), instance)
     if result.pop("urgent"):
-        asyncio.get_running_loop().call_later(qa.RESERVE.total_seconds(), wake_review)
+        asyncio.get_running_loop().call_later(qa_independence.RESERVE.total_seconds(), wake_review)
     return result
 
 
@@ -51,23 +59,23 @@ async def room_task_qa_verdict(task_id: Ident, revision: Positive, sha: Sha, ci:
     """Заключение по взятой проверке: revision резерва, полный SHA, ci — ID запуска GitHub Actions, reason — что проверено."""
     reviewer = client_of(ctx)
     room = _room(room)
-    item = await qa.assignment(room, task_id, revision, reviewer, sha, instance)
+    item = await qa_take.assignment(room, task_id, revision, reviewer, sha, instance)
     evidence = await manual_proof(item, ci, approved)
-    return await qa.finish(room, task_id, revision, approved, reason, reviewer=reviewer, instance=instance,
-                           evidence=evidence)
+    return await qa_verdict.finish(room, task_id, revision, approved, reason, reviewer=reviewer, instance=instance,
+                                   evidence=evidence)
 
 
 async def room_task_qa_no_code(task_id: Ident, reason: Annotated[str, Field(min_length=1, max_length=1500)],
                                ctx: Context, room: Room = "main", instance: Instance = None) -> dict[str, Any]:
     """Подтвердить, что чужая задача с qa_required выполнена без изменения кода и PR.
     reason — что проверено. После сдачи PR недоступно, нужен обычный ОТК."""
-    return await qa.confirm_no_code(room=_room(room), task_id=task_id, reviewer=client_of(ctx),
-                                    reason=reason, instance=instance)
+    return await qa_no_code.confirm_no_code(room=_room(room), task_id=task_id, reviewer=client_of(ctx),
+                                            reason=reason, instance=instance)
 
 
 async def qa_pending(after: int = 0) -> dict[str, Any]:
     """Read pending versioned reviews in the main room."""
-    return {"items": await qa.pending(_room("main"), after)}
+    return {"items": await qa_queue.pending(_room("main"), after)}
 
 
 async def qa_check(task_id: Ident, revision: Positive, ci: Positive, base: Sha, tree: Sha,
@@ -79,7 +87,7 @@ async def qa_check(task_id: Ident, revision: Positive, ci: Positive, base: Sha, 
 async def qa_delivery(task_id: Ident, revision: Positive, sha: Sha, merge: Sha, tree: Sha,
                       ci: Positive, deploy: Positive, probe: int) -> dict[str, Any]:
     """Record an exact checked merge and verified rollout from Acer."""
-    return await qa.delivery(_room("main"), task_id, revision, sha, merge, tree, ci, deploy, probe)
+    return await qa_release.delivery(_room("main"), task_id, revision, sha, merge, tree, ci, deploy, probe)
 
 
 QA_ROOM_TOOLS = (room_task_qa_submit, room_task_qa_available, room_task_qa_take, room_task_qa_verdict,

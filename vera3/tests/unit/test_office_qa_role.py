@@ -6,7 +6,15 @@ import json
 import pytest
 from dashboard.console import office_qa as role
 from dashboard.console.department.roles import Answer
-from vera_shared.room import qa, qa_source, tasks
+from vera_shared.room import (
+    qa,
+    qa_queue,
+    qa_source,
+    qa_submit,
+    qa_take,
+    qa_verdict,
+    tasks,
+)
 from vera_shared.room.task_events import record_event
 
 SHA, BASE, TREE = "a" * 40, "b" * 40, "c" * 40
@@ -196,22 +204,22 @@ async def test_qa_writes_join_the_callers_transaction(sqlite_db):
     await tasks.claim(**key, agent="dot", lease_seconds=900)
     async with sqlite_db() as db:
         await record_event(db, **key, kind="qa_required", data={"role": "developer"})
-    rev = (await qa.submit(**key, agent="dot", fencing_token=1, repo="muai", pr=7, sha=SHA))["revision"]
+    rev = (await qa_submit.submit(**key, agent="dot", fencing_token=1, repo="muai", pr=7, sha=SHA))["revision"]
     memo, _ = read_all(role.begin(ITEM, pull(), run(), file("a.py")), file("a.py"), [answer()])
     approved, reason, evidence = role.verdict(memo)
 
     async def effect():
         async with st._use() as db:
-            started, _, _ = await qa.start(**key, revision=rev, ci=29, base=BASE, tree=TREE, session=db)
-            return await qa.finish(**key, revision=started, approved=approved, reason=reason, evidence=evidence,
-                                   session=db)
+            started, _, _ = await qa_take.start(**key, revision=rev, ci=29, base=BASE, tree=TREE, session=db)
+            return await qa_verdict.finish(**key, revision=started, approved=approved, reason=reason,
+                                           evidence=evidence, session=db)
 
     with pytest.raises(RuntimeError):
         async with st.atomic():
             await effect()
             raise RuntimeError
-    assert (await qa.instructions("main", [key]))["code"]["state"] == "qa_submitted"
+    assert (await qa_queue.instructions("main", [key]))["code"]["state"] == "qa_submitted"
     async with st.atomic():
         await effect()
-    assert (await qa.instructions("main", [key]))["code"]["state"] == "qa_passed"
+    assert (await qa_queue.instructions("main", [key]))["code"]["state"] == "qa_passed"
     assert (await tasks.release(**key, agent="dot", fencing_token=1, status="done"))["status"] == "done"

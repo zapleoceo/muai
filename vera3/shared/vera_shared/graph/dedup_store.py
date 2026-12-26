@@ -1,4 +1,4 @@
-"""SQL чтения для дедупа сущностей: имена, @username, досье, контекст ревью."""
+"""SQL чтения для дедупа сущностей: @username, досье, контекст ревью."""
 from __future__ import annotations
 
 import json
@@ -24,14 +24,6 @@ def _as_dict(attrs: Any) -> dict:
         except ValueError:
             return {}
     return attrs or {}
-
-
-async def load_entity_names() -> list[tuple[int, str]]:
-    async with get_session() as s:
-        rows = (await s.execute(text(
-            "SELECT id, name FROM entities WHERE name IS NOT NULL"
-        ))).all()
-    return [tuple(row) for row in rows]
 
 
 def _handle_keys() -> Select:

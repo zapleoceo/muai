@@ -287,6 +287,30 @@ embedding and chunk writes, project overrides, or the `try_wake(id, TRIAGE)` cal
 that releases the waiting inbox job after a `done` result. This check happens at
 the status update. The subsequent writes use separate transactions.
 
+**One bad row does not cost the batch (2026-12-26, `result_write.py`)**: the results of a pass were written in one
+transaction, and the calls ran under `gather(return_exceptions=False)`. One row Postgres refused (NUL in jsonb, a value
+longer than its column, a broken constraint) or one call that raised past its wrapper threw away the paid answers of the
+whole batch, and the events waited in `processing` for the watchdog. Now:
+- `write_results()` still uses one transaction, but each event is written in its own savepoint (`begin_nested`), its
+  rel-extract row included. Before the write all values pass `storable_values()`, the one place that removes NUL and lone
+  surrogates (`vera_shared.ingest.writer.storable`, in text and inside jsonb) and cuts short string columns
+  (`nature`, `project`, `triage_status`) to their length.
+- If the database still refuses the row (`fault_of` is `Fault.RECORD`), the event gets `error` with a short reason, the
+  exception class and SQLSTATE, e.g. `result write failed: IntegrityError 23514`. The reason and the log never include the
+  message text or the query parameters. `retry_errors` retries the event as for any other `error`. An unclear failure
+  (`Fault.UNCLEAR`: a statement timeout, a driver error without a code) returns the event to `pending` and costs an
+  attempt (`after_failure`). The rest of the batch is saved.
+- A part of the batch that raises (one model call, one batch call) gives `error` (`triage failed: <class>`) to its
+  own events only. The results of the other parts are written.
+- A database outage (`Fault.OUTAGE`: lost connection, server shutdown) and cancellation (`CancelledError`) behave as
+  before: they are re-raised, the transaction rolls back, no event gets `error`, and the watchdog returns the events to
+  `pending`.
+- `try_wake` still runs after the commit and the project override, only for the events saved as `done`.
+
+Tests: `tests/unit/test_triage_one_bad_row.py`; savepoints on real Postgres in
+`tests/integration/test_triage_one_bad_row_pg.py` (1 refused row of 16, NUL in jsonb, a real lost connection,
+cancellation, a second pass does not triage saved events again).
+
 `rel_extract` is **not** batched: one call per event, from its own queue
 (see «rel-extract queue»).
 

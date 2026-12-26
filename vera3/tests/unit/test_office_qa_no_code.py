@@ -2,7 +2,14 @@
 import pytest
 from sqlalchemy import select
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
-from vera_shared.room import qa, tasks
+from vera_shared.room import (
+    qa,
+    qa_independence,
+    qa_no_code,
+    qa_queue,
+    qa_submit,
+    tasks,
+)
 from vera_shared.room.review_guard import under_review
 from vera_shared.room.task_events import record_event
 
@@ -20,7 +27,7 @@ async def setup_dev(sqlite_db):
 
 
 async def confirm(reviewer="claude-duet"):
-    return await qa.confirm_no_code(**KEY, reviewer=reviewer, reason=REASON)
+    return await qa_no_code.confirm_no_code(**KEY, reviewer=reviewer, reason=REASON)
 
 
 async def qa_events(sqlite_db):
@@ -39,7 +46,7 @@ async def test_no_code_confirmation_closes_task(sqlite_db, monkeypatch):
         await tasks.release(**HELD, status="done")
     monkeypatch.setattr(qa_tools, "client_of", lambda ctx: ctx)
     result = await qa_tools.room_task_qa_no_code(KEY["task_id"], REASON, "claude-duet")
-    assert result["status"] == qa.NO_CODE
+    assert result["status"] == qa_no_code.NO_CODE
     assert (await confirm())["revision"] == result["revision"]
     event = (await qa_events(sqlite_db))[-1]
     assert event.id == result["revision"] and event.kind == "qa_required"
@@ -48,9 +55,9 @@ async def test_no_code_confirmation_closes_task(sqlite_db, monkeypatch):
     assert {k: event.data[k] for k in ("reviewer", "developer", "project")} == {
         "reviewer": "claude-duet", "developer": "dot", "project": "Vera"}
     # Not a code review: no queue item, no review stage, card says no_code.
-    assert not await qa.pending("main")
-    assert not await qa.pending("main", reviewer="claude-duet")
-    card = (await qa.instructions("main", [KEY]))[KEY["task_id"]]
+    assert not await qa_queue.pending("main")
+    assert not await qa_queue.pending("main", reviewer="claude-duet")
+    card = (await qa_queue.instructions("main", [KEY]))[KEY["task_id"]]
     assert card["state"] == "qa_required" and card["no_code"] is True and card["sha"] is None
     async with sqlite_db() as db:
         assert not await under_review(db, await db.get(RoomTaskRow, ("main", KEY["task_id"])))
@@ -73,14 +80,14 @@ async def test_service_and_empty_reason_cannot_confirm(sqlite_db):
     with pytest.raises(tasks.TaskBusy, match="агент, который проверил"):
         await confirm("office-qa")
     with pytest.raises(ValueError):
-        await qa.confirm_no_code(**KEY, reviewer="claude-duet", reason="  ")
+        await qa_no_code.confirm_no_code(**KEY, reviewer="claude-duet", reason="  ")
     assert len(await qa_events(sqlite_db)) == 1
 
 
 @pytest.mark.asyncio
 async def test_refused_after_pr_submission(sqlite_db):
     await setup_dev(sqlite_db)
-    await qa.submit(**HELD, repo="muai", pr=12, sha=SHA)
+    await qa_submit.submit(**HELD, repo="muai", pr=12, sha=SHA)
     with pytest.raises(tasks.TaskBusy, match="сдан PR"):
         await confirm()
     # Even if PM marks the card again, an earlier PR still needs an ordinary code review.
@@ -112,7 +119,7 @@ async def test_pause_blocks_confirmation(sqlite_db):
     from vera_shared.room.owner_task_actions import snooze_by_owner
 
     await setup_dev(sqlite_db)
-    await snooze_by_owner(**KEY, reason="wait", span=qa.LEASE)
+    await snooze_by_owner(**KEY, reason="wait", span=qa_independence.LEASE)
     with pytest.raises(tasks.TaskBusy, match="приостановлен"):
         await confirm()
     assert len(await qa_events(sqlite_db)) == 1
@@ -122,9 +129,9 @@ async def test_pause_blocks_confirmation(sqlite_db):
 async def test_pr_after_confirmation_requires_code_review(sqlite_db):
     await setup_dev(sqlite_db)
     await confirm()
-    submitted = await qa.submit(**HELD, repo="muai", pr=12, sha=SHA)
+    submitted = await qa_submit.submit(**HELD, repo="muai", pr=12, sha=SHA)
     assert submitted["status"] == "qa_submitted"
-    assert [i["revision"] for i in await qa.pending("main")] == [submitted["revision"]]
+    assert [i["revision"] for i in await qa_queue.pending("main")] == [submitted["revision"]]
     with pytest.raises(tasks.TaskBusy, match="room_task_qa_submit"):
         await tasks.release(**HELD, status="done")
     with pytest.raises(tasks.TaskBusy, match="сдан PR"):
