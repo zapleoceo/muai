@@ -57,13 +57,19 @@ _ASKS = _CONSENT + r"|\bможна\b|дозвол|погод(?:и|ж)|\bshould\b
 #: A question about how something works. It does not ask to do it.
 _HOW = re.compile(r"(?:как|какой|какая|какое|какие|какую|где|куда|почему|зачем|кто|когда|сколько|что|чем|"
                   r"як|який|яка|яке|які|де|чому|навіщо|хто|коли|що|how|where|why|which|what|who|when)\b")
+#: Rights of a person. «Нет доступа» only says that the asker lacks them.
+_RIGHTS = (r"(?<!нет )(?<!без )(?<!немає )доступ(?!\w* нет)|\bправ(?:а|о)?\b|полномоч|повноважен|\bадм[иі]н|\bрол[ьи]\b|"
+           r"\baccess\b|permission|\badmin|\brole\b")
+#: A secret. An adjective («ключевой»), a sort key or a key in a header is not one.
+_SECRET = (r"\b(?:ключ(?!(?:ев|ов)(?:[аеиоыі]й|[аую]ю|ою|ая|[оы]е|[аеуі]|[оь]го|[оь]му|[иы]м|[иы]ми|[иы]х|ом)\b)|токен|парол|"
+           r"секрет|key|token|password|secret|credential)\w*\b"
+           r"(?! (?:сортиров|в (?:заголовк|запрос)|in (?:the )?(?:header|request)))")
 #: The verb and the noun of a step, in any order within a sentence.
 _STEP_PAIRS = (
     (r"\bвыда(?:ть|ч|[её]м|дим|ва)|\bвида(?:ти|[єй]|мо)|\bда(?:ть|йте|й|[её]м|дим|ти|[єй]мо|вать)\b|\bнада(?:ти|[єй]мо)|предостав|"
      r"\bоткры(?:ть|ва)|\bоткро|\bвідкри|расшир|розшир|отозва|отзыв|отзов|відкли|\bзабра|\bзабер|\bзабир|назнач|признач|"
      r"\bсдела(?:ть|ем)|\bзроб|\bgrant|\brevoke|\bgive",
-     r"(?<!нет )(?<!без )(?<!немає )доступ(?!\w* нет)|\bправ(?:а|о)?\b|полномоч|повноважен|\bадм[иі]н|\bрол[ьи]\b|"
-     r"\baccess\b|permission|\badmin|\brole\b"),
+     _RIGHTS),
     # The role of a test is not a right of a person.
     (r"\badd\b(?! (?:(?:the|an?) )?(?:admin role|role admin) (?:to|in) (?:(?:the|a) )?(?:tests?|fixtures?)\b)|"
      r"\bдобав(?!\w* роль admin в (?:тест(?:ы|е|ах)?|фикстур\w*)\b)|\bдода",
@@ -88,8 +94,7 @@ _STEP_PAIRS = (
     # A request that names no step may hide any of them.
     (r"\b(?:с?дела(?:ть|ем|й)|do)\b", r"\bкак (?:он[аи]? )?прос(?:ят|ит)\s*\?|\bas (?:they |he |she )?asks?\s*\?"),
     (r"удал|видал|\bстере|\bстира|\bсотр|\bdelet|\bremov|\berase", r"навсегда|безвозврат|без возврата|назавжди|\bforever\b|permanent"),
-    (r"\bприсла|\bпришл[её]|\bвысла|\bвышл[её]|\bотправ|\bскин(?:уть|ем)|\bнадісла|\bsend\b|\bshare\b",
-     r"\b(?:ключ(?!(?:ев|ов)(?:[аеиоыі]й|[аую]ю|ою|ая|[оы]е|[аеуі]|[оь]го|[оь]му|[иы]м|[иы]ми|[иы]х|ом)\b)|токен|парол|секрет|key|token|password|secret)\w*\b(?! (?:сортиров|в (?:заголовк|запрос)|in (?:the )?(?:header|request)))"))
+    (r"\bприсла|\bпришл[её]|\bвысла|\bвышл[её]|\bотправ|\bскин(?:уть|ем)|\bнадісла|\bsend\b|\bshare\b", _SECRET))
 #: The question names only the choice, so what is chosen stands in the card.
 _CHOICE = re.compile(r"вариант|вар[иі]ант|\boption|\bвыбер|\bвыбир|\bвыбра|\bобра(?:ти|ть)\b|\bобира|\bchoose|\bwhich\b|"
                      r"\bкак(?:ой|ую|ое|ие) (?:\S+ ){0,2}(?:взять|брать|бер[её]м)|"
@@ -125,6 +130,47 @@ _INVISIBLE = re.compile("[\u00ad\u200b-\u200f\u2060\ufeff\u0300\u0301]")
 #: The word lists know Russian and English. Another alphabet or a word of mixed letters cannot be checked.
 _UNKNOWN = re.compile(r"[^\W\d_a-zа-яё]|[а-яё][a-z]|[a-z][а-яё]")
 
+# A question of one act: «Удалить?», «Написать Анне?», «Передать ключ?». The verb decides together with what it is done
+# to: nothing at all, a person, a secret or rights, a thing that stays for good. Anything else is work for the agents.
+_DELETE = (r"удал(?:ить|ять|яем|яю|им|ю|и|яй|ите|яйте)|стере(?:ть|м)|сотр(?:ём|ем|и)|стира(?:ть|ем)|снес(?:ти|ём|ем|и)|"
+           r"снос(?:ить|им)|уничтож(?:ить|ать|аем|им|ь)|видал(?:ити|яти|яємо|имо|и)|стерти|"
+           r"delete|remove|erase|wipe|destroy|drop")
+_CLOSE = r"закр(?:ыть|ываем|оем|ой|ывать)|закри(?:ти|ваємо|ємо)|close|shut"
+_FOREVER = r"насовсем|навсегда|окончательно|безвозвратно|назавжди|for good|permanently|forever"
+_HAND = (r"переда(?:ть|[её]м|дим|ди|й|вать|ти|ємо)|выда(?:ть|[её]м|дим|й)|отда(?:ть|[её]м|дим|й)|вида(?:ти|ємо|мо)|"
+         r"дать|да[её]м|дадим|дай|share|give|hand")
+_SHOW = r"показ(?:ать|ываем|ати)|покаж(?:ем|и|емо)|show|reveal|pass"
+_WRITE = (r"напи(?:сать|шем|ши|шу|сати|шемо)|пиш(?:ем|у)|отправ(?:ить|им|ляем|ь)|відправ(?:ити|имо)|надісла(?:ти)?|"
+          r"надішл(?:емо|и)|отошл(?:ём|ем|и)|посла(?:ть)|пошл(?:ём|ем|и)|пересла(?:ть)|перешл(?:ём|ем|и)|"
+          r"ответ(?:ить|им|ь)|отвеча(?:ем|ть)|відпов(?:істи|імо)|позвон(?:ить|им|и)|подзвон(?:ити|имо)|"
+          r"сообщ(?:ить|им|аем|и)|повідом(?:ити|имо)|уведом(?:ить|им|ляем|и)|"
+          r"write|reply|respond|answer|send|message|email|text|tell|notify|contact|call")
+#: Money with no object: «Перевести?». With an object the money lists above decide.
+_PAY = r"переве(?:сти|д[её]м|ди)|перевод(?:им|ить)|переказ(?:ати|уємо)|оплат(?:ить|им|и)|заплат(?:ить|им|и)|transfer|pay"
+#: What is lost for good with one step. It must be the object itself: «импорт из проекта» is not a project.
+_LASTING = (r"репозитор\w*|репо\b|проект(?:а|ы|ов)?\b|сайт(?:а|ы|ов)?\b|домен(?:а|ы|ов)?\b|почт[ауы]\b|ящик(?:а|и)?\b|"
+            r"канал(?:а|ы)?\b|чат(?:а|ы)?\b|диск(?:а|и)?\b|хранилищ[еа]\b|облак[оа]\b|компани[юи]\b|акк?аунт(?:а|ы)?\b|"
+            r"repo(?:s|sitory|sitories)?\b|projects?\b|(?:web)?sites?\b|domains?\b|mailbox(?:es)?\b|channels?\b|"
+            r"chats?\b|buckets?\b|accounts?\b|compan(?:y|ies)\b|вс[её](?= ?\?|$)|everything\b|all(?= ?\?|$)")
+_NOT_A_PREPOSITION = (r"(?:(?!(?:из|изо|в|во|на|с|со|для|от|у|под|при|по|про|за|к|о|об|from|in|on|of|for|at|with|into|"
+                      r"to|by|inside|under)\b)\S+ ){0,2}")
+#: A secret or rights handed to code, a form or a field: «Передать токен в функцию?», «Показать поле пароля?».
+_IN_CODE = (r"\b(?:в|во|из) (?:\S+ )?(?:функци|метод|конструктор|класс|модул|запрос|заголов|тест|конфиг|вызов|аргумент|"
+            r"параметр|пол[еяю]|форм|шаблон|компонент|переменн)|"
+            r"\b(?:to|into|in|from) (?:the |an? )?(?:\S+ )?(?:function|method|constructor|class|module|request|header|test|"
+            r"config|call|argument|field|form|template|component|variable)|"
+            r"\b(?:password|token|key|secret) (?:field|input|form|hash|length|format|validation)\b|"
+            r"\b(?:пол[еяю]|форм[аыу]|валидаци\w*|длин[ауы]|формат\w*|х[эе]ш\w*) (?:\S+ )?(?:парол|ключ|токен)")
+_PEOPLE_WORD = (r"\b(?:ему|ей|им|нему|ней|него|неё|людям|человеку|коллег(?:е|ам)|подрядчику|йому|їй|їм|"
+                r"him|her|them|people|everyone)\b")
+#: An English name after a verb to a person. Russian names are found by `_TO_PERSON`.
+_NAMED = re.compile(r"\b(?i:reply|respond|answer|write|send|message|e-?mail|text|tell|notify|contact|call)(?i: to)? "
+                    r"[A-Z][a-z]+\b")
+_FILLER = (r"можно|можна|ли|чи|мы|ми|я|нам|мне|сейчас|зараз|сегодня|завтра|тогда|уже|ещё|еще|это|це|его|её|ее|його|її|"
+           r"их|так|же|или|або|да|нет|ні|не|пока|сразу|тоже|теперь|потом|точно|ну|пожалуйста|оставить|оставляем|оставим|"
+           r"should|shall|we|i|can|may|it|this|that|now|then|or|not|no|yes|just|go|ahead|ok|so|do|you|keep|over|please")
+_BARE = rf"{_DELETE}|{_HAND}|{_WRITE}|{_PAY}"
+
 
 def _clean(*texts: str | None) -> str:
     return " ".join(" ".join(_INVISIBLE.sub("", text or "") for text in texts).split())
@@ -147,6 +193,46 @@ def _to_a_person(sentence: str) -> bool:
     """«Перевести Ивану 50?» The first word has a capital letter anyway, so there a sum must stand too."""
     return bool(_TRANSFER.search(sentence)) and any(
         found.start() or re.search(r"(?<!на )\b\d", sentence) for found in _TO_PERSON.finditer(sentence))
+
+
+def _verb(verbs: str) -> str:
+    return rf"\b(?:{verbs})\b"
+
+
+def _for_good(verbs: str, sentence: str) -> bool:
+    """The verb and a lasting thing as its object, in either order: «Удалить старый репозиторий?», «Аккаунт закрываем?»."""
+    thing = rf"\b(?:{_LASTING})"
+    return bool(re.search(rf"{_verb(verbs)} {_NOT_A_PREPOSITION}{thing}", sentence)
+                or re.match(rf"(?:\S+ )?{thing}\S* (?:\S+ ){{0,2}}{_verb(verbs)}", sentence))
+
+
+def _to_someone(sentence: str) -> bool:
+    return bool(re.search(_PEOPLE_WORD, sentence.casefold()) or _NAMED.search(sentence)
+                or any(found.start() for found in _TO_PERSON.finditer(sentence)))
+
+
+def _one_act(question: str) -> bool:
+    """A short question of one act the owner decides: deleting or closing for good, handing over a secret or rights,
+    writing to a person, sending money. A bare verb («Удаляем?») is the owner's too: nothing in it says the object is work.
+    «Удалить лишний импорт?», «Написать тест?», «Закрыть PR?» name work, so the agents answer them."""
+    text = _clean(question)
+    words = re.findall(r"[^\W_]+", text.casefold())
+    acts = [word for word in words if re.fullmatch(_BARE, word)]
+    if acts and all(word in acts or re.fullmatch(_FILLER, word) for word in words):
+        return True
+    for sentence in _sentences(text):
+        plain = sentence.casefold()
+        if _HOW.match(plain):
+            continue
+        if _for_good(_DELETE, plain) or _for_good(_CLOSE, plain) or (
+                re.search(_FOREVER, plain) and re.search(_verb(_CLOSE), plain)):
+            return True
+        if (re.search(_verb(f"{_HAND}|{_SHOW}"), plain) and re.search(f"{_SECRET}|{_RIGHTS}", plain)
+                and not re.search(_IN_CODE, plain)):
+            return True
+        if re.search(_verb(_WRITE), plain) and _to_someone(sentence):
+            return True
+    return False
 
 
 def names_money(*texts: str | None) -> bool:
@@ -172,7 +258,7 @@ def owner_decides(question: str, title: str | None, next_action: str | None) -> 
     parts = _sentences(_plain(question))
     step = any(_pair(part, _STEP_PAIRS) and (re.search(_ASKS, part) or part.endswith("?") and not _HOW.match(part))
                for part in parts)
-    if step or names_money(question) or _asks_step(parts):
+    if step or names_money(question) or _asks_step(parts) or _one_act(question):
         return True
     if not _CHOICE.search(_plain(question)):
         return False
