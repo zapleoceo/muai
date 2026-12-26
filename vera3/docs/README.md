@@ -67,6 +67,7 @@
 | [claude-ingestor.md](./claude-ingestor.md) | Рабочие сессии Claude Code в мозг |
 | [telegram-chat-ids.md](./telegram-chat-ids.md) | Telegram: единые ключи диалогов |
 | [telegram-react.md](./telegram-react.md) | Реакция Веры на новые сообщения Telegram |
+| [telegram-userbot.md](./telegram-userbot.md) | Приём Telegram: модули userbot и их обязанности |
 | [telegram-duet.md](./telegram-duet.md) | Telegram в Claude Duet |
 | [telegram-duet-modules.md](./telegram-duet-modules.md) | Модули входа агентов в Telegram-диалоги в ингесторе |
 | [bot-message-style.md](./bot-message-style.md) | Вид сообщений бота Веры |

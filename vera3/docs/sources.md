@@ -7,7 +7,7 @@ arrive through the gateway.
 
 | Source | Container | Path into `events` |
 |---|---|---|
-| telegram | `vera3-ingestor-telegram` | `insert_events()` (`ingestor_telegram/userbot.py`) |
+| telegram | `vera3-ingestor-telegram` | `insert_events()` (`ingestor_telegram/message_save.py`) |
 | gmail | `vera3-ingestor-gmail` | `insert_events()` (`ingestor_gmail/mailbox_sync.py`) |
 | slack | `vera3-ingestor-slack` | `insert_events()` (`ingestor_slack/store.py`) |
 | whatsapp | `vera3-ingestor-whatsapp` | `POST /event/whatsapp` (`ingestor-whatsapp/delivery.mjs`) |
@@ -174,7 +174,7 @@ Node-ингесторов WhatsApp и Zalo (у них нет доступа к �
 - Mechanism: Telethon userbot (MTProto), single StringSession for the owner's account, stored encrypted in `telegram_sessions`.
 - What it captures: every incoming + outgoing message in every dialog (DM, groups, supergroups, channels where the user is a member).
 - Format: every message saved. Pure-text — as-is. Media — placeholder `[photo]` / `[voice:12s]` / `[video]` / `[sticker:😀]` etc. + `metadata.media_kind` + `media_meta`. Photo/voice/audio get `triage_status='media_pending'` so the media-worker (PR2) can download and run vision/whisper, then move to normal triage.
-- Write path: both `userbot.save_message()` (live) and `backfill.backfill_dialog()` (manual `python -m ingestor_telegram.backfill`) write through `insert_events()` with the shared dedup key `(source, source_event_id)` = `("telegram", "tg:<chat_id>:<msg_id>")`. Until 2026-11 both did check-then-insert (SELECT, then `s.add()`), so a live message and a parallel backfill of the same dialog could race into an `IntegrityError` or a second decision on one trigger (rule 4). The live path skips `sync_message_entities()` when the row already existed; the backfill collects one dialog into a batch and still writes what it read before a mid-dialog failure.
+- Write path: both `message_save.save_message()` (live) and `backfill.backfill_dialog()` (manual `python -m ingestor_telegram.backfill`) write through `insert_events()` with the shared dedup key `(source, source_event_id)` = `("telegram", "tg:<chat_id>:<msg_id>")`. Until 2026-11 both did check-then-insert (SELECT, then `s.add()`), so a live message and a parallel backfill of the same dialog could race into an `IntegrityError` or a second decision on one trigger (rule 4). The live path skips `sync_message_entities()` when the row already existed; the backfill collects one dialog into a batch and still writes what it read before a mid-dialog failure.
 - Catch-up (2026-12-25, `catchup.py`): Telegram gives a fresh connection only new updates, so what arrived during a
   deploy, a crash or a broken connection used to be lost. After every connection `Catchup` reads it in the background,
   live messages are handled in parallel. `starting_floor` takes the covered mark (`app_control`, key
@@ -799,7 +799,7 @@ FROM sample
 ## Ingest denylist (в мозг не пишем)
 
 `vera_shared.ingest_policy` — два уровня, оба применяются в
-`userbot.save_message()` ДО записи события (в отличие от `media_policy`,
+`message_save.save_message()` ДО записи события (в отличие от `media_policy`,
 где событие сохраняется, но не распознаётся картинка):
 
 - `is_ignored_sender(username)` — по автору сообщения;

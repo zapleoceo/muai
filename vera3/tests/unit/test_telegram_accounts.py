@@ -154,7 +154,7 @@ async def test_status_and_recovery_are_independent(sqlite_db):
 
 
 async def test_same_peer_and_message_ids_are_scoped(sqlite_db, monkeypatch):
-    from ingestor_telegram import userbot
+    from ingestor_telegram import message_save as userbot
 
     first, second = await _seed(sqlite_db)
     for key in ("sync_message_entities", "private_proof"):
@@ -184,7 +184,8 @@ async def test_same_peer_and_message_ids_are_scoped(sqlite_db, monkeypatch):
 
 
 async def test_live_pool_and_media_without_primary_fallback(sqlite_db, monkeypatch):
-    from ingestor_telegram import avatar_backfill, tools_http, userbot
+    from ingestor_telegram import avatar_backfill, tools_http
+    from ingestor_telegram import telegram_receivers as userbot
 
     first, second = await _seed(sqlite_db)
     sockets = {}

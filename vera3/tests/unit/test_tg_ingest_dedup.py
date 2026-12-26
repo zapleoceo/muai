@@ -51,7 +51,7 @@ async def _count() -> int:
 @pytest.mark.usefixtures("sqlite_db")
 @pytest.mark.asyncio
 async def test_userbot_repeat_message_inserted_once_and_graph_synced_once():
-    from ingestor_telegram import userbot
+    from ingestor_telegram import message_save as userbot
 
     me = User(id=1, first_name="Дима", last_name=None, username="me")
     peer = User(id=2, first_name="Аня", last_name=None, username="anya")
@@ -135,7 +135,8 @@ async def test_backfill_dialog_keeps_messages_read_before_failure():
 @pytest.mark.asyncio
 @pytest.mark.parametrize("kind, marked", [("Chat", -27), ("Channel", -1000000000027)])
 async def test_live_group_and_backfill_use_same_peer(kind, marked):
-    from ingestor_telegram import backfill, userbot
+    from ingestor_telegram import backfill
+    from ingestor_telegram import message_save as userbot
 
     me = User(id=1, first_name="Self", last_name=None, username="me")
     author = User(id=3, first_name="Other", last_name=None, username="other")
@@ -162,7 +163,7 @@ async def test_live_group_and_backfill_use_same_peer(kind, marked):
 @pytest.mark.asyncio
 async def test_unresolved_sender_is_saved_and_unresolved_chat_is_reported():
     """Раньше любая ошибка get_chat/get_sender молча выбрасывала сообщение."""
-    from ingestor_telegram import userbot
+    from ingestor_telegram import message_save as userbot
 
     chat = User(id=2, first_name="Аня", username="anya")
     msg = _msg(9, chat, None)
@@ -184,7 +185,7 @@ async def test_unresolved_sender_is_saved_and_unresolved_chat_is_reported():
                          ids=lambda e: type(e).__name__)
 async def test_hidden_sender_costs_only_the_name(refusal):
     """Отказ назвать отправителя не повод терять сообщение. Сбой самого Telegram — повод повторить."""
-    from ingestor_telegram import userbot
+    from ingestor_telegram import message_save as userbot
     from telethon.errors import ServerError
 
     client = SimpleNamespace(get_me=AsyncMock(return_value=User(id=1)))
