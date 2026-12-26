@@ -14,7 +14,8 @@ from typing import Any
 
 import pytest
 import vera_shared.db.engine as engine_module
-from sqlalchemy import event, func, select
+from sqlalchemy import and_, event, exists, func, select
+from sqlalchemy.orm import aliased
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import (
     RoomTaskAnswerRow,
@@ -23,7 +24,7 @@ from vera_shared.db.models_room import (
     RoomTaskRow,
 )
 from vera_shared.room import owner_block as owner_block_module
-from vera_shared.room.attention import attention
+from vera_shared.room.attention import BLOCKED, IN_REVIEW, attention
 from vera_shared.room.owner_block import (
     BY_OWNER,
     fold_pauses,
@@ -32,6 +33,7 @@ from vera_shared.room.owner_block import (
     snooze_event,
     snooze_until,
 )
+from vera_shared.room.review_guard import REVIEW_END, SUBMISSIONS
 from vera_shared.room.stall import facts_map, last_activity, stalled_tasks
 from vera_shared.room.stall_rules import ACTIVE_STATUSES, StallFacts, is_stalled
 from vera_shared.room.stall_scope import excluded_projects, off_board
@@ -43,6 +45,9 @@ pytestmark = pytest.mark.asyncio
 NOW = datetime(2026, 12, 26, 12, 0)
 ROOMS = ("main", "side", "far")
 IDS = ("T1", "T2", "T3", "T4", "T5")
+#: Сдача на проверку, возврат, приём и то, что её отменяет.
+HAND_IN_KINDS = ("review", "review", "review", "review", "blocked", "released", "qa_submitted", "qa_rejected",
+                 "qa_passed", "handoff_accept")
 CONTINUE = {"by": "owner", "prior_status": "blocked", "auto_pickup": True}
 
 
@@ -62,8 +67,9 @@ def _events(rnd: random.Random) -> list[dict[str, Any]]:
         {"kind": "unblocked", "data": {"by": "claude"}, "agent": "claude"},
         {"kind": "delegated_attestation", "data": {}}, {"kind": "progress", "data": None},
         {"kind": "question", "data": None},
+        *({"kind": kind, "data": None} for kind in HAND_IN_KINDS),
     ]
-    return [rnd.choice(menu) for _ in range(rnd.randint(0, 9))]
+    return [rnd.choice(menu) for _ in range(rnd.randint(0, 14))]
 
 
 async def _seed(rnd: random.Random) -> None:
@@ -105,6 +111,15 @@ async def _seed(rnd: random.Random) -> None:
                                                 answered_at=at + timedelta(seconds=30)))
 
 
+def _old_handed_in():
+    """Прежнее условие #929 дословно: сдача, после которой на карточке нет новостей."""
+    later = aliased(RoomTaskEventRow)
+    return and_(RoomTaskEventRow.kind == "review", ~exists().where(
+        later.room == RoomTaskEventRow.room, later.task_id == RoomTaskEventRow.task_id,
+        later.id > RoomTaskEventRow.id,
+        later.kind.in_(("review", "blocked", "released", *SUBMISSIONS, *REVIEW_END))))
+
+
 async def _old_attention_map(s, rows: list[RoomTaskRow], now: datetime) -> dict:
     """Прежний `attention_map` дословно: вся история paused/resumed/claimed и отсрочек."""
     if not rows:
@@ -131,16 +146,20 @@ async def _old_attention_map(s, rows: list[RoomTaskRow], now: datetime) -> dict:
         select(RoomTaskEventRow.room, RoomTaskEventRow.task_id, RoomTaskEventRow.kind,
                RoomTaskEventRow.at, RoomTaskEventRow.data)
         .where(RoomTaskEventRow.room.in_(rooms), RoomTaskEventRow.task_id.in_(ids),
-               RoomTaskEventRow.kind.in_(("paused", "resumed", "claimed")) | snooze_event())
+               RoomTaskEventRow.kind.in_(("paused", "resumed", "claimed"))
+               | snooze_event() | _old_handed_in())
         .order_by(RoomTaskEventRow.id))).all()
     pauses: dict = {}
     claimed: dict = {}
     batched: set = set()
     snoozed: dict = {}
+    review: set = set()
     for room, tid, kind, at, data in events:
         if kind == "claimed":
             claimed[(room, tid)] = at
             (batched.add if (data or {}).get(BATCH) else batched.discard)((room, tid))
+        elif kind == "review":
+            review.add((room, tid))
         elif kind == "unblocked":
             snoozed.pop((room, tid), None)
         elif kind == "watchdog_action":
@@ -157,7 +176,8 @@ async def _old_attention_map(s, rows: list[RoomTaskRow], now: datetime) -> dict:
         owner_paused=folded.get((r.room, r.task_id), {}).get(BY_OWNER, False),
         snoozed_until=snoozed.get((r.room, r.task_id)),
         claimed_at=claimed.get((r.room, r.task_id)),
-        answered_at=answered.get((r.room, r.task_id))) for r in rows}
+        answered_at=answered.get((r.room, r.task_id)),
+        in_review=r.status == "blocked" and (r.room, r.task_id) in review) for r in rows}
     return found | {key: replace(found[key], batched=True) for key in batched & found.keys()}
 
 
@@ -218,6 +238,28 @@ async def test_group_reads_match_the_per_card_reads(sqlite_db, monkeypatch, seed
                    if is_stalled(await _old_facts_of(s, r, NOW), NOW)]
         expected = sorted(stalled, key=lambda t: (-t[0], t[1], t[2]))
     assert [(t.idle, t.room, t.task_id) for t in await stalled_tasks(NOW)] == expected
+
+
+@pytest.mark.parametrize(("kinds", "handed"), [
+    (("released", "review"), True), (("review", "heartbeat", "question", "watchdog_action"), True),
+    (("review", "progress", "review"), True), (("review", "paused"), True),
+    *(((("review", kind)), False) for kind in ("blocked", "released", "claimed", "progress", "resumed", "unblocked",
+                                             "handoff_accept", "qa_submitted", "qa_rejected", "qa_passed"))])
+async def test_the_last_news_by_id_decides_the_hand_in(sqlite_db, kinds, handed):
+    """Время у событий одно и то же или идёт назад: порядок решает только id."""
+    async with get_session() as s:
+        for room in ("main", "side"):
+            s.add(RoomTaskRow(room=room, task_id="T1", created_by="dot", status="blocked"))
+        for n, kind in enumerate(kinds):
+            s.add(RoomTaskEventRow(room="main", task_id="T1", kind=kind, agent="claude", at=NOW - timedelta(hours=n)))
+            await s.flush()
+    async with get_session() as s:
+        rows = list((await s.execute(select(RoomTaskRow))).scalars().all())
+        seen = await attention_map(s, rows, NOW)
+        assert seen == await _old_attention_map(s, rows, NOW)
+    paused = "paused" in kinds
+    assert (seen["main", "T1"].label_ru == IN_REVIEW) is (handed and not paused)
+    assert seen["side", "T1"].state == BLOCKED  # та же карточка в другой комнате ничего не сдавала
 
 
 async def _cards(count: int) -> None:
