@@ -359,9 +359,23 @@ FROM sample
 
 - Режим `GMAIL_MARK_READ` (`vera_shared.ingest.gmail_mark_read.mode`), один на `ingestor-gmail`,
   `dashboard` и `dispatcher`: `off` (по умолчанию и при неизвестном значении) | `dry_run` | `on`.
+- Необязательный `GMAIL_MARK_READ_EXACT` для ограниченного пилота: JSON-массив до 10 точных пар
+  `[{"account":"me@example.com","message_id":"abc123"}]` (пример синтетический). Не задан —
+  прежний режим; явно заданный пустой/некорректный список не допускает никого. Разрешены только
+  проверенные завершённые безвредные письма CI: в журнале `office_mail_items.data.mark_read_proof`
+  есть факты исходного и зелёного прогона из ответа GitHub, совпадают репозиторий, репозиторий
+  головной ветки, workflow, ветка, событие; нет доказательства — письмо не трогаем. Для разных
+  прогонов требуется более новый зелёный номер и идентификатор. Старые записи без доказательства,
+  важные/чувствительные письма, открытая задача разработчика, несоответствие режима между службами
+  или пары ящик/письмо не допускаются. Ограничение доходит и до повторного watchdog-прохода.
+  `dry_run` ничего не меняет. Само наличие списка не включает `on`.
+  `gmail_mark_read.exact_scope` читает необязательный текст через `flags.optional_text`,
+  сохраняя различие между отсутствующим и явно пустым значением. `ci_mark_proof.for_run`
+  строит доказательство только из подтверждённых фактов провайдера; `ci_mark_proof.valid`
+  проверяет его при разрешении точной пометки.
 - Действие: `POST /internal/mark_read` в `ingestor-gmail` (`ingestor_gmail.mark_read`:
   `router`, функция `mark_read`), заголовок `X-Internal-Secret`. Тело — модель `MarkRead`
-  (`vera_shared.ingest.gmail_mark_read`): `event_id`, `message_id`, `account`, `decision`
+  (`vera_shared.ingest.gmail_mark_read`): `event_id`, `message_id`, `account`, `decision`, `exact`
   (отметка сохранённого решения). Ящик выбирается как в хабе, рабочие ящики IT STEP отклоняются.
   `off` отвечает 409 `mark_read_off`; `dry_run` проверяет всё и отвечает `would_mark`; `on`
   вызывает только `messages/{id}/modify` с `removeLabelIds=["UNREAD"]`. `marked` — только если
@@ -370,7 +384,7 @@ FROM sample
 - Разрешение перед обращением к Gmail, и в `dry_run`, а в `on` ещё раз прямо перед записью: `ingestor-gmail` (`permit_client`) спрашивает
   `POST /internal/mark_read/permit` у `dashboard` (`dashboard.console.inbox.mark_read_permit`:
   `permit`, `refusal`). Там из базы заново читаются событие и решение. Коды отказа:
-  `mark_read_off`, `event_not_found`, `event_mismatch` (источник, ящик или
+  `mark_read_off`, `outside_exact_scope`, `event_not_found`, `event_mismatch` (источник, ящик или
   письмо не от этого события), `event_not_fresh` (`fresh`: письмо и приём не старше часа плюс
   ожидание триажа), `decision_missing`, `decision_changed` (`stamp` всей квитанции другой или в
   `inbox_items` есть реакция, действие владельца или платёж), `not_admitted`. Нет ответа —
