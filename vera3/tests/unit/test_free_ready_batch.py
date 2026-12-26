@@ -4,7 +4,7 @@ from __future__ import annotations
 from datetime import timedelta
 
 import pytest
-from dashboard import ci_waits, pm_self_pickup
+from dashboard import ci_waits, pm_release_wait, pm_self_pickup
 from dashboard.pm_self_pickup import _free, _ready, free_ready_cards
 from sqlalchemy import event as sa_event
 from sqlalchemy import select
@@ -89,10 +89,12 @@ async def _seed(kinds: list[str], copies: int = 1) -> dict[str, bool]:
 @pytest.fixture(autouse=True)
 def no_ci_pause(monkeypatch):
     monkeypatch.setattr(ci_waits, "_asked", {})
+    monkeypatch.setattr(pm_release_wait, "_checked_at", None)
 
 
 async def _queries(now) -> tuple[list[str], int]:
     seen: list[str] = []
+    pm_release_wait._checked_at = None  # выпуск сверяется раз в пять минут, а здесь входит в каждый подсчёт
 
     def note(conn, cursor, statement, *_):
         seen.append(statement)

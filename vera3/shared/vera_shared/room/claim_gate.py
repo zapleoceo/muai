@@ -24,6 +24,7 @@ from vera_shared.room.owner_block import (
     snooze_until,
 )
 from vera_shared.room.question_view import load_questions, question_dict
+from vera_shared.room.release_wait import release_ref
 from vera_shared.room.task_status import FINAL_STATUSES
 
 Via = Literal["claim", "next", "accept"]
@@ -104,6 +105,8 @@ async def check_new_lease(s: AsyncSession, row: RoomTaskRow, now: datetime, *, a
     if owner_wait(row):
         return GateRefusal("owner_wait", f"task {tid!r} waits for the owner's decision; "
                            "only the owner's wait/resolve lifts it")
+    if via != "claim" and (pr := release_ref(row)):
+        return GateRefusal("release_wait", f"task {tid!r} awaits review or release of {pr.short}")
     return None if broker_offer else await broker_run_refusal(s, row)
 
 

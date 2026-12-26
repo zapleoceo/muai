@@ -1,9 +1,11 @@
 """Открытые вопросы по входящим до создания карточки, включая старые без отправки."""
 from fastapi import HTTPException
 from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
+from vera_shared.db.tx_retry import TransactionCancelled, run_transaction
 from vera_shared.inbox.clarification import (
     KIND,
     answer_clarification,
@@ -23,6 +25,9 @@ from dashboard.console.inbox.policy import (
 )
 from dashboard.console.inbox.question_groups import _signal_group
 from dashboard.console.project_filter import DisplayScope
+
+REFUSED_BUSY = ("Ответ не записан: база данных занята другой операцией по этому вопросу. "
+                "Текст остался в поле, нажмите «Ответить в Пульте» ещё раз.")
 
 
 async def pending(scope: DisplayScope | None = None, chats: set[str] | None = None) -> list[dict]:
@@ -69,7 +74,10 @@ async def answer(event_id: int, body: dict) -> dict:
     if not isinstance(text, str) or not 0 < event_id < 2**63:
         raise HTTPException(422, "Нужны номер входящего и текст ответа")
     requested = revisit_match.intent(text, body.get("revisit") is True)
-    async with get_session() as db:
+
+    async def write(db: AsyncSession) -> dict:
+        # Postgres may cancel this transaction in a deadlock with the delivery of the card: `run_transaction` repeats
+        # all of it in a new session. Only rows of the database are written here, so a repeat adds nothing twice.
         event = await db.get(EventRow, event_id)
         if (not event or event.source not in CHANNELS + SYSTEM
                 or not visible({"source": event.source, "meta": event.metadata_})):
@@ -84,4 +92,9 @@ async def answer(event_id: int, body: dict) -> dict:
         if requested and accepted:
             count = await revisits.schedule(db, event_id)
             return {"accepted": True, "revisit_requested": True, "revisiting": count, **where}
-    return {"accepted": accepted, **where}
+        return {"accepted": accepted, **where}
+
+    try:
+        return await run_transaction(write)
+    except TransactionCancelled as exc:
+        raise HTTPException(503, REFUSED_BUSY) from exc

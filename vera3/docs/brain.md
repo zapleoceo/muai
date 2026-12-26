@@ -190,7 +190,7 @@ private messages (mostly Dima's own conversations) get full per-message
 model attention deliberately.
 
 Batching changes nothing about **what gets stored**: `events.metadata`
-(author, chat_id, direction, sender — set at ingest by `userbot.py`) is
+(author, chat_id, direction, sender — set at ingest by `message_save.py`) is
 never touched by triage, batched or not. Only the *triage call grouping*
 changes — `events.triage_metadata` is still written per-event from the
 batch response, same shape as the single-event path.

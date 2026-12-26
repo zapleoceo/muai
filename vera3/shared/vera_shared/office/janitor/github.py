@@ -98,7 +98,7 @@ async def _fetch(client: httpx.AsyncClient, budget: _Budget, ref: PrRef) -> PrSt
     pr = await _get(client, budget, f"/repos/{ref.repo}/pulls/{ref.number}")
     sha = pr.get("merge_commit_sha")
     if not pr.get("merged") or not isinstance(sha, str):
-        return PrStatus(merged=False, deployed=False)
+        return PrStatus(merged=False, deployed=False, state=pr.get("state"))
     run = await _deploy_run(client, budget, ref.repo, sha)
     return PrStatus(merged=True, deployed=run is not None, merge_sha=sha, deploy_run_url=run)
 

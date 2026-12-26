@@ -27,6 +27,7 @@ from vera_shared.voice_clip_retention import purge_expired_clips
 from dashboard.absent_responsible import replace_absent
 from dashboard.console.inbox.mark_read import after_ci
 from dashboard.console.inbox.mark_read_later import ask_later
+from dashboard.console.revision_sync import sync as sync_revisions
 from dashboard.loops import pause
 from dashboard.pm_presence import check_presence
 from dashboard.pm_supervision import reconcile_office
@@ -66,6 +67,7 @@ def steps(janitor_every: int = JANITOR_EVERY,
         WatchdogStep("mail_intake", lambda: _mail_intake(), 90),
         WatchdogStep("forget_sessions", lambda: forget_step(), 30),
         WatchdogStep("clip_retention", lambda: purge_expired_clips(), 60, clip_retention_every),
+        WatchdogStep("github_revisions", lambda: sync_revisions(), 38),
     ]
 
 

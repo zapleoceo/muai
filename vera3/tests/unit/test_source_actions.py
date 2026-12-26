@@ -21,6 +21,7 @@ from dashboard import source_state  # noqa: E402
 from dashboard.app import app  # noqa: E402
 from dashboard.auth import COOKIE_NAME  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
+from no_database import no_database  # noqa: E402, F401
 from sqlalchemy import func, select  # noqa: E402
 from vera_shared.crypto import encrypt, is_encrypted  # noqa: E402
 from vera_shared.db.models import EventRow  # noqa: E402

@@ -71,7 +71,7 @@
 | `OFFICE_EXCLUDE_PREFIXES` | text | `SIN-,STEP-` | текст | постоянный | dashboard | Карточки с этими префиксами не входят в отчёт Офиса. |
 | `OFFICE_EXCLUDE_PROJECTS` | text | `Sintegrum,ИИ-звонилка,SIN,STEP` | текст | постоянный | dashboard | Проекты вне отчёта Офиса. |
 | `OFFICE_ACTIVE_ONLY_PROJECTS` | text | `Orchestra,Lamas,SinHRM` | текст | постоянный | dashboard | Проекты, где в отчёте только активные карточки. |
-| `OFFICE_JANITOR_REPOS` | text | пусто | текст | постоянный | dashboard | Репозитории, чьи PR проверяет сторож карточек; пусто — список в коде. |
+| `OFFICE_JANITOR_REPOS` | text | пусто | текст | постоянный | dashboard, dispatcher, mcp, bot-telegram, finance | Репозитории, чьи PR проверяет сторож карточек; пусто — список в коде. |
 | `OFFICE_MAIL_INTAKE` | mode | `off` | off, dry, on | постоянный | dashboard, dispatcher, finance | Письма GitHub о падении CI становятся событиями Офиса. |
 | `OFFICE_MAIL_ACCOUNTS` | text | пусто | текст | постоянный | dashboard, dispatcher, finance | Ящики приёма почты; пусто — приём ничего не берёт. |
 | `OFFICE_MAIL_REPOS` | text | пусто | текст | постоянный | dashboard, dispatcher, finance | Репозитории приёма почты; пусто — список в коде. |
