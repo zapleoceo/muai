@@ -101,7 +101,7 @@ def _judge(head: EventHead | None, target: Target, questions: dict[int, Question
         return "no_question"
     if closed := kept_out(head, contexts.get(head.row_id, EventContext()), question):
         return closed
-    route = sift(sift_input(head, target.mutation, question is not None), SeenMutations()).route
+    route = sift(sift_input(head, target.mutation, question is not None and "?" in question.text), SeenMutations()).route
     return {Route.DROP: "noise", Route.REVIEW: "review"}.get(route)
 
 
