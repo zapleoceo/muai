@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+import runpy
 from pathlib import Path
 
 import pytest
@@ -50,27 +51,41 @@ def test_committed_timings_are_readable():
     assert timings and all(path.startswith("tests/") and seconds >= 0 for path, seconds in timings.items())
 
 
-def test_every_browser_test_runs_in_ci_whatever_its_name():
+def test_every_browser_test_runs_in_ci_whatever_its_name(monkeypatch):
     unit = Path(__file__).parent
-    workflow = (unit.parents[2] / ".github/workflows/deploy.yml").read_text(encoding="utf-8")
-    word = re.search(r"pytest \$\(grep -lw (\w+) tests/unit/test_\*\.py\)", workflow)[1]
-    texts = {path.name: path.read_text(encoding="utf-8") for path in unit.glob("test_*.py")}
-    chosen = {name for name, text in texts.items() if re.search(rf"\b{word}\b", text)}
+    root = unit.parents[2]
+    scripts = root / "vera3/scripts"
+    monkeypatch.syspath_prepend(str(scripts))
+    plan = runpy.run_path(str(scripts / "ci_test_plan.py"))["plan"]
+    texts = {path.relative_to(root).as_posix(): path.read_text(encoding="utf-8")
+             for path in unit.glob("test_*.py")}
+    result = plan(["vera3/services/dashboard/src/dashboard/console/static/console.js"], texts, {}, full=True)
+    chosen = {Path(path).name for path in result["browser_tests"]}
     opens_a_page = re.compile(r"await (?:\w+\.)?(?:open_console|new_page|new_context)\(")
-    assert {name for name, text in texts.items() if name.endswith("_browser.py") or opens_a_page.search(text)} <= chosen
+    assert {Path(path).name for path, text in texts.items()
+            if path.endswith("_browser.py") or opens_a_page.search(text)} <= chosen
     assert "test_board_filter_recovery.py" in chosen
+    assert "test_ci_test_plan.py" not in chosen
 
 
 def test_the_groups_start_after_their_tests_are_collected_on_the_same_packages():
     jobs = yaml.safe_load(
         (Path(__file__).parents[3] / ".github/workflows/deploy.yml").read_text(encoding="utf-8"))["jobs"]
-    sets = {row["packages"].removesuffix("-packages"): row["tests"]
-            for row in jobs["collect"]["strategy"]["matrix"]["include"]}
+    collect = jobs["collect"]
+    assert collect["strategy"]["matrix"]["packages"] == "${{ fromJSON(needs.docs.outputs.plan).collect }}"
+    collect_step = next(step for step in collect["steps"] if step.get("name") == "Collect")
+    assert any("ci_install.sh ${{ matrix.packages }}" in step.get("run", "") for step in collect["steps"])
+    assert "tests=(tests/)" in collect_step["run"]
+    assert 'pytest "${tests[@]}" --collect-only' in collect_step["run"]
     for group, packages in (("test-shard", "test"), ("console-e2e", "e2e")):
         runs = [step.get("run", "") for step in jobs[group]["steps"]]
         assert "collect" in jobs[group]["needs"]
         assert any(f"ci_install.sh {packages}" in run for run in runs)
-        assert any(f"pytest {sets[packages]} " in run for run in runs)
-    given = [*(step.get("env", {}) for step in jobs["collect"]["steps"]), jobs["test-shard"]["env"]]
-    assert sum({"TOKEN_SECRET", "INTERNAL_SECRET"} <= env.keys() for env in given) == 2
+    browser_step = next(step for step in jobs["console-e2e"]["steps"] if step.get("name", "").startswith("Console in"))
+    assert collect_step["env"]["TEST_FILES"] == browser_step["env"]["TEST_FILES"]
+    assert 'pytest -q "${tests[@]}"' in browser_step["run"]
+    given = [collect_step["env"], jobs["test-shard"]["env"]]
+    assert all({"TOKEN_SECRET", "INTERNAL_SECRET"} <= env.keys() for env in given)
+    assert all(env["RUN_INTEGRATION_TESTS"] == "1" for env in given)
+    assert collect_step["env"]["TEST_DATABASE_URL"] == jobs["test-shard"]["env"]["TEST_DATABASE_URL"]
     assert not any("DATABASE_URL" in env for env in given)
