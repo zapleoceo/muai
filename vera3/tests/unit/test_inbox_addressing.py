@@ -33,6 +33,20 @@ async def owner(sqlite_db, monkeypatch):
         await db.flush()
         db.add(EntityAliasRow(entity_id=3, source="telegram", identifier="user:77"))
         db.add(EntityNicknameRow(entity_id=3, token="Капитан", scope_kind="global", status="active", source="owner"))
+        await known(db)
+
+
+async def known(db) -> None:
+    """Other members as the ingestor keeps them: two people, a channel and a bot that once wrote nothing as people."""
+    db.add_all([EntityRow(id=4, type="person", name="Каппа Гость", attributes={"username": "kappa_guest"}),
+                EntityRow(id=5, type="person", name="Лямбда Гость", attributes={"username": "Lambda_Guest"}),
+                EntityRow(id=6, type="channel", name="Орбита", attributes={"username": "orbit_daily"}),
+                EntityRow(id=7, type="bot", name="Помощник", attributes={"username": "orbit_helper"})])
+    await db.flush()
+    db.add_all([EntityAliasRow(entity_id=4, source="telegram", identifier="user:501"),
+                EntityAliasRow(entity_id=5, source="telegram", identifier="user:502"),
+                EntityAliasRow(entity_id=6, source="telegram", identifier="chat:600"),
+                EntityAliasRow(entity_id=7, source="telegram", identifier="user:700")])
 
 
 def row(text, **over):
@@ -66,9 +80,45 @@ def row(text, **over):
     ("@kappa_guest, спроси Капитан будет?", {}, None), ("@kappa_guest, а @zeta_owner будет?", {}, None),
     ("Макс, будешь завтра?", {}, None), ("Бот @some_helper_bot упал, Макс почини", {}, None),
     ("Макс, @kappa_guest спрашивает, приедешь ли ты", {}, None), ("zeta_owner, будешь?", {}, None),
-    ("https://example.com/@author_x/post Макс, глянь", {}, None), ("https://example.com/@author_x/post глянь?", {}, None)])
+    ("https://example.com/@author_x/post Макс, глянь", {}, None), ("https://example.com/@author_x/post глянь?", {}, None),
+    # Called by the username: a comma, a colon, or a request in the second person right after it.
+    ("@kappa_guest: будешь завтра?", {}, "other"), ("@kappa_guest посмотри макет", {}, "other"),
+    ("@kappa_guest сможешь завтра?", {}, "other"), ("@kappa_guest а ты будешь?", {}, "other"),
+    ("@LAMBDA_GUEST, будешь?", {}, "other")])
 async def test_the_name_in_the_text_decides(owner, text, over, to):
     assert await addressing.addressee(row(text, **over)) == to
+
+
+# Review of PR 1060: requests to the owner himself. The model asks the owner, and the question has to stay.
+TO_OWNER = [
+    # The username opens the message, but it is told about, the owner is asked.
+    "@kappa_guest сказал, что ключи у тебя. Где они лежат?",
+    "@kappa_guest не отвечает. Сможешь забрать ключи вместо него?",
+    # A channel or a bot is never the addressee.
+    "@durov_channel посмотри последний пост, согласен?", "@helper_vera_bot не запускается, посмотришь?",
+    "@orbit_daily, посмотри последний пост, согласен?", "@orbit_helper, посмотришь, почему молчит?",
+    # A username unknown to the graph may be a second name of the owner.
+    "@max_second_nick, пришлёшь фото?", "@kappa_guest и @max_second_nick, будете?",
+    # Money, terms or access when the addressee is unclear.
+    "@max_second_nick, пришли счёт за аренду?", "@kappa_guest сказал, что пароль у тебя, пришлёшь?"]
+
+
+@pytest.mark.parametrize("text", TO_OWNER)
+async def test_a_request_to_the_owner_keeps_its_question(owner, text):
+    item = row(text, triage={"needs_action": True, "topics": [], "signals": [{"type": "question"}]}, importance=40)
+    assert await addressing.addressee(item) is None
+    for reaction in addressing.ASKS:
+        asked = said(reaction)
+        assert await addressing.apply(asked, item) is asked
+
+
+@pytest.mark.parametrize("text", [
+    "@kappa_guest, переведи аренду", "@kappa_guest, пришли счёт за аренду?", "@kappa_guest, пришли пароль от wifi",
+    "@kappa_guest, договор до 15.01 подпишешь?"])
+async def test_money_terms_and_access_called_to_a_known_person_need_no_question(owner, text):
+    result = await addressing.apply(said(), row(text, triage={"needs_action": True, "topics": ["финансы"], "signals": []},
+                                                 importance=40))
+    assert result["route"] == "memory" and not result["review"] and result["outcome"] == addressing.TO_OTHER
 
 
 async def test_a_second_account_of_the_owner_is_known_by_his_own_messages(owner):
@@ -136,17 +186,16 @@ async def test_the_first_triage_is_awaited_and_then_the_model_is_right(owner, st
 
 @pytest.mark.parametrize("over", [
     {"triage": {}}, {"importance": 70}, {"status": "error"}, {"nature": "my_intent"},
-    {"triage": {"needs_action": True, "signals": [{"type": "anomaly"}]}},
-    {"triage": {"needs_action": False, "topics": ["финансы"]}}])
+    {"triage": {"needs_action": True, "signals": [{"type": "anomaly"}]}}])
 async def test_what_matters_stays_with_the_model(owner, over):
     asked = said()
     assert await addressing.apply(asked, row("@kappa_guest, будешь завтра?", **over)) is asked
 
 
-async def test_a_threat_a_doubt_and_money_are_not_closed_by_the_name(owner):
+async def test_a_threat_a_doubt_and_unclear_money_are_not_closed_by_the_name(owner):
     other = row("@kappa_guest, будешь завтра?")
     for kept, item in ((said("security_alert"), other), (said(by="rule:low_confidence"), other),
-                       (said(), row("@kappa_guest, пришли счёт и оплату?"))):
+                       (said(), row("@mu_stranger, пришли счёт и оплату?"))):
         assert await addressing.apply(kept, item) is kept
 
 

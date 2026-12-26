@@ -3,6 +3,7 @@
 One test per point of the card, for Telegram and Slack. All names, chats and texts are invented."""
 import json
 from dataclasses import replace
+from datetime import timedelta
 from unittest.mock import AsyncMock
 
 import pytest
@@ -12,8 +13,8 @@ from dashboard.console.studio_team import state as st
 from golden_inbox_cases import Case, load_cases
 from golden_inbox_kit import prepare_inbox, run_case, scripted_ports
 from server_dispatcher import live
-from sqlalchemy import select
-from test_inbox_addressing import GROUP, owner, row  # noqa: F401
+from sqlalchemy import select, update
+from test_inbox_addressing import GROUP, known, owner, row  # noqa: F401
 from test_inbox_dispatch import add, event
 from test_inbox_one_triage import said
 from test_inbox_recovery import configure, lease
@@ -77,10 +78,29 @@ async def test_the_request_of_the_triage_no_longer_hides_the_addressee(owner, tr
     ({"sender_id": "501", "author_role": "counterparty"}, "Макс, а ты пришлёшь фото?", None),
     ({"sender_id": "501", "author_role": "counterparty"}, "Ребята, кто пришлёт фото?", None),
     ({"author_role": "counterparty"}, "Пришлёшь фото с субботы?", None),
-    (None, "Пришлёшь фото с субботы?", None)])
+    (None, "Пришлёшь фото с субботы?", None),
+    # Review of PR 1060: the author is a group, a channel or a bot, or nobody known. The owner writes so on behalf
+    # of a group or a channel too.
+    ({"sender_id": "600", "author_role": "counterparty"}, "Пришлёшь фото с субботы?", None),
+    ({"sender_id": "700", "author_role": "counterparty"}, "Пришлёшь фото с субботы?", None),
+    ({"sender_id": "703", "author_role": "counterparty", "sender_username": "photo_saver_bot"}, "Пришлёшь фото?", None),
+    ({"sender_id": "504", "author_role": "counterparty", "is_bot": True}, "Пришлёшь фото?", None),
+    ({"sender_id": "-5", "author_role": "counterparty"}, "Пришлёшь фото с субботы?", None),
+    ({"sender_id": "999", "author_role": "counterparty"}, "Пришлёшь фото с субботы?", None),
+    ({"sender_id": "502", "author_role": "counterparty"}, "@kappa_guest, пришлёшь фото?", addressing.OTHER),
+    ({"sender_id": "501", "author_role": "counterparty"}, "@max_second_nick, пришлёшь фото?", None)])
 async def test_a_reply_is_addressed_to_the_author_of_the_message(owner, sqlite_db, parent, text, to):  # noqa: F811
     await replying(sqlite_db, parent)
     assert await addressing.addressee(row(text, meta={**TALK, "reply_to_msg_id": 10})) == to
+
+
+@pytest.mark.parametrize("text", ["Пришли счёт за аренду?", "Скинешь пароль от wifi?"])
+async def test_money_or_access_in_a_reply_alone_keeps_the_question(owner, sqlite_db, text):  # noqa: F811
+    await replying(sqlite_db, {"sender_id": "501", "author_role": "counterparty"})
+    item = row(text, meta={**TALK, "reply_to_msg_id": 10}, triage=ASKS, importance=40)
+    assert await addressing.addressee(item) == addressing.OTHER
+    asked = said()
+    assert await addressing.apply(asked, item) is asked
 
 
 async def test_a_reply_from_another_chat_is_not_read(owner, sqlite_db):  # noqa: F811
@@ -130,7 +150,8 @@ async def test_the_owner_and_private_chats_stay_as_before(owner, text, over, to)
 
 @pytest.mark.parametrize("text,over", [
     ("@kappa_guest, а Макс пришлёт фото?", {}), ("@kappa_guest и остальные, будете?", {}),
-    ("Пришлёшь фото с субботы?", {}), ("@kappa_guest, пришли счёт за аренду?", {}),
+    ("Пришлёшь фото с субботы?", {}), ("@mu_stranger, пришли счёт за аренду?", {}),
+    ("@kappa_guest сказал, что ключи у тебя. Где они лежат?", {}), ("@durov_channel посмотри пост, согласен?", {}),
     ("@kappa_guest, будешь?", {"importance": 80}),
     ("@kappa_guest, будешь?", {"triage": {"needs_action": True, "signals": [{"type": "anomaly"}]}})])
 async def test_a_doubt_keeps_the_decision_of_the_model(owner, text, over):  # noqa: F811
@@ -191,6 +212,46 @@ async def test_a_closed_card_is_not_joined(sqlite_db, kv):
     assert (await asked(sqlite_db, 2, "Кто заберёт ключи в субботу?"))["task_id"] == "vera-inbox-2"
 
 
+async def test_the_newest_cards_are_looked_at_first(sqlite_db, kv, monkeypatch):
+    """Review of PR 1060: with room for one card only, the newest one of the same chat is found, not the oldest."""
+    await configure()
+    await asked(sqlite_db, 1, "Кто заберёт ключи в субботу?", {**TALK, "chat_id": -6})
+    await asked(sqlite_db, 2, "Кто заберёт ключи в субботу?")
+    async with get_session() as db:
+        (await db.get(RoomTaskRow, (office_room(), "vera-inbox-1"))).created_at = utc_naive_now() - timedelta(hours=1)
+    monkeypatch.setattr(handover, "REPEAT_CARDS", 1)
+    assert (await asked(sqlite_db, 3, "Кто заберёт ключи в субботу?"))["repeat_of"] == "vera-inbox-2"
+
+
+class _Racing:
+    """A session where another worker closes the card between the search and the lock."""
+
+    def __init__(self, db, task_id: str) -> None:
+        self.db, self.task_id = db, task_id
+
+    async def scalars(self, *args, **kwargs):
+        return await self.db.scalars(*args, **kwargs)
+
+    async def get(self, model, key, **kwargs):
+        if model is EventRow:
+            await self.db.execute(update(RoomTaskRow).where(RoomTaskRow.task_id == self.task_id)
+                                  .values(status="done").execution_options(synchronize_session=False))
+        return await self.db.get(model, key, **kwargs)
+
+
+async def test_a_card_closed_before_the_lock_is_not_joined(sqlite_db, kv):
+    await configure()
+    await asked(sqlite_db, 1, "Кто заберёт ключи в субботу?")
+    again = event(2, meta=TALK, received_at=utc_naive_now())
+    again.content_text = body("Кто заберёт ключи в субботу?")
+    await add(sqlite_db, again)
+    item = {"id": 2, "source": "telegram", "account": again.account, "meta": TALK, "content": again.content_text}
+    async with get_session() as db:
+        assert (await handover.open_repeat(db, item)).task_id == "vera-inbox-1"
+    async with get_session() as db:
+        assert await handover.open_repeat(_Racing(db, "vera-inbox-1"), item) is None
+
+
 # The same points through the golden inbox kit, with the owner's username in the graph. Slack is work by its source:
 # it never reaches the model and never asks the owner, mentioned or not.
 
@@ -215,12 +276,24 @@ MINE = [
     case("tg-private-other", "@kappa_guest, пришлёшь фото?", ["reply", "duet"], model=REPLY,
          meta={"chat_kind": "private"}),
     case("tg-unclear-name", "@kappa_guest, а Макс заберёт ключи?", ["duet", "reply"], model=ASK),
-    case("tg-other-money", "@kappa_guest, пришли счёт за аренду?", ["duet", "reply"], model=ASK),
+    # Review of PR 1060: money to a known person is his; to a username nobody knows the question stays.
+    case("tg-other-money", "@kappa_guest, пришли счёт за аренду?", ["closed"], model=ASK),
+    case("tg-other-rent", "@kappa_guest, переведи аренду", ["closed"], model=ASK),
+    case("tg-unknown-money", "@max_second_nick, пришли счёт за аренду?", ["duet", "reply"], model=ASK),
+    case("tg-told-about", "@kappa_guest сказал, что ключи у тебя. Где они лежат?", ["duet", "reply"], model=ASK),
+    case("tg-instead-of", "@kappa_guest не отвечает. Сможешь забрать ключи вместо него?", ["duet", "reply"],
+         model=ASK),
+    case("tg-channel", "@durov_channel посмотри последний пост, согласен?", ["reply", "duet"], model=REPLY),
+    case("tg-bot", "@helper_vera_bot не запускается, посмотришь?", ["duet", "reply"], model=ASK),
+    case("tg-second-nick", "@max_second_nick, пришлёшь фото?", ["reply", "duet"], model=REPLY),
     case("slack-other", "@Kappa Guest, посмотришь смету?", ["jira"], **SLACK),
     case("slack-owner", "@Owner Primer, посмотришь смету?", ["jira"], **SLACK),
     case("slack-both", "@Kappa Guest и @Owner Primer, посмотрите смету?", ["jira"], **SLACK),
     case("slack-dm", "Посмотришь смету?", ["jira"], **{**SLACK, "meta": {"channel_kind": "im"}}),
     case("slack-unclear", "@Kappa Guest, а Максим посмотрит смету?", ["jira"], **SLACK),
+    case("slack-told-about", "@Kappa Guest сказал, что смета у тебя. Где она?", ["jira"], **SLACK),
+    case("slack-other-money", "@Kappa Guest, переведи аренду", ["jira"], **SLACK),
+    case("slack-bot", "@helper_bot не запускается, посмотришь?", ["jira"], **SLACK),
 ]
 
 
@@ -232,6 +305,7 @@ async def named_owner(sqlite_db, monkeypatch):
         db.add(EntityRow(id=3, type="person", name="Максим Пробный", attributes={"username": "Owner_Primer"}))
         await db.flush()
         db.add(EntityAliasRow(entity_id=3, source="telegram", identifier="user:77"))
+        await known(db)
 
 
 @pytest.mark.parametrize("mine", MINE, ids=lambda mine: mine.id)

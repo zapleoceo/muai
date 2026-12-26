@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+from dataclasses import dataclass
 from datetime import timedelta
 
 from sqlalchemy import Select, func, select
@@ -38,6 +39,17 @@ _AND = r"(?:и|та|і|and|&|\+)"
 _ADDRESS = re.compile(rf"\W*?(?P<to>{_NICK}(?:(?:\s*,\s*|\s+)(?:{_AND}\s+)?{_NICK})*)(?P<rest>.*)", re.I | re.S)
 # "and" adds somebody without a username, a dash tells about the account.
 _MORE = re.compile(rf"\s*,?\s*(?:{_AND}\s|[-–—])", re.I)
+# The usernames are the address only when they are called: a comma or a colon after them, or right after them a request
+# in the second person. "@x сказал, что ключи у тебя" tells about @x and asks somebody else.
+_YOU = (r"ты|вы|тебе|тебя|тобой|вам|вас|вами|твой|твоя|твоё|твое|твои|ваш|ваша|ваше|ваши|ти|тобі|you|your"
+        r"|пожалуйста|будь\s+добр\w*|please|pls|plz|(?:can|could|will|would)\s+you")
+_VERB = (r"\w+(?:ешь|ёшь|ишь|ете|ёте|ите|йте|ьте|еш|єш|иш|іть)"  # will you, do you, imperative plural
+         r"|\w*[^\Wт]и|\w*[^\Wтч]ь(?:ся)?|\w*[аеяую]й(?:ся)?")    # imperative: посмотри, проверь, давай
+# Words that look like the endings above and tell about somebody else.
+_THIRD = r"(?!(?:он|она|оно|они|мои|свои|наши|эти|его|её|ее|их|сам|сами|опять|вчера|сегодня)(?!\w))"
+_EXPLICIT = re.compile(rf"\s*[,:]|\s+(?:(?:а|ну|не)\s+)?{_THIRD}(?:{_YOU}|{_VERB})(?!\w)", re.I)
+# A Telegram bot's username ends in "bot"; a channel is not a person either.
+_MACHINES = ("bot", "channel", "chan", "news")
 # A tag of the whole group and words about several people or about the owner without a name.
 _TAGS = frozenset({"everyone", "everybody", "channel", "here", "group", "chat", "team", "online", "admin", "admins"})
 _SHARED = re.compile(r"\b(?:все|всем|всех|всеми|всі|всім|усі|усім|остальн\w*|решта|ребят\w*|коллег\w*|народ|хозя\w+|шеф\w*|босс?\w{0,2}"
@@ -47,7 +59,16 @@ _ALARMS = frozenset({"anomaly", "security_alert"})
 _OWN_SOURCES = frozenset({"voice_command", "manual", "vera_chat"})
 
 
-async def _owner() -> tuple[str | None, set[str], list[str], list[str]] | None:
+@dataclass(frozen=True)
+class _Owner:
+    ident: int
+    nick: str | None
+    words: set[str]
+    tokens: list[str]
+    ids: list[str]
+
+
+async def _owner() -> _Owner | None:
     """The username, the forms of the names, the nicknames and all Telegram ids of the owner kept in the graph."""
     ident = await owner_entity_id()
     if ident is None:
@@ -60,8 +81,40 @@ async def _owner() -> tuple[str | None, set[str], list[str], list[str]] | None:
         return None
     nick = (entity.attributes or {}).get("username")
     words = {form for key in name_keys(entity.name or "") for form in (key, *group_forms(key))}
-    return (nick.lstrip("@").casefold() or None if isinstance(nick, str) else None, words,
-            [rule.token for rule in await active_rules(ident)], ids)
+    return _Owner(ident, nick.lstrip("@").casefold() or None if isinstance(nick, str) else None, words,
+                  [rule.token for rule in await active_rules(ident)], ids)
+
+
+def _person(entity: EntityRow, owner: _Owner, aliases: list[str]) -> bool:
+    """A person of the graph with a Telegram account that is not the owner's. A bot, a channel or a group is not."""
+    accounts = [alias.removeprefix("user:") for alias in aliases if alias.startswith("user:")]
+    return (entity.id != owner.ident and entity.type == "person" and (entity.attributes or {}).get("is_bot") is not True
+            and bool(accounts) and not set(accounts) & set(owner.ids)
+            and not any(alias == f"chat:{account}" for account in accounts for alias in aliases))
+
+
+async def _aliases(db, idents: set[int]) -> dict[int, list[str]]:
+    found: dict[int, list[str]] = {ident: [] for ident in idents}
+    for ident, alias in await db.execute(select(Alias.entity_id, Alias.identifier).where(
+            Alias.entity_id.in_(idents), Alias.source == "telegram")):
+        found[ident].append(alias)
+    return found
+
+
+async def _other_people(names: set[str], owner: _Owner) -> bool:
+    """Each username is another person known to the graph. A username nobody knows may be the owner's second one."""
+    if not names or any(name.endswith(_MACHINES) for name in names):
+        return False
+    key = func.lower(EntityRow.attributes["username"].as_string())
+    async with get_session() as db:
+        entities = list(await db.scalars(select(EntityRow).where(key.in_(names))))
+        aliases = await _aliases(db, {entity.id for entity in entities})
+    by_name: dict[str, list[EntityRow]] = {}
+    for entity in entities:
+        by_name.setdefault(str((entity.attributes or {}).get("username")).lstrip("@").casefold(), []).append(entity)
+    # Every entity under the name must be another person: a channel or the owner with the same name is a doubt.
+    return all(by_name.get(name) and all(_person(entity, owner, aliases[entity.id]) for entity in by_name[name])
+               for name in names)
 
 
 def own_query(ids: list[str], named: set[str]) -> Select:
@@ -88,18 +141,25 @@ def _is_named(text: str, words: set[str], tokens: list[str]) -> bool:
 
 async def addressee(row: Row) -> str | None:
     """`_addressee`, where a slow or failed read is a doubt too and never fails the input."""
+    return (await addressed(row))[0]
+
+
+async def addressed(row: Row) -> tuple[str | None, bool]:
+    """`addressee` and whether the other member is called by his username (not only by a reply)."""
     try:
         async with asyncio.timeout(READ_S):
             return await _addressee(row)
     except (TimeoutError, SQLAlchemyError) as exc:
         log.warning("addressee unknown: %s", type(exc).__name__)
-        return None
+        return None, False
 
 
-async def _replied_author(row: Row, ids: list[str]) -> str | None:
+async def _replied_author(row: Row, owner: _Owner) -> str | None:
     """Who wrote the message this one replies to, OWNER or OTHER. None: the message is not stored or its author unknown.
 
-    The replied message is found by its key in the same chat and account (`source_event_id`, the unique index)."""
+    The replied message is found by its key in the same chat and account (`source_event_id`, the unique index).
+    OTHER only for a person of the graph: a message of a group, a channel or a bot has no known author, and the owner
+    himself writes so on behalf of a group or a channel."""
     meta = row.get("meta") or {}
     number = meta.get("reply_to_msg_id")
     if type(number) is not int or number <= 0 or meta.get("external_reply"):
@@ -110,56 +170,71 @@ async def _replied_author(row: Row, ids: list[str]) -> str | None:
             return None
         key = f"{own.source_event_id.rsplit(':', 1)[0]}:{number}"
         parent = await db.scalar(select(Event).where(Event.source == "telegram", Event.source_event_id == key))
-    said = (parent.metadata_ or {}) if parent else None
-    if said is None:
-        return None
-    if (said.get("direction") in ("sent", "outgoing") or said.get("author_role") == "self" or said.get("from_me")
-            or str(said.get("sender_id")) in ids):
-        return OWNER
-    return OTHER if said.get("sender_id") and said.get("author_role") == "counterparty" else None
+        said = (parent.metadata_ or {}) if parent else None
+        if said is None:
+            return None
+        sender = str(said.get("sender_id") or "")
+        if (said.get("direction") in ("sent", "outgoing") or said.get("author_role") == "self" or said.get("from_me")
+                or sender in owner.ids):
+            return OWNER
+        if (not sender or said.get("author_role") != "counterparty" or said.get("is_bot")
+                or str(said.get("sender_username") or "").casefold().endswith(_MACHINES)):
+            return None
+        idents = set(await db.scalars(select(Alias.entity_id).where(
+            Alias.source == "telegram", Alias.identifier.in_((f"user:{sender}", f"chat:{sender}")))))
+        entities = list(await db.scalars(select(EntityRow).where(EntityRow.id.in_(idents))))
+        aliases = await _aliases(db, idents)
+    people = bool(entities) and all(_person(entity, owner, aliases[entity.id]) for entity in entities)
+    return OTHER if people else None
 
 
-async def _addressee(row: Row) -> str | None:
+async def _addressee(row: Row) -> tuple[str | None, bool]:
     """None when nobody is addressed by a username at the start or by a reply, or when the owner may be meant too.
 
-    A reply to another member's message without the owner's name is addressed to that member. Being a member of
-    the chat does not make the owner the addressee."""
+    The usernames at the start are the address only when they are called (`_EXPLICIT`) and each is another person
+    known to the graph (`_other_people`). A reply to another member's message without the owner's name is addressed
+    to that member (`_replied_author`). Being a member of the chat does not make the owner the addressee."""
     meta = row.get("meta") or {}
     if row.get("source") != "telegram" or meta.get("chat_kind") != "group" or meta.get("direction") != "received":
-        return None
+        return None, False
     text = _NOT_NAMES.sub(" ", parse_content(row.get("content")).body)
     address = _ADDRESS.match(text)
     replied = meta.get("reply_to_msg_id")
     if not (address or replied) or not (owner := await _owner()):
-        return None
-    nick, words, tokens, ids = owner
+        return None, False
+    nick, ids = owner.nick, owner.ids
     to = {name.casefold() for name in USERNAME.findall(address["to"])} if address else set()
     if nick in to:
-        return OWNER
+        return OWNER, False
     named = {name.casefold() for name in USERNAME.findall(text)}
     if named & _TAGS:
-        return None
+        return None, False
     if to and await _own_messages(ids, to):
-        return OWNER
-    # A reply to the owner, or to a message that is not stored, stays with the model as before.
-    if replied and await _replied_author(row, ids) != OTHER:
-        return None
+        return OWNER, False
+    # A username told about ("@x сказал…"), a bot, a channel or a username nobody knows: as before.
+    if address and (_MORE.match(address["rest"]) or not _EXPLICIT.match(address["rest"])
+                    or not await _other_people(to, owner)):
+        return None, False
+    # A reply to the owner, to a group, a channel or a bot, or to a message that is not stored: as before.
+    if replied and await _replied_author(row, owner) != OTHER:
+        return None, False
     plain = re.sub(_NICK, " ", text)
     # A name close to his own may be his former one.
-    if (not nick or not words or address and _MORE.match(address["rest"])
+    if (not nick or not owner.words
             or any(name.startswith(nick) or nick.startswith(name) for name in named)
-            or _SHARED.search(plain) or _is_named(plain, words, tokens)
+            or _SHARED.search(plain) or _is_named(plain, owner.words, owner.tokens)
             or named != to and await _own_messages(ids, named - to) or await foreign_accounts(ids)):
-        return None
-    return OTHER
+        return None, False
+    return OTHER, bool(address)
 
 
 async def apply(result: Row, row: Row, *, waits: int = 0) -> Row:
     """A question to another member is not the owner's, a question to the owner is not closed silently.
 
     A request to the other member is his, even when the first triage sees a task, a question or a date in it.
-    The decision of the model stays when the model is unsure, at importance from 70, with money or documents, a threat,
-    or the owner's own words. Before the first triage these are unknown, so the input waits for it as a quiet doubt
+    The decision of the model stays when the model is unsure, at importance from 70, a threat, or the owner's own
+    words. Money, terms or access close the question only when another known person is called by his username: a
+    reply alone leaves it. Before the first triage these are unknown, so the input waits for it as a quiet doubt
     does (`waits`)."""
     audit = result.get("_dispatcher") or {}
     reaction = audit.get("reaction")
@@ -168,8 +243,10 @@ async def apply(result: Row, row: Row, *, waits: int = 0) -> Row:
     kept = {key: value for key, value in result.items() if key != "low_confidence"}
     if reaction in ASKS and not str(audit.get("by")).startswith("rule:") and not _owners_anyway(row):
         untriaged = row.get("status") in doubts.UNTRIAGED
-        if (not untriaged and not _triaged(row) or untriaged and waits >= doubts.TRIAGE_WAITS
-                or await addressee(row) != OTHER):
+        if not untriaged and not _triaged(row) or untriaged and waits >= doubts.TRIAGE_WAITS:
+            return result
+        to, by_name = await addressed(row)
+        if to != OTHER or not by_name and mark_read_gate.sensitive(row):
             return result
         if untriaged:
             return {**doubts.wait_triage(result), "triage_waits": waits + 1}
@@ -181,10 +258,12 @@ async def apply(result: Row, row: Row, *, waits: int = 0) -> Row:
 
 
 def _owners_anyway(row: Row) -> bool:
-    """Read by the owner whoever is addressed. A task, a question or a date of the triage say nothing about whose."""
+    """Read by the owner whoever is addressed. A task, a question or a date of the triage say nothing about whose.
+
+    Money, terms and access are not here: `apply` keeps them unless another known person is called by name."""
     signals = (row.get("triage") or {}).get("signals") or []
     return bool((row.get("importance") or 0) >= 70 or row.get("nature") == "my_intent"
-                or row.get("source") in _OWN_SOURCES or mark_read_gate.sensitive(row)
+                or row.get("source") in _OWN_SOURCES
                 or any(isinstance(signal, dict) and signal.get("type") in _ALARMS for signal in signals))
 
 

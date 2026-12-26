@@ -129,7 +129,8 @@ async def open_repeat(db: AsyncSession, row: Row) -> Task | None:
     """An open card «Нужно решение» about the same words in the same chat, locked. None: this is not a repeat.
 
     The rule of a repeated notice (`_talk` and `_text`): the same dialog and the same words. A bare attachment is
-    never a repeat."""
+    never a repeat. The newest cards are looked at first. A card closed while it was being locked is not joined:
+    the lock reads it again (`populate_existing`) and its status is checked once more."""
     text = _text(row)
     if not text:
         return None
@@ -137,7 +138,7 @@ async def open_repeat(db: AsyncSession, row: Row) -> Task | None:
     cards = await db.scalars(select(Task).where(
         Task.room == office_room(), Task.task_id.startswith("vera-inbox-"), Task.task_id != own,
         Task.status.in_(LIVE_STATUSES), Task.title.startswith(_TITLES[OWNER] + " · "),
-        Task.created_at >= utc_naive_now() - REPEAT_WINDOW).order_by(Task.created_at).limit(REPEAT_CARDS))
+        Task.created_at >= utc_naive_now() - REPEAT_WINDOW).order_by(Task.created_at.desc()).limit(REPEAT_CARDS))
     for card in list(cards):
         ident = next((ref.get("ref") for ref in card.refs or [] if isinstance(ref, dict) and ref.get("kind") == "event"),
                      None)
@@ -147,7 +148,9 @@ async def open_repeat(db: AsyncSession, row: Row) -> Task | None:
         earlier = {"id": event.id, "source": event.source, "account": event.account, "meta": event.metadata_ or {},
                    "content": event.content_text}
         if _talk(earlier) == talk and _text(earlier) == text:
-            return await db.get(Task, (card.room, card.task_id), with_for_update=True)
+            locked = await db.get(Task, (card.room, card.task_id), with_for_update=True, populate_existing=True)
+            if locked is not None and locked.status in LIVE_STATUSES:
+                return locked
     return None
 
 
