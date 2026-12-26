@@ -43,7 +43,7 @@ edits under `vera3/docs/` skip this workflow on pushes and pull requests.
    database on localhost, and refuses anything else before connecting. Coverage
    uses `sys.monitoring` (`COVERAGE_CORE=sysmon`). A test that hangs for 4 minutes ends the run:
    the log names the test and shows its stack. If pytest itself does not end,
-   it is stopped after 18 minutes with the stacks of all processes, before the 25 minute limit. GitHub Free runs 20 jobs at
+   it is stopped after 21 minutes with the stacks of all processes, before the 25 minute limit. GitHub Free runs 20 jobs at
    once across all runs, so speed comes from processes inside a job, not from
    more jobs.
 3b. **`test` job** — combines the shards' coverage data and feeds it to:
