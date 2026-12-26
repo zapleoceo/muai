@@ -101,12 +101,34 @@ async def test_an_unknown_model_does_not_open_a_name_of_another_session(sqlite_d
         assert OAUTH_CLIENT_KEY not in inst.client_info
 
 
-async def test_a_new_entry_replaces_the_earlier_model_with_unknown(sqlite_db):
+async def test_a_return_with_unknown_keeps_the_exact_model_of_the_session(sqlite_db):
     first = await _register(session="DOT", model="gpt-6.1", client_version="1.2.3", client="client-1")
-    await _register(session="DOT", resume=first["instance"])
+    back = await _register(session="DOT", resume=first["instance"])
+    assert back["model"] == "gpt-6.1"
     async with sqlite_db() as db:
         info = (await db.get(Instance, first["instance_id"])).client_info
-    assert info == {"executor_model": "unknown", SESSION_KEY: "DOT"}
+    assert info == {"executor_model": "gpt-6.1", SESSION_KEY: "DOT"}
+    await _register(session="DOT", resume=back["instance"], model="gpt-6.3-astra")
+    async with sqlite_db() as db:
+        assert (await db.get(Instance, first["instance_id"])).client_info["executor_model"] == "gpt-6.3-astra"
+
+
+async def test_a_report_without_a_model_keeps_the_exact_one_of_the_same_epoch(office, sqlite_db):  # noqa: F811
+    async def declared():
+        async with sqlite_db() as db:
+            [reg] = list(await db.scalars(select(Reg)))
+            return reg.model
+
+    async with office() as o:
+        entered = await o.call("codex", "hello", model="unknown", session="Visit")
+        assert (await declared())["declared"] == "unknown"
+        exact = {"declared": "gpt-6.1", "effort": "high"}
+        await o.call("codex", "room_executor_report", instance=entered["instance"], model=exact)
+        await o.call("codex", "room_executor_report", instance=entered["instance"], work=[])
+        assert await declared() == exact
+        # A new entry is a new epoch: the passport of the old one proves nothing.
+        await o.call("codex", "hello", model="unknown", session="Visit", resume=entered["instance"])
+        assert (await declared())["declared"] == "unknown"
 
 
 async def test_oauth_client_is_recorded_only_from_the_issuer(sqlite_db):

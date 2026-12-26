@@ -19,6 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow
+from vera_shared.office.agent_names import stated_model
 from vera_shared.office.name_book import remember_name
 from vera_shared.room.personal import PERMANENT_NAMES
 from vera_shared.room.task_errors import StaleLease
@@ -388,6 +389,9 @@ async def register_instance(*, principal: str, label: str | None = None,
             if label != row.label:
                 label = await _own_label(s, principal, label, bound, row.instance_id)
             info = _clean_info(client_info) if client_info is not None else row.client_info
+            if "executor_model" in info:  # the same session: `unknown` does not erase the model it has named
+                info = {**info, "executor_model": stated_model(
+                    info["executor_model"], (row.client_info or {}).get("executor_model"))}
             kept = _kept_recovery(row.client_info)
             info = {**info, **kept}
             info.pop("_signal", None)  # The mark belongs to the replaced handle.

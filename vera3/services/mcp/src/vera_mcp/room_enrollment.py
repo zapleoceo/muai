@@ -122,7 +122,7 @@ async def room_executor_register(
         "ok": True,
         **issued,
         **await after_write(principal, issued["instance"]),
-        "model": model,
+        "model": (await instance_profile(principal, issued["instance"]))["executor_model"],
         "rules": office_rules.snapshot(),
         "rules_outdated": True,
         "next_step": "room_rules_ack",
