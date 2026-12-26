@@ -7,7 +7,7 @@ import json
 from sqlalchemy import bindparam, text
 from vera_shared import flags
 from vera_shared.db.engine import get_session
-from vera_shared.finance import explain_repo
+from vera_shared.finance import explain_view
 from vera_shared.inbox.contracts import InboxItem
 
 from dashboard.event_text import one_line
@@ -42,7 +42,7 @@ async def results(items: list[InboxItem], visible: dict[int, dict], refs: set[st
     found = await _reviews(selected)
     if flags.on("FINANCE_EXPLAIN"):
         ids = [i.tx_id for i in selected.values() if i.tx_id is not None]
-        explanations = await explain_repo.visible_explanations(ids, refs)
+        explanations = await explain_view.visible_explanations(ids, refs)
         for item in selected.values():
             details = explanations.get(item.tx_id) if item.tx_id is not None else None
             if details and details["status"] == "explained" and details["explanation"]:

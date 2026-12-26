@@ -11,7 +11,7 @@ from datetime import timedelta
 from decimal import Decimal
 from typing import Any
 
-from vera_shared.finance import explain_repo
+from vera_shared.finance import explain_questions, explain_write
 from vera_shared.finance.explain_rules import identifies, named_own
 from vera_shared.finance.recipient_name import seller_name
 
@@ -31,7 +31,7 @@ class Decision:
     refusal: str | None = None  # ключ предложения: отклонил владелец — код сам не пишет
 
     async def write(self, refs: frozenset[str]) -> bool:
-        return await explain_repo.write_code(self.tx_ids, self.explanation, self.rule, set(refs), self.refusal)
+        return await explain_write.write_code(self.tx_ids, self.explanation, self.rule, set(refs), self.refusal)
 
 
 async def _alone(pair: own_transfer.Pair, refs: set[str]) -> bool:
@@ -41,7 +41,7 @@ async def _alone(pair: own_transfer.Pair, refs: set[str]) -> bool:
 
 
 def _purchase(tx: dict[str, Any]) -> bool:
-    return (tx.get("op_type") == explain_repo.SHOP and str(tx.get("provider_ref") or "").startswith("bybit:")
+    return (tx.get("op_type") == explain_questions.SHOP and str(tx.get("provider_ref") or "").startswith("bybit:")
             and Decimal(str(tx["amount"])) < 0 and identifies(tx.get("counterparty_raw")))
 
 

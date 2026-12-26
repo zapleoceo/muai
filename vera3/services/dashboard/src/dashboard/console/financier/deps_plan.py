@@ -6,7 +6,14 @@ from datetime import UTC, date
 from decimal import Decimal
 from typing import Any
 
-from vera_shared.finance import explain_repo, explain_rules, plan_repo
+from vera_shared.finance import (
+    explain_owner_rules,
+    explain_pass,
+    explain_rules,
+    explain_view,
+    explain_write,
+    plan_repo,
+)
 from vera_shared.finance import obligations as obligations_repo
 
 # --- F7: обязательства и план (101, #311) -----------------------------------------------------
@@ -27,30 +34,30 @@ async def rebuild_plan(obligation_id: int, today: date) -> dict[str, int]:
 # --- F5: правила объяснений (#312) и правила владельца (шаг 2, #322, миграция 106) ---------------
 
 async def owner_rules() -> list[Any]:
-    return await explain_repo.rules()
+    return await explain_owner_rules.rules()
 
 
 async def apply_rule(tx_id: int, refs: set[str]) -> bool:
     """Правило из ответа владельца записывается само (FIN-07, миграция 139): без вопроса и предложения, с журналом
     и отменой. False — записи нет, остаётся предложение: `FINANCE_EXPLAIN=off`, хранилище без 139, операция раньше
     ответа, прежнее правило без отметки «и для следующих» или отказ владельца."""
-    return explain_repo.enabled() and await explain_repo.apply_rules_to(tx_id, refs)
+    return explain_view.enabled() and await explain_pass.apply_rules_to(tx_id, refs)
 
 
 async def code_ready(tx_ids: list[int], refusal: str | None) -> bool:
     """Может ли код объяснить операции сам (FIN-14): `FINANCE_EXPLAIN=on`, накатана 139, операции позже неё,
     владелец не решал иначе."""
-    return explain_repo.enabled() and await explain_repo.code_ready(tx_ids, refusal)
+    return explain_view.enabled() and await explain_write.code_ready(tx_ids, refusal)
 
 
 async def undone_rules(tx_ids: list[int] | None = None) -> set[tuple[int, str]]:
     """Операции и правила, запись которых снята отменой, отзывом или сужением: это правило их больше не объясняет."""
-    return await explain_repo.undone(tx_ids)
+    return await explain_write.undone(tx_ids)
 
 
 async def revoked_rules() -> list[Any]:
     """Отозванные владельцем правила (миграция 128)."""
-    return await explain_repo.revoked()
+    return await explain_owner_rules.revoked()
 
 
 def as_tx(tx: dict[str, Any]) -> explain_rules.Tx:
@@ -67,7 +74,7 @@ def by_rules(tx: dict[str, Any], rules: list[Any], revoked: list[Any] = (),
 
 async def rule_explanation(tx: dict[str, Any]) -> dict[str, Any] | None:
     """Объяснение по коду F5: ответ владельца, правило владельца, затем подтверждённый перевод. Ничего не пишет."""
-    known = await explain_repo.owner_answer(tx["id"]) or await explain_repo.explanation_of(tx["id"])
+    known = await explain_view.owner_answer(tx["id"]) or await explain_view.explanation_of(tx["id"])
     if known and known["status"] == "explained":
         return dict(known)
     rules = await owner_rules()

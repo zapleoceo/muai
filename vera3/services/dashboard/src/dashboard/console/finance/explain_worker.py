@@ -5,7 +5,7 @@ import asyncio
 import logging
 
 from vera_shared.db.engine import get_session
-from vera_shared.finance import explain_repo
+from vera_shared.finance import explain_pass, explain_view
 
 from dashboard.console.finance import scope
 
@@ -14,12 +14,12 @@ INTERVAL_SECONDS = 300
 
 
 async def tick() -> int:
-    if not explain_repo.enabled():
+    if not explain_view.enabled():
         return 0
     async with get_session() as session:
-        if not await explain_repo.storage_available(session):
+        if not await explain_view.storage_available(session):
             return 0
-    return await explain_repo.run_rules(scope.confirmed_refs, limit=explain_repo.LOOKBACK_LIMIT)
+    return await explain_pass.run_rules(scope.confirmed_refs, limit=explain_pass.LOOKBACK_LIMIT)
 
 
 async def loop() -> None:

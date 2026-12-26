@@ -6,7 +6,7 @@ from datetime import date, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
-from vera_shared.finance.explain_repo import SHOP
+from vera_shared.finance.explain_questions import SHOP
 from vera_shared.finance.recipient_name import seller
 
 from dashboard.console.financier.suggestions import fingerprint
