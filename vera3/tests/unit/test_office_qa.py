@@ -167,15 +167,13 @@ def _opencode(queue="agent.office.qa", **fields):
             "text": '{"approved":true,"reason":"OK"}'} | fields
 
 
-async def test_opencode_verdict_is_taken_in_the_qa_queue_only():
+async def test_opencode_is_a_subscription_like_the_others():
     approved, _, proof = qa_broker.verdict(_opencode())
     assert approved is True and proof["provider"] == "opencode-sub"
-    for queue in ("agent.office", "agent.dispatcher"):
-        with pytest.raises(ValueError, match="unverified model"):
-            subscription_route.served_by(_opencode(queue), queue)
-    assert "opencode-sub" not in subscription_route.PROVIDERS
-    with pytest.raises(ValueError):
-        subscription_route.only_these(("opencode-sub/glm-5.3",))
+    assert subscription_route.served_by(_opencode("agent.office.pm"), "agent.office.pm")["provider"] == "opencode-sub"
+    with pytest.raises(ValueError, match="unverified model"):
+        subscription_route.served_by(_opencode("agent.office"), "agent.office.pm")
+    assert subscription_route.only_these(("opencode-sub/glm-5.3",))["subscription_models"] == ["opencode-sub/glm-5.3"]
 
 
 @pytest.mark.parametrize("fields", [
@@ -193,7 +191,7 @@ async def test_opencode_verdict_keeps_the_other_checks(fields):
 async def test_served_in_names_an_opencode_model(fields, ok):
     models = ("opencode-sub/glm-5.3",)
     assert subscription_route.served_in(_opencode(**fields), "agent.office.qa", models) is ok
-    assert not subscription_route.served_in(_opencode("agent.office"), "agent.office", models)
+    assert not subscription_route.served_in(_opencode("agent.office"), "agent.office.qa", models)
 
 
 async def test_opencode_is_a_subscription_for_billing():

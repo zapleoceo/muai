@@ -1,6 +1,6 @@
 /** Брокер → Цепочки: шаги формы, их порядок, модели и таймауты. Всё состояние — в объекте формы. */
 import { box, button, h, icon } from "../kit.js";
-import { STEP_TIMEOUT_MS, SUBSCRIPTION_TIMEOUT_MS, followable, setModelTier, subscription, videoStepTimeout } from "./broker-queue-calc.js";
+import { OPENCODE_TIMEOUT_MS, STEP_TIMEOUT_MS, SUBSCRIPTION_TIMEOUT_MS, followable, setModelTier, subscription, videoStepTimeout } from "./broker-queue-calc.js";
 import { stepModelSelect } from "./broker-step-model.js";
 import { stepHandle } from "./broker-step-order.js";
 
@@ -46,12 +46,12 @@ export function drawSteps(form) {
       if (video) s.tier = "paid";
       else {
         setModelTier(s, model);
-        subscriptionTimeout(before, model.timeout_ms);
+        subscriptionTimeout(before);
         provider.value = s.provider;
         modelId.value = s.model;
         updateFollow();
       }
-    }, form.queue?.extra_models);
+    });
     const row = box("bq-edit-step", stepHandle(i, rows, (from, to) => move(form, from, to)),
       pick.control, agent && h("span", { class: "bq-step-time" }), h("button", { type: "button", class: "bq-del", hidden: steps.length < 2, disabled: steps.length < 2,
         "aria-label": "Удалить шаг " + (i + 1), onclick: () => { steps.splice(i, 1); drawSteps(form); if (!form.agent) form.restoreDeadline(); } },
@@ -64,10 +64,10 @@ export function drawSteps(form) {
       } });
     const follow = h("label", { class: "bq-check-label bq-follow", hidden: !followable(s.provider) },
       followInput, "Автообновление в рамках семейства");
-    function subscriptionTimeout(before, own = SUBSCRIPTION_TIMEOUT_MS) {
+    function subscriptionTimeout(before) {
       // подписочному CLI мало таймаута по умолчанию: и из каталога, и при вводе вручную
       if (subscription(s.provider) && !subscription(before) && !ownTimeout.has(s) && s.timeout_ms === STEP_TIMEOUT_MS) {
-        s.timeout_ms = own;
+        s.timeout_ms = s.provider === "opencode-sub" ? OPENCODE_TIMEOUT_MS : SUBSCRIPTION_TIMEOUT_MS;
         drawTimeouts(form);
       }
     }
