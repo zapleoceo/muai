@@ -272,6 +272,9 @@ data: {"topic":"inbox","cursor":"90212"}
 ### Questions on the desktop
 
 The owner desktop reads `GET /console/api/desktop/questions` once per refresh.
+`get_owner_questions` serves the `OwnerQuestions` response containing individual
+`OwnerQuestion` entries, built by `owner_questions` from the same owner-visible
+board projection. This read-only contract is separate from the full task detail.
 The existing owner-session guard, board ordering, `asks_owner` filter, open
 question status and text masking are the same as before. The endpoint loads
 attention as a batch and fetches the matching question rows in one query, rather
