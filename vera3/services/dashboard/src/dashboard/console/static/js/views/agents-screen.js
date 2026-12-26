@@ -459,7 +459,7 @@ export function agentsView(root, ctx) {
       people:room?.executors || [], registrations:room?.registrations || [], officeAt:room?.generated_at,
       roomAvailable:room === undefined ? undefined : room !== null,
       roleModels:Object.fromEntries((room?.role_activity ?? []).map(({role, model}) => [role, model])),
-      dispatcherChain:name && chain === undefined ? false : chain?.name === name ? chain.steps : null,
+      dispatcherChain:name && chain === undefined ? false : chain && chain.name === name ? chain.steps : null,
       sniffer:extras.value("sniffer") ?? {status:extras.value("sniffer") === null ? "unavailable" : "loading"}};
   }
   function draw(raw, reload) {

@@ -299,7 +299,8 @@ export function virtualOffice(ctx,visible) {
         delete data.board;
         settle();
       }
-      else if(data.board)data.board.failed=true;
+      // Без одной правки доска ещё верна: её возраст виден, раз в минуту она читается целиком.
+      else if(data.board&&current.lost)data.board.failed=true;
     } else if (current.ready) {
       data.board={data:{generated_at:current.meta?.generatedAt,done_day:current.meta?.doneDay,items:[...current.items.values()]},
         at:utcMs(current.meta?.generatedAt),readAt:Date.now()};

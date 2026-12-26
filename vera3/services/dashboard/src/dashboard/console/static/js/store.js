@@ -23,13 +23,13 @@ const tell = (r, diff) => { for (const listener of [...r.listeners]) listener(r.
 /** Чтение удалось: время данных и снятая ошибка. Подписчик узнаёт о снятой ошибке, даже если строки те же. */
 function confirmed(r) {
   const failed = r.state.error;
-  r.state = { ...r.state, error: null, at: Date.now() };
+  r.state = { ...r.state, error: null, lost: false, at: Date.now() };
   if (failed) tell(r, emptyDiff(false));
 }
 
-/** Данные на экране остаются прежними, время их чтения — в `at`. */
-function missed(r, error) {
-  r.state = { ...r.state, error };
+/** Данные на экране остаются прежними, время их чтения — в `at`. `lost` — сорвалось чтение целиком, а не правки. */
+function missed(r, error, whole) {
+  r.state = { ...r.state, error, lost: whole || r.state.lost };
   tell(r, emptyDiff(false));
 }
 
@@ -88,7 +88,7 @@ function full(r) {
     return true;
   }, (error) => {
     if (gen < r.applied || asked !== r.params) return false;
-    missed(r, error);
+    missed(r, error, true);
     return false;
   });
   r.loading = promise.finally(() => { if (r.fullGen === gen) r.loading = null; });
@@ -118,7 +118,7 @@ function delta(r) {
     else applyDelta(r, data);
     return true;
   }, (error) => {
-    if (gen >= r.applied && asked === r.params) missed(r, error);
+    if (gen >= r.applied && asked === r.params) missed(r, error, false);
     return false;
   }).finally(() => {
     r.deltaRun = null;
@@ -152,7 +152,7 @@ export const store = {
   define(key, spec) {
     resources.set(key, {
       spec, params: spec.params ?? null, listeners: new Set(), seen: {}, version: 0,
-      state: { items: new Map(), order: [], meta: null, cursor: null, ready: false, error: null, at: null },
+      state: { items: new Map(), order: [], meta: null, cursor: null, ready: false, error: null, lost: false, at: null },
       loading: null, deltaRun: null, deltaAgain: false, stale: false, applied: 0, fullGen: 0,
     });
   },
