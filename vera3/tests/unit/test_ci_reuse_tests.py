@@ -190,15 +190,17 @@ def test_deploy_needs_the_proof_or_every_green_test():
     workflow = yaml.safe_load(
         (VERA.parent / ".github/workflows/deploy.yml").read_text(encoding="utf-8"))
     jobs = workflow["jobs"]
-    for name in ("test-shard", "console-e2e"):
-        assert jobs[name]["if"] == "needs.docs.outputs.tested != 'true'"
+    assert jobs["test-shard"]["if"] == "needs.docs.outputs.full == 'true'"
+    assert jobs["console-e2e"]["if"] == "needs.docs.outputs.full == 'true' && needs.docs.outputs.browser == 'true'"
     expected = [f"{name} ({n})" for name in ("test-shard", "console-e2e")
                 for n in jobs[name]["strategy"]["matrix"]["shard"]]
     assert [name for name in module["REQUIRED"] if "(" in name] == expected
     condition = jobs["deploy"]["if"]
     for needed in ("needs.docs.result == 'success'", "needs.quality.result == 'success'",
+                   "needs.docs.outputs.tested == 'true'", "github.event_name == 'workflow_dispatch'",
                    "needs['test-shard'].result == 'success'", "needs.test.result == 'success'",
-                   "needs['console-e2e'].result == 'success'", "!cancelled()"):
+                   "needs.docs.outputs.browser != 'true'", "needs['console-e2e'].result == 'success'",
+                   "!cancelled()"):
         assert needed in condition
 
 

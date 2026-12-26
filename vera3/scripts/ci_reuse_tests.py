@@ -1,7 +1,7 @@
 """Tell a production run whether this exact tree already passed the required premerge CI.
 
-Prints `true` or `false`. Anything unclear, including an unreachable API, prints `false`: the
-release then runs its required tests again.
+Prints `true` or `false`. If the proof is missing or cannot be verified, the
+normal production run stops before deployment.
 """
 from __future__ import annotations
 
