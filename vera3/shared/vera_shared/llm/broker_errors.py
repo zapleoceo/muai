@@ -1,7 +1,7 @@
 """Отказы клиента AIbroker и сжатие тела ошибки для сообщения."""
 from __future__ import annotations
 
-from vera_shared.redact_cut import mask_then_cut
+from vera_shared.redact_cut import masked_line
 
 #: `code` сбоя связи, после которого запрос мог дойти до Брокера. Когда его можно повторить — `_send_job`.
 NETWORK = "network"
@@ -65,4 +65,4 @@ class BrokerJobCancelled(BrokerCallFailed):
 def _short(body: str, limit: int = 200) -> str:
     """Тело ошибки для сообщения: одна строка. HTML-страница Cloudflare
     иначе растекалась многострочником по логам и triage_error. Маска до обрезки."""
-    return mask_then_cut(" ".join(body.split()), limit)
+    return masked_line(body)[:limit]

@@ -22,7 +22,6 @@ from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.db.models_voice import VoiceCommandRow as Voice
 from vera_shared.events.visibility import HIDDEN_STATUS
 from vera_shared.office.intake_common import office_room
-from vera_shared.redact_cut import mask_then_cut
 from vera_shared.redact_view import redact_view
 from vera_shared.room.task_status import FINAL_STATUSES, LIVE_STATUSES
 from vera_shared.telegram_accounts import telegram_account
@@ -52,10 +51,10 @@ LIST_CHARS, NEIGHBOUR_CHARS = 4000, 600
 
 
 def _clip(rows: list[Row], limit: int) -> list[Row]:
-    """Длинный текст режется после маски (эти строки уходят и модели); короткий не трогается."""
+    """Разборщики читают начало как есть; целый текст ждёт маски в policy.shown_text, если строку покажут."""
     for row in rows:
         if len(row["content"] or "") > limit:
-            row["content"] = mask_then_cut(row["content"], limit)
+            row.update(content=row["content"][:limit], full=row["content"])
     return rows
 
 
@@ -90,8 +89,8 @@ async def events(*, since: datetime | None = None, before: tuple[datetime, int] 
         cols.extend([E.content_text.label("content"), E.transcript_text, E.source_event_id,
                      E.content_extra.label("extra")])
     elif not text:
-        # По всему тексту: маска укорачивает секрет, и метка из хвоста может попасть в выдержку.
-        cols.append(case((E.content_text.regexp_match(_MAYBE_STEP), E.content_text)).label("content"))
+        snippet = func.substr(E.content_text, 1, LIST_CHARS)
+        cols.append(case((snippet.regexp_match(_MAYBE_STEP), snippet)).label("content"))
     else:
         cols.append(E.content_text.label("content"))
     stmt = select(*cols).select_from(E).outerjoin(receipt.target, receipt.on).where(E.triage_status != HIDDEN_STATUS, E.source.in_(sources))
@@ -157,7 +156,7 @@ async def events(*, since: datetime | None = None, before: tuple[datetime, int] 
         ordering = (E.occurred_at.asc(), E.id.asc()) if oldest else (E.occurred_at.desc(), E.id.desc())
         result = await s.execute(stmt.order_by(*ordering).limit(limit))
         rows = [dict(r) for r in result.mappings()]
-    return rows if detail and ident is not None else await asyncio.to_thread(_clip, rows, LIST_CHARS)
+    return rows if detail and ident is not None else _clip(rows, LIST_CHARS)
 
 
 async def first_origin(ids: list[int]) -> tuple[str, datetime] | None:
@@ -277,7 +276,7 @@ async def neighbours(rows: list[Row], days: int = 7) -> list[Row]:
             .order_by(E.occurred_at.desc()).limit(1000))
     async with get_session() as s:
         rows = [dict(r) for r in (await s.execute(stmt)).mappings()]
-    return await asyncio.to_thread(_clip, rows, NEIGHBOUR_CHARS)
+    return _clip(rows, NEIGHBOUR_CHARS)
 
 
 @contextmanager

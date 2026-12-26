@@ -197,10 +197,12 @@ def _reads():
 
 
 async def test_a_quiet_pass_asks_the_same_few_questions_for_any_number_of_cards(sqlite_db, monkeypatch) -> None:
-    rules = Counter()
+    rules, history = Counter(), Counter()
     for module in (pm, wd):
         monkeypatch.setattr(module, "load_rules", lambda load=module.load_rules, name=module.__name__: (
             rules.update([name]), load())[1])
+        monkeypatch.setattr(module, "_history", lambda *args, own=module._history, name=module.__name__: (
+            history.update([name]), own(*args))[1])
     asked = []
     for count in (5, 60):
         # Nothing is due: these cards wait or have a later check. A live lease keeps them out of pm_self_pickup.
@@ -212,7 +214,7 @@ async def test_a_quiet_pass_asks_the_same_few_questions_for_any_number_of_cards(
         with _reads() as seen:
             assert await passes(0) == [[], []]
         assert rules == {pm.__name__: 1, wd.__name__: 1}
-        assert not [sql for sql in seen if "room_task_events.kind" in sql and "GROUP BY" in sql]
+        assert not history  # a quiet pass never builds a query for the journal of a card
         asked.append(len(seen))
     assert asked[0] == asked[1] <= 12
 
