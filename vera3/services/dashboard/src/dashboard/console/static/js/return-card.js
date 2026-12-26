@@ -5,7 +5,13 @@ const storageKey = "office.returnCard";
 const sections = new Set(["#broker-admin", "#pool", "#models", "#usage", "#summary",
   "#queues", "#broker-requests", "#broker-subscriptions",
   "#family-tree", "#tasks", "#inbox", "#connectors", "#agent-access", "#processing", "#approvals", "#hub",
-  "#agents-live", "#people", "#executors"]);
+  "#agents-live", "#people", "#executors",
+  "#office", "#team", "#broker", "#finance", "#vera",
+  "#projects", "#prompt-proposals", "#sla", "#office-journal",
+  "#agent-usage", "#schedule", "#access", "#policy", "#log",
+  "#broker-models", "#assignment", "#sources", "#vera-progress", "#vera-connect",
+  "#vera-search", "#vera-wiki", "#vera-events", "#vera-people", "#vera-dupes", "#vera-approvals",
+  "#department", "#disconnected", "#org", "#duties", "#dispatch", "#tools", "#knowledge", "#flows"]);
 const canReturn = hash => sections.has(hash) ||
   (hash.startsWith("#") && snifferRoute(hash.slice(1)) != null) ||
   /^#(?:(?:event|inbox):[1-9][0-9]{0,18}|task:[a-zA-Z0-9_.-]{1,64}:[^#?\s]{1,512})$/.test(hash);

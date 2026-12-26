@@ -30,7 +30,7 @@
 .fin-page :is(input,select) { box-sizing: border-box; width: 100%; }
 .fin-page .fin-tabs { position: relative; display: flex; gap: 12px; min-width: 0; padding-block: 0 2px;
   border-bottom: 1px solid var(--separator); overflow-x: auto; scrollbar-width: thin; overscroll-behavior-x: contain; }
-.fin-page .fin-tabs button { position: relative; flex: 0 0 auto; min-height: 28px; padding: 4px 12px; border: 0;
+.fin-page .fin-tabs button { position: relative; flex: 0 0 auto; min-height: max(28px, var(--target)); padding: 4px 12px; border: 0;
   border-radius: var(--radius-pill); background: transparent; color: var(--muted);
   font-weight: var(--fw-medium); white-space: nowrap; }
 .fin-page .fin-tabs button:is(:hover,[aria-pressed=true]) { background: var(--hover); color: var(--ink); }
@@ -94,7 +94,7 @@
   .fin-page .fin-period { gap: 6px; }
   .fin-page .fin-period input { padding-inline: 5px; font-size: var(--fs-base); }
   .fin-page .fin-tabs { gap: 2px; }
-  .fin-page .fin-tabs button { min-height: 40px; padding-inline: 7px; font-size: var(--fs-s); }
+  .fin-page .fin-tabs button { min-height: max(40px, var(--target)); padding-inline: 7px; font-size: var(--fs-s); }
   .fin-page .fin-fields { grid-template-columns: minmax(0,1fr); }
   .fin-page .fin-entry { padding-inline: 0; }
 }
