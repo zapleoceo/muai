@@ -38,10 +38,11 @@ def check_wait(until_seconds: int, reason: str, decision_owner: str | None, ci: 
 
 
 async def pin_for_holder(*, room: str, task_id: str, agent: str, fencing_token: int, instance: str | None,
-                         reason: str, ci: dict[str, Any]) -> CiCheck | None:
-    """GitHub may take seconds, so it answers outside the lock, and only to the holder. Writes nothing itself."""
+                         text: str, ci: dict[str, Any]) -> CiCheck | None:
+    """GitHub may take seconds, so it answers outside the lock, and only to the holder.
+    text: everything the agent said in this call. A late holder may be refused here, and only it stays in history."""
     async with get_session() as s:
-        await held_row(s, room, task_id, agent, fencing_token, instance, text=reason)
+        await held_row(s, room, task_id, agent, fencing_token, instance, text=text)
         await s.rollback()
     return await pin(**ci)
 
@@ -53,7 +54,7 @@ async def wait(*, room: str, task_id: str, agent: str, fencing_token: int,
     """`ci` is `repo`, `pr`, `check` and an optional `head_sha`, which is only compared with GitHub."""
     check_wait(until_seconds, reason, decision_owner, ci)
     check = await pin_for_holder(room=room, task_id=task_id, agent=agent, fencing_token=fencing_token,
-                                 instance=instance, reason=reason, ci=ci) if ci else None
+                                 instance=instance, text=reason, ci=ci) if ci else None
     async with get_session() as s:
         row = await held_row(s, room, task_id, agent, fencing_token, instance, text=reason)
         return await wait_held(s, row, until_seconds=until_seconds, reason=reason, decision_owner=decision_owner,

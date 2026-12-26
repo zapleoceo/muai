@@ -66,16 +66,21 @@ async def progress_held(s: AsyncSession, row: RoomTaskRow, *, result: str,
         estimate.progress_hint(row, remaining_hours, estimated))}
 
 
+def check_state(state: str) -> None:
+    if state not in STATE_KINDS:
+        raise ValueError(f"state must be one of {', '.join(STATE_KINDS)}")
+
+
 async def set_state(*, room: str, task_id: str, agent: str, fencing_token: int, state: str,
                     reason: str, instance: str | None = None) -> dict[str, Any]:
+    check_state(state)
     async with get_session() as s:
         row = await held_row(s, room, task_id, agent, fencing_token, instance, text=reason)
         return await set_state_held(s, row, state=state, reason=reason)
 
 
 async def set_state_held(s: AsyncSession, row: RoomTaskRow, *, state: str, reason: str) -> dict[str, Any]:
-    if state not in STATE_KINDS:
-        raise ValueError(f"state must be one of {', '.join(STATE_KINDS)}")
+    check_state(state)
     if await attestation_for(s, row.room, row.task_id):
         raise ValueError("attested task permits only receipt completion")
     if state in ("resumed", "unblocked") and (await owner_block(s, row)).active:

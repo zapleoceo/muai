@@ -10,6 +10,7 @@ from test_short_tools import CARD, office  # noqa: F401
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
 from vera_shared.room import (
+    owner_actions,
     session_runs,
     task_change,
     task_lifecycle,
@@ -119,6 +120,43 @@ async def test_a_lease_lost_while_github_answers_leaves_nothing(office, monkeypa
     assert "stale_lease" in text
     assert seen[0] == before, "GitHub is asked before anything is written"
     assert await stored() == seen[1]
+
+
+async def test_a_late_call_with_a_check_keeps_the_whole_text(office, monkeypatch):  # noqa: F811
+    async def pin(**_ci):
+        raise AssertionError("a refused holder does not reach GitHub")
+
+    monkeypatch.setattr(task_wait, "pin", pin)
+    async with office() as o:
+        held = await holding(o)
+        await owner_actions.pause_by_owner(room="main", task_id="short-1", reason="wait")
+        async with get_session() as db:
+            await db.execute(update(RoomTaskRow).values(lease_until=utc_naive_now() - timedelta(minutes=5)))
+        text = await o.refused("claude", "task_update", **held, **ALL,
+                               wait_ci={"repo": "muai", "pr": 1, "check": "test"})
+    assert "stale_lease" in text
+    async with get_session() as db:
+        last = await db.scalar(select(RoomTaskEventRow).order_by(RoomTaskEventRow.id.desc()).limit(1))
+    assert (last.text, last.data) == ("Half\nLook at it\nDeploy", {"late_text": True})
+
+
+@pytest.mark.parametrize(("step", "bad"), [
+    ("fields", {"fields": {"priority": 9}}), ("fields", {"fields": {"depends_on": ["none"]}}),
+    ("state", {"state": {"state": "done", "reason": "x"}}),
+    ("wait", {"wait": {"until_seconds": 1, "reason": "x"}})])
+async def test_bad_values_are_refused_before_the_database(monkeypatch, step, bad):
+    def closed():
+        raise AssertionError("the database was asked first")
+
+    for module in (task_change, task_lifecycle, task_progress, task_wait):
+        monkeypatch.setattr(module, "get_session", closed)
+    card = {"room": "main", "task_id": "none", "agent": "claude", "fencing_token": 1}
+    with pytest.raises(task_change.StepRefused) as refused:
+        await task_change.change(**card, progress={"result": "Half"}, **bad)
+    assert refused.value.step == step
+    alone = {"fields": task_lifecycle.update, "state": task_progress.set_state, "wait": task_wait.wait}[step]
+    with pytest.raises(ValueError):
+        await alone(**card, **bad[step])
 
 
 async def test_a_head_github_does_not_know_names_the_wait(office, monkeypatch):  # noqa: F811

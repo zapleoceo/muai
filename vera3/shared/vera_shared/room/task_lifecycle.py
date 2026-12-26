@@ -29,7 +29,7 @@ from vera_shared.room.personal import is_personal
 from vera_shared.room.privacy import initial_mark
 from vera_shared.room.task_errors import TaskBusy
 from vera_shared.room.task_events import record_event
-from vera_shared.room.task_fields import clean_responsible, validate_depends_on, validate_project
+from vera_shared.room.task_fields import check_changes
 from vera_shared.room.task_lease import (
     _unconfirmed_voice,
     apply_claim,
@@ -40,8 +40,7 @@ from vera_shared.room.task_lease import (
     renewal_note,
     require_instance_if_canary,
 )
-from vera_shared.room.task_refs import validate_refs
-from vera_shared.room.task_status import FINAL_STATUSES, HELD_STATUSES, OPEN, RELEASE_STATUSES
+from vera_shared.room.task_status import FINAL_STATUSES, OPEN, RELEASE_STATUSES
 from vera_shared.room.task_store import _locked
 from vera_shared.room.task_view import task_dict
 from vera_shared.room.transitions import (
@@ -186,6 +185,8 @@ async def update(*, room: str, task_id: str, agent: str, fencing_token: int,
                  project: str | None = None, depends_on: list[str] | None = None,
                  auto_pickup: bool | None = None,
                  responsible: str | None = None, instance: str | None = None) -> dict[str, Any]:
+    check_changes(task_id, status=status, priority=priority, refs=refs, project=project, depends_on=depends_on,
+                  responsible=responsible)
     async with get_session() as s:
         if project is not None:
             await file_barrier.enter(s)
@@ -203,15 +204,10 @@ async def update_held(s: AsyncSession, row: RoomTaskRow, *, status: str | None =
                       auto_pickup: bool | None = None, responsible: str | None = None) -> dict[str, Any]:
     """Строку заблокировал и сверил `held_row`. При переносе в проект барьер файлов взят до неё."""
     room, task_id, agent, fencing_token = row.room, row.task_id, row.lease_holder, row.fencing_token
-    if priority is not None and not 0 <= priority <= 3:
-        raise ValueError("priority must be 0..3 (0 most urgent, default 2)")
-    clean_refs = validate_refs(refs) if refs is not None else None
-    clean_deps = (validate_depends_on(task_id, depends_on)
-                  if depends_on is not None else None)
-    clean_project = validate_project(project) if project is not None else None
-    clean_resp = clean_responsible(responsible)
-    if status is not None and status not in HELD_STATUSES:
-        raise ValueError(f"status while holding must be one of {', '.join(HELD_STATUSES)}")
+    clean = check_changes(task_id, status=status, priority=priority, refs=refs, project=project,
+                          depends_on=depends_on, responsible=responsible)
+    clean_refs, clean_deps, clean_project, clean_resp = (
+        clean["refs"], clean["depends_on"], clean["project"], clean["responsible"])
     if (await attestation_for(s, room, task_id)
             and (agent != "dot" or status is not None or note is not None
                  or next_action is not None or priority is not None or refs is not None

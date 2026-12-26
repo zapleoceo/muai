@@ -14,6 +14,7 @@ from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.office import file_barrier
 from vera_shared.room import session_runs, task_lifecycle, task_progress, task_wait
+from vera_shared.room.task_fields import check_changes
 from vera_shared.room.task_lease import held_row
 
 Step = Callable[[AsyncSession, RoomTaskRow], Awaitable[dict[str, Any]]]
@@ -58,15 +59,16 @@ async def change(*, room: str, task_id: str, agent: str, fencing_token: int, ins
         ("wait", wait, set_wait)) if given]
     if not steps:
         raise ValueError("nothing to change")
-    check = await _pinned(held, wait) if wait else None
-    said = [(fields or {}).get("note"), (progress or {}).get("result"), (state or {}).get("reason"),
-            (wait or {}).get("reason")]
+    said = "\n".join(filter(None, [(fields or {}).get("note"), (progress or {}).get("result"),
+                                   (state or {}).get("reason"), (wait or {}).get("reason")]))
+    _check(task_id, fields, state, wait)
+    check = await _pinned(held, wait, said) if wait and wait.get("ci") else None
     task: dict[str, Any] = {}
     hint = None
     async with get_session() as s:
         if (fields or {}).get("project") is not None:
             await file_barrier.enter(s)     # раньше любой другой блокировки
-        row = await held_row(s, room, task_id, agent, fencing_token, instance, text="\n".join(filter(None, said)))
+        row = await held_row(s, room, task_id, agent, fencing_token, instance, text=said)
         for name, step in steps:
             try:
                 task = await step(s, row)
@@ -78,11 +80,25 @@ async def change(*, room: str, task_id: str, agent: str, fencing_token: int, ins
     return Changed(task, marked[0].view() if marked else None, hint)
 
 
-async def _pinned(held: dict[str, Any], wait: dict[str, Any]) -> Any:
-    """GitHub отвечает до транзакции."""
-    ci = wait.get("ci")
+def _check(task_id: str, fields: dict[str, Any] | None, state: dict[str, Any] | None,
+           wait: dict[str, Any] | None) -> None:
+    """Что видно без карточки, до обращения к базе и к GitHub."""
+    step = "fields"
     try:
-        task_wait.check_wait(wait["until_seconds"], wait["reason"], None, ci)
-        return await task_wait.pin_for_holder(**held, reason=wait["reason"], ci=ci) if ci else None
+        check_changes(task_id, **(fields or {}))
+        if state:
+            step = "state"
+            task_progress.check_state(state["state"])
+        if wait:
+            step = "wait"
+            task_wait.check_wait(wait["until_seconds"], wait["reason"], None, wait.get("ci"))
+    except ValueError as exc:
+        raise StepRefused(step, exc) from exc
+
+
+async def _pinned(held: dict[str, Any], wait: dict[str, Any], said: str) -> Any:
+    """GitHub отвечает до транзакции."""
+    try:
+        return await task_wait.pin_for_holder(**held, text=said, ci=wait["ci"])
     except ValueError as exc:
         raise StepRefused("wait", exc) from exc
