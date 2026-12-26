@@ -41,7 +41,7 @@ pytestmark = [
     pytest.mark.asyncio,
 ]
 DECISION = "Решили сменить поставщика"
-SIGNALS = json.dumps({"signals": [{"type": "decision", "summary": "Новый поставщик"}]}, ensure_ascii=False)
+SIGNALS = json.dumps({"signals": [{"type": "decision", "summary": "Выбран новый поставщик"}]}, ensure_ascii=False)
 
 
 @pytest_asyncio.fixture
@@ -162,7 +162,7 @@ async def test_a_decision_goes_from_the_event_to_a_fact(db):
     await _author(db, row, author)
     await run_pass(10)
     assert await run_facts(10, _forbidden) == {"facts": 1}
-    assert await _facts(db) == [("project:veranda", "решение", "Новый поставщик", "proposed", True)]
+    assert await _facts(db) == [("project:veranda", "решение", "Выбран новый поставщик", "proposed", True)]
     assert await db.fetchval("SELECT author FROM knowledge_facts") == f"entity:{author}"
     assert not await run_facts(10, _forbidden), "повторный проход ничего не делает"
 
