@@ -9,6 +9,8 @@ from dashboard.console.financier import (
     deps_ledger,
     engine_role,
     review,
+    review_assess,
+    review_memory,
     suggestions,
 )
 from dashboard.console.studio_team import state as st
@@ -142,7 +144,7 @@ async def test_the_engine_finds_a_pair_that_came_during_the_review(queue):  # no
     assert isinstance(done, roles.Done)
     await done.effect()
     assert [r["kind"] for r in await _open()] == ["explanation"]
-    assert (await suggestions.seen("tx:1"))["fingerprint"].startswith("d:")
+    assert (await review_memory.seen("tx:1"))["fingerprint"].startswith("d:")
 
 
 async def test_the_daily_pass_does_not_ask_the_model_either(queue):  # noqa: F811
@@ -162,13 +164,13 @@ STRONG = {
 
 async def _strong_second_half(db, monkeypatch, kind):
     if kind == "plan":
-        real = review.plan_item_for
+        real = review_assess.plan_item_for
         item = {"id": 31, "title": "Аренда", "amount": "7", "due_on": None}
-        monkeypatch.setattr(review, "plan_item_for", lambda tx, feed: item if tx["id"] == 2 else real(tx, feed))
+        monkeypatch.setattr(review_assess, "plan_item_for", lambda tx, feed: item if tx["id"] == 2 else real(tx, feed))
     elif kind == "receipt":
         async def linked(tx_id):
             return [{"event_id": 9, "amount": "7", "currency": "USD"}] if tx_id == 2 else []
-        monkeypatch.setattr(review.deps, "linked_receipts", linked)
+        monkeypatch.setattr(review_assess.deps, "linked_receipts", linked)
     else:
         await sql(db, STRONG[kind])
 
@@ -227,10 +229,10 @@ async def test_the_engine_retracts_in_one_transaction(queue):  # noqa: F811
         async with st.atomic():
             await done.effect()
             raise RuntimeError("rollback")
-    assert await suggestions.seen("transfer:1:2:1") and len(await _open("explanation")) == 1
+    assert await review_memory.seen("transfer:1:2:1") and len(await _open("explanation")) == 1
     async with st.atomic():
         await done.effect()
-    assert not await suggestions.seen("transfer:1:2:1") and not await _open("explanation")
+    assert not await review_memory.seen("transfer:1:2:1") and not await _open("explanation")
 
 
 @pytest.mark.parametrize("late", ["purpose", "third"])

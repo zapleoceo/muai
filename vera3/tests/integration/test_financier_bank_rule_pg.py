@@ -11,6 +11,8 @@ from dashboard.console.financier import (
     bank_rule,
     deps,
     deps_ledger,
+    review_memory,
+    suggestion_groups,
     suggestions,
 )
 from dashboard.console.studio_team import state as st
@@ -37,7 +39,8 @@ async def test_bank_texts_on_postgres(db, monkeypatch):  # noqa: F811
     engine = create_async_engine(_url().replace("postgresql:", "postgresql+asyncpg:", 1),
                                  connect_args={"server_settings": {"search_path": schema}})
     factory = async_sessionmaker(engine)
-    for module in (backlog_queue, backlog_reads, deps, *SESSIONS, deps_ledger, st, suggestions):
+    for module in (backlog_queue, backlog_reads, deps, *SESSIONS, deps_ledger, st, review_memory, suggestion_groups,
+                   suggestions):
         monkeypatch.setattr(module, "get_session", factory.begin)
     try:
         assert await bank_rule.unreviewed(REFS) == [3, 4, 5]  # чужой счёт не входит
@@ -52,7 +55,7 @@ async def test_bank_texts_on_postgres(db, monkeypatch):  # noqa: F811
         await conn.execute("UPDATE financier_suggestions SET status = 'accepted' WHERE id = $1", offer["id"])
         await conn.execute("UPDATE fin_transactions SET description = 'За просрочення по кредиту' WHERE id = 6")
         assert await bank_rule.unreviewed(REFS) == [6]
-        await suggestions.remember("bank:6", f"{bank_rule.VERSION}:offer", "done")
+        await review_memory.remember("bank:6", f"{bank_rule.VERSION}:offer", "done")
         assert await bank_offers.refresh(REFS) == 1 and await bank_offers.refresh(REFS) == 0
         later, = await suggestions.open_list()
         assert (later["key"], later["payload"]["similar"]["tx_ids"]) == (f"{offer['key']}#2", [6])

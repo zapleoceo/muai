@@ -17,6 +17,9 @@ from dashboard.console.financier import (
     passes,
     resume,
     review,
+    review_memory,
+    review_propose,
+    suggestion_groups,
     suggestions,
 )
 from dashboard.console.studio_team import repo
@@ -60,7 +63,8 @@ class Clock:
 @pytest.fixture
 def clock(monkeypatch):
     clock = Clock()
-    for module in (backlog, event_review, gate, review, suggestions, passes):
+    for module in (backlog, event_review, gate, review, review_memory, review_propose, suggestion_groups, suggestions,
+                   passes):
         monkeypatch.setattr(module, "utc_naive_now", clock)
     monkeypatch.setenv("FINANCIER", "on")
     monkeypatch.setenv("FINANCIER_BACKLOG", "on")

@@ -5,7 +5,14 @@ from datetime import timedelta
 from unittest.mock import AsyncMock
 
 import pytest
-from dashboard.console.financier import agent, event_review, passes, resume, suggestions
+from dashboard.console.financier import (
+    agent,
+    event_review,
+    passes,
+    resume,
+    review_memory,
+    suggestions,
+)
 from dashboard.console.studio_team import repo
 from financier_support import NOW, sql
 from test_financier_events import _body, _seed
@@ -53,11 +60,11 @@ async def test_pending_does_not_consume_attempts_and_polls_previous_job(sqlite_d
     for _ in range(4):
         summary = await passes.daily_pass(CTX, _ask())
         assert (summary["pending"], summary["failed"], summary["inbox"]) == (1, 0, 0)
-        assert await suggestions.seen("tx:1") is None and await suggestions.seen("inbox:1") is None
+        assert await review_memory.seen("tx:1") is None and await review_memory.seen("inbox:1") is None
     assert (await _state(sqlite_db))["steps"][0]["id"] == 51
     assert (await passes.daily_pass(CTX, _ask()))["inbox"] == 1
-    assert (await suggestions.seen("inbox:1"))["outcome"] == "done"
-    assert (await suggestions.seen("tx:1"))["outcome"] == "done"
+    assert (await review_memory.seen("inbox:1"))["outcome"] == "done"
+    assert (await review_memory.seen("tx:1"))["outcome"] == "done"
     assert not await _state(sqlite_db)
     submit.assert_awaited_once()
     assert [c.args[1] for c in poll.await_args_list] == [51] * 5
@@ -117,7 +124,7 @@ async def test_total_wait_is_bounded(sqlite_db, monkeypatch, broker):
     assert (await passes.daily_pass(CTX, _ask()))["failed"] == 1
     assert (await _state(sqlite_db))["expired"]
     assert not await resume.pending_transactions()
-    assert (await suggestions.seen("tx:1"))["attempts"] == 1
+    assert (await review_memory.seen("tx:1"))["attempts"] == 1
     assert (await passes.daily_pass(CTX, _ask()))["failed"] == 1
     submit.assert_awaited_once()
 
@@ -133,7 +140,7 @@ async def test_changed_registry_while_polling_drops_old_reply(sqlite_db, monkeyp
     poll.side_effect = changed
     first = await passes.daily_pass(CTX, _ask())
     assert (first["pending"], first["cursor"], first["failed"]) == (1, 0, 0)
-    assert not await suggestions.seen("tx:1")
+    assert not await review_memory.seen("tx:1")
     poll.side_effect = [DONE]
     assert (await passes.daily_pass(CTX, _ask()))["inbox"] == 1
     assert submit.await_count == 2

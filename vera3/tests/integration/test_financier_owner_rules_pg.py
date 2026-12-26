@@ -15,6 +15,8 @@ from dashboard.console.financier import (
     backlog_reads,
     deps,
     deps_plan,
+    review_memory,
+    suggestion_groups,
     suggestions,
 )
 from dashboard.console.studio_team import state as st
@@ -74,7 +76,7 @@ async def test_owner_answer_rule_on_postgres(db, monkeypatch):  # noqa: F811
     engine = create_async_engine(_url().replace("postgresql:", "postgresql+asyncpg:", 1),
                                  connect_args={"server_settings": {"search_path": schema}})
     factory = async_sessionmaker(engine)
-    for module in (backlog_queue, backlog_reads, deps, *SESSIONS, st, suggestions):
+    for module in (backlog_queue, backlog_reads, deps, *SESSIONS, st, review_memory, suggestion_groups, suggestions):
         monkeypatch.setattr(module, "get_session", factory.begin)
     fresh = (NOW - timedelta(days=2)).replace(tzinfo=UTC)
 

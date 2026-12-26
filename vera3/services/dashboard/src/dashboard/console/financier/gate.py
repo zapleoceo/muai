@@ -10,7 +10,13 @@ from vera_shared.finance.recipient_name import identifies, numbered
 from vera_shared.inbox.policy import Policy
 from vera_shared.timeutil import utc_naive_now
 
-from dashboard.console.financier import backlog_answers, resume, suggestions
+from dashboard.console.financier import (
+    backlog_answers,
+    resume,
+    review_memory,
+    suggestion_groups,
+    suggestions,
+)
 from dashboard.console.financier.matching import account_group
 
 MODEL, KNOWN, ANSWERED, NO_DATA, WAIT = "model", "known_group", "group_answer", "no_data", "wait"
@@ -25,8 +31,8 @@ def rules_version(policy: Policy) -> str:
 
 def exhausted(memory: dict[str, Any] | None) -> bool:
     """Предел попыток исчерпан, пауза ещё не прошла. Запись остаётся в очереди."""
-    return (memory is not None and memory["outcome"] == "error" and memory["attempts"] >= suggestions.MAX_ATTEMPTS
-            and utc_naive_now() - memory["updated_at"] < suggestions.RETRY_AFTER)
+    return (memory is not None and memory["outcome"] == "error" and memory["attempts"] >= review_memory.MAX_ATTEMPTS
+            and utc_naive_now() - memory["updated_at"] < review_memory.RETRY_AFTER)
 
 
 def by_code(tx: dict[str, Any], found: Any, answered: set[str]) -> str | None:
@@ -49,7 +55,7 @@ async def known_group(tx: dict[str, Any], refs: set[str], found: Any) -> Known |
     group = None if found.evidence else account_group(tx)
     if not group:
         return None
-    memory = await suggestions.seen(group)
+    memory = await review_memory.seen(group)
     if memory and memory["outcome"] == "done" and memory["fingerprint"] == rules_version(found.policy):
         return await backlog_answers.remainder(refs, tx)
     return None
@@ -62,7 +68,7 @@ async def by_group(tx: dict[str, Any], refs: set[str], found: Any) -> tuple[str,
     if known := await known_group(tx, refs, found):
         rest, refused = known
         plain = identifies(tx["counterparty_raw"]) and not (refused or numbered(tx["counterparty_raw"]))
-        if rest and plain and not await suggestions.group_open(rest):
+        if rest and plain and not await suggestion_groups.group_open(rest):
             return MODEL, rest
         return KNOWN, rest
     return MODEL, None if found.evidence else await backlog_answers.similar(refs, tx)
@@ -86,7 +92,7 @@ class Gate:
             return decision, None
         if known := await known_group(tx, refs, found):
             return KNOWN, known[0]
-        if self.group and (self.group in self.busy or exhausted(await suggestions.seen(self.group))):
+        if self.group and (self.group in self.busy or exhausted(await review_memory.seen(self.group))):
             return WAIT, None
         if self.failed or (self.left <= 0 and not resumed):
             return WAIT, None
@@ -105,7 +111,7 @@ class Gate:
         except Exception:
             self.failed = True
             if group:
-                await suggestions.remember(group, rules_version(found.policy), "error")
+                await review_memory.remember(group, rules_version(found.policy), "error")
             raise
         if group:
-            await suggestions.remember(group, rules_version(found.policy), "done")
+            await review_memory.remember(group, rules_version(found.policy), "done")

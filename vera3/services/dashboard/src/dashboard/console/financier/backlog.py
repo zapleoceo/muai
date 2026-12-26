@@ -26,6 +26,8 @@ from dashboard.console.financier import (
     own_transfer,
     pair_questions,
     resume,
+    review_memory,
+    suggestion_groups,
     suggestions,
     text_questions,
     transfer_scan,
@@ -38,7 +40,8 @@ from dashboard.console.financier.gate import (
     rules_version,
 )
 from dashboard.console.financier.matching import account_group
-from dashboard.console.financier.review import assess, review_tx, tx_print
+from dashboard.console.financier.review import review_tx
+from dashboard.console.financier.review_assess import assess, tx_print
 from dashboard.console.financier.tools import Ctx
 
 log = logging.getLogger(__name__)
@@ -66,21 +69,21 @@ async def _step(tx: dict[str, Any], ctx: Ctx, ask: agent.Ask | None, gate: Gate)
         return out["reason"] if out else "pending"
     except Exception as exc:  # noqa: BLE001 — одна операция не роняет проход; тип ошибки — в журнал
         log.warning("financier backlog: tx %s: %s", tx["id"], type(exc).__name__)
-        await suggestions.remember(await suggestions.failure_subject(tx["id"]), tx_print(tx), "error")
+        await review_memory.remember(await review_memory.failure_subject(tx["id"]), tx_print(tx), "error")
         return "failed"
     return "unchanged" if out["skipped"] else out["reason"] or ("explained" if out["explained"] else "reviewed")
 
 
-def _accepted(found: dict[str, suggestions.GroupAnswer]) -> set[str]:
+def _accepted(found: dict[str, suggestion_groups.GroupAnswer]) -> set[str]:
     return {group for group, answer in found.items() if answer.spreads}
 
 
-async def _reopened(found: dict[str, suggestions.GroupAnswer]) -> list[str]:
+async def _reopened(found: dict[str, suggestion_groups.GroupAnswer]) -> list[str]:
     """Отказ распространять ответ: группа и её необъяснённые операции, разобранные до отказа, нужны в очереди снова."""
     subjects: list[str] = []
     for group, answer in found.items():
         if answer.rejected_at and answer.rest:
-            subjects += await suggestions.settled_before(
+            subjects += await review_memory.settled_before(
                 [group, *(f"tx:{ident}" for ident in answer.rest["tx_ids"])], answer.rejected_at)
     return subjects
 
@@ -89,10 +92,10 @@ async def _share_answers(refs: set[str]) -> set[str]:
     """Ответ владельца по одной операции доходит до остальной группы одним предложением. Проводки не меняются."""
     found = await backlog_answers.answers(refs)
     for group, answer in found.items():
-        withdrawn = await suggestions.share_answer(group, answer)
+        withdrawn = await suggestion_groups.share_answer(group, answer)
         if withdrawn and answer.rest and not answer.shared:  # прежнее предложение снято: о группе нужно спросить
-            await suggestions.forget([group, *(f"tx:{ident}" for ident in answer.rest["tx_ids"])])
-    await suggestions.forget(await _reopened(found))
+            await review_memory.forget([group, *(f"tx:{ident}" for ident in answer.rest["tx_ids"])])
+    await review_memory.forget(await _reopened(found))
     return _accepted(found)
 
 
