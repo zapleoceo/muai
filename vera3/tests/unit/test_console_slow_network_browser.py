@@ -507,7 +507,7 @@ async def test_agents_list_does_not_wait_for_a_slow_part(served, chromium, width
     await page.locator("#dock [data-id='team']").wait_for()
     await page.clock.install()
     # Часы стоят: идущие сами дошли бы до второго перечитывания экрана (30 с), оно удалось бы раньше клика и убрало кнопку.
-    await page.clock.pause_at(await page.evaluate("Date.now() / 1000 + 1"))
+    await page.clock.pause_at(await page.evaluate("Date.now() / 1000 + 60"))  # с запасом: под нагрузкой между двумя вызовами проходит больше секунды
     await page.route(OVERVIEW, held)
     await page.evaluate(f"async () => (await {STORE}).invalidate()")
     await page.evaluate("location.hash = 'agents-live'")
