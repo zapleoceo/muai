@@ -148,6 +148,7 @@ ALLOWED = {
     (SHARED + "llm/prompt_json.py", "value"): "сама функция",
     (SHARED + "llm/nightly_analyst.py", "{'stage': stage, **redact_tree(source.model_dump())}"): "скрыто здесь же",
     (SHARED + "graph/clusters.py", "payload"): "запись в базу",
+    (MEDIA, "failure"): "код и время сбоя, пишутся в метаданные события",
     (MEDIA, "facts"): "запись в базу",
     (MEDIA, "extra_meta or {}"): "запись в базу",
     (MEDIA, "carry_meta or {}"): "запись в базу",
