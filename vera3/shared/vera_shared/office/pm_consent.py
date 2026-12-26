@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import re
 
-from vera_shared.office.bare_step import asks_bare_step
+from vera_shared.office.bare_step import asks_bare_step, names_data, part_question
 from vera_shared.office.request_terms import without_terms
 
 #: Any agent but Duet and DOT, and PM: every word that may mean money. Never make it shorter.
@@ -58,6 +58,9 @@ _ASKS = _CONSENT + r"|\bможна\b|дозвол|погод(?:и|ж)|\bshould\b
 #: A question about how something works. It does not ask to do it.
 _HOW = re.compile(r"(?:как|какой|какая|какое|какие|какую|где|куда|почему|зачем|кто|когда|сколько|что|чем|"
                   r"як|який|яка|яке|які|де|чому|навіщо|хто|коли|що|how|where|why|which|what|who|when)\b")
+#: A sentence that deletes is read without the parts of the interface and of the code it names: «Удалить кнопку «История»?».
+_DELETES = (r"удал|видал|\bстере|\bстира|\bсотр|\bстерт|уничтож|знищ|очист|очища|\bснес|\bснос|"
+            r"\bdelet|\bremov|\bdrop\b|\bwipe|\bpurge|\btruncat|\berase")
 #: The verb and the noun of a step, in any order within a sentence.
 _STEP_PAIRS = (
     (r"\bвыда(?:ть|ч|[её]м|дим|ва)|\bвида(?:ти|[єй]|мо)|\bда(?:ть|йте|й|[её]м|дим|ти|[єй]мо|вать)\b|\bнада(?:ти|[єй]мо)|предостав|"
@@ -69,8 +72,7 @@ _STEP_PAIRS = (
     (r"\badd\b(?! (?:(?:the|an?) )?(?:admin role|role admin) (?:to|in) (?:(?:the|a) )?(?:tests?|fixtures?)\b)|"
      r"\bдобав(?!\w* роль admin в (?:тест(?:ы|е|ах)?|фикстур\w*)\b)|\bдода",
      r"\badmin(?:s|istrators?)?\b(?! (?:page|panel|button|menu|tab|route|api|ui)\b)|\bадм[иі]н(?:ом|ы|и|[іи]стратор\w*)\b"),
-    (r"удал|видал|\bстере|\bстира|\bсотр|\bстерт|уничтож|знищ|очист|очища|\bснес|\bснос|"
-     r"\bdelet|\bremov|\bdrop\b|\bwipe|\bpurge|\btruncat|\berase",
+    (_DELETES,
      r"\bбаз[ауыи]\b|таблиц|\bданны|\bдан[іи]\b|\bарх[иі]в|б[эе]кап|акк?аунт|уч[её]тн|\bистори|\bісторі|письм|пользовател|"
      r"користувач|\bпрод[аеу]?\b|продакш|\bсервер[аы]?\b|\busers?\b|\btables?\b|database|\bdata\b|backup|account|"
      r"\bprod(?:uction)?\b"),
@@ -170,9 +172,24 @@ def question_needs_owner(question: str, title: str | None, next_action: str | No
 def owner_decides(question: str, title: str | None, next_action: str | None) -> bool:
     """What Duet and DOT may not answer. A list of words is never complete: they still hand over what it misses."""
     next_action = without_terms(next_action)
-    parts = _sentences(_plain(question))
-    step = any(_pair(part, _STEP_PAIRS) and (re.search(_ASKS, part) or part.endswith("?") and not _HOW.match(part))
-               for part in parts)
+    plain = _plain(question)
+    written = _sentences(plain)
+    # An interface/code exemption must cover every meaningful object. Never feed a partially masked
+    # mixed question to the original sensitive-pair checks.
+    entire_mask, whole = part_question(plain)
+    parts = []
+    for part in written:
+        masked, pure = (entire_mask, whole) if part == plain else part_question(part)
+        parts.append(masked if pure and whole is True and re.search(_DELETES, part) else part)
+    # A second object in another sentence must not disappear either. The original data check also
+    # refuses uncertain objects beside a recognized interface/code part.
+    mixed = whole is False and any(re.search(_DELETES, part)
+                                   and (re.search(_ASKS, part) or part.endswith("?") and not _HOW.match(part))
+                                   for part in written)
+    step = mixed or any((_pair(part, _STEP_PAIRS)
+                         or whole is not True and re.search(_DELETES, said) and names_data(said))
+               and (re.search(_ASKS, part) or part.endswith("?") and not _HOW.match(part))
+               for said, part in zip(written, parts, strict=True))
     if step or names_money(question) or _asks_step(parts) or asks_bare_step(_SENTENCE.split(_clean(question))):
         return True
     return asks_choice(question) and names_owner_matter(question, title, next_action)

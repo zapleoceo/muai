@@ -3,8 +3,11 @@
 What would be deleted, sent, opened or paid cannot be seen from it, so it stays with the owner. A question with a
 subject, in the same sentence or beside it («Удалить лишнюю строку?», «Временная таблица в тесте. Удалить?»), is work and is
 judged by the usual words of `pm_consent`, except a subject that is always the owner's (`_SUBJECT`): real data that cannot
-be brought back, an access, a payment, a client or a person called by name. When to write and
-whether to write at all («Отвечать сразу?», «Пишем?») is work too, unless a person is named («Ответить ему?»).
+be brought back, a file, a message, an access or a key, a payment, a client or a person called by name. A part of the
+interface or of the code (`_PART`: «Кнопка «История»», «Функция чтения таблицы») is work even with a word of data in its
+name; a verb beside it («Тест создал аккаунты») names data again. When to write and
+whether to write at all («Отвечать сразу?», «Пишем?») is work too, unless a person is named («Ответить ему?»);
+«Send now?» names one time only, so it asks to send.
 """
 from __future__ import annotations
 
@@ -34,22 +37,59 @@ _WORDS = re.compile("|".join((_STEP.pattern, _FILLER)))
 _SENDS, _WRITES = re.compile(f"{_SEND}|{_WRITE}"), re.compile(_WRITE)
 _PERSONS, _TIMES = re.compile(_PERSON), re.compile(_WHEN)
 _OPEN, _NAMED = re.compile(_GRANT_ALONE), re.compile(_ACCESS)
-#: Data that cannot be brought back. «Подсказка для пользователей» is a text of the product, not their data.
-_DATA = (r"\bбаз[аеуы]\b|архив|б[эе]кап|резервн|акк?аунт|уч[её]тн|письм|переписк|\bчат(?:ы|ов)?\b|\bистори|таблиц|контакты|"
+#: Data that cannot be brought back, and an access or a key. «Подсказка для пользователей» is a text of the product.
+_DATA = (r"\bбаз[аеуы]\b|архив|б[эе]кап|резервн|акк?аунт|уч[её]тн|письм|\bписем\b|\be-?mails?\b|\bletters\b|"
+         r"переписк|\bчат(?:ы|ов)?\b|\bистори|таблиц|контакты|"
          r"(?<!тип )(?<!формат )\bданны|(?<!для )\bпользовател|(?<!для )\bклиент(?:ы|ов|а|ам|ами|ах)\b|заказчик|"
          r"\bпрод[аеу]?\b|продакш|\bсерверы?\b|database|backup|account|\bdata\b|\busers?\b|\btables?\b|\bcustomers?\b|"
-         r"\bclients\b|\bhistory\b|\bprod(?:uction)?\b")
+         r"\bclients\b|\bhistory\b|\bprod(?:uction)?\b|"
+         r"\bфото|\bвидео(?!звон)|\bфайл(?:ы|ов|ам|ами|ах)?\b|\bphotos\b|\bvideos\b|\bfiles?\b|договор|контракт|contract|"
+         r"звонк|\bсообщени(?:я|й|ям|ями|ях)\b|голосов|\bmessages\b|\bvoice|\brecordings?\b|"
+         r"доступ|\bправа\b|парол|\bключ(?:и|а|ей)?\b|токен|секрет|\baccess|permission|password|\bkeys?\b|token|secret")
+_DATA_RE = re.compile(_DATA)
 #: What makes the subject from another sentence the owner's: a person, an access, real data, a payment.
 _SUBJECT = ((_SENDS, re.compile(r"письм|клиент|заказчик|партн[её]р|подрядчик|\bmail|letter|\bclient|customer")),
             (re.compile(_GRANT), re.compile(r"доступ|\bправ|парол|ключ|токен|секрет|access|permission|password|\bkey|token|secret")),
-            (re.compile(_DELETE), re.compile(_DATA)),
+            (re.compile(_DELETE), _DATA_RE),
             (re.compile(_PAY), re.compile("")))
+#: Whose data it is: «Черновики писем клиентов» are the clients' mail, the word is never cut out with the thing before it.
+_OWNED = r"(?:клиентов|пользователей|заказчиков|партн[её]ров|людей|сотрудников|clients|customers|users)\b"
 #: What is made for a test may be deleted by the agents: the thing itself is cut out, what stands beside it still counts.
-_NEXT = r"(?: (?!(?:и|а|или|с|из|на|в|and|or|with|from|of|in|on)\b)\w+)"
+_NEXT = rf"(?: (?!(?:и|а|или|с|из|на|в|and|or|with|from|of|in|on)\b|{_OWNED})\w+)"
 _TRIAL = re.compile(
     rf"(?<!не )(?<!not )\b(?:тестов(?:ы[йемх]|ая|ую|о[ей]|ого)|временн(?:ы[йемх]|ая|ую|о[ей]|ого)|test|temp(?:orary)?)"
     rf"(?: (?:копи|верси|выгрузк|copy)\w*)?{_NEXT}?|\bчерновик\w*{_NEXT}{{0,2}}|\bdraft{_NEXT}?|"
-    r"\w+ (?:для|из|в|for|from|in) (?:the |a )?(?:тест\w*|tests?\b)")
+    r"\b\w+ (?:для|из|в|for|from|in) (?:the |a )?(?:тест\w*|tests?\b)")
+#: A part of the interface or of the code: «Заголовок таблицы», «Кнопка «История»», «Функция чтения таблицы», «Тест базы»,
+#: «Таблица интерфейса», "The history button". Deleting it loses no data, so DOT and Duet decide. Only its name in quotes or
+#: a recognized suffix describing its own name is cut out with it. Any unexpected residue stays and is judged. An import moves data, so it is not a part here.
+#: «Таблица формы» keeps what the form collected, so it is not a part either.
+_PART_WORD = (r"кнопк(?:а|и|у|ой|е|ок)|вкладк(?:а|и|у|ой|е|ок)|иконк(?:а|и|у|ой|е|ок)|знач(?:ок|ки|ка|ков)|"
+              r"заголов(?:ок|ки|ка|ков)|шапк(?:а|и|у|ой|е)|надпис(?:ь|и|ей)|подпис(?:ь|и|ей)|"
+              r"функци(?:я|и|ю|ей|й)|метод(?:а|ы|ов)?|класс(?:а|ы|ов)?|модул(?:ь|я|и|ей)|"
+              r"переменн(?:ая|ую|ой|ые|ых)|констант(?:а|у|ы)?|(?<!в )(?<!для )(?<!из )тест(?:а|ы|ов|е|ам|ах)?")
+_OF_DATA = r"(?:таблиц[ыи]?|баз[ыи]?|данных|истори[ий]|писем|файлов|фото)\b"
+_OF_ACTION = (r"(?:чтения|записи|загрузки|выгрузки|поиска|сортировки|фильтрации|проверки|обновления|вывода|показа|"
+              r"отображения|отправки|удаления|импорта)")
+#: A file of the code: it is named by the repository, the code, a test or a name with the extension of code.
+_CODE_FILE = (r"файл\w* (?:(?:с|со|из|в) )?(?:репозитори\w*|код\w*|тест\w*)|файл\w* [^\s«»\"]*\.(?:py|js|css|sh)\b|"
+              r"\bfiles? (?:(?:in|from|of|with) )?(?:the )?(?:repo\w*|code|tests?)\b|\bfiles? [\w./-]*\.(?:py|js|css|sh)\b")
+#: Do not let a malformed opening quote scan through another opening quote or a whole question.
+_QUOTED = r' «[^«»]*»| "[^"]*"'
+_PART = re.compile(
+    rf"(?<!не )(?<!not )\b(?:{_CODE_FILE}|(?:{_PART_WORD})\b(?:{_QUOTED}|(?: {_OF_ACTION})? {_OF_DATA})?|"
+    r"таблиц(?:а|у|ы|е|ей)? (?:интерфейса|экрана|макета|разметки|в[её]рстки)\b|"
+    rf"(?:(?:history|table|data|email|mail|photo|file|code) )?(?:(?:button|header|label|icon|tab|function|method|class|module)s?\b|tests?\b(?! (?:database|accounts?|data|rows?|tables?)\b))"
+    rf"(?:{_QUOTED})?)")
+#: Only explicit function words, action words and harmless UI modifiers may remain. Never use a generic noun or
+#: adjective rule: it could hide another object, including one absent from the sensitive-data vocabulary.
+_UI_MODIFIERS = re.compile(
+    r"как|что|в|во|на|из|с|со|для|по|у|вместе|также|плюс|такой|такая|такое|the|a|an|of|in|on|with|for|also|plus|"
+    r"лишн(?:ий|яя|ее|ие|юю|его)|стар(?:ый|ая|ое|ые|ую|ого)|ненужн(?:ый|ая|ое|ые|ую)|"
+    r"неиспользуем(?:ый|ая|ое|ые|ую)|используется|используются|нужен|нужна|нужно|нужны|"
+    r"old|unused|redundant|unnecessary|obsolete|used|needed|is|are|be")
+_UI_PUNCT = re.compile(r"[\s.,!?;:()\[\]…—–&+/=\-]*")
+_UI_SENSITIVE = re.compile(rf"{_DATA}|\b(?:{_PERSON}|навсегда|forever|permanent)\b")
 #: A person outside the team, called by name: «Сообщение Марии», «Текст для Ивана», "The note to Maria".
 _TEAM = (r"(?:Вер(?:[аеуы]|ой)\b|Пульт|Офис|Дот|Дуэт|Клод|Кодекс|Брокер|Диспетчер|Финансист|Телеграм|Слак|Джир|Гитхаб|"
          r"Vera|Pult|Office|DOT|Duet|Claude|Codex|Broker|PM|Telegram|Slack|Jira|GitHub|Git|Postgres|API)\w*\b")
@@ -71,17 +111,52 @@ def _bare(sentence: str) -> list[str] | None:
 
 
 def _only_when(sentence: str, steps: list[str]) -> bool:
-    """To send now or later, or just to write: nobody is named, so it is the order of work."""
+    """To send now or later, or just to write: nobody is named, so it is the order of work.
+    «Send now?» names one time only: it asks to send, not when."""
     words = re.findall(r"[^\W_]+", sentence)
+    times = {word for word in words if _TIMES.fullmatch(word)}
     return (all(_SENDS.fullmatch(step) for step in steps) and not any(_PERSONS.fullmatch(word) for word in words)
-            and (all(_WRITES.fullmatch(step) for step in steps) or any(_TIMES.fullmatch(word) for word in words)))
+            and (all(_WRITES.fullmatch(step) for step in steps) or len(times) > 1))
+
+
+def without_parts(text: str) -> str:
+    """Mask a recognized interface/code object together with its own name, not the surrounding question."""
+    return _PART.sub(" ", text)
+
+
+def part_question(text: str) -> tuple[str, bool | None]:
+    """Return the mask and whether all named objects are interface/code parts (None if there are no parts).
+
+    The entire residue is checked, in either order and across punctuation. Only an explicit allowlist of
+    harmless words may be left; an unexpected object or malformed name never enables the exemption.
+    """
+    rest, count = _PART.subn(" ", text)
+    if not count:
+        return text, None
+    words = re.findall(r"[^\W_]+", rest)
+    pure = (not _UI_SENSITIVE.search(rest)
+            and all(_WORDS.fullmatch(word) or _UI_MODIFIERS.fullmatch(word) for word in words)
+            and bool(_UI_PUNCT.fullmatch(re.sub(r"[^\W_]+", "", rest))))
+    return rest, pure
+
+
+def names_data(text: str) -> bool:
+    """Real data, or an uncertain/mixed object beside an interface/code object, remains the owner's.
+
+    Only a question with exclusively recognized parts is exempt. If there is no part, keep the existing
+    explicit trial-data exception and the original data vocabulary.
+    """
+    _, pure = part_question(text)
+    if pure is not None:
+        return not pure
+    return bool(_DATA_RE.search(_TRIAL.sub(" ", text)))
 
 
 def _owners(step: str, said: str, named: bool) -> bool:
     if named and _SENDS.fullmatch(step):
         return True
     if re.fullmatch(_DELETE, step):
-        said = _TRIAL.sub(" ", said)
+        return names_data(said)
     return any(verb.fullmatch(step) and subject.search(said) for verb, subject in _SUBJECT)
 
 
