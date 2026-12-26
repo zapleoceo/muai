@@ -14,6 +14,7 @@ function isEditing(root) {
 // форму. Оставляем текст доступным для копирования без повторной отправки.
 function keepDrafts(root, page) {
   const questions = new Set([...page.querySelectorAll(".ask")].map((row) => row.dataset.key));
+  const draftRows = new Set();
   for (const field of root.querySelectorAll("form input")) {
     if (!field.value && field !== document.activeElement) continue;
     const question = field.closest(".ask");
@@ -36,6 +37,8 @@ function keepDrafts(root, page) {
       actions?.querySelectorAll(".toolbar button").forEach((button) => { button.disabled = true; });
     }
     if (question) {
+      if (draftRows.has(question.dataset.key)) continue;
+      draftRows.add(question.dataset.key);
       let list = page.querySelector(".asks");
       if (!list) {
         list = h("ul", { class: "bare asks" });
@@ -55,12 +58,12 @@ function keepDrafts(root, page) {
 
 // Записи, на которые не пришёл ответ: форма, отправленное в ней и проверка по свежим данным экрана.
 const unanswered = new Map();
-const typed = (block) => [...block.querySelectorAll("input, textarea, select")].map((field) => field.value).join("\0");
+export const typed = (block) => [...block.querySelectorAll("input, textarea, select")].map((field) => field.value).join("\0");
 
 /** Ответа на запись нет. Как только свежие данные покажут, что она прошла (`done` из outcome.js дал true),
  * форма рисуется заново без отправленного черновика; до того остаётся с текстом. `about` — о чём запись, для `awaited`. */
-export function awaitOutcome(block, done, about) {
-  unanswered.set(block, { sent: typed(block), done, about });
+export function awaitOutcome(block, done, about, sent = typed(block), settle) {
+  unanswered.set(block, { sent, done, about, settle });
 }
 
 /** Записи этого экрана, исход которых ещё неизвестен. */
@@ -68,16 +71,21 @@ export const awaited = (root) => [...unanswered].filter(([block]) => root.contai
 
 function dropSent(root, data) {
   let dropped = false;
-  for (const [block, { sent, done }] of unanswered) {
+  for (const [block, { sent, done, settle }] of unanswered) {
     if (!block.isConnected) unanswered.delete(block);
     else if (root.contains(block)) {
       const outcome = done(data);
       if (outcome === undefined) continue;
       unanswered.delete(block);
       // Запись не прошла или текст набран уже после отправки: он остаётся.
-      if (!outcome || typed(block) !== sent) continue;
-      block.remove();
-      dropped = true;
+      if (!outcome) continue;
+      if (settle) {
+        settle();
+        dropped = true;
+      } else if (typed(block) === sent) {
+        block.remove();
+        dropped = true;
+      }
     }
   }
   return dropped;
@@ -139,8 +147,12 @@ export function liveView(root, load, draw) {
       previous = version;
     } catch (error) {
       if ((board && !root.isConnected) || current !== sequence) return;
-      if (background) showStale(root, readAt, () => refresh({ keepInput: true }));
-      else {
+      // Сессия закончилась: об этом говорит одна плашка поверх экрана, сам экран не меняется.
+      if (error.session) {
+        clearStale(root);
+      } else if (background) {
+        showStale(root, readAt, () => refresh({ keepInput: true }));
+      } else {
         root.querySelector(":scope > .load-error")?.remove();
         if (opening) root.replaceChildren();
         root.prepend(h("p", { class: "error load-error", role: "alert" }, error.message));
@@ -174,13 +186,15 @@ export function reasonForm(label, placeholder, submit, { danger = false, caption
     if (input.readOnly || button.disabled) return;
     button.disabled = true;
     error.textContent = "";
-    const text = input.value.trim();
+    const sent = typed(form.closest(".ask") ?? form);
+    const raw = input.value;
+    const text = raw.trim();
     try {
-      await submit(text);
+      await submit(text, raw);
     } catch (failure) {
       // Пока ждали, форму мог закрыть keepDrafts: его «Данные изменились» не затираем.
       if (!failure.unknown || !input.readOnly) error.textContent = failure.message;
-      if (failure.unknown) lost?.(form, text);
+      if (failure.unknown) lost?.(form, text, sent, raw);
     } finally {
       button.disabled = input.readOnly;
     }

@@ -155,3 +155,23 @@ async def test_repeated_and_parallel_logout_of_one_sid_is_idempotent():
     async with get_session() as s:
         rows = (await s.execute(select(func.count()).select_from(ClosedSessionRow))).scalar()
     assert rows == 1
+
+
+
+async def test_denial_reason_distinguishes_signed_expiry_from_revocation_and_unknown():
+    now = int(time.time())
+    expired = sign(f"console:{OWNER_ID}:{'b' * 32}:{now - session.IDLE_TTL_S - 1}:{now - session.IDLE_TTL_S - 1}")
+    async with signed_in(expired) as c:
+        response = await c.get(API)
+        assert response.status_code == 401
+        assert response.headers["X-Vera-Session-Reason"] == "expired"
+    await closed_sessions.close(session.login_key("b" * 32), "b" * 32)
+    async with signed_in(expired) as c:
+        response = await c.get(API)
+        assert response.status_code == 401
+        assert response.headers["X-Vera-Session-Reason"] == "revoked"
+    for cookie in ("invalid", ""):
+        async with signed_in(cookie) as c:
+            response = await c.get(API)
+            assert response.status_code == 401
+            assert response.headers["X-Vera-Session-Reason"] == "unknown"
