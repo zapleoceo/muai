@@ -14,7 +14,7 @@ from vera_shared.db.models import EventRow
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
 from vera_shared.inbox.routing import JIRA_ONLY
 from vera_shared.inbox.wake import COUNTERS
-from vera_shared.office import answer_rule
+from vera_shared.office import answer_rule, decision_kind
 from vera_shared.office.intake_common import office_room
 from vera_shared.pult_bridge import SEAT, VIA_MCP
 from vera_shared.redact_view import redact_view
@@ -98,11 +98,15 @@ async def telegram_allowed(db: AsyncSession, event: EventRow, question: str, pro
 async def request_clarification(db: AsyncSession, event_id: int, question: str,
                                 project: str | None = None, *, signal_group: str | None = None,
                                 owner_decision: bool = False, owner_context: str | None = None,
-                                manual_only: bool = False, required: bool = False) -> bool:
+                                manual_only: bool = False, required: bool = False,
+                                matter: str | None = None) -> bool:
     """Keep the backlog visible without sending historical questions.
 
     A `required` question that Telegram may not carry is marked for the coordinators.
-    `owner_decision` says who answers and is always kept. Only `delivery` says whether the bot may send."""
+    `owner_decision` says who answers and is always kept. Only `delivery` says whether the bot may send.
+    `matter` is the kind of the decision (`decision_kind`), a kind of the owner sets `owner_decision`."""
+    matter = decision_kind.known(matter)
+    owner_decision = owner_decision is True or decision_kind.for_owner([matter])
     event = await db.get(EventRow, event_id, with_for_update=True)
     if not event or event.triage_status == "hidden" or not question.strip():
         return False
@@ -111,14 +115,16 @@ async def request_clarification(db: AsyncSession, event_id: int, question: str,
     if existing:
         if existing.body["status"] != "open":
             return False
-        if owner_decision is True and not existing.body.get("owner_decision"):
-            existing.body = {**existing.body, "owner_decision": True}  # `delivery` stays, nothing is sent again
+        kept = {} if decision_kind.for_owner([existing.body.get("matter")]) else {"matter": matter}
+        marks = {**(kept if matter else {}), **({"owner_decision": True} if owner_decision else {})}
+        if (marked := {**existing.body, **marks}) != existing.body:
+            existing.body = marked  # `delivery` stays, nothing is sent again
             await db.flush()
         return True
     now = utc_naive_now()
     prompt = redact_view(question.strip())[:3000]
     summary = decision_context(owner_context, prompt)
-    eligible = (owner_decision is True and summary and signal_group and not manual_only
+    eligible = (owner_decision and summary and signal_group and not manual_only
                 and await telegram_allowed(db, event, prompt, project, now))
     related = None
     if eligible:
@@ -133,8 +139,8 @@ async def request_clarification(db: AsyncSession, event_id: int, question: str,
     db.add(Item(kind=KIND, id=key, body={
         "event_id": event_id, "room": office_room(), "status": "open",
         "at": now.isoformat(), "project": project, "question": prompt,
-        **({"owner_decision": True} if owner_decision is True else {}),
-        **({"owner_context": summary} if owner_decision is True and summary else {}),
+        **({"owner_decision": True} if owner_decision else {}), **({"matter": matter} if matter else {}),
+        **({"owner_context": summary} if owner_decision and summary else {}),
         "delivery": "pending" if eligible and not related else "manual",
         **({"signal_group": signal_group} if signal_group else {}),
         **({"grouped_with": related} if related else {}),

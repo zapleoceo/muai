@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from vera_shared.office.decision_kind import KINDS, LABELS, WORK
 from vera_shared.projects.rules import is_owner
 
 VOICE_COMMAND = "voice_command"
@@ -38,8 +39,16 @@ def terms(*, owner: bool) -> str:
     return " ".join((*whose, _DO))
 
 
+def kind_note(kind: str) -> str:
+    """Вид решения, который назвал Диспетчер, для карточки DOT и Дуэта. Спрашивать ли владельца, решают они."""
+    if kind == WORK:
+        return f"Вид решения по мнению Диспетчера: {LABELS[WORK]}, сначала реши его без владельца."
+    return (f"Вид решения по мнению Диспетчера: {LABELS[kind]}. Если без владельца не обойтись, "
+            f"задай вопрос с matter={kind}.")
+
+
 def without_terms(text: str | None) -> str | None:
     """Слова самих условий («платёж», «доступ») не делают каждый вопрос по карточке вопросом владельцу."""
-    for known in (terms(owner=True), terms(owner=False)):
+    for known in (terms(owner=True), terms(owner=False), *map(kind_note, KINDS)):
         text = text.replace(known, "") if text else text
     return text

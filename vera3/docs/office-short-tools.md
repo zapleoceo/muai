@@ -16,7 +16,7 @@
 | `task_list` | Карточки строками `id \| название \| статус \| держатель \| следующий шаг`. `queue`: `open`, `unclaimed`, `mine`, `all` | `room_tasks`, `room_task_inventory` |
 | `task_update` | Ход работы, начало и конец работы (`run`), оценка, продление, ожидание, состояние и поля карточки | `room_task_update`, `room_task_progress`, `room_task_state`, `room_task_wait` |
 | `task_finish` | `done`, `open` (вернуть в очередь), `blocked` (нужна помощь), `cancelled` | `room_task_release`, `room_task_cancel` |
-| `ask_owner` | Вопрос владельцу, чтение ответа, `ack_qid`, `withdraw_qid`. `matter` называет платёж, нового человека, удаление или доступ | `room_task_ask`, `room_task_answer_ack`, `room_task_questions` |
+| `ask_owner` | Вопрос владельцу, чтение ответа, `ack_qid`, `withdraw_qid`. `matter` называет [вид решения](owner-inbox.md#вид-решения) | `room_task_ask`, `room_task_answer_ack`, `room_task_questions` |
 | `event_get` | Входящее: личное только DOT и Claude Duet, обычное ещё и держатель его карточки | `room_inbox_event` |
 
 Короткий набор работает в комнате `main`. Проверка ОТК, передача карточки, приём из чата,

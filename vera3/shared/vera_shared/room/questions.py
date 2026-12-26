@@ -24,8 +24,9 @@ from vera_shared.db.models_room import (
 )
 from vera_shared.inbox.clarification import learn_from_card
 from vera_shared.office import answer_rule
+from vera_shared.office.decision_kind import KINDS
 from vera_shared.office.pm_engine import PM, stand_in
-from vera_shared.office.question_matter import MATTERS, named
+from vera_shared.office.question_matter import named
 from vera_shared.office.question_route import jira_only
 from vera_shared.pult_bridge import VIA_MCP
 from vera_shared.room.answer_requeue import requeue_after_answer
@@ -100,10 +101,10 @@ async def _answers_of(s: AsyncSession, q: RoomTaskQuestionRow) -> list[RoomTaskA
 async def ask(*, room: str, task_id: str, agent: str, fencing_token: int, question: str,
               refs: list[dict[str, Any]] | None = None, instance: str | None = None,
               matter: str | None = None) -> dict[str, Any]:
-    """matter: the kind of a step that needs the owner (`question_matter`)."""
+    """matter: who decides, a kind of `decision_kind`. None: only the words of the question tell."""
     question = question.strip()
-    if matter is not None and matter not in MATTERS:
-        raise ValueError(f"matter must be one of {', '.join(MATTERS)}")
+    if matter is not None and matter not in KINDS:
+        raise ValueError(f"matter must be one of {', '.join(KINDS)}")
     if not question or len(question) > MAX_QUESTION_CHARS:
         raise ValueError(f"question must be 1..{MAX_QUESTION_CHARS} characters")
     clean_refs = validate_refs(refs) if refs is not None else None
@@ -122,7 +123,7 @@ async def ask(*, room: str, task_id: str, agent: str, fencing_token: int, questi
             RoomTaskQuestionRow.status.in_(("open", "answered")),
         ).order_by(RoomTaskQuestionRow.qid))
         if existing:
-            if matter and not await named(s, existing):
+            if matter and matter not in await named(s, existing):
                 await record_event(s, room=room, task_id=task_id, kind="metadata_updated", agent=agent,
                                    data={"qid": existing.qid, "matter": matter})
             return question_dict(existing, await _answers_of(s, existing))

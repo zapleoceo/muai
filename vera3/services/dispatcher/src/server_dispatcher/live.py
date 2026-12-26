@@ -15,6 +15,7 @@ from dashboard.console.studio_team import state as studio
 from vera_shared.inbox import live_dispatcher, repo
 from vera_shared.inbox.policy import QUESTION, load_policy, resolve_project
 from vera_shared.inbox.project_rules import inbox_project_key
+from vera_shared.office import decision_kind
 from vera_shared.timeutil import utc_naive_now
 
 from server_dispatcher import jira
@@ -109,7 +110,11 @@ def _route(decision: Decision) -> Row:
                     else dispatch.context.brief(verdict.question if verdict else None)
                     or "Как поступить с этим сообщением?")
     brief = dispatch.context.brief((verdict.task or {}).get("title")) if verdict and reaction == "assign" else ""
-    return {"question": question, "brief": brief, "outcome": outcome, "policy": decision.policy.receipt if decision.policy else None,
+    # Only a sure verdict that asks names the kind. A question of the code or of an unsure model has none.
+    matter = (verdict.matter if verdict and question and verdict.reaction == "needs_owner"
+              and decision.decided_by.startswith("queue:") else None)
+    return {"question": question, "matter": matter, "owner_decision": decision_kind.for_owner([matter]),
+            "brief": brief, "outcome": outcome, "policy": decision.policy.receipt if decision.policy else None,
             "route": route, "own": own, "linked": linked, "review": reaction == "needs_owner", "save": reaction != "spam",
             "project": decision.project, "owner_context": verdict.summary if verdict and question else None,
             "_dispatcher": {"item_id": decision.item_id, "by": decision.decided_by,

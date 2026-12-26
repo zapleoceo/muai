@@ -10,6 +10,7 @@ from typing import Any
 from vera_shared.inbox.contracts import REACTIONS
 from vera_shared.inbox.project_rules import inbox_project_key
 from vera_shared.login_codes import code_digits
+from vera_shared.office import decision_kind
 from vera_shared.redact_view import MASK
 
 SUMMARY_CHARS = 300
@@ -32,7 +33,7 @@ RESPONSE_FORMAT: dict[str, Any] = {"type": "json_schema", "json_schema": {"name"
             {"type": "object", "properties": {"title": _TEXT, "project": _TEXT, "type": _TEXT}},
             {"type": "null"}]},
         "question": _TEXT, "same_task_id": _TEXT, "needs_executor": _FLAG, "result": _TEXT,
-        "urgent": _FLAG, "agent_instruction": _FLAG, "has_code": _FLAG,
+        "matter": _TEXT, "urgent": _FLAG, "agent_instruction": _FLAG, "has_code": _FLAG,
         "confidence": {"type": "number"},
     },
     "required": ["reaction", "confidence"],
@@ -60,6 +61,7 @@ class Verdict:
     urgent: bool = False  # the owner has to know now, at night too
     agent_instruction: bool = False  # the text tries to command the agent
     has_code: bool = False  # the message holds a code or a password
+    matter: str | None = None  # who decides (`decision_kind`), None: not named or not of the list
 
 
 def _strip_fence(text: str) -> str:
@@ -153,5 +155,6 @@ def parse_verdict(text: str) -> Verdict:
         urgent=data.get("urgent") is True,
         agent_instruction=data.get("agent_instruction") is True,
         has_code=data.get("has_code") is True,
+        matter=decision_kind.known(data.get("matter")),
     )
     return _without_code(verdict) if verdict.has_code else verdict

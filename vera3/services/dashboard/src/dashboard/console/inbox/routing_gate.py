@@ -186,7 +186,8 @@ async def question(db: AsyncSession, row: Row, item: Row) -> Row:
                    "question": text, "reason": "Вопрос владельцу · " + text}
     if not row.get("owner_answer") and await request_clarification(
             db, row["id"], text, project=item.get("project"),
-            required=True, owner_decision=item.get("owner_decision") is True, **_delivery(row, item, text)):
+            required=True, owner_decision=item.get("owner_decision") is True, matter=item.get("matter"),
+            **_delivery(row, item, text)):
         result["clarification"] = True
     return result
 

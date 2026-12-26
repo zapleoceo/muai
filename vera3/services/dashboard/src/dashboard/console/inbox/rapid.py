@@ -379,6 +379,8 @@ async def _commit(ticket: Row, row: Row, result: Row, *, target_ms: int = DECISI
             extra.update({k: settled[k] for k in ("ci_key", "task_ids") if k in settled})
         if hand:
             extra.update(handover.marks(hand))
+        if (hand or route == "ask") and result.get("matter"):
+            extra["matter"] = result["matter"]
         if result.get("pm_preparing"):
             reason = "Готовится ТЗ PM"
         said, commanded = result.get("_dispatcher") or {}, dispatch.context.commanded(row, result)
