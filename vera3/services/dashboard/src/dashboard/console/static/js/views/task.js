@@ -29,8 +29,8 @@ const KIND = {
 };
 
 /** Прошла ли запись, неизвестно: карточка перечитывается, `done` узнаёт исход по ней. */
-function reread(block, done, reload, sent) {
-  awaitOutcome(block, done, undefined, sent);
+function reread(block, done, reload, sent, settle) {
+  awaitOutcome(block, done, undefined, sent, settle);
   invalidate();
   return reload(true);
 }
@@ -193,9 +193,15 @@ function sentAndReread(form, raw, reload) {
 /** Только открытый вопрос: закрытые с ответами уже есть в ходе работы. */
 function question(card, entry, reload) {
   const { room, task_id: id } = card.item;
-  const lost = (outcome) => (form, text, snapshot) => {
+  const lost = (outcome) => (form, text, snapshot, raw) => {
     const lostAt = Date.now();
-    void reread(form.closest(".ask"), (fresh) => outcome(fresh, entry.qid, text, lostAt), reload, snapshot);
+    const field = form.querySelector("input");
+    void reread(form.closest(".ask"), (fresh) => outcome(fresh, entry.qid, text, lostAt), reload, snapshot, () => {
+      if (field.value === raw) {
+        field.value = "";
+        if (field === document.activeElement) field.blur();
+      }
+    });
   };
   const form = reasonForm("Ответить", "Ответ", async (text, raw) => {
     await api.answer(room, id, entry.qid, text);

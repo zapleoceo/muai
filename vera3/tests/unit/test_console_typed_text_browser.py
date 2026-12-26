@@ -11,10 +11,11 @@ import pytest
 import test_console_browser as browser
 from playwright.async_api import expect
 from test_console_browser import go, no_sideways_scroll, open_console
-from test_console_slow_network_browser import LOCKED, REASON, reread
+from test_console_slow_network_browser import LOCKED, REASON, Late, reread
 from test_console_task_actions_browser import open_card
 from test_console_vera_browser import STATS, pane
 from test_inbox_i2_browser import SLA
+from vera_shared.room import tasks
 
 served = browser.served
 chromium = browser.chromium
@@ -121,6 +122,36 @@ async def test_answer_added_while_request_in_flight_remains(served, chromium, wi
     await expect(card.locator(".story-text").filter(has_text="Отправлено").first).to_be_visible()
     await expect(answer).to_have_value("Следующая правка")
     await expect(answer).to_have_attribute("readonly", "")
+    await page.context.close()
+
+
+@pytest.mark.parametrize("edited_answer", [False, True])
+async def test_ambiguous_answer_keeps_other_reason_and_later_text(served, chromium, width, edited_answer):
+    await tasks.release(room="main", task_id="T-held", agent="claude", fencing_token=1, status="blocked")
+    page, card, _ = await card_of(chromium, served, width)
+    ask = card.locator(".ask")
+    answer = ask.get_by_label("Ответ", exact=True)
+    await ask.get_by_text("Вопрос больше не актуален").click()
+    reason = ask.get_by_label("Причина", exact=True)
+    await reason.fill("Независимый черновик причины")
+    await answer.fill("Отправленный ответ")
+    await page.clock.install()
+    late = Late(before=asyncio.Event())
+    await page.route("**/api/tasks/main/T-held/answer", late)
+    async with page.expect_request("**/api/tasks/main/T-held/answer"):
+        await ask.get_by_role("button", name="Ответить", exact=True).click()
+    if edited_answer:
+        await answer.fill("Новый текст после отправки")
+    late.before.set()
+    await asyncio.wait_for(late.done.wait(), 10)
+    await page.clock.run_for(31000)
+    await expect(card.locator(".story-text").filter(has_text="Отправленный ответ").first).to_be_visible()
+    await expect(ask).to_have_count(1)
+    await expect(reason).to_have_value("Независимый черновик причины")
+    await expect(reason).not_to_be_editable()
+    await expect(answer).to_have_value("Новый текст после отправки" if edited_answer else "")
+    assert len(late.bodies) == 1
+    late.free.set()
     await page.context.close()
 
 

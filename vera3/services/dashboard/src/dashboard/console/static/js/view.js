@@ -14,6 +14,7 @@ function isEditing(root) {
 // форму. Оставляем текст доступным для копирования без повторной отправки.
 function keepDrafts(root, page) {
   const questions = new Set([...page.querySelectorAll(".ask")].map((row) => row.dataset.key));
+  const draftRows = new Set();
   for (const field of root.querySelectorAll("form input")) {
     if (!field.value && field !== document.activeElement) continue;
     const question = field.closest(".ask");
@@ -36,6 +37,8 @@ function keepDrafts(root, page) {
       actions?.querySelectorAll(".toolbar button").forEach((button) => { button.disabled = true; });
     }
     if (question) {
+      if (draftRows.has(question.dataset.key)) continue;
+      draftRows.add(question.dataset.key);
       let list = page.querySelector(".asks");
       if (!list) {
         list = h("ul", { class: "bare asks" });
@@ -59,8 +62,8 @@ export const typed = (block) => [...block.querySelectorAll("input, textarea, sel
 
 /** Ответа на запись нет. Как только свежие данные покажут, что она прошла (`done` из outcome.js дал true),
  * форма рисуется заново без отправленного черновика; до того остаётся с текстом. `about` — о чём запись, для `awaited`. */
-export function awaitOutcome(block, done, about, sent = typed(block)) {
-  unanswered.set(block, { sent, done, about });
+export function awaitOutcome(block, done, about, sent = typed(block), settle) {
+  unanswered.set(block, { sent, done, about, settle });
 }
 
 /** Записи этого экрана, исход которых ещё неизвестен. */
@@ -68,16 +71,21 @@ export const awaited = (root) => [...unanswered].filter(([block]) => root.contai
 
 function dropSent(root, data) {
   let dropped = false;
-  for (const [block, { sent, done }] of unanswered) {
+  for (const [block, { sent, done, settle }] of unanswered) {
     if (!block.isConnected) unanswered.delete(block);
     else if (root.contains(block)) {
       const outcome = done(data);
       if (outcome === undefined) continue;
       unanswered.delete(block);
       // Запись не прошла или текст набран уже после отправки: он остаётся.
-      if (!outcome || typed(block) !== sent) continue;
-      block.remove();
-      dropped = true;
+      if (!outcome) continue;
+      if (settle) {
+        settle();
+        dropped = true;
+      } else if (typed(block) === sent) {
+        block.remove();
+        dropped = true;
+      }
     }
   }
   return dropped;
@@ -186,7 +194,7 @@ export function reasonForm(label, placeholder, submit, { danger = false, caption
     } catch (failure) {
       // Пока ждали, форму мог закрыть keepDrafts: его «Данные изменились» не затираем.
       if (!failure.unknown || !input.readOnly) error.textContent = failure.message;
-      if (failure.unknown) lost?.(form, text, sent);
+      if (failure.unknown) lost?.(form, text, sent, raw);
     } finally {
       button.disabled = input.readOnly;
     }
