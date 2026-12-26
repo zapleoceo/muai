@@ -33,10 +33,18 @@ def console_token(login_at: int | None = None) -> str:
     return response.headers["set-cookie"].split(";")[0].split("=", 1)[1]
 
 
+async def _tell_failure(response: httpx.Response) -> None:
+    """Код и тело отказа сервера попадают в вывод упавшего теста: `KeyError` причину не называет."""
+    if response.status_code >= 500:
+        body = (await response.aread()).decode(errors="replace")
+        print(f"{response.request.method} {response.request.url.path}: {response.status_code} {body[:300]}")
+
+
 def client(app: FastAPI, *, signed_in: bool = True) -> httpx.AsyncClient:
     cookies = {session.CONSOLE_COOKIE: console_token()} if signed_in else {}
     return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url=BASE,
-                             headers={"origin": BASE}, cookies=cookies)
+                             headers={"origin": BASE}, cookies=cookies,
+                             event_hooks={"response": [_tell_failure]})
 
 
 async def seed_tasks(now: datetime | None = None) -> int:
