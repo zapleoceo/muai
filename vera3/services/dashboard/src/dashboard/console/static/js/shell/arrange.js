@@ -6,15 +6,19 @@ import { api } from "../api.js";
 const SLOP = 6, HOLD_MS = 350, TOUCH_SLOP = 8, SLIDE_MS = 220;
 const EASE = "cubic-bezier(.2,0,0,1)";
 const KEEPS_POINTER = "input, textarea, select, [contenteditable], .ctl-pop";
+const CONFLICT = "Порядок уже изменили в другой вкладке.";
 const groups = new Set();
+let lastRead = 0;
 
 /** Заново прочитать порядок: его поменяли на другом устройстве. */
 export async function reloadArrangement() {
   // Ответ, прочитанный до нашей новой перестановки, устарел: его порядок не берём.
+  const read = ++lastRead;
   const asked = [...groups].map(group => [group, group.stamp()]);
-  let prefs;
-  try { ({ prefs } = await api.prefs()); } catch { return; }
-  for (const [group, stamp] of asked) group.adopt(prefs?.[group.name]?.order, stamp);
+  let snapshot;
+  try { snapshot = await api.prefs(); } catch { return; }
+  if (!snapshot || read !== lastRead) return;
+  for (const [group, stamp] of asked) group.adopt(snapshot, stamp);
 }
 
 /** «Сбросить размеры»: вернуть порядок по умолчанию и убрать настройку. */
@@ -31,6 +35,8 @@ export function resetArrangement() {
 export function arrange({ name, container, items, key, handle, halves, fail }) {
   let saved = [];
   let active = null;
+  let version;
+  let writeGeneration = 0, recovering = false, reloadPending = false;
   let changes = 0, writing = 0, queue = Promise.resolve();
 
   /** Ключи в показанном порядке; новых в сохранённом списке ставим на их обычные места. */
@@ -59,11 +65,60 @@ export function arrange({ name, container, items, key, handle, halves, fail }) {
     for (const el of half) el.classList.toggle("alone", tops.filter(top => top === el.offsetTop).length === 1);
   }
 
-  /** Записи идут по очереди: поздняя не может обогнать раннюю. */
+  function readVersion({ versions }) {
+    if (versions) version = versions[name] ?? null;
+  }
+
+  function applySnapshot(snapshot) {
+    readVersion(snapshot);
+    const next = snapshot.prefs?.[name]?.order;
+    saved = Array.isArray(next) ? next.filter(id => typeof id === "string") : [];
+    apply();
+  }
+
+  function discardConflictingEdits() {
+    writeGeneration++;
+    changes++;
+    if (active) finish(true, true);
+  }
+
+  async function reloadAfterConflict() {
+    discardConflictingEdits();
+    recovering = true;
+    try {
+      const snapshot = await api.prefs();
+      if (!snapshot) throw new Error("Preferences refresh returned no snapshot");
+      applySnapshot(snapshot);
+      fail?.(CONFLICT);
+    } catch {
+      fail?.(`${CONFLICT} Не удалось обновить порядок.`);
+    } finally {
+      recovering = false;
+    }
+  }
+
+  /** Запись берёт версию при отправке, когда завершилась предыдущая запись этой вкладки. */
   function store(value, problem = "Порядок не сохранился.") {
     changes++;
     writing++;
-    queue = queue.then(() => api.setPref(name, value)).catch(() => fail?.(problem)).finally(() => writing--);
+    const generation = writeGeneration;
+    queue = queue.then(async () => {
+      if (generation !== writeGeneration) return;
+      const snapshot = await api.setPref(name, value, { updatedAt: version });
+      if (!snapshot) return;
+      // Сервер мог прочитать новую правку другой вкладки уже после нашей записи.
+      if (snapshot.prefs && JSON.stringify(snapshot.prefs[name]?.order ?? []) !== JSON.stringify(value?.order ?? [])) {
+        discardConflictingEdits();
+        applySnapshot(snapshot);
+        fail?.(CONFLICT);
+      } else readVersion(snapshot);
+    }).catch(error => error?.status === 409 ? reloadAfterConflict() : fail?.(problem)).finally(() => {
+      writing--;
+      if (!writing && reloadPending) {
+        reloadPending = false;
+        void reloadArrangement();
+      }
+    });
   }
 
   /** Перестановка с клавиатуры: элемент меняется местами с соседним видимым. */
@@ -166,7 +221,7 @@ export function arrange({ name, container, items, key, handle, halves, fail }) {
   }
 
   container.addEventListener("pointerdown", event => {
-    if (active || event.button !== 0 || !event.isPrimary || event.target.closest(KEEPS_POINTER)) return;
+    if (active || recovering || event.button !== 0 || !event.isPrimary || event.target.closest(KEEPS_POINTER)) return;
     const el = items().find(item => item.contains(event.target));
     if (!el || items().length < 2) return;
     if (handle && !el.contains(event.target.closest(handle))) return;
@@ -205,7 +260,7 @@ export function arrange({ name, container, items, key, handle, halves, fail }) {
   });
 
   container.addEventListener("keydown", pressed => {
-    if (!(pressed.ctrlKey || pressed.metaKey) || !pressed.shiftKey || active) return;
+    if (!(pressed.ctrlKey || pressed.metaKey) || !pressed.shiftKey || active || recovering) return;
     const by = { ArrowUp: -1, ArrowLeft: -1, ArrowDown: 1, ArrowRight: 1 }[pressed.key];
     if (!by || pressed.target.closest(KEEPS_POINTER)) return;
     const el = items().find(item => item.contains(pressed.target));
@@ -216,14 +271,21 @@ export function arrange({ name, container, items, key, handle, halves, fail }) {
 
   const group = {
     name,
-    stamp: () => changes,
-    adopt(next, stamp) {
-      if (active || writing || stamp !== changes) return;
-      saved = Array.isArray(next) ? next.filter(id => typeof id === "string") : [];
-      apply();
+    stamp() {
+      if (!writing) return changes;
+      reloadPending = true;
+      return null;
+    },
+    adopt(snapshot, stamp) {
+      if (writing) {
+        reloadPending = true;
+        return;
+      }
+      if (active || stamp !== changes) return;
+      applySnapshot(snapshot);
     },
     reset() {
-      if (!saved.length) return;
+      if (recovering || (!saved.length && (writing || version == null))) return;
       saved = [];
       apply();
       store(null, "Порядок не сбросился.");
