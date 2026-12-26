@@ -3,7 +3,11 @@
 PM отмечает работу разработчику событием `qa_required` в комнате main.
 Разработчик сохраняет аренду и сдаёт открытый или уже слитый PR через `room_task_qa_submit`
 с номером PR, полным SHA, fencing token и текущим instance. Поддерживаются
-`zapleoceo/muai`, `zapleoceo/AIbroker` и `zapleoceo/sniffer` с базой master.
+`zapleoceo/muai`, `zapleoceo/AIbroker` и `zapleoceo/sniffer` с базой `master`,
+а также `zapleoceo/veranda_my` с базой `main`. Для Veranda подтверждением CI
+служит запуск `.github/workflows/ci.yml` по событию `pull_request` на точном SHA.
+Проверка целевой ветки PR и проверка вхождения слияния используют одну функцию
+`qa_landing.release_branch`.
 
 ## Расписание и восстановление
 

@@ -1,4 +1,4 @@
-"""Did a merged pull request really reach master, and is it still there. The caller supplies the GitHub read."""
+"""Verify that a merged pull request still belongs to the project's release branch."""
 from __future__ import annotations
 
 import re
@@ -7,12 +7,16 @@ from typing import Any
 
 Row = dict[str, Any]
 Get = Callable[[str, Row], Awaitable[Any]]
-#: Key of the answer inside the pull request: "" — in master, otherwise why it does not count.
+#: An empty landing result means the merge reached the release branch and was not reverted.
 LANDING = "landing"
 PAGE = 100
 #: Up to a thousand commits after the branch point. A longer history is refused: an unread revert is not "no revert".
 PAGES = 10
 _REVERTED = re.compile(r"\bThis reverts commit ([0-9a-f]{7,40})\b", re.IGNORECASE)
+
+
+def release_branch(repo: str) -> str:
+    return "main" if repo == "veranda_my" else "master"
 
 
 async def with_landing(get: Get, repo: str, pull: Row) -> Row:
@@ -22,18 +26,19 @@ async def with_landing(get: Get, repo: str, pull: Row) -> Row:
 
 async def _problem(get: Get, repo: str, pull: Row) -> str:
     source, head, merge = f"/repos/zapleoceo/{repo}", pull["head"]["sha"], pull["merge_commit_sha"]
+    branch = release_branch(repo)
     commits: list[Row] = []
     for page in range(1, PAGES + 1):
-        body = await get(f"{source}/compare/{head}...master", {"per_page": PAGE, "page": page})
+        body = await get(f"{source}/compare/{head}...{branch}", {"per_page": PAGE, "page": page})
         commits += body["commits"]
         if len(commits) >= body["total_commits"] or not body["commits"]:
             break
     # A package (release/*) brings the pull request by its own merge commit: GitHub names that one here.
     reached = body["behind_by"] == 0 if merge == head else any(c["sha"] == merge for c in commits)
     if len(commits) < body["total_commits"]:
-        return f"После PR в master больше {PAGE * PAGES} коммитов: проверить, что его не отменили, нельзя."
+        return f"После PR в {branch} больше {PAGE * PAGES} коммитов: проверить, что его не отменили, нельзя."
     if not reached:
-        return "GitHub считает PR слитым, но коммита слияния нет в master."
+        return f"GitHub считает PR слитым, но коммита слияния нет в {branch}."
     own = {head, merge}
     if any(_REVERTED.search(c["commit"]["message"]) for c in commits):
         for page in range(1, 4):  # GitHub lists at most 250 commits of a pull request
@@ -42,7 +47,7 @@ async def _problem(get: Get, repo: str, pull: Row) -> str:
             if len(rows) < PAGE:
                 break
     undo = _reverted_by(commits, own, repo, pull["number"])
-    return f"PR слит, но потом отменён в master коммитом {undo}. Сдайте новый PR." if undo else ""
+    return f"PR слит, но потом отменён в {branch} коммитом {undo}. Сдайте новый PR." if undo else ""
 
 
 def _reverted_by(commits: list[Row], own: set[str], repo: str, number: int) -> str | None:

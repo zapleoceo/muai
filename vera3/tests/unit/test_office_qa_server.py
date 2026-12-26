@@ -64,6 +64,48 @@ async def test_stale_pr_cannot_be_read_as_the_submitted_revision():
     assert calls == ["/repos/zapleoceo/muai/pulls/7"]
 
 
+@pytest.mark.parametrize(("branch", "event", "workflow", "head", "landed", "error"), [
+    ("main", "pull_request", "ci", HEAD, True, None),
+    ("master", "pull_request", "ci", HEAD, True, "нужен PR в main"),
+    ("main", "push", "ci", HEAD, True, "Нужен завершённый CI"),
+    ("main", "pull_request", "deploy", HEAD, True, "Нужен завершённый CI"),
+    ("main", "pull_request", "ci", BASE, True, "Нужен завершённый CI"),
+    ("main", "pull_request", "ci", HEAD, False, "нет в main"),
+])
+async def test_veranda_review_requires_exact_pr_ci_and_merge_in_main(monkeypatch, branch, event,
+                                                                   workflow, head, landed, error):
+    repo = {"full_name": "zapleoceo/veranda_my"}
+    source = "/repos/zapleoceo/veranda_my"
+    merge = "c" * 40
+
+    def github(request):
+        path = request.url.path
+        if path == f"{source}/actions/runs/29":
+            return httpx.Response(200, json={
+                "id": 29, "head_sha": head, "head_repository": repo, "event": event,
+                "path": f".github/workflows/{workflow}.yml", "status": "completed", "conclusion": "success",
+            })
+        if path == f"{source}/pulls/7":
+            return httpx.Response(200, json={
+                "number": 7, "state": "closed", "merged": True, "draft": False, "merge_commit_sha": merge,
+                "head": {"sha": HEAD, "repo": repo}, "base": {"ref": branch, "sha": BASE, "repo": repo},
+            })
+        assert path == f"{source}/compare/{HEAD}...main"
+        commits = [{"sha": merge, "commit": {"message": "Merge pull request #7"}}] if landed else []
+        return httpx.Response(200, json={"total_commits": len(commits), "behind_by": 0, "commits": commits})
+
+    client = qa_worker.ci_github.client
+    monkeypatch.setattr(qa_worker.ci_github, "client", lambda: client(httpx.MockTransport(github)))
+    item = {**ITEM, "repo": "veranda_my"}
+    if error:
+        with pytest.raises(qa_worker.ReviewSourceMismatch, match=error):
+            await qa_worker.manual_proof(item, 29, True)
+        return
+    assert await qa_worker.manual_proof(item, 29, True) == {
+        "ci": 29, "sha": HEAD, "base": BASE, "ci_status": "success",
+    }
+
+
 async def test_idle_reviewer_wakes_without_a_periodic_pass(monkeypatch):
     calls = asyncio.Queue()
 

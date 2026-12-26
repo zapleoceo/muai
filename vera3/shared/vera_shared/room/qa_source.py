@@ -4,10 +4,10 @@ from __future__ import annotations
 from typing import Any
 
 from vera_shared.room import qa
-from vera_shared.room.qa_landing import LANDING
+from vera_shared.room.qa_landing import LANDING, release_branch
 
 #: The workflow whose result on the pull request is the CI of the project.
-WORKFLOWS = {"muai": "deploy", "sniffer": "quality", "AIbroker": "deploy"}
+WORKFLOWS = {"muai": "deploy", "sniffer": "quality", "AIbroker": "deploy", "veranda_my": "ci"}
 Row = dict[str, Any]
 
 
@@ -23,8 +23,9 @@ def pull_problem(item: Row, pull: Row) -> str | None:
     head, base = pull["head"], pull["base"]
     if _full_name(head.get("repo")) != repository or _full_name(base.get("repo")) != repository:
         return f"Ветка и база PR должны быть в {repository}."
-    if base["ref"] != "master" or not qa.SHA.fullmatch(base["sha"]):
-        return f"PR направлен в {base['ref']}, а нужен PR в master."
+    branch = release_branch(item["repo"])
+    if base["ref"] != branch or not qa.SHA.fullmatch(base["sha"]):
+        return f"PR направлен в {base['ref']}, а нужен PR в {branch}."
     if head["sha"] != item["sha"]:
         return f"Сдан не последний SHA этого PR. Последний: {head['sha']}."
     if pull["draft"]:
@@ -33,7 +34,7 @@ def pull_problem(item: Row, pull: Row) -> str | None:
         return None
     if pull.get("merged") is not True:
         return "PR закрыт без слияния. Сдайте открытый или слитый PR."
-    return str(pull.get(LANDING, "Не проверено, что слияние дошло до master.")) or None
+    return str(pull.get(LANDING, f"Не проверено, что слияние дошло до {branch}.")) or None
 
 
 def own_run(item: Row, run: Row) -> bool:
