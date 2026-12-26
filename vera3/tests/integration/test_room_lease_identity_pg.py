@@ -300,6 +300,40 @@ async def _behind_lock(get_session, *calls):
     return await asyncio.gather(*waiting, return_exceptions=True)
 
 
+async def test_wait_pin_cleanup_skips_an_in_flight_lease_change(pg_db):
+    from datetime import timedelta
+
+    from dashboard.absent_responsible import replace_absent
+    from vera_shared.db.models_console import ConsoleStudioItemRow
+    from vera_shared.db.models_room import RoomTaskRow
+    from vera_shared.db.models_room_lease import RoomLeaseInstanceRow
+    from vera_shared.room.lease_instances import register_instance
+    from vera_shared.timeutil import utc_naive_now
+
+    absent = await register_instance(principal="dot", session="Parked", label="Parked")
+    now = utc_naive_now()
+    async with pg_db() as db:
+        inst = await db.get(RoomLeaseInstanceRow, absent["instance_id"])
+        inst.last_seen_at = now - timedelta(days=3)
+        db.add(RoomTaskRow(room=ROOM, task_id=TASK, created_by="office_dashboard", project="muai", personal=False,
+                           status="in_progress", responsible="Parked", auto_pickup=True, fencing_token=7,
+                           waiting_until=now + timedelta(hours=1), waiting_reason="Проверка"))
+        db.add(ConsoleStudioItemRow(kind="office_pm", id=TASK, body={
+            "state": "ready", "project": "muai", "responsible": "Parked", "executor_principal": "dot",
+        }))
+
+    async with pg_db() as db:
+        row = await db.get(RoomTaskRow, (ROOM, TASK), with_for_update=True)
+        assert await asyncio.wait_for(replace_absent(now), timeout=5) == []
+        assert row.fencing_token == 7 and row.responsible == "Parked"
+
+    assert await replace_absent(now) == [TASK]
+    assert await replace_absent(now) == []
+    async with pg_db() as db:
+        row = await db.get(RoomTaskRow, (ROOM, TASK))
+        assert row.fencing_token == 8 and row.responsible is None
+
+
 @pytest.mark.parametrize("holder_first", [True, False])
 async def test_late_write_and_another_claim_never_both_win(pg_db, holder_first):
     from vera_shared.room.tasks import StaleLease, TaskBusy, update

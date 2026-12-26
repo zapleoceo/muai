@@ -9,22 +9,25 @@ from dashboard.absent_responsible import ACTION, replace_absent
 from dashboard.console.inbox import coordinator, selection
 from dashboard.pm_recovery import recover, worth_locking
 from dashboard.watchdog_blocked import dispatch_blocked
-from office_pm_helpers import coordinator_on
+from office_pm_helpers import coordinator_on, quota
 from room_kit import signal_key
 from sqlalchemy import select
 from vera_shared.db.models_console import ConsoleStudioItemRow
+from vera_shared.db.models_office_offers import OfficeOfferRow
 from vera_shared.db.models_room import RoomMessageRow, RoomTaskEventRow, RoomTaskRow
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
 from vera_shared.office import live_signal
 from vera_shared.office.absence import presence_of
 from vera_shared.office.dispatcher_names import SERVER_DISPATCHER
 from vera_shared.office.pm_presence import KEY
+from vera_shared.room import questions, tasks
 from vera_shared.room.lease_instances import register_instance
 from vera_shared.room.owner_actions import pause_by_owner
 from vera_shared.room.session_forget import forget_silent
 from vera_shared.room.task_attention import attention_map
 from vera_shared.room.task_events import record_event
 from vera_shared.room.task_queue import next_task
+from vera_shared.room.task_wait import wait
 from vera_shared.room.tasks import claim
 from vera_shared.room.wait_link import WAIT_PIN_CLEARED
 from vera_shared.timeutil import utc_naive_now
@@ -126,14 +129,59 @@ async def test_a_real_wait_clears_only_the_proven_pin_and_fences_it(sqlite_db, w
             assert row.status == "open" and row.waiting_until is None and row.responsible is None
 
 
+async def test_pin_cleanup_keeps_owner_wait_until_the_answer_and_fences_the_parked_holder(sqlite_db):
+    parked = await _register(sqlite_db, "Parked", "claude")
+    ident = parked["instance"]
+    await _card(sqlite_db, created_by="office_dashboard", responsible="Parked", priority=2)
+    key = {"room": "main", "task_id": "card"}
+    held = await claim(**key, agent="claude", instance=ident, session="Parked", lease_seconds=600)
+    holder = {**key, "agent": "claude", "instance": ident, "fencing_token": held["fencing_token"]}
+    qid = (await questions.ask(**holder, question="Какой вариант?"))["qid"]
+    await wait(**holder, reason="Ждём решения владельца", until_seconds=3600, decision_owner="owner")
+    waiting = await _state(sqlite_db)
+    now = utc_naive_now()
+    async with sqlite_db() as db:
+        row = await db.get(RoomTaskRow, ("main", "card"))
+        row.lease_until = now - timedelta(seconds=1)
+        (await db.get(Instance, parked["instance_id"])).last_seen_at = now - DAYS
+        db.add(ConsoleStudioItemRow(kind="office_pm", id="card", body={
+            "state": "ready", "project": "muai", "responsible": "Parked", "executor_principal": "claude",
+        }))
+
+    assert await replace_absent(now) == ["card"]
+    cleaned = await _state(sqlite_db)
+    assert (cleaned["responsible"], cleaned["waiting_decision_owner"], cleaned["waiting_reason"]) == (
+        None, "owner", waiting["waiting_reason"])
+    assert cleaned["waiting_until"] == waiting["waiting_until"]
+    assert cleaned["lease_holder"] == "claude" and cleaned["fencing_token"] == holder["fencing_token"] + 1
+    # The expired raw lease is still present, so the increment, not a missing holder, rejects the old write.
+    with pytest.raises(tasks.StaleLease, match="no lease"):
+        await tasks.update(**holder, note="Устаревшая запись")
+    pick = {"room": "main", "agent": "codex", "session": "Other", "project": "muai", "account": None,
+            "lease_seconds": 600}
+    assert await next_task(**pick) is None
+
+    _, requeued = await questions.answer(**key, qid=qid, text="Первый вариант")
+    assert requeued
+    resumed = await _state(sqlite_db)
+    assert (resumed["status"], resumed["waiting_until"], resumed["waiting_decision_owner"]) == ("open", None, None)
+    taken = await next_task(**pick)
+    assert taken["task_id"] == "card" and taken["fencing_token"] > cleaned["fencing_token"]
+    assert [q["qid"] for q in taken["answered_questions"]] == [qid]
+    assert await replace_absent(now) == []
+
+
 async def test_wait_cleanup_keeps_unproven_manual_or_active_pins(sqlite_db):
     now = utc_naive_now()
     await _register(sqlite_db, PM)
-    keys = ("unproven", "manual", "lease", "review", "delivery", "handoff", "paused")
+    offer_executor = (await _register(sqlite_db, "Offered", silent=timedelta(0)))["instance_id"]
+    keys = ("unproven", "manual", "lease", "review", "delivery", "handoff", "paused",
+            "ci", "attested", "broker", "recovery", "release", "offer")
     for key in keys:
         await _card(sqlite_db, key, created_by="office_dashboard", status="blocked", fencing_token=4,
                     waiting_until=now + DAYS, waiting_reason="Внешняя зависимость")
     async with sqlite_db() as db:
+        db.add(quota(offer_executor))
         for key in keys[1:]:
             db.add(ConsoleStudioItemRow(kind="office_pm", id=key, body={
                 "state": "ready", "project": "muai", "responsible": PM, "executor_principal": "dot",
@@ -145,6 +193,18 @@ async def test_wait_cleanup_keeps_unproven_manual_or_active_pins(sqlite_db):
         row = await db.get(RoomTaskRow, ("main", "handoff"))
         row.pending_handoff_to = "claude"
         await record_event(db, room="main", task_id="review", agent="claude", kind="qa_submitted")
+        await record_event(db, room="main", task_id="ci", agent="claude", kind="waiting",
+                           fencing_token=4, text="Внешняя зависимость", data={
+                               "ci": {"repo": "muai", "pr": 42, "check": "test", "head_sha": "a" * 40},
+                           })
+        await record_event(db, room="main", task_id="attested", agent="service", kind="delegated_attestation")
+        await record_event(db, room="main", task_id="broker", agent="broker-claude", kind="progress",
+                           fencing_token=4, data={"broker_run": {"state": "submitting", "key": "fixture"}})
+        (await db.get(RoomTaskRow, ("main", "recovery"))).recovery_hold = True
+        (await db.get(RoomTaskRow, ("main", "release"))).waiting_reason = (
+            "Выпуск PR https://github.com/zapleoceo/muai/pull/42")
+        db.add(OfficeOfferRow(offer_id="wait-offer", room="main", task_id="offer", executor_id=offer_executor,
+                              round=1, offer_epoch=4, state="sent", expires_at=now + DAYS))
         db.add(ConsoleStudioItemRow(kind="inbox_delivery", id="delivery", body={
             "room": "main", "task": "delivery", "state": "sent", "deadline": (now + DAYS).isoformat(),
         }))

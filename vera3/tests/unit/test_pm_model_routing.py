@@ -8,7 +8,9 @@ from collections import Counter
 from datetime import timedelta
 
 import pytest
+from dashboard.absent_responsible import replace_absent
 from dashboard.console.inbox import selection
+from dashboard.pm_recovery import recover
 from office_pm_helpers import listening, quota
 from test_inbox_dispatch import add
 from test_inbox_routing import here
@@ -27,6 +29,7 @@ from vera_shared.office.dispatcher_names import SERVER_DISPATCHER
 from vera_shared.room import task_queue
 from vera_shared.room.lease_check import LeaseIdentity
 from vera_shared.room.lease_instances import register_instance
+from vera_shared.room.task_attention import attention_map
 from vera_shared.timeutil import utc_naive_now
 
 OPUS = "claude-opus-5-6"
@@ -462,6 +465,36 @@ async def test_of_two_weaker_models_the_nearer_one_is_first(sqlite_db):
     assert list(await _routes(sqlite_db)) == ["Sonnet", "Haiku"]
     assert await _taken(sqlite_db, haiku) is None and await _taken(sqlite_db, sonnet) == "c"
     assert [pm_models.shortfall(model, COMPLEX) for model in (OPUS, FABLE, None, SONNET, HAIKU)] == [0, 0, 0, 1, 2]
+
+
+@pytest.mark.asyncio
+async def test_return_after_pin_cleanup_uses_the_normal_pickup_gates(sqlite_db):
+    haiku = await _live(sqlite_db, "Haiku", HAIKU)
+    sonnet = await _live(sqlite_db, "Sonnet", SONNET, provider="openai")
+    low = await _live(sqlite_db, "Low", OPUS, used=85)
+    server = await _live(sqlite_db, "Server", OPUS, principal="broker-claude")
+    parked = await register_instance(principal="dot", label="Parked", session="Parked")
+    now = utc_naive_now()
+    card, brief = _card("c", waiting_until=now + timedelta(hours=1), waiting_reason="Проверка")
+    card.responsible = "Parked"
+    brief.body = {**brief.body, "state": "ready", "project": card.project,
+                  "responsible": "Parked", "executor_principal": "dot"}
+    await add(sqlite_db, _grant(1, "dot"), card, brief)
+    async with sqlite_db() as db:
+        (await db.get(Instance, parked["instance_id"])).last_seen_at = now - timedelta(days=3)
+
+    assert await replace_absent(now) == ["c"]
+    assert await _taken(sqlite_db, sonnet) is None
+    async with sqlite_db() as db:
+        row = await db.get(Task, ("main", "c"))
+        row.waiting_until = now - timedelta(seconds=1)
+        label = (await attention_map(db, [row], now))["main", "c"]
+        assert await recover(db, row, label, now)
+        assert (row.status, row.responsible, row.lease_holder) == ("open", None, None)
+    assert await _taken(sqlite_db, server, "broker-claude") is None
+    assert await _taken(sqlite_db, low) is None
+    assert await _taken(sqlite_db, haiku) is None
+    assert await _taken(sqlite_db, sonnet) == "c"
 
 
 @pytest.mark.asyncio
