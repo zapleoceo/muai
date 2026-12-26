@@ -299,7 +299,7 @@ async def issue(db, live: dict, *, unprepared: bool = False) -> None:
     previous = await db.get(Task, (room, key), with_for_update=True, populate_existing=True) if pending else None
     if previous and (previous.status != "open" or previous.lease_holder or previous.project != live["project"]):
         raise ValueError("preparation card changed before delivery")
-    if (unprepared or pending or "work_estimate" in live) and not live.get("work_estimate"):
+    if not live.get("work_estimate"):
         await _prepare_estimate(db, live, refs, previous)
         return
     lacking: Counter = Counter()

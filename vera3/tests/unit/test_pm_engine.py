@@ -889,6 +889,28 @@ async def test_pm_retries_a_preparation_card_when_a_valid_estimate_arrives(broke
     assert not (await read_card(room="main", task_id="c", events=4))["task"]["attention"]["estimate_pending"]
 
 
+async def test_old_saved_brief_without_an_estimate_cannot_be_issued(broker, monkeypatch):
+    monkeypatch.setenv("PM_ENGINE", "off")
+    await order()
+    queued = await brief_doc()
+    saved = pm_brief.brief(queued, BRIEF)
+    del saved["work_estimate"]
+    policy = await office_pm._policy(queued["project"])
+    async with st.atomic():
+        await st.put(office_pm.KIND, "c", {
+            **queued, **saved, **await office_pm._version(),
+            "policy": policy.receipt, "broker_key": "office-pm-v2-saved", "state": "retry", "until": "",
+        })
+    assert await office_pm.tick() and not broker.bodies
+    prepared = await brief_doc()
+    assert prepared["stage"] == office_pm.PREPARATION and prepared["estimate_pending"]
+    assert prepared["broker_key"] is None  # the next attempt can request the estimate through v3
+    who = await _worker("DOT")
+    assert await _next(who) is None
+    with pytest.raises(tasks.TaskBusy, match="pm_estimate_pending"):
+        await tasks.claim(room="main", task_id="c", lease_seconds=600, **who)
+
+
 @pytest.mark.parametrize("project", ["muai", "Vera"])
 @pytest.mark.parametrize("fields", [{"trusted": False}, {"title": "Пульт на Acer"}])
 async def test_a_letter_and_a_named_device_wait_for_the_pm(broker, project, fields):

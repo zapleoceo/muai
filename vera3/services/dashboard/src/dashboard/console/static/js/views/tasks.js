@@ -172,7 +172,7 @@ export function tasksView(root, ctx) {
   }
 
   return {
-    refresh: () => store.refresh("tasks"),
+    refresh: ({keepInput = false} = {}) => keepInput ? true : store.refresh("tasks"),
     aim: (params) => { if (params?.group) board.aim(params.group); },
     destroy: cleanup,
   };
