@@ -366,6 +366,10 @@ FROM sample
   важные/чувствительные письма, открытая задача разработчика, несоответствие режима между службами
   или пары ящик/письмо не допускаются. Ограничение доходит и до повторного watchdog-прохода.
   `dry_run` ничего не меняет. Само наличие списка не включает `on`.
+  `gmail_mark_read.exact_scope` читает необязательный текст через `flags.optional_text`,
+  сохраняя различие между отсутствующим и явно пустым значением. `ci_mark_proof.for_run`
+  строит доказательство только из подтверждённых фактов провайдера; `ci_mark_proof.valid`
+  проверяет его при разрешении точной пометки.
 - Действие: `POST /internal/mark_read` в `ingestor-gmail` (`ingestor_gmail.mark_read`:
   `router`, функция `mark_read`), заголовок `X-Internal-Secret`. Тело — модель `MarkRead`
   (`vera_shared.ingest.gmail_mark_read`): `event_id`, `message_id`, `account`, `decision`, `exact`
