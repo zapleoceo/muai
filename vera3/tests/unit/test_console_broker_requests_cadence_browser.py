@@ -52,22 +52,25 @@ async def test_other_page_and_other_sort_are_read_every_20_seconds(served, chrom
             await page.clock.fast_forward(5_000)  # 20 с
         assert len(lists) == mark + 1
 
-    await page.clock.install()
-    await page.route("**/console/api/studio/broker/**", data)
-    await page.reload()
-    table = page.get_by_role("table", name="Запросы Брокера")
-    await table.get_by_role("button", name="job-4", exact=True).wait_for()
+    try:
+        await page.clock.install()
+        await page.route("**/console/api/studio/broker/**", data)
+        await page.reload()
+        table = page.get_by_role("table", name="Запросы Брокера")
+        await table.get_by_role("button", name="job-4", exact=True).wait_for()
 
-    # Первая страница, время по убыванию: каждые 5 с.
-    before = len(lists)
-    await tick()
-    await tick()
-    assert len(lists) == before + 2
+        # Первая страница, время по убыванию: каждые 5 с.
+        before = len(lists)
+        for _ in range(2):
+            async with shared.answers(page, ["studio/broker/requests"]):
+                await page.clock.fast_forward(5_000)
+        assert len(lists) == before + 2
 
-    await read_after(page.get_by_role("button", name="Следующая страница").click, ("1", "time", "desc"))
-    await read_after(table.get_by_role("button", name="Проект", exact=True).click, ("0", "project", "desc"))
-    async with shared.answers(page, ["studio/broker/requests"]):
-        await table.get_by_role("button", name="Время", exact=True).click()  # снова по времени, по убыванию
-    await read_after(table.get_by_role("button", name="Время", exact=True).click, ("0", "time", "asc"))
-    assert not errors
-    await page.context.close()
+        await read_after(page.get_by_role("button", name="Следующая страница").click, ("1", "time", "desc"))
+        await read_after(table.get_by_role("button", name="Проект", exact=True).click, ("0", "project", "desc"))
+        async with shared.answers(page, ["studio/broker/requests"]):
+            await table.get_by_role("button", name="Время", exact=True).click()  # снова по времени, по убыванию
+        await read_after(table.get_by_role("button", name="Время", exact=True).click, ("0", "time", "asc"))
+        assert not errors
+    finally:
+        await page.context.close()
