@@ -30,9 +30,9 @@ async def test_missing_tables_are_named_and_the_loop_survives(sqlite_db, monkeyp
     class Stop(BaseException):
         pass
 
-    async def sleep(_):
+    async def stop(*_):
         raise Stop
-    monkeypatch.setattr(service.asyncio, "sleep", sleep)
+    monkeypatch.setattr(service, "pause", stop)
     with pytest.raises(Stop):  # цикл дошёл до ожидания: ошибка схемы процесс не роняет
         await service.loop()
 
