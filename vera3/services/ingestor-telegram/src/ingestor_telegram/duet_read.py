@@ -8,8 +8,8 @@ from telethon import TelegramClient
 from vera_shared.db import duet_usage as usage
 from vera_shared.db.duet_grants import DuetGrant
 
-from ingestor_telegram import duet_file, duet_own, duet_send_state
 from ingestor_telegram import duet_dialogs as telegram
+from ingestor_telegram import duet_file, duet_own, duet_send_state
 from ingestor_telegram.duet_pages import DialogPages
 from ingestor_telegram.duet_requests import Chats, History, Prepare, Search, Status
 

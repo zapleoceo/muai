@@ -15,7 +15,13 @@ from typing import get_args
 import httpx
 import pytest
 from fastapi import FastAPI
-from ingestor_telegram import duet_approved, duet_check, duet_file, duet_http, duet_requests
+from ingestor_telegram import (
+    duet_approved,
+    duet_check,
+    duet_file,
+    duet_http,
+    duet_requests,
+)
 
 SERVICE = Path(__file__).resolve().parents[2] / "services" / "ingestor-telegram"
 PACKAGE = SERVICE / "src" / "ingestor_telegram"
