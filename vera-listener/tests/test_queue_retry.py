@@ -10,6 +10,8 @@ import os
 import threading
 import time
 
+import pytest
+
 from vera_listener import command_outbox
 from vera_listener.app import Listener
 from vera_listener.command_outbox import CommandOutbox
@@ -62,6 +64,7 @@ class TestRetrySchedule:
         for key in ("a", "b", "c"):
             retry.pause(key, 0.0)
         retry.forget("a")
+        assert "a" not in retry and "b" in retry and "c" in retry
         retry.keep_only({"b"})
         assert "a" not in retry and "c" not in retry and "b" in retry
         assert retry.due("a", default=7.0) == 7.0
@@ -144,6 +147,46 @@ class TestStopDuringPause:
         assert not thread.is_alive()
         assert [p.stem for p in box.ready()] == ["vc-1"]
         assert list(box.failed_dir.iterdir()) == []
+
+
+@pytest.mark.parametrize("level", [
+    logging.INFO,
+    pytest.param(logging.DEBUG, marks=pytest.mark.xfail(
+        strict=True, reason="sender._send_one пишет ответ шлюза целиком в DEBUG (--verbose)")),
+])
+def test_reply_text_of_a_paused_session_stays_out_of_the_log(tmp_path, caplog, level):
+    """Ответ шлюза может цитировать реплику: в журнал идёт только код."""
+    box = Outbox(tmp_path / "queue")
+    sender = Sender(Config(root=tmp_path, internal_secret="s"), box)
+    sender.post = lambda p: (False, True, f"HTTP 503: {SPOKEN}")
+    _ready(box, "a")
+    with caplog.at_level(level):
+        assert sender.flush() == (0, 1)
+    text = " ".join(r.getMessage() for r in caplog.records)
+    assert "HTTP 503" in text
+    assert SPOKEN not in text
+
+
+def test_pause_keeps_growing_while_the_sent_file_cannot_be_deleted(tmp_path, monkeypatch):
+    """Шлюз принял, файл занят: повторы реже и реже, а не с первой паузой каждый раз."""
+    now = [1000.0]
+    monkeypatch.setattr("vera_listener.sender.time.monotonic", lambda: now[0])
+    box = Outbox(tmp_path / "queue")
+    sender = Sender(Config(root=tmp_path, internal_secret="s",
+                           send_interval_s=30.0, send_backoff_max_s=900.0), box)
+    sender.post = lambda p: OK
+    _ready(box, "a")
+
+    def busy(_path):
+        raise PermissionError(13, "занят")
+
+    monkeypatch.setattr(box, "drop", busy)
+    pauses = []
+    for _ in range(3):
+        assert sender.flush() == (0, 1)
+        pauses.append(sender.backoff_s)
+        now[0] += sender.backoff_s
+    assert pauses == [30.0, 60.0, 120.0]
 
 
 def test_spoken_text_never_reaches_the_log(tmp_path, caplog):
