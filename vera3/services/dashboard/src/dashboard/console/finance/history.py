@@ -13,7 +13,17 @@ from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow as E
 from vera_shared.redact_view import redact_view
 
-from dashboard.console.finance import bidv, bybit, bybit_sync, ledger, mono_api, sources
+from dashboard.console.finance import (
+    bidv,
+    bybit,
+    bybit_sync,
+    ledger,
+    letter_decisions,
+    letter_fold,
+    letter_query,
+    letter_read,
+    mono_api,
+)
 from dashboard.console.inbox import repo
 from dashboard.console.studio_team import finance_read as fr
 from dashboard.console.studio_team import state as st
@@ -60,7 +70,7 @@ def _classify(entry: dict, candidate: dict, state: dict, duplicate: bool) -> dic
     kind = entry["kind"]
     role = (kind, entry.get("payer", "unknown"), entry.get("account_owner", "unknown"))
     profile = candidate["merchant"]
-    key = sources.group_key(candidate, entry)
+    key = letter_decisions.group_key(candidate, entry)
     group = state["links"].get(key, key) if key else ""
     rule = state["rules"].get(group)
     posted = bool(entry.get("rev")) and not entry.get("reopened")
@@ -94,7 +104,7 @@ def _classify(entry: dict, candidate: dict, state: dict, duplicate: bool) -> dic
 
 
 def _enabled() -> bool:
-    return sources.enabled() or bool(bybit.account_scope())
+    return letter_query.enabled() or bool(bybit.account_scope())
 
 
 async def _card_candidates(month: str, existing: dict) -> dict:
@@ -122,41 +132,41 @@ async def _month(month: str, state: dict, rows=st.rows) -> tuple[list[dict], dic
     month = start.strftime("%Y-%m")
     book = await rows(ledger.STORE)
     existing = {r["id"]: r for r in book if not r.get("reopened")}
-    confirmed = await sources.posted_proofs(book)
-    known = sources.known_signatures(book)
-    stmt = sources.month_letters(start, end, book)
+    confirmed = await letter_read.posted_proofs(book)
+    known = letter_decisions.known_signatures(book)
+    stmt = letter_query.month_letters(start, end, book)
     chats, own = await repo.work_chats(), bidv.owned(book)
     candidates = {}
     inside = defaultdict(list)
     async with get_session() as db:
         result = await db.stream(stmt.order_by(E.occurred_at.desc(), E.id.desc()).execution_options(yield_per=200))
         async for page in result.mappings().partitions(200):
-            ready = await sources.folded([dict(row) for row in page], chats, own, book, confirmed)
+            ready = await letter_read.folded([dict(row) for row in page], chats, own, book, confirmed)
             for item in (item for row in page for item in ready[row["id"]]):
                 stored = existing.get(item["id"])
                 if not (stored or item)["day"].startswith(month):
                     continue
                 if not stored and item["proof"] in confirmed:
-                    inside[confirmed[item["proof"]]] += sources.foreign(item)
+                    inside[confirmed[item["proof"]]] += letter_fold.foreign(item)
                     continue
                 identity = item["id"] if stored else item["proof"] or item["id"]
                 if identity in candidates:
-                    sources.merge_evidence(candidates[identity], item)
+                    letter_decisions.merge_evidence(candidates[identity], item)
                 else:
                     candidates[identity] = item
     for key, quotes in inside.items():
         if key in candidates:
             candidates[key]["others"] += quotes
     candidates.update(await _card_candidates(month, existing))
-    counts, twins = defaultdict(int), Counter(item.get("twin") for item in candidates.values() if sources.moved(item))
+    counts, twins = defaultdict(int), Counter(item.get("twin") for item in candidates.values() if letter_decisions.moved(item))
     for item in candidates.values():
-        if item["id"] not in existing and sources.moved(item):
-            counts[sources.signature(item)] += 1
+        if item["id"] not in existing and letter_decisions.moved(item):
+            counts[letter_decisions.signature(item)] += 1
     report, originals = [], {}
     for item in candidates.values():
         key = item["id"]
         saved = existing.get(key)
-        sig = sources.signature(item)
+        sig = letter_decisions.signature(item)
         report.append(_classify(saved or item, item, state, sig in known or counts[sig] > 1
                                 or item.get("repeat", False) or bool(item.get("twin")) and twins[item["twin"]] > 1))
         originals[key] = item
