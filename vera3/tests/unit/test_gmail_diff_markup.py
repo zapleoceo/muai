@@ -19,7 +19,7 @@ from ingestor_gmail.html_text import (  # noqa: E402
     html_to_text,
     is_jira_sender,
 )
-from ingestor_gmail.poller import _extract_text  # noqa: E402
+from ingestor_gmail.message_parse import _extract_text  # noqa: E402
 
 JIRA_FROM = '"Igor Ploskyi (JIRA)" <jira@itstep.atlassian.net>'
 R = '<span class="diff-removed">'

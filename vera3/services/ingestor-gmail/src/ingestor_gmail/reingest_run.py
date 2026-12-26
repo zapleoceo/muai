@@ -16,7 +16,7 @@ from vera_shared.ingest.gmail_ids import message_id
 from vera_shared.text_chunks import CHUNK_THRESHOLD, LLM_EXCERPT_CHARS
 from vera_shared.timeutil import utc_naive_now
 
-from ingestor_gmail.poller import fetch_full_messages, refresh_access
+from ingestor_gmail.gmail_api import fetch_full_messages, refresh_access
 from ingestor_gmail.reingest import (
     CANDIDATE,
     IDENTICAL,
