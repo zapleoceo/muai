@@ -197,11 +197,11 @@ async def test_a_card_becomes_free_when_its_dependency_is_done(sqlite_db, cards)
                     _card("held", recovery_hold=True), _card("closed", status="done")])
     assert await free_cards("main") == {("named", "Other")}
     await cards()
-    assert room_wake.card_news(SESSION) is None and room_wake.card_news("Other")
+    assert room_wake.version(SESSION) is None and room_wake.version("Other")
     async with sqlite_db() as db:
         (await db.get(RoomTaskRow, ("main", "first"))).status = "done"
     await cards()
-    assert room_wake.card_news(SESSION) and await free_cards("main") == {("named", "Other"), ("after", None)}
+    assert room_wake.version(SESSION) and await free_cards("main") == {("named", "Other"), ("after", None)}
 
 
 @pytest.mark.asyncio

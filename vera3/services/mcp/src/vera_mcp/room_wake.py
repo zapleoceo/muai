@@ -49,14 +49,6 @@ class Waiter:
         self.event.clear()
         return everything
 
-    async def wait(self, timeout: float) -> bool:
-        """True — пришёл сигнал; False — вышел срок."""
-        try:
-            await asyncio.wait_for(self.event.wait(), max(timeout, 0))
-        except TimeoutError:
-            return False
-        return True
-
 
 _waiters: set[Waiter] = set()
 
@@ -85,6 +77,15 @@ def _wake_all() -> None:
         waiter.event.set()
 
 
+async def wait_since(waiter: Waiter, timeout: float) -> bool:
+    """True — с последнего `take` пришёл сигнал; False — вышел срок."""
+    try:
+        await asyncio.wait_for(waiter.event.wait(), max(timeout, 0))
+    except TimeoutError:
+        return False
+    return True
+
+
 async def bump(to: str | None = None, *, room: str | None = None) -> None:
     """Сообщение в `room` для `to` (None — всем). Без комнаты будит всех."""
     if room is None:
@@ -101,8 +102,8 @@ _scan_again = False
 _scanned_at = float("-inf")
 
 
-def card_news(session: str | None) -> datetime | None:
-    """Когда последний раз появилась карточка для всех или для этой сессии."""
+def version(session: str | None) -> datetime | None:
+    """Версия свободной очереди: когда последний раз появилась карточка для всех или для этой сессии."""
     return max((at for at in (_news.get(None), _news.get(session)) if at), default=None)
 
 

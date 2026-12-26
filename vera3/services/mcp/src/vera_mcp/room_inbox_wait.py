@@ -89,7 +89,7 @@ async def room_inbox_wait(
                     await pulse(delivered=False)
                 pulse_due = loop.time() + PULSE_INTERVAL_S
             offered = False
-            news = room_wake.card_news(session)
+            news = room_wake.version(session)
             if not ready and not passport and news and news != tried:
                 tried, offered = news, await work(news)
             remaining = deadline - loop.time()
@@ -110,7 +110,7 @@ async def room_inbox_wait(
                 if answered or remaining <= 0:
                     return {**result, "timed_out": not answered}
             pause = min(remaining, HELD_RECHECK_S if held else RECHECK_S, pulse_due - loop.time())
-            if not await waiter.wait(pause):
+            if not await room_wake.wait_since(waiter, pause):
                 labels = None
                 room_wake.scan_cards(max_age_s=RECHECK_S)
 

@@ -86,12 +86,12 @@ async def test_recheck_catches_message_without_signal(sqlite_db, monkeypatch) ->
 
 async def test_a_signal_before_the_wait_is_not_lost(sqlite_db) -> None:
     with room_wake.waiting("main", "claude", None) as waiter:
-        assert await waiter.wait(0.05) is False
+        assert await room_wake.wait_since(waiter, 0.05) is False
         await room_wake.bump("claude", room="main")
-        assert await waiter.wait(5) is True
-        assert waiter.take() is False and await waiter.wait(0.05) is False
+        assert await room_wake.wait_since(waiter, 5) is True
+        assert waiter.take() is False and await room_wake.wait_since(waiter, 0.05) is False
         await room_wake.bump()
-        assert await waiter.wait(5) is True and waiter.take() is True
+        assert await room_wake.wait_since(waiter, 5) is True and waiter.take() is True
 
 
 @pytest.mark.parametrize(("to", "room", "woken"), [

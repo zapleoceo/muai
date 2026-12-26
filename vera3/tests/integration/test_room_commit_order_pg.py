@@ -230,4 +230,4 @@ async def test_the_journal_trigger_reports_a_new_free_card(pg_db, monkeypatch):
             s.add(RoomTaskRow(room="main", task_id="fresh", created_by="dot", auto_pickup=True))
             await s.flush()
             await record_event(s, room="main", task_id="fresh", kind="opened", agent="dot")
-        assert await waiter.wait(10) and room_wake.card_news("Acer")
+        assert await room_wake.wait_since(waiter, 10) and room_wake.version("Acer")
