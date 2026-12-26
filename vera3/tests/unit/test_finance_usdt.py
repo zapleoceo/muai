@@ -65,7 +65,7 @@ async def test_journal_api_saves_exchange_and_overview_converts_it(sqlite_db):
     assert "USDT" not in [gap["currency"] for gap in usd["gaps"]]
 
 
-@pytest.mark.parametrize("view", ["finance.js", "finance-balances.js"])
+@pytest.mark.parametrize("view", ["finance-entry.js", "finance-balances.js"])
 def test_currency_fields_accept_usdt(view):
     kit = (VIEWS / "finance-chart-kit.js").read_text(encoding="utf-8")
     size, pattern = re.search(r'CURRENCY_FIELD = \{maxLength:(\d), pattern:"([^"]+)"\}', kit).groups()
