@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import re
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db.models_room import (
@@ -17,9 +17,11 @@ from vera_shared.db.models_room import (
 )
 from vera_shared.room.ci_wait import CiCheck
 from vera_shared.room.privacy import visible
+from vera_shared.room.source_kind import SERVICE
 from vera_shared.room.task_status import FINAL_STATUSES
 
 DEPENDS, QUESTION = "depends_on", "question"
+WAIT_PIN_CLEARED = "wait_pin_cleared"
 _MARK = re.compile(rf"({DEPENDS}|{QUESTION})=([^\s,;]+)(?:[\s,;]+|$)")
 _LATE = re.compile(rf"(?:{DEPENDS}|{QUESTION})\s*=")
 _WORD = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")
@@ -47,14 +49,42 @@ def awaited_cards(row: RoomTaskRow) -> set[str]:
 
 
 async def wait_events(s: AsyncSession, rows: list[RoomTaskRow]) -> dict[str, RoomTaskEventRow]:
-    """The events that set the waits the cards of one room have now: same lease, same reason."""
+    """The latest events for the current reasons, including waits carried across an explicit pin cleanup."""
     if not rows:
         return {}
     event, cards = RoomTaskEventRow, {row.task_id: row for row in rows}
     last = select(func.max(event.id)).where(
         event.room == rows[0].room, event.task_id.in_(cards), event.kind == "waiting").group_by(event.task_id)
-    return {wait.task_id: wait for wait in await s.scalars(select(event).where(event.id.in_(last)))
-            if (wait.fencing_token, wait.text) == (cards[wait.task_id].fencing_token, cards[wait.task_id].waiting_reason)}
+    waits = {wait.task_id: wait for wait in await s.scalars(select(event).where(event.id.in_(last)))
+             if wait.text == cards[wait.task_id].waiting_reason}
+    current = {key: wait for key, wait in waits.items() if wait.fencing_token == cards[key].fencing_token}
+    carried = await carried_events(s, [cards[key] for key in waits.keys() - current.keys()], "waiting")
+    return {**current, **{key: wait for key, wait in carried.items() if wait.id == waits[key].id}}
+
+
+async def carried_events(s: AsyncSession, rows: list[RoomTaskRow], kind: str) -> dict[str, RoomTaskEventRow]:
+    """Only a watchdog cleanup at the current fence may carry an explicitly witnessed event forward."""
+    if not rows:
+        return {}
+    event = RoomTaskEventRow
+    keys = [(row.task_id, row.fencing_token) for row in rows]
+    markers = await s.scalars(select(event).where(
+        event.room == rows[0].room, tuple_(event.task_id, event.fencing_token).in_(keys),
+        event.kind == "watchdog_action", event.agent == "watchdog", event.source_kind == SERVICE,
+        event.data["action"].as_string() == WAIT_PIN_CLEARED,
+    ).order_by(event.id))
+    current = {marker.task_id: marker for marker in markers}
+    linked = {marker.data["carried"][kind]: marker for marker in current.values()
+              if marker.data.get("previous_fence") == marker.fencing_token - 1
+              and isinstance(marker.data.get("carried"), dict)
+              and type(marker.data["carried"].get(kind)) is int}
+    if not linked:
+        return {}
+    originals = await s.scalars(select(event).where(event.id.in_(linked), event.room == rows[0].room,
+                                                    event.kind == kind))
+    return {old.task_id: old for old in originals
+            if old.task_id == linked[old.id].task_id and old.id < linked[old.id].id
+            and old.fencing_token == linked[old.id].fencing_token - 1}
 
 
 async def _wait_event(s: AsyncSession, row: RoomTaskRow) -> RoomTaskEventRow | None:

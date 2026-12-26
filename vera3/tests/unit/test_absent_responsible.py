@@ -5,9 +5,9 @@ from datetime import timedelta
 
 import pytest
 from dashboard import pm_supervision as pm
-from dashboard.absent_responsible import ACTION, WAIT_PIN_CLEARED, replace_absent
+from dashboard.absent_responsible import ACTION, replace_absent
 from dashboard.console.inbox import coordinator, selection
-from dashboard.pm_recovery import recover
+from dashboard.pm_recovery import recover, worth_locking
 from dashboard.watchdog_blocked import dispatch_blocked
 from office_pm_helpers import coordinator_on
 from room_kit import signal_key
@@ -20,11 +20,13 @@ from vera_shared.office.absence import presence_of
 from vera_shared.office.dispatcher_names import SERVER_DISPATCHER
 from vera_shared.office.pm_presence import KEY
 from vera_shared.room.lease_instances import register_instance
+from vera_shared.room.owner_actions import pause_by_owner
 from vera_shared.room.session_forget import forget_silent
 from vera_shared.room.task_attention import attention_map
 from vera_shared.room.task_events import record_event
 from vera_shared.room.task_queue import next_task
 from vera_shared.room.tasks import claim
+from vera_shared.room.wait_link import WAIT_PIN_CLEARED
 from vera_shared.timeutil import utc_naive_now
 
 pytestmark = pytest.mark.asyncio
@@ -127,7 +129,7 @@ async def test_a_real_wait_clears_only_the_proven_pin_and_fences_it(sqlite_db, w
 async def test_wait_cleanup_keeps_unproven_manual_or_active_pins(sqlite_db):
     now = utc_naive_now()
     await _register(sqlite_db, PM)
-    keys = ("unproven", "manual", "lease", "review", "delivery", "handoff")
+    keys = ("unproven", "manual", "lease", "review", "delivery", "handoff", "paused")
     for key in keys:
         await _card(sqlite_db, key, created_by="office_dashboard", status="blocked", fencing_token=4,
                     waiting_until=now + DAYS, waiting_reason="Внешняя зависимость")
@@ -146,9 +148,50 @@ async def test_wait_cleanup_keeps_unproven_manual_or_active_pins(sqlite_db):
         db.add(ConsoleStudioItemRow(kind="inbox_delivery", id="delivery", body={
             "room": "main", "task": "delivery", "state": "sent", "deadline": (now + DAYS).isoformat(),
         }))
+    await pause_by_owner(room="main", task_id="paused", reason="Пауза владельца")
     before = {key: await _state(sqlite_db, key) for key in keys}
     assert await replace_absent(now) == []
     assert {key: await _state(sqlite_db, key) for key in keys} == before
+
+
+@pytest.mark.parametrize("kind", ["waiting", "blocked"])
+async def test_pin_cleanup_carries_only_the_current_dependency_event(sqlite_db, kind):
+    now = utc_naive_now()
+    reason = "depends_on=dependency"
+    wait = ({"waiting_until": now + DAYS, "waiting_reason": reason}
+            if kind == "waiting" else {"status": "blocked"})
+    await _register(sqlite_db, PM)
+    await _card(sqlite_db, "dependency", responsible=None)
+    originals = {}
+    for key, fence in (("current", 7), ("stale", 6)):
+        await _card(sqlite_db, key, created_by="office_dashboard", fencing_token=7,
+                    depends_on=["dependency"], **wait)
+        async with sqlite_db() as db:
+            db.add(ConsoleStudioItemRow(kind="office_pm", id=key, body={
+                "state": "ready", "project": "muai", "responsible": PM, "executor_principal": "dot",
+            }))
+            event = await record_event(db, room="main", task_id=key, agent="claude", kind=kind,
+                                       text=reason, at=now, fencing_token=fence,
+                                       data={"until_seconds": int(DAYS.total_seconds())} if kind == "waiting" else None)
+            originals[key] = event.id
+    assert await replace_absent(now) == ["current", "stale"]
+    async with sqlite_db() as db:
+        dep = await db.get(RoomTaskRow, ("main", "dependency"))
+        dep.status = "done"
+        await record_event(db, room="main", task_id="dependency", agent="claude", kind="done", at=now)
+    async with sqlite_db() as db:
+        rows = [await db.get(RoomTaskRow, ("main", key)) for key in originals]
+        labels = await attention_map(db, rows, now)
+        assert await worth_locking(db, rows, labels, now) == ({"current", "stale"} if kind == "waiting" else {"current"})
+        assert await recover(db, rows[0], labels["main", "current"], now)
+        assert await recover(db, rows[1], labels["main", "stale"], now) is None
+        assert rows[0].status == "open" and rows[0].waiting_until is None and rows[0].fencing_token == 8
+        for key, fence in (("current", 7), ("stale", 6)):
+            original = await db.get(RoomTaskEventRow, originals[key])
+            marker = await db.scalar(select(RoomTaskEventRow).where(
+                RoomTaskEventRow.task_id == key, RoomTaskEventRow.data["action"].as_string() == WAIT_PIN_CLEARED))
+            assert (original.kind, original.text, original.fencing_token) == (kind, reason, fence)
+            assert marker.data.get("carried") == ({kind: original.id} if key == "current" else None)
 
 
 async def test_the_timer_of_the_silent_session_is_left_to_its_own_return(sqlite_db):

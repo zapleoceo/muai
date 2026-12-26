@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
 from vera_shared.db.models_office_offers import OfficeOfferRow as Offer
+from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.office import pm_models
 from vera_shared.office.absence import presence_of
@@ -16,13 +17,14 @@ from vera_shared.office.dispatcher_names import SERVER_DISPATCHER
 from vera_shared.office.executors.broker_marks import unresolved
 from vera_shared.office.intake_common import office_room
 from vera_shared.office.name_book import shown_name
+from vera_shared.room.owner_block import BY_OWNER, pause_state
 from vera_shared.room.personal import is_personal
 from vera_shared.room.release_wait import release_ref
 from vera_shared.room.review_guard import under_review
 from vera_shared.room.source_kind import SERVICE
 from vera_shared.room.task_events import record_event
 from vera_shared.room.task_status import FINAL_STATUSES
-from vera_shared.room.wait_link import awaited_ci
+from vera_shared.room.wait_link import WAIT_PIN_CLEARED, awaited_ci, wait_events
 from vera_shared.timeutil import utc_naive_now
 from vera_shared.voice_help.attest_state import attestation_for
 
@@ -31,7 +33,6 @@ from dashboard.pm_recovery import is_external
 
 log = logging.getLogger(__name__)
 ACTION = "responsible_replaced"
-WAIT_PIN_CLEARED = "wait_pin_cleared"
 _FINAL = FINAL_STATUSES
 
 
@@ -81,12 +82,24 @@ async def _clear_wait_pin(db: AsyncSession, row: Task, now: datetime) -> bool:
             or await _delivery_pending(db, row, now)):
         return False
     previous, fence = row.responsible, row.fencing_token
+    carried = {}
+    wait = (await wait_events(db, [row])).get(row.task_id) if row.waiting_until else None
+    if wait and wait.fencing_token == fence:
+        carried["waiting"] = wait.id
+    if row.status == "blocked":
+        block = await db.scalar(select(Event.id).where(
+            Event.room == row.room, Event.task_id == row.task_id, Event.fencing_token == fence,
+            Event.kind == "blocked",
+        ).order_by(Event.id.desc()).limit(1))
+        if block is not None:
+            carried["blocked"] = block
     row.responsible = None
     row.fencing_token += 1
     await record_event(db, room=row.room, task_id=row.task_id, kind="watchdog_action", agent="watchdog",
                        source_kind=SERVICE, at=now, fencing_token=row.fencing_token,
                        text=f"Снят устаревший выбор исполнителя {await shown_name(db, previous)}. Ожидание сохранено.",
-                       data={"action": WAIT_PIN_CLEARED, "previous": previous, "previous_fence": fence})
+                       data={"action": WAIT_PIN_CLEARED, "previous": previous, "previous_fence": fence,
+                             **({"carried": carried} if carried else {})})
     return True
 
 
@@ -98,6 +111,8 @@ async def _replace(room: str, key: str, now: datetime) -> bool:
                 or await pm_models.owner_assigned(db, row)):
             return False
         if row.status == "blocked" or row.waiting_until or row.waiting_decision_owner:
+            if (await pause_state(db, room, key))[BY_OWNER]:
+                return False
             return await _clear_wait_pin(db, row, now)
         previous, chosen = row.responsible, await _successor(db, row, now)
         if not chosen or chosen == previous:

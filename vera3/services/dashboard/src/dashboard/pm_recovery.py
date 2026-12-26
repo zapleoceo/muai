@@ -30,7 +30,12 @@ from vera_shared.room.transitions import (
     By,
     return_to_queue,
 )
-from vera_shared.room.wait_link import awaited_cards, awaited_ci, awaited_finished
+from vera_shared.room.wait_link import (
+    awaited_cards,
+    awaited_ci,
+    awaited_finished,
+    carried_events,
+)
 
 from dashboard.console.areas import PERSONAL, area_of, load_rules
 
@@ -46,13 +51,15 @@ async def _dependency_block(db: AsyncSession, row: Task) -> bool:
 
 
 async def _blocked_by_dependency(db: AsyncSession, rows: list[Task]) -> set[str]:
-    """Cards of one room whose last block in this lease names their own dependency."""
+    """Cards whose last block in this lease or carried by a pin cleanup names their own dependency."""
     if not rows:
         return set()
     lease = {row.task_id: row.fencing_token for row in rows}
     found = await db.execute(select(Event.task_id, Event.fencing_token, Event.text).where(
         Event.room == rows[0].room, Event.task_id.in_(lease), Event.kind == "blocked").order_by(Event.id))
-    reason = {key: text for key, token, text in found if token == lease[key]}
+    carried = await carried_events(db, rows, "blocked")
+    reason = {key: event.text for key, event in carried.items()}
+    reason.update({key: text for key, token, text in found if token == lease[key]})
     return {row.task_id for row in rows
             if any(reason.get(row.task_id) == f"depends_on={key}" for key in row.depends_on or ())}
 
