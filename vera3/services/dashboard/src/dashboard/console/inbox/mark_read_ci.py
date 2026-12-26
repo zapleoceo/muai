@@ -21,7 +21,12 @@ from vera_shared.room.task_status import LIVE_STATUSES
 from vera_shared.timeutil import utc_naive_now
 
 from dashboard.console.inbox.ci import ci_notice
-from dashboard.console.inbox.mark_read_gate import OPEN, RUN_SUBJECT, may_mark_read, sensitive
+from dashboard.console.inbox.mark_read_gate import (
+    OPEN,
+    RUN_SUBJECT,
+    may_mark_read,
+    sensitive,
+)
 from dashboard.console.inbox.policy import Row, visible, work
 from dashboard.console.waits import OWNER_NAMES
 
