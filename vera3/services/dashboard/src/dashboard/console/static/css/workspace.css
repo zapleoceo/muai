@@ -75,6 +75,7 @@
 .choice:has(:checked){border-color:var(--accent);background:var(--tint)}
 .choice:focus-within{outline:2px solid var(--focus);outline-offset:1px}
 .choice .copy small{white-space:normal}
+button.chip{min-height:var(--target)}
 .chip{background:var(--tint);color:var(--accent);padding:5px 11px;border-radius:var(--radius-pill)}
 .tree .branch .branch{margin-left:22px;padding-left:24px;border-left:1px solid var(--line);position:relative}
 .branch .branch:before{content:"";position:absolute;left:0;top:36px;width:20px;border-top:1px solid var(--line)}

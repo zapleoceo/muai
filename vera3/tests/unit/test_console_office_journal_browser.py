@@ -95,6 +95,24 @@ async def test_work_journal_rows_and_details(chromium, served, monkeypatch, widt
 
 
 @pytest.mark.parametrize("served", ["unseeded"], indirect=True)
+async def test_work_journal_displays_progress_review(chromium, served, monkeypatch):
+    monkeypatch.setattr("dashboard.console.office_journal.utc_naive_now", lambda: NOW)
+    async with get_session() as db:
+        db.add(Task(room="main", task_id="personal-card", created_by="dot"))
+        db.add(Event(room="main", task_id="personal-card", kind="progress", agent="dot",
+                     text="failed: Проверены 12 экранов", at=NOW))
+    page, screen, problems = await open_section(chromium, served, monkeypatch, "office-journal", 1280)
+    row = screen.locator(".jr-row").filter(has_text="Отчёт о работе")
+    await row.get_by_text("Есть отчёт").wait_for()
+    await row.get_by_role("button", name="Отчёт о работе").click()
+    details = screen.locator(".jr-more")
+    await details.get_by_text("Что сделано", exact=True).wait_for()
+    assert await details.get_by_text("failed: Проверены 12 экранов", exact=True).is_visible()
+    assert problems == []
+    await page.context.close()
+
+
+@pytest.mark.parametrize("served", ["unseeded"], indirect=True)
 async def test_work_journal_loads_a_thousand_rows_on_scroll(chromium, served, monkeypatch):
     monkeypatch.setattr("dashboard.console.office_journal.utc_naive_now", lambda: NOW)
     await seed_many(cards=7, events=1000)

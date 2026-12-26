@@ -132,6 +132,31 @@ async def test_sends_are_in_the_journal(sqlite_db, monkeypatch):
     assert work["action"] == "Отправлено человеку" and work["reason"] is None
 
 
+@pytest.mark.asyncio
+async def test_progress_preview_is_bounded_masked_and_personal(sqlite_db, monkeypatch):
+    monkeypatch.setattr(office_journal, "utc_naive_now", lambda: NOW)
+    async with get_session() as db:
+        db.add_all([Task(room="main", task_id="personal-card", created_by="dot"),
+                    Task(room="main", task_id="STEP-42", project="IT Step", created_by="dot")])
+        # A synthetic credential fragment must not appear even in a personal report.
+        secret = "fake-credential-value"
+        db.add_all([Event(room="main", task_id="personal-card", kind="progress", agent="dot",
+                         text="Исправлен экран.\npassword=" + secret + " " + "проверка " * 100, at=NOW),
+                    Event(room="main", task_id="STEP-42", kind="progress", agent="dot",
+                          text="do-not-emit-work-progress", at=NOW),
+                    Event(room="main", task_id="personal-card", kind="question", agent="dot",
+                          text="do-not-emit-question", at=NOW)])
+    async with client(console_app()) as owner:
+        response = await owner.get(PATH, params={"summary": "false"})
+    assert response.status_code == 200
+    assert secret not in response.text and "do-not-emit-" not in response.text
+    reports = [row for row in response.json()["items"] if row["action"] == "Отчёт о работе"]
+    preview = next(row["reason"] for row in reports if row["reference"])
+    assert len(preview) <= 240 and preview.startswith("Исправлен экран. password=[скрыто]")
+    assert preview.endswith("…") and "\n" not in preview
+    assert next(row["reason"] for row in reports if not row["reference"]) is None
+
+
 async def seed_many(cards: int = 1, events: int = 300, attempts: int = 0):
     async with get_session() as db:
         db.add_all([Task(room="main", task_id=f"card-{i}", created_by="dot", refs=[{"kind": "event", "ref": "42"}])
