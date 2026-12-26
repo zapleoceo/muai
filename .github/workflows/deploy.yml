@@ -104,9 +104,11 @@ jobs:
           quick='{"unit":[],"browser":[]}'
           if [ "$CI_EVENT" = pull_request ] && [ "$full" = false ]; then
             if ! quick="$(python3 vera3/scripts/ci_browser_scope.py --quick "$BASE" "$CI_HEAD")"; then
-              echo '::warning::Affected tests could not be selected; run the console smoke test.'
-              quick='{"unit":[],"browser":["tests/unit/test_console_gestures.py"]}'
-              browser=true
+              if [ "$browser" != true ]; then
+                echo '::error::Affected tests could not be selected. Check the comparison base and rerun.'
+                exit 1
+              fi
+              quick='{"unit":[],"browser":["tests/unit/test_console_gestures.py"],"incomplete":true}'
             fi
           fi
           echo "base=$BASE" >> "$GITHUB_OUTPUT"
@@ -524,8 +526,13 @@ jobs:
         env:
           CONSOLE_E2E: "1"
           TEST_FILES: ${{ toJSON(fromJSON(needs.docs.outputs.quick).browser) }}
+          INCOMPLETE_PLAN: ${{ fromJSON(needs.docs.outputs.quick).incomplete == true }}
         run: |
           python -c 'import json, os, subprocess, sys; sys.exit(subprocess.call([sys.executable, "-m", "pytest", "-q", "--", *json.loads(os.environ["TEST_FILES"])]))'
+          if [ "$INCOMPLETE_PLAN" = true ]; then
+            echo '::error::The console smoke test ran, but affected tests could not be selected.'
+            exit 1
+          fi
 
   # ─── 4. Early Docker validation on PRs ──────────────────────────────────
   image-plan:

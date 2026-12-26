@@ -7,27 +7,34 @@ import subprocess
 import sys
 from pathlib import Path, PurePosixPath
 
-DASHBOARD = "vera3/services/dashboard/src/dashboard/"
-CONSOLE = DASHBOARD + "console/"
-UI_ROOTS = (CONSOLE + "static/", CONSOLE + "templates/", DASHBOARD + "ui/")
-UI_FILES = {CONSOLE + path for path in (
-    "pages.py", "routes.py", "contracts.py", "queue_view.py", "queue_changes.py", "queue_search.py",
-    "live.py", "live_repo.py", "session.py", "headers.py", "mount.py", "auth_routes.py", "login.py", "prefs.py",
-    "legacy_pages.py", "direct_login.py", "library.py", "sso_repo.py",
-)} | {DASHBOARD + path for path in (
-    "render.py", "assets_routes.py", "auth_routes.py", "gmail_oauth.py", "slack_connect.py", "telegram_login.py",
-    "app.py", "auth.py", "csrf.py",
-)} | {
-    "vera3/shared/vera_shared/timeutil.py",
+DASHBOARD = "vera3/services/dashboard/"
+BROWSER_CONFIG = {
+    ".github/workflows/deploy.yml",
+    "vera3/scripts/ci_browser_scope.py",
+    "vera3/scripts/ci_install.sh",
+    "vera3/scripts/ci_constraints.txt",
+    "vera3/shared/constraints/default.txt",
+    "vera3/tests/ci_shard.py",
+    "vera3/tests/conftest.py",
     "vera3/tests/unit/console_kit.py",
+    "vera3/tests/unit/conftest.py",
 }
 SMOKE_FALLBACK = "vera3/tests/unit/test_console_gestures.py"
 
 
 def is_interface(path: str) -> bool:
-    """Static assets, HTML entry points and contracts directly used by the console."""
-    return path.startswith(UI_ROOTS) or path in UI_FILES or (
-        path.startswith(CONSOLE) and path.endswith(("_view.py", "_contracts.py")))
+    return path.startswith(DASHBOARD) or path in BROWSER_CONFIG
+
+
+def changes_dashboard_import(paths: list[str]) -> bool:
+    """Identify changed shared modules that dashboard code imports."""
+    from affected_tests import module_name, references
+
+    modules = {module_name(path) for path in paths if path.startswith("vera3/shared/vera_shared/")} - {""}
+    return bool(modules) and any(
+        references(file.read_text(encoding="utf-8")) & modules
+        for file in Path(DASHBOARD, "src").rglob("*.py")
+    )
 
 
 def uses_chromium(source: bytes) -> bool:
@@ -52,7 +59,8 @@ def _changed(base: str, head: str) -> list[str]:
 
 def needs_browser(base: str, head: str) -> bool:
     """Use both revisions so renaming or deleting a browser test still runs its suite."""
-    for path in _changed(base, head):
+    changed = _changed(base, head)
+    for path in changed:
         if is_interface(path):
             return True
         name = PurePosixPath(path)
@@ -64,7 +72,7 @@ def needs_browser(base: str, head: str) -> bool:
             source = subprocess.run(["git", "show", f"{revision}:{path}"], capture_output=True, check=False)
             if source.returncode == 0 and uses_chromium(source.stdout):
                 return True
-    return False
+    return changes_dashboard_import(changed)
 
 
 def quick_tests(base: str, head: str) -> dict[str, list[str]]:

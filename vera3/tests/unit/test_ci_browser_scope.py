@@ -13,11 +13,13 @@ needs_browser = scope["needs_browser"]
 
 
 @pytest.mark.parametrize("path", [
+    ".github/workflows/deploy.yml",
     "vera3/services/dashboard/src/dashboard/app.py",
     "vera3/services/dashboard/src/dashboard/console/headers.py",
     "vera3/services/dashboard/src/dashboard/console/mount.py",
     "vera3/services/dashboard/src/dashboard/render.py",
-    "vera3/shared/vera_shared/timeutil.py",
+    "vera3/scripts/ci_install.sh",
+    "vera3/tests/unit/conftest.py",
     "vera3/tests/unit/console_kit.py",
 ])
 def test_browser_bootstrap_and_shared_fixture_are_in_scope(path):
@@ -26,6 +28,7 @@ def test_browser_bootstrap_and_shared_fixture_are_in_scope(path):
 
 def test_only_interface_changes_and_browser_test_diffs_need_chromium(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
+    monkeypatch.syspath_prepend(str(VERA / "scripts"))
 
     def git(*args: str) -> str:
         return subprocess.check_output(["git", *args], text=True).strip()
@@ -41,8 +44,10 @@ def test_only_interface_changes_and_browser_test_diffs_need_chromium(tmp_path, m
     git("init", "-q")
     git("config", "user.name", "CI test")
     git("config", "user.email", "ci@example.invalid")
-    base = commit("README.md", "test fixture")
+    base = commit("vera3/services/dashboard/src/dashboard/app.py",
+                  "from vera_shared.timeutil import utc_naive_now")
     backend = commit("vera3/shared/vera_shared/room/task_take.py", "def choose(): pass")
+    shared_ui = commit("vera3/shared/vera_shared/timeutil.py", "def utc_naive_now(): pass")
     unit = commit("vera3/tests/unit/test_fixture_generator.py",
                   "def test_example_source(): return 'async def test_example(chromium): pass'")
     ui = commit("vera3/services/dashboard/src/dashboard/console/static/js/views/tasks.js", "let tasks;")
@@ -51,7 +56,8 @@ def test_only_interface_changes_and_browser_test_diffs_need_chromium(tmp_path, m
     git("commit", "-qm", "remove browser fixture")
 
     assert not needs_browser(base, backend)
-    assert not needs_browser(backend, unit)
+    assert needs_browser(backend, shared_ui)
+    assert not needs_browser(shared_ui, unit)
     assert needs_browser(unit, ui)
     assert needs_browser(ui, browser)
     assert needs_browser(browser, git("rev-parse", "HEAD"))
@@ -76,4 +82,6 @@ def test_workflow_requires_premerge_and_browser_scope():
     plan = next(step["run"] for step in jobs["docs"]["steps"] if step.get("id") == "scope")
     assert "--recovery-base" in plan and '"$BASE" "$CI_HEAD"' in plan
     assert 'if ! quick="$(python3 vera3/scripts/ci_browser_scope.py --quick' in plan
-    assert '"browser":["tests/unit/test_console_gestures.py"]' in plan
+    assert '"incomplete":true' in plan
+    smoke = next(step for step in jobs["console-e2e"]["steps"] if step.get("name") == "Run affected Chromium tests")
+    assert 'if [ "$INCOMPLETE_PLAN" = true ]' in smoke["run"] and "exit 1" in smoke["run"]
