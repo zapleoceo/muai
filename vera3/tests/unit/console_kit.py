@@ -1,6 +1,8 @@
 """Общее для тестов пульта: куки, приложение без lifespan, задачи, срабатывание ограничителя."""
 from __future__ import annotations
 
+import json
+import re
 from datetime import datetime
 
 import httpx
@@ -34,10 +36,18 @@ def console_token(login_at: int | None = None) -> str:
 
 
 async def _tell_failure(response: httpx.Response) -> None:
-    """Код и тело отказа сервера попадают в вывод упавшего теста: `KeyError` причину не называет."""
-    if response.status_code >= 500:
-        body = (await response.aread()).decode(errors="replace")
-        print(f"{response.request.method} {response.request.url.path}: {response.status_code} {body[:300]}")
+    """Код отказа попадает в вывод упавшего теста: `KeyError` причину не называет.
+
+    Тело не печатается: журнал CI открыт. Из него берётся только `error_code`, похожий на код."""
+    if response.status_code < 400:
+        return
+    try:
+        found = json.loads(await response.aread())
+    except ValueError:
+        found = None
+    code = found.get("error_code") if isinstance(found, dict) else None
+    known = code if isinstance(code, str) and re.fullmatch(r"[a-z][a-z_]{0,39}", code) else "unknown"
+    print(f"{response.request.method} {response.request.url.path}: {response.status_code} {known}")
 
 
 def client(app: FastAPI, *, signed_in: bool = True) -> httpx.AsyncClient:
