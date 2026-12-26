@@ -160,6 +160,9 @@ async def test_office_queue_saves_and_activates_in_one_request(served, chromium)
     await context.close()
 
 
+FOCUSED = "node => node === document.activeElement"
+
+
 @pytest.mark.parametrize("touch", [False, True])
 async def test_reorder_steps_and_keep_settings(served, chromium, touch):
     context = await chromium.new_context(viewport={"width": 375 if touch else 1280, "height": 880},
@@ -253,7 +256,9 @@ async def test_reorder_steps_and_keep_settings(served, chromium, touch):
         await page.mouse.move(**end, steps=8)
         await page.mouse.up()
     assert steps[1]["model"] in await rows.first.locator(".bq-model-picker option:checked").inner_text()
+    assert await target_grip.evaluate(FOCUSED)  # фокус идёт за перенесённым шагом
     await rows.first.get_by_role("button", name="Перетащить шаг 1", exact=False).press("ArrowDown")
+    assert await target_grip.evaluate(FOCUSED)
     picker = view.get_by_role("combobox", name="Модель шага 1")
     assert steps[0]["model"] in await picker.locator("option:checked").inner_text()
     await picker.locator("option", has_text="Terra fixture").wait_for(state="attached")
