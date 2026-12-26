@@ -6,11 +6,10 @@ import pytest
 from dashboard.console import office_pm as pm
 from dashboard.console import pm_brief
 from dashboard.console.studio_team import state as st
-from office_pm_helpers import quota, subscription
+from office_pm_helpers import listening, quota, subscription
 from sqlalchemy import select
 from test_inbox_dispatch import add
 from test_inbox_routing import here
-from test_office_pm import retry
 from vera_shared.db.models_office_registry import OfficeExecutorReportRow as Report
 from vera_shared.db.models_office_registry import OfficeExecutorRow as Reg
 from vera_shared.db.models_room import RoomTaskEventRow as Event
@@ -78,17 +77,20 @@ async def test_a_complex_card_waits_only_for_a_live_session_and_prefers_astra(sq
                            goal="Поменять цвет иконки", trusted=True, priority=0)
     assert await pm.tick()
     wait = await st.require(pm.KIND, key)
-    assert wait["state"] == "retry" and pm_models.waiting() in wait["reason"]
-    assert wait["reason"].startswith("Ожидает исполнителя") and "Astra / Opus" in wait["reason"]
-    await add(sqlite_db, here("Acer_Panel"), _profile("Acer_Panel", SOL))
+    assert wait["state"] == "ready" and wait["stage"] == pm.CHOOSING and pm_models.waiting() in wait["reason"]
+    assert "Ожидает исполнителя" in wait["reason"] and "Astra / Opus" in wait["reason"]
+    await add(sqlite_db, here("Acer_Panel"), listening(_profile("Acer_Panel", SOL), utc_naive_now()))
     await add(sqlite_db, quota("Acer_Panel"))
-    await retry(key)
+    # A new issue exercises initial selection. The first card already belongs to delivery.
+    key = await pm.enqueue(task_id="test-routed", project="Vera", title="Пульт",
+                           goal="Поменять цвет кнопки", trusted=True, priority=0)
+    assert await pm.tick()
     ready = await st.require(pm.KIND, key)
-    assert ready["state"] == "ready" and ready["executor_model"] == SOL
+    assert ready["state"] == "ready" and ready["executor_model"] == SOL, ready.get("reason")
     assert SOL in ready["executor_reason"] and "ниже рекомендованной" in ready["executor_reason"]
     assert "acer" not in ready["executor_reason"].casefold()
     assert ready["models"] == ["astra", "opus"] and ready["priority"] == 0 and ready["qa_required"]
-    assert broker.await_count == 1
+    assert broker.await_count == 2
     async with sqlite_db() as db:
         task = await db.get(pm.Task, ("main", key))
         assert task.responsible == "Acer_Panel" and task.priority == 0
@@ -97,7 +99,7 @@ async def test_a_complex_card_waits_only_for_a_live_session_and_prefers_astra(sq
         assert ready["executor_reason"] in await db.scalars(select(Event.text))
         now = utc_naive_now()
         assert await pm_models.eligible(db, task, now, ("Acer_Panel",)) == ("Acer_Panel",)
-    await add(sqlite_db, here("Acer_Vera"), _profile("Acer_Vera", ASTRA), quota("Acer_Vera"))
+    await add(sqlite_db, here("Acer_Vera"), listening(_profile("Acer_Vera", ASTRA), utc_naive_now()), quota("Acer_Vera"))
     async with sqlite_db() as db:
         task = await db.get(pm.Task, ("main", key))
         # The recommended family is offered before the weaker one, nobody is left out.
