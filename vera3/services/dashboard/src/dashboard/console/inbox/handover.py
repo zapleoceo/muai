@@ -14,6 +14,7 @@ from vera_shared.inbox.routing import JIRA_ONLY as JIRA_ONLY
 from vera_shared.office.dispatcher_names import SERVER_DISPATCHER
 from vera_shared.office.intake_common import office_room
 from vera_shared.office.owner_task import keep_request
+from vera_shared.office.request_terms import kind_note
 from vera_shared.room import task_open
 from vera_shared.room.task_events import record_event
 from vera_shared.timeutil import utc_naive_now
@@ -126,7 +127,10 @@ async def open_card(db: AsyncSession, row: Row, result: Row, kind: str) -> str:
     if project and project != PRIVATE:
         step += f" Проект: {project}."
     if row.get("owner_answer"):
-        step += " Владелец уже ответил, ответ записан во входящем."
+        step += (f" На вопрос ответил агент {by}, не владелец, ответ записан во входящем."
+                 if (by := row.get("answer_agent")) else " Владелец уже ответил, ответ записан во входящем.")
+    elif kind in (OWNER, NO_DEPARTMENT) and (matter := result.get("matter")):
+        step += f" {kind_note(matter)}"
     step += context.remarks(row, result)
     if brief and kind not in (ALARM, ALARM_REVIEW):
         step += f" Суть: {brief}"

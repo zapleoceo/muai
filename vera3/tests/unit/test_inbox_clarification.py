@@ -15,7 +15,7 @@ from vera_shared.db.models_console import ConsoleStudioItemRow as Item
 from vera_shared.inbox.clarification import (
     KIND,
     answer_clarification,
-    owner_answer,
+    read_answer,
     request_clarification,
 )
 from vera_shared.ingest.gmail_ids import event_key
@@ -65,7 +65,7 @@ async def test_single_question_answer_and_replay(sqlite_db):
     assert await office.handle_reply(reply, 123, 456)
     assert await office.handle_reply(reply, 123, 456)
     reply.reply.assert_awaited_once()
-    assert await owner_answer(ident) == reply.text
+    assert (await read_answer(ident))["owner_answer"] == reply.text
     async with get_session() as db:
         job = await db.get(Item, ("inbox_job", str(ident)))
         assert job.body["state"] == "queued" and "due" in job.body
@@ -86,7 +86,7 @@ async def test_legacy_panel_answer_rollback_and_no_blast(sqlite_db):
         async with get_session() as db:
             assert await answer_clarification(db, ident, "Вера")
             raise RuntimeError("rollback")
-    assert await owner_answer(ident) is None
+    assert (await read_answer(ident))["owner_answer"] is None
     async with get_session() as db:
         assert (await db.get(Item, (KIND, str(ident)))).body["delivery"] == "manual"
         assert not await db.get(Item, ("inbox_job", str(ident)))
@@ -106,9 +106,9 @@ async def test_recover_uncommitted_receipt_without_resending(sqlite_db, crash):
         original = sender.await_args.args[1]
     assert not await office.send_next(AsyncMock(), 123, 456)
     assert await office.handle_reply(_reply(original + "!", "Иное", 33), 123, 456)
-    assert await owner_answer(ident) is None
+    assert (await read_answer(ident))["owner_answer"] is None
     assert await office.handle_reply(_reply(original, "step"), 123, 456)
-    assert await owner_answer(ident) == "step"
+    assert (await read_answer(ident))["owner_answer"] == "step"
     async with get_session() as db:
         assert (await db.get(Item, (KIND, str(ident)))).body["delivery"] == "sent"
 
@@ -138,7 +138,7 @@ async def test_old_queue_is_untouched_and_never_retried(sqlite_db, state):
     async with get_session() as db:
         assert (await db.get(Item, (KIND, str(ident)))).body == before
         assert await answer_clarification(db, ident, "personal")
-    assert await owner_answer(ident) == "personal"
+    assert (await read_answer(ident))["owner_answer"] == "personal"
 
 
 @pytest.mark.parametrize("case", ["history", "hidden", "low", "notice", "card", "tail", "closed"])
@@ -194,7 +194,7 @@ async def test_only_provider_ids_in_private_question(sqlite_db, channel):
     async with get_session() as db:
         assert "example.invalid" not in str((await db.get(Item, (KIND, str(ident)))).body)
     assert await office.handle_reply(_reply(original, "Да"), 123, 456)
-    assert await owner_answer(ident) == "Да"
+    assert (await read_answer(ident))["owner_answer"] == "Да"
 
 
 @pytest.mark.parametrize("case", ["id", "bare", "mention", "override"])

@@ -12,7 +12,7 @@ from dashboard.console import studio_broker
 from dashboard.console.department import role_worker, roles, store, worker
 from dashboard.console.financier import (
     agent,
-    backlog_queue,
+    backlog_answers,
     card,
     engine_role,
     event_review,
@@ -449,7 +449,7 @@ async def test_backlog_keeps_its_workflow_and_remembers_the_group(sqlite_db, mon
     async def similar(_refs, _tx):
         return {"count": 1, "tx_ids": [1], "first_day": TODAY}
 
-    monkeypatch.setattr(backlog_queue, "similar", similar)
+    monkeypatch.setattr(backlog_answers, "similar", similar)
     with pytest.raises(resume.Deferred):
         await engine_role.review.review_tx(tx, CTX, service._ask("chat:fast", resume.BACKLOG), gate)
     assert not found.evidence and gate.busy == {group}

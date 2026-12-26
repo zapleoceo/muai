@@ -140,7 +140,6 @@ class CommandOutbox(FailedCommands):
             self._note_rejected(info)
             return
         self._pause(path, now, reply_kind(info))
-        log.debug("поручение %s: ответ сервера %s", path.stem, info)
 
     def _pause(self, path: Path, now: float, kind: str) -> None:
         """Пауза от начала прохода (`now`), а не от момента сбоя, как у сессий."""

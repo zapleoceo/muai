@@ -13,7 +13,7 @@ from pydantic import BaseModel
 from sqlalchemy.exc import SQLAlchemyError
 
 from dashboard.console.financier import (
-    backlog_queue,
+    backlog_state,
     deps_io,
     flag,
     runs,
@@ -48,7 +48,7 @@ class FinancierCard(BaseModel):
 
 async def financier_card(now: datetime) -> FinancierCard:
     card = FinancierCard(enabled=flag.enabled(), queue=await deps_io.inbox_count(),
-                         open_suggestions=await suggestions.count(), backlog=await backlog_queue.state())
+                         open_suggestions=await suggestions.count(), backlog=await backlog_state.state())
     try:
         found = await runs.recent(limit=50)
         nightly_runs = await runs.recent("nightly", 1, with_summary=True)

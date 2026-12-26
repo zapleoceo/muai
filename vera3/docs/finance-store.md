@@ -247,8 +247,11 @@ JSON-теле: вариант «параметры в адресе + пусто�
 ## Poster: личная история в Veranda
 
 `poster` читает данные владельца напрямую из Poster, `poster_sync` раз в час сохраняет прочитанное (после ошибки повтор
-через 10 минут). `poster` пропускает только `clients.getClient`, `dash.getTransactions`, `finance.getTransactions` и
-`finance.getAccounts`, всегда GET.
+через 10 минут). Показ отделён от чтения: `poster_status` называет состояние чтения (`fresh`, `read_status`, `has`, `covers`,
+`flow_status`), `poster_rows` собирает строку для экрана (`item`) и подсказку пары (`propose`), `poster_overview` — обзор,
+сверку депозита и решение владельца (`decide`), `poster_names` — общие имена источника и счетов.
+`poster` пропускает только `clients.getClient`, `dash.getTransactions`, `finance.getTransactions` и `finance.getAccounts`,
+всегда GET.
 
 **Привязка.** `VERA_POSTER_CLIENT_ID` — id клиента, `VERA_POSTER_ACCOUNT` — подтверждённый номер аккаунта Poster,
 `VERA_POSTER_TOKEN` — ключ вида `<номер аккаунта>:<32 знака>` (документация Poster, `authApi`). `configured()` требует
@@ -335,7 +338,7 @@ JSON-теле: вариант «параметры в адресе + пусто�
 `deposit_repo.account` — счёт депозита `poster:<account_scope()>` и счёт заказов и дивидендов с окончанием `:cafe`,
 `entries` — история обоих, `repo.scope_report` — состояние чтения
 одной области (`fin_sync_state`, `source='poster'`). Остаток зеркало 095 пишет на ручной счёт с тем же именем.
-`PosterError` хранит только код ответа. Тесты: `tests/unit/test_finance_poster.py`,
+`PosterError` хранит только код ответа. Тесты: `tests/unit/test_finance_poster.py`, `test_finance_poster_browser.py` (экран),
 `tests/integration/test_finance_tables_pg.py`.
 
 ## Репозиторий `vera_shared.finance.repo`
