@@ -1,33 +1,13 @@
 import {createHash} from 'node:crypto'
 import {downloadContentFromMessage} from '@whiskeysockets/baileys'
+import {drain as outbox,post} from './outbox.mjs'
 
-export async function deliver(row, transport=fetch) {
-  const response=await transport('http://gateway:8000/event/whatsapp',{
-    method:'POST',body:JSON.stringify(row),redirect:'error',signal:AbortSignal.timeout(20000),
-    headers:{'content-type':'application/json','x-internal-secret':process.env.INTERNAL_SECRET}
-  })
-  if (!response.ok) {
-    await response.body?.cancel()
-    throw Error('gateway')
-  }
-  const ack=await response.json()
-  if (ack.ok!==true || !Number.isSafeInteger(ack.event_id) || ack.event_id<1) throw Error('ack')
+export function deliver(row, transport=fetch) {
+  return post('http://gateway:8000/event/whatsapp',row,transport)
 }
 
-export async function drain(db, send=deliver) {
-  let ok=true
-  for (let i=0;i<100;i++) {
-    const item=db.next()
-    if (!item) break
-    try {
-      await send(item.event)
-      db.sent(item.id)
-    } catch {
-      ok=false
-      db.retry(item.id,Date.now()+Math.min(300000,3000*2**Math.min(7,item.retry)))
-    }
-  }
-  return ok
+export function drain(db, send=deliver, log) {
+  return outbox(db,send,log)
 }
 
 // 410: the keys are gone, 404: WhatsApp has deleted the file, 502: worth another try.

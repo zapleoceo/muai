@@ -136,6 +136,17 @@ async def event_open(event_id: int) -> bool:
         return await s.scalar(select(Item.personal).where(_items({str(event_id)}))) is False
 
 
+async def personal_card_events(db: AsyncSession, event_ids: set[int]) -> set[int]:
+    """Which of these events have a personal Office card made from them."""
+    wanted = {str(ident) for ident in event_ids}
+    cards = await db.execute(select(Task.task_id, Task.refs, Task.project, Task.personal).where(
+        Task.room == office_room(), Task.personal.is_not(False)))
+    personal = {card.task_id: _event_ids(card.task_id, card.refs) for card in cards if is_personal(card)}
+    items = await db.execute(select(Item.source_ref, Item.task_id).where(_items(wanted)))
+    linked = {ref for ref, task_id in items if task_id in personal}
+    return {int(ident) for ident in wanted & linked.union(*personal.values())}
+
+
 async def holds_card_of(event_id: int, principal: str, instance: str | None) -> bool:
     """The caller holds the card the server made from this item now. Anybody may write refs, so only the number of
     the card counts. A personal card or item stays closed."""
