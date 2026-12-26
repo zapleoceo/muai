@@ -137,7 +137,7 @@ async def test_concurrent_executor_sends_and_tracker_keep_one_real_receipt(pg_db
 async def test_late_voice_worker_hold_cannot_reopen_delivered_row(pg_db, monkeypatch):
     from unittest.mock import patch
 
-    from bot_telegram import help_worker, voice_worker
+    from bot_telegram import help_worker, voice_step
     from vera_shared.db.engine import get_session
     from vera_shared.db.models_voice import VoiceCommandRow
     from vera_shared.timeutil import utc_naive_now
@@ -152,8 +152,8 @@ async def test_late_voice_worker_hold_cannot_reopen_delivered_row(pg_db, monkeyp
     async def send(_h, _p):
         return 124
 
-    with patch.object(voice_worker, "open_and_notify", pause):
-        pending = asyncio.create_task(voice_worker.process_one(send, 1))
+    with patch.object(voice_step, "open_and_notify", pause):
+        pending = asyncio.create_task(voice_step.process_one(send, 1))
         await asyncio.wait_for(opened.wait(), 5)
         row = await _done_row()
         assert await help_worker.deliver_result(send, row, utc_naive_now())

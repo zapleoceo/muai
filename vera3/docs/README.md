@@ -61,6 +61,7 @@
 | [voice-commands.md](./voice-commands.md) | Голосовые поручения «Вера, мне нужна помощь» |
 | [voice-preliminary.md](./voice-preliminary.md) | Предварительный ответ Веры и проверка исполнителем |
 | [voice-result-repair.md](./voice-result-repair.md) | Кто владеет результатом голосового поручения и доставкой |
+| [voice-worker-modules.md](./voice-worker-modules.md) | Голосовой цикл бота: модули и где подменять в тестах |
 | [gmail-poller.md](./gmail-poller.md) | Приём почты Gmail: модули поллера и их обязанности |
 | [claude-ingestor.md](./claude-ingestor.md) | Рабочие сессии Claude Code в мозг |
 | [telegram-chat-ids.md](./telegram-chat-ids.md) | Telegram: единые ключи диалогов |
