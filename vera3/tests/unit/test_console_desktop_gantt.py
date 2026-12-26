@@ -28,7 +28,10 @@ async def test_gantt_uses_intervals_and_plan(sqlite_db):
                         plan_end=now + timedelta(hours=1) if key == "personal-task" else None))
         await db.flush()
         for key in ("personal-task", "SIN-123"):
-            for kind, minutes in [("claimed", 60), ("review", 45), ("done", 30)]:
+            events = [("claimed", 60), ("review", 45), ("done", 30)]
+            if key == "personal-task":
+                events.insert(1, ("progress", 55))
+            for kind, minutes in events:
                 db.add(Event(room="main", task_id=key, kind=kind, at=now - timedelta(minutes=minutes),
                              agent="codex", session="Acer", text="private body"))
     view = await desktop_gantt()
@@ -37,9 +40,10 @@ async def test_gantt_uses_intervals_and_plan(sqlite_db):
     assert [(bar.kind, bar.end - bar.start) for bar in lane.bars] == [
         ("held", timedelta(minutes=15)), ("review", timedelta(minutes=15)), ("plan", timedelta(hours=1))]
     assert [(bar.label, bar.agent, bar.session) for bar in lane.bars[:2]] == [
-        ("держал задачу, о работе не отметился", "codex", "Acer"), ("ждал проверки", "codex", "Acer")]
+        ("держал задачу, время работы не измерено", "codex", "Acer"), ("ждал проверки", "codex", "Acer")]
     assert [(mark.kind, mark.label, mark.count) for mark in lane.marks] == [
-        ("take", "взял задачу", 1), ("check", "отдал на проверку", 1), ("done", "закончил задачу", 1)]
+        ("take", "взял задачу", 1), ("note", "написал о ходе работы", 1),
+        ("check", "отдал на проверку", 1), ("done", "закончил задачу", 1)]
     # события рабочей карточки стоят отдельной строкой без её названия
     assert [mark.label for mark in view.loose] == [
         "взял задачу (рабочая задача)", "отдал на проверку (рабочая задача)", "закончил задачу (рабочая задача)"]
@@ -50,6 +54,19 @@ async def test_gantt_uses_intervals_and_plan(sqlite_db):
         assert response.status_code == 200
         assert response.json()["items"][0]["task_id"] == "personal-task"
         assert (await api.get("/console/api/desktop/gantt", params={"period": "invalid"})).status_code == 422
+    async with sqlite_db() as db:
+        start = now - timedelta(minutes=10)
+        db.add(Task(room="main", task_id="active-personal-task", title="active-personal-task", created_by="codex",
+                    status="in_progress", created_at=start, updated_at=now, lease_until=now + timedelta(hours=1)))
+        await db.flush()
+        for kind, at in [("claimed", start), ("progress", now - timedelta(minutes=5))]:
+            db.add(Event(room="main", task_id="active-personal-task", kind=kind, at=at, agent="codex", session="Acer"))
+    active = await desktop_gantt()
+    lane = next(item for item in active.items if item.task_id == "active-personal-task")
+    assert [(bar.kind, bar.label, bar.start, bar.end) for bar in lane.bars] == [
+        ("held", "держит задачу, время работы не измерено", start, active.now)]
+    assert [(mark.kind, mark.label) for mark in lane.marks] == [
+        ("take", "взял задачу"), ("note", "написал о ходе работы")]
 
 
 @pytest.mark.asyncio
