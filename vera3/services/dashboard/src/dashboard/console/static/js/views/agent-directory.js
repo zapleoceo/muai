@@ -78,7 +78,7 @@ export function agentDirectory(pick) {
     const chart = weekChart(people.map(item => item.person).filter(Boolean));
     if (chart) chart.dataset.key = "week";
     return [
-      !data.roomAvailable && sub("Офис не отвечает. Регистрации и сессии недоступны."),
+      data.roomAvailable === false && sub("Офис не отвечает. Регистрации и сессии недоступны."),
       data.profiles === null && sub("Studio не отвечает. Профили недоступны."),
       section("Исполнители", people), section("Профили Studio", agents),
       !people.length && !agents.length && h("p", {class:"muted"}, "Нет совпадений"),

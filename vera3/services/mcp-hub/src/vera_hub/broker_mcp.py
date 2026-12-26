@@ -15,7 +15,6 @@ import asyncio
 import json
 import os
 import re
-import sys
 from typing import Any
 
 import httpx
@@ -33,11 +32,11 @@ from vera_hub.broker_tools import (
     find_op,
 )
 from vera_hub.caller import AGENT_HEADER, caller_of
+from vera_hub.stdio_server import StdioTools, serve
 
 ORIGIN = "https://aib.zapleo.com"
 KEY_ENV = "BROKER_MANAGEMENT_KEY"
 WRITES_FLAG = "--allow-writes"
-PROTOCOL_VERSION = "2025-06-18"
 SERVER_INFO = {"name": "vera-broker", "version": "2.0"}
 DEADLINE_S = 50.0  # меньше таймаута апстрима (60 с): агент получает ответ, а не обрыв
 MAX_BODY = 4_000_000
@@ -74,8 +73,10 @@ def _failed(op: Op, text: str, *, unclear: bool = False, **extra: Any) -> dict[s
     return _text_result(out, error=True)
 
 
-class BrokerConnector:
+class BrokerConnector(StdioTools):
     """MCP-сервер коннектора без транспорта: `handle(msg)` → ответ или None."""
+
+    server_info = SERVER_INFO
 
     def __init__(self, key: str, *, writes: bool = False,
                  transport: httpx.AsyncBaseTransport | None = None) -> None:
@@ -142,56 +143,12 @@ class BrokerConnector:
             return _failed(op, text, unclear=True, status=status)
         return _text_result(shape(body, offset, self._key))
 
-    async def handle(self, msg: Any) -> dict[str, Any] | None:
-        if not isinstance(msg, dict) or "id" not in msg:
-            return None  # уведомления (notifications/initialized) ответа не ждут
-        rid, method = msg["id"], msg.get("method")
-        params = msg.get("params") if isinstance(msg.get("params"), dict) else {}
-        if method == "initialize":
-            result: dict[str, Any] = {"protocolVersion": PROTOCOL_VERSION,
-                                      "capabilities": {"tools": {"listChanged": False}},
-                                      "serverInfo": SERVER_INFO}
-        elif method == "ping":
-            result = {}
-        elif method == "tools/list":
-            result = {"tools": [t.view() for t in self.tools.values()]}
-        elif method == "tools/call" and isinstance(params.get("name"), str):
-            args = params.get("arguments") or {}
-            if not isinstance(args, dict):
-                return _rpc_error(rid, -32602, "arguments must be an object")
-            result = await self.call(params["name"], args, caller_of(params))
-        else:
-            return _rpc_error(rid, -32601, "method not found")
-        return {"jsonrpc": "2.0", "id": rid, "result": result}
+    def tool_specs(self) -> list[dict[str, Any]]:
+        return [t.view() for t in self.tools.values()]
 
-
-def _rpc_error(rid: Any, code: int, message: str) -> dict[str, Any]:
-    return {"jsonrpc": "2.0", "id": rid, "error": {"code": code, "message": message}}
-
-
-async def serve(connector: BrokerConnector) -> None:
-    """stdio: одна строка — одно сообщение JSON-RPC; вызовы идут параллельно."""
-    lock, pending = asyncio.Lock(), set()
-
-    async def answer(msg: Any) -> None:
-        reply = await connector.handle(msg)
-        if reply is not None:
-            async with lock:
-                # битый Unicode из ответа модели заменяется: иначе запись в stdout упала бы
-                line_out = json.dumps(reply, ensure_ascii=False).encode("utf-8", "replace").decode()
-                sys.stdout.write(line_out + "\n")
-                sys.stdout.flush()
-
-    while line := await asyncio.to_thread(sys.stdin.readline):
-        try:
-            msg = json.loads(line)
-        except ValueError:
-            continue
-        task = asyncio.create_task(answer(msg))
-        pending.add(task)
-        task.add_done_callback(pending.discard)
-    if pending:
-        await asyncio.gather(*pending, return_exceptions=True)
+    async def call_tool(self, name: str, args: dict[str, Any],
+                        params: dict[str, Any]) -> dict[str, Any]:
+        return await self.call(name, args, caller_of(params))
 
 
 def main(argv: list[str] | None = None) -> None:

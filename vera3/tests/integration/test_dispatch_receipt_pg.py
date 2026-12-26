@@ -199,7 +199,12 @@ async def test_two_dispatchers_ask_duet_once_and_make_one_offer(monkeypatch):
     from datetime import timedelta
     from unittest.mock import AsyncMock
 
-    from bot_telegram import dispatcher
+    from bot_telegram import (
+        dispatch_delivery,
+        dispatch_handoff,
+        dispatch_state,
+        dispatcher,
+    )
     from sqlalchemy import select
     from vera_mcp import duet_wake
     from vera_shared import duet_wake as target
@@ -212,9 +217,10 @@ async def test_two_dispatchers_ask_duet_once_and_make_one_offer(monkeypatch):
     from vera_shared.voice_help.fast_receive import receive_state
 
     now = [utc_naive_now()]
-    monkeypatch.setattr(dispatcher, "utc_naive_now", lambda: now[0])
-    monkeypatch.setattr(dispatcher, "nbu_public_rate", AsyncMock(return_value=None))
-    monkeypatch.setattr(dispatcher.random, "uniform", lambda a, b: 1.0)
+    for module in (dispatcher, dispatch_delivery, dispatch_handoff):
+        monkeypatch.setattr(module, "utc_naive_now", lambda: now[0])
+    monkeypatch.setattr(dispatch_handoff, "nbu_public_rate", AsyncMock(return_value=None))
+    monkeypatch.setattr(dispatch_state.random, "uniform", lambda a, b: 1.0)
     task = "help-vc-race"
     await tasks.open_task(room=ROOM, task_id=task, agent="vera", title="synthetic", project="Vera", priority=0,
                           paths=None, auto_pickup=True, refs=[{"kind": "voice_command", "ref": "vc-race"}])

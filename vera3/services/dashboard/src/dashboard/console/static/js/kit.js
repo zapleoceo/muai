@@ -1,4 +1,5 @@
 /** Общие кирпичи окон Vera OS (из Vera Studio): значки, кнопки, карточка в окне, формы, запросы. */
+import { exchange, foreignBuild } from "./api.js";
 import { fill, h } from "../js/dom.js";
 import { usd } from "../js/format.js";
 import { picture } from "../js/library.js";
@@ -105,11 +106,11 @@ export function toast(msg,tone="info"){
 /** Незаписанный ввод: обновление страницы его сотрёт. */
 const typed=()=>[...document.querySelectorAll("textarea,input:not([type=checkbox],[type=radio],[type=hidden],[type=button],[type=submit])")].some(f=>f.value!==f.defaultValue);
 /** Код или оформление действия не загрузились. «Пульт обновился» говорим, только когда это доказано:
- * код чужой сборки сервер не отдаёт (404); метка в адресе обходит копию в Cloudflare. Без связи и при прочих сбоях сообщение нейтральное.
+ * код чужой сборки сервер не отдаёт (404). Без связи и при прочих сбоях сообщение нейтральное.
  * Браузер помнит неудачный импорт, поэтому в обоих случаях помогает новая страница; действие не повторяется.
  * Подсказка не исчезает сама, её сменит следующее сообщение или перезагрузка. */
 export async function loadFailed(){
-  const foreign=await fetch(new URL("./kit.js?check="+Date.now(),import.meta.url),{cache:"no-store"}).then(r=>r.status===404,()=>false);
+  const foreign=await foreignBuild();
   const el=$("#toast");
   el.setAttribute("role","alert");el.dataset.tone=foreign?"info":"error";el.dataset.stale="";
   el.replaceChildren(h("span",{},foreign?"Пульт обновился. Обновите страницу":"Не удалось загрузить. Обновите страницу"),
@@ -189,14 +190,12 @@ export function form(submitText,save,...kids){
 export function errorPanel(err,fn){
   return box("empty",h("p",{},err.message),button("Повторить",fn,"plain","refresh"));
 }
-export async function api(path,data){
-  const options={credentials:"same-origin",signal:AbortSignal.timeout(25000),cache:"no-store"};
+/** `limits`: свой срок `ms` долгому действию, `write:false` чтению через POST. */
+export async function api(path,data,limits){
+  const options={cache:"no-store"};
   if(data!==undefined)Object.assign(options,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(data)});
-  let resp;
-  try{resp=await fetch("api/"+path,options);}
-  catch{throw new Error("Нет ответа. Проверьте соединение и обновите данные.");}
+  const {response:resp,body}=await exchange("api/"+path,options,limits);
   if(resp.status===401){location.replace("./");throw new Error("Сессия завершена");}
-  const body=await resp.json().catch(()=>null);
   if(!resp.ok||body===null)throw Object.assign(new Error(typeof body?.detail==="string"?body.detail:
     resp.status===422?"Проверьте формат полей.":"Не удалось получить данные ("+resp.status+")"),{status:resp.status});
   return body;

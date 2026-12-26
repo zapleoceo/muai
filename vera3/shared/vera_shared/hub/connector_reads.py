@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import re
 from dataclasses import dataclass
 
@@ -26,11 +27,24 @@ _DATA_RULE = (
 )
 
 
+#: Reasons of a read without text, besides the codes of agent_tools.REASONS.
+BAD_CHOICE = "bad_choice"  # the selector answered with an unknown tool or invented arguments
+EMPTY = "empty"            # the tool answered without text
+FAILED = "failed"          # selection failed (Broker or another error); only the type is logged
+
+log = logging.getLogger(__name__)
+_SAFE = re.compile(r"[A-Za-z0-9_:.-]{1,96}")
+
+
 @dataclass(frozen=True)
 class Observation:
+    """`text` is untrusted data. Without text `reason` is a short code, or "" if nothing was read
+    on purpose (no grants, no catalog, the selector chose no tool)."""
+
     name: str = ""
     text: str = ""
     cost: float = 0.0
+    reason: str = ""
 
     def context(self) -> str:
         if not self.text:
@@ -87,10 +101,10 @@ async def read_context(subject: str, task: str, *, model: str | None = None,
     """Never pass memory, history, previous jobs, role settings or connector credentials to selection."""
     if not task.strip() or len(task) > 4000 or redact_view(task) != task:
         return Observation()
-    cost = 0.0
+    cost, name = 0.0, ""
     try:
         async with asyncio.timeout(20):
-            catalog = _catalog(await agent_tools.list_tools(subject))
+            catalog = _catalog(await agent_tools.list_tools(subject, strict=True))
             if not catalog:
                 return Observation()
             answer, meta = await chat_async_via_broker(
@@ -101,20 +115,41 @@ async def read_context(subject: str, task: str, *, model: str | None = None,
                               {"task": task, "tools": list(catalog.values())}, ensure_ascii=False)}],
             )
             cost = float(meta.get("cost_usd") or 0)
-            choice = json.loads(answer)
+            try:
+                choice = json.loads(answer)
+            except (TypeError, ValueError):
+                return _failed(subject, "", BAD_CHOICE, cost)
+            if (isinstance(choice, dict) and choice.get("tool") is None
+                    and set(choice) <= {"tool", "arguments"}):
+                return Observation(cost=cost)  # the selector decided that no read is needed
             if not isinstance(choice, dict) or set(choice) != {"tool", "arguments"}:
-                return Observation(cost=cost)
-            name, args = choice["tool"], choice["arguments"]
-            if name not in catalog or not _arguments(catalog[name], args, task):
-                return Observation(cost=cost)
+                return _failed(subject, "", BAD_CHOICE, cost)
+            chosen, args = choice["tool"], choice["arguments"]
+            if chosen not in catalog or not _arguments(catalog[chosen], args, task):
+                return _failed(subject, "", BAD_CHOICE, cost)
+            name = chosen
             result = await agent_tools.call_tool(subject, name, args)
             if result.get("isError") is not False:
-                return Observation(cost=cost)
+                reason = result.get("reason")
+                return _failed(subject, name, reason if reason in agent_tools.REASONS
+                               else agent_tools.REFUSED, cost)
             text = "\n".join(p["text"] for p in result["content"]
                              if p.get("type") == "text" and isinstance(p.get("text"), str)).strip()
             if text:
                 return Observation(name, redact_view(text)[:6000], cost)
-    except Exception:
-        # Denial, invalid responses and network failures carry no model-visible diagnostics.
-        pass
-    return Observation(cost=cost)
+            return _failed(subject, name, EMPTY, cost)
+    except agent_tools.HubToolError as exc:
+        return _failed(subject, name, exc.reason, cost)
+    except TimeoutError:
+        return _failed(subject, name, agent_tools.TIMEOUT, cost)
+    except Exception as exc:
+        # The model and the caller get only a code; texts of errors and answers stay out.
+        log.warning("connector read error type: %s", type(exc).__name__)
+        return _failed(subject, name, FAILED, cost)
+
+
+def _failed(subject: str, tool: str, reason: str, cost: float) -> Observation:
+    log.warning("connector read failed: subject=%s tool=%s reason=%s",
+                subject if _SAFE.fullmatch(subject) else "-",
+                tool if _SAFE.fullmatch(tool) else "-", reason)
+    return Observation(cost=cost, reason=reason)

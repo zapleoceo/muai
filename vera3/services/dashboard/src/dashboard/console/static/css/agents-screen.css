@@ -6,6 +6,11 @@
 .ag-counters .ag-count { margin:0; padding:4px 10px; border:1px solid var(--line);
   border-radius:var(--radius-control); background:var(--surface); color:var(--muted); font-size:var(--fs-m); font-weight:var(--fw-medium) }
 .ag-count strong { color:var(--ink); font-size:var(--fs-l); font-variant-numeric:tabular-nums }
+.ag-notes { height:24px }
+.ag-notes p { height:100%; display:flex; gap:8px; align-items:center }
+.ag-notes span { overflow:hidden; display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:1 }
+.ag-notes button { flex:none; align-self:center }
+@media (max-width:700px) { .ag-notes { height:44px } .ag-notes span { -webkit-line-clamp:2 } }
 .ag-flow { display:grid; grid-template-columns:minmax(0,.9fr) minmax(0,1.2fr) minmax(0,1.8fr); gap:10px; align-items:start }
 .ag-screen .ag-node { min-width:0; border:1px solid var(--line); border-radius:var(--radius-card); background:var(--surface); color:inherit; text-align:left }
 .ag-screen .ag-node:not(.ag-node-head) { display:block; padding:0; }

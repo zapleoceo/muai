@@ -1,6 +1,6 @@
 /** Связка модулей Vera Studio со столом: кэш запросов `api/studio/*`, штат, карточка запуска,
  * черновик задачи и тихое обновление окон Брокера, Веры и Агентов (Офис обновляет поток `live.js`). */
-import { style } from "../apps.js";
+import { arrive } from "../apps.js";
 import { invalidate } from "../store.js";
 import { inputSummary, splitAgent, titles } from "./agent-fields.js";
 import { api, loadFailed, toast } from "../kit.js";
@@ -58,7 +58,7 @@ export function studioContext(desk, { task }) {
     const section = panel?.section;
     let view;
     try {
-      [view] = await Promise.all([module, id === "team" && style("agents")]);
+      view = await arrive(module, id === "team" && "agents");
     } catch { loadFailed(); return; }
     try {
       if (panel && desk.focus() === id && panel.section === section) await render(view);

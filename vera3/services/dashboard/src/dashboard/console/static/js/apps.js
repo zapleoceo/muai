@@ -3,6 +3,7 @@
  * поэтому набранный текст не теряется при переключении. Разделы Брокера, Веры и Агентов
  * рисуются заново модулями Vera Studio (`static/js/views/`). Ключ раздела уникален на всё
  * приложение: он же адрес в `#hash` (`#tasks`, `#connectors`). */
+import { foreignBuild } from "./api.js";
 import { snifferRoute } from "./sniffer-route.js";
 
 // Окно загружает код только выбранного раздела. Пока модуль в пути,
@@ -24,9 +25,22 @@ export function style(name) {
   return ready;
 }
 
-/** Код раздела не загрузился: сборка на сервере сменилась или нет сети. Повтор того же импорта браузер
- * берёт из памяти и снова отвечает ошибкой, поэтому помогает только новая страница. Раздел сохраняется в адресе. */
-export function reloadPage() {
+const CODE_MS = 30000;
+
+/** Код и оформление раздела со сроком: зависший импорт сам не заканчивается. `code` у ошибки — не загрузился сам код. */
+export function arrive(module, css) {
+  let timer;
+  const late = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error("Сервер не ответил за 30 с.")), CODE_MS);
+  });
+  return Promise.race([Promise.all([module, style(css)]), late]).then(([mod]) => mod, (error) => {
+    throw Object.assign(new Error(error.message, { cause: error }), { code: true });
+  }).finally(() => clearTimeout(timer));
+}
+
+/** Раздел не загрузился: причина и кнопка. Повтор того же импорта браузер берёт из памяти и снова отвечает
+ * ошибкой, поэтому помогает только новая страница. Раздел сохраняется в адресе. */
+export function reloadPage(error) {
   const again = document.createElement("button");
   again.type = "button";
   again.className = "plain";
@@ -34,17 +48,19 @@ export function reloadPage() {
   again.onclick = () => location.reload();
   const said = document.createElement("p");
   said.textContent = "Раздел не загрузился.";
+  const why = document.createElement("p");
+  why.setAttribute("role", "alert");
+  why.textContent = !error?.code ? "Ошибка раздела: " + (error?.message || "причина неизвестна")
+    : /^(Сервер|Не удалось)/.test(error.message) ? error.message : "Код раздела не пришёл. Проверьте соединение.";
+  if (error?.code) foreignBuild().then((foreign) => { if (foreign) why.textContent = "Пульт обновился."; });
   const panel = document.createElement("div");
   panel.className = "empty";
-  panel.append(said, again);
+  panel.append(said, why, again);
   return panel;
 }
 
-/** Раздел без своего экрана: рисуется заново. `stale` у ошибки — не загрузился сам код. */
-const drawn = (load, key, css) => async (...args) => {
-  const [mod] = await Promise.all([load(), style(css)]).catch(error => { throw Object.assign(error, { stale: true }); });
-  return mod[key](...args);
-};
+/** Раздел без своего экрана: рисуется заново. */
+const drawn = (load, key, css) => async (...args) => (await arrive(load(), css))[key](...args);
 
 function lazy(load, key, css) {
   return (root, ctx) => {
@@ -52,7 +68,7 @@ function lazy(load, key, css) {
     function mount() {
       if (!ready) {
         root.textContent = "Загрузка…";
-        ready = Promise.all([load(), style(css)]).then(([mod]) => mod[key](root, ctx)).catch(() => root.replaceChildren(reloadPage()));
+        ready = arrive(load(), css).then(mod => mod[key](root, ctx)).catch(error => root.replaceChildren(reloadPage(error)));
       }
       return ready;
     }

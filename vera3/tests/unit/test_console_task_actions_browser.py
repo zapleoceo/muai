@@ -72,6 +72,8 @@ async def test_move_in_one_click_without_undo(served, chromium, action, notice):
     await no_reason_form(card)
     # обратного действия на сервере нет — кнопку «Вернуть как было» не обещаем
     assert not await card.get_by_role("button", name="Вернуть как было", exact=True).count()
+    body = sent[0][1]
+    assert bool(body.pop("request_id", None)) is (action == "snooze")  # повтор «Отложить» идёт с ключом
     assert sent == [(action, {"reason": ""})]
     assert not problems
     await page.context.close()
@@ -83,7 +85,7 @@ async def test_optional_reason_is_sent_when_typed(served, chromium):  # noqa: F8
     await card.get_by_label("Причина (необязательно)").fill(" дубль ")
     await card.locator("[data-action='snooze']").click()
     await card.get_by_role("status").filter(has_text="Задача отложена").wait_for()
-    assert sent == [("snooze", {"reason": "дубль"})]
+    assert [(action, body["reason"]) for action, body in sent] == [("snooze", "дубль")]
     assert await card.get_by_label("Причина (необязательно)").input_value() == ""
     assert not problems
     await page.context.close()

@@ -238,10 +238,13 @@ async def owner_pause(room: str, task_id: str, reason: str, *, paused: bool) -> 
     return await act(room=room, task_id=task_id, reason=reason)
 
 
-async def owner_move(room: str, task_id: str, reason: str, *, action: str) -> dict:
+async def owner_move(room: str, task_id: str, reason: str, *, action: str,
+                     request_id: str | None = None) -> dict:
     """Кнопки владельца, которые двигают задачу: continue / snooze / cancel."""
+    if action == "snooze":
+        return await owner_task_actions.snooze_by_owner(room=room, task_id=task_id, reason=reason,
+                                                        request_id=request_id)
     acts = {"continue": owner_task_actions.continue_by_owner,
-            "snooze": owner_task_actions.snooze_by_owner,
             "cancel": owner_task_actions.cancel_by_owner}
     if action not in acts:
         raise ValueError(f"unknown owner action {action!r}")

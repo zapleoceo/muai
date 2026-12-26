@@ -144,7 +144,7 @@ async def test_accepted_change_shows_before_and_after(served, chromium, width, d
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("answer", ["error", "no-items", "no-effect"])
+@pytest.mark.parametrize("answer", ["error", "no-items", "no-effect", "silent"])
 async def test_screen_unchanged_without_effect(served, chromium, answer):
     page, errors = await browser.open_console(chromium, served, 1280)
     pending = [{"id": "1", "key": "triage", "label": "Секретарь", "status": "pending", "before": "Старое",
@@ -153,6 +153,8 @@ async def test_screen_unchanged_without_effect(served, chromium, answer):
     async def handle(route):
         if not route.request.url.endswith("/accepted"):
             await route.fulfill(json={"items": pending})
+        elif answer == "silent":
+            return  # принятые правки молчат: очередь на проверку их не ждёт
         elif answer == "error":
             await route.fulfill(status=500, json={"detail": "сбой"})
         elif answer == "no-items":

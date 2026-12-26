@@ -1,6 +1,7 @@
 import { h } from "../dom.js";
 import { when } from "../format.js";
 import { button, tool } from "../kit.js";
+import { staleText } from "../stale.js";
 import { store } from "../store.js";
 import { promptComparison } from "./prompt-comparison.js";
 
@@ -51,7 +52,7 @@ export function proposalsView(root) {
   const done = h("section",{class:"pp-accepted","aria-label":"Принятые правки",hidden:true});
   root.replaceChildren(h("div",{class:"page pp-page"},
     h("div",{class:"pp-header"},h("h1",{},title), count, reload),notice,body,done));
-  let sequence=0, sending=false, selected, items=[], timer, acceptedSeq=0;
+  let sequence=0, sending=false, selected, items=[], timer, acceptedSeq=0, readAt=0, stale=false;
 
   // Optional: without the answer or the field the screen stays as it was, with no error.
   async function loadAccepted(force) {
@@ -79,6 +80,8 @@ export function proposalsView(root) {
     try {
       const data=await store.promptProposals(force);
       if (seq!==sequence || sending) return;
+      readAt=Date.now();
+      if (stale) {notice.textContent="";stale=false;}
       const next=data.items.filter(p=>p.status==="pending");
       // Re-rendering an active form on an unrelated poll would destroy the caret.
       if (!force && body.childElementCount && JSON.stringify(next)===JSON.stringify(items)) return;
@@ -91,8 +94,9 @@ export function proposalsView(root) {
       render();
     } catch (err) {
       if (seq===sequence) {
+        stale=true;
         notice.dataset.result="error";
-        notice.textContent="Не удалось обновить предложения. "+err.message;
+        notice.textContent=(readAt ? staleText(readAt)+" " : "")+"Не удалось обновить предложения. "+err.message;
       }
     }
   }
@@ -145,6 +149,7 @@ export function proposalsView(root) {
     async function decide(action) {
       if (sending || conflict || current()?.id!==item.id || (action==="accept" && accept.disabled)) return;
       sending=true;
+      stale=false;
       ++sequence;
       const buttons=[reload,picker,input,accept,edit,reject];
       let redraw=false;

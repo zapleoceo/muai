@@ -5,7 +5,7 @@ from datetime import timedelta
 from unittest.mock import AsyncMock, patch
 
 import pytest
-from bot_telegram import dispatcher, help_worker, voice_worker
+from bot_telegram import dispatch_delivery, help_worker, voice_worker
 from bot_telegram.owner_notices import deliver_notices
 from gateway.voice_command import accept_voice_command
 from sqlalchemy import select
@@ -371,8 +371,8 @@ async def test_missing_recipient_blocks_dispatch():
                     {"kind": "source", "ref": ATTEST_SCOPE_REF}]
     posted = AsyncMock()
     claimed = await _legacy_claim("vera")
-    with patch.object(dispatcher, "post_message", posted):
-        await dispatcher._attempt(claimed)
+    with patch.object(dispatch_delivery, "post_message", posted):
+        await dispatch_delivery._attempt(claimed)
     posted.assert_not_called()
 
 
@@ -407,8 +407,8 @@ async def test_dispatcher_blocks_attested_task_with_foreign_recipient():
                     {"kind": "source", "ref": "result_recipient: dot"}]
     posted = AsyncMock()
     claimed = await _legacy_claim("vera")
-    with patch.object(dispatcher, "post_message", posted):
-        await dispatcher._attempt(claimed)
+    with patch.object(dispatch_delivery, "post_message", posted):
+        await dispatch_delivery._attempt(claimed)
     posted.assert_not_called()
     [task] = await tasks_in(ROOM)
     assert task.status == "blocked"
