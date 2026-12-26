@@ -18,9 +18,15 @@ from vera_mcp import room_outgoing_tool
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomMessageRow, RoomTaskEventRow, RoomTaskRow
 from vera_shared.db.models_voice import VoiceCommandRow
-from vera_shared.office import outbound, task_intake
+from vera_shared.office import (
+    outbound,
+    outbound_journal,
+    outbound_message,
+    outbound_owner,
+    task_intake,
+)
 from vera_shared.office.acl import OfficePrincipal
-from vera_shared.office.outbound import DOT, DUET, Actor, Message, SendRefused
+from vera_shared.office.outbound_message import DOT, DUET, Actor, Message, SendRefused
 from vera_shared.office.owner_task import console_origin, owner_acts
 from vera_shared.pult_bridge import VIA_MCP
 from vera_shared.room import questions, tasks
@@ -67,7 +73,7 @@ async def card(key="c1", origin=None, principal=("office_dashboard", "Vera"), re
 async def journal(task_id):
     async with get_session() as db:
         rows = await db.scalars(select(RoomTaskEventRow).where(
-            RoomTaskEventRow.task_id == task_id, RoomTaskEventRow.kind == outbound.KIND)
+            RoomTaskEventRow.task_id == task_id, RoomTaskEventRow.kind == outbound_message.KIND)
             .order_by(RoomTaskEventRow.id))
         return [r for r in rows if (r.data or {}).get("send")]
 
@@ -84,12 +90,12 @@ async def voice(suffix, *, confidence=0.99, guard="own", **source):
 
 
 async def test_cards_the_owner_set_himself():
-    assert BODY in await outbound.words_of(ROOM, await card())
+    assert BODY in await outbound_owner.words_of(ROOM, await card())
     telegram = {"channel": "telegram", "chat": OWNER_ID}
     veranda = await card("v1", {**telegram, "message": "5", "from_id": int(OWNER_ID)},
                          ("veranda_bot", "Veranda"), {**telegram, "reply_to": "5"})
-    assert BODY in await outbound.words_of(ROOM, veranda)
-    assert await outbound.words_of(ROOM, await voice("sure")) == BODY
+    assert BODY in await outbound_owner.words_of(ROOM, veranda)
+    assert await outbound_owner.words_of(ROOM, await voice("sure")) == BODY
 
 
 async def test_other_cards_need_the_owner():
@@ -106,7 +112,7 @@ async def test_other_cards_need_the_owner():
     fake = "help-nobody"
     await tasks.open_task(room=ROOM, task_id=fake, agent="vera", title="x", project="Vera", paths=None)
     for task_id in (by_agent, incoming, stranger, "own", unsure, device, cut, fake, "missing"):
-        assert await outbound.words_of(ROOM, task_id) is None, task_id
+        assert await outbound_owner.words_of(ROOM, task_id) is None, task_id
 
 
 async def test_an_unsure_voice_counts_after_the_owner_himself_confirms_it():
@@ -114,12 +120,12 @@ async def test_an_unsure_voice_counts_after_the_owner_himself_confirms_it():
     async with get_session() as db:
         await record_event(db, room=ROOM, task_id=task_id, kind="progress", agent="vera",
                            source_kind="service", data={"ref": "source_confirmed"})
-    assert await outbound.words_of(ROOM, task_id) == BODY
+    assert await outbound_owner.words_of(ROOM, task_id) == BODY
     with through_pult_mcp():
         async with get_session() as db:
             await record_event(db, room=ROOM, task_id=task_id, kind="answered", agent="owner",
                                data={"qid": 1})
-    assert await outbound.words_of(ROOM, task_id) is None, "an agent answered for the owner"
+    assert await outbound_owner.words_of(ROOM, task_id) is None, "an agent answered for the owner"
 
 
 async def test_a_console_card_prepared_by_the_pm(sqlite_db, monkeypatch):
@@ -129,10 +135,10 @@ async def test_a_console_card_prepared_by_the_pm(sqlite_db, monkeypatch):
         title="Исправить пульт", goal="Проверить на телефоне", project="Vera",
         client_id="a" * 32)))["task_id"]
     assert await pm.tick()
-    assert "Исправить пульт" in await outbound.words_of(ROOM, key)
+    assert "Исправить пульт" in await outbound_owner.words_of(ROOM, key)
     item = await pm.st.require(pm.KIND, key)
     await pm.st.put(pm.KIND, key, {**item, "by_owner": False})
-    assert await outbound.words_of(ROOM, key) is None
+    assert await outbound_owner.words_of(ROOM, key) is None
 
 
 async def test_a_department_agent_does_not_speak_for_the_owner(sqlite_db, monkeypatch):
@@ -141,7 +147,7 @@ async def test_a_department_agent_does_not_speak_for_the_owner(sqlite_db, monkey
     key = (await adapters.create_task(request_id="r1", title="Исправить пульт", project="Vera",
                                       goal="Проверить на телефоне"))["task_id"]
     assert await pm.tick()
-    assert await outbound.words_of(ROOM, key) is None
+    assert await outbound_owner.words_of(ROOM, key) is None
     assert "from_id" not in console_origin()
 
 
@@ -190,19 +196,19 @@ async def test_unknown_outcome_blocks_a_repeat_until_settled():
 
 async def test_an_unknown_outcome_settled_by_the_author_stays_visible():
     task_id, other = await card(), await card("c2")
-    digest = outbound.message_digest("zalo", "user:202", TEXT)
+    digest = outbound_message.message_digest("zalo", "user:202", TEXT)
     message = Message(digest, digest, "zalo", "Лан")
     await attempt(task_id, message)
     await outbound.finish(ROOM, task_id, digest, AUTHOR, "failed")
     assert "до этого исход был неизвестен" in (await journal(task_id))[-1].text
     assert await outbound.prepare(ROOM, task_id, message, AUTHOR), "a retry is still allowed"
     for where in (task_id, other):
-        seen = await outbound.earlier_uncertain(ROOM, where, digest, digest)
+        seen = await outbound_journal.earlier_uncertain(ROOM, where, digest, digest)
         assert [(s["task_id"], s["step"], s["settled"]) for s in seen] == [(task_id, "unknown", "failed")]
     await outbound.check(ROOM, task_id, digest, digest, DUET_ACTOR, ok=True)
     await outbound.start(ROOM, task_id, digest, AUTHOR)
     await outbound.finish(ROOM, task_id, digest, AUTHOR, "failed")
-    assert len(await outbound.earlier_uncertain(ROOM, task_id, digest, digest)) == 1, "an ordinary failure adds nothing"
+    assert len(await outbound_journal.earlier_uncertain(ROOM, task_id, digest, digest)) == 1, "an ordinary failure adds nothing"
 
 
 async def attempt(task_id, message, *, ok=True):
@@ -221,7 +227,7 @@ async def test_a_later_prepare_does_not_hide_an_unknown_attempt():
     assert not await outbound.prepare(ROOM, task_id, third, AUTHOR)
     with pytest.raises(SendRefused, match="earlier_attempt_unknown"):
         await outbound.check(ROOM, task_id, "k3", "d1", DUET_ACTOR, ok=True)
-    seen = await outbound.earlier_uncertain(ROOM, task_id, "k3", "d1")
+    seen = await outbound_journal.earlier_uncertain(ROOM, task_id, "k3", "d1")
     assert [(s["task_id"], s["step"]) for s in seen] == [(task_id, "unknown")]
 
 
@@ -240,7 +246,7 @@ async def test_a_message_prepared_or_checked_before_the_unknown_one_stops_too():
 
 async def test_the_same_message_under_another_card_needs_the_owner():
     first, second = await card(), await card("c2")
-    digest = outbound.message_digest("email", ADDRESS, TEXT)
+    digest = outbound_message.message_digest("email", ADDRESS, TEXT)
     message = Message(digest, digest, "email", "Иван")
     await attempt(first, message)
     assert not await outbound.prepare(ROOM, second, message, AUTHOR)
@@ -284,7 +290,7 @@ async def test_only_the_owners_own_yes_to_this_message_replaces_a_check():
     await outbound.prepare(ROOM, task_id, message, AUTHOR)
 
     async def question():
-        return f"Отправить Ивану? Код {await outbound.confirm_code(ROOM, task_id, message.key)}"
+        return f"Отправить Ивану? Код {await outbound_journal.confirm_code(ROOM, task_id, message.key)}"
 
     ask = await question()
 
@@ -319,7 +325,7 @@ async def test_a_yes_on_a_work_card_counts_and_its_text_stays_hidden(words, sent
                           refs=[{"kind": "jira", "ref": "X-1"}])
     held = await tasks.claim(room=ROOM, task_id="work", agent="claude", lease_seconds=900)
     await outbound.prepare(ROOM, "work", MESSAGE, AUTHOR)
-    code = await outbound.confirm_code(ROOM, "work", MESSAGE.key)
+    code = await outbound_journal.confirm_code(ROOM, "work", MESSAGE.key)
     asked = await questions.ask(room=ROOM, task_id="work", agent="claude", fencing_token=held["fencing_token"],
                                 question=f"Отправить Ивану? Код {code}")
     await questions.answer(room=ROOM, task_id="work", qid=asked["qid"], text=words)
@@ -338,7 +344,7 @@ async def test_one_yes_covers_one_message():
     codes = []
     for key in ("m1", "m2"):
         await outbound.prepare(ROOM, task_id, Message(key, key, "email", "Иван"), AUTHOR)
-        codes.append(await outbound.confirm_code(ROOM, task_id, key))
+        codes.append(await outbound_journal.confirm_code(ROOM, task_id, key))
     await ask_and_answer(task_id, f"Отправить оба? Коды {codes[0]} и {codes[1]}", "да", 1)
     for key in ("m1", "m2"):
         with pytest.raises(SendRefused, match="owner_answer_not_found"):
@@ -354,7 +360,7 @@ async def test_a_repeated_yes_after_a_reject_is_recorded_for_the_new_question():
     held = await tasks.claim(room=ROOM, task_id="own", agent="dot", lease_seconds=900)
     for attempt in range(2):
         await outbound.prepare(ROOM, "own", MESSAGE, AUTHOR)
-        code = await outbound.confirm_code(ROOM, "own", MESSAGE.key)
+        code = await outbound_journal.confirm_code(ROOM, "own", MESSAGE.key)
         asked = await questions.ask(room=ROOM, task_id="own", agent="dot",
                                     question=f"Отправить? Код {code}",
                                     fencing_token=held["fencing_token"])
@@ -389,7 +395,7 @@ async def test_refusal_closed_card_and_old_check():
     assert await outbound.prepare(ROOM, task_id, MESSAGE, AUTHOR)
     await outbound.check(ROOM, task_id, "k1", "d1", DOT_ACTOR, ok=True)
     row = (await journal(task_id))[-1]
-    old = (utc_naive_now() - outbound.CHECK_LIFE - timedelta(minutes=1)).isoformat()
+    old = (utc_naive_now() - outbound_message.CHECK_LIFE - timedelta(minutes=1)).isoformat()
     async with get_session() as db:
         await db.execute(update(RoomTaskEventRow).where(RoomTaskEventRow.id == row.id).values(
             data={"send": {**row.data["send"], "at": old}}))
@@ -455,13 +461,13 @@ async def test_the_console_feed_shows_the_send_text(sqlite_db):
     task_id = await card()
     await outbound.prepare(ROOM, task_id, MESSAGE, AUTHOR)
     async with sqlite_db() as db:
-        rows = [r async for r in activity_repo.task_events(db, ROOM, [task_id], [outbound.KIND])]
+        rows = [r async for r in activity_repo.task_events(db, ROOM, [task_id], [outbound_message.KIND])]
     assert any("Готово к отправке: Иван" in (r[-1] or "") for r in rows)
 
 
 async def test_link_only_for_channels_and_supergroups():
-    assert outbound.telegram_link(-1001234567890, 7) == "https://t.me/c/1234567890/7"
-    assert outbound.telegram_link(42, 7) is None and outbound.telegram_link(-1001234567890, None) is None
+    assert outbound_message.telegram_link(-1001234567890, 7) == "https://t.me/c/1234567890/7"
+    assert outbound_message.telegram_link(42, 7) is None and outbound_message.telegram_link(-1001234567890, None) is None
 
 
 async def test_money_in_the_text_waits_for_the_owner():
@@ -472,6 +478,6 @@ async def test_money_in_the_text_waits_for_the_owner():
     ready = await room_outgoing_tool.room_task_outgoing(
         task_id, "prepare", "email", ADDRESS, text, ctx, to="Иван")
     assert not ready["check_enough"] and ready["confirm_code"]
-    key = outbound.message_digest("email", ADDRESS, text)
+    key = outbound_message.message_digest("email", ADDRESS, text)
     with pytest.raises(SendRefused, match="owner_confirmation"):
         await outbound.check(ROOM, task_id, key, key, DUET_ACTOR, ok=True)
