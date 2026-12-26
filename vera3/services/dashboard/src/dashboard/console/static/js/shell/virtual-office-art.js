@@ -38,9 +38,5 @@ export function stack(n) {
 export const laptop = () => svg("svg", {class:"vo-laptop", viewBox:"0 0 30 20", width:30, height:20, "aria-hidden":"true"},
   rect("metal", 4, 1, 22, 15, 2), rect("screen", 5.5, 2.5, 19, 12, 1), path("glow", "M8 6h9M8 9h13M8 12h6"), rect("metal", 1, 16, 28, 3, 1.5));
 
-/** Окно в стене: днём солнце, в тёмной теме луна. */
-export const windowPane = () => svg("svg", {class:"vo-window", viewBox:"0 0 60 34", width:60, height:34, "aria-hidden":"true"},
-  rect("sky", 1, 1, 58, 32, 2), shape("circle", "sun", {cx:43, cy:12, r:5}), path("hill", "M2 32V24q12-8 24 0t32-3v11Z"),
-  path("frame", "M30 1v32M1 17h58"), shape("rect", "frame", {x:1, y:1, width:58, height:32, rx:2}));
 export const plant = () => svg("svg", {class:"vo-plant", viewBox:"0 0 26 40", width:26, height:40, "aria-hidden":"true"},
   path("leaf", "M13 28Q2 22 3 9q9 4 10 19Q14 8 22 4q3 14-9 24Z"), path("pot", "M6 27h14l-2 12H8Z"));

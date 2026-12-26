@@ -56,7 +56,8 @@ async def role_activity(db, now: datetime) -> list[RoleActivity]:
              .order_by(Call.id.desc()).limit(512))
     groups = {}
     since = now - timedelta(hours=1)
-    for at, tool, success, served in await db.execute(query):
+    # Ограниченная выборка по ID; квитанции могут записаться не в порядке времени ответа.
+    for at, tool, success, served in sorted(await db.execute(query), key=lambda r: r[0], reverse=True):
         if not since <= at <= now or tool not in CATALOG:
             continue
         role = role_for_tool(tool)
@@ -71,5 +72,5 @@ async def role_activity(db, now: datetime) -> list[RoleActivity]:
                 label="Ответ получен" if success else "Ошибка запроса",
                 title=CATALOG[tool][0], room=None, task_id=None))
     for group in groups.values():
-        group.activity.sort(key=lambda p: p.at)
+        group.activity.reverse()
     return list(groups.values())

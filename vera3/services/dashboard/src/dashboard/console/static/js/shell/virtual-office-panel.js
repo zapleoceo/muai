@@ -1,6 +1,6 @@
 /** Панель под сценой: что выбрано, подробности участка, участника или числа и возврат фокуса. */
 import { avatar } from "../portraits.js";
-import { chart, personFacts, stationFacts, STATIONS, stationName, wordOf } from "./virtual-office-details.js";
+import { chart, personFacts, stationAvatar, stationFacts, stationName, wordOf } from "./virtual-office-details.js";
 import { pulse as activityOf, linkOf, stateOf } from "./virtual-office-people.js";
 import { FLOW, flowCards, inboxList } from "./virtual-office-flow.js";
 import { PERSON, SOURCE, STATUS, when } from "./virtual-office-state.js";
@@ -43,11 +43,11 @@ export function officePanel(s,{ctx,panel,closed,cells,floor,media}) {
   }
 
   function renderStation(id,now) {
-    const at=s.stations[id], face=STATIONS[id].face, call=s.calls[id==="check"?"otk":id], from=id==="in"?"inbox":id==="dispatch"?"agents":"board";
+    const at=s.stations[id], call=s.calls[id==="check"?"otk":id], from=id==="in"?"inbox":id==="dispatch"?"agents":"board";
     const list=id==="in"?inboxList(safeData("inbox")):id==="release"?released(at):{cards:at.cards??[],
       empty:id==="dispatch"?"Сообщения, которые ждут решения, лежат на участке «Вход».":!safeData("board")?NO_BOARD
         :id==="watch"?"Проблемных карточек нет.":"Карточек здесь сейчас нет."};
-    panel.show(id,{...list, title:stationName(id), portrait:face?avatar(face,at.model):null,
+    panel.show(id,{...list, title:stationName(id), portrait:stationAvatar(id,at),
       word:[at.word,at.note].filter(Boolean).join(" · "), chart:chart(activityOf(call?.points,now)),
       facts:stationFacts(id,{now,call,model:at.model,dispatcher:id==="dispatch"&&safeData("agents")?.dispatcher,
         note:id==="finance"&&at.count!==null?"В очереди личного финансиста: "+at.count:null}),

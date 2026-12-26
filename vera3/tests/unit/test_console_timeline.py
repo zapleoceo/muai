@@ -53,3 +53,25 @@ async def test_broker_calls_do_not_inflate_developer_count(sqlite_db):
     point, = role.activity
     assert role.model == "finance-served"
     assert role.role == "finance" and point.kind == "error" and point.task_id is None
+
+
+@pytest.mark.asyncio
+async def test_role_model_matches_latest_point_even_when_receipts_arrive_out_of_order(sqlite_db):
+    from vera_shared.db.models import UsageLogRow
+
+    now = utc_naive_now()
+    async with sqlite_db() as db:
+        for minutes, tool, served, success in [
+            (1, "dispatcher", "sonnet-actual", True),
+            (8, "dispatcher", "opus-older", False),
+            (2, "translate", "gemini-actual", True),
+            (10, "translate", "haiku-older", False),
+        ]:
+            db.add(UsageLogRow(provider="broker", model="requested", capability="chat", success=success,
+                               created_at=now - timedelta(minutes=minutes), meter={"agent": tool, "served": served}))
+            await db.flush()
+    roles = {role.role: role for role in (await overview()).role_activity}
+    for name, model in [("secretary", "sonnet-actual"), ("translator", "gemini-actual")]:
+        role = roles[name]
+        assert role.model == model
+        assert [point.kind for point in role.activity] == ["error", "done"]

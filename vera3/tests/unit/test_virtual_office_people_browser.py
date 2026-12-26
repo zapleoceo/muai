@@ -160,14 +160,15 @@ async def test_every_active_agent_is_on_the_map_with_its_facts(served, chromium,
         # Владелец не агент: фигуры нет, вопрос к нему виден у того, кто ждёт ответа.
         await expect(office.locator("[data-vo-station=owner]")).to_have_count(0)
         await expect(person("Server-A").locator(".vo-tasks i[data-s=asks]")).to_have_text("?")
-        # Лицо даёт модель: две сессии Opus одинаковы, DOT и Duet со своими лицами, без модели — силуэт, программы — боты.
+        # Лицо даёт модель: две сессии Opus одинаковы, DOT и Duet со своими лицами, без модели — силуэт.
         face = {name: await person(name).locator(".portrait").get_attribute("data-portrait")
                 for name in ("Claude-A", "Claude-B", "DOT", "Duet-1", "Codex-A")}
         assert face == {"Claude-A": "face-opus", "Claude-B": "face-opus", "DOT": "stik", "Duet-1": "mentor", "Codex-A": None}
         await expect(person("Claude-A").locator(".vo-plate")).to_have_text("Opus 5.6")
         await expect(person("Codex-A").locator(".vo-plate")).to_have_text("модель не сообщена")
-        for name, bot in (("dispatch", "dispatcher"), ("watch", "watch"), ("vera", "vera")):
-            await expect(office.locator(f"[data-vo-station={name}] [data-bot={bot}]")).to_have_count(1)
+        await expect(office.locator("[data-vo-station=dispatch] .portrait")).to_have_attribute("data-portrait", "face-haiku")
+        await expect(office.locator("[data-vo-station=watch] [data-bot=watch]")).to_have_count(1)
+        await expect(office.locator("[data-vo-station=vera] .portrait")).to_have_attribute("data-maker", "none")
         await expect(office.locator("[data-vo-station=check] .portrait")).to_have_attribute("data-portrait", "face-sonnet")
         await expect(office.locator("[data-vo-station=pm] .portrait")).to_have_attribute("data-maker", "none")
         await expect(person("Claude-A").locator(".portrait img")).to_be_visible()
@@ -767,4 +768,44 @@ async def test_first_load_is_a_calm_blank_and_stations_name_real_work(served, ch
         assert not errors
     finally:
         gate.set()
+        await page.context.close()
+
+
+@pytest.mark.parametrize("kind, model, maker, width", [
+    ("done", "gemini-fixture", "gemini", 1280),
+    ("done", "unrecognized-fixture", "none", 1280),
+    ("done", None, "none", 1280),
+    ("done", None, "none", 390),
+    ("error", "gemini-fixture", "none", 1280),
+    (None, None, "none", 1280),
+])
+async def test_role_portraits_require_actual_receipts(served, chromium, kind, model, maker, width):
+    async def agents(route):
+        await route.fulfill(json={"accounts": [], "dispatcher": {"available": True, "alive": True,
+                            "queue": 0, "last_result_at": _iso(minutes=10), "model": "opus-requested"}})
+
+    async def overview(route):
+        def role(key, served_model):
+            return {"role": key, "model": served_model, "activity": [
+                {"at": _iso(minutes=1), "kind": kind, "title": "Вызов модели"}]}
+        activity = [role("secretary", model), role("translator", model)] if kind else []
+        await route.fulfill(json={"executors": [], "registrations": [], "role_activity": activity})
+
+    routes = {**_routes(count=0), "**/console/api/agents": agents, "**/console/api/overview": overview}
+    page, errors = await _open(chromium, served, width, {"inbox_error": False, "routes": routes})
+    try:
+        office = page.locator("#launcher .vo-office")
+        dispatch = office.locator("[data-vo-station=dispatch] .portrait")
+        vera = office.locator("[data-vo-station=vera] .portrait")
+        panel = office.locator("#vo-dept-detail")
+        for name, portrait in (("dispatch", dispatch), ("vera", vera)):
+            await office.locator(f"[data-vo-station={name}]").click()
+            if kind:
+                await expect(panel.locator(".vo-facts")).to_contain_text("Вызов модели")
+            await expect(portrait).to_have_attribute("data-maker", maker)
+            await expect(panel.locator(".portrait")).to_have_attribute("data-maker", maker)
+            await page.keyboard.press("Escape")
+        await expect(office.locator("[data-vo-station=watch] [data-bot=watch]")).to_have_count(1)
+        assert not errors
+    finally:
         await page.context.close()
