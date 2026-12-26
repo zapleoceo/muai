@@ -194,7 +194,7 @@
 |---|---|
 | [office-panel.md](./office-panel.md) | Пульт my.zapleo.com: вход, API, экраны |
 | [pult-worker.md](./pult-worker.md) | Фоновые циклы Пульта: список, отдельная служба, один владелец |
-| [console-desktop.md](./console-desktop.md) | Рабочий стол владельца |
+| [console-desktop.md](./console-desktop.md) | Рабочий стол владельца: окна, раскладка, стек, разделы и обновление |
 | [console-dashboard.md](./console-dashboard.md) | Дашборд пульта |
 | [console-activity.md](./console-activity.md) | Лента Офиса на рабочем столе |
 | [desktop-timeline.md](./desktop-timeline.md) | События сессий за час |
