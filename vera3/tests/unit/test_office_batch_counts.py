@@ -245,6 +245,9 @@ async def test_ten_seconds_of_a_run_are_ten_seconds_of_work(sqlite_db, on, monke
     noon = datetime.combine(utc_naive_now().date(), time(12))
     for module in (sys.modules[__name__], agent_usage_module, desktop_gantt):
         monkeypatch.setattr(module, "utc_naive_now", lambda: noon)
+    # The cards are made by the real clock: after a real noon they would be younger than their own marks.
+    async with sqlite_db() as s:
+        await s.execute(update(RoomTaskRow).values(created_at=noon - HOUR))
     await _moved(sqlite_db, "a1", claimed=60, start=50, stop=40, released=0)
     spent, effort = await _seconds(sqlite_db, "a1")
     assert spent == ({"held": 50, "work": 10} if alone else {"reserved": 10, "work": 10, "held": 40})
