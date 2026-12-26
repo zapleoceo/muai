@@ -160,15 +160,15 @@ async def test_every_active_agent_is_on_the_map_with_its_facts(served, chromium,
         # Владелец не агент: фигуры нет, вопрос к нему виден у того, кто ждёт ответа.
         await expect(office.locator("[data-vo-station=owner]")).to_have_count(0)
         await expect(person("Server-A").locator(".vo-tasks i[data-s=asks]")).to_have_text("?")
-        # Лицо даёт модель: две сессии Opus одинаковы, DOT и Duet со своими лицами, без модели — силуэт, программы — боты.
+        # Лицо даёт модель: две сессии Opus одинаковы, DOT и Duet со своими лицами, без модели — силуэт.
         face = {name: await person(name).locator(".portrait").get_attribute("data-portrait")
                 for name in ("Claude-A", "Claude-B", "DOT", "Duet-1", "Codex-A")}
         assert face == {"Claude-A": "face-opus", "Claude-B": "face-opus", "DOT": "stik", "Duet-1": "mentor", "Codex-A": None}
         await expect(person("Claude-A").locator(".vo-plate")).to_have_text("Opus 5.6")
         await expect(person("Codex-A").locator(".vo-plate")).to_have_text("модель не сообщена")
         await expect(office.locator("[data-vo-station=dispatch] .portrait")).to_have_attribute("data-portrait", "face-haiku")
-        for name, bot in (("watch", "watch"), ("vera", "vera")):
-            await expect(office.locator(f"[data-vo-station={name}] [data-bot={bot}]")).to_have_count(1)
+        await expect(office.locator("[data-vo-station=watch] [data-bot=watch]")).to_have_count(1)
+        await expect(office.locator("[data-vo-station=vera] .portrait")).to_have_attribute("data-maker", "none")
         await expect(office.locator("[data-vo-station=check] .portrait")).to_have_attribute("data-portrait", "face-sonnet")
         await expect(office.locator("[data-vo-station=pm] .portrait")).to_have_attribute("data-maker", "none")
         await expect(person("Claude-A").locator(".portrait img")).to_be_visible()
