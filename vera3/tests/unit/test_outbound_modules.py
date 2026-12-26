@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import ast
-import re
 from pathlib import Path
 
 import pytest
@@ -76,14 +75,33 @@ def test_no_circular_imports():
 
 
 def test_callers_reach_each_name_where_it_is_declared():
-    """Через модуль outbound вызывают только шаги отправки: переходника к соседям нет."""
-    pattern = re.compile(r"\b(outbound(?:_journal|_message|_owner)?)\.([A-Za-z]\w*)")
-    # dashboard.console.outbound is another module: it logs failures of outside services.
-    namesake = re.compile(r"\bdashboard\.console(?:\.| import (?:\([^)]*|[^\n]*)\b)outbound\b")
-    roots = [VERA3 / "services", VERA3 / "shared", VERA3 / "tests", VERA3 / "scripts"]
-    for path in (p for root in roots if root.exists() for p in root.rglob("*.py")):
-        text = path.read_text(encoding="utf-8")
-        checked = set(MODULES) - ({"outbound"} if namesake.search(text) else set())
-        for module, attr in pattern.findall(text):
-            if module in checked and attr != "py":
-                assert attr in _defined(module), f"{path}: {module}.{attr}"
+    """Only the shared owner-send modules are subject to this import contract."""
+    package = "vera_shared.office"
+    owner_package_dir = VERA3 / "shared" / "vera_shared" / "office"
+    declared = {name: _defined(name) for name in MODULES}
+    for root in ("services", "shared", "tests", "scripts"):
+        for path in (VERA3 / root).rglob("*.py"):
+            source = path.read_text(encoding="utf-8")
+            if package not in source and path.parent != owner_package_dir:
+                continue
+            nodes = list(ast.walk(ast.parse(source, filename=str(path))))
+            imported = {}
+            for node in nodes:
+                if isinstance(node, ast.ImportFrom) and (
+                    node.module == package
+                    or (node.level == 1 and node.module is None and path.parent == owner_package_dir)
+                ):
+                    imported.update({a.asname or a.name: a.name for a in node.names if a.name in MODULES})
+                elif isinstance(node, ast.Import):
+                    for alias in node.names:
+                        if alias.name.startswith(package + "."):
+                            name = alias.name.removeprefix(package + ".")
+                            if name in MODULES:
+                                imported[alias.asname or alias.name] = name
+            if not imported:
+                continue
+            for node in nodes:
+                if isinstance(node, ast.Attribute) and not node.attr.startswith("_"):
+                    target = imported.get(ast.unparse(node.value))
+                    if target:
+                        assert node.attr in declared[target], f"{path}: {target}.{node.attr}"
