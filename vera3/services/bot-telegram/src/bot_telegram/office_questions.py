@@ -17,6 +17,7 @@ from vera_shared.db.models_console import ConsoleStudioItemRow as Item
 from vera_shared.db.models_room import RoomMessageRow
 from vera_shared.db.models_room import RoomTaskQuestionRow as Question
 from vera_shared.db.models_room import RoomTaskRow as Task
+from vera_shared.db.tx_retry import run_transaction
 from vera_shared.office import pm_engine
 from vera_shared.office.intake_common import office_room
 from vera_shared.office.question_handoff import route_next
@@ -206,9 +207,13 @@ async def run_forever(send: Send, owner: int, bot: int) -> None:
 
 async def _answer(key: str, incoming: int, text: str) -> str | None:
     """None is an ordinary chat reply. Empty text means a replay of an accepted update."""
-    async with get_session() as db:
+    async def write(db: AsyncSession) -> str | None:
+        # Postgres may cancel this transaction in a deadlock with the delivery of a card: `run_transaction` repeats
+        # all of it in a new session. `record_reply` writes only rows of the database, so a repeat adds nothing twice.
         link = await db.get(Item, (REPLY, key), with_for_update=True)
         return await record_reply(db, link, key, incoming, text)
+
+    return await run_transaction(write)
 
 
 async def handle_reply(message: Message, owner: int, bot: int) -> bool:
