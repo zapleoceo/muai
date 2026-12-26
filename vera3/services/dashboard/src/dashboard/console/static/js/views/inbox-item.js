@@ -180,7 +180,7 @@ export function inboxItem(row, source, actions) {
     origin.party && " · " + origin.party,
     origin.url && h("a", {href:origin.url, target:"_blank", rel:"noopener noreferrer"}, "Открыть переписку"));
   const message = h("div", {class:"inbox-message"}, row.text && row.text !== row.title && note(row.text));
-  const tools = row.source !== "office" && /^[1-9][0-9]*$/.test(row.id) ? ownerActions(row) : null;
+  const tools = row.source !== "office" && /^[1-9][0-9]*$/.test(row.id) ? ownerActions(row, actions, error) : null;
   const detail = h("div", {class:"inbox-body"}, row.title && row.source!=="office" && h("h3", {}, row.title),
     row.source!=="office" && message, originInfo,
     row.clarification && h("button", {type:"button", class:"plain", onclick:() => {
@@ -220,12 +220,21 @@ function otherwise(row, number, actions) {
 }
 
 /** «Ответить»/«Написать» открывают черновик; отправляет его владелец вне экрана. */
-function ownerActions(row) {
+function ownerActions(row, actions, error) {
   const draft = h("textarea", {rows:4, maxLength:4000, hidden:true, "aria-label":"Черновик"});
   const copy = h("button", {type:"button", class:"plain", hidden:true, onclick:() => navigator.clipboard?.writeText(draft.value)}, "Копировать черновик");
   const show = label => () => { draft.hidden = copy.hidden = false; draft.placeholder = label; draft.focus(); };
+  const dismiss = h("button", {type:"button", class:"plain", "data-action":"dismiss-reply", onclick:async () => {
+    if (dismiss.disabled) return;
+    dismiss.disabled = true;
+    error.textContent = "";
+    try { await actions.dismissReply(row.id, row.reply_revision); }
+    catch (err) { error.textContent = err.message; dismiss.disabled = false; }
+  }}, "Ответ не требуется");
+  const mayDismiss = row.reply_revision && row.waits && row.mark?.reaction === "reply_needed" && !row.task
+    && !row.security && !row.clarification && !row.agent_answer && !row.review && !row.mark?.tx_id;
   return h("div", {class:"inbox-actions"},
     h("button", {type:"button", class:"plain", "data-action":"reply", onclick:show("Ответ")}, "Ответить"),
     h("button", {type:"button", class:"plain", "data-action":"write", onclick:show("Новое сообщение")}, "Написать"),
-    draft, copy);
+    mayDismiss && dismiss, draft, copy);
 }

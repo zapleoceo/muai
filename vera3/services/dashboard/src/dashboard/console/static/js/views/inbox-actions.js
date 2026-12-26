@@ -10,6 +10,10 @@ export function rowActions(root, s, ctx) {
     await api.inboxExpected(id);
     await store.refresh("inbox");
   }
+  async function dismissReply(id, revision) {
+    await api.inboxDismissReply(id, revision);
+    await store.refresh("inbox");
+  }
   async function answer(id, text) {
     const {accepted, told} = await api.inboxAnswer(id, text);
     if (!accepted) throw new Error("Ваш ответ уже записан");
@@ -28,5 +32,5 @@ export function rowActions(root, s, ctx) {
       await reread;
     } finally { s.creating.delete(id); }
   }
-  return {open, answer, enqueue, markExpected};
+  return {open, answer, enqueue, markExpected, dismissReply};
 }
