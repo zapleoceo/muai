@@ -1,14 +1,18 @@
-# ruff: noqa: F401
+# ruff: noqa: E402, F401
 """The kind of a decision on PostgreSQL: from the verdict and from the executor to the answer and its replacement."""
 from __future__ import annotations
 
 import os
+import sys
+from pathlib import Path
 
 import pytest
 import pytest_asyncio
 
 for name, value in {"TOKEN_SECRET": "0" * 44, "TELEGRAM_BOT_TOKEN": "1:test", "OWNER_TELEGRAM_ID": "169510539"}.items():
     os.environ.setdefault(name, value)
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "unit"))
 
 from test_decision_kind import (
     test_card_a_repeat_adds_a_kind_and_work_does_not_cancel_it,
