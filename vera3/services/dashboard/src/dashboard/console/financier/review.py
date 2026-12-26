@@ -33,7 +33,6 @@ from dashboard.console.financier import (
     suggestions,
     text_questions,
 )
-from dashboard.console.financier.deps import Unavailable
 from dashboard.console.financier.gate import (
     BY_CODE,
     KNOWN,
@@ -68,30 +67,20 @@ def _tx_day(tx: dict[str, Any]) -> date:
     return date.fromisoformat(day) if isinstance(day, str) else day
 
 
-async def _plan_candidate(tx: dict[str, Any], out: dict[str, Any], ctx: Ctx) -> Any:
+async def _plan_candidate(tx: dict[str, Any], ctx: Ctx) -> Any:
     # Окно считается от даты операции: старая операция сверяется со своим платежом, ответ со временем не меняется.
     day = _tx_day(tx)
-    feed = await deps_plan.open_plan(ctx.refs, day - PLAN_HORIZON, day + PLAN_HORIZON)
-    if isinstance(feed, Unavailable):
-        out["missing"].append(feed.dep)
-        return None
-    return plan_item_for(tx, feed)
+    return plan_item_for(tx, await deps_plan.open_plan(ctx.refs, day - PLAN_HORIZON, day + PLAN_HORIZON))
 
 
-async def _vera_check(tx: dict[str, Any], out: dict[str, Any]) -> tuple[list[dict], list[dict], dict]:
+async def _vera_check(tx: dict[str, Any]) -> tuple[list[dict], list[dict], dict]:
     linked = await deps.linked_receipts(tx["id"])
-    if isinstance(linked, Unavailable):
-        out["missing"].append(linked.dep)
-        return [], [], {"status": "unavailable", "confirmed": 0}
     if linked:
         return linked, [], {"status": "confirmed", "confirmed": len({e["event_id"] for e in linked})}
     amount, currency, at = Decimal(str(tx["amount"])), tx.get("currency"), tx["at"]
     if not currency or not amount:
         return [], [], {"status": "missing_transaction_fields", "confirmed": 0}
     events = await deps.money_near(amount, currency, at, tx_id=tx["id"])
-    if isinstance(events, Unavailable):
-        out["missing"].append(events.dep)
-        return [], [], {"status": "unavailable", "confirmed": 0}
     check = {"status": "candidate" if len(events) == 1 else "ambiguous" if events else "not_found",
              "window": "operation", "days_each_side": 3, "matches": len(events), "confirmed": 0}
     if events:
@@ -100,7 +89,7 @@ async def _vera_check(tx: dict[str, Any], out: dict[str, Any]) -> tuple[list[dic
     start = day.replace(day=1)
     end = start + timedelta(days=monthrange(day.year, day.month)[1])
     context = await deps.money_near(amount, currency, at, tx_id=tx["id"], period=(start, end))
-    if isinstance(context, Unavailable):
+    if context is None:
         check["month_available"] = False
         return [], [], check
     check = {"status": "candidate" if len(context) == 1 else "ambiguous" if context else "not_found",
@@ -145,7 +134,6 @@ class Assessment:
     rule: dict[str, Any] | None = None  # объяснение кодом F5, если есть
     pair: own_transfer.Pair | None = None  # перевод между своими счетами, половиной которого может быть операция
     contested: bool = False  # у одной из половин есть объяснение, платёж плана, чек или платёж назвал сам банк
-    unsure: bool = False  # вторую половину проверить не удалось: пару пока не предлагаем, но и не снимаем
     refs: frozenset[str] = frozenset()  # контур разбора: по нему правило владельца записывается само
     code: by_code.Decision | None = None  # что код запишет сам, без вопроса и предложения
 
@@ -165,7 +153,7 @@ class Assessment:
 
     @property
     def searched(self) -> bool:
-        return self.vera["status"] != "unavailable" and self.vera.get("month_available", True)
+        return self.vera.get("month_available", True)
 
 
 async def finance_policy() -> Policy:
@@ -175,31 +163,21 @@ async def finance_policy() -> Policy:
     return policy
 
 
-async def _claimed(tx_id: int, ctx: Ctx) -> tuple[bool, list[str]]:
-    """Есть ли у второй половины пары что-то сильнее догадки и какие источники не ответили."""
+async def _claimed(tx_id: int, ctx: Ctx) -> bool:
+    """Есть ли у второй половины пары что-то сильнее догадки."""
     found = await deps_ledger.transactions(ctx.refs, tx_id=tx_id, limit=1)
-    if isinstance(found, Unavailable):
-        return False, [found.dep]
-    if not found:
-        return True, []
-    check: dict[str, Any] = {"missing": []}
-    item = await _plan_candidate(found[0], check, ctx)
-    rule, linked = await deps_plan.rule_explanation(found[0]), await deps.linked_receipts(tx_id)
-    missing = [*check["missing"], *(source.dep for source in (rule, linked) if isinstance(source, Unavailable))]
-    strong = item or isinstance(rule, dict) or isinstance(linked, list) and linked or await bank_rule.find(found[0])
-    return bool(strong), missing
+    return not found or bool(await _plan_candidate(found[0], ctx) or await deps_plan.rule_explanation(found[0])
+                             or await deps.linked_receipts(tx_id) or await bank_rule.find(found[0]))
 
 
 async def assess(tx: dict[str, Any], ctx: Ctx) -> Assessment:
     out: dict[str, Any] = {"tx_id": tx["id"], "explained": False, "suggested": 0, "skipped": False,
-                           "agent": None, "model": None, "missing": [], "reason": None}
+                           "agent": None, "model": None, "reason": None}
     policy = await finance_policy()
     rule = await deps_plan.rule_explanation(tx)
-    if isinstance(rule, Unavailable):
-        out["missing"].append(rule.dep)
-    out["explained"] = isinstance(rule, dict)
-    item = await _plan_candidate(tx, out, ctx)
-    linked, events, vera = await _vera_check(tx, out)
+    out["explained"] = rule is not None
+    item = await _plan_candidate(tx, ctx)
+    linked, events, vera = await _vera_check(tx)
     out["bank_rule"] = None if out["explained"] or item else await bank_rule.find(tx)
     full = suggestions.fingerprint(tx_print(tx), policy.receipt, item and item["id"], vera,
                                    sorted(e["event_id"] for e in events),
@@ -215,19 +193,12 @@ async def assess(tx: dict[str, Any], ctx: Ctx) -> Assessment:
         out["undone"] = True
         full = suggestions.fingerprint(full, sorted(undone))
     pair = await own_transfer.pair_of(tx, ctx.refs)
-    if isinstance(pair, Unavailable):
-        out["missing"].append(pair.dep)
-        pair = None
-    contested, unsure = bool(out["explained"] or item or linked or out["bank_rule"]), False
+    contested = bool(out["explained"] or item or linked or out["bank_rule"])
     if pair and not contested:
-        claimed, missing = await _claimed(pair.other(tx["id"]), ctx)
-        out["missing"].extend(missing)
-        unsure = bool(missing) and not claimed
-        contested = claimed or unsure
+        contested = await _claimed(pair.other(tx["id"]), ctx)
     if pair:
         full = suggestions.fingerprint(full, pair.key, contested)
-    found = Assessment(out, policy, item, linked, events, vera, full, rule if out["explained"] else None,
-                       pair, contested, unsure, frozenset(ctx.refs))
+    found = Assessment(out, policy, item, linked, events, vera, full, rule, pair, contested, frozenset(ctx.refs))
     if not out["explained"]:
         found.code = await by_code.decide(tx, ctx.refs, pair=found.transfer, bank=bool(out["bank_rule"]),
                                           free=not (found.evidence or found.undone or pair))
@@ -275,8 +246,8 @@ async def propose(tx: dict[str, Any], found: Assessment) -> int:
     if found.pair and rule and rule.get("explained_by") == auto_journal.BY_RULE and await auto_journal.release(tx["id"]):
         # Вторая половина перевода загрузилась позже: записанный текст правила снимается и только предлагается.
         rule = await deps_plan.rule_explanation(tx)
-        if not isinstance(rule, dict):
-            rule, made = None, made + await _ask_undone(tx)
+        if rule is None:
+            made = made + await _ask_undone(tx)
     # Половину пары, похожей на перевод себе, правило само не объясняет: оно только предлагается, решает владелец.
     if rule and rule.get("source_ref") and not found.pair and await deps_plan.apply_rule(tx["id"], found.refs):
         rule, found.out["auto"] = None, rule["rule_id"]  # записано кодом: прежнее открытое предложение снимается
@@ -294,7 +265,7 @@ async def propose(tx: dict[str, Any], found: Assessment) -> int:
         return made + await own_transfer.propose(found.transfer)
     if found.code and not found.out["bank_rule"]:
         raise RuntimeError("the operation changed during the review")  # разбор повторится
-    if found.pair and not found.unsure:
+    if found.pair:
         await own_transfer.retract(tx["id"], found.pair)
     return made
 
@@ -305,8 +276,7 @@ async def settle(tx: dict[str, Any], found: Assessment, mark: str, at: datetime)
     previous = await suggestions.seen(subject)
     await suggestions.remember(subject, print_, "done", at=at)
     await suggestions.remember_receipts(tx["id"], {e["event_id"] for e in found.linked}, print_)
-    if not found.unsure:  # без отметки операция вернётся в очередь, когда источник ответит
-        await own_transfer.remember(tx["id"], found.pair, print_)
+    await own_transfer.remember(tx["id"], found.pair, print_)
     if previous and previous["outcome"] == "done":
         await suggestions.remember(f"retry:{subject}", tx_print(tx), "done")
     await bank_rule.remember(tx, found.out["bank_rule"])
