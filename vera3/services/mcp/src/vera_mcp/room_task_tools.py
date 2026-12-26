@@ -40,7 +40,7 @@ from vera_mcp.room_common import (
     _room,
     check_session,
 )
-from vera_mcp.room_enrollment import registration_gate, rules_reminder
+from vera_mcp.room_enrollment import rules_reminder
 from vera_mcp.room_redact import events_view, task_view, tasks_view
 
 
@@ -77,9 +77,8 @@ async def room_task_claim(
     estimate_hours: float | str | None = None,
 ) -> dict[str, Any]:
     """Захватить задачу в аренду; верни fencing_token (и instance, если он есть) во все последующие правки. Повтор тем же экземпляром продлевает аренду; после reconnect повторный claim новым handle переносит аренду (fencing растёт). takeover=true — забрать аренду у своего потерянного экземпляра. estimate_hours — сколько часов твоей работы (не человека) нужно до готовности; можно указать позже. Claim a task lease."""
-    if required := await registration_gate(client_of(ctx), instance):
-        return required
-    task = await tasks.claim(room=_room(room), task_id=task_id, agent=client_of(ctx),
+    # Registration: `require_executor` refuses before this line, it wraps every call of this tool.
+    task =await tasks.claim(room=_room(room), task_id=task_id, agent=client_of(ctx),
                              lease_seconds=lease_seconds, title=title, paths=paths,
                              session=check_session(client_of(ctx), session), account=account,
                              instance=instance, takeover=takeover, estimate_hours=estimate_hours)
@@ -188,8 +187,7 @@ async def room_task_next(
     batch: Batch = None,
 ) -> dict[str, Any]:
     """После отчёта продолжи свою задачу или прими новую. Для action=accept_offer вызови office_accept с offer_id и offer_epoch. При wait ожидай через room_inbox_wait. additional=true только для явной параллельной работы. batch — сколько смежных карточек готов взять сразу (сервер даёт не больше 4, нужен instance, с additional не действует). batch.cards — номера захвата и порядок: карточку с непустым after начинай только после названных в нём. batch.tasks — тексты остальных. Отбор: open, без живой аренды, auto_pickup, все depends_on done, нет вопроса владельцу в open; карточка с ответом владельца без ack выдаётся, если её вернул в очередь сам ответ (прочти answered_questions и подтверди через room_task_answer_ack), иначе только явным room_task_claim, нет recovery_hold после recover владельца, нет ожидания владельца, не на паузе; сперва priority (0 срочнее), затем created_at. task=null, если подходящей нет. Claim the next eligible task."""
-    if required := await registration_gate(client_of(ctx), instance):
-        return required
+    # Registration: `require_executor` refuses before this line, it wraps every call of this tool.
     actor = client_of(ctx)
     target_room, label = _room(room), check_session(actor, session)
     if instance and not additional:

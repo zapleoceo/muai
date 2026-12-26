@@ -375,11 +375,7 @@ async def test_the_tool_returns_the_manifest(sqlite_db, canary, on, monkeypatch)
     from mcp.server.mcpserver import MCPServer
     from vera_mcp import office_executor_tools as tools
 
-    async def _pass(*_args):
-        return None
-
     monkeypatch.setattr(tools, "client_of", lambda ctx: "claude")
-    monkeypatch.setattr(tools, "registration_gate", _pass)
     monkeypatch.setenv(tools.ENV, "claude")
     server = MCPServer("offers")
     server.tool()(tools.office_accept)

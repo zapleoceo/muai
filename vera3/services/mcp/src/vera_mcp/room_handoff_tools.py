@@ -13,7 +13,7 @@ from vera_shared.voice_help.policy import VOICE_FALLBACK_TO, voice_dispatch_id
 
 from vera_mcp.auth import client_of
 from vera_mcp.room_common import Instance, check_session
-from vera_mcp.room_enrollment import registration_gate, rules_reminder
+from vera_mcp.room_enrollment import rules_reminder
 from vera_mcp.room_redact import task_view
 from vera_mcp.room_tools import MAX_LEASE_S, Agent, Ident, Room, _room
 
@@ -51,8 +51,7 @@ async def room_task_handoff_accept(
     Only waiting_for_dispatch/offer may be retried. All other non-OK states mean stop.
     """
     room, actor = _room(room), client_of(ctx)
-    if required := await registration_gate(actor, instance):
-        return required
+    # Registration: `require_executor` refuses before this line, it wraps every call of this tool.
     session = check_session(actor, session)
     # Some installed clients cache the older schema; use an explicit opt-in in an
     # existing supported field. This is a mode selector, never a source of identity.
