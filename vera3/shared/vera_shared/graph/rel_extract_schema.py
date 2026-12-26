@@ -6,6 +6,7 @@ import json
 from collections import Counter
 from dataclasses import dataclass, field
 
+from vera_shared.llm.client import LLMCallFailed
 from vera_shared.llm.templates_graph import TEMPLATES
 from vera_shared.llm.untrusted_block import untrusted_json_message
 
@@ -92,10 +93,12 @@ class RelExtractOutcome:
     """Итог одного прогона — чтобы нулевой выход был виден в логе, а не в DEBUG."""
 
     llm_failed: bool = False
+    error: LLMCallFailed | None = None   # модель не ответила; None при llm_failed — ответ не по схеме
     returned: int = 0
     unresolved: int = 0
     rejected: Counter[str] = field(default_factory=Counter)
     inserted: int = 0
+    unjudged: list[LLMCallFailed | None] = field(default_factory=list)   # сбои проверки связей
 
 
 def parse_relationships(raw: str) -> list[dict] | None:
