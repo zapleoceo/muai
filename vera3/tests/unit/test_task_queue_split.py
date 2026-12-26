@@ -84,7 +84,7 @@ def test_the_set_of_functions_is_the_same():
         fn = getattr(HOME[name], name)
         assert (inspect.iscoroutinefunction(fn), _params(fn)) == (is_async, params), name
     assert inspect.isasyncgenfunction(task_queue._candidate_ids)
-    assert [f for f in queue_picker.Picker.__dataclass_fields__] == [
+    assert list(queue_picker.Picker.__dataclass_fields__) == [
         "query", "batches", "delivery", "quota", "ready", "take"]
     assert inspect.iscoroutinefunction(queue_picker.Picker.prepare)
     assert {name: getattr(module, name) for name, (module, _) in VALUES.items()} == {
