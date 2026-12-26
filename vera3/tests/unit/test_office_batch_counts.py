@@ -242,7 +242,11 @@ async def test_ten_seconds_of_a_run_are_ten_seconds_of_work(sqlite_db, on, monke
                          fencing_token=(await _row(sqlite_db, "a1")).fencing_token)
     await _give_back(sqlite_db, one, "a1")
     # The report splits work by days, so the marks stand at a fixed noon, not around a midnight.
-    noon = datetime.combine(utc_naive_now().date(), time(12))
+    # A noon still ahead of the real clock would put the marks in the future: then yesterday's noon.
+    now = utc_naive_now()
+    noon = datetime.combine(now.date(), time(12))
+    if noon > now:
+        noon -= timedelta(days=1)
     for module in (sys.modules[__name__], agent_usage_module, desktop_gantt):
         monkeypatch.setattr(module, "utc_naive_now", lambda: noon)
     await _moved(sqlite_db, "a1", claimed=60, start=50, stop=40, released=0)
