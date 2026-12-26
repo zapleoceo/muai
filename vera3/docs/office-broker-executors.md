@@ -36,9 +36,10 @@
 ## Сколько исполнителей работает сразу: `OFFICE_BROKER_AUTOSCALE`
 
 Поручение владельца 23.12: число серверных исполнителей не постоянное, 1..N по очереди, ресурсам
-сервера и остатку подписок. Код — `broker_scale.py` (`ScaleBoard`, `plan_for`, итог `ScalePlan`) и
+сервера и остатку подписок. Код — `broker_scale.py` (`ScaleBoard`), `broker_scale_plan.py` (`plan_for`,
+итог `ScalePlan`), `broker_scale_host.py` (замеры сервера), `broker_scale_settings.py` (флаги) и
 `broker_reservations.py`, доска общая для цикла (`BrokerExecutors.board`). Данные исполнителя расчёт
-читает по протоколу `Scaled`. Предел исполнителя — `BrokerExecutor.parallel()`: им сверяются заявка,
+читает по протоколу `Scaled` (`broker_scale_plan.py`). Предел исполнителя — `BrokerExecutor.parallel()`: им сверяются заявка,
 самоподбор и `max_parallel` в hello (от 1 до 16, ноль не объявляется — без места заявка и так
 пустая). Новое N объявляется повторным hello.
 
@@ -196,7 +197,6 @@ docker exec vera3-postgres psql -U vera -d vera -c "SELECT at, principal, n_limi
   выглядят разными.
 - Вход сменили на другую подписку во время прогона — резерв прогона переходит на новую подписку.
   Прежняя остаётся без него, пока прогон не закончится.
-- `broker_scale.py` длиннее принятых 200 строк: вынесены лимиты, замеры сервера пока в нём.
 
 Сколько можно сейчас, только чтение (3 замера с шагом 60 с, ёмкость брокера GET, резервы и очередь
 из базы; ничего не пишет):
@@ -206,6 +206,25 @@ docker exec vera3-bot-telegram python -m vera_shared.office.executors.broker_sca
 ```
 
 CLI печатает и число разных проектов в очереди.
+
+## Модули исполнителя и расчёта
+
+Пульт, этап 8 (26.12): исполнитель и расчёт разделены по обязанностям, поведение прежнее, модуль не
+длиннее 200 строк. Функции и методы перенесены целиком; журнал исполнителя пишется под прежним именем
+`vera_shared.office.executors.broker_adapter` (`LOGGER`), из какой бы части он ни шёл.
+
+- `BrokerExecutor` (`broker_adapter.py`) — такт (`tick`), доведение прогонов (`pump`) и остановка
+  (`stop`). Он собран из частей:
+  - `ExecutorState` (`broker_executor_state.py`) — поля, последний ответ `capacity`, протокол
+    `Scaled`, предел `parallel()`, допуск, пауза квоты и запись пауз, `CLAIM_EVERY_S`;
+  - `AccountReports` (`broker_account_report.py`) — `sync_account`, ответ брокера для сервера MCP,
+    `account_key`, `account_limits`, `limits_source`, `account_profile`;
+  - `HelloCycle` (`broker_hello.py`) — `register`, hello, заявка проектов, подхват прогонов
+    остановленного цикла, ответ на пробы;
+  - `TaskIntake` (`broker_intake.py`) — оферы (`consider`), самоподбор (`PICK_EVERY_S`), постановка
+    прогона и проверка перед ней (`_recheck`).
+- Расчёт: `ScaleBoard` (`broker_scale.py`), флаги (`broker_scale_settings.py`), замеры сервера
+  (`broker_scale_host.py`), решение (`broker_scale_plan.py`).
 
 ## Проверка доступа к проекту: `OFFICE_BROKER_PROJECT_ACCESS`
 
@@ -260,8 +279,8 @@ CLI печатает и число разных проектов в очеред
 - `quota_unknown` — почему окон нет (`QUOTA_UNKNOWN`: `login_unconfirmed`, `not_measured`,
   `provider_no_data`). При известных окнах и для незнакомого значения — `None`.
 
-Исполнитель (`broker_adapter.py`) запоминает учётку из каждого ответа `capacity` (заявка, проба,
-офер). hello несёт `Profile(plan=account.plan, broker_account=account.account_id)`
+Исполнитель (`BrokerExecutor`, учётка и лимиты — `broker_account_report.py`) запоминает учётку из
+каждого ответа `capacity` (заявка, проба, офер). hello несёт `Profile(plan=account.plan, broker_account=account.account_id)`
 (`account_profile`). `BrokerExecutor.sync_account` на обычном опросе (`CLAIM_EVERY_S`; если на этом
 круге ёмкость не читалась — все слоты заняты или пауза — читает её сам) пишет `office_report` с
 `UsageReport.limits` (`account_limits`) и `limits_source="broker_spend"`
@@ -287,7 +306,8 @@ CLI печатает и число разных проектов в очеред
 выдаче с дашборда видит его так же.
 
 `BrokerExecutors` (`broker_runner.py`) — цикл: `reconcile` по флагу, затем `tick`
-каждого `BrokerExecutor` (`broker_adapter.py`). Всё — вызовы сервисов в процессе, без MCP:
+каждого `BrokerExecutor` (`broker_adapter.py`, части — в «Модули исполнителя и расчёта»). Всё —
+вызовы сервисов в процессе, без MCP:
 
 1. `register` — `register_instance` (экземпляр аренды под принципалом `broker-*`) и
    `office_hello` (`runtime=aibroker-claude`, `machine=server`, заявка проектов — из
@@ -934,3 +954,6 @@ progress и свидетельство рабочего каталога, пер
 резервов и нового прогона, независимые подписки, нет отпечатка, одно имя у двух провайдеров,
 устаревший отпечаток соседа, резерв карточки на другой подписке, разные ключи блокировок.
 `tests/unit/test_office_broker_account_store.py` — ответ брокера в базе: запись, свежесть, `off`, подделка.
+`tests/unit/test_office_broker_split.py` — после разделения на модули (см. «Модули исполнителя и
+расчёта») набор функций, классов, методов `BrokerExecutor` и `ScaleBoard`, пределы и умолчания
+прежние, каждый метод определён один раз, модуль не длиннее 200 строк.

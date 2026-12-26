@@ -21,11 +21,9 @@ from vera_shared.office.executors.broker_port import (
     BrokerQuotaWindow,
 )
 from vera_shared.office.executors.broker_reservations import read_load
-from vera_shared.office.executors.broker_scale import (
-    HostSample,
-    ScaleBoard,
-    ScaleSettings,
-)
+from vera_shared.office.executors.broker_scale import ScaleBoard
+from vera_shared.office.executors.broker_scale_host import HostSample
+from vera_shared.office.executors.broker_scale_settings import ScaleSettings
 from vera_shared.timeutil import utc_naive_now
 
 SECOND = "broker-claude2"
