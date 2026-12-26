@@ -17,9 +17,9 @@ from dashboard.console import session
 from dashboard.console.card_accounting import card_accounting
 from dashboard.console.card_tokens import STAGES
 from dashboard.console.office_accounting import office_accounting
-from dashboard.console.office_telemetry_repo import (
+from dashboard.console.office_telemetry_repo import office_telemetry_data
+from dashboard.console.office_telemetry_samples import (
     SAMPLE_SECONDS,
-    office_telemetry_data,
     record_queue_sample,
 )
 from dashboard.console.office_telemetry_snapshot import Snapshots
