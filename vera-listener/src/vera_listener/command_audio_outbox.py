@@ -22,6 +22,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from vera_listener.disk_queue import RetrySchedule, write_atomic, write_synced
+from vera_listener.gateway_http import reply_kind
 
 log = logging.getLogger("listener.command_audio")
 
@@ -159,7 +160,7 @@ class AudioUploads:
             self.retry.forget(command_id)
             log.info("клип поручения %s загружен (%d байт)", command_id, len(body))
             return
-        kind = info.split(":", 1)[0]
+        kind = reply_kind(info)
         if _code(kind) in POISON_CODES:
             self.park(command_id, kind)
             return
