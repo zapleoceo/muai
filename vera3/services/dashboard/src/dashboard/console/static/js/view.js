@@ -2,6 +2,7 @@
 import { h } from "./dom.js";
 import { patchChildren } from "./patch.js";
 import { preserve } from "./preserve.js";
+import { clearStale, showStale } from "./stale.js";
 
 /** Набранный, но не отправленный текст не должен пропадать при автообновлении. */
 function isEditing(root) {
@@ -52,14 +53,46 @@ function keepDrafts(root, page) {
   }
 }
 
+// Записи, на которые не пришёл ответ: форма, отправленное в ней и проверка по свежим данным экрана.
+const unanswered = new Map();
+const typed = (block) => [...block.querySelectorAll("input, textarea, select")].map((field) => field.value).join("\0");
+
+/** Ответа на запись нет. Как только свежие данные покажут, что она прошла (`done` из outcome.js дал true),
+ * форма рисуется заново без отправленного черновика; до того остаётся с текстом. `about` — о чём запись, для `awaited`. */
+export function awaitOutcome(block, done, about) {
+  unanswered.set(block, { sent: typed(block), done, about });
+}
+
+/** Записи этого экрана, исход которых ещё неизвестен. */
+export const awaited = (root) => [...unanswered].filter(([block]) => root.contains(block)).map(([, { about }]) => about);
+
+function dropSent(root, data) {
+  let dropped = false;
+  for (const [block, { sent, done }] of unanswered) {
+    if (!block.isConnected) unanswered.delete(block);
+    else if (root.contains(block)) {
+      const outcome = done(data);
+      if (outcome === undefined) continue;
+      unanswered.delete(block);
+      // Запись не прошла или текст набран уже после отправки: он остаётся.
+      if (!outcome || typed(block) !== sent) continue;
+      block.remove();
+      dropped = true;
+    }
+  }
+  return dropped;
+}
+
 /**
  * @param {HTMLElement} root
  * @param {() => Promise<any>} load
- * @param {(data: any, reload: () => Promise<void>, mounted: HTMLElement|null) => Node[]} draw
+ * `reload(true)` перечитывает, сохраняя набранное.
+ * @param {(data: any, reload: (keepInput?: boolean) => Promise<void>, mounted: HTMLElement|null) => Node[]} draw
  */
 export function liveView(root, load, draw) {
   let sequence = 0;
   let previous;
+  let readAt;
   const board = root.matches("[data-view=tasks]");
   let opening = false;
   let pending = false;
@@ -81,8 +114,11 @@ export function liveView(root, load, draw) {
       if ((board && !root.isConnected) || current !== sequence || (background && editable && isEditing(root))) return;
       const version = JSON.stringify(data);
       root.querySelector(":scope > .load-error")?.remove();
-      if (background && previous === version) return;
-      const nodes = draw(data, () => refresh(), background ? root : null);
+      clearStale(root);
+      readAt = Date.now();
+      const dropped = dropSent(root, data);
+      if (background && previous === version && !dropped) return;
+      const nodes = draw(data, (keep) => refresh({ keepInput: keep === true }), background ? root : null);
       const apply = () => {
         if (background && !editable) {
           if (nodes[0] !== root.firstElementChild) {
@@ -103,7 +139,8 @@ export function liveView(root, load, draw) {
       previous = version;
     } catch (error) {
       if ((board && !root.isConnected) || current !== sequence) return;
-      if (!background) {
+      if (background) showStale(root, readAt, () => refresh({ keepInput: true }));
+      else {
         root.querySelector(":scope > .load-error")?.remove();
         if (opening) root.replaceChildren();
         root.prepend(h("p", { class: "error load-error", role: "alert" }, error.message));
@@ -124,8 +161,9 @@ export function liveView(root, load, draw) {
 }
 
 /** Действие с причиной: подписанное поле, кнопка и ошибка сервера рядом с ними.
+ * `lost(форма, текст)` вызывается, когда прошла ли запись, неизвестно.
  * Подпись над полем видна всегда: пустое поле без неё принимали за кнопку. */
-export function reasonForm(label, placeholder, submit, { danger = false, caption = null, hint = "" } = {}) {
+export function reasonForm(label, placeholder, submit, { danger = false, caption = null, hint = "", lost } = {}) {
   const input = h("input", { placeholder: hint || placeholder, required: true, maxLength: 2000, "aria-label": placeholder });
   const field = h("label", { class: "field" }, h("span", { class: "faint" }, caption ?? placeholder), input);
   const button = h("button", { type: "submit", class: danger ? "plain danger" : "primary" }, label);
@@ -136,10 +174,13 @@ export function reasonForm(label, placeholder, submit, { danger = false, caption
     if (input.readOnly || button.disabled) return;
     button.disabled = true;
     error.textContent = "";
+    const text = input.value.trim();
     try {
-      await submit(input.value.trim());
+      await submit(text);
     } catch (failure) {
-      error.textContent = failure.message;
+      // Пока ждали, форму мог закрыть keepDrafts: его «Данные изменились» не затираем.
+      if (!failure.unknown || !input.readOnly) error.textContent = failure.message;
+      if (failure.unknown) lost?.(form, text);
     } finally {
       button.disabled = input.readOnly;
     }

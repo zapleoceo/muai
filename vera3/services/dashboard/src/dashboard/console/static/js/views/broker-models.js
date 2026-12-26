@@ -1,5 +1,6 @@
 /** Брокер → «Мои модели»: список по провайдерам, включение, проверка и подключение новых. */
 import { api, box, button, empty, errorPanel, h, modal, pending, span, stamp, sub, toast, tool } from "../kit.js";
+import { clearStale, showStale } from "../stale.js";
 import { abilityList, addModelForm, addProviderForm, base, checkText, editModelForm,
   priceText, providerName } from "./broker-models-forms.js";
 
@@ -23,7 +24,7 @@ function offerNote(model) {
 }
 
 export function brokerModels(root) {
-  let data = null, revision = 0, timer = null, ticks = 0;
+  let data = null, readAt = null, revision = 0, timer = null, ticks = 0;
   // Cards are rebuilt on every poll: what must survive a rebuild lives here.
   const watchers = new Set(), sending = new Set(), errors = new Map();
   const list = box("stack");
@@ -73,10 +74,13 @@ export function brokerModels(root) {
         throw Error("Брокер прислал непонятный ответ. Попробуйте позже.");
       }
       if (current !== revision) return;
+      readAt = Date.now();
+      clearStale(list);
       show(next);
     } catch (err) {
       if (current !== revision) return;
-      if (!quiet) list.replaceChildren(errorPanel(err, () => load()));
+      if (quiet) showStale(list, readAt, () => load(true));
+      else list.replaceChildren(errorPanel(err, () => load()));
     }
     schedule();
   }

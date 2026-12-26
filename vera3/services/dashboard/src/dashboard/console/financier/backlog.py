@@ -28,7 +28,6 @@ from dashboard.console.financier import (
     transfer_scan,
 )
 from dashboard.console.financier.backlog_queue import account_group
-from dashboard.console.financier.deps import Unavailable
 from dashboard.console.financier.gate import (
     OWN_TRANSFER,
     WAIT,
@@ -49,7 +48,7 @@ FRESH = timedelta(days=2)
 
 async def _one(ctx: Ctx, tx_id: int) -> dict[str, Any] | None:
     found = await deps_ledger.transactions(ctx.refs, tx_id=tx_id, limit=1)
-    return found[0] if isinstance(found, list) and found else None
+    return found[0] if found else None
 
 
 async def _step(tx: dict[str, Any], ctx: Ctx, ask: agent.Ask | None, gate: Gate) -> str:
@@ -94,16 +93,12 @@ async def _share_answers(refs: set[str]) -> set[str]:
     return _accepted(found)
 
 
-async def _still_pair(ctx: Ctx, key: str, tx_id: int) -> bool | None:
-    """Верна ли пара сейчас. None — проверить нельзя: недоступный источник не доказывает, что пары нет."""
+async def _still_pair(ctx: Ctx, key: str, tx_id: int) -> bool:
+    """Верна ли пара сейчас. Сбой чтения прерывает проход: он не доказывает, что пары нет."""
     found = await deps_ledger.transactions(ctx.refs, tx_id=tx_id, limit=1)
-    if isinstance(found, Unavailable):
-        return None
     if not found:
         return False  # операции нет или её счёт вышел из подтверждённого контура
     checked = await assess(found[0], ctx)
-    if checked.out["missing"]:
-        return None
     return bool(checked.transfer and checked.transfer.key == key)
 
 
@@ -114,7 +109,7 @@ async def _recheck_transfers(ctx: Ctx, after: int) -> int:
     """
     batch = await own_transfer.opened(after, RECHECK)
     for _, key, tx_ids in batch:
-        if await _still_pair(ctx, key, tx_ids[0]) is False:
+        if not await _still_pair(ctx, key, tx_ids[0]):
             await own_transfer.expire(key, tx_ids)
     return batch[-1][0] if len(batch) == RECHECK else 0
 
@@ -127,10 +122,13 @@ async def _retry_events(ctx: Ctx, ask: agent.Ask | None, gate: Gate) -> dict[str
     return {"retried": handled, "failed": failed}
 
 
-async def backlog_pass(ctx: Ctx, ask: agent.Ask | None = None) -> dict[str, Any] | None:
+async def backlog_pass(ctx: Ctx, ask: agent.Ask | None = None) -> dict[str, Any]:
     """Одна пачка. Курсор хранится в базе: перезапуск продолжает круг, ни одна запись из очереди не выпадает."""
-    if not await backlog_queue.ready():
-        return None
+    with backlog_queue.one_reading():
+        return await _batch(ctx, ask)
+
+
+async def _batch(ctx: Ctx, ask: agent.Ask | None) -> dict[str, Any]:
     before = await backlog_queue.state()
     saved = before.get("transfers") or {}
     recheck = await _recheck_transfers(ctx, int(saved.get("recheck") or 0))
@@ -178,19 +176,13 @@ async def guarded(ctx: Ctx, ask: agent.Ask) -> None:
         await backlog_pass(ctx, ask)
     except Exception as exc:  # noqa: BLE001
         log.warning("financier backlog: %s", type(exc).__name__)
-        if await backlog_queue.ready():
-            await backlog_queue.save_state({**await backlog_queue.state(), "failed_at": utc_naive_now().isoformat(),
-                                            "error_kind": type(exc).__name__})
+        await backlog_queue.save_state({**await backlog_queue.state(), "failed_at": utc_naive_now().isoformat(),
+                                        "error_kind": type(exc).__name__})
 
 
 async def dry_run(ctx: Ctx, now: datetime) -> dict[str, Any]:
-    """Отчёт по всей очереди только кодом: ничего не пишет и не зовёт модель. Отдаёт числа без содержания.
-
-    Журнал операций не прочитан: чисел нет, `queue` равен None. Ноль означает только пустую очередь.
-    """
+    """Отчёт по всей очереди только кодом: ничего не пишет и не зовёт модель. Отдаёт числа без содержания."""
     paired = await own_transfer.unreviewed(ctx.refs)
-    if isinstance(paired, Unavailable):
-        return {**paired.as_dict(), "error": "источник недоступен", "queue": None}
     version = rules_version(await load_policy("personal", "finance"))
     outcome: Counter[str] = Counter()
     groups: set[str] = set()
@@ -218,5 +210,5 @@ async def dry_run(ctx: Ctx, now: datetime) -> dict[str, Any]:
         elif group:
             outcome["group"] += 1
             groups.add(group)
-    return {"available": True, "queue": len(ids), "outcome": dict(sorted(outcome.items())), "groups": len(groups),
+    return {"queue": len(ids), "outcome": dict(sorted(outcome.items())), "groups": len(groups),
             **await backlog_queue.progress(ctx.refs, version, now, paired)}

@@ -20,6 +20,7 @@ import pytest_asyncio
 import uvicorn
 from console_kit import console_app, console_token, seed_guard_hit, seed_tasks
 from dashboard.console import session
+from financier_support import create_tables
 from question_kit import for_the_owner
 from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.room import questions, tasks
@@ -113,6 +114,7 @@ class LateConnectors:
 
 @pytest_asyncio.fixture
 async def served(sqlite_db, monkeypatch, request) -> AsyncIterator[str]:
+    await create_tables()  # на проде журналы Финансиста есть всегда
     # "unseeded": тест с закреплённым «сейчас» кладёт свои строки, живые часы ему не подмешиваем
     if getattr(request, "param", None) != "unseeded":
         await seed_tasks()

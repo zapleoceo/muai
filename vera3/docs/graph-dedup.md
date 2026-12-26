@@ -18,13 +18,64 @@ talking via DM + 2 groups + 1 channel = 4 entities.
 
 | Модуль | Что внутри |
 |---|---|
-| `dedup_detect.py` | `normalize_name`, `find_duplicates_by_name`, чистая группировка `group_alias_collisions` |
+| `dedup_detect.py` | `normalize_name`, чистая группировка `group_alias_collisions` |
 | `dedup_read.py` | read-модели ревью: `get_entity_dossiers` / `get_entity_dossier`, `get_entity_context`. Поле `recent_30d_messages` — `vera_shared.links.activity.authored_messages_count` за `RECENT_WINDOW` (30 дней): счёт по индексу связей (роль автора) условием `build_where`, то есть ровно то, что вернул бы `recent_events(author_ids=…, kind="message")`. Скрытые события, связи вне области (`scope_ok=false`), письма и звонки не считаются. До 13.12.2026 счёт шёл по сырому `metadata.sender_id` и из-за префикса `user:` в алиасе был 0 у всех |
-| `dedup_store.py` | SQL чтения: `load_entity_names`, `load_entity_handles`, `load_dossier_entities`, `load_sender_samples`, `load_sender_chats`, `load_sender_projects`, `load_review_context` |
+| `dedup_store.py` | SQL чтения: `load_handle_candidates` (сущности Telegram из групп с общим @username), `load_dossier_entities`, `load_sender_samples`, `load_sender_chats`, `load_sender_projects`, `load_review_context` |
+| `collision_groups.py` | общая часть поиска по email (`collisions.find_email_collisions`) и по @username (`find_alias_collisions`): `sql_normalized`, `complete_on_any_database`, `colliding_ids`, `chunked`, `collect_groups` |
 
-### Detection — `vera_shared.graph.dedup.find_duplicates_by_name`
-Groups entity rows by case-folded, diacritics-stripped, ё→е/й→и normalized
-name. Returns groups of ≥2 candidates ordered by size.
+### Поиск по email и @username без чтения всего графа (с 2026-12-26)
+
+До 26.12.2026 каждое открытие «Вера» → «Дубли» читало в память всех людей, все алиасы, связи и
+членства, а для @username — все сущности Telegram с атрибутами. Теперь поиск идёт в два шага:
+
+1. База группирует ключи обычными `GROUP BY` и `HAVING count(*) >= min_group` (`colliding_ids`) и
+   отдаёт только номера сущностей из групп. Ключ email — первый по id алиас gmail, а если его нет или
+   он пуст — `attributes.email`; ключ ника — `attributes.username` у сущностей с алиасом Telegram.
+   Нормализация в SQL (`sql_normalized`): `lower(trim(ключ, STRIPPED))`. `STRIPPED` — все 29 символов,
+   которые снимает `str.strip()`, полноту сверяет с Python тест. Знак кельвина (`KELVIN`) заменяется на
+   `k`: это единственный символ вне ASCII, который `str.lower()` переводит в ASCII.
+2. Люди, алиасы, вес (связи и членства) читаются только для этих номеров, частями по `CHUNK` (500)
+   номеров на запрос. Python считает точный ключ (`normalize_email`, `strip().lower()`) и группирует
+   заново (`collect_groups`).
+
+Группы, порядок групп (по размеру, при равенстве — по наименьшему id), кандидаты и вес прежние: это
+проверяет `tests/unit/test_collision_parity.py`, где прежняя реализация сравнивается с новой. Одно
+уточнение: прежние запросы шли без `ORDER BY`, и порядок равных групп и кандидатов выбирала база. Он
+менялся и на Postgres, и на SQLite. Теперь он всегда по id, а в копию прежнего поиска для сверки добавлен
+`ORDER BY id`.
+
+Известное ограничение: `lower()` в SQLite и в Postgres с локалью `C` меняет регистр только латиницы,
+поэтому из адресов или ников, которые отличаются регистром нелатинских букв, в группу могут попасть не
+все. На боевой базе (`en_US.utf8`) `lower()` их сводит. Чтобы неполная тройка нигде не сошла за пару,
+группу с ключом не из ASCII `auto_merge.find_pairs` и `merge_email_collision_pairs` не сливают
+(`complete_on_any_database`): она только показывается в «Дублях».
+
+Индекса для шага 1 нет: база всё ещё просматривает всех людей и алиасы gmail, но в память сервиса
+уходят только группы. Если просмотр станет медленным, нужен индекс по выражению (миграция), отдельной
+карточкой.
+
+### Detection
+Кандидатов дают общий @username (`find_alias_collisions`), точные совпадения
+идентификаторов и догадки `merge_suggestions`. Группировка по одному имени без
+вызовов удалена 26.12.2026: она собирала в основном разных тёзок.
+
+### Поиск по имени — `repo.find_entity_by_name`
+Им пользуются `entity_context` в MCP, `/v1/entity/context` в gateway и поиск в графе
+`/console/api/vera/people/graph?q=`. Возвращает `NameMatch`. Порядок выбора постоянный:
+точное имя, точный псевдоним (`entity_aliases.display_name`), целое слово имени, часть слова.
+Регистр и пробелы по краям не важны, `%` и `_` ищутся как обычные символы. Берётся лучший
+уровень. Если на нём одна сущность, она и возвращается, как раньше. Если несколько, никто не
+выбирается: `NameMatch.candidates` содержит до `CANDIDATES_LIMIT` (10) пар «номер, имя» по
+возрастанию номера, `truncated` показывает, что подошли ещё. Тогда MCP отвечает
+`{"ambiguous": true, "candidates": […], "candidates_truncated": …, "hint": …}`, gateway
+отвечает 409 с тем же списком в `detail`, граф Пульта отдаёт срез без фокуса и с теми же полями.
+Уточнять надо по номеру: `entity_id` или `focus`.
+Слитые сущности слияние удаляет, поэтому в поиск они не попадают. Имена из `merged_from`
+победителя не ищутся. Признака «скрыта» у сущностей нет.
+На Postgres отбор идёт в SQL (`lower` и экранированный `LIKE`). У SQLite `lower` понимает
+только ASCII, поэтому на ней, в тестах, уровни считаются в Python по всем строкам.
+До 26.12.2026 здесь был `ILIKE '%имя%' LIMIT 1` без сортировки, и из двух тёзок
+возвращался случайный.
 
 ### Merge — `vera_shared.graph.merge_actions.apply_merge`
 Единственный путь слияния для пульта, агентов, скрипта и автомата. В одной транзакции: защита
@@ -62,7 +113,7 @@ name. Returns groups of ≥2 candidates ordered by size.
   перейти к другому человеку или каналу. Ник сравнивается только между сущностями Telegram;
 - заглушка `tg_user_<id>` и переезд группы в супергруппу с доказательством (`dupe_detect`, случаи 3 и 4).
 
-Группы из трёх и более, решённые пары и пары, чьё слияние отменили (`merge_actions.settled_pairs`),
+Группы из трёх и более, группы с адресом или ником не из ASCII, решённые пары и пары, чьё слияние отменили (`merge_actions.settled_pairs`),
 не трогаются. Владелец и узлы личности остаются за `merge_guard`. Пара пропускается (`referenced` в отчёте),
 если на удаляемую карточку ссылаются вне графа (`outside_refs.referenced_outside`): `knowledge_facts.entity_id` и `author`,
 `fin_parties.entity_id`, `inbox_items.counterparty_entity_id`: такую пару решает агент или человек.
@@ -107,7 +158,7 @@ Predicates: `boss_of`, `reports_to`, `coworker_of`, `co_founder_of`,
 Resolution: `repo.resolve_entity_exact(name)` — `entities.name` exact
 (case-insensitive), then `entity_aliases.display_name`. Unknown name →
 skip (no auto-create). This is the *exact* resolver; `find_entity_by_name`
-is the separate *fuzzy* (`ILIKE %..%`) one used by the MCP entity lookup.
+is the separate ranked one used by the MCP entity lookup (раздел «Поиск по имени»).
 
 Dedup: the `(subject, predicate, object)` soft-upsert is
 `repo.upsert_relationship` — the single source of truth (rel_extract used

@@ -1,4 +1,4 @@
-"""Остановка бота: отмена и дочитывание прогонов ограничены и укладываются в срок Docker."""
+"""Исполнителя убрали из настройки: отмена и дочитывание прогонов ограничены и укладываются в срок Docker."""
 from __future__ import annotations
 
 import asyncio
@@ -36,8 +36,8 @@ async def test_silent_broker_does_not_hold_the_release(
 
     monkeypatch.setattr(broker, hung, never)
     broker.ends_on_cancel = False
-    await asyncio.wait_for(ex.stop(), 10)
+    await asyncio.wait_for(ex.stop(cancel=True), 10)
     task = await _task(sqlite_db)
-    assert (task.status, task.lease_holder) == ("blocked", None)
-    assert ("verify cancellation" if hung == "cancel" else "its end was not seen") in task.note
-    assert "the owner closes the run on the card page" in task.note
+    assert (task.status, task.lease_holder) == ("open", None)
+    assert ("cancellation not confirmed" if hung == "cancel" else "its end was not seen") in task.note
+    assert "the next broker executor checks it first" in task.note

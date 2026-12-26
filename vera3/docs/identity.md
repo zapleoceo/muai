@@ -63,9 +63,12 @@ Vishnenko существовал тремя сущностями сразу (gma
 ингестор) и `attributes.email` (так пишет профиль Slack).
 
 - `normalize_email()` — регистр и пробелы не должны разводить пару;
-- `find_email_collisions()` — группы претендентов;
+- `find_email_collisions()` — группы претендентов. С 2026-12-26 совпадения ищет база
+  группировкой, людей и вес читают только для найденных групп (`graph-dedup.md`, «Поиск по email и
+  @username без чтения всего графа»);
 - `pick_keeper()` — оставляем сущность с более богатым графом: переносить меньше. При
-  равенстве — та, что старше по id;
+  равенстве — та, что старше по id. Правило общее, `choose_keeper` (см. «Какую карточку
+  оставить» ниже);
 - `merge_email_collision_pairs()` — однозначные пары через `apply_merge` (журнал, откат `undo`),
   не больше 20 за вызов; группы из трёх и более остаются владельцу. По умолчанию
   `dry_run=True`, только список;
@@ -260,6 +263,42 @@ Gmail-ингестор заводил КАЖДОГО отправителя ка
 непонятному адресу возвращает `person`: занизить тип безопаснее, чем выкинуть
 реального собеседника из графа людей.
 
+Два похожих списка служебных слов — два разных вопроса, поэтому не сливаются (MEM-17,
+2026-12-26):
+
+| Список | Вопрос | Что сверяется | Кто спрашивает |
+|---|---|---|---|
+| `identity_kind._SERVICE_MAILBOX_WORDS` | адрес — служебный ящик, а не человек? | каждое слово local-part | `entity_kind_for_email` → тип отправителя |
+| `dupe_keys.PLACEHOLDER_SENDER_NAMES`, `_PLACEHOLDER_NAME_WORDS` | имя отправителя пустое, не название компании? | имя целиком / все его слова | `is_generic_name` → переименовать организацию в бренд домена |
+
+Слова различаются намеренно: `crm@`, `invoice@`, `logbook@` — ящики, но имя «Crm» —
+бренд; `security`, `orders`, `mail` — пустое имя, но адрес `security@` в организацию не
+переводится. Один общий список поменял бы тип отправителей или имена организаций.
+
+## Какую карточку оставить (MEM-17, 2026-12-26)
+
+Правило одно — `choose_keeper(items, weight, ident)` в `graph/keeper.py`: остаётся та, где
+больше данных, при равенстве — с меньшим номером (старшая). Чем мерить данные, передаёт
+вызывающий, и меры у трёх мест разные:
+
+| Где | Мера |
+|---|---|
+| `collisions.pick_keeper` (дубли по email) | вес: связи и группы, вся история |
+| `merge_candidates.recommend_keep` (раздел «Дубли», карточки людей) | `data_weight`: алиасы + текущие связи + группы |
+| `dupe_actions.heaviest` (детектор дублей, `auto_merge`) | `Ent.degree` из среза |
+
+Выбор ни в одном месте не изменился: `tests/unit/test_graph_keeper.py` сверяет старые
+тела с новыми на случайных наборах. Правила организаций (`dupe_orgs`: сначала якорь
+домена и точный бренд) и супергрупп — свои, это не «больше данных».
+
+## Рабочий домен
+
+`dupe_keys.WORK_DOMAIN = "itstep.org"` задан один раз; `is_work_email` сравнивает домен
+адреса целиком: `a@itstep.org.example`, `a@evil-itstep.org` и поддомен `a@mail.itstep.org`
+рабочими не считаются. Им пользуются `dupe_detect` (случай 1) и `twin_suggest`. Тот же
+домен ещё живёт в `office/areas.WORK_HOSTS`, `inbox/policy` и `projects/rules` — там другие
+вопросы (адреса ссылок, почтовый аккаунт), их MEM-17 не трогал.
+
 ## Ложные связи из упоминаний имён
 
 Аудит 2026-08-06 (по наводке Димы на «два Игоря» у Veranda менеджмент):
@@ -398,14 +437,16 @@ keep ПОСЛЕ слияния, остаются у keep — по отчёту �
   g/h склеены, kh→h, двойные буквы схлопнуты, порядок слов не важен; одно слово —
   пустой ключ), `plain_name`, `email_domain`, `registrable_domain`, `org_domain`
   (None для free-mail), `is_generic_name`, `alnum`, `brand_fit`
-  (`exact`/`fits`/`generic`/`foreign`), `domain_brand`;
+  (`exact`/`fits`/`generic`/`foreign`), `domain_brand`, рабочий домен `WORK_DOMAIN` и
+  `is_work_email` (см. «Рабочий домен» ниже);
 - случаи 1, 3, 4, 5 — `detect_people`, `detect_migrated_chats`,
   `detect_placeholders`, `detect_service_people` (`graph/dupe_detect.py`);
   случай 2 — `detect_orgs` и `detect_generic_names` (`graph/dupe_orgs.py`);
   случай 6 — `detect_service_mailboxes` и чтение списка `load_confirmed`
   (`graph/service_mailboxes.py`);
 - действия плана строят `merge_action`, `skip_action`, `rename_action`,
-  `retype_action`, `reclassify_action`, `heaviest` (`graph/dupe_actions.py`);
+  `retype_action`, `reclassify_action`, `heaviest` (`graph/dupe_actions.py`; выбор
+  оставляемой — общий `choose_keeper` по `degree`);
 - `build_plan` упорядочивает: служебные ящики → retype → переименования → слияния организаций →
   люди → заглушки → группы (заглушка вливается в группу раньше, чем сама группа
   — в супергруппу); неоднозначное уходит в `skip` с причиной, а не теряется.
@@ -713,8 +754,10 @@ Timur; остаётся `tim`) и дубль `bergabung`; регулярка м
 по 450 тыс. событий (≈10 с), на карточку такое не посчитать; поэтому кэш пересобирает
 `refresh_pair_stats` — одним INSERT … SELECT в одной транзакции (читатели видят
 старый кэш до коммита), под advisory-замком `REFRESH_LOCK_KEY` (две реплики
-brain-triage не пересоберут одновременно). Периодическая задача — `pair_stats_loop`
-в `background_loops` brain-triage (раз в `TRIAGE_PAIR_STATS_INTERVAL_S`, по умолчанию
+brain-triage не пересоберут одновременно). Гибель держателя откатывает пересборку и снимает замок.
+Каждая реплика раз в 10 минут (`CHECK_S`) проверяет возраст кэша по `computed_at` (`older_than_s`) и
+собирает его, только если он старше периода: вторая сразу после первой не пересобирает. Периодическая задача — `pair_stats_loop`
+в `background_loops` brain-triage (период `TRIAGE_PAIR_STATS_INTERVAL_S`, по умолчанию
 6 часов). Размер ≈ 5,5 тыс. строк; ручной запуск — `scripts/refresh_pair_stats.py`.
 Скорость карточки (синтетика на масштабе прода + EXPLAIN на проде): обычный человек
 (50 соседей) ≈ 9 мс, владелец (320 связей, 600 партнёров) ≈ 75 мс — три индексных

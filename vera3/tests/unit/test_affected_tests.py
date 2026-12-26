@@ -11,7 +11,14 @@ import pytest
 SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "affected_tests.py"
 sys.path.insert(0, str(SCRIPT.parent))
 
-from affected_tests import needs_ci, ranked  # noqa: E402
+from affected_tests import (  # noqa: E402
+    GUARDS,
+    TEST,
+    links,
+    needs_ci,
+    ranked,
+    ranked_deep,
+)
 
 UNIT = "vera3/tests/unit/"
 
@@ -83,3 +90,81 @@ def test_verdict(tmp_path: Path, body: str, limit: int, code: int, said: str) ->
                           capture_output=True, text=True, encoding="utf-8", timeout=120)
     assert done.returncode == code, done.stdout + done.stderr
     assert said in done.stdout
+
+
+@pytest.mark.parametrize(("changed", "broken"), [
+    ("services/mcp/src/vera_mcp/auth.py", "test_read_contract_realms.py"),
+    ("services/mcp/src/vera_mcp/room_enrollment.py", "test_office_canary_a_e2e.py"),
+    ("services/mcp/src/vera_mcp/room_enrollment.py", "test_office_executor_client_contract.py"),
+    ("shared/vera_shared/db/models_room.py", "test_room_source_kind.py"),
+    ("services/dashboard/src/dashboard/console/financier/suggestions.py", "test_financier_pair_questions.py"),
+    ("infra/migrations/999_new.sql", "test_migration_chain_pg.py"),
+])
+def test_deep_choice_finds_what_past_batches_broke(changed: str, broken: str) -> None:
+    root = SCRIPT.parents[1]
+    sources = {f"vera3/{p.relative_to(root).as_posix()}": p.read_text(encoding="utf-8")
+               for folder in ("shared", "services", "scripts", "tests") for p in (root / folder).rglob("*.py")}
+    tests = {p: text for p, text in sources.items() if TEST.match(p)}
+    paths = [f"vera3/{changed}"]
+    assert broken in {p.rsplit("/", 1)[-1] for p in ranked_deep(paths, tests, links(sources, paths), {})}
+
+
+def test_guards_go_first_then_the_changed_tests_then_the_linked() -> None:
+    unit = "vera3/tests/unit"
+    guard, last_guard = GUARDS[0], GUARDS[1]
+    tests = {f"{unit}/test_linked.py": "import pkg.low", f"{unit}/test_changed.py": "def test_a(): ...\n" * 50,
+             f"{unit}/test_stranger.py": "", last_guard: "", guard: ""}
+    paths = ["vera3/shared/pkg/low.py", f"{unit}/test_changed.py"]
+    order = ranked_deep(paths, tests, links({**tests, paths[0]: ""}, paths), {})
+    assert order == [guard, last_guard, f"{unit}/test_changed.py", f"{unit}/test_linked.py"]
+
+
+def test_every_guard_exists() -> None:
+    assert [p for p in GUARDS if not (SCRIPT.parents[2] / p).exists()] == []
+
+
+def test_batch_check_goes_on_after_a_failure_and_names_the_pull_request(tmp_path: Path) -> None:
+    shared, unit = tmp_path / "vera3/shared/pkg", tmp_path / "vera3/tests/unit"
+    files = {
+        shared / "low.py": "value = 1\n", shared / "other.py": "name = 1\n",
+        shared / "mid.py": "from pkg.low import value\n",
+        unit / "conftest.py":
+            "import sys\nfrom pathlib import Path\nsys.path.insert(0, str(Path(__file__).parents[2] / 'shared'))\n",
+        unit / "test_a_known.py": "import pkg.low\ndef test_k():\n    assert False\n",
+        unit / "test_far.py": "from pkg.mid import value\ndef test_v():\n    assert value == 1\n",
+        unit / "test_flags_registry.py": "def test_f():\n    pass\n",
+        unit / "test_quiet.py": "import pkg.low\ndef test_q():\n    pass\n",
+        unit / "test_together.py":
+            "import sys\nimport pkg.mid\ndef test_t():\n    assert 'test_quiet' not in sys.modules\n",
+    }
+    for path, text in files.items():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+    _git(tmp_path, "init", "-q", "-b", "master")
+    _git(tmp_path, "add", "-A")
+    _git(tmp_path, "commit", "-q", "-m", "base")
+    base = _git(tmp_path, "rev-parse", "HEAD")
+    for number, module, text in ((7, "low", "value = 2\n"), (8, "other", "name = 2\n")):
+        _git(tmp_path, "switch", "-q", "-c", f"pr{number}", base)
+        (shared / f"{module}.py").write_text(text)
+        if number == 7:
+            (unit / "test_quiet.py").write_text("import pkg.low\ndef test_q():\n    assert True\n")
+        _git(tmp_path, "commit", "-qam", "change")
+        _git(tmp_path, "switch", "-q", "master")
+        _git(tmp_path, "merge", "-q", "--no-ff", "-m", f"Merge PR #{number}", f"pr{number}")
+    done = subprocess.run([sys.executable, str(SCRIPT), base, "HEAD", "--deep", "--limit", "60"], cwd=tmp_path,
+                          env={**os.environ, **BARE, "PYTHONIOENCODING": "utf-8"},
+                          capture_output=True, text=True, encoding="utf-8", timeout=150)
+    late = subprocess.run([sys.executable, str(SCRIPT), base, "HEAD", "--deep", "--limit", "-1"], cwd=tmp_path,
+                          env={**os.environ, **BARE, "PYTHONIOENCODING": "utf-8"},
+                          capture_output=True, text=True, encoding="utf-8", timeout=60)
+    assert late.returncode == 3, late.stdout + late.stderr
+    assert "связанных файлов 5, проверено 0" in late.stdout and "общие сторожа — проверено 0 из 1" in late.stdout
+    assert "изменённые тесты — проверено 0 из 1" in late.stdout and "не успело файлов 5." in late.stdout
+    assert done.returncode == 1, done.stdout + done.stderr
+    assert "изменённые тесты — проверено 1 из 1" in done.stdout
+    assert "проверено 5" in done.stdout and "общие сторожа — проверено 1 из 1" in done.stdout
+    assert "не успело файлов 0. Это не полный CI" in done.stdout
+    assert "падало и до изменения: tests/unit/test_a_known.py::test_k" in done.stdout
+    assert "УПАЛ: tests/unit/test_far.py::test_v — #7 (shared/pkg/low.py)\n" in done.stdout
+    assert "упал один раз, отдельно проходит: tests/unit/test_together.py::test_t" in done.stdout

@@ -1,4 +1,4 @@
-"""SQL чтения для дедупа сущностей: имена, @username, досье, контекст ревью."""
+"""SQL чтения для дедупа сущностей: @username, досье, контекст ревью."""
 from __future__ import annotations
 
 import json
@@ -6,11 +6,13 @@ from collections.abc import Callable
 from contextlib import AbstractAsyncContextManager
 from typing import Any
 
-from sqlalchemy import bindparam, text
+from sqlalchemy import Select, bindparam, exists, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db.engine import get_session
+from vera_shared.db.models_graph import EntityAliasRow, EntityRow
 from vera_shared.events.visibility import NOT_HIDDEN_SQL
+from vera_shared.graph.collision_groups import chunked, colliding_ids, sql_normalized
 
 
 def _as_dict(attrs: Any) -> dict:
@@ -24,23 +26,30 @@ def _as_dict(attrs: Any) -> dict:
     return attrs or {}
 
 
-async def load_entity_names() -> list[tuple[int, str]]:
-    async with get_session() as s:
-        rows = (await s.execute(text(
-            "SELECT id, name FROM entities WHERE name IS NOT NULL"
-        ))).all()
-    return [tuple(row) for row in rows]
-
-
-async def load_entity_handles(
-    session_factory: Callable[[], AbstractAsyncContextManager[AsyncSession]] = get_session,
-) -> list[dict]:
+def _handle_keys() -> Select:
     """Только сущности Telegram: в другой сети тот же ник бывает у другого человека."""
+    telegram = exists().where(EntityAliasRow.entity_id == EntityRow.id,
+                              EntityAliasRow.source == "telegram")
+    key = sql_normalized(EntityRow.attributes["username"].as_string())
+    return select(EntityRow.id, key.label("match_key")).where(telegram, key != "")
+
+
+async def load_handle_candidates(
+    session_factory: Callable[[], AbstractAsyncContextManager[AsyncSession]] = get_session,
+    min_group: int = 2,
+) -> list[dict]:
+    """Сущности Telegram, чей @username совпал хотя бы у `min_group` из них, по возрастанию id.
+
+    Группы находит база (`colliding_ids`), строки читаются только для них.
+    """
     async with session_factory() as s:
-        return [dict(r) for r in (await s.execute(text(
-            "SELECT id, name, type, attributes FROM entities e WHERE EXISTS (SELECT 1 "
-            "FROM entity_aliases a WHERE a.entity_id = e.id AND a.source = 'telegram')"
-        ))).mappings().all()]
+        rows: list[dict] = []
+        for part in chunked(await colliding_ids(s, _handle_keys(), min_group)):
+            rows += [dict(r) for r in (await s.execute(
+                select(EntityRow.id, EntityRow.name, EntityRow.type, EntityRow.attributes)
+                .where(EntityRow.id.in_(part)).order_by(EntityRow.id)
+            )).mappings().all()]
+    return rows
 
 
 async def load_dossier_entities(s: AsyncSession, entity_ids: list[int]) -> list[Any]:

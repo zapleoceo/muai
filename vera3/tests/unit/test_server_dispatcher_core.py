@@ -107,7 +107,7 @@ def ok_result(text: str = OK_VERDICT) -> QueueResult:
 def test_off_by_default(monkeypatch):
     monkeypatch.delenv(mode.ENV, raising=False)
     assert mode.dispatcher_mode() == "off"
-    for value, expected in (("shadow", "shadow"), (" SHADOW ", "shadow"), ("on", "off"),
+    for value, expected in (("live", "live"), (" LIVE ", "live"), ("shadow", "off"), ("on", "off"),
                             ("yes", "off"), ("", "off")):
         monkeypatch.setenv(mode.ENV, value)
         assert mode.dispatcher_mode() == expected
@@ -156,11 +156,11 @@ def test_sla_measured_from_receipt():
 async def test_sla_counts_delay_before_pickup():
     clock = Clock(T0 + timedelta(seconds=24))
     queue = FakeQueue(ok_result())
-    d = await decide(item(), ports(queue, clock), idem_prefix="shadow")
+    d = await decide(item(), ports(queue, clock), idem_prefix="d1")
     assert d.decision_ms == 24_000 and d.received_at == T0 and d.sla_state == "in_time"
     assert queue.calls[0][1] == pytest.approx(3.0)  # до отметки 27 с от получения осталось 3 с
     late = await decide(item(), ports(FakeQueue(ok_result()), Clock(T0 + timedelta(seconds=61))),
-                        idem_prefix="shadow")
+                        idem_prefix="d1")
     assert late.sla_state == "breach_model" and late.decided_by == "rule:model_unavailable"
 
 
@@ -169,13 +169,13 @@ async def test_decision_through_queue_records_steps():
     clock = Clock(T0 + timedelta(milliseconds=200))
     context = FakeContext(clock, cost_ms=400)
     queue = FakeQueue(ok_result())
-    d = await decide(item(), ports(queue, clock, context), idem_prefix="shadow")
+    d = await decide(item(), ports(queue, clock, context), idem_prefix="d1")
     assert (d.reaction, d.sla_state, d.decided_by) == ("reply_needed", "in_time",
                                                        "queue:agent.office@3/2")
     assert context.calls == [1600]
     assert [s["step"] for s in d.steps] == ["picked", "rule", "owner_rules", "context", "model", "decided"]
     assert [a["model"] for a in d.attempts] == ["m1", "m2"]
-    assert queue.calls[0][2] == "shadow-7"
+    assert queue.calls[0][2] == "d1-7"
     assert all(SECRET_TEXT not in json.dumps(s) for s in d.steps)
 
 
@@ -272,7 +272,7 @@ async def test_itstep_suggestion_asks_for_review_but_source_metadata_keeps_work_
 async def test_rule_decision_skips_model():
     queue = FakeQueue(ok_result())
     d = await decide(item(source_kind="transaction", source_ref="tx-1"), ports(queue, Clock(T0)),
-                     idem_prefix="shadow")
+                     idem_prefix="d1")
     assert (d.reaction, d.decided_by, d.sla_state) == ("to_finance", "rule:transaction", "in_time")
     assert queue.calls == []
 
@@ -283,7 +283,7 @@ async def test_rule_decision_skips_model():
 @pytest.mark.asyncio
 async def test_failed_queue_falls_back_to_rule(outcome, breach):
     queue = FakeQueue(QueueResult(outcome, 50, error_kind="x"))
-    d = await decide(item(), ports(queue, Clock(T0)), idem_prefix="shadow")
+    d = await decide(item(), ports(queue, Clock(T0)), idem_prefix="d1")
     assert (d.reaction, d.sla_state, d.decided_by) == ("needs_owner", breach, "rule:model_unavailable")
     assert len(queue.calls) == 1
 
@@ -353,12 +353,12 @@ def _keyed(responses: list[httpx.Response], seen: list[httpx.Request], key: str 
 async def test_policy_or_budget_refusal_is_never_retried_elsewhere(sqlite_db, status, body, outcome):
     seen: list[httpx.Request] = []
     async with _keyed([httpx.Response(status, json=body)], seen) as http:
-        result = await QueueClient(http, "http://broker").ask(_agent_input(), 5.0, "shadow-1")
+        result = await QueueClient(http, "http://broker").ask(_agent_input(), 5.0, "d1-1")
     assert result.outcome == outcome and result.refused
     assert len(seen) == 1
     assert seen[0].url.params.get("queue") == "agent.office"
     assert "capability" not in seen[0].url.params
-    assert seen[0].headers["Idempotency-Key"] == "shadow-1"
+    assert seen[0].headers["Idempotency-Key"] == "d1-1"
 
 
 @pytest.mark.asyncio
@@ -367,7 +367,7 @@ async def test_budget_refusal_from_job_is_final(sqlite_db):
     responses = [httpx.Response(202, json={"job_id": 9, "status": "pending"}),
                  httpx.Response(200, json={"status": "error", "error": "daily budget cap reached"})]
     async with _keyed(responses, seen) as http:
-        result = await QueueClient(http, "http://broker").ask(_agent_input(), 5.0, "shadow-1")
+        result = await QueueClient(http, "http://broker").ask(_agent_input(), 5.0, "d1-1")
     assert result.outcome == "refused_budget"
     assert [r.method for r in seen] == ["POST", "GET"]
 
@@ -381,7 +381,7 @@ async def test_broker_key_on_submit_and_poll(sqlite_db):
     responses = [httpx.Response(202, json={"job_id": 9, "status": "pending"}),
                  httpx.Response(200, json={"status": "done", "text": OK_VERDICT, "route": route})]
     async with _keyed(responses, seen, key="broker-key") as http:
-        result = await QueueClient(http, "http://broker").ask(_agent_input(), 5.0, "shadow-1")
+        result = await QueueClient(http, "http://broker").ask(_agent_input(), 5.0, "d1-1")
     import json
     payload = json.loads(seen[0].content)
     assert payload["labels"]["agent"] == "dispatcher" and payload["labels"]["prompt_version"] == "1"
@@ -417,7 +417,7 @@ async def test_job_selection_survives_missing_route_without_inventing_a_step(sql
 @pytest.mark.asyncio
 async def test_broker_without_key_is_an_error_not_a_decision(sqlite_db):
     async with httpx.AsyncClient(transport=_handler([], [], key="k")) as keyless:
-        result = await QueueClient(keyless, "http://broker").ask(_agent_input(), 5.0, "shadow-1")
+        result = await QueueClient(keyless, "http://broker").ask(_agent_input(), 5.0, "d1-1")
     assert (result.outcome, result.error_kind) == ("error", "http_401")
 
 
@@ -430,7 +430,7 @@ async def test_broker_without_key_is_an_error_not_a_decision(sqlite_db):
 @pytest.mark.asyncio
 async def test_broker_bad_response_is_queue_error(sqlite_db, responses):
     async with _keyed(list(responses), []) as http:
-        result = await QueueClient(http, "http://broker").ask(_agent_input(), 2.0, "shadow-1")
+        result = await QueueClient(http, "http://broker").ask(_agent_input(), 2.0, "d1-1")
     assert (result.outcome, result.error_kind) == ("error", "bad_response")
 
 
@@ -458,7 +458,7 @@ async def test_no_secrets_or_contents_in_logs(sqlite_db, caplog):
         await ContextClient(http, "http://search", "s3cret-key").event(5, 1000)
     async with _keyed([httpx.Response(403, json={"error": SECRET_TEXT})], [], key="broker-key-123") as http:
         result = await QueueClient(http, "http://broker").ask(
-            _agent_input(SECRET_TEXT), 5.0, "shadow-1")
+            _agent_input(SECRET_TEXT), 5.0, "d1-1")
     assert result.error_kind == "policy"
     for needle in (SECRET_TEXT, "s3cret-key", "broker-key-123"):
         assert needle not in caplog.text

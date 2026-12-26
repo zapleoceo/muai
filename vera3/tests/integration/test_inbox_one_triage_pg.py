@@ -58,7 +58,6 @@ async def one_triage(pg_schema_reset, monkeypatch):
     """The real inbox triggers over an empty schema; yields a raw connection."""
     url = _test_url()
     monkeypatch.setenv("OFFICE_ROOM", "one-triage-test")
-    monkeypatch.setenv("INBOX_TRIAGE", "one")
     monkeypatch.delenv("INBOX_STORE", raising=False)
     await close_engine()
     engine = await init_engine(url)

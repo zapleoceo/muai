@@ -9,11 +9,13 @@ export function utcMs(value) {
   return Number.isFinite(ms) ? ms : null;
 }
 
+// Один на весь пульт: toLocaleString собирает форматтер заново на каждый вызов, на доске это сотни раз.
+const WHEN = new Intl.DateTimeFormat("ru-RU", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
+
 export function when(value) {
   if (!value) return "—";
-  return parseUtc(value).toLocaleString("ru-RU", {
-    day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit",
-  });
+  const at = parseUtc(value);
+  return Number.isFinite(at.getTime()) ? WHEN.format(at) : "Invalid Date";  // format бросает на непонятной дате
 }
 
 // Неразрывный пробел: число и единица не расходятся по строкам («2» / «ч»).

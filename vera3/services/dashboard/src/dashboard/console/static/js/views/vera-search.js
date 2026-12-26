@@ -15,7 +15,8 @@ export function searchView(root) {
     send.disabled = true;
     result.replaceChildren(h("p", { class: "muted" }, "Вера ищет ответ…"));
     try {
-      const data = await api("vera/search", { q: question.value.trim() });
+      const data = await api("vera/search", { q: question.value.trim() },
+        { ms: 95000, write: false }); // поиск отвечает до 90 с
       fill(result,
         h("div", { class: "story-text" }, data.answer || "Ответа нет"),
         data.sources.length > 0 && box("stack", h("h2", {}, "На чём основан ответ"),

@@ -11,6 +11,7 @@ from vera_shared.timeutil import utc_naive_now
 
 from dashboard.console.financier import (
     agent,
+    backlog_queue,
     bank_offers,
     deps_io,
     deps_ledger,
@@ -20,7 +21,6 @@ from dashboard.console.financier import (
     runs,
     suggestions,
 )
-from dashboard.console.financier.deps import Unavailable
 from dashboard.console.financier.forecast import compute as forecast
 from dashboard.console.financier.handoff import Handoff
 from dashboard.console.financier.review import review_tx, tx_print
@@ -56,20 +56,17 @@ async def _gave_up(tx_id: int) -> bool:
     return memory is None or memory["attempts"] >= suggestions.MAX_ATTEMPTS
 
 
-def _tally(results: list[dict[str, Any]], missing: set[str], failed: int) -> dict[str, Any]:
+def _tally(results: list[dict[str, Any]], failed: int) -> dict[str, Any]:
     models = [r["model"] for r in results if r.get("model")]
-    for r in results:
-        missing.update(r["missing"])
     return {"reviewed": len(results), "failed": failed, "skipped": sum(1 for r in results if r["skipped"]),
             "suggested": sum(r["suggested"] for r in results),
             "unknown": sum(1 for r in results if not r["explained"] and not r["skipped"]),
             "model": Counter(models).most_common(1)[0][0] if models else None}
 
 
-async def _finish(kind: str, started: Any, summary: dict[str, Any], missing: set[str]) -> dict[str, Any]:
-    summary["missing"] = sorted(missing)
+async def _finish(kind: str, started: Any, summary: dict[str, Any]) -> dict[str, Any]:
     summary["open_suggestions"] = await suggestions.count()
-    status = "partial" if missing or summary["failed"] or summary.get("pending") else "ok"
+    status = "partial" if summary["failed"] or summary.get("pending") else "ok"
     await runs.record(kind, started, utc_naive_now(), status, summary, model=summary.pop("model", None))
     return {**summary, "status": status}
 
@@ -86,7 +83,7 @@ async def _inbox(ctx: Ctx, ask: agent.Ask | None, done: dict[int, Any]) -> tuple
             continue
         if tx_id not in done:
             one = await deps_ledger.transactions(ctx.refs, tx_id=tx_id, limit=1)
-            if isinstance(one, Unavailable) or not one:
+            if not one:
                 continue
             done[tx_id] = await _review(one[0], ctx, ask)
         if done[tx_id] and done[tx_id].get("pending"):
@@ -101,13 +98,15 @@ async def _inbox(ctx: Ctx, ask: agent.Ask | None, done: dict[int, Any]) -> tuple
 
 async def daily_pass(ctx: Ctx, ask: agent.Ask | None = None) -> dict[str, Any]:
     """Новые операции после курсора и финансовые входящие от диспетчера (reaction=to_finance)."""
-    started, missing = utc_naive_now(), set[str]()
+    with backlog_queue.one_reading():
+        return await _daily(ctx, ask)
+
+
+async def _daily(ctx: Ctx, ask: agent.Ask | None) -> dict[str, Any]:
+    started = utc_naive_now()
     cursor = await runs.last_value("daily", "cursor")
     found = await deps_ledger.transactions(ctx.refs, after_id=cursor, since=started - FRESH,
                                            limit=DAILY_LIMIT)
-    if isinstance(found, Unavailable):
-        missing.add(found.dep)
-        found = []
     done: dict[int, Any] = {}
     blocked = False
     for tx in found:
@@ -123,7 +122,7 @@ async def daily_pass(ctx: Ctx, ask: agent.Ask | None = None) -> dict[str, Any]:
         for tx_id in await resume.pending_transactions():
             if tx_id not in done:
                 row = await deps_ledger.transactions(ctx.refs, tx_id=tx_id, limit=1)
-                if not isinstance(row, Unavailable) and row:
+                if row:
                     done[tx_id] = await _review(row[0], ctx, ask)
     waiting = set()
     events, errors = await event_review.review_events(ctx, ask, INBOX_LIMIT, waiting) if ask else (0, 0)
@@ -132,44 +131,38 @@ async def daily_pass(ctx: Ctx, ask: agent.Ask | None = None) -> dict[str, Any]:
                                                                  RECEIPT_LIMIT):
         if tx_id not in done:
             row = await deps_ledger.transactions(ctx.refs, tx_id=tx_id, limit=1)
-            if not isinstance(row, Unavailable) and row:
+            if row:
                 done[tx_id] = await _review(row[0], ctx, ask)
     results = [r for r in done.values() if r is not None and not r.get("pending")]
     failed = sum(r is None for r in done.values()) + errors
     pending = sum(1 for r in done.values() if r and r.get("pending")) + len(waiting)
-    summary = {**_tally(results, missing, failed), "inbox": handled + events, "events": events,
+    summary = {**_tally(results, failed), "inbox": handled + events, "events": events,
                 "pending": pending, "cursor": cursor, "inbox_cursor": inbox_cursor}
     summary["suggested"] += await bank_offers.refresh(ctx.refs)
-    return await _finish("daily", started, summary, missing)
+    return await _finish("daily", started, summary)
 
 
 async def nightly_pass(ctx: Ctx, ask: agent.Ask | None = None) -> dict[str, Any]:
     """Сверка суток с планом (предложения), пересборка плана по F7, прогноз в USD, короткая сводка."""
-    started, missing = utc_naive_now(), set[str]()
+    with backlog_queue.one_reading():
+        return await _nightly(ctx, ask)
+
+
+async def _nightly(ctx: Ctx, ask: agent.Ask | None) -> dict[str, Any]:
+    started = utc_naive_now()
     found = await deps_ledger.transactions(ctx.refs, since=started - timedelta(days=1), limit=NIGHTLY_LIMIT)
-    if isinstance(found, Unavailable):
-        missing.add(found.dep)
-        found = []
     reviewed = [await _review(tx, ctx, ask) for tx in found]
     created = rebuilt = 0
-    obligations = await deps_plan.obligations(ctx.refs)
-    if isinstance(obligations, Unavailable):
-        missing.add(obligations.dep)
-        obligations = []
-    for ob in obligations:
+    for ob in await deps_plan.obligations(ctx.refs):
         change = await deps_plan.rebuild_plan(ob["id"], ctx.today)  # просрочку отмечает сам F7
-        if isinstance(change, dict):
-            created += change.get("inserted", 0)
-            rebuilt += 1
+        created += change.get("inserted", 0)
+        rebuilt += 1
     outlook = await forecast(ctx.refs, ctx.today, 30)
-    if isinstance(outlook, Unavailable):
-        missing.add(outlook.dep)
     results = [r for r in reviewed if r is not None and not r.get("pending")]
     failed = sum(r is None for r in reviewed)
-    summary = {**_tally(results, missing, failed), "pending": len(reviewed) - len(results) - failed, "created": created, "rebuilt": rebuilt,
-               "forecast_30d": None if isinstance(outlook, Unavailable) else plain(outlook),
-               "net_usd_30d": None if isinstance(outlook, Unavailable) or outlook["net_usd"] is None
-               else str(outlook["net_usd"])}
+    summary = {**_tally(results, failed), "pending": len(reviewed) - len(results) - failed, "created": created, "rebuilt": rebuilt,
+               "forecast_30d": plain(outlook),
+               "net_usd_30d": None if outlook["net_usd"] is None else str(outlook["net_usd"])}
     summary["text"] = (f"Сутки: операций {summary['reviewed']}, предложено {summary['suggested']}, "
                        f"новых платежей плана {created}, неизвестных {summary['unknown']}.")
-    return await _finish("nightly", started, summary, missing)
+    return await _finish("nightly", started, summary)

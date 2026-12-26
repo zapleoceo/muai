@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
-from vera_shared.redact_view import MASK, redact_view
+from vera_shared.redact_view import MASK, hide_pem, redact_view
 
 Mask = Callable[[str], str]
 
@@ -21,6 +21,13 @@ def mask_then_cut(text: str | None, cut: int | Callable[[str], str], *,
     """Весь текст через `mask`, затем `cut`: первые `cut` знаков или своя вырезка."""
     masked = mask(text or "")
     return masked[:cut] if isinstance(cut, int) else cut(masked)
+
+
+def masked_line(text: str | None) -> str:
+    """Одна строка под маской: пробелы схлопнуты до неё, а ключ PEM, который узнаётся
+    по переносам, закрывается ещё раньше. Полная маска до схлопывания не годится: на её
+    метке обрывается список значений, и второй проход закрывает не все."""
+    return redact_view(" ".join(hide_pem(text or "").split()))
 
 
 def masked_position(raw: str, masked: str, at: int) -> int:
@@ -43,7 +50,7 @@ class MaskedWindows:
     def __init__(self, text: str | None) -> None:
         self._text = text or ""
         self._flat = " ".join(self._text.split())
-        self._masked = redact_view(self._flat)
+        self._masked = masked_line(self._text)
 
     def _position(self, at: int) -> int:
         head = self._text[:at]

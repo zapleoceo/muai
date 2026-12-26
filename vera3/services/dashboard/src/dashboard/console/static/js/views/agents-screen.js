@@ -8,8 +8,10 @@ import { avatar, ownFace } from "../portraits.js";
 import { confirmedExecutors, connectedSession, linkedExecutors } from "../shell/accounts.js";
 import { invalidate, overviewData } from "../store.js";
 import { actorName } from "../ui.js";
+import { staleMark } from "../stale.js";
 import { liveView } from "../view.js";
 import { agentDirectory } from "./agent-directory.js";
+import { agentExtras } from "./agents-extras.js";
 import { assignedTasks, facts, recordHeading, recordPanel, registrationDetails, searchButton } from "./agent-record.js";
 import { identity, profileId, registeredId } from "./agents-participants.js";
 import { promptRegistry } from "./agent-prompts.js";
@@ -24,8 +26,9 @@ import { connectedAgents, dispatcherRules, queueEditor } from "./agent-managemen
 
 const POLL_MS = 15000;
 const CHAIN_TTL_MS = 60000;
-const MODE = { legacy:"Прежний разбор", live:"Рабочий режим", shadow:"Теневой расчёт", off:"Выключен",
-  paused:"На паузе", fallback:"Резервный разбор" };
+const PART_MS = 10000;
+const MODE = { legacy:"Прежний разбор", live:"Рабочий режим", off:"Выключен",
+  paused:"На паузе" };
 const SOURCE = { get_usage: "Использовано по данным подписки", mixed: "Разные источники лимитов", broker_spend: "Использовано по замеру Брокера", unknown: "источник неизвестен",
   broker_unread: "Лимиты неизвестны: Брокер ещё не получил свежий замер", broker_no_data: "Лимиты неизвестны: провайдер не сообщил ни одного окна",
   broker_login: "Лимиты неизвестны: вход в подписку на сервере не подтверждён" };
@@ -97,12 +100,11 @@ export function dispatcherCard(d, now, chain = null) {
     ["Последнее решение", d.last_result_at ? when(d.last_result_at) : "Нет отметки"],
     ["Очередь", d.queue_name ? `${chainTitle(d.queue_name)} · ждут обработки ${d.queue}` : `Ждут обработки ${d.queue}`],
     ["Цепочка Брокера", chain?.length ? h("ol", {class:"ag-chain"}, ...chain.map(step => h("li", {}, step)))
-      : "Активная версия не подтверждена"],
+      : chain === false ? "Загружаем…" : "Активная версия не подтверждена"],
     [`SLA за ${d.window_h} ч`, d.share_pct == null ? "Нет решений для расчёта"
       : `${d.share_pct}% за ${d.target_s} с (${d.within} из ${d.total})`],
     ["Время решения", d.p50_s == null ? "Нет данных" : `медиана ${duration(d.p50_s)} · 90% до ${duration(d.p90_s)}`],
     ["Срывы по причинам", miss || "Нет"],
-    ...(d.shadow_at ? [["Последний теневой расчёт", when(d.shadow_at)]] : []),
     ...(d.runtime_error ? [["Сбой проверки", ROUTE_PROBLEM[d.runtime_error] || d.runtime_error]] : []),
   ]);
   const errors = d.errors.length ? h("ul", { class: "bare" }, ...d.errors.map(e => h("li", {},
@@ -136,7 +138,8 @@ function backlogFacts(b) {
 }
 
 function financierCard(financier, open, saved, inline = false) {
-  if (!financier) return null;
+  if (!financier) return h("p", { class: "muted", "data-key": "financier" },
+    financier === null ? "Данные Финансиста не загрузились" : "Загружаем данные Финансиста…");
   const state = !financier.enabled ? "Выключен" : !financier.available ? "Журнал недоступен"
     : financier.alive === true ? "Работает" : financier.alive === false ? "Пульс устарел" : "Ждёт первого разбора";
   const forecast = financier.nightly?.forecast_30d;
@@ -147,8 +150,8 @@ function financierCard(financier, open, saved, inline = false) {
   const content = h("div", { class: "ag-node-body" }, facts([
       ["Статус", state],
       ["Модель", financier.model || "Нет отчёта"],
-      ["Входящих в очереди", financier.available ? String(financier.queue) : "Нет данных"],
-      ["Открытых предложений", financier.available ? String(financier.open_suggestions) : "Нет данных"],
+      ["Входящих в очереди", String(financier.queue)],
+      ["Открытых предложений", String(financier.open_suggestions)],
       ...backlogFacts(financier.backlog),
       ...(financier.last_daily_at ? [["Последний разбор", when(financier.last_daily_at)]] : []),
       ...(forecast ? [["Сальдо плана на 30 дней", forecastTotal], ["Период", forecast.from + " – " + forecast.through]] : []),
@@ -291,7 +294,8 @@ function agentFlow(data, active, now, open, reload, saved, registry) {
     h("section", { class: "ag-people", "aria-label": "Исполнители" },
       h("h2", {}, "Исполнители"),
       !data.managed?.some(a => a.id === "finance") && financierCard(data.financier, open, saved),
-      data.roomAvailable ? null : h("p", { class: "muted" }, "Активность Room недоступна"),
+      data.roomAvailable ? null : h("p", { class: "muted" },
+        data.roomAvailable === undefined ? "Загружаем активность Room…" : "Активность Room недоступна"),
       active.length ? cards(active) : data.roomAvailable && h("p", { class: "muted" }, "Нет сессий на связи")));
 }
 
@@ -373,9 +377,11 @@ export function agentsView(root, ctx) {
   const {open, teamData} = ctx;
   const mounted = new Map();
   let latest, expiryTimer;
+  const paint = () => patchChildren(root, [staleMark(root), ...draw(latest.data, latest.reload)].filter(Boolean));
   const redraw = () => {
-    if (latest && root.isConnected) patchChildren(root, draw(latest.data, latest.reload));
+    if (latest && root.isConnected) paint();
   };
+  const extras = agentExtras(() => redraw());
   const registry = promptRegistry(redraw);
   const staff = staffRegistry(redraw);
   const access = connectorAccess(redraw);
@@ -384,7 +390,7 @@ export function agentsView(root, ctx) {
   const finder = agentDirectory(item => item.local ? open("finance") : choose(item.id, true));
   finder.back = () => search();
   function search(term) {
-    selection = null;
+    selection = pending = null;
     redraw();
     finder.reveal(root, term);
   }
@@ -393,63 +399,68 @@ export function agentsView(root, ctx) {
     if (!pending || !actors) return;
     const {agent, reference, profile, actor, search:term} = pending;
     const id = reference ? registeredId(reference) : profile ? profileId(profile) : actor ? identity(actor) : null;
-    if (id && (actors.has(id) || finder.find(id))) {
-      pending = null;
-      return choose(id, true);
-    }
-    if (term) {
-      pending = null;
-      return search(term);
-    }
-    const candidates = agent ? [...actors.values()] : [];
-    const target = candidates.find(a => a.kind === agent || a.service?.id === agent || a.role?.id === agent) ||
-      candidates.find(a => a.role?.tools.some(tool=>tool.id===agent));
-    if (!agent || target) pending = null;
+    if (id && (actors.has(id) || finder.find(id))) return choose(id, true);
+    // Ждём только часть, из которой приходит сама запись: профиль — из Studio, сессия — из Офиса.
+    if (id && !extras.settled(profile ? "team" : "room")) return;
+    if (term) return search(term);
+    if (!agent) { pending = null; return; }
+    const candidates = [...actors.values()];
+    // Должность забирает службу к себе, и узел службы исчезает: до ответа о должностях его не выбираем.
+    const target = candidates.find(a => a.kind === agent) || extras.settled("roles") &&
+      (candidates.find(a => a.service?.id === agent || a.role?.id === agent) ||
+        candidates.find(a => a.role?.tools.some(tool=>tool.id===agent)));
     if (target) choose(target.id, true);
   }
-  let hub;
-  const refreshAgents = () => { hub = null; return view.refresh({keepInput:true}); };
-  const saved = () => { cached = sniffer = null; return refreshAgents(); };
-  const freed = () => { invalidate(); return refreshAgents(); };
-  let cached = null, sniffer = null, selection = null;
+  const refreshAgents = () => { extras.drop("hubs"); return view.refresh({keepInput:true}); };
+  const saved = () => { extras.drop("chain", "sniffer"); return refreshAgents(); };
+  const freed = () => { invalidate(); extras.drop("room"); return refreshAgents(); };
+  let selection = null, chainName;
   const choose = (id, force = false) => {
+    pending = null;
     const previous = root.querySelector(".am-panel [data-selected-editor]");
     if (previous && selection !== id) previous.open = false;
     selection = !force && selection === id ? null : id;
-    if (latest) patchChildren(root, draw(latest.data, latest.reload));
+    if (latest) paint();
     revealSettings(root);
   };
   const view = liveView(root, async () => {
     if (root.querySelector(".ag-access[open]")) void access.refresh();
-    const positions = staff.load();
-    const team = teamData().catch(() => null);
-    if (!hub || Date.now() >= hub.expires) {
-      hub = {expires:Date.now() + CHAIN_TTL_MS, data:api.hubAgents(AbortSignal.timeout(2500)).catch(() => null)};
-    }
-    const hubData = hub.data;
-    const overview = overviewData().catch(() => null);
-    const financier = api.financier(AbortSignal.timeout(1200)).catch(() => null);
-    const activity = api.agentActivity?.(AbortSignal.timeout(3500)).catch(() => null);
-    if (!sniffer || Date.now() >= sniffer.expires) {
-      const unavailable = {status:"unavailable"};
-      sniffer = {data: api.sniffer?.("chain", AbortSignal.timeout(1500)).catch(() => unavailable) ?? unavailable,
-        expires: Date.now() + CHAIN_TTL_MS};
-    }
+    const within = (load) => () => load(AbortSignal.timeout(PART_MS));
+    extras.read("roles", "должности", async () => {
+      await staff.load();
+      if (staff.failed()) throw Error();
+      return staff.items();
+    });
+    extras.read("team", "Studio", () => teamData().then(({agents, local_agents}) => ({agents, local_agents})));
+    extras.read("room", "Офис", overviewData);
+    extras.read("financier", "Финансист", within(api.financier));
+    extras.read("activity", "журнал взаимодействий", within(api.agentActivity));
+    extras.read("hubs", "Хаб", within(api.hubAgents), CHAIN_TTL_MS);
+    extras.read("sniffer", "SnifferBot", within(signal => api.sniffer("chain", signal)), CHAIN_TTL_MS);
     const data = await api.agents();
-    const pulseReceivedAt = performance.now();
     const name = data.dispatcher.queue_name;
-    if (name && (cached?.name !== name || Date.now() >= cached.expires)) {
-      const queues = await api.agentQueueChain(AbortSignal.timeout(1200)).catch(() => null);
-      cached = {name, chain:brokerChain(queues, name), expires:Date.now() + CHAIN_TTL_MS};
+    if (name) {
+      if (chainName !== name) extras.drop("chain");
+      chainName = name;
+      extras.read("chain", "цепочка диспетчера", within(async signal => ({name, steps:brokerChain(await api.agentQueueChain(signal), name)})), CHAIN_TTL_MS);
     }
-    const room = await overview;
-    await positions;
-    return {...data, pulseReceivedAt, financier:await financier, profiles:(await team)?.agents ?? null, local:(await team)?.local_agents ?? [], hubs:(await hubData)?.agents ?? null, activity: await activity ?? null, people: room?.executors || [], registrations: room?.registrations || [], officeAt: room?.generated_at, roomAvailable: room !== null,
-      roleModels:Object.fromEntries((room?.role_activity ?? []).map(({role, model}) => [role, model])),
-      dispatcherChain:cached && cached.name === name ? cached.chain : null, sniffer: await sniffer.data};
+    return {...data, pulseReceivedAt:performance.now()};
   }, draw);
-  function draw(data, reload) {
-    latest = { data, reload };
+  /** Ответ об агентах вместе с тем, что уже пришло из дополнений. */
+  function gathered(data) {
+    const room = extras.value("room"), team = extras.value("team"), hubs = extras.value("hubs"), chain = extras.value("chain");
+    const name = data.dispatcher.queue_name;
+    return {...data, financier:extras.value("financier"), activity:extras.value("activity"),
+      profiles:team && (team.agents ?? null), local:team?.local_agents ?? [], hubs:hubs && (hubs.agents ?? null),
+      people:room?.executors || [], registrations:room?.registrations || [], officeAt:room?.generated_at,
+      roomAvailable:room === undefined ? undefined : room !== null,
+      roleModels:Object.fromEntries((room?.role_activity ?? []).map(({role, model}) => [role, model])),
+      dispatcherChain:!name ? null : chain === undefined ? false : chain?.name === name ? chain.steps : null,
+      sniffer:extras.value("sniffer") ?? {status:extras.value("sniffer") === null ? "unavailable" : "loading"}};
+  }
+  function draw(raw, reload) {
+    latest = { data:raw, reload };
+    const data = gathered(raw);
     finder.update(data);
     if (pending) queueMicrotask(() => go(pending));
     const now = parseUtc(data.generated_at);
@@ -463,6 +474,7 @@ export function agentsView(root, ctx) {
     return [h("div", { class: "page ag-screen" },
       h("div",{class:"role-heading"},h("h1", {}, "Работа агентов"),staff.actions(actors?.get(selection)?.role)),
       counters(present),
+      extras.notes(() => view.refresh({keepInput:true})),
       agentMap(directory, people, selection, choose, open,
         (actor, all, items) => actor.stateName ? recordHeading(actor)
           : selectedPassport(actor, data, open, choose, all, items, () => search()),
@@ -500,7 +512,7 @@ export function agentsView(root, ctx) {
   }
   const presenceChanged = () => {
     if (!root.isConnected) removeEventListener(PRESENCE_EVENT, presenceChanged);
-    else if (!document.hidden && !root.closest("[hidden]")) view.refresh({ keepInput: true });
+    else if (!document.hidden && !root.closest("[hidden]")) { extras.drop("room"); view.refresh({ keepInput: true }); }
   };
   addEventListener(PRESENCE_EVENT, presenceChanged);
   const timer = setInterval(() => {

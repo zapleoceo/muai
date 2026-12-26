@@ -183,6 +183,17 @@ async def test_snooze_hides_until_it_ends_and_keeps_updated_at(sqlite_db):
 
 
 @pytest.mark.asyncio
+async def test_repeated_snooze_with_the_same_key_is_one_snooze(sqlite_db):
+    await make("K")
+    first = await owner_task_actions.snooze_by_owner(room=R, task_id="K", reason="позже", request_id="a" * 32)
+    again = await owner_task_actions.snooze_by_owner(room=R, task_id="K", reason="позже", request_id="a" * 32)
+    assert again["changed"] is True and again["snoozed_until"] == first["snoozed_until"]
+    await owner_task_actions.snooze_by_owner(room=R, task_id="K", reason="позже", request_id="b" * 32)
+    events = await task_progress.history(room=R, task_id="K", since_id=None, limit=50)
+    assert [e["data"]["request_id"][0] for e in events if e["kind"] == "watchdog_action"] == ["a", "b"]
+
+
+@pytest.mark.asyncio
 async def test_actions_need_a_reason_and_an_existing_task(sqlite_db):
     await make("A")
     with pytest.raises(ValueError):

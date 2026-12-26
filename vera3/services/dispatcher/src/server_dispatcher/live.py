@@ -21,11 +21,11 @@ from server_dispatcher import jira
 from server_dispatcher.accounting import outcome_of, record_usage
 from server_dispatcher.decide import Decision, Ports, decide
 from server_dispatcher.delivery_loop import start_deliveries
-from server_dispatcher.shadow import PARALLEL
 from server_dispatcher.trace import SLA_MS
 
 log = logging.getLogger(__name__)
 POLL_S = 1
+PARALLEL = 4
 PULSE_INTERVAL = timedelta(seconds=10)
 LEASE_RENEW_S = 4
 TARGET_S = SLA_MS / 1000

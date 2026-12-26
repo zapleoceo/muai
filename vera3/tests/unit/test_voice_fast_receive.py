@@ -8,7 +8,13 @@ from unittest.mock import AsyncMock
 
 import httpx
 import pytest
-from bot_telegram import dispatcher, help_worker
+from bot_telegram import (
+    dispatch_delivery,
+    dispatch_handoff,
+    dispatch_state,
+    dispatcher,
+    help_worker,
+)
 from vera_mcp import duet_wake
 from vera_mcp.room_handoff_tools import room_task_handoff_accept
 from vera_shared import duet_wake as target
@@ -184,14 +190,15 @@ PUBLIC_QUESTION = "Какой сегодня актуальный курс гр�
 
 def _voice_clock(monkeypatch):
     now = [utc_naive_now()]
-    monkeypatch.setattr(dispatcher, "utc_naive_now", lambda: now[0])
-    monkeypatch.setattr(dispatcher.random, "uniform", lambda a, b: 1.0)
+    for module in (dispatcher, dispatch_delivery, dispatch_handoff):
+        monkeypatch.setattr(module, "utc_naive_now", lambda: now[0])
+    monkeypatch.setattr(dispatch_state.random, "uniform", lambda a, b: 1.0)
     return now
 
 
 async def test_public_voice_without_dot_ack_switches_to_duet_and_accepts_once(sqlite_db, monkeypatch):
     now = _voice_clock(monkeypatch)
-    monkeypatch.setattr(dispatcher, "nbu_public_rate", AsyncMock(return_value=None))
+    monkeypatch.setattr(dispatch_handoff, "nbu_public_rate", AsyncMock(return_value=None))
     task = await open_voice("public", instruction=PUBLIC_QUESTION)
     assert await dispatcher.dispatch_one()
     with pytest.raises(handoff.HandoffError):
@@ -250,7 +257,7 @@ async def test_verified_nbu_rate_is_delivered_by_normal_help_receipt_without_an_
     result = _parse([{"cc": "USD", "rate": 45.1234, "exchangedate": day.strftime("%d.%m.%Y")}], checked)
     assert result is not None
     official = AsyncMock(return_value=result)
-    monkeypatch.setattr(dispatcher, "nbu_public_rate", official)
+    monkeypatch.setattr(dispatch_handoff, "nbu_public_rate", official)
     task = await open_voice("nbu", instruction=PUBLIC_QUESTION)
     command_id = task.removeprefix("help-")
     async with get_session() as s:
@@ -284,7 +291,7 @@ def test_nbu_parser_refuses_wrong_currency_date_and_nonfinite_rate():
 
 async def _switched(suffix, monkeypatch):
     now = _voice_clock(monkeypatch)
-    monkeypatch.setattr(dispatcher, "nbu_public_rate", AsyncMock(return_value=None))
+    monkeypatch.setattr(dispatch_handoff, "nbu_public_rate", AsyncMock(return_value=None))
     task = await open_voice(suffix, instruction=PUBLIC_QUESTION)
     assert await dispatcher.dispatch_one()
     now[0] += timedelta(seconds=31)
@@ -332,7 +339,7 @@ async def test_late_dot_takes_the_card_that_duet_has_not_accepted(sqlite_db, mon
 
 async def test_unused_receipt_of_dot_does_not_hold_duet_back(sqlite_db, monkeypatch):
     now = _voice_clock(monkeypatch)
-    monkeypatch.setattr(dispatcher, "nbu_public_rate", AsyncMock(return_value=None))
+    monkeypatch.setattr(dispatch_handoff, "nbu_public_rate", AsyncMock(return_value=None))
     task = await open_voice("lapsed", instruction=PUBLIC_QUESTION)
     assert await dispatcher.dispatch_one()
     assert await receive_state(room=ROOM, task_id=task, actor="dot") == "waiting_for_offer"
@@ -351,10 +358,10 @@ async def test_unused_receipt_of_dot_does_not_hold_duet_back(sqlite_db, monkeypa
 
 async def test_receipt_near_the_end_still_gives_time_to_accept(sqlite_db, monkeypatch):
     now, task = await _switched("near-end", monkeypatch)
-    now[0] += timedelta(seconds=dispatcher.FALLBACK_WAIT_S - 5)
+    now[0] += timedelta(seconds=dispatch_state.FALLBACK_WAIT_S - 5)
     assert await receive_state(room=ROOM, task_id=task, actor="claude-duet") == "waiting_for_offer"
     assert await dispatcher.dispatch_one()
-    now[0] += timedelta(seconds=dispatcher.RECEIPT_WAIT_S - 1)
+    now[0] += timedelta(seconds=dispatch_state.RECEIPT_WAIT_S - 1)
     assert not await dispatcher.dispatch_one()
     now[0] += timedelta(seconds=2)
     assert await dispatcher.dispatch_one()
@@ -376,7 +383,7 @@ async def test_duet_is_woken_once_for_one_request(sqlite_db, monkeypatch):
     monkeypatch.setattr(target, "fire", fire)
     monkeypatch.setattr(target, "current_setting", AsyncMock(return_value=setting))
     now = _voice_clock(monkeypatch)
-    monkeypatch.setattr(dispatcher, "nbu_public_rate", AsyncMock(return_value=None))
+    monkeypatch.setattr(dispatch_handoff, "nbu_public_rate", AsyncMock(return_value=None))
     task = await open_voice("wake", instruction=PUBLIC_QUESTION)
     assert await dispatcher.dispatch_one()
     await duet_wake.wake_for_voice()
@@ -450,7 +457,7 @@ async def test_repeated_calls_leave_one_receipt_and_one_offer(sqlite_db, monkeyp
 
 async def test_ack_after_the_end_does_not_revive_the_card(sqlite_db, monkeypatch):
     now, task = await _switched("after-end", monkeypatch)
-    now[0] += timedelta(seconds=dispatcher.FALLBACK_WAIT_S + 1)
+    now[0] += timedelta(seconds=dispatch_state.FALLBACK_WAIT_S + 1)
     assert await dispatcher.dispatch_one()
     for actor in ("dot", "claude-duet"):
         assert await receive_state(room=ROOM, task_id=task, actor=actor) == "not_runnable"

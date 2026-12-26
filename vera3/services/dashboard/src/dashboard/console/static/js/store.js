@@ -18,10 +18,27 @@ function emptyDiff(full) {
   return { added: new Set(), changed: new Set(), removed: new Set(), full };
 }
 
+const tell = (r, diff) => { for (const listener of [...r.listeners]) listener(r.state, diff); };
+
+/** Чтение удалось: время данных и снятая ошибка. Подписчик узнаёт о снятой ошибке, даже если строки те же. */
+function confirmed(r) {
+  const failed = r.state.error;
+  r.state = { ...r.state, error: null, lost: false, denied: false, at: Date.now() };
+  if (failed) tell(r, emptyDiff(false));
+}
+
+/** Данные на экране остаются прежними, время их чтения — в `at`.
+ * `lost` — сорвалось чтение целиком, а не одни изменения. `denied` — отказ в доступе: держится до удачного чтения. */
+function missed(r, error, whole) {
+  const denied = [401, 403].includes(error?.status) || r.state.denied;
+  r.state = { ...r.state, error, denied, lost: whole || r.state.lost };
+  tell(r, emptyDiff(false));
+}
+
 function publish(r, diff, metaChanged) {
   if (!diff.added.size && !diff.changed.size && !diff.removed.size && !metaChanged && !diff.full) return;
   r.version += 1;
-  for (const listener of [...r.listeners]) listener(r.state, diff);
+  tell(r, diff);
 }
 
 /** Целиком: новый набор сверяется со старым, подписчик получает точный список правок. */
@@ -37,7 +54,7 @@ function applyFull(r, data) {
   }
   for (const key of r.state.items.keys()) if (!next.has(key)) diff.removed.add(key);
   const metaChanged = !same(r.state.meta, meta);
-  r.state = { ...r.state, items: next, order: [...next.keys()], meta, cursor, ready: true, error: null };
+  r.state = { ...r.state, items: next, order: [...next.keys()], meta, cursor, ready: true };
   publish(r, diff, metaChanged);
 }
 
@@ -67,13 +84,13 @@ function full(r) {
     // Ответ на прежние параметры (фильтр уже сменили) или опередивший более новое чтение — не нужен.
     if (gen < r.applied || asked !== r.params) return null;
     r.applied = gen;
+    confirmed(r);
     if (data?.unchanged) r.state = { ...r.state, cursor: data.cursor ?? r.state.cursor };
     else applyFull(r, data);
     return true;
   }, (error) => {
     if (gen < r.applied || asked !== r.params) return false;
-    r.state = { ...r.state, error };
-    for (const listener of [...r.listeners]) listener(r.state, emptyDiff(false));
+    missed(r, error, true);
     return false;
   });
   r.loading = promise.finally(() => { if (r.fullGen === gen) r.loading = null; });
@@ -97,11 +114,15 @@ function delta(r) {
     if (gen < r.applied || asked !== r.params) return true;
     if (data.full) return full(r);
     r.applied = gen;
+    confirmed(r);
     if (data.unchanged) r.state = { ...r.state, cursor: data.cursor ?? r.state.cursor };
     else if (data.whole) applyFull(r, data);
     else applyDelta(r, data);
     return true;
-  }, () => false).finally(() => {
+  }, (error) => {
+    if (gen >= r.applied && asked === r.params) missed(r, error, false);
+    return false;
+  }).finally(() => {
     r.deltaRun = null;
     if (r.deltaAgain) {
       r.deltaAgain = false;
@@ -125,15 +146,19 @@ export const store = {
     if (force) reads.delete("prompt-proposals");
     return read("prompt-proposals", api.promptProposals, 60000);
   },
+  promptAccepted(force = false) {
+    if (force) reads.delete("prompt-accepted");
+    return read("prompt-accepted", api.promptAccepted, 60000);
+  },
   async decidePrompt(id, decision) {
     try { return await api.decidePrompt(id, decision); }
-    finally { reads.delete("prompt-proposals"); }
+    finally { reads.delete("prompt-proposals"); reads.delete("prompt-accepted"); }
   },
   /** spec: {topics, keyOf, load(params, cursor), changes?(cursor, params), params?} */
   define(key, spec) {
     resources.set(key, {
       spec, params: spec.params ?? null, listeners: new Set(), seen: {}, version: 0,
-      state: { items: new Map(), order: [], meta: null, cursor: null, ready: false, error: null },
+      state: { items: new Map(), order: [], meta: null, cursor: null, ready: false, error: null, lost: false, denied: false, at: null },
       loading: null, deltaRun: null, deltaAgain: false, stale: false, applied: 0, fullGen: 0,
     });
   },

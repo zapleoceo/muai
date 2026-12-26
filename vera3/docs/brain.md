@@ -266,6 +266,15 @@ down every cycle and resets at the bottom, picking up old gaps slowly. Up to
 (`embeddings.py`, the same upsert path as triage, chunks included), skipping
 `SKIP_EMBED_SOURCES` and contentless bodies. `reembed_once()` does nothing
 while the `embed` circuit (including the broker-outage breaker) is open.
+With several replicas each pass (`run_reembed_cycle()`) runs under the session advisory
+lock `REEMBED_LOCK_KEY` (`vera_shared.db.advisory.try_advisory_lock`), a busy replica's
+neighbour skips it, so one text is not paid for twice. The tail cursor lives in
+`app_control` (`reembed_cursor`), and the next pass of any replica goes on from it, also after a restart.
+The lock keeps one connection for the pass, the call of the model included: a session lock
+lives as long as its connection, which is what frees it at once when the holder dies. A lease
+row would not need the connection, but would need renewals and would free the work only by
+time. The connection is in AUTOCOMMIT: no open transaction and no snapshot. If only the connection
+breaks, another replica may start while the old pass is finishing its last call.
 
 **Stale-worker fencing (2026-07-17)**: `_claim_batch()` returns
 `triage_started_at` and every final UPDATE in `process_pending()`
@@ -277,6 +286,30 @@ is skipped too. Only events whose update matched contribute to counters,
 embedding and chunk writes, project overrides, or the `try_wake(id, TRIAGE)` call
 that releases the waiting inbox job after a `done` result. This check happens at
 the status update. The subsequent writes use separate transactions.
+
+**One bad row does not cost the batch (2026-12-26, `result_write.py`)**: the results of a pass were written in one
+transaction, and the calls ran under `gather(return_exceptions=False)`. One row Postgres refused (NUL in jsonb, a value
+longer than its column, a broken constraint) or one call that raised past its wrapper threw away the paid answers of the
+whole batch, and the events waited in `processing` for the watchdog. Now:
+- `write_results()` still uses one transaction, but each event is written in its own savepoint (`begin_nested`), its
+  rel-extract row included. Before the write all values pass `storable_values()`, the one place that removes NUL and lone
+  surrogates (`vera_shared.ingest.writer.storable`, in text and inside jsonb) and cuts short string columns
+  (`nature`, `project`, `triage_status`) to their length.
+- If the database still refuses the row (`fault_of` is `Fault.RECORD`), the event gets `error` with a short reason, the
+  exception class and SQLSTATE, e.g. `result write failed: IntegrityError 23514`. The reason and the log never include the
+  message text or the query parameters. `retry_errors` retries the event as for any other `error`. An unclear failure
+  (`Fault.UNCLEAR`: a statement timeout, a driver error without a code) returns the event to `pending` and costs an
+  attempt (`after_failure`). The rest of the batch is saved.
+- A part of the batch that raises (one model call, one batch call) gives `error` (`triage failed: <class>`) to its
+  own events only. The results of the other parts are written.
+- A database outage (`Fault.OUTAGE`: lost connection, server shutdown) and cancellation (`CancelledError`) behave as
+  before: they are re-raised, the transaction rolls back, no event gets `error`, and the watchdog returns the events to
+  `pending`.
+- `try_wake` still runs after the commit and the project override, only for the events saved as `done`.
+
+Tests: `tests/unit/test_triage_one_bad_row.py`; savepoints on real Postgres in
+`tests/integration/test_triage_one_bad_row_pg.py` (1 refused row of 16, NUL in jsonb, a real lost connection,
+cancellation, a second pass does not triage saved events again).
 
 `rel_extract` is **not** batched: one call per event, from its own queue
 (see «rel-extract queue»).

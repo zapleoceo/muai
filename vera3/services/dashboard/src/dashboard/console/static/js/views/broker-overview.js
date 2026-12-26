@@ -1,3 +1,4 @@
+import { staleText } from "../stale.js";
 import {activity} from "./broker-activity.js";
 /** Данные всех проектов. Результаты запросов и попытки у провайдеров считаются отдельно. */
 import {api, box, button, h, number, span, stamp, sub, svg, tabs, tool, usd} from "../kit.js";
@@ -86,7 +87,7 @@ function journal(ctx,filters) {
 
 export function brokerOverview(ctx) {
   const body=box("bm-body"), picker=box("row"), time=sub("");
-  let epoch=0;
+  let epoch=0, readAt=0;
   const expanded={};
   async function load(quiet=false) {
     const auto=quiet===true;
@@ -103,10 +104,11 @@ export function brokerOverview(ctx) {
       const micro=activity(data,group,expanded);
       body.replaceChildren(traffic(data,group),sub("Ошибка — итоговый сбой запроса. Доля от всех запросов за интервал. Время UTC, крайние интервалы неполные."),
         ...(micro?[micro]:[]),box("row between wrap",h("h2",{},"Попытки у провайдеров"),sub("Включая повторы")), box("bm-columns",models(data,group),attempts(data)), operations(ctx,data));
+      readAt=Date.now();
       time.textContent="Все проекты · обновлено "+stamp(data.end);
     } catch {
       if(version!==epoch) return;
-      if(auto){time.textContent="Данные устарели · повтор через минуту";return;}
+      if(auto){time.textContent=staleText(readAt)+" Повтор через минуту";return;}
       time.textContent="";
       body.replaceChildren(box("row between wrap",sub("Мониторинг Брокера временно недоступен."),
         button("Повторить",load,"plain")));

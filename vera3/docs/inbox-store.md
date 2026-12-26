@@ -57,9 +57,7 @@ inbox_items_mirror_ins|_upd|_del ON console_studio_items` и `INBOX_STORE=kv`.
 
 ## Чтение экрана: флаг `INBOX_STORE`
 
-По умолчанию источник следует за `INBOX_TRIAGE` ([server-dispatcher.md](server-dispatcher.md)):
-`one` читает `tables`, `legacy` читает `kv`. Явный `INBOX_STORE=kv` или
-`tables` важнее. Переключает только источник
+По умолчанию `tables`. `INBOX_STORE=kv` возвращает чтение KV. Переключает только источник
 чтения в `dashboard/console/inbox/repo.py` через `console/inbox/store.py`:
 `mode()`, `receipt_join()` (решение по событию, `ReceiptJoin`),
 `job_holds_event()` (выборка для быстрого разбора), `direct_receipts()`
@@ -69,7 +67,7 @@ inbox_items_mirror_ins|_upd|_del ON console_studio_items` и `INBOX_STORE=kv`.
 включения по T1 §10: двойная запись → сравнение сутки → `tables` → неделя →
 снятие KV отдельной карточкой.
 
-При едином разборе истина одна: `inbox_items`. `store.confirm()` проверяет, что
+Истина одна: `inbox_items`. `store.confirm()` проверяет, что
 решение попало в строку входящего, иначе `MirrorGap` откатывает всю
 транзакцию и задание повторяется. Документ KV остаётся копией для отката на неделю.
 
@@ -94,9 +92,6 @@ SELECT body FROM console_studio_items WHERE kind='inbox' AND id='parity';
   Доставка «хотя бы раз»: потребитель обновляет элемент по `id`. Курсор
   сдвигается только по странице, поэтому пачка больше `limit` дочитывается,
   а старое входящее, изменённое позже, приходит снова.
-- `repo.after(after_id, since=…, limit)` — только чтение: новые элементы по
-  возрастанию `id`, полученные не раньше `since`. Им читает тень Сервер-диспетчера
-  (`docs/server-dispatcher.md`).
 - `repo.add_step(item_id, step, state, ms)` — шаг разбора в `steps`.
 - `attempts.add_attempt(...)`, `attempts.attempts(item_id)` — журнал
   обращений к очереди; номер выдаётся под блокировкой строки входящего, так

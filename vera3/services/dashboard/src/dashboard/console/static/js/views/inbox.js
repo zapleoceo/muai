@@ -9,6 +9,7 @@ import { h } from "../dom.js";
 import { busy, reconcile, whenFree } from "../keyed.js";
 import { patchChildren } from "../patch.js";
 import { store } from "../store.js";
+import { staleText } from "../stale.js";
 import { icon, toast } from "../kit.js";
 import { decisions, inboxItem, reactions } from "./inbox-item.js";
 import { preparations, proposalLink, rereadQuestions, showQuestions } from "./inbox-questions.js";
@@ -42,11 +43,11 @@ function matches(row, decision, q, reaction = "", waiting = false) {
 
 /** Шапка: решения за сутки уложились в цель; `decision_ms` один источник для экрана и карточки агента. */
 function slaText(sla) {
-  if (!sla || !(sla.total ?? sla.decided)) return "SLA решения: за сутки решений нет";
-  if (!sla.decided) return "Решения просрочены · " + sla.pending_late;
+  if (!sla || !(sla.total ?? sla.decided)) return "SLA решения за сутки: решений нет";
+  if (!sla.decided) return "Решения за сутки просрочены · " + sla.pending_late;
   const share = Math.round(sla.in_time_share * 100);
-  return `SLA решения: ${share}% за ${sla.target_ms / 1000} с · медиана ${(sla.median_ms / 1000).toFixed(1)} с` +
-    (sla.late ? ` · опозданий ${sla.late}` : "") + (sla.waiting ? ` · ждут вас ${sla.waiting}` : "");
+  return `SLA решения за сутки: ${share}% за ${sla.target_ms / 1000} с · медиана ${(sla.median_ms / 1000).toFixed(1)} с` +
+    (sla.late ? ` · опозданий ${sla.late}` : "");
 }
 
 const div = (name, ...items) => h("div", {class:"inbox-" + name}, ...items);
@@ -159,6 +160,7 @@ export function inboxView(root, ctx) {
 
   /** Мгновенно: кнопки фильтра и видимость уже загруженных строк, без ожидания сервера. */
   function quick() {
+    if (data) drawWaiting();
     mine.hidden = undecided();
     mine.setAttribute("aria-pressed", String(mineOnly));
     filters.hidden = undecided() || decision === "history";
@@ -194,18 +196,25 @@ export function inboxView(root, ctx) {
     load().then(() => search.scrollIntoView({block:"nearest"}));
   }
 
+  /** Одно число для вкладки и строки срока. Под фильтром список короче, поэтому подпись говорит «всего». */
+  function drawWaiting() {
+    const total = data.counts[UNDECIDED] ?? 0;
+    const narrowed = source || reaction || search.value.trim() || (mineOnly && !undecided());
+    const waits = (narrowed ? "всего " : "") + total + (data.undecided_more ? "+" : "");
+    slaNote.textContent = slaText(data.sla) + (total ? ". Ждут решения: " + waits : "");
+    const mode = [UNDECIDED,"history"].includes(decision) ? decision : "";
+    patchChildren(modes, [[UNDECIDED,"Ждут решения · " + waits], ["","Лента"], ["history","История"]].map(([id,label]) =>
+      button(label, () => {
+        decision=id; source=reaction=sourceSelect.value=reactionSelect.value=""; reset();
+      }, {"data-key":id||"stream", "aria-pressed":String(mode===id)})));
+  }
+
   function draw() {
     const {counts} = data;
-    slaNote.textContent = slaText(data.sla);
     slaValue.textContent = (data.sla?.total ?? data.sla?.decided) ? Math.round(data.sla.in_time_share * 100) + "%" : "—";
     sla.dataset.state = data.sla?.in_time_share == null || data.sla.in_time_share >= 0.95 ? "ok" : "late";
     const titles = new Map((data.sources || []).map(s => [s.id, s.title]));
     titles.set("office", "Офис");
-    const mode = [UNDECIDED,"history"].includes(decision) ? decision : "";
-    patchChildren(modes, [[UNDECIDED,"Ждут решения · " + (counts[UNDECIDED] ?? 0)], ["","Лента"], ["history","История"]].map(([id,label]) =>
-      button(label, () => {
-        decision=id; source=reaction=sourceSelect.value=reactionSelect.value=""; reset();
-      }, {"data-key":id||"stream", "aria-pressed":String(mode===id)})));
     scope.update(data.projects || []);
     const choices = [...titles].filter(([id]) => id !== "office");
     patchChildren(sourceSelect, [h("option",{value:""},"Все источники"), ...choices.map(([id,title]) =>
@@ -226,7 +235,7 @@ export function inboxView(root, ctx) {
       accountFilter.dataset.options = key;
     }
     accountFilter.hidden = !["whatsapp","telegram"].includes(source) || !accountOptions.length;
-    filters.hidden = mode !== "";
+    filters.hidden = undecided() || decision === "history";
     patchChildren(filters, Object.entries(decisions).map(([id, label]) =>
       button(label + " · " + (counts[id] ?? 0), () => selectDecision(id),
         {"aria-pressed":String(decision === id), title:"Входящих за 24 часа", "data-filter":id})));
@@ -314,7 +323,7 @@ export function inboxView(root, ctx) {
       }
       return;
     }
-    if (state.error) notice.replaceChildren(state.error.message, button("Повторить", () => store.refresh("inbox")));
+    if (state.error) notice.replaceChildren(staleText(state.at) + " " + state.error.message, button("Повторить", () => store.refresh("inbox")));
     else if (notice.firstChild) notice.replaceChildren();
     data = {...state.meta, items: state.order.map(id => state.items.get(id))};
     patchChildren(alarms, (data.alarms || []).map(alarm => h("p", {"data-key":alarm.event_id},

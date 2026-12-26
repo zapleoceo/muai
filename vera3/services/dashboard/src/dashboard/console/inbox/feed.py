@@ -180,7 +180,7 @@ def _summary(raw: TaskItem, now: datetime, rules: AreaRules, tab: str,
             "waiting_until": _iso(item.waiting_until) if item.waiting_until else None,
             "wait_elapsed": item.wait_elapsed,
             "handoff": bool(row.pending_handoff_to),
-            "state": state, "state_label": label, "attention_reason": item.attention_reason,
+            "state": state, "state_label": label, "attention_reason": item.wait_obstacle or item.attention_reason,
             "responsible": item.responsible, "progress_at": _iso(raw.row.last_progress_at)
             if raw.row.last_progress_at else None}
     return item, task
@@ -249,11 +249,13 @@ async def _office(now: datetime, count: Counter, last: dict, scope: DisplayScope
     return rows, lookup
 
 
-async def _undecided(scope: DisplayScope, chats: set[str], asked: set[int]) -> list[int]:
-    """Единый отбор «Ждут решения»: по нему считается счётчик и выводятся строки."""
-    ids = await marks.undecided_ids(asked | await recovery.unfinished_ids(BACKLOG_LIMIT))
+async def _undecided(scope: DisplayScope, chats: set[str], asked: set[int]) -> tuple[list[int], bool]:
+    """Единый отбор «Ждут решения»: по нему считается счётчик и выводятся строки. Флаг: предел отбора превышен."""
+    unfinished, backlog_cut = await recovery.unfinished_ids(BACKLOG_LIMIT)
+    ids, marks_cut = await marks.undecided_ids(asked | unfinished)
+    more = backlog_cut or marks_cut
     if not ids:
-        return []
+        return [], more
     found = []
     for row in await repo.events(ids=sorted(ids), sources=CHANNELS + SYSTEM, scope=scope, text=False):
         if (not visible(row) or work(row, chats) or (row["receipt"] or {}).get("task_id")
@@ -266,7 +268,7 @@ async def _undecided(scope: DisplayScope, chats: set[str], asked: set[int]) -> l
     linked = await repo.existing(found)
     _, _, cards = await repo.details([], [f"vera-inbox-{ident}" for ident in found])
     taken = {key for key, card in cards.items() if card["state"] != "cancelled"}
-    return [ident for ident in found if ident not in linked and f"vera-inbox-{ident}" not in taken]
+    return [ident for ident in found if ident not in linked and f"vera-inbox-{ident}" not in taken], more
 
 
 async def _messages(source: str, decision: str, q: str, before: str, chats: set[str],
@@ -300,7 +302,7 @@ async def _messages(source: str, decision: str, q: str, before: str, chats: set[
                 label, reason = "memory", VERANDA_REASON
             if decision and not history and decision != label:
                 continue
-            title, body, party = describe_preview(row)
+            title, body, party = await asyncio.to_thread(describe_preview, row)
             topics = (row["triage"] or {}).get("topics") or []
             out.append({"id": f"{row['id']:019}", "at": _iso(row["at"]), "source": channel(row["source"]),
                         "event_number": str(row["id"]), "origin": _origin(row, party),
@@ -426,7 +428,7 @@ async def _feed(source: str, decision: str, q: str, before: str, owner: str,
             originals = await repo.events(ids=ids, term=q, sources=CHANNELS + SYSTEM)
             original_matches = {str(row["id"]) for row in originals if visible(row)}
     questions = await clarifications.pending(scope, chats)
-    undecided = await _undecided(scope, chats, {int(question["event_id"]) for question in questions})
+    undecided, undecided_more = await _undecided(scope, chats, {int(question["event_id"]) for question in questions})
     counts[UNDECIDED] = len(undecided)
     items, scanned = ([], None) if decision in TASK_FILTERS else await _messages(
         source, decision, q, before, chats, wa, reaction, waiting, oldest=oldest, scope=scope, tg=tg,
@@ -487,6 +489,6 @@ async def _feed(source: str, decision: str, q: str, before: str, owner: str,
     return {"restricted_work": bool(counts["restricted"]), "clarifications": questions,
             "alarms": await _alarms(now),
             "items": items, "next": cursor, "owners": dict(owners), "sources": sources, "projects": sorted(projects),
-            "counts": {k: counts[k] for k in (*DECISIONS, *TASK_FILTERS, UNDECIDED)}, "sla": sla,
+            "counts": {k: counts[k] for k in (*DECISIONS, *TASK_FILTERS, UNDECIDED)}, "undecided_more": undecided_more, "sla": sla,
             "automation": {"enabled": bool(config.get("enabled")),
                            "detail": config.get("detail", "Автопостановка выключена")}}

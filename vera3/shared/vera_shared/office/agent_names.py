@@ -7,6 +7,9 @@ import re
 
 from vera_shared.office.agent_topics import from_label, from_session
 
+#: The one value by which a client says that it does not know its model or version. It is stored as it is.
+UNKNOWN = "unknown"
+UNKNOWN_MODEL_TITLE = "модель неизвестна"
 _UNKNOWN = {"unknown", "none", "n/a", "неизвестно"}
 # «Облачный контейнер (не Acer)» — облако, поэтому оно первое
 _PLACES = (("Облако", re.compile(r"\bcloud\b|\bобла[кч]", re.I)),
@@ -30,6 +33,18 @@ _PLAIN_PLACE = re.compile(r"[^\W\d_][^\W\d_ -]{1,19}(?: [^\W\d_]{2,12})?")
 def _known(text: str | None) -> str:
     text = (text or "").strip()
     return "" if text.casefold() in _UNKNOWN else text
+
+
+def stated_model(*models: str | None) -> str | None:
+    """The first exact model, else `unknown` if that was stated, else None. Nothing is guessed."""
+    given = [model for model in models if model]
+    return next((model for model in given if model != UNKNOWN), UNKNOWN if given else None)
+
+
+def shown_model(*models: str | None) -> str | None:
+    """The same for the Console: an unknown model is named in words."""
+    found = stated_model(*models)
+    return UNKNOWN_MODEL_TITLE if found == UNKNOWN else found
 
 
 def model_title(model: str) -> str:

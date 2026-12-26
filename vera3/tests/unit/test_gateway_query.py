@@ -22,6 +22,7 @@ from gateway.query import (
     recent_events,
     search_proxy,
 )
+from vera_shared.graph.repo_entity_lookup import NameMatch
 
 
 class _FakeSessionCtx:
@@ -236,7 +237,8 @@ async def test_entity_context_composes_full_response():
                  "direction": "out", "other_name": "Марина", "other_type": "person"}]
     ctx = {"aliases": [{"source": "telegram", "identifier": "1"}],
            "memberships": [], "recent_30d_messages": 3}
-    with patch("gateway.query.find_entity_by_name", AsyncMock(return_value=42)), \
+    with patch("gateway.query.find_entity_by_name",
+               AsyncMock(return_value=NameMatch(entity_id=42))), \
          patch("vera_shared.graph.context.get_entity", AsyncMock(return_value=entity)), \
          patch("vera_shared.graph.context.list_relationships", AsyncMock(return_value=rel_rows)), \
          patch("vera_shared.graph.context.get_entity_context", AsyncMock(return_value=ctx)), \
@@ -252,7 +254,7 @@ async def test_entity_context_composes_full_response():
 
 @pytest.mark.asyncio
 async def test_entity_context_404_when_not_found():
-    with patch("gateway.query.find_entity_by_name", AsyncMock(return_value=None)), \
+    with patch("gateway.query.find_entity_by_name", AsyncMock(return_value=NameMatch())), \
          pytest.raises(HTTPException) as exc:
         await entity_context(name="Unknown Person",
                               x_internal_secret="test-internal-secret")
@@ -260,10 +262,23 @@ async def test_entity_context_404_when_not_found():
 
 
 @pytest.mark.asyncio
+async def test_entity_context_409_lists_namesakes_instead_of_picking_one():
+    namesakes = NameMatch(candidates=({"id": 7, "name": "Тестов Пётр"},
+                                      {"id": 9, "name": "Тестов Пётр"}))
+    with patch("gateway.query.find_entity_by_name", AsyncMock(return_value=namesakes)), \
+         pytest.raises(HTTPException) as exc:
+        await entity_context(name="Тестов Пётр", x_internal_secret="test-internal-secret")
+    assert exc.value.status_code == 409
+    assert [c["id"] for c in exc.value.detail["candidates"]] == [7, 9]
+    assert exc.value.detail["ambiguous"] is True
+
+
+@pytest.mark.asyncio
 async def test_entity_context_404_when_entity_vanishes_after_id_lookup():
     """find_entity_by_name нашла id, а get_entity вернула None (строку
     удалили между двумя вызовами) — надо 404, а не падение на entity.name."""
-    with patch("gateway.query.find_entity_by_name", AsyncMock(return_value=42)), \
+    with patch("gateway.query.find_entity_by_name",
+               AsyncMock(return_value=NameMatch(entity_id=42))), \
          patch("vera_shared.graph.context.get_entity", AsyncMock(return_value=None)), \
          pytest.raises(HTTPException) as exc:
         await entity_context(name="X", x_internal_secret="test-internal-secret")

@@ -29,8 +29,7 @@ async def _restore(ident, now):
     async with st.atomic(), st._use() as db:
         cfg = await st.find("inbox", "config") or {}
         cutoff = (await st.find("inbox", "recovery") or {}).get("since")
-        if (not cutoff or not cfg.get("enabled") or not cfg.get("fast_dispatch") or cfg.get("fast_paused")
-                or (cfg.get("until") or "") > st.clock() or ident in (cfg.get("ids") or [])):
+        if (not cutoff or not cfg.get("enabled") or not cfg.get("fast_dispatch") or cfg.get("fast_paused")):
             return False
         # Follow the answer writer's lock order. Never overwrite a new attempt.
         job = await st.find(jobs.INPUT, key) or {}
@@ -149,8 +148,7 @@ async def _close(ident: int) -> bool:
     key = str(ident)
     async with st.atomic(), st._use() as db:
         cfg = await st.find("inbox", "config") or {}
-        if (not cfg.get("enabled") or cfg.get("fast_paused")
-                or (cfg.get("until") or "") > st.clock() or ident in (cfg.get("ids") or [])):
+        if not cfg.get("enabled") or cfg.get("fast_paused"):
             return False
         # Same lock order as _restore and the answer writer. Never overwrite a new attempt.
         job = await st.find(jobs.INPUT, key) or {}

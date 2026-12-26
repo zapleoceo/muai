@@ -10,7 +10,7 @@ from vera_shared.db.engine import get_session
 from vera_shared.db.models_hub import HubAgentRow, HubCallRow
 from vera_shared.hub import access_log
 from vera_shared.hub.names import HubNameError, normalize_allow, valid_agent_name
-from vera_shared.hub.secrets import new_agent_token, token_hash
+from vera_shared.hub.secrets import new_agent_token, repeatable_agent_token, token_hash
 from vera_shared.timeutil import utc_naive_now
 
 
@@ -55,12 +55,15 @@ async def update_agent(agent_id: int, allow: list[str] | None = None, enabled: b
         await session.commit()
 
 
-async def rotate_agent(agent_id: int) -> str:
-    token = new_agent_token()
+async def rotate_agent(agent_id: int, request_id: str | None = None) -> str:
+    """Повтор с тем же `request_id` возвращает уже выданный токен и ничего не пишет."""
+    token = repeatable_agent_token(agent_id, request_id) if request_id else new_agent_token()
     async with get_session() as session:
-        row = await session.get(HubAgentRow, agent_id)
+        row = await session.get(HubAgentRow, agent_id, with_for_update=True)
         if row is None:
             raise LookupError(f"agent {agent_id} not found")
+        if row.token_hash == token_hash(token):
+            return token
         row.token_hash, row.token_prefix = token_hash(token), token[:9]
         await access_log.note_event(session, "token", row.id, row.name)
         await session.commit()

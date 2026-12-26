@@ -1,6 +1,7 @@
 import { h } from "../dom.js";
 import { when } from "../format.js";
 import { button, tool } from "../kit.js";
+import { staleText } from "../stale.js";
 import { store } from "../store.js";
 import { promptComparison } from "./prompt-comparison.js";
 
@@ -10,25 +11,77 @@ function sourceLink(source) {
   return h("a",{href:source},label);
 }
 
+const EARLY = "Пока рано судить";
+const isShare = v => typeof v==="number" && Number.isFinite(v) && v>=0 && v<=1;
+// The server has already rounded the share to whole percents.
+const percent = v => Math.round(v*100)+"%";
+
+function daysText(days) {
+  const shown=String(days).replace(".",",");
+  if (!Number.isInteger(days)) return shown+" дня";
+  const one=days%10, ten=days%100;
+  if (one===1 && ten!==11) return shown+" день";
+  return shown+(one>=2 && one<=4 && (ten<12 || ten>14) ? " дня" : " дней");
+}
+
+/** Measured, too little data (the server sends null for both shares), or unusable. */
+function metric(value) {
+  if (!value || typeof value!=="object") return undefined;
+  if (isShare(value.before) && isShare(value.after)) return value;
+  return value.before===null && value.after===null ? null : undefined;
+}
+
+/** Plain words for an accepted change. null hides the line: not accepted, or no usable answer. */
+export function effectText(item) {
+  if (item?.status!=="accepted" || !item.effect || typeof item.effect!=="object") return null;
+  const {days}=item.effect, asked=metric(item.effect.questions), returned=metric(item.effect.rejections);
+  if (asked===undefined || returned===undefined || typeof days!=="number" || !Number.isFinite(days) || days<0)
+    return null;
+  if (!asked || !returned || days===0) return EARLY;
+  return "Вопросов вам: было "+percent(asked.before)+", стало "+percent(asked.after)+
+    ". Возвратов с проверки: было "+percent(returned.before)+", стало "+percent(returned.after)+
+    ". Сравнение за "+daysText(days);
+}
+
 export function proposalsView(root) {
   const title = "Предложения правил";
   const count = h("span",{class:"pp-count"});
   const notice = h("p",{role:"status",class:"pp-notice"},"Загрузка…");
   const reload = tool("Обновить","refresh",()=>refresh({force:true}));
   const body = h("div",{class:"pp-body"});
+  const done = h("section",{class:"pp-accepted","aria-label":"Принятые правки",hidden:true});
   root.replaceChildren(h("div",{class:"page pp-page"},
-    h("div",{class:"pp-header"},h("h1",{},title), count, reload),notice,body));
-  let sequence=0, sending=false, selected, items=[], timer;
+    h("div",{class:"pp-header"},h("h1",{},title), count, reload),notice,body,done));
+  let sequence=0, sending=false, selected, items=[], timer, acceptedSeq=0, readAt=0, stale=false;
+
+  // Optional: without the answer or the field the screen stays as it was, with no error.
+  async function loadAccepted(force) {
+    const seq=++acceptedSeq;
+    let data;
+    try { data=await store.promptAccepted(force); } catch { return; }
+    if (seq!==acceptedSeq) return;
+    const rows=(Array.isArray(data?.items) ? data.items : [])
+      .map(item=>({item,text:effectText(item)})).filter(row=>row.text);
+    done.hidden=!rows.length;
+    done.replaceChildren(...(rows.length ? [h("h2",{},"Принятые правки"),
+      h("ul",{},...rows.map(({item,text})=>h("li",{},
+        h("b",{},String(item.label ?? item.key ?? "")),
+        item.decided_at ? h("small",{},when(item.decided_at)) : "",
+        h("p",{class:"pp-effect","data-early":text===EARLY ? "true" : null},text))))] : []));
+  }
   const drafts = new Map(), conflicts = new Set();
   const idOf = p=>String(p.id);
   const current = ()=>items.find(p=>idOf(p)===selected);
 
   async function refresh({force=false}={}) {
     if (sending) return;
+    loadAccepted(force);
     const seq=++sequence;
     try {
       const data=await store.promptProposals(force);
       if (seq!==sequence || sending) return;
+      readAt=Date.now();
+      if (stale) {notice.textContent="";stale=false;}
       const next=data.items.filter(p=>p.status==="pending");
       // Re-rendering an active form on an unrelated poll would destroy the caret.
       if (!force && body.childElementCount && JSON.stringify(next)===JSON.stringify(items)) return;
@@ -41,8 +94,9 @@ export function proposalsView(root) {
       render();
     } catch (err) {
       if (seq===sequence) {
+        stale=true;
         notice.dataset.result="error";
-        notice.textContent="Не удалось обновить предложения. "+err.message;
+        notice.textContent=(readAt ? staleText(readAt)+" " : "")+"Не удалось обновить предложения. "+err.message;
       }
     }
   }
@@ -95,6 +149,7 @@ export function proposalsView(root) {
     async function decide(action) {
       if (sending || conflict || current()?.id!==item.id || (action==="accept" && accept.disabled)) return;
       sending=true;
+      stale=false;
       ++sequence;
       const buttons=[reload,picker,input,accept,edit,reject];
       let redraw=false;
@@ -110,6 +165,7 @@ export function proposalsView(root) {
         notice.dataset.result="ok";
         notice.textContent=item.label+(action==="accept" ? " · Изменения применены" : " · Предложение отклонено");
         redraw=true;
+        if (action==="accept") loadAccepted(true);
       } catch(err) {
         if (err.status===409) {
           conflicts.add(id);

@@ -8,11 +8,9 @@ from dashboard.console.financier import (
     backlog,
     deps_ledger,
     engine_role,
-    own_transfer,
     review,
     suggestions,
 )
-from dashboard.console.financier.deps import Unavailable
 from dashboard.console.studio_team import state as st
 from financier_support import NOW, sql
 from test_finance_explain_rules import tx
@@ -51,16 +49,14 @@ async def test_only_mutual_pairs_are_taken():
 @pytest.mark.parametrize("source", ["transactions", "opposite"])
 async def test_a_dry_run_tells_an_unavailable_ledger_from_an_empty_queue(queue, monkeypatch, source):  # noqa: F811
     empty = await backlog.dry_run(CTX, NOW)
-    assert (empty["available"], empty["queue"], empty["left"]) == (True, 0, 0)
+    assert (empty["queue"], empty["left"]) == (0, 0)
     await _leg(queue, 1, "-7")
 
     async def away(*_, **__):
-        return Unavailable("F1")
+        raise ConnectionError
     monkeypatch.setattr(deps_ledger, source, away)
-    assert isinstance(await own_transfer.unreviewed(CTX.refs), Unavailable)
-    report = await backlog.dry_run(CTX, NOW)
-    assert (report["available"], report["error"], report["queue"], report["dep"]) == (False, "источник недоступен", None, "F1")
-    assert not {"left", "outcome", "total"} & report.keys()  # нулей, похожих на пустую очередь, нет
+    with pytest.raises(ConnectionError):  # нулей, похожих на пустую очередь, нет
+        await backlog.dry_run(CTX, NOW)
 
 
 async def test_a_pair_is_one_proposal_without_the_model(queue):  # noqa: F811
@@ -294,38 +290,19 @@ async def test_an_unavailable_ledger_does_not_expire_the_pair(queue, monkeypatch
 
     async def flaky(refs, **filters):
         fails = {"operation": "tx_id" in filters, "pairs": False, "other half": filters.get("tx_id") == 2}[broken]
-        return Unavailable("F1") if fails else await real(refs, **filters)
+        if fails:
+            raise ConnectionError
+        return await real(refs, **filters)
 
     async def no_pairs(*_):
-        return Unavailable("F1")
+        raise ConnectionError
     with monkeypatch.context() as down:
         down.setattr(deps_ledger, "transactions", flaky)
         if broken == "pairs":
             down.setattr(deps_ledger, "opposite", no_pairs)
-        await backlog.backlog_pass(CTX, ask)
+        with pytest.raises(ConnectionError):
+            await backlog.backlog_pass(CTX, ask)
     assert [r["key"] for r in await _open("explanation")] == ["transfer:1:2"]
     assert (await backlog.backlog_pass(CTX, ask))["result"] == {} and not calls
 
 
-async def test_a_review_without_the_other_half_waits_for_it(queue, monkeypatch):  # noqa: F811
-    await _leg(queue, 1, "-7")
-    await _leg(queue, 2, "7", account=2)
-    ask, _ = _model(DONE)
-    real = deps_ledger.transactions
-
-    async def flaky(refs, **filters):
-        return Unavailable("F1") if filters.get("tx_id") == 2 else await real(refs, **filters)
-
-    async def review_first():
-        monkeypatch.setattr(deps_ledger, "transactions", flaky)
-        result = await review.review_tx(await backlog._one(CTX, 1), CTX, ask)
-        monkeypatch.setattr(deps_ledger, "transactions", real)
-        return result
-
-    assert "F1" in (await review_first())["missing"]
-    assert not [r for r in await _open("explanation") if r["key"] == "transfer:1:2"]
-    assert 1 in await own_transfer.unreviewed(CTX.refs)  # пара не забыта, хотя операция разобрана
-    await backlog.backlog_pass(CTX, ask)
-    assert "transfer:1:2" in {r["key"] for r in await _open("explanation")}
-    await review_first()
-    assert "transfer:1:2" in {r["key"] for r in await _open("explanation")}  # готовое предложение не снято

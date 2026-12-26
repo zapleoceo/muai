@@ -30,6 +30,10 @@ edits under `vera3/docs/` skip this workflow on pushes and pull requests.
    - **Monitor smoke** runs all `test_monitor*.py` with only pytest when the
      monitor, its tests or CI configuration change. It covers OOM reports,
      sustained alerts and recovery. A failure blocks both test matrices.
+   - **`collect` jobs** run `pytest --collect-only` before the test groups, once with the packages of
+     `test-shard` and once with those of `console-e2e` (`ci_install.sh e2e-packages`, no Chromium). An import
+     error or a missing package shows in a couple of minutes instead of failing six jobs. Neither job
+     needs a database. `collect` and `test-shard` set test values of `TOKEN_SECRET` and `INTERNAL_SECRET` for every folder.
 3. **`test-shard` jobs** — pytest split into three parallel jobs (live
    `pgvector/pgvector:pg16` service each, `RUN_INTEGRATION_TESTS=1`).
    `PYTEST_SHARD=k/n` keeps one shard's files (`tests/conftest.py`, layout in
@@ -41,7 +45,9 @@ edits under `vera3/docs/` skip this workflow on pushes and pull requests.
    gives each process its own Postgres database (`worker_database_url`). It
    connects only with `PYTEST_WORKER_DATABASES=1` and the `vera` / `vera_test`
    database on localhost, and refuses anything else before connecting. Coverage
-   uses `sys.monitoring` (`COVERAGE_CORE=sysmon`). GitHub Free runs 20 jobs at
+   uses `sys.monitoring` (`COVERAGE_CORE=sysmon`). A test that hangs for 4 minutes ends the run:
+   the log names the test and shows its stack. If pytest itself does not end,
+   it is stopped after 21 minutes with the stacks of all processes, before the 25 minute limit. GitHub Free runs 20 jobs at
    once across all runs, so speed comes from processes inside a job, not from
    more jobs.
 3b. **`test` job** — combines the shards' coverage data and feeds it to:
@@ -61,7 +67,7 @@ edits under `vera3/docs/` skip this workflow on pushes and pull requests.
    (23.12.2026). The job takes every `tests/unit/test_*.py` that mentions the
    `chromium` fixture, whatever the file is called.
    The docs, quality and typecheck jobs start together. Both test matrices
-   begin after docs and quality pass.
+   begin after docs, quality and collect pass.
 4. **`image-plan` and `build` jobs** — on pull requests only, the exact
    diff selects Docker images for an early build check (`push: false`).
    A `release/*` branch checks every affected image. Any other branch checks
@@ -95,9 +101,15 @@ Production releases run one at a time, so ready pull requests ship together.
    opens one pull request. A pull request whose head moved or that conflicts is
    left out and named, again on the last line. The API alone names the head: the pull ref can lag, and
    without an answer the pull request is left out. The script never writes to `master`. `TRAIN_DRY_RUN=1`
-   only shows the result. Before pushing it runs `preflight.sh --quick` on the whole batch and
-   stops on a failure: the docs name check compares the whole batch, so a pull request that
-   passed alone can fail in it. New migrations are listed in two groups: those the deploy applies itself, and those marked
+   only shows the result. Before pushing it runs `preflight.sh --deep` on the whole batch: the
+   fast gates, then tests in this order: the shared guards that scan the whole code (`GUARDS` in `affected_tests.py`,
+   one list; `test_migration_chain_pg.py` needs `PREFLIGHT_PG_URL`), the tests the batch itself changes, and every
+   test the batch reaches through any chain of imports, most likely and quickest first. The output says how many
+   files of each group ran and how many did not fit; this is not the full CI. A new failure
+   stops the script and names the test and the pull requests whose files it uses. A test that also fails on
+   `master` on the same machine, or passes when run alone, is named but does not stop the batch. Tests get
+   8 minutes (`PREFLIGHT_TEST_LIMIT`, seconds) and one file at most a minute, the comparison with `master` up to half as much again. What
+   did not fit is listed as `НЕ ПРОВЕРЕНО`, and the batch goes to the full CI anyway. New migrations are listed in two groups: those the deploy applies itself, and those marked
    `-- deferred-until:`, which it skips until that date. A migration with a dangerous command and no mark stops the script: the deploy would refuse it. A pull request also needs a GitHub review
    of exactly that SHA from the owner or a collaborator with the separate
    line `VERDICT: PASS`. A quote or the words "CODE PASS" inside a sentence are not a verdict. `VERDICT: BLOCK`, requested
@@ -130,7 +142,7 @@ back production, see [rollback](#откат-одна-команда), then rever
 (`git revert -m 1 <SHA>`) through a pull request.
 
 **A job hit its time limit.** Every job has its own `timeout-minutes` in
-`deploy.yml` (`docs` 3, `quality` 10, `test-shard` 25, `test` 10,
+`deploy.yml` (`docs` 3, `quality` 10, `collect` 10, `test-shard` 25, `test` 10,
 `console-e2e` 20, `deploy` 25), and a job that reaches it ends as `cancelled`,
 not `failure` — this is not a failing test. `deploy` then does not run, so the
 new version does NOT reach production even if the PR is already merged. Open
@@ -473,7 +485,8 @@ git config core.hooksPath vera3/scripts/hooks
   итог `RESULT: PARTIAL` (код 0, если выполненное зелёное), PG-строка
   `PG integration: not run — CI authoritative`. **`--fast`** (гейты, затем pytest только по
   затронутым тестам, без порогов покрытия и diff-cover) подразумевает
-  `--partial`. `--base REF` — своя база диффа.
+  `--partial`. **`--deep`** — то же для пакета релиза: связь через любое число импортов, без остановки на
+  первом падении. `--base REF` — своя база диффа.
 - **`--quick`** — только быстрые гейты: документация, секреты, имена, ruff и vulture. Секунды, итог
   `RESULT: QUICK` или `FAIL`. Ruff и vulture тех же версий, что в CI, `ci_install.sh tools` один раз ставит
   в `~/.cache/vera-ci`, установленный в системе ruff не используется. Нет Python или сети — ruff и vulture
@@ -1513,12 +1526,20 @@ sha256sum /var/www/vera3/scripts/vera-backup.sh /usr/local/bin/vera-backup.sh   
 
    ```
    cd /var/lib/vera-backup/marks
-   echo "vera.db aibroker.db stepan2.db sniffer.db vera.secrets aibroker.secrets stepan2.secrets" > expect
+   echo "vera.db aibroker.db sniffer.db vera.secrets aibroker.secrets" > expect
    bash /var/www/vera3/scripts/vera-backup-mark.sh check && echo свежие
    ```
 
-6. Принести с NAS одну копию и провести учение руками, с `--no-report`. Крон ставить только
-   после этого и после решения, откуда брать файл: на сервере дампов нет.
+6. Провести учение руками с `--no-report` на свежем дампе из `/var/backups/vera-adhoc`, затем
+   поставить крон: раз в месяц берётся последний дамп, снятый перед миграцией.
+
+   ```
+   0 5 1 * * D=$(ls -t /var/backups/vera-adhoc/vera-pre-migration-*.dump | head -1); bash /var/www/vera3/scripts/vera-restore-drill.sh --dump "$D" >> /var/log/vera-restore-drill.log 2>&1
+   ```
+
+Включено 26.12.2026. Первое учение: 411 секунд, число строк сошлось. Базы stepan2 на сервере
+больше нет, в `expect` её не вносить: её заменила SIM, её ночную копию пишет `sim-backup.sh`.
+Совпадение sha256 на самом NAS с отметками с сервера не проверить.
 
 Выключить: удалить `expect` (монитор молчит), переименовать каталог `marks` (отметки не
 пишутся). Копии при этом идут как прежде.
@@ -1926,7 +1947,7 @@ Short version: the owner opens the pult, Office → Connectors → Gmail, and pr
    остаётся. Запрос тяжёлый один раз за период (последовательное чтение `events`, ≈ 10 с,
    на `mem_limit` приложения не влияет — всё считает Postgres).
 6. **Откат:** `DROP TABLE pair_stats` и `DELETE FROM schema_migrations WHERE
-   version='040_pair_stats'`; задача сама логирует WARNING и ждёт следующего периода.
+   version='040_pair_stats'`; задача сама логирует ошибку и повторяет проверку через 10 минут.
 
 ## Разрыв связей из дашборда: накат 041
 

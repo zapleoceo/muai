@@ -455,17 +455,27 @@ MCP-инструменты поверх журнала шага 1 (код — `v
   ответ сразу, `timed_out=false`; нет — `messages=[]`, `timed_out=true`. Точка отсчёта —
   курсор агента (двигает `room_ack`) или явный `after_id`; сервер отдаёт только `id` больше
   неё, поэтому повторный запрос дублей не даёт. Курсор инструмент не двигает.
-- Сигнал (`vera_mcp/room_wake.py`: `version`, `bump`, `wait_since`): запись сообщения
-  (`messages.post_message` и `messages.add_message`) шлёт `pg_notify` на канал
-  `NOTIFY_CHANNEL` = `room_messages` в той же транзакции. Postgres доставляет его только
-  при commit, откат сигнала не даёт. MCP слушает канал отдельным соединением asyncpg
-  (LISTEN), так сообщения из дашборда и бота тоже будят ожидающих. Свой `room_post`
-  вызывает `bump()` напрямую. Версия снимается до чтения входящих, поэтому сообщение,
-  пришедшее между чтением и ожиданием, не теряется. Если LISTEN-соединение умерло или
-  не поднялось (`WARNING`), ожидание всё равно перечитывает БД раз в `RECHECK_S` = 15 с.
-  Если сообщение ждёт конца чужой транзакции (`held_back`), то раз в `HELD_RECHECK_S` = 1 с:
-  откат сигнала не шлёт.
-  Миграций нет: NOTIFY не требует триггера.
+- Пока ничего нет, цикл не собирает ответ. Он задаёт один запрос `messages.first_unread`: номер
+  первого непрочитанного по тем же правилам, что у `room_inbox` (общее условие `_for_me`). Полный
+  ответ собирается перед возвратом. Метки сессий агента (`own_labels`) перечитываются только при
+  перепроверке по времени.
+- Сигнал сообщения (`vera_mcp/room_wake.py`): `messages.post_message` и `messages.add_message` шлют
+  `pg_notify` на канал `NOTIFY_CHANNEL` = `room_messages` с комнатой и адресатом в той же
+  транзакции. Postgres доставляет его только при commit. MCP слушает канал отдельным соединением
+  asyncpg (`ensure_listener`), поэтому доходят и сообщения из дашборда и бота. Свой `room_post`
+  зовёт `bump()` напрямую. Просыпаются адресат (`Waiter`, `waiting`) или вся комната, если адресата
+  нет. Адресат, которого нет среди агентов, — метка сессии: проверяют все, решает запрос.
+- Сигнал карточки: триггер журнала (миграция 100) шлёт `console_live` с темой `tasks`. Процесс один
+  раз читает свободные карточки (`room/free_cards.py`, `scan_cards`) и сравнивает с прошлым чтением.
+  Новая будит всех, а карточка без автоподбора — только сессию-ответственного. Ожидающий сразу
+  проверяет выдачу через `idle_hint(news=…)`: о каждой новости один раз, даже если обычная проверка
+  была меньше 30 с назад. `version` помнит новость и для того, кто вернулся к ожиданию позже.
+- Сигнал снимается до чтения (`take`, затем `wait_since`), поэтому пришедшее между чтением и ожиданием не теряется. Потерянный
+  сигнал находит перепроверка раз в `RECHECK_S` = 15 с: один запрос сообщений на ожидающего и одно
+  чтение карточек на процесс. Обрыв LISTEN будит всех, они подключаются снова.
+- Если первое непрочитанное ждёт конца чужой транзакции (`held_back`), проверка идёт раз в
+  `HELD_RECHECK_S` = 1 с: откат сигнала не шлёт.
+- Паспорт (`request_due`) и отметка слушателя проверяются раз в 30 с и по общему сигналу `bump()`.
 - Каждое ожидание держит одно соединение до 85 с. Лимит nginx — 64 соединения на токен
   (см. [mcp-claude.md](./mcp-claude.md)).
 
@@ -841,6 +851,24 @@ lease_until=)` → список `Segment` (agent, session, kind, start, end); в
 Составные части: `unresolved_questions` (число вопросов в `open`/`answered` без `ack`),
 `owner_wait` (ожидание с меткой из `OWNER_LABELS`), `pause_state` (свёртка событий пауз
 задачи через `fold_pauses` → `{holder, owner}`), `pause_actor` (`data.by`, легаси → `holder`).
+Само правило — `owner_block_of(row, questioned=…, pauses=…)`: его зовут и `owner_block` для одной
+карточки, и групповое чтение пульта (`stall.facts_map`).
+
+Групповые чтения (ROOM-12, этап 6) — в том же `owner_block.py`, число запросов не зависит от
+числа карточек. `key_parts` делит карточки на части по `KEYS_PER_QUERY` (400: условие `of_keys`
+— `room IN … AND task_id IN …` — берёт до 800 параметров, ниже предела старых сборок SQLite и
+asyncpg); на часть по одному запросу. `unresolved_keys` — карточки с вопросом в
+`UNRESOLVED_STATUSES`. `last_events(session, keys, slots)` — для каждой карточки и каждого
+условия из `slots` последнее подходящее событие `(id, kind, at, data)`: база группирует по
+карточке, берёт `max(id)` на условие и отдаёт события соединением по id. `pause_slots` — условия
+последней паузы владельца (`data.by = "owner"`) и держателя (всё остальное, в том числе легаси),
+то же деление, что у `pause_actor`. `folded_pauses` сворачивает эти два события через
+`fold_pauses`: состояние актора решает только его последнее paused/resumed, поэтому вся история
+пауз не нужна. `snooze_of` — срок отсрочки по последнему событию `snooze_event` («Продолжить»
+владельца её снимает). Код один для SQLite и Postgres. Индекса под условие по виду события нет:
+сейчас чтение идёт по `ix_room_task_events_task (room, task_id, id)` и просматривает все события
+этих карточек; для больших журналов нужен индекс `(room, task_id, kind, id)` — миграцией
+отдельно, в этом изменении её нет.
 `tasks.clear_holder_wait` снимает только ожидание держателя и не трогает ожидание владельца.
 
 - **S1.** Продление (`claim` своей живой аренды, `update` с одним `extend_seconds`) меняет только
@@ -882,7 +910,9 @@ pause / resume / wait-resolve / question close с причиной. Без ми�
 - Снимает паузу владельца только `resume_by_owner`: `set_state(resumed)` держателя при ней даёт
   `OwnerBlock` (ST5), пауза держателя и владельца независимы (ST6, ST7). `next` и `accept`
   отказывают при любой из пауз; `attention_map` и ворота `check_new_lease` считают паузу через
-  `fold_pauses`/`pause_state`, а не «последнее событие».
+  `fold_pauses`/`pause_state`, а не «последнее событие» вообще: `attention_map` берёт последнее
+  событие паузы отдельно у владельца и у держателя (`folded_pauses`, `attention_slots` — ещё
+  последний захват, последняя отсрочка и последнее слово о сдаче на проверку, `review_guard.hand_in_news`) и считает по четыре запроса на часть карточек.
 - `wait/resolve` и `questions/{qid}/close` реализованы в PR-B1 (раздел «ворота новой аренды»).
 - `tasks.claim` под тем же замком строки, до `apply_claim`, отказывает (`TaskBusy`) в НОВОЙ
   аренде при активной паузе владельца: захват открытой задачи и повторный захват после истечения
@@ -1044,6 +1074,10 @@ pause / resume / wait-resolve / question close с причиной. Без ми�
 карточки открыт вопрос, и называет ошибку: номера из метки нет в `depends_on` или карточка уже закончена. Зависимость
 можно добавить и после ожидания. Чужую личную карточку подсказка не выдаёт.
 
+**Как причина видна на доске.** Длинную причину доска не режет, а показывает строку `Ждёт: …`. Если она есть, пишите её
+отдельной строкой после меток, при необходимости и строки `Разблокирует: …` и `Проверка: …`. Без такой строки
+короткой считается только целая короткая причина. Подробности в [office-wait-reason.md](./office-wait-reason.md).
+
 Файлы ждущей карточки не освобождаются, см. [office-batches.md](./office-batches.md).
 
 ### Ожидание проверки CI
@@ -1185,7 +1219,7 @@ watchdog.py`): кандидаты — задачи `in_progress`/`blocked` с д
   только `owner`, так что позднее слово владельца поднимет задачу до обычной.
 - **Идемпотентность.** Тот же ключ и тот же запрос — повтор результата; тот же ключ с другим
   запросом или второе подтверждение того же вопроса — `conflict`; устаревшая ревизия — `conflict`.
-- **Результат только владельцу.** При обоих refs диспетчер (`bot_telegram/dispatcher.py`,
+- **Результат только владельцу.** При обоих refs диспетчер (`bot_telegram/dispatch_delivery.py`,
   `_attempt`) блокирует задачу, если `result_recipient` отсутствует либо не `owner`/`voice`, а office intake
   (`office/intake_list.py`, `_item`) не отдаёт `result` (`result_withheld`). Оба пути дополнительно
   читают неизменяемое событие `delegated_attestation`: удаление refs не снимает ограничение.
@@ -1204,7 +1238,8 @@ MCP-обёртка переводит исключение в
 
 ### Completion and trust boundary
 
-Internal helpers: `attestation_for` reads the append-only event inside a transaction;
+Internal helpers: `attestation_for` reads the append-only event inside a transaction
+(its condition is `attestation_event`, also used by the stall board's group read);
 `complete_attested` binds the existing receipt and closes the task.
 
 For an attested task, only dot can explicitly claim the lease. Generic task updates cannot change the action, references, pickup policy, or progress note; generic `room_task_release` cannot mark it done. Generic `room_post` with that task ID is rejected. After checking that the owner already received the literal one-word reply, dot calls `room_task_attested_complete(task_id, fencing_token, reply_text, receipt_id)`. The service compares `reply_text` with the append-only attestation event and atomically records a `done` event with the receipt. Repeating the same receipt returns `replayed=true`; a different receipt is rejected. This tool records a receipt and never sends a reply.

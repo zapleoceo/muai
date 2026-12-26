@@ -26,5 +26,19 @@ def review_condition(room: Any = Task.room, task_id: Any = Task.task_id) -> Any:
     return or_(last(*SUBMISSIONS) != REJECTED, last("review", REJECTED, *REVIEW_END) == "review")
 
 
+#: A hand-in and everything that is newer news than it: a later block, release, QA verdict or activity.
+_HAND_IN_NEWS = ("review", "blocked", "released", *SUBMISSIONS, *REVIEW_END)
+
+
+def hand_in_news() -> Any:
+    """SQL condition for `owner_block.last_events`: the last of these events, by id, is the one for `handed_in`."""
+    return Event.kind.in_(_HAND_IN_NEWS)
+
+
+def handed_in(last: tuple[Any, ...] | None) -> bool:
+    """The last `hand_in_news` event (id, kind, …) of a card: is the card still handed in for review?"""
+    return last is not None and last[1] == "review"
+
+
 async def under_review(db: AsyncSession, row: Task) -> bool:
     return bool(await db.scalar(select(review_condition(row.room, row.task_id))))

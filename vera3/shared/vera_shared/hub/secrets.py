@@ -6,7 +6,9 @@
 """
 from __future__ import annotations
 
+import base64
 import hashlib
+import hmac
 import os
 import secrets
 
@@ -37,6 +39,12 @@ def unseal(stored: str) -> str:
 
 def new_agent_token() -> str:
     return AGENT_TOKEN_PREFIX + secrets.token_urlsafe(32)
+
+
+def repeatable_agent_token(agent_id: int, request_id: str) -> str:
+    """Один запрос даёт один токен: повтору можно показать его снова, а в базе по-прежнему только хеш."""
+    digest = hmac.digest(hub_key().encode(), f"agent-token:{agent_id}:{request_id}".encode(), "sha256")
+    return AGENT_TOKEN_PREFIX + base64.urlsafe_b64encode(digest).decode().rstrip("=")
 
 
 def token_hash(token: str) -> str:

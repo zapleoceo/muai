@@ -1,4 +1,5 @@
 /** Хаб MCP: правка апстримов и агентов. Секрет апстрима не читается, токен агента показывается один раз. */
+import { LONG_MS } from "../api.js";
 import { api, box, button, form, h, hide, input, label, modal, select, span, sub, toast } from "../kit.js";
 import { invalidate } from "../store.js";
 import { forgetButton, saveAndCheck } from "./hub-save.js";
@@ -29,7 +30,7 @@ export function loginButton(item) {
     if (tab) tab.opener = null;
     control.disabled = true;
     try {
-      const { url } = await api("vera/hub/oauth/start", {id: item.id});
+      const { url } = await api("vera/hub/oauth/start", {id: item.id}, {ms: LONG_MS});
       (tab || window).location.assign(url);
     } catch (error) { tab?.close(); toast(error.message); }
     finally { control.disabled = false; }
@@ -143,9 +144,11 @@ export function agentForm(item, done) {
 }
 
 export function rotateHubToken(a, load) {
+  // Повтор после «ответа нет» вернёт тот же токен, а не выдаст ещё один.
+  const request_id = crypto.randomUUID().replaceAll("-", "");
   modal("Новый токен для " + a.name, h("p", {}, "Старый токен перестанет работать сразу."),
     form("Выдать новый токен", async (close) => {
-      const result = await api("vera/hub/agent/rotate", { id: a.id });
+      const result = await api("vera/hub/agent/rotate", { id: a.id, request_id });
       if (close()) { tokenWindow(a.name, result.token); load(); }
     }, sub("Подтвердите замену")));
 }
