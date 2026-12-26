@@ -41,6 +41,7 @@
 | [llm-broker.md](./llm-broker.md) | Chat/embed через AIbroker |
 | [brain.md](./brain.md) | Triage worker, agent loop, search synthesis, memory |
 | [media-worker.md](./media-worker.md) | Распознавание фото/голоса, повторы и деградация |
+| [media-requeue.md](./media-requeue.md) | Уход за очередью медиа: какой шаг в каком модуле |
 | [knowledge-wiki.md](./knowledge-wiki.md) | Единый слой знаний и сквозная очередь фактов |
 | [memory-entry.md](./memory-entry.md) | Память: один вход «запомни» и «найди» |
 | [links.md](./links.md) | Связи событий с людьми (`event_entities`) |
