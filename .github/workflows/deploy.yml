@@ -103,7 +103,11 @@ jobs:
           if [ "$CI_PREMERGE" = true ] || [ "$CI_MANUAL" = true ]; then full=true; fi
           quick='{"unit":[],"browser":[]}'
           if [ "$CI_EVENT" = pull_request ] && [ "$full" = false ]; then
-            quick="$(python3 vera3/scripts/ci_browser_scope.py --quick "$BASE" "$CI_HEAD")"
+            if ! quick="$(python3 vera3/scripts/ci_browser_scope.py --quick "$BASE" "$CI_HEAD")"; then
+              echo '::warning::Affected tests could not be selected; run the console smoke test.'
+              quick='{"unit":[],"browser":["tests/unit/test_console_gestures.py"]}'
+              browser=true
+            fi
           fi
           echo "base=$BASE" >> "$GITHUB_OUTPUT"
           echo "full=$full" >> "$GITHUB_OUTPUT"

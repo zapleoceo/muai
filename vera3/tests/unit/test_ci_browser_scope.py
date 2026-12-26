@@ -73,3 +73,5 @@ def test_workflow_requires_premerge_and_browser_scope():
     assert "recovery_base" in workflow[True]["workflow_dispatch"]["inputs"]
     plan = next(step["run"] for step in jobs["docs"]["steps"] if step.get("id") == "scope")
     assert "--recovery-base" in plan and '"$BASE" "$CI_HEAD"' in plan
+    assert 'if ! quick="$(python3 vera3/scripts/ci_browser_scope.py --quick' in plan
+    assert '"browser":["tests/unit/test_console_gestures.py"]' in plan
