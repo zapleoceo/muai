@@ -17,6 +17,7 @@ from typing import Any
 from sqlalchemy.exc import SQLAlchemyError
 
 from vera_shared.db.engine import close_engine, get_session, init_engine
+from vera_shared.graph.collision_groups import complete_on_any_database
 from vera_shared.graph.collisions import find_email_collisions
 from vera_shared.graph.dedup import find_alias_collisions
 from vera_shared.graph.dupe_actions import heaviest
@@ -60,6 +61,8 @@ def find_pairs(snap: Snapshot, emails: list[dict], usernames: list[dict],
     found: list[Pair] = []
     for kind, groups in (("email", emails), ("username", usernames)):
         for group in groups:
+            if not complete_on_any_database(group[kind]):
+                continue
             ents = [snap.entities[c["id"]] for c in group["candidates"] if c["id"] in snap.entities]
             if kind == "username":   # ник переходит из рук в руки, доказательство — общий номер
                 ents = [e for e in ents if _telegram_ids(e)]

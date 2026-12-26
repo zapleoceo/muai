@@ -4,6 +4,7 @@ from __future__ import annotations
 import re
 import unicodedata
 
+from vera_shared.graph.collision_groups import collect_groups
 from vera_shared.graph.dedup_store import _as_dict, load_entity_names
 
 
@@ -51,23 +52,11 @@ def group_alias_collisions(rows: list[dict], min_group: int = 2) -> list[dict]:
     almost always different people). A shared @username means the same
     Telegram object surfaced twice — typically a channel that posts under its
     own handle, creating both a `channel` and a `person` entity for one handle.
-    Grouped in Python (not SQL JSON operators) so it stays portable to the
-    SQLite test engine.
+    `rows` are the candidates already narrowed by the database
+    (`load_handle_candidates`); this is the exact Python regrouping step of
+    `collision_groups`.
     """
-    groups: dict[str, list[dict]] = {}
-    for r in rows:
-        attrs = _as_dict(r["attributes"])
-        uname = (attrs.get("username") or "").strip().lower()
-        if not uname:
-            continue
-        groups.setdefault(uname, []).append(
-            {"id": r["id"], "name": r["name"], "type": r["type"]}
-        )
-
-    out = [
-        {"username": uname, "candidates": members, "size": len(members)}
-        for uname, members in groups.items()
-        if len(members) >= min_group
-    ]
-    out.sort(key=lambda g: -g["size"])
-    return out
+    return collect_groups(
+        (((_as_dict(r["attributes"]).get("username") or "").strip().lower(),
+          {"id": r["id"], "name": r["name"], "type": r["type"]}) for r in rows),
+        "username", min_group)
