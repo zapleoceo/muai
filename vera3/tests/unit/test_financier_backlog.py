@@ -9,6 +9,7 @@ from dashboard.console.financier import (
     agent,
     backlog,
     backlog_queue,
+    backlog_state,
     card,
     event_review,
     flag,
@@ -213,7 +214,7 @@ async def test_only_the_affected_operation_returns(queue, clock, change, reason)
     assert (await backlog.backlog_pass(CTX, ask))["left"] == 0
     await sql(queue, change)
     clock.now = NOW + timedelta(hours=2)
-    version = (await backlog_queue.state())["rules_version"]
+    version = (await backlog_state.state())["rules_version"]
     assert (await backlog_queue.progress(CTX.refs, version, clock.now))["reasons"] == {reason: 1}
     state = await backlog.backlog_pass(CTX, ask)
     assert sum(state["result"].values()) == 1 and state["left"] == 0  # повод погашен, второго круга нет
@@ -228,7 +229,7 @@ async def test_a_document_counts_within_34_days_of_the_operation(queue, clock, a
     await backlog.backlog_pass(CTX, ask)
     await sql(queue, "INSERT INTO event_money (id, event_id, amount, currency, occurred_at, origin, created_at) VALUES"
                      " (9, 77, 1, 'USD', :at, 'text', '2026-12-19 11:00:00')", {"at": at})
-    version = (await backlog_queue.state())["rules_version"]
+    version = (await backlog_state.state())["rules_version"]
     found = await backlog_queue.progress(CTX.refs, version, NOW + timedelta(hours=2))
     assert found["reasons"] == ({"document": 1} if returns else {})
 
@@ -459,7 +460,7 @@ async def test_tired_event_returns_only_with_the_switch_and_on_free_keys(sqlite_
         return
     assert submit.await_count == 4 and submit.await_args.args[3]["key_tier"] == "free"
     assert (await _body(sqlite_db))["decision"] == "include"
-    assert (await backlog_queue.state())["events"] == {
+    assert (await backlog_state.state())["events"] == {
         "total": 1, "done": 1, "waiting_owner": 0, "left": 0, "closed_reports": 0,
         "closed_no_operation": 0, "no_operation": 0, "waiting_recognition": 0, "unread_media": 0, "retried": 1, "failed": 0}
 
@@ -493,7 +494,7 @@ async def test_switch_is_off_by_default_and_touches_nothing(queue, monkeypatch, 
     await _add(queue, 1)
     ask, calls = _model((DONE, {}))
     await backlog.guarded(CTX, ask)
-    assert calls == [] and await backlog_queue.state() == {}
+    assert calls == [] and await backlog_state.state() == {}
     assert await sql(queue, "SELECT count(*) FROM financier_seen") == [(0,)]
 
 
@@ -506,4 +507,4 @@ async def test_switch_needs_the_agent_itself(monkeypatch):
 async def test_broken_queue_is_visible_and_does_not_stop_the_tick(queue, monkeypatch):
     monkeypatch.setattr(backlog, "backlog_pass", AsyncMock(side_effect=TimeoutError))
     await backlog.guarded(CTX, None)
-    assert (await backlog_queue.state())["error_kind"] == "TimeoutError"
+    assert (await backlog_state.state())["error_kind"] == "TimeoutError"

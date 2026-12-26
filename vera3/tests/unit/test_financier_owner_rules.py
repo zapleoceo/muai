@@ -9,7 +9,10 @@ import pytest
 import pytest_asyncio
 from dashboard.console.financier import (
     backlog,
+    backlog_answers,
     backlog_queue,
+    backlog_reads,
+    backlog_state,
     deps_ledger,
     deps_plan,
     pair_questions,
@@ -229,12 +232,12 @@ async def test_revocation_covers_every_same_answer_given_before_it(rules_db, clo
         clock.now = NOW + hour * HOUR
         await backlog.backlog_pass(CTX, ask)
         assert await explain_owner_rules.rules() == [] and await suggestions.open_list() == []
-        found, = (await backlog_queue.answers(CTX.refs)).values()
+        found, = (await backlog_answers.answers(CTX.refs)).values()
         assert (found.tx_id, found.rejected_at, found.rest["tx_ids"]) == (2, NOW + 5 * HOUR, [3])
     # новый ответ после отзыва с тем же текстом снова действует
     await _answer(rules_db, 3, "Продукты", NOW + 8 * HOUR)
     await _add(rules_db, 4, name="Shop One")
-    found, = (await backlog_queue.answers(CTX.refs)).values()
+    found, = (await backlog_answers.answers(CTX.refs)).values()
     assert (found.tx_id, found.rejected_at, found.rest) == (3, None, None)  # операцию 4 уже объясняет правило
     clock.now = NOW + 9 * HOUR
     await backlog.backlog_pass(CTX, ask)
@@ -253,7 +256,7 @@ async def test_group_keeps_to_the_account_and_to_owner_words(rules_db, clock):  
                         " explained_at=:at WHERE id = 3", {"at": NOW + HOUR})
     await sql(rules_db, "INSERT INTO fin_explanations (tx_id, explanation, explained_by, explained_at) VALUES"
                         " (4, 'Служебное', 'owner', :at)", {"at": NOW + HOUR})
-    (group, found), = (await backlog_queue.answers(refs)).items()
+    (group, found), = (await backlog_answers.answers(refs)).items()
     assert (found.explanation, found.tx_ids, found.rest["tx_ids"]) == ("Продукты", [1, 2], [2])
     # тот же ответ на втором счёте и отзыв только его правила
     await _answer(rules_db, 5, "Продукты", NOW + HOUR)
@@ -261,7 +264,7 @@ async def test_group_keeps_to_the_account_and_to_owner_words(rules_db, clock):  
     assert len(await explain_owner_rules.rules()) == 2
     clock.now = NOW + 2 * HOUR
     assert await explain_owner_rules.revoke_rule(next(r.id for r in await explain_owner_rules.rules() if r.account_id == 2))
-    found = await backlog_queue.answers(refs)
+    found = await backlog_answers.answers(refs)
     assert found[group].rejected_at is None
     assert [a.rejected_at for key, a in found.items() if key != group] == [clock.now]
 
@@ -270,7 +273,7 @@ async def test_offers_made_before_groups_were_split_by_account_are_honoured(rule
     for ident in (1, 2):
         await _add(rules_db, ident, name="Shop One")
     await _answer(rules_db, 1, "Продукты", NOW, future=False)
-    (group, found), = (await backlog_queue.answers(CTX.refs)).items()
+    (group, found), = (await backlog_answers.answers(CTX.refs)).items()
     old = suggestions.answer_key(group.partition("@")[0], "Продукты")
     await suggestions.share_answer(old.rpartition(":")[0], found)
     await suggestions.share_answer(group, found)
@@ -278,7 +281,7 @@ async def test_offers_made_before_groups_were_split_by_account_are_honoured(rule
     assert offer["key"] == suggestions.answer_key(group, "Продукты")
     await sql(rules_db, "UPDATE financier_suggestions SET key = :k", {"k": old})
     assert await suggestions.reject(offer["id"])
-    found, = (await backlog_queue.answers(CTX.refs)).values()
+    found, = (await backlog_answers.answers(CTX.refs)).values()
     assert found.rejected_at == clock.now
 
 
@@ -308,7 +311,7 @@ async def test_failure_between_rule_and_queue_loses_nothing(rules_db, clock, mon
 
     monkeypatch.setattr(backlog_queue, "due", broken)
     await backlog.guarded(CTX, _model(DONE)[0])
-    assert (await backlog_queue.state())["error_kind"] == "TimeoutError"
+    assert (await backlog_state.state())["error_kind"] == "TimeoutError"
     assert len(await _rules(rules_db)) == 1 and await _offers() == []  # правило записано, возврата ещё не было
     monkeypatch.setattr(backlog_queue, "due", real)
     clock.now = NOW + 3 * HOUR
@@ -396,10 +399,10 @@ async def test_a_rule_of_one_kind_never_explains_another_with_the_same_name(rule
     same, alien = [(await deps_ledger.transactions(CTX.refs, tx_id=n))[0] for n in (2, 3)]
     assert (await deps_plan.rule_explanation(same))["explanation"] == "Продукты"
     assert await deps_plan.rule_explanation(alien) is None
-    assert (await backlog_queue._by_rules(CTX.refs))["ruled"] == [1, 2]
+    assert (await backlog_reads.ruled_ids(CTX.refs))["ruled"] == [1, 2]
     # общая подсказка тоже не выходит за вид операции
-    assert (await backlog_queue.similar(CTX.refs, alien))["tx_ids"] == [3]
-    assert all(3 not in answer.tx_ids for answer in (await backlog_queue.answers(CTX.refs)).values())
+    assert (await backlog_answers.similar(CTX.refs, alien))["tx_ids"] == [3]
+    assert all(3 not in answer.tx_ids for answer in (await backlog_answers.answers(CTX.refs)).values())
     # ответ о другом виде живёт рядом и первого не отменяет
     assert await _answer(rules_db, 3, "Возврат долга", NOW + HOUR)
     assert {(r.op_type, r.explanation) for r in await explain_owner_rules.rules()} == {(answered, "Продукты"), (other, "Возврат долга")}

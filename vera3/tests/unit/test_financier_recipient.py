@@ -4,7 +4,7 @@ from dataclasses import replace
 from datetime import timedelta
 
 import pytest
-from dashboard.console.financier import backlog, backlog_queue, suggestions
+from dashboard.console.financier import backlog, backlog_answers, suggestions
 from financier_support import NOW, sql
 from test_financier_owner_rules import _answer, rules_db  # noqa: F401 — фикстура
 from test_financier_pair_questions import ASK
@@ -97,7 +97,7 @@ async def test_an_earlier_offer_for_a_hidden_account_is_withdrawn(rules_db, cloc
         await _named(rules_db, ident, HIDDEN)
     await _pass(clock, _model(DONE)[0])
     await _answer(rules_db, 1, "Долг", clock.now + HOUR / 2)
-    (group, answer), = (await backlog_queue.answers(CTX.refs)).items()
+    (group, answer), = (await backlog_answers.answers(CTX.refs)).items()
     await suggestions.share_answer(group, replace(answer, shared=True))  # так было до проверки получателя
     assert len(await _open("explanation")) == 1
     ask, _ = _model(ASK, DONE)

@@ -6,7 +6,7 @@ from collections import Counter
 from contextlib import contextmanager
 
 import pytest
-from dashboard.console.financier import backlog_queue, suggestions
+from dashboard.console.financier import backlog_groups, suggestions
 from financier_support import NOW
 from sqlalchemy import event
 from test_financier_auto_rules import auto_db  # noqa: F401 — фикстура
@@ -71,18 +71,18 @@ def _counted():
 async def test_each_decision_sees_the_ledger_as_it_is(code_db, clock, monkeypatch):  # noqa: F811
     """Запомненные группы дают то же, что новое чтение журнала, и после решений самого прохода: второго решения нет."""
     await _ledger(code_db)
-    remembered, checked = backlog_queue._group, []
+    remembered, checked = backlog_groups.group_rows, []
 
     async def both(refs, tx):
         found = await remembered(refs, tx)
-        token = backlog_queue._members.set(None)
+        token = backlog_groups._members.set(None)
         try:
             assert found == await remembered(refs, tx)
         finally:
-            backlog_queue._members.reset(token)
+            backlog_groups._members.reset(token)
         checked.append(tx["id"])
         return found
-    monkeypatch.setattr(backlog_queue, "_group", both)
+    monkeypatch.setattr(backlog_groups, "group_rows", both)
     ask, calls = _model(DONE)
     body = await _pass(clock, ask)
     assert len(checked) > 15 and "failed" not in body["result"] and len(calls) == 2
