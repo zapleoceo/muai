@@ -216,6 +216,7 @@
 | [console-task-card-modules.md](./console-task-card-modules.md) | Экран карточки задачи по модулям |
 | [console-projects.md](./console-projects.md) | Проекты в Офисе |
 | [console-project-filters.md](./console-project-filters.md) | Фильтры во Входящих и на доске задач |
+| [console-inbox-view.md](./console-inbox-view.md) | Экран «Входящие»: из каких модулей он собран |
 | [console-task-source.md](./console-task-source.md) | Источник задачи в Пульте |
 | [console-closure-counts.md](./console-closure-counts.md) | Счётчики закрытий |
 | [console-agents-screen.md](./console-agents-screen.md) | Экран «Агенты» и карточка Сервер-диспетчера |
