@@ -1,6 +1,7 @@
 import { h } from "../dom.js";
 import { when } from "../format.js";
 import { button, tool } from "../kit.js";
+import { staleText } from "../stale.js";
 import { store } from "../store.js";
 import { promptComparison } from "./prompt-comparison.js";
 
@@ -18,7 +19,7 @@ export function proposalsView(root) {
   const body = h("div",{class:"pp-body"});
   root.replaceChildren(h("div",{class:"page pp-page"},
     h("div",{class:"pp-header"},h("h1",{},title), count, reload),notice,body));
-  let sequence=0, sending=false, selected, items=[], timer;
+  let sequence=0, sending=false, selected, items=[], timer, readAt=0, stale=false;
   const drafts = new Map(), conflicts = new Set();
   const idOf = p=>String(p.id);
   const current = ()=>items.find(p=>idOf(p)===selected);
@@ -29,6 +30,8 @@ export function proposalsView(root) {
     try {
       const data=await store.promptProposals(force);
       if (seq!==sequence || sending) return;
+      readAt=Date.now();
+      if (stale) {notice.textContent="";stale=false;}
       const next=data.items.filter(p=>p.status==="pending");
       // Re-rendering an active form on an unrelated poll would destroy the caret.
       if (!force && body.childElementCount && JSON.stringify(next)===JSON.stringify(items)) return;
@@ -41,8 +44,9 @@ export function proposalsView(root) {
       render();
     } catch (err) {
       if (seq===sequence) {
+        stale=true;
         notice.dataset.result="error";
-        notice.textContent="Не удалось обновить предложения. "+err.message;
+        notice.textContent=(readAt ? staleText(readAt)+" " : "")+"Не удалось обновить предложения. "+err.message;
       }
     }
   }
@@ -95,6 +99,7 @@ export function proposalsView(root) {
     async function decide(action) {
       if (sending || conflict || current()?.id!==item.id || (action==="accept" && accept.disabled)) return;
       sending=true;
+      stale=false;
       ++sequence;
       const buttons=[reload,picker,input,accept,edit,reject];
       let redraw=false;

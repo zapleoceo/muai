@@ -1,5 +1,5 @@
 /** Промпт Пульта и шаблон в коде: метка расхождения, сравнение, выбор и отмена. */
-import { style } from "../apps.js";
+import { arrive } from "../apps.js";
 import { api, back, box, button, h, label, loadFailed, modal, pending, select, sub, tag, toast } from "../kit.js";
 
 const NOTE = {
@@ -19,7 +19,7 @@ async function compare(kind, id, title, shared, saved) {
   let data, view;
   try {
     [data, view] = await Promise.all([api("agents/prompts/compare?" + new URLSearchParams({kind, id})),
-      import("./prompt-comparison.js"), style("prompt-proposals")]);
+      arrive(import("./prompt-comparison.js"), "prompt-proposals")]);
   } catch (err) {
     if (err.status) toast(err.message, "error"); else void loadFailed();
     return;

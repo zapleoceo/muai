@@ -1,6 +1,6 @@
 /** Управление агентами внутри окна «Агенты». Редакторы монтируются только при раскрытии. */
 import { fullPersona } from "./agent-fields.js";
-import { reloadPage, style } from "../apps.js";
+import { arrive, reloadPage } from "../apps.js";
 import { h } from "../dom.js";
 import { button, icon, modal, loadFailed, sub, toast } from "../kit.js";
 import { agentForm, rotateHubToken } from "./vera-hub-edit.js";
@@ -12,8 +12,8 @@ function editor(node, load) {
   if (!node || node.dataset.mounted) return;
   node.dataset.mounted = "1";
   node.textContent = "Загрузка…";
-  load(node).catch(() => {
-    node.replaceChildren(reloadPage());
+  load(node).catch((error) => {
+    node.replaceChildren(reloadPage(error));
   });
 }
 
@@ -22,7 +22,7 @@ export function queueEditor(name, saved, dispatcher = false) {
   return h("details", {class:"ag-agent-queue", "data-key":"queue:" + name, ontoggle(event) {
     if (!event.currentTarget.open || !name) return;
     editor(panel, async root => {
-      const [mod] = await Promise.all([import("./broker-queues.js"), style("broker-queues")]);
+      const mod = await arrive(import("./broker-queues.js"), "broker-queues");
       if (root.isConnected) mod.brokerQueues(root, {fixedQueue:name, onQueueSaved:saved});
     });
   }}, h("summary", {class:"ag-node-head", role:"button"}, icon("broker", 18),
@@ -85,7 +85,7 @@ export function connectedAgents(data, ctx, reload, saved, mounted, finance, regi
       hub && hubActions(hub, reload, ctx.open),
       a.queue_name && queueEditor(a.queue_name, saved),
     ], sniffer && (async root => {
-      const [mod] = await Promise.all([import("./sniffer.js"), style("sniffer")]);
+      const mod = await arrive(import("./sniffer.js"), "sniffer");
       if (!root.isConnected) return;
       const view = mod.snifferSettings(root, ctx);
       mounted.set(root, view);
@@ -116,7 +116,7 @@ export function connectedAgents(data, ctx, reload, saved, mounted, finance, regi
   async function studio(path, action) {
     let mod;
     try {
-      [mod] = await Promise.all([import(path), style("agents")]);
+      mod = await arrive(import(path), "agents");
     } catch { loadFailed(); return; }
     try {
       action(mod);
@@ -137,8 +137,8 @@ export function connectedAgents(data, ctx, reload, saved, mounted, finance, regi
         if (group) group.open = true;
         field?.focus();
       }, "text"),
-    !data.hubs && sub("Не удалось обновить подключения Хаба"),
-    !data.profiles && sub("Не удалось обновить список сотрудников"),
+    !data.hubs && sub(data.hubs === undefined ? "Загружаем подключения Хаба…" : "Не удалось обновить подключения Хаба"),
+    !data.profiles && sub(data.profiles === undefined ? "Загружаем список сотрудников…" : "Не удалось обновить список сотрудников"),
     ...cards.map(card => {
       if (!card.dataset.key.startsWith("managed:")) card.hidden = !registry.visible("vera");
       return card;

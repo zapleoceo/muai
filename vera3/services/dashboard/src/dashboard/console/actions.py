@@ -78,6 +78,7 @@ class ReasonBody(BaseModel):
 # Кнопки задачи в Пульте: владельцу причина по желанию; агенту через MCP (ACTOR) — по-прежнему обязательна.
 class TaskActionBody(BaseModel):
     reason: str = Field(default="", max_length=2000)
+    request_id: str | None = Field(default=None, pattern=r"^[a-f0-9]{32}$")  # ключ повтора «Отложить»
 
 
 class AnswerBody(BaseModel):
@@ -173,7 +174,8 @@ async def task_action(room: str, task_id: str, action: str,
         "resume": lambda: owner_pause(room, task_id, reason, paused=False),
         "wait_resolve": lambda: owner_resolve_wait(room, task_id, reason),
         "continue": lambda: owner_move(room, task_id, reason, action="continue"),
-        "snooze": lambda: owner_move(room, task_id, reason, action="snooze"),
+        "snooze": lambda: owner_move(room, task_id, reason, action="snooze",
+                                     request_id=body.request_id if body else None),
         "cancel": lambda: owner_move(room, task_id, reason, action="cancel"),
     }
     if action not in calls:

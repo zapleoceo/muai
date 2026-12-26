@@ -178,6 +178,7 @@ function nodeButton(actor, selected, choose, centerId) {
 function journal(items, actors, selected, data, open) {
   if (!items.length) {
     return h("p", { class:"am-empty muted" }, data.activity === null ? "Журнал взаимодействий недоступен."
+      : data.activity === undefined ? "Загружаем журнал взаимодействий…"
       : selected ? "За последние 6 часов для этого узла нет подтверждённых событий." : "Пока нет подтверждённых событий.");
   }
   return h("ol", { class:"am-history bare", "aria-label":"События взаимодействия" },

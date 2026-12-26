@@ -111,7 +111,8 @@ function render(tree) {
 async function refresh() {
   const mine = ++sequence;
   try {
-    const response = await fetch(dataLink, { cache: "no-store", credentials: preview ? "same-origin" : "omit" });
+    const response = await fetch(dataLink, { cache: "no-store", credentials: preview ? "same-origin" : "omit",
+      signal: AbortSignal.timeout(25000) });
     if (!response.ok) throw Error("unavailable");
     const payload = await response.json();
     if (mine !== sequence) return;
@@ -142,14 +143,16 @@ async function changeSharing(enabled) {
   try {
     const response = await fetch(new URL("./api/family-public", here), {
       method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ enabled, confirmed: check.checked, review: reviewed || "" })
+      body: JSON.stringify({ enabled, confirmed: check.checked, review: reviewed || "" }),
+      signal: AbortSignal.timeout(30000)
     });
     if (!response.ok) throw Error("unavailable");
     check.checked = false;
     await refresh();
-  } catch {
+  } catch (error) {
     await refresh();
-    shareStatus.textContent = "Не удалось изменить доступ. Проверьте актуальный вид ещё раз.";
+    shareStatus.textContent = error.name === "TimeoutError" ? "Ответа нет. Действие могло выполниться, проверьте доступ"
+      : "Не удалось изменить доступ. Проверьте актуальный вид ещё раз.";
   }
 }
 

@@ -63,6 +63,8 @@ stateless, JSON-ответы), за которым стоят все серве�
   токена для опознания (`token_prefix`), список прав `allow`, `enabled`.
 - Токен (`vhub_…`, `new_agent_token`) выдаётся владельцем в админке
   (`create_agent`, `rotate_agent`) и показывается **один раз**; в БД — только хеш.
+  Замена с `request_id` выводит токен из него и `HUB_SECRET_KEY` (`repeatable_agent_token`): повтор
+  запроса, на который не пришёл ответ, показывает тот же токен и второй записи в журнале не делает.
 - Права (`normalize_allow`, `allowed`): `*` (`ALL`) — все коннекторы, включая
   будущие (так по ТЗ владельца #12805 заведены Duet и DOT, T1 §18.2 п.2);
   `проект` — все апстримы проекта, `проект/апстрим` — один. `*` поглощает
@@ -915,7 +917,7 @@ bearer_token_env_var = "VERA_HUB_TOKEN"
 | `shared/vera_shared/hub/status.py` | `hub_status`, `build_status`, `connector_state`, `connector_view`, `public_error` |
 | `services/dashboard/src/dashboard/console/hub_api.py` | `status` — `GET /console/api/hub/status`; `put_category` (тело `Category`) — `POST /console/api/hub/categories` |
 | `shared/vera_shared/hub/names.py` | `PROJECTS`, `ALL`, `HubNameError`, `valid_slug`, `valid_category`, `valid_agent_name`, `tool_name`, `split_tool_name`, `normalize_allow`, `allowed`, `needs_write`, `tool_allowed`, `WRITE`, `WRITE_GRANT_UPSTREAMS` |
-| `shared/vera_shared/hub/secrets.py` | `hub_key`, `HubKeyMissing`, `seal`, `unseal`, `new_agent_token`, `token_hash` |
+| `shared/vera_shared/hub/secrets.py` | `hub_key`, `HubKeyMissing`, `seal`, `unseal`, `new_agent_token`, `repeatable_agent_token`, `token_hash` |
 | `shared/vera_shared/hub/spec.py` | `UpstreamSpec` (`validate`), `needs_secret`, `takes_key` |
 | `shared/vera_shared/hub/repo_upstreams.py` | `list_upstreams`, `save_upstream`, `set_health` |
 | `shared/vera_shared/hub/access_log.py` | `note_access`, `note_event`, `recent`: журнал прав, см. `console-agent-connectors.md` |

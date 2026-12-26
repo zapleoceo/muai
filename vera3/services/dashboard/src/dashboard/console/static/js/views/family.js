@@ -1,5 +1,6 @@
 import { api, box, button, h, input, modal, stamp, sub, tool } from "../kit.js";
 import { parseRoute } from "../apps.js";
+import { staleText } from "../stale.js";
 import { editFamily, kinds } from "./family-editor.js";
 import { createFamilyGraph } from "./family-graph.js";
 
@@ -58,7 +59,7 @@ function initialPerson(people, relations) {
 }
 
 export function familyView(root) {
-  let data, focus, graph, graphKey, branchMode, sequence = 0;
+  let data, focus, graph, graphKey, branchMode, sequence = 0, readAt = 0;
   let people = new Map(), sources = new Map(), searchMatches = [];
   const openEditors = new Set();
   const counts = h("small", { role: "status" });
@@ -299,6 +300,7 @@ export function familyView(root) {
     try {
       const next = visibleTree(await api("family"));
       if (mine !== sequence) return;
+      readAt = Date.now();
       counts.textContent = "Людей " + next.people.length + " · Связей " + next.relations.length +
         " · Источников " + next.sources.length;
       if (JSON.stringify(data) === JSON.stringify(next)) return;
@@ -314,7 +316,7 @@ export function familyView(root) {
         results.replaceChildren();
       }
     } catch (err) {
-      if (mine === sequence) counts.textContent = "Не удалось обновить дерево. " + err.message;
+      if (mine === sequence) counts.textContent = (readAt ? staleText(readAt) + " " : "") + "Не удалось обновить дерево. " + err.message;
     }
   }
 
