@@ -314,7 +314,8 @@ async def test_duplicate_decisions_save_in_background_and_retry_the_failed_pair(
 
     async def duplicates(route):
         done = {(body["a"]) for _, body in saved}
-        await route.fulfill(json={"items": [p for p in pairs if p["a"] not in done]})
+        current = pairs + ([{"a": 9, "b": 10, "kind": "email"}] if 3 in done else [])
+        await route.fulfill(json={"items": [p for p in current if p["a"] not in done]})
 
     async def preview(route):
         params = httpx.URL(route.request.url).params
@@ -342,7 +343,7 @@ async def test_duplicate_decisions_save_in_background_and_retry_the_failed_pair(
         reject = view.get_by_role("button", name="Разные люди", exact=True)
         await reject.click()  # сервер молчит, а следующая карточка уже на экране
         await view.get_by_text("Лицо 3", exact=True).wait_for(timeout=1000)
-        await reject.dblclick()  # второй щелчок не должен ни дублировать, ни терять выбор
+        await reject.evaluate("button => { button.click(); button.click(); }")  # оба клика по одной паре
         await view.get_by_text("Лицо 5", exact=True).wait_for(timeout=1000)
         await reject.click()
         await view.get_by_text("Лицо 7", exact=True).wait_for(timeout=1000)
@@ -352,8 +353,16 @@ async def test_duplicate_decisions_save_in_background_and_retry_the_failed_pair(
         await view.get_by_text("Лицо 7", exact=True).wait_for()  # просмотр не заблокирован
         await view.get_by_role("button", name="Повторить", exact=True).click()
         await view.get_by_text("Не сохранено", exact=False).wait_for(state="detached")
-        assert sorted(body["a"] for _, body in saved) == [1, 3, 5]
-        assert len(saved) == 3 and not problems
+        await view.get_by_text(re.compile(r"^1 из 2 ·")).wait_for()  # тихое обновление сохранило открытую пару
+        async with page.expect_response(
+            lambda response: response.url.endswith("/duplicates/reject") and response.request.post_data_json["a"] == 7
+        ):
+            await reject.click()
+        await view.get_by_text("Лицо 9", exact=True).wait_for()
+        assert sorted(body["a"] for _, body in saved) == [1, 3, 5, 7]
+        assert problems == [
+            "Failed to load resource: the server responded with a status of 500 (Internal Server Error)",
+        ]
     finally:
         await page.context.close()
 

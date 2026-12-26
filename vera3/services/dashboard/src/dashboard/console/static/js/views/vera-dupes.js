@@ -91,7 +91,8 @@ export function dupesView(root) {
       const drop = stay === first ? second : first;
       const body = { a: item.a, b: item.b, keep: stay.id, ...(item.suggestion_id ? { suggestion_id: item.suggestion_id } : {}) };
       const act = (path, text, verb) => () => {
-        if (saves.has(key) || items[at] !== item) return; // повторное нажатие или устаревшая карточка
+        const current = items[at];
+        if (saves.has(key) || request !== pairRequest || !current || keyOf(current.a, current.b) !== key) return;
         saves.set(key, { key, path, text, verb, body, label: `${first.name} и ${second.name}`, state: "saving", error: "" });
         items.splice(at, 1);
         if (at >= items.length) at = 0;
