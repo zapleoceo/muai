@@ -139,16 +139,16 @@ async def test_a_card_locked_by_somebody_is_left_out(pg_db, monkeypatch):  # noq
 
 async def test_a_database_error_on_one_card_spares_the_rest(pg_db, monkeypatch):  # noqa: F811
     from sqlalchemy import text
-    from vera_shared.room import task_queue
+    from vera_shared.room import queue_picker
 
-    record = task_queue.record_event
+    record = queue_picker.record_event
 
     async def _broken(s, **fields):
         if fields["task_id"] == "a1":
             await s.execute(text("SELECT 1 / 0"))
         return await record(s, **fields)
 
-    monkeypatch.setattr(task_queue, "record_event", _broken)
+    monkeypatch.setattr(queue_picker, "record_event", _broken)
     _rule_on(monkeypatch)
     (one,) = await _setup(pg_db, _cards("a", 3), 1)
     assert sorted(_tokens(await _ask(one))) == ["a0", "a2"] == sorted(key for key, *_ in await _claims(pg_db))

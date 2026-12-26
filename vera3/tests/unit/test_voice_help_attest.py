@@ -5,7 +5,7 @@ from datetime import timedelta
 from unittest.mock import AsyncMock, patch
 
 import pytest
-from bot_telegram import dispatch_delivery, help_worker, voice_worker
+from bot_telegram import dispatch_delivery, help_worker, voice_step
 from bot_telegram.owner_notices import deliver_notices
 from gateway.voice_command import accept_voice_command
 from sqlalchemy import select
@@ -72,9 +72,9 @@ async def test_owner_gets_nothing_after_dot_has_answered_himself():
 async def _open(instruction: str = SAFE, cid: str = "vc-a") -> int:
     await accept_voice_command(help_cmd(cid, instruction=instruction, doubts=["blind"]),
                                x_internal_secret=SECRET)
-    with patch.object(voice_worker, "ask_brain", AsyncMock(return_value=answer())), \
-         patch.object(voice_worker, "save_event", AsyncMock()):
-        assert await voice_worker.process_one(Recorder(), OWNER)
+    with patch.object(voice_step, "ask_brain", AsyncMock(return_value=answer())), \
+         patch.object(voice_step, "save_event", AsyncMock()):
+        assert await voice_step.process_one(Recorder(), OWNER)
     [q] = await questions.questions_of(ROOM, f"help-{cid}")
     return q["qid"]
 

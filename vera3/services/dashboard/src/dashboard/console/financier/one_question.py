@@ -17,7 +17,7 @@ from dashboard.console.financier import (
     backlog_answers,
     backlog_groups,
     pair_questions,
-    suggestions,
+    review_memory,
 )
 from dashboard.console.financier.journal import columns, named_in, refused_in
 from dashboard.console.financier.matching import account_group
@@ -74,7 +74,7 @@ async def _merge(refs: set[str], rows: list[Row], members: dict[int, Row], gone:
         async with st._use() as s:
             await pair_questions.ask(s, {"question": _text(left), "source": "group",
                                          "similar": backlog_answers.summary(left)}, sorted(ids), now)
-    await suggestions.remember(account_group(first), version, "done")  # новые операции входят сюда без модели
+    await review_memory.remember(account_group(first), version, "done")  # новые операции входят сюда без модели
 
 
 async def _release(refs: set[str], now: datetime) -> None:

@@ -11,11 +11,12 @@ from collections.abc import Iterable
 from typing import Any
 
 import httpx
-from sqlalchemy import or_, select
+from sqlalchemy import and_, func, or_, select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
-from vera_shared.office.executors.broker_marks import BROKER_PREFIX, unresolved
+from vera_shared.office.executors.broker_marks import BROKER_PREFIX, mark_state, unresolved
 from vera_shared.office.executors.broker_pr import (
     API,
     TIMEOUT_S,
@@ -23,6 +24,7 @@ from vera_shared.office.executors.broker_pr import (
     github_headers,
     github_repos,
 )
+from vera_shared.office.executors.broker_return_kinds import handed_of
 from vera_shared.office.executors.broker_returns import pickup_returns
 from vera_shared.office.routing.project_key import project_key_or_none
 
@@ -44,6 +46,27 @@ def numbers(texts: Iterable[str | None], repo: str | None) -> frozenset[int]:
                      if not link or link.casefold() == (repo or link).casefold())
 
 
+async def _other_submissions(s: AsyncSession, room: str, task_id: str, repo: str,
+                             named: frozenset[int]) -> set[int]:
+    """Only proven broker publications on a different card make a reference safe to ignore."""
+    ev = RoomTaskEventRow
+    urls = {f"https://github.com/{repo.casefold()}/pull/{number}": number for number in named}
+    pr = func.lower(ev.data["broker_run", "handed", "pr"].as_string())
+    legacy_notes = or_(*(ev.text.icontains(url, autoescape=True) for url in urls))
+    rows = await s.execute(select(ev.task_id, ev.data, ev.text).where(
+        ev.room == room, ev.agent.startswith(BROKER_PREFIX), or_(
+            and_(ev.kind == "progress", mark_state(ev) == "settled", pr.in_(urls)),
+            and_(ev.kind == "released", legacy_notes),
+        )))
+    own: set[int] = set()
+    other: set[int] = set()
+    for card, data, note in rows:
+        handed = handed_of(data, note)
+        if handed and handed.branch and handed.sha and (number := urls.get((handed.pr or "").casefold())) is not None:
+            (own if card == task_id else other).add(number)
+    return other - own
+
+
 async def _named(room: str, task_id: str) -> tuple[str, frozenset[int]]:
     """(проект, номера PR, названные живыми агентами после последнего возврата карточки, кроме PR самой
     возвращённой сдачи)."""
@@ -61,10 +84,13 @@ async def _named(room: str, task_id: str) -> tuple[str, frozenset[int]]:
         if not past.returned_id and not past.submitted:  # после возврата ссылка карточки уже не препятствие
             texts += [ref.get("ref") for ref in task.refs or [] if "/pull/" in str(ref.get("ref"))]
         project = project_key_or_none(task.project) or ""
-    repo = github_repos().get(project)
-    # возвращённая сдача — сама доработка: сколько бы о её PR ни писали, он не чужая работа
-    returned = numbers([past.handed.pr], repo) if past.rework and past.handed else frozenset()
-    return project, numbers(texts, repo) - returned
+        repo = github_repos().get(project)
+        # возвращённая сдача — сама доработка: сколько бы о её PR ни писали, он не чужая работа
+        returned = numbers([past.handed.pr], repo) if past.rework and past.handed else frozenset()
+        named = numbers(texts, repo) - returned
+        if repo and named:
+            named -= await _other_submissions(s, room, task_id, repo, named)
+    return project, named
 
 
 async def open_numbers(repo: str, *, transport: httpx.AsyncBaseTransport | None = None,

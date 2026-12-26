@@ -10,6 +10,7 @@ from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.office.janitor.prs import PrRef, find_prs
 from vera_shared.room import qa
+from vera_shared.room.owner_block import LastEvent
 from vera_shared.room.personal import is_personal
 
 REPOS = {repo.lower(): f"zapleoceo/{repo}" for repo in qa.REPOS}
@@ -26,10 +27,11 @@ class Link:
     inferred: bool = False
 
 
-def links(row: Task, event: Event | None) -> list[Link]:
+def links(row: Task, event: LastEvent | None) -> list[Link]:
     if is_personal(row):
         return []
-    data = (event.data or {}) if event else {}
+    kind = event[1] if event else None
+    data = (event[3] or {}) if event else {}
     refs = [ref.get("ref") for ref in row.refs or () if isinstance(ref, dict)]
     texts = [row.last_progress_text or "", row.waiting_reason or ""]
     found = set(find_prs([s for s in refs if isinstance(s, str)] + texts, REPOS))
@@ -38,10 +40,10 @@ def links(row: Task, event: Event | None) -> list[Link]:
         for number, sha in EXACT.findall("\n".join(texts)):
             ref = PrRef(project, int(number))
             bound.setdefault(ref, Link(project.split("/")[1], ref.number, sha.lower(), inferred=ref not in found))
-    if (event and event.kind != "qa_required" and data.get("repo") in qa.REPOS and type(data.get("pr")) is int
+    if (kind and kind != "qa_required" and data.get("repo") in qa.REPOS and type(data.get("pr")) is int
             and data["pr"] > 0 and qa.SHA.fullmatch(str(data.get("sha"))) and data.get("project") == row.project):
         ref = PrRef("zapleoceo/" + data["repo"], data["pr"])
-        bound[ref] = Link(data["repo"], ref.number, data["sha"], event.kind)
+        bound[ref] = Link(data["repo"], ref.number, data["sha"], kind)
     for ref in sorted(found):
         if ref.number:
             bound.setdefault(ref, Link(ref.repo.split("/")[1], ref.number))
@@ -54,5 +56,6 @@ async def bindings(db: AsyncSession, rows: list[Task]) -> dict[Key, list[Link]]:
         return {}
     latest = (select(func.max(Event.id)).where(Event.kind.in_(qa.KINDS),
               tuple_(Event.room, Event.task_id).in_(visible.keys())).group_by(Event.room, Event.task_id))
-    events = {(e.room, e.task_id): e for e in await db.scalars(select(Event).where(Event.id.in_(latest)))}
+    events: dict[Key, LastEvent] = {(e.room, e.task_id): (e.id, e.kind, e.at, e.data)
+                                   for e in await db.scalars(select(Event).where(Event.id.in_(latest)))}
     return {key: links(row, events.get(key)) for key, row in visible.items()}

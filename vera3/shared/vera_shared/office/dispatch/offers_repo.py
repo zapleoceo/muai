@@ -16,8 +16,8 @@ from vera_shared.office.dispatch.canary import canary_projects
 from vera_shared.office.dispatch.shadow_repo import START_EPOCH
 from vera_shared.office.executors.broker_marks import open_mark, submitter_of
 from vera_shared.office.routing.project_key import project_key_or_none
+from vera_shared.room.queue_checks import _still_eligible
 from vera_shared.room.review_guard import review_condition
-from vera_shared.room.task_queue import _still_eligible
 from vera_shared.timeutil import utc_naive_now
 
 #: столько же живёт готовность исполнителя (enrollment.READY_TTL_S): дольше молчит — его нет

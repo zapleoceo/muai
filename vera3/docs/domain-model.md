@@ -60,7 +60,7 @@ SQLite Vera 2 отключён 2026-06-09 — отсюда дата послед
 
 For `source='telegram'`, `metadata.chat_kind` is `private` / `group` /
 `channel` / `other` — the single field for that distinction. Computed by
-`ingestor_telegram.userbot.classify_chat_kind()`. Supergroups are a
+`vera_shared.media_policy.classify_chat_kind()`. Supergroups are a
 Telethon `Channel` object just like broadcast channels — only
 `chat.megagroup` tells them apart, so `chat_kind` (not the legacy
 `is_channel`/`is_group`/`is_supergroup` fields, kept for back-compat but

@@ -15,6 +15,8 @@ from vera_shared.room import (
     task_change,
     task_lifecycle,
     task_progress,
+    task_take,
+    task_update,
     task_wait,
     tasks,
 )
@@ -27,7 +29,7 @@ from vera_shared.voice_help.return_card import return_to_agents
 pytestmark = pytest.mark.asyncio
 ALL = {"run": "start", "priority": 0, "next_action": "Ship it", "extend_seconds": 7200, "progress": "Half",
        "remaining_hours": 1.5, "state": "review", "note": "Look at it", "wait_seconds": 600, "wait_reason": "Deploy"}
-STEPS = [(session_runs, "run_held", "(run)"), (task_lifecycle, "update_held", "поля карточки"),
+STEPS = [(session_runs, "run_held", "(run)"), (task_update, "update_held", "поля карточки"),
          (task_progress, "progress_held", "ход работы"), (task_progress, "set_state_held", "(state)"),
          (task_wait, "wait_held", "ожидание")]
 
@@ -148,13 +150,13 @@ async def test_bad_values_are_refused_before_the_database(monkeypatch, step, bad
     def closed():
         raise AssertionError("the database was asked first")
 
-    for module in (task_change, task_lifecycle, task_progress, task_wait):
+    for module in (task_change, task_lifecycle, task_progress, task_take, task_update, task_wait):
         monkeypatch.setattr(module, "get_session", closed)
     card = {"room": "main", "task_id": "none", "agent": "claude", "fencing_token": 1}
     with pytest.raises(task_change.StepRefused) as refused:
         await task_change.change(**card, progress={"result": "Half"}, **bad)
     assert refused.value.step == step
-    alone = {"fields": task_lifecycle.update, "state": task_progress.set_state, "wait": task_wait.wait}[step]
+    alone = {"fields": task_update.update, "state": task_progress.set_state, "wait": task_wait.wait}[step]
     with pytest.raises(ValueError):
         await alone(**card, **bad[step])
 

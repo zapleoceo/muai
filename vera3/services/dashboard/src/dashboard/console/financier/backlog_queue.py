@@ -25,7 +25,7 @@ from dashboard.console.financier import backlog_reads, bank_rule
 from dashboard.console.financier.backlog_reads import FROM, bind_lists, known_column
 from dashboard.console.financier.deps import personal_event_sql
 from dashboard.console.financier.journal import waiting_for_owner
-from dashboard.console.financier.suggestions import MAX_ATTEMPTS, RETRY_AFTER
+from dashboard.console.financier.review_memory import MAX_ATTEMPTS, RETRY_AFTER
 
 DOCUMENT_DAYS = 34  # месяц операции и три дня вокруг неё
 

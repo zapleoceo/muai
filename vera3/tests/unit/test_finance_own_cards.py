@@ -157,7 +157,7 @@ async def test_pair_the_owner_refused_stays_two_operations(sqlite_db, monkeypatc
         return {keys[0]: datetime.now(UTC)}
 
     monkeypatch.setattr(own_transfer.deps_ledger, "ids_by_hash", ids)
-    monkeypatch.setattr(own_transfer.suggestions, "rejections", rejections)
+    monkeypatch.setattr(own_transfer.suggestion_groups, "rejections", rejections)
     assert "transfer" not in {r["kind"] for r in (await overview.read())["items"]}
 
 

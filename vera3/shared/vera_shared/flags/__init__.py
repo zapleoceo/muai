@@ -48,6 +48,12 @@ def number(name: str, env: Mapping[str, str] | None = None) -> float:
     return float(_value(name, ("number",), env))
 
 
+def optional_text(name: str, env: Mapping[str, str] | None = None) -> str | None:
+    """Like text(), but distinguishes an absent setting from an explicit empty value."""
+    value = text(name, env)
+    return value if name in (os.environ if env is None else env) else None
+
+
 def text(name: str, env: Mapping[str, str] | None = None) -> str:
     """Значение без изменений, и пустое тоже: для части списков пусто значит «никому»."""
     return _value(name, ("text",), env)

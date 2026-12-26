@@ -16,7 +16,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from vera_shared.llm import client
-from vera_shared.llm.broker_client import BrokerCallFailed, _short
+from vera_shared.llm.broker_errors import BrokerCallFailed, _short
 from vera_shared.llm.client import chat_async, embed
 from vera_shared.llm.redact_boundary import redact_messages
 

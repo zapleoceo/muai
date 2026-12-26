@@ -45,7 +45,7 @@ from vera_shared.office.dispatch.shadow import (
 )
 from vera_shared.office.dispatch.shadow_repo import START_EPOCH
 from vera_shared.office.executors.broker_marks import unresolved
-from vera_shared.office.executors.broker_returns import without_brokers
+from vera_shared.office.executors.broker_return_offers import without_brokers
 from vera_shared.office.ports.router import DEFAULT_TASK_TYPE, RouteContext, Router
 from vera_shared.room.task_events import record_event
 from vera_shared.room.task_store import _locked

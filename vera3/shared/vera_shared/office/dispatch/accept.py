@@ -38,7 +38,8 @@ from vera_shared.office.dispatch.canary import accepts_offers
 from vera_shared.office.dispatch.offer_batches import on_accept
 from vera_shared.office.executors.broker_marks import BROKER_PREFIX, unresolved
 from vera_shared.office.executors.broker_reservations import take_turn
-from vera_shared.office.executors.broker_returns import SUBMITTED, pickup_returns
+from vera_shared.office.executors.broker_return_state import SUBMITTED
+from vera_shared.office.executors.broker_returns import pickup_returns
 from vera_shared.office.pick.rank import limits_exhausted
 from vera_shared.office.ports.executor import (
     Accepted,

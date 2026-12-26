@@ -9,7 +9,14 @@ from sqlalchemy import select
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomMessageRow, RoomTaskEventRow, RoomTaskRow
 from vera_shared.office.dispatcher_names import DISPATCHER
-from vera_shared.room import task_progress, task_queue, task_wait, tasks, watchdog
+from vera_shared.room import (
+    queue_checks,
+    task_progress,
+    task_queue,
+    task_wait,
+    tasks,
+    watchdog,
+)
 from vera_shared.room.owner_task_actions import snooze_by_owner
 from vera_shared.room.task_events import record_event
 from vera_shared.timeutil import utc_naive_now
@@ -103,13 +110,13 @@ async def test_review_followup_then_dispatch_no_reissue(sqlite_db, stage):
         assert ("main", "work", "lease_expired") in actions
         async with get_session() as db:
             row.status, row.auto_pickup, row.lease_holder = "open", True, None
-            assert await task_queue._still_eligible(db, row, start + 180 * MIN, "dot")
+            assert await queue_checks._still_eligible(db, row, start + 180 * MIN, "dot")
         return
     assert not actions
     assert row.status == "in_progress" and row.lease_holder == "claude" and row.fencing_token == 1
     async with get_session() as db:
         row.status, row.auto_pickup, row.lease_holder = "open", True, None
-        assert not await task_queue._still_eligible(db, row, start + 180 * MIN, "dot")
+        assert not await queue_checks._still_eligible(db, row, start + 180 * MIN, "dot")
 
 
 async def test_owner_deferral_survives_every_loop_and_expired_handoff(sqlite_db):

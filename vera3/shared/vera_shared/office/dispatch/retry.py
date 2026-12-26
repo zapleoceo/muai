@@ -40,9 +40,9 @@ from vera_shared.office.executors.broker_marks import unresolved
 from vera_shared.office.executors.broker_returns import pickup_returns
 from vera_shared.office.files_in_work import files_busy
 from vera_shared.office.ports.router import DEFAULT_TASK_TYPE, RouteContext, Router
+from vera_shared.room.queue_addressing import _delivery_reserved
 from vera_shared.room.source_kind import SERVICE
 from vera_shared.room.task_events import record_event
-from vera_shared.room.task_queue import _delivery_reserved
 from vera_shared.room.task_store import _locked
 from vera_shared.timeutil import utc_naive_now
 

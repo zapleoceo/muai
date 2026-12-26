@@ -19,7 +19,7 @@ from sqlalchemy import text
 from vera_shared.db.engine import allow_longer, get_session, init_engine
 from vera_shared.graph.rel_extract import extract_and_store
 from vera_shared.graph.rel_policy import should_extract_relations
-from vera_shared.llm.broker_client import BrokerCallFailed
+from vera_shared.llm.broker_errors import BrokerCallFailed
 
 logging.basicConfig(level=logging.INFO,
                     format="%(asctime)s %(levelname)s reindex: %(message)s")

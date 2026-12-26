@@ -5,7 +5,7 @@ import logging
 
 from vera_shared.db.engine import get_session
 from vera_shared.office.dispatch import retry_repo
-from vera_shared.office.executors.broker_returns import record_return
+from vera_shared.office.executors.broker_return_record import record_return
 from vera_shared.office.executors.broker_run_state import ActiveRun, LeaseHolder
 from vera_shared.office.executors.broker_run_store import erase_ended
 from vera_shared.room import task_lifecycle, task_progress

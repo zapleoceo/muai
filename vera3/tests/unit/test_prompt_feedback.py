@@ -5,6 +5,9 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from console_kit import client, console_app
 from dashboard.console import prompt_feedback as feedback
+from dashboard.console import prompt_feedback_collect as collector
+from dashboard.console import prompt_feedback_effect as measure
+from dashboard.console import prompt_feedback_rows as record
 from dashboard.console.inbox import rules_editor
 from dashboard.console.studio_team import state
 from test_console_project_filters import _task
@@ -40,9 +43,9 @@ async def test_inbox_scope_privacy_and_boundaries(sqlite_db):
               _clarification(5, via_mcp=True), _clarification(6, status="open"),
               _clarification(7, answered_at=END.isoformat()), _clarification(8, project="veranda"),
               _clarification(9), Doc(kind="finance_event_result", id="9", body={"decision": "clarify"}))
-    seen = await feedback.collect_feedback(START, END)
+    seen = await collector.collect_feedback(START, END)
     assert [r["id"] for r in seen] == ["inbox-1", "inbox-9"]
-    assert seen == await feedback.collect_feedback(START.replace(tzinfo=UTC), END.replace(tzinfo=UTC))
+    assert seen == await collector.collect_feedback(START.replace(tzinfo=UTC), END.replace(tzinfo=UTC))
     assert seen[0]["evidence"] == "#event:1" and "dispatcher" in seen[0]["agents"]
     assert seen[1]["agents"] == ["finance"]
     assert "Не дублировать" in seen[0]["feedback"]
@@ -64,7 +67,7 @@ async def test_card_answers_and_human_decisions_only(sqlite_db):
     await add(sqlite_db, Answer(qid=1, id=1, answered_by="owner", text="Сначала проверить", answered_at=START),
               Answer(qid=1, id=2, answered_by="bot", text="private", answered_at=START),
               Answer(qid=1, id=3, answered_by="owner", text="позже", answered_at=END))
-    rows = await feedback.collect_feedback(START, END)
+    rows = await collector.collect_feedback(START, END)
     assert len(rows) == 2 and {item["kind"] for item in rows} == {"answer", "resumed"}
     assert all(r["evidence"] == "#task:main:" + tid and r["agents"] == ["pm"] for r in rows)
     assert "private" not in json.dumps(rows)
@@ -74,11 +77,11 @@ async def test_card_answers_and_human_decisions_only(sqlite_db):
     finally:
         VIA_MCP.reset(marker)
     now = utc_naive_now()
-    recent = await feedback.collect_feedback(now - timedelta(minutes=2), now + timedelta(minutes=2))
+    recent = await collector.collect_feedback(now - timedelta(minutes=2), now + timedelta(minutes=2))
     async with sqlite_db() as db:  # the answers of a work card are not given to the analyst
         (await db.get(RoomTaskRow, ("main", tid))).refs = [{"kind": "jira", "ref": "X-1"}]
         await db.commit()
-    assert "answer" not in {item["kind"] for item in await feedback.collect_feedback(START, END)}
+    assert "answer" not in {item["kind"] for item in await collector.collect_feedback(START, END)}
     assert "automatic" not in json.dumps(recent)
 
 
@@ -105,7 +108,7 @@ async def test_editor_only_saves_topics_and_ignores_runtime_and_mcp(sqlite_db):
         assert (await owner.post("/console/api/agents/prompts", json=update)).status_code == 200
         assert (await owner.post("/console/api/agents/prompts", json=update)).status_code == 409
         assert (await owner.put("/console/api/inbox/rules", json={"text": text})).status_code == 200
-    rows = await feedback.collect_feedback(start, utc_naive_now() + timedelta(seconds=1))
+    rows = await collector.collect_feedback(start, utc_naive_now() + timedelta(seconds=1))
     assert sorted(item["kind"] for item in rows) == ["common_rule", "project_rule", "project_rule", "prompt"]
     journal = json.dumps(await state.rows(feedback.JOURNAL), ensure_ascii=False)
     assert "example.invalid" not in journal and "Проверять" not in journal and "сроки" in journal
@@ -118,7 +121,7 @@ async def test_security_reaction_uses_decision_time_without_parameters(sqlite_db
                              used_event_id=41, system="sample", account="sample@example.invalid",
                              action="private-action", params={"extra": "private-parameter"}),
               InboxItemRow(source_kind="event", source_ref="41", personal=False, owner_action_id=1, decided_at=START))
-    rows = await feedback.collect_feedback(START, END)
+    rows = await collector.collect_feedback(START, END)
     assert [item["kind"] for item in rows] == ["expected"]
     assert "private" not in json.dumps(rows)
 
@@ -143,7 +146,7 @@ async def test_personal_inbox_gives_neither_answers_nor_actions(sqlite_db):
               *(Doc(kind=feedback.JOURNAL, id=f"r{n}", body={
                   "id": f"r{n}", "at": START.isoformat(), "room": "main", "kind": "retry", "project": None,
                   "agent": "dispatcher", "event_id": n, "topics": "", "revert": False}) for n in range(1, 9)))
-    rows = await feedback.collect_feedback(START, END)
+    rows = await collector.collect_feedback(START, END)
     assert sorted((r["kind"], r["evidence"]) for r in rows) == [
         ("clarification", "#event:1"), ("clarification", "#event:2"), ("retry", "#event:1"), ("retry", "#event:2")]
 
@@ -154,7 +157,7 @@ async def test_card_with_hidden_event_and_owner_text_is_excluded(sqlite_db):
     await add(sqlite_db, task, event(19, status="hidden"),
               Change(room="main", task_id="linked", agent="owner", at=START, text="private",
                      kind="paused", source_kind="human"))
-    assert not await feedback.collect_feedback(START, END)
+    assert not await collector.collect_feedback(START, END)
 
 
 async def test_answers_of_pm_and_agents_are_not_feedback_of_the_owner(sqlite_db):
@@ -164,7 +167,7 @@ async def test_answers_of_pm_and_agents_are_not_feedback_of_the_owner(sqlite_db)
     for qid, by in enumerate(("pm", "claude-duet", "owner"), 1):
         await questions.answer(room="main", task_id="t", qid=qid, text=f"Ответ {by}", by=by)
     now = utc_naive_now()
-    found = json.dumps(await feedback.collect_feedback(now - timedelta(minutes=2), now + timedelta(minutes=2)),
+    found = json.dumps(await collector.collect_feedback(now - timedelta(minutes=2), now + timedelta(minutes=2)),
                        ensure_ascii=False)
     assert "Ответ owner" in found and "Ответ pm" not in found and "claude-duet" not in found
 
@@ -175,7 +178,7 @@ async def test_default_console_reason_is_not_quoted_as_the_owner(sqlite_db):
               *(Change(room="main", task_id=tid, agent="owner", at=START, kind=kind, source_kind="human",
                        text=text, data={})
                 for kind, text in (("paused", OWNER_DEFAULT_REASON), ("cancelled", "Это дубль"))))
-    rows = {r["kind"]: r["feedback"] for r in await feedback.collect_feedback(START, END)}
+    rows = {r["kind"]: r["feedback"] for r in await collector.collect_feedback(START, END)}
     assert rows == {"paused": "Пауза", "cancelled": "Это дубль"}
 
 
@@ -200,14 +203,14 @@ async def test_qa_refusals_and_dispatcher_overrides_carry_only_kind_and_topics(s
               _verdict("dev", "qa_rejected"),  # technical: nobody judged the code
               _verdict("p", "qa_rejected", review="Нет теста"),
               _verdict("dev", "qa_passed", review="Принято"))
-    rows = await feedback.collect_feedback(START, END)
+    rows = await collector.collect_feedback(START, END)
     kinds = {row["kind"]: row for row in rows}
     assert sorted(kinds) == ["cancelled", "dispatcher_override", "qa_rejected"] and len(rows) == 3
     override, refusal = kinds["dispatcher_override"], kinds["qa_rejected"]
     assert override["feedback"] == "Владелец изменил решение диспетчера · Отмена · дубликаты"
-    assert override["agents"] == feedback._agents("dispatcher")
+    assert override["agents"] == record._agents("dispatcher")
     assert refusal["feedback"] == "ОТК отклонил работу · проверка"
-    assert refusal["agents"] == feedback._agents("pm") and refusal["evidence"] == "#task:main:dev"
+    assert refusal["agents"] == record._agents("pm") and refusal["evidence"] == "#task:main:dev"
     assert kinds["cancelled"]["feedback"] == "Не нужно"
     text = json.dumps(rows, ensure_ascii=False)
     for marker in ("example.invalid", "/home", "dummy12345", "Иван", "Петров"):
@@ -227,14 +230,14 @@ async def test_personal_card_gives_nothing_and_ordinary_card_does(sqlite_db):
                 for t in (*cards, sent) for kind in ("paused", "cancelled")))
     await add(sqlite_db, *(Answer(qid=n, id=n, answered_by="owner", text=f"Ответ {n}", answered_at=START)
                            for n in (1, 2)))
-    rows = await feedback.collect_feedback(START, END)
+    rows = await collector.collect_feedback(START, END)
     assert sorted(r["kind"] for r in rows) == ["answer", "cancelled", "paused"]
     assert {r["evidence"] for r in rows} == {"#task:main:plain"}
     assert "home" not in json.dumps(rows) and "Ответ 1" not in json.dumps(rows, ensure_ascii=False)
     now = utc_naive_now()
     await feedback.note_edit("project_rule", project="personal", text="сроки")
     await feedback.note_edit("project_rule", project="office", text="сроки")
-    recent = await feedback.collect_feedback(now - timedelta(minutes=1), now + timedelta(minutes=1))
+    recent = await collector.collect_feedback(now - timedelta(minutes=1), now + timedelta(minutes=1))
     assert [r["project"] for r in recent] == ["office"]
 
 
@@ -245,7 +248,7 @@ async def test_override_of_a_card_with_hidden_source_is_excluded(sqlite_db):
               Change(room="main", task_id="vera-inbox-19", agent="owner", at=START, kind="cancelled",
                      source_kind="human", text="Отмена"),
               _verdict("vera-inbox-19", "qa_rejected", review="Нет теста"))
-    assert not await feedback.collect_feedback(START, END)
+    assert not await collector.collect_feedback(START, END)
 
 
 async def test_effect_compares_equal_windows_and_admits_little_data(sqlite_db):
@@ -265,15 +268,15 @@ async def test_effect_compares_equal_windows_and_admits_little_data(sqlite_db):
     await add(sqlite_db, Answer(qid=1, id=1, answered_by="owner", text="да", answered_at=at),
               Answer(qid=2, id=2, answered_by="owner", text="да", answered_at=at),
               Answer(qid=3, id=3, answered_by="pm", text="да", answered_at=at))
-    result = await feedback.effect(at, now=at + timedelta(days=30))
+    result = await measure.effect(at, now=at + timedelta(days=30))
     assert result["days"] == 7
     assert result["before"] == {"cards": 5, "asked": 2, "reviews": 5, "rejected": 3}
     assert result["after"] == {"cards": 5, "asked": 0, "reviews": 5, "rejected": 0}
     assert (result["questions"]["before"], result["questions"]["after"]) == (0.4, 0.0)
     assert (result["rejections"]["before"], result["rejections"]["after"]) == (0.6, 0.0)
     assert result["rejections"]["text"] == "До 60% из 5, после 0% из 5"
-    assert (await feedback.effect(at, project="itstep", now=at + timedelta(days=30)))["questions"] == {
-        "before": None, "after": None, "text": feedback.LITTLE}
-    short = await feedback.effect(at, now=at + timedelta(days=1))
-    assert short["days"] == 1 and short["rejections"]["text"] == feedback.LITTLE
-    assert (await feedback.effect(at, now=at))["questions"]["text"] == feedback.LITTLE
+    assert (await measure.effect(at, project="itstep", now=at + timedelta(days=30)))["questions"] == {
+        "before": None, "after": None, "text": measure.LITTLE}
+    short = await measure.effect(at, now=at + timedelta(days=1))
+    assert short["days"] == 1 and short["rejections"]["text"] == measure.LITTLE
+    assert (await measure.effect(at, now=at))["questions"]["text"] == measure.LITTLE

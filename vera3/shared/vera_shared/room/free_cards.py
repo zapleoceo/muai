@@ -8,8 +8,8 @@ from sqlalchemy import or_, select
 
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskRow as Task
+from vera_shared.room.queue_filters import _no_live_lease, _not_waiting, _unresolved_question
 from vera_shared.room.review_guard import review_condition
-from vera_shared.room.task_queue import _no_live_lease, _not_waiting, _unresolved_question
 from vera_shared.timeutil import utc_naive_now
 
 #: (карточка, для кого): None — для любого, иначе имя сессии, которой она назначена без автоподбора.

@@ -14,14 +14,10 @@ import logging
 from collections.abc import Awaitable, Callable
 from typing import Any
 
-from vera_shared.llm.broker_client import (
-    BrokerCallFailed,
-    BrokerJobPending,
-    broker_enabled,
-    chat_async_via_broker,
-    chat_via_broker,
-    embed_via_broker,
-)
+from vera_shared.llm.broker_client import chat_async_via_broker, chat_via_broker
+from vera_shared.llm.broker_conn import broker_enabled
+from vera_shared.llm.broker_embed import embed_via_broker
+from vera_shared.llm.broker_errors import BrokerCallFailed, BrokerJobPending
 from vera_shared.llm.queue_route import is_queue_absent, mark_absent
 from vera_shared.llm.redact_boundary import redact_embed_input, redact_messages
 from vera_shared.llm.routing import Capability
@@ -220,7 +216,7 @@ async def embed(text: str | list[str], *, redact_input: bool = True) -> list[lis
 # Compat shim: старый код мог импортировать close_http_client из этого модуля,
 # но HTTP-клиент теперь живёт в broker_client. Закрытие — там же.
 async def close_http_client() -> None:
-    from vera_shared.llm import broker_client as _bc
+    from vera_shared.llm import broker_conn as _bc
 
     if _bc._http is not None:
         await _bc._http.aclose()

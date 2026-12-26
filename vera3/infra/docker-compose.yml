@@ -83,6 +83,8 @@ x-inbox-env: &inbox-env
   OFFICE_MAIL_REPOS: ${OFFICE_MAIL_REPOS:-}
   # Пометка прочитанным (docs/sources.md): off | dry_run | on. То же значение у ingestor-gmail.
   GMAIL_MARK_READ: "${GMAIL_MARK_READ:-off}"
+  # Unset is distinct from empty; compose omits the null mapping when not configured.
+  GMAIL_MARK_READ_EXACT:
   # Числовые id других наших ботов через запятую: их сообщения не становятся карточками (docs/owner-inbox.md).
   # У диспетчера токена бота нет: номер основного бота тоже должен быть в списке.
   OWN_BOT_IDS: ${OWN_BOT_IDS:-}
@@ -480,6 +482,7 @@ services:
       GMAIL_ATTACHMENT_TEXT: "${GMAIL_ATTACHMENT_TEXT:-off}"
       # Пометка прочитанным (docs/sources.md): off | dry_run | on. Один ключ на ingestor-gmail, dashboard и dispatcher.
       GMAIL_MARK_READ: "${GMAIL_MARK_READ:-off}"
+      GMAIL_MARK_READ_EXACT:
       VERA_FINANCE_SOURCES: "${VERA_FINANCE_SOURCES:-}"
     # до MAX_PER_RUN=500 писем в пачке
     mem_limit: 192m

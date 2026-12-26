@@ -39,6 +39,7 @@ class Attention:
     question_with: str | None = None  # кто отвечает вместо владельца: PM либо Duet и Dot
     batched: bool = False  # взята вместе с другими: начата ли она, скажет office.batch_stages
     question_blocked: bool = False  # Duet и Dot не ответили и на повтор либо вопрос решается в Jira: в Пульте это блокер
+    dependency_blocked: bool = False  # только отображение: битая зависимость
 
 
 def humanize(delta: timedelta) -> str:

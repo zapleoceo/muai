@@ -14,7 +14,7 @@ from vera_shared.ingest.writer import storable
 os.environ.setdefault("GMAIL_CLIENT_ID", "test")
 os.environ.setdefault("GMAIL_CLIENT_SECRET", "test")
 
-from ingestor_gmail import poller, quarantine  # noqa: E402
+from ingestor_gmail import mailbox, mailbox_poll, mailbox_sync, quarantine  # noqa: E402
 from ingestor_gmail.charset import decode_text  # noqa: E402
 from ingestor_gmail.message_parse import _extract_text  # noqa: E402
 from test_gmail_incremental import (  # noqa: E402, F401
@@ -74,14 +74,14 @@ async def _rows(db):
 @pytest.fixture
 def poison(monkeypatch):
     """Письмо `bad` разбор не переживает, остальные проходят."""
-    real = poller._format_event
+    real = mailbox_sync._format_event
 
     def parse(email, message):
         if message["id"] == "bad":
             raise RecursionError("текст письма")
         return real(email, message)
 
-    monkeypatch.setattr(poller, "_format_event", parse)
+    monkeypatch.setattr(mailbox_sync, "_format_event", parse)
     monkeypatch.setattr(quarantine, "FIRST_PAUSE_S", 0.0)
 
 
@@ -92,13 +92,13 @@ async def test_poison_letter_goes_to_quarantine_and_the_mailbox_moves_on(api, sq
     letter = msg("bad")
     letter["payload"]["headers"].append({"name": "From", "value": "Банк <bank@example.invalid>"})
     api.queue = [page, letter, msg("good")]
-    assert await poller.poll_account(row, box) == 1       # соседнее письмо сохранено сразу
+    assert await mailbox_poll.poll_account(row, box) == 1       # соседнее письмо сохранено сразу
     held = await reload(sqlite_db, row)
     assert held.history_id == "100" and held.last_error == "RecursionError"
 
     for _ in range(quarantine.MAX_ATTEMPTS - 1):
         api.queue = [page, letter]
-        await poller.poll_account(row, box)
+        await mailbox_poll.poll_account(row, box)
     moved = await reload(sqlite_db, row)
     assert moved.history_id == "105" and not moved.last_error and not box.letters
     rows = await _rows(sqlite_db)
@@ -108,7 +108,7 @@ async def test_poison_letter_goes_to_quarantine_and_the_mailbox_moves_on(api, sq
     assert "текст письма" not in caplog.text and "bank@" not in caplog.text
 
     api.queue = [page]                                    # заглушка держит ключ письма
-    assert await poller.poll_account(moved, box) == 0
+    assert await mailbox_poll.poll_account(moved, box) == 0
 
 
 @pytest.mark.asyncio
@@ -116,9 +116,9 @@ async def test_letter_waits_for_its_pause_without_blocking(api, sqlite_db, poiso
     monkeypatch.setattr(quarantine, "FIRST_PAUSE_S", 60.0)
     row, box = await account(sqlite_db), ready()
     api.queue = [{"history": [added("bad")], "historyId": "105"}, msg("bad")]
-    await poller.poll_account(row, box)
+    await mailbox_poll.poll_account(row, box)
     api.queue = [{"history": [added("bad", "new")], "historyId": "106"}, msg("new")]
-    assert await poller.poll_account(row, box) == 1 and not api.queue
+    assert await mailbox_poll.poll_account(row, box) == 1 and not api.queue
     assert (await reload(sqlite_db, row)).history_id == "100"
 
 
@@ -128,36 +128,36 @@ async def test_google_refusal_is_not_quarantined_quickly(api, sqlite_db, monkeyp
     row, box = await account(sqlite_db), ready()
     for _ in range(quarantine.MAX_ATTEMPTS + 2):
         api.queue = [{"history": [added("a")], "historyId": "105"}, 500]
-        await poller.poll_account(row, box)
+        await mailbox_poll.poll_account(row, box)
     assert await _rows(sqlite_db) == {} and (await reload(sqlite_db, row)).history_id == "100"
     box.letters["a"].first_at -= quarantine.PATIENCE_S
     api.queue = [{"history": [added("a")], "historyId": "105"}, 500]
-    await poller.poll_account(row, box)
+    await mailbox_poll.poll_account(row, box)
     assert len(await _rows(sqlite_db)) == 1 and (await reload(sqlite_db, row)).history_id == "105"
 
 
 @pytest.mark.asyncio
 async def test_database_fault_spends_no_attempt(api, sqlite_db, monkeypatch):  # noqa: F811
     monkeypatch.setattr(quarantine, "FIRST_PAUSE_S", 0.0)
-    real, faults = poller.insert_events, [_refusal("57P01")] * 9 + [ConnectionResetError()]
+    real, faults = mailbox_sync.insert_events, [_refusal("57P01")] * 9 + [ConnectionResetError()]
 
     async def insert(specs):
         if specs[0]["source_event_id"].endswith("a") and faults:
             raise faults.pop()
         return await real(specs)
 
-    monkeypatch.setattr(poller, "insert_events", insert)
+    monkeypatch.setattr(mailbox_sync, "insert_events", insert)
     row, box = await account(sqlite_db), ready()
     page = {"history": [added("a", "b")], "historyId": "105"}
     api.queue = [page, msg("a"), msg("b")]
-    assert await poller.poll_account(row, box) == 1        # соседнее письмо не ждёт
+    assert await mailbox_poll.poll_account(row, box) == 1        # соседнее письмо не ждёт
     while faults:
         api.queue = [page, msg("a")]
-        await poller.poll_account(row, box)
+        await mailbox_poll.poll_account(row, box)
         assert box.letters["a"].attempts == 0
     assert (await reload(sqlite_db, row)).history_id == "100"
     api.queue = [page, msg("a")]
-    assert await poller.poll_account(row, box) == 1        # база ожила: письмо целиком, не заглушка
+    assert await mailbox_poll.poll_account(row, box) == 1        # база ожила: письмо целиком, не заглушка
     rows = await _rows(sqlite_db)
     assert len(rows) == 2 and not any((r.metadata_ or {}).get("quarantine") for r in rows.values())
     assert (await reload(sqlite_db, row)).history_id == "105"
@@ -166,22 +166,22 @@ async def test_database_fault_spends_no_attempt(api, sqlite_db, monkeypatch):  #
 @pytest.mark.asyncio
 async def test_letter_that_always_times_out_ends_in_quarantine(api, sqlite_db, monkeypatch):  # noqa: F811
     monkeypatch.setattr(quarantine, "FIRST_PAUSE_S", 0.0)
-    real = poller.insert_events
+    real = mailbox_sync.insert_events
 
     async def insert(specs):
         if "quarantine" not in specs[0]["metadata_"]:
             raise _refusal("57014")
         return await real(specs)
 
-    monkeypatch.setattr(poller, "insert_events", insert)
+    monkeypatch.setattr(mailbox_sync, "insert_events", insert)
     row, box = await account(sqlite_db), ready()
     for _ in range(quarantine.MAX_ATTEMPTS + 2):           # пик нагрузки: рано сдаваться
         api.queue = [{"history": [added("a")], "historyId": "105"}, msg("a")]
-        await poller.poll_account(row, box)
+        await mailbox_poll.poll_account(row, box)
     assert await _rows(sqlite_db) == {}
     box.letters["a"].first_at -= quarantine.PATIENCE_S
     api.queue = [{"history": [added("a")], "historyId": "105"}, msg("a")]
-    await poller.poll_account(row, box)
+    await mailbox_poll.poll_account(row, box)
     [stub] = (await _rows(sqlite_db)).values()
     assert stub.metadata_["quarantine"]["message_id"] == "a"
     assert (await reload(sqlite_db, row)).history_id == "105"
@@ -192,48 +192,48 @@ async def test_letter_that_always_times_out_ends_in_quarantine(api, sqlite_db, m
 async def test_waiting_letter_does_not_repeat_the_full_listing(stored, api, sqlite_db, poison, monkeypatch):  # noqa: F811
     """Письмо находит только полный листинг. Он идёт к сроку письма, а курсор стоит."""
     clock = [1000.0]
-    monkeypatch.setattr(poller, "monotonic", lambda: clock[0])
-    monkeypatch.setattr(quarantine, "monotonic", lambda: clock[0])
+    for module in (mailbox, mailbox_poll, mailbox_sync, quarantine):  # часы прежнего poller.py — в трёх модулях
+        monkeypatch.setattr(module, "monotonic", lambda: clock[0])
     monkeypatch.setattr(quarantine, "FIRST_PAUSE_S", 30.0)
-    row, box = await account(sqlite_db, cursor=stored), poller.Mailbox(credential="a")
+    row, box = await account(sqlite_db, cursor=stored), mailbox.Mailbox(credential="a")
     quiet, listing = {"historyId": "105"}, {"messages": [{"id": "bad"}]}
     api.queue = [quiet, listing, msg("bad")]
-    await poller.poll_account(row, box)
+    await mailbox_poll.poll_account(row, box)
     for pause in (30, 60, 120, 240):
         for _ in range(2):
             clock[0] += 10
             api.queue = [quiet]                            # только дешёвая история
-            await poller.poll_account(row, box)
+            await mailbox_poll.poll_account(row, box)
             held = await reload(sqlite_db, row)
             assert not api.queue and held.history_id == stored and held.last_error == "RecursionError"
         clock[0] += pause - 20
         api.queue = [quiet, listing, msg("bad")]
-        await poller.poll_account(row, box)
+        await mailbox_poll.poll_account(row, box)
         assert not api.queue
     assert (await reload(sqlite_db, row)).history_id == "105" and len(await _rows(sqlite_db)) == 1
 
 
 @pytest.mark.asyncio
 async def test_letter_gone_from_the_mailbox_releases_the_cursor(api, sqlite_db, poison):  # noqa: F811
-    row, box = await account(sqlite_db), poller.Mailbox(credential="a")
+    row, box = await account(sqlite_db), mailbox.Mailbox(credential="a")
     api.queue = [{"historyId": "105"}, {"messages": [{"id": "bad"}]}, msg("bad")]
-    await poller.poll_account(row, box)
+    await mailbox_poll.poll_account(row, box)
     api.queue = [{"historyId": "105"}, {"messages": []}]
-    await poller.poll_account(row, box)
+    await mailbox_poll.poll_account(row, box)
     assert not box.letters and (await reload(sqlite_db, row)).history_id == "105"
 
 
 @pytest.fixture
 def broken_download(monkeypatch):
     """Письма из набора не скачиваются никогда: заданная ошибка на каждом."""
-    real, bad = poller.fetch_full_messages, {}
+    real, bad = mailbox_sync.fetch_full_messages, {}
 
     async def fetch(token, ids):
         if ids[0] in bad:
             raise bad[ids[0]]
         return await real(token, ids)
 
-    monkeypatch.setattr(poller, "fetch_full_messages", fetch)
+    monkeypatch.setattr(mailbox_sync, "fetch_full_messages", fetch)
     return bad
 
 
@@ -247,14 +247,14 @@ async def test_letter_that_never_downloads_does_not_hold_the_mailbox(
     row, box = await account(sqlite_db), ready()
     page = {"history": [added("bad", "good")], "historyId": "105"}
     api.queue = [page, msg("good")]
-    assert await poller.poll_account(row, box) == 1            # соседнее письмо сохранено
+    assert await mailbox_poll.poll_account(row, box) == 1            # соседнее письмо сохранено
     for _ in range(quarantine.MAX_ATTEMPTS + 1):
         api.queue = [page]
-        await poller.poll_account(row, box)
+        await mailbox_poll.poll_account(row, box)
     assert len(await _rows(sqlite_db)) == 1 and (await reload(sqlite_db, row)).history_id == "100"
     box.letters["bad"].first_at -= quarantine.PATIENCE_S
     api.queue = [page]
-    await poller.poll_account(row, box)
+    await mailbox_poll.poll_account(row, box)
     assert len(await _rows(sqlite_db)) == 2 and (await reload(sqlite_db, row)).history_id == "105"
 
 
@@ -263,11 +263,11 @@ async def test_broken_network_backs_off_the_mailbox(api, sqlite_db, broken_downl
     row, box = await account(sqlite_db), ready()
     broken_download.update({mid: httpx.ReadTimeout("slow") for mid in "abcdef"})
     api.queue = [{"history": [added(*"abcdef")], "historyId": "105"}]
-    await poller.poll_account(row, box)
+    await mailbox_poll.poll_account(row, box)
     assert sorted(box.letters) == ["a", "b"] and box.failures == 1      # два обрыва подряд, дальше не пробуем
     box.retry_at = 0
     broken_download.update({mid: httpx.ConnectError("down") for mid in "cdef"})
     api.queue = [{"history": [added(*"abcdef")], "historyId": "105"}]
-    await poller.poll_account(row, box)
+    await mailbox_poll.poll_account(row, box)
     assert sorted(box.letters) == ["a", "b"] and box.failures == 2      # нет связи: письма ни при чём
     assert (await reload(sqlite_db, row)).history_id == "100"

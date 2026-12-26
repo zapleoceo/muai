@@ -143,9 +143,9 @@ async def test_sessions_of_one_subscription_share_its_windows_and_cards(sqlite_d
 
 async def _work(key, handle, status, agent="dot"):
     """The real way of a card: taken by number and given back."""
-    from vera_shared.room import task_lifecycle
+    from vera_shared.room import task_lifecycle, task_take
 
-    card = await task_lifecycle.claim(room="main", task_id=key, agent=agent, lease_seconds=600, instance=handle)
+    card = await task_take.claim(room="main", task_id=key, agent=agent, lease_seconds=600, instance=handle)
     if status:
         await task_lifecycle.release(room="main", task_id=key, agent=agent, instance=handle, status=status,
                                      fencing_token=card["fencing_token"])

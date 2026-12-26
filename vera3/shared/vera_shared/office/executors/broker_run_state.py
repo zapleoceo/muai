@@ -22,7 +22,7 @@ from vera_shared.office.executors.broker_progress import (
     checkpoint_note,
     publication_line,
 )
-from vera_shared.office.executors.broker_returns import Rework
+from vera_shared.office.executors.broker_return_kinds import Rework
 from vera_shared.office.executors.broker_usage import add_usage
 from vera_shared.room.ci_wait import CiCheck
 

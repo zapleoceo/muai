@@ -192,9 +192,9 @@ async def test_a_card_changed_after_the_plan_is_judged_anew(sqlite_db, on, monke
 
 
 async def test_a_failure_takes_back_one_card_only(sqlite_db, on, monkeypatch, caplog) -> None:  # noqa: F811
-    from vera_shared.room import task_queue
+    from vera_shared.room import queue_picker
 
-    record = task_queue.record_event
+    record = queue_picker.record_event
 
     async def _broken(s, **fields):
         written = await record(s, **fields)
@@ -202,7 +202,7 @@ async def test_a_failure_takes_back_one_card_only(sqlite_db, on, monkeypatch, ca
             raise RuntimeError("secret")
         return written
 
-    monkeypatch.setattr(task_queue, "record_event", _broken)
+    monkeypatch.setattr(queue_picker, "record_event", _broken)
     await _add(sqlite_db, *_family())
     assert _ids(await _ask(await _join("One"))) == ["a1", "a3"]
     row = await _row(sqlite_db, "a2")

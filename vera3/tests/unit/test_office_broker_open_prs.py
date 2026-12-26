@@ -71,6 +71,48 @@ async def test_pull_request_in_the_card_refs_counts(sqlite_db, pickup, monkeypat
     assert broker.submitted == []
 
 
+@pytest.mark.parametrize(("publication", "opened", "expected"), [
+    ("settled", {822}, None),
+    ("repo_case", {822}, None),
+    ("legacy_release", {822}, None),
+    ("settled", None, None),
+    ("started", {822}, "#822"),
+    ("mention", {822}, "#822"),
+    ("other_repo", {822}, "#822"),
+    ("both_cards", {822}, "#822"),
+    ("mention", None, broker_open_prs.UNKNOWN),
+])
+async def test_named_pull_is_ignored_only_for_another_cards_broker_submission(
+        sqlite_db, monkeypatch, publication, opened, expected) -> None:
+    _opened(monkeypatch, None if opened is None else frozenset(opened))
+    await open_task(sqlite_db, "t1")
+    await open_task(sqlite_db, "neighbor")
+    await _say(sqlite_db, ("released", "claude-duet", "Соседнюю карточку сдаём в #822", None))
+    async with sqlite_db() as s:
+        repo = {"other_repo": "o/r", "repo_case": "zapleoceo/MuAI"}.get(publication, "zapleoceo/muai")
+        url = URL.replace("zapleoceo/muai", repo)
+        handed = {"branch": "office/neighbor", "sha": "a" * 40, "pr": url}
+        run = {"state": "started" if publication == "started" else "settled", "handed": handed}
+        kind, data, note = "progress", {"broker_run": run}, None
+        if publication == "legacy_release":
+            kind, data = "released", None
+            note = f"PR {URL}, ветка office/neighbor, SHA {'a' * 40}"
+        elif publication == "mention":
+            data, note = None, f"См. соседний PR {URL}"
+        await record_event(s, room="main", task_id="neighbor", kind=kind, agent=PRINCIPAL, data=data, text=note)
+        if publication == "both_cards":
+            await record_event(s, room="main", task_id="t1", kind="progress", agent=PRINCIPAL,
+                               data={"broker_run": run}, fencing_token=7)
+            await record_event(s, room="main", task_id="t1", kind="released", agent="claude-duet",
+                               data={"status": "open"}, fencing_token=7)
+        await s.commit()
+    reason = await broker_open_prs.agents_pull("main", "t1")
+    if expected is None:
+        assert reason is None
+    else:
+        assert expected in (reason or "")
+
+
 async def test_open_list_is_read_by_pages_once_a_minute() -> None:
     seen: list[str] = []
 

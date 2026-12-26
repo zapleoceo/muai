@@ -30,8 +30,9 @@ from vera_shared.room import qa_submit, qa_take, qa_verdict
 from vera_shared.room.lease_instances import register_instance
 from vera_shared.room.office_notice import manage_notice
 from vera_shared.room.task_events import record_event
-from vera_shared.room.task_lifecycle import claim, release
+from vera_shared.room.task_lifecycle import release
 from vera_shared.room.task_queue import next_task
+from vera_shared.room.task_take import claim
 from vera_shared.timeutil import utc_naive_now
 
 ROOM = "main"  # the closure notice serves only the owner's Office room

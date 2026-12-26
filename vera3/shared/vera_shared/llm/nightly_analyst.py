@@ -10,8 +10,10 @@ import httpx
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError
 
 from vera_shared.llm import agent_registry as registry
-from vera_shared.llm import broker_client as broker
+from vera_shared.llm import broker_conn as broker
+from vera_shared.llm.broker_errors import BrokerCallFailed
 from vera_shared.llm.broker_jobs import poll_job
+from vera_shared.llm.broker_post import _post
 from vera_shared.llm.usage_receipts import billing_evidence, save_receipt
 from vera_shared.redact_view import redact_tree, redact_view
 
@@ -146,7 +148,7 @@ async def _request(payload: dict) -> str:
     if (not isinstance(info, dict) or info.get("queue") != _QUEUE or info.get("ready") is not True
             or type(info.get("version")) is not int or info["version"] != 1):
         raise RuntimeError("Нет подтверждённой подписочной очереди")
-    job = await broker._post(client, "/v1/jobs", {"queue": _QUEUE}, payload)
+    job = await _post(client, "/v1/jobs", {"queue": _QUEUE}, payload)
     ident = job.get("job_id") if isinstance(job, dict) else None
     if type(ident) is not int or not 0 < ident < 2**63:
         raise RuntimeError("Нет идентификатора задания")
@@ -189,5 +191,5 @@ async def ask(stage: str, payload: dict) -> dict:
         return _answer(source, raw)
     except (ValidationError, json.JSONDecodeError, RecursionError):
         raise ValueError("Неверный формат данных ночного анализа") from None
-    except (TimeoutError, httpx.HTTPError, broker.BrokerCallFailed):
+    except (TimeoutError, httpx.HTTPError, BrokerCallFailed):
         raise RuntimeError("Брокер недоступен для ночного анализа") from None

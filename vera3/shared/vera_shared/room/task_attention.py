@@ -22,10 +22,18 @@ from vera_shared.db.models_room import (
 )
 from vera_shared.office import pm_engine
 from vera_shared.office.question_route import jira_only
-from vera_shared.room.attention import Attention, attention, attention_dict
+from vera_shared.room.attention import (
+    BLOCKED,
+    UNASSIGNED,
+    WAITING,
+    Attention,
+    attention,
+    attention_dict,
+)
 from vera_shared.room.owner_block import (
     BY_OWNER,
     Key,
+    LastEvent,
     folded_pauses,
     key_parts,
     last_events,
@@ -34,12 +42,13 @@ from vera_shared.room.owner_block import (
     snooze_event,
     snooze_of,
 )
-from vera_shared.room.review_guard import hand_in_news, handed_in
+from vera_shared.room.review_guard import SUBMISSIONS, hand_in_news, handed_in
 from vera_shared.room.task_view import task_dict
 from vera_shared.room.work_start import BATCH
 from vera_shared.timeutil import parse_iso_naive
 
 CLAIMED, SNOOZE, HAND_IN = "claimed", "snooze", "hand_in"
+_LATEST_QA = "latest_qa"
 
 
 async def _question_helpers(s: AsyncSession, cards: dict[tuple[str, str], RoomTaskRow],
@@ -95,9 +104,31 @@ async def _first_question_marks(s: AsyncSession, part: list[Key],
             {(room, tid): at for room, tid, at in answered_rows if (room, tid) in mine})
 
 
+async def _dependencies(s: AsyncSession, cards: dict[Key, RoomTaskRow], found: dict[Key, Attention]) -> None:
+    """Queue eligibility requires done in the same room, even outside this page."""
+    pending = {key: {(r.room, dep) for dep in r.depends_on}
+               for key, r in cards.items() if found[key].state == UNASSIGNED and r.depends_on}
+    statuses = {key: row.status for key, row in cards.items()}
+    missing = {key for deps in pending.values() for key in deps if key not in statuses}
+    for part in key_parts(missing):
+        t = RoomTaskRow
+        for room, tid, status in await s.execute(
+                select(t.room, t.task_id, t.status).where(of_keys(t.room, t.task_id, part))):
+            statuses[room, tid] = status
+    for key, deps in pending.items():
+        left = [statuses.get(dep) for dep in deps if statuses.get(dep) != "done"]
+        if not left:
+            continue
+        broken = None in left or "cancelled" in left or key in deps
+        label = "Проверьте зависимость задачи" if broken else f"Ждёт завершения других задач · {len(left)}"
+        found[key] = replace(found[key], state=BLOCKED if broken else WAITING, label_ru=label,
+                             dependency_blocked=broken)
+
+
 async def attention_map(s: AsyncSession, rows: list[RoomTaskRow],
-                        now: datetime) -> dict[tuple[str, str], Attention]:
-    """Внимание для набора карточек: по четыре запроса на часть `key_parts`, а не на карточку."""
+                        now: datetime, *, for_display: bool = False,
+                        latest_qa: dict[Key, LastEvent | None] | None = None) -> dict[tuple[str, str], Attention]:
+    """Групповое чтение карточек и отдельно зависимостей за пределами страницы."""
     if not rows:
         return {}
     cards = {(r.room, r.task_id): r for r in rows}
@@ -109,11 +140,16 @@ async def attention_map(s: AsyncSession, rows: list[RoomTaskRow],
         asked |= first_asked
         answered |= first_answered
         helpers |= await _question_helpers(s, {key: cards[key] for key in part})
-    last = await last_events(s, cards, attention_slots())
+    slots = attention_slots()
+    if latest_qa is not None:
+        slots[_LATEST_QA] = RoomTaskEventRow.kind.in_(("qa_required", *SUBMISSIONS))
+    last = await last_events(s, cards, slots)
     found: dict[Key, Attention] = {}
     for r in rows:
         key = (r.room, r.task_id)
         marks = last.get(key, {})
+        if latest_qa is not None:
+            latest_qa[key] = marks.get(_LATEST_QA)
         folded = folded_pauses(marks)
         claim = marks.get(CLAIMED)
         found[key] = attention(
@@ -127,11 +163,14 @@ async def attention_map(s: AsyncSession, rows: list[RoomTaskRow],
             in_review=r.status == "blocked" and handed_in(marks.get(HAND_IN)))
         if claim and (claim[3] or {}).get(BATCH):
             found[key] = replace(found[key], batched=True)
+    # Supervision must still reconcile deadlines even when a dependency is missing.
+    if for_display:
+        await _dependencies(s, cards, found)
     return found
 
 
 async def tasks_with_attention(s: AsyncSession, rows: list[RoomTaskRow],
                                now: datetime) -> list[dict[str, Any]]:
-    amap = await attention_map(s, rows, now)
+    amap = await attention_map(s, rows, now, for_display=True)
     return [{**task_dict(r), "attention": attention_dict(amap[(r.room, r.task_id)])}
             for r in rows]

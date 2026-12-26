@@ -12,7 +12,7 @@ from test_telegram_hub import APPROVAL, REQ, add_agent, apps, call, payload
 from vera_shared.db import duet_pending
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskEventRow
-from vera_shared.office import outbound, task_intake
+from vera_shared.office import outbound_message, task_intake
 from vera_shared.office.acl import OfficePrincipal
 from vera_shared.office.owner_task import console_origin, owner_acts
 from vera_shared.room import tasks
@@ -33,7 +33,7 @@ async def owner_card():
 async def steps(task_id):
     async with get_session() as db:
         rows = list(await db.scalars(select(RoomTaskEventRow).where(
-            RoomTaskEventRow.task_id == task_id, RoomTaskEventRow.kind == outbound.KIND)
+            RoomTaskEventRow.task_id == task_id, RoomTaskEventRow.kind == outbound_message.KIND)
             .order_by(RoomTaskEventRow.id)))
     assert TEXT not in json.dumps([[r.text, r.data] for r in rows], ensure_ascii=False)
     return [r.data["send"]["step"] for r in rows if (r.data or {}).get("send")]

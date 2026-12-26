@@ -23,6 +23,9 @@ from dashboard.console.financier import (
     flag,
     resume,
     review,
+    review_assess,
+    review_memory,
+    review_propose,
     service,
     suggestions,
     text_questions,
@@ -63,20 +66,20 @@ def _request(data: Row, messages: list[Row], memo: Row) -> roles.Request:
     return roles.Request(messages, options, memo)
 
 
-def _reviewed(tx: Row, found: review.Assessment, mark: str, at: datetime, memo: Row | None = None) -> Effect:
+def _reviewed(tx: Row, found: review_assess.Assessment, mark: str, at: datetime, memo: Row | None = None) -> Effect:
     async def effect() -> None:
-        await review.propose(tx, found)
+        await review_propose.propose(tx, found)
         for write in memo["writes"] if memo else ():
             await suggestions.apply(write)
         await review.settle(tx, found, mark, at)
         if memo and memo["group"]:
-            await suggestions.remember(memo["group"], rules_version(found.policy), "done")
+            await review_memory.remember(memo["group"], rules_version(found.policy), "done")
     return effect
 
 
-def _joined(tx: Row, found: review.Assessment, at: datetime, similar: Row | None) -> Effect:
+def _joined(tx: Row, found: review_assess.Assessment, at: datetime, similar: Row | None) -> Effect:
     async def effect() -> None:
-        await review.propose(tx, found)
+        await review_propose.propose(tx, found)
         if similar:
             await review.join_group(tx, set(found.refs), similar)
         await review.settle(tx, found, f"m{rules_version(found.policy)}", at)
@@ -87,8 +90,8 @@ async def _begin(data: Row, ctx: tools.Ctx) -> Row | roles.Done:
     if (tx := await _operation(ctx, data["tx_id"])) is None:
         return roles.Done(GONE)
     at = utc_naive_now()
-    found = await review.assess(tx, ctx)
-    if suggestions.settled(await suggestions.seen(f"tx:{tx['id']}"), found.print):
+    found = await review_assess.assess(tx, ctx)
+    if review_memory.settled(await review_memory.seen(f"tx:{tx['id']}"), found.print):
         return roles.Done(KNOWN)
     if found.out["explained"] or found.transfer:
         return roles.Done(KNOWN, _reviewed(tx, found, "d", at))
@@ -109,7 +112,7 @@ async def _prepare_operation(row: Row, ctx: tools.Ctx) -> roles.Request | roles.
     memo = row.get("memo") or await _begin(data, ctx)
     if isinstance(memo, roles.Done):
         return memo
-    policy = await review.finance_policy()
+    policy = await review_assess.finance_policy()
     messages = agent.build_messages(memo["event"], policy.prompt, goal=agent.GOAL_ABOVE)
     return _request(data, [*messages, *memo["turns"]], memo)
 
@@ -117,12 +120,12 @@ async def _prepare_operation(row: Row, ctx: tools.Ctx) -> roles.Request | roles.
 async def _unusable(tx: Row, memo: Row, reason: str = UNUSABLE) -> roles.Fail:
     """The attempt is counted where the passes look. They ask again or stop by the same rule as before."""
     group = memo.get("group")
-    version = rules_version(await review.finance_policy()) if group else ""
+    version = rules_version(await review_assess.finance_policy()) if group else ""
 
     async def effect() -> None:
-        await suggestions.remember(await suggestions.failure_subject(tx["id"]), review.tx_print(tx), "error")
+        await review_memory.remember(await review_memory.failure_subject(tx["id"]), review_assess.tx_print(tx), "error")
         if group:
-            await suggestions.remember(group, version, "error")
+            await review_memory.remember(group, version, "error")
     return roles.Fail(ATTEMPT + reason, effect)
 
 
@@ -143,10 +146,10 @@ async def _apply_operation(row: Row, text: str, ctx: tools.Ctx) -> roles.Done | 
                            memo={**memo, "turns": turns, "writes": writes})
     if not agent.summary(reply).strip():
         return await _unusable(tx, memo)
-    found = await review.assess(tx, ctx)
+    found = await review_assess.assess(tx, ctx)
     if found.print != memo["print"]:
         return roles.Again("Данные операции изменились во время разбора", memo={})
-    if suggestions.settled(await suggestions.seen(f"tx:{tx['id']}"), found.print):
+    if review_memory.settled(await review_memory.seen(f"tx:{tx['id']}"), found.print):
         return roles.Done(KNOWN)
     at = datetime.fromisoformat(memo["at"])
     return roles.Done(f"Разобрано. Предложений и вопросов: {len(memo['writes'])}",
@@ -202,7 +205,7 @@ async def prepare(row: Row) -> Any:
 
 async def apply(row: Row, answer: roles.Answer) -> Any:
     ctx = await service.context(datetime.now(UTC))
-    if row.get("failures", 0) >= suggestions.MAX_ATTEMPTS:  # the answer is kept between these repeats
+    if row.get("failures", 0) >= review_memory.MAX_ATTEMPTS:  # the answer is kept between these repeats
         return await _stop(row, ctx)
     if row["kind"] == EVENT:
         return await _apply_event(row, answer.text)

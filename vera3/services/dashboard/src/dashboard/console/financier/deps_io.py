@@ -10,7 +10,7 @@ from vera_shared.projects.source_identity import veranda_mail_pattern
 
 from dashboard.console.financier import event_queue, flag, media_wait
 from dashboard.console.financier.deps import personal_event_sql, rows
-from dashboard.console.financier.suggestions import MAX_ATTEMPTS
+from dashboard.console.financier.review_memory import MAX_ATTEMPTS
 
 # --- Входящие: финансовые входящие от диспетчера (reaction=to_finance), только чтение ----------
 # inbox_items — копия KV (триггер 091); закрывает входящее путь диспетчера через KV, а не Финансист.

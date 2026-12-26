@@ -175,3 +175,14 @@ async def test_denial_reason_distinguishes_signed_expiry_from_revocation_and_unk
             response = await c.get(API)
             assert response.status_code == 401
             assert response.headers["X-Vera-Session-Reason"] == "unknown"
+
+
+async def test_denial_reason_sees_a_revocation_written_by_another_process():
+    """Память о входе ещё свежая, а отозвал его кто-то мимо неё: причина отказа берётся из базы, не из памяти."""
+    old = int(time.time()) - session.IDLE_TTL_S - 1
+    async with signed_in(sign(f"console:{OWNER_ID}:{'c' * 32}:{old}:{old}")) as c:
+        assert (await c.get(API)).headers["X-Vera-Session-Reason"] == "expired"
+        await closed_sessions_repo.revoke(session.login_key("c" * 32))
+        await closed_sessions.refresh(session.login_key("c" * 32), old)
+        assert not closed_sessions.is_closed(session.login_key("c" * 32), old)  # память ещё действует
+        assert (await c.get(API)).headers["X-Vera-Session-Reason"] == "revoked"

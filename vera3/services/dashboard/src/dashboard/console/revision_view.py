@@ -23,9 +23,13 @@ def evidence(link: Link, row: Snapshot | None) -> dict:
 
 
 async def enrich(items: list[QueueItem], raws: list[TaskItem]) -> None:
+    groups = {(raw.row.room, raw.row.task_id): raw.revision_links for raw in raws if raw.revision_links}
+    unread = [raw.row for raw in raws if raw.revision_links is None]
+    if not groups and not unread:
+        return
     async with get_session() as db:
         # The area is an owner filter. Access is governed by is_personal inside bindings.
-        groups = await bindings(db, [raw.row for raw in raws])
+        groups.update(await bindings(db, unread))
         known = await snapshots(db, [link for group in groups.values() for link in group])
         for item in items:
             links = groups.get((item.room, item.task_id), [])

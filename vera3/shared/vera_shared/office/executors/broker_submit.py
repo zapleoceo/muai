@@ -41,7 +41,7 @@ from vera_shared.office.executors.broker_repo import (
     Submission,
     card_of,
 )
-from vera_shared.office.executors.broker_returns import Rework
+from vera_shared.office.executors.broker_return_kinds import Rework
 from vera_shared.office.executors.broker_run_state import (
     ActiveRun,
     LeaseHolder,

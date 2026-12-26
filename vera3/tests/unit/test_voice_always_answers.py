@@ -9,7 +9,7 @@ from typing import Any
 from unittest.mock import AsyncMock, patch
 
 import pytest
-from bot_telegram import help_worker, voice_worker
+from bot_telegram import help_worker, voice_failures, voice_step, voice_texts
 from bot_telegram.owner_notices import deliver_notices
 from gateway.voice_command import accept_voice_command
 from sqlalchemy import update
@@ -73,7 +73,7 @@ class Shown(Failing):
 
 async def opened(**kw) -> datetime:
     await accept_voice_command(help_cmd(**kw), x_internal_secret=SECRET)
-    await voice_worker.process_one(Recorder(), OWNER)
+    await voice_step.process_one(Recorder(), OWNER)
     return (await queue_row(VC)).task_opened_at
 
 
@@ -124,7 +124,7 @@ async def test_nothing_from_before_the_rollout_is_sent(state, source):
     await set_row(state, **source)
     send = Recorder()
     await passes(send, at)
-    assert not await voice_worker.notify_failed(send)
+    assert not await voice_failures.notify_failed(send)
     assert send.sent == []
 
 
@@ -146,7 +146,7 @@ async def test_an_old_failure_notice_is_not_sent():
         row = await s.get(VoiceCommandRow, VC)
         row.status, row.help_state, row.task_id, row.created_at = "error", None, None, at - timedelta(days=2)
     send = Recorder()
-    assert not await voice_worker.notify_failed(send) and send.sent == []
+    assert not await voice_failures.notify_failed(send) and send.sent == []
     assert (await queue_row(VC)).notified_at is not None
 
 
@@ -209,12 +209,12 @@ async def test_the_same_text_for_two_requests_is_counted(copies, repeats):
     at = await opened()
     other = help_cmd("vc-other")
     await accept_voice_command(other, x_internal_secret=SECRET)
-    await queue_notice("vc-other", voice_worker.REPROMPT_TEXT, at)
+    await queue_notice("vc-other", voice_texts.REPROMPT_TEXT, at)
     await deliver_notices(Recorder(), at)
-    await queue_notice(VC, voice_worker.REPROMPT_TEXT, at)
+    await queue_notice(VC, voice_texts.REPROMPT_TEXT, at)
     await deliver_notices(Failing(TimeoutError()), at)
     for n in range(copies):
-        await shown_in_chat(voice_worker.REPROMPT_TEXT, at + timedelta(seconds=n), key=f"m{n}", msg_id=9001 + n)
+        await shown_in_chat(voice_texts.REPROMPT_TEXT, at + timedelta(seconds=n), key=f"m{n}", msg_id=9001 + n)
     send = Recorder()
     await deliver_notices(send, at + timedelta(minutes=2))
     assert len(send.sent) == repeats
@@ -269,7 +269,7 @@ async def test_a_late_help_request_is_told_once():
     late.spoken_at -= timedelta(minutes=45)
     await accept_voice_command(late, x_internal_secret=SECRET)
     send = Recorder()
-    await voice_worker.process_one(send, OWNER)
+    await voice_step.process_one(send, OWNER)
     await passes(send, utc_naive_now())
     [text] = send.sent
     assert text.startswith("Поручение дошло с опозданием (45 мин)")
@@ -284,7 +284,7 @@ async def test_a_failure_notice_is_one_event_not_one_per_pass():
         row.status, row.help_state, row.task_id = "error", None, None
     send = Failing(TelegramForbiddenError(), times=2)
     for _ in range(10):  # десять витков подряд, раньше — десять попыток
-        await voice_worker.notify_failed(send)
+        await voice_failures.notify_failed(send)
     assert len(send.attempts) == 1
     await passes(send, at)
     assert len(send.sent) == 1 and send.sent[0].startswith("Не смогла")
@@ -325,20 +325,20 @@ async def test_an_unclear_memory_answer_is_repeated_once(crash, seen, repeats):
     async with get_session() as s:
         row = await s.get(VoiceCommandRow, VC)
         row.help_state, row.acked_at = None, row.created_at
-    with patch.object(voice_worker, "ask_brain", AsyncMock(return_value=answer())), \
-            patch.object(voice_worker, "save_event", AsyncMock()):
+    with patch.object(voice_step, "ask_brain", AsyncMock(return_value=answer())), \
+            patch.object(voice_step, "save_event", AsyncMock()):
         lost = Shown(asyncio.CancelledError() if crash else TimeoutError())
         with contextlib.suppress(asyncio.CancelledError):
-            await voice_worker.process_one(lost, OWNER)
+            await voice_step.process_one(lost, OWNER)
     if seen:
         await shown_in_chat(visible_text(lost.html), utc_naive_now())
     if crash:  # бот упал посреди отправки, строку вернули в очередь, мозг ответил другими словами
         async with get_session() as s:
             row = await s.get(VoiceCommandRow, VC)
             row.status, row.next_attempt_at = "pending", None
-        with patch.object(voice_worker, "ask_brain", AsyncMock(return_value=replace(answer(), raw="Другой ответ."))), \
-                patch.object(voice_worker, "save_event", AsyncMock()):
-            await voice_worker.process_one(Recorder(), OWNER)
+        with patch.object(voice_step, "ask_brain", AsyncMock(return_value=replace(answer(), raw="Другой ответ."))), \
+                patch.object(voice_step, "save_event", AsyncMock()):
+            await voice_step.process_one(Recorder(), OWNER)
         assert (await queue_row(VC)).source[NOTICE]["state"] == "unknown"
     send = Recorder()
     await passes(send, utc_naive_now())

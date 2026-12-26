@@ -12,7 +12,7 @@ from typing import Any
 from sqlalchemy import Numeric, bindparam, select, text
 from vera_shared.inbox.finance_source import POSTINGS
 
-from dashboard.console.financier import bank_texts, suggestions
+from dashboard.console.financier import bank_texts, review_memory, suggestions
 from dashboard.console.financier.bank_texts import recognise
 from dashboard.console.financier.deps import rows
 from dashboard.console.financier.deps_plan import undone_rules
@@ -117,8 +117,8 @@ async def find(tx: dict[str, Any]) -> str | None:
 async def remember(tx: dict[str, Any], found: str | None) -> None:
     """Отметка ставится последней: до неё операция остаётся и в очереди, и в прежнем предложении."""
     subject = f"{PREFIX}{tx['id']}"
-    if key_of(tx) or was_offered(await suggestions.seen(subject)):
-        await suggestions.remember(subject, f"{VERSION}:{OFFER if found else OTHER}", "done")
+    if key_of(tx) or was_offered(await review_memory.seen(subject)):
+        await review_memory.remember(subject, f"{VERSION}:{OFFER if found else OTHER}", "done")
 
 
 def was_offered(memory: dict[str, Any] | None) -> bool:

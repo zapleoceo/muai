@@ -150,7 +150,7 @@ async def test_a_database_error_among_companions_leaves_the_lead(pg_db, monkeypa
     """PostgreSQL stops the whole transaction after an error, unless a savepoint takes it back."""
     from sqlalchemy import text
     from vera_shared.office.batch_delivery import BatchDelivery
-    from vera_shared.room.task_queue import Picker
+    from vera_shared.room.queue_picker import Picker
 
     who = await _setup(pg_db, monkeypatch, [4], a=3)
     (offer,) = await _offers(pg_db, 1)

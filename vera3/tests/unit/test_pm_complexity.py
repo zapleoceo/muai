@@ -16,7 +16,7 @@ from vera_shared.db.models_office_registry import OfficeExecutorRow as Reg
 from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
 from vera_shared.office import pm_models
-from vera_shared.room.task_lifecycle import claim
+from vera_shared.room.task_take import claim
 from vera_shared.timeutil import utc_naive_now
 
 TERRA = "codex-sub/gpt-6.1-terra"

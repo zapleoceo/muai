@@ -21,7 +21,7 @@ from vera_shared.office.answer_rule import is_agent
 from vera_shared.office.full_brief import whole_step
 from vera_shared.office.pm_consent import owner_decides, question_needs_owner
 from vera_shared.room import owner_task_actions, task_cancel, tasks
-from vera_shared.room.task_queue import _deps_done
+from vera_shared.room.queue_checks import _deps_done
 from vera_shared.timeutil import utc_naive_now
 
 pytestmark = pytest.mark.asyncio

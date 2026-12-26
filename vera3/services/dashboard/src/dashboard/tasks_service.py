@@ -9,6 +9,7 @@ from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
 from vera_shared.office.executors.broker_close import close_run_by_owner
 from vera_shared.office.executors.broker_marks import open_mark, unfinished
+from vera_shared.redact_view import redact_view
 from vera_shared.room import owner_actions, owner_task_actions, questions, recovery
 from vera_shared.room.attention import (
     CANCELLED,
@@ -19,12 +20,14 @@ from vera_shared.room.attention import (
     attention,
 )
 from vera_shared.room.intervals import Segment, build_segments
+from vera_shared.room.owner_block import Key, LastEvent
 from vera_shared.room.question_view import load_questions
 from vera_shared.room.task_attention import attention_map
 from vera_shared.timeutil import utc_naive_now
 
 from dashboard import tasks_repo
 from dashboard.console.inbox.problem_details import active_reasons
+from dashboard.console.task_links import Link, links
 from dashboard.office_voice_delivery import (
     CHECK,
     SENDING,
@@ -50,23 +53,28 @@ class TaskItem:
     attention_reason: str | None = None
     broker_run: str | None = None  # незакрытый прогон брокера: владелец может закрыть его сам
     broker_run_unfinished: bool = False  # конца этого прогона Офис не видел
+    revision_links: list[Link] | None = None  # None: последнее событие ОТК ещё не читали
 
 
 def _task_item(row: RoomTaskRow, att: Attention, delivery: str | None,
                now: datetime | None = None, closed_at: datetime | None = None,
-               reason: str | None = None) -> TaskItem:
+               reason: str | None = None, revision_links: list[Link] | None = None) -> TaskItem:
     """Идущая или неподтверждённая доставка результата — признак в «В работе», а не дело
     владельца (12.12.2026 так в «Нужен я» висели три done). Через `DELIVERY_CHECK_WINDOW`
     после закрытия (`closed_at` — событие `done` журнала, оно не переписывается) задача
     уходит в «Готовые» с той же подписью: подтвердить старую отправку уже нечем, а
     повторять её нельзя. Без известного времени закрытия окно считается истёкшим."""
     if delivery not in (SENDING, CHECK):
-        return TaskItem(row, att, delivery, reason)
+        if att.dependency_blocked:
+            # Это вычисленная помеха очереди, а не событие ручной блокировки.
+            written = redact_view(row.waiting_reason) if row.waiting_reason else ""
+            reason = att.label_ru + (f". {written}" if written else "")
+        return TaskItem(row, att, delivery, reason, revision_links=revision_links)
     fresh = (now is not None and closed_at is not None
              and now - closed_at <= DELIVERY_CHECK_WINDOW)
     att = replace(att, label_ru=VOICE_STATUS_TEXT[delivery],
                   state=WAITING if fresh else att.state)
-    return TaskItem(row, att, delivery)
+    return TaskItem(row, att, delivery, revision_links=revision_links)
 
 
 def classify(att: Attention) -> str:
@@ -99,12 +107,14 @@ async def load_tabs(now: datetime | None = None, *, archive_filter=True) -> dict
 async def _items(s: AsyncSession, rows: list[RoomTaskRow], now: datetime) -> list[TaskItem]:
     # Terminal attention depends only on the row. Still check voice delivery for every row.
     active = [row for row in rows if row.status not in (DONE, CANCELLED)]
-    amap = await attention_map(s, active, now)
+    latest_qa: dict[Key, LastEvent | None] = {}
+    amap = await attention_map(s, active, now, for_display=True, latest_qa=latest_qa)
     amap.update({(r.room, r.task_id): attention(r, now) for r in rows if r.status in (DONE, CANCELLED)})
     delivery = await load_voice_delivery(s, rows, now)
     closed = await tasks_repo.closed_times(s, list(delivery))
     reasons = await active_reasons(s, amap)
-    return [_task_item(r, amap[key], delivery.get(key), now, closed.get(key), reasons.get(key))
+    return [_task_item(r, amap[key], delivery.get(key), now, closed.get(key), reasons.get(key),
+                       revision_links=links(r, latest_qa[key]) if key in latest_qa else None)
             for r in rows for key in [(r.room, r.task_id)]]
 
 
@@ -205,7 +215,8 @@ async def load_detail(room: str, task_id: str, now: datetime | None = None, *,
         row = await tasks_repo.one_task(s, room, task_id)
         if row is None:
             return None
-        amap = await attention_map(s, [row], now)
+        latest_qa: dict[Key, LastEvent | None] = {}
+        amap = await attention_map(s, [row], now, for_display=True, latest_qa=latest_qa)
         events = await tasks_repo.task_events(s, room, task_id, recent_story=recent_story)
         qs = await load_questions(s, room, task_id)
         delivery = await load_voice_delivery(s, [row], now)
@@ -213,7 +224,8 @@ async def load_detail(room: str, task_id: str, now: datetime | None = None, *,
         reasons = await active_reasons(s, amap)
         mark = await open_mark(s, room, task_id)
     key = (row.room, row.task_id)
-    item = _task_item(row, amap[key], delivery.get(key), now, closed.get(key), reasons.get(key))
+    item = _task_item(row, amap[key], delivery.get(key), now, closed.get(key), reasons.get(key),
+                      revision_links=links(row, latest_qa[key]))
     return replace(item, broker_run=_run_label(mark),
                    broker_run_unfinished=mark is not None and unfinished(mark)), events, qs
 

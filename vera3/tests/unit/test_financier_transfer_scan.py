@@ -8,6 +8,7 @@ from dashboard.console.financier import (
     backlog_state,
     deps_ledger,
     own_transfer,
+    review_memory,
     suggestions,
     transfer_scan,
 )
@@ -141,7 +142,7 @@ async def test_found_operations_wait_for_their_turn(queue, monkeypatch):  # noqa
         await _leg(queue, 2 * n - 1, f"-{n}")
         await _leg(queue, 2 * n, str(n), account=2)
     for ident in range(1, 11):
-        await suggestions.remember(f"tx:{ident}", "d:old", "done")
+        await review_memory.remember(f"tx:{ident}", "d:old", "done")
     ask, _ = _model(DONE)
     first = await backlog.backlog_pass(CTX, ask)
     assert first["transfers"]["waiting"] == [3, 4, 5, 6] and first["reasons"] == {"transfer": 4}

@@ -41,14 +41,17 @@ async def _mark(ident: int) -> None:
     try:
         row = await _triaged(ident)
         receipt = await st.find(repo.RECEIPT, str(ident))
-        if not row or not fresh(row, WINDOW) or not await admitted(row, receipt):
+        if not row or not receipt or not fresh(row, WINDOW):
             return
         account = row["account"] or ""
         letter = message_id(account, row["source_event_id"] or "")
         if not account or not letter:
             return
+        scope = gmail_mark_read.exact_scope()
         asked = gmail_mark_read.MarkRead(event_id=ident, message_id=letter, account=account,
-                                         decision=stamp(receipt))
+                                         decision=stamp(receipt), exact=scope is not None)
+        if not gmail_mark_read.scoped(asked, scope) or not await admitted(row, receipt, exact=asked.exact):
+            return
         async with _client() as client:
             response = await client.post(
                 gmail_mark_read.INGESTOR_URL + gmail_mark_read.PATH,

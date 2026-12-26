@@ -12,8 +12,8 @@ from fastapi import HTTPException
 from vera_shared import control
 from vera_shared.office.agents import builder
 from vera_shared.office.agents.draft import AgentDraft
-from vera_shared.room.task_lifecycle import claim
 from vera_shared.room.task_open import open_task
+from vera_shared.room.task_take import claim
 from vera_shared.room.task_wait import wait
 
 pytestmark = pytest.mark.asyncio
