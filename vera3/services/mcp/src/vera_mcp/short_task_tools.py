@@ -93,7 +93,7 @@ async def task_claim(
     estimate_hours: float | str | None = None,
     estimate_reason: Annotated[str | None, Field(max_length=500)] = None,
 ) -> dict[str, Any]:
-    """Взять карточку или продлить аренду. Передавай fencing_token из ответа во все правки. estimate_hours подтверждает оценку PM, estimate_reason обязателен при её изменении. takeover=true забирает аренду у своего потерянного экземпляра."""
+    """Взять карточку или продлить аренду (takeover=true для своего потерянного экземпляра) и передавать fencing_token из ответа во все правки. Подтверди оценку PM через estimate_hours и укажи estimate_reason, если она изменилась."""
     result = await room_task_claim(task_id, ctx, lease_seconds=lease_seconds, instance=instance,
                                    session=await session_of(client_of(ctx), instance), takeover=takeover,
                                    estimate_hours=estimate_hours, estimate_reason=estimate_reason)

@@ -139,7 +139,8 @@ async def test_published_pm_card_records_the_pool_and_survives_a_late_grant(sqli
     await add(sqlite_db, quota(joined["instance_id"], "claude", epoch=joined["epoch"]))
     row = {"id": "studio-1", "project": "Vera", "title": "Поле", "goal": "Поле", "event_id": None, "priority": 2,
            "trusted": False, "state": "running", "attempts": 1, "until": "9999", "sources": ["studio-1"],
-           "brief": "Внутренняя оценка", "models": ["sonnet"], "qa_required": False}
+           "brief": "Внутренняя оценка", "models": ["sonnet"], "qa_required": False,
+           "work_estimate": {"hours": 1, "reason": "Доработка поля"}}
     await add(sqlite_db, Item(kind=office_pm.KIND, id="studio-1", body=row),
               Item(kind=jobs.DELIVERY, id="studio-1", body={
                   "room": "main", "task": "studio-1", "state": "queued", "at": jobs.stamp(utc_naive_now())}))

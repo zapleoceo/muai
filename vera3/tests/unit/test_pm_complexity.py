@@ -23,7 +23,8 @@ ASTRA = "gpt-6.3-astra"
 SOL = "gpt-6.2-sol"
 SONNET = "claude-sonnet-5-5"
 SIMPLE = {**dict.fromkeys(pm_brief.FIELDS, "Проверить иконку"), "complexity": "simple",
-          "model": "terra", "qa_required": False, "decision_reason": "Только цвет иконки"}
+          "model": "terra", "qa_required": False, "decision_reason": "Только цвет иконки",
+          "work_estimate": {"hours": 1, "reason": "Изменение и проверка цвета"}}
 
 
 def _profile(session, model, principal="dot", age=0):
