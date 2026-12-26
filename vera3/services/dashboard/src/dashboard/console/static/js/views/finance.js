@@ -6,7 +6,7 @@ import { h } from "../dom.js";
 import { preserve } from "../preserve.js";
 import { rowActions } from "./finance-actions.js";
 import { ASKED, questionsView } from "./finance-asked.js";
-import { firstPage } from "./finance-balance.js";
+import { firstPage, sourcesPage } from "./finance-balance.js";
 import { updateReviewLink } from "./finance-book.js";
 import { nameAccounts } from "./finance-chart-kit.js";
 import { editor } from "./finance-entry.js";
@@ -25,7 +25,7 @@ import { btn, div, note, title, visible } from "./finance-ui.js";
 import { now, plans } from "./finance-words.js";
 
 // Прежние вкладки: переходы на них открывают новое место тех же данных.
-const MOVED={plan:"calendar",obligations:"calendar",calendar:"calendar",sources:"history",feed:"history"};
+const MOVED={plan:"calendar",obligations:"calendar",calendar:"calendar",sources:"sources",feed:"history"};
 const noFilters=()=>({account:"",direction:"",status:"",search:"",open:"",failed:false,visible:50});
 
 export function financeView(root) {
@@ -93,7 +93,7 @@ export function financeView(root) {
     s.filters.waiting=s.feedOn?.review||0;
     page.replaceChildren(...[h("header",{class:"fin-head fin-head-unified"},h("h1",{},"Финансы")),
       menuBar(s,act),s.staleOverview?note("Обновление недоступно. Показаны ранее прочитанные данные."):null,
-      ...(s.primary==="history"?firstPage(s,act):s.primary==="calendar"?calendarPage(s,act):[ASKED.includes(s.primary)?questionsView(s,act):queueView(s,act)]),
+      ...(s.primary==="history"?firstPage(s,act):s.primary==="calendar"?calendarPage(s,act):s.primary==="sources"?sourcesPage(s,act):[ASKED.includes(s.primary)?questionsView(s,act):queueView(s,act)]),
       h("footer",{class:"fin-footer"},btn("Ручной журнал и исключения",()=>go("legacy"),"ghost"))].filter(Boolean));
   }
   async function reload(){

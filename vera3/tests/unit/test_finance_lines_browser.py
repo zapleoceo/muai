@@ -22,7 +22,9 @@ async def opened(chromium, served, width):
     await page.wait_for_load_state("networkidle")
     view = browser.window(page, "finance").locator(".fin-page")
     await view.get_by_role("button", name="За год").click()
-    await view.get_by_role("button", name="По счетам").click()
+    accounts = view.get_by_role("button", name="По счетам")
+    if await accounts.get_attribute("aria-expanded") != "true":
+        await accounts.click()
     await view.get_by_role("group", name="Валюта счетов").get_by_role("button", name="USD", exact=True).click()
     return page, errors
 
@@ -176,17 +178,27 @@ async def test_main_screen_usd_total_gap_stale_and_other_accounts(served, chromi
     page, errors = await opened(chromium, served, 1280)
     try:
         view = browser.window(page, "finance").locator(".fin-page")
+        aggregate = view.get_by_role("figure", name="Общий баланс в USD")
+        compare = view.get_by_role("button", name="Изменение валют, %")
+        assert await aggregate.count() == 0  # without FX, do not invent a balance line
+        await compare.click()
         figure = view.get_by_role("figure", name="Общий баланс по валютам")
         now = view.get_by_role("region", name="Текущий баланс")
         assert "Нет курса: VND" in await now.inner_text()
         assert await now.locator(".fin-now-total").inner_text() == "—"
         assert await figure.locator(".fin-lines-path").count() == 3  # линиям валют курс не нужен; у USD разрыв
+        await compare.click()
         await rates(3)
         await browser.window(page, "finance").get_by_role("button", name="Обновить раздел", exact=True).click()
         await now.locator(".fin-now-total", has_text="126").wait_for()
         text = (await now.locator(".fin-now-total").inner_text()).replace("\xa0", " ")
         assert text.startswith("≈ 6 126")  # 5 052 USD + 27,9 млн VND по 26 000; «Счёт мамы» не входит
         assert "старый" not in await now.inner_text()
+        await aggregate.wait_for()
+        await aggregate.locator(".fin-lines-plot").press("End")
+        assert (await aggregate.locator(".fin-lines-total").inner_text()).replace("\xa0", " ").startswith("≈ 6 126")
+        assert await aggregate.locator('.fin-lines-path[data-slot="total"]').count() >= 1
+        await compare.click()
         await figure.locator(".fin-lines-plot").press("ArrowLeft")
         assert "по последнему курсу" in await figure.inner_text()
         await view.get_by_role("button", name="Таблица и курсы").click()
@@ -317,6 +329,7 @@ async def test_total_counts_an_account_without_data_as_zero(served, chromium):
     page, errors = await opened(chromium, served, 1280)
     try:
         view = browser.window(page, "finance").locator(".fin-page")
+        await view.get_by_role("button", name="Изменение валют, %").click()
         total = view.get_by_role("figure", name="Общий баланс по валютам")
         await total.locator(".fin-lines-plot").press("End")
         now = view.get_by_role("region", name="Текущий баланс")
