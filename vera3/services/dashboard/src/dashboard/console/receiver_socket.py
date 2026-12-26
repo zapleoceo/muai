@@ -1,7 +1,7 @@
 """Вызов приёмника через закрытый Unix-сокет: WhatsApp и личный Zalo.
 
-Сбой пишется в журнал: приёмник, действие, тип ошибки и код ответа. Путь сокета, тело
-запроса и ответа туда не попадают.
+Сбой пишется в журнал через `outbound`: приёмник, действие, тип ошибки, код ответа и
+длительность, повторы свёрнуты. Путь сокета, тело запроса и ответа туда не попадают.
 """
 from __future__ import annotations
 
@@ -11,15 +11,19 @@ import logging
 import httpx
 from fastapi import HTTPException
 
+from dashboard.console import outbound
+
 log = logging.getLogger(__name__)
+_EVENT = "receiver call failed"
 
 
 async def ask(socket: str | None, action: str, body: dict, *, name: str, timeout: float = 2) -> dict:
-    """Ответ приёмника словарём или 503 «Приёмник … недоступен»."""
+    """Ответ приёмника словарём или 503 «Приёмник … недоступен» (уже записанный в журнал)."""
     down = f"Приёмник {name} недоступен"
     if not socket:
-        log.warning("receiver call failed receiver=%s action=%s error=NotConfigured status=-", name, action)
-        raise HTTPException(503, down)
+        outbound.note(_EVENT, error="NotConfigured", logger=log, receiver=name, action=action)
+        raise outbound.noted(HTTPException(503, down))
+    started = outbound.now()
     try:
         async with asyncio.timeout(timeout), httpx.AsyncClient(
             transport=httpx.AsyncHTTPTransport(uds=socket), timeout=timeout, trust_env=False,
@@ -31,7 +35,5 @@ async def ask(socket: str | None, action: str, body: dict, *, name: str, timeout
                 raise ValueError
             return data
     except (httpx.HTTPError, TimeoutError, OSError, ValueError) as exc:
-        status = exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else "-"
-        log.warning("receiver call failed receiver=%s action=%s error=%s status=%s",
-                    name, action, type(exc).__name__, status)
-        raise HTTPException(503, down) from None
+        outbound.failed(_EVENT, exc, started=started, logger=log, receiver=name, action=action)
+        raise outbound.noted(HTTPException(503, down)) from None

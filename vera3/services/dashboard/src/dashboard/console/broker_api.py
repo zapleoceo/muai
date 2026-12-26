@@ -20,7 +20,9 @@ from typing import Any
 import httpx
 from fastapi import HTTPException
 
-log = logging.getLogger(__name__)
+from dashboard.console import outbound
+
+log =logging.getLogger(__name__)
 ORIGIN = "https://aib.zapleo.com"
 LIMIT = 2_000_000
 TIMEOUT = 10.0
@@ -59,10 +61,11 @@ class Slow(HTTPException):
     """The Broker did not answer in time. A 503 unless the caller expects a slow answer."""
 
 
-def note(name: str, kind: str, status: int | None = None) -> None:
-    """Log a failed call: its name, the error kind and the status. Nothing else."""
-    log.warning("broker call failed: call=%s error=%s status=%s", name, kind,
-                "-" if status is None else status)
+def note(name: str, kind: str, status: int | None = None, started: float | None = None) -> None:
+    """Log a failed call: its name, the error kind, the status and the duration. Nothing else.
+
+    Written through `outbound.note`: the same failure repeated is folded into one rare line."""
+    outbound.note("broker call failed:", error=kind, status=status, started=started, logger=log, call=name)
 
 
 def refusal(reply: Reply, words: Mapping[int, str] | None = None,
@@ -120,6 +123,7 @@ async def fetch(name: str, method: str, path: str, *, body: Any = None,
     client = await _client(key)
     size = 0
     chunks: list[bytes] = []
+    started = outbound.now()
     try:
         async with client.stream(method, "/management" + path, json=body, params=params,
                                  timeout=httpx.Timeout(timeout, connect=CONNECT_TIMEOUT)) as reply:
@@ -131,16 +135,16 @@ async def fetch(name: str, method: str, path: str, *, body: Any = None,
                     break
                 chunks.append(chunk)
     except httpx.ReadTimeout:
-        note(name, "ReadTimeout")
+        note(name, "ReadTimeout", started=started)
         raise Slow(503, unavailable) from None
     except httpx.HTTPError as error:
-        note(name, type(error).__name__)
+        note(name, type(error).__name__, started=started)
         raise HTTPException(503, unavailable) from None
     if size > limit:
-        note(name, "too_large", status)
+        note(name, "too_large", status, started)
         raise HTTPException(503, unavailable)
     if status not in _SUCCESS:
-        note(name, "refused", status)
+        note(name, "refused", status, started)
     return Reply(status, b"".join(chunks), content_type)
 
 
