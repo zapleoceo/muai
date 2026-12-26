@@ -5,6 +5,7 @@ import asyncio
 import hashlib
 import time
 from datetime import timedelta
+from functools import partial
 from typing import Protocol
 
 from vera_shared.timeutil import utc_naive_now
@@ -29,22 +30,46 @@ class NotConnectedAnalytics:
 
 
 class CachedRumAnalytics:
+    """Кэш и общий поход в Cloudflare на пару «сайт, период».
+
+    Одинаковые одновременные запросы ждут одну задачу, разные пары друг друга не ждут.
+    Задача живёт в `_inflight` только до своего конца, поэтому записей не больше, чем
+    походов в полёте. Ошибка уходит всем ждущим этой задачи и в кэш не попадает.
+    Отмена одного ждущего не отменяет поход: остальные получат ответ (`asyncio.shield`).
+    """
+
     def __init__(self, client: rum.CloudflareRum, account: str) -> None:
         self._client = client
         self._account = account
         self._cache: dict[tuple[str, int], tuple[float, SitesView]] = {}
-        self._lock = asyncio.Lock()
+        self._inflight: dict[tuple[str, int], asyncio.Task[SitesView]] = {}
 
     async def report(self, host: str, days: int) -> SitesView:
-        async with self._lock:
-            cached = self._cache.get((host, days))
-            if cached and time.monotonic() - cached[0] < CACHE_TTL_S:
-                return cached[1]
-            view = await self._fetch(host, days)
-            if len(self._cache) >= CACHE_LIMIT:
-                self._cache.clear()
-            self._cache[(host, days)] = (time.monotonic(), view)
-            return view
+        key = (host, days)
+        cached = self._cache.get(key)
+        if cached and time.monotonic() - cached[0] < CACHE_TTL_S:
+            return cached[1]
+        task = self._inflight.get(key)
+        if task is None:
+            task = asyncio.create_task(self._fetch_and_store(key))
+            self._inflight[key] = task
+            task.add_done_callback(partial(self._finished, key))
+        return await asyncio.shield(task)
+
+    async def _fetch_and_store(self, key: tuple[str, int]) -> SitesView:
+        view = await self._fetch(*key)
+        if len(self._cache) >= CACHE_LIMIT:
+            self._cache.clear()
+        self._cache[key] = (time.monotonic(), view)
+        return view
+
+    def _finished(self, key: tuple[str, int], task: asyncio.Task[SitesView]) -> None:
+        if self._inflight.get(key) is task:
+            del self._inflight[key]
+        # Забираем исключение, если ждущих не осталось: иначе asyncio выведет в журнал
+        # трассировку с цепочкой исключений httpx, а в ней бывает адрес запроса.
+        if not task.cancelled():
+            task.exception()
 
     async def _fetch(self, host: str, days: int) -> SitesView:
         until = utc_naive_now()
