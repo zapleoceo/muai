@@ -13,8 +13,12 @@ export function officeStations(s) {
 
   function dispatcherView() {
     const d=safeData("agents")?.dispatcher;
-    if (!d?.available) return {count:null,state:"unknown",word:UNKNOWN};
-    return {count:count(d.queue),state:d.alive===true?"free":d.alive===false?"stuck":"unknown",
+    const call=s.calls.dispatch, receiptAt=d?.available?utcMs(d.last_result_at):null;
+    // Только реальный ответ провайдера. Запрошенная модель и ошибка не доказывают портрет.
+    const model=call && !call.failed && (receiptAt===null || call.at>=receiptAt)
+      ? call.model : receiptAt!==null ? d.model_served : null;
+    if (!d?.available) return {count:null,state:"unknown",word:UNKNOWN,model};
+    return {count:count(d.queue),model,state:d.alive===true?"free":d.alive===false?"stuck":"unknown",
       word:d.alive===true?(d.queue?"разбирает":"на связи"):d.alive===false?"нет пульса":UNKNOWN};
   }
 
@@ -30,13 +34,15 @@ export function officeStations(s) {
       return {id,cards,count:board?cards.length:null,state:!board?"unknown":cards.length?"work":"free",
         model:call?.model,word:cards.length?"":call?ago(call.at,now):idle(id==="check"?"overview":"activity"),...extra};
     };
+    const veraCall=s.calls.vera;
     const at={
       in:{id:"in",count:s.state.inbox,state:s.state.inbox===null?"unknown":s.state.inbox?"work":"free",
         word:s.state.inbox?"ждут решения":s.state.inbox===0?"всё разобрано":UNKNOWN,counts:inbox?.counts},
       dispatch:{id:"dispatch",...dispatcherView()}, pm:own("pm",leadView(lead,now)), queue:own("queue",{word:""}), check:own("check",checked?{word:checked.what+" "+ago(utcMs(checked.at),now)}:{}),
       release:own("release",{word:"",note:s.state.closed===null?null:"за сутки закрыто "+s.state.closed}),
       finance:own("finance",financeView(finance,now)),
-      vera:own("vera",count(hub?.connected)===null||count(hub?.ok)===null?{}:{word:`подключений ${hub.ok} из ${hub.connected}`}),
+      vera:own("vera",{...count(hub?.connected)===null||count(hub?.ok)===null?{}:{word:`подключений ${hub.ok} из ${hub.connected}`},
+        model:veraCall && !veraCall.failed ? veraCall.model : null,modelEvent:Boolean(veraCall && !veraCall.failed)}),
       // Проблемные карточки чужие: сторож за ними следит, сам он не заблокирован.
       watch:own("watch",{state:board?"free":"unknown",word:watch?watch.what+" "+ago(utcMs(watch.at),now):idle("activity")}),
     };

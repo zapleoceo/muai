@@ -22,6 +22,11 @@ export const STATIONS = {
   release:{name:"Выпуск", role:"Принято проверкой, ждёт выкладки и закрытия"}, finance:{face:"finance"}, vera:{face:"vera"}, watch:{face:"watch"},
 };
 export const stationName = id => STATIONS[id].name ?? AGENTS[STATIONS[id].face].name;
+/** Один портрет участка в сцене и панели. Вера без ответа модели — программа, Сторож всегда программа. */
+export function stationAvatar(id, {model, modelEvent}) {
+  const face = STATIONS[id].face;
+  return face ? avatar(id === "dispatch" || (id === "vera" && modelEvent) ? null : face, model) : null;
+}
 export const actorLabel = actor => {
   const at = stationOf(actor);
   return at ? stationName(at) : executorName(actor);
@@ -115,11 +120,11 @@ export function stationFacts(id, {now, call, dispatcher, note, model}) {
   return [
     ["Роль", STATIONS[id].role ?? AGENTS[STATIONS[id].face].role],
     note ? ["Состояние", note] : null,
-    own ? ["Модель", own.model_served ? joined(own.model_served, "ответила " + time(utcMs(own.last_result_at)))
+    own ? ["Модель", model ? joined(model, "ответила " + time(call && !call.failed && call.model === model && call.at >= (utcMs(own.last_result_at) ?? 0) ? call.at : utcMs(own.last_result_at)))
       : own.model ? own.model + " · запрошена, ответ провайдером не подтверждён" : "для последнего решения не подтверждена"] : null,
     own ? ["Среда", own.host || "не подтверждена"] : null,
     own?.p50_s != null ? ["Время решения", "обычно " + duration(own.p50_s)] : null,
     call ? ["Обращение к модели", joined(call.title, time(call.at), call.failed ? "ошибка" : "ответ получен")] : null,
-    model || call && !own ? ["Модель", model || call.model || "провайдер не назвал"] : null,
+    !own && (model || call) ? ["Модель", model || (!call?.failed && call?.model) || "провайдер не назвал"] : null,
   ].filter(Boolean);
 }

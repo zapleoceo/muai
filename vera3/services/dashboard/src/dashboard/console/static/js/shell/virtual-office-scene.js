@@ -2,9 +2,8 @@
 import { h } from "../dom.js";
 import { icon } from "../kit.js";
 import { silhouette } from "../faces.js";
-import { avatar } from "../portraits.js";
-import { ART, plant, stack, windowPane } from "./virtual-office-art.js";
-import { desk, loadDots, STATIONS, stationName } from "./virtual-office-details.js";
+import { ART, plant, stack } from "./virtual-office-art.js";
+import { desk, loadDots, stationAvatar, stationName } from "./virtual-office-details.js";
 
 const CHANNELS = [["gmail","почта"],["telegram","Telegram"],["whatsapp","WhatsApp"],["slack","Slack"],["instagram","Instagram"],
   ["voice","голос"],["voice_command","голосовые команды"],["vera","чат"],["claude","Claude"],["chatgpt","ChatGPT"],["finance","банк"]];
@@ -17,12 +16,12 @@ function trays(counts) {
 }
 
 /** Участок целиком — одна кнопка: рисунок, имя, стопка с числом и одна строка пояснения. */
-function station({id, count, word, state, cards = [], note, counts, model}, {open, selected}) {
-  const face = STATIONS[id].face, known = count !== null && count !== undefined, loading = state === "loading";
+function station({id, count, word, state, cards = [], note, counts, model, modelEvent}, {open, selected}) {
+  const known = count !== null && count !== undefined, loading = state === "loading";
   return h("button", {type:"button", class:"vo-station", "data-key":id, "data-vo-station":id, "data-seat":id, "data-state":state,
     "aria-expanded":String(selected === id), "aria-controls":"vo-dept-detail", "aria-label":[stationName(id), known ? count : loading ? "загружается" : "неизвестно", word].filter(v => v !== "").join(", "),
     onclick:event => open(id, event.currentTarget)},
-  h("span", {class:"vo-furniture"}, ART[id](), face ? avatar(face, model) : null, count > 0 ? stack(count) : null),
+  h("span", {class:"vo-furniture"}, ART[id](), stationAvatar(id, {model, modelEvent}), count > 0 ? stack(count) : null),
   h("span", {class:"vo-plaque"}, h("b", {}, stationName(id)), h("strong", {}, known ? String(count) : loading ? "" : "—")),
   // У сторожа чужие карточки: их знаки читались бы как его собственное состояние.
   h("span", {class:"vo-tasks"}, ...(id === "watch" ? [] : loadDots(cards))),
@@ -38,7 +37,6 @@ const blankDesk = () => h("li", {class:"vo-blank", "aria-hidden":"true"}, h("spa
 export function sceneView({stations, people, known, loading, empty}, on) {
   const at = id => station(stations[id], on);
   return [
-    h("div", {class:"vo-wall", "data-key":"wall", "aria-hidden":"true"}, ...Array.from({length:6}, windowPane)),
     ...["in", "dispatch", "pm", "queue", "check", "release"].map(at),
     ...["in", "dispatch", "pm", "queue", "hall", "check"].map(way),
     h("section", {class:"vo-hall", "data-key":"hall", "aria-label":"Исполнители", "aria-busy":loading ? "true" : null},

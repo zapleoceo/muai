@@ -110,13 +110,18 @@ def _station(office, name):
     return office.locator(f"[data-vo-station={name}]")
 
 
-@pytest.mark.parametrize("width", [320, 1280])
+@pytest.mark.parametrize("width", [320, 768, 1280])
 async def test_virtual_office_desktop_navigation_and_empty_queue(served, chromium, width):
     release = asyncio.Event()
     page, errors = await _open(chromium, served, width, {"inbox_error": False, "financier_release": release})
     try:
         office = page.locator("#launcher .vo-office")
         await expect(office).to_be_visible()
+        await expect(office.locator(".vo-wall, .vo-window")).to_have_count(0)
+        assert await office.locator(".vo-scene").evaluate("""el => {
+          const first = el.querySelector('[data-vo-station="in"]').getBoundingClientRect();
+          return first.top - el.getBoundingClientRect().top < 24;
+        }""")
         await expect(_station(office, "in").locator("strong")).to_have_text("0")
         await expect(_station(office, "in")).to_contain_text("всё разобрано")
         release.set()
