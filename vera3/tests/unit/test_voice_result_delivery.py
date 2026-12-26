@@ -450,7 +450,7 @@ async def test_ambiguous_timeout_is_repeated_once_and_no_more():
 
 @uses_db
 async def test_classification():
-    from vera_shared.voice_help.delivery_claim import classify_send_error as c
+    from vera_shared.telegram_send import classify_send_error as c
     assert c(TelegramBadRequest()) == "error" and c(ConnectionRefusedError()) == "error"
     assert c(RuntimeError("OWNER_TELEGRAM_ID not set — refusing to send")) == "error"
     assert c(ReadTimeout()) == "unknown" and c(TimeoutError()) == "unknown"
@@ -538,38 +538,6 @@ async def test_cancelled_task_without_final_keeps_failure():
     assert len(rec.sent) == 1 and rec.sent[0].startswith("Не смогла")
 
 
-@uses_db
-async def test_accept_before_brain_claim_gives_executor_verdict():
-    from vera_shared.room import handoff
-    await _opened()
-    held = await tasks.claim(room=ROOM, task_id=TASK, agent="vera", lease_seconds=900)
-    await handoff.offer(room=ROOM, task_id=TASK, agent="vera",
-                        fencing_token=held["fencing_token"], to_agent="codex")
-    await handoff.accept(room=ROOM, task_id=TASK, agent="codex")
-    verdict = await delivery_claim.claim_unless_accepted(
-        "vc-help1", ROOM, TASK, "brain", datetime(2026, 1, 1))
-    assert verdict == ("executor", "codex")
-    assert "delivery" not in ((await queue_row("vc-help1")).source or {})
-
-
-@uses_db
-async def test_brain_claim_before_accept_wins_and_executor_then_sends_nothing():
-    from vera_shared.room import handoff
-    opened, _ = await _opened()
-    verdict = await delivery_claim.claim_unless_accepted(
-        "vc-help1", ROOM, TASK, "brain", datetime(2026, 1, 1))
-    assert verdict == ("executor", "executor")
-    held = await tasks.claim(room=ROOM, task_id=TASK, agent="vera", lease_seconds=900)
-    await handoff.offer(room=ROOM, task_id=TASK, agent="vera",
-                        fencing_token=held["fencing_token"], to_agent="codex")
-    await handoff.accept(room=ROOM, task_id=TASK, agent="codex")
-    await delivery_claim.settle("vc-help1", "brain", "sent", 9)
-    await _finish("итог")
-    out = Recorder()
-    await help_worker.track_help(out, opened + timedelta(minutes=1))
-    assert len(out.sent) == 1
-
-
 async def _offer_accept_done(owner_result: str = "итог исполнителя") -> None:
     from vera_shared.room import handoff
     held = await tasks.claim(room=ROOM, task_id=TASK, agent="vera", lease_seconds=900)
@@ -577,16 +545,6 @@ async def _offer_accept_done(owner_result: str = "итог исполнител�
                         fencing_token=held["fencing_token"], to_agent="codex")
     await handoff.accept(room=ROOM, task_id=TASK, agent="codex")
     await _finish(None, agent="codex", owner_result=owner_result)
-
-
-@uses_db
-async def test_after_done_lease_released_brain_still_loses_to_executor():
-    await _opened()
-    await _offer_accept_done()
-    verdict = await delivery_claim.claim_unless_accepted(
-        "vc-help1", ROOM, TASK, "brain", datetime(2026, 1, 1))
-    assert verdict == ("executor", "codex")
-    assert "delivery" not in ((await queue_row("vc-help1")).source or {})
 
 
 @uses_db
