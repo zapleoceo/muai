@@ -1,10 +1,13 @@
 """One rule for every number: a card given in a batch is work only from a confirmed start."""
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+import sys
+from datetime import datetime, time, timedelta
 
 import pytest
 from console_kit import client, console_app
+from dashboard.console import agent_usage as agent_usage_module
+from dashboard.console import desktop_gantt
 from dashboard.console.agent_usage import agent_usage
 from dashboard.console.agents_screen import _count
 from dashboard.console.inbox.feed import _summary
@@ -238,6 +241,10 @@ async def test_ten_seconds_of_a_run_are_ten_seconds_of_work(sqlite_db, on, monke
         await report_run(room="main", task_id="a1", agent="dot", instance=one, state=state,
                          fencing_token=(await _row(sqlite_db, "a1")).fencing_token)
     await _give_back(sqlite_db, one, "a1")
+    # The report splits work by days, so the marks stand at a fixed noon, not around a midnight.
+    noon = datetime.combine(utc_naive_now().date(), time(12))
+    for module in (sys.modules[__name__], agent_usage_module, desktop_gantt):
+        monkeypatch.setattr(module, "utc_naive_now", lambda: noon)
     await _moved(sqlite_db, "a1", claimed=60, start=50, stop=40, released=0)
     spent, effort = await _seconds(sqlite_db, "a1")
     assert spent == ({"held": 50, "work": 10} if alone else {"reserved": 10, "work": 10, "held": 40})
