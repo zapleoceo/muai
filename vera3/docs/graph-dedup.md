@@ -18,9 +18,9 @@ talking via DM + 2 groups + 1 channel = 4 entities.
 
 | Модуль | Что внутри |
 |---|---|
-| `dedup_detect.py` | `normalize_name`, `find_duplicates_by_name`, чистая группировка `group_alias_collisions` |
+| `dedup_detect.py` | `normalize_name`, чистая группировка `group_alias_collisions` |
 | `dedup_read.py` | read-модели ревью: `get_entity_dossiers` / `get_entity_dossier`, `get_entity_context`. Поле `recent_30d_messages` — `vera_shared.links.activity.authored_messages_count` за `RECENT_WINDOW` (30 дней): счёт по индексу связей (роль автора) условием `build_where`, то есть ровно то, что вернул бы `recent_events(author_ids=…, kind="message")`. Скрытые события, связи вне области (`scope_ok=false`), письма и звонки не считаются. До 13.12.2026 счёт шёл по сырому `metadata.sender_id` и из-за префикса `user:` в алиасе был 0 у всех |
-| `dedup_store.py` | SQL чтения: `load_entity_names`, `load_handle_candidates` (сущности Telegram из групп с общим @username), `load_dossier_entities`, `load_sender_samples`, `load_sender_chats`, `load_sender_projects`, `load_review_context` |
+| `dedup_store.py` | SQL чтения: `load_handle_candidates` (сущности Telegram из групп с общим @username), `load_dossier_entities`, `load_sender_samples`, `load_sender_chats`, `load_sender_projects`, `load_review_context` |
 | `collision_groups.py` | общая часть поиска по email (`collisions.find_email_collisions`) и по @username (`find_alias_collisions`): `sql_normalized`, `complete_on_any_database`, `colliding_ids`, `chunked`, `collect_groups` |
 
 ### Поиск по email и @username без чтения всего графа (с 2026-12-26)
@@ -54,9 +54,28 @@ talking via DM + 2 groups + 1 channel = 4 entities.
 уходят только группы. Если просмотр станет медленным, нужен индекс по выражению (миграция), отдельной
 карточкой.
 
-### Detection — `vera_shared.graph.dedup.find_duplicates_by_name`
-Groups entity rows by case-folded, diacritics-stripped, ё→е/й→и normalized
-name. Returns groups of ≥2 candidates ordered by size.
+### Detection
+Кандидатов дают общий @username (`find_alias_collisions`), точные совпадения
+идентификаторов и догадки `merge_suggestions`. Группировка по одному имени без
+вызовов удалена 26.12.2026: она собирала в основном разных тёзок.
+
+### Поиск по имени — `repo.find_entity_by_name`
+Им пользуются `entity_context` в MCP, `/v1/entity/context` в gateway и поиск в графе
+`/console/api/vera/people/graph?q=`. Возвращает `NameMatch`. Порядок выбора постоянный:
+точное имя, точный псевдоним (`entity_aliases.display_name`), целое слово имени, часть слова.
+Регистр и пробелы по краям не важны, `%` и `_` ищутся как обычные символы. Берётся лучший
+уровень. Если на нём одна сущность, она и возвращается, как раньше. Если несколько, никто не
+выбирается: `NameMatch.candidates` содержит до `CANDIDATES_LIMIT` (10) пар «номер, имя» по
+возрастанию номера, `truncated` показывает, что подошли ещё. Тогда MCP отвечает
+`{"ambiguous": true, "candidates": […], "candidates_truncated": …, "hint": …}`, gateway
+отвечает 409 с тем же списком в `detail`, граф Пульта отдаёт срез без фокуса и с теми же полями.
+Уточнять надо по номеру: `entity_id` или `focus`.
+Слитые сущности слияние удаляет, поэтому в поиск они не попадают. Имена из `merged_from`
+победителя не ищутся. Признака «скрыта» у сущностей нет.
+На Postgres отбор идёт в SQL (`lower` и экранированный `LIKE`). У SQLite `lower` понимает
+только ASCII, поэтому на ней, в тестах, уровни считаются в Python по всем строкам.
+До 26.12.2026 здесь был `ILIKE '%имя%' LIMIT 1` без сортировки, и из двух тёзок
+возвращался случайный.
 
 ### Merge — `vera_shared.graph.merge_actions.apply_merge`
 Единственный путь слияния для пульта, агентов, скрипта и автомата. В одной транзакции: защита
@@ -139,7 +158,7 @@ Predicates: `boss_of`, `reports_to`, `coworker_of`, `co_founder_of`,
 Resolution: `repo.resolve_entity_exact(name)` — `entities.name` exact
 (case-insensitive), then `entity_aliases.display_name`. Unknown name →
 skip (no auto-create). This is the *exact* resolver; `find_entity_by_name`
-is the separate *fuzzy* (`ILIKE %..%`) one used by the MCP entity lookup.
+is the separate ranked one used by the MCP entity lookup (раздел «Поиск по имени»).
 
 Dedup: the `(subject, predicate, object)` soft-upsert is
 `repo.upsert_relationship` — the single source of truth (rel_extract used

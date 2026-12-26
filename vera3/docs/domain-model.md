@@ -213,9 +213,9 @@ ORM-модели графа: `db/models_graph.py` — фасад, реэкспо
   `vera_shared/graph/avatars.py` (`get_avatar`, `upsert_avatar`,
   `list_entities_needing_avatar`).
 
-**Dedup review** («Вера» → «Дубли»): `find_duplicates_by_name` groups
-same-normalized-name entities (mostly *different* people sharing a first name —
-low precision), while `find_alias_collisions` groups entities sharing one
+**Dedup review** («Вера» → «Дубли»): grouping by a bare normalized name was
+removed (mostly *different* people sharing a first name — low precision);
+`find_alias_collisions` groups entities sharing one
 lowercased `@username` — the high-precision "real duplicate" signal (a channel
 posting under its own handle spawns both a `channel` and a `person` entity for
 one handle). Each candidate is shown with its avatar and a `get_entity_dossiers` context block (dominant project, top
