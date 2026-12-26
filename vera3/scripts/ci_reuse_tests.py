@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 import urllib.request
@@ -23,6 +24,7 @@ REQUIRED = (*CORE_JOBS, *(f"console-e2e ({n})" for n in range(1, 6)))
 TREE_ARTIFACT = "tested-tree-"
 API = "https://api.github.com"
 Fetch = Callable[[str], dict[str, Any]]
+_SHA = re.compile(r"[0-9a-f]{40}")
 
 
 def _git(*args: str) -> str:
@@ -103,6 +105,64 @@ def _fetch(path: str) -> dict[str, Any]:
         return json.load(response)
 
 
+def _is_ancestor(base: str, head: str) -> bool:
+    try:
+        _git("merge-base", "--is-ancestor", base, head)
+    except subprocess.CalledProcessError:
+        return False
+    return True
+
+
+def _recovery_base(repo: str, head: str, fetch: Fetch) -> str | None:
+    """Find the latest confirmed deploy of an ancestor among recent master runs."""
+    if not _SHA.fullmatch(head):
+        return None
+    history = fetch(f"/repos/{repo}/actions/workflows/deploy.yml/runs?branch=master&status=success&per_page=50")
+    runs = history["workflow_runs"]
+    if len({run["id"] for run in runs}) != len(runs):
+        return None
+
+    candidates = []
+    for run in runs:
+        sha = run.get("head_sha")
+        source = run.get("head_repository") or {}
+        if (run.get("path") == WORKFLOW and run.get("head_branch") == "master"
+                and run.get("event") in ("push", "workflow_dispatch") and run.get("conclusion") == "success"
+                and source.get("full_name") == repo and isinstance(sha, str) and _SHA.fullmatch(sha)):
+            candidates.append((datetime.fromisoformat(run["updated_at"]), run["id"], sha))
+
+    latest = None
+    for updated, run_id, sha in sorted(candidates, reverse=True):
+        # A deploy job must finish by its run's last update.
+        if latest is not None and updated < latest[0]:
+            break
+        if not _is_ancestor(sha, head):
+            continue
+        jobs = fetch(f"/repos/{repo}/actions/runs/{run_id}/jobs?per_page=100")
+        if not _complete(jobs, ("deploy",)):
+            continue
+        deploy = next(job for job in jobs["jobs"] if job["name"] == "deploy")
+        if deploy.get("head_sha") != sha or not deploy.get("completed_at"):
+            continue
+        completed = datetime.fromisoformat(deploy["completed_at"])
+        if completed <= updated and (latest is None or completed > latest[0]):
+            latest = completed, sha
+    return latest[1] if latest is not None else None
+
+
+def _print_recovery_base() -> int:
+    try:
+        base = _recovery_base(os.environ["GITHUB_REPOSITORY"], os.environ["CI_HEAD"], _fetch)
+    except (OSError, subprocess.CalledProcessError, KeyError, TypeError, ValueError) as exc:
+        print(f"recovery base: {type(exc).__name__}", file=sys.stderr)
+        return 1
+    if base is None:
+        print("recovery base: no confirmed ancestor deployment in recent master runs", file=sys.stderr)
+        return 1
+    print(base)
+    return 0
+
+
 def main() -> None:
     result = False
     try:
@@ -118,4 +178,6 @@ def main() -> None:
 
 
 if __name__ == "__main__":
+    if sys.argv[1:] == ["--recovery-base"]:
+        sys.exit(_print_recovery_base())
     main()

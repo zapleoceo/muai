@@ -186,6 +186,89 @@ def test_cli_requires_browser_unless_the_push_explicitly_allows_no_browser(monke
     assert capsys.readouterr().out.strip() == answer
 
 
+def _production_run(run_id, sha, **overrides):
+    return {"id": run_id, "head_sha": sha, "head_branch": "master", "event": "push", "conclusion": "success",
+            "head_repository": {"full_name": REPO}, "path": ".github/workflows/deploy.yml",
+            "updated_at": "2026-12-24T11:05:00Z"} | overrides
+
+
+def _deploy_job(sha, **overrides):
+    return {"name": "deploy", "head_sha": sha, "conclusion": "success",
+            "completed_at": "2026-12-24T11:00:00Z"} | overrides
+
+
+def _production_api(runs, jobs, *, missing_jobs=0):
+    def fetch(path):
+        if path == f"/repos/{REPO}/actions/workflows/deploy.yml/runs?branch=master&status=success&per_page=50":
+            return {"total_count": len(runs) + 51, "workflow_runs": runs}
+        for run_id, listed in jobs.items():
+            if path == f"/repos/{REPO}/actions/runs/{run_id}/jobs?per_page=100":
+                return {"total_count": len(listed) + missing_jobs, "jobs": listed}
+        pytest.fail(f"Unexpected API request: {path}")
+    return fetch
+
+
+def test_recovery_base_checks_ancestry_and_uses_deploy_completion(repo):
+    _, commit, base, unrelated = repo
+    intermediate = commit("intermediate")
+    head = commit("next")
+    runs = [
+        _production_run(1, base, event="workflow_dispatch"),
+        _production_run(2, intermediate, updated_at="2026-12-24T14:00:00Z"),
+        _production_run(3, unrelated, updated_at="2026-12-24T15:00:00Z"),
+        _production_run(4, head, updated_at="2026-12-24T16:00:00Z"),
+    ]
+    jobs = {
+        1: [_deploy_job(base)],
+        2: [_deploy_job(intermediate, completed_at="2026-12-24T10:30:00Z")],
+        4: [_deploy_job(head, conclusion="skipped")],
+    }
+    assert module["_recovery_base"](REPO, head, _production_api(runs, jobs)) == base
+
+
+@pytest.mark.parametrize("overrides", [
+    {"head_branch": "release/example"},
+    {"event": "pull_request"},
+    {"path": ".github/workflows/other.yml"},
+    {"head_repository": {"full_name": "fork/repo"}},
+    {"conclusion": "failure"},
+    {"head_sha": "master~1"},
+])
+def test_recovery_base_requires_a_production_run(repo, overrides):
+    _, commit, base, _ = repo
+    run = _production_run(1, base) | overrides
+    assert module["_recovery_base"](REPO, commit("next"), _production_api([run], {})) is None
+
+
+@pytest.mark.parametrize(("overrides", "copies", "missing"), [
+    ({}, 1, 1), ({}, 2, 0), ({}, 0, 0), ({"conclusion": "cancelled"}, 1, 0),
+    ({"head_sha": SHA}, 1, 0), ({"completed_at": None}, 1, 0),
+])
+def test_recovery_base_requires_one_confirmed_deploy_job(repo, overrides, copies, missing):
+    _, commit, base, _ = repo
+    fetch = _production_api([_production_run(1, base)], {1: [_deploy_job(base) | overrides] * copies},
+                            missing_jobs=missing)
+    assert module["_recovery_base"](REPO, commit("next"), fetch) is None
+
+
+def test_recovery_base_rejects_invalid_head_before_querying_history():
+    assert module["_recovery_base"](REPO, "master~1", None) is None
+
+
+@pytest.mark.parametrize("confirmed", [True, False])
+def test_recovery_base_cli_only_prints_a_confirmed_sha(repo, monkeypatch, capsys, confirmed):
+    _, commit, base, _ = repo
+    monkeypatch.setenv("GITHUB_REPOSITORY", REPO)
+    monkeypatch.setenv("CI_HEAD", commit("next"))
+    command = module["_print_recovery_base"]
+    jobs = [_deploy_job(base)] if confirmed else []
+    monkeypatch.setitem(command.__globals__, "_fetch", _production_api([_production_run(1, base)], {1: jobs}))
+    assert command() == (0 if confirmed else 1)
+    captured = capsys.readouterr()
+    assert captured.out == (f"{base}\n" if confirmed else "")
+    assert bool(captured.err) is not confirmed
+
+
 def test_deploy_needs_the_proof_or_every_green_test():
     workflow = yaml.safe_load(
         (VERA.parent / ".github/workflows/deploy.yml").read_text(encoding="utf-8"))
