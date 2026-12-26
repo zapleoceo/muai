@@ -18,6 +18,7 @@ from vera_shared.room.passport_poll import FIELDS, INTERVAL, KEY, QUESTION, afte
 
 from vera_mcp import office_rules
 from vera_mcp.auth import client_of, oauth_client_of
+from vera_mcp.room_caller import caller_profile, forget_caller, renew_profile
 from vera_mcp.room_common import DisplayName, Ident, Instance, check_session
 
 # The format is checked by `exact_model`, so that the refusal names the field and the allowed value.
@@ -119,6 +120,7 @@ async def room_executor_register(
         issue_recovery=issue_recovery or recovery_sha256 is not None,
         oauth_client=oauth_client_of(ctx),
     )
+    forget_caller(principal)  # the handle or its epoch may be new: the rest of the call reads the row
     return {
         "ok": True,
         **issued,
@@ -142,6 +144,7 @@ async def room_rules_ack(
         return {"ok": False, "rules_outdated": True, "rules": office_rules.snapshot(), "next_step": "room_rules_ack"}
     principal = client_of(ctx)
     info = await instance_profile(principal, instance, acknowledgement=(version, sha256))
+    renew_profile(principal, instance, info)
     result: dict[str, Any] = {"ok": True, "rules_outdated": False, "version": version}
     if reported(info):
         return {**result, **briefing(info)}
@@ -149,12 +152,14 @@ async def room_rules_ack(
 
 
 async def _registered(actor: str, instance: str | None) -> tuple[bool, dict[str, Any]]:
-    info = await instance_profile(actor, instance) if instance else {}
+    """Inside a Room call the profile read by the boundary, otherwise the row itself."""
+    info = await caller_profile(actor, instance)
     return bool(info.get("executor_model")), info
 
 
 async def registration_gate(actor: str, instance: str | None) -> dict[str, Any]:
-    """Additional guard for direct clients. Public MCP tools also check the rules receipt."""
+    """Guard for a caller that bypasses `require_executor`. Under it `onboarding` has already refused, so the Room
+    tools do not call this. Public MCP tools also check the rules receipt."""
     registered, _ = await _registered(actor, instance)
     if registered or not _strict(actor):
         return {}

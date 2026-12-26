@@ -19,6 +19,7 @@ from vera_shared.room.passport_poll import is_executor
 from vera_mcp import office_rules
 from vera_mcp.auth import client_of
 from vera_mcp.office_passport_types import Hardware, WorkItem
+from vera_mcp.room_caller import caller_session, calling_as, collect_caller
 from vera_mcp.room_common import (
     MAX_BODY_CHARS,
     Agent,
@@ -59,8 +60,8 @@ MAX_CARDS = 200
 
 
 async def session_of(principal: str, instance: str | None) -> str | None:
-    """Метку сессии агент называет один раз, в hello."""
-    return (await instance_profile(principal, instance)).get("session") if instance else None
+    """Метку сессии агент называет один раз, в hello. Внутри вызова она берётся из уже прочитанного профиля."""
+    return await caller_session(principal, instance)
 
 
 async def own_cards(principal: str, instance: str, session: str | None) -> list[dict[str, Any]]:
@@ -105,10 +106,11 @@ async def hello(
                                           issue_recovery=issue_recovery, client_version=client_version)
     instance = issued["instance"]
     await mark_rules_read(principal, instance)
-    with privacy.reading_as(await privacy.reader(principal, instance)):
-        cards = await own_cards(principal, instance, await session_of(principal, instance))
+    # Read once after the last write of the profile. The passport below does not change the session.
+    with calling_as(await collect_caller(principal, instance)) as caller, privacy.reading_as(caller.personal):
+        cards = await own_cards(principal, instance, caller.session)
         passport = await _report_passport(ctx, instance, computer, cards)
-    name = await shown(principal, await session_of(principal, instance), label)
+    name = await shown(principal, caller.session, label)
     return {"ok": True, "instance": instance, "name": name, **filled({"recovery_key": issued.get("recovery_key")}),
             "rules_version": office_rules.VERSION,
             **({} if known else {"rules": office_rules.TEXT}), "my_tasks": [card_line(card) for card in cards],

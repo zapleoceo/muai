@@ -35,6 +35,7 @@ from vera_shared.room.personal import addressee, private_recipient
 
 from vera_mcp import duet_wake, office_rules, room_push, room_wake
 from vera_mcp.auth import client_of
+from vera_mcp.room_caller import caller_session
 from vera_mcp.room_common import (  # noqa: F401
     DEFAULT_LEASE_S,
     MAX_BODY_CHARS,
@@ -49,7 +50,7 @@ from vera_mcp.room_common import (  # noqa: F401
     _room,
     check_session,
 )
-from vera_mcp.room_enrollment import onboarding, registration_gate
+from vera_mcp.room_enrollment import onboarding
 from vera_mcp.room_oauth import configured_agents
 from vera_mcp.room_redact import message_view, messages_view, tasks_view
 from vera_mcp.room_task_tools import (  # noqa: F401
@@ -89,8 +90,7 @@ async def room_post(
     or a Telegram receipt. See office-closure-notices.md for the schema.
     """
     me, to = client_of(ctx), addressee(to)  # before the checks below: each of them compares the recipient
-    if status == "request" and (refused := await registration_gate(me, instance)):
-        return refused
+    # `require_executor` has refused an unregistered sender already, a request too. The hint reuses its profile.
     hint = await onboarding(me, instance)
     if not body.strip():
         raise ToolError("body must not be blank")
@@ -115,7 +115,7 @@ async def room_post(
         reply_id = prior["message_id"]
     sender = check_session(me, session)
     if pm_engine.asks_curator(reply_id):
-        sender = await privacy.verified_session(me, instance)
+        sender = await caller_session(me, instance)
     settle, qid = None, pm_engine.question_of(reply_id)
     card = await agent_answer.card_of(_room(room), qid) if qid else None
     curator = private_recipient(me, sender)
