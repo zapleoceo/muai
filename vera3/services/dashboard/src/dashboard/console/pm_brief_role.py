@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+from collections import Counter
 from typing import Any
 
 from vera_shared.office import common_pool, pm_engine, pm_models
@@ -174,9 +175,10 @@ async def _basis(project: str) -> tuple[Any, Row]:
 
 
 async def _issue(event: Row, row: Row, ready: Row) -> roles.Done | roles.Wait:
+    lacking: Counter = Counter()
     async with st._use() as db:
-        if not await office_pm.executor(db, row):
-            return _wait(event, office_pm.waiting_reason(row), ready, RETRY)
+        if not await office_pm.executor(db, row, lacking):
+            return _wait(event, office_pm.waiting_reason(row, lacking), ready, RETRY)
 
     async def effect() -> None:
         async with st._use() as db:

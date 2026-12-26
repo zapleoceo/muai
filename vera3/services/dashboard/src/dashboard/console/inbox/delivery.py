@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from datetime import datetime, timedelta
 from functools import partial
 
@@ -279,13 +280,19 @@ async def _deliver_pm(db, item, task, now, policy):
         details = pickup_backoff.forget(details, task.responsible, chosen)
     renewed = "deadline" in item.body and "deadline" not in details
     busy: set[str] = set()
+    lacking: Counter = Counter()
     pool = None if policy.get("manual") else await shared(db, task)
     needs = await fitness.card_needs(db, task)
     find = partial(
         selection.pm_routes, db, now, task.project, policy["title"] + " " + policy["goal"],
         skip_task=task.task_id, manual=policy.get("manual"), common_pool=bool(pool), busy=busy,
-        account=policy.get("executor_principal"), needs=needs)
-    routes = await find()
+        account=policy.get("executor_principal"), needs=needs, models=policy.get("models") or ())
+
+    async def routes_now(**kwargs):
+        lacking.clear()  # the reason tells about the last search only
+        return await find(lacking=lacking, **kwargs)
+
+    routes = await routes_now()
     target = task.responsible
     deadline = datetime.fromisoformat(details["deadline"]) if details.get("deadline") else None
     closes = pickup_backoff.closes_at(details)
@@ -309,7 +316,7 @@ async def _deliver_pm(db, item, task, now, policy):
     # after the missed deadline re-enable it once its growing cooldown has elapsed.
     backoff = await pickup_backoff.assess(db, task, details, missed, now, manual=not automatic)
     if backoff.avoid:
-        routes = await find(avoid=backoff.avoid)
+        routes = await routes_now(avoid=backoff.avoid)
         current = routes.get(target)
         unchanged = bool(unchanged and current and current.principal == policy.get("executor_principal"))
         missed.pop("DOT", None)
@@ -348,6 +355,8 @@ async def _deliver_pm(db, item, task, now, policy):
             return False
         reason = (pm_models.waiting(is_personal(task)) if not policy.get("manual")
                   else "Назначенный владельцем исполнитель пока недоступен.")
+        if not policy.get("manual") and policy.get("models"):
+            reason = selection.waiting_for(policy["models"], lacking) + " " + reason
         if exhausted:
             reason = pickup_backoff.reason(exhausted)
         if not policy.get("manual") and await common_pool.card_closed(db, task):
@@ -383,7 +392,14 @@ async def _deliver_pm(db, item, task, now, policy):
     task.next_checkpoint_at = now + ACK
     pm = await db.get(Item, ("office_pm", task.task_id))
     pm.body = {**pm.body, "responsible": replacement, "executor_principal": route.principal,
-               "executor_model": route.model}
+               "executor_model": route.model,
+               "executor_reason": selection.route_reason(route) if policy.get("models") else None}
+    if policy.get("models") and route.below and pm.body.get("trusted", True) and not pm.body.get("qa_required"):
+        # A model below the brief is checked by QA, as the reason says. Once per card.
+        pm.body = {**pm.body, "qa_required": True}
+        await record_event(db, room=task.room, task_id=task.task_id, kind="qa_required", agent="office_dashboard",
+                           source_kind="service", data={"role": "developer", **{k: pm.body.get(k) for k in (
+                               "complexity", "models", "qa_required", "decision_reason", "executor_model")}})
     await issue(db, task, attempt, recipient=route.principal)
     item.body = {k: v for k, v in details.items() if k != "reason"} | retry_context
     await _record_sent(db, item, task, now, attempt, recipient=route.principal,
@@ -519,7 +535,7 @@ async def _retry_automatic(db, item, task, now, *, server_routing=False) -> bool
 
 
 async def _private_wait(db: AsyncSession, now: datetime) -> str:
-    known = await pm_models.profiles(db, now)
+    known = await pm_models.profiles(db, now, unknown=True)
     if not any(pm_models.private_recipient(principal, name) for principal, name, _ in known.values()):
         return "Личные и семейные карточки берут только Дуэт и DOT. Сейчас их нет на связи."
     return ("Личные и семейные карточки берут только Дуэт и DOT. Они на связи, но заняты, на паузе "

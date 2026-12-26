@@ -312,7 +312,8 @@ async def _answer_recipient(db: AsyncSession, row: Task, now: datetime, *,
         db, now, row.project, row.title or "", skip_task=row.task_id,
         private=is_personal(row),
         manual=row.responsible if fixed else None, common_pool=bool(await delivery.shared(db, row)),
-        account=(policy or {}).get("executor_principal"), needs=await fitness.card_needs(db, row))
+        account=(policy or {}).get("executor_principal"), needs=await fitness.card_needs(db, row),
+        models=(policy or {}).get("models") or ())
     # The dispatcher may have asked one of them already. A second session must not get the same card.
     for name in sorted(routes, key=lambda name: (name == previous, name != row.responsible)):
         route = routes[name]

@@ -8,7 +8,7 @@ from typing import NamedTuple
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
-from vera_shared.office import pm_models
+from vera_shared.office import pm_models, pm_reach
 from vera_shared.office.absence import presence_of
 from vera_shared.office.dispatcher_names import (
     DISPATCHER,
@@ -56,7 +56,7 @@ async def choose(db: AsyncSession, now: datetime, first: str) -> Pick:
     names = sorted(_NAMES, key=lambda name: name != first)
     registrations = {reg.executor_id: reg for reg in await registry_repo.current_executors(db)}
     profiles = await pm_models.profiles(db, now)
-    live = await selection._listeners(db, office_room(), now, profiles, registrations)
+    live = await pm_reach.listeners(db, office_room(), now, profiles, registrations)
     for name in names:
         if (name, RECIPIENT) in live:
             return Pick(name, True, owner=name)
