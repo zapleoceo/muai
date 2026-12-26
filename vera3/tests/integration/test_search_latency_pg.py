@@ -101,7 +101,8 @@ async def test_account_match_without_shared_words_still_comes_first(pg_db):
 
 @pytest.mark.asyncio
 async def test_rank_is_computed_after_the_people_filter(pg_db):
-    from brain_search.retrieval import LinkScope, fetch_candidates
+    from brain_search.retrieval import fetch_candidates
+    from brain_search.retrieval_filters import LinkScope
     from vera_shared.links.filters import EventFilter
 
     ids = await _events(pg_db, [("userbot", "аренда виллы", 1), ("userbot", "аренда офиса", 2),
@@ -116,11 +117,11 @@ async def test_rank_is_computed_after_the_people_filter(pg_db):
 
 @pytest.mark.asyncio
 async def test_fts_over_budget_degrades_to_recent_rows(pg_db, monkeypatch):
-    from brain_search import retrieval
+    from brain_search import retrieval, retrieval_primary
     from brain_search.budget import SearchBudget
 
     ids = await _events(pg_db, [("userbot", "аренда", 1), ("userbot", "другое", 2)])
-    monkeypatch.setattr(retrieval, "fts_match_sql",
+    monkeypatch.setattr(retrieval_primary, "fts_match_sql",
                         lambda param="tsq": "(pg_sleep(0.3) IS NOT NULL)")
     found = await retrieval.fetch_candidates(
         ts_query="аренда:*", acc_words=[], time_range=None, project=None,

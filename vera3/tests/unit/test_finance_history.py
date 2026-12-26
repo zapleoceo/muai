@@ -186,7 +186,7 @@ async def test_month_history_private_and_conflicting_edit(sqlite_db):
 
 
 async def test_protected_categories_mask_and_explicit_rule_conflicts(sqlite_db):
-    from dashboard.console.finance import history, sources
+    from dashboard.console.finance import history, letter_decisions, letter_read
     from fastapi import HTTPException
 
     await _receipt("op-601", None, "4", counterparty_verified=True, counterparty_mask="shop-mask")
@@ -223,13 +223,13 @@ async def test_protected_categories_mask_and_explicit_rule_conflicts(sqlite_db):
     assert inherited.value.status_code == 409 and "Подтвердите" in inherited.value.detail
     await history.undo_history(MONTH, view["rev"] + 1)
     assert all(r["rule"] for r in (await history.history_preview(MONTH))["items"] if r["posted"])
-    original = await sources.proposal(rows["4"]["id"])
+    original = await letter_read.proposal(rows["4"]["id"])
     assert original["merchant"]["id"] and "shop-mask" not in str(original)
-    next_item = await sources.proposal(rows["6"]["id"])
+    next_item = await letter_read.proposal(rows["6"]["id"])
     next_item["payer"] = "other"
-    sources.merge_evidence(original, next_item)
+    letter_decisions.merge_evidence(original, next_item)
     assert original["payer"] == "unknown" and original["merchant"]["mixed"]
-    assert not sources.rule_for(original, original, {})
+    assert not letter_decisions.rule_for(original, original, {})
 
 
 async def test_reimport_after_owner_code_preserves_one_operation_and_isolates_rule(sqlite_db):

@@ -385,7 +385,7 @@ export function desktop({ render, mount, onChange, layout }) {
       w.updated = w.readAt = Date.now();
     } catch (err) {
       if (version !== w.version) return;
-      if (background) showStale(current, w.readAt, () => state.reload());
+      if (background) { if (!err.session) showStale(current, w.readAt, () => state.reload()); } // 401: говорит плашка
       else w.rendered.replaceChildren(err.code ? reloadPage(err) : errorPanel(err, () => state.reload()));
     } finally {
       clearTimeout(timer);

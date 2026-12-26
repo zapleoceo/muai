@@ -2,7 +2,12 @@
 from datetime import timedelta
 
 import pytest
-from dashboard.console.inbox import delivery, pickup_backoff
+from dashboard.console.inbox import (
+    delivery,
+    delivery_accept,
+    delivery_issue,
+    pickup_backoff,
+)
 from office_pm_helpers import listening
 from sqlalchemy import select
 from test_office_workspace_revocation import accepted
@@ -57,7 +62,7 @@ async def test_live_device_requires_matching_epoch_and_receipt(sqlite_db, monkey
         for principal, session in (("dot", "Local"), ("claude", None), ("claude", "Other")):
             assert await pm_models.refusal(db, task, now, principal, session,
                                            LeaseIdentity(ident, epoch))
-        assert not await delivery._accepted(db, task, now)
+        assert not await delivery_accept._accepted(db, task, now)
     await tasks.claim(room="main", task_id=key, agent="claude", session="Local",
                       instance=handle, lease_seconds=60)
     async with sqlite_db() as db:
@@ -65,7 +70,7 @@ async def test_live_device_requires_matching_epoch_and_receipt(sqlite_db, monkey
         await delivery._advance(db, ticket, task, now + timedelta(seconds=6), server_dispatcher=True)
         assert ticket.body["state"] == "accepted"
         task.holder_epoch += 1
-        assert not await delivery._accepted(db, task, now)
+        assert not await delivery_accept._accepted(db, task, now)
 
 
 @pytest.mark.parametrize("machine", ["Acer", "Asus"])
@@ -107,10 +112,10 @@ async def test_missed_request_can_retry_after_fresh_poll(sqlite_db, monkeypatch)
     async with sqlite_db() as db:
         task = await db.get(Task, ("main", key))
         await delivery._advance(db, ticket, task, now, server_dispatcher=True)
-        deadline = now + delivery.ACK
+        deadline = now + delivery_issue.ACK
         who = LeaseIdentity(ident, epoch)
         assert await pm_models.refusal(db, task, deadline, "claude", "Local", who)
-        for at in (deadline, deadline + timedelta(seconds=5), deadline + delivery.ACK):
+        for at in (deadline, deadline + timedelta(seconds=5), deadline + delivery_issue.ACK):
             await delivery._advance(db, ticket, task, at, server_dispatcher=True)
             assert ticket.body["state"] == "waiting_executor"
         inst = await db.get(Instance, ident)
@@ -141,7 +146,7 @@ async def test_device_requests_slow_down_for_a_silent_session(sqlite_db, monkeyp
 
         assert await step(at) == "sent"
         for pause in pickup_backoff.PAUSES[:2]:
-            at += delivery.ACK
+            at += delivery_issue.ACK
             assert await step(at) == "waiting_executor"
             assert await step(at + pause - timedelta(seconds=1)) == "waiting_executor"
             at += pause

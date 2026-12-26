@@ -5,8 +5,10 @@ import pytest
 from dashboard.console import repo, stuck_view
 from dashboard.console.inbox import (
     delivery,
+    delivery_issue,
     delivery_recovery,
     delivery_retry,
+    delivery_safety,
     feed,
     jobs,
     pickup_backoff,
@@ -60,7 +62,7 @@ async def test_continue_lifts_snooze_on_already_open_card(sqlite_db, waiting):
         row = await db.get(RoomTaskRow, ("main", "free"))
         assert await snooze_until(db, "main", "free") is None
         assert not (await attention_map(db, [row], now))["main", "free"].owner_paused
-        assert await delivery._safe(db, row)
+        assert await delivery_safety._safe(db, row)
     await owner_task_actions.snooze_by_owner(**kwargs)
     async with sqlite_db() as db:
         assert await snooze_until(db, "main", "free") > now
@@ -115,13 +117,13 @@ async def test_reopens_only_one_delivery_and_escalates_to_dispatcher(sqlite_db, 
         row = await db.get(RoomTaskRow, ("main", "free"))
         await delivery._advance(db, item, row, now)
         assert item.body["state"] == "sent"
-        await delivery._advance(db, item, row, now + delivery.ACK)
-        await delivery._advance(db, item, row, now + 2 * delivery.ACK)
+        await delivery._advance(db, item, row, now + delivery_issue.ACK)
+        await delivery._advance(db, item, row, now + 2 * delivery_issue.ACK)
         messages = (await db.scalars(select(RoomMessageRow).order_by(RoomMessageRow.id))).all()
         assert len(messages) == 2 and messages[-1].body.startswith(DISPATCHER)
         assert row.responsible == "Acer_Inbox" and not row.lease_holder
         row.status = "done"
-        await delivery._advance(db, item, row, now + 3 * delivery.ACK)
+        await delivery._advance(db, item, row, now + 3 * delivery_issue.ACK)
         assert item.body["state"] == "done" and "due" not in item.body
 
 
@@ -267,24 +269,24 @@ async def test_unanswered_automatic_delivery_uses_free_receiver_and_releases_old
         waiting = ConsoleStudioItemRow(kind=jobs.DELIVERY, id="current", body={
             "id": "current", "room": "main", "task": "current", "at": jobs.stamp(now),
             "state": "sent", "target": "Acer_Inbox", "sent_at": jobs.stamp(now),
-            "deadline": jobs.stamp(now + delivery.ACK)})
+            "deadline": jobs.stamp(now + delivery_issue.ACK)})
         db.add(waiting)
         row = await db.get(RoomTaskRow, ("main", "current"))
         row.project = "Vera"
         row.next_action = "Переписка: подготовить ответ"
         await db.commit()
     assert (await selection.presence(now))[1] == {"acer_inbox": 1}
-    assert not (await selection.presence(now + delivery.ACK))[1]
+    assert not (await selection.presence(now + delivery_issue.ACK))[1]
     async with sqlite_db() as db:
         row = await db.get(RoomTaskRow, ("main", "current"))
         item = await db.get(ConsoleStudioItemRow, (jobs.DELIVERY, "current"))
         candidate = await selection.select_executor("Vera", "reply", row.next_action, exclude=["Acer_Inbox"], skip_task=row.task_id)
         assert candidate[0] == "Acer_Vera", candidate
-        assert await delivery._safe(db, row)
-        await delivery._advance(db, item, row, now + delivery.ACK)
+        assert await delivery_safety._safe(db, row)
+        await delivery._advance(db, item, row, now + delivery_issue.ACK)
         assert row.responsible == "Acer_Vera" and row.lease_holder is None, str(item.body)
         assert item.body["target"] == "Acer_Vera" and item.body["unanswered"] == ["Acer_Inbox"]
-        await delivery._advance(db, item, row, now + 2 * delivery.ACK)
+        await delivery._advance(db, item, row, now + 2 * delivery_issue.ACK)
         assert row.responsible == "Acer_Vera" and item.body["state"] == "escalated"
 
 
@@ -294,7 +296,7 @@ async def test_room_next_keeps_an_unexpired_addressed_delivery_for_its_session(s
     now = utc_naive_now()
     await add(sqlite_db, task("reserved"), ConsoleStudioItemRow(kind=jobs.DELIVERY, id="reserved", body={
         "room": "main", "task": "reserved", "state": "sent", "target": "Acer_Inbox",
-        "recipient": "dot", "deadline": jobs.stamp(now + delivery.ACK),
+        "recipient": "dot", "deadline": jobs.stamp(now + delivery_issue.ACK),
     }))
     args = {"room": "main", "project": "Office", "lease_seconds": 120,
             "session": "Acer_Inbox", "account": None}
@@ -417,7 +419,7 @@ async def test_fallback_does_not_offer_to_server_itself(sqlite_db, target, delay
                 assert not await db.scalar(select(RoomMessageRow.id))
             else:
                 assert item.body["state"] == "sent"
-                assert item.body["deadline"] == jobs.stamp(start + delivery.ACK)
+                assert item.body["deadline"] == jobs.stamp(start + delivery_issue.ACK)
             await db.commit()
 
 

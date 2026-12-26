@@ -33,7 +33,7 @@ from vera_shared.room.task_open import open_in_session
 from vera_shared.room.task_status import LIVE_STATUSES
 from vera_shared.timeutil import utc_naive_now
 
-from dashboard.console.inbox import delivery, repo, selection
+from dashboard.console.inbox import delivery_issue, repo, selection
 from dashboard.console.pm_brief import InvalidBrief, brief, messages, old_pm_finishes
 from dashboard.console.studio_team import state as st
 from dashboard.loops import pause
@@ -288,8 +288,8 @@ async def issue(db, live: dict, *, unprepared: bool = False) -> None:
                                  "reserve": route.reserve, "below": route.below})
     if route:
         now = utc_naive_now()
-        task.next_checkpoint_at = now + delivery.ACK
-        await delivery.issue_initial_pm(db, task, route.principal, now, pool=pool)
+        task.next_checkpoint_at = now + delivery_issue.ACK
+        await delivery_issue.issue_initial_pm(db, task, route.principal, now, pool=pool)
     for source in live["sources"]:
         receipt = await st.find(repo.RECEIPT, source)
         if receipt and receipt.get("task_id") == key:

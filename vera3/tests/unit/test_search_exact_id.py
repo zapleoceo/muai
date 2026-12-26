@@ -6,7 +6,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
-from brain_search import retrieval
+from brain_search import retrieval, retrieval_exact, retrieval_primary, retrieval_select
 from brain_search.evidence import EVIDENCE_RULES
 from brain_search.models import SearchQuery
 from brain_search.pipeline import explicit_event_ids
@@ -55,7 +55,7 @@ async def test_exact_id_reads_base_events_without_search_index():
             return SimpleNamespace(all=lambda: [_event(900102), _event(900101)])
 
     session = Session()
-    rows = await retrieval._exact_rows(session, [900101, 900102], "gmail", None)
+    rows = await retrieval_exact._exact_rows(session, [900101, 900102], "gmail", None)
     assert [row.id for row in rows] == [900101, 900102]
     assert session.params["event_id_0"] == 900101
     assert session.params["event_id_1"] == 900102
@@ -78,7 +78,8 @@ async def test_explicit_id_bypasses_fts_and_embedding(monkeypatch):
     primary = AsyncMock(side_effect=AssertionError("FTS must not run"))
     exact = AsyncMock(return_value=[_event(900101)])
     monkeypatch.setattr(retrieval, "get_session", Context)
-    monkeypatch.setattr(retrieval, "_primary_with_degrade", primary)
+    monkeypatch.setattr(retrieval_primary, "_primary_with_degrade", primary)
+    # fetch_candidates ищет `_exact_rows` в своём модуле (импорт из retrieval_exact)
     monkeypatch.setattr(retrieval, "_exact_rows", exact)
     found = await retrieval.fetch_candidates(
         ts_query="unrelated:*", acc_words=[],
@@ -104,7 +105,7 @@ async def test_missing_exact_id_is_not_reported_as_nonexistent(monkeypatch):
     monkeypatch.setenv("INTERNAL_SECRET", "synthetic-test-secret")
     monkeypatch.setattr(search_service, "try_report", AsyncMock(return_value=None))
     monkeypatch.setattr(search_service, "fetch_candidates", AsyncMock(
-        return_value=retrieval.Candidates([], "exact_id")))
+        return_value=retrieval_select.Candidates([], "exact_id")))
     embed = AsyncMock(side_effect=AssertionError("exact lookup needs no embedding"))
     synthesize = AsyncMock(side_effect=AssertionError("no evidence to synthesize"))
     monkeypatch.setattr(search_service, "embed_query", embed)

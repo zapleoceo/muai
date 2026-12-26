@@ -11,7 +11,15 @@ from fastapi import HTTPException
 from vera_shared.finance import repo
 from vera_shared.finance.recipient_name import identifies
 
-from dashboard.console.finance import balances, bybit, bybit_guard, ledger, sources
+from dashboard.console.finance import (
+    balances,
+    budget_agent,
+    bybit,
+    bybit_guard,
+    ledger,
+    letter_decisions,
+    letter_read,
+)
 from dashboard.console.studio_team import state as st
 
 STORE = "finance_bybit"
@@ -170,7 +178,7 @@ async def _read_and_save(scope: str, month_key: str, left: int, right: int, roll
 
 async def proposal(key: str) -> dict | None:
     if key.startswith("evt-"):
-        return await sources.proposal(key)
+        return await letter_read.proposal(key)
     scope = bybit.account_scope()
     if not scope or not key.startswith("bybit-"):
         return None
@@ -191,10 +199,10 @@ async def confirmed(items: Iterable[dict]) -> dict[str, dict]:
     return {hashes[key]: {"confirmed": True, "explanation": words, "needs_review": False} for key, words in said.items()}
 
 
-async def review(month: str, size: int | None = sources.PAGE) -> dict:
+async def review(month: str, size: int | None = budget_agent.PAGE) -> dict:
     """Письма месяца и операции карты Bybit. Журнал читается один раз."""
     rows = await st.rows(ledger.STORE)
-    return await append_review(await sources.BudgetAgent.review(month, size=size, rows=rows), month, rows)
+    return await append_review(await budget_agent.BudgetAgent.review(month, size=size, rows=rows), month, rows)
 
 
 async def append_review(page: dict, month: str, rows: list[dict]) -> dict:
@@ -207,13 +215,13 @@ async def append_review(page: dict, month: str, rows: list[dict]) -> dict:
         return page
     through = min(datetime.combine(last, time(), st.TZ), datetime.now(UTC) - READ_LAG)
     answered = await confirmed(cache["items"].values())
-    known = sources.known_signatures(rows) | {sources.signature(r) for r in page["items"]}
+    known = letter_decisions.known_signatures(rows) | {letter_decisions.signature(r) for r in page["items"]}
     existing = {r["id"]: r for r in rows}
     for key, item in cache["items"].items():
         old = existing.get(key)
         if old and not old.get("reopened"):
             continue
-        signature = sources.signature(item)
+        signature = letter_decisions.signature(item)
         page["items"].append({**item, **answered.get(key, {}), "possible_duplicate": signature in known,
                               "rev": old["rev"] if old else 0})
         known.add(signature)

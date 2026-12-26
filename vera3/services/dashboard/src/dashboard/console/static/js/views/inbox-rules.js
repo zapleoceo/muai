@@ -2,13 +2,20 @@
 import { api } from "../api.js";
 import { h } from "../dom.js";
 
+// Несохранённая правка каждой области: только в памяти вкладки, на сервер не уходит.
+// Выход из Пульта перезагружает страницу, и черновики забываются.
+const drafts = new Map();
+
 export function inboxRulesEditor(agent = "", {standalone = false} = {}) {
   let generation = 0, ready = false, busy = false, catalogLoaded = false;
+  // область, текст которой сейчас в поле, и что о ней последним сказал сервер
+  let shown = null, base = "";
   const writes = new Map();
   const common = h("option", {value:""}, "Общие");
-  const project = h("select", {onchange:() => load()}, common);
+  const project = h("select", {onchange:() => { keepDraft(); load(); }}, common);
   const agents = {dispatcher:"Диспетчер", finance:"Финансист", pm:"Менеджер проекта", otk:"ОТК"};
   const agentKey = key => agent || (key.startsWith("@") ? key.slice(1) : "");
+  const draftKey = key => agent + "\n" + key;
   const scope = h("label", {class:"inbox-rule-scope field", hidden:true}, "Область правил", project);
   const catalogNote = h("span", {class:"muted", hidden:true, role:"status"});
   const field = h("textarea", {rows:standalone ? 9 : 5, maxLength:2000, disabled:true, "aria-label":agent ? "Правила агента" : "Правила диспетчера"});
@@ -22,7 +29,14 @@ export function inboxRulesEditor(agent = "", {standalone = false} = {}) {
     field.disabled = save.disabled = revert.disabled = busy || !ready;
   };
 
-  async function run(request, saved = "") {
+  /** Уходя из области, запомнить её несохранённую правку. */
+  function keepDraft() {
+    if (!ready || shown === null) return;
+    if (field.value === base) drafts.delete(draftKey(shown));
+    else drafts.set(draftKey(shown), field.value);
+  }
+
+  async function run(request, saved = "", {draft = false} = {}) {
     const key = project.value;
     const current = ++generation;
     setBusy(true);
@@ -34,9 +48,14 @@ export function inboxRulesEditor(agent = "", {standalone = false} = {}) {
       if (typeof result?.text !== "string" || !valid) {
         throw new Error("Правила для выбранного проекта недоступны");
       }
-      field.value = result.text;
+      const kept = draft ? drafts.get(draftKey(key)) : undefined;
+      if (kept === result.text) drafts.delete(draftKey(key));
+      const restored = kept !== undefined && kept !== result.text;
+      field.value = restored ? kept : result.text;
+      shown = key;
+      base = result.text;
       ready = true;
-      note.textContent = saved;
+      note.textContent = restored ? "Правка не сохранена" : saved;
     } catch (err) {
       if (current === generation) note.textContent = err.message;
     } finally {
@@ -46,20 +65,25 @@ export function inboxRulesEditor(agent = "", {standalone = false} = {}) {
 
   function load() {
     ready = false;
+    shown = null;
     field.value = "";
     return run(async key => {
       const pending = writes.get(key);
       if (pending) await pending.catch(() => {});
       return agentKey(key) ? api.agentRules(agentKey(key)) : api.inboxRules(key);
-    });
+    }, "", {draft:true});
   }
 
   function write(request, label) {
     return run(async key => {
       const pending = request(key);
       writes.set(key, pending);
-      try { return await pending; }
-      finally { writes.delete(key); }
+      try {
+        const result = await pending;
+        // Записано: черновик этой области больше не нужен, даже если владелец уже ушёл в другую.
+        drafts.delete(draftKey(key));
+        return result;
+      } finally { writes.delete(key); }
     }, label);
   }
 

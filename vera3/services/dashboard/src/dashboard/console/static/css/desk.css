@@ -123,6 +123,12 @@ dialog>header h2{font-size:var(--fs-l)}dialog>.body{padding:var(--space-4)}
 #toast[data-stale] button{flex:none}
 #toast[data-tone=success]{background:linear-gradient(color-mix(in srgb,var(--green) 14%,transparent) 0 0),var(--glass-dialog);box-shadow:inset 3px 0 var(--green),var(--shadow-menu)}
 #toast[data-tone=error]{background:linear-gradient(color-mix(in srgb,var(--red) 14%,transparent) 0 0),var(--glass-dialog);box-shadow:inset 3px 0 var(--red),var(--shadow-menu)}
+/* Сессия закончилась: одна плашка поверх экрана в облике подсказки; под ней всё набранное остаётся. */
+#session-lost{position:fixed;z-index:calc(var(--z-toast) + 1);top:calc(env(safe-area-inset-top) + 38px);left:50%;transform:translateX(-50%);
+  display:flex;align-items:center;justify-content:space-between;gap:12px;width:344px;max-width:calc(100vw - 24px);min-height:52px;
+  padding:10px 16px;color:var(--ink);border-radius:var(--radius-toast);font-size:var(--fs-m);font-weight:var(--fw-medium);
+  background:var(--glass-dialog);box-shadow:var(--shadow-menu);-webkit-backdrop-filter:var(--glass-blur);backdrop-filter:var(--glass-blur)}
+#session-lost a{flex:none;font-weight:var(--fw-semibold)}
 @media(pointer:coarse){#popover .item,.item{min-height:44px}}
 /* Labels of the dock: a pill above the tile for a mouse, a caption under the tile on a narrow screen. */
 @media(min-width:851px){

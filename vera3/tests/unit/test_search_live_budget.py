@@ -8,7 +8,14 @@ from datetime import datetime
 from unittest.mock import AsyncMock
 
 import pytest
-from brain_search import accounts, ann, budget, retrieval, semantic
+from brain_search import (
+    accounts,
+    ann,
+    budget,
+    retrieval_primary,
+    retrieval_select,
+    semantic,
+)
 from brain_search.rows import Candidate
 from sqlalchemy.exc import DBAPIError, OperationalError
 
@@ -74,21 +81,21 @@ async def test_no_proper_nouns_means_no_account_query():
 
 
 def test_ranked_select_fences_the_filter_before_the_rank():
-    sql = str(retrieval._select(extra_cols="ts_rank(x) AS rank", join="LEFT JOIN",
-                                where="a = 1", order="rank DESC", limit_sql="200",
-                                fenced=True))
+    sql = str(retrieval_select._select(extra_cols="ts_rank(x) AS rank", join="LEFT JOIN",
+                                       where="a = 1", order="rank DESC", limit_sql="200",
+                                       fenced=True))
     assert "FROM (SELECT * FROM events WHERE a = 1 OFFSET 0) events" in sql
 
 
 def test_fence_only_under_a_people_filter():
     """Без фильтра людей ограда теряла параллельный план (2 → 10 с на проде)."""
-    assert retrieval._fenced_rank(" AND EXISTS (…)") is True
-    assert retrieval._fenced_rank("") is False
+    assert retrieval_primary._fenced_rank(" AND EXISTS (…)") is True
+    assert retrieval_primary._fenced_rank("") is False
 
 
 def test_plain_select_is_unchanged():
-    sql = str(retrieval._select(extra_cols="0.0 AS rank", join="LEFT JOIN",
-                                where="a = 1", order="id", limit_sql="5"))
+    sql = str(retrieval_select._select(extra_cols="0.0 AS rank", join="LEFT JOIN",
+                                       where="a = 1", order="id", limit_sql="5"))
     assert "OFFSET 0" not in sql and "WHERE a = 1" in sql
 
 
@@ -103,11 +110,11 @@ async def test_fts_over_budget_falls_back_to_the_query_without_words(monkeypatch
         calls.append(ts_query)
         if ts_query:
             raise _db_error(QueryCanceledError)
-        return retrieval.Candidates([_cand(5, None)], "vector+recent")
+        return retrieval_select.Candidates([_cand(5, None)], "vector+recent")
 
-    monkeypatch.setattr(retrieval, "_primary", _primary)
+    monkeypatch.setattr(retrieval_primary, "_primary", _primary)
     s = _Session()
-    found, with_vec = await retrieval._primary_within(
+    found, with_vec = await retrieval_primary._primary_within(
         s, fts_timeout_ms=1500, ts_query="жил:*", acc_words=[], time_range=None,
         project=None, q_vec=[0.1], limit=8)
     assert found.mode == "vector+recent" and with_vec is True
@@ -123,10 +130,10 @@ async def test_lock_still_degrades_to_no_vector_under_a_budget(monkeypatch):
         modes.append(with_vec)
         if with_vec:
             raise _db_error(LockNotAvailableError)
-        return retrieval.Candidates([], "fts")
+        return retrieval_select.Candidates([], "fts")
 
-    monkeypatch.setattr(retrieval, "_primary", _primary)
-    _found, with_vec = await retrieval._primary_within(
+    monkeypatch.setattr(retrieval_primary, "_primary", _primary)
+    _found, with_vec = await retrieval_primary._primary_within(
         _Session(), fts_timeout_ms=1500, ts_query="x:*", acc_words=[], time_range=None,
         project=None, q_vec=[0.1], limit=8)
     assert modes == [True, False] and with_vec is False
@@ -134,11 +141,11 @@ async def test_lock_still_degrades_to_no_vector_under_a_budget(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_without_budget_there_is_no_statement_timeout(monkeypatch):
-    monkeypatch.setattr(retrieval, "_primary",
-                        AsyncMock(return_value=retrieval.Candidates([], "fts")))
+    monkeypatch.setattr(retrieval_primary, "_primary",
+                        AsyncMock(return_value=retrieval_select.Candidates([], "fts")))
     s = _Session()
-    await retrieval._primary_within(s, ts_query="x:*", acc_words=[], time_range=None,
-                                    project=None, q_vec=None, limit=8)
+    await retrieval_primary._primary_within(s, ts_query="x:*", acc_words=[], time_range=None,
+                                            project=None, q_vec=None, limit=8)
     assert not any("timeout" in p for p in s.params)
 
 

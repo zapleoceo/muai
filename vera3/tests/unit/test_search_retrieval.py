@@ -12,7 +12,7 @@ from unittest.mock import AsyncMock
 import pytest
 from brain_search import pipeline as bs
 from brain_search.pipeline import query_terms
-from brain_search.retrieval import account_clause, project_clause
+from brain_search.retrieval_filters import account_clause, project_clause
 
 # ─── разбор запроса ─────────────────────────────────────────────────────────
 
