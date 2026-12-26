@@ -58,7 +58,7 @@ _PULT = {*_BOT_AND_MCP, "FINANCE_INBOX", "FINANCE_READ", "OFFICE_JANITOR_REPOS",
 #: Модуль с чтением загружается, но служба эту функцию не зовёт. Вызов появился — имя переезжает в services.
 IDLE = {
     "mcp": _BOT,
-    "bot-telegram": {"OFFICE_QA_ENGINE", "PULT_MCP_CLIENTS", "TELEGRAM_DUET_SETUP"},
+    "bot-telegram": {"PULT_MCP_CLIENTS", "TELEGRAM_DUET_SETUP"},
     "dashboard": {*_BOT_AND_MCP, "MEMORY_AGENT_QUEUE", "MEMORY_MODELS"},
     "dispatcher": {*_PULT, "FINANCE_BYBIT_BACKFILL_DAYS", "FINANCE_EXPLAIN", "FINANCIER", "FINANCIER_BACKLOG",
                    "FINANCIER_ENGINE"},

@@ -19,7 +19,16 @@ from dashboard.console.studio_team import state as st
 from sqlalchemy import select
 from test_office_qa_role import BASE, CHOICE, REPO, SHA, TREE, file, pull, run
 from vera_shared.db.models_room import RoomMessageRow, RoomTaskEventRow, RoomTaskRow
-from vera_shared.room import qa, qa_broker, tasks
+from vera_shared.room import (
+    qa,
+    qa_broker,
+    qa_queue,
+    qa_submit,
+    qa_switch,
+    qa_take,
+    qa_verdict,
+    tasks,
+)
 from vera_shared.room.task_events import record_event
 
 pytestmark = pytest.mark.asyncio
@@ -134,11 +143,11 @@ async def card(db, agent="dot"):
 
 
 async def submit(agent="dot", token=1, sha=SHA):
-    return await qa.submit(**KEY, agent=agent, fencing_token=token, repo="muai", pr=7, sha=sha)
+    return await qa_submit.submit(**KEY, agent=agent, fencing_token=token, repo="muai", pr=7, sha=sha)
 
 
 async def state():
-    return (await qa.instructions("main", [KEY]))["code"]["state"]
+    return (await qa_queue.instructions("main", [KEY]))["code"]["state"]
 
 
 async def events(db, kind):
@@ -161,7 +170,7 @@ async def test_green_ci_gives_one_look_and_a_verdict(engine, github):
         await poll()
     assert await state() == "qa_running" and len(await store.rows()) == 1
     with pytest.raises(tasks.TaskBusy):  # a person cannot start the same submission in parallel
-        await qa.take(**KEY, revision=(await events(engine, "qa_submitted"))[0].id, sha=SHA, reviewer="claude-duet")
+        await qa_take.take(**KEY, revision=(await events(engine, "qa_submitted"))[0].id, sha=SHA, reviewer="claude-duet")
     asked, waits = await drive([answer()])
     assert [a["diff"] for a in asked] == [github.diff] and not waits
     [passed] = await events(engine, "qa_passed")
@@ -174,13 +183,13 @@ async def test_a_trial_takes_one_submission_and_ends_by_itself(engine, github, m
     monkeypatch.setenv("OFFICE_QA_ENGINE", f"code@{SHA}")
     await card(engine)
     await submit()
-    [item] = await qa.pending("main", review_only=True)
+    [item] = await qa_queue.pending("main", review_only=True)
     proof = (item["revision"], 29, "b" * 40, "c" * 40)
     with pytest.raises(tasks.TaskBusy, match="движок"):  # the MCP worker leaves it alone
-        await qa.start("main", "code", *proof)
+        await qa_take.start("main", "code", *proof)
     await poll()
-    [running] = await qa.pending("main", review_only=True)
-    assert running["state"] == "qa_running" and qa.engine_takes("code", running["state"], running)
+    [running] = await qa_queue.pending("main", review_only=True)
+    assert running["state"] == "qa_running" and qa_switch.engine_takes("code", running["state"], running)
     asked, _ = await drive([answer()])
     assert len(asked) == 1 and await state() == "qa_passed"
     assert studio_broker.request.__self__.bodies[0]["no_paid"] is True
@@ -197,7 +206,7 @@ async def test_a_failed_trial_is_not_repeated_by_the_engine(engine, github, monk
     await poll()
     assert await state() == "qa_fallback"
     [fallback] = await events(engine, "qa_fallback")
-    assert fallback.data["recipient"] == "claude-duet" and not qa.engine_takes("code", fallback.kind, fallback.data)
+    assert fallback.data["recipient"] == "claude-duet" and not qa_switch.engine_takes("code", fallback.kind, fallback.data)
     await poll()
     assert len(await store.rows()) == 1 and await state() == "qa_fallback"
 
@@ -209,8 +218,8 @@ async def test_the_engine_leaves_other_submissions(engine, github, monkeypatch, 
     await submit()
     await poll()
     assert await state() == "qa_submitted" and await store.rows() == []
-    [item] = await qa.pending("main", review_only=True)
-    await qa.start("main", "code", item["revision"], 29, "b" * 40, "c" * 40)
+    [item] = await qa_queue.pending("main", review_only=True)
+    await qa_take.start("main", "code", item["revision"], 29, "b" * 40, "c" * 40)
     assert await state() == "qa_running"
 
 
@@ -452,9 +461,9 @@ async def test_same_sha_of_a_new_holder_keeps_the_verdict(engine, github):
 async def test_verdict_of_a_person_is_not_carried_to_that_person(engine, github):
     await card(engine)
     revision = (await submit())["revision"]
-    taken = await qa.take(**KEY, revision=revision, sha=SHA, reviewer="claude-duet")
-    await qa.finish(**KEY, revision=taken["revision"], approved=True, reason="Смотрел", reviewer="claude-duet",
-                    evidence={"sha": SHA, "ci": 29, "ci_status": "success", "base": BASE})
+    taken = await qa_take.take(**KEY, revision=revision, sha=SHA, reviewer="claude-duet")
+    await qa_verdict.finish(**KEY, revision=taken["revision"], approved=True, reason="Смотрел", reviewer="claude-duet",
+                            evidence={"sha": SHA, "ci": 29, "ci_status": "success", "base": BASE})
     token = await change_holder(engine, "claude-duet")
     await submit("claude-duet", token)
     await poll()
@@ -516,7 +525,7 @@ async def test_one_switch_keeps_a_single_reviewer(engine, github, monkeypatch):
     await qa_worker.review_pass(cutoff)
     assert not checked
     with pytest.raises(tasks.TaskBusy):
-        await qa.start(**KEY, revision=rev, ci=None, base=BASE, tree=None)
+        await qa_take.start(**KEY, revision=rev, ci=None, base=BASE, tree=None)
     # off: the engine takes nothing, the worker reviews as before
     monkeypatch.setenv("OFFICE_QA_ENGINE", "0")
     calls = len(github.calls)
@@ -525,8 +534,8 @@ async def test_one_switch_keeps_a_single_reviewer(engine, github, monkeypatch):
     await qa_worker.review_pass(cutoff)
     assert len(checked) == 1
     # a job the worker had already sent is finished by the worker after the switch
-    started, _, _ = await qa.start(**KEY, revision=rev, ci=None, base=BASE, tree=None)
-    await qa.remember_job("main", "code", started, 123, {"v": 1})
+    started, _, _ = await qa_take.start(**KEY, revision=rev, ci=None, base=BASE, tree=None)
+    await qa_take.remember_job("main", "code", started, 123, {"v": 1})
     monkeypatch.setenv("OFFICE_QA_ENGINE", "1")
     await poll()
     assert not await store.rows()
@@ -538,7 +547,7 @@ async def test_start_lost_by_the_worker_is_taken_over(engine, github, monkeypatc
     await card(engine)
     rev = (await submit())["revision"]
     monkeypatch.setenv("OFFICE_QA_ENGINE", "0")
-    await qa.start(**KEY, revision=rev, ci=None, base=BASE, tree=None)  # restarted before it sent the job
+    await qa_take.start(**KEY, revision=rev, ci=None, base=BASE, tree=None)  # restarted before it sent the job
     monkeypatch.setenv("OFFICE_QA_ENGINE", "1")
     await poll()
     assert not await store.rows()  # may still be working

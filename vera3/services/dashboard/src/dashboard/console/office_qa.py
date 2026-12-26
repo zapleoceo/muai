@@ -160,7 +160,7 @@ def still_current(memo: Row, item: Row, pull: Row, runs: list[Row], diff: str) -
 
 
 def verdict(memo: Row) -> tuple[bool | None, str, Row] | None:
-    """(approved, reason, evidence) for `qa.finish`, or None while a part is unread.
+    """(approved, reason, evidence) for `qa_verdict.finish`, or None while a part is unread.
 
     approved=None sends the card to the manual reviewer: a file the model cannot read is never approved.
     """

@@ -41,7 +41,7 @@ async def test_review_sends_only_diff_of_confirmed_revision(monkeypatch):
         started.append(args)
         return {"status": "qa_running"}
 
-    monkeypatch.setattr(qa_worker.qa, "pending", pending)
+    monkeypatch.setattr(qa_worker.qa_queue, "pending", pending)
     monkeypatch.setattr(qa_worker.qa_broker, "check", check)
     client = qa_worker.ci_github.client
     monkeypatch.setattr(qa_worker.ci_github, "client", lambda: client(httpx.MockTransport(github)))
