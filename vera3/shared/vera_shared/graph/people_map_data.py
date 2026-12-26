@@ -43,10 +43,14 @@ async def project_people(ids: list[int], center_id: int, owner_id: int | None) -
             text("SELECT pm.project, a.entity_id FROM entity_aliases a "
                  "JOIN project_membership pm ON pm.kind = 'person' "
                  "AND a.identifier = 'user:' || pm.key "
-                 "WHERE a.source = 'telegram' AND a.entity_id IN :ids AND pm.project IN ("
-                 "  SELECT own.project FROM project_membership own "
-                 "  WHERE (:is_owner AND own.kind = 'chat') OR (own.kind = 'person' AND 'user:' || own.key IN ("
-                 "    SELECT identifier FROM entity_aliases WHERE source = 'telegram' AND entity_id = :center)))")
+                 "WHERE a.source = 'telegram' AND a.entity_id IN :ids "
+                 "AND pm.source = 'derived:chat' AND pm.project IN ('itstep', 'veranda') "
+                 "AND EXISTS (SELECT 1 FROM project_membership chat WHERE chat.project = pm.project "
+                 "AND chat.kind = 'chat' AND (chat.source LIKE 'folder:%' OR chat.source LIKE 'name:%')) "
+                 "AND (:is_owner OR EXISTS (SELECT 1 FROM project_membership own "
+                 "WHERE own.project = pm.project AND own.kind = 'person' AND own.source = 'derived:chat' "
+                 "AND 'user:' || own.key IN (SELECT identifier FROM entity_aliases "
+                 "WHERE source = 'telegram' AND entity_id = :center)))")
             .bindparams(bindparam("ids", expanding=True)),
             {"ids": ids, "center": center_id, "is_owner": center_id == owner_id})).all()
     out: dict[str, set[int]] = {}
@@ -63,10 +67,12 @@ async def group_people(ids: list[int], center_id: int) -> dict[tuple[int, str], 
         rows = (await s.execute(
             text("SELECT g.id, g.name, m.child_entity_id FROM memberships m "
                  "JOIN entities g ON g.id = m.parent_entity_id "
-                 "WHERE m.is_current AND m.child_entity_id IN :ids AND m.parent_entity_id IN ("
-                 "  SELECT parent_entity_id FROM memberships WHERE is_current AND parent_entity_id IN ("
-                 "    SELECT parent_entity_id FROM memberships WHERE is_current AND child_entity_id = :center) "
-                 "  GROUP BY parent_entity_id HAVING COUNT(*) BETWEEN :low AND :high)")
+                 "WHERE g.type IN ('group', 'supergroup') AND m.is_current AND m.source = 'telegram' "
+                 "AND m.child_entity_id IN :ids AND m.parent_entity_id IN ("
+                 "  SELECT parent_entity_id FROM memberships WHERE is_current AND source = 'telegram' "
+                 "  AND parent_entity_id IN (SELECT parent_entity_id FROM memberships "
+                 "  WHERE is_current AND source = 'telegram' AND child_entity_id = :center) "
+                 "  GROUP BY parent_entity_id HAVING COUNT(DISTINCT child_entity_id) BETWEEN :low AND :high)")
             .bindparams(bindparam("ids", expanding=True)),
             {"ids": ids, "center": center_id, "low": GROUP_MIN, "high": GROUP_MAX})).all()
     out: dict[tuple[int, str], set[int]] = {}
