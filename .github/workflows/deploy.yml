@@ -383,9 +383,10 @@ jobs:
         run: mypy shared/vera_shared --ignore-missing-imports
         continue-on-error: true  # 115 известных ошибок; зелёный job, ошибки — в аннотациях
 
-  # Отдельно от `test`: здесь нужен Chromium. Три шарда по файлам, как у
+  # Отдельно от `test`: здесь нужен Chromium. Пять шардов по файлам, как у
   # test-shard, но внутри шарда один процесс: с xdist браузерные тесты
-  # 23.12.2026 не уложились в 20 минут (обычно 4–7).
+  # 23.12.2026 не уложились в 20 минут. Из трёх шардов 26.12.2026 один
+  # на медленной машине упёрся в 20 минут на 83%.
   console-e2e:
     needs: [docs, quality, collect]
     if: needs.docs.outputs.tested != 'true'
@@ -394,7 +395,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3]
+        shard: [1, 2, 3, 4, 5]
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
@@ -417,7 +418,7 @@ jobs:
         working-directory: vera3
         env:
           CONSOLE_E2E: "1"
-          PYTEST_SHARD: ${{ matrix.shard }}/3
+          PYTEST_SHARD: ${{ matrix.shard }}/5
         # Отбор по фикстуре chromium, а не по имени: по маске *_browser.py 13 файлов не запускались нигде.
         run: pytest $(grep -lw chromium tests/unit/test_*.py) -q
 
