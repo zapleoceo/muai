@@ -47,6 +47,7 @@ async def test_pr_wait_stays_out_of_pickup_even_after_deploy(sqlite_db, monkeypa
     async with get_session() as db:
         row = await db.get(RoomTaskRow, ("main", "release"))
         row.project, row.auto_pickup = "muai", True
+        row.last_progress_text = f"Реализация опубликована в #1080, exact {'a' * 40}."
     now = utc_naive_now() + 10 * MIN
     ref = PrRef("zapleoceo/muai", 1080)
     wait_until = (await get("release")).waiting_until
@@ -67,14 +68,21 @@ async def test_pr_wait_stays_out_of_pickup_even_after_deploy(sqlite_db, monkeypa
             row = await db.get(RoomTaskRow, ("main", "release"))
             label = (await attention_map(db, [row], now))["main", "release"]
             assert text in label.label_ru
+            assert label.label_ru.startswith("Ждём завершение полного CI #1080")
             assert row.waiting_until == wait_until and row.status == "open"
             assert not await recover(db, row, label, now)
             assert not await queue_checks._still_eligible(db, row, now, "dot")
 
     async with get_session() as db:
         row = await db.get(RoomTaskRow, ("main", "release"))
-        row.waiting_reason = "Ждём правку зависимой работы. См. #1080."
+        row.waiting_reason = f"Ждём завершение полного CI #1079 exact {'a' * 40}, затем начать разработку"
         assert await queue_checks._still_eligible(db, row, now, "dot")
+        row.waiting_reason = f"Ждём CI #1080 exact {'a' * 40}"
+        row.last_progress_text = f"Реализация опубликована в #1080.\nСоседний PR #1079 exact {'a' * 40}"
+        assert await queue_checks._still_eligible(db, row, now, "dot")
+        row.project = "Veranda"
+        row.waiting_reason = "Выпуск PR https://github.com/zapleoceo/veranda_my/pull/120"
+        assert not await queue_checks._still_eligible(db, row, now, "dot")
 
 
 async def test_requeue_timed_wait_once_without_forcing_automatic_pickup(sqlite_db, monkeypatch):

@@ -34,7 +34,7 @@ def _revision(row: Task) -> tuple[str, int, datetime, str | None]:
 
 
 async def _record(snapshot: Task, ref: PrRef, status: PrStatus, stage: str, now: datetime) -> None:
-    reason = release_reason(ref, stage)
+    reason = release_reason(snapshot.waiting_reason or "", stage)
     if snapshot.waiting_reason == reason:
         return
     async with get_session() as db:
