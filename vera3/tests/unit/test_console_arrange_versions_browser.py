@@ -4,11 +4,11 @@ from __future__ import annotations
 
 import asyncio
 import re
-from collections.abc import AsyncIterator
 from typing import TYPE_CHECKING
 
 import pytest
 import pytest_asyncio
+from dashboard.console.pages import STATIC_VERSION
 from test_console_arrange_browser import DOCK
 from test_console_browser import (  # noqa: F401
     chromium,
@@ -30,16 +30,13 @@ RESET_OFFLINE = "Порядок не сбросился."
 
 
 @pytest_asyncio.fixture
-async def desk(chromium: Browser, served: str, width: int) -> AsyncIterator[BrowserContext]:
+async def desk(chromium: Browser, served: str, width: int) -> BrowserContext:
     context = await chromium.new_context(viewport={"width": width, "height": 800}, reduced_motion="reduce")
     await context.add_cookies([{"name": session.CONSOLE_COOKIE, "value": console_token(), "url": served}])
     await context.route(re.compile(r"/console/api/studio/"), studio_api)
     # Keep a stale tab deterministically; the test observes the 409 recovery, not SSE ordering.
     await context.add_init_script("window.EventSource = class extends EventTarget { close() {} };")
-    try:
-        yield context
-    finally:
-        await context.close()
+    return context  # the browser fixture closes it: closing here may cut a route.fetch short
 
 
 async def open_tab(context: BrowserContext, served: str) -> Page:
@@ -47,7 +44,9 @@ async def open_tab(context: BrowserContext, served: str) -> Page:
     await page.goto(f"{served}/console/#summary", wait_until="domcontentloaded")
     await page.locator("#dock [data-id='vera']").wait_for()
     # Observe hydrated preferences before exercising writes unrelated to page startup.
-    await page.evaluate("async () => (await import('/console/static/js/shell/arrange.js')).reloadArrangement()")
+    # The address with the build number is the module the page itself runs; without it this would be a second copy.
+    module = f"/console/static/{STATIC_VERSION}/js/shell/arrange.js"
+    await page.evaluate("async module => (await import(module)).reloadArrangement()", module)
     return page
 
 
@@ -139,6 +138,44 @@ async def test_three_fast_moves_send_the_latest_version_in_order(desk: BrowserCo
     expected = [default[1:i + 1] + default[:1] + default[i + 1:] for i in range(1, 4)]
     assert [w["value"]["order"] for w in writes] == expected
     await expect_order(page, expected[-1])
+
+
+async def test_moves_queued_behind_a_conflict_are_dropped(desk: BrowserContext, served: str) -> None:
+    writer = await open_tab(desk, served)
+    default, shared, version = await seed(writer)
+    page = await open_tab(desk, served)
+    await expect_order(page, shared)
+    await writer.bring_to_front()
+    async with writer.expect_response(PREFS) as write:
+        await move(writer, shared[0])
+    latest = await saved(await write.value, version)
+    await page.bring_to_front()
+    first_started, release_first, writes = asyncio.Event(), asyncio.Event(), []
+
+    async def hold(route: Route) -> None:
+        writes.append(route.request.post_data_json)
+        if len(writes) == 1:
+            first_started.set()
+            await release_first.wait()
+        await route.continue_()
+
+    await page.route(PREFS, hold)
+    await move(page, shared[1])
+    try:
+        async with asyncio.timeout(10):
+            await first_started.wait()
+        await move(page, shared[1])
+        await move(page, shared[1])
+    finally:
+        release_first.set()
+    await playwright.expect(page.locator("#toast")).to_have_text(CONFLICT)
+    await expect_order(page, default)
+    async with page.expect_response(PREFS) as write:
+        await move(page, default[0])
+    await saved(await write.value, latest)
+    # Writes go one by one, so a dropped move would have been sent before this last one.
+    assert [w["updated_at"] for w in writes] == [version, latest]
+    await expect_order(page, [default[1], default[0], *default[2:]])
 
 
 async def test_reset_uses_cas_and_next_insert_uses_null(desk: BrowserContext, served: str) -> None:
