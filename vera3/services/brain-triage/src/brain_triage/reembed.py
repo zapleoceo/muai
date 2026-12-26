@@ -15,6 +15,11 @@ REEMBED_INTERVAL_S берёт порцию таких событий.
     независимо от того, нашлось ли в нём что-то, и по достижении дна
     сбрасывается — старые дыры подбираются медленно, но проход конечен.
 Оба запроса — диапазонный скан events_pkey + anti-join по PK event_embeddings.
+
+Реплик несколько: проход идёт под advisory-замком, иначе один текст оплачивался бы дважды.
+Курсор хвоста лежит в `app_control`, следующий проход любой реплики продолжает с него.
+Замок держит соединение и во время вызова модели: он живёт ровно столько, сколько оно, поэтому
+гибель держателя сразу освобождает работу. Соединение в AUTOCOMMIT, открытой транзакции нет.
 """
 from __future__ import annotations
 
@@ -22,6 +27,8 @@ import asyncio
 import logging
 
 from sqlalchemy import text
+from vera_shared.control import get_control, set_control
+from vera_shared.db.advisory import try_advisory_lock
 from vera_shared.db.engine import get_session
 from vera_shared.llm.circuit import llm_cooldown_remaining_s
 from vera_shared.redact_cut import mask_then_cut
@@ -39,6 +46,8 @@ log = logging.getLogger(__name__)
 HEAD_SPAN = 2000
 TAIL_SPAN = 20000
 _SCAN_FACTOR = 4
+REEMBED_LOCK_KEY = 7_340_046
+CURSOR_KEY = "reembed_cursor"   # пусто — хвост начинается сверху
 
 Candidate = tuple[int, str, str]   # (id, source, content_text)
 
@@ -117,13 +126,23 @@ async def reembed_once(cursor: int | None = None) -> tuple[int | None, int]:
     return next_cursor, written
 
 
+async def run_reembed_cycle() -> int:
+    """Один проход с сохранённого места; → число векторов (-1 — проход ведёт другая реплика)."""
+    async with try_advisory_lock(REEMBED_LOCK_KEY) as got:
+        if not got:
+            return -1
+        saved = await get_control(CURSOR_KEY)
+        cursor, written = await reembed_once(int(saved) if saved else None)
+        await set_control(CURSOR_KEY, "" if cursor is None else str(cursor))
+        if written:
+            log.info("reembed: записано %d векторов, курсор=%s", written, cursor)
+        return written
+
+
 async def reembed_loop() -> None:
-    cursor: int | None = None
     while True:
         await asyncio.sleep(REEMBED_INTERVAL_S)
         try:
-            cursor, written = await reembed_once(cursor)
-            if written:
-                log.info("reembed: записано %d векторов, курсор=%s", written, cursor)
+            await run_reembed_cycle()
         except Exception as e:
             log.warning("reembed error: %s", e)

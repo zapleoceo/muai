@@ -1926,7 +1926,7 @@ Short version: the owner opens the pult, Office → Connectors → Gmail, and pr
    остаётся. Запрос тяжёлый один раз за период (последовательное чтение `events`, ≈ 10 с,
    на `mem_limit` приложения не влияет — всё считает Postgres).
 6. **Откат:** `DROP TABLE pair_stats` и `DELETE FROM schema_migrations WHERE
-   version='040_pair_stats'`; задача сама логирует WARNING и ждёт следующего периода.
+   version='040_pair_stats'`; задача сама логирует ошибку и повторяет проверку через 10 минут.
 
 ## Разрыв связей из дашборда: накат 041
 

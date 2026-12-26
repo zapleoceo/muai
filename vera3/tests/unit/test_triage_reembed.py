@@ -1,6 +1,7 @@
 """reembed: голова (свежие id) + хвост (окно под курсором), оба по диапазону."""
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -118,3 +119,56 @@ async def test_embed_failure_keeps_cursor(env):
     env["embed"].side_effect = lambda texts: [None for _ in texts]
     assert await reembed.reembed_once(50) == (50, 0)
     env["write"].assert_not_awaited()
+
+
+@pytest.fixture
+def store(monkeypatch):
+    """app_control вместо памяти процесса."""
+    saved: dict[str, str] = {}
+
+    async def get(key, default=""):
+        return saved.get(key, default)
+
+    async def put(key, value):
+        saved[key] = value
+
+    @asynccontextmanager
+    async def free(_key):
+        yield True
+
+    monkeypatch.setattr(reembed, "get_control", get)
+    monkeypatch.setattr(reembed, "set_control", put)
+    monkeypatch.setattr(reembed, "try_advisory_lock", free)
+    return saved
+
+
+@pytest.mark.asyncio
+async def test_every_cycle_continues_from_the_saved_place(env, store):
+    tops = []
+    for _ in range(6):
+        await reembed.run_reembed_cycle()
+        tops.append(env["table"].ranges[-1][1])
+    assert tops == [4901, 3901, 2901, 1901, 901, 4901], "дно пройдено — снова сверху"
+
+
+@pytest.mark.asyncio
+async def test_failed_cycle_keeps_the_saved_place(env, store):
+    store[reembed.CURSOR_KEY] = "3000"
+    env["table"].rows = [_tg(4990, GOOD)]
+    env["embed"].side_effect = RuntimeError("broker")
+    with pytest.raises(RuntimeError):
+        await reembed.run_reembed_cycle()
+    assert store == {reembed.CURSOR_KEY: "3000"}
+
+
+@pytest.mark.asyncio
+async def test_busy_lock_means_no_call(env, store, monkeypatch):
+    @asynccontextmanager
+    async def busy(_key):
+        yield False
+
+    monkeypatch.setattr(reembed, "try_advisory_lock", busy)
+    env["table"].rows = [_tg(4990, GOOD)]
+    assert await reembed.run_reembed_cycle() == -1
+    env["embed"].assert_not_awaited()
+    assert store == {}
