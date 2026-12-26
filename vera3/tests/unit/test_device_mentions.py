@@ -20,6 +20,7 @@ from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
 from vera_shared.office import common_pool, device_route, task_intake
 from vera_shared.office.acl import OfficePrincipal
 from vera_shared.office.dispatcher_names import SERVER_DISPATCHER
+from vera_shared.office.owner_task import owner_acts
 from vera_shared.room import handoff, task_queue, tasks
 from vera_shared.room.lease_instances import register_instance
 from vera_shared.room.task_events import record_event
@@ -346,3 +347,40 @@ async def test_new_pm_card_waits_with_a_reason_that_can_be_met(sqlite_db, monkey
     waiting = await st.require(office_pm.KIND, key)
     assert waiting["state"] == "ready" and waiting["stage"] == office_pm.CHOOSING and office_pm._DEVICE in waiting["reason"]
     assert "назначит" not in waiting["reason"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("goal", "directed"), [
+    ("Проверить звук на Acer", True), ("Дополнить отчёт про Acer", False)])
+async def test_owner_ready_brief_retries_without_losing_device_admission(sqlite_db, monkeypatch, goal, directed):
+    """A real PM intake, delivery retry, and lease boundary for an unrelated registered session."""
+    broker = subscription(monkeypatch, registered=False)
+    fresh = await _join(sqlite_db, "claude", "Fresh")
+    await add(sqlite_db, quota(fresh["instance_id"], "claude", epoch=fresh["epoch"]))
+    with owner_acts():
+        key = await office_pm.enqueue(task_id="studio-owner", project="Vera", title="Проверка",
+                                      goal=goal, trusted=True, priority=2)
+    await add(sqlite_db, Item(kind=jobs.DELIVERY, id=key, body={
+        "room": "main", "task": key, "state": "queued", "at": jobs.stamp(utc_naive_now())}))
+    assert await office_pm.tick()
+    pm = await st.require(office_pm.KIND, key)
+    assert pm["state"] == "ready" and pm["by_owner"] and pm["trusted"]
+    assert pm["stage"] == (office_pm.CHOOSING if directed else office_pm.ISSUED)
+    assert not await office_pm.tick()
+    with owner_acts():
+        assert await office_pm.enqueue(task_id="studio-owner", project="Vera", title="Проверка",
+                                       goal=goal, trusted=True, priority=2) == key
+    assert broker.await_count == 1
+    if directed:
+        assert await _step(sqlite_db, utc_naive_now(), key) == (SERVER_DISPATCHER, "waiting_model")
+        async with sqlite_db() as db:
+            row = await db.get(RoomTaskRow, ("main", key))
+            assert await device_route.owner_text(db, row) == ("Проверка", goal)
+            ticket = await db.get(Item, (jobs.DELIVERY, key))
+            assert common_pool.DEVICE in ticket.body["reason"]
+        assert await _next(fresh, "claude", "Fresh") is None
+        with pytest.raises(tasks.TaskBusy, match="common_pool_closed"):
+            await _claim(fresh, key)
+    else:
+        assert await _step(sqlite_db, utc_naive_now(), key) == ("Fresh", "sent")
+        assert (await _next(fresh, "claude", "Fresh"))["task_id"] == key
