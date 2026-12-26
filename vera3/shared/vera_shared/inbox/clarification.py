@@ -13,8 +13,9 @@ from vera_shared.db.models import EventRow
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
 from vera_shared.inbox.routing import JIRA_ONLY
 from vera_shared.inbox.wake import COUNTERS
+from vera_shared.office import answer_rule
 from vera_shared.office.intake_common import office_room
-from vera_shared.pult_bridge import VIA_MCP
+from vera_shared.pult_bridge import SEAT, VIA_MCP
 from vera_shared.redact_view import redact_view
 from vera_shared.timeutil import utc_naive_now
 
@@ -141,13 +142,28 @@ async def owner_answer(event_id: int) -> str | None:
         return item.body.get("answer") if item and item.body["room"] == office_room() else None
 
 
-async def answer_clarification(db: AsyncSession, event_id: int, text: str) -> bool:
-    """First answer wins across Telegram, the panel and different retries."""
+def answer_author(body: dict[str, object]) -> str | None:
+    """Who wrote the current answer. An answer from before the author was recorded is the owner's."""
+    if body.get("status") != "answered":
+        return None
+    by = body.get("answered_by")
+    return by if isinstance(by, str) and by else answer_rule.OWNER
+
+
+async def answer_clarification(db: AsyncSession, event_id: int, text: str, by: str | None = None) -> bool:
+    """The rule of `office.answer_rule`, the same as for questions of Office cards.
+
+    by: None takes the agent of the Pult request (`answer_rule.caller`), else the owner. The first answer counts at once,
+    the owner's answer replaces an agent's one. An agent never replaces an answer and never closes a question that
+    waits for the owner only (`owner_decision` or the words of `pm_consent`): ValueError with `answer_rule.REFUSED`.
+    False: nothing written, the current answer stays.
+    """
     from vera_shared.inbox.policy import record_answer
 
     text = text.strip()
     if not 1 <= len(text) <= 8000:
         raise ValueError("Нужен ответ длиной от 1 до 8000 символов")
+    by = by or answer_rule.caller() or answer_rule.OWNER
     key = str(event_id)
     # Same lock order as rapid._commit. No external call while holding these locks.
     job = await db.get(Item, ("inbox_job", key), with_for_update=True)
@@ -156,15 +172,31 @@ async def answer_clarification(db: AsyncSession, event_id: int, text: str) -> bo
     if (not item or item.body["room"] != office_room()
             or not event or event.triage_status == "hidden"):
         raise ValueError("Вопрос недоступен")
-    if item.body["status"] != "open":
+    body = item.body
+    agent = answer_rule.is_agent(by)
+    if agent and body["status"] == "open" and (body.get("owner_decision") or answer_rule.owner_matter(
+            by, (SEAT.get() or {}).get("session"), body["question"])):
+        raise ValueError(answer_rule.REFUSED)
+    step = answer_rule.verdict(answer_author(body), by)
+    if body["status"] not in ("open", "answered") or step not in (answer_rule.FIRST, answer_rule.REPLACES):
         return False
     now = utc_naive_now().isoformat(timespec="microseconds")
-    body = item.body
-    project = await record_answer(db, event_id, body.get("project"), text, body["question"])
+    # Only the owner's words bind a project or a source (`policy.record_answer`).
+    project = None if agent else await record_answer(db, event_id, body.get("project"), text, body["question"])
     if body.get("revisit"):
         body = {**body, "revisit": {**body["revisit"], "state": "answered"}}
+    replaced = answer_author(body) if step == answer_rule.REPLACES else None
+    if replaced:  # the agent's answer stays in the history
+        old = {k: body.get(k) for k in ("answer", "answered_by", "answered_at", "via_mcp")}
+        body = {**body, "history": [*body.get("history", []), old]}
     item.body = {**body, "status": "answered", "answer": text, "answered_at": now, "via_mcp": VIA_MCP.get(),
-                 "project": project or body.get("project")}
+                 "answered_by": by, "project": project or body.get("project")}
+    receipt = await db.get(Item, ("inbox_receipt", key), with_for_update=True)
+    if replaced and receipt and receipt.body.get("task_id"):
+        # The agent's answer already made a card. Its holder is told, a second dispatch would make a second card.
+        await _tell_the_card(db, event_id, str(receipt.body["task_id"]), replaced)
+        await db.flush()
+        return True
     if not job:
         job = Item(kind="inbox_job", id=key, body={"id": key, "at": now})
         db.add(job)
@@ -173,7 +205,6 @@ async def answer_clarification(db: AsyncSession, event_id: int, text: str) -> bo
     # An answer is a new fact: the attempts spent before it do not count.
     job.body = {k: v for k, v in job.body.items() if k not in {"fence", "revisit", "tail"} | COUNTERS}
     job.body = {**job.body, "state": "queued", "due": now, "clarification": True}
-    receipt = await db.get(Item, ("inbox_receipt", key), with_for_update=True)
     if receipt:
         if receipt.body.get("dispatcher_reaction") == "needs_owner":
             receipt.body = {k: v for k, v in receipt.body.items() if k not in {"dispatcher_reaction", "question"}}
@@ -181,6 +212,23 @@ async def answer_clarification(db: AsyncSession, event_id: int, text: str) -> bo
                         "clarification": True, "reason": "Ответ получен, продолжаю разбор"}
     await db.flush()
     return True
+
+
+async def _tell_the_card(db: AsyncSession, event_id: int, task_id: str, agent: str) -> None:
+    """The holder of the card made by the agent's answer learns that the owner answered otherwise. No text copied."""
+    from vera_shared.db.models_room import RoomTaskRow
+    from vera_shared.room.messages import add_message
+    from vera_shared.room.task_status import FINAL_STATUSES
+
+    room = office_room()
+    task = await db.get(RoomTaskRow, (room, task_id))
+    if task is None or task.status in FINAL_STATUSES:
+        return
+    # An agent never answers after the owner, so one question is replaced once.
+    await add_message(db, room=room, message_id=f"inbox-q-{event_id}-owner", from_agent=answer_rule.OWNER,
+                      to_agent=task.lease_holder, task_id=task_id, status="info",
+                      body=(f"[ответ владельца на уточнение по входящему №{event_id} заменяет ответ {agent}, "
+                            f"прежний остаётся в истории] Сверь работу с новым ответом: #inbox:{event_id}"))
 
 
 async def learn_from_card(db: AsyncSession, room: str, task_id: str, text: str) -> str | None:
