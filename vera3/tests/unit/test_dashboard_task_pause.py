@@ -15,6 +15,7 @@ from dashboard.app import app  # noqa: E402
 from dashboard.auth import COOKIE_NAME  # noqa: E402
 from dashboard.auth_routes import _set_session_cookie  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
+from no_database import no_database  # noqa: E402, F401
 from starlette.responses import Response  # noqa: E402
 from vera_shared.room.tasks import TaskBusy, TaskNotFound  # noqa: E402
 

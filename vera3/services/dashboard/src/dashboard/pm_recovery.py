@@ -21,6 +21,7 @@ from vera_shared.room.ci_wait import CiVerdict
 from vera_shared.room.executor_capacity import quota_only
 from vera_shared.room.personal import is_personal
 from vera_shared.room.queue_checks import _deps_done
+from vera_shared.room.release_wait import release_ref
 from vera_shared.room.review_guard import review_condition
 from vera_shared.room.source_kind import SERVICE
 from vera_shared.room.task_events import record_event
@@ -94,7 +95,7 @@ def _early(row: Task, now: datetime) -> bool:
 
 def _held_back(row: Task, label: Attention, now: datetime, *, quota_parked: bool = False) -> bool:
     states = {"lease_expired", "blocked", "unassigned"} | ({"waiting"} if _early(row, now) else set())
-    return bool(label.owner_paused or label.state not in states
+    return bool(label.owner_paused or label.state not in states or release_ref(row)
                 or row.recovery_hold or row.waiting_decision_owner in {"owner", "dima"}
                 or _unconfirmed_voice(row.refs)
                 or (not quota_parked and row.lease_holder and (not row.lease_until or row.lease_until > now))

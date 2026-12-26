@@ -207,8 +207,9 @@ export const api = {
   queueChanges: (since, activeOnly = false) =>
     request(`api/queue/changes?since=${enc(since)}${activeOnly ? "&active_only=true" : ""}`),
   prefs: () => request("api/prefs"),
-  setPref: (key, value, options = {}) => request(`api/prefs/${enc(key)}`, {
-    method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ value }), ...options }),
+  setPref: (key, value, { updatedAt, ...options } = {}) => request(`api/prefs/${enc(key)}`, {
+    method: "PUT", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ value, updated_at: updatedAt }), ...options }),
   taskSource: (room, id, signal) => request(taskPath(room, id) + "/source",
     {signal, cache:"no-store", redirect:"error"}),
   taskOrigin: (room, id, area) => request(taskPath(room, id) + "/origin" + (area === "all" ? "" : "?area=" + enc(area)),

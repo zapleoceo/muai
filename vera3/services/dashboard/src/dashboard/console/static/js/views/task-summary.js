@@ -6,6 +6,7 @@ import { duration, parseUtc, when } from "../format.js";
 import { avatar, modelOf, ownFace } from "../portraits.js";
 import { actorName, checkpointText, plain, since } from "../ui.js";
 import { estimateFacts, pauseFact, timeBlock } from "./task-estimate.js";
+import { revisions } from "./revision.js";
 import { finished, headline, path } from "./task-state.js";
 import { gist, lastDone, lead, repeats } from "./task-words.js";
 
@@ -106,5 +107,9 @@ export function serviceFacts(card, item) {
 
 export function taskSummary(card, item) {
   return h("section", {class: "task-summary", "aria-label": "Главное о задаче"},
-    track(card, item), doneStep(card, item), nextStep(card, item), timeBlock(card), people(card, item));
+    track(card, item),
+    otherResponsible({...item, responsible: card.responsible}) ?
+      h("span", {}, "Отвечает " + otherResponsible({...item, responsible: card.responsible}).name) :
+      !finished(item) && !item.holder && !card.responsible ? h("span", {}, "Ответственный не назначен") : null,
+    revisions(item, true), doneStep(card, item), nextStep(card, item), timeBlock(card), people(card, item));
 }

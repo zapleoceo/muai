@@ -38,6 +38,7 @@ class PrStatus:
     deployed: bool
     merge_sha: str | None = None
     deploy_run_url: str | None = None
+    state: str | None = None
 
 
 def known_repos(raw: str | None = None) -> dict[str, str]:
