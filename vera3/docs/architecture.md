@@ -325,7 +325,7 @@ Postgres считает частью запроса, поэтому `lock_s` б�
 | `links/context_data.chat_authors` | запрос 120 с | авторы чатов за всю историю |
 | `graph/merge_links` | запрос 120 с | перенос десятков тысяч связей одной правкой |
 | `links/index.reindex_token_report` | запрос 300 с | поиск слова по тексту всех событий |
-| `money/backfill.run`, `scripts/{backfill_chunks,reembed_voyage4,reindex_rels,media_requeue}.py`, счёт и перебор в `backfill_pgvector.py` | запрос 300 с | дозаполнение и полные проходы |
+| `money/backfill.run`, `vera_shared/media_requeue`, `scripts/{backfill_chunks,reembed_voyage4,reindex_rels}.py`, счёт и перебор в `backfill_pgvector.py` | запрос 300 с | дозаполнение и полные проходы |
 | `sync_projects` (`BULK_STATEMENT_S`, `BULK_LOCK_S`) | запрос 1800 с, замок 120 с | массовая правка `events` |
 | `console/studio_team/repo.lock_all` | замок 60 с | очередь за замком Студии |
 | `finance/bybit_guard.hold` | замок `wait_s`, простой 300 с | замок держится, пока читается Bybit |

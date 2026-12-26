@@ -19,11 +19,12 @@ log = logging.getLogger("media-worker")
 # запросов к облачным ключам — вдвое, а не втрое (openrouter отбивал 429 даже
 # при подаче по одному).
 BATCH = int(os.environ.get("MEDIA_BATCH", "2"))
-# Лиз на захват должен покрывать ХУДШУЮ строку: фото ждёт брокера до
-# MEDIA_VISION_DEADLINE_S (900с) плюс скачивание (до 55с). Иначе строку
-# подхватит соседняя реплика: двойного текста не будет (finalize сверяет
-# triage_status), но работа сгорит дважды. Запас держим на рост дедлайна.
-LEASE_MIN = int(os.environ.get("MEDIA_LEASE_MIN", "50"))
+# Бронь короткая: __main__._renewed продлевает её каждые RENEW_S, пока строка в работе, а
+# после гибели процесса она кончается сама. Срок покрывает голосовое целиком (скачивание до
+# 60 с и ответ до 120 с): его вызов без номера задания, и второй, пока идёт первый, стоил бы
+# ещё одной оплаты, если база недоступна для продления.
+LEASE_MIN = int(os.environ.get("MEDIA_LEASE_MIN", "5"))
+RENEW_S = 60.0
 MAX_MEDIA_RETRIES = 3
 BACKOFF_MIN = [2, 15, 60]   # minutes for retry 1, 2, 3
 
@@ -114,24 +115,20 @@ async def _claim_batch(limit: int = BATCH, *, voice_only: bool = False) -> list[
     """
     if limit <= 0:
         return []
+    # Атомарный захват: одним UPDATE ставим срок брони и её владельца и возвращаем строки.
+    # Владелец (media_lease_id) постоянен, пока срок продлевается, и по нему сверяются все
+    # записи. Снимают его _release и итог попытки, поэтому просроченная строка с владельцем
+    # (`died`) означает оборванную попытку.
     kind_filter = (
         "AND metadata->>'media_kind' IN ('voice','audio')" if voice_only else ""
     )
-    # Атомарный lease-claim: одним UPDATE проставляем media_next_retry_at на
-    # LEASE_MIN мин вперёд у выбранных строк и их же возвращаем. Это (а) не даёт
-    # второму инстансу/следующему поллу забрать те же события (claim атомарен
-    # со сменой состояния, чего SELECT FOR UPDATE в отдельной транзакции не
-    # давал), (б) если finalize упадёт — строка не зациклится, лиз оттолкнёт
-    # следующую попытку на LEASE_MIN мин.
     async with get_session() as s:
         rs = (await s.execute(text(f"""
-            UPDATE events SET metadata = jsonb_set(
-                COALESCE(metadata, '{{}}'::jsonb),
-                '{{media_next_retry_at}}',
-                to_jsonb((NOW() + make_interval(mins => {LEASE_MIN}))::text)
-            )
-            WHERE id IN (
-                SELECT id FROM events
+            UPDATE events SET metadata = COALESCE(events.metadata, '{{}}'::jsonb) || jsonb_build_object(
+                'media_next_retry_at', (NOW() + make_interval(mins => {LEASE_MIN}))::text,
+                'media_lease_id', CAST(:lease AS text))
+            FROM (
+                SELECT id, metadata ? 'media_lease_id' AS died FROM events
                 WHERE source = 'telegram' AND triage_status = 'media_pending'
                   AND (
                     metadata->>'media_next_retry_at' IS NULL
@@ -146,22 +143,38 @@ async def _claim_batch(limit: int = BATCH, *, voice_only: bool = False) -> list[
                 ORDER BY (metadata->>'media_kind' IN ('voice','audio')) DESC, id DESC
                 FOR UPDATE SKIP LOCKED
                 LIMIT :lim
-            )
-            RETURNING id, content_text, metadata
-        """), {"lim": limit})).mappings().all()
+            ) picked
+            WHERE events.id = picked.id
+            RETURNING events.id, events.content_text, events.metadata, picked.died
+        """), {"lim": limit, "lease": uuid4().hex})).mappings().all()
     return [dict(r) for r in rs]
+
+
+def _lease(row: dict) -> str | None:
+    return (row.get("metadata") or {}).get("media_lease_id")
+
+
+async def _renew(row: dict) -> None:
+    """Move the end of the own lease. LeaseLost: another worker has the row."""
+    async with get_session() as s:
+        res = await s.execute(text(f"""
+            UPDATE events SET metadata = jsonb_set(metadata, '{{media_next_retry_at}}',
+                to_jsonb((NOW() + make_interval(mins => {LEASE_MIN}))::text))
+            WHERE id = :id AND source = 'telegram' AND triage_status = 'media_pending'
+              AND metadata->>'media_lease_id' = :lease
+        """), {"id": row["id"], "lease": _lease(row)})
+    _own(res, row["id"])
 
 
 async def _release(row: dict) -> None:
     """Give back a row whose recognition was interrupted. Only the own lease is dropped, no attempt is spent,
     and the broker job stays noted: the next worker takes its answer."""
-    lease = (row.get("metadata") or {}).get("media_next_retry_at")
     async with get_session() as s:
         await s.execute(text("""
-            UPDATE events SET metadata = metadata - 'media_next_retry_at'
+            UPDATE events SET metadata = metadata - 'media_next_retry_at' - 'media_lease_id'
             WHERE id = :id AND source = 'telegram' AND triage_status = 'media_pending'
-              AND metadata->>'media_next_retry_at' = :lease
-        """), {"id": row["id"], "lease": lease})
+              AND metadata->>'media_lease_id' = :lease
+        """), {"id": row["id"], "lease": _lease(row)})
     log.info("event %s: interrupted by shutdown → back to the queue", row["id"])
 
 
@@ -180,9 +193,8 @@ async def _note(row: dict, **facts: object) -> None:
         res = await s.execute(text("""
             UPDATE events SET metadata = metadata || CAST(:facts AS jsonb)
             WHERE id = :id AND source = 'telegram' AND triage_status = 'media_pending'
-              AND metadata->>'media_next_retry_at' = :lease
-        """), {"id": row["id"], "facts": json.dumps(facts),
-               "lease": (row.get("metadata") or {}).get("media_next_retry_at")})
+              AND metadata->>'media_lease_id' = :lease
+        """), {"id": row["id"], "facts": json.dumps(facts), "lease": _lease(row)})
     _own(res, row["id"])
 
 
@@ -218,11 +230,11 @@ async def _on_success(event_id: int, meta: dict, append: str, extra_meta: dict |
                 triage_status = 'pending',
                 triage_error = NULL,
                 metadata = (COALESCE(metadata, '{}'::jsonb) || CAST(:extra AS jsonb))
-                           - 'media_job_id' - 'media_submit_key'
+                           - 'media_job_id' - 'media_submit_key' - 'media_lease_id'
             WHERE id = :id AND source = 'telegram' AND triage_status = 'media_pending'
-              AND metadata->>'media_next_retry_at' IS NOT DISTINCT FROM CAST(:lease AS text)
+              AND metadata->>'media_lease_id' IS NOT DISTINCT FROM CAST(:lease AS text)
         """), {"app": append, "extra": json.dumps(extra_meta or {}),
-               "id": event_id, "lease": meta.get("media_next_retry_at")})
+               "id": event_id, "lease": meta.get("media_lease_id")})
     _own(res, event_id)
 
 
@@ -259,12 +271,14 @@ def _plan_failure(meta: dict | None, err: str) -> dict:
 
 
 async def _on_failure(event_id: int, meta: dict, err: str,
-                      carry_meta: dict | None = None) -> str:
+                      carry_meta: dict | None = None, *, keep_job: bool = False) -> str:
     """Apply the failure plan. Degraded events keep their placeholder
     ([photo]/[voice: Ns]) and go to 'pending' so they still enter the brain —
     recognition is best-effort. Returns the action taken for logging.
     `carry_meta` — что попытка хочет передать следующей (media_job_id
-    недосчитанной брокером джобы, media_submit_key неясной отправки); пишется только на ветке ретрая."""
+    недосчитанной брокером джобы, media_submit_key неясной отправки); пишется только на ветке ретрая.
+    `keep_job` — попытка оборвалась, её задание могло дать ответ: при сдаче заметки тоже
+    остаются, и доливка заберёт его, а не оплатит новое."""
     plan = _plan_failure(meta, err)
 
     if plan["degrade"]:
@@ -283,14 +297,16 @@ async def _on_failure(event_id: int, meta: dict, err: str,
                     triage_error = :err,
                     metadata = jsonb_set(
                       jsonb_set(
-                        COALESCE(metadata, '{}'::jsonb) - 'media_job_id' - 'media_submit_key',
+                        (COALESCE(metadata, '{}'::jsonb) - 'media_lease_id'
+                         - 'media_job_id' - 'media_submit_key') || CAST(:kept AS jsonb),
                         '{media_recognition}', '"failed"'
                       ),
                       '{media_permanent}', CAST(:perm AS jsonb)
                     )
                 WHERE id = :id AND source = 'telegram' AND triage_status = 'media_pending'
-                  AND metadata->>'media_next_retry_at' IS NOT DISTINCT FROM CAST(:lease AS text)
-            """), {"err": err[:300], "id": event_id, "lease": meta.get("media_next_retry_at"),
+                  AND metadata->>'media_lease_id' IS NOT DISTINCT FROM CAST(:lease AS text)
+            """), {"err": err[:300], "id": event_id, "lease": meta.get("media_lease_id"),
+                   "kept": json.dumps(carry_meta if keep_job and carry_meta else {}),
                    "perm": "true" if _is_permanent(err) else "false"})
         _own(res, event_id)
         return plan["action"]
@@ -307,7 +323,8 @@ async def _on_failure(event_id: int, meta: dict, err: str,
                     -- media_job_id живёт, пока жива джоба брокера: carry
                     -- приносит его заново для «still pending», а ключ — когда
                     -- судьба отправки неизвестна; другой провал стирает оба.
-                    (COALESCE(metadata, '{}'::jsonb) - 'media_job_id' - 'media_submit_key') || CAST(:carry AS jsonb),
+                    (COALESCE(metadata, '{}'::jsonb) - 'media_lease_id'
+                     - 'media_job_id' - 'media_submit_key') || CAST(:carry AS jsonb),
                     '{media_retry_count}', to_jsonb(CAST(:cnt AS integer))
                   ),
                   '{media_next_retry_at}',
@@ -316,10 +333,10 @@ async def _on_failure(event_id: int, meta: dict, err: str,
                   )
                 )
             WHERE id = :id AND source = 'telegram' AND triage_status = 'media_pending'
-              AND metadata->>'media_next_retry_at' IS NOT DISTINCT FROM CAST(:lease AS text)
+              AND metadata->>'media_lease_id' IS NOT DISTINCT FROM CAST(:lease AS text)
         """), {"err": err[:300], "cnt": plan["retry_count"],
                "backoff": plan["backoff_min"], "id": event_id,
-               "lease": meta.get("media_next_retry_at"),
+               "lease": meta.get("media_lease_id"),
                "carry": json.dumps(carry_meta or {})})
     _own(res, event_id)
     return plan["action"]

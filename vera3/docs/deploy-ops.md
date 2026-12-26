@@ -705,7 +705,8 @@ lower key now clears quietly via `recover ... quiet`.
 - **Логи cron-скриптов** (`vera-backup`, `vera-media-requeue`,
   `vera3-monitor`, `vera3-sync-projects`; сам скрипт доливки очереди с
   2026-08-27 — `scripts/media_requeue.py`, крон запускает его через
-  `docker exec -i vera3-media-worker python -`, имя лога прежнее): `infra/logrotate/vera` →
+  `docker exec -i vera3-media-worker python -`, имя лога прежнее; с 26.12.2026 тот же проход
+  делает сам media-worker, и крон можно снять, см. [`media-worker.md`](media-worker.md)): `infra/logrotate/vera` →
   `/etc/logrotate.d/vera`, weekly ×4 + compress, `su root adm`
   (без него logrotate отказывается: `/var/log` принадлежит `root:syslog`).
 - **Уборка Docker (сервис `prune`)**: висячие образы (`docker image prune -f`,
