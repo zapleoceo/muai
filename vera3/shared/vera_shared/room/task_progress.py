@@ -66,6 +66,25 @@ async def progress_held(s: AsyncSession, row: RoomTaskRow, *, result: str,
         estimate.progress_hint(row, remaining_hours, estimated))}
 
 
+async def estimate_held(s: AsyncSession, row: RoomTaskRow, *, remaining_hours: float | str,
+                        estimate_reason: str | None = None) -> dict[str, Any]:
+    """Подтверждение или уточнение оценки под той же арендой, без завершения ожидания."""
+    if await attestation_for(s, row.room, row.task_id):
+        raise ValueError("attested task permits only receipt completion")
+    hours = estimate.hours(remaining_hours)
+    reason = (estimate_reason or "").strip()
+    if hours != row.estimate_hours and not reason:
+        raise ValueError("Укажите причину новой оценки в estimate_reason.")
+    data = estimate.record(row, hours, reason)
+    if not data:
+        raise ValueError(estimate.HINT_BAD)
+    row.updated_at = utc_naive_now()
+    await record_event(s, room=row.room, task_id=row.task_id, kind="metadata_updated", agent=row.lease_holder,
+                       session=row.holder_session, account=row.holder_account, at=row.updated_at,
+                       fencing_token=row.fencing_token, data={"metadata_changed": True, **data})
+    return task_dict(row)
+
+
 def check_state(state: str) -> None:
     if state not in STATE_KINDS:
         raise ValueError(f"state must be one of {', '.join(STATE_KINDS)}")

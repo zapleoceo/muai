@@ -22,7 +22,7 @@ from vera_mcp.tool_boundary import answer_for
 Text = Annotated[str | None, Field(min_length=1, max_length=4000)]
 Hours = Annotated[float | None, Field(gt=0, le=10_000)]
 STEPS = {"run": "начало или конец работы (run)", "fields": "поля карточки", "progress": "ход работы и оценка",
-         "state": "состояние (state)", "wait": "ожидание"}
+         "estimate_only": "оценка остатка", "state": "состояние (state)", "wait": "ожидание"}
 NO_ESTIMATE = "Впиши, сколько часов твоей работы осталось: remaining_hours."
 
 
@@ -62,9 +62,9 @@ async def task_update(
         "run": run and {"state": run, "stage": stage or "work",
                         "usage": [used.model_dump(exclude_none=True) for used in usage or []]},
         "fields": fields,
-        "progress": (progress or remaining is not None) and {
-            "result": progress or f"Осталось работы: {remaining:g} ч", "remaining_hours": remaining,
-            "estimate_reason": estimate_reason},
+        "progress": progress and {"result": progress, "remaining_hours": remaining, "estimate_reason": estimate_reason},
+        "estimate_only": progress is None and remaining is not None and {
+            "remaining_hours": remaining, "estimate_reason": estimate_reason},
         "state": state and {"state": state, "reason": note},
         "wait": wait_seconds is not None and {
             "until_seconds": wait_seconds, "reason": wait_reason, "ci": wait_ci and wait_ci.model_dump()},

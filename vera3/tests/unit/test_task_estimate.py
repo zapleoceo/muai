@@ -2,11 +2,14 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta
+from unittest.mock import AsyncMock
 
 import pytest
 from dashboard.console.task_estimate import task_estimate
+from mcp.server.mcpserver.exceptions import ToolError
+from vera_mcp import short_task_update
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
-from vera_shared.room import estimate, task_progress, tasks
+from vera_shared.room import estimate, task_progress, task_wait, tasks
 
 pytestmark = pytest.mark.asyncio
 KEY = {"task_id": "est", "room": "main"}
@@ -63,6 +66,32 @@ async def test_estimate_on_a_renewing_claim_is_kept_in_the_journal(sqlite_db):
     assert [e["kind"] for e in events] == ["created", "claimed", "metadata_updated"]
     assert events[-1]["data"] == {"metadata_changed": True, "estimate_hours": 5,
                                   "previous_estimate_hours": 2}
+
+
+async def test_changing_only_the_estimate_preserves_the_wait_and_progress(sqlite_db, monkeypatch):
+    monkeypatch.setattr(short_task_update, "client_of", lambda ctx: "dot")
+    monkeypatch.setattr(short_task_update, "after_write", AsyncMock(return_value={}))
+    await tasks.claim(**KEY, agent="dot", lease_seconds=600, estimate_hours=2)
+    previous = await report()
+    waiting = await task_wait.wait(**KEY, agent="dot", fencing_token=1, until_seconds=300, reason="Ждём выдачи")
+    args = {"task_id": KEY["task_id"], "ctx": None, "fencing_token": 1}
+
+    with pytest.raises(ToolError):
+        await short_task_update.task_update(**args, remaining_hours=3)
+    assert (await log())[-1]["kind"] == "waiting"
+    answer = await short_task_update.task_update(**args, remaining_hours=3, estimate_reason="Уточнены проверки")
+    assert answer["waiting_until"] == waiting["waiting_until"]
+    assert (await short_task_update.task_update(**args, remaining_hours=3))["waiting_until"] == waiting["waiting_until"]
+
+    events = await log()
+    assert [event["kind"] for event in events[-3:]] == ["waiting", "metadata_updated", "metadata_updated"]
+    assert events[-2]["data"]["previous_estimate_hours"] == 2
+    assert events[-2]["data"]["estimate_hours"] == 3
+    assert events[-2]["data"]["estimate_reason"] == "Уточнены проверки"
+    async with sqlite_db() as db:
+        row = await db.get(RoomTaskRow, (KEY["room"], KEY["task_id"]))
+        assert row.last_progress_at.isoformat() == previous["last_progress_at"]
+        assert row.waiting_reason == "Ждём выдачи"
 
 
 def card(status="in_progress", hours=1.0, **extra):
