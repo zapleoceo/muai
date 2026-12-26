@@ -90,19 +90,17 @@ async def _advance(db: AsyncSession, item: Item, task: Task, now: datetime, *,
         rerouted = await delivery_reroute._reroute(db, item, task, now, policy)
         if rerouted is not None:
             return rerouted
-    # Server_Dispatcher is a queue, never a recipient. A dashboard worker
-    # inheriting a ticket must keep the same checks and ACK clock.
+    # Server_Dispatcher is a queue. Inheriting a ticket preserves its checks and ACK clock.
     automatic = not policy and task.auto_pickup and not await pm_owner_choice.owner_assigned(db, task)
     private = is_personal(task)
     grant = bool(automatic and await pm_access.configured(db, task.project))
     addressed = bool(recipient and details.get("sent_at") and details.get("deadline"))
     withdrawn = automatic and addressed and await delivery_hold._withdrawn(db, task, details)
-    # A named executor gets no request until its passport proves what the card needs.
+    # Named requests need a matching passport. Waiting tickets follow pickup backoff.
     chosen, misfit = None, False
     if (automatic and not addressed and task.responsible and task.responsible not in DISPATCHERS
             and (needs := await fitness.card_needs(db, task))):
         chosen = await assignment.assignee(db, task, now, needs)
-        # A card that already waits follows the pauses of pickup_backoff before the next request.
         misfit = (not chosen.ready or details["state"] == "waiting_executor" if chosen
                   else await delivery_reroute._unfit_name(db, task, needs, now))
     if (automatic and not task.responsible and not server_dispatcher
@@ -153,7 +151,6 @@ async def _advance(db: AsyncSession, item: Item, task: Task, now: datetime, *,
             if await delivery_reroute._retry_automatic(db, item, task, now, server_routing=True):
                 return False
             return await delivery_wait._wait_with_server(db, item, task, now)
-        # No guessing an account from a label. Alert the dispatcher once.
         await delivery_issue.issue(db, task, details.get("attempt", 0) + 2, reserve=True)
         jobs.finish(
             item, "unroutable", target=task.responsible, due=now + timedelta(seconds=30),
@@ -161,13 +158,12 @@ async def _advance(db: AsyncSession, item: Item, task: Task, now: datetime, *,
         )
         return False
     if "sent_at" not in details:
-        # The route handler may have sent this request already. Its message names the account.
+        # The route handler may have sent the request to an earlier assignee.
         attempt = details.get("attempt", 0)
         request = selection.pickup_request(task.room, task.task_id, task.responsible, "", attempt=attempt)
         recipient = await db.scalar(select(Message.to_agent).where(
             Message.room == task.room, Message.message_id == request["message_id"]))
         if recipient and not common_pool.in_directory(recipient, task.responsible):
-            # It went to the previous assignee. The new one needs a message of its own.
             recipient, attempt = None, attempt + 3
         recipient = recipient or await delivery_issue.issue(
             db, task, attempt, recipient=chosen.principal if chosen else None)

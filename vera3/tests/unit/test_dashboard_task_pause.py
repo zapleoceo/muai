@@ -11,6 +11,7 @@ os.environ.setdefault("OWNER_TELEGRAM_ID", "169510539")
 os.environ.setdefault("DATABASE_URL", "sqlite+aiosqlite:///:memory:")
 
 import pytest  # noqa: E402
+from dashboard import closed_sessions  # noqa: E402
 from dashboard.app import app  # noqa: E402
 from dashboard.auth import COOKIE_NAME  # noqa: E402
 from dashboard.auth_routes import _set_session_cookie  # noqa: E402
@@ -20,6 +21,11 @@ from vera_shared.room.tasks import TaskBusy, TaskNotFound  # noqa: E402
 
 SAME = {"origin": "http://testserver"}
 ACTIONS = [("pause", True), ("resume", False)]
+
+
+@pytest.fixture(autouse=True)
+def open_owner_session(monkeypatch):
+    monkeypatch.setattr(closed_sessions.repo, "find", AsyncMock(return_value=(False, None)))
 
 
 def cookie() -> dict[str, str]:
