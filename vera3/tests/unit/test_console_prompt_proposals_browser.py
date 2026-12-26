@@ -78,3 +78,96 @@ async def test_review_nightly_changes(served, chromium):
         assert not [error for error in errors if "409" not in error]
     finally:
         await page.context.close()
+
+
+def _effect(days, asked, returned):
+    def side(value):
+        if value is None:
+            return {"before": None, "after": None, "text": "Мало данных: вывода нет"}
+        return {"before": value[0], "after": value[1], "text": "До, после"}
+    counts = {"cards": 10, "asked": 1, "reviews": 10, "rejected": 1}
+    return {"days": days, "project": None, "before": counts, "after": counts,
+            "questions": side(asked), "rejections": side(returned)}
+
+
+def _accepted(ident, label, status="accepted", **extra):
+    return {"id": ident, "key": "triage", "label": label, "reason": "Причина",
+            "decided_at": "2026-12-20T10:00:00Z", "status": status, **extra}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("dark", [True, False], ids=["dark", "light"])
+@pytest.mark.parametrize("width", [375, 1280])
+async def test_accepted_change_shows_before_and_after(served, chromium, width, dark):
+    page, errors = await browser.open_console(chromium, served, width)
+    await page.evaluate("dark => localStorage.setItem('vera-os.dark', dark)", str(dark).lower())
+    await page.reload()
+    accepted = [
+        _accepted("enough", "Секретарь · <b>Разбор</b>", effect=_effect(7, (0.12, 0.07), (0.09, 0.09))),
+        _accepted("early", "Аналитик · Сводка", effect=_effect(2.5, None, (0.1, 0.3))),
+        _accepted("no-field", "Без поля"),
+        _accepted("broken", "Сломанное поле", effect={"days": 7, "questions": "?", "rejections": None}),
+        _accepted("cancelled", "Отменённая", status="reverted", effect=_effect(7, (0.5, 0.1), (0.5, 0.1))),
+        _accepted("rejected", "Отклонённая", status="rejected", effect=_effect(7, (0.5, 0.1), (0.5, 0.1))),
+        _accepted("pending", "Ждёт решения", status="pending", effect=_effect(7, (0.5, 0.1), (0.5, 0.1))),
+    ]
+
+    async def handle(route):
+        url = route.request.url
+        await route.fulfill(json={"items": accepted if url.endswith("/accepted") else []})
+
+    try:
+        await page.route("**/api/prompt-proposals**", handle)
+        await page.evaluate("location.hash='prompt-proposals'")
+        view = page.locator('[data-view="prompt-proposals"]')
+        await expect(view).to_contain_text("Нет предложений на проверку")
+        rows = view.locator(".pp-accepted li")
+        await expect(rows).to_have_count(2)
+        await expect(rows.nth(0).locator(".pp-effect")).to_have_text(
+            "Вопросов вам: было 12%, стало 7%. Возвратов с проверки: было 9%, стало 9%. Сравнение за 7 дней")
+        await expect(rows.nth(0).locator("b").first).to_have_text("Секретарь · <b>Разбор</b>")
+        await expect(rows.nth(0).locator("b b")).to_have_count(0)
+        early = rows.nth(1).locator(".pp-effect")
+        await expect(early).to_have_text("Пока рано судить")
+        assert "%" not in await rows.nth(1).inner_text()
+        for hidden in ("Без поля", "Сломанное поле", "Отменённая", "Отклонённая", "Ждёт решения"):
+            await expect(view).not_to_contain_text(hidden)
+        for word in ("благодаря", "из-за правки", "улучш"):
+            await expect(view.locator(".pp-accepted")).not_to_contain_text(word)
+        await expect(view.locator(".pp-accepted button")).to_have_count(0)
+        assert await page.locator("body.dark").count() == int(dark)
+        assert await browser.no_sideways_scroll(page)
+        await browser.shot(page, f"prompt-effect-{'dark' if dark else 'light'}-{width}")
+        assert errors == []
+    finally:
+        await page.context.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("answer", ["error", "no-items", "no-effect"])
+async def test_screen_unchanged_without_effect(served, chromium, answer):
+    page, errors = await browser.open_console(chromium, served, 1280)
+    pending = [{"id": "1", "key": "triage", "label": "Секретарь", "status": "pending", "before": "Старое",
+                "after": "Новое", "reason": "Причина", "created_at": "2026-12-21T01:30:00Z", "evidence": []}]
+
+    async def handle(route):
+        if not route.request.url.endswith("/accepted"):
+            await route.fulfill(json={"items": pending})
+        elif answer == "error":
+            await route.fulfill(status=500, json={"detail": "сбой"})
+        elif answer == "no-items":
+            await route.fulfill(json={})
+        else:
+            await route.fulfill(json={"items": [_accepted("a", "Без поля")]})
+
+    try:
+        await page.route("**/api/prompt-proposals**", handle)
+        await page.evaluate("location.hash='prompt-proposals'")
+        view = page.locator('[data-view="prompt-proposals"]')
+        await expect(view.locator(".pp-count")).to_have_text("1")
+        await expect(view.get_by_role("button", name="Принять", exact=True)).to_be_enabled()
+        await expect(view.locator(".pp-accepted")).to_be_hidden()
+        await expect(view.locator(".pp-notice")).to_have_text("")
+        assert not [error for error in errors if "500" not in error]
+    finally:
+        await page.context.close()

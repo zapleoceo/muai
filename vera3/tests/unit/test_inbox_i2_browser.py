@@ -15,7 +15,7 @@ chromium = browser.chromium
 pytestmark = pytest.mark.asyncio
 
 AT = "2026-12-15T04:00:00"
-SLA = {"target_ms": 30000, "decided": 20, "late": 2, "in_time_share": 0.9, "median_ms": 4200, "waiting": 1}
+SLA = {"target_ms": 30000, "decided": 20, "late": 2, "in_time_share": 0.9, "median_ms": 4200}
 
 
 def row(ident, reaction, waits, **extra):
@@ -69,7 +69,7 @@ async def test_i2_filters_sla_rules_and_actions(served, chromium):
     sla = view.locator(".inbox-sla summary")
     await expect(sla).to_have_text("SLA 90%")
     await sla.click()
-    await view.get_by_text("SLA решения: 90% за 30 с · медиана 4.2 с · опозданий 2 · ждут вас 1").wait_for()
+    await view.get_by_text("SLA решения за сутки: 90% за 30 с · медиана 4.2 с · опозданий 2", exact=True).wait_for()
     await sla.click()
 
     async with page.expect_response(lambda r: "waiting=1" in r.url):
@@ -318,7 +318,7 @@ async def test_i2_find_open_number_source_and_project(served, chromium, width):
     async with page.expect_response(lambda r: parse_qs(urlsplit(r.url).query).get("q") == ["№627542"]):
         await view.get_by_role("searchbox").fill("№627542")
     assert request_seen[-1]["decision"] == ["undecided"]
-    await expect(view.get_by_role("button", name="Ждут решения · 1", exact=True)).to_have_attribute("aria-pressed", "true")
+    await expect(view.get_by_role("button", name="Ждут решения · всего 1", exact=True)).to_have_attribute("aria-pressed", "true")
     await view.get_by_role("button", name="Фильтры", exact=True).click()
     async with page.expect_response(lambda r: "oldest=1" in r.url):
         await view.get_by_label("Сортировка по дате").select_option("1")

@@ -381,7 +381,8 @@ def _shares(facts, start, end, project):
 def _compare(before, after, part, whole):
     if before[whole] < EFFECT_MIN or after[whole] < EFFECT_MIN:
         return {"before": None, "after": None, "text": LITTLE}
-    shares = [round(side[part] / side[whole], 3) for side in (before, after)]
+    # Whole percents: the only rounding, so the text here and the console show the same number.
+    shares = [round(side[part] / side[whole], 2) for side in (before, after)]
     return {"before": shares[0], "after": shares[1],
             "text": f"До {shares[0]:.0%} из {before[whole]}, после {shares[1]:.0%} из {after[whole]}"}
 

@@ -24,8 +24,8 @@ import { connectedAgents, dispatcherRules, queueEditor } from "./agent-managemen
 
 const POLL_MS = 15000;
 const CHAIN_TTL_MS = 60000;
-const MODE = { legacy:"Прежний разбор", live:"Рабочий режим", shadow:"Теневой расчёт", off:"Выключен",
-  paused:"На паузе", fallback:"Резервный разбор" };
+const MODE = { legacy:"Прежний разбор", live:"Рабочий режим", off:"Выключен",
+  paused:"На паузе" };
 const SOURCE = { get_usage: "Использовано по данным подписки", mixed: "Разные источники лимитов", broker_spend: "Использовано по замеру Брокера", unknown: "источник неизвестен",
   broker_unread: "Лимиты неизвестны: Брокер ещё не получил свежий замер", broker_no_data: "Лимиты неизвестны: провайдер не сообщил ни одного окна",
   broker_login: "Лимиты неизвестны: вход в подписку на сервере не подтверждён" };
@@ -102,7 +102,6 @@ export function dispatcherCard(d, now, chain = null) {
       : `${d.share_pct}% за ${d.target_s} с (${d.within} из ${d.total})`],
     ["Время решения", d.p50_s == null ? "Нет данных" : `медиана ${duration(d.p50_s)} · 90% до ${duration(d.p90_s)}`],
     ["Срывы по причинам", miss || "Нет"],
-    ...(d.shadow_at ? [["Последний теневой расчёт", when(d.shadow_at)]] : []),
     ...(d.runtime_error ? [["Сбой проверки", ROUTE_PROBLEM[d.runtime_error] || d.runtime_error]] : []),
   ]);
   const errors = d.errors.length ? h("ul", { class: "bare" }, ...d.errors.map(e => h("li", {},

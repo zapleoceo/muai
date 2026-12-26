@@ -21,7 +21,6 @@ from dashboard.console.inbox import (
     repo,
     store,
 )
-from dashboard.console.inbox.triage_mode import unified
 from dashboard.console.studio_team import state as st
 from server_dispatcher import service
 from server_dispatcher.decide import decide
@@ -45,7 +44,6 @@ from vera_shared.timeutil import utc_naive_now
 
 @pytest.fixture
 def one(monkeypatch):
-    monkeypatch.setenv("INBOX_TRIAGE", "one")
     # SQLite has no trigger of migration 091, so the screen keeps reading KV here.
     monkeypatch.setenv("INBOX_STORE", "kv")
 
@@ -71,15 +69,11 @@ async def card():
         return await db.get(RoomTaskRow, (office_room(), "vera-inbox-1"))
 
 
-def test_switch_and_the_source_of_truth(monkeypatch):
+def test_the_source_of_truth_ignores_a_leftover_variable(monkeypatch):
     monkeypatch.delenv("INBOX_STORE", raising=False)
-    for value, expected in (("", True), ("one", True), (" LEGACY ", False)):
+    for value in ("", "legacy", "both"):  # the removed switch may still stand in .env
         monkeypatch.setenv("INBOX_TRIAGE", value)
-        assert unified() is expected
-        assert store.mode() == ("tables" if expected else "kv")
-    monkeypatch.setenv("INBOX_TRIAGE", "both")
-    with pytest.raises(ValueError, match="INBOX_TRIAGE"):
-        unified()
+        assert store.mode() == "tables"
 
 
 def verdict(confidence, reaction="no_action"):
@@ -410,9 +404,10 @@ def test_input_without_text(row, route):
 
 
 @pytest.mark.asyncio
-async def test_payment_message_is_read_by_the_dispatcher(sqlite_db, one, monkeypatch):
+async def test_payment_message_is_read_by_the_dispatcher(sqlite_db, one):
     await incoming(sqlite_db)
-    monkeypatch.setattr(rapid.payments, "payment_notice", lambda row: True)
+    async with sqlite_db() as s:
+        (await s.get(EventRow, 1)).content_text = "Payment received"
     receipt = await run(said("to_finance"))
     assert receipt["dispatcher_reaction"] == "to_finance" and receipt["reaction"] == "finance"
 
@@ -422,12 +417,9 @@ async def test_pult_without_the_service_uses_the_same_code(sqlite_db, one, monke
     await incoming(sqlite_db)
     shared = AsyncMock(return_value=(said("no_action"), None))
     monkeypatch.setattr(pult_agent, "decide_row", shared)
-    old = AsyncMock()
-    monkeypatch.setattr(rapid.dispatch, "decide", old)
     await rapid.process_event(await lease(1))
     assert (await st.find(repo.RECEIPT, "1"))["decision"] == "memory"
     assert shared.await_args.args[0].queue.queue == pult_agent.CAPABILITY
-    old.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -446,16 +438,11 @@ async def test_free_route_answers_like_a_queue(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_pulse_releases_events_of_an_interrupted_batch(sqlite_db):
+async def test_pulse_marks_the_config_and_compares_only_tables(sqlite_db):
     await configure()
-    cfg = await st.find("inbox", "config")
-    await st.put("inbox", "config", {**cfg, "ids": [1], "job": 5, "until": "2020-01-01"})
     await mirror.pulse()
     cfg = await st.find("inbox", "config")
-    assert cfg["checked"] and cfg["fast_dispatch"] and not {"ids", "job", "until"} & cfg.keys()
-    await st.put("inbox", "config", {**cfg, "until": "2999-01-01", "ids": [1]})
-    await mirror.pulse()
-    assert (await st.find("inbox", "config"))["ids"] == [1]
+    assert cfg["checked"] and cfg["fast_dispatch"]
     assert await mirror.compare() is None
 
 

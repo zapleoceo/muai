@@ -3,15 +3,18 @@ from __future__ import annotations
 
 import base64
 import json
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
 from console_kit import BASE, client, console_app
 from dashboard.console import whatsapp
-from dashboard.console.inbox import feed, repo, sources, worker
+from dashboard.console.inbox import catchup, feed, repo, sources
 from fastapi import HTTPException
 from test_inbox_dispatch import add, event
+from test_inbox_recovery import configure
 from vera_shared.ingest.authorship import OWNER, resolve_author
+from vera_shared.timeutil import utc_naive_now
 
 pytestmark = pytest.mark.asyncio
 PATH = "/console/api/connectors/whatsapp/"
@@ -86,17 +89,22 @@ async def test_unavailable_and_malformed(monkeypatch, sqlite_db):
         assert "image" not in (await c.post(PATH+"poll", json={})).json()
 
 
-async def test_history_is_context_not_an_automatic_task(sqlite_db):
+async def test_history_is_context_not_an_automatic_task(sqlite_db, monkeypatch):
+    await configure()
+    now = utc_naive_now()
     own = {"direction": "sent", "from_me": True, "author_role": "self"}
     assert resolve_author("whatsapp", own) == OWNER
-    await add(sqlite_db, event(1, source="whatsapp", meta={"history": True}),
-              event(2, source="whatsapp", meta=own),
-              event(3, source="whatsapp", meta={"history": False}),
-              event(4, source="whatsapp", meta={"direction": "received"}))
+    await add(sqlite_db, event(1, source="whatsapp", received_at=now, meta={"history": True}),
+              event(2, source="whatsapp", received_at=now, meta=own),
+              event(3, source="whatsapp", received_at=now, meta={"history": False}),
+              event(4, source="whatsapp", received_at=now, meta={"direction": "received"}))
     found = {m["id"]: m["decision"] for m in (await feed.inbox("", "", "", ""))["items"]}
     assert found["1"] == "memory" and "2" not in found
-    cfg = await worker.configure(True)
-    assert {r["id"] for r in await worker._candidates(cfg, set())} == {3, 4}
+    # The queue itself is PostgreSQL only (test_inbox_server_pg); here is the choice of its inputs.
+    queued = AsyncMock(return_value=0)
+    monkeypatch.setattr(catchup, "_enqueue", queued)
+    await catchup.recover_missing_jobs()
+    assert set(queued.await_args.args[0]) == {3, 4}
     assert len(await repo.events(sources=("whatsapp",))) == 4
 
 

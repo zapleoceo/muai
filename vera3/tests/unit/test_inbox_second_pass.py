@@ -25,7 +25,6 @@ pytestmark = pytest.mark.asyncio
 
 @pytest.fixture
 def one(monkeypatch):
-    monkeypatch.setenv("INBOX_TRIAGE", "one")
     monkeypatch.setenv("INBOX_STORE", "kv")
 
 
@@ -138,13 +137,9 @@ async def test_rows_with_a_result_are_left_alone(sqlite_db, one, over):
     assert not (await st.find(jobs.INPUT, "1")).get("due")
 
 
-async def test_waiting_reply_is_read_again_only_on_the_new_path(sqlite_db, one, monkeypatch):
+async def test_waiting_reply_is_read_again(sqlite_db, one):
     await configure()
     await stuck(sqlite_db, answer_unresolved=False, review=False, dispatcher_reaction="reply_needed")
-    monkeypatch.setenv("INBOX_TRIAGE", "legacy")
-    await second_pass.requeue_old()
-    assert not (await st.find(jobs.INPUT, "1")).get("due")
-    monkeypatch.setenv("INBOX_TRIAGE", "one")
     await second_pass.requeue_old()
     assert (await st.find(repo.RECEIPT, "1"))["decision"] == "pending"
 

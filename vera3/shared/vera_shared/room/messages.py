@@ -6,6 +6,7 @@ Writers never wait for each other: reads and `ack` stop before an id that may st
 """
 from __future__ import annotations
 
+import json
 from collections.abc import Awaitable, Callable, Iterable
 from typing import Any
 
@@ -58,17 +59,18 @@ async def _settled(s: AsyncSession, room: str) -> int:
     return await commit_order.settled(s, TABLE, await _last(s, room))
 
 
-async def held_back(room: str) -> bool:
-    """В комнате есть сообщение, которое ждёт конца чужой транзакции."""
+async def held_back(room: str, message_id: int | None = None) -> bool:
+    """Сообщение (без номера — последнее в комнате) ждёт конца чужой транзакции."""
     async with get_session() as s:
         last = await _last(s, room)
-        return await commit_order.settled(s, TABLE, last) < last
+        return await commit_order.settled(s, TABLE, last) < (last if message_id is None else message_id)
 
 
-async def _notify(s: AsyncSession, room: str) -> None:
+async def _notify(s: AsyncSession, room: str, to_agent: str | None) -> None:
     """Postgres доставит NOTIFY только при commit: откат записи сигнала не даёт."""
     if s.bind.dialect.name == "postgresql":
-        await s.execute(text("SELECT pg_notify(:ch, :room)"), {"ch": NOTIFY_CHANNEL, "room": room})
+        signal = json.dumps({"room": room, "to": to_agent})
+        await s.execute(text("SELECT pg_notify(:ch, :signal)"), {"ch": NOTIFY_CHANNEL, "signal": signal})
 
 
 async def add_message(s: AsyncSession, *, room: str, message_id: str, from_agent: str,
@@ -84,7 +86,7 @@ async def add_message(s: AsyncSession, *, room: str, message_id: str, from_agent
     s.add(row)
     await s.flush()
     await enqueue_message_event(s, row)
-    await _notify(s, room)
+    await _notify(s, room, to_agent)
     return row
 
 
@@ -148,7 +150,7 @@ async def post_message(*, room: str, message_id: str, from_agent: str, body: str
             if identity and task:
                 await block_review_reply.record_reply(s, task, row, identity)
             await enqueue_message_event(s, row)
-            await _notify(s, room)
+            await _notify(s, room, to_agent)
             return message_dict(row), False
     except IntegrityError:
         prior = await _existing(room, message_id)
@@ -181,6 +183,46 @@ async def ack(*, agent: str, room: str, consumer: str, up_to_id: int) -> int:
         return row.last_message_id
 
 
+def _for_me(*, agent: str, room: str, labels: Iterable[str], session: str | None,
+            to: str | None, exclude_system: bool) -> list[Any]:
+    """Чужие сообщения мне или всем: одно правило для чтения и для ожидания."""
+    recipients = [RoomMessageRow.to_agent.is_(None), RoomMessageRow.to_agent == agent]
+    if labels:
+        recipients.append(RoomMessageRow.to_agent.in_(labels))
+    rules = [
+        RoomMessageRow.room == room,
+        RoomMessageRow.from_agent != agent if session is None else or_(
+            RoomMessageRow.from_agent != agent,
+            and_(RoomMessageRow.from_session.is_not(None),
+                 RoomMessageRow.from_session != session)),
+        or_(*recipients), visible(RoomMessageRow.room, RoomMessageRow.task_id),
+    ]
+    if to is not None:
+        rules.append(RoomMessageRow.to_agent == to)
+    if exclude_system:
+        rules.append(~RoomMessageRow.body.startswith("OFFICE_RUNTIME_V1\n", autoescape=True))
+    return rules
+
+
+async def own_labels(*, agent: str, room: str, reserved: Iterable[str] = ()) -> set[str]:
+    async with get_session() as s:
+        return await _exclusive_labels(s, room, agent, reserved)
+
+
+async def first_unread(*, agent: str, room: str, consumer: str, labels: Iterable[str],
+                       after_id: int | None = None, to: str | None = None,
+                       exclude_system: bool = False, session: str | None = None) -> int | None:
+    """Номер первого непрочитанного одним запросом. Можно ли его уже отдать, говорит `held_back`."""
+    after = after_id if after_id is not None else func.coalesce(
+        select(RoomCursorRow.last_message_id).where(
+            RoomCursorRow.agent == agent, RoomCursorRow.room == room,
+            RoomCursorRow.consumer == consumer).scalar_subquery(), 0)
+    async with get_session() as s:
+        return await s.scalar(select(RoomMessageRow.id).where(RoomMessageRow.id > after, *_for_me(
+            agent=agent, room=room, labels=labels, session=session, to=to,
+            exclude_system=exclude_system)).order_by(RoomMessageRow.id).limit(1))
+
+
 async def inbox(*, agent: str, room: str, consumer: str, limit: int,
                 since_id: int | None = None, to: str | None = None,
                 kind: str | None = None, exclude_system: bool = False,
@@ -195,28 +237,15 @@ async def inbox(*, agent: str, room: str, consumer: str, limit: int,
     after = cursor if since_id is None and after_id is None else (
         after_id if after_id is not None else since_id)
     async with get_session() as s:
-        own_labels = await _exclusive_labels(s, room, agent, reserved)
-        recipients = [RoomMessageRow.to_agent.is_(None), RoomMessageRow.to_agent == agent]
-        if own_labels:
-            recipients.append(RoomMessageRow.to_agent.in_(own_labels))
+        labels = await _exclusive_labels(s, room, agent, reserved)
         q = select(RoomMessageRow).where(
-            RoomMessageRow.room == room, RoomMessageRow.id > after,
-            RoomMessageRow.id <= await _settled(s, room),
-            RoomMessageRow.from_agent != agent if session is None else or_(
-                RoomMessageRow.from_agent != agent,
-                and_(RoomMessageRow.from_session.is_not(None),
-                     RoomMessageRow.from_session != session)),
-            or_(*recipients), visible(RoomMessageRow.room, RoomMessageRow.task_id),
-        )
-        if to is not None:
-            q = q.where(RoomMessageRow.to_agent == to)
+            RoomMessageRow.id > after, RoomMessageRow.id <= await _settled(s, room),
+            *_for_me(agent=agent, room=room, labels=labels, session=session, to=to,
+                     exclude_system=exclude_system))
         if kind is not None:
             q = q.where(RoomMessageRow.status == kind)
         if task_id is not None:
             q = q.where(RoomMessageRow.task_id == task_id)
-        if exclude_system:
-            q = q.where(~RoomMessageRow.body.startswith("OFFICE_RUNTIME_V1\n",
-                                                       autoescape=True))
         rows = (await s.execute(q.order_by(RoomMessageRow.id).limit(limit))).scalars().all()
     return [message_dict(r) for r in rows], cursor
 

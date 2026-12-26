@@ -65,10 +65,9 @@ async def arrive(ident=1, letter_id="abc123", **changes):
 
 
 def ci_env(monkeypatch):
-    """Both switches of the path; SQLite has no trigger of migration 091, so the decision stays in KV."""
+    """The switches of the path; SQLite has no trigger of migration 091, so the decision stays in KV."""
     monkeypatch.setenv("TOKEN_SECRET", "t" * 40)
     monkeypatch.setenv("INTERNAL_SECRET", "synthetic-internal-secret")
-    monkeypatch.setenv("INBOX_TRIAGE", "one")
     monkeypatch.setenv("INBOX_STORE", "kv")
     monkeypatch.setenv("OFFICE_MAIL_INTAKE", "on")
     monkeypatch.setenv("OFFICE_MAIL_ACCOUNTS", MAILBOX)

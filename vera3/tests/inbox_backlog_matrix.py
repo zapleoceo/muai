@@ -56,7 +56,7 @@ async def pages(*, historical: bool = False) -> list[int]:
 async def check_same_selection(monkeypatch) -> list[int]:
     await seed()
     fresh = [await pages(), await pages(historical=True)]
-    assert await recovery.unfinished_ids(10_000) == set(fresh[0])
+    assert await recovery.unfinished_ids(10_000) == (set(fresh[0]), False)
     with monkeypatch.context() as patch:
         patch.setattr(recovery_query, "_candidates", wide)
         assert fresh == [await pages(), await pages(historical=True)]
