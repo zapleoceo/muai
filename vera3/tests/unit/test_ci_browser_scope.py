@@ -13,9 +13,11 @@ needs_browser = scope["needs_browser"]
 
 
 @pytest.mark.parametrize("path", [
+    "vera3/services/dashboard/src/dashboard/app.py",
     "vera3/services/dashboard/src/dashboard/console/headers.py",
     "vera3/services/dashboard/src/dashboard/console/mount.py",
     "vera3/services/dashboard/src/dashboard/render.py",
+    "vera3/shared/vera_shared/timeutil.py",
     "vera3/tests/unit/console_kit.py",
 ])
 def test_browser_bootstrap_and_shared_fixture_are_in_scope(path):

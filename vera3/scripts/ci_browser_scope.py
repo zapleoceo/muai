@@ -16,8 +16,9 @@ UI_FILES = {CONSOLE + path for path in (
     "legacy_pages.py", "direct_login.py", "library.py", "sso_repo.py",
 )} | {DASHBOARD + path for path in (
     "render.py", "assets_routes.py", "auth_routes.py", "gmail_oauth.py", "slack_connect.py", "telegram_login.py",
-    "auth.py", "csrf.py",
+    "app.py", "auth.py", "csrf.py",
 )} | {
+    "vera3/shared/vera_shared/timeutil.py",
     "vera3/tests/unit/console_kit.py",
 }
 SMOKE_FALLBACK = "vera3/tests/unit/test_console_gestures.py"
