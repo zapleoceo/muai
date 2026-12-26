@@ -103,7 +103,8 @@ def test_a_pem_header_does_not_open_the_rest_of_a_list():
 
 
 def test_a_multiline_pem_is_hidden_before_the_line_breaks_go():
-    assert "QQQQ" not in masked_line(f"вот ключ\n{PEM}\nконец")
+    got = masked_line(f"{PEM}\nпароли:\nZq1synthetic77\nZq2synthetic88")
+    assert "QQQQ" not in got and "synthetic" not in got
 
 
 def test_window_edge_inside_a_key_hides_the_whole_key():
@@ -350,6 +351,12 @@ def test_message_samples_collapse_lines_before_the_mask(snippet):
     assert VALUE in redact_view(SPLIT) and VALUE in redact_view(LABEL_SPLIT)
     assert VALUE not in snippet(SPLIT) and VALUE not in snippet(LABEL_SPLIT)
     assert clean(snippet("ключ\n" + PEM + "\nконец")) and "конец" in snippet("ключ\n" + PEM + "\nконец")
+
+
+@pytest.mark.parametrize("snippet", [_msg_snippet, _snippet, _link_preview])
+def test_message_samples_are_masked_once(snippet):
+    """Вторая маска поверх первой открывает хвост списка."""
+    assert "synthetic" not in snippet("пароли:\nZq1synthetic77\nZq2synthetic88\nZq3synthetic99")
 
 
 def test_multiline_key_is_masked_in_one_line_texts():
