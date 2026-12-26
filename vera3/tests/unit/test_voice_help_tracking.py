@@ -151,6 +151,10 @@ def test_next_step_rules():
     assert next_step("taken", 1 * m, None, "in_progress") == LOST
     assert next_step("taken", 1 * m, "x", "in_progress") == TAKEN
     assert next_step("taken", 1 * m, None, "done") == CLOSED
+    # Карточка не ждёт исполнителя (сдана, ждёт срока, владельца, другого агента): ни пропажи, ни повышения.
+    assert next_step("taken", 1 * m, None, "blocked", free=False) is None
+    assert next_step("opened", 9 * m, None, "open", free=False) is None
+    assert next_step("taken", 1 * m, None, "done", free=False) == CLOSED
 
 
 async def _lease_lapsed(task_id: str) -> None:
@@ -220,6 +224,88 @@ async def test_urgency_is_raised_once_per_wait_even_after_a_loss():
         await help_worker.track_help(rec, lost + timedelta(minutes=minute))
     assert await _escalations() == [f"{TASK}-escalate", f"{TASK}-escalate-1"]
     assert (await queue_row("vc-help1")).help_state == "escalated" and rec.sent == []
+
+
+async def _taken_by_claude() -> tuple[Recorder, object, int]:
+    rec, opened = await _opened()
+    await hand_to(ROOM, TASK, "claude")
+    assert await help_worker.track_help(rec, opened + timedelta(minutes=1)) == 1
+    [card] = await tasks_in(ROOM)
+    return rec, opened, card.fencing_token
+
+
+async def _release(agent: str, token: int, status: str, review: str | None = None) -> None:
+    from vera_shared.room.task_lifecycle import release
+
+    await release(room=ROOM, task_id=TASK, agent=agent, fencing_token=token, status=status, review=review)
+
+
+async def _handed_for_review(token: int) -> None:
+    """Сдана на проверку: `blocked`, держателя нет."""
+    await _release("claude", token, "blocked", review="PR #1")
+
+
+async def _waits_for_ci(token: int) -> None:
+    from vera_shared.room.task_wait import wait
+
+    await wait(room=ROOM, task_id=TASK, agent="claude", fencing_token=token,
+               until_seconds=3600, reason="ждёт CI по PR #1")
+    await _lease_lapsed(TASK)
+
+
+async def _asks_owner(token: int) -> None:
+    from vera_shared.room.questions import ask
+
+    await ask(room=ROOM, task_id=TASK, agent="claude", fencing_token=token, question="Какой срок?")
+    await _lease_lapsed(TASK)
+
+
+async def _offered_to_another(token: int) -> None:
+    from vera_shared.room import handoff
+
+    await handoff.offer(room=ROOM, task_id=TASK, agent="claude", fencing_token=token, to_agent="codex")
+    await _lease_lapsed(TASK)
+
+
+@pytest.mark.parametrize("hand_in", [_handed_for_review, _waits_for_ci, _asks_owner, _offered_to_another])
+@uses_db
+async def test_handed_in_work_without_a_holder_is_not_a_loss(hand_in):
+    from vera_shared.voice_help.owner_notice import KEY as NOTICE
+    from vera_shared.voice_help.queue_state import WAIT_ROUND
+
+    rec, opened, token = await _taken_by_claude()
+    await hand_in(token)
+    for minute in (2, 10, 30, 120):
+        assert await help_worker.track_help(rec, opened + timedelta(minutes=minute)) == 0
+    row = await queue_row("vc-help1")
+    assert row.help_state == "taken" and WAIT_ROUND not in (row.source or {})
+    assert rec.sent == [] and await _escalations() == [] and not (row.source or {}).get(NOTICE)
+
+
+@uses_db
+async def test_card_returned_to_the_queue_makes_the_request_wait_again():
+    from vera_shared.voice_help.queue_state import WAIT_ROUND
+
+    rec, opened, token = await _taken_by_claude()
+    await _release("claude", token, "open")
+    assert await help_worker.track_help(rec, opened + timedelta(minutes=2)) == 1
+    row = await queue_row("vc-help1")
+    assert (row.help_state, row.source[WAIT_ROUND]) == ("opened", 1) and rec.sent == []
+
+
+@uses_db
+async def test_no_urgency_after_a_return_when_the_work_is_handed_in_meanwhile():
+    rec, opened, token = await _taken_by_claude()
+    await _release("claude", token, "open")
+    lost = opened + timedelta(minutes=2)
+    assert await help_worker.track_help(rec, lost) == 1
+    # Карточку взяли без передачи и сдали на проверку: строка ещё `opened`, но исполнителя искать незачем.
+    taken = await tasks.claim(room=ROOM, task_id=TASK, agent="codex", lease_seconds=900)
+    await _release("codex", taken["fencing_token"], "blocked", review="PR #2")
+    for minute in (5, 6, 30):
+        assert await help_worker.track_help(rec, lost + timedelta(minutes=minute)) == 0
+    assert await _escalations() == [] and rec.sent == []
+    assert (await queue_row("vc-help1")).help_state == "opened"
 
 
 @pytest.mark.parametrize(("app", "window", "project"), [

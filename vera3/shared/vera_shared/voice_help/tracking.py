@@ -6,7 +6,8 @@
 хватает живого `claimed` держателя на текущем токене). Квитанция доставки (ack), старый
 `claimed` агента с истёкшей арендой и сам диспетчер («Взял: vera» не бывает) — не в счёт.
 
-Взявший пропал (аренда истекла, держателя нет, карточка жива) — `LOST`: просьба снова ждёт исполнителя.
+Взявший пропал — `LOST`: держателя нет, а карточка снова ждёт исполнителя (в очереди или в работе с истёкшей
+арендой, ничего не сдано, не ждёт срока, владельца или другого агента). Сданная работа без держателя — не пропажа.
 """
 from __future__ import annotations
 
@@ -64,11 +65,15 @@ async def holder_of(s: AsyncSession, room: str, task_id: str,
 
 
 def next_step(state: str, elapsed: timedelta, holder: str | None,
-              task_status: str | None) -> str | None:
+              task_status: str | None, *, free: bool = True) -> str | None:
+    """free: карточка снова ждёт исполнителя (`return_card.waits_for_executor`). Без этого нет ни пропажи,
+    ни повышения срочности: работу сдали, поставили на ожидание, спросили владельца или предложили другому."""
     if holder:
         return TAKEN
     if task_status is None or task_status in FINAL_TASK_STATUSES:
         return CLOSED
+    if not free:
+        return None
     if state == "taken":
         return LOST
     if state == "opened" and elapsed >= ESCALATE_AFTER:

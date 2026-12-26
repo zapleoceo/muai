@@ -24,7 +24,7 @@ from vera_shared.voice_help.hold import (
     take_details,
 )
 from vera_shared.voice_help.owner_notice import queue_notice
-from vera_shared.voice_help.policy import help_room, source_trusted
+from vera_shared.voice_help.policy import ESCALATE_AFTER, help_room, source_trusted
 from vera_shared.voice_help.queue_state import (
     RETURNED_FOR,
     SEEN_AT,
@@ -54,6 +54,7 @@ from vera_shared.voice_help.result_state import ERROR, PENDING, UNKNOWN, task_en
 from vera_shared.voice_help.return_card import (
     last_owner_answer,
     return_to_agents,
+    waits_for_executor,
     waits_for_owner,
 )
 from vera_shared.voice_help.room_intake import escalate, normal_action
@@ -211,7 +212,14 @@ async def _track_one(send: Send, row: VoiceCommandRow, now: datetime, idle: time
     # Ожидание исполнителя: с открытия или с момента, когда взявший пропал.
     elapsed = now - (stamp(source.get(WAIT_FROM)) or row.task_opened_at or now)
     wait_round = int(source.get(WAIT_ROUND) or 0)
-    step = next_step(row.help_state, elapsed, holder, status)
+    # Без держателя сданная работа выглядит так же, как пропажа. Пропажа и повышение срочности после возврата —
+    # только когда карточка снова ждёт исполнителя; первое ожидание от открытия ведётся как прежде.
+    free = True
+    if holder is None and status is not None and status not in FINAL_TASK_STATUSES and (
+            row.help_state == "taken"
+            or wait_round and row.help_state == "opened" and elapsed >= ESCALATE_AFTER):
+        free = await waits_for_executor(help_room(), row.task_id or "")
+    step = next_step(row.help_state, elapsed, holder, status, free=free)
     if step != CLOSED and row.help_state != UNKNOWN:
         if idle >= STALL_AFTER:
             return await _stall(row, now)
