@@ -81,10 +81,10 @@ def test_signatures_are_unchanged(name):
 
 
 def test_timings_and_directory_are_unchanged():
-    assert delivery_issue.ACK == timedelta(seconds=120)
-    assert delivery_issue.CHECK == timedelta(seconds=3)
-    assert delivery_hold.HOLD_CHECK == timedelta(seconds=15)
-    assert delivery_issue.PRINCIPALS == dict(common_pool.DIRECTORY)
+    assert timedelta(seconds=120) == delivery_issue.ACK
+    assert timedelta(seconds=3) == delivery_issue.CHECK
+    assert timedelta(seconds=15) == delivery_hold.HOLD_CHECK
+    assert dict(common_pool.DIRECTORY) == delivery_issue.PRINCIPALS
 
 
 @pytest.mark.parametrize("module", MODULES, ids=lambda module: module.__name__.rsplit(".", 1)[-1])
