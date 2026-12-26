@@ -10,6 +10,7 @@ from uuid import uuid4
 from sqlalchemy import CursorResult, text
 from vera_shared.control import is_backfill_paused, reserve_backfill_allowance
 from vera_shared.db.engine import get_session
+from vera_shared.timeutil import utc_naive_now
 
 log = logging.getLogger("media-worker")
 
@@ -37,16 +38,24 @@ BACKOFF_MIN = [2, 15, 60]   # minutes for retry 1, 2, 3
 #: find the input entity» и ноль успехов среди них — три круга на каждое
 #: такое фото это чистый простой очереди. Пир, которого нет в сессии, не
 #: появится в ней через 2 минуты; удалённое сообщение не вернётся.
-_PERMANENT_MARKERS: tuple[str, ...] = (
-    "broker_url",                         # брокер не сконфигурирован
-    "empty text",                         # vision safety-block / пустой ответ
-    "too large",                          # больше лимита — не влезет никогда
-    "timed out",                          # зависший файл зависнет снова
-    "could not find the input entity",    # пира нет в сессии Telethon
-    "message not found",                  # сообщение удалено
-    "no media on this message",           # медиа в сообщении уже нет
-    "download returned none",             # ингестор не отдал файл (удалён)
-)
+#: Значение — короткий код для `failure_code`.
+_PERMANENT_MARKERS: dict[str, str] = {
+    "broker_url": "not_configured",                        # брокер не сконфигурирован
+    "empty text": "empty_answer",                          # vision safety-block / пустой ответ
+    "too large": "too_large",                              # больше лимита — не влезет никогда
+    "timed out": "timeout",                                # зависший файл зависнет снова
+    "could not find the input entity": "peer_unknown",     # пира нет в сессии Telethon
+    "message not found": "message_gone",                   # сообщение удалено
+    "no media on this message": "no_media",                # медиа в сообщении уже нет
+    "download returned none": "file_gone",                 # ингестор не отдал файл (удалён)
+}
+_OTHER_CODES = {
+    "cut off": "interrupted",
+    "still pending": "job_pending",
+    "missing chat_id": "no_reference",
+    "unsupported media_kind": "unsupported_kind",
+}
+_STAGES = ("download", "vision", "whisper")
 
 #: Код ответа в тексте ошибки. Форматов у нас минимум три и они разъезжаются:
 #: `http 413: audio > 25MB` (recognize.py), `broker 400: {"detail":…}` и
@@ -86,6 +95,16 @@ def _is_permanent(err: str) -> bool:
     """Retrying won't help: degrade now and never re-queue."""
     e = err.lower()
     return any(marker in e for marker in _PERMANENT_MARKERS) or _is_permanent_status(e)
+
+
+def failure_code(err: str) -> str:
+    """Короткий код причины из постоянного набора, например `vision_http_503`: текст ошибки сюда не попадает."""
+    e = err.lower()
+    status = _STATUS_RE.search(e)
+    known = (code for marker, code in {**_PERMANENT_MARKERS, **_OTHER_CODES}.items() if marker in e)
+    code = f"http_{status.group(1)}" if status else next(known, "error")
+    stage = e.partition(":")[0]
+    return f"{stage}_{code}" if stage in _STAGES else code
 
 
 #: Постоянные ошибки, которые на ХОЛОДНОМ кэше Telethon выглядят так же, как
@@ -231,6 +250,7 @@ async def _on_success(event_id: int, meta: dict, append: str, extra_meta: dict |
                 triage_error = NULL,
                 metadata = (COALESCE(metadata, '{}'::jsonb) || CAST(:extra AS jsonb))
                            - 'media_job_id' - 'media_submit_key' - 'media_lease_id'
+                           - 'media_failure_code' - 'media_failed_at'
             WHERE id = :id AND source = 'telegram' AND triage_status = 'media_pending'
               AND metadata->>'media_lease_id' IS NOT DISTINCT FROM CAST(:lease AS text)
         """), {"app": append, "extra": json.dumps(extra_meta or {}),
@@ -280,6 +300,8 @@ async def _on_failure(event_id: int, meta: dict, err: str,
     `keep_job` — попытка оборвалась, её задание могло дать ответ: при сдаче заметки тоже
     остаются, и доливка заберёт его, а не оплатит новое."""
     plan = _plan_failure(meta, err)
+    # Разбор стирает triage_error, а метаданные не трогает: причина остаётся здесь.
+    failure = {"media_failure_code": failure_code(err), "media_failed_at": utc_naive_now().isoformat()}
 
     if plan["degrade"]:
         # media_permanent пишем В МЕТАДАННЫЕ, а не полагаемся на triage_error:
@@ -298,7 +320,8 @@ async def _on_failure(event_id: int, meta: dict, err: str,
                     metadata = jsonb_set(
                       jsonb_set(
                         (COALESCE(metadata, '{}'::jsonb) - 'media_lease_id'
-                         - 'media_job_id' - 'media_submit_key') || CAST(:kept AS jsonb),
+                         - 'media_job_id' - 'media_submit_key') || CAST(:kept AS jsonb)
+                         || CAST(:failure AS jsonb),
                         '{media_recognition}', '"failed"'
                       ),
                       '{media_permanent}', CAST(:perm AS jsonb)
@@ -306,7 +329,7 @@ async def _on_failure(event_id: int, meta: dict, err: str,
                 WHERE id = :id AND source = 'telegram' AND triage_status = 'media_pending'
                   AND metadata->>'media_lease_id' IS NOT DISTINCT FROM CAST(:lease AS text)
             """), {"err": err[:300], "id": event_id, "lease": meta.get("media_lease_id"),
-                   "kept": json.dumps(carry_meta if keep_job and carry_meta else {}),
+                   "failure": json.dumps(failure), "kept": json.dumps(carry_meta if keep_job and carry_meta else {}),
                    "perm": "true" if _is_permanent(err) else "false"})
         _own(res, event_id)
         return plan["action"]
@@ -324,7 +347,8 @@ async def _on_failure(event_id: int, meta: dict, err: str,
                     -- приносит его заново для «still pending», а ключ — когда
                     -- судьба отправки неизвестна; другой провал стирает оба.
                     (COALESCE(metadata, '{}'::jsonb) - 'media_lease_id'
-                     - 'media_job_id' - 'media_submit_key') || CAST(:carry AS jsonb),
+                     - 'media_job_id' - 'media_submit_key') || CAST(:carry AS jsonb)
+                     || CAST(:failure AS jsonb),
                     '{media_retry_count}', to_jsonb(CAST(:cnt AS integer))
                   ),
                   '{media_next_retry_at}',
@@ -337,7 +361,7 @@ async def _on_failure(event_id: int, meta: dict, err: str,
         """), {"err": err[:300], "cnt": plan["retry_count"],
                "backoff": plan["backoff_min"], "id": event_id,
                "lease": meta.get("media_lease_id"),
-               "carry": json.dumps(carry_meta or {})})
+               "failure": json.dumps(failure), "carry": json.dumps(carry_meta or {})})
     _own(res, event_id)
     return plan["action"]
 
