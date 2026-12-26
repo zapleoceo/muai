@@ -11,6 +11,7 @@ from dashboard.console.financier import (
     bank_rule,
     deps,
     deps_ledger,
+    review_memory,
     suggestions,
 )
 from dashboard.console.studio_team import state as st
@@ -52,7 +53,7 @@ async def test_bank_texts_on_postgres(db, monkeypatch):  # noqa: F811
         await conn.execute("UPDATE financier_suggestions SET status = 'accepted' WHERE id = $1", offer["id"])
         await conn.execute("UPDATE fin_transactions SET description = 'За просрочення по кредиту' WHERE id = 6")
         assert await bank_rule.unreviewed(REFS) == [6]
-        await suggestions.remember("bank:6", f"{bank_rule.VERSION}:offer", "done")
+        await review_memory.remember("bank:6", f"{bank_rule.VERSION}:offer", "done")
         assert await bank_offers.refresh(REFS) == 1 and await bank_offers.refresh(REFS) == 0
         later, = await suggestions.open_list()
         assert (later["key"], later["payload"]["similar"]["tx_ids"]) == (f"{offer['key']}#2", [6])

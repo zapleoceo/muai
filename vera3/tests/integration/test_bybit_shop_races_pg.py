@@ -18,6 +18,7 @@ from dashboard.console.financier import (
     journal,
     open_questions,
     pair_questions,
+    suggestion_groups,
     suggestions,
 )
 from dashboard.console.studio_team import state as st
@@ -260,7 +261,7 @@ async def test_closing_and_widening_together_do_not_deadlock(asked):
                         " '{\"similar\": {\"tx_ids\": [3, 4]}}', now())")
     similar = {"tx_ids": [3, 4], "count": 2}
     for _ in range(10):
-        await asyncio.wait_for(asyncio.gather(*(suggestions.widen_group(similar) for _ in range(3)),
+        await asyncio.wait_for(asyncio.gather(*(suggestion_groups.widen_group(similar) for _ in range(3)),
                                               pair_questions.close_covered(4, NOW)), 20)
     assert await _states(asked) == [OPEN, BY_CODE, OPEN]
 
@@ -351,7 +352,7 @@ async def test_whole_answer_route_beside_the_pass(group, answer_first, other, an
     conn, ids, similar = group
     routes = [lambda: _answer_route(ids[answered], ids),
               (lambda: pair_questions.close_covered(ids[1], NOW)) if other == "close_covered"
-              else (lambda: suggestions.widen_group(similar))]
+              else (lambda: suggestion_groups.widen_group(similar))]
     await _overlap(conn, *(routes if answer_first else reversed(routes)))
     await _nothing_lost(conn, ids, ids[answered])
 
@@ -364,7 +365,7 @@ async def test_whole_refusal_route_beside_the_pass(group, refusal_first, other):
     asked = next(row["id"] for row in await suggestions.open_list() if row["tx_id"] == ids[0])
     routes = [lambda: _refusal_route(asked),
               (lambda: pair_questions.close_covered(ids[1], NOW)) if other == "close_covered"
-              else (lambda: suggestions.widen_group(similar))]
+              else (lambda: suggestion_groups.widen_group(similar))]
     await _overlap(conn, *(routes if refusal_first else reversed(routes)))
     states = await _states(conn)
     assert states[0] == BY_OWNER

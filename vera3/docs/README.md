@@ -93,6 +93,7 @@
 | [finance-obligations.md](./finance-obligations.md) | Обязательства и план платежей |
 | [finance-calendar-status.md](./finance-calendar-status.md) | Статус обновления календаря |
 | [financier.md](./financier.md) | Агент «Финансист» |
+| [financier-modules.md](./financier-modules.md) | Финансист: модули предложений и разбора одной операции |
 | [console-finance.md](./console-finance.md) | Личные финансы владельца в Пульте |
 
 ## MCP и агенты

@@ -3,7 +3,14 @@ import itertools
 import json
 
 import pytest
-from dashboard.console.financier import agent, passes, review, runs, suggestions
+from dashboard.console.financier import (
+    agent,
+    passes,
+    review,
+    review_memory,
+    runs,
+    suggestions,
+)
 from dashboard.console.financier.tools import Ctx
 from financier_support import (
     F5_DDL,
@@ -77,7 +84,7 @@ async def test_failing_operation_holds_cursor_until_attempts_run_out(sqlite_db, 
         return await real(tx, ctx, ask)
 
     monkeypatch.setattr(passes, "review_tx", flaky)
-    for _ in range(suggestions.MAX_ATTEMPTS - 1):
+    for _ in range(review_memory.MAX_ATTEMPTS - 1):
         summary = await passes.daily_pass(CTX)
         assert summary["cursor"] == 0 and summary["failed"] == 1
     assert (await passes.daily_pass(CTX))["cursor"] == 2  # после MAX_ATTEMPTS курсор идёт дальше
@@ -95,25 +102,25 @@ async def test_bad_model_reply_leaves_the_item_pending_and_can_be_retried(sqlite
 
     first = await passes.daily_pass(CTX, ask)
     assert (first["status"], first["cursor"], first["inbox"]) == ("partial", 0, 0)
-    assert (await suggestions.seen("inbox:5"))["outcome"] == "error"
+    assert (await review_memory.seen("inbox:5"))["outcome"] == "error"
     empty = await passes.daily_pass(CTX, ask)
     assert (empty["status"], empty["cursor"], empty["inbox"]) == ("partial", 0, 0)
-    assert (await suggestions.seen("inbox:5"))["attempts"] == 2
+    assert (await review_memory.seen("inbox:5"))["attempts"] == 2
     second = await passes.daily_pass(CTX, ask)
     assert (second["status"], second["cursor"], second["inbox"]) == ("ok", 2, 1)
-    assert (await suggestions.seen("inbox:5"))["outcome"] == "done"
+    assert (await review_memory.seen("inbox:5"))["outcome"] == "done"
 
     # A failed review after new evidence must not erase the earlier valid review.
-    verified = await suggestions.seen("tx:1")
+    verified = await review_memory.seen("tx:1")
     await sql(sqlite_db, "UPDATE fin_transactions SET description='New evidence' WHERE id=1")
     tx, = await passes.deps_ledger.transactions(REFS, tx_id=1)
     replies = iter(("malformed", '{"done":{"summary":"reviewed with fresh evidence"}}'))
     assert await passes._review(tx, CTX, ask) is None
-    assert await suggestions.seen("tx:1") == verified
-    assert (await suggestions.seen("retry:tx:1"))["outcome"] == "error"
+    assert await review_memory.seen("tx:1") == verified
+    assert (await review_memory.seen("retry:tx:1"))["outcome"] == "error"
     assert await passes._review(tx, CTX, ask) is not None
-    assert (await suggestions.seen("tx:1"))["fingerprint"] != verified["fingerprint"]
-    assert (await suggestions.seen("retry:tx:1"))["attempts"] == 0
+    assert (await review_memory.seen("tx:1"))["fingerprint"] != verified["fingerprint"]
+    assert (await review_memory.seen("retry:tx:1"))["attempts"] == 0
 
 
 async def test_inbox_items_once_and_inbox_not_written(sqlite_db, monkeypatch):
@@ -123,7 +130,7 @@ async def test_inbox_items_once_and_inbox_not_written(sqlite_db, monkeypatch):
                          " (6, 'transaction', 'tx:9', 'decided', 'to_finance', 9, 'чужая', '[]')")
     first = await passes.daily_pass(CTX)
     assert first["inbox"] == 1 and first["inbox_cursor"] == 5
-    assert await suggestions.seen("inbox:6") is None
+    assert await review_memory.seen("inbox:6") is None
     assert (await passes.daily_pass(CTX))["inbox"] == 0
     assert await sql(sqlite_db, "SELECT status, reason FROM inbox_items WHERE id = 5") == [("decided", None)]
 
@@ -150,10 +157,10 @@ async def test_inbox_retries_restored_transaction_below_cursor(sqlite_db, monkey
     failed = await passes.daily_pass(CTX)
     assert failed["inbox"] == 0 and failed["inbox_cursor"] == 6
     assert failed["status"] == "partial" and failed["failed"] == 1
-    assert (await suggestions.seen("inbox:1"))["outcome"] == "error"
+    assert (await review_memory.seen("inbox:1"))["outcome"] == "error"
     retried = await passes.daily_pass(CTX)
     assert retried["inbox"] == 1 and retried["inbox_cursor"] == 6
-    assert (await suggestions.seen("inbox:1"))["outcome"] == "done"
+    assert (await review_memory.seen("inbox:1"))["outcome"] == "done"
     assert (await passes.daily_pass(CTX))["inbox"] == 0
     assert attempts == [1, 1] and await _kinds(sqlite_db) == baseline
 
@@ -281,4 +288,4 @@ async def test_daily_ignores_history_loaded_after_cursor(sqlite_db, monkeypatch)
     await sql(sqlite_db, "INSERT INTO fin_transactions VALUES (10, 1, 'card', '2022-01-01 00:00:00',"
                          " '2022-01-01', 10, 'USD', 'backfill', NULL)")
     assert (await passes.daily_pass(CTX))["reviewed"] == 0
-    assert await suggestions.seen("tx:10") is None
+    assert await review_memory.seen("tx:10") is None

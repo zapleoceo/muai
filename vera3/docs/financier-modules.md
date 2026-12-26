@@ -1,0 +1,41 @@
+# Финансист: модули предложений и разбора одной операции
+
+Пульт, этап 8 (26.12.2026). Два больших файла Финансиста разделены по обязанностям. Поведение прежнее: SQL, правила
+владельца, пороги, сроки, вызовы модели, журнал, отмена и границы транзакций не менялись, платежей и проводок не
+добавлено, миграций нет. Функции перенесены целиком, имена прежние. Переходников нет: каждое имя доступно только из
+модуля, где оно определено, и подмены в тестах ставятся туда же.
+
+Что делает Финансист и в каком порядке — [financier.md](financier.md).
+
+## Предложения владельцу (был `suggestions.py`, 368 строк)
+
+| Модуль | Назначение | Внешние имена |
+|---|---|---|
+| `suggestions` | Одно предложение в `financier_suggestions`: создать, проверить, отклонить, снять, прочитать | `fingerprint`, `suggest`, `available`, `spoken_for`, `apply`, `Changed`, `content_mark`, `reject`, `ask_owner`, `withdraw`, `rule_offer`, `open_list`, `open_with`, `count`, `KINDS`, `RULE_PREFIX` |
+| `suggestion_groups` | Строки о группе похожих операций: открыт ли общий вопрос, расширение его состава, общий ответ владельца и отказы от него | `group_open`, `widen_group`, `GroupAnswer`, `answer_key`, `rejections`, `share_answer` |
+| `review_memory` | Память о разобранном (`financier_seen`): отметка разбора, счётчик сбоев, возврат в очередь | `remember`, `remember_receipts`, `seen`, `seen_at`, `settled`, `settled_before`, `reviewed_by_code`, `failure_subject`, `forget`, `MAX_ATTEMPTS`, `RETRY_AFTER` |
+
+`suggestion_groups` пишет те же строки, что и `suggestions`, и пользуется его `_insert` (так уже делали
+`bank_offers`, `pair_questions`, `text_questions` и `hidden_offers`). `review_memory` от предложений не зависит.
+
+## Разбор одной операции (был `review.py`, 360 строк)
+
+| Модуль | Назначение | Внешние имена |
+|---|---|---|
+| `review_assess` | Проверки кодом до модели: ничего не пишут | `assess`, `Assessment`, `finance_policy`, `tx_print`, `tx_day`, `PLAN_HORIZON` |
+| `review_propose` | Предложения кодом по итогу проверок | `propose`, `PLAN_CONFIDENCE`, `RECEIPT_CONFIDENCE` |
+| `review` | Порядок шагов, вызов модели или передача движку, вход в группу, отметка разбора | `review_tx`, `model_event`, `join_group`, `settle` |
+
+`tx_day` — прежняя `review._tx_day`: дату операции читают и проверки, и вопрос после отмены записи по правилу
+(`review_propose._ask_undone`), поэтому имя стало внешним. Тело то же.
+
+`review` зовёт соседей через модуль (`review_assess.assess`, `review_propose.propose`, `review_memory.seen`), а не
+через импорт имени. Поэтому подмена `review_assess.plan_item_for` или `review_memory.remember_receipts` срабатывает и в
+`review_tx`, и в роли движка (`engine_role`).
+
+## Проверка
+
+`tests/unit/test_financier_suggestions_split.py`: набор внешних функций и классов каждого модуля и их параметры, общее
+число имён прежнее, ни один модуль не отдаёт чужих имён, файлы не длиннее 200 строк, обращений к перенесённым именам через
+прежний модуль нет нигде в `services`, `shared`, `scripts` и `tests`, подмена в новом месте доходит до `review_tx`.
+Прежние тесты Финансиста, в том числе на PostgreSQL, не ослаблены: в них заменены только импорт и обращение.

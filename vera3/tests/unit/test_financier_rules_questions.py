@@ -2,7 +2,7 @@
 from datetime import timedelta
 
 import pytest
-from dashboard.console.financier import journal, suggestions
+from dashboard.console.financier import journal, suggestion_groups, suggestions
 from financier_support import NOW, sql
 from test_financier_own_transfer import _leg
 from test_financier_owner_rules import _answer, rules_db  # noqa: F401 — фикстура
@@ -65,7 +65,7 @@ async def test_a_contested_pair_leaves_a_question_until_the_pair_is_clear(rules_
     opened = {row["key"]: row for row in await _open()}
     offer, question = opened.pop(f"owner_rule:{rule.id}:2"), *opened.values()
     assert offer["tx_id"] == 2 and (question["kind"], _ids(question)) == ("question", [1])
-    assert await suggestions.rejections(["transfer:1:2"]) == {}  # снята кодом: отказом не считается
+    assert await suggestion_groups.rejections(["transfer:1:2"]) == {}  # снята кодом: отказом не считается
 
     clock.now = NOW + 3 * HOUR
     assert await explain_owner_rules.revoke_rule(rule.id)
