@@ -110,7 +110,7 @@ def _station(office, name):
     return office.locator(f"[data-vo-station={name}]")
 
 
-@pytest.mark.parametrize("width", [320, 768, 1280])
+@pytest.mark.parametrize("width", [320, 390, 768, 1280])
 async def test_virtual_office_desktop_navigation_and_empty_queue(served, chromium, width):
     release = asyncio.Event()
     page, errors = await _open(chromium, served, width, {"inbox_error": False, "financier_release": release})

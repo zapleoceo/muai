@@ -42,7 +42,7 @@ export function officeStations(s) {
       release:own("release",{word:"",note:s.state.closed===null?null:"за сутки закрыто "+s.state.closed}),
       finance:own("finance",financeView(finance,now)),
       vera:own("vera",{...count(hub?.connected)===null||count(hub?.ok)===null?{}:{word:`подключений ${hub.ok} из ${hub.connected}`},
-        model:veraCall && !veraCall.failed ? veraCall.model : null,modelEvent:Boolean(veraCall && !veraCall.failed)}),
+        model:veraCall && !veraCall.failed ? veraCall.model : null}),
       // Проблемные карточки чужие: сторож за ними следит, сам он не заблокирован.
       watch:own("watch",{state:board?"free":"unknown",word:watch?watch.what+" "+ago(utcMs(watch.at),now):idle("activity")}),
     };

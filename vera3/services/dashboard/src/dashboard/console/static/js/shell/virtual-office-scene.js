@@ -16,12 +16,12 @@ function trays(counts) {
 }
 
 /** Участок целиком — одна кнопка: рисунок, имя, стопка с числом и одна строка пояснения. */
-function station({id, count, word, state, cards = [], note, counts, model, modelEvent}, {open, selected}) {
+function station({id, count, word, state, cards = [], note, counts, model}, {open, selected}) {
   const known = count !== null && count !== undefined, loading = state === "loading";
   return h("button", {type:"button", class:"vo-station", "data-key":id, "data-vo-station":id, "data-seat":id, "data-state":state,
     "aria-expanded":String(selected === id), "aria-controls":"vo-dept-detail", "aria-label":[stationName(id), known ? count : loading ? "загружается" : "неизвестно", word].filter(v => v !== "").join(", "),
     onclick:event => open(id, event.currentTarget)},
-  h("span", {class:"vo-furniture"}, ART[id](), stationAvatar(id, {model, modelEvent}), count > 0 ? stack(count) : null),
+  h("span", {class:"vo-furniture"}, ART[id](), stationAvatar(id, {model}), count > 0 ? stack(count) : null),
   h("span", {class:"vo-plaque"}, h("b", {}, stationName(id)), h("strong", {}, known ? String(count) : loading ? "" : "—")),
   // У сторожа чужие карточки: их знаки читались бы как его собственное состояние.
   h("span", {class:"vo-tasks"}, ...(id === "watch" ? [] : loadDots(cards))),

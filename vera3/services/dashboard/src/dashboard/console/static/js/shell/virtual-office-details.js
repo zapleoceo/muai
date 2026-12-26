@@ -22,10 +22,10 @@ export const STATIONS = {
   release:{name:"Выпуск", role:"Принято проверкой, ждёт выкладки и закрытия"}, finance:{face:"finance"}, vera:{face:"vera"}, watch:{face:"watch"},
 };
 export const stationName = id => STATIONS[id].name ?? AGENTS[STATIONS[id].face].name;
-/** Один портрет участка в сцене и панели. Вера без ответа модели — программа, Сторож всегда программа. */
-export function stationAvatar(id, {model, modelEvent}) {
+/** Один портрет участка в сцене и панели. Без подтверждённой модели у Веры и Диспетчера виден силуэт. */
+export function stationAvatar(id, {model}) {
   const face = STATIONS[id].face;
-  return face ? avatar(id === "dispatch" || (id === "vera" && modelEvent) ? null : face, model) : null;
+  return face ? avatar(id === "dispatch" || id === "vera" ? null : face, model) : null;
 }
 export const actorLabel = actor => {
   const at = stationOf(actor);
