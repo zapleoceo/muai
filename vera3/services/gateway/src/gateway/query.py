@@ -76,7 +76,11 @@ async def entity_context(
     x_internal_secret: str | None = Header(default=None),
 ) -> dict[str, Any]:
     check_internal_secret(x_internal_secret)
-    entity_id = await find_entity_by_name(name)
+    match = await find_entity_by_name(name)
+    if match.ambiguous:   # тёзки: не выбираем молча, вызывающий уточняет
+        raise HTTPException(409, {"message": f"several entities match '{name}'",
+                                  **match.ambiguity()})
+    entity_id = match.entity_id
     if entity_id is None:
         raise HTTPException(404, f"no entity matching '{name}'")
     payload = await entity_context_payload(entity_id)

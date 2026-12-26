@@ -14,6 +14,7 @@ from unittest.mock import AsyncMock
 import pytest
 from brain_triage import relations_queue, worker
 from brain_triage.config import REL_EXTRACT_MIN_IMPORTANCE
+from brain_triage.postprocess import NATURE_BY_SOURCE
 from sqlalchemy import select
 from vera_shared.db.models import EventRow
 from vera_shared.db.models_console import ConsoleStudioItemRow
@@ -158,7 +159,7 @@ async def test_error_result_gets_nature_from_source(sqlite_db, monkeypatch, sour
     assert got.triage_status == "error"
     assert got.triage_error == "boom"
     assert got.nature == nature
-    assert got.nature == worker.NATURE_BY_SOURCE.get(source, "world_event")
+    assert got.nature == NATURE_BY_SOURCE.get(source, "world_event")
     assert got.triage_started_at is None
 
 

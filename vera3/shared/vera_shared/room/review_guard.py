@@ -3,9 +3,8 @@ from __future__ import annotations
 
 from typing import Any
 
-from sqlalchemy import and_, exists, func, or_, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import aliased
 
 from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room import RoomTaskRow as Task
@@ -27,12 +26,18 @@ def review_condition(room: Any = Task.room, task_id: Any = Task.task_id) -> Any:
     return or_(last(*SUBMISSIONS) != REJECTED, last("review", REJECTED, *REVIEW_END) == "review")
 
 
-def handed_in() -> Any:
-    """The event is a hand-in for review and still the last word on its card. A later block or release is newer news."""
-    later = aliased(Event)
-    return and_(Event.kind == "review", ~exists().where(
-        later.room == Event.room, later.task_id == Event.task_id, later.id > Event.id,
-        later.kind.in_(("review", "blocked", "released", *SUBMISSIONS, *REVIEW_END))))
+#: A hand-in and everything that is newer news than it: a later block, release, QA verdict or activity.
+_HAND_IN_NEWS = ("review", "blocked", "released", *SUBMISSIONS, *REVIEW_END)
+
+
+def hand_in_news() -> Any:
+    """SQL condition for `owner_block.last_events`: the last of these events, by id, is the one for `handed_in`."""
+    return Event.kind.in_(_HAND_IN_NEWS)
+
+
+def handed_in(last: tuple[Any, ...] | None) -> bool:
+    """The last `hand_in_news` event (id, kind, …) of a card: is the card still handed in for review?"""
+    return last is not None and last[1] == "review"
 
 
 async def under_review(db: AsyncSession, row: Task) -> bool:

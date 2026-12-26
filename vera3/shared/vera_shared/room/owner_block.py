@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import and_, exists, func, or_, select
+from sqlalchemy import and_, case, exists, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
@@ -26,6 +26,16 @@ PAUSE_KINDS = ("paused", "resumed")
 ANSWER_REQUEUE = "owner_answer"
 #: то же для ответа PM. Согласием владельца не считается
 PM_REQUEUE = "pm_answer"
+#: вопросы, которые держат блок: open ждёт владельца, answered — подтверждения исполнителем
+UNRESOLVED_STATUSES = ("open", "answered")
+#: карточек в одной части группового чтения. `room IN (…) AND task_id IN (…)` берёт не больше
+#: 2·KEYS_PER_QUERY параметров: ниже предела старых сборок SQLite (999) и asyncpg (32767)
+KEYS_PER_QUERY = 400
+#: условия `last_events` для пауз: последнее paused/resumed владельца и держателя
+OWNER_PAUSE, HOLDER_PAUSE = "owner_pause", "holder_pause"
+Key = tuple[str, str]
+#: последнее событие карточки по условию: (id, kind, at, data)
+LastEvent = tuple[int, str, datetime, dict[str, Any] | None]
 
 
 class OwnerBlock(RuntimeError):
@@ -126,14 +136,98 @@ async def unresolved_questions(s: AsyncSession, room: str, task_id: str) -> int:
     """Вопросы в open (ждут владельца) и answered (ждут подтверждения исполнителем)."""
     return (await s.execute(select(func.count()).select_from(RoomTaskQuestionRow).where(
         RoomTaskQuestionRow.room == room, RoomTaskQuestionRow.task_id == task_id,
-        RoomTaskQuestionRow.status.in_(("open", "answered"))))).scalar() or 0
+        RoomTaskQuestionRow.status.in_(UNRESOLVED_STATUSES)))).scalar() or 0
+
+
+def key_parts(keys: Iterable[Key]) -> list[list[Key]]:
+    """Карточки без повторов, частями по `KEYS_PER_QUERY`: групповое чтение — запрос на часть."""
+    unique = list(dict.fromkeys(keys))
+    return [unique[i:i + KEYS_PER_QUERY] for i in range(0, len(unique), KEYS_PER_QUERY)]
+
+
+def of_keys(room_col: Any, task_col: Any, part: list[Key]) -> Any:
+    """Условие SQL на часть карточек. Комнаты и номера отбираются отдельно, поэтому база может
+    вернуть и чужую пару (комната одной карточки, номер другой); читатели её отбрасывают."""
+    return and_(room_col.in_(sorted({room for room, _ in part})),
+                task_col.in_(sorted({task_id for _, task_id in part})))
+
+
+def pause_slots() -> dict[str, Any]:
+    """Условия последних пауз. Делят события по актору так же, как `pause_actor`:
+    `data.by == "owner"` — владелец, всё остальное, в том числе легаси без `by`, — держатель."""
+    e = RoomTaskEventRow
+    by = e.data["by"].as_string()
+    return {OWNER_PAUSE: and_(e.kind.in_(PAUSE_KINDS), by == BY_OWNER),
+            HOLDER_PAUSE: and_(e.kind.in_(PAUSE_KINDS), or_(by.is_(None), by != BY_OWNER))}
+
+
+async def last_events(s: AsyncSession, keys: Iterable[Key], slots: dict[str, Any],
+                      ) -> dict[Key, dict[str, LastEvent]]:
+    """Для каждой карточки и каждого условия из `slots` — последнее подходящее событие.
+
+    Один запрос на часть `key_parts`, сколько бы ни было карточек и событий: база группирует
+    события по карточке, берёт max(id) на условие и отдаёт сами события соединением по id.
+    Карточки без подходящих событий в ответе нет."""
+    e = RoomTaskEventRow
+    found: dict[Key, dict[str, LastEvent]] = {}
+    for part in key_parts(keys):
+        mine = set(part)
+        marks = (func.max(case((cond, e.id))).label(name) for name, cond in slots.items())
+        last = (select(e.room, e.task_id, *marks)
+                .where(of_keys(e.room, e.task_id, part), or_(*slots.values()))
+                .group_by(e.room, e.task_id).subquery())
+        evs = {name: aliased(RoomTaskEventRow) for name in slots}
+        query = select(last.c.room, last.c.task_id,
+                       *(col for ev in evs.values() for col in (ev.id, ev.kind, ev.at, ev.data)))
+        query = query.select_from(last)
+        for name, ev in evs.items():
+            query = query.outerjoin(ev, ev.id == last.c[name])
+        for room, task_id, *cols in (await s.execute(query)).all():
+            if (room, task_id) in mine:
+                found[(room, task_id)] = {name: tuple(cols[4 * n:4 * n + 4])
+                                          for n, name in enumerate(evs) if cols[4 * n] is not None}
+    return found
+
+
+def folded_pauses(last: dict[str, LastEvent]) -> dict[str, bool]:
+    """`fold_pauses` по последним паузам из `last_events(…, pause_slots())`.
+
+    Состояние актора решает только его последнее paused/resumed, поэтому вся история пауз не
+    нужна: свёртка двух последних событий по возрастанию id даёт то же, что свёртка всех."""
+    marks = sorted(last[name] for name in (HOLDER_PAUSE, OWNER_PAUSE) if name in last)
+    return fold_pauses((kind, data) for _id, kind, _at, data in marks)
+
+
+def snooze_of(event: LastEvent | None) -> datetime | None:
+    """Срок отсрочки по последнему событию `snooze_event`: «Продолжить» владельца её снимает."""
+    if event is None:
+        return None
+    _id, kind, _at, data = event
+    return parse_snooze(data) if kind != "unblocked" and data else None
+
+
+async def unresolved_keys(s: AsyncSession, keys: Iterable[Key]) -> set[Key]:
+    """Карточки из `keys` с вопросом в `UNRESOLVED_STATUSES`; запрос на часть `key_parts`."""
+    q = RoomTaskQuestionRow
+    found: set[Key] = set()
+    for part in key_parts(keys):
+        mine = set(part)
+        rows = (await s.execute(select(q.room, q.task_id).where(
+            of_keys(q.room, q.task_id, part), q.status.in_(UNRESOLVED_STATUSES)).distinct())).all()
+        found |= {(room, task_id) for room, task_id in rows if (room, task_id) in mine}
+    return found
+
+
+def owner_block_of(row: RoomTaskRow, *, questioned: bool, pauses: dict[str, bool],
+                   ) -> OwnerBlockState:
+    """Правило блока владельца — одно для одной карточки и для группы."""
+    return OwnerBlockState(question=questioned, wait=owner_wait(row), pause=pauses[BY_OWNER])
 
 
 async def owner_block(s: AsyncSession, row: RoomTaskRow) -> OwnerBlockState:
-    return OwnerBlockState(
-        question=await unresolved_questions(s, row.room, row.task_id) > 0,
-        wait=owner_wait(row),
-        pause=(await pause_state(s, row.room, row.task_id))[BY_OWNER])
+    return owner_block_of(
+        row, questioned=await unresolved_questions(s, row.room, row.task_id) > 0,
+        pauses=await pause_state(s, row.room, row.task_id))
 
 
 async def require_no_owner_block(s: AsyncSession, row: RoomTaskRow, action: str,

@@ -16,6 +16,7 @@ from vera_shared.redact_view import redact_tree
 from dashboard.console import agent_prompts, session, sniffer
 from dashboard.console.mount import mount_console
 from dashboard.console.pult_operations import OPERATIONS
+from dashboard.console.wait_numbers import hide_numbers
 
 PREFIX = "/console/api/"
 PAGE = 32_000
@@ -133,6 +134,8 @@ class ConsoleAPI:
             try:
                 response = await transport.handle_async_request(request)
                 await response.aread()
+                readable = response.content and response.headers.get("content-type", "").startswith("application/json")
+                result = await hide_numbers(response.json()) if readable else None
             finally:
                 VIA_MCP.reset(marker)
                 ACTOR.reset(caller)
@@ -144,7 +147,6 @@ class ConsoleAPI:
         if (not response.headers.get("content-type", "").startswith("application/json")
                 or status >= 500 or response.is_redirect):
             return {"ok": False, "status": status, "error": "Нет ответа от раздела Пульта."}
-        result = response.json()
         if not response.is_success and isinstance(result, dict) and isinstance(result.get("detail"), list):
             result = {"detail": [{k: e[k] for k in ("loc", "type", "msg") if k in e}
                                  for e in result["detail"] if isinstance(e, dict)]}

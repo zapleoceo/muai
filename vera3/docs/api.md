@@ -219,8 +219,11 @@ entities have no relationships at all — so it never renders "everything":
   degree ≥ `min_degree`, plus every edge whose both endpoints are in that
   set (so the client never references a missing node).
 - Tap a node (or search by name) → **ego network**: `graph_snapshot(focus_id)`
-  returns that entity + its 1-hop neighbours. Name search resolves via the
-  fuzzy `find_entity_by_name`.
+  returns that entity + its 1-hop neighbours. Name search (`q`) resolves via
+  `find_entity_by_name`: exact name, then exact alias, then whole word, then part of
+  a word. When several people tie at the best level, `focus_id` is `null` and the reply
+  carries `ambiguous`, `candidates` (up to 10 `{id, name}`) and `candidates_truncated`;
+  repeat with `focus=<id>`. See `graph-dedup.md`, «Поиск по имени».
 - `predicate` filter narrows to one relationship type; Russian labels live in one place,
   `dashboard/graph_labels.py`: `PREDICATE_LABELS`, `predicate_label` (unknown codes fall back to
   the code without `_of` and with underscores as spaces — never blank), `role_label`.

@@ -124,6 +124,14 @@ def test_cell_conversions():
     assert sql_guard._cell({"a": "x" * 3000}).endswith("…")
 
 
+def test_long_cell_is_masked_before_the_cut():
+    secret = "ghp_" + "Q" * 36
+    text = "a" * (sql_guard.MAX_CELL_CHARS - 13) + " " + secret
+    for value in (text, text + " z" * 50, {"note": text}, [text], {"cookie": secret, "z": "x" * 3000}):
+        cell = sql_guard._cell(value)
+        assert "Q" not in cell and "ghp_" not in cell and len(cell) <= sql_guard.MAX_CELL_CHARS + 1
+
+
 @pytest.mark.asyncio
 async def test_refuses_when_the_read_only_url_is_not_configured(sqlite_db, monkeypatch):
     from vera_mcp.ro_engine import ReadOnlyUnavailable, forget_ro_engine

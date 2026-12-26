@@ -97,7 +97,7 @@ function event(wait, stated, elapsed) {
     return ["ответа " + who, "Ответ " + who];
   }
   if (wait?.kind === "task") {
-    const card = wait.task_id ? "карточки " + wait.task_id : "связанной карточки";
+    const card = wait.task_id ? "карточки " + wait.task_id : "другой карточки";
     return ["закрытия " + card, "Закрытие " + card];
   }
   if (wait?.kind === "owner") return ["решения Дмитрия", "Решение Дмитрия"];

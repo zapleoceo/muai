@@ -4,7 +4,7 @@ from __future__ import annotations
 import pytest
 from brain_triage import concurrency, server_fault
 from brain_triage.concurrency import BATCH_MISS_ERROR, NO_CAPACITY, SERVER_FAULT
-from brain_triage.worker import _returned_values
+from brain_triage.result_write import _returned_values
 from vera_shared.db.models import EventRow
 from vera_shared.llm.client import LLMCallFailed, LLMCoolingDown
 
