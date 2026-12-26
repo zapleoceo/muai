@@ -3,8 +3,9 @@
 What would be deleted, sent, opened or paid cannot be seen from it, so it stays with the owner. A question with a
 subject, in the same sentence or beside it («Удалить лишнюю строку?», «Временная таблица в тесте. Удалить?»), is work and is
 judged by the usual words of `pm_consent`, except a subject that is always the owner's (`_SUBJECT`): real data that cannot
-be brought back, an access, a payment, a client or a person called by name. A part of the interface or of the code
-(`_PART`: «Кнопка «История»», «Функция чтения таблицы») is work even with a word of data in its name. When to write and
+be brought back, a file, a message, an access or a key, a payment, a client or a person called by name. A part of the
+interface or of the code (`_PART`: «Кнопка «История»», «Функция чтения таблицы») is work even with a word of data in its
+name; a verb beside it («Тест создал аккаунты») names data again. When to write and
 whether to write at all («Отвечать сразу?», «Пишем?») is work too, unless a person is named («Ответить ему?»);
 «Send now?» names one time only, so it asks to send.
 """
@@ -36,12 +37,14 @@ _WORDS = re.compile("|".join((_STEP.pattern, _FILLER)))
 _SENDS, _WRITES = re.compile(f"{_SEND}|{_WRITE}"), re.compile(_WRITE)
 _PERSONS, _TIMES = re.compile(_PERSON), re.compile(_WHEN)
 _OPEN, _NAMED = re.compile(_GRANT_ALONE), re.compile(_ACCESS)
-#: Data that cannot be brought back. «Подсказка для пользователей» is a text of the product, not their data.
+#: Data that cannot be brought back, and an access or a key. «Подсказка для пользователей» is a text of the product.
 _DATA = (r"\bбаз[аеуы]\b|архив|б[эе]кап|резервн|акк?аунт|уч[её]тн|письм|переписк|\bчат(?:ы|ов)?\b|\bистори|таблиц|контакты|"
          r"(?<!тип )(?<!формат )\bданны|(?<!для )\bпользовател|(?<!для )\bклиент(?:ы|ов|а|ам|ами|ах)\b|заказчик|"
          r"\bпрод[аеу]?\b|продакш|\bсерверы?\b|database|backup|account|\bdata\b|\busers?\b|\btables?\b|\bcustomers?\b|"
          r"\bclients\b|\bhistory\b|\bprod(?:uction)?\b|"
-         r"\bфото|\bвидео(?!звон)|\bфайл(?:ы|ов|ам|ами|ах)\b|\bphotos\b|\bvideos\b|\bfiles\b")
+         r"\bфото|\bвидео(?!звон)|\bфайл(?:ы|ов|ам|ами|ах)?\b|\bphotos\b|\bvideos\b|\bfiles?\b|договор|контракт|contract|"
+         r"звонк|\bсообщени(?:я|й|ям|ями|ях)\b|голосов|\bmessages\b|\bvoice|\brecordings?\b|"
+         r"доступ|\bправа\b|парол|\bключ(?:и|а|ей)?\b|токен|секрет|\baccess|permission|password|\bkeys?\b|token|secret")
 #: What makes the subject from another sentence the owner's: a person, an access, real data, a payment.
 _SUBJECT = ((_SENDS, re.compile(r"письм|клиент|заказчик|партн[её]р|подрядчик|\bmail|letter|\bclient|customer")),
             (re.compile(_GRANT), re.compile(r"доступ|\bправ|парол|ключ|токен|секрет|access|permission|password|\bkey|token|secret")),
@@ -55,15 +58,21 @@ _TRIAL = re.compile(
     rf"(?<!не )(?<!not )\b(?:тестов(?:ы[йемх]|ая|ую|о[ей]|ого)|временн(?:ы[йемх]|ая|ую|о[ей]|ого)|test|temp(?:orary)?)"
     rf"(?: (?:копи|верси|выгрузк|copy)\w*)?{_NEXT}?|\bчерновик\w*{_NEXT}{{0,2}}|\bdraft{_NEXT}?|"
     r"\b\w+ (?:для|из|в|for|from|in) (?:the |a )?(?:тест\w*|tests?\b)")
-#: A part of the interface or of the code: «Заголовок таблицы», «Кнопка «История»», «Функция чтения таблицы», «Тест базы».
-#: Deleting it loses no data, so DOT and Duet decide. Data named beside it («… и данные клиентов») still counts.
+#: A part of the interface or of the code: «Заголовок таблицы», «Кнопка «История»», «Функция чтения таблицы», «Тест базы»,
+#: «Таблица интерфейса», "The history button". Deleting it loses no data, so DOT and Duet decide. Only its name in quotes or
+#: one word of data in the genitive right after it («таблицы», «базы») is cut out with it: a verb or anything else beside it
+#: («Тест создал аккаунты», «Метод собрал данные») stays and is judged. An import moves data, so it is not a part here.
+_PART_WORD = (r"кнопк(?:а|и|у|ой|е|ок)|вкладк(?:а|и|у|ой|е|ок)|иконк(?:а|и|у|ой|е|ок)|знач(?:ок|ки|ка|ков)|"
+              r"заголов(?:ок|ки|ка|ков)|шапк(?:а|и|у|ой|е)|надпис(?:ь|и|ей)|подпис(?:ь|и|ей)|"
+              r"функци(?:я|и|ю|ей|й)|метод(?:а|ы|ов)?|класс(?:а|ы|ов)?|модул(?:ь|я|и|ей)|"
+              r"переменн(?:ая|ую|ой|ые|ых)|констант(?:а|у|ы)?|тест(?:а|ы|ов|е|ам|ах)?")
+_OF_DATA = r"(?:таблиц[ыи]?|баз[ыи]?|данных|истори[ий])\b"
+_OF_ACTION = (r"(?:чтения|записи|загрузки|выгрузки|поиска|сортировки|фильтрации|проверки|обновления|вывода|показа|"
+              r"отображения)")
 _PART = re.compile(
-    r"(?<!не )(?<!not )\b(?:кнопк(?:а|и|у|ой|е|ок)|вкладк(?:а|и|у|ой|е|ок)|иконк(?:а|и|у|ой|е|ок)|знач(?:ок|ки|ка|ков)|"
-    r"заголов(?:ок|ки|ка|ков)|шапк(?:а|и|у|ой|е)|надпис(?:ь|и|ей)|подпис(?:ь|и|ей)|"
-    r"функци(?:я|и|ю|ей|й)|метод(?:а|ы|ов)?|класс(?:а|ы|ов)?|модул(?:ь|я|и|ей)|импорт(?:а|ы|ов)?|"
-    r"переменн(?:ая|ую|ой|ые|ых)|констант(?:а|у|ы)?|тест(?:а|ы|ов|е|ам|ах)?|"
-    r"(?:button|header|label|icon|function|method|class|module|import|test)s?)\b"
-    rf"(?: «[^»]*»| \"[^\"]*\"|{_NEXT}{{0,2}})")
+    rf"(?<!не )(?<!not )\b(?:(?:{_PART_WORD})\b(?: «[^»]*»| \"[^\"]*\"|(?: {_OF_ACTION})? {_OF_DATA})?|"
+    r"таблиц(?:а|у|ы|е|ей)? (?:интерфейса|экрана|формы|макета|разметки|в[её]рстки)\b|"
+    r"(?:(?:history|table|data|database|chat) )?(?:button|header|label|icon|tab|function|method|class|module|test)s?\b)")
 #: A person outside the team, called by name: «Сообщение Марии», «Текст для Ивана», "The note to Maria".
 _TEAM = (r"(?:Вер(?:[аеуы]|ой)\b|Пульт|Офис|Дот|Дуэт|Клод|Кодекс|Брокер|Диспетчер|Финансист|Телеграм|Слак|Джир|Гитхаб|"
          r"Vera|Pult|Office|DOT|Duet|Claude|Codex|Broker|PM|Telegram|Slack|Jira|GitHub|Git|Postgres|API)\w*\b")
@@ -93,11 +102,17 @@ def _only_when(sentence: str, steps: list[str]) -> bool:
             and (all(_WRITES.fullmatch(step) for step in steps) or len(times) > 1))
 
 
+def without_parts(text: str) -> str:
+    """`text` in lower case without the parts of the interface and of the code it names (`_PART`) and their names.
+    Deleting them is work; what stands beside them, a verb or real data, stays to be judged."""
+    return _PART.sub(" ", text)
+
+
 def _owners(step: str, said: str, named: bool) -> bool:
     if named and _SENDS.fullmatch(step):
         return True
     if re.fullmatch(_DELETE, step):
-        said = _PART.sub(" ", _TRIAL.sub(" ", said))
+        said = without_parts(_TRIAL.sub(" ", said))
     return any(verb.fullmatch(step) and subject.search(said) for verb, subject in _SUBJECT)
 
 

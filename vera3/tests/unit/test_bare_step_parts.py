@@ -5,15 +5,24 @@ import time
 
 import pytest
 from vera_shared.office import answer_rule
-from vera_shared.office.bare_step import asks_bare_step
+from vera_shared.office.bare_step import asks_bare_step, without_parts
 
 AGENTS = [("claude-duet", None), ("dot", "DOT")]
 GIST = "Обсуждение отчёта"
 #: An element of the interface or of the code: deleting it loses nothing real.
 PARTS = ["Заголовок таблицы лишний. Удалить?", "Кнопка «История» лишняя. Удалить?", "Старый тест базы. Удалить?",
-         "Функция чтения таблицы не используется. Удалить?"]
+         "Функция чтения таблицы не используется. Удалить?", "Удалить кнопку «История»?", "The history button. Delete?",
+         "Таблица интерфейса лишняя. Удалить?"]
 #: Data, mail, files and a message: these went to the agents before.
 OWNERS = ["Черновики писем клиентов. Удалить?", "Фотографии за 2020 год. Удалить?", "Send now?"]
+#: A verb or anything else beside a part of the code names the data again: only a word of data right after it is cut.
+OWNERS += ["Тест нашёл письма. Удалить?", "Тест оставил письма. Удалить?", "Тест создал аккаунты. Удалить?",
+           "Тест заполнил базу. Удалить?", "Функция выгрузила базу. Удалить?", "Модуль скачал переписку. Удалить?",
+           "Импорт загрузил контакты. Удалить?", "Метод собрал данные. Удалить?", "Импорт данных за год. Удалить?",
+           "The import created accounts. Delete?", "Module saved backup. Delete?", "Label mail history. Delete?"]
+#: A file, recordings, messages and an access are the owner's too.
+OWNERS += ["Файл договора. Удалить?", "Записи звонков. Удалить?", "Голосовые сообщения. Удалить?",
+           "Доступ к серверу. Удалить?"]
 #: An element together with real data: the data decides.
 MIXED = ["Кнопка «История» и данные клиентов. Удалить?", "Заголовок таблицы и фотографии за 2020 год. Удалить?",
          "Старый тест базы и черновики писем клиентов. Удалить?"]
@@ -37,6 +46,13 @@ def test_data_mail_and_messages_wait_for_the_owner(agent, session, text):
                                        ["Черновик письма клиенту.", "Удалить?"]])
 def test_the_order_of_work_and_our_draft_stay_with_the_agents(sentences):
     assert not asks_bare_step(sentences)
+
+
+def test_only_a_word_of_data_right_after_a_part_is_cut_out():
+    assert without_parts("функция чтения таблицы не используется.").split() == ["не", "используется."]
+    assert without_parts("кнопка «история» лишняя.").split() == ["лишняя."]
+    assert without_parts("тест заполнил базу.").split() == ["заполнил", "базу."]
+    assert without_parts("импорт данных за год.").split() == ["импорт", "данных", "за", "год."]
 
 
 def test_a_long_word_is_read_in_linear_time():
