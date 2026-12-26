@@ -19,7 +19,15 @@ from vera_shared.room.passport_poll import is_executor, listener_pulse, request_
 
 from vera_mcp import room_wake
 from vera_mcp.auth import client_of
-from vera_mcp.room_common import MAX_BODY_CHARS, Agent, Consumer, Ident, Instance, Room, _room
+from vera_mcp.room_common import (
+    MAX_BODY_CHARS,
+    Agent,
+    Consumer,
+    Ident,
+    Instance,
+    Room,
+    _room,
+)
 from vera_mcp.room_enrollment import onboarding
 from vera_mcp.room_oauth import configured_agents
 from vera_mcp.room_tools import room_inbox
