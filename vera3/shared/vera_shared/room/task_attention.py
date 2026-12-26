@@ -54,6 +54,7 @@ from vera_shared.room.owner_block import (
     snooze_of,
 )
 from vera_shared.room.personal import is_personal
+from vera_shared.room.release_wait import release_ref
 from vera_shared.room.review_guard import SUBMISSIONS, hand_in_news, handed_in
 from vera_shared.room.task_view import task_dict
 from vera_shared.room.work_start import BATCH
@@ -82,8 +83,8 @@ def _head_changed(qa: LastEvent, snapshot: Snapshot | None) -> bool:
     return bool(sha and head and sha != head)
 
 
-def _board_stage(row: RoomTaskRow, att: Attention, now: datetime,
-                 marks: dict[str, LastEvent], batch: Stage | None, snapshot: Snapshot | None) -> BoardStage:
+def _board_stage(row: RoomTaskRow, att: Attention, now: datetime, marks: dict[str, LastEvent],
+                 batch: Stage | None, snapshot: Snapshot | None, awaits_release: bool) -> BoardStage:
     """Одна стадия для доски и списка агентов поверх исходного состояния карточки."""
     if att.state in (DONE, CANCELLED):
         return "done"
@@ -98,6 +99,9 @@ def _board_stage(row: RoomTaskRow, att: Attention, now: datetime,
         return "check" if _head_changed(qa, snapshot) else "release"
     if (qa and qa[1] in ("qa_submitted", "qa_running", "qa_fallback")) or handed_in(marks.get(HAND_IN)):
         return "check"
+    if awaits_release and (not qa or qa[1] != "qa_rejected"):
+        facts = (snapshot.facts or {}) if snapshot else {}
+        return "release" if facts.get("ci") == "success" and facts.get("review") == "pass" else "check"
     if att.state == RECOVERY_HOLD:
         return "stuck"
     if row.waiting_decision_owner or att.state == WAITING or row.waiting_until and row.waiting_until > now:
@@ -229,11 +233,13 @@ async def attention_map(s: AsyncSession, rows: list[RoomTaskRow],
         batched = {key for key, details in found.items() if details.batched}
         stages = await batch_stages(s, batched, now) if batched else {}
         reviewed = {key: pr for key, row in cards.items() if (pr := _reviewed_pr(row, last.get(key, {}).get(_LATEST_QA)))}
-        snapshots = await read_snapshots(s, set(reviewed.values()))
+        release = {key: (pr.repo.split("/", 1)[1], pr.number) for key, row in cards.items() if (pr := release_ref(row))}
+        evidence = release | reviewed
+        snapshots = await read_snapshots(s, set(evidence.values()))
         for key, row in cards.items():
             batch = stages.get(key)
-            snapshot = snapshots.get(reviewed[key]) if key in reviewed else None
-            stage = _board_stage(row, found[key], now, last.get(key, {}), batch, snapshot)
+            snapshot = snapshots.get(evidence[key]) if key in evidence else None
+            stage = _board_stage(row, found[key], now, last.get(key, {}), batch, snapshot, key in release)
             found[key] = replace(found[key], board_stage=stage, batch_stage=batch)
     return found
 

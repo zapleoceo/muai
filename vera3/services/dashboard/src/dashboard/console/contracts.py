@@ -99,9 +99,11 @@ class QueueItem(BaseModel):
     responsible: str | None = None
     # паспорт ответственного; пусто, если имя не нашлось или принадлежит разным агентам
     assignee: ExecutorView | None = None
+    assignment_reason: str | None = None
     next_step: str | None
     # последняя оценка остатка работы агента; у закрытых пусто
     remaining_hours: float | None = None
+    forecast_at: datetime | None = None
     janitor: JanitorNote | None = None
     # Оба поля заполняют только доска и её дельта; в остальных ответах они пустые.
     waits_for: WaitsFor | None = None
@@ -118,7 +120,8 @@ class QueueItem(BaseModel):
     @model_serializer(mode="wrap")
     def _without_empty(self, dump: SerializerFunctionWrapHandler) -> dict[str, Any]:
         data = dump(self)
-        for key in ("batch", "review", "wait_basis", "wait_obstacle", "revisions", "board_stage"):
+        for key in ("batch", "review", "wait_basis", "wait_obstacle", "revisions", "board_stage", "forecast_at",
+                    "assignment_reason"):
             if data.get(key) is None:
                 data.pop(key, None)
         return data

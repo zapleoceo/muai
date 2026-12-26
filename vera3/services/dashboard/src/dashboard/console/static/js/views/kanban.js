@@ -33,7 +33,8 @@ function janitorLine(item) {
 // Блок ожидания входит целиком: событие, сменившее вид или срок ожидания, перерисует карточку.
 const cardSig = item => JSON.stringify([item.title, statusText(item), item.state_label, item.project, item.area,
   executorOf(item), item.attention_reason, checkpointText(item), item.age_s == null ? null : duration(item.age_s), item.janitor,
-  item.remaining_hours, batchText(item), waitFacts(item), item.revisions, otherResponsible(item)]);
+  item.remaining_hours, item.forecast_at, batchText(item), waitFacts(item), item.revisions, otherResponsible(item),
+  item.assignment_reason]);
 
 /** «Ждёт», «Сейчас мешает», «Разблокирует», «Срок» коротко; полная причина в раскрытии. Раскрытие не открывает карточку. */
 function waitBlock(facts) {
@@ -72,6 +73,7 @@ function card(item, open) {
     // У ждущей карточки следующая проверка стоит в блоке ожидания.
     checkpointText(item) && !wait ? h("span", {}, checkpointText(item)) : null,
     remainingText(item) && h("span", {}, remainingText(item)),
+    item.forecast_at && h("span", {}, "Прогноз готовности " + when(item.forecast_at)),
     item.age_s != null ? h("span", { class: "age" }, duration(item.age_s)) : null,
   ];
   return h("li", {}, h("div", {
@@ -80,6 +82,8 @@ function card(item, open) {
     onkeydown: (e) => { if (!inside(e) && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); go(); } },
   }, h("p", { class: "title" }, item.title), h("p", { class: "kmeta" }, ...facts),
     revisions(item),
+    item.assignment_reason ? h("p", { class: "kmeta", title: item.assignment_reason },
+      "Решение PM: " + firstSentence(item.assignment_reason, 160)) : null,
     batchText(item) ? h("p", { class: "kmeta", "data-batch": item.batch.stage }, batchText(item)) : null,
     wait ? waitBlock(wait) : item.attention_reason ? h("p", { class: "kmeta", title: item.attention_reason },
       firstSentence(item.attention_reason, 160)) : null, janitorLine(item)));
@@ -88,7 +92,9 @@ function card(item, open) {
 function column([id, title]) {
   return h("section", { class: "kcol", "data-column": id, "aria-label": title },
     h("h2", { class: "kcol-head" },
-      h("span", {}, h("span", { class: "kcol-title" }, title), " ", RANGES[id] ? h("span", { class: "kcol-range" }) : null),
+      h("span", {}, h("span", { class: "kcol-title" }, title), " ", RANGES[id] ? h("span", {
+        class: "kcol-range", title: id === "work" ? "Прогноз готовности" : "Сроки проверки ожиданий",
+      }) : null),
       h("span", { class: "count" }, "0")),
     h("ul", { class: "kcards" }));
 }
@@ -155,10 +161,13 @@ export function kanbanBoard({ firstColumn = null, open, loadCompleted }) {
   /** Срок приближается и без новых данных: пока он на экране, подпись раз в минуту считается заново. */
   function ranges() {
     clearTimeout(clock);
+    let ticking = false;
     for (const [id, text] of Object.entries(RANGES)) {
-      setText(board.querySelector(`[data-column="${id}"] .kcol-range`), text(shownGroups[id] || []));
+      const label = text(shownGroups[id] || []);
+      setText(board.querySelector(`[data-column="${id}"] .kcol-range`), label);
+      ticking ||= Boolean(label);
     }
-    if (board.querySelector("[data-column=waiting] .kcol-range").textContent) {
+    if (ticking) {
       clock = setTimeout(() => root.isConnected && ranges(), 60000);
     }
   }

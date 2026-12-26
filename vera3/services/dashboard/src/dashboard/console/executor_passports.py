@@ -4,13 +4,16 @@ from __future__ import annotations
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.engine import get_session
+from vera_shared.db.models_console import ConsoleStudioItemRow
 from vera_shared.db.models_office_registry import OfficeExecutorRow as Reg
 from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
 from vera_shared.office.agent_names import agent_name, model_title, shown_model
 from vera_shared.office.executors.broker_marks import BROKER_PREFIX
+from vera_shared.office.intake_common import office_room
 from vera_shared.room.lease_keys import SESSION_KEY
+from vera_shared.room.personal import is_personal
 
 from dashboard.console.contracts import ExecutorView, QueueItem
 from dashboard.console.passport_view import passport_view
@@ -44,6 +47,21 @@ async def _launched(s: AsyncSession, rows: list[RoomTaskRow]) -> dict[tuple[str,
             if fences.get((room, task)) == fence and display_text(name)}
 
 
+async def _pm_reasons(s: AsyncSession, raws: list[TaskItem]) -> dict[str, str]:
+    room = office_room()
+    eligible = {row.task_id: row for item in raws for row in (item.row,) if row.room == room
+                and row.responsible and not is_personal(row)
+                and any(ref.get("kind") == "source" and ref.get("ref") == "office_pm:" + row.task_id
+                        for ref in row.refs or () if isinstance(ref, dict))}
+    if not eligible:
+        return {}
+    pm = ConsoleStudioItemRow
+    rows = await s.execute(select(pm.id, pm.body).where(pm.kind == "office_pm", pm.id.in_(eligible)))
+    return {key: reason for key, body in rows
+            if body.get("project") == eligible[key].project and body.get("responsible") == eligible[key].responsible
+            and isinstance(body.get("executor_reason"), str) and (reason := display_text(body["executor_reason"]))}
+
+
 async def with_passports(items: list[QueueItem], raws: list[TaskItem]) -> list[QueueItem]:
     """Держатель находится по экземпляру, иначе по агенту и сессии. Ответственный записан только именем:
     если его носят разные агенты, паспорт не выбираем."""
@@ -68,8 +86,11 @@ async def with_passports(items: list[QueueItem], raws: list[TaskItem]) -> list[Q
             view = exact[ident] = _view(principal, label, own, info or {}, reg)
             named.setdefault(_low(own or principal), {})[principal] = view  # последний вход важнее
         launched = await _launched(s, held)
+        reasons = await _pm_reasons(s, raws)
     for item, raw in zip(items, raws, strict=True):
         row, sessions = raw.row, named.get(_low(raw.row.responsible), {})
+        if row.room == office_room():
+            item.assignment_reason = reasons.get(row.task_id)
         item.assignee = next(iter(sessions.values())) if row.responsible and len(sessions) == 1 else None
         if item.holder:
             view = (exact.get(row.holder_instance or "")

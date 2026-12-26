@@ -111,5 +111,7 @@ export function taskSummary(card, item) {
     otherResponsible({...item, responsible: card.responsible}) ?
       h("span", {}, "Отвечает " + otherResponsible({...item, responsible: card.responsible}).name) :
       !finished(item) && !item.holder && !card.responsible ? h("span", {}, "Ответственный не назначен") : null,
-    revisions(item, true), doneStep(card, item), nextStep(card, item), timeBlock(card), people(card, item));
+    revisions(item, true),
+    item.assignment_reason ? fold("assignment", "task-step", label("Решение PM"), item.assignment_reason) : null,
+    doneStep(card, item), nextStep(card, item), timeBlock(card), people(card, item));
 }

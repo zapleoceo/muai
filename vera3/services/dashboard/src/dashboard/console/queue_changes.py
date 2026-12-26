@@ -13,6 +13,7 @@ from dashboard.console.contracts import QueueChanges
 from dashboard.console.executor_passports import with_passports
 from dashboard.console.live import LOOKBACK
 from dashboard.console.queue_view import DONE_DAY, done_day, done_projects, queue_item
+from dashboard.console.task_estimate import with_forecasts
 from dashboard.console.waits import board_waits
 from dashboard.tasks_service import (
     classify,
@@ -41,10 +42,11 @@ async def queue_changes(since: int, now: datetime | None = None, *, active_only:
     found = {(i.row.room, i.row.task_id) for i in items}
     recent = await load_recent_done(now, now - DONE_DAY)
     projects = done_projects(recent, now, rules)
+    shown = await with_passports([queue_item(i, now, rules, notes.get((i.row.room, i.row.task_id)), waits)
+                                  for i in items], items)
     return QueueChanges(
         generated_at=now, cursor=cursor,
-        items=await with_passports([queue_item(i, now, rules, notes.get((i.row.room, i.row.task_id)), waits)
-                                    for i in items], items),
+        items=await with_forecasts(shown, [item.row for item in items], now),
         removed=[[room, task_id] for room, task_id in keys if (room, task_id) not in found],
         done_day=done_day(projects), done_projects=projects,
         completed_count=await completed_count(recent) if active_only else None)

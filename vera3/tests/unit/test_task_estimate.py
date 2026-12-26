@@ -5,6 +5,8 @@ from datetime import datetime, timedelta
 from unittest.mock import AsyncMock
 
 import pytest
+from dashboard.console.queue_changes import queue_changes
+from dashboard.console.queue_view import board_view
 from dashboard.console.task_estimate import task_estimate
 from mcp.server.mcpserver.exceptions import ToolError
 from vera_mcp import short_task_update
@@ -173,13 +175,31 @@ async def test_a_fresh_estimate_is_the_whole_remainder(sqlite_db):
     assert result.remaining_seconds == 3600 and result.ready_at == NOW + timedelta(hours=1)
 
 
-async def test_ready_time_starts_after_a_known_wait(sqlite_db):
+async def test_remaining_work_does_not_turn_a_wait_deadline_into_a_forecast(sqlite_db):
     until = NOW + timedelta(hours=2)
     result = await view(
         sqlite_db, card(lease_until=until, waiting_until=until),
         event(900, "claimed", estimate_hours=1.0, previous_estimate_hours=None), *ran(900, 1),
         event(0, "waiting", until_seconds=7200))
-    assert result.ready_at == until + timedelta(seconds=result.remaining_seconds)
+    assert result.ready_at is None and result.remaining_seconds > 0
+
+
+async def test_forecast_is_shared_by_the_board_and_its_delta(sqlite_db):
+    until = NOW + timedelta(hours=2)
+    async with sqlite_db() as db:
+        db.add(card(created_at=ago(120), lease_holder="dot", lease_until=until, last_progress_at=ago(30)))
+        db.add(event(30, "claimed", estimate_hours=1.0, previous_estimate_hours=None))
+    board = (await board_view(NOW)).items[0]
+    delta = (await queue_changes(0, NOW, active_only=True)).items[0]
+    assert board.forecast_at == delta.forecast_at == NOW + timedelta(hours=1)
+
+    async with sqlite_db() as db:
+        row = await db.get(RoomTaskRow, (KEY["room"], KEY["task_id"]))
+        row.waiting_until = until
+        row.waiting_reason = "Ожидаем внешнее событие"
+        db.add(event(0, "waiting", until_seconds=7200))
+    waiting = (await board_view(NOW)).items[0]
+    assert waiting.remaining_hours == 1 and waiting.forecast_at is None
 
 
 async def test_closed_card_shows_first_estimate_only(sqlite_db):

@@ -177,12 +177,13 @@ async def board_view(now: datetime | None = None) -> QueueView:
     notes = await janitor_notes([(item.row.room, item.row.task_id) for item in items], now)
     waits = await board_waits(items, now, rules)
     projects = done_projects(tabs["done"], now, rules)
+    shown = await with_passports(
+        [queue_item(i, now, rules, notes.get((i.row.room, i.row.task_id)), waits) for i in items], items)
     return QueueView(
         generated_at=now, tab="active", cursor=cursor,
         counts={"me": len(tabs["me"]), "work": len(tabs["work"]), "done": total},
         done_day=done_day(projects), done_projects=projects, completed_count=total,
-        items=await with_passports(
-            [queue_item(i, now, rules, notes.get((i.row.room, i.row.task_id)), waits) for i in items], items),
+        items=await task_estimate.with_forecasts(shown, [item.row for item in items], now),
     )
 
 
@@ -293,6 +294,8 @@ async def task_card(room: str, task_id: str, now: datetime | None = None) -> Tas
     batch = await card_batch(row, events, now)
     live = row.lease_holder and row.lease_until and row.lease_until > now
     shown = await with_passports([queue_item(item, now, janitor=notes.get((room, task_id)), waits=batch)], [item])
+    if shown[0].board_stage == "work":
+        shown[0].forecast_at = estimate.ready_at
     can_close = not live and row.status not in (DONE, CANCELLED)
     return TaskCard(
         task_number=number, **effort,

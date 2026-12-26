@@ -13,6 +13,7 @@ from dashboard.console.queue_view import board_view
 from dashboard.console.wait_numbers import hide_numbers
 from question_kit import for_the_owner
 from sqlalchemy import event
+from vera_shared.db.models_console import ConsoleStudioItemRow
 from vera_shared.db.models_room import (
     RoomMessageRow,
     RoomTaskEventRow,
@@ -311,11 +312,15 @@ async def test_board_delta_and_room_distinguish_wait_review_release_and_pause(sq
                 _card("event", now, waiting_until=now + timedelta(hours=2)), _event("event", "waiting", before),
                 _card("review", now), _event("review", "qa_submitted", before),
                 _card("release", now), _event("release", "qa_passed", before),
+                _card("pack", now, project="muai", lease_holder=None, waiting_until=now + timedelta(hours=1),
+                      waiting_reason="Выпуск PR https://github.com/zapleoceo/muai/pull/52"), _event("pack", "waiting", before),
+                Snapshot(repo="muai", number=52, checked=now, attempted=now, facts={"ci": "success", "review": "pass"}),
                 _card("moved", now, project="muai"), _event("moved", "qa_passed", before, data=reviewed),
                 Snapshot(repo="muai", number=51, checked=now, attempted=now, facts={"sha": "b" * 40}),
                 _card("pause", now), _event("pause", "qa_passed", before))
     await pause_by_owner(room="main", task_id="pause", reason="подождать")
-    expected = {"event": "waiting", "review": "check", "release": "release", "moved": "check", "pause": "paused"}
+    expected = {"event": "waiting", "review": "check", "release": "release", "pack": "release",
+                "moved": "check", "pause": "paused"}
     assert {key: item.board_stage for key, item in (await _board(now)).items()} == expected
     delta = await queue_changes(0, now, active_only=True)
     assert {item.task_id: item.board_stage for item in delta.items} == expected
@@ -323,6 +328,21 @@ async def test_board_delta_and_room_distinguish_wait_review_release_and_pause(sq
         rows = [await db.get(RoomTaskRow, ("main", key)) for key in expected]
         shown = await tasks_with_attention(db, rows, now)
     assert {card["task_id"]: card["attention"]["board_stage"] for card in shown} == expected
+
+
+async def test_assignment_reason_belongs_to_the_current_pm_assignment(sqlite_db):
+    now = utc_naive_now()
+    for key, who, personal in (("matching", "Acer", False), ("reassigned", "Asus", False),
+                               ("personal", "Acer", True)):
+        await _seed(sqlite_db, _card(key, now, project="muai", responsible=who, personal=personal,
+                                    refs=[{"kind": "source", "ref": "office_pm:" + key, "excerpt": ""}]),
+                    _event(key, "metadata_updated", now),
+                    ConsoleStudioItemRow(kind="office_pm", id=key, body={"project": "muai", "responsible": "Acer",
+                                         "executor_reason": "Подходит модель и доступ к проекту"}))
+    expected = {"matching": "Подходит модель и доступ к проекту", "reassigned": None, "personal": None}
+    assert {key: item.assignment_reason for key, item in (await _board(now)).items()} == expected
+    delta = await queue_changes(0, now, active_only=True)
+    assert {item.task_id: item.assignment_reason for item in delta.items} == expected
 
 
 async def test_delta_agrees_with_the_board(sqlite_db):

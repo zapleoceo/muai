@@ -6,13 +6,20 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
+from vera_shared.db.engine import get_session
+from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.redact_view import redact_view
 from vera_shared.room.intervals import BLOCKED, PAUSED, REVIEW, UNKNOWN, WAITING, WORK
 from vera_shared.room.task_status import FINAL_STATUSES
 
 from dashboard.console.card_coverage import MARK_GAP
-from dashboard.console.contracts import EstimatePoint, EstimateView, WaitTime
-from dashboard.console.task_effort import active_time, load_events, timeline
+from dashboard.console.contracts import EstimatePoint, EstimateView, QueueItem, WaitTime
+from dashboard.console.task_effort import (
+    active_time,
+    load_event_groups,
+    load_events,
+    timeline,
+)
 
 CLOSED = FINAL_STATUSES
 WAIT_KINDS = (WAITING, BLOCKED, REVIEW, PAUSED)
@@ -32,8 +39,8 @@ def _ready_at(row: Any, segments: list, holds: list, left: timedelta,
               now: datetime) -> datetime | None:
     if row.status == "blocked" or any(a <= now <= b for a, b in holds):
         return None
-    if row.waiting_until and row.waiting_until > now:
-        return row.waiting_until + left
+    if row.waiting_until or row.waiting_decision_owner:
+        return None  # контроль внешнего условия не назначает время начала работы
     live = row.lease_until is not None and row.lease_until > now
     working = any(s.holding and s.end == now for s in segments)
     return now + left if live and working else None
@@ -80,3 +87,14 @@ async def task_estimate(db: AsyncSession, row: Any, now: datetime, events: list 
         closed=closed, first_hours=first, ready_at=ready, waits=waits, history=history,
         remaining_seconds=None if left is None else int(left.total_seconds()),
         unmarked_seconds=int(unmarked.total_seconds()) if unmarked and unmarked > MARK_GAP else 0)
+
+
+async def with_forecasts(items: list[QueueItem], rows: list[RoomTaskRow], now: datetime) -> list[QueueItem]:
+    eligible = {(row.room, row.task_id): (item, row) for item, row in zip(items, rows, strict=True)
+                if item.board_stage == "work" and item.holder and row.estimate_hours is not None}
+    if eligible:
+        async with get_session() as db:
+            events = await load_event_groups(db, set(eligible), now)
+            for key, (item, row) in eligible.items():
+                item.forecast_at = (await task_estimate(db, row, now, events.get(key, []))).ready_at
+    return items

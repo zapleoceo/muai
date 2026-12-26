@@ -30,7 +30,9 @@ async def test_words_of_a_range(served, chromium) -> None:
         found = await page.evaluate("""async () => {
           const {RANGES} = await import('./static/js/views/column-time.js');
           const now = Date.parse('2026-12-25T12:00:00Z');
-          const work = (...hours) => RANGES.work(hours.map(remaining_hours => ({remaining_hours})));
+          const work = (...hours) => RANGES.work(hours.map(h => ({
+            remaining_hours: h, forecast_at: h == null ? null : new Date(now + h * 3600000).toISOString(),
+          })), now);
           const waiting = (...minutes) => RANGES.waiting(minutes.map(m => (
             {waiting_until: m === null ? null : new Date(now + m * 60000).toISOString().slice(0, -1)})), now);
           return {
@@ -50,9 +52,10 @@ async def test_words_of_a_range(served, chromium) -> None:
 @pytest.mark.parametrize("width", [375, 1280])
 async def test_titles_follow_the_board(served, chromium, width) -> None:
     page, errors = await browser.open_console(chromium, served, width)
-    short, long = _item("w-1", remaining_hours=0.25), _item("w-2", "Other", remaining_hours=2)
+    short = _item("w-1", remaining_hours=.25, forecast_at=(NOW + timedelta(minutes=15, seconds=30)).isoformat())
+    long = _item("w-2", "Other", remaining_hours=2, forecast_at=(NOW + timedelta(hours=2)).isoformat())
     soon, late = _wait("t-1", timedelta(minutes=10, seconds=30)), _wait("t-2", timedelta(days=3, hours=1), project="Other")
-    data = {"items": [short, long, _item("w-3"), soon, late]}
+    data = {"items": [short, long, _item("w-3", remaining_hours=88), soon, late]}
     calls: list[str] = []
 
     async def board(route):
@@ -101,8 +104,8 @@ async def test_titles_follow_the_board(served, chromium, width) -> None:
         await shows("waiting", "Ждут события (сейчас — 3 дн)", 2)
         assert calls == []
 
-        await reread(short, long, _item("w-4", remaining_hours=5), soon)
-        await shows("work", "В работе (15 мин — 5 ч)", 3)
+        await reread(short, long, _item("w-4", remaining_hours=5, forecast_at=(NOW + timedelta(hours=5)).isoformat()), soon)
+        await shows("work", "В работе (3 мин — 4,8 ч)", 3)
         await shows("waiting", "Ждут события (сейчас)", 1)
         await reread(_item("w-3"), _wait("t-3", None))
         await shows("work", "В работе", 2)
