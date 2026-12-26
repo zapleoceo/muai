@@ -1,6 +1,7 @@
 """Отправщик: успех чистит очередь, сеть — держит, битое тело — в failed."""
 from __future__ import annotations
 
+import vera_listener.gateway_http as gw
 import vera_listener.sender as snd
 from vera_listener import command_outbox
 from vera_listener.config import Config
@@ -154,8 +155,8 @@ def test_clip_put_carries_the_listener_token_not_the_internal_secret(monkeypatch
         seen.append(request)
         return _Response()
 
-    monkeypatch.setattr(snd.urllib.request, "urlopen", urlopen)
-    ok, _retryable, info = snd.put_bytes("https://gw/v1/voice/command/vc-1/audio",
+    monkeypatch.setattr(gw.urllib.request, "urlopen", urlopen)
+    ok, _retryable, info = gw.put_bytes("https://gw/v1/voice/command/vc-1/audio",
                                          "tok", b"RIFF", "audio/wav")
     assert ok and info == "HTTP 200"
     [request] = seen

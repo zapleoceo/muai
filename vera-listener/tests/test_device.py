@@ -75,7 +75,7 @@ def test_empty_service_signal_before_approval(tmp_path, monkeypatch):
 
 
 def test_command_is_signed_over_its_exact_bytes(tmp_path, monkeypatch):
-    from vera_listener import sender
+    from vera_listener import gateway_http
     from vera_listener.command_outbox import gateway_post
 
     sent = []
@@ -93,7 +93,7 @@ def test_command_is_signed_over_its_exact_bytes(tmp_path, monkeypatch):
         sent.append(req)
         return Reply()
 
-    monkeypatch.setattr(sender.urllib.request, "urlopen", capture)
+    monkeypatch.setattr(gateway_http.urllib.request, "urlopen", capture)
     post = gateway_post("https://gateway.invalid", "fixture", tmp_path)
     assert post({"command_id": "vc-1", "instruction": "проверь отчёт"})[0]
     assert sent[0].get_header("X-listener-device") is None     # установка без ключа — как раньше

@@ -4,7 +4,8 @@ from __future__ import annotations
 import os
 import time
 
-from vera_listener.outbox import Outbox, read_payload
+from vera_listener.outbox import Outbox
+from vera_listener.session_file import read_payload
 
 
 def _outbox(tmp_path) -> Outbox:

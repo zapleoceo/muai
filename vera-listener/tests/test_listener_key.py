@@ -12,7 +12,7 @@ from unittest.mock import Mock
 import pytest
 
 import vera_listener.config as config_mod
-import vera_listener.sender as snd
+import vera_listener.gateway_http as gw
 from vera_listener import __main__ as entry
 from vera_listener import device, tray
 from vera_listener.command_outbox import gateway_post
@@ -55,7 +55,7 @@ def _capture(monkeypatch) -> list:
         seen.append(request)
         return _Reply()
 
-    monkeypatch.setattr(snd.urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(gw.urllib.request, "urlopen", urlopen)
     return seen
 
 
@@ -124,8 +124,8 @@ class TestSending:
             raise urllib.error.HTTPError(request.full_url, code, "refused", {},
                                          io.BytesIO(b'{"detail":"invalid voice listener token"}'))
 
-        monkeypatch.setattr(snd.urllib.request, "urlopen", refuse)
-        ok, retryable, info = snd.post_json("https://gw.invalid/v1/voice/session",
+        monkeypatch.setattr(gw.urllib.request, "urlopen", refuse)
+        ok, retryable, info = gw.post_json("https://gw.invalid/v1/voice/session",
                                             {"Authorization": f"Bearer {KEY}"}, {})
         assert not ok and retryable
         assert KEY not in info

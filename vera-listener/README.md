@@ -213,7 +213,7 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1 -Uninstall
 ## Очередь: отказы сервера и выход (с 0.1.5, VOI-10, VOI-19)
 
 Правило одно для разговоров (`queue/ready/`) и поручений (`queue/commands/`),
-оно в `sender.is_poison`:
+оно в `gateway_http.is_poison`:
 
 - **400, 413, 422** — негодное тело, повтор не поможет. Разговор уезжает в
   `queue/failed/`, поручение — в `queue/commands-failed/`. В меню иконки
