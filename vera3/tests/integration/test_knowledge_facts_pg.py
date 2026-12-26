@@ -190,9 +190,10 @@ async def test_the_model_does_not_see_a_reply_to_a_closed_message(db, monkeypatc
     monkeypatch.setenv("KNOWLEDGE_FACTS", "model")
     monkeypatch.setattr(facts_worker, "queue_usable", lambda _: True)
     roots = {1: ("Пароль от стенда лежит у дежурного", "veranda"), 2: ("Обсудим поездку", "family"),
-             3: ("Обсудим поставку", "veranda")}
+             3: ("Обсудим поставку", "veranda"), 4: ("Обсудим аренду", "veranda")}
     for number, (body, project) in roots.items():
-        await add_event(db, f"tg:1:{number}", body, project=project, metadata={"msg_id": number})
+        await add_event(db, f"tg:1:{number}", body, project=project, metadata={"msg_id": number},
+                        status="hidden" if number == 4 else "done")
         await add_event(db, f"tg:1:{number + 10}", f"Оплатили {number}00 USD", project="veranda",
                         metadata={"msg_id": number + 10, "reply_to_msg_id": number})
     await run_pass(10)

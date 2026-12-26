@@ -59,12 +59,13 @@ async def _read(item: Claimed) -> Read | None:
 
 
 async def _extract(found: Read, item: Claimed, ask: Ask | None) -> list[Fact]:
+    """Ответ, у которого не видно исходного сообщения, ничего не утверждает: ни по правилам, ни для модели."""
     view, context, questions = found
     question = questions.get(view.row_id)
+    if view.row_id in questions and question is None:
+        return []
     if ask:
         return await model_facts(view, context, item.mutation, f"{item.key}:{item.attempts}", ask, question)
-    if view.row_id in questions and question is None:  # правила: ответ, у которого не видно вопроса, ничего не утверждает
-        return []
     return rule_facts(view, context, item.mutation, question)
 
 
