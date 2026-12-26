@@ -39,6 +39,7 @@ from ingestor_slack.slack_cursor import (
     listing_floor,
     newer_than,
     newest_ts,
+    oldest_ts,
     skip_unreadable,
 )
 from ingestor_slack.slack_events import (
@@ -141,36 +142,8 @@ async def poll_threads(client: SlackClient, row: SlackConversationRow,
     return saved
 
 
-async def poll_conversation(client: SlackClient, row: SlackConversationRow,
-                            me_id: str, account: str, names: Profiles,
-                            budget: PermalinkBudget | None = None) -> int:
-    budget = budget or PermalinkBudget()
-    deep = monotonic() >= _deep_at.get(row.conversation_id, 0.0)
-    lookback = THREAD_WATCH_DAYS * 86400 if deep else THREAD_LOOKBACK_S
-    try:
-        listed, complete = await client.history(
-            row.conversation_id, max_pages=MAX_PAGES,
-            oldest=listing_floor(row.last_ts, time(), lookback) if row.last_ts else bootstrap_ts(),
-        )
-    except SlackAuthError:
-        raise
-    except Exception as e:  # noqa: BLE001 — канал мог быть удалён под нами
-        # Нечитаемый канал — ожидаемое состояние, а не авария: `Slackbot`
-        # отдаётся списком, но истории у него нет никогда. ERROR раз в опрос
-        # давал 240 записей в сутки и прятал настоящие сбои.
-        say = log.warning if slack_channel_unreadable(str(e)) else log.error
-        say("slack/%s: не забрал историю: %s", row.name, e)
-        await store.save_cursor(row.conversation_id, None, str(e)[:500])
-        return 0
-
-    messages = [m for m in listed if newer_than(str(m.get("ts") or ""), row.last_ts)]
-    # История идёт от новых к старым: дошли до прочитанного — новое получено целиком.
-    complete = complete or len(messages) < len(listed)
-    saved = len(await store.save_events(
-        await _events_from(messages, row, me_id, account, names, client, budget),
-        profiles=names))
-
-    # Корневые сообщения тредов — под наблюдение, ответы придут отдельно.
+async def _watch_roots(row: SlackConversationRow, listed: list[dict]) -> dict[str, str]:
+    """Корневые сообщения тредов — под наблюдение, ответы придут отдельно. → последний ответ по корню."""
     latest_replies: dict[str, str] = {}
     for message in listed:
         ts = str(message.get("ts") or "")
@@ -179,14 +152,60 @@ async def poll_conversation(client: SlackClient, row: SlackConversationRow,
             await store.watch_thread(row.conversation_id, ts, latest, parse_ts(latest or ts))
             if latest:
                 latest_replies[ts] = latest
-    if deep and row.last_ts:
-        _deep_at[row.conversation_id] = monotonic() + THREAD_DEEP_EVERY_S
+    return latest_replies
 
-    if not complete:
-        log.warning("slack/%s: бэклог глубже %d страниц — курсор не двигаю",
-                    row.name, MAX_PAGES)
-    await store.save_cursor(row.conversation_id,
-                            newest_ts(messages) if complete else None, None)
+
+async def poll_conversation(client: SlackClient, row: SlackConversationRow,
+                            me_id: str, account: str, names: Profiles,
+                            budget: PermalinkBudget | None = None) -> int:
+    """Новое сверху до курсора, затем недочитанные промежутки. Каждая страница сразу записана вместе с курсором."""
+    budget = budget or PermalinkBudget()
+    cid = row.conversation_id
+    gaps = await store.load_gaps(cid)
+    # Пока есть недочитанное, страницы идут на него: под курсор не заглядываем.
+    deep = not gaps and monotonic() >= _deep_at.get(cid, 0.0)
+    lookback = THREAD_WATCH_DAYS * 86400 if deep else THREAD_LOOKBACK_S
+    bottom = row.last_ts or bootstrap_ts()
+    floor = listing_floor(bottom, time(), lookback) if row.last_ts and not gaps else bottom
+    saved, pages = 0, MAX_PAGES
+    latest_replies: dict[str, str] = {}
+    spans: list[tuple[str, str | None]] = [(bottom, None), *((low, high) for low, high in gaps)]
+    for index, (low, high) in enumerate(spans):
+        later = [list(gap) for gap in spans[index + 1:]]
+        edge, page, done = high, None, False
+        while pages:
+            pages -= 1
+            try:
+                listed, page = await client.history(
+                    cid, oldest=low if index else floor, latest=high, cursor=page)
+            except SlackAuthError:
+                raise
+            except Exception as e:  # noqa: BLE001 — канал мог быть удалён под нами
+                # Нечитаемый канал — ожидаемое состояние, а не авария: `Slackbot`
+                # отдаётся списком, но истории у него нет никогда. ERROR раз в опрос
+                # давал 240 записей в сутки и прятал настоящие сбои.
+                say = log.warning if slack_channel_unreadable(str(e)) else log.error
+                say("slack/%s: не забрал историю: %s", row.name, e)
+                await store.save_cursor(cid, None, str(e)[:500])
+                return saved
+            messages = [m for m in listed if newer_than(str(m.get("ts") or ""), low)]
+            saved += len(await store.save_events(
+                await _events_from(messages, row, me_id, account, names, client, budget),
+                profiles=names))
+            latest_replies |= await _watch_roots(row, listed)
+            # История идёт от новых к старым: дошли до прочитанного — промежуток закрыт.
+            done = done or not page or len(messages) < len(listed)
+            top = newest_ts(messages) if edge is None else None
+            edge = oldest_ts(messages) or edge
+            unread = [] if done or edge is None else [[low, edge]]
+            await store.save_cursor(cid, top, None, unread + later)
+            if not page:
+                break
+        if deep and row.last_ts and index == 0 and done:
+            _deep_at[cid] = monotonic() + THREAD_DEEP_EVERY_S
+        if not done:
+            log.warning("slack/%s: бэклог глубже %d страниц — дочитаю в следующий обход", row.name, MAX_PAGES)
+            break
 
     saved += await poll_threads(client, row, me_id, account, names, budget, latest_replies)
     if saved:
