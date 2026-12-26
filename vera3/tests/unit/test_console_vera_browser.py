@@ -6,6 +6,7 @@
 # ruff: noqa: F811
 from __future__ import annotations
 
+import asyncio
 import re
 from datetime import datetime
 from types import SimpleNamespace
@@ -302,6 +303,57 @@ async def test_duplicates_manual_refresh_keeps_selected_pair_and_primary_record(
         await view.get_by_role("heading", name="Лицо 4", exact=True).wait_for()
         assert await view.locator(".vera-split h3").all_text_contents() == ["Лицо 4", "Лицо 3"]
         assert not problems
+    finally:
+        await page.context.close()
+
+
+async def test_duplicate_decisions_save_in_background_and_retry_the_failed_pair(served, chromium):
+    page, problems = await open_console(chromium, served, 1280)
+    pairs = [{"a": n, "b": n + 1, "kind": "email"} for n in (1, 3, 5, 7)]
+    saved, gate, fail_first = [], asyncio.Event(), {"on": True}
+
+    async def duplicates(route):
+        done = {(body["a"]) for _, body in saved}
+        await route.fulfill(json={"items": [p for p in pairs if p["a"] not in done]})
+
+    async def preview(route):
+        params = httpx.URL(route.request.url).params
+        ids = [int(params["a"]), int(params["b"])]
+        people = [{"id": i, "name": f"Лицо {i}", "type": "person"} for i in ids]
+        await route.fulfill(json={"people": people, "keep": ids[0], "blockers": [], "dossiers": {}, "counts": None})
+
+    async def decide(route):
+        body = route.request.post_data_json
+        await gate.wait()  # искусственно медленный сервер
+        if body["a"] == 3 and fail_first["on"]:
+            fail_first["on"] = False
+            await route.fulfill(status=500, json={"detail": "Сервер не ответил"})
+            return
+        saved.append((route.request.url.rsplit("/", 1)[1], body))
+        await route.fulfill(json={"ok": True})
+
+    try:
+        await page.route("**/api/vera/duplicates", duplicates)
+        await page.route("**/api/vera/duplicates/pair?**", preview)
+        await page.route("**/api/vera/duplicates/reject", decide)
+        await go(page, "vera", "vera-dupes")
+        view = pane(page, "vera-dupes")
+        await view.get_by_text("Лицо 1", exact=True).wait_for()
+        reject = view.get_by_role("button", name="Разные люди", exact=True)
+        await reject.click()  # сервер молчит, а следующая карточка уже на экране
+        await view.get_by_text("Лицо 3", exact=True).wait_for(timeout=1000)
+        await reject.dblclick()  # второй щелчок не должен ни дублировать, ни терять выбор
+        await view.get_by_text("Лицо 5", exact=True).wait_for(timeout=1000)
+        await reject.click()
+        await view.get_by_text("Лицо 7", exact=True).wait_for(timeout=1000)
+        assert saved == []
+        gate.set()
+        await view.get_by_text("Не сохранено: Лицо 3 и Лицо 4", exact=False).wait_for()
+        await view.get_by_text("Лицо 7", exact=True).wait_for()  # просмотр не заблокирован
+        await view.get_by_role("button", name="Повторить", exact=True).click()
+        await view.get_by_text("Не сохранено", exact=False).wait_for(state="detached")
+        assert sorted(body["a"] for _, body in saved) == [1, 3, 5]
+        assert len(saved) == 3 and not problems
     finally:
         await page.context.close()
 
