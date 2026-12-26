@@ -5,12 +5,14 @@ from datetime import timedelta
 
 import pytest
 from dashboard import pm_supervision as pm
-from dashboard.absent_responsible import ACTION, replace_absent
+from dashboard.absent_responsible import ACTION, WAIT_PIN_CLEARED, replace_absent
 from dashboard.console.inbox import coordinator, selection
+from dashboard.pm_recovery import recover
 from dashboard.watchdog_blocked import dispatch_blocked
 from office_pm_helpers import coordinator_on
 from room_kit import signal_key
 from sqlalchemy import select
+from vera_shared.db.models_console import ConsoleStudioItemRow
 from vera_shared.db.models_room import RoomMessageRow, RoomTaskEventRow, RoomTaskRow
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
 from vera_shared.office import live_signal
@@ -19,6 +21,7 @@ from vera_shared.office.dispatcher_names import SERVER_DISPATCHER
 from vera_shared.office.pm_presence import KEY
 from vera_shared.room.lease_instances import register_instance
 from vera_shared.room.session_forget import forget_silent
+from vera_shared.room.task_attention import attention_map
 from vera_shared.room.task_events import record_event
 from vera_shared.room.task_queue import next_task
 from vera_shared.room.tasks import claim
@@ -91,14 +94,61 @@ async def test_live_lease_stays_and_its_holder_becomes_responsible(sqlite_db):
     {"refs": [{"kind": "pr", "ref": "zapleoceo/muai#1"}], "waiting_reason": "CI",
      "waiting_until": utc_naive_now() + timedelta(hours=1)},
 ])
-async def test_a_real_wait_keeps_every_field_but_the_name(sqlite_db, wait):
+async def test_a_real_wait_clears_only_the_proven_pin_and_fences_it(sqlite_db, wait):
     await _register(sqlite_db, PM)
-    await _card(sqlite_db, **wait)
+    await _card(sqlite_db, created_by="office_dashboard", fencing_token=7, **wait)
+    async with sqlite_db() as db:
+        db.add(ConsoleStudioItemRow(kind="office_pm", id="card", body={
+            "state": "ready", "project": "muai", "responsible": PM, "executor_principal": "dot",
+        }))
+        await record_event(db, room="main", task_id="card", agent="office_dashboard",
+                           kind="qa_required", source_kind="service", data={"qa_required": True})
     before = await _state(sqlite_db)
     assert await replace_absent() == ["card"]
-    assert await _state(sqlite_db) == {**before, "responsible": SERVER_DISPATCHER}
+    assert await _state(sqlite_db) == {**before, "responsible": None, "fencing_token": 8}
+    assert await replace_absent() == []
+    async with sqlite_db() as db:
+        events = list(await db.scalars(select(RoomTaskEventRow).where(RoomTaskEventRow.task_id == "card")
+                                       .order_by(RoomTaskEventRow.id)))
+        assert [event.kind for event in events] == ["qa_required", "watchdog_action"]
+        assert events[-1].data == {"action": WAIT_PIN_CLEARED, "previous": PM, "previous_fence": 7}
+        assert events[-1].fencing_token == 8
     assert await next_task(room="main", agent="claude", project=None, lease_seconds=600, session="Dev",
                            account=None) is None
+    if wait.get("waiting_reason") == "Замер":
+        after = wait["waiting_until"] + timedelta(seconds=1)
+        async with sqlite_db() as db:
+            row = await db.get(RoomTaskRow, ("main", "card"))
+            label = (await attention_map(db, [row], after))["main", "card"]
+            assert await recover(db, row, label, after)
+            assert row.status == "open" and row.waiting_until is None and row.responsible is None
+
+
+async def test_wait_cleanup_keeps_unproven_manual_or_active_pins(sqlite_db):
+    now = utc_naive_now()
+    await _register(sqlite_db, PM)
+    keys = ("unproven", "manual", "lease", "review", "delivery", "handoff")
+    for key in keys:
+        await _card(sqlite_db, key, created_by="office_dashboard", status="blocked", fencing_token=4,
+                    waiting_until=now + DAYS, waiting_reason="Внешняя зависимость")
+    async with sqlite_db() as db:
+        for key in keys[1:]:
+            db.add(ConsoleStudioItemRow(kind="office_pm", id=key, body={
+                "state": "ready", "project": "muai", "responsible": PM, "executor_principal": "dot",
+            }))
+        await record_event(db, room="main", task_id="manual", agent="owner", kind="metadata_updated",
+                           source_kind="human", data={"before": {"responsible": None}, "after": {"responsible": PM}})
+        row = await db.get(RoomTaskRow, ("main", "lease"))
+        row.lease_holder, row.lease_until = "claude", now + DAYS
+        row = await db.get(RoomTaskRow, ("main", "handoff"))
+        row.pending_handoff_to = "claude"
+        await record_event(db, room="main", task_id="review", agent="claude", kind="qa_submitted")
+        db.add(ConsoleStudioItemRow(kind="inbox_delivery", id="delivery", body={
+            "room": "main", "task": "delivery", "state": "sent", "deadline": (now + DAYS).isoformat(),
+        }))
+    before = {key: await _state(sqlite_db, key) for key in keys}
+    assert await replace_absent(now) == []
+    assert {key: await _state(sqlite_db, key) for key in keys} == before
 
 
 async def test_the_timer_of_the_silent_session_is_left_to_its_own_return(sqlite_db):
