@@ -340,7 +340,7 @@ hex/base64, номера карт, IBAN, «пароль …» в свободн�
 Хранимые события остаются сырыми: FTS, `identifier_hits` и точные совпадения
 считаются по ним до вызова, маскируется лишь исходящий текст (в том числе вход
 embedding-эндпоинта). Лог тела ответа апстрима (`bot-telegram` `save_event`,
-dashboard `entities_routes`, `_short` в `broker_client`)
+dashboard `entities_routes`, `_short` в `broker_errors`)
 проходит через `redact_view`. Предел: эвристика ловит только помеченные формы
 (`token=...`, префиксы ключей); пароль «в свободной форме» не маскируется.
 Тесты: `tests/unit/test_llm_redact_boundary.py` (синтетический CANARY).

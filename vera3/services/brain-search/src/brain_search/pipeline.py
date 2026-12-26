@@ -11,7 +11,7 @@ import logging
 import re
 from datetime import datetime
 
-from vera_shared.llm.broker_client import last_embed_model
+from vera_shared.llm.broker_embed import last_embed_model
 from vera_shared.llm.client import LLMCallFailed, embed
 
 from brain_search.context.cache import VECTOR_TTL_S, TtlCache, context_cache_on

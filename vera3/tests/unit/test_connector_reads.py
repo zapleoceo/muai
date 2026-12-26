@@ -13,7 +13,7 @@ from dashboard.console import employee_tasks as tasks
 from dashboard.console.studio_team import engine
 from vera_shared.hub import agent_tools
 from vera_shared.hub import connector_reads as reads
-from vera_shared.llm import broker_client
+from vera_shared.llm import broker_client, broker_job_calls
 
 pytestmark = pytest.mark.asyncio
 NAME = "office__issues__read"
@@ -209,7 +209,7 @@ async def test_studio_persona_and_department_boundary(sqlite_db, hub, monkeypatc
 async def test_selector_real_payload_has_no_shell(sqlite_db, hub, monkeypatch):
     post = AsyncMock(return_value={"job_id": 41})
     monkeypatch.setattr(broker_client, "_client", AsyncMock(return_value=object()))
-    monkeypatch.setattr(broker_client, "_post", post)
+    monkeypatch.setattr(broker_job_calls, "_post", post)
     monkeypatch.setattr(broker_client, "_poll_job", hub.plan)
     monkeypatch.setattr(reads, "chat_async_via_broker", broker_client.chat_async_via_broker)
     observation = await reads.read_context("persona:a1", TASK, model="local-model")

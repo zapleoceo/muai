@@ -12,11 +12,11 @@ from uuid import uuid4
 from sqlalchemy import select
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.llm.agent_registry import get_agent
-from vera_shared.llm.broker_client import (
+from vera_shared.llm.broker_client import chat_async_via_broker
+from vera_shared.llm.broker_errors import (
     BrokerJobErrored,
     BrokerJobGone,
     BrokerJobPending,
-    chat_async_via_broker,
 )
 from vera_shared.llm.templates_dashboard import TEMPLATES
 from vera_shared.office import common_pool, fitness, pm_engine, pm_models

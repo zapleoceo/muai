@@ -324,7 +324,7 @@ input entity`: на холодном кэше Telethon (воркер старт�
 **Код ответа читается смыслом, а не написанием (17.09.2026).** Список
 маркеров держал литералы `http 400`/`http 401`/`http 403`/`http 404`/`http
 413`, но брокер отвечает в другом формате — `broker 400: {"detail":…}`
-([`shared/vera_shared/llm/broker_client.py`](../shared/vera_shared/llm/broker_client.py)),
+([`shared/vera_shared/llm/broker_post.py`](../shared/vera_shared/llm/broker_post.py)),
 а ещё есть `broker poll 502:` и `broker whisper HTTP 413:`. Подстрока не
 совпадала, `_is_permanent` возвращала False, событие деградировало как
 **временный** провал, `media_permanent` оставался `false` — и `top_up`
