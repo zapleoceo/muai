@@ -17,14 +17,15 @@ from vera_shared.inbox.policy import QUESTION, load_policy, resolve_project
 from vera_shared.inbox.project_rules import inbox_project_key
 from vera_shared.timeutil import utc_naive_now
 
+from server_dispatcher import jira
 from server_dispatcher.accounting import outcome_of, record_usage
 from server_dispatcher.decide import Decision, Ports, decide
 from server_dispatcher.delivery_loop import start_deliveries
-from server_dispatcher.shadow import PARALLEL
 from server_dispatcher.trace import SLA_MS
 
 log = logging.getLogger(__name__)
 POLL_S = 1
+PARALLEL = 4
 PULSE_INTERVAL = timedelta(seconds=10)
 LEASE_RENEW_S = 4
 TARGET_S = SLA_MS / 1000
@@ -76,7 +77,8 @@ def _route(decision: Decision) -> Row:
     linked, outcome, own = None, "", False
     if reaction == "needs_owner":
         route = "memory"
-    elif decision.project == "itstep" and (decision.project_confirmed or reaction == "security_alert"):
+    elif (decision.project == "itstep" and decision.project_confirmed
+          or decision.project in JIRA_ONLY and reaction == "security_alert"):
         # A threat stays a threat when the project is only a guess: the owner gets the alarm, not a question.
         route = "work"
     elif decision.project == "itstep" and reaction in ("assign", "reply_needed", "to_finance"):
@@ -113,7 +115,12 @@ def _route(decision: Decision) -> Row:
             "_dispatcher": {"item_id": decision.item_id, "by": decision.decided_by,
                             "confidence": verdict.confidence if verdict else None,
                             "reaction": reaction, "attempts": decision.attempts,
-                            "served_model": decision.served_model}}
+                            "served_model": decision.served_model,
+                            # An unsure model does not wake the owner, DOT and Duet look first.
+                            # What needs no action is not urgent, whatever the text shouts.
+                            "urgent": bool(verdict and verdict.urgent and decision.decided_by not in jira.UNSURE
+                                           and verdict.reaction not in ("spam", "no_action", "expected")),
+                            "agent_instruction": bool(verdict and verdict.agent_instruction)}}
 
 
 def _route_unplaced(decision: Decision) -> Row:
@@ -129,6 +136,8 @@ def _route_unplaced(decision: Decision) -> Row:
     named = inbox_project_key(decision.verdict.project) if decision.verdict else None
     if named in JIRA_ONLY:
         result["project"] = named
+        if decision.reaction == "security_alert":
+            result.update(route="work", review=False)
     return result
 
 
@@ -159,6 +168,9 @@ async def decide_row(ports: Ports, ticket: Row, row: Row, budget: float) -> tupl
         if choice.question and not unplaced:
             return {"route": "memory", "review": True, "save": True, "question": choice.question,
                     "project": choice.project, "evidence": choice.evidence}, None
+        guessed = jira.guessed(choice)
+        if guessed:
+            row["_unplaced"] = True
         project = PRIVATE if unplaced else choice.project
         policy = (None if unplaced else row.get("_policy")) or await load_policy(project, "dispatcher")
         answer = row.get("owner_answer")
@@ -167,9 +179,10 @@ async def decide_row(ports: Ports, ticket: Row, row: Row, budget: float) -> tupl
         extra = {}
         if example := row.get("_related_example"):
             extra["related_example"] = example
-        decision = await decide(item, ports, idem_prefix=prefix, live=True, project=project, unplaced=unplaced,
+        decision = await decide(item, ports, idem_prefix=prefix, live=True, project=project, unplaced=unplaced or guessed,
                                 policy=policy, owner_answer=answer, renew_budget=bool(row.get("_renew_budget")), **extra)
-    result = {**(_route_unplaced if unplaced else _route)(decision), "evidence": choice.evidence}
+    result = {**(_route_unplaced if unplaced or guessed else _route)(decision), "evidence": choice.evidence}
+    result = jira.apply(result, row, choice, decision)
     result = doubts.settle(
         result, row, decision.verdict, decision.second,
         confirmed=choice.reason == "verified", waits=ticket.get("triage_waits", 0))

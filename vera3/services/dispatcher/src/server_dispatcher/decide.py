@@ -1,7 +1,6 @@
 """Решение по одному входящему: правило → правила владельца → контекст → очередь (T1 §4.3).
 
-Только вычисляет решение и шаги; ничего не пишет. Куда записать результат, решает режим
-службы (`service.py`): в тени — только собственная таблица.
+Только вычисляет решение и шаги; ничего не пишет. Результат записывает `live.py`.
 """
 from __future__ import annotations
 
@@ -13,16 +12,22 @@ from typing import Any, Protocol
 from vera_shared.inbox.contracts import InboxItem
 from vera_shared.inbox.policy import BOTH, Policy, confidence_threshold, load_policy
 from vera_shared.inbox.project_rules import inbox_project_key
-from vera_shared.inbox.routing import LOW_CONFIDENCE, SECOND_OUTAGE
+from vera_shared.inbox.routing import JIRA_ONLY, LOW_CONFIDENCE, SECOND_OUTAGE
 from vera_shared.timeutil import utc_naive_now
 
 from server_dispatcher.context_client import ContextResult
 from server_dispatcher.owner_rules import OwnerRules
-from server_dispatcher.prompt import build_prompt, has_text
+from server_dispatcher.prompt import build_prompt, has_text, read_text
 from server_dispatcher.queue_client import QueueResult
 from server_dispatcher.rules import FALLBACK, NO_CONTEXT, NO_TEXT, by_rule
 from server_dispatcher.trace import SLA_MS, Trace, sla_state
-from server_dispatcher.verdict import BadVerdict, Verdict, parse_verdict
+from server_dispatcher.verdict import (
+    BadVerdict,
+    Verdict,
+    cut_codes,
+    parse_verdict,
+    with_marks,
+)
 
 CONTEXT_UNTIL_MS = 1_800
 # Модель зовётся, пока до SLA остаётся запас на запись решения.
@@ -203,7 +208,7 @@ async def decide(item: InboxItem, ports: Ports, *, idem_prefix: str, live: bool 
             return done(FALLBACK.reaction, f"rule:{FALLBACK.rule}", breach,
                         rules_version=rules.version, attempts=attempts)
         try:
-            verdict = parse_verdict(result.text)
+            verdict = cut_codes(parse_verdict(result.text), read_text(item, context))
         except BadVerdict as e:
             trace.add("model", "fail", f"bad_json:{e}")
             return done(FALLBACK.reaction, f"rule:{FALLBACK.rule}", "breach_model",
@@ -214,17 +219,24 @@ async def decide(item: InboxItem, ports: Ports, *, idem_prefix: str, live: bool 
             look = await _second_look(ports, prompt.messages(), budget.left_s(MODEL_UNTIL_MS), idem_key,
                                       trace, attempts, usage)
             if len(look) == 2:
-                return done("needs_owner", look[0], verdict=verdict, second=look[1],
+                second = cut_codes(look[1], read_text(item, context)) if look[1] else None
+                return done("needs_owner", look[0], verdict=with_marks(verdict, second),
+                            second=with_marks(second, verdict) if second else None,
                             rules_version=rules.version, attempts=attempts, served_model=result.served_model)
-            verdict, result, queue = look
+            found, result, queue = look
+            verdict = with_marks(cut_codes(found, read_text(item, context)), verdict)
         if unplaced:
             # The project only lends its rules. The model may name another one, that is not a conflict.
             break
         if project:
             task_project = inbox_project_key((verdict.task or {}).get("project"))
-            if verdict.project not in (None, project) or task_project not in (None, project):
+            other = next((name for name in (verdict.project, task_project) if name not in (None, project)), None)
+            if other:
                 trace.add("project_rules", "fail", "project_conflict")
-                return done("needs_owner", "rule:project_conflict",
+                threat = verdict.reaction == "security_alert"
+                if threat and other in JIRA_ONLY:
+                    project, project_confirmed = other, False
+                return done("security_alert" if threat else "needs_owner", "rule:project_conflict", verdict=verdict,
                             rules_version=rules.version, attempts=attempts, served_model=result.served_model)
             break
         if not verdict.project:

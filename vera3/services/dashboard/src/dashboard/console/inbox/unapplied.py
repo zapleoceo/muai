@@ -6,7 +6,6 @@ from vera_shared.db.models import EventRow as Event
 
 from dashboard.console.inbox import handover
 from dashboard.console.inbox.policy import Row
-from dashboard.console.inbox.triage_mode import unified
 
 UNRESOLVED = "Ответ получен, но применить его не удалось: {}. Дальше разбирают DOT и Claude Duet."
 
@@ -19,7 +18,7 @@ def unresolved(detail: str) -> Row:
 
 async def settle(db: AsyncSession, event: Event, receipt: Row, answer: str) -> Row:
     """The receipt after the last repair. The card is opened here, nobody is asked to do it by hand."""
-    if not unified() or receipt.get("project") in handover.JIRA_ONLY:
+    if receipt.get("project") in handover.JIRA_ONLY:
         return {**receipt, **unresolved("повторный разбор не дал решения")}
     row = {"id": event.id, "source": event.source, "owner_answer": answer}
     task = await handover.open_card(db, row, {**receipt, "importance": receipt.get("importance") or 0}, handover.OWNER)

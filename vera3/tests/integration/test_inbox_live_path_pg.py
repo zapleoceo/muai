@@ -1,4 +1,4 @@
-"""PostgreSQL: the whole live path of one input, by the default switch of the tests (INBOX_TRIAGE=one).
+"""PostgreSQL: the whole live path of one input.
 
 Входящее → решение диспетчера → карточка → взятие → проверка ОТК → закрытие → сообщение владельцу.
 Поддельные только модель, служба контекста и Telegram. Поломка боевой ветки разбора роняет этот тест.
@@ -16,7 +16,6 @@ import pytest
 import pytest_asyncio
 from bot_telegram.office_notice_worker import send_next_notice
 from dashboard.console.inbox import handover, jobs, store, worker
-from dashboard.console.inbox.triage_mode import unified
 from dashboard.console.studio_team import state as st
 from server_dispatcher import live
 from server_dispatcher.context_client import ContextResult
@@ -94,7 +93,6 @@ async def conn(pg_schema_reset, monkeypatch):
     """The production switches over the real triggers; the connection reads what the path wrote."""
     url = _test_url()
     # The default of the tests is the production path; a rollback there must be visible here.
-    assert unified()
     monkeypatch.setenv("OFFICE_ROOM", ROOM)
     monkeypatch.delenv("INBOX_STORE", raising=False)  # inbox_items is the truth, as in production
     assert store.mode() == "tables"
@@ -195,7 +193,7 @@ async def test_input_reaches_the_owner_through_the_live_path(conn):
 
 @pytest.mark.asyncio
 async def test_a_threat_becomes_a_card_and_one_alarm_to_the_owner(conn):
-    """Only the unified triage does this: with it broken the owner gets a question and no alarm."""
+    """With this path broken the owner gets a question and no alarm."""
     ident = await _arrive("Кто-то вошёл в кабинет с нового устройства")
     key = f"vera-inbox-{ident}"
     receipt = await _decide(Queue("security_alert"))

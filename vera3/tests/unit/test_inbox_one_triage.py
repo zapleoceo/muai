@@ -3,6 +3,7 @@ import json
 import time
 from dataclasses import replace
 from datetime import timedelta
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
@@ -10,15 +11,16 @@ from bot_telegram import office_alarms
 from bot_telegram.owner_mail_worker import deliver_due
 from dashboard.console.inbox import (
     alarm_context,
+    context,
     handover,
     jobs,
+    message,
     mirror,
     pult_agent,
     rapid,
     repo,
     store,
 )
-from dashboard.console.inbox.triage_mode import unified
 from dashboard.console.studio_team import state as st
 from server_dispatcher import service
 from server_dispatcher.decide import decide
@@ -42,7 +44,6 @@ from vera_shared.timeutil import utc_naive_now
 
 @pytest.fixture
 def one(monkeypatch):
-    monkeypatch.setenv("INBOX_TRIAGE", "one")
     # SQLite has no trigger of migration 091, so the screen keeps reading KV here.
     monkeypatch.setenv("INBOX_STORE", "kv")
 
@@ -68,15 +69,11 @@ async def card():
         return await db.get(RoomTaskRow, (office_room(), "vera-inbox-1"))
 
 
-def test_switch_and_the_source_of_truth(monkeypatch):
+def test_the_source_of_truth_ignores_a_leftover_variable(monkeypatch):
     monkeypatch.delenv("INBOX_STORE", raising=False)
-    for value, expected in (("", True), ("one", True), (" LEGACY ", False)):
+    for value in ("", "legacy", "both"):  # the removed switch may still stand in .env
         monkeypatch.setenv("INBOX_TRIAGE", value)
-        assert unified() is expected
-        assert store.mode() == ("tables" if expected else "kv")
-    monkeypatch.setenv("INBOX_TRIAGE", "both")
-    with pytest.raises(ValueError, match="INBOX_TRIAGE"):
-        unified()
+        assert store.mode() == "tables"
 
 
 def verdict(confidence, reaction="no_action"):
@@ -234,6 +231,82 @@ async def test_alarm_goes_to_the_owner_exactly_once(sqlite_db, one):
 
 
 @pytest.mark.asyncio
+async def test_urgent_input_reaches_the_owner_and_is_not_called_a_threat(sqlite_db, one):
+    await incoming(sqlite_db)
+    result = said("reply_needed", outcome="Перезвоню сейчас")
+    result["_dispatcher"] |= {"urgent": True, "agent_instruction": True}
+    receipt, notices = await run(result), []
+    assert receipt["reason"] == "Агент: Перезвоню сейчас" and receipt["agent_instruction"]
+    assert await alarm.mail_alarm(utc_naive_now(), lambda found: notices.append(office_alarms._message(found)) or notices[0])
+    for text in notices[0]:
+        assert "Срочное сообщение" in text and "Тревога" not in text
+
+
+async def announce_urgent(ident, text, reaction="reply_needed", chat=5):
+    result = said(reaction, route="reply")
+    result["_dispatcher"]["urgent"] = True
+    async with get_session() as db:
+        return await handover.announce(db, {"id": ident, "source": "telegram", "account": None, "content": text,
+                                            "received_at": utc_naive_now(),
+                                            "meta": {"chat_id": chat, "chat_type": "user"}}, result, None)
+
+
+@pytest.mark.asyncio
+async def test_two_urgent_inputs_of_a_conversation_give_two_messages_and_a_repeat_none(sqlite_db):
+    send = AsyncMock(side_effect=range(71, 80))
+    assert await announce_urgent(1, "Перезвони срочно")
+    assert await announce_urgent(2, "Воду прорвало, приезжай")
+    assert not await announce_urgent(3, "Перезвони  срочно")
+    assert await announce_urgent(4, "Ты где?")
+    # Another chat and a threat reply to nothing. Two photos without words are not a repeat.
+    assert await announce_urgent(5, "Перезвони срочно", chat=6) and await announce_urgent(6, "Взлом", "security_alert")
+    assert await announce_urgent(7, "[photo]", chat=7) and await announce_urgent(8, "[photo]", chat=7)
+    while await office_alarms.post_alarm():
+        await deliver_due(send, utc_naive_now())
+    sent = {next(n for n in range(1, 9) if f"#event:{n}" in call.args[0]): call.kwargs for call in send.await_args_list}
+    assert sent == {1: {}, 2: {"reply_to": 71}, 4: {"reply_to": 71}, 5: {}, 6: {}, 7: {}, 8: {"reply_to": 76}}
+
+
+@pytest.mark.asyncio
+async def test_a_reply_is_sent_even_when_the_first_notice_is_deleted(monkeypatch):
+    from bot_telegram import bot
+
+    send = AsyncMock(return_value=SimpleNamespace(message_id=72))
+    monkeypatch.setattr(bot, "bot", SimpleNamespace(send_message=send))
+    monkeypatch.setattr(bot, "OWNER_ID", 1)
+    assert await bot.send_to_owner("text", "text", reply_to=71) == 72
+    reply = send.await_args.kwargs["reply_parameters"]
+    assert reply.message_id == 71 and reply.allow_sending_without_reply
+
+
+def test_the_owner_may_command_the_agent():
+    result = said("assign")
+    result["_dispatcher"]["agent_instruction"] = True
+    own = {"source": "voice_command", "meta": {"author_role": "self"}}
+    assert not context.remarks(own, result) and "указание агенту" in context.remarks({"source": "gmail", "meta": {}}, result)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("urgent", [True, False])
+async def test_first_triage_that_ends_during_the_pass_does_not_hide_an_urgent_input(sqlite_db, one, urgent):
+    await incoming(sqlite_db)
+
+    async def agent(row, _budget):
+        async with get_session() as db:
+            (await db.get(EventRow, 1)).project = "itstep"
+        result = said("needs_owner", review=True, question="Что делать?")
+        result["_dispatcher"]["urgent"] = urgent
+        return result
+
+    await rapid.process_event(await lease(1), agent=agent)
+    assert bool(await st.find(alarm.KIND, "1")) is urgent
+    assert await card() is None
+    if urgent:
+        # The link in the notice opens the message, although the project is a work one now.
+        assert (await message._event(SimpleNamespace(headers={}), 1))["id"] == 1
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("caption,triage,security,expected", [
     ("", {"needs_action": False, "signals": []}, None, handover.ALARM_REVIEW),
     ("", {}, None, handover.ALARM_REVIEW),
@@ -331,9 +404,10 @@ def test_input_without_text(row, route):
 
 
 @pytest.mark.asyncio
-async def test_payment_message_is_read_by_the_dispatcher(sqlite_db, one, monkeypatch):
+async def test_payment_message_is_read_by_the_dispatcher(sqlite_db, one):
     await incoming(sqlite_db)
-    monkeypatch.setattr(rapid.payments, "payment_notice", lambda row: True)
+    async with sqlite_db() as s:
+        (await s.get(EventRow, 1)).content_text = "Payment received"
     receipt = await run(said("to_finance"))
     assert receipt["dispatcher_reaction"] == "to_finance" and receipt["reaction"] == "finance"
 
@@ -343,12 +417,9 @@ async def test_pult_without_the_service_uses_the_same_code(sqlite_db, one, monke
     await incoming(sqlite_db)
     shared = AsyncMock(return_value=(said("no_action"), None))
     monkeypatch.setattr(pult_agent, "decide_row", shared)
-    old = AsyncMock()
-    monkeypatch.setattr(rapid.dispatch, "decide", old)
     await rapid.process_event(await lease(1))
     assert (await st.find(repo.RECEIPT, "1"))["decision"] == "memory"
     assert shared.await_args.args[0].queue.queue == pult_agent.CAPABILITY
-    old.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -367,16 +438,11 @@ async def test_free_route_answers_like_a_queue(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_pulse_releases_events_of_an_interrupted_batch(sqlite_db):
+async def test_pulse_marks_the_config_and_compares_only_tables(sqlite_db):
     await configure()
-    cfg = await st.find("inbox", "config")
-    await st.put("inbox", "config", {**cfg, "ids": [1], "job": 5, "until": "2020-01-01"})
     await mirror.pulse()
     cfg = await st.find("inbox", "config")
-    assert cfg["checked"] and cfg["fast_dispatch"] and not {"ids", "job", "until"} & cfg.keys()
-    await st.put("inbox", "config", {**cfg, "until": "2999-01-01", "ids": [1]})
-    await mirror.pulse()
-    assert (await st.find("inbox", "config"))["ids"] == [1]
+    assert cfg["checked"] and cfg["fast_dispatch"]
     assert await mirror.compare() is None
 
 

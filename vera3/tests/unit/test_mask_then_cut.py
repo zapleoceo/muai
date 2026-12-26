@@ -25,7 +25,6 @@ from brain_search.rows import Candidate
 from brain_triage import prompts
 from dashboard.console.department import listener, listener_repo
 from dashboard.console.finance import obligations_api
-from dashboard.console.inbox import context
 from dashboard.console.inbox import policy as inbox_policy
 from dashboard.console.inbox import repo as inbox_repo
 from dashboard.console.inbox.policy import preview, shown_text
@@ -447,19 +446,6 @@ def _count_masks(monkeypatch) -> list[str]:
     monkeypatch.setattr(redact_view_module, "redact_passwords",
                         lambda text, mask: calls.append(text) or first(text, mask))
     return calls
-
-
-@pytest.mark.asyncio
-async def test_only_neighbours_sent_to_the_model_are_masked(sqlite_db, monkeypatch):
-    async with get_session() as s:
-        s.add_all([_event(i, "a" * 80 + straddle(520), 5) for i in range(1, 31)] + [_event(99, "новое", 6)])
-        await s.commit()
-    calls = _count_masks(monkeypatch)
-    (row,) = await inbox_repo.events(ids=[99], sources=("telegram",))
-    body, _links = await context.packet([row])
-    assert sum(SECRET in text for text in calls) == 5
-    sent = body["inputs"][0]["context"]
-    assert len(sent) == 5 and clean(str(sent))
 
 
 @pytest.mark.asyncio

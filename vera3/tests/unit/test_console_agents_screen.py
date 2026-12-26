@@ -526,21 +526,6 @@ async def test_dispatcher_passport_uses_last_live_receipt(sqlite_db, monkeypatch
     assert card["mode"] == "live" and card["alive"] is False and card["room_status"] is None
 
 
-async def test_shadow_passport_does_not_claim_delivery_or_online(sqlite_db, monkeypatch):
-    from dashboard.console import agents_dispatcher
-
-    now = utc_naive_now()
-    monkeypatch.setenv("DISPATCHER_MODE", "shadow")
-
-    async def shadow_at(_):
-        return now
-
-    monkeypatch.setattr(agents_dispatcher, "_shadow_at", shadow_at)
-    card = (await _get()).json()["dispatcher"]
-    assert card["mode"] == "shadow" and card["shadow_at"] is not None
-    assert card["alive"] is None and card["room_status"] is None and card["model"] is None
-
-
 async def test_dispatcher_passport_reads_real_d1_pulse(sqlite_db, monkeypatch):
     pytest.importorskip("vera_shared.inbox.live_dispatcher")
     from vera_shared.db.models_console import ConsoleStudioItemRow
@@ -570,7 +555,6 @@ async def test_owner_pause_only_switches_d1_and_requires_a_fresh_pulse_on_resume
 
     url = URL + "/dispatcher-mode"
     monkeypatch.setenv("DISPATCHER_MODE", "live")
-    monkeypatch.setenv("INBOX_LEGACY_TICK", "on")
     now = utc_naive_now()
     config = await studio.put("inbox", "config", {
         "enabled": True, "fast_dispatch": True, "checked": now.isoformat(),

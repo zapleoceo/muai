@@ -10,7 +10,6 @@ from types import SimpleNamespace
 
 import pytest
 from dashboard.console import pm_brief, pm_role
-from dashboard.console.inbox import dispatch
 from server_dispatcher.prompt import build_prompt
 from vera_shared.agent_runtime.prompt import variable_part
 from vera_shared.graph import pair_roles_prompt, rel_verify
@@ -99,19 +98,6 @@ async def test_path_masks_before_json_and_keeps_the_json_whole(name, monkeypatch
     body = redact_messages(messages)[-1]["content"]
     assert body == messages[-1]["content"], "граница не трогает готовый JSON"
     assert body.count(json.dumps(CLEAN, ensure_ascii=False)) == times and MASK in CLEAN
-
-
-@pytest.mark.asyncio
-async def test_legacy_dispatcher_masks_the_owner_answer(monkeypatch):
-    async def packet(_rows):
-        return {"inputs": [{"id": 1}]}, {}
-
-    monkeypatch.setattr(dispatch.context, "packet", packet)
-    row = {"id": 1, "owner_answer": TEXT, "_policy": SimpleNamespace(prompt="правила")}
-    seen = await _sent(monkeypatch, dispatch, "chat_async",
-                       lambda: dispatch._decide_project([row], "", None, 1.0, None, ""))
-    assert json.loads(redact_messages(seen["messages"])[1]["content"])["inputs"] == [
-        {"id": 1, "owner_answer": CLEAN}]
 
 
 @pytest.mark.asyncio

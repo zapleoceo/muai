@@ -12,17 +12,14 @@ from dashboard.console.studio_team import state as st
 log = logging.getLogger(__name__)
 EVERY = timedelta(minutes=10)
 KEY = ("inbox", "parity")
-# Left by a batch that the switch interrupted. Its reserved events would otherwise never be recovered.
-_BATCH = frozenset({"job", "job_project", "job_policy", "ids", "batch", "error", "lock", "until", "pending"})
 
 
 async def pulse() -> None:
     async with st.atomic():
         cfg = await st.find("inbox", "config")
-        if not cfg or not cfg.get("enabled") or (cfg.get("until") or "") > st.clock():
+        if not cfg or not cfg.get("enabled"):
             return
-        kept = {k: v for k, v in cfg.items() if k not in _BATCH}
-        await st.put("inbox", "config", {**kept, "checked": st.clock(), "detail": "Разбор включён · один диспетчер"})
+        await st.put("inbox", "config", {**cfg, "checked": st.clock(), "detail": "Разбор включён · один диспетчер"})
 
 
 async def compare() -> int | None:

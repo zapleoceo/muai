@@ -366,7 +366,7 @@ FROM sample
 - Разрешение перед обращением к Gmail, и в `dry_run`, а в `on` ещё раз прямо перед записью: `ingestor-gmail` (`permit_client`) спрашивает
   `POST /internal/mark_read/permit` у `dashboard` (`dashboard.console.inbox.mark_read_permit`:
   `permit`, `refusal`). Там из базы заново читаются событие и решение. Коды отказа:
-  `mark_read_off`, `legacy_triage`, `event_not_found`, `event_mismatch` (источник, ящик или
+  `mark_read_off`, `event_not_found`, `event_mismatch` (источник, ящик или
   письмо не от этого события), `event_not_fresh` (`fresh`: письмо и приём не старше часа плюс
   ожидание триажа), `decision_missing`, `decision_changed` (`stamp` всей квитанции другой или в
   `inbox_items` есть реакция, действие владельца или платёж), `not_admitted`. Нет ответа —
@@ -468,9 +468,7 @@ FROM sample
 - Решение обычно сохраняется раньше конца триажа, поэтому вызов ждёт его в памяти процесса
   (`TRIAGE_WAITS`, до 15 минут) и затем заново читает письмо и решение. Не дождался или процесс
   перезапущен — письмо остаётся непрочитанным.
-- Живой диспетчер (`services/dispatcher`) идёт через тот же `rapid.process_event`. Прежний
-  пакетный разбор (`INBOX_TRIAGE=legacy`) вызова не делает, и быстрые задания в этом режиме
-  тоже: `after_decision` и проверка разрешения отказывают.
+- Живой диспетчер (`services/dispatcher`) идёт через тот же `rapid.process_event`.
 
 ## instagram и trello
 
@@ -694,11 +692,9 @@ FROM sample
   `other` не ложный проект: Офис ищет проект по названиям в тексте
   (`resolve_project`), а без них передаёт запись на уточнение. Финансовую академию
   `resolve_project` по названию не знает, её записи идут на уточнение.
-  Защита IT STEP (`console/inbox/policy.work`) прежняя: названия IT STEP,
-  Sintegrum, SintOS, SINOS, SinHRM латиницей в тексте или заголовке окна не пускают
-  запись в личный Офис при любом ответе модели. Написанное кириллицей («Синтегрум»,
-  «ИТ степ») она не ловит, там решает `project=itstep` от модели. Старые записи не
-  переразбираются.
+  Названия IT STEP, Sintegrum, SintOS, SINOS, SinHRM в тексте или заголовке окна это догадка
+  (`console/inbox/policy.names_work`): пока решения нет, запись скрыта от личных списков, рабочая она или личная,
+  решает диспетчер ([server-dispatcher.md](server-dispatcher.md#слова-it-step-и-sinos)). Старые записи не переразбираются.
 
 ## claude_chat (транскрипты Claude Code)
 
