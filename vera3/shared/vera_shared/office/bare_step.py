@@ -136,8 +136,8 @@ def part_question(text: str) -> tuple[str, bool | None]:
     if not count:
         return text, None
     words = re.findall(r"[^\W_]+", rest)
-    pure = (not _UI_SENSITIVE.search(rest)
-            and all(_WORDS.fullmatch(word) or _UI_MODIFIERS.fullmatch(word) for word in words)
+    pure = (all(_WORDS.fullmatch(word) or _UI_MODIFIERS.fullmatch(word) for word in words)
+            and not _UI_SENSITIVE.search(rest)
             and bool(_UI_PUNCT.fullmatch(re.sub(r"[^\W_]+", "", rest))))
     return rest, pure
 

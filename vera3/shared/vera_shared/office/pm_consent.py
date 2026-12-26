@@ -181,9 +181,9 @@ def owner_decides(question: str, title: str | None, next_action: str | None) -> 
     for part in written:
         masked, pure = (entire_mask, whole) if part == plain else part_question(part)
         parts.append(masked if pure and whole is True and re.search(_DELETES, part) else part)
-    step = any((_pair(part, _STEP_PAIRS)
-                or whole is not True and re.search(_DELETES, said) and names_data(said))
-               and (re.search(_ASKS, part) or part.endswith("?") and not _HOW.match(part))
+    step = any((re.search(_ASKS, part) or part.endswith("?") and not _HOW.match(part))
+               and (_pair(part, _STEP_PAIRS)
+                    or whole is not True and re.search(_DELETES, said) and names_data(said))
                for said, part in zip(written, parts, strict=True))
     if step or names_money(question) or _asks_step(parts) or asks_bare_step(_SENTENCE.split(_clean(question))):
         return True
