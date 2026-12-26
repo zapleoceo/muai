@@ -56,7 +56,6 @@ class FailedCommands:
     def _park(self, path: Path, reason: str, suffix: str = "") -> None:
         log.warning("поручение %s отложено в commands-failed: %s", path.stem,
                     reply_kind(reason))
-        log.debug("поручение %s: причина %s", path.stem, reason)
         target = self.failed_dir / path.name
         if suffix:
             target = free_name(self.failed_dir, path.name + suffix)

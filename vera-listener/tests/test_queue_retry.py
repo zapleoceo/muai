@@ -149,11 +149,10 @@ class TestStopDuringPause:
         assert list(box.failed_dir.iterdir()) == []
 
 
-@pytest.mark.parametrize("level", [
-    logging.INFO,
-    pytest.param(logging.DEBUG, marks=pytest.mark.xfail(
-        strict=True, reason="sender._send_one пишет ответ шлюза целиком в DEBUG (--verbose)")),
-])
+LEVELS = pytest.mark.parametrize("level", [logging.INFO, logging.DEBUG])
+
+
+@LEVELS
 def test_reply_text_of_a_paused_session_stays_out_of_the_log(tmp_path, caplog, level):
     """Ответ шлюза может цитировать реплику: в журнал идёт только код."""
     box = Outbox(tmp_path / "queue")
@@ -164,6 +163,20 @@ def test_reply_text_of_a_paused_session_stays_out_of_the_log(tmp_path, caplog, l
         assert sender.flush() == (0, 1)
     text = " ".join(r.getMessage() for r in caplog.records)
     assert "HTTP 503" in text
+    assert SPOKEN not in text
+
+
+@LEVELS
+@pytest.mark.parametrize("code", [503, 422])                # пауза и commands-failed/
+def test_reply_text_about_a_command_stays_out_of_the_log(tmp_path, caplog, level, code):
+    box = CommandOutbox(tmp_path / "queue", clock=lambda: 0.0,
+                        post=lambda c: (False, code == 503, f"HTTP {code}: {SPOKEN}"))
+    with caplog.at_level(level):
+        box.put(_command("vc-1"))
+        assert box.flush() == (1 if code == 503 else 0)
+    assert len(list(box.failed_dir.iterdir())) == (0 if code == 503 else 1)
+    text = " ".join(r.getMessage() for r in caplog.records)
+    assert f"HTTP {code}" in text
     assert SPOKEN not in text
 
 
@@ -189,8 +202,9 @@ def test_pause_keeps_growing_while_the_sent_file_cannot_be_deleted(tmp_path, mon
     assert pauses == [30.0, 60.0, 120.0]
 
 
-def test_spoken_text_never_reaches_the_log(tmp_path, caplog):
-    """Уровень по умолчанию — INFO (`__main__`, без --verbose)."""
+@LEVELS
+def test_spoken_text_never_reaches_the_log(tmp_path, caplog, level):
+    """INFO — по умолчанию, DEBUG — с `--verbose`."""
     sessions = Outbox(tmp_path / "queue")
     sender = Sender(Config(root=tmp_path, internal_secret="s"), sessions)
     answers = [DOWN, (False, False, f"HTTP 422: {{'input': '{SPOKEN}'}}")]
@@ -198,7 +212,7 @@ def test_spoken_text_never_reaches_the_log(tmp_path, caplog):
     commands = CommandOutbox(
         tmp_path / "queue", lambda c: (False, False, f"HTTP 422: {SPOKEN}"),
         upload=lambda i, b: (False, True, f"HTTP 503: {SPOKEN}"), clock=lambda: 0.0)
-    with caplog.at_level(logging.INFO):
+    with caplog.at_level(level):
         _ready(sessions, "a")
         _ready(sessions, "b")
         sender.flush()
