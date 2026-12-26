@@ -122,7 +122,7 @@ async def claim(*, room: str, task_id: str, agent: str, lease_seconds: int,
                                   session=session, account=account, identity=identity,
                                   takeover=takeover)
             if outcome in ("heartbeat", "renewed") and previous_until:
-                from vera_shared.room.qa import preserve_review_lease
+                from vera_shared.room.qa_release import preserve_review_lease
                 await preserve_review_lease(s, row, previous_until)
             if title is not None:
                 row.title = title
@@ -253,7 +253,7 @@ async def update_held(s: AsyncSession, row: RoomTaskRow, *, status: str | None =
     if note is not None:
         row.note = note
     if extend_seconds is not None:
-        from vera_shared.room.qa import preserve_review_lease
+        from vera_shared.room.qa_release import preserve_review_lease
         previous_until = row.lease_until
         row.lease_until = now + timedelta(seconds=extend_seconds)
         await preserve_review_lease(s, row, previous_until)
@@ -356,7 +356,7 @@ async def release_held(s: AsyncSession, row: RoomTaskRow, *, status: str, note: 
         raise OwnerBlock(f"release({status}): task {task_id!r} awaits the owner "
                          f"({', '.join(state.reasons())}); release only to blocked")
     if status == "done":
-        from vera_shared.room.qa import require_review
+        from vera_shared.room.qa_release import require_review
         await require_review(s, row)
         if reason := await not_its_turn(s, row, utc_naive_now()):
             raise TaskBusy(reason)

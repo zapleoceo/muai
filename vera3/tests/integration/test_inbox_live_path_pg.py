@@ -28,7 +28,7 @@ from vera_shared.inbox import repo as items
 from vera_shared.inbox.alarm import mail_alarm
 from vera_shared.inbox.parity import mismatches
 from vera_shared.ingest import insert_events
-from vera_shared.room import qa
+from vera_shared.room import qa_no_code
 from vera_shared.room.lease_instances import register_instance
 from vera_shared.room.office_notice import manage_notice, notice_status
 from vera_shared.room.task_errors import TaskBusy
@@ -167,9 +167,9 @@ async def test_input_reaches_the_owner_through_the_live_path(conn):
     # Проверка: без заключения ОТК карточку не закрыть; заключение даёт независимый проверяющий.
     with pytest.raises(TaskBusy, match="ОТК"):
         await release(**lease, status="done", owner_result=RESULT)
-    checked = await qa.confirm_no_code(room=ROOM, task_id=key, reviewer=REVIEWER,
-                                       reason="Перенос встречи сделан в календаре, код не менялся")
-    assert checked["status"] == qa.NO_CODE
+    checked = await qa_no_code.confirm_no_code(room=ROOM, task_id=key, reviewer=REVIEWER,
+                                               reason="Перенос встречи сделан в календаре, код не менялся")
+    assert checked["status"] == qa_no_code.NO_CODE
 
     # Закрытие с итогом для владельца.
     assert (await release(**lease, status="done", owner_result=RESULT))["status"] == "done"

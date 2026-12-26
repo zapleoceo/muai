@@ -1,0 +1,48 @@
+"""Handing code in for review: the developer submits a PR and the exact SHA while holding the lease."""
+from __future__ import annotations
+
+from vera_shared.db.engine import get_session
+from vera_shared.room.qa import REPOS, SHA, _guard, _write, latest
+from vera_shared.room.qa_independence import LEASE, reserve_over, reserved_until
+from vera_shared.room.qa_release import _back_for_rework, _own_verdict
+from vera_shared.room.task_errors import TaskBusy
+from vera_shared.room.task_lease import held_row
+from vera_shared.timeutil import utc_naive_now
+
+
+def _technical(event):
+    """Nobody judged the code: the model did not finish, or its source could not be read."""
+    return event.kind == "qa_rejected" and not (event.data or {}).get("review")
+
+
+def _same_version(event, data):
+    """The same code needs no second review, whoever submits it now. A technical refusal is not a review."""
+    old = event.data or {}
+    return (event.kind != "qa_required" and not _technical(event)
+            and all(old.get(k) == data[k] for k in ("repo", "pr", "sha", "project")))
+
+
+async def submit(*, room, task_id, agent, fencing_token, repo, pr, sha, instance=None):
+    if repo not in REPOS or not SHA.fullmatch(sha) or type(pr) is not int or pr < 1:
+        raise ValueError("Нужны репозиторий, номер PR и полный SHA")
+    async with get_session() as db:
+        row = await held_row(db, room, task_id, agent, fencing_token, instance)
+        previous = await latest(db, row)
+        if not previous or (previous.data or {}).get("qa_required") is False:
+            return {"status": "qa_not_required"}
+        await _guard(db, row)
+        data = {"repo": repo, "pr": pr, "sha": sha, "developer": agent, "project": row.project,
+                "developer_instance": row.holder_instance}
+        if _same_version(previous, data) and not _own_verdict(previous, row):
+            if previous.kind in ("qa_passed", "qa_deployed") and await _back_for_rework(db, row, previous):
+                previous = await _write(db, row, previous.kind, {**previous.data, "carried_from": previous.id},
+                                        f"ОТК: SHA {sha} не менялся, прежнее заключение действует")
+            return {"status": previous.kind, "revision": previous.id,
+                    **({"reason": previous.data["review"]} if previous.kind == "qa_rejected" else {})}
+        if previous.kind in ("qa_running", "qa_fallback") and not reserve_over(previous, utc_naive_now()):
+            raise TaskBusy(f"ОТК уже проверяет версию {previous.data.get('sha')}, резерв до "
+                           f"{reserved_until(previous):%H:%M} UTC. Новый SHA можно сдать после заключения или "
+                           "этого срока.")
+        row.lease_until = max(row.lease_until, utc_naive_now() + LEASE)
+        event = await _write(db, row, "qa_submitted", data, f"ОТК {repo} #{pr} {sha}", agent)
+        return {"status": event.kind, "revision": event.id, "urgent": row.priority == 0}

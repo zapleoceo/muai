@@ -26,7 +26,7 @@ from vera_shared.db.models import EventRow
 from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.ingest import insert_events
-from vera_shared.room import qa
+from vera_shared.room import qa_submit, qa_take, qa_verdict
 from vera_shared.room.lease_instances import register_instance
 from vera_shared.room.office_notice import manage_notice
 from vera_shared.room.task_events import record_event
@@ -157,7 +157,7 @@ class Worker:
                 "instance": self.instance}
 
     async def submit(self, task_id: str, sha: str) -> int:
-        return (await qa.submit(**self.lease(task_id), repo="muai", pr=1, sha=sha))["revision"]
+        return (await qa_submit.submit(**self.lease(task_id), repo="muai", pr=1, sha=sha))["revision"]
 
     async def close(self, task_id: str, result: str) -> None:
         """Close the card, then the coordinator permits the report to the owner."""
@@ -172,7 +172,7 @@ class Worker:
 
 async def review(task_id: str, revision: int, sha: str, *, approved: bool, reason: str) -> str:
     """Another agent takes the submission and gives a verdict. The proof is what `manual_proof` reads on GitHub."""
-    taken = (await qa.take(ROOM, task_id, revision, sha, REVIEWER))["revision"]
-    await qa.assignment(ROOM, task_id, taken, REVIEWER, sha)
+    taken = (await qa_take.take(ROOM, task_id, revision, sha, REVIEWER))["revision"]
+    await qa_take.assignment(ROOM, task_id, taken, REVIEWER, sha)
     proof = {"ci": 1, "sha": sha, "base": "b" * 40, "ci_status": "success"}
-    return (await qa.finish(ROOM, task_id, taken, approved, reason, reviewer=REVIEWER, evidence=proof))["status"]
+    return (await qa_verdict.finish(ROOM, task_id, taken, approved, reason, reviewer=REVIEWER, evidence=proof))["status"]
