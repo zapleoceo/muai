@@ -4,7 +4,7 @@ from datetime import timedelta
 import pytest
 from dashboard import tasks_service
 from dashboard.console import live_repo
-from dashboard.console.inbox import feed
+from dashboard.console.inbox import feed, problem_details
 from dashboard.console.queue_view import board_view
 from test_inbox_dispatch import add, event
 from vera_shared.db.models_room import RoomTaskRow
@@ -84,6 +84,50 @@ async def test_board_explains_broken_dependencies_and_keeps_recorded_wait(sqlite
     assert waiting.waiting_reason in shown["recorded"].attention_reason
     assert expired.waiting_reason in shown["expired"].attention_reason
     assert shown["manual"].attention_reason == "При блокировке причину не указали."
+
+
+@pytest.mark.parametrize("source,decision", [("", "open"), ("office", "action")])
+async def test_inbox_explains_computed_dependency_without_block_events(sqlite_db, monkeypatch, source, decision):
+    now = utc_naive_now()
+    cards = []
+    for key, dependency in (("missing", "gone"), ("cancelled", "dropped"), ("self", "self")):
+        row = _task(key, "open")
+        row.depends_on = [dependency]
+        cards.append(row)
+    waiting = _task("recorded", "open")
+    waiting.depends_on = ["gone"]
+    waiting.waiting_reason = "Ждём подтверждения поставщика"
+    waiting.waiting_until = now + timedelta(hours=1)
+    await add(sqlite_db, *cards, waiting, _task("dropped", "cancelled"), _task("manual", "blocked"))
+
+    queried = []
+    parked = []
+    recent = problem_details._recent_events
+    read_parked = problem_details._parked_reasons
+
+    async def track_recent(db, keys):
+        queried.extend(keys)
+        return await recent(db, keys)
+
+    async def track_parked(db, keys):
+        parked.extend(keys)
+        return await read_parked(db, keys)
+
+    monkeypatch.setattr(problem_details, "_recent_events", track_recent)
+    monkeypatch.setattr(problem_details, "_parked_reasons", track_parked)
+    response = await feed.inbox(source, decision, "", "")
+    shown = {row["task"]["task_id"]: row["task"] for row in response["items"] if row.get("task")}
+    for key in ("missing", "cancelled", "self", "recorded"):
+        task = shown[key]
+        assert task["state"] == "blocked" and task["group"] == "stuck"
+        assert task["problem"]["reason"] == task["attention_reason"]
+        assert task["problem"]["reason"].startswith("Проверьте зависимость задачи")
+        assert task["problem"]["kind"] == "blocked" and not task["problem"]["unaccepted"]
+        assert all(task["problem"][field] is None for field in ("actor", "at", "event_id", "executor"))
+    assert waiting.waiting_reason in shown["recorded"]["problem"]["reason"]
+    assert shown["recorded"]["wait"] == waiting.waiting_reason
+    assert shown["manual"]["problem"]["reason"] == "При блокировке причину не указали."
+    assert set(queried) == set(parked) == {("main", "manual")}
 
 
 async def test_cursor_skips_events_for_removed_tasks(sqlite_db):
