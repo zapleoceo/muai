@@ -4,6 +4,7 @@ from __future__ import annotations
 from typing import Any
 
 from vera_shared.graph.dupe_snapshot import Ent
+from vera_shared.graph.keeper import choose_keeper
 
 Action = dict[str, Any]
 
@@ -38,4 +39,13 @@ def reclassify_action(case: int, e: Ent, new_type: str, new_name: str, reason: s
 
 
 def heaviest(ents: list[Ent]) -> Ent:
-    return min(ents, key=lambda e: (-e.degree, e.id))
+    """Кого оставить по срезу: больше связей (`degree`), при равенстве меньший id."""
+    return choose_keeper(ents, _degree, _ident)
+
+
+def _degree(e: Ent) -> int:
+    return e.degree
+
+
+def _ident(e: Ent) -> int:
+    return e.id

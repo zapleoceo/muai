@@ -9,7 +9,14 @@ from vera_shared.graph.dupe_keys import FREE_MAIL
 # invoice+statements@mail.anthropic.com, crm@itstep.org — 134 из них вообще без
 # единой связи. Они же плодили ложные «дубли»: одна организация с четырёх
 # адресов = четыре одноимённые персоны (аудит 2026-08-06).
-_SERVICE_LOCALPARTS = (
+#
+# Вопрос этого списка: «адрес — служебный ящик, а не человек?» Сверяется с
+# каждым словом local-part. Похожий список `dupe_keys.PLACEHOLDER_SENDER_NAMES`
+# отвечает на другой вопрос: «имя отправителя пустое, не название компании?»
+# Слова у них разные намеренно: `crm@`, `invoice@` — ящик, но имя «Crm» —
+# бренд; `security`, `orders` — пустое имя, но адрес `security@` не тронут.
+# Слить их значило бы поменять тип отправителей или имена организаций.
+_SERVICE_MAILBOX_WORDS = (
     "no-reply", "noreply", "donotreply", "do-not-reply", "notification",
     "notifications", "support", "info", "billing", "invoice", "alert",
     "alerts", "news", "newsletter", "marketing", "team", "hello", "contact",
@@ -56,7 +63,7 @@ def entity_kind_for_email(addr: str | None) -> str:
     # совпадение по ЦЕЛОМУ токену, чтобы `supportive-care` не считался
     # `support`, а `informationsecurity` — `info`.
     tokens = local.split("+")[0].replace("_", "-").replace(".", "-").split("-")
-    if any(t in _SERVICE_LOCALPARTS for t in tokens):
+    if any(t in _SERVICE_MAILBOX_WORDS for t in tokens):
         return "organization"
     if domain.startswith(_SERVICE_SUBDOMAINS):
         return "organization"

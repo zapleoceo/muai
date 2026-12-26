@@ -26,14 +26,13 @@ from vera_shared.graph.dupe_actions import (
     retype_action,
     skip_action,
 )
-from vera_shared.graph.dupe_keys import name_key, org_domain, plain_name
+from vera_shared.graph.dupe_keys import is_work_email, name_key, org_domain, plain_name
 from vera_shared.graph.dupe_orgs import detect_generic_names, detect_orgs
 from vera_shared.graph.dupe_snapshot import Ent, Snapshot
 from vera_shared.graph.identity import entity_kind_for_email
 from vera_shared.graph.service_mailboxes import detect_service_mailboxes
 
 CHAT_TYPES = ("group", "supergroup", "channel")
-WORK_DOMAIN = "itstep.org"
 PLACEHOLDER = "tg_user_"
 
 
@@ -47,8 +46,7 @@ def _is_telegram_person(e: Ent) -> bool:
 def _is_work_person(e: Ent) -> bool:
     if _is_telegram_person(e):
         return False
-    mails = [m.lower() for m in e.identifiers("gmail")]
-    return any(m.endswith("@" + WORK_DOMAIN) for m in mails) or any(
+    return any(is_work_email(m) for m in e.identifiers("gmail")) or any(
         i.startswith("user:") for i in e.identifiers("slack"))
 
 
