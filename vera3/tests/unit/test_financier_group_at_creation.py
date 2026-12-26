@@ -112,8 +112,8 @@ async def test_each_path_says_once_when_to_ask():
         return '{"decision":"exclude","reason":"Не трата"}', {}
     with pytest.MonkeyPatch.context() as patch:
         async def none(*_):
-            return None
-        patch.setattr(event_review, "owner_answer", none)
+            return {}
+        patch.setattr(event_review, "read_answer", none)
         patch.setattr(event_review, "event_fields", lambda *_, **__: {})
         await event_review._decide(row, policy, CTX, ask)
     for prompt in (operation, sent[0]["content"]):

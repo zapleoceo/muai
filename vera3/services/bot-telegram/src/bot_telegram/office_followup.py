@@ -3,12 +3,15 @@ from __future__ import annotations
 
 import hashlib
 
-from sqlalchemy import text
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
+from vera_shared.db.models_room import RoomTaskAnswerRow as Answer
 from vera_shared.db.models_room import RoomTaskQuestionRow as Question
 from vera_shared.db.models_room import RoomTaskRow as Task
-from vera_shared.inbox.clarification import answer_clarification
+from vera_shared.inbox.clarification import KIND, answer_clarification
+from vera_shared.inbox.new_answer import told
+from vera_shared.office.answer_rule import is_agent
 from vera_shared.office.intake_common import office_room
 from vera_shared.owner_mail import box
 from vera_shared.redact_view import redact_view
@@ -33,6 +36,12 @@ async def _notice(db: AsyncSession, mid: int) -> str | None:
     """), {"mid": mid})
 
 
+async def _by_agent(db: AsyncSession, question: Question) -> bool:
+    """The last answer is by an agent. The owner's reply replaces it, even an acked one (`answer_rule`)."""
+    return question.status in ("answered", "acked") and is_agent(await db.scalar(
+        select(Answer.answered_by).where(Answer.qid == question.qid).order_by(Answer.id.desc()).limit(1)))
+
+
 async def record_reply(db: AsyncSession, link: Item | None, key: str, incoming: int, body: str) -> str | None:
     mid = key.rsplit(":", 1)[1]
     room = office_room()
@@ -44,7 +53,8 @@ async def record_reply(db: AsyncSession, link: Item | None, key: str, incoming: 
         if not await answer_clarification(db, link.body["event_id"], body):
             return "Ответ уже записан. Повторный разбор не требуется."
         link.body = {**link.body, "answer_message_id": incoming}
-        return "Ответ записан. Продолжаю разбор исходного обращения."
+        asked = await db.get(Item, (KIND, str(link.body["event_id"])))
+        return told(asked.body if asked else None) or "Ответ записан. Продолжаю разбор исходного обращения."
     task_id = link.body["task_id"] if link else await _notice(db, int(mid))
     if not task_id:
         return None
@@ -64,7 +74,7 @@ async def record_reply(db: AsyncSession, link: Item | None, key: str, incoming: 
     receipt = {"room": room, "task_id": task_id, "qid": qid, "at": utc_naive_now().isoformat(),
                "reply_to_msg_id": int(mid)}
     if question and task.status != "done" and (question.status == "open" or (
-            question.status == "answered" and link.body.get("answer_message_id"))):
+            question.status == "answered" and link.body.get("answer_message_id")) or await _by_agent(db, question)):
         await questions.answer(room=room, task_id=task_id, qid=qid, text=body, s=db)
         if not link.body.get("answer_message_id"):
             link.body = {**link.body, "answer_message_id": incoming}
