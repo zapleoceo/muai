@@ -32,10 +32,10 @@ from vera_shared.office import (
     outbound_message,
     outbound_owner,
 )
+from vera_shared.office.decision_kind import STEPS
 from vera_shared.office.outbound_message import DOT, Actor, Message, SendRefused
 from vera_shared.office.pm_consent import owner_decides, question_needs_owner
-from vera_shared.office.pm_engine import WITH_OWNER
-from vera_shared.office.question_matter import MATTERS
+from vera_shared.office.pm_engine import WITH_OWNER, WITH_PRIVATE
 from vera_shared.office.question_route import first_responder
 from vera_shared.office.request_terms import OWNER_WAITS, from_owner, terms
 from vera_shared.projects.rules import OWNER_TG_ID
@@ -284,7 +284,7 @@ async def reply(qid, agent, seat):
 @pytest.mark.parametrize(("agent", "seat"), ANSWERERS)
 async def test_a_named_matter_of_an_outsider_is_closed_only_by_the_owner(sqlite_db, agent, seat):
     await arrive(sqlite_db, owner=False, route="ops")
-    for text, matter in [*zip(FIVE, MATTERS + ("access",), strict=True), ("Берём?", "payment")]:
+    for text, matter in [*zip(FIVE, STEPS + ("access",), strict=True), ("Берём?", "payment")]:
         qid = await ask(text, matter)
         async with get_session() as db:
             task, question = await db.get(RoomTaskRow, (ROOM, CARD)), await db.get(RoomTaskQuestionRow, qid)
@@ -331,9 +331,14 @@ async def test_the_field_may_come_with_a_repeat(sqlite_db):
 
 
 @pytest.mark.asyncio
-async def test_an_order_of_the_owner_keeps_the_usual_rule(sqlite_db):
+async def test_a_named_step_in_an_order_of_the_owner_waits_for_him_after_a_check(sqlite_db):
     await arrive(sqlite_db, owner=True, route="ops")
-    await reply(await ask("Кому из двоих написать первым?", "new_person"), "claude-duet", {})
+    qid = await ask("Кому из двоих написать первым?", "new_person")
+    async with get_session() as db:
+        task, question = await db.get(RoomTaskRow, (ROOM, CARD)), await db.get(RoomTaskQuestionRow, qid)
+        assert await first_responder(db, task, question) == WITH_PRIVATE  # no extra message to the owner
+    with pytest.raises(questions.QuestionState, match=agent_answer.REFUSED):
+        await reply(qid, "claude-duet", {})
 
 
 BRIEF_WITH_CONTACTS = "Проверить отчёт на https://example.com/a и ответить ann@example.com до +84 912 345 678"

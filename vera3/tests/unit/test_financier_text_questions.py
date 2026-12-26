@@ -6,7 +6,7 @@ import pytest
 from dashboard.console.department import roles
 from dashboard.console.financier import (
     backlog,
-    backlog_queue,
+    backlog_reads,
     bank_rule,
     engine_role,
     journal,
@@ -319,7 +319,7 @@ async def test_a_long_journal_is_asked_about_in_bounded_parts(queue, monkeypatch
             return found
         return call
     for name in ("unnamed", "operations"):
-        monkeypatch.setattr(backlog_queue, name, counted(getattr(backlog_queue, name)))
+        monkeypatch.setattr(backlog_reads, name, counted(getattr(backlog_reads, name)))
     real = bank_rule.unreviewed
 
     async def unreviewed(refs, only=None):

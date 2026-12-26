@@ -10,7 +10,9 @@ from datetime import UTC, datetime, timedelta
 import asyncpg
 import pytest
 from dashboard.console.financier import (
+    backlog_answers,
     backlog_queue,
+    backlog_reads,
     deps,
     deps_plan,
     suggestions,
@@ -72,7 +74,7 @@ async def test_owner_answer_rule_on_postgres(db, monkeypatch):  # noqa: F811
     engine = create_async_engine(_url().replace("postgresql:", "postgresql+asyncpg:", 1),
                                  connect_args={"server_settings": {"search_path": schema}})
     factory = async_sessionmaker(engine)
-    for module in (backlog_queue, deps, *SESSIONS, st, suggestions):
+    for module in (backlog_queue, backlog_reads, deps, *SESSIONS, st, suggestions):
         monkeypatch.setattr(module, "get_session", factory.begin)
     fresh = (NOW - timedelta(days=2)).replace(tzinfo=UTC)
 
@@ -120,7 +122,7 @@ async def test_owner_answer_rule_on_postgres(db, monkeypatch):  # noqa: F811
         assert await explain_owner_rules.revoke_rule(live.id) and await explain_owner_rules.rules() == []
         assert {r.id for r in await explain_owner_rules.revoked()} == {live.id}
         assert await reasons() == {"owner_rule": 2}
-        found, = (await backlog_queue.answers(REFS)).values()
+        found, = (await backlog_answers.answers(REFS)).values()
         assert found.tx_id == 2 and found.rejected_at is not None
 
         # два одинаковых ответа, отзыв, ещё одна операция: текст не предлагается, новый ответ снова действует
@@ -133,7 +135,7 @@ async def test_owner_answer_rule_on_postgres(db, monkeypatch):  # noqa: F811
         await conn.execute("UPDATE fin_explain_rules SET revoked_at = '2026-12-22 12:00' WHERE id = $1", rule.id)
 
         async def books():
-            return next(a for a in (await backlog_queue.answers(REFS)).values() if a.explanation == "Книги")
+            return next(a for a in (await backlog_answers.answers(REFS)).values() if a.explanation == "Книги")
 
         assert await explain_owner_rules.rules() == []
         assert ((await books()).tx_id, (await books()).rejected_at) == (6, datetime(2026, 12, 22, 12))

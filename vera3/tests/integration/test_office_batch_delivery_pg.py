@@ -260,7 +260,7 @@ async def test_the_numbers_of_every_screen(pg_db, monkeypatch):  # noqa: F811
         card_accounting,
         card_accounting_repo,
         desktop_gantt,
-        office_telemetry_repo,
+        office_telemetry_current,
         office_telemetry_work_repo,
         repo,
         task_effort,
@@ -283,8 +283,8 @@ async def test_the_numbers_of_every_screen(pg_db, monkeypatch):  # noqa: F811
     async with pg_db() as s:
         held = await repo.live_leases(s, now)
         assert await reserved(s, held, now) == {("main", key) for key in ("a0", "a1", "a3")}
-        tasks = await office_telemetry_repo._tasks(s, "main", None)
-        states = (await office_telemetry_repo._current(s, "main", now, tasks))["tasks"]["states"]
+        tasks = await office_telemetry_current._tasks(s, "main", None)
+        states = (await office_telemetry_current._current(s, "main", now, tasks))["tasks"]["states"]
         assert states == {"working": 1, "reserved": 3}
         found = [(await task_effort.task_effort(s, "main", key, now))["performers"] for key in ("a1", "a2")]
         assert found[0] == [] and len(found[1]) == 1

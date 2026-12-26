@@ -13,7 +13,12 @@ from typing import Any
 
 from vera_shared.finance.recipient_name import identifies, numbered
 
-from dashboard.console.financier import backlog_queue, pair_questions, suggestions
+from dashboard.console.financier import (
+    backlog_answers,
+    backlog_groups,
+    pair_questions,
+    suggestions,
+)
 from dashboard.console.financier.journal import columns, named_in, refused_in
 from dashboard.console.financier.matching import account_group
 from dashboard.console.financier.question_text import Operation, question
@@ -49,7 +54,7 @@ async def _merge(refs: set[str], rows: list[Row], members: dict[int, Row], gone:
                  now: datetime) -> None:
     """`gone` — операции, о которых отвечать отказались или которые остаются в своей строке."""
     first = members[rows[0]["tx_id"]]
-    rest, _ = await backlog_queue.remainder(refs, first)
+    rest, _ = await backlog_answers.remainder(refs, first)
     fresh = {ident for ident in (rest or {}).get("tx_ids", ()) if not members[ident]["known"]}
     # Правило подходит к операции, но вопрос о ней уже открыт: закрывает его только ответ владельца.
     asked = {ident for ident in _named(rows) if ident in members and not members[ident]["explanation"]}
@@ -68,7 +73,7 @@ async def _merge(refs: set[str], rows: list[Row], members: dict[int, Row], gone:
         left = [members[ident] for ident in sorted(ids)]
         async with st._use() as s:
             await pair_questions.ask(s, {"question": _text(left), "source": "group",
-                                         "similar": backlog_queue.summary(left)}, sorted(ids), now)
+                                         "similar": backlog_answers.summary(left)}, sorted(ids), now)
     await suggestions.remember(account_group(first), version, "done")  # новые операции входят сюда без модели
 
 
@@ -101,7 +106,7 @@ async def refresh(refs: set[str], version: str, now: datetime) -> None:
         opened = await _opened()
         if not opened:
             return
-        known = await backlog_queue.groups(refs)
+        known = await backlog_groups.groups(refs)
         home = {tx["id"]: (group, tx) for group, found in known.items() for tx in found}
         alike: dict[str, list[Row]] = {}
         refused = await refused_in(sorted(_named(opened)))

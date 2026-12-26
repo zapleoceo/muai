@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from vera_listener.disk_queue import free_name, reason_path, write_atomic
+from vera_listener.gateway_http import reply_kind
 
 log = logging.getLogger("listener.outbox")
 
@@ -35,7 +36,7 @@ class FailedSessions:
         Файл с тем же именем в failed/ не перезаписывается: новый получает
         имя `<имя>-2.jsonl` и т. д. → куда лёг файл.
         """
-        kind = reason.split(":", 1)[0]
+        kind = reply_kind(reason)
         log.warning("сессия %s отложена в failed: %s", path.name, kind)
         target = free_name(self.failed_dir, path.name)
         os.replace(path, target)

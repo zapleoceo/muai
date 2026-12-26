@@ -15,7 +15,12 @@ from typing import Any
 from sqlalchemy import select, update
 from vera_shared.finance import repo
 
-from dashboard.console.financier import backlog_queue, suggestions
+from dashboard.console.financier import (
+    backlog_answers,
+    backlog_queue,
+    backlog_reads,
+    suggestions,
+)
 from dashboard.console.financier.journal import (
     columns,
     in_pairs,
@@ -23,6 +28,7 @@ from dashboard.console.financier.journal import (
     naming,
     offered,
 )
+from dashboard.console.financier.matching import account_group
 from dashboard.console.financier.tables import CLOSED, REVISION, suggestions_table
 from dashboard.console.financier.text_groups import PREFIX
 from dashboard.console.studio_team import state as st
@@ -46,7 +52,7 @@ async def _opened() -> list[Row]:
 
 async def operations(refs: set[str], ids: Iterable[int]) -> dict[int, Row]:
     wanted = sorted(ids)
-    found = [tx for named in (True, False) for tx in await backlog_queue.operations(refs, named=named, only=wanted)]
+    found = [tx for named in (True, False) for tx in await backlog_reads.operations(refs, named=named, only=wanted)]
     return {tx["id"]: tx for tx in sorted(found, key=lambda tx: tx["id"])}
 
 
@@ -91,7 +97,7 @@ async def revise(row: Row, found: dict[int, Row], moved: set[int], now: datetime
                 decided_at=now, payload={**row["payload"], "closed": closed}))).rowcount:
             return
         if found:
-            similar = backlog_queue.summary(list(found.values()))
+            similar = backlog_answers.summary(list(found.values()))
             closed["next"] = await ask(s, {**row["payload"], "similar": similar}, list(found), now)
             await s.execute(update(suggestions_table).where(t.id == row["id"]).values(
                 payload={**row["payload"], "closed": closed}))
@@ -107,11 +113,11 @@ async def join(refs: set[str], similar: Row, kinds: tuple[str, ...] = ("question
         for row in await naming(sorted(similar["tx_ids"])):
             if row["status"] == "open" and row["kind"] in kinds and row["tx_id"] is not None and "similar" in row["payload"]:
                 found = await whole(refs, row)
-                if found is None or len({backlog_queue.account_group(tx) for tx in found.values()}) > 1:
+                if found is None or len({account_group(tx) for tx in found.values()}) > 1:
                     kept |= named_in(row)
         if not kept:
             return await suggestions.widen_group(similar, kinds), similar
-        rest = backlog_queue.summary(list((await operations(refs, set(similar["tx_ids"]) - kept)).values()))
+        rest = backlog_answers.summary(list((await operations(refs, set(similar["tx_ids"]) - kept)).values()))
         return bool(rest) and await suggestions.widen_group(rest, kinds), rest
 
 
@@ -147,7 +153,7 @@ async def _release(refs: set[str], now: datetime) -> None:
     ids = sorted({ident for row in opened for ident in named_in(row)})
     held = await in_pairs(ids)
     alone = {ident for ident, tx in (await operations(refs, ids)).items()
-             if backlog_queue.settled_alone(tx)}
+             if backlog_answers.settled_alone(tx)}
     for row in opened:
         moved = named_in(row) & (held | alone if "similar" in row["payload"] else held)
         if not moved:
@@ -172,7 +178,7 @@ async def _give_back(refs: set[str], row: Row, back: dict[int, Row], now: dateti
         return
     payload = {k: v for k, v in row["payload"].items() if k != "closed"}
     if "similar" in payload:
-        payload["similar"] = backlog_queue.summary(list(back.values()))
+        payload["similar"] = backlog_answers.summary(list(back.values()))
     async with st._use() as s:
         await ask(s, payload, list(back), now)
 

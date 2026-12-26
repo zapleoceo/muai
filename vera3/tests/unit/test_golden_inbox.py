@@ -65,8 +65,8 @@ async def test_secret_never_reaches_the_journal(sqlite_db, case: Case):
 
 
 @pytest.mark.asyncio
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="исправление отдельной правкой после переноса ядра")
-@pytest.mark.parametrize("fact", ["project", "author"])
+@pytest.mark.parametrize("fact", [pytest.param("project", marks=pytest.mark.xfail(
+    strict=True, raises=AssertionError, reason="исправление отдельной правкой после переноса ядра")), "author"])
 async def test_answer_of_a_helper(sqlite_db, fact: str):
     """The project named in the answer is applied, and the card does not call the helper the owner."""
     case = next(case for case in CASES if case.helper)

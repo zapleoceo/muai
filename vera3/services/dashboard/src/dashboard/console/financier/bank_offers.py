@@ -11,7 +11,8 @@ from sqlalchemy import delete, select, update
 from vera_shared.timeutil import utc_naive_now
 
 from dashboard.console.financier import (
-    backlog_queue,
+    backlog_answers,
+    backlog_reads,
     bank_rule,
     cancelled,
     suggestions,
@@ -47,7 +48,7 @@ async def _groups(refs: set[str], offered: list[Row], opened: list[Row], made: l
     """
     if not offered:
         return {}
-    waiting = (await backlog_queue.unexplained(refs) - await bank_rule.accepted()
+    waiting = (await backlog_reads.unexplained(refs) - await bank_rule.accepted()
                - bank_rule.covered(made, "accepted") - _shared(opened))
     refused = bank_rule.refused(made)
     home = {ident: row["key"] for row in made if row["status"] == "open" for ident in row["payload"]["similar"]["tx_ids"]}
@@ -81,7 +82,7 @@ async def _links(refs: set[str], groups: dict[str, list[Row]]) -> dict[str, Row]
 
 
 def _payload(key: str, found: list[Row], made: list[Row], link: Row) -> Row:
-    similar = backlog_queue.summary(found)
+    similar = backlog_answers.summary(found)
     named = _named(key, found)
     if not named:  # все ждут обычного разбора: слова предложения прежние
         return {**next(row["payload"] for row in made if row["key"] == key), "similar": similar}
@@ -133,7 +134,7 @@ async def refresh(refs: set[str]) -> int:
         named = next((i for i in (row["tx_id"], *(shared or {}).get("tx_ids", [])) if i in covered), None)
         if named is None:
             continue
-        rest = await backlog_queue.similar(refs, covered[named], settled) if shared else None
+        rest = await backlog_answers.similar(refs, covered[named], settled) if shared else None
         if rest is None:
             stale.append(row["id"])
             if shared and (group := account_group(covered[named])):
