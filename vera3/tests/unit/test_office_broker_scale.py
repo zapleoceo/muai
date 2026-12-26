@@ -466,7 +466,7 @@ async def test_off_and_shadow_keep_the_static_number(caplog) -> None:
 
 
 @pytest.mark.asyncio
-async def test_on_decides_by_the_plan_and_fails_closed() -> None:
+async def test_on_decides_by_the_plan_and_fails_closed(sqlite_db) -> None:
     m = _member(static_parallel=1)
     on = _board("on", _three())
     on.join(m)

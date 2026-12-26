@@ -18,6 +18,7 @@ from test_department_runs_migration_pg import _sql as migration
 from test_financier_runs_migration_pg import (  # noqa: F401 — фикстура схемы
     _apply,
     _url,
+    _whole,
     db,
 )
 
@@ -26,7 +27,7 @@ REFS = {"mono:mine"}
 QUEUE = "agent.office.finance"
 SONNET = "claude-sub/claude-sonnet-5-5"
 LEDGER = """
-CREATE TABLE fin_accounts (id bigint PRIMARY KEY, name text, provider_ref text);
+CREATE TABLE fin_accounts (id bigint PRIMARY KEY, name text, provider_ref text, currency text);
 CREATE TABLE fin_transactions (id bigint PRIMARY KEY, account_id bigint, op_type varchar(32), at timestamptz, day date,
   amount numeric(38, 8), currency varchar(16), counterparty_raw text, description text);
 INSERT INTO fin_accounts VALUES (1, 'Mine', 'mono:mine');
@@ -49,6 +50,7 @@ async def ledger(db, monkeypatch) -> AsyncIterator[asyncpg.Connection]:  # noqa:
     for name in ("084_console_studio_items.sql", "127_department_runs.sql"):
         await conn.execute(migration(name, schema))
     await conn.execute(LEDGER + INBOX)
+    await _whole(conn, schema)
     engine = create_async_engine(_url().replace("postgresql:", "postgresql+asyncpg:", 1),
                                  connect_args={"server_settings": {"search_path": schema}})
     monkeypatch.setattr(engine_mod, "AsyncSessionLocal", async_sessionmaker(engine, expire_on_commit=False))

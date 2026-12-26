@@ -9,7 +9,7 @@ from vera_shared.inbox.finance_source import POSTINGS
 from vera_shared.projects.source_identity import veranda_mail_pattern
 
 from dashboard.console.financier import event_queue, flag, media_wait
-from dashboard.console.financier.deps import has_table, personal_event_sql, rows
+from dashboard.console.financier.deps import personal_event_sql, rows
 from dashboard.console.financier.suggestions import MAX_ATTEMPTS
 
 # --- Входящие: финансовые входящие от диспетчера (reaction=to_finance), только чтение ----------
@@ -40,14 +40,12 @@ def _personal(session: Any) -> str:
 
 async def finance_inbox(after_id: int = 0, limit: int = 20, *, refs: set[str] | None = None) -> list[dict[str, Any]]:
     """Брать новые входящие и финансовые квитанции без завершённого разбора."""
-    cursor_predicate = "id > :after"
-    if await has_table("financier_seen"):
-        cursor_predicate += f" OR ({_UNSETTLED})"
+    cursor_predicate = f"id > :after OR ({_UNSETTLED})"
     visible = ""
     binds = []
     values = {}
     if refs is not None:
-        if not refs or not await has_table("fin_transactions"):
+        if not refs:
             return []
         visible = (" AND i.source_kind = 'transaction' AND EXISTS (SELECT 1 FROM fin_transactions t"
                    " JOIN fin_accounts a ON a.id = t.account_id WHERE t.id=i.tx_id"
@@ -63,8 +61,7 @@ async def finance_inbox(after_id: int = 0, limit: int = 20, *, refs: set[str] | 
 
 
 async def inbox_count() -> int:
-    pending = _UNSETTLED if await has_table("financier_seen") else "tx_id IS NOT NULL"
-    events = flag.enabled() and await has_table("console_studio_items")
+    pending, events = _UNSETTLED, flag.enabled()
     params = {"max_attempts": MAX_ATTEMPTS, "veranda_mail_pattern": veranda_mail_pattern()}
     async with get_session() as s:
         if events:

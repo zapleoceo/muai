@@ -15,7 +15,7 @@ from vera_shared.money.facts import extract_facts
 
 from dashboard.console.finance import scope
 from dashboard.console.financier import deps_ledger
-from dashboard.console.financier.deps import Unavailable, naive
+from dashboard.console.financier.deps import naive
 
 log = logging.getLogger(__name__)
 MATCH = timedelta(days=3)  # the same window as the receipt matching
@@ -32,11 +32,9 @@ _GENERIC = re.compile(r"перевод|переказ|попол|попов|на
 _MIN_NAME = 5
 
 
-async def same_sum(refs: set[str], money: list[Row]) -> dict[int, int] | Unavailable:
+async def same_sum(refs: set[str], money: list[Row]) -> dict[int, int]:
     """Event -> the first posting with the same sum and currency within `MATCH` of it."""
     found = await deps_ledger.with_amounts(refs, {abs(m["amount"]) for m in money})
-    if isinstance(found, Unavailable):
-        return found
     result: dict[int, int] = {}
     for m in money:
         for tx in found:
@@ -50,7 +48,7 @@ def _words(value: str | None) -> str:
     return f" {' '.join(re.findall(r'[^\W_]+', str(value or '').casefold()))} "
 
 
-async def matched(refs: set[str], messages: Iterable[Row]) -> dict[int, int] | Unavailable:
+async def matched(refs: set[str], messages: Iterable[Row]) -> dict[int, int]:
     """Message -> a posting near it: the same sum, or a counterparty named on the photo.
 
     The sums come from the text when nobody stored them. A receipt in another currency has only the name in common.
@@ -60,11 +58,9 @@ async def matched(refs: set[str], messages: Iterable[Row]) -> dict[int, int] | U
         m["money"] or [{"amount": f.amount, "currency": f.currency} for f in extract_facts(m["content"])])]
     result = await same_sum(refs, money)
     photos = [(m["id"], naive(m["at"]), _words(business.seen(m))) for m in messages if business.seen(m).strip()]
-    if isinstance(result, Unavailable) or not photos:
+    if not photos:
         return result
     postings = await deps_ledger.since(refs, (min(at for _, at, _ in photos) - MATCH).date())
-    if isinstance(postings, Unavailable):
-        return postings
     for tx in postings:
         names = {_words(tx[field]) for field in ("counterparty_raw", "description") if not _GENERIC.search(tx[field] or "")}
         for ident, at, text in photos:
@@ -90,4 +86,4 @@ async def shown(message: Row) -> bool:
     except Exception as exc:  # noqa: BLE001 — an account nobody could compare may be the owner's
         log.warning("financier: accounts unavailable: %s", type(exc).__name__)
         return True
-    return isinstance(names, Unavailable) or any(tails & set(_NAME_TAIL.findall(name)) for name in names)
+    return any(tails & set(_NAME_TAIL.findall(name)) for name in names)

@@ -21,6 +21,7 @@ from test_office_broker_scale import (
     _plan,
     _three,
 )
+from vera_shared.db import engine
 from vera_shared.office import file_barrier
 from vera_shared.office.executors.broker_port import BrokerAccount, BrokerQuotaWindow
 from vera_shared.office.executors.broker_quota import (
@@ -148,7 +149,7 @@ def test_a_resubmitted_card_gives_back_only_its_own_place_of_this_subscription()
 
 
 @pytest.mark.asyncio
-async def test_admission_and_confirmation_look_at_the_card_itself() -> None:
+async def test_admission_and_confirmation_look_at_the_card_itself(sqlite_db) -> None:
     first, second = _pair(20, 80, mark=OTHER)
     theirs, ours = ("main", "t1"), ("main", "t2")
     board = _board("on", _three(), Load(
@@ -164,6 +165,11 @@ async def test_admission_and_confirmation_look_at_the_card_itself() -> None:
     assert await board.confirm(second, *ours)
     assert not await board.confirm(second, *theirs)
     assert not await board.confirm(second, "main", "t3")  # своего резерва у карточки нет
+
+
+def test_no_engine_is_left_for_the_next_file() -> None:
+    """Допуск сам открывает базу. С оставленной пустой базой проверка входа в другом файле отвечала 503."""
+    assert engine._engine is None
 
 
 def test_the_office_locks_have_different_keys() -> None:

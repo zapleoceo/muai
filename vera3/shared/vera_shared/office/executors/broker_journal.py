@@ -19,6 +19,7 @@ from vera_shared.office.executors.broker_marks import card_sha
 from vera_shared.office.executors.broker_port import BrokerEvent, BrokerJobs
 from vera_shared.office.executors.broker_progress import full_sha, outcome_of
 from vera_shared.office.executors.broker_run_state import ActiveRun, LeaseHolder
+from vera_shared.office.executors.broker_run_store import close_left, finish_run, keep_run
 from vera_shared.room.task_events import record_event
 from vera_shared.room.task_lease import held_row
 
@@ -35,7 +36,7 @@ def _handed(run: ActiveRun) -> dict[str, str | None] | None:
     """Что прогон сдал: по ветке доработка находит прошлый PR. Прогон, законченный без правок, тоже
     сдан. None — прогон сорвался или правки не отправлены."""
     pub = run.publication or {}
-    if pub.get("error_class"):
+    if pub.get("error_class") or run.stale:
         return None
     if not pub.get("branch") and (run.outcome is None or run.outcome.kind != "completed"):
         return None
@@ -44,8 +45,10 @@ def _handed(run: ActiveRun) -> dict[str, str | None] | None:
 
 
 async def journal(who: LeaseHolder, run: ActiveRun,
-                  state: Literal["submitting", "refused", "started", "settled"]) -> None:
-    """Под арендой: чужая аренда даёт StaleLease, и постановки не будет."""
+                  state: Literal["submitting", "refused", "started", "settled"], *,
+                  replaces: str | None = None) -> None:
+    """Под арендой: чужая аренда даёт StaleLease, и постановки не будет.
+    replaces — ключ прерванного прогона: он закрывается вместе с записью продолжающего."""
     mark = {"state": state, "key": run.key, "run_id": run.run_id or None, "repo": run.repo,
             "card_sha": card_sha(run.card), "retaken": run.retaken,
             "principal": run.submitter or who.principal}
@@ -59,13 +62,24 @@ async def journal(who: LeaseHolder, run: ActiveRun,
         mark["work"] = work
     if state == "settled" and (handed := _handed(run)):
         mark["handed"] = handed
+        if run.session:
+            mark["session"] = run.session
     if state == "settled" and run.base_moved:
         mark["base_moved"] = True
+    text = _TEXT[state].format(run.run_id)
+    if state == "submitting" and run.lost_run:
+        mark["continues"] = run.lost_run
+        text = (f"broker: прогон {run.lost_run} прервал перезапуск Брокера, продолжаю"
+                f"{' ту же сессию' if run.resumed else ''}")
     async with get_session() as s:
         await held_row(s, run.room, run.task_id, who.principal, run.fencing, who.instance)
+        if replaces is not None:
+            await finish_run(s, replaces, "continued")
+        await close_left(s, run)
         await record_event(s, room=run.room, task_id=run.task_id, kind="progress",
                            agent=who.principal, fencing_token=run.fencing,
-                           text=_TEXT[state].format(run.run_id), data={"broker_run": mark})
+                           text=text, data={"broker_run": mark})
+        await keep_run(s, who, run, state)
         await s.commit()
 
 

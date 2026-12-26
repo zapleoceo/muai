@@ -178,13 +178,54 @@ jobs:
         # Эти тесты проверяют shell-скрипт с заглушками, им не нужны общие фикстуры БД.
         run: python -m pytest --noconftest -q -x tests/unit/test_monitor*.py
 
+  # Сборка тестов без запуска, на тех же пакетах, что у групп ниже. Ошибка импорта видна за пару минут
+  # и не занимает шесть машин.
+  collect:
+    name: collect (${{ matrix.packages }})
+    needs: docs
+    if: needs.docs.outputs.tested != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - packages: test
+            tests: tests/
+          - packages: e2e-packages
+            tests: $(grep -lw chromium tests/unit/test_*.py)
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            vera3/scripts/ci_install.sh
+            vera3/scripts/ci_constraints.txt
+            vera3/shared/constraints/*.txt
+      - name: Install
+        run: timeout -k 10 240 bash vera3/scripts/ci_install.sh ${{ matrix.packages }} || timeout -k 10 240 bash vera3/scripts/ci_install.sh ${{ matrix.packages }}
+      - name: Collect
+        shell: bash
+        working-directory: vera3
+        env:
+          # С ними собираются и тесты на Postgres. К базе сборка не подключается.
+          RUN_INTEGRATION_TESTS: "1"
+          TEST_DATABASE_URL: postgresql+asyncpg://vera:test@localhost:5432/vera_test
+          # Часть модулей читает секреты при импорте, а их значения есть только у tests/unit.
+          TOKEN_SECRET: "00000000000000000000000000000000000000000000"
+          INTERNAL_SECRET: test-internal-secret
+          CONSOLE_E2E: "1"
+        run: python -m pytest ${{ matrix.tests }} --collect-only -q | tail -n 100
+
   # ─── 3. Test gate ────────────────────────────────────────────────────────
   # pytest в три параллельных job'а: шард берёт свою часть файлов
   # (PYTEST_SHARD=k/n, vera3/tests/conftest.py) и отдаёт данные покрытия.
   # Пороги считаются по сводке всех шардов в job `test` — как при одном
   # прогоне: каждый шард пишет и непокрытые файлы пакетов (source в --cov).
   test-shard:
-    needs: [docs, quality]
+    needs: [docs, quality, collect]
     if: needs.docs.outputs.tested != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 25   # 22.12.2026: на медленных раннерах шард упёрся в 15 минут на 96%
@@ -218,6 +259,9 @@ jobs:
       # они молча пропускаются — так они и простояли мёртвыми в CI.
       RUN_INTEGRATION_TESTS: "1"
       TEST_DATABASE_URL: postgresql+asyncpg://vera:test@localhost:5432/vera_test
+      # Часть модулей читает секреты при импорте, а их значения есть только у tests/unit.
+      TOKEN_SECRET: "00000000000000000000000000000000000000000000"
+      INTERNAL_SECRET: test-internal-secret
       PYTEST_SHARD: ${{ matrix.shard }}/3
       # Разрешение создать по базе на процесс (tests/ci_worker_db.py).
       PYTEST_WORKER_DATABASES: "1"
@@ -248,7 +292,11 @@ jobs:
           # scripts/check_coverage.py. Один общий процент по двум пакетам из
           # двенадцати описывал 38.8% продового кода.
           # loadfile: файл целиком в одном процессе, фикстуры модуля не рвутся.
-          pytest tests/ -n auto --dist loadfile \
+          # Зависший тест через 4 минуты останавливает прогон: xdist называет тест, faulthandler печатает стек.
+          # Без max-worker-restart xdist ставил бы его снова и снова, до предела задания.
+          # Висит не тест, а само завершение — через 21 минуту ABRT печатает стеки всех процессов.
+          timeout -s ABRT -k 30 21m pytest tests/ -n auto --dist loadfile \
+            --max-worker-restart=0 -o faulthandler_timeout=240 -o faulthandler_exit_on_timeout=true \
             --cov=vera_shared --cov=gateway --cov=media_worker \
             --cov=brain_search --cov=brain_triage --cov=dashboard \
             --cov=ingestor_gmail --cov=ingestor_slack \
@@ -339,7 +387,7 @@ jobs:
   # test-shard, но внутри шарда один процесс: с xdist браузерные тесты
   # 23.12.2026 не уложились в 20 минут (обычно 4–7).
   console-e2e:
-    needs: [docs, quality]
+    needs: [docs, quality, collect]
     if: needs.docs.outputs.tested != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -519,7 +567,7 @@ jobs:
   # узналось это только когда кто-то заметил, что сервер отстал.
   # Секреты: TELEGRAM_BOT_TOKEN_VERA и OWNER_TELEGRAM_ID (без них молча выходит).
   notify:
-    needs: [docs, quality, test-shard, test, console-e2e, deploy]
+    needs: [docs, quality, collect, test-shard, test, console-e2e, deploy]
     # cancelled обязателен наравне с failure: при упоре в timeout-minutes
     # GitHub помечает job как cancelled, и условие только на failure пропускало
     # бы ровно тот случай, от которого этот job и написан — «деплой встал, и
@@ -539,6 +587,7 @@ jobs:
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           R_DOCS: ${{ needs.docs.result }}
           R_QUALITY: ${{ needs.quality.result }}
+          R_COLLECT: ${{ needs.collect.result }}
           R_SHARDS: ${{ needs['test-shard'].result }}
           R_TEST: ${{ needs.test.result }}
           R_BUILD: ${{ needs.build.result }}
@@ -548,7 +597,7 @@ jobs:
           [ -z "$BOT_TOKEN" ] && exit 0
           [ -z "$OWNER_ID" ] && exit 0
           FAILED=""
-          for pair in "docs:$R_DOCS" "quality:$R_QUALITY" "test-shard:$R_SHARDS" "test:$R_TEST" "console-e2e:$R_E2E" "build:$R_BUILD" "deploy:$R_DEPLOY"; do
+          for pair in "docs:$R_DOCS" "quality:$R_QUALITY" "collect:$R_COLLECT" "test-shard:$R_SHARDS" "test:$R_TEST" "console-e2e:$R_E2E" "build:$R_BUILD" "deploy:$R_DEPLOY"; do
             case "${pair#*:}" in
               failure) FAILED="$FAILED ${pair%%:*}";;
               cancelled) FAILED="$FAILED ${pair%%:*}(cancelled)";;

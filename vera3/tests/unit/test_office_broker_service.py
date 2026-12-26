@@ -1,5 +1,6 @@
 """Synthetic broker only. No credentials, requests or production database."""
 import asyncio
+from contextlib import nullcontext
 from unittest.mock import AsyncMock
 
 import pytest
@@ -93,21 +94,21 @@ async def test_no_second_run_if_outcome_unknown(sqlite_db, enabled, mode):
         await ex.tick()
     await ex.stop()
     task = await _row(sqlite_db, RoomTaskRow, ("main", "t1"))
-    assert task.status == "blocked" and not task.lease_holder
+    assert (task.status, task.lease_holder) == ("in_progress", PRINCIPAL)
+    assert len(broker.submitted) == int(mode != "submit")
 
 
 @pytest.mark.parametrize("error", [TimeoutError, asyncio.CancelledError])
-async def test_interrupted_submit_blocks_retry(sqlite_db, enabled, error):
+async def test_interrupted_submit_leaves_the_card_to_the_next_loop(sqlite_db, enabled, error):
     from office_broker_fake import FakeBroker
 
     broker = FakeBroker()
     broker.submit = AsyncMock(side_effect=error)
     executor = await _ready(sqlite_db, broker)
-    with pytest.raises(error):
+    with pytest.raises(error) if error is asyncio.CancelledError else nullcontext():
         await _offered(sqlite_db, executor)
     task = await _row(sqlite_db, RoomTaskRow, ("main", "t1"))
-    assert task.status == "blocked" and not task.lease_holder
-    assert not executor.runs
+    assert (task.status, task.lease_holder) == ("in_progress", PRINCIPAL)
     broker.submit.assert_awaited_once()
     await executor.stop()
 
@@ -160,10 +161,10 @@ async def test_one_broker_run_and_clean_shutdown(sqlite_db, enabled, monkeypatch
     monkeypatch.setattr(runner, "tick", after_tick)
     monkeypatch.setattr(service, "TICK_S", 0)
     await service._serve(connection)
-    assert len(broker.submitted) == 1 and broker.cancelled == [101]
+    assert len(broker.submitted) == 1 and broker.cancelled == []
     task = await _row(sqlite_db, RoomTaskRow, ("main", "t1"))
-    assert task.status == "open" and not task.lease_holder
+    assert (task.status, task.lease_holder) == ("in_progress", PRINCIPAL)
     async with sqlite_db() as s:
         (offer,) = await s.scalars(select(OfficeOfferRow))
-    assert offer.reason == "returned_busy"  # отменил сам Офис: карточка вернётся повтором
+    assert offer.reason is None  # прогон идёт у Брокера, его подхватит следующий цикл
     assert runner.executors == {}

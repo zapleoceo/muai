@@ -18,8 +18,10 @@ from vera_shared.office.executors.broker_marks import (
     submitted_rework,
     submitter_of,
 )
+from vera_shared.office.executors.broker_port import BrokerRunRequest
 from vera_shared.office.executors.broker_returns import Rework, pickup_returns
 from vera_shared.office.executors.broker_run_state import ModelPick
+from vera_shared.office.executors.broker_run_store import rework_of, stored_request
 from vera_shared.office.full_brief import whole_step
 
 #: текст карточки, с которым ставился прогон: по нему видно правку, и им повторяется постановка
@@ -46,7 +48,8 @@ class Submission:
     """Незакрытая постановка; run_id нет — ответ брокера не записан.
 
     changed — текст карточки с тех пор правил не Офис; retaken — её брал другой держатель;
-    principal — кто её поставил; pick — с какой моделью; rework — с какой доработкой."""
+    principal — кто её поставил; pick — с какой моделью; rework — с какой доработкой;
+    request — точный запрос (broker_run_store), у старых записей его нет."""
     state: str
     key: str
     run_id: int | None
@@ -57,6 +60,7 @@ class Submission:
     principal: str | None = None
     pick: ModelPick | None = None
     rework: Rework | None = None
+    request: BrokerRunRequest | None = None
 
 
 def card_of(task: OfferedTask) -> dict[str, Any]:
@@ -99,7 +103,7 @@ async def open_submission(s: AsyncSession, task: OfferedTask) -> Submission | No
                       retaken=bool(mark.get("retaken")) or await _taken_since(s, row),
                       principal=submitter,
                       pick=ModelPick(**model) if model else None,
-                      rework=Rework(**{**rework, "remarks": tuple(rework["remarks"])}) if rework else None)
+                      rework=rework_of(rework), request=await stored_request(s, mark["key"]))
 
 
 async def offered_task(s: AsyncSession, executor_id: str, offer_id: str) -> OfferedTask | None:

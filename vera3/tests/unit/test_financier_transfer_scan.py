@@ -11,7 +11,6 @@ from dashboard.console.financier import (
     suggestions,
     transfer_scan,
 )
-from dashboard.console.financier.deps import Unavailable
 from dashboard.console.financier.deps_plan import as_tx
 from financier_support import NOW, sql
 from test_financier_backlog import (  # noqa: F401 — фикстуры
@@ -72,7 +71,7 @@ async def test_the_scan_gives_the_same_pairs_as_the_whole_journal(queue, monkeyp
          str(dice.choice((-1, 1)) * dice.randint(1, 9)), dice.choice(("USD", "UAH"))) for i in range(1, 401)])
     everything = {}
     while page := await deps_ledger.transactions(CTX.refs, after_id=max(everything, default=0), limit=200):
-        everything |= {tx["id"]: as_tx(explain_rules, tx) for tx in page}
+        everything |= {tx["id"]: as_tx(tx) for tx in page}
     mutual = explain_rules.transfer_pairs(everything.values())
     whole = {one: other for one, other in mutual.items()
              if abs(everything[one].at - everything[other].at) <= explain_rules.CLOSE}
@@ -153,11 +152,13 @@ async def test_found_operations_wait_for_their_turn(queue, monkeypatch):  # noqa
 
 async def test_an_unavailable_ledger_keeps_the_place(queue, monkeypatch):  # noqa: F811
     async def away(*_, **__):
-        return Unavailable("F1")
-    for name in ("transactions", "opposite"):
-        with monkeypatch.context() as down:
-            down.setattr(deps_ledger, name, away)
-            assert await transfer_scan.advance(CTX.refs, {"cursor": 7, "waiting": [3]}) == transfer_scan.Scan(7, [3])
+        raise ConnectionError
+    place = {"transfers": {"cursor": 7, "waiting": [3]}}
+    await backlog_queue.save_state(place)
+    monkeypatch.setattr(deps_ledger, "transactions", away)
+    await backlog.guarded(CTX, None)
+    state = await backlog_queue.state()
+    assert state["error_kind"] == "ConnectionError" and state["transfers"] == place["transfers"]
 
 
 async def test_open_proposals_are_rechecked_in_turn(queue, monkeypatch):  # noqa: F811

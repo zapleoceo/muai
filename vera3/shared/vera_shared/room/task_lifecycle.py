@@ -16,7 +16,9 @@ from vera_shared.office.batches import Card, batch_mode, clean_files, new_files
 from vera_shared.office.executors.broker_marks import unresolved
 from vera_shared.office.executors.broker_reservations import take_turn
 from vera_shared.office.routing.project_key import project_key_or_none
-from vera_shared.room import estimate
+from vera_shared.room import ci_hand_in, estimate
+from vera_shared.room.ci_hand_in import HandIn
+from vera_shared.room.ci_wait import CiCheck
 from vera_shared.room.claim_gate import answered_questions, check_new_lease
 from vera_shared.room.executor_capacity import quota_only
 from vera_shared.room.jira_only import JiraOnly, is_jira_only, require_not_jira_only
@@ -305,8 +307,12 @@ async def update(*, room: str, task_id: str, agent: str, fencing_token: int,
 async def release(*, room: str, task_id: str, agent: str, fencing_token: int,
                   status: str, note: str | None = None, owner_result: str | None = None,
                   instance: str | None = None, keep_wait: bool = True,
-                  executor_quota_seconds: int | None = None, pause_self: bool = False) -> dict[str, Any]:
-    """keep_wait=False: ожидание было частью работы самого отпускающего и кончилось вместе с ней."""
+                  executor_quota_seconds: int | None = None, pause_self: bool = False,
+                  review: str | None = None,
+                  ci: tuple[CiCheck, HandIn] | None = None) -> dict[str, Any]:
+    """keep_wait=False: ожидание было частью работы самого отпускающего и кончилось вместе с ней.
+    review: что сдано на проверку. Карточка ждёт проверяющего, а не помощи.
+    ci: полный CI сданного, его ожидание начинается вместе с освобождением."""
     delivery: dict[str, Any] = {"status": status}
     if executor_quota_seconds is not None:
         if status != "open" or not 60 <= executor_quota_seconds <= 7 * 86400:
@@ -369,6 +375,11 @@ async def release(*, room: str, task_id: str, agent: str, fencing_token: int,
             agent=agent, session=row.holder_session, account=row.holder_account,
             fencing_token=fencing_token, text=note, data=delivery,
         )
+        if review is not None:
+            await record_event(s, room=room, task_id=task_id, kind="review", agent=agent,
+                               fencing_token=fencing_token, text=f"Сдано на проверку: {review}")
+            if ci is not None:
+                await ci_hand_in.start(s, row, agent, *ci)
         await keep_waiting(s, row, row.updated_at)
         if status == OPEN:  # last: the journal and the rest of the batch still need the holder
             return_to_queue(row, by=By.RELEASE, now=now)

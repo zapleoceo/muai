@@ -19,7 +19,7 @@ from dashboard.console.financier import (
     suggestions,
 )
 from dashboard.console.studio_team import repo
-from financier_support import NOW, create_tables, ddl, install, sql
+from financier_support import NOW, PLAN_DDL, create_tables, ddl, install, sql
 from test_financier_events import _body, _seed
 from test_financier_passes import CTX, _sim
 from vera_shared.finance import explain_repo, explain_rules
@@ -38,7 +38,9 @@ F5 = ("CREATE TABLE fin_explain_rules (id INTEGER PRIMARY KEY, pattern TEXT, exp
       " direction TEXT, currency TEXT, archived BOOLEAN DEFAULT 0, created_at TIMESTAMP)",
       "CREATE TABLE fin_explanations (tx_id INTEGER PRIMARY KEY, status TEXT DEFAULT 'explained', explanation TEXT,"
       " explained_by TEXT, rule TEXT, confidence REAL, linked_tx_id INTEGER, explained_at TIMESTAMP,"
-      " edited_by_owner BOOLEAN NOT NULL DEFAULT 0)")
+      " edited_by_owner BOOLEAN NOT NULL DEFAULT 0)",
+      "CREATE TABLE fin_auto_journal (id INTEGER PRIMARY KEY AUTOINCREMENT, tx_id INTEGER, rule TEXT, action TEXT,"
+      " explanation TEXT, run_id TEXT, at TIMESTAMP)")
 
 
 class Clock:
@@ -206,6 +208,20 @@ async def test_only_the_affected_operation_returns(queue, clock, change, reason)
     assert (await backlog_queue.progress(CTX.refs, version, clock.now))["reasons"] == {reason: 1}
     state = await backlog.backlog_pass(CTX, ask)
     assert sum(state["result"].values()) == 1 and state["left"] == 0  # повод погашен, второго круга нет
+
+
+@pytest.mark.parametrize("at, returns", [
+    ("2026-02-08 08:59:59", True), ("2026-02-08 09:00:01", False),
+    ("2025-12-02 09:00:01", True), ("2025-12-02 08:59:59", False)])
+async def test_a_document_counts_within_34_days_of_the_operation(queue, clock, at, returns):
+    await _add(queue, 1, name="Alpha", amount="-1")  # 5 января, 09:00
+    ask, _ = _model(DONE)
+    await backlog.backlog_pass(CTX, ask)
+    await sql(queue, "INSERT INTO event_money (id, event_id, amount, currency, occurred_at, origin, created_at) VALUES"
+                     " (9, 77, 1, 'USD', :at, 'text', '2026-12-19 11:00:00')", {"at": at})
+    version = (await backlog_queue.state())["rules_version"]
+    found = await backlog_queue.progress(CTX.refs, version, NOW + timedelta(hours=2))
+    assert found["reasons"] == ({"document": 1} if returns else {})
 
 
 async def test_rules_change_returns_only_model_decisions(queue):
@@ -407,6 +423,7 @@ async def test_live_rule_counts_as_explained_until_it_is_removed(queue):
 async def test_tired_event_returns_only_with_the_switch_and_on_free_keys(sqlite_db, monkeypatch, clock, switch):
     monkeypatch.setenv("FINANCIER_BACKLOG", switch)
     await _seed(sqlite_db)
+    await ddl(sqlite_db, F5 + PLAN_DDL)
     await create_tables()
     for statement in COLUMNS:
         if "fin_transactions" in statement:

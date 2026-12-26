@@ -115,13 +115,18 @@ async def test_open_runs_are_listed_until_they_are_closed(sqlite_db, env) -> Non
 async def test_submission_without_a_run_number_is_closed_by_its_key(
         sqlite_db, env) -> None:  # noqa: F811
     from test_office_broker_executor import FakeBroker, _offered, _ready
+    from vera_shared.office.executors.broker_check import CHECK_MAX
 
     broker = FakeBroker()
     broker.lose_answer = True
     ex = await _ready(sqlite_db, broker)
     await _offered(sqlite_db, ex)
+    run = ex.runs[("main", "t1")]  # Брокер молчит дольше срока сверки
+    run.unclear_since, run.next_check = run.unclear_since - CHECK_MAX, None
+    broker.refuse_submit = "unavailable"
+    await ex.pump()
     task = await _task(sqlite_db)
-    assert task.status == "blocked" and "key office:main:t1:1" in task.note
+    assert task.status == "blocked" and "submission office:main:t1:1 for 75 minutes" in task.note
     assert "the owner closes the run on the card page" in task.note
     with pytest.raises(tasks.TaskBusy, match="прогон с ключом office:main:t1:1 не закончен"):
         await close_run_by_owner(room="main", task_id="t1", reason="сверено",

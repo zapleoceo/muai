@@ -9,7 +9,11 @@ from typing import Any
 
 from vera_shared.office.executors.broker_branch import BranchState
 from vera_shared.office.executors.broker_config import PROVIDERS
-from vera_shared.office.executors.broker_port import TERMINAL_EVENTS, BrokerEvent
+from vera_shared.office.executors.broker_port import (
+    TERMINAL_EVENTS,
+    BrokerEvent,
+    BrokerRunRequest,
+)
 from vera_shared.office.executors.broker_pr import PullRequest, github_repos
 from vera_shared.office.executors.broker_progress import (
     BASE_MOVED,
@@ -20,6 +24,7 @@ from vera_shared.office.executors.broker_progress import (
 )
 from vera_shared.office.executors.broker_returns import Rework
 from vera_shared.office.executors.broker_usage import add_usage
+from vera_shared.room.ci_wait import CiCheck
 
 #: completed — не done: ветка и PR ждут проверки получателем запроса на выпуск, слияние — отдельный шаг
 RELEASE_STATUS = {"completed": "blocked", "mismatch": "blocked"}
@@ -86,6 +91,21 @@ class ActiveRun:
     pr: PullRequest | None = None
     release_request: str | None = None
     release_to: str | None = None
+    ci: CiCheck | None = None  # полный CI сданного PR: запрос на выпуск ждёт его
+    request: BrokerRunRequest | None = None  # точный запрос: его повтор возвращает тот же прогон
+    stale: str | None = None  # card_taken или card_changed: итог прогона карточке уже не нужен
+    catch_up: bool = False  # подхвачен после перезапуска: прошлые события в карточку не пишутся
+    unreadable: bool = False  # строка прогона в базе испорчена: карточка возвращается в очередь
+    checks: int = 0  # неудачных сверок с Брокером подряд
+    unclear_since: datetime | None = None
+    next_check: datetime | None = None
+    session: str | None = None  # сессия CLI, из session.assigned
+    lost_run: int | None = None  # прерванный прогон, работу которого продолжает этот
+    followed_by: ActiveRun | None = None  # кто продолжает этот прерванный прогон
+
+    @property
+    def resumed(self) -> bool:
+        return self.request is not None and self.request.session_id is not None
 
     @property
     def active(self) -> bool:
@@ -159,6 +179,8 @@ class ActiveRun:
             self.provider = PROVIDERS.get(str(event.payload.get("capability")), self.provider)
         if event.type == "usage":
             self.add_usage(event.seq, event.payload)
+        elif event.type == "session.assigned":
+            self.session = str(event.payload.get("session_id") or "") or self.session
         elif event.type == "workspace.ready":
             self.base_branch = str(event.payload.get("branch") or self.base_branch)
             self.mismatch = self.mismatch or self._ready_problem(event.payload)
