@@ -37,6 +37,7 @@ from vera_shared.room.source_kind import SERVICE
 from vera_shared.room.task_events import record_event
 from vera_shared.room.task_lease import clear_holder_wait
 from vera_shared.room.task_store import _locked
+from vera_shared.room.transitions import By, return_to_queue
 from vera_shared.timeutil import utc_naive_now
 
 log = logging.getLogger(__name__)
@@ -123,7 +124,7 @@ async def _give_back(card: _Card, remarks: str, *, from_base: bool = False) -> N
         past = await pickup_returns(s, card.room, card.task_id)
         if past.reworks < REWORK_LIMIT:
             clear_holder_wait(row)
-            row.status, row.updated_at = "open", utc_naive_now()
+            return_to_queue(row, by=By.CI, now=utc_naive_now())
             row.note = f"{about}. Карточка вернулась исполнителю."
             await record_event(s, room=card.room, task_id=card.task_id, kind="unblocked", agent=card.agent,
                                source_kind=SERVICE, text=about,

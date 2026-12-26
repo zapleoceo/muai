@@ -33,6 +33,7 @@
 | `executor_forgotten` | система забыла исполнителя | `open` `in_progress` `blocked` | `open` |
 | `owner_continue` | владелец нажал «Продолжить» | `open` `in_progress` `blocked` | `open` |
 | `owner_start` | владелец разрешил старт после recover | `open` `in_progress` `blocked` | `open` |
+| `ci_red` | проверка CI сданной работы: полный CI красный, предел доработок не исчерпан | `blocked` | `open` |
 
 Из `done` и `cancelled` переходов нет: для новой работы заводят новую карточку.
 
