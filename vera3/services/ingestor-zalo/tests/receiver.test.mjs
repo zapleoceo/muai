@@ -267,6 +267,77 @@ test('a lost connection returns, the owner’s Zalo Web is left alone',async t=>
   assert.equal(log.filter(row=>row==='qr').length,1)
 })
 
+// Zalo Web taking the connection (close code 3000) and the wait before Vera takes it back.
+const MIN=60000, TAKEN=3000
+async function waits(t, all, minutes) {
+  const logins=()=>all.log.filter(row=>row[0]==='login').length, before=logins()
+  t.mock.timers.tick(minutes*MIN-1)
+  await settle()
+  assert.equal(logins(),before,'not before '+minutes+' min')
+  t.mock.timers.tick(1)
+  await settle()
+  assert.equal(logins(),before+1,'after '+minutes+' min')
+  all.apis.at(-1).listener.emit('connected')
+}
+
+test('Zalo Web: the wait is 15, then 30 minutes, never longer, and the status says when',async t=>{
+  const all=await link(t), {receiver,apis}=all
+  assert.equal('retry_at' in receiver.status(),false)
+  for (const [i,minutes] of [[0,15],[1,30],[2,30],[3,30]]) {
+    const at=Date.now()
+    apis[i].listener.emit('closed',TAKEN,'')
+    const status=receiver.status()
+    assert.deepEqual([status.state,status.retry_at],['replaced',new Date(at+minutes*MIN).toISOString()])
+    await waits(t,all,minutes)
+    assert.equal('retry_at' in receiver.status(),false)
+  }
+})
+
+test('Zalo Web: an hour of steady connection starts the waits over',async t=>{
+  const all=await link(t), {apis}=all
+  apis[0].listener.emit('closed',TAKEN,'')
+  await waits(t,all,15)
+  apis[1].listener.emit('closed',TAKEN,'')
+  await waits(t,all,30)
+  t.mock.timers.tick(59*MIN)
+  apis[2].listener.emit('closed',TAKEN,'') // 59 minutes are not enough
+  await waits(t,all,30)
+  t.mock.timers.tick(60*MIN)
+  apis[3].listener.emit('closed',TAKEN,'')
+  await waits(t,all,15)
+})
+
+test('Zalo Web: ordinary drops keep their own short ladder and do not lengthen the wait',async t=>{
+  const all=await link(t), {receiver,apis,log}=all
+  const logins=()=>log.filter(row=>row[0]==='login').length
+  for (const [i,wait] of [[0,5000],[1,10000],[2,20000]]) {
+    apis[i].listener.emit('closed',1006,'')
+    assert.equal(receiver.status().state,'connecting')
+    t.mock.timers.tick(wait-1)
+    await settle()
+    assert.equal(logins(),i)
+    t.mock.timers.tick(1)
+    await settle()
+    assert.equal(logins(),i+1)
+    apis[i+1].listener.emit('connected')
+  }
+  apis[3].listener.emit('closed',TAKEN,'')
+  await waits(t,all,15)
+  apis[4].listener.emit('closed',1006,'') // the ladder goes on from where it was
+  t.mock.timers.tick(40000)
+  await settle()
+  assert.equal(logins(),5)
+})
+
+test('Zalo Web: closing the receiver during the wait cancels the return',async t=>{
+  const {receiver,apis,log}=await link(t)
+  apis[0].listener.emit('closed',TAKEN,'')
+  receiver.close()
+  t.mock.timers.tick(3*3600000)
+  await settle()
+  assert.equal(log.filter(row=>row[0]==='login').length,0)
+})
+
 test('network trouble slows down, a refused session stops and asks for a new code',async t=>{
   const errors=[], refused=Object.assign(Error('no'),{name:'ZcaApiError'})
   const {receiver,apis,log,codes}=await link(t,fake({refuse:()=>errors.shift()}))

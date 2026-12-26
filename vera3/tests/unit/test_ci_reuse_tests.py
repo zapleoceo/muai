@@ -1,4 +1,4 @@
-"""Production may skip tests only for the exact tree a release branch already passed."""
+"""Production may reuse the required premerge checks for the exact tested tree."""
 from __future__ import annotations
 
 import json
@@ -20,6 +20,7 @@ head_of, already_tested = module["tested_head"], module["already_tested"]
 NOW = datetime(2026, 12, 24, 12, tzinfo=UTC)
 REPO, SHA, TREE = "owner/repo", "a" * 40, "d" * 40
 JOBS = ["typecheck", *module["REQUIRED"]]
+CORE_JOBS = [{"name": name, "conclusion": "success"} for name in module["CORE_JOBS"]]
 
 
 @pytest.fixture
@@ -70,7 +71,7 @@ def test_squash_moved_master_and_edited_merge_run_every_test(repo):
     assert head_of(head, before) is None
 
 
-def api(run=None, jobs=None, trees=(TREE,), missing=0):
+def api(run=None, jobs=None, trees=(TREE,), missing=0, *, runs_count=1, copies=1, artifacts_missing=0):
     entry = {"id": 7, "event": "pull_request", "conclusion": "success", "head_sha": SHA,
              "path": ".github/workflows/deploy.yml", "head_branch": "release/1",
              "head_repository": {"full_name": REPO}, "updated_at": "2026-12-24T11:00:00Z"}
@@ -82,8 +83,8 @@ def api(run=None, jobs=None, trees=(TREE,), missing=0):
             return {"total_count": len(listed) + missing, "jobs": listed}
         if path.endswith("/artifacts?per_page=100"):
             names = ["coverage-1", *(f"tested-tree-{tree}" for tree in trees)]
-            return {"total_count": len(names), "artifacts": [{"name": name} for name in names]}
-        return {"workflow_runs": [entry]}
+            return {"total_count": len(names) + artifacts_missing, "artifacts": [{"name": name} for name in names]}
+        return {"total_count": runs_count, "workflow_runs": [entry] * copies}
     return fetch
 
 
@@ -116,6 +117,47 @@ def test_a_cut_listing_or_another_tree_is_not_a_proof():
         assert not already_tested(REPO, SHA, TREE, api(trees=trees), NOW)
 
 
+@pytest.mark.parametrize(("suffix", "all_jobs", "browser_required", "expected"), [
+    ("-browser", True, True, True),
+    ("-browser", True, False, True),
+    ("-browser", False, False, False),
+    ("-no-browser", False, False, True),
+    ("-no-browser", False, True, False),
+    ("-no-browser", True, True, False),
+    ("", True, False, False),
+])
+def test_explicit_profile_on_a_same_repo_topic_branch(suffix, all_jobs, browser_required, expected):
+    fetch = api({"head_branch": "claude/x"}, jobs=None if all_jobs else CORE_JOBS, trees=(TREE + suffix,))
+    assert already_tested(REPO, SHA, TREE, fetch, NOW, browser_required=browser_required) is expected
+
+
+def test_legacy_release_proof_always_requires_browser_jobs():
+    assert already_tested(REPO, SHA, TREE, api(), NOW, browser_required=False)
+    assert not already_tested(REPO, SHA, TREE, api(jobs=CORE_JOBS), NOW, browser_required=False)
+
+
+@pytest.mark.parametrize("missing_job", module["CORE_JOBS"])
+def test_no_browser_proof_still_requires_every_core_job(missing_job):
+    jobs = [job for job in CORE_JOBS if job["name"] != missing_job]
+    fetch = api(jobs=jobs, trees=(TREE + "-no-browser",))
+    assert not already_tested(REPO, SHA, TREE, fetch, NOW, browser_required=False)
+
+
+@pytest.mark.parametrize("fixture_args", [
+    {"run": {"head_repository": {"full_name": "fork/repo"}}},
+    {"runs_count": 2},
+    {"runs_count": 2, "copies": 2},
+    {"artifacts_missing": 1},
+    {"trees": (TREE + "-no-browser", TREE + "-no-browser")},
+    {"trees": (TREE + "-no-browser", TREE + "-browser")},
+    {"trees": (TREE + "-no-browser", TREE)},
+    {"trees": (TREE + "-unknown",)},
+])
+def test_an_incomplete_or_ambiguous_profile_is_not_a_proof(fixture_args):
+    options = {"jobs": CORE_JOBS, "trees": (TREE + "-no-browser",)} | fixture_args
+    assert not already_tested(REPO, SHA, TREE, api(**options), NOW, browser_required=False)
+
+
 @pytest.mark.parametrize("event", ["pull_request", "push"])
 def test_cli_answers_false_when_it_cannot_prove(repo, event):
     git, _, before, topic = repo
@@ -126,19 +168,123 @@ def test_cli_answers_false_when_it_cannot_prove(repo, event):
     assert answer.strip() == "false"
 
 
+@pytest.mark.parametrize(("flag", "answer"), [(None, "false"), ("true", "false"),
+                                              ("false", "true"), ("False", "false")])
+def test_cli_requires_browser_unless_the_push_explicitly_allows_no_browser(monkeypatch, capsys, flag, answer):
+    fetch = api({"updated_at": datetime.now(UTC).isoformat()}, jobs=CORE_JOBS, trees=(TREE + "-no-browser",))
+    main = module["main"]
+    monkeypatch.setitem(main.__globals__, "tested_head", lambda *_: SHA)
+    monkeypatch.setitem(main.__globals__, "_git", lambda *_: TREE)
+    monkeypatch.setitem(main.__globals__, "_fetch", fetch)
+    for key, value in {"CI_EVENT": "push", "CI_HEAD": "merge", "CI_BEFORE": "base", "GITHUB_REPOSITORY": REPO}.items():
+        monkeypatch.setenv(key, value)
+    if flag is None:
+        monkeypatch.delenv("CI_BROWSER_REQUIRED", raising=False)
+    else:
+        monkeypatch.setenv("CI_BROWSER_REQUIRED", flag)
+    main()
+    assert capsys.readouterr().out.strip() == answer
+
+
+def _production_run(run_id, sha, **overrides):
+    return {"id": run_id, "head_sha": sha, "head_branch": "master", "event": "push", "conclusion": "success",
+            "head_repository": {"full_name": REPO}, "path": ".github/workflows/deploy.yml",
+            "updated_at": "2026-12-24T11:05:00Z"} | overrides
+
+
+def _deploy_job(sha, **overrides):
+    return {"name": "deploy", "head_sha": sha, "conclusion": "success",
+            "completed_at": "2026-12-24T11:00:00Z"} | overrides
+
+
+def _production_api(runs, jobs, *, missing_jobs=0):
+    def fetch(path):
+        if path == f"/repos/{REPO}/actions/workflows/deploy.yml/runs?branch=master&status=success&per_page=50":
+            return {"total_count": len(runs) + 51, "workflow_runs": runs}
+        for run_id, listed in jobs.items():
+            if path == f"/repos/{REPO}/actions/runs/{run_id}/jobs?per_page=100":
+                return {"total_count": len(listed) + missing_jobs, "jobs": listed}
+        pytest.fail(f"Unexpected API request: {path}")
+    return fetch
+
+
+def test_recovery_base_checks_ancestry_and_uses_deploy_completion(repo):
+    _, commit, base, unrelated = repo
+    intermediate = commit("intermediate")
+    head = commit("next")
+    runs = [
+        _production_run(1, base, event="workflow_dispatch"),
+        _production_run(2, intermediate, updated_at="2026-12-24T14:00:00Z"),
+        _production_run(3, unrelated, updated_at="2026-12-24T15:00:00Z"),
+        _production_run(4, head, updated_at="2026-12-24T16:00:00Z"),
+    ]
+    jobs = {
+        1: [_deploy_job(base)],
+        2: [_deploy_job(intermediate, completed_at="2026-12-24T10:30:00Z")],
+        4: [_deploy_job(head, conclusion="skipped")],
+    }
+    assert module["_recovery_base"](REPO, head, _production_api(runs, jobs)) == base
+
+
+@pytest.mark.parametrize("overrides", [
+    {"head_branch": "release/example"},
+    {"event": "pull_request"},
+    {"path": ".github/workflows/other.yml"},
+    {"head_repository": {"full_name": "fork/repo"}},
+    {"conclusion": "failure"},
+    {"head_sha": "master~1"},
+])
+def test_recovery_base_requires_a_production_run(repo, overrides):
+    _, commit, base, _ = repo
+    run = _production_run(1, base) | overrides
+    assert module["_recovery_base"](REPO, commit("next"), _production_api([run], {})) is None
+
+
+@pytest.mark.parametrize(("overrides", "copies", "missing"), [
+    ({}, 1, 1), ({}, 2, 0), ({}, 0, 0), ({"conclusion": "cancelled"}, 1, 0),
+    ({"head_sha": SHA}, 1, 0), ({"completed_at": None}, 1, 0),
+])
+def test_recovery_base_requires_one_confirmed_deploy_job(repo, overrides, copies, missing):
+    _, commit, base, _ = repo
+    fetch = _production_api([_production_run(1, base)], {1: [_deploy_job(base) | overrides] * copies},
+                            missing_jobs=missing)
+    assert module["_recovery_base"](REPO, commit("next"), fetch) is None
+
+
+def test_recovery_base_rejects_invalid_head_before_querying_history():
+    assert module["_recovery_base"](REPO, "master~1", None) is None
+
+
+@pytest.mark.parametrize("confirmed", [True, False])
+def test_recovery_base_cli_only_prints_a_confirmed_sha(repo, monkeypatch, capsys, confirmed):
+    _, commit, base, _ = repo
+    monkeypatch.setenv("GITHUB_REPOSITORY", REPO)
+    monkeypatch.setenv("CI_HEAD", commit("next"))
+    command = module["_print_recovery_base"]
+    jobs = [_deploy_job(base)] if confirmed else []
+    monkeypatch.setitem(command.__globals__, "_fetch", _production_api([_production_run(1, base)], {1: jobs}))
+    assert command() == (0 if confirmed else 1)
+    captured = capsys.readouterr()
+    assert captured.out == (f"{base}\n" if confirmed else "")
+    assert bool(captured.err) is not confirmed
+
+
 def test_deploy_needs_the_proof_or_every_green_test():
     workflow = yaml.safe_load(
         (VERA.parent / ".github/workflows/deploy.yml").read_text(encoding="utf-8"))
     jobs = workflow["jobs"]
-    for name in ("test-shard", "console-e2e"):
-        assert jobs[name]["if"] == "needs.docs.outputs.tested != 'true'"
-    expected = [f"{name} ({n})" for name in ("test-shard", "console-e2e")
-                for n in jobs[name]["strategy"]["matrix"]["shard"]]
+    assert jobs["test-shard"]["if"] == "needs.docs.outputs.full == 'true'"
+    browser_matrix = jobs["console-e2e"]["strategy"]["matrix"]["shard"]
+    assert browser_matrix == "${{ fromJSON(needs.docs.outputs.full_browser == 'true' && '[1,2,3,4,5]' || '[1]') }}"
+    expected = [f"test-shard ({n})" for n in jobs["test-shard"]["strategy"]["matrix"]["shard"]]
+    expected.extend(f"console-e2e ({n})" for n in range(1, 6))
     assert [name for name in module["REQUIRED"] if "(" in name] == expected
     condition = jobs["deploy"]["if"]
     for needed in ("needs.docs.result == 'success'", "needs.quality.result == 'success'",
+                   "needs.docs.outputs.tested == 'true'", "github.event_name == 'workflow_dispatch'",
                    "needs['test-shard'].result == 'success'", "needs.test.result == 'success'",
-                   "needs['console-e2e'].result == 'success'", "!cancelled()"):
+                   "needs.docs.outputs.browser != 'true'", "needs['console-e2e'].result == 'success'",
+                   "!cancelled()"):
         assert needed in condition
 
 

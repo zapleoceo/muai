@@ -18,6 +18,6 @@ else
 fi
 if [ -z "$BASE" ] || [ "$BASE" = "0000000000000000000000000000000000000000" ] \
    || ! git cat-file -e "${BASE}^{commit}" 2>/dev/null; then
-  BASE="$(git rev-parse "${HEAD}~1" 2>/dev/null || echo "$HEAD")"
+  BASE="$(git rev-parse --verify "${HEAD}~1" 2>/dev/null || git rev-parse --verify "${HEAD}^{commit}")"
 fi
 echo "$BASE"

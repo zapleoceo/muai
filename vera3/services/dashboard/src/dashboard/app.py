@@ -58,7 +58,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
 
 hide_login_codes()
-app = FastAPI(title="Vera 3.0 Dashboard", lifespan=lifespan)
+# описание API не публикуем: app.openapi() в коде работает, адреса /docs, /redoc, /openapi.json — 404
+app = FastAPI(title="Vera 3.0 Dashboard", lifespan=lifespan,
+              docs_url=None, redoc_url=None, openapi_url=None)
 app.add_middleware(SessionCheck)
 app.add_middleware(RetiredPages)
 # последней — снаружи: заголовки защиты получают и ответы двух слоёв выше, и все страницы приложения
