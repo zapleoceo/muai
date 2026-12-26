@@ -49,6 +49,7 @@ SUBSCRIBER_DEADLINE_S = 20.0
 NO_OUTCOME = "no_outcome"
 # итог попытки, которую оборвало исключение внутри службы (не ответ приёмника)
 INTERNAL_ERROR = "internal_error"
+NOT_AUTHORISED = "principal_not_authorised"
 
 
 def backoff_delay(attempt: int, rand: Callable[[], float] = random.random) -> float:
@@ -87,13 +88,29 @@ async def _revoke_others(s: AsyncSession, row: RoomEventOutboxRow) -> None:
         .values(status="revoked"))
 
 
-async def _held(s: AsyncSession, row_id: int, attempt: int) -> RoomEventOutboxRow | None:
+async def _lock_subscription(s: AsyncSession, row_id: int) -> None:
+    """Замки для отзыва: сначала подписка, как у отписки, потом её pending по возрастанию id.
+
+    Кто держит только свою строку, подписку не ждёт, поэтому взаимной блокировки нет."""
+    sub_id = await s.scalar(select(RoomEventOutboxRow.subscription_id).where(RoomEventOutboxRow.id == row_id))
+    await s.execute(select(RoomEventSubscriptionRow.id).where(RoomEventSubscriptionRow.id == sub_id)
+                    .with_for_update(key_share=True))
+    await s.execute(select(RoomEventOutboxRow.id).where(
+        RoomEventOutboxRow.subscription_id == sub_id, RoomEventOutboxRow.status == "pending")
+        .order_by(RoomEventOutboxRow.id).with_for_update())
+
+
+async def _held(s: AsyncSession, row_id: int, attempt: int, *,
+                revokes: bool = False) -> RoomEventOutboxRow | None:
     """Строка под замком, если она ещё pending и бронь этой попытки никто не перехватил.
 
     Бронь могла истечь, пока попытка шла, и строку взяла новая попытка (attempts вырос):
     тогда старая попытка строку не трогает. Замок держится до коммита итога, поэтому
     проверка номера и запись итога атомарны относительно чужого `_claim`.
+    `revokes` — итог отзовёт подписку: её замки берутся раньше, а строка проверяется уже под ними.
     """
+    if revokes:
+        await _lock_subscription(s, row_id)
     q = (select(RoomEventOutboxRow)
          .where(RoomEventOutboxRow.id == row_id, RoomEventOutboxRow.status == "pending",
                 RoomEventOutboxRow.attempts == attempt)
@@ -147,15 +164,15 @@ async def _prepare(row_id: int, attempt: int, now: datetime) -> _Ready | None:
         if len(row.body.encode()) > MAX_BODY_BYTES:
             _close(row, "dropped", "body_too_large", now)
             return None
-        if not principal_still_authorised(sub.principal, sub.room):
-            _close(row, "revoked", "principal_not_authorised", now)
-            await _revoke_others(s, row)
-            return None
-        if not await may_notify(s, sub.principal, sub.room, row.task_id,
-                                message=announces_message(row, sub.room)):
-            _close(row, "dropped", "personal_card", now)
-            return None
-        return _Ready(row.id, row.event_id, row.body, sub.id, sub.callback_url, sub.encrypted_secret)
+        if principal_still_authorised(sub.principal, sub.room):
+            if not await may_notify(s, sub.principal, sub.room, row.task_id,
+                                    message=announces_message(row, sub.room)):
+                _close(row, "dropped", "personal_card", now)
+                return None
+            return _Ready(row.id, row.event_id, row.body, sub.id, sub.callback_url, sub.encrypted_secret)
+    # Отзыв только после коммита: под замком своей строки ждать подписку нельзя.
+    await _settle(row_id, attempt, NOT_AUTHORISED, now)
+    return None
 
 
 async def _post(ready: _Ready, addresses: list[str]) -> int | str:
@@ -176,10 +193,11 @@ async def _settle(row_id: int, attempt: int, outcome: int | str, now: datetime) 
     """Итог попытки отдельным коммитом. Пауза до повтора считается от конца попытки.
 
     Итог пишется, только если строка ещё за этой попыткой (`_held`); запоздалый итог после
-    чужой брони отбрасывается и даёт False. 410 отзывает подписку в той же транзакции.
+    чужой брони отбрасывается и даёт False. 410 и NOT_AUTHORISED отзывают подписку в той же транзакции.
     """
+    revokes = outcome in (410, NOT_AUTHORISED)
     async with get_session() as s:
-        row = await _held(s, row_id, attempt)
+        row = await _held(s, row_id, attempt, revokes=revokes)
         if row is None:
             log.info("mcp event row=%s attempt=%s outcome=%s: stale, ignored", row_id, attempt,
                      outcome)
@@ -188,8 +206,8 @@ async def _settle(row_id: int, attempt: int, outcome: int | str, now: datetime) 
             _close(row, "delivered", None, now)
         elif outcome == 413:
             _close(row, "dropped", "http_413", now)
-        elif outcome == 410:
-            _close(row, "revoked", "http_410", now)
+        elif revokes:
+            _close(row, "revoked", _reason(outcome), now)
             await _revoke_others(s, row)
         elif isinstance(outcome, str) and outcome.startswith("rejected:"):
             _close(row, "dropped", outcome.removeprefix("rejected:"), now)

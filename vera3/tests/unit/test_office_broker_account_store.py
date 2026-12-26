@@ -25,7 +25,8 @@ from vera_shared.office.executors.broker_quota import (
     CLOCK_SKEW,
     quota_key,
 )
-from vera_shared.office.executors.broker_scale import ScaleBoard, ScaleSettings
+from vera_shared.office.executors.broker_scale import ScaleBoard
+from vera_shared.office.executors.broker_scale_settings import ScaleSettings
 from vera_shared.room.lease_instances import register_instance
 
 pytestmark = pytest.mark.asyncio

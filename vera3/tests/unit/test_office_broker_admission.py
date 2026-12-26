@@ -16,18 +16,16 @@ from vera_shared.db.models_office_registry import OfficeExecutorRow
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
 from vera_shared.office.dispatch import live
 from vera_shared.office.executors import (
-    broker_adapter,
+    broker_intake,
     broker_scale_cli,
     broker_submit,
 )
 from vera_shared.office.executors.broker_adapter import BrokerExecutor
 from vera_shared.office.executors.broker_config import parse_workers
 from vera_shared.office.executors.broker_port import BrokerAccount, BrokerQuotaWindow
-from vera_shared.office.executors.broker_scale import (
-    HostSample,
-    ScaleBoard,
-    ScaleSettings,
-)
+from vera_shared.office.executors.broker_scale import ScaleBoard
+from vera_shared.office.executors.broker_scale_host import HostSample
+from vera_shared.office.executors.broker_scale_settings import ScaleSettings
 from vera_shared.office.routing.grants_service import set_project_grants
 from vera_shared.room import watchdog
 from vera_shared.timeutil import utc_naive_now
@@ -42,7 +40,7 @@ def pickup(env, monkeypatch):  # noqa: F811
     monkeypatch.setenv("OFFICE_EXECUTOR_TIERS", f"{FIRST}:primary,{SECOND}:primary")
     monkeypatch.setenv("OFFICE_SELF_PICKUP", "office")
     monkeypatch.setenv("OFFICE_DISPATCH_CANARY", "")
-    monkeypatch.setattr(broker_adapter, "PICK_EVERY_S", 0.0)
+    monkeypatch.setattr(broker_intake, "PICK_EVERY_S", 0.0)
 
 
 def _measured(used5: float, ago: timedelta = timedelta(0), *, name: str = "owner",

@@ -19,7 +19,7 @@ from vera_shared.db.models_office_registry import OfficeExecutorRow
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
 from vera_shared.office import batch_quota, fitness
 from vera_shared.office.dispatch import live
-from vera_shared.office.executors import broker_adapter
+from vera_shared.office.executors import broker_intake
 from vera_shared.office.executors.broker_marks import open_mark
 from vera_shared.office.executors.broker_quota import QuotaView
 from vera_shared.office.executors.broker_returns import pickup_returns
@@ -36,7 +36,7 @@ pytestmark = pytest.mark.asyncio
 def pickup(env, monkeypatch):  # noqa: F811
     monkeypatch.setenv("OFFICE_SELF_PICKUP", "office")
     monkeypatch.setenv("OFFICE_DISPATCH_CANARY", "")
-    monkeypatch.setattr(broker_adapter, "PICK_EVERY_S", 0.0)
+    monkeypatch.setattr(broker_intake, "PICK_EVERY_S", 0.0)
 
 
 async def _task(db):

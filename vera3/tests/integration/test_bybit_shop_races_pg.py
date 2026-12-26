@@ -31,13 +31,14 @@ from test_financier_runs_migration_pg import (  # noqa: F401 — фикстур�
     db,
 )
 from vera_shared.db import engine as engine_module
-from vera_shared.finance import explain_repo, feed, repo
+from vera_shared.finance import explain_answers, explain_write, feed, repo
+from vera_shared.finance.explain_rules import Explained
 
 pytestmark = pytest.mark.asyncio
 MONTH, PROOF, REF = "2026-01", "c" * 64, "bybit:" + SCOPE
 NOW = datetime(2026, 12, 22, 12, 0)
 ANSWERS = {"feed": (feed, lambda tx: feed.classify({REF}, tx, "Еда")),
-           "edit": (explain_repo, lambda tx: explain_repo.owner_edit(tx, "Еда"))}
+           "edit": (explain_answers, lambda tx: explain_answers.owner_edit(tx, "Еда"))}
 
 
 @pytest_asyncio.fixture
@@ -154,8 +155,8 @@ async def test_explanation_by_code_does_not_deadlock_with_the_read(shop, monkeyp
 
     async def then_explain(*args):
         found = await real(*args)
-        words = explain_repo.Explained("x", "rule", 0.9, "r")
-        assert await asyncio.wait_for(explain_repo._save(tx, words, {REF}, "run"), 5)
+        words = Explained("x", "rule", 0.9, "r")
+        assert await asyncio.wait_for(explain_write._save(tx, words, {REF}, "run"), 5)
         return found
 
     monkeypatch.setattr(repo, "owner_answered", then_explain)

@@ -210,13 +210,13 @@ class _FakeClaimSession:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("voice_only", [False, True])
-async def test_claim_limits_telegram_before_lease(voice_only):
-    """The download contract requires Telegram IDs, even for voice-only batches."""
+async def test_claim_limits_the_sources_before_the_lease(voice_only):
+    """Only these two have a receiver that gives the file."""
     sess = _FakeClaimSession()
     with patch.object(repo, "get_session", lambda: sess):
         await repo._claim_batch(1, voice_only=voice_only)
     selection = sess.sql.split("AS died FROM events")[1].split("FOR UPDATE")[0]
-    assert "source = 'telegram'" in selection.split("ORDER BY")[0]
+    assert "source IN ('telegram', 'whatsapp')" in selection.split("ORDER BY")[0]
 
 
 @pytest.mark.asyncio
@@ -425,6 +425,38 @@ async def test_process_one_photo_happy():
     # метка успеха — иначе замер остатка считает фото несделанным вечно
     assert extra == {"media_recognition": "ok_broker"}
     assert "кот на диване" in seg
+
+
+def _whatsapp_row():
+    return {"id": 1, "content_text": "[image]", "source": "whatsapp", "source_event_id": "wa:1", "account": "wa:a",
+            "metadata": {"chat_id": "1@test", "message_id": "m", "media_kind": "image",
+                         "media_meta": {"mime": "image/png"}}}
+
+
+@pytest.mark.asyncio
+async def test_a_whatsapp_image_is_read_through_its_receiver(monkeypatch):
+    monkeypatch.setattr(rec, "download_whatsapp", fetch := AsyncMock(return_value=b"img"))
+    monkeypatch.setattr(rec, "_submit_key", AsyncMock(return_value="key"))
+    monkeypatch.setattr(rec, "_recognize_photo", read := AsyncMock(return_value="TOTAL"))
+    seg, extra, err = await rec._process_one(_whatsapp_row())
+    fetch.assert_awaited_once_with("wa:1", "wa:a")
+    assert read.await_args.args[1] == "image/png"
+    assert (seg, err) == ("\n--- recognized photo ---\nTOTAL", None)
+    assert extra == {"media_recognition": "ok_broker", "media_text": "ok"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status,permanent", [(410, True), (404, True), (502, False)])
+async def test_a_deleted_whatsapp_file_is_final_and_a_failed_download_is_not(monkeypatch, status, permanent):
+    import httpx
+
+    answer = httpx.Response(status, request=httpx.Request("POST", "http://receiver/media"))
+    monkeypatch.setattr(rec, "download_whatsapp", AsyncMock(
+        side_effect=httpx.HTTPStatusError("x", request=answer.request, response=answer)))
+    monkeypatch.setattr(rec, "_recognize_photo", read := AsyncMock())
+    _, _, err = await rec._process_one(_whatsapp_row())
+    read.assert_not_awaited()
+    assert repo._is_permanent(err) is permanent and repo.failure_code(err) == f"download_http_{status}"
 
 
 @pytest.mark.asyncio

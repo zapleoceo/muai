@@ -15,7 +15,7 @@ from test_financier_text_questions import (  # noqa: F401 — фикстура c
     _text,
     clock,
 )
-from vera_shared.finance import explain_repo
+from vera_shared.finance import explain_owner_rules
 
 pytestmark = pytest.mark.asyncio
 HOUR = timedelta(hours=1)
@@ -41,7 +41,7 @@ async def test_a_rule_closes_a_question_and_its_revocation_asks_again(rules_db, 
 
     clock.now = NOW + 5 * HOUR
     (rule,), = await sql(rules_db, "SELECT id FROM fin_explain_rules WHERE source_ref IS NULL")
-    assert await explain_repo.revoke_rule(rule)
+    assert await explain_owner_rules.revoke_rule(rule)
     clock.now = NOW + 6 * HOUR
     assert (await _pass(ask))["result"] == {"no_data": 1, "unchanged": 1}
     again, = await _open()
@@ -61,14 +61,14 @@ async def test_a_contested_pair_leaves_a_question_until_the_pair_is_clear(rules_
     clock.now = NOW + 2 * HOUR
     state = await _pass(ask)  # правило объясняет вторую половину: пара спорная, о первой остаётся спросить
     assert state["result"] == {"explained": 2, "no_data": 1}
-    rule, = await explain_repo.rules()
+    rule, = await explain_owner_rules.rules()
     opened = {row["key"]: row for row in await _open()}
     offer, question = opened.pop(f"owner_rule:{rule.id}:2"), *opened.values()
     assert offer["tx_id"] == 2 and (question["kind"], _ids(question)) == ("question", [1])
     assert await suggestions.rejections(["transfer:1:2"]) == {}  # снята кодом: отказом не считается
 
     clock.now = NOW + 3 * HOUR
-    assert await explain_repo.revoke_rule(rule.id)
+    assert await explain_owner_rules.revoke_rule(rule.id)
     clock.now = NOW + 4 * HOUR
     assert (await _pass(ask))["result"] == {"own_transfer": 1, "unchanged": 1}
     pair, = await _open()

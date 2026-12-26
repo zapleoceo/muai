@@ -13,6 +13,9 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from vera_shared.office.executors import broker_scale as sc  # noqa: E402
+from vera_shared.office.executors import broker_scale_host as hs  # noqa: E402
+from vera_shared.office.executors import broker_scale_plan as pl  # noqa: E402
+from vera_shared.office.executors import broker_scale_settings as st  # noqa: E402
 from vera_shared.office.executors.broker_port import (  # noqa: E402
     BrokerAbsentWindow,
     BrokerAccount,
@@ -37,7 +40,7 @@ ALIAS = ("claude", "claude-2")
 #: отпечатки двух подписок
 MARK, OTHER = "a1" * 8, "b2" * 8
 EMPTY = Load()
-ON = sc.ScaleSettings(mode="on", max_total=10)
+ON = st.ScaleSettings(mode="on", max_total=10)
 
 
 def _iso(delta: timedelta) -> str:
@@ -86,18 +89,18 @@ def _view(*accounts: BrokerAccount | None) -> QuotaView:
 
 
 def _sample(at: timedelta, *, avail: float = 6000, swap: float = 500, psi: float | None = 0.5,
-            cpus: int = 4, total: float = 7747, swap_total: float = 4095) -> sc.HostSample:
-    return sc.HostSample(NOW + at, cpus, total, avail, swap_total, swap, psi)
+            cpus: int = 4, total: float = 7747, swap_total: float = 4095) -> hs.HostSample:
+    return hs.HostSample(NOW + at, cpus, total, avail, swap_total, swap, psi)
 
 
-def _history(*samples: sc.HostSample) -> sc.HostHistory:
-    h = sc.HostHistory()
+def _history(*samples: hs.HostSample) -> hs.HostHistory:
+    h = hs.HostHistory()
     for s in samples:
         h.add(s)
     return h
 
 
-def _calm(**kw) -> sc.HostView:
+def _calm(**kw) -> hs.HostView:
     return _history(*(_sample(-timedelta(minutes=m), **kw) for m in (6, 3, 0))).view(NOW)
 
 
@@ -105,24 +108,24 @@ BIG = {"avail": 60000, "cpus": 32}
 
 
 def _plan(me, everyone=(), host=None, settings=ON, load=EMPTY, own=None):
-    return sc.plan_for(me, list(everyone) or [me], host if host is not None else _calm(), load,
+    return pl.plan_for(me, list(everyone) or [me], host if host is not None else _calm(), load,
                        settings, NOW, own=own)
 
 
 # --- настройки ------------------------------------------------------------------------------
 
 def test_settings_default_to_off_and_reject_nonsense(monkeypatch) -> None:
-    for env in (sc.MODE_ENV, sc.MAX_ENV, sc.RUN_QUOTA_ENV, sc.RUN_PEAK_ENV, sc.RESERVE_ENV):
+    for env in (st.MODE_ENV, st.MAX_ENV, st.RUN_QUOTA_ENV, st.RUN_PEAK_ENV, st.RESERVE_ENV):
         monkeypatch.delenv(env, raising=False)
-    s = sc.configured_settings()
+    s = st.configured_settings()
     assert (s.mode, s.max_total, s.run_quota) == ("off", 4, {"5h": 10.0, "week": 2.0})
-    monkeypatch.setenv(sc.MODE_ENV, "auto")
-    assert sc.configured_settings().mode == "off"
-    assert sc.parse_max("10") == 10 and sc.parse_run_quota("5h:5") == {"5h": 5.0, "week": 2.0}
-    for bad in (lambda: sc.parse_max("11"),
-                lambda: sc.parse_max("2.5"), lambda: sc.parse_max("0"),
-                lambda: sc.parse_run_quota("day:5"), lambda: sc.parse_run_quota("5h:0"),
-                lambda: sc.parse_run_quota("5h:"), lambda: sc.parse_run_quota("5h:101")):
+    monkeypatch.setenv(st.MODE_ENV, "auto")
+    assert st.configured_settings().mode == "off"
+    assert st.parse_max("10") == 10 and st.parse_run_quota("5h:5") == {"5h": 5.0, "week": 2.0}
+    for bad in (lambda: st.parse_max("11"),
+                lambda: st.parse_max("2.5"), lambda: st.parse_max("0"),
+                lambda: st.parse_run_quota("day:5"), lambda: st.parse_run_quota("5h:0"),
+                lambda: st.parse_run_quota("5h:"), lambda: st.parse_run_quota("5h:101")):
         with pytest.raises(ValueError):
             bad()
 
@@ -131,18 +134,18 @@ def test_host_sample_is_read_from_proc_text() -> None:
     meminfo = ("MemTotal:        7932928 kB\nMemFree: 100 kB\nMemAvailable:    2266112 kB\n"
                "SwapTotal:       4193280 kB\nSwapFree:        2339840 kB\n")
     psi = "some avg10=1.50 avg60=3.25 avg300=0.10 total=1\nfull avg10=0 avg60=0 avg300=0 total=0\n"
-    s = sc.parse_host(meminfo, psi, 4, NOW)
+    s = hs.parse_host(meminfo, psi, 4, NOW)
     assert s is not None
     assert (s.cpus, round(s.mem_total_mb), round(s.mem_available_mb), round(s.swap_used_mb),
             s.psi_memory) == (4, 7747, 2213, 1810, 3.25)
     later = "some avg10=4.00 avg60=3.00 avg300=32.00 total=1\n"  # пик прошёл, avg300 его помнит
-    assert sc.parse_host(meminfo, later, 4, NOW).psi_memory == 32.0
+    assert hs.parse_host(meminfo, later, 4, NOW).psi_memory == 32.0
     for unread in (None, "", "some avg10=1.00 total=1\n", "some avg60=x avg300=1 total=1\n",
                    "some avg60=nan avg300=nan total=1\n"):
-        assert sc.parse_host(meminfo, unread, 4, NOW).psi_memory is None
-    assert sc.parse_host(meminfo.replace("SwapFree", "Other"), psi, 4, NOW) is None
-    assert sc.parse_host("MemTotal: 1 kB\n", psi, 4, NOW) is None
-    assert sc.parse_host(meminfo, psi, None, NOW) is None
+        assert hs.parse_host(meminfo, unread, 4, NOW).psi_memory is None
+    assert hs.parse_host(meminfo.replace("SwapFree", "Other"), psi, 4, NOW) is None
+    assert hs.parse_host("MemTotal: 1 kB\n", psi, 4, NOW) is None
+    assert hs.parse_host(meminfo, psi, None, NOW) is None
 
 
 # --- ресурсы сервера ----------------------------------------------------------------------
@@ -157,7 +160,7 @@ def test_too_few_or_old_samples_leave_no_room() -> None:
     old = _history(*(_sample(-timedelta(minutes=m)) for m in (12, 8, 3))).view(NOW)
     plan = _plan(_member(active=1), host=old)  # замеры прервались три минуты назад
     assert (plan.known, plan.new, plan.limit) == (False, 0, 1)
-    assert sc.plan_for(_member(), [], None, EMPTY, ON, NOW).new == 0
+    assert pl.plan_for(_member(), [], None, EMPTY, ON, NOW).new == 0
 
 
 def test_the_worst_sample_of_the_window_decides() -> None:
@@ -209,8 +212,8 @@ def test_the_state_right_after_a_rollout_allows_no_new_run() -> None:
         ("MemTotal", 7747), ("MemAvailable", 2975), ("SwapTotal", 4095), ("SwapFree", 4095 - 2642)))
     psi = "some avg10=4.00 avg60=16.00 avg300=32.00 total=1\n"
 
-    def host(pressure: str) -> sc.HostView:
-        return _history(*(sc.parse_host(meminfo, pressure, 4, NOW - timedelta(minutes=m))
+    def host(pressure: str) -> hs.HostView:
+        return _history(*(hs.parse_host(meminfo, pressure, 4, NOW - timedelta(minutes=m))
                           for m in (4, 2, 0))).view(NOW)
 
     assert _plan(_member(), host=host(psi)).new == 0
@@ -224,13 +227,13 @@ def test_the_state_right_after_a_rollout_allows_no_new_run() -> None:
 def test_the_state_during_a_rollout_allows_no_new_run(avail) -> None:
     """Замер сервера 23.12 15:07–15:09 UTC, выпуск ещё шёл: доступно 822–1064 МБ, swap 3904–4095
     из 4095 МБ. Из давления записан только avg10 (20–58 %), расчёт его не читает: здесь PSI тихий."""
-    def view(now: datetime, psi: float | None = 0.0) -> sc.HostView:
+    def view(now: datetime, psi: float | None = 0.0) -> hs.HostView:
         return _history(*(_sample(-timedelta(minutes=m), avail=avail, swap=swap, psi=psi)
                           for m, swap in ((2, 3904), (1, 4000), (0, 4095)))).view(now)
 
     plan = _plan(_member(active=1), host=view(NOW))
     assert (plan.new, plan.limit, plan.known) == (0, 1, True)  # идущий прогон доводится
-    for unusable in (view(NOW, None), view(NOW + sc.HOST_FRESH + timedelta(seconds=1))):
+    for unusable in (view(NOW, None), view(NOW + hs.HOST_FRESH + timedelta(seconds=1))):
         plan = _plan(_member(), host=unusable)  # давление не прочиталось; последний замер устарел
         assert (plan.new, plan.known) == (0, False)
 

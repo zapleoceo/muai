@@ -19,8 +19,10 @@ from knowledge_pg_kit import (
     knowledge_base,
     run_sql,
 )
+from vera_shared.db.engine import get_session
 from vera_shared.graph.merge import merge_entities
 from vera_shared.knowledge import extraction, facts_pass, facts_report
+from vera_shared.knowledge.answers import load_questions
 from vera_shared.knowledge.candidates import (
     FactMoved,
     NoSuchFact,
@@ -37,6 +39,7 @@ from vera_shared.knowledge.facts_pass import (
 )
 from vera_shared.knowledge.facts_report import format_report, read_report
 from vera_shared.knowledge.facts_worker import run_facts
+from vera_shared.knowledge.intake_repo import load_views
 from vera_shared.knowledge.queue import revision_of
 from vera_shared.knowledge.wiki import load_wiki
 
@@ -273,7 +276,7 @@ async def test_a_slack_thread_answers_its_root(db):
                      " VALUES ('T1', 'team', 'U1', 'me', 'x', TRUE)")
     asked = await say("1.1", "Едем в четверг?", "1.1")
     await say("1.2", "Да", "1.1")
-    await say("2.1", "Обсудим поставку", "2.1")
+    plain = await say("2.1", "Обсудим поставку", "2.1")
     await say("2.2", "Решили сменить поставщика", "2.1", VALUE)
     await say("3.2", "Да", "3.1")
     await say("4.1", "Обсудим поездку", "4.1", project="family")
@@ -282,7 +285,58 @@ async def test_a_slack_thread_answers_its_root(db):
     run = await run_pass(10)
     assert run.counts["no_question"] == 1, "корня ветки нет"
     assert run.counts["personal"] == 2, "личный корень закрывает и ответ, хотя вопроса в нём нет"
-    assert {(st.text, st.question_id) for st in await _waiting()} == {("Едем в четверг? — да", asked), (VALUE, None)}
+    assert {(st.text, st.question_id) for st in await _waiting()} == {("Едем в четверг? — да", asked), (VALUE, plain)}
+
+
+async def test_a_code_in_the_message_answered_closes_the_reply(db):
+    """Вопроса в исходном сообщении нет, личной отметки тоже."""
+    await _said(db, 1, "Пароль от стенда лежит у дежурного", value=None)
+    await _said(db, 2, reply=1)
+    await _said(db, 3, "Обсудим поставку", value=None)
+    kept = await _said(db, 4, reply=3)
+    await _said(db, 5, "Да", reply=3, value=None)
+    await drain()
+    run = await run_pass(10)
+    assert (run.counts["code"], run.counts["facts"], run.counts["review"]) == (2, 1, 1)
+    assert [st.event_id for st in await _waiting()] == [kept]
+
+
+@pytest.mark.parametrize(("change", "outcome"), [
+    ("content_text = 'Пароль от стенда лежит у дежурного'", "code"), ("triage_status = 'hidden'", "no_question")])
+async def test_a_changed_message_closes_the_stored_reply(db, change, outcome):
+    root = await _said(db, 1, "Обсудим поставку", value=None)
+    await _said(db, 2, reply=1)
+    await drain()
+    await run_pass(10)
+    [st] = await _waiting()
+    await decide(_id(st), st.version, True, "test")
+    await db.execute(f"UPDATE events SET {change} WHERE id = $1", root)
+    await drain()
+    assert (await load_wiki()).topics == (), "ещё до прохода"
+    run = await run_pass(10, from_id=10**9)
+    assert run.counts[outcome] >= 1 and run.counts["facts"] == 0
+    assert (await load_wiki()).topics == () and await _waiting() == []
+
+
+async def test_messages_answered_are_read_with_the_same_queries(db):
+    """Число запросов не зависит от числа сообщений и от вопроса в них."""
+    for n in range(1, 4):
+        await _said(db, n, f"Обсудим поставку {n}", value=None)
+    replies = [await _said(db, 10 + n, reply=n) for n in range(1, 4)]
+    await drain()
+    asked = []
+    async with get_session() as s:
+        views = await load_views(s, replies, lambda *_: True)
+        real = s.execute
+
+        async def counted(*args, **kwargs):
+            asked.append(args[0])
+            return await real(*args, **kwargs)
+
+        s.execute = counted
+        found = await load_questions(s, views, lambda *_: True)
+    assert [found[row].text for row in replies] == [f"Обсудим поставку {n}" for n in range(1, 4)]
+    assert len(asked) == 4
 
 
 async def test_a_closed_source_waits_for_its_turn(db):

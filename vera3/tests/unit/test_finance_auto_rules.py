@@ -8,7 +8,15 @@ from decimal import Decimal
 import pytest
 from sqlalchemy import text
 from vera_shared.db.models_console import ConsoleStudioItemRow as Doc
-from vera_shared.finance import auto_journal, explain_repo, explain_rules
+from vera_shared.finance import (
+    auto_journal,
+    explain_answers,
+    explain_owner_rules,
+    explain_pass,
+    explain_rules,
+    explain_view,
+    explain_write,
+)
 from vera_shared.timeutil import utc_naive_now
 
 pytestmark = pytest.mark.asyncio
@@ -49,9 +57,9 @@ async def _answer(db, tx_id, words, at):
     async with db() as s:
         tx = (await s.execute(text("SELECT id, account_id, op_type, amount, currency, counterparty_raw"
                                    " FROM fin_transactions WHERE id = :i"), {"i": tx_id})).one()
-        assert await explain_repo.add_answer(s, tx, words, at)
+        assert await explain_answers.add_answer(s, tx, words, at)
         await s.commit()
-    return max(r.id for r in await explain_repo.rules())
+    return max(r.id for r in await explain_owner_rules.rules())
 
 
 async def _set(db, statement, **args):
@@ -89,62 +97,62 @@ async def _journal(db):
 
 async def test_rule_from_answer_applies_itself_to_later_operations_on_any_own_account(sqlite_db):
     rule = await _seed(sqlite_db)
-    assert await explain_repo.run_rules(fixed(REFS)) == 2
+    assert await explain_pass.run_rules(fixed(REFS)) == 2
     for tx_id in (4, 7):  # 7 — другой свой счёт: владелец правило не сужал
-        found = await explain_repo.explanation_of(tx_id)
+        found = await explain_view.explanation_of(tx_id)
         assert (found["explained_by"], found["rule"], found["explanation"]) == ("owner_rule", f"owner_rule:{rule}", "Продукты")
-    assert await explain_repo.explanation_of(8) is None  # раньше ответа: прошлые задним числом не меняются
-    assert await explain_repo.explanation_of(9) is None  # чужой счёт вне контура
+    assert await explain_view.explanation_of(8) is None  # раньше ответа: прошлые задним числом не меняются
+    assert await explain_view.explanation_of(9) is None  # чужой счёт вне контура
     assert sorted(await _journal(sqlite_db)) == [(4, f"owner_rule:{rule}", "applied"), (7, f"owner_rule:{rule}", "applied")]
-    assert await explain_repo.run_rules(fixed(REFS)) == 0  # повтор ничего не добавляет
+    assert await explain_pass.run_rules(fixed(REFS)) == 0  # повтор ничего не добавляет
 
 
 async def test_narrowed_rule_stays_on_the_account_of_the_answer(sqlite_db):
     rule = await _seed(sqlite_db)
-    assert await explain_repo.narrow_rule(rule) is True
-    assert (await explain_repo.rule_history())[0]["narrowed"] is True
-    assert await explain_repo.run_rules(fixed(REFS)) == 1
-    assert await explain_repo.explanation_of(7) is None and await explain_repo.explanation_of(4) is not None
+    assert await explain_owner_rules.narrow_rule(rule) is True
+    assert (await explain_owner_rules.rule_history())[0]["narrowed"] is True
+    assert await explain_pass.run_rules(fixed(REFS)) == 1
+    assert await explain_view.explanation_of(7) is None and await explain_view.explanation_of(4) is not None
 
 
 async def test_owner_undo_removes_the_write_and_it_is_not_repeated(sqlite_db):
     rule = await _seed(sqlite_db)
-    await explain_repo.run_rules(fixed(REFS))
+    await explain_pass.run_rules(fixed(REFS))
     assert await auto_journal.undo(4) == {"tx_id": 4, "rule": f"owner_rule:{rule}", "explanation": "Продукты"}
-    assert await explain_repo.explanation_of(4) is None
-    assert await explain_repo.run_rules(fixed(REFS)) == 0  # отменённое владельцем код не применяет снова
-    assert await explain_repo.apply_rules_to(4, REFS) is False
+    assert await explain_view.explanation_of(4) is None
+    assert await explain_pass.run_rules(fixed(REFS)) == 0  # отменённое владельцем код не применяет снова
+    assert await explain_pass.apply_rules_to(4, REFS) is False
     assert await auto_journal.undo(4) is None  # снимать больше нечего
-    await explain_repo.owner_edit(7, "Подарок")
+    await explain_answers.owner_edit(7, "Подарок")
     assert await auto_journal.undo(7) is None  # ручная правка владельца отменой кода не снимается
     assert [entry["action"] for entry in await auto_journal.entries(REFS)] == ["undone", "applied", "applied"]
 
 
 async def test_revoking_the_rule_withdraws_what_the_code_wrote(sqlite_db):
     rule = await _seed(sqlite_db)
-    await explain_repo.run_rules(fixed(REFS))
-    await explain_repo.owner_edit(7, "Подарок")
-    assert await explain_repo.revoke_rule(rule) is True
-    assert await explain_repo.explanation_of(4) is None
-    assert (await explain_repo.explanation_of(7))["explanation"] == "Подарок"  # ручная правка остаётся
+    await explain_pass.run_rules(fixed(REFS))
+    await explain_answers.owner_edit(7, "Подарок")
+    assert await explain_owner_rules.revoke_rule(rule) is True
+    assert await explain_view.explanation_of(4) is None
+    assert (await explain_view.explanation_of(7))["explanation"] == "Подарок"  # ручная правка остаётся
     assert (await _journal(sqlite_db))[-1] == (4, f"owner_rule:{rule}", "revoked")
-    assert await explain_repo.run_rules(fixed(REFS)) == 0
+    assert await explain_pass.run_rules(fixed(REFS)) == 0
 
 
 async def test_one_operation_is_applied_while_the_financier_reviews_it(sqlite_db):
     await _seed(sqlite_db)
-    assert await explain_repo.apply_rules_to(7, REFS) is True
-    assert (await explain_repo.explanation_of(7))["explained_by"] == "owner_rule"
-    assert await explain_repo.apply_rules_to(7, REFS) is False  # уже записано
-    assert await explain_repo.apply_rules_to(8, REFS) is False  # раньше ответа
-    assert await explain_repo.apply_rules_to(9, REFS) is False  # чужой счёт
-    assert await explain_repo.apply_rules_to(4, set()) is False  # без контура ничего
+    assert await explain_pass.apply_rules_to(7, REFS) is True
+    assert (await explain_view.explanation_of(7))["explained_by"] == "owner_rule"
+    assert await explain_pass.apply_rules_to(7, REFS) is False  # уже записано
+    assert await explain_pass.apply_rules_to(8, REFS) is False  # раньше ответа
+    assert await explain_pass.apply_rules_to(9, REFS) is False  # чужой счёт
+    assert await explain_pass.apply_rules_to(4, set()) is False  # без контура ничего
 
 
 async def test_without_migration_139_nothing_is_written(sqlite_db):
     await _seed(sqlite_db, journal=False)
-    assert await explain_repo.run_rules(fixed(REFS)) == 0
-    assert await explain_repo.apply_rules_to(4, REFS) is False
+    assert await explain_pass.run_rules(fixed(REFS)) == 0
+    assert await explain_pass.apply_rules_to(4, REFS) is False
     assert await auto_journal.undo(4) is None and await auto_journal.entries(REFS) == []
 
 
@@ -161,31 +169,31 @@ async def test_nothing_before_the_migration_moment_is_written(sqlite_db):
     await _seed(sqlite_db)
     # 139 накатана семь минут назад: операция 4 позже ответа, но раньше наката
     await _set(sqlite_db, "UPDATE fin_explain_rules SET auto_from = :at", at=utc_naive_now() - timedelta(minutes=7))
-    assert await explain_repo.run_rules(fixed(REFS)) == 1
-    assert await explain_repo.explanation_of(4) is None and await explain_repo.explanation_of(7) is not None
+    assert await explain_pass.run_rules(fixed(REFS)) == 1
+    assert await explain_view.explanation_of(4) is None and await explain_view.explanation_of(7) is not None
 
 
 async def test_rule_without_the_next_mark_is_never_written(sqlite_db):
     await _seed(sqlite_db)
     await _set(sqlite_db, "UPDATE fin_explain_rules SET op_type = NULL")  # ответ до отметки «и для следующих»
-    assert await explain_repo.run_rules(fixed(REFS)) == 0
-    assert await explain_repo.apply_rules_to(4, REFS) is False
+    assert await explain_pass.run_rules(fixed(REFS)) == 0
+    assert await explain_pass.apply_rules_to(4, REFS) is False
 
 
 async def test_each_account_gets_its_own_answer(sqlite_db):
     first = await _seed(sqlite_db)
     second = await _answer(sqlite_db, 7, "Подарки", utc_naive_now() - timedelta(minutes=30))
     await _set(sqlite_db, "UPDATE fin_explain_rules SET auto_from = :at", at=utc_naive_now() - timedelta(minutes=30))
-    assert await explain_repo.run_rules(fixed(REFS)) == 2
-    assert [(await explain_repo.explanation_of(n))["rule"] for n in (4, 7)] == [f"owner_rule:{first}", f"owner_rule:{second}"]
+    assert await explain_pass.run_rules(fixed(REFS)) == 2
+    assert [(await explain_view.explanation_of(n))["rule"] for n in (4, 7)] == [f"owner_rule:{first}", f"owner_rule:{second}"]
 
 
 async def test_operation_the_owner_answered_himself_is_left_alone(sqlite_db):
     rule = await _seed(sqlite_db)
     await _set(sqlite_db, "UPDATE fin_transactions SET status='explained', explained_by='owner', explanation='Подарок'"
                           " WHERE id = 4")
-    assert await explain_repo.run_rules(fixed(REFS)) == 1
-    assert await explain_repo.explanation_of(4) is None
+    assert await explain_pass.run_rules(fixed(REFS)) == 1
+    assert await explain_view.explanation_of(4) is None
     async with sqlite_db() as s:  # ответ пришёл после отбора операций: его видит сверка в самой записи
         assert await auto_journal.allowed(s, 4, f"owner_rule:{rule}") is False
 
@@ -195,9 +203,9 @@ async def test_refused_offer_is_stronger_than_any_rule(sqlite_db, by, written):
     await _seed(sqlite_db)
     await _set(sqlite_db, OFFERS)
     await _set(sqlite_db, "INSERT INTO financier_suggestions VALUES (1, 'explanation', 'owner_rule:99:4', 4, 'rejected', :by)", by=by)
-    await explain_repo.run_rules(fixed(REFS))
-    assert (await explain_repo.explanation_of(4) is not None) is written
-    assert await explain_repo.explanation_of(7) is not None
+    await explain_pass.run_rules(fixed(REFS))
+    assert (await explain_view.explanation_of(4) is not None) is written
+    assert await explain_view.explanation_of(7) is not None
 
 
 @pytest.mark.parametrize("decision", ["revoke", "undo", "narrow"])
@@ -210,50 +218,50 @@ async def test_owner_decision_during_the_pass_wins(sqlite_db, decision):
         reads += 1
         if reads == 2:
             if decision == "revoke":
-                await explain_repo.revoke_rule(rule)
+                await explain_owner_rules.revoke_rule(rule)
             elif decision == "narrow":
-                await explain_repo.narrow_rule(rule)
+                await explain_owner_rules.narrow_rule(rule)
             else:
-                assert await explain_repo.apply_rules_to(7, REFS) and await auto_journal.undo(7)
+                assert await explain_pass.apply_rules_to(7, REFS) and await auto_journal.undo(7)
         return set(REFS)
 
-    assert await explain_repo.run_rules(provider) == (0 if decision == "revoke" else 1)
-    assert await explain_repo.explanation_of(7) is None
+    assert await explain_pass.run_rules(provider) == (0 if decision == "revoke" else 1)
+    assert await explain_view.explanation_of(7) is None
 
 
 async def test_replaced_rule_can_still_be_revoked_with_its_writes(sqlite_db):
     old = await _seed(sqlite_db)
-    await explain_repo.run_rules(fixed(REFS))
+    await explain_pass.run_rules(fixed(REFS))
     new = await _answer(sqlite_db, 8, "Подарки", utc_naive_now())
-    assert await explain_repo.revoke_rule(old) is True and await explain_repo.revoke_rule(old) is False
-    assert await explain_repo.explanation_of(4) is None and await explain_repo.explanation_of(7) is None
-    assert [r.id for r in await explain_repo.rules()] == [new]
+    assert await explain_owner_rules.revoke_rule(old) is True and await explain_owner_rules.revoke_rule(old) is False
+    assert await explain_view.explanation_of(4) is None and await explain_view.explanation_of(7) is None
+    assert [r.id for r in await explain_owner_rules.rules()] == [new]
 
 
 async def test_narrowing_withdraws_other_accounts_and_widening_is_not_retroactive(sqlite_db):
     rule = await _seed(sqlite_db)
-    await explain_repo.run_rules(fixed(REFS))
-    assert await explain_repo.narrow_rule(rule) is True
-    assert await explain_repo.explanation_of(7) is None and await explain_repo.explanation_of(4) is not None
+    await explain_pass.run_rules(fixed(REFS))
+    assert await explain_owner_rules.narrow_rule(rule) is True
+    assert await explain_view.explanation_of(7) is None and await explain_view.explanation_of(4) is not None
     assert (await _journal(sqlite_db))[-1] == (7, f"owner_rule:{rule}", "revoked")
-    assert await explain_repo.narrow_rule(rule, False) is True
-    assert await explain_repo.run_rules(fixed(REFS)) == 0  # операция 7 раньше расширения
+    assert await explain_owner_rules.narrow_rule(rule, False) is True
+    assert await explain_pass.run_rules(fixed(REFS)) == 0  # операция 7 раньше расширения
 
 
 async def test_rolled_back_pass_is_not_repeated(sqlite_db):
     await _seed(sqlite_db)
-    assert await explain_repo.run_rules(fixed(REFS), run_id="r1") == 2
-    assert await explain_repo.rollback("r1") == 2
-    assert await explain_repo.run_rules(fixed(REFS)) == 0
+    assert await explain_pass.run_rules(fixed(REFS), run_id="r1") == 2
+    assert await explain_write.rollback("r1") == 2
+    assert await explain_pass.run_rules(fixed(REFS)) == 0
 
 
 async def test_undo_blocks_a_later_rule_too(sqlite_db):
     await _seed(sqlite_db)
-    await explain_repo.run_rules(fixed(REFS))
+    await explain_pass.run_rules(fixed(REFS))
     await auto_journal.undo(4)
     await _answer(sqlite_db, 8, "Подарки", utc_naive_now() - timedelta(minutes=20))
     await _set(sqlite_db, "UPDATE fin_explain_rules SET auto_from = :at", at=utc_naive_now() - timedelta(minutes=20))
-    assert await explain_repo.run_rules(fixed(REFS)) == 0
+    assert await explain_pass.run_rules(fixed(REFS)) == 0
 
 
 async def test_different_answers_on_other_accounts_explain_nothing():
@@ -278,55 +286,55 @@ async def test_after_a_revocation_the_rule_of_another_account_does_not_step_in(s
     await _set(sqlite_db, "UPDATE fin_transactions SET at = :at WHERE id = 7", at=at)
     second = await _answer(sqlite_db, 7, "Продукты", at)  # тот же ответ на втором счёте
     await _set(sqlite_db, "UPDATE fin_explain_rules SET auto_from = :at", at=at)
-    assert await explain_repo.run_rules(fixed(REFS)) == 1
-    assert (await explain_repo.explanation_of(4))["rule"] == f"owner_rule:{first}"
-    assert await explain_repo.revoke_rule(first)
+    assert await explain_pass.run_rules(fixed(REFS)) == 1
+    assert (await explain_view.explanation_of(4))["rule"] == f"owner_rule:{first}"
+    assert await explain_owner_rules.revoke_rule(first)
     await _set(sqlite_db, "INSERT INTO fin_transactions (id, account_id, op_type, at, amount, currency, counterparty_raw)"
                           " VALUES (10, 1, 'statement', :at, -4, 'USD', 'SILPO')", at=utc_naive_now())
-    assert await explain_repo.run_rules(fixed(REFS)) == 0  # ни снятая операция, ни новая на этом счёте
-    assert await explain_repo.apply_rules_to(4, REFS) is False and await explain_repo.apply_rules_to(10, REFS) is False
-    assert second in {r.id for r in await explain_repo.rules()}
+    assert await explain_pass.run_rules(fixed(REFS)) == 0  # ни снятая операция, ни новая на этом счёте
+    assert await explain_pass.apply_rules_to(4, REFS) is False and await explain_pass.apply_rules_to(10, REFS) is False
+    assert second in {r.id for r in await explain_owner_rules.rules()}
 
 
 async def test_a_new_answer_keeps_the_owner_narrowing(sqlite_db):
     rule = await _seed(sqlite_db)
-    assert await explain_repo.narrow_rule(rule)
+    assert await explain_owner_rules.narrow_rule(rule)
     newer = await _answer(sqlite_db, 4, "Подарки", utc_naive_now() - timedelta(minutes=9))
-    live, = await explain_repo.rules()
+    live, = await explain_owner_rules.rules()
     assert (live.id, live.narrowed) == (newer, True)
     await _set(sqlite_db, "UPDATE fin_explain_rules SET auto_from = answered_at")
-    assert await explain_repo.run_rules(fixed(REFS)) == 0  # на другом счёте новая версия тоже не действует
+    assert await explain_pass.run_rules(fixed(REFS)) == 0  # на другом счёте новая версия тоже не действует
 
 
 async def test_half_of_an_own_transfer_is_not_explained_by_a_rule(sqlite_db):
     await _seed(sqlite_db)
     await _set(sqlite_db, "INSERT INTO fin_transactions (id, account_id, op_type, at, amount, currency, counterparty_raw)"
                           " SELECT 11, 2, 'statement', at, 7, 'USD', 'Зачисление' FROM fin_transactions WHERE id = 4")
-    assert await explain_repo.run_rules(fixed(REFS)) == 1
-    assert await explain_repo.explanation_of(4) is None and await explain_repo.explanation_of(7) is not None
+    assert await explain_pass.run_rules(fixed(REFS)) == 1
+    assert await explain_view.explanation_of(4) is None and await explain_view.explanation_of(7) is not None
 
 
 async def test_migration_rollback_is_not_an_owner_decision(sqlite_db):
     await _seed(sqlite_db)
-    assert await explain_repo.run_rules(fixed(REFS)) == 2
+    assert await explain_pass.run_rules(fixed(REFS)) == 2
     assert await auto_journal.undo(7)
     await _set(sqlite_db, "INSERT INTO fin_auto_journal (tx_id, rule, action, at)"  # как `rollback/139_…down.sql`
                           " SELECT tx_id, rule, 'rolled_back', :at FROM fin_explanations", at=utc_naive_now())
     await _set(sqlite_db, "DELETE FROM fin_explanations")
-    assert await explain_repo.run_rules(fixed(REFS)) == 1  # 4 записана снова, отмена 7 не забыта
-    assert await explain_repo.explanation_of(7) is None and await explain_repo.explanation_of(4) is not None
+    assert await explain_pass.run_rules(fixed(REFS)) == 1  # 4 записана снова, отмена 7 не забыта
+    assert await explain_view.explanation_of(7) is None and await explain_view.explanation_of(4) is not None
 
 
 async def test_narrowing_survives_a_revocation_and_a_new_answer(sqlite_db):
     rule = await _seed(sqlite_db)
-    assert await explain_repo.narrow_rule(rule) and await explain_repo.revoke_rule(rule)
+    assert await explain_owner_rules.narrow_rule(rule) and await explain_owner_rules.revoke_rule(rule)
     newer = await _answer(sqlite_db, 4, "Подарки", utc_naive_now() + timedelta(seconds=1))
-    live, = await explain_repo.rules()
+    live, = await explain_owner_rules.rules()
     assert (live.id, live.narrowed) == (newer, True)
 
 
 async def test_journal_shows_only_the_current_accounts(sqlite_db):
     await _seed(sqlite_db)
-    assert await explain_repo.run_rules(fixed(REFS)) == 2
+    assert await explain_pass.run_rules(fixed(REFS)) == 2
     assert [entry["tx_id"] for entry in await auto_journal.entries({"mono:k1"})] == [4]
     assert await auto_journal.entries(set()) == []

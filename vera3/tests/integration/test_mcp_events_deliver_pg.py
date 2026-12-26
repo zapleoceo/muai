@@ -19,6 +19,7 @@ import pytest_asyncio
 from sqlalchemy import select, text
 from vera_mcp import events_deliver, events_net
 from vera_mcp.events_deliver import deliver_due
+from vera_mcp.events_subscribe import revoke_subscription
 from vera_shared.crypto import encrypt
 from vera_shared.db.engine import close_engine, get_engine, get_session, init_engine
 from vera_shared.db.models_room_events import (
@@ -198,3 +199,91 @@ async def test_late_outcome_waits_for_a_claim_in_flight_and_then_backs_off(outbo
     assert (row.status, row.attempts, row.next_attempt_at) == ("pending", 2, far)
     assert await _sub_status("sub_claude") == "active"
     assert {r.status for r in await _rows() if r.event_id != "claude-0"} == {"delivered"}
+
+
+class _Barrier:
+    """Держит транзакцию сразу после её замков, пока второй сеанс не возьмёт свои или не встанет в очередь."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.held, self.go, real = 0, asyncio.Event(), events_deliver._held
+
+        async def held(*args, **kwargs):
+            row = await real(*args, **kwargs)
+            self.held += 1
+            await self.go.wait()
+            return row
+
+        monkeypatch.setattr(events_deliver, "_held", held)
+
+    async def until(self, sessions: int) -> None:
+        """Столько сеансов держат строку или ждут замок в самой базе."""
+        async with asyncio.timeout(5), get_engine().connect() as watch:
+            while self.held + await _waiting(watch) < sessions:
+                await asyncio.sleep(0.01)
+
+
+async def _waiting(conn) -> int:
+    count = await conn.scalar(text("SELECT count(*) FROM pg_stat_activity "
+                                   "WHERE datname = current_database() AND wait_event_type = 'Lock'"))
+    await conn.rollback()   # иначе снимок статистики не обновится
+    return count
+
+
+async def _two_attempts() -> list[tuple[int, int]]:
+    rows = [(await _row(f"claude-{n}")).id for n in (0, 1)]
+    at = utc_naive_now()
+    return [(row_id, await events_deliver._claim(row_id, at)) for row_id in rows]
+
+
+async def _all_revoked() -> None:
+    assert await _sub_status("sub_claude") == "revoked"
+    rows = await _rows()
+    assert {r.status for r in rows if r.subscription_id == "sub_claude"} == {"revoked"}
+    assert {r.status for r in rows if r.subscription_id != "sub_claude"} == {"pending"}
+
+
+@pytest.mark.parametrize("reason", ["gone", "not_authorised"])
+@pytest.mark.parametrize("reverse", [False, True])
+async def test_two_deliveries_revoke_one_subscription_at_once(outbox, monkeypatch, reason, reverse):
+    """Каждая держит свою строку и отзывает подписку вместе с чужими строками."""
+    attempts = await _two_attempts()
+    if reverse:
+        attempts.reverse()
+    monkeypatch.setattr(events_deliver, "principal_still_authorised", lambda *_: False)
+    barrier, now = _Barrier(monkeypatch), utc_naive_now()
+    both = asyncio.gather(*(
+        events_deliver._settle(*a, 410, now) if reason == "gone" else events_deliver._prepare(*a, now)
+        for a in attempts))
+    await barrier.until(2)
+    barrier.go.set()
+    await asyncio.wait_for(both, 10)
+    await _all_revoked()
+
+
+async def test_unsubscribe_during_a_410(outbox, monkeypatch):
+    """410 держит свою строку, отписка приходит второй."""
+    [first, _] = await _two_attempts()
+    barrier = _Barrier(monkeypatch)
+    gone = asyncio.create_task(events_deliver._settle(*first, 410, utc_naive_now()))
+    await barrier.until(1)
+    left = asyncio.create_task(revoke_subscription("sub_claude"))
+    await barrier.until(2)
+    barrier.go.set()
+    await asyncio.wait_for(asyncio.gather(gone, left), 10)
+    await _all_revoked()
+
+
+async def test_410_during_an_unsubscribe(outbox):
+    """Отписка уже держит подписку, но ещё не дошла до строк: её два запроса идут из второго сеанса."""
+    [first, _] = await _two_attempts()
+    async with get_engine().connect() as other, get_engine().connect() as watch:
+        await other.execute(text("UPDATE room_event_subscriptions SET status = 'revoked' WHERE id = 'sub_claude'"))
+        gone = asyncio.create_task(events_deliver._settle(*first, 410, utc_naive_now()))
+        async with asyncio.timeout(5):
+            while not await _waiting(watch):
+                await asyncio.sleep(0.01)
+        await other.execute(text("UPDATE room_event_outbox SET status = 'revoked' "
+                                 "WHERE subscription_id = 'sub_claude' AND status = 'pending'"))
+        await other.commit()
+    await asyncio.wait_for(gone, 10)
+    await _all_revoked()

@@ -61,9 +61,15 @@ def not_after(account: BrokerAccount | None, received: datetime,
 
 
 def quota_user(row: OfficeExecutorRow, key: tuple[str, str], now: datetime,
-               first: Mapping[str, datetime]) -> SessionQuota:
-    """first: when the server got each measurement for the first time (`first_received`)."""
-    windows = _windows(row.limits or ()) if row.limits_source == "get_usage" else None
+               first: Mapping[str, datetime], measured: list[Any] | None = None) -> SessionQuota:
+    """first: when the server got each measurement for the first time (`first_received`).
+
+    measured: the last get_usage limits of this passport in its reports. A later report without
+    limits says nothing new, so it does not erase them. Their age is checked as any other."""
+    limits = row.limits if row.limits_source == "get_usage" else None
+    if not limits and row.limits_source in (None, "unknown"):
+        limits = measured
+    windows = _windows(limits or ()) if limits else None
     account = BrokerAccount(row.executor_id, quota_windows=windows, fingerprint=key[1]) if windows else None
     return SessionQuota((key[0], row.executor_id), not_after(account, now, first), now)
 

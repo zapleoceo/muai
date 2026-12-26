@@ -92,7 +92,7 @@ async def _retag(ids: list[int], *, status: str, drop_keys: tuple[str, ...] = ()
         rows = (await s.execute(
             select(EventRow).where(
                 EventRow.id.in_(ids),
-                EventRow.source == "telegram",
+                EventRow.source.in_(("telegram", "whatsapp")),
                 EventRow.triage_status == ("done" if status == "media_pending" else "media_pending"),
             ).with_for_update(skip_locked=True))).scalars().all()
         for row in rows:
@@ -163,7 +163,7 @@ async def revisit(min_own: int, dry_run: bool) -> int:
 async def top_up(min_own: int, dry_run: bool) -> tuple[int, int, int]:
     """Шаг 3: долить очередь из восстановимых провалов. (было, добавлено, остаток)."""
     pending = (await _rows(
-        "SELECT COUNT(*) AS n FROM events WHERE source='telegram' AND triage_status='media_pending'"
+        "SELECT COUNT(*) AS n FROM events WHERE source IN ('telegram', 'whatsapp') AND triage_status='media_pending'"
     ))[0]["n"]
     need = TARGET - pending
     if need <= 0:
@@ -187,6 +187,9 @@ async def top_up(min_own: int, dry_run: bool) -> tuple[int, int, int]:
     # помечает выкинутое именно им, а не `media_recognition`, и без этого
     # условия доливка тут же тянула бы выкинутое обратно. Вид медиа — из
     # политики: иначе стикеры и документы без метки забили бы окно LIMIT.
+    #
+    # Из WhatsApp берём картинки личных чатов: участие в группах считается только по
+    # Telegram. Аудио WhatsApp сюда не входит. `media_text` ставит разовый прогон.
     candidates = await _rows(f"""
         WITH own AS (
             SELECT {peer_sql()} AS chat_id, COUNT(*) AS n
@@ -201,7 +204,9 @@ async def top_up(min_own: int, dry_run: bool) -> tuple[int, int, int]:
                e.metadata->>'media_kind' AS media_kind
         FROM events e
         LEFT JOIN own ON own.chat_id = {peer_sql(aliased=True)}
-        WHERE e.source = 'telegram'
+        WHERE (e.source = 'telegram'
+               OR (e.source = 'whatsapp' AND e.metadata->>'media_kind' = 'image'
+                   AND e.metadata->>'media_text' IS NULL))
           AND (
                 e.metadata->>'media_recognition' = 'failed'
              OR (e.metadata->>'media_recognition' IS NULL

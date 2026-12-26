@@ -123,7 +123,7 @@ _VOICE_KINDS = ("voice", "audio")
 
 
 async def _claim_batch(limit: int = BATCH, *, voice_only: bool = False) -> list[dict]:
-    """Claim Telegram media_pending whose retry window is due.
+    """Claim media_pending whose retry window is due.
 
     media_next_retry_at lives in metadata (jsonb) — NULL means never tried.
     Filtering by it means a failed event with a future retry time is SKIPPED,
@@ -148,7 +148,7 @@ async def _claim_batch(limit: int = BATCH, *, voice_only: bool = False) -> list[
                 'media_lease_id', CAST(:lease AS text))
             FROM (
                 SELECT id, metadata ? 'media_lease_id' AS died FROM events
-                WHERE source = 'telegram' AND triage_status = 'media_pending'
+                WHERE source IN ('telegram', 'whatsapp') AND triage_status = 'media_pending'
                   AND (
                     metadata->>'media_next_retry_at' IS NULL
                     OR (metadata->>'media_next_retry_at')::timestamp < NOW()
@@ -164,7 +164,8 @@ async def _claim_batch(limit: int = BATCH, *, voice_only: bool = False) -> list[
                 LIMIT :lim
             ) picked
             WHERE events.id = picked.id
-            RETURNING events.id, events.content_text, events.metadata, picked.died
+            RETURNING events.id, events.source, events.source_event_id, events.account,
+                      events.content_text, events.metadata, picked.died
         """), {"lim": limit, "lease": uuid4().hex})).mappings().all()
     return [dict(r) for r in rs]
 
@@ -179,7 +180,7 @@ async def _renew(row: dict) -> None:
         res = await s.execute(text(f"""
             UPDATE events SET metadata = jsonb_set(metadata, '{{media_next_retry_at}}',
                 to_jsonb((NOW() + make_interval(mins => {LEASE_MIN}))::text))
-            WHERE id = :id AND source = 'telegram' AND triage_status = 'media_pending'
+            WHERE id = :id AND source IN ('telegram', 'whatsapp') AND triage_status = 'media_pending'
               AND metadata->>'media_lease_id' = :lease
         """), {"id": row["id"], "lease": _lease(row)})
     _own(res, row["id"])
@@ -191,7 +192,7 @@ async def _release(row: dict) -> None:
     async with get_session() as s:
         await s.execute(text("""
             UPDATE events SET metadata = metadata - 'media_next_retry_at' - 'media_lease_id'
-            WHERE id = :id AND source = 'telegram' AND triage_status = 'media_pending'
+            WHERE id = :id AND source IN ('telegram', 'whatsapp') AND triage_status = 'media_pending'
               AND metadata->>'media_lease_id' = :lease
         """), {"id": row["id"], "lease": _lease(row)})
     log.info("event %s: interrupted by shutdown → back to the queue", row["id"])
@@ -211,7 +212,7 @@ async def _note(row: dict, **facts: object) -> None:
     async with get_session() as s:
         res = await s.execute(text("""
             UPDATE events SET metadata = metadata || CAST(:facts AS jsonb)
-            WHERE id = :id AND source = 'telegram' AND triage_status = 'media_pending'
+            WHERE id = :id AND source IN ('telegram', 'whatsapp') AND triage_status = 'media_pending'
               AND metadata->>'media_lease_id' = :lease
         """), {"id": row["id"], "facts": json.dumps(facts), "lease": _lease(row)})
     _own(res, row["id"])
@@ -251,7 +252,7 @@ async def _on_success(event_id: int, meta: dict, append: str, extra_meta: dict |
                 metadata = (COALESCE(metadata, '{}'::jsonb) || CAST(:extra AS jsonb))
                            - 'media_job_id' - 'media_submit_key' - 'media_lease_id'
                            - 'media_failure_code' - 'media_failed_at'
-            WHERE id = :id AND source = 'telegram' AND triage_status = 'media_pending'
+            WHERE id = :id AND source IN ('telegram', 'whatsapp') AND triage_status = 'media_pending'
               AND metadata->>'media_lease_id' IS NOT DISTINCT FROM CAST(:lease AS text)
         """), {"app": append, "extra": json.dumps(extra_meta or {}),
                "id": event_id, "lease": meta.get("media_lease_id")})
@@ -326,7 +327,7 @@ async def _on_failure(event_id: int, meta: dict, err: str,
                       ),
                       '{media_permanent}', CAST(:perm AS jsonb)
                     )
-                WHERE id = :id AND source = 'telegram' AND triage_status = 'media_pending'
+                WHERE id = :id AND source IN ('telegram', 'whatsapp') AND triage_status = 'media_pending'
                   AND metadata->>'media_lease_id' IS NOT DISTINCT FROM CAST(:lease AS text)
             """), {"err": err[:300], "id": event_id, "lease": meta.get("media_lease_id"),
                    "failure": json.dumps(failure), "kept": json.dumps(carry_meta if keep_job and carry_meta else {}),
@@ -356,7 +357,7 @@ async def _on_failure(event_id: int, meta: dict, err: str,
                     (NOW() + make_interval(mins => CAST(:backoff AS integer)))::text
                   )
                 )
-            WHERE id = :id AND source = 'telegram' AND triage_status = 'media_pending'
+            WHERE id = :id AND source IN ('telegram', 'whatsapp') AND triage_status = 'media_pending'
               AND metadata->>'media_lease_id' IS NOT DISTINCT FROM CAST(:lease AS text)
         """), {"err": err[:300], "cnt": plan["retry_count"],
                "backoff": plan["backoff_min"], "id": event_id,
