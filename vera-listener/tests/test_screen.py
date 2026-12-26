@@ -6,11 +6,11 @@ import re
 import sys
 import threading
 import time
+import tomllib
 import types
 from pathlib import Path
 
 import pytest
-import tomllib
 
 from vera_listener import device, screen, tray
 from vera_listener.pause import CHOICES
