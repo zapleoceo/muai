@@ -30,6 +30,10 @@ edits under `vera3/docs/` skip this workflow on pushes and pull requests.
    - **Monitor smoke** runs all `test_monitor*.py` with only pytest when the
      monitor, its tests or CI configuration change. It covers OOM reports,
      sustained alerts and recovery. A failure blocks both test matrices.
+   - **`collect` jobs** run `pytest --collect-only` before the test groups, once with the packages of
+     `test-shard` and once with those of `console-e2e` (`ci_install.sh e2e-packages`, no Chromium). An import
+     error or a missing package shows in a couple of minutes instead of failing six jobs. Neither job
+     needs a database. `collect` and `test-shard` set test values of `TOKEN_SECRET` and `INTERNAL_SECRET` for every folder.
 3. **`test-shard` jobs** — pytest split into three parallel jobs (live
    `pgvector/pgvector:pg16` service each, `RUN_INTEGRATION_TESTS=1`).
    `PYTEST_SHARD=k/n` keeps one shard's files (`tests/conftest.py`, layout in
@@ -61,7 +65,7 @@ edits under `vera3/docs/` skip this workflow on pushes and pull requests.
    (23.12.2026). The job takes every `tests/unit/test_*.py` that mentions the
    `chromium` fixture, whatever the file is called.
    The docs, quality and typecheck jobs start together. Both test matrices
-   begin after docs and quality pass.
+   begin after docs, quality and collect pass.
 4. **`image-plan` and `build` jobs** — on pull requests only, the exact
    diff selects Docker images for an early build check (`push: false`).
    A `release/*` branch checks every affected image. Any other branch checks
@@ -130,7 +134,7 @@ back production, see [rollback](#откат-одна-команда), then rever
 (`git revert -m 1 <SHA>`) through a pull request.
 
 **A job hit its time limit.** Every job has its own `timeout-minutes` in
-`deploy.yml` (`docs` 3, `quality` 10, `test-shard` 25, `test` 10,
+`deploy.yml` (`docs` 3, `quality` 10, `collect` 10, `test-shard` 25, `test` 10,
 `console-e2e` 20, `deploy` 25), and a job that reaches it ends as `cancelled`,
 not `failure` — this is not a failing test. `deploy` then does not run, so the
 new version does NOT reach production even if the PR is already merged. Open
