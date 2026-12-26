@@ -28,6 +28,7 @@ from vera_shared.knowledge.candidates import (
     load_candidates,
 )
 from vera_shared.knowledge.entity_keys import entity_key
+from vera_shared.knowledge.extraction import RULE
 from vera_shared.knowledge.facts_pass import (
     NoSuchRun,
     PassFailed,
@@ -44,7 +45,7 @@ pytestmark = [
                        reason="Set RUN_INTEGRATION_TESTS=1 + provide TEST_DATABASE_URL"),
     pytest.mark.asyncio,
 ]
-VALUE = "Новый поставщик"
+VALUE = "Выбран новый поставщик"
 SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "knowledge_facts_pilot.py"
 
 
@@ -148,12 +149,12 @@ async def test_undo_after_a_new_rule_brings_the_replaced_back(db, monkeypatch):
     first = {st.event_id: st for st in await _waiting()}
     _next_rule(monkeypatch)
     # Первому новое правило даёт другое значение, второму — ничего.
-    await db.execute("UPDATE events SET triage_metadata = replace(triage_metadata::text, 'Новый', 'Другой')::jsonb"
+    await db.execute("UPDATE events SET triage_metadata = replace(triage_metadata::text, 'новый', 'другой')::jsonb"
                      " WHERE id = $1", rows[0])
     await db.execute("UPDATE events SET triage_metadata = '{}' WHERE id = $1", rows[1])
     run = await run_pass(10)
     now = {st.event_id: st for st in await _waiting()}
-    assert now[rows[0]].text == "Другой поставщик" and rows[1] not in now
+    assert now[rows[0]].text == "Выбран другой поставщик" and rows[1] not in now
     await decide(_id(now[rows[2]]), now[rows[2]].version, False, "test")
     await db.execute("UPDATE events SET content_text = 'Другое' WHERE id = $1", rows[3])
     await drain()
@@ -162,7 +163,7 @@ async def test_undo_after_a_new_rule_brings_the_replaced_back(db, monkeypatch):
     assert {row: st.text for row, st in back.items()} == {rows[0]: VALUE, rows[1]: VALUE, rows[4]: VALUE}
     assert {st.key for st in back.values()} <= {st.key for st in first.values()}
     assert await db.fetchval("SELECT count(*) FROM knowledge_facts WHERE current AND status = 'proposed'"
-                             " AND rule = 'rules-1'") == 3
+                             " AND rule = $1", RULE) == 3
 
 
 async def test_undo_does_not_bring_back_an_undone_run(db, monkeypatch):
@@ -256,6 +257,32 @@ async def test_an_answer_needs_its_question(db):
     await run_pass(10, from_id=10**9)
     [st] = await _waiting()
     assert st.text == "Едем в пятницу? — да"
+
+
+async def test_a_slack_thread_answers_its_root(db):
+    async def say(ts: str, text: str, root: str | None = None, value: str | None = None,
+                  project: str = "veranda") -> int:
+        row = await add_event(db, f"C1:{ts}", text, source="slack", account="team/me", project=project, metadata={
+            "channel_id": "C1", "ts": ts, "thread_ts": root, "in_thread": bool(root) and root != ts})
+        if value:
+            signals = json.dumps({"signals": [{"type": "decision", "summary": value}]}, ensure_ascii=False)
+            await db.execute("UPDATE events SET triage_metadata = $2::jsonb WHERE id = $1", row, signals)
+        return row
+
+    await db.execute("INSERT INTO slack_auth (team_id, team_name, user_id, username, token_enc, is_active)"
+                     " VALUES ('T1', 'team', 'U1', 'me', 'x', TRUE)")
+    asked = await say("1.1", "Едем в четверг?", "1.1")
+    await say("1.2", "Да", "1.1")
+    await say("2.1", "Обсудим поставку", "2.1")
+    await say("2.2", "Решили сменить поставщика", "2.1", VALUE)
+    await say("3.2", "Да", "3.1")
+    await say("4.1", "Обсудим поездку", "4.1", project="family")
+    await say("4.2", "Решили сменить поставщика", "4.1", VALUE)
+    await drain()
+    run = await run_pass(10)
+    assert run.counts["no_question"] == 1, "корня ветки нет"
+    assert run.counts["personal"] == 2, "личный корень закрывает и ответ, хотя вопроса в нём нет"
+    assert {(st.text, st.question_id) for st in await _waiting()} == {("Едем в четверг? — да", asked), (VALUE, None)}
 
 
 async def test_a_closed_source_waits_for_its_turn(db):
