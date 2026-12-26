@@ -6,9 +6,9 @@ from datetime import timedelta
 import pytest
 from dashboard import pm_recovery
 from dashboard.console import queue_view
-from sqlalchemy import update
+from sqlalchemy import select, update
 from vera_shared.db.engine import get_session
-from vera_shared.db.models_room import RoomTaskRow
+from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow
 from vera_shared.office.janitor.repository import return_to_pool
 from vera_shared.office.janitor.rules import Verdict
@@ -29,8 +29,7 @@ pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("sqlite_db")]
 KEY = {"room": "main", "task_id": "x"}
 FIELDS = ("lease_holder", "lease_until", "holder_session", "holder_account", "holder_instance",
           "holder_epoch", "pending_handoff_to", "next_checkpoint_at")
-LEASE, SESSION, DEVICE = set(FIELDS[:2]), set(FIELDS[2:4]), set(FIELDS[4:6])
-HANDOFF, CHECKPOINT = {"pending_handoff_to"}, {"next_checkpoint_at"}
+LEASE, DEVICE, HANDOFF = set(FIELDS[:2]), set(FIELDS[4:6]), {"pending_handoff_to"}
 
 
 async def held(*, live: bool = False, **extra) -> None:
@@ -123,19 +122,13 @@ async def by_owner_start():
 
 NO_DEVICE = DEVICE  # прежний клиент без экземпляра: этих полей не было и до возврата
 CASES = [
-    (by_janitor, "open", LEASE | HANDOFF),
-    (by_watchdog, "open", LEASE | HANDOFF),
-    (by_answer, "open", LEASE | HANDOFF | NO_DEVICE),
-    (by_owner, "open", LEASE),
-    (by_owner_start, "open", set()),
-    (by_forgotten, "open", LEASE | SESSION | DEVICE | CHECKPOINT | HANDOFF),
-    (by_pm, "open", set(FIELDS)),
-    (lambda: by_release("open"), "open", LEASE | HANDOFF | NO_DEVICE),
-    (by_quota, "open", LEASE | HANDOFF | NO_DEVICE | CHECKPOINT),
+    *((act, "open", set(FIELDS)) for act in (
+        by_janitor, by_watchdog, by_answer, by_owner, by_owner_start, by_forgotten, by_pm,
+        lambda: by_release("open"), by_quota)),
     (lambda: by_release("blocked"), "blocked", LEASE | HANDOFF | NO_DEVICE),
     (lambda: by_release("done"), "done", LEASE | HANDOFF | NO_DEVICE),
     (by_cancel, "cancelled", LEASE | HANDOFF | NO_DEVICE),
-    (by_recover, "in_progress", LEASE | SESSION | HANDOFF),
+    (by_recover, "in_progress", set(FIELDS)),
 ]
 NAMES = ["janitor", "watchdog", "answer", "owner_continue", "owner_start", "forgotten", "pm", "release_open",
          "release_quota", "release_blocked", "release_done", "cancel", "recover"]
@@ -146,6 +139,13 @@ async def test_fields_erased_by(act, status, cleared):
     await act()
     assert await erased() == (status, cleared)
 
+
+
+async def test_the_journal_still_names_who_returned_the_card():
+    await by_release("open")
+    async with get_session() as s:
+        event = await s.scalar(select(RoomTaskEventRow).where(RoomTaskEventRow.kind == "released"))
+    assert (event.agent, event.session, event.account) == ("claude", "s", "a")
 
 
 async def test_the_board_names_the_same_reason_after_the_return():
@@ -162,5 +162,5 @@ async def test_the_board_names_the_same_reason_after_the_return():
     before = await shown()
     assert before[0] == "Ждёт: ответ поставщика"
     await under_lock(lambda s, row, now: return_to_pool(s, row, Verdict("reopen", "r", "k"), now))
-    assert await erased() == ("open", LEASE | HANDOFF)
+    assert await erased() == ("open", set(FIELDS))
     assert await shown() == before

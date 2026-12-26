@@ -2,15 +2,85 @@
 from __future__ import annotations
 
 import contextlib
+from collections import Counter
+from collections.abc import Iterator
+from dataclasses import dataclass, field
 from datetime import timedelta
 
 from dashboard.console.inbox import repo
+from sqlalchemy import event
+from vera_shared.db import engine as engine_mod
 from vera_shared.db.models import EventRow
 from vera_shared.db.models_inbox import InboxItemRow
 from vera_shared.projects.rules import OWNER_TG_ID
 from vera_shared.timeutil import utc_naive_now
 
 MAILBOX = "shop@example.org"
+
+
+@dataclass
+class Answer:
+    """Что база вернула на один запрос: сколько строк и сколько знаков в каждом непустом столбце."""
+    rows: int
+    chars: Counter[str]
+
+
+@dataclass
+class Reads:
+    answers: list[Answer] = field(default_factory=list)
+
+    @property
+    def rows(self) -> int:
+        return sum(answer.rows for answer in self.answers)
+
+    @property
+    def chars(self) -> int:
+        return sum(answer.chars.total() for answer in self.answers)
+
+    def day(self) -> Answer:
+        """Самый большой ответ — события суток."""
+        return max(self.answers, key=lambda answer: answer.rows)
+
+    def __str__(self) -> str:
+        return f"{len(self.answers)} queries, {self.rows} rows, {self.chars} chars"
+
+
+@contextlib.contextmanager
+def reads() -> Iterator[Reads]:
+    """Всё, что за это время пришло из базы. От скорости машины не зависит."""
+    found = Reads()
+
+    def record(conn, cursor, *args) -> None:
+        if not cursor.description:
+            return
+        names, answer = [column[0] for column in cursor.description], Answer(len(cursor._rows), Counter())
+        for row in cursor._rows:
+            for name, value in zip(names, row, strict=True):
+                if value is not None:
+                    answer.chars[name] += len(str(value))
+        found.answers.append(answer)
+
+    engine = engine_mod._engine.sync_engine
+    event.listen(engine, "after_cursor_execute", record)
+    try:
+        yield found
+    finally:
+        event.remove(engine, "after_cursor_execute", record)
+
+
+def assert_day_without_text(after: Reads, before: Reads, events: int) -> None:
+    """Правка делалась ради этого: сутки читаются построчно, но без текста, и ничего не читается сверх прежнего."""
+    day, full = after.day(), before.day()
+    assert day.rows == full.rows == events, f"сутки: {day.rows} и {full.rows} строк вместо {events}"
+    assert full.chars["content"] > events, "прежнее чтение обязано брать текст"
+    assert "content" not in day.chars, f"вернулось чтение текста за сутки: {day.chars['content']} знаков"
+    assert set(day.chars) == set(full.chars) - {"content"}, f"столбцы суток: {set(day.chars) ^ set(full.chars)}"
+    # Текст остаётся только у страницы: он не растёт вместе с сутками.
+    page = sum(answer.chars["content"] for answer in after.answers)
+    shown = sum(answer.chars["content"] for answer in before.answers) - full.chars["content"]
+    assert 0 < page <= shown, f"текст страницы: {page} знаков, прежде {shown}"
+    assert len(after.answers) <= len(before.answers) and after.rows <= before.rows and after.chars < before.chars, (
+        f"прочитано {after}, прежде {before}")
 
 
 @contextlib.contextmanager

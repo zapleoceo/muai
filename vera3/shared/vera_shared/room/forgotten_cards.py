@@ -27,10 +27,7 @@ from vera_shared.room.task_fields import ASSIGNED
 from vera_shared.room.task_lease import _unconfirmed_voice, clear_holder_wait
 from vera_shared.room.task_status import FINAL_STATUSES
 from vera_shared.room.transitions import (
-    CHECKPOINT,
-    DEVICE,
-    LEASE,
-    SESSION,
+    HOLDER,
     By,
     drop_lease,
     return_to_queue,
@@ -90,7 +87,7 @@ async def _kept_off_pool(s: AsyncSession, row: Task) -> bool:
 async def _return(s: AsyncSession, row: Task, gone: Instance, session: str | None, now: datetime) -> None:
     was, holder = row.status, row.lease_holder
     if row.holder_instance == gone.instance_id or not row.holder_instance and holder:
-        drop_lease(row, (*LEASE, *SESSION, *DEVICE, *CHECKPOINT))
+        drop_lease(row, HOLDER)
     if session and (row.responsible or "").casefold() == session.casefold():
         row.responsible = None
         if row.waiting_reason == ASSIGNED:
@@ -105,7 +102,7 @@ async def _return(s: AsyncSession, row: Task, gone: Instance, session: str | Non
             await requeue_answered(s, row)
         elif not (owner_wait(row) or row.recovery_hold or _unconfirmed_voice(row.refs)
                   or await under_review(s, row) or await attestation_for(s, row.room, row.task_id)):
-            return_to_queue(row, by=By.FORGOTTEN, reset=(), now=now)
+            return_to_queue(row, by=By.FORGOTTEN, now=now)
     who = await registered_name(s, gone.principal, session, gone.label)
     await record_event(
         s, room=row.room, task_id=row.task_id, kind="watchdog_action", agent="watchdog", source_kind=SERVICE,

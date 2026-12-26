@@ -814,7 +814,6 @@ async def test_triage_writes_the_vector_column(pg_db, monkeypatch):
     monkeypatch.setattr(worker, "_claim_batch", AsyncMock(return_value=[ev]))
     monkeypatch.setattr(worker, "_embed_batch", AsyncMock(return_value=[[0.1, 0.2, 0.3]]))
     monkeypatch.setattr(worker, "apply_project_override", AsyncMock())
-    monkeypatch.setattr(worker, "_safe_rel_extract", AsyncMock())
     monkeypatch.setattr(worker, "_process_one_with_sem",
                         AsyncMock(return_value=[(ev.id, "done", {"importance": 10}, None)]))
     monkeypatch.setattr(worker, "PACE_BETWEEN_S", 0)
