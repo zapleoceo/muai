@@ -496,7 +496,7 @@ async def test_live_agent_keeps_its_rejected_work_after_the_lease(sqlite_db, pic
     assert all(REVIEW in req.prompt for req in broker.submitted)
 
 
-async def test_hint_never_breaks_a_finished_release(monkeypatch) -> None:
+async def test_hint_never_breaks_a_finished_release(sqlite_db, monkeypatch) -> None:
     async def down(*_):
         raise RuntimeError
 

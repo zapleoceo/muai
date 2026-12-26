@@ -49,26 +49,6 @@ def _fresh_vector_capability():
     forget_chunk_capability()
 
 
-@pytest.fixture(autouse=True)
-def _no_engine_left():
-    """Код с необязательной записью в базу сам открывает движок и в тесте без базы. Оставленный движок
-    ронял следующие файлы: проверка входа шла в пустую базу и отвечала 503."""
-    import asyncio
-    import contextlib
-
-    import vera_shared.db.engine as engine_mod
-    before = engine_mod._engine
-    yield
-    left = engine_mod._engine
-    if left is None or left is before:
-        return
-    engine_mod._engine = engine_mod.AsyncSessionLocal = None
-    loop = asyncio.new_event_loop()
-    with contextlib.suppress(Exception):
-        loop.run_until_complete(left.dispose())
-    loop.close()
-
-
 @pytest_asyncio.fixture
 async def sqlite_db(tmp_path):
     """Файловая SQLite со всеми таблицами Base + чистый глобальный engine.
