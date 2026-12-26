@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock
 
 import httpx
 import pytest
-from dashboard.console.inbox import jobs, rapid, worker
+from dashboard.console.inbox import jobs, rapid
 from dashboard.console.studio_team import state
 from server_dispatcher import accounting, delivery_loop, live
 from server_dispatcher.context_client import ContextResult
@@ -23,8 +23,6 @@ from test_server_dispatcher_core import (
 )
 from vera_shared.inbox import live_dispatcher
 from vera_shared.llm.broker_errors import BrokerJobPending
-from vera_shared.office.dispatcher_names import LEGACY_DISPATCHER
-from vera_shared.office.task_intake import route_for
 
 
 @pytest.fixture
@@ -53,30 +51,6 @@ async def test_pulse_checked_against_local_mode(sqlite_db, monkeypatch):
     assert not await live_dispatcher.active()
     monkeypatch.setenv("DISPATCHER_MODE", "live")
     assert await live_dispatcher.active()
-
-
-@pytest.mark.asyncio
-async def test_live_pulse_keeps_the_specialist_and_expiry_restores_primary(sqlite_db, monkeypatch):
-    clock = Clock(T0)
-    monkeypatch.setattr(live_dispatcher, "utc_naive_now", clock)
-    monkeypatch.setenv("DISPATCHER_MODE", "live")
-    await state.put(live_dispatcher.KIND, live_dispatcher.KEY, {
-        "mode": "live", "status": "ok", "checked_at": T0.isoformat(),
-    })
-    seen = []
-
-    async def tick(*, specialists_only):
-        seen.append(specialists_only)
-        assert route_for().responsible == LEGACY_DISPATCHER
-        if len(seen) == 2:
-            raise asyncio.CancelledError
-        clock.at += timedelta(seconds=61)
-        return 0
-
-    monkeypatch.setattr(worker, "tick", tick)
-    with pytest.raises(asyncio.CancelledError):
-        await worker._legacy()
-    assert seen == [True, False]
 
 
 @pytest.mark.asyncio
@@ -222,7 +196,7 @@ async def test_model_can_link_only_to_a_confirmed_candidate(candidates, route):
 
 
 @pytest.mark.asyncio
-async def test_live_budget_allows_a_second_provider_after_the_short_shadow_budget(sqlite_db):
+async def test_live_budget_allows_a_second_provider_after_the_first_one(sqlite_db):
     clock = Clock(T0)
 
     class Queue(FakeQueue):
@@ -317,29 +291,6 @@ async def test_parallel_live_jobs_keep_distinct_fences_and_shutdown_invalidates_
         await live.run_live(ports(FakeQueue(ok_result()), Clock(T0)), stop, tmp_path / "pulse")
     assert order == [("502", "second"), ("501", "first")]
     assert not live_dispatcher.is_fresh(writes.await_args.args[2], live.utc_naive_now())
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("job_state,allowed", [
-    ("specialist", True), ("fallback", True), ("running", False), (None, False),
-])
-async def test_late_worker_may_only_finish_delegated_work(sqlite_db, monkeypatch, job_state, allowed):
-    from dashboard.console.inbox import dispatch, repo
-
-    monkeypatch.setenv("DISPATCHER_MODE", "live")
-    monkeypatch.setattr(live_dispatcher, "utc_naive_now", lambda: T0)
-    await state.put(live_dispatcher.KIND, live_dispatcher.KEY, {
-        "mode": "live", "status": "ok", "checked_at": T0.isoformat(),
-    })
-    await state.put("inbox", "config", {"enabled": True, "fast_dispatch": True, "lock": "held"})
-    if job_state:
-        await state.put(jobs.INPUT, "10", {"state": job_state})
-    await state.put(repo.RECEIPT, "10", {"decision": "pending"})
-    async with state.atomic():
-        assert not await dispatch.legacy_owns_event(10, "old")
-        assert await dispatch.legacy_owns_event(10, "held") is allowed
-        await state.put(repo.RECEIPT, "10", {"decision": "memory"})
-        assert not await dispatch.legacy_owns_event(10, "held")
-
 
 def _agent_input(text="inbox event"):
     from server_dispatcher.prompt import GOAL

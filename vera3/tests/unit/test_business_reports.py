@@ -1,10 +1,9 @@
 """Ordinary reports of a business project never become personal finance work. Synthetic data only."""
-import json
 from unittest.mock import AsyncMock
 
 import pytest
 from dashboard.console.financier import deps_io, event_queue, event_review
-from dashboard.console.inbox import dispatch, finance_reports, rapid, repo
+from dashboard.console.inbox import finance_reports, rapid, repo
 from dashboard.console.studio_team import state as st
 from financier_support import sql
 from server_dispatcher.rules import by_rule
@@ -74,7 +73,6 @@ KEPT = {**PROBLEMS, **PAYMENTS, **STRANGER}
 
 @pytest.fixture
 def one(monkeypatch):
-    monkeypatch.setenv("INBOX_TRIAGE", "one")
     monkeypatch.setenv("INBOX_STORE", "kv")
 
 
@@ -98,14 +96,6 @@ async def decide_fast(db, case=ORDINARY, **over):
         "item_id": 1, "by": "queue:agent.office@1/1", "confidence": 0.9, "reaction": "to_finance",
         "attempts": [], "served_model": None}}
     await rapid.process_event(await lease(1), agent=AsyncMock(return_value=verdict))
-    return await st.find(repo.RECEIPT, "1")
-
-
-async def decide_batch(db, monkeypatch, case=ORDINARY):
-    await add(db, message(case))
-    reply = json.dumps({"items": [{"id": 1, "action": "to_finance", "confidence": 0.97}]})
-    monkeypatch.setattr(dispatch, "chat_async", AsyncMock(return_value=(reply, {})))
-    await dispatch.process(await repo.events())
     return await st.find(repo.RECEIPT, "1")
 
 
@@ -134,17 +124,6 @@ async def test_ordinary_report_asks_nothing_fast(sqlite_db, one, name):
         assert (await db.get(EventRow, 1)).project == "veranda"
 
 
-@pytest.mark.inbox_legacy  # dispatch.process — пакетный разбор
-@pytest.mark.parametrize("name", QUIETED)
-async def test_ordinary_report_asks_nothing_batch(sqlite_db, monkeypatch, name):
-    await bind(sqlite_db)
-    receipt = await decide_batch(sqlite_db, monkeypatch, QUIETED[name])
-    assert (receipt["decision"], receipt["project_rule"]) == ("memory", business.RULE)
-    assert receipt["dispatcher_reaction"] == "no_action" and not await st.find(QUESTION, "1")
-    async with sqlite_db() as db:
-        assert (await db.get(EventRow, 1)).project == "veranda"
-
-
 @pytest.mark.parametrize("name", QUIETED)
 async def test_ordinary_report_asks_nothing_at_the_financier(sqlite_db, monkeypatch, name):
     monkeypatch.setenv("FINANCIER", "on")
@@ -164,14 +143,6 @@ async def test_problem_or_payment_keeps_its_route_fast(sqlite_db, one, name):
     receipt = await decide_fast(sqlite_db, KEPT[name])
     assert receipt["dispatcher_reaction"] == "to_finance" and receipt["reaction"] == "finance"
     assert "project_rule" not in receipt
-
-
-@pytest.mark.inbox_legacy  # dispatch.process — пакетный разбор
-@pytest.mark.parametrize("name", KEPT)
-async def test_problem_or_payment_keeps_its_route_batch(sqlite_db, monkeypatch, name):
-    await bind(sqlite_db)
-    receipt = await decide_batch(sqlite_db, monkeypatch, KEPT[name])
-    assert receipt["dispatcher_reaction"] == "to_finance" and "project_rule" not in receipt
 
 
 @pytest.mark.parametrize("name", KEPT)

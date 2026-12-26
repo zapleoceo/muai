@@ -19,8 +19,6 @@ CODE_RULES = tuple(CodeRule(*row) for row in (
     ("dispatcher", "Когда нужен исполнитель", "server_dispatcher.prompt:OWN"),
     ("dispatcher", "Правила владельца, если поле в Пульте пустое", "server_dispatcher.owner_rules:DEFAULT_RULES"),
     ("dispatcher", "Повторная проверка вопроса", "dashboard.console.inbox.revisits:GUIDE"),
-    ("legacy-dispatcher", "Когда нужен исполнитель", "dashboard.console.inbox.dispatch:OWN"),
-    ("legacy-dispatcher", "Что считать рабочим контекстом", "dashboard.console.inbox.dispatch:WORK_MEANING"),
     ("triage", "Контекст владельца", "brain_triage.prompts:_TRIAGE_CONTEXT"),
     ("triage", "Правила проекта и вида события", "brain_triage.prompts:_TRIAGE_RULES"),
     ("triage", "Темы", "brain_triage.prompts:_TRIAGE_TOPICS"),
