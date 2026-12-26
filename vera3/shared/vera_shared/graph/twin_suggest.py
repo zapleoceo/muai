@@ -20,12 +20,11 @@ from sqlalchemy import select
 
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_graph import EntityAliasRow, EntityRow
-from vera_shared.graph.dupe_keys import name_key, plain_name
+from vera_shared.graph.dupe_keys import is_work_email, name_key, plain_name
 from vera_shared.graph.suggestions import propose_merge
 
 log = logging.getLogger(__name__)
 
-WORK_DOMAIN = "@itstep.org"
 _INDEX_TTL_S = 600.0
 
 _checked: set[int] = set()
@@ -43,7 +42,7 @@ def forget() -> None:
 def _side(aliases: list[tuple[str, str]]) -> str | None:
     if any(s == "telegram" and i.startswith("user:") for s, i in aliases):
         return "telegram"
-    if any((s == "gmail" and i.lower().endswith(WORK_DOMAIN))
+    if any((s == "gmail" and is_work_email(i))
            or (s == "slack" and i.startswith("user:")) for s, i in aliases):
         return "work"
     return None

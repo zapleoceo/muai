@@ -86,17 +86,36 @@ SHARED_PLATFORMS = frozenset({
 _SECOND_LEVEL = frozenset({"co", "com", "org", "net", "gov", "edu", "ac", "go",
                            "or", "ne", "mil"})
 
-_GENERIC_TOKENS = frozenset({"no", "reply", "do", "not", "noreply", "donotreply",
-                             "notification", "notifications", "info", "support",
-                             "team", "mail", "service", "admin", "billing", "hello",
-                             "welcome", "news", "contact", "feedback", "help",
-                             "alerts", "alert", "security", "updates", "orders"})
-GENERIC_NAMES = frozenset({
+# Имя отправителя, которое ничего не говорит о компании («noreply», «Support Team»):
+# организацию с таким именем переименовывают в бренд домена. Это не тот же вопрос,
+# что `identity_kind._SERVICE_MAILBOX_WORDS` («адрес — служебный ящик?»), см. там.
+# Слова имени, если оно из нескольких: пустое, когда пусты все.
+_PLACEHOLDER_NAME_WORDS = frozenset({"no", "reply", "do", "not", "noreply", "donotreply",
+                                     "notification", "notifications", "info", "support",
+                                     "team", "mail", "service", "admin", "billing", "hello",
+                                     "welcome", "news", "contact", "feedback", "help",
+                                     "alerts", "alert", "security", "updates", "orders"})
+# Имя целиком.
+PLACEHOLDER_SENDER_NAMES = frozenset({
     "noreply", "no-reply", "no_reply", "donotreply", "do-not-reply", "do_not_reply",
     "info", "support", "notification", "notifications", "hello", "team", "admin",
     "billing", "mail", "service", "news", "newsletter", "welcome", "contact",
     "feedback", "help", "alerts", "alert", "security", "updates", "orders",
 })
+
+
+#: Рабочий домен: адрес на нём — рабочая сторона человека (почта IT Step), в паре
+#: с Telegram это кандидат в один человек (`dupe_detect`, `twin_suggest`).
+WORK_DOMAIN = "itstep.org"
+
+
+def is_work_email(addr: str | None) -> bool:
+    """Адрес на рабочем домене. Домен сравнивается целиком, без регистра.
+
+    `a@itstep.org.example`, `a@evil-itstep.org` и поддомен `a@mail.itstep.org` — не рабочие.
+    """
+    _, at, domain = (addr or "").lower().rpartition("@")
+    return bool(at) and domain == WORK_DOMAIN
 
 
 def email_domain(addr: str | None) -> str:
@@ -124,10 +143,10 @@ def is_generic_name(name: str | None, addr: str | None = None) -> bool:
     адрес, а не название компании. Имя, совпавшее с local-part как бренд
     (`upwork@upwork.com` → «Upwork»), generic НЕ считается."""
     value = (name or "").strip().lower()
-    if not value or "@" in value or value in GENERIC_NAMES:
+    if not value or "@" in value or value in PLACEHOLDER_SENDER_NAMES:
         return True
     tokens = [t for t in re.split(r"[\s._\-]+", value) if t]
-    return bool(tokens) and all(t in _GENERIC_TOKENS for t in tokens)
+    return bool(tokens) and all(t in _PLACEHOLDER_NAME_WORDS for t in tokens)
 
 
 def alnum(value: str | None) -> str:
