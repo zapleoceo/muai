@@ -65,6 +65,7 @@ WaitBasis = Literal["missing", "quota"]
 
 
 class QueueItem(BaseModel):
+    revisions: list[dict[str, Any]] | None = None
     room: str
     task_id: str
     title: str
@@ -115,7 +116,7 @@ class QueueItem(BaseModel):
     @model_serializer(mode="wrap")
     def _without_empty(self, dump: SerializerFunctionWrapHandler) -> dict[str, Any]:
         data = dump(self)
-        for key in ("batch", "review", "wait_basis", "wait_obstacle"):
+        for key in ("batch", "review", "wait_basis", "wait_obstacle", "revisions"):
             if data.get(key) is None:
                 data.pop(key, None)
         return data
