@@ -204,16 +204,17 @@ async def test_slow_brain_does_not_hold_dispatch_loop():
          patch.object(voice_worker, "deliver_notices", AsyncMock()), \
          patch.object(voice_worker, "process_one", slow_command), \
          patch.object(dispatcher, "dispatch_one", dispatch):
-        voice = asyncio.create_task(voice_worker.run_forever(AsyncMock(), OWNER))
-        await asyncio.wait_for(brain_started.wait(), 1)
-        office = asyncio.create_task(dispatcher.run_forever(OWNER))
+        workers = [asyncio.create_task(voice_worker.run_forever(AsyncMock(), OWNER))]
         try:
-            await asyncio.wait_for(dispatched.wait(), 1)
+            # The order of events proves independence; the deadline only guards against a hang.
+            async with asyncio.timeout(10):
+                await brain_started.wait()
+                workers.append(asyncio.create_task(dispatcher.run_forever(OWNER)))
+                await dispatched.wait()
         finally:
-            brain_release.set()
-            voice.cancel()
-            office.cancel()
-            await asyncio.gather(voice, office, return_exceptions=True)
+            for worker in workers:
+                worker.cancel()
+            await asyncio.gather(*workers, return_exceptions=True)
 
 
 async def _ack(task_id: str = "T1", *, who: str = "dot", status: str = "ack",

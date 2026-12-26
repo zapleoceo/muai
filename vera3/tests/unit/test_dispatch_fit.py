@@ -15,7 +15,13 @@ from vera_shared.db.models_office_registry import OfficeExecutorReportRow as Rep
 from vera_shared.db.models_office_registry import OfficeExecutorRow as Reg
 from vera_shared.db.models_room import RoomMessageRow, RoomTaskEventRow, RoomTaskRow
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
-from vera_shared.office import common_pool, fitness, pm_models, waiting_cards
+from vera_shared.office import (
+    common_pool,
+    fitness,
+    pm_executor_selection,
+    pm_owner_choice,
+    waiting_cards,
+)
 from vera_shared.office.device_places import places
 from vera_shared.office.dispatcher_names import SERVER_DISPATCHER
 from vera_shared.room import task_queue, tasks
@@ -229,9 +235,9 @@ async def test_offers_go_only_to_suitable_sessions(sqlite_db):
     ranked = (other["instance_id"], able["instance_id"])
     async with sqlite_db() as db:
         row = await db.get(RoomTaskRow, ("main", "work"))
-        assert await pm_models.eligible(db, row, utc_naive_now(), ranked) == (able["instance_id"],)
+        assert await pm_executor_selection.eligible(db, row, utc_naive_now(), ranked) == (able["instance_id"],)
         row.next_action = "Поправить форму"
-        assert await pm_models.eligible(db, row, utc_naive_now(), ranked) == ranked
+        assert await pm_executor_selection.eligible(db, row, utc_naive_now(), ranked) == ranked
 
 
 @pytest.mark.asyncio
@@ -407,7 +413,7 @@ async def test_owner_choice_is_kept_with_a_visible_warning(sqlite_db):
         assert warning.rstrip(".") in await waiting_cards._reason(db, row, False)
         assert len(list(await db.scalars(select(RoomTaskEventRow).where(RoomTaskEventRow.text == warning)))) == 1
         ranked = (able["instance_id"], chosen["instance_id"])
-        assert await pm_models.eligible(db, row, now, ranked) == (chosen["instance_id"],)
+        assert await pm_executor_selection.eligible(db, row, now, ranked) == (chosen["instance_id"],)
     assert await _next(able, "claude", "Fresh") is None
     assert "Windows" in (await _claim(chosen, "dot", "DOT"))["warning"]
     with pytest.raises(tasks.TaskBusy):
@@ -425,8 +431,8 @@ async def test_owner_returning_the_card_to_the_dispatcher_names_nobody(sqlite_db
                            data={"before": {"responsible": "DOT"}, "after": {"responsible": SERVER_DISPATCHER}})
         row = await db.get(RoomTaskRow, ("main", "work"))
         row.responsible = SERVER_DISPATCHER
-        assert await pm_models.owner_assigned(db, row)
-        assert await pm_models.eligible(db, row, now, (able["instance_id"],)) == (able["instance_id"],)
+        assert await pm_owner_choice.owner_assigned(db, row)
+        assert await pm_executor_selection.eligible(db, row, now, (able["instance_id"],)) == (able["instance_id"],)
 
 
 @pytest.mark.asyncio
@@ -471,7 +477,7 @@ async def test_personal_card_stays_with_its_two_recipients(sqlite_db):
         row = await db.get(RoomTaskRow, ("main", "work"))
         row.personal = True
         assert not await fitness.withheld(db, row, dot["instance_id"])
-        assert await pm_models.eligible(db, row, now, (able["instance_id"], dot["instance_id"])) == (
+        assert await pm_executor_selection.eligible(db, row, now, (able["instance_id"], dot["instance_id"])) == (
             dot["instance_id"],)
     assert await _step(sqlite_db, now) == ("DOT", "sent")
     assert await _next(able, "claude", "Fresh") is None

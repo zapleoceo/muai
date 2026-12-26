@@ -791,3 +791,49 @@ async def test_queue_calculations_without_dom(served, chromium):
         assert errors == []
     finally:
         await page.context.close()
+
+
+async def test_opencode_is_offered_in_every_chain(served, chromium):
+    """Its models are in the shared catalogue of the Broker, like Claude and Codex."""
+    context = await chromium.new_context(viewport={"width": 1280, "height": 800}, reduced_motion="reduce")
+    await context.add_cookies([{"name": session.CONSOLE_COOKIE, "value": console_token(), "url": served}])
+    sonnet = {"provider": "claude-sub", "model": "claude-sub/claude-sonnet-5-5", "timeout_ms": 90000}
+    opencode = {"provider": "opencode-sub", "model": "opencode-sub/glm-5.3", "timeout_ms": 300000}
+    models = [{"id": sonnet["model"], "name": "Sonnet", "owned_by": "claude-sub", "capabilities": ["chat:smart"],
+               "billing_type": "subscription"},
+              *({"id": f"opencode-sub/{name}", "name": f"OpenCode {name}", "owned_by": "opencode-sub",
+                 "billing_type": "subscription", "capabilities": ["chat:smart"], "available": True}
+                for name in ("glm-5.3", "kimi-k3"))]
+    saves = []
+
+    def queue(name):
+        return {"name": name, "kind": "agent", "active_version": 1, "owner_project_id": None, "editable": True,
+                "versions": [version(1, "active", capability="chat:smart", deadline_ms=90000, steps=[sonnet])]}
+
+    async def api(route):
+        path = route.request.url.split("/api/studio/", 1)[1].split("?")[0]
+        if route.request.method == "POST":
+            saves.append((path, route.request.post_data_json))
+        body = ([queue("agent.office.qa"), queue("agent.office")]
+                if path == "broker/queues" else models if path == "models"
+                else queue("agent.office.qa") if path.endswith("/save") else {})
+        await route.fulfill(status=200, content_type="application/json", body=json.dumps(body))
+
+    await context.route(re.compile(r"/console/api/studio/"), api)
+    page = await context.new_page()
+    page.set_default_timeout(10000)
+    await page.goto(f"{served}/console/#queues")
+    view = page.locator("[data-view=broker-queues], .bq-wrap").first
+    picker = view.get_by_label("Модель шага 2")
+    for name in ("agent.office", "agent.office.qa"):
+        await view.get_by_text(name, exact=True).first.click()
+        await view.get_by_role("button", name="Добавить шаг").click()
+        await picker.locator("option", has_text="Sonnet").wait_for(state="attached")
+        assert await picker.locator("option", has_text="OpenCode").count() == 2
+    await picker.select_option(model_option(opencode))
+    assert await view.get_by_label("Таймаут шага 2, с").input_value() == "300"
+    await view.get_by_role("button", name=SAVE).click()
+    await view.get_by_text(SAVED).wait_for()
+    [(path, body)] = saves
+    assert path == "broker/queues/agent.office.qa/save" and body["steps"] == [sonnet, opencode]
+    await context.close()

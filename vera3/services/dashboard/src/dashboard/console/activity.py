@@ -80,6 +80,11 @@ def _preview(value: str | None) -> str | None:
     return value
 
 
+def activity_preview(value: str | None) -> str | None:
+    """The bounded, masked owner-visible preview used by the desktop and work journal."""
+    return _preview(_clean(value))
+
+
 def _label(kind: str, agent: str | None) -> str:
     instead = stand_in(agent) if kind == "answered" else None
     return f"{instead} ответил" if instead else LABELS[kind]

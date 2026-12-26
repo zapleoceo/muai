@@ -15,7 +15,7 @@ from vera_shared.db.models_office_offers import OfficeOfferRow as Offer
 from vera_shared.db.models_office_routing import OfficeProjectGrantRow as Grant
 from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
-from vera_shared.office import pm_models
+from vera_shared.office import pm_executor_selection
 from vera_shared.room import task_queue, tasks
 from vera_shared.room.lease_instances import register_instance
 from vera_shared.timeutil import utc_naive_now
@@ -53,7 +53,7 @@ async def test_shared_grant_never_makes_a_developer_private(sqlite_db, project, 
             "deadline": (now + delivery_issue.ACK).isoformat()})
         db.add(item)
         assert not await selection.pm_routes(db, now, project, "test", skip_task=key)
-        assert not await pm_models.eligible(db, task, now, [instance["instance_id"]])
+        assert not await pm_executor_selection.eligible(db, task, now, [instance["instance_id"]])
         await delivery._advance(db, item, task, now, server_dispatcher=True)
         assert item.body["state"] == "waiting_executor" and "deadline" not in item.body
         assert task.responsible == "Server_Dispatcher" and not task.lease_holder

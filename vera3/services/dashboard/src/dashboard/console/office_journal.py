@@ -25,7 +25,7 @@ from vera_shared.redact_view import redact_view
 from vera_shared.timeutil import utc_naive_now
 
 from dashboard.console import session
-from dashboard.console.activity import LABELS
+from dashboard.console.activity import LABELS, activity_preview
 from dashboard.console.areas import PERSONAL, area_of, load_rules
 from dashboard.console.journal_names import (
     card_matches,
@@ -141,12 +141,19 @@ async def _task_events(db, room, start, now, agent, task, *, text="", before=Non
         q = q.where(or_(by_text, card_matches(text)))
     rules = load_rules()
     rows = []
+    reports = {}
     raw = (await db.execute(q)).all()
     for x in raw:
         row = _task_row(x, x[-1], rules, names)
         # Номер и название рабочей карточки скрыты: совпадение только по ним не показываем.
         if x.by_text or row["reference"]:
             rows.append((JournalKey(x.at, "task", x.id), row))
+            if x.kind == "progress" and row["reference"]:
+                reports[x.id] = row
+    # Same preview as the desktop. Do not read work-card bodies or other event text.
+    if reports:
+        for ident, body in (await db.execute(select(Event.id, Event.text).where(Event.id.in_(reports)))).all():
+            reports[ident]["reason"] = activity_preview(body)
     return rows, JournalKey(raw[-1].at, "task", raw[-1].id) if len(raw) > _LIMIT else None
 
 

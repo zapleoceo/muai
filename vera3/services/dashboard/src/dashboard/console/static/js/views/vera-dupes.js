@@ -15,9 +15,71 @@ export function dupesView(root) {
   let items = [];
   let at = 0;
   let keep = null;
-  let busy = false;
   let listRequest = 0;
   let pairRequest = 0;
+  const PREFETCH = 2;
+  const cache = new Map(); // ключ пары → запрос предпросмотра, начатый заранее
+  const saves = new Map(); // ключ пары → решение, которое сохраняется или не сохранилось
+  const notes = box("stack");
+  const keyOf = (a, b) => (Number(a) < Number(b) ? `${a}-${b}` : `${b}-${a}`);
+  const pairUrl = (item, keepId) => {
+    const params = new URLSearchParams({ a: item.a, b: item.b });
+    if (keepId) params.set("keep", String(keepId));
+    return `vera/duplicates/pair?${params}`;
+  };
+
+  function prefetch() {
+    for (let step = 1; step <= PREFETCH && step < items.length; step++) {
+      const item = items[(at + step) % items.length];
+      const key = keyOf(item.a, item.b);
+      if (cache.has(key)) continue;
+      const request = api(pairUrl(item));
+      cache.set(key, request);
+      request.catch(() => { if (cache.get(key) === request) cache.delete(key); });
+    }
+  }
+
+  function renderNotes() {
+    const rows = [...saves.values()];
+    const saving = rows.filter((save) => save.state === "saving").length;
+    const failed = rows.filter((save) => save.state !== "saving").map((save) => {
+      if (save.state === "conflict") return box("toolbar",
+        h("p", { class: "error", role: "alert" }, `Сверьте решение: ${save.label}. ${save.error}`),
+        button("Обновить очередь", () => {
+          if (saves.get(save.key) !== save) return;
+          saves.delete(save.key);
+          renderNotes();
+          load({ quiet: true });
+        }, "plain"));
+      return box("toolbar",
+        h("p", { class: "error", role: "alert" }, `Не сохранено: ${save.label} (${save.verb}). ${save.error}`),
+        button("Повторить", () => { if (save.state === "failed") send(save); }, "plain"));
+    });
+    notes.replaceChildren(
+      ...(saving ? [h("p", { class: "muted", role: "status" }, `Сохраняю решений: ${saving}`)] : []), ...failed);
+  }
+
+  async function send(save) {
+    save.state = "saving";
+    renderNotes();
+    try {
+      const result = await api(`vera/duplicates/${save.path}`, save.body);
+      // Старый GET мог прочитать пару до подтверждения POST.
+      ++listRequest;
+      saves.delete(save.key);
+      if (save.path === "merge") {
+        cache.clear();
+        finished(save.text, result.audit_ids, () => {});
+      } else toast(save.text);
+      renderNotes();
+      if (![...saves.values()].some((row) => row.state === "saving")) load({ quiet: true });
+    } catch (error) {
+      save.state = error.status === 409 ? "conflict" : "failed";
+      save.error = error.message;
+      renderNotes();
+      if (save.state === "conflict") load({ quiet: true });
+    }
+  }
 
   async function show() {
     const request = ++pairRequest;
@@ -29,27 +91,29 @@ export function dupesView(root) {
     at = Math.min(at, items.length - 1);
     const item = items[at];
     head.textContent = `${at + 1} из ${items.length} · ${KINDS[item.kind] ?? item.reason}${item.confidence ? ` · уверенность ${Math.round(item.confidence * 100)}%` : ""}`;
-    stage.replaceChildren(h("p", { class: "muted" }, "Загрузка пары…"));
+    const key = keyOf(item.a, item.b);
+    const ready = !keep && cache.get(key);
+    if (!ready) stage.replaceChildren(h("p", { class: "muted" }, "Загрузка пары…"));
     try {
-      const params = new URLSearchParams({ a: item.a, b: item.b });
-      if (keep) params.set("keep", String(keep));
-      const pair = await api(`vera/duplicates/pair?${params}`);
+      const pair = await (ready || api(pairUrl(item, keep)));
       if (request !== pairRequest) return;
       keep = pair.keep;
+      prefetch();
       const [first, second] = pair.people;
       const stay = pair.keep === first.id ? first : second;
       const drop = stay === first ? second : first;
-      const body = { a: item.a, b: item.b, keep: stay.id, ...(item.suggestion_id ? { suggestion_id: item.suggestion_id } : {}) };
-      const act = (path, text) => async () => {
-        if (busy) return;
-        busy = true;
-        try {
-          const result = await api(`vera/duplicates/${path}`, body);
-          keep = null;
-          if (path === "merge") finished(text, result.audit_ids, () => {});
-          else toast(text);
-          await load();
-        } catch (error) { toast(error.message); } finally { busy = false; }
+      const act = (path, text, verb) => () => {
+        const current = items[at];
+        if (saves.has(key) || request !== pairRequest || !current || keyOf(current.a, current.b) !== key) return;
+        const { a, b, suggestion_id } = current;
+        const body = { a, b, keep: stay.id, ...(suggestion_id ? { suggestion_id } : {}) };
+        saves.set(key, { key, path, text, verb, body, label: `${first.name} и ${second.name}`, state: "saving", error: "" });
+        items.splice(at, 1);
+        if (at >= items.length) at = 0;
+        keep = null;
+        cache.delete(key);
+        show();
+        send(saves.get(key));
       };
       fill(stage,
         box("vera-split", personBox(stay, "останется главной", pair.dossiers[stay.id]), personBox(drop, "вольётся", pair.dossiers[drop.id])),
@@ -57,8 +121,8 @@ export function dupesView(root) {
         ...pair.blockers.map((b) => h("p", { class: "error" }, String(b))),
         pair.would_be_refused && h("p", { class: "error", role: "alert" }, "Защита не позволит объединить: нужен ручной разбор."),
         box("toolbar",
-          button("Это один человек", act("merge", "Карточки объединены"), "primary"),
-          button("Разные люди", act("reject", "Запомнил: это разные люди"), "plain"),
+          button("Это один человек", act("merge", "Карточки объединены", "объединение"), "primary"),
+          button("Разные люди", act("reject", "Запомнил: это разные люди", "отказ от объединения"), "plain"),
           button("Поменять местами", () => { keep = drop.id; show(); }, "plain"),
           button("Пропустить", () => { at = (at + 1) % items.length; keep = null; show(); }, "plain")));
       if (pair.would_be_refused) stage.querySelector("button.primary").disabled = true;
@@ -69,17 +133,22 @@ export function dupesView(root) {
     }
   }
 
-  async function load() {
+  async function load({ quiet = false } = {}) {
     const request = ++listRequest;
     try {
       const data = await api("vera/duplicates");
       if (request !== listRequest) return;
       const selected = items[at];
-      items = data.items;
-      const retained = selected ? items.findIndex(item =>
-        (item.a === selected.a && item.b === selected.b) || (item.a === selected.b && item.b === selected.a)) : -1;
+      // Пары с решением в пути или с ошибкой сохранения в очередь не возвращаем.
+      items = data.items.filter((item) => !saves.has(keyOf(item.a, item.b)));
+      const retained = selected ? items.findIndex(item => keyOf(item.a, item.b) === keyOf(selected.a, selected.b)) : -1;
       if (retained >= 0) at = retained;
       else keep = null;
+      if (quiet && retained >= 0) {
+        head.textContent = `${at + 1} из ${items.length} · ${KINDS[items[at].kind] ?? items[at].reason}${items[at].confidence ? ` · уверенность ${Math.round(items[at].confidence * 100)}%` : ""}`;
+        prefetch();
+        return;
+      }
       await show();
     } catch (error) {
       if (request === listRequest) head.textContent = error.message;
@@ -117,7 +186,7 @@ export function dupesView(root) {
       showRoster(true, last);
       if (close()) toast(started ? "Опрос групп запущен" : "Опрос групп уже идёт");
     }, box("note", "Вера медленно, от вашего имени в Telegram, спросит список участников рабочих групп и добавит в «Люди» тех, кто ни разу не писал. Сообщений никому не отправляет."))), "plain");
-  root.replaceChildren(h("div", { class: "page" }, h("h1", {}, "Дубли"), box("toolbar", analyze, roster, rosterStatus), rosterNote, head, stage));
+  root.replaceChildren(h("div", { class: "page" }, h("h1", {}, "Дубли"), box("toolbar", analyze, roster, rosterStatus), rosterNote, notes, head, stage));
   load();
-  return { refresh: ({ keepInput = true } = {}) => keepInput || busy ? true : load() };
+  return { refresh: ({ keepInput = true } = {}) => keepInput ? true : load() };
 }

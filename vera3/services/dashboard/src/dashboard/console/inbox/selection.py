@@ -14,7 +14,13 @@ from vera_shared.db.models_console import ConsoleStudioItemRow as Item
 from vera_shared.db.models_room import RoomMessageRow as Message
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.office import common_pool as pool_rules
-from vera_shared.office import fitness, pm_models, pm_reach
+from vera_shared.office import (
+    fitness,
+    pm_executor_profiles,
+    pm_lease_refusal,
+    pm_model_fit,
+    pm_reach,
+)
 from vera_shared.office.absence import presence_of
 from vera_shared.office.dispatcher_names import SERVER_DISPATCHER
 from vera_shared.office.intake_common import office_room
@@ -97,7 +103,7 @@ async def _active(db, room: str, now: datetime, avoid: Collection[str] = ()) -> 
                          name == "DOT" and principal in avoid):
             active[name.casefold()] = principal
     registrations = {x.executor_id: x for x in await registry_repo.current_executors(db)}
-    listeners = await pm_reach.listeners(db, room, now, await pm_models.profiles(db, now), registrations)
+    listeners = await pm_reach.listeners(db, room, now, await pm_executor_profiles.profiles(db, now), registrations)
     for session, principal in sorted(listeners, key=listeners.__getitem__):
         name = LABELS.get(session.casefold())
         if name and pool_rules.in_directory(principal, name) and not (name == "DOT" and principal in avoid):
@@ -127,7 +133,7 @@ async def presence(now: datetime, *, skip_task=None, avoid: Collection[str] = ()
 
 
 async def declared_models(db, now: datetime) -> dict[str, str]:
-    found = [(principal, session, model) for principal, session, model in (await pm_models.profiles(db, now)).values()
+    found = [(principal, session, model) for principal, session, model in (await pm_executor_profiles.profiles(db, now)).values()
              if pool_rules.in_directory(principal, session)]
     if len({principal for principal, session, _ in found if session == "DOT"}) > 1:
         account = await _account(db, office_room(), "DOT", now)
@@ -146,17 +152,17 @@ class _Route:
     instance_id: str | None = None
     pooled: bool = False
     quota: float | None = None
-    fit: int = pm_models.FAMILY  # how the model suits the brief, see pm_models.model_fit
+    fit: int = pm_model_fit.FAMILY  # how the model suits the brief, see pm_model_fit.model_fit
 
     @property
     def reserve(self) -> bool:
         """A stronger family than the PM recommended."""
-        return self.fit == pm_models.STRONGER
+        return self.fit == pm_model_fit.STRONGER
 
     @property
     def below(self) -> bool:
         """A weaker family, or a model that is not known: nobody better was free."""
-        return self.fit in (pm_models.WEAKER, pm_models.UNKNOWN_MODEL)
+        return self.fit in (pm_model_fit.WEAKER, pm_model_fit.UNKNOWN_MODEL)
 
 
 def route_reason(route: _Route) -> str:
@@ -164,9 +170,9 @@ def route_reason(route: _Route) -> str:
     parts = [f"Назначено по требованиям ТЗ: модель {route.model or 'не заявлена'}"]
     if route.reserve:
         parts.append("более сильный резерв, рекомендованного семейства нет среди свободных")
-    if route.fit == pm_models.WEAKER:
+    if route.fit == pm_model_fit.WEAKER:
         parts.append("модель ниже рекомендованной: более подходящей свободной сессии нет, нужна проверка ОТК")
-    if route.fit == pm_models.UNKNOWN_MODEL:
+    if route.fit == pm_model_fit.UNKNOWN_MODEL:
         parts.append("семейство модели не распознано: более подходящей свободной сессии нет, нужна проверка ОТК")
     if route.quota is not None:
         parts.append(f"после карточки останется {route.quota:.0f}% подписки")
@@ -176,7 +182,7 @@ def route_reason(route: _Route) -> str:
     return ", ".join(parts) + "."
 
 
-# What else keeps a card waiting, besides pm_models.QUOTA_LOW.
+# What else keeps a card waiting, besides pm_model_fit.QUOTA_LOW.
 NOBODY, BUSY = "nobody", "busy"
 
 
@@ -184,11 +190,11 @@ def waiting_for(models: Collection[str], lacking: Counter | None = None) -> str:
     """The reason of a card that waits: no live free session with access whose quota is not surely low."""
     families = " / ".join(name.title() for name in models)
     need = (f"Ожидает исполнителя: нужна живая свободная сессия с доступом к проекту, у которой после карточки "
-            f"останется не меньше {pm_models.QUOTA_FLOOR:.0f}% подписки. Предпочтительно {families}.")
+            f"останется не меньше {pm_model_fit.QUOTA_FLOOR:.0f}% подписки. Предпочтительно {families}.")
     lacking = lacking or Counter()
     found = []
-    if lacking[pm_models.QUOTA_LOW]:
-        found.append(f"{pm_models.lacking([pm_models.QUOTA_LOW], models)} — {lacking[pm_models.QUOTA_LOW]}")
+    if lacking[pm_model_fit.QUOTA_LOW]:
+        found.append(f"{pm_model_fit.lacking([pm_model_fit.QUOTA_LOW], models)} — {lacking[pm_model_fit.QUOTA_LOW]}")
     if lacking[BUSY]:
         found.append(f"подходящие заняты — {lacking[BUSY]}")
     if not found:
@@ -206,11 +212,11 @@ async def pm_routes(db, now, project, goal, *, private=None, skip_task=None, man
     busy collects suitable sessions that are left out only because of their load.
     account is the one to keep for DOT while its sessions under both accounts listen, avoid is left out.
     needs comes from the card, without it from the words of the goal. A manual or a private choice is not checked.
-    models are the families recommended by the PM brief, judged by `pm_models.judge` as on every other hand-out.
+    models are the families recommended by the PM brief, judged by `pm_model_fit.judge` as on every other hand-out.
     They only order: the family, a stronger reserve, a weaker one and an unknown model, within each a known quota
     before an unknown one, then the earliest finish (the share of busy slots), then the price. Only a quota that is
     surely below QUOTA_FLOOR leaves a session with access out. A session without a declared model takes part.
-    lacking counts the sessions with access that are left out (pm_models.QUOTA_LOW, BUSY)."""
+    lacking counts the sessions with access that are left out (pm_model_fit.QUOTA_LOW, BUSY)."""
     room = office_room()
     private = private_project(project) if private is None else private
     # The owner's choice and a personal card are not judged by the brief.
@@ -224,7 +230,7 @@ async def pm_routes(db, now, project, goal, *, private=None, skip_task=None, man
         specialists.append(specialist)
     fixed = {*specialists, *pm_reach.watchers(project, goal)}
     # A PM card and a personal one do not leave out a live session without a declared model, the rest stays as it was.
-    profiles = await pm_models.profiles(db, now, unknown=bool(models) or private)
+    profiles = await pm_executor_profiles.profiles(db, now, unknown=bool(models) or private)
     if not profiles:
         return {}
     reach = await pm_reach.look(db, room, now, project, profiles, task_id=skip_task, private=private,
@@ -245,12 +251,12 @@ async def pm_routes(db, now, project, goal, *, private=None, skip_task=None, man
             continue
         own, pooled, at = way
         reg = reach.registrations.get(ident)
-        verdict = pm_models.Verdict(pm_models.FAMILY, None)
+        verdict = pm_model_fit.Verdict(pm_model_fit.FAMILY, None)
         if models:
-            verdict = await pm_models.judge(db, ident, model, models, (room, skip_task or ""))
+            verdict = await pm_model_fit.judge(db, ident, model, models, (room, skip_task or ""))
             if not verdict.ok:  # the quota is surely below QUOTA_FLOOR
                 if lacking is not None:
-                    lacking[pm_models.QUOTA_LOW] += 1
+                    lacking[pm_model_fit.QUOTA_LOW] += 1
                 continue
         load = leases.get(ident, 0) + reservations[label.casefold()]
         slots = reg.max_parallel if reg else 1
@@ -292,7 +298,7 @@ async def select_executor(project: str, role: str, goal: str, hint: str = "acer"
         for name, route in routes.items():
             if name not in exclude:
                 return name, route.principal, "Подходит по профилю и загрузке"
-        return await _manager(), None, pm_models.waiting(True)
+        return await _manager(), None, pm_lease_refusal.waiting(True)
     active, load = await presence(utc_naive_now(), skip_task=skip_task, avoid=avoid)
     named = project_name(project)
     candidates = [s for s, pattern in SPECIALTIES.get(named, ()) if re.search(pattern, goal, re.I)]

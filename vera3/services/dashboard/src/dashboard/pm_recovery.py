@@ -11,7 +11,7 @@ from vera_shared.db import models_office_registry  # noqa: F401 — office_offer
 from vera_shared.db.models_office_offers import OfficeOfferRow as Offer
 from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room import RoomTaskRow as Task
-from vera_shared.office import pm_models
+from vera_shared.office import pm_owner_choice
 from vera_shared.office.dispatch.offers_repo import withdraw_open
 from vera_shared.office.executors.broker_marks import unresolved
 from vera_shared.office.intake_common import auto_pickup
@@ -21,6 +21,7 @@ from vera_shared.room.ci_wait import CiVerdict
 from vera_shared.room.executor_capacity import quota_only
 from vera_shared.room.personal import is_personal
 from vera_shared.room.queue_checks import _deps_done
+from vera_shared.room.release_wait import release_ref
 from vera_shared.room.review_guard import review_condition
 from vera_shared.room.source_kind import SERVICE
 from vera_shared.room.task_events import record_event
@@ -29,7 +30,12 @@ from vera_shared.room.transitions import (
     By,
     return_to_queue,
 )
-from vera_shared.room.wait_link import awaited_cards, awaited_ci, awaited_finished
+from vera_shared.room.wait_link import (
+    awaited_cards,
+    awaited_ci,
+    awaited_finished,
+    carried_events,
+)
 
 from dashboard.console.areas import PERSONAL, area_of, load_rules
 
@@ -45,13 +51,15 @@ async def _dependency_block(db: AsyncSession, row: Task) -> bool:
 
 
 async def _blocked_by_dependency(db: AsyncSession, rows: list[Task]) -> set[str]:
-    """Cards of one room whose last block in this lease names their own dependency."""
+    """Cards whose last block in this lease or carried by a pin cleanup names their own dependency."""
     if not rows:
         return set()
     lease = {row.task_id: row.fencing_token for row in rows}
     found = await db.execute(select(Event.task_id, Event.fencing_token, Event.text).where(
         Event.room == rows[0].room, Event.task_id.in_(lease), Event.kind == "blocked").order_by(Event.id))
-    reason = {key: text for key, token, text in found if token == lease[key]}
+    carried = await carried_events(db, rows, "blocked")
+    reason = {key: event.text for key, event in carried.items()}
+    reason.update({key: text for key, token, text in found if token == lease[key]})
     return {row.task_id for row in rows
             if any(reason.get(row.task_id) == f"depends_on={key}" for key in row.depends_on or ())}
 
@@ -62,7 +70,7 @@ async def _scheduled_return(db, row):
             or not row.holder_session or row.holder_session != row.responsible
             or row.waiting_decision_owner or not auto_pickup()
             or (row.project or "").casefold() not in {"office", "vera", "muai", "academy"}
-            or await pm_models.owner_assigned(db, row) or await pm_models.policy_for(db, row)):
+            or await pm_owner_choice.owner_assigned(db, row) or await pm_owner_choice.policy_for(db, row)):
         return False
     events = select(Event).where(Event.room == row.room, Event.task_id == row.task_id)
     wait = await db.scalar(events.where(Event.kind == "waiting").order_by(Event.id.desc()).limit(1))
@@ -94,7 +102,7 @@ def _early(row: Task, now: datetime) -> bool:
 
 def _held_back(row: Task, label: Attention, now: datetime, *, quota_parked: bool = False) -> bool:
     states = {"lease_expired", "blocked", "unassigned"} | ({"waiting"} if _early(row, now) else set())
-    return bool(label.owner_paused or label.state not in states
+    return bool(label.owner_paused or label.state not in states or release_ref(row)
                 or row.recovery_hold or row.waiting_decision_owner in {"owner", "dima"}
                 or _unconfirmed_voice(row.refs)
                 or (not quota_parked and row.lease_holder and (not row.lease_until or row.lease_until > now))
@@ -176,7 +184,7 @@ async def _parked_for_quota(db: AsyncSession, row: Task, label: Attention, now: 
     if (not _event_counts(row, label) or label.state != "waiting" or not row.auto_pickup
             or not row.lease_holder or not row.lease_until or row.lease_until <= now
             or row.pending_handoff_to or row.waiting_decision_owner or not quota_only(row.waiting_reason)
-            or await pm_models.owner_assigned(db, row) or await awaited_ci(db, row)
+            or await pm_owner_choice.owner_assigned(db, row) or await awaited_ci(db, row)
             or await unresolved(db, row.room, row.task_id)):
         return False
     events = select(Event).where(Event.room == row.room, Event.task_id == row.task_id)

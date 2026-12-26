@@ -17,7 +17,7 @@ from vera_shared.db.models_office_registry import OfficeExecutorReportRow as Rep
 from vera_shared.db.models_office_registry import OfficeExecutorRow as Reg
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
-from vera_shared.office import device_route, pm_access, pm_models
+from vera_shared.office import device_route, pm_access, pm_executor_profiles, pm_owner_choice
 from vera_shared.office.agent_names import place_title
 from vera_shared.office.device_places import places
 from vera_shared.office.executors.broker_marks import unresolved
@@ -160,7 +160,7 @@ async def fits(db: AsyncSession, instance_id: str, needs: Needs) -> bool:
 async def fitting(db: AsyncSession, needs: Needs, now: datetime) -> set[tuple[str, str]]:
     """Session name and account of every live session with a suitable passport."""
     return {(label.casefold(), principal)
-            for ident, (principal, label, _) in (await pm_models.profiles(db, now)).items()
+            for ident, (principal, label, _) in (await pm_executor_profiles.profiles(db, now)).items()
             if await fits(db, ident, needs)}
 
 
@@ -169,7 +169,7 @@ async def withheld(db: AsyncSession, task: Task, instance_id: str | None) -> Nee
 
     The owner's own choice is not judged. A server executor finishes the run that it has started."""
     needs = await card_needs(db, task)
-    if not needs or await pm_models.owner_assigned(db, task):
+    if not needs or await pm_owner_choice.owner_assigned(db, task):
         return Needs()
     lacking = await missing(db, instance_id, needs)
     if lacking and instance_id and (inst := await db.get(Instance, instance_id)) and pm_access.is_server(

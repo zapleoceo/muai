@@ -164,7 +164,9 @@ export function brokerModels(root) {
       h("label", { class: "row" }, power, span(model.enabled ? "Включена" : "Выключена")),
       span(priceText(model.price)),
       box("row wrap", ...abilityList(model.abilities).map(title => span(title, "tag"))),
-      checkLine(checking ? { status: "running" } : model.probe),
+      // Its own subscription lists it, so there is nothing to check.
+      model.provider === "opencode-sub" && !model.can_probe && !model.probe?.reason
+        ? sub("Из списка подписки") : checkLine(checking ? { status: "running" } : model.probe),
       offerNote(model) && sub(offerNote(model)),
       box("row wrap", model.can_probe && check,
         button("Цена и возможности", () => modal("Цена и возможности", editModelForm(model, () => {

@@ -1,4 +1,4 @@
-/** Карточка задачи: «Ход работы» — события, которые двигают задачу, и замечания владельца. */
+/** Карточка задачи: «Ход работы» — события, которые двигают задачу, замечания владельца и причина подбора исполнителя. */
 import { h } from "../dom.js";
 import { when } from "../format.js";
 import { actorName, agentName, plain } from "../ui.js";
@@ -35,11 +35,14 @@ function eventLabel(event) {
 }
 
 const isNote = (e) => e.kind === "metadata_updated" && e.agent === "owner" && e.data?.owner_note_id;
+// кого и почему выбрал диспетчер (inbox/delivery_pm.py); прочие служебные правки карточки не показываем.
+// Модель может быть null: исполнитель её не назвал, а причина есть
+const isChoice = (e) => e.kind === "metadata_updated" && e.agent === "office_dashboard" && Object.hasOwn(e.data ?? {}, "executor_model") && Boolean(e.text);
 
 export function story(events) {
-  const shown = [...events].reverse().filter((e) => STORY.has(e.kind) || isNote(e)).slice(0, 30);
+  const shown = [...events].reverse().filter((e) => STORY.has(e.kind) || isNote(e) || isChoice(e)).slice(0, 30);
   return h("ul", { class: "timeline" }, ...shown.map((e) => h("li", { "data-key": e.id, class: ["done", "question", "claimed"].includes(e.kind) ? "key" : "" },
-    h("div", { class: "when" }, `${when(e.at)} · ${isNote(e) ? "замечание" : eventLabel(e)} · ${e.agent ? actorName(e) : "система"}`),
+    h("div", { class: "when" }, `${when(e.at)} · ${isNote(e) ? "замечание" : isChoice(e) ? "подбор исполнителя" : eventLabel(e)} · ${e.agent ? actorName(e) : "система"}`),
     handoffDetail(e),
     e.text ? h("div", { class: "story-text" }, isNote(e) ? e.text : plain(e.text)) : null)));
 }

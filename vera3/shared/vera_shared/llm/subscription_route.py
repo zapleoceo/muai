@@ -3,11 +3,9 @@ from __future__ import annotations
 
 from typing import Any
 
-PROVIDERS = ("claude-sub", "codex-sub")
+PROVIDERS = ("claude-sub", "codex-sub", "opencode-sub")
 TIER = "subscription"
 UNAVAILABLE = "subscription_only_unavailable"  # the Broker has no allowed step left, nothing was sent
-# Extra providers whose verdict is taken in one queue only. It does not widen PROVIDERS, so only_these ignores it.
-QUEUE_EXTRA_PROVIDERS: dict[str, tuple[str, ...]] = {"agent.office.qa": ("opencode-sub",)}
 
 
 def only_these(models: tuple[str, ...]) -> dict[str, Any]:
@@ -39,8 +37,7 @@ def served_by(body: dict[str, Any], queue: str) -> dict[str, Any]:
     route = body.get("route") or {}
     chosen = route.get("chosen") or {}
     provider, selected, served = chosen.get("provider"), chosen.get("model"), body.get("model_served")
-    allowed = PROVIDERS + QUEUE_EXTRA_PROVIDERS.get(queue, ())
-    if route.get("queue") != queue or provider not in allowed or type(route.get("version")) is not int:
+    if route.get("queue") != queue or provider not in PROVIDERS or type(route.get("version")) is not int:
         raise ValueError("unverified model")
     if served is None:
         # Some subscription adapters report the selected route without a served-model field.

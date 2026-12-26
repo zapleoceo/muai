@@ -78,7 +78,7 @@
 .modelname{font-size:var(--fs-s);max-width:28%;overflow:hidden;text-overflow:ellipsis;color:var(--muted)}
 .tabs{gap:2px;padding:2px;border-radius:var(--radius-pill);
   background:var(--glass-track);max-width:100%;overflow:auto;scrollbar-width:thin}
-.tabs button{white-space:nowrap;flex:1;padding:0 12px;line-height:20px;min-height:calc(var(--target) - 4px);
+.tabs button{white-space:nowrap;flex:1;padding:0 12px;line-height:20px;min-height:var(--target);
   text-align:center;font-size:var(--fs-m);color:var(--muted);font-weight:var(--fw-medium);border-radius:var(--radius-pill)}
 .tabs button:hover{color:var(--ink)}
 .tabs button[aria-pressed=true]{background:var(--thumb);color:var(--ink);box-shadow:var(--shadow-control)}

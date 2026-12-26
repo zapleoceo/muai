@@ -32,7 +32,7 @@ export function overview(data, filters) {
     ]),
     box("sn-strip", h("span", {}, session?.is_active ? "Telegram подключён" :
       session ? "Сессия Telegram требует внимания" : "Сессии Telegram пока нет"),
-      h("a", { href: href("session") }, "Открыть сессию")),
+      h("a", { href: href("session") }, "Настроить сессию в Агентах")),
     heading("Запросы", table("Запросы", ["№", "Начат", "Клиент", "Запрос", "Статус", "Найдено", "Запасной план", "Время", "Токены", "Расход"],
       list(data.requests), ({ request, tokens, cost_usd }) => [
         link("request", request.id), at(request.started_at), link("user", request.user_id, title(users.get(String(request.user_id)))),

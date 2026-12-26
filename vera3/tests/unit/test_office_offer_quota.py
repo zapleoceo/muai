@@ -13,7 +13,7 @@ from test_office_offer_batches import _offers, _sessions
 from vera_mcp.tool_errors import refusal_text
 from vera_shared.db.models_office_dispatch import OfficeTaskDispatchRow
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
-from vera_shared.office import batch_quota
+from vera_shared.office import batch_quota, pm_executor_selection
 from vera_shared.office.batch_quota import UNKNOWN, Left, first_with_quota
 from vera_shared.office.dispatch import live, retry
 from vera_shared.office.ports.executor import NoQuota, OfferLost
@@ -115,7 +115,7 @@ async def test_a_repeated_offer_goes_to_the_first_with_quota(sqlite_db, quota, m
     async def _none(*_args):
         return set()
 
-    monkeypatch.setattr(retry.pm_models, "eligible", _as_ranked)
+    monkeypatch.setattr(pm_executor_selection, "eligible", _as_ranked)
     monkeypatch.setattr(retry.retry_repo, "split_busy", _split)
     monkeypatch.setattr(retry.retry_repo, "free_projects", _as_ranked)
     monkeypatch.setattr(retry.retry_repo, "with_open_offer", _none)

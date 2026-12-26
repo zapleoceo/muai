@@ -4,6 +4,7 @@ import { chainName } from "./broker-labels.js";
 export const QUEUES_PATH = "studio/broker/queues";
 export const CAPABILITIES = ["chat:fast", "chat:smart", "chat:sales", "chat:code", "chat:edit", "chat:batch",
   "structured", "prefilter", "translate", "vision", "video"];
+export const OPENCODE_TIMEOUT_MS = 300_000; // отвечает дольше других и выполняет задания по одному
 const VIDEO_TIMEOUT_MS = 420_000;
 export const STEP_TIMEOUT_MS = 8000;
 export const SUBSCRIPTION_TIMEOUT_MS = 60_000; // подписочный CLI только запускается несколько секунд
@@ -16,7 +17,9 @@ const REQUEST_NAMES = { "chat:fast": "Быстрый ответ", "chat:smart": 
   structured: "Структурированные данные", prefilter: "Предварительный отбор",
   translate: "Перевод", vision: "Изображения", video: "Видео" };
 export const percent = share => Math.round(share * 100) + "%";
-export const subscription = provider => provider === "codex-sub" || provider === "claude-sub";
+export const subscription = provider => provider === "codex-sub" || provider === "claude-sub" || provider === "opencode-sub";
+/** «Автообновление в рамках семейства» есть не у всех подписок. */
+export const followable = provider => subscription(provider) && provider !== "opencode-sub";
 export const named = name => chainName(name) !== name;
 export const requestName = name => Object.hasOwn(REQUEST_NAMES, name) ? REQUEST_NAMES[name] : name;
 const modelName = s => s.model?.startsWith(s.provider + "/") ? s.model : [s.provider, s.model].filter(Boolean).join(" / ");

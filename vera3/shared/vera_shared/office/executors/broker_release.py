@@ -10,7 +10,7 @@ import logging
 
 from vera_shared import flags
 from vera_shared.db.engine import get_session
-from vera_shared.office import pm_models
+from vera_shared.office import pm_executor_profiles
 from vera_shared.office.executors.broker_config import ACCESS_ROOM
 from vera_shared.office.routing import policy_repo
 from vera_shared.room.messages import post_message
@@ -33,7 +33,7 @@ def release_owner(raw: str | None = None) -> str | None:
 
 async def owner_live(owner: str) -> bool:
     async with get_session() as s:
-        known = await pm_models.profiles(s, utc_naive_now())
+        known = await pm_executor_profiles.profiles(s, utc_naive_now())
     return any(principal == owner for principal, _, _ in known.values())
 
 

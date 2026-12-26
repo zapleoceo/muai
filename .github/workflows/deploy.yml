@@ -1,18 +1,17 @@
 name: Deploy vera3 to Hetzner
 
-# Единый воркфлоу Vera 3: документы, качество, тесты и выпуск.
-# PR проверяет сборку затронутых образов. Production образы собирает VPS
-# после успешных CI-гейтов и до проверки реально работающих сервисов.
+# Единый воркфлоу Vera 3: быстрые проверки PR, полный прогон перед слиянием и выпуск.
+# Предслияние проверяет затронутые образы. VPS собирает production-образы
+# после подтверждения проверенного дерева и проверяет запущенные службы.
 #
 # Имя воркфлоу "Deploy vera3 to Hetzner" и id job'ов (docs, quality, test,
 # build, deploy, notify) не менять: по ним воркфлоу ищут снаружи.
 #
-# Скорость (23.12.2026): бесплатно GitHub даёт 20 job'ов на все прогоны сразу,
-# поэтому job'ов в прогоне мало, а внутри каждого тесты идут параллельно
+# Полные прогоны делят ограниченные раннеры GitHub. Внутри каждого job тесты идут параллельно
 # (pytest-xdist, у раннера 4 ядра). Сначала проходят docs и quality, затем
 # pytest делится на три job'а test-shard (файл целиком в одном шарде,
 # раскладка — vera3/tests/ci_shard.py), job test только сводит покрытие и
-# держит прежние пороги. Деплой по-прежнему ждёт ВСЕ зелёные гейты.
+# держит прежние пороги. Выкладка требует доказательства на точном дереве.
 
 on:
   push:
@@ -22,11 +21,17 @@ on:
       - '!vera3/docs/**/*.md'
       - '.github/workflows/deploy.yml'
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - 'vera3/**'
       - '!vera3/docs/**/*.md'
       - '.github/workflows/deploy.yml'
   workflow_dispatch:
+    inputs:
+      recovery_base:
+        description: Last SHA verified on production (optional when GitHub deployment history is available)
+        type: string
+        required: false
 
 # PR получает свою группу на ветку и отменяет устаревшие прогоны. Всё, что
 # ведёт в продакшн (push в master, ручной запуск), стоит в общей очереди и
@@ -43,14 +48,15 @@ env:
   CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
   CI_PR_HEAD: ${{ github.event.pull_request.head.sha }}
   CI_HEAD: ${{ github.sha }}
+  CI_PREMERGE: ${{ github.event_name == 'pull_request' && (startsWith(github.head_ref, 'release/') || github.event.action == 'ready_for_review') }}
+  CI_MANUAL: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master' }}
 
 jobs:
   # ─── 1. Docs gate ────────────────────────────────────────────────────────
   # Blocks the run if vera3/services or vera3/shared changed without
   # vera3/docs being updated, or if a new MCP tool, environment variable or table
   # is not named there. Opt-out per commit: `docs-not-needed`.
-  # On master it also asks whether this exact tree already passed the full CI as a
-  # release/* pull request. A step, not a job: a skipped job would skip its dependants.
+  # Only a PR about to merge runs the full suite. Production verifies the tested tree.
   docs:
     runs-on: ubuntu-latest
     timeout-minutes: 3
@@ -59,39 +65,100 @@ jobs:
       actions: read
     outputs:
       tested: ${{ steps.reuse.outputs.tested }}
+      full: ${{ steps.scope.outputs.full }}
+      browser: ${{ steps.scope.outputs.browser }}
+      full_browser: ${{ steps.scope.outputs.full_browser }}
+      base: ${{ steps.scope.outputs.base }}
+      quick: ${{ steps.scope.outputs.quick }}
     steps:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
+      - name: Plan checks for this revision
+        id: scope
+        shell: bash
+        env:
+          CI_RECOVERY_BASE: ${{ inputs.recovery_base }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          if [ "$CI_MANUAL" = true ]; then
+            BASE="$CI_RECOVERY_BASE"
+            if [ -z "$BASE" ]; then
+              BASE="$(python3 vera3/scripts/ci_reuse_tests.py --recovery-base)" || {
+                echo '::error::No verified deployed base. Pass recovery_base from the last deployed-sha.'
+                exit 1
+              }
+            fi
+            if [[ ! "$BASE" =~ ^[0-9a-f]{40}$ ]] || ! git merge-base --is-ancestor "$BASE" "$CI_HEAD"; then
+              echo '::error::recovery_base must be the deployed commit and an ancestor of master.'
+              exit 1
+            fi
+          else
+            BASE="$(bash vera3/scripts/ci_diff_base.sh)"
+          fi
+          browser_unknown=false
+          if ! browser="$(python3 vera3/scripts/ci_browser_scope.py "$BASE" "$CI_HEAD")"; then
+            echo '::warning::Browser scope could not be determined; include Chromium.'
+            browser=true
+            browser_unknown=true
+          fi
+          full=false
+          if [ "$CI_PREMERGE" = true ] || [ "$CI_MANUAL" = true ]; then full=true; fi
+          full_browser=false
+          if [ "$full" = true ] || [ "$browser_unknown" = true ]; then full_browser=true; fi
+          quick='{"unit":[],"browser":[]}'
+          if [ "$CI_EVENT" = pull_request ] && [ "$full" = false ]; then
+            if ! quick="$(python3 vera3/scripts/ci_browser_scope.py --quick "$BASE" "$CI_HEAD")"; then
+              if [ "$browser" != true ]; then
+                echo '::error::Affected tests could not be selected. Check the comparison base and rerun.'
+                exit 1
+              fi
+              quick='{"unit":[],"browser":["tests/unit/test_console_gestures.py"],"incomplete":true}'
+            fi
+          fi
+          echo "base=$BASE" >> "$GITHUB_OUTPUT"
+          echo "full=$full" >> "$GITHUB_OUTPUT"
+          echo "browser=$browser" >> "$GITHUB_OUTPUT"
+          echo "full_browser=$full_browser" >> "$GITHUB_OUTPUT"
+          echo "quick=$quick" >> "$GITHUB_OUTPUT"
+          echo "::notice::full pre-merge or recovery checks: $full, interface changes: $browser"
       - name: Verify vera3/docs updated alongside code
         shell: bash
-        run: |
-          BASE="$(bash vera3/scripts/ci_diff_base.sh)"
-          bash vera3/scripts/ci_gate_docs.sh "$BASE" "$CI_HEAD"
+        env:
+          CHECK_BASE: ${{ steps.scope.outputs.base }}
+        run: bash vera3/scripts/ci_gate_docs.sh "$CHECK_BASE" "$CI_HEAD"
       # The merge commit of a pull request is not its head_sha, so the run names the tree it tests.
-      - name: Record the tree a release branch is tested with
+      - name: Record the tested tree and browser scope
         id: tree
-        if: github.event_name == 'pull_request' && startsWith(github.head_ref, 'release/')
+        if: env.CI_PREMERGE == 'true'
+        env:
+          BROWSER_REQUIRED: ${{ steps.scope.outputs.browser }}
         run: |
           git rev-parse "HEAD^{tree}" > tested-tree
-          echo "tree=$(cat tested-tree)" >> "$GITHUB_OUTPUT"
+          mode=no-browser
+          if [ "$BROWSER_REQUIRED" = true ]; then mode=browser; fi
+          echo "artifact=tested-tree-$(cat tested-tree)-$mode" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v7
-        if: steps.tree.outputs.tree
+        if: steps.tree.outputs.artifact
         with:
-          name: tested-tree-${{ steps.tree.outputs.tree }}
+          name: ${{ steps.tree.outputs.artifact }}
           path: tested-tree
           if-no-files-found: error
           overwrite: true
           retention-days: 2
-      - name: Reuse the release branch result for the same tree
+      - name: Require pre-merge proof for the same tree
         id: reuse
         if: github.event_name == 'push'
         env:
           GITHUB_TOKEN: ${{ github.token }}
+          CI_BROWSER_REQUIRED: ${{ steps.scope.outputs.browser }}
         run: |
           tested=$(python3 vera3/scripts/ci_reuse_tests.py)
           echo "tested=$tested" >> "$GITHUB_OUTPUT"
-          echo "::notice::same tree already tested: $tested"
+          if [ "$tested" != true ]; then
+            echo '::error::No successful pre-merge run for this exact tree. Follow the recovery procedure in deploy-ops.md.'
+            exit 1
+          fi
 
   # ─── 2. Quality gate ─────────────────────────────────────────────────────
   # Статические проверки диффа и быстрые проверки монитора перед полным pytest:
@@ -103,6 +170,7 @@ jobs:
   #   (e) OOM, debounce уведомлений и другие короткие проверки монитора.
   # Opt-out per commit: `docs-not-needed` (skips d only).
   quality:
+    needs: docs
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -112,8 +180,10 @@ jobs:
       - name: Compute diff base
         id: base
         shell: bash
+        env:
+          CHECK_BASE: ${{ needs.docs.outputs.base }}
         run: |
-          BASE="$(bash vera3/scripts/ci_diff_base.sh)"
+          BASE="$CHECK_BASE"
           echo "base=$BASE" >> "$GITHUB_OUTPUT"
           echo "head=$CI_HEAD" >> "$GITHUB_OUTPUT"
           echo "Diff base: $BASE → $CI_HEAD (event: $CI_EVENT)"
@@ -183,17 +253,13 @@ jobs:
   collect:
     name: collect (${{ matrix.packages }})
     needs: docs
-    if: needs.docs.outputs.tested != 'true'
+    if: needs.docs.outputs.full == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - packages: test
-            tests: tests/
-          - packages: e2e-packages
-            tests: $(grep -lw chromium tests/unit/test_*.py)
+        packages: ${{ fromJSON(needs.docs.outputs.browser == 'true' && '["test","e2e-packages"]' || '["test"]') }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
@@ -217,7 +283,12 @@ jobs:
           TOKEN_SECRET: "00000000000000000000000000000000000000000000"
           INTERNAL_SECRET: test-internal-secret
           CONSOLE_E2E: "1"
-        run: python -m pytest ${{ matrix.tests }} --collect-only -q | tail -n 100
+        run: |
+          if [ "${{ matrix.packages }}" = e2e-packages ]; then
+            python -m pytest $(grep -lw chromium tests/unit/test_*.py) --collect-only -q | tail -n 100
+          else
+            python -m pytest tests/ --collect-only -q | tail -n 100
+          fi
 
   # ─── 3. Test gate ────────────────────────────────────────────────────────
   # pytest в три параллельных job'а: шард берёт свою часть файлов
@@ -226,7 +297,7 @@ jobs:
   # прогоне: каждый шард пишет и непокрытые файлы пакетов (source в --cov).
   test-shard:
     needs: [docs, quality, collect]
-    if: needs.docs.outputs.tested != 'true'
+    if: needs.docs.outputs.full == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 25   # 22.12.2026: на медленных раннерах шард упёрся в 15 минут на 96%
     strategy:
@@ -315,7 +386,12 @@ jobs:
   # Сводка покрытия всех шардов: пакетные пороги и diff-cover — те же, что
   # были при одном прогоне pytest.
   test:
-    needs: test-shard
+    needs: [docs, quality, test-shard]
+    if: >-
+      !cancelled() && needs.docs.result == 'success' && needs.quality.result == 'success'
+      && ((needs.docs.outputs.full == 'true' && needs.test-shard.result == 'success')
+      || (github.event_name == 'pull_request' && needs.docs.outputs.full != 'true'
+      && toJSON(fromJSON(needs.docs.outputs.quick).unit) != '[]'))
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -331,13 +407,31 @@ jobs:
             vera3/scripts/ci_constraints.txt
             vera3/shared/constraints/*.txt
       - name: Install
+        if: needs.docs.outputs.full == 'true'
         run: bash vera3/scripts/ci_install.sh report
+      - name: Install for affected unit tests
+        if: needs.docs.outputs.full != 'true'
+        run: bash vera3/scripts/ci_install.sh test
+      - name: Run affected unit tests
+        if: needs.docs.outputs.full != 'true'
+        working-directory: vera3
+        env:
+          TEST_FILES: ${{ toJSON(fromJSON(needs.docs.outputs.quick).unit) }}
+          TOKEN_SECRET: "00000000000000000000000000000000000000000000"
+          INTERNAL_SECRET: test-internal-secret
+          TELEGRAM_API_ID: "1"
+          TELEGRAM_API_HASH: test
+          TELEGRAM_PHONE: "+10000000000"
+        run: |
+          python -c 'import json, os, subprocess, sys; sys.exit(subprocess.call([sys.executable, "-m", "pytest", "-q", "--", *json.loads(os.environ["TEST_FILES"])]))'
       - uses: actions/download-artifact@v8
+        if: needs.docs.outputs.full == 'true'
         with:
           pattern: coverage-*
           path: vera3/coverage-parts
 
       - name: Combine coverage + per-package floors
+        if: needs.docs.outputs.full == 'true'
         working-directory: vera3
         run: |
           python -m coverage combine coverage-parts/*/.coverage
@@ -346,10 +440,13 @@ jobs:
           python scripts/check_coverage.py coverage.xml
 
       - name: Diff-cover (new lines)
+        if: needs.docs.outputs.full == 'true'
         # Только строки этого диффа; пороги по пакетам — в ci_gate_diffcover.sh.
         shell: bash
+        env:
+          CHECK_BASE: ${{ needs.docs.outputs.base }}
         run: |
-          BASE="$(bash vera3/scripts/ci_diff_base.sh)"
+          BASE="$CHECK_BASE"
           if ! git diff --name-only "$BASE" "$CI_HEAD" | grep -E '^vera3/.*\.py$' >/dev/null; then
             echo "No .py changes — skip diff-cover"
             exit 0
@@ -357,6 +454,7 @@ jobs:
           bash vera3/scripts/ci_gate_diffcover.sh "$BASE"
 
       - name: Lint whole tree with ruff (informational)
+        if: needs.docs.outputs.full == 'true'
         working-directory: vera3
         run: ruff check shared services tests --output-format=github
         continue-on-error: true  # warning, not blocking yet
@@ -364,6 +462,8 @@ jobs:
   # Информационный mypy — отдельным параллельным job: в хвосте `test` он
   # съедал остаток таймаута. В needs у deploy его нет, падение не блокирует.
   typecheck:
+    needs: docs
+    if: needs.docs.outputs.full == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -389,13 +489,17 @@ jobs:
   # на медленной машине упёрся в 20 минут на 83%.
   console-e2e:
     needs: [docs, quality, collect]
-    if: needs.docs.outputs.tested != 'true'
+    if: >-
+      !cancelled() && needs.docs.result == 'success' && needs.quality.result == 'success'
+      && needs.docs.outputs.browser == 'true'
+      && ((needs.docs.outputs.full == 'true' && needs.collect.result == 'success')
+      || (github.event_name == 'pull_request' && needs.docs.outputs.full != 'true'))
     runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5]
+        shard: ${{ fromJSON(needs.docs.outputs.full_browser == 'true' && '[1,2,3,4,5]' || '[1]') }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
@@ -415,16 +519,31 @@ jobs:
           sudo timeout -k 10 60 dpkg --configure -a || true
           timeout -k 10 480 bash vera3/scripts/ci_install.sh e2e
       - name: Console in Chromium (375/768/1280)
+        if: needs.docs.outputs.full_browser == 'true'
         working-directory: vera3
         env:
           CONSOLE_E2E: "1"
           PYTEST_SHARD: ${{ matrix.shard }}/5
         # Отбор по фикстуре chromium, а не по имени: по маске *_browser.py 13 файлов не запускались нигде.
         run: pytest $(grep -lw chromium tests/unit/test_*.py) -q
+      - name: Run affected Chromium tests
+        if: needs.docs.outputs.full_browser != 'true'
+        working-directory: vera3
+        env:
+          CONSOLE_E2E: "1"
+          TEST_FILES: ${{ toJSON(fromJSON(needs.docs.outputs.quick).browser) }}
+        run: |
+          python -c 'import json, os, subprocess, sys; sys.exit(subprocess.call([sys.executable, "-m", "pytest", "-q", "--", *json.loads(os.environ["TEST_FILES"])]))'
+      - name: Verify affected tests were selected
+        if: needs.docs.outputs.full != 'true' && fromJSON(needs.docs.outputs.quick).incomplete == true
+        run: |
+          echo '::error::Chromium ran, but affected unit tests could not be selected.'
+          exit 1
 
   # ─── 4. Early Docker validation on PRs ──────────────────────────────────
   image-plan:
-    if: github.event_name == 'pull_request'
+    needs: docs
+    if: github.event_name == 'pull_request' && needs.docs.outputs.full == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 3
     outputs:
@@ -437,9 +556,9 @@ jobs:
         shell: bash
         env:
           CI_HEAD_REF: ${{ github.head_ref }}
+          CHECK_BASE: ${{ needs.docs.outputs.base }}
         run: |
-          BASE="$(bash vera3/scripts/ci_diff_base.sh)"
-          services=$(python3 vera3/scripts/ci_docker_services.py "$BASE" "$CI_HEAD")
+          services=$(python3 vera3/scripts/ci_docker_services.py "$CHECK_BASE" "$CI_HEAD")
           echo "services=$services" >> "$GITHUB_OUTPUT"
           echo "Early Docker builds: $services"
 
@@ -475,13 +594,14 @@ jobs:
   # ─── 5. Deploy ───────────────────────────────────────────────────────────
   # Только push в master (или ручной запуск на master); needs — все гейты.
   deploy:
-    # Skipped tests are accepted only with the docs job's proof that this tree passed them.
+    # Normal pushes must carry proof. Manual recovery on master can verify a tree anew.
     if: >-
       !cancelled() && github.event_name != 'pull_request' && github.ref == 'refs/heads/master'
       && needs.docs.result == 'success' && needs.quality.result == 'success'
       && (needs.docs.outputs.tested == 'true'
-      || (needs['test-shard'].result == 'success' && needs.test.result == 'success'
-      && needs['console-e2e'].result == 'success'))
+      || (github.event_name == 'workflow_dispatch' && needs['test-shard'].result == 'success'
+      && needs.test.result == 'success' && (needs.docs.outputs.browser != 'true'
+      || needs['console-e2e'].result == 'success')))
     needs: [docs, quality, test-shard, test, console-e2e]
     runs-on: ubuntu-latest
     # 25, а не 15: опрос занятого замка до десяти минут плюс сам деплой до
@@ -591,14 +711,13 @@ jobs:
           R_COLLECT: ${{ needs.collect.result }}
           R_SHARDS: ${{ needs['test-shard'].result }}
           R_TEST: ${{ needs.test.result }}
-          R_BUILD: ${{ needs.build.result }}
           R_E2E: ${{ needs['console-e2e'].result }}
           R_DEPLOY: ${{ needs.deploy.result }}
         run: |
           [ -z "$BOT_TOKEN" ] && exit 0
           [ -z "$OWNER_ID" ] && exit 0
           FAILED=""
-          for pair in "docs:$R_DOCS" "quality:$R_QUALITY" "collect:$R_COLLECT" "test-shard:$R_SHARDS" "test:$R_TEST" "console-e2e:$R_E2E" "build:$R_BUILD" "deploy:$R_DEPLOY"; do
+          for pair in "docs:$R_DOCS" "quality:$R_QUALITY" "collect:$R_COLLECT" "test-shard:$R_SHARDS" "test:$R_TEST" "console-e2e:$R_E2E" "deploy:$R_DEPLOY"; do
             case "${pair#*:}" in
               failure) FAILED="$FAILED ${pair%%:*}";;
               cancelled) FAILED="$FAILED ${pair%%:*}(cancelled)";;

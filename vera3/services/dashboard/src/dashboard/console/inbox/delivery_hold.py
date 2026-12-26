@@ -7,7 +7,8 @@ from datetime import datetime, timedelta
 from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
 from vera_shared.db.models_room import RoomTaskRow as Task
-from vera_shared.office import common_pool, pm_models
+from vera_shared.office import common_pool
+from vera_shared.room import personal
 from vera_shared.room.personal import is_personal
 
 from dashboard.console.inbox import jobs, pickup_backoff
@@ -26,7 +27,7 @@ async def shared(db: AsyncSession, task: Task) -> Row | None:
 async def _withdrawn(db: AsyncSession, task: Task, ticket: Row) -> bool:
     """A corrected project or a device added to the text ends a request that only the old state allowed."""
     if is_personal(task):
-        return not pm_models.private_recipient(ticket.get("recipient") or "", task.responsible)
+        return not personal.private_recipient(ticket.get("recipient") or "", task.responsible)
     return bool(ticket.get("pool")) and not await shared(db, task)
 
 

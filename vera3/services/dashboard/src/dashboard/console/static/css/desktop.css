@@ -56,7 +56,7 @@ button.desk-metric:hover,.desk-timeline button:hover { background:var(--pane); }
 .desktop .home details section { margin-top:12px; }
 .desktop .home .ask { padding-block:6px; }
 .subsections { display:flex; flex:none; width:fit-content; max-width:calc(100% - 28px); overflow:auto; gap:2px; margin:8px 14px; padding:2px; border-radius:var(--radius-pill); background:var(--glass-track); scrollbar-width:thin; }
-.subtab { white-space:nowrap; font-size:var(--fs-m); border-radius:var(--radius-pill); min-height:calc(var(--target) - 4px); padding:0 12px; line-height:20px; font-weight:var(--fw-medium); color:var(--muted); }
+.subtab { white-space:nowrap; font-size:var(--fs-m); border-radius:var(--radius-pill); min-height:var(--target); padding:0 12px; line-height:20px; font-weight:var(--fw-medium); color:var(--muted); }
 .subtab:hover { color:var(--ink); }
 .subtab[aria-pressed=true] { background:var(--thumb); color:var(--ink); box-shadow:var(--shadow-control); }
 @media(max-width:850px){

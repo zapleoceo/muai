@@ -3,7 +3,11 @@
 PM отмечает работу разработчику событием `qa_required` в комнате main.
 Разработчик сохраняет аренду и сдаёт открытый или уже слитый PR через `room_task_qa_submit`
 с номером PR, полным SHA, fencing token и текущим instance. Поддерживаются
-`zapleoceo/muai`, `zapleoceo/AIbroker` и `zapleoceo/sniffer` с базой master.
+`zapleoceo/muai`, `zapleoceo/AIbroker` и `zapleoceo/sniffer` с базой `master`,
+а также `zapleoceo/veranda_my` с базой `main`. Для Veranda подтверждением CI
+служит запуск `.github/workflows/ci.yml` по событию `pull_request` на точном SHA.
+Проверка целевой ветки PR и проверка вхождения слияния используют одну функцию
+`qa_landing.release_branch`.
 
 ## Расписание и восстановление
 
@@ -57,10 +61,9 @@ PM отмечает работу разработчику событием `qa_r
 независимость не доказана, и `require_independent` отказывает. `instance` проверяет `reviewer_of`, в событие пишется
 только его номер, без секрета. Резерв помнит экземпляр проверяющего (`reserved_by`), а кто дал заключение, отвечает `verdict_by`. Передавайте `instance` во все вызовы ниже.
 
-Вердикт автоматического ОТК принимается от `claude-sub`, `codex-sub` и, только в очереди `agent.office.qa`, от `opencode-sub`
-(`QUEUE_EXTRA_PROVIDERS` в `llm/subscription_route.py`; `PROVIDERS` и `only_these` не расширены). В другой очереди `served_by` отклоняет его как «unverified model».
+Вердикт автоматического ОТК принимается от подписок `claude-sub`, `codex-sub` и `opencode-sub` (`PROVIDERS` в `llm/subscription_route.py`).
+Ответ другой очереди `served_by` отклоняет как «unverified model».
 Очередь, версия, выбранная и ответившая модель проверяются так же. Брокер называет выбранную модель `opencode-sub/glm-5.3`, а ответившую без поставщика: `glm-5.3`. `served_in` сводит оба имени через `_full` к первому.
-До включения в Брокере поведение прежнее.
 
 1. Вызвать `room_task_qa_available()`. Доступны чужие сдачи, предложенные после технического отказа проверки и собственные резервы. Для следующей страницы
    передать `after` с последним `revision`. Список ничего не захватывает.

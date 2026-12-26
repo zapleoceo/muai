@@ -12,7 +12,7 @@ from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room import RoomTaskQuestionRow as Question
 from vera_shared.db.models_room import RoomTaskRow as Task
-from vera_shared.office import device_route, fitness, pm_models
+from vera_shared.office import device_route, fitness, pm_owner_choice
 from vera_shared.office.dispatcher_names import DISPATCHER
 from vera_shared.office.intake_common import office_room
 from vera_shared.office.self_pickup import in_self_pickup, is_self_pickup
@@ -304,8 +304,8 @@ async def _answer_recipient(db: AsyncSession, row: Task, now: datetime, *,
     if await device_route.requested_machine(db, row) or await check_new_lease(
             db, row, now, agent="watchdog", via="claim"):
         return None
-    policy = await pm_models.policy_for(db, row)
-    fixed = await pm_models.owner_assigned(db, row)
+    policy = await pm_owner_choice.policy_for(db, row)
+    fixed = await pm_owner_choice.owner_assigned(db, row)
     if not row.auto_pickup and not fixed and not review:
         return None
     routes = await selection.pm_routes(
@@ -356,7 +356,7 @@ async def _signal(room: str, key: str, now: datetime, rules: AreaRules | None = 
         pickup = bool(not external and row.auto_pickup and label.state == "unassigned" and attempt > 1
                       and not row.waiting_until and not row.waiting_decision_owner and not row.waiting_reason
                       and not row.pending_handoff_to and not prior.get("stage_at") and await _deps_done(db, row)
-                      and not await pm_models.owner_assigned(db, row))
+                      and not await pm_owner_choice.owner_assigned(db, row))
         pick = await coordinator.choose(db, now, _MANAGER if pickup or attempt == 1 else DISPATCHER)
         target, live = pick.name, pick.live
         if not row.responsible and pick.owner and not external and not recovered and label.state != "answered":

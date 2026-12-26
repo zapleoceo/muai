@@ -57,7 +57,7 @@ FLAGS = (
     Flag("OFFICE_EXCLUDE_PREFIXES", "text", "SIN-,STEP-", "Карточки с этими префиксами не входят в отчёт Офиса", _PULT),
     Flag("OFFICE_EXCLUDE_PROJECTS", "text", "Sintegrum,ИИ-звонилка,SIN,STEP", "Проекты вне отчёта Офиса", _PULT),
     Flag("OFFICE_ACTIVE_ONLY_PROJECTS", "text", "Orchestra,Lamas,SinHRM", "Проекты, где в отчёте только активные карточки", _PULT),
-    Flag("OFFICE_JANITOR_REPOS", "text", "", "Репозитории, чьи PR проверяет сторож карточек; пусто — список в коде", _PULT),
+    Flag("OFFICE_JANITOR_REPOS", "text", "", "Репозитории, чьи PR проверяет сторож карточек; пусто — список в коде", OFFICE),
     Flag("OFFICE_MAIL_INTAKE", "mode", "off", "Письма GitHub о падении CI становятся событиями Офиса", INBOX,
          ("off", "dry", "on")),
     Flag("OFFICE_MAIL_ACCOUNTS", "text", "", "Ящики приёма почты; пусто — приём ничего не берёт", INBOX),

@@ -108,7 +108,9 @@ async def test_changed_prompt_between_reservation_and_post(sqlite_db, monkeypatc
 async def test_cached_brief_invalidated_after_prompt_edit(sqlite_db, monkeypatch):
     broker = subscription(monkeypatch)
     key = (await submit())["task_id"]
-    await pm.tick()
+    with monkeypatch.context() as m:
+        m.setattr(pm, "_publish", AsyncMock(side_effect=RuntimeError("storage")))
+        await pm.tick()
     old = await st.require(pm.KIND, key)
     assert old["brief"] and old["state"] == "retry"
     await agent_registry.save_prompt("pm", "updated PM", 0)

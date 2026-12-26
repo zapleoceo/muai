@@ -30,6 +30,10 @@ async def test_registry_preserves_drafts_and_filters_in_existing_agent_cards(ser
         assert await view.locator('[data-key="prompt:vera:dispatcher"]').count() == 1
         assert await section.locator('[data-key="managed:finance"]').count() == 1
         assert await section.locator('[data-key="managed:sniffer"]').count() == 1
+        sniffer_card = section.locator('[data-key="managed:sniffer"]')
+        await sniffer_card.locator(":scope > summary").click()
+        assert await sniffer_card.get_by_label("Промпт агента").is_visible()
+        assert not await sniffer_card.get_by_text("При расшифровке речи", exact=False).count()
         card = section.locator('[data-key="managed:finance"]')
         await card.locator(":scope > summary").click()
         field = card.get_by_label("Промпт агента")

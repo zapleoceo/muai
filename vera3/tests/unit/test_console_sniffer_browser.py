@@ -79,7 +79,8 @@ async def test_sniffer_mobile_bookmarks_filter_retry_and_telegram(served, chromi
     assert writes[0][0] == "reject-retry" and writes[0][1]["key"] == "bike_chat"
     assert re.fullmatch("[0-9a-f]{32}", writes[0][1]["request_id"])
     assert await browser.no_sideways_scroll(page)
-    await panel.get_by_role("link", name="Сессия Telegram").click()
+    assert await panel.get_by_role("navigation", name="Разделы SnifferBot").get_by_role("link").count() == 2
+    await panel.get_by_role("link", name="Сессия Telegram в Агентах").click()
     await page.wait_for_url("**/#agents-live")
     panel = page.locator('[data-key="managed:sniffer"]')
     await panel.get_by_role("button", name="Получить код").click()

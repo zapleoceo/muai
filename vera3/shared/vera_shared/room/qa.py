@@ -8,6 +8,7 @@ from __future__ import annotations
 import re
 from contextlib import nullcontext
 from datetime import timedelta
+from typing import Literal, get_args
 
 from sqlalchemy import select
 
@@ -47,7 +48,8 @@ async def _guard(db, row):
 
 KINDS = ("qa_required", "qa_submitted", "qa_running", "qa_fallback", "qa_passed", "qa_rejected", "qa_deployed")
 WORKER = "office-qa"
-REPOS = ("muai", "AIbroker", "sniffer")
+Repository = Literal["muai", "AIbroker", "sniffer", "veranda_my"]
+REPOS = get_args(Repository)
 SHA = re.compile("[0-9a-f]{40}")
 
 
