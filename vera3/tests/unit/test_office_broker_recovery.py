@@ -40,7 +40,7 @@ pytestmark = pytest.mark.asyncio
 
 async def test_stop_settles_a_run_that_finished_unread(sqlite_db, env) -> None:  # noqa: F811
     ex, broker = await _completed(sqlite_db)
-    await ex.stop()
+    await ex.stop(cancel=True)
     task = await _task(sqlite_db)
     assert (task.status, task.lease_holder, broker.cancelled) == ("blocked", None, [101])
     assert BRANCH in task.note and "completed" in task.note
@@ -58,22 +58,22 @@ async def test_cancel_during_the_push_keeps_the_branch(
         broker.emit(run_id, "run.cancelled")
 
     monkeypatch.setattr(broker, "cancel", finishes_the_push)
-    await ex.stop()
+    await ex.stop(cancel=True)
     task = await _task(sqlite_db)
     assert task.status == "blocked" and f"ветка {BRANCH}, SHA {SHA}" in task.note
     await _not_rerun(sqlite_db, broker)
 
 
 @pytest.mark.parametrize("unread", [False, True])
-async def test_stop_without_a_seen_end_blocks_the_card(
+async def test_stop_without_a_seen_end_leaves_the_check_to_the_next(
         sqlite_db, env, monkeypatch, unread) -> None:  # noqa: F811
     monkeypatch.setattr(broker_stop, "STOP_WAIT_S", 0)
     ex, broker = await _running(sqlite_db)
     broker.ends_on_cancel = False
     broker.events_refusal = "unavailable" if unread else None
-    await ex.stop()
+    await ex.stop(cancel=True)
     task = await _task(sqlite_db)
-    assert task.status == "blocked" and "its end was not seen" in task.note
+    assert task.status == "open" and "its end was not seen" in task.note
 
 
 async def _reopen(db) -> None:
@@ -161,7 +161,7 @@ async def test_dead_run_without_a_branch_allows_a_new_one(sqlite_db, env) -> Non
 
 
 @pytest.mark.parametrize(("code", "reason"), [
-    ("worker_lost", "returned_run_lost"), ("workspace_disk_full", "returned_host_fault"),
+    ("workspace_lost", "returned_run_lost"), ("workspace_disk_full", "returned_host_fault"),
     ("quota_exhausted", "returned_quota"),
 ])
 async def test_server_fault_of_a_dead_earlier_run_is_counted_and_pauses(
@@ -182,12 +182,12 @@ async def test_unreadable_earlier_run_starts_nothing(sqlite_db, env) -> None:  #
     _, broker = await _running(sqlite_db)
     broker.events_refusal = "unavailable"
     ex = await _next_executor(sqlite_db, broker)
-    task = await _task(sqlite_db)
-    assert (task.status, ex.runs, len(broker.submitted)) == ("blocked", {}, 1)
-    assert "earlier broker run 101 not read" in task.note
-    broker.events_refusal = None  # владелец вернул карточку: доводится тот же прогон
-    ex = await _next_executor(sqlite_db, broker)
+    assert (await _task(sqlite_db)).status == "in_progress"
     assert len(broker.submitted) == 1 and ex.runs[("main", "t1")].run_id == 101
+    broker.events_refusal = None  # Брокер ответил: доводится тот же прогон
+    broker.emit(101, "run.completed", final_text="done")
+    await ex.pump()
+    assert (await _task(sqlite_db)).status == "blocked" and len(broker.submitted) == 1
 
 
 @pytest.mark.parametrize("cause", ["policy", "project"])
@@ -217,7 +217,7 @@ async def test_unclear_submission_keeps_its_key_after_reopening(
     broker.lose_answer, broker.refuse_submit = created, None if created else "unavailable"
     ex = await _ready(sqlite_db, broker)
     await _offered(sqlite_db, ex)
-    assert (await _task(sqlite_db)).status == "blocked"
+    assert (await _task(sqlite_db)).status == "in_progress"
     broker.lose_answer, broker.refuse_submit = False, None
     ex = await _next_executor(sqlite_db, broker)
     (req,) = broker.submitted
@@ -236,9 +236,12 @@ async def test_unclear_submission_of_an_edited_card_never_adopts_the_run(
     broker.lose_answer = False
     await _edit(sqlite_db, next_action="Другое задание")
     ex = await _next_executor(sqlite_db, broker)
+    run = ex.runs[("main", "t1")]
+    assert (run.run_id, run.stale, len(broker.submitted)) == (101, "card_changed", 1)
+    broker.emit(101, "run.completed", final_text="done")
+    await ex.pump()
     task = await _task(sqlite_db)
-    assert (task.status, ex.runs, len(broker.submitted)) == ("blocked", {}, 1)
-    assert "verify key office:main:t1:1" in task.note
+    assert (task.status, ex.runs) == ("open", {}) and "run 101 (completed) not adopted" in task.note
 
 
 async def test_definite_refusal_frees_the_card_for_everyone(sqlite_db, env) -> None:  # noqa: F811
@@ -255,8 +258,8 @@ async def test_definite_refusal_frees_the_card_for_everyone(sqlite_db, env) -> N
 
 
 @pytest.mark.parametrize(("change", "line"), [
-    ("text", "текст карточки после постановки прогона изменился"),
-    ("holder", "после прогона карточку брал другой исполнитель"),
+    ("text", "the card was changed since"),
+    ("holder", "the card was taken by another holder since"),
 ])
 async def test_finished_run_of_a_changed_card_is_named_but_not_adopted(
         sqlite_db, env, opened, monkeypatch, change, line) -> None:  # noqa: F811
@@ -279,9 +282,9 @@ async def test_finished_run_of_a_changed_card_is_named_but_not_adopted(
                             fencing_token=taken["fencing_token"])
     ex = await _offer_to_new(sqlite_db, broker)
     task = await _task(sqlite_db)
-    assert (task.status, ex.runs, opened, len(broker.submitted)) == ("blocked", {}, [], 1)
+    assert (task.status, ex.runs, opened, len(broker.submitted)) == ("open", {}, [], 1)
     assert "101" in task.note and BRANCH in task.note and line in task.note
-    await _next_executor(sqlite_db, broker)  # итог сверен человеком: дальше — новый прогон
+    await _next_executor(sqlite_db, broker)  # дальше — новый прогон
     assert len(broker.submitted) == 2
 
 

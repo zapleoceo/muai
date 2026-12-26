@@ -143,10 +143,10 @@ async def test_completed_run_opens_a_pr_and_asks_the_release_owner_once(
     ex, broker = await _completed(sqlite_db)
     real, failures = broker_runs.release_run, [RuntimeError("database")]
 
-    async def flaky(*args) -> None:
+    async def flaky(*args, **kw) -> None:
         if failures:
             raise failures.pop()
-        await real(*args)
+        await real(*args, **kw)
 
     monkeypatch.setattr(broker_runs, "release_run", flaky)
     await ex.pump()
@@ -214,7 +214,7 @@ async def test_shutdown_while_opening_the_pr_does_not_reopen_the_card(
     ex, broker = await _completed(sqlite_db)
     with pytest.raises(asyncio.CancelledError):
         await ex.pump()
-    await ex.stop()
+    await ex.stop(cancel=True)
     task = await _task(sqlite_db)
     assert (task.status, task.lease_holder, broker.cancelled) == ("blocked", None, [])
     assert "PR не открыт (executor_stopped)" in task.note and SHA in task.note
@@ -509,13 +509,13 @@ async def test_worker_lost_right_after_the_push_is_unconfirmed(
     await _not_rerun(sqlite_db, broker)
 
 
-async def test_lost_run_whose_branch_is_absent_returns_the_card(
+async def test_lost_run_whose_branch_is_absent_goes_on(
         sqlite_db, env, opened, monkeypatch) -> None:  # noqa: F811
     _lookup(monkeypatch, "absent")
-    ex, _ = await _ended(sqlite_db, "failed", "workspace.publishing")
+    ex, broker = await _ended(sqlite_db, "failed", "workspace.publishing")
     await ex.pump()
-    task = await _task(sqlite_db)
-    assert task.status == "open" and "такой ветки нет" in task.note
+    await ex.pump()
+    assert (await _task(sqlite_db)).status == "in_progress" and len(broker.submitted) == 2
 
 
 async def test_publishing_alone_does_not_end_the_run(sqlite_db, env) -> None:  # noqa: F811

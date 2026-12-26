@@ -1,5 +1,5 @@
 """Незакрытую постановку первым получает тот, кто её ставил: другому брокер на тот же ключ ответит
-409. Прежнего нет — карточку берёт другой, второго прогона не ставит и называет прежнего."""
+409. Прежнего нет — карточку берёт другой и доводит тот же прогон, второго не ставит."""
 from __future__ import annotations
 
 import pytest
@@ -24,7 +24,9 @@ async def _unclear(db, monkeypatch) -> tuple:
     ex = await _ready(db, broker)
     await _grant(PRINCIPAL, OTHER)
     await _offered(db, ex)
-    assert (await _task(db)).status == "blocked"
+    assert (await _task(db)).status == "in_progress"
+    ex.runs.clear()  # цикл стоял дольше аренды
+    await ex._hello()
     broker.lose_answer = False
     return ex, broker
 
@@ -78,7 +80,7 @@ async def test_paused_submitter_keeps_the_card_until_it_falls_silent(
         assert await offers_repo.submitter_first(s, "main", "t1", second) == second
 
 
-async def test_the_other_executor_names_the_missing_submitter(
+async def test_the_other_executor_leads_the_run_of_the_missing_submitter(
         sqlite_db, env, monkeypatch) -> None:  # noqa: F811
     from office_e4_synthetic import router
     from vera_shared.office.executors.broker_marks import open_mark, submitter_of
@@ -89,10 +91,8 @@ async def test_the_other_executor_names_the_missing_submitter(
     other = await _other(broker)
     assert await live.offer_due(router(), "main", "t1") == 1
     await other.tick()
-    task = await _task(sqlite_db)
-    assert (task.status, other.runs, len(broker.submitted)) == ("blocked", {}, 1)
-    assert "verify key office:main:t1:1" in task.note
-    assert f"submitted by {PRINCIPAL}, which was not available" in task.note
+    assert (await _task(sqlite_db)).lease_holder == OTHER
+    assert other.runs[("main", "t1")].run_id == 101 and len(broker.submitted) == 1
     async with sqlite_db() as s:  # след другого исполнителя прежнего не забывает
         mark = await open_mark(s, "main", "t1")
         assert (mark.agent, submitter_of(mark)) == (OTHER, PRINCIPAL)

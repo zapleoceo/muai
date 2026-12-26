@@ -100,6 +100,11 @@ async def task_offers(s: AsyncSession, room: str, task_id: str,
         .with_for_update())).scalars().all()
 
 
+def executor_gone(status: str | None, seen: datetime | None, now: datetime) -> bool:
+    """Экземпляр остановлен, снят с учёта или давно молчит."""
+    return status is None or status in _GONE or seen is None or seen <= now - SUBMITTER_SILENT
+
+
 async def submitter_first(s: AsyncSession, room: str, task_id: str,
                           ranked: tuple[str, ...]) -> tuple[str, ...]:
     """Карточка с незакрытой постановкой: пока на связи тот, кто её ставил, она идёт только ему.
@@ -108,7 +113,7 @@ async def submitter_first(s: AsyncSession, room: str, task_id: str,
     if (mark := await open_mark(s, room, task_id)) is None:
         return ranked
     ex = OfficeExecutorRow
-    own = {ident: ex_status not in _GONE and seen > utc_naive_now() - SUBMITTER_SILENT
+    own = {ident: not executor_gone(ex_status, seen, utc_naive_now())
            for ident, ex_status, seen in await s.execute(
                select(ex.executor_id, ex.status, ex.last_seen_at).where(
                    ex.principal == submitter_of(mark)))}

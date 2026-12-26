@@ -1,8 +1,8 @@
 """Внимание для набора задач: подтягивает вопросы, паузы и время захвата одним заходом.
 
 Число запросов зависит только от числа частей `owner_block.key_parts`, не от карточек: из
-событий база отдаёт по карточке последнюю паузу владельца и держателя, последний захват и
-последнюю отсрочку (`owner_block.last_events`), а не всю историю."""
+событий база отдаёт по карточке последнюю паузу владельца и держателя, последний захват,
+последнюю отсрочку и последнее слово о сдаче на проверку (`owner_block.last_events`), а не всю историю."""
 from __future__ import annotations
 
 from dataclasses import replace
@@ -34,11 +34,12 @@ from vera_shared.room.owner_block import (
     snooze_event,
     snooze_of,
 )
+from vera_shared.room.review_guard import hand_in_news, handed_in
 from vera_shared.room.task_view import task_dict
 from vera_shared.room.work_start import BATCH
 from vera_shared.timeutil import parse_iso_naive
 
-CLAIMED, SNOOZE = "claimed", "snooze"
+CLAIMED, SNOOZE, HAND_IN = "claimed", "snooze", "hand_in"
 
 
 async def _question_helpers(s: AsyncSession, cards: dict[tuple[str, str], RoomTaskRow],
@@ -69,11 +70,12 @@ async def _question_helpers(s: AsyncSession, cards: dict[tuple[str, str], RoomTa
 
 
 def attention_slots() -> dict[str, Any]:
-    """Условия `last_events` для внимания: паузы, последний захват и последняя отсрочка.
+    """Условия `last_events` для внимания: паузы, последний захват, последняя отсрочка и сдача на проверку.
 
     Для отсрочки берётся последнее из явной отсрочки владельца и его «Продолжить»: отчёты
     сторожа под условие не попадают и её не отменяют."""
-    return {**pause_slots(), CLAIMED: RoomTaskEventRow.kind == "claimed", SNOOZE: snooze_event()}
+    return {**pause_slots(), CLAIMED: RoomTaskEventRow.kind == "claimed", SNOOZE: snooze_event(),
+            HAND_IN: hand_in_news()}
 
 
 async def _first_question_marks(s: AsyncSession, part: list[Key],
@@ -121,7 +123,8 @@ async def attention_map(s: AsyncSession, rows: list[RoomTaskRow],
             paused=any(folded.values()), owner_paused=folded[BY_OWNER],
             snoozed_until=snooze_of(marks.get(SNOOZE)),
             claimed_at=claim[2] if claim else None,
-            answered_at=answered.get(key))
+            answered_at=answered.get(key),
+            in_review=r.status == "blocked" and handed_in(marks.get(HAND_IN)))
         if claim and (claim[3] or {}).get(BATCH):
             found[key] = replace(found[key], batched=True)
     return found
