@@ -100,14 +100,14 @@ async def test_work_journal_displays_progress_review(chromium, served, monkeypat
     async with get_session() as db:
         db.add(Task(room="main", task_id="personal-card", created_by="dot"))
         db.add(Event(room="main", task_id="personal-card", kind="progress", agent="dot",
-                     text="Проверены 12 экранов", at=NOW))
+                     text="failed: Проверены 12 экранов", at=NOW))
     page, screen, problems = await open_section(chromium, served, monkeypatch, "office-journal", 1280)
     row = screen.locator(".jr-row").filter(has_text="Отчёт о работе")
     await row.get_by_text("Есть отчёт").wait_for()
     await row.get_by_role("button", name="Отчёт о работе").click()
     details = screen.locator(".jr-more")
     await details.get_by_text("Что сделано", exact=True).wait_for()
-    assert await details.get_by_text("Проверены 12 экранов", exact=True).is_visible()
+    assert await details.get_by_text("failed: Проверены 12 экранов", exact=True).is_visible()
     assert problems == []
     await page.context.close()
 
