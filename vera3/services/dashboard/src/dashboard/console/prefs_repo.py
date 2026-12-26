@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any
 
 from sqlalchemy import delete, select, update
@@ -12,8 +12,15 @@ from vera_shared.db.models_console import ConsolePrefRow
 from vera_shared.timeutil import utc_naive_now
 
 
-async def all_prefs(s: AsyncSession) -> dict[str, Any]:
-    return {row.key: row.value for row in (await s.execute(select(ConsolePrefRow))).scalars()}
+def version_text(updated_at: datetime) -> str:
+    """Версия строки для клиента: `updated_at` до микросекунды, клиент возвращает её как есть."""
+    return updated_at.isoformat(timespec="microseconds")
+
+
+async def prefs_with_versions(s: AsyncSession) -> tuple[dict[str, Any], dict[str, str]]:
+    """Значения настроек и их версии (`version_text`) одним запросом."""
+    rows = (await s.execute(select(ConsolePrefRow.key, ConsolePrefRow.value, ConsolePrefRow.updated_at))).all()
+    return {key: value for key, value, _ in rows}, {key: version_text(at) for key, _, at in rows}
 
 
 MAX_ATTEMPTS = 5
@@ -57,6 +64,38 @@ async def update_pref(s: AsyncSession, key: str, decide: Callable[[Any], Any]) -
         if done.rowcount:
             return True
     return False
+
+
+async def put_pref_seen(s: AsyncSession, key: str, value: Any, seen: datetime | None) -> bool:
+    """Запись по версии, которую видел клиент: `seen` — его `updated_at`, None — строки тогда не было.
+
+    `value` None удаляет. Строка другой версии (правка из другой вкладки или с другого устройства) не
+    перезаписывается: False, ничего не записано. Проверка и запись — одно `UPDATE/DELETE … WHERE updated_at`,
+    поэтому чужая правка между ними тоже даёт False. Повтор того же значения ничего не пишет.
+    """
+    stored, version = await _snapshot(s, key)
+    if version != seen:
+        return False
+    if version is None:
+        if value is None:
+            return True
+        s.add(ConsolePrefRow(key=key, value=value, updated_at=utc_naive_now()))
+        try:
+            await s.commit()
+        except IntegrityError:  # другая вкладка успела вставить первой
+            await s.rollback()
+            return False
+        return True
+    where = (ConsolePrefRow.key == key, ConsolePrefRow.updated_at == version)
+    if value is None:
+        done = await s.execute(delete(ConsolePrefRow).where(*where))
+    elif stored == value:
+        return True
+    else:
+        fresh = max(utc_naive_now(), version + timedelta(microseconds=1))
+        done = await s.execute(update(ConsolePrefRow).where(*where).values(value=value, updated_at=fresh))
+    await s.commit()
+    return bool(done.rowcount)
 
 
 async def put_pref(s: AsyncSession, key: str, value: Any) -> None:
