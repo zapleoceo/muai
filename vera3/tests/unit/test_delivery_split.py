@@ -25,7 +25,7 @@ PLACES = {
     "_safe": delivery_safety, "_private_wait": delivery_safety, "_lease_proof": delivery_safety,
     "_accepted": delivery_accept,
     "shared": delivery_hold, "_withdrawn": delivery_hold, "_hold": delivery_hold,
-    "_deliver_pm": delivery_pm,
+    "_deliver_pm": delivery_pm, "_complete_pm_issue": delivery_pm,
     "_warn_owner": delivery_reroute, "_unfit_name": delivery_reroute, "_reroute": delivery_reroute,
     "_role": delivery_reroute, "_retry_automatic": delivery_reroute,
     "_wait_with_server": delivery_wait,

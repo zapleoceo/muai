@@ -29,7 +29,6 @@ from test_pm_complexity import SONNET, _profile
 from vera_mcp.room_redact import task_view
 from vera_shared.db.engine import get_session
 from vera_shared.db.models import UsageLogRow
-from vera_shared.db.models_office_registry import OfficeExecutorRow as Reg
 from vera_shared.db.models_room import (
     RoomMessageRow,
     RoomTaskAnswerRow,
@@ -47,7 +46,7 @@ from vera_shared.office import (
 )
 from vera_shared.office.dispatcher_names import SERVER_DISPATCHER
 from vera_shared.office.request_terms import OWNER_WAITS
-from vera_shared.room import messages, questions, task_queue, tasks
+from vera_shared.room import messages, questions, queue_list, task_queue, tasks
 from vera_shared.room.lease_instances import register_instance
 from vera_shared.room.task_card import read_card
 from vera_shared.room.task_events import record_event
@@ -604,6 +603,8 @@ async def test_a_waiting_brief_shows_what_it_waits_for(broker):
         await worker.tick(schedule=False)
     assert await shown() == [("c", "queued", "Ожидаются правила проекта и PM")]
     assert (await store.rows())[0]["state"] == "queued" and not broker.bodies
+    async with get_session() as db:
+        assert await db.get(RoomTaskRow, ("main", "c")) is None
 
 
 async def test_other_cards_and_excerpts_do_not_reach_the_model(broker):
@@ -700,7 +701,7 @@ async def test_on_off_on_gives_the_brief_one_holder_at_a_time(broker, monkeypatc
     assert (await brief_doc())["state"] == "ready"
 
 
-async def test_drain_takes_nothing_new_and_returns_a_brief_without_an_executor(broker, monkeypatch):
+async def test_drain_takes_nothing_new_and_publishes_one_card_without_an_executor(broker, monkeypatch):
     monkeypatch.setenv("PM_ENGINE", "drain")
     qid = await ask()
     await order()
@@ -708,21 +709,45 @@ async def test_drain_takes_nothing_new_and_returns_a_brief_without_an_executor(b
     assert await store.rows() == [] and await office_pm._claim() is None and await to_owner_when_confirmed(qid)
     monkeypatch.setenv("PM_ENGINE", "on")
     broker.replies = [BRIEF]
-    real = office_pm.executor
     monkeypatch.setattr(office_pm, "executor", AsyncMock(return_value=None))
-    for _ in range(3):
-        await worker.tick(schedule=False)
-    event, = await store.rows()
-    assert event["state"] == "running" and event["due"]  # waits for an executor
+    await worker.tick(schedule=False)
     monkeypatch.setenv("PM_ENGINE", "drain")
     assert (await drive())["state"] == "done"
-    assert (await brief_doc())["brief"] and not (await brief_doc())["engine"]
-    monkeypatch.setattr(office_pm, "executor", real)
-    monkeypatch.setattr(office_pm, "_version", AsyncMock(return_value={
-        k: (await brief_doc())[k] for k in ("prompt_version", "prompt_hash")}))
+    doc = await brief_doc()
+    assert doc["state"] == "ready" and doc["stage"] == office_pm.CHOOSING and doc["qa_required"]
+    assert office_pm.CHOOSING in await receipt_reason()
+    async with st.atomic(), st._use() as db:
+        await office_pm.issue(db, {**doc, "state": "running"})
     monkeypatch.setenv("PM_ENGINE", "off")
-    assert await office_pm.tick()
-    assert (await brief_doc())["state"] == "ready" and len(broker.bodies) == 1  # no second model turn
+    assert not await office_pm.tick() and len(broker.bodies) == 1
+    async with get_session() as db:
+        task = (await db.scalars(select(RoomTaskRow).where(RoomTaskRow.task_id == "c"))).one()
+        assert task.status == "open" and task.auto_pickup and task.lease_holder is None
+        assert task.responsible == SERVER_DISPATCHER and task.waiting_until is None
+        events = await db.scalars(select(RoomTaskEventRow).where(RoomTaskEventRow.task_id == "c"))
+        assert sum((e.data or {}).get("delivery") == "awaiting_executor" for e in events) == 1
+
+
+@pytest.mark.parametrize("project", ["personal", "family"])
+async def test_private_brief_without_executor_stays_private(broker, project, monkeypatch):
+    from vera_shared.room.personal import is_personal
+    from vera_shared.room.privacy import reader, reading_as
+
+    broker.replies = [BRIEF]
+    monkeypatch.setattr(office_pm, "executor", AsyncMock(return_value=None))
+    await order(project=project)
+    assert (await drive())["state"] == "done"
+    async with get_session() as db:
+        task = await db.get(RoomTaskRow, ("main", "c"))
+        assert is_personal(task) and task.status == "open" and not task.lease_holder
+        assert not list(await db.scalars(select(RoomMessageRow)))
+    who = await _worker("Free")
+    with reading_as(await reader(who["agent"], who["instance"])):
+        assert not await queue_list.list_tasks(room="main", status=None, limit=10)
+    assert await _next(who) is None
+    with pytest.raises(tasks.TaskBusy):
+        await tasks.claim(room="main", task_id="c", lease_seconds=600, **who)
+    assert await _next(await _worker("DOT")) == "c"
 
 
 async def test_a_late_reply_of_the_model_changes_nothing_after_the_handover(broker, monkeypatch):
@@ -755,29 +780,15 @@ async def test_with_off_the_registered_role_takes_nothing(broker, monkeypatch):
 
 
 async def test_a_ready_brief_waits_while_the_quota_of_its_executor_is_low(broker, sqlite_db):
-    """The role looks for an executor by the models of the brief it has just got. Without them the issue itself would
-    refuse, as a failure, and after six of them the card would leave without its brief."""
     broker.replies = [BRIEF]
     await add(sqlite_db, here("Acer_Panel"), _profile("Acer_Panel", SONNET), quota("Acer_Panel", used=95))
     await order(project="Vera")
-    for _ in range(pm_brief_role.FAILURES + 3):
-        await worker.tick(schedule=False)
-        assert not await office_pm.tick()  # the old PM leaves the brief to the role
-        event, = await store.rows()
-        await store.save({**event, "due": None})
-    for _ in range(2):  # the second intake shows on the card what the event waits for
-        await worker.tick(schedule=False)
-    event, = await store.rows()
-    assert event["state"] == "running" and not event.get("failures") and not event.get("error")
-    (_, status, reason), = await shown()
-    assert status == "queued" and pm_models.lacking([pm_models.QUOTA_LOW], ("sonnet", "sol")) in reason
+    assert (await drive())["state"] == "done"
+    assert pm_models.lacking([pm_models.QUOTA_LOW], ("sonnet", "sol")) in await receipt_reason()
     async with sqlite_db() as db:
-        assert await db.get(RoomTaskRow, ("main", "c")) is None
-        (await db.get(Reg, "Acer_Panel")).limits = quota("Acer_Panel", used=10).limits  # the window was reset
-        await db.commit()
-    assert (await drive())["state"] == "done" and len(broker.bodies) == 1
-    async with sqlite_db() as db:
-        assert (await db.get(RoomTaskRow, ("main", "c"))).responsible == "Acer_Panel"
+        card = await db.get(RoomTaskRow, ("main", "c"))
+        assert card.responsible == SERVER_DISPATCHER and card.status == "open"
+    assert len(broker.bodies) == 1
     assert (await brief_doc())["state"] == "ready"
 
 
