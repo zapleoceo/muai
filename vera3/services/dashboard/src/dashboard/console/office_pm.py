@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import re
+from collections import Counter
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import uuid4
@@ -213,16 +214,20 @@ async def _held(row: dict) -> dict | None:
     return None
 
 
-async def executor(db, live: dict) -> tuple[str, Any, dict | None] | None:
+async def executor(db, live: dict, lacking: Counter | None = None) -> tuple[str, Any, dict | None] | None:
     """Who gets this brief now: the name, the route and the reason for the common pool.
 
-    In a self-pickup project the card goes to the queue at once: no route, nobody to wait for."""
+    In a self-pickup project the card goes to the queue at once: no route, nobody to wait for.
+    The brief's families and the needs of the request choose the session, the same as on every later hand-out.
+    lacking collects what the live sessions miss, for the reason of the wait."""
     if is_self_pickup(live["project"]):
         return SERVER_DISPATCHER, None, None
     project, goal = live["project"], live["title"] + " " + live["goal"]
     pool = (None if common_pool.device_closed(project, live["title"], live["goal"])
             else common_pool.evidence(project, live["id"], private_project(project)))
-    routes = await selection.pm_routes(db, utc_naive_now(), project, goal, common_pool=bool(pool))
+    routes = await selection.pm_routes(db, utc_naive_now(), project, goal, common_pool=bool(pool),
+                                       skip_task=live["id"], models=live.get("models") or (),
+                                       lacking=lacking)
     target = next((name for name in routes if name != selection.PM), None)
     return (target, routes[target], pool if routes[target].pooled else None) if target else None
 
@@ -250,11 +255,16 @@ async def issue(db, live: dict, *, unprepared: bool = False) -> None:
     refs = [{"kind": "source", "ref": "office_pm:" + key}]
     if live["event_id"] is not None:
         refs.append({"kind": "event", "ref": str(live["event_id"])})
-    if not (found := (SERVER_DISPATCHER, None, None) if unprepared else await executor(db, live)):
-        raise Waiting
+    lacking: Counter = Counter()
+    if not (found := (SERVER_DISPATCHER, None, None) if unprepared else await executor(db, live, lacking)):
+        raise Waiting(lacking)
     target, route, pool = found
+    why = selection.route_reason(route) if route and live.get("models") else None
+    if route and live.get("models") and route.below and live["trusted"]:
+        live = dict(live, qa_required=True)  # a model below the brief is checked by QA, as the reason says
     live = dict(live, executor_model=route.model if route else None,
-                executor_principal=route.principal if route else None, access_required=live["trusted"])
+                executor_principal=route.principal if route else None, access_required=live["trusted"],
+                executor_reason=why)
     step = card_step(live["brief"])
     _, created = await open_in_session(db, room=room, task_id=key, agent="office_dashboard",
         title=live["title"], project=live["project"], priority=live["priority"], auto_pickup=True,
@@ -271,6 +281,11 @@ async def issue(db, live: dict, *, unprepared: bool = False) -> None:
         await record_event(db, room=room, task_id=key, kind="qa_required", agent="office_dashboard",
                            source_kind="service", data={"role": "developer", **{k: live[k] for k in (
                                "complexity", "models", "qa_required", "decision_reason", "executor_model")}})
+    if why:
+        await record_event(db, room=room, task_id=key, kind="metadata_updated", agent="office_dashboard",
+                           source_kind="service", text=why,
+                           data={"executor_model": route.model, "models": live["models"], "quota": route.quota,
+                                 "reserve": route.reserve, "below": route.below})
     if route:
         now = utc_naive_now()
         task.next_checkpoint_at = now + delivery.ACK
@@ -285,8 +300,8 @@ async def issue(db, live: dict, *, unprepared: bool = False) -> None:
             label = "Прямое поручение" if live["trusted"] else "Просьба из входящих"
             await st.put(repo.RECEIPT, source, dict(receipt, pm_preparing=False,
                                                     reason=UNPREPARED if unprepared else f"{label} · ТЗ готово"))
-    await st.put(KIND, key, dict(live, state="ready", reason=UNPREPARED if unprepared else "ТЗ выдано",
-                                 responsible=target))
+    await st.put(KIND, key, dict(live, state="ready", responsible=target, reason=UNPREPARED if unprepared
+                                 else "ТЗ выдано" + (" · " + why if why else "")))
 
 
 async def give_up(key: str, reason: str) -> None:
@@ -345,11 +360,17 @@ _DEVICE = ("В поручении названо устройство, поэт�
 
 
 class Waiting(Exception):
-    """No available executor yet. Reuse the completed brief."""
+    """No available executor yet. Reuse the completed brief. lacking: what the live sessions miss."""
+
+    def __init__(self, lacking: Counter | None = None) -> None:
+        super().__init__("waiting for an executor")
+        self.lacking = lacking or Counter()
 
 
-def waiting_reason(row: dict) -> str:
+def waiting_reason(row: dict, lacking: Counter | None = None) -> str:
     reason = pm_models.waiting(private_project(row["project"]))
+    if row.get("models"):
+        reason = selection.waiting_for(row["models"], lacking) + " " + reason
     if common_pool.device_closed(row["project"], row["title"], row["goal"]):
         reason += " " + _DEVICE
     text = row["title"] + " " + row["goal"]
@@ -389,7 +410,7 @@ async def tick() -> bool:
         await _publish(row)
     except Exception as exc:  # noqa: BLE001 - keep a durable retry for broker, policy and delivery failures
         if isinstance(exc, Waiting):
-            reason = waiting_reason(row)
+            reason = waiting_reason(row, exc.lacking)
         else:
             log.warning("PM %s retry: %s", row["id"], type(exc).__name__)
         async with st.atomic():
