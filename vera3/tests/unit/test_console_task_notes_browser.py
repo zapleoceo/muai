@@ -1,7 +1,11 @@
 """Owner notes survive a reload on the same card, including multiline text."""
 import pytest
-from playwright.async_api import expect
-from test_console_browser import chromium, open_console, served  # noqa: F401
+from test_console_browser import (  # noqa: F401
+    chromium,
+    open_console,
+    playwright,
+    served,
+)
 
 
 @pytest.mark.asyncio
@@ -44,12 +48,12 @@ async def test_owner_note_retries_the_same_client_id_after_a_connection_drop(ser
         await field.fill(note)
         async with page.expect_response("**/api/tasks/main/T-held"):
             await submit.click()
-        await expect(field).to_have_value(note)
-        await expect(submit).to_be_enabled()
-        await expect(card.locator(".story-text").filter(has_text=note)).to_have_count(0)
+        await playwright.expect(field).to_have_value(note)
+        await playwright.expect(submit).to_be_enabled()
+        await playwright.expect(card.locator(".story-text").filter(has_text=note)).to_have_count(0)
 
         await submit.click()
-        await expect(card.locator(".story-text").filter(has_text=note)).to_have_count(1)
+        await playwright.expect(card.locator(".story-text").filter(has_text=note)).to_have_count(1)
         assert len(sent) == 2 and sent[0] == sent[1]
         assert sent[0]["text"] == note and sent[0]["client_id"]
         assert not [problem for problem in problems if "net::ERR_FAILED" not in problem]
