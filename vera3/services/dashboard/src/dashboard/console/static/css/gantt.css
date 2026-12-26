@@ -10,13 +10,13 @@
 .desk-gantt header { display:flex; justify-content:space-between; align-items:center; gap:10px; margin-bottom:6px }
 .desk-gantt h2 { margin:0; font-size:var(--fs-l); letter-spacing:-.02em }
 .gantt-pages:not([hidden]) { display:flex; gap:4px; align-items:center; color:var(--muted); font-size:var(--fs-s) }
-.gantt-pages button { text-align:center; cursor:pointer; border-radius:var(--radius-xs); font-size:var(--fs-xl); width:30px; min-height:30px }
+.gantt-pages button { text-align:center; cursor:pointer; border-radius:var(--radius-xs); font-size:var(--fs-xl); width:max(30px,var(--target)); min-height:max(30px,var(--target)) }
 .gantt-pages button:hover:not(:disabled) { background:var(--hover) }
 .gantt-pages button:disabled { opacity:.3; cursor:default }
 .gantt-short { display:none }
 .gantt-period { margin-left:auto; display:flex; border-radius:var(--radius-pill); padding:2px; background:var(--glass-track); flex:none }
 .gantt-period button {
-  text-align:center; padding:4px 9px; min-height:27px; border-radius:var(--radius-pill); color:var(--muted); font-size:var(--fs-xs); cursor:pointer;
+  text-align:center; padding:4px 9px; min-height:max(27px,var(--target)); border-radius:var(--radius-pill); color:var(--muted); font-size:var(--fs-xs); cursor:pointer;
 }
 .gantt-period button:hover { color:var(--ink); background:var(--hover) }
 .gantt-period button[aria-pressed=true] { color:var(--ink); background:var(--thumb); box-shadow:var(--shadow-control); font-weight:var(--fw-semibold) }
@@ -109,7 +109,7 @@ button.gantt-label:hover { background:var(--hover) }
 .gantt-legend button:hover,.gantt-legend button:focus-visible { color:var(--ink); background:var(--hover) }
 .gantt-legend button[aria-pressed=false] { text-decoration:line-through }
 .gantt-legend button[aria-pressed=false] i { background:none; border:1px solid var(--gantt-color,var(--muted)) }
-@media (pointer:coarse) { .gantt-legend button { min-height:40px } }
+@media (pointer:coarse) { .gantt-legend button { min-height:var(--target) } }
 .gantt-legend i { width:10px; height:6px; border-radius:2px; background:var(--gantt-color,var(--accent)) }
 .desk-gantt .gantt-legend i[data-mark] { width:9px; height:9px; border-radius:50%; background:var(--mark) }
 .desk-gantt .gantt-legend [aria-pressed=false] i[data-mark] { background:none; border:1px solid var(--mark) }
@@ -128,7 +128,7 @@ button.gantt-label:hover { background:var(--hover) }
   .desk-gantt header { flex-wrap:wrap; gap:6px }
   .gantt-pages { margin-left:auto }
   .gantt-period { flex:1 0 100%; min-width:0; box-sizing:border-box }
-  .gantt-period button { flex:1; min-height:32px; padding:4px 0; white-space:nowrap }
+  .gantt-period button { flex:1; min-height:max(32px,var(--target)); padding:4px 0; white-space:nowrap }
 }
 @container desk-gantt (max-width:410px) {
   .gantt-period button span:first-child { display:none }

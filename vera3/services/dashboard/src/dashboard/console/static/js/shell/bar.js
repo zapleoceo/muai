@@ -143,6 +143,11 @@ export function topBar(ctx) {
   });
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape") {
+      const tip = document.querySelector("body > .tip[role=tooltip]:not([hidden])");
+      if (tip && pop.hidden && !document.querySelector("dialog[open]")) {
+        tip.hidden = true;
+        return;
+      }
       if (pop.hidden) back();
       else dismissPopup(true);
     }

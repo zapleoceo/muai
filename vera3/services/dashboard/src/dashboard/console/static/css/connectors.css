@@ -49,7 +49,7 @@
 .ov .inbox-heading { flex-wrap:wrap }
 @media(max-width:520px) {
   .connector-grid article { padding:14px }
-  .ov .connector-page button, .ov .connector-start { min-height:42px; padding-inline:10px }
+  .ov .connector-page button, .ov .connector-start { min-height:max(42px,var(--target)); padding-inline:10px }
 }
 
 .connector-page { container-type: inline-size; gap: 12px; }
@@ -60,7 +60,7 @@
 .connector-page .connector-filters {
   padding: 3px; gap: 2px; background: var(--glass-track); border-radius: var(--radius-pill);
 }
-.connector-page .connector-filters button { padding: 4px 12px; min-height: calc(var(--target) - 4px); border-radius: var(--radius-pill); }
+.connector-page .connector-filters button { padding: 4px 12px; min-height: var(--target); border-radius: var(--radius-pill); }
 .ov .connector-filters button[aria-pressed=true] {
   background: var(--thumb); box-shadow: var(--glass-shine),var(--shadow-control); color: var(--ink);
 }

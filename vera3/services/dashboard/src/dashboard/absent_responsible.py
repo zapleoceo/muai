@@ -4,20 +4,29 @@ from __future__ import annotations
 import logging
 from datetime import datetime
 
-from sqlalchemy import select
+from sqlalchemy import and_, exists, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.engine import get_session
+from vera_shared.db.models_console import ConsoleStudioItemRow as Item
+from vera_shared.db.models_office_offers import OfficeOfferRow as Offer
+from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.office import pm_owner_choice
 from vera_shared.office.absence import presence_of
 from vera_shared.office.dispatcher_names import SERVER_DISPATCHER
+from vera_shared.office.executors.broker_marks import unresolved
 from vera_shared.office.intake_common import office_room
 from vera_shared.office.name_book import shown_name
+from vera_shared.room.owner_block import BY_OWNER, pause_state
 from vera_shared.room.personal import is_personal
+from vera_shared.room.release_wait import release_ref
+from vera_shared.room.review_guard import under_review
 from vera_shared.room.source_kind import SERVICE
 from vera_shared.room.task_events import record_event
 from vera_shared.room.task_status import FINAL_STATUSES
+from vera_shared.room.wait_link import WAIT_PIN_CLEARED, awaited_ci, wait_events
 from vera_shared.timeutil import utc_naive_now
+from vera_shared.voice_help.attest_state import attestation_for
 
 from dashboard.console.inbox import coordinator, selection
 from dashboard.pm_recovery import is_external
@@ -42,6 +51,58 @@ async def _successor(db: AsyncSession, row: Task, now: datetime) -> str:
     return (await coordinator.choose(db, now, selection.PM)).owner
 
 
+async def _delivery_pending(db: AsyncSession, row: Task, now: datetime) -> bool:
+    body, stamp = Item.body, now.isoformat(timespec="microseconds")
+    state, deadline = body["state"].as_string(), body["deadline"].as_string()
+    ticket = exists().where(
+        Item.kind == "inbox_delivery", body["room"].as_string() == row.room,
+        body["task"].as_string() == row.task_id,
+        or_(state == "queued", and_(state == "sent", or_(deadline.is_(None), deadline > stamp)),
+            and_(body["fence"].as_string().is_not(None), body["due"].as_string() > stamp)),
+    )
+    offer = exists().where(
+        Offer.room == row.room, Offer.task_id == row.task_id, Offer.state == "sent", Offer.expires_at > now,
+    )
+    return bool(await db.scalar(select(or_(ticket, offer))))
+
+
+async def _clear_wait_pin(db: AsyncSession, row: Task, now: datetime) -> bool:
+    if (not row.auto_pickup or row.created_by != "office_dashboard"
+            or (row.lease_holder and (not row.lease_until or row.lease_until > now))
+            or row.recovery_hold or release_ref(row)):
+        return False
+    item = await db.get(Item, ("office_pm", row.task_id))
+    pin = (item.body or {}) if item else {}
+    # Only the PM's recorded selection proves a technical pin; a label alone does not.
+    if (pin.get("state") != "ready" or pin.get("project") != row.project or pin.get("manual")
+            or pin.get("responsible") != row.responsible or not pin.get("executor_principal")):
+        return False
+    if (await under_review(db, row) or await awaited_ci(db, row)
+            or await attestation_for(db, row.room, row.task_id) or await unresolved(db, row.room, row.task_id)
+            or await _delivery_pending(db, row, now)):
+        return False
+    previous, fence = row.responsible, row.fencing_token
+    carried = {}
+    wait = (await wait_events(db, [row])).get(row.task_id) if row.waiting_until else None
+    if wait and wait.fencing_token == fence:
+        carried["waiting"] = wait.id
+    if row.status == "blocked":
+        block = await db.scalar(select(Event.id).where(
+            Event.room == row.room, Event.task_id == row.task_id, Event.fencing_token == fence,
+            Event.kind == "blocked",
+        ).order_by(Event.id.desc()).limit(1))
+        if block is not None:
+            carried["blocked"] = block
+    row.responsible = None
+    row.fencing_token += 1
+    await record_event(db, room=row.room, task_id=row.task_id, kind="watchdog_action", agent="watchdog",
+                       source_kind=SERVICE, at=now, fencing_token=row.fencing_token,
+                       text=f"Снят устаревший выбор исполнителя {await shown_name(db, previous)}. Ожидание сохранено.",
+                       data={"action": WAIT_PIN_CLEARED, "previous": previous, "previous_fence": fence,
+                             **({"carried": carried} if carried else {})})
+    return True
+
+
 async def _replace(room: str, key: str, now: datetime) -> bool:
     async with get_session() as db:
         row = await db.get(Task, (room, key), with_for_update={"skip_locked": True})
@@ -49,6 +110,10 @@ async def _replace(room: str, key: str, now: datetime) -> bool:
                 or _own_timer(row) or (await presence_of(db, [row.responsible], now)).get(row.responsible, True)
                 or await pm_owner_choice.owner_assigned(db, row)):
             return False
+        if row.status == "blocked" or row.waiting_until or row.waiting_decision_owner:
+            if (await pause_state(db, room, key))[BY_OWNER]:
+                return False
+            return await _clear_wait_pin(db, row, now)
         previous, chosen = row.responsible, await _successor(db, row, now)
         if not chosen or chosen == previous:
             return False

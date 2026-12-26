@@ -42,10 +42,33 @@ function showTip(event, head, rows) {
   }));
   tip.hidden = false;
   const box = tip.getBoundingClientRect();
-  tip.style.left = `${Math.min(event.clientX + 14, innerWidth - box.width - 8)}px`;
+  tip.style.left = `${Math.max(8, Math.min(event.clientX + 14, innerWidth - box.width - 8))}px`;
   tip.style.top = `${Math.max(event.clientY - box.height - 12, 8)}px`;
 }
 const hideTip = () => { if (tip) tip.hidden = true; };
+
+function dataPoint(bounds, label, rows, group) {
+  const name = [label, ...rows.map(([, key, value]) => [key, value].filter(Boolean).join(" "))].join(", ");
+  const hit = el("rect", { ...bounds, class: "hit", tabindex: 0, role: "img", "aria-label": name });
+  const show = event => {
+    group?.classList.add("hovered");
+    showTip(event, label, rows);
+  };
+  const hide = () => { group?.classList.remove("hovered"); hideTip(); };
+  hit.addEventListener("pointermove", show);
+  hit.addEventListener("focus", () => {
+    const r = hit.getBoundingClientRect();
+    show({ clientX: r.left + r.width / 2, clientY: r.top });
+  });
+  hit.addEventListener("keydown", event => {
+    if (event.key === "Escape" && tip && !tip.hidden) {
+      event.stopPropagation();
+      hide();
+    }
+  });
+  for (const out of ["pointerleave", "blur"]) hit.addEventListener(out, hide);
+  return hit;
+}
 
 function table(caption, head, rows) {
   return h("table", { class: "sr-table" }, h("caption", {}, caption),
@@ -94,7 +117,7 @@ export function columns(spec) {
     const band = plotW / n;
     const groupW = Math.min(band - 4, BAR_MAX * spec.series.length + GAP * (spec.series.length - 1));
     const barW = Math.max((groupW - GAP * (spec.series.length - 1)) / spec.series.length, 1);
-    const svg = el("svg", { viewBox: `0 0 ${width} ${height}`, height, role: "img", "aria-label": spec.caption });
+    const svg = el("svg", { viewBox: `0 0 ${width} ${height}`, height, role: "group", "aria-label": spec.caption });
     const ticks = [...new Set([0, Number.isInteger(max / 2) ? max / 2 : null, max].filter((v) => v !== null))];
     for (const v of ticks) {
       const y = top + plotH - (v / max) * plotH;
@@ -111,16 +134,8 @@ export function columns(spec) {
         path.style.fill = s.color;
         group.append(path);
       });
-      const hit = el("rect", { class: "hit", x: left + i * band, y: top, width: band, height: plotH, tabindex: 0 });
       const rows = spec.series.map((s) => [s.color, s.label, format(s.values[i])]);
-      const show = (e) => { group.classList.add("hovered"); showTip(e, label, rows); };
-      hit.addEventListener("pointermove", show);
-      hit.addEventListener("focus", () => {
-        const r = hit.getBoundingClientRect();
-        show({ clientX: r.left + r.width / 2, clientY: r.top });
-      });
-      for (const out of ["pointerleave", "blur"]) hit.addEventListener(out, () => { group.classList.remove("hovered"); hideTip(); });
-      svg.append(group, hit);
+      svg.append(group, dataPoint({ x: left + i * band, y: top, width: band, height: plotH }, label, rows, group));
       const tick = spec.tick(i);
       if (tick) svg.append(el("text", { class: "tick", x: left + i * band + band / 2, y: height - 6, "text-anchor": "middle" }, tick));
     });
@@ -147,7 +162,7 @@ export function bars({ items, caption }) {
     const valueW = 32;
     const max = Math.max(1, ...items.map((i) => i.value));
     const height = items.length * row;
-    const svg = el("svg", { viewBox: `0 0 ${width} ${height}`, height, role: "img", "aria-label": caption });
+    const svg = el("svg", { viewBox: `0 0 ${width} ${height}`, height, role: "group", "aria-label": caption });
     items.forEach((item, i) => {
       const y = i * row;
       const w = (item.value / max) * (width - labelW - valueW - 8);
@@ -156,10 +171,8 @@ export function bars({ items, caption }) {
       path.style.fill = item.color;
       svg.append(path);
       svg.append(el("text", { class: "value", x: labelW + w + 6, y: y + 19 }, String(item.value)));
-      const hit = el("rect", { class: "hit", x: 0, y, width, height: row });
-      hit.addEventListener("pointermove", (e) => showTip(e, item.label, [[item.color, item.hint ?? "", String(item.value)]]));
-      hit.addEventListener("pointerleave", hideTip);
-      svg.append(hit);
+      const rows = [[item.color, item.hint ?? "", String(item.value)]];
+      svg.append(dataPoint({ x: 0, y, width, height: row }, item.label, rows));
     });
     host.replaceChildren(svg);
   });

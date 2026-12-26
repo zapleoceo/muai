@@ -96,7 +96,7 @@ export function promptRegistry(redraw) {
       "data-local":JSON.stringify([k, row.version, row.template_state, conflict, disabled])},
       sub([names[project], row.workflow, "Версия " + row.version].filter(Boolean).join(" · ")),
       project === "vera" && id === "embedding" && sub("Брокер получает задание агента. Модель поиска получает только исходные тексты без промпта."),
-      (project === "sniffer" || id === "media_transcribe") && sub("При расшифровке речи Брокер получает задание агента. Модель распознавания получает только исходное аудио без промпта."),
+      (project === "vera" && id === "media_transcribe") && sub("При расшифровке речи Брокер получает задание агента. Модель распознавания получает только исходное аудио без промпта."),
       row.fields?.length > 0 && sub("Обязательные переменные · " + row.fields.map(name => "{" + name + "}").join(", ")),
       disabled && sub("Связь потеряна. Показана последняя загруженная версия."),
       project === "vera" && versionNotice("tool", row, {name:row.name, disabled, saved:reload}),

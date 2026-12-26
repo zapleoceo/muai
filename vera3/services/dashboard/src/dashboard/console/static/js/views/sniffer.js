@@ -8,7 +8,7 @@ import { inventory } from "./sniffer-inventory.js";
 import { sessionPanel } from "./sniffer-session.js";
 import { searchSettings } from "./sniffer-settings.js";
 
-const TABS = [["overview", "Обзор"], ["database", "База"], ["session", "Сессия Telegram"]];
+const TABS = [["overview", "Обзор"], ["database", "База"]];
 const DETAIL = new Set(["request", "user"]);
 const QUEUE = "agent.sniffer";
 
@@ -78,7 +78,7 @@ export function snifferView(root, ctx) {
   let target = {};
   let controller;
   root.replaceChildren(h("div", { class: "page sniffer" }, h("h2", {}, "SnifferBot"),
-    box("sn-toolbar", tabs, broker), status, content));
+    box("sn-toolbar", tabs, h("a", { class: "sn-back", href: href("session") }, "Сессия Telegram в Агентах"), broker), status, content));
 
   function say(message) {
     status.hidden = !message;
