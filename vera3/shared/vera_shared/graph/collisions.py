@@ -41,6 +41,7 @@ from vera_shared.graph.collision_groups import (
     complete_on_any_database,
     sql_normalized,
 )
+from vera_shared.graph.keeper import choose_keeper
 from vera_shared.graph.merge_actions import apply_merge, settled_pairs
 from vera_shared.graph.merge_errors import MergeError
 from vera_shared.graph.merge_guard import MergeBlocked
@@ -128,10 +129,20 @@ async def find_email_collisions(min_group: int = 2) -> list[dict]:
 def pick_keeper(candidates: list[dict]) -> tuple[dict, dict]:
     """→ (кого оставляем, кого сливаем).
 
-    Оставляем сущность с более богатым графом: переносить придётся меньше строк. При равенстве — та, что старше по id.
+    Правило общее (`keeper.choose_keeper`): больше вес — переносить меньше строк, при
+    равенстве — меньший id. Сливаемая — лучшая из оставшихся.
     """
-    ranked = sorted(candidates, key=lambda c: (-c["weight"], c["id"]))
-    return ranked[0], ranked[1]
+    keeper = choose_keeper(candidates, _weight, _ident)
+    merged = choose_keeper([c for c in candidates if c is not keeper], _weight, _ident)
+    return keeper, merged
+
+
+def _weight(candidate: dict) -> int:
+    return candidate["weight"]
+
+
+def _ident(candidate: dict) -> int:
+    return candidate["id"]
 
 
 async def merge_email_collision_pairs(dry_run: bool = True) -> list[dict]:

@@ -367,7 +367,7 @@ MCP `entity_merge` вызывает те же функции.
 
 Вспомогательные имена: `csrf.owner_gate` (JSON-ручки для чтения) и `csrf.owner_post_gate` (владелец + same-origin) —
 общие ворота всех правок; `relationship_move.preview_move` считает исход переноса в откатываемой транзакции;
-`merge_candidates.data_weight` — сумма алиасов, связей и групп, по ней `recommend_keep` выбирает главную карточку.
+`merge_candidates.data_weight` — сумма алиасов, связей и групп, по ней `recommend_keep` выбирает главную карточку (общее правило `choose_keeper`, `identity.md`).
 
 ### Правки по ревью merge-ux
 
