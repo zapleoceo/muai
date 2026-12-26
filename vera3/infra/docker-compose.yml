@@ -65,6 +65,8 @@ x-office-env: &office-env
   # related ready cards are offered together (docs/office-batches.md): off | shadow | on
   OFFICE_PM_BATCHES: ${OFFICE_PM_BATCHES:-off}
   OFFICE_BROKER_RUN_QUOTA: ${OFFICE_BROKER_RUN_QUOTA:-}
+  # repositories whose PRs a card can wait for; empty is the list in the code
+  OFFICE_JANITOR_REPOS: ${OFFICE_JANITOR_REPOS:-}
   DISPATCHER_NAME: ${DISPATCHER_NAME:-Acer_Dispatcher}
   DISPATCHER_MIN_CONFIDENCE: "${DISPATCHER_MIN_CONFIDENCE:-0.7}"
   INBOX_OWNER_RULES: "${INBOX_OWNER_RULES:-}"
@@ -765,7 +767,6 @@ services:
       OFFICE_EXCLUDE_PROJECTS: "${OFFICE_EXCLUDE_PROJECTS-Sintegrum,ИИ-звонилка,SIN,STEP}"
       OFFICE_ACTIVE_ONLY_PROJECTS: "${OFFICE_ACTIVE_ONLY_PROJECTS-Orchestra,Lamas,SinHRM}"
       OFFICE_ACTIVE_WINDOW_HOURS: ${OFFICE_ACTIVE_WINDOW_HOURS:-72}
-      OFFICE_JANITOR_REPOS: ${OFFICE_JANITOR_REPOS:-}
     ports:
       - "127.0.0.1:8003:8000"
     # пульт + кэш статистики

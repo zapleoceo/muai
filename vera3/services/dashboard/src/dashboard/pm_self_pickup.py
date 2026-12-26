@@ -17,6 +17,7 @@ from vera_shared.room.task_status import FINAL_STATUSES, LIVE_STATUSES
 
 from dashboard.ci_waits import next_verdict
 from dashboard.pm_recovery import recover, worth_locking
+from dashboard.pm_release_wait import refresh_release_waits
 
 log = logging.getLogger(__name__)
 
@@ -50,6 +51,10 @@ async def _ready(rows: list[Task], now: datetime) -> list[str]:
 async def free_ready_cards(now: datetime) -> list[str]:
     """A finished dependency, a finished CI check or an expired wait returns the card to the queue."""
     room = office_room()
+    try:
+        await refresh_release_waits(room, now)
+    except (KeyError, TypeError, ValueError) as exc:
+        log.warning("PR release status deferred: %s", type(exc).__name__)
     async with get_session() as db:
         rows = list(await db.scalars(select(Task).where(
             Task.room == room, Task.status.in_(LIVE_STATUSES),
