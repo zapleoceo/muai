@@ -26,18 +26,22 @@ from vera_hub.github_api import GithubApi, GithubFailure
 from vera_hub.github_args import OWNER, Tool, ToolInputError, ToolRefused, repo_name
 from vera_hub.github_shapes import view
 from vera_hub.github_tools import ALL_TOOLS
+from vera_hub.stdio_server import StdioTools, encode_line, serve
+
+__all__ = ["GithubConnector", "encode_line", "main", "serve"]
 
 TOKEN_ENV = "GITHUB_TOKEN"
 DELETE_FLAG = "--allow-delete"
-PROTOCOL_VERSION = "2025-06-18"
 SERVER_INFO = {"name": "vera-github", "version": "1.0"}
 DEADLINE_S = 50.0  # меньше таймаута апстрима (60 с): агент получает ответ коннектора, а не обрыв
 MAX_RESULT = 2_500_000  # байт: ответ идёт дважды (текст и structuredContent), строка хаба — 8 МБ
 _TOKEN = re.compile(r"[A-Za-z0-9_.-]{20,1000}")
 
 
-class GithubConnector:
+class GithubConnector(StdioTools):
     """MCP-сервер коннектора без транспорта: `handle(msg)` → ответ или None."""
+
+    server_info = SERVER_INFO
 
     def __init__(self, token: str, *, deletable: tuple[str, ...] = (),
                  transport: httpx.AsyncBaseTransport | None = None) -> None:
@@ -106,59 +110,12 @@ class GithubConnector:
         except Exception as exc:  # без ответа агент ждал бы таймаута хаба; текст может быть чужим
             return self._result({"error": f"Connector error: {type(exc).__name__}"}, error=True)
 
-    async def handle(self, msg: Any) -> dict[str, Any] | None:
-        if not isinstance(msg, dict) or "id" not in msg:
-            return None  # уведомления ответа не ждут
-        rid, method = msg["id"], msg.get("method")
-        params = msg.get("params") if isinstance(msg.get("params"), dict) else {}
-        if method == "initialize":
-            result: dict[str, Any] = {"protocolVersion": PROTOCOL_VERSION,
-                                      "capabilities": {"tools": {"listChanged": False}},
-                                      "serverInfo": SERVER_INFO}
-        elif method == "ping":
-            result = {}
-        elif method == "tools/list":
-            result = {"tools": [t.spec() for t in self.tools.values()]}
-        elif method == "tools/call" and isinstance(params.get("name"), str):
-            args = params.get("arguments") or {}
-            if not isinstance(args, dict):
-                return _rpc_error(rid, -32602, "arguments must be an object")
-            result = await self.call(params["name"], args)
-        else:
-            return _rpc_error(rid, -32601, "method not found")
-        return {"jsonrpc": "2.0", "id": rid, "result": result}
+    def tool_specs(self) -> list[dict[str, Any]]:
+        return [t.spec() for t in self.tools.values()]
 
-
-def _rpc_error(rid: Any, code: int, message: str) -> dict[str, Any]:
-    return {"jsonrpc": "2.0", "id": rid, "error": {"code": code, "message": message}}
-
-
-def encode_line(reply: dict[str, Any]) -> str:
-    """Строка протокола. Битый Unicode из GitHub заменяется: иначе запись в stdout упала бы."""
-    return json.dumps(reply, ensure_ascii=False).encode("utf-8", "replace").decode() + "\n"
-
-
-async def serve(connector: GithubConnector) -> None:
-    """stdio: одна строка — одно сообщение JSON-RPC; вызовы идут параллельно."""
-    lock, pending = asyncio.Lock(), set()
-
-    async def answer(msg: Any) -> None:
-        reply = await connector.handle(msg)
-        if reply is not None:
-            async with lock:
-                sys.stdout.write(encode_line(reply))
-                sys.stdout.flush()
-
-    while line := await asyncio.to_thread(sys.stdin.readline):
-        try:
-            msg = json.loads(line)
-        except ValueError:
-            continue
-        task = asyncio.create_task(answer(msg))
-        pending.add(task)
-        task.add_done_callback(pending.discard)
-    if pending:
-        await asyncio.gather(*pending, return_exceptions=True)
+    async def call_tool(self, name: str, args: dict[str, Any],
+                        params: dict[str, Any]) -> dict[str, Any]:
+        return await self.call(name, args)
 
 
 def main(argv: list[str] | None = None) -> None:

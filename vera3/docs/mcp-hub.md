@@ -934,12 +934,13 @@ bearer_token_env_var = "VERA_HUB_TOKEN"
 | `services/mcp-hub/src/vera_hub/health.py` | `health_loop`, `check_all`, `interval_s`, `stored_error` |
 | `services/mcp-hub/src/vera_hub/calls.py` | `record_call`, `record_source`, `drain_calls` |
 | `services/mcp-hub/src/vera_hub/errors.py` | `UpstreamError` (`kind`: timeout, busy, down, protocol, rpc) |
-| `services/mcp-hub/src/vera_hub/broker_mcp.py` | `BrokerConnector` (`call`, `handle`), `serve`, `main` — коннектор `aib/broker` |
+| `services/mcp-hub/src/vera_hub/stdio_server.py` | `StdioTools` (`handle`, `tool_specs`, `call_tool`), `rpc_error`, `encode_line`, `serve` — общий JSON-RPC по stdio для `aib/broker` и `vera/github`: ответы, коды ошибок (-32602, -32601) и чтение stdin одни на оба коннектора |
+| `services/mcp-hub/src/vera_hub/broker_mcp.py` | `BrokerConnector` (`call`, `handle` из `StdioTools`), `serve`, `main` — коннектор `aib/broker` |
 | `services/mcp-hub/src/vera_hub/broker_ops.py` | `Op` (`view`, `path_params`), `OPS` |
 | `services/mcp-hub/src/vera_hub/broker_tools.py` | `find_op`, `build`, `Request`, `catalog`, `Tool` (`view`), `READ_TOOLS`, `WRITE_TOOLS`, `ToolInputError` |
 | `services/mcp-hub/src/vera_hub/broker_clean.py` | `clean`, `shape`, `reason` |
 | `services/mcp-hub/src/vera_hub/caller.py` | `AGENT_HEADER`, `with_caller`, `caller_of` |
-| `services/mcp-hub/src/vera_hub/github_mcp.py` | `GithubConnector` (`call`, `handle`), `encode_line`, `serve`, `main` — коннектор `vera/github` |
+| `services/mcp-hub/src/vera_hub/github_mcp.py` | `GithubConnector` (`call`, `handle` из `StdioTools`), `encode_line` и `serve` из `stdio_server.py`, `main` — коннектор `vera/github` |
 | `services/mcp-hub/src/vera_hub/github_api.py` | `GithubApi` (`send`, `json`, `pages`, `log_tail`), `GithubFailure` (`answer`), `failure_of`, `log_url` |
 | `services/mcp-hub/src/vera_hub/github_args.py` | `Tool` (`check`, `spec`), `Request`, `ToolInputError`, `ToolRefused`, `OWNER`, `repo_name`, `repo_url`, `ref_arg`, `branch_arg`, `sha_arg`, `path_arg`, `int_arg`, `text_arg`, `choice_arg`, `flag_arg`, `page_args`, `given`, `obj_schema` |
 | `services/mcp-hub/src/vera_hub/github_shapes.py` | `view`, `pick`, `window`, `issue_view` |
@@ -964,7 +965,8 @@ bearer_token_env_var = "VERA_HUB_TOKEN"
 `test_hub_broker.py` (коннектор Брокера: операции, утечки, обрыв связи, запись по флагу, имя агента, права через хаб, stdio),
 `test_hub_github.py` (коннектор GitHub: утечки токена, ошибки, удаление по строке владельца, Duet и DOT
 через хаб, stdio), `test_hub_github_tools.py` (чтение, обрезка, логи CI без токена),
-`test_hub_github_writes.py` (основная ветка закрыта, коммит файлов, слияние только зелёного PR).
+`test_hub_github_writes.py` (основная ветка закрыта, коммит файлов, слияние только зелёного PR),
+`test_hub_stdio_server.py` (ответы обоих коннекторов через общий stdio-сервер слово в слово).
 
 ### Проверка в Пульте
 
