@@ -68,7 +68,8 @@ function card(item, open) {
     statusPill(item),
     executorOf(item) && executorLine(executorOf(item)),
     otherResponsible(item) && h("span", {}, "Отвечает " + otherResponsible(item).name),
-    !executorOf(item) && !["done","cancelled"].includes(item.state) ? h("span", {}, "Исполнитель не назначен") : null,
+    // У выданной пачкой карточки об этом уже говорит её этап.
+    !item.batch && !executorOf(item) && !["done","cancelled"].includes(item.state) ? h("span", {}, "Исполнитель не назначен") : null,
     // У ждущей карточки следующая проверка стоит в блоке ожидания.
     checkpointText(item) && !wait ? h("span", {}, checkpointText(item)) : null,
     remainingText(item) && h("span", {}, remainingText(item)),
