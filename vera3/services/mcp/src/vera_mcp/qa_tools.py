@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import asyncio
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any
 
 from mcp.server.mcpserver import Context
 from pydantic import Field
@@ -15,6 +15,7 @@ from vera_shared.room import (
     qa_take,
     qa_verdict,
 )
+from vera_shared.room.qa import Repository
 from vera_shared.room.qa_broker import check
 
 from vera_mcp.auth import client_of
@@ -25,7 +26,7 @@ Sha = Annotated[str, Field(pattern="^[a-f0-9]{40}$")]
 Positive = Annotated[int, Field(gt=0)]
 
 
-async def room_task_qa_submit(task_id: Ident, fencing_token: Positive, repo: Literal["muai", "AIbroker", "sniffer"],
+async def room_task_qa_submit(task_id: Ident, fencing_token: Positive, repo: Repository,
                               pr: Positive, sha: Sha, ctx: Context, room: Room = "main",
                               instance: Instance = None) -> dict[str, Any]:
     """Отдать код на независимый ОТК по номеру PR и полному SHA, сохранив аренду."""
