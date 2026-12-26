@@ -1,7 +1,6 @@
 """Tell a production run whether this exact tree already passed the full CI of a release branch.
 
-Prints `true` or `false`. Anything unclear, including an unreachable API, prints `false`: the
-release then repeats every test instead of trusting an incomplete answer.
+Prints `true` or `false`. An incomplete answer never authorizes deployment.
 """
 from __future__ import annotations
 
@@ -17,8 +16,9 @@ from typing import Any
 WORKFLOW = ".github/workflows/deploy.yml"
 RELEASE_PREFIX = "release/"
 MAX_AGE = timedelta(hours=24)  # dependencies are not pinned, so an old result proves less
-REQUIRED = ("docs", "quality", "test", *(f"test-shard ({n})" for n in range(1, 4)),
-            *(f"console-e2e ({n})" for n in range(1, 6)))
+UNIT_REQUIRED = ("docs", "quality", "test", *(f"test-shard ({n})" for n in range(1, 4)))
+BROWSER_REQUIRED = tuple(f"console-e2e ({n})" for n in range(1, 6))
+REQUIRED = UNIT_REQUIRED + BROWSER_REQUIRED
 #: The docs job of a release pull request names this artifact after the tree it checked out.
 TREE_ARTIFACT = "tested-tree-"
 API = "https://api.github.com"
@@ -51,13 +51,13 @@ def _fresh(run: dict[str, Any], repo: str, topic: str, now: datetime) -> bool:
             and source.get("full_name") == repo and now - finished <= MAX_AGE)
 
 
-def _complete(listing: dict[str, Any]) -> bool:
+def _complete(listing: dict[str, Any], *, browser: bool) -> bool:
     """Every required job is there exactly once and green, and the listing is not cut short."""
     jobs = listing["jobs"]
     if listing["total_count"] != len(jobs):
         return False
     return all([job["conclusion"] for job in jobs if job["name"] == name] == ["success"]
-               for name in REQUIRED)
+               for name in (REQUIRED if browser else UNIT_REQUIRED))
 
 
 def _same_tree(listing: dict[str, Any], tree: str) -> bool:
@@ -67,12 +67,12 @@ def _same_tree(listing: dict[str, Any], tree: str) -> bool:
     return listing["total_count"] == len(items) and found == [TREE_ARTIFACT + tree]
 
 
-def already_tested(repo: str, topic: str, tree: str, fetch: Fetch, now: datetime) -> bool:
+def already_tested(repo: str, topic: str, tree: str, fetch: Fetch, now: datetime, *, browser: bool = True) -> bool:
     runs = fetch(f"/repos/{repo}/actions/runs?head_sha={topic}&event=pull_request&per_page=50")
     for run in runs["workflow_runs"]:
         if _fresh(run, repo, topic, now):
             base = f"/repos/{repo}/actions/runs/{run['id']}"
-            if (_complete(fetch(f"{base}/jobs?per_page=100"))
+            if (_complete(fetch(f"{base}/jobs?per_page=100"), browser=browser)
                     and _same_tree(fetch(f"{base}/artifacts?per_page=100"), tree)):
                 return True
     return False
@@ -89,12 +89,14 @@ def _fetch(path: str) -> dict[str, Any]:
 def main() -> None:
     result = False
     try:
-        if os.environ.get("CI_EVENT") == "push":
+        event = os.environ.get("CI_EVENT")
+        if event in ("push", "workflow_dispatch"):
             head = os.environ["CI_HEAD"]
-            topic = tested_head(head, os.environ["CI_BEFORE"])
+            before = os.environ["CI_BEFORE"] if event == "push" else _git("rev-parse", f"{head}^1")
+            topic = tested_head(head, before)
             result = topic is not None and already_tested(
                 os.environ["GITHUB_REPOSITORY"], topic, _git("rev-parse", f"{head}^{{tree}}"),
-                _fetch, datetime.now(UTC))
+                _fetch, datetime.now(UTC), browser=os.environ.get("CI_BROWSER_REQUIRED") != "false")
     except (OSError, subprocess.CalledProcessError, KeyError, TypeError, ValueError) as exc:
         print(f"full tests: {type(exc).__name__}", file=sys.stderr)
     print("true" if result else "false")

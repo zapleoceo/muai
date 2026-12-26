@@ -10,7 +10,8 @@ name: Deploy vera3 to Hetzner
 # Скорость (23.12.2026): бесплатно GitHub даёт 20 job'ов на все прогоны сразу,
 # поэтому job'ов в прогоне мало, а внутри каждого тесты идут параллельно
 # (pytest-xdist, у раннера 4 ядра). Сначала проходят docs и quality, затем
-# pytest делится на три job'а test-shard (файл целиком в одном шарде,
+# В обычном PR проверяются связанные файлы, в release/* перед слиянием
+# полный pytest делится на три job'а test-shard (файл целиком в одном шарде,
 # раскладка — vera3/tests/ci_shard.py), job test только сводит покрытие и
 # держит прежние пороги. Деплой по-прежнему ждёт ВСЕ зелёные гейты.
 
@@ -24,7 +25,6 @@ on:
   pull_request:
     paths:
       - 'vera3/**'
-      - '!vera3/docs/**/*.md'
       - '.github/workflows/deploy.yml'
   workflow_dispatch:
 
@@ -59,6 +59,7 @@ jobs:
       actions: read
     outputs:
       tested: ${{ steps.reuse.outputs.tested }}
+      plan: ${{ steps.scope.outputs.plan }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -68,6 +69,15 @@ jobs:
         run: |
           BASE="$(bash vera3/scripts/ci_diff_base.sh)"
           bash vera3/scripts/ci_gate_docs.sh "$BASE" "$CI_HEAD"
+      - name: Select tests for this diff
+        id: scope
+        env:
+          PR_BRANCH: ${{ github.head_ref }}
+        run: |
+          BASE="$(bash vera3/scripts/ci_diff_base.sh)"
+          plan="$(python3 vera3/scripts/ci_test_plan.py "$BASE" "$CI_HEAD" "$CI_EVENT" "$PR_BRANCH")"
+          echo "$plan"
+          echo "plan=$plan" >> "$GITHUB_OUTPUT"
       # The merge commit of a pull request is not its head_sha, so the run names the tree it tests.
       - name: Record the tree a release branch is tested with
         id: tree
@@ -85,13 +95,18 @@ jobs:
           retention-days: 2
       - name: Reuse the release branch result for the same tree
         id: reuse
-        if: github.event_name == 'push'
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/master'
         env:
           GITHUB_TOKEN: ${{ github.token }}
+          CI_BROWSER_REQUIRED: ${{ fromJSON(steps.scope.outputs.plan).browser }}
         run: |
           tested=$(python3 vera3/scripts/ci_reuse_tests.py)
           echo "tested=$tested" >> "$GITHUB_OUTPUT"
           echo "::notice::same tree already tested: $tested"
+          if [ "$tested" != true ]; then
+            echo "::error::No successful full release CI for this tree. Use the release train before merging."
+            exit 1
+          fi
 
   # ─── 2. Quality gate ─────────────────────────────────────────────────────
   # Статические проверки диффа и быстрые проверки монитора перед полным pytest:
@@ -183,17 +198,13 @@ jobs:
   collect:
     name: collect (${{ matrix.packages }})
     needs: docs
-    if: needs.docs.outputs.tested != 'true'
+    if: needs.docs.outputs.tested != 'true' && fromJSON(needs.docs.outputs.plan).full
     runs-on: ubuntu-latest
     timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - packages: test
-            tests: tests/
-          - packages: e2e-packages
-            tests: $(grep -lw chromium tests/unit/test_*.py)
+        packages: ${{ fromJSON(needs.docs.outputs.plan).collect }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
@@ -217,7 +228,13 @@ jobs:
           TOKEN_SECRET: "00000000000000000000000000000000000000000000"
           INTERNAL_SECRET: test-internal-secret
           CONSOLE_E2E: "1"
-        run: python -m pytest ${{ matrix.tests }} --collect-only -q | tail -n 100
+        run: |
+          if [ '${{ matrix.packages }}' = e2e-packages ]; then
+            mapfile -t tests < <(grep -lw chromium tests/unit/test_*.py)
+          else
+            tests=(tests/)
+          fi
+          python -m pytest "${tests[@]}" --collect-only -q | tail -n 100
 
   # ─── 3. Test gate ────────────────────────────────────────────────────────
   # pytest в три параллельных job'а: шард берёт свою часть файлов
@@ -226,7 +243,7 @@ jobs:
   # прогоне: каждый шард пишет и непокрытые файлы пакетов (source в --cov).
   test-shard:
     needs: [docs, quality, collect]
-    if: needs.docs.outputs.tested != 'true'
+    if: needs.docs.outputs.tested != 'true' && fromJSON(needs.docs.outputs.plan).full
     runs-on: ubuntu-latest
     timeout-minutes: 25   # 22.12.2026: на медленных раннерах шард упёрся в 15 минут на 96%
     strategy:
@@ -315,7 +332,11 @@ jobs:
   # Сводка покрытия всех шардов: пакетные пороги и diff-cover — те же, что
   # были при одном прогоне pytest.
   test:
-    needs: test-shard
+    needs: [docs, quality, test-shard]
+    if: >-
+      !cancelled() && needs.docs.result == 'success' && needs.quality.result == 'success'
+      && needs.docs.outputs.tested != 'true'
+      && (!fromJSON(needs.docs.outputs.plan).full || needs.test-shard.result == 'success')
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -331,13 +352,38 @@ jobs:
             vera3/scripts/ci_constraints.txt
             vera3/shared/constraints/*.txt
       - name: Install
+        if: fromJSON(needs.docs.outputs.plan).full
         run: bash vera3/scripts/ci_install.sh report
+      - name: Install packages for affected unit tests
+        if: >-
+          !fromJSON(needs.docs.outputs.plan).full
+          && toJSON(fromJSON(needs.docs.outputs.plan).unit_tests) != '[]'
+        run: bash vera3/scripts/ci_install.sh test
+      - name: Affected unit tests
+        if: ${{ !fromJSON(needs.docs.outputs.plan).full }}
+        working-directory: vera3
+        env:
+          TEST_FILES: ${{ toJSON(fromJSON(needs.docs.outputs.plan).unit_tests) }}
+          TOKEN_SECRET: "00000000000000000000000000000000000000000000"
+          INTERNAL_SECRET: test-internal-secret
+          TELEGRAM_API_ID: "1"
+          TELEGRAM_API_HASH: "test"
+          TELEGRAM_PHONE: "+10000000000"
+        run: |
+          mapfile -t tests < <(python -c 'import json, os; print("\n".join(json.loads(os.environ["TEST_FILES"])), end="")')
+          if ((${#tests[@]})); then
+            python -m pytest -q "${tests[@]}"
+          else
+            echo "No affected unit tests; the release batch runs the full suite."
+          fi
       - uses: actions/download-artifact@v8
+        if: fromJSON(needs.docs.outputs.plan).full
         with:
           pattern: coverage-*
           path: vera3/coverage-parts
 
       - name: Combine coverage + per-package floors
+        if: fromJSON(needs.docs.outputs.plan).full
         working-directory: vera3
         run: |
           python -m coverage combine coverage-parts/*/.coverage
@@ -346,6 +392,7 @@ jobs:
           python scripts/check_coverage.py coverage.xml
 
       - name: Diff-cover (new lines)
+        if: fromJSON(needs.docs.outputs.plan).full
         # Только строки этого диффа; пороги по пакетам — в ci_gate_diffcover.sh.
         shell: bash
         run: |
@@ -357,6 +404,7 @@ jobs:
           bash vera3/scripts/ci_gate_diffcover.sh "$BASE"
 
       - name: Lint whole tree with ruff (informational)
+        if: fromJSON(needs.docs.outputs.plan).full
         working-directory: vera3
         run: ruff check shared services tests --output-format=github
         continue-on-error: true  # warning, not blocking yet
@@ -364,6 +412,8 @@ jobs:
   # Информационный mypy — отдельным параллельным job: в хвосте `test` он
   # съедал остаток таймаута. В needs у deploy его нет, падение не блокирует.
   typecheck:
+    needs: docs
+    if: needs.docs.outputs.tested != 'true' && fromJSON(needs.docs.outputs.plan).full
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -389,13 +439,16 @@ jobs:
   # на медленной машине упёрся в 20 минут на 83%.
   console-e2e:
     needs: [docs, quality, collect]
-    if: needs.docs.outputs.tested != 'true'
+    if: >-
+      !cancelled() && needs.docs.result == 'success' && needs.quality.result == 'success'
+      && needs.docs.outputs.tested != 'true' && fromJSON(needs.docs.outputs.plan).browser
+      && (!fromJSON(needs.docs.outputs.plan).full || needs.collect.result == 'success')
     runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5]
+        shard: ${{ fromJSON(needs.docs.outputs.plan).browser_shards }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
@@ -418,9 +471,22 @@ jobs:
         working-directory: vera3
         env:
           CONSOLE_E2E: "1"
-          PYTEST_SHARD: ${{ matrix.shard }}/5
+          PYTEST_SHARD: ${{ matrix.shard }}/${{ fromJSON(needs.docs.outputs.plan).full && '5' || '1' }}
+          FULL: ${{ fromJSON(needs.docs.outputs.plan).full }}
+          TEST_FILES: ${{ toJSON(fromJSON(needs.docs.outputs.plan).browser_tests) }}
         # Отбор по фикстуре chromium, а не по имени: по маске *_browser.py 13 файлов не запускались нигде.
-        run: pytest $(grep -lw chromium tests/unit/test_*.py) -q
+        run: |
+          if [ "$FULL" = true ]; then
+            mapfile -t tests < <(grep -lw chromium tests/unit/test_*.py)
+          else
+            mapfile -t tests < <(python -c 'import json, os; print("\n".join(json.loads(os.environ["TEST_FILES"])), end="")')
+          fi
+          if ((${#tests[@]})); then
+            python -m pytest -q "${tests[@]}"
+          else
+            echo 'Interface changes require a browser test plan.' >&2
+            exit 1
+          fi
 
   # ─── 4. Early Docker validation on PRs ──────────────────────────────────
   image-plan:
@@ -444,7 +510,7 @@ jobs:
           echo "Early Docker builds: $services"
 
   build:
-    needs: [image-plan, test-shard]
+    needs: [image-plan, test]
     if: github.event_name == 'pull_request' && needs.image-plan.outputs.services != '[]'
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -475,13 +541,11 @@ jobs:
   # ─── 5. Deploy ───────────────────────────────────────────────────────────
   # Только push в master (или ручной запуск на master); needs — все гейты.
   deploy:
-    # Skipped tests are accepted only with the docs job's proof that this tree passed them.
+    # Only deploy a tree that passed release CI before merge.
     if: >-
       !cancelled() && github.event_name != 'pull_request' && github.ref == 'refs/heads/master'
       && needs.docs.result == 'success' && needs.quality.result == 'success'
-      && (needs.docs.outputs.tested == 'true'
-      || (needs['test-shard'].result == 'success' && needs.test.result == 'success'
-      && needs['console-e2e'].result == 'success'))
+      && needs.docs.outputs.tested == 'true'
     needs: [docs, quality, test-shard, test, console-e2e]
     runs-on: ubuntu-latest
     # 25, а не 15: опрос занятого замка до десяти минут плюс сам деплой до
@@ -568,7 +632,7 @@ jobs:
   # узналось это только когда кто-то заметил, что сервер отстал.
   # Секреты: TELEGRAM_BOT_TOKEN_VERA и OWNER_TELEGRAM_ID (без них молча выходит).
   notify:
-    needs: [docs, quality, collect, test-shard, test, console-e2e, deploy]
+    needs: [docs, quality, collect, test-shard, test, console-e2e, build, deploy]
     # cancelled обязателен наравне с failure: при упоре в timeout-minutes
     # GitHub помечает job как cancelled, и условие только на failure пропускало
     # бы ровно тот случай, от которого этот job и написан — «деплой встал, и

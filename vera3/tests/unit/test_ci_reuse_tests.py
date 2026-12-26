@@ -116,6 +116,13 @@ def test_a_cut_listing_or_another_tree_is_not_a_proof():
         assert not already_tested(REPO, SHA, TREE, api(trees=trees), NOW)
 
 
+def test_a_release_without_interface_changes_does_not_need_chromium():
+    backend = [{"name": name, "conclusion": "success"} for name in module["UNIT_REQUIRED"]]
+    assert already_tested(REPO, SHA, TREE, api(jobs=backend), NOW, browser=False)
+    assert not already_tested(REPO, SHA, TREE, api(jobs=backend), NOW, browser=True)
+    assert not already_tested(REPO, SHA, TREE, api(jobs=backend[:-1]), NOW, browser=False)
+
+
 @pytest.mark.parametrize("event", ["pull_request", "push"])
 def test_cli_answers_false_when_it_cannot_prove(repo, event):
     git, _, before, topic = repo
@@ -126,20 +133,19 @@ def test_cli_answers_false_when_it_cannot_prove(repo, event):
     assert answer.strip() == "false"
 
 
-def test_deploy_needs_the_proof_or_every_green_test():
+def test_deploy_needs_the_premerge_proof():
     workflow = yaml.safe_load(
         (VERA.parent / ".github/workflows/deploy.yml").read_text(encoding="utf-8"))
     jobs = workflow["jobs"]
-    for name in ("test-shard", "console-e2e"):
-        assert jobs[name]["if"] == "needs.docs.outputs.tested != 'true'"
-    expected = [f"{name} ({n})" for name in ("test-shard", "console-e2e")
-                for n in jobs[name]["strategy"]["matrix"]["shard"]]
-    assert [name for name in module["REQUIRED"] if "(" in name] == expected
+    assert "fromJSON(needs.docs.outputs.plan).full" in jobs["test-shard"]["if"]
+    assert "fromJSON(needs.docs.outputs.plan).browser" in jobs["console-e2e"]["if"]
+    expected = [f"test-shard ({n})" for n in jobs["test-shard"]["strategy"]["matrix"]["shard"]]
+    assert [name for name in module["UNIT_REQUIRED"] if "(" in name] == expected
     condition = jobs["deploy"]["if"]
     for needed in ("needs.docs.result == 'success'", "needs.quality.result == 'success'",
-                   "needs['test-shard'].result == 'success'", "needs.test.result == 'success'",
-                   "needs['console-e2e'].result == 'success'", "!cancelled()"):
+                   "needs.docs.outputs.tested == 'true'", "!cancelled()"):
         assert needed in condition
+    assert "||" not in condition
 
 
 def _review(sha: str, body: str, state: str = "COMMENTED", by: str = "OWNER") -> dict[str, str]:

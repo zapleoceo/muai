@@ -62,12 +62,16 @@ edits under `vera3/docs/` skip this workflow on pushes and pull requests.
    - informational (`continue-on-error`): whole-tree `ruff`.
 3a. **`typecheck` job** — informational `mypy shared/vera_shared`
    (`continue-on-error`, not in `deploy`'s `needs`).
-3c. **`console-e2e` jobs** — browser tests in Chromium, five shards the same way,
+3c. **`console-e2e` jobs** — Chromium runs only for an interface diff: web assets, pages that
+   render the console or its login and settings, or an edited browser test. A regular PR uses one job
+   for related browser files. The release PR uses five shards for the full browser suite,
    one process each: under xdist a shard once ran past its 20 minute limit
    (23.12.2026). The job takes every `tests/unit/test_*.py` that mentions the
    `chromium` fixture, whatever the file is called.
-   The docs, quality and typecheck jobs start together. Both test matrices
-   begin after docs, quality and collect pass.
+   `ci_test_plan.py` selects related unit and browser files for regular PRs. Edited test files
+   are always included in their group. The `test` job runs the related unit files without
+   collecting the entire suite or starting PostgreSQL. The release PR runs the full
+   non-browser suite, coverage, and typecheck. Its test matrices start after docs, quality and collect.
 4. **`image-plan` and `build` jobs** — on pull requests only, the exact
    diff selects Docker images for an early build check (`push: false`).
    A `release/*` branch checks every affected image. Any other branch checks
@@ -81,9 +85,8 @@ edits under `vera3/docs/` skip this workflow on pushes and pull requests.
    builds the affected Compose services once on the VPS. Finance uses the
    Dashboard Dockerfile and builds when that image changes and its profile
    is active. The release still verifies every running service.
-5. **`deploy` job** — only for a push (or manual run) on `master`;
-   `needs: [docs, quality, test-shard, test, console-e2e]`. The tests may be
-   skipped only when `ci_reuse_tests.py` proved the same tree was tested, see
+5. **`deploy` job** — only for a push (or manual run) on `master`. The rollout requires
+   `ci_reuse_tests.py` to prove that the exact tree passed the release CI before merge, see
    [Release batch](#release-batch). SSH to the server
    with a restricted key wired in `/root/.ssh/authorized_keys` to
    `command="/usr/local/bin/vera3-deploy"`. The client sends the tested
@@ -118,7 +121,8 @@ Production releases run one at a time, so ready pull requests ship together.
    script does not prove that the reviewer is independent: the release holder checks that. The script prints every review of each SHA it took:
    read them before the merge, and once more on the batch itself, because a review can say BLOCK
    without any status check.
-2. The batch passes the full CI once, with every affected image.
+2. The batch passes full CI once before merge, with every affected image. Browser checks are
+   required only when the batch changes the interface or its browser tests.
 3. The deploy applies the new migrations itself, after the build and before the new containers
    start ([rules](#миграции-учёт-и-дрейф)). The old code keeps running on the new schema for a
    while, and stays on it after a rollback, so a migration that breaks the running code does not
@@ -129,14 +133,13 @@ Production releases run one at a time, so ready pull requests ship together.
    commit whose first parent is the previous `master` and whose tree equals the branch
    commit's tree. `already_tested` requires a successful pull request run of
    `deploy.yml` for that commit, from a `release/*` branch of this repository, not
-   older than 24 hours. Each of the three `test-shard`, five `console-e2e`, `docs`,
-   `quality` and `test` jobs must be listed exactly once and green, in a complete
-   listing. The run must also have recorded the tree it checked out (the
-   `tested-tree-<SHA>` artifact), and that tree must be the one on `master`. Then `test-shard`, `test` and
-   `console-e2e` are skipped; docs, quality, the deploy and its health checks run.
-   Any doubt or API error means the full test run.
+   older than 24 hours. The three `test-shard`, `docs`, `quality` and `test` jobs must be listed
+   exactly once and green, in a complete listing. An interface diff also requires the five
+   `console-e2e` jobs. The run must have recorded the checked-out tree (`tested-tree-<SHA>`),
+   and it must match `master`. With this proof `master` runs the release gates without repeating
+   the tests. Missing evidence stops deployment with an explicit error.
 
-If `master` moved while the batch was tested, the full tests run after the merge.
+If `master` moved while the batch was tested, update the batch and run full CI before merging.
 If the batch fails, build a new one without the pull request that broke it. To roll
 back production, see [rollback](#откат-одна-команда), then revert the merge commit
 (`git revert -m 1 <SHA>`) through a pull request.
