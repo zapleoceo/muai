@@ -28,7 +28,8 @@ async def test_owner_manages_models(served, chromium, sqlite_db, width):
     fresh = model("codex-sub/fixture-fresh", offered=True, source="account", enabled=False)
     queued = model("codex-sub/fixture-sub", enabled=False,
                    price={"kind": "subscription", "known": True})
-    models = [old, queued, gone, fresh]
+    listed = model("opencode-sub/fixture-listed", can_probe=False, price={"kind": "subscription", "known": True})
+    models = [old, queued, gone, fresh, listed]
     providers = [{"name": "gemini", "kind": "builtin", "base_url": None},
                  {"name": "codex-sub", "kind": "subscription", "base_url": None}]
     writes, reads_after_probe = [], []
@@ -78,6 +79,11 @@ async def test_owner_manages_models(served, chromium, sqlite_db, width):
     await page.get_by_role("article", name="codex-sub/fixture-fresh").get_by_text(
         "её нужно проверить").wait_for()
     assert await page.get_by_text("Аккаунт сейчас не предлагает").count() == 1
+
+    assert await page.get_by_role("heading", name="OpenCode по подписке").count() == 1
+    card = page.get_by_role("article", name="opencode-sub/fixture-listed")
+    await card.get_by_text("Из списка подписки").wait_for()
+    assert await card.get_by_role("button", name="Проверить").count() == 0
 
     second = page.get_by_role("article", name="codex-sub/fixture-sub")
     await second.get_by_role("button", name="Проверить").click()

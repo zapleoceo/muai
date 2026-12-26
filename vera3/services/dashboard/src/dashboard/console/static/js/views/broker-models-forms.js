@@ -1,10 +1,11 @@
 /** Брокер → «Мои модели»: подписи и формы. Ключи здесь не вводятся и не показываются. */
 import { api, box, form, h, input, label, select, sub } from "../kit.js";
+import { subscription as isSubscription } from "./broker-queue-calc.js";
 
 export const base = "studio/broker/models";
-const providerNames = { "claude-sub": "Claude по подписке", "codex-sub": "Codex по подписке" };
+const providerNames = { "claude-sub": "Claude по подписке", "codex-sub": "Codex по подписке",
+  "opencode-sub": "OpenCode по подписке" };
 export const providerName = name => providerNames[name] ?? name;
-export const isSubscription = name => name === "claude-sub" || name === "codex-sub";
 
 const usd = value => new Intl.NumberFormat("ru", { maximumFractionDigits: 6 }).format(value) + " $";
 
@@ -38,6 +39,7 @@ const reasons = [
   [/is cooling down/, "Все ключи на паузе из-за лимита. Повторите позже."],
   [/^the price is unknown/, "Цена неизвестна, поэтому платный ключ не используется. Укажите цену."],
   [/^the saved key cannot be read/, "Сохранённый ключ не читается. Добавьте его заново."],
+  [/^the subscription does not offer it now/, "Подписка сейчас не предлагает эту модель."],
   [/^the provider was changed/, "Адрес или ключ провайдера изменён. Проверьте модель ещё раз."],
 ];
 
