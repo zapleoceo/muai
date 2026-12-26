@@ -31,6 +31,11 @@ ROLE_LABELS = {"tech": "Разработка", "ops": "Операции", "resea
                "reply": "Переписка", "finance": "Финансы", "personal": "Личные дела"}
 _ROLES_BY_LABEL = {label: role for role, label in ROLE_LABELS.items()}
 _WINDOWS = re.compile(r"\bwindows\b|\bвинд(?:[аеуы]|ой|овс\w*|оус\w*)\b", re.I)
+# A bare Latin identifier like windows-build differs from ordinary prose like Windows-релиз.
+_CODE_NAME = re.compile(
+    r"```[\s\S]*?```|(?<!`)(`+)(?!`)[^`\n]*\1(?!`)|https?://\S+"
+    r"|(?<!\w)(?:(?:[/\\]+|--)[\w-]+(?:[./\\][\w-]+)*|[\w-]+(?:[./\\@][\w-]+)+|[a-z0-9_]+(?:-[a-z0-9_]+)+)"
+    r"|\b(?:ключ\w*|настройк\w*|переменн\w*)(?:[ \t]*[:=][ \t]*|[ \t]+)[«\"']?\w+", re.I)
 _CODE_URL = re.compile(r"https?://\S+/(?:pull|commit|compare|merge_requests)/", re.I)
 _CODE = re.compile(r"\bpull request\b|\bPR\s*#\d|\bрепозитори|\bкоммит|\bрефактор|\bисходн\w+\s+код", re.I)
 # These roles read and answer. A system named in the text is their subject, not their workplace.
@@ -93,7 +98,8 @@ def text_needs(text: str, role: str = "tech", *, refs: Iterable[Any] | None = No
         return Needs(code=code, project=project)
     devices, either = places(text)
     return Needs(code=bool(code or _CODE_URL.search(text) or _CODE.search(text)),
-                 windows=bool(_WINDOWS.search(text)), devices=devices, either=either, project=project)
+                 windows=bool(_WINDOWS.search(_CODE_NAME.sub(" ", text))),
+                 devices=devices, either=either, project=project)
 
 
 async def card_needs(db: AsyncSession, task: Task) -> Needs:

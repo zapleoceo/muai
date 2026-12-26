@@ -29,6 +29,35 @@ WINDOWS, LINUX = {"os": "Windows 11"}, {"os": "Ubuntu 24.04"}
 BOTH = frozenset({"acer", "asus"})
 
 
+@pytest.mark.parametrize("text", [
+    "Сверь `Windows` в списке платформ",
+    "Сверь ``Windows`` в справочнике",
+    "Проверь C:\\Windows и /etc/windows",
+    "Изучи https://example.test/build/Windows",
+    "Исправь адрес Windows@example.test",
+    "Проверь windows.yml, test_windows и windows-build",
+    "Проверь Windows-релиз.yml",
+    "Значение ключа Windows переименовали",
+    "Исправь настройку Windows",
+    "Проверь ключ: Windows",
+    "Сверь переменную Windows",
+])
+def test_os_in_technical_names_does_not_require_windows(text):
+    assert not fitness.text_needs(text).windows
+
+
+@pytest.mark.parametrize("text", [
+    "Проверь на Windows.",
+    "Нужен компьютер с Windows 11.",
+    "Проверь на Windows-ноутбуке.",
+    "Проверь ключ настройки и запусти на Windows.",
+    "Выгрузи windows.yml и проверь на Windows.",
+    "Собрать выпуск для винды.",
+])
+def test_requested_os_still_requires_windows(text):
+    assert fitness.text_needs(text).windows
+
+
 async def _member(sqlite_db, principal, name, hardware=None, client=None, **fields):
     joined = await _join(sqlite_db, principal, name)
     ident, epoch = joined["instance_id"], joined["epoch"]
