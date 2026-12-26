@@ -139,8 +139,10 @@ export function liveView(root, load, draw) {
       previous = version;
     } catch (error) {
       if ((board && !root.isConnected) || current !== sequence) return;
-      if (background) showStale(root, readAt, () => refresh({ keepInput: true }));
-      else {
+      // Сессия закончилась: об этом говорит одна плашка поверх экрана, сам экран не меняется.
+      if (background) {
+        if (!error.session) showStale(root, readAt, () => refresh({ keepInput: true }));
+      } else {
         root.querySelector(":scope > .load-error")?.remove();
         if (opening) root.replaceChildren();
         root.prepend(h("p", { class: "error load-error", role: "alert" }, error.message));

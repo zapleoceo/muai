@@ -73,7 +73,7 @@ function handoff(card, reload) {
       await api.handoff(room, id, to, raw, options.version);
       invalidate();
       form.replaceChildren(h("p", {role: "status"}, "Предложение отправлено. Ждём приёма."));
-      await reload();
+      await reload(true);
     } catch (failure) {
       error.textContent = failure.message;
       target.disabled = estimate.disabled = submit.disabled = false;
@@ -146,7 +146,7 @@ function actions(card, reload) {
     }
     invalidate();
     try {
-      await reload();
+      await reload(true);
     } finally {
       for (const b of buttons) b.disabled = false;
     }
@@ -176,6 +176,15 @@ function actions(card, reload) {
       h("label", { class: "field" }, h("span", { class: "faint" }, "Причина (необязательно)"), reason), error));
 }
 
+/** Запись прошла: отправленное поле пустеет, карточка перечитывается через keepDrafts в view.js.
+ * Недописанное в других полях, фокус и прокрутка остаются. */
+function sentAndReread(form, reload) {
+  for (const field of form.querySelectorAll("input, textarea")) field.value = "";
+  invalidate();
+  if (form.contains(document.activeElement)) document.activeElement.blur();
+  return reload(true);
+}
+
 /** Только открытый вопрос: закрытые с ответами уже есть в ходе работы. */
 function question(card, entry, reload) {
   const { room, task_id: id } = card.item;
@@ -185,19 +194,14 @@ function question(card, entry, reload) {
   };
   const form = reasonForm("Ответить", "Ответ", async (text) => {
     await api.answer(room, id, entry.qid, text);
-    invalidate();
-    document.activeElement?.blur();
-    await reload();
+    await sentAndReread(form, reload);
   }, { caption: `${agentName(entry.asked_by)} спрашивает, ${when(entry.asked_at)}`, hint: "Твой ответ", lost: lost(answered) });
   const version = card.question_close_version;
-  const close = Number.isInteger(version) ? h("details", {},
-    h("summary", {}, "Вопрос больше не актуален"),
-    reasonForm("Снять вопрос", "Причина", async (reason) => {
-      await api.closeQuestion(room, id, entry.qid, reason, version);
-      invalidate();
-      document.activeElement?.blur();
-      await reload();
-    }, {caption: "Задача останется открытой", hint: "Почему ответ уже не нужен?", lost: lost(questionClosed)})) : null;
+  const closeForm = Number.isInteger(version) ? reasonForm("Снять вопрос", "Причина", async (reason) => {
+    await api.closeQuestion(room, id, entry.qid, reason, version);
+    await sentAndReread(closeForm, reload);
+  }, {caption: "Задача останется открытой", hint: "Почему ответ уже не нужен?", lost: lost(questionClosed)}) : null;
+  const close = closeForm ? h("details", {}, h("summary", {}, "Вопрос больше не актуален"), closeForm) : null;
   return h("li", { class: "ask", "data-key": entry.qid + ":" + version },
     h("p", { class: "question" }, entry.question), form, close);
 }
@@ -226,8 +230,10 @@ function noteForm({room, task_id}, reload) {
   const field = h("textarea", {required: true, rows: 5, maxLength: 16000, "aria-label": "Замечание"});
   const submit = h("button", {type: "submit", class: "primary"}, "Сохранить замечание");
   const error = h("span", {class: "error", role: "alert"});
-  const form = h("form", {class: "form"}, field, submit, error);
+  const saved = h("span", {class: "muted", role: "status"});
+  const form = h("form", {class: "form"}, field, submit, error, saved);
   let key, previous;
+  form.oninput = () => { saved.textContent = ""; };
   form.onsubmit = async (event) => {
     event.preventDefault();
     if (submit.disabled) return;
@@ -241,13 +247,10 @@ function noteForm({room, task_id}, reload) {
       key = crypto.randomUUID().replaceAll("-", "");
       previous = text;
     }
-    error.textContent = "";
+    error.textContent = saved.textContent = "";
     field.disabled = submit.disabled = true;
     try {
       await api.addNote(room, task_id, text, key);
-      invalidate();
-      form.replaceChildren(h("p", {role: "status"}, "Замечание сохранено"));
-      await reload();
     } catch (failure) {
       error.textContent = failure.message;
       field.disabled = submit.disabled = false;
@@ -255,7 +258,13 @@ function noteForm({room, task_id}, reload) {
         const sent = key;
         await reread(form.parentElement, (fresh) => noted(fresh, sent), reload);
       }
+      return;
     }
+    // Новое замечание — новый ключ, даже с тем же текстом.
+    key = previous = undefined;
+    field.disabled = submit.disabled = false;
+    saved.textContent = "Замечание сохранено";
+    await sentAndReread(form, reload);
   };
   return h("details", {"data-key": "owner-note", "data-local": JSON.stringify([room, task_id])},
     h("summary", {}, "Добавить замечание"),
@@ -312,7 +321,7 @@ export function taskView(root, { params }) {
           throw failure;
         }
         invalidate();
-        await reload();
+        await reload(true);
       }),
       noteForm(item, reload),
       h("section", {}, h("h2", {}, "Ход работы"), story(card.events)),
