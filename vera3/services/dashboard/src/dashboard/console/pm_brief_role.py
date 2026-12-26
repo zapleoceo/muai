@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import logging
-from collections import Counter
 from typing import Any
 
 from vera_shared.office import common_pool, pm_engine, pm_models
@@ -15,7 +14,6 @@ from dashboard.console.studio_team import state as st
 
 SOURCE = "office"
 BRIEF = "brief"
-RETRY = 15
 FAILURES = 6  # repeats in a row, about a quarter of an hour with the pauses of the engine
 GONE = "ТЗ уже выдано или передано прежней очереди"
 FAILED = "PM не смог подготовить ТЗ"
@@ -174,13 +172,7 @@ async def _basis(project: str) -> tuple[Any, Row]:
     return policy, {"policy": policy.receipt, **await office_pm._version()} if policy.allowed else {}
 
 
-async def _issue(event: Row, row: Row, ready: Row) -> roles.Done | roles.Wait:
-    lacking: Counter = Counter()
-    row = {**row, **ready}  # the choice needs the families of the new brief, as `issue` will
-    async with st._use() as db:
-        if not await office_pm.executor(db, row, lacking):
-            return _wait(event, office_pm.waiting_reason(row, lacking), ready, RETRY)
-
+def _issue(event: Row, ready: Row) -> roles.Done:
     async def effect() -> None:
         async with st._use() as db:
             if live := await _live(event):
@@ -198,7 +190,7 @@ async def prepare(event: Row) -> roles.Request | roles.Done | roles.Fail | roles
     if not policy.allowed:
         return _wait(event, RULES, {})
     if row.get("brief") and row.get("models") and all(row.get(k) == v for k, v in basis.items()):
-        return await _issue(event, row, {"brief": row["brief"]})  # the old PM wrote it, no model call
+        return _issue(event, {"brief": row["brief"]})  # the old PM wrote it, no model call
     correction = event.get("correction")
     previous = await store.last_answer(event["id"]) if correction and correction.startswith(REFUSED) else None
     return pm_role.brief_request(row, policy.prompt, basis, correction, previous)
@@ -218,4 +210,4 @@ async def apply(event: Row, answer: roles.Answer) -> roles.Done | roles.Fail | r
         ready = brief(row, answer.text)
     except (ValueError, TypeError) as exc:
         return roles.Again(f"{REFUSED}: {exc}")
-    return await _issue(event, row, {**basis, **ready})
+    return _issue(event, {**basis, **ready})

@@ -70,8 +70,12 @@ async def device_refuses(db: AsyncSession, task: Task, principal: str, session: 
         return False
     if inst and (await own_executor(db, task.project, inst.instance_id, now) or await _same_computer(db, task, inst)):
         return False
-    return (not explicit or inst is None or pm_access.is_server(principal)
-            or bool(await device_route.requested_machine(db, task)))
+    if not explicit or inst is None or pm_access.is_server(principal) or await device_route.requested_machine(db, task):
+        return True
+    # PM cards use the source brief rather than the Room device binding. A trusted request naming
+    # an exact place of work must not fall through to the exception for a merely ambiguous mention.
+    policy = await pm_models.policy_for(db, task)
+    return bool(policy and policy.get("trusted") and device_route.devices(*await device_route.owner_text(db, task)))
 
 
 async def _same_computer(db: AsyncSession, task: Task, inst: Instance) -> bool:
