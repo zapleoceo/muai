@@ -23,7 +23,9 @@ from __future__ import annotations
 
 import logging
 
-from sqlalchemy import select
+from sqlalchemy import Select, func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_graph import (
@@ -31,6 +33,13 @@ from vera_shared.db.models_graph import (
     EntityRow,
     MembershipRow,
     RelationshipRow,
+)
+from vera_shared.graph.collision_groups import (
+    chunked,
+    collect_groups,
+    colliding_ids,
+    complete_on_any_database,
+    sql_normalized,
 )
 from vera_shared.graph.merge_actions import apply_merge, settled_pairs
 from vera_shared.graph.merge_errors import MergeError
@@ -40,59 +49,80 @@ log = logging.getLogger(__name__)
 
 MAX_PER_PASS = 20
 CLIENT = "merge-email"
+# Вес сущности: сколько раз она стоит в этих столбцах (связь с собой считается дважды).
+_WEIGHT_COLUMNS = (
+    RelationshipRow.subject_entity_id,
+    RelationshipRow.object_entity_id,
+    MembershipRow.child_entity_id,
+)
 
 
 def normalize_email(value: str | None) -> str:
     return (value or "").strip().lower()
 
 
+def _email_keys() -> Select:
+    """По строке на человека: номер и адрес.
+
+    Адрес — первый по id алиас gmail, а если его нет или он пуст — `attributes.email`.
+    """
+    first = (select(EntityAliasRow.entity_id, func.min(EntityAliasRow.id).label("alias_id"))
+             .where(EntityAliasRow.source == "gmail")
+             .group_by(EntityAliasRow.entity_id).subquery())
+    gmail = aliased(EntityAliasRow)
+    key = func.coalesce(func.nullif(sql_normalized(gmail.identifier), ""),
+                        sql_normalized(EntityRow.attributes["email"].as_string()))
+    return (select(EntityRow.id, key.label("match_key"))
+            .select_from(EntityRow)
+            .outerjoin(first, first.c.entity_id == EntityRow.id)
+            .outerjoin(gmail, gmail.id == first.c.alias_id)
+            .where(EntityRow.type == "person", key.like("%@%")))
+
+
+async def _load_claimants(s: AsyncSession, ids: list[int]) -> tuple[list, dict, dict]:
+    """Люди по номерам (по возрастанию), их алиасы `(source, identifier)` по id и вес."""
+    people: list = []
+    aliases: dict[int, list[tuple[str, str]]] = {}
+    weight: dict[int, int] = {}
+    for part in chunked(ids):
+        people += (await s.execute(
+            select(EntityRow.id, EntityRow.name, EntityRow.attributes)
+            .where(EntityRow.id.in_(part)).order_by(EntityRow.id))).all()
+        for entity_id, source, identifier in (await s.execute(
+                select(EntityAliasRow.entity_id, EntityAliasRow.source, EntityAliasRow.identifier)
+                .where(EntityAliasRow.entity_id.in_(part)).order_by(EntityAliasRow.id))).all():
+            aliases.setdefault(entity_id, []).append((source, identifier))
+        for column in _WEIGHT_COLUMNS:
+            for entity_id, n in (await s.execute(
+                    select(column, func.count()).where(column.in_(part)).group_by(column))).all():
+                weight[entity_id] = weight.get(entity_id, 0) + n
+    return people, aliases, weight
+
+
 async def find_email_collisions(min_group: int = 2) -> list[dict]:
     """Группы person-сущностей, претендующих на один рабочий email.
 
-    Всё через ORM и группировка в Python — по той же причине, что в
-    `find_alias_collisions`: тесты идут на SQLite, а `string_agg` и операторы
-    JSON туда не переносятся. Первый заход на сырых SQL молча вернул пусто.
+    Сначала база находит совпавшие адреса (`colliding_ids`), затем читаются люди, алиасы и
+    вес только из этих групп. Только ORM: тесты идут на SQLite, а `string_agg` и операторы
+    JSON Postgres туда не переносятся. Первый заход на сырых SQL молча вернул пусто.
     """
     async with get_session() as s:
-        people = (await s.execute(
-            select(EntityRow).where(EntityRow.type == "person")
-        )).scalars().all()
-        aliases = (await s.execute(select(EntityAliasRow))).scalars().all()
-        rel_rows = (await s.execute(select(
-            RelationshipRow.subject_entity_id, RelationshipRow.object_entity_id
-        ))).all()
-        mem_rows = (await s.execute(
-            select(MembershipRow.child_entity_id))).scalars().all()
+        people, aliases, weight = await _load_claimants(
+            s, await colliding_ids(s, _email_keys(), min_group))
 
-    by_entity: dict[int, list[EntityAliasRow]] = {}
-    for a in aliases:
-        by_entity.setdefault(a.entity_id, []).append(a)
+    def keyed():
+        for entity_id, name, attributes in people:
+            own = aliases.get(entity_id, [])
+            gmail = next((ident for source, ident in own if source == "gmail"), None)
+            attrs = attributes if isinstance(attributes, dict) else {}
+            email = normalize_email(gmail) or normalize_email(attrs.get("email"))
+            yield (email if "@" in email else ""), {
+                "id": entity_id, "name": name,
+                "weight": weight.get(entity_id, 0),
+                "sources": sorted({source for source, _ in own}),
+            }
 
-    weight: dict[int, int] = {}
-    for subject, obj in rel_rows:
-        for side in (subject, obj):
-            weight[side] = weight.get(side, 0) + 1
-    for child in mem_rows:
-        weight[child] = weight.get(child, 0) + 1
-
-    groups: dict[str, list[dict]] = {}
-    for person in people:
-        own = by_entity.get(person.id, [])
-        gmail = next((a.identifier for a in own if a.source == "gmail"), None)
-        attrs = person.attributes if isinstance(person.attributes, dict) else {}
-        email = normalize_email(gmail) or normalize_email(attrs.get("email"))
-        if "@" not in email:
-            continue
-        groups.setdefault(email, []).append({
-            "id": person.id, "name": person.name,
-            "weight": weight.get(person.id, 0),
-            "sources": sorted({a.source for a in own}),
-        })
-
-    out = [{"email": email, "candidates": members, "size": len(members)}
-           for email, members in groups.items() if len(members) >= min_group]
-    out.sort(key=lambda g: -g["size"])
-    return out
+    return collect_groups(keyed(), "email", min_group)
 
 
 def pick_keeper(candidates: list[dict]) -> tuple[dict, dict]:
@@ -108,7 +138,8 @@ async def merge_email_collision_pairs(dry_run: bool = True) -> list[dict]:
     """Слить однозначные пары: ровно ДВЕ person-сущности на один email.
 
     Группы из трёх и более не трогаем — там уже не «пара», и разбирать их
-    должен владелец глазами. По умолчанию только считает; за проход сливает не больше
+    должен владелец глазами. Адрес не из ASCII тоже остаётся владельцу: группа могла прийти
+    неполной (`complete_on_any_database`). По умолчанию только считает; за проход сливает не больше
     `MAX_PER_PASS` пар через `apply_merge` (журнал, откат `undo`). `blocked` в решении:
     слияние отклонено защитой.
     """
@@ -117,6 +148,9 @@ async def merge_email_collision_pairs(dry_run: bool = True) -> list[dict]:
     for group in await find_email_collisions(min_group=2):
         if group["size"] != 2:
             log.warning("email: %d сущностей на один адрес, не пара", group["size"])
+            continue
+        if not complete_on_any_database(group["email"]):
+            log.warning("email: адрес пары не из ASCII, слияние только вручную")
             continue
         keeper, merged = pick_keeper(group["candidates"])
         if tuple(sorted((keeper["id"], merged["id"]))) in settled:
