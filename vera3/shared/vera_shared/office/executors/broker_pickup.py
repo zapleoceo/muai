@@ -42,7 +42,7 @@ from vera_shared.office.routing import policy_repo
 from vera_shared.office.routing.policy_lock import hold_policy
 from vera_shared.office.routing.project_key import project_key_or_none
 from vera_shared.office.self_pickup import is_self_pickup, self_pickup_projects
-from vera_shared.room.lease_instances import LeaseIdentity, resolve_instance
+from vera_shared.room.lease_check import LeaseIdentity, resolve_instance
 from vera_shared.room.personal import private_project
 from vera_shared.room.task_events import record_event
 from vera_shared.room.task_lease import apply_claim

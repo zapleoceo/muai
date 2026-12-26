@@ -12,7 +12,7 @@ from mcp.server.mcpserver import Context
 from pydantic import Field
 from vera_shared.office import outbound
 from vera_shared.office.send_topics import owner_topic
-from vera_shared.room.lease_instances import instance_profile
+from vera_shared.room.lease_check import instance_profile
 
 from vera_mcp import zalo_send
 from vera_mcp.auth import client_of

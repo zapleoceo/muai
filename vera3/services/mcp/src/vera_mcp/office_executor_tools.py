@@ -16,7 +16,7 @@ from vera_shared import flags
 from vera_shared.office.access_library import access_guide
 from vera_shared.office.dispatch import accept, offer_batches
 from vera_shared.office.registry import enrollment, passport, probing
-from vera_shared.room.lease_instances import instance_profile
+from vera_shared.room.lease_check import instance_profile
 from vera_shared.room.passport_poll import after_write
 
 from vera_mcp import office_probe_binding, office_rules
@@ -139,7 +139,7 @@ async def office_accept(
 ) -> dict[str, Any]:
     """Принять офер из office_wait (CAS): при успехе — аренда задачи и fencing_token для room_task_progress/release. Название и проект задачи — только здесь: офер из office_wait непрозрачен. Повтор того же accept после потери ответа вернёт тот же fencing. Если в офере есть batch_offer, вместе с задачей закрепляются смежные: номера захвата и порядок в batch.cards, тексты в batch.tasks. batch=<число> берёт меньше, batch=1 только саму задачу офера. offer_lost — офер уже не твой; not_allowed — сейчас тебе нельзя. Accept an offer."""
     # Registration: `build_room_mcp` registers this tool only under `require_executor`, which refuses first.
-    got =await accept.office_accept(_principal(ctx), instance, offer_id, offer_epoch, batch=batch)
+    got = await accept.office_accept(_principal(ctx), instance, offer_id, offer_epoch, batch=batch)
     given = await offer_batches.accepted_batch(offer_id, got)
     return {"ok": True, "task_id": got.task_id, "fencing_token": got.fencing_token,
             "instance_id": got.instance_id, "epoch": got.epoch, "project": got.project,

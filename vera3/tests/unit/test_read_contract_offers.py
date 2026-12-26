@@ -33,10 +33,8 @@ from vera_shared.db.models_office_offers import OfficeOfferRow  # noqa: E402
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow  # noqa: E402
 from vera_shared.office.dispatch import live  # noqa: E402
 from vera_shared.room import privacy  # noqa: E402
-from vera_shared.room.lease_instances import (  # noqa: E402
-    StaleInstance,
-    register_instance,
-)
+from vera_shared.room.lease_check import StaleInstance  # noqa: E402
+from vera_shared.room.lease_instances import register_instance  # noqa: E402
 
 pytestmark = pytest.mark.asyncio
 

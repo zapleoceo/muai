@@ -78,7 +78,7 @@ async def room_task_claim(
 ) -> dict[str, Any]:
     """Захватить задачу в аренду; верни fencing_token (и instance, если он есть) во все последующие правки. Повтор тем же экземпляром продлевает аренду; после reconnect повторный claim новым handle переносит аренду (fencing растёт). takeover=true — забрать аренду у своего потерянного экземпляра. estimate_hours — сколько часов твоей работы (не человека) нужно до готовности; можно указать позже. Claim a task lease."""
     # Registration: `require_executor` refuses before this line, it wraps every call of this tool.
-    task =await tasks.claim(room=_room(room), task_id=task_id, agent=client_of(ctx),
+    task = await tasks.claim(room=_room(room), task_id=task_id, agent=client_of(ctx),
                              lease_seconds=lease_seconds, title=title, paths=paths,
                              session=check_session(client_of(ctx), session), account=account,
                              instance=instance, takeover=takeover, estimate_hours=estimate_hours)

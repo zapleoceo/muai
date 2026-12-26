@@ -30,7 +30,7 @@ from vera_shared.office.registry import enrollment, passport, probing
 from vera_shared.office.registry.refusals import HelloRequired
 from vera_shared.room import passport_poll as poll
 from vera_shared.room import tasks
-from vera_shared.room.lease_instances import StaleInstance
+from vera_shared.room.lease_check import StaleInstance
 from vera_shared.room.source_kind import AGENT, HUMAN, SERVICE, writing_as
 from vera_shared.timeutil import utc_naive_now
 

@@ -24,18 +24,15 @@ from vera_mcp.room_admission import require_executor
 from vera_mcp.room_caller import calling_as, collect_caller, current_caller
 from vera_mcp.room_common import Instance
 from vera_mcp.room_handoff_tools import HANDOFF_TOOLS
-from vera_mcp.room_inbox_wait import WAIT_TOOLS
+from vera_mcp.room_inbox_wait import WAIT_TOOLS, room_inbox_wait
 from vera_mcp.short_access import NOT_REGISTERED
 from vera_mcp.short_task_read import READ_TASK_TOOLS
 from vera_mcp.short_task_tools import WORK_TASK_TOOLS
 from vera_mcp.short_task_update import UPDATE_TASK_TOOLS
 from vera_mcp.short_tools import MESSAGE_TOOLS
 from vera_shared.room import privacy, tasks
-from vera_shared.room.lease_instances import (
-    StaleInstance,
-    instance_profile,
-    register_instance,
-)
+from vera_shared.room.lease_check import StaleInstance, instance_profile
+from vera_shared.room.lease_instances import register_instance
 
 pytestmark = pytest.mark.asyncio
 CLOSED = SimpleNamespace(personal=True, project="Vera")
@@ -200,3 +197,13 @@ async def test_an_old_profile_is_read_again(sqlite_db, reads, monkeypatch):
         # Another handle in the same call is never answered from this caller.
         other = await _join(sqlite_db, "claude", "Other")
         assert await room_caller.caller_session("claude", other["instance"]) == "Other"
+
+
+async def test_a_short_long_poll_checks_the_current_row_at_its_end(sqlite_db, reads):
+    """The pause is shorter than `FRESH_S`, and the answer still comes from the row, not from the start of the call."""
+    joined = await _join(sqlite_db, "claude", "Fresh")
+    handle = joined["instance"]
+    with calling_as(await collect_caller("claude", handle)):
+        assert reads == [handle]
+        answer = await room_inbox_wait(ctx("claude"), timeout_s=1, instance=handle, session="Fresh")
+        assert answer["timed_out"] and reads == [handle, handle]

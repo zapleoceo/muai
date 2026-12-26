@@ -11,7 +11,7 @@ from vera_shared.db.models_office_registry import OfficeExecutorRow
 from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.office.agent_names import UNKNOWN, stated_model
 from vera_shared.office.registry import passport
-from vera_shared.room.lease_instances import SEPARATOR, instance_profile
+from vera_shared.room.lease_check import SEPARATOR, instance_profile
 from vera_shared.room.passport_poll import is_executor
 from vera_shared.room.task_status import FINAL_STATUSES
 from vera_shared.timeutil import utc_naive_now

@@ -35,14 +35,10 @@ from vera_shared.room import (
     task_progress,
     tasks,
 )
-from vera_shared.room.lease_instances import (
-    REVOKED_KEY,
-    RegistrationConflict,
-    StaleInstance,
-    _digest,
-    register_instance,
-    resolve_instance,
-)
+from vera_shared.room.lease_check import StaleInstance, _digest, resolve_instance
+from vera_shared.room.lease_instances import register_instance
+from vera_shared.room.lease_names import RegistrationConflict
+from vera_shared.room.lease_recovery import REVOKED_KEY
 from vera_shared.room.session_forget import SILENT_AFTER, forget_silent
 from vera_shared.room.source_kind import HUMAN
 from vera_shared.room.task_events import record_event

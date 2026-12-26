@@ -85,7 +85,7 @@ def test_a_broken_mark_is_no_signal(mark):
 
 
 def test_a_client_cannot_write_the_mark():
-    from vera_shared.room.lease_instances import _clean_info
+    from vera_shared.room.lease_keys import _clean_info
 
     assert _clean_info({live_signal.KEY: "x", "ok": "1"}) == {"ok": "1"}
 

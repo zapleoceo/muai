@@ -20,7 +20,7 @@ from vera_shared.office.pm_presence import PULSE_INTERVAL_S, listening_at
 from vera_shared.office.registry.rows import readiness_of
 from vera_shared.room import attention, task_queue
 from vera_shared.room.claim_gate import answered_questions
-from vera_shared.room.lease_instances import LeaseIdentity, verified_for_update
+from vera_shared.room.lease_check import LeaseIdentity, verified_for_update
 from vera_shared.room.privacy import visible
 from vera_shared.room.question_view import answered_instead
 from vera_shared.room.task_attention import attention_map

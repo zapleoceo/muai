@@ -25,7 +25,8 @@ from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
 from vera_shared.office import batch_quota, pm_access, pm_models
 from vera_shared.office.dispatcher_names import SERVER_DISPATCHER
 from vera_shared.room import task_queue
-from vera_shared.room.lease_instances import LeaseIdentity, register_instance
+from vera_shared.room.lease_check import LeaseIdentity
+from vera_shared.room.lease_instances import register_instance
 from vera_shared.timeutil import utc_naive_now
 
 OPUS = "claude-opus-5-6"

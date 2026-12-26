@@ -24,7 +24,7 @@ from vera_shared.office.intake_input import IMAGE_MIMES
 from vera_shared.office.message_files import message_files
 from vera_shared.office.runtime_snapshot import PREFIX, validate_runtime_publication
 from vera_shared.room import messages, privacy, questions, task_queue
-from vera_shared.room.lease_instances import SEPARATOR
+from vera_shared.room.lease_check import SEPARATOR
 from vera_shared.room.office_room_attestation import (
     DESTINATION as CLOSURE_DESTINATION,
 )

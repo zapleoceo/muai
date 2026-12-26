@@ -28,9 +28,9 @@ from vera_shared.office.executors.broker_quota import (
     QUOTA_STALE,
     Login,
 )
-from vera_shared.room.lease_instances import verified_for_update
+from vera_shared.room.lease_check import verified_for_update
 
-#: есть в `_SERVER_KEYS` (lease_instances.py)
+#: есть в `_SERVER_KEYS` (lease_keys.py)
 ACCOUNT_KEY = "_broker_account"
 
 
