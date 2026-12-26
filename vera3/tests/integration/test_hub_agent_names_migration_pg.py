@@ -14,7 +14,17 @@ from vera_mcp import hub_delegate
 from vera_shared.db.engine import close_engine, get_session, init_engine
 from vera_shared.db.models_room import RoomMessageRow, RoomTaskEventRow, RoomTaskRow
 from vera_shared.office import pm_models
-from vera_shared.room import handoff, lease_instances, messages, qa, tasks
+from vera_shared.room import (
+    handoff,
+    lease_check,
+    lease_instances,
+    lease_names,
+    messages,
+    qa_queue,
+    qa_submit,
+    qa_take,
+    tasks,
+)
 from vera_shared.timeutil import utc_naive_now
 
 pytestmark = pytest.mark.asyncio
@@ -72,12 +82,12 @@ async def test_the_author_cannot_review_its_own_work_under_the_other_name(rename
     async with get_session() as s:
         s.add(RoomTaskEventRow(room="main", task_id="Q1", kind="qa_required", agent="owner", fencing_token=3,
                                data={"qa_required": True}))
-    sent = await qa.submit(room="main", task_id="Q1", agent="hub/claude-duet", fencing_token=3, repo="muai", pr=1, sha=SHA)
+    sent = await qa_submit.submit(room="main", task_id="Q1", agent="hub/claude-duet", fencing_token=3, repo="muai", pr=1, sha=SHA)
     await rename()
     with pytest.raises(tasks.TaskBusy):
-        await qa.take("main", "Q1", sent["revision"], SHA, "claude-duet")
+        await qa_take.take("main", "Q1", sent["revision"], SHA, "claude-duet")
     await tasks.claim(room="main", task_id="Q1", agent="claude-duet", lease_seconds=600)
-    assert [row["task_id"] for row in await qa.pending("main")] == ["Q1"]
+    assert [row["task_id"] for row in await qa_queue.pending("main")] == ["Q1"]
 
 
 async def test_the_reviewer_in_the_journal_is_the_agent_itself(rename):
@@ -87,8 +97,8 @@ async def test_the_reviewer_in_the_journal_is_the_agent_itself(rename):
         s.add(RoomTaskEventRow(room="main", task_id="R1", kind="qa_passed", agent="hub/claude", fencing_token=3,
                                data=verdict))
     await rename()
-    assert await qa.prior_verdict("main", "R1", "muai", SHA, "claude") is None
-    kept = await qa.prior_verdict("main", "R1", "muai", SHA, "codex")
+    assert await qa_queue.prior_verdict("main", "R1", "muai", SHA, "claude") is None
+    kept = await qa_queue.prior_verdict("main", "R1", "muai", SHA, "codex")
     assert kept["reviewed_by"] == "claude" and kept["reason"] == "ok"
 
 
@@ -141,7 +151,7 @@ async def test_the_old_entry_keeps_working(rename):
     await tasks.claim(room="main", task_id="L1", agent="hub/claude", lease_seconds=600, instance=old["instance"])
     await rename()
     async with get_session() as s:
-        assert await lease_instances.resolve_instance(s, "claude", old["instance"])
+        assert await lease_check.resolve_instance(s, "claude", old["instance"])
     held = await tasks.claim(room="main", task_id="L1", agent="claude", lease_seconds=600, instance=old["instance"])
     assert held["lease_holder"] == "claude"
     assert await lease_instances.register_instance(principal="claude", session="S1", recovery=old["recovery_key"])
@@ -154,7 +164,7 @@ async def test_one_session_under_both_names_stays_with_the_latest_entry(rename):
     await rename.conn.execute("UPDATE room_lease_instances SET last_seen_at = last_seen_at - interval '1 hour' "
                               "WHERE instance_id = $1", direct["instance"].partition("~")[0])
     await rename()
-    with pytest.raises(lease_instances.RegistrationConflict):
+    with pytest.raises(lease_names.RegistrationConflict):
         await lease_instances.register_instance(principal="dot", session="DOT", recovery=direct["recovery_key"])
     assert await lease_instances.register_instance(principal="dot", session="dot", recovery=hub["recovery_key"])
     assert await lease_instances.register_instance(principal="dot", session="Other", recovery=other["recovery_key"])

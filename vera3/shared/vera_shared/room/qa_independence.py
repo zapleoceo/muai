@@ -11,7 +11,7 @@ from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.office.full_brief import whole_step, without_names
 from vera_shared.office.request_terms import without_terms
 from vera_shared.office.send_topics import owner_topic
-from vera_shared.room.lease_instances import resolve_instance
+from vera_shared.room.lease_check import resolve_instance
 from vera_shared.room.qa_authors import Worker, workers_of
 from vera_shared.room.task_errors import TaskBusy
 

@@ -22,8 +22,8 @@ from vera_shared.db.models_room import RoomMessageRow as Message
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
 from vera_shared.office import pm_presence
-from vera_shared.room import personal, task_queue
-from vera_shared.room.lease_instances import LeaseIdentity
+from vera_shared.room import personal, queue_addressing
+from vera_shared.room.lease_check import LeaseIdentity
 from vera_shared.timeutil import utc_naive_now
 
 pytestmark = pytest.mark.asyncio
@@ -79,7 +79,7 @@ async def test_device_ticket_names_the_dot_on_that_device(sqlite_db, monkeypatch
         await delivery._advance(db, ticket, card, now, server_dispatcher=True)
         assert (card.responsible, ticket.body["state"], ticket.body["recipient"]) == ("DOT", "sent", "dot")
         await db.flush()
-        assert not await task_queue._delivery_reserved(db, card, now, LeaseIdentity(ident, epoch))
+        assert not await queue_addressing._delivery_reserved(db, card, now, LeaseIdentity(ident, epoch))
 
 
 @pytest.mark.parametrize("project", ["personal", "Vera"])

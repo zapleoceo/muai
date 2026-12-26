@@ -16,8 +16,8 @@
 | `task_list` | Карточки строками `id \| название \| статус \| держатель \| следующий шаг`. `queue`: `open`, `unclaimed`, `mine`, `all` | `room_tasks`, `room_task_inventory` |
 | `task_update` | Ход работы, начало и конец работы (`run`), оценка, продление, ожидание, состояние и поля карточки | `room_task_update`, `room_task_progress`, `room_task_state`, `room_task_wait` |
 | `task_finish` | `done`, `open` (вернуть в очередь), `blocked` (нужна помощь), `cancelled` | `room_task_release`, `room_task_cancel` |
-| `ask_owner` | Вопрос владельцу, чтение ответа, `ack_qid`, `withdraw_qid`. `matter` называет платёж, нового человека, удаление или доступ | `room_task_ask`, `room_task_answer_ack`, `room_task_questions` |
-| `event_get` | Входящее: личное только DOT и Claude Duet, обычное ещё и держатель его карточки | `room_inbox_event` |
+| `ask_owner` | Вопрос владельцу, чтение ответа, `ack_qid`, `withdraw_qid`. `matter` называет [вид решения](owner-inbox.md#вид-решения) | `room_task_ask`, `room_task_answer_ack`, `room_task_questions` |
+| `event_get` | Входящее: личное только DOT и Claude Duet, обычное ещё и держатель его карточки. `answer`: действующий ответ на уточнение | `room_inbox_event` |
 
 Короткий набор работает в комнате `main`. Проверка ОТК, передача карточки, приём из чата,
 картинки карточки и паспорт пока остаются под прежними именами.
@@ -48,7 +48,7 @@
 и «Из этого вызова ничего не записано», повторять нужно вызов целиком. Внутри это `StepRefused`.
 
 Правила шага живут в его модуле: `run_held` (`MarkedRun`), `update_held`, `progress_held`, `set_state_held`,
-`wait_held` и `release_held` (возврат по лимиту исполнителя). Им передают сессию базы и строку от `held_row`.
+`wait_held` и возврат карточки по лимиту исполнителя (в `room/task_lifecycle.py`). Им передают сессию базы и строку от `held_row`.
 Старые инструменты зовут те же функции по одной. Время события ставит шаг, а не начало транзакции.
 
 До обращения к базе проверяются сами поля: `check_changes`, `check_state`, `check_wait`. До транзакции идёт и запрос
@@ -81,6 +81,8 @@ docker exec -i vera3-postgres psql -U vera -d vera -f - < vera3/scripts/office_o
 - `short_task_tools.py`, `short_task_read.py`, `short_task_update.py`: карточки и вопрос владельцу.
 - `short_access.py`: `short_tool` ставит прежний допуск `require_executor` и сокращает отказ,
   `short_refusals` меняет имена в тексте отказа.
+- `short_views.py`: `card_line`, `taken_card`, `short_message`, `short_question`, `passport_hint`,
+  `cut` и `filled` (убирает пустые поля).
 - `room_caller.py`: кто вызывает, один раз за вызов (ниже).
 
 ## Кто вызывает
@@ -99,16 +101,15 @@ docker exec -i vera3-postgres psql -U vera -d vera -f - < vera3/scripts/office_o
 они подключены только под ней.
 
 Запись относится только к своему агенту и instance. Запрос о другом handle или вне вызова читает базу, как раньше.
-Профиль старше `FRESH_S` (5 с) читается заново: долгое ожидание `room_inbox_wait` в конце сверяет текущую строку,
-так что отказ по устаревшему handle остаётся прежним. Право на личное при этом не меняется, граница и раньше
+`room_inbox_wait` после каждой паузы, даже короткой, помечает профиль устаревшим (`outdate_profile`) и в конце
+сверяет текущую строку, так что отказ по устаревшему handle остаётся прежним. В остальных вызовах заново
+читается профиль старше `FRESH_S` (5 с). Право на личное при этом не меняется, граница и раньше
 задавала его один раз за вызов. Подтверждение правил записывает новый профиль в запись (`renew_profile`),
 регистрация сбрасывает её (`forget_caller`): дальше вызов читает новую строку. `hello` под границей не работает:
 он читает профиль один раз после регистрации и отметки правил и дальше берёт метку сессии и право на личное оттуда.
 
 Отказы, их тексты, коды и права не изменились. Входящее `event_get` (`room_inbox_event`) и паспорт
 (`room_executor_report`) пока читают профиль сами.
-- `short_views.py`: `card_line`, `taken_card`, `short_message`, `short_question`, `passport_hint`,
-  `cut` и `filled` (убирает пустые поля).
 
 ## Контракт отметки «личное»
 

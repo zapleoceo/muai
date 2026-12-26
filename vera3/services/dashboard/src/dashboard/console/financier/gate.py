@@ -10,7 +10,14 @@ from vera_shared.finance.recipient_name import identifies, numbered
 from vera_shared.inbox.policy import Policy
 from vera_shared.timeutil import utc_naive_now
 
-from dashboard.console.financier import backlog_queue, resume, suggestions
+from dashboard.console.financier import (
+    backlog_answers,
+    resume,
+    review_memory,
+    suggestion_groups,
+    suggestions,
+)
+from dashboard.console.financier.matching import account_group
 
 MODEL, KNOWN, ANSWERED, NO_DATA, WAIT = "model", "known_group", "group_answer", "no_data", "wait"
 OWN_TRANSFER = "own_transfer"
@@ -24,8 +31,8 @@ def rules_version(policy: Policy) -> str:
 
 def exhausted(memory: dict[str, Any] | None) -> bool:
     """Предел попыток исчерпан, пауза ещё не прошла. Запись остаётся в очереди."""
-    return (memory is not None and memory["outcome"] == "error" and memory["attempts"] >= suggestions.MAX_ATTEMPTS
-            and utc_naive_now() - memory["updated_at"] < suggestions.RETRY_AFTER)
+    return (memory is not None and memory["outcome"] == "error" and memory["attempts"] >= review_memory.MAX_ATTEMPTS
+            and utc_naive_now() - memory["updated_at"] < review_memory.RETRY_AFTER)
 
 
 def by_code(tx: dict[str, Any], found: Any, answered: set[str]) -> str | None:
@@ -34,7 +41,7 @@ def by_code(tx: dict[str, Any], found: Any, answered: set[str]) -> str | None:
         return None
     if not found.searched:
         return WAIT  # источник чеков недоступен: «нет данных» ещё не установлено
-    group = backlog_queue.account_group(tx)
+    group = account_group(tx)
     if group is None:
         return NO_DATA
     return ANSWERED if group in answered else None
@@ -45,12 +52,12 @@ Known = tuple[dict[str, Any] | None, bool]
 
 async def known_group(tx: dict[str, Any], refs: set[str], found: Any) -> Known | None:
     """Группу похожих уже разбирали: о ком ещё можно спросить и отказывался ли владелец отвечать. None — не разбирали."""
-    group = None if found.evidence else backlog_queue.account_group(tx)
+    group = None if found.evidence else account_group(tx)
     if not group:
         return None
-    memory = await suggestions.seen(group)
+    memory = await review_memory.seen(group)
     if memory and memory["outcome"] == "done" and memory["fingerprint"] == rules_version(found.policy):
-        return await backlog_queue.remainder(refs, tx)
+        return await backlog_answers.remainder(refs, tx)
     return None
 
 
@@ -61,10 +68,10 @@ async def by_group(tx: dict[str, Any], refs: set[str], found: Any) -> tuple[str,
     if known := await known_group(tx, refs, found):
         rest, refused = known
         plain = identifies(tx["counterparty_raw"]) and not (refused or numbered(tx["counterparty_raw"]))
-        if rest and plain and not await suggestions.group_open(rest):
+        if rest and plain and not await suggestion_groups.group_open(rest):
             return MODEL, rest
         return KNOWN, rest
-    return MODEL, None if found.evidence else await backlog_queue.similar(refs, tx)
+    return MODEL, None if found.evidence else await backlog_answers.similar(refs, tx)
 
 
 @dataclass
@@ -79,17 +86,17 @@ class Gate:
                      resumed: bool = False) -> tuple[str, dict[str, Any] | None]:
         """`resumed` — задание уже у Брокера: предел новых разборов его не останавливает, сбой модели откладывает."""
         # Своё основание у операции (платёж плана, чек, кандидат) — разбирается отдельно, не как часть группы.
-        self.group = None if found.evidence else backlog_queue.account_group(tx)
+        self.group = None if found.evidence else account_group(tx)
         decision = by_code(tx, found, self.answered)
         if decision:
             return decision, None
         if known := await known_group(tx, refs, found):
             return KNOWN, known[0]
-        if self.group and (self.group in self.busy or exhausted(await suggestions.seen(self.group))):
+        if self.group and (self.group in self.busy or exhausted(await review_memory.seen(self.group))):
             return WAIT, None
         if self.failed or (self.left <= 0 and not resumed):
             return WAIT, None
-        return MODEL, await backlog_queue.similar(refs, tx) if self.group else None
+        return MODEL, await backlog_answers.similar(refs, tx) if self.group else None
 
     @asynccontextmanager
     async def model(self, found: Any) -> AsyncIterator[None]:
@@ -104,7 +111,7 @@ class Gate:
         except Exception:
             self.failed = True
             if group:
-                await suggestions.remember(group, rules_version(found.policy), "error")
+                await review_memory.remember(group, rules_version(found.policy), "error")
             raise
         if group:
-            await suggestions.remember(group, rules_version(found.policy), "done")
+            await review_memory.remember(group, rules_version(found.policy), "done")

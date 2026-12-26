@@ -125,7 +125,7 @@ async def ask_owner(
     fencing_token: Token | None = None, ack_qid: Qid = None, withdraw_qid: Qid = None, refs: Refs = None,
     matter: Matter = None,
 ) -> dict[str, Any]:
-    """Вопрос владельцу по карточке, обычно его задают DOT и Claude Duet. Без question покажет вопросы с ответами, ack_qid отмечает ответ прочитанным, withdraw_qid снимает свой вопрос, matter обязателен для вопроса о платеже, сообщении новому человеку, удалении без возврата, доступе или секрете."""
+    """Вопрос владельцу по карточке, обычно его задают DOT и Claude Duet. Без question покажет вопросы с ответами, ack_qid отмечает ответ прочитанным, withdraw_qid снимает свой вопрос, matter называет вид решения (work решают агенты, остальные виды только владелец) и обязателен для денег, сообщения человеку, удаления без возврата, доступа или секрета."""
     asked = [value for value in (question, ack_qid, withdraw_qid) if value is not None]
     if not asked:
         listed = await room_task_questions(task_id)

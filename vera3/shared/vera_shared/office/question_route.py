@@ -13,7 +13,7 @@ from vera_shared.office.areas import PERSONAL, area_of, load_rules
 from vera_shared.office.full_brief import whole_step
 from vera_shared.office.pm_consent import asks_approval, question_needs_owner
 from vera_shared.office.pm_engine import WITH_JIRA, WITH_OWNER, WITH_PM, WITH_PRIVATE
-from vera_shared.office.question_matter import owner_only
+from vera_shared.office.question_matter import owner_at_once, owner_only
 from vera_shared.room.jira_only import is_jira_only
 from vera_shared.room.owner_block import owner_wait
 from vera_shared.room.personal import is_personal
@@ -39,15 +39,16 @@ async def first_responder(db: AsyncSession, task: Task, question: Question) -> s
     """Only a plain project question may reach the PM model.
 
     A word about money or access only keeps the question from the model. Duet and DOT read it first, and
-    `agent_answer` does not let them decide such a matter for the owner. The same goes for a card that waits for the
-    owner: the wait alone proves nothing. A matter the executor named on a card from an outsider goes to the owner at once.
+    `agent_answer` does not let them decide such a matter for the owner. The same goes for a kind of the
+    owner named by the executor (`decision_kind`) and for a card that waits for the owner: the wait alone proves nothing.
+    Only a step named on a card from an outsider goes to the owner at once.
     """
     if jira_only(task):
         return WITH_JIRA
     named = owner_wait(task)
     if (question.asked_by == VOICE or asks_approval(question.question, named=named)
-            or await owner_only(db, task, question)):
+            or await owner_at_once(db, task, question)):
         return WITH_OWNER
-    ours = is_personal(task) or named or question_needs_owner(
-        question.question, task.title, await whole_step(db, task.room, task.task_id, task.next_action))
+    ours = (is_personal(task) or named or await owner_only(db, question) or question_needs_owner(
+        question.question, task.title, await whole_step(db, task.room, task.task_id, task.next_action)))
     return WITH_PRIVATE if ours else WITH_PM

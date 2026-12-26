@@ -5,9 +5,10 @@ from datetime import timedelta
 import pytest
 from dashboard.console.financier import (
     backlog,
-    backlog_queue,
+    backlog_state,
     deps_ledger,
     own_transfer,
+    review_memory,
     suggestions,
     transfer_scan,
 )
@@ -119,7 +120,7 @@ async def test_the_scan_goes_on_after_a_failed_pass_and_a_restart(queue, monkeyp
     await _long(queue, [(250, 350)])
     ask, _ = _model(DONE)
     await backlog.backlog_pass(CTX, ask)
-    saved = (await backlog_queue.state())["transfers"]
+    saved = (await backlog_state.state())["transfers"]
     assert saved["cursor"] == transfer_scan.PAGE and not await _transfers()
 
     async def broken(*_):
@@ -127,11 +128,11 @@ async def test_the_scan_goes_on_after_a_failed_pass_and_a_restart(queue, monkeyp
     with monkeypatch.context() as down:
         down.setattr(backlog.bank_offers, "refresh", broken)
         await backlog.guarded(CTX, ask)
-    state = await backlog_queue.state()
+    state = await backlog_state.state()
     assert state["error_kind"] == "RuntimeError" and state["transfers"] == saved  # часть будет прочитана снова
     await backlog.backlog_pass(CTX, ask)
     assert await _transfers() == {"transfer:250:350"}
-    assert (await backlog_queue.state())["transfers"]["cursor"] == 2 * transfer_scan.PAGE
+    assert (await backlog_state.state())["transfers"]["cursor"] == 2 * transfer_scan.PAGE
 
 
 async def test_found_operations_wait_for_their_turn(queue, monkeypatch):  # noqa: F811
@@ -141,7 +142,7 @@ async def test_found_operations_wait_for_their_turn(queue, monkeypatch):  # noqa
         await _leg(queue, 2 * n - 1, f"-{n}")
         await _leg(queue, 2 * n, str(n), account=2)
     for ident in range(1, 11):
-        await suggestions.remember(f"tx:{ident}", "d:old", "done")
+        await review_memory.remember(f"tx:{ident}", "d:old", "done")
     ask, _ = _model(DONE)
     first = await backlog.backlog_pass(CTX, ask)
     assert first["transfers"]["waiting"] == [3, 4, 5, 6] and first["reasons"] == {"transfer": 4}
@@ -154,10 +155,10 @@ async def test_an_unavailable_ledger_keeps_the_place(queue, monkeypatch):  # noq
     async def away(*_, **__):
         raise ConnectionError
     place = {"transfers": {"cursor": 7, "waiting": [3]}}
-    await backlog_queue.save_state(place)
+    await backlog_state.save_state(place)
     monkeypatch.setattr(deps_ledger, "transactions", away)
     await backlog.guarded(CTX, None)
-    state = await backlog_queue.state()
+    state = await backlog_state.state()
     assert state["error_kind"] == "ConnectionError" and state["transfers"] == place["transfers"]
 
 

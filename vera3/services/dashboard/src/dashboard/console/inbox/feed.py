@@ -44,7 +44,7 @@ from dashboard.console.inbox.policy import (
     visible,
     work,
 )
-from dashboard.console.inbox.problem_details import explain_problems
+from dashboard.console.inbox.problem_details import dependency_problem, explain_problems
 from dashboard.console.inbox.sources import tiles
 from dashboard.console.project_filter import DisplayScope, display_scope
 from dashboard.console.queue_view import queue_item
@@ -225,7 +225,10 @@ async def _office(now: datetime, count: Counter, last: dict, scope: DisplayScope
             if group == "unclaimed":
                 free[item.room, key] = task
             if group == "stuck":
-                problems[item.room, key] = (task, item.state_since)
+                if raw.attention.dependency_blocked:
+                    task["problem"] = dependency_problem(task)
+                else:
+                    problems[item.room, key] = (task, item.state_since)
             if item.room == room:
                 lookup[key] = task
             if not scope.matches(item.project):
@@ -476,7 +479,10 @@ async def _feed(source: str, decision: str, q: str, before: str, owner: str,
                 party = describe_preview(raw)[2]
                 linked[raw["id"]]["origin"] = _origin(raw, party)
     pending = {question["event_id"]: question for question in questions}
+    instead = await clarifications.by_agents([m["event_number"] for m in items if m.get("event_number")])
     for item in items:
+        if item.get("event_number") in instead:
+            item["agent_answer"] = instead[item["event_number"]]
         if item.get("event_number") in pending:
             item["clarification"] = pending[item["event_number"]]
             item["can_create"] = False

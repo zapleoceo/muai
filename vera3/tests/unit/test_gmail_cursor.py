@@ -18,7 +18,7 @@ sys.path.insert(0, os.path.join(
 os.environ.setdefault("GMAIL_CLIENT_ID", "test-cid")
 os.environ.setdefault("GMAIL_CLIENT_SECRET", "test-csec")
 
-from ingestor_gmail import poller  # noqa: E402
+from ingestor_gmail import gmail_cursor, message_parse  # noqa: E402
 
 
 def _enc(s: str) -> str:
@@ -27,17 +27,17 @@ def _enc(s: str) -> str:
 
 class TestCursorQuery:
     def test_first_run_uses_relative_window(self):
-        assert poller.build_query(None) == "newer_than:7d"
+        assert gmail_cursor.build_query(None) == "newer_than:7d"
 
     def test_cursor_is_epoch_seconds_with_overlap(self):
         last = datetime(2026, 10, 3, 0, 30)   # naive UTC, как в БД
-        epoch = int(poller.build_query(last).removeprefix("after:"))
+        epoch = int(gmail_cursor.build_query(last).removeprefix("after:"))
         expected = int(datetime(2026, 10, 3, 0, 30, tzinfo=UTC).timestamp())
-        assert epoch == expected - int(poller.CURSOR_OVERLAP.total_seconds())
+        assert epoch == expected - int(gmail_cursor.CURSOR_OVERLAP.total_seconds())
 
     def test_window_reaches_back_past_utc_midnight(self):
         """Опрос в 00:30 UTC, письмо в 03:00 UTC: окно обязано его покрыть."""
-        window_start = int(poller.build_query(datetime(2026, 10, 3, 0, 30))
+        window_start = int(gmail_cursor.build_query(datetime(2026, 10, 3, 0, 30))
                            .removeprefix("after:"))
         arrived = int(datetime(2026, 10, 3, 3, 0, tzinfo=UTC).timestamp())
         assert window_start < arrived
@@ -47,14 +47,14 @@ class TestExtractText:
     def test_bad_base64_logs_message_id_and_keeps_empty_body(self, caplog):
         payload = {"mimeType": "text/plain", "body": {"data": "a"}}
         with caplog.at_level(logging.WARNING, logger="gmail"):
-            assert poller._extract_text(payload, "msg-42") == ""
+            assert message_parse._extract_text(payload, "msg-42") == ""
         assert any("msg-42" in r.message for r in caplog.records)
 
     def test_plain_decodes(self):
         payload = {"mimeType": "text/plain", "body": {"data": _enc("привет")}}
-        assert poller._extract_text(payload) == "привет"
+        assert message_parse._extract_text(payload) == "привет"
 
     def test_html_part_is_stripped(self):
         html = {"mimeType": "multipart/alternative", "parts": [
             {"mimeType": "text/html", "body": {"data": _enc("<p>hi <b>there</b></p>")}}]}
-        assert poller._extract_text(html) == "hi there"
+        assert message_parse._extract_text(html) == "hi there"

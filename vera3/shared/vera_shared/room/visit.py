@@ -18,9 +18,9 @@ from vera_shared.office.dispatch.delivery import deliverable_offers
 from vera_shared.office.dispatch.offer_batches import KEY
 from vera_shared.office.pm_presence import PULSE_INTERVAL_S, listening_at
 from vera_shared.office.registry.rows import readiness_of
-from vera_shared.room import attention, task_queue
+from vera_shared.room import attention, task_queue, task_status
 from vera_shared.room.claim_gate import answered_questions
-from vera_shared.room.lease_instances import LeaseIdentity, verified_for_update
+from vera_shared.room.lease_check import LeaseIdentity, verified_for_update
 from vera_shared.room.privacy import visible
 from vera_shared.room.question_view import answered_instead
 from vera_shared.room.task_attention import attention_map
@@ -36,7 +36,7 @@ async def _held(s, room, agent, identity, project, now):
     query = select(Task).where(
         Task.room == room, Task.lease_holder == agent, Task.holder_instance == identity.instance_id,
         Task.holder_epoch <= identity.epoch, Task.lease_until > now,
-        Task.status.not_in(task_queue.FINAL_STATUSES), visible(Task.room, Task.task_id))
+        Task.status.not_in(task_status.FINAL_STATUSES), visible(Task.room, Task.task_id))
     if project is not None:
         query = query.where(Task.project == project)
     task = await s.scalar(query.order_by(Task.priority, Task.created_at, Task.task_id).limit(1))

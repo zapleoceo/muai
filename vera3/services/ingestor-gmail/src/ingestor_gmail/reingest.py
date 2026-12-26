@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from ingestor_gmail.html_text import ADDED_OPEN, REMOVED_OPEN, is_jira_sender
-from ingestor_gmail.poller import _format_event
+from ingestor_gmail.message_parse import _format_event
 
 CANDIDATE = "candidate"
 IDENTICAL = "identical"

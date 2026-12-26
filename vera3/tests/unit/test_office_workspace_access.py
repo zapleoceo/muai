@@ -13,7 +13,8 @@ from vera_shared.office.registry.access_contract import AttestationRejected
 from vera_shared.office.registry.access_probes import PgAccessProbes, ProbeAnswer
 from vera_shared.office.registry.pg_project_access import PgProjectAccess
 from vera_shared.office.registry.refusals import HelloRequired
-from vera_shared.room.lease_instances import StaleInstance, register_instance
+from vera_shared.room.lease_check import StaleInstance
+from vera_shared.room.lease_instances import register_instance
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 

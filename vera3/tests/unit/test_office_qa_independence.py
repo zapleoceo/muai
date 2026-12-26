@@ -5,8 +5,20 @@ from datetime import timedelta
 
 import pytest
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
-from vera_shared.room import handoff, owner_task_actions, qa, recovery, tasks
-from vera_shared.room.lease_instances import StaleInstance, register_instance
+from vera_shared.room import (
+    handoff,
+    owner_task_actions,
+    qa,
+    qa_no_code,
+    qa_queue,
+    qa_submit,
+    qa_take,
+    qa_verdict,
+    recovery,
+    tasks,
+)
+from vera_shared.room.lease_check import StaleInstance
+from vera_shared.room.lease_instances import register_instance
 from vera_shared.room.qa_independence import LEASE, RESERVE, authors_of, same_worker
 from vera_shared.room.task_events import record_event
 from vera_shared.room.task_progress import progress
@@ -34,16 +46,16 @@ async def developer(sqlite_db):
 
 
 async def submit(instance, token=1, agent="claude", sha=SHA):
-    return await qa.submit(**KEY, agent=agent, fencing_token=token, repo="muai", pr=12, sha=sha, instance=instance)
+    return await qa_submit.submit(**KEY, agent=agent, fencing_token=token, repo="muai", pr=12, sha=sha, instance=instance)
 
 
 async def take(revision, instance, agent="claude"):
-    return (await qa.take(**KEY, revision=revision, sha=SHA, reviewer=agent, instance=instance))["revision"]
+    return (await qa_take.take(**KEY, revision=revision, sha=SHA, reviewer=agent, instance=instance))["revision"]
 
 
 async def verdict(revision, instance, agent="claude", approved=True):
-    return await qa.finish(**KEY, revision=revision, approved=approved, reason="Проверено", reviewer=agent,
-                           instance=instance, evidence=PROOF)
+    return await qa_verdict.finish(**KEY, revision=revision, approved=approved, reason="Проверено", reviewer=agent,
+                                   instance=instance, evidence=PROOF)
 
 
 async def close(instance, token, agent="claude"):
@@ -71,14 +83,14 @@ async def test_another_session_of_the_same_account_reviews(sqlite_db):
     author, peer, third = await developer(sqlite_db), await hello(), await hello()
     revision = (await submit(author))["revision"]
     for own in (author, None):
-        assert not await qa.pending("main", reviewer="claude", instance=own)
+        assert not await qa_queue.pending("main", reviewer="claude", instance=own)
         with pytest.raises(tasks.TaskBusy, match="Свою работу"):
             await take(revision, own)
-    assert [i["revision"] for i in await qa.pending("main", reviewer="claude", instance=peer)] == [revision]
+    assert [i["revision"] for i in await qa_queue.pending("main", reviewer="claude", instance=peer)] == [revision]
     with pytest.raises(StaleInstance):
         await take(revision, "li_x~forged")
     taken = await take(revision, peer)
-    assert not await qa.pending("main", reviewer="claude", instance=third)
+    assert not await qa_queue.pending("main", reviewer="claude", instance=third)
     with pytest.raises(tasks.TaskBusy, match="записана на claude"):
         await verdict(taken, third)
     assert (await verdict(taken, peer))["status"] == "qa_passed"
@@ -132,7 +144,7 @@ async def test_reserve_of_a_person_ends_and_another_takes_the_review(sqlite_db):
     with pytest.raises(tasks.TaskBusy, match="уже взял codex"):
         await take(taken, second, "dot")
     await older(sqlite_db, taken, RESERVE)
-    item, = await qa.pending("main", reviewer="dot", instance=second)
+    item, = await qa_queue.pending("main", reviewer="dot", instance=second)
     assert "manual_until" not in item
     again = await take(taken, second, "dot")
     with pytest.raises(tasks.TaskBusy, match="Состояние ОТК изменилось"):
@@ -142,16 +154,16 @@ async def test_reserve_of_a_person_ends_and_another_takes_the_review(sqlite_db):
 
 async def test_silent_automatic_review_and_technical_offer_do_not_hold_the_card(sqlite_db):
     author, peer = await developer(sqlite_db), await hello()
-    revision, _, _ = await qa.start(**KEY, revision=(await submit(author))["revision"], ci=1, base=BASE, tree=NEW)
+    revision, _, _ = await qa_take.start(**KEY, revision=(await submit(author))["revision"], ci=1, base=BASE, tree=NEW)
     with pytest.raises(tasks.TaskBusy, match="уже взял office-qa"):
         await take(revision, peer)
     with pytest.raises(tasks.TaskBusy, match="ОТК уже проверяет версию"):
         await submit(author, sha=NEW)
     await older(sqlite_db, revision, LEASE)
-    assert [i["revision"] for i in await qa.pending("main", reviewer="claude", instance=peer)] == [revision]
-    offer = (await qa.finish(**KEY, revision=revision, approved=None, reason="Лимит"))["revision"]
+    assert [i["revision"] for i in await qa_queue.pending("main", reviewer="claude", instance=peer)] == [revision]
+    offer = (await qa_verdict.finish(**KEY, revision=revision, approved=None, reason="Лимит"))["revision"]
     await older(sqlite_db, offer, RESERVE)
-    assert not await qa.pending("main", review_only=True)  # the model would fail again, a person decides
+    assert not await qa_queue.pending("main", review_only=True)  # the model would fail again, a person decides
     assert (await submit(author, sha=NEW))["status"] == "qa_submitted"
 
 
@@ -164,8 +176,8 @@ async def test_work_without_code_needs_another_name(sqlite_db):
     author, twin, codex = await developer(sqlite_db), await hello(), await hello("codex")
     for own in (author, twin):
         with pytest.raises(tasks.TaskBusy, match="Свою работу"):
-            await qa.confirm_no_code(**KEY, reviewer="claude", reason="Готово", instance=own)
-    await qa.confirm_no_code(**KEY, reviewer="codex", reason="Проверено", instance=codex)
+            await qa_no_code.confirm_no_code(**KEY, reviewer="claude", reason="Готово", instance=own)
+    await qa_no_code.confirm_no_code(**KEY, reviewer="codex", reason="Проверено", instance=codex)
     assert await close(author, 1) == "done"
 
 
@@ -176,10 +188,10 @@ async def test_money_secrets_and_access_need_another_name(sqlite_db, text):
     # the author rewrites the step, the first wording still counts
     await tasks.update(**KEY, agent="claude", fencing_token=1, next_action="Поправить отчёт", instance=author)
     revision = (await submit(author))["revision"]
-    assert not await qa.pending("main", reviewer="claude", instance=twin)
+    assert not await qa_queue.pending("main", reviewer="claude", instance=twin)
     with pytest.raises(tasks.TaskBusy, match="с другим именем"):
         await take(revision, twin)
-    assert await qa.pending("main", reviewer="codex", instance=codex)
+    assert await qa_queue.pending("main", reviewer="codex", instance=codex)
     assert (await verdict(await take(revision, codex, "codex"), codex, "codex"))["status"] == "qa_passed"
 
 
@@ -238,11 +250,11 @@ async def developer_after_silence(sqlite_db):
 async def test_technical_refusal_does_not_lock_the_sha_and_a_judged_one_does(sqlite_db):
     author, codex, other = await developer(sqlite_db), await hello("codex"), await hello()
     first = (await submit(author))["revision"]
-    assert (await qa.reject_source("main", "indep", first, "GitHub не ответил"))["status"] == "qa_rejected"
+    assert (await qa_verdict.reject_source("main", "indep", first, "GitHub не ответил"))["status"] == "qa_rejected"
     again = await submit(author)
     assert again["status"] == "qa_submitted" and again["revision"] != first
-    running, _, _ = await qa.start(**KEY, revision=again["revision"], ci=None, base=BASE, tree=None)
-    assert (await qa.finish(**KEY, revision=running, approved=None, reason="Лимит"))["status"] == "qa_rejected"
+    running, _, _ = await qa_take.start(**KEY, revision=again["revision"], ci=None, base=BASE, tree=None)
+    assert (await qa_verdict.finish(**KEY, revision=running, approved=None, reason="Лимит"))["status"] == "qa_rejected"
     third = await submit(author)
     assert third["status"] == "qa_submitted"
     refused = await verdict(await take(third["revision"], codex, "codex"), codex, "codex", approved=False)
@@ -277,18 +289,18 @@ async def test_text_of_a_returned_or_offered_card_makes_its_holder_an_author(sql
     async with sqlite_db() as db:
         await record_event(db, **KEY, kind="qa_required", data={"role": "developer"})
     revision = (await submit(author, 2))["revision"]
-    assert not await qa.pending("main", reviewer="codex", instance=first)
+    assert not await qa_queue.pending("main", reviewer="codex", instance=first)
     with pytest.raises(tasks.TaskBusy, match="Свою работу"):
         await take(revision, first, "codex")
     # nobody else is free: the server still reviews it, and the card is closed
-    assert [i["revision"] for i in await qa.pending("main", review_only=True)] == [revision]
+    assert [i["revision"] for i in await qa_queue.pending("main", review_only=True)] == [revision]
     await server_approves(revision)
     assert await close(author, 2) == "done"
 
 
 async def server_approves(revision):
-    running, _, _ = await qa.start(**KEY, revision=revision, ci=1, base=BASE, tree=NEW)
-    assert (await qa.finish(**KEY, revision=running, approved=True, reason="Проверено"))["status"] == "qa_passed"
+    running, _, _ = await qa_take.start(**KEY, revision=revision, ci=1, base=BASE, tree=NEW)
+    assert (await qa_verdict.finish(**KEY, revision=running, approved=True, reason="Проверено"))["status"] == "qa_passed"
 
 
 async def test_offer_text_written_for_the_owner_does_not_make_the_holder_an_author(sqlite_db):
@@ -332,10 +344,10 @@ async def test_card_back_in_work_needs_a_new_submission(sqlite_db, way):
     assert (await submit(other, token))["status"] == "qa_passed"  # the same code is confirmed at once
     fresh = await submit(other, token, sha=NEW)
     assert fresh["status"] == "qa_submitted"
-    assert [i["revision"] for i in await qa.pending("main", reviewer="codex", instance=codex)] == [fresh["revision"]]
-    taken = (await qa.take(**KEY, revision=fresh["revision"], sha=NEW, reviewer="codex", instance=codex))["revision"]
-    await qa.finish(**KEY, revision=taken, approved=True, reason="Проверено", reviewer="codex", instance=codex,
-                    evidence={**PROOF, "sha": NEW})
+    assert [i["revision"] for i in await qa_queue.pending("main", reviewer="codex", instance=codex)] == [fresh["revision"]]
+    taken = (await qa_take.take(**KEY, revision=fresh["revision"], sha=NEW, reviewer="codex", instance=codex))["revision"]
+    await qa_verdict.finish(**KEY, revision=taken, approved=True, reason="Проверено", reviewer="codex", instance=codex,
+                            evidence={**PROOF, "sha": NEW})
     assert await close(other, token) == "done"
 
 

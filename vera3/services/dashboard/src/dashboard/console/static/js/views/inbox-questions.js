@@ -34,9 +34,10 @@ function questionRow(q) {
       if (q.can_revisit && revisit.checked) payload.revisit = true;
       const result = await api("inbox/" + encodeURIComponent(id) + "/clarification", payload);
       if (result.accepted && result.revisit_requested) {
-        toast(result.revisiting ? "Ответ сохранён. Повторный разбор похожих вопросов · " + result.revisiting :
-          "Ответ сохранён. Похожих открытых вопросов нет.");
-      } else if (payload.revisit && result.accepted) toast("Ответ сохранён без пересмотра других вопросов.");
+        toast((result.told || "Ответ сохранён.") + (result.revisiting ? " Повторный разбор похожих вопросов · " + result.revisiting :
+          " Похожих открытых вопросов нет."));
+      } else if (result.told) toast(result.told);
+      else if (payload.revisit && result.accepted) toast("Ответ сохранён без пересмотра других вопросов.");
       else toast(result.accepted ? "Ответ сохранён. Разбор продолжится." : "На вопрос уже ответили");
       await store.refresh("inbox");
     } catch (err) { error.textContent = err.message; send.disabled = revisit.disabled = text.readOnly = false; }

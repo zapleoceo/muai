@@ -276,7 +276,7 @@ test "$(docker exec -i vera3-postgres pg_restore --list < "$D" | grep -c 'TABLE 
 
 - **principal** — имя токена (как раньше, `client_of(ctx)`).
 - **instance** — экземпляр клиента. Выдаёт сервер (`register_instance` в
-  `room/lease_instances.py`, проверка — `resolve_instance` → `LeaseIdentity`):
+  `room/lease_instances.py`, проверка — `resolve_instance` → `LeaseIdentity` в `room/lease_check.py`):
   `room_instance_hello` →
   `instance_id` (публичный, `li_…`) и непрозрачный handle `instance`
   (`<instance_id>~<секрет>`). `label` и `client_info` — подпись для людей, не
@@ -297,6 +297,19 @@ test "$(docker exec -i vera3-postgres pg_restore --list < "$D" | grep -c 'TABLE 
 
 `room_tasks.holder_instance` / `holder_epoch` фиксируют, какой экземпляр держит
 аренду. `NULL` — аренда старого клиента без instance (режим legacy).
+
+## Где код экземпляра (`vera_shared/room/`)
+
+| Модуль | Назначение | Внешние имена |
+|---|---|---|
+| `lease_instances.py` | регистрация и смена имени | `register_instance`, `name_instance` |
+| `lease_check.py` | проверка handle: principal, секрет, эпоха | `SEPARATOR`, `StaleInstance`, `LeaseIdentity`, `resolve_instance`, `verified_for_update`, `handle_owner`, `instance_profile`, `forgotten` |
+| `lease_names.py` | метка сессии, подпись и их блокировки | `RegistrationConflict`, `lock_names`, `NAME_FREED` |
+| `lease_recovery.py` | ключ восстановления: привязка, отзыв, вход по ключу | `recovery_digest`, `revoke_key`, `RECOVERY_AUDIT`, `REVOKED_KEY` |
+| `lease_keys.py` | служебные ключи `client_info` и очистка клиентских полей | `SESSION_KEY`, `RECOVERY_KEY`, `OAUTH_CLIENT_KEY`, `MAX_CLIENT_INFO_KEYS` |
+
+Имя импортируют из модуля, где оно определено. Через `lease_instances` берут только его два имени,
+это проверяет `tests/unit/test_lease_modules_split.py`.
 
 ## Правила (`room/task_lease.py`)
 

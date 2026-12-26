@@ -188,7 +188,7 @@ async def test_v3_client_proves_own_workspace_and_rechecks_on_resume(
         ]
         old_handle = client.instance
         executor_id = old_handle.split("~", 1)[0]
-        from vera_shared.room.lease_instances import instance_profile
+        from vera_shared.room.lease_check import instance_profile
 
         info = await instance_profile("claude", old_handle)
         assert info["executor_model"] == "claude-test-3"

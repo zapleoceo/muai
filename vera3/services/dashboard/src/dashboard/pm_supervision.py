@@ -22,12 +22,12 @@ from vera_shared.room.claim_gate import answered_questions, check_new_lease
 from vera_shared.room.messages import add_message
 from vera_shared.room.personal import is_personal
 from vera_shared.room.question_view import answered_instead
+from vera_shared.room.queue_checks import _deps_done
 from vera_shared.room.review_guard import REVIEW_END, SUBMISSIONS, under_review
 from vera_shared.room.source_kind import SERVICE
 from vera_shared.room.task_attention import attention_map
 from vera_shared.room.task_events import record_event
 from vera_shared.room.task_lease import _unconfirmed_voice
-from vera_shared.room.task_queue import _deps_done
 from vera_shared.timeutil import utc_naive_now
 from vera_shared.voice_help.attest_state import attestation_for
 
@@ -35,7 +35,7 @@ from dashboard import pm_review_wait, pm_waiting
 from dashboard.console.areas import PERSONAL, AreaRules, area_of, load_rules
 from dashboard.console.inbox import (
     coordinator,
-    delivery,
+    delivery_hold,
     delivery_recovery,
     selection,
 )
@@ -311,7 +311,7 @@ async def _answer_recipient(db: AsyncSession, row: Task, now: datetime, *,
     routes = await selection.pm_routes(
         db, now, row.project, row.title or "", skip_task=row.task_id,
         private=is_personal(row),
-        manual=row.responsible if fixed else None, common_pool=bool(await delivery.shared(db, row)),
+        manual=row.responsible if fixed else None, common_pool=bool(await delivery_hold.shared(db, row)),
         account=(policy or {}).get("executor_principal"), needs=await fitness.card_needs(db, row),
         models=(policy or {}).get("models") or ())
     # The dispatcher may have asked one of them already. A second session must not get the same card.

@@ -38,7 +38,8 @@ from vera_shared.office.dispatch.canary import accepts_offers
 from vera_shared.office.dispatch.offer_batches import on_accept
 from vera_shared.office.executors.broker_marks import BROKER_PREFIX, unresolved
 from vera_shared.office.executors.broker_reservations import take_turn
-from vera_shared.office.executors.broker_returns import SUBMITTED, pickup_returns
+from vera_shared.office.executors.broker_return_state import SUBMITTED
+from vera_shared.office.executors.broker_returns import pickup_returns
 from vera_shared.office.pick.rank import limits_exhausted
 from vera_shared.office.ports.executor import (
     Accepted,
@@ -58,7 +59,7 @@ from vera_shared.office.routing.pg_policy import rule_of
 from vera_shared.office.routing.policy import ExecutorSnapshot, RoutingInput, route
 from vera_shared.office.routing.policy_lock import hold_policy
 from vera_shared.office.routing.project_key import project_key_or_none
-from vera_shared.room.lease_instances import LeaseIdentity, resolve_instance
+from vera_shared.room.lease_check import LeaseIdentity, resolve_instance
 from vera_shared.room.task_events import record_event
 from vera_shared.room.task_lease import apply_claim
 from vera_shared.room.task_store import _locked

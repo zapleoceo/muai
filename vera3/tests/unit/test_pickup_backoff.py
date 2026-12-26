@@ -2,7 +2,14 @@
 from datetime import timedelta
 
 import pytest
-from dashboard.console.inbox import delivery, jobs, pickup_backoff, selection
+from dashboard.console.inbox import (
+    delivery,
+    delivery_hold,
+    delivery_issue,
+    jobs,
+    pickup_backoff,
+    selection,
+)
 from dashboard.console.queue_view import board_view
 from office_pm_helpers import listen, listening
 from sqlalchemy import select
@@ -16,7 +23,7 @@ from vera_shared.db.models_room import RoomMessageRow, RoomTaskEventRow, RoomTas
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
 from vera_shared.office import pm_presence
 from vera_shared.office.dispatcher_names import SERVER_DISPATCHER
-from vera_shared.room import task_queue, tasks
+from vera_shared.room import queue_addressing, tasks
 from vera_shared.room.lease_instances import register_instance
 from vera_shared.timeutil import utc_naive_now
 
@@ -56,13 +63,13 @@ async def _exhaust(db, item, row, at, name=NAME):
     """Three requests with pauses of 2 and 10 minutes. Returns the time of the third miss."""
     assert await _step(db, item, row, at, (name,)) == "sent" and row.responsible == name
     for pause in pickup_backoff.PAUSES[:-1]:
-        at += delivery.ACK
+        at += delivery_issue.ACK
         assert await _step(db, item, row, at, (name,)) == "waiting_executor"
         assert row.responsible == SERVER_DISPATCHER and pickup_backoff.EXHAUSTED not in item.body
         assert await _step(db, item, row, at + pause - SECOND, (name,)) == "waiting_executor"
         at += pause
         assert await _step(db, item, row, at, (name,)) == "sent"
-    at += delivery.ACK
+    at += delivery_issue.ACK
     assert await _step(db, item, row, at, (name,)) == "waiting_executor"
     assert item.body[pickup_backoff.EXHAUSTED] == [name]
     return at
@@ -112,7 +119,7 @@ async def test_excluded_session_is_asked_again_after_the_retry_interval(sqlite_d
             assert await _step(db, item, row, at + pickup_backoff.RETRY - SECOND) == "waiting_executor"
             at += pickup_backoff.RETRY
             assert await _step(db, item, row, at) == "sent" and row.responsible == NAME
-            at += delivery.ACK
+            at += delivery_issue.ACK
             assert await _step(db, item, row, at) == "waiting_executor"
             assert item.body[pickup_backoff.EXHAUSTED] == [NAME]
         messages = list(await db.scalars(select(RoomMessageRow)))
@@ -174,7 +181,7 @@ async def test_new_registration_lifts_the_exclusion(sqlite_db):
         inst.epoch += 1
         at += pickup_backoff.PAUSES[0]
         assert await _step(db, item, row, at) == "sent" and pickup_backoff.EXHAUSTED not in item.body
-        assert await _step(db, item, row, at + delivery.ACK) == "waiting_executor"
+        assert await _step(db, item, row, at + delivery_issue.ACK) == "waiting_executor"
         assert item.body[pickup_backoff.MISSES][NAME]["count"] == 1
 
 
@@ -201,7 +208,7 @@ async def test_manual_assignment_is_slowed_but_never_excluded(sqlite_db):
             details = {pickup_backoff.MISSES: state.misses}
             at += pause
             assert not (await pickup_backoff.assess(db, row, details, {}, at, manual=True)).blocked
-            at += delivery.ACK
+            at += delivery_issue.ACK
 
 
 CYCLE = timedelta(minutes=10)
@@ -230,10 +237,10 @@ async def test_three_ten_minute_cycles_never_pause_the_session(sqlite_db, projec
         for _ in range(3):
             await _visit(db, at, name, poll_s)
             assert await _tick(db, item, row, at) == "sent" and row.responsible == name
-            assert item.body["deadline"] == jobs.stamp(at + delivery.ACK)
+            assert item.body["deadline"] == jobs.stamp(at + delivery_issue.ACK)
             until = at + (CYCLE + pickup_backoff.MARGIN if poll_s else pickup_backoff.UNREAD)
             # The fixed 2 minutes counted a miss here and three of them paused the session for hours.
-            for late in (delivery.ACK, delivery.ACK + delivery.HOLD_CHECK, CYCLE - SECOND):
+            for late in (delivery_issue.ACK, delivery_issue.ACK + delivery_hold.HOLD_CHECK, CYCLE - SECOND):
                 assert await _tick(db, item, row, at + late) == "sent" and row.responsible == name
                 assert pickup_backoff.closes_at(item.body) == row.next_checkpoint_at == until
             assert not item.body.get(pickup_backoff.MISSES) and pickup_backoff.EXHAUSTED not in item.body
@@ -257,12 +264,12 @@ async def test_visit_without_an_answer_is_a_miss(sqlite_db):
         item, row = await _load(db, now)
         await _visit(db, now, NAME)
         assert await _tick(db, item, row, now) == "sent"
-        assert await _tick(db, item, row, now + delivery.ACK) == "sent"
+        assert await _tick(db, item, row, now + delivery_issue.ACK) == "sent"
         await db.flush()
         # The open request takes the slot of the session, but another one may already take the card.
-        late = now + delivery.ACK + SECOND
+        late = now + delivery_issue.ACK + SECOND
         assert (await selection.reserved_slots(db, "main", late))[NAME.casefold()] == 1
-        assert not await task_queue._delivery_reserved(db, row, late, None)
+        assert not await queue_addressing._delivery_reserved(db, row, late, None)
         await _visit(db, now + CYCLE, NAME)
         end = now + pickup_backoff.UNREAD
         assert await _tick(db, item, row, end - SECOND) == "sent"
@@ -270,7 +277,7 @@ async def test_visit_without_an_answer_is_a_miss(sqlite_db):
         assert item.body[pickup_backoff.MISSES][NAME]["count"] == 1 and pickup_backoff.WAIT not in item.body
 
 
-@pytest.mark.parametrize("delay", [delivery.ACK, timedelta(minutes=5)])
+@pytest.mark.parametrize("delay", [delivery_issue.ACK, timedelta(minutes=5)])
 async def test_unread_request_moves_to_another_listener_without_a_miss(sqlite_db, delay):
     await _setup(sqlite_db)
     await register_instance(principal="claude", label="Online", session="Online", client_info={"executor_model": SONNET})
@@ -279,8 +286,8 @@ async def test_unread_request_moves_to_another_listener_without_a_miss(sqlite_db
         item, row = await _load(db, now)
         await _visit(db, now, NAME)
         assert await _tick(db, item, row, now) == "sent" and row.responsible == NAME
-        if delay > delivery.ACK:
-            assert await _tick(db, item, row, now + delivery.ACK) == "sent" and row.responsible == NAME
+        if delay > delivery_issue.ACK:
+            assert await _tick(db, item, row, now + delivery_issue.ACK) == "sent" and row.responsible == NAME
         await _visit(db, now + delay, "Online")
         assert await _tick(db, item, row, now + delay) == "sent" and row.responsible == "Online"
         assert item.body[pickup_backoff.MISSES][NAME]["count"] == 0 and pickup_backoff.WAIT not in item.body

@@ -159,7 +159,8 @@ async def test_two_sessions_one_account_epoch_and_project_proof(pg_db, monkeypat
     from vera_shared.office.registry.directory import PgExecutorDirectory
     from vera_shared.office.registry.pg_project_access import PgProjectAccess
     from vera_shared.office.routing.rules_service import set_routing_rule
-    from vera_shared.room.lease_instances import StaleInstance, register_instance
+    from vera_shared.room.lease_check import StaleInstance
+    from vera_shared.room.lease_instances import register_instance
 
     def now():
         return datetime.now(UTC)

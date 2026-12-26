@@ -25,7 +25,8 @@ from vera_shared.office.registry.readiness import reconnect, self_report
 from vera_shared.office.registry.refusals import HelloRequired
 from vera_shared.office.registry.rows import naive, naive_at, readiness_of, store_readiness
 from vera_shared.office.registry.tiers import tier_of
-from vera_shared.room.lease_instances import name_instance, resolve_instance
+from vera_shared.room.lease_check import resolve_instance
+from vera_shared.room.lease_instances import name_instance
 
 READY_TTL_S = 180
 MAX_CLAIMED_PROJECTS = 32

@@ -8,7 +8,8 @@ Code layout (one responsibility per file):
   warm-up (`warm_entity_cache`)
 - `repository.py` — claim/lease, success/failure bookkeeping, retry policy
 - `__main__.py` — the poll loop gluing the two, lease renewal, periodic upkeep of the queue
-- `vera_shared/media_requeue.py` — that upkeep, shared with `scripts/media_requeue.py`
+- `vera_shared/media_requeue.py` — that upkeep, shared with `scripts/media_requeue.py`; its steps live in
+  `vera_shared/media_requeue_*.py` (see [`media-requeue.md`](./media-requeue.md))
 
 **WhatsApp (26.12.2026).** Картинки личных чатов WhatsApp идут через ту же очередь: их ставит доливка
 (`media_requeue.top_up`) раз в три часа, и новые, и несостоявшиеся. Файл отдаёт ingestor-whatsapp через сокет `WA_SOCKET`: 410 — ключей
@@ -324,7 +325,7 @@ input entity`: на холодном кэше Telethon (воркер старт�
 **Код ответа читается смыслом, а не написанием (17.09.2026).** Список
 маркеров держал литералы `http 400`/`http 401`/`http 403`/`http 404`/`http
 413`, но брокер отвечает в другом формате — `broker 400: {"detail":…}`
-([`shared/vera_shared/llm/broker_client.py`](../shared/vera_shared/llm/broker_client.py)),
+([`shared/vera_shared/llm/broker_post.py`](../shared/vera_shared/llm/broker_post.py)),
 а ещё есть `broker poll 502:` и `broker whisper HTTP 413:`. Подстрока не
 совпадала, `_is_permanent` возвращала False, событие деградировало как
 **временный** провал, `media_permanent` оставался `false` — и `top_up`
@@ -350,7 +351,7 @@ seconds long` — обычный длинный войс — читался ка
 событий из замера `media_permanent` остался `false` — то есть они не
 похоронены. `media_requeue.top_up` берёт ровно такие строки: `media_recognition
 = 'failed'`, `triage_status = 'done'`, `media_permanent <> 'true'`, не канал и
-проходящие политику участия владельца (`vera_shared/media_requeue.py`). Именно
+проходящие политику участия владельца (`vera_shared/media_requeue_top_up.py`). Именно
 этот цикл и гонял их по кругу все 48 часов замера, так что подхват доказан
 самим багом. На ближайшем проходе они пойдут в работу, получат ту же ошибку и
 деградируют уже правильно — как постоянные.

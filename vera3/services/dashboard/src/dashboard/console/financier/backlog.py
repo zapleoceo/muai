@@ -11,7 +11,10 @@ from vera_shared.timeutil import utc_naive_now
 
 from dashboard.console.financier import (
     agent,
+    backlog_answers,
+    backlog_groups,
     backlog_queue,
+    backlog_state,
     bank_offers,
     bank_rule,
     deps_ledger,
@@ -23,11 +26,12 @@ from dashboard.console.financier import (
     own_transfer,
     pair_questions,
     resume,
+    review_memory,
+    suggestion_groups,
     suggestions,
     text_questions,
     transfer_scan,
 )
-from dashboard.console.financier.backlog_queue import account_group
 from dashboard.console.financier.gate import (
     OWN_TRANSFER,
     WAIT,
@@ -35,7 +39,9 @@ from dashboard.console.financier.gate import (
     by_code,
     rules_version,
 )
-from dashboard.console.financier.review import assess, review_tx, tx_print
+from dashboard.console.financier.matching import account_group
+from dashboard.console.financier.review import review_tx
+from dashboard.console.financier.review_assess import assess, tx_print
 from dashboard.console.financier.tools import Ctx
 
 log = logging.getLogger(__name__)
@@ -63,33 +69,33 @@ async def _step(tx: dict[str, Any], ctx: Ctx, ask: agent.Ask | None, gate: Gate)
         return out["reason"] if out else "pending"
     except Exception as exc:  # noqa: BLE001 — одна операция не роняет проход; тип ошибки — в журнал
         log.warning("financier backlog: tx %s: %s", tx["id"], type(exc).__name__)
-        await suggestions.remember(await suggestions.failure_subject(tx["id"]), tx_print(tx), "error")
+        await review_memory.remember(await review_memory.failure_subject(tx["id"]), tx_print(tx), "error")
         return "failed"
     return "unchanged" if out["skipped"] else out["reason"] or ("explained" if out["explained"] else "reviewed")
 
 
-def _accepted(found: dict[str, suggestions.GroupAnswer]) -> set[str]:
+def _accepted(found: dict[str, suggestion_groups.GroupAnswer]) -> set[str]:
     return {group for group, answer in found.items() if answer.spreads}
 
 
-async def _reopened(found: dict[str, suggestions.GroupAnswer]) -> list[str]:
+async def _reopened(found: dict[str, suggestion_groups.GroupAnswer]) -> list[str]:
     """Отказ распространять ответ: группа и её необъяснённые операции, разобранные до отказа, нужны в очереди снова."""
     subjects: list[str] = []
     for group, answer in found.items():
         if answer.rejected_at and answer.rest:
-            subjects += await suggestions.settled_before(
+            subjects += await review_memory.settled_before(
                 [group, *(f"tx:{ident}" for ident in answer.rest["tx_ids"])], answer.rejected_at)
     return subjects
 
 
 async def _share_answers(refs: set[str]) -> set[str]:
     """Ответ владельца по одной операции доходит до остальной группы одним предложением. Проводки не меняются."""
-    found = await backlog_queue.answers(refs)
+    found = await backlog_answers.answers(refs)
     for group, answer in found.items():
-        withdrawn = await suggestions.share_answer(group, answer)
+        withdrawn = await suggestion_groups.share_answer(group, answer)
         if withdrawn and answer.rest and not answer.shared:  # прежнее предложение снято: о группе нужно спросить
-            await suggestions.forget([group, *(f"tx:{ident}" for ident in answer.rest["tx_ids"])])
-    await suggestions.forget(await _reopened(found))
+            await review_memory.forget([group, *(f"tx:{ident}" for ident in answer.rest["tx_ids"])])
+    await review_memory.forget(await _reopened(found))
     return _accepted(found)
 
 
@@ -124,12 +130,12 @@ async def _retry_events(ctx: Ctx, ask: agent.Ask | None, gate: Gate) -> dict[str
 
 async def backlog_pass(ctx: Ctx, ask: agent.Ask | None = None) -> dict[str, Any]:
     """Одна пачка. Курсор хранится в базе: перезапуск продолжает круг, ни одна запись из очереди не выпадает."""
-    with backlog_queue.one_reading():
+    with backlog_groups.one_reading():
         return await _batch(ctx, ask)
 
 
 async def _batch(ctx: Ctx, ask: agent.Ask | None) -> dict[str, Any]:
-    before = await backlog_queue.state()
+    before = await backlog_state.state()
     saved = before.get("transfers") or {}
     recheck = await _recheck_transfers(ctx, int(saved.get("recheck") or 0))
     scan = await transfer_scan.advance(ctx.refs, saved)
@@ -164,7 +170,7 @@ async def _batch(ctx: Ctx, ask: agent.Ask | None) -> dict[str, Any]:
             "bank": {"cursor": bank.cursor, "waiting": bank.without(handled).waiting}, "texts": asked.place,
             "transfers": {"recheck": recheck, "cursor": scan.cursor, "waiting": scan.waiting},
             "events": {**await event_queue.progress(), **events}}
-    await backlog_queue.save_state(body)
+    await backlog_state.save_state(body)
     return body
 
 
@@ -176,7 +182,7 @@ async def guarded(ctx: Ctx, ask: agent.Ask) -> None:
         await backlog_pass(ctx, ask)
     except Exception as exc:  # noqa: BLE001
         log.warning("financier backlog: %s", type(exc).__name__)
-        await backlog_queue.save_state({**await backlog_queue.state(), "failed_at": utc_naive_now().isoformat(),
+        await backlog_state.save_state({**await backlog_state.state(), "failed_at": utc_naive_now().isoformat(),
                                         "error_kind": type(exc).__name__})
 
 
@@ -186,7 +192,7 @@ async def dry_run(ctx: Ctx, now: datetime) -> dict[str, Any]:
     version = rules_version(await load_policy("personal", "finance"))
     outcome: Counter[str] = Counter()
     groups: set[str] = set()
-    answers = await backlog_queue.answers(ctx.refs)
+    answers = await backlog_answers.answers(ctx.refs)
     answered = _accepted(answers)
     ids = await backlog_queue.due(ctx.refs, version, now, fresh=now.replace(tzinfo=UTC), limit=100_000, paired=paired)
     ids = sorted({*ids, *(int(subject[3:]) for subject in await _reopened(answers) if subject.startswith("tx:"))})

@@ -245,6 +245,9 @@ async def test_ten_seconds_of_a_run_are_ten_seconds_of_work(sqlite_db, on, monke
     noon = datetime.combine(utc_naive_now().date(), time(12))
     for module in (sys.modules[__name__], agent_usage_module, desktop_gantt):
         monkeypatch.setattr(module, "utc_naive_now", lambda: noon)
+    # The cards are made by the real clock: after a real noon they would be younger than their own marks.
+    async with sqlite_db() as s:
+        await s.execute(update(RoomTaskRow).values(created_at=noon - HOUR))
     await _moved(sqlite_db, "a1", claimed=60, start=50, stop=40, released=0)
     spent, effort = await _seconds(sqlite_db, "a1")
     assert spent == ({"held": 50, "work": 10} if alone else {"reserved": 10, "work": 10, "held": 40})
@@ -338,7 +341,7 @@ async def test_hidden_numbers_stay_hidden(sqlite_db, on) -> None:  # noqa: F811
 
 async def test_stored_samples_count_open_cards_only(sqlite_db, on) -> None:  # noqa: F811
     """Nothing in the history depends on the start, so nothing has to be counted again."""
-    from dashboard.console.office_telemetry_repo import record_queue_sample
+    from dashboard.console.office_telemetry_samples import record_queue_sample
     from vera_shared.db.models_console import ConsoleStudioItemRow
 
     await _taken(sqlite_db, *_family(4))

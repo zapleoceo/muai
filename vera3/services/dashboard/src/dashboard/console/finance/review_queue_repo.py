@@ -10,7 +10,7 @@ from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow as E
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
 
-from dashboard.console.finance import sources
+from dashboard.console.finance import letter_query
 
 
 async def documents_mark(kinds: Iterable[str]) -> str:
@@ -29,5 +29,5 @@ async def letters_mark(left: datetime, right: datetime) -> tuple[str, ...]:
         postgres = s.bind.dialect.name == "postgresql"
         edits = cast(cast(literal_column("events.xmin"), String), BigInteger) if postgres else func.length(E.content_text)
         stmt = select(func.count(), func.max(E.id), func.sum(edits)).select_from(E).where(
-            E.triage_status == "done", *sources.permitted(), E.occurred_at >= left, E.occurred_at < right, sources.with_money())
+            E.triage_status == "done", *letter_query.permitted(), E.occurred_at >= left, E.occurred_at < right, letter_query.with_money())
         return tuple(str(value) for value in (await s.execute(stmt)).one())

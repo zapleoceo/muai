@@ -16,11 +16,12 @@ from vera_shared.office import pm_engine, pm_models
 from vera_shared.room.messages import add_message
 from vera_shared.room.owner_block import BY_OWNER, owner_wait, pause_state
 from vera_shared.room.questions import OWNER
+from vera_shared.room.queue_checks import _deps_done
+from vera_shared.room.queue_filters import _not_waiting, _unresolved_question
 from vera_shared.room.review_guard import review_condition, under_review
 from vera_shared.room.source_kind import SERVICE
 from vera_shared.room.task_events import record_event
 from vera_shared.room.task_lease import _unconfirmed_voice
-from vera_shared.room.task_queue import _deps_done, _not_waiting, _unresolved_question
 from vera_shared.room.task_status import IN_PROGRESS, OPEN
 from vera_shared.room.tasks import _locked
 from vera_shared.room.transitions import By, return_to_queue

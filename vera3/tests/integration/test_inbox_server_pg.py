@@ -15,7 +15,7 @@ import pytest
 from dashboard.console.inbox import (
     audit,
     catchup,
-    delivery,
+    delivery_issue,
     dispatch,
     jobs,
     pult_agent,
@@ -211,14 +211,14 @@ async def _checks(conn, monkeypatch):
     _answers(monkeypatch, classify)
     retry_id = (await _event("retry", source="gmail", project="vera"))[0]["event_id"]
     before = await conn.fetchval("SELECT count(*) FROM room_tasks")
-    original = delivery.issue
+    original = delivery_issue.issue
 
     async def crash(*args):
         await original(*args)
         raise RuntimeError("test rollback")
 
     with monkeypatch.context() as m:
-        m.setattr(delivery, "issue", crash)
+        m.setattr(delivery_issue, "issue", crash)
         assert await server.run_one(jobs.INPUT)
     assert await conn.fetchval("SELECT count(*) FROM room_tasks") == before
     assert not await st.find(repo.RECEIPT, str(retry_id))

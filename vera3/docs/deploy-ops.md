@@ -62,7 +62,7 @@ edits under `vera3/docs/` skip this workflow on pushes and pull requests.
    - informational (`continue-on-error`): whole-tree `ruff`.
 3a. **`typecheck` job** — informational `mypy shared/vera_shared`
    (`continue-on-error`, not in `deploy`'s `needs`).
-3c. **`console-e2e` jobs** — browser tests in Chromium, three shards the same way,
+3c. **`console-e2e` jobs** — browser tests in Chromium, five shards the same way,
    one process each: under xdist a shard once ran past its 20 minute limit
    (23.12.2026). The job takes every `tests/unit/test_*.py` that mentions the
    `chromium` fixture, whatever the file is called.
@@ -129,7 +129,7 @@ Production releases run one at a time, so ready pull requests ship together.
    commit whose first parent is the previous `master` and whose tree equals the branch
    commit's tree. `already_tested` requires a successful pull request run of
    `deploy.yml` for that commit, from a `release/*` branch of this repository, not
-   older than 24 hours. Each of the three `test-shard`, three `console-e2e`, `docs`,
+   older than 24 hours. Each of the three `test-shard`, five `console-e2e`, `docs`,
    `quality` and `test` jobs must be listed exactly once and green, in a complete
    listing. The run must also have recorded the tree it checked out (the
    `tested-tree-<SHA>` artifact), and that tree must be the one on `master`. Then `test-shard`, `test` and
@@ -151,7 +151,8 @@ the unsuccessful jobs with `gh run rerun <run-id> --failed`, and count the
 release as done only when the `deploy` log shows `deployed-sha:` with the right
 commit. If the limit trips again, look for what slowed the job down instead of
 raising the limit right away. Example: on 22.12.2026 the PR #472 rollout was cut
-off at `console-e2e (2)`, and a rerun fixed it.
+off at `console-e2e (2)`, and a rerun fixed it. On 26.12.2026 one of the then three
+`console-e2e` shards was cut off at 83% on a slow runner, so there are five now.
 
 Shared CI plumbing lives in two scripts so it exists once:
 `vera3/scripts/ci_install.sh lint|monitor|test|report|typecheck|e2e` (the ONLY dependency list; `test` and `e2e` are stopped after 4 minutes and tried once more — add a new
@@ -1158,7 +1159,7 @@ CONCURRENTLY` без `BEGIN/COMMIT` (в транзакции он запрещё
 ## Ретенция usage_log
 
 `usage_log` растёт на строку с **каждого** LLM-вызова
-(`broker_client._log_usage`) и до 2026-09-01 не чистилась ничем — политики
+(`broker_usage._log_usage`) и до 2026-09-01 не чистилась ничем — политики
 хранения в репозитории не было вообще. При 10-14 тыс. триажей в час это
 сотни тысяч строк в сутки.
 

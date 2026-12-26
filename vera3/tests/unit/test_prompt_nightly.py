@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock
 import pytest
 from dashboard.console import (
     prompt_catalog,
-    prompt_feedback,
+    prompt_feedback_collect,
     prompt_proposals,
     prompt_review,
 )
@@ -36,7 +36,7 @@ def deps(monkeypatch):
     catalog = AsyncMock(return_value=[prompt("rules:common")])
     ask = AsyncMock(return_value={"targets": []})
     propose = AsyncMock(return_value="saved")
-    monkeypatch.setattr(prompt_feedback, "collect_feedback", collect)
+    monkeypatch.setattr(prompt_feedback_collect, "collect_feedback", collect)
     monkeypatch.setattr(prompt_catalog, "list_prompts", catalog)
     monkeypatch.setattr(prompt_review, "ask", ask)
     monkeypatch.setattr(prompt_proposals, "propose", propose)
@@ -161,7 +161,7 @@ async def test_night_records_a_pending_draft_only(sqlite_db, monkeypatch):
     from vera_shared.llm import nightly_analyst
 
     monkeypatch.setattr(worker, "utc_naive_now", lambda: END)
-    monkeypatch.setattr(prompt_feedback, "collect_feedback", AsyncMock(return_value=[note(1)]))
+    monkeypatch.setattr(prompt_feedback_collect, "collect_feedback", AsyncMock(return_value=[note(1)]))
     monkeypatch.setattr(prompt_catalog, "list_prompts", AsyncMock(return_value=[prompt("rules:common")]))
     save = AsyncMock()
     monkeypatch.setattr(prompt_catalog, "save_prompt", save)

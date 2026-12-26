@@ -11,19 +11,21 @@ from vera_shared.timeutil import utc_naive_now
 
 from dashboard.console.financier import (
     agent,
-    backlog_queue,
+    backlog_groups,
     bank_offers,
     deps_io,
     deps_ledger,
     deps_plan,
     event_review,
     resume,
+    review_memory,
     runs,
     suggestions,
 )
 from dashboard.console.financier.forecast import compute as forecast
 from dashboard.console.financier.handoff import Handoff
-from dashboard.console.financier.review import review_tx, tx_print
+from dashboard.console.financier.review import review_tx
+from dashboard.console.financier.review_assess import tx_print
 from dashboard.console.financier.tools import Ctx, plain
 
 log = logging.getLogger(__name__)
@@ -47,13 +49,13 @@ async def _review(tx: dict[str, Any], ctx: Ctx, ask: agent.Ask | None) -> dict[s
         return {"pending": True}
     except Exception as exc:  # noqa: BLE001 — одна операция не должна ронять прогон; тип ошибки — в журнал
         log.warning("financier: tx %s: %s", tx["id"], type(exc).__name__)
-        await suggestions.remember(await suggestions.failure_subject(tx["id"]), tx_print(tx), "error")
+        await review_memory.remember(await review_memory.failure_subject(tx["id"]), tx_print(tx), "error")
         return None
 
 
 async def _gave_up(tx_id: int) -> bool:
-    memory = await suggestions.seen(await suggestions.failure_subject(tx_id))
-    return memory is None or memory["attempts"] >= suggestions.MAX_ATTEMPTS
+    memory = await review_memory.seen(await review_memory.failure_subject(tx_id))
+    return memory is None or memory["attempts"] >= review_memory.MAX_ATTEMPTS
 
 
 def _tally(results: list[dict[str, Any]], failed: int) -> dict[str, Any]:
@@ -79,7 +81,7 @@ async def _inbox(ctx: Ctx, ask: agent.Ask | None, done: dict[int, Any]) -> tuple
         cursor = max(cursor, item["id"])
         tx_id = item["tx_id"]
         subject, print_ = f"inbox:{item['id']}", suggestions.fingerprint(tx_id, item.get("summary"))
-        if tx_id is None or suggestions.settled(await suggestions.seen(subject), print_):
+        if tx_id is None or review_memory.settled(await review_memory.seen(subject), print_):
             continue
         if tx_id not in done:
             one = await deps_ledger.transactions(ctx.refs, tx_id=tx_id, limit=1)
@@ -89,16 +91,16 @@ async def _inbox(ctx: Ctx, ask: agent.Ask | None, done: dict[int, Any]) -> tuple
         if done[tx_id] and done[tx_id].get("pending"):
             continue
         if done[tx_id] is None:
-            await suggestions.remember(subject, print_, "error")
+            await review_memory.remember(subject, print_, "error")
             continue
-        await suggestions.remember(subject, print_, "done")
+        await review_memory.remember(subject, print_, "done")
         handled += 1
     return handled, cursor
 
 
 async def daily_pass(ctx: Ctx, ask: agent.Ask | None = None) -> dict[str, Any]:
     """Новые операции после курсора и финансовые входящие от диспетчера (reaction=to_finance)."""
-    with backlog_queue.one_reading():
+    with backlog_groups.one_reading():
         return await _daily(ctx, ask)
 
 
@@ -144,7 +146,7 @@ async def _daily(ctx: Ctx, ask: agent.Ask | None) -> dict[str, Any]:
 
 async def nightly_pass(ctx: Ctx, ask: agent.Ask | None = None) -> dict[str, Any]:
     """Сверка суток с планом (предложения), пересборка плана по F7, прогноз в USD, короткая сводка."""
-    with backlog_queue.one_reading():
+    with backlog_groups.one_reading():
         return await _nightly(ctx, ask)
 
 

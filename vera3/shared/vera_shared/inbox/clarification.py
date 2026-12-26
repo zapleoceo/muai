@@ -4,6 +4,7 @@ from __future__ import annotations
 import re
 import unicodedata
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -13,14 +14,16 @@ from vera_shared.db.models import EventRow
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
 from vera_shared.inbox.routing import JIRA_ONLY
 from vera_shared.inbox.wake import COUNTERS
+from vera_shared.office import answer_rule, decision_kind
 from vera_shared.office.intake_common import office_room
-from vera_shared.pult_bridge import VIA_MCP
+from vera_shared.pult_bridge import SEAT, VIA_MCP
 from vera_shared.redact_view import redact_view
 from vera_shared.timeutil import utc_naive_now
 
 KIND = "inbox_clarification"
 # The question did not reach the owner, so the coordinators must learn about it.
 UNASKED = "unasked"
+GIST_CHARS = 1000
 _INBOX_CARD = re.compile(r"vera-inbox-([1-9][0-9]{0,18})")
 
 
@@ -95,21 +98,33 @@ async def telegram_allowed(db: AsyncSession, event: EventRow, question: str, pro
 async def request_clarification(db: AsyncSession, event_id: int, question: str,
                                 project: str | None = None, *, signal_group: str | None = None,
                                 owner_decision: bool = False, owner_context: str | None = None,
-                                manual_only: bool = False, required: bool = False) -> bool:
+                                manual_only: bool = False, required: bool = False,
+                                matter: str | None = None) -> bool:
     """Keep the backlog visible without sending historical questions.
 
-    A `required` question that Telegram may not carry is marked for the coordinators."""
+    A `required` question that Telegram may not carry is marked for the coordinators.
+    `owner_decision` says who answers and is always kept. Only `delivery` says whether the bot may send.
+    `matter` is the kind of the decision (`decision_kind`), a kind of the owner sets `owner_decision`."""
+    matter = decision_kind.known(matter)
+    owner_decision = owner_decision is True or decision_kind.for_owner([matter])
     event = await db.get(EventRow, event_id, with_for_update=True)
     if not event or event.triage_status == "hidden" or not question.strip():
         return False
     key = str(event_id)
-    existing = await db.get(Item, (KIND, key))
+    existing = await db.get(Item, (KIND, key), with_for_update=True, populate_existing=True)
     if existing:
-        return existing.body["status"] == "open"
+        if existing.body["status"] != "open":
+            return False
+        kept = {} if decision_kind.for_owner([existing.body.get("matter")]) else {"matter": matter}
+        marks = {**(kept if matter else {}), **({"owner_decision": True} if owner_decision else {})}
+        if (marked := {**existing.body, **marks}) != existing.body:
+            existing.body = marked  # `delivery` stays, nothing is sent again
+            await db.flush()
+        return True
     now = utc_naive_now()
     prompt = redact_view(question.strip())[:3000]
     summary = decision_context(owner_context, prompt)
-    eligible = (owner_decision is True and summary and signal_group and not manual_only
+    eligible = (owner_decision and summary and signal_group and not manual_only
                 and await telegram_allowed(db, event, prompt, project, now))
     related = None
     if eligible:
@@ -124,7 +139,8 @@ async def request_clarification(db: AsyncSession, event_id: int, question: str,
     db.add(Item(kind=KIND, id=key, body={
         "event_id": event_id, "room": office_room(), "status": "open",
         "at": now.isoformat(), "project": project, "question": prompt,
-        **({"owner_decision": True, "owner_context": summary} if eligible and not related else {}),
+        **({"owner_decision": True} if owner_decision else {}), **({"matter": matter} if matter else {}),
+        **({"owner_context": summary} if owner_decision and summary else {}),
         "delivery": "pending" if eligible and not related else "manual",
         **({"signal_group": signal_group} if signal_group else {}),
         **({"grouped_with": related} if related else {}),
@@ -134,20 +150,87 @@ async def request_clarification(db: AsyncSession, event_id: int, question: str,
     return True
 
 
-async def owner_answer(event_id: int) -> str | None:
-    """Read only this event's answer for its next dispatch attempt."""
+async def read_answer(event_id: int) -> dict[str, Any]:
+    """Read only this event's answer for its next dispatch attempt, see `answer_fields`."""
     async with get_session() as db:
         item = await db.get(Item, (KIND, str(event_id)))
-        return item.body.get("answer") if item and item.body["room"] == office_room() else None
+        return answer_fields(item.body if item and item.body["room"] == office_room() else {})
 
 
-async def answer_clarification(db: AsyncSession, event_id: int, text: str) -> bool:
-    """First answer wins across Telegram, the panel and different retries."""
+def answer_fields(body: dict[str, Any]) -> dict[str, Any]:
+    """The answer and its author, always together: `answer_agent` is None when the owner answered himself."""
+    by = _writer(body)
+    return {"owner_answer": body.get("answer"), "answer_agent": by if answer_rule.is_agent(by) else None}
+
+
+def owner_answer(row: dict[str, Any]) -> str | None:
+    """The answer in a row with `answer_fields`, if the owner wrote it: only it may become a rule or an instruction."""
+    return None if row.get("answer_agent") else row.get("owner_answer")
+
+
+async def learn_answer(db: AsyncSession, event_id: int, row: dict[str, Any]) -> str | None:
+    """The project named by the owner in a row with `answer_fields`. An agent's answer binds nothing."""
+    from vera_shared.inbox.policy import record_answer
+
+    said = owner_answer(row)
+    return await record_answer(db, event_id, None, said, "") if said else None
+
+
+def _gist(event: EventRow, body: dict[str, Any]) -> str:
+    """What the message is about, like the title of a card: the given context, the subject, the triage and the start."""
+    signals = (event.triage_metadata or {}).get("signals")
+    parts = [body.get("owner_context"), (event.metadata_ or {}).get("subject"),
+             *(s.get("summary") for s in (signals if isinstance(signals, list) else []) if isinstance(s, dict)),
+             (event.content_text or "")[:GIST_CHARS]]
+    return ". ".join(part for part in parts if isinstance(part, str) and part.strip())
+
+
+def _writer(said: dict[str, Any]) -> str:
+    """The author of one answer, the current one or one from the history. Without a name it is the owner's, unless it
+    came through MCP: only agents write there."""
+    by = said.get("answered_by")
+    return by if isinstance(by, str) and by else answer_rule.UNNAMED if said.get("via_mcp") else answer_rule.OWNER
+
+
+def answer_author(body: dict[str, Any]) -> str | None:
+    """Who wrote the current answer. None: there is no answer."""
+    return _writer(body) if body.get("status") == "answered" else None
+
+
+def _same_words(one: str, other: str) -> bool:
+    return " ".join(one.split()).strip(" .!").casefold() == " ".join(other.split()).strip(" .!").casefold()
+
+
+async def current_answer(event_id: int) -> dict[str, Any] | None:
+    """The answer in force for a reader of the message: its words, the author, the time and whose answer it replaced.
+
+    The caller has already checked the right to read the message itself."""
+    async with get_session() as db:
+        item = await db.get(Item, (KIND, str(event_id)))
+        body = item.body if item else {}
+    if not is_answered(body, event_id):
+        return None
+    old = (body.get("history") or [None])[-1]
+    return {"question": body.get("question"), "text": body["answer"], "by": answer_author(body),
+            "at": body.get("answered_at"),
+            "replaced": {"by": _writer(old), "at": old.get("answered_at")} if old else None}
+
+
+async def answer_clarification(db: AsyncSession, event_id: int, text: str, by: str | None = None) -> bool:
+    """The rule of `office.answer_rule`, the same as for questions of Office cards.
+
+    by: None takes the agent of the Pult request (`answer_rule.caller`), else the owner. The first answer counts at once,
+    the owner's answer replaces an agent's one, the same words over work already begun only change the author. An agent never replaces an answer and never closes a question that
+    waits for the owner only (`owner_decision` or `answer_rule.inbox_matter`): ValueError with `answer_rule.REFUSED`.
+    False: nothing written, the current answer stays.
+    """
+    from vera_shared.inbox import new_answer
     from vera_shared.inbox.policy import record_answer
 
     text = text.strip()
     if not 1 <= len(text) <= 8000:
         raise ValueError("Нужен ответ длиной от 1 до 8000 символов")
+    by = by or answer_rule.caller() or answer_rule.OWNER
     key = str(event_id)
     # Same lock order as rapid._commit. No external call while holding these locks.
     job = await db.get(Item, ("inbox_job", key), with_for_update=True)
@@ -156,15 +239,33 @@ async def answer_clarification(db: AsyncSession, event_id: int, text: str) -> bo
     if (not item or item.body["room"] != office_room()
             or not event or event.triage_status == "hidden"):
         raise ValueError("Вопрос недоступен")
-    if item.body["status"] != "open":
+    body = item.body
+    agent = answer_rule.is_agent(by)
+    if agent and body["status"] == "open" and (body.get("owner_decision") or answer_rule.inbox_matter(
+            by, (SEAT.get() or {}).get("session"), body["question"], _gist(event, body))):
+        raise ValueError(answer_rule.REFUSED)
+    step = answer_rule.verdict(answer_author(body), by)
+    if body["status"] not in ("open", "answered") or step not in (answer_rule.FIRST, answer_rule.REPLACES):
         return False
     now = utc_naive_now().isoformat(timespec="microseconds")
-    body = item.body
-    project = await record_answer(db, event_id, body.get("project"), text, body["question"])
+    # Only the owner's words bind a project or a source (`policy.record_answer`).
+    project = None if agent else await record_answer(db, event_id, body.get("project"), text, body["question"])
     if body.get("revisit"):
         body = {**body, "revisit": {**body["revisit"], "state": "answered"}}
+    replaced = answer_author(body) if step == answer_rule.REPLACES else None
+    if replaced:  # the agent's answer stays in the history
+        old = {**{k: body.get(k) for k in ("answer", "answered_at", "via_mcp")}, "answered_by": replaced}
+        body = {**body, "history": [*body.get("history", []), old]}
     item.body = {**body, "status": "answered", "answer": text, "answered_at": now, "via_mcp": VIA_MCP.get(),
-                 "project": project or body.get("project")}
+                 "answered_by": by, "project": project or body.get("project")}
+    receipt, brief = await new_answer.lock(db, event_id)
+    if replaced and receipt and receipt.body.get("task_id"):
+        # The agent's answer already became work. A second dispatch would make a second card or find the old one.
+        told = (new_answer.CONFIRMED if _same_words(text, old["answer"]) else
+                await new_answer.deliver(db, event_id, receipt, brief, replaced, text))
+        item.body = {**item.body, new_answer.TOLD: told}
+        await db.flush()
+        return True
     if not job:
         job = Item(kind="inbox_job", id=key, body={"id": key, "at": now})
         db.add(job)
@@ -173,7 +274,6 @@ async def answer_clarification(db: AsyncSession, event_id: int, text: str) -> bo
     # An answer is a new fact: the attempts spent before it do not count.
     job.body = {k: v for k, v in job.body.items() if k not in {"fence", "revisit", "tail"} | COUNTERS}
     job.body = {**job.body, "state": "queued", "due": now, "clarification": True}
-    receipt = await db.get(Item, ("inbox_receipt", key), with_for_update=True)
     if receipt:
         if receipt.body.get("dispatcher_reaction") == "needs_owner":
             receipt.body = {k: v for k, v in receipt.body.items() if k not in {"dispatcher_reaction", "question"}}

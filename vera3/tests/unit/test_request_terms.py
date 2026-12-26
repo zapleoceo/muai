@@ -25,11 +25,17 @@ from vera_shared.db.engine import get_session
 from vera_shared.db.models_mcp import McpAuditRow
 from vera_shared.db.models_room import RoomMessageRow, RoomTaskQuestionRow, RoomTaskRow
 from vera_shared.db.models_voice import VoiceCommandRow
-from vera_shared.office import agent_answer, intake_create, outbound
-from vera_shared.office.outbound import DOT, Actor, Message, SendRefused
+from vera_shared.office import (
+    agent_answer,
+    intake_create,
+    outbound,
+    outbound_message,
+    outbound_owner,
+)
+from vera_shared.office.decision_kind import STEPS
+from vera_shared.office.outbound_message import DOT, Actor, Message, SendRefused
 from vera_shared.office.pm_consent import owner_decides, question_needs_owner
-from vera_shared.office.pm_engine import WITH_OWNER
-from vera_shared.office.question_matter import MATTERS
+from vera_shared.office.pm_engine import WITH_OWNER, WITH_PRIVATE
 from vera_shared.office.question_route import first_responder
 from vera_shared.office.request_terms import OWNER_WAITS, from_owner, terms
 from vera_shared.projects.rules import OWNER_TG_ID
@@ -178,12 +184,12 @@ async def test_the_owner_asks_to_write_and_one_check_is_enough(sqlite_db, monkey
     await arrive(sqlite_db, owner=True, route=route, fast=fast, brief="Исправить отчёт" if route == "tech" else BRIEF)
     if route == "tech":
         assert await office_pm.tick()
-    assert await outbound.words_of(ROOM, CARD) == "private 1", "his own words, not the brief of the model"
+    assert await outbound_owner.words_of(ROOM, CARD) == "private 1", "his own words, not the brief of the model"
     assert await outbound.prepare(ROOM, CARD, MESSAGE, AUTHOR)
     with pytest.raises(SendRefused, match="check_required"):
         await outbound.start(ROOM, CARD, "k", AUTHOR)
     await outbound.check(ROOM, CARD, "k", "d", CHECKER, ok=True)
-    assert (await outbound.start(ROOM, CARD, "k", AUTHOR))["step"] == outbound.STARTED
+    assert (await outbound.start(ROOM, CARD, "k", AUTHOR))["step"] == outbound_message.STARTED
     async with get_session() as db:
         assert not list(await db.scalars(select(RoomTaskQuestionRow)))
 
@@ -195,7 +201,7 @@ async def test_a_private_card_keeps_the_words_too(sqlite_db, owner):
     await add(sqlite_db, event(1, source=source, meta=meta))
     async with get_session() as db:
         await handover.open_card(db, {"id": 1, "source": source}, {"importance": 50}, handover.OWNER)
-    assert await outbound.words_of(ROOM, CARD) == ("private 1" if owner else None)
+    assert await outbound_owner.words_of(ROOM, CARD) == ("private 1" if owner else None)
 
 
 @pytest.mark.asyncio
@@ -203,7 +209,7 @@ async def test_a_private_card_keeps_the_words_too(sqlite_db, owner):
 @pytest.mark.parametrize("meta", [None, {**CHAT, "forwarded": True}])
 async def test_the_same_request_of_a_stranger_or_forwarded_waits(sqlite_db, fast, meta):
     await arrive(sqlite_db, owner=bool(meta), route="ops", fast=fast, brief=BRIEF, meta=meta)
-    assert await outbound.words_of(ROOM, CARD) is None
+    assert await outbound_owner.words_of(ROOM, CARD) is None
     await refused()
 
 
@@ -223,7 +229,7 @@ async def test_only_a_sure_voice_gives_the_words(sqlite_db, confidence, words):
     await add(sqlite_db, row, VoiceCommandRow(command_id="1", instruction="Напиши Ивану", spoken_at=utc_naive_now(),
                                               confidence=confidence, source=source))
     await rapid.process_event(await lease(1), agent=AsyncMock(return_value={"route": "ops", "brief": BRIEF}))
-    assert await outbound.words_of(ROOM, CARD) == words
+    assert await outbound_owner.words_of(ROOM, CARD) == words
 
 
 @pytest.mark.parametrize("owner", [True, False])
@@ -278,7 +284,7 @@ async def reply(qid, agent, seat):
 @pytest.mark.parametrize(("agent", "seat"), ANSWERERS)
 async def test_a_named_matter_of_an_outsider_is_closed_only_by_the_owner(sqlite_db, agent, seat):
     await arrive(sqlite_db, owner=False, route="ops")
-    for text, matter in [*zip(FIVE, MATTERS + ("access",), strict=True), ("Берём?", "payment")]:
+    for text, matter in [*zip(FIVE, STEPS + ("access",), strict=True), ("Берём?", "payment")]:
         qid = await ask(text, matter)
         async with get_session() as db:
             task, question = await db.get(RoomTaskRow, (ROOM, CARD)), await db.get(RoomTaskQuestionRow, qid)
@@ -325,9 +331,14 @@ async def test_the_field_may_come_with_a_repeat(sqlite_db):
 
 
 @pytest.mark.asyncio
-async def test_an_order_of_the_owner_keeps_the_usual_rule(sqlite_db):
+async def test_a_named_step_in_an_order_of_the_owner_waits_for_him_after_a_check(sqlite_db):
     await arrive(sqlite_db, owner=True, route="ops")
-    await reply(await ask("Кому из двоих написать первым?", "new_person"), "claude-duet", {})
+    qid = await ask("Кому из двоих написать первым?", "new_person")
+    async with get_session() as db:
+        task, question = await db.get(RoomTaskRow, (ROOM, CARD)), await db.get(RoomTaskQuestionRow, qid)
+        assert await first_responder(db, task, question) == WITH_PRIVATE  # no extra message to the owner
+    with pytest.raises(questions.QuestionState, match=agent_answer.REFUSED):
+        await reply(qid, "claude-duet", {})
 
 
 BRIEF_WITH_CONTACTS = "Проверить отчёт на https://example.com/a и ответить ann@example.com до +84 912 345 678"

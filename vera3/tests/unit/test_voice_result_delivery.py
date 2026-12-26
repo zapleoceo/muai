@@ -6,7 +6,7 @@ from datetime import datetime, timedelta
 from unittest.mock import AsyncMock, patch
 
 import pytest
-from bot_telegram import help_worker, result_sender, voice_worker
+from bot_telegram import help_worker, result_sender, voice_failures, voice_step
 from dashboard.console.inbox import markers
 from gateway.voice_command import accept_voice_command
 from vera_shared.db.engine import get_session
@@ -63,9 +63,9 @@ async def _opened(*, brain_delivered: bool = False):
     """Команда открыта. По умолчанию ответ мозга «не доставлен» (заявку снимаем)."""
     await accept_voice_command(help_cmd(), x_internal_secret=SECRET)
     brain = Recorder()
-    with patch.object(voice_worker, "ask_brain", AsyncMock(return_value=answer())), \
-         patch.object(voice_worker, "save_event", AsyncMock()):
-        await voice_worker.process_one(brain, OWNER)
+    with patch.object(voice_step, "ask_brain", AsyncMock(return_value=answer())), \
+         patch.object(voice_step, "save_event", AsyncMock()):
+        await voice_step.process_one(brain, OWNER)
     if brain_delivered:
         async with get_session() as s:
             row = await s.get(VoiceCommandRow, "vc-help1")
@@ -274,9 +274,9 @@ async def test_late_brain_after_executor_sent_does_not_send():
         row = await s.get(VoiceCommandRow, "vc-help1")
         row.status, row.answered_at, row.help_state = "pending", None, "closed"
     late = Recorder()
-    with patch.object(voice_worker, "ask_brain", AsyncMock(return_value=answer())), \
-         patch.object(voice_worker, "save_event", AsyncMock()):
-        await voice_worker.process_one(late, OWNER)
+    with patch.object(voice_step, "ask_brain", AsyncMock(return_value=answer())), \
+         patch.object(voice_step, "save_event", AsyncMock()):
+        await voice_step.process_one(late, OWNER)
     assert not any("Смотрю логи." in m for m in late.sent)  # финала нет; статус допустим
 
 
@@ -361,8 +361,8 @@ async def test_failed_brain_with_live_holder_silently_consumes_status():
     await hand_to(ROOM, TASK, "dot")
     await _brain_failed()
     rec = Recorder()
-    assert await voice_worker.notify_failed(rec) == 0
-    assert await voice_worker.notify_failed(rec) == 0
+    assert await voice_failures.notify_failed(rec) == 0
+    assert await voice_failures.notify_failed(rec) == 0
     assert rec.sent == []
     row = await queue_row("vc-help1")
     assert row.notified_at is not None and "notice" not in row.source
@@ -377,7 +377,7 @@ async def test_failed_brain_pending_offer_is_offered_not_working():
                         fencing_token=held["fencing_token"], to_agent="codex")
     await _brain_failed()
     rec = Recorder()
-    await voice_worker.notify_failed(rec)
+    await voice_failures.notify_failed(rec)
     assert rec.sent == []
 
 
@@ -387,8 +387,8 @@ async def test_failed_brain_without_taker_escalates_instead_of_failure():
     await _opened()
     await _brain_failed()
     rec = Recorder()
-    await voice_worker.notify_failed(rec)
-    await voice_worker.notify_failed(rec)
+    await voice_failures.notify_failed(rec)
+    await voice_failures.notify_failed(rec)
     assert rec.sent == []
     esc = [m for m in await messages_in(ROOM) if m.to_agent == "dot"]
     assert len(esc) == 1
@@ -404,19 +404,19 @@ async def test_failed_brain_blocked_task_keeps_honest_failure():
                         note="нужен доступ")
     await _brain_failed()
     rec = Recorder()
-    await voice_worker.notify_failed(rec)
+    await voice_failures.notify_failed(rec)
     assert len(rec.sent) == 1 and rec.sent[0].startswith("Не смогла")
 
 
 @uses_db
 async def test_failed_brain_no_authority_keeps_honest_failure():
     await accept_voice_command(help_cmd(confidence=0.3), x_internal_secret=SECRET)
-    with patch.object(voice_worker, "ask_brain", AsyncMock(return_value=answer())), \
-         patch.object(voice_worker, "save_event", AsyncMock()):
-        await voice_worker.process_one(Recorder(), OWNER)
+    with patch.object(voice_step, "ask_brain", AsyncMock(return_value=answer())), \
+         patch.object(voice_step, "save_event", AsyncMock()):
+        await voice_step.process_one(Recorder(), OWNER)
     await _brain_failed()
     rec = Recorder()
-    await voice_worker.notify_failed(rec)
+    await voice_failures.notify_failed(rec)
     assert len(rec.sent) == 1 and rec.sent[0].startswith("Не смогла")
 
 
@@ -426,9 +426,9 @@ async def test_failed_brain_suppressed_status_is_not_queued_for_retry():
     await hand_to(ROOM, TASK, "dot")
     await _brain_failed()
     rec = AsyncMock(side_effect=ConnectionRefusedError())
-    await voice_worker.notify_failed(rec)
+    await voice_failures.notify_failed(rec)
     assert (await queue_row("vc-help1")).notified_at is not None
-    await voice_worker.notify_failed(rec)
+    await voice_failures.notify_failed(rec)
     rec.assert_not_awaited()
 
 
@@ -450,7 +450,7 @@ async def test_ambiguous_timeout_is_repeated_once_and_no_more():
 
 @uses_db
 async def test_classification():
-    from vera_shared.voice_help.delivery_claim import classify_send_error as c
+    from vera_shared.telegram_send import classify_send_error as c
     assert c(TelegramBadRequest()) == "error" and c(ConnectionRefusedError()) == "error"
     assert c(RuntimeError("OWNER_TELEGRAM_ID not set — refusing to send")) == "error"
     assert c(ReadTimeout()) == "unknown" and c(TimeoutError()) == "unknown"
@@ -461,9 +461,9 @@ async def _open_with(side_effect=None):
     await accept_voice_command(help_cmd(), x_internal_secret=SECRET)
     rec = Recorder()
     brain = AsyncMock(return_value=answer(), side_effect=side_effect)
-    with patch.object(voice_worker, "ask_brain", brain), \
-         patch.object(voice_worker, "save_event", AsyncMock()):
-        await voice_worker.process_one(rec, OWNER)
+    with patch.object(voice_step, "ask_brain", brain), \
+         patch.object(voice_step, "save_event", AsyncMock()):
+        await voice_step.process_one(rec, OWNER)
     return rec
 
 
@@ -510,7 +510,7 @@ async def test_done_task_with_executor_final_gets_no_failure(help_state, source)
     await _brain_failed()
     await _set_delivery(help_state, **source)
     rec = Recorder()
-    await voice_worker.notify_failed(rec)
+    await voice_failures.notify_failed(rec)
     assert rec.sent == []
     assert (await queue_row("vc-help1")).notified_at is not None
 
@@ -521,7 +521,7 @@ async def test_done_task_without_row_final_yet_gets_no_failure():
     await _finish("итог")
     await _brain_failed()
     rec = Recorder()
-    await voice_worker.notify_failed(rec)
+    await voice_failures.notify_failed(rec)
     assert rec.sent == []
 
 
@@ -534,40 +534,8 @@ async def test_cancelled_task_without_final_keeps_failure():
                              fencing_token=held["fencing_token"], reason="не нужно")
     await _brain_failed()
     rec = Recorder()
-    await voice_worker.notify_failed(rec)
+    await voice_failures.notify_failed(rec)
     assert len(rec.sent) == 1 and rec.sent[0].startswith("Не смогла")
-
-
-@uses_db
-async def test_accept_before_brain_claim_gives_executor_verdict():
-    from vera_shared.room import handoff
-    await _opened()
-    held = await tasks.claim(room=ROOM, task_id=TASK, agent="vera", lease_seconds=900)
-    await handoff.offer(room=ROOM, task_id=TASK, agent="vera",
-                        fencing_token=held["fencing_token"], to_agent="codex")
-    await handoff.accept(room=ROOM, task_id=TASK, agent="codex")
-    verdict = await delivery_claim.claim_unless_accepted(
-        "vc-help1", ROOM, TASK, "brain", datetime(2026, 1, 1))
-    assert verdict == ("executor", "codex")
-    assert "delivery" not in ((await queue_row("vc-help1")).source or {})
-
-
-@uses_db
-async def test_brain_claim_before_accept_wins_and_executor_then_sends_nothing():
-    from vera_shared.room import handoff
-    opened, _ = await _opened()
-    verdict = await delivery_claim.claim_unless_accepted(
-        "vc-help1", ROOM, TASK, "brain", datetime(2026, 1, 1))
-    assert verdict == ("executor", "executor")
-    held = await tasks.claim(room=ROOM, task_id=TASK, agent="vera", lease_seconds=900)
-    await handoff.offer(room=ROOM, task_id=TASK, agent="vera",
-                        fencing_token=held["fencing_token"], to_agent="codex")
-    await handoff.accept(room=ROOM, task_id=TASK, agent="codex")
-    await delivery_claim.settle("vc-help1", "brain", "sent", 9)
-    await _finish("итог")
-    out = Recorder()
-    await help_worker.track_help(out, opened + timedelta(minutes=1))
-    assert len(out.sent) == 1
 
 
 async def _offer_accept_done(owner_result: str = "итог исполнителя") -> None:
@@ -580,27 +548,17 @@ async def _offer_accept_done(owner_result: str = "итог исполнител�
 
 
 @uses_db
-async def test_after_done_lease_released_brain_still_loses_to_executor():
-    await _opened()
-    await _offer_accept_done()
-    verdict = await delivery_claim.claim_unless_accepted(
-        "vc-help1", ROOM, TASK, "brain", datetime(2026, 1, 1))
-    assert verdict == ("executor", "codex")
-    assert "delivery" not in ((await queue_row("vc-help1")).source or {})
-
-
-@uses_db
 async def test_executor_result_sent_once_after_done_and_late_brain():
     opened, _ = await _opened()
     await _offer_accept_done("текст исполнителя")
     late = Recorder()
-    with patch.object(voice_worker, "ask_brain", AsyncMock(return_value=answer())), \
-         patch.object(voice_worker, "save_event", AsyncMock()):
+    with patch.object(voice_step, "ask_brain", AsyncMock(return_value=answer())), \
+         patch.object(voice_step, "save_event", AsyncMock()):
         async with get_session() as s:
             row = await s.get(VoiceCommandRow, "vc-help1")
             row.status, row.answered_at = "pending", None
             row.source = {k: v for k, v in (row.source or {}).items() if k != "delivery"}
-        await voice_worker.process_one(late, OWNER)
+        await voice_step.process_one(late, OWNER)
     assert not any("Смотрю логи." in m for m in late.sent)
     out = Recorder()
     await help_worker.track_help(out, opened + timedelta(minutes=1))

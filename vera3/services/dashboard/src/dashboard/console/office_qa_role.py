@@ -12,7 +12,14 @@ from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from vera_shared.room import qa, qa_broker, qa_source
+from vera_shared.room import (
+    qa_broker,
+    qa_queue,
+    qa_source,
+    qa_switch,
+    qa_take,
+    qa_verdict,
+)
 from vera_shared.room.task_errors import TaskBusy
 
 from dashboard.console import office_qa as review
@@ -37,8 +44,8 @@ async def _waiting() -> list[Row]:
     """Submissions no reviewer works on: new ones, expired manual reservations, starts the MCP worker lost."""
     items: list[Row] = []
     after = 0
-    while page := await qa.pending(ROOM, after, review_only=True):
-        items += [{**item, "room": ROOM} for item in page if not item["job"] and qa.engine_takes(item["task_id"], item["state"], item)]
+    while page := await qa_queue.pending(ROOM, after, review_only=True):
+        items += [{**item, "room": ROOM} for item in page if not item["job"] and qa_switch.engine_takes(item["task_id"], item["state"], item)]
         after = page[-1]["revision"]
         if len(page) < 30:
             break
@@ -48,12 +55,12 @@ async def _waiting() -> list[Row]:
 def _named(row: Row) -> bool:
     """In a trial a saved event of any other submission is not continued, sent again or cancelled."""
     item = row["data"]["payload"]
-    return qa.engine_owns(item["task_id"], item["sha"])
+    return qa_switch.engine_owns(item["task_id"], item["sha"])
 
 
 async def _finish(item: Row, revision: int, approved: bool | None, reason: str, evidence: Row | None = None) -> None:
     async with st._use() as db:
-        await qa.finish(item["room"], item["task_id"], revision, approved, reason, evidence=evidence, session=db)
+        await qa_verdict.finish(item["room"], item["task_id"], revision, approved, reason, evidence=evidence, session=db)
 
 
 def _ci_span(run: Row) -> list[str] | None:
@@ -64,14 +71,14 @@ def _ci_span(run: Row) -> list[str] | None:
 
 async def _begin(item: Row, pull: Row, run: Row) -> None:
     """Put the event and mark the card in one transaction, so nobody else starts the same submission."""
-    prior = await qa.prior_verdict(item["room"], item["task_id"], item["repo"], item["sha"], item["developer"])
+    prior = await qa_queue.prior_verdict(item["room"], item["task_id"], item["repo"], item["sha"], item["developer"])
     key, payload = review.event(item)
     proof = (run["id"], pull["base"]["sha"], run["head_commit"]["tree_id"])
     ci_span = _ci_span(run)
     async with st.atomic(), st._use() as db:
         if prior:
-            revision, _, _ = await qa.start(item["room"], item["task_id"], item["revision"], *proof, run=key,
-                                         session=db, ci_span=ci_span)
+            revision, _, _ = await qa_take.start(item["room"], item["task_id"], item["revision"], *proof, run=key,
+                                              session=db, ci_span=ci_span)
             evidence = {k: prior[k] for k in ("reviewed_by", "carried_from")} | {"ci_status": "success"}
             await _finish(item, revision, prior["approved"], prior["reason"], evidence)
             return
@@ -79,8 +86,8 @@ async def _begin(item: Row, pull: Row, run: Row) -> None:
         if row["state"] in ENDED:
             # The first event of this SHA ended without a verdict, or its reviewer now holds the card.
             row = await roles.enqueue(ID, "office", "review", f"{key}:{item['revision']}", payload)
-        await qa.start(item["room"], item["task_id"], item["revision"], *proof, run=row["id"], session=db,
-                       ci_span=ci_span)
+        await qa_take.start(item["room"], item["task_id"], item["revision"], *proof, run=row["id"], session=db,
+                            ci_span=ci_span)
 
 
 async def _resume(item: Row) -> bool:
@@ -104,21 +111,21 @@ async def _take(item: Row, runs: list[Row]) -> None:
         return
     if run["status"] != "completed":
         if _hangs(item["repo"], run):
-            await qa.note_ci(item["room"], item["task_id"], item["revision"], run["id"],
-                             "Проверка не завершилась за 90 минут", stuck=True)
+            await qa_verdict.note_ci(item["room"], item["task_id"], item["revision"], run["id"],
+                                     "Проверка не завершилась за 90 минут", stuck=True)
         return
     if run["conclusion"] in RED:
-        await qa.note_ci(item["room"], item["task_id"], item["revision"], run["id"], f"Сейчас {run['conclusion']}")
+        await qa_verdict.note_ci(item["room"], item["task_id"], item["revision"], run["id"], f"Сейчас {run['conclusion']}")
     if run["conclusion"] != "success":
         return
     try:
         pull = await github.pull(item["repo"], item["pr"])
     except github.Missing:
-        await qa.reject_source(item["room"], item["task_id"], item["revision"], "PR не найден.")
+        await qa_verdict.reject_source(item["room"], item["task_id"], item["revision"], "PR не найден.")
         return
     state, reason = review.readiness(item, pull, runs)
     if state == "stale":
-        await qa.reject_source(item["room"], item["task_id"], item["revision"], reason)
+        await qa_verdict.reject_source(item["room"], item["task_id"], item["revision"], reason)
     elif state == "go":
         await _begin(item, pull, run)
 
@@ -140,7 +147,7 @@ async def _poll(repo: str, items: list[Row]) -> None:
 
 async def intake() -> None:
     """Called on every tick. GitHub is asked only when a submission waits, once in five minutes per repository."""
-    if not qa.engine_works():
+    if not qa_switch.engine_works():
         return
     waiting: dict[str, list[Row]] = {}
     for item in await _waiting():
@@ -170,7 +177,7 @@ def _manual(item: Row, revision: int, reason: str) -> roles.Fail:
 def _refuse(item: Row, revision: int, reason: str) -> roles.Done:
     async def effect() -> None:
         async with st._use() as db:
-            await qa.reject_source(item["room"], item["task_id"], revision, reason, session=db)
+            await qa_verdict.reject_source(item["room"], item["task_id"], revision, reason, session=db)
     return roles.Done(reason, effect)
 
 
@@ -181,7 +188,7 @@ async def _with_card(row: Row, step: Step) -> Any:
     """Run a step against the current state of the card. Outages wait: they are never a verdict."""
     item = row["data"]["payload"]
     try:
-        current = await qa.running(item["room"], item["task_id"], row["id"])
+        current = await qa_take.running(item["room"], item["task_id"], row["id"])
         if current is None:
             return roles.Done("Сдача больше не ждёт этой проверки")
         revision, data, goal = current
@@ -256,4 +263,4 @@ async def _on_quota(row: Row, _message: str) -> Any:
     return await _with_card(row, step)
 
 
-ROLE = roles.Role(ID, "ОТК", qa_broker.QUEUE, prepare, apply, qa.engine_works, _named, intake, on_quota=_on_quota)
+ROLE = roles.Role(ID, "ОТК", qa_broker.QUEUE, prepare, apply, qa_switch.engine_works, _named, intake, on_quota=_on_quota)

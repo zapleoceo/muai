@@ -7,7 +7,10 @@ from datetime import datetime, timedelta
 import pytest
 from console_kit import client, console_app, seed_tasks
 from dashboard.console import office_telemetry
-from dashboard.console.office_telemetry_repo import _period_metrics, record_queue_sample
+from dashboard.console.office_telemetry_samples import (
+    _period_metrics,
+    record_queue_sample,
+)
 from dashboard.console.office_telemetry_timing import at_iso
 from sqlalchemy import select, update
 from vera_shared.db.engine import get_session

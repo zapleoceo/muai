@@ -76,7 +76,7 @@ async def test_backfill_is_the_old_rule_and_runs_again_safely(db):
 
 async def test_an_ordinary_reader_is_filtered_by_postgres_too(db):
     from vera_shared.db import engine
-    from vera_shared.room import privacy, task_inventory, task_queue, tasks
+    from vera_shared.room import privacy, queue_list, task_inventory, tasks
 
     await _run(db, "124_personal_mark.sql")
     await engine.init_engine(TEST_DB_URL)
@@ -85,7 +85,7 @@ async def test_an_ordinary_reader_is_filtered_by_postgres_too(db):
             await tasks.open_task(room="main", task_id=key, agent="dot", title=key, paths=None, project=project)
         await db.execute("UPDATE room_tasks SET personal = NULL WHERE task_id = 'closed'")
         with privacy.reading_as(False):
-            assert [row["task_id"] for row in await task_queue.list_tasks(room="main", status=None, limit=9)] == ["open"]
+            assert [row["task_id"] for row in await queue_list.list_tasks(room="main", status=None, limit=9)] == ["open"]
             assert (await task_inventory.page(room="main", limit=9))["expected_count"] == 1
         assert (await task_inventory.page(room="main", limit=9))["expected_count"] == 2
     finally:

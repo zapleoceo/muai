@@ -60,7 +60,7 @@ SQLite Vera 2 отключён 2026-06-09 — отсюда дата послед
 
 For `source='telegram'`, `metadata.chat_kind` is `private` / `group` /
 `channel` / `other` — the single field for that distinction. Computed by
-`ingestor_telegram.userbot.classify_chat_kind()`. Supergroups are a
+`vera_shared.media_policy.classify_chat_kind()`. Supergroups are a
 Telethon `Channel` object just like broadcast channels — only
 `chat.megagroup` tells them apart, so `chat_kind` (not the legacy
 `is_channel`/`is_group`/`is_supergroup` fields, kept for back-compat but
@@ -68,6 +68,16 @@ don't rely on them) is the correct signal for "is this a real group chat."
 `brain_triage.worker.chat_kind()` recomputes the same classification from
 older `chat_type`/`is_supergroup` fields for events written before this
 field existed — no backfill/migration needed.
+
+The legacy fields are still written and still read, so they stay
+(checked 2026-12-26, pult stage 8): `is_channel` + `is_group is False`
+(a Telegram `Channel` object, broadcast or supergroup) gates the
+owner's channel rule in `vera_shared/inbox/policy.py` and
+`dashboard/console/inbox/{routing_gate,handover}.py`; `is_group` marks
+basic groups in `dashboard/console/inbox/answered.py` and is also written
+by the WhatsApp and Zalo receivers; `is_supergroup` is the fallback for
+events without `chat_kind` in `brain_triage/claim.py`,
+`vera_shared/inbox/business.py` and `dashboard/console/finance/sources.py`.
 
 ### `event_embeddings` (migration 011)
 

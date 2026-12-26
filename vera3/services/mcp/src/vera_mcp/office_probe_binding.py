@@ -9,7 +9,7 @@ from vera_shared.db.models_office_registry import OfficeExecutorRow
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow
 from vera_shared.office.registry import access_repo
 from vera_shared.office.routing.policy_repo import current_grant
-from vera_shared.room.lease_instances import resolve_instance
+from vera_shared.room.lease_check import resolve_instance
 
 from vera_mcp.tool_errors import AccessToolsDisabled
 

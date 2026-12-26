@@ -8,10 +8,11 @@ from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import Field
 from vera_shared import flags
 from vera_shared.office.access_library import assignment_view
-from vera_shared.office.executors.broker_returns import return_hint
+from vera_shared.office.executors.broker_return_hint import return_hint
 from vera_shared.room import (
     estimate,
     office_notice,
+    queue_list,
     task_cancel,
     task_changes,
     task_inventory,
@@ -78,7 +79,7 @@ async def room_task_claim(
 ) -> dict[str, Any]:
     """Захватить задачу в аренду; верни fencing_token (и instance, если он есть) во все последующие правки. Повтор тем же экземпляром продлевает аренду; после reconnect повторный claim новым handle переносит аренду (fencing растёт). takeover=true — забрать аренду у своего потерянного экземпляра. estimate_hours — сколько часов твоей работы (не человека) нужно до готовности; можно указать позже. Claim a task lease."""
     # Registration: `require_executor` refuses before this line, it wraps every call of this tool.
-    task =await tasks.claim(room=_room(room), task_id=task_id, agent=client_of(ctx),
+    task = await tasks.claim(room=_room(room), task_id=task_id, agent=client_of(ctx),
                              lease_seconds=lease_seconds, title=title, paths=paths,
                              session=check_session(client_of(ctx), session), account=account,
                              instance=instance, takeover=takeover, estimate_hours=estimate_hours)
@@ -262,7 +263,7 @@ async def room_tasks(
     queue: Literal["open", "unclaimed"] | None = None,
 ) -> dict[str, Any]:
     """Список задач комнаты со статусом, живым держателем и attention {state, label, since, last_result_at, owner_signal, owner_paused, snoozed_until}. queue=open — все незавершённые, queue=unclaimed — незавершённые без живой аренды. List room tasks."""
-    return {"room": room, "tasks": tasks_view(await task_queue.list_tasks(
+    return {"room": room, "tasks": tasks_view(await queue_list.list_tasks(
         room=_room(room), status=status, limit=limit, queue=queue))}
 
 

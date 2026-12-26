@@ -1,8 +1,6 @@
-"""Решение «кто пишет финал» на живом Postgres: приём передачи против ответа мозга.
+"""Финал срочной просьбы на живом Postgres: одна квитанция при параллельных отправителях.
 
-SQLite игнорирует FOR UPDATE, поэтому гонку проверяем здесь: `claim_unless_accepted`
-блокирует строку задачи (её же блокирует `handoff.accept`), так что исход один из двух
-и никогда «оба». Комната `voice-test`.
+SQLite игнорирует FOR UPDATE, поэтому гонки проверяем здесь. Комната `voice-test`.
 """
 from __future__ import annotations
 
@@ -58,29 +56,10 @@ async def _offered_task() -> None:
                         fencing_token=held["fencing_token"], to_agent="codex")
 
 
-async def test_concurrent_accept_and_brain_claim_never_give_two_finals(pg_db):
-    from vera_shared.db.engine import get_session
-    from vera_shared.db.models_voice import VoiceCommandRow
-    from vera_shared.room import handoff
-    from vera_shared.voice_help.delivery_claim import claim_unless_accepted
-
-    await _offered_task()
-    verdict, _ = await asyncio.gather(
-        claim_unless_accepted("vc-race1", ROOM, TASK, "brain", datetime(2026, 1, 1)),
-        handoff.accept(room=ROOM, task_id=TASK, agent="codex"))
-    async with get_session() as s:
-        row = await s.get(VoiceCommandRow, "vc-race1")
-        claimed = "delivery" in (row.source or {})
-    # либо мозг взял финал до приёма, либо приём первым и заявки нет — но не оба сразу
-    assert not claimed
-    assert verdict[0] == "executor"
-
-
-async def test_accept_done_then_brain_loses_and_executor_sends_once(pg_db, monkeypatch):
+async def test_accept_done_then_executor_sends_once(pg_db, monkeypatch):
     from vera_shared.db.engine import get_session
     from vera_shared.db.models_voice import VoiceCommandRow
     from vera_shared.room import handoff, tasks
-    from vera_shared.voice_help.delivery_claim import claim_unless_accepted
 
     await _offered_task()
     await handoff.accept(room=ROOM, task_id=TASK, agent="codex")
@@ -88,9 +67,6 @@ async def test_accept_done_then_brain_loses_and_executor_sends_once(pg_db, monke
     await tasks.release(room=ROOM, task_id=TASK, agent="codex",
                         fencing_token=held["fencing_token"], status="done", note="CI 400",
                         owner_result="Гонка разобрана.")
-    verdict = await claim_unless_accepted(
-        "vc-race1", ROOM, TASK, "brain", datetime(2026, 1, 1))
-    assert verdict == ("executor", "codex")
 
     from bot_telegram import help_worker
 
@@ -161,7 +137,7 @@ async def test_concurrent_executor_sends_and_tracker_keep_one_real_receipt(pg_db
 async def test_late_voice_worker_hold_cannot_reopen_delivered_row(pg_db, monkeypatch):
     from unittest.mock import patch
 
-    from bot_telegram import help_worker, voice_worker
+    from bot_telegram import help_worker, voice_step
     from vera_shared.db.engine import get_session
     from vera_shared.db.models_voice import VoiceCommandRow
     from vera_shared.timeutil import utc_naive_now
@@ -176,8 +152,8 @@ async def test_late_voice_worker_hold_cannot_reopen_delivered_row(pg_db, monkeyp
     async def send(_h, _p):
         return 124
 
-    with patch.object(voice_worker, "open_and_notify", pause):
-        pending = asyncio.create_task(voice_worker.process_one(send, 1))
+    with patch.object(voice_step, "open_and_notify", pause):
+        pending = asyncio.create_task(voice_step.process_one(send, 1))
         await asyncio.wait_for(opened.wait(), 5)
         row = await _done_row()
         assert await help_worker.deliver_result(send, row, utc_naive_now())

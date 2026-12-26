@@ -2,7 +2,8 @@
 from types import SimpleNamespace
 
 import pytest
-from brain_search import retrieval
+from brain_search import transcripts
+from brain_search.retrieval_select import Candidates
 from brain_search.rows import Candidate
 from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow
@@ -33,7 +34,7 @@ async def test_previews_are_cut_after_masking(sqlite_db, limit, preview):
 
 def _excerpt(transcript: str, fragment: str | None = None) -> str:
     row = SimpleNamespace(transcript_text=transcript, fragment=fragment)
-    return retrieval._transcript_excerpt(row, PHRASE).removeprefix("Transcript: ")
+    return transcripts._transcript_excerpt(row, PHRASE).removeprefix("Transcript: ")
 
 
 @pytest.mark.parametrize("before", [0, 50, 200, 900, 5000])
@@ -61,22 +62,22 @@ def test_excerpt_is_taken_from_the_masked_text(transcript):
 
 def test_word_form_inside_a_secret_shows_the_mask_and_its_surroundings():
     transcript = "x " * 2000 + "ключ password: встречу-" + SECRET + " отправили" + " z" * 2000
-    marked = transcript.replace("встречу", retrieval.START_SEL + "встречу" + retrieval.STOP_SEL)
-    marked = marked[marked.index(retrieval.START_SEL) - 20:][:80]
+    marked = transcript.replace("встречу", transcripts.START_SEL + "встречу" + transcripts.STOP_SEL)
+    marked = marked[marked.index(transcripts.START_SEL) - 20:][:80]
     found = _excerpt(transcript, marked)
     assert "password: [скрыто] отправили" in found and SECRET not in found
 
 
 def test_position_follows_text_shortened_by_masks():
     transcript = ("password: " + SECRET + " ") * 200 + "рядом встречу сейчас" + " z" * 2000
-    fragment = "рядом " + retrieval.START_SEL + "встречу" + retrieval.STOP_SEL + " сейчас"
+    fragment = "рядом " + transcripts.START_SEL + "встречу" + transcripts.STOP_SEL + " сейчас"
     assert "рядом встречу сейчас" in _excerpt(transcript, fragment)
 
 
 @pytest.mark.parametrize("tail", ["позвонили клиенту", "<br> позвонили клиенту"], ids=["plain", "markup"])
 def test_the_fragment_wins_over_an_earlier_query_word(tail):
     transcript = "Менеджер пришёл. " + "слово " * 300 + "менеджеры " + tail
-    word = retrieval.START_SEL + "менеджеры" + retrieval.STOP_SEL
+    word = transcripts.START_SEL + "менеджеры" + transcripts.STOP_SEL
     fragment = "слово слово " + word + " " + tail.replace("<br>", "")
     assert "менеджеры" in _excerpt(transcript, fragment) and "пришёл" not in _excerpt(transcript, fragment)
 
@@ -97,13 +98,13 @@ async def test_only_rows_without_text_get_an_excerpt(monkeypatch):
             rows = [SimpleNamespace(id=1, transcript_text="да " + PHRASE, fragment=None)]
             return SimpleNamespace(all=lambda: rows)
 
-    monkeypatch.setattr(retrieval, "get_session", Session)
+    monkeypatch.setattr(transcripts, "get_session", Session)
     now = utc_naive_now()
     rows = [Candidate(1, "telegram", "1", now, None, None, None, 1.0, None),
             Candidate(2, "gmail", "2", now, "письмо", None, None, 1.0, None),
             Candidate(3, "telegram", "3", now, None, None, None, 1.0, None)]
-    found = retrieval.Candidates(rows, "phrase")
-    top = await retrieval.fill_transcripts(found, [(1.0, rows[0]), (0.5, rows[1])], PHRASE)
+    found = Candidates(rows, "phrase")
+    top = await transcripts.fill_transcripts(found, [(1.0, rows[0]), (0.5, rows[1])], PHRASE)
     assert asked == [[1]]
     assert [c.content_text for _, c in top] == ["Transcript: да " + PHRASE, "письмо"]
     assert [c.content_text for c in found.rows] == ["Transcript: да " + PHRASE, "письмо", None]

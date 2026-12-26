@@ -13,11 +13,12 @@ from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from typing import Any
 
-from vera_shared.room.lease_instances import instance_profile
+from vera_shared.room.lease_check import instance_profile
 from vera_shared.room.personal import private_recipient
 
-#: A long poll may outlive a rules ack or a reconnect made by another call of the same handle. A profile older
-#: than this is read again, so that a refusal still comes from the current row.
+#: A call may outlive a rules ack or a reconnect made by another call of the same handle. A profile older
+#: than this is read again, so that a refusal still comes from the current row. A long poll does not wait for
+#: the age: it marks the profile outdated after every pause (`outdate_profile`).
 FRESH_S = 5.0
 
 
@@ -96,6 +97,12 @@ def renew_profile(agent: str, instance: str | None, info: dict[str, Any]) -> Non
     """A call that has just written the profile (a rules ack) reads on with the written value."""
     if (caller := _held(agent, instance)) is not None:
         _current.set(replace(caller, profile=dict(info), read_at=time.monotonic()))
+
+
+def outdate_profile() -> None:
+    """After a pause inside a call the row may have changed: the next read goes to the database."""
+    if (caller := _current.get()) is not None:
+        _current.set(replace(caller, read_at=float("-inf")))
 
 
 def forget_caller(agent: str) -> None:

@@ -26,13 +26,13 @@ from vera_shared.office.dispatch.offers_repo import executor_gone
 from vera_shared.office.executors.broker_config import ACCESS_ROOM
 from vera_shared.office.executors.broker_marks import CHECKED, UNREAD_MAX_S, open_mark
 from vera_shared.office.executors.broker_port import BrokerRunRequest
-from vera_shared.office.executors.broker_returns import Rework
+from vera_shared.office.executors.broker_return_kinds import Rework
 from vera_shared.office.executors.broker_run_state import ActiveRun, LeaseHolder, ModelPick
 from vera_shared.office.registry.registry_repo import executor_for_update
 from vera_shared.office.routing import policy_repo
 from vera_shared.office.routing.project_key import project_key_or_none
 from vera_shared.room.claim_gate import FINAL_STATUSES, check_new_lease
-from vera_shared.room.lease_instances import resolve_instance
+from vera_shared.room.lease_check import resolve_instance
 from vera_shared.room.task_errors import StaleLease
 from vera_shared.room.task_events import record_event
 from vera_shared.room.task_lease import apply_claim

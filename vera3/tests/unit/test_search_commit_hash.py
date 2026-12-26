@@ -22,7 +22,7 @@ from brain_search.identifiers import (
     is_identifier_only,
 )
 from brain_search.models import SearchQuery
-from brain_search.retrieval import Candidates
+from brain_search.retrieval_select import Candidates
 from brain_search.rows import Candidate
 
 _WHEN = datetime(2026, 10, 9, 9, tzinfo=UTC)

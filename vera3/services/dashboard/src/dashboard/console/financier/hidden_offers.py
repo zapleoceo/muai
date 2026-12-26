@@ -12,7 +12,12 @@ from typing import Any
 from sqlalchemy import String, cast, select, update
 from vera_shared.finance.explain_rules import identifies
 
-from dashboard.console.financier import backlog_queue, deps_plan, suggestions
+from dashboard.console.financier import (
+    backlog_reads,
+    deps_plan,
+    review_memory,
+    suggestions,
+)
 from dashboard.console.financier.pair_questions import PAST
 from dashboard.console.financier.tables import REVISION, suggestions_table
 from dashboard.console.studio_team import state as st
@@ -48,14 +53,14 @@ async def narrow(refs: set[str], now: datetime) -> None:
     if not rows:
         return
     named = {tx["id"]: tx["counterparty_raw"]
-             for tx in await backlog_queue.operations(refs, named=True, only=[row["tx_id"] for row in rows])}
+             for tx in await backlog_reads.operations(refs, named=True, only=[row["tx_id"] for row in rows])}
     for row in rows:
         if row["tx_id"] not in named or identifies(named[row["tx_id"]]):
             continue
         async with st.atomic(), st._use() as s:
             if await _narrow(s, row, now):
                 rest = set(row["payload"]["similar"]["tx_ids"]) - {row["tx_id"]}
-                await suggestions.forget([f"tx:{ident}" for ident in sorted(rest)])
+                await review_memory.forget([f"tx:{ident}" for ident in sorted(rest)])
 
 
 async def _by_rule() -> dict[int, set[int]]:
@@ -81,9 +86,9 @@ async def recheck_rules(refs: set[str]) -> None:
         return
     live = {rule.id: rule for rule in await deps_plan.owner_rules()}
     stale = []
-    for tx in await backlog_queue.operations(refs, named=True, only=offered):
+    for tx in await backlog_reads.operations(refs, named=True, only=offered):
         rules = [live[ident] for ident in offered[tx["id"]] if ident in live]
         # Незаконченный разбор сам остаётся в очереди, его счётчик сбоев не сбрасывается.
         if tx["outcome"] == "done" and any(deps_plan.by_rules(tx, [rule]) is None for rule in rules):
             stale.append(f"tx:{tx['id']}")
-    await suggestions.forget(stale)
+    await review_memory.forget(stale)

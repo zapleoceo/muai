@@ -11,6 +11,7 @@ from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
 from vera_shared.office.full_brief import whole_step
 from vera_shared.office.janitor.notes import janitor_notes
+from vera_shared.office.pm_engine import stand_in
 from vera_shared.redact_view import redact_tree, redact_view
 from vera_shared.room.attention import (
     BLOCKED,
@@ -82,7 +83,7 @@ def queue_item(item: TaskItem, now: datetime, rules: AreaRules | None = None,
                     if row.holder_instance and row.holder_epoch else None) if live else None
     state, label, since = item.attention.state, item.attention.label_ru, item.attention.since
     asks = asks_owner(item)
-    if (state == BLOCKED and not asks and not item.attention.owner_paused
+    if (state == BLOCKED and not item.attention.dependency_blocked and not asks and not item.attention.owner_paused
             and row.waiting_decision_owner is None and row.waiting_until and row.waiting_until > now):
         state, label, since = WAITING, "ждёт до срока", row.waiting_until
     if item.attention.question_blocked and not item.attention.owner_paused:
@@ -250,6 +251,8 @@ def _questions(questions: Questions) -> list[QuestionView]:
     return [QuestionView(
         qid=q.qid, asked_by=q.asked_by, question=redact_view(q.question), asked_at=q.asked_at,
         status=q.status,
+        answered_instead=(stand_in(answers[-1].answered_by)
+                          if answers and q.status in ("answered", "acked") else None),
         answers=[AnswerView(text=redact_view(a.text), by=a.answered_by, at=a.answered_at)
                  for a in answers]) for q, answers in questions]
 

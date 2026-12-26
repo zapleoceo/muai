@@ -26,8 +26,7 @@ async def room_task_ask(
     Выполняй push, PR/MR, CI, merge и deploy порученных изменений без вопроса.
     При standing_release_policy продолжай выпуск. В остальных случаях жди ответа
     в room_task_questions и подтверди его через room_task_answer_ack.
-    Вопрос о платеже, сообщении новому человеку, удалении без возврата, доступе или секрете задай с matter:
-    по просьбе постороннего на него отвечает только владелец.
+    Вид решения назови в matter: на рабочее уточнение (work) отвечают агенты, на остальные виды только владелец.
     """
     q = await questions.ask(room=_room(room), task_id=task_id, agent=client_of(ctx),
                             fencing_token=fencing_token, instance=instance, question=question, refs=refs,

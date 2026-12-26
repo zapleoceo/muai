@@ -160,7 +160,7 @@ async def test_quote_search_keeps_structured_source_account_and_date_filters(mon
     from brain_search import app as search_app
     from brain_search import search_service
     from brain_search.models import AnswerResponse, SearchQuery
-    from brain_search.retrieval import Candidates
+    from brain_search.retrieval_select import Candidates
 
     monkeypatch.setenv("INTERNAL_SECRET", "synthetic-test-secret")
     fetch = AsyncMock(return_value=Candidates([], "fts"))
@@ -186,7 +186,7 @@ async def test_quote_search_keeps_structured_source_account_and_date_filters(mon
 @pytest.mark.asyncio
 async def test_agent_search_preserves_explicit_source_and_day_window(monkeypatch):
     from brain_search.agent_tools import SearchEventsArgs, _exec_search_events
-    from brain_search.retrieval import Candidates
+    from brain_search.retrieval_select import Candidates
 
     fetch = AsyncMock(return_value=Candidates([], "fts"))
     embed = AsyncMock(return_value=[[1.0]])
@@ -208,7 +208,7 @@ async def test_empty_quote_selection_does_not_claim_source_absence(monkeypatch, 
     from brain_search import app as search_app
     from brain_search import search_service
     from brain_search.models import AnswerResponse, SearchQuery
-    from brain_search.retrieval import Candidates
+    from brain_search.retrieval_select import Candidates
 
     monkeypatch.setenv("INTERNAL_SECRET", "synthetic-test-secret")
     monkeypatch.setattr(search_service, "fetch_candidates", AsyncMock(return_value=Candidates([], "fts")))
@@ -229,7 +229,7 @@ async def test_quote_with_hits_disables_broad_agent_search(monkeypatch):
     from brain_search import app as search_app
     from brain_search import search_service
     from brain_search.models import AnswerResponse, SearchQuery
-    from brain_search.retrieval import Candidates
+    from brain_search.retrieval_select import Candidates
 
     monkeypatch.setenv("INTERNAL_SECRET", "synthetic-test-secret")
     monkeypatch.setattr(search_service, "fetch_candidates", AsyncMock(
@@ -247,7 +247,7 @@ async def test_quote_with_hits_disables_broad_agent_search(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_ordinary_multiterm_query_keeps_semantic_path(monkeypatch):
-    from brain_search.retrieval import Candidates
+    from brain_search.retrieval_select import Candidates
 
     fetch = AsyncMock(return_value=Candidates([], "fts"))
     embed = AsyncMock(return_value=[[0.6]])

@@ -3,7 +3,7 @@ from datetime import timedelta
 from types import SimpleNamespace
 
 import pytest
-from dashboard.console.inbox import delivery, jobs, selection
+from dashboard.console.inbox import delivery_accept, delivery_issue, jobs, selection
 from dashboard.console.inbox.problem_details import active_reasons
 from sqlalchemy import select
 from test_inbox_delivery_recovery import task
@@ -86,7 +86,7 @@ async def test_named_account_is_asked_and_the_author_never_replaces_it(sqlite_db
         await add(sqlite_db, _grant("vera", "dot"))
     now = await _card(sqlite_db, responsible="helper", refs=PULL)
     assert await _step(sqlite_db, now) == ("helper", "sent")
-    missed = now + delivery.ACK + timedelta(seconds=5)
+    missed = now + delivery_issue.ACK + timedelta(seconds=5)
     assert await _step(sqlite_db, missed) == ("helper", "waiting_executor")
     assert "helper" in await _reason(sqlite_db) and "Windows" in await _reason(sqlite_db)
     assert await _step(sqlite_db, missed + timedelta(seconds=30)) == ("helper", "waiting_executor")
@@ -221,7 +221,7 @@ async def test_unanswered_card_moves_to_another_able_executor(sqlite_db):
     await _member(sqlite_db, "claude", "Fresh", {"os": "Windows 11"})
     now = await _card(sqlite_db, responsible="helper")
     assert await _step(sqlite_db, now) == ("helper", "sent")
-    assert await _step(sqlite_db, now + delivery.ACK + timedelta(seconds=5)) == ("Fresh", "sent")
+    assert await _step(sqlite_db, now + delivery_issue.ACK + timedelta(seconds=5)) == ("Fresh", "sent")
 
 
 @pytest.mark.asyncio
@@ -425,12 +425,12 @@ async def test_another_suitable_session_of_the_account_accepts(sqlite_db):
     async with sqlite_db() as db:
         row = await db.get(RoomTaskRow, ("main", "work"))
         moment = utc_naive_now()
-        assert await delivery._accepted(db, row, moment, recipient="helper") == {"via": "lease"}
-        assert await delivery._accepted(db, row, moment, recipient="other") is None
+        assert await delivery_accept._accepted(db, row, moment, recipient="helper") == {"via": "lease"}
+        assert await delivery_accept._accepted(db, row, moment, recipient="other") is None
         row.holder_epoch += 1
-        assert await delivery._accepted(db, row, moment, recipient="helper") is None
+        assert await delivery_accept._accepted(db, row, moment, recipient="helper") is None
         row.holder_epoch -= 1
-        assert await delivery._accepted(db, row, row.lease_until, recipient="helper") is None
+        assert await delivery_accept._accepted(db, row, row.lease_until, recipient="helper") is None
 
 
 @pytest.mark.asyncio

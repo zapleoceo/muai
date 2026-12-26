@@ -20,24 +20,26 @@ from vera_shared.db.models_room import RoomMessageRow, RoomTaskEventRow, RoomTas
 from vera_shared.office.executors import (
     broker_continue,
     broker_queue,
-    broker_returns,
+    broker_return_hint,
+    broker_return_kinds,
     broker_runs,
 )
 from vera_shared.office.executors.broker_pr import OwnPull, PullRequest
 from vera_shared.office.executors.broker_prompt import PROMPT_MAX, task_prompt
 from vera_shared.office.executors.broker_repo import OfferedTask
-from vera_shared.office.executors.broker_returns import (
-    FAILED,
-    OVER_LIMIT,
-    RETURN_HINT,
+from vera_shared.office.executors.broker_return_hint import RETURN_HINT, return_hint
+from vera_shared.office.executors.broker_return_kinds import (
     REWORK_LIMIT,
     REWORK_NOTE,
-    SUBMITTED,
     Rework,
-    pickup_returns,
-    return_hint,
-    without_brokers,
 )
+from vera_shared.office.executors.broker_return_offers import without_brokers
+from vera_shared.office.executors.broker_return_state import (
+    FAILED,
+    OVER_LIMIT,
+    SUBMITTED,
+)
+from vera_shared.office.executors.broker_returns import pickup_returns
 from vera_shared.room import tasks, watchdog
 from vera_shared.room.source_kind import HUMAN
 from vera_shared.room.task_events import record_event
@@ -263,7 +265,7 @@ async def test_handed_branch_is_read_from_an_older_release_note(sqlite_db, picku
 
 async def test_real_qa_refusal_and_release_give_one_run(sqlite_db, pickup) -> None:  # noqa: F811
     """Те же события пишут сами функции комнаты: захват, сдача в ОТК, отказ, освобождение."""
-    from vera_shared.room import qa, task_lifecycle
+    from vera_shared.room import qa_submit, qa_take, qa_verdict, task_lifecycle
 
     ex, broker = await _submitted_card(sqlite_db)
     async with sqlite_db() as s:
@@ -273,9 +275,9 @@ async def test_real_qa_refusal_and_release_give_one_run(sqlite_db, pickup) -> No
     card = {"room": "main", "task_id": "t1"}
     held = await task_lifecycle.claim(**card, agent="claude-duet", lease_seconds=900)
     lease = {**card, "agent": "claude-duet", "fencing_token": held["fencing_token"]}
-    sent = await qa.submit(**lease, repo="muai", pr=833, sha=SHA)
-    started, _, _ = await qa.start("main", "t1", sent["revision"], 1, "c" * 40, "d" * 40)
-    await qa.finish("main", "t1", started, False, REVIEW)
+    sent = await qa_submit.submit(**lease, repo="muai", pr=833, sha=SHA)
+    started, _, _ = await qa_take.start("main", "t1", sent["revision"], 1, "c" * 40, "d" * 40)
+    await qa_verdict.finish("main", "t1", started, False, REVIEW)
     await task_lifecycle.release(**lease, status="open")
     assert await _runs(ex, broker) == 1 and REVIEW in broker.submitted[0].prompt
 
@@ -500,7 +502,10 @@ async def test_hint_never_breaks_a_finished_release(sqlite_db, monkeypatch) -> N
     async def down(*_):
         raise RuntimeError
 
-    monkeypatch.setattr(broker_returns, "pickup_returns", down)
+    await open_task(sqlite_db, "t1")
+    await _hand_in(sqlite_db)  # без подмены подсказка есть: подмена ниже не проходит вхолостую
+    assert await return_hint("main", "t1", "claude-duet", "open") == RETURN_HINT
+    monkeypatch.setattr(broker_return_hint, "pickup_returns", down)
     assert await return_hint("main", "t1", "claude-duet", "open") is None
 
 
@@ -570,7 +575,7 @@ async def test_rework_continues_the_branch_and_updates_its_pull_request(sqlite_d
     ex, broker = await _rework(sqlite_db)
     (req,) = broker.submitted
     assert (req.base_branch, req.base_sha) == (BRANCH, HEAD)
-    assert broker_continue.CONTINUED in req.prompt and broker_returns.FROM_BASE not in req.prompt
+    assert broker_continue.CONTINUED in req.prompt and broker_return_kinds.FROM_BASE not in req.prompt
     broker.emit(101, "workspace.ready", project_key="office", head_sha=HEAD, branch=BRANCH)
     broker.emit(101, "workspace.published", project_key="office", branch=BRANCH, head_sha="d" * 40, files=1)
     broker.emit(101, "run.completed", final_text="done")
@@ -614,7 +619,7 @@ async def test_a_moved_branch_gives_one_run_from_the_base(sqlite_db, pickup, pul
     assert len(broker.submitted) == 2
     again = broker.submitted[1]
     assert (again.base_branch, again.base_sha) == (None, None)
-    assert "доработка №1" in again.prompt and broker_returns.FROM_BASE in again.prompt and REVIEW in again.prompt
+    assert "доработка №1" in again.prompt and broker_return_kinds.FROM_BASE in again.prompt and REVIEW in again.prompt
     broker.emit(102, "workspace.published", project_key="office", branch="office/office/run-102",
                 head_sha="d" * 40, files=1)
     broker.emit(102, "run.completed", final_text="done")
@@ -659,7 +664,7 @@ async def test_merged_or_deleted_previous_branch_gives_a_new_pull_request(
     monkeypatch.setattr(broker_continue, "previous_pull", gone)
     ex, broker = await _rework(sqlite_db)
     (req,) = broker.submitted
-    assert (req.base_branch, req.base_sha) == (None, None) and broker_returns.FROM_BASE in req.prompt
+    assert (req.base_branch, req.base_sha) == (None, None) and broker_return_kinds.FROM_BASE in req.prompt
     broker.emit(101, "workspace.ready", project_key="office", head_sha="a" * 40, branch="master")
     broker.emit(101, "workspace.published", project_key="office", branch="office/office/run-101",
                 head_sha="d" * 40, files=1)

@@ -9,7 +9,7 @@ from dashboard.console import office_pm as pm
 from dashboard.console.studio_team import state as st
 from office_pm_helpers import subscription
 from test_office_pm import retry, submit
-from vera_shared.llm import agent_registry, broker_client
+from vera_shared.llm import agent_registry, broker_client, broker_conn
 from vera_shared.office.request_terms import terms
 
 pytestmark = pytest.mark.asyncio
@@ -35,7 +35,7 @@ async def test_restart_replays_key_only_before_id(sqlite_db, monkeypatch, before
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(post)) as client:
         monkeypatch.setattr(broker_client, "_client", AsyncMock(return_value=client))
-        monkeypatch.setattr(broker_client, "BROKER_URL", "https://broker.invalid")
+        monkeypatch.setattr(broker_conn, "BROKER_URL", "https://broker.invalid")
         poll = AsyncMock(side_effect=[asyncio.CancelledError, RuntimeError("broken poll"), (answer, {})])
         monkeypatch.setattr(broker_client, "_poll_job", poll)
         with pytest.raises(asyncio.CancelledError):

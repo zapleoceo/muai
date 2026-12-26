@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import brain_search.agent as agent
 import pytest
-from brain_search import agent_tools, retrieval
+from brain_search import agent_tools, retrieval_primary, retrieval_select
 from brain_search.lang import content_words, is_stopword
 from brain_search.models import SearchQuery
 from brain_search.pipeline import query_terms
@@ -249,7 +249,7 @@ PROJECT = SimpleNamespace(name="veranda")
 @pytest.mark.asyncio
 async def test_project_mode_applies_query_words_with_rank_order():
     s = _Session([[_cand(1)]])
-    found = await retrieval._primary(
+    found = await retrieval_primary._primary(
         s, ts_query="договор:*", acc_words=[], time_range=None, project=PROJECT,
         q_vec=None, with_vec=False, limit=15)
     assert found.mode == "project(veranda)+fts"
@@ -261,32 +261,32 @@ async def test_project_mode_applies_query_words_with_rank_order():
 @pytest.mark.asyncio
 async def test_project_mode_falls_back_to_recency_without_words_or_matches():
     s = _Session([])
-    found = await retrieval._primary(
+    found = await retrieval_primary._primary(
         s, ts_query="", acc_words=[], time_range=None, project=PROJECT,
         q_vec=None, with_vec=False, limit=60)
     assert found.mode == "project(veranda)+recent"
     assert "to_tsquery" not in s.sql[0] and s.params[0]["lim"] == 60
 
     s = _Session([[], [_cand(2)]])
-    found = await retrieval._primary(
+    found = await retrieval_primary._primary(
         s, ts_query="нет:*", acc_words=[], time_range=None, project=PROJECT,
         q_vec=None, with_vec=False, limit=15)
     assert found.mode.endswith("+recent") and len(s.sql) == 2
-    assert s.params[1]["lim"] == retrieval.RECENT_FALLBACK
+    assert s.params[1]["lim"] == retrieval_select.RECENT_FALLBACK
 
 
 @pytest.mark.asyncio
 async def test_source_filter_goes_into_fts_sql():
     s = _Session([[_cand(1)]])
-    await retrieval._primary(
+    await retrieval_primary._primary(
         s, ts_query="x:*", acc_words=[], time_range=None, project=None,
         q_vec=None, with_vec=False, limit=15, source="gmail")
     assert "source = :src" in s.sql[0] and s.params[0]["src"] == "gmail"
 
 
 def test_select_exposes_bot_flag_and_author_columns():
-    sql = str(retrieval._select(extra_cols="0.0 AS rank, account", join="JOIN",
-                                where="TRUE", order="id", limit_sql="5"))
+    sql = str(retrieval_select._select(extra_cols="0.0 AS rank, account", join="JOIN",
+                                       where="TRUE", order="id", limit_sql="5"))
     for name in ("AS is_bot", "AS author_role", "AS author_label", "AS chat_title"):
         assert name in sql
 
@@ -437,7 +437,7 @@ async def test_out_of_steps_message_has_no_typo():
 async def test_search_route_strips_project_words_and_passes_project(monkeypatch):
     from brain_search import app as search_app
     from brain_search import search_service
-    from brain_search.retrieval import Candidates
+    from brain_search.retrieval_select import Candidates
 
     monkeypatch.setenv("INTERNAL_SECRET", "s")
     fetch = AsyncMock(return_value=Candidates([], "project(veranda)+fts"))

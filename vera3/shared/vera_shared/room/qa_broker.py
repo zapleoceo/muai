@@ -10,7 +10,7 @@ from vera_shared.llm import subscription_route
 from vera_shared.llm.agent_registry import prepare_payload
 from vera_shared.llm.templates_core import TEMPLATES
 from vera_shared.redact_view import redact_view
-from vera_shared.room import qa
+from vera_shared.room import qa_take, qa_verdict
 
 QUEUE = "agent.office.qa"
 PROMPT = TEMPLATES["otk"]
@@ -38,7 +38,7 @@ async def policy_for(project):
 
 
 async def check(room, task_id, revision, ci, base, tree, diff, *, verify=None):
-    rev, data, goal = await qa.start(room, task_id, revision, ci, base, tree)
+    rev, data, goal = await qa_take.start(room, task_id, revision, ci, base, tree)
     job = data.get("job")
     url = os.environ.get("BROKER_URL", "").rstrip("/")
     key = os.environ.get("BROKER_PROJECT_KEY")
@@ -72,7 +72,7 @@ async def check(room, task_id, revision, ci, base, tree, diff, *, verify=None):
                 job_id = body["job_id"]
                 if type(job_id) is not int or job_id < 1:
                     raise ValueError("invalid job")
-                return await qa.remember_job(room, task_id, rev, job_id, policy.receipt)
+                return await qa_take.remember_job(room, task_id, rev, job_id, policy.receipt)
             if body.get("status") != "done":
                 raise ValueError("job failed")
             approved, reason, proof = verdict(body)
@@ -87,4 +87,4 @@ async def check(room, task_id, revision, ci, base, tree, diff, *, verify=None):
         approved, reason = None, "нет достоверного результата автоматической проверки"
     if approved is not None and verify is not None and not await verify(data):
         approved, reason = False, "Версия PR изменилась. Сдайте актуальный SHA."
-    return await qa.finish(room, task_id, rev, approved, reason, evidence=evidence)
+    return await qa_verdict.finish(room, task_id, rev, approved, reason, evidence=evidence)

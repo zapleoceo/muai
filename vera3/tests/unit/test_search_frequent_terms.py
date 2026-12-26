@@ -7,7 +7,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
-from brain_search import frequent_terms, pipeline, retrieval, search_service
+from brain_search import frequent_terms, pipeline, retrieval_select, search_service
 from brain_search.budget import DEFAULT, LIVE
 from brain_search.frequent_terms import drop_frequent_terms, informative_terms
 from brain_search.models import SearchQuery
@@ -128,7 +128,7 @@ QUESTION = "о чём договор аренды виллы"
 def pruned(monkeypatch):
     """Запрос после отсева и что получила выборка — у обоих, кто зовёт `fetch_candidates`."""
     drop = AsyncMock(return_value="виллы:*")
-    fetch = AsyncMock(side_effect=lambda **_: retrieval.Candidates([], "fts"))
+    fetch = AsyncMock(side_effect=lambda **_: retrieval_select.Candidates([], "fts"))
     for module in (pipeline, search_service):
         monkeypatch.setattr(module, "drop_frequent_terms", drop)
         monkeypatch.setattr(module, "fetch_candidates", fetch)

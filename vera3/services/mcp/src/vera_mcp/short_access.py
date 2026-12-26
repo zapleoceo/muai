@@ -6,7 +6,7 @@ from collections.abc import Awaitable, Callable
 from typing import Any
 
 from mcp.server.mcpserver.exceptions import ToolError
-from vera_shared.room.lease_instances import instance_profile
+from vera_shared.room.lease_check import instance_profile
 
 from vera_mcp import office_rules
 from vera_mcp.auth import client_of

@@ -22,6 +22,7 @@ STARTUP_FAILURE = "startup_failure"
 FAILED = ("failure", "timed_out", STARTUP_FAILURE)
 MAX_JOBS = 5
 SHA = re.compile("[0-9a-f]{40}")
+REPO_NAME = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 
 
 class GithubUnavailable(Exception):
@@ -46,6 +47,10 @@ class RunFacts:
     pr_numbers: tuple[int, ...]
     name: str = ""
     path: str = ""
+    provider_repo: str | None = None
+    head_repo: str | None = None
+    run_number: int | None = None
+    identity_proven: bool = False
 
     @property
     def never_started(self) -> bool:
@@ -87,21 +92,42 @@ async def _get(http: httpx.AsyncClient, path: str, params: dict[str, Any] | None
         raise GithubUnavailable(f"{path}: not JSON") from e
 
 
+def _repo_name(value: Any) -> str | None:
+    name = value.get("full_name") if isinstance(value, dict) else None
+    return name.casefold() if isinstance(name, str) and REPO_NAME.fullmatch(name) else None
+
+
 def _facts(repo: str, body: dict[str, Any]) -> RunFacts:
+    if not isinstance(body, dict):
+        raise TypeError("unexpected run body")
     prs = tuple(int(p["number"]) for p in body.get("pull_requests") or ()
                 if isinstance(p, dict) and isinstance(p.get("number"), int))
+    provider_repo = _repo_name(body.get("repository"))
+    head_repo = _repo_name(body.get("head_repository"))
+    number = body.get("run_number")
+    identity = (provider_repo == repo.casefold() and head_repo is not None
+                and all(type(body.get(k)) is int and body[k] > 0
+                        for k in ("id", "run_attempt", "run_number", "workflow_id"))
+                and isinstance(body.get("head_branch"), str) and bool(body["head_branch"])
+                and isinstance(body.get("head_sha"), str) and bool(SHA.fullmatch(body["head_sha"]))
+                and isinstance(body.get("event"), str) and bool(body["event"]))
     return RunFacts(repo=repo, run_id=int(body["id"]), run_attempt=int(body["run_attempt"]),
                     status=str(body["status"]), conclusion=body.get("conclusion"),
                     head_sha=str(body["head_sha"]).lower(), head_branch=body.get("head_branch"),
                     event=str(body["event"]), workflow_id=int(body["workflow_id"]),
                     pr_numbers=prs, name=str(body.get("name") or "")[:120],
-                    path=str(body.get("path") or "")[:200])
+                    path=str(body.get("path") or "")[:200],
+                    provider_repo=provider_repo, head_repo=head_repo,
+                    run_number=number if type(number) is int else None, identity_proven=identity)
 
 
 async def fetch_run(http: httpx.AsyncClient, repo: str, run_id: int) -> RunFacts:
     body = await _get(http, f"/repos/{repo}/actions/runs/{run_id}")
     try:
-        return _facts(repo, body)
+        facts = _facts(repo, body)
+        if facts.run_id != run_id:
+            raise GithubUnavailable(f"run {repo}#{run_id}: returned another run")
+        return facts
     except (KeyError, TypeError, ValueError) as e:
         raise GithubUnavailable(f"run {repo}#{run_id}: unexpected body") from e
 

@@ -7,8 +7,8 @@ arrive through the gateway.
 
 | Source | Container | Path into `events` |
 |---|---|---|
-| telegram | `vera3-ingestor-telegram` | `insert_events()` (`ingestor_telegram/userbot.py`) |
-| gmail | `vera3-ingestor-gmail` | `insert_events()` (`ingestor_gmail/poller.py`) |
+| telegram | `vera3-ingestor-telegram` | `insert_events()` (`ingestor_telegram/message_save.py`) |
+| gmail | `vera3-ingestor-gmail` | `insert_events()` (`ingestor_gmail/mailbox_sync.py`) |
 | slack | `vera3-ingestor-slack` | `insert_events()` (`ingestor_slack/store.py`) |
 | whatsapp | `vera3-ingestor-whatsapp` | `POST /event/whatsapp` (`ingestor-whatsapp/delivery.mjs`) |
 | zalo | `vera3-ingestor-zalo` | `POST /event/zalo` (`ingestor-zalo/delivery.mjs`) |
@@ -174,7 +174,7 @@ Node-ингесторов WhatsApp и Zalo (у них нет доступа к �
 - Mechanism: Telethon userbot (MTProto), single StringSession for the owner's account, stored encrypted in `telegram_sessions`.
 - What it captures: every incoming + outgoing message in every dialog (DM, groups, supergroups, channels where the user is a member).
 - Format: every message saved. Pure-text — as-is. Media — placeholder `[photo]` / `[voice:12s]` / `[video]` / `[sticker:😀]` etc. + `metadata.media_kind` + `media_meta`. Photo/voice/audio get `triage_status='media_pending'` so the media-worker (PR2) can download and run vision/whisper, then move to normal triage.
-- Write path: both `userbot.save_message()` (live) and `backfill.backfill_dialog()` (manual `python -m ingestor_telegram.backfill`) write through `insert_events()` with the shared dedup key `(source, source_event_id)` = `("telegram", "tg:<chat_id>:<msg_id>")`. Until 2026-11 both did check-then-insert (SELECT, then `s.add()`), so a live message and a parallel backfill of the same dialog could race into an `IntegrityError` or a second decision on one trigger (rule 4). The live path skips `sync_message_entities()` when the row already existed; the backfill collects one dialog into a batch and still writes what it read before a mid-dialog failure.
+- Write path: both `message_save.save_message()` (live) and `backfill.backfill_dialog()` (manual `python -m ingestor_telegram.backfill`) write through `insert_events()` with the shared dedup key `(source, source_event_id)` = `("telegram", "tg:<chat_id>:<msg_id>")`. Until 2026-11 both did check-then-insert (SELECT, then `s.add()`), so a live message and a parallel backfill of the same dialog could race into an `IntegrityError` or a second decision on one trigger (rule 4). The live path skips `sync_message_entities()` when the row already existed; the backfill collects one dialog into a batch and still writes what it read before a mid-dialog failure.
 - Catch-up (2026-12-25, `catchup.py`): Telegram gives a fresh connection only new updates, so what arrived during a
   deploy, a crash or a broken connection used to be lost. After every connection `Catchup` reads it in the background,
   live messages are handled in parallel. `starting_floor` takes the covered mark (`app_control`, key
@@ -276,7 +276,7 @@ telegram/slack/trello свои `[:8000]` сохранили: у них до по
   within their mailbox. Attachment lookup accepts both formats. Backfill uses
   the same keys and does not advance the live cursor.
 - In `poller.py`, `schedule` keeps a separate `Mailbox` for every active
-  account. Each `Sync` reads pages with `history_pages` in `gmail_api.py`.
+  account. Each `Sync` (`mailbox_sync.py`) reads pages with `history_pages` in `gmail_api.py`.
   On `HistoryExpired`, `snapshot_id` anchors a scan through `list_pages`.
   The store checks `still_current` before writing. The shared Gmail ID
   helpers use `event_key` for insertion and `message_id` for retrieval.
@@ -315,14 +315,18 @@ FROM sample
   с alias `(gmail, email)` — см. `docs/identity.md`. Кросс-канальное слияние
   с telegram-сущностями — через LLM-предложения Веры в «Вера» → «Дубли».
 - Accounts: 3 (два личных ящика Gmail и рабочий).
-- Code layout (2026-11-12): `poller.py` — курсор (`build_query`), дедуп по БД
-  (`filter_new_ids`), прогон `poll_account` и `main_loop`; HTTP к Google —
+- Code layout (2026-11-12, поллер разделён 2026-12-26 — `gmail-poller.md`):
+  `poller.py` — `schedule` и `main_loop`; опрос ящика `poll_account` —
+  `mailbox_poll.py`; прогон `Sync` — `mailbox_sync.py`; `Mailbox` —
+  `mailbox.py`; курсор (`build_query`) и дедуп по БД (`filter_new_ids`) —
+  `gmail_cursor.py`; HTTP к Google —
   `gmail_api.py` (`refresh_access`, `fetch_message_ids`, `fetch_full_messages`,
   `fetch_messages`, `TokenRevoked`, `ScopeInsufficient`); MIME → событие —
   `message_parse.py` (`_extract_text`, `correspondent_of`, `_format_event`);
   SQL — `gmail_store.py` (`load_known_message_ids`, `load_pollable_accounts`,
-  `mark_account_failed`, `mark_account_polled`). Прежние импорты из
-  `ingestor_gmail.poller` реэкспортируются. Журнал поллера называет аккаунт
+  `mark_account_failed`, `mark_account_polled`). `ingestor_gmail.poller`
+  эти имена не реэкспортирует: импортируйте их из модулей выше (2026-12-26,
+  пульт, этап 8). Журнал поллера называет аккаунт
   по `gmail_accounts.id`, а не по адресу: адрес — персональные данные и не
   должен оседать в логах на уровне WARNING/ERROR.
 - Critical caveat: tokens get revoked by Google if the OAuth app sits in
@@ -331,7 +335,7 @@ FROM sample
   description-change email the removed text is struck through and the added
   text underlined, but the `text/plain` alternative drops both, merging the
   old and new versions (LAM-264, event 510796: ADR 0014 "platform pays out"
-  read as current next to ADR 0022). `poller._extract_text` now prefers an
+  read as current next to ADR 0022). `message_parse._extract_text` now prefers an
   HTML part when the sender passes `is_jira_sender` (jira@*.atlassian.net)
   and `has_diff_markup` finds Jira's real markup: body classes
   `diff-removed`, `diff-added`, `diff-changed` (and legacy `diff-html-*`),
@@ -355,9 +359,23 @@ FROM sample
 
 - Режим `GMAIL_MARK_READ` (`vera_shared.ingest.gmail_mark_read.mode`), один на `ingestor-gmail`,
   `dashboard` и `dispatcher`: `off` (по умолчанию и при неизвестном значении) | `dry_run` | `on`.
+- Необязательный `GMAIL_MARK_READ_EXACT` для ограниченного пилота: JSON-массив до 10 точных пар
+  `[{"account":"me@example.com","message_id":"abc123"}]` (пример синтетический). Не задан —
+  прежний режим; явно заданный пустой/некорректный список не допускает никого. Разрешены только
+  проверенные завершённые безвредные письма CI: в журнале `office_mail_items.data.mark_read_proof`
+  есть факты исходного и зелёного прогона из ответа GitHub, совпадают репозиторий, репозиторий
+  головной ветки, workflow, ветка, событие; нет доказательства — письмо не трогаем. Для разных
+  прогонов требуется более новый зелёный номер и идентификатор. Старые записи без доказательства,
+  важные/чувствительные письма, открытая задача разработчика, несоответствие режима между службами
+  или пары ящик/письмо не допускаются. Ограничение доходит и до повторного watchdog-прохода.
+  `dry_run` ничего не меняет. Само наличие списка не включает `on`.
+  `gmail_mark_read.exact_scope` читает необязательный текст через `flags.optional_text`,
+  сохраняя различие между отсутствующим и явно пустым значением. `ci_mark_proof.for_run`
+  строит доказательство только из подтверждённых фактов провайдера; `ci_mark_proof.valid`
+  проверяет его при разрешении точной пометки.
 - Действие: `POST /internal/mark_read` в `ingestor-gmail` (`ingestor_gmail.mark_read`:
   `router`, функция `mark_read`), заголовок `X-Internal-Secret`. Тело — модель `MarkRead`
-  (`vera_shared.ingest.gmail_mark_read`): `event_id`, `message_id`, `account`, `decision`
+  (`vera_shared.ingest.gmail_mark_read`): `event_id`, `message_id`, `account`, `decision`, `exact`
   (отметка сохранённого решения). Ящик выбирается как в хабе, рабочие ящики IT STEP отклоняются.
   `off` отвечает 409 `mark_read_off`; `dry_run` проверяет всё и отвечает `would_mark`; `on`
   вызывает только `messages/{id}/modify` с `removeLabelIds=["UNREAD"]`. `marked` — только если
@@ -366,7 +384,7 @@ FROM sample
 - Разрешение перед обращением к Gmail, и в `dry_run`, а в `on` ещё раз прямо перед записью: `ingestor-gmail` (`permit_client`) спрашивает
   `POST /internal/mark_read/permit` у `dashboard` (`dashboard.console.inbox.mark_read_permit`:
   `permit`, `refusal`). Там из базы заново читаются событие и решение. Коды отказа:
-  `mark_read_off`, `event_not_found`, `event_mismatch` (источник, ящик или
+  `mark_read_off`, `outside_exact_scope`, `event_not_found`, `event_mismatch` (источник, ящик или
   письмо не от этого события), `event_not_fresh` (`fresh`: письмо и приём не старше часа плюс
   ожидание триажа), `decision_missing`, `decision_changed` (`stamp` всей квитанции другой или в
   `inbox_items` есть реакция, действие владельца или платёж), `not_admitted`. Нет ответа —
@@ -781,7 +799,7 @@ FROM sample
 ## Ingest denylist (в мозг не пишем)
 
 `vera_shared.ingest_policy` — два уровня, оба применяются в
-`userbot.save_message()` ДО записи события (в отличие от `media_policy`,
+`message_save.save_message()` ДО записи события (в отличие от `media_policy`,
 где событие сохраняется, но не распознаётся картинка):
 
 - `is_ignored_sender(username)` — по автору сообщения;

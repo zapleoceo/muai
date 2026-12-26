@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock
 import pytest
 from dashboard.console import office_pm as pm
 from dashboard.console import pm_brief, studio_tasks
-from dashboard.console.inbox import delivery, jobs, repo, selection
+from dashboard.console.inbox import delivery, delivery_issue, jobs, repo, selection
 from dashboard.console.studio_team import state as st
 from office_pm_helpers import subscription
 from sqlalchemy import select
@@ -37,7 +37,7 @@ async def test_pm_rollback_then_reuse_brief_and_both_receipts(sqlite_db, monkeyp
     assert result["preparing"] and (await submit("b"))["task_id"] == key
     assert (await studio_tasks.preparations())["items"][0]["status"] == "queued"
     with monkeypatch.context() as m:
-        m.setattr(pm.delivery, "issue", AsyncMock(side_effect=RuntimeError("delivery")))
+        m.setattr(pm.delivery_issue, "issue", AsyncMock(side_effect=RuntimeError("delivery")))
         assert await pm.tick()
     assert (await st.require(pm.KIND, key))["state"] == "retry"
     async with sqlite_db() as db:
@@ -128,7 +128,7 @@ async def test_late_pm_delivery_commits_issue_once_and_only_updates_current_rece
     routes.return_value = {"Panel": route}
     why = selection.route_reason(route)
     with monkeypatch.context() as m:
-        m.setattr(delivery, "issue", AsyncMock(side_effect=RuntimeError("delivery failed")))
+        m.setattr(delivery_issue, "issue", AsyncMock(side_effect=RuntimeError("delivery failed")))
         with pytest.raises(RuntimeError, match="delivery failed"):
             await advance(now + timedelta(seconds=20))
     assert (await st.require(pm.KIND, key))["stage"] == pm.CHOOSING

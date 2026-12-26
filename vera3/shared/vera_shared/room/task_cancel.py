@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskQuestionRow, RoomTaskRow
+from vera_shared.room.answer_check import let_go
 from vera_shared.room.task_events import record_event
 from vera_shared.room.task_status import CANCELLED, FINAL_STATUSES
 from vera_shared.room.task_view import task_dict
@@ -73,3 +74,4 @@ async def apply_cancel(s: AsyncSession, row: RoomTaskRow, *, agent: str, fencing
                        text=reason, data={"status": "cancelled", "prior_status": prior,
                                           "reason": reason, "withdrawn_qids": withdrawn_qids,
                                           **(extra or {})})
+    await let_go(s, row, agent)

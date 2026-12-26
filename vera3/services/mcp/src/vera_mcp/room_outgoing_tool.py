@@ -10,9 +10,14 @@ from typing import Annotated, Any, Literal
 
 from mcp.server.mcpserver import Context
 from pydantic import Field
-from vera_shared.office import outbound
+from vera_shared.office import (
+    outbound,
+    outbound_journal,
+    outbound_message,
+    outbound_owner,
+)
 from vera_shared.office.send_topics import owner_topic
-from vera_shared.room.lease_instances import instance_profile
+from vera_shared.room.lease_check import instance_profile
 
 from vera_mcp import zalo_send
 from vera_mcp.auth import client_of
@@ -22,23 +27,23 @@ Step = Literal["prepare", "show", "ok", "reject", "start", "sent", "failed", "un
 Channel = Literal["telegram", "zalo", "email", "calendar", "other"]
 Recipient = Annotated[str, Field(min_length=1, max_length=500)]
 MessageText = Annotated[str, Field(min_length=1, max_length=20_000)]
-Label = Annotated[str, Field(max_length=outbound.MAX_LABEL, pattern=r"^[^@]*$")]
-Reason = Annotated[str, Field(max_length=outbound.MAX_NOTE)]
+Label = Annotated[str, Field(max_length=outbound_message.MAX_LABEL, pattern=r"^[^@]*$")]
+Reason = Annotated[str, Field(max_length=outbound_message.MAX_NOTE)]
 Link = Annotated[str, Field(max_length=500, pattern=r"^https://\S+$")]
 HUB_ONLY = ("Отправь через хаб: telegram_send_prepare с task_id, там хватит проверки. "
             "Здесь для Telegram нужно «да» владельца.")
 
 
-async def _actor(ctx: Context, instance: str | None) -> outbound.Actor:
+async def _actor(ctx: Context, instance: str | None) -> outbound_message.Actor:
     agent = client_of(ctx)
     profile = await instance_profile(agent, instance) if instance else {}
-    return outbound.Actor(agent, profile.get("session"))
+    return outbound_message.Actor(agent, profile.get("session"))
 
 
 async def _seen(room: str, task_id: str, key: str) -> dict[str, Any]:
-    return {"earlier_uncertain": await outbound.earlier_uncertain(room, task_id, key, key),
-            "earlier_sent": await outbound.earlier_sent(key),
-            "owner_request": await outbound.words_of(room, task_id)}
+    return {"earlier_uncertain": await outbound_journal.earlier_uncertain(room, task_id, key, key),
+            "earlier_sent": await outbound_journal.earlier_sent(key),
+            "owner_request": await outbound_owner.words_of(room, task_id)}
 
 
 async def room_task_outgoing(task_id: Ident, step: Step, channel: Channel, recipient: Recipient,
@@ -55,13 +60,13 @@ async def room_task_outgoing(task_id: Ident, step: Step, channel: Channel, recip
     zalo = channel == zalo_send.CHANNEL
     if zalo:
         zalo_send.recipient_of(recipient)
-    key = outbound.message_digest(channel, recipient, text)
+    key = outbound_message.message_digest(channel, recipient, text)
     if step == "prepare":
         # Бота по адресу не узнать (@wallet, номер, ссылка), это видит только путь через хаб.
-        message = outbound.Message(key, key, channel, to, owner_only=channel == "telegram" or owner_topic(text))
+        message = outbound_message.Message(key, key, channel, to, owner_only=channel == "telegram" or owner_topic(text))
         enough = await outbound.prepare(room, task_id, message, me)
-        code = await outbound.confirm_code(room, task_id, key)
-        return {"task_id": task_id, "step": outbound.PREPARED, "check_enough": enough,
+        code = await outbound_journal.confirm_code(room, task_id, key)
+        return {"task_id": task_id, "step": outbound_message.PREPARED, "check_enough": enough,
                 "confirm_code": code, **await _seen(room, task_id, key),
                 **({"next": HUB_ONLY} if channel == "telegram" else {})}
     if step == "show":

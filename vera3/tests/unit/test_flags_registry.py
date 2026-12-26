@@ -58,7 +58,7 @@ _PULT = {*_BOT_AND_MCP, "FINANCE_INBOX", "FINANCE_READ", "OFFICE_JANITOR_REPOS",
 #: Модуль с чтением загружается, но служба эту функцию не зовёт. Вызов появился — имя переезжает в services.
 IDLE = {
     "mcp": _BOT,
-    "bot-telegram": {"OFFICE_QA_ENGINE", "PULT_MCP_CLIENTS", "TELEGRAM_DUET_SETUP"},
+    "bot-telegram": {"PULT_MCP_CLIENTS", "TELEGRAM_DUET_SETUP"},
     "dashboard": {*_BOT_AND_MCP, "MEMORY_AGENT_QUEUE", "MEMORY_MODELS"},
     "dispatcher": {*_PULT, "FINANCE_BYBIT_BACKFILL_DAYS", "FINANCE_EXPLAIN", "FINANCIER", "FINANCIER_BACKLOG",
                    "FINANCIER_ENGINE"},
@@ -83,6 +83,8 @@ def test_an_empty_value_is_the_default_except_for_lists() -> None:
     assert flags.number("FINANCIER_NIGHT_HOUR", {"FINANCIER_NIGHT_HOUR": " "}) == 3
     assert flags.text("OFFICE_SELF_PICKUP", {}) == "muai"
     assert flags.text("OFFICE_SELF_PICKUP", {"OFFICE_SELF_PICKUP": ""}) == ""
+    assert flags.optional_text("GMAIL_MARK_READ_EXACT", {}) is None
+    assert flags.optional_text("GMAIL_MARK_READ_EXACT", {"GMAIL_MARK_READ_EXACT": ""}) == ""
 
 
 @pytest.mark.parametrize(("read", "name", "value"), [
@@ -129,7 +131,7 @@ def test_names_are_unique() -> None:
 def test_every_read_flag_is_in_the_registry_and_every_one_there_is_read() -> None:
     through, _, _ = scan()
     assert {name for reads in through.values() for _, name in reads} == set(flags.REGISTRY)
-    kinds = {"on": "toggle"}
+    kinds = {"on": "toggle", "optional_text": "text"}
     wrong = {(m, n) for m, reads in through.items() for how, n in reads if flags.REGISTRY[n].kind != kinds.get(how, how)}
     assert not wrong
 
@@ -163,7 +165,9 @@ def _compose_default(name: str, value: str) -> str:
 
 @pytest.mark.parametrize("flag", flags.FLAGS, ids=lambda f: f.name)
 def test_the_compose_default_is_the_registry_default(flag: Flag) -> None:
-    given = {_compose_default(flag.name, ENV[service][flag.name]) for service in flag.services}
+    # A null compose mapping forwards the variable only when present; otherwise the service's default applies.
+    given = {flag.default if SERVICES[service]["environment"][flag.name] is None else
+             _compose_default(flag.name, ENV[service][flag.name]) for service in flag.services}
     expected = flag.default if flag.deployed is None else flag.deployed
     assert {flag.parse(value) for value in given} <= {flag.parse(expected)}
 

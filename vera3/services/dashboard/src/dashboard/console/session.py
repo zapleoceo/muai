@@ -78,8 +78,8 @@ def login_key(sid: str) -> str:
     return closed_sessions.key_of(f"console:{sid}")
 
 
-def _claims(token: str | None) -> tuple[str, int, int] | None:
-    """(sid, время входа, время выдачи) по подписи и срокам, без отзыва."""
+def _signed_claims(token: str | None) -> tuple[str, int, int] | None:
+    """Проверить подпись, владельца и даты без проверки срока и отзыва."""
     claims = _SESSION.fullmatch(read_signed(token) or "")
     if claims is None or claims[1] != str(OWNER_ID):
         return None
@@ -87,9 +87,37 @@ def _claims(token: str | None) -> tuple[str, int, int] | None:
     now = time.time()
     if not login_at <= issued <= now + CLOCK_SKEW_S:
         return None
+    return sid, login_at, issued
+
+
+def _claims(token: str | None) -> tuple[str, int, int] | None:
+    claims = _signed_claims(token)
+    if claims is None:
+        return None
+    _, login_at, issued = claims
+    now = time.time()
     if now - issued > IDLE_TTL_S or now - login_at > MAX_TTL_S:
         return None
-    return sid, login_at, issued
+    return claims
+
+
+async def _denial_reason(token: str | None) -> str:
+    """Причина только для отказа; не разрешает вход и не продлевает сессию."""
+    claims = _signed_claims(token)
+    if claims is None:
+        return "unknown"
+    sid, login_at, _ = claims
+    key = login_key(sid)
+    # За пределами срока хранения отзыва его отсутствие уже ничего не доказывает.
+    if time.time() - login_at >= closed_sessions.repo.KEEP.total_seconds():
+        return "unknown"
+    try:
+        await closed_sessions.refresh(key, login_at, sid, fresh=True)
+    except SessionCheckUnavailable:
+        return "unknown"
+    if closed_sessions.is_closed(key, login_at):
+        return "revoked"
+    return "expired" if _claims(token) is None else "unknown"
 
 
 def session_times(token: str | None) -> tuple[int, int] | None:
@@ -122,7 +150,8 @@ async def require_console(request: Request, response: Response) -> None:
     except SessionCheckUnavailable as error:
         raise HTTPException(503, "проверка входа недоступна") from error
     if claims is None:
-        raise HTTPException(401, "unauthorized")
+        reason = await _denial_reason(request.cookies.get(CONSOLE_COOKIE))
+        raise HTTPException(401, "unauthorized", headers={"X-Vera-Session-Reason": reason})
     sid, login_at, issued = claims
     request.state.console_sid = sid
     await known_browsers.remember(request)

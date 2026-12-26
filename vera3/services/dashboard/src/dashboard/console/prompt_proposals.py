@@ -12,7 +12,8 @@ from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel, ConfigDict
 
 from dashboard.console import actions, prompt_catalog
-from dashboard.console.prompt_feedback import AUTOMATIC, effects, note_accepted
+from dashboard.console.prompt_feedback import AUTOMATIC, note_accepted
+from dashboard.console.prompt_feedback_effect import effects
 from dashboard.console.studio_team import state
 
 router = APIRouter(prefix="/prompt-proposals")

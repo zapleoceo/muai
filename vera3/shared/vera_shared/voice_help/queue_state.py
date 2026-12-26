@@ -39,7 +39,8 @@ RETURNED_FOR, STALLED_FOR = "returned_for_answer", "stalled_for_answer"
 #: Начало текущего ожидания исполнителя и его номер (0 — первое, с открытия).
 WAIT_FROM, WAIT_ROUND = "wait_from", "wait_round"
 #: `status` строки очереди, пока задачу никто не взял: не `pending` (бот взял
-#: бы её снова) и не `done` — закрывает её `release_held` на claim/отмене.
+#: бы её снова) и не `done` — в `done` её переводит закрытие просьбы вместе с `help_state`
+#: (квитанция итога `store_result_receipt`, подтверждённый предварительный ответ).
 HELD = "opened"
 
 
@@ -62,15 +63,6 @@ async def hold_command(command_id: str, now: datetime) -> None:
             VoiceCommandRow.status.in_(("pending", "processing", HELD)),
             VoiceCommandRow.help_state.not_in(("closed", "result_unknown", "result_review"))
         ).values(status=HELD, error=None, updated_at=now))
-
-
-async def release_held(command_id: str, now: datetime) -> None:
-    """Задачу взяли или закрыли — строка очереди готова (текст живёт в событии)."""
-    async with get_session() as s:
-        await s.execute(update(VoiceCommandRow)
-                        .where(VoiceCommandRow.command_id == command_id,
-                               VoiceCommandRow.status == HELD)
-                        .values(status="done", instruction="", updated_at=now))
 
 
 @dataclass(frozen=True)
@@ -161,8 +153,3 @@ async def mark_holder_lost(command_id: str, now: datetime, wait_round: int) -> b
 
 async def mark_escalated(command_id: str, now: datetime) -> None:
     await _set(command_id, now, help_state="escalated", escalated_at=now)
-
-
-async def mark_closed(command_id: str, now: datetime) -> None:
-    """Задачу закрыли, так никто и не взяв (отменил владелец) — следить нечего."""
-    await _set(command_id, now, help_state="closed")

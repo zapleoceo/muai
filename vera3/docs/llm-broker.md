@@ -313,19 +313,19 @@ database and would otherwise leak an open circuit into the next test.
   dashboard charts keep working without hitting broker. Also captures
   `request_id`/`key_label` from the broker's response (see
   `domain-model.md`).
-- The shared `httpx.AsyncClient` in `broker_client._client()` is built
+- The shared `httpx.AsyncClient` in `broker_conn._client()` is built
   under an `asyncio.Lock` with a double-checked `if _http is None` — two
   concurrent first-callers used to be able to race and each construct
   their own client, leaking one.
-- Code layout (2026-11-12): `broker_client.py` keeps config, the shared
-  client, the `usage_log` mirror and the three entry points
-  (`chat_via_broker`, `chat_async_via_broker`, `embed_via_broker`);
-  exceptions (`BrokerCallFailed`, `BrokerJobPending`, `BrokerJobGone`,
-  `BrokerJobErrored`) and `_short` live in `broker_errors.py`; the job poll
-  loop is `broker_jobs.poll_job` (returns the `done` body, raises otherwise).
-  Every old name is still importable from `broker_client`. Config, `_http`
-  and `_log_usage` stay in `broker_client` on purpose: tests and
-  `client.close_http_client` patch/reset them as attributes of that module.
+- Code layout (2026-12-26, pult stage 8): the client is split into modules
+  with one purpose each — `broker_conn` (config, timeouts, shared client),
+  `broker_post` (one POST and its refusal), `broker_client` (chat answer:
+  `chat_via_broker`, `chat_async_via_broker`), `broker_job_calls` (submit
+  with repeat, poll, usage of the answer), `broker_embed` (`embed_via_broker`,
+  `last_embed_model`), `broker_usage` (`usage_log` mirror, `_chat_meta`);
+  exceptions and `_short` stay in `broker_errors.py`, the poll loop in
+  `broker_jobs.poll_job`. No re-exports. Table and test-patch rules:
+  [llm-broker-client.md](llm-broker-client.md).
 
 ## Env vars
 
@@ -337,7 +337,7 @@ database and would otherwise leak an open circuit into the next test.
 
 HTTP timeouts are separate (2026-12-25, DB-08): connect `BROKER_CONNECT_TIMEOUT_S` = 5 s, read
 `BROKER_TIMEOUT_S`, write `BROKER_WRITE_TIMEOUT_S` = 30 s, pool `BROKER_POOL_TIMEOUT_S` = 10 s (constants in
-`broker_client`, built by `_timeouts()`). One 120 s limit for all of them kept a call to an unreachable host waiting
+`broker_conn`, built by `_timeouts()`). One 120 s limit for all of them kept a call to an unreachable host waiting
 two minutes; now it fails after 5 s with `BrokerCallFailed.code == UNREACHABLE` and opens the outage breaker as before.
 The read timeout stays above `LONG_POLL_S` (10 s), so a long poll is never cut by it. `/v1/embed` answers in the same
 request while the broker may try up to five keys for 60 s each, so it keeps the former 120 s (`BROKER_EMBED_TIMEOUT_S`).

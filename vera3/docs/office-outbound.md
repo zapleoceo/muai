@@ -38,7 +38,8 @@ Google в хабе только читает. Остановить отправ�
 
 ## Проверка и журнал
 
-`shared/vera_shared/office/outbound.py`. Каждый шаг — событие карточки `metadata_updated` с `data.send`,
+Шаги — `shared/vera_shared/office/outbound.py`, данные, журнал и допуск — соседние модули
+([office-outbound-modules.md](office-outbound-modules.md)). Каждый шаг — событие карточки `metadata_updated` с `data.send`,
 новых таблиц нет. Порядок: `prepared` → `checked` или `refused` → `started` → `sent`, `failed` или
 `unknown`. В событии короткое имя получателя, канал, автор, проверивший, время, хэш и ссылка.
 Текста и адреса нет.

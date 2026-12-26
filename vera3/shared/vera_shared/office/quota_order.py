@@ -16,7 +16,7 @@ from vera_shared.db.models_room_lease import RoomLeaseInstanceRow
 from vera_shared.office import batch_quota
 from vera_shared.office.batch_quota import REASONS, UNKNOWN
 from vera_shared.office.batches import batch_mode
-from vera_shared.room.lease_instances import LeaseIdentity
+from vera_shared.room.lease_check import LeaseIdentity
 from vera_shared.room.personal import private_recipient
 from vera_shared.voice_help.policy import (
     AGENT as VOICE_RELAY,  # passes on what the owner has said aloud

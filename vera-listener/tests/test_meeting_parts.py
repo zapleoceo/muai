@@ -7,8 +7,9 @@
 from __future__ import annotations
 
 from vera_listener.config import Config, load_config
-from vera_listener.outbox import Outbox, read_payload
+from vera_listener.outbox import Outbox
 from vera_listener.segmenter import Segmenter
+from vera_listener.session_file import read_payload
 
 
 def _closed(reason: str):

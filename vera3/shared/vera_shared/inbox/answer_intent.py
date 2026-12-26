@@ -11,8 +11,8 @@ import unicodedata
 from vera_shared.inbox.policy import ALIASES, KNOWN
 
 MAX_LENGTH = 300
-# Receipt reason for an input closed by such an answer. Never contains the answer itself.
-NO_TASK_REASON = "По ответу владельца: без задачи, сохранено в памяти."
+_REASON = "По ответу {}: без задачи, сохранено в памяти."
+NO_TASK_REASON = _REASON.format("владельца")
 
 _W = r"(?<!\w)"
 _E = r"(?!\w)"
@@ -40,6 +40,11 @@ _FILLER = frozenset({
     "веранды", "веранде", "веранду", "веры", "офиса", "семьи",
 })
 _PROJECTS = frozenset(name for name in (*KNOWN, *ALIASES, *ALIASES.values()) if " " not in name)
+
+
+def no_task_reason(agent: str | None) -> str:
+    """Receipt reason for an input closed by such an answer, with its author. Never contains the answer itself."""
+    return _REASON.format(f"агента {agent}") if agent else NO_TASK_REASON
 
 
 def is_no_task_answer(text: object) -> bool:

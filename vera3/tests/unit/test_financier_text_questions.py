@@ -6,11 +6,12 @@ import pytest
 from dashboard.console.department import roles
 from dashboard.console.financier import (
     backlog,
-    backlog_queue,
+    backlog_reads,
     bank_rule,
     engine_role,
     journal,
     passes,
+    suggestion_groups,
     suggestions,
     text_questions,
     text_scan,
@@ -269,7 +270,7 @@ async def test_a_widened_question_keeps_the_first_operation(queue, clock):  # no
 
 async def test_every_reader_tells_a_closed_revision_from_a_refusal(queue):  # noqa: F811
     async def readers():
-        return (await suggestions.rejections(["bank:tax:USD"]), await bank_rule.refused_keys(),
+        return (await suggestion_groups.rejections(["bank:tax:USD"]), await bank_rule.refused_keys(),
                 bank_rule.refused(await bank_rule.proposals()), await journal.refused_in([1]),
                 [row["status"] for row in await journal.naming([1])], await suggestions.count())
     similar = {"similar": {"tx_ids": [1]}}
@@ -319,7 +320,7 @@ async def test_a_long_journal_is_asked_about_in_bounded_parts(queue, monkeypatch
             return found
         return call
     for name in ("unnamed", "operations"):
-        monkeypatch.setattr(backlog_queue, name, counted(getattr(backlog_queue, name)))
+        monkeypatch.setattr(backlog_reads, name, counted(getattr(backlog_reads, name)))
     real = bank_rule.unreviewed
 
     async def unreviewed(refs, only=None):

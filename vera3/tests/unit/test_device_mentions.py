@@ -4,7 +4,7 @@ from time import perf_counter
 
 import pytest
 from dashboard.console import office_pm
-from dashboard.console.inbox import delivery, jobs
+from dashboard.console.inbox import delivery, delivery_issue, jobs
 from dashboard.console.studio_team import state as st
 from office_pm_helpers import listening, quota, subscription
 from sqlalchemy import select
@@ -331,7 +331,7 @@ async def test_pm_card_with_a_device_never_moves_to_the_pool(sqlite_db):
     async with sqlite_db() as db:
         listening(await db.get(Instance, joined["instance_id"]), utc_naive_now() + timedelta(seconds=1))
         assert (await db.get(RoomTaskRow, ("main", "studio-1"))).responsible == "Acer_Vera"
-    later = utc_naive_now() + delivery.ACK + timedelta(seconds=1)
+    later = utc_naive_now() + delivery_issue.ACK + timedelta(seconds=1)
     assert await _step(sqlite_db, later, "studio-1") == (SERVER_DISPATCHER, "waiting_model")
     async with sqlite_db() as db:
         assert common_pool.DEVICE in (await db.get(Item, (jobs.DELIVERY, "studio-1"))).body["reason"]

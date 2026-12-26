@@ -11,7 +11,7 @@ from vera_shared import flags
 from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.room.late_renewal import is_late, regain, renew_late, same_instance
 from vera_shared.room.late_text import keep_text
-from vera_shared.room.lease_instances import LeaseIdentity, resolve_instance
+from vera_shared.room.lease_check import LeaseIdentity, resolve_instance
 from vera_shared.room.owner_block import owner_wait
 from vera_shared.room.task_errors import LateRefused, StaleLease, TaskBusy, TaskNotFound
 from vera_shared.room.task_status import IN_PROGRESS, OPEN

@@ -176,6 +176,21 @@ class QuestionView(BaseModel):
     asked_at: datetime
     status: str
     answers: list[AnswerView]
+    answered_instead: str | None = None  # the agent whose answer the owner may still replace
+
+
+class OwnerQuestion(BaseModel):
+    room: str
+    task_id: str
+    title: str
+    qid: int
+    asked_by: str
+    question: str
+    asked_at: datetime
+
+
+class OwnerQuestions(BaseModel):
+    items: list[OwnerQuestion]
 
 
 class HandoffOptions(BaseModel):

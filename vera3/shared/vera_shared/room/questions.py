@@ -3,7 +3,8 @@
 ask блокирует задачу и ждёт владельца. Ответ владельца (Пульт или бот) поднимает приоритет и
 возвращает карточку без живой аренды в очередь (`answer_requeue`); у держателя она остаётся
 blocked, пока он не подтвердит ответ через ack. Вместо владельца может ответить PM (`by="pm"`) или
-агент через Пульт (`by` — его имя), это не согласие владельца.
+агент через Пульт (`by` — его имя), это не согласие владельца. Кто чей ответ заменяет, решает
+`office.answer_rule`, то же правило у вопросов по входящим.
 Правка, событие журнала и сообщение комнаты — в одной транзакции.
 """
 from __future__ import annotations
@@ -22,13 +23,15 @@ from vera_shared.db.models_room import (
     RoomTaskRow,
 )
 from vera_shared.inbox.clarification import learn_from_card
+from vera_shared.office import answer_rule
+from vera_shared.office.decision_kind import KINDS
 from vera_shared.office.pm_engine import PM, stand_in
-from vera_shared.office.question_matter import MATTERS, named
+from vera_shared.office.question_matter import named
 from vera_shared.office.question_route import jira_only
 from vera_shared.pult_bridge import VIA_MCP
 from vera_shared.room.answer_requeue import requeue_after_answer
 from vera_shared.room.attention import JIRA_QUESTION
-from vera_shared.room.lease_instances import resolve_instance
+from vera_shared.room.lease_check import resolve_instance
 from vera_shared.room.messages import add_message
 from vera_shared.room.owner_block import owner_block, unresolved_questions
 from vera_shared.room.question_view import list_questions, load_questions, question_dict
@@ -98,10 +101,10 @@ async def _answers_of(s: AsyncSession, q: RoomTaskQuestionRow) -> list[RoomTaskA
 async def ask(*, room: str, task_id: str, agent: str, fencing_token: int, question: str,
               refs: list[dict[str, Any]] | None = None, instance: str | None = None,
               matter: str | None = None) -> dict[str, Any]:
-    """matter: the kind of a step that needs the owner (`question_matter`)."""
+    """matter: who decides, a kind of `decision_kind`. None: only the words of the question tell."""
     question = question.strip()
-    if matter is not None and matter not in MATTERS:
-        raise ValueError(f"matter must be one of {', '.join(MATTERS)}")
+    if matter is not None and matter not in KINDS:
+        raise ValueError(f"matter must be one of {', '.join(KINDS)}")
     if not question or len(question) > MAX_QUESTION_CHARS:
         raise ValueError(f"question must be 1..{MAX_QUESTION_CHARS} characters")
     clean_refs = validate_refs(refs) if refs is not None else None
@@ -120,7 +123,7 @@ async def ask(*, room: str, task_id: str, agent: str, fencing_token: int, questi
             RoomTaskQuestionRow.status.in_(("open", "answered")),
         ).order_by(RoomTaskQuestionRow.qid))
         if existing:
-            if matter and not await named(s, existing):
+            if matter and matter not in await named(s, existing):
                 await record_event(s, room=room, task_id=task_id, kind="metadata_updated", agent=agent,
                                    data={"qid": existing.qid, "matter": matter})
             return question_dict(existing, await _answers_of(s, existing))
@@ -148,7 +151,8 @@ async def answer(*, room: str, task_id: str, qid: int, text: str, by: str = OWNE
                  s: AsyncSession | None = None, require_open: bool = False) -> tuple[dict[str, Any], bool]:
     """(вопрос, changed). Дословный повтор последнего ответа — не запись.
 
-    Кто отвечает вместо владельца, решает `pm_engine.stand_in(by)`. Такой ответ принимается только на открытый вопрос.
+    Кто отвечает вместо владельца, решает `pm_engine.stand_in(by)`. Такой ответ принимается только на вопрос без ответа.
+    Ответ владельца после ответа агента заменяет его, даже подтверждённый (`answer_rule.verdict`).
 
     С `s` все записи идут в сессии вызывающего и не фиксируются здесь: он же заранее
     блокирует строку задачи и сам фиксирует.
@@ -168,31 +172,46 @@ async def _answer_in(s: AsyncSession, room: str, task_id: str, qid: int, text: s
     q = await _question(s, room, task_id, qid)
     if require_open and q.status != "open":
         raise QuestionState(f"question {qid} is no longer open")
-    if q.status not in ("open", "answered"):
+    prior = await _answers_of(s, q)
+    last = prior[-1].answered_by if prior else None
+    step = answer_rule.verdict(last, by)
+    # The owner replaces an agent's answer even after the holder acked it (`answer_rule`, point 2).
+    if q.status not in ("open", "answered") and not (q.status == "acked" and step == answer_rule.REPLACES):
         raise QuestionState(f"question {qid} is {q.status}; answers are closed")
     task = await s.get(RoomTaskRow, (room, task_id))
     if task is not None and task.status in FINAL_STATUSES:
         raise QuestionState(f"task {task_id!r} is {task.status}; answers are closed")
-    prior = await _answers_of(s, q)
     instead = stand_in(by)
     # The same words from the owner after PM or an agent are a decision of the owner, not a repeat.
-    if prior and prior[-1].text == text and (instead or not stand_in(prior[-1].answered_by)):
+    if prior and prior[-1].text == text and step != answer_rule.REPLACES:
         return question_dict(q, prior), False
-    if instead and q.status != "open":
+    if step == answer_rule.KEPT:
         raise QuestionState(f"question {qid} is already answered")
+    replaced = prior[-1] if step == answer_rule.REPLACES else None
     row = RoomTaskAnswerRow(qid=qid, text=text, answered_by=by)
     s.add(row)
+    if q.status == "acked":  # the holder confirms the new answer again
+        q.acked_at, q.ack_by = None, None
     q.status = "answered"
     await s.flush()
     work = task is not None and jira_only(task)
     shown = f"{JIRA_QUESTION}, ответ в карточке" if work else text
     await record_event(s, room=room, task_id=task_id, kind="answered", agent=by,
-                       source_kind=SERVICE if by == PM else AGENT if instead else None, text=shown, data={"qid": qid, **({"answer_id": row.id} if work or VIA_MCP.get() else {})})
+                       source_kind=SERVICE if by == PM else AGENT if instead else None, text=shown,
+                       data={"qid": qid, **({"answer_id": row.id} if work or VIA_MCP.get() else {}),
+                             **({"replaces": replaced.id, "replaced_by": replaced.answered_by} if replaced else {})})
+    if replaced:
+        body = (f"[ответ владельца на вопрос #{qid} по {task_id} заменяет ответ {stand_in(replaced.answered_by)}, "
+                f"прежний остаётся в истории] {shown}")
+    elif instead:
+        body = f"[ответ {instead} на вопрос #{qid} по {task_id}, не согласие владельца] {shown}"
+    else:
+        body = f"[ответ на вопрос #{qid} по {task_id}] {shown}"
+    # Whoever works by the agent's answer now is told, even when it is not the author of the question.
+    holder = task.lease_holder if replaced and task is not None and task.lease_holder else q.asked_by
     await add_message(s, room=room, message_id=f"task-a-{row.id}", from_agent=by,
-                      to_agent=q.asked_by, task_id=task_id, status="info",
-                      in_reply_to=question_message_id(qid),
-                      body=(f"[ответ {instead} на вопрос #{qid} по {task_id}, не согласие владельца] {shown}" if instead
-                            else f"[ответ на вопрос #{qid} по {task_id}] {shown}"))
+                      to_agent=holder, task_id=task_id, status="info",
+                      in_reply_to=question_message_id(qid), body=body)
     if by == OWNER and not work:
         await learn_from_card(s, room, task_id, text)
     if task is not None and (by == OWNER or instead):

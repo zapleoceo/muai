@@ -25,7 +25,7 @@
 | `gateway/voice_command.py` | `accept_voice_command` — вход `POST /v1/voice/command`, тело `VoiceCommand`, ответ `VoiceCommandResult`. Проверяет `X-Internal-Secret`, сам ничего не исполняет |
 | `vera_shared/db/models_voice.py` | `VoiceCommandRow` — строка очереди (миграция 035) |
 | `vera_shared/voice_commands.py` | операции с очередью, см. ниже |
-| `bot_telegram/voice_worker.py` | воркер бота: забирает поручение и отвечает владельцу |
+| `bot_telegram/voice_worker.py` | воркер бота: цикл, который забирает поручения и отвечает владельцу. Части — `voice_step.py`, `voice_open.py`, `voice_failures.py`, `voice_texts.py`, см. [voice-worker-modules.md](./voice-worker-modules.md) |
 | `bot_telegram/brain.py` | `ask_brain` — вопрос мозгу тем же путём, что и текстовое сообщение боту; ответ — `BrainAnswer`, сбой — `BrainError`. `save_event` пишет ответ Веры событием |
 
 ### Очередь (`vera_shared/voice_commands.py`)
@@ -48,7 +48,7 @@
 - `pending_notifications` / `mark_notified` — ошибки, о которых владельцу ещё
   не сообщили, и отметка, что сообщили.
 
-### Тексты владельцу (`bot_telegram/voice_worker.py`)
+### Тексты владельцу (`bot_telegram/voice_texts.py`)
 
 - `ack_text` — «Услышала: „…“. Делаю.» (команда старого слушателя, без карточки), затем ответ мозга.
 - `NOT_DONE_TEXT` — такая же команда при окне IT STEP: одна строка, что просьба не выполнена и её надо повторить. Мозг не спрашиваем, строка очереди закрывается.
@@ -302,12 +302,12 @@ title, next_action, refs (`source_ref`, сомнения) и пост. Собы�
 `kind`, `confidence`, `source`, `help_state`, `task_id`, `task_opened_at`,
 `taken_by`/`taken_at`, `escalated_at`, `reminded_at` (`confirm_asked_at`
 остался от версии с кнопкой и больше не пишется). Переходы: `mark_opened`, `hold_command` (`status=HELD`=`opened` — не
-`pending`, бот её снова не возьмёт, и не `done`, пока задачу не взяли),
-`release_held` (на taken/closed → `done`, текст стирается),
-`watched_help`, `mark_taken`, `mark_escalated`, `mark_holder_lost`,
-`mark_closed` (задачу отменили, не взяв). Строки `help_state='confirm'` от
+`pending`, бот её снова не возьмёт, и не `done`, пока просьбу не закрыли: в `done` строку переводит само закрытие
+вместе с `help_state='closed'`, текст при этом стирается),
+`watched_help`, `mark_taken`, `mark_escalated`, `mark_holder_lost`. Строки `help_state='confirm'` от
 прежней версии бот открывает как `ready`; `asked` (ждали «Да») остаются в
-`waiting` и не исполняются.
+`waiting` и не исполняются. Старые ключи `source.help_notice_*` (сообщения об этапах, их больше нет) в строках
+остаются, но не читаются и не показываются в диагностике.
 
 **Кто взял** (`voice_help/tracking.py`): `task_holder` — только
 ТЕКУЩИЙ держатель: `room_tasks.lease_holder` не `vera`, `lease_until` в будущем и в
@@ -332,7 +332,7 @@ title, next_action, refs (`source_ref`, сомнения) и пост. Собы�
 Postgres (`tests/integration/test_voice_help_pg.py`): на SQLite `FOR UPDATE`
 пуст, и два одновременных `claim` там проходят оба.
 
-**Бот** (`bot_telegram/voice_worker.py` → `open_and_notify`, затем
+**Бот** (`bot_telegram/voice_open.py` → `open_and_notify`, затем
 `bot_telegram/help_worker.py` в том же голосовом цикле) открывает задачу и
 отмечает `opened`. При сомнении в источнике отдельного сообщения от голосового цикла нет,
 вопрос доставляет `office_questions`. `track_help` отмечает реальное принятие внутри
@@ -379,8 +379,14 @@ sends a help final. Reservations and real receipts are atomic with queue state;
 an unknown outcome is checked against the chat and repeated once with a note.
 Every ending gives the owner one honest message. See [Listener result ownership and current facts](voice-result-repair.md)
 for state transitions, scoped diagnostics and regression coverage. Existing
-`delivery_claim.claim`/`settle`/`update_source`/`classify_send_error`,
+`delivery_claim.claim`/`settle`/`update_source`,
 `result_state.move`/`record_error`/`record_receipt`/`executor_result`/`parse_since`, and `voice_commands.get_command` remain.
+
+**Отправка в Telegram** (`vera_shared/telegram_send.py`, с 26.12.2026). Здесь один раз объявлен вид отправителя
+`Send(html, plain)` → номер сообщения и лежит `classify_send_error`: `error` — Telegram точно не доставил, повтор
+безопасен; `unknown` — исход неизвестен. Ими пользуются голосовые просьбы, вопросы и уведомления Офиса, исходящие
+владельцу (`owner_mail/box.py`) и подтверждение отправок Duet. У `owner_mail_worker` свой вид отправителя: он
+передаёт ещё `reply_to`.
 
 
 **Ошибка предварительного ответа**. Пока задача в работе, передаётся или ожидает

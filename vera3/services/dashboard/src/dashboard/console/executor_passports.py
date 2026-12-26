@@ -10,7 +10,7 @@ from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
 from vera_shared.office.agent_names import agent_name, model_title, shown_model
 from vera_shared.office.executors.broker_marks import BROKER_PREFIX
-from vera_shared.room.lease_instances import SESSION_KEY
+from vera_shared.room.lease_keys import SESSION_KEY
 
 from dashboard.console.contracts import ExecutorView, QueueItem
 from dashboard.console.passport_view import passport_view

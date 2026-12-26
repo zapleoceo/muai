@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock
 import pytest
 from brain_search import app, budget, search_service
 from brain_search.models import SearchQuery
-from brain_search.retrieval import Candidates
+from brain_search.retrieval_select import Candidates
 from brain_search.rows import Candidate
 from brain_search.synthesis import ranked_results
 

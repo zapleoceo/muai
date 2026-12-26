@@ -11,7 +11,7 @@ import logging
 import re
 from datetime import datetime
 
-from vera_shared.llm.broker_client import last_embed_model
+from vera_shared.llm.broker_embed import last_embed_model
 from vera_shared.llm.client import LLMCallFailed, embed
 
 from brain_search.context.cache import VECTOR_TTL_S, TtlCache, context_cache_on
@@ -23,14 +23,12 @@ from brain_search.lang import content_words
 from brain_search.query_parse import ProjectScope, explicit_title, extract_account_terms
 from brain_search.quoted_query import split_quoted_query
 from brain_search.recency import recency_weight
-from brain_search.retrieval import (
-    Candidates,
-    LinkScope,
-    fetch_candidates,
-    fill_transcripts,
-)
+from brain_search.retrieval import fetch_candidates
+from brain_search.retrieval_filters import LinkScope
+from brain_search.retrieval_select import Candidates
 from brain_search.rows import Candidate
 from brain_search.scoring import score_candidates
+from brain_search.transcripts import fill_transcripts
 
 log = logging.getLogger(__name__)
 

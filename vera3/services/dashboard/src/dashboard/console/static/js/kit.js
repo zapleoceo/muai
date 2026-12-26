@@ -1,5 +1,5 @@
 /** Общие кирпичи окон Vera OS (из Vera Studio): значки, кнопки, карточка в окне, формы, запросы. */
-import { exchange, foreignBuild } from "./api.js";
+import { exchange, foreignBuild, sessionError } from "./api.js";
 import { fill, h } from "../js/dom.js";
 import { usd } from "../js/format.js";
 import { picture } from "../js/library.js";
@@ -195,7 +195,7 @@ export async function api(path,data,limits){
   const options={cache:"no-store"};
   if(data!==undefined)Object.assign(options,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(data)});
   const {response:resp,body}=await exchange("api/"+path,options,limits);
-  if(resp.status===401){location.replace("./");throw new Error("Сессия завершена");}
+  if(resp.status===401)throw sessionError();
   if(!resp.ok||body===null)throw Object.assign(new Error(typeof body?.detail==="string"?body.detail:
     resp.status===422?"Проверьте формат полей.":"Не удалось получить данные ("+resp.status+")"),{status:resp.status});
   return body;

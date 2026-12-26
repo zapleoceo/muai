@@ -21,7 +21,8 @@ from vera_shared.office.registry import enrollment, probing
 from vera_shared.office.registry.directory import PgExecutorDirectory, PgExecutorIndex
 from vera_shared.office.registry.tiers import UNRANKED, parse_tiers
 from vera_shared.office.routing.grants_service import set_project_grants
-from vera_shared.room.lease_instances import StaleInstance, register_instance
+from vera_shared.room.lease_check import StaleInstance
+from vera_shared.room.lease_instances import register_instance
 
 pytestmark = pytest.mark.asyncio
 CLAIM = enrollment.HelloClaim("claude-code", "acer", None, ("Vera", "SIM"), 2)

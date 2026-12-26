@@ -21,7 +21,7 @@ from brain_search.identifiers import (
     ticket_ids,
 )
 from brain_search.models import SearchResult
-from brain_search.retrieval import Candidates
+from brain_search.retrieval_select import Candidates
 from brain_search.rows import Candidate
 from brain_search.scoring import score_candidates
 from brain_search.synthesis import build_context, build_prompt

@@ -17,7 +17,7 @@ from vera_shared.office import pm_presence
 from vera_shared.office.agent_names import agent_name, shown_model
 from vera_shared.office.intake_common import office_room
 from vera_shared.redact_view import redact_view
-from vera_shared.room.lease_instances import RECOVERY_KEY
+from vera_shared.room.lease_keys import RECOVERY_KEY
 
 from dashboard.console.overview_contracts import PassportView, RegisteredExecutor
 from dashboard.console.passport_view import passport_view

@@ -19,7 +19,7 @@ from vera_shared.office.name_book import remember_place
 from vera_shared.office.registry import registry_repo as repo
 from vera_shared.office.registry.refusals import HelloRequired
 from vera_shared.office.registry.rows import naive_at
-from vera_shared.room.lease_instances import verified_for_update
+from vera_shared.room.lease_check import verified_for_update
 from vera_shared.room.passport_poll import schedule
 
 REPORT_RETENTION = timedelta(days=14)
