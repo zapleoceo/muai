@@ -136,7 +136,11 @@ watchSignOut();
 /** Тема `tasks` (или все темы) — ещё и экраны вне хранилища: сводка, SLA, открытая карточка. */
 startLive(async (topics) => {
   if (topics === null || topics.has("tasks")) await refreshNames();
-  const jobs = topics === null ? [store.topic("*")] : [...topics].map(([topic, cursor]) => store.topic(topic, cursor));
+  // Task detail reads must follow their queue delta. Other topics stay parallel.
+  const tasksChanged = topics?.has("tasks");
+  const taskUpdate = tasksChanged ? store.topic("tasks", topics.get("tasks")) : null;
+  const jobs = topics === null ? [store.topic("*")] : [...topics].filter(([topic]) => topic !== "tasks")
+    .map(([topic, cursor]) => store.topic(topic, cursor));
   if (topics === null || topics.has("prefs")) jobs.push(layout.remote(), reloadArrangement());
   if (topics === null || topics.has("hub")) {
     invalidate();
@@ -145,7 +149,14 @@ startLive(async (topics) => {
   }
   if (topics?.has("inbox") && !topics.has("tasks")) jobs.push(board.inboxChanged());
   if (topics === null || topics.has("tasks")) {
-    invalidate();
+    // Let the queue delta invalidate changed task details before visible cards read.
+    // Full/resync and keyless changes retain the broad invalidation.
+    if (topics === null) invalidate();
+    else {
+      const loaded = await taskUpdate;
+      if (!loaded) invalidate();
+      jobs.push(Promise.resolve(loaded));
+    }
     jobs.push(desk.refreshVisible(), refreshCard(), board.changed());
   }
   if (topics?.has("presence")) {

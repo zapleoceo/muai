@@ -195,6 +195,7 @@ export const api = {
     return queueRequest(`api/queue?${query}`);
   },
   boardQueue: () => queueRequest("api/queue/board"),
+  ownerQuestions: () => request("api/desktop/questions", { cache: "no-store" }),
   queueCompleted: (before = null, filters = {}) => {
     const query = new URLSearchParams();
     if (before !== null) query.set("before", before);
