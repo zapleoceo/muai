@@ -165,6 +165,7 @@
 | [office-short-tools.md](./office-short-tools.md) | Короткий набор инструментов Офиса |
 | [owner-mail.md](./owner-mail.md) | Сообщения владельцу от бота: личное сразу в любой час, сводки по расписанию; исходящие, общая пауза Telegram (миграция 144) |
 | [office-outbound.md](./office-outbound.md) | Отправка людям от имени владельца |
+| [office-outbound-modules.md](./office-outbound-modules.md) | Отправка от имени владельца: модули кода и их назначение |
 | [office-telegram-answers.md](./office-telegram-answers.md) | Вопросы Офиса в Telegram |
 | [office-closure-notices.md](./office-closure-notices.md) | Отчёты о закрытии карточек |
 | [office-images.md](./office-images.md) | Передача изображений в карточках |
