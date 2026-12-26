@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import re
 from datetime import UTC, datetime, timedelta
 from json import dumps
@@ -9,7 +10,7 @@ from json import dumps
 import pytest
 import test_console_browser as browser
 from dashboard.console.pages import STATIC_VERSION
-from playwright.async_api import expect
+from playwright.async_api import Error, expect
 from test_virtual_office_browser import _open
 
 served = browser.served
@@ -207,6 +208,80 @@ async def test_every_active_agent_is_on_the_map_with_its_facts(served, chromium,
         face = await team.locator(".am-selection .portrait").get_attribute("data-portrait")
         assert face == await lead.locator(".portrait").get_attribute("data-portrait")
         await browser.shot(page, f"virtual-office-passport-{width}")
+        assert not errors
+    finally:
+        await page.context.close()
+
+
+async def test_passport_opens_while_other_parts_are_silent(served, chromium):
+    """Паспорт ждёт только ту часть, где лежит запись: сессия в Офисе, должность в списке должностей."""
+    routes, silent, roles = _routes(), asyncio.Event(), asyncio.Event()
+    base = routes["**/console/api/agents"]
+
+    async def agents(route):
+        async def answer(json):
+            await route.fulfill(json={**json, "managed": [{"id": "pm", "name": "Служба PM", "queue_name": "agent.pm"}]})
+        await base(type("Relay", (), {"fulfill": staticmethod(answer)}))
+
+    def held(gate):
+        async def handler(route):
+            await gate.wait()
+            with contextlib.suppress(Error):  # срок части вышел или страница закрыта
+                await route.continue_()
+        return handler
+
+    routes |= {"**/console/api/agents": agents, "**/console/api/agents/roles": held(roles)}
+    routes |= {re.compile(rf"/console/api/{part}(\?|$)"): held(silent)
+               for part in ("finance/financier", "sniffer/chain", "vera/hub/admin")}
+    page, errors = await _open(chromium, served, 1280, {"inbox_error": False, "routes": routes})
+    try:
+        office, team = page.locator("#launcher .vo-office"), page.locator(".win[data-win=team]")
+        await office.locator(".vo-person", has=page.locator("b", has_text=re.compile("^Claude-A$"))).click()
+        await office.locator("#vo-dept-detail [data-vo-control=passport]").click()
+        title = team.locator(".am-selection h2")
+        await expect(title).to_have_text("Claude-A")
+        await expect(team.locator("[data-key='extras-waiting']")).to_contain_text("Финансист")
+
+        await team.get_by_role("button", name="Закрыть").first.click()
+        await office.locator("[data-vo-station=pm]").click()
+        await office.locator("#vo-dept-detail [data-vo-control=passport]").click()
+        await expect(team.locator(".ag-screen")).to_be_visible()
+        await expect(title.filter(has_text="Служба PM")).to_have_count(0)
+        roles.set()
+        await expect(title).to_have_text(re.compile("проект|PM", re.I))
+        assert not errors
+    finally:
+        silent.set()
+        roles.set()
+        await page.context.close()
+
+
+@pytest.mark.parametrize("early", [True, False])
+async def test_lost_board_change_does_not_hide_the_board(served, chromium, early):
+    """Не прочитались изменения: люди и карточки на месте. Не прочиталась вся доска: неизвестно."""
+    down, routes = {"changes"} if early else set(), _routes()
+    board, changes = routes["**/console/api/queue/board"], routes["**/console/api/queue/changes*"]
+
+    def breakable(name, answer):
+        async def handler(route):
+            await (route.fulfill(status=503, json={"detail": "Синтетический сбой"}) if name in down else answer(route))
+        return handler
+
+    routes |= {"**/console/api/queue/board": breakable("board", board),
+               "**/console/api/queue/changes*": breakable("changes", changes)}
+    page, errors = await _open(chromium, served, 1280, {"inbox_error": False, "routes": routes})
+    store = f'import("/console/static/{STATIC_VERSION}/js/store.js")'
+    try:
+        people = page.locator("#launcher .vo-office .vo-hall .vo-person")
+        await expect(people).to_have_count(11)
+        down.add("changes")
+        assert await page.evaluate(f"""{store}.then(async ({{store}}) => {{
+          await store.topic("tasks", "next"); const {{error, lost}} = store.get("tasks"); return [!!error, lost]; }})""") == [True, False]
+        await expect(people).to_have_count(11)
+        await expect(people.filter(has_text="Собрать отчёт")).to_have_count(1)
+        down.add("board")
+        await page.evaluate(f'{store}.then(({{store}}) => store.refresh("tasks"))')
+        await expect(people.filter(has_text="Собрать отчёт")).to_have_count(0)
         assert not errors
     finally:
         await page.context.close()

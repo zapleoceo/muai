@@ -391,7 +391,7 @@ export function agentsView(root, ctx) {
   const finder = agentDirectory(item => item.local ? open("finance") : choose(item.id, true));
   finder.back = () => search();
   function search(term) {
-    selection = null;
+    selection = pending = null;
     redraw();
     finder.reveal(root, term);
   }
@@ -400,20 +400,16 @@ export function agentsView(root, ctx) {
     if (!pending || !actors) return;
     const {agent, reference, profile, actor, search:term} = pending;
     const id = reference ? registeredId(reference) : profile ? profileId(profile) : actor ? identity(actor) : null;
-    if (id && (actors.has(id) || finder.find(id))) {
-      pending = null;
-      return choose(id, true);
-    }
-    // Пока дополнения в пути, нужной записи может ещё не быть.
-    const waiting = !extras.settled();
-    if (term && !(id && waiting)) {
-      pending = null;
-      return search(term);
-    }
-    const candidates = agent ? [...actors.values()] : [];
-    const target = candidates.find(a => a.kind === agent || a.service?.id === agent || a.role?.id === agent) ||
-      candidates.find(a => a.role?.tools.some(tool=>tool.id===agent));
-    if (target || !waiting) pending = null;
+    if (id && (actors.has(id) || finder.find(id))) return choose(id, true);
+    // Ждём только часть, из которой приходит сама запись: профиль — из Studio, сессия — из Офиса.
+    if (id && !extras.settled(profile ? "team" : "room")) return;
+    if (term) return search(term);
+    if (!agent) { pending = null; return; }
+    const candidates = [...actors.values()];
+    // Должность забирает службу к себе, и узел службы исчезает: до ответа о должностях его не выбираем.
+    const target = candidates.find(a => a.kind === agent) || extras.settled("roles") &&
+      (candidates.find(a => a.service?.id === agent || a.role?.id === agent) ||
+        candidates.find(a => a.role?.tools.some(tool=>tool.id===agent)));
     if (target) choose(target.id, true);
   }
   const refreshAgents = () => { extras.drop("hubs"); return view.refresh({keepInput:true}); };
@@ -421,6 +417,7 @@ export function agentsView(root, ctx) {
   const freed = () => { invalidate(); extras.drop("room"); return refreshAgents(); };
   let selection = null, chainName;
   const choose = (id, force = false) => {
+    pending = null;
     const previous = root.querySelector(".am-panel [data-selected-editor]");
     if (previous && selection !== id) previous.open = false;
     selection = !force && selection === id ? null : id;
@@ -459,7 +456,7 @@ export function agentsView(root, ctx) {
       people:room?.executors || [], registrations:room?.registrations || [], officeAt:room?.generated_at,
       roomAvailable:room === undefined ? undefined : room !== null,
       roleModels:Object.fromEntries((room?.role_activity ?? []).map(({role, model}) => [role, model])),
-      dispatcherChain:name && chain === undefined ? false : chain?.name === name ? chain.steps : null,
+      dispatcherChain:!name ? null : chain === undefined ? false : chain?.name === name ? chain.steps : null,
       sniffer:extras.value("sniffer") ?? {status:extras.value("sniffer") === null ? "unavailable" : "loading"}};
   }
   function draw(raw, reload) {

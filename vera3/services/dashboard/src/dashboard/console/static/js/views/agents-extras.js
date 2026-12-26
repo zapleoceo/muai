@@ -26,7 +26,7 @@ export function agentExtras(changed) {
   return {
     read,
     value: (name) => parts.get(name)?.value,
-    settled: () => [...parts.values()].every((part) => part.value !== undefined),
+    settled: (...names) => names.every((name) => parts.get(name)?.value !== undefined),
     /** После записи ответ, прочитанный до неё, не нужен. */
     drop(...names) {
       for (const name of names) {

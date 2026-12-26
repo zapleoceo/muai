@@ -294,15 +294,15 @@ export function virtualOffice(ctx,visible) {
   }
 
   function board(current) {
-    if (current.error) {
-      if ([401,403].includes(current.error.status)) {
-        delete data.board;
-        settle();
-      }
-      else if(data.board)data.board.failed=true;
+    if ([401,403].includes(current.error?.status)) {
+      delete data.board;
+      settle();
+    } else if (current.lost) {
+      if(data.board)data.board.failed=true;
+    // Сорвались только изменения: прочитанная доска верна на своё время, возраст покажет её отметка.
     } else if (current.ready) {
       data.board={data:{generated_at:current.meta?.generatedAt,done_day:current.meta?.doneDay,items:[...current.items.values()]},
-        at:utcMs(current.meta?.generatedAt),readAt:Date.now()};
+        at:utcMs(current.meta?.generatedAt),readAt:current.at};
     }
     if (shown())draw();
   }
