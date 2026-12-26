@@ -122,6 +122,10 @@ class PickupReturns:
             return OVER_LIMIT
         if principal in self.barred:
             return FAILED
+        return self.resting(principal, now)
+
+    def resting(self, principal: str, now: datetime) -> str | None:
+        """Пауза после временного возврата действует и для карточки со своим прогоном."""
         until = self.paused_until.get(principal)
         if until is not None and now < until:
             return f"пауза после временного возврата до {until:%d.%m %H:%M} UTC"
@@ -200,7 +204,7 @@ async def pickup_returns(s: AsyncSession, room: str, task_id: str) -> PickupRetu
         _reopened_by_person().label("reset"),
     ).where(
         ev.room == room, ev.task_id == task_id,
-        or_(ev.kind.in_(("claimed", "released", "qa_rejected", *_HANDED_IN)), _reopened_by_person(),
+        or_(ev.kind.in_(("claimed", "rebind", "released", "qa_rejected", *_HANDED_IN)), _reopened_by_person(),
             and_(ev.kind == "watchdog_action", ev.data["action"].as_string() == RETURNED),
             and_(ev.kind == "progress", mark_state(ev) == "settled")),
     ).order_by(ev.id))
@@ -234,6 +238,9 @@ async def pickup_returns(s: AsyncSession, room: str, task_id: str) -> PickupRetu
                 give_back((), again=True)
         elif kind == "claimed":
             if data.get("via") == "next":
+                taken[fence] = agent
+        elif kind == "rebind":  # тот же прогон под новым экземпляром исполнителя
+            if taken.get(data.get("from_fencing")) == agent:
                 taken[fence] = agent
         elif kind == "watchdog_action":
             past.codes[fence] = data["code"]

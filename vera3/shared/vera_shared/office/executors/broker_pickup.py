@@ -101,6 +101,8 @@ async def _unsuited(s: AsyncSession, task: RoomTaskRow, who: LeaseHolder, ident:
     if mark is not None:
         if not await offers_repo.submitter_first(s, task.room, task.task_id, (ident.instance_id,)):
             return "прежний прогон первым доводит тот, кто его ставил"
+        if (why := past.resting(who.principal, now)) is not None:
+            return why
     elif project_key_or_none(task.project) not in free:
         return "каталог проекта занят"
     elif (why := past.refusal(who.principal, now)) is not None:

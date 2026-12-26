@@ -222,7 +222,7 @@ async def test_the_next_run_after_a_return_gets_the_whole_brief(sqlite_db, env, 
 
 @pytest.mark.parametrize(("code", "status"), [
     ("no_repo", "open"),
-    ("unavailable", "blocked"),  # прогон мог начаться: сначала ручная сверка
+    ("unavailable", "in_progress"),  # прогон мог начаться: карточка ждёт сверки
 ])
 async def test_permanent_or_unclear_return_is_never_repeated(
         sqlite_db, env, code, status) -> None:  # noqa: F811

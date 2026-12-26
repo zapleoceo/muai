@@ -22,6 +22,7 @@ RECOVERY_HOLD = "recovery_hold"  # после recover: владелец долж
 HANDOFF_PENDING = "handoff_pending"  # передача предложена, получатель ещё не принял
 ANSWERED = "answered"  # владелец ответил, исполнитель ещё не подтвердил
 JIRA = "Jira"  # `question_with` рабочего вопроса: в Офисе его никто не получает
+IN_REVIEW = "ждёт проверки"  # работа сдана, помощь не нужна
 JIRA_QUESTION = "рабочий вопрос, решается в Jira"
 NEEDS_ATTENTION = (UNASSIGNED, STALE_PROGRESS, LEASE_EXPIRED, NEEDS_OWNER, RECOVERY_HOLD)
 
@@ -65,7 +66,7 @@ def attention(task: Any, now: datetime, *, open_question_at: datetime | None = N
               paused: bool = False, claimed_at: datetime | None = None,
               answered_at: datetime | None = None, owner_paused: bool = False,
               snoozed_until: datetime | None = None, question_with: str | None = None,
-              question_silent_since: datetime | None = None) -> Attention:
+              question_silent_since: datetime | None = None, in_review: bool = False) -> Attention:
     """task — строка RoomTaskRow или любой объект с теми же атрибутами."""
     def make(state: str, label: str, since: datetime | None) -> Attention:
         return Attention(state, label, since, task.last_progress_at,
@@ -100,6 +101,8 @@ def attention(task: Any, now: datetime, *, open_question_at: datetime | None = N
     if paused:
         return make(PAUSED, "на паузе владельца" if owner_paused else "на паузе исполнителя",
                     None)
+    if task.status == "blocked" and in_review:
+        return make(WAITING, IN_REVIEW, task.updated_at)
     if task.status == "blocked":
         return make(BLOCKED, "заблокирована", None)
     if not task.lease_holder:
