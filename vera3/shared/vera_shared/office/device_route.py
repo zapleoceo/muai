@@ -121,8 +121,8 @@ async def requested_machine(db, task):
     if not names or not await db.get(RoomTaskOriginRow, (task.room, task.task_id)):
         return None
     # Manual work and PM policies already have their own destination and admission rules.
-    from vera_shared.office import pm_models
-    if await pm_models.owner_assigned(db, task) or await pm_models.policy_for(db, task):
+    from vera_shared.office import pm_owner_choice
+    if await pm_owner_choice.owner_assigned(db, task) or await pm_owner_choice.policy_for(db, task):
         return None
     # Without a possible workspace proof nobody could ever take a bound card, not even the project's own session.
     if not await pm_access.verifiable(db, task.project):

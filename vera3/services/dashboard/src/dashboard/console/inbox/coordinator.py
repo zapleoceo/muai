@@ -8,7 +8,7 @@ from typing import NamedTuple
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
-from vera_shared.office import pm_models, pm_reach
+from vera_shared.office import pm_executor_profiles, pm_reach
 from vera_shared.office.absence import presence_of
 from vera_shared.office.dispatcher_names import (
     DISPATCHER,
@@ -18,6 +18,7 @@ from vera_shared.office.dispatcher_names import (
 from vera_shared.office.intake_common import office_room
 from vera_shared.office.pm_presence import pool_ready
 from vera_shared.office.registry import registry_repo
+from vera_shared.room import personal
 
 from dashboard.console.inbox import selection
 
@@ -42,7 +43,7 @@ async def _offered(db: AsyncSession, now: datetime, profiles: dict[str, tuple[st
     found = {}
     for inst in await db.scalars(select(Instance).where(Instance.instance_id.in_(list(profiles)))):
         principal, label, _ = profiles[inst.instance_id]
-        if pm_models.private_recipient(principal, label):
+        if personal.private_recipient(principal, label):
             found[label, principal] = label == "DOT" or pool_ready(
                 inst.client_info or {}, inst.epoch, office_room(), now)
     return {key for key, offered in found.items() if offered}
@@ -55,7 +56,7 @@ async def choose(db: AsyncSession, now: datetime, first: str) -> Pick:
     is never named: DOT or Duet replaces it. If they are gone too, the names are empty and nobody is written to."""
     names = sorted(_NAMES, key=lambda name: name != first)
     registrations = {reg.executor_id: reg for reg in await registry_repo.current_executors(db)}
-    profiles = await pm_models.profiles(db, now)
+    profiles = await pm_executor_profiles.profiles(db, now)
     live = await pm_reach.listeners(db, office_room(), now, profiles, registrations)
     for name in names:
         if (name, RECIPIENT) in live:

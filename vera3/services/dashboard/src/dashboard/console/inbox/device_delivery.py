@@ -1,7 +1,7 @@
 """Single addressed delivery for an explicitly named Office device."""
 from datetime import datetime, timedelta
 
-from vera_shared.office import device_route, fitness, pm_models
+from vera_shared.office import device_route, fitness, pm_executor_profiles
 from vera_shared.office.dispatch import offers_repo
 from vera_shared.office.dispatcher_names import SERVER_DISPATCHER
 from vera_shared.office.registry import registry_repo
@@ -14,7 +14,7 @@ from dashboard.console.inbox import delivery_issue, jobs, pickup_backoff, select
 async def deliver_device(db, item, task, now, machine):
     busy: set[str] = set()
     needs = await fitness.card_needs(db, task)
-    profiles = await pm_models.profiles(db, now, unknown=is_personal(task))
+    profiles = await pm_executor_profiles.profiles(db, now, unknown=is_personal(task))
     regs = {reg.executor_id: reg for reg in await registry_repo.current_executors(db)}
     info = item.body
     previous = info.get("device_binding")

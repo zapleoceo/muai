@@ -14,7 +14,7 @@ from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.inbox import live_dispatcher
 from vera_shared.inbox.wake import FAILED
-from vera_shared.office import pm_models
+from vera_shared.office import pm_owner_choice
 from vera_shared.office.dispatcher_names import DISPATCHERS
 from vera_shared.office.intake_common import auto_pickup, office_room
 from vera_shared.office.self_pickup import in_self_pickup, is_self_pickup
@@ -133,7 +133,7 @@ async def _resume(room: str, task_id: str, event_id: int, *, nudge=False, dispat
                           and task.owner is None and task.responsible in DISPATCHERS
                           and any(ref.get("kind") == "source" and str(ref.get("ref")).startswith("office:")
                                   for ref in task.refs or [] if isinstance(ref, dict)))
-        if not (task.auto_pickup or legacy_default) or await pm_models.owner_assigned(db, task):
+        if not (task.auto_pickup or legacy_default) or await pm_owner_choice.owner_assigned(db, task):
             return False
         if not job:
             job = await db.get(Item, key)

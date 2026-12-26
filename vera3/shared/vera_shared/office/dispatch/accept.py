@@ -29,7 +29,14 @@ from vera_shared.db.engine import get_session
 from vera_shared.db.models_office_offers import OfficeOfferRow
 from vera_shared.db.models_office_registry import OfficeExecutorRow
 from vera_shared.db.models_room import RoomTaskRow
-from vera_shared.office import batch_quota, file_barrier, fitness, pm_access, pm_models
+from vera_shared.office import (
+    batch_quota,
+    file_barrier,
+    fitness,
+    pm_access,
+    pm_lease_refusal,
+    pm_owner_choice,
+)
 from vera_shared.office.batch_claims import BATCH
 from vera_shared.office.batch_quota import REASONS, Left
 from vera_shared.office.batches import batch_mode
@@ -91,7 +98,7 @@ async def office_accept(principal: str, instance: str, offer_id: str, offer_epoc
             raise HelloRequired
         if offer.state == "accepted":
             # The answer carries the card: its mark may be newer than the lease.
-            if reason := await pm_models.private_refusal(s, task, principal, None, ident):
+            if reason := await pm_lease_refusal.private_refusal(s, task, principal, None, ident):
                 raise OfferLost(reason)
             return _replay(offer, offer_epoch, task, ident, now)
         await _check_offer(s, offer, offer_epoch, task, now)
@@ -105,9 +112,9 @@ async def office_accept(principal: str, instance: str, offer_id: str, offer_epoc
         if (principal.startswith(BROKER_PREFIX) and not await unresolved(s, task.room, task.task_id)
                 and (await pickup_returns(s, task.room, task.task_id)).submitted):
             raise OfferLost(SUBMITTED)  # работу сдали, пока офер ждал
-        if reason := await pm_models.refusal(s, task, now, principal, None, ident):
+        if reason := await pm_lease_refusal.refusal(s, task, now, principal, None, ident):
             raise OfferLost(reason)
-        if await pm_models.owner_chose_other(s, task, ident.instance_id):
+        if await pm_owner_choice.owner_chose_other(s, task, ident.instance_id):
             raise OfferLost("the owner has named another executor")
         if lacking := await fitness.withheld(s, task, ident.instance_id):
             raise OfferLost(str(lacking))  # the passport changed after the offer

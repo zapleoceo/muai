@@ -16,7 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskRow
-from vera_shared.office import fitness, pm_models
+from vera_shared.office import fitness, pm_lease_refusal, pm_owner_choice
 from vera_shared.office.batch_queue import BatchQueue
 from vera_shared.office.batch_quota import Gate
 from vera_shared.office.dispatch import offers_repo
@@ -93,7 +93,7 @@ async def _unsuited(s: AsyncSession, task: RoomTaskRow, who: LeaseHolder, ident:
     past = await pickup_returns(s, task.room, task.task_id)
     if (why := await withheld(s, task, now, who.principal, past)) is not None:
         return why
-    if await pm_models.owner_assigned(s, task):
+    if await pm_owner_choice.owner_assigned(s, task):
         return "карточку закрепил владелец"
     mark = await open_mark(s, task.room, task.task_id)
     if not room.admits(mark):
@@ -111,7 +111,7 @@ async def _unsuited(s: AsyncSession, task: RoomTaskRow, who: LeaseHolder, ident:
         await _check_eligible(s, task, executor, who.principal, ident, now, access)
     except NotAllowed as exc:
         return one_line(f"допуск не подтверждён: {exc}")
-    if reason := await pm_models.refusal(s, task, now, who.principal, None, ident):
+    if reason := await pm_lease_refusal.refusal(s, task, now, who.principal, None, ident):
         return one_line(f"PM: {reason}")
     if await fitness.withheld(s, task, ident.instance_id):
         return "PM держит карточку для более подходящего исполнителя"

@@ -13,7 +13,7 @@ from vera_shared.db.models_console import ConsoleStudioItemRow as Item
 from vera_shared.db.models_office_registry import OfficeExecutorRow as Reg
 from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
-from vera_shared.office import pm_models
+from vera_shared.office import pm_lease_refusal
 from vera_shared.pult_bridge import VIA_MCP
 from vera_shared.room import tasks
 from vera_shared.room.lease_check import StaleInstance, resolve_instance
@@ -164,14 +164,14 @@ async def test_private_rights_follow_the_new_registration_of_dot(sqlite_db):
     async with sqlite_db() as db:
         row, now = await db.get(RoomTaskRow, ("main", "private")), utc_naive_now()
         ident = await resolve_instance(db, "codex", fresh["instance"])
-        assert await pm_models.refusal(db, row, now, "codex", "DOT", ident) is None
+        assert await pm_lease_refusal.refusal(db, row, now, "codex", "DOT", ident) is None
         with pytest.raises(StaleInstance):
             await resolve_instance(db, "codex", old["instance"])
     other = await register_instance(principal="codex", session="Dev", label="Dev")
     async with sqlite_db() as db:
         row = await db.get(RoomTaskRow, ("main", "private"))
         ident = await resolve_instance(db, "codex", other["instance"])
-        assert await pm_models.refusal(db, row, utc_naive_now(), "codex", "DOT", ident)
+        assert await pm_lease_refusal.refusal(db, row, utc_naive_now(), "codex", "DOT", ident)
 
 
 def test_refusals_tell_a_locked_out_session_to_ask_the_owner():

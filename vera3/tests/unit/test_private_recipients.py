@@ -7,7 +7,7 @@ from test_open_pool import _grant, _join, _offer
 from test_pool_rules import _claim, _step
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
 from vera_shared.db.models_room import RoomTaskRow
-from vera_shared.office import pm_models
+from vera_shared.office import pm_lease_refusal
 from vera_shared.office.dispatcher_names import SERVER_DISPATCHER
 from vera_shared.room import handoff, task_queue
 from vera_shared.room.lease_check import resolve_instance
@@ -44,7 +44,7 @@ async def test_name_in_the_request_does_not_make_a_session_dot(sqlite_db):
         assert "нет на связи" in reason and "доступ" not in reason and "допуск" not in reason
         row = await db.get(RoomTaskRow, ("main", KEY))
         for identity in (None, await resolve_instance(db, "dot", dev["instance"])):
-            assert await pm_models.refusal(db, row, utc_naive_now(), "dot", "DOT", identity)
+            assert await pm_lease_refusal.refusal(db, row, utc_naive_now(), "dot", "DOT", identity)
 
 
 async def test_handoff_of_a_private_card_reaches_only_dot(sqlite_db):

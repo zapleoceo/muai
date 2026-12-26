@@ -12,7 +12,7 @@ from vera_shared.db.models_room import (
     RoomTaskQuestionRow,
     RoomTaskRow,
 )
-from vera_shared.office import pm_engine, pm_models
+from vera_shared.office import pm_engine, pm_owner_choice
 from vera_shared.room.messages import add_message
 from vera_shared.room.owner_block import BY_OWNER, owner_wait, pause_state
 from vera_shared.room.questions import OWNER
@@ -84,7 +84,7 @@ async def return_to_agents(room: str, task_id: str, answer: int) -> bool:
             return False
         prior = return_to_queue(row, by=By.ANSWER, now=now)
         row.owner = None
-        row.auto_pickup = row.auto_pickup or not await pm_models.owner_assigned(s, row)
+        row.auto_pickup = row.auto_pickup or not await pm_owner_choice.owner_assigned(s, row)
         await record_event(
             s, room=room, task_id=task_id, kind="unblocked", agent=AGENT, source_kind=SERVICE,
             fencing_token=row.fencing_token, text="После ответа владельца за сутки никто не взялся, карточка снова в очереди",

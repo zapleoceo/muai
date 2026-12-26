@@ -19,7 +19,7 @@ from vera_shared.llm.broker_errors import (
     BrokerJobPending,
 )
 from vera_shared.llm.templates_dashboard import TEMPLATES
-from vera_shared.office import common_pool, fitness, pm_engine, pm_models
+from vera_shared.office import common_pool, fitness, pm_engine, pm_lease_refusal
 from vera_shared.office.dispatcher_names import SERVER_DISPATCHER
 from vera_shared.office.full_brief import ACTION, WRITER, card_step
 from vera_shared.office.intake_common import office_room
@@ -368,7 +368,7 @@ _DEVICE = "В поручении названо устройство. Нужна
 
 
 def waiting_reason(row: dict, lacking: Counter | None = None) -> str:
-    reason = pm_models.waiting(private_project(row["project"]))
+    reason = pm_lease_refusal.waiting(private_project(row["project"]))
     if row.get("models"):
         reason = selection.waiting_for(row["models"], lacking) + " " + reason
     if common_pool.device_closed(row["project"], row["title"], row["goal"]):

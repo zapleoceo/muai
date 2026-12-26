@@ -18,7 +18,7 @@ from vera_shared.room.personal import is_personal, private_recipient
 
 # A name that nobody has used for a day is a typo or a closed session, not an address.
 _KNOWN = timedelta(days=1)
-# The same window as in pm_models.profiles. A session that listens to Room may be silent for longer.
+# The same window as in pm_executor_profiles.profiles. A session that listens to Room may be silent for longer.
 _FRESH = timedelta(minutes=15)
 
 

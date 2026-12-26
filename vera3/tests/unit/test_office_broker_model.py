@@ -17,7 +17,7 @@ from test_office_broker_resume import OTHER, _other
 from vera_shared.db.models_console import ConsoleStudioItemRow
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow
-from vera_shared.office import batch_quota, pm_models
+from vera_shared.office import batch_quota, pm_executor_profiles
 from vera_shared.office.executors import broker_model
 from vera_shared.office.executors.broker_config import parse_workers
 from vera_shared.office.executors.broker_http import HttpBrokerJobs
@@ -34,7 +34,7 @@ OPUS = "claude-opus-5-6"
 def chosen(sqlite_db, monkeypatch):
     """PM has prepared card t1 with these models, the preferred one first.
 
-    Every executor passes the rule of the brief (pm_models.judge): its declared model is of the strongest class
+    Every executor passes the rule of the brief (pm_model_fit.judge): its declared model is of the strongest class
     and the Broker has confirmed its quota. What the run launches is the subject here, the rule: test_pm_model_routing."""
     import office_e4_synthetic
     import test_office_broker_executor as kit
@@ -55,7 +55,7 @@ def chosen(sqlite_db, monkeypatch):
                 s.add(ConsoleStudioItemRow(kind="office_pm", id=task_id, body={
                     "models": list(models), "access_required": False}))
         monkeypatch.setattr(kit, "open_task", open_task)
-        monkeypatch.setattr(pm_models, "profiles", profiles)
+        monkeypatch.setattr(pm_executor_profiles, "profiles", profiles)
     return choose
 
 
