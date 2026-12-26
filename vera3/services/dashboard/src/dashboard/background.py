@@ -8,7 +8,6 @@ from vera_shared import flags
 
 from dashboard import watchdog_loop
 from dashboard.console import (
-    office_pm,
     office_qa_role,
     office_telemetry,
     pm_server_role,
@@ -41,7 +40,6 @@ def specs(bybit_wake: asyncio.Event) -> list[Spec]:
         Spec("room-watchdog", watchdog_loop.watchdog_loop),
         Spec("prompt-nightly", prompt_nightly.loop, LONG_S),
         Spec("office-telemetry", office_telemetry.office_telemetry_loop),
-        Spec("office-pm", office_pm.loop),
         Spec("inbox-worker", inbox_worker.loop),
         Spec("finance-inbox", finance_inbox.loop),
         Spec("studio-worker", scheduler.loop),  # расписания Студии — только с CONSOLE_STUDIO_SCHEDULER=1

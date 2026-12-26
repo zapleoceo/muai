@@ -32,6 +32,7 @@ from vera_shared.db.models_room import (
     RoomTaskQuestionRow,
     RoomTaskRow,
 )
+from vera_shared.llm import agent_registry
 from vera_shared.llm.agent_registry import TEMPLATES
 from vera_shared.office import agent_answer, full_brief, pm_engine, question_route
 from vera_shared.office.dispatcher_names import SERVER_DISPATCHER
@@ -278,23 +279,34 @@ async def test_an_ordinary_failure_after_the_wait_replaces_its_reason(broker):
     assert "cli_error" in (await brief_doc())["reason"] and "cli_error" in await receipt_reason()
 
 
-@pytest.mark.parametrize("mode", ["off", "drain"])
-async def test_a_switched_off_engine_does_not_keep_a_waiting_brief(broker, monkeypatch, mode):
-    await quota_wait(broker, BRIEF)
-    monkeypatch.setenv("PM_ENGINE", mode)
+async def test_a_waiting_brief_stands_while_off_and_goes_on_after(broker, monkeypatch):
+    event = await quota_wait(broker, BRIEF)
+    monkeypatch.setenv("PM_ENGINE", "off")
+    await store.save({**event, "due": None})
     for _ in range(3):
         await worker.tick(schedule=False)
-    if mode == "drain":
-        assert (await brief_doc())["engine"] is None and (await store.rows())[0]["state"] == "done"
-        monkeypatch.setenv("PM_ENGINE", "off")
-    old = await office_pm._claim()
-    assert old["id"] == "c" and not old.get("engine") and WAITS not in await receipt_reason()
+    assert (await brief_doc())["engine"] == event["id"] and len(broker.bodies) == 1
     monkeypatch.setenv("PM_ENGINE", "on")
-    for event in await store.rows():
-        await store.save({**event, "due": None})
     for _ in range(3):
         await worker.tick(schedule=False)
-    assert len(broker.bodies) == 1 and (await brief_doc())["state"] == "running"  # the late event does nothing
+    assert (await brief_doc())["state"] == "ready" and len(await store.rows()) == 1
+
+
+async def test_a_brief_returned_in_drain_gets_a_new_event_and_the_old_one_does_nothing(broker, monkeypatch):
+    event = await quota_wait(broker, BRIEF)
+    late = await pm_server_role.apply({**event, "memo": {"basis": (await pm_brief_role._basis("muai"))[1]}},
+                                      roles.Answer(BRIEF, {}))
+    monkeypatch.setenv("PM_ENGINE", "drain")
+    for _ in range(3):
+        await worker.tick(schedule=False)
+    assert (await brief_doc())["engine"] is None and (await store.rows())[0]["state"] == "done"
+    async with st.atomic():
+        await late.effect()  # the ended event no longer owns the brief
+    assert (await brief_doc())["state"] == "retry"
+    monkeypatch.setenv("PM_ENGINE", "on")
+    for _ in range(4):
+        await worker.tick(schedule=False)
+    assert (await brief_doc())["state"] == "ready" and len(await store.rows()) == 2
 
 
 async def test_a_hint_that_cannot_be_written_does_not_hide_the_question(broker, monkeypatch):
@@ -630,16 +642,15 @@ async def brief_doc():
     return await st.require(office_pm.KIND, "c")
 
 
-async def test_the_old_pm_leaves_a_brief_with_an_unfinished_event(broker, monkeypatch):
+async def test_a_started_brief_stands_while_off_and_is_finished_in_drain(broker, monkeypatch):
     broker.replies = [BRIEF]
     await order()
     await worker.tick(schedule=False)  # the turn is stored and accepted by the Broker
     monkeypatch.setenv("PM_ENGINE", "off")
-    assert await office_pm._claim() is None
     await worker.tick(schedule=False)
-    assert (await store.rows())[0]["state"] == "running" and await shown() == [("c", "queued", "Готовится ТЗ PM")]
+    assert (await store.rows())[0]["state"] == "running"
+    assert await shown() == [("c", "queued", "PM выключен, ТЗ ждёт в очереди")]
     monkeypatch.setenv("PM_ENGINE", "drain")
-    assert await office_pm._claim() is None
     assert (await drive())["state"] == "done" and len(broker.bodies) == 1
     async with get_session() as db:
         assert len(list(await db.scalars(select(RoomTaskRow)))) == 1
@@ -662,39 +673,12 @@ async def test_a_late_step_writes_nothing_after_the_switch(broker, monkeypatch):
     assert {e["state"] for e in await store.rows()} == {"running"}
 
 
-async def test_on_off_on_gives_the_brief_one_holder_at_a_time(broker, monkeypatch):
-    broker.replies = [BRIEF]
-    await order()
-    await worker.tick(schedule=False)
-    first, = await store.rows()
-    late = await pm_server_role.apply(first, roles.Answer(BRIEF, {}))
-    await store.save({**first, "state": "failed", "error": "Лимит"})  # the engine has ended it without the role
-    monkeypatch.setenv("PM_ENGINE", "off")
-    old = await office_pm._claim()
-    assert old["id"] == "c" and not old.get("engine")
-    async with st.atomic():
-        await st.put(office_pm.KIND, "c", {**old, "broker_key": "k", "until": ""})  # the old PM has reserved a turn
-    monkeypatch.setenv("PM_ENGINE", "on")
-    await worker.tick(schedule=False)
-    assert len(await store.rows()) == 1 and not (await brief_doc()).get("engine")
-    async with st.atomic():
-        await late.effect()  # the ended event no longer owns the brief
-    assert (await brief_doc())["state"] == "running"
-    async with st.atomic():
-        await st.put(office_pm.KIND, "c", {**await brief_doc(), "broker_key": None, "state": "retry"})
-    await worker.tick(schedule=False)
-    assert len(await store.rows()) == 2  # a new event, the ended one is not returned
-    for _ in range(3):
-        await worker.tick(schedule=False)
-    assert (await brief_doc())["state"] == "ready"
-
-
 async def test_drain_takes_nothing_new_and_returns_a_brief_without_an_executor(broker, monkeypatch):
     monkeypatch.setenv("PM_ENGINE", "drain")
     qid = await ask()
     await order()
     await worker.tick(schedule=False)
-    assert await store.rows() == [] and await office_pm._claim() is None and await to_owner_when_confirmed(qid)
+    assert await store.rows() == [] and await to_owner_when_confirmed(qid)
     monkeypatch.setenv("PM_ENGINE", "on")
     broker.replies = [BRIEF]
     real = office_pm.executor
@@ -707,11 +691,38 @@ async def test_drain_takes_nothing_new_and_returns_a_brief_without_an_executor(b
     assert (await drive())["state"] == "done"
     assert (await brief_doc())["brief"] and not (await brief_doc())["engine"]
     monkeypatch.setattr(office_pm, "executor", real)
-    monkeypatch.setattr(office_pm, "_version", AsyncMock(return_value={
-        k: (await brief_doc())[k] for k in ("prompt_version", "prompt_hash")}))
-    monkeypatch.setenv("PM_ENGINE", "off")
-    assert await office_pm.tick()
+    monkeypatch.setenv("PM_ENGINE", "on")
+    for _ in range(3):
+        await worker.tick(schedule=False)
     assert (await brief_doc())["state"] == "ready" and len(broker.bodies) == 1  # no second model turn
+
+
+async def test_a_returned_brief_is_written_again_after_a_new_instruction(broker, monkeypatch):
+    broker.replies = [BRIEF]
+    await order()
+    monkeypatch.setattr(office_pm, "executor", AsyncMock(return_value=None))
+    for _ in range(3):
+        await worker.tick(schedule=False)
+    monkeypatch.setenv("PM_ENGINE", "drain")
+    await drive()
+    assert (await brief_doc())["brief"] and len(broker.bodies) == 1
+    await agent_registry.save_prompt("pm", "Новая инструкция", 0)
+    monkeypatch.setenv("PM_ENGINE", "on")
+    for _ in range(3):
+        await worker.tick(schedule=False)
+    assert len(broker.bodies) == 2 and "Новая инструкция" in json.dumps(broker.bodies[1], ensure_ascii=False)
+
+
+async def test_an_interrupted_turn_of_an_earlier_version_goes_to_the_role(broker):
+    broker.replies = [BRIEF]
+    await order()
+    async with st.atomic():
+        await st.put(office_pm.KIND, "c", {**await brief_doc(), "state": "running", "attempts": 1, "broker_key": "k",
+                                           "broker_job": 7, "until": "9999"})
+    assert await shown()
+    for _ in range(4):
+        await worker.tick(schedule=False)
+    assert (await brief_doc())["state"] == "ready" and len(broker.bodies) == 1
 
 
 async def test_a_late_reply_of_the_model_changes_nothing_after_the_handover(broker, monkeypatch):
@@ -738,7 +749,7 @@ async def test_with_off_the_registered_role_takes_nothing(broker, monkeypatch):
     await order()
     await worker.tick(schedule=False)
     assert await store.rows() == [] and not await st.find(pm_engine.MARK, str(qid))
-    assert (await office_pm._claim())["id"] == "c"
+    assert (await brief_doc())["state"] == "queued" and not broker.bodies
     assert not await bot.send_next(AsyncMock(return_value=5), 7, 8)  # the bot gives the question to Duet and DOT
     assert await to_owner_when_confirmed(qid)
 
@@ -840,18 +851,6 @@ async def test_an_existing_card_means_the_brief_is_issued(broker, status, when):
             await store.save({**event, "due": None})
     await _untouched(status)
     assert len(broker.bodies) == asked and all(e["state"] in ENDED for e in await store.rows())
-
-
-@pytest.mark.parametrize("status", ["done", "in_progress"])
-async def test_the_old_pm_does_not_prepare_an_existing_card(broker, monkeypatch, status):
-    monkeypatch.setenv("PM_ENGINE", "off")
-    model = AsyncMock()
-    monkeypatch.setattr(office_pm, "chat_async_via_broker", model)
-    await order()
-    await _own_card(status)
-    assert await office_pm.tick() and not await office_pm.tick()
-    await _untouched(status)
-    assert not model.await_count
 
 
 async def test_a_card_opened_while_the_brief_is_written_is_kept(broker):

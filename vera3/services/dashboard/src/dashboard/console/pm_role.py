@@ -42,10 +42,8 @@ class Verdict(NamedTuple):
 
 def brief_request(row: dict, prompt: str, basis: dict, correction: str | None = None,
                   previous: str | None = None) -> Request:
-    """`basis` holds the versions of the rules. Apply compares it and asks again if they changed.
-
-    Unlike the old queue it sends nothing about other cards."""
-    return Request(pm_brief.messages(row, prompt, [], correction=correction, previous=previous),
+    """`basis` holds the versions of the rules. Apply compares it and asks again if they changed."""
+    return Request(pm_brief.messages(row, prompt, correction=correction, previous=previous),
                    {"temperature": TEMPERATURE}, {"basis": basis})
 
 

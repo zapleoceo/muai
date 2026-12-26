@@ -13,7 +13,7 @@ from dashboard.console.inbox.context import work_step
 from dashboard.console.studio_team import state as st
 from ingestor_gmail.message_parse import _format_event
 from mcp.server.mcpserver.exceptions import ToolError
-from office_pm_helpers import subscription
+from office_pm_helpers import pm_turn, subscription
 from sqlalchemy import select
 from test_inbox_dispatch import add, event
 from test_inbox_recovery import configure, lease
@@ -135,7 +135,7 @@ async def test_development_gets_a_real_brief(sqlite_db, monkeypatch, owner):
     await arrive(sqlite_db, owner=owner, route="tech", brief="Исправить отчёт")
     row = await st.require(office_pm.KIND, CARD)
     assert row["trusted"] is owner and row["by_owner"] is False
-    assert await office_pm.tick()
+    await pm_turn()
     system = broker.await_args.kwargs["messages"][0]["content"]
     text = (await card()).next_action
     assert "Подготовь ТЗ разработчику" in system and "Критерии" in text
@@ -177,7 +177,7 @@ async def test_the_owner_asks_to_write_and_one_check_is_enough(sqlite_db, monkey
     subscription(monkeypatch)
     await arrive(sqlite_db, owner=True, route=route, fast=fast, brief="Исправить отчёт" if route == "tech" else BRIEF)
     if route == "tech":
-        assert await office_pm.tick()
+        await pm_turn()
     assert await outbound.words_of(ROOM, CARD) == "private 1", "his own words, not the brief of the model"
     assert await outbound.prepare(ROOM, CARD, MESSAGE, AUTHOR)
     with pytest.raises(SendRefused, match="check_required"):

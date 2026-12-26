@@ -6,13 +6,17 @@ import re
 import subprocess
 import sys
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import AsyncMock
 
 import pytest
 from dashboard import app, background, loops, loops_owner, pult_worker
+from dashboard.console import pm_server_role
+from dashboard.console.department import roles
 from dashboard.loops import Loops, Spec, pause
 from dashboard.loops_owner import Owner
+from vera_shared.office import pm_engine
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -196,14 +200,52 @@ async def test_the_service_marks_its_health_and_ends_the_step(lock, monkeypatch,
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["inproc", "service"])
+async def test_the_pm_role_works_in_both_modes_by_the_studio_worker(lock, sqlite_db, monkeypatch, tmp_path, mode):
+    """Список циклов настоящий: цикл удалённого PM в нём уронил бы все остальные."""
+    from vera_shared.db import engine
+
+    turns, real = [], background.specs
+
+    async def intake() -> None:
+        turns.append(asyncio.current_task())
+
+    def only_studio(wake: asyncio.Event) -> list[Spec]:
+        found = real(wake)
+        assert not [one.name for one in found if "pm" in one.name.split("-")]
+        return [one for one in found if one.name == "studio-worker"]
+
+    assert roles.ROLES[pm_engine.PM] is pm_server_role.ROLE
+    monkeypatch.setitem(roles.ROLES, pm_engine.PM, replace(pm_server_role.ROLE, intake=intake))
+    monkeypatch.setattr(background, "specs", only_studio)
+    monkeypatch.setattr(pult_worker, "HEARTBEAT", tmp_path / "alive")
+    for module in (app, engine):
+        monkeypatch.setattr(module, "init_engine", AsyncMock())
+        monkeypatch.setattr(module, "close_engine", AsyncMock())
+    monkeypatch.setenv("PM_ENGINE", "on")
+    monkeypatch.setenv("PULT_LOOPS", mode)
+    async with app.lifespan(app.app):
+        if mode == "service":
+            await asyncio.sleep(0.05)
+            assert not turns  # экраны оставили роль службе
+            stop = asyncio.Event()
+            service = asyncio.create_task(pult_worker._work(stop))
+        await soon(lambda: turns)
+        if mode == "service":
+            stop.set()
+            await service
+    assert len(turns) == 1
+
+
+@pytest.mark.asyncio
 async def test_every_loop_of_the_console_marks_its_rest(monkeypatch):
     """Новый цикл с `asyncio.sleep` вместо `pause` служба считала бы зависшим."""
     monkeypatch.setenv("FINANCE_BYBIT_LEDGER", "on")
     monkeypatch.setenv("FINANCIER", "on")
     names = {spec.name for spec in background.specs(asyncio.Event())}
-    assert len(names) == 13
+    assert len(names) == 12
     folder = Path(loops.__file__).parent
-    for file in ("watchdog_loop", "console/prompt_nightly", "console/office_telemetry", "console/office_pm",
+    for file in ("watchdog_loop", "console/prompt_nightly", "console/office_telemetry",
                  "console/inbox/worker", "console/inbox/catchup", "console/inbox/finance_worker",
                  "console/studio_team/scheduler", "console/finance/bybit_worker", "console/finance/mono_sync",
                  "console/finance/fx_worker", "console/finance/poster_sync", "console/financier/service"):

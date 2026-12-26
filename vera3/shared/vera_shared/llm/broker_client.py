@@ -264,7 +264,6 @@ async def chat_async_via_broker(
     queue: str | None = None,
     require_queue: bool = False,
     idempotency_key: str | None = None,
-    expected_prompt_version: str | None = None,
     no_shell: bool = False,
 ) -> tuple[str, dict[str, Any]]:
     """Submit+poll against /v1/jobs — same request/response contract as
@@ -328,8 +327,6 @@ async def chat_async_via_broker(
     if not agent:
         raise ValueError("A named Vera agent is required")
     payload = await prepare_payload(agent, payload, template_vars=template_vars, redact_input=redact_input)
-    if expected_prompt_version is not None and payload["labels"]["prompt_version"] != expected_prompt_version:
-        raise ValueError("Agent prompt changed before submission")
     if require_queue and queue:
         job = await _send_job(c, {"queue": queue}, payload, idempotency_key)
     else:

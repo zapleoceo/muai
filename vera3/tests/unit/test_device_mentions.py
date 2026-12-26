@@ -6,7 +6,7 @@ import pytest
 from dashboard.console import office_pm
 from dashboard.console.inbox import delivery, jobs
 from dashboard.console.studio_team import state as st
-from office_pm_helpers import listening, subscription
+from office_pm_helpers import listening, pm_turn, quota, subscription
 from sqlalchemy import select
 from test_device_delivery import _setup
 from test_inbox_delivery_recovery import task
@@ -140,7 +140,8 @@ async def _own(sqlite_db, computer="Acer"):
     """The project's own session. Its passport names the computer."""
     joined = await _join(sqlite_db, "dot", "Acer_Vera")
     await add(sqlite_db, Reg(executor_id=joined["instance_id"], principal="dot", epoch=joined["epoch"],
-                             runtime="Room MCP", machine="", hardware={"name": computer} if computer else None))
+                             runtime="Room MCP", machine="", hardware={"name": computer} if computer else None,
+                             limits=[{"percent_used": 40}]))  # a PM card needs a reported quota
     return joined
 
 
@@ -305,17 +306,19 @@ async def test_lease_taken_before_the_binding_is_accepted(sqlite_db, monkeypatch
 
 async def _publish(sqlite_db, **text):
     row = {"id": "studio-1", "project": "Vera", "title": "Поле", "goal": "Поле", "event_id": None, "priority": 2,
-           "trusted": False, "state": "running", "attempts": 1, "until": "9999", "sources": ["studio-1"],
+           "trusted": False, "state": "queued", "attempts": 0, "sources": ["studio-1"],
            "brief": "Проверить звук", "models": ["sonnet"], "qa_required": False, **text}
     await add(sqlite_db, Item(kind=office_pm.KIND, id="studio-1", body=row),
               Item(kind=jobs.DELIVERY, id="studio-1", body={
                   "room": "main", "task": "studio-1", "state": "queued", "at": jobs.stamp(utc_naive_now())}))
-    await office_pm._publish(row)
+    async with st.atomic(), st._use() as db:
+        await office_pm.issue(db, row)
 
 
 @pytest.mark.asyncio
 async def test_brief_of_the_model_does_not_choose_the_device(sqlite_db):
     fresh = await _join(sqlite_db, "claude", "Fresh")
+    await add(sqlite_db, quota(fresh["instance_id"], "claude", epoch=fresh["epoch"]))
     await _publish(sqlite_db, brief="Проверить звук на Acer")
     assert (await _claim(fresh, "studio-1"))["lease_holder"] == "claude"
 
@@ -340,7 +343,7 @@ async def test_new_pm_card_waits_with_a_reason_that_can_be_met(sqlite_db, monkey
     await _join(sqlite_db, "claude", "Fresh")
     key = await office_pm.enqueue(task_id="studio-2", project="Vera", title="Звук на Acer",
                                   goal="Проверить звук", trusted=False, priority=2)
-    assert await office_pm.tick()
+    await pm_turn()
     waiting = await st.require(office_pm.KIND, key)
-    assert waiting["state"] == "retry" and office_pm._DEVICE in waiting["reason"]
+    assert waiting["state"] == "queued" and office_pm._DEVICE in waiting["reason"]
     assert "назначит" not in waiting["reason"]

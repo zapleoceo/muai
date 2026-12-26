@@ -233,7 +233,7 @@ async def test_tail_throttled_across_workers_and_no_historical_push(sqlite_db):
 
 async def test_same_batch_link_waits_for_pm_and_publishes_once(sqlite_db, monkeypatch):
     from dashboard.console import office_pm
-    from office_pm_helpers import subscription
+    from office_pm_helpers import pm_turn, subscription
 
     await configure()
     await add(sqlite_db, event(1), event(2))
@@ -244,7 +244,7 @@ async def test_same_batch_link_waits_for_pm_and_publishes_once(sqlite_db, monkey
     subscription(monkeypatch)
     monkeypatch.setattr(office_pm.selection, "select_executor",
                         AsyncMock(return_value=("Acer_Office", "dot", "free")))
-    assert await office_pm.tick()
+    await pm_turn()
     assert not (await st.find(repo.RECEIPT, "2"))["pm_preparing"]
     async with sqlite_db() as db:
         rows = list(await db.scalars(select(RoomMessageRow).where(RoomMessageRow.status == "info")))

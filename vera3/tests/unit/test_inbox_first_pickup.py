@@ -3,9 +3,9 @@ from unittest.mock import AsyncMock
 
 import pytest
 from dashboard.console import office_pm
-from dashboard.console.inbox import dispatch, rapid, repo, selection
+from dashboard.console.inbox import dispatch, rapid, repo
 from dashboard.console.studio_team import state as st
-from office_pm_helpers import subscription
+from office_pm_helpers import pm_turn, quota, subscription
 from sqlalchemy import select
 from test_inbox_dispatch import add, event
 from test_inbox_recovery import configure, lease
@@ -13,6 +13,7 @@ from test_inbox_routing import here
 from test_pm_access_delivery import _grant
 from test_pm_complexity import SONNET, _profile
 from vera_shared.db.models_room import RoomMessageRow, RoomTaskRow
+from vera_shared.office import pm_models, pm_reach
 from vera_shared.office.dispatcher_names import SERVER_DISPATCHER
 from vera_shared.timeutil import utc_naive_now
 
@@ -45,9 +46,9 @@ async def test_private_pm_brief_waits_for_a_listening_recipient(sqlite_db, monke
     await add(sqlite_db, _profile("DOT", SONNET, "codex"), here("DOT", "codex"))
     key = await office_pm.enqueue(task_id="vera-inbox-1", project=project, title="Оценка", goal="Проверка",
                                   event_id=1, trusted=False)
-    assert await office_pm.tick()
+    await pm_turn()
     job = await st.find(office_pm.KIND, key)
-    assert job["state"] == "retry" and job.get("brief")
+    assert job["state"] == "queued" and pm_models.waiting(private=True) in job["reason"]
     async with sqlite_db() as db:
         assert not await db.get(RoomTaskRow, ("main", key))
 
@@ -56,14 +57,15 @@ async def test_private_pm_brief_waits_for_a_listening_recipient(sqlite_db, monke
 async def test_first_pm_delivery(sqlite_db, monkeypatch, project):
     subscription(monkeypatch, registered=False)
     await add(sqlite_db, _profile("DOT", SONNET, "codex"))
+    await add(sqlite_db, quota("DOT", "codex"))
     if project == "vera":
         await add(sqlite_db, _grant(1, "other"), here("DOT", "codex"))
     else:
         listeners = AsyncMock(return_value={("DOT", "codex"): utc_naive_now()})
-        monkeypatch.setattr(selection, "_listeners", listeners)
+        monkeypatch.setattr(pm_reach, "listeners", listeners)
     key = await office_pm.enqueue(task_id="vera-inbox-1", project=project, title="Оценка", goal="Проверка",
                                   event_id=1, trusted=False)
-    assert await office_pm.tick()
+    await pm_turn()
     job = await st.find(office_pm.KIND, key)
     assert job["state"] == "ready" and not job["access_required"] and not job["trusted"]
     async with sqlite_db() as db:
