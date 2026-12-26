@@ -9,7 +9,7 @@ from datetime import datetime
 import pytest
 import test_console_browser as browser
 from console_kit import client, console_app
-from dashboard.console.finance import ledger, receipt, sources
+from dashboard.console.finance import ledger, letter_extract, receipt
 from dashboard.console.studio_team import state as st
 from test_finance import URL, entry, seed_receipts, write
 from vera_shared.money.amounts import MONEY
@@ -140,7 +140,7 @@ def _rows(monkeypatch, text, subject="Notice"):
     monkeypatch.setenv("VERA_FINANCE_SOURCES", '[["gmail","fixture"]]')
     row = defaultdict(lambda: None, id=1, source="gmail", account="fixture", project="personal", at=datetime(2026, 1, 3, 5),
                       content=text, meta={"subject": subject, "from": SHOP})
-    return sources.extract(row, set())
+    return letter_extract.extract(row, set())
 
 
 def _letter(text, day=3, subject="Payment confirmation", shop=SHOP, **meta):

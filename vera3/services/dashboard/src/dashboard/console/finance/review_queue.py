@@ -14,6 +14,7 @@ from dashboard.console.finance import (
     bybit,
     bybit_sync,
     ledger,
+    letter_query,
     mono_sync,
     overview,
     poster,
@@ -21,7 +22,6 @@ from dashboard.console.finance import (
     poster_sync,
     receipt,
     review_queue_repo,
-    sources,
 )
 from dashboard.console.financier import open_questions
 from dashboard.console.inbox import repo
@@ -76,7 +76,7 @@ async def _connections() -> list[dict]:
 
 
 async def _letters(start: date, end: date) -> list:
-    if not sources.enabled():
+    if not letter_query.enabled():
         return []
     left, right = (datetime.combine(d, time(), st.TZ).astimezone(UTC).replace(tzinfo=None) for d in (start, end))
     return [await review_queue_repo.letters_mark(left - receipt.EARLY, right + receipt.LATE), sorted(await repo.work_chats())]

@@ -160,7 +160,7 @@ async def seed_receipts(rows):
 
 
 async def test_project_mail_never_enters_finance_even_when_mislabeled_personal(sqlite_db, monkeypatch):
-    from dashboard.console.finance import sources
+    from dashboard.console.finance import budget_agent, letter_extract, letter_query
 
     mailbox = "payments+1@example.invalid"
     monkeypatch.setenv("VERANDA_PAYMENT_MAILBOX", mailbox)
@@ -174,11 +174,11 @@ async def test_project_mail_never_enters_finance_even_when_mislabeled_personal(s
         {"content_text": "Оплачено 14 USD", "metadata_": {"delivered_to": header}, "triage_status": "error"},
         {"content_text": "Оплачено 15 USD", "metadata_": {"to": "payments+10@example.invalid"}},
     ])
-    assert sources.extract({"source": "gmail", "account": "fixture", "meta": {"to": header}}, set()) == []
+    assert letter_extract.extract({"source": "gmail", "account": "fixture", "meta": {"to": header}}, set()) == []
     async with get_session() as db:
-        rows = (await db.execute(sources.query())).mappings().all()
+        rows = (await db.execute(letter_query.query())).mappings().all()
     assert [row["content"] for row in rows] == ["Оплачено 15 USD"]
-    result = await sources.BudgetAgent.review("2026-01")
+    result = await budget_agent.BudgetAgent.review("2026-01")
     assert [item["amount"] for item in result["items"]] == ["15"]
     assert result["coverage"][0]["gaps"] == 0
 
@@ -301,7 +301,7 @@ async def test_recurring_deadlines_are_not_postings(sqlite_db, monkeypatch):
 
 
 async def test_source_scope_is_not_a_cartesian_product(sqlite_db, monkeypatch):
-    from dashboard.console.finance import sources
+    from dashboard.console.finance import letter_extract
 
     monkeypatch.setenv("VERA_FINANCE_SOURCES", '[["gmail","one"],["telegram","two"]]')
     await seed_receipts([
@@ -310,13 +310,13 @@ async def test_source_scope_is_not_a_cartesian_product(sqlite_db, monkeypatch):
         for channel in ("gmail", "telegram") for account in ("one", "two")
     ])
     processed = []
-    original = sources.extract
+    original = letter_extract.extract
 
     def trace(row, chats, own, **kwargs):
         processed.append((row["source"], row["account"]))
         return original(row, chats, own, **kwargs)
 
-    monkeypatch.setattr(sources, "extract", trace)
+    monkeypatch.setattr(letter_extract, "extract", trace)
     async with client(console_app()) as c:
         response = (await c.get(URL + "/suggestions" + MONTH)).json()
         assert sorted(processed) == [("gmail", "one"), ("telegram", "two")]

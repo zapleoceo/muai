@@ -15,7 +15,13 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
-from brain_search import ann, retrieval
+from brain_search import (
+    ann,
+    retrieval,
+    retrieval_filters,
+    retrieval_primary,
+    retrieval_select,
+)
 from brain_search.scoring import row_similarity, score_rows
 from sqlalchemy.exc import DBAPIError
 from vera_shared.db import vectors
@@ -79,14 +85,14 @@ def test_ann_query_has_a_transaction_scoped_timeout():
 def test_similarity_column_goes_last_so_positions_hold():
     """scoring читает rank и account по позициям 7 и 8 — вставка vec_sim
     в середину сдвинула бы их, и ts_rank стал бы косинусом."""
-    sql = str(retrieval._select(extra_cols="0.0 AS rank, account", join="JOIN",
-                                where="TRUE", order="id", limit_sql="5",
-                                with_vec=True))
+    sql = str(retrieval_select._select(extra_cols="0.0 AS rank, account", join="JOIN",
+                                       where="TRUE", order="id", limit_sql="5",
+                                       with_vec=True))
     select_list = sql.split("FROM events")[0]
     assert select_list.index("AS embedding") < select_list.index("AS rank")
     assert select_list.index("AS vec_sim") < select_list.index("AS is_bot")
-    plain = str(retrieval._select(extra_cols="0.0 AS rank", join="JOIN",
-                                  where="TRUE", order="id", limit_sql="5"))
+    plain = str(retrieval_select._select(extra_cols="0.0 AS rank", join="JOIN",
+                                         where="TRUE", order="id", limit_sql="5"))
     assert "vec_sim" not in plain and "NULL AS embedding" in plain
 
 
@@ -101,14 +107,14 @@ def test_semantic_filter_keeps_project_and_window_but_not_text():
     project = SimpleNamespace(name="itstep")
     rng = (datetime(2026, 9, 1), datetime(2026, 9, 2))
 
-    where, params = retrieval.semantic_filter(project, rng)
+    where, params = retrieval_filters.semantic_filter(project, rng)
     assert "project = :pname" in where and params["t_start"] == rng[0]
 
-    where, params = retrieval.semantic_filter(None, rng)
+    where, params = retrieval_filters.semantic_filter(None, rng)
     assert "occurred_at >= :t_start" in where and "vera_chat" in where
     assert "to_tsquery" not in where
 
-    where, params = retrieval.semantic_filter(None, None)
+    where, params = retrieval_filters.semantic_filter(None, None)
     assert where.startswith("TRUE") and "conversation_with_me" in where
     assert params == {}
 
@@ -177,7 +183,7 @@ class _Ctx:
 
 
 def _patch_fetch(monkeypatch, *, semantic, primary_fails: bool = False):
-    primary = retrieval.Candidates([_row(1)], "fts", ["itstep"])
+    primary = retrieval_select.Candidates([_row(1)], "fts", ["itstep"])
     modes: list[bool] = []
 
     async def _primary(_s, *, with_vec, **_kw):
@@ -187,7 +193,7 @@ def _patch_fetch(monkeypatch, *, semantic, primary_fails: bool = False):
         return primary
 
     monkeypatch.setattr(retrieval, "get_session", lambda: _Ctx())
-    monkeypatch.setattr(retrieval, "_primary", _primary)
+    monkeypatch.setattr(retrieval_primary, "_primary", _primary)
     fetch = AsyncMock(return_value=semantic)
     monkeypatch.setattr(retrieval, "fetch_semantic", fetch)
     fetch.modes = modes
@@ -240,17 +246,17 @@ def test_lock_timeout_is_transaction_scoped_and_short():
 def test_primary_select_without_vector_has_no_join_and_null_embedding():
     """Без вектора запроса event_embeddings не трогается вовсе — ни JOIN, ни
     блокировки; позиция embedding зарезервирована и всегда NULL."""
-    sql = str(retrieval._select(extra_cols="0.0 AS rank", join="LEFT JOIN",
-                                where="TRUE", order="id", limit_sql="5"))
+    sql = str(retrieval_select._select(extra_cols="0.0 AS rank", join="LEFT JOIN",
+                                       where="TRUE", order="id", limit_sql="5"))
     assert "event_embeddings" not in sql and "NULL AS embedding" in sql
 
 
 @pytest.mark.asyncio
 async def test_unscoped_vector_query_keeps_unembedded_recent_rows(monkeypatch):
-    run = AsyncMock(return_value=retrieval.Candidates([], "vector+recent"))
-    monkeypatch.setattr(retrieval, "_run", run)
+    run = AsyncMock(return_value=retrieval_select.Candidates([], "vector+recent"))
+    monkeypatch.setattr(retrieval_primary, "_run", run)
 
-    await retrieval._primary(
+    await retrieval_primary._primary(
         _Session(), ts_query="", acc_words=[], time_range=None,
         project=None, q_vec=[0.1, 0.2], with_vec=True, limit=15,
     )

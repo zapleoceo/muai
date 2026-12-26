@@ -5,7 +5,13 @@ from datetime import datetime
 
 import pytest
 from console_kit import client, console_app
-from dashboard.console.finance import bidv, history, sources
+from dashboard.console.finance import (
+    bidv,
+    budget_agent,
+    history,
+    letter_extract,
+    letter_read,
+)
 from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow
 
@@ -47,7 +53,7 @@ def _allowed(monkeypatch):
 
 
 def parse(body, subject, sender=SENDER, at=datetime(2026, 1, 4, 5), own=frozenset()):
-    found, = sources.extract({"id": 1, "at": at, "account": "fixture", "source": "gmail", "project": "personal",
+    found, = letter_extract.extract({"id": 1, "at": at, "account": "fixture", "source": "gmail", "project": "personal",
                               "triage": {}, "content": body, "meta": {"subject": subject, "from": sender}}, set(), own)
     return found
 
@@ -125,9 +131,9 @@ async def test_late_letter_belongs_to_the_month_of_the_operation(sqlite_db):
     await _letter("late", card(at="31/12/2025 23:50:00"), CARD, datetime(2026, 1, 8, 5))
     await _letter("ahead", card(at="01/01/2026 00:10:00"), CARD, datetime(2025, 12, 31, 16, 30))
     for month, day in (("2025-12", "2025-12-31"), ("2026-01", "2026-01-01")):
-        assert [i["day"] for i in (await sources.BudgetAgent.review(month))["items"]] == [day]
+        assert [i["day"] for i in (await budget_agent.BudgetAgent.review(month))["items"]] == [day]
         assert [i["day"] for i in (await history.history_preview(month))["items"]] == [day]
-    assert not (await sources.BudgetAgent.review("2026-02"))["items"]
+    assert not (await budget_agent.BudgetAgent.review("2026-02"))["items"]
 
 
 @pytest.mark.asyncio
@@ -135,7 +141,7 @@ async def test_refusal_cannot_be_posted_and_a_retry_is_not_a_repeat(sqlite_db):
     refused = await _letter("a", refusal(), DECLINED, datetime(2026, 1, 3, 5))
     broken = await _letter("c", "New template. Paid 90,000 VND", DECLINED, datetime(2026, 1, 3, 5))
     await _letter("b", card(), CARD, datetime(2026, 1, 3, 5))
-    items = (await sources.BudgetAgent.review("2026-01"))["items"]
+    items = (await budget_agent.BudgetAgent.review("2026-01"))["items"]
     assert sorted((i["classification"], i["possible_duplicate"]) for i in items) == [
         ("declined", False), ("declined", False), ("receipt", False)]
     async with client(console_app()) as web:
@@ -198,7 +204,7 @@ async def _three():
 
 
 async def _owner(ident):
-    return (await sources.proposal(f"evt-{ident}-0"))["account_owner"]
+    return (await letter_read.proposal(f"evt-{ident}-0"))["account_owner"]
 
 
 @pytest.mark.asyncio
@@ -208,7 +214,7 @@ async def test_confirming_one_operation_makes_the_account_own(sqlite_db):
     assert await _owner(third) == "self"
     owners = {i["account_owner"] for i in (await history.history_preview("2026-01"))["items"]}
     assert owners == {"self"}
-    page = await sources.BudgetAgent.review("2026-01")
+    page = await budget_agent.BudgetAgent.review("2026-01")
     assert "account_key" not in str(page) and "1111xx2222" not in str(page)
 
 
@@ -257,7 +263,7 @@ def test_bank_confirmed_recipient_belongs_to_one_mailbox_only(two_mailboxes):
     """Счёт, который подтвердил банк, свой только у того пользователя, чьё письмо его назвало."""
     row = {"id": 1, "at": datetime(2026, 1, 4, 5), "source": "gmail", "project": "personal", "triage": {},
            "content": card(), "meta": {"subject": CARD, "from": SENDER}}
-    mine, = sources.extract({**row, "account": "fixture"}, set(), OWN)
-    other, = sources.extract({**row, "account": "relative"}, set(), OWN)
+    mine, = letter_extract.extract({**row, "account": "fixture"}, set(), OWN)
+    other, = letter_extract.extract({**row, "account": "relative"}, set(), OWN)
     assert (mine["payer"], mine["account_owner"]) == ("self", "self")
     assert (other["payer"], other["account_owner"]) == ("unknown", "unknown") and mine["account_key"] != other["account_key"]

@@ -2,6 +2,7 @@ import { api, box, button, empty, errorPanel, h, icon, input, label, number, sel
 import { reconcile } from "../keyed.js";
 import { staleText } from "../stale.js";
 import { capabilityName } from "./broker-labels.js";
+import { requestSettled } from "./broker-request-state.js";
 
 const path = "studio/broker/requests";
 const zone = new Intl.DateTimeFormat().resolvedOptions().timeZone;
@@ -90,6 +91,8 @@ export function brokerRequests(root, ctx = {}) {
   let filterZone = zone;
   let query = new URLSearchParams({ range: "all" });
   let seq = 0, loading = false, listedAt = 0, detailSeq = 0, detailLoading = false, queueAt = 0, readAt = 0;
+  // settled — открытая запись завершена, таймер её не перечитывает; selectedRow — её строка в списке.
+  let settled = false, selectedRow = "", queueSeq = 0;
   let items = [];
   const body = h("tbody");
   const paging = box("breq-paging");
@@ -232,6 +235,8 @@ export function brokerRequests(root, ctx = {}) {
   function openDetails(row) {
     selected = row.ref;
     selectedData = "";
+    selectedRow = JSON.stringify(row);
+    settled = false;
     drawer.hidden = false;
     title.textContent = row.request_id || row.ref;
     details.replaceChildren(sub("Загрузка…"));
@@ -246,6 +251,8 @@ export function brokerRequests(root, ctx = {}) {
     detailLoading = false;
     const previous = selected;
     selected = undefined;
+    selectedRow = "";
+    settled = false;
     drawer.hidden = true;
     rows();
     if (restoreFocus && previous) {
@@ -259,13 +266,15 @@ export function brokerRequests(root, ctx = {}) {
     if (event.key === "Escape") closeDetails(true);
   });
 
+  // Без force — чтение по таймеру: пропускается, пока идёт прежнее, и у завершённой записи.
   async function refreshDetails(force = false) {
-    if (!selected || (detailLoading && !force)) return;
+    if (!selected || (!force && (detailLoading || settled))) return;
     const ticket = ++detailSeq;
     detailLoading = true;
     try {
       const data = await api(path + "/" + encodeURIComponent(selected));
       if (ticket !== detailSeq) return;
+      settled = requestSettled(data);
       const signature = JSON.stringify(data);
       if (signature !== selectedData) {
         details.replaceChildren(...detailsView(data));
@@ -281,8 +290,10 @@ export function brokerRequests(root, ctx = {}) {
   async function refreshQueue() {
     if (Date.now() - queueAt < 15_000) return;
     queueAt = Date.now();
+    const ticket = ++queueSeq;
     try {
       const data = await api(path + "/queue");
+      if (ticket !== queueSeq) return;
       if ("stale" in queue.dataset) { delete queue.dataset.stale; queue.replaceChildren(); }
       for (const [status, name] of [["pending", "В очереди"], ["running", "В работе"]]) {
         let control = queue.querySelector('[data-queue="' + status + '"]');
@@ -302,14 +313,16 @@ export function brokerRequests(root, ctx = {}) {
         control.textContent = name + " · " + number(data.by_status?.[status] ?? 0);
       }
     } catch {
+      if (ticket !== queueSeq) return;
       // Очередь восстанавливается отдельно от списка запросов.
       queue.dataset.stale = "";
       queue.replaceChildren(sub("Очередь не ответила"));
     }
   }
 
+  // force — действие владельца (кнопка, фильтры, сортировка, страница, «Обновить раздел»); без force — таймер.
   async function refresh(force = false) {
-    void refreshDetails();
+    void refreshDetails(force);
     void refreshQueue();
     if (loading && !force) return;
     const cadence = page === 0 && sort === "time" && dir === "desc" ? interval : 20_000;
@@ -324,6 +337,7 @@ export function brokerRequests(root, ctx = {}) {
       items = data.items;
       readAt = Date.now();
       rows();
+      recheckSelected();
       emptyRow.hidden = !!items.length;
       notice.hidden = true;
       const signature = String(page) + ":" + String(data.next_page);
@@ -344,14 +358,30 @@ export function brokerRequests(root, ctx = {}) {
     }
   }
 
+  // Строка завершённой записи в свежем списке изменилась — карточку перечитываем один раз.
+  function recheckSelected() {
+    const row = selected && items.find(item => item.ref === selected);
+    if (!row) return;
+    const signature = JSON.stringify(row);
+    if (signature === selectedRow) return;
+    selectedRow = signature;
+    if (settled) void refreshDetails(true);
+  }
+
+  // Окно закрыто: таймер и наблюдатель останавливаются сразу, поздние ответы отбрасываются.
+  function dispose() {
+    clearInterval(timer);
+    scrollSize.disconnect();
+    ++seq;
+    ++detailSeq;
+    ++queueSeq;
+  }
+
   const timer = setInterval(() => {
-    if (!root.isConnected) {
-      scrollSize.disconnect();
-      clearInterval(timer);
-    }
+    if (!root.isConnected) dispose();
     else if (!document.hidden && root.getClientRects().length) void refresh();
   }, interval);
   if (ctx.params?.requestFilters) aim(ctx.params);
   else turn(0);
-  return { aim, refresh: ({ keepInput } = {}) => refresh(!keepInput) };
+  return { aim, refresh: ({ keepInput } = {}) => refresh(!keepInput), dispose };
 }

@@ -2,7 +2,7 @@
 from datetime import date, datetime
 
 import pytest
-from dashboard.console.finance import ledger, sources
+from dashboard.console.finance import ledger, letter_extract, letter_fold
 
 
 @pytest.fixture
@@ -10,7 +10,7 @@ def parse(monkeypatch):
     monkeypatch.setenv("VERA_FINANCE_SOURCES", '[["gmail","fixture"]]')
 
     def proposals(body, subject="", sender=""):
-        return sources.extract({"id": 1, "at": datetime(2026, 1, 1), "account": "fixture", "source": "gmail",
+        return letter_extract.extract({"id": 1, "at": datetime(2026, 1, 1), "account": "fixture", "source": "gmail",
                                 "project": "personal", "triage": {}, "content": body,
                                 "meta": {"subject": subject, "from": sender}}, set())
     return proposals
@@ -101,7 +101,7 @@ def test_unknown_can_be_dismissed_but_not_posted():
 
 
 def test_paid_receipt_components_not_independent_movements(parse):
-    row, = sources.fold(parse("Subtotal: 10 USD\nTax: 2 USD\nAmount paid: 12 USD", "Payment receipt"), {})
+    row, = letter_fold.fold(parse("Subtotal: 10 USD\nTax: 2 USD\nAmount paid: 12 USD", "Payment receipt"), {})
     assert (row["id"], row["amount"], row["kind"]) == ("evt-1-2", "12", "expense")
     assert [o["id"] for o in row["others"]] == ["evt-1-0", "evt-1-1"]
     # An incomplete or multi-payment document cannot be collapsed by amount.

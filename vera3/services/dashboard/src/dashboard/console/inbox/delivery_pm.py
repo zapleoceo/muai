@@ -1,0 +1,158 @@
+"""Delivery of a card with a PM access policy. Presence is rechecked under the task lock."""
+
+from __future__ import annotations
+
+from collections import Counter
+from datetime import datetime, timedelta
+from functools import partial
+
+from vera_shared.db.models_console import ConsoleStudioItemRow as Item
+from vera_shared.office import common_pool, fitness, pm_models
+from vera_shared.office.dispatch import offers_repo
+from vera_shared.office.dispatch.canary import is_canary
+from vera_shared.office.dispatcher_names import DISPATCHERS, SERVER_DISPATCHER
+from vera_shared.room.personal import is_personal
+from vera_shared.room.task_events import record_event
+
+from dashboard.console.inbox import (
+    delivery_hold,
+    delivery_issue,
+    jobs,
+    pickup_backoff,
+    pool_limits,
+    selection,
+)
+
+
+async def _deliver_pm(db, item, task, now, policy):
+    """Recheck presence under the task lock before every new delivery."""
+    details = before = item.body
+    if policy.get("manual") and (chosen := await pickup_backoff.assigned_at(db, task)):
+        details = pickup_backoff.forget(details, task.responsible, chosen)
+    renewed = "deadline" in item.body and "deadline" not in details
+    busy: set[str] = set()
+    lacking: Counter = Counter()
+    pool = None if policy.get("manual") else await delivery_hold.shared(db, task)
+    needs = await fitness.card_needs(db, task)
+    find = partial(
+        selection.pm_routes, db, now, task.project, policy["title"] + " " + policy["goal"],
+        skip_task=task.task_id, manual=policy.get("manual"), common_pool=bool(pool), busy=busy,
+        account=policy.get("executor_principal"), needs=needs, models=policy.get("models") or ())
+
+    async def routes_now(**kwargs):
+        lacking.clear()  # the reason tells about the last search only
+        return await find(lacking=lacking, **kwargs)
+
+    routes = await routes_now()
+    target = task.responsible
+    deadline = datetime.fromisoformat(details["deadline"]) if details.get("deadline") else None
+    closes = pickup_backoff.closes_at(details)
+    missed = {
+        label: datetime.fromisoformat(at)
+        for label, at in details.get("unanswered_at", {}).items()
+    }
+    for label in details.get("unanswered", ()):
+        missed.setdefault(label, deadline or datetime.fromisoformat(details["at"]))
+    current = routes.get(target)
+    unchanged = (current and not renewed and policy.get("responsible") == target
+                 and current.principal == policy.get("executor_principal"))
+    automatic = task.auto_pickup and not policy.get("manual")
+    if (deadline and closes and now >= deadline and target and target not in DISPATCHERS
+            and (unchanged and details["state"] != "waiting_model"
+                 or automatic and target == details.get("target"))):
+        missed[target] = min(now, closes)
+        if not await pickup_backoff.unread_until(db, task.room, details, now):
+            await pool_limits.missed(db, task, details, missed[target])
+    # A live session can miss one delivery while it is busy. Let new activity
+    # after the missed deadline re-enable it once its growing cooldown has elapsed.
+    backoff = await pickup_backoff.assess(db, task, details, missed, now, manual=not automatic)
+    if backoff.avoid:
+        routes = await routes_now(avoid=backoff.avoid)
+        current = routes.get(target)
+        unchanged = bool(unchanged and current and current.principal == policy.get("executor_principal"))
+        missed.pop("DOT", None)
+    exhausted = pickup_backoff.unavailable(backoff, busy)
+    details = item.body = {**details, pickup_backoff.MISSES: backoff.misses}
+    missed = {
+        label: at for label, at in (missed | backoff.blocked).items()
+        if label in backoff.blocked or label not in routes or not routes[label].seen_at
+        or routes[label].seen_at <= at
+    }
+    expired = set(missed)
+    retry_context = {"unanswered": sorted(expired),
+                     "unanswered_at": {label: jobs.stamp(at) for label, at in missed.items()}}
+    if unchanged and target not in expired and details["state"] != "waiting_model":
+        if not deadline:
+            attempt = details.get("attempt", 0)
+            if attempt:
+                await delivery_issue.issue(db, task, attempt, recipient=current.principal)
+            await delivery_issue._record_sent(db, item, task, now, attempt, recipient=current.principal,
+                                              pool=pool if current.pooled else None)
+        else:
+            jobs.finish(item, "sent", due=min(deadline, now + delivery_issue.CHECK))
+        return False
+    replacement = next((label for label in routes if label not in expired), None)
+    if not replacement:
+        recipient = details.get("recipient")
+        if (automatic and details["state"] == "sent" and target and target not in DISPATCHERS
+                and target == details.get("target") and deadline and now < deadline
+                and recipient and recipient == policy.get("executor_principal")
+                and not await delivery_hold._withdrawn(db, task, details)):
+            # A brief loss of presence must not discard the outstanding pickup request.
+            jobs.finish(item, "sent", due=min(deadline, now + delivery_issue.CHECK))
+            return False
+        if (deadline and now >= deadline and recipient and recipient == policy.get("executor_principal")
+                and await delivery_hold._hold(db, item, task, now, before)):
+            return False
+        reason = (pm_models.waiting(is_personal(task)) if not policy.get("manual")
+                  else "Назначенный владельцем исполнитель пока недоступен.")
+        if not policy.get("manual") and policy.get("models"):
+            reason = selection.waiting_for(policy["models"], lacking) + " " + reason
+        if exhausted:
+            reason = pickup_backoff.reason(exhausted)
+        if not policy.get("manual") and await common_pool.card_closed(db, task):
+            reason += " " + common_pool.DEVICE
+        if not policy.get("manual") and needs:
+            reason += f" {needs}"
+        if automatic:
+            if target != SERVER_DISPATCHER:
+                task.responsible, task.updated_at = SERVER_DISPATCHER, now
+                if deadline and task.next_checkpoint_at in (deadline, closes):
+                    task.next_checkpoint_at = None
+                pm = await db.get(Item, ("office_pm", task.task_id))
+                pm.body = {**pm.body, "responsible": SERVER_DISPATCHER,
+                           "executor_principal": None, "executor_model": None}
+            if target != SERVER_DISPATCHER or exhausted and details.get("reason") != reason:
+                await record_event(
+                    db, room=task.room, task_id=task.task_id, kind="metadata_updated",
+                    agent="office_dashboard", source_kind="service", text=reason,
+                    data={"responsible": SERVER_DISPATCHER, "delivery": "waiting_model"},
+                )
+            pending = {k: v for k, v in details.items()
+                       if k not in {"deadline", "sent_at", "recipient", "pool", pickup_backoff.WAIT}}
+            item.body = await pickup_backoff.settle(
+                db, task, {**pending, "target": SERVER_DISPATCHER}, exhausted)
+        jobs.finish(item, "waiting_model", reason=reason, **retry_context,
+                    due=now + timedelta(seconds=15))
+        return automatic and is_canary(task.project)
+    route = routes[replacement]
+    await offers_repo.withdraw_open(db, task.room, task.task_id, now, "reassigned")
+    attempt = details.get("attempt", 0) + 3
+    task.responsible = replacement
+    task.updated_at = now
+    task.next_checkpoint_at = now + delivery_issue.ACK
+    pm = await db.get(Item, ("office_pm", task.task_id))
+    pm.body = {**pm.body, "responsible": replacement, "executor_principal": route.principal,
+               "executor_model": route.model,
+               "executor_reason": selection.route_reason(route) if policy.get("models") else None}
+    if policy.get("models") and route.below and pm.body.get("trusted", True) and not pm.body.get("qa_required"):
+        # A model below the brief is checked by QA, as the reason says. Once per card.
+        pm.body = {**pm.body, "qa_required": True}
+        await record_event(db, room=task.room, task_id=task.task_id, kind="qa_required", agent="office_dashboard",
+                           source_kind="service", data={"role": "developer", **{k: pm.body.get(k) for k in (
+                               "complexity", "models", "qa_required", "decision_reason", "executor_model")}})
+    await delivery_issue.issue(db, task, attempt, recipient=route.principal)
+    item.body = {k: v for k, v in details.items() if k != "reason"} | retry_context
+    await delivery_issue._record_sent(db, item, task, now, attempt, recipient=route.principal,
+                                      pool=pool if route.pooled else None)
+    return False

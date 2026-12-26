@@ -34,7 +34,7 @@ async def test_pm_rollback_then_reuse_brief_and_both_receipts(sqlite_db, monkeyp
     assert result["preparing"] and (await submit("b"))["task_id"] == key
     assert (await studio_tasks.preparations())["items"][0]["status"] == "queued"
     with monkeypatch.context() as m:
-        m.setattr(pm.delivery, "issue", AsyncMock(side_effect=RuntimeError("delivery")))
+        m.setattr(pm.delivery_issue, "issue", AsyncMock(side_effect=RuntimeError("delivery")))
         assert await pm.tick()
     assert (await st.require(pm.KIND, key))["state"] == "retry"
     async with sqlite_db() as db:

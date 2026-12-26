@@ -5,7 +5,8 @@ from datetime import datetime
 
 import pytest
 from brain_search.query_parse import ProjectScope
-from brain_search.retrieval import LinkScope, _exact_rows
+from brain_search.retrieval_exact import _exact_rows
+from brain_search.retrieval_filters import LinkScope
 from vera_shared.db.models import EventRow
 from vera_shared.db.models_graph import EntityRow
 from vera_shared.db.models_links import EventEntityRow
