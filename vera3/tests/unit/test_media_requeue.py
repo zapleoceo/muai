@@ -14,9 +14,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock
 
 import pytest
-from sqlalchemy import select
-from vera_shared import chat_activity, control, media_requeue, media_whatsapp
-from vera_shared.db.models import EventRow, UsageLogRow
+from vera_shared import chat_activity, media_requeue
 
 _SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "media_requeue.py"
 _T0 = datetime(2026, 8, 27, 9, 0)
@@ -71,8 +69,7 @@ async def _status(get_session, source_event_id):
 
 def _wire(mp, requeue, sqlite_db):
     mp.setattr(requeue, "get_session", sqlite_db)
-    for module in (chat_activity, control, media_whatsapp):
-        mp.setattr(module, "get_session", sqlite_db)
+    mp.setattr(chat_activity, "get_session", sqlite_db)
 
 
 @pytest.mark.asyncio
@@ -126,39 +123,10 @@ async def test_top_up_takes_private_whatsapp_images_only(sqlite_db, requeue, mon
     for chat_id, kind, chat_kind, recognition, permanent in cases:
         await _event(sqlite_db, source="whatsapp", chat_id=chat_id, media_kind=kind, chat_kind=chat_kind,
                      status="done", recognition=recognition, permanent=permanent)
-    assert await requeue.top_up(min_own=5, dry_run=False) == (0, 0, 0)   # off until it has a start time
-    await control.set_control(media_whatsapp.SINCE_KEY, "2020-01-01T00:00:00")
     await requeue.top_up(min_own=5, dry_run=False)
     taken = {chat_id for chat_id, kind, *_ in cases
              if (await _status(sqlite_db, f"tg:{chat_id}:{kind}:done:"))[0] == "media_pending"}
     assert taken == {1, 2}
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(("spent", "queued", "old", "new"), [(0.0, 0, 2, 1), (0.98, 0, 0, 1), (0.0, 1, 1, 1)])
-async def test_old_whatsapp_images_stop_at_their_budget(sqlite_db, requeue, monkeypatch, spent, queued, old, new):
-    """The money already spent and what still waits in the queue both count. New images are not limited here."""
-    _wire(monkeypatch, requeue, sqlite_db)
-    monkeypatch.setattr(media_whatsapp, "OLD_BUDGET_USD", 1.0)
-    monkeypatch.setattr(media_whatsapp, "WORST_USD", 0.4)
-    await control.set_control(media_whatsapp.SINCE_KEY, "2026-12-26T00:00:00")
-    for chat_id in range(1, 6):
-        await _event(sqlite_db, source="whatsapp", chat_id=chat_id, media_kind="image", chat_kind="private",
-                     status="media_pending" if chat_id == 5 and queued else "done",
-                     recognition="ok_broker" if chat_id == 5 and not queued else None,
-                     occurred_at=datetime(2026, 12, 27 if chat_id == 1 else 1))
-    async with sqlite_db() as s:
-        rows = (await s.execute(select(EventRow).order_by(EventRow.id))).scalars().all()
-        s.add(UsageLogRow(provider="p", model="m", capability="vision", tokens_in=1, tokens_out=1, success=True,
-                          cost_usd=spent, workflow="media_vision", event_id=rows[-1].id))
-        await s.commit()
-
-    await requeue.top_up(min_own=5, dry_run=False)
-
-    async with sqlite_db() as s:
-        taken = [row.occurred_at.day == 27 for row in (await s.execute(select(EventRow).where(
-            EventRow.triage_status == "media_pending"))).scalars()]
-    assert (taken.count(False) - queued, taken.count(True)) == (old, new)
 
 
 class TestSweep:

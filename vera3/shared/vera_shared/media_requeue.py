@@ -31,7 +31,7 @@ from datetime import datetime, timedelta
 
 from sqlalchemy import bindparam, select, text
 
-from vera_shared import media_backlog, media_whatsapp
+from vera_shared import media_backlog
 from vera_shared.chat_activity import min_own_messages, own_message_count
 from vera_shared.control import get_control, set_control
 from vera_shared.db.advisory import try_advisory_lock
@@ -190,11 +190,6 @@ async def top_up(min_own: int, dry_run: bool) -> tuple[int, int, int]:
     #
     # Из WhatsApp берём картинки личных чатов: участие в группах считается только по
     # Telegram. Аудио WhatsApp сюда не входит. `media_text` ставит разовый прогон.
-    # Без времени включения не берём ничего, старые — в пределах бюджета.
-    since = await media_whatsapp.since()
-    whatsapp = "" if since is None else (
-        "OR (e.source = 'whatsapp' AND e.metadata->>'media_kind' = 'image' AND e.metadata->>'media_text' IS NULL)")
-    old = "false" if since is None else "e.source = 'whatsapp' AND e.occurred_at < :since"
     candidates = await _rows(f"""
         WITH own AS (
             SELECT {peer_sql()} AS chat_id, COUNT(*) AS n
@@ -206,11 +201,12 @@ async def top_up(min_own: int, dry_run: bool) -> tuple[int, int, int]:
         SELECT e.id,
                {peer_sql(aliased=True)} AS chat_id,
                e.metadata->>'chat_kind'  AS chat_kind,
-               e.metadata->>'media_kind' AS media_kind,
-               {old} AS old_whatsapp
+               e.metadata->>'media_kind' AS media_kind
         FROM events e
         LEFT JOIN own ON own.chat_id = {peer_sql(aliased=True)}
-        WHERE (e.source = 'telegram' {whatsapp})
+        WHERE (e.source = 'telegram'
+               OR (e.source = 'whatsapp' AND e.metadata->>'media_kind' = 'image'
+                   AND e.metadata->>'media_text' IS NULL))
           AND (
                 e.metadata->>'media_recognition' = 'failed'
              OR (e.metadata->>'media_recognition' IS NULL
@@ -229,13 +225,10 @@ async def top_up(min_own: int, dry_run: bool) -> tuple[int, int, int]:
                  e.occurred_at DESC
         LIMIT :lim
     """, lim=need * 2, min_own=min_own, kinds=sorted(RECOGNIZED_MEDIA_KINDS),
-        _expanding=("kinds",), **({} if since is None else {"since": since}))
+        _expanding=("kinds",))
     verdicts = await _verdicts(candidates, min_own)
     # Порядок из SQL сохраняем: голосовые вперёд, дальше свежие.
-    allowed = [row for row in candidates if verdicts[row["id"]] is None]
-    old_ids = [row["id"] for row in allowed if row["old_whatsapp"]]
-    over = set(old_ids[await media_whatsapp.old_allowance(since):]) if since and old_ids else set()
-    take = [row["id"] for row in allowed if row["id"] not in over][:need]
+    take = [row["id"] for row in candidates if verdicts[row["id"]] is None][:need]
     added = len(take)
     if take and not dry_run:
         added = await _retag(take, status="media_pending",

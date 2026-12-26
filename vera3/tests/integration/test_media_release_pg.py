@@ -192,20 +192,6 @@ async def test_a_whatsapp_row_goes_through_the_same_queue(session):
         assert await s.scalar(text("SELECT triage_status FROM events")) == "pending"
 
 
-async def test_the_queue_takes_old_whatsapp_images_within_the_budget(session, monkeypatch):
-    from sqlalchemy import text
-    from vera_shared import chat_activity, control, media_requeue, media_whatsapp
-
-    for module in (chat_activity, control, media_requeue, media_whatsapp):
-        monkeypatch.setattr(module, "get_session", session.begin)
-    async with session.begin() as s:
-        await s.execute(text("""UPDATE events SET source = 'whatsapp', triage_status = 'done', metadata =
-            CAST('{"media_kind": "image", "chat_kind": "private"}' AS jsonb)"""))
-    assert (await media_requeue.top_up(5, False))[1] == 0
-    await control.set_control(media_whatsapp.SINCE_KEY, "2100-01-01T00:00:00")
-    assert (await media_requeue.top_up(5, False))[1] == 1
-
-
 async def run_out(session) -> None:
     from sqlalchemy import text
 
