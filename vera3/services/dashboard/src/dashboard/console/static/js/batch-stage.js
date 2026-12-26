@@ -17,9 +17,6 @@ export const notStarted = (item) => ["given", "next", "waiting"].includes(item.b
 /** Другой вопрос: молчание о карточке ещё не застой. У той, чья очередь давно подошла, это уже проблема. */
 export const mayBeSilent = (item) => notStarted(item) && !item.batch.overdue;
 
-/** Название столбца со ждущими: срока у выданных и не начатых нет. */
-export const waitingTitle = (items = []) => (items.some(notStarted) ? "Ждут" : "Ждут срока");
-
 /** Подпись вместо «в работе», «нет движения» и «никто не взял» или null, если обычная подпись верна. */
 export function batchStatus(item) {
   const stage = item.batch?.stage;

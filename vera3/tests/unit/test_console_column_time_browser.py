@@ -77,7 +77,7 @@ async def test_titles_follow_the_board(served, chromium, width) -> None:
                 f"async () => (await import('/console/static/{STATIC_VERSION}/js/store.js')).store.refresh('tasks')")
 
         await shows("work", "В работе (15 мин — 2 ч)", 3)
-        await shows("waiting", "Ждут срока (10 мин — 3 дн)", 2)
+        await shows("waiting", "Ждут события (10 мин — 3 дн)", 2)
         for column in ("new", "stuck", "me", "done"):
             await expect(root.locator(f"[data-column={column}] .kcol-range")).to_have_count(0)
         for head in await root.locator(".kcol-head").all():
@@ -90,23 +90,23 @@ async def test_titles_follow_the_board(served, chromium, width) -> None:
         project = root.get_by_role("combobox", name="Проект")
         await project.select_option(label="Other")
         await shows("work", "В работе (2 ч)", 1)
-        await shows("waiting", "Ждут срока (3 дн)", 1)
+        await shows("waiting", "Ждут события (3 дн)", 1)
         await project.select_option("")
         await shows("work", "В работе (15 мин — 2 ч)", 3)
 
         page.on("request", lambda request: calls.append(request.url) if "/api/queue/" in request.url else None)
         await page.clock.run_for(5 * 60_000)  # the time goes by, the board is the same
-        await shows("waiting", "Ждут срока (5 мин — 3 дн)", 2)
+        await shows("waiting", "Ждут события (5 мин — 3 дн)", 2)
         await page.clock.run_for(7 * 60_000)
-        await shows("waiting", "Ждут срока (сейчас — 3 дн)", 2)
+        await shows("waiting", "Ждут события (сейчас — 3 дн)", 2)
         assert calls == []
 
         await reread(short, long, _item("w-4", remaining_hours=5), soon)
         await shows("work", "В работе (15 мин — 5 ч)", 3)
-        await shows("waiting", "Ждут срока (сейчас)", 1)
+        await shows("waiting", "Ждут события (сейчас)", 1)
         await reread(_item("w-3"), _wait("t-3", None))
         await shows("work", "В работе", 2)
-        await shows("waiting", "Ждут срока", 0)
+        await shows("waiting", "Ждут события", 0)
         await reread()
         await shows("work", "В работе", 0)
         assert errors == []

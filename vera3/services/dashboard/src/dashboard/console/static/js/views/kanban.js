@@ -1,7 +1,7 @@
 /** Доска без переключателей и без перерисовки: старая задача сверху, новая — внизу колонки.
  * Данные — ресурс `tasks` хранилища; сигнал меняет только карточки с другой подписью
  * (docs/console-live-store.md). */
-import { batchText, waitingTitle } from "../batch-stage.js";
+import { batchText } from "../batch-stage.js";
 import { h } from "../dom.js";
 import { executorLine, executorOf, otherResponsible } from "../executor.js";
 import { revisions } from "./revision.js";
@@ -12,8 +12,7 @@ import { checkpointText, firstSentence, GROUPS, statusPill, statusText, statusTi
 import { RANGES } from "./column-time.js";
 import { waitFacts } from "./wait-facts.js";
 
-const TITLES = { me:"Ждут ответа", new:"Новые", work:"В работе", waiting:"Ждут срока", stuck:"Проблемы", done:"Готово" };
-const COLUMNS = GROUPS.map(([id]) => [id, TITLES[id]]);
+const COLUMNS = GROUPS;
 const created = item => item.created_at ? parseUtc(item.created_at).getTime() : NaN;
 function oldestFirst(a, b) {
   const x = created(a), y = created(b);
@@ -185,9 +184,6 @@ export function kanbanBoard({ firstColumn = null, open, loadCompleted }) {
         { key: taskKey, sig: cardSig, create: (item) => card(item, open) });
       held ||= stats.held;
     });
-    const waiting = columns[COLUMNS.findIndex(([id]) => id === "waiting")], title = waitingTitle(groups.waiting);
-    setText(waiting.querySelector(".kcol-title"), title);
-    if (waiting.getAttribute("aria-label") !== title) waiting.setAttribute("aria-label", title);
     shownGroups = groups;
     ranges();
     counts(completed);

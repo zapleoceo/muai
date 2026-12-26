@@ -294,7 +294,7 @@ export function ownerAnswered(room, id, qid) {
 export function groupTasks(items, { archive = false } = {}) {
   const groups = Object.fromEntries(GROUPS.map(([id]) => [id, []]));
   for (const item of items) {
-    const group = statusOf(item).group;
+    const group = Object.hasOwn(groups, item.board_stage) ? item.board_stage : statusOf(item).group;
     if (group !== "done" || item.closed_24h || (archive && item.state === "done")) groups[group].push(item);
   }
   return groups;

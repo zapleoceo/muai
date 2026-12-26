@@ -6,6 +6,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, SerializerFunctionWrapHandler, model_serializer
 from vera_shared.office.batch_stages import StageName
+from vera_shared.room.attention import BoardStage
 
 
 class Availability(BaseModel):
@@ -73,6 +74,7 @@ class QueueItem(BaseModel):
     area: Literal["work", "personal"]
     priority: int
     state: str
+    board_stage: BoardStage | None = None
     state_label: str
     attention_reason: str | None = None
     state_since: datetime | None
@@ -116,7 +118,7 @@ class QueueItem(BaseModel):
     @model_serializer(mode="wrap")
     def _without_empty(self, dump: SerializerFunctionWrapHandler) -> dict[str, Any]:
         data = dump(self)
-        for key in ("batch", "review", "wait_basis", "wait_obstacle", "revisions"):
+        for key in ("batch", "review", "wait_basis", "wait_obstacle", "revisions", "board_stage"):
             if data.get(key) is None:
                 data.pop(key, None)
         return data

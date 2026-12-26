@@ -268,7 +268,8 @@ async def board_waits(items: list[TaskItem], now: datetime, rules: AreaRules) ->
         found = await _open_dependencies(s, rows)
         questions = await _agent_questions(s, rows, now)
         review = await _reviews(s, rows)
-        batch = await _stages(s, batched, now)
+        batch = {_key(item.row): _batch(item.attention.batch_stage) for item in opened if item.attention.batch_stage}
+        batch.update(await _stages(s, batched - batch.keys(), now))
     waits: dict[Key, WaitsFor] = {}
     held: dict[Key, datetime] = {}
     for item in opened:

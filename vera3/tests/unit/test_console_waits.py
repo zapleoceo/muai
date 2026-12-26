@@ -19,10 +19,12 @@ from vera_shared.db.models_room import (
     RoomTaskQuestionRow,
     RoomTaskRow,
 )
+from vera_shared.office.revision_snapshot import Snapshot
 from vera_shared.pult_bridge import ACTOR, SEAT
 from vera_shared.room import privacy
 from vera_shared.room.owner_actions import pause_by_owner
 from vera_shared.room.owner_task_actions import snooze_by_owner
+from vera_shared.room.task_attention import tasks_with_attention
 from vera_shared.timeutil import utc_naive_now
 
 pytestmark = pytest.mark.asyncio
@@ -297,6 +299,30 @@ async def test_review_place_is_the_last_word_of_the_reviewer(sqlite_db, kinds, p
     assert "review" not in board["none"].model_dump()
     changed = next(i for i in (await queue_changes(0, now, active_only=True)).items if i.task_id == "T")
     assert changed.review == place
+    stage = {"check": "check", "passed": "release", None: "work"}[place]
+    assert board["T"].board_stage == changed.board_stage == stage
+
+
+async def test_board_delta_and_room_distinguish_wait_review_release_and_pause(sqlite_db):
+    now = utc_naive_now()
+    before = now - timedelta(minutes=3)
+    reviewed = {"repo": "muai", "pr": 51, "sha": "a" * 40, "project": "muai"}
+    await _seed(sqlite_db,
+                _card("event", now, waiting_until=now + timedelta(hours=2)), _event("event", "waiting", before),
+                _card("review", now), _event("review", "qa_submitted", before),
+                _card("release", now), _event("release", "qa_passed", before),
+                _card("moved", now, project="muai"), _event("moved", "qa_passed", before, data=reviewed),
+                Snapshot(repo="muai", number=51, checked=now, attempted=now, facts={"sha": "b" * 40}),
+                _card("pause", now), _event("pause", "qa_passed", before))
+    await pause_by_owner(room="main", task_id="pause", reason="подождать")
+    expected = {"event": "waiting", "review": "check", "release": "release", "moved": "check", "pause": "paused"}
+    assert {key: item.board_stage for key, item in (await _board(now)).items()} == expected
+    delta = await queue_changes(0, now, active_only=True)
+    assert {item.task_id: item.board_stage for item in delta.items} == expected
+    async with sqlite_db() as db:
+        rows = [await db.get(RoomTaskRow, ("main", key)) for key in expected]
+        shown = await tasks_with_attention(db, rows, now)
+    assert {card["task_id"]: card["attention"]["board_stage"] for card in shown} == expected
 
 
 async def test_delta_agrees_with_the_board(sqlite_db):

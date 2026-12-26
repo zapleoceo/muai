@@ -21,12 +21,23 @@ from vera_shared.db.models_room import (
     RoomTaskRow,
 )
 from vera_shared.office import pm_engine
+from vera_shared.office.batch_stages import NOT_STARTED, Stage, batch_stages
 from vera_shared.office.question_route import jira_only
+from vera_shared.office.revision_snapshot import Pair, Snapshot, read_snapshots
 from vera_shared.room.attention import (
     BLOCKED,
+    CANCELLED,
+    DONE,
+    IN_PROGRESS,
+    LEASE_EXPIRED,
+    NEEDS_OWNER,
+    PAUSED,
+    RECOVERY_HOLD,
+    STALE_PROGRESS,
     UNASSIGNED,
     WAITING,
     Attention,
+    BoardStage,
     attention,
     attention_dict,
 )
@@ -42,6 +53,7 @@ from vera_shared.room.owner_block import (
     snooze_event,
     snooze_of,
 )
+from vera_shared.room.personal import is_personal
 from vera_shared.room.review_guard import SUBMISSIONS, hand_in_news, handed_in
 from vera_shared.room.task_view import task_dict
 from vera_shared.room.work_start import BATCH
@@ -49,6 +61,54 @@ from vera_shared.timeutil import parse_iso_naive
 
 CLAIMED, SNOOZE, HAND_IN = "claimed", "snooze", "hand_in"
 _LATEST_QA = "latest_qa"
+_READY_TO_RELEASE = ("qa_passed", "qa_deployed")
+
+
+def _reviewed_pr(row: RoomTaskRow, qa: LastEvent | None) -> Pair | None:
+    if not qa or qa[1] not in _READY_TO_RELEASE or is_personal(row):
+        return None
+    data = qa[3] or {}
+    repo, pr = data.get("repo"), data.get("pr")
+    if data.get("project") == row.project and isinstance(repo, str) and type(pr) is int and pr > 0:
+        return repo, pr
+    return None
+
+
+def _head_changed(qa: LastEvent, snapshot: Snapshot | None) -> bool:
+    if not snapshot or not snapshot.checked or snapshot.checked < qa[2]:
+        return False
+    sha = (qa[3] or {}).get("sha")
+    head = (snapshot.facts or {}).get("sha")
+    return bool(sha and head and sha != head)
+
+
+def _board_stage(row: RoomTaskRow, att: Attention, now: datetime,
+                 marks: dict[str, LastEvent], batch: Stage | None, snapshot: Snapshot | None) -> BoardStage:
+    """Одна стадия для доски и списка агентов поверх исходного состояния карточки."""
+    if att.state in (DONE, CANCELLED):
+        return "done"
+    if att.owner_paused or att.state == PAUSED:
+        return "paused"
+    if att.question_blocked or att.dependency_blocked:
+        return "stuck"
+    if att.state == NEEDS_OWNER or att.question_with or row.waiting_decision_owner == "owner":
+        return "me"
+    qa = marks.get(_LATEST_QA)
+    if qa and qa[1] in _READY_TO_RELEASE:
+        return "check" if _head_changed(qa, snapshot) else "release"
+    if (qa and qa[1] in ("qa_submitted", "qa_running", "qa_fallback")) or handed_in(marks.get(HAND_IN)):
+        return "check"
+    if att.state == RECOVERY_HOLD:
+        return "stuck"
+    if row.waiting_decision_owner or att.state == WAITING or row.waiting_until and row.waiting_until > now:
+        return "waiting"
+    if batch and batch.name in NOT_STARTED and att.state in (IN_PROGRESS, STALE_PROGRESS) and not row.waiting_until:
+        return "stuck" if batch.overdue else "waiting"
+    if att.state in (BLOCKED, LEASE_EXPIRED, STALE_PROGRESS) or row.waiting_until:
+        return "stuck"
+    if att.state == UNASSIGNED or not row.lease_holder:
+        return "new"
+    return "work"
 
 
 async def _question_helpers(s: AsyncSession, cards: dict[tuple[str, str], RoomTaskRow],
@@ -141,7 +201,7 @@ async def attention_map(s: AsyncSession, rows: list[RoomTaskRow],
         answered |= first_answered
         helpers |= await _question_helpers(s, {key: cards[key] for key in part})
     slots = attention_slots()
-    if latest_qa is not None:
+    if for_display or latest_qa is not None:
         slots[_LATEST_QA] = RoomTaskEventRow.kind.in_(("qa_required", *SUBMISSIONS))
     last = await last_events(s, cards, slots)
     found: dict[Key, Attention] = {}
@@ -166,6 +226,15 @@ async def attention_map(s: AsyncSession, rows: list[RoomTaskRow],
     # Supervision must still reconcile deadlines even when a dependency is missing.
     if for_display:
         await _dependencies(s, cards, found)
+        batched = {key for key, details in found.items() if details.batched}
+        stages = await batch_stages(s, batched, now) if batched else {}
+        reviewed = {key: pr for key, row in cards.items() if (pr := _reviewed_pr(row, last.get(key, {}).get(_LATEST_QA)))}
+        snapshots = await read_snapshots(s, set(reviewed.values()))
+        for key, row in cards.items():
+            batch = stages.get(key)
+            snapshot = snapshots.get(reviewed[key]) if key in reviewed else None
+            stage = _board_stage(row, found[key], now, last.get(key, {}), batch, snapshot)
+            found[key] = replace(found[key], board_stage=stage, batch_stage=batch)
     return found
 
 
