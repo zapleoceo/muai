@@ -1,6 +1,7 @@
 """Раздел «Финансы» целиком в Chromium: баланс и счета, календарь, старые переходы. Имена и суммы выдуманы."""
 from __future__ import annotations
 
+import asyncio
 import time
 from datetime import date, timedelta
 
@@ -161,6 +162,73 @@ async def test_history_filters_never_hide_what_waits_for_review(served, chromium
         await view.get_by_role("button", name="Календарь", exact=True).click()
         await view.get_by_role("region", name="Впереди").wait_for()
         assert [u.split("/api/finance")[1].split("?")[0] for u in asked] == ["/calendar/month"]
+        assert not errors
+    finally:
+        await page.context.close()
+
+
+async def test_a_late_queue_answer_does_not_replace_the_newer_one(served, chromium, household):
+    for key, title, day in (("dec", "Декабрьская неясная", household), ("nov", "Ноябрьская неясная", date(2026, 11, 10))):
+        await journal(key, kind="expense", title=title, amount="6", day=day, payer="unknown")
+    page, errors = await browser.open_console(chromium, served, 1280, "#finance")
+    release, asked = asyncio.Event(), []
+
+    async def queue(route):
+        month = route.request.url.split("month=")[1]
+        asked.append(month)
+        answer = await (await route.fetch()).json()
+        if month == "2026-12":
+            await release.wait()
+        # Журнал приходит в очередь за любой месяц: в каждом ответе остаётся своя строка, чтобы их различить.
+        await route.fulfill(json={**answer, "items": [r for r in answer["items"] if r["movement_day"].startswith(month)]})
+
+    try:
+        await page.route("**/api/finance/queue?**", queue)
+        view = browser.window(page, "finance").locator(".fin-page")
+        await view.get_by_role("button", name="На разбор", exact=True).click()
+        await view.get_by_text("Собираем очередь…", exact=True).wait_for()
+        await view.get_by_role("button", name="Ручной журнал и исключения").click()
+        await view.get_by_label("Период", exact=True).fill("2026-11")
+        await view.locator(".fin-month", has_text="ноябрь 2026").wait_for()
+        await view.get_by_role("button", name="Баланс и история", exact=True).click()
+        newer, late = (view.get_by_text(title, exact=True) for title in ("Ноябрьская неясная", "Декабрьская неясная"))
+        await newer.wait_for()
+        async with page.expect_event("requestfinished", lambda r: "/queue?" in r.url and "month=2026-12" in r.url):
+            release.set()
+        await page.evaluate("() => new Promise(done => setTimeout(done, 500))")  # экран успел бы нарисовать поздний ответ
+        assert await newer.is_visible() and await late.count() == 0
+        assert asked[:2] == ["2026-12", "2026-11"]
+        assert not errors
+    finally:
+        release.set()
+        await page.context.close()
+
+
+async def test_older_page_joins_the_history(served, chromium, household):
+    page, errors = await browser.open_console(chromium, served, 1280, "#tasks")
+    asked: list[str] = []
+
+    async def overview(route):
+        report = await (await route.fetch(url=route.request.url.split("?")[0])).json()
+        if "?" not in route.request.url:
+            return await route.fulfill(json={**report, "next": {"before": "fixture"}})
+        asked.append(route.request.url.split("?")[1])
+        known = next(row for row in report["items"] if row["title"] == "Рынок")
+        older = {**known, "id": "older", "title": "Ранняя покупка", "day": "2026-08-02", "movement_day": "2026-08-02"}
+        return await route.fulfill(json={**report, "items": [known, older], "next": None})
+
+    try:
+        await page.route("**/api/finance/overview**", overview)
+        await page.evaluate("location.hash='finance'")
+        history = browser.window(page, "finance").get_by_role("region", name="История транзакций")
+        more = history.get_by_role("button", name="Загрузить более ранние операции")
+        await more.wait_for()
+        assert await history.get_by_text("Ранняя покупка", exact=True).count() == 0
+        await more.click()
+        await history.get_by_text("Ранняя покупка", exact=True).wait_for(timeout=8000)
+        assert await history.get_by_text("Рынок", exact=True).count() == 1  # знакомая строка второй раз не встаёт
+        assert await history.get_by_text("Кафе Луна", exact=True).count() == 1
+        assert await more.count() == 0 and asked == ["before=fixture"]
         assert not errors
     finally:
         await page.context.close()

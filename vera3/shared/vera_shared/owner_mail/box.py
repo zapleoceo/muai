@@ -23,8 +23,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
 from vera_shared.owner_mail.policy import OUTCOMES, Outcome, Topic, digest_time
+from vera_shared.telegram_send import classify_send_error
 from vera_shared.voice_help.chat_echo import times_shown, visible_text
-from vera_shared.voice_help.delivery_claim import classify_send_error
 from vera_shared.voice_help.send_policy import (
     CLAIM_TIMEOUT,
     MAX_RESULT_AGE,

@@ -160,6 +160,9 @@ async def test_office_queue_saves_and_activates_in_one_request(served, chromium)
     await context.close()
 
 
+FOCUSED = "node => node === document.activeElement"
+
+
 @pytest.mark.parametrize("touch", [False, True])
 async def test_reorder_steps_and_keep_settings(served, chromium, touch):
     context = await chromium.new_context(viewport={"width": 375 if touch else 1280, "height": 880},
@@ -253,7 +256,9 @@ async def test_reorder_steps_and_keep_settings(served, chromium, touch):
         await page.mouse.move(**end, steps=8)
         await page.mouse.up()
     assert steps[1]["model"] in await rows.first.locator(".bq-model-picker option:checked").inner_text()
+    assert await target_grip.evaluate(FOCUSED)  # фокус идёт за перенесённым шагом
     await rows.first.get_by_role("button", name="Перетащить шаг 1", exact=False).press("ArrowDown")
+    assert await target_grip.evaluate(FOCUSED)
     picker = view.get_by_role("combobox", name="Модель шага 1")
     assert steps[0]["model"] in await picker.locator("option:checked").inner_text()
     await picker.locator("option", has_text="Terra fixture").wait_for(state="attached")
@@ -722,3 +727,72 @@ async def test_an_agent_chain_is_models_order_and_timeouts(served, chromium, wid
     await view.get_by_text("Всего до 38 с", exact=False).wait_for()
     assert not errors
     await context.close()
+
+
+async def test_queue_calculations_without_dom(served, chromium):
+    """Сроки, черновики, проверка и тело сохранения считаются без формы."""
+    page, errors = await browser.open_console(chromium, served, 1280)
+    try:
+        found = await page.evaluate("""async () => {
+          const c = await import('./static/js/views/broker-queue-calc.js');
+          const fresh = c.formDrafts(null);
+          const video = c.formDrafts({capability: 'video', deadline_ms: 200000,
+            steps: [{provider: 'gemini', model: 'm', timeout_ms: 100000}]});
+          const tier = (step, model) => { c.setModelTier(step, model); return step.tier ?? null; };
+          return {
+            fresh: [fresh.sourceIsVideo, fresh.otherDraft, fresh.videoDraft],
+            video: [video.sourceIsVideo, video.otherDraft.deadline, video.videoDraft.deadline,
+              video.videoDraft.steps === video.initialSteps],
+            kept: [c.keptMs(null, []), c.keptMs({deadline_ms: 90000}, [{timeout_ms: 20000}]),
+              c.keptMs({deadline_ms: 90000}, [{timeout_ms: 100000}]),
+              c.keptMs({deadline_ms: 30000}, [{timeout_ms: 50000}])],
+            needed: c.neededMs([{timeout_ms: 0}, {timeout_ms: 5000}]),
+            total: [c.totalMs([{timeout_ms: 20000}], 0), c.totalMs([{timeout_ms: 20000}], 90000)],
+            add: [c.videoStepTimeout([{timeout_ms: 3400000}]), c.videoStepTimeout([{timeout_ms: 3500000}])],
+            problems: [
+              c.stepsProblem({steps: [{provider: 'g'}], video: true, needed: 1, deadlineMs: 2}),
+              c.stepsProblem({steps: [{provider: 'g', model: 'a'}, {provider: 'g', model: 'a'}], video: true,
+                needed: 1, deadlineMs: 2}),
+              c.stepsProblem({steps: [{provider: 'g', model: 'a'}], video: true, needed: 3, deadlineMs: 2}),
+              c.stepsProblem({steps: [{provider: ''}], video: false, needed: 3, deadlineMs: 2}),
+              c.stepsProblem({steps: [{provider: 'g'}], video: false, needed: 3, deadlineMs: 2})],
+            agent: c.saveBody({queue: {active_version: 3}, agent: true, video: false, steps: [{provider: 'p'}],
+              capability: 'structured', deadlineMs: 30000, output: 'auto', dataPolicy: 'personal_ok',
+              concurrency: '', budget: '', budgetNumber: NaN}),
+            created: c.saveBody({queue: undefined, agent: false, video: false, steps: [{provider: 'p', timeout_ms: 9000}],
+              capability: 'structured', deadlineMs: 40000, output: 'auto', dataPolicy: 'no_personal',
+              concurrency: '2', budget: '0', budgetNumber: 0, kind: 'request_type'}),
+            tiers: [tier({tier: 'free'}, {id: 'x', owned_by: 'codex-sub'}),
+              tier({}, {id: 'a:free', owned_by: 'openrouter'}), tier({tier: 'free'}, {id: 'b', owned_by: 'gemini'}),
+              tier({tier: 'free'}, {id: 'l', owned_by: 'ollama', billing_type: 'local'})],
+            archived: [c.archived({kind: 'agent', active_version: null, name: 'agent.smoke', versions: []}),
+              c.archived({kind: 'agent', active_version: null, name: 'agent.x', versions: []}),
+              c.archived({kind: 'agent', active_version: null, name: 'agent.x', versions: [{status: 'retired'}]})],
+            text: c.stepText({provider: 'openrouter', model: 'openrouter/m:free', tier: 'free', timeout_ms: 8000,
+              follow_latest: true}),
+          };
+        }""")
+        assert found == {
+            "fresh": [False, {"steps": [{"provider": "", "timeout_ms": 8000}], "deadline": 30},
+                      {"steps": [{"provider": "", "tier": "paid", "timeout_ms": 420000}], "deadline": 420}],
+            "video": [True, 30, 200, True],
+            "kept": [0, 90000, 60001, 0],
+            "needed": 13000,
+            "total": [50000, 90000],
+            "add": [{"used": 3400000, "timeout": 200000}, {"used": 3500000, "timeout": 100000}],
+            "problems": ["Выберите видеомодель для каждого шага.", "Выберите разные видеомодели для каждого шага.",
+                         "Сумма таймаутов шагов должна укладываться в дедлайн.",
+                         "Выберите модель или укажите поставщика для каждого шага.", None],
+            "agent": {"expected_current": 3, "steps": [{"provider": "p", "timeout_ms": 8000}],
+                      "json_required": False, "data_policy": "personal_ok"},
+            "created": {"expected_current": None, "steps": [{"provider": "p", "timeout_ms": 9000}],
+                        "capability": "structured", "deadline_ms": 40000, "json_required": True,
+                        "data_policy": "no_personal", "max_concurrency": 2, "budget_usd_day": 0,
+                        "kind": "request_type"},
+            "tiers": [None, "free", "free", None],
+            "archived": [True, False, True],
+            "text": "openrouter/m:free · бесплатно · 8 с · автообновление",
+        }
+        assert errors == []
+    finally:
+        await page.context.close()

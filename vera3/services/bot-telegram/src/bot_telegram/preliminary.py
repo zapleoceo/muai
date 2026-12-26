@@ -9,13 +9,13 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Awaitable, Callable
 from datetime import datetime
 from html import escape
 from typing import Any
 
 import httpx
-from vera_shared.voice_help.delivery_claim import claim, classify_send_error, settle
+from vera_shared.telegram_send import Send, classify_send_error
+from vera_shared.voice_help.delivery_claim import claim, settle
 from vera_shared.voice_help.policy import in_work_window
 from vera_shared.voice_help.preliminary import (
     ANSWER,
@@ -35,8 +35,6 @@ from vera_shared.voice_help.quick_route import (
 from bot_telegram.brain import BrainError, ask_brain
 
 log = logging.getLogger(__name__)
-
-Send = Callable[[str, str], Awaitable[int]]
 
 
 async def compose_preliminary(instruction: str, owner_id: int,

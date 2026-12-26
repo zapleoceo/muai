@@ -6,12 +6,9 @@ from __future__ import annotations
 import logging
 
 from vera_shared.db.models_voice import VoiceCommandRow
+from vera_shared.telegram_send import classify_send_error
 from vera_shared.timeutil import utc_naive_now
-from vera_shared.voice_help.delivery_claim import (
-    claim,
-    classify_send_error,
-    settle,
-)
+from vera_shared.voice_help.delivery_claim import claim, settle
 from vera_shared.voice_help.owner_notice import queue_notice
 from vera_shared.voice_help.sent_echo import remember_sent
 

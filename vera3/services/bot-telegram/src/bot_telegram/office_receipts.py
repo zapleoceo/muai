@@ -20,9 +20,9 @@ from vera_shared.inbox.clarification import (
 from vera_shared.inbox.source_link import source_link, visible_source
 from vera_shared.office.intake_common import office_room
 from vera_shared.office.pm_engine import DELIVERY
+from vera_shared.telegram_send import classify_send_error
 from vera_shared.timeutil import utc_naive_now
 from vera_shared.voice_help.chat_echo import bot_messages
-from vera_shared.voice_help.delivery_claim import classify_send_error
 from vera_shared.voice_help.send_policy import (
     CLAIM_TIMEOUT,
     MAX_RESULT_AGE,

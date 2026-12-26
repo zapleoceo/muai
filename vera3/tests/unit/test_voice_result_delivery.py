@@ -450,7 +450,7 @@ async def test_ambiguous_timeout_is_repeated_once_and_no_more():
 
 @uses_db
 async def test_classification():
-    from vera_shared.voice_help.delivery_claim import classify_send_error as c
+    from vera_shared.telegram_send import classify_send_error as c
     assert c(TelegramBadRequest()) == "error" and c(ConnectionRefusedError()) == "error"
     assert c(RuntimeError("OWNER_TELEGRAM_ID not set — refusing to send")) == "error"
     assert c(ReadTimeout()) == "unknown" and c(TimeoutError()) == "unknown"
@@ -538,38 +538,6 @@ async def test_cancelled_task_without_final_keeps_failure():
     assert len(rec.sent) == 1 and rec.sent[0].startswith("Не смогла")
 
 
-@uses_db
-async def test_accept_before_brain_claim_gives_executor_verdict():
-    from vera_shared.room import handoff
-    await _opened()
-    held = await tasks.claim(room=ROOM, task_id=TASK, agent="vera", lease_seconds=900)
-    await handoff.offer(room=ROOM, task_id=TASK, agent="vera",
-                        fencing_token=held["fencing_token"], to_agent="codex")
-    await handoff.accept(room=ROOM, task_id=TASK, agent="codex")
-    verdict = await delivery_claim.claim_unless_accepted(
-        "vc-help1", ROOM, TASK, "brain", datetime(2026, 1, 1))
-    assert verdict == ("executor", "codex")
-    assert "delivery" not in ((await queue_row("vc-help1")).source or {})
-
-
-@uses_db
-async def test_brain_claim_before_accept_wins_and_executor_then_sends_nothing():
-    from vera_shared.room import handoff
-    opened, _ = await _opened()
-    verdict = await delivery_claim.claim_unless_accepted(
-        "vc-help1", ROOM, TASK, "brain", datetime(2026, 1, 1))
-    assert verdict == ("executor", "executor")
-    held = await tasks.claim(room=ROOM, task_id=TASK, agent="vera", lease_seconds=900)
-    await handoff.offer(room=ROOM, task_id=TASK, agent="vera",
-                        fencing_token=held["fencing_token"], to_agent="codex")
-    await handoff.accept(room=ROOM, task_id=TASK, agent="codex")
-    await delivery_claim.settle("vc-help1", "brain", "sent", 9)
-    await _finish("итог")
-    out = Recorder()
-    await help_worker.track_help(out, opened + timedelta(minutes=1))
-    assert len(out.sent) == 1
-
-
 async def _offer_accept_done(owner_result: str = "итог исполнителя") -> None:
     from vera_shared.room import handoff
     held = await tasks.claim(room=ROOM, task_id=TASK, agent="vera", lease_seconds=900)
@@ -577,16 +545,6 @@ async def _offer_accept_done(owner_result: str = "итог исполнител�
                         fencing_token=held["fencing_token"], to_agent="codex")
     await handoff.accept(room=ROOM, task_id=TASK, agent="codex")
     await _finish(None, agent="codex", owner_result=owner_result)
-
-
-@uses_db
-async def test_after_done_lease_released_brain_still_loses_to_executor():
-    await _opened()
-    await _offer_accept_done()
-    verdict = await delivery_claim.claim_unless_accepted(
-        "vc-help1", ROOM, TASK, "brain", datetime(2026, 1, 1))
-    assert verdict == ("executor", "codex")
-    assert "delivery" not in ((await queue_row("vc-help1")).source or {})
 
 
 @uses_db
@@ -628,3 +586,26 @@ async def test_executor_takes_over_definite_brain_error():
     out = Recorder()
     await help_worker.track_help(out, opened + timedelta(minutes=1))
     assert len(out.sent) == 1
+
+
+@uses_db
+async def test_settle_without_a_claim_writes_nothing():
+    """Отметить доставку может только тот, кто взял заявку: иначе исполнитель счёл бы ответ отправленным."""
+    await accept_voice_command(help_cmd(), x_internal_secret=SECRET)
+    before = (await queue_row("vc-help1")).source
+    assert await delivery_claim.settle("vc-help1", "brain", "sent", 9) is False
+    after = (await queue_row("vc-help1")).source
+    assert "delivery" not in (after or {}) and after == before
+
+
+@uses_db
+async def test_settle_by_another_owner_changes_nothing():
+    await accept_voice_command(help_cmd(), x_internal_secret=SECRET)
+    assert await delivery_claim.claim("vc-help1", "executor", datetime(2026, 12, 26, 10)) is None  # заявка наша
+    before = (await queue_row("vc-help1")).source
+    for state in ("sent", "error", "unknown"):
+        assert await delivery_claim.settle("vc-help1", "brain", state, 9) is False
+        assert (await queue_row("vc-help1")).source == before
+    assert await delivery_claim.settle("vc-help1", "executor", "sent", 10) is True
+    settled = (await queue_row("vc-help1")).source["delivery"]
+    assert (settled["owner"], settled["state"], settled["message_id"]) == ("executor", "sent", 10)
