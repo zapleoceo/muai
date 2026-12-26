@@ -74,8 +74,9 @@ export function hubServers(ctx) {
         return {...row, title:row.title || slug, project, slug, row_id:ids.get(row.id)};
       })}));
       paint();
-      people.hidden = !admin;
-      patchChildren(clients, (admin?.agents || []).map(row => client(row, refresh, ctx.open)), true);
+      patchChildren(clients, admin ? (admin.agents || []).map(row => client(row, refresh, ctx.open))
+        : [h("li", {}, "Клиенты Хаба не загрузились. Обновите раздел.")], true);
+      people.hidden = false;
     } catch (error) {
       if (current === version) list.replaceChildren(errorPanel(error, () => refresh()));
     }

@@ -14,6 +14,7 @@ from vera_shared.knowledge.events_view import EventView
 from vera_shared.knowledge.extraction import (
     MAX_VALUE,
     EventContext,
+    Question,
     body_of,
     kept_out,
     make_fact,
@@ -89,7 +90,11 @@ def parse_facts(answer: str, view: EventView, context: EventContext, mutation: M
     return facts
 
 
-async def model_facts(view: EventView, context: EventContext, mutation: Mutation, key: str, ask: Ask) -> list[Fact]:
-    if context.topic is None or kept_out(view, context):
+async def model_facts(view: EventView, context: EventContext, mutation: Mutation, key: str, ask: Ask,
+                      question: Question | None = None) -> list[Fact]:
+    """`question` — на что отвечает событие: закрытое личным или кодом закрывает и ответ."""
+    if context.topic is None or kept_out(view, context, question):
         return []
-    return parse_facts(await ask(mask_then_cut(body_of(view), llm_excerpt), view.row_id, key), view, context, mutation)
+    answer = await ask(mask_then_cut(body_of(view), llm_excerpt), view.row_id, key)
+    asked = question.ref if question else None
+    return [replace(fact, question=asked) for fact in parse_facts(answer, view, context, mutation)]

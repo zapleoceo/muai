@@ -177,6 +177,21 @@ async def test_a_record_without_a_lease_is_still_finished(session, err, status):
         assert await s.scalar(text("SELECT triage_status FROM events")) == status
 
 
+async def test_a_whatsapp_row_goes_through_the_same_queue(session):
+    from media_worker import repository as repo
+    from sqlalchemy import text
+
+    async with session.begin() as s:
+        await s.execute(text("UPDATE events SET source = 'whatsapp', account = 'wa:a'"))
+    [row] = await repo._claim_batch(1)
+    assert (row["source"], row["source_event_id"], row["account"]) == ("whatsapp", "m1", "wa:a")
+    await repo._renew(row)
+    await repo._keep_job(row, 77)
+    await repo._on_success(row["id"], row["metadata"], "TOTAL", {})
+    async with session() as s:
+        assert await s.scalar(text("SELECT triage_status FROM events")) == "pending"
+
+
 async def run_out(session) -> None:
     from sqlalchemy import text
 

@@ -12,11 +12,11 @@ from sqlalchemy import DateTime, bindparam, inspect, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db.engine import get_session
-from vera_shared.finance.explain_repo import (
+from vera_shared.finance.auto_journal import row_lock
+from vera_shared.finance.explain_view import (
     OWNER_ANSWER,
     explanation_field,
     explanation_join,
-    row_lock,
 )
 from vera_shared.timeutil import utc_naive_now
 
@@ -98,7 +98,7 @@ async def _answered(s: AsyncSession) -> str:
 async def owner_answered(s: AsyncSession, keys: list[Any], by: Literal["external_hash", "id"] = "external_hash") -> set[Any]:
     """Какие из операций владелец уже объяснил сам. Строки остаются заблокированы до конца транзакции `s`.
 
-    Ту же блокировку берут `feed.classify` и `explain_repo.owner_edit`: новый ответ ждёт нашей записи, а начатый
+    Ту же блокировку берут `feed.classify` и `explain_answers.owner_edit`: новый ответ ждёт нашей записи, а начатый
     раньше виден здесь. Ответ читает отдельный запрос: снимок первого сделан до ожидания блокировки.
     """
     if not keys or not await _has(s, "fin_transactions"):

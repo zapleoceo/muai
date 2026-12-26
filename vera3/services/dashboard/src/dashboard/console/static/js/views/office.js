@@ -10,7 +10,7 @@ const JIRA_ONLY=["itstep","it step","it-step","sinos","sintos","sintegrum","sinh
 /** Подписи из каталога Офиса и его проекты. Без каталога остаётся список выше. */
 async function fillProjects(field){
   let catalog;
-  try{catalog=(await api("office-projects")).projects;}catch{return;}
+  try{catalog=(await api("office-projects")).projects;}catch{field.parentElement?.append(sub("Список проектов не загрузился, показаны основные."));return;}
   const key=value=>String(value).toLowerCase();
   for(const item of catalog||[]){
     const names=[item.key,...item.aliases||[]].map(key);

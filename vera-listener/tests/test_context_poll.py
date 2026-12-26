@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import pytest
 
-from vera_listener import app as app_module
+from vera_listener import pump as pump_module
 from vera_listener.app import Listener
 from vera_listener.capture import MIC, Frame
 from vera_listener.config import Config
@@ -35,8 +35,8 @@ class Spy:
 @pytest.fixture
 def spy(monkeypatch) -> Spy:
     probe = Spy()
-    monkeypatch.setattr(app_module, "active_audio_app", probe)
-    monkeypatch.setattr(app_module, "foreground_window_title", lambda: "окно")
+    monkeypatch.setattr(pump_module, "active_audio_app", probe)
+    monkeypatch.setattr(pump_module, "foreground_window_title", lambda: "окно")
     return probe
 
 
@@ -47,7 +47,7 @@ def clock(monkeypatch) -> Clock:
     потоки слушателя не запущены. Понадобится тест, который поднимает потоки,
     — часы надо будет сузить, иначе гонка."""
     fake = Clock()
-    monkeypatch.setattr(app_module.time, "monotonic", fake.monotonic)
+    monkeypatch.setattr(pump_module.time, "monotonic", fake.monotonic)
     return fake
 
 

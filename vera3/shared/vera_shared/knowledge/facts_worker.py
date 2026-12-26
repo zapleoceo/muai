@@ -14,7 +14,7 @@ from vera_shared.knowledge.accounts import load_accounts
 from vera_shared.knowledge.answers import load_questions
 from vera_shared.knowledge.event_context import load_contexts
 from vera_shared.knowledge.events_view import EventView
-from vera_shared.knowledge.extraction import EventContext, rule_facts
+from vera_shared.knowledge.extraction import EventContext, Question, rule_facts
 from vera_shared.knowledge.facts import Fact
 from vera_shared.knowledge.intake_repo import load_views
 from vera_shared.knowledge.mode import FactsMode, facts_mode, facts_since
@@ -41,24 +41,31 @@ PENDING_RETRY = timedelta(minutes=5)
 NO_MODEL_RETRY = timedelta(hours=1)
 
 
-async def _read(item: Claimed) -> tuple[EventView, EventContext] | None:
+Read = tuple[EventView, EventContext, dict[int, Question | None]]
+
+
+async def _read(item: Claimed) -> Read | None:
     """None — события в той же ревизии уже нет или его источник закрыт."""
     if item.row_id is None:
         return None
     async with get_session() as s:
-        views = await load_views(s, [item.row_id], (await load_accounts(s)).is_open)
+        is_open = (await load_accounts(s)).is_open
+        views = await load_views(s, [item.row_id], is_open)
+        view = next((v for v in views if isinstance(v, EventView) and v.ref == item.mutation.ref), None)
+        if view is None:
+            return None
         contexts = await load_contexts(s, [item.row_id])
-    view = next((v for v in views if isinstance(v, EventView) and v.ref == item.mutation.ref), None)
-    return (view, contexts.get(item.row_id, EventContext())) if view else None
+        return view, contexts.get(item.row_id, EventContext()), await load_questions(s, [view], is_open)
 
 
-async def _by_rules(view: EventView, context: EventContext, item: Claimed) -> list[Fact]:
-    """Ответ, у которого не видно вопроса, ничего не утверждает."""
-    async with get_session() as s:
-        questions = await load_questions(s, [view], (await load_accounts(s)).is_open)
+async def _extract(found: Read, item: Claimed, ask: Ask | None) -> list[Fact]:
+    """Ответ, у которого не видно исходного сообщения, ничего не утверждает: ни по правилам, ни для модели."""
+    view, context, questions = found
     question = questions.get(view.row_id)
     if view.row_id in questions and question is None:
         return []
+    if ask:
+        return await model_facts(view, context, item.mutation, f"{item.key}:{item.attempts}", ask, question)
     return rule_facts(view, context, item.mutation, question)
 
 
@@ -69,8 +76,7 @@ async def _process(item: Claimed, ask: Ask | None) -> str:
     if found is None:
         await postpone_item(item, "revision_changed", CHANGED_RETRY)
         return "changed"
-    facts = (await model_facts(*found, item.mutation, f"{item.key}:{item.attempts}", ask) if ask
-             else await _by_rules(*found, item))
+    facts = await _extract(found, item, ask)
     if not await finish_item(item, facts):
         return "outdated"
     return "facts" if facts else "empty"

@@ -10,7 +10,7 @@ import {store} from '../store.mjs'
 import {receiver} from '../events.mjs'
 import {client} from '../client.mjs'
 import {accounts} from '../accounts.mjs'
-import {drain,deliver,media} from '../delivery.mjs'
+import {drain,deliver,media,refusal} from '../delivery.mjs'
 import {refused,upgrade} from '../outbox.mjs'
 
 const now=1800000000000
@@ -87,6 +87,11 @@ test('encrypted queue survives restart; invalid ack retries, valid one persists'
   assert.equal(db.next(),undefined)
   assert.equal(receiver(db).collect([row('one')]),0)
   db.close()
+})
+
+test('a deleted file, lost keys and a failed download have different answers',()=>{
+  const cdn=statusCode=>Object.assign(Error('x'),{output:{statusCode}})
+  assert.deepEqual([Error('missing'),cdn(410),cdn(404),cdn(403),cdn(503),Error('corrupt')].map(refusal),[410,404,404,404,502,502])
 })
 
 test('media by event/account and position, authenticated bytes, withheld for strangers',async t=>{

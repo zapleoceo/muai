@@ -14,7 +14,13 @@ from vera_shared.db import (
     models_console,  # noqa: F401 - register KV storage in the isolated PG fixture.
 )
 from vera_shared.db.engine import close_engine, init_engine
-from vera_shared.finance import explain_repo, feed
+from vera_shared.finance import (
+    explain_answers,
+    explain_view,
+    explain_write,
+    feed,
+)
+from vera_shared.finance.explain_rules import Explained
 
 MIGRATIONS = Path(__file__).resolve().parents[2] / "infra/migrations"
 ROLLBACK = MIGRATIONS / "rollback/106_fin_explanations.down.sql"
@@ -62,11 +68,11 @@ async def test_migration_twice_check_constraints_and_exact_rollback(pg_schema_re
         await conn.execute("DELETE FROM fin_explanations")
         await conn.execute("DELETE FROM console_studio_items WHERE kind = 'finance_mono'")
         await conn.execute("INSERT INTO console_studio_items (kind, id, body) VALUES ('finance_mono', 'self', '{\"accounts\": {\"k1\": {}}}')")
-        found = explain_repo.Explained("x", "rule", 0.9, "r")
-        assert await explain_repo._save(tx, found, {"mono:k1"}, "run-1") is True
+        found = Explained("x", "rule", 0.9, "r")
+        assert await explain_write._save(tx, found, {"mono:k1"}, "run-1") is True
         await conn.execute("DELETE FROM fin_explanations")
         await conn.execute("DELETE FROM console_studio_items WHERE kind = 'finance_mono'")  # отозвали после чтения refs
-        assert await explain_repo._save(tx, found, {"mono:k1"}, "run-1") is False
+        assert await explain_write._save(tx, found, {"mono:k1"}, "run-1") is False
         await conn.execute("INSERT INTO fin_explanations (tx_id, status, explained_by) VALUES ($1,'explained','rule')", tx)
         with pytest.raises(asyncpg.CheckViolationError):
             await conn.execute("INSERT INTO fin_explain_rules (pattern, explanation) VALUES ('  ', 'x')")
@@ -109,15 +115,15 @@ async def test_worker_respects_migration_and_explains_only_confirmed_postings(mo
         monkeypatch.setenv("FINANCE_EXPLAIN", "on")
         assert await explain_worker.tick() == 0
         await conn.execute(_sql(MIGRATIONS / "106_fin_explanations.sql"))
-        await explain_repo.add_rule("fixture bakery", "Покупка", direction="out", currency="USD")
+        await explain_answers.add_rule("fixture bakery", "Покупка", direction="out", currency="USD")
         monkeypatch.setenv("FINANCE_EXPLAIN", "off")
         assert await explain_worker.tick() == 0
         assert await conn.fetchval("SELECT count(*) FROM fin_explanations") == 0
         monkeypatch.setenv("FINANCE_EXPLAIN", "on")
         assert await explain_worker.tick() == 1
         assert await explain_worker.tick() == 0
-        assert (await explain_repo.explanation_of(tx[0]))["explanation"] == "Покупка"
-        assert await explain_repo.explanation_of(tx[1]) is None
+        assert (await explain_view.explanation_of(tx[0]))["explanation"] == "Покупка"
+        assert await explain_view.explanation_of(tx[1]) is None
         assert await conn.fetchval("SELECT count(*) FROM fin_transactions WHERE status IS NOT NULL") == 0
     finally:
         await _close_test_connections(conn)
@@ -152,16 +158,16 @@ async def test_revoke_waits_for_our_commit_then_nothing_is_written(pg_schema_res
         await conn.execute("DELETE FROM console_studio_items WHERE kind = 'finance_mono'")
         await conn.execute("INSERT INTO console_studio_items (kind, id, body) VALUES ('finance_mono', 'self',"
                            " '{\"accounts\": {\"k1\": {}}}')")
-        found = explain_repo.Explained("x", "rule", 0.9, "r")
+        found = Explained("x", "rule", 0.9, "r")
         async with get_session() as a:
-            assert await explain_repo._save(tx[0], found, {"mono:k1"}, "run-1", session=a) is True  # A держит транзакцию
+            assert await explain_write._save(tx[0], found, {"mono:k1"}, "run-1", session=a) is True  # A держит транзакцию
             revoke = asyncio.create_task(conn.execute(
                 "DELETE FROM console_studio_items WHERE kind = 'finance_mono' AND id = 'self'"))
             await asyncio.sleep(1.0)
             assert not revoke.done()  # отзыв B ждёт коммита A
             await a.commit()
         await asyncio.wait_for(revoke, 10)  # после коммита A отзыв проходит
-        assert await explain_repo._save(tx[1], found, {"mono:k1"}, "run-2") is False  # новый проход ничего не пишет
+        assert await explain_write._save(tx[1], found, {"mono:k1"}, "run-2") is False  # новый проход ничего не пишет
         assert await conn.fetchval("SELECT count(*) FROM fin_explanations") == 1
     finally:
         if revoke is not None and not revoke.done():
@@ -204,7 +210,7 @@ async def test_feed_uses_the_same_explanation_for_review_page_and_owner_edit(mon
         assert set(await items("unknown")) == {old, auto}
         assert await feed.review_count(refs) == 2
         await feed.classify(refs, old, "Ручная отметка до 106")
-        assert (await explain_repo.visible_explanations([old, denied], refs))[old]["explained_by"] == "owner"
+        assert (await explain_view.visible_explanations([old, denied], refs))[old]["explained_by"] == "owner"
 
         await conn.execute(_sql(MIGRATIONS / "106_fin_explanations.sql"))
         await conn.executemany(
@@ -220,7 +226,7 @@ async def test_feed_uses_the_same_explanation_for_review_page_and_owner_edit(mon
         assert await feed.review_count(refs) == 1
         assert (await items())[auto]["explanation"] == "Правило F5"
         assert (await items())[old]["explanation"] == "Ручная отметка до 106"
-        visible = await explain_repo.visible_explanations([old, auto, review, denied], refs)
+        visible = await explain_view.visible_explanations([old, auto, review, denied], refs)
         assert set(visible) == {old, auto, review}
         assert visible[old]["linked_tx_id"] is None and visible[old]["explanation"] == "Ручная отметка до 106"
         with pytest.raises(feed.NotFound):
@@ -234,13 +240,13 @@ async def test_feed_uses_the_same_explanation_for_review_page_and_owner_edit(mon
         assert await items("unknown") == {}
         saved = (await items())[review]["explanation"]
         assert saved in ("Первый", "Второй")
-        assert (await explain_repo.visible_explanations([review], refs))[review]["explanation"] == saved
+        assert (await explain_view.visible_explanations([review], refs))[review]["explanation"] == saved
 
         await conn.execute("UPDATE fin_transactions SET explained_at = TIMESTAMP '2020-01-01' WHERE id = $1", old)
-        await explain_repo.owner_edit(old, "Позднее ручное исправление")
+        await explain_answers.owner_edit(old, "Позднее ручное исправление")
         assert (await items())[old]["explanation"] == "Позднее ручное исправление"
-        assert (await explain_repo.explanation_of(old))["linked_tx_id"] is None
-        assert await explain_repo.rollback("test-f5") == 3
+        assert (await explain_view.explanation_of(old))["linked_tx_id"] is None
+        assert await explain_write.rollback("test-f5") == 3
         assert (await items())[review]["explanation"] == saved
         assert (await items())[old]["explanation"] == "Позднее ручное исправление"
 

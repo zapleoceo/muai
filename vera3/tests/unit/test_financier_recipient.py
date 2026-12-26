@@ -16,7 +16,7 @@ from test_financier_text_questions import (  # noqa: F401 — фикстура c
     _open,
     clock,
 )
-from vera_shared.finance import explain_repo
+from vera_shared.finance import explain_answers, explain_owner_rules
 from vera_shared.finance.explain_rules import identifies, recipient
 
 pytestmark = pytest.mark.asyncio
@@ -70,7 +70,7 @@ async def test_only_the_recipient_field_carries_the_answer(rules_db, clock, text
     assert offers == {2: "Продукты"}
     asked, = await _open("question")
     assert asked["payload"]["tx_ids"] == [5] and "similar" not in asked["payload"]
-    assert [rule.pattern for rule in await explain_repo.rules()] == ["shop one"]
+    assert [rule.pattern for rule in await explain_owner_rules.rules()] == ["shop one"]
 
 
 async def test_the_answer_about_a_hidden_account_stays_with_its_operation(rules_db, clock):  # noqa: F811
@@ -84,7 +84,7 @@ async def test_the_answer_about_a_hidden_account_stays_with_its_operation(rules_
     assert await _pass(clock, ask) == {"explained": 1}
     asked, = await _open()
     assert (asked["kind"], asked["payload"]["similar"]["tx_ids"]) == ("question", [2, 3])
-    assert await explain_repo.rules() == []
+    assert await explain_owner_rules.rules() == []
     assert await _pass(clock, ask) == {} and await _open() == [asked]
     await _named(rules_db, 4, HIDDEN)
     await _pass(clock, ask)
@@ -109,7 +109,7 @@ async def test_an_earlier_offer_for_a_hidden_account_is_withdrawn(rules_db, cloc
 
 async def test_an_earlier_rule_with_a_number_explains_nothing(rules_db, clock):  # noqa: F811
     await _named(rules_db, 1, HIDDEN)
-    assert await explain_repo.add_rule(HIDDEN, "Долг", "out", "USD", account_id=1, source_ref="tx:9@a", answered_at=NOW)
+    assert await explain_answers.add_rule(HIDDEN, "Долг", "out", "USD", account_id=1, source_ref="tx:9@a", answered_at=NOW)
     ask, calls = _model(DONE)
     assert await _pass(clock, ask) == {"reviewed": 1} and calls and not await _open()
 
@@ -163,8 +163,8 @@ async def test_offers_of_a_rule_that_no_longer_fits_become_one_question(rules_db
     for ident in (1, 2, 3):
         await _named(rules_db, ident, HIDDEN)
     await _named(rules_db, 5, "Shop One")
-    old = await explain_repo.add_rule(HIDDEN, "Долг", "out", "USD", account_id=1, source_ref="tx:9@a", answered_at=NOW)
-    assert await explain_repo.add_rule("Shop One", "Продукты", "out", "USD", account_id=1, source_ref="tx:9@b", answered_at=NOW)
+    old = await explain_answers.add_rule(HIDDEN, "Долг", "out", "USD", account_id=1, source_ref="tx:9@a", answered_at=NOW)
+    assert await explain_answers.add_rule("Shop One", "Продукты", "out", "USD", account_id=1, source_ref="tx:9@b", answered_at=NOW)
     await _answer(rules_db, 1, "Долг", clock.now)
     ask, calls = _model(DONE)
     await _pass(clock, ask)

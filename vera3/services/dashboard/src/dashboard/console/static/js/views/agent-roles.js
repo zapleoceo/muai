@@ -194,5 +194,5 @@ export function staffRegistry(redraw) {
       items.length > 0 && button("Поручить задачу",()=>assignment(role?.id),"primary","plus"),
       issue && sub(issue),issue && button("Повторить",async()=>{await load();redraw();},"plain"));
   }
-  return {load,actions,panel,items:()=>items};
+  return {load,actions,panel,items:()=>items,failed:()=>!!issue};
 }

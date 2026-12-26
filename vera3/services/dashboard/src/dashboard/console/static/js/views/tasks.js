@@ -5,6 +5,7 @@ import { h } from "../dom.js";
 import { whenFree } from "../keyed.js";
 import { patchChildren } from "../patch.js";
 import { daySla, groupTasks, store, taskKey } from "../store.js";
+import { clearStale, showStale } from "../stale.js";
 import { actorName, agentName } from "../ui.js";
 import { kanbanBoard } from "./kanban.js";
 import { projectFilter } from "./project-filter.js";
@@ -93,6 +94,8 @@ export function tasksView(root, ctx) {
       root.replaceChildren(board.root);
       shown = true;
     }
+    if (state.error) showStale(root, state.at, () => store.refresh("tasks"));
+    else clearStale(root);
     scope.update([...state.items.values()].map(item => item.project));
     const narrowed=scope.active();
     const observation=state.cursor??state.meta?.generatedAt??"board";

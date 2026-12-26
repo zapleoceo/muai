@@ -19,7 +19,7 @@ from vera_shared.login_codes import may_hold_code
 from vera_shared.projects.rules import VALID_PROJECTS
 from vera_shared.room.personal import private_project
 
-RULE = "rules-2"
+RULE = "rules-3"
 DECISION, ANSWER = "решение", "ответ"
 MAX_VALUE = 500
 MAX_QUESTION = 300
@@ -64,7 +64,7 @@ class EventContext:
 
 @dataclass(frozen=True)
 class Question:
-    """Сообщение с вопросом, на которое отвечает событие."""
+    """Сообщение, на которое отвечает событие. Вопроса в нём может и не быть."""
     ref: SourceRef
     text: str = field(repr=False)
     context: EventContext

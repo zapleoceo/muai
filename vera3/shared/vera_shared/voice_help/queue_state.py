@@ -2,7 +2,7 @@
 
     ready ──open──▶ opened ─5 мин─▶ escalated
                       │ ─20 мин─▶ reminded
-                      └─claim─▶ taken
+                      └─claim─▶ taken ─исполнитель пропал─▶ opened (новое ожидание)
     любой из них ─сутки без движения─▶ stalled ─карточка сдвинулась─▶ прежний этап
 
 Подтверждения «Это ты сказал?» больше нет (11.10.2026): задача открывается
@@ -36,6 +36,8 @@ STALLED = "stalled"
 SEEN_AT, STALLED_FROM = "watch_seen_at", "stalled_from"
 #: Номер ответа владельца, после которого карточку вернули агентам, и тот, после которого просьба застыла.
 RETURNED_FOR, STALLED_FOR = "returned_for_answer", "stalled_for_answer"
+#: Начало текущего ожидания исполнителя и его номер (0 — первое, с открытия).
+WAIT_FROM, WAIT_ROUND = "wait_from", "wait_round"
 #: `status` строки очереди, пока задачу никто не взял: не `pending` (бот взял
 #: бы её снова) и не `done` — закрывает её `release_held` на claim/отмене.
 HELD = "opened"
@@ -147,6 +149,14 @@ async def resume_stalled(command_id: str, state: str, now: datetime) -> bool:
 
 async def mark_taken(command_id: str, agent: str, now: datetime) -> None:
     await _set(command_id, now, help_state="taken", taken_by=agent[:64], taken_at=now)
+
+
+async def mark_holder_lost(command_id: str, now: datetime, wait_round: int) -> bool:
+    """Взявший пропал: строка снова `opened`, отсчёт до повышения срочности — с `now`.
+
+    Только из `taken`: параллельно записанный итог не затирается."""
+    return await update_source(command_id, {WAIT_FROM: now.isoformat(), WAIT_ROUND: wait_round},
+                               only_state="taken", help_state="opened", updated_at=now)
 
 
 async def mark_escalated(command_id: str, now: datetime) -> None:

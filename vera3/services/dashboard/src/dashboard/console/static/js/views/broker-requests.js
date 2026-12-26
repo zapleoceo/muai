@@ -1,5 +1,6 @@
 import { api, box, button, empty, errorPanel, h, icon, input, label, number, select, stamp, sub, tool } from "../kit.js";
 import { reconcile } from "../keyed.js";
+import { staleText } from "../stale.js";
 import { capabilityName } from "./broker-labels.js";
 
 const path = "studio/broker/requests";
@@ -88,7 +89,7 @@ export function brokerRequests(root, ctx = {}) {
   let sort = "time", dir = "desc", page = 0, selected, selectedData = "", stacked = false;
   let filterZone = zone;
   let query = new URLSearchParams({ range: "all" });
-  let seq = 0, loading = false, listedAt = 0, detailSeq = 0, detailLoading = false, queueAt = 0;
+  let seq = 0, loading = false, listedAt = 0, detailSeq = 0, detailLoading = false, queueAt = 0, readAt = 0;
   let items = [];
   const body = h("tbody");
   const paging = box("breq-paging");
@@ -282,6 +283,7 @@ export function brokerRequests(root, ctx = {}) {
     queueAt = Date.now();
     try {
       const data = await api(path + "/queue");
+      if ("stale" in queue.dataset) { delete queue.dataset.stale; queue.replaceChildren(); }
       for (const [status, name] of [["pending", "В очереди"], ["running", "В работе"]]) {
         let control = queue.querySelector('[data-queue="' + status + '"]');
         if (!control) {
@@ -300,7 +302,9 @@ export function brokerRequests(root, ctx = {}) {
         control.textContent = name + " · " + number(data.by_status?.[status] ?? 0);
       }
     } catch {
-      // Metrics can recover separately from the request list.
+      // Очередь восстанавливается отдельно от списка запросов.
+      queue.dataset.stale = "";
+      queue.replaceChildren(sub("Очередь не ответила"));
     }
   }
 
@@ -318,6 +322,7 @@ export function brokerRequests(root, ctx = {}) {
       const data = await api(path + "?" + params());
       if (ticket !== seq) return;
       items = data.items;
+      readAt = Date.now();
       rows();
       emptyRow.hidden = !!items.length;
       notice.hidden = true;
@@ -331,7 +336,7 @@ export function brokerRequests(root, ctx = {}) {
       }
     } catch (err) {
       if (ticket === seq) {
-        notice.textContent = err.message;
+        notice.textContent = readAt ? staleText(readAt) + " " + err.message : err.message;
         notice.hidden = false;
       }
     } finally {

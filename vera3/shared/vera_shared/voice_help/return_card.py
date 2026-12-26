@@ -1,7 +1,7 @@
 """Просьба, по которой владелец ответил, а за сутки никто не взялся: карточка возвращается агентам."""
 from __future__ import annotations
 
-from sqlalchemy import exists, select
+from sqlalchemy import and_, exists, or_, select
 from sqlalchemy.orm import aliased
 
 from vera_shared.db.engine import get_session
@@ -16,11 +16,12 @@ from vera_shared.office import pm_engine, pm_models
 from vera_shared.room.messages import add_message
 from vera_shared.room.owner_block import BY_OWNER, owner_wait, pause_state
 from vera_shared.room.questions import OWNER
-from vera_shared.room.review_guard import under_review
+from vera_shared.room.review_guard import review_condition, under_review
 from vera_shared.room.source_kind import SERVICE
 from vera_shared.room.task_events import record_event
 from vera_shared.room.task_lease import _unconfirmed_voice
-from vera_shared.room.task_queue import _deps_done
+from vera_shared.room.task_queue import _deps_done, _not_waiting, _unresolved_question
+from vera_shared.room.task_status import IN_PROGRESS, OPEN
 from vera_shared.room.tasks import _locked
 from vera_shared.room.transitions import By, return_to_queue
 from vera_shared.timeutil import utc_naive_now
@@ -39,6 +40,20 @@ async def waits_for_owner(room: str, task_id: str) -> bool:
         return task is not None and owner_wait(task) or bool(await s.scalar(
             select(q.qid).outerjoin(mark, pm_engine.mark_of(mark)).where(
                 q.room == room, q.task_id == task_id, q.status == "open", pm_engine.owner_turn(mark)).limit(1)))
+
+
+async def waits_for_executor(room: str, task_id: str) -> bool:
+    """Карточка снова ждёт исполнителя: в очереди или в работе с истёкшей арендой, и при этом не сдана на проверку,
+    не ждёт срока или CI, ответа владельца и того, кому её предложили. Признаки те же, что у подбора `next`.
+
+    Сданная работа (`blocked`, проверка, ожидание выпуска) тоже без держателя, но пропажей не считается."""
+    t, now = RoomTaskRow, utc_naive_now()
+    lapsed = or_(t.lease_holder.is_(None), t.lease_holder == AGENT, t.lease_until.is_(None), t.lease_until <= now)
+    async with get_session() as s:
+        return bool(await s.scalar(select(t.task_id).where(
+            t.room == room, t.task_id == task_id,
+            or_(t.status == OPEN, and_(t.status == IN_PROGRESS, lapsed)),
+            t.pending_handoff_to.is_(None), _not_waiting(now), ~_unresolved_question(), ~review_condition())))
 
 
 async def last_owner_answer(room: str, task_id: str) -> int:

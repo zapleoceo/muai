@@ -18,6 +18,7 @@ from dashboard.console.financier import (
 from dashboard.console.studio_team import state as st
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from test_financier_backlog_pg import SESSIONS
 from test_financier_runs_migration_pg import (  # noqa: F401 — фикстура схемы
     MIGRATIONS,
     _apply,
@@ -25,7 +26,7 @@ from test_financier_runs_migration_pg import (  # noqa: F401 — фикстур�
     _url,
     db,
 )
-from vera_shared.finance import explain_repo
+from vera_shared.finance import explain_answers, explain_owner_rules
 
 NOW = datetime(2026, 12, 22, 12, 0)
 REFS = {"mono:mine"}
@@ -71,7 +72,7 @@ async def test_owner_answer_rule_on_postgres(db, monkeypatch):  # noqa: F811
     engine = create_async_engine(_url().replace("postgresql:", "postgresql+asyncpg:", 1),
                                  connect_args={"server_settings": {"search_path": schema}})
     factory = async_sessionmaker(engine)
-    for module in (backlog_queue, deps, explain_repo, st, suggestions):
+    for module in (backlog_queue, deps, *SESSIONS, st, suggestions):
         monkeypatch.setattr(module, "get_session", factory.begin)
     fresh = (NOW - timedelta(days=2)).replace(tzinfo=UTC)
 
@@ -80,17 +81,17 @@ async def test_owner_answer_rule_on_postgres(db, monkeypatch):  # noqa: F811
         async with factory() as s:
             tx = (await s.execute(text("SELECT id, account_id, op_type, amount, currency, counterparty_raw"
                                        " FROM fin_transactions WHERE id = :i"), {"i": ident})).one()
-            assert await explain_repo.add_answer(s, tx, words, at)
+            assert await explain_answers.add_answer(s, tx, words, at)
             await s.commit()
 
     async def reasons():
         return (await backlog_queue.progress(REFS, "aaaaaaaa", NOW))["reasons"]
 
     try:
-        assert await explain_repo.learning_ready()
+        assert await explain_owner_rules.learning_ready()
         for _ in range(2):  # повтор того же ответа ничего не добавляет
             await answer(1, "Продукты", datetime(2026, 12, 21, 10))
-        rule, = await explain_repo.rules()
+        rule, = await explain_owner_rules.rules()
         assert (rule.pattern, rule.exact, rule.account_id, rule.version, rule.direction, rule.currency, rule.op_type) == (
             "shop one", True, 1, 1, "out", "UAH", "statement")
         assert rule.source_ref == "tx:1@2026-12-21T10:00:00" and rule.answered_at == datetime(2026, 12, 21, 10)
@@ -106,7 +107,7 @@ async def test_owner_answer_rule_on_postgres(db, monkeypatch):  # noqa: F811
 
         # противоречащий ответ позже: действует он, прежний — в истории
         await answer(2, "Подарки", datetime(2026, 12, 22, 10))
-        live, = await explain_repo.rules()
+        live, = await explain_owner_rules.rules()
         assert (live.explanation, live.version) == ("Подарки", 2)
         assert await conn.fetchval("SELECT superseded_by FROM fin_explain_rules WHERE id = $1", rule.id) == live.id
         with pytest.raises(asyncpg.UniqueViolationError):  # второго действующего правила база не примет
@@ -116,8 +117,8 @@ async def test_owner_answer_rule_on_postgres(db, monkeypatch):  # noqa: F811
 
         # отзыв: правило не действует, подходившие операции один раз возвращаются, ответ не распространяется
         await conn.execute("UPDATE financier_seen SET updated_at = '2026-12-22 11:00'")
-        assert await explain_repo.revoke_rule(live.id) and await explain_repo.rules() == []
-        assert {r.id for r in await explain_repo.revoked()} == {live.id}
+        assert await explain_owner_rules.revoke_rule(live.id) and await explain_owner_rules.rules() == []
+        assert {r.id for r in await explain_owner_rules.revoked()} == {live.id}
         assert await reasons() == {"owner_rule": 2}
         found, = (await backlog_queue.answers(REFS)).values()
         assert found.tx_id == 2 and found.rejected_at is not None
@@ -127,25 +128,25 @@ async def test_owner_answer_rule_on_postgres(db, monkeypatch):  # noqa: F811
                            " 'UAH', 'Shop Two' FROM generate_series(5, 7) n")
         await answer(5, "Книги", datetime(2026, 12, 22, 10))
         await answer(6, "Книги", datetime(2026, 12, 22, 11))
-        rule, = await explain_repo.rules()
-        assert await explain_repo.revoke_rule(rule.id)
+        rule, = await explain_owner_rules.rules()
+        assert await explain_owner_rules.revoke_rule(rule.id)
         await conn.execute("UPDATE fin_explain_rules SET revoked_at = '2026-12-22 12:00' WHERE id = $1", rule.id)
 
         async def books():
             return next(a for a in (await backlog_queue.answers(REFS)).values() if a.explanation == "Книги")
 
-        assert await explain_repo.rules() == []
+        assert await explain_owner_rules.rules() == []
         assert ((await books()).tx_id, (await books()).rejected_at) == (6, datetime(2026, 12, 22, 12))
         await answer(7, "Книги", datetime(2026, 12, 22, 13))
         assert (await books()).rejected_at is None
-        rule, = await explain_repo.rules()
-        assert await explain_repo.revoke_rule(rule.id)
+        rule, = await explain_owner_rules.rules()
+        assert await explain_owner_rules.revoke_rule(rule.id)
 
         # гонка двух ответов о новом получателе: действующее правило одно
         await conn.execute(ANSWER, 3, "Хобби", datetime(2026, 12, 22, 11))
         args = ("shop one plus", "out", "UAH")
-        made = await asyncio.gather(*(explain_repo.add_rule(args[0], text, *args[1:], account_id=1, source_ref=ref,
-                                                            answered_at=datetime(2026, 12, 22, 11))
+        made = await asyncio.gather(*(explain_answers.add_rule(args[0], text, *args[1:], account_id=1, source_ref=ref,
+                                                               answered_at=datetime(2026, 12, 22, 11))
                                       for text, ref in (("Хобби", "tx:3@a"), ("Книги", "tx:3@b"))))
         # проигравший вставку получает None, пришедший чуть позже ложится в историю: исход зависит от времени
         assert any(m is not None for m in made)

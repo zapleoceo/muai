@@ -25,16 +25,16 @@ def test_max_exponent_limits_growth() -> None:
 
 @pytest.mark.parametrize("u", [0.8, 0.95, 1.0, 1.1734, 1.2])
 def test_dispatcher_backoff_s_matches_old_formula(monkeypatch: pytest.MonkeyPatch, u: float) -> None:
-    from bot_telegram import dispatcher
-    monkeypatch.setattr(dispatcher.random, "uniform", lambda a, b: u)
+    from bot_telegram import dispatch_state
+    monkeypatch.setattr(dispatch_state.random, "uniform", lambda a, b: u)
     for n in ATTEMPTS:
-        assert dispatcher.backoff_s(n) == int(dispatcher.RECEIPT_WAIT_S * 2 ** (n - 1) * u)
+        assert dispatch_state.backoff_s(n) == int(dispatch_state.RECEIPT_WAIT_S * 2 ** (n - 1) * u)
 
 
 def test_dispatcher_jitter_range_unchanged() -> None:
-    from bot_telegram import dispatcher
+    from bot_telegram import dispatch_state
     random.seed(7)
-    pauses = [dispatcher.backoff_s(1) for _ in range(500)]
+    pauses = [dispatch_state.backoff_s(1) for _ in range(500)]
     assert min(pauses) >= int(600 * 0.8) and max(pauses) <= int(600 * 1.2)
 
 

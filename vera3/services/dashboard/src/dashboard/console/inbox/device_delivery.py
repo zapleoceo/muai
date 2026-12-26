@@ -14,7 +14,7 @@ from dashboard.console.inbox import delivery, jobs, pickup_backoff, selection
 async def deliver_device(db, item, task, now, machine):
     busy: set[str] = set()
     needs = await fitness.card_needs(db, task)
-    profiles = await pm_models.profiles(db, now)
+    profiles = await pm_models.profiles(db, now, unknown=is_personal(task))
     regs = {reg.executor_id: reg for reg in await registry_repo.current_executors(db)}
     info = item.body
     previous = info.get("device_binding")

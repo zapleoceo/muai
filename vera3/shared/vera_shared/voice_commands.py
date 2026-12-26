@@ -18,6 +18,7 @@ from typing import Any
 
 from sqlalchemy import and_, or_, select, update
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import load_only
 
 from vera_shared.backoff import exp_backoff
 from vera_shared.db.engine import get_session
@@ -38,6 +39,8 @@ MAX_ATTEMPTS = 3
 RETRY_BASE_S = 30
 #: Бот перезапустили посреди ответа. Поиск отвечает до 120с — порог выше.
 STALE_MINUTES = 10
+#: Колонки, по которым `claim_command(skip=…)` решает, брать ли строку (`completeness.undecided`).
+SKIP_COLUMNS = ("command_id", "help_state", "task_id", "source")
 
 
 #: Начало текста события; дальше — поручение дословно.
@@ -144,27 +147,32 @@ def retry_delay(attempts: int) -> timedelta:
 async def claim_command(
         skip: Callable[[VoiceCommandRow], bool] | None = None) -> VoiceCommandRow | None:
     """Взять старшее поручение, которому пора. `skip` — какие строки сейчас не брать:
-    они остаются `pending` нетронутыми и не заслоняют следующие."""
+    они остаются `pending` нетронутыми и не заслоняют следующие.
+
+    Кандидат читается по одному и только в колонках `SKIP_COLUMNS` (`skip` видит только их),
+    целиком — лишь взятая строка."""
     now = utc_naive_now()
-    due = and_(VoiceCommandRow.status == "pending",
-               VoiceCommandRow.attempts < MAX_ATTEMPTS,
-               or_(VoiceCommandRow.next_attempt_at.is_(None),
-                   VoiceCommandRow.next_attempt_at <= now))
+    q = VoiceCommandRow
+    due = and_(q.status == "pending", q.attempts < MAX_ATTEMPTS,
+               or_(q.next_attempt_at.is_(None), q.next_attempt_at <= now))
+    narrow = load_only(*(getattr(q, name) for name in SKIP_COLUMNS), raiseload=True)
     async with get_session() as s:
         passed: list[str] = []
         while True:
-            row = (await s.execute(
-                select(VoiceCommandRow)
-                .where(due, VoiceCommandRow.command_id.not_in(passed))
-                .order_by(VoiceCommandRow.created_at)
+            look = (await s.execute(
+                select(q).options(narrow)
+                .where(due, q.command_id.not_in(passed))
+                .order_by(q.created_at)
                 .limit(1)
                 .with_for_update(skip_locked=True)
             )).scalar_one_or_none()
-            if row is None:
+            if look is None:
                 return None
-            if skip is None or not skip(row):
+            if skip is None or not skip(look):
                 break
-            passed.append(row.command_id)
+            passed.append(look.command_id)
+        row = (await s.execute(select(q).where(q.command_id == look.command_id)
+                               .execution_options(populate_existing=True))).scalar_one()
         row.status, row.attempts, row.updated_at = "processing", row.attempts + 1, now
         await s.flush()
         return row
@@ -220,6 +228,10 @@ async def revive_stale() -> int:
     stale = and_(VoiceCommandRow.status == "processing",
                  VoiceCommandRow.updated_at < now - timedelta(minutes=STALE_MINUTES))
     async with get_session() as s:
+        # Обычно возвращать нечего: один лёгкий SELECT вместо двух UPDATE по таблице.
+        found = await s.execute(select(VoiceCommandRow.command_id).where(stale).limit(1))
+        if found.first() is None:
+            return 0
         exhausted = (await s.execute(
             update(VoiceCommandRow)
             .where(stale, VoiceCommandRow.attempts >= MAX_ATTEMPTS)

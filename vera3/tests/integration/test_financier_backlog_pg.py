@@ -19,8 +19,16 @@ from test_financier_runs_migration_pg import (  # noqa: F401 — фикстур�
     _url,
     db,
 )
-from vera_shared.finance import explain_repo
+from vera_shared.finance import (
+    explain_answers,
+    explain_owner_rules,
+    explain_pass,
+    explain_view,
+    explain_write,
+)
 
+# Запросы F5, которые открывают сессию: подмена get_session нужна каждому
+SESSIONS = (explain_answers, explain_owner_rules, explain_pass, explain_view, explain_write)
 NOW = datetime(2026, 12, 22, 12, 0)
 REFS = {"mono:mine"}
 TABLES = """
@@ -52,7 +60,7 @@ async def test_queue_selection_on_postgres(db, monkeypatch):  # noqa: F811
     engine = create_async_engine(_url().replace("postgresql:", "postgresql+asyncpg:", 1),
                                  connect_args={"server_settings": {"search_path": schema}})
     factory = async_sessionmaker(engine)
-    for module in (backlog_queue, deps, deps_ledger, explain_repo, st, suggestions):
+    for module in (backlog_queue, deps, deps_ledger, *SESSIONS, st, suggestions):
         monkeypatch.setattr(module, "get_session", factory.begin)
     fresh = (NOW - timedelta(days=2)).replace(tzinfo=UTC)
 

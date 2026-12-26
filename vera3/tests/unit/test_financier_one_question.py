@@ -26,7 +26,7 @@ from test_financier_backlog import (  # noqa: F401 — фикстуры
 )
 from test_financier_owner_rules import rules_db  # noqa: F401 — фикстура
 from test_financier_passes import CTX
-from vera_shared.finance import explain_repo
+from vera_shared.finance import explain_owner_rules
 from vera_shared.finance.recipient_name import numbered, recipient, seller, seller_name
 
 HOUR = timedelta(hours=1)
@@ -107,7 +107,7 @@ async def test_open_single_questions_become_one(rules_db, clock):  # noqa: F811
     assert closed == [(REVISION, 4)] and await journal.refused_in([3, 4, 5, 6]) == set()
     told = await sql(rules_db, "SELECT explanation FROM fin_transactions WHERE id < 7 ORDER BY id")
     assert told == [("Поездка домой",), ("Ужин",), (None,), (None,), (None,), (None,)]
-    assert await explain_repo.rules() == []
+    assert await explain_owner_rules.rules() == []
     await _stable(rules_db, clock, ask)
 
     await _answer(rules_db, 3, "Другое", clock.now + HOUR / 2)  # ответили на одну: остальные всё ещё ждут

@@ -1526,12 +1526,20 @@ sha256sum /var/www/vera3/scripts/vera-backup.sh /usr/local/bin/vera-backup.sh   
 
    ```
    cd /var/lib/vera-backup/marks
-   echo "vera.db aibroker.db stepan2.db sniffer.db vera.secrets aibroker.secrets stepan2.secrets" > expect
+   echo "vera.db aibroker.db sniffer.db vera.secrets aibroker.secrets" > expect
    bash /var/www/vera3/scripts/vera-backup-mark.sh check && echo свежие
    ```
 
-6. Принести с NAS одну копию и провести учение руками, с `--no-report`. Крон ставить только
-   после этого и после решения, откуда брать файл: на сервере дампов нет.
+6. Провести учение руками с `--no-report` на свежем дампе из `/var/backups/vera-adhoc`, затем
+   поставить крон: раз в месяц берётся последний дамп, снятый перед миграцией.
+
+   ```
+   0 5 1 * * D=$(ls -t /var/backups/vera-adhoc/vera-pre-migration-*.dump | head -1); bash /var/www/vera3/scripts/vera-restore-drill.sh --dump "$D" >> /var/log/vera-restore-drill.log 2>&1
+   ```
+
+Включено 26.12.2026. Первое учение: 411 секунд, число строк сошлось. Базы stepan2 на сервере
+больше нет, в `expect` её не вносить: её заменила SIM, её ночную копию пишет `sim-backup.sh`.
+Совпадение sha256 на самом NAS с отметками с сервера не проверить.
 
 Выключить: удалить `expect` (монитор молчит), переименовать каталог `marks` (отметки не
 пишутся). Копии при этом идут как прежде.

@@ -7,7 +7,7 @@ from financier_support import create_tables
 from sqlalchemy import text
 from test_finance_feed import REFS, ROWS, seed
 from test_financier_owner_rules import F5
-from vera_shared.finance import explain_repo
+from vera_shared.finance import explain_owner_rules
 
 chromium = browser.chromium
 served = browser.served
@@ -106,16 +106,16 @@ async def test_only_the_visible_mark_makes_a_rule(served, chromium, sqlite_db, m
         await person.locator(".fin-question-op input").nth(1).click()  # ответ об одном переводе
         await person.get_by_role("button", name="Доход").click()
         await panel.get_by_text("Записано операций: 1", exact=True).wait_for()
-        assert await explain_repo.rules() == []
+        assert await explain_owner_rules.rules() == []
         await shop.get_by_role("button", name="Дом и быт").click()
         await panel.get_by_text("Следующие такие же Вера разберёт так же").wait_for()
-        assert [(r.pattern, r.explanation) for r in await explain_repo.rules()] == [("shop one", "Дом и быт")]
+        assert [(r.pattern, r.explanation) for r in await explain_owner_rules.rules()] == [("shop one", "Дом и быт")]
         await person.locator(".fin-question-op input").check()
         assert not await person.get_by_label(mark).is_checked()
         await person.get_by_label(mark).check()
         await person.get_by_role("button", name="Перевод между своими").click()
         await person.wait_for(state="detached")
-        assert {r.pattern for r in await explain_repo.rules()} == {"shop one", "іван зразок"}
+        assert {r.pattern for r in await explain_owner_rules.rules()} == {"shop one", "іван зразок"}
         assert not errors
     finally:
         await page.close()

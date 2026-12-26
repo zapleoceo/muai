@@ -12,6 +12,7 @@ from typing import Any
 from sqlalchemy import bindparam, text
 
 from vera_shared.db.engine import get_session
+from vera_shared.graph.keeper import choose_keeper
 
 
 def _attrs(raw: Any) -> dict[str, Any]:
@@ -62,7 +63,9 @@ def data_weight(summary: dict[str, Any]) -> int:
 
 
 def recommend_keep(a: dict[str, Any], b: dict[str, Any]) -> int:
-    """id карточки, которая должна остаться главной."""
-    if data_weight(a) != data_weight(b):
-        return a["id"] if data_weight(a) > data_weight(b) else b["id"]
-    return min(a["id"], b["id"])
+    """id карточки, которая должна остаться главной (правило `keeper.choose_keeper`)."""
+    return choose_keeper((a, b), data_weight, _ident)["id"]
+
+
+def _ident(summary: dict[str, Any]) -> int:
+    return summary["id"]

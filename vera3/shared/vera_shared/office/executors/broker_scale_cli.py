@@ -27,12 +27,9 @@ from vera_shared.office.executors.broker_port import (
     BrokerRefused,
 )
 from vera_shared.office.executors.broker_quota import Login
-from vera_shared.office.executors.broker_scale import (
-    MIN_SAMPLES,
-    ScaleBoard,
-    configured_settings,
-    read_host,
-)
+from vera_shared.office.executors.broker_scale import ScaleBoard
+from vera_shared.office.executors.broker_scale_host import MIN_SAMPLES, read_host
+from vera_shared.office.executors.broker_scale_settings import configured_settings
 from vera_shared.office.routing.project_key import project_key_or_none
 from vera_shared.office.self_pickup import self_pickup_projects
 
