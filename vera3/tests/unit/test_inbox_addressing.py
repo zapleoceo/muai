@@ -121,7 +121,13 @@ STORIES = [
     "@kappa_guest здесь, ты скоро подъедешь?", "@kappa_guest или ты поедешь за ключами?",
     "@kappa_guest если не приедет, сможешь встретить гостей?", "@kappa_guest день рождения завтра, придёшь?",
     "@kappa_guest вещи забрал, закроешь дом?", "@kappa_guest, который чинил крышу, просит оплату. Переведёшь?",
-    "@kappa_guest: «буду в пять». Встретишь его?"]
+    "@kappa_guest: «буду в пять». Встретишь его?",
+    "@kappa_guest,который чинил крышу, просит оплату. Переведёшь?",
+    "@kappa_guest,   который чинил крышу, просит оплату. Переведёшь?",
+    "@kappa_guest,\nкоторый чинил крышу, просит оплату. Переведёшь?",
+    "@kappa_guest:«буду в пять». Встретишь его?", "@kappa_guest:  «буду в пять». Встретишь его?",
+    "@kappa_guest:\n«буду в пять». Встретишь его?", '@kappa_guest: "буду в пять". Встретишь его?',
+    "@kappa_guest: ‘буду в пять’. Встретишь его?"]
 
 
 @pytest.mark.parametrize("text", STORIES)
@@ -135,7 +141,13 @@ async def test_a_story_about_the_username_keeps_the_question(owner, text):
 
 @pytest.mark.parametrize("text", [
     "Нужен доступ к серверу до пятницы", "Переведи аренду до пятницы", "Скинь 500 тысяч", "Скинь 500к за дом",
-    "Дедлайн завтра, успеешь?"])
+    "Дедлайн завтра, успеешь?", "Заплати за аренду", "Оплати счёт", "Верни долг", "Кинь на карту",
+    "На карту пришли?", "Это за счёт ресторана?", "Нужно 2 млн", "Пришли 50 баксов", "Нужно 50 долларов",
+    "Нужно 50 донгов", "Нужно 50 рублей", "500 k", "500 тыс", "2млн", "Pay the invoice", "Where is the money?",
+    "Send me 100", "Пришли до 18:00", "Нужно к 09:30", "К пятнице сделаешь?", "До среды сможешь?",
+    "До вечера", "К утру", "До обеда", "К завтра", "До 15.01", "К 26 декабря", "Until Friday", "By Monday",
+    "By 5 pm", "Deadline tomorrow", "Need access", "Send login", "Password please", "Какой логин?",
+    "Какой пароль?", "Пришли ключ от сервера"])
 async def test_a_reply_with_money_a_term_or_access_keeps_the_question(owner, sqlite_db, text):
     from test_inbox_mention_other import TALK, replying  # noqa: PLC0415
     await replying(sqlite_db, {"sender_id": "501", "author_role": "counterparty"})
@@ -143,6 +155,27 @@ async def test_a_reply_with_money_a_term_or_access_keeps_the_question(owner, sql
                triage={"needs_action": True, "topics": [], "signals": [{"type": "question"}]}, importance=40)
     asked = said()
     assert await addressing.apply(asked, item) is asked
+
+
+@pytest.mark.parametrize("text", ["Ты придёшь на ужин?", "Как прошла встреча?", "Подойди к столу",
+                                  "Будешь завтра?", "Come by the table", "See you Friday"])
+async def test_an_ordinary_reply_to_another_person_is_not_for_owner(owner, sqlite_db, text):
+    from test_inbox_mention_other import TALK, replying  # noqa: PLC0415
+    await replying(sqlite_db, {"sender_id": "501", "author_role": "counterparty"})
+    item = row(text, meta={**TALK, "reply_to_msg_id": 10},
+               triage={"needs_action": True, "topics": [], "signals": [{"type": "question"}]}, importance=40)
+    result = await addressing.apply(said(), item)
+    assert result["route"] == "memory" and not result["review"] and result["outcome"] == addressing.TO_OTHER
+
+
+@pytest.mark.parametrize("text", ["Заплати за аренду", "До 18:00 пришлёшь?", "Пришли логин", "Send me 100"])
+async def test_an_explicit_other_recipient_takes_precedence_over_important_reply(owner, sqlite_db, text):
+    from test_inbox_mention_other import TALK, replying  # noqa: PLC0415
+    await replying(sqlite_db, {"sender_id": "501", "author_role": "counterparty"})
+    item = row(f"@kappa_guest, {text}", meta={**TALK, "reply_to_msg_id": 10},
+               triage={"needs_action": True, "topics": [], "signals": [{"type": "question"}]}, importance=40)
+    result = await addressing.apply(said(), item)
+    assert result["route"] == "memory" and not result["review"] and result["outcome"] == addressing.TO_OTHER
 
 
 @pytest.mark.parametrize("text", [

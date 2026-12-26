@@ -41,13 +41,24 @@ _ADDRESS = re.compile(rf"\W*?(?P<to>{_NICK}(?:(?:\s*,\s*|\s+)(?:{_AND}\s+)?{_NIC
 _MORE = re.compile(rf"\s*,?\s*(?:{_AND}\s|[-–—])", re.I)
 # The usernames are the address only when they are called: a comma or a colon right after them. "@x деньги перевёл,
 # проверишь?" tells about @x. After the sign "который…" or an opening quote is a story about the person, not a call.
-_EXPLICIT = re.compile(r"[,:]\s*(?!котор\w*|[«\"“„‘'])", re.I)
+_EXPLICIT = re.compile(r"[,:](?!\s*(?:котор|[«\"“„‘']))", re.I)
 # Money, a term or access in a reply to another member without his username: the question stays with the owner.
-# `mark_read_gate.sensitive` does not know these words and is not changed.
+# `mark_read_gate.sensitive` does not know these words and is not changed. Match words/time expressions, not
+# arbitrary mentions of a day or the preposition "к" ("подойди к столу").
+_RU_DAY = (r"завтра|послезавтра|понедельник\w*|вторник\w*|сред[аеуы]|четверг\w*|пятниц\w*"
+           r"|суббот\w*|воскресень\w*|вечер\w*|утр[ауо]|обед\w*")
+_EN_DAY = r"today|tomorrow|monday|tuesday|wednesday|thursday|friday|saturday|sunday|tonight|noon|midnight|morning|evening"
+_CLOCK = r"\d{1,2}:\d{2}"
+_DATE = r"\d{1,2}[./-]\d{1,2}(?:[./-]\d{2,4})?"
+_MONTH = r"января|февраля|марта|апреля|мая|июня|июля|августа|сентября|октября|ноября|декабря"
 _KEEPS = re.compile(
-    r"перевед\w*|перевёл\w*|перевод\w*|перевест\w*|скинь\w*|оплат\w*|деньг\w*|денег|тысяч\w*|\bтыс\b"
-    r"|\d\s*[кk](?!\w)|доступ\w*|срок\w*|дедлайн\w*"
-    r"|до\s+(?:завтра|послезавтра|понедельника|вторника|среды|четверга|пятницы|субботы|воскресенья)(?!\w)", re.I)
+    r"\b(?:перевед\w*|перевёл\w*|перевод\w*|перевест\w*|скинь\w*|оплат\w*|заплат\w*|верни(?:те)?"
+    r"|кинь(?:те)?|деньг\w*|денег|тысяч\w*|тыс|млн|бакс\w*|доллар\w*|донг\w*|рубл\w*|pay|money)\b"
+    r"|\b(?:на\s+карту|за\s+сч[её]т)\b|\bsend\s+me\s+[$€₽₫]?\s*\d+"
+    r"|(?<!\w)\d+(?:[.,]\d+)?\s*(?:[кk]|тыс|млн)(?!\w)"
+    r"|\b(?:доступ\w*|логин\w*|парол\w*|ключ\s+от|access|login|password|срок\w*|дедлайн\w*|deadline)\b"
+    rf"|\b(?:до|к)\s+(?:{_RU_DAY}|{_CLOCK}|{_DATE}|\d{{1,2}}\s+(?:{_MONTH}))(?!\w)"
+    rf"|\b(?:by|until)\s+(?:{_EN_DAY}|{_CLOCK}|{_DATE}|\d{{1,2}}\s*(?:am|pm))(?!\w)", re.I)
 # A Telegram bot's username ends in "bot"; a channel is not a person either.
 _MACHINES = ("bot", "channel", "chan", "news")
 # A tag of the whole group and words about several people or about the owner without a name.
