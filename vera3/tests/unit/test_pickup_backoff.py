@@ -16,7 +16,7 @@ from vera_shared.db.models_room import RoomMessageRow, RoomTaskEventRow, RoomTas
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
 from vera_shared.office import pm_presence
 from vera_shared.office.dispatcher_names import SERVER_DISPATCHER
-from vera_shared.room import task_queue, tasks
+from vera_shared.room import queue_addressing, tasks
 from vera_shared.room.lease_instances import register_instance
 from vera_shared.timeutil import utc_naive_now
 
@@ -262,7 +262,7 @@ async def test_visit_without_an_answer_is_a_miss(sqlite_db):
         # The open request takes the slot of the session, but another one may already take the card.
         late = now + delivery.ACK + SECOND
         assert (await selection.reserved_slots(db, "main", late))[NAME.casefold()] == 1
-        assert not await task_queue._delivery_reserved(db, row, late, None)
+        assert not await queue_addressing._delivery_reserved(db, row, late, None)
         await _visit(db, now + CYCLE, NAME)
         end = now + pickup_backoff.UNREAD
         assert await _tick(db, item, row, end - SECOND) == "sent"

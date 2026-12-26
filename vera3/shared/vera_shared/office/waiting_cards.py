@@ -25,11 +25,12 @@ from vera_shared.room.claim_gate import answered_questions, broker_run_refusal, 
 from vera_shared.room.owner_block import snooze_until
 from vera_shared.room.personal import is_personal
 from vera_shared.room.question_view import answered_instead
+from vera_shared.room.queue_checks import _deps_done
+from vera_shared.room.queue_filters import _no_live_lease
 from vera_shared.room.review_guard import under_review
 from vera_shared.room.stall_scope import excluded_projects, off_board
 from vera_shared.room.task_fields import ASSIGNED
 from vera_shared.room.task_lease import _unconfirmed_voice
-from vera_shared.room.task_queue import _deps_done, _no_live_lease
 from vera_shared.voice_help.attest_state import attestation_for
 
 # Three unanswered requests with their pauses take about 20 minutes, a slow retry comes after 3 hours.
