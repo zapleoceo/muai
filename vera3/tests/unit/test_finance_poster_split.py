@@ -34,7 +34,12 @@ def test_functions_are_the_same_and_live_in_one_place():
 
 
 def test_names_and_terms_are_the_same():
-    from dashboard.console.finance import poster, poster_names, poster_status, poster_sync
+    from dashboard.console.finance import (
+        poster,
+        poster_names,
+        poster_status,
+        poster_sync,
+    )
 
     assert (poster_names.SOURCE, poster_names.ACCOUNT, poster_names.CAFE_ACCOUNT, poster_names.CHECKS) == (
         "poster", "Депозит Veranda", "Veranda · заказы и выплаты", poster.CHECKS + ":history")
