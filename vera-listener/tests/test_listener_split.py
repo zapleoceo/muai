@@ -49,7 +49,7 @@ PATCHED = [
     ("_pump", "foreground_window_title", "pump"),
     ("_pump", "time", "pump"),
     ("stop", "STOP_DRAIN_S", "lifecycle"),              # test_no_loss
-    ("_work", "STOP_JOB", "lifecycle"),
+    ("_work", "STOP_JOB", "recognition"),
 ]
 
 
