@@ -603,6 +603,8 @@ async def test_a_waiting_brief_shows_what_it_waits_for(broker):
         await worker.tick(schedule=False)
     assert await shown() == [("c", "queued", "Ожидаются правила проекта и PM")]
     assert (await store.rows())[0]["state"] == "queued" and not broker.bodies
+    async with get_session() as db:
+        assert await db.get(RoomTaskRow, ("main", "c")) is None
 
 
 async def test_other_cards_and_excerpts_do_not_reach_the_model(broker):
@@ -729,6 +731,7 @@ async def test_drain_takes_nothing_new_and_publishes_one_card_without_an_executo
 @pytest.mark.parametrize("project", ["personal", "family"])
 async def test_private_brief_without_executor_stays_private(broker, project, monkeypatch):
     from vera_shared.room.personal import is_personal
+    from vera_shared.room.privacy import reader, reading_as
 
     broker.replies = [BRIEF]
     monkeypatch.setattr(office_pm, "executor", AsyncMock(return_value=None))
@@ -739,6 +742,8 @@ async def test_private_brief_without_executor_stays_private(broker, project, mon
         assert is_personal(task) and task.status == "open" and not task.lease_holder
         assert not list(await db.scalars(select(RoomMessageRow)))
     who = await _worker("Free")
+    with reading_as(await reader(who["agent"], who["instance"])):
+        assert not await task_queue.list_tasks(room="main", status=None, limit=10)
     assert await _next(who) is None
     with pytest.raises(tasks.TaskBusy):
         await tasks.claim(room="main", task_id="c", lease_seconds=600, **who)
