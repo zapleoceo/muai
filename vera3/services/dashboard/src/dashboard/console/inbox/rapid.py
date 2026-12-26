@@ -29,6 +29,7 @@ from dashboard.console.areas import area_of, load_rules
 from dashboard.console.inbox import (
     ci,
     delivery,
+    delivery_issue,
     dispatch,
     doubts,
     handover,
@@ -262,8 +263,8 @@ async def _card(db: AsyncSession, row: Row, result: Row) -> str | None:
         )
     await keep_request(db, room, key, ident)
     if task.responsible != delivery.SERVER_DISPATCHER:
-        task.next_checkpoint_at = utc_naive_now() + delivery.ACK
-        await delivery.issue(db, task, 0)
+        task.next_checkpoint_at = utc_naive_now() + delivery_issue.ACK
+        await delivery_issue.issue(db, task, 0)
         result["_issued"] = utc_naive_now()
     return key
 
