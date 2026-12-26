@@ -6,7 +6,7 @@ import { h } from "../dom.js";
 import { executorLine, executorOf, otherResponsible } from "../executor.js";
 import { revisions } from "./revision.js";
 import { duration, hoursLabel, parseUtc, when } from "../format.js";
-import { reconcile } from "../keyed.js";
+import { busy, reconcile } from "../keyed.js";
 import { taskKey } from "../store.js";
 import { checkpointText, firstSentence, GROUPS, statusPill, statusText, statusTitle } from "../ui.js";
 import { RANGES } from "./column-time.js";
@@ -166,6 +166,18 @@ export function kanbanBoard({ firstColumn = null, open, loadCompleted }) {
 
   /** @returns {boolean} held — часть правки ждёт, пока пользователь закончит с карточкой. */
   function update(groups, completed = null) {
+    const destinations = new Map();
+    for (const [id] of COLUMNS) {
+      for (const item of groups[id] || []) destinations.set(taskKey(item), id);
+    }
+    // Проверяем перенос до правки любой колонки. Иначе reconcile удержит старый узел,
+    // а другая колонка вставит второй экземпляр той же карточки и посчитает его.
+    for (const column of columns) {
+      for (const node of column.querySelector(".kcards").children) {
+        const destination = destinations.get(node.dataset.key);
+        if (destination && destination !== column.dataset.column && busy(node)) return true;
+      }
+    }
     let held = false;
     COLUMNS.forEach(([id], i) => {
       const items = [...(groups[id] || [])].sort(oldestFirst);
