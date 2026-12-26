@@ -1,18 +1,17 @@
 name: Deploy vera3 to Hetzner
 
-# Единый воркфлоу Vera 3: документы, качество, тесты и выпуск.
-# PR проверяет сборку затронутых образов. Production образы собирает VPS
-# после успешных CI-гейтов и до проверки реально работающих сервисов.
+# Единый воркфлоу Vera 3: быстрые проверки PR, полный прогон перед слиянием и выпуск.
+# Предслияние проверяет затронутые образы. VPS собирает production-образы
+# после подтверждения проверенного дерева и проверяет запущенные службы.
 #
 # Имя воркфлоу "Deploy vera3 to Hetzner" и id job'ов (docs, quality, test,
 # build, deploy, notify) не менять: по ним воркфлоу ищут снаружи.
 #
-# Скорость (23.12.2026): бесплатно GitHub даёт 20 job'ов на все прогоны сразу,
-# поэтому job'ов в прогоне мало, а внутри каждого тесты идут параллельно
+# Полные прогоны делят ограниченные раннеры GitHub. Внутри каждого job тесты идут параллельно
 # (pytest-xdist, у раннера 4 ядра). Сначала проходят docs и quality, затем
 # pytest делится на три job'а test-shard (файл целиком в одном шарде,
 # раскладка — vera3/tests/ci_shard.py), job test только сводит покрытие и
-# держит прежние пороги. Деплой по-прежнему ждёт ВСЕ зелёные гейты.
+# держит прежние пороги. Выкладка требует доказательства на точном дереве.
 
 on:
   push:
@@ -22,6 +21,7 @@ on:
       - '!vera3/docs/**/*.md'
       - '.github/workflows/deploy.yml'
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - 'vera3/**'
       - '!vera3/docs/**/*.md'
@@ -43,14 +43,15 @@ env:
   CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
   CI_PR_HEAD: ${{ github.event.pull_request.head.sha }}
   CI_HEAD: ${{ github.sha }}
+  CI_PREMERGE: ${{ github.event_name == 'pull_request' && (startsWith(github.head_ref, 'release/') || github.event.action == 'ready_for_review') }}
+  CI_MANUAL: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master' }}
 
 jobs:
   # ─── 1. Docs gate ────────────────────────────────────────────────────────
   # Blocks the run if vera3/services or vera3/shared changed without
   # vera3/docs being updated, or if a new MCP tool, environment variable or table
   # is not named there. Opt-out per commit: `docs-not-needed`.
-  # On master it also asks whether this exact tree already passed the full CI as a
-  # release/* pull request. A step, not a job: a skipped job would skip its dependants.
+  # Only a PR about to merge runs the full suite. Production verifies the tested tree.
   docs:
     runs-on: ubuntu-latest
     timeout-minutes: 3
@@ -59,39 +60,60 @@ jobs:
       actions: read
     outputs:
       tested: ${{ steps.reuse.outputs.tested }}
+      full: ${{ steps.scope.outputs.full }}
+      browser: ${{ steps.scope.outputs.browser }}
     steps:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
+      - name: Plan checks for this revision
+        id: scope
+        shell: bash
+        run: |
+          BASE="$(bash vera3/scripts/ci_diff_base.sh)"
+          browser="$(python3 vera3/scripts/ci_browser_scope.py "$BASE" "$CI_HEAD")"
+          full=false
+          if [ "$CI_PREMERGE" = true ] || [ "$CI_MANUAL" = true ]; then full=true; fi
+          echo "full=$full" >> "$GITHUB_OUTPUT"
+          echo "browser=$browser" >> "$GITHUB_OUTPUT"
+          echo "::notice::full pre-merge or recovery checks: $full, interface changes: $browser"
       - name: Verify vera3/docs updated alongside code
         shell: bash
         run: |
           BASE="$(bash vera3/scripts/ci_diff_base.sh)"
           bash vera3/scripts/ci_gate_docs.sh "$BASE" "$CI_HEAD"
       # The merge commit of a pull request is not its head_sha, so the run names the tree it tests.
-      - name: Record the tree a release branch is tested with
+      - name: Record the tested tree and browser scope
         id: tree
-        if: github.event_name == 'pull_request' && startsWith(github.head_ref, 'release/')
+        if: env.CI_PREMERGE == 'true'
+        env:
+          BROWSER_REQUIRED: ${{ steps.scope.outputs.browser }}
         run: |
           git rev-parse "HEAD^{tree}" > tested-tree
-          echo "tree=$(cat tested-tree)" >> "$GITHUB_OUTPUT"
+          mode=no-browser
+          if [ "$BROWSER_REQUIRED" = true ]; then mode=browser; fi
+          echo "artifact=tested-tree-$(cat tested-tree)-$mode" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v7
-        if: steps.tree.outputs.tree
+        if: steps.tree.outputs.artifact
         with:
-          name: tested-tree-${{ steps.tree.outputs.tree }}
+          name: ${{ steps.tree.outputs.artifact }}
           path: tested-tree
           if-no-files-found: error
           overwrite: true
           retention-days: 2
-      - name: Reuse the release branch result for the same tree
+      - name: Require pre-merge proof for the same tree
         id: reuse
         if: github.event_name == 'push'
         env:
           GITHUB_TOKEN: ${{ github.token }}
+          CI_BROWSER_REQUIRED: ${{ steps.scope.outputs.browser }}
         run: |
           tested=$(python3 vera3/scripts/ci_reuse_tests.py)
           echo "tested=$tested" >> "$GITHUB_OUTPUT"
-          echo "::notice::same tree already tested: $tested"
+          if [ "$tested" != true ]; then
+            echo '::error::No successful pre-merge run for this exact tree. Follow the recovery procedure in deploy-ops.md.'
+            exit 1
+          fi
 
   # ─── 2. Quality gate ─────────────────────────────────────────────────────
   # Статические проверки диффа и быстрые проверки монитора перед полным pytest:
@@ -183,17 +205,13 @@ jobs:
   collect:
     name: collect (${{ matrix.packages }})
     needs: docs
-    if: needs.docs.outputs.tested != 'true'
+    if: needs.docs.outputs.full == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - packages: test
-            tests: tests/
-          - packages: e2e-packages
-            tests: $(grep -lw chromium tests/unit/test_*.py)
+        packages: ${{ fromJSON(needs.docs.outputs.browser == 'true' && '["test","e2e-packages"]' || '["test"]') }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
@@ -217,7 +235,12 @@ jobs:
           TOKEN_SECRET: "00000000000000000000000000000000000000000000"
           INTERNAL_SECRET: test-internal-secret
           CONSOLE_E2E: "1"
-        run: python -m pytest ${{ matrix.tests }} --collect-only -q | tail -n 100
+        run: |
+          if [ "${{ matrix.packages }}" = e2e-packages ]; then
+            python -m pytest $(grep -lw chromium tests/unit/test_*.py) --collect-only -q | tail -n 100
+          else
+            python -m pytest tests/ --collect-only -q | tail -n 100
+          fi
 
   # ─── 3. Test gate ────────────────────────────────────────────────────────
   # pytest в три параллельных job'а: шард берёт свою часть файлов
@@ -226,7 +249,7 @@ jobs:
   # прогоне: каждый шард пишет и непокрытые файлы пакетов (source в --cov).
   test-shard:
     needs: [docs, quality, collect]
-    if: needs.docs.outputs.tested != 'true'
+    if: needs.docs.outputs.full == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 25   # 22.12.2026: на медленных раннерах шард упёрся в 15 минут на 96%
     strategy:
@@ -364,6 +387,8 @@ jobs:
   # Информационный mypy — отдельным параллельным job: в хвосте `test` он
   # съедал остаток таймаута. В needs у deploy его нет, падение не блокирует.
   typecheck:
+    needs: docs
+    if: needs.docs.outputs.full == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -389,7 +414,7 @@ jobs:
   # на медленной машине упёрся в 20 минут на 83%.
   console-e2e:
     needs: [docs, quality, collect]
-    if: needs.docs.outputs.tested != 'true'
+    if: needs.docs.outputs.full == 'true' && needs.docs.outputs.browser == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
@@ -424,7 +449,8 @@ jobs:
 
   # ─── 4. Early Docker validation on PRs ──────────────────────────────────
   image-plan:
-    if: github.event_name == 'pull_request'
+    needs: docs
+    if: github.event_name == 'pull_request' && needs.docs.outputs.full == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 3
     outputs:
@@ -475,13 +501,14 @@ jobs:
   # ─── 5. Deploy ───────────────────────────────────────────────────────────
   # Только push в master (или ручной запуск на master); needs — все гейты.
   deploy:
-    # Skipped tests are accepted only with the docs job's proof that this tree passed them.
+    # Normal pushes must carry proof. Manual recovery on master can verify a tree anew.
     if: >-
       !cancelled() && github.event_name != 'pull_request' && github.ref == 'refs/heads/master'
       && needs.docs.result == 'success' && needs.quality.result == 'success'
       && (needs.docs.outputs.tested == 'true'
-      || (needs['test-shard'].result == 'success' && needs.test.result == 'success'
-      && needs['console-e2e'].result == 'success'))
+      || (github.event_name == 'workflow_dispatch' && needs['test-shard'].result == 'success'
+      && needs.test.result == 'success' && (needs.docs.outputs.browser != 'true'
+      || needs['console-e2e'].result == 'success')))
     needs: [docs, quality, test-shard, test, console-e2e]
     runs-on: ubuntu-latest
     # 25, а не 15: опрос занятого замка до десяти минут плюс сам деплой до
@@ -591,14 +618,13 @@ jobs:
           R_COLLECT: ${{ needs.collect.result }}
           R_SHARDS: ${{ needs['test-shard'].result }}
           R_TEST: ${{ needs.test.result }}
-          R_BUILD: ${{ needs.build.result }}
           R_E2E: ${{ needs['console-e2e'].result }}
           R_DEPLOY: ${{ needs.deploy.result }}
         run: |
           [ -z "$BOT_TOKEN" ] && exit 0
           [ -z "$OWNER_ID" ] && exit 0
           FAILED=""
-          for pair in "docs:$R_DOCS" "quality:$R_QUALITY" "collect:$R_COLLECT" "test-shard:$R_SHARDS" "test:$R_TEST" "console-e2e:$R_E2E" "build:$R_BUILD" "deploy:$R_DEPLOY"; do
+          for pair in "docs:$R_DOCS" "quality:$R_QUALITY" "collect:$R_COLLECT" "test-shard:$R_SHARDS" "test:$R_TEST" "console-e2e:$R_E2E" "deploy:$R_DEPLOY"; do
             case "${pair#*:}" in
               failure) FAILED="$FAILED ${pair%%:*}";;
               cancelled) FAILED="$FAILED ${pair%%:*}(cancelled)";;

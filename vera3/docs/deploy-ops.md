@@ -66,9 +66,13 @@ edits under `vera3/docs/` skip this workflow on pushes and pull requests.
    one process each: under xdist a shard once ran past its 20 minute limit
    (23.12.2026). The job takes every `tests/unit/test_*.py` that mentions the
    `chromium` fixture, whatever the file is called.
-   The docs, quality and typecheck jobs start together. Both test matrices
-   begin after docs, quality and collect pass.
-4. **`image-plan` and `build` jobs** — on pull requests only, the exact
+   They run only during pre-merge verification or manual recovery, and only if
+   `ci_browser_scope.py` finds console assets, UI entry points/contracts, or browser
+   tests in the exact diff. `is_interface` declares the production path rules and
+   `needs_browser` also checks changed test files in both revisions.
+   Regular pull request updates run `docs` and `quality`. The full suite starts on
+   `release/*` pull requests or the `ready_for_review` event on an individual PR.
+4. **`image-plan` and `build` jobs** — on pre-merge pull request runs, the exact
    diff selects Docker images for an early build check (`push: false`).
    A `release/*` branch checks every affected image. Any other branch checks
    them only when a Dockerfile or a dependency list changed: the images are
@@ -118,7 +122,12 @@ Production releases run one at a time, so ready pull requests ship together.
    script does not prove that the reviewer is independent: the release holder checks that. The script prints every review of each SHA it took:
    read them before the merge, and once more on the batch itself, because a review can say BLOCK
    without any status check.
-2. The batch passes the full CI once, with every affected image.
+2. The batch passes the full CI once, with every affected image and Chromium
+   only when the diff changes the interface. For a single PR outside a batch, keep
+   it up to date with `master` and mark it ready when it is due for merging. For an
+   already-ready PR, `gh pr ready <number> --undo` followed by `gh pr ready <number>`
+   starts the full run for the current revision. An ordinary head update starts
+   the quick run. Wait for the exact pre-merge run before merging.
 3. The deploy applies the new migrations itself, after the build and before the new containers
    start ([rules](#миграции-учёт-и-дрейф)). The old code keeps running on the new schema for a
    while, and stays on it after a rollback, so a migration that breaks the running code does not
@@ -128,15 +137,19 @@ Production releases run one at a time, so ready pull requests ship together.
 5. On `master` the `docs` job runs `ci_reuse_tests.py`. `tested_head` requires a merge
    commit whose first parent is the previous `master` and whose tree equals the branch
    commit's tree. `already_tested` requires a successful pull request run of
-   `deploy.yml` for that commit, from a `release/*` branch of this repository, not
-   older than 24 hours. Each of the three `test-shard`, five `console-e2e`, `docs`,
-   `quality` and `test` jobs must be listed exactly once and green, in a complete
-   listing. The run must also have recorded the tree it checked out (the
-   `tested-tree-<SHA>` artifact), and that tree must be the one on `master`. Then `test-shard`, `test` and
-   `console-e2e` are skipped; docs, quality, the deploy and its health checks run.
-   Any doubt or API error means the full test run.
+   `deploy.yml` for that commit from a branch of this repository, not older than 24 hours.
+   The three `test-shard` jobs plus `docs`, `quality` and `test` must be listed
+   exactly once and green. Chromium jobs must also be green when the interface
+   changed. The pre-merge run records `tested-tree-<SHA>-browser` or
+   `tested-tree-<SHA>-no-browser`. The tree must match `master`, and the proof must
+   cover the production diff's browser scope.
+   Legacy `tested-tree-<SHA>` records from `release/*` still require all Chromium jobs.
+   The normal push runs docs, quality and deployment with its health checks.
 
-If `master` moved while the batch was tested, the full tests run after the merge.
+If `master` moved while the batch was tested, update the release branch and wait
+for the new pre-merge result. If a merge already landed without valid evidence, the
+push stops before deployment. For recovery, run `gh workflow run deploy.yml --ref master`
+to verify and deploy the current `master` revision under the production lock.
 If the batch fails, build a new one without the pull request that broke it. To roll
 back production, see [rollback](#откат-одна-команда), then revert the merge commit
 (`git revert -m 1 <SHA>`) through a pull request.
