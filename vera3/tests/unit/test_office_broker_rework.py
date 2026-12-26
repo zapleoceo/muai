@@ -265,7 +265,13 @@ async def test_handed_branch_is_read_from_an_older_release_note(sqlite_db, picku
 
 async def test_real_qa_refusal_and_release_give_one_run(sqlite_db, pickup) -> None:  # noqa: F811
     """Те же события пишут сами функции комнаты: захват, сдача в ОТК, отказ, освобождение."""
-    from vera_shared.room import qa_submit, qa_take, qa_verdict, task_lifecycle, task_take
+    from vera_shared.room import (
+        qa_submit,
+        qa_take,
+        qa_verdict,
+        task_lifecycle,
+        task_take,
+    )
 
     ex, broker = await _submitted_card(sqlite_db)
     async with sqlite_db() as s:
