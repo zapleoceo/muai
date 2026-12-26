@@ -48,7 +48,7 @@ async def start(s: AsyncSession, row: RoomTaskRow, agent: str, check: CiCheck, h
     row.updated_at = now
     data: dict[str, Any] = {"until_seconds": int(CI_WAIT.total_seconds()), "ci": asdict(check),
                             "hand_in": asdict(hand_in)}
-    await record_event(s, room=row.room, task_id=row.task_id, kind="waiting", agent=agent,
+    await record_event(s, room=row.room, task_id=row.task_id, kind="waiting", agent=agent, at=now,
                        fencing_token=row.fencing_token, text=row.waiting_reason,
                        data={**data, **({"action": action} if action else {})})
     return True

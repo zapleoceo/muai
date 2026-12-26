@@ -1,7 +1,6 @@
-"""Переключатель DISPATCHER_MODE: off | shadow | live. По умолчанию off.
+"""Переключатель DISPATCHER_MODE: off | live. По умолчанию off.
 
-shadow — решает каждое новое входящее и пишет решение, шаги и замер SLA только в свою
-таблицу. Live использует ту же очередь заданий и транзакцию решения, что и Пульт.
+live использует ту же очередь заданий и транзакцию решения, что и Пульт.
 Незнакомое значение = off (безопасная сторона), чтобы опечатка не включила службу.
 """
 from __future__ import annotations
@@ -10,7 +9,7 @@ from typing import Literal
 
 from vera_shared import flags
 
-DispatcherMode = Literal["off", "shadow", "live"]
+DispatcherMode = Literal["off", "live"]
 ENV = "DISPATCHER_MODE"
 
 

@@ -7,9 +7,11 @@ from mcp.server.mcpserver import Context
 from pydantic import Field
 from sqlalchemy import select
 from vera_shared.db.engine import get_session
+from vera_shared.db.models_office_registry import OfficeExecutorRow
 from vera_shared.db.models_room import RoomTaskRow
+from vera_shared.office.agent_names import UNKNOWN, stated_model
 from vera_shared.office.registry import passport
-from vera_shared.room.lease_instances import instance_profile
+from vera_shared.room.lease_instances import SEPARATOR, instance_profile
 from vera_shared.room.passport_poll import is_executor
 from vera_shared.room.task_status import FINAL_STATUSES
 from vera_shared.timeutil import utc_naive_now
@@ -47,6 +49,14 @@ async def _work_check(principal: str, result: dict[str, Any], work: list[WorkIte
     }
 
 
+async def _named_model(instance: str, epoch: int) -> ModelClaim | None:
+    """The exact model that this registration has already named in its passport."""
+    async with get_session() as db:
+        reg = await db.get(OfficeExecutorRow, instance.partition(SEPARATOR)[0])
+    named = (reg.model or {}) if reg and reg.epoch == epoch else {}
+    return ModelClaim(**named) if stated_model(named.get("declared")) not in (None, UNKNOWN) else None
+
+
 async def room_executor_report(
     ctx: Context, instance: Handle,
     model: ModelClaim | None = None, hardware: Hardware | None = None,
@@ -65,7 +75,9 @@ async def room_executor_report(
         raise ValueError("percent_used must be in [0,100]")
     info = await instance_profile(principal, instance)
     if not model and info.get("executor_model"):
-        model = ModelClaim(declared=info["executor_model"])
+        entered = info["executor_model"]
+        model = (await _named_model(instance, info["epoch"]) if entered == UNKNOWN else None
+                 ) or ModelClaim(declared=entered)
     report = passport.UsageReport(
         profile_of(model, plan, provider_account, hardware), limits_of(limits),
         limits_source if limits else "unknown", [w.model_dump() for w in work or ()],

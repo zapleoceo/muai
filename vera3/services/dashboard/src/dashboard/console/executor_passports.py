@@ -8,7 +8,7 @@ from vera_shared.db.models_office_registry import OfficeExecutorRow as Reg
 from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
-from vera_shared.office.agent_names import agent_name, model_title
+from vera_shared.office.agent_names import agent_name, model_title, shown_model
 from vera_shared.office.executors.broker_marks import BROKER_PREFIX
 from vera_shared.room.lease_instances import SESSION_KEY
 
@@ -24,7 +24,7 @@ def _low(value: str | None) -> str:
 
 def _view(principal: str, label: str | None, session: str | None, info: dict, reg: Reg | None) -> ExecutorView:
     passport = passport_view(reg)
-    model = passport.declared_model or display_text(info.get("executor_model"))
+    model = shown_model(passport.declared_model, display_text(info.get("executor_model")))
     return ExecutorView(name=agent_name(principal, session, display_text(label), display_text(passport.hardware.get("name")),
                                         display_text(reg.machine) if reg else None),
                         model=model_title(model) if model else None)

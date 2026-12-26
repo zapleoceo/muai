@@ -27,7 +27,7 @@ from vera_shared.graph.dedup_read import (
     get_entity_dossier,
     get_entity_dossiers,
 )
-from vera_shared.graph.dedup_store import _as_dict, load_entity_handles
+from vera_shared.graph.dedup_store import _as_dict, load_handle_candidates
 
 __all__ = [
     "_as_dict",
@@ -43,4 +43,5 @@ __all__ = [
 async def find_alias_collisions(min_group: int = 2) -> list[dict]:
     """Сущности с общим @username (см. `group_alias_collisions`)."""
     # Сессию берём из глобали этого модуля: тесты подменяют `dedup.get_session`.
-    return group_alias_collisions(await load_entity_handles(get_session), min_group)
+    rows = await load_handle_candidates(get_session, min_group)
+    return group_alias_collisions(rows, min_group)

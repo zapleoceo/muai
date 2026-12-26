@@ -35,7 +35,6 @@ pytestmark = pytest.mark.asyncio
 def secrets(monkeypatch):
     monkeypatch.setenv("TOKEN_SECRET", "t" * 40)
     monkeypatch.setenv("INTERNAL_SECRET", SECRET)
-    monkeypatch.setenv("INBOX_TRIAGE", "one")
     # SQLite has no trigger of migration 091, so the decision stays in KV here.
     monkeypatch.setenv("INBOX_STORE", "kv")
 
@@ -141,18 +140,12 @@ async def owner_reaction(sqlite_db):
     return {}, "decision_changed"
 
 
-async def legacy_triage(sqlite_db):
-    return {}, "legacy_triage"
-
-
 @pytest.mark.parametrize("change", [changed_decision, missing_decision, open_decision,
-                                    owner_reaction, legacy_triage])
+                                    owner_reaction])
 async def test_decision_that_no_longer_allows(sqlite_db, monkeypatch, change):
     google = Gmail()
     transport = await ready(sqlite_db, monkeypatch, google)
     asked, code = await change(sqlite_db)
-    if change is legacy_triage:
-        monkeypatch.setenv("INBOX_TRIAGE", "legacy")
     response = await post(transport, **asked)
     assert (response.status_code, response.json()["detail"]) == (409, code)
     assert not google.requests

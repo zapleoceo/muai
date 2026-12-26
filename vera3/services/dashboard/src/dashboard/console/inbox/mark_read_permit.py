@@ -15,7 +15,6 @@ from vera_shared.timeutil import utc_naive_now
 from dashboard.console.inbox import marks, repo
 from dashboard.console.inbox.mark_read_ci import admitted
 from dashboard.console.inbox.policy import Row
-from dashboard.console.inbox.triage_mode import unified
 from dashboard.console.studio_team import state as st
 
 NEW = timedelta(hours=1)
@@ -43,8 +42,6 @@ async def refusal(asked: gmail_mark_read.MarkRead) -> str | None:
     """A reason code, or None when this very letter may be marked now."""
     if gmail_mark_read.mode() == "off":
         return "mark_read_off"
-    if not unified():
-        return "legacy_triage"
     rows = await repo.events(ident=asked.event_id, detail=True)
     if not rows:
         return "event_not_found"

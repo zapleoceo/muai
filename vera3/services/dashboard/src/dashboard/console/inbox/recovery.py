@@ -119,14 +119,15 @@ async def backlog(before: int = 0, *, historical: bool = False) -> Row:
             "next": page[PAGE - 1][0] if len(page) > PAGE else None}
 
 
-async def unfinished_ids(limit: int) -> set[int]:
-    """Every input `backlog` would list on its pages, read at once. `limit` counts the rows looked at."""
+async def unfinished_ids(limit: int) -> tuple[set[int], bool]:
+    """Every input `backlog` would list on its pages, read at once. `limit` counts the rows looked at.
+    The flag says that rows beyond the limit were left out."""
     _, cutoff, start = await _settings()
     if not start:
-        return set()
+        return set(), False
     async with get_session() as db:
-        page = (await db.execute(unfinished_page(cutoff, start, limit=limit))).all()
-    return {row["id"] for row, _, _ in await _unfinished(page, cutoff)}
+        page = (await db.execute(unfinished_page(cutoff, start, limit=limit + 1))).all()
+    return {row["id"] for row, _, _ in await _unfinished(page[:limit], cutoff)}, len(page) > limit
 
 
 async def _has_card(event_id: int) -> bool:

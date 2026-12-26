@@ -15,7 +15,6 @@ from vera_shared.timeutil import utc_naive_now
 
 from dashboard.console.inbox import jobs, recovery, repo
 from dashboard.console.inbox.policy import CHANNELS, Row
-from dashboard.console.inbox.triage_mode import unified
 from dashboard.console.studio_team import state as st
 
 log = logging.getLogger(__name__)
@@ -74,8 +73,6 @@ async def _requeue(ident: int, before: str) -> bool:
 
 async def requeue_old(after: int = 0) -> int:
     """A small page per call, only while no live input waits. Returns the cursor of the next page."""
-    if not unified():
-        return 0
     now = utc_naive_now()
     before = await _boundary()
     if datetime.fromisoformat(before) < now - WINDOW:

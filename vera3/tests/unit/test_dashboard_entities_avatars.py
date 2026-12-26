@@ -1,21 +1,19 @@
 """Entity links + avatars + real-duplicate (username-collision) detection.
 
-Pure helpers (initials_avatar_svg) are tested directly; the DB-backed
-find_alias_collisions grouping and the avatar serve route are tested with the
-session / storage calls mocked at their boundary (same style as
+Pure helpers (initials_avatar_svg) are tested directly; the
+@username grouping (`group_alias_collisions`) is tested as a pure function; the
+avatar serve route with storage calls mocked at their boundary (same style as
 test_gateway_query.py)."""
 from __future__ import annotations
 
 import base64
 import os
-from unittest.mock import AsyncMock, MagicMock, patch
 
 os.environ.setdefault("TOKEN_SECRET", base64.urlsafe_b64encode(b"0" * 32).decode())
 os.environ.setdefault("TELEGRAM_BOT_TOKEN", "1:test")
 os.environ.setdefault("OWNER_TELEGRAM_ID", "169510539")
 os.environ.setdefault("DATABASE_URL", "sqlite+aiosqlite:///:memory:")
 
-import pytest  # noqa: E402
 from dashboard.render import initials_avatar_svg  # noqa: E402
 
 # ─── initials_avatar_svg ────────────────────────────────────────────────────
@@ -46,26 +44,11 @@ def test_initials_escapes_name():
     assert "<x>" not in svg.split("<text")[1]   # initial char escaped in <text>
 
 
-# ─── find_alias_collisions (grouping logic) ─────────────────────────────────
+# ─── group_alias_collisions (grouping logic) ────────────────────────────────
+# Отбор кандидатов в базе проверяют test_graph_avatars.py и test_collision_parity.py.
 
 
-class _FakeSessionCtx:
-    def __init__(self, rows):
-        self._rows = rows
-
-    async def __aenter__(self):
-        result = MagicMock()
-        result.mappings.return_value.all.return_value = self._rows
-        session = MagicMock()
-        session.execute = AsyncMock(return_value=result)
-        return session
-
-    async def __aexit__(self, *exc):
-        return False
-
-
-@pytest.mark.asyncio
-async def test_find_alias_collisions_groups_shared_username():
+def test_group_alias_collisions_groups_shared_username():
     from vera_shared.graph import dedup
     rows = [
         {"id": 115, "name": "aibotlist", "type": "channel",
@@ -76,8 +59,7 @@ async def test_find_alias_collisions_groups_shared_username():
          "attributes": {"username": "solo_uniq"}},    # singleton → excluded
         {"id": 201, "name": "NoName", "type": "person", "attributes": {}},  # no username
     ]
-    with patch.object(dedup, "get_session", lambda: _FakeSessionCtx(rows)):
-        groups = await dedup.find_alias_collisions(min_group=2)
+    groups = dedup.group_alias_collisions(rows, min_group=2)
 
     assert len(groups) == 1
     g = groups[0]
