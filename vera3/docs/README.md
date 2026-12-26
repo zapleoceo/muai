@@ -198,6 +198,7 @@
 | [console-glass.md](./console-glass.md) | Оформление Пульта |
 | [console-surface.md](./console-surface.md) | Оформление рабочего стола и навигации |
 | [console-live-store.md](./console-live-store.md) | Живое обновление: хранилище, темы, точечная правка |
+| [console-typed-text.md](./console-typed-text.md) | Набранный, но не отправленный текст при обновлении экрана |
 | [console-list-performance.md](./console-list-performance.md) | Стоимость чтения списков |
 | [console-route-map.md](./console-route-map.md) | Справка → Маршруты Пульта |
 | [console-inspector.md](./console-inspector.md) | Подробности в Пульте |
