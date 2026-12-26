@@ -31,7 +31,9 @@ export function inboxRulesEditor(agent = "", {standalone = false} = {}) {
 
   /** Уходя из области, запомнить её несохранённую правку. */
   function keepDraft() {
-    if (ready && shown !== null && field.value !== base) drafts.set(draftKey(shown), field.value);
+    if (!ready || shown === null) return;
+    if (field.value === base) drafts.delete(draftKey(shown));
+    else drafts.set(draftKey(shown), field.value);
   }
 
   async function run(request, saved = "", {draft = false} = {}) {

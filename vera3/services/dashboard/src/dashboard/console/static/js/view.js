@@ -55,12 +55,12 @@ function keepDrafts(root, page) {
 
 // Записи, на которые не пришёл ответ: форма, отправленное в ней и проверка по свежим данным экрана.
 const unanswered = new Map();
-const typed = (block) => [...block.querySelectorAll("input, textarea, select")].map((field) => field.value).join("\0");
+export const typed = (block) => [...block.querySelectorAll("input, textarea, select")].map((field) => field.value).join("\0");
 
 /** Ответа на запись нет. Как только свежие данные покажут, что она прошла (`done` из outcome.js дал true),
  * форма рисуется заново без отправленного черновика; до того остаётся с текстом. `about` — о чём запись, для `awaited`. */
-export function awaitOutcome(block, done, about) {
-  unanswered.set(block, { sent: typed(block), done, about });
+export function awaitOutcome(block, done, about, sent = typed(block)) {
+  unanswered.set(block, { sent, done, about });
 }
 
 /** Записи этого экрана, исход которых ещё неизвестен. */
@@ -140,8 +140,10 @@ export function liveView(root, load, draw) {
     } catch (error) {
       if ((board && !root.isConnected) || current !== sequence) return;
       // Сессия закончилась: об этом говорит одна плашка поверх экрана, сам экран не меняется.
-      if (background) {
-        if (!error.session) showStale(root, readAt, () => refresh({ keepInput: true }));
+      if (error.session) {
+        clearStale(root);
+      } else if (background) {
+        showStale(root, readAt, () => refresh({ keepInput: true }));
       } else {
         root.querySelector(":scope > .load-error")?.remove();
         if (opening) root.replaceChildren();
@@ -176,13 +178,15 @@ export function reasonForm(label, placeholder, submit, { danger = false, caption
     if (input.readOnly || button.disabled) return;
     button.disabled = true;
     error.textContent = "";
-    const text = input.value.trim();
+    const sent = typed(form.closest(".ask") ?? form);
+    const raw = input.value;
+    const text = raw.trim();
     try {
-      await submit(text);
+      await submit(text, raw);
     } catch (failure) {
       // Пока ждали, форму мог закрыть keepDrafts: его «Данные изменились» не затираем.
       if (!failure.unknown || !input.readOnly) error.textContent = failure.message;
-      if (failure.unknown) lost?.(form, text);
+      if (failure.unknown) lost?.(form, text, sent);
     } finally {
       button.disabled = input.readOnly;
     }

@@ -2,6 +2,7 @@
 «Хода разбора» и при смене области правил диспетчера. Обе ширины: 375 и 1280."""
 from __future__ import annotations
 
+import asyncio
 import re
 from unittest.mock import AsyncMock, patch
 from urllib.parse import parse_qs, urlsplit
@@ -26,7 +27,8 @@ ENDED = "Сессия закончилась"
 
 
 async def refuse(route) -> None:
-    await route.fulfill(status=401, json={"detail": "unauthorized"})
+    await route.fulfill(status=401, json={"detail": "unauthorized"},
+                        headers={"X-Vera-Session-Reason": "expired"})
 
 
 async def card_of(chromium, served, width: int):
@@ -78,6 +80,47 @@ async def test_session_end_keeps_typed_text_under_one_notice(served, chromium, w
     await expect(ask).to_have_count(0)
     await expect(card.locator(".story-text").filter(has_text="Черновик ответа").first).to_be_visible()
     assert await page.evaluate("window.__sameTab") == 1
+    await page.context.close()
+
+
+@pytest.mark.parametrize("reason", ["revoked", "unknown", None, "unexpected"])
+async def test_session_denial_forgets_drafts(served, chromium, width, reason):
+    page, card, _ = await card_of(chromium, served, width)
+    answer = card.get_by_label("Ответ", exact=True)
+    await answer.fill("Не сохранять")
+    await page.context.clear_cookies()
+
+    async def deny(route):
+        headers = {} if reason is None else {"X-Vera-Session-Reason": reason}
+        await route.fulfill(status=401, json={"detail": "unauthorized"}, headers=headers)
+
+    await page.route(API, deny)
+    await reread(page)
+    await page.get_by_text("Войти через Telegram", exact=True).wait_for()
+    await expect(page.locator("#session-lost")).to_have_count(0)
+    await expect(answer).to_have_count(0)
+    await page.context.close()
+
+
+async def test_answer_added_while_request_in_flight_remains(served, chromium, width):
+    page, card, _ = await card_of(chromium, served, width)
+    answer = card.get_by_label("Ответ", exact=True)
+    started, resume = asyncio.Event(), asyncio.Event()
+
+    async def delay(route):
+        started.set()
+        await asyncio.wait_for(resume.wait(), 10)
+        await route.continue_()
+
+    await page.route("**/api/tasks/main/T-held/answer", delay)
+    await answer.fill("Отправлено")
+    await card.get_by_role("button", name="Ответить", exact=True).click()
+    await asyncio.wait_for(started.wait(), 10)
+    await answer.fill("Следующая правка")
+    resume.set()
+    await expect(card.locator(".story-text").filter(has_text="Отправлено").first).to_be_visible()
+    await expect(answer).to_have_value("Следующая правка")
+    await expect(answer).to_have_attribute("readonly", "")
     await page.context.close()
 
 
@@ -219,6 +262,14 @@ async def test_rule_draft_waits_for_its_scope(served, chromium, width):
         stored = await page.evaluate("JSON.stringify([Object.values(localStorage), Object.values(sessionStorage)])")
         assert "банк важно" not in stored
         assert await view.evaluate("el => el.scrollWidth <= el.clientWidth")
+        await project.select_option("")
+        await expect(field).to_have_value("Общие правила; банк важно")
+        await field.fill("Общие правила")
+        await project.select_option("vera")
+        await expect(field).to_have_value(rules["vera"])
+        await project.select_option("")
+        await expect(field).to_have_value("Общие правила")
+        await expect(view.get_by_text("Правка не сохранена")).to_have_count(0)
         await page.reload()
         view, field, _ = await open_rules(page)
         await expect(field).to_have_value("Общие правила")

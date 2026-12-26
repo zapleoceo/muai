@@ -15,9 +15,13 @@ let sessionNotice = null;
 /** Вход снова действует: плашка убирается, экран и набранное остаются как были. */
 async function checkSignedIn() {
   if (!sessionNotice || document.hidden) return;
-  const signedIn = await fetch("api/prefs", { credentials: "same-origin", cache: "no-store",
-    signal: AbortSignal.timeout(5000) }).then((r) => r.ok, () => false);
-  if (!signedIn || !sessionNotice) return;
+  const response = await fetch("api/prefs", { credentials: "same-origin", cache: "no-store",
+    signal: AbortSignal.timeout(5000) }).catch(() => null);
+  if (response?.status === 401) {
+    handleSession401(response);
+    return;
+  }
+  if (!response?.ok || !sessionNotice) return;
   clearInterval(sessionNotice.timer);
   removeEventListener("focus", checkSignedIn);
   document.removeEventListener("visibilitychange", checkSignedIn);
@@ -27,7 +31,7 @@ async function checkSignedIn() {
 
 /** Сервер ответил 401: страница не перезагружается, набранное остаётся. Одна плашка на все запросы;
  * вход открывается в новой вкладке, а эта сама замечает, что он снова действует. */
-export function sessionEnded() {
+function sessionEnded() {
   if (sessionNotice) return;
   const text = document.createElement("span");
   text.textContent = SESSION_ENDED + ". Набранное на месте.";
@@ -47,6 +51,24 @@ export function sessionEnded() {
 }
 
 /** Ошибка запроса после 401: `session` — экран оставляет прежние данные, плашка уже сказала главное. */
+let redirecting = false;
+export function handleSession401(response) {
+  if (redirecting) return;
+  if (response.headers.get("X-Vera-Session-Reason") === "expired") {
+    sessionEnded();
+    return;
+  }
+  redirecting = true;
+  if (sessionNotice) {
+    clearInterval(sessionNotice.timer);
+    removeEventListener("focus", checkSignedIn);
+    document.removeEventListener("visibilitychange", checkSignedIn);
+    sessionNotice = null;
+  }
+  document.body.replaceChildren();
+  location.replace("./");
+}
+
 export const sessionError = () => Object.assign(new Error(SESSION_ENDED), { status: 401, session: true });
 
 /** Запрос со сроком на весь ответ, вместе с телом. Сам не повторяется.
@@ -69,7 +91,7 @@ export async function exchange(path, { signal, ...options } = {}, limits = {}) {
     });
     // Ответил не Пульт, а сервер перед ним: дошла ли запись, неизвестно.
     if (write && response.status > 500 && typeof body?.detail !== "string") throw lost({ status: response.status });
-    if (response.status === 401 && limits.session !== false) sessionEnded();
+    if (response.status === 401 && limits.session !== false) handleSession401(response);
     return { response, body };
   } catch (error) {
     if (error.status || (signal?.aborted && signal.reason?.name !== "TimeoutError")) throw error;

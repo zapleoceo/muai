@@ -1,4 +1,5 @@
 import { api, box, button, empty, errorPanel, h, input, label, select, stamp, sub, tool } from "../kit.js";
+import { exchange, sessionError } from "../api.js";
 import { accountModels } from "./broker-account-models.js";
 
 const base = "studio/broker/";
@@ -65,21 +66,16 @@ function vendorLink(value, text) {
 }
 
 async function signOut(account) {
-  const stop = new AbortController();
-  const timer = setTimeout(() => stop.abort(), SIGN_OUT_MS);
   try {
-    const reply = await fetch("api/" + base + "subscriptions/opencode-sub/" + encodeURIComponent(account.account_id) + "/logout",
-      { method: "POST", credentials: "same-origin", cache: "no-store", signal: stop.signal,
-        headers: { "Content-Type": "application/json" }, body: "{}" });
+    const {response: reply, body} = await exchange("api/" + base + "subscriptions/opencode-sub/" + encodeURIComponent(account.account_id) + "/logout",
+      { method: "POST", cache: "no-store", headers: { "Content-Type": "application/json" }, body: "{}" },
+      {ms: SIGN_OUT_MS});
     if (reply.ok) return;
-    if (reply.status === 401) location.replace("./");
-    const body = await reply.json().catch(() => null);
+    if (reply.status === 401) throw sessionError();
     throw Object.assign(new Error(typeof body?.detail === "string" ? body.detail : "Не удалось выйти (" + reply.status + ")"),
       { status: reply.status });
   } catch (err) {
     throw err.status ? err : new Error("Ответа нет. Выход мог выполниться, обновите статус.");
-  } finally {
-    clearTimeout(timer);
   }
 }
 
