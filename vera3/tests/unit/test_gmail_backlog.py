@@ -18,7 +18,7 @@ sys.path.insert(0, os.path.join(
 os.environ.setdefault("GMAIL_CLIENT_ID", "test-cid")
 os.environ.setdefault("GMAIL_CLIENT_SECRET", "test-csec")
 
-from ingestor_gmail import gmail_api, poller  # noqa: E402
+from ingestor_gmail import gmail_api, gmail_cursor  # noqa: E402
 from vera_shared.db.models import EventRow  # noqa: E402
 
 
@@ -88,18 +88,18 @@ async def _seed(get_session, ids: list[str]):
 @pytest.mark.asyncio
 async def test_filter_new_ids_skips_known_before_expensive_get(db):
     await _seed(db, ["m1", "m2"])
-    new_ids, truncated = await poller.filter_new_ids(["m1", "m2", "m3", "m4"], per_run=10)
+    new_ids, truncated = await gmail_cursor.filter_new_ids(["m1", "m2", "m3", "m4"], per_run=10)
     assert new_ids == ["m3", "m4"]
     assert truncated is False
 
 
 @pytest.mark.asyncio
 async def test_filter_new_ids_flags_truncation_when_backlog_exceeds_per_run(db):
-    new_ids, truncated = await poller.filter_new_ids([f"m{i}" for i in range(7)], per_run=5)
+    new_ids, truncated = await gmail_cursor.filter_new_ids([f"m{i}" for i in range(7)], per_run=5)
     assert len(new_ids) == 7          # режет вызывающий код, не фильтр
     assert truncated is True
 
 
 @pytest.mark.asyncio
 async def test_filter_new_ids_empty(db):
-    assert await poller.filter_new_ids([], per_run=5) == ([], False)
+    assert await gmail_cursor.filter_new_ids([], per_run=5) == ([], False)
