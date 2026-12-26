@@ -172,16 +172,16 @@ def test_live_attachment_text_off_by_default_and_personal_only(monkeypatch):
 async def test_poller_skips_attachments_for_non_allowed_account(monkeypatch):
     from types import SimpleNamespace
 
-    from ingestor_gmail import poller
+    from ingestor_gmail import mailbox_sync
     called = []
 
     async def boom(*a, **k):
         called.append(1)
         return "", []
-    monkeypatch.setattr(poller, "attachment_blocks", boom)
+    monkeypatch.setattr(mailbox_sync, "attachment_blocks", boom)
     monkeypatch.setenv("VERA_FINANCE_SOURCES", '[["gmail","me@x"]]')
     monkeypatch.setenv("GMAIL_ATTACHMENT_TEXT", "off")
-    sync = poller.Sync(account=SimpleNamespace(email="me@x"), token="t")
+    sync = mailbox_sync.Sync(account=SimpleNamespace(email="me@x"), token="t")
     spec = {"content_text": "x", "metadata_": {}}
     await sync.add_attachments({"id": "m"}, spec)
     assert not called and spec == {"content_text": "x", "metadata_": {}}
