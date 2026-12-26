@@ -172,10 +172,13 @@ def question_needs_owner(question: str, title: str | None, next_action: str | No
 def owner_decides(question: str, title: str | None, next_action: str | None) -> bool:
     """What Duet and DOT may not answer. A list of words is never complete: they still hand over what it misses."""
     next_action = without_terms(next_action)
-    parts = [without_parts(part) if re.search(_DELETES, part) else part for part in _sentences(_plain(question))]
-    # What stays beside a part is judged by the data of `bare_step` too: files, photos, chats, contracts, an access.
-    step = any((_pair(part, _STEP_PAIRS) or re.search(_DELETES, part) and names_data(part))
-               and (re.search(_ASKS, part) or part.endswith("?") and not _HOW.match(part)) for part in parts)
+    written = _sentences(_plain(question))
+    parts = [without_parts(part) if re.search(_DELETES, part) else part for part in written]
+    # What stays beside a part is judged by the data of `bare_step` too: files, photos, chats, contracts, an access,
+    # and any other thing joined to the part: «Удалить кнопку «История» и отзывы гостей?» goes to the owner.
+    step = any((_pair(part, _STEP_PAIRS) or re.search(_DELETES, said) and names_data(said))
+               and (re.search(_ASKS, part) or part.endswith("?") and not _HOW.match(part))
+               for said, part in zip(written, parts, strict=True))
     if step or names_money(question) or _asks_step(parts) or asks_bare_step(_SENTENCE.split(_clean(question))):
         return True
     return asks_choice(question) and names_owner_matter(question, title, next_action)

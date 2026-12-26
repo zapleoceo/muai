@@ -4,7 +4,7 @@ from __future__ import annotations
 import time
 
 import pytest
-from vera_shared.office import answer_rule
+from vera_shared.office import answer_rule, pm_consent
 from vera_shared.office.bare_step import asks_bare_step, names_data, without_parts
 
 AGENTS = [("claude-duet", None), ("dot", "DOT")]
@@ -35,6 +35,29 @@ MIXED += ["Удалить кнопку «История» и файлы клие
 #: Files of clients, the table of a form keeps what the form collected, imported mail and a bare history: in doubt, owner.
 OWNERS += ["Удалить файлы клиентов?", "Удалить таблицу формы обратной связи?", "Таблица формы заявок. Удалить?",
            "Таблица формы обратной связи за год. Удалить?", "Импорт писем за 2020 год. Удалить?", "Delete history?"]
+
+
+#: Another thing joined to a part that is not a part itself: the list of data is not needed, the owner decides.
+JOINED = ["Стереть вкладку истории и документы сотрудников?", "Удалить кнопку «История» и отзывы гостей?",
+          "Удалить кнопку «История» и заметки семьи?", "Удалить кнопку «История» и файлы клиентов?"]
+#: Work on the code with no second thing: the words after a function, a test, a button or an icon describe it.
+WORK = ["Удалить кнопку и вкладку «История»?", "Удалить лишний файл из репозитория?", "Удалить файл с кодом?",
+        "Удалить файл test_bare_step.py?", "Удалить функцию отправки писем?", "Удалить тест импорта писем?",
+        "Удалить кнопку удаления файлов?", "Удалить иконку фото?", "Delete the email test?", "Удалить кнопку «История»?",
+        "Удалить лишнюю строку?", "Удалить ветку?"]
+#: The earlier answers stay.
+KEPT = ["Удалить файлы клиентов?", "Удалить таблицу формы обратной связи?", "Импорт писем за 2020 год. Удалить?",
+        "Delete history?", "Черновики писем клиентов. Удалить?", "Send now?"]
+
+
+@pytest.mark.parametrize("text", JOINED + KEPT)
+def test_a_thing_joined_to_a_part_or_data_is_for_the_owner(text):
+    assert pm_consent.owner_decides(text, None, None)
+
+
+@pytest.mark.parametrize("text", WORK)
+def test_work_on_the_code_has_no_second_thing(text):
+    assert not pm_consent.owner_decides(text, None, None)
 
 
 @pytest.mark.parametrize("agent,session", AGENTS)
