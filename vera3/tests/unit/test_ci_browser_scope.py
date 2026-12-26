@@ -4,10 +4,22 @@ import runpy
 import subprocess
 from pathlib import Path
 
+import pytest
 import yaml
 
 VERA = Path(__file__).resolve().parents[2]
-needs_browser = runpy.run_path(str(VERA / "scripts" / "ci_browser_scope.py"))["needs_browser"]
+scope = runpy.run_path(str(VERA / "scripts" / "ci_browser_scope.py"))
+needs_browser = scope["needs_browser"]
+
+
+@pytest.mark.parametrize("path", [
+    "vera3/services/dashboard/src/dashboard/console/headers.py",
+    "vera3/services/dashboard/src/dashboard/console/mount.py",
+    "vera3/services/dashboard/src/dashboard/render.py",
+    "vera3/tests/unit/console_kit.py",
+])
+def test_browser_bootstrap_and_shared_fixture_are_in_scope(path):
+    assert scope["is_interface"](path)
 
 
 def test_only_interface_changes_and_browser_test_diffs_need_chromium(tmp_path, monkeypatch):
@@ -53,3 +65,6 @@ def test_workflow_requires_premerge_and_browser_scope():
     assert jobs["console-e2e"]["if"] == "needs.docs.outputs.full == 'true' && needs.docs.outputs.browser == 'true'"
     assert "needs.docs.outputs.tested == 'true'" in jobs["deploy"]["if"]
     assert "github.event_name == 'workflow_dispatch'" in jobs["deploy"]["if"]
+    assert "recovery_base" in workflow[True]["workflow_dispatch"]["inputs"]
+    plan = next(step["run"] for step in jobs["docs"]["steps"] if step.get("id") == "scope")
+    assert "--recovery-base" in plan and '"$BASE" "$CI_HEAD"' in plan

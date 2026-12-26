@@ -27,6 +27,11 @@ on:
       - '!vera3/docs/**/*.md'
       - '.github/workflows/deploy.yml'
   workflow_dispatch:
+    inputs:
+      recovery_base:
+        description: Last SHA verified on production (optional when GitHub deployment history is available)
+        type: string
+        required: false
 
 # PR получает свою группу на ветку и отменяет устаревшие прогоны. Всё, что
 # ведёт в продакшн (push в master, ручной запуск), стоит в общей очереди и
@@ -62,6 +67,7 @@ jobs:
       tested: ${{ steps.reuse.outputs.tested }}
       full: ${{ steps.scope.outputs.full }}
       browser: ${{ steps.scope.outputs.browser }}
+      base: ${{ steps.scope.outputs.base }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -69,19 +75,37 @@ jobs:
       - name: Plan checks for this revision
         id: scope
         shell: bash
+        env:
+          CI_RECOVERY_BASE: ${{ inputs.recovery_base }}
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
-          BASE="$(bash vera3/scripts/ci_diff_base.sh)"
+          if [ "$CI_MANUAL" = true ]; then
+            BASE="$CI_RECOVERY_BASE"
+            if [ -z "$BASE" ]; then
+              BASE="$(python3 vera3/scripts/ci_reuse_tests.py --recovery-base)" || {
+                echo '::error::No verified deployed base. Pass recovery_base from the last deployed-sha.'
+                exit 1
+              }
+            fi
+            if [[ ! "$BASE" =~ ^[0-9a-f]{40}$ ]] || ! git merge-base --is-ancestor "$BASE" "$CI_HEAD"; then
+              echo '::error::recovery_base must be the deployed commit and an ancestor of master.'
+              exit 1
+            fi
+          else
+            BASE="$(bash vera3/scripts/ci_diff_base.sh)"
+          fi
           browser="$(python3 vera3/scripts/ci_browser_scope.py "$BASE" "$CI_HEAD")"
           full=false
           if [ "$CI_PREMERGE" = true ] || [ "$CI_MANUAL" = true ]; then full=true; fi
+          echo "base=$BASE" >> "$GITHUB_OUTPUT"
           echo "full=$full" >> "$GITHUB_OUTPUT"
           echo "browser=$browser" >> "$GITHUB_OUTPUT"
           echo "::notice::full pre-merge or recovery checks: $full, interface changes: $browser"
       - name: Verify vera3/docs updated alongside code
         shell: bash
-        run: |
-          BASE="$(bash vera3/scripts/ci_diff_base.sh)"
-          bash vera3/scripts/ci_gate_docs.sh "$BASE" "$CI_HEAD"
+        env:
+          CHECK_BASE: ${{ steps.scope.outputs.base }}
+        run: bash vera3/scripts/ci_gate_docs.sh "$CHECK_BASE" "$CI_HEAD"
       # The merge commit of a pull request is not its head_sha, so the run names the tree it tests.
       - name: Record the tested tree and browser scope
         id: tree
@@ -125,6 +149,7 @@ jobs:
   #   (e) OOM, debounce уведомлений и другие короткие проверки монитора.
   # Opt-out per commit: `docs-not-needed` (skips d only).
   quality:
+    needs: docs
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -134,8 +159,10 @@ jobs:
       - name: Compute diff base
         id: base
         shell: bash
+        env:
+          CHECK_BASE: ${{ needs.docs.outputs.base }}
         run: |
-          BASE="$(bash vera3/scripts/ci_diff_base.sh)"
+          BASE="$CHECK_BASE"
           echo "base=$BASE" >> "$GITHUB_OUTPUT"
           echo "head=$CI_HEAD" >> "$GITHUB_OUTPUT"
           echo "Diff base: $BASE → $CI_HEAD (event: $CI_EVENT)"
@@ -338,7 +365,7 @@ jobs:
   # Сводка покрытия всех шардов: пакетные пороги и diff-cover — те же, что
   # были при одном прогоне pytest.
   test:
-    needs: test-shard
+    needs: [docs, test-shard]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -371,8 +398,10 @@ jobs:
       - name: Diff-cover (new lines)
         # Только строки этого диффа; пороги по пакетам — в ci_gate_diffcover.sh.
         shell: bash
+        env:
+          CHECK_BASE: ${{ needs.docs.outputs.base }}
         run: |
-          BASE="$(bash vera3/scripts/ci_diff_base.sh)"
+          BASE="$CHECK_BASE"
           if ! git diff --name-only "$BASE" "$CI_HEAD" | grep -E '^vera3/.*\.py$' >/dev/null; then
             echo "No .py changes — skip diff-cover"
             exit 0
@@ -463,9 +492,9 @@ jobs:
         shell: bash
         env:
           CI_HEAD_REF: ${{ github.head_ref }}
+          CHECK_BASE: ${{ needs.docs.outputs.base }}
         run: |
-          BASE="$(bash vera3/scripts/ci_diff_base.sh)"
-          services=$(python3 vera3/scripts/ci_docker_services.py "$BASE" "$CI_HEAD")
+          services=$(python3 vera3/scripts/ci_docker_services.py "$CHECK_BASE" "$CI_HEAD")
           echo "services=$services" >> "$GITHUB_OUTPUT"
           echo "Early Docker builds: $services"
 

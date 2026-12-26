@@ -150,6 +150,9 @@ If `master` moved while the batch was tested, update the release branch and wait
 for the new pre-merge result. If a merge already landed without valid evidence, the
 push stops before deployment. For recovery, run `gh workflow run deploy.yml --ref master`
 to verify and deploy the current `master` revision under the production lock.
+Browser scope is compared with the last successfully deployed `master` SHA.
+If the history is unavailable, pass the last verified `deployed-sha` explicitly
+with `-f recovery_base=<SHA>`.
 If the batch fails, build a new one without the pull request that broke it. To roll
 back production, see [rollback](#откат-одна-команда), then revert the merge commit
 (`git revert -m 1 <SHA>`) through a pull request.

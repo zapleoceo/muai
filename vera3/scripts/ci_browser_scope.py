@@ -6,12 +6,15 @@ import subprocess
 import sys
 from pathlib import PurePosixPath
 
-CONSOLE = "vera3/services/dashboard/src/dashboard/console/"
-UI_ROOTS = (CONSOLE + "static/", CONSOLE + "templates/", "vera3/services/dashboard/src/dashboard/ui/")
+DASHBOARD = "vera3/services/dashboard/src/dashboard/"
+CONSOLE = DASHBOARD + "console/"
+UI_ROOTS = (CONSOLE + "static/", CONSOLE + "templates/", DASHBOARD + "ui/")
 UI_FILES = {CONSOLE + path for path in (
     "pages.py", "routes.py", "contracts.py", "queue_view.py", "queue_changes.py", "queue_search.py",
-    "live.py", "live_repo.py", "session.py",
-)}
+    "live.py", "live_repo.py", "session.py", "headers.py", "mount.py", "auth_routes.py", "login.py", "prefs.py",
+)} | {DASHBOARD + path for path in ("render.py", "assets_routes.py", "auth_routes.py")} | {
+    "vera3/tests/unit/console_kit.py",
+}
 BROWSER_FIXTURE = re.compile(rb"\bchromium\b")
 
 
