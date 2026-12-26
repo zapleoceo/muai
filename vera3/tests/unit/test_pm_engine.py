@@ -46,7 +46,7 @@ from vera_shared.office import (
 )
 from vera_shared.office.dispatcher_names import SERVER_DISPATCHER
 from vera_shared.office.request_terms import OWNER_WAITS
-from vera_shared.room import messages, questions, task_queue, tasks
+from vera_shared.room import messages, questions, queue_list, task_queue, tasks
 from vera_shared.room.lease_instances import register_instance
 from vera_shared.room.task_card import read_card
 from vera_shared.room.task_events import record_event
@@ -743,7 +743,7 @@ async def test_private_brief_without_executor_stays_private(broker, project, mon
         assert not list(await db.scalars(select(RoomMessageRow)))
     who = await _worker("Free")
     with reading_as(await reader(who["agent"], who["instance"])):
-        assert not await task_queue.list_tasks(room="main", status=None, limit=10)
+        assert not await queue_list.list_tasks(room="main", status=None, limit=10)
     assert await _next(who) is None
     with pytest.raises(tasks.TaskBusy):
         await tasks.claim(room="main", task_id="c", lease_seconds=600, **who)
