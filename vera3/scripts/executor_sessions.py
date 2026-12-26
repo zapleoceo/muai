@@ -57,9 +57,10 @@ def _pid_alive(pid: int) -> bool:
     if pid <= 0:
         return False
     if os.name == "nt":
+        # Байты: кодировка консоли Windows бывает не той, что у Python, и расшифровка падала.
         out = subprocess.run(["tasklist", "/FI", f"PID eq {pid}", "/NH"], capture_output=True,
-                             text=True, timeout=GIT_TIMEOUT_S, check=False).stdout
-        return str(pid) in out
+                             timeout=GIT_TIMEOUT_S, check=False).stdout
+        return str(pid).encode() in out
     try:
         os.kill(pid, 0)
     except OSError:

@@ -61,6 +61,7 @@ class BatchStage(BaseModel):
 
 # check: у проверяющего; passed: принята и ждёт выпуска
 ReviewPlace = Literal["check", "passed"]
+WaitBasis = Literal["missing", "quota"]
 
 
 class QueueItem(BaseModel):
@@ -76,6 +77,9 @@ class QueueItem(BaseModel):
     state_since: datetime | None
     waiting_until: datetime | None = None
     wait_elapsed: bool = False
+    # Срок ожидания вышел, а карточке мешает другое. Записанная причина остаётся в attention_reason.
+    # У остальных карточек поля в ответе нет.
+    wait_obstacle: str | None = None
     # закрыта за последние 24 ч по часам сервера — одно правило для сводки и доски
     closed_24h: bool = False
     created_at: datetime | None = None
@@ -104,11 +108,14 @@ class QueueItem(BaseModel):
     batch: BatchStage | None = None
     # Где работа, сданная на проверку. У остальных поля в ответе нет.
     review: ReviewPlace | None = None
+    # Только у карточки со сроком ожидания без законного основания (docs/office-wait-reason.md):
+    # missing — причина не записана, quota — записан лишь лимит исполнителя.
+    wait_basis: WaitBasis | None = None
 
     @model_serializer(mode="wrap")
     def _without_empty(self, dump: SerializerFunctionWrapHandler) -> dict[str, Any]:
         data = dump(self)
-        for key in ("batch", "review"):
+        for key in ("batch", "review", "wait_basis", "wait_obstacle"):
             if data.get(key) is None:
                 data.pop(key, None)
         return data

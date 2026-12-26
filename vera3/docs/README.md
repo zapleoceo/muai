@@ -171,6 +171,7 @@
 | [office-developer-visit.md](./office-developer-visit.md) | Визит разработчика в Офис |
 | [office-hourly.md](./office-hourly.md) | Часовой отчёт |
 | [office-journal.md](./office-journal.md) | Журнал работы Офиса |
+| [office-wait-reason.md](./office-wait-reason.md) | Причина ожидания на карточке |
 | [office-kanban.md](./office-kanban.md) | Доска Офиса |
 | [office-telemetry.md](./office-telemetry.md) | Дашборд Офиса по фактам |
 | [task-effort.md](./task-effort.md) | Исполнители, время и токены в карточке |

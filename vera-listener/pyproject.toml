@@ -1,6 +1,6 @@
 [project]
 name = "vera-listener"
-version = "0.1.4"
+version = "0.1.5"
 description = "Ambient listener: микрофон + системный звук ноутбука → выжимка в мозг Веры"
 requires-python = ">=3.12"
 dependencies = [

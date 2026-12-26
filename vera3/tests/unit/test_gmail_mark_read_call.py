@@ -9,7 +9,7 @@ import httpx
 import pytest
 import yaml
 from dashboard.console.inbox import mark_read as caller
-from dashboard.console.inbox import rapid, repo, worker
+from dashboard.console.inbox import rapid, repo
 from dashboard.console.inbox.mark_read_gate import may_mark_read
 from dashboard.console.studio_team import state as st
 from gmail_mark_read_kit import SECRET, WORK, Gmail, letter, seed_letter, wire
@@ -25,7 +25,6 @@ pytestmark = pytest.mark.asyncio
 def secrets(monkeypatch):
     monkeypatch.setenv("TOKEN_SECRET", "t" * 40)
     monkeypatch.setenv("INTERNAL_SECRET", SECRET)
-    monkeypatch.setenv("INBOX_TRIAGE", "one")
     # SQLite has no trigger of migration 091, so the decision stays in KV here.
     monkeypatch.setenv("INBOX_STORE", "kv")
 
@@ -162,17 +161,6 @@ async def test_call_follows_the_saved_decision(sqlite_db, monkeypatch, mode, wri
     assert (await st.find(repo.RECEIPT, "1"))["decision"] == "noise"
     assert len(calls) == (mode != "off") and len(google.writes) == writes
     assert bool(google.requests) == (mode != "off")
-
-
-@pytest.mark.parametrize("mode", ["dry_run", "on"])
-async def test_legacy_triage_never_calls(sqlite_db, monkeypatch, mode):
-    google = Gmail()
-    calls = spy(monkeypatch, await wire(monkeypatch, google, mode))
-    monkeypatch.setenv("INBOX_TRIAGE", "legacy")
-    await seed_letter(sqlite_db)
-    await decide_and_wait()
-    await worker.tick()
-    assert not caller._running and not calls and not google.requests
 
 
 async def test_old_and_repeated_inputs_are_not_marked(monkeypatch):

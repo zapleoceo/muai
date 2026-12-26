@@ -13,7 +13,6 @@ from dashboard.console import prompt_feedback
 from dashboard.console.financier import event_review
 from dashboard.console.inbox import (
     continuity,
-    dispatch,
     handover,
     rapid,
     repo,
@@ -320,7 +319,7 @@ async def _requeue_or_make(ident):
         db.add(Item(kind="inbox_receipt", id=str(ident), body={"decision": "pending"}))
 
 
-async def test_the_models_get_the_author(sqlite_db, monkeypatch):
+async def test_the_models_get_the_author(sqlite_db):
     ident = await _inbox()
     assert await _answer(ident, "Учесть", DUET)
     said = await read_answer(ident)
@@ -331,17 +330,6 @@ async def test_the_models_get_the_author(sqlite_db, monkeypatch):
     data = json.loads(user["content"])
     assert data["owner_answer"] is None and data["agent_answer"] == {"by": DUET, "text": "Учесть"}
     assert answer_rule.AGENT_NOTE in system["content"]
-    # the dispatcher of the Pult
-    chat = AsyncMock(return_value=('{"items":[{"id":5,"action":"noise"}]}', {}))
-    monkeypatch.setattr(dispatch, "chat_async", chat)
-    monkeypatch.setattr(dispatch.repo, "available", AsyncMock(return_value=["dot"]))
-    monkeypatch.setattr(dispatch, "owner_rules", AsyncMock(return_value=""))
-    monkeypatch.setattr(dispatch.context, "packet", AsyncMock(return_value=({"inputs": [{"id": 5}]}, {})))
-    monkeypatch.setattr(dispatch.gate, "stamped", AsyncMock(return_value={}))
-    await dispatch.decide([{"id": 5, "source": "telegram", "_project_choice": NS(project="personal"),
-                            "_policy": NS(prompt="p"), "_review": None, **said}])
-    system, user = chat.await_args.kwargs["messages"]
-    assert '"agent_answer"' in user["content"] and answer_rule.AGENT_NOTE in system["content"]
     # Financier
     row = {"event_id": ident, "project": "personal", "source": "telegram", "tx_id": None, "money": []}
     system, user = await event_review.question(row, NS(allowed=True, prompt="p"), None)

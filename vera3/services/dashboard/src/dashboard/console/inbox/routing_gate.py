@@ -1,4 +1,4 @@
-"""Shared guards for D1, quick processing, batch triage and manual task creation."""
+"""Shared guards for D1, quick processing and manual task creation."""
 from __future__ import annotations
 
 import json
@@ -28,7 +28,6 @@ from dashboard.console.inbox.policy import (
     visible,
     work_source,
 )
-from dashboard.console.inbox.triage_mode import unified
 from dashboard.console.studio_team import state as st
 
 _URGENT = re.compile(
@@ -187,7 +186,7 @@ async def question(db: AsyncSession, row: Row, item: Row) -> Row:
                    "question": text, "reason": "Вопрос владельцу · " + text}
     if not row.get("owner_answer") and await request_clarification(
             db, row["id"], text, project=item.get("project"),
-            required=unified(), owner_decision=item.get("owner_decision") is True, **_delivery(row, item, text)):
+            required=True, owner_decision=item.get("owner_decision") is True, **_delivery(row, item, text)):
         result["clarification"] = True
     return result
 

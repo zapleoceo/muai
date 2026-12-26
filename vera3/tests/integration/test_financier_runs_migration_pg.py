@@ -49,6 +49,19 @@ async def _apply(conn: asyncpg.Connection, schema: str) -> None:
     await conn.execute("INSERT INTO schema_migrations VALUES ('108_financier_runs', 't') ON CONFLICT DO NOTHING")
 
 
+async def _whole(conn: asyncpg.Connection, schema: str) -> None:
+    """Остальные таблицы Финансиста пустыми: код их больше не ищет (`schema.TABLES`). Уже созданные тестом не меняются."""
+    await conn.execute("""
+        CREATE TABLE IF NOT EXISTS events (id bigint PRIMARY KEY, triage_status text, source text, account text,
+          metadata jsonb, project text);
+        CREATE TABLE IF NOT EXISTS fin_tx_links (tx_id bigint, event_id bigint, kind text);
+        CREATE TABLE IF NOT EXISTS fin_balances (account_id bigint, day date, amount numeric(38, 8), estimated boolean);
+        CREATE TABLE IF NOT EXISTS fin_sync_state (source text, scope text, endpoint text, cursor_ms bigint);""")
+    for name in ("096_fx_rates", "098_event_money", "101_fin_obligations", "106_fin_explanations", "128_fin_explain_rule_source",
+                 "133_fin_explain_rule_kind", "139_fin_auto_journal"):
+        await conn.execute(_sql(MIGRATIONS / f"{name}.sql", schema))
+
+
 async def _exists(conn: asyncpg.Connection, name: str) -> bool:
     return await conn.fetchval("SELECT to_regclass($1) IS NOT NULL", name)
 
@@ -106,8 +119,6 @@ async def test_financier_recovers_low_inbox_id_after_migration(db, monkeypatch):
     monkeypatch.setattr(deps_io, "get_session", session)
     monkeypatch.setattr(st, "get_session", session)
     try:
-        assert [item["id"] for item in await deps_io.finance_inbox(after_id=2)] == [3]
-        assert await deps_io.inbox_count() == 2
         await _apply(conn, schema)
         assert [item["id"] for item in await deps_io.finance_inbox(after_id=2)] == [1, 3]
         await conn.execute(

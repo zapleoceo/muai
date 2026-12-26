@@ -6,8 +6,7 @@ from collections import Counter
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import DateTime, func, select, text
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared import flags
 from vera_shared.db.models_console import ConsoleStudioItemRow
@@ -25,7 +24,6 @@ from dashboard.console.agents_contracts import (
 )
 from dashboard.console.inbox.marks import decision_samples
 from dashboard.console.inbox.served_model import confirmed_model
-from dashboard.console.inbox.triage_mode import unified
 from dashboard.console.ports import NotAvailable
 from dashboard.console.sla import percentile
 from dashboard.console.studio_team import state as studio
@@ -76,32 +74,20 @@ async def set_dispatcher_mode(mode: DispatcherMode) -> None:
                              {"mode": mode, "changed_at": now.isoformat()})
 
 
-async def _shadow_at(s: AsyncSession) -> datetime | None:
-    """Миграция 105 может ещё отсутствовать; отчёт о тени не является пульсом."""
-    try:
-        async with s.begin_nested():
-            return await s.scalar(text("SELECT max(decided_at) AS last_at FROM dispatcher_shadow")
-                                  .columns(last_at=DateTime()))
-    except SQLAlchemyError:
-        return None
-
-
 async def dispatcher_runtime(s: AsyncSession, now: datetime) -> dict[str, Any]:
     state = await live_dispatcher.read_state(s)
     requested: str = flags.mode("DISPATCHER_MODE")
     if requested == "live" and state.get("owner_paused"):
         requested = "paused"
-    shadow_at = await _shadow_at(s) if requested == "shadow" else None
     legacy_row = await s.get(ConsoleStudioItemRow, ("inbox", "config"))
     legacy = legacy_row.body if legacy_row and isinstance(legacy_row.body, dict) else {}
     legacy_at = _at(legacy.get("checked"))
-    # The pulse comes from the watch of the single path or from the old batch, whichever INBOX_TRIAGE runs.
-    legacy_enabled = (legacy.get("enabled") is True and (unified() or flags.on("INBOX_LEGACY_TICK")))
-    legacy_alive = (legacy_enabled and legacy_at is not None and not legacy.get("error")
+    legacy_enabled = legacy.get("enabled") is True
+    legacy_alive = (legacy_enabled and legacy_at is not None
                     and 0 <= (now - legacy_at).total_seconds() <= LEGACY_PULSE_SECONDS)
     active = state.get("active") is True
     checked = _at(state.get("checked_at"))
-    result: dict[str, Any] = {"requested_mode": requested, "shadow_at": shadow_at,
+    result: dict[str, Any] = {"requested_mode": requested,
                              "owner_control_available": state.get("owner_control_available") is True}
     if active or (requested == "live" and not legacy_alive):
         result.update({
@@ -119,13 +105,12 @@ async def dispatcher_runtime(s: AsyncSession, now: datetime) -> dict[str, Any]:
             "name": LEGACY_DISPATCHER, "host": "Vera 3 / vera3-dashboard", "mode": "legacy",
             "alive": legacy_alive if legacy_at else None, "pulse_at": legacy_at,
             "pulse_source": "inbox_worker" if legacy_at else "none",
-            "runtime_error": fallback_reason or _fault(legacy.get("error")),
+            "runtime_error": fallback_reason,
         })
-    elif requested in ("shadow", "off"):
-        result.update({"mode": requested, "name": SERVER_DISPATCHER if requested == "shadow" else None})
+    elif requested == "off":
+        result.update({"mode": requested, "name": None})
     elif requested == "paused":
-        result.update({"mode": "fallback" if legacy.get("enabled") and legacy.get("fast_dispatch") else requested,
-                       "name": LEGACY_DISPATCHER})
+        result.update({"mode": requested, "name": LEGACY_DISPATCHER})
     return result
 
 

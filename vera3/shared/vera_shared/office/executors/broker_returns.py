@@ -17,7 +17,7 @@ from __future__ import annotations
 import logging
 import re
 from collections.abc import Iterable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -27,10 +27,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_office_registry import OfficeExecutorRow
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
-from vera_shared.office.dispatch.retry_repo import HUMAN_REOPEN
+from vera_shared.office.dispatch.retry_repo import CI_RED, HUMAN_REOPEN
 from vera_shared.office.executors.broker_marks import BROKER_PREFIX, CHECKED, mark_state
+from vera_shared.room.ci_hand_in import CI_MERGED
 from vera_shared.room.source_kind import HUMAN, SERVICE
 from vera_shared.room.task_events import record_event
+from vera_shared.timeutil import utc_naive_now
 
 log = logging.getLogger(__name__)
 
@@ -52,6 +54,9 @@ _HANDED_IN = ("qa_submitted", "qa_passed", "qa_deployed", "review")
 SUBMITTED = ("работа сдана: её вернёт отказ ОТК по версии серверного исполнителя, возврат на доработку "
              "или человек")
 FAILED = "прогон этого исполнителя уже сорвался: ждёт нового возврата или человека"
+#: сколько возвращённая красным CI карточка ждёт того, кто её сдал: дальше берёт любой, без его сессии
+AUTHOR_HOLD = timedelta(hours=1)
+AUTHOR_FIRST = "красный CI первым исправляет тот, кто сдал работу"
 OVER_LIMIT = f"доработок больше {REWORK_LIMIT}: карточка у координатора"
 #: та же строка, что пишет broker_progress.publication_line: след сдачи до поля handed
 UNCONFIRMED_LINE = "ОТПРАВКА ПРАВОК НЕ ПОДТВЕРЖДЕНА"
@@ -69,6 +74,7 @@ class Handed:
     branch: str | None
     sha: str | None = None
     pr: str | None = None
+    session: str | None = None  # сессия CLI, которая это сделала
 
     @property
     def line(self) -> str:
@@ -84,6 +90,8 @@ class Rework:
     from_base: bool = False  # прошлая ветка уже изменилась под прогоном: начать с основной
     branch: str | None = None  # ветка и коммит прежнего PR, с которых прогон продолжает
     sha: str | None = None
+    session: str | None = None  # красный CI: author продолжает свою сессию
+    author: str | None = None
 
 
 @dataclass
@@ -93,7 +101,8 @@ class PickupReturns:
     исполнитель, submitted — работа сдана и не возвращена, returned_id — событие последнего возврата,
     rework — доработка открыта и ещё не сдана, reworks — которая она у карточки,
     remarks — её замечания, handed — последняя сданная версия,
-    base_moved — ветка прошлого PR изменилась под прогоном этой доработки."""
+    base_moved — ветка прошлого PR изменилась под прогоном этой доработки,
+    author — кому красный CI вернул его сдачу, до author_until карточка ждёт его."""
     codes: dict[int, str] = field(default_factory=dict)
     barred: frozenset[str] = frozenset()
     paused_until: dict[str, datetime] = field(default_factory=dict)
@@ -105,6 +114,8 @@ class PickupReturns:
     remarks: tuple[str, ...] = ()
     handed: Handed | None = None
     base_moved: bool = False
+    author: str | None = None
+    author_until: datetime | None = None
 
     @property
     def over_limit(self) -> bool:
@@ -122,6 +133,16 @@ class PickupReturns:
             return OVER_LIMIT
         if principal in self.barred:
             return FAILED
+        if self.kept_for(now) not in (None, principal):
+            return AUTHOR_FIRST
+        return self.resting(principal, now)
+
+    def kept_for(self, now: datetime) -> str | None:
+        """Чью сдачу вернул красный CI, пока карточка ждёт этого исполнителя."""
+        return self.author if self.author_until is not None and now < self.author_until else None
+
+    def resting(self, principal: str, now: datetime) -> str | None:
+        """Пауза после временного возврата действует и для карточки со своим прогоном."""
         until = self.paused_until.get(principal)
         if until is not None and now < until:
             return f"пауза после временного возврата до {until:%d.%m %H:%M} UTC"
@@ -137,8 +158,11 @@ class PickupReturns:
         past = ("Ветка и PR прошлой сдачи не записаны: сверь сделанное по истории карточки."
                 if self.handed is None else
                 f"Прошлая сдача: {self.handed.line}. {FROM_BASE}")
-        return Rework(f"Это доработка №{self.reworks} после проверки. {past}", self.remarks,
-                      self.handed.pr if self.handed else None, self.base_moved)
+        why = "полный CI красный" if self.author else "после проверки"
+        return Rework(f"Это доработка №{self.reworks}, {why}. {past}" if self.author else
+                      f"Это доработка №{self.reworks} {why}. {past}", self.remarks,
+                      self.handed.pr if self.handed else None, self.base_moved,
+                      session=self.handed.session if self.author and self.handed else None, author=self.author)
 
 
 async def record_return(s: AsyncSession, room: str, task_id: str, principal: str, fencing: int,
@@ -187,7 +211,8 @@ def _same_version(new: Handed, last: Handed | None) -> bool:
 def _handed_of(data: dict[str, Any] | None, note: str | None) -> Handed | None:
     mark = ((data or {}).get("broker_run") or {}).get("handed")
     if mark:
-        return Handed(mark.get("branch"), mark.get("sha"), mark.get("pr"))
+        return Handed(mark.get("branch"), mark.get("sha"), mark.get("pr"),
+                      ((data or {}).get("broker_run") or {}).get("session"))
     found = _HANDED.search(note or "") if UNCONFIRMED_LINE not in (note or "") else None
     return Handed(found[2], found[3], found[1]) if found else None
 
@@ -200,8 +225,9 @@ async def pickup_returns(s: AsyncSession, room: str, task_id: str) -> PickupRetu
         _reopened_by_person().label("reset"),
     ).where(
         ev.room == room, ev.task_id == task_id,
-        or_(ev.kind.in_(("claimed", "released", "qa_rejected", *_HANDED_IN)), _reopened_by_person(),
-            and_(ev.kind == "watchdog_action", ev.data["action"].as_string() == RETURNED),
+        or_(ev.kind.in_(("claimed", "rebind", "released", "qa_rejected", *_HANDED_IN)), _reopened_by_person(),
+            and_(ev.kind.in_(("watchdog_action", "unblocked", "waiting")),
+                 ev.data["action"].as_string().in_((RETURNED, CI_RED, CI_MERGED))),
             and_(ev.kind == "progress", mark_state(ev) == "settled")),
     ).order_by(ev.id))
     past = PickupReturns()
@@ -214,7 +240,7 @@ async def pickup_returns(s: AsyncSession, room: str, task_id: str) -> PickupRetu
     def hand_in(version: Handed | None, *, qa: bool) -> None:
         nonlocal in_qa
         past.submitted, past.rework, past.remarks, in_qa = True, False, (), qa
-        past.base_moved = False
+        past.base_moved, past.author, past.author_until = False, None, None
         past.handed = version or past.handed
 
     def give_back(remarks: tuple[str, ...], *, again: bool) -> None:
@@ -235,12 +261,24 @@ async def pickup_returns(s: AsyncSession, room: str, task_id: str) -> PickupRetu
         elif kind == "claimed":
             if data.get("via") == "next":
                 taken[fence] = agent
+        elif kind == "rebind":  # тот же прогон под новым экземпляром исполнителя
+            if taken.get(data.get("from_fencing")) == agent:
+                taken[fence] = agent
+        elif kind == "waiting":  # Офис влил master: код тот же, SHA новый
+            if past.handed is not None:
+                past.handed = replace(past.handed, sha=data["ci"]["head_sha"])
+        elif kind == "unblocked":
+            give_back((data["remarks"],), again=True)
+            past.base_moved = bool(data.get("from_base"))
+            past.author, past.author_until = agent, at + AUTHOR_HOLD
         elif kind == "watchdog_action":
             past.codes[fence] = data["code"]
         elif kind == "progress":
             past.base_moved = past.base_moved or bool(data["broker_run"].get("base_moved"))
             if (last := _handed_of(data, None)) is not None:
                 settled[fence] = last
+            elif past.handed is not None:  # прогон сорвался: следующий начнёт с чистой сессии
+                past.handed = replace(past.handed, session=None)
         elif kind in _HANDED_IN:
             version = _checked(data, past.handed) if kind == "qa_submitted" else None
             if version is not None:
@@ -263,6 +301,7 @@ async def pickup_returns(s: AsyncSession, room: str, task_id: str) -> PickupRetu
                 past.paused_until[agent] = at + PAUSES[min(streak[agent], len(PAUSES)) - 1]
             elif taken.get(fence) == agent:
                 failed.add(agent)
+                past.author_until = None
     past.barred = frozenset(failed)
     return past
 
@@ -282,9 +321,13 @@ async def return_hint(room: str, task_id: str, agent: str, status: str) -> str |
 
 async def without_brokers(s: AsyncSession, task: RoomTaskRow, ranked: tuple[str, ...]) -> tuple[str, ...]:
     """Кому можно предложить карточку: сданную работу серверные исполнители не получают."""
-    if not (await pickup_returns(s, task.room, task.task_id)).submitted:
+    past = await pickup_returns(s, task.room, task.task_id)
+    author = past.kept_for(utc_naive_now())
+    if not past.submitted and author is None:
         return ranked
     ex = OfficeExecutorRow
-    brokers = set(await s.scalars(select(ex.executor_id).where(
-        ex.executor_id.in_(ranked), ex.principal.startswith(BROKER_PREFIX))))
+    brokers = dict((await s.execute(select(ex.executor_id, ex.principal).where(
+        ex.executor_id.in_(ranked), ex.principal.startswith(BROKER_PREFIX)))).all())
+    if not past.submitted:
+        return tuple(one for one in ranked if brokers.get(one) == author) or ranked
     return tuple(one for one in ranked if one not in brokers)

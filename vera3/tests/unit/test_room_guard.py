@@ -159,8 +159,8 @@ def test_children_die_with_a_killed_listener() -> None:
     listener.wait(10)
     for _ in range(50):
         listed = subprocess.run(["tasklist", "/FI", f"PID eq {pid}", "/NH"], capture_output=True,
-                                text=True, check=False).stdout
-        if pid not in listed:
+                                check=False).stdout
+        if pid.encode() not in listed:
             return
         time.sleep(0.1)
     pytest.fail("the turn survived its listener")

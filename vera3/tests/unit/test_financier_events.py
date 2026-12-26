@@ -7,7 +7,7 @@ import pytest
 from dashboard.console.financier import deps, deps_io, event_queue, event_review
 from dashboard.console.financier.tools import Ctx
 from dashboard.console.studio_team import repo
-from financier_support import LEDGER_DDL, NOW, REFS, TODAY, ddl, sql
+from financier_support import LEDGER_DDL, NOW, REFS, TODAY, create_tables, ddl, sql
 from vera_shared.db.models import EventRow
 from vera_shared.db.models_inbox import InboxItemRow
 from vera_shared.db.models_money import EventMoneyRow
@@ -20,6 +20,7 @@ ANSWER = ('{"decision":"include","reason":"Оплата проекта"}', {})
 
 async def _seed(db, project="veranda", source="telegram", meta=None, tx_id=None):
     await ddl(db, LEDGER_DDL[:4])
+    await create_tables()
     async with db() as s:
         s.add(EventRow(id=81, source=source, source_event_id="81", metadata_=meta, occurred_at=NOW,
                        project=project, content_text="secret message", triage_status="done"))

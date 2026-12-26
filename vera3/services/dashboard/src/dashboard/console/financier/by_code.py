@@ -17,7 +17,6 @@ from vera_shared.finance.recipient_name import seller_name
 
 from dashboard.console.financier import bank_rule, deps_ledger, deps_plan, own_transfer
 from dashboard.console.financier.bank_texts import recognise
-from dashboard.console.financier.deps import Unavailable
 
 DAY = timedelta(days=1)
 CHARGES = frozenset({"late_loan", "breach", "late_fee", "interest", "over_limit"})  # виды `bank_texts`
@@ -38,7 +37,7 @@ class Decision:
 async def _alone(pair: own_transfer.Pair, refs: set[str]) -> bool:
     """У каждой половины за сутки до и после ровно одна встречная операция. Та же сумма ещё раз — уже два кандидата."""
     near = await deps_ledger.opposite(refs, pair.ids, DAY)
-    return not isinstance(near, Unavailable) and Counter(tx["for_id"] for tx in near) == dict.fromkeys(pair.ids, 1)
+    return Counter(tx["for_id"] for tx in near) == dict.fromkeys(pair.ids, 1)
 
 
 def _purchase(tx: dict[str, Any]) -> bool:

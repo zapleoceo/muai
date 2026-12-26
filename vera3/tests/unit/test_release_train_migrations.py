@@ -1,4 +1,4 @@
-"""release_train.sh говорит, что выкладка сделает с новыми миграциями пакета."""
+"""release_train.sh: что выкладка сделает с новыми миграциями и чем кончилась проверка пакета."""
 from __future__ import annotations
 
 import os
@@ -19,7 +19,7 @@ def _git(repo: Path, *args: str) -> str:
                                    cwd=repo, text=True, stderr=subprocess.DEVNULL).strip()
 
 
-def _train(tmp_path: Path, files: dict[str, str]) -> subprocess.CompletedProcess[str]:
+def _train(tmp_path: Path, files: dict[str, str], script: Path = SCRIPT, **env: str) -> subprocess.CompletedProcess[str]:
     origin, work, bindir = tmp_path / "origin", tmp_path / "work", tmp_path / "bin"
     (origin / FOLDER).mkdir(parents=True)
     bindir.mkdir()
@@ -37,10 +37,10 @@ def _train(tmp_path: Path, files: dict[str, str]) -> subprocess.CompletedProcess
     (bindir / "gh").chmod(0o755)
     names = {f"GIT_{who}_{key}": value for who in ("AUTHOR", "COMMITTER")
              for key, value in (("NAME", "CI"), ("EMAIL", "ci@example.test"))}
-    return subprocess.run(["bash", str(SCRIPT), f"7:{sha}"], cwd=work, capture_output=True, text=True,
+    return subprocess.run(["bash", str(script), f"7:{sha}"], cwd=work, capture_output=True, text=True,
                           encoding="utf-8", timeout=60, env={
                               **os.environ, **names, "PYTHON": Path(sys.executable).as_posix(), "TRAIN_DRY_RUN": "1", "TODAY": "2026-12-25",
-                              "PATH": f"{bindir.as_posix()}{os.pathsep}{os.environ['PATH']}"})
+                              "PATH": f"{bindir.as_posix()}{os.pathsep}{os.environ['PATH']}", **env})
 
 
 def test_batch_names_applied_and_deferred_migrations(tmp_path):
@@ -58,3 +58,29 @@ def test_unmarked_removal_stops_the_batch(tmp_path):
     assert done.returncode == 1
     assert "200_drop" in done.stdout
     assert "destructive-ok" in done.stdout
+
+
+def _checked(tmp_path: Path, said: str, code: int) -> tuple[subprocess.CompletedProcess[str], str]:
+    """Пакет с заглушкой вместо preflight.sh. Второе — ветки, дошедшие до origin."""
+    scripts = tmp_path / "scripts"
+    shutil.copytree(SCRIPT.parent, scripts)
+    (scripts / "preflight.sh").write_bytes(
+        f'echo "$1 $PREFLIGHT_TEST_LIMIT" > {(tmp_path / "asked").as_posix()}\necho "{said}"\nexit {code}\n'.encode())
+    done = _train(tmp_path, {"200_add": "SELECT 1;"}, scripts / "release_train.sh", TRAIN_DRY_RUN="0")
+    return done, _git(tmp_path / "origin", "branch", "--list", "release/*")
+
+
+def test_a_red_batch_is_not_pushed_and_the_test_is_named(tmp_path, monkeypatch):
+    monkeypatch.delenv("PREFLIGHT_TEST_LIMIT", raising=False)
+    done, pushed = _checked(tmp_path, "УПАЛ: tests/unit/test_a.py::test_b — #7 (shared/a.py)", 1)
+    assert done.returncode == 1
+    assert "test_a.py::test_b — #7" in done.stdout
+    assert not pushed
+    assert (tmp_path / "asked").read_text().split() == ["--deep", "480"]
+
+
+def test_unchecked_tests_are_named_and_the_batch_goes_to_ci(tmp_path):
+    done, pushed = _checked(tmp_path, "НЕ ПРОВЕРЕНО (не хватило времени): 1 — test_a.py", 0)
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert "НЕ ПРОВЕРЕНО (не хватило времени): 1 — test_a.py" in done.stdout
+    assert pushed

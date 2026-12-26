@@ -135,17 +135,25 @@ def fake_f5(rules: list[Rule] | None = None, known: dict[int, dict[str, Any]] | 
     async def owner_answer(tx_id: int) -> dict[str, Any] | None:
         return None
 
+    async def undone(tx_ids: list[int] | None = None) -> set[tuple[int, str]]:
+        return set()
+
+    async def revoked() -> list[Rule]:
+        return []
+
     return {"vera_shared.finance.explain_rules": SimpleNamespace(Tx=FTx, explain=explain),
             "vera_shared.finance.explain_repo": SimpleNamespace(rules=owner_rules, explanation_of=explanation_of,
-                                                                owner_answer=owner_answer)}
+                                                                owner_answer=owner_answer, undone=undone,
+                                                                revoked=revoked, enabled=lambda: False)}
 
 
 def install(monkeypatch: Any, f7: FakeF7 | None = None, f5: dict[str, Any] | None = None) -> None:
     from dashboard.console.financier import deps_plan
-    fakes = {**(f5 or {})}
-    if f7 is not None:
-        fakes["vera_shared.finance.obligations"] = fakes["vera_shared.finance.plan_repo"] = f7.module()
-    monkeypatch.setattr(deps_plan, "module", lambda path: fakes.get(path))
+    plan = (f7 or FakeF7(feed=[])).module()
+    monkeypatch.setattr(deps_plan, "obligations_repo", plan)
+    monkeypatch.setattr(deps_plan, "plan_repo", plan)
+    for path, fake in (f5 or fake_f5()).items():
+        monkeypatch.setattr(deps_plan, path.rpartition(".")[2], fake)
 
 
 PLAN_ITEM = {"id": 31, "obligation_id": 9, "title": "SIM: оплата за декабрь", "direction": "owed_to_me",

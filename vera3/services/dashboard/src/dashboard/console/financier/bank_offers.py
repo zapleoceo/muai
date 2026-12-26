@@ -1,7 +1,6 @@
 """Одно открытое предложение на вид платежа и группу похожих операций (`bank_rule`). Проводки не меняются.
 
-Сначала читается всё нужное, затем одна запись. Недоступный источник прерывает работу до записи: предложения и вопросы
-остаются как были.
+Сначала читается всё нужное, затем одна запись: сбой чтения оставляет предложения и вопросы как были.
 """
 from __future__ import annotations
 
@@ -18,7 +17,6 @@ from dashboard.console.financier import (
     suggestions,
 )
 from dashboard.console.financier.bank_texts import CANCELLED, recognise
-from dashboard.console.financier.deps import Unavailable, has_table
 from dashboard.console.financier.matching import account_group
 from dashboard.console.financier.tables import suggestions_table
 from dashboard.console.studio_team import state as st
@@ -73,15 +71,12 @@ def _key(group: str, made: list[Row]) -> str:
     return current or (f"{group}#{len(same) + 1}" if same else group)
 
 
-async def _links(refs: set[str], groups: dict[str, list[Row]]) -> dict[str, Row] | Unavailable:
+async def _links(refs: set[str], groups: dict[str, list[Row]]) -> dict[str, Row]:
     """Исходные покупки для предложений об отмене."""
     links: dict[str, Row] = {}
     for key in groups:
         if key.startswith(f"{bank_rule.PREFIX}{CANCELLED}:") and (named := _named(key, groups[key])):
-            found = await cancelled.evidence(refs, named[0]["id"])
-            if isinstance(found, Unavailable):
-                return found
-            links[key] = found
+            links[key] = await cancelled.evidence(refs, named[0]["id"])
     return links
 
 
@@ -119,18 +114,15 @@ async def _save(offers: dict[str, Row], stale: list[int], narrowed: list[Row]) -
 
 async def refresh(refs: set[str]) -> int:
     """Привести предложения к отметкам разбора и снять вопросы об этих операциях. Ответ: сколько предложений новых."""
-    named_by_bank = await bank_rule.recognised(refs)
-    if named_by_bank is None or not await has_table("financier_suggestions"):
-        return 0  # источник недоступен: это не значит, что операций больше нет
-    offered = [tx for tx in named_by_bank if tx["mark"].endswith(bank_rule.OFFER)]
+    if not refs:
+        return 0
+    offered = [tx for tx in await bank_rule.recognised(refs) if tx["mark"].endswith(bank_rule.OFFER)]
     opened, made = await _opened(), await bank_rule.proposals()
     own = [row for row in opened if row["key"].startswith(bank_rule.PREFIX)]
     if not offered and not own:
         return 0
     groups = await _groups(refs, offered, opened, made)
     links = await _links(refs, groups)
-    if isinstance(links, Unavailable):
-        return 0
     covered = {tx["id"]: tx for key, found in groups.items() for tx in _named(key, found)}
     settled = covered.keys() | bank_rule.covered(made, "accepted")
     stale, narrowed, asked = [row["id"] for row in own if row["key"] not in groups], [], set[str]()

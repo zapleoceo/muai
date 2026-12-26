@@ -26,7 +26,6 @@ from dashboard.loops import pause
 
 log = logging.getLogger(__name__)
 PAGE = 256
-# Avoid polling in lockstep with the 30 s legacy reservation.
 INTERVAL = 17
 
 # Match migration 087, including the source fingerprint. Let 091 mirror the insert.
@@ -67,12 +66,6 @@ async def _enqueue(ids: list[int], since: datetime) -> int:
     async with st.atomic(), st._use() as db:
         cfg = await st.find("inbox", "config")
         if not cfg or _since(cfg) != since:
-            return 0
-        # A legacy batch may have reserved these events before fast dispatch resumed.
-        if (cfg.get("until") or "") > st.clock():
-            return 0
-        ids = [ident for ident in ids if ident not in (cfg.get("ids") or [])]
-        if not ids:
             return 0
         result = await db.scalars(_ENQUEUE, {
             "stamp": jobs.stamp(utc_naive_now()), "ids": ids, "room": office_room(),

@@ -125,9 +125,13 @@ export const store = {
     if (force) reads.delete("prompt-proposals");
     return read("prompt-proposals", api.promptProposals, 60000);
   },
+  promptAccepted(force = false) {
+    if (force) reads.delete("prompt-accepted");
+    return read("prompt-accepted", api.promptAccepted, 60000);
+  },
   async decidePrompt(id, decision) {
     try { return await api.decidePrompt(id, decision); }
-    finally { reads.delete("prompt-proposals"); }
+    finally { reads.delete("prompt-proposals"); reads.delete("prompt-accepted"); }
   },
   /** spec: {topics, keyOf, load(params, cursor), changes?(cursor, params), params?} */
   define(key, spec) {

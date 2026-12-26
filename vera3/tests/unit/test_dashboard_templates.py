@@ -6,7 +6,6 @@ from unittest.mock import AsyncMock
 import pytest
 from dashboard.console import office_pm, pm_brief
 from dashboard.console.financier import agent, event_review
-from dashboard.console.inbox import dispatch
 from vera_shared.llm.templates_dashboard import TEMPLATES
 from vera_shared.office.request_terms import terms
 
@@ -53,18 +52,3 @@ async def test_pm_keeps_scope_and_brief_format(sqlite_db, monkeypatch):
     assert "pm-policy" in system and terms(owner=False) in system
     assert all(key in system for key in pm_brief.FIELDS)
     assert not json.loads(data)["trusted"]
-
-
-async def test_legacy_dispatcher_keeps_dynamic_context(monkeypatch):
-    mock = AsyncMock(return_value=('{"items":[{"id":5,"action":"noise"}]}', {}))
-    monkeypatch.setattr(dispatch, "chat_async", mock)
-    monkeypatch.setattr(dispatch.repo, "available", AsyncMock(return_value=["dot"]))
-    monkeypatch.setattr(dispatch, "owner_rules", AsyncMock(return_value="owner-policy"))
-    monkeypatch.setattr(dispatch.context, "packet", AsyncMock(return_value=({"inputs": [{"id": 5}]}, {})))
-    monkeypatch.setattr(dispatch.gate, "stamped", AsyncMock(return_value={}))
-    row = {"id": 5, "source": "telegram", "_project_choice": SimpleNamespace(project="personal"),
-           "_policy": SimpleNamespace(prompt="dispatch-policy"), "owner_answer": "supplement"}
-    await dispatch.decide([row])
-    system, data = _context(mock, "legacy-dispatcher")
-    assert all(text in system for text in ("owner-policy", "dispatch-policy", "dot", "confidence"))
-    assert json.loads(data)["inputs"][0]["owner_answer"] == "supplement"

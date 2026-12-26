@@ -26,8 +26,7 @@ from vera_shared.timeutil import utc_naive_now
 
 TEXT = "Это просто напоминание. Пересмотри, пожалуйста, остальные похожие вопросы."
 QUESTION = "Подтвердить перенос занятия?"
-# Путь отката: прежние вопросы владельцу (INBOX_TRIAGE=legacy).
-pytestmark = [pytest.mark.asyncio, pytest.mark.inbox_legacy]
+pytestmark = pytest.mark.asyncio
 
 
 @pytest.mark.parametrize(("text", "yes"), [

@@ -75,7 +75,7 @@ def test_drift_missing_or_edited_prefix_is_never_replaced():
 def test_handoffs_match_the_real_reactions_and_output_contracts():
     prompts = registry.TEMPLATES
     assert all(code in prompts["dispatcher"] for code in REACTIONS)
-    assert "same_task_id" in prompts["dispatcher"] and "fact_to_card" in prompts["legacy-dispatcher"]
+    assert "same_task_id" in prompts["dispatcher"]
     assert "ОТК" in prompts["pm"] and "разработчику" in prompts["otk"]
     assert "owner.ask" in prompts["finance"] and "применяет владелец" in prompts["finance"]
     assert registry._fields(prompts["triage-batch"]) == ["n"]

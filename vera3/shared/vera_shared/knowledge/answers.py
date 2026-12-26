@@ -20,7 +20,10 @@ _REPLY = ("reply_to_msg_id", "external_reply", "in_thread", "in_reply_to")
 
 
 def parent_event_id(view: EventView) -> str | None:
-    """Id события, на которое отвечают: тот же чат, другой номер сообщения."""
+    """Id события, на которое отвечают: тот же чат, другой номер сообщения. У ветки Slack это её корень."""
+    if view.source == "slack":
+        channel, root = view.metadata.get("channel_id"), view.metadata.get("thread_ts")
+        return f"{channel}:{root}" if view.metadata.get("in_thread") and channel and root else None
     message, reply = view.metadata.get("msg_id"), view.metadata.get("reply_to_msg_id")
     if not message or not reply or view.metadata.get("external_reply"):
         return None
@@ -48,8 +51,9 @@ async def answering_rows(s: AsyncSession, views: Iterable[EventHead]) -> frozens
 async def load_questions(s: AsyncSession, views: Iterable[EventView],
                          is_open: Callable[[str, str], bool]) -> dict[int, Question | None]:
     """На что отвечает событие: вопрос или None, если исходного сообщения не видно. Не ответов в словаре нет.
+    Личное исходное сообщение есть в словаре и без вопроса: оно закрывает и ответ.
 
-    Ветка Slack и письмо-ответ точного исходного сообщения не называют, поэтому у них тоже None."""
+    Письмо-ответ точного исходного сообщения не называет, поэтому у него тоже None."""
     replies = {v.row_id: event_key(v.source, v.account, parent) if (parent := parent_event_id(v)) else None
                for v in views if any(v.metadata.get(mark) for mark in _REPLY)}
     rows = (await s.execute(text(
@@ -65,6 +69,8 @@ async def load_questions(s: AsyncSession, views: Iterable[EventView],
         parent = parents.get(parent_row) if parent_row else None
         if parent is None or parent.ref.revision != revision:
             found[row_id] = None
-        elif "?" in (body := message_body(parent.text)):
-            found[row_id] = Question(parent.ref, body, contexts.get(parent.row_id, EventContext()))
+            continue
+        body, context = message_body(parent.text), contexts.get(parent.row_id, EventContext())
+        if "?" in body or context.private:
+            found[row_id] = Question(parent.ref, body, context)
     return found
