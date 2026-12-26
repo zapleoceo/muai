@@ -169,11 +169,15 @@ def _by_holder(question, row: RoomTaskRow | None, now: datetime) -> bool:
     return waits or row.last_progress_at is None or row.last_progress_at <= question.created_at
 
 
-def _may_name(card: RoomTaskRow) -> bool:
-    """Правило `room.privacy`. Агент читает Пульт под своим именем, без имени это сам владелец."""
+def reads_personal() -> bool:
+    """Агент читает Пульт под своим именем, без имени это сам владелец."""
     actor, seat = ACTOR.get(), SEAT.get() or {}
-    reads = actor is None or private_recipient(actor, seat.get("session"))
-    return may_name(card) and (reads or not is_personal(card))
+    return actor is None or private_recipient(actor, seat.get("session"))
+
+
+def reader_may_name(card: RoomTaskRow) -> bool:
+    """Правило `room.privacy` для того, кто сейчас читает Пульт."""
+    return may_name(card) and (reads_personal() or not is_personal(card))
 
 
 def _dependency(row: RoomTaskRow, keys: Collection[str], found: dict[Key, RoomTaskRow], rules: AreaRules,
@@ -184,7 +188,7 @@ def _dependency(row: RoomTaskRow, keys: Collection[str], found: dict[Key, RoomTa
     if not cards:
         return None
     area = area_of(row, rules)
-    shown = next((c for c in cards if area_of(c, rules) == area and _name(c.task_id) and _may_name(c)), None)
+    shown = next((c for c in cards if area_of(c, rules) == area and _name(c.task_id) and reader_may_name(c)), None)
     if shown is None:
         return WaitsFor(kind="task", since=since)
     live = _live(shown, now)

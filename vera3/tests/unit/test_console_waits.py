@@ -1,11 +1,13 @@
 """Поле waits_for доски: кого ждёт карточка, что главнее и чего ответ не раскрывает."""
 from __future__ import annotations
 
+import json
 from datetime import timedelta
 
 import pytest
 from console_kit import client, console_app
 from dashboard.console.areas import WORK_PROJECTS_ENV
+from dashboard.console.pult_dispatch import console_api
 from dashboard.console.queue_changes import queue_changes
 from dashboard.console.queue_view import board_view
 from question_kit import for_the_owner
@@ -205,6 +207,33 @@ async def test_number_of_the_awaited_card_follows_its_visibility(sqlite_db, acto
     assert board["both"].waits_for.task_id == ("marked" if named else "open")
     with privacy.reading_as(False):
         assert _wait((await _board(now))["T"]) == {"kind": "task"}
+
+
+@pytest.mark.parametrize("actor,session,named", [
+    ("claude-duet", None, True), ("codex", "DOT", True), ("codex", "s-1", False), ("claude", None, False)])
+async def test_written_reason_follows_the_visibility_of_the_card(sqlite_db, actor, session, named):
+    now = utc_naive_now()
+    reason = "depends_on=marked\nЖдёт: marked, затем marked-2 и open."
+    wait = {"waiting_until": now + timedelta(hours=1), "depends_on": ["marked"], "waiting_reason": reason}
+    await _seed(sqlite_db, _card("marked", now, personal=True), _card("open", now), _card("marked-2", now),
+                _card("T", now, lease_holder=None, lease_until=None, **wait),
+                _event("T", "waiting", now, text=reason, data={"reason": reason}))
+
+    async def read(operation: str, **path) -> str:
+        call = {"kind": "call", "operation": operation, "path": path, "query": {}, "body": None, "offset": 0}
+        if operation == "GET queue/changes":
+            call["query"] = {"since": 0}
+        data = (await console_api().run(actor, {**call, "seat": {"session": session} if session else None}))["data"]
+        found = data if path else next(item for item in data["items"] if item["task_id"] == "T")
+        return json.dumps(found, ensure_ascii=False)
+
+    shown = [await read("GET queue/board"), await read("GET queue"), await read("GET queue/changes"),
+             await read("GET tasks/{room}/{task_id}", room="main", task_id="T")]
+    for text in shown:
+        assert "затем marked-2 и open" in text
+        assert ("Ждёт: marked," in text) == named == ("depends_on=marked" in text)
+        assert named or "Ждёт: другая карточка," in text
+    assert (await _board(now))["T"].attention_reason == reason  # владелец
 
 
 async def test_secret_like_names_are_dropped(sqlite_db):
