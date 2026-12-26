@@ -53,11 +53,16 @@ async def vera_graph(min_degree: Annotated[int, Query(ge=1, le=50)] = 2,
                      focus: Annotated[int | None, Query(ge=1, le=2**63 - 1)] = None,
                      q: Annotated[str | None, Query(max_length=80)] = None) -> dict[str, Any]:
     focus_id = focus
+    ambiguity: dict[str, Any] = {}
     if focus_id is None and q and q.strip():
-        focus_id = await find_entity_by_name(q.strip())
+        match = await find_entity_by_name(q.strip())
+        focus_id = match.entity_id
+        if match.ambiguous:   # тёзки: фокуса нет, кандидаты — чтобы уточнить через `focus`
+            ambiguity = match.ambiguity()
     snap = await graph_snapshot(min_degree=min_degree, limit=limit,
                                 predicate=predicate or None, focus_id=focus_id)
     snap["focus_id"] = focus_id
+    snap.update(ambiguity)
     nodes = snap["nodes"]
     clusters, avatar_ids = await asyncio.gather(get_clusters(), available_avatar_ids([n["id"] for n in nodes]))
     for node in nodes:

@@ -28,7 +28,7 @@ from sqlalchemy import bindparam, text
 from vera_shared.db.engine import get_session
 from vera_shared.events.visibility import NOT_HIDDEN_SQL
 from vera_shared.ingest.envelope import message_body
-from vera_shared.redact_cut import mask_then_cut
+from vera_shared.redact_cut import masked_line
 
 log = logging.getLogger(__name__)
 
@@ -41,7 +41,7 @@ _BY_SENDER_ID = ("telegram", "slack", "instagram")
 
 def _snippet(content_text: str | None) -> str:
     """Отрезать шапку «Author:/Where:/From:…\\n---\\n», оставить тело: маска, потом вырезка."""
-    return mask_then_cut(message_body(content_text), lambda text: " ".join(text.split())[:160])
+    return masked_line(message_body(content_text))[:160]
 
 
 def empty(entity_id: int, name: str | None = None,

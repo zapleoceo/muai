@@ -12,12 +12,14 @@
 """
 from __future__ import annotations
 
+import asyncio
 import re
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncConnection
+from vera_shared.redact_view import redact_tree, redact_view
 
 from vera_mcp.ro_engine import ro_connection
 
@@ -133,6 +135,10 @@ def limited_sql(statement: str, cap: int) -> str:
     return f"SELECT * FROM (\n{statement}\n) AS _q LIMIT {cap + 1}"
 
 
+def _cut(masked: str) -> str:
+    return masked if len(masked) <= MAX_CELL_CHARS else masked[:MAX_CELL_CHARS] + "…"
+
+
 def _cell(value: Any) -> Any:
     if value is None or isinstance(value, bool | int | float):
         return value
@@ -141,11 +147,11 @@ def _cell(value: Any) -> Any:
     if isinstance(value, Decimal):
         return float(value)
     if isinstance(value, dict | list):
-        return _cell(str(value)) if len(str(value)) > MAX_CELL_CHARS else value
+        return _cut(str(redact_tree(value))) if len(str(value)) > MAX_CELL_CHARS else value
     if isinstance(value, bytes | memoryview):
         return f"<{len(bytes(value))} bytes>"
     text = str(value)
-    return text if len(text) <= MAX_CELL_CHARS else text[:MAX_CELL_CHARS] + "…"
+    return text if len(text) <= MAX_CELL_CHARS else _cut(redact_view(text))
 
 
 async def _enter_read_only(conn: AsyncConnection) -> None:
@@ -171,7 +177,7 @@ async def run_readonly(sql: str, max_rows: int = MAX_ROWS) -> dict[str, Any]:
         await conn.rollback()
     return {
         "columns": columns,
-        "rows": [[_cell(v) for v in row] for row in rows[:cap]],
+        "rows": await asyncio.to_thread(lambda: [[_cell(v) for v in row] for row in rows[:cap]]),
         "row_count": min(len(rows), cap),
         "truncated": len(rows) > cap,
     }
