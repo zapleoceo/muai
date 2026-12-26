@@ -11,11 +11,9 @@ from dashboard.console.financier import (
     bank_offers,
     bank_rule,
     bank_texts,
-    deps_ledger,
     engine_role,
     gate,
     passes,
-    review,
     suggestions,
 )
 from financier_support import NOW, sql
@@ -294,7 +292,8 @@ async def _after_an_outage(db):
 async def test_a_missing_store_changes_nothing(queue, table):  # noqa: F811
     before = await _before_an_outage(queue)
     await sql(queue, f"ALTER TABLE {table} RENAME TO away")
-    assert await bank_offers.refresh(CTX.refs) == 0
+    with pytest.raises(DBAPIError):
+        await bank_offers.refresh(CTX.refs)
     await sql(queue, f"ALTER TABLE away RENAME TO {table}")
     assert await _stored(queue) == before
     await _after_an_outage(queue)
@@ -311,19 +310,6 @@ async def test_a_failed_read_changes_nothing(queue, table, column):  # noqa: F81
     await sql(queue, f"ALTER TABLE {table} RENAME COLUMN away TO {column}")
     assert await _stored(queue) == before
     await _after_an_outage(queue)
-
-
-async def test_without_the_journal_of_proposals_nothing_is_marked(queue):  # noqa: F811
-    await _said(queue, 1)
-    tx, = await deps_ledger.transactions(CTX.refs, tx_id=1)
-    await sql(queue, "ALTER TABLE financier_suggestions RENAME TO away")
-    await review.review_tx(tx, CTX)
-    assert await suggestions.seen("bank:1") is None
-    await sql(queue, "ALTER TABLE away RENAME TO financier_suggestions")
-    ask, calls = _model(DONE)
-    assert (await backlog.backlog_pass(CTX, ask))["result"] == {"bank_rule": 1} and not calls
-    offer, = await _open()
-    assert offer["payload"]["similar"]["tx_ids"] == [1]
 
 
 @pytest.mark.parametrize("text,name,amount", [

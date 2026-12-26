@@ -46,7 +46,7 @@ Known = tuple[dict[str, Any] | None, bool]
 async def known_group(tx: dict[str, Any], refs: set[str], found: Any) -> Known | None:
     """Группу похожих уже разбирали: о ком ещё можно спросить и отказывался ли владелец отвечать. None — не разбирали."""
     group = None if found.evidence else backlog_queue.account_group(tx)
-    if not group or not await backlog_queue.ready():
+    if not group:
         return None
     memory = await suggestions.seen(group)
     if memory and memory["outcome"] == "done" and memory["fingerprint"] == rules_version(found.policy):
@@ -64,8 +64,7 @@ async def by_group(tx: dict[str, Any], refs: set[str], found: Any) -> tuple[str,
         if rest and plain and not await suggestions.group_open(rest):
             return MODEL, rest
         return KNOWN, rest
-    grouped = not found.evidence and await backlog_queue.ready()
-    return MODEL, await backlog_queue.similar(refs, tx) if grouped else None
+    return MODEL, None if found.evidence else await backlog_queue.similar(refs, tx)
 
 
 @dataclass

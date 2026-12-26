@@ -31,7 +31,6 @@ async def test_bank_texts_on_postgres(db, monkeypatch):  # noqa: F811
     await _apply(conn, schema)
     await conn.execute(TABLES)
     await conn.execute(
-        "CREATE TABLE fin_plan_items (id bigint PRIMARY KEY, tx_id bigint);"
         "INSERT INTO fin_plan_items VALUES (1, 5);"
         "UPDATE fin_transactions SET description = 'За просрочення по кредиту' WHERE id IN (3, 4, 5, 9);"
         "INSERT INTO financier_seen SELECT 'tx:' || n, 'd:x', 0, 'done', '2026-12-20' FROM generate_series(1, 8) n")

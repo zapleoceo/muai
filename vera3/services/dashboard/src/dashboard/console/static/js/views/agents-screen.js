@@ -147,8 +147,8 @@ function financierCard(financier, open, saved, inline = false) {
   const content = h("div", { class: "ag-node-body" }, facts([
       ["Статус", state],
       ["Модель", financier.model || "Нет отчёта"],
-      ["Входящих в очереди", financier.available ? String(financier.queue) : "Нет данных"],
-      ["Открытых предложений", financier.available ? String(financier.open_suggestions) : "Нет данных"],
+      ["Входящих в очереди", String(financier.queue)],
+      ["Открытых предложений", String(financier.open_suggestions)],
       ...backlogFacts(financier.backlog),
       ...(financier.last_daily_at ? [["Последний разбор", when(financier.last_daily_at)]] : []),
       ...(forecast ? [["Сальдо плана на 30 дней", forecastTotal], ["Период", forecast.from + " – " + forecast.through]] : []),

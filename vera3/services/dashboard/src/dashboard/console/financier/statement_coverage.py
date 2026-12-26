@@ -9,7 +9,6 @@ from vera_shared.db.engine import get_session
 from vera_shared.finance.scope import is_own, mono_docs
 
 from dashboard.console.finance import bybit_ledger, bybit_sync
-from dashboard.console.financier.deps import has_table
 from dashboard.console.studio_team import state as st
 
 LAG = bybit_sync.READ_LAG  # the banks are read with a delay, a later posting starts a new review by itself
@@ -30,7 +29,7 @@ def _mono(doc: dict[str, Any], key: str, low: datetime, high: datetime) -> bool:
 
 
 async def _bybit(scope: str, low: datetime, high: datetime, now: datetime) -> bool:
-    if not await has_table("fin_sync_state") or _seconds(low) * 1000 < bybit_ledger._backfill_start(_seconds(now) * 1000):
+    if _seconds(low) * 1000 < bybit_ledger._backfill_start(_seconds(now) * 1000):
         return False
     async with get_session() as db:
         read = dict((await db.execute(text(
