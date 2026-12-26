@@ -73,6 +73,13 @@ def _describe(task: dict, since: datetime | None, events: list[Event]) -> dict[s
             "executor": redact_view(executor) if executor else None, "next": task.get("next")}
 
 
+def dependency_problem(task: dict) -> dict[str, Any]:
+    """A computed dependency block has no Room event, blocking actor or executor."""
+    return {"kind": task["state"], "reason": redact_view(task["attention_reason"] or task["state_label"])[:1600],
+            "actor": None, "at": None, "event_id": None, "unaccepted": False, "executor": None,
+            "next": task.get("next")}
+
+
 async def explain_problems(entries: dict[tuple[str, str], tuple[dict, datetime | None]]) -> None:
     if not entries:
         return
@@ -117,6 +124,8 @@ async def _parked_reasons(db, keys) -> dict[tuple[str, str], str]:
 
 async def active_reasons(db, labels) -> dict[tuple[str, str], str]:
     """Current reason for the board and Inbox, with no per-task database reads."""
+    labels = {key: label for key, label in labels.items()
+              if not getattr(label, "dependency_blocked", False)}
     blocked = [key for key, label in labels.items() if label.state == "blocked"]
     waiting = [key for key, label in labels.items() if label.state in {"unassigned", "answered"}]
     reasons = {}
