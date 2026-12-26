@@ -21,7 +21,7 @@ from vera_shared.timeutil import utc_naive_now
 
 from dashboard.console.inbox import doubts, mark_read_gate
 from dashboard.console.inbox.policy import Row
-from dashboard.console.inbox.routing_gate import important, is_request
+from dashboard.console.inbox.routing_gate import is_request
 from dashboard.event_text import parse_content
 
 log = logging.getLogger(__name__)
@@ -42,6 +42,9 @@ _MORE = re.compile(rf"\s*,?\s*(?:{_AND}\s|[-–—])", re.I)
 _TAGS = frozenset({"everyone", "everybody", "channel", "here", "group", "chat", "team", "online", "admin", "admins"})
 _SHARED = re.compile(r"\b(?:все|всем|всех|всеми|всі|всім|усі|усім|остальн\w*|решта|ребят\w*|коллег\w*|народ|хозя\w+|шеф\w*|босс?\w{0,2}"
                      r"|начальник\w*|everyone|everybody|all|guys|team|boss|owner)\b", re.I)
+# What the owner reads himself, whoever is addressed: a threat, the owner's own words, a command to Vera.
+_ALARMS = frozenset({"anomaly", "security_alert"})
+_OWN_SOURCES = frozenset({"voice_command", "manual", "vera_chat"})
 
 
 async def _owner() -> tuple[str | None, set[str], list[str], list[str]] | None:
@@ -93,28 +96,59 @@ async def addressee(row: Row) -> str | None:
         return None
 
 
+async def _replied_author(row: Row, ids: list[str]) -> str | None:
+    """Who wrote the message this one replies to, OWNER or OTHER. None: the message is not stored or its author unknown.
+
+    The replied message is found by its key in the same chat and account (`source_event_id`, the unique index)."""
+    meta = row.get("meta") or {}
+    number = meta.get("reply_to_msg_id")
+    if type(number) is not int or number <= 0 or meta.get("external_reply"):
+        return None
+    async with get_session() as db:
+        own = await db.get(Event, row["id"])
+        if own is None or own.source != "telegram" or (own.source_event_id or "").count(":") < 2:
+            return None
+        key = f"{own.source_event_id.rsplit(':', 1)[0]}:{number}"
+        parent = await db.scalar(select(Event).where(Event.source == "telegram", Event.source_event_id == key))
+    said = (parent.metadata_ or {}) if parent else None
+    if said is None:
+        return None
+    if (said.get("direction") in ("sent", "outgoing") or said.get("author_role") == "self" or said.get("from_me")
+            or str(said.get("sender_id")) in ids):
+        return OWNER
+    return OTHER if said.get("sender_id") and said.get("author_role") == "counterparty" else None
+
+
 async def _addressee(row: Row) -> str | None:
-    """None when nobody is addressed by a username at the start, or when the owner may be meant too."""
+    """None when nobody is addressed by a username at the start or by a reply, or when the owner may be meant too.
+
+    A reply to another member's message without the owner's name is addressed to that member. Being a member of
+    the chat does not make the owner the addressee."""
     meta = row.get("meta") or {}
     if row.get("source") != "telegram" or meta.get("chat_kind") != "group" or meta.get("direction") != "received":
         return None
     text = _NOT_NAMES.sub(" ", parse_content(row.get("content")).body)
     address = _ADDRESS.match(text)
-    if not address or not (owner := await _owner()):
+    replied = meta.get("reply_to_msg_id")
+    if not (address or replied) or not (owner := await _owner()):
         return None
     nick, words, tokens, ids = owner
-    to = {name.casefold() for name in USERNAME.findall(address["to"])}
+    to = {name.casefold() for name in USERNAME.findall(address["to"])} if address else set()
     if nick in to:
         return OWNER
     named = {name.casefold() for name in USERNAME.findall(text)}
     if named & _TAGS:
         return None
-    if await _own_messages(ids, to):
+    if to and await _own_messages(ids, to):
         return OWNER
-    # A reply may continue a talk with the owner. A name close to his own may be his former one.
-    if (not nick or not words or meta.get("reply_to_msg_id") or _MORE.match(address["rest"])
+    # A reply to the owner, or to a message that is not stored, stays with the model as before.
+    if replied and await _replied_author(row, ids) != OTHER:
+        return None
+    plain = re.sub(_NICK, " ", text)
+    # A name close to his own may be his former one.
+    if (not nick or not words or address and _MORE.match(address["rest"])
             or any(name.startswith(nick) or nick.startswith(name) for name in named)
-            or _SHARED.search(re.sub(_NICK, " ", text)) or _is_named(re.sub(_NICK, " ", text), words, tokens)
+            or _SHARED.search(plain) or _is_named(plain, words, tokens)
             or named != to and await _own_messages(ids, named - to) or await foreign_accounts(ids)):
         return None
     return OTHER
@@ -123,16 +157,18 @@ async def _addressee(row: Row) -> str | None:
 async def apply(result: Row, row: Row, *, waits: int = 0) -> Row:
     """A question to another member is not the owner's, a question to the owner is not closed silently.
 
-    Any doubt leaves the decision of the model: an unsure model, a request to act, importance, money, a date, a threat.
-    Before the first triage these are unknown, so the input waits for it as a quiet doubt does (`waits`)."""
+    A request to the other member is his, even when the first triage sees a task, a question or a date in it.
+    The decision of the model stays when the model is unsure, at importance from 70, with money or documents, a threat,
+    or the owner's own words. Before the first triage these are unknown, so the input waits for it as a quiet doubt
+    does (`waits`)."""
     audit = result.get("_dispatcher") or {}
     reaction = audit.get("reaction")
     if row.get("source") != "telegram" or row.get("owner_answer") or result.get("route") not in ("memory", "reply"):
         return result
     kept = {key: value for key, value in result.items() if key != "low_confidence"}
-    if reaction in ASKS and not str(audit.get("by")).startswith("rule:") and not _matters(row):
+    if reaction in ASKS and not str(audit.get("by")).startswith("rule:") and not _owners_anyway(row):
         untriaged = row.get("status") in doubts.UNTRIAGED
-        if (not untriaged and not _calm(row) or untriaged and waits >= doubts.TRIAGE_WAITS
+        if (not untriaged and not _triaged(row) or untriaged and waits >= doubts.TRIAGE_WAITS
                 or await addressee(row) != OTHER):
             return result
         if untriaged:
@@ -144,12 +180,14 @@ async def apply(result: Row, row: Row, *, waits: int = 0) -> Row:
     return result
 
 
-def _matters(row: Row) -> bool:
+def _owners_anyway(row: Row) -> bool:
+    """Read by the owner whoever is addressed. A task, a question or a date of the triage say nothing about whose."""
     signals = (row.get("triage") or {}).get("signals") or []
-    return (important(row) or mark_read_gate.sensitive(row)
-            or any(isinstance(signal, dict) and signal.get("date") for signal in signals))
+    return bool((row.get("importance") or 0) >= 70 or row.get("nature") == "my_intent"
+                or row.get("source") in _OWN_SOURCES or mark_read_gate.sensitive(row)
+                or any(isinstance(signal, dict) and signal.get("type") in _ALARMS for signal in signals))
 
 
-def _calm(row: Row) -> bool:
-    """The first triage is complete and asks nobody to act."""
-    return row.get("status") == "done" and (row.get("triage") or {}).get("needs_action") is False
+def _triaged(row: Row) -> bool:
+    """The first triage is complete: it has said whether anybody has to act."""
+    return row.get("status") == "done" and isinstance((row.get("triage") or {}).get("needs_action"), bool)

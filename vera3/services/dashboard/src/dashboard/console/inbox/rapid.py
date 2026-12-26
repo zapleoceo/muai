@@ -341,8 +341,14 @@ async def _commit(ticket: Row, row: Row, result: Row, *, target_ms: int = DECISI
         hand = (await handover.outcome(db, ticket, row, result, route)
                 if not settled and not (route == "ask" and gate.routine(row)) else None)
         if hand:
-            task = await handover.open_card(db, row, result, hand)
-            decision, reason, route = "action", handover.reason(hand), "ops"
+            # The same question once more in the same chat joins the open card instead of a second one.
+            repeat = await handover.open_repeat(db, row) if hand == handover.OWNER else None
+            if repeat and await gate.notify(db, repeat, ident):
+                task, reason = repeat.task_id, f"{handover.REPEAT} {repeat.task_id}"
+                result["repeat_of"] = repeat.task_id
+            else:
+                task, reason = await handover.open_card(db, row, result, hand), handover.reason(hand)
+            decision, route = "action", "ops"
             result["review"] = False
         elif settled:
             decision, reason, task = settled["decision"], settled["reason"], settled.get("task_id")
@@ -373,7 +379,8 @@ async def _commit(ticket: Row, row: Row, result: Row, *, target_ms: int = DECISI
         elif result.get("project_rule") == business.RULE and not hand:
             fresh.project = result["project"]
             reason = business.REASON
-        extra = {k: result[k] for k in ("policy", "evidence", "pm_preparing", "low_confidence") if k in result}
+        extra = {k: result[k] for k in ("policy", "evidence", "pm_preparing", "low_confidence", "repeat_of")
+                 if k in result}
         if public_advisory:
             extra.update(dispatcher_reaction="no_action", public_advisory=True)
         if settled:

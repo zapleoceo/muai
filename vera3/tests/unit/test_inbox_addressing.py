@@ -135,9 +135,8 @@ async def test_the_first_triage_is_awaited_and_then_the_model_is_right(owner, st
 
 
 @pytest.mark.parametrize("over", [
-    {"triage": {"needs_action": True}}, {"triage": {}}, {"importance": 70}, {"status": "error"},
-    {"triage": {"needs_action": False, "signals": [{"type": "event", "date": "2027-01-10"}]}},
-    {"triage": {"needs_action": False, "signals": [{"type": "question"}]}},
+    {"triage": {}}, {"importance": 70}, {"status": "error"}, {"nature": "my_intent"},
+    {"triage": {"needs_action": True, "signals": [{"type": "anomaly"}]}},
     {"triage": {"needs_action": False, "topics": ["финансы"]}}])
 async def test_what_matters_stays_with_the_model(owner, over):
     asked = said()

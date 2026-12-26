@@ -5,8 +5,11 @@ import re
 from datetime import timedelta
 from hashlib import sha256
 
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
+from vera_shared.db.models import EventRow
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
+from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.inbox.alarm import already_raised, raise_alarm
 from vera_shared.inbox.answer_intent import is_no_task_answer
 from vera_shared.inbox.clarification import KIND as QUESTION
@@ -17,6 +20,7 @@ from vera_shared.office.owner_task import keep_request
 from vera_shared.office.request_terms import kind_note
 from vera_shared.room import task_open
 from vera_shared.room.task_events import record_event
+from vera_shared.room.task_status import LIVE_STATUSES
 from vera_shared.timeutil import utc_naive_now
 
 from dashboard.console.inbox import context
@@ -43,6 +47,10 @@ _STEPS = {
 }
 URGENT_TEXT = "Диспетчер считает, что это не ждёт. Откройте сообщение."
 _NO_PROJECT = "rule:unknown_project"
+REPEAT = "Повтор открытого вопроса · добавлено в карточку"
+# Open cards «Нужно решение» looked at for a repeat: the newest of the last days.
+REPEAT_WINDOW = timedelta(days=3)
+REPEAT_CARDS = 50
 
 
 def is_alarm(result: Row) -> bool:
@@ -115,6 +123,32 @@ async def outcome(db: AsyncSession, ticket: Row, row: Row, result: Row, route: s
     unknown = (row.get("_unplaced") or (result.get("_dispatcher") or {}).get("by") == _NO_PROJECT
                or bool(choice) and choice.reason == "unknown_project")
     return NO_DEPARTMENT if unknown else OWNER
+
+
+async def open_repeat(db: AsyncSession, row: Row) -> Task | None:
+    """An open card «Нужно решение» about the same words in the same chat, locked. None: this is not a repeat.
+
+    The rule of a repeated notice (`_talk` and `_text`): the same dialog and the same words. A bare attachment is
+    never a repeat."""
+    text = _text(row)
+    if not text:
+        return None
+    talk, own = _talk(row), f"vera-inbox-{row['id']}"
+    cards = await db.scalars(select(Task).where(
+        Task.room == office_room(), Task.task_id.startswith("vera-inbox-"), Task.task_id != own,
+        Task.status.in_(LIVE_STATUSES), Task.title.startswith(_TITLES[OWNER] + " · "),
+        Task.created_at >= utc_naive_now() - REPEAT_WINDOW).order_by(Task.created_at).limit(REPEAT_CARDS))
+    for card in list(cards):
+        ident = next((ref.get("ref") for ref in card.refs or [] if isinstance(ref, dict) and ref.get("kind") == "event"),
+                     None)
+        event = await db.get(EventRow, int(ident)) if str(ident or "").isdigit() else None
+        if event is None or event.source != row.get("source"):
+            continue
+        earlier = {"id": event.id, "source": event.source, "account": event.account, "meta": event.metadata_ or {},
+                   "content": event.content_text}
+        if _talk(earlier) == talk and _text(earlier) == text:
+            return await db.get(Task, (card.room, card.task_id), with_for_update=True)
+    return None
 
 
 async def open_card(db: AsyncSession, row: Row, result: Row, kind: str) -> str:
