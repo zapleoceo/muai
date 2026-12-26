@@ -1,4 +1,4 @@
-"""Production may skip tests only for the exact tree a release branch already passed."""
+"""Production may reuse the required premerge checks for the exact tested tree."""
 from __future__ import annotations
 
 import json
@@ -20,6 +20,7 @@ head_of, already_tested = module["tested_head"], module["already_tested"]
 NOW = datetime(2026, 12, 24, 12, tzinfo=UTC)
 REPO, SHA, TREE = "owner/repo", "a" * 40, "d" * 40
 JOBS = ["typecheck", *module["REQUIRED"]]
+CORE_JOBS = [{"name": name, "conclusion": "success"} for name in module["CORE_JOBS"]]
 
 
 @pytest.fixture
@@ -70,7 +71,7 @@ def test_squash_moved_master_and_edited_merge_run_every_test(repo):
     assert head_of(head, before) is None
 
 
-def api(run=None, jobs=None, trees=(TREE,), missing=0):
+def api(run=None, jobs=None, trees=(TREE,), missing=0, *, runs_count=1, copies=1, artifacts_missing=0):
     entry = {"id": 7, "event": "pull_request", "conclusion": "success", "head_sha": SHA,
              "path": ".github/workflows/deploy.yml", "head_branch": "release/1",
              "head_repository": {"full_name": REPO}, "updated_at": "2026-12-24T11:00:00Z"}
@@ -82,8 +83,8 @@ def api(run=None, jobs=None, trees=(TREE,), missing=0):
             return {"total_count": len(listed) + missing, "jobs": listed}
         if path.endswith("/artifacts?per_page=100"):
             names = ["coverage-1", *(f"tested-tree-{tree}" for tree in trees)]
-            return {"total_count": len(names), "artifacts": [{"name": name} for name in names]}
-        return {"workflow_runs": [entry]}
+            return {"total_count": len(names) + artifacts_missing, "artifacts": [{"name": name} for name in names]}
+        return {"total_count": runs_count, "workflow_runs": [entry] * copies}
     return fetch
 
 
@@ -116,6 +117,47 @@ def test_a_cut_listing_or_another_tree_is_not_a_proof():
         assert not already_tested(REPO, SHA, TREE, api(trees=trees), NOW)
 
 
+@pytest.mark.parametrize(("suffix", "all_jobs", "browser_required", "expected"), [
+    ("-browser", True, True, True),
+    ("-browser", True, False, True),
+    ("-browser", False, False, False),
+    ("-no-browser", False, False, True),
+    ("-no-browser", False, True, False),
+    ("-no-browser", True, True, False),
+    ("", True, False, False),
+])
+def test_explicit_profile_on_a_same_repo_topic_branch(suffix, all_jobs, browser_required, expected):
+    fetch = api({"head_branch": "claude/x"}, jobs=None if all_jobs else CORE_JOBS, trees=(TREE + suffix,))
+    assert already_tested(REPO, SHA, TREE, fetch, NOW, browser_required=browser_required) is expected
+
+
+def test_legacy_release_proof_always_requires_browser_jobs():
+    assert already_tested(REPO, SHA, TREE, api(), NOW, browser_required=False)
+    assert not already_tested(REPO, SHA, TREE, api(jobs=CORE_JOBS), NOW, browser_required=False)
+
+
+@pytest.mark.parametrize("missing_job", module["CORE_JOBS"])
+def test_no_browser_proof_still_requires_every_core_job(missing_job):
+    jobs = [job for job in CORE_JOBS if job["name"] != missing_job]
+    fetch = api(jobs=jobs, trees=(TREE + "-no-browser",))
+    assert not already_tested(REPO, SHA, TREE, fetch, NOW, browser_required=False)
+
+
+@pytest.mark.parametrize("fixture_args", [
+    {"run": {"head_repository": {"full_name": "fork/repo"}}},
+    {"runs_count": 2},
+    {"runs_count": 2, "copies": 2},
+    {"artifacts_missing": 1},
+    {"trees": (TREE + "-no-browser", TREE + "-no-browser")},
+    {"trees": (TREE + "-no-browser", TREE + "-browser")},
+    {"trees": (TREE + "-no-browser", TREE)},
+    {"trees": (TREE + "-unknown",)},
+])
+def test_an_incomplete_or_ambiguous_profile_is_not_a_proof(fixture_args):
+    options = {"jobs": CORE_JOBS, "trees": (TREE + "-no-browser",)} | fixture_args
+    assert not already_tested(REPO, SHA, TREE, api(**options), NOW, browser_required=False)
+
+
 @pytest.mark.parametrize("event", ["pull_request", "push"])
 def test_cli_answers_false_when_it_cannot_prove(repo, event):
     git, _, before, topic = repo
@@ -124,6 +166,24 @@ def test_cli_answers_false_when_it_cannot_prove(repo, event):
     env.pop("GITHUB_REPOSITORY", None)
     answer = subprocess.check_output([sys.executable, str(SCRIPT)], env=env, text=True)
     assert answer.strip() == "false"
+
+
+@pytest.mark.parametrize(("flag", "answer"), [(None, "false"), ("true", "false"),
+                                              ("false", "true"), ("False", "false")])
+def test_cli_requires_browser_unless_the_push_explicitly_allows_no_browser(monkeypatch, capsys, flag, answer):
+    fetch = api({"updated_at": datetime.now(UTC).isoformat()}, jobs=CORE_JOBS, trees=(TREE + "-no-browser",))
+    main = module["main"]
+    monkeypatch.setitem(main.__globals__, "tested_head", lambda *_: SHA)
+    monkeypatch.setitem(main.__globals__, "_git", lambda *_: TREE)
+    monkeypatch.setitem(main.__globals__, "_fetch", fetch)
+    for key, value in {"CI_EVENT": "push", "CI_HEAD": "merge", "CI_BEFORE": "base", "GITHUB_REPOSITORY": REPO}.items():
+        monkeypatch.setenv(key, value)
+    if flag is None:
+        monkeypatch.delenv("CI_BROWSER_REQUIRED", raising=False)
+    else:
+        monkeypatch.setenv("CI_BROWSER_REQUIRED", flag)
+    main()
+    assert capsys.readouterr().out.strip() == answer
 
 
 def test_deploy_needs_the_proof_or_every_green_test():
