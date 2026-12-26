@@ -55,7 +55,7 @@
 .bm .bm-model,.bm .bm-group,.bm .bm-columns > * { min-width:0 }
 .bm .bm-queue button { background:var(--control); min-width:0 }
 .bm .bm-queue button:hover { background:var(--hover) }
-.bm .bm-caption button { min-height:40px }
+.bm .bm-caption button { min-height:max(40px,var(--target)) }
 @container (max-width:650px) {
   .bm .bm-traffic,.bm .bm-body { gap:12px }
   .bm .bm-columns { gap:16px }

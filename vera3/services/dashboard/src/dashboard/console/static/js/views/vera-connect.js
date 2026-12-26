@@ -2,7 +2,7 @@
 import { api, box, h, input, label, form, toast, sub } from "../kit.js";
 
 const page = (source, title) => h("a", {
-  href: `https://dima.veranda.my/api/${source}/start`, target: "_blank", rel: "noopener",
+  class: "plain", href: `https://dima.veranda.my/api/${source}/start`, target: "_blank", rel: "noopener",
 }, title);
 
 export function connectView(root) {
@@ -14,6 +14,6 @@ export function connectView(root) {
       toast(`Slack подключён: ${result.team || "рабочее пространство"}`);
     }, label("Токен бота", token, "Токен проверяется до сохранения и хранится в базе зашифрованным."))),
     box("stack", h("h2", {}, "Telegram"),
-      h("small", {}, "Вход по коду и паролю пока на прежней странице: ", page("telegram", "Telegram"), "."))));
+      h("small", {}, "Вход по коду и паролю откроется в новой вкладке."), page("telegram", "Подключить Telegram"))));
   return { refresh: () => true };
 }

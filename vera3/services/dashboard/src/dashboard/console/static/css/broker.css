@@ -38,7 +38,7 @@
 
 .bp-pool { min-width:0 }
 .bp-filters { display:grid; grid-template-columns:minmax(0,2fr) minmax(0,1fr) auto; align-items:end; gap:10px }
-.bp-filters>.row { align-self:center; margin-top:15px; font-size:var(--fs-m) }
+.bp-filters>.row { min-height:var(--target); align-self:center; margin-top:15px; font-size:var(--fs-m) }
 .bp-filters :is(input[type=search],select) { width:100%; min-width:0 }
 .bp-scroll { min-width:0; overflow-x:auto }
 .bp-table { width:100%; border-collapse:collapse; text-align:left }
@@ -47,7 +47,7 @@
 .bp-first { min-width:7em; text-align:left }
 .bp-table code { font-size:var(--fs-s); line-break:anywhere }
 .bp-pool .bp-link { display:inline-flex; align-items:center; justify-content:flex-start; gap:4px;
-  min-height:30px; border:0; padding:0; font-weight:var(--fw-semibold); background:none; color:var(--br-color);
+  min-height:max(30px,var(--target)); border:0; padding:0; font-weight:var(--fw-semibold); background:none; color:var(--br-color);
   text-align:left; white-space:normal }
 .bp-lines { display:grid; justify-items:start; gap:4px; min-width:0 }
 .bp-lines small { white-space:normal }
@@ -92,7 +92,7 @@
   .bp-table > tbody > tr > td[data-label]::before {
     display:block; content:attr(data-label); color:var(--muted); margin-bottom:4px; font-size:var(--fs-s);
   }
-  .bp-table .bp-first .bp-link { overflow-wrap:anywhere; min-height:36px; max-width:100% }
+  .bp-table .bp-first .bp-link { overflow-wrap:anywhere; min-height:max(36px,var(--target)); max-width:100% }
   .bp-pool .bp-detail { max-inline-size:none; padding:8px }
   .bp-detail .bp-table tbody tr > * { min-width:0 }
   .bp-expanded .bp-lines small { overflow-wrap:anywhere }
