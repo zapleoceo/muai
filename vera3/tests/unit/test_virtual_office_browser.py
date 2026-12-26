@@ -148,6 +148,18 @@ async def test_virtual_office_desktop_navigation_and_empty_queue(served, chromiu
         await office.locator("[data-vo-dept-window=total]").click()
         await page.wait_for_url("**/#tasks")
         await expect(browser.view(page, "tasks")).to_be_visible()
+
+        await page.get_by_role("button", name="Рабочий стол", exact=True).click()
+        await page.evaluate("""() => {
+          const scroll = Element.prototype.scrollIntoView;
+          Element.prototype.scrollIntoView = function (options) {
+            if (this.matches(".board > .kcol")) window.stationColumn = this.dataset.column;
+            return scroll.call(this, options);
+          };
+        }""")
+        await _station(office, "check").click()
+        await office.locator("[data-vo-dept-window=check]").click()
+        await page.wait_for_function("window.stationColumn === 'check'")
         assert not errors
     finally:
         release.set()

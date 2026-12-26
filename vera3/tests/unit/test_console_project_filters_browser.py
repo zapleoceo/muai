@@ -53,6 +53,8 @@ async def test_board_search_debounces_and_finds_archived_tasks(chromium, served,
     context, page, problems = await new_page(chromium, served, width)
     active = task(1, title="Открытая карточка")
     archived = task(2, title="Давно закрытая карточка", state="done", closed_24h=False)
+    cancelled = task(4, title="Давно отменённая карточка", state="cancelled",
+                     board_stage="done", state_label="отменена", closed_24h=False)
     calls = []
     stale_started, release_stale = asyncio.Event(), asyncio.Event()
     await context.route("**/api/queue/board", lambda route: route.fulfill(json={
@@ -69,9 +71,9 @@ async def test_board_search_debounces_and_finds_archived_tasks(chromium, served,
                 await route.fulfill(json={"items": [task(3)], "next": None, "total": 1})
             return
         if "before" in args:
-            await route.fulfill(json={"items": [active], "next": None, "total": 2})
+            await route.fulfill(json={"items": [active, cancelled], "next": None, "total": 3})
         else:
-            await route.fulfill(json={"items": [archived], "next": "after-archive", "total": 2})
+            await route.fulfill(json={"items": [archived], "next": "after-archive", "total": 3})
 
     await context.route("**/api/queue/search?**", respond)
     try:
@@ -95,11 +97,16 @@ async def test_board_search_debounces_and_finds_archived_tasks(chromium, served,
         release_stale.set()
         await view.get_by_role("button", name="Показать ещё", exact=True).click()
         await expect(active_row).to_be_visible()
+        cancelled_row = view.locator("[data-column=done] [data-task=T-4]")
+        await expect(cancelled_row).to_be_visible()
+        await expect(cancelled_row.locator(".status")).to_have_text("отменена")
+        await expect(view.locator("[data-task=T-4]")).to_have_count(1)
         assert calls[-1] == {"q": ["слово из ТЗ"], "before": ["after-archive"]}
         await expect(view.locator("[data-task=T-3]")).to_have_count(0)
         await search.clear()
         await expect(active_row).to_be_visible()
         await expect(archived_row).to_have_count(0)
+        await expect(cancelled_row).to_have_count(0)
         await expect(view.locator(".ksearch-footer")).to_be_hidden()
         assert not problems
     finally:
