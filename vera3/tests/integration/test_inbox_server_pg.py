@@ -31,8 +31,8 @@ from sqlalchemy.engine import make_url
 from vera_shared.db.engine import close_engine, get_session, init_engine
 from vera_shared.ingest import insert_events
 from vera_shared.room.lease_instances import register_instance
-from vera_shared.room.task_lifecycle import claim
 from vera_shared.room.task_open import open_task
+from vera_shared.room.task_take import claim
 from vera_shared.timeutil import utc_naive_now
 
 # Модель запасного пути Пульта подменена, остальное настоящее. Путь службы целиком: test_inbox_live_path_pg.py.

@@ -146,7 +146,7 @@ async def test_card_that_keeps_meeting_server_faults_waits_for_a_person(
 
 async def test_repeated_finish_counts_the_same_fault_once(
         sqlite_db, env, monkeypatch) -> None:  # noqa: F811
-    from vera_shared.office.executors import broker_runs
+    from vera_shared.room import task_lifecycle
 
     async def broken(**_) -> None:
         raise RuntimeError("database")
@@ -156,7 +156,7 @@ async def test_repeated_finish_counts_the_same_fault_once(
     await _offered(sqlite_db, ex)
     broker.emit(101, "run.failed", error_class="workspace_lost", message="m")
     with monkeypatch.context() as patched:
-        patched.setattr(broker_runs.task_lifecycle, "release", broken)
+        patched.setattr(task_lifecycle, "release", broken)
         await ex.pump()
     assert [o.reason for o in await _offers(sqlite_db)] == ["returned_run_lost"]
     run = ex.runs[KEY]

@@ -6,7 +6,8 @@
 получает отказ, даже если «проснулся» и продолжил с того же места.
 
 Фасад: реализация разложена по модулям, прежние импорты `room.tasks.<имя>`
-работают. `task_open` — заведение задачи, `task_lifecycle` — claim/update/release,
+работают. `task_open` — заведение задачи, `task_take` — claim, `task_update` — update,
+`task_lifecycle` — release,
 `task_attested` — закрытие по квитанции, `task_lease` — правила аренды над
 строкой, `task_errors` — отказы, `task_store` — SQL.
 """
@@ -20,10 +21,12 @@ from vera_shared.room.task_lease import (
     clear_holder_wait,
     require_lease,
 )
-from vera_shared.room.task_lifecycle import claim, release, update
+from vera_shared.room.task_lifecycle import release
 from vera_shared.room.task_open import open_task
 from vera_shared.room.task_status import HELD_STATUSES, RELEASE_STATUSES
 from vera_shared.room.task_store import _locked
+from vera_shared.room.task_take import claim
+from vera_shared.room.task_update import update
 from vera_shared.room.task_view import task_dict
 
 __all__ = [

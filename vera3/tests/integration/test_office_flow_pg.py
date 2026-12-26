@@ -35,7 +35,8 @@ from vera_shared.office.outbound import SendRefused
 from vera_shared.office.owner_task import console_origin, owner_acts
 from vera_shared.room import watchdog
 from vera_shared.room.task_errors import StaleLease, TaskBusy
-from vera_shared.room.task_lifecycle import release, update
+from vera_shared.room.task_lifecycle import release
+from vera_shared.room.task_update import update
 from vera_shared.timeutil import utc_naive_now
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("live_path")]
