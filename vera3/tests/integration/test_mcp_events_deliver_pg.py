@@ -2,7 +2,8 @@
 
 Каждая строка бронируется FOR UPDATE SKIP LOCKED прямо перед своей попыткой, попытка
 засчитывается отдельным коммитом до запроса, поэтому вторая копия не видит ни запертую, ни уже
-взятую строку.
+взятую строку. Запоздалый итог попытки, чью бронь после истечения взяла новая попытка, строку и
+подписку не меняет.
 """
 from __future__ import annotations
 
@@ -16,7 +17,7 @@ import httpx
 import pytest
 import pytest_asyncio
 from sqlalchemy import select, text
-from vera_mcp import events_net
+from vera_mcp import events_deliver, events_net
 from vera_mcp.events_deliver import deliver_due
 from vera_shared.crypto import encrypt
 from vera_shared.db.engine import close_engine, get_engine, get_session, init_engine
@@ -113,3 +114,87 @@ async def test_row_locked_by_another_copy_is_skipped(outbox):
     assert (locked.status, locked.attempts) == ("pending", 0)
     assert await deliver_due() == 1
     assert outbox.count("claude-0") == 1
+
+
+class _Paused:
+    """Приёмник, который держит ответ на claude-0, пока тест не отпустит его с нужным кодом."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.entered, self.released, self.status = asyncio.Event(), asyncio.Event(), 200
+        monkeypatch.setattr(events_net.net, "transport", httpx.MockTransport(self.receive))
+
+    async def receive(self, request: httpx.Request) -> httpx.Response:
+        if request.headers["webhook-id"] != "claude-0":
+            return httpx.Response(200)
+        self.entered.set()
+        await self.released.wait()
+        return httpx.Response(self.status)
+
+    def release(self, status: int) -> None:
+        self.status = status
+        self.released.set()
+
+
+async def _row(event_id: str) -> RoomEventOutboxRow:
+    return next(r for r in await _rows() if r.event_id == event_id)
+
+
+async def _sub_status(sub_id: str) -> str:
+    async with get_session() as s:
+        return (await s.get(RoomEventSubscriptionRow, sub_id)).status
+
+
+@pytest.mark.parametrize("late", [200, 503, 410])
+async def test_late_outcome_after_lease_expiry_leaves_the_new_attempt_alone(outbox, monkeypatch, late):
+    """Бронь истекла посреди попытки, строку взяла новая попытка: старый 2xx/5xx/410 ничего не меняет."""
+    paused = _Paused(monkeypatch)
+    old = asyncio.create_task(deliver_due())
+    await paused.entered.wait()
+    first = await _row("claude-0")
+    assert (first.status, first.attempts) == ("pending", 1)
+    # Вторая копия службы после истечения брони: момент позже next_attempt_at старой попытки.
+    again = await events_deliver._claim(first.id, first.next_attempt_at + timedelta(seconds=1))
+    assert again == 2
+    lease = (await _row("claude-0")).next_attempt_at
+    paused.release(late)
+    await old
+    row = await _row("claude-0")
+    assert (row.status, row.attempts, row.next_attempt_at, row.last_error) == ("pending", 2, lease, None)
+    assert row.delivered_at is None
+    assert await _sub_status("sub_claude") == "active"
+    rest = {r.event_id: r.status for r in await _rows() if r.event_id != "claude-0"}
+    assert set(rest.values()) == {"delivered"}   # и старый 410 не отозвал соседние строки
+    # Итог новой попытки по-прежнему применяется: обычная доставка, повтор и допустимый отзыв.
+    assert await events_deliver._settle(row.id, again, late, lease)
+    row = await _row("claude-0")
+    if late == 200:
+        assert (row.status, row.delivered_at) == ("delivered", lease)
+    elif late == 503:
+        assert (row.status, row.last_error) == ("pending", "http_503")
+        assert row.next_attempt_at != lease
+    else:
+        assert (row.status, row.last_error) == ("revoked", "http_410")
+        assert await _sub_status("sub_claude") == "revoked"
+
+
+async def test_late_outcome_waits_for_a_claim_in_flight_and_then_backs_off(outbox, monkeypatch):
+    """Итог старой попытки ждёт замок незавершённой новой брони и после её коммита не пишется."""
+    paused = _Paused(monkeypatch)
+    old = asyncio.create_task(deliver_due())
+    await paused.entered.wait()
+    first = await _row("claude-0")
+    far = first.next_attempt_at + timedelta(hours=1)
+    async with get_engine().connect() as other:
+        await other.begin()
+        await other.execute(text(
+            "UPDATE room_event_outbox SET attempts = attempts + 1, next_attempt_at = :far "
+            "WHERE id = :id"), {"far": far, "id": first.id})
+        paused.release(410)
+        await asyncio.sleep(0.5)
+        assert not old.done()   # итог стоит на замке строки, а не пишет поверх
+        await other.commit()
+    await old
+    row = await _row("claude-0")
+    assert (row.status, row.attempts, row.next_attempt_at) == ("pending", 2, far)
+    assert await _sub_status("sub_claude") == "active"
+    assert {r.status for r in await _rows() if r.event_id != "claude-0"} == {"delivered"}
