@@ -35,10 +35,11 @@ async def test_summary_uses_dispatcher_deadline(sqlite_db):
         ])
     summary = await marks.sla_summary()
     assert (summary["target_ms"], summary["decided"], summary["late"]) == (30_000, 4, 2)
+    assert "waiting" not in summary  # число ждущих решения считает только лента
 
 
 @pytest.mark.asyncio
-async def test_marks_and_waiting_count_use_live_receipt_with_owner_overrides(sqlite_db):
+async def test_marks_use_live_receipt_with_owner_overrides(sqlite_db):
     from vera_shared.db.models_inbox import InboxItemRow
     from vera_shared.timeutil import utc_naive_now
 
@@ -67,7 +68,6 @@ async def test_marks_and_waiting_count_use_live_receipt_with_owner_overrides(sql
     }
     assert found[401]["decided_by"] == found[402]["decided_by"] == broker
     assert found[403]["decided_by"] == "owner:dima"
-    assert (await marks.sla_summary())["waiting"] == 3
 
 
 @pytest.mark.asyncio
@@ -90,4 +90,3 @@ async def test_closed_card_ends_the_waiting(sqlite_db):
     assert {ref for ref, mark in found.items() if marks.waits_for_owner(mark)} == {503, 504}
     assert marks.matches_filters(found[504], "reply_needed", True)
     assert not marks.matches_filters(found[501], "reply_needed", True)
-    assert (await marks.sla_summary())["waiting"] == 2
