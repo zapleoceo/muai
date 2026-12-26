@@ -6,7 +6,7 @@ import uuid
 from datetime import timedelta
 from typing import Any
 
-from sqlalchemy import Select, delete, select
+from sqlalchemy import Select, delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db.models_room import RoomMessageRow, RoomTaskEventRow, RoomTaskRow
@@ -53,26 +53,41 @@ def _active(room: str, *names: str) -> Select[tuple[RoomEventSubscriptionRow]]:
         RoomEventSubscriptionRow.expires_at > utc_naive_now())
 
 
+async def _card_is_personal(db: AsyncSession, room: str, task_id: str) -> bool:
+    card = await db.get(RoomTaskRow, (room, task_id))
+    return card is not None and is_personal(card)
+
+
+def _opens_personal(principal: str, *, message: bool) -> bool:
+    return private_recipient(principal, None) or (message and principal == DOT)
+
+
 async def may_notify(db: AsyncSession, principal: str, room: str, task_id: str, *,
                      message: bool = False) -> bool:
     """О личной карточке узнаёт Дуэт, а DOT только из сообщения, которое адресовано ему (решение владельца)."""
-    if private_recipient(principal, None) or (message and principal == DOT):
+    if _opens_personal(principal, message=message):
         return True
-    card = await db.get(RoomTaskRow, (room, task_id))
-    return card is None or not is_personal(card)
+    return not await _card_is_personal(db, room, task_id)
 
 
-async def _previous(db: AsyncSession, sub_id: str, task_id: str) -> RoomEventOutboxRow | None:
-    q = (select(RoomEventOutboxRow)
-         .where(RoomEventOutboxRow.subscription_id == sub_id, RoomEventOutboxRow.task_id == task_id)
-         .order_by(RoomEventOutboxRow.id.desc()).limit(1))
-    return (await db.execute(q)).scalar_one_or_none()
+async def _queued_for(db: AsyncSession, sub_ids: list[str], event_id: str) -> set[str]:
+    """Подписки, которым это событие уже поставлено: один запрос на всех."""
+    q = select(RoomEventOutboxRow.subscription_id).where(
+        RoomEventOutboxRow.subscription_id.in_(sub_ids), RoomEventOutboxRow.event_id == event_id)
+    return set((await db.execute(q)).scalars())
 
 
-async def _exists(db: AsyncSession, sub_id: str, event_id: str) -> bool:
-    q = select(RoomEventOutboxRow.id).where(RoomEventOutboxRow.subscription_id == sub_id,
-                                            RoomEventOutboxRow.event_id == event_id)
-    return (await db.execute(q)).first() is not None
+async def _previous_by_sub(db: AsyncSession, sub_ids: list[str],
+                           task_id: str) -> dict[str, RoomEventOutboxRow]:
+    """Последняя строка каждой подписки по задаче: один запрос на всех."""
+    if not sub_ids:
+        return {}
+    last = (select(func.max(RoomEventOutboxRow.id))
+            .where(RoomEventOutboxRow.subscription_id.in_(sub_ids),
+                   RoomEventOutboxRow.task_id == task_id)
+            .group_by(RoomEventOutboxRow.subscription_id))
+    q = select(RoomEventOutboxRow).where(RoomEventOutboxRow.id.in_(last))
+    return {r.subscription_id: r for r in (await db.execute(q)).scalars()}
 
 
 async def enqueue_task_event(db: AsyncSession, row: RoomTaskEventRow) -> list[RoomEventOutboxRow]:
@@ -88,12 +103,19 @@ async def enqueue_task_event(db: AsyncSession, row: RoomTaskEventRow) -> list[Ro
     revision, now, actor = row.id, utc_naive_now(), row.agent or "system"
     event_id = event_id_for(row.room, row.task_id, revision, row.kind)
     queued: list[RoomEventOutboxRow] = []
-    for sub in (await db.execute(_active(row.room, name))).scalars():
-        if not _matches(sub, row.task_id, row.kind) or await _exists(db, sub.id, event_id):
-            continue
-        if not await may_notify(db, sub.principal, row.room, row.task_id):
-            continue
-        prev = await _previous(db, sub.id, row.task_id) if sub.principal == actor else None
+    subs = [sub for sub in (await db.execute(_active(row.room, name))).scalars()
+            if _matches(sub, row.task_id, row.kind)]
+    if not subs:
+        return queued
+    seen = await _queued_for(db, [sub.id for sub in subs], event_id)
+    subs = [sub for sub in subs if sub.id not in seen]
+    closed = [sub for sub in subs if not _opens_personal(sub.principal, message=False)]
+    if closed and await _card_is_personal(db, row.room, row.task_id):
+        subs = [sub for sub in subs if sub not in closed]
+    previous = await _previous_by_sub(db, [sub.id for sub in subs if sub.principal == actor],
+                                      row.task_id)
+    for sub in subs:
+        prev = previous.get(sub.id)
         if prev is not None and prev.event_name == name:
             continue
         out = RoomEventOutboxRow(
