@@ -5,7 +5,6 @@ import asyncio
 import base64
 import hashlib
 from contextlib import asynccontextmanager
-from types import SimpleNamespace
 from urllib.parse import parse_qs, urlparse
 
 import httpx
@@ -16,7 +15,7 @@ from sqlalchemy import select
 from vera_mcp.room_oauth import RESOURCE, RoomOAuthProvider
 from vera_mcp.room_source_kind import parse_source_kinds, static_source_kind
 from vera_mcp.server import build_app
-from vera_shared.db.models_room import RoomTaskEventRow
+from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
 from vera_shared.room import watchdog
 from vera_shared.room.source_kind import current_source_kind, writing_as
 from vera_shared.room.task_events import record_event
@@ -53,7 +52,7 @@ async def test_record_event_takes_explicit_then_context_then_null(sqlite_db):
 
 @pytest.mark.asyncio
 async def test_watchdog_writes_as_service(sqlite_db):
-    row = SimpleNamespace(room="main", task_id="T-2", fencing_token=3, title=None)
+    row = RoomTaskRow(room="main", task_id="T-2", title="T-2", fencing_token=3)
     async with sqlite_db() as s:
         await watchdog._apply(s, row, Action(kind="lease_expired", text="x"), None)
     assert await _kinds(sqlite_db, "T-2") == [(None, "service")]
