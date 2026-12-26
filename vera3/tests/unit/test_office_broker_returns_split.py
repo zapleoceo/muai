@@ -62,7 +62,7 @@ def test_the_public_names_are_the_same_and_each_has_one_home() -> None:
     assert len(homes) == len({one for one, _ in homes})  # ни одно имя не определено дважды
     assert {one for one, _ in homes} == set(BEFORE) | OPENED
     assert {one: module for one, module in homes if one in BEFORE} == BEFORE
-    assert OPENED <= found["broker_return_kinds"]
+    assert found["broker_return_kinds"] >= OPENED
 
 
 @pytest.mark.parametrize("name", sorted(SIGNATURES))
