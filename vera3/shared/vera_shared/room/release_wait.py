@@ -9,6 +9,7 @@ from vera_shared.room.personal import is_personal
 
 _MARK = "Выпуск PR "
 _EVIDENCE = "\nСверка GitHub: "
+CLOSED_UNMERGED = "закрыт без слияния, решение у координатора"
 _PR_URL = r"https://github\.com/[\w.-]+/[\w.-]+/pull/[1-9]\d{0,6}\b"
 _PR_REF = rf"{_PR_URL}|#[1-9]\d{{0,6}}\b"
 _WAIT = re.compile(
@@ -45,7 +46,10 @@ def _submitted(row: RoomTaskRow, ref: PrRef, sha: str) -> bool:
 def release_ref(row: RoomTaskRow) -> PrRef | None:
     if not row.waiting_until or not getattr(row, "project", None) or is_personal(row):
         return None
-    reason = (getattr(row, "waiting_reason", None) or "").partition(_EVIDENCE)[0].strip()
+    original, _, result = (getattr(row, "waiting_reason", None) or "").partition(_EVIDENCE)
+    if result == CLOSED_UNMERGED:
+        return None
+    reason = original.strip()
     project = (row.project or "").strip().casefold()
     short = {"office": "muai", "vera": "muai", "vera3": "muai", "veranda": "veranda_my"}.get(
         project, project)

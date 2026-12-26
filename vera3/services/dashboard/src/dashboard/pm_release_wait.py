@@ -6,10 +6,9 @@ from datetime import datetime, timedelta
 from sqlalchemy import or_, select
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskRow as Task
-from vera_shared.office.dispatcher_names import DISPATCHER
 from vera_shared.office.janitor.github import pr_statuses
 from vera_shared.office.janitor.prs import PrRef, PrStatus
-from vera_shared.room.release_wait import release_reason, release_ref
+from vera_shared.room.release_wait import CLOSED_UNMERGED, release_reason, release_ref
 from vera_shared.room.source_kind import SERVICE
 from vera_shared.room.task_attention import attention_map
 from vera_shared.room.task_events import record_event
@@ -25,7 +24,7 @@ def _stage(status: PrStatus) -> str | None:
     if status.merged:
         return "влит, ждёт подтверждённой выкладки"
     if status.state == "closed":
-        return "закрыт без слияния, решение у координатора"
+        return CLOSED_UNMERGED
     return "открыт, ждёт ревью или выпуска" if status.state == "open" else None
 
 
@@ -47,7 +46,6 @@ async def _record(snapshot: Task, ref: PrRef, status: PrStatus, stage: str, now:
         if (await attention_map(db, [row], now))[key].owner_paused:
             return
         row.waiting_reason = reason
-        row.waiting_decision_owner = row.waiting_decision_owner or DISPATCHER
         row.updated_at = now
         await record_event(db, room=row.room, task_id=row.task_id, kind="watchdog_action",
                            agent="watchdog", source_kind=SERVICE, fencing_token=row.fencing_token,

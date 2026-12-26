@@ -12,7 +12,9 @@ from sqlalchemy import select
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomMessageRow, RoomTaskEventRow, RoomTaskRow
 from vera_shared.office.dispatcher_names import DISPATCHER
+from vera_shared.office.janitor import service as janitor
 from vera_shared.office.janitor.prs import PrRef, PrStatus
+from vera_shared.office.janitor.rules import PROPOSE_CLOSE, decide
 from vera_shared.room import (
     queue_checks,
     task_progress,
@@ -70,8 +72,15 @@ async def test_pr_wait_stays_out_of_pickup_even_after_deploy(sqlite_db, monkeypa
             assert text in label.label_ru
             assert label.label_ru.startswith("Ждём завершение полного CI #1080")
             assert row.waiting_until == wait_until and row.status == "open"
+            assert row.waiting_decision_owner is None
             assert not await recover(db, row, label, now)
             assert not await queue_checks._still_eligible(db, row, now, "dot")
+
+    monkeypatch.setattr(janitor, "pr_statuses", pr_statuses)
+    after_quiet = now + timedelta(hours=2)
+    planned = await janitor._plan(after_quiet)
+    facts = next(facts for row, facts in planned if row.task_id == "release")
+    assert decide(facts, after_quiet).kind == PROPOSE_CLOSE
 
     async with get_session() as db:
         row = await db.get(RoomTaskRow, ("main", "release"))
@@ -83,6 +92,16 @@ async def test_pr_wait_stays_out_of_pickup_even_after_deploy(sqlite_db, monkeypa
         row.project = "Veranda"
         row.waiting_reason = "Выпуск PR https://github.com/zapleoceo/veranda_my/pull/120"
         assert not await queue_checks._still_eligible(db, row, now, "dot")
+        row.project = "muai"
+        row.waiting_reason = "Выпуск PR https://github.com/zapleoceo/muai/pull/1080"
+    closed = AsyncMock(return_value={ref: PrStatus(False, False, state="closed")})
+    monkeypatch.setattr(pm_release_wait, "pr_statuses", closed)
+    await pm_release_wait.refresh_release_waits("main", after_quiet)
+    async with get_session() as db:
+        row = await db.get(RoomTaskRow, ("main", "release"))
+        assert "закрыт без слияния" in row.waiting_reason
+        label = (await attention_map(db, [row], after_quiet))["main", "release"]
+        assert await recover(db, row, label, after_quiet)
 
 
 async def test_requeue_timed_wait_once_without_forcing_automatic_pickup(sqlite_db, monkeypatch):

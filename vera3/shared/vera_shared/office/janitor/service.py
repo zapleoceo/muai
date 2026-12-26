@@ -41,7 +41,10 @@ def texts_of(row: RoomTaskRow) -> tuple[str, ...]:
 
 def pr_refs_of(row: RoomTaskRow, repos: dict[str, str]) -> tuple[PrRef, ...]:
     urls = [str(r.get("ref", "")) for r in row.refs or [] if r.get("kind") == "url"]
-    return find_prs([row.title or "", *texts_of(row), *urls], repos)
+    refs = find_prs([row.title or "", *texts_of(row), *urls], repos)
+    if (own := release_ref(row)) and own.repo in repos.values():
+        return tuple(sorted({*refs, own}))
+    return refs
 
 
 def facts_of(row: RoomTaskRow, state: str, attested: bool,
