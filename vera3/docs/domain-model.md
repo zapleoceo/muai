@@ -69,6 +69,16 @@ don't rely on them) is the correct signal for "is this a real group chat."
 older `chat_type`/`is_supergroup` fields for events written before this
 field existed — no backfill/migration needed.
 
+The legacy fields are still written and still read, so they stay
+(checked 2026-12-26, pult stage 8): `is_channel` + `is_group is False`
+(a Telegram `Channel` object, broadcast or supergroup) gates the
+owner's channel rule in `vera_shared/inbox/policy.py` and
+`dashboard/console/inbox/{routing_gate,handover}.py`; `is_group` marks
+basic groups in `dashboard/console/inbox/answered.py` and is also written
+by the WhatsApp and Zalo receivers; `is_supergroup` is the fallback for
+events without `chat_kind` in `brain_triage/claim.py`,
+`vera_shared/inbox/business.py` and `dashboard/console/finance/sources.py`.
+
 ### `event_embeddings` (migration 011)
 
 `EventEmbeddingRow` — Voyage embedding, split out of `events` into its own

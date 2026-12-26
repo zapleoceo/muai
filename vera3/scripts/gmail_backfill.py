@@ -95,7 +95,7 @@ async def fetch_message(access_token: str, mid: str) -> dict | None:
 
 # Импорт _format_event из ingestor-gmail
 from ingestor_gmail.gmail_store import load_known_message_ids
-from ingestor_gmail.poller import _format_event
+from ingestor_gmail.message_parse import _format_event
 
 
 async def backfill_account(acc: GmailAccountRow) -> int:

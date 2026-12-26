@@ -18,7 +18,7 @@ sys.path.insert(0, os.path.join(
 os.environ.setdefault("GMAIL_CLIENT_ID", "test-cid")
 os.environ.setdefault("GMAIL_CLIENT_SECRET", "test-csec")
 
-from ingestor_gmail import poller  # noqa: E402
+from ingestor_gmail import gmail_api, poller  # noqa: E402
 from vera_shared.db.models import EventRow  # noqa: E402
 
 
@@ -62,11 +62,11 @@ async def test_fetch_message_ids_walks_pages_and_caps():
         {"messages": [{"id": f"m{200 + i}"} for i in range(50)]},
     ]
     client = _PagedClient(pages)
-    with patch.object(poller.httpx, "AsyncClient", lambda timeout: client):
-        ids = await poller.fetch_message_ids("tok", "after:2026/07/01", cap=1000)
+    with patch.object(gmail_api.httpx, "AsyncClient", lambda timeout: client):
+        ids = await gmail_api.fetch_message_ids("tok", "after:2026/07/01", cap=1000)
         assert len(ids) == 250 and ids[0] == "m0" and ids[-1] == "m249"
 
-        capped = await poller.fetch_message_ids("tok", "q", cap=120)
+        capped = await gmail_api.fetch_message_ids("tok", "q", cap=120)
         assert len(capped) == 120  # предохранитель, страницы дальше не листаются
 
 

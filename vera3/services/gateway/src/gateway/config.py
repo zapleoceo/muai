@@ -18,7 +18,6 @@ class Settings(BaseSettings):
     voice_listener_token: str = ""
 
     # External services
-    hatchet_url: str = "http://hatchet:7077"
     search_url: str = "http://brain-search:8000"
 
     # Database
