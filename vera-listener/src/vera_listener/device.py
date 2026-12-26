@@ -27,7 +27,7 @@ if TYPE_CHECKING:
 log = logging.getLogger("listener.device")
 
 ENDPOINT = "https://my.zapleo.com/listener/signal"
-VERSION = "0.1.4"
+VERSION = "0.1.5"
 #: Сколько сервер терпит расхождение часов у подписи поручения
 #: (`vera_shared.listener_device.FRESH_MS`); больше — подпись отвергается.
 CLOCK_LIMIT_S = 120.0
