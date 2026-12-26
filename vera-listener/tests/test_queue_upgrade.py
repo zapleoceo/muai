@@ -142,7 +142,7 @@ class TestCrashBetweenSendAndDelete:
         box.put({**OLD_COMMAND, "audio": {"format": "wav"}}, WAV)
         _locked(monkeypatch, box.audio.wav("vc-old"), "unlink")
         # Отличие очереди клипов: сбой удаления выходит из всего прохода
-        # (см. таблицу в PR); клип и метка при этом остаются на диске.
+        # очереди поручений; клип и метка при этом остаются на диске.
         with pytest.raises(PermissionError):
             box.flush()
         assert box.audio.marker("vc-old").exists()

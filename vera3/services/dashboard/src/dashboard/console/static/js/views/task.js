@@ -5,7 +5,7 @@ import { duration, when } from "../format.js";
 import { acted, answered, handedOff, noted, questionClosed } from "../outcome.js";
 import { invalidate, taskData } from "../store.js";
 import { actorName, agentName, plain } from "../ui.js";
-import { awaitOutcome, liveView, reasonForm } from "../view.js";
+import { awaitOutcome, liveView, reasonForm, typed } from "../view.js";
 import { personalMark } from "./personal-mark.js";
 import { taskAccounting } from "./task-accounting.js";
 import { estimateHistory } from "./task-estimate.js";
@@ -29,8 +29,8 @@ const KIND = {
 };
 
 /** Прошла ли запись, неизвестно: карточка перечитывается, `done` узнаёт исход по ней. */
-function reread(block, done, reload) {
-  awaitOutcome(block, done);
+function reread(block, done, reload, sent, settle) {
+  awaitOutcome(block, done, undefined, sent, settle);
   invalidate();
   return reload(true);
 }
@@ -73,7 +73,7 @@ function handoff(card, reload) {
       await api.handoff(room, id, to, raw, options.version);
       invalidate();
       form.replaceChildren(h("p", {role: "status"}, "Предложение отправлено. Ждём приёма."));
-      await reload();
+      await reload(true);
     } catch (failure) {
       error.textContent = failure.message;
       target.disabled = estimate.disabled = submit.disabled = false;
@@ -117,7 +117,9 @@ function actions(card, reload) {
     if (buttons.some((b) => b.disabled)) return;
     error.textContent = "";
     for (const b of buttons) b.disabled = true;
-    const text = reason.value.trim();
+    const snapshot = typed(reason.closest("section"));
+    const raw = reason.value;
+    const text = raw.trim();
     const after = newest.get(key);
     if (action === "snooze") requestId ??= crypto.randomUUID().replaceAll("-", "");
     let result;
@@ -133,7 +135,7 @@ function actions(card, reload) {
         const done = acted(fresh, { action, after, reason: text, requestId: sent });
         if (done) recent.set(key, { action, undone, at: Date.now() });
         return done;
-      }, reload);
+      }, reload, snapshot);
       return;
     }
     requestId = undefined;
@@ -142,13 +144,13 @@ function actions(card, reload) {
       error.textContent = "Менять было нечего: задача уже в этом состоянии.";
     } else {
       recent.set(key, { action, undone, at: Date.now() });
-      reason.value = "";
+      if (reason.value === raw) reason.value = "";
     }
     invalidate();
     try {
-      await reload();
+      await reload(true);
     } finally {
-      for (const b of buttons) b.disabled = false;
+      for (const b of buttons) b.disabled = reason.readOnly;
     }
   };
   // отмена задачи — одно подтверждение без текста; ряд вставляется по нажатию, а не прячется стилем
@@ -176,30 +178,57 @@ function actions(card, reload) {
       h("label", { class: "field" }, h("span", { class: "faint" }, "Причина (необязательно)"), reason), error));
 }
 
+/** Запись прошла: отправленное поле пустеет, карточка перечитывается через keepDrafts в view.js.
+ * Недописанное в других полях, фокус и прокрутка остаются. */
+function sentAndReread(form, raw, reload) {
+  const field = form.querySelector("input, textarea");
+  if (field.value === raw) {
+    field.value = "";
+    if (field === document.activeElement) field.blur();
+  }
+  invalidate();
+  return reload(true);
+}
+
 /** Только открытый вопрос: закрытые с ответами уже есть в ходе работы. */
 function question(card, entry, reload) {
   const { room, task_id: id } = card.item;
-  const lost = (outcome) => (form, text) => {
+  const lost = (outcome) => (form, text, snapshot, raw) => {
     const lostAt = Date.now();
-    void reread(form.closest(".ask"), (fresh) => outcome(fresh, entry.qid, text, lostAt), reload);
+    const field = form.querySelector("input");
+    void reread(form.closest(".ask"), (fresh) => outcome(fresh, entry.qid, text, lostAt), reload, snapshot, () => {
+      if (field.value === raw) {
+        field.value = "";
+        if (field === document.activeElement) field.blur();
+      }
+    });
   };
-  const form = reasonForm("Ответить", "Ответ", async (text) => {
+  const form = reasonForm("Ответить", "Ответ", async (text, raw) => {
     await api.answer(room, id, entry.qid, text);
-    invalidate();
-    document.activeElement?.blur();
-    await reload();
+    await sentAndReread(form, raw, reload);
   }, { caption: `${agentName(entry.asked_by)} спрашивает, ${when(entry.asked_at)}`, hint: "Твой ответ", lost: lost(answered) });
   const version = card.question_close_version;
-  const close = Number.isInteger(version) ? h("details", {},
-    h("summary", {}, "Вопрос больше не актуален"),
-    reasonForm("Снять вопрос", "Причина", async (reason) => {
-      await api.closeQuestion(room, id, entry.qid, reason, version);
+  const closeForm = Number.isInteger(version) ? reasonForm("Снять вопрос", "Причина", async (reason, raw) => {
+    await api.closeQuestion(room, id, entry.qid, reason, version);
+    await sentAndReread(closeForm, raw, reload);
+  }, {caption: "Задача останется открытой", hint: "Почему ответ уже не нужен?", lost: lost(questionClosed)}) : null;
+  const close = closeForm ? h("details", {}, h("summary", {}, "Вопрос больше не актуален"), closeForm) : null;
+  return h("li", { class: "ask", "data-key": entry.qid + ":" + version },
+    h("p", { class: "question" }, entry.question), form, close);
+}
+
+/** На вопрос ответил агент. Пока задача не закрыта, владелец может ответить иначе. */
+function otherwise(card, entry, reload) {
+  const { room, task_id: id } = card.item;
+  return h("li", { "data-key": "otherwise-" + entry.qid }, h("details", {},
+    h("summary", {}, "Ответить иначе"),
+    h("p", { class: "question" }, entry.question),
+    reasonForm("Заменить ответ", "Ответ", async (text) => {
+      await api.answer(room, id, entry.qid, text);
       invalidate();
       document.activeElement?.blur();
       await reload();
-    }, {caption: "Задача останется открытой", hint: "Почему ответ уже не нужен?", lost: lost(questionClosed)})) : null;
-  return h("li", { class: "ask", "data-key": entry.qid + ":" + version },
-    h("p", { class: "question" }, entry.question), form, close);
+    }, { caption: `${agentName(entry.answered_instead)} — ${entry.answers.at(-1).text}`, hint: "Твой ответ" })));
 }
 
 function handoffDetail({kind, data}) {
@@ -226,12 +255,16 @@ function noteForm({room, task_id}, reload) {
   const field = h("textarea", {required: true, rows: 5, maxLength: 16000, "aria-label": "Замечание"});
   const submit = h("button", {type: "submit", class: "primary"}, "Сохранить замечание");
   const error = h("span", {class: "error", role: "alert"});
-  const form = h("form", {class: "form"}, field, submit, error);
+  const saved = h("span", {class: "muted", role: "status"});
+  const form = h("form", {class: "form"}, field, submit, error, saved);
   let key, previous;
+  form.oninput = () => { saved.textContent = ""; };
   form.onsubmit = async (event) => {
     event.preventDefault();
     if (submit.disabled) return;
-    const text = field.value.trim();
+    const snapshot = typed(form.parentElement);
+    const raw = field.value;
+    const text = raw.trim();
     if (!text) {
       error.textContent = "Введите замечание";
       field.focus();
@@ -241,21 +274,24 @@ function noteForm({room, task_id}, reload) {
       key = crypto.randomUUID().replaceAll("-", "");
       previous = text;
     }
-    error.textContent = "";
-    field.disabled = submit.disabled = true;
+    error.textContent = saved.textContent = "";
+    submit.disabled = true;
     try {
       await api.addNote(room, task_id, text, key);
-      invalidate();
-      form.replaceChildren(h("p", {role: "status"}, "Замечание сохранено"));
-      await reload();
     } catch (failure) {
       error.textContent = failure.message;
       field.disabled = submit.disabled = false;
       if (failure.unknown) {
         const sent = key;
-        await reread(form.parentElement, (fresh) => noted(fresh, sent), reload);
+        await reread(form.parentElement, (fresh) => noted(fresh, sent), reload, snapshot);
       }
+      return;
     }
+    // Новое замечание — новый ключ, даже с тем же текстом.
+    key = previous = undefined;
+    field.disabled = submit.disabled = false;
+    saved.textContent = "Замечание сохранено";
+    await sentAndReread(form, raw, reload);
   };
   return h("details", {"data-key": "owner-note", "data-local": JSON.stringify([room, task_id])},
     h("summary", {}, "Добавить замечание"),
@@ -294,12 +330,14 @@ export function taskView(root, { params }) {
       panel.setAttribute("aria-label", heading.textContent);
     }
     const open = card.questions.filter((q) => ANSWERABLE.includes(q.status));
+    const instead = card.actions.length ? card.questions.filter((q) => q.answered_instead) : [];
     return [h("div", { class: "page" },
       h("header", { class: "task-head" },
         h("h1", {}, item.title),
         h("p", { class: "meta" }, `${card.task_number && !heading ? "№" + card.task_number + " · " : ""}${item.project || "без проекта"} · поставлена ${duration(item.age_s)} назад`),
         stateLine(card, item)),
       open.length ? h("ul", { class: "bare asks" }, ...open.map((q) => question(card, q, reload))) : null,
+      instead.length ? h("ul", { class: "bare" }, ...instead.map((q) => otherwise(card, q, reload))) : null,
       taskSummary(card, item),
       taskSource(card),
       handoff(card, reload),
@@ -312,7 +350,7 @@ export function taskView(root, { params }) {
           throw failure;
         }
         invalidate();
-        await reload();
+        await reload(true);
       }),
       noteForm(item, reload),
       h("section", {}, h("h2", {}, "Ход работы"), story(card.events)),

@@ -11,6 +11,7 @@ from pydantic import (
     ValidatorFunctionWrapHandler,
     WrapValidator,
 )
+from vera_shared.office.decision_kind import GUIDE, Kind
 from vera_shared.room.task_refs import MAX_REFS, InvalidRefs, validate_refs
 
 from vera_mcp.auth import allowed_rooms
@@ -52,9 +53,8 @@ def _explain_refs(value: Any, handler: ValidatorFunctionWrapHandler) -> Any:
         raise
 
 
-#: Вид шага, который ждёт владельца
-Matter = Annotated[Literal["payment", "new_person", "deletion", "access"] | None, Field(
-    description="О чём вопрос: платёж, сообщение новому человеку, удаление без возврата, доступ или секрет")]
+#: Вид решения: кто отвечает на вопрос
+Matter = Annotated[Kind | None, Field(description=f"Вид решения: {GUIDE}. На work отвечают агенты, на остальные владелец")]
 Refs = Annotated[list[dict[str, Any]] | None, Field(max_length=MAX_REFS), WrapValidator(_explain_refs)]
 MAX_BODY_CHARS = 20_000
 DEFAULT_LEASE_S = 900

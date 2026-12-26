@@ -20,6 +20,10 @@ async def test_agent_connector_permissions(served, chromium):
                for title, state in states]
     posts = []
     catalog[-1].update(enabled=True, reason="Подключите адаптер для чтения")
+    for slug in ("catalog", "personal", "owner"):
+        catalog.append({"id": "sniffer/" + slug, "title": "SnifferBot", "enabled": True,
+                        "state": "down" if slug == "owner" else "ok"})
+    subjects[role]["allow"] = [c["id"] for c in catalog[-3:]]
 
     async def rights(route):
         if route.request.method == "GET":
@@ -56,11 +60,20 @@ async def test_agent_connector_permissions(served, chromium):
         await expect(sections).to_have_count(2)
         grant = "Разрешить · Календарь"
         revoke = "Отозвать · Календарь"
-        await sections.first.locator("summary").click()
+        await sections.first.locator(":scope > summary").click()
+        group = sections.first.locator(".ag-sniffer")
+        await expect(group).to_have_count(1)
+        await expect(sections.first.locator(":scope > summary b")).to_have_text("1")
+        await expect(group.locator("summary")).to_contain_text("Проверить подключения (1)")
+        await sections.first.get_by_role("searchbox").fill("рассылки")
+        await group.locator("summary").click()
+        await expect(group.get_by_role("button", name="Отозвать · Личные рассылки")).to_be_visible()
+        assert not posts
+        await sections.first.get_by_role("searchbox").fill("")
         await sections.first.get_by_role("button", name=grant).click()
         await expect(sections.first.get_by_role("button", name=revoke)).to_be_visible()
-        await sections.first.locator("summary").click()
-        await sections.last.locator("summary").click()
+        await sections.first.locator(":scope > summary").click()
+        await sections.last.locator(":scope > summary").click()
         await expect(sections.last).to_contain_text("По должности · На связи")
         await expect(sections.last).to_contain_text("Нужна настройка")
         await expect(sections.last).to_contain_text("Подключите адаптер для чтения")
@@ -82,11 +95,11 @@ async def test_agent_connector_permissions(served, chromium):
         await expect(sections.last).not_to_have_attribute("open", "")
         picker = graph.get_by_label("Участник карты")
         await picker.select_option(label="SnifferBot")
-        await sections.locator("summary").click()
+        await sections.locator(":scope > summary").click()
         await sections.get_by_role("button", name=grant).click()
         await expect(sections.get_by_role("button", name=revoke)).to_be_visible()
         await picker.select_option(label="Автор отчётов")
-        await sections.locator("summary").click()
+        await sections.locator(":scope > summary").click()
         await sections.get_by_role("button", name=grant).click()
         await expect(sections.get_by_role("alert")).to_contain_text("Права уже изменились")
         await expect(sections.get_by_role("button", name=grant)).to_be_enabled()

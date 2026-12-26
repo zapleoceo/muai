@@ -12,7 +12,7 @@ from typing import Any
 
 from sqlalchemy import func, select
 
-from dashboard.console.financier import backlog_queue, bank_rule
+from dashboard.console.financier import backlog_queue, backlog_reads, bank_rule
 from dashboard.console.financier.journal import columns, named_in, naming
 from dashboard.console.financier.tables import suggestions_table
 from dashboard.console.financier.text_groups import GROUP, PREFIX, candidates, mark
@@ -88,9 +88,9 @@ async def _askable(refs: set[str], version: str, now: datetime, operations: list
 
 async def read(refs: set[str], version: str, now: datetime, saved: Row, touched: Iterable[int],
                paired: Iterable[int]) -> View:
-    page = await backlog_queue.unnamed(refs, after=int(saved.get("cursor") or 0), limit=PAGE)
+    page = await backlog_reads.unnamed(refs, after=int(saved.get("cursor") or 0), limit=PAGE)
     ids = [*page, *sorted(set(touched).difference(page))[:PAGE]]
-    seen = {tx["id"]: tx for tx in await backlog_queue.operations(refs, named=False, only=ids)}
+    seen = {tx["id"]: tx for tx in await backlog_reads.operations(refs, named=False, only=ids)}
     batch = await _open_rows(suggestions_table.c.key.startswith(PREFIX),
                              suggestions_table.c.id > int(saved.get("recheck") or 0), limit=RECHECK)
     near = [*(row for row in await naming(ids) if mine(row) and row["status"] == "open"),
@@ -113,7 +113,7 @@ async def read(refs: set[str], version: str, now: datetime, saved: Row, touched:
         members, opened = more, opened | rows
         taken.append(ident)
     operations = {ident: seen[ident] for ident in taken if ident in seen}
-    rest = await backlog_queue.operations(refs, named=False, only=members - operations.keys())
+    rest = await backlog_reads.operations(refs, named=False, only=members - operations.keys())
     operations |= {tx["id"]: tx for tx in rest}
     cursor = left - 1 if left is not None else page[-1] if len(page) == PAGE else 0
     return View(operations, await _askable(refs, version, now, list(operations.values()), paired), list(opened.values()),

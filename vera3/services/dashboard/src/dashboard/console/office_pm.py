@@ -33,7 +33,7 @@ from vera_shared.room.task_open import open_in_session
 from vera_shared.room.task_status import LIVE_STATUSES
 from vera_shared.timeutil import utc_naive_now
 
-from dashboard.console.inbox import delivery, repo, selection
+from dashboard.console.inbox import delivery_issue, repo, selection
 from dashboard.console.pm_brief import InvalidBrief, brief, messages, old_pm_finishes
 from dashboard.console.studio_team import state as st
 from dashboard.loops import pause
@@ -199,6 +199,9 @@ async def _claim() -> dict | None:
         row = min(ready, key=lambda r: (r["priority"], r["at"], r["id"]), default=None)
         if not row:
             return None
+        row = await st.require(KIND, row["id"])  # locked: a new answer of the owner may have changed it since the list
+        if row["state"] not in ACTIVE:
+            return None
         row.pop("engine", None)  # a late step of the ended event no longer finds its brief
         row = await st.put(KIND, row["id"], dict(row, state="running", attempts=row["attempts"] + 1,
                                          until=_after(210), reason="PM проверяет контекст и ТЗ"))
@@ -288,8 +291,8 @@ async def issue(db, live: dict, *, unprepared: bool = False) -> None:
                                  "reserve": route.reserve, "below": route.below})
     if route:
         now = utc_naive_now()
-        task.next_checkpoint_at = now + delivery.ACK
-        await delivery.issue_initial_pm(db, task, route.principal, now, pool=pool)
+        task.next_checkpoint_at = now + delivery_issue.ACK
+        await delivery_issue.issue_initial_pm(db, task, route.principal, now, pool=pool)
     for source in live["sources"]:
         receipt = await st.find(repo.RECEIPT, source)
         if receipt and receipt.get("task_id") == key:

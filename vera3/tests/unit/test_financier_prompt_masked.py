@@ -70,10 +70,10 @@ async def test_event_review_masks_the_counterparty(monkeypatch):
         return [{**TX, "counterparty_raw": DIRTY}]
 
     async def no_answer(_event_id):
-        return None
+        return {}
 
     monkeypatch.setattr(deps_ledger, "transactions", transactions)
-    monkeypatch.setattr(event_review, "owner_answer", no_answer)
+    monkeypatch.setattr(event_review, "read_answer", no_answer)
     policy = type("P", (), {"allowed": True, "prompt": "правила"})()
     row = {"tx_id": TX["id"], "event_id": 1, "project": "personal", "source": "gmail", "money": []}
     messages = await event_review.question(row, policy, type("X", (), {"refs": set()})())

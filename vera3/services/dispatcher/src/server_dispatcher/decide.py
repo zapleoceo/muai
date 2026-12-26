@@ -142,7 +142,8 @@ async def _second_look(ports: Ports, messages: list[dict[str, str]], left_s: flo
 async def decide(item: InboxItem, ports: Ports, *, idem_prefix: str, live: bool = False,
                  project: str | None = None, policy: Policy | None = None,
                  owner_answer: str | None = None, renew_budget: bool = False,
-                 related_example: dict | None = None, unplaced: bool = False) -> Decision:
+                 related_example: dict | None = None, unplaced: bool = False,
+                 answer_agent: str | None = None) -> Decision:
     received = item.received_at or item.occurred_at or ports.clock()
     trace = Trace(received_at=received, clock=ports.clock)
     budget = Trace(received_at=ports.clock(), clock=ports.clock) if renew_budget else trace
@@ -197,7 +198,7 @@ async def decide(item: InboxItem, ports: Ports, *, idem_prefix: str, live: bool 
         if project and profile:
             trace.add("project_rules", "ok", project)
         prompt = build_prompt(rules, item, context, project=project, project_rules=profile, owner_answer=owner_answer,
-                              related_example=related_example)
+                              related_example=related_example, answer_agent=answer_agent)
         result = await ports.queue.ask(prompt.messages(), deadline, idem_key)
         if result.usage.get("job_id"):
             usage.append(result.usage)

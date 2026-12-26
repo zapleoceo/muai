@@ -11,9 +11,9 @@ from datetime import timedelta
 from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.models import EventRow
 from vera_shared.db.models_room import RoomTaskRow as Task
-from vera_shared.inbox import attempts, business, policy
-from vera_shared.inbox.answer_intent import NO_TASK_REASON, is_no_task_answer
-from vera_shared.inbox.clarification import owner_answer
+from vera_shared.inbox import attempts, business
+from vera_shared.inbox.answer_intent import is_no_task_answer, no_task_reason
+from vera_shared.inbox.clarification import learn_answer, owner_answer, read_answer
 from vera_shared.inbox.routing import MODEL_OUTAGE, OUTAGES
 from vera_shared.inbox.sla import DECISION_SLA_MS
 from vera_shared.inbox.wake import MEDIA, TRIAGE
@@ -29,6 +29,7 @@ from dashboard.console.areas import area_of, load_rules
 from dashboard.console.inbox import (
     ci,
     delivery,
+    delivery_issue,
     dispatch,
     doubts,
     handover,
@@ -205,7 +206,7 @@ async def _card(db: AsyncSession, row: Row, result: Row) -> str | None:
     priority = 1 if result["importance"] >= 70 else 2
     goal = dispatch.context.goal(result.get("brief"))
     if prepared := await gate.pm_task(ident, project, result["route"], goal or f"Проверить запрос №{ident}",
-                                       priority, row.get("owner_answer"),
+                                       priority, owner_answer(row),
                                        trusted=gate.by_owner(row)):
         from dashboard.console import office_pm
         result["pm_preparing"] = await office_pm.preparing(prepared)
@@ -262,8 +263,8 @@ async def _card(db: AsyncSession, row: Row, result: Row) -> str | None:
         )
     await keep_request(db, room, key, ident)
     if task.responsible != delivery.SERVER_DISPATCHER:
-        task.next_checkpoint_at = utc_naive_now() + delivery.ACK
-        await delivery.issue(db, task, 0)
+        task.next_checkpoint_at = utc_naive_now() + delivery_issue.ACK
+        await delivery_issue.issue(db, task, 0)
         result["_issued"] = utc_naive_now()
     return key
 
@@ -357,9 +358,10 @@ async def _commit(ticket: Row, row: Row, result: Row, *, target_ms: int = DECISI
             if result.get("outcome"):
                 reason = "Агент: " + result["outcome"]
             if result.get("reaction") == "owner_memory":
-                if project := await policy.record_answer(db, ident, None, row["owner_answer"], ""):
+                if project := await learn_answer(db, ident, row):
                     result["project"] = project
-                reason = "По ответу владельца направлено в память."
+                helper = row.get("answer_agent")
+                reason = f"По ответу {'агента ' + helper if helper else 'владельца'} направлено в память."
         else:
             decision, reason = "pending", "Передано профильному обработчику"
         if result.get("project_rule") == "veranda_sepay":
@@ -378,6 +380,8 @@ async def _commit(ticket: Row, row: Row, result: Row, *, target_ms: int = DECISI
             extra.update({k: settled[k] for k in ("ci_key", "task_ids") if k in settled})
         if hand:
             extra.update(handover.marks(hand))
+        if (hand or route == "ask") and result.get("matter"):
+            extra["matter"] = result["matter"]
         if result.get("pm_preparing"):
             reason = "Готовится ТЗ PM"
         said, commanded = result.get("_dispatcher") or {}, dispatch.context.commanded(row, result)
@@ -405,11 +409,11 @@ async def _commit(ticket: Row, row: Row, result: Row, *, target_ms: int = DECISI
                 extra["dispatcher_reaction"] = "no_action"
             elif (route == "ask" and not _finance(result)
                   and is_no_task_answer(row.get("owner_answer"))):
-                # The owner already said there is nothing to do. Another question or card would
+                # The answer already says there is nothing to do. Another question or card would
                 # only repeat it. Same path as owner_memory, the answer stays in its question row.
-                if project := await policy.record_answer(db, ident, None, row["owner_answer"], ""):
+                if project := await learn_answer(db, ident, row):
                     result["project"] = project
-                route, reason = "memory", NO_TASK_REASON
+                route, reason = "memory", no_task_reason(row.get("answer_agent"))
                 extra.update(clarification=True, review=False, dispatcher_reaction="no_action")
             elif row.get("owner_answer"):
                 choice = row.get("_project_choice")
@@ -545,7 +549,7 @@ async def process_event(ticket: Row, *, agent: DecisionAgent | None = None,
         await revisits.finish(ticket, result)
         return None
     if ticket.get("clarification"):
-        row["owner_answer"] = await owner_answer(ident)
+        row.update(await read_answer(ident))
         await revisits.resume_answer(ticket)
     if await jobs.already_done(ticket, row):
         return None

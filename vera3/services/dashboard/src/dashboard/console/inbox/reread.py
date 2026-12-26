@@ -10,8 +10,9 @@ from sqlalchemy import String, cast, select, text
 from vera_shared.db.models import EventRow as Event
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
 from vera_shared.inbox import attempts, business, live_dispatcher, policy
-from vera_shared.inbox.clarification import KIND
+from vera_shared.inbox.clarification import KIND, answer_author
 from vera_shared.inbox.routing import OUTAGES
+from vera_shared.office.answer_rule import is_agent
 from vera_shared.office.intake_common import office_room
 from vera_shared.redact_view import redact_view
 from vera_shared.timeutil import utc_naive_now
@@ -47,7 +48,7 @@ async def _examples(db, row, body, project, chats):
         query = query.where(cast(Event.metadata_["chat_id"].as_string(), String) == str(row["meta"]["chat_id"]))
     examples = []
     for old, meta in await db.execute(query):
-        if (old.get("via_mcp") or not old.get("answer") or not old.get("question")
+        if (old.get("via_mcp") or is_agent(answer_author(old)) or not old.get("answer") or not old.get("question")
                 or policy.source_identity(row["source"], row["account"] or "", meta or {}) != identity):
             continue
         left = await revisits._event(db, old["event_id"])

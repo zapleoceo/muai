@@ -452,7 +452,7 @@ brain-search отбирал ≤200 кандидатов полнотекстом
   смысловой шаг в точке сохранения с `statement_timeout` 8 с.
 - **Таблица заблокирована** (`VACUUM FULL event_embeddings`): основной запрос
   с JOIN по ней идёт под `lock_timeout` 3 с (`vectors.LOCK_TIMEOUT_MS`, параметры — `lock_timeout_params`,
-  `retrieval._primary_with_degrade`); по таймауту поиск повторяется без вектора
+  `retrieval_primary._primary_with_degrade`); по таймауту поиск повторяется без вектора
   и без ANN, то есть на полнотексте. Без вектора запроса `event_embeddings`
   в запросе не участвует вовсе.
 - **Дедуп `remember`** ([memory-entry.md](memory-entry.md)): один запрос, косинус по halfvec в SQL
@@ -559,7 +559,7 @@ PK `(event_id, chunk_no)`, `ON DELETE CASCADE`, HNSW по `binary_quantize`
   через кусок лучше.
 - **Ограничение:** строка основной выборки, которую ANN в топ-200 не
   принёс, сохраняет косинус вектора события — куски ей не пересчитываются
-  (иначе пришлось бы трогать общий `_select` в retrieval.py).
+  (иначе пришлось бы трогать общий `_select` в retrieval_select.py).
 - **До наката 032** (и на SQLite) кусков нет: `chunk_table_available` ложно (кэш на процесс, в тестах сбрасывает `forget_chunk_capability`),
   триаж и поиск работают как до правки.
 
@@ -776,7 +776,7 @@ processing is paused/paced.
 Все FTS-выражения — в `brain_search/fts.py`: `FTS_CONFIGS`,
 `build_ts_query` (слова → `w1:* | w2:*`, одна на `/search` и на агентский
 `search_events`: обе идут через `pipeline.query_terms`), `fts_match_sql` (OR
-по конфигурациям) и `fts_rank_sql`. retrieval.py только подставляет их.
+по конфигурациям) и `fts_rank_sql`. retrieval_primary.py и retrieval_exact.py только подставляют их.
 
 **Проблема (замер 2026-09-13).** Поиск стоял на одной `russian`. В базе 445
 тыс. событий: ~115 тыс. с украинскими буквами, ~31 тыс. без кириллицы
@@ -997,7 +997,7 @@ monthly report; exact-search refusals still apply. SIM uses it for СимДим�
 - **Ранг после фильтра людей.** Цена полнотекста — `ts_rank`, он пересчитывает
   to_tsvector на каждом совпадении («жил:*» — 22 тыс. строк: матч 0.2 с, ранг
   1.8 с). Планировщик считал ранг до EXISTS по `event_entities`; теперь фильтр
-  огорожен подзапросом с `OFFSET 0` (`retrieval._fenced_rank`), и под
+  огорожен подзапросом с `OFFSET 0` (`retrieval_primary._fenced_rank`), и под
   `author_ids=[18]` ранжируется 1.3 тыс. строк вместо 22 тыс.: 2.7 → 0.4 с.
   Только при фильтре людей: без него ограда теряла параллельный план (2 → 10 с).
   Касается всех режимов, выдача та же.
@@ -1159,7 +1159,11 @@ from sums rather than silently treated as zero.
 |---|---|
 | `lang.py` | `STOPWORDS` ru/uk/en/id, `is_stopword`, `content_words` — единственный список служебных слов |
 | `pipeline.py` | `query_terms` (tsquery + имена для account), `embed_query`, `search_ranked` — общий путь `/search` и инструмента агента |
-| `retrieval.py` | режимы выборки (`fetch_candidates`), основная выборка и ANN параллельно |
+| `retrieval.py` | вход выборки `fetch_candidates`: точные id и цитата, основная выборка и ANN параллельно, добавка тикетов и тем |
+| `retrieval_select.py` | общая форма SELECT кандидатов (`_select`), результат `Candidates`, лимиты `CANDIDATE_POOL` и `RECENT_FALLBACK` |
+| `retrieval_primary.py` | режимы основной выборки (`project`/`fts`/`time`/`vector`/`recent`) и её запасные пути: без слов по бюджету, без вектора при блокировке |
+| `retrieval_exact.py` | события по названным id и цитата целиком в тех же фильтрах доступа |
+| `transcripts.py` | `fill_transcripts`: вырезка расшифровки для отдаваемых строк цитатного поиска, маска до вырезки |
 | `frequent_terms.py` | `drop_frequent_terms`: слова в ≥ `FREQUENT_TERM_SHARE` событий вне полнотекста (оценка планировщика, `informative_terms`) |
 | `semantic.py` | ANN по векторам событий и кускам параллельно, `merge_legs` |
 | `accounts.py` | account, совпавшие со словами запроса (`fetch_matching_accounts`, подстрока — `matching_accounts`) |

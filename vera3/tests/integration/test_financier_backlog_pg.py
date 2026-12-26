@@ -5,7 +5,9 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 from dashboard.console.financier import (
+    backlog_answers,
     backlog_queue,
+    backlog_reads,
     deps,
     deps_ledger,
     own_transfer,
@@ -60,7 +62,7 @@ async def test_queue_selection_on_postgres(db, monkeypatch):  # noqa: F811
     engine = create_async_engine(_url().replace("postgresql:", "postgresql+asyncpg:", 1),
                                  connect_args={"server_settings": {"search_path": schema}})
     factory = async_sessionmaker(engine)
-    for module in (backlog_queue, deps, deps_ledger, *SESSIONS, st, suggestions):
+    for module in (backlog_queue, backlog_reads, deps, deps_ledger, *SESSIONS, st, suggestions):
         monkeypatch.setattr(module, "get_session", factory.begin)
     fresh = (NOW - timedelta(days=2)).replace(tzinfo=UTC)
 
@@ -86,21 +88,21 @@ async def test_queue_selection_on_postgres(db, monkeypatch):  # noqa: F811
         await conn.execute("UPDATE fin_explain_rules SET created_at = '2026-12-21'")
         assert (await backlog_queue.progress(REFS, "aaaaaaaa", NOW))["reasons"]["owner_rule"] == 2
         assert 8 in await backlog_queue.due(REFS, "aaaaaaaa", NOW + timedelta(days=2), fresh=fresh)
-        found = await backlog_queue.similar(REFS, {"account_id": 1, "amount": "-1", "currency": "UAH", "op_type": "card",
-                                                  "counterparty_raw": "магазин "})
+        found = await backlog_answers.similar(REFS, {"account_id": 1, "amount": "-1", "currency": "UAH", "op_type": "card",
+                                                    "counterparty_raw": "магазин "})
         assert found["count"] == 2 and found["tx_ids"] == [1, 2] and found["amount_max"] == 2
-        assert await backlog_queue.answers(REFS) == {}
+        assert await backlog_answers.answers(REFS) == {}
         await conn.execute("UPDATE fin_transactions SET status = 'explained', explained_by = 'owner', explanation = 'Продукты',"
                            " explained_at = '2026-12-21' WHERE id = 1")
-        found, = (await backlog_queue.answers(REFS)).values()
+        found, = (await backlog_answers.answers(REFS)).values()
         assert (found.tx_id, found.explanation, found.tx_ids, found.rest) == (1, "Продукты", [1, 2], None)
         await conn.execute("UPDATE fin_explain_rules SET direction = 'in'")  # правило больше не подходит расходу
-        (group, found), = (await backlog_queue.answers(REFS)).items()
+        (group, found), = (await backlog_answers.answers(REFS)).items()
         assert found.rest["tx_ids"] == [2] and found.rejected_at is None
         await suggestions.share_answer(group, found)
         offer, = await suggestions.open_list()
         assert offer["payload"]["similar"]["tx_ids"] == [2] and await suggestions.reject(offer["id"])
-        found, = (await backlog_queue.answers(REFS)).values()
+        found, = (await backlog_answers.answers(REFS)).values()
         assert found.rejected_at and await suggestions.settled_before(["tx:2"], found.rejected_at) == ["tx:2"]
         await conn.execute("UPDATE fin_explain_rules SET direction = NULL")
         await conn.execute("UPDATE fin_transactions SET status = NULL WHERE id = 1")

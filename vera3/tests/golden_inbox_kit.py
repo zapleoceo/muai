@@ -34,7 +34,7 @@ from vera_shared.inbox.policy import QUESTION as QUESTION_TEXT
 from vera_shared.inbox.project_rules import PROJECT_RULES_KIND, load_project_rules
 from vera_shared.inbox.wake import MEDIA, TRIAGE, wake
 from vera_shared.office.intake_common import office_room
-from vera_shared.pult_bridge import VIA_MCP
+from vera_shared.pult_bridge import ACTOR, VIA_MCP
 from vera_shared.room.personal import private_project
 from vera_shared.timeutil import utc_naive_now
 
@@ -157,11 +157,13 @@ async def _answered(case: Case, ident: int) -> None:
         await st.put(PROJECT_RULES_KIND, case.learned, {"text": "Вопросы проекта ведёт исполнитель."})
     async with get_session() as db:
         assert await request_clarification(db, ident, QUESTION_TEXT if case.learned else "Как поступить с этим сообщением?")
-    by = VIA_MCP.set(case.helper)
+    # The signed request of the Pult sets both marks.
+    by, actor = VIA_MCP.set(case.helper), ACTOR.set("claude-duet" if case.helper else None)
     try:
         async with get_session() as db:
             assert await answer_clarification(db, ident, case.answer)
     finally:
+        ACTOR.reset(actor)
         VIA_MCP.reset(by)
 
 

@@ -139,16 +139,16 @@ async def test_a_card_locked_by_somebody_is_left_out(pg_db, monkeypatch):  # noq
 
 async def test_a_database_error_on_one_card_spares_the_rest(pg_db, monkeypatch):  # noqa: F811
     from sqlalchemy import text
-    from vera_shared.room import task_queue
+    from vera_shared.room import queue_picker
 
-    record = task_queue.record_event
+    record = queue_picker.record_event
 
     async def _broken(s, **fields):
         if fields["task_id"] == "a1":
             await s.execute(text("SELECT 1 / 0"))
         return await record(s, **fields)
 
-    monkeypatch.setattr(task_queue, "record_event", _broken)
+    monkeypatch.setattr(queue_picker, "record_event", _broken)
     _rule_on(monkeypatch)
     (one,) = await _setup(pg_db, _cards("a", 3), 1)
     assert sorted(_tokens(await _ask(one))) == ["a0", "a2"] == sorted(key for key, *_ in await _claims(pg_db))
@@ -260,7 +260,7 @@ async def test_the_numbers_of_every_screen(pg_db, monkeypatch):  # noqa: F811
         card_accounting,
         card_accounting_repo,
         desktop_gantt,
-        office_telemetry_repo,
+        office_telemetry_current,
         office_telemetry_work_repo,
         repo,
         task_effort,
@@ -283,8 +283,8 @@ async def test_the_numbers_of_every_screen(pg_db, monkeypatch):  # noqa: F811
     async with pg_db() as s:
         held = await repo.live_leases(s, now)
         assert await reserved(s, held, now) == {("main", key) for key in ("a0", "a1", "a3")}
-        tasks = await office_telemetry_repo._tasks(s, "main", None)
-        states = (await office_telemetry_repo._current(s, "main", now, tasks))["tasks"]["states"]
+        tasks = await office_telemetry_current._tasks(s, "main", None)
+        states = (await office_telemetry_current._current(s, "main", now, tasks))["tasks"]["states"]
         assert states == {"working": 1, "reserved": 3}
         found = [(await task_effort.task_effort(s, "main", key, now))["performers"] for key in ("a1", "a2")]
         assert found[0] == [] and len(found[1]) == 1

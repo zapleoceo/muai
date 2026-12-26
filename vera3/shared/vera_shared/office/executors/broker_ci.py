@@ -29,7 +29,8 @@ from vera_shared.office.executors.broker_ci_github import (
 from vera_shared.office.executors.broker_config import ACCESS_ROOM
 from vera_shared.office.executors.broker_pr import TIMEOUT_S, _token, github_headers
 from vera_shared.office.executors.broker_release import MAX_NOTE, release_target, request_release
-from vera_shared.office.executors.broker_returns import REWORK_LIMIT, pickup_returns
+from vera_shared.office.executors.broker_return_kinds import REWORK_LIMIT
+from vera_shared.office.executors.broker_returns import pickup_returns
 from vera_shared.room import ci_hand_in
 from vera_shared.room.ci_hand_in import HandIn
 from vera_shared.room.ci_wait import OWNER, CiCheck

@@ -22,6 +22,7 @@ from vera_shared.db.models_inbox import InboxItemRow as Item
 from vera_shared.db.models_money import EventMoneyRow as Money
 from vera_shared.inbox import business
 from vera_shared.inbox.clarification import KIND as QUESTION
+from vera_shared.inbox.clarification import answer_fields
 from vera_shared.inbox.policy import verified_projects
 from vera_shared.inbox.project_rules import inbox_project_key
 from vera_shared.projects.source_identity import is_sepay_sender, is_veranda_mail
@@ -87,7 +88,7 @@ async def _split(db: AsyncSession, ids: list[int], lock: bool) -> tuple[list[dic
     answers = {key: body.get("answered_at") for key, body in questions.items()}
     choices = await verified_projects(events, db)
     for event in events:
-        event["owner_answer"] = questions.get(str(event["id"]), {}).get("answer")
+        event.update(answer_fields(questions.get(str(event["id"]), {})))
     kept = await business.confirmed(db, events, choices)
     facts: dict[int, list[dict]] = {}
     for money in (await db.execute(select(Money.event_id, Money.amount, Money.currency, Money.origin,

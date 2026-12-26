@@ -189,7 +189,7 @@ export function inboxItem(row, source, actions) {
         for (let node = entry; node; node = node.parentElement.closest("details")) node.open = true;
         entry.querySelector("textarea").focus();
       }
-    }}, "Ответить на вопрос диспетчера"), path(row),
+    }}, "Ответить на вопрос диспетчера"), row.agent_answer && otherwise(row, number, actions), path(row),
     /^[1-9][0-9]*$/.test(number || row.id) && row.decision !== "work" && (origin || row.source !== "office") &&
       h("a", {href:"#event:"+(number || row.id)}, "Открыть сообщение"),
     row.mark?.tx_id && h("a", {class:"plain", "data-action":"transaction", href:"#finance"}, "Транзакция"),
@@ -201,6 +201,22 @@ export function inboxItem(row, source, actions) {
   const card = h("details", {class:"inbox-item", "data-id":row.id}, summary, detail);
   if (row.source !== "office") bindMessage(card, row, message);
   return card;
+}
+
+/** На вопрос диспетчера ответил агент. Ответ владельца заменит его. */
+function otherwise(row, number, actions) {
+  const {by, question, answer} = row.agent_answer;
+  const text = h("textarea", {rows:2, maxLength:8000, required:true, "aria-label":"Ответ диспетчеру"});
+  const error = h("span", {role:"alert", class:"error"});
+  const send = h("button", {type:"button", class:"primary", onclick:async () => {
+    if (send.disabled || !text.reportValidity()) return;
+    send.disabled = true;
+    error.textContent = "";
+    try { await actions.answer(number, text.value); }
+    catch (err) { error.textContent = err.message; send.disabled = false; }
+  }}, "Заменить ответ");
+  return h("details", {class:"inbox-otherwise"}, h("summary", {}, "Ответить иначе"),
+    note(question), h("p", {class:"muted"}, agentName(by) + " — " + answer), text, send, error);
 }
 
 /** «Ответить»/«Написать» открывают черновик; отправляет его владелец вне экрана. */

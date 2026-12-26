@@ -32,6 +32,7 @@ from dashboard.console.areas import PERSONAL, area_of, load_rules
 from dashboard.console.inbox import (
     delivery,
     delivery_retry,
+    delivery_safety,
     history_scope,
     jobs,
     pickup_backoff,
@@ -154,12 +155,12 @@ async def _resume(room: str, task_id: str, event_id: int, *, nudge=False, dispat
                 if (body.get("fence") or (body.get("room"), body.get("task")) != (room, task_id)
                         or (body.get("state") == "sent" and ((closes := pickup_backoff.closes_at(body)) is None
                             or closes > now))
-                        or not await delivery._safe(db, task)):
+                        or not await delivery_safety._safe(db, task)):
                     return False
                 return await _dispatch(db, job, task, now)
             if (nudge and (body.get("room"), body.get("task")) == (room, task_id)
                     and body.get("state") in {"waiting_executor", "waiting_model"} and not body.get("fence")
-                    and task.auto_pickup and await delivery._safe(db, task)):
+                    and task.auto_pickup and await delivery_safety._safe(db, task)):
                 jobs.finish(job, body["state"], due=utc_naive_now())
                 return True
             back = body.get("state") in RETURNED or (
@@ -168,7 +169,7 @@ async def _resume(room: str, task_id: str, event_id: int, *, nudge=False, dispat
                     or (body.get("room"), body.get("task")) != (room, task_id)):
                 return False
         await _repair_owner_wait(db, task)
-        if not await delivery._safe(db, task, known_intake_wait=legacy_default):
+        if not await delivery_safety._safe(db, task, known_intake_wait=legacy_default):
             return False
         if legacy_default:
             task.auto_pickup, task.waiting_reason = True, None

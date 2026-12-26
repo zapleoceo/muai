@@ -8,9 +8,73 @@ const NO_DATA = "Нет ответа. Проверьте соединение и
 const NO_ANSWER = "Ответа нет. Действие могло выполниться, обновите данные";
 const NO_ANSWER_TASK = "Ответа нет. Действие могло выполниться, проверьте карточку";
 
+const SESSION_ENDED = "Сессия закончилась";
+const SIGNED_IN_CHECK_MS = 5000;
+let sessionNotice = null;
+
+/** Вход снова действует: плашка убирается, экран и набранное остаются как были. */
+async function checkSignedIn() {
+  if (!sessionNotice || document.hidden) return;
+  const response = await fetch("api/prefs", { credentials: "same-origin", cache: "no-store",
+    signal: AbortSignal.timeout(5000) }).catch(() => null);
+  if (response?.status === 401) {
+    handleSession401(response);
+    return;
+  }
+  if (!response?.ok || !sessionNotice) return;
+  clearInterval(sessionNotice.timer);
+  removeEventListener("focus", checkSignedIn);
+  document.removeEventListener("visibilitychange", checkSignedIn);
+  sessionNotice.node.remove();
+  sessionNotice = null;
+}
+
+/** Сервер ответил 401: страница не перезагружается, набранное остаётся. Одна плашка на все запросы;
+ * вход открывается в новой вкладке, а эта сама замечает, что он снова действует. */
+function sessionEnded() {
+  if (sessionNotice) return;
+  const text = document.createElement("span");
+  text.textContent = SESSION_ENDED + ". Набранное на месте.";
+  const enter = document.createElement("a");
+  enter.href = "./";
+  enter.target = "_blank";
+  enter.rel = "noopener";
+  enter.textContent = "Войти";
+  const node = document.createElement("div");
+  node.id = "session-lost";
+  node.setAttribute("role", "alert");
+  node.append(text, enter);
+  document.body.append(node);
+  sessionNotice = { node, timer: setInterval(checkSignedIn, SIGNED_IN_CHECK_MS) };
+  addEventListener("focus", checkSignedIn);
+  document.addEventListener("visibilitychange", checkSignedIn);
+}
+
+/** Ошибка запроса после 401: `session` — экран оставляет прежние данные, плашка уже сказала главное. */
+let redirecting = false;
+export function handleSession401(response) {
+  if (redirecting) return;
+  if (response.headers.get("X-Vera-Session-Reason") === "expired") {
+    sessionEnded();
+    return;
+  }
+  redirecting = true;
+  if (sessionNotice) {
+    clearInterval(sessionNotice.timer);
+    removeEventListener("focus", checkSignedIn);
+    document.removeEventListener("visibilitychange", checkSignedIn);
+    sessionNotice = null;
+  }
+  document.body.replaceChildren();
+  location.replace("./");
+}
+
+export const sessionError = () => Object.assign(new Error(SESSION_ENDED), { status: 401, session: true });
+
 /** Запрос со сроком на весь ответ, вместе с телом. Сам не повторяется.
  * Запись без ответа могла выполниться, и сообщение говорит об этом. `write: false` у POST, который только читает.
- * `card: true` — запись в карточку задачи. `unknown` у ошибки: прошла ли запись, неизвестно. `late`: вышел срок. Отмену самим экраном получает экран, без замены текста. */
+ * `card: true` — запись в карточку задачи. `unknown` у ошибки: прошла ли запись, неизвестно. `late`: вышел срок. Отмену самим экраном получает экран, без замены текста.
+ * На 401 показывает плашку `sessionEnded`; `session: false` в `limits` — 401 разбирает сам вызвавший (выход). */
 export async function exchange(path, { signal, ...options } = {}, limits = {}) {
   const { write = (options.method ?? "GET") !== "GET" } = limits;
   const own = new AbortController();
@@ -27,6 +91,7 @@ export async function exchange(path, { signal, ...options } = {}, limits = {}) {
     });
     // Ответил не Пульт, а сервер перед ним: дошла ли запись, неизвестно.
     if (write && response.status > 500 && typeof body?.detail !== "string") throw lost({ status: response.status });
+    if (response.status === 401 && limits.session !== false) handleSession401(response);
     return { response, body };
   } catch (error) {
     if (error.status || (signal?.aborted && signal.reason?.name !== "TimeoutError")) throw error;
@@ -48,10 +113,7 @@ async function request(path, options, { badGatewayDelays = [], ...limits } = {})
     await new Promise(resolve => setTimeout(resolve, delay));
     ({ response, body } = await exchange(path, options, limits));
   }
-  if (response.status === 401) {
-    location.reload();
-    throw new Error("Сессия закончилась");
-  }
+  if (response.status === 401) throw sessionError();
   if (!response.ok) {
     const detail = typeof body?.detail === "string" ? body.detail : `Ошибка ${response.status}`;
     throw Object.assign(new Error(detail), {status:response.status});
@@ -125,6 +187,7 @@ export const api = {
   inboxRules: project => request(project ? "api/inbox/rules?" + new URLSearchParams({project}) : "api/inbox/rules"),
   saveInboxRules: (text, project) => put("api/inbox/rules", project ? {text, project} : {text}),
   revertInboxRules: project => post("api/inbox/rules/revert", project ? {project} : {}),
+  inboxAnswer: (id, answer) => post("api/inbox/" + enc(id) + "/clarification", {answer}),
   inboxExpected: id => post("api/inbox/" + enc(id) + "/expected", {}),
   queue: (tab, area = null, project = null) => {
     const query = new URLSearchParams({ tab });
@@ -193,6 +256,6 @@ export const api = {
   cloudflare: () => request("api/sites/cloudflare"),
   cloudflareConnect: (token) => post("api/sites/cloudflare", { token }, undefined, {ms:LONG_MS}),
   cloudflareDisconnect: () => request("api/sites/cloudflare", { method: "DELETE" }),
-  logout: () => post("logout"),
-  logoutAll: () => post("logout-all"),
+  logout: () => post("logout", undefined, undefined, {session:false}),
+  logoutAll: () => post("logout-all", undefined, undefined, {session:false}),
 };

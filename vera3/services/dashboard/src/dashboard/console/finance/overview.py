@@ -4,6 +4,7 @@ from datetime import date, timedelta
 from decimal import Decimal
 from hashlib import sha256
 
+from vera_shared.finance import deposit_repo
 from vera_shared.finance import scope as personal
 
 from dashboard.console.finance import (
@@ -17,7 +18,9 @@ from dashboard.console.finance import (
     mono_sync,
     own_transfers,
     poster,
-    poster_sync,
+    poster_names,
+    poster_overview,
+    poster_rows,
     same_purchase,
     statement_twins,
 )
@@ -171,10 +174,10 @@ async def read(before_day: str = "", before_id: str = "", *, limit: int | None =
                 row["keys"] = [bybit_sync.HASH + row["proof"]]
 
     if poster.requested():
-        charges, connected, reading = await poster_sync.overview(through)
-        poster_sync.propose(charges, operations)
+        charges, connected, reading = await poster_overview.overview(through)
+        poster_rows.propose(charges, operations)
         operations.extend({**row, "account_id": account_id("poster", poster.account_scope() + (
-            "" if row["account"] == poster_sync.ACCOUNT else poster_sync.CAFE))} for row in charges)
+            "" if row["account"] == poster_names.ACCOUNT else deposit_repo.CAFE))} for row in charges)
         connections.extend(connected)
         coverage.append(reading)
 

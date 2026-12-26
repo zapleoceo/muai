@@ -61,10 +61,12 @@
 | [voice-preliminary.md](./voice-preliminary.md) | Предварительный ответ Веры и проверка исполнителем |
 | [voice-result-repair.md](./voice-result-repair.md) | Кто владеет результатом голосового поручения и доставкой |
 | [voice-worker-modules.md](./voice-worker-modules.md) | Голосовой цикл бота: модули и где подменять в тестах |
+| [gmail-poller.md](./gmail-poller.md) | Приём почты Gmail: модули поллера и их обязанности |
 | [claude-ingestor.md](./claude-ingestor.md) | Рабочие сессии Claude Code в мозг |
 | [telegram-chat-ids.md](./telegram-chat-ids.md) | Telegram: единые ключи диалогов |
 | [telegram-react.md](./telegram-react.md) | Реакция Веры на новые сообщения Telegram |
 | [telegram-duet.md](./telegram-duet.md) | Telegram в Claude Duet |
+| [telegram-duet-modules.md](./telegram-duet-modules.md) | Модули входа агентов в Telegram-диалоги в ингесторе |
 | [bot-message-style.md](./bot-message-style.md) | Вид сообщений бота Веры |
 | [zalo-personal.md](./zalo-personal.md) | Личный Zalo: вход по QR, риск, отправка, отключение |
 | [zalo-oa.md](./zalo-oa.md) | Zalo в Офисе |
@@ -147,6 +149,7 @@
 | [office-routing-sol-a.md](./office-routing-sol-a.md) | Routing and triage: first slice |
 | [room-transitions.md](./room-transitions.md) | Карточка Офиса: кто и куда меняет статус, что стирает возврат в очередь (`vera_shared/room/transitions.py`) |
 | [office-lease-identity.md](./office-lease-identity.md) | Аренда по экземплярам: principal × instance × epoch |
+| [room-task-queue.md](./room-task-queue.md) | Очередь карточек комнаты: модули подбора, допуска, адресности и списков (`vera_shared/room/task_queue.py` и `queue_*.py`) |
 | [office-self-pickup.md](./office-self-pickup.md) | Исполнители берут карточки сами |
 | [office-reliable-pickup.md](./office-reliable-pickup.md) | Возврат в очередь и приём задачи |
 | [office-batches.md](./office-batches.md) | Смежные карточки берутся пачкой |
@@ -199,7 +202,9 @@
 | [console-glass.md](./console-glass.md) | Оформление Пульта |
 | [console-surface.md](./console-surface.md) | Оформление рабочего стола и навигации |
 | [console-live-store.md](./console-live-store.md) | Живое обновление: хранилище, темы, точечная правка |
+| [console-typed-text.md](./console-typed-text.md) | Набранный, но не отправленный текст при обновлении экрана |
 | [console-list-performance.md](./console-list-performance.md) | Стоимость чтения списков |
+| [console-broker-requests.md](./console-broker-requests.md) | Экран «Запросы» Брокера: что и когда читается |
 | [console-route-map.md](./console-route-map.md) | Справка → Маршруты Пульта |
 | [console-inspector.md](./console-inspector.md) | Подробности в Пульте |
 | [console-projects.md](./console-projects.md) | Проекты в Офисе |

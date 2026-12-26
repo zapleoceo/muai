@@ -1,0 +1,88 @@
+"""Строка Poster для экрана: подпись, нужные кнопки и подсказка пары."""
+from __future__ import annotations
+
+from collections import Counter, defaultdict
+from datetime import date
+from decimal import Decimal
+
+from vera_shared.finance.deposit_repo import (
+    CHARGED,
+    DIVIDEND,
+    MISSING,
+    OP_TYPE,
+    ORDER,
+    TOPUP,
+)
+
+from dashboard.console.finance import poster_names, poster_owner
+
+_METHODS = {"cash": "наличными", "card": "картой", "cash+card": "наличными и картой", "account": "по безналу"}
+
+
+def _note(op: str, row: dict, mine: bool | None) -> str:
+    if row["state"] == MISSING:
+        return "Неизвестно: Poster больше не показывает эту операцию, но и не отметил её удалённой"
+    if row["state"] != CHARGED:
+        return "Чек отменён или изменён, списания нет" if op == OP_TYPE else "Отменено или изменено в Poster"
+    how = _METHODS.get(row["method"] or "", "способ неизвестен")
+    if mine is None:
+        return "Нужно подтвердить"
+    if not mine:
+        return "Не ваша операция · нигде не учтена"
+    return {OP_TYPE: "Оплата с депозита · в расходы не входит",
+            ORDER: "Заказ без оплаты" if row["method"] == "free" else f"Заказ оплачен: {how} · справочно, в расходы не входит",
+            TOPUP: f"Депозит: {how} · перевод, в доходы и расходы не входит",
+            DIVIDEND: f"Дивиденды: {how} · справочно, в доходы не входит"}[op]
+
+
+def _review(row: dict, owner: poster_owner.Owner) -> str:
+    """Какие кнопки нужны: pending — вопрос, auto — своя по правилу, rejected — отказ против правила, decided — решение."""
+    if row["op"] not in (TOPUP, DIVIDEND):
+        return ""
+    if owner.rule and owner.mine:
+        return "auto" if row["state"] == CHARGED else ""
+    if owner.mine is None:
+        return "pending" if row["state"] == CHARGED else ""
+    return "rejected" if owner.rule else "decided"
+
+
+def item(row: dict, owner: poster_owner.Owner) -> dict:
+    op, amount, mine = row["op"], Decimal(str(row["amount"])), owner.mine
+    live, unknown = row["state"] == CHARGED, row["state"] == MISSING or row["state"] == CHARGED and mine is None
+    cafe = op in (TOPUP, DIVIDEND)
+    return {"id": f"deposit:{row['id']}", "movement_day": str(row["day"]), "day": str(row["day"]),
+            "account": poster_names.ACCOUNT if op in (OP_TYPE, TOPUP) else poster_names.CAFE_ACCOUNT, "currency": row["currency"],
+            "amount": format(abs(amount), "f"),
+            "sign": "" if not (live and mine and amount) else "+" if amount > 0 else "−",
+            "kind": op, "title": row["description"], "note": _note(op, row, mine),
+            "review": _review(row, owner),
+            "seen": poster_owner.fingerprint(row) if cafe else "",
+            "account_source": "Poster", "account_owner": "self" if mine else "unknown", "origin": "deposit",
+            "status": "unknown" if unknown else "cancelled" if not (live and mine)
+            else "funding_unknown" if op == OP_TYPE else "reference"}
+
+
+def propose(items: list[dict], others: list[dict]) -> None:
+    """Возможная пара в банке или журнале: та же сумма, направление и близкий день, без второго варианта. Только подсказка.
+
+    Перевод не подходит: по нему не видно, пришли деньги владельцу или ушли. Владелец обоих счетов подтверждён.
+    """
+    amounts = defaultdict(list)
+    for other in others:
+        if (other["kind"] in ("income", "expense") and other["amount"] and not other.get("outside_owner")
+                and other.get("account_owner") == "self"):
+            amounts[other["currency"], Decimal(other["amount"])].append(other)
+    pairs = []
+    for row in items:
+        if not row["sign"] or row["kind"] == OP_TYPE or row["account_owner"] != "self":
+            continue
+        # Деньги пришли владельцу: выплаченные дивиденды и возврат с депозита.
+        kind = "income" if (row["kind"] == DIVIDEND) == (row["sign"] == "+") and row["kind"] != ORDER else "expense"
+        day, days = date.fromisoformat(row["movement_day"]), 3 if row["kind"] == DIVIDEND else 1
+        pairs += [(row, other) for other in amounts[row["currency"], Decimal(row["amount"])]
+                  if other["kind"] == kind and abs((date.fromisoformat(other["movement_day"]) - day).days) <= days]
+    uses = Counter(id(one) for pair in pairs for one in pair)
+    for row, other in pairs:
+        if uses[id(row)] == uses[id(other)] == 1:
+            row["match"] = other["id"]
+            row["note"] += f" · возможно, та же операция: {other['title']}, {other['movement_day']}"

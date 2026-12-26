@@ -8,6 +8,7 @@ from datetime import datetime
 import pytest
 from dashboard.console.financier import (
     backlog_queue,
+    backlog_reads,
     bank_offers,
     bank_rule,
     deps,
@@ -43,7 +44,7 @@ async def test_text_questions_on_postgres(db, monkeypatch):  # noqa: F811
     engine = create_async_engine(_url().replace("postgresql:", "postgresql+asyncpg:", 1),
                                  connect_args={"server_settings": {"search_path": schema}})
     factory = async_sessionmaker(engine)
-    for module in (backlog_queue, deps, *SESSIONS, deps_ledger, st, suggestions):
+    for module in (backlog_queue, backlog_reads, deps, *SESSIONS, deps_ledger, st, suggestions):
         monkeypatch.setattr(module, "get_session", factory.begin)
 
     async def opened():
@@ -95,7 +96,7 @@ async def test_two_passes_at_once_ask_each_question_once(db, monkeypatch):  # no
     engine = create_async_engine(_url().replace("postgresql:", "postgresql+asyncpg:", 1),
                                  connect_args={"server_settings": {"search_path": schema}})
     factory = async_sessionmaker(engine)
-    for module in (backlog_queue, deps, *SESSIONS, deps_ledger, st, suggestions):
+    for module in (backlog_queue, backlog_reads, deps, *SESSIONS, deps_ledger, st, suggestions):
         monkeypatch.setattr(module, "get_session", factory.begin)
     monkeypatch.setattr(st, "_local_lock", asyncio.Lock)  # как в двух процессах: общий замок только в базе
     read, second_read, first_saved = text_scan.read, asyncio.Event(), asyncio.Event()

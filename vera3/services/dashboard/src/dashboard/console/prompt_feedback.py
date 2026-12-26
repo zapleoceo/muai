@@ -20,9 +20,11 @@ from vera_shared.db.models_room import RoomTaskEventRow as Change
 from vera_shared.db.models_room import RoomTaskQuestionRow as Question
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.inbox.clarification import KIND as CLARIFICATION
+from vera_shared.inbox.clarification import answer_author
 from vera_shared.inbox.project_rules import inbox_project_key
 from vera_shared.knowledge.event_context import load_contexts
 from vera_shared.llm.employee_roles import ROLE_BY_TOOL, ROLES
+from vera_shared.office.answer_rule import is_agent
 from vera_shared.office.intake_common import office_room
 from vera_shared.office.question_route import jira_only
 from vera_shared.pult_bridge import VIA_MCP
@@ -223,6 +225,7 @@ async def _inbox(db, start, end, pending):
             Doc.body["answered_at"].as_string() < end.isoformat())):
         event_id = body.get("event_id")
         if (type(event_id) is int and 0 < event_id < 2**63 and str(event_id) == key and not body.get("via_mcp")
+                and not is_agent(answer_author(body))
                 and isinstance(body.get("answer"), str) and not history_scope.protected_facts(body)
                 and not private_project(body.get("project"))):
             answers[event_id] = body

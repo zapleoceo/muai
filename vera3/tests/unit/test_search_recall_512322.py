@@ -6,9 +6,10 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
-from brain_search import pipeline, retrieval, synthesis
+from brain_search import pipeline, retrieval, retrieval_primary, synthesis
 from brain_search.models import AnswerResponse, SearchQuery
 from brain_search.query_parse import explicit_title, parse_time_range, resolve_project
+from brain_search.retrieval_select import Candidates
 from brain_search.rows import Candidate
 from brain_search.title_rows import TITLE_RANK, merge_title_rows
 
@@ -74,11 +75,11 @@ async def test_candidate_pipeline_merges_exact_title_under_date_and_link_scope(m
         async def __aexit__(self, *_args):
             return False
 
-    primary = AsyncMock(return_value=(retrieval.Candidates(
+    primary = AsyncMock(return_value=(Candidates(
         [_event(900100, "Synthetic unrelated notice", 0.5)], "fts"), False))
     titles = AsyncMock(return_value=[_event(512322, "Synthetic Sapphire Notice", TITLE_RANK)])
     monkeypatch.setattr(retrieval, "get_session", Session)
-    monkeypatch.setattr(retrieval, "_primary_with_degrade", primary)
+    monkeypatch.setattr(retrieval_primary, "_primary_with_degrade", primary)
     monkeypatch.setattr(retrieval, "fetch_title_rows", titles)
     window = (datetime(2026, 10, 3, 17), datetime(2026, 10, 4, 17))
     found = await retrieval.fetch_candidates(
@@ -97,7 +98,7 @@ async def test_route_exact_id_is_not_hidden_by_inferred_date_or_project(monkeypa
     from brain_search import search_service
 
     monkeypatch.setenv("INTERNAL_SECRET", "synthetic-test-secret")
-    fetch = AsyncMock(return_value=retrieval.Candidates(
+    fetch = AsyncMock(return_value=Candidates(
         [_event(512322, "Synthetic Sapphire Notice", 1000)], "exact_id"))
     synthesis_call = AsyncMock(return_value=AnswerResponse(
         answer="Synthetic notice [event:512322]", results=[],
@@ -125,7 +126,7 @@ async def test_missing_exact_subject_does_not_synthesize_noise_as_absence(monkey
     monkeypatch.setenv("INTERNAL_SECRET", "synthetic-test-secret")
     monkeypatch.setattr(search_service, "embed_query", AsyncMock(return_value=None))
     monkeypatch.setattr(search_service, "fetch_candidates", AsyncMock(
-        return_value=retrieval.Candidates(
+        return_value=Candidates(
             [_event(900100, "Synthetic unrelated notice", 0.5)],
             "fts+title", title_found=False)))
     synthesis_call = AsyncMock(side_effect=AssertionError("unrelated result must not answer"))
@@ -141,7 +142,7 @@ async def test_missing_exact_subject_does_not_synthesize_noise_as_absence(monkey
 
 @pytest.mark.asyncio
 async def test_agent_direct_id_ignores_inferred_window_but_keeps_source(monkeypatch):
-    fetch = AsyncMock(return_value=retrieval.Candidates(
+    fetch = AsyncMock(return_value=Candidates(
         [_event(512322, "Synthetic Sapphire Notice", 1000)], "exact_id"))
     monkeypatch.setattr(pipeline, "fetch_candidates", fetch)
     _, ranked = await pipeline.search_ranked(

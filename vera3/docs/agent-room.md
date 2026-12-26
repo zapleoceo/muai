@@ -164,7 +164,7 @@ Console получает доступных адресатов и версию �
 | `room_ack` | Подтвердить обработку до `up_to_id` включительно. Курсор только растёт и не уходит дальше последнего сообщения комнаты |
 | `room_history` | По умолчанию полный прежний ответ. `compact=true` ограничивает текст 500 символами и скрывает runtime-снимки, если явно не указано `exclude_system=false`; фильтры `before_id`, `after_id`, `to`, `kind`, `task_id`. |
 | `room_message_get` | Полный текст одного сообщения по числовому id в разрешённой комнате, с прежней маскировкой секретов. |
-| `room_inbox_event` | Входящее по номеру из карточки `vera-inbox-NNN` (`room_event_tools.py`): текст, источник, отправитель, время и до 50 прежних сообщений того же диалога за 90 дней (`events/dialog.py`: `same_dialog`, `dialog_before`). Только чтение. Личное читают `claude-duet` и сессия `DOT`, имя которой берётся из проверенного instance. Остальным отказ `not_allowed`, пока отметка не снята, а после снятия текст без прежних сообщений диалога. Так же читает обычное входящее держатель его карточки со своим instance, пока держит её (`holds_card_of`). Скрытое событие отвечает так же, как отсутствующее, секреты замаскированы до обрезки (`mask_then_cut`): текст до `max_chars`, каждое прежнее сообщение до `HISTORY_CHARS` (2000). |
+| `room_inbox_event` | Входящее по номеру из карточки `vera-inbox-NNN` (`room_event_tools.py`): текст, источник, отправитель, время и до 50 прежних сообщений того же диалога за 90 дней (`events/dialog.py`: `same_dialog`, `dialog_before`). В `answer` действующий ответ на уточнение: текст, кто и когда ответил, чей ответ он заменил. Только чтение. Личное читают `claude-duet` и сессия `DOT`, имя которой берётся из проверенного instance. Остальным отказ `not_allowed`, пока отметка не снята, а после снятия текст без прежних сообщений диалога. Так же читает обычное входящее держатель его карточки со своим instance, пока держит её (`holds_card_of`). Скрытое событие отвечает так же, как отсутствующее, секреты замаскированы до обрезки (`mask_then_cut`): текст до `max_chars`, каждое прежнее сообщение до `HISTORY_CHARS` (2000). |
 | `room_task_personal` | Поставить или снять отметку «личное» у карточки `task_id` или входящего `event_id`. Только Дуэт и DOT, см. «Отметка «личное»». |
 | `room_task_intake` | Идемпотентный приём поручения из чата агента через office intake (`room_intake_tool.py`): создатель — сам актор комнаты, `client_task_id` — id исходного сообщения; повтор того же содержимого — `created=false`, другое — `payload_mismatch`. См. [office-intake.md](office-intake.md#приём-из-чата-dot-room_task_intake). |
 | `room_task_open` | Для новой карточки передайте project, responsible и next_action. Автоподбор включён по умолчанию. Для ручного назначения или ожидания укажите auto_pickup=false и waiting_reason. Повтор существующего ID возвращает исходную карточку. Новую карточку IT STEP не заводит: отказ `jira_only` (см. «Задачи IT STEP только в Jira»). |
@@ -371,7 +371,7 @@ MCP-инструменты поверх журнала шага 1 (код — `v
   состояния для PM и метрик не меняются.
   `room_tasks` получил
   фильтр `queue`: `open` — все незавершённые, `unclaimed` — незавершённые без живой аренды
-  (свободные и с истёкшей арендой), кроме тех, чей срок ожидания ещё не наступил. Код — `vera_shared/room/task_queue.py`
+  (свободные и с истёкшей арендой), кроме тех, чей срок ожидания ещё не наступил. Код — `vera_shared/room/queue_list.py`
   (`list_tasks`, `held_by`) и `task_attention.py` (`attention_map`, `tasks_with_attention`:
   вопросы, паузы и захваты подтягиваются тремя запросами на весь список).
 - `room_task_wait(task_id, fencing_token, until_seconds, reason, decision_owner?, ci?)` — ставит
@@ -584,7 +584,8 @@ push выключен, прочее поведение не меняется.
 - `vera_shared/room/task_events.py` — `record_event`, `list_events`, `event_dict`.
 - `vera_shared/room/attention.py`, `task_attention.py`, `task_queue.py`, `task_wait.py`,
   `task_fields.py` — шаг 2b (см. выше); `list_tasks` переехал из `tasks.py` в
-  `task_queue.py`, захват вынесен в `apply_claim` (`tasks.py`).
+  `queue_list.py`, захват вынесен в `apply_claim` (`tasks.py`). Модули очереди —
+  [room-task-queue.md](./room-task-queue.md).
 - `vera_shared/room/messages.py` — `post_message`, `inbox`, `ack` (курсор только
   растёт), `history`, `message_dict`; ошибка `MessageConflict`.
 - `vera_shared/room/tasks.py` — фасад (с 2026-11-12): реэкспортирует `open_task`,
@@ -596,7 +597,7 @@ push выключен, прочее поведение не меняется.
   заблокированной строкой: `apply_claim`, `clear_holder_wait`, `_require_lease`,
   `RELEASE_STATUSES`, `HELD_STATUSES`), `task_errors.py` (отказы), `task_store.py`
   (SQL: `_locked`, `get_task_row`, `last_done_event`, `lock_receipt`,
-  `receipt_already_used`). `list_tasks` живёт в `task_queue.py`.
+  `receipt_already_used`). `list_tasks` живёт в `queue_list.py`.
 - `vera_mcp/room_tools.py` — тонкие MCP-инструменты, список `ROOM_TOOLS`.
 - Тесты: `tests/unit/test_mcp_room_tools.py`, `tests/unit/test_mcp_room_auth.py`;
   гонки на живом Postgres — `tests/integration/test_room_pg.py` (порядок фиксации,

@@ -322,7 +322,8 @@ export function virtualOffice(ctx,visible) {
       data.inbox={data:{undecided:d.counts?.undecided,counts:d.counts,entries:inboxEntries(d.items)},readAt:Date.now()};
     }catch(error){
       if(inboxRequest!==own)return;
-      if([401,403].includes(error?.status))delete data.inbox;
+      if(error?.session){/* сессия закончилась: сцена прежняя, говорит плашка */}
+      else if([401,403].includes(error?.status))delete data.inbox;
       else if(data.inbox)data.inbox.failed=true;
     }
     inboxRequest=null; settled.add("inbox");
@@ -364,7 +365,8 @@ export function virtualOffice(ctx,visible) {
           data[key]={data:value,at:utcMs(value?.generated_at),readAt:Date.now()};
         }catch(error){
           if(!current())return;
-          if([401,403].includes(error?.status))delete data[key];
+          if(error?.session){/* сессия закончилась: сцена прежняя, говорит плашка */}
+          else if([401,403].includes(error?.status))delete data[key];
           else if(data[key])data[key].failed=true;
           if(key==="activity")talked.reset();
         }finally{

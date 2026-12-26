@@ -30,6 +30,8 @@ function confirmed(r) {
 /** Данные на экране остаются прежними, время их чтения — в `at`.
  * `lost` — сорвалось чтение целиком, а не одни изменения. `denied` — отказ в доступе: держится до удачного чтения. */
 function missed(r, error, whole) {
+  // Сессия закончилась: о ней говорит плашка из api.js, уже показанные данные не меняются.
+  if (error?.session && r.state.ready) return;
   const denied = [401, 403].includes(error?.status) || r.state.denied;
   r.state = { ...r.state, error, denied, lost: whole || r.state.lost };
   tell(r, emptyDiff(false));

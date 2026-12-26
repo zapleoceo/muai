@@ -10,6 +10,8 @@ import os
 import threading
 import time
 
+import pytest
+
 from vera_listener import command_outbox
 from vera_listener.app import Listener
 from vera_listener.command_outbox import CommandOutbox
@@ -62,6 +64,7 @@ class TestRetrySchedule:
         for key in ("a", "b", "c"):
             retry.pause(key, 0.0)
         retry.forget("a")
+        assert "a" not in retry and "b" in retry and "c" in retry
         retry.keep_only({"b"})
         assert "a" not in retry and "c" not in retry and "b" in retry
         assert retry.due("a", default=7.0) == 7.0
@@ -146,8 +149,62 @@ class TestStopDuringPause:
         assert list(box.failed_dir.iterdir()) == []
 
 
-def test_spoken_text_never_reaches_the_log(tmp_path, caplog):
-    """Уровень по умолчанию — INFO (`__main__`, без --verbose)."""
+LEVELS = pytest.mark.parametrize("level", [logging.INFO, logging.DEBUG])
+
+
+@LEVELS
+def test_reply_text_of_a_paused_session_stays_out_of_the_log(tmp_path, caplog, level):
+    """Ответ шлюза может цитировать реплику: в журнал идёт только код."""
+    box = Outbox(tmp_path / "queue")
+    sender = Sender(Config(root=tmp_path, internal_secret="s"), box)
+    sender.post = lambda p: (False, True, f"HTTP 503: {SPOKEN}")
+    _ready(box, "a")
+    with caplog.at_level(level):
+        assert sender.flush() == (0, 1)
+    text = " ".join(r.getMessage() for r in caplog.records)
+    assert "HTTP 503" in text
+    assert SPOKEN not in text
+
+
+@LEVELS
+@pytest.mark.parametrize("code", [503, 422])                # пауза и commands-failed/
+def test_reply_text_about_a_command_stays_out_of_the_log(tmp_path, caplog, level, code):
+    box = CommandOutbox(tmp_path / "queue", clock=lambda: 0.0,
+                        post=lambda c: (False, code == 503, f"HTTP {code}: {SPOKEN}"))
+    with caplog.at_level(level):
+        box.put(_command("vc-1"))
+        assert box.flush() == (1 if code == 503 else 0)
+    assert len(list(box.failed_dir.iterdir())) == (0 if code == 503 else 1)
+    text = " ".join(r.getMessage() for r in caplog.records)
+    assert f"HTTP {code}" in text
+    assert SPOKEN not in text
+
+
+def test_pause_keeps_growing_while_the_sent_file_cannot_be_deleted(tmp_path, monkeypatch):
+    """Шлюз принял, файл занят: повторы реже и реже, а не с первой паузой каждый раз."""
+    now = [1000.0]
+    monkeypatch.setattr("vera_listener.sender.time.monotonic", lambda: now[0])
+    box = Outbox(tmp_path / "queue")
+    sender = Sender(Config(root=tmp_path, internal_secret="s",
+                           send_interval_s=30.0, send_backoff_max_s=900.0), box)
+    sender.post = lambda p: OK
+    _ready(box, "a")
+
+    def busy(_path):
+        raise PermissionError(13, "занят")
+
+    monkeypatch.setattr(box, "drop", busy)
+    pauses = []
+    for _ in range(3):
+        assert sender.flush() == (0, 1)
+        pauses.append(sender.backoff_s)
+        now[0] += sender.backoff_s
+    assert pauses == [30.0, 60.0, 120.0]
+
+
+@LEVELS
+def test_spoken_text_never_reaches_the_log(tmp_path, caplog, level):
+    """INFO — по умолчанию, DEBUG — с `--verbose`."""
     sessions = Outbox(tmp_path / "queue")
     sender = Sender(Config(root=tmp_path, internal_secret="s"), sessions)
     answers = [DOWN, (False, False, f"HTTP 422: {{'input': '{SPOKEN}'}}")]
@@ -155,7 +212,7 @@ def test_spoken_text_never_reaches_the_log(tmp_path, caplog):
     commands = CommandOutbox(
         tmp_path / "queue", lambda c: (False, False, f"HTTP 422: {SPOKEN}"),
         upload=lambda i, b: (False, True, f"HTTP 503: {SPOKEN}"), clock=lambda: 0.0)
-    with caplog.at_level(logging.INFO):
+    with caplog.at_level(level):
         _ready(sessions, "a")
         _ready(sessions, "b")
         sender.flush()
