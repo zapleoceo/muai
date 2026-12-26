@@ -81,3 +81,6 @@ def test_push_keeps_before_across_multiple_commits(history):
     repo, old, topic, base, merge = history
     assert _diff_base(repo, merge, base, topic, CI_EVENT="push", CI_BEFORE=old) == old
     assert _diff_base(repo, base, topic, "", CI_EVENT="push", CI_BEFORE="0" * 40) == old
+    assert _diff_base(repo, old, topic, "", CI_EVENT="push", CI_BEFORE="0" * 40) == old
+    with pytest.raises(subprocess.CalledProcessError):
+        _diff_base(repo, "f" * 40, topic, "", CI_EVENT="push", CI_BEFORE="0" * 40)
