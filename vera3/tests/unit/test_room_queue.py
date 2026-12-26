@@ -202,7 +202,9 @@ async def test_attention_follows_dependencies_across_pages(sqlite_db):
         db.add(RoomTaskRow(room="other", task_id="before", created_by="dot", status="done"))
     async with get_session() as db:
         row = await db.get(RoomTaskRow, ("main", "after"))
-        seen = (await attention_map(db, [row], datetime(2026, 12, 26)))["main", "after"]
+        now = datetime(2026, 12, 26)
+        assert (await attention_map(db, [row], now))["main", "after"].state == "unassigned"
+        seen = (await attention_map(db, [row], now, for_display=True))["main", "after"]
         assert seen.state == "waiting" and "завершения" in seen.label_ru
     rows = await by_id()
     assert rows["broken"]["attention"]["state"] == "blocked"

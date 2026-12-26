@@ -123,7 +123,7 @@ async def _dependencies(s: AsyncSession, cards: dict[Key, RoomTaskRow], found: d
 
 
 async def attention_map(s: AsyncSession, rows: list[RoomTaskRow],
-                        now: datetime) -> dict[tuple[str, str], Attention]:
+                        now: datetime, *, for_display: bool = False) -> dict[tuple[str, str], Attention]:
     """Групповое чтение карточек и отдельно зависимостей за пределами страницы."""
     if not rows:
         return {}
@@ -154,12 +154,14 @@ async def attention_map(s: AsyncSession, rows: list[RoomTaskRow],
             in_review=r.status == "blocked" and handed_in(marks.get(HAND_IN)))
         if claim and (claim[3] or {}).get(BATCH):
             found[key] = replace(found[key], batched=True)
-    await _dependencies(s, cards, found)
+    # Supervision must still reconcile deadlines even when a dependency is missing.
+    if for_display:
+        await _dependencies(s, cards, found)
     return found
 
 
 async def tasks_with_attention(s: AsyncSession, rows: list[RoomTaskRow],
                                now: datetime) -> list[dict[str, Any]]:
-    amap = await attention_map(s, rows, now)
+    amap = await attention_map(s, rows, now, for_display=True)
     return [{**task_dict(r), "attention": attention_dict(amap[(r.room, r.task_id)])}
             for r in rows]
