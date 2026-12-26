@@ -21,7 +21,8 @@ from vera_shared.db.engine import get_session
 from vera_shared.db.models_office_broker_scale import OfficeBrokerScaleLogRow
 
 if TYPE_CHECKING:
-    from vera_shared.office.executors.broker_scale import HostView, ScalePlan
+    from vera_shared.office.executors.broker_scale_host import HostView
+    from vera_shared.office.executors.broker_scale_plan import ScalePlan
 
 log = logging.getLogger(__name__)
 

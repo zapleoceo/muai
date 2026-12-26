@@ -199,7 +199,7 @@ async def test_hello_and_report_carry_plan_account_and_windows(sqlite_db, env) -
 
 
 async def test_report_is_throttled_unless_the_percent_changes(sqlite_db, env) -> None:
-    from vera_shared.office.executors import broker_adapter
+    from vera_shared.office.executors import broker_account_report
 
     broker = FakeBroker()
     broker.account = _account("owner", 40)
@@ -213,7 +213,7 @@ async def test_report_is_throttled_unless_the_percent_changes(sqlite_db, env) ->
     assert (await _reg(sqlite_db, ex)).limits[0]["percent_used"] == 55.0
     ex._account_at = float("-inf")
     assert await ex.sync_account() is False
-    ex._reported_at -= broker_adapter.ACCOUNT_REPORT_EVERY_S
+    ex._reported_at -= broker_account_report.ACCOUNT_REPORT_EVERY_S
     assert await ex.sync_account() is True  # прошло 30 минут: тот же замер пишется снова
     assert await _reports(sqlite_db, ex) == 3
 

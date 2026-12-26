@@ -32,7 +32,7 @@ from vera_shared.office.executors.broker_quota import (
     shares_quota,
 )
 from vera_shared.office.executors.broker_reservations import NO_ROOM_LEFT, CardKey, one_at_a_time
-from vera_shared.office.executors.broker_scale import RUN_QUOTA_ENV, parse_run_quota
+from vera_shared.office.executors.broker_scale_settings import RUN_QUOTA_ENV, parse_run_quota
 from vera_shared.office.quota_spending import STARTS, broker_runs, session_cards
 from vera_shared.office.session_quota import (
     first_received,

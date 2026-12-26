@@ -14,7 +14,7 @@ from vera_shared.office.dispatch.mode import dispatch_mode
 from vera_shared.office.executors import broker_config as config
 from vera_shared.office.executors.broker_http import KEY_ENV, URL_ENV, HttpBrokerJobs
 from vera_shared.office.executors.broker_runner import TICK_S, BrokerExecutors
-from vera_shared.office.executors.broker_scale import configured_settings
+from vera_shared.office.executors.broker_scale_settings import configured_settings
 from vera_shared.office.intake_common import office_room
 from vera_shared.office.ports.router import DEFAULT_TASK_TYPE
 from vera_shared.office.registry.tiers import UNRANKED, tier_of
