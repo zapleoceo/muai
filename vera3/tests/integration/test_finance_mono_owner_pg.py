@@ -7,7 +7,7 @@ from dashboard.console.studio_team import state as st
 from sqlalchemy import text
 from test_finance_tables_pg import _migrated, _parity_ok, _sql, _statement
 from vera_shared.db.engine import close_engine, get_session
-from vera_shared.finance import explain_repo
+from vera_shared.finance import explain_write
 
 
 async def _owners(conn) -> dict:
@@ -23,9 +23,9 @@ async def _sync() -> None:
 
 async def _live() -> set[str]:
     async with get_session() as s:
-        await s.execute(text(explain_repo.LOCK_SCOPE))
+        await s.execute(text(explain_write.LOCK_SCOPE))
         return set(await s.scalars(text(
-            f"SELECT a.provider_ref FROM fin_accounts a WHERE a.source = 'mono' AND {explain_repo._live('a', 'postgresql')}")))
+            f"SELECT a.provider_ref FROM fin_accounts a WHERE a.source = 'mono' AND {explain_write._live('a', 'postgresql')}")))
 
 
 @pytest.mark.asyncio

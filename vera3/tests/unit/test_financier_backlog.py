@@ -22,7 +22,13 @@ from dashboard.console.studio_team import repo
 from financier_support import NOW, PLAN_DDL, create_tables, ddl, install, sql
 from test_financier_events import _body, _seed
 from test_financier_passes import CTX, _sim
-from vera_shared.finance import explain_repo, explain_rules
+from vera_shared.finance import (
+    explain_owner_rules,
+    explain_pass,
+    explain_rules,
+    explain_view,
+    explain_write,
+)
 from vera_shared.llm import broker_client
 from vera_shared.llm.broker_errors import BrokerJobPending
 
@@ -67,7 +73,10 @@ async def queue(sqlite_db, monkeypatch, clock):
     await ddl(sqlite_db, F5)
     # Правила и ответы — настоящий код F5: очередь считает объяснённое им же.
     install(monkeypatch, f7, {"vera_shared.finance.explain_rules": explain_rules,
-                              "vera_shared.finance.explain_repo": explain_repo})
+                              "vera_shared.finance.explain_owner_rules": explain_owner_rules,
+                              "vera_shared.finance.explain_pass": explain_pass,
+                              "vera_shared.finance.explain_view": explain_view,
+                              "vera_shared.finance.explain_write": explain_write})
     for statement in COLUMNS:
         await sql(sqlite_db, statement)
     await sql(sqlite_db, "DELETE FROM fin_transactions")

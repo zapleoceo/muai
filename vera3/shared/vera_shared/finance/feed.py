@@ -14,7 +14,7 @@ from sqlalchemy import DateTime, bindparam, text
 
 from vera_shared import flags
 from vera_shared.db.engine import get_session
-from vera_shared.finance import auto_journal, explain_repo
+from vera_shared.finance import auto_journal, explain_answers, explain_questions, explain_view
 from vera_shared.finance.explain_rules import PRESETS as PRESETS
 from vera_shared.finance.explain_rules import TO_SELF as TO_SELF
 from vera_shared.finance.scope import POSTING_KINDS
@@ -40,8 +40,8 @@ def shown() -> bool:
 
 
 async def _f5_available(s) -> bool:
-    enabled = explain_repo.enabled()
-    return enabled and await explain_repo.storage_available(s)
+    enabled = explain_view.enabled()
+    return enabled and await explain_view.storage_available(s)
 
 
 _POSTINGS = " FROM fin_transactions t JOIN fin_accounts a ON a.id = t.account_id"
@@ -84,14 +84,14 @@ def _view(r: Any, links: dict[int, list[dict]], rules: dict[str, dict]) -> dict[
             "amount": str(r.amount), "currency": r.currency, "sign": "in" if r.amount > 0 else "out",
             "counterparty": r.counterparty_raw, "description": r.description, "category": r.category,
             "status": r.status or "pending", "explanation": r.explanation, "explained_by": r.explained_by,
-            "confidence": r.confidence, "future": explain_repo.for_next(r.op_type, r.counterparty_raw), "links": links.get(r.id, []),
+            "confidence": r.confidence, "future": explain_questions.for_next(r.op_type, r.counterparty_raw), "links": links.get(r.id, []),
             # Записано кодом: запись можно отменить, правило из ответа — сузить до его счёта
             "auto_rule": {"id": None, "narrowed": True, "pair": r.rule if r.rule.startswith(auto_journal.TRANSFER) else None} if r.explained_by == auto_journal.BY_CODE
             else rules.get(r.rule) if r.explained_by == auto_journal.BY_RULE else None}
 
 
 async def _rules(s, rows) -> dict[str, dict]:
-    return await explain_repo.narrowed_rules(s, {r.rule for r in rows if r.explained_by == auto_journal.BY_RULE and r.rule})
+    return await explain_view.narrowed_rules(s, {r.rule for r in rows if r.explained_by == auto_journal.BY_RULE and r.rule})
 
 
 async def accounts(refs: set[str]) -> list[dict[str, Any]]:
@@ -109,19 +109,19 @@ async def review_count(refs: set[str]) -> int:
         return 0
     async with get_session() as s:
         f5 = await _f5_available(s)
-        effective_status = explain_repo.explanation_field("status", f5)
-        stmt = text(f"SELECT count(*){_POSTINGS}{explain_repo.explanation_join(f5)}"
+        effective_status = explain_view.explanation_field("status", f5)
+        stmt = text(f"SELECT count(*){_POSTINGS}{explain_view.explanation_join(f5)}"
                     f" WHERE {_CONTOUR} AND {_open(effective_status)}").bindparams(bindparam("refs", expanding=True))
         return int(await s.scalar(stmt, {"refs": sorted(refs)}) or 0)
 
 
 def _rows(f5: bool, where: list[str], tail: str = "", extra: str = ""):
-    fields = ", ".join(f"{explain_repo.explanation_field(k, f5)} AS {k}"
+    fields = ", ".join(f"{explain_view.explanation_field(k, f5)} AS {k}"
                        for k in ("status", "explanation", "explained_by", "confidence"))
     fields += ", e.rule" if f5 else ", NULL AS rule"
     return text(
         "SELECT t.id, t.account_id, t.at, t.amount, t.currency, t.counterparty_raw, t.description, t.category, t.op_type,"
-        f" {fields}, a.name AS account_name, a.source{extra}{_POSTINGS}{explain_repo.explanation_join(f5)}"
+        f" {fields}, a.name AS account_name, a.source{extra}{_POSTINGS}{explain_view.explanation_join(f5)}"
         f" WHERE {' AND '.join(where)} ORDER BY t.at DESC, t.id DESC{tail}"
     ).columns(at=DateTime(timezone=True))
 
@@ -169,7 +169,7 @@ async def page(refs: set[str], *, account_id: int | None = None, sign: str = "",
         args["before_id"] = cur[1]
     async with get_session() as s:
         f5 = await _f5_available(s)
-        effective_status = explain_repo.explanation_field("status", f5)
+        effective_status = explain_view.explanation_field("status", f5)
         if status == "unknown":
             where.append(_open(effective_status))
         elif status == "explained":
@@ -208,7 +208,7 @@ class AlreadyDecided(LookupError):
 
 async def classify(refs: set[str], tx_id: int, explanation: str, *, future: bool = False) -> bool:
     """Владелец разобрал одну операцию: explained/owner/1.0. С `future` ответ ещё и правило для следующих таких же
-    (`explain_repo.add_answer`), без него других операций не касается. Возвращает, есть ли правило. Проверка состояния и UPDATE — в одной транзакции:
+    (`explain_answers.add_answer`), без него других операций не касается. Возвращает, есть ли правило. Проверка состояния и UPDATE — в одной транзакции:
     границы (личный контур, статус из ANSWERABLE) стоят в самом UPDATE, поэтому ответ из устаревшей вкладки
     не затирает уже разобранную запись. Нет такой в контуре — NotFound, уже разобрана — AlreadyDecided
     (транзакция откатывается, ничего не меняется). Пакетный разбор «похожих» здесь намеренно отсутствует."""
@@ -220,17 +220,17 @@ async def classify(refs: set[str], tx_id: int, explanation: str, *, future: bool
     args = {"text": explanation, "now": (now := utc_naive_now()), "id": tx_id, "refs": sorted(refs)}
     async with get_session() as s:
         f5 = await _f5_available(s)
-        effective_status = explain_repo.explanation_field("status", f5)
-        scoped = f"SELECT t.id{_POSTINGS}{explain_repo.explanation_join(f5)} WHERE t.id = :id AND {_CONTOUR}"
+        effective_status = explain_view.explanation_field("status", f5)
+        scoped = f"SELECT t.id{_POSTINGS}{explain_view.explanation_join(f5)} WHERE t.id = :id AND {_CONTOUR}"
         # Outer condition is rechecked under the transaction row lock when two requests race.
         done = (await s.execute(text(
             "UPDATE fin_transactions AS t SET status = 'explained', explanation = :text, explained_by = 'owner',"
             " confidence = 1.0, explained_at = :now, updated_at = :now"
             f" WHERE t.id IN ({scoped} AND {_answerable(effective_status)})"
-            f" AND NOT COALESCE(({explain_repo.OWNER_ANSWER}), false) RETURNING id, account_id, op_type, amount, currency, counterparty_raw"
+            f" AND NOT COALESCE(({explain_view.OWNER_ANSWER}), false) RETURNING id, account_id, op_type, amount, currency, counterparty_raw"
         ).bindparams(bindparam("refs", expanding=True)), args)).first()
         if done:
-            return future and await explain_repo.add_answer(s, done, explanation, now)
+            return future and await explain_answers.add_answer(s, done, explanation, now)
         known = await s.scalar(text(f"SELECT t.id{_POSTINGS} WHERE t.id = :id AND {_CONTOUR}"
                                     ).bindparams(bindparam("refs", expanding=True)), args)
     raise AlreadyDecided(tx_id) if known else NotFound(tx_id)

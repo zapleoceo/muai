@@ -13,7 +13,8 @@ from test_office_broker_scale import EMPTY, NOW, ON, _member, _sample
 from vera_shared.db.models_office_broker_scale import OfficeBrokerScaleLogRow
 from vera_shared.office.executors import broker_scale_log as bl
 from vera_shared.office.executors.broker_runner import BrokerExecutors
-from vera_shared.office.executors.broker_scale import ScaleBoard, ScaleSettings
+from vera_shared.office.executors.broker_scale import ScaleBoard
+from vera_shared.office.executors.broker_scale_settings import ScaleSettings
 
 ROW = OfficeBrokerScaleLogRow
 

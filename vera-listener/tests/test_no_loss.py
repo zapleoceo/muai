@@ -17,7 +17,7 @@ from datetime import datetime
 import numpy as np
 import pytest
 
-import vera_listener.app as app_mod
+import vera_listener.lifecycle as lifecycle_mod
 import vera_listener.outbox as outbox_mod
 import vera_listener.sender as snd
 from vera_listener.app import Listener
@@ -226,7 +226,7 @@ class TestStopKeepsCommands:
 
     def test_command_waiting_for_a_verdict_is_saved_and_sent_once(
             self, tmp_path, monkeypatch):
-        monkeypatch.setattr(app_mod, "STOP_DRAIN_S", 0.2)
+        monkeypatch.setattr(lifecycle_mod, "STOP_DRAIN_S", 0.2)
         gate = threading.Event()
         listener = _listener(tmp_path, _Transcriber(PHRASE, gate), system_speech=True)
         watch = listener._watches[listener.session]
@@ -531,7 +531,7 @@ class TestStopKeepsTheLastPhrase:
         listener = _listener(tmp_path, _Transcriber(PHRASE), system_speech=False)
         listener.jobs = _FastQueue()
         listener.start_worker()
-        listener.jobs.put(app_mod.STOP_JOB)
+        listener.jobs.put(lifecycle_mod.STOP_JOB)
         listener._worker.join(2)
         assert not listener._worker.is_alive()
 

@@ -50,8 +50,8 @@ async def answering_rows(s: AsyncSession, views: Iterable[EventHead]) -> frozens
 
 async def load_questions(s: AsyncSession, views: Iterable[EventView],
                          is_open: Callable[[str, str], bool]) -> dict[int, Question | None]:
-    """На что отвечает событие: вопрос или None, если исходного сообщения не видно. Не ответов в словаре нет.
-    Личное исходное сообщение есть в словаре и без вопроса: оно закрывает и ответ.
+    """На что отвечает событие: исходное сообщение или None, если его не видно. Не ответов в словаре нет.
+    Сообщение без вопроса тоже здесь: закрывает ли оно ответ, решает `kept_out`, а вопрос в нём ищут правила.
 
     Письмо-ответ точного исходного сообщения не называет, поэтому у него тоже None."""
     replies = {v.row_id: event_key(v.source, v.account, parent) if (parent := parent_event_id(v)) else None
@@ -70,7 +70,5 @@ async def load_questions(s: AsyncSession, views: Iterable[EventView],
         if parent is None or parent.ref.revision != revision:
             found[row_id] = None
             continue
-        body, context = message_body(parent.text), contexts.get(parent.row_id, EventContext())
-        if "?" in body or context.private:
-            found[row_id] = Question(parent.ref, body, context)
+        found[row_id] = Question(parent.ref, message_body(parent.text), contexts.get(parent.row_id, EventContext()))
     return found

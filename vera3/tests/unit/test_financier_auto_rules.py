@@ -30,7 +30,13 @@ from test_financier_owner_rules import (  # noqa: F401 — фикстура rule
 )
 from test_financier_passes import CTX
 from vera_shared.db.models_console import ConsoleStudioItemRow as Doc
-from vera_shared.finance import auto_journal, explain_repo, feed
+from vera_shared.finance import (
+    auto_journal,
+    explain_owner_rules,
+    explain_pass,
+    explain_view,
+    feed,
+)
 
 pytestmark = pytest.mark.asyncio
 
@@ -60,14 +66,14 @@ async def _applied(db, clock, ask=None):  # noqa: F811
 async def test_new_operation_is_written_without_offer_or_question(auto_db, clock):  # noqa: F811
     ask, calls = _model(DONE)
     await _applied(auto_db, clock, ask)
-    assert (await explain_repo.explanation_of(2))["explained_by"] == "owner_rule"
+    assert (await explain_view.explanation_of(2))["explained_by"] == "owner_rule"
     assert await suggestions.open_list() == [] and not calls
 
 
 async def test_switched_off_explanations_leave_the_offer(auto_db, clock, monkeypatch):  # noqa: F811
     monkeypatch.setenv("FINANCE_EXPLAIN", "off")
     await _applied(auto_db, clock)
-    assert await explain_repo.explanation_of(2) is None
+    assert await explain_view.explanation_of(2) is None
     assert [offer[1] for offer in await _offers()] == [2]
 
 
@@ -88,17 +94,17 @@ async def test_undone_operation_returns_to_the_owner_as_a_question(auto_db, cloc
     clock.now += HOUR
     await backlog.backlog_pass(CTX, ask)  # повтор: вопрос тот же, правило не вернулось
     assert [r["id"] for r in await suggestions.open_list()] == [row["id"]]
-    assert await explain_repo.explanation_of(2) is None
+    assert await explain_view.explanation_of(2) is None
 
 
 async def test_refusing_an_offer_withdraws_what_the_worker_wrote_meanwhile(auto_db, clock, monkeypatch):  # noqa: F811
     monkeypatch.setenv("FINANCE_EXPLAIN", "off")
     await _applied(auto_db, clock)
     offer, = await suggestions.open_list()
-    assert await explain_repo.apply_rules_to(2, CTX.refs)  # проход F5 успел раньше решения
+    assert await explain_pass.apply_rules_to(2, CTX.refs)  # проход F5 успел раньше решения
     assert await suggestions.reject(offer["id"])
-    assert await explain_repo.explanation_of(2) is None
-    assert await explain_repo.apply_rules_to(2, CTX.refs) is False
+    assert await explain_view.explanation_of(2) is None
+    assert await explain_pass.apply_rules_to(2, CTX.refs) is False
 
 
 async def test_conflicting_rules_do_not_hide_the_operation(auto_db, clock):  # noqa: F811
@@ -118,7 +124,7 @@ async def test_conflicting_rules_do_not_hide_the_operation(auto_db, clock):  # n
 async def test_feed_tells_which_rule_wrote_and_how_wide_it_is(auto_db, clock):  # noqa: F811
     await _applied(auto_db, clock)
     await sql(auto_db, "ALTER TABLE fin_accounts ADD COLUMN source TEXT")
-    rule, = await explain_repo.rules()
+    rule, = await explain_owner_rules.rules()
     shown = await feed.named(CTX.refs, {1, 2})
     assert shown[1]["auto_rule"] is None
     assert (shown[2]["explained_by"], shown[2]["auto_rule"]) == ("owner_rule", {"id": rule.id, "narrowed": False, "count": 1})
@@ -153,15 +159,15 @@ async def test_operation_withdrawn_by_a_revocation_becomes_a_question(auto_db, c
     await _add(auto_db, 2, name="Shop One", at="2026-12-19 10:30:00")
     clock.now = NOW + 60 * HOUR
     await backlog.backlog_pass(ctx)
-    rule = (await explain_repo.explanation_of(2))["rule"]
+    rule = (await explain_view.explanation_of(2))["rule"]
     clock.now += HOUR
     with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(explain_repo, "utc_naive_now", clock)
-        assert await explain_repo.revoke_rule(int(rule.partition(":")[2]))
+        patch.setattr(explain_owner_rules, "utc_naive_now", clock)
+        assert await explain_owner_rules.revoke_rule(int(rule.partition(":")[2]))
     for _ in range(2):
         clock.now += HOUR
         await backlog.backlog_pass(ctx)
-    assert await explain_repo.explanation_of(2) is None
+    assert await explain_view.explanation_of(2) is None
     assert [(r["kind"], r["tx_id"], r["payload"]["source"]) for r in await suggestions.open_list() if r["tx_id"] == 2] == [
         ("question", 2, "undone")]
 
@@ -175,7 +181,7 @@ async def test_half_of_an_own_transfer_only_gets_the_offer_of_the_rule(auto_db, 
     await sql(auto_db, "UPDATE fin_transactions SET account_id = 2 WHERE id = 3")
     clock.now = NOW + 60 * HOUR
     await backlog.backlog_pass(replace(CTX, refs={*CTX.refs, "mono:k2"}))
-    assert await explain_repo.explanation_of(2) is None
+    assert await explain_view.explanation_of(2) is None
     assert [offer[1] for offer in await _offers()] == [2]
 
 
@@ -187,12 +193,12 @@ async def test_late_half_of_a_transfer_takes_the_text_of_the_rule_back(auto_db, 
     await _add(auto_db, 2, name="Shop One", at="2026-12-19 10:30:00")
     clock.now = NOW + 60 * HOUR
     await backlog.backlog_pass(ctx)
-    assert (await explain_repo.explanation_of(2))["explained_by"] == "owner_rule"
+    assert (await explain_view.explanation_of(2))["explained_by"] == "owner_rule"
     await _add(auto_db, 3, name="Зачисление", amount="7", at="2026-12-19 10:31:00")
     await sql(auto_db, "UPDATE fin_transactions SET account_id = 2 WHERE id = 3")
     for _ in range(3):
         clock.now += HOUR
         await backlog.backlog_pass(ctx)
-        assert await explain_repo.explanation_of(2) is None
+        assert await explain_view.explanation_of(2) is None
     assert [offer[1] for offer in await _offers()] == [2]
     assert [r["action"] for r in await auto_journal.entries(ctx.refs)] == ["rolled_back", "applied"]
