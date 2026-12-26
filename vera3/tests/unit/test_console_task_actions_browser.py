@@ -4,8 +4,8 @@ import json
 import pytest
 from test_console_browser import chromium, open_console, served  # noqa: F401
 from vera_shared.room.owner_actions import pause_by_owner
-from vera_shared.room.task_lifecycle import claim
 from vera_shared.room.task_open import open_task
+from vera_shared.room.task_take import claim
 from vera_shared.room.task_wait import wait
 
 DEFAULT = "решение владельца в Пульте"

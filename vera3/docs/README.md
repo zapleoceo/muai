@@ -110,6 +110,7 @@
 | [mcp-hub.md](./mcp-hub.md) | MCP-хаб: один вход `/hub/mcp`, токены и права, журнал |
 | [mcp-events.md](./mcp-events.md) | MCP Events комнаты агентов |
 | [agent-room.md](./agent-room.md) | Комната агентов: переписка и задачи (аренда + fencing) |
+| [room-task-lifecycle.md](./room-task-lifecycle.md) | Жизненный цикл карточки Комнаты по модулям: взятие, правка, освобождение |
 | [agent-runtime.md](./agent-runtime.md) | Логика серверных агентов (`vera_shared/agent_runtime`) |
 | [agent-connectors.md](./agent-connectors.md) | Доступы агентов к коннекторам |
 | [agent-connector-tools.md](./agent-connector-tools.md) | Исполнение инструментов агентов через Хаб |

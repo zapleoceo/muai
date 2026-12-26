@@ -54,7 +54,7 @@ from vera_shared.office.executors.broker_run_state import (
     settled,
 )
 from vera_shared.office.executors.broker_run_store import LEASE_S, led_by_another
-from vera_shared.room import task_lifecycle
+from vera_shared.room import task_update
 from vera_shared.room.ci_hand_in import HandIn
 from vera_shared.room.task_errors import StaleLease
 from vera_shared.voice_help.attest_state import is_attested
@@ -217,9 +217,9 @@ async def _extend(who: LeaseHolder, run: ActiveRun) -> None:
         return
     if run.outcome is None and now - run.read_at >= UNREAD_MAX_S:
         return
-    await task_lifecycle.update(room=run.room, task_id=run.task_id, agent=who.principal,
-                                fencing_token=run.fencing, extend_seconds=LEASE_S,
-                                instance=who.instance)
+    await task_update.update(room=run.room, task_id=run.task_id, agent=who.principal,
+                             fencing_token=run.fencing, extend_seconds=LEASE_S,
+                             instance=who.instance)
     run.extended_at = now
 
 
