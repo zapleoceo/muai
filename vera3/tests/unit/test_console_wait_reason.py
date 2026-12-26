@@ -146,7 +146,7 @@ async def test_facts_of_every_kind(served, chromium):
         assert found["agent"]["waits"] == "Ждём ответ по ревью"
         assert found["agent"]["unblocks"].startswith("Ответ ") and "другого" not in found["agent"]["unblocks"]
         assert found["task"]["waits"] == "закрытия карточки T-42" and found["task"]["unblocks"] == "Закрытие карточки T-42"
-        assert found["hidden"]["unblocks"] == "Закрытие связанной карточки"
+        assert found["hidden"]["unblocks"] == "Закрытие другой карточки"
         assert found["decision"]["kind"] == "decision" and found["decision"]["unblocks"] == "Решение Дмитрия"
         assert found["time"]["waits"] == "Ждём окно релиза" and found["time"]["full"] is None
         assert found["time"]["unblocks"] == "Событие не привязано: снимет срок или шаг исполнителя"

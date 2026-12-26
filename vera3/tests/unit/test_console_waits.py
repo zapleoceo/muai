@@ -1,13 +1,16 @@
 """Поле waits_for доски: кого ждёт карточка, что главнее и чего ответ не раскрывает."""
 from __future__ import annotations
 
+import json
 from datetime import timedelta
 
 import pytest
 from console_kit import client, console_app
 from dashboard.console.areas import WORK_PROJECTS_ENV
+from dashboard.console.pult_dispatch import console_api
 from dashboard.console.queue_changes import queue_changes
 from dashboard.console.queue_view import board_view
+from dashboard.console.wait_numbers import hide_numbers
 from question_kit import for_the_owner
 from sqlalchemy import event
 from vera_shared.db.models_room import (
@@ -16,6 +19,8 @@ from vera_shared.db.models_room import (
     RoomTaskQuestionRow,
     RoomTaskRow,
 )
+from vera_shared.pult_bridge import ACTOR, SEAT
+from vera_shared.room import privacy
 from vera_shared.room.owner_actions import pause_by_owner
 from vera_shared.room.owner_task_actions import snooze_by_owner
 from vera_shared.timeutil import utc_naive_now
@@ -184,6 +189,85 @@ async def test_card_of_another_area_is_not_named(sqlite_db, monkeypatch):
     assert _wait(board["T"]) == {"kind": "task"}
     assert board["both"].waits_for.task_id == "open"
     assert board["same"].waits_for.task_id == "hidden"
+
+
+@pytest.mark.parametrize("actor,session,named", [
+    (None, None, True), ("claude-duet", None, True), ("codex", "DOT", True), ("codex", "s-1", False), ("claude", None, False)])
+async def test_number_of_the_awaited_card_follows_its_visibility(sqlite_db, actor, session, named):
+    now = utc_naive_now()
+    await _seed(sqlite_db, _card("marked", now, personal=True), _card("open", now),
+                _card("T", now, depends_on=["marked"]), _card("both", now, depends_on=["marked", "open"]))
+    caller, seat = ACTOR.set(actor), SEAT.set({"session": session} if session else None)
+    try:
+        board = await _board(now)
+    finally:
+        ACTOR.reset(caller)
+        SEAT.reset(seat)
+    assert board["T"].waits_for.task_id == ("marked" if named else None)
+    assert named or _wait(board["T"]) == {"kind": "task"}
+    assert board["both"].waits_for.task_id == ("marked" if named else "open")
+    with privacy.reading_as(False):
+        assert _wait((await _board(now))["T"]) == {"kind": "task"}
+
+
+@pytest.mark.parametrize("actor,session,named", [
+    ("claude-duet", None, True), ("codex", "DOT", True), ("codex", "s-1", False), ("claude", None, False)])
+async def test_written_reason_follows_the_visibility_of_the_card(sqlite_db, actor, session, named):
+    now = utc_naive_now()
+    reason = "depends_on=marked\nЖдёт: marked, затем marked-2 и open."
+    wait = {"waiting_until": now + timedelta(hours=1), "depends_on": ["marked"], "waiting_reason": reason}
+    await _seed(sqlite_db, _card("marked", now, personal=True), _card("open", now), _card("marked-2", now),
+                _card("T", now, lease_holder=None, lease_until=None, **wait),
+                _event("T", "waiting", now, text=reason, data={"reason": reason}))
+
+    async def read(operation: str, **path) -> str:
+        call = {"kind": "call", "operation": operation, "path": path, "query": {}, "body": None, "offset": 0}
+        if operation == "GET queue/changes":
+            call["query"] = {"since": 0}
+        data = (await console_api().run(actor, {**call, "seat": {"session": session} if session else None}))["data"]
+        found = data if path else next(item for item in data["items"] if item["task_id"] == "T")
+        return json.dumps(found, ensure_ascii=False)
+
+    shown = [await read("GET queue/board"), await read("GET queue"), await read("GET queue/changes"),
+             await read("GET tasks/{room}/{task_id}", room="main", task_id="T")]
+    for text in shown:
+        assert "затем marked-2 и open" in text
+        assert ("Ждёт: marked," in text) == named == ("depends_on=marked" in text)
+        assert named or "Ждёт: другая карточка," in text
+    assert (await _board(now))["T"].attention_reason == reason  # владелец
+
+
+@pytest.mark.parametrize("kind", ["blocked", "progress", "done"])
+async def test_every_journal_entry_follows_the_visibility_of_the_card(sqlite_db, kind):
+    now = utc_naive_now()
+    await _seed(sqlite_db, _card("marked", now, personal=True),
+                _card("T", now, last_progress_text="Нужна marked", note="Нужна marked"),
+                _event("T", kind, now, text="Нужна marked", data={"note": "после marked"}))
+    call = {"kind": "call", "operation": "GET tasks/{room}/{task_id}", "path": {"room": "main", "task_id": "T"},
+            "query": {}, "body": None, "offset": 0}
+    card = (await console_api().run("claude", call))["data"]
+    [entry] = card["events"]
+    assert card["item"]["progress_text"] == card["note"] == "Нужна другая карточка"
+    assert (entry["text"], entry["data"]["note"]) == ("Нужна другая карточка", "после другая карточка")
+    [entry] = (await console_api().run("claude-duet", call))["data"]["events"]
+    assert entry["text"] == "Нужна marked"
+
+
+async def test_number_is_found_next_to_any_sign_and_longer_numbers_stay_whole(sqlite_db):
+    now = utc_naive_now()
+    longer = ["marked-2", "marked.2", "marked:2", "marked_2", "marked2", "un-marked"]
+    await _seed(sqlite_db, _card("marked", now, personal=True), _card("own.er", now, personal=True),
+                *(_card(key, now) for key in longer))
+    signs = [f"{left}{{}}{right}" for left, right in (
+        ("#", ""), ("/", "/"), ("", ":"), ("—", "—"), ("…", "…"), ("(", ")"), ("", "."), ("«", "»"), ("*", "|"))]
+    text = " ".join([*(sign.format("marked") for sign in signs), "own.er", *longer])
+    token = ACTOR.set("claude")
+    try:
+        found = await hide_numbers({"attention_reason": text, "title": text})
+    finally:
+        ACTOR.reset(token)
+    hidden = " ".join([*(sign.format("другая карточка") for sign in signs), "другая карточка", *longer])
+    assert found == {"attention_reason": hidden, "title": text}
 
 
 async def test_secret_like_names_are_dropped(sqlite_db):
