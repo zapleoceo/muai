@@ -32,7 +32,9 @@ function confirmed(r) {
 function missed(r, error, whole) {
   // Сессия закончилась: о ней говорит плашка из api.js, уже показанные данные не меняются.
   if (error?.session && r.state.ready && !r.spec.clearOnDenied) return;
-  const denied = [401, 403].includes(error?.status) || r.state.denied;
+  // A signed but expired session preserves the draft in this tab (#1020).
+  // Revoked/unknown 401 and explicit 403 are real access denials.
+  const denied = ([401, 403].includes(error?.status) && !error?.expired) || r.state.denied;
   r.state = { ...r.state, error, denied, lost: whole || r.state.lost };
   // Question text is private. No stale data after an explicit denial, including 401.
   if (denied && r.spec.clearOnDenied) {
@@ -97,7 +99,7 @@ function full(r) {
   }, (error) => {
     if (gen < r.applied || asked !== r.params) return false;
     // An older successful read must never restore cleared private questions.
-    if (r.spec.clearOnDenied && [401, 403].includes(error?.status)) r.applied = gen;
+    if (r.spec.clearOnDenied && !error?.expired && [401, 403].includes(error?.status)) r.applied = gen;
     missed(r, error, true);
     return false;
   });
@@ -326,6 +328,10 @@ function read(key, load, fresh = FRESH_MS) {
 
 export const invalidate = () => reads.clear();
 export const invalidateTask = (room, id) => reads.delete(JSON.stringify([room, id]));
+/** Task signals have no card key until the queue delta returns: widgets can read in parallel. */
+export function invalidateNonTaskReads() {
+  for (const key of reads.keys()) if (!key.startsWith("[")) reads.delete(key);
+}
 /** Changed-task IDs come from the existing queue delta. Its absent/full fallback
  * keeps the broad invalidation; other widgets still refresh on a task signal. */
 function invalidateTaskReads(keys) {

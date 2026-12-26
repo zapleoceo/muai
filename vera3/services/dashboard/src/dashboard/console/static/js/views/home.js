@@ -69,6 +69,7 @@ export function homeView(root) {
       // Do not preserve private question text or drafts after authorization is revoked.
       if (denied) root.replaceChildren();
       return [h("div", { class: "home" },
+        denied && h("p", { class: "error", role: "alert" }, "Нет доступа к вопросам."),
         asks.length > 0 && h("section", { class: "desk-actions", "data-key": "questions" },
           headline(asks.length),
           h("ul", { class: "bare asks" }, ...askRows(asks, reload))))];

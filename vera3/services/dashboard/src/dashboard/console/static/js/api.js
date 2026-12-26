@@ -69,7 +69,8 @@ export function handleSession401(response) {
   location.replace("./");
 }
 
-export const sessionError = () => Object.assign(new Error(SESSION_ENDED), { status: 401, session: true });
+export const sessionError = (expired = false) => Object.assign(new Error(SESSION_ENDED),
+  { status: 401, session: true, expired });
 
 /** Запрос со сроком на весь ответ, вместе с телом. Сам не повторяется.
  * Запись без ответа могла выполниться, и сообщение говорит об этом. `write: false` у POST, который только читает.
@@ -113,7 +114,7 @@ async function request(path, options, { badGatewayDelays = [], ...limits } = {})
     await new Promise(resolve => setTimeout(resolve, delay));
     ({ response, body } = await exchange(path, options, limits));
   }
-  if (response.status === 401) throw sessionError();
+  if (response.status === 401) throw sessionError(response.headers.get("X-Vera-Session-Reason") === "expired");
   if (!response.ok) {
     const detail = typeof body?.detail === "string" ? body.detail : `Ошибка ${response.status}`;
     throw Object.assign(new Error(detail), {status:response.status});

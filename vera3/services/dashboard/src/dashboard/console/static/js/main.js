@@ -12,7 +12,7 @@ import { createLayout } from "./shell/layout.js";
 import { arrange, reloadArrangement } from "./shell/arrange.js";
 import { watchSignOut } from "./signout.js";
 import { refreshNames } from "./names.js";
-import { invalidate, store } from "./store.js";
+import { invalidate, invalidateNonTaskReads, invalidateTask, store } from "./store.js";
 import { eventView } from "./views/inbox-message.js";
 import { PRESENCE_EVENT } from "./views/agent-presence.js";
 import { taskView } from "./views/task.js";
@@ -46,7 +46,7 @@ function officeOpen(id, params = {}) {
 }
 
 // Only direct links need a new host. Keep the source list, its filters and drafts mounted.
-function detail(key, section, title, mount) {
+function detail(key, section, title, mount, task = null) {
   if (!desk.focus()) desk.open("office", section);
   const panel = desk.windows.get(desk.focus()).panel;
   if (shownCard(panel)?.key === key) return;
@@ -59,13 +59,13 @@ function detail(key, section, title, mount) {
   const root = modal(title);
   root.classList.add("ov");
   root.dataset.card = key;
-  cards.set(root, { key, view: mount(root) });
+  cards.set(root, { key, view: mount(root), task });
   mark();
 }
 
 function openTask(room, taskId) {
   detail("task:" + room + ":" + taskId, "tasks", "Задача " + taskId,
-    root => taskView(root, { params: { room, taskId }, open: officeOpen }));
+    root => taskView(root, { params: { room, taskId }, open: officeOpen }), { room, taskId });
 }
 
 function openEvent(id) {
@@ -74,7 +74,14 @@ function openEvent(id) {
 
 async function refreshCard() {
   const visible = [...desk.windows.values()].filter(w => !w.el.hidden);
-  const results = await Promise.all(visible.map(w => shownCard(w.panel)?.view.refresh({ keepInput: true })));
+  const opened = visible.map(w => shownCard(w.panel)).filter(Boolean);
+  // The stream carries no card key. Read displayed cards now, not after a
+  // potentially slow queue response; other cached cards remain untouched.
+  // Invalidate before starting the reads so two inspectors can coalesce.
+  for (const card of opened) {
+    if (card.task) invalidateTask(card.task.room, card.task.taskId);
+  }
+  const results = await Promise.all(opened.map(card => card.view.refresh({ keepInput: true })));
   return !results.includes(false);
 }
 
@@ -136,7 +143,7 @@ watchSignOut();
 /** Тема `tasks` (или все темы) — ещё и экраны вне хранилища: сводка, SLA, открытая карточка. */
 startLive(async (topics) => {
   if (topics === null || topics.has("tasks")) await refreshNames();
-  // Task detail reads must follow their queue delta. Other topics stay parallel.
+  // Queue and displayed cards read in parallel: a slow board must not delay a question or inspector.
   const tasksChanged = topics?.has("tasks");
   const taskUpdate = tasksChanged ? store.topic("tasks", topics.get("tasks")) : null;
   const jobs = topics === null ? [store.topic("*")] : [...topics].filter(([topic]) => topic !== "tasks")
@@ -149,13 +156,16 @@ startLive(async (topics) => {
   }
   if (topics?.has("inbox") && !topics.has("tasks")) jobs.push(board.inboxChanged());
   if (topics === null || topics.has("tasks")) {
-    // Let the queue delta invalidate changed task details before visible cards read.
-    // Full/resync and keyless changes retain the broad invalidation.
+    // Full/resync retains the broad fallback. For a task topic, refresh only
+    // visible details immediately; the queue delta invalidates other named keys
+    // when it arrives. No screen waits for the queue.
     if (topics === null) invalidate();
     else {
-      const loaded = await taskUpdate;
-      if (!loaded) invalidate();
-      jobs.push(Promise.resolve(loaded));
+      invalidateNonTaskReads();
+      jobs.push(taskUpdate.then(loaded => {
+        if (!loaded) invalidate();
+        return loaded;
+      }));
     }
     jobs.push(desk.refreshVisible(), refreshCard(), board.changed());
   }

@@ -281,6 +281,11 @@ attention as a batch and fetches the matching question rows in one query, rather
 than asking for each complete task card (its history, estimates and accounting).
 Only an uncertain answer submission needs a separate detail read to verify its
 outcome. Confirmed answers are removed immediately. A failed read keeps drafts
-and the previous list with the standard stale notice, except 401/403, which
-clears private questions from the desktop. Task queue delta keys invalidate
-only related cached task details; full/unknown updates invalidate all as before.
+and the previous list with the standard stale notice. A confirmed expired 401
+keeps the draft under the existing session notice (see console-typed-text.md);
+403 clears private questions and shows access denied. A revoked/unknown 401
+clears the screen and redirects to sign-in. Task queue delta keys invalidate
+related cached details. Displayed cards and the desktop refresh in parallel
+with the queue; only displayed details bypass their cache before the delta arrives.
+Full/unknown updates retain the broad cache invalidation fallback. The
+`invalidateNonTaskReads` helper refreshes widget caches without clearing other task details.
