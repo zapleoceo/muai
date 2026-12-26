@@ -594,7 +594,8 @@ push выключен, прочее поведение не меняется.
   `claim`, `update`, `release`, `complete_attested`, `apply_claim`,
   `clear_holder_wait`, `task_dict`, `_locked`, `_require_lease`; ошибки
   `TaskNotFound`, `TaskBusy`, `StaleLease`. Реализация: `task_open.py`
-  (`open_task`), `task_lifecycle.py` (`claim`/`update`/`release`),
+  (`open_task`), `task_take.py` (`claim`), `task_update.py` (`update`), `task_lifecycle.py` (`release`),
+  см. `room-task-lifecycle.md`,
   `task_attested.py` (`complete_attested`), `task_lease.py` (правила аренды над
   заблокированной строкой: `apply_claim`, `clear_holder_wait`, `_require_lease`,
   `RELEASE_STATUSES`, `HELD_STATUSES`), `task_errors.py` (отказы), `task_store.py`

@@ -13,7 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.office import file_barrier
-from vera_shared.room import session_runs, task_lifecycle, task_progress, task_wait
+from vera_shared.room import session_runs, task_progress, task_update, task_wait
 from vera_shared.room.task_fields import check_changes
 from vera_shared.room.task_lease import held_row
 
@@ -53,7 +53,7 @@ async def change(*, room: str, task_id: str, agent: str, fencing_token: int, ins
 
     steps: list[tuple[str, Step]] = [(name, step) for name, given, step in (
         ("run", run, mark),
-        ("fields", fields, lambda s, row: task_lifecycle.update_held(s, row, **fields)),
+        ("fields", fields, lambda s, row: task_update.update_held(s, row, **fields)),
         ("progress", progress, lambda s, row: task_progress.progress_held(s, row, **progress)),
         ("state", state, lambda s, row: task_progress.set_state_held(s, row, **state)),
         ("wait", wait, set_wait)) if given]

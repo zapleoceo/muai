@@ -18,7 +18,7 @@ from vera_mcp.short_tools import MESSAGE_TOOLS, own_cards
 from vera_shared.db.models import EventRow
 from vera_shared.db.models_inbox import InboxItemRow
 from vera_shared.db.models_room import RoomTaskRow
-from vera_shared.room import messages, privacy, task_lifecycle, tasks
+from vera_shared.room import messages, privacy, task_update, tasks
 from vera_shared.room.task_errors import PersonalCard, TaskBusy, TaskNotFound
 from vera_shared.timeutil import utc_naive_now
 
@@ -251,10 +251,10 @@ async def test_a_move_closes_a_card_but_never_opens_it(sqlite_db):
               "fencing_token": held["fencing_token"]}
     assert held["personal"] is False
     for project in ("family", "Vera"):
-        moved = await task_lifecycle.update(**change, project=project)
+        moved = await task_update.update(**change, project=project)
         assert (moved["project"], moved["personal"]) == (project, True)
     await privacy.mark_card(room="main", task_id="own", personal=False, agent="owner")
-    assert (await task_lifecycle.update(**change, project="Vera"))["personal"] is False
+    assert (await task_update.update(**change, project="Vera"))["personal"] is False
 
 
 async def test_a_webhook_carries_the_text_only_to_duet(sqlite_db):

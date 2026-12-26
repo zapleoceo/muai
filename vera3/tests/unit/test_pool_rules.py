@@ -26,7 +26,7 @@ from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
 from vera_shared.office import common_pool
 from vera_shared.office.dispatcher_names import SERVER_DISPATCHER
-from vera_shared.room import task_lifecycle, task_queue, tasks
+from vera_shared.room import task_queue, task_update, tasks
 from vera_shared.room.source_kind import AGENT, writing_as
 from vera_shared.room.task_errors import TaskBusy
 from vera_shared.timeutil import utc_naive_now
@@ -180,8 +180,8 @@ async def test_a_moved_private_card_stays_personal(sqlite_db):
     async with sqlite_db() as db:
         (await db.get(RoomTaskRow, ("main", "own"))).project = "personal"
     with writing_as(AGENT):
-        moved = await task_lifecycle.update(room="main", task_id="own", agent="dot", project="Vera",
-                                            fencing_token=held["fencing_token"])
+        moved = await task_update.update(room="main", task_id="own", agent="dot", project="Vera",
+                                         fencing_token=held["fencing_token"])
     assert (moved["project"], moved["personal"]) == ("Vera", True)
 
 

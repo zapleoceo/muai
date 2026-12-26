@@ -147,9 +147,13 @@ export function liveView(root, load, draw) {
       previous = version;
     } catch (error) {
       if ((board && !root.isConnected) || current !== sequence) return;
-      // Сессия закончилась: об этом говорит одна плашка поверх экрана, сам экран не меняется.
+      // Сессия закончилась: об этом говорит одна плашка поверх экрана, прочитанный экран не меняется.
+      // Ещё не прочитанному сохранять нечего: вместо вечной «Загрузка…» он говорит, что делать.
       if (error.session) {
         clearStale(root);
+        if (previous === undefined) root.replaceChildren(h("p", { class: "muted", role: "status" },
+          "Сессия закончилась, экран не загружен. Войдите и обновите его. ",
+          h("button", { type: "button", class: "text", onclick: () => refresh() }, "Обновить")));
       } else if (background) {
         showStale(root, readAt, () => refresh({ keepInput: true }));
       } else {

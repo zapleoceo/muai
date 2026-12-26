@@ -84,6 +84,31 @@ async def test_session_end_keeps_typed_text_under_one_notice(served, chromium, w
     await page.context.close()
 
 
+async def test_first_load_after_session_end_says_so_instead_of_loading(served, chromium, width):
+    page, _ = await open_console(chromium, served, width)
+    await page.locator("#dock").wait_for()
+    await page.route(API, refuse)
+    await page.evaluate("location.hash = '#task:main:T-held'")
+    card = page.locator("[data-card='task:main:T-held']")
+    note = card.get_by_role("status").filter(has_text=ENDED)
+    await expect(note).to_be_visible()
+    await expect(card.get_by_text("Загрузка…")).to_have_count(0)
+    await expect(page.locator("#session-lost")).to_have_count(1)
+    await reread(page)  # повторный отказ не добавляет второй текст
+    await expect(note).to_have_count(1)
+    assert await no_sideways_scroll(page)
+
+    # После входа плашка уходит сама, экран читается заново одной кнопкой.
+    await page.unroute(API, refuse)
+    await page.evaluate("dispatchEvent(new Event('focus'))")
+    await expect(page.locator("#session-lost")).to_have_count(0)
+    if await note.count():
+        await note.get_by_role("button", name="Обновить", exact=True).click()
+    await expect(card.get_by_label("Ответ", exact=True)).to_be_visible()
+    await expect(note).to_have_count(0)
+    await page.context.close()
+
+
 @pytest.mark.parametrize("reason", ["revoked", "unknown", None, "unexpected"])
 async def test_session_denial_forgets_drafts(served, chromium, width, reason):
     page, card, _ = await card_of(chromium, served, width)

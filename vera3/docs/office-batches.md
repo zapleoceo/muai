@@ -367,7 +367,7 @@ P0 становится доступна, как только держателя
 
 | Путь к держателю | Где | Отказ |
 |---|---|---|
-| Захват по номеру (`room_task_claim`, `task_claim`) | `task_lifecycle.claim` | `TaskBusy` |
+| Захват по номеру (`room_task_claim`, `task_claim`) | `task_take.claim` | `TaskBusy` |
 | Очередь (`room_task_next`, `task_next`), в том числе передатчик голосовых просьб, и спутники офера | `queue_picker.picker` | карточка пропущена |
 | Автоподбор серверного исполнителя | `broker_pickup._take` | карточка пропущена |
 | Приём офера | `accept.office_accept` | `OfferLost` |

@@ -110,6 +110,7 @@
 | [mcp-hub.md](./mcp-hub.md) | MCP-хаб: один вход `/hub/mcp`, токены и права, журнал |
 | [mcp-events.md](./mcp-events.md) | MCP Events комнаты агентов |
 | [agent-room.md](./agent-room.md) | Комната агентов: переписка и задачи (аренда + fencing) |
+| [room-task-lifecycle.md](./room-task-lifecycle.md) | Жизненный цикл карточки Комнаты по модулям: взятие, правка, освобождение |
 | [agent-runtime.md](./agent-runtime.md) | Логика серверных агентов (`vera_shared/agent_runtime`) |
 | [agent-connectors.md](./agent-connectors.md) | Доступы агентов к коннекторам |
 | [agent-connector-tools.md](./agent-connector-tools.md) | Исполнение инструментов агентов через Хаб |
@@ -215,6 +216,7 @@
 | [console-task-card-modules.md](./console-task-card-modules.md) | Экран карточки задачи по модулям |
 | [console-projects.md](./console-projects.md) | Проекты в Офисе |
 | [console-project-filters.md](./console-project-filters.md) | Фильтры во Входящих и на доске задач |
+| [console-inbox-view.md](./console-inbox-view.md) | Экран «Входящие»: из каких модулей он собран |
 | [console-task-source.md](./console-task-source.md) | Источник задачи в Пульте |
 | [console-closure-counts.md](./console-closure-counts.md) | Счётчики закрытий |
 | [console-agents-screen.md](./console-agents-screen.md) | Экран «Агенты» и карточка Сервер-диспетчера |

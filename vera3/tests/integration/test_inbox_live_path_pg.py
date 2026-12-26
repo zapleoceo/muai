@@ -33,7 +33,8 @@ from vera_shared.room.lease_instances import register_instance
 from vera_shared.room.office_notice import manage_notice, notice_status
 from vera_shared.room.task_errors import TaskBusy
 from vera_shared.room.task_events import record_event
-from vera_shared.room.task_lifecycle import claim, release
+from vera_shared.room.task_lifecycle import release
+from vera_shared.room.task_take import claim
 from vera_shared.timeutil import utc_naive_now
 
 MIGRATIONS = Path(__file__).resolve().parents[2] / "infra/migrations"

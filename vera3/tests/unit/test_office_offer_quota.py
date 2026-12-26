@@ -154,4 +154,4 @@ async def test_the_lock_of_the_admission_always_comes_before_the_one_of_the_file
             if "take_turn" in calls:
                 found[f"{path.stem}.{fn.name}"] = calls["take_turn"] < calls["enter"]
     assert found == dict.fromkeys((
-        "task_queue.next_task", "accept.office_accept", "broker_pickup._take", "task_lifecycle.claim", "handoff.accept"), True)
+        "task_queue.next_task", "accept.office_accept", "broker_pickup._take", "task_take.claim", "handoff.accept"), True)
