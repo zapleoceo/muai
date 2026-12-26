@@ -62,6 +62,17 @@ def test_only_interface_changes_and_browser_test_diffs_need_chromium(tmp_path, m
     assert needs_browser(ui, browser)
     assert needs_browser(browser, git("rev-parse", "HEAD"))
 
+    run = subprocess.run
+
+    def fail_git_show(command, **kwargs):
+        if command[:2] == ["git", "show"]:
+            return subprocess.CompletedProcess(command, 128)
+        return run(command, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", fail_git_show)
+    with pytest.raises(RuntimeError, match="Cannot read the changed test"):
+        needs_browser(ui, browser)
+
 
 def test_workflow_requires_premerge_and_browser_scope():
     workflow = yaml.safe_load((VERA.parent / ".github/workflows/deploy.yml").read_text(encoding="utf-8"))

@@ -68,10 +68,16 @@ def needs_browser(base: str, head: str) -> bool:
             continue
         if name.name.endswith("_browser.py"):
             return True
+        readable = False
         for revision in (head, base):
             source = subprocess.run(["git", "show", f"{revision}:{path}"], capture_output=True, check=False)
-            if source.returncode == 0 and uses_chromium(source.stdout):
+            if source.returncode != 0:
+                continue
+            readable = True
+            if uses_chromium(source.stdout):
                 return True
+        if not readable:
+            raise RuntimeError(f"Cannot read the changed test {path} on either revision")
     return changes_dashboard_import(changed)
 
 
