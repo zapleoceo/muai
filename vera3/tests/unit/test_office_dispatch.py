@@ -6,7 +6,14 @@ from datetime import timedelta
 from unittest.mock import AsyncMock, patch
 
 import pytest
-from bot_telegram import dispatcher, help_worker, voice_worker
+from bot_telegram import (
+    dispatch_delivery,
+    dispatch_handoff,
+    dispatch_state,
+    dispatcher,
+    help_worker,
+    voice_worker,
+)
 from bot_telegram.dispatcher import dispatch_one
 from gateway.voice_command import accept_voice_command
 from legacy_cards import legacy_jira_cards
@@ -94,7 +101,7 @@ async def test_agent_card_is_left_to_its_responsible(creator):
 async def test_legacy_office_receipt_wait(monkeypatch, ack):
     task_id = await _office_card(monkeypatch)
     held = await tasks.claim(room=ROOM, task_id=task_id, agent="vera", lease_seconds=60)
-    await dispatcher._attempt(held)
+    await dispatch_delivery._attempt(held)
     if ack:
         await _ack(task_id)
     assert await dispatch_one()
@@ -114,9 +121,11 @@ async def test_legacy_office_receipt_wait(monkeypatch, ack):
 async def test_a_delivered_attested_card_goes_back_without_the_wait_for_its_receipt(monkeypatch):
     task_id = await _office_card(monkeypatch)
     held = await tasks.claim(room=ROOM, task_id=task_id, agent="vera", lease_seconds=60)
-    await dispatcher._attempt(held)
+    await dispatch_delivery._attempt(held)
     await _ack(task_id)
-    monkeypatch.setattr(dispatcher, "is_attested", AsyncMock(return_value=True))
+    attested = AsyncMock(return_value=True)
+    for module in (dispatch_delivery, dispatch_handoff):
+        monkeypatch.setattr(module, "is_attested", attested)
     assert await dispatch_one()
     async with get_session() as db:
         row = await db.get(RoomTaskRow, (ROOM, task_id))
@@ -227,8 +236,9 @@ class Clock:
 @pytest.fixture
 def clock(monkeypatch):
     c = Clock()
-    monkeypatch.setattr(dispatcher, "utc_naive_now", c)
-    monkeypatch.setattr(dispatcher.random, "uniform", lambda a, b: 1.0)
+    for module in (dispatcher, dispatch_delivery, dispatch_handoff):
+        monkeypatch.setattr(module, "utc_naive_now", c)
+    monkeypatch.setattr(dispatch_state.random, "uniform", lambda a, b: 1.0)
     return c
 
 
@@ -260,7 +270,7 @@ async def test_receipt_offers_handoff_keeps_vera_lease_and_no_more_posts():
     assert row.pending_handoff_to == "dot"
     assert row.estimate_hours is None
     assert any(r["ref"] == "handoff_offered: dot" for r in row.refs)
-    assert row.lease_until > utc_naive_now() + timedelta(seconds=dispatcher.LEASE_S)
+    assert row.lease_until > utc_naive_now() + timedelta(seconds=dispatch_state.LEASE_S)
     assert await dispatch_one() is False
     assert len(_dispatch_msgs(await messages_in(ROOM))) == 1
 
@@ -281,7 +291,7 @@ async def test_result_receipt_and_foreign_acks_are_not_delivery_receipt():
 async def test_no_receipt_retries_after_backoff_same_message_id(clock):
     await _open()
     await dispatch_one()
-    clock.advance(dispatcher.RECEIPT_WAIT_S - 1)
+    clock.advance(dispatch_state.RECEIPT_WAIT_S - 1)
     assert await dispatch_one() is False
     clock.advance(2)
     assert await dispatch_one() is True  # повтор
@@ -289,7 +299,7 @@ async def test_no_receipt_retries_after_backoff_same_message_id(clock):
     assert any(r["ref"] == "dispatch_attempts: 2" for r in row.refs)
     assert row.status == "in_progress"
     assert len(_dispatch_msgs(await messages_in(ROOM))) == 1  # тот же id — дедуп
-    clock.advance(dispatcher.RECEIPT_WAIT_S * 2 + 1)
+    clock.advance(dispatch_state.RECEIPT_WAIT_S * 2 + 1)
     await _ack()
     assert await dispatch_one() is True
     (row,) = await tasks_in(ROOM)
@@ -301,12 +311,12 @@ async def test_three_misses_block_task_visibly(clock):
     await _open()
     await dispatch_one()
     for attempt in (1, 2):
-        clock.advance(dispatcher.RECEIPT_WAIT_S * 2 ** attempt)
+        clock.advance(dispatch_state.RECEIPT_WAIT_S * 2 ** attempt)
         assert await dispatch_one() is True
-    clock.advance(dispatcher.RECEIPT_WAIT_S * 8)
+    clock.advance(dispatch_state.RECEIPT_WAIT_S * 8)
     assert await dispatch_one() is True
     (row,) = await tasks_in(ROOM)
-    assert row.status == "blocked" and row.note == dispatcher.BLOCKED_NOTE
+    assert row.status == "blocked" and row.note == dispatch_state.BLOCKED_NOTE
     assert row.lease_holder is None
     assert await dispatch_one() is False
     assert len(_dispatch_msgs(await messages_in(ROOM))) == 1
@@ -357,7 +367,7 @@ async def test_restart_after_post_before_ref_does_not_duplicate_post():
     await _open()
     task = await next_task(room=ROOM, agent="vera", project="Vera", lease_seconds=60,
                            session=None, account=None)
-    await dispatcher._post(task)  # процесс «упал» до ref и release
+    await dispatch_delivery._post(task)  # процесс «упал» до ref и release
     await tasks.release(room=ROOM, task_id="T1", agent="vera",
                         fencing_token=task["fencing_token"], status="open")
     assert await dispatch_one() is True
@@ -395,7 +405,7 @@ async def test_fencing_respected_when_lease_lost():
         await tasks.claim(room=ROOM, task_id="T1", agent="codex", lease_seconds=600)
         return "dispatch-T1"
 
-    with patch.object(dispatcher, "_post", steal):
+    with patch.object(dispatch_delivery, "_post", steal):
         assert await dispatch_one() is True
     (row,) = await tasks_in(ROOM)
     assert row.lease_holder == "codex" and row.status == "in_progress"
@@ -405,21 +415,21 @@ async def test_fencing_respected_when_lease_lost():
 @uses_db
 async def test_post_failures_count_with_backoff_then_block(clock):
     await _open()
-    with patch.object(dispatcher, "_post", AsyncMock(side_effect=RuntimeError("down"))):
+    with patch.object(dispatch_delivery, "_post", AsyncMock(side_effect=RuntimeError("down"))):
         assert await dispatch_one() is True
         (row,) = await tasks_in(ROOM)
         assert row.status == "in_progress" and not any(
             r["ref"].startswith("dispatched:") for r in row.refs)
         assert await dispatch_one() is False  # не горячий цикл: ждёт паузу
         for attempt in (2, 3):
-            clock.advance(dispatcher.RECEIPT_WAIT_S * 2 ** attempt)
+            clock.advance(dispatch_state.RECEIPT_WAIT_S * 2 ** attempt)
             assert await dispatch_one() is True
             (row,) = await tasks_in(ROOM)
             assert any(r["ref"] == f"dispatch_attempts: {attempt}" for r in row.refs)
-        clock.advance(dispatcher.RECEIPT_WAIT_S * 8)
+        clock.advance(dispatch_state.RECEIPT_WAIT_S * 8)
         assert await dispatch_one() is True
     (row,) = await tasks_in(ROOM)
-    assert row.status == "blocked" and row.note == dispatcher.BLOCKED_NOTE
+    assert row.status == "blocked" and row.note == dispatch_state.BLOCKED_NOTE
     assert await dispatch_one() is False
 
 
@@ -512,20 +522,20 @@ async def test_untrusted_held_task_is_never_offered():
 async def test_offer_not_accepted_in_time_is_cancelled_retried_then_blocked(clock):
     await _offered()
     for attempt in (2, 3):
-        clock.advance(dispatcher.RECEIPT_WAIT_S * 2 ** attempt + 1)
+        clock.advance(dispatch_state.RECEIPT_WAIT_S * 2 ** attempt + 1)
         assert await dispatch_one() is True  # снять предложение, пауза
         (row,) = await tasks_in(ROOM)
         assert row.pending_handoff_to is None and row.lease_holder == "vera"
         assert any(r["ref"] == f"dispatch_attempts: {attempt}" for r in row.refs)
         assert await dispatch_one() is False  # пауза: сразу не предлагаем
-        clock.advance(dispatcher.RECEIPT_WAIT_S * 2 ** attempt + 1)
+        clock.advance(dispatch_state.RECEIPT_WAIT_S * 2 ** attempt + 1)
         assert await dispatch_one() is True  # новое предложение
         (row,) = await tasks_in(ROOM)
         assert row.pending_handoff_to == "dot"
-    clock.advance(dispatcher.RECEIPT_WAIT_S + 1)
+    clock.advance(dispatch_state.RECEIPT_WAIT_S + 1)
     assert await dispatch_one() is True
     (row,) = await tasks_in(ROOM)
-    assert row.status == "blocked" and row.note == dispatcher.OFFER_BLOCKED_NOTE
+    assert row.status == "blocked" and row.note == dispatch_state.OFFER_BLOCKED_NOTE
     assert len(_dispatch_msgs(await messages_in(ROOM))) == 1
 
 
@@ -556,7 +566,7 @@ async def test_restart_while_offer_pending_makes_single_offer():
 @uses_db
 async def test_accept_after_expiry_cancel_is_refused_by_fencing(clock):
     await _offered()
-    clock.advance(dispatcher.RECEIPT_WAIT_S * 2 + 1)
+    clock.advance(dispatch_state.RECEIPT_WAIT_S * 2 + 1)
     await dispatch_one()  # предложение снято
     with pytest.raises(handoff.HandoffError):
         await handoff.accept(room=ROOM, task_id="T1", agent="dot")
@@ -567,7 +577,7 @@ async def test_accept_after_expiry_cancel_is_refused_by_fencing(clock):
 async def test_accept_before_lapse_wins_and_dispatcher_steps_aside(clock):
     await _offered()
     await handoff.accept(room=ROOM, task_id="T1", agent="dot")
-    clock.advance(dispatcher.RECEIPT_WAIT_S * 2)
+    clock.advance(dispatch_state.RECEIPT_WAIT_S * 2)
     assert await dispatch_one() is False  # аренда у dot, vera не вмешивается
     (row,) = await tasks_in(ROOM)
     assert row.lease_holder == "dot" and row.fencing_token == 2
