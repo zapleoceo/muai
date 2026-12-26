@@ -8,7 +8,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import Field
 from vera_shared import flags
 from vera_shared.office.access_library import assignment_view
-from vera_shared.office.executors.broker_returns import return_hint
+from vera_shared.office.executors.broker_return_hint import return_hint
 from vera_shared.room import (
     estimate,
     office_notice,

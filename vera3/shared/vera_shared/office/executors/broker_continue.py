@@ -11,7 +11,7 @@ from dataclasses import replace
 import httpx
 
 from vera_shared.office.executors.broker_pr import previous_pull
-from vera_shared.office.executors.broker_returns import FROM_BASE, Rework
+from vera_shared.office.executors.broker_return_kinds import FROM_BASE, Rework
 
 log = logging.getLogger(__name__)
 

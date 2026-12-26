@@ -17,7 +17,7 @@ from vera_shared.office.batch_claims import untouched_fences
 from vera_shared.office.batch_quota import nobody_has_room
 from vera_shared.office.batches import URGENT, batch_mode
 from vera_shared.office.dispatch import quota_waits
-from vera_shared.office.executors.broker_returns import RETURNED
+from vera_shared.office.executors.broker_return_record import RETURNED
 from vera_shared.office.files_in_work import files_free_since, files_wait
 from vera_shared.office.name_book import shown_name
 from vera_shared.office.self_pickup import in_self_pickup, is_self_pickup
