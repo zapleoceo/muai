@@ -8,7 +8,7 @@ arrive through the gateway.
 | Source | Container | Path into `events` |
 |---|---|---|
 | telegram | `vera3-ingestor-telegram` | `insert_events()` (`ingestor_telegram/userbot.py`) |
-| gmail | `vera3-ingestor-gmail` | `insert_events()` (`ingestor_gmail/poller.py`) |
+| gmail | `vera3-ingestor-gmail` | `insert_events()` (`ingestor_gmail/mailbox_sync.py`) |
 | slack | `vera3-ingestor-slack` | `insert_events()` (`ingestor_slack/store.py`) |
 | whatsapp | `vera3-ingestor-whatsapp` | `POST /event/whatsapp` (`ingestor-whatsapp/delivery.mjs`) |
 | zalo | `vera3-ingestor-zalo` | `POST /event/zalo` (`ingestor-zalo/delivery.mjs`) |
@@ -276,7 +276,7 @@ telegram/slack/trello свои `[:8000]` сохранили: у них до по
   within their mailbox. Attachment lookup accepts both formats. Backfill uses
   the same keys and does not advance the live cursor.
 - In `poller.py`, `schedule` keeps a separate `Mailbox` for every active
-  account. Each `Sync` reads pages with `history_pages` in `gmail_api.py`.
+  account. Each `Sync` (`mailbox_sync.py`) reads pages with `history_pages` in `gmail_api.py`.
   On `HistoryExpired`, `snapshot_id` anchors a scan through `list_pages`.
   The store checks `still_current` before writing. The shared Gmail ID
   helpers use `event_key` for insertion and `message_id` for retrieval.
@@ -315,8 +315,11 @@ FROM sample
   с alias `(gmail, email)` — см. `docs/identity.md`. Кросс-канальное слияние
   с telegram-сущностями — через LLM-предложения Веры в «Вера» → «Дубли».
 - Accounts: 3 (два личных ящика Gmail и рабочий).
-- Code layout (2026-11-12): `poller.py` — курсор (`build_query`), дедуп по БД
-  (`filter_new_ids`), прогон `poll_account` и `main_loop`; HTTP к Google —
+- Code layout (2026-11-12, поллер разделён 2026-12-26 — `gmail-poller.md`):
+  `poller.py` — `schedule` и `main_loop`; опрос ящика `poll_account` —
+  `mailbox_poll.py`; прогон `Sync` — `mailbox_sync.py`; `Mailbox` —
+  `mailbox.py`; курсор (`build_query`) и дедуп по БД (`filter_new_ids`) —
+  `gmail_cursor.py`; HTTP к Google —
   `gmail_api.py` (`refresh_access`, `fetch_message_ids`, `fetch_full_messages`,
   `fetch_messages`, `TokenRevoked`, `ScopeInsufficient`); MIME → событие —
   `message_parse.py` (`_extract_text`, `correspondent_of`, `_format_event`);

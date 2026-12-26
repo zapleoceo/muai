@@ -23,7 +23,7 @@ from vera_shared.office.images import read_image
 from vera_shared.office.intake_input import IMAGE_MIMES
 from vera_shared.office.message_files import message_files
 from vera_shared.office.runtime_snapshot import PREFIX, validate_runtime_publication
-from vera_shared.room import messages, privacy, questions, task_queue
+from vera_shared.room import messages, privacy, questions, queue_list
 from vera_shared.room.lease_check import SEPARATOR
 from vera_shared.room.office_room_attestation import (
     DESTINATION as CLOSURE_DESTINATION,
@@ -170,7 +170,7 @@ async def room_inbox(
                                          to=to, kind=kind, exclude_system=exclude_system,
                                          task_id=task_id, session=session,
                                          reserved=configured_agents())
-    mine = await task_queue.held_by(room=_room(room), agent=me)
+    mine = await queue_list.held_by(room=_room(room), agent=me)
     from vera_shared.room.qa_queue import instructions
     qa = await instructions(room, mine)
     viewed = messages_view(items, max_body_chars)

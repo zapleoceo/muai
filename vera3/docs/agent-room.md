@@ -371,7 +371,7 @@ MCP-инструменты поверх журнала шага 1 (код — `v
   состояния для PM и метрик не меняются.
   `room_tasks` получил
   фильтр `queue`: `open` — все незавершённые, `unclaimed` — незавершённые без живой аренды
-  (свободные и с истёкшей арендой), кроме тех, чей срок ожидания ещё не наступил. Код — `vera_shared/room/task_queue.py`
+  (свободные и с истёкшей арендой), кроме тех, чей срок ожидания ещё не наступил. Код — `vera_shared/room/queue_list.py`
   (`list_tasks`, `held_by`) и `task_attention.py` (`attention_map`, `tasks_with_attention`:
   вопросы, паузы и захваты подтягиваются тремя запросами на весь список).
 - `room_task_wait(task_id, fencing_token, until_seconds, reason, decision_owner?, ci?)` — ставит
@@ -584,7 +584,8 @@ push выключен, прочее поведение не меняется.
 - `vera_shared/room/task_events.py` — `record_event`, `list_events`, `event_dict`.
 - `vera_shared/room/attention.py`, `task_attention.py`, `task_queue.py`, `task_wait.py`,
   `task_fields.py` — шаг 2b (см. выше); `list_tasks` переехал из `tasks.py` в
-  `task_queue.py`, захват вынесен в `apply_claim` (`tasks.py`).
+  `queue_list.py`, захват вынесен в `apply_claim` (`tasks.py`). Модули очереди —
+  [room-task-queue.md](./room-task-queue.md).
 - `vera_shared/room/messages.py` — `post_message`, `inbox`, `ack` (курсор только
   растёт), `history`, `message_dict`; ошибка `MessageConflict`.
 - `vera_shared/room/tasks.py` — фасад (с 2026-11-12): реэкспортирует `open_task`,
@@ -596,7 +597,7 @@ push выключен, прочее поведение не меняется.
   заблокированной строкой: `apply_claim`, `clear_holder_wait`, `_require_lease`,
   `RELEASE_STATUSES`, `HELD_STATUSES`), `task_errors.py` (отказы), `task_store.py`
   (SQL: `_locked`, `get_task_row`, `last_done_event`, `lock_receipt`,
-  `receipt_already_used`). `list_tasks` живёт в `task_queue.py`.
+  `receipt_already_used`). `list_tasks` живёт в `queue_list.py`.
 - `vera_mcp/room_tools.py` — тонкие MCP-инструменты, список `ROOM_TOOLS`.
 - Тесты: `tests/unit/test_mcp_room_tools.py`, `tests/unit/test_mcp_room_auth.py`;
   гонки на живом Postgres — `tests/integration/test_room_pg.py` (порядок фиксации,
