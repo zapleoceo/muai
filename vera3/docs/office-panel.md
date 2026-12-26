@@ -291,6 +291,11 @@ AIbroker (маршрут `/management/usage` со скоупом `usage:read`); 
 `tests/unit/test_console_login_e2e.py` (Chromium, прокладка с правилом nginx
 `proxy_pass …/console/`, подмена скрипта виджета, CSP, успех, чужая подпись, чужой id, откат).
 
+Описание API не публикуется: `app.py` создаёт FastAPI с `docs_url=None`, `redoc_url=None`, `openapi_url=None`,
+поэтому `/docs`, `/redoc` и `/openapi.json` без входа отвечают 404 (раньше 200 со списком методов Пульта).
+Схема в коде строится как раньше (`app.openapi()`); каталог операций читает её из собственного приложения
+`pult_dispatch`, по HTTP `/openapi.json` не читает никто. Тест: `tests/unit/test_dashboard_api_docs_closed.py`.
+
 Заголовки защиты и кэша на всех ответах приложения ставит одна middleware `SecurityHeaders`
 (`console/headers.py`), её подключает `app.py`. Все приватные ответы Пульта (`/console…`, `/console-sso`,
 `/api/tg_login`, включая отказы) идут с `Cache-Control: no-store` и `Referrer-Policy: no-referrer` (`is_private`).
