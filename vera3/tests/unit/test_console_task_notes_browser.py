@@ -1,5 +1,6 @@
 """Owner notes survive a reload on the same card, including multiline text."""
 import pytest
+from playwright.async_api import expect
 from test_console_browser import chromium, open_console, served  # noqa: F401
 
 
@@ -18,3 +19,39 @@ async def test_owner_note_in_card_history(served, chromium):  # noqa: F811
     assert not await note.locator("b").count()
     assert page.url.endswith("#task:main:T-held")
     assert not problems
+
+
+@pytest.mark.asyncio
+async def test_owner_note_retries_the_same_client_id_after_a_connection_drop(served, chromium):  # noqa: F811
+    """A new UUID for each submit in task-note.js makes the two request bodies differ."""
+    page, problems = await open_console(chromium, served, 375, "#task:main:T-held")
+    sent = []
+
+    async def interrupt_first_note(route):
+        sent.append(route.request.post_data_json)
+        if len(sent) == 1:
+            await route.abort("failed")
+        else:
+            await route.continue_()
+
+    try:
+        await page.route("**/api/tasks/main/T-held/notes", interrupt_first_note)
+        card = page.locator("[data-card='task:main:T-held']")
+        await card.get_by_text("Добавить замечание", exact=True).click()
+        field = card.get_by_label("Замечание", exact=True)
+        submit = card.get_by_role("button", name="Сохранить замечание")
+        note = "Повтор после обрыва соединения"
+        await field.fill(note)
+        async with page.expect_response("**/api/tasks/main/T-held"):
+            await submit.click()
+        await expect(field).to_have_value(note)
+        await expect(submit).to_be_enabled()
+        await expect(card.locator(".story-text").filter(has_text=note)).to_have_count(0)
+
+        await submit.click()
+        await expect(card.locator(".story-text").filter(has_text=note)).to_have_count(1)
+        assert len(sent) == 2 and sent[0] == sent[1]
+        assert sent[0]["text"] == note and sent[0]["client_id"]
+        assert not [problem for problem in problems if "net::ERR_FAILED" not in problem]
+    finally:
+        await page.context.close()
