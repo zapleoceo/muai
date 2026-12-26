@@ -6,9 +6,8 @@ Verified help commands first get Vera's preliminary answer (quick brain mode or
 executor review. The executor either confirms (`VERA_PRELIMINARY_CONFIRMED`, no
 second message) or supplements (one final). Doubts about the source still require owner confirmation. Help commands never
 run the personal-memory brain as a second final executor. `deliver_answer` also
-rejects help finals at its delivery boundary, including after restart.
-`claim_unless_accepted` retains Room-first lock ordering and reserves help finals
-for the executor before or after handoff acceptance. Dispatch ACK and an offered
+rejects help finals at its delivery boundary, including after restart, so the
+help final always belongs to the executor before or after handoff acceptance. Dispatch ACK and an offered
 handoff are not execution acceptance; the existing fenced Room acceptance remains
 authoritative. No new access, source credentials, or periodic publisher is added.
 

@@ -12,7 +12,6 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta
 from html import escape
 
@@ -20,6 +19,7 @@ from vera_shared.db.models_voice import VoiceCommandRow
 from vera_shared.redact import redact_secrets
 from vera_shared.room.jira_only import JIRA_NOTICE, JiraOnly
 from vera_shared.room.office_report import task_link
+from vera_shared.telegram_send import Send
 from vera_shared.timeutil import utc_naive_now
 from vera_shared.voice_commands import (
     claim_command,
@@ -82,9 +82,6 @@ log = logging.getLogger(__name__)
 POLL_S = 2.0
 #: Зависшие ищем реже: порог зависания десять минут, минута к нему ничего не меняет.
 REVIVE_EVERY_S = 60.0
-#: `Send(html, plain)` → id отправленного сообщения. plain — запасной текст на
-#: случай, если Telegram отклонит HTML (см. formatting.plain_fallback).
-Send = Callable[[str, str], Awaitable[int]]
 
 #: Строки, по которым открывается срочная задача. `confirm` — от версии с
 #: кнопкой «Это ты сказал?»: такие строки теперь открываются так же.

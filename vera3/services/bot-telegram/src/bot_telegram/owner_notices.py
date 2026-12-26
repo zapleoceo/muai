@@ -2,11 +2,10 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Awaitable, Callable
 from datetime import datetime
 from html import escape
 
-from vera_shared.voice_help.delivery_claim import classify_send_error
+from vera_shared.telegram_send import Send, classify_send_error
 from vera_shared.voice_help.owner_notice import (
     CLAIMED,
     ERROR,
@@ -24,7 +23,6 @@ from vera_shared.voice_help.sent_echo import remember_sent, seen_sent
 from bot_telegram.formatting import TELEGRAM_MAX_CHARS
 
 log = logging.getLogger(__name__)
-Send = Callable[[str, str], Awaitable[int]]
 
 
 async def deliver_notices(send: Send, now: datetime) -> int:

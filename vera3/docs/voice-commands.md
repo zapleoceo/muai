@@ -302,12 +302,12 @@ title, next_action, refs (`source_ref`, сомнения) и пост. Собы�
 `kind`, `confidence`, `source`, `help_state`, `task_id`, `task_opened_at`,
 `taken_by`/`taken_at`, `escalated_at`, `reminded_at` (`confirm_asked_at`
 остался от версии с кнопкой и больше не пишется). Переходы: `mark_opened`, `hold_command` (`status=HELD`=`opened` — не
-`pending`, бот её снова не возьмёт, и не `done`, пока задачу не взяли),
-`release_held` (на taken/closed → `done`, текст стирается),
-`watched_help`, `mark_taken`, `mark_escalated`, `mark_holder_lost`,
-`mark_closed` (задачу отменили, не взяв). Строки `help_state='confirm'` от
+`pending`, бот её снова не возьмёт, и не `done`, пока просьбу не закрыли: в `done` строку переводит само закрытие
+вместе с `help_state='closed'`, текст при этом стирается),
+`watched_help`, `mark_taken`, `mark_escalated`, `mark_holder_lost`. Строки `help_state='confirm'` от
 прежней версии бот открывает как `ready`; `asked` (ждали «Да») остаются в
-`waiting` и не исполняются.
+`waiting` и не исполняются. Старые ключи `source.help_notice_*` (сообщения об этапах, их больше нет) в строках
+остаются, но не читаются и не показываются в диагностике.
 
 **Кто взял** (`voice_help/tracking.py`): `task_holder` — только
 ТЕКУЩИЙ держатель: `room_tasks.lease_holder` не `vera`, `lease_until` в будущем и в
@@ -379,8 +379,14 @@ sends a help final. Reservations and real receipts are atomic with queue state;
 an unknown outcome is checked against the chat and repeated once with a note.
 Every ending gives the owner one honest message. See [Listener result ownership and current facts](voice-result-repair.md)
 for state transitions, scoped diagnostics and regression coverage. Existing
-`delivery_claim.claim`/`settle`/`update_source`/`classify_send_error`,
+`delivery_claim.claim`/`settle`/`update_source`,
 `result_state.move`/`record_error`/`record_receipt`/`executor_result`/`parse_since`, and `voice_commands.get_command` remain.
+
+**Отправка в Telegram** (`vera_shared/telegram_send.py`, с 26.12.2026). Здесь один раз объявлен вид отправителя
+`Send(html, plain)` → номер сообщения и лежит `classify_send_error`: `error` — Telegram точно не доставил, повтор
+безопасен; `unknown` — исход неизвестен. Ими пользуются голосовые просьбы, вопросы и уведомления Офиса, исходящие
+владельцу (`owner_mail/box.py`) и подтверждение отправок Duet. У `owner_mail_worker` свой вид отправителя: он
+передаёт ещё `reply_to`.
 
 
 **Ошибка предварительного ответа**. Пока задача в работе, передаётся или ожидает

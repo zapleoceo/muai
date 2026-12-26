@@ -8,7 +8,7 @@ from datetime import UTC, datetime
 
 from vera_shared import flags
 from vera_shared.room.office_notice import claim_notice, settle_notice
-from vera_shared.voice_help.delivery_claim import classify_send_error
+from vera_shared.telegram_send import classify_send_error
 
 from bot_telegram.office_links import numbered_message
 
