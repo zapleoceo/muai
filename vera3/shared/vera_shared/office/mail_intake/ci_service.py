@@ -22,7 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared import flags
 from vera_shared.db.engine import get_session
-from vera_shared.office.mail_intake import ci_github, ci_rules, trust
+from vera_shared.office.mail_intake import ci_github, ci_mark_proof, ci_rules, trust
 from vera_shared.office.mail_intake import repository as repo
 from vera_shared.office.mail_intake.ci_github import GithubRateLimited, GithubUnavailable, RunFacts
 from vera_shared.office.mail_intake.ci_mail import CiMail, failure_repo, run_from_text
@@ -44,6 +44,7 @@ class Verified:
     prs: tuple[int, ...]
     skip: str | None
     jobs: tuple[str, ...] = ()
+    mark_proof: dict[str, Any] | None = None
 
 
 def mode() -> str:
@@ -55,11 +56,12 @@ async def _verify(http: httpx.AsyncClient, ci: CiMail) -> Verified:
     run = await ci_github.fetch_run(http, ci.repo, ci.run_id)
     skip = ci_rules.skip_reason(run, None)
     if skip:
-        return Verified(run, run.pr_numbers, skip)
+        return Verified(run, run.pr_numbers, skip, mark_proof=ci_mark_proof.for_run(run, run, skip))
     newest = await ci_github.latest_on_branch(http, run)
     skip = ci_rules.skip_reason(run, newest)
     if skip:
-        return Verified(run, run.pr_numbers, skip)
+        return Verified(run, run.pr_numbers, skip,
+                        mark_proof=ci_mark_proof.for_run(run, newest, skip))
     prs = run.pr_numbers
     if not prs and run.event == "push":
         prs = await ci_github.prs_of_commit(http, run.repo, run.head_sha)
@@ -119,7 +121,9 @@ async def _record(event_id: int, key: str, v: Verified | None, reason: str | Non
             decision, tasks, reason = await _route(s, v, key, now, dry)
         if decision != "duplicate":
             await repo.add_item(s, key=key, kind="ci", decision=decision, reason=reason,
-                                task_ids=tasks, now=now)
+                                task_ids=tasks, now=now,
+                                data=(v.mark_proof if v and not dry and decision == "ignored"
+                                      else None))
         if not dry:
             await repo.bind_attempt(s, event_id, key, tasks, now)
         await repo.set_cursor(s, CONSUMER, event_id, now)

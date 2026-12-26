@@ -78,6 +78,7 @@
 | `INBOX_STORE` | mode | пусто | kv, tables, иначе отказ запуска | 2027-03-31 | dashboard, dispatcher, finance | Откуда читать разбор; пусто — таблицы. |
 | `INBOX_OWNER_RULES` | text | пусто | текст | постоянный | dashboard, dispatcher, mcp, bot-telegram, finance | Правила владельца, если их нет в Пульте; пусто — правила в коде. |
 | `GMAIL_MARK_READ` | mode | `off` | off, dry_run, on | постоянный | dashboard, dispatcher, finance, ingestor-gmail | Отмечать разобранные рассылки прочитанными в Gmail. |
+| `GMAIL_MARK_READ_EXACT` | text | пусто | текст | постоянный | dashboard, dispatcher, finance, ingestor-gmail | Пилот по точным парам ящик/письмо; не задан — прежний режим, пустой — никого. |
 | `GMAIL_ATTACHMENT_TEXT` | toggle | `off` | on, off | постоянный | ingestor-gmail | Читать текст вложений личных ящиков. |
 | `DISPATCHER_MODE` | mode | `off` | off, live | постоянный | dashboard, dispatcher | Сервер-диспетчер входящих. |
 | `DISPATCHER_NAME` | mode | `Acer_Dispatcher` | Acer_Dispatcher, Server_Dispatcher | постоянный | dashboard, dispatcher, mcp, bot-telegram, finance | Имя, под которым пишет диспетчер. |

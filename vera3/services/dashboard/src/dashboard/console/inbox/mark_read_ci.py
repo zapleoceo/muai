@@ -7,7 +7,7 @@ from sqlalchemy import select
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_office_mail import OfficeMailItemRow as Signal
 from vera_shared.db.models_room import RoomTaskRow as Task
-from vera_shared.office.mail_intake import trust
+from vera_shared.office.mail_intake import ci_mark_proof, trust
 from vera_shared.office.mail_intake.ci_mail import failure_repo, run_links
 from vera_shared.office.mail_intake.ci_rules import (
     SUCCEEDED,
@@ -21,7 +21,12 @@ from vera_shared.room.task_status import LIVE_STATUSES
 from vera_shared.timeutil import utc_naive_now
 
 from dashboard.console.inbox.ci import ci_notice
-from dashboard.console.inbox.mark_read_gate import OPEN, RUN_SUBJECT, may_mark_read
+from dashboard.console.inbox.mark_read_gate import (
+    OPEN,
+    RUN_SUBJECT,
+    may_mark_read,
+    sensitive,
+)
 from dashboard.console.inbox.policy import Row, visible, work
 from dashboard.console.waits import OWNER_NAMES
 
@@ -78,7 +83,7 @@ async def _with_developer(keys: list[str]) -> bool:
     return True
 
 
-async def _settled(row: Row, receipt: Row) -> bool:
+async def _settled(row: Row, receipt: Row, *, exact: bool = False) -> bool:
     key = checked_key(row, receipt)
     if key is None:
         return False
@@ -89,14 +94,19 @@ async def _settled(row: Row, receipt: Row) -> bool:
     decision, tasks = receipt.get("decision"), receipt.get("task_ids")
     if item.decision == "ignored":
         return (item.reason in NOTHING_TO_DO and decision == "memory"
-                and not tasks and not receipt.get("task_id"))
+                and not tasks and not receipt.get("task_id")
+                and (not exact or ci_mark_proof.valid(item.data, key, item.reason)))
+    if exact:
+        return False  # a card taken by a developer is not a harmless processed failure
     return (item.decision in LINKED and decision == "action" and bool(tasks)
             and tasks == item.task_ids and receipt.get("task_id") == tasks[0]
             and await _with_developer(tasks))
 
 
-async def admitted(row: Row, receipt: Row | None) -> bool:
-    """A CI letter the Office has checked waits for its card; the rest follow the general rule."""
+async def admitted(row: Row, receipt: Row | None, *, exact: bool = False) -> bool:
+    """The pilot is strictly CI with stored harmless proof, not the general mailing rule."""
+    if exact and sensitive(row):
+        return False
     if ci_notice(row) and receipt and receipt.get("ci_key"):
-        return await _settled(row, receipt)
-    return may_mark_read(row, receipt)
+        return await _settled(row, receipt, exact=exact)
+    return not exact and may_mark_read(row, receipt)

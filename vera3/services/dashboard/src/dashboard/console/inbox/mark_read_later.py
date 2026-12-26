@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from collections import Counter
 
-from sqlalchemy import String, cast, or_, select
+from sqlalchemy import String, and_, cast, func, or_, select
 from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow as E
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
@@ -11,6 +11,7 @@ from vera_shared.db.models_mcp import McpAuditRow as Audit
 from vera_shared.db.models_office_mail import OfficeMailItemRow as Signal
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.ingest import gmail_mark_read
+from vera_shared.ingest.gmail_ids import event_key
 from vera_shared.office.mail_intake.repository import ROOM
 from vera_shared.timeutil import utc_naive_now
 
@@ -25,12 +26,17 @@ LETTERS, ASKED, TRIES = 500, 50, 3
 async def _unanswered() -> dict[int, Signal]:
     """Fresh letters with a checked attempt and no final answer; a temporary one is asked TRIES times."""
     since = utc_naive_now() - WINDOW
+    scope = gmail_mark_read.exact_scope()
+    if scope is not None and not scope:
+        return {}
+    exact = (or_(*(and_(func.lower(E.account) == account, E.source_event_id.in_((mid, event_key(account, mid))))
+                   for account, mid in scope)) if scope is not None else True)
     async with get_session() as s:
         letters = dict((await s.execute(
             select(E.id, Signal)
             .join(Item, (Item.kind == repo.RECEIPT) & (Item.id == cast(E.id, String)))
             .join(Signal, Signal.key == Item.body["ci_key"].as_string())
-            .where(E.source == "gmail", E.occurred_at >= since, E.received_at >= since,
+            .where(exact, E.source == "gmail", E.occurred_at >= since, E.received_at >= since,
                    E.triage_status == "done",
                    or_(Signal.decision.in_(LINKED), Signal.reason.in_(NOTHING_TO_DO)))
             .order_by(E.id.desc()).limit(LETTERS))).all())
