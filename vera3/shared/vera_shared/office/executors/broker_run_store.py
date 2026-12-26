@@ -171,9 +171,10 @@ async def left_runs(principal: str, own: str) -> list[tuple[str, str]]:
         ).outerjoin(ex, ex.executor_id == Run.holder_instance).where(
             task.lease_holder == principal, task.status.in_(("in_progress", "blocked")),
             Run.holder_instance != own, Run.state.in_(("submitting", "started", "settled")),
-            # после законченного прогона под той же арендой мог быть поставлен новый: ведётся он
+            # после законченного прогона под той же арендой мог быть поставлен новый: ведётся последний
             or_(Run.finished_at.is_(None), ~exists().where(
-                going.room == Run.room, going.task_id == Run.task_id, going.finished_at.is_(None))),
+                going.room == Run.room, going.task_id == Run.task_id, or_(going.finished_at.is_(None), and_(
+                    going.state == "settled", going.fencing == Run.fencing, going.started_at > Run.started_at)))),
         ).order_by(Run.started_at))
         now = utc_naive_now()
         return [(key, holder) for key, holder, status, seen in rows

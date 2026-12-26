@@ -381,3 +381,18 @@ async def test_the_old_loop_cannot_overwrite_a_check(sqlite_db, env) -> None:  #
     async with sqlite_db() as s:
         assert await s.scalar(select(OfficeBrokerRunRow.checks)) == 0
     await save_check(ex.holder, ex.runs[CARD], None)
+
+
+async def test_of_two_finished_runs_the_last_one_is_continued(sqlite_db, env) -> None:  # noqa: F811
+    """Оба закончились под одной арендой, карточку не вернули: готовая ветка у последнего."""
+    _, following, key, previous = await _left(sqlite_db)
+    now = utc_naive_now()
+    async with sqlite_db() as s:
+        first = await s.get(OfficeBrokerRunRow, key)
+        first.state, first.finished_at = "settled", now
+        s.add(OfficeBrokerRunRow(
+            key="again", room=first.room, task_id=first.task_id, principal=first.principal, run_id=102,
+            holder_instance=first.holder_instance, fencing=first.fencing, state="settled", context=first.context,
+            started_at=first.started_at + timedelta(minutes=1), updated_at=now, finished_at=now))
+        await s.commit()
+    assert await left_runs(PRINCIPAL, following.holder.instance_id) == [("again", previous)]
