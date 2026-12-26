@@ -1,14 +1,18 @@
 """Deadline recovery shares the original task, ownership gate and dispatch fence."""
 from datetime import timedelta
+from unittest.mock import AsyncMock
 
 import pytest
+from dashboard import pm_release_wait
 from dashboard import pm_supervision as pm
+from dashboard.pm_recovery import recover
 from dashboard.watchdog_blocked import dispatch_blocked
 from office_pm_helpers import coordinator_on
 from sqlalchemy import select
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomMessageRow, RoomTaskEventRow, RoomTaskRow
 from vera_shared.office.dispatcher_names import DISPATCHER
+from vera_shared.office.janitor.prs import PrRef, PrStatus
 from vera_shared.room import (
     queue_checks,
     task_progress,
@@ -18,6 +22,7 @@ from vera_shared.room import (
     watchdog,
 )
 from vera_shared.room.owner_task_actions import snooze_by_owner
+from vera_shared.room.task_attention import attention_map
 from vera_shared.room.task_events import record_event
 from vera_shared.timeutil import utc_naive_now
 
@@ -32,6 +37,44 @@ async def claim(key, seconds=600):
 async def get(key):
     async with get_session() as db:
         return await db.get(RoomTaskRow, ("main", key))
+
+
+async def test_pr_wait_stays_out_of_pickup_even_after_deploy(sqlite_db, monkeypatch):
+    await claim("release")
+    await task_wait.wait(room="main", task_id="release", agent="claude", fencing_token=1,
+                         until_seconds=180, reason=f"Ждём завершение полного CI #1080 exact {'a' * 40}")
+    await tasks.release(room="main", task_id="release", agent="claude", fencing_token=1, status="open")
+    async with get_session() as db:
+        row = await db.get(RoomTaskRow, ("main", "release"))
+        row.project, row.auto_pickup = "muai", True
+    now = utc_naive_now() + 10 * MIN
+    ref = PrRef("zapleoceo/muai", 1080)
+    wait_until = (await get("release")).waiting_until
+    monkeypatch.setattr(pm_release_wait, "_checked_at", None)
+    for status, text in [
+        (None, "Ждём завершение"),
+        (PrStatus(False, False, state="open"), "открыт, ждёт ревью"),
+        (PrStatus(True, False, "b" * 40), "влит, ждёт подтверждённой выкладки"),
+        (PrStatus(True, True, "b" * 40, "https://github.com/zapleoceo/muai/actions/runs/12"),
+         "выкладка подтверждена, ждёт приёмки"),
+    ]:
+        pr_statuses = AsyncMock(return_value={ref: status})
+        monkeypatch.setattr(pm_release_wait, "pr_statuses", pr_statuses)
+        now += 6 * MIN
+        await pm_release_wait.refresh_release_waits("main", now)
+        pr_statuses.assert_awaited_once_with([ref], calls=4)
+        async with get_session() as db:
+            row = await db.get(RoomTaskRow, ("main", "release"))
+            label = (await attention_map(db, [row], now))["main", "release"]
+            assert text in label.label_ru
+            assert row.waiting_until == wait_until and row.status == "open"
+            assert not await recover(db, row, label, now)
+            assert not await queue_checks._still_eligible(db, row, now, "dot")
+
+    async with get_session() as db:
+        row = await db.get(RoomTaskRow, ("main", "release"))
+        row.waiting_reason = "Ждём правку зависимой работы. См. #1080."
+        assert await queue_checks._still_eligible(db, row, now, "dot")
 
 
 async def test_requeue_timed_wait_once_without_forcing_automatic_pickup(sqlite_db, monkeypatch):

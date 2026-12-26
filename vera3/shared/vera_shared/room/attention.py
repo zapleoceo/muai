@@ -12,6 +12,8 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from typing import Any
 
+from vera_shared.room.release_wait import release_ref
+
 DEFAULT_STALE_WINDOW = timedelta(hours=2)
 
 UNASSIGNED, IN_PROGRESS, STALE_PROGRESS, LEASE_EXPIRED = (
@@ -102,6 +104,9 @@ def attention(task: Any, now: datetime, *, open_question_at: datetime | None = N
     if paused:
         return make(PAUSED, "на паузе владельца" if owner_paused else "на паузе исполнителя",
                     None)
+    waiting_until = task.waiting_until
+    if release_ref(task):
+        return make(WAITING, task.waiting_reason, waiting_until)
     if task.status == "blocked" and in_review:
         return make(WAITING, IN_REVIEW, task.updated_at)
     if task.status == "blocked":
@@ -113,7 +118,6 @@ def attention(task: Any, now: datetime, *, open_question_at: datetime | None = N
     pending_to = getattr(task, "pending_handoff_to", None)
     if pending_to and task.lease_until is not None and task.lease_until > now:
         return make(HANDOFF_PENDING, f"ждёт приёма {pending_to}", None)
-    waiting_until = task.waiting_until
     if waiting_until is not None and waiting_until > now:
         return make(WAITING, f"ждёт до {waiting_until:%Y-%m-%d %H:%M} UTC "
                     f"(ещё {humanize(waiting_until - now)})", waiting_until)

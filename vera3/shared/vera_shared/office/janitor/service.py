@@ -26,6 +26,7 @@ from vera_shared.office.janitor.rules import (
     is_candidate,
 )
 from vera_shared.office.policy.service import load_modes
+from vera_shared.room.release_wait import release_ref
 from vera_shared.room.review_guard import under_review
 from vera_shared.room.task_attention import attention_map
 from vera_shared.timeutil import utc_naive_now
@@ -100,6 +101,8 @@ async def _apply(row: RoomTaskRow, v: Verdict, now: datetime) -> bool:
                 or await under_review(s, live) or await attestation_for(s, live.room, live.task_id)):
             return False
         if v.kind == RETURN_TO_POOL:
+            if release_ref(live):
+                return False
             await repo.return_to_pool(s, live, v, now)
         elif v.kind == SET_WAITING:
             await repo.set_waiting(s, live, v, now)
