@@ -4,7 +4,7 @@ from datetime import timedelta
 from unittest.mock import AsyncMock, patch
 
 import pytest
-from bot_telegram import help_worker, result_sender, voice_worker
+from bot_telegram import help_worker, result_sender, voice_open, voice_step
 from bot_telegram.owner_notices import deliver_notices
 from bot_telegram.result_sender import UNTRUSTED_TEXT
 from gateway.voice_command import accept_voice_command
@@ -36,9 +36,9 @@ async def opened():
     await accept_voice_command(help_cmd(), x_internal_secret=SECRET)
     sender = Recorder()
     brain = AsyncMock(return_value=answer())
-    with patch.object(voice_worker, "ask_brain", brain), \
-            patch.object(voice_worker, "save_event", AsyncMock()):
-        await voice_worker.process_one(sender, OWNER)
+    with patch.object(voice_step, "ask_brain", brain), \
+            patch.object(voice_step, "save_event", AsyncMock()):
+        await voice_step.process_one(sender, OWNER)
     return await queue_row("vc-help1"), sender, brain
 
 
@@ -143,8 +143,8 @@ async def test_stale_opened_help_does_not_send_a_competing_stale_answer():
         current.status, current.acked_at = "pending", None
         current.spoken_at = current.spoken_at - timedelta(minutes=31)
     sender = Recorder()
-    with patch.object(voice_worker, "ask_brain", brain):
-        await voice_worker.process_one(sender, OWNER)
+    with patch.object(voice_step, "ask_brain", brain):
+        await voice_step.process_one(sender, OWNER)
     current = await queue_row(row.command_id)
     assert sender.sent == [] and current.answered_at is None and current.status == "opened"
 
@@ -208,7 +208,7 @@ async def test_verified_voice_has_one_clean_final_with_receipt(monkeypatch):
         sent.append(plain)
         return 802
 
-    await voice_worker.process_one(send, OWNER)
+    await voice_step.process_one(send, OWNER)
     row = await queue_row("vc-help1")
     now = row.task_opened_at + timedelta(seconds=30)
     monkeypatch.setattr(result_sender, "utc_naive_now", lambda: now)
@@ -253,15 +253,15 @@ async def test_late_real_receipt_resolves_unknown_without_second_send():
 async def test_restart_after_opening_message_commit_uses_identical_body():
     from voice_help_kit import messages_in
     await accept_voice_command(help_cmd(instruction="курс USD UAH"), x_internal_secret=SECRET)
-    with patch.object(voice_worker, "mark_opened", AsyncMock(side_effect=RuntimeError("interrupted"))):
-        await voice_worker.process_one(Recorder(), OWNER)
+    with patch.object(voice_open, "mark_opened", AsyncMock(side_effect=RuntimeError("interrupted"))):
+        await voice_step.process_one(Recorder(), OWNER)
     [first] = await messages_in(ROOM)
     async with get_session() as session:
         row = await session.get(VoiceCommandRow, "vc-help1")
         row.next_attempt_at = None
         later = row.created_at + timedelta(minutes=1)
-    with patch.object(voice_worker, "utc_naive_now", return_value=later):
-        await voice_worker.process_one(Recorder(), OWNER)
+    with patch.object(voice_step, "utc_naive_now", return_value=later):
+        await voice_step.process_one(Recorder(), OWNER)
     [again] = await messages_in(ROOM)
     assert again.body == first.body
     assert (await queue_row("vc-help1")).help_state == "opened"
@@ -273,7 +273,7 @@ async def test_long_request_keeps_last_constraints_in_room_body(uncertain):
     instruction = "курс USD UAH " + "x" * 1700 + " NEVER PUBLISH OR SPEND."
     await accept_voice_command(help_cmd(instruction=instruction, confidence=0.3 if uncertain else 0.95),
                                x_internal_secret=SECRET)
-    await voice_worker.process_one(Recorder(), OWNER)
+    await voice_step.process_one(Recorder(), OWNER)
     [task] = await tasks_in(ROOM)
     post = next(m for m in await messages_in(ROOM) if m.message_id == TASK)
     assert instruction in post.body and "FRESH_FACTS_V1" in post.body
