@@ -1608,7 +1608,6 @@ async def test_broker_owner_usage(served, chromium, width):
     await page.locator(".desk-metric").filter(has_text="API · Вера").get_by_text("1,00 $", exact=True).wait_for()
     await shot(page, f"{width}-project-widget")
     assert not errors
-    await page.context.close()
 
 
 @pytest.mark.parametrize("width", [320, 375, 1280])
