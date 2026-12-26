@@ -15,6 +15,8 @@ from vera_shared.office.owner_task import from_outsider
 
 async def named(db: AsyncSession, question: Question) -> set[str]:
     """The kinds are in the history of the card: the question itself or its repeat with the field."""
+    if question.qid is None:  # not saved yet, the history knows nothing about it
+        return set()
     matter = Event.data["matter"].as_string()
     return set(await db.scalars(select(matter).where(
         Event.room == question.room, Event.task_id == question.task_id, Event.agent == question.asked_by,

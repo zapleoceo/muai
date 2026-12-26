@@ -9,7 +9,7 @@ from sqlalchemy.orm import aliased
 from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow as Event
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
-from vera_shared.inbox.answer_intent import NO_TASK_REASON, is_no_task_answer
+from vera_shared.inbox.answer_intent import is_no_task_answer, no_task_reason
 from vera_shared.inbox.clarification import (
     KIND,
     answer_fields,
@@ -168,9 +168,10 @@ async def _close(ident: int) -> bool:
                 or receipt.get("reaction") == "payment_notice"
                 or await recovery.guarded(db, ident, receipt)):
             return False
-        project = await learn_answer(db, ident, answer_fields(question))
+        said = answer_fields(question)
+        project = await learn_answer(db, ident, said)
         await st.put(repo.RECEIPT, key, recovery.closed(
-            receipt, NO_TASK_REASON, **({"project": project} if project else {})))
+            receipt, no_task_reason(said["answer_agent"]), **({"project": project} if project else {})))
         return True
 
 

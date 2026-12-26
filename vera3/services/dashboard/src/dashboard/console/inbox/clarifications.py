@@ -9,6 +9,7 @@ from vera_shared.inbox.clarification import (
     answer_clarification,
     answer_fields,
 )
+from vera_shared.inbox.new_answer import told
 from vera_shared.office.intake_common import office_room
 from vera_shared.redact_view import redact_view
 
@@ -77,7 +78,10 @@ async def answer(event_id: int, body: dict) -> dict:
             accepted = await answer_clarification(db, event_id, text)
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
+        question = await db.get(Item, (KIND, str(event_id))) if accepted else None
+        note = told(question.body) if question else None
+        where = {"told": note} if note else {}
         if requested and accepted:
             count = await revisits.schedule(db, event_id)
-            return {"accepted": True, "revisit_requested": True, "revisiting": count}
-    return {"accepted": accepted}
+            return {"accepted": True, "revisit_requested": True, "revisiting": count, **where}
+    return {"accepted": accepted, **where}

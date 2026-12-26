@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db.models import ProjectMembershipRow as Member
 from vera_shared.db.models_inbox import InboxItemRow
+from vera_shared.inbox.clarification import owner_answer
 from vera_shared.inbox.policy import URL, ProjectChoice, named_project
 from vera_shared.inbox.spoken_sums import is_receipt, spoken_sum
 from vera_shared.ingest.envelope import message_body
@@ -100,8 +101,8 @@ Row = dict[str, Any]
 
 def _from_owner(row: Row, choice: ProjectChoice) -> bool:
     meta = row.get("meta") or {}
-    # An answer that only names the project is not an instruction about money.
-    answer = str(row.get("owner_answer") or "")
+    # An answer that only names the project is not an instruction about money. An agent's answer is not his words.
+    answer = str(owner_answer(row) or "")
     instructed = bool(answer) and named_project(answer)[0] != choice.project
     # The triage guesses the intent. A known sender who is not the owner outweighs it.
     intent = row.get("nature") == "my_intent" and not meta.get("sender_id")

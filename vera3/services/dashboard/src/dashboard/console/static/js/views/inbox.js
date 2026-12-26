@@ -125,8 +125,9 @@ export function inboxView(root, ctx) {
     await store.refresh("inbox");
   }
   async function answer(id, text) {
-    const {accepted} = await api.inboxAnswer(id, text);
+    const {accepted, told} = await api.inboxAnswer(id, text);
     if (!accepted) throw new Error("Ваш ответ уже записан");
+    if (told) toast(told);
     document.activeElement?.blur();
     await store.refresh("inbox");
   }

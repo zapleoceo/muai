@@ -9,7 +9,8 @@ from vera_shared.db.models_console import ConsoleStudioItemRow as Item
 from vera_shared.db.models_room import RoomTaskAnswerRow as Answer
 from vera_shared.db.models_room import RoomTaskQuestionRow as Question
 from vera_shared.db.models_room import RoomTaskRow as Task
-from vera_shared.inbox.clarification import answer_clarification
+from vera_shared.inbox.clarification import KIND, answer_clarification
+from vera_shared.inbox.new_answer import told
 from vera_shared.office.answer_rule import is_agent
 from vera_shared.office.intake_common import office_room
 from vera_shared.owner_mail import box
@@ -52,7 +53,8 @@ async def record_reply(db: AsyncSession, link: Item | None, key: str, incoming: 
         if not await answer_clarification(db, link.body["event_id"], body):
             return "Ответ уже записан. Повторный разбор не требуется."
         link.body = {**link.body, "answer_message_id": incoming}
-        return "Ответ записан. Продолжаю разбор исходного обращения."
+        asked = await db.get(Item, (KIND, str(link.body["event_id"])))
+        return told(asked.body if asked else None) or "Ответ записан. Продолжаю разбор исходного обращения."
     task_id = link.body["task_id"] if link else await _notice(db, int(mid))
     if not task_id:
         return None

@@ -17,7 +17,7 @@ from vera_shared.db.models_console import ConsoleStudioItemRow as Doc
 from vera_shared.db.models_money import EventMoneyRow as Money
 from vera_shared.inbox import business
 from vera_shared.inbox.clarification import KIND as QUESTION
-from vera_shared.inbox.clarification import request_clarification
+from vera_shared.inbox.clarification import answer_fields, request_clarification
 from vera_shared.inbox.policy import Policy, ProjectChoice, verified_projects
 from vera_shared.timeutil import utc_naive_now
 
@@ -155,7 +155,7 @@ async def _read(db: AsyncSession, row: Row) -> tuple[Row, ProjectChoice] | None:
     asked = await db.get(Doc, (QUESTION, str(event.id)))
     message = {"id": event.id, "at": event.occurred_at, "source": event.source, "account": event.account, "meta": event.metadata_ or {},
                "nature": event.nature, "triage": event.triage_metadata or {}, "status": event.triage_status,
-               "content": event.content_text, "owner_answer": asked.body.get("answer") if asked else None}
+               "content": event.content_text, **answer_fields(asked.body if asked else {})}
     choice = (await verified_projects([message], db)).get(event.id)
     if (choice is None or choice.project not in business.BUSINESS_PROJECTS
             or await business.operations(db, [event.id]) or await _owner_in_thread(db, event)):

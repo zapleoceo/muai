@@ -201,6 +201,7 @@ async def answer_clarification(db: AsyncSession, event_id: int, text: str, by: s
     waits for the owner only (`owner_decision` or `answer_rule.inbox_matter`): ValueError with `answer_rule.REFUSED`.
     False: nothing written, the current answer stays.
     """
+    from vera_shared.inbox import new_answer
     from vera_shared.inbox.policy import record_answer
 
     text = text.strip()
@@ -234,10 +235,11 @@ async def answer_clarification(db: AsyncSession, event_id: int, text: str, by: s
         body = {**body, "history": [*body.get("history", []), old]}
     item.body = {**body, "status": "answered", "answer": text, "answered_at": now, "via_mcp": VIA_MCP.get(),
                  "answered_by": by, "project": project or body.get("project")}
-    receipt = await db.get(Item, ("inbox_receipt", key), with_for_update=True)
+    receipt, brief = await new_answer.lock(db, event_id)
     if replaced and receipt and receipt.body.get("task_id"):
-        # The agent's answer already made a card. Its holder is told, a second dispatch would make a second card.
-        await _tell_the_card(db, event_id, str(receipt.body["task_id"]), replaced)
+        # The agent's answer already became work. A second dispatch would make a second card or find the old one.
+        told = await new_answer.deliver(db, event_id, receipt, brief, replaced, text)
+        item.body = {**item.body, new_answer.TOLD: told}
         await db.flush()
         return True
     if not job:
@@ -255,23 +257,6 @@ async def answer_clarification(db: AsyncSession, event_id: int, text: str, by: s
                         "clarification": True, "reason": "Ответ получен, продолжаю разбор"}
     await db.flush()
     return True
-
-
-async def _tell_the_card(db: AsyncSession, event_id: int, task_id: str, agent: str) -> None:
-    """The holder of the card made by the agent's answer learns that the owner answered otherwise. No text copied."""
-    from vera_shared.db.models_room import RoomTaskRow
-    from vera_shared.room.messages import add_message
-    from vera_shared.room.task_status import FINAL_STATUSES
-
-    room = office_room()
-    task = await db.get(RoomTaskRow, (room, task_id))
-    if task is None or task.status in FINAL_STATUSES:
-        return
-    # An agent never answers after the owner, so one question is replaced once.
-    await add_message(db, room=room, message_id=f"inbox-q-{event_id}-owner", from_agent=answer_rule.OWNER,
-                      to_agent=task.lease_holder, task_id=task_id, status="info",
-                      body=(f"[ответ владельца на уточнение по входящему №{event_id} заменяет ответ {agent}, "
-                            f"прежний остаётся в истории] Сверь работу с новым ответом: #inbox:{event_id}"))
 
 
 async def learn_from_card(db: AsyncSession, room: str, task_id: str, text: str) -> str | None:

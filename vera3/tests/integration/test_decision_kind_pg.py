@@ -1,5 +1,5 @@
 # ruff: noqa: F401
-"""The kind of a decision on PostgreSQL: from the verdict and from the executor to the answer."""
+"""The kind of a decision on PostgreSQL: from the verdict and from the executor to the answer and its replacement."""
 from __future__ import annotations
 
 import os
@@ -14,6 +14,11 @@ from test_decision_kind import (
     test_card_a_repeat_adds_a_kind_and_work_does_not_cancel_it,
     test_from_the_verdict_to_the_answer,
     test_inbox_keeps_the_kind_and_a_repeat_only_adds_the_owner,
+)
+from test_new_answer import (
+    test_after_a_closed_card_the_new_answer_gets_a_card,
+    test_no_task_stops_the_preparation,
+    test_pm_writes_the_brief_by_the_new_answer,
 )
 from vera_shared.db.engine import close_engine, get_session, init_engine
 

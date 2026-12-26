@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import re
 
+from vera_shared.office.bare_step import asks_bare_step
 from vera_shared.office.request_terms import without_terms
 
 #: Any agent but Duet and DOT, and PM: every word that may mean money. Never make it shorter.
@@ -172,7 +173,7 @@ def owner_decides(question: str, title: str | None, next_action: str | None) -> 
     parts = _sentences(_plain(question))
     step = any(_pair(part, _STEP_PAIRS) and (re.search(_ASKS, part) or part.endswith("?") and not _HOW.match(part))
                for part in parts)
-    if step or names_money(question) or _asks_step(parts):
+    if step or names_money(question) or _asks_step(parts) or asks_bare_step(_SENTENCE.split(_plain(question))):
         return True
     return asks_choice(question) and names_owner_matter(question, title, next_action)
 

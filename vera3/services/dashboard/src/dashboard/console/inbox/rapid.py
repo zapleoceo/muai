@@ -12,7 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.models import EventRow
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.inbox import attempts, business
-from vera_shared.inbox.answer_intent import NO_TASK_REASON, is_no_task_answer
+from vera_shared.inbox.answer_intent import is_no_task_answer, no_task_reason
 from vera_shared.inbox.clarification import learn_answer, owner_answer, read_answer
 from vera_shared.inbox.routing import MODEL_OUTAGE, OUTAGES
 from vera_shared.inbox.sla import DECISION_SLA_MS
@@ -408,11 +408,11 @@ async def _commit(ticket: Row, row: Row, result: Row, *, target_ms: int = DECISI
                 extra["dispatcher_reaction"] = "no_action"
             elif (route == "ask" and not _finance(result)
                   and is_no_task_answer(row.get("owner_answer"))):
-                # The owner already said there is nothing to do. Another question or card would
+                # The answer already says there is nothing to do. Another question or card would
                 # only repeat it. Same path as owner_memory, the answer stays in its question row.
                 if project := await learn_answer(db, ident, row):
                     result["project"] = project
-                route, reason = "memory", NO_TASK_REASON
+                route, reason = "memory", no_task_reason(row.get("answer_agent"))
                 extra.update(clarification=True, review=False, dispatcher_reaction="no_action")
             elif row.get("owner_answer"):
                 choice = row.get("_project_choice")

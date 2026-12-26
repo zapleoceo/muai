@@ -198,6 +198,9 @@ async def _claim() -> dict | None:
         row = min(ready, key=lambda r: (r["priority"], r["at"], r["id"]), default=None)
         if not row:
             return None
+        row = await st.require(KIND, row["id"])  # locked: a new answer of the owner may have changed it since the list
+        if row["state"] not in ACTIVE:
+            return None
         row.pop("engine", None)  # a late step of the ended event no longer finds its brief
         row = await st.put(KIND, row["id"], dict(row, state="running", attempts=row["attempts"] + 1,
                                          until=_after(210), reason="PM проверяет контекст и ТЗ"))
