@@ -1,5 +1,7 @@
 """Run the real request paths using isolated tool and model boundaries."""
+import asyncio
 import json
+import logging
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -9,6 +11,7 @@ import pytest
 from console_kit import client, console_app
 from dashboard.console import employee_tasks as tasks
 from dashboard.console.studio_team import engine
+from vera_shared.hub import agent_tools
 from vera_shared.hub import connector_reads as reads
 from vera_shared.llm import broker_client
 
@@ -62,6 +65,54 @@ async def test_revoked_or_failed_never_reveals_diagnostics(hub):
     assert not (await reads.read_context("role:vera:pm", TASK)).text
 
 
+async def test_a_failed_read_has_a_reason_instead_of_nothing(hub, caplog):
+    async def reason() -> str:
+        observation = await reads.read_context("role:vera:pm", TASK)
+        assert not observation.text and not observation.context()
+        return observation.reason
+
+    with caplog.at_level(logging.WARNING, logger=reads.__name__):
+        hub.result.return_value = {"isError": True, "reason": "timeout", "content": []}
+        assert await reason() == agent_tools.TIMEOUT
+        hub.result.return_value = {"isError": True, "content": []}
+        assert await reason() == agent_tools.REFUSED
+        hub.result.return_value = {"isError": False, "content": [{"type": "text", "text": " "}]}
+        assert await reason() == reads.EMPTY
+        hub.result.side_effect = TimeoutError("private")
+        assert await reason() == agent_tools.TIMEOUT
+        hub.result.side_effect = RuntimeError("private")
+        assert await reason() == reads.FAILED
+        hub.plan.return_value = (json.dumps({"tool": "unlisted", "arguments": ARGS}), {})
+        assert await reason() == reads.BAD_CHOICE
+        hub.plan.return_value = ("not json", {})
+        assert await reason() == reads.BAD_CHOICE
+        hub.plan.return_value = (json.dumps({"tool": None}), {})
+        assert await reason() == ""
+        hub.listed.side_effect = agent_tools.HubToolError(agent_tools.UNREACHABLE)
+        assert await reason() == agent_tools.UNREACHABLE
+        hub.listed.side_effect = None
+        hub.listed.return_value = []
+        assert await reason() == ""
+    assert f"tool={NAME}" in caplog.text and "reason=timeout" in caplog.text
+    for private in ("private", "X-21", TASK):
+        assert private not in caplog.text
+
+
+async def test_cancel_of_a_read_is_not_swallowed(hub):
+    started = asyncio.Event()
+
+    async def stuck(*_args):
+        started.set()
+        await asyncio.sleep(30)
+
+    hub.result.side_effect = stuck
+    task = asyncio.create_task(reads.read_context("role:vera:pm", TASK))
+    await asyncio.wait_for(started.wait(), 1)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+
 async def test_no_chained_action_after_agent_observation(hub, monkeypatch):
     tools = AsyncMock()
     chat = AsyncMock(return_value=('{"action":"tool","name":"save","params":{}}', {"cost_usd": 0.03}))
@@ -92,7 +143,7 @@ async def test_search_does_not_broaden_summary_or_filters(hub, monkeypatch):
     await synthesis.answer(query, [], None, project="office")
     query.filters = {"source": "mail"}
     await synthesis.answer(query, [], None)
-    hub.listed.assert_awaited_once_with("tool:vera:search")
+    hub.listed.assert_awaited_once_with("tool:vera:search", strict=True)
     assert DATA not in str(chat.await_args)
 
 
