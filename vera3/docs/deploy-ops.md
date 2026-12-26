@@ -102,8 +102,10 @@ Production releases run one at a time, so ready pull requests ship together.
    left out and named, again on the last line. The API alone names the head: the pull ref can lag, and
    without an answer the pull request is left out. The script never writes to `master`. `TRAIN_DRY_RUN=1`
    only shows the result. Before pushing it runs `preflight.sh --deep` on the whole batch: the
-   fast gates, then every test the batch reaches through any chain of imports, most likely and quickest first, plus
-   `test_flags_registry.py` (and `test_migration_chain_pg.py` when `PREFLIGHT_PG_URL` is set). A new failure
+   fast gates, then tests in this order: the shared guards that scan the whole code (`GUARDS` in `affected_tests.py`,
+   one list; `test_migration_chain_pg.py` needs `PREFLIGHT_PG_URL`), the tests the batch itself changes, and every
+   test the batch reaches through any chain of imports, most likely and quickest first. The output says how many
+   files of each group ran and how many did not fit; this is not the full CI. A new failure
    stops the script and names the test and the pull requests whose files it uses. A test that also fails on
    `master` on the same machine, or passes when run alone, is named but does not stop the batch. Tests get
    8 minutes (`PREFLIGHT_TEST_LIMIT`, seconds) and one file at most a minute, the comparison with `master` up to half as much again. What
