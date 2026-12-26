@@ -38,7 +38,13 @@ from vera_shared.db.models_room import (
     RoomTaskRow,
 )
 from vera_shared.llm.agent_registry import TEMPLATES
-from vera_shared.office import agent_answer, full_brief, pm_engine, pm_models, question_route
+from vera_shared.office import (
+    agent_answer,
+    full_brief,
+    pm_engine,
+    pm_models,
+    question_route,
+)
 from vera_shared.office.dispatcher_names import SERVER_DISPATCHER
 from vera_shared.office.request_terms import OWNER_WAITS
 from vera_shared.room import messages, questions, task_queue, tasks
