@@ -1,10 +1,27 @@
 # Экран «Запросы» Брокера: что и когда читается
 
-Раздел Брокера `#broker-requests`. Код: `console/static/js/views/broker-requests.js`, правило завершённой
-записи — `views/broker-request-state.js` (`requestSettled`, `FINAL_STATES`). Сервер Пульта только передаёт
-чтения в Брокер: `console/broker_observability.py`, пути `studio/broker/requests`, `…/requests/queue`,
-`…/requests/{ref}`. Тесты: `test_console_broker_observability_browser.py`,
-`test_console_broker_requests_timer_browser.py`.
+Раздел Брокера `#broker-requests`. Код: `console/static/js/views/broker-requests.js` и его части рядом (см.
+«Из чего состоит экран»), правило завершённой записи — `views/broker-request-state.js` (`requestSettled`,
+`FINAL_STATES`). Сервер Пульта только передаёт чтения в Брокер: `console/broker_observability.py`, пути
+`studio/broker/requests`, `…/requests/queue`, `…/requests/{ref}`. Тесты: `test_console_broker_observability_browser.py`,
+`test_console_broker_requests_timer_browser.py`, `test_console_broker_requests_split.py`.
+
+## Из чего состоит экран
+
+Раздел грузит только `broker-requests.js` и зовёт `brokerRequests(root, ctx)`; та возвращает `aim`, `refresh`,
+`dispose`. Остальные модули — части этого экрана, у каждой одно назначение:
+
+| Модуль | Что в нём |
+|---|---|
+| `broker-requests.js` | Сам экран: разметка, состояние, фильтры и сортировка, таблица, таймер, `dispose` |
+| `broker-requests-filters.js` | Поля формы фильтров (`filterFields`) |
+| `broker-requests-details.js` | Карточка запроса: содержимое (`detailsView`), открытие и закрытие (`requestDrawer`) |
+| `broker-requests-reads.js` | Чтение списка, очереди и открытой записи (`requestReads`), шаг таймера `interval`, пояс `zone` |
+| `broker-requests-words.js` | Подписи статусов и режимов, форматы, столбцы таблицы |
+
+Изменяемое состояние экрана — один объект в `brokerRequests`; части получают его ссылкой и своих переменных
+уровня модуля не держат. Таймер и обработчики событий создаются только в `broker-requests.js`, по одному разу.
+Части экран не импортируют, круговых импортов нет.
 
 ## Таймер
 

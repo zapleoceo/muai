@@ -208,7 +208,7 @@
 | [console-live-store.md](./console-live-store.md) | Живое обновление: хранилище, темы, точечная правка |
 | [console-typed-text.md](./console-typed-text.md) | Набранный, но не отправленный текст при обновлении экрана |
 | [console-list-performance.md](./console-list-performance.md) | Стоимость чтения списков |
-| [console-broker-requests.md](./console-broker-requests.md) | Экран «Запросы» Брокера: что и когда читается |
+| [console-broker-requests.md](./console-broker-requests.md) | Экран «Запросы» Брокера: что и когда читается, из каких модулей состоит |
 | [console-route-map.md](./console-route-map.md) | Справка → Маршруты Пульта |
 | [console-inspector.md](./console-inspector.md) | Подробности в Пульте |
 | [console-task-card-modules.md](./console-task-card-modules.md) | Экран карточки задачи по модулям |
