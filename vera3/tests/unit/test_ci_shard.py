@@ -1,9 +1,6 @@
 from __future__ import annotations
 
-import os
 import re
-import subprocess
-import sys
 from pathlib import Path
 
 import pytest
@@ -64,14 +61,6 @@ def test_every_browser_test_runs_in_ci_whatever_its_name():
     assert "test_board_filter_recovery.py" in chosen
 
 
-def test_every_folder_gets_test_secrets_but_no_database():
-    names = ("TOKEN_SECRET", "INTERNAL_SECRET", "DATABASE_URL")
-    env = {name: value for name, value in os.environ.items() if name not in names}
-    code = f"import os, conftest; print([name for name in {names} if name in os.environ])"
-    found = subprocess.check_output([sys.executable, "-c", code], cwd=Path(__file__).parents[1], env=env, text=True)
-    assert found.strip() == "['TOKEN_SECRET', 'INTERNAL_SECRET']"
-
-
 def test_the_groups_start_after_their_tests_are_collected_on_the_same_packages():
     jobs = yaml.safe_load(
         (Path(__file__).parents[3] / ".github/workflows/deploy.yml").read_text(encoding="utf-8"))["jobs"]
@@ -82,3 +71,6 @@ def test_the_groups_start_after_their_tests_are_collected_on_the_same_packages()
         assert "collect" in jobs[group]["needs"]
         assert any(f"ci_install.sh {packages}" in run for run in runs)
         assert any(f"pytest {sets[packages]} " in run for run in runs)
+    given = [*(step.get("env", {}) for step in jobs["collect"]["steps"]), jobs["test-shard"]["env"]]
+    assert sum({"TOKEN_SECRET", "INTERNAL_SECRET"} <= env.keys() for env in given) == 2
+    assert not any("DATABASE_URL" in env for env in given)

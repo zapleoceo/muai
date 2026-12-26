@@ -213,6 +213,9 @@ jobs:
           # С ними собираются и тесты на Postgres. К базе сборка не подключается.
           RUN_INTEGRATION_TESTS: "1"
           TEST_DATABASE_URL: postgresql+asyncpg://vera:test@localhost:5432/vera_test
+          # Часть модулей читает секреты при импорте, а их значения есть только у tests/unit.
+          TOKEN_SECRET: "00000000000000000000000000000000000000000000"
+          INTERNAL_SECRET: test-internal-secret
           CONSOLE_E2E: "1"
         run: python -m pytest ${{ matrix.tests }} --collect-only -q | tail -n 100
 
@@ -256,6 +259,9 @@ jobs:
       # они молча пропускаются — так они и простояли мёртвыми в CI.
       RUN_INTEGRATION_TESTS: "1"
       TEST_DATABASE_URL: postgresql+asyncpg://vera:test@localhost:5432/vera_test
+      # Часть модулей читает секреты при импорте, а их значения есть только у tests/unit.
+      TOKEN_SECRET: "00000000000000000000000000000000000000000000"
+      INTERNAL_SECRET: test-internal-secret
       PYTEST_SHARD: ${{ matrix.shard }}/3
       # Разрешение создать по базе на процесс (tests/ci_worker_db.py).
       PYTEST_WORKER_DATABASES: "1"

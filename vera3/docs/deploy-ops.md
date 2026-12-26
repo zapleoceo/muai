@@ -33,7 +33,7 @@ edits under `vera3/docs/` skip this workflow on pushes and pull requests.
    - **`collect` jobs** run `pytest --collect-only` before the test groups, once with the packages of
      `test-shard` and once with those of `console-e2e` (`ci_install.sh e2e-packages`, no Chromium). An import
      error or a missing package shows in a couple of minutes instead of failing six jobs. Neither job
-     needs a database: `tests/conftest.py` sets test values of `TOKEN_SECRET` and `INTERNAL_SECRET` for every folder.
+     needs a database. `collect` and `test-shard` set test values of `TOKEN_SECRET` and `INTERNAL_SECRET` for every folder.
 3. **`test-shard` jobs** — pytest split into three parallel jobs (live
    `pgvector/pgvector:pg16` service each, `RUN_INTEGRATION_TESTS=1`).
    `PYTEST_SHARD=k/n` keeps one shard's files (`tests/conftest.py`, layout in

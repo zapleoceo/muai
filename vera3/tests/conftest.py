@@ -19,10 +19,6 @@ os.environ.setdefault("INBOX_TRIAGE", "one")
 # В SQLite нет триггера миграции 091, поэтому решение по умолчанию читается из KV. Тесты на
 # Postgres с миграциями 090 и 091 снимают INBOX_STORE и читают inbox_items, как прод.
 os.environ.setdefault("INBOX_STORE", "kv")
-# Часть модулей читает секреты при импорте: без них не собиралась папка tests/integration отдельно от tests/unit.
-# DATABASE_URL здесь не задаётся: тесты на Postgres берут TEST_DATABASE_URL.
-os.environ.setdefault("INTERNAL_SECRET", "test-internal-secret")
-os.environ.setdefault("TOKEN_SECRET", "0" * 44)
 LEGACY = "inbox_legacy"
 
 
