@@ -38,7 +38,8 @@ _SENDS, _WRITES = re.compile(f"{_SEND}|{_WRITE}"), re.compile(_WRITE)
 _PERSONS, _TIMES = re.compile(_PERSON), re.compile(_WHEN)
 _OPEN, _NAMED = re.compile(_GRANT_ALONE), re.compile(_ACCESS)
 #: Data that cannot be brought back, and an access or a key. «Подсказка для пользователей» is a text of the product.
-_DATA = (r"\bбаз[аеуы]\b|архив|б[эе]кап|резервн|акк?аунт|уч[её]тн|письм|переписк|\bчат(?:ы|ов)?\b|\bистори|таблиц|контакты|"
+_DATA = (r"\bбаз[аеуы]\b|архив|б[эе]кап|резервн|акк?аунт|уч[её]тн|письм|\bписем\b|\be-?mails?\b|\bletters\b|"
+         r"переписк|\bчат(?:ы|ов)?\b|\bистори|таблиц|контакты|"
          r"(?<!тип )(?<!формат )\bданны|(?<!для )\bпользовател|(?<!для )\bклиент(?:ы|ов|а|ам|ами|ах)\b|заказчик|"
          r"\bпрод[аеу]?\b|продакш|\bсерверы?\b|database|backup|account|\bdata\b|\busers?\b|\btables?\b|\bcustomers?\b|"
          r"\bclients\b|\bhistory\b|\bprod(?:uction)?\b|"
@@ -62,6 +63,7 @@ _TRIAL = re.compile(
 #: «Таблица интерфейса», "The history button". Deleting it loses no data, so DOT and Duet decide. Only its name in quotes or
 #: one word of data in the genitive right after it («таблицы», «базы») is cut out with it: a verb or anything else beside it
 #: («Тест создал аккаунты», «Метод собрал данные») stays and is judged. An import moves data, so it is not a part here.
+#: «Таблица формы» keeps what the form collected, so it is not a part either.
 _PART_WORD = (r"кнопк(?:а|и|у|ой|е|ок)|вкладк(?:а|и|у|ой|е|ок)|иконк(?:а|и|у|ой|е|ок)|знач(?:ок|ки|ка|ков)|"
               r"заголов(?:ок|ки|ка|ков)|шапк(?:а|и|у|ой|е)|надпис(?:ь|и|ей)|подпис(?:ь|и|ей)|"
               r"функци(?:я|и|ю|ей|й)|метод(?:а|ы|ов)?|класс(?:а|ы|ов)?|модул(?:ь|я|и|ей)|"
@@ -71,7 +73,7 @@ _OF_ACTION = (r"(?:чтения|записи|загрузки|выгрузки|�
               r"отображения)")
 _PART = re.compile(
     rf"(?<!не )(?<!not )\b(?:(?:{_PART_WORD})\b(?: «[^»]*»| \"[^\"]*\"|(?: {_OF_ACTION})? {_OF_DATA})?|"
-    r"таблиц(?:а|у|ы|е|ей)? (?:интерфейса|экрана|формы|макета|разметки|в[её]рстки)\b|"
+    r"таблиц(?:а|у|ы|е|ей)? (?:интерфейса|экрана|макета|разметки|в[её]рстки)\b|"
     r"(?:(?:history|table|data|database|chat) )?(?:button|header|label|icon|tab|function|method|class|module|test)s?\b)")
 #: A person outside the team, called by name: «Сообщение Марии», «Текст для Ивана», "The note to Maria".
 _TEAM = (r"(?:Вер(?:[аеуы]|ой)\b|Пульт|Офис|Дот|Дуэт|Клод|Кодекс|Брокер|Диспетчер|Финансист|Телеграм|Слак|Джир|Гитхаб|"
@@ -106,6 +108,12 @@ def without_parts(text: str) -> str:
     """`text` in lower case without the parts of the interface and of the code it names (`_PART`) and their names.
     Deleting them is work; what stands beside them, a verb or real data, stays to be judged."""
     return _PART.sub(" ", text)
+
+
+def names_data(text: str) -> bool:
+    """`text` in lower case names real data, a file, a message, an access or a key (`_DATA`) beside the parts of the
+    interface and of the code and beside what is made for a test: «удалить кнопку «история» и файлы клиентов?»."""
+    return bool(_DATA.search(without_parts(_TRIAL.sub(" ", text))))
 
 
 def _owners(step: str, said: str, named: bool) -> bool:

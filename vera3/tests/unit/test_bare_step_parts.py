@@ -5,7 +5,7 @@ import time
 
 import pytest
 from vera_shared.office import answer_rule
-from vera_shared.office.bare_step import asks_bare_step, without_parts
+from vera_shared.office.bare_step import asks_bare_step, names_data, without_parts
 
 AGENTS = [("claude-duet", None), ("dot", "DOT")]
 GIST = "Обсуждение отчёта"
@@ -26,6 +26,15 @@ OWNERS += ["Файл договора. Удалить?", "Записи звон�
 #: An element together with real data: the data decides.
 MIXED = ["Кнопка «История» и данные клиентов. Удалить?", "Заголовок таблицы и фотографии за 2020 год. Удалить?",
          "Старый тест базы и черновики писем клиентов. Удалить?"]
+#: One sentence: what stays beside the cut part is judged by the data of `bare_step` too. These went to the agents.
+MIXED += ["Удалить кнопку «История» и файлы клиентов?", "Удалить кнопку «История» и фотографии за 2020 год?",
+          "Удалить кнопку «История» и доступ к серверу?", "Удалить вкладку истории и чаты клиентов?",
+          "Удалить заголовок таблицы и переписку с клиентом?", "Удалить функцию чтения таблицы и записи звонков?",
+          "Удалить кнопку «Данные клиентов» и сами контакты?", "Delete the table header and all customer contracts?",
+          "Delete the data class and customer files?"]
+#: Files of clients, the table of a form keeps what the form collected, imported mail and a bare history: in doubt, owner.
+OWNERS += ["Удалить файлы клиентов?", "Удалить таблицу формы обратной связи?", "Таблица формы заявок. Удалить?",
+           "Таблица формы обратной связи за год. Удалить?", "Импорт писем за 2020 год. Удалить?", "Delete history?"]
 
 
 @pytest.mark.parametrize("agent,session", AGENTS)
@@ -53,6 +62,14 @@ def test_only_a_word_of_data_right_after_a_part_is_cut_out():
     assert without_parts("кнопка «история» лишняя.").split() == ["лишняя."]
     assert without_parts("тест заполнил базу.").split() == ["заполнил", "базу."]
     assert without_parts("импорт данных за год.").split() == ["импорт", "данных", "за", "год."]
+    assert without_parts("таблица формы заявок.").split() == ["таблица", "формы", "заявок."]
+
+
+def test_the_data_beside_a_part_is_still_seen():
+    assert names_data("удалить кнопку «история» и файлы клиентов?")
+    assert names_data("delete the data class and customer files?")
+    assert not names_data("удалить кнопку «история»?")
+    assert not names_data("удалить функцию чтения таблицы?")
 
 
 def test_a_long_word_is_read_in_linear_time():

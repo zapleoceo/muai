@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import re
 
-from vera_shared.office.bare_step import asks_bare_step, without_parts
+from vera_shared.office.bare_step import asks_bare_step, names_data, without_parts
 from vera_shared.office.request_terms import without_terms
 
 #: Any agent but Duet and DOT, and PM: every word that may mean money. Never make it shorter.
@@ -173,8 +173,9 @@ def owner_decides(question: str, title: str | None, next_action: str | None) -> 
     """What Duet and DOT may not answer. A list of words is never complete: they still hand over what it misses."""
     next_action = without_terms(next_action)
     parts = [without_parts(part) if re.search(_DELETES, part) else part for part in _sentences(_plain(question))]
-    step = any(_pair(part, _STEP_PAIRS) and (re.search(_ASKS, part) or part.endswith("?") and not _HOW.match(part))
-               for part in parts)
+    # What stays beside a part is judged by the data of `bare_step` too: files, photos, chats, contracts, an access.
+    step = any((_pair(part, _STEP_PAIRS) or re.search(_DELETES, part) and names_data(part))
+               and (re.search(_ASKS, part) or part.endswith("?") and not _HOW.match(part)) for part in parts)
     if step or names_money(question) or _asks_step(parts) or asks_bare_step(_SENTENCE.split(_clean(question))):
         return True
     return asks_choice(question) and names_owner_matter(question, title, next_action)
