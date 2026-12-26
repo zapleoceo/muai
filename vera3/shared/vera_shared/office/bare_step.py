@@ -3,8 +3,10 @@
 What would be deleted, sent, opened or paid cannot be seen from it, so it stays with the owner. A question with a
 subject, in the same sentence or beside it («Удалить лишнюю строку?», «Временная таблица в тесте. Удалить?»), is work and is
 judged by the usual words of `pm_consent`, except a subject that is always the owner's (`_SUBJECT`): real data that cannot
-be brought back, an access, a payment, a client or a person called by name. When to write and
-whether to write at all («Отвечать сразу?», «Пишем?») is work too, unless a person is named («Ответить ему?»).
+be brought back, an access, a payment, a client or a person called by name. A part of the interface or of the code
+(`_PART`: «Кнопка «История»», «Функция чтения таблицы») is work even with a word of data in its name. When to write and
+whether to write at all («Отвечать сразу?», «Пишем?») is work too, unless a person is named («Ответить ему?»);
+«Send now?» names one time only, so it asks to send.
 """
 from __future__ import annotations
 
@@ -38,18 +40,30 @@ _OPEN, _NAMED = re.compile(_GRANT_ALONE), re.compile(_ACCESS)
 _DATA = (r"\bбаз[аеуы]\b|архив|б[эе]кап|резервн|акк?аунт|уч[её]тн|письм|переписк|\bчат(?:ы|ов)?\b|\bистори|таблиц|контакты|"
          r"(?<!тип )(?<!формат )\bданны|(?<!для )\bпользовател|(?<!для )\bклиент(?:ы|ов|а|ам|ами|ах)\b|заказчик|"
          r"\bпрод[аеу]?\b|продакш|\bсерверы?\b|database|backup|account|\bdata\b|\busers?\b|\btables?\b|\bcustomers?\b|"
-         r"\bclients\b|\bhistory\b|\bprod(?:uction)?\b")
+         r"\bclients\b|\bhistory\b|\bprod(?:uction)?\b|"
+         r"\bфото|\bвидео(?!звон)|\bфайл(?:ы|ов|ам|ами|ах)\b|\bphotos\b|\bvideos\b|\bfiles\b")
 #: What makes the subject from another sentence the owner's: a person, an access, real data, a payment.
 _SUBJECT = ((_SENDS, re.compile(r"письм|клиент|заказчик|партн[её]р|подрядчик|\bmail|letter|\bclient|customer")),
             (re.compile(_GRANT), re.compile(r"доступ|\bправ|парол|ключ|токен|секрет|access|permission|password|\bkey|token|secret")),
             (re.compile(_DELETE), re.compile(_DATA)),
             (re.compile(_PAY), re.compile("")))
+#: Whose data it is: «Черновики писем клиентов» are the clients' mail, the word is never cut out with the thing before it.
+_OWNED = r"(?:клиентов|пользователей|заказчиков|партн[её]ров|людей|сотрудников|clients|customers|users)\b"
 #: What is made for a test may be deleted by the agents: the thing itself is cut out, what stands beside it still counts.
-_NEXT = r"(?: (?!(?:и|а|или|с|из|на|в|and|or|with|from|of|in|on)\b)\w+)"
+_NEXT = rf"(?: (?!(?:и|а|или|с|из|на|в|and|or|with|from|of|in|on)\b|{_OWNED})\w+)"
 _TRIAL = re.compile(
     rf"(?<!не )(?<!not )\b(?:тестов(?:ы[йемх]|ая|ую|о[ей]|ого)|временн(?:ы[йемх]|ая|ую|о[ей]|ого)|test|temp(?:orary)?)"
     rf"(?: (?:копи|верси|выгрузк|copy)\w*)?{_NEXT}?|\bчерновик\w*{_NEXT}{{0,2}}|\bdraft{_NEXT}?|"
-    r"\w+ (?:для|из|в|for|from|in) (?:the |a )?(?:тест\w*|tests?\b)")
+    r"\b\w+ (?:для|из|в|for|from|in) (?:the |a )?(?:тест\w*|tests?\b)")
+#: A part of the interface or of the code: «Заголовок таблицы», «Кнопка «История»», «Функция чтения таблицы», «Тест базы».
+#: Deleting it loses no data, so DOT and Duet decide. Data named beside it («… и данные клиентов») still counts.
+_PART = re.compile(
+    r"(?<!не )(?<!not )\b(?:кнопк(?:а|и|у|ой|е|ок)|вкладк(?:а|и|у|ой|е|ок)|иконк(?:а|и|у|ой|е|ок)|знач(?:ок|ки|ка|ков)|"
+    r"заголов(?:ок|ки|ка|ков)|шапк(?:а|и|у|ой|е)|надпис(?:ь|и|ей)|подпис(?:ь|и|ей)|"
+    r"функци(?:я|и|ю|ей|й)|метод(?:а|ы|ов)?|класс(?:а|ы|ов)?|модул(?:ь|я|и|ей)|импорт(?:а|ы|ов)?|"
+    r"переменн(?:ая|ую|ой|ые|ых)|констант(?:а|у|ы)?|тест(?:а|ы|ов|е|ам|ах)?|"
+    r"(?:button|header|label|icon|function|method|class|module|import|test)s?)\b"
+    rf"(?: «[^»]*»| \"[^\"]*\"|{_NEXT}{{0,2}})")
 #: A person outside the team, called by name: «Сообщение Марии», «Текст для Ивана», "The note to Maria".
 _TEAM = (r"(?:Вер(?:[аеуы]|ой)\b|Пульт|Офис|Дот|Дуэт|Клод|Кодекс|Брокер|Диспетчер|Финансист|Телеграм|Слак|Джир|Гитхаб|"
          r"Vera|Pult|Office|DOT|Duet|Claude|Codex|Broker|PM|Telegram|Slack|Jira|GitHub|Git|Postgres|API)\w*\b")
@@ -71,17 +85,19 @@ def _bare(sentence: str) -> list[str] | None:
 
 
 def _only_when(sentence: str, steps: list[str]) -> bool:
-    """To send now or later, or just to write: nobody is named, so it is the order of work."""
+    """To send now or later, or just to write: nobody is named, so it is the order of work.
+    «Send now?» names one time only: it asks to send, not when."""
     words = re.findall(r"[^\W_]+", sentence)
+    times = {word for word in words if _TIMES.fullmatch(word)}
     return (all(_SENDS.fullmatch(step) for step in steps) and not any(_PERSONS.fullmatch(word) for word in words)
-            and (all(_WRITES.fullmatch(step) for step in steps) or any(_TIMES.fullmatch(word) for word in words)))
+            and (all(_WRITES.fullmatch(step) for step in steps) or len(times) > 1))
 
 
 def _owners(step: str, said: str, named: bool) -> bool:
     if named and _SENDS.fullmatch(step):
         return True
     if re.fullmatch(_DELETE, step):
-        said = _TRIAL.sub(" ", said)
+        said = _PART.sub(" ", _TRIAL.sub(" ", said))
     return any(verb.fullmatch(step) and subject.search(said) for verb, subject in _SUBJECT)
 
 
