@@ -8,7 +8,7 @@ from vera_shared.db.models_console import ConsoleStudioItemRow as Item
 from vera_shared.db.models_office_access import OfficeAccessWorkspaceRow as Workspace
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
-from vera_shared.office import pm_access, pm_models
+from vera_shared.office import batch_quota, pm_access, pm_models
 from vera_shared.office.registry.access_probes import PgAccessProbes
 from vera_shared.office.routing.grants_service import set_project_grants
 from vera_shared.room import handoff, task_queue, tasks
@@ -22,6 +22,15 @@ pytestmark = pytest.mark.asyncio
 KEY = {"room": "main", "task_id": "work"}
 MODEL = {"executor_model": "gpt-6.1-terra"}
 SERVER = "broker-claude"
+
+
+@pytest.fixture(autouse=True)
+def confirmed_quota(monkeypatch):
+    """Every session here has room in its subscription. The quota of a PM card: test_pm_model_routing."""
+    async def share_left(s, instance_id, card):
+        return 50.0
+
+    monkeypatch.setattr(batch_quota, "share_left", share_left)
 
 
 async def _task(db_factory, key="work", project="Vera", priority=1):
