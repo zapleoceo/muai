@@ -400,6 +400,36 @@ async def test_nobody_waits_for_a_session_that_the_choice_would_not_send_the_car
     assert await _taken(sqlite_db, weak) == takes
 
 
+async def _entries(sqlite_db, name, *models):
+    """Records of one name, the oldest first: `room_instance_hello(label=...)` leaves one without a model."""
+    idents, now = [], utc_naive_now()
+    for number, model in enumerate(models):
+        joined = await register_instance(principal="dot", label=None, client_info={})
+        idents.append(joined["instance_id"])
+        async with sqlite_db() as db:
+            inst = await db.get(Instance, joined["instance_id"])
+            at = now - timedelta(minutes=len(models) - number)
+            inst.label, inst.last_seen_at = name, at
+            inst.client_info = {"session": name, **({"executor_model": model} if model else {})}
+            listening(inst, at)
+            await db.commit()
+    return idents
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", ["DOT", "Plain"])
+@pytest.mark.parametrize(("models", "stands"), [
+    ((None, SOL), 1), ((SOL, None), 0), ((None, SOL, None), 1), ((None, None), 1), ((SOL, ASTRA), None)])
+async def test_an_entry_without_a_model_does_not_hide_the_session_of_its_name(sqlite_db, name, models, stands):
+    await add(sqlite_db, _grant(1, "dot"))
+    idents = await _entries(sqlite_db, name, *models)
+    routes = await _routes(sqlite_db)
+    if stands is None:  # two sessions with a declared model: nobody knows which one would answer
+        assert name not in routes
+    else:
+        assert (routes[name].instance_id, routes[name].model) == (idents[stands], models[stands])
+
+
 @pytest.mark.asyncio
 async def test_a_better_session_of_the_common_pool_is_waited_for(sqlite_db):
     weak = await _live(sqlite_db, "Weak", TERRA)

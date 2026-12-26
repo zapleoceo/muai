@@ -3,7 +3,6 @@ better session (`pm_models._better_free`): nobody waits for a session that the c
 from __future__ import annotations
 
 import re
-from collections import Counter
 from collections.abc import Collection
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -60,6 +59,29 @@ def _name(principal: str, label: str) -> tuple[str, str]:
     return name, principal if name == "dot" and common_pool.in_directory(principal, "DOT") else ""
 
 
+async def _bearers(db: AsyncSession, profiles: dict[str, Profile]) -> frozenset[str]:
+    """The record that stands for each name. Two records with a declared model are two sessions: nobody is chosen.
+
+    A record without a model is a trace of an entry (`room_instance_hello`), not one more session: it gives way to
+    the one with a model, and of several such records the freshest stands."""
+    groups: dict[tuple[str, str], list[str]] = {}
+    for ident, (principal, label, _) in profiles.items():
+        groups.setdefault(_name(principal, label), []).append(ident)
+    found, blank = set(), []
+    for idents in groups.values():
+        declared = [ident for ident in idents if profiles[ident][2]]
+        if len(declared or idents) == 1:
+            found.update(declared or idents)
+        elif not declared:
+            blank.append(idents)
+    if blank:
+        rows = await db.execute(select(Instance.instance_id, Instance.last_seen_at).where(
+            Instance.instance_id.in_([ident for idents in blank for ident in idents])))
+        at = {row.instance_id: row.last_seen_at for row in rows}
+        found.update(max(idents, key=lambda ident: (at[ident], ident)) for idents in blank)
+    return frozenset(found)
+
+
 async def listeners(db, room: str, now: datetime, profiles: dict,
                     registrations: dict[str, Registration]) -> dict[tuple[str, str], datetime]:
     """Do not infer listening from a registration, passport update or task write.
@@ -67,11 +89,11 @@ async def listeners(db, room: str, now: datetime, profiles: dict,
     An expired v2 probe does not refute a live Room poll."""
     if not profiles:
         return {}
-    counts = Counter(_name(principal, label) for principal, label, _ in profiles.values())
+    bearers = await _bearers(db, profiles)
     found = {}
     for inst in await db.scalars(select(Instance).where(Instance.instance_id.in_(list(profiles)))):
         principal, label, _ = profiles[inst.instance_id]
-        if counts[_name(principal, label)] != 1 or inst.principal != principal:
+        if inst.instance_id not in bearers or inst.principal != principal:
             continue
         reg = registrations.get(inst.instance_id)
         if reg and (reg.principal != principal or reg.paused_until and reg.paused_until > now
@@ -102,7 +124,7 @@ class Reach:
     seen: dict[tuple[str, str], datetime]
     listening: dict[tuple[str, str], datetime]
     declined: frozenset[str]
-    names: Counter
+    bearers: frozenset[str]  # see `_bearers`
     held: Collection[str]
 
     async def way(self, db: AsyncSession, ident: str, *, fixed: Collection[str] = (), manual: bool = False,
@@ -112,7 +134,7 @@ class Reach:
         fixed: the sessions that watch this project. manual: the owner named it. standby: only the pool is asked."""
         principal, label, _ = self.profiles[ident]
         at = self.seen.get((label, principal))
-        if (not at or ident in self.declined or self.names[_name(principal, label)] != 1
+        if (not at or ident in self.declined or ident not in self.bearers
                 or not re.fullmatch(r"[\w.-]{1,128}", label) or label in COORDINATORS
                 or label in common_pool.DIRECTORY and not common_pool.in_directory(principal, label)):
             return None
@@ -154,5 +176,5 @@ async def look(db: AsyncSession, room: str, now: datetime, project: str | None, 
     for key, at in listening.items():
         seen[key] = max(at, seen.get(key, at))
     return Reach(now, project, private, pool, profiles, registrations, seen, listening, frozenset(declined),
-                 Counter(_name(principal, label) for principal, label, _ in profiles.values()),
+                 await _bearers(db, profiles),
                  await pool_limits.closed(db, room, now, task_id) if pool else frozenset())
