@@ -46,8 +46,11 @@ class Says(Queue):
 async def _arrive(text: str) -> str:
     async with get_session() as db:
         db.add(EntityRow(id=3, type="person", name="Максим Пробный", attributes={"username": "Zeta_Owner"}))
+        # The other member as the ingestor keeps him: a username nobody knows may be the owner's second one.
+        db.add(EntityRow(id=4, type="person", name="Каппа Гость", attributes={"username": "kappa_guest"}))
         await db.flush()
         db.add(EntityAliasRow(entity_id=3, source="telegram", identifier="user:77"))
+        db.add(EntityAliasRow(entity_id=4, source="telegram", identifier="user:501"))
     now = utc_naive_now()
     [found] = await insert_events([{
         "source": "telegram", "source_event_id": "addressed", "account": "fixture", "project": "personal", "metadata": META,
