@@ -19,13 +19,14 @@ from vera_shared.db.models_room_lease import RoomLeaseInstanceRow
 from vera_shared.inbox.clarification import KIND, answer_author, answer_fields
 from vera_shared.office.answer_rule import is_agent
 from vera_shared.office.full_brief import whole_step
-from vera_shared.room import tasks
+from vera_shared.office.pm_consent import owner_decides, question_needs_owner
+from vera_shared.room import owner_task_actions, task_cancel, tasks
 from vera_shared.room.task_queue import _deps_done
 from vera_shared.timeutil import utc_naive_now
 
 pytestmark = pytest.mark.asyncio
 OLD = "Ответ агента про XLSX"
-SEATS = {"claude-duet": "Duet", "dot": "DOT", "claude": "Fresh"}
+SEATS = {"claude-duet": "Duet", "dot": "DOT", "claude": "Fresh", "broker-codex": "Run"}
 
 
 @pytest.fixture(autouse=True)
@@ -104,6 +105,7 @@ async def test_the_holder_of_the_card_reads_it_and_needs_nobody(sqlite_db):
 async def test_a_holder_who_cannot_open_the_message_is_checked_by_duet_and_dot(sqlite_db, holder, card):
     """A run of the broker has no Office tools, a card with another number gives no right to the message."""
     ident, key, joined = await _world(sqlite_db, "in_progress", holder, card=card)
+    assert (await _card(key)).holder_instance == joined[holder]["instance_id"]  # a real seat, not only a name
     follow = await _card(f"inbox-answer-{ident}")
     assert follow.status == "open" and follow.personal and key in follow.next_action and holder in follow.next_action
     assert f"event_get {ident}" in follow.next_action
@@ -144,6 +146,42 @@ async def test_a_free_card_waits_for_the_check_and_then_goes_on(sqlite_db):
                         note="Сверено", instance=joined["dot"]["instance"])
     async with get_session() as s:
         assert await _deps_done(s, await s.get(RoomTaskRow, ("main", key)))
+
+
+@pytest.mark.parametrize("by", ["dot", "owner"])
+async def test_a_cancelled_check_lets_the_card_go(sqlite_db, by):
+    ident, key, _ = await _world(sqlite_db)
+    follow, longer = f"inbox-answer-{ident}", f"inbox-answer-{ident}0"
+    async with get_session() as s:
+        (await s.get(RoomTaskRow, ("main", key))).depends_on = ["another", longer, follow]
+        s.add(RoomTaskRow(room="main", task_id="other", title="Другая", created_by="dot", status="open", fencing_token=0,
+                          depends_on=[longer]))
+        s.add(RoomTaskRow(room="main", task_id="closed", title="Закрытая", created_by="dot", status="done", fencing_token=0,
+                          depends_on=[follow]))
+    if by == "owner":
+        await owner_task_actions.cancel_by_owner(room="main", task_id=follow, reason="Секретная причина")
+    else:
+        await task_cancel.cancel(room="main", task_id=follow, agent="office_dashboard", fencing_token=0,
+                                 reason="Секретная причина")
+    card = await _card(key)
+    assert card.depends_on == ["another", longer] and card.status == "open" and card.auto_pickup
+    assert (await _card("other")).depends_on == [longer] and (await _card("closed")).depends_on == [follow]
+    async with get_session() as s:
+        noted = [e for e in await s.scalars(select(RoomTaskEventRow)) if "отменена" in (e.text or "")]
+    assert [e.task_id for e in noted] == [key] and follow in noted[0].text and noted[0].data == {"depends_on": ["another", longer]}
+    assert "Секретная" not in noted[0].text
+
+
+@pytest.mark.parametrize("personal", [False, True])
+async def test_the_note_leaves_ordinary_questions_to_pm(sqlite_db, personal):
+    """The step is read by the words of `pm_consent`, so the note itself names no matter of the owner."""
+    _, key, _ = await _world(sqlite_db, personal=personal)
+    step = (await _card(key)).next_action
+    assert "решено иначе" in step
+    for check in (question_needs_owner, owner_decides):
+        assert not check("Какой формат файла выбрать?", "Выгрузка", step)
+        assert not check("Какой вариант взять?", "Выгрузка", step)
+        assert check("Удалить базу клиентов?", "Выгрузка", step)
 
 
 async def test_a_free_personal_card_needs_no_second_one(sqlite_db):

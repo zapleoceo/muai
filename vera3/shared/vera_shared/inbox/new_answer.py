@@ -17,6 +17,7 @@ from vera_shared.office.dispatcher_names import SERVER_DISPATCHER
 from vera_shared.office.full_brief import ACTION, WRITER, card_step, whole_step
 from vera_shared.office.intake_common import office_room
 from vera_shared.redact_view import redact_view
+from vera_shared.room.answer_check import check_id
 from vera_shared.room.messages import add_message
 from vera_shared.room.personal import is_personal
 from vera_shared.room.privacy import holder_reads
@@ -59,11 +60,11 @@ async def deliver(db: AsyncSession, event_id: int, receipt: Item, brief: Item | 
                           body=(f"[ответ владельца на уточнение по входящему №{event_id} заменяет ответ {agent}, "
                                 f"прежний остаётся в истории] "
                                 + (f"Прочитай его через event_get {event_id}, поле answer, и сверь работу." if reads else
-                                   f"Работу сверят с ним DOT и Claude Duet: карточка {_key(event_id)}.")))
+                                   f"Работу сверят с ним DOT и Claude Duet: карточка {check_id(event_id)}.")))
         await _mark_step(db, task, (
-            f"Владелец ответил на уточнение по входящему №{event_id} иначе, чем агент {agent}. "
+            f"Ответ агента {agent} на уточнение по входящему №{event_id} заменён, решено иначе. "
             + (f"До работы прочитай новый ответ: event_get {event_id}, поле answer. Если он не открывается, спроси DOT или "
-               "Claude Duet." if reads else f"С новым ответом работу сверяют DOT и Claude Duet в карточке {_key(event_id)}.")))
+               "Claude Duet." if reads else f"С новым ответом работу сверяют DOT и Claude Duet в карточке {check_id(event_id)}.")))
         if reads:
             return f"Ответ записан вместо ответа агента и передан в карточку {task_id}."
         return await _by_curators(db, event_id, task, agent, held=held)
@@ -73,7 +74,10 @@ async def deliver(db: AsyncSession, event_id: int, receipt: Item, brief: Item | 
 
 
 async def _mark_step(db: AsyncSession, task: Task, note: str) -> None:
-    """`task_claim` shows the step and no history, so the note stands first in it. A long step keeps its whole text."""
+    """`task_claim` shows the step and no history, so the note stands first in it. A long step keeps its whole text.
+
+    The step is read by `pm_consent` as well. The note names no matter of the owner, else every question of the card
+    would pass by the model of PM."""
     whole = f"{note}\n\n{await whole_step(db, task.room, task.task_id, task.next_action) or ''}".strip()
     task.next_action = card_step(whole)
     task.updated_at = utc_naive_now()
@@ -103,20 +107,15 @@ def _to_pm(event_id: int, receipt: Item, brief: Item, text: str) -> str:
     return "Ответ записан вместо ответа агента. PM готовит ТЗ заново, уже с ним."
 
 
-def _key(event_id: int) -> str:
-    """No "vera-inbox-" in the key: that prefix means the first card of an input."""
-    return f"inbox-answer-{event_id}"
-
-
 async def _open(db: AsyncSession, event_id: int, step: str) -> str:
     """A card for DOT and Duet. It is personal, so others neither see nor take it."""
     await open_in_session(
-        db, room=office_room(), task_id=_key(event_id), agent="office_dashboard", title=f"Новый ответ владельца · №{event_id}",
+        db, room=office_room(), task_id=check_id(event_id), agent="office_dashboard", title=f"Новый ответ владельца · №{event_id}",
         project="personal", priority=1, auto_pickup=True, responsible=SERVER_DISPATCHER,
         refs=[{"kind": "event", "ref": str(event_id)}],
         next_action=(f"{step} Новый ответ: event_get {event_id}, поле answer. Его текст в общие карточки и сообщения не "
                      f"копировать. Источник: https://my.zapleo.com/#event:{event_id}."))
-    return _key(event_id)
+    return check_id(event_id)
 
 
 async def _by_curators(db: AsyncSession, event_id: int, task: Task, agent: str, *, held: bool) -> str:
