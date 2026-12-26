@@ -34,7 +34,9 @@ F5 = ("CREATE TABLE fin_explain_rules (id INTEGER PRIMARY KEY AUTOINCREMENT, pat
       " revoked_at TIMESTAMP, op_type TEXT)",
       "CREATE TABLE fin_explanations (tx_id INTEGER PRIMARY KEY, status TEXT DEFAULT 'explained', explanation TEXT,"
       " explained_by TEXT, rule TEXT, confidence REAL, linked_tx_id INTEGER, run_id TEXT,"
-      " edited_by_owner BOOLEAN NOT NULL DEFAULT 0, explained_at TIMESTAMP)")
+      " edited_by_owner BOOLEAN NOT NULL DEFAULT 0, explained_at TIMESTAMP)",
+      "CREATE TABLE fin_auto_journal (id INTEGER PRIMARY KEY AUTOINCREMENT, tx_id INTEGER, rule TEXT, action TEXT,"
+      " explanation TEXT, run_id TEXT, at TIMESTAMP)")
 INDEXES = ("CREATE UNIQUE INDEX ux_rules_source ON fin_explain_rules (source_ref) WHERE source_ref IS NOT NULL",
            "CREATE UNIQUE INDEX ux_rules_live ON fin_explain_rules (rule_key) WHERE rule_key IS NOT NULL AND NOT archived",
            "CREATE UNIQUE INDEX ux_rules_version ON fin_explain_rules (rule_key, version) WHERE rule_key IS NOT NULL")

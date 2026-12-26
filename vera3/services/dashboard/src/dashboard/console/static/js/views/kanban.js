@@ -9,6 +9,7 @@ import { reconcile } from "../keyed.js";
 import { taskKey } from "../store.js";
 import { checkpointText, firstSentence, GROUPS, statusPill, statusText, statusTitle } from "../ui.js";
 import { RANGES } from "./column-time.js";
+import { waitFacts } from "./wait-facts.js";
 
 const TITLES = { me:"Ждут ответа", new:"Новые", work:"В работе", waiting:"Ждут срока", stuck:"Проблемы", done:"Готово" };
 const COLUMNS = GROUPS.map(([id]) => [id, TITLES[id]]);
@@ -29,31 +30,55 @@ function janitorLine(item) {
 }
 
 // Возраст в подписи — уже округлённым текстом: секунды не должны трогать карточку.
+// Блок ожидания входит целиком: событие, сменившее вид или срок ожидания, перерисует карточку.
 const cardSig = item => JSON.stringify([item.title, statusText(item), item.state_label, item.project, item.area,
   executorOf(item), item.attention_reason, checkpointText(item), item.age_s == null ? null : duration(item.age_s), item.janitor,
-  item.remaining_hours, batchText(item)]);
+  item.remaining_hours, batchText(item), waitFacts(item)]);
+
+/** «Ждёт», «Сейчас мешает», «Разблокирует», «Срок» коротко; полная причина в раскрытии. Раскрытие не открывает карточку. */
+function waitBlock(facts) {
+  if (!facts) return null;
+  const row = (name, value, extra = {}) => value ? h("p", { class: "kwait-row", ...extra },
+    h("span", { class: "kwait-name" }, name + ": "), h("span", { class: "kwait-value" }, value)) : null;
+  const summary = h("summary", { "aria-expanded": "false" }, "Полная причина");
+  return h("div", { class: "kwait", "data-wait": facts.kind },
+    row("Ждёт", facts.waits, { "data-wait-what": "" }),
+    row("Сейчас мешает", facts.now, { "data-wait-now": "" }),
+    row("Разблокирует", facts.unblocks, { "data-wait-by": "" }),
+    row(facts.kind === "pause" ? "Пауза" : "Срок и проверка", facts.next, { "data-wait-next": "" }),
+    facts.review ? h("p", { class: "kwait-review", role: "note" }, facts.review) : null,
+    facts.full ? h("details", { class: "kwait-full",
+      // Пока раскрытие открыто, живое обновление ждёт: так его не закроет новая подпись (keyed.js `busy`).
+      ontoggle: (e) => summary.setAttribute("aria-expanded", String(e.currentTarget.open)) },
+    summary, h("p", { class: "kwait-text" }, facts.full)) : null);
+}
+
+/** Щелчок и клавиши внутри раскрытия причины остаются в нём. */
+const inside = (e) => Boolean(e.target.closest?.(".kwait-full"));
 
 const remainingText = item => item.remaining_hours != null ? `Осталось ≈ ${hoursLabel(item.remaining_hours)}`
   : item.holder ? "без оценки" : null;
 
 function card(item, open) {
   const go = () => open("task", { room: item.room, taskId: item.task_id });
+  const wait = waitFacts(item);
   const facts = [
     h("span", { class: "badge" }, item.project || "без проекта"),
     statusPill(item),
     executorOf(item) && executorLine(executorOf(item)),
     checkpointText(item) && !item.holder && !item.responsible ? h("span", {}, "Исполнитель не назначен") : null,
-    checkpointText(item) ? h("span", {}, checkpointText(item)) : null,
+    // У ждущей карточки следующая проверка стоит в блоке ожидания.
+    checkpointText(item) && !wait ? h("span", {}, checkpointText(item)) : null,
     remainingText(item) && h("span", {}, remainingText(item)),
     item.age_s != null ? h("span", { class: "age" }, duration(item.age_s)) : null,
   ];
   return h("li", {}, h("div", {
     class: "kcard", role: "button", tabIndex: 0, title: statusTitle(item),
-    "data-task": item.task_id, "data-area": item.area, onclick: go,
-    onkeydown: (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); go(); } },
+    "data-task": item.task_id, "data-area": item.area, onclick: (e) => { if (!inside(e)) go(); },
+    onkeydown: (e) => { if (!inside(e) && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); go(); } },
   }, h("p", { class: "title" }, item.title), h("p", { class: "kmeta" }, ...facts),
     batchText(item) ? h("p", { class: "kmeta", "data-batch": item.batch.stage }, batchText(item)) : null,
-    item.attention_reason ? h("p", { class: "kmeta", title: item.attention_reason },
+    wait ? waitBlock(wait) : item.attention_reason ? h("p", { class: "kmeta", title: item.attention_reason },
       firstSentence(item.attention_reason, 160)) : null, janitorLine(item)));
 }
 

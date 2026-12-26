@@ -13,7 +13,6 @@ from sqlalchemy import String, cast, select, update
 from vera_shared.finance.explain_rules import identifies
 
 from dashboard.console.financier import backlog_queue, deps_plan, suggestions
-from dashboard.console.financier.deps import module
 from dashboard.console.financier.pair_questions import PAST
 from dashboard.console.financier.tables import REVISION, suggestions_table
 from dashboard.console.studio_team import state as st
@@ -77,14 +76,14 @@ async def recheck_rules(refs: set[str]) -> None:
 
     Отозванные и заменённые правила возвращает сама очередь. После разбора предложения нет, и повтор ничего не находит.
     """
-    offered, rules_mod = await _by_rule(), module("vera_shared.finance.explain_rules")
-    if not offered or rules_mod is None:
+    offered = await _by_rule()
+    if not offered:
         return
     live = {rule.id: rule for rule in await deps_plan.owner_rules()}
     stale = []
     for tx in await backlog_queue.operations(refs, named=True, only=offered):
         rules = [live[ident] for ident in offered[tx["id"]] if ident in live]
         # Незаконченный разбор сам остаётся в очереди, его счётчик сбоев не сбрасывается.
-        if tx["outcome"] == "done" and any(deps_plan.by_rules(rules_mod, tx, [rule]) is None for rule in rules):
+        if tx["outcome"] == "done" and any(deps_plan.by_rules(tx, [rule]) is None for rule in rules):
             stale.append(f"tx:{tx['id']}")
     await suggestions.forget(stale)

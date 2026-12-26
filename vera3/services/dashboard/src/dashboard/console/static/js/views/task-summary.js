@@ -94,6 +94,7 @@ export function serviceFacts(card, item) {
     ["Этап", unseen(batchText(item))],
     ["Причина ожидания", item.waiting_until && unseen(card.waiting_reason)],
     ["Причина", unseen(item.attention_reason)],
+    ["Мешает сейчас", unseen(item.wait_obstacle)],
     ["Последняя запись", unseen(item.progress_text)],
     ["Отвечает", other && [other.name, other.model].filter(Boolean).join(" · ")],
     ["Ответственный", card.responsible || (checkpointText(item) && "Не назначен")],

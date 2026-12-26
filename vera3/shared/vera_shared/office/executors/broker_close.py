@@ -11,6 +11,7 @@ from typing import Any
 from vera_shared.db.engine import get_session
 from vera_shared.office.dispatch.offers_repo import advance_epoch, dispatch_epoch, dispatch_row
 from vera_shared.office.executors.broker_marks import CHECKED, open_mark, run_name, unfinished
+from vera_shared.office.executors.broker_run_store import finish_run
 from vera_shared.pult_bridge import VIA_MCP
 from vera_shared.room.owner_actions import FINAL_STATUSES, OWNER_AGENT, _clean_reason
 from vera_shared.room.owner_block import BY_OWNER
@@ -63,6 +64,7 @@ async def close_run_by_owner(*, room: str, task_id: str, reason: str,
                                                 "run_id": run.get("run_id"),
                                                 "repo": run.get("repo"), "was": run["state"]}},
                            source_kind=HUMAN)
+        await finish_run(s, run["key"], CHECKED)
         if row.status == "open" and await dispatch_epoch(s, room, task_id, create=False):
             # «Продолжить» свободную карточку не меняет: раунды начинаются заново здесь
             advance_epoch(await dispatch_row(s, room, task_id), now)

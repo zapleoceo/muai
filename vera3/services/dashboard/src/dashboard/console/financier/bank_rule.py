@@ -14,7 +14,7 @@ from vera_shared.inbox.finance_source import POSTINGS
 
 from dashboard.console.financier import bank_texts, suggestions
 from dashboard.console.financier.bank_texts import recognise
-from dashboard.console.financier.deps import Unavailable, has_table, rows
+from dashboard.console.financier.deps import rows
 from dashboard.console.financier.deps_plan import undone_rules
 from dashboard.console.financier.matching import group_of
 from dashboard.console.financier.tables import (
@@ -55,8 +55,6 @@ def group_key(key: str) -> str:
 
 async def proposals() -> list[dict[str, Any]]:
     """Все предложения этого слоя, включая решённые владельцем."""
-    if not await has_table("financier_suggestions"):
-        return []
     t = suggestions_table.c
     async with st._use() as s:
         found = await s.execute(select(t.key, decision().label("status"), t.payload).where(
@@ -83,7 +81,7 @@ async def refused_keys() -> set[str]:
 
 async def planned(ids: list[int]) -> set[int]:
     """Какие из операций уже оплачивают платёж плана."""
-    if not ids or not await has_table("fin_plan_items"):
+    if not ids:
         return set()
     stmt = text("SELECT tx_id FROM fin_plan_items WHERE tx_id IN :ids").bindparams(bindparam("ids", expanding=True))
     async with st._use() as s:
@@ -92,22 +90,21 @@ async def planned(ids: list[int]) -> set[int]:
 
 async def accepted() -> set[int]:
     """Операции, о которых владелец уже решил иначе: принял объяснение или платёж плана."""
-    t, found, plan = suggestions_table.c, set[int](), await has_table("fin_plan_items")
+    t, found = suggestions_table.c, set[int]()
     async with st._use() as s:
         for tx_id, payload in await s.execute(select(t.tx_id, t.payload).where(
                 t.status == "accepted", t.kind.in_(("explanation", "plan_paid")), ~t.key.startswith(PREFIX))):
             found.update((payload.get("similar") or {}).get("tx_ids", []))
             if tx_id is not None:
                 found.add(tx_id)
-        if plan:
-            found.update((await s.execute(text("SELECT tx_id FROM fin_plan_items WHERE tx_id IS NOT NULL"))).scalars())
+        found.update((await s.execute(text("SELECT tx_id FROM fin_plan_items WHERE tx_id IS NOT NULL"))).scalars())
     return found
 
 
 async def find(tx: dict[str, Any]) -> str | None:
     """Чем операция объясняется по тексту банка (часть отпечатка разбора), либо None: прежний путь."""
     key = key_of(tx)
-    if key is None or not await has_table("financier_suggestions"):
+    if key is None:
         return None
     if any(rule.startswith(PREFIX) for _, rule in await undone_rules([tx["id"]])):
         return None  # владелец отменил запись кода по этому тексту
@@ -118,12 +115,7 @@ async def find(tx: dict[str, Any]) -> str | None:
 
 
 async def remember(tx: dict[str, Any], found: str | None) -> None:
-    """Отметка ставится последней: до неё операция остаётся и в очереди, и в прежнем предложении.
-
-    Без журнала предложений решения нет, отметка появится, когда он снова доступен.
-    """
-    if not await has_table("financier_suggestions"):
-        return
+    """Отметка ставится последней: до неё операция остаётся и в очереди, и в прежнем предложении."""
     subject = f"{PREFIX}{tx['id']}"
     if key_of(tx) or was_offered(await suggestions.seen(subject)):
         await suggestions.remember(subject, f"{VERSION}:{OFFER if found else OTHER}", "done")
@@ -133,13 +125,13 @@ def was_offered(memory: dict[str, Any] | None) -> bool:
     return memory is not None and memory["fingerprint"].endswith(OFFER)
 
 
-async def recognised(refs: set[str], only: list[int] | None = None) -> list[dict[str, Any]] | None:
-    """Операции личного контура, которые банк назвал сам, с ключом группы и отметкой. None: прочитать их сейчас нельзя.
+async def recognised(refs: set[str], only: list[int] | None = None) -> list[dict[str, Any]]:
+    """Операции личного контура, которые банк назвал сам, с ключом группы и отметкой.
 
     Операция с отметкой о предложении входит сюда и тогда, когда нынешние фразы её не узнают: её ключ None. `only` — прочитать лишь эти.
     """
-    if not refs or not all([await has_table(name) for name in ("fin_transactions", "financier_seen")]):
-        return None
+    if not refs:
+        return []
     stmt = text(
         "SELECT t.id, t.account_id, t.day, t.amount, t.currency, t.counterparty_raw, t.description, t.op_type, s.outcome, b.fingerprint AS mark"
         " FROM fin_transactions t JOIN fin_accounts a ON a.id = t.account_id"
@@ -155,10 +147,9 @@ async def recognised(refs: set[str], only: list[int] | None = None) -> list[dict
     return [tx for tx in keyed if tx["key"] or tx["mark"].endswith(OFFER)]
 
 
-async def waiting(operations: list[dict[str, Any]], refs: set[str]) -> list[int] | Unavailable:
+async def waiting(operations: list[dict[str, Any]], refs: set[str]) -> list[int]:
     """Какие из операций пора разобрать снова, для частичного обхода (`transfer_scan.advance`)."""
-    only = [tx["id"] for tx in operations]
-    return Unavailable("F1") if await recognised(refs, only) is None else await unreviewed(refs, only)
+    return await unreviewed(refs, [tx["id"] for tx in operations])
 
 
 async def unreviewed(refs: set[str], only: list[int] | None = None) -> list[int]:
@@ -167,7 +158,7 @@ async def unreviewed(refs: set[str], only: list[int] | None = None) -> list[int]
     Слой их ещё не видел, фразы с тех пор изменились, или предложение больше не действует: фраза не узнаётся либо владелец
     отказал. Операции принятых предложений не возвращаются. Без `only` сверяется весь журнал: это для отчёта.
     """
-    found, made = await recognised(refs, only) or [], await proposals()
+    found, made = await recognised(refs, only), await proposals()
     no, yes = refused(made) | {None}, covered(made, "accepted")
 
     def waits(tx: dict[str, Any]) -> bool:

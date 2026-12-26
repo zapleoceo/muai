@@ -3,9 +3,11 @@ INSERT … SELECT и advisory-замок. SQLite этого SQL не знает.
 """
 from __future__ import annotations
 
+import asyncio
 import os
 from datetime import datetime
 
+import asyncpg
 import pytest
 import pytest_asyncio
 from sqlalchemy import text as sa_text
@@ -202,3 +204,57 @@ async def test_refresh_rebuilds_pairs_lost_in_a_merge_after_undo(pg_db):
     await unmerge(report)
     assert not any(drop in pair for pair in await _stats(pg_db))
     assert await rebuilt() == before
+
+
+async def _known_pair(get_session) -> None:
+    await _person("Соня", "telegram", "user:200")
+    await _person("Андрей", "telegram", "user:300")
+    for day in (1, 2, 3):
+        await _seed_group_day(get_session, -1002, [200, 300], day, day * 10)
+
+
+@pytest.mark.asyncio
+async def test_second_replica_does_not_rebuild_a_fresh_table(pg_db):
+    from vera_shared.graph.pair_stats import refresh_pair_stats
+    await _known_pair(pg_db)
+    assert await refresh_pair_stats(older_than_s=3600) == 1
+    assert await refresh_pair_stats(older_than_s=3600) is None
+    async with pg_db() as s:
+        await s.execute(sa_text("UPDATE pair_stats SET computed_at = computed_at - interval '2 hours'"))
+    both = await asyncio.gather(*(refresh_pair_stats(older_than_s=3600) for _ in range(2)))
+    assert sorted(both, key=str) == [1, None]
+    assert await refresh_pair_stats() == 1, "ручной запуск срок не смотрит"
+
+
+@pytest.mark.asyncio
+async def test_reader_sees_the_old_table_during_the_rebuild(pg_db, monkeypatch):
+    from vera_shared.graph import pair_stats
+    await _known_pair(pg_db)
+    await pair_stats.refresh_pair_stats()
+    monkeypatch.setattr(pair_stats, "PAIR_STATS_SELECT",
+                        f"SELECT * FROM ({pair_stats.PAIR_STATS_SELECT}) q WHERE (SELECT pg_sleep(1)) IS NOT NULL")
+    rebuild = asyncio.create_task(pair_stats.refresh_pair_stats())
+    seen = []
+    while not rebuild.done():
+        seen.append(len(await _stats(pg_db)))
+        await asyncio.sleep(0.05)
+    assert await rebuild == 1
+    assert len(seen) > 5 and set(seen) == {1}
+
+
+@pytest.mark.asyncio
+async def test_dead_holder_leaves_the_table_and_frees_the_lock(pg_db):
+    from vera_shared.graph import pair_stats
+    await _known_pair(pg_db)
+    await pair_stats.refresh_pair_stats()
+    holder = await asyncpg.connect(TEST_DB_URL.replace("+asyncpg", ""))
+    await holder.execute("BEGIN")
+    await holder.execute("SELECT pg_advisory_xact_lock($1::bigint)", pair_stats.REFRESH_LOCK_KEY)
+    await holder.execute("DELETE FROM pair_stats")
+    assert await pair_stats.refresh_pair_stats() is None
+    holder.terminate()   # процесс погиб посреди пересборки
+    async with asyncio.timeout(5):
+        while await pair_stats.refresh_pair_stats() is None:
+            assert len(await _stats(pg_db)) == 1
+            await asyncio.sleep(0.05)
+    assert len(await _stats(pg_db)) == 1
