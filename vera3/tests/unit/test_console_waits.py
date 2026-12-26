@@ -10,6 +10,7 @@ from dashboard.console.areas import WORK_PROJECTS_ENV
 from dashboard.console.pult_dispatch import console_api
 from dashboard.console.queue_changes import queue_changes
 from dashboard.console.queue_view import board_view
+from dashboard.console.wait_numbers import hide_numbers
 from question_kit import for_the_owner
 from sqlalchemy import event
 from vera_shared.db.models_room import (
@@ -234,6 +235,39 @@ async def test_written_reason_follows_the_visibility_of_the_card(sqlite_db, acto
         assert ("Ждёт: marked," in text) == named == ("depends_on=marked" in text)
         assert named or "Ждёт: другая карточка," in text
     assert (await _board(now))["T"].attention_reason == reason  # владелец
+
+
+@pytest.mark.parametrize("kind", ["blocked", "progress", "done"])
+async def test_every_journal_entry_follows_the_visibility_of_the_card(sqlite_db, kind):
+    now = utc_naive_now()
+    await _seed(sqlite_db, _card("marked", now, personal=True),
+                _card("T", now, last_progress_text="Нужна marked", note="Нужна marked"),
+                _event("T", kind, now, text="Нужна marked", data={"note": "после marked"}))
+    call = {"kind": "call", "operation": "GET tasks/{room}/{task_id}", "path": {"room": "main", "task_id": "T"},
+            "query": {}, "body": None, "offset": 0}
+    card = (await console_api().run("claude", call))["data"]
+    [entry] = card["events"]
+    assert card["item"]["progress_text"] == card["note"] == "Нужна другая карточка"
+    assert (entry["text"], entry["data"]["note"]) == ("Нужна другая карточка", "после другая карточка")
+    [entry] = (await console_api().run("claude-duet", call))["data"]["events"]
+    assert entry["text"] == "Нужна marked"
+
+
+async def test_number_is_found_next_to_any_sign_and_longer_numbers_stay_whole(sqlite_db):
+    now = utc_naive_now()
+    longer = ["marked-2", "marked.2", "marked:2", "marked_2", "marked2", "un-marked"]
+    await _seed(sqlite_db, _card("marked", now, personal=True), _card("own.er", now, personal=True),
+                *(_card(key, now) for key in longer))
+    signs = [f"{left}{{}}{right}" for left, right in (
+        ("#", ""), ("/", "/"), ("", ":"), ("—", "—"), ("…", "…"), ("(", ")"), ("", "."), ("«", "»"), ("*", "|"))]
+    text = " ".join([*(sign.format("marked") for sign in signs), "own.er", *longer])
+    token = ACTOR.set("claude")
+    try:
+        found = await hide_numbers({"attention_reason": text, "title": text})
+    finally:
+        ACTOR.reset(token)
+    hidden = " ".join([*(sign.format("другая карточка") for sign in signs), "другая карточка", *longer])
+    assert found == {"attention_reason": hidden, "title": text}
 
 
 async def test_secret_like_names_are_dropped(sqlite_db):

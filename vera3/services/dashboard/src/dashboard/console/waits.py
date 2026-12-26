@@ -9,7 +9,7 @@ from collections.abc import Collection
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import Row, and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import load_only
 from vera_shared.db.engine import get_session
@@ -175,7 +175,7 @@ def reads_personal() -> bool:
     return actor is None or private_recipient(actor, seat.get("session"))
 
 
-def reader_may_name(card: RoomTaskRow) -> bool:
+def reader_may_name(card: RoomTaskRow | Row) -> bool:
     """Правило `room.privacy` для того, кто сейчас читает Пульт."""
     return may_name(card) and (reads_personal() or not is_personal(card))
 
