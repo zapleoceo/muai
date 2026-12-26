@@ -4,15 +4,20 @@ from types import SimpleNamespace
 import pytest
 from dashboard.console import agents_screen, executor_passports, office_pm, studio_tasks
 from dashboard.console.registrations import registrations
-from office_pm_helpers import listening
 from mcp.server.mcpserver import Context
+from office_pm_helpers import listening
 from sqlalchemy import select
 from test_inbox_dispatch import add
 from test_open_pool import _join
 from test_pm_complexity import SONNET
 from test_short_tools import office  # noqa: F401
 from vera_mcp import room_enrollment
-from vera_mcp.auth import CLIENT_SCOPE_KEY, OAUTH_CLIENT_SCOPE_KEY, BearerAuthMiddleware, oauth_client_of
+from vera_mcp.auth import (
+    CLIENT_SCOPE_KEY,
+    OAUTH_CLIENT_SCOPE_KEY,
+    BearerAuthMiddleware,
+    oauth_client_of,
+)
 from vera_shared import telegram_duet as duet
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
 from vera_shared.db.models_office_registry import OfficeExecutorRow as Reg
