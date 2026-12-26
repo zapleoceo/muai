@@ -9,6 +9,7 @@ from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
 from vera_shared.office.executors.broker_close import close_run_by_owner
 from vera_shared.office.executors.broker_marks import open_mark, unfinished
+from vera_shared.redact_view import redact_view
 from vera_shared.room import owner_actions, owner_task_actions, questions, recovery
 from vera_shared.room.attention import (
     CANCELLED,
@@ -61,6 +62,10 @@ def _task_item(row: RoomTaskRow, att: Attention, delivery: str | None,
     уходит в «Готовые» с той же подписью: подтвердить старую отправку уже нечем, а
     повторять её нельзя. Без известного времени закрытия окно считается истёкшим."""
     if delivery not in (SENDING, CHECK):
+        if att.dependency_blocked:
+            # Это вычисленная помеха очереди, а не событие ручной блокировки.
+            written = redact_view(row.waiting_reason) if row.waiting_reason else ""
+            reason = att.label_ru + (f". {written}" if written else "")
         return TaskItem(row, att, delivery, reason)
     fresh = (now is not None and closed_at is not None
              and now - closed_at <= DELIVERY_CHECK_WINDOW)
@@ -99,7 +104,7 @@ async def load_tabs(now: datetime | None = None, *, archive_filter=True) -> dict
 async def _items(s: AsyncSession, rows: list[RoomTaskRow], now: datetime) -> list[TaskItem]:
     # Terminal attention depends only on the row. Still check voice delivery for every row.
     active = [row for row in rows if row.status not in (DONE, CANCELLED)]
-    amap = await attention_map(s, active, now)
+    amap = await attention_map(s, active, now, for_display=True)
     amap.update({(r.room, r.task_id): attention(r, now) for r in rows if r.status in (DONE, CANCELLED)})
     delivery = await load_voice_delivery(s, rows, now)
     closed = await tasks_repo.closed_times(s, list(delivery))
@@ -205,7 +210,7 @@ async def load_detail(room: str, task_id: str, now: datetime | None = None, *,
         row = await tasks_repo.one_task(s, room, task_id)
         if row is None:
             return None
-        amap = await attention_map(s, [row], now)
+        amap = await attention_map(s, [row], now, for_display=True)
         events = await tasks_repo.task_events(s, room, task_id, recent_story=recent_story)
         qs = await load_questions(s, room, task_id)
         delivery = await load_voice_delivery(s, [row], now)
