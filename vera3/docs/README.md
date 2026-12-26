@@ -65,6 +65,7 @@
 | [telegram-chat-ids.md](./telegram-chat-ids.md) | Telegram: единые ключи диалогов |
 | [telegram-react.md](./telegram-react.md) | Реакция Веры на новые сообщения Telegram |
 | [telegram-duet.md](./telegram-duet.md) | Telegram в Claude Duet |
+| [telegram-duet-modules.md](./telegram-duet-modules.md) | Модули входа агентов в Telegram-диалоги в ингесторе |
 | [bot-message-style.md](./bot-message-style.md) | Вид сообщений бота Веры |
 | [zalo-personal.md](./zalo-personal.md) | Личный Zalo: вход по QR, риск, отправка, отключение |
 | [zalo-oa.md](./zalo-oa.md) | Zalo в Офисе |
