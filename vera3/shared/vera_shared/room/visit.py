@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from datetime import UTC, timedelta
+from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
@@ -135,8 +135,10 @@ async def visit_work(*, room: str, agent: str, instance: str, project: str | Non
     return {"action": "wait", "task": None, "reason": told(reason)}
 
 
-async def idle_hint(room, actor, instance, session) -> bool:
-    """At most one bounded, non-claiming probe per listener pulse, even across replicas."""
+async def idle_hint(room, actor, instance, session, *, news: datetime | None = None) -> bool:
+    """At most one bounded, non-claiming probe per listener pulse, even across replicas.
+
+    news: when a new free card appeared. It gets its own probe at once, but only one."""
     visit = Visit(room, actor, instance, None)
     try:
         async with asyncio.timeout(1.5):
@@ -148,9 +150,10 @@ async def idle_hint(room, actor, instance, session) -> bool:
                         or not listening_at(info, row.epoch, room, now)):
                     return False
                 previous = info.get("_work_probe")
-                if (isinstance(previous, dict) and previous.get("epoch") == row.epoch
-                        and previous.get("until", "") > now.isoformat()):
-                    return False
+                if isinstance(previous, dict) and previous.get("epoch") == row.epoch:
+                    quiet = news + timedelta(seconds=PULSE_INTERVAL_S) if news else now
+                    if previous.get("until", "") > quiet.isoformat():
+                        return False
                 row.client_info = {**info, "_work_probe": {
                     "epoch": row.epoch, "until": (now + timedelta(seconds=PULSE_INTERVAL_S)).isoformat()}}
                 await visit.check(db)

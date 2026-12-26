@@ -7,7 +7,7 @@
 # сюда не попадает). Добавлено --continue-on-collection-errors, чтобы одна
 # ненайденная зависимость не прятала остальные падения; код возврата тот же.
 #
-#   bash vera3/scripts/preflight.sh [--partial] [--fast] [--quick] [--base REF]
+#   bash vera3/scripts/preflight.sh [--partial] [--fast] [--deep] [--quick] [--base REF]
 #
 # Режимы:
 #   по умолчанию — ГЕЙТ. RESULT: PASS только если выполнен весь обязательный
@@ -21,6 +21,8 @@
 #   --fast — гейты, а если они зелёные, тесты под изменённые файлы в пределах
 #     PREFLIGHT_TEST_LIMIT секунд (affected_tests.py); подразумевает --partial.
 #     Его запускает git-хук scripts/hooks/pre-push.
+#   --deep — --fast для пакета релиза: тесты, связанные через любое число импортов, без остановки
+#     на первом падении, у нового падения назван PR. Его запускает release_train.sh.
 #   --quick — только быстрые гейты без pytest. RESULT: QUICK или FAIL, секунды.
 #     Ruff и vulture версий CI ставятся сами в кэш пользователя (ci_install.sh tools).
 #     Нет Python или сети — проверяется только длина импортов (ci_gate_imports.sh).
@@ -34,16 +36,18 @@ PY="${PREFLIGHT_PY:-python}"
 [ -n "${PREFLIGHT_PY:-}" ] || python -c '' 2>/dev/null || PY=python3
 export PYTHONIOENCODING=utf-8  # check_coverage.py печатает кириллицу; cp1252 на Windows падает
 FAST=0
+DEEP=()
 PARTIAL=0
 QUICK=0
 BASE_OVERRIDE=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --fast) FAST=1; PARTIAL=1 ;;
+    --deep) FAST=1; PARTIAL=1; DEEP=(--deep) ;;
     --partial) PARTIAL=1 ;;
     --quick) QUICK=1; PARTIAL=1 ;;
     --base) BASE_OVERRIDE="${2:?--base REF}"; shift ;;
-    *) echo "usage: preflight.sh [--partial] [--fast] [--quick] [--base REF]" >&2; exit 2 ;;
+    *) echo "usage: preflight.sh [--partial] [--fast] [--deep] [--quick] [--base REF]" >&2; exit 2 ;;
   esac
   shift
 done
@@ -140,7 +144,7 @@ if [ "$FAST" -eq 1 ]; then
     record "pytest (--fast)" "SKIP(сначала исправьте ошибки выше)"
   else
     # Второй, жёсткий предел — на случай зависшего теста. В нём есть запас на сверку падений с BASE.
-    timeout -k 5 $((LIMIT + 60)) "$PY" "$HERE/affected_tests.py" "$BASE" "$HEAD_SHA" --limit "$LIMIT"
+    timeout -k 5 $((LIMIT + LIMIT / 2 + 60)) "$PY" "$HERE/affected_tests.py" "$BASE" "$HEAD_SHA" --limit "$LIMIT" "${DEEP[@]}"
     case $? in
       0) record "pytest (--fast)" PASS ;;
       1) record "pytest (--fast)" FAIL ;;

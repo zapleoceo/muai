@@ -87,6 +87,8 @@ async function queueRequest(path) {
 export const api = {
   names: () => request("api/names"),
   promptProposals: () => request("api/prompt-proposals", {cache:"no-store",signal:AbortSignal.timeout(15000)}),
+  promptAccepted: () => request("api/prompt-proposals/accepted",
+    {cache:"no-store",signal:AbortSignal.timeout(15000)}),
   decidePrompt: (id, decision) => post("api/prompt-proposals/" + enc(id), decision, undefined, {ms:LONG_MS}),
   officeProjects: () => request("api/office-projects"),
   createOfficeProject: data => post("api/office-projects/create", data, undefined, {ms:LONG_MS}),

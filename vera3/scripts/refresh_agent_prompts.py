@@ -1,4 +1,4 @@
-"""Refresh four audited Vera overrides after deploying the matching templates.
+"""Refresh three audited Vera overrides after deploying the matching templates.
 
 Run in the new Vera environment. Dry-run unless --apply is supplied. The old
 prefixes are identified by code-template fingerprints from 2febd7d1. No
@@ -17,7 +17,6 @@ from vera_shared.llm import agent_registry as registry
 # Characters and SHA-256 of the previous source templates, not the private suffixes.
 BASE = {
     "dispatcher": (191, "8b40e150c7d830f869bbf78ef80b78028c69721717799f4606357c8c2a683b33"),
-    "legacy-dispatcher": (1874, "964a320558fd8787714e9d4147a23d23e349ffd13bf3713b541504613343da68"),
     "triage": (70, "974c472e1e37dfb00b41911f0c252a275ae758817007ae09d886efcd782e182a"),
     "triage-batch": (178, "6b5065fe3ad275e8690f16758897dec0c0acb131b042ead3786be1ab84b8d1c6"),
 }

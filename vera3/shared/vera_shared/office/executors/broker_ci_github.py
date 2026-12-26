@@ -1,0 +1,129 @@
+"""Что GitHub говорит о полном CI сданного PR: итог на SHA, упавшие тесты, вливание master в ветку."""
+from __future__ import annotations
+
+import logging
+import re
+from collections.abc import Iterable
+from dataclasses import dataclass
+from typing import Any, Literal
+
+import httpx
+
+from vera_shared.office.executors.broker_pr import API, _number, github_repos
+from vera_shared.redact_view import redact_view
+from vera_shared.room import qa_source
+from vera_shared.room.ci_wait import OWNER, CiCheck
+
+log = logging.getLogger(__name__)
+Row = dict[str, Any]
+
+#: задание, которое собирает итог всех тестов
+CHECK = "test"
+#: снятый прогон ничего не говорит о коде: очередь CI общая, пачка снимает одиночные прогоны
+NO_VERDICT = frozenset({None, "cancelled", "skipped", "stale", "neutral", "action_required"})
+_FAILED = ("failure", "timed_out")
+LOGS, NAMES, TAIL_LINES, REPORT_MAX = 3, 15, 30, 1_900
+_STAMP = re.compile(r"^\ufeff?\d{4}-\d\d-\d\dT[\d:.]+Z ", re.MULTILINE)
+_COLOR = re.compile(r"\x1b\[[0-9;]*m")
+_TEST = re.compile(r"^(?:FAILED|ERROR) (\S+)", re.MULTILINE)
+_SUMMARY, _END = "short test summary info", "##[error]Process completed"
+
+
+@dataclass(frozen=True)
+class CiState:
+    """pending — судить не по чему: прогона нет, он идёт или снят."""
+    outcome: Literal["green", "red", "pending", "moved", "closed"]
+    head_sha: str
+    run: Row | None = None
+
+
+def full_ci(project: str, pr_url: str | None, sha: str | None) -> CiCheck | None:
+    """Проверка, которую ждёт сданный PR; None — у проекта нет известного CI."""
+    repo = github_repos().get(project) or ""
+    owner, _, name = repo.partition("/")
+    number = _number(pr_url, repo)
+    if owner != OWNER or name not in qa_source.WORKFLOWS or number is None or not sha:
+        return None
+    return CiCheck(name, number, CHECK, sha.lower())
+
+
+async def _json(client: httpx.AsyncClient, path: str, **params: Any) -> Any:
+    return (await client.get(f"{API}/repos/{OWNER}/{path}", params=params)).raise_for_status().json()
+
+
+async def ci_state(client: httpx.AsyncClient, on: CiCheck) -> CiState:
+    pull = await _json(client, f"{on.repo}/pulls/{on.pr}")
+    head = str(pull["head"]["sha"])
+    if pull["state"] != "open":
+        return CiState("closed", head)
+    if head != on.head_sha:
+        return CiState("moved", head)
+    item = {"repo": on.repo, "sha": head}
+    runs = [run for run in (await _json(client, f"{on.repo}/actions/runs", event="pull_request", head_sha=head,
+                                        per_page=100))["workflow_runs"] if qa_source.own_run(item, run)]
+    judged = [run for run in runs if run["conclusion"] not in NO_VERDICT]
+    if any(run["status"] != "completed" for run in runs) or not judged:
+        return CiState("pending", head)
+    last = qa_source.latest_run(item, judged)
+    return CiState("green" if last and last["conclusion"] == "success" else "red", head, last)
+
+
+def _tail(text: str) -> str:
+    """Сводка pytest, а у других проверок — последние строки до выхода."""
+    lines = _COLOR.sub("", _STAMP.sub("", text)).partition(_END)[0].splitlines()
+    summary = next((i for i in range(len(lines) - 1, -1, -1) if _SUMMARY in lines[i]), None)
+    return "\n".join(lines[summary + 1:] if summary is not None else lines[-TAIL_LINES:]).strip()
+
+
+async def _log(client: httpx.AsyncClient, repo: str, job: Row) -> str:
+    try:
+        r = await client.get(f"{API}/repos/{OWNER}/{repo}/actions/jobs/{job['id']}/logs", follow_redirects=True)
+        return redact_view(_tail(r.raise_for_status().text))
+    except httpx.HTTPError as exc:  # имена заданий известны и без журнала
+        log.warning("CI log of %s not read: %s", repo, type(exc).__name__)
+        return ""
+
+
+def _report(jobs: Iterable[str], logs: dict[str, str]) -> str:
+    tests = list(dict.fromkeys(name for text in logs.values() for name in _TEST.findall(text)))
+    lines = [f"Упавшие задания: {', '.join(jobs)}"]
+    if tests:
+        more = len(tests) - NAMES
+        lines.append("Упавшие тесты: " + ", ".join(tests[:NAMES]) + (f" и ещё {more}" if more > 0 else ""))
+    head = "\n".join(lines)[:REPORT_MAX // 2]
+    kept = [f"Журнал «{name}»:\n{text}" for name, text in logs.items() if text]
+    share = (REPORT_MAX - len(head)) // max(len(kept), 1) - 1
+    return "\n".join([head, *(part[:share] for part in kept)])
+
+
+async def failures(client: httpx.AsyncClient, on: CiCheck, run: Row) -> str:
+    """Упавшие задания и тесты с коротким концом журнала. Секреты скрыты до обрезки."""
+    jobs = (await _json(client, f"{on.repo}/actions/runs/{run['id']}/attempts/{run['run_attempt']}/jobs",
+                        per_page=100))["jobs"]
+    red = [job for job in jobs if job["conclusion"] in _FAILED]
+    logs = {str(job["name"]): await _log(client, on.repo, job) for job in red[:LOGS]}
+    return _report([str(job["name"]) for job in red] or ["не названы"], logs)
+
+
+def _passing(r: httpx.Response) -> bool:
+    """Отказ, который пройдёт сам: сбой GitHub или предел запросов. 403 бывает и пределом, и нехваткой права."""
+    return r.status_code == 429 or r.status_code >= 500 or (r.status_code == 403 and (
+        "retry-after" in r.headers or r.headers.get("x-ratelimit-remaining") == "0"
+        or "rate limit" in r.text.lower()))
+
+
+async def merge_master(client: httpx.AsyncClient, on: CiCheck) -> Literal["started", "current", "conflict", "denied"]:
+    """Просит GitHub влить основную ветку в ветку PR: новый коммит появляется чуть позже.
+    Отказ, который пройдёт сам, — httpx.HTTPError."""
+    r = await client.put(f"{API}/repos/{OWNER}/{on.repo}/pulls/{on.pr}/update-branch",
+                         json={"expected_head_sha": on.head_sha})
+    if r.status_code == 202:
+        return "started"
+    if r.status_code == 422 and "conflict" in r.text.lower():
+        return "conflict"
+    if r.status_code == 422:  # без конфликта — в основной ветке нет ничего нового
+        return "current"
+    if _passing(r):
+        r.raise_for_status()
+    log.warning("master is not merged into %s#%s: %s", on.repo, on.pr, r.status_code)
+    return "denied"

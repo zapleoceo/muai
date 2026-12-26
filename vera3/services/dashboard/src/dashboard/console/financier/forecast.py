@@ -7,17 +7,14 @@ from decimal import Decimal
 from typing import Any
 
 from dashboard.console.financier import deps_ledger, deps_plan
-from dashboard.console.financier.deps import Unavailable
 
 
-async def compute(refs: set[str], today: date, days: int = 30) -> dict[str, Any] | Unavailable:
+async def compute(refs: set[str], today: date, days: int = 30) -> dict[str, Any]:
     if days not in (30, 90):
         raise ValueError("forecast window must be 30 or 90 days")
     through = today + timedelta(days=days - 1)
     overdue_from = today - timedelta(days=days)
     feed = await deps_plan.open_plan(refs, overdue_from, through)
-    if isinstance(feed, Unavailable):
-        return feed
     sums: dict[str, dict[str, Decimal]] = defaultdict(lambda: {"in": Decimal(0), "out": Decimal(0)})
     overdue: dict[str, dict[str, Decimal]] = defaultdict(lambda: {"in": Decimal(0), "out": Decimal(0)})
     items = overdue_items = estimated_items = unpriced_items = 0
@@ -61,6 +58,6 @@ def _nets(sums: dict[str, dict[str, Decimal]]) -> dict[str, dict[str, Decimal]]:
 
 async def _usd_rate(currency: str) -> Decimal | None:
     found = await deps_ledger.fx_rate(currency, "USD")
-    if isinstance(found, Unavailable) or not found.get("rate") or found.get("stale") or found.get("approximate"):
+    if not found.get("rate") or found.get("stale") or found.get("approximate"):
         return None
     return Decimal(str(found["rate"]))

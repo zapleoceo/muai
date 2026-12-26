@@ -153,3 +153,12 @@ def test_accepted_task_of_a_project_without_a_live_session_goes_back(tmp_path, r
     assert server.calls[-1][0] == "room_task_release"
     assert server.calls[-1][1]["fencing_token"] == 5
     assert sessions.take_task("s1", tmp_path) is None
+
+
+@pytest.mark.skipif(os.name != "nt", reason="tasklist есть только в Windows")
+def test_a_process_list_in_another_encoding_is_read(monkeypatch):
+    run = subprocess.run
+    listing = "import sys; sys.stdout.buffer.write(b'\\x81\\xff.exe 4242')"
+    monkeypatch.setattr(sessions.subprocess, "run", lambda _, **how: run([sys.executable, "-c", listing], **how))
+    assert sessions._pid_alive(4242)
+    assert not sessions._pid_alive(77)

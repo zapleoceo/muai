@@ -10,6 +10,7 @@ import pytest
 import test_console_browser as browser
 from dashboard.console import session
 from dashboard.console.pages import STATIC_VERSION
+from financier_support import sql
 from playwright.async_api import Error, expect
 
 served = browser.served
@@ -319,8 +320,11 @@ async def test_reduced_motion_marks_the_place_without_a_flight(served, chromium)
         await page.context.close()
 
 
-async def test_every_open_card_stands_in_one_place(served, chromium):
-    """Аренда исполнителя — у его стола; просроченная и доставка Верой, которую никто не взял, — в очереди."""
+async def test_every_open_card_stands_in_one_place(served, chromium, sqlite_db):
+    """Аренда исполнителя — у его стола; просроченная и доставка Верой, которую никто не взял, — в очереди.
+
+    С журналом прогонов у Финансиста стоит число входящих, без него — его карточки."""
+    await sql(sqlite_db, "DROP TABLE financier_runs")
     page, errors = await _open(chromium, served, 1280, {"inbox_error": False, "scope_board": True})
     try:
         office = page.locator("#launcher .vo-office")

@@ -1,18 +1,23 @@
 """Карта оформлена на другого человека, а деньги владельца: настройка подключения, баланс, история, переводы."""
+from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 
 import pytest
+import pytest_asyncio
 from console_kit import client, console_app
 from dashboard.console.finance import (
     balances,
+    calendar_facts,
     ledger,
     mono_owner,
     mono_sync,
     overview,
     own_transfers,
+    recurring,
     scope,
 )
 from dashboard.console.financier import own_transfer, statement_coverage
+from dashboard.console.financier.tables import suggestions_table
 from dashboard.console.studio_team import state as st
 from fastapi import HTTPException
 from financier_support import sql
@@ -28,6 +33,26 @@ TODAY = date(2026, 2, 1)  # постоянный день: параметры с
 @pytest.fixture(autouse=True)
 def fixed_today(monkeypatch):
     monkeypatch.setattr(ledger, "today", lambda: TODAY)
+
+
+@pytest_asyncio.fixture(autouse=True)
+async def _ledger_tables(sqlite_db):
+    """Ответы и отказы владельца о парах: таблицы Финансов и Финансиста."""
+    async with sqlite_db() as s:
+        await (await s.connection()).run_sync(suggestions_table.create)
+        await s.commit()
+    for statement in (
+            "CREATE TABLE fin_accounts (id INTEGER PRIMARY KEY, provider_ref TEXT)",
+            "CREATE TABLE fin_transactions (id INTEGER PRIMARY KEY, account_id INTEGER, external_hash TEXT, status TEXT,"
+            " explanation TEXT, explained_by TEXT, explained_at TIMESTAMP)",
+            "CREATE TABLE fin_explanations (tx_id INTEGER PRIMARY KEY, status TEXT, explanation TEXT, explained_by TEXT,"
+            " edited_by_owner BOOLEAN DEFAULT 0, explained_at TIMESTAMP)",
+            "CREATE TABLE fin_explain_rules (id INTEGER PRIMARY KEY, auto_from TIMESTAMP)",
+            "CREATE TABLE fin_auto_journal (tx_id INTEGER, rule TEXT, action TEXT, at TIMESTAMP)",
+            "INSERT INTO fin_accounts VALUES (1, 'mono:own'), (2, 'mono:rel')",
+            "INSERT INTO fin_transactions (id, account_id, external_hash) VALUES (1, 1, 'mono:pharmacy'), (2, 2, 'mono:person'),"
+            " (3, 1, 'mono:out'), (4, 2, 'mono:in')"):
+        await sql(sqlite_db, statement)
 
 
 def _tx(at: datetime, amount: str, **extra) -> dict:
@@ -136,22 +161,12 @@ async def test_pair_the_owner_refused_stays_two_operations(sqlite_db, monkeypatc
     assert "transfer" not in {r["kind"] for r in (await overview.read())["items"]}
 
 
-async def _doubtful(sqlite_db) -> None:
+async def _doubtful() -> None:
     """Покупка с одной карты и поступление от человека на другую: сумма одна, слов банка о переводе себе нет."""
     at = _noon()
     await _seed(("own", {"name": "pharmacy", **_tx(at + timedelta(hours=3), "-130.00", description="Аптека")}),
                 ("rel", {"name": "person", **_tx(at + timedelta(hours=3, minutes=4), "130.00", description="Від: Другой Человек")}))
     await mono_owner.assign("mother", True)
-    for statement in (
-            "CREATE TABLE fin_accounts (id INTEGER PRIMARY KEY, provider_ref TEXT)",
-            "CREATE TABLE fin_transactions (id INTEGER PRIMARY KEY, account_id INTEGER, external_hash TEXT, status TEXT,"
-            " explanation TEXT, explained_by TEXT, explained_at TIMESTAMP)",
-            "CREATE TABLE fin_explain_rules (id INTEGER PRIMARY KEY, auto_from TIMESTAMP)",
-            "CREATE TABLE fin_auto_journal (tx_id INTEGER, rule TEXT, action TEXT, at TIMESTAMP)",
-            "INSERT INTO fin_accounts VALUES (1, 'mono:own'), (2, 'mono:rel')",
-            "INSERT INTO fin_transactions (id, account_id, external_hash) VALUES (1, 1, 'mono:pharmacy'), (2, 2, 'mono:person'),"
-            " (3, 1, 'mono:out'), (4, 2, 'mono:in')"):
-        await sql(sqlite_db, statement)
 
 
 async def _said(db, ident: int, words: str, hour: int = 10) -> None:
@@ -173,7 +188,7 @@ FOOD, INCOME, SELF = feed.PRESETS[0], feed.PRESETS[5], feed.TO_SELF
     (FOOD, None, True), (None, INCOME, True),  # половина без ответа сама доходом или расходом не становится
     (FOOD, INCOME, False)])
 async def test_only_a_direct_no_of_the_owner_parts_a_pair(sqlite_db, one, other, folded):
-    await _doubtful(sqlite_db)
+    await _doubtful()
     for ident, words in ((1, one), (2, other)):
         if words:
             await _said(sqlite_db, ident, words)
@@ -182,17 +197,32 @@ async def test_only_a_direct_no_of_the_owner_parts_a_pair(sqlite_db, one, other,
 
 
 async def test_an_answer_written_by_a_rule_does_not_part_a_pair(sqlite_db):
-    await _doubtful(sqlite_db)
+    await _doubtful()
     for ident, words in ((1, FOOD), (2, INCOME)):
         await _said(sqlite_db, ident, words)
     await sql(sqlite_db, "UPDATE fin_transactions SET explained_by='rule'")
     assert "130.00" in await _transfers()
 
 
+@pytest.mark.parametrize("decision", ["answered", "undone"])
+async def test_a_pair_that_is_not_a_transfer_reaches_the_forecast(sqlite_db, decision):
+    """Обе половины — обычные деньги. Разовая операция повторяющейся от этого не становится."""
+    await _doubtful()
+    if decision == "undone":
+        await sql(sqlite_db, "INSERT INTO fin_auto_journal VALUES (1, 'transfer:1:2', 'undone', '2026-12-20 10:00:00.000000')")
+    else:
+        await _said(sqlite_db, 1, FOOD)
+        await _said(sqlite_db, 2, INCOME)
+    moves = calendar_facts.moves((await overview.read())["items"], {})
+    assert sorted(m.direction for m in moves if m.amount == 130) == ["in", "out"]
+    named = [replace(m, name="Аптека") for m in moves if m.amount == 130]
+    assert recurring.find(named, ledger.today()) == []
+
+
 @pytest.mark.parametrize("answered, folded", [(8, False), (12, True)])
 async def test_the_later_decision_of_the_owner_wins(sqlite_db, answered, folded):
     """Отмена записи кода в 10:00, ответ «перевод» раньше или позже неё."""
-    await _doubtful(sqlite_db)
+    await _doubtful()
     assert await _transfers() == ["100.00", "130.00"]
     for rule in ("transfer:1:2", "transfer:3:4"):
         await sql(sqlite_db, "INSERT INTO fin_auto_journal VALUES (1, :r, 'undone', '2026-12-20 10:00:00.000000')", {"r": rule})

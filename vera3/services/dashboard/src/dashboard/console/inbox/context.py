@@ -1,18 +1,14 @@
-"""Контекст для различения поручения, продолжения, ответа и фонового уведомления."""
+"""Что из входящего попадает в карточку и квитанцию: суть, шаг работы, пометки, итог."""
 from __future__ import annotations
 
 import re
-from datetime import timedelta
 
-from vera_shared.ingest.envelope import message_body
 from vera_shared.office.intake_input import MAX_TITLE
 from vera_shared.office.request_terms import from_owner, terms
 from vera_shared.redact_view import MASK, redact_view
 from vera_shared.telegram_peer import marked_chat_id
 
-from dashboard.console.areas import load_rules
-from dashboard.console.inbox import markers, payments, repo
-from dashboard.console.inbox.policy import Row, preview, veranda_mail, visible, work
+from dashboard.console.inbox.policy import Row
 
 
 def thread(row: Row) -> tuple:
@@ -107,95 +103,3 @@ def work_step(ident: int, role: str, about: str, *, owner: bool) -> str:
 def outcome(value: object) -> str:
     """Итог диспетчера для квитанции владельца. В общую карточку этот текст не попадает."""
     return " ".join(redact_view(value).split())[:600] if isinstance(value, str) else ""
-
-
-def _reply_parent(row: Row, group: list[Row], rows: list[Row], chats: set[str]) -> int | None:
-    meta = row["meta"] or {}
-    reply = meta.get("reply_to_msg_id")
-    if type(reply) is not int or reply <= 0 or meta.get("external_reply"):
-        return None
-    # neighbours исключает всю текущую пачку. Сопоставляем номера сообщений
-    # только в пределах источника, аккаунта и того же диалога.
-    key = thread(row)
-    candidates = list(group)
-    if row["source"] in ("telegram", "vera_chat"):
-        candidates.extend(e for e in rows if thread(e) == key and not work(e, chats))
-    parents = set()
-    for event in candidates:
-        other = event["meta"] or {}
-        mid = other.get("msg_id")
-        if type(mid) is not int or mid != reply or event["id"] == row["id"]:
-            continue
-        if event["source"] == "vera_chat" and not visible(event):
-            continue
-        parents.add(event["id"])
-    return parents.pop() if len(parents) == 1 else None
-
-
-_ALWAYS = ("id", "channel", "dialog", "reply_to", "summary", "excerpt", "context")
-
-
-def _candidates(row: Row, group: list[Row], parent: int | None, cards: dict[int, set[str]],
-                mine: list[str]) -> dict[str, str]:
-    """Карточки из той же переписки как подсказка агенту, с причиной. Решает агент."""
-    found: dict[str, str] = {}
-    for e in sorted(group, key=lambda e: abs(row["at"] - e["at"])):
-        theirs = set(markers.refs(markers.split_quote(message_body(e["content"]))[0]))
-        same = sorted(theirs & set(mine))
-        why = ("ответ на сообщение этой карточки" if e["id"] == parent
-               else f"тот же диалог, совпадает {', '.join(same)}" if same else "тот же диалог")
-        for card in cards.get(e["id"], ()):
-            if card not in found or e["id"] == parent or same:
-                found[card] = why
-    return found
-
-
-async def packet(rows: list[Row]) -> tuple[dict, dict[int, str]]:
-    chats = await repo.work_chats()
-    nearby = [r for r in await repo.neighbours(rows) if not work(r, chats) and not veranda_mail(r)
-              and (r["source"] != "vera_chat" or visible(r))]
-    bindings = await repo.obligation_refs([e["id"] for e in nearby])
-    cards = {e["id"]: {*bindings.get(e["id"], ()), *filter(None, [(e["receipt"] or {}).get("task_id")])}
-             for e in nearby}
-    threads, inputs, links, hints = {}, [], {}, {}
-    for row in rows:
-        key, m = thread(row), row["meta"] or {}
-        dialog = threads.setdefault(key, len(threads))
-        current = row["at"]
-        group = [e for e in nearby if thread(e) == key]
-        close = sorted(group, key=lambda e: abs(current - e["at"]))
-        context = []
-        for e in close[:5]:
-            meta = e["meta"] or {}
-            owner = e["source"] == "vera_chat" or meta.get("author_role") == "self" or meta.get("direction") == "sent"
-            context.append({"at": e["at"].isoformat(), "owner": owner, "text": preview(e)[1][:150]})
-        for e in group:
-            ticket = (e["receipt"] or {}).get("task_id")
-            if ticket and abs(current - e["at"]) <= timedelta(days=7):
-                links[e["id"]] = ticket
-        title, body = preview(row)
-        text, quoted = markers.split_quote(body)
-        mine = markers.refs(text)
-        parent = _reply_parent(row, group, rows, chats)
-        hints[row["id"]] = _candidates(row, group, parent, cards, mine)
-        if payments.payment_notice(row):
-            for card in await payments.candidates(row, chats):
-                hints[row["id"]].setdefault(card, "сообщение об оплате в чате, где выставлен счёт этой карточки")
-        item = {"id": row["id"], "channel": row["source"], "project": row["project"], "reply_to": parent,
-                "signals": [{"type": s.get("type"), "date": s.get("date")}
-                            for s in (row["triage"] or {}).get("signals") or [] if isinstance(s, dict)][:5],
-                "at": current.isoformat(), "dialog": dialog, "kind": m.get("chat_type"),
-                "group": m.get("is_group") or m.get("is_channel") or m.get("is_supergroup"),
-                "participant": m.get("owner_participates"), "nature": row["nature"],
-                "summary": title, "excerpt": text[:520], "context": context,
-                "note": markers.sender_note(row), "bulk": m.get("bulk"), "quoted": quoted, "refs": mine}
-        inputs.append({k: v for k, v in item.items() if v or k in _ALWAYS})
-    facts = await repo.card_facts({card for found in hints.values() for card in found})
-    for item in inputs:
-        found = [{"card": card, "why": why, **facts[card]} for card, why in hints[item["id"]].items() if card in facts]
-        if found:
-            item["candidates"] = found[:5]
-    rules = load_rules()
-    office = {key: value for key, value in (await repo.outstanding()).items()
-              if not rules.is_work_project(key.split("-")[0])}
-    return {"inputs": inputs, "office": office}, links

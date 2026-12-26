@@ -7,7 +7,8 @@ Code layout (one responsibility per file):
 - `recognize.py` — download, vision + whisper via broker, entity-cache
   warm-up (`warm_entity_cache`)
 - `repository.py` — claim/lease, success/failure bookkeeping, retry policy
-- `__main__.py` — the poll loop gluing the two
+- `__main__.py` — the poll loop gluing the two, lease renewal, periodic upkeep of the queue
+- `vera_shared/media_requeue.py` — that upkeep, shared with `scripts/media_requeue.py`
 
 Текст медиа WhatsApp (документы и картинки) — отдельный прогон `media_worker.wa_media_run`, см. `event-money.md`.
 
@@ -39,9 +40,9 @@ Code layout (one responsibility per file):
    a cap every idle poll reserves one unit of the budget shared with triage,
    in a cooldown as at any other time. `_claim_batch`
    does the claim as ONE atomic `UPDATE ... FOR UPDATE SKIP LOCKED ...
-   RETURNING` that stamps a `MEDIA_LEASE_MIN`-minute (default 50)
-   `media_next_retry_at` lease on the
-   selected rows — a plain `SELECT ... FOR UPDATE` in its own transaction
+   RETURNING` that stamps the selected rows with a lease: its end
+   (`media_next_retry_at`, `MEDIA_LEASE_MIN` = 5 minutes ahead) and its owner
+   (`media_lease_id`, new for every claim) — a plain `SELECT ... FOR UPDATE` in its own transaction
    released the lock the moment the `SELECT` closed, before the row was
    actually processed, so a second worker instance (or the next poll
    tick, if finalize crashed) could re-claim and double-process the same
@@ -63,18 +64,26 @@ Code layout (one responsibility per file):
    under 384m; three would be 422 MB, over it — asserted by
    `test_batch_fits_the_container_memory_ceiling`); and *pressure* — free cloud
    keys answered 429 even under one-at-a-time submission. The lease does not
-   scale with the number of lanes: it has to cover the worst single row.
+   depend on the number of lanes.
+   **The lease is short and renewed.** While a row is in work, `_renewed` moves the end of its
+   lease every `RENEW_S` = 60 s (`_renew`), however long the photo waits. A failed renewal is
+   repeated a minute later. The owner stays the same, and every write (`_on_success`,
+   `_on_failure`, `_note`, `_release`, `_renew`) checks it, so a worker that lost the row changes nothing.
+   **A death spends an attempt.** A finished, failed or released row has no `media_lease_id`. An expired
+   lease that still has one belongs to an attempt that was cut off: SIGKILL, out of memory, power, or a result that
+   the database did not take. The next claim gets the row with `died`, calls no model and records a failed attempt: the same pauses
+   and the same limit of three as for any failure, `triage_error` says "the attempt was cut off", the
+   last one degrades the row with `media_recognition='failed'` and wakes the dispatcher. The row is taken again
+   about 7 minutes after the first death (the lease and the 2-minute pause); until 2026-12-26 it was 50 minutes, without a limit.
    **A stop gives the rows back.** On SIGTERM (every deploy) `main_loop` claims nothing
    more and waits up to `STOP_GRACE_S` = 5.5 s for the rows in work: Docker kills after 10 s,
    the rest is left for the release. Then the lanes are cancelled and `_release` drops the
    lease, so the next worker takes the rows right after its start. The release has `STOP_RELEASE_S` = 2 s:
-   a row locked by somebody else, or a silent database, keeps its lease instead of holding the stop past 10 s. No attempt is spent, a second
+   a row locked by somebody else, or a silent database, keeps its lease instead of holding the stop past 10 s, and such a row counts as cut off. Otherwise no attempt is spent, a second
    SIGTERM changes nothing. A claim that is already running is finished first (`_claim`): cancelled
    during its commit, it kept the lease in 81 of 1000 stops. Until 2026-12-24 the process, being
    PID 1, ignored SIGTERM and was killed with the lease on: on 17–21.12.2026 five photos
    without a failed attempt were claimed 3001–3011 s after arrival, which is one lease.
-   A kill without SIGTERM (SIGKILL, out of memory, power) still waits for the lease, up to 50 min;
-   the row is not lost.
    **An interrupted photo is not paid for twice.** `_submit_key` writes `metadata.media_submit_key`
    before the submit and sends it as the broker's `Idempotency-Key`; `_keep_job` writes
    `media_job_id` as soon as the job is accepted. The next worker polls the noted job, or, when the
@@ -82,6 +91,7 @@ Code layout (one responsibility per file):
    is made only when the broker no longer has the old one, the old one failed or was cancelled, or the prompt or
    route changed in between. While the outcome is unknown (a lost answer, a failed poll), both notes go to the
    next attempt; only a job that is over without a text (`PhotoJobEnded`) drops them, so the retry gets a new one.
+   A cut off attempt keeps them too, even when it was the last one: the refill then takes the answer of the same job.
    Both notes need the own lease: a worker that lost it (`LeaseLost`) submits nothing and writes no result.
    Voice is recognised in one synchronous call without a job: an unfinished one is recognised again.
 5. For each: POST to ingestor-telegram `/media/download` → bytes + mime.
@@ -120,14 +130,14 @@ Code layout (one responsibility per file):
    path, and the next attempt calls `_recognize_photo(resume_job_id=…)` —
    which polls the *same* broker job instead of resubmitting the image
    (`chat_async(resume_job_id=)`, see [`llm-broker.md`](llm-broker.md)).
-   `_on_success` strips both notes; the requeue's `top_up` drops them too, so a
-   stale id can never leak into a refilled event. Measured 2026-09-12: three
+   `_on_success` strips both notes, and so does the last failed attempt; only a cut off one
+   leaves them for the refill (step 4). Measured 2026-09-12: three
    jobs waited 1 500 s in the broker's queue, were abandoned at 900 s and
    recomputed from scratch on retry.
-   **Invariant:** `MEDIA_LEASE_MIN * 60 >= MEDIA_BATCH *
-   MEDIA_VISION_DEADLINE_S` — a margin over the worst single row. A
-   shorter lease would let a sibling replica re-claim the last row while
-   it is still being recognised (`test_lease_covers_worst_case_batch`).
+   The lease does not have to cover this wait: it is renewed. It has to cover a whole voice
+   (download up to 60 s, answer up to 120 s), because a voice has no job id, and a second call beside
+   the first would be paid again if the database took no renewals
+   (`test_lease_is_short_and_outlives_a_voice_without_renewals`).
 7. Voice/audio → **broker `POST /v1/transcribe`** (multipart upload).
    Whisper is hosted broker-side since 2026-07-18 (the local `asr-local`
    experiment was removed the same day — the backlog of ~3.3k failed
@@ -153,7 +163,7 @@ the claim is `ORDER BY id`, the same first-N events looped forever while
 the rest of the queue (87k events at peak) never advanced.
 
 Now each failure is tracked in metadata:
-- `metadata.media_retry_count` — incremented per attempt
+- `metadata.media_retry_count` — incremented per attempt, a cut off one included
 - `metadata.media_next_retry_at` — claim skips events whose window hasn't
   elapsed (backoff 2m, 15m, 60m), so the queue advances past failures
 
@@ -179,8 +189,8 @@ lost. When keys are added later, re-seed degraded events if desired.
   `llm:audio` scopes (set on the `vera` project)
 - `MEDIA_POLL_S` (default 3), `MEDIA_BATCH` (default 2, lanes)
 - `MEDIA_VISION_DEADLINE_S` (default 900) — per-photo broker poll ceiling
-- `MEDIA_LEASE_MIN` (default 50) — claim lease; must cover
-  `MEDIA_BATCH * MEDIA_VISION_DEADLINE_S`
+- `MEDIA_LEASE_MIN` (default 5) — claim lease, renewed every minute; must cover a voice (3 minutes)
+- `VERA_MEDIA_QUEUE_TARGET` (default 800) — up to how many rows the upkeep fills the queue
 
 No provider keys here — vision/whisper keys live in the broker. Whisper
 audio is capped at 25 MB (mirrors the broker's limit); larger files degrade.
@@ -263,9 +273,9 @@ by the LLM circuit breaker + broker-hosted whisper. The unrecoverable tail
 (~8.1k) is `Could not find the input entity` (peer not in session cache),
 `message not found` (deleted), and `too large`.
 
-Разгребает это `scripts/media_requeue.py` — той же политикой, что и загрузка.
+Разгребает это `vera_shared.media_requeue` — той же политикой, что и загрузка.
 Ручной SQL ниже оставлен как справка о том, что считается восстановимым
-провалом; сам скрипт делает три шага за прогон (уборка `sweep`, пересмотр
+провалом; сам проход делает три шага и замер (уборка `sweep`, пересмотр
 `revisit`, доливка `top_up`):
 
 ```sql
@@ -300,6 +310,11 @@ input entity`: на холодном кэше Telethon (воркер старт�
 ошибки ещё сохранился, помечены одним UPDATE (5 143 строки); 720 без текста
 получат ровно один проход и будут помечены на нём.
 
+**Причина сбоя (26.12.2026).** `triage_error` стирает разбор, поэтому `_on_failure` пишет в метаданные
+`media_failure_code` и `media_failed_at` (UTC): код последней неудачной попытки из постоянного набора
+(`failure_code`: `vision_http_503`, `download_message_gone`, `interrupted`), без текста ошибки. Успешное
+распознавание убирает оба поля. У сбоев до этой правки их нет.
+
 **Код ответа читается смыслом, а не написанием (17.09.2026).** Список
 маркеров держал литералы `http 400`/`http 401`/`http 403`/`http 404`/`http
 413`, но брокер отвечает в другом формате — `broker 400: {"detail":…}`
@@ -329,7 +344,7 @@ seconds long` — обычный длинный войс — читался ка
 событий из замера `media_permanent` остался `false` — то есть они не
 похоронены. `media_requeue.top_up` берёт ровно такие строки: `media_recognition
 = 'failed'`, `triage_status = 'done'`, `media_permanent <> 'true'`, не канал и
-проходящие политику участия владельца (`scripts/media_requeue.py`). Именно
+проходящие политику участия владельца (`vera_shared/media_requeue.py`). Именно
 этот цикл и гонял их по кругу все 48 часов замера, так что подхват доказан
 самим багом. На ближайшем проходе они пойдут в работу, получат ту же ошибку и
 деградируют уже правильно — как постоянные.
@@ -347,7 +362,7 @@ non-disruptive because of the claim order (step 3): voice/audio drain first
 through the fast whisper pool (~5.3k clear in days), live media always jumps
 the queue within its class, the photo backlog chips away on spare vision
 capacity, the circuit breaker paces it under the daily budget cap, and every
-download is size-capped (no OOM). Крон на хосте раз в 3 часа гоняет `scripts/media_requeue.py`, и он держит
+download is size-capped (no OOM). Раз в 3 часа (`EVERY`) `media_requeue.run` держит
 очередь на ~800 (`VERA_MEDIA_QUEUE_TARGET`):
 
 1. `sweep` — выкидывает из очереди то, что политика больше не пропускает
@@ -391,23 +406,33 @@ download is size-capped (no OOM). Крон на хосте раз в 3 часа 
 
    **Остаток дашборд считает сам, вживую** — `vera_shared.media_backlog`
    (`unrecognized_left`), тем же кодом, каким его считает `measure`, с кэшем на
-   30 секунд. Запись крона осталась запасным вариантом на случай ошибки запроса.
+   30 секунд. Запись прохода осталась запасным вариантом на случай ошибки запроса.
    Раньше страница показывала только запись трёхчасового прогона, и 26.09.2026
    это дало «1 осталось» при пустой очереди: файл распознали, а число ждало
-   следующего крона. Считается только НЕраспознанное — это тысячи строк, под
+   следующего прохода. Считается только НЕраспознанное — это тысячи строк, под
    которые стоит частичный индекс `ix_events_media_unrecognized`
    (миграция 034); предикат индекса обязан совпадать с запросом в модуле.
-   `media_backlog_total` по-прежнему из крона: полный проход по `events` стоит
+   `media_backlog_total` по-прежнему от прохода: полный проход по `events` стоит
    4 секунды, а число меняется медленно.
    **Остаток не включает `media_permanent`** — медиа, которых больше нет в
    Telegram. До 23.09.2026 включал: дашборд показывал 6 511, из них 6 012
    распознать нельзя никогда, и число не могло опуститься ниже ~6 000 —
    при пустой очереди это выглядело как вечный затык.
 
-`--dry-run` показывает все четыре шага, ничего не меняя.
+**Кто запускает.** Сам media-worker: `_upkeep` каждые 10 минут (`REQUEUE_CHECK_S`) проверяет, не настал ли
+срок. `scripts/media_requeue.py` — ручной запуск той же функции, срок он не смотрит; `--dry-run`
+показывает все четыре шага, ничего не меняя. Два прохода сразу не идут: advisory-замок
+`REQUEUE_LOCK_KEY` (`vera_shared.db.advisory.try_advisory_lock`), второй пишет в журнал и выходит. Время
+последнего прохода общее (`app_control`, ключ `media_requeue_at`), поэтому службе нужен
+полный срок после любого прохода, в том числе ручного, и перезапуск службы новых проходов не добавляет.
+
+На сервере до выпуска 26.12.2026 проход запускал крон (`/usr/local/bin/vera-media-requeue.sh`, 17-я минута
+каждого третьего часа, в репозитории его нет). После выпуска эту строку можно снять. Пока она стоит,
+вреда нет: крон запускает тот же проход, а служба видит его время и своего не добавляет, так что провалы
+возвращаются в очередь не чаще прежнего.
 
 **Очередь — это рабочее окно, а не остаток.** Число в `media_pending`
-пилит между ~235 и 800, потому что крон доливает его до цели каждые три
+пилит между ~235 и 800, потому что проход доливает его до цели каждые три
 часа. Настоящий остаток — `media_backlog_left` (замер 02.09.2026: 19 101
 фото при 442 в окне). Дашборд до этой правки показывал именно размер окна и
 подписывал его «В очереди на триаж» — см. [`deploy-ops.md`](deploy-ops.md).

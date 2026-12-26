@@ -20,7 +20,7 @@ if __name__ == "__main__":
     # Read at import. Assigned, not defaulted: a production value from the shell must not be used.
     os.environ.update(DATABASE_URL="sqlite+aiosqlite:///:memory:", TOKEN_SECRET="0" * 44, INTERNAL_SECRET="golden",
                       SEARCH_URL="http://unused.invalid", TELEGRAM_BOT_TOKEN="1:golden", OFFICE_ROOM="golden",
-                      INBOX_TRIAGE="one", INBOX_STORE="kv", DISPATCHER_MODE="live", GMAIL_MARK_READ="off")
+                      INBOX_STORE="kv", DISPATCHER_MODE="live", GMAIL_MARK_READ="off")
 
 import httpx  # noqa: E402
 from golden_inbox_cases import OUTCOMES, Case, load_cases  # noqa: E402

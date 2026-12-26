@@ -95,10 +95,14 @@ fi
 
 echo "Все ревью проверенных SHA, прочитайте до слияния и ещё раз перед ним:$REVIEWS"
 
-# Гейт имён сравнивает весь пакет: PR мог пройти свой CI, а в пакете #637 упал.
-GATES="$(bash "$(dirname "${BASH_SOURCE[0]}")/preflight.sh" --quick --base "$BASE" 2>&1)" || {
-  grep -E 'error|FAIL' <<< "$GATES" || tail -n 20 <<< "$GATES"
-  echo "быстрые проверки не прошли, ветка $BRANCH не отправлена"; exit 1; }
+# Гейты и тесты сравнивают весь пакет: PR мог пройти свой CI или не проходить его, а в пакете упасть.
+# Полный набор остаётся за CI пакета. Здесь видно частые поломки до того, как он займёт полчаса.
+export PREFLIGHT_TEST_LIMIT="${PREFLIGHT_TEST_LIMIT:-480}"
+echo "Проверяю пакет: гейты и связанные тесты, на тесты до $((PREFLIGHT_TEST_LIMIT / 60)) минут"
+CHECK="$(bash "$(dirname "${BASH_SOURCE[0]}")/preflight.sh" --deep --base "$BASE" 2>&1)" || {
+  grep -E '^E  |error|FAIL|УПАЛ' <<< "$CHECK" || tail -n 20 <<< "$CHECK"
+  echo "проверки не прошли, ветка $BRANCH не отправлена"; exit 1; }
+grep -E '^(тесты:|связанных тестов нет|НЕ ПРОВЕРЕНО|падало и до|упал один раз)' <<< "$CHECK" || true
 
 git push -q "$REMOTE" "HEAD:refs/heads/$BRANCH"
 gh pr create --base master --head "$BRANCH" --title "release: пакет ${BRANCH#release/}" \

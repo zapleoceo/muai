@@ -6,6 +6,7 @@
 #   test — все пакеты проекта + инструменты покрытия (job test-shard);
 #   report — только сводка покрытия и diff-cover (job test, пакеты не нужны);
 #   e2e  — дашборд и Chromium (job console-e2e);
+#   e2e-packages — то же без Chromium (job collect);
 #   typecheck — shared + mypy (job typecheck, информационный).
 # Раньше список жил в пяти копиях в двух воркфлоу и расходился: vera3-tests.yml
 # не ставил ingestor-gmail/slack/trello, а тесты их импортируют.
@@ -70,17 +71,18 @@ case "$MODE" in
     pip install -e "$ROOT/shared[dev]" "$MYPY"
     check_pins
     ;;
-  e2e)
+  e2e|e2e-packages)
     use_pins shared/constraints/default.txt "$TEST_PINS"
     pip install -e "$ROOT/shared[dev]" aiosqlite
     pip install -e "$ROOT/services/dashboard" playwright==1.66.0
     check_pins
+    [ "$MODE" = e2e ] || exit 0
     # Чужой apt на машине GitHub: ждём его замок до двух минут, а не падаем с кодом 100.
     echo 'DPkg::Lock::Timeout "120";' | sudo tee /etc/apt/apt.conf.d/99-ci-lock-wait >/dev/null
     python -m playwright install --with-deps chromium
     ;;
   *)
-    echo "usage: ci_install.sh tools|lint|monitor|test|report|typecheck|e2e" >&2
+    echo "usage: ci_install.sh tools|lint|monitor|test|report|typecheck|e2e|e2e-packages" >&2
     exit 2
     ;;
 esac

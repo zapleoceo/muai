@@ -1,9 +1,12 @@
 """Тесты под изменённые файлы: самые связанные первыми, по одному файлу, в пределах времени.
 
-    python affected_tests.py BASE HEAD [--limit СЕКУНД]      # из корня репозитория
+    python affected_tests.py BASE HEAD [--limit СЕКУНД] [--deep]      # из корня репозитория
 
 Код возврата: 0 — всё связанное прошло, 1 — есть новое падение, 3 — падений нет, но часть
 не проверена (список напечатан). Тест, который так же падает на BASE, отправку не держит.
+
+--deep — для пакета релиза: связь ищется через любое число импортов, первое падение не прерывает
+прогон, а рядом с новым падением назван PR.
 """
 from __future__ import annotations
 
@@ -17,16 +20,23 @@ import subprocess
 import sys
 import tempfile
 import time
-from collections import Counter
+from collections import Counter, defaultdict
+from collections.abc import Iterable
 from pathlib import Path
 
 PROJECT = "vera3"
-SOURCE = re.compile(r"^vera3/(?:shared|services/[^/]+/src|tests(?:/[a-z]+)?)/(.+)\.py$")
+SOURCE = re.compile(r"^vera3/(?:shared|scripts|services/[^/]+/src|tests(?:/[a-z]+)?)/(.+)\.py$")
 TEST = re.compile(r"^vera3/tests/(?:.*/)?test_[^/]+\.py$")
 BROWSER = re.compile(r'^\s*(?:from|import) playwright|importorskip\("playwright', re.M)
 BASE_LIMIT_S = 25.0
+TEST_S = 0.3  # оценка на тест, пока файла нет в замерах
+FILE_LIMIT_S = 60.0  # для --deep: один файл шёл 12 минут и закрыл собой 730 других
+#: Реестр переключателей читает весь код с диска, по импортам его не найти. Цепочке миграций нужна база.
+ALWAYS = ("vera3/tests/unit/test_flags_registry.py", "vera3/tests/integration/test_migration_chain_pg.py")
 _FROM = re.compile(r"^[ \t]*from ([\w.]+) import (\([^)]*\)|[^\n#]*)", re.M)
 _IMPORT = re.compile(r"^[ \t]*import (\w+)", re.M)
+_BY_NAME = re.compile(r"import_module\(\s*['\"](\w+)['\"]")
+_CASE = re.compile(r"^\s*(?:async )?def test_", re.M)
 _DOTTED = re.compile(r"\w+(?:\.\w+)+")
 
 
@@ -36,7 +46,7 @@ def _git(*args: str) -> str:
 
 def references(text: str) -> set[str]:
     """Модули, которые файл называет: импорты и пути вида `пакет.модуль.имя`."""
-    found = set(_IMPORT.findall(text))
+    found = {*_IMPORT.findall(text), *_BY_NAME.findall(text)}
     for source, names in _FROM.findall(text):
         found |= {source, *(f"{source}.{name}" for name in re.findall(r"\w+", names))}
     for dotted in set(_DOTTED.findall(text)):
@@ -45,15 +55,25 @@ def references(text: str) -> set[str]:
     return found
 
 
+def module_name(path: str) -> str:
+    match = SOURCE.match(path)
+    return match[1].removesuffix("/__init__").replace("/", ".") if match else ""
+
+
+def by_file_name(path: str) -> bool:
+    """Скрипты и данные тест называет именем файла, а не импортом."""
+    return not path.endswith(".md") and (not module_name(path) or path.startswith(f"{PROJECT}/scripts/"))
+
+
 def ranked(changed: list[str], tests: dict[str, str], timings: dict[str, float]) -> list[str]:
     """Изменённые тесты, затем `test_<имя модуля>.py`, затем самые связанные."""
     modules, files = set(), set()
     for path in changed:
         if TEST.match(path) or path.endswith(".md"):
             continue
-        if match := SOURCE.match(path):
-            modules.add(match[1].removesuffix("/__init__").replace("/", "."))
-        else:
+        if name := module_name(path):
+            modules.add(name)
+        if by_file_name(path):
             files.add(path.rsplit("/", 1)[-1])
     own = {f"test_{name.rsplit('.', 1)[-1]}.py" for name in modules}
     score: Counter[str] = Counter()
@@ -65,6 +85,74 @@ def ranked(changed: list[str], tests: dict[str, str], timings: dict[str, float])
             score[path] += 1000
     return sorted((p for p in tests if score[p]),
                   key=lambda p: (-score[p], timings.get(p.removeprefix(f"{PROJECT}/"), 1.0), p))
+
+
+def links(sources: dict[str, str], changed: list[str]) -> dict[str, set[str]]:
+    """Файл → файлы, которые он использует."""
+    modules = {name: path for path in [*sources, *changed] if (name := module_name(path))}
+    named = [path for path in changed if by_file_name(path)]
+    graph = {}
+    for path, text in sources.items():
+        used = {modules[name] for name in references(text) if name in modules}
+        if TEST.match(path):
+            # Миграции тест читает папкой, по имени файла их не найти.
+            used |= {other for other in named if other.rsplit("/", 1)[-1] in text
+                     or (other.endswith(".sql") and "migrations" in text)}
+        graph[path] = used - {path}
+    return graph
+
+
+def distances(start: list[str], graph: dict[str, set[str]]) -> dict[str, int]:
+    """Через сколько связей достижим каждый файл."""
+    found = dict.fromkeys(start, 0)
+    layer, step = set(start), 0
+    while layer:
+        step += 1
+        layer = {other for path in layer for other in graph.get(path, ())} - found.keys()
+        found |= dict.fromkeys(layer, step)
+    return found
+
+
+def ranked_deep(changed: list[str], tests: dict[str, str], graph: dict[str, set[str]],
+                timings: dict[str, float]) -> list[str]:
+    """Все тесты, до которых изменение доходит через импорты. Первыми те, что на секунду работы вернее поймают
+    поломку: близкие к изменённому файлу, если от него зависит мало тестов, и быстрые."""
+    users: dict[str, set[str]] = defaultdict(set)
+    for path, used in graph.items():
+        for other in used:
+            users[other].add(path)
+    cost = {p: 1 + max(timings.get(p.removeprefix(f"{PROJECT}/"), 0.0), TEST_S * len(_CASE.findall(text)))
+            for p, text in tests.items()}
+    chance: Counter[str] = Counter()
+    for path in changed:
+        far = distances([path], users)
+        layers: dict[int, list[str]] = defaultdict(list)
+        for test in far.keys() & tests.keys():
+            layers[far[test]].append(test)
+        seen = 0.0
+        for step in sorted(layers):
+            seen += sum(cost[test] for test in layers[step])
+            chance.update(dict.fromkeys(layers[step], 1 / seen))
+    return sorted((p for p in tests if chance[p] or p in ALWAYS),
+                  key=lambda p: (p not in ALWAYS, -chance[p] / cost[p], p))
+
+
+def merged_prs(base: str, head: str) -> dict[str, set[str]]:
+    """PR пакета и файлы каждого, по коммитам слияния release_train.sh."""
+    found = {}
+    for line in _git("log", "--first-parent", "--merges", "--format=%H %s", f"{base}..{head}").splitlines():
+        if number := re.search(r"#\d+", line):
+            sha = line.split()[0]
+            found[number[0]] = set(_git("diff", "--name-only", "--no-renames", f"{sha}^1", sha).splitlines())
+    return found
+
+
+def suspects(test: str, graph: dict[str, set[str]], prs: dict[str, set[str]]) -> str:
+    """Чьи изменённые файлы использует тест: до трёх PR, ближайшие первыми."""
+    far = distances([test], graph)
+    near = sorted((min((far[path], path) for path in files & far.keys()), pr)
+                  for pr, files in prs.items() if files & far.keys())
+    return ", ".join(f"{pr} ({path.removeprefix(f'{PROJECT}/')})" for (_, path), pr in near[:3]) or "PR не определён"
 
 
 def needs_ci(path: str, text: str) -> bool:
@@ -109,89 +197,138 @@ def _ours(module: str) -> bool:
         or any(Path("tests").rglob(f"{module}.py"))
 
 
-def run(paths: list[str], limit: float) -> tuple[list[str], dict[str, str]]:
-    """Гоняет файлы по очереди до первого с падением. Возвращает падения и причины «не проверено»."""
+def _sqlite_without_disk_journal() -> None:
+    """Базе теста не нужна защита от сбоя питания, а на занятом диске таблицы создавались до 10 секунд на тест."""
+    try:
+        from sqlalchemy import event
+        from sqlalchemy.engine import Engine
+    except ImportError:
+        return
+
+    @event.listens_for(Engine, "connect")
+    def _quick(connection, _record) -> None:
+        if "sqlite" in type(connection).__module__:
+            cursor = connection.cursor()
+            cursor.execute("PRAGMA synchronous=OFF")
+            cursor.execute("PRAGMA journal_mode=MEMORY")
+            cursor.close()
+
+
+def run(paths: list[str], limit: float, *, to_the_end: bool = False) -> tuple[list[str], dict[str, str]]:
+    """Гоняет файлы по очереди, обычно до первого с падением. Возвращает падения и причины «не проверено»."""
     import pytest
 
+    _sqlite_without_disk_journal()
     deadline = time.monotonic() + limit
     failed: list[str] = []
     unchecked: dict[str, str] = {}
     for path in paths:
-        if failed:
+        if failed and not to_the_end:
             unchecked[path] = "сначала исправьте упавшее"
             continue
         if time.monotonic() > deadline:
             unchecked[path] = "не хватило времени"
             continue
-        watch = Watch(deadline)
+        watch = Watch(min(deadline, time.monotonic() + FILE_LIMIT_S) if to_the_end else deadline)
         pytest.main(["-q", "--no-header", "--tb=short", "-p", "no:cacheprovider", "-W", "ignore",
                      "-o", "asyncio_mode=strict", path], plugins=[watch])
         failed += watch.failed
         if watch.missing:
             unchecked[path] = f"нет библиотеки {watch.missing}"
         elif watch.cut:
-            unchecked[path] = "не хватило времени"
+            unchecked[path] = "не хватило времени" if time.monotonic() > deadline else "файл идёт дольше минуты"
     return failed, unchecked
 
 
-def failing_on_base(base: str, failed: list[str]) -> set[str]:
-    """Какие из упавших тестов падают и без этого изменения, например из-за Windows."""
+def run_apart(project: Path, files: list[str], limit: float) -> tuple[set[str], set[str]]:
+    """Те же файлы отдельным процессом в другой копии. Возвращает падения и файлы, до которых не дошло."""
+    with tempfile.TemporaryDirectory(prefix="push-report-") as folder:
+        report = Path(folder) / "report.json"
+        try:
+            subprocess.run([sys.executable, str(Path(__file__).resolve()), "--files", *files, "--report", str(report),
+                            "--limit", str(limit)], cwd=project, stdout=subprocess.DEVNULL,
+                           stderr=subprocess.DEVNULL, timeout=limit + 10, check=False)
+        except subprocess.TimeoutExpired:
+            return set(), set(files)
+        if not report.exists():
+            return set(), set(files)
+        failed, unchecked = json.loads(report.read_text(encoding="utf-8"))
+        return set(failed), set(unchecked)
+
+
+def failing_on_base(base: str, failed: list[str], limit: float) -> tuple[set[str], set[str]]:
+    """Какие из упавших тестов падают и без этого изменения, например из-за Windows, и что сверить не успели."""
     folder = Path(tempfile.mkdtemp(prefix="push-base-"))
     try:
         _git("worktree", "add", "-q", "--detach", str(folder / "w"), base)
         project = folder / "w" / PROJECT
-        files = [f for f in dict.fromkeys(n.split("::")[0] for n in failed) if (project / f).exists()]
-        if not files:
-            return set()
-        report = folder / "failed.json"
-        subprocess.run([sys.executable, str(Path(__file__).resolve()), "--files", *files, "--report", str(report),
-                        "--limit", str(BASE_LIMIT_S)], cwd=project, stdout=subprocess.DEVNULL,
-                       stderr=subprocess.DEVNULL, timeout=BASE_LIMIT_S + 10, check=False)
-        return set(json.loads(report.read_text(encoding="utf-8"))) if report.exists() else set()
-    except subprocess.TimeoutExpired:
-        return set()
+        files = [f for f in _files(failed) if (project / f).exists()]
+        return run_apart(project, files, limit) if files else (set(), set())
     finally:
         subprocess.run(["git", "worktree", "remove", "--force", str(folder / "w")], capture_output=True, check=False)
         shutil.rmtree(folder, ignore_errors=True)
+
+
+def _files(tests: Iterable[str]) -> list[str]:
+    return list(dict.fromkeys(name.split("::")[0] for name in tests))
 
 
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("commits", nargs="*", metavar="BASE HEAD")
     parser.add_argument("--limit", type=float, default=40.0)
+    parser.add_argument("--deep", action="store_true")
     parser.add_argument("--files", nargs="+", default=[])
     parser.add_argument("--report", type=Path)
     args = parser.parse_args()
     if args.files:
-        args.report.write_text(json.dumps(run(args.files, args.limit)[0]), encoding="utf-8")
+        failed, skipped = run(args.files, args.limit, to_the_end=True)
+        args.report.write_text(json.dumps([failed, list(skipped)]), encoding="utf-8")
         return 0
 
     base, head = args.commits
     changed = _git("diff", "--name-only", "--no-renames", base, head, "--", PROJECT).splitlines()
-    tests = {p: Path(p).read_text(encoding="utf-8", errors="replace")
-             for p in _git("ls-files", "--", f"{PROJECT}/tests").splitlines() if TEST.match(p) and Path(p).exists()}
-    timings = Path(PROJECT, "tests/ci_shard_timings.json")
-    order = ranked(changed, tests, json.loads(timings.read_text(encoding="utf-8")) if timings.exists() else {})
+    sources = {p: Path(p).read_text(encoding="utf-8", errors="replace")
+               for p in _git("ls-files", "--", PROJECT if args.deep else f"{PROJECT}/tests").splitlines()
+               if p.endswith(".py") and Path(p).exists()}
+    tests = {p: text for p, text in sources.items() if TEST.match(p)}
+    timings_file = Path(PROJECT, "tests/ci_shard_timings.json")
+    timings = json.loads(timings_file.read_text(encoding="utf-8")) if timings_file.exists() else {}
+    graph = links(sources, changed) if args.deep else {}
+    order = ranked_deep(changed, tests, graph, timings) if args.deep else ranked(changed, tests, timings)
     if not order:
         print("связанных тестов нет")
         return 0
     if any(importlib.util.find_spec(name) is None for name in ("pytest", "pytest_asyncio")):
         print(f"НЕ ПРОВЕРЕНО: связанных файлов с тестами {len(order)}, но не установлен pytest или pytest-asyncio")
         return 3
+    prs = merged_prs(base, head) if args.deep else {}
 
     unchecked = {p: "нужна база или браузер" for p in order if needs_ci(p, tests[p])}
     local = [p.removeprefix(f"{PROJECT}/") for p in order if p not in unchecked]
     os.chdir(PROJECT)
-    failed, skipped = run(local, args.limit)
+    failed, skipped = run(local, args.limit, to_the_end=args.deep)
     unchecked |= skipped
-    known = failing_on_base(base, failed) if failed else set()
+    spare = max(BASE_LIMIT_S, args.limit / 4)
+    known, uncompared = failing_on_base(base, failed, spare) if failed else (set(), set())
+    new = [name for name in failed if name not in known]
+    # Файл, который проходит отдельно, упал из-за соседей по процессу или нагрузки: пакет в этом не виноват.
+    again, unrepeated = run_apart(Path(), _files(new), spare) if args.deep and new else (set(new), set())
     print(f"\nтесты: связанных файлов {len(order)}, проверено {len(order) - len(unchecked)}")
     for reason in dict.fromkeys(unchecked.values()):
         names = [p.rsplit("/", 1)[-1] for p, why in unchecked.items() if why == reason]
         print(f"НЕ ПРОВЕРЕНО ({reason}): {len(names)} — {', '.join(names[:8])}{' …' if len(names) > 8 else ''}")
+    guilty = [name for name in new if name in again or name.split("::")[0] in unrepeated]
     for name in failed:
-        print(f"{'падало и до изменения' if name in known else 'УПАЛ'}: {name}")
-    if set(failed) - known:
+        file = name.split("::")[0]
+        if name in known:
+            print(f"падало и до изменения: {name}")
+        elif name not in guilty:
+            print(f"упал один раз, отдельно проходит: {name}")
+        else:
+            print(f"УПАЛ: {name}" + (" (сравнить с базой не успели)" if file in uncompared else "")
+                  + (f" — {suspects(f'{PROJECT}/{file}', graph, prs)}" if args.deep else ""))
+    if guilty:
         return 1
     return 3 if unchecked else 0
 

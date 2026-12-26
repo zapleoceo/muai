@@ -180,17 +180,19 @@ async def test_finance_result_current_visible_and_optional(sqlite_db, monkeypatc
     await finance_worker.tick()
     item = await inbox_repo.get("transaction", "1")
     pending = "Передано в очередь Финансиста"
-    assert (await finance_rows.rows("", "", ""))[0]["reason"] == pending
-    fingerprint = hashlib.sha256(json.dumps([1, item.summary]).encode()).hexdigest()[:32]
     async with sqlite_db() as s:
         await s.execute(text("CREATE TABLE financier_seen(subject TEXT, fingerprint TEXT, outcome TEXT)"))
-        await s.execute(text("INSERT INTO financier_seen VALUES (:subject, :fp, 'done')"),
-                        {"subject": f"inbox:{item.id}", "fp": fingerprint})
         for column in ("status TEXT", "explanation TEXT", "explained_by TEXT", "confidence REAL", "explained_at TIMESTAMP"):
             await s.execute(text(f"ALTER TABLE fin_transactions ADD COLUMN {column}"))
         await s.execute(text("CREATE TABLE fin_explanations(tx_id INTEGER, status TEXT, explanation TEXT, "
                              "explained_by TEXT, rule TEXT, confidence REAL, linked_tx_id INTEGER, "
                              "edited_by_owner BOOLEAN, explained_at TIMESTAMP)"))
+        await s.commit()
+    assert (await finance_rows.rows("", "", ""))[0]["reason"] == pending
+    fingerprint = hashlib.sha256(json.dumps([1, item.summary]).encode()).hexdigest()[:32]
+    async with sqlite_db() as s:
+        await s.execute(text("INSERT INTO financier_seen VALUES (:subject, :fp, 'done')"),
+                        {"subject": f"inbox:{item.id}", "fp": fingerprint})
         await s.execute(text("INSERT INTO fin_explanations VALUES (1,'explained','Подписка','owner',NULL,1,NULL,true,NULL)"))
         await s.commit()
     result = "Финансист завершил разбор · Владелец — Подписка"
