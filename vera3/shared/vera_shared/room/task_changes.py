@@ -3,27 +3,12 @@ from __future__ import annotations
 
 from typing import Any
 
-from sqlalchemy import func, or_, select, text
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy import func, or_, select
 
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskEventRow as Event
+from vera_shared.room.commit_order import settled
 from vera_shared.room.privacy import visible
-
-
-async def _writer_pending(db: AsyncSession) -> bool:
-    if db.get_bind().dialect.name != "postgresql":
-        return False
-    # BIGSERIAL IDs are allocated before commit. After observing the upper bound,
-    # let earlier INSERTs finish before reading that range in a fresh RC snapshot.
-    return bool(await db.scalar(text("""
-        SELECT EXISTS (
-            SELECT 1 FROM pg_locks
-            WHERE locktype = 'relation' AND relation = 'room_task_events'::regclass
-              AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
-              AND mode = 'RowExclusiveLock' AND granted
-        )
-    """)))
 
 
 async def page(*, room: str, after_id: int | None, limit: int) -> dict[str, Any]:
@@ -38,7 +23,7 @@ async def page(*, room: str, after_id: int | None, limit: int) -> dict[str, Any]
         high = await db.scalar(select(func.max(Event.id)).where(*newer))
         if high is None:
             return {**result, "next_after_id": after_id or 0}
-        if await _writer_pending(db):
+        if await settled(db, Event.__tablename__, high) < high:
             return {**result, "retry": True}
         if after_id is None:
             return {**result, "next_after_id": high}

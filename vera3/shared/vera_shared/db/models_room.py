@@ -25,6 +25,7 @@ from vera_shared.db.engine import Base
 from vera_shared.db.models import BigIntPk, JsonType
 from vera_shared.room.personal import private_project
 from vera_shared.room.source_kind import SOURCE_KINDS
+from vera_shared.room.task_status import STATUSES
 
 
 class RoomMessageRow(Base):
@@ -57,6 +58,7 @@ class RoomMessageRow(Base):
         DateTime, nullable=False, server_default=func.now())
 
 
+_STATUSES_SQL = ", ".join(f"'{status}'" for status in STATUSES)
 _NOT_FINAL = "status NOT IN ('done', 'cancelled')"
 
 
@@ -66,6 +68,7 @@ class RoomTaskRow(Base):
     __table_args__ = (
         CheckConstraint("priority BETWEEN 0 AND 3", name="ck_room_tasks_priority"),
         CheckConstraint("length(next_action) <= 2000", name="ck_room_tasks_next_action_len"),
+        CheckConstraint(f"status IN ({_STATUSES_SQL})", name="ck_room_tasks_status"),  # миграция 149
         # миграция 134: открытые по комнате и статусу, держатель, проект, waiting_until
         Index("ix_room_tasks_room_status", "room", "status",
               postgresql_where=text(_NOT_FINAL), sqlite_where=text(_NOT_FINAL)),

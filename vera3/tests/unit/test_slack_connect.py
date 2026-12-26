@@ -169,6 +169,46 @@ class TestNoLeak:
         assert TOKEN not in r.text
         saved.assert_awaited_once()
 
+    def test_slack_error_code_is_escaped_in_the_page(self):
+        """Код ошибки приходит из ответа Slack: в HTML он только текстом, не разметкой."""
+        hostile = '<script>alert(1)</script>"><img src=x onerror=alert(2)>'
+
+        class R:
+            @staticmethod
+            def json():
+                return {"ok": False, "error": hostile}
+
+        async def fake_post(*a, **k):
+            return R()
+
+        with patch.object(slack_connect.httpx, "AsyncClient") as ac:
+            ac.return_value.__aenter__ = AsyncMock(
+                return_value=type("C", (), {"post": staticmethod(fake_post)})())
+            ac.return_value.__aexit__ = AsyncMock(return_value=False)
+            r = client.post("/api/slack/start", data={"token": TOKEN},
+                            cookies={COOKIE_NAME: _owner_cookie()}, headers=SAME_ORIGIN)
+        assert r.status_code == 400
+        assert "<script>alert(1)" not in r.text and "<img src=x" not in r.text
+        assert "&lt;script&gt;alert(1)&lt;/script&gt;" in r.text
+        assert TOKEN not in r.text
+
+    @pytest.mark.asyncio
+    async def test_reply_that_is_not_an_object_is_a_refusal(self):
+        class R:
+            @staticmethod
+            def json():
+                return ["ok"]
+
+        async def fake_post(*a, **k):
+            return R()
+
+        with patch.object(slack_connect.httpx, "AsyncClient") as ac:
+            ac.return_value.__aenter__ = AsyncMock(
+                return_value=type("C", (), {"post": staticmethod(fake_post)})())
+            ac.return_value.__aexit__ = AsyncMock(return_value=False)
+            who, reason = await slack_connect.verify(TOKEN)
+        assert who == {} and reason
+
     def test_token_never_reaches_the_log(self, caplog):
         with caplog.at_level("DEBUG"), \
              patch.object(slack_connect, "verify",

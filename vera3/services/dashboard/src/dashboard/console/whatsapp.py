@@ -44,7 +44,8 @@ def _summary(data: dict) -> dict:
         raise ValueError
     result = {"state": state, "server": True, "linked": data.get("linked") is True,
               "delivery_error": data.get("delivery_error") is True}
-    for key in ("pending", "delivered"):
+    # rejected: события, которые шлюз окончательно не принял. Они лежат на диске и не повторяются.
+    for key in ("pending", "delivered", "rejected"):
         result[key] = max(0, int(data.get(key, 0)))
     for key in ("earliest", "latest"):
         if data.get(key):
