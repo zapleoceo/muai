@@ -328,8 +328,7 @@ async def test_bad_brief_changed_rules_and_no_executor(sqlite_db, engine, monkey
         return None
 
     monkeypatch.setattr(office_pm, "executor", nobody)
-    waiting = await _run(event, BRIEF)
-    assert isinstance(waiting, roles.Wait) and waiting.reason
+    assert isinstance(await _run(event, BRIEF), roles.Done)
     office_pm._policy.return_value.receipt = {"version": 2}
     assert isinstance(await pm_server_role.apply(event, roles.Answer(BRIEF, {})), roles.Again)
     office_pm._policy.return_value.allowed = False
@@ -345,10 +344,10 @@ async def test_a_self_pickup_card_waits_for_nobody(sqlite_db, engine, monkeypatc
     await _card(project="muai")
     await pm_brief_role.intake()
     answer = await _run(next(iter(engine.values())), BRIEF)
-    assert isinstance(answer, roles.Done if taken else roles.Wait) and routes.called != taken
-    if not taken:
-        return
+    assert isinstance(answer, roles.Done)
     await _finish(answer)
+    assert routes.call_count == int(not taken)
+    assert (await _brief())["stage"] == (office_pm.ISSUED if taken else office_pm.CHOOSING)
     async with get_session() as db:
         card = await db.scalar(select(RoomTaskRow))
         assert (card.responsible, card.auto_pickup, card.next_checkpoint_at) == (SERVER_DISPATCHER, True, None)

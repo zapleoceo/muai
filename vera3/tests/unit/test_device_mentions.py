@@ -344,5 +344,5 @@ async def test_new_pm_card_waits_with_a_reason_that_can_be_met(sqlite_db, monkey
                                   goal="Проверить звук", trusted=False, priority=2)
     assert await office_pm.tick()
     waiting = await st.require(office_pm.KIND, key)
-    assert waiting["state"] == "retry" and office_pm._DEVICE in waiting["reason"]
+    assert waiting["state"] == "ready" and waiting["stage"] == office_pm.CHOOSING and office_pm._DEVICE in waiting["reason"]
     assert "назначит" not in waiting["reason"]

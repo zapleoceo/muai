@@ -6,6 +6,7 @@ import json
 import os
 from contextvars import ContextVar
 from datetime import timedelta
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -28,7 +29,8 @@ from dashboard.console.department import role_worker, roles, sending, store, wor
 from dashboard.console.studio_team import repo
 from dashboard.console.studio_team import state as st
 from sqlalchemy import func, select
-from vera_shared.db.engine import close_engine, get_session, init_engine
+from vera_shared.db.engine import close_engine, get_engine, get_session, init_engine
+from vera_shared.db.models_console import ConsoleStudioItemRow
 from vera_shared.db.models_room import (
     RoomMessageRow,
     RoomTaskAnswerRow,
@@ -80,6 +82,40 @@ async def _order() -> None:
 async def _count(table) -> int:
     async with get_session() as db:
         return await db.scalar(select(func.count()).select_from(table))
+
+
+async def test_ready_brief_survives_until_delivery_has_a_route(pg, monkeypatch):
+    from dashboard.console.inbox import delivery, selection
+
+    migration = Path(__file__).resolve().parents[2] / "infra/migrations/087_inbox_dispatch.sql"
+    async with get_engine().connect() as conn:
+        raw = await conn.get_raw_connection()
+        await raw.driver_connection.execute(migration.read_text(encoding="utf8"))
+    await st.put("inbox", "config", {"enabled": True, "fast_dispatch": True})
+    monkeypatch.setenv("OFFICE_SELF_PICKUP", "")
+    routes = AsyncMock(return_value={})
+    monkeypatch.setattr(selection, "pm_routes", routes)
+    await _order()
+    await worker.tick(schedule=False)
+    event, = await store.rows()
+    await role_worker._finish(event, await pm_server_role.apply(event, roles.Answer(BRIEF, {})))
+    assert (await st.require(office_pm.KIND, "c"))["stage"] == office_pm.CHOOSING
+
+    async def advance(now):
+        async with get_session() as db:
+            task = await db.get(RoomTaskRow, ("main", "c"), with_for_update=True)
+            ticket = (await db.scalars(select(ConsoleStudioItemRow).where(
+                ConsoleStudioItemRow.kind == "inbox_delivery"))).one()
+            assert ticket.body["task"] == task.task_id
+            await delivery._advance(db, ticket, task, now)
+            return ticket.body["state"], task.responsible
+
+    now = utc_naive_now()
+    assert (await advance(now))[0] == "waiting_model"
+    assert await _count(RoomMessageRow) == 0
+    routes.return_value = {"Panel": selection._Route("dot", "claude-sonnet-5-5")}
+    assert await advance(now + timedelta(seconds=20)) == ("sent", "Panel")
+    assert await _count(RoomTaskRow) == await _count(RoomMessageRow) == 1
 
 
 async def _behind_the_lock(*steps):

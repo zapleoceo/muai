@@ -39,6 +39,8 @@ from dashboard.console.studio_team import state as st
 from dashboard.loops import pause
 
 KIND = "office_pm"
+CHOOSING = "ТЗ готово, ждёт исполнителя"
+ISSUED = "ТЗ выдано"
 ACTIVE = ("queued", "running", "retry")
 ENDED = ("done", "failed", "cancelled")  # final states of an engine event
 EXISTS = "Карточка уже есть"
@@ -256,9 +258,10 @@ async def issue(db, live: dict, *, unprepared: bool = False) -> None:
     if live["event_id"] is not None:
         refs.append({"kind": "event", "ref": str(live["event_id"])})
     lacking: Counter = Counter()
-    if not (found := (SERVER_DISPATCHER, None, None) if unprepared else await executor(db, live, lacking)):
-        raise Waiting(lacking)
-    target, route, pool = found
+    found = None if unprepared else await executor(db, live, lacking)
+    target, route, pool = found or (SERVER_DISPATCHER, None, None)
+    waiting = f"{CHOOSING}. {waiting_reason(live, lacking)}" if not found and not unprepared else None
+    stage = UNPREPARED if unprepared else CHOOSING if waiting else ISSUED
     why = selection.route_reason(route) if route and live.get("models") else None
     if route and live.get("models") and route.below and live["trusted"]:
         live = dict(live, qa_required=True)  # a model below the brief is checked by QA, as the reason says
@@ -281,6 +284,10 @@ async def issue(db, live: dict, *, unprepared: bool = False) -> None:
         await record_event(db, room=room, task_id=key, kind="qa_required", agent="office_dashboard",
                            source_kind="service", data={"role": "developer", **{k: live[k] for k in (
                                "complexity", "models", "qa_required", "decision_reason", "executor_model")}})
+    if waiting:
+        await record_event(db, room=room, task_id=key, kind="metadata_updated", agent=WRITER,
+                           source_kind="service", text=waiting,
+                           data={"delivery": "awaiting_executor", "responsible": target})
     if why:
         await record_event(db, room=room, task_id=key, kind="metadata_updated", agent="office_dashboard",
                            source_kind="service", text=why,
@@ -299,9 +306,9 @@ async def issue(db, live: dict, *, unprepared: bool = False) -> None:
                     raise ValueError("PM fact does not match the task")
             label = "Прямое поручение" if live["trusted"] else "Просьба из входящих"
             await st.put(repo.RECEIPT, source, dict(receipt, pm_preparing=False,
-                                                    reason=UNPREPARED if unprepared else f"{label} · ТЗ готово"))
-    await st.put(KIND, key, dict(live, state="ready", responsible=target, reason=UNPREPARED if unprepared
-                                 else "ТЗ выдано" + (" · " + why if why else "")))
+                                                    reason=UNPREPARED if unprepared else waiting or f"{label} · ТЗ готово"))
+    await st.put(KIND, key, dict(live, state="ready", responsible=target, stage=stage,
+                                 reason=waiting or stage + (" · " + why if why else "")))
 
 
 async def give_up(key: str, reason: str) -> None:
@@ -354,17 +361,7 @@ async def _publish(row: dict) -> None:
             await issue(db, live)
 
 
-# There is no Room card yet, so nobody can be assigned.
-_DEVICE = ("В поручении названо устройство, поэтому общему пулу оно не выдаётся. "
-           "Карточка появится, когда освободится своя сессия проекта.")
-
-
-class Waiting(Exception):
-    """No available executor yet. Reuse the completed brief. lacking: what the live sessions miss."""
-
-    def __init__(self, lacking: Counter | None = None) -> None:
-        super().__init__("waiting for an executor")
-        self.lacking = lacking or Counter()
+_DEVICE = "В поручении названо устройство. Нужна своя сессия проекта, общему пулу карточка не выдаётся."
 
 
 def waiting_reason(row: dict, lacking: Counter | None = None) -> str:
@@ -403,23 +400,20 @@ async def tick() -> bool:
                 if not (live := await _held(row)):
                     return True
                 row = await st.put(KIND, row["id"], dict(live, **ready, broker_context=None))
-        reason = "ТЗ готово, ожидается свободный исполнитель и доставка в Room"
+        reason = "ТЗ готово, ожидается создание карточки в Room"
         current = await _policy(row["project"])
         if not current.allowed or current.receipt != policy.receipt or await _version() != version:
             raise ValueError("PM instructions changed before delivery")
         await _publish(row)
     except Exception as exc:  # noqa: BLE001 - keep a durable retry for broker, policy and delivery failures
-        if isinstance(exc, Waiting):
-            reason = waiting_reason(row, exc.lacking)
-        else:
-            log.warning("PM %s retry: %s", row["id"], type(exc).__name__)
+        log.warning("PM %s retry: %s", row["id"], type(exc).__name__)
         async with st.atomic():
             if live := await _held(row):
                 if isinstance(exc, (BrokerJobGone, BrokerJobErrored, InvalidBrief)):
                     live.update(broker_key=None, broker_job=None, broker_context=None)
                 elif isinstance(exc, BrokerJobPending) and live.get("broker_job") is None:
                     live["broker_job"] = exc.job_id
-                delay = 15 if isinstance(exc, Waiting) else min(600, 15 * 2 ** min(6, row["attempts"] - 1))
+                delay = min(600, 15 * 2 ** min(6, row["attempts"] - 1))
                 await st.put(KIND, row["id"], dict(live, state="retry", reason=reason,
                                                    until=_after(delay)))
     return True

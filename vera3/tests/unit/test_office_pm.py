@@ -80,9 +80,8 @@ async def test_external_signal_is_done_with_the_terms(sqlite_db, monkeypatch):
     subscription(monkeypatch)
     key = await pm.enqueue(task_id="vera-inbox-3", project="Vera", title="Пульт", goal="Оценить", event_id=3)
     assert await pm.tick()
-    assert await pm.preparing(key)
-    await add(sqlite_db, here("Acer_Panel"))
-    await retry(key)
+    assert not await pm.preparing(key)
+    assert (await st.require(pm.KIND, key))["stage"] == pm.CHOOSING
     async with sqlite_db() as db:
         task = (await db.scalars(select(pm.Task))).one()
         assert terms(owner=False) in task.next_action
