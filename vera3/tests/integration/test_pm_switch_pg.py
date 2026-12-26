@@ -34,6 +34,7 @@ from vera_shared.db.models_console import ConsoleStudioItemRow
 from vera_shared.db.models_room import (
     RoomMessageRow,
     RoomTaskAnswerRow,
+    RoomTaskEventRow,
     RoomTaskQuestionRow,
     RoomTaskRow,
 )
@@ -86,6 +87,7 @@ async def _count(table) -> int:
 
 async def test_ready_brief_survives_until_delivery_has_a_route(pg, monkeypatch):
     from dashboard.console.inbox import delivery, selection
+    from dashboard.console.inbox import repo as inbox_repo
 
     migration = Path(__file__).resolve().parents[2] / "infra/migrations/087_inbox_dispatch.sql"
     async with get_engine().connect() as conn:
@@ -96,10 +98,13 @@ async def test_ready_brief_survives_until_delivery_has_a_route(pg, monkeypatch):
     routes = AsyncMock(return_value={})
     monkeypatch.setattr(selection, "pm_routes", routes)
     await _order()
+    await st.put(inbox_repo.RECEIPT, "c", {"task_id": "c", "reason": "Готовится ТЗ PM", "pm_preparing": True})
     await worker.tick(schedule=False)
     event, = await store.rows()
     await role_worker._finish(event, await pm_server_role.apply(event, roles.Answer(BRIEF, {})))
-    assert (await st.require(office_pm.KIND, "c"))["stage"] == office_pm.CHOOSING
+    waiting = await st.require(office_pm.KIND, "c")
+    assert waiting["stage"] == office_pm.CHOOSING
+    assert (await st.require(inbox_repo.RECEIPT, "c"))["reason"] == waiting["reason"]
 
     async def advance(now):
         async with get_session() as db:
@@ -113,9 +118,23 @@ async def test_ready_brief_survives_until_delivery_has_a_route(pg, monkeypatch):
     now = utc_naive_now()
     assert (await advance(now))[0] == "waiting_model"
     assert await _count(RoomMessageRow) == 0
-    routes.return_value = {"Panel": selection._Route("dot", "claude-sonnet-5-5")}
-    assert await advance(now + timedelta(seconds=20)) == ("sent", "Panel")
+    route = selection._Route("dot", "claude-sonnet-5-5")
+    routes.return_value = {"Panel": route}
+    why = selection.route_reason(route)
+    assert await asyncio.gather(*(advance(now + timedelta(seconds=20)) for _ in range(2))) == [
+        ("sent", "Panel"), ("sent", "Panel")]
+    issued = await st.require(office_pm.KIND, "c")
+    assert issued["stage"] == office_pm.ISSUED and issued["reason"] == office_pm.ISSUED + " · " + why
+    receipt = await st.require(inbox_repo.RECEIPT, "c")
+    assert receipt["reason"] == "Прямое поручение · ТЗ готово" and not receipt["pm_preparing"]
+    assert await advance(now + timedelta(seconds=21)) == ("sent", "Panel")
+    assert await st.require(office_pm.KIND, "c") == issued
+    assert await st.require(inbox_repo.RECEIPT, "c") == receipt
     assert await _count(RoomTaskRow) == await _count(RoomMessageRow) == 1
+    async with get_session() as db:
+        events = list(await db.scalars(select(RoomTaskEventRow).where(
+            RoomTaskEventRow.task_id == "c", RoomTaskEventRow.text == why)))
+        assert len(events) == 1 and events[0].data["executor_model"] == route.model
 
 
 async def _behind_the_lock(*steps):

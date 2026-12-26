@@ -390,10 +390,10 @@ async def _deliver_pm(db, item, task, now, policy):
     task.responsible = replacement
     task.updated_at = now
     task.next_checkpoint_at = now + ACK
-    pm = await db.get(Item, ("office_pm", task.task_id))
+    pm = await db.get(Item, ("office_pm", task.task_id), with_for_update=True, populate_existing=True)
+    why = selection.route_reason(route) if policy.get("models") else None
     pm.body = {**pm.body, "responsible": replacement, "executor_principal": route.principal,
-               "executor_model": route.model,
-               "executor_reason": selection.route_reason(route) if policy.get("models") else None}
+               "executor_model": route.model, "executor_reason": why}
     if policy.get("models") and route.below and pm.body.get("trusted", True) and not pm.body.get("qa_required"):
         # A model below the brief is checked by QA, as the reason says. Once per card.
         pm.body = {**pm.body, "qa_required": True}
@@ -404,7 +404,31 @@ async def _deliver_pm(db, item, task, now, policy):
     item.body = {k: v for k, v in details.items() if k != "reason"} | retry_context
     await _record_sent(db, item, task, now, attempt, recipient=route.principal,
                        pool=pool if route.pooled else None)
+    await _complete_pm_issue(db, task, pm, route, why)
     return False
+
+
+async def _complete_pm_issue(db, task, pm, route, why: str | None) -> None:
+    """A waiting brief is issued once, in the same locked transaction as its first delivery."""
+    from dashboard.console import office_pm
+    from dashboard.console.inbox import repo
+
+    if pm.body.get("state") != "ready" or pm.body.get("stage") != office_pm.CHOOSING:
+        return
+    waiting = pm.body.get("reason")
+    pm.body = {**pm.body, "stage": office_pm.ISSUED,
+               "reason": office_pm.ISSUED + (" · " + why if why else "")}
+    label = "Прямое поручение" if pm.body.get("trusted") else "Просьба из входящих"
+    for source in sorted(set(pm.body.get("sources", ()))):
+        receipt = await db.get(Item, (repo.RECEIPT, source), with_for_update=True, populate_existing=True)
+        if (receipt and receipt.body.get("task_id") == task.task_id
+                and receipt.body.get("reason") == waiting):
+            receipt.body = {**receipt.body, "pm_preparing": False, "reason": f"{label} · ТЗ готово"}
+    if why:
+        await record_event(db, room=task.room, task_id=task.task_id, kind="metadata_updated",
+                           agent="office_dashboard", source_kind="service", text=why,
+                           data={"executor_model": route.model, "models": pm.body["models"], "quota": route.quota,
+                                 "reserve": route.reserve, "below": route.below})
 
 
 async def _unfit_name(db: AsyncSession, task: Task, needs: fitness.Needs, now: datetime) -> bool:

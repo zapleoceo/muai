@@ -1,17 +1,20 @@
 """The PM is a durable prerequisite, not a Room placeholder."""
+from datetime import timedelta
 from unittest.mock import AsyncMock
 
 import pytest
 from dashboard.console import office_pm as pm
 from dashboard.console import pm_brief, studio_tasks
-from dashboard.console.inbox import repo
+from dashboard.console.inbox import delivery, jobs, repo, selection
 from dashboard.console.studio_team import state as st
 from office_pm_helpers import subscription
 from sqlalchemy import select
 from test_inbox_dispatch import add
 from test_inbox_routing import here
+from vera_shared.db.models_console import ConsoleStudioItemRow as Item
 from vera_shared.db.models_room import RoomMessageRow, RoomTaskEventRow
 from vera_shared.office.request_terms import terms
+from vera_shared.timeutil import utc_naive_now
 
 pytestmark = pytest.mark.asyncio
 
@@ -91,3 +94,61 @@ async def test_external_signal_is_done_with_the_terms(sqlite_db, monkeypatch):
 @pytest.mark.parametrize("title", ["Не работает отчёт", "Добавить выгрузку", "development", "Баг", "Не хватает функции"])
 async def test_required(title):
     assert await pm.required("Office", title, "Проверить результат")
+
+
+async def test_late_pm_delivery_commits_issue_once_and_only_updates_current_receipts(sqlite_db, monkeypatch):
+    broker = subscription(monkeypatch, registered=False)
+    routes = AsyncMock(return_value={})
+    monkeypatch.setattr(selection, "pm_routes", routes)
+    monkeypatch.setenv("OFFICE_SELF_PICKUP", "")
+    key = (await submit())["task_id"]
+    assert (await submit("b"))["task_id"] == key
+    assert await pm.tick()
+    ready = await st.require(pm.KIND, key)
+    assert ready["stage"] == pm.CHOOSING
+    # A superseded source and a source since rebound to another card must not be overwritten.
+    stale = "studio-" + "b" * 32
+    await st.put(repo.RECEIPT, stale, {"task_id": key, "reason": "Позднее решение", "pm_preparing": False})
+    foreign = "foreign"
+    await st.put(repo.RECEIPT, foreign, {"task_id": "other", "reason": ready["reason"]})
+    await st.put(pm.KIND, key, {**ready, "sources": [*ready["sources"], foreign]})
+    now = utc_naive_now()
+    await add(sqlite_db, Item(kind=jobs.DELIVERY, id=key, body={
+        "room": "main", "task": key, "state": "queued", "at": jobs.stamp(now)}))
+
+    async def advance(at):
+        async with sqlite_db() as db:
+            card = await db.get(pm.Task, ("main", key))
+            ticket = await db.get(Item, (jobs.DELIVERY, key))
+            await delivery._advance(db, ticket, card, at, server_dispatcher=True)
+            return ticket.body["state"]
+
+    assert await advance(now) == "waiting_model"
+    route = selection._Route("dot", "claude-sonnet-5-5")
+    routes.return_value = {"Panel": route}
+    why = selection.route_reason(route)
+    with monkeypatch.context() as m:
+        m.setattr(delivery, "issue", AsyncMock(side_effect=RuntimeError("delivery failed")))
+        with pytest.raises(RuntimeError, match="delivery failed"):
+            await advance(now + timedelta(seconds=20))
+    assert (await st.require(pm.KIND, key))["stage"] == pm.CHOOSING
+    assert (await st.require(repo.RECEIPT, key))["reason"] == ready["reason"]
+
+    assert await advance(now + timedelta(seconds=21)) == "sent"
+    issued = await st.require(pm.KIND, key)
+    current = await st.require(repo.RECEIPT, key)
+    assert issued["stage"] == pm.ISSUED and issued["reason"] == pm.ISSUED + " · " + why
+    assert current["reason"] == "Прямое поручение · ТЗ готово" and not current["pm_preparing"]
+    assert (await st.require(repo.RECEIPT, stale))["reason"] == "Позднее решение"
+    assert (await st.require(repo.RECEIPT, foreign))["task_id"] == "other"
+    assert (await st.require(repo.RECEIPT, foreign))["reason"] == ready["reason"]
+
+    assert await advance(now + timedelta(seconds=22)) == "sent"
+    assert await st.require(pm.KIND, key) == issued
+    assert await st.require(repo.RECEIPT, key) == current
+    assert broker.await_count == 1
+    async with sqlite_db() as db:
+        assert len(list(await db.scalars(select(RoomMessageRow)))) == 1
+        events = list(await db.scalars(select(RoomTaskEventRow).where(
+            RoomTaskEventRow.task_id == key, RoomTaskEventRow.text == why)))
+        assert len(events) == 1 and events[0].data["executor_model"] == route.model
