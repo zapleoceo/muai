@@ -1,11 +1,15 @@
 """Exercise the work done per request without hardware-specific timing thresholds."""
+from datetime import timedelta
+
 import pytest
 from dashboard import tasks_service
 from dashboard.console import live_repo
 from dashboard.console.inbox import feed
+from dashboard.console.queue_view import board_view
 from test_inbox_dispatch import add, event
 from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.room import tasks
+from vera_shared.timeutil import utc_naive_now
 
 pytestmark = pytest.mark.asyncio
 
@@ -52,6 +56,34 @@ async def test_board_attention_queries_skip_terminal_history(sqlite_db, monkeypa
     tabs = await tasks_service.load_tabs()
     assert seen == ["active"]
     assert {it.attention.state for it in tabs["done"]} == {"done", "cancelled"}
+
+
+async def test_board_explains_broken_dependencies_and_keeps_recorded_wait(sqlite_db):
+    now = utc_naive_now()
+    cards = []
+    for key, dependency in (("missing", "gone"), ("cancelled", "dropped"), ("self", "self")):
+        row = _task(key, "open")
+        row.depends_on = [dependency]
+        cards.append(row)
+    waiting = _task("recorded", "open")
+    waiting.depends_on = ["gone"]
+    waiting.waiting_reason = "Ждём подтверждения поставщика"
+    waiting.waiting_until = now + timedelta(hours=1)
+    expired = _task("expired", "open")
+    expired.depends_on = ["gone"]
+    expired.waiting_reason = "Завершить проверку"
+    expired.waiting_until = now - timedelta(hours=1)
+    await add(sqlite_db, *cards, waiting, expired, _task("dropped", "cancelled"), _task("manual", "blocked"))
+    shown = {row.task_id: row for row in (await board_view(now)).items}
+    for key in ("missing", "cancelled", "self", "recorded", "expired"):
+        card = shown[key]
+        assert card.state == "blocked"
+        assert card.state_label == "Проверьте зависимость задачи"
+        assert card.attention_reason and card.attention_reason.startswith("Проверьте зависимость задачи")
+        assert "При блокировке" not in card.attention_reason
+    assert waiting.waiting_reason in shown["recorded"].attention_reason
+    assert expired.waiting_reason in shown["expired"].attention_reason
+    assert shown["manual"].attention_reason == "При блокировке причину не указали."
 
 
 async def test_cursor_skips_events_for_removed_tasks(sqlite_db):

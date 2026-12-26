@@ -82,7 +82,7 @@ def queue_item(item: TaskItem, now: datetime, rules: AreaRules | None = None,
                     if row.holder_instance and row.holder_epoch else None) if live else None
     state, label, since = item.attention.state, item.attention.label_ru, item.attention.since
     asks = asks_owner(item)
-    if (state == BLOCKED and not asks and not item.attention.owner_paused
+    if (state == BLOCKED and not item.attention.dependency_blocked and not asks and not item.attention.owner_paused
             and row.waiting_decision_owner is None and row.waiting_until and row.waiting_until > now):
         state, label, since = WAITING, "ждёт до срока", row.waiting_until
     if item.attention.question_blocked and not item.attention.owner_paused:

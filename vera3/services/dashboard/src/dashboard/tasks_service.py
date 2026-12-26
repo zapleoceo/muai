@@ -9,6 +9,7 @@ from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
 from vera_shared.office.executors.broker_close import close_run_by_owner
 from vera_shared.office.executors.broker_marks import open_mark, unfinished
+from vera_shared.redact_view import redact_view
 from vera_shared.room import owner_actions, owner_task_actions, questions, recovery
 from vera_shared.room.attention import (
     CANCELLED,
@@ -61,6 +62,10 @@ def _task_item(row: RoomTaskRow, att: Attention, delivery: str | None,
     уходит в «Готовые» с той же подписью: подтвердить старую отправку уже нечем, а
     повторять её нельзя. Без известного времени закрытия окно считается истёкшим."""
     if delivery not in (SENDING, CHECK):
+        if att.dependency_blocked:
+            # Это вычисленная помеха очереди, а не событие ручной блокировки.
+            written = redact_view(row.waiting_reason) if row.waiting_reason else ""
+            reason = att.label_ru + (f". {written}" if written else "")
         return TaskItem(row, att, delivery, reason)
     fresh = (now is not None and closed_at is not None
              and now - closed_at <= DELIVERY_CHECK_WINDOW)

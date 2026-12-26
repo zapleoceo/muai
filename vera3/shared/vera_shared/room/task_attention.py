@@ -119,7 +119,8 @@ async def _dependencies(s: AsyncSession, cards: dict[Key, RoomTaskRow], found: d
             continue
         broken = None in left or "cancelled" in left or key in deps
         label = "Проверьте зависимость задачи" if broken else f"Ждёт завершения других задач · {len(left)}"
-        found[key] = replace(found[key], state=BLOCKED if broken else WAITING, label_ru=label)
+        found[key] = replace(found[key], state=BLOCKED if broken else WAITING, label_ru=label,
+                             dependency_blocked=broken)
 
 
 async def attention_map(s: AsyncSession, rows: list[RoomTaskRow],
