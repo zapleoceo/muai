@@ -17,7 +17,7 @@ from vera_shared.db.models_console import ConsoleStudioItemRow as Item
 from vera_shared.inbox.clarification import (
     KIND,
     answer_clarification,
-    owner_answer,
+    read_answer,
     request_clarification,
 )
 from vera_shared.room import tasks
@@ -78,8 +78,8 @@ async def test_context_and_owner_protection(sqlite_db):
     response = await clarifications.answer(source, {"answer": TEXT})
     assert response == {"accepted": True, "revisit_requested": True, "revisiting": 1}
     assert not (await clarifications.answer(source, {"answer": TEXT}))["accepted"]
-    assert await owner_answer(source) == TEXT
-    assert not await owner_answer(target)
+    assert (await read_answer(source))["owner_answer"] == TEXT
+    assert not (await read_answer(target))["owner_answer"]
     async with get_session() as db:
         for excluded in [held, *different]:
             assert not await db.get(Item, ("inbox_job", str(excluded)))
@@ -119,7 +119,7 @@ async def test_owner_reply_wins_race(sqlite_db):
         return {"route": "memory", "confidence": 0.99, "project": "personal"}
 
     await rapid.process_event(ticket, agent=decide)
-    assert await owner_answer(target) == "Ответ именно на этот вопрос"
+    assert (await read_answer(target))["owner_answer"] == "Ответ именно на этот вопрос"
     async with get_session() as db:
         job = await db.get(Item, ("inbox_job", str(target)))
         assert job.body["clarification"] and "revisit" not in job.body
@@ -142,7 +142,7 @@ async def test_negative_overrides_box_and_changed_context_does_not_replay(sqlite
     result = await clarifications.answer(source, {"answer": "Не надо, пожалуйста, пересмотреть похожие",
                                                   "revisit": True})
     assert result == {"accepted": True}
-    assert not await owner_answer(target)
+    assert not (await read_answer(target))["owner_answer"]
     next_source = await _seed(3)
     assert (await clarifications.answer(next_source, {"answer": TEXT}))["revisiting"] == 1
     ticket = await _ticket(target)
@@ -203,7 +203,7 @@ async def test_owner_reread_only_same_thread_examples_and_updated_question(sqlit
         {"question": QUESTION, "example": "Занятия перенёс на пятницу"}]}]
     question, = await clarifications.pending()
     assert question["question"] == "Предупредить группу о новом времени?" and not question["revisiting"]
-    assert not await owner_answer(target)
+    assert not (await read_answer(target))["owner_answer"]
     assert await reread.revisit_open() == {"queued": 0, "pending": 0, "skipped": 1}
     async with get_session() as db:
         db.add(Item(kind="inbox", id="rules", body={"text": "Уточнять изменения расписания"}))
@@ -267,7 +267,7 @@ async def test_reread_owner_response_during_processing_wins(sqlite_db):
         return {"route": "memory", "confidence": 1}
 
     await rapid.process_event(await _ticket(target), agent=decide)
-    assert await owner_answer(target) == "Я уже решил вопрос"
+    assert (await read_answer(target))["owner_answer"] == "Я уже решил вопрос"
 
 
 async def test_live_reread_keeps_dispatcher_result_and_uses_audit_confidence(sqlite_db):

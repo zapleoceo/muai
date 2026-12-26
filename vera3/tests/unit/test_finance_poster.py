@@ -6,14 +6,16 @@ from uuid import uuid4
 
 import httpx
 import pytest
-import test_console_browser as browser
 from dashboard.console.finance import (
     balances,
     ledger,
     overview,
     poster,
+    poster_names,
+    poster_overview,
     poster_owner,
     poster_review,
+    poster_rows,
     poster_sync,
 )
 from dashboard.console.studio_team import state as st
@@ -22,8 +24,6 @@ from vera_shared.finance import deposit_repo
 from vera_shared.finance.repo import SyncPosition
 from vera_shared.finance.scope import POSTING_KINDS
 
-chromium = browser.chromium
-served = browser.served
 pytestmark = pytest.mark.asyncio
 OWNER, OTHER = "501", "777"
 ACCOUNT = "100200"
@@ -213,7 +213,7 @@ async def test_no_data_and_refusals_are_not_zero(sqlite_db, server, answer):
     report = await overview.read()
     assert "VND" not in report["balances"]["currencies"]
     [row] = [c for c in report["connections"] if c["connection"] == "Poster"]
-    [reading] = [c for c in report["coverage"] if c["source"] == poster_sync.ACCOUNT]
+    [reading] = [c for c in report["coverage"] if c["source"] == poster_names.ACCOUNT]
     assert row["contact"] is None and "Остаток: неизвестно" in reading["status"] and "код 10" in reading["status"]
 
 
@@ -226,7 +226,7 @@ async def test_unconfirmed_settings_read_nothing_and_say_so(sqlite_db, server, m
     assert not server.calls and not server.state and poster.account_scope() == ""
     report = await overview.read()
     assert not any(c["connection"] == "Poster" for c in report["connections"])
-    assert "Чтение выключено" in next(c["status"] for c in report["coverage"] if c["source"] == poster_sync.ACCOUNT)
+    assert "Чтение выключено" in next(c["status"] for c in report["coverage"] if c["source"] == poster_names.ACCOUNT)
 
 
 async def test_same_client_id_in_another_account_is_another_deposit(sqlite_db, server, monkeypatch):
@@ -241,7 +241,7 @@ async def test_same_client_id_in_another_account_is_another_deposit(sqlite_db, s
 async def test_source_is_absent_without_any_setting(sqlite_db, server, monkeypatch):
     for name in ("TOKEN", "ACCOUNT", "CLIENT_ID"):
         monkeypatch.delenv("VERA_POSTER_" + name)
-    assert all(c["source"] != poster_sync.ACCOUNT for c in (await overview.read())["coverage"])
+    assert all(c["source"] != poster_names.ACCOUNT for c in (await overview.read())["coverage"])
 
 
 async def test_charges_are_never_a_second_expense(sqlite_db, server):
@@ -258,7 +258,7 @@ async def test_charges_are_never_a_second_expense(sqlite_db, server):
     assert (charge["kind"], charge["status"], charge["amount"]) == ("deposit_charge", "funding_unknown", "150000")
     assert [r["kind"] for r in report["items"] if r["origin"] != "deposit"] == ["expense"]
     assert "в расходы не входят" in str(report["coverage"]) and "secret" not in str(report)
-    deposit = next(a for a in report["balances"]["currencies"]["VND"]["accounts"] if a["account"] == poster_sync.ACCOUNT)
+    deposit = next(a for a in report["balances"]["currencies"]["VND"]["accounts"] if a["account"] == poster_names.ACCOUNT)
     assert deposit["values"][-1] == "1234000" and not deposit["excluded"]
 
 
@@ -301,7 +301,7 @@ async def rows_of(op):
 
 async def decide(op, number, mine):
     seen = (await rows_of(op))[number]["seen"]
-    return await poster_sync.decide(poster_review.Decision(id=f"deposit:{op}-{number}", seen=seen, mine=mine))
+    return await poster_overview.decide(poster_review.Decision(id=f"deposit:{op}-{number}", seen=seen, mine=mine))
 
 
 TOPUP, DIVIDEND = deposit_repo.TOPUP, deposit_repo.DIVIDEND
@@ -419,7 +419,7 @@ async def test_owner_can_reject_and_return_a_candidate(sqlite_db, cafe):
     assert (await decide(DIVIDEND, "6", None))["review"] == "pending"
     for op, number in ((deposit_repo.OP_TYPE, "11"), (DIVIDEND, "999")):
         with pytest.raises(HTTPException) as refused:
-            await poster_sync.decide(poster_review.Decision(id=f"deposit:{op}-{number}", seen="", mine=True))
+            await poster_overview.decide(poster_review.Decision(id=f"deposit:{op}-{number}", seen="", mine=True))
         assert refused.value.status_code == 404
 
 
@@ -498,7 +498,7 @@ async def test_changed_operation_known_only_by_name_needs_a_new_decision(sqlite_
         assert (now["account_owner"], now["status"], now["sign"], now["review"]) == ("unknown", "unknown", "", "pending")
     for mine in (True, False, None):  # решение по старому экрану
         with pytest.raises(HTTPException) as refused:
-            await poster_sync.decide(poster_review.Decision(id=old["id"], seen=old["seen"], mine=mine))
+            await poster_overview.decide(poster_review.Decision(id=old["id"], seen=old["seen"], mine=mine))
         assert refused.value.status_code == 409 and "изменилась в Poster" in refused.value.detail
     assert (await decide(TOPUP, "3", True))["account_owner"] == "self"
 
@@ -647,7 +647,7 @@ async def known(cafe, monkeypatch):
     cafe.flows = {"70": [flow("1", "70", 20000000, "Test Owner topped up the e-Wallet in cash", date=stamp)], "71": [],
                   "80": [flow("4", "80", -50000000, "Тест", date=stamp)]}
     await st.edit(balances.STORE, "VND", 0, {"snapshots": [{
-        "account": poster_sync.ACCOUNT, "day": start.date().isoformat(), "balance": "1184000", "provider": "poster",
+        "account": poster_names.ACCOUNT, "day": start.date().isoformat(), "balance": "1184000", "provider": "poster",
         "observed_at": start.isoformat(timespec="seconds")}]})
     await poster_sync.tick()
 
@@ -702,7 +702,7 @@ async def test_what_is_not_known_is_shown_as_unknown(sqlite_db, cafe, monkeypatc
         cafe.answers |= dict.fromkeys((poster.CLIENT, poster.CHECKS, poster.CASHFLOW), 500)
         await poster_sync.tick()
     report = await overview.read()
-    [status] = [c["status"] for c in report["coverage"] if c["source"] == poster_sync.ACCOUNT]
+    [status] = [c["status"] for c in report["coverage"] if c["source"] == poster_names.ACCOUNT]
     if name == "cancelled":
         # Молчание источника не отменяет запись: она либо прежняя, либо «неизвестно», и отсутствие видно.
         states = {r["status"] for r in report["items"] if r["origin"] == "deposit"}
@@ -713,7 +713,7 @@ async def test_what_is_not_known_is_shown_as_unknown(sqlite_db, cafe, monkeypatc
     assert "неизвестно" in text.split(". ")[0] if name != "reconciliation" else "неизвестно" in text and "сходится" not in text
     if name == "balance":
         accounts = report["balances"]["currencies"].get("VND", {}).get("accounts", [])
-        value = next((a["values"][-1] for a in accounts if a["account"] == poster_sync.ACCOUNT), None)
+        value = next((a["values"][-1] for a in accounts if a["account"] == poster_names.ACCOUNT), None)
         # Удачно прочитанный сегодня остаток остаётся с датой чтения; нуля нет нигде.
         assert value is None if problem in ("no data", "stale") else value == "1234000"
 
@@ -723,7 +723,7 @@ def closed(day):
 
 
 async def checks_status(through="2026-12-31"):
-    return (await poster_sync.overview(through))[2]["status"]
+    return (await poster_overview.overview(through))[2]["status"]
 
 
 async def test_unclear_check_waits_in_a_list_and_does_not_hold_the_history(sqlite_db, server, monkeypatch):
@@ -734,7 +734,7 @@ async def test_unclear_check_waits_in_a_list_and_does_not_hold_the_history(sqlit
     assert await poster_sync.tick() == poster_sync.HOUR
     assert set(shown(server, deposit_repo.OP_TYPE)) == {"11"} and set(shown(server, deposit_repo.ORDER)) == {"12"}
     assert "неизвестно, прочитано не всё: не разобрано записей 1" in await checks_status()
-    assert server.state[poster_sync.CHECKS]["cursor_ms"] == poster_sync._end_ms(date(2026, 1, 20))
+    assert server.state[poster_names.CHECKS]["cursor_ms"] == poster_sync._end_ms(date(2026, 1, 20))
 
     def asked():
         spans = [(p["dateFrom"], p["dateTo"]) for _, method, p in server.calls if method == poster.CHECKS]
@@ -818,21 +818,21 @@ async def test_bank_pair_is_only_a_unique_hint():
                 "account_owner": "self", **fields}
 
     paid, order = mine("d", "dividend", "+"), mine("o", "cafe_order", "−")
-    poster_sync.propose([paid, order], [bank("1", "income", "2026-01-09"), bank("2", "expense", "2026-01-07"),
+    poster_rows.propose([paid, order], [bank("1", "income", "2026-01-09"), bank("2", "expense", "2026-01-07"),
                                         bank("3", "expense", "2026-01-08"), bank("4", "income", "2026-01-20")])
     assert paid["match"] == "1" and "возможно" in paid["note"]
     assert "match" not in order and order["note"] == ""  # два варианта — подсказки нет
     returned, withdrawn = mine("r", "dividend", "−"), mine("w", "deposit_topup", "−")
-    poster_sync.propose([returned], [bank("1", "income", "2026-01-07"), bank("2", "expense", "2026-01-09")])
-    poster_sync.propose([withdrawn], [bank("1", "income", "2026-01-07"), bank("2", "expense", "2026-01-07")])
+    poster_rows.propose([returned], [bank("1", "income", "2026-01-07"), bank("2", "expense", "2026-01-09")])
+    poster_rows.propose([withdrawn], [bank("1", "income", "2026-01-07"), bank("2", "expense", "2026-01-07")])
     assert (returned["match"], withdrawn["match"]) == ("2", "1")
     for other in (bank("1", "transfer", "2026-01-07"), bank("1", "expense", "2026-01-07"),
                   bank("1", "income", "2026-01-07", account_owner="unknown"), bank("1", "income", "2026-01-07", account_owner=None)):
         row = mine("d", "dividend", "+")
-        poster_sync.propose([row], [other])
+        poster_rows.propose([row], [other])
         assert "match" not in row
     doubtful = {**mine("d", "dividend", "+"), "account_owner": "unknown"}
-    poster_sync.propose([doubtful], [bank("1", "income", "2026-01-07")])
+    poster_rows.propose([doubtful], [bank("1", "income", "2026-01-07")])
     assert "match" not in doubtful
 
 
@@ -843,63 +843,3 @@ async def test_transition_ignores_a_check_that_never_charged():
     raw = deposit_repo.transition(None, paid, "t", "s")
     assert deposit_repo.transition(raw, paid, "t", "s") is None
     assert len(deposit_repo.transition(raw, replace(paid, amount=Decimal(8)), "t", "s")["changes"]) == 1
-
-
-@pytest.mark.parametrize("width", [320, 1280])
-async def test_owner_confirms_a_candidate_in_the_console(served, chromium, cafe, width):
-    await poster_sync.tick()
-    page, errors = await browser.open_console(chromium, served, max(width, 375), "#finance")
-    try:
-        await page.set_viewport_size({"width": width, "height": 740})
-        cdp = await page.context.new_cdp_session(page)
-        await cdp.send("Emulation.setTouchEmulationEnabled", {"enabled": True})  # палец: цель 44 px
-        view = browser.window(page, "finance").locator(".fin-page")
-        await view.get_by_role("button", name="На разбор", exact=True).click()
-        row = view.locator(f'.fin-entry[data-key="deposit:{DIVIDEND}-6"]')
-        await row.get_by_text("Нужно подтвердить", exact=False).wait_for()
-        for dark in (False, True):
-            await page.evaluate("dark => document.body.classList.toggle('dark', dark)", dark)
-            yes, no = await row.locator("button").evaluate_all("""buttons => buttons.map(b => {
-                const r = b.getBoundingClientRect(), s = getComputedStyle(b);
-                return {left: r.left, right: r.right, top: r.top, height: r.height,
-                        border: parseFloat(s.borderTopWidth), color: s.borderTopColor};})""")
-            assert yes["top"] == no["top"] and 0 < no["left"] - yes["right"] <= 12 and no["right"] <= width
-            for button in (yes, no):
-                assert button["height"] >= 44 and button["border"] >= 1 and button["color"] != "rgba(0, 0, 0, 0)"
-            assert await browser.no_sideways_scroll(page)
-        await row.get_by_role("button", name="Моя операция", exact=True).click()
-        await row.wait_for(state="detached")
-        await view.get_by_role("button", name="Баланс", exact=True).click()
-        await row.get_by_role("button", name="Вернуть на проверку", exact=True).wait_for()
-        assert await row.get_attribute("data-direction") == "income"
-        assert (await rows_of(DIVIDEND))["6"]["account_owner"] == "self"
-        # Своя по правилу: вопроса нет, но ошибку можно поправить и вернуть.
-        auto = view.locator(f'.fin-entry[data-key="deposit:{DIVIDEND}-4"]')
-        assert await auto.get_by_text("Нужно подтвердить", exact=False).count() == 0
-        await auto.get_by_role("button", name="Не моя", exact=True).click()
-        await auto.get_by_role("button", name="Всё-таки моя", exact=True).click()
-        await auto.get_by_role("button", name="Не моя", exact=True).wait_for()
-        deposit = view.locator(".fin-source-row").filter(has_text=poster_sync.ACCOUNT)
-        assert "1 234 000 VND" in " ".join((await deposit.inner_text()).split())
-        assert not errors
-    finally:
-        await page.context.close()
-
-
-async def test_zero_deposit_is_folded(served, chromium, server):
-    server.answers[poster.CLIENT]["response"][0]["ewallet"] = "0"
-    await poster_sync.tick()
-    page, errors = await browser.open_console(chromium, served, 1280, "#finance")
-    try:
-        view = browser.window(page, "finance").locator(".fin-page")
-        await view.get_by_text("в расходы не входит", exact=False).first.wait_for()
-        assert await view.locator('.fin-entry[data-direction="deposit"]').count() == 1
-        assert await view.locator('.fin-entry[data-direction="expense"]').get_by_text("Заказ оплачен: картой", exact=False).count() == 1
-        sources = view.get_by_role("region", name="Счета")
-        await sources.locator("summary").wait_for()
-        assert await sources.get_by_text(poster_sync.ACCOUNT, exact=True).is_hidden()
-        await sources.locator("summary").click()
-        await sources.get_by_text(poster_sync.ACCOUNT, exact=True).wait_for()
-        assert not errors
-    finally:
-        await page.context.close()

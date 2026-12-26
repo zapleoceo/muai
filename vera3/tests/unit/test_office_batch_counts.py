@@ -338,7 +338,7 @@ async def test_hidden_numbers_stay_hidden(sqlite_db, on) -> None:  # noqa: F811
 
 async def test_stored_samples_count_open_cards_only(sqlite_db, on) -> None:  # noqa: F811
     """Nothing in the history depends on the start, so nothing has to be counted again."""
-    from dashboard.console.office_telemetry_repo import record_queue_sample
+    from dashboard.console.office_telemetry_samples import record_queue_sample
     from vera_shared.db.models_console import ConsoleStudioItemRow
 
     await _taken(sqlite_db, *_family(4))

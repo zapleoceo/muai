@@ -9,8 +9,9 @@ from vera_shared.db.models import EventRow as Event
 from vera_shared.db.models import ProjectMembershipRow as Member
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
 from vera_shared.inbox import attempts, policy
-from vera_shared.inbox.clarification import KIND
+from vera_shared.inbox.clarification import KIND, answer_author
 from vera_shared.inbox.project_rules import inbox_project_key
+from vera_shared.office.answer_rule import is_agent
 from vera_shared.office.intake_common import office_room
 from vera_shared.redact_view import redact_view
 from vera_shared.timeutil import utc_naive_now
@@ -96,6 +97,8 @@ async def schedule(db, ident):
     source = await db.get(Item, (KIND, str(ident)))
     if not source or source.body.get("status") != "answered" or source.body.get("revisit_requested"):
         return 0
+    if is_agent(answer_author(source.body)):
+        return 0  # only the owner's answer is an example for other questions
     chats = await _chats(db)
     left = await _event(db, ident)
     # The origin receipt has just become pending because the owner answered it.

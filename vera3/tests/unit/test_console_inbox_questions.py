@@ -8,7 +8,7 @@ from test_console_browser import chromium, open_console, served, view  # noqa: F
 from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
-from vera_shared.inbox.clarification import KIND, owner_answer, request_clarification
+from vera_shared.inbox.clarification import KIND, read_answer, request_clarification
 from vera_shared.room.owner_task_actions import snooze_by_owner
 from vera_shared.timeutil import utc_naive_now
 
@@ -42,7 +42,7 @@ async def test_clarification_replay_and_access(sqlite_db, delivery):
         assert page["clarifications"][0]["delivery"] == delivery
         assert (await api.post(path, json={"answer": "Проект А"})).json() == {"accepted": True}
         assert (await api.post(path, json={"answer": "Проект Б"})).json() == {"accepted": False}
-        assert await owner_answer(ident) == "Проект А"
+        assert (await read_answer(ident))["owner_answer"] == "Проект А"
         assert not (await api.get("/console/api/inbox")).json()["clarifications"]
 
 
@@ -77,7 +77,7 @@ async def test_inbox_answer_browser(chromium, served):
         await panel.get_by_label("Ответ диспетчеру").fill("Проект А")
         await panel.get_by_text("Ответить в Пульте").click()
         await panel.get_by_label("Ответ диспетчеру").wait_for(state="detached")
-        assert await owner_answer(ident) == "Проект А"
+        assert (await read_answer(ident))["owner_answer"] == "Проект А"
         await message.wait_for(state="detached")
         await page.evaluate("location.hash='tasks'")
         board = view(page, "tasks")
@@ -136,8 +136,43 @@ async def test_grouped_question_hash_and_individual_reply(chromium, served):
         await second.get_by_text("Ответить в Пульте").click()
         await second.wait_for(state="detached")
         assert await first.locator("textarea").input_value() == "Черновик"
-        assert await owner_answer(int(ids[0])) is None
-        assert await owner_answer(int(ids[1])) == "Разово проект Вера"
+        assert (await read_answer(int(ids[0])))["owner_answer"] is None
+        assert (await read_answer(int(ids[1])))["owner_answer"] == "Разово проект Вера"
+        assert not problems
+    finally:
+        await page.context.close()
+
+
+async def test_answer_otherwise_browser(chromium, served):
+    """Ответ агента владелец заменяет кнопкой в карточке и во входящем. У своего ответа кнопки нет."""
+    from vera_shared.inbox.clarification import answer_clarification
+    from vera_shared.room import questions
+
+    ident = await _question("manual")
+    async with get_session() as db:
+        assert await answer_clarification(db, ident, "Проект А", by="claude-duet")
+    _, asked = await questions.questions_of("main", "T-held")
+    await questions.answer(room="main", task_id="T-held", qid=asked["qid"], text="example.org", by="claude-duet")
+    page, problems = await open_console(chromium, served, 375, "#task:main:T-held")
+    try:
+        card = page.locator("[data-card='task:main:T-held']")
+        await card.get_by_text("Ответить иначе").click()
+        assert await card.get_by_text("Ответить иначе").count() == 1
+        await card.get_by_label("Ответ", exact=True).fill("example.com")
+        await card.get_by_role("button", name="Заменить ответ").click()
+        await card.get_by_text("Ответить иначе").wait_for(state="detached")
+        saved = (await questions.questions_of("main", "T-held"))[1]
+        assert [(a["by"], a["text"]) for a in saved["answers"]][-1] == ("owner", "example.com")
+        await page.evaluate("location.hash='inbox'")
+        panel = view(page, "inbox")
+        await panel.get_by_role("button", name="Лента", exact=True).click()
+        message = panel.locator(f'[data-id="{ident}"]')
+        await message.locator("summary").first.click()
+        await message.get_by_text("Ответить иначе").click()
+        await message.get_by_label("Ответ диспетчеру").fill("Проект Б")
+        await message.get_by_role("button", name="Заменить ответ").click()
+        await message.get_by_text("Ответить иначе").wait_for(state="detached")
+        assert await read_answer(ident) == {"owner_answer": "Проект Б", "answer_agent": None}
         assert not problems
     finally:
         await page.context.close()

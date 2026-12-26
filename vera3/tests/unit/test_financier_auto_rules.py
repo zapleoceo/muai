@@ -10,6 +10,7 @@ from dashboard.console.finance import inbox_results
 from dashboard.console.financier import (
     backlog,
     backlog_queue,
+    backlog_reads,
     deps_plan,
     engine_role,
     suggestions,
@@ -114,10 +115,10 @@ async def test_conflicting_rules_do_not_hide_the_operation(auto_db, clock):  # n
         await _add(auto_db, ident, name="Shop One")
         await sql(auto_db, "UPDATE fin_transactions SET account_id = :i WHERE id = :i", {"i": ident})
     await _answer(auto_db, 1, "Продукты", NOW)
-    assert await backlog_queue.unexplained(refs) == set()  # правило действует на любой свой счёт
+    assert await backlog_reads.unexplained(refs) == set()  # правило действует на любой свой счёт
     await _answer(auto_db, 2, "Подарки", NOW + timedelta(minutes=1))
-    assert await backlog_queue.unexplained(refs) == {3}  # ответы разные: операция ждёт вопроса
-    tx = (await backlog_queue.operations(refs, named=True, only=[3]))[0]
+    assert await backlog_reads.unexplained(refs) == {3}  # ответы разные: операция ждёт вопроса
+    tx = (await backlog_reads.operations(refs, named=True, only=[3]))[0]
     assert await deps_plan.rule_explanation(tx) is None
 
 

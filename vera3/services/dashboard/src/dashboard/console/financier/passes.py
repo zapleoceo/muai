@@ -11,7 +11,7 @@ from vera_shared.timeutil import utc_naive_now
 
 from dashboard.console.financier import (
     agent,
-    backlog_queue,
+    backlog_groups,
     bank_offers,
     deps_io,
     deps_ledger,
@@ -98,7 +98,7 @@ async def _inbox(ctx: Ctx, ask: agent.Ask | None, done: dict[int, Any]) -> tuple
 
 async def daily_pass(ctx: Ctx, ask: agent.Ask | None = None) -> dict[str, Any]:
     """Новые операции после курсора и финансовые входящие от диспетчера (reaction=to_finance)."""
-    with backlog_queue.one_reading():
+    with backlog_groups.one_reading():
         return await _daily(ctx, ask)
 
 
@@ -144,7 +144,7 @@ async def _daily(ctx: Ctx, ask: agent.Ask | None) -> dict[str, Any]:
 
 async def nightly_pass(ctx: Ctx, ask: agent.Ask | None = None) -> dict[str, Any]:
     """Сверка суток с планом (предложения), пересборка плана по F7, прогноз в USD, короткая сводка."""
-    with backlog_queue.one_reading():
+    with backlog_groups.one_reading():
         return await _nightly(ctx, ask)
 
 

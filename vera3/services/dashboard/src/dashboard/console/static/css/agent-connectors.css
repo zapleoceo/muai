@@ -11,6 +11,9 @@
 .ag-permission,.ag-access-empty {display:flex; align-items:center; gap:6px; padding:7px 1px; justify-content:space-between}
 .ag-permission strong {font-size:var(--fs-m); font-weight:var(--fw-medium); overflow-wrap:anywhere}
 .ag-permission + .ag-permission {border-top:1px solid var(--line)}
+.ag-sniffer:not(:first-child),.ag-sniffer + .ag-permission {border-top:1px solid var(--line)}
+.ag-sniffer > summary {padding:7px 1px; cursor:pointer; font-size:var(--fs-m); font-weight:var(--fw-medium)}
+.ag-sniffer > .ag-permission {margin-inline-start:15px}
 .ag-access button {flex:none; font-size:var(--fs-s); min-height:var(--target); padding:1px 9px; border:1px solid var(--line); background:var(--hover); color:var(--accent); border-radius:var(--radius-control); cursor:pointer}
 .ag-permission[data-allowed=true] button {color:var(--ink); background:transparent}
 .ag-access button:hover {border-color:currentColor}

@@ -138,7 +138,6 @@ class Sender:
             self.rejected_kind = reply_kind(info)
             return "parked"
         self._pause(path, reply_kind(info))
-        log.debug("сессия %s: ответ шлюза %s", path.name, info)
         return "offline" if http_code(info) is None else "paused"
 
     def _pause(self, path: Path, kind: str) -> None:
