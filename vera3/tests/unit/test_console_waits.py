@@ -16,6 +16,8 @@ from vera_shared.db.models_room import (
     RoomTaskQuestionRow,
     RoomTaskRow,
 )
+from vera_shared.pult_bridge import ACTOR, SEAT
+from vera_shared.room import privacy
 from vera_shared.room.owner_actions import pause_by_owner
 from vera_shared.room.owner_task_actions import snooze_by_owner
 from vera_shared.timeutil import utc_naive_now
@@ -184,6 +186,25 @@ async def test_card_of_another_area_is_not_named(sqlite_db, monkeypatch):
     assert _wait(board["T"]) == {"kind": "task"}
     assert board["both"].waits_for.task_id == "open"
     assert board["same"].waits_for.task_id == "hidden"
+
+
+@pytest.mark.parametrize("actor,session,named", [
+    (None, None, True), ("claude-duet", None, True), ("codex", "DOT", True), ("codex", "s-1", False), ("claude", None, False)])
+async def test_number_of_the_awaited_card_follows_its_visibility(sqlite_db, actor, session, named):
+    now = utc_naive_now()
+    await _seed(sqlite_db, _card("marked", now, personal=True), _card("open", now),
+                _card("T", now, depends_on=["marked"]), _card("both", now, depends_on=["marked", "open"]))
+    caller, seat = ACTOR.set(actor), SEAT.set({"session": session} if session else None)
+    try:
+        board = await _board(now)
+    finally:
+        ACTOR.reset(caller)
+        SEAT.reset(seat)
+    assert board["T"].waits_for.task_id == ("marked" if named else None)
+    assert named or _wait(board["T"]) == {"kind": "task"}
+    assert board["both"].waits_for.task_id == ("marked" if named else "open")
+    with privacy.reading_as(False):
+        assert _wait((await _board(now))["T"]) == {"kind": "task"}
 
 
 async def test_secret_like_names_are_dropped(sqlite_db):
