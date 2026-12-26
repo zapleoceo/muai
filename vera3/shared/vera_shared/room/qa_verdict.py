@@ -1,0 +1,80 @@
+"""The outcome of a review: a verdict, a technical refusal, a note about a red CI."""
+from __future__ import annotations
+
+from sqlalchemy import select
+
+from vera_shared.db.engine import get_session
+from vera_shared.db.models_room import RoomTaskEventRow as Event
+from vera_shared.redact_view import redact_view
+from vera_shared.room.qa import WORKER, _current, _server, _session, _write
+from vera_shared.room.qa_take import _assigned
+from vera_shared.room.task_errors import TaskBusy
+
+
+async def note_ci(room, task_id, revision, run, conclusion, *, stuck=False):
+    """Tell the developer once per SHA and kind of trouble. The submission keeps waiting: a rerun may turn green."""
+    async with get_session() as db:
+        row, event = await _server(db, room, task_id, revision)
+        sha = event.data["sha"]
+        told = await db.scalars(select(Event.data).where(
+            Event.room == room, Event.task_id == task_id, Event.kind == "ci_failed", Event.agent == WORKER))
+        if any((data or {}).get("sha") == sha and bool(data.get("stuck")) == stuck for data in told):
+            return False
+        text = (f"ОТК ждёт зелёный CI для {sha}. {conclusion}: "
+                f"https://github.com/zapleoceo/{event.data['repo']}/actions/runs/{run}. "
+                "Перезапустите CI или сдайте исправленный SHA.")
+        await _write(db, row, "ci_failed", {"sha": sha, "run_id": run, "repo": event.data["repo"],
+                                             **({"stuck": True} if stuck else {})}, text,
+                     to=row.lease_holder)
+        return True
+
+
+async def reject_source(room, task_id, revision, reason, *, session=None):
+    """Return a submission whose exact code cannot be read, without inventing a review."""
+    async with _session(session) as db:
+        row, old = await _server(db, room, task_id, revision)
+        if old.data.get("job"):
+            raise TaskBusy("ОТК уже проверяет версию")
+        event = await _write(db, row, "qa_rejected", old.data, f"ОТК не прочитал код. {reason}",
+                             to=row.lease_holder)
+        return {"status": event.kind, "revision": event.id}
+
+
+async def finish(room, task_id, revision, approved, reason, *, reviewer=WORKER, instance=None, evidence=None,
+                 session=None):
+    async with _session(session) as db:
+        row, old = await _current(db, room, task_id, revision,
+                                  ("qa_running",) if reviewer == WORKER else ("qa_fallback",))
+        data = dict(old.data)
+        if reviewer != WORKER:
+            proof = evidence or {}
+            _, data["reviewer_instance"] = await _assigned(db, row, old, reviewer, instance, proof.get("sha"))
+            if (type(approved) is not bool or not proof.get("ci")
+                    or proof.get("ci_status") not in ("success", "failure")
+                    or approved and proof["ci_status"] != "success"
+                    or data.get("ci") and data["ci"] != proof["ci"]
+                    or data.get("base") and data["base"] != proof.get("base")):
+                raise TaskBusy("Подтвердите CI и проверенную версию")
+            data.update({k: proof[k] for k in ("ci", "ci_status", "base")})
+        elif evidence:
+            data.update(evidence)
+        data["reviewer"] = reviewer
+        ref = f"https://github.com/zapleoceo/{data['repo']}/pull/{data['pr']} {data['sha']}"
+        if approved is None and data["ci"] is None:
+            event = await _write(db, row, "qa_rejected", data, f"ОТК {ref}. Проверка модели не завершилась. {reason}",
+                                 to=row.lease_holder)
+        elif approved is None:
+            recipient = "dot" if data["developer"] == "claude-duet" else "claude-duet"
+            data["recipient"] = recipient
+            text = (f"ОТК {ref}. Технический отказ: {reason}. Проверьте код и результат CI. "
+                    "Ответьте room_task_qa_verdict по номеру события qa_fallback.")
+            event = await _write(db, row, "qa_fallback", data, text, to=recipient)
+        else:
+            if not reason.strip():
+                raise ValueError("Нужен результат проверки")
+            data["review"] = redact_view(reason.strip())[:1500]
+            result = "Принято" if approved else "Верните на доработку в этой же карточке"
+            text = f"ОТК {ref}. {result}. {redact_view(reason.strip())[:1500]}"
+            event = await _write(db, row, "qa_passed" if approved else "qa_rejected", data,
+                                 text, reviewer, row.lease_holder)
+        return {"status": event.kind, "revision": event.id}

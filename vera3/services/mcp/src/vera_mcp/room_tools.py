@@ -171,7 +171,7 @@ async def room_inbox(
                                          task_id=task_id, session=session,
                                          reserved=configured_agents())
     mine = await task_queue.held_by(room=_room(room), agent=me)
-    from vera_shared.room.qa import instructions
+    from vera_shared.room.qa_queue import instructions
     qa = await instructions(room, mine)
     viewed = messages_view(items, max_body_chars)
     safe_cursor = (since_id is None and after_id is None and to is None and
