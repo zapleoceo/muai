@@ -82,21 +82,22 @@ async def test_measure_only_counts_media_eligible_for_telegram_worker(sqlite_db,
 
 
 @pytest.mark.asyncio
-async def test_foreign_pending_does_not_use_telegram_capacity(sqlite_db, requeue, monkeypatch):
+async def test_pending_of_the_worker_uses_the_capacity_and_foreign_does_not(sqlite_db, requeue, monkeypatch):
     _wire(monkeypatch, requeue, sqlite_db)
-    monkeypatch.setattr(requeue, "TARGET", 1)
-    await _event(sqlite_db, source="whatsapp", chat_id=102, media_kind="image",
-                 chat_kind="private", status="media_pending")
+    monkeypatch.setattr(requeue, "TARGET", 2)
+    for source, chat_id in (("zalo", 102), ("whatsapp", 104)):
+        await _event(sqlite_db, source=source, chat_id=chat_id, media_kind="image",
+                     chat_kind="private", status="media_pending")
     await _event(sqlite_db, chat_id=103, media_kind="photo", chat_kind="private", status="done")
-    assert await requeue.top_up(min_own=5, dry_run=False) == (0, 1, 0)
+    assert await requeue.top_up(min_own=5, dry_run=False) == (1, 1, 0)
     assert await _status(sqlite_db, "tg:102:image:media_pending:") == ("media_pending", None)
     assert await _status(sqlite_db, "tg:103:photo:done:") == ("media_pending", None)
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("step", ["sweep", "revisit", "top_up"])
+@pytest.mark.parametrize("step", ["sweep", "revisit"])
 async def test_telegram_queue_preserves_whatsapp_images(sqlite_db, requeue, monkeypatch, step):
-    """A private WhatsApp image must never enter the Telegram retry loop."""
+    """The participation behind these two steps is counted for Telegram only."""
     _wire(monkeypatch, requeue, sqlite_db)
     status = "media_pending" if step == "sweep" else "done"
     reason = "no_participation" if step == "revisit" else None
@@ -110,6 +111,22 @@ async def test_telegram_queue_preserves_whatsapp_images(sqlite_db, requeue, monk
     assert await _status(sqlite_db, f"tg:102:image:{status}:") == (status, reason)
     expected = ("pending", "channel") if step == "sweep" else ("media_pending", None)
     assert await _status(sqlite_db, f"tg:101:image:{status}:") == expected
+
+
+@pytest.mark.asyncio
+async def test_top_up_takes_private_whatsapp_images_only(sqlite_db, requeue, monkeypatch):
+    """Failed and never tried ones. Audio waits for a decision, a group has no known participation."""
+    _wire(monkeypatch, requeue, sqlite_db)
+    cases = [(1, "image", "private", "failed", False), (2, "image", "private", None, None),
+             (3, "audio", "private", "failed", False), (4, "image", "group", None, None),
+             (5, "image", "private", "failed", True), (6, "image", "private", "ok_broker", None)]
+    for chat_id, kind, chat_kind, recognition, permanent in cases:
+        await _event(sqlite_db, source="whatsapp", chat_id=chat_id, media_kind=kind, chat_kind=chat_kind,
+                     status="done", recognition=recognition, permanent=permanent)
+    await requeue.top_up(min_own=5, dry_run=False)
+    taken = {chat_id for chat_id, kind, *_ in cases
+             if (await _status(sqlite_db, f"tg:{chat_id}:{kind}:done:"))[0] == "media_pending"}
+    assert taken == {1, 2}
 
 
 class TestSweep:
@@ -408,7 +425,7 @@ async def test_retag_rechecks_source_and_status_at_write(sqlite_db, requeue, mon
     from vera_shared.db.models import EventRow
 
     _wire(monkeypatch, requeue, sqlite_db)
-    cases = [("telegram", "done"), ("whatsapp", "done"), ("telegram", "pending")]
+    cases = [("telegram", "done"), ("zalo", "done"), ("telegram", "pending")]
     for chat, (source, status) in enumerate(cases, 101):
         await _event(sqlite_db, source=source, chat_id=chat, media_kind="photo",
                      chat_kind="private", status=status)

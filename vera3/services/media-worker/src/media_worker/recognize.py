@@ -21,6 +21,7 @@ from vera_shared.llm.templates_core import TEMPLATES
 from vera_shared.redact_cut import mask_then_cut
 
 from media_worker.repository import LeaseLost, _keep_job, _submit_key
+from media_worker.whatsapp import download as download_whatsapp
 
 log = logging.getLogger("media-worker")
 
@@ -83,6 +84,23 @@ async def _download(chat_id: int, msg_id: int, slot: str = "primary") -> tuple[b
     if "error" in data:
         return None, None, data["error"]
     return base64.b64decode(data["b64"]), data.get("mime"), None
+
+
+async def _fetch(row: dict) -> tuple[bytes | None, str | None, str | None]:
+    """The file of the event from the receiver of its source: (bytes, mime, error)."""
+    meta = row["metadata"] or {}
+    if row.get("source") == "whatsapp":
+        try:
+            data = await download_whatsapp(row["source_event_id"], row["account"])
+        except httpx.HTTPStatusError as e:
+            return None, None, f"HTTP {e.response.status_code}"
+        except ValueError as e:
+            return None, None, str(e)
+        return data, (meta.get("media_meta") or {}).get("mime"), None
+    slot = meta.get("telegram_slot", "primary")
+    if slot == "primary":
+        return await _download(meta["chat_id"], meta["msg_id"])
+    return await _download(meta["chat_id"], meta["msg_id"], slot)
 
 
 _VISION_PROMPT = TEMPLATES["media-vision"]
@@ -163,21 +181,18 @@ def _job_notes(meta: dict) -> dict:
 async def _process_one(row: dict) -> tuple[str, dict, str | None]:
     """Returns (new_text_segment, extra_metadata, error)."""
     meta = row["metadata"] or {}
-    chat_id = meta.get("chat_id")
-    msg_id = meta.get("msg_id")
+    whatsapp = row.get("source") == "whatsapp"   # its receiver finds the file by the id of the event
     kind = meta.get("media_kind")
-    if not chat_id or not msg_id or not kind:
+    if not kind or not (whatsapp or meta.get("chat_id") and meta.get("msg_id")):
         return "", {}, "missing chat_id/msg_id/media_kind in metadata"
 
     # Until the job is known to be over, the next attempt needs its id and key, or it would pay for a second one.
     unsettled = _job_notes(meta)
-    slot = meta.get("telegram_slot", "primary")
-    raw, mime, err = (await _download(chat_id, msg_id) if slot == "primary"
-                      else await _download(chat_id, msg_id, slot))
+    raw, mime, err = await _fetch(row)
     if err:
         return "", unsettled, f"download: {err}"
 
-    if kind in {"photo", "sticker"}:
+    if kind in {"photo", "image", "sticker"}:
         async def keep(job_id: int | str, _version: str) -> None:
             unsettled["media_job_id"] = job_id
             await _keep_job(row, job_id)
@@ -198,13 +213,15 @@ async def _process_one(row: dict) -> tuple[str, dict, str | None]:
             return "", {}, f"vision: {e}"
         except Exception as e:
             return "", unsettled, f"vision: {e}"
-        label = "recognized photo" if kind == "photo" else "recognized sticker"
+        label = "recognized sticker" if kind == "sticker" else "recognized photo"
         # Метка успеха и у фото, не только у голосовых: по ней доливка
         # (media_requeue.top_up) отличает провал от сделанного, а замер остатка
         # (measure) считает прогресс. Без неё распознанное фото навсегда
         # оставалось «не сделанным» — 12.09.2026 сайт показывал 20 612 при
         # настоящих 10 517.
-        return f"\n--- {label} ---\n{txt}", {"media_recognition": "ok_broker"}, None
+        # media_text: the one-off run of WhatsApp media skips what the queue has read.
+        done = {"media_recognition": "ok_broker", **({"media_text": "ok"} if whatsapp else {})}
+        return f"\n--- {label} ---\n{txt}", done, None
 
     if kind in {"voice", "audio"}:
         try:

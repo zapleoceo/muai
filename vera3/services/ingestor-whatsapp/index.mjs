@@ -2,6 +2,7 @@ import {randomBytes} from 'node:crypto'
 import {chmodSync,existsSync,readFileSync,rmSync,writeFileSync} from 'node:fs'
 import {createServer} from 'node:http'
 import {accounts} from './accounts.mjs'
+import {refusal} from './delivery.mjs'
 
 process.umask(0o077)
 const fatal=()=>{process.stderr.write('Receiver failed\n');process.exit(1)}
@@ -36,8 +37,7 @@ const server=createServer(async(req,res)=>{
           res.setHeader('Content-Type','application/octet-stream')
           res.end(data)
         } catch (error) {
-          // Keys of a revoked or unknown account are gone: tell the dashboard, not a generic failure.
-          res.writeHead(error.message==='missing' ? 410 : 404)
+          res.writeHead(refusal(error))
           res.end('{}')
         }
         return
