@@ -52,7 +52,7 @@
 | `vera3-mcp` | MCP server on 127.0.0.1:8007, public as `https://dima.veranda.my/mcp` (`mcp-claude.md`); also the agent room (`agent-room.md`) and office intake `/office/v1` (`office-intake.md`) |
 | `vera3-brain-triage-N` | Scalable workers: `deploy.replicas: ${BRAIN_TRIAGE_REPLICAS:-2}` in compose. SELECT FOR UPDATE SKIP LOCKED → atomic claim. |
 | `vera3-brain-search` | FastAPI `/search` on 127.0.0.1:8002 — ReAct agent loop, calls AIbroker. |
-| `vera3-media-worker` | Takes Telegram events in `media_pending`, recognizes photo/voice through the broker, returns them to `pending` (`media-worker.md`); also reads WhatsApp media through the `wa_control` socket |
+| `vera3-media-worker` | Takes Telegram and WhatsApp events in `media_pending`, recognizes photo/voice through the broker, returns them to `pending` (`media-worker.md`); also reads WhatsApp media through the `wa_control` socket |
 | `vera3-bot-telegram` | aiogram polling — DM to owner; плюс воркер голосовых поручений: забирает `voice_command_queue` и пишет владельцу первым (см. `api.md`, «Ответ на голосовое поручение») |
 | `vera3-ingestor-telegram` | Telethon userbot + FastAPI tools server on :8000 |
 | `vera3-ingestor-gmail` | OAuth refresh + Gmail API polling |

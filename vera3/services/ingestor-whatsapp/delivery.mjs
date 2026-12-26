@@ -30,6 +30,12 @@ export async function drain(db, send=deliver) {
   return ok
 }
 
+// 410: the keys are gone, 404: WhatsApp has deleted the file, 502: worth another try.
+export function refusal(error) {
+  if (error.message==='missing') return 410
+  return [404,410].includes(error.output?.statusCode) ? 404 : 502
+}
+
 export async function media(db, {id,account,index}, download=downloadContentFromMessage) {
   if (!/^wa:[a-f0-9]{64}$/.test(id) || index!==0 || !db.state.creds.me?.id) throw Error('missing')
   const ref=db.media(id)
