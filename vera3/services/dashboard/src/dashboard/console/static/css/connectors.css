@@ -49,7 +49,7 @@
 .ov .inbox-heading { flex-wrap:wrap }
 @media(max-width:520px) {
   .connector-grid article { padding:14px }
-  .ov .connector-page button, .ov .connector-start { min-height:42px; padding-inline:10px }
+  .ov .connector-page button, .ov .connector-start { min-height:max(42px,var(--target)); padding-inline:10px }
 }
 
 .connector-page { container-type: inline-size; gap: 12px; }
