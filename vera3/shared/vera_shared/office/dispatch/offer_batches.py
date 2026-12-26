@@ -27,7 +27,8 @@ from vera_shared.office.dispatch.retry_repo import with_open_offer
 from vera_shared.office.files_in_work import FIELDS
 from vera_shared.office.ports.executor import Accepted
 from vera_shared.room.lease_check import LeaseIdentity
-from vera_shared.room.task_queue import FINAL_STATUSES, Picker, picker
+from vera_shared.room.queue_picker import Picker, picker
+from vera_shared.room.task_status import FINAL_STATUSES
 from vera_shared.timeutil import utc_naive_now
 
 log = logging.getLogger(__name__)

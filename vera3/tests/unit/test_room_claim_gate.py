@@ -11,6 +11,7 @@ from vera_shared.room import (
     handoff,
     owner_actions,
     questions,
+    queue_checks,
     task_progress,
     task_queue,
     tasks,
@@ -238,7 +239,7 @@ async def test_st21_next_skips_answered_question_even_with_status_open(sqlite_db
     # перепроверка под блокировкой: SQL-фильтр отключён, _still_eligible всё равно отказывает
     async with get_session() as s:
         row = await s.get(RoomTaskRow, (R, T))
-        assert await task_queue._still_eligible(s, row, utc_naive_now(), "codex") is False
+        assert await queue_checks._still_eligible(s, row, utc_naive_now(), "codex") is False
     await questions.ack(room=R, task_id=T, qid=qid, agent="claude", fencing_token=tok) \
         if False else None
 

@@ -23,9 +23,9 @@ from vera_shared.office.routing.project_key import project_key_or_none
 from vera_shared.office.self_pickup import in_self_pickup
 from vera_shared.room.claim_gate import check_new_lease
 from vera_shared.room.personal import is_personal
+from vera_shared.room.queue_checks import _deps_done
 from vera_shared.room.review_guard import review_condition, under_review
 from vera_shared.room.task_lease import _unconfirmed_voice
-from vera_shared.room.task_queue import _deps_done
 from vera_shared.timeutil import utc_naive_now
 from vera_shared.voice_help.attest_state import attestation_for
 
