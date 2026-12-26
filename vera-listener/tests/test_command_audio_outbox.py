@@ -209,7 +209,7 @@ def test_clip_write_failure_sends_the_command_without_audio(tmp_path, monkeypatc
     def broken(*_a, **_k):
         raise OSError("disk full")
 
-    monkeypatch.setattr("vera_listener.command_audio_outbox._write_synced", broken)
+    monkeypatch.setattr("vera_listener.command_audio_outbox.write_atomic", broken)
     path = box.put(CMD, WAV)
     assert "audio" not in json.loads(path.read_text(encoding="utf-8"))
     box.flush()

@@ -15,8 +15,8 @@ import numpy as np
 from vera_listener.app import Listener
 from vera_listener.capture import MIC, SYSTEM
 from vera_listener.config import Config
-from vera_listener.outbox import read_payload
 from vera_listener.segmenter import Closed, Session
+from vera_listener.session_file import read_payload
 from vera_listener.speakers.embedder import EMBEDDING_DIM, normalize
 from vera_listener.speakers.session import SpeakerSession
 from vera_listener.transcriber import Segment

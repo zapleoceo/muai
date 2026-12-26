@@ -15,7 +15,8 @@ from vera_listener.dedup import mark_echo
 from vera_listener.gate import judge
 from vera_listener.hold import BYTES_PER_S
 from vera_listener.lifecycle import STOP_JOB
-from vera_listener.outbox import BrokenQueueFile, load_payload
+from vera_listener.disk_queue import BrokenQueueFile
+from vera_listener.session_file import load_payload
 from vera_listener.speakers import SpeakerSession
 from vera_listener.transcriber import pcm_to_float, slice_seconds
 

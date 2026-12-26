@@ -10,6 +10,8 @@
 метку к догрузке, и клип не теряется. `<id>.wav` без поручения и без метки —
 обрыв между записью клипа и поручения: самого поручения нет, клип некуда
 слать, и при старте он удаляется.
+
+Паузы — `disk_queue.RetrySchedule` с теми же пределами, что у поручений.
 """
 from __future__ import annotations
 
@@ -19,9 +21,11 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
+from vera_listener.disk_queue import RetrySchedule, write_atomic, write_synced
+
 log = logging.getLogger("listener.command_audio")
 
-#: → (успех, годное ли тело, пояснение) — как у `sender.post_json`.
+#: → (успех, годное ли тело, пояснение) — как у `gateway_http.post_json`.
 Upload = Callable[[str, bytes], tuple[bool, bool, str]]
 
 #: Клип не примут и при повторе: не тот формат, размер или sha256 разошёлся
@@ -42,10 +46,8 @@ class AudioUploads:
         self.failed_dir = failed_dir
         self.upload = upload
         self.clock = clock
-        self.first_s = first_s
-        self.max_s = max_s
-        #: id поручения → (когда можно снова, текущая пауза).
-        self._retry: dict[str, tuple[float, float]] = {}
+        #: Паузы догрузки; ключ — id поручения.
+        self.retry = RetrySchedule(first_s, max_s)
 
     def wav(self, command_id: str) -> Path:
         return self.ready_dir / f"{command_id}.wav"
@@ -56,8 +58,7 @@ class AudioUploads:
     def write(self, command_id: str, wav: bytes) -> bool:
         part = self.ready_dir / f"{command_id}.wav.part"
         try:
-            _write_synced(part, wav)
-            os.replace(part, self.wav(command_id))
+            write_atomic(self.wav(command_id), wav, part)
         except OSError as e:
             log.warning("клип поручения %s не записался (%s) — уходит без аудио",
                         command_id, type(e).__name__)
@@ -72,7 +73,7 @@ class AudioUploads:
         if self.upload is None:
             self.wav(command_id).unlink(missing_ok=True)
             return
-        _write_synced(self.marker(command_id), b"")
+        write_synced(self.marker(command_id), b"")
 
     def park(self, command_id: str, reason: str) -> None:
         wav = self.wav(command_id)
@@ -81,7 +82,7 @@ class AudioUploads:
                         command_id, reason)
             os.replace(wav, self.failed_dir / wav.name)
         self.marker(command_id).unlink(missing_ok=True)
-        self._retry.pop(command_id, None)
+        self.retry.forget(command_id)
 
     def available(self, command_id: str) -> bool:
         """Expiry also blocks transmission when Windows won't unlink a locked WAV."""
@@ -122,15 +123,14 @@ class AudioUploads:
                 continue
             if not self.wav(command_id).exists():
                 marker.unlink(missing_ok=True)
-                self._retry.pop(command_id, None)
+                self.retry.forget(command_id)
                 continue
             if self.upload is None:
                 continue
-            due, _ = self._retry.get(command_id, (0.0, 0.0))
-            if due <= now:
+            if not self.retry.waiting(command_id, now):
                 self._upload_one(command_id, now)
             if marker.exists():
-                dues.append(self._retry.get(command_id, (now, 0.0))[0])
+                dues.append(self.retry.due(command_id, default=now))
         return dues
 
     def _upload_one(self, command_id: str, now: float) -> None:
@@ -143,7 +143,7 @@ class AudioUploads:
             log.warning("клип поручения %s пропал с диска (%s) — догружать нечего",
                         command_id, type(e).__name__)
             self.marker(command_id).unlink(missing_ok=True)
-            self._retry.pop(command_id, None)
+            self.retry.forget(command_id)
             return
         except OSError as e:
             # Временная блокировка файла не означает, что клипа уже нет.
@@ -156,7 +156,7 @@ class AudioUploads:
         if ok:
             self.wav(command_id).unlink(missing_ok=True)
             self.marker(command_id).unlink(missing_ok=True)
-            self._retry.pop(command_id, None)
+            self.retry.forget(command_id)
             log.info("клип поручения %s загружен (%d байт)", command_id, len(body))
             return
         kind = info.split(":", 1)[0]
@@ -166,18 +166,10 @@ class AudioUploads:
         self._retry_later(command_id, now, kind)
 
     def _retry_later(self, command_id: str, now: float, kind: str) -> None:
-        _, delay = self._retry.get(command_id, (0.0, 0.0))
-        delay = min(max(self.first_s, delay * 2), self.max_s)
-        self._retry[command_id] = (now + delay, delay)
+        """Пауза от начала прохода (`now`), а не от момента сбоя, — как у поручений."""
+        delay = self.retry.pause(command_id, now)
         log.warning("клип поручения %s не ушёл (%s) — повторю через %.0fс",
                     command_id, kind, delay)
-
-
-def _write_synced(path: Path, data: bytes) -> None:
-    with path.open("wb") as fh:
-        fh.write(data)
-        fh.flush()
-        os.fsync(fh.fileno())
 
 
 def _code(kind: str) -> int | None:
