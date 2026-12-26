@@ -81,9 +81,11 @@ def row(text, **over):
     ("Макс, будешь завтра?", {}, None), ("Бот @some_helper_bot упал, Макс почини", {}, None),
     ("Макс, @kappa_guest спрашивает, приедешь ли ты", {}, None), ("zeta_owner, будешь?", {}, None),
     ("https://example.com/@author_x/post Макс, глянь", {}, None), ("https://example.com/@author_x/post глянь?", {}, None),
-    # Called by the username: a comma, a colon, or a request in the second person right after it.
-    ("@kappa_guest: будешь завтра?", {}, "other"), ("@kappa_guest посмотри макет", {}, "other"),
-    ("@kappa_guest сможешь завтра?", {}, "other"), ("@kappa_guest а ты будешь?", {}, "other"),
+    # Called by the username: only a comma or a colon right after it. Verbs and pronouns are not guessed.
+    ("@kappa_guest: будешь завтра?", {}, "other"), ("@kappa_guest посмотри макет", {}, None),
+    ("@kappa_guest сможешь завтра?", {}, None), ("@kappa_guest а ты будешь?", {}, None),
+    ("@kappa_guest , будешь?", {}, None), ("@kappa_guest, который чинил крышу, просит оплату. Переведёшь?", {}, None),
+    ("@kappa_guest: «буду в пять». Встретишь его?", {}, None),
     ("@LAMBDA_GUEST, будешь?", {}, "other")])
 async def test_the_name_in_the_text_decides(owner, text, over, to):
     assert await addressing.addressee(row(text, **over)) == to
@@ -110,6 +112,37 @@ async def test_a_request_to_the_owner_keeps_its_question(owner, text):
     for reaction in addressing.ASKS:
         asked = said(reaction)
         assert await addressing.apply(asked, item) is asked
+
+
+# Review 3 of PR 1060: a username without a comma or a colon, or a story about the person: the question stays.
+STORIES = [
+    "@kappa_guest деньги перевёл, проверишь?", "@kappa_guest ключи у тебя оставил, посмотришь?",
+    "@kappa_guest теперь в отпуске, сможешь забрать ключи вместо него?", "@kappa_guest очень ждёт ответа, напишешь ему?",
+    "@kappa_guest здесь, ты скоро подъедешь?", "@kappa_guest или ты поедешь за ключами?",
+    "@kappa_guest если не приедет, сможешь встретить гостей?", "@kappa_guest день рождения завтра, придёшь?",
+    "@kappa_guest вещи забрал, закроешь дом?", "@kappa_guest, который чинил крышу, просит оплату. Переведёшь?",
+    "@kappa_guest: «буду в пять». Встретишь его?"]
+
+
+@pytest.mark.parametrize("text", STORIES)
+async def test_a_story_about_the_username_keeps_the_question(owner, text):
+    item = row(text, triage={"needs_action": True, "topics": [], "signals": [{"type": "question"}]}, importance=40)
+    assert await addressing.addressee(item) is None
+    for reaction in addressing.ASKS:
+        asked = said(reaction)
+        assert await addressing.apply(asked, item) is asked
+
+
+@pytest.mark.parametrize("text", [
+    "Нужен доступ к серверу до пятницы", "Переведи аренду до пятницы", "Скинь 500 тысяч", "Скинь 500к за дом",
+    "Дедлайн завтра, успеешь?"])
+async def test_a_reply_with_money_a_term_or_access_keeps_the_question(owner, sqlite_db, text):
+    from test_inbox_mention_other import TALK, replying  # noqa: PLC0415
+    await replying(sqlite_db, {"sender_id": "501", "author_role": "counterparty"})
+    item = row(text, meta={**TALK, "reply_to_msg_id": 10},
+               triage={"needs_action": True, "topics": [], "signals": [{"type": "question"}]}, importance=40)
+    asked = said()
+    assert await addressing.apply(asked, item) is asked
 
 
 @pytest.mark.parametrize("text", [

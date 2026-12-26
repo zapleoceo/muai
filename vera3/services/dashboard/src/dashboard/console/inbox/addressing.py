@@ -39,15 +39,15 @@ _AND = r"(?:и|та|і|and|&|\+)"
 _ADDRESS = re.compile(rf"\W*?(?P<to>{_NICK}(?:(?:\s*,\s*|\s+)(?:{_AND}\s+)?{_NICK})*)(?P<rest>.*)", re.I | re.S)
 # "and" adds somebody without a username, a dash tells about the account.
 _MORE = re.compile(rf"\s*,?\s*(?:{_AND}\s|[-–—])", re.I)
-# The usernames are the address only when they are called: a comma or a colon after them, or right after them a request
-# in the second person. "@x сказал, что ключи у тебя" tells about @x and asks somebody else.
-_YOU = (r"ты|вы|тебе|тебя|тобой|вам|вас|вами|твой|твоя|твоё|твое|твои|ваш|ваша|ваше|ваши|ти|тобі|you|your"
-        r"|пожалуйста|будь\s+добр\w*|please|pls|plz|(?:can|could|will|would)\s+you")
-_VERB = (r"\w+(?:ешь|ёшь|ишь|ете|ёте|ите|йте|ьте|еш|єш|иш|іть)"  # will you, do you, imperative plural
-         r"|\w*[^\Wт]и|\w*[^\Wтч]ь(?:ся)?|\w*[аеяую]й(?:ся)?")    # imperative: посмотри, проверь, давай
-# Words that look like the endings above and tell about somebody else.
-_THIRD = r"(?!(?:он|она|оно|они|мои|свои|наши|эти|его|её|ее|их|сам|сами|опять|вчера|сегодня)(?!\w))"
-_EXPLICIT = re.compile(rf"\s*[,:]|\s+(?:(?:а|ну|не)\s+)?{_THIRD}(?:{_YOU}|{_VERB})(?!\w)", re.I)
+# The usernames are the address only when they are called: a comma or a colon right after them. "@x деньги перевёл,
+# проверишь?" tells about @x. After the sign "который…" or an opening quote is a story about the person, not a call.
+_EXPLICIT = re.compile(r"[,:]\s*(?!котор\w*|[«\"“„‘'])", re.I)
+# Money, a term or access in a reply to another member without his username: the question stays with the owner.
+# `mark_read_gate.sensitive` does not know these words and is not changed.
+_KEEPS = re.compile(
+    r"перевед\w*|перевёл\w*|перевод\w*|перевест\w*|скинь\w*|оплат\w*|деньг\w*|денег|тысяч\w*|\bтыс\b"
+    r"|\d\s*[кk](?!\w)|доступ\w*|срок\w*|дедлайн\w*"
+    r"|до\s+(?:завтра|послезавтра|понедельника|вторника|среды|четверга|пятницы|субботы|воскресенья)(?!\w)", re.I)
 # A Telegram bot's username ends in "bot"; a channel is not a person either.
 _MACHINES = ("bot", "channel", "chan", "news")
 # A tag of the whole group and words about several people or about the owner without a name.
@@ -246,7 +246,7 @@ async def apply(result: Row, row: Row, *, waits: int = 0) -> Row:
         if not untriaged and not _triaged(row) or untriaged and waits >= doubts.TRIAGE_WAITS:
             return result
         to, by_name = await addressed(row)
-        if to != OTHER or not by_name and mark_read_gate.sensitive(row):
+        if to != OTHER or not by_name and (mark_read_gate.sensitive(row) or _keeps(row)):
             return result
         if untriaged:
             return {**doubts.wait_triage(result), "triage_waits": waits + 1}
@@ -255,6 +255,10 @@ async def apply(result: Row, row: Row, *, waits: int = 0) -> Row:
     if reaction == "no_action" and is_request(row) and await addressee(row) == OWNER:
         return {**kept, "review": True, "question": ASKED, "_dispatcher": {**audit, "reaction": "needs_owner"}}
     return result
+
+
+def _keeps(row: Row) -> bool:
+    return bool(_KEEPS.search(parse_content(row.get("content")).body))
 
 
 def _owners_anyway(row: Row) -> bool:
