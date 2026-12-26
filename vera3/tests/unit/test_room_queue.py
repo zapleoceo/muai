@@ -192,6 +192,28 @@ async def queued(task_id: str, *, auto_pickup: bool = True, **fields) -> None:
     await r.room_task_release(task_id, await token(task_id), OWNER, status="open")
 
 
+async def test_attention_follows_dependencies_across_pages(sqlite_db):
+    from vera_shared.room.task_attention import attention_map
+
+    await queued("before")
+    await queued("after", depends_on=["before"])
+    await queued("broken", depends_on=["gone"])
+    async with get_session() as db:
+        db.add(RoomTaskRow(room="other", task_id="before", created_by="dot", status="done"))
+    async with get_session() as db:
+        row = await db.get(RoomTaskRow, ("main", "after"))
+        seen = (await attention_map(db, [row], datetime(2026, 12, 26)))["main", "after"]
+        assert seen.state == "waiting" and "завершения" in seen.label_ru
+    rows = await by_id()
+    assert rows["broken"]["attention"]["state"] == "blocked"
+    assert rows["after"]["attention"]["state"] == "waiting"
+    await set_row("before", status="cancelled")
+    assert (await by_id())["after"]["attention"]["state"] == "blocked"
+    await set_row("before", status="done")
+    assert (await by_id())["after"]["attention"]["state"] == "unassigned"
+    assert (await r.room_task_next(CLAUDE))["task"]["task_id"] == "after"
+
+
 async def test_next_picks_by_priority_then_age_and_claims_with_fencing(sqlite_db):
     await queued("low", priority=3)
     await queued("urgent", priority=0)
