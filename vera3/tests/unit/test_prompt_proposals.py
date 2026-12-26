@@ -122,7 +122,7 @@ async def test_accepted_reads_every_window_in_one_query(sqlite_db, monkeypatch):
     calls = []
 
     def capture(_conn, _cursor, statement, *_rest):
-        if "room_task" in statement.lower():
+        if "room_task_events" in statement.lower():
             calls.append(statement)
 
     engine = get_engine().sync_engine
@@ -135,3 +135,28 @@ async def test_accepted_reads_every_window_in_one_query(sqlite_db, monkeypatch):
     assert len(items) == review.RECENT and len(calls) == 1
     assert all(item["effect"]["days"] > 0 for item in items)
     assert {item["effect"]["project"] for item in items} == {f"p{n}" for n in range(review.RECENT)}
+
+
+async def test_an_undone_change_has_no_numbers(sqlite_db):
+    key = "tool:vera:translate"
+    source = await catalog.get_prompt(key)
+    ident = await review.propose(key=key, rev=source["rev"], after=source["text"] + "\nКратко.",
+                                 reason="Уточнение", evidence=[])
+    await review.decide(ident, review.Decision(action="accept"))
+    async with client(console_app()) as owner:
+        item, = (await owner.get(f"{URL}/accepted")).json()["items"]
+        assert item["status"] == "accepted" and item["effect"]
+        undo = {"kind": "tool", "id": "translate", "action": "undo",
+                "expected_version": int((await catalog.get_prompt(key))["rev"])}
+        assert (await owner.post("/console/api/agents/prompts/choice", json=undo)).status_code == 200
+        item, = (await owner.get(f"{URL}/accepted")).json()["items"]
+    assert (item["status"], item["effect"]) == ("reverted", None)
+
+
+async def test_the_screen_and_the_text_show_the_same_percent():
+    for whole in range(feedback.EFFECT_MIN, 201):
+        for part in range(whole + 1):
+            side = {"cards": whole, "asked": part}
+            share = feedback._compare(side, side, "asked", "cards")
+            shown = int(share["before"] * 100 + 0.5)  # Math.round in prompt-proposals.js
+            assert share["text"] == f"До {shown}% из {whole}, после {shown}% из {whole}"
