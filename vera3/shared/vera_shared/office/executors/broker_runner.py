@@ -2,7 +2,7 @@
 
 Флаг читается на каждом такте: пусто — ни регистрации, ни клиента брокера, ни вызовов;
 снятая запись — исполнитель останавливается (прогоны отменяются, задачи возвращаются
-с чекпоинтом, статус offline). Сбой одного исполнителя не валит остальных. Проверка
+с чекпоинтом, статус offline). Выкладка и смена модели прогоны не отменяют: их доводит новый цикл. Сбой одного исполнителя не валит остальных. Проверка
 доступа к проекту (OFFICE_BROKER_PROJECT_ACCESS) выбирается один раз при создании цикла:
 неверное значение или отсутствующая реализация роняют старт, а не такт."""
 from __future__ import annotations
@@ -43,7 +43,7 @@ class BrokerExecutors:
         for principal in [p for p, ex in self.executors.items()
                           if workers.get(p) != ex.worker]:
             self.board.leave(principal)
-            await self.executors.pop(principal).stop()
+            await self.executors.pop(principal).stop(cancel=principal not in workers)
         if workers and self._broker is None:
             self._broker = self._factory()
         for principal, worker in workers.items():
@@ -71,7 +71,12 @@ class BrokerExecutors:
         executors, self.executors = self.executors, {}
         for principal in executors:
             self.board.leave(principal)
-        results = await asyncio.gather(*(ex.stop() for ex in executors.values()), return_exceptions=True)
+        try:
+            kept = {w.principal for w in configured_workers()}
+        except ValueError:  # опечатка в настройке — не отзыв исполнителя
+            kept = set(executors)
+        results = await asyncio.gather(*(ex.stop(cancel=principal not in kept)
+                                         for principal, ex in executors.items()), return_exceptions=True)
         for principal, result in zip(executors, results, strict=True):
             if isinstance(result, BaseException):
                 log.warning("broker executor %s: stop failed (%s)", principal, type(result).__name__)

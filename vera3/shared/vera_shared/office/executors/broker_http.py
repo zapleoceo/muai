@@ -36,6 +36,9 @@ log = logging.getLogger(__name__)
 URL_ENV = "OFFICE_BROKER_URL"
 KEY_ENV = "OFFICE_BROKER_EXECUTOR_KEY"
 TIMEOUT_S = 20.0
+#: 409 занятого каталога: свой прогон с тем же ключом брокер вернул бы раньше этой проверки
+#: ответы, которые брокер даёт, только когда прогона с этим ключом нет: ключ он сверяет раньше
+NOT_CREATED = ((409, "project_workspace_busy"), (400, "session_id"))
 #: брокер обновляет каталог из GitHub; nonce Office живёт 60 секунд
 CHECK_TIMEOUT_S = 50.0
 #: неверный Retry-After не должен выключать проверку доступа на дни
@@ -170,7 +173,9 @@ class HttpBrokerJobs:
                 raise BrokerRefused("unavailable") from None
         if r.status_code >= 400:
             log.warning("broker %s %s -> %s", method, path, r.status_code)
-            raise BrokerRefused(refusal_for(r.status_code, codes), _retry_after(r))
+            raise BrokerRefused(refusal_for(r.status_code, codes), _retry_after(r),
+                                no_run=any(r.status_code == status and sign in r.text
+                                           for status, sign in NOT_CREATED))
         try:
             data = r.json()
         except ValueError:
@@ -211,6 +216,8 @@ class HttpBrokerJobs:
             body["publish_message"] = req.publish_message
         if req.base_branch and req.base_sha:
             body |= {"base_branch": req.base_branch, "base_sha": req.base_sha}
+        if req.session_id:
+            body["session_id"] = req.session_id
         entry = await get_agent("office_executor", runtime=True)
         if not req.prompt.strip() or not req.task_id or not req.project_key:
             raise ValueError("Executor requires a project, task and instructions")
