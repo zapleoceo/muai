@@ -614,6 +614,31 @@ def test_status_code_right_after_the_marker_is_still_caught():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("err,code", [
+    ("download: message not found", "download_message_gone"),
+    ("download: ValueError: Could not find the input entity for PeerUser(1)", "download_peer_unknown"),
+    ("download: HTTP 502: secret words", "download_http_502"),
+    ("vision: broker vision: broker 503: secret words", "vision_http_503"),
+    ("vision: job 5 still pending after 900s", "vision_job_pending"),
+    ("whisper: secret words", "whisper_error"),
+    ("the attempt was cut off, its lease ran out", "interrupted"),
+    ("missing chat_id/msg_id/media_kind in metadata", "no_reference"),
+    ("unexpected: ValueError: secret words", "error"),
+])
+@pytest.mark.parametrize("retries", [0, 2])
+async def test_failure_leaves_a_short_code_and_the_time_in_metadata(err, code, retries):
+    import json
+
+    sess = _FakeSession()
+    with patch.object(repo, "get_session", lambda: sess):
+        await repo._on_failure(42, {"media_retry_count": retries}, err)
+    sql, params = sess.calls[0]
+    kept = json.loads(params["failure"])
+    assert "CAST(:failure AS jsonb)" in sql and kept.pop("media_failed_at")
+    assert kept == {"media_failure_code": code}
+
+
+@pytest.mark.asyncio
 async def test_on_failure_marks_transient_degrade_as_recoverable():
     """Три провала подряд на 503 — событие деградирует, но пометить его
     недостижимым нельзя: пул оживёт, и фото надо будет добрать."""
