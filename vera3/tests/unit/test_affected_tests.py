@@ -11,7 +11,14 @@ import pytest
 SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "affected_tests.py"
 sys.path.insert(0, str(SCRIPT.parent))
 
-from affected_tests import TEST, links, needs_ci, ranked, ranked_deep  # noqa: E402
+from affected_tests import (  # noqa: E402
+    GUARDS,
+    TEST,
+    links,
+    needs_ci,
+    ranked,
+    ranked_deep,
+)
 
 UNIT = "vera3/tests/unit/"
 
@@ -102,6 +109,20 @@ def test_deep_choice_finds_what_past_batches_broke(changed: str, broken: str) ->
     assert broken in {p.rsplit("/", 1)[-1] for p in ranked_deep(paths, tests, links(sources, paths), {})}
 
 
+def test_guards_go_first_then_the_changed_tests_then_the_linked() -> None:
+    unit = "vera3/tests/unit"
+    guard, last_guard = GUARDS[0], GUARDS[1]
+    tests = {f"{unit}/test_linked.py": "import pkg.low", f"{unit}/test_changed.py": "def test_a(): ...\n" * 50,
+             f"{unit}/test_stranger.py": "", last_guard: "", guard: ""}
+    paths = ["vera3/shared/pkg/low.py", f"{unit}/test_changed.py"]
+    order = ranked_deep(paths, tests, links({**tests, paths[0]: ""}, paths), {})
+    assert order == [guard, last_guard, f"{unit}/test_changed.py", f"{unit}/test_linked.py"]
+
+
+def test_every_guard_exists() -> None:
+    assert [p for p in GUARDS if not (SCRIPT.parents[2] / p).exists()] == []
+
+
 def test_batch_check_goes_on_after_a_failure_and_names_the_pull_request(tmp_path: Path) -> None:
     shared, unit = tmp_path / "vera3/shared/pkg", tmp_path / "vera3/tests/unit"
     files = {
@@ -133,7 +154,8 @@ def test_batch_check_goes_on_after_a_failure_and_names_the_pull_request(tmp_path
                           env={**os.environ, **BARE, "PYTHONIOENCODING": "utf-8"},
                           capture_output=True, text=True, encoding="utf-8", timeout=150)
     assert done.returncode == 1, done.stdout + done.stderr
-    assert "проверено 5" in done.stdout
+    assert "проверено 5" in done.stdout and "общие сторожа — проверено 1 из 1" in done.stdout
+    assert "не успело файлов 0. Это не полный CI" in done.stdout
     assert "падало и до изменения: tests/unit/test_a_known.py::test_k" in done.stdout
     assert "УПАЛ: tests/unit/test_far.py::test_v — #7 (shared/pkg/low.py)\n" in done.stdout
     assert "упал один раз, отдельно проходит: tests/unit/test_together.py::test_t" in done.stdout

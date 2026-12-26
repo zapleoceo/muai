@@ -31,8 +31,15 @@ BROWSER = re.compile(r'^\s*(?:from|import) playwright|importorskip\("playwright'
 BASE_LIMIT_S = 25.0
 TEST_S = 0.3  # оценка на тест, пока файла нет в замерах
 FILE_LIMIT_S = 60.0  # для --deep: один файл шёл 12 минут и закрыл собой 730 других
-#: Реестр переключателей читает весь код с диска, по импортам его не найти. Цепочке миграций нужна база.
-ALWAYS = ("vera3/tests/unit/test_flags_registry.py", "vera3/tests/integration/test_migration_chain_pg.py")
+#: Общие сторожа: обходят весь код или сверяют общие правила, поэтому ломаются от чужих файлов, а по импортам
+#: их не найти. Идут первыми, быстрые раньше. Новый такой тест добавляйте сюда. Цепочке миграций нужна база.
+GUARDS = tuple(f"vera3/tests/{name}.py" for name in (
+    "unit/test_docs_index", "unit/test_graph_boundary", "unit/test_room_transitions", "unit/test_memory_entry",
+    "unit/test_crypto", "unit/test_timeutil", "unit/test_prompt_json_builders",
+    "unit/test_console_no_dangling_references", "unit/test_flags_registry", "unit/test_room_source_kind",
+    "unit/test_console_static_layout", "unit/test_mask_then_cut", "unit/test_office_offer_quota",
+    "unit/test_knowledge_candidates", "unit/test_console_library", "unit/test_office_file_barrier",
+    "unit/test_supervision_history", "integration/test_migration_chain_pg"))
 _FROM = re.compile(r"^[ \t]*from ([\w.]+) import (\([^)]*\)|[^\n#]*)", re.M)
 _IMPORT = re.compile(r"^[ \t]*import (\w+)", re.M)
 _BY_NAME = re.compile(r"import_module\(\s*['\"](\w+)['\"]")
@@ -115,8 +122,10 @@ def distances(start: list[str], graph: dict[str, set[str]]) -> dict[str, int]:
 
 def ranked_deep(changed: list[str], tests: dict[str, str], graph: dict[str, set[str]],
                 timings: dict[str, float]) -> list[str]:
-    """Все тесты, до которых изменение доходит через импорты. Первыми те, что на секунду работы вернее поймают
-    поломку: близкие к изменённому файлу, если от него зависит мало тестов, и быстрые."""
+    """Общие сторожа, изменённые тесты, затем все, до которых изменение доходит через импорты.
+
+    Внутри двух последних групп первыми те, что на секунду работы вернее поймают поломку: близкие
+    к изменённому файлу, если от него зависит мало тестов, и быстрые."""
     users: dict[str, set[str]] = defaultdict(set)
     for path, used in graph.items():
         for other in used:
@@ -133,8 +142,10 @@ def ranked_deep(changed: list[str], tests: dict[str, str], graph: dict[str, set[
         for step in sorted(layers):
             seen += sum(cost[test] for test in layers[step])
             chance.update(dict.fromkeys(layers[step], 1 / seen))
-    return sorted((p for p in tests if chance[p] or p in ALWAYS),
-                  key=lambda p: (p not in ALWAYS, -chance[p] / cost[p], p))
+    guards = [p for p in GUARDS if p in tests]
+    rest = sorted((p for p in tests if chance[p] and p not in GUARDS),
+                  key=lambda p: (p not in changed, -chance[p] / cost[p], p))
+    return guards + rest
 
 
 def merged_prs(base: str, head: str) -> dict[str, set[str]]:
@@ -315,6 +326,12 @@ def main() -> int:
     # Файл, который проходит отдельно, упал из-за соседей по процессу или нагрузки: пакет в этом не виноват.
     again, unrepeated = run_apart(Path(), _files(new), spare) if args.deep and new else (set(new), set())
     print(f"\nтесты: связанных файлов {len(order)}, проверено {len(order) - len(unchecked)}")
+    if args.deep:
+        for title, group in (("общие сторожа", {*GUARDS} & {*order}), ("изменённые тесты", {*changed} - {*GUARDS})):
+            files = [p for p in order if p in group]
+            print(f"тесты: {title} — проверено {sum(p not in unchecked for p in files)} из {len(files)}")
+        late = sum(why == "не хватило времени" for why in unchecked.values())
+        print(f"тесты: не успело файлов {late}. Это не полный CI, он идёт после отправки")
     for reason in dict.fromkeys(unchecked.values()):
         names = [p.rsplit("/", 1)[-1] for p, why in unchecked.items() if why == reason]
         print(f"НЕ ПРОВЕРЕНО ({reason}): {len(names)} — {', '.join(names[:8])}{' …' if len(names) > 8 else ''}")
