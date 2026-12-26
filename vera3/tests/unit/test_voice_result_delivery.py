@@ -586,3 +586,26 @@ async def test_executor_takes_over_definite_brain_error():
     out = Recorder()
     await help_worker.track_help(out, opened + timedelta(minutes=1))
     assert len(out.sent) == 1
+
+
+@uses_db
+async def test_settle_without_a_claim_writes_nothing():
+    """Отметить доставку может только тот, кто взял заявку: иначе исполнитель счёл бы ответ отправленным."""
+    await accept_voice_command(help_cmd(), x_internal_secret=SECRET)
+    before = (await queue_row("vc-help1")).source
+    assert await delivery_claim.settle("vc-help1", "brain", "sent", 9) is False
+    after = (await queue_row("vc-help1")).source
+    assert "delivery" not in (after or {}) and after == before
+
+
+@uses_db
+async def test_settle_by_another_owner_changes_nothing():
+    await accept_voice_command(help_cmd(), x_internal_secret=SECRET)
+    assert await delivery_claim.claim("vc-help1", "executor", datetime(2026, 12, 26, 10)) is None  # заявка наша
+    before = (await queue_row("vc-help1")).source
+    for state in ("sent", "error", "unknown"):
+        assert await delivery_claim.settle("vc-help1", "brain", state, 9) is False
+        assert (await queue_row("vc-help1")).source == before
+    assert await delivery_claim.settle("vc-help1", "executor", "sent", 10) is True
+    settled = (await queue_row("vc-help1")).source["delivery"]
+    assert (settled["owner"], settled["state"], settled["message_id"]) == ("executor", "sent", 10)
