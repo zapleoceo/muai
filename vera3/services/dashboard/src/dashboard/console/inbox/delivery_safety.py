@@ -7,7 +7,8 @@ from datetime import datetime
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.models_room import RoomTaskRow as Task
-from vera_shared.office import fitness, pm_models
+from vera_shared.office import fitness, pm_executor_profiles, pm_owner_choice
+from vera_shared.room import personal
 from vera_shared.room.claim_gate import check_new_lease
 from vera_shared.room.review_guard import under_review
 from vera_shared.room.task_attention import attention_map
@@ -47,7 +48,7 @@ async def _safe(db: AsyncSession, task: Task, *, known_intake_wait: bool = False
         if set(done) != deps:
             return False
     if due:
-        if await pm_models.owner_assigned(db, task) or any(
+        if await pm_owner_choice.owner_assigned(db, task) or any(
                 isinstance(ref, dict) and ref.get("kind") == "jira" for ref in task.refs or ()):
             return False
         label = (await attention_map(db, [task], now))[task.room, task.task_id]
@@ -62,8 +63,8 @@ async def _lease_proof(db: AsyncSession, task: Task) -> Row:
 
 
 async def _private_wait(db: AsyncSession, now: datetime) -> str:
-    known = await pm_models.profiles(db, now, unknown=True)
-    if not any(pm_models.private_recipient(principal, name) for principal, name, _ in known.values()):
+    known = await pm_executor_profiles.profiles(db, now, unknown=True)
+    if not any(personal.private_recipient(principal, name) for principal, name, _ in known.values()):
         return "Личные и семейные карточки берут только Дуэт и DOT. Сейчас их нет на связи."
     return ("Личные и семейные карточки берут только Дуэт и DOT. Они на связи, но заняты, на паузе "
             "или не слушают Room.")

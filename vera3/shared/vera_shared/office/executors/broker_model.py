@@ -13,7 +13,8 @@ from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.office.executors.broker_config import BrokerWorker
 from vera_shared.office.executors.broker_port import BrokerJobs, BrokerRefused
 from vera_shared.office.executors.broker_run_state import ModelPick
-from vera_shared.office.pm_models import family, policy_for
+from vera_shared.office.pm_model_fit import family
+from vera_shared.office.pm_owner_choice import policy_for
 
 NOT_ALLOWED = "Брокер не разрешил исполнителю выбранную модель"
 SILENT = "каталог моделей Брокера не ответил"

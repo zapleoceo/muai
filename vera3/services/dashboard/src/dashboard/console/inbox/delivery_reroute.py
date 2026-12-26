@@ -8,7 +8,13 @@ from functools import partial
 from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
 from vera_shared.db.models_room import RoomTaskRow as Task
-from vera_shared.office import common_pool, fitness, pm_access, pm_models
+from vera_shared.office import (
+    common_pool,
+    fitness,
+    pm_access,
+    pm_lease_refusal,
+    pm_owner_choice,
+)
 from vera_shared.office.dispatch import offers_repo
 from vera_shared.office.dispatch.canary import is_canary
 from vera_shared.office.dispatcher_names import DISPATCHERS
@@ -31,7 +37,7 @@ async def _warn_owner(db: AsyncSession, item: Item, task: Task, now: datetime) -
     """The executor chosen by the owner is never replaced. A doubt about its passport is shown instead."""
     warning = None
     if (task.status == "open" and task.responsible and task.responsible not in DISPATCHERS
-            and (needs := await fitness.card_needs(db, task)) and await pm_models.owner_assigned(db, task)
+            and (needs := await fitness.card_needs(db, task)) and await pm_owner_choice.owner_assigned(db, task)
             and (lacking := await assignment.unproven(db, task, now, needs))):
         warning = (f"Исполнителя {await shown_name(db, task.responsible)} назначил владелец, поэтому замены не будет. "
                    f"Его паспорт не подтверждает: {lacking}.")
@@ -70,7 +76,7 @@ async def _reroute(db, item, task, now, policy) -> bool | None:
             return False
         if not valid:
             await offers_repo.withdraw_open(db, task.room, task.task_id, now, "reassigned")
-        jobs.finish(item, "waiting_model", reason=f"{pm_models.waiting()} {needs}".strip(),
+        jobs.finish(item, "waiting_model", reason=f"{pm_lease_refusal.waiting()} {needs}".strip(),
                     profile_lost=not valid, due=now + timedelta(seconds=15))
         return task.auto_pickup and is_canary(task.project)
     await offers_repo.withdraw_open(db, task.room, task.task_id, now, "reassigned")
@@ -93,7 +99,7 @@ def _role(task: Task) -> tuple[str, str]:
 
 async def _retry_automatic(db, item, task, now, *, server_routing=False) -> bool:
     """Ask the executor named by the author, then move an unanswered card to a different suitable one."""
-    if not task.auto_pickup or not (task.project or server_routing) or await pm_models.owner_assigned(db, task):
+    if not task.auto_pickup or not (task.project or server_routing) or await pm_owner_choice.owner_assigned(db, task):
         return False
     details = item.body
     deadline = datetime.fromisoformat(details["deadline"]) if details.get("deadline") else None

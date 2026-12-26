@@ -10,7 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db.models_office import RoomTaskOriginRow
 from vera_shared.db.models_room import RoomTaskRow
-from vera_shared.office import fitness, pm_models
+from vera_shared.office import fitness, pm_lease_refusal
 from vera_shared.office.batch_claims import BATCH
 from vera_shared.office.batch_delivery import BatchDelivery, Fits
 from vera_shared.office.batch_queue import BatchQueue
@@ -137,7 +137,7 @@ async def picker(s: AsyncSession, *, room: str, agent: str, first: LeaseIdentity
             return None
         if (named and is_personal(row)
                 and not private_recipient(agent, label)
-                or await pm_models.refusal(s, row, now, agent, session, identity)):
+                or await pm_lease_refusal.refusal(s, row, now, agent, session, identity)):
             if visit:
                 visit.reasons.add("требования к сессии и доступу")
             return None

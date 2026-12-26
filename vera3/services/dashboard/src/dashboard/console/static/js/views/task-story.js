@@ -35,8 +35,9 @@ function eventLabel(event) {
 }
 
 const isNote = (e) => e.kind === "metadata_updated" && e.agent === "owner" && e.data?.owner_note_id;
-// кого и почему выбрал диспетчер (inbox/delivery_pm.py); прочие служебные правки карточки не показываем
-const isChoice = (e) => e.kind === "metadata_updated" && e.agent === "office_dashboard" && Boolean(e.data?.executor_model && e.text);
+// кого и почему выбрал диспетчер (inbox/delivery_pm.py); прочие служебные правки карточки не показываем.
+// Модель может быть null: исполнитель её не назвал, а причина есть
+const isChoice = (e) => e.kind === "metadata_updated" && e.agent === "office_dashboard" && Object.hasOwn(e.data ?? {}, "executor_model") && Boolean(e.text);
 
 export function story(events) {
   const shown = [...events].reverse().filter((e) => STORY.has(e.kind) || isNote(e) || isChoice(e)).slice(0, 30);

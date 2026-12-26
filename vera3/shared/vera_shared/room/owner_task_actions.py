@@ -13,7 +13,7 @@ from sqlalchemy import select
 
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskEventRow as Event
-from vera_shared.office import pm_models
+from vera_shared.office import pm_owner_choice
 from vera_shared.room.owner_actions import FINAL_STATUSES, OWNER_AGENT, _clean_reason
 from vera_shared.room.owner_block import (
     BY_OWNER,
@@ -79,7 +79,7 @@ async def continue_by_owner(*, room: str, task_id: str, reason: str,
         if row.lease_holder and row.lease_until and row.lease_until > now:
             raise TaskBusy(f"task {task_id!r} is held by {row.lease_holder}")
         paused = (await pause_state(s, room, task_id))[BY_OWNER]
-        pinned = await pm_models.owner_assigned(s, row)
+        pinned = await pm_owner_choice.owner_assigned(s, row)
         until = await snooze_until(s, room, task_id)
         waiting = owner_wait(row) or bool(row.waiting_until and row.waiting_until > now)
         reopen = (row.status != "open" or (not row.auto_pickup and not pinned)

@@ -13,7 +13,7 @@ from test_finance_tables_pg import _sql, _test_url
 from vera_mcp import hub_delegate
 from vera_shared.db.engine import close_engine, get_session, init_engine
 from vera_shared.db.models_room import RoomMessageRow, RoomTaskEventRow, RoomTaskRow
-from vera_shared.office import pm_models
+from vera_shared.office import pm_owner_choice
 from vera_shared.room import (
     handoff,
     lease_check,
@@ -180,7 +180,7 @@ async def test_the_assignment_by_a_person_survives_the_rename(rename):
     await rename()
     async with get_session() as s:
         card = await s.get(RoomTaskRow, ("main", "A1"))
-        assert card.responsible == "dot" and await pm_models.owner_assigned(s, card)
+        assert card.responsible == "dot" and await pm_owner_choice.owner_assigned(s, card)
         event = await s.scalar(select(RoomTaskEventRow).where(RoomTaskEventRow.kind == "metadata_updated"))
     assert event.data == {**nested, "after": {"responsible": "dot"}}
 

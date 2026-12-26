@@ -41,7 +41,7 @@ from vera_shared.office import (
     agent_answer,
     full_brief,
     pm_engine,
-    pm_models,
+    pm_model_fit,
     question_route,
 )
 from vera_shared.office.dispatcher_names import SERVER_DISPATCHER
@@ -790,7 +790,7 @@ async def test_a_ready_brief_waits_while_the_quota_of_its_executor_is_low(broker
     await add(sqlite_db, here("Acer_Panel"), _profile("Acer_Panel", SONNET), quota("Acer_Panel", used=95))
     await order(project="Vera")
     assert (await drive())["state"] == "done"
-    assert pm_models.lacking([pm_models.QUOTA_LOW], ("sonnet", "sol")) in await receipt_reason()
+    assert pm_model_fit.lacking([pm_model_fit.QUOTA_LOW], ("sonnet", "sol")) in await receipt_reason()
     async with sqlite_db() as db:
         card = await db.get(RoomTaskRow, ("main", "c"))
         assert card.responsible == SERVER_DISPATCHER and card.status == "open"

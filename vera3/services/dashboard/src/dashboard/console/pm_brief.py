@@ -8,7 +8,7 @@ import json
 import re
 
 from vera_shared.llm.redact_boundary import masked_json
-from vera_shared.office import pm_models
+from vera_shared.office import pm_model_fit
 from vera_shared.office.full_brief import FIELDS, NEXT_ACTION_MAX
 from vera_shared.office.request_terms import terms
 from vera_shared.redact_view import redact_view
@@ -87,14 +87,14 @@ def decision(row, data):
     scope = re.sub(
         r"\b(?:доступы? не (?:нуж\w*|треб\w*)|без (?:изменени[яй] )?(?:логики|поведения|доступов))\b",
         "", goal + " " + text, flags=re.IGNORECASE)
-    if (_RISK.search(scope) or not isinstance(level, str) or model not in pm_models.CLASSES.get(level, ())
+    if (_RISK.search(scope) or not isinstance(level, str) or model not in pm_model_fit.CLASSES.get(level, ())
             or not isinstance(reason, str) or len(reason.strip()) < 5
             or type(data.get("qa_required")) is not bool):
         level, reason = "complex", "Есть риск или недостаточно сведений для безопасного назначения."
     elif level == "simple" and (data["qa_required"] or not _COSMETIC.search(goal)
                                or _LOGIC.search(scope)):
         level, reason = "complex", "Не подтверждено, что правка только визуальная и безопасная."
-    allowed = pm_models.CLASSES[level]
+    allowed = pm_model_fit.CLASSES[level]
     return {"complexity": level, "models": sorted(allowed, key=lambda m: m != model),
             "decision_reason": redact_view(reason.strip())[:300], "executor_model": None,
             "qa_required": level == "complex" or data["qa_required"] or not row["trusted"]}

@@ -23,7 +23,7 @@ from vera_shared.db.models_console import ConsoleStudioItemRow as Item
 from vera_shared.db.models_office_registry import OfficeExecutorRow as Reg
 from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
-from vera_shared.office import pm_models
+from vera_shared.office import pm_executor_selection, pm_model_fit
 from vera_shared.office.agent_names import shown_model, stated_model
 from vera_shared.room import task_queue
 from vera_shared.room.lease_keys import OAUTH_CLIENT_KEY, SESSION_KEY
@@ -48,7 +48,7 @@ async def _card(sqlite_db, key, complexity, project="Vera"):
                       responsible="Server_Dispatcher", auto_pickup=True)
     pm = Item(kind="office_pm", id=key, body={"title": "Проверка", "goal": "Проверка", "project": project,
                                               "access_required": True, "complexity": complexity,
-                                              "models": list(pm_models.CLASSES[complexity])})
+                                              "models": list(pm_model_fit.CLASSES[complexity])})
     await add(sqlite_db, row, pm)
 
 
@@ -160,7 +160,7 @@ async def test_an_unknown_model_is_not_left_out_of_the_selection(sqlite_db, comp
     await _card(sqlite_db, "work", complexity)
     async with sqlite_db() as db:
         row = await db.get(RoomTaskRow, ("main", "work"))
-        assert await pm_models.eligible(db, row, utc_naive_now(), (joined["instance_id"],)) == (joined["instance_id"],)
+        assert await pm_executor_selection.eligible(db, row, utc_naive_now(), (joined["instance_id"],)) == (joined["instance_id"],)
     assert (await _next("DOT", joined))["task_id"] == "work"
 
 

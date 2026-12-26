@@ -17,7 +17,7 @@ from test_office_broker_retry import KEY, _age, _due, _events, _offers
 from test_office_offer_quota import quota  # noqa: F401
 from vera_shared.db.models_office_routing import OfficeProjectGrantRow
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
-from vera_shared.office import pm_models
+from vera_shared.office import pm_executor_selection
 from vera_shared.office.batch_quota import UNKNOWN, Left
 from vera_shared.office.dispatch import live, quota_waits, retry, retry_repo
 from vera_shared.office.dispatch.waits_repo import holder_waits
@@ -261,7 +261,7 @@ async def test_quota_of_an_executor_that_may_not_take_the_card_does_not_count(
     async def _only_mine(_db, _task, _now, ranked):
         return tuple(ident for ident in ranked if ident == mine)
 
-    monkeypatch.setattr(pm_models, "eligible", _only_mine)
+    monkeypatch.setattr(pm_executor_selection, "eligible", _only_mine)
     quota[mine] = UNKNOWN
     assert await retry.retry_pass(router()) == 0
     await _age(sqlite_db, timedelta(hours=25))

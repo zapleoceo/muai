@@ -9,7 +9,7 @@ from sqlalchemy.exc import IntegrityError
 
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskRow
-from vera_shared.office import file_barrier, fitness, pm_models, quota_order
+from vera_shared.office import file_barrier, fitness, pm_lease_refusal, quota_order
 from vera_shared.office.batch_claims import BATCH, batch_id, keep_waiting
 from vera_shared.office.batches import Card, batch_mode, clean_files, new_files
 from vera_shared.office.executors.broker_reservations import take_turn
@@ -77,7 +77,7 @@ async def claim(*, room: str, task_id: str, agent: str, lease_seconds: int,
                 raise TaskBusy(refusal.message)
             new_binding = (not own_live or row.holder_instance != (identity.instance_id if identity else None)
                            or session and session != row.holder_session)
-            if new_binding and (reason := await pm_models.refusal(
+            if new_binding and (reason := await pm_lease_refusal.refusal(
                     s, row, now, agent, session, identity, explicit=True)):
                 raise TaskBusy(reason)
             taker = file_barrier.Taker(agent, identity.instance_id if identity else None, session)

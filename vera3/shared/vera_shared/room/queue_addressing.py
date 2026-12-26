@@ -10,7 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.models_console import ConsoleStudioItemRow
 from vera_shared.db.models_room import RoomMessageRow, RoomTaskRow
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow
-from vera_shared.office import pm_models
+from vera_shared.office import pm_owner_choice
 from vera_shared.office.self_pickup import is_self_pickup
 from vera_shared.room.lease_check import LeaseIdentity
 from vera_shared.room.task_fields import ASSIGNED
@@ -35,7 +35,7 @@ async def _addressed_elsewhere(s: AsyncSession, row: RoomTaskRow, now: Any,
                                identity: LeaseIdentity | None, *, named: bool) -> bool:
     if named:
         return False
-    if await pm_models.owner_assigned(s, row):
+    if await pm_owner_choice.owner_assigned(s, row):
         return True
     # при самоподборе адресный запрос никого не держит: карточку берёт первый подходящий
     return not is_self_pickup(row.project) and await _delivery_reserved(s, row, now, identity)

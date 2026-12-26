@@ -11,7 +11,7 @@ from vera_shared.db.models_office_registry import OfficeExecutorRow as Reg
 from vera_shared.db.models_room import RoomMessageRow as Message
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
-from vera_shared.office import pm_models
+from vera_shared.office import pm_executor_profiles
 from vera_shared.office.pm_presence import KEY
 from vera_shared.room import tasks
 from vera_shared.room.lease_instances import register_instance
@@ -67,7 +67,7 @@ async def test_manager_confirms_archive_once(sqlite_db, model, manager):
         assert task.fencing_token == 1
         client = await db.get(Instance, ident)
         assert client.client_info[KEY]["status"] == "archived"
-        assert ident not in await pm_models.profiles(db, now)
+        assert ident not in await pm_executor_profiles.profiles(db, now)
         assert (await db.scalars(select(Message.to_agent).where(Message.status == "request"))).all() == [manager]
 
 
@@ -82,7 +82,7 @@ async def test_manager_timeout_reversible_and_live_lease_kept(sqlite_db):
         assert (await db.get(Task, ("main", "pm-work"))).lease_holder == "codex"
         client.last_seen_at = now + 33 * MIN
         await db.flush()
-        assert ident in await pm_models.profiles(db, now + 33 * MIN)
+        assert ident in await pm_executor_profiles.profiles(db, now + 33 * MIN)
 
 
 async def test_real_signal_wins_over_stale_reply(sqlite_db):
