@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import asyncio
 import os
+import re
 from contextlib import asynccontextmanager
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -170,3 +172,62 @@ async def test_a_waiter_gets_the_held_message_when_the_open_transaction_ends(pg_
         assert not waiter.done()
     result = await asyncio.wait_for(waiter, 10)
     assert [m["body"] for m in result["messages"]] == (["second"] if undo else ["first", "second"])
+
+
+def _ctx(client: str) -> SimpleNamespace:
+    return SimpleNamespace(request_context=SimpleNamespace(
+        request=SimpleNamespace(scope={"mcp_client": client})))
+
+
+async def test_a_real_signal_wakes_only_the_addressee(pg_db, monkeypatch):
+    """Сообщение пишет другая служба: свой bump() не зовётся, будит только LISTEN."""
+    from vera_mcp import room_inbox_wait as w
+    from vera_mcp import room_wake
+
+    monkeypatch.setenv("ROOM_NAMES", "main")
+    monkeypatch.setattr(w, "RECHECK_S", 60)
+    monkeypatch.setattr(room_wake, "configured_agents", lambda: {"claude", "codex", "dot"})
+    reads: list[str] = []
+    real = w.messages.first_unread
+
+    async def counted(**kw):
+        reads.append(kw["agent"])
+        return await real(**kw)
+
+    monkeypatch.setattr(w.messages, "first_unread", counted)
+    mine, other = (asyncio.create_task(w.room_inbox_wait(_ctx(name), timeout_s=60)) for name in ("claude", "codex"))
+    async with asyncio.timeout(20):
+        while len(reads) < 2:
+            await asyncio.sleep(0.05)
+    from vera_shared.room.messages import post_message
+
+    await post_message(room="main", message_id="m", from_agent="dot", body="hello", to_agent="claude")
+    result = await asyncio.wait_for(mine, 10)
+    assert [m["body"] for m in result["messages"]] == ["hello"]
+    assert sorted(reads) == ["claude", "claude", "codex"] and not other.done()
+    other.cancel()
+
+
+async def test_the_journal_trigger_reports_a_new_free_card(pg_db, monkeypatch):
+    from vera_mcp import room_wake
+    from vera_shared.db.models_room import RoomTaskRow
+    from vera_shared.room.task_events import record_event
+
+    sql = (Path(__file__).resolve().parents[2] / "infra/migrations/100_console_prefs.sql").read_text("utf-8")
+    function = re.search(r"CREATE OR REPLACE FUNCTION console_live_notify.*?END \$\$;", sql, re.S)
+    trigger = re.search(r"CREATE OR REPLACE TRIGGER console_live_tasks.*?;", sql, re.S)
+    assert function and trigger
+    monkeypatch.setenv("OFFICE_ROOM", "main")
+    async with pg_db() as s:
+        await s.execute(text(function[0]))
+        await s.execute(text(trigger[0]))
+    with room_wake.waiting("main", "claude", "Acer") as waiter:
+        await room_wake.ensure_listener()
+        async with asyncio.timeout(20):
+            while room_wake._free is None:
+                await asyncio.sleep(0.05)
+        async with pg_db() as s:
+            s.add(RoomTaskRow(room="main", task_id="fresh", created_by="dot", auto_pickup=True))
+            await s.flush()
+            await record_event(s, room="main", task_id="fresh", kind="opened", agent="dot")
+        assert await room_wake.wait_since(waiter, 10) and room_wake.version("Acer")
