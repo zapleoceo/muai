@@ -93,6 +93,19 @@ async def test_titles_follow_the_board(served, chromium, width) -> None:
         await expect(wait.locator("[data-task=t-owner] [data-wait-by]")).to_contain_text("Ответ Дмитрия")
         for column in ("new", "stuck", "done"):
             await expect(root.locator(f"[data-column={column}] .kcol-range")).to_have_count(0)
+        columns = await root.locator(".board > .kcol").evaluate_all("""nodes => nodes.map(node => {
+          const {top, left, right} = node.getBoundingClientRect();
+          return {top, left, right};
+        })""")
+        live, archive = columns[:-1], columns[-1]
+        assert len(live) == 7
+        assert archive["top"] > max(col["top"] for col in live)
+        assert archive["left"] == pytest.approx(live[0]["left"], abs=1)
+        if width == 1280:
+            assert all(col["top"] == live[0]["top"] for col in live)
+            assert archive["right"] == pytest.approx(live[-1]["right"], abs=1)
+        else:
+            assert all(first["top"] < second["top"] for first, second in zip(live[:-1], live[1:], strict=True))
         for head in await root.locator(".kcol-head").all():
             assert await head.evaluate("""node => node.scrollWidth <= node.clientWidth
               && [...node.children].every(c => c.getBoundingClientRect().right <= node.getBoundingClientRect().right + 1)""")
