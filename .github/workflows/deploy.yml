@@ -68,6 +68,7 @@ jobs:
       full: ${{ steps.scope.outputs.full }}
       browser: ${{ steps.scope.outputs.browser }}
       base: ${{ steps.scope.outputs.base }}
+      quick: ${{ steps.scope.outputs.quick }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -94,12 +95,20 @@ jobs:
           else
             BASE="$(bash vera3/scripts/ci_diff_base.sh)"
           fi
-          browser="$(python3 vera3/scripts/ci_browser_scope.py "$BASE" "$CI_HEAD")"
+          if ! browser="$(python3 vera3/scripts/ci_browser_scope.py "$BASE" "$CI_HEAD")"; then
+            echo '::warning::Browser scope could not be determined; include Chromium.'
+            browser=true
+          fi
           full=false
           if [ "$CI_PREMERGE" = true ] || [ "$CI_MANUAL" = true ]; then full=true; fi
+          quick='{"unit":[],"browser":[]}'
+          if [ "$CI_EVENT" = pull_request ] && [ "$full" = false ]; then
+            quick="$(python3 vera3/scripts/ci_browser_scope.py --quick "$BASE" "$CI_HEAD")"
+          fi
           echo "base=$BASE" >> "$GITHUB_OUTPUT"
           echo "full=$full" >> "$GITHUB_OUTPUT"
           echo "browser=$browser" >> "$GITHUB_OUTPUT"
+          echo "quick=$quick" >> "$GITHUB_OUTPUT"
           echo "::notice::full pre-merge or recovery checks: $full, interface changes: $browser"
       - name: Verify vera3/docs updated alongside code
         shell: bash
@@ -365,7 +374,12 @@ jobs:
   # Сводка покрытия всех шардов: пакетные пороги и diff-cover — те же, что
   # были при одном прогоне pytest.
   test:
-    needs: [docs, test-shard]
+    needs: [docs, quality, test-shard]
+    if: >-
+      !cancelled() && needs.docs.result == 'success' && needs.quality.result == 'success'
+      && ((needs.docs.outputs.full == 'true' && needs.test-shard.result == 'success')
+      || (github.event_name == 'pull_request' && needs.docs.outputs.full != 'true'
+      && toJSON(fromJSON(needs.docs.outputs.quick).unit) != '[]'))
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -381,13 +395,31 @@ jobs:
             vera3/scripts/ci_constraints.txt
             vera3/shared/constraints/*.txt
       - name: Install
+        if: needs.docs.outputs.full == 'true'
         run: bash vera3/scripts/ci_install.sh report
+      - name: Install for affected unit tests
+        if: needs.docs.outputs.full != 'true'
+        run: bash vera3/scripts/ci_install.sh test
+      - name: Run affected unit tests
+        if: needs.docs.outputs.full != 'true'
+        working-directory: vera3
+        env:
+          TEST_FILES: ${{ toJSON(fromJSON(needs.docs.outputs.quick).unit) }}
+          TOKEN_SECRET: "00000000000000000000000000000000000000000000"
+          INTERNAL_SECRET: test-internal-secret
+          TELEGRAM_API_ID: "1"
+          TELEGRAM_API_HASH: test
+          TELEGRAM_PHONE: "+10000000000"
+        run: |
+          python -c 'import json, os, subprocess, sys; sys.exit(subprocess.call([sys.executable, "-m", "pytest", "-q", "--", *json.loads(os.environ["TEST_FILES"])]))'
       - uses: actions/download-artifact@v8
+        if: needs.docs.outputs.full == 'true'
         with:
           pattern: coverage-*
           path: vera3/coverage-parts
 
       - name: Combine coverage + per-package floors
+        if: needs.docs.outputs.full == 'true'
         working-directory: vera3
         run: |
           python -m coverage combine coverage-parts/*/.coverage
@@ -396,6 +428,7 @@ jobs:
           python scripts/check_coverage.py coverage.xml
 
       - name: Diff-cover (new lines)
+        if: needs.docs.outputs.full == 'true'
         # Только строки этого диффа; пороги по пакетам — в ci_gate_diffcover.sh.
         shell: bash
         env:
@@ -409,6 +442,7 @@ jobs:
           bash vera3/scripts/ci_gate_diffcover.sh "$BASE"
 
       - name: Lint whole tree with ruff (informational)
+        if: needs.docs.outputs.full == 'true'
         working-directory: vera3
         run: ruff check shared services tests --output-format=github
         continue-on-error: true  # warning, not blocking yet
@@ -443,13 +477,17 @@ jobs:
   # на медленной машине упёрся в 20 минут на 83%.
   console-e2e:
     needs: [docs, quality, collect]
-    if: needs.docs.outputs.full == 'true' && needs.docs.outputs.browser == 'true'
+    if: >-
+      !cancelled() && needs.docs.result == 'success' && needs.quality.result == 'success'
+      && needs.docs.outputs.browser == 'true'
+      && ((needs.docs.outputs.full == 'true' && needs.collect.result == 'success')
+      || (github.event_name == 'pull_request' && needs.docs.outputs.full != 'true'))
     runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5]
+        shard: ${{ fromJSON(needs.docs.outputs.full == 'true' && '[1,2,3,4,5]' || '[1]') }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
@@ -469,12 +507,21 @@ jobs:
           sudo timeout -k 10 60 dpkg --configure -a || true
           timeout -k 10 480 bash vera3/scripts/ci_install.sh e2e
       - name: Console in Chromium (375/768/1280)
+        if: needs.docs.outputs.full == 'true'
         working-directory: vera3
         env:
           CONSOLE_E2E: "1"
           PYTEST_SHARD: ${{ matrix.shard }}/5
         # Отбор по фикстуре chromium, а не по имени: по маске *_browser.py 13 файлов не запускались нигде.
         run: pytest $(grep -lw chromium tests/unit/test_*.py) -q
+      - name: Run affected Chromium tests
+        if: needs.docs.outputs.full != 'true'
+        working-directory: vera3
+        env:
+          CONSOLE_E2E: "1"
+          TEST_FILES: ${{ toJSON(fromJSON(needs.docs.outputs.quick).browser) }}
+        run: |
+          python -c 'import json, os, subprocess, sys; sys.exit(subprocess.call([sys.executable, "-m", "pytest", "-q", "--", *json.loads(os.environ["TEST_FILES"])]))'
 
   # ─── 4. Early Docker validation on PRs ──────────────────────────────────
   image-plan:

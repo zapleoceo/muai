@@ -63,7 +63,11 @@ def test_workflow_requires_premerge_and_browser_scope():
     assert "release/" in workflow["env"]["CI_PREMERGE"]
     assert "ready_for_review" in workflow["env"]["CI_PREMERGE"]
     assert jobs["test-shard"]["if"] == "needs.docs.outputs.full == 'true'"
-    assert jobs["console-e2e"]["if"] == "needs.docs.outputs.full == 'true' && needs.docs.outputs.browser == 'true'"
+    browser = jobs["console-e2e"]["if"]
+    assert "needs.docs.outputs.browser == 'true'" in browser
+    assert "needs.docs.outputs.full == 'true' && needs.collect.result == 'success'" in browser
+    assert "github.event_name == 'pull_request' && needs.docs.outputs.full != 'true'" in browser
+    assert "toJSON(fromJSON(needs.docs.outputs.quick).unit) != '[]'" in jobs["test"]["if"]
     assert "needs.docs.outputs.tested == 'true'" in jobs["deploy"]["if"]
     assert "github.event_name == 'workflow_dispatch'" in jobs["deploy"]["if"]
     assert "recovery_base" in workflow[True]["workflow_dispatch"]["inputs"]
