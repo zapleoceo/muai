@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import threading
 from collections.abc import Callable
 from datetime import datetime
 from difflib import SequenceMatcher
@@ -68,12 +69,23 @@ class CommandWatch:
         self._last_mic: tuple[float, str] | None = None
         self.codeword_hits = 0
         self.commands_queued = 0
+        #: Поток распознавания и `suspend` из потока остановки: без замка одно
+        #: поручение могло бы уйти и проверенным, и неподтверждённым.
+        self._lock = threading.RLock()
+        self._suspended = False
+        #: Поручений, которые `suspend` не смог записать на диск.
+        self.unsaved = 0
 
     def hear(self, track: str, at: float, duration: float, speech: bool) -> None:
         # Микрофон двигает только часы: речь в нём эхом не бывает источником.
         self.system.hear(at, duration, speech, system=track != MIC)
 
     def on_segment(self, track: str, at: float, end: float, text: str) -> None:
+        with self._lock:
+            if not self._suspended:
+                self._on_segment(track, at, end, text)
+
+    def _on_segment(self, track: str, at: float, end: float, text: str) -> None:
         if track != MIC or not text.strip():
             return
         key = (round(at, 1), text.strip())
@@ -125,10 +137,13 @@ class CommandWatch:
         последней репликой куска — пауза, и поручение в нём закрыто."""
         if track != MIC:
             return
-        for pending in self._pending:
-            if pending.instruction and pending.closed is None:
-                pending.closed = True
-        self.tick()
+        with self._lock:
+            if self._suspended:
+                return
+            for pending in self._pending:
+                if pending.instruction and pending.closed is None:
+                    pending.closed = True
+            self.tick()
 
     def _attach_followup(self, at: float, end: float, text: str) -> bool:
         for pending in self._pending:
@@ -157,6 +172,11 @@ class CommandWatch:
         return False
 
     def tick(self, *, final: bool = False) -> None:
+        with self._lock:
+            if not self._suspended:
+                self._tick(final=final)
+
+    def _tick(self, *, final: bool) -> None:
         still: list[Pending] = []
         for pending in self._pending:
             if not pending.instruction and not pending.reprompt:
@@ -176,7 +196,8 @@ class CommandWatch:
             if ECHO in verdicts:
                 log.warning("кодовая фраза на %.1fс похожа на голос собеседника "
                             "из динамиков — не исполняю", pending.at)
-            elif verdicts <= {OWN, BLIND} and BLIND in verdicts:
+                continue
+            if verdicts <= {OWN, BLIND} and BLIND in verdicts:
                 if CODEWORD_IS_OWNER:
                     log.info("кодовая фраза на %.1fс: системную дорожку не проверить, "
                              "но источник — владелец (кодовая фраза) — принимаю",
@@ -189,12 +210,29 @@ class CommandWatch:
                              "— уйдёт как неподтверждённое", pending.at)
                     if "blind" not in pending.doubts:
                         pending.doubts.append("blind")
-                self._accept(pending)
+                if not self._try_accept(pending):
+                    still.append(pending)
             elif verdicts == {OWN}:
-                self._accept(pending)
+                if not self._try_accept(pending):
+                    still.append(pending)
             else:
                 still.append(pending)
         self._pending = still
+
+    def _try_accept(self, pending: Pending) -> bool:
+        """`_accept`, не роняющий остальные поручения. → записано ли (или дубль).
+
+        Не записалось (полный диск) — поручение остаётся ждать и пробуется
+        снова на следующем такте: отметка «отправлено» ставится только после
+        успешной записи, так что повтор дублем не считается.
+        """
+        try:
+            self._accept(pending)
+        except Exception as e:                              # noqa: BLE001
+            log.error("поручение на %.1fс не записалось в очередь (%s) — "
+                      "попробую снова", pending.at, type(e).__name__)
+            return False
+        return True
 
     def wants_system_text(self) -> bool:
         """Есть ли поручение, которому для решения нужен распознанный системный звук."""
@@ -202,6 +240,52 @@ class CommandWatch:
 
     def close(self) -> None:
         self.tick(final=True)
+
+    def suspend(self) -> int:
+        """Слушатель останавливается, а решение по эху ещё не принято.
+
+        Распознать нужный системный звук уже не успеть, а отбросить — потерять
+        просьбу владельца. Поручение уходит в очередь на диске как
+        неподтверждённое (`guard=blind`, сомнение `blind`): сервер заведёт
+        задачу с пометкой «источник не подтверждён» и спросит владельца.
+        Уже доказанное эхо отбрасывается, как и в `tick`; уже решённое «свой
+        голос» уходит как обычно. После вызова слежение молчит: поток
+        распознавания, ещё дорабатывающий кусок, второй копии не отправит.
+        Не записалось одно (полный диск) — остальные всё равно пробуются, а
+        исключение наружу не выходит: `stop()` обязан дойти до конца.
+        Незаписанные остаются в `_pending` и считаются в `unsaved`.
+        → сколько поручений сохранено.
+        """
+        with self._lock:
+            if self._suspended:
+                return 0
+            self._suspended = True
+            pending, self._pending = self._pending, []
+            saved = 0
+            for item in pending:
+                if not item.instruction:
+                    item.reprompt = True
+                verdicts = {self.system.verdict(a, e, t, final=False)
+                            for a, e, t in item.parts}
+                if ECHO in verdicts:
+                    log.warning("кодовая фраза на %.1fс похожа на голос собеседника "
+                                "из динамиков — не исполняю", item.at)
+                    continue
+                if verdicts != {OWN} and "blind" not in item.doubts:
+                    item.doubts.append("blind")
+                before = self.commands_queued
+                if not self._try_accept(item):
+                    self._pending.append(item)
+                    self.unsaved += 1
+                    continue
+                saved += self.commands_queued - before
+            if saved:
+                log.info("остановка: поручений без решения по эху сохранено "
+                         "неподтверждёнными: %d", saved)
+            if self.unsaved:
+                log.error("остановка: поручений не записано на диск: %d",
+                          self.unsaved)
+            return saved
 
     def _accept(self, pending: Pending) -> None:
         norm = " ".join(codeword.words(pending.instruction))
@@ -211,7 +295,6 @@ class CommandWatch:
                 log.info("поручение на %.1fс — повтор предыдущего, второй раз "
                          "не отправляю", pending.at)
                 return
-        self._sent.append((pending.at, norm))
         digest = hashlib.sha1(
             f"{self.session_id}|{round(pending.at, 1)}".encode()).hexdigest()[:16]
         silent = "blind" not in pending.doubts and all(
@@ -230,4 +313,7 @@ class CommandWatch:
                  command["command_id"], (pending.detected_at - phrase_end) * 1000,
                  (now - phrase_end) * 1000)
         self.deliver(command)
+        # Отметка — только после успешной записи: иначе поручение, которое не
+        # легло на диск, при повторе отбрасывалось бы как собственный дубль.
+        self._sent.append((pending.at, norm))
         self.commands_queued += 1
