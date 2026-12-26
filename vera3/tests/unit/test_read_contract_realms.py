@@ -57,7 +57,7 @@ class _Grants:
         if issued is None or (realm and issued != realm):
             return None
         resource = "https://dima.veranda.my/mcp" if issued == "room" else issued
-        return SimpleNamespace(subject="claude-duet", scopes=list(scopes), resource=resource)
+        return SimpleNamespace(client_id="fixture", subject="claude-duet", scopes=list(scopes), resource=resource)
 
     async def load_access_token(self, token):
         return self._of(token)
