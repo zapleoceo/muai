@@ -31,6 +31,8 @@ from vera_shared.pult_bridge import ACTOR
 from vera_shared.room.personal import plain_agent, private_recipient
 
 OWNER = "owner"
+#: An old answer that came through MCP before the names were recorded: an agent wrote it.
+UNNAMED = "без имени"
 #: The verdicts of `verdict`.
 FIRST, REPLACES, AGAIN, KEPT = "first", "replaces", "again", "kept"
 #: An agent tried to close what only the owner decides.

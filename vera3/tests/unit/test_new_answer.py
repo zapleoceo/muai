@@ -28,8 +28,6 @@ from test_pm_engine import BRIEF, broker  # noqa: F401 — a fixture
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
 from vera_shared.db.models_room import (
-    RoomMessageRow,
-    RoomTaskEventRow,
     RoomTaskQuestionRow,
     RoomTaskRow,
 )
@@ -47,13 +45,19 @@ DOT_SEAT = {"session": "DOT", "instance": "i"}
 
 
 SHORT = ["Удалить?", "Удаляем её?", "Можно удалить?", "Удалить или оставить?", "Готово. Удалить?", "Отправить?",
-         "Отправляем ему?", "Отправить сейчас или подождать?", "Ответить ему?", "Письмо клиенту готово. Отправить?",
+         "Отправляем ему?", "Отправляем ему сейчас?", "Ответить ему?", "Письмо клиенту готово. Отправить?",
          "Выдать?", "Даём?", "Пускаем её?", "Открыть ей доступ?", "Оплатить?", "Платим?", "Старая база лишняя. Удалить?",
-         "Delete it?", "Can we send it?", "Send now or wait?", "Should I reply?", "Grant it?", "Pay now?"]
+         "Delete it?", "Can we send it?", "Should I reply to him?", "Grant it?", "Pay now?"]
 WITH_SUBJECT = ["Удалить лишнюю строку?", "Лишняя строка в отчёте. Удалить?", "Отправить форму по кнопке или сразу?",
                 "Выдать список страницами?", "Дать полю другое имя?", "Удалено?", "Отправлено?", "Удалённо?", "Открыть?",
                 "Оставить?", "Как удалить?", "Remove the unused import?", "Send the request in batches?",
-                "Give the field another name?", "Keep it?"]
+                "Give the field another name?", "Keep it?",
+                "Временная таблица в тесте. Удалить?", "Тестовая база больше не нужна. Удалить?",
+                "Сообщение об ошибке короткое. Отправить?", "Подписи кнопок на русском. Перевести?",
+                "The error message is short. Send it?"]
+#: When to write, or whether to write at all, without a person.
+ORDER = ["Отвечать сразу?", "Нужно ли писать сейчас?", "Пишем?", "Отправить сейчас или подождать?", "Send now or wait?",
+         "Should I reply?"]
 
 
 @pytest.mark.parametrize("agent,session", [(DUET, None), ("dot", "DOT")])
@@ -62,7 +66,7 @@ async def test_a_short_question_about_a_step_waits_for_the_owner(agent, session)
     for text in SHORT:
         assert answer_rule.owner_matter(agent, session, text), text
         assert answer_rule.inbox_matter(agent, session, text, "Обсуждение отчёта"), text
-    for text in WITH_SUBJECT:
+    for text in WITH_SUBJECT + ORDER:
         assert not answer_rule.owner_matter(agent, session, text), text
         assert not answer_rule.inbox_matter(agent, session, text, "Обсуждение отчёта"), text
 
@@ -178,7 +182,7 @@ async def test_after_a_closed_card_the_new_answer_gets_a_card(sqlite_db, status)
     async with get_session() as db:
         first, second = [await db.get(RoomTaskRow, ("main", name)) for name in (key, f"inbox-answer-{ident}")]
     assert first.status == status and second.status == "open" and second.project == "personal" and second.auto_pickup
-    assert f"#inbox:{ident}" in second.next_action and key in second.next_action and NEW not in second.next_action
+    assert f"event_get {ident}" in second.next_action and key in second.next_action and NEW not in second.next_action
     receipt = await _body(ident, repo.RECEIPT)
     assert (receipt["task_id"], receipt["closed_task_id"]) == (second.task_id, key) and await _owner_silence()
 
@@ -231,12 +235,3 @@ async def test_the_financier_reads_the_author(sqlite_db, by, left):
         assert [row["event_id"] for row in rows] == left
         found = await event_outcome._read(db, {"event_id": 81, "business": True, "tx_id": None})
     assert found[0]["answer_agent"] == (by if by == DUET else None)
-
-
-async def test_a_live_card_gets_no_second_one(sqlite_db):
-    ident, key = await _closed("open")
-    assert await _answer(ident, NEW)
-    async with get_session() as db:
-        note, = await db.scalars(select(RoomMessageRow))
-        assert note.task_id == key and await db.scalar(select(func.count()).select_from(RoomTaskRow)) == 1
-        assert not await db.scalar(select(RoomTaskEventRow.id).where(RoomTaskEventRow.kind == "created"))

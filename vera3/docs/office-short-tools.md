@@ -17,7 +17,7 @@
 | `task_update` | Ход работы, начало и конец работы (`run`), оценка, продление, ожидание, состояние и поля карточки | `room_task_update`, `room_task_progress`, `room_task_state`, `room_task_wait` |
 | `task_finish` | `done`, `open` (вернуть в очередь), `blocked` (нужна помощь), `cancelled` | `room_task_release`, `room_task_cancel` |
 | `ask_owner` | Вопрос владельцу, чтение ответа, `ack_qid`, `withdraw_qid`. `matter` называет [вид решения](owner-inbox.md#вид-решения) | `room_task_ask`, `room_task_answer_ack`, `room_task_questions` |
-| `event_get` | Входящее: личное только DOT и Claude Duet, обычное ещё и держатель его карточки | `room_inbox_event` |
+| `event_get` | Входящее: личное только DOT и Claude Duet, обычное ещё и держатель его карточки. `answer`: действующий ответ на уточнение | `room_inbox_event` |
 
 Короткий набор работает в комнате `main`. Проверка ОТК, передача карточки, приём из чата,
 картинки карточки и паспорт пока остаются под прежними именами.

@@ -17,6 +17,8 @@ from sqlalchemy.orm import aliased
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_inbox import InboxItemRow as Item
 from vera_shared.db.models_room import RoomTaskRow as Task
+from vera_shared.db.models_room_lease import RoomLeaseInstanceRow
+from vera_shared.office.executors.broker_marks import BROKER_PREFIX
 from vera_shared.office.intake_common import office_room
 from vera_shared.room.lease_instances import instance_profile, resolve_instance
 from vera_shared.room.personal import (
@@ -156,10 +158,35 @@ async def holds_card_of(event_id: int, principal: str, instance: str | None) -> 
         who = await resolve_instance(s, principal, instance)
         card = await s.get(Task, (office_room(), f"vera-inbox-{event_id}"))
         mark = await s.scalar(select(Item.personal).where(_items({str(event_id)})))
-        return (who is not None and card is not None and card.created_by == "office_dashboard" and mark is not True
-                and not is_personal(card) and card.lease_holder == principal
-                and (card.holder_instance, card.holder_epoch) == (who.instance_id, who.epoch)
-                and card.lease_until is not None and card.lease_until > utc_naive_now())
+        return (who is not None and card is not None and _shows_event(card, event_id, mark)
+                and card.lease_holder == principal
+                and (card.holder_instance, card.holder_epoch) == (who.instance_id, who.epoch))
+
+
+def _shows_event(card: Task, event_id: int, mark: bool | None) -> bool:
+    return (card.room == office_room() and card.task_id == f"vera-inbox-{event_id}"
+            and card.created_by == "office_dashboard" and mark is not True and not is_personal(card)
+            and card.holder_instance is not None and _held(card))
+
+
+def _held(card: Task) -> bool:
+    return card.lease_holder is not None and card.lease_until is not None and card.lease_until > utc_naive_now()
+
+
+async def holder_reads(db: AsyncSession, card: Task, event_id: int) -> bool:
+    """The one who holds the card now can open this incoming item himself, by the same rules as `event_get`.
+
+    A run of the broker has no Office tools: its whole task is the text of the card."""
+    if not _held(card) or card.lease_holder.startswith(BROKER_PREFIX):
+        return False
+    if private_recipient(card.lease_holder, None):
+        return True
+    seat = await db.get(RoomLeaseInstanceRow, card.holder_instance) if card.holder_instance else None
+    if seat is not None and seat.principal == card.lease_holder and seat.epoch == card.holder_epoch and private_recipient(
+            card.lease_holder, (seat.client_info or {}).get("session")):
+        return True
+    mark = await db.scalar(select(Item.personal).where(_items({str(event_id)})))
+    return mark is False or _shows_event(card, event_id, mark)
 
 
 async def _mark(db: AsyncSession, card: Task, personal: bool, agent: str, source_kind: str | None) -> None:

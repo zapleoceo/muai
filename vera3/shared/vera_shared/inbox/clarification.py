@@ -159,7 +159,7 @@ async def read_answer(event_id: int) -> dict[str, Any]:
 
 def answer_fields(body: dict[str, Any]) -> dict[str, Any]:
     """The answer and its author, always together: `answer_agent` is None when the owner answered himself."""
-    by = body.get("answered_by")
+    by = _writer(body)
     return {"owner_answer": body.get("answer"), "answer_agent": by if answer_rule.is_agent(by) else None}
 
 
@@ -185,19 +185,42 @@ def _gist(event: EventRow, body: dict[str, Any]) -> str:
     return ". ".join(part for part in parts if isinstance(part, str) and part.strip())
 
 
-def answer_author(body: dict[str, object]) -> str | None:
-    """Who wrote the current answer. An answer from before the author was recorded is the owner's."""
-    if body.get("status") != "answered":
+def _writer(said: dict[str, Any]) -> str:
+    """The author of one answer, the current one or one from the history. Without a name it is the owner's, unless it
+    came through MCP: only agents write there."""
+    by = said.get("answered_by")
+    return by if isinstance(by, str) and by else answer_rule.UNNAMED if said.get("via_mcp") else answer_rule.OWNER
+
+
+def answer_author(body: dict[str, Any]) -> str | None:
+    """Who wrote the current answer. None: there is no answer."""
+    return _writer(body) if body.get("status") == "answered" else None
+
+
+def _same_words(one: str, other: str) -> bool:
+    return " ".join(one.split()).strip(" .!").casefold() == " ".join(other.split()).strip(" .!").casefold()
+
+
+async def current_answer(event_id: int) -> dict[str, Any] | None:
+    """The answer in force for a reader of the message: its words, the author, the time and whose answer it replaced.
+
+    The caller has already checked the right to read the message itself."""
+    async with get_session() as db:
+        item = await db.get(Item, (KIND, str(event_id)))
+        body = item.body if item else {}
+    if not is_answered(body, event_id):
         return None
-    by = body.get("answered_by")
-    return by if isinstance(by, str) and by else answer_rule.OWNER
+    old = (body.get("history") or [None])[-1]
+    return {"question": body.get("question"), "text": body["answer"], "by": answer_author(body),
+            "at": body.get("answered_at"),
+            "replaced": {"by": _writer(old), "at": old.get("answered_at")} if old else None}
 
 
 async def answer_clarification(db: AsyncSession, event_id: int, text: str, by: str | None = None) -> bool:
     """The rule of `office.answer_rule`, the same as for questions of Office cards.
 
     by: None takes the agent of the Pult request (`answer_rule.caller`), else the owner. The first answer counts at once,
-    the owner's answer replaces an agent's one. An agent never replaces an answer and never closes a question that
+    the owner's answer replaces an agent's one, the same words over work already begun only change the author. An agent never replaces an answer and never closes a question that
     waits for the owner only (`owner_decision` or `answer_rule.inbox_matter`): ValueError with `answer_rule.REFUSED`.
     False: nothing written, the current answer stays.
     """
@@ -231,14 +254,15 @@ async def answer_clarification(db: AsyncSession, event_id: int, text: str, by: s
         body = {**body, "revisit": {**body["revisit"], "state": "answered"}}
     replaced = answer_author(body) if step == answer_rule.REPLACES else None
     if replaced:  # the agent's answer stays in the history
-        old = {k: body.get(k) for k in ("answer", "answered_by", "answered_at", "via_mcp")}
+        old = {**{k: body.get(k) for k in ("answer", "answered_at", "via_mcp")}, "answered_by": replaced}
         body = {**body, "history": [*body.get("history", []), old]}
     item.body = {**body, "status": "answered", "answer": text, "answered_at": now, "via_mcp": VIA_MCP.get(),
                  "answered_by": by, "project": project or body.get("project")}
     receipt, brief = await new_answer.lock(db, event_id)
     if replaced and receipt and receipt.body.get("task_id"):
         # The agent's answer already became work. A second dispatch would make a second card or find the old one.
-        told = await new_answer.deliver(db, event_id, receipt, brief, replaced, text)
+        told = (new_answer.CONFIRMED if _same_words(text, old["answer"]) else
+                await new_answer.deliver(db, event_id, receipt, brief, replaced, text))
         item.body = {**item.body, new_answer.TOLD: told}
         await db.flush()
         return True
