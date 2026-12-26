@@ -17,6 +17,7 @@ VERA = Path(__file__).resolve().parents[2]
 SCRIPT = VERA / "scripts" / "ci_reuse_tests.py"
 module = runpy.run_path(str(SCRIPT))
 head_of, already_tested = module["tested_head"], module["already_tested"]
+browser_needed = module["_browser_needed"]
 NOW = datetime(2026, 12, 24, 12, tzinfo=UTC)
 REPO, SHA, TREE = "owner/repo", "a" * 40, "d" * 40
 JOBS = ["typecheck", *module["REQUIRED"]]
@@ -91,6 +92,67 @@ def test_green_release_run_is_reused():
     assert already_tested(REPO, SHA, TREE, api(), NOW)
 
 
+def test_a_non_browser_release_reuses_only_complete_python_and_proven_browser_skip():
+    browser_jobs = set(module["BROWSER_JOBS"])
+    python_jobs = [{"name": name, "conclusion": "success"} for name in JOBS if name not in browser_jobs]
+    skipped = [*python_jobs, {"name": "console-e2e", "conclusion": "skipped"}]
+    assert already_tested(REPO, SHA, TREE, api(jobs=skipped), NOW, browser=False)
+    assert not already_tested(REPO, SHA, TREE, api(jobs=skipped), NOW)
+    assert not already_tested(REPO, SHA, TREE, api(jobs=[job for job in skipped if job["name"] != "test"]),
+                              NOW, browser=False)
+    partial = [*python_jobs, {"name": "console-e2e (1)", "conclusion": "success"}]
+    assert not already_tested(REPO, SHA, TREE, api(jobs=partial), NOW, browser=False)
+
+
+@pytest.mark.parametrize(("path", "content", "expected"), [
+    ("vera3/shared/vera_shared/room/task_wait.py", "value = 1\n", False),
+    ("vera3/tests/unit/test_room.py", "def test_ok(): pass\n", False),
+    ("vera3/services/dashboard/src/dashboard/console/static/js/views/tasks.js", "export {};\n", True),
+    ("vera3/services/dashboard/src/dashboard/console/pages.py", "value = 1\n", True),
+    ("vera3/tests/unit/test_unusual_name.py", "def test_ui(chromium): pass\n", True),
+    ("vera3/scripts/ci_install.sh", "true\n", True),
+])
+def test_browser_plan_detects_changes_and_deletions(repo, path, content, expected):
+    git, commit, before, _ = repo
+    Path(path).parent.mkdir(parents=True)
+    head = commit(path, content)
+    assert browser_needed(before, head) is expected
+    git("rm", path)
+    git("commit", "-qm", "Remove file")
+    assert browser_needed(head, git("rev-parse", "HEAD")) is expected
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="bash required")
+@pytest.mark.parametrize(("event", "branch", "ui", "full", "browser"), [
+    ("pull_request", "codex/backend", False, "false", "false"),
+    ("pull_request", "codex/interface", True, "false", "true"),
+    ("pull_request", "release/1", False, "true", "false"),
+    ("pull_request", "release/2", True, "true", "true"),
+    ("push", "", False, "true", "false"),
+    ("workflow_dispatch", "", False, "true", "true"),
+])
+def test_workflow_plan_matches_pr_and_release_modes(repo, tmp_path, event, branch, ui, full, browser):
+    git, commit, before, _ = repo
+    path = "vera3/services/dashboard/src/dashboard/console/static/main.js" if ui else "vera3/worker.py"
+    Path(path).parent.mkdir(parents=True)
+    head = commit(path, "value = 1\n")
+    scripts = Path("vera3/scripts")
+    scripts.mkdir()
+    for name in ("ci_diff_base.sh", "ci_reuse_tests.py"):
+        shutil.copyfile(VERA / "scripts" / name, scripts / name)
+    workflow = yaml.safe_load((VERA.parent / ".github/workflows/deploy.yml").read_text(encoding="utf-8"))
+    plan = next(step["run"] for step in workflow["jobs"]["docs"]["steps"] if step.get("id") == "plan")
+    output = tmp_path / "plan.txt"
+    env = dict(os.environ, CI_EVENT=event, CI_HEAD_REF=branch, CI_HEAD=head, CI_BEFORE=before,
+               CI_PR_BASE=before, CI_PR_HEAD="", GITHUB_REF="", GITHUB_OUTPUT=output.as_posix(),
+               CI_LOCAL_PYTHON=Path(sys.executable).as_posix())
+    subprocess.run(["bash", "-c", 'set -e; python3() { "$CI_LOCAL_PYTHON" "$@"; };\n' + plan],
+                   check=True, env=env, capture_output=True)
+    values = dict(line.split("=", 1) for line in output.read_text().splitlines())
+    assert values["full"] == full and values["browser"] == browser
+    assert json.loads(values["collect"]) == ["test", "e2e-packages"][:2 if browser == "true" else 1]
+
+
 @pytest.mark.parametrize("run", [
     {"conclusion": "failure"}, {"conclusion": None}, {"event": "push"}, {"head_sha": "b" * 40},
     {"path": ".github/workflows/other.yml"}, {"head_branch": "claude/x"},
@@ -130,15 +192,19 @@ def test_deploy_needs_the_proof_or_every_green_test():
     workflow = yaml.safe_load(
         (VERA.parent / ".github/workflows/deploy.yml").read_text(encoding="utf-8"))
     jobs = workflow["jobs"]
-    for name in ("test-shard", "console-e2e"):
-        assert jobs[name]["if"] == "needs.docs.outputs.tested != 'true'"
+    assert "needs.docs.outputs.full == 'true'" in jobs["test-shard"]["if"]
+    assert "needs.docs.outputs.full == 'true'" in jobs["collect"]["if"]
+    assert "needs.docs.outputs.browser == 'true'" in jobs["console-e2e"]["if"]
+    assert "needs.docs.outputs.full == 'false'" in jobs["test"]["if"]
+    assert "needs['test-shard'].result == 'success'" in jobs["test"]["if"]
     expected = [f"{name} ({n})" for name in ("test-shard", "console-e2e")
                 for n in jobs[name]["strategy"]["matrix"]["shard"]]
     assert [name for name in module["REQUIRED"] if "(" in name] == expected
     condition = jobs["deploy"]["if"]
     for needed in ("needs.docs.result == 'success'", "needs.quality.result == 'success'",
                    "needs['test-shard'].result == 'success'", "needs.test.result == 'success'",
-                   "needs['console-e2e'].result == 'success'", "!cancelled()"):
+                   "needs['console-e2e'].result == 'success'", "!cancelled()",
+                   "needs.docs.outputs.browser == 'false' && needs['console-e2e'].result == 'skipped'"):
         assert needed in condition
 
 

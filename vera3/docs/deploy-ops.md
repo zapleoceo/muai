@@ -34,7 +34,10 @@ edits under `vera3/docs/` skip this workflow on pushes and pull requests.
      `test-shard` and once with those of `console-e2e` (`ci_install.sh e2e-packages`, no Chromium). An import
      error or a missing package shows in a couple of minutes instead of failing six jobs. Neither job
      needs a database. `collect` and `test-shard` set test values of `TOKEN_SECRET` and `INTERNAL_SECRET` for every folder.
-3. **`test-shard` jobs** — pytest split into three parallel jobs (live
+   An ordinary PR runs the files most affected by the diff, for up to two minutes,
+   through `affected_tests.py` in `test`. CI logs any files it leaves for the release.
+   It does not start the full collection, Postgres shards or the coverage report.
+3. **`test-shard` jobs** — the full release suite is split into three parallel jobs (live
    `pgvector/pgvector:pg16` service each, `RUN_INTEGRATION_TESTS=1`).
    `PYTEST_SHARD=k/n` keeps one shard's files (`tests/conftest.py`, layout in
    `tests/ci_shard.py`: a whole file goes to one shard, greedy by measured file
@@ -65,9 +68,10 @@ edits under `vera3/docs/` skip this workflow on pushes and pull requests.
 3c. **`console-e2e` jobs** — browser tests in Chromium, five shards the same way,
    one process each: under xdist a shard once ran past its 20 minute limit
    (23.12.2026). The job takes every `tests/unit/test_*.py` that mentions the
-   `chromium` fixture, whatever the file is called.
-   The docs, quality and typecheck jobs start together. Both test matrices
-   begin after docs, quality and collect pass.
+   `chromium` fixture, whatever the file is called. The test plan starts Chromium
+   when the diff changes interface assets, page rendering, browser tests or CI
+   files that control them. It checks both sides of the diff, including deletions.
+   A manual run or an unverified comparison base retains the browser checks.
 4. **`image-plan` and `build` jobs** — on pull requests only, the exact
    diff selects Docker images for an early build check (`push: false`).
    A `release/*` branch checks every affected image. Any other branch checks
@@ -118,7 +122,9 @@ Production releases run one at a time, so ready pull requests ship together.
    script does not prove that the reviewer is independent: the release holder checks that. The script prints every review of each SHA it took:
    read them before the merge, and once more on the batch itself, because a review can say BLOCK
    without any status check.
-2. The batch passes the full CI once, with every affected image.
+2. The batch passes the full Python/Postgres suite and coverage checks once,
+   with Chromium when the test plan detects interface changes and a build of
+   every affected image.
 3. The deploy applies the new migrations itself, after the build and before the new containers
    start ([rules](#миграции-учёт-и-дрейф)). The old code keeps running on the new schema for a
    while, and stays on it after a rollback, so a migration that breaks the running code does not
@@ -129,9 +135,11 @@ Production releases run one at a time, so ready pull requests ship together.
    commit whose first parent is the previous `master` and whose tree equals the branch
    commit's tree. `already_tested` requires a successful pull request run of
    `deploy.yml` for that commit, from a `release/*` branch of this repository, not
-   older than 24 hours. Each of the three `test-shard`, five `console-e2e`, `docs`,
-   `quality` and `test` jobs must be listed exactly once and green, in a complete
-   listing. The run must also have recorded the tree it checked out (the
+   older than 24 hours. Each of the three `test-shard`, `docs`, `quality` and
+   `test` jobs must be listed exactly once and green, in a complete listing.
+   A browser-relevant diff requires all five `console-e2e` jobs green. The same
+   classifier checks the exact master-to-release diff before reusing a run with
+   Chromium skipped. The run must also have recorded the tree it checked out (the
    `tested-tree-<SHA>` artifact), and that tree must be the one on `master`. Then `test-shard`, `test` and
    `console-e2e` are skipped; docs, quality, the deploy and its health checks run.
    Any doubt or API error means the full test run.
