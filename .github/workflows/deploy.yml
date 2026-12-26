@@ -228,9 +228,10 @@ jobs:
           TOKEN_SECRET: "00000000000000000000000000000000000000000000"
           INTERNAL_SECRET: test-internal-secret
           CONSOLE_E2E: "1"
+          TEST_FILES: ${{ toJSON(fromJSON(needs.docs.outputs.plan).browser_tests) }}
         run: |
           if [ '${{ matrix.packages }}' = e2e-packages ]; then
-            mapfile -t tests < <(grep -lw chromium tests/unit/test_*.py)
+            mapfile -t tests < <(python -c 'import json, os; print("\n".join(json.loads(os.environ["TEST_FILES"])), end="")')
           else
             tests=(tests/)
           fi
@@ -472,15 +473,9 @@ jobs:
         env:
           CONSOLE_E2E: "1"
           PYTEST_SHARD: ${{ matrix.shard }}/${{ fromJSON(needs.docs.outputs.plan).full && '5' || '1' }}
-          FULL: ${{ fromJSON(needs.docs.outputs.plan).full }}
           TEST_FILES: ${{ toJSON(fromJSON(needs.docs.outputs.plan).browser_tests) }}
-        # Отбор по фикстуре chromium, а не по имени: по маске *_browser.py 13 файлов не запускались нигде.
         run: |
-          if [ "$FULL" = true ]; then
-            mapfile -t tests < <(grep -lw chromium tests/unit/test_*.py)
-          else
-            mapfile -t tests < <(python -c 'import json, os; print("\n".join(json.loads(os.environ["TEST_FILES"])), end="")')
-          fi
+          mapfile -t tests < <(python -c 'import json, os; print("\n".join(json.loads(os.environ["TEST_FILES"])), end="")')
           if ((${#tests[@]})); then
             python -m pytest -q "${tests[@]}"
           else

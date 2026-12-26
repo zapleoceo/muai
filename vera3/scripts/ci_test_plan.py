@@ -5,6 +5,8 @@ import json
 import re
 import subprocess
 import sys
+import tokenize
+from io import StringIO
 from pathlib import Path
 from typing import Any
 
@@ -21,7 +23,12 @@ SMOKE = str(UNIT / "test_console_browser.py").replace("\\", "/")
 
 
 def browser_test(path: str, text: str) -> bool:
-    return path.endswith("_browser.py") or bool(BROWSER.search(text) or re.search(r"\bchromium\b", text))
+    if path.endswith("_browser.py") or BROWSER.search(text):
+        return True
+    return "chromium" in text and any(
+        token.type == tokenize.NAME and token.string == "chromium"
+        for token in tokenize.generate_tokens(StringIO(text).readline)
+    )
 
 
 def interface_change(path: str) -> bool:
@@ -44,7 +51,11 @@ def plan(changed: list[str], tests: dict[str, str], timings: dict[str, float], *
                   for path in changed)
     order = [] if full else ranked(changed, tests, timings)
     unit = limited([path for path in order if path not in browser_files], changed_set, 24)
-    chromium = limited([path for path in order if path in browser_files], changed_set, 8) if browser else []
+    chromium: list[str] = []
+    if browser:
+        chromium = sorted(browser_files) if full else limited(
+            [path for path in order if path in browser_files], changed_set, 8,
+        )
     if browser and not full and not chromium and SMOKE in tests:
         chromium = [SMOKE]
     return {

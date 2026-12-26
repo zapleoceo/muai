@@ -40,6 +40,7 @@ def test_interface_pr_and_release_use_different_browser_scopes(make_plan: Callab
     assert short["browser"] and short["browser_tests"] == ["tests/unit/test_kanban.py"]
     assert short["browser_shards"] == [1]
     assert full["browser"] and full["browser_shards"] == [1, 2, 3, 4, 5]
+    assert full["browser_tests"] == ["tests/unit/test_kanban.py", "tests/unit/test_other_browser.py"]
     assert full["collect"] == ["test", "e2e-packages"]
     assert make_plan([f"{SOURCE}absent_responsible.py"], tests, {}, full=True)["collect"] == ["test"]
 
@@ -51,3 +52,11 @@ def test_edited_browser_file_and_unmatched_ui_have_a_chromium_plan(make_plan: Ca
         result = make_plan([path], tests, {}, full=False)
         assert result["browser_tests"] == ["tests/unit/test_console_browser.py"]
     assert not make_plan(["vera3/services/zalo/server.mjs"], tests, {}, full=False)["browser"]
+
+
+def test_plan_unit_test_that_mentions_browser_fixtures_does_not_launch_browser(make_plan: Callable) -> None:
+    path = f"{UNIT}test_ci_test_plan.py"
+    tests = {path: 'source = "async def test_view(chromium): pass"\n# chromium\n'}
+    result = make_plan([path], tests, {}, full=False)
+    assert not result["browser"]
+    assert result["unit_tests"] == ["tests/unit/test_ci_test_plan.py"]
