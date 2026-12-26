@@ -21,10 +21,6 @@ async def ledger(sqlite_db, monkeypatch):
     return sqlite_db
 
 
-async def test_unknown_storage_is_not_an_empty_list(ledger):
-    assert await api.get_questions() == {"items": [], "has_more": False, "available": False}
-
-
 async def test_every_named_operation_is_shown_once_with_its_state(ledger):
     await create_tables()
     long = "Что это за операции? " + "очень длинный текст " * 100

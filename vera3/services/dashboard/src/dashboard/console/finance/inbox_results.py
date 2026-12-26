@@ -1,10 +1,10 @@
-"""Результаты F5 и F8 для уже видимых операций. Каждая миграция независима."""
+"""Результаты F5 и F8 для уже видимых операций."""
 from __future__ import annotations
 
 import hashlib
 import json
 
-from sqlalchemy import bindparam, inspect, text
+from sqlalchemy import bindparam, text
 from vera_shared import flags
 from vera_shared.db.engine import get_session
 from vera_shared.finance import explain_repo
@@ -13,13 +13,8 @@ from vera_shared.inbox.contracts import InboxItem
 from dashboard.event_text import one_line
 
 
-async def _available(table: str) -> bool:
-    async with get_session() as session:
-        return await (await session.connection()).run_sync(lambda conn: inspect(conn).has_table(table))
-
-
 async def _reviews(items: dict[str, InboxItem]) -> dict[int, str]:
-    if not flags.on("FINANCIER") or not await _available("financier_seen"):
+    if not flags.on("FINANCIER"):
         return {}
     stmt = text("SELECT subject, fingerprint, outcome FROM financier_seen WHERE subject IN :keys").bindparams(
         bindparam("keys", expanding=True))
@@ -45,7 +40,7 @@ async def results(items: list[InboxItem], visible: dict[int, dict], refs: set[st
     if not selected:
         return {}
     found = await _reviews(selected)
-    if flags.on("FINANCE_EXPLAIN") and await _available("fin_explanations"):
+    if flags.on("FINANCE_EXPLAIN"):
         ids = [i.tx_id for i in selected.values() if i.tx_id is not None]
         explanations = await explain_repo.visible_explanations(ids, refs)
         for item in selected.values():

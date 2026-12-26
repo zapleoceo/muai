@@ -178,6 +178,9 @@ async def test_missing_journal_is_not_shown_as_no_questions(served, chromium, sq
     monkeypatch.setenv("FINANCE_FEED", "on")
     monkeypatch.setattr(scope, "confirmed_refs", refs)
     await seed(sqlite_db, ROWS)
+    async with sqlite_db() as s:
+        await s.execute(text("DROP TABLE financier_suggestions"))
+        await s.commit()
     page, errors = await browser.open_console(chromium, served, 375, "#finance")
     try:
         view = browser.window(page, "finance").locator(".fin-page")

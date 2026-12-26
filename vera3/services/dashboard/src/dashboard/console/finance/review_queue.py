@@ -24,7 +24,6 @@ from dashboard.console.finance import (
     sources,
 )
 from dashboard.console.financier import open_questions
-from dashboard.console.financier.deps import Unavailable
 from dashboard.console.inbox import repo
 from dashboard.console.studio_team import state as st
 
@@ -129,15 +128,15 @@ async def read(month: str = "") -> dict:
         return built
 
 
-async def _asked() -> dict | Unavailable:
-    return await open_questions.open_questions() if feed.shown() else {"items": [], "has_more": False}
+async def _asked() -> dict:
+    return await open_questions.open_questions() if feed.shown() else {"items": [], "has_more": False, "available": True}
 
 
 async def counts(month: str = "") -> dict:
     """Числа для меню. `None` — неизвестно, это не ноль."""
     queue, asked = await asyncio.gather(read(month), _asked())
     numbers = {"month": queue["month"], "cursor": queue["cursor"], "review": queue["count"]}
-    if isinstance(asked, Unavailable):
+    if not asked["available"]:
         return {**numbers, "questions": None, "proposals": None, "more": False}
     questions = sum(item["kind"] == "question" for item in asked["items"])
     return {**numbers, "questions": questions, "proposals": len(asked["items"]) - questions, "more": asked["has_more"]}

@@ -99,6 +99,7 @@ async def broker(sqlite_db, monkeypatch):
     async def forbidden(*_args, **_kwargs):
         raise AssertionError("the old pass called the model")
 
+    monkeypatch.setattr(service.schema, "_checked", True)  # таблиц здесь меньше, чем на проде
     monkeypatch.setattr(service, "context", context)
     monkeypatch.setattr(service.scope, "confirmed_refs", refs)
     monkeypatch.setattr(agent, "chat_async_via_broker", forbidden)
