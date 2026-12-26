@@ -3,6 +3,7 @@ from datetime import timedelta
 
 import pytest
 import test_console_browser as browser
+from dashboard.console.inbox import marks
 from playwright.async_api import expect
 from test_inbox_dispatch import add
 from test_inbox_undecided import card, message
@@ -42,6 +43,38 @@ async def test_undecided_message_and_linked_card(served, chromium, sqlite_db, wi
         board = browser.view(page, "tasks")
         await expect(board.locator('[data-task="vera-inbox-2"]')).to_be_visible()
         await expect(board.locator('[data-task="T-free"]')).to_be_visible()
+        assert not errors
+    finally:
+        await page.context.close()
+
+
+@pytest.mark.parametrize("width", [375, 1280])
+async def test_waiting_number_is_one_and_says_when_it_is_total(served, chromium, sqlite_db, monkeypatch, width):
+    monkeypatch.setattr(marks, "UNDECIDED_LIMIT", 2)
+    await add(sqlite_db, *message(1), *message(2), *message(3))
+    page, errors = await browser.open_console(chromium, served, width, "#inbox")
+    try:
+        view = browser.view(page, "inbox")
+        await expect(view.get_by_role("button", name="Ждут решения · 2+", exact=True)).to_be_visible()
+        await expect(view.locator(".inbox-item")).to_have_count(2)
+        await view.locator(".inbox-sla summary").click()
+        note = view.locator(".inbox-sla-note")
+        await expect(note).to_contain_text("Ждут решения: 2+")
+        await expect(note).not_to_contain_text("ждут вас")
+
+        await view.get_by_role("searchbox").fill("№3")
+        await expect(view.get_by_role("button", name="Ждут решения · всего 2+", exact=True)).to_be_visible()
+        await expect(note).to_contain_text("Ждут решения: всего 2+")
+        await expect(view.locator(".inbox-item")).to_have_count(1)
+        assert await view.evaluate("el => el.scrollWidth <= el.clientWidth")
+        await browser.shot(page, f"{width}-inbox-total")
+
+        await view.get_by_role("button", name="Сбросить", exact=True).click()
+        await expect(view.get_by_role("button", name="Ждут решения · 2+", exact=True)).to_be_visible()
+        await view.get_by_role("button", name="Фильтры", exact=True).click()
+        await view.get_by_label("Источник входящих").select_option("gmail")
+        await expect(view.get_by_role("button", name="Ждут решения · всего 2+", exact=True)).to_be_visible()
+        await expect(view.locator(".inbox-item")).to_have_count(0)
         assert not errors
     finally:
         await page.context.close()
