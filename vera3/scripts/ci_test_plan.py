@@ -72,7 +72,7 @@ def main() -> None:
     base, head, event, branch = sys.argv[1:]
     changed = subprocess.check_output(["git", "diff", "--name-only", "--no-renames", "-z", base, head],
                                        encoding="utf-8").split("\0")[:-1]
-    full = event != "pull_request" or branch.startswith("release/")
+    full = event == "pull_request" and branch.startswith("release/")
     tests = {path.as_posix(): path.read_text(encoding="utf-8") for path in UNIT.glob("test_*.py")}
     timings = json.loads(Path("vera3/tests/ci_shard_timings.json").read_text(encoding="utf-8"))
     print(json.dumps(plan(changed, tests, timings, full=full), separators=(",", ":")))
