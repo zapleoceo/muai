@@ -173,6 +173,8 @@ async def test_a_refused_operation_never_returns(rules_db, clock, name):  # noqa
     for ident in (1, 2, 3):
         await _add(rules_db, ident, name=name.format(ident))
     await _pass(clock, _model(DONE)[0])
+    for row in await suggestions.open_list():  # об остальных после первого разбора спросил код
+        assert await suggestions.reject(row["id"])
     await _refuse(1, 2, 3)
     await _explain(1)
     await _add(rules_db, 4, name=name.format(4))

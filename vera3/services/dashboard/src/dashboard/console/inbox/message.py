@@ -18,8 +18,9 @@ from dashboard.console.inbox.policy import (
     SYSTEM,
     Row,
     channel,
+    names_work,
     visible,
-    work,
+    work_source,
 )
 from dashboard.event_text import describe, parse_content
 
@@ -33,7 +34,9 @@ async def _event(request: Request, event_id: int) -> Row:
     if not 0 < event_id < 2**63:
         raise HTTPException(404, _MISSING)
     rows = await repo.events(ident=event_id, sources=CHANNELS + SYSTEM, detail=True)
-    if not rows or not visible(rows[0]) or work(rows[0], await repo.work_chats()):
+    # A decided input stays readable whatever its text names: an alarm about IT STEP links to it.
+    if (not rows or not visible(rows[0]) or work_source(rows[0], await repo.work_chats())
+            or not rows[0].get("receipt") and names_work(rows[0])):
         raise HTTPException(404, _MISSING)
     return rows[0]
 

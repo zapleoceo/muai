@@ -18,7 +18,7 @@ from vera_shared.timeutil import utc_naive_now
 log = logging.getLogger(__name__)
 PASS_S = 2
 PER_PASS = 20
-Send = Callable[[str, str], Awaitable[int]]
+Send = Callable[..., Awaitable[int]]
 
 
 class SharedPause(BaseRequestMiddleware):
@@ -52,7 +52,7 @@ async def deliver_due(send: Send, now: datetime) -> int:
             break
         receipt, error = None, None
         try:
-            receipt = await send(mail.html, mail.plain)
+            receipt = await send(mail.html, mail.plain, **({"reply_to": mail.reply_to} if mail.reply_to else {}))
             sent += 1
         except Exception as exc:
             error = exc

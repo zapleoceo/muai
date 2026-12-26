@@ -17,7 +17,7 @@ from vera_shared.room.source_kind import HUMAN
 from vera_shared.room.task_events import record_event
 from vera_shared.room.task_status import OPEN
 from vera_shared.room.tasks import StaleLease, TaskBusy, TaskNotFound, _locked, task_dict
-from vera_shared.room.transitions import HANDOFF, LEASE, SESSION, By, drop_lease, return_to_queue
+from vera_shared.room.transitions import HOLDER, By, drop_lease, return_to_queue
 from vera_shared.timeutil import utc_naive_now
 
 STOP_SOURCES = ("host_rebooted_observed", "session_closed_observed",
@@ -96,7 +96,7 @@ async def recover(*, room: str, task_id: str, expected_fencing_token: int,
         prior = {"holder": row.lease_holder, "fencing_token": row.fencing_token,
                  "pending_handoff_to": row.pending_handoff_to}
         row.fencing_token = (row.fencing_token or 0) + 1
-        drop_lease(row, (*LEASE, *SESSION, *HANDOFF))
+        drop_lease(row, HOLDER)
         row.recovery_hold = True
         row.updated_at = now
         await record_event(s, room=room, task_id=task_id, kind="recovered", agent=OWNER_AGENT,
@@ -148,7 +148,7 @@ async def start(*, room: str, task_id: str, expected_fencing_token: int,
             changes["wait_cleared"] = True
         if status == "open" and row.status != "open":
             changes["status"] = {"to": OPEN, "from": return_to_queue(
-                row, by=By.OWNER_START, reset=(), now=utc_naive_now())}
+                row, by=By.OWNER_START, now=utc_naive_now())}
         if auto_pickup != "keep":
             new = auto_pickup == "on"
             changes["auto_pickup"] = {"from": bool(row.auto_pickup), "to": new}

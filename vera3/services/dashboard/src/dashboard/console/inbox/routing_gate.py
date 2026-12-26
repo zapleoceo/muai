@@ -14,13 +14,20 @@ from vera_shared.inbox.clarification import owner_answer, request_clarification
 from vera_shared.inbox.wake import TRIAGE
 from vera_shared.office import pm_access
 from vera_shared.office.intake_common import office_room
+from vera_shared.office.request_terms import from_owner
 from vera_shared.office.self_pickup import is_self_pickup
 from vera_shared.room.messages import add_message
 from vera_shared.room.personal import private_project
 from vera_shared.voice_help.attest_state import attestation_for
 
 from dashboard.console.inbox import markers
-from dashboard.console.inbox.policy import Row, linked_history, signals, visible, work
+from dashboard.console.inbox.policy import (
+    Row,
+    linked_history,
+    signals,
+    visible,
+    work_source,
+)
 from dashboard.console.inbox.triage_mode import unified
 from dashboard.console.studio_team import state as st
 
@@ -150,7 +157,7 @@ async def _facts(db: AsyncSession, row: Row) -> tuple[policy.ProjectChoice, poli
         return None
     fresh = {**row, "project": event.project, "meta": event.metadata_, "account": event.account,
              "source": event.source, "triage": event.triage_metadata, "content": (event.content_text or "")[:4000]}
-    if not visible(fresh) or linked_history(fresh) or work(fresh, set()):
+    if not visible(fresh) or linked_history(fresh) or work_source(fresh, set()):
         return None
     choice = await policy.resolve_project(fresh, session=db)
     return choice, await policy.load_policy(choice.project, "dispatcher", session=db)
@@ -202,8 +209,12 @@ async def notify(db: AsyncSession, task: RoomTaskRow, ident: int) -> bool:
     return True
 
 
+def by_owner(row: Row) -> bool:
+    return from_owner(row.get("source"), row.get("meta"))
+
+
 async def pm_task(ident: int, project: str, role: str, goal: str, priority: int,
-                  answer: str | None = None) -> str | None:
+                  answer: str | None = None, *, trusted: bool = False) -> str | None:
     from dashboard.console import office_pm
 
     title = f"Проверка входящего №{ident}"
@@ -211,7 +222,7 @@ async def pm_task(ident: int, project: str, role: str, goal: str, priority: int,
         return None
     return await office_pm.enqueue(task_id=f"vera-inbox-{ident}", project=project, title=title,
                                    goal=goal, event_id=ident, priority=owner_priority(priority, answer),
-                                   trusted=False)
+                                   trusted=trusted)
 
 
 async def defer_pm_link(card: str, ident: int) -> bool:

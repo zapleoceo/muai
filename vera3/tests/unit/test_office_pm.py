@@ -11,6 +11,7 @@ from sqlalchemy import select
 from test_inbox_dispatch import add
 from test_inbox_routing import here
 from vera_shared.db.models_room import RoomMessageRow, RoomTaskEventRow
+from vera_shared.office.request_terms import terms
 
 pytestmark = pytest.mark.asyncio
 
@@ -75,7 +76,7 @@ async def test_pm_unknown_project_bad_brief_and_crash(sqlite_db, monkeypatch):
         assert not await db.scalar(select(pm.Task))
 
 
-async def test_external_signal_only_assessment(sqlite_db, monkeypatch):
+async def test_external_signal_is_done_with_the_terms(sqlite_db, monkeypatch):
     subscription(monkeypatch)
     key = await pm.enqueue(task_id="vera-inbox-3", project="Vera", title="Пульт", goal="Оценить", event_id=3)
     assert await pm.tick()
@@ -84,8 +85,8 @@ async def test_external_signal_only_assessment(sqlite_db, monkeypatch):
     await retry(key)
     async with sqlite_db() as db:
         task = (await db.scalars(select(pm.Task))).one()
-        assert "Только внутренняя оценка" in task.next_action
-        assert "qa_required" not in await db.scalars(select(RoomTaskEventRow.kind))
+        assert terms(owner=False) in task.next_action
+        assert "qa_required" in await db.scalars(select(RoomTaskEventRow.kind))
 
 
 @pytest.mark.parametrize("title", ["Не работает отчёт", "Добавить выгрузку", "development", "Баг", "Не хватает функции"])

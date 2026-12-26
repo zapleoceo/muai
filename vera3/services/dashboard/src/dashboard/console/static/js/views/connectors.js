@@ -11,7 +11,7 @@ import { gmailMailboxes } from "./connectorGmail.js";
 import { telegramAccounts } from "./connectorTelegram.js";
 import { duetWakeSection } from "./duetWake.js";
 import { sitesSection } from "./sites.js";
-import { whatsappAccounts, whatsappForm } from "./connectorWhatsApp.js";
+import { refusedNote, whatsappAccounts, whatsappForm } from "./connectorWhatsApp.js";
 
 const rowKey = s => s.id ? s.key + "-" + s.id : s.key;
 const descriptions = {
@@ -95,6 +95,7 @@ function entry(s, view) {
   const [type, purpose, guide] = descriptions[s.key];
   panel.append(deviceInfo(s),
     ...(s.key === "listener" ? [] : [h("div", {}, h("strong", {}, type), note(purpose))]), h("p", {}, hint(s, guide)));
+  if (s.key === "whatsapp" && s.rejected > 0) panel.append(refusedNote(s));
   if (s.key === "listener") {
     const actions = deviceActions(s, view);
     if (actions) panel.append(actions);

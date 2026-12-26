@@ -248,3 +248,18 @@ async def test_released_question_cannot_discard_answer_or_use_resumed_handle(sql
     with pytest.raises(StaleLease):
         await qt.room_task_answer_ack("T1", token, qid, CLAUDE, withdraw=True, instance=new)
     assert (await questions.questions_of("main", "T1"))[0]["status"] == "answered"
+
+
+async def test_the_author_retracts_a_question_of_a_card_returned_to_the_queue(sqlite_db):
+    """The return erases the holder, the question still names its instance and epoch."""
+    from vera_shared.room.transitions import By, return_to_queue
+
+    handle, other = [(await register_instance(principal="claude"))["instance"] for _ in range(2)]
+    token = (await r.room_task_claim("T1", CLAUDE, instance=handle))["task"]["fencing_token"]
+    qid = (await qt.room_task_ask("T1", token, CLAUDE, "?", instance=handle))["question"]["qid"]
+    async with get_session() as s:
+        return_to_queue(await s.get(RoomTaskRow, ("main", "T1")), by=By.JANITOR, now=utc_naive_now())
+    with pytest.raises(StaleLease):
+        await qt.room_task_answer_ack("T1", token, qid, CLAUDE, withdraw=True, instance=other)
+    got = await qt.room_task_answer_ack("T1", token, qid, CLAUDE, withdraw=True, instance=handle)
+    assert got["question"]["status"] == "withdrawn" and (await task_row()).status == "open"

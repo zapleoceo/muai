@@ -16,7 +16,7 @@ from typing import Any
 
 from vera_hub.caller import with_caller
 from vera_hub.errors import UpstreamError
-from vera_hub.upstream_http import CLIENT_INFO, PROTOCOL_VERSION, is_reply
+from vera_hub.upstream_http import CLIENT_INFO, PROTOCOL_VERSION, is_reply, result_of
 
 log = logging.getLogger(__name__)
 
@@ -114,14 +114,7 @@ class StdioUpstream:
             msg = await fut
         finally:
             self._pending.pop(rid, None)
-        if "error" in msg:
-            err = msg["error"] if isinstance(msg["error"], dict) else {}
-            raise UpstreamError("rpc", str(err.get("message", "upstream error")),
-                                int(err.get("code", -32000)))
-        result = msg.get("result")
-        if not isinstance(result, dict):
-            raise UpstreamError("protocol", "upstream result is not an object")
-        return result
+        return result_of(msg)
 
     async def request(self, method: str, params: dict[str, Any],
                       extra: dict[str, str] | None = None) -> dict[str, Any]:

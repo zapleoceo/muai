@@ -197,7 +197,7 @@ async def test_a_finished_card_is_never_returned_to_the_queue(pg_db, finish):
 async def test_a_new_holder_and_a_return_to_the_queue_do_not_mix(pg_db):
     from vera_shared.db.models_room import RoomTaskRow
     from vera_shared.room import tasks
-    from vera_shared.room.transitions import LEASE, By, return_to_queue
+    from vera_shared.room.transitions import By, return_to_queue
 
     token = await _held_card(pg_db)
     await expire(pg_db, "race")
@@ -207,7 +207,7 @@ async def test_a_new_holder_and_a_return_to_the_queue_do_not_mix(pg_db):
             row = await s.get(RoomTaskRow, (R, "race"), with_for_update=True)
             if row.lease_until and row.lease_until > utc_naive_now():
                 return "занята"
-            return return_to_queue(row, by=By.WATCHDOG, reset=LEASE, now=utc_naive_now())
+            return return_to_queue(row, by=By.WATCHDOG, now=utc_naive_now())
 
     done, row = await _racing(
         pg_db, tasks.claim(room=R, task_id="race", agent="codex", lease_seconds=600), back())

@@ -31,6 +31,8 @@ CREATE TABLE fin_transactions (id bigint PRIMARY KEY, account_id bigint, op_type
   amount numeric(38, 8), currency varchar(16), counterparty_raw text, description text);
 INSERT INTO fin_accounts VALUES (1, 'Mine', 'mono:mine');
 INSERT INTO fin_transactions VALUES (1, 1, 'statement', now(), current_date, -777.125, 'UAH', 'Secret Shop', NULL);
+ALTER TABLE fin_transactions ADD COLUMN status text, ADD COLUMN explained_by text, ADD COLUMN explanation text,
+  ADD COLUMN explained_at timestamp, ADD COLUMN updated_at timestamp;
 """
 INBOX = """
 CREATE TABLE inbox_items (id bigint PRIMARY KEY, tx_id bigint, summary text, status text, reaction text, source text,

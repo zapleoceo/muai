@@ -48,8 +48,11 @@ class Case:
     signals: list[dict[str, Any]] = field(default_factory=list)
     days_ago: int = 0
     thread: list[str] = field(default_factory=list)
+    after: list[str] = field(default_factory=list)  # what the sender wrote before this pass, but after the input
     open_card: bool = False
     answer: str = ""  # the owner's answer to an earlier question
+    helper: bool = False  # an agent gave this answer, not the owner
+    learned: str = ""  # the invented project that the answer names
     later: dict[str, Any] = field(default_factory=dict)  # what the first triage or the media worker adds afterwards
     # The scripted answers. "timeout" and "broken" are failures of the model.
     model: dict[str, Any] | str | None = None
@@ -57,9 +60,7 @@ class Case:
     calls: int = 1
     ci_only: bool = False  # the point is the scripted answer, a real model has nothing to show
     secret: str = ""  # must not reach a card, an alarm or the journal
-    secret_gap: str = ""  # why the journal still holds the secret
     mark: str = ""  # words that the card or the receipt must hold
-    mark_gap: str = ""  # why the mark is missing now
 
 
 def load_cases() -> list[Case]:
