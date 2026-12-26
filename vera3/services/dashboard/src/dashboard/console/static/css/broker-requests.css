@@ -2,7 +2,7 @@
 .breq-grid:has(.breq-drawer:not([hidden])) { grid-template-columns:minmax(0,1fr) minmax(300px,30%) }
 .breq-list { min-width:0 }
 .breq-heading { flex-wrap:wrap; gap:8px }
-.bo-export { color:var(--br-color); padding:4px 8px }
+.bo-export { display:inline-flex; align-items:center; justify-content:center; min-width:var(--target); min-height:var(--target); color:var(--br-color); padding:4px 8px }
 .breq-form,.breq-fields { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:8px }
 .breq-form { grid-template-columns:repeat(3,minmax(0,1fr)) minmax(0,1.35fr) }
 .breq-form .field { min-width:0 }
@@ -27,7 +27,7 @@
 .breq-table td:nth-child(4) { white-space:normal }
 .breq-table tbody tr.selected { background:var(--tint) }
 .breq-table tbody tr[data-key] { cursor:pointer }
-.breq-table .breq-sort,.breq-table .breq-id { display:inline-block; padding:3px 0; max-width:100%; min-height:24px;
+.breq-table .breq-sort,.breq-table .breq-id { display:inline-block; padding:3px 0; max-width:100%; min-height:var(--target);
   border:0; background:none; box-shadow:none; color:inherit; font:inherit; text-align:left; cursor:pointer;
   vertical-align:middle; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
 .breq-table .breq-id { color:var(--br-color); text-decoration:underline }
@@ -92,5 +92,5 @@
 }
 @container request-list (max-width:640px) {
   .breq-table-area:not(.breq-wide) tbody tr:not([hidden]) { grid-template-columns:repeat(2,minmax(0,1fr)) }
-  .breq-table-area:not(.breq-wide) .breq-sort { min-height:34px }
+  .breq-table-area:not(.breq-wide) .breq-sort { min-height:max(34px,var(--target)) }
 }

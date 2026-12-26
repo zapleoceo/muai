@@ -1,7 +1,7 @@
 .sniffer{display:grid;align-content:start;gap:14px;min-width:0;max-width:100%}
 .sniffer h2,.sniffer h3,.sniffer p{margin:0}
 .sniffer .sn-toolbar,.sniffer .sn-tabs,.sniffer .sn-strip,.sniffer .sn-buttons,.sniffer .sn-filters{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
-.sniffer .sn-tabs a,.sniffer .sn-back{padding:4px 12px;border-radius:var(--radius-pill)}
+.sniffer .sn-tabs a,.sniffer .sn-back{display:inline-flex;align-items:center;min-height:var(--target);padding:4px 12px;border-radius:var(--radius-pill)}
 .sniffer .sn-tabs a[aria-current=page]{background:var(--tint);color:var(--accent);font-weight:var(--fw-semibold)}
 .sniffer .sn-content,.sniffer .sn-section{display:grid;min-width:0;gap:9px}
 .sniffer .sn-section{padding:11px 0;border-top:1px solid var(--line)}
