@@ -287,6 +287,32 @@ async def test_lost_board_change_does_not_hide_the_board(served, chromium, early
         await page.context.close()
 
 
+async def test_board_closed_by_a_refusal_stays_closed_until_a_good_read(served, chromium):
+    """403 убирает доску. Следующий сбой 503 её не возвращает, возвращает удачное чтение."""
+    answers, routes = {"status": 200}, _routes()
+    changes = routes["**/console/api/queue/changes*"]
+
+    async def refusing(route):
+        status = answers["status"]
+        await (changes(route) if status == 200 else route.fulfill(status=status, json={"detail": "Синтетический отказ"}))
+
+    routes["**/console/api/queue/changes*"] = refusing
+    page, errors = await _open(chromium, served, 1280, {"inbox_error": False, "routes": routes})
+    store = f'import("/console/static/{STATIC_VERSION}/js/store.js")'
+    try:
+        card = page.locator("#launcher .vo-office .vo-hall .vo-person").filter(has_text="Собрать отчёт")
+        await expect(card).to_have_count(1)
+        for status, shown in ((403, 0), (503, 0), (200, 1)):
+            answers["status"] = status
+            await page.evaluate(f'{store}.then(({{store}}) => store.topic("tasks", "s{status}"))')
+            await expect(card).to_have_count(shown)
+            state = await page.evaluate(f'{store}.then(({{store}}) => store.get("tasks").denied)')
+            assert state is (shown == 0)
+        assert not errors
+    finally:
+        await page.context.close()
+
+
 async def test_free_needs_fresh_sessions_and_an_empty_office_says_so(served, chromium):
     page, errors = await _open(chromium, served, 1280, {"inbox_error": False, "routes": _routes(0)})
     try:

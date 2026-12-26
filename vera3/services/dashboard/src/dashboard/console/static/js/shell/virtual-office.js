@@ -294,7 +294,7 @@ export function virtualOffice(ctx,visible) {
   }
 
   function board(current) {
-    if ([401,403].includes(current.error?.status)) {
+    if (current.denied) {
       delete data.board;
       settle();
     } else if (current.lost) {
