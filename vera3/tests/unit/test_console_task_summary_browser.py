@@ -321,7 +321,8 @@ async def test_board_names_the_executor_once(served, chromium, width):
         }.items():
             await expect(board.locator(f"[data-task={ident}] .executor-line")).to_have_text(lines)
         await expect(board).not_to_contain_text("Acer_Project_Cleanup")
-        await expect(board).not_to_contain_text("Отвечает")
+        await expect(board.locator("[data-task=two]")).to_contain_text("Отвечает Дот")
+        await expect(board.locator("[data-task=same]")).not_to_contain_text("Отвечает")
         for theme in ("dark", "light"):
             await page.evaluate("dark => document.body.classList.toggle('dark', dark)", theme == "dark")
             colours = await board.locator(".status").evaluate_all("nodes => nodes.map(n => [n.closest('[data-task]').dataset.task, getComputedStyle(n).color])")
