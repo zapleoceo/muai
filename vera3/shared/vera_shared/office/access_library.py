@@ -8,6 +8,8 @@ from typing import Any
 from sqlalchemy.exc import SQLAlchemyError
 
 from vera_shared.db.engine import get_session
+from vera_shared.db.models_room import RoomTaskRow
+from vera_shared.office.pm_estimates import has_pm_ref, pm_rows, shown_estimate
 from vera_shared.office.routing import policy_repo
 from vera_shared.office.routing.project_key import project_key_or_none
 
@@ -53,4 +55,16 @@ async def assignment_view(task: dict[str, Any] | None, recipient: str) -> dict[s
                             if key in principals]
                 if contacts:
                     guide["office_routing_contacts"] = contacts
-    return {**task, "access_guide": guide}
+    extra = {}
+    if has_pm_ref(task["task_id"], task.get("refs") or []):
+        key = task["room"], task["task_id"]
+        try:
+            async with asyncio.timeout(1), get_session() as session:
+                current = await session.get(RoomTaskRow, key)
+                if current and current.lease_holder == recipient and current.fencing_token == task["fencing_token"]:
+                    prepared = (await pm_rows(session, [current])).get(key, {})
+                    if preliminary := shown_estimate(prepared):
+                        extra["pm_work_estimate"] = preliminary
+        except (TimeoutError, SQLAlchemyError):
+            _LOG.warning("Office preliminary estimate unavailable")
+    return {**task, "access_guide": guide, **extra}

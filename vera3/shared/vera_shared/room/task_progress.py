@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.office.batch_claims import keep_waiting, not_its_turn
+from vera_shared.office.pm_estimates import pm_rows, shown_estimate
 from vera_shared.room import estimate
 from vera_shared.room.owner_block import BY_HOLDER, PAUSE_KINDS, OwnerBlock, owner_block
 from vera_shared.room.task_errors import TaskBusy
@@ -73,7 +74,12 @@ async def estimate_held(s: AsyncSession, row: RoomTaskRow, *, remaining_hours: f
         raise ValueError("attested task permits only receipt completion")
     hours = estimate.hours(remaining_hours)
     reason = (estimate_reason or "").strip()
-    if hours != row.estimate_hours and not reason:
+    previous = row.estimate_hours
+    if previous is None and not reason:
+        pm = (await pm_rows(s, [row])).get((row.room, row.task_id), {})
+        if initial := shown_estimate(pm):
+            previous = initial["hours"]
+    if hours != previous and not reason:
         raise ValueError("Укажите причину новой оценки в estimate_reason.")
     data = estimate.record(row, hours, reason)
     if not data:

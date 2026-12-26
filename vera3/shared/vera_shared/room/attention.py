@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, TypedDict
 
 if TYPE_CHECKING:
     from vera_shared.office.batch_stages import Stage
@@ -33,6 +33,13 @@ NEEDS_ATTENTION = (UNASSIGNED, STALE_PROGRESS, LEASE_EXPIRED, NEEDS_OWNER, RECOV
 BoardStage = Literal["new", "work", "check", "release", "waiting", "me", "stuck", "paused", "done"]
 
 
+class BoardAction(TypedDict):
+    role: str
+    actor: str | None
+    availability: Literal["leased", "reserved", "configured", "unknown"]
+    condition: str | None
+
+
 @dataclass(frozen=True)
 class Attention:
     state: str
@@ -47,7 +54,10 @@ class Attention:
     question_blocked: bool = False  # Duet и Dot не ответили и на повтор либо вопрос решается в Jira: в Пульте это блокер
     dependency_blocked: bool = False  # только отображение: битая зависимость
     board_stage: BoardStage | None = None
+    board_action: BoardAction | None = None
     batch_stage: Stage | None = None
+    estimate_pending: bool = False
+    pm_work_estimate: dict[str, Any] | None = None
 
 
 def humanize(delta: timedelta) -> str:
@@ -159,6 +169,9 @@ def attention_dict(a: Attention) -> dict[str, Any]:
             label += f" до {a.snoozed_until:%d.%m.%Y %H:%M} UTC"
     return {"state": state, "label": label, "owner_signal": signal,
             "board_stage": a.board_stage,
+            "board_action": a.board_action,
+            "estimate_pending": a.estimate_pending,
+            "pm_work_estimate": a.pm_work_estimate,
             "owner_paused": a.owner_paused,
             "snoozed_until": a.snoozed_until.isoformat() if a.snoozed_until else None,
             "since": since.isoformat() if since else None,

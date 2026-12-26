@@ -10,6 +10,7 @@ from dashboard.console.queue_view import board_view
 from dashboard.console.task_estimate import task_estimate
 from mcp.server.mcpserver.exceptions import ToolError
 from vera_mcp import short_task_update
+from vera_shared.db.models_console import ConsoleStudioItemRow
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
 from vera_shared.room import estimate, task_progress, task_wait, tasks
 
@@ -68,6 +69,22 @@ async def test_estimate_on_a_renewing_claim_is_kept_in_the_journal(sqlite_db):
     assert [e["kind"] for e in events] == ["created", "claimed", "metadata_updated"]
     assert events[-1]["data"] == {"metadata_changed": True, "estimate_hours": 5,
                                   "previous_estimate_hours": 2}
+
+
+async def test_claim_confirms_the_pm_estimate_or_records_why_it_changed(sqlite_db):
+    async with sqlite_db() as db:
+        db.add(RoomTaskRow(**KEY, created_by="dot", status="open",
+                           refs=[{"kind": "source", "ref": "office_pm:est"}]))
+        db.add(ConsoleStudioItemRow(kind="office_pm", id="est",
+                                    body={"project": None, "work_estimate": {"hours": 2, "reason": "Тесты"}}))
+    args = {**KEY, "agent": "dot", "lease_seconds": 600}
+    with pytest.raises(ValueError, match="estimate_reason"):
+        await tasks.claim(**args, estimate_hours=3)
+    assert await log() == []
+    held = await tasks.claim(**args, estimate_hours=2)
+    assert held["fencing_token"] == 1 and held["estimate_hours"] == 2
+    await tasks.claim(**args, estimate_hours=3, estimate_reason="Дополнительная проверка")
+    assert (await log())[-1]["data"]["estimate_reason"] == "Дополнительная проверка"
 
 
 async def test_changing_only_the_estimate_preserves_the_wait_and_progress(sqlite_db, monkeypatch):

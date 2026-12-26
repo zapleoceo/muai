@@ -747,8 +747,7 @@ async def test_every_office_section_and_owner_actions(served, chromium, width):
     await directory.locator('.ag-found[data-key*="s-1"]').wait_for()
     await shot(page, f"{width}-executors")
 
-    await go(page, "office", "tasks")
-    await view(page, "tasks").get_by_role("button", name=re.compile("^SLA")).click()
+    await page.goto(f"{served}/console/#sla")
     await view(page, "sla").get_by_role("heading", name="Все задачи Офиса по дням").wait_for()
 
     await go(page, "office", "connectors")
@@ -793,15 +792,16 @@ async def test_studio_apps_render_their_sections(served, chromium, width):
     await directory.locator(".ag-found").click()
     await window(page, "team").locator(".am-panel").get_by_role("button", name="Права и связи").wait_for()
 
-    # «Новая задача» у доски (на телефоне «Создать» в верхней панели скрыт) — форма Studio,
-    # задача уходит в очередь и открывается наша карточка
-    await go(page, "office", "tasks")
-    await view(page, "tasks").locator("[data-new-task]").click()
-    form = page.locator("dialog.sheet")
-    await form.get_by_placeholder("Что нужно сделать?").fill("Офис")
-    await form.locator("textarea").fill("Тестовый результат")
-    await form.locator("button[type='submit']").click()
-    await page.locator("[data-card='task:main:T-free']").get_by_text("Свободная <b>задача</b>").first.wait_for()
+    create = page.locator("#bar").get_by_role("button", name="Создать")
+    if await create.is_visible():
+        await go(page, "office", "tasks")
+        await create.click()
+        await page.locator("#popover").get_by_role("button", name="Новая задача").click()
+        form = page.locator("dialog.sheet")
+        await form.get_by_placeholder("Что нужно сделать?").fill("Офис")
+        await form.locator("textarea").fill("Тестовый результат")
+        await form.locator("button[type='submit']").click()
+        await page.locator("[data-card='task:main:T-free']").get_by_text("Свободная <b>задача</b>").first.wait_for()
 
     theme = page.get_by_role("button", name="Тёмная тема")
     assert await theme.get_attribute("aria-pressed") == "true"
@@ -813,7 +813,7 @@ async def test_studio_apps_render_their_sections(served, chromium, width):
 
 
 @pytest.mark.parametrize("width", [375, 1280])
-async def test_kanban_all_tasks_and_sla_without_filters(served, chromium, width):
+async def test_kanban_all_tasks_with_one_search_field(served, chromium, width):
     await tasks.claim(room="main", task_id="T-work", agent="codex", lease_seconds=60,
                       title="Рабочая задача", paths=["D:/Projects/SintOS/api"])
     await tasks.release(room="main", task_id="T-work", agent="codex", fencing_token=1,
@@ -824,10 +824,10 @@ async def test_kanban_all_tasks_and_sla_without_filters(served, chromium, width)
     await board.locator("[data-task='T-work']").wait_for()
     await board.locator("[data-task='T-held']").wait_for()
     assert not await view(page, "tasks").get_by_role("group", name="Область").count()
-    for label in ("Тип", "Проект"):
-        assert await view(page, "tasks").get_by_label(label, exact=True).input_value() == ""
+    bar = view(page, "tasks").locator(".kbar")
+    assert await bar.locator(":scope > *").count() == 1
+    await bar.get_by_role("searchbox", name="Поиск задач").wait_for()
     assert not await window(page, "office").locator("[data-tab='sla']:visible").count()
-    await view(page, "tasks").get_by_role("button", name=re.compile("^SLA")).wait_for()
     await page.reload()
     await board.locator("[data-task='T-work']").wait_for()
     await board.locator("[data-task='T-work']").click()
@@ -1269,7 +1269,8 @@ async def test_late_agent_save_does_not_close_the_new_task_draft(served, chromiu
     await panel.locator("button[type='submit']").click()
     # пока сохранение агента в пути — в Офисе начат черновик новой задачи
     await go(page, "office", "tasks")
-    await view(page, "tasks").locator("[data-new-task]").click()
+    await page.locator("#bar").get_by_role("button", name="Создать").click()
+    await page.locator("#popover").get_by_role("button", name="Новая задача").click()
     draft = page.locator("dialog.sheet")
     await draft.get_by_placeholder("Что нужно сделать?").fill("Черновик")
     await page.wait_for_function("() => !document.querySelector('.win[data-win=team] .inspector[open]')", timeout=5000)
@@ -1961,7 +1962,7 @@ async def test_background_patch_keeps_board_card_and_cursor(served, chromium, wi
     board = view(page, "tasks")
     row = board.locator("[data-task=T-held]")
     await row.wait_for()
-    # Project options and SLA load independently of the board. Observe only the later patch.
+    # Observe only the later patch.
     await page.wait_for_load_state("networkidle")
     await page.evaluate("emit('hello', 10)")
     await row.focus()

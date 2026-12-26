@@ -90,13 +90,6 @@ async def test_titles_follow_the_board(served, chromium, width) -> None:
         await root.locator("[data-column=waiting]").scroll_into_view_if_needed()
         await browser.shot(page, f"{width}-column-time")
 
-        project = root.get_by_role("combobox", name="Проект")
-        await project.select_option(label="Other")
-        await shows("work", "В работе (2 ч)", 1)
-        await shows("waiting", "Ждут события (3 дн)", 1)
-        await project.select_option("")
-        await shows("work", "В работе (15 мин — 2 ч)", 3)
-
         page.on("request", lambda request: calls.append(request.url) if "/api/queue/" in request.url else None)
         await page.clock.run_for(5 * 60_000)  # the time goes by, the board is the same
         await shows("waiting", "Ждут события (5 мин — 3 дн)", 2)

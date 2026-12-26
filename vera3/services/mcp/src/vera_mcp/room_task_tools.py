@@ -76,13 +76,15 @@ async def room_task_claim(
     account: Annotated[str | None, Field(max_length=64)] = None,
     instance: Instance = None, takeover: bool = False,
     estimate_hours: float | str | None = None,
+    estimate_reason: Annotated[str | None, Field(max_length=500)] = None,
 ) -> dict[str, Any]:
     """Захватить задачу в аренду; верни fencing_token (и instance, если он есть) во все последующие правки. Повтор тем же экземпляром продлевает аренду; после reconnect повторный claim новым handle переносит аренду (fencing растёт). takeover=true — забрать аренду у своего потерянного экземпляра. estimate_hours — сколько часов твоей работы (не человека) нужно до готовности; можно указать позже. Claim a task lease."""
     # Registration: `require_executor` refuses before this line, it wraps every call of this tool.
     task = await tasks.claim(room=_room(room), task_id=task_id, agent=client_of(ctx),
                              lease_seconds=lease_seconds, title=title, paths=paths,
                              session=check_session(client_of(ctx), session), account=account,
-                             instance=instance, takeover=takeover, estimate_hours=estimate_hours)
+                             instance=instance, takeover=takeover, estimate_hours=estimate_hours,
+                             estimate_reason=estimate_reason)
     hint = estimate.hint_field(task.pop("estimate_hint", None))
     if warning := task.pop("warning", None):
         hint = {**hint, "warning": warning}

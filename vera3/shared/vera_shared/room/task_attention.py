@@ -22,8 +22,11 @@ from vera_shared.db.models_room import (
 )
 from vera_shared.office import pm_engine
 from vera_shared.office.batch_stages import NOT_STARTED, Stage, batch_stages
+from vera_shared.office.dispatcher_names import DISPATCHER, DISPATCHERS
+from vera_shared.office.pm_estimates import MISSING_ESTIMATE, pm_rows, shown_estimate
 from vera_shared.office.question_route import jira_only
 from vera_shared.office.revision_snapshot import Pair, Snapshot, read_snapshots
+from vera_shared.redact_view import redact_view
 from vera_shared.room.attention import (
     BLOCKED,
     CANCELLED,
@@ -37,6 +40,7 @@ from vera_shared.room.attention import (
     UNASSIGNED,
     WAITING,
     Attention,
+    BoardAction,
     BoardStage,
     attention,
     attention_dict,
@@ -54,6 +58,9 @@ from vera_shared.room.owner_block import (
     snooze_of,
 )
 from vera_shared.room.personal import is_personal
+from vera_shared.room.qa_independence import LEASE as QA_LEASE
+from vera_shared.room.qa_independence import RESERVE as QA_RESERVE
+from vera_shared.room.qa_switch import engine_takes
 from vera_shared.room.release_wait import release_ref
 from vera_shared.room.review_guard import SUBMISSIONS, hand_in_news, handed_in
 from vera_shared.room.task_view import task_dict
@@ -113,6 +120,56 @@ def _board_stage(row: RoomTaskRow, att: Attention, now: datetime, marks: dict[st
     if att.state == UNASSIGNED or not row.lease_holder:
         return "new"
     return "work"
+
+
+def _board_action(row: RoomTaskRow, att: Attention, stage: BoardStage, now: datetime,
+                  qa: LastEvent | None, snapshot: Snapshot | None, pending: bool) -> BoardAction | None:
+    """Show an actual next role and only identify a person when the Room records one."""
+    if stage == "done":
+        return None
+    held = row.lease_holder if row.lease_until and row.lease_until > now else None
+    if stage == "paused":
+        owner = "owner" if att.owner_paused else held
+        return {"role": "Пауза", "actor": owner, "availability": "configured" if att.owner_paused
+                else "leased" if held else "unknown", "condition": "Подтвердить продолжение"}
+    if stage == "me":
+        actor = att.question_with or row.waiting_decision_owner or "owner"
+        return {"role": "Ответ", "actor": redact_view(actor), "availability": "configured", "condition": "Дать ответ"}
+    if stage == "new" and pending:
+        return {"role": "Подготовка", "actor": pm_engine.PM, "availability": "configured", "condition": MISSING_ESTIMATE}
+    if stage == "check":
+        data = (qa[3] or {}) if qa else {}
+        if qa and qa[1] == "qa_fallback" and data.get("manual") and qa[2] + QA_RESERVE > now:
+            actor = data.get("recipient")
+            if isinstance(actor, str) and actor:
+                return {"role": "ОТК", "actor": redact_view(actor), "availability": "reserved",
+                        "condition": "Записать независимый вердикт по текущему SHA"}
+        if qa and qa[1] in ("qa_submitted", "qa_running"):
+            running = qa[1] == "qa_running" and qa[2] + QA_LEASE > now
+            engine = bool(data.get("run")) if running else engine_takes(row.task_id, qa[1], data)
+            return {"role": "ОТК", "actor": "Движок департаментов" if engine else "MCP ОТК",
+                    "availability": "reserved" if running else "configured",
+                    "condition": "Проверить CI и записать независимый вердикт по текущему SHA"}
+        return {"role": "ОТК", "actor": None, "availability": "unknown",
+                "condition": "Повторно проверить изменившийся SHA" if qa and _head_changed(qa, snapshot)
+                else "Проверить CI и записать независимый вердикт по текущему SHA"}
+    if stage == "release":
+        condition = "Подтвердить выпуск в прод и зафиксировать результат"
+        if qa and qa[1] == "qa_deployed":
+            condition = "Закрыть карточку и зафиксировать результат после выкладки"
+        return {"role": "Координатор выпуска", "actor": None, "availability": "unknown", "condition": condition}
+    if stage == "waiting":
+        actor = row.waiting_decision_owner
+        return {"role": "Ожидание", "actor": redact_view(actor) if actor else None,
+                "availability": "configured" if actor else "unknown", "condition": None}
+    if stage == "stuck":
+        actor = att.question_with or row.waiting_decision_owner or held
+        return {"role": "Разбор блокера", "actor": redact_view(actor) if actor else None,
+                "availability": "leased" if actor and actor == held else "unknown", "condition": None}
+    assigned = row.responsible
+    actor = redact_view(held) if held else DISPATCHER if not assigned or assigned in DISPATCHERS else redact_view(assigned)
+    return {"role": "Исполнитель" if held else "Назначение", "actor": actor,
+            "availability": "leased" if held else "configured", "condition": None}
 
 
 async def _question_helpers(s: AsyncSession, cards: dict[tuple[str, str], RoomTaskRow],
@@ -236,11 +293,17 @@ async def attention_map(s: AsyncSession, rows: list[RoomTaskRow],
         release = {key: (pr.repo.split("/", 1)[1], pr.number) for key, row in cards.items() if (pr := release_ref(row))}
         evidence = release | reviewed
         snapshots = await read_snapshots(s, set(evidence.values()))
+        pm = await pm_rows(s, rows)
         for key, row in cards.items():
             batch = stages.get(key)
             snapshot = snapshots.get(evidence[key]) if key in evidence else None
             stage = _board_stage(row, found[key], now, last.get(key, {}), batch, snapshot, key in release)
-            found[key] = replace(found[key], board_stage=stage, batch_stage=batch)
+            brief = pm.get(key, {})
+            pending = brief.get("estimate_pending") is True
+            action = _board_action(row, found[key], stage, now, last.get(key, {}).get(_LATEST_QA), snapshot, pending)
+            found[key] = replace(found[key], board_stage=stage, batch_stage=batch,
+                                 board_action=action,
+                                 estimate_pending=pending, pm_work_estimate=shown_estimate(brief))
     return found
 
 

@@ -8,7 +8,7 @@ import { revisions } from "./revision.js";
 import { duration, hoursLabel, parseUtc, when } from "../format.js";
 import { busy, reconcile } from "../keyed.js";
 import { taskKey } from "../store.js";
-import { checkpointText, firstSentence, GROUPS, statusPill, statusText, statusTitle } from "../ui.js";
+import { agentName, checkpointText, firstSentence, GROUPS, statusPill, statusText, statusTitle } from "../ui.js";
 import { RANGES } from "./column-time.js";
 import { waitFacts } from "./wait-facts.js";
 
@@ -34,7 +34,14 @@ function janitorLine(item) {
 const cardSig = item => JSON.stringify([item.title, statusText(item), item.state_label, item.project, item.area,
   executorOf(item), item.attention_reason, checkpointText(item), item.age_s == null ? null : duration(item.age_s), item.janitor,
   item.remaining_hours, item.forecast_at, batchText(item), waitFacts(item), item.revisions, otherResponsible(item),
-  item.assignment_reason]);
+  item.assignment_reason, item.estimate_pending, item.pm_work_estimate, item.board_action]);
+
+function nextActor(item) {
+  const action = item.board_action;
+  if (!action || !["check", "release"].includes(item.board_stage)) return null;
+  const who = action.actor ? agentName(action.actor) : action.role;
+  return h("p", {class: "kmeta", "data-board-action": action.availability}, [who, action.condition].filter(Boolean).join(" · "));
+}
 
 /** «Ждёт», «Сейчас мешает», «Разблокирует», «Срок» коротко; полная причина в раскрытии. Раскрытие не открывает карточку. */
 function waitBlock(facts) {
@@ -66,6 +73,9 @@ function card(item, open) {
   const facts = [
     h("span", { class: "badge" }, item.project || "без проекта"),
     statusPill(item),
+    item.estimate_pending ? h("span", {}, "Подготовка · PM оценивает работу") : null,
+    item.pm_work_estimate ? h("span", {title: item.pm_work_estimate.reason},
+      "Предварительная оценка PM ≈ " + hoursLabel(item.pm_work_estimate.hours)) : null,
     executorOf(item) && executorLine(executorOf(item)),
     otherResponsible(item) && h("span", {}, "Отвечает " + otherResponsible(item).name),
     // У выданной пачкой карточки об этом уже говорит её этап.
@@ -81,6 +91,7 @@ function card(item, open) {
     "data-task": item.task_id, "data-area": item.area, onclick: (e) => { if (!inside(e)) go(); },
     onkeydown: (e) => { if (!inside(e) && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); go(); } },
   }, h("p", { class: "title" }, item.title), h("p", { class: "kmeta" }, ...facts),
+    nextActor(item),
     revisions(item),
     item.assignment_reason ? h("p", { class: "kmeta", title: item.assignment_reason },
       "Решение PM: " + firstSentence(item.assignment_reason, 160)) : null,
@@ -99,16 +110,6 @@ function column([id, title]) {
     h("ul", { class: "kcards" }));
 }
 
-function slaChip(sla, open) {
-  const value = sla?.share_pct;
-  const tooltip = value == null ? "Нет измерения SLA разработки за последние сутки"
-    : `${value}% задач приняты разработчиком за ${sla.target_s} с от готовности или быстрее. Цель — ${sla.target_pct}%.`;
-  return h("button", {type:"button", class:"plain ksla", title:tooltip, "aria-label":`SLA. ${tooltip}`,
-    "data-tone":value == null ? "neutral" : value >= sla.target_pct ? "good" : "warning",
-    onclick:() => open("sla")},
-    h("span", {}, "SLA"), h("strong", {}, value == null ? "—" : `${value}%`));
-}
-
 const setText = (node, value) => { if (node.textContent !== value) node.textContent = value; };
 
 /** Доска: каркас строится один раз, `update` правит только изменившиеся карточки. */
@@ -119,11 +120,7 @@ export function kanbanBoard({ firstColumn = null, open, loadCompleted }) {
   const archiveError = h("p", { class: "error", role: "alert", hidden: true });
   const archive = h("div", { class: "karchive", hidden: true }, load, archiveError);
   if (loadCompleted) board.querySelector("[data-column='done']").append(archive);
-  const sla = h("span", { class: "ksla-slot" });
-  const root = h("div", { class: "kanban" },
-    h("div", { class: "toolbar kbar" }, sla,
-      h("button", { type: "button", class: "primary", "data-new-task": "", onclick: () => open("new-task") }, "Новая задача")),
-    board);
+  const root = h("div", { class: "kanban" }, h("div", { class: "toolbar kbar" }), board);
 
   function reveal() {
     if (!firstColumn || !COLUMNS.some(([id]) => id === firstColumn)) return;
@@ -145,7 +142,10 @@ export function kanbanBoard({ firstColumn = null, open, loadCompleted }) {
   }
 
   function archiveControls(completed) {
-    if (!completed) return;
+    if (!completed) {
+      archive.hidden = true;
+      return;
+    }
     const hidden = !(completed.canLoad || completed.loading || completed.error);
     if (archive.hidden !== hidden) archive.hidden = hidden;
     if (load.disabled !== completed.loading) load.disabled = completed.loading;
@@ -206,15 +206,5 @@ export function kanbanBoard({ firstColumn = null, open, loadCompleted }) {
     counts(null);
   }
 
-  function setSla(data, shown = true) {
-    if (!shown) {
-      sla.replaceChildren();
-      return;
-    }
-    const next = slaChip(data, open);
-    const current = sla.firstElementChild;
-    if (!current || !current.isEqualNode(next)) sla.replaceChildren(next);
-  }
-
-  return { root, update, clearScopeRows, setSla, aim: (col) => { firstColumn = col; reveal(); } };
+  return { root, update, clearScopeRows, aim: (col) => { firstColumn = col; reveal(); } };
 }

@@ -15,6 +15,13 @@ class Availability(BaseModel):
     stage: str | None = None
 
 
+class BoardActionView(BaseModel):
+    role: str
+    actor: str | None
+    availability: Literal["leased", "reserved", "configured", "unknown"]
+    condition: str | None
+
+
 class ExecutorView(BaseModel):
     """Исполнитель для показа; None означает, что в паспорте этого нет."""
     name: str | None = None
@@ -75,6 +82,9 @@ class QueueItem(BaseModel):
     priority: int
     state: str
     board_stage: BoardStage | None = None
+    board_action: BoardActionView | None = None
+    estimate_pending: bool = False
+    pm_work_estimate: dict[str, Any] | None = None
     state_label: str
     attention_reason: str | None = None
     state_since: datetime | None
@@ -120,8 +130,8 @@ class QueueItem(BaseModel):
     @model_serializer(mode="wrap")
     def _without_empty(self, dump: SerializerFunctionWrapHandler) -> dict[str, Any]:
         data = dump(self)
-        for key in ("batch", "review", "wait_basis", "wait_obstacle", "revisions", "board_stage", "forecast_at",
-                    "assignment_reason"):
+        for key in ("batch", "review", "wait_basis", "wait_obstacle", "revisions", "board_stage", "board_action", "forecast_at",
+                    "assignment_reason", "pm_work_estimate"):
             if data.get(key) is None:
                 data.pop(key, None)
         return data
