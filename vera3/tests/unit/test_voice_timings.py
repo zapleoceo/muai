@@ -77,7 +77,7 @@ def _env(monkeypatch):
 async def test_voice_status_exposes_timings_with_dispatch_ack(monkeypatch):
     from unittest.mock import AsyncMock, patch
 
-    from bot_telegram import preliminary, voice_worker
+    from bot_telegram import preliminary, voice_step
     from bot_telegram.brain import BrainAnswer
     from gateway.voice_command import accept_voice_command
     from voice_help_kit import OWNER, SECRET
@@ -85,8 +85,8 @@ async def test_voice_status_exposes_timings_with_dispatch_ack(monkeypatch):
     await accept_voice_command(help_cmd("vc-t", instruction=VERANDA), x_internal_secret=SECRET)
     quick = AsyncMock(return_value=BrainAnswer(raw="x", provider="p", cost_usd=0.0,
                                                n_results=0, n_history=0))
-    with patch.object(preliminary, "ask_brain", quick), patch.object(voice_worker, "ask_brain", AsyncMock()):
-        await voice_worker.process_one(Recorder(), OWNER)
+    with patch.object(preliminary, "ask_brain", quick), patch.object(voice_step, "ask_brain", AsyncMock()):
+        await voice_step.process_one(Recorder(), OWNER)
     quick.assert_not_awaited()
     async with get_session() as s:
         row = await s.get(VoiceCommandRow, "vc-t")

@@ -19,7 +19,11 @@ from dashboard.console.financier.journal import (
     in_pairs,
     refused_in,
 )
-from dashboard.console.financier.suggestions import GroupAnswer, answer_key, rejections
+from dashboard.console.financier.suggestion_groups import (
+    GroupAnswer,
+    answer_key,
+    rejections,
+)
 
 
 async def answers(refs: set[str]) -> dict[str, GroupAnswer]:

@@ -1,4 +1,4 @@
-"""vera_shared/media_requeue.py — одна политика на уборку, пересмотр и доливку очереди.
+"""vera_shared/media_requeue*.py — одна политика на уборку, пересмотр и доливку очереди.
 
 Раньше отбор жил условиями SQL в кроне и был копией питоновского денилиста
 названий чатов. Тесты держат главное: в очередь не попадает то, что политика
@@ -14,15 +14,24 @@ from pathlib import Path
 from unittest.mock import AsyncMock
 
 import pytest
-from vera_shared import chat_activity, media_requeue
+from vera_shared import (
+    chat_activity,
+    media_requeue,
+    media_requeue_measure,
+    media_requeue_review,
+    media_requeue_rows,
+    media_requeue_top_up,
+)
 
 _SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "media_requeue.py"
 _T0 = datetime(2026, 8, 27, 9, 0)
+review, top_up, measure = media_requeue_review, media_requeue_top_up, media_requeue_measure
 
 
 @pytest.fixture
 def requeue():
-    return media_requeue
+    """Модуль, где живёт сессия: подмена `get_session` попадает в настоящее место."""
+    return media_requeue_rows
 
 
 @pytest.fixture(autouse=True)
@@ -78,18 +87,18 @@ async def test_measure_only_counts_media_eligible_for_telegram_worker(sqlite_db,
     for source, chat in (("telegram", 201), ("whatsapp", 202)):
         await _event(sqlite_db, source=source, chat_id=chat, chat_kind="private",
                      media_kind="image", status="done", recognition="failed")
-    assert await requeue.measure(min_own=5, dry_run=True) == (1, 1)
+    assert await measure.measure(min_own=5, dry_run=True) == (1, 1)
 
 
 @pytest.mark.asyncio
 async def test_pending_of_the_worker_uses_the_capacity_and_foreign_does_not(sqlite_db, requeue, monkeypatch):
     _wire(monkeypatch, requeue, sqlite_db)
-    monkeypatch.setattr(requeue, "TARGET", 2)
+    monkeypatch.setattr(top_up, "TARGET", 2)
     for source, chat_id in (("zalo", 102), ("whatsapp", 104)):
         await _event(sqlite_db, source=source, chat_id=chat_id, media_kind="image",
                      chat_kind="private", status="media_pending")
     await _event(sqlite_db, chat_id=103, media_kind="photo", chat_kind="private", status="done")
-    assert await requeue.top_up(min_own=5, dry_run=False) == (1, 1, 0)
+    assert await top_up.top_up(min_own=5, dry_run=False) == (1, 1, 0)
     assert await _status(sqlite_db, "tg:102:image:media_pending:") == ("media_pending", None)
     assert await _status(sqlite_db, "tg:103:photo:done:") == ("media_pending", None)
 
@@ -106,7 +115,7 @@ async def test_telegram_queue_preserves_whatsapp_images(sqlite_db, requeue, monk
                      chat_kind="channel" if step == "sweep" else "private",
                      status=status, skip_reason=reason)
 
-    await getattr(requeue, step)(min_own=5, dry_run=False)
+    await getattr(review, step)(min_own=5, dry_run=False)
 
     assert await _status(sqlite_db, f"tg:102:image:{status}:") == (status, reason)
     expected = ("pending", "channel") if step == "sweep" else ("media_pending", None)
@@ -123,7 +132,7 @@ async def test_top_up_takes_private_whatsapp_images_only(sqlite_db, requeue, mon
     for chat_id, kind, chat_kind, recognition, permanent in cases:
         await _event(sqlite_db, source="whatsapp", chat_id=chat_id, media_kind=kind, chat_kind=chat_kind,
                      status="done", recognition=recognition, permanent=permanent)
-    await requeue.top_up(min_own=5, dry_run=False)
+    await top_up.top_up(min_own=5, dry_run=False)
     taken = {chat_id for chat_id, kind, *_ in cases
              if (await _status(sqlite_db, f"tg:{chat_id}:{kind}:done:"))[0] == "media_pending"}
     assert taken == {1, 2}
@@ -136,7 +145,7 @@ class TestSweep:
                      media_kind="photo", status="media_pending")
         with pytest.MonkeyPatch.context() as mp:
             _wire(mp, requeue, sqlite_db)
-            dropped = await requeue.sweep(min_own=5, dry_run=False)
+            dropped = await review.sweep(min_own=5, dry_run=False)
         assert dropped == {"channel": 1}
         assert await _status(sqlite_db, "tg:1:photo:media_pending:") == \
             ("pending", "channel")
@@ -148,7 +157,7 @@ class TestSweep:
                      media_kind="photo", status="media_pending")
         with pytest.MonkeyPatch.context() as mp:
             _wire(mp, requeue, sqlite_db)
-            dropped = await requeue.sweep(min_own=5, dry_run=False)
+            dropped = await review.sweep(min_own=5, dry_run=False)
         assert dropped == {"no_participation": 1}
 
     @pytest.mark.asyncio
@@ -159,7 +168,7 @@ class TestSweep:
                      status="done", direction="sent")
         with pytest.MonkeyPatch.context() as mp:
             _wire(mp, requeue, sqlite_db)
-            assert await requeue.sweep(min_own=1, dry_run=False) == {"no_participation": 1}
+            assert await review.sweep(min_own=1, dry_run=False) == {"no_participation": 1}
 
     @pytest.mark.asyncio
     async def test_keeps_real_correspondence(self, sqlite_db, requeue):
@@ -170,7 +179,7 @@ class TestSweep:
                          status="done", direction="sent", tag=str(i))
         with pytest.MonkeyPatch.context() as mp:
             _wire(mp, requeue, sqlite_db)
-            dropped = await requeue.sweep(min_own=5, dry_run=False)
+            dropped = await review.sweep(min_own=5, dry_run=False)
         assert dropped == {}
         assert (await _status(sqlite_db, "tg:3:photo:media_pending:"))[0] == \
             "media_pending"
@@ -181,7 +190,7 @@ class TestSweep:
                      media_kind="voice", status="media_pending")
         with pytest.MonkeyPatch.context() as mp:
             _wire(mp, requeue, sqlite_db)
-            assert await requeue.sweep(min_own=5, dry_run=False) == {}
+            assert await review.sweep(min_own=5, dry_run=False) == {}
 
     @pytest.mark.asyncio
     async def test_dry_run_changes_nothing(self, sqlite_db, requeue):
@@ -189,7 +198,7 @@ class TestSweep:
                      media_kind="photo", status="media_pending")
         with pytest.MonkeyPatch.context() as mp:
             _wire(mp, requeue, sqlite_db)
-            dropped = await requeue.sweep(min_own=5, dry_run=True)
+            dropped = await review.sweep(min_own=5, dry_run=True)
         assert dropped == {"channel": 1}
         assert (await _status(sqlite_db, "tg:5:photo:media_pending:"))[0] == \
             "media_pending"
@@ -206,7 +215,7 @@ class TestRevisit:
                          status="done", direction="sent", tag=str(i))
         with pytest.MonkeyPatch.context() as mp:
             _wire(mp, requeue, sqlite_db)
-            assert await requeue.revisit(min_own=5, dry_run=False) == 1
+            assert await review.revisit(min_own=5, dry_run=False) == 1
         status, reason = await _status(sqlite_db, "tg:6:photo:done:")
         assert status == "media_pending" and reason is None
 
@@ -216,7 +225,7 @@ class TestRevisit:
                      status="done", skip_reason="no_participation")
         with pytest.MonkeyPatch.context() as mp:
             _wire(mp, requeue, sqlite_db)
-            assert await requeue.revisit(min_own=5, dry_run=False) == 0
+            assert await review.revisit(min_own=5, dry_run=False) == 0
 
     @pytest.mark.asyncio
     async def test_channel_skips_are_never_revisited(self, sqlite_db, requeue):
@@ -225,7 +234,7 @@ class TestRevisit:
                      status="done", skip_reason="channel")
         with pytest.MonkeyPatch.context() as mp:
             _wire(mp, requeue, sqlite_db)
-            assert await requeue.revisit(min_own=5, dry_run=False) == 0
+            assert await review.revisit(min_own=5, dry_run=False) == 0
 
 
 class TestTopUp:
@@ -239,7 +248,7 @@ class TestTopUp:
                      status="done", recognition="failed")
         with pytest.MonkeyPatch.context() as mp:
             _wire(mp, requeue, sqlite_db)
-            was, added, rejected = await requeue.top_up(min_own=5, dry_run=False)
+            was, added, rejected = await top_up.top_up(min_own=5, dry_run=False)
         # rejected=0, а не 1: канал теперь отсекается ещё в SQL и до
         # `_verdicts` не доходит — окно LIMIT на него не тратится
         assert (was, added, rejected) == (0, 1, 0)
@@ -259,8 +268,8 @@ class TestTopUp:
                          status="done", recognition="failed", tag=str(i))
         with pytest.MonkeyPatch.context() as mp:
             _wire(mp, requeue, sqlite_db)
-            mp.setattr(requeue, "TARGET", 1)      # need=1 → окно на 2 строки
-            _was, added, rejected = await requeue.top_up(min_own=5, dry_run=False)
+            mp.setattr(top_up, "TARGET", 1)      # need=1 → окно на 2 строки
+            _was, added, rejected = await top_up.top_up(min_own=5, dry_run=False)
         assert added == 1
         assert rejected == 0
         assert (await _status(sqlite_db, "tg:30:photo:done:"))[0] == "media_pending"
@@ -272,7 +281,7 @@ class TestTopUp:
                      error="Could not find the input entity for PeerUser")
         with pytest.MonkeyPatch.context() as mp:
             _wire(mp, requeue, sqlite_db)
-            _was, added, _rejected = await requeue.top_up(min_own=5, dry_run=False)
+            _was, added, _rejected = await top_up.top_up(min_own=5, dry_run=False)
         assert added == 0
 
     @pytest.mark.asyncio
@@ -286,7 +295,7 @@ class TestTopUp:
                      error=None)          # триаж уже прошёл и стёр ошибку
         with pytest.MonkeyPatch.context() as mp:
             _wire(mp, requeue, sqlite_db)
-            _was, added, _rejected = await requeue.top_up(min_own=5, dry_run=False)
+            _was, added, _rejected = await top_up.top_up(min_own=5, dry_run=False)
         assert added == 0
 
     @pytest.mark.asyncio
@@ -297,7 +306,7 @@ class TestTopUp:
                      status="done", recognition="failed")
         with pytest.MonkeyPatch.context() as mp:
             _wire(mp, requeue, sqlite_db)
-            _was, added, _rejected = await requeue.top_up(min_own=5, dry_run=False)
+            _was, added, _rejected = await top_up.top_up(min_own=5, dry_run=False)
         assert added == 1
 
     @pytest.mark.asyncio
@@ -309,7 +318,7 @@ class TestTopUp:
                      status="done")                      # метки попытки нет вовсе
         with pytest.MonkeyPatch.context() as mp:
             _wire(mp, requeue, sqlite_db)
-            _was, added, _rejected = await requeue.top_up(min_own=5, dry_run=False)
+            _was, added, _rejected = await top_up.top_up(min_own=5, dry_run=False)
         assert added == 1
         assert (await _status(sqlite_db, "tg:40:photo:done:"))[0] == "media_pending"
 
@@ -321,7 +330,7 @@ class TestTopUp:
                      status="done", skip_reason="kind")
         with pytest.MonkeyPatch.context() as mp:
             _wire(mp, requeue, sqlite_db)
-            _was, added, _rejected = await requeue.top_up(min_own=5, dry_run=False)
+            _was, added, _rejected = await top_up.top_up(min_own=5, dry_run=False)
         assert added == 0
 
     @pytest.mark.asyncio
@@ -335,8 +344,8 @@ class TestTopUp:
                      status="done")
         with pytest.MonkeyPatch.context() as mp:
             _wire(mp, requeue, sqlite_db)
-            mp.setattr(requeue, "TARGET", 1)      # need=1 → окно на 2 строки
-            _was, added, rejected = await requeue.top_up(min_own=5, dry_run=False)
+            mp.setattr(top_up, "TARGET", 1)      # need=1 → окно на 2 строки
+            _was, added, rejected = await top_up.top_up(min_own=5, dry_run=False)
         assert (added, rejected) == (1, 0)
         assert (await _status(sqlite_db, "tg:43:photo:done:"))[0] == "media_pending"
 
@@ -349,8 +358,8 @@ class TestTopUp:
                      status="done", recognition="failed")
         with pytest.MonkeyPatch.context() as mp:
             _wire(mp, requeue, sqlite_db)
-            mp.setattr(requeue, "TARGET", 2)
-            was, added, _rejected = await requeue.top_up(min_own=5, dry_run=False)
+            mp.setattr(top_up, "TARGET", 2)
+            was, added, _rejected = await top_up.top_up(min_own=5, dry_run=False)
         assert (was, added) == (3, 0)
 
 
@@ -370,7 +379,7 @@ class TestMeasure:
                      status="done", recognition="failed")
         with pytest.MonkeyPatch.context() as mp:
             _wire(mp, requeue, sqlite_db)
-            total, left = await requeue.measure(min_own=5, dry_run=True)
+            total, left = await measure.measure(min_own=5, dry_run=True)
         assert (total, left) == (2, 1)
 
     @pytest.mark.asyncio
@@ -379,7 +388,7 @@ class TestMeasure:
                      status="media_pending")
         with pytest.MonkeyPatch.context() as mp:
             _wire(mp, requeue, sqlite_db)
-            total, left = await requeue.measure(min_own=5, dry_run=True)
+            total, left = await measure.measure(min_own=5, dry_run=True)
         assert (total, left) == (1, 1)
 
     @pytest.mark.asyncio
@@ -393,7 +402,7 @@ class TestMeasure:
                      status="done", recognition="failed", tag="retry")
         with pytest.MonkeyPatch.context() as mp:
             _wire(mp, requeue, sqlite_db)
-            total, left = await requeue.measure(min_own=5, dry_run=True)
+            total, left = await measure.measure(min_own=5, dry_run=True)
         assert (total, left) == (2, 1)
 
     @pytest.mark.asyncio
@@ -414,9 +423,9 @@ class TestMeasure:
                      status="done", recognition="failed")
         with pytest.MonkeyPatch.context() as mp:
             _wire(mp, requeue, sqlite_db)
-            await requeue.measure(min_own=5, dry_run=False)
-        assert await get_control(requeue.BACKLOG_TOTAL_KEY, "") == "1"
-        assert await get_control(requeue.BACKLOG_LEFT_KEY, "") == "1"
+            await measure.measure(min_own=5, dry_run=False)
+        assert await get_control(measure.BACKLOG_TOTAL_KEY, "") == "1"
+        assert await get_control(measure.BACKLOG_LEFT_KEY, "") == "1"
 
 
 @pytest.mark.asyncio
@@ -503,7 +512,7 @@ async def test_refill_keeps_the_broker_job_and_drops_the_old_lease(sqlite_db, re
         row = (await s.execute(select(EventRow))).scalar_one()
         row.metadata_ = {**row.metadata_, "media_job_id": 7, "media_submit_key": "key-1",
                          "media_retry_count": 2, "media_lease_id": "old"}
-    assert (await requeue.top_up(min_own=5, dry_run=False))[1] == 1
+    assert (await top_up.top_up(min_own=5, dry_run=False))[1] == 1
     async with sqlite_db() as s:
         meta = (await s.execute(select(EventRow))).scalar_one().metadata_
     assert (meta["media_job_id"], meta["media_submit_key"]) == (7, "key-1")

@@ -285,7 +285,7 @@ async def test_chat_raises_cooling_down_without_touching_broker(db):
 @pytest.mark.asyncio
 async def test_chat_async_failure_opens_circuit_then_blocks(db):
     import vera_shared.llm.client as client_mod
-    from vera_shared.llm.broker_client import BrokerCallFailed
+    from vera_shared.llm.broker_errors import BrokerCallFailed
     from vera_shared.llm.client import LLMCallFailed, LLMCoolingDown, chat_async
 
     boom = BrokerCallFailed("job 9 failed: daily budget cap reached — retry after 00:00 UTC")

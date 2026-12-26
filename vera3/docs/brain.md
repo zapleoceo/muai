@@ -741,7 +741,7 @@ processing is paused/paced.
 умолчанию выключен. Без него маршруты считают всё как раньше. С флагом маршруты идут через
 `cached_event_context` и `cached_transaction_context` (`context/cached.py`), а `embed_query`
 (`pipeline.py`) держит вектор запроса сутки (`VECTOR_TTL_S`). Ключ — модель последнего
-ответа эмбеддинга в процессе (`last_embed_model` в `broker_client.py`) и текст запроса:
+ответа эмбеддинга в процессе (`last_embed_model` в `broker_embed.py`) и текст запроса:
 после смены модели у Брокера первый же промах переводит ключи на новую модель.
 
 - **`/context/event`** кешируется на 5 минут (`CONTEXT_TTL_S`). Ключ: событие, `before` и

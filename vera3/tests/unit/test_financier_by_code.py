@@ -11,7 +11,8 @@ from dashboard.console.finance import own_transfers
 from dashboard.console.financier import (
     backlog,
     engine_role,
-    review,
+    review_assess,
+    review_propose,
     suggestions,
 )
 from financier_support import NOW, sql
@@ -259,8 +260,8 @@ async def test_engine_writes_without_the_model(code_db, clock):  # noqa: F811
 async def test_owner_decision_during_the_review_wins(code_db, clock):  # noqa: F811
     await _op(code_db, 1, "-9", 7, kind="card", name="Shop One")
     tx = await engine_role._operation(CTX, 1)
-    found = await review.assess(tx, CTX)
+    found = await review_assess.assess(tx, CTX)
     await explain_answers.owner_edit(1, "Подарок")
     with pytest.raises(RuntimeError):
-        await review.propose(tx, found)
+        await review_propose.propose(tx, found)
     assert await _written(1) == ["owner"]

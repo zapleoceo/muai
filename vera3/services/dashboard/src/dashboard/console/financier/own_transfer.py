@@ -15,7 +15,13 @@ from vera_shared.finance import auto_journal, explain_rules, repo
 from vera_shared.finance.explain_rules import PRESETS, TO_SELF
 from vera_shared.timeutil import utc_naive_now
 
-from dashboard.console.financier import deps_ledger, pair_questions, suggestions
+from dashboard.console.financier import (
+    deps_ledger,
+    pair_questions,
+    review_memory,
+    suggestion_groups,
+    suggestions,
+)
 from dashboard.console.financier.deps_plan import as_tx
 from dashboard.console.studio_team import state as st
 
@@ -77,7 +83,7 @@ async def pair_of(tx: dict[str, Any], refs: set[str]) -> Pair | None:
         return None
     current = await deps_ledger.transactions(refs, ids=[tx["id"]], limit=1)
     pair = (await pairs_of(current, refs)).get(tx["id"])
-    return pair if pair and not await suggestions.rejections([pair.key]) else None
+    return pair if pair and not await suggestion_groups.rejections([pair.key]) else None
 
 
 def answered(words: list[str]) -> bool | None:
@@ -97,7 +103,7 @@ async def refused(pairs: dict[str, list[int]], refs: set[str]) -> set[str]:
     said = await repo.owner_answers(refs, sorted({ident for ids in pairs.values() for ident in ids}), by="id")
     async with get_session() as s:
         undone = await auto_journal.undone_at(s, list(pairs))
-    rejected = await suggestions.rejections(list(pairs))
+    rejected = await suggestion_groups.rejections(list(pairs))
     found = set()
     for key, ids in pairs.items():
         answers = [said[ident] for ident in ids if ident in said]
@@ -112,8 +118,8 @@ async def refused(pairs: dict[str, list[int]], refs: set[str]) -> set[str]:
 async def waiting(operations: list[Row], refs: set[str]) -> list[int]:
     """Какие из операций пора разобрать снова: пара нашлась после разбора или владелец её отклонил."""
     pairs = await pairs_of(operations, refs)
-    rejected = await suggestions.rejections([pair.key for pair in pairs.values()])
-    seen = await suggestions.seen_at([name for one, pair in pairs.items() for name in (f"tx:{one}", pair.mark(one))])
+    rejected = await suggestion_groups.rejections([pair.key for pair in pairs.values()])
+    seen = await review_memory.seen_at([name for one, pair in pairs.items() for name in (f"tx:{one}", pair.mark(one))])
 
     def waits(one: int, pair: Pair) -> bool:
         decided: datetime | None = rejected.get(pair.key)
@@ -161,17 +167,17 @@ async def expire(key: str, tx_ids: list[int]) -> None:
     """Пары больше нет: предложение снимается, половины, разобранные как пара, один раз возвращаются в очередь."""
     async with st.atomic():
         if await suggestions.withdraw("explanation", key):
-            again = await suggestions.reviewed_by_code([f"tx:{ident}" for ident in tx_ids])
-            await suggestions.forget([*again, *(f"{key}:{ident}" for ident in tx_ids)])
+            again = await review_memory.reviewed_by_code([f"tx:{ident}" for ident in tx_ids])
+            await review_memory.forget([*again, *(f"{key}:{ident}" for ident in tx_ids)])
 
 
 async def retract(tx_id: int, pair: Pair) -> None:
     """У одной из половин появилось сильное объяснение: предложение снимается, вторая половина разбирается снова."""
     if await suggestions.withdraw("explanation", pair.key):
-        await suggestions.forget([pair.mark(pair.other(tx_id))])
+        await review_memory.forget([pair.mark(pair.other(tx_id))])
 
 
 async def remember(tx_id: int, pair: Pair | None, print_: str) -> None:
     """Пара учтена при разборе: повторно операция из-за неё в очередь не встаёт."""
     if pair:
-        await suggestions.remember(pair.mark(tx_id), print_, "done")
+        await review_memory.remember(pair.mark(tx_id), print_, "done")

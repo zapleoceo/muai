@@ -165,7 +165,7 @@ no per-viewer zone available) and the fixed-UTC+7 month labels in
    resend with nothing new answers `unchanged`. The gateway writes
    `pending` (`gateway/events_service.py:26`); the Telegram ingestor writes
    `media_pending` when a photo/voice needs recognition
-   (`ingestor_telegram/userbot.py:196`), and media-worker moves it to
+   (`ingestor_telegram/message_save.py`, `save_message()`), and media-worker moves it to
    `pending` after recognition (`media_worker/repository.py`).
 3. `brain-triage` claims a batch (`UPDATE … FOR UPDATE SKIP LOCKED RETURNING`).
 4. For each event: build prompt → `chat_async()` submit+poll AIbroker
@@ -326,7 +326,7 @@ Postgres считает частью запроса, поэтому `lock_s` б�
 | `links/context_data.chat_authors` | запрос 120 с | авторы чатов за всю историю |
 | `graph/merge_links` | запрос 120 с | перенос десятков тысяч связей одной правкой |
 | `links/index.reindex_token_report` | запрос 300 с | поиск слова по тексту всех событий |
-| `money/backfill.run`, `vera_shared/media_requeue`, `scripts/{backfill_chunks,reembed_voyage4,reindex_rels}.py`, счёт и перебор в `backfill_pgvector.py` | запрос 300 с | дозаполнение и полные проходы |
+| `money/backfill.run`, `vera_shared/media_requeue_rows`, `scripts/{backfill_chunks,reembed_voyage4,reindex_rels}.py`, счёт и перебор в `backfill_pgvector.py` | запрос 300 с | дозаполнение и полные проходы |
 | `sync_projects` (`BULK_STATEMENT_S`, `BULK_LOCK_S`) | запрос 1800 с, замок 120 с | массовая правка `events` |
 | `console/studio_team/repo.lock_all` | замок 60 с | очередь за замком Студии |
 | `finance/bybit_guard.hold` | замок `wait_s`, простой 300 с | замок держится, пока читается Bybit |

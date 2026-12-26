@@ -13,7 +13,14 @@ from unittest.mock import AsyncMock, patch
 
 import httpx
 import pytest
-from bot_telegram import help_worker, preliminary, result_sender, voice_worker
+from bot_telegram import (
+    help_worker,
+    preliminary,
+    result_sender,
+    voice_failures,
+    voice_open,
+    voice_step,
+)
 from bot_telegram.brain import BrainAnswer, BrainError
 from bot_telegram.owner_notices import deliver_notices
 from bot_telegram.result_sender import NOT_FRESH
@@ -79,8 +86,8 @@ async def _open(instruction: str = QUESTION, quick: AsyncMock | None = None,
                                x_internal_secret=SECRET)
     rec, quick, memory = send or Recorder(), quick or _brain(), AsyncMock()
     with patch.object(preliminary, "ask_brain", quick), \
-         patch.object(voice_worker, "ask_brain", memory):
-        await voice_worker.process_one(rec, OWNER)
+         patch.object(voice_step, "ask_brain", memory):
+        await voice_step.process_one(rec, OWNER)
     return rec, quick, memory
 
 
@@ -209,7 +216,7 @@ async def test_restart_does_not_resend_preliminary():
     rec, quick, _ = await _open()
     row = await queue_row("vc-q1")
     with patch.object(preliminary, "ask_brain", quick):
-        await voice_worker.open_and_notify(rec, row, row.created_at, OWNER)
+        await voice_open.open_and_notify(rec, row, row.created_at, OWNER)
     assert rec.sent == ["17² = 289."] and quick.await_count == 1
 
 
@@ -285,8 +292,8 @@ async def test_a_card_that_became_work_sends_one_neutral_notice(window, done):
     await _make_work()
     for minute in (0, 1, 9):
         await help_worker.track_help(rec, NOW + timedelta(minutes=minute))
-        await voice_worker.notify_failed(rec)
-    assert not await voice_worker.process_one(rec, OWNER)
+        await voice_failures.notify_failed(rec)
+    assert not await voice_step.process_one(rec, OWNER)
     assert rec.sent == [*before, JIRA_NOTICE]
     assert "Деплой бота поправлен" not in str([m.body for m in (await messages_in(ROOM))[posted:]])
     row = await queue_row("vc-q1")
@@ -330,7 +337,7 @@ async def test_a_rejected_notice_is_retried_and_stays_neutral():
 async def test_it_step_notice_is_repeated_plainly_after_a_refusal_and_marked_after_a_timeout(exc, again):
     await _open("заведи в джире задачу", send=Broken(exc))
     out = Recorder()
-    assert not await voice_worker.process_one(out, OWNER) and out.sent == []
+    assert not await voice_step.process_one(out, OWNER) and out.sent == []
     for minutes in (2, 3):
         await deliver_notices(out, utc_naive_now() + timedelta(minutes=minutes))
     assert out.sent == [JIRA_NOTICE if again else REPEAT_NOTE + JIRA_NOTICE]
@@ -368,12 +375,12 @@ async def test_handoff_notice_waits_for_the_task():
 @uses_db
 async def test_no_handoff_notice_when_the_task_was_not_created():
     broken = AsyncMock(side_effect=RuntimeError("room"))
-    with patch.object(voice_worker, "open_help_task", broken):
+    with patch.object(voice_open, "open_help_task", broken):
         rec, _, _ = await _open(ACTION)
     assert rec.sent == [] and await tasks_in(ROOM) == []
     row = await queue_row("vc-q1")
     assert row.source["preliminary"]["state"] == "error" and row.task_id is None
-    await voice_worker.open_and_notify(rec, row, row.created_at, OWNER)
+    await voice_open.open_and_notify(rec, row, row.created_at, OWNER)
     assert rec.sent == [handoff_text(ACTION)] and len(await tasks_in(ROOM)) == 1
 
 

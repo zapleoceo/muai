@@ -8,7 +8,7 @@ import httpx
 import pytest
 from test_outbound_sends import card, journal
 from vera_mcp import room_outgoing_tool, zalo_send
-from vera_shared.office.outbound import SendRefused
+from vera_shared.office.outbound_message import SendRefused
 
 pytestmark = pytest.mark.asyncio
 WHOM, TEXT = "user:202", "Привет! Встреча в 10:00."

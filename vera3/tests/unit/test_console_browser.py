@@ -1182,11 +1182,13 @@ async def test_screens_update_live_without_reload_and_keep_typed_answer(served, 
     await summary.get_by_label("Ответ").fill("my.zap")
 
     async def renamed_task(route):
-        card = await (await route.fetch()).json()
-        card["item"]["title"] = "Новое название"
-        await route.fulfill(json=card)
+        data = await (await route.fetch()).json()
+        for item in data["items"]:
+            if (item["room"], item["task_id"]) == ("main", "T-held"):
+                item["title"] = "Новое название"
+        await route.fulfill(json=data)
 
-    await page.route("**/api/tasks/main/T-held", renamed_task)
+    await page.route("**/api/desktop/questions", renamed_task)
     await go(page, "office", "tasks")
     board = view(page, "tasks")
     await board.locator("[data-task='T-free']").wait_for()

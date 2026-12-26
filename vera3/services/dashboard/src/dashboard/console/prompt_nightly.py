@@ -70,7 +70,7 @@ async def _save(job: dict, proposal: dict | None = None) -> None:
 
 async def _run(job: dict) -> None:
     from dashboard.console.prompt_catalog import list_prompts
-    from dashboard.console.prompt_feedback import collect_feedback
+    from dashboard.console.prompt_feedback_collect import collect_feedback
     from dashboard.console.prompt_review import draft, select
 
     end = datetime.fromisoformat(job["end"])

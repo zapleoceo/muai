@@ -7,6 +7,8 @@ import httpx
 import pytest
 from vera_shared.llm import agent_registry as ar
 from vera_shared.llm import broker_client as bc
+from vera_shared.llm import broker_conn as conn
+from vera_shared.llm import broker_job_calls as jc
 from vera_shared.llm.employee_roles import ROLE_BY_TOOL, ROLES
 
 pytestmark = pytest.mark.asyncio
@@ -92,7 +94,7 @@ async def test_multimodal_and_studio_context(sqlite_db):
 async def test_unknown_or_unbound_agent_cannot_submit(sqlite_db, monkeypatch):
     post = AsyncMock()
     monkeypatch.setattr(bc, "_client", AsyncMock(return_value=object()))
-    monkeypatch.setattr(bc, "_post", post)
+    monkeypatch.setattr(jc, "_post", post)
     for agent in (None, "", "missing", "pm"):
         with pytest.raises((KeyError, ValueError)):
             await bc.chat_async_via_broker(agent=agent, messages=[{"role": "user", "content": "orphan"}])
@@ -108,9 +110,9 @@ async def test_registry_revision_is_visible_on_next_job(sqlite_db, monkeypatch):
         assert request.url.path == "/v1/jobs"
         return httpx.Response(202, json={"job_id": 10})
 
-    monkeypatch.setattr(bc, "BROKER_URL", "https://example.invalid")
-    monkeypatch.setattr(bc, "poll_job", AsyncMock(return_value={"text": "done"}))
-    monkeypatch.setattr(bc, "_log_usage", AsyncMock())
+    monkeypatch.setattr(conn, "BROKER_URL", "https://example.invalid")
+    monkeypatch.setattr(jc, "poll_job", AsyncMock(return_value={"text": "done"}))
+    monkeypatch.setattr(jc, "_log_usage", AsyncMock())
     async with httpx.AsyncClient(transport=httpx.MockTransport(transport)) as http:
         monkeypatch.setattr(bc, "_client", AsyncMock(return_value=http))
         messages = [{"role": "system", "content": "## Цель\n" + ar.TEMPLATES["finance"] + "\nКонтекст"},

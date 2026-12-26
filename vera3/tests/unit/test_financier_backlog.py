@@ -17,6 +17,9 @@ from dashboard.console.financier import (
     passes,
     resume,
     review,
+    review_memory,
+    review_propose,
+    suggestion_groups,
     suggestions,
 )
 from dashboard.console.studio_team import repo
@@ -30,7 +33,7 @@ from vera_shared.finance import (
     explain_view,
     explain_write,
 )
-from vera_shared.llm import broker_client
+from vera_shared.llm import broker_client, broker_job_calls
 from vera_shared.llm.broker_errors import BrokerJobPending
 
 pytestmark = pytest.mark.asyncio
@@ -60,7 +63,8 @@ class Clock:
 @pytest.fixture
 def clock(monkeypatch):
     clock = Clock()
-    for module in (backlog, event_review, gate, review, suggestions, passes):
+    for module in (backlog, event_review, gate, review, review_memory, review_propose, suggestion_groups, suggestions,
+                   passes):
         monkeypatch.setattr(module, "utc_naive_now", clock)
     monkeypatch.setenv("FINANCIER", "on")
     monkeypatch.setenv("FINANCIER_BACKLOG", "on")
@@ -252,7 +256,7 @@ async def test_pending_job_resumes_and_group_does_not_submit_twice(queue, monkey
         await _add(queue, ident)
     monkeypatch.setattr(broker_client, "_client", AsyncMock(return_value=None))
     submit = AsyncMock(side_effect=[{"job_id": 51}, {"job_id": 52}])
-    monkeypatch.setattr(broker_client, "_post", submit)
+    monkeypatch.setattr(broker_job_calls, "_post", submit)
     monkeypatch.setattr(broker_client, "_poll_job", AsyncMock(side_effect=[BrokerJobPending(51, 1), (DONE, {})]))
     ask = agent.broker_ask("chat:fast", resume.BACKLOG)
     assert (await backlog.backlog_pass(CTX, ask))["result"] == {"pending": 1, "wait": 1}
@@ -271,7 +275,7 @@ async def test_expired_job_of_another_pass_is_resubmitted_on_free_keys(queue, mo
     submit = AsyncMock(side_effect=[{"job_id": 50}, {"job_id": 51}])
     poll = AsyncMock(side_effect=[BrokerJobPending(50, 1), BrokerJobPending(51, 1), (DONE, {})])
     monkeypatch.setattr(broker_client, "_client", AsyncMock(return_value=None))
-    monkeypatch.setattr(broker_client, "_post", submit)
+    monkeypatch.setattr(broker_job_calls, "_post", submit)
     monkeypatch.setattr(broker_client, "_poll_job", poll)
     await backlog.backlog_pass(CTX, agent.broker_ask("chat:smart", "financier"))
     assert "key_tier" not in submit.await_args.args[3]
@@ -405,7 +409,7 @@ async def test_model_failure_keeps_jobs_already_sent(queue, monkeypatch, clock):
     pending = [BrokerJobPending(n, 1) for n in (51, 52, 53)]
     poll = AsyncMock(side_effect=[*pending, TimeoutError(), BrokerJobPending(54, 1), (DONE, {}), (DONE, {})])
     monkeypatch.setattr(broker_client, "_client", AsyncMock(return_value=None))
-    monkeypatch.setattr(broker_client, "_post", submit)
+    monkeypatch.setattr(broker_job_calls, "_post", submit)
     monkeypatch.setattr(broker_client, "_poll_job", poll)
     ask = agent.broker_ask("chat:fast", resume.BACKLOG)
     assert (await backlog.backlog_pass(CTX, ask))["result"] == {"pending": 3}
@@ -441,7 +445,7 @@ async def test_tired_event_returns_only_with_the_switch_and_on_free_keys(sqlite_
     submit = AsyncMock(side_effect=[{"job_id": n} for n in range(51, 59)])
     poll = AsyncMock(side_effect=TimeoutError)
     monkeypatch.setattr(broker_client, "_client", AsyncMock(return_value=None))
-    monkeypatch.setattr(broker_client, "_post", submit)
+    monkeypatch.setattr(broker_job_calls, "_post", submit)
     monkeypatch.setattr(broker_client, "_poll_job", poll)
 
     async def cycle():

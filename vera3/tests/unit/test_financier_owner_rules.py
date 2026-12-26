@@ -16,6 +16,7 @@ from dashboard.console.financier import (
     deps_ledger,
     deps_plan,
     pair_questions,
+    suggestion_groups,
     suggestions,
 )
 from financier_support import NOW, ddl, install, sql
@@ -274,11 +275,11 @@ async def test_offers_made_before_groups_were_split_by_account_are_honoured(rule
         await _add(rules_db, ident, name="Shop One")
     await _answer(rules_db, 1, "Продукты", NOW, future=False)
     (group, found), = (await backlog_answers.answers(CTX.refs)).items()
-    old = suggestions.answer_key(group.partition("@")[0], "Продукты")
-    await suggestions.share_answer(old.rpartition(":")[0], found)
-    await suggestions.share_answer(group, found)
+    old = suggestion_groups.answer_key(group.partition("@")[0], "Продукты")
+    await suggestion_groups.share_answer(old.rpartition(":")[0], found)
+    await suggestion_groups.share_answer(group, found)
     offer, = await suggestions.open_list()  # прежнее общее предложение заменено, а не удвоено
-    assert offer["key"] == suggestions.answer_key(group, "Продукты")
+    assert offer["key"] == suggestion_groups.answer_key(group, "Продукты")
     await sql(rules_db, "UPDATE financier_suggestions SET key = :k", {"k": old})
     assert await suggestions.reject(offer["id"])
     found, = (await backlog_answers.answers(CTX.refs)).values()

@@ -65,7 +65,7 @@ def live(monkeypatch):
     monkeypatch.setenv("TELEGRAM_API_HASH", "test")
     monkeypatch.setenv("TELEGRAM_PHONE", "test")
     monkeypatch.setattr(react_feed, "SETTLE", timedelta(seconds=-1))
-    from ingestor_telegram import userbot
+    from ingestor_telegram import message_save as userbot
     monkeypatch.setattr(userbot, "own_message_count", AsyncMock(return_value=0))
     monkeypatch.setattr(userbot, "min_own_messages", AsyncMock(return_value=1))
     monkeypatch.setattr(userbot, "sync_message_entities", AsyncMock())

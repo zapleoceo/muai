@@ -13,7 +13,7 @@ from vera_shared.projects.source_identity import veranda_mail_pattern
 
 from dashboard.console.finance import fx_repo
 from dashboard.console.financier.deps import personal_event_sql, rows
-from dashboard.console.financier.suggestions import MAX_ATTEMPTS
+from dashboard.console.financier.review_memory import MAX_ATTEMPTS
 
 # --- F1: операции, остатки, связи (094 на master) ---------------------------------------------
 

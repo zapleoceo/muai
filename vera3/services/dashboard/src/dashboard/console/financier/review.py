@@ -1,35 +1,30 @@
 """Разбор одной операции (T1 §17.3, «днём»). Финансист только предлагает, денежных фактов не пишет.
 
-Порядок: объяснение по коду F5 (правило владельца первым) → пара перевода между своими счетами (без модели) → кандидат платежа плана (сумма и окно —
-это лишь кандидат) → кандидат чека (видимое событие, не занятое D3 и не отклонённое владельцем) →
+Порядок: проверки кодом (`review_assess`: объяснение по коду F5, правило владельца первым → пара перевода между
+своими счетами без модели → кандидат платежа плана → кандидат чека) → предложения кодом (`review_propose`) →
 модель, если операция осталась неизвестной (видит минимальные поля операции, связанных чеков и статус
-сверки без текста и идентификаторов кандидатов). Результаты сохраняются в `financier_suggestions`.
+сверки без текста и идентификаторов кандидатов) → отметка разбора. Результаты сохраняются в `financier_suggestions`.
 Платёж, который назвал сам банк (`bank_rule`), до модели не доходит.
 """
 from __future__ import annotations
 
-from calendar import monthrange
-from dataclasses import dataclass, replace
-from datetime import date, datetime, timedelta
-from decimal import Decimal
+from dataclasses import replace
+from datetime import datetime
 from typing import Any
 
-from vera_shared.finance import auto_journal
 from vera_shared.finance.explain_rules import identifies
 from vera_shared.finance.recipient_name import seller_name
-from vera_shared.inbox.policy import Policy, load_policy
 from vera_shared.timeutil import utc_naive_now
 
 from dashboard.console.financier import (
     agent,
     bank_rule,
-    by_code,
-    deps,
-    deps_ledger,
-    deps_plan,
     own_transfer,
     pair_questions,
     resume,
+    review_assess,
+    review_memory,
+    review_propose,
     suggestions,
     text_questions,
 )
@@ -47,167 +42,12 @@ from dashboard.console.financier.gate import (
     rules_version,
 )
 from dashboard.console.financier.handoff import TRANSACTION, Handoff
-from dashboard.console.financier.matching import account_group, plan_item_for
+from dashboard.console.financier.matching import account_group
 from dashboard.console.financier.minimal import plan_fields, tx_fields
-from dashboard.console.financier.question_text import Operation, question
 from dashboard.console.financier.tools import Ctx, plain
 
-PLAN_HORIZON = timedelta(days=45)
-PLAN_CONFIDENCE = 0.6
-RECEIPT_CONFIDENCE = 0.5
 
-
-def tx_print(tx: dict[str, Any]) -> str:
-    return suggestions.fingerprint(tx["id"], tx["amount"], tx.get("currency"), tx.get("counterparty_raw"),
-                                   tx.get("description"))
-
-
-def _tx_day(tx: dict[str, Any]) -> date:
-    day = tx.get("day") or tx["at"].date()
-    return date.fromisoformat(day) if isinstance(day, str) else day
-
-
-async def _plan_candidate(tx: dict[str, Any], ctx: Ctx) -> Any:
-    # Окно считается от даты операции: старая операция сверяется со своим платежом, ответ со временем не меняется.
-    day = _tx_day(tx)
-    return plan_item_for(tx, await deps_plan.open_plan(ctx.refs, day - PLAN_HORIZON, day + PLAN_HORIZON))
-
-
-async def _vera_check(tx: dict[str, Any]) -> tuple[list[dict], list[dict], dict]:
-    linked = await deps.linked_receipts(tx["id"])
-    if linked:
-        return linked, [], {"status": "confirmed", "confirmed": len({e["event_id"] for e in linked})}
-    amount, currency, at = Decimal(str(tx["amount"])), tx.get("currency"), tx["at"]
-    if not currency or not amount:
-        return [], [], {"status": "missing_transaction_fields", "confirmed": 0}
-    events = await deps.money_near(amount, currency, at, tx_id=tx["id"])
-    check = {"status": "candidate" if len(events) == 1 else "ambiguous" if events else "not_found",
-             "window": "operation", "days_each_side": 3, "matches": len(events), "confirmed": 0}
-    if events:
-        return [], events, check
-    day = _tx_day(tx)
-    start = day.replace(day=1)
-    end = start + timedelta(days=monthrange(day.year, day.month)[1])
-    context = await deps.money_near(amount, currency, at, tx_id=tx["id"], period=(start, end))
-    if context is None:
-        check["month_available"] = False
-        return [], [], check
-    check = {"status": "candidate" if len(context) == 1 else "ambiguous" if context else "not_found",
-             "window": "calendar_month", "from": start, "through": end - timedelta(days=1),
-             "matches": len(context), "confirmed": 0}
-    # Broad matches may inform a question. They never create a receipt-link proposal.
-    return [], context, check
-
-
-async def _suggest(tx: dict[str, Any], item: Any, events: list[dict[str, Any]], explained: bool) -> int:
-    made = []
-    if item is not None:
-        made.append(await suggestions.suggest(
-            "plan_paid", f"{tx['id']}:{item['id']}", {"title": item.get("title"), "amount": item.get("amount"),
-                                                      "due_on": item.get("due_on")},
-            tx_id=tx["id"], target_id=item["id"], confidence=PLAN_CONFIDENCE))
-        if not explained:
-            made.append(await suggestions.suggest(
-                "explanation", str(tx["id"]), {"explanation": f"Платёж по плану: {item.get('title')}",
-                                               "source": "plan_candidate"},
-                tx_id=tx["id"], confidence=PLAN_CONFIDENCE))
-    if len(events) == 1:
-        event = events[0]
-        made.append(await suggestions.suggest(
-            "event_link", f"{tx['id']}:{event['event_id']}", {"origin": event.get("origin"),
-                                                              "excerpt": (event.get("excerpt") or "")[:300]},
-            tx_id=tx["id"], target_id=event["event_id"], confidence=RECEIPT_CONFIDENCE))
-    return sum(1 for m in made if m is True)
-
-
-@dataclass
-class Assessment:
-    """Итог проверок кодом. Ничего не записано, модель не вызвана."""
-
-    out: dict[str, Any]
-    policy: Policy
-    item: Any
-    linked: list[dict[str, Any]]
-    events: list[dict[str, Any]]
-    vera: dict[str, Any]
-    print: str
-    rule: dict[str, Any] | None = None  # объяснение кодом F5, если есть
-    pair: own_transfer.Pair | None = None  # перевод между своими счетами, половиной которого может быть операция
-    contested: bool = False  # у одной из половин есть объяснение, платёж плана, чек или платёж назвал сам банк
-    refs: frozenset[str] = frozenset()  # контур разбора: по нему правило владельца записывается само
-    code: by_code.Decision | None = None  # что код запишет сам, без вопроса и предложения
-
-    @property
-    def transfer(self) -> own_transfer.Pair | None:
-        """Пара объясняет операцию вместо модели, если ни у одной из половин нет ничего сильнее догадки."""
-        return None if self.contested else self.pair
-
-    @property
-    def evidence(self) -> bool:
-        return bool(self.item or self.linked or self.events)
-
-    @property
-    def undone(self) -> bool:
-        """Владелец отменил запись по правилу, другого основания у операции нет: спрашивает код, а не модель."""
-        return bool(self.out.get("undone")) and not (self.evidence or self.out["bank_rule"] or self.transfer)
-
-    @property
-    def searched(self) -> bool:
-        return self.vera.get("month_available", True)
-
-
-async def finance_policy() -> Policy:
-    policy = await load_policy("personal", "finance")
-    if not policy.allowed:
-        raise RuntimeError("finance policy unavailable")
-    return policy
-
-
-async def _claimed(tx_id: int, ctx: Ctx) -> bool:
-    """Есть ли у второй половины пары что-то сильнее догадки."""
-    found = await deps_ledger.transactions(ctx.refs, tx_id=tx_id, limit=1)
-    return not found or bool(await _plan_candidate(found[0], ctx) or await deps_plan.rule_explanation(found[0])
-                             or await deps.linked_receipts(tx_id) or await bank_rule.find(found[0]))
-
-
-async def assess(tx: dict[str, Any], ctx: Ctx) -> Assessment:
-    out: dict[str, Any] = {"tx_id": tx["id"], "explained": False, "suggested": 0, "skipped": False,
-                           "agent": None, "model": None, "reason": None}
-    policy = await finance_policy()
-    rule = await deps_plan.rule_explanation(tx)
-    out["explained"] = rule is not None
-    item = await _plan_candidate(tx, ctx)
-    linked, events, vera = await _vera_check(tx)
-    out["bank_rule"] = None if out["explained"] or item else await bank_rule.find(tx)
-    full = suggestions.fingerprint(tx_print(tx), policy.receipt, item and item["id"], vera,
-                                   sorted(e["event_id"] for e in events),
-                                   sorted((e["event_id"], str(e.get("occurred_at")), str(e.get("amount")),
-                                           str(e.get("currency")), str(e.get("origin"))) for e in linked))
-    if ctx.texts and linked:  # the model reads these words, so a corrected receipt opens the operation again
-        full = suggestions.fingerprint(full, sorted((e["event_id"], str(e.get("excerpt"))) for e in linked))
-    if out["bank_rule"]:
-        full = suggestions.fingerprint(full, out["bank_rule"])
-    if out["explained"]:
-        full = suggestions.fingerprint(full, rule.get("rule"), rule.get("explanation"))
-    elif undone := await deps_plan.undone_rules([tx["id"]]):
-        out["undone"] = True
-        full = suggestions.fingerprint(full, sorted(undone))
-    pair = await own_transfer.pair_of(tx, ctx.refs)
-    contested = bool(out["explained"] or item or linked or out["bank_rule"])
-    if pair and not contested:
-        contested = await _claimed(pair.other(tx["id"]), ctx)
-    if pair:
-        full = suggestions.fingerprint(full, pair.key, contested)
-    found = Assessment(out, policy, item, linked, events, vera, full, rule, pair, contested, frozenset(ctx.refs))
-    if not out["explained"]:
-        found.code = await by_code.decide(tx, ctx.refs, pair=found.transfer, bank=bool(out["bank_rule"]),
-                                          free=not (found.evidence or found.undone or pair))
-    if found.code:
-        found.print = suggestions.fingerprint(found.print, found.code.rule)
-    return found
-
-
-def model_event(tx: dict[str, Any], found: Assessment, similar: dict[str, Any] | None, *,
+def model_event(tx: dict[str, Any], found: review_assess.Assessment, similar: dict[str, Any] | None, *,
                 texts: bool = False) -> dict[str, Any]:
     event = {"task": "explain_transaction", "transaction": tx_fields(tx, receipt=bool(found.linked), texts=texts),
              "candidate_plan_item": plan_fields(found.item), "vera_reconciliation": found.vera}
@@ -216,14 +56,14 @@ def model_event(tx: dict[str, Any], found: Assessment, similar: dict[str, Any] |
     return event
 
 
-async def _hand_over(tx: dict[str, Any], engine: Handoff, found: Assessment) -> None:
-    if exhausted(await suggestions.seen(await suggestions.failure_subject(tx["id"]))):
+async def _hand_over(tx: dict[str, Any], engine: Handoff, found: review_assess.Assessment) -> None:
+    if exhausted(await review_memory.seen(await review_memory.failure_subject(tx["id"]))):
         raise RuntimeError("financier review attempts are used up")
     await engine.put(TRANSACTION, f"tx:{tx['id']}:{found.print}", {"tx_id": tx["id"]})
     raise resume.Deferred
 
 
-async def _judge(tx: dict[str, Any], ctx: Ctx, ask: agent.Ask | Handoff, found: Assessment,
+async def _judge(tx: dict[str, Any], ctx: Ctx, ask: agent.Ask | Handoff, found: review_assess.Assessment,
                  similar: dict[str, Any] | None) -> None:
     if isinstance(ask, Handoff):
         await _hand_over(tx, ask, found)
@@ -237,48 +77,15 @@ async def _judge(tx: dict[str, Any], ctx: Ctx, ask: agent.Ask | Handoff, found: 
     found.out["suggested"] += sum(1 for c in result.calls if c.startswith("suggest.") or c == "owner.ask")
 
 
-async def propose(tx: dict[str, Any], found: Assessment) -> int:
-    """Предложения по коду: платёж плана, объяснение по нему, единственный чек рядом с операцией, объяснение
-    по правилу из ответа владельца (`suggestions.rule_offer`, сама операция не меняется) и пара перевода."""
-    near = found.events if found.vera.get("window") == "operation" else []
-    made = await _suggest(tx, found.item, near, found.out["explained"])
-    rule = found.rule
-    if found.pair and rule and rule.get("explained_by") == auto_journal.BY_RULE and await auto_journal.release(tx["id"]):
-        # Вторая половина перевода загрузилась позже: записанный текст правила снимается и только предлагается.
-        rule = await deps_plan.rule_explanation(tx)
-        if rule is None:
-            made = made + await _ask_undone(tx)
-    # Половину пары, похожей на перевод себе, правило само не объясняет: оно только предлагается, решает владелец.
-    if rule and rule.get("source_ref") and not found.pair and await deps_plan.apply_rule(tx["id"], found.refs):
-        rule, found.out["auto"] = None, rule["rule_id"]  # записано кодом: прежнее открытое предложение снимается
-    made += await suggestions.rule_offer(tx["id"], rule)
-    if found.undone:
-        made += await _ask_undone(tx)
-    if found.code and await found.code.write(found.refs):
-        found.out.update(auto=found.code.rule, bank_rule=None, explained=True)
-        if found.transfer:
-            await own_transfer.applied(found.transfer)
-        else:
-            await pair_questions.close_single([tx["id"]], utc_naive_now())
-        return made
-    if found.transfer:
-        return made + await own_transfer.propose(found.transfer)
-    if found.code and not found.out["bank_rule"]:
-        raise RuntimeError("the operation changed during the review")  # разбор повторится
-    if found.pair:
-        await own_transfer.retract(tx["id"], found.pair)
-    return made
-
-
-async def settle(tx: dict[str, Any], found: Assessment, mark: str, at: datetime) -> None:
+async def settle(tx: dict[str, Any], found: review_assess.Assessment, mark: str, at: datetime) -> None:
     """Операция разобрана: отметка способа разбора, учтённые чеки и снятый счётчик сбоев."""
     subject, print_ = f"tx:{tx['id']}", f"{mark}:{found.print}"
-    previous = await suggestions.seen(subject)
-    await suggestions.remember(subject, print_, "done", at=at)
-    await suggestions.remember_receipts(tx["id"], {e["event_id"] for e in found.linked}, print_)
+    previous = await review_memory.seen(subject)
+    await review_memory.remember(subject, print_, "done", at=at)
+    await review_memory.remember_receipts(tx["id"], {e["event_id"] for e in found.linked}, print_)
     await own_transfer.remember(tx["id"], found.pair, print_)
     if previous and previous["outcome"] == "done":
-        await suggestions.remember(f"retry:{subject}", tx_print(tx), "done")
+        await review_memory.remember(f"retry:{subject}", review_assess.tx_print(tx), "done")
     await bank_rule.remember(tx, found.out["bank_rule"])
 
 
@@ -303,33 +110,25 @@ async def join_group(tx: dict[str, Any], refs: set[str], similar: dict[str, Any]
     await pair_questions.close_covered(tx["id"], utc_naive_now())
 
 
-async def _ask_undone(tx: dict[str, Any]) -> int:
-    """Владелец отменил запись по своему правилу: операция снова видна ему вопросом, модель для этого не нужна."""
-    about = question([Operation(tx.get("counterparty_raw"), tx.get("description"), Decimal(str(tx["amount"])),
-                                tx.get("currency"), _tx_day(tx))])
-    return int(await suggestions.ask_owner(tx["id"], {
-        "question": f"Прежнее объяснение снято. {about}", "source": UNDONE}) is True)
-
-
 async def review_tx(tx: dict[str, Any], ctx: Ctx, ask: agent.Ask | Handoff | None = None,
                     gate: Gate | None = None) -> dict[str, Any]:
     started = utc_naive_now()
-    found = await assess(tx, ctx)
+    found = await review_assess.assess(tx, ctx)
     out, receipt_ids = found.out, {e["event_id"] for e in found.linked}
     subject = f"tx:{tx['id']}"
-    previous = await suggestions.seen(subject)
-    if suggestions.settled(previous, found.print):
+    previous = await review_memory.seen(subject)
+    if review_memory.settled(previous, found.print):
         out["skipped"] = True
         if gate is not None and previous["outcome"] == "done":
-            await suggestions.remember(subject, previous["fingerprint"], "done", at=started)
-        await suggestions.remember_receipts(tx["id"], receipt_ids, found.print)
+            await review_memory.remember(subject, previous["fingerprint"], "done", at=started)
+        await review_memory.remember_receipts(tx["id"], receipt_ids, found.print)
         await bank_rule.remember(tx, out["bank_rule"])
         return out
     if out["bank_rule"]:
         out["reason"], ask = bank_rule.REASON, None  # платёж назвал сам банк: модель и вопрос не нужны
     elif ask is not None and gate is None and not (out["explained"] or found.evidence or found.code) and await text_questions.settles(tx):
         out["reason"], ask = NO_DATA, None  # в очереди старых операций то же самое решает `gate.by_code`
-    out["suggested"] = await propose(tx, found)
+    out["suggested"] = await review_propose.propose(tx, found)
     mark = "d"
     if found.transfer:
         out["reason"] = OWN_TRANSFER
@@ -351,7 +150,7 @@ async def review_tx(tx: dict[str, Any], ctx: Ctx, ask: agent.Ask | Handoff | Non
             else:
                 await _judge(tx, ctx, ask, found, similar)
                 if similar:  # следующие операции группы войдут в этот же вопрос
-                    await suggestions.remember(account_group(tx), rules_version(found.policy), "done")
+                    await review_memory.remember(account_group(tx), rules_version(found.policy), "done")
         if decision == KNOWN and similar:
             await join_group(tx, ctx.refs, similar)
         if decision in (MODEL, KNOWN):
