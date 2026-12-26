@@ -16,7 +16,7 @@ from vera_shared.llm.circuit import llm_cooldown_remaining_s
 @pytest.mark.asyncio
 async def test_pending_surfaces_job_id_and_keeps_circuit_closed(sqlite_db):
     import vera_shared.llm.client as client_mod
-    from vera_shared.llm.broker_client import BrokerJobPending
+    from vera_shared.llm.broker_errors import BrokerJobPending
     from vera_shared.llm.client import LLMCallFailed, LLMJobPending, chat_async
 
     boom = BrokerJobPending(482778, 900.0)

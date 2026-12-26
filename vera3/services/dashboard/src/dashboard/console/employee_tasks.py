@@ -13,7 +13,8 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy.exc import SQLAlchemyError
 from vera_shared.hub.connector_reads import read_context
 from vera_shared.llm.agent_registry import TEMPLATES
-from vera_shared.llm.broker_client import BrokerCallFailed, chat_async_via_broker
+from vera_shared.llm.broker_client import chat_async_via_broker
+from vera_shared.llm.broker_errors import BrokerCallFailed
 from vera_shared.llm.employee_roles import ROLES, role_for_tool
 from vera_shared.redact_view import redact_view
 from vera_shared.search_client import SEARCH_TIMEOUT_S

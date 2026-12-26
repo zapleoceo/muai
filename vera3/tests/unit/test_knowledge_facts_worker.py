@@ -12,7 +12,7 @@ from vera_shared.knowledge.extraction import EventContext
 from vera_shared.knowledge.facts import FACT_KINDS
 from vera_shared.knowledge.processing import CHANGED_RETRY, Claimed
 from vera_shared.knowledge.queue import Change, Mutation
-from vera_shared.llm import broker_client
+from vera_shared.llm import broker_client, broker_conn, broker_job_calls
 from vera_shared.llm.client import LLMCallFailed, LLMCoolingDown, LLMJobPending
 from vera_shared.llm.queue_route import KNOWLEDGE_FACTS_QUEUE
 from vera_shared.llm.templates_core import TEMPLATES
@@ -107,9 +107,10 @@ async def test_the_real_broker_client_sends_the_call_to_its_own_queue(monkeypatc
     """Подменена только сеть: агент, инструкция и очередь проходят через настоящий клиент."""
     post = AsyncMock(return_value={"job_id": 1})
     monkeypatch.setenv("AGENT_QUEUES", KNOWLEDGE_FACTS_QUEUE)
-    for name, value in (("BROKER_URL", "https://broker.test"), ("BROKER_PROJECT_KEY", "x"), ("_http", None),
-                        ("_post", post), ("_poll_job", AsyncMock(return_value=('{"facts": []}', {})))):
-        monkeypatch.setattr(broker_client, name, value)
+    for part, name, value in ((broker_conn, "BROKER_URL", "https://broker.test"), (broker_conn, "BROKER_PROJECT_KEY", "x"),
+                              (broker_conn, "_http", None), (broker_job_calls, "_post", post),
+                              (broker_client, "_poll_job", AsyncMock(return_value=('{"facts": []}', {})))):
+        monkeypatch.setattr(part, name, value)
     assert await model_facts.ask_broker("Оплатили 500 USD", 1, "key:0") == '{"facts": []}'
     [sent] = post.await_args_list
     _, _, params, payload = sent.args

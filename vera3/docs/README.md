@@ -39,6 +39,7 @@
 | [pinned-versions.md](./pinned-versions.md) | Закреплённые версии библиотек для образов и CI |
 | [monitor-notifications.md](./monitor-notifications.md) | Уведомления монитора: кому, пауза, один инцидент |
 | [llm-broker.md](./llm-broker.md) | Chat/embed через AIbroker |
+| [llm-broker-client.md](./llm-broker-client.md) | Клиент Брокера по модулям: что где лежит и куда ставить подмены в тестах |
 | [brain.md](./brain.md) | Triage worker, agent loop, search synthesis, memory |
 | [media-worker.md](./media-worker.md) | Распознавание фото/голоса, повторы и деградация |
 | [knowledge-wiki.md](./knowledge-wiki.md) | Единый слой знаний и сквозная очередь фактов |
