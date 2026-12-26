@@ -314,6 +314,8 @@ async def test_board_delta_and_room_distinguish_wait_review_release_and_pause(sq
                                             data={"manual": True, "recipient": "reviewer"}),
                 _card("expired", now), _event("expired", "qa_fallback", now - timedelta(minutes=21),
                                              data={"manual": True, "recipient": "former-reviewer"}),
+                _card("queued", now), _event("queued", "qa_submitted", before),
+                _card("engine", now), _event("engine", "qa_running", before, data={"run": "review-run"}),
                 _card("release", now), _event("release", "qa_passed", before),
                 _card("pack", now, project="muai", lease_holder=None, waiting_until=now + timedelta(hours=1),
                       waiting_reason="Выпуск PR https://github.com/zapleoceo/muai/pull/52"), _event("pack", "waiting", before),
@@ -322,13 +324,15 @@ async def test_board_delta_and_room_distinguish_wait_review_release_and_pause(sq
                 Snapshot(repo="muai", number=51, checked=now, attempted=now, facts={"sha": "b" * 40}),
                 _card("pause", now), _event("pause", "qa_passed", before))
     await pause_by_owner(room="main", task_id="pause", reason="подождать")
-    expected = {"event": "waiting", "review": "check", "expired": "check", "release": "release", "pack": "release",
-                "moved": "check", "pause": "paused"}
+    expected = {"event": "waiting", "review": "check", "expired": "check", "queued": "check", "engine": "check",
+                "release": "release", "pack": "release", "moved": "check", "pause": "paused"}
     board = await _board(now)
     assert {key: item.board_stage for key, item in board.items()} == expected
     actions = {key: item.board_action.model_dump() for key, item in board.items()}
     assert actions["review"]["actor"] == "reviewer" and actions["review"]["availability"] == "reserved"
     assert actions["expired"]["actor"] is None and actions["expired"]["availability"] == "unknown"
+    assert actions["queued"]["actor"] is None and actions["queued"]["availability"] == "unknown"
+    assert actions["engine"]["actor"] == "Движок департаментов" and actions["engine"]["availability"] == "reserved"
     assert actions["release"]["role"] == "Координатор выпуска" and actions["release"]["actor"] is None
     assert actions["moved"]["condition"] == "Повторно проверить изменившийся SHA"
     assert actions["pause"]["actor"] == "owner"

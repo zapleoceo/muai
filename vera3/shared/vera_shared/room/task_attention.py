@@ -60,7 +60,6 @@ from vera_shared.room.owner_block import (
 from vera_shared.room.personal import is_personal
 from vera_shared.room.qa_independence import LEASE as QA_LEASE
 from vera_shared.room.qa_independence import RESERVE as QA_RESERVE
-from vera_shared.room.qa_switch import engine_takes
 from vera_shared.room.release_wait import release_ref
 from vera_shared.room.review_guard import SUBMISSIONS, hand_in_news, handed_in
 from vera_shared.room.task_view import task_dict
@@ -144,11 +143,9 @@ def _board_action(row: RoomTaskRow, att: Attention, stage: BoardStage, now: date
             if isinstance(actor, str) and actor:
                 return {"role": "ОТК", "actor": redact_view(actor), "availability": "reserved",
                         "condition": "Записать независимый вердикт по текущему SHA"}
-        if qa and qa[1] in ("qa_submitted", "qa_running"):
-            running = qa[1] == "qa_running" and qa[2] + QA_LEASE > now
-            engine = bool(data.get("run")) if running else engine_takes(row.task_id, qa[1], data)
-            return {"role": "ОТК", "actor": "Движок департаментов" if engine else "MCP ОТК",
-                    "availability": "reserved" if running else "configured",
+        if qa and qa[1] == "qa_running" and qa[2] + QA_LEASE > now:
+            return {"role": "ОТК", "actor": "Движок департаментов" if data.get("run") else "MCP ОТК",
+                    "availability": "reserved",
                     "condition": "Проверить CI и записать независимый вердикт по текущему SHA"}
         return {"role": "ОТК", "actor": None, "availability": "unknown",
                 "condition": "Повторно проверить изменившийся SHA" if qa and _head_changed(qa, snapshot)

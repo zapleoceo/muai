@@ -138,7 +138,7 @@ async def test_gestures(served, chromium, width):
         await p.keyboard.press("Escape")
         await p.wait_for_url("**/#tasks")
         await p.keyboard.press('Control+k')
-        search=win.locator("input[type=search]:visible")
+        search=win.get_by_role("searchbox", name="Поиск", exact=True)
         await search.fill("Рабочий стол")
         await search.press("Enter")
         await p.locator("#launcher").wait_for()

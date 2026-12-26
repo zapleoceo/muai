@@ -56,12 +56,13 @@ async def assignment_view(task: dict[str, Any] | None, recipient: str) -> dict[s
                 if contacts:
                     guide["office_routing_contacts"] = contacts
     extra = {}
-    if has_pm_ref(task["task_id"], task.get("refs") or []):
-        key = task["room"], task["task_id"]
+    task_id, fence = task.get("task_id"), task.get("fencing_token")
+    if isinstance(task_id, str) and fence is not None and has_pm_ref(task_id, task.get("refs") or []):
+        key = task["room"], task_id
         try:
             async with asyncio.timeout(1), get_session() as session:
                 current = await session.get(RoomTaskRow, key)
-                if current and current.lease_holder == recipient and current.fencing_token == task["fencing_token"]:
+                if current and current.lease_holder == recipient and current.fencing_token == fence:
                     prepared = (await pm_rows(session, [current])).get(key, {})
                     if preliminary := shown_estimate(prepared):
                         extra["pm_work_estimate"] = preliminary
