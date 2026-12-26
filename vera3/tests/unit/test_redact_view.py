@@ -1,9 +1,12 @@
 """redact_view / redact_tree: только значение секрета, look-alike целы. Синтетика CANARY."""
 from __future__ import annotations
 
+import itertools
+import re
 import time
 
 import pytest
+from vera_shared import redact_view as redact_view_module
 from vera_shared.redact_view import MASK, redact_tree, redact_view
 
 # Куски склеены, чтобы секрет-скан CI не принял синтетику за настоящий ключ.
@@ -291,9 +294,51 @@ def test_plural_labels_with_extra_words_are_masked(text):
     "Пароли обновили, подробности: https://example.org/a1",
     "Пароли прислать на адрес: user1@example.org",
     "Secrets of the trade: patience.",
+    "Расход токенов: input=1200",
+    "Расход токенов: input=1200, output=300; cached=5",
+    "Расход токенов: input_tokens=1200 output_tokens=300.",
+    "tokens per run: prompt=1200 completion=300 total=1.5k",
+    "token usage: input=1200, output=300",
 ])
 def test_plain_phrases_with_plural_labels_stay(text):
     assert redact_view(text) == text
+
+
+@pytest.mark.parametrize("text", [
+    "Расход токенов: input=1200, Zk9synthetic77",
+    "Токены: input=Zk9synthetic77",
+    "Токены: input=1200:AAZk9synthetic77",
+    "Пароли: admin=Zk9synthetic77",
+    "token usage: output=Zk9synthetic77",
+])
+def test_usage_numbers_do_not_open_real_keys(text):
+    out = redact_view(text)
+    assert MASK in out and "synthetic" not in out
+
+
+def test_counters_never_open_what_the_mask_hides(monkeypatch):
+    """Сравнение с маской без счётчиков: всё, что скрывает она, скрыто и здесь."""
+    pieces = ("input=1200", "output_tokens=300", "total=12", "and", "слово", "4096", "{}", "k={}", "input={}")
+    texts = [label + sep.join(p.format(f"Zk9synthetic{i}x") for i, p in enumerate(row))
+             for label in ("tokens: ", "Расход токенов: ", "token usage: ", "пароли: ", "passwords for x: ")
+             for sep in (" ", ", ", "; ")
+             for size in (1, 2, 3, 4) for row in itertools.product(pieces, repeat=size)
+             if any("{}" in p for p in row)]
+    found = [redact_view(text) for text in texts]
+    monkeypatch.setattr(redact_view_module, "_COUNTER", re.compile("(?!)"))
+    for text, new in zip(texts, found, strict=True):
+        old = redact_view(text)
+        hidden = [k for k in re.findall(r"Zk9synthetic\dx", text) if k not in old]
+        assert not [k for k in hidden if k in new], text
+
+
+@pytest.mark.parametrize("text, kept", [
+    ("tokens: output_tokens=300 and Zk9synthetic77", "output_tokens=300"),
+    ("tokens: Zk9synthetic77 total=12 Zk9synthetic88", "total=12"),
+])
+def test_counter_stays_inside_a_masked_list(text, kept):
+    out = redact_view(text)
+    assert kept in out and "synthetic" not in out
 
 
 _LONG = "Zk9synthetic77" * 700  # длиннее любых прежних пределов
