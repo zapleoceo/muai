@@ -6,7 +6,8 @@ from datetime import datetime
 
 import pytest
 from brain_search.query_parse import ProjectScope
-from brain_search.retrieval import _exact_rows, _primary
+from brain_search.retrieval_exact import _exact_rows
+from brain_search.retrieval_primary import _primary
 from brain_search.rows import Candidate
 from brain_search.title_rows import fetch_title_rows
 from sqlalchemy import text

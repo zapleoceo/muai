@@ -20,7 +20,7 @@ from brain_search.budget import DEFAULT, SearchBudget
 from brain_search.context.deadline import Deadline
 from brain_search.person_rows import fetch_person_rows
 from brain_search.person_scope import resolve_people
-from brain_search.retrieval import Candidates
+from brain_search.retrieval_select import Candidates
 from brain_search.rows import Candidate
 
 log = logging.getLogger(__name__)
