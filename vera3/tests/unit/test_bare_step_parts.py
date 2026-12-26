@@ -4,6 +4,7 @@ from __future__ import annotations
 import time
 
 import pytest
+from test_one_answer_rule import DUET, _answer, _body, _inbox
 from vera_shared.office import answer_rule, pm_consent
 from vera_shared.office.bare_step import asks_bare_step, names_data, without_parts
 
@@ -100,4 +101,55 @@ def test_a_long_word_is_read_in_linear_time():
     sentences = ["ф" * 32000 + ".", "Удалить?"]
     started = time.perf_counter()
     asks_bare_step(sentences)
+    assert time.perf_counter() - started < 0.5
+
+
+RESIDUE_OWNER = [
+    "Удалить документы сотрудников и кнопку «История»?",
+    "Удалить медкарты детей и вкладку истории?",
+    "Отзывы гостей и заголовок таблицы. Удалить?",
+    "Удалить кнопку «История» а также документы сотрудников?",
+    "Удалить кнопку «История» или документы сотрудников?",
+    "Удалить кнопку «История» плюс документы сотрудников?",
+    "Удалить кнопку «История» + документы сотрудников?",
+    "Удалить кнопку «История» / документы сотрудников?",
+    "Удалить кнопку «История» (документы сотрудников)?",
+    "Delete the table header & family notes?",
+    "Тест базы оставил заметки семьи. Удалить?",
+    "Удалить модуль истории болезни детей?",
+    "Удалить модуль документы детей?",
+    "Удалить кнопку «История»? Документы сотрудников.",
+]
+
+
+@pytest.mark.parametrize("text", RESIDUE_OWNER)
+def test_any_other_object_before_after_or_beside_a_part_is_for_the_owner(text):
+    assert pm_consent.owner_decides(text, None, None)
+    for agent, session in AGENTS:
+        assert answer_rule.owner_matter(agent, session, text)
+        assert answer_rule.inbox_matter(agent, session, text, GIST)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("text", RESIDUE_OWNER)
+async def test_real_inbox_refuses_the_mixed_question(sqlite_db, text):
+    ident = await _inbox(text)
+    with pytest.raises(ValueError, match="решает только Дима"):
+        await _answer(ident, "Да", DUET)
+    assert (await _body(ident))["status"] == "open"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("text", WORK + PARTS)
+async def test_real_inbox_allows_the_pure_work_question(sqlite_db, text):
+    ident = await _inbox(text)
+    assert await _answer(ident, "Да", DUET)
+    assert (await _body(ident))["status"] != "open"
+
+
+@pytest.mark.parametrize("fragment", ["кнопка «» ", "кнопка « "])
+def test_repeated_quotes_are_read_in_linear_time(fragment):
+    text = "Удалить " + fragment * (32000 // len(fragment)) + "?"
+    started = time.perf_counter()
+    pm_consent.owner_decides(text, None, None)
     assert time.perf_counter() - started < 0.5

@@ -62,49 +62,34 @@ _TRIAL = re.compile(
     r"\b\w+ (?:для|из|в|for|from|in) (?:the |a )?(?:тест\w*|tests?\b)")
 #: A part of the interface or of the code: «Заголовок таблицы», «Кнопка «История»», «Функция чтения таблицы», «Тест базы»,
 #: «Таблица интерфейса», "The history button". Deleting it loses no data, so DOT and Duet decide. Only its name in quotes or
-#: one word of data in the genitive right after it («таблицы», «базы») is cut out with it: a verb or anything else beside it
-#: («Тест создал аккаунты», «Метод собрал данные») stays and is judged. An import moves data, so it is not a part here.
+#: a recognized suffix describing its own name is cut out with it. Any unexpected residue stays and is judged. An import moves data, so it is not a part here.
 #: «Таблица формы» keeps what the form collected, so it is not a part either.
 _PART_WORD = (r"кнопк(?:а|и|у|ой|е|ок)|вкладк(?:а|и|у|ой|е|ок)|иконк(?:а|и|у|ой|е|ок)|знач(?:ок|ки|ка|ков)|"
               r"заголов(?:ок|ки|ка|ков)|шапк(?:а|и|у|ой|е)|надпис(?:ь|и|ей)|подпис(?:ь|и|ей)|"
               r"функци(?:я|и|ю|ей|й)|метод(?:а|ы|ов)?|класс(?:а|ы|ов)?|модул(?:ь|я|и|ей)|"
-              r"переменн(?:ая|ую|ой|ые|ых)|констант(?:а|у|ы)?|тест(?:а|ы|ов|е|ам|ах)?")
-_OF_DATA = r"(?:таблиц[ыи]?|баз[ыи]?|данных|истори[ий])\b"
+              r"переменн(?:ая|ую|ой|ые|ых)|констант(?:а|у|ы)?|(?<!в )(?<!для )(?<!из )тест(?:а|ы|ов|е|ам|ах)?")
+_OF_DATA = r"(?:таблиц[ыи]?|баз[ыи]?|данных|истори[ий]|писем|файлов|фото)\b"
 _OF_ACTION = (r"(?:чтения|записи|загрузки|выгрузки|поиска|сортировки|фильтрации|проверки|обновления|вывода|показа|"
-              r"отображения)")
-#: The words right after a part describe the part itself: «Функция отправки писем», «Кнопка удаления файлов», «Иконка фото».
-#: They are at most two, never a verb, an adjective, a preposition, a conjunction or the owner of the data («клиентов»).
-_VERB_END = ("л", "ла", "ло", "ли", "ть", "ти", "чь", "ся", "сь")
-_VERBISH = _VERB_END + ("ет", "ит", "ут", "ют", "ат", "ят", "ёт", "ён")
-_ADJECTIVE = ("ая", "яя", "ое", "ее", "ый", "ий", "ой", "ые", "ие", "ую", "юю")
-_STOP = (r"(?:и|а|или|с|со|вместе|and|or|with|не|ни|в|во|на|за|для|из|по|от|к|о|об|при|у|без|над|под|как|что|уже|тоже|"
-         r"ещё|еще|очень|больше|сам\w*|вс[её]|это\w*|так|там|тут)")
-
-
-def _not_ending(*endings: str) -> str:
-    """The word that was read up to here does not end with any of `endings`."""
-    return "".join(f"(?<!{end})" for end in endings)
-
-
-_DESCRIBING = rf"(?!{_STOP}\b)(?!{_OWNED})[а-яё_\d]+(?!\w){_not_ending(*_VERBISH, *_ADJECTIVE)}"
+              r"отображения|отправки|удаления|импорта)")
 #: A file of the code: it is named by the repository, the code, a test or a name with the extension of code.
 _CODE_FILE = (r"файл\w* (?:(?:с|со|из|в) )?(?:репозитори\w*|код\w*|тест\w*)|файл\w* [^\s«»\"]*\.(?:py|js|css|sh)\b|"
               r"\bfiles? (?:(?:in|from|of|with) )?(?:the )?(?:repo\w*|code|tests?)\b|\bfiles? [\w./-]*\.(?:py|js|css|sh)\b")
-_NOT_PREFIX = r"(?:(?:delet|remov|dropp|wip|eras|purg|send)\w*|and|or|with|the|an?|to|now)"
+#: Do not let a malformed opening quote scan through another opening quote or a whole question.
+_QUOTED = r' «[^«»]*»| "[^"]*"'
 _PART = re.compile(
-    rf"(?<!не )(?<!not )\b(?:{_CODE_FILE}|(?:{_PART_WORD})\b(?: «[^»]*»| \"[^\"]*\"|(?: {_OF_ACTION})? {_OF_DATA}|"
-    rf"(?: {_DESCRIBING}){{1,2}})?|"
+    rf"(?<!не )(?<!not )\b(?:{_CODE_FILE}|(?:{_PART_WORD})\b(?:{_QUOTED}|(?: {_OF_ACTION})? {_OF_DATA})?|"
     r"таблиц(?:а|у|ы|е|ей)? (?:интерфейса|экрана|макета|разметки|в[её]рстки)\b|"
-    rf"(?:(?!{_NOT_PREFIX}\b)[a-z-]+ )?(?:button|header|label|icon|tab|function|method|class|module|test)s?\b)")
-#: Another thing is named after a part: «Удалить кнопку «История» и отзывы гостей?». It is not a part itself, so what it
-#: is cannot be seen, and the question goes to the owner. After «и», «с», «вместе с», «and», «with» only a verb is no thing;
-#: after a comma an adjective or a verb is not a thing too («Кнопка «История», лишняя»).
-_JOIN = re.compile(r"\s*(?:,\s*(?:(?:и|а|с|со|and|with)\s+)?|(?:и|с|со|вместе с|and|with)\s+)(?=[\w«\"])")
-_ADJECTIVES = "|".join(_ADJECTIVE)
-_ITEM = re.compile(rf"(?:(?:the|an?|эт\w+) )?(?:\w+(?:{_ADJECTIVES}) )?(?:{_PART.pattern})")
-_THING = re.compile(rf"[«\"]|(?!(?:не|ни|как|что)\b)\w+(?!\w){_not_ending(*_VERB_END)}")
-_THING_AFTER_COMMA = re.compile(
-    rf"[«\"]|(?!(?:не|ни|как|что)\b)\w+(?!\w){_not_ending(*_VERBISH, *_ADJECTIVE)}")
+    rf"(?:(?:history|table|data|email|mail|photo|file|code) )?(?:(?:button|header|label|icon|tab|function|method|class|module)s?\b|tests?\b(?! (?:database|accounts?|data|rows?|tables?)\b))"
+    rf"(?:{_QUOTED})?)")
+#: Only explicit function words, action words and harmless UI modifiers may remain. Never use a generic noun or
+#: adjective rule: it could hide another object, including one absent from the sensitive-data vocabulary.
+_UI_MODIFIERS = re.compile(
+    r"как|что|в|во|на|из|с|со|для|по|у|вместе|также|плюс|такой|такая|такое|the|a|an|of|in|on|with|for|also|plus|"
+    r"лишн(?:ий|яя|ее|ие|юю|его)|стар(?:ый|ая|ое|ые|ую|ого)|ненужн(?:ый|ая|ое|ые|ую)|"
+    r"неиспользуем(?:ый|ая|ое|ые|ую)|используется|используются|нужен|нужна|нужно|нужны|"
+    r"old|unused|redundant|unnecessary|obsolete|used|needed|is|are|be")
+_UI_PUNCT = re.compile(r"[\s.,!?;:()\[\]…—–&+/=\-]*")
+_UI_SENSITIVE = re.compile(rf"{_DATA}|\b(?:{_PERSON}|навсегда|forever|permanent)\b")
 #: A person outside the team, called by name: «Сообщение Марии», «Текст для Ивана», "The note to Maria".
 _TEAM = (r"(?:Вер(?:[аеуы]|ой)\b|Пульт|Офис|Дот|Дуэт|Клод|Кодекс|Брокер|Диспетчер|Финансист|Телеграм|Слак|Джир|Гитхаб|"
          r"Vera|Pult|Office|DOT|Duet|Claude|Codex|Broker|PM|Telegram|Slack|Jira|GitHub|Git|Postgres|API)\w*\b")
@@ -134,45 +119,37 @@ def _only_when(sentence: str, steps: list[str]) -> bool:
             and (all(_WRITES.fullmatch(step) for step in steps) or len(times) > 1))
 
 
-def _beside(tail: str) -> bool:
-    """Another thing that is not a part stands after a part, joined to it: `tail` is the text right after the part."""
-    joined = _JOIN.match(tail)
-    if not joined:
-        return False
-    rest = tail[joined.end():]
-    if _ITEM.match(rest):
-        return False
-    return bool((_THING_AFTER_COMMA if joined.group().lstrip().startswith(",") else _THING).match(rest))
-
-
-def _cut_parts(text: str) -> tuple[str, bool]:
-    """`text` without the parts and whether another thing is joined to one of them."""
-    joined = False
-
-    def cut(found: re.Match[str]) -> str:
-        nonlocal joined
-        joined = joined or _beside(found.string[found.end():])
-        return " "
-
-    return _PART.sub(cut, text), joined
-
-
 def without_parts(text: str) -> str:
-    """`text` in lower case without the parts of the interface and of the code it names (`_PART`) and their names.
-    Deleting them is work; what stands beside them, a verb or real data, stays to be judged."""
-    return _cut_parts(text)[0]
+    """Mask a recognized interface/code object together with its own name, not the surrounding question."""
+    return _PART.sub(" ", text)
+
+
+def part_question(text: str) -> tuple[str, bool | None]:
+    """Return the mask and whether all named objects are interface/code parts (None if there are no parts).
+
+    The entire residue is checked, in either order and across punctuation. Only an explicit allowlist of
+    harmless words may be left; an unexpected object or malformed name never enables the exemption.
+    """
+    rest, count = _PART.subn(" ", text)
+    if not count:
+        return text, None
+    words = re.findall(r"[^\W_]+", rest)
+    pure = (not _UI_SENSITIVE.search(rest)
+            and all(_WORDS.fullmatch(word) or _UI_MODIFIERS.fullmatch(word) for word in words)
+            and bool(_UI_PUNCT.fullmatch(re.sub(r"[^\W_]+", "", rest))))
+    return rest, pure
 
 
 def names_data(text: str) -> bool:
-    """`text` in lower case names real data, a file, a message, an access or a key (`_DATA`) beside the parts of the
-    interface and of the code and beside what is made for a test: «удалить кнопку «история» и файлы клиентов?».
-    It also names a thing that is not a part and is joined to one («удалить кнопку «история» и отзывы гостей?»):
-    the list of data is never complete, so any other thing there is the owner's. Both orders of the cut are read:
-    «delete test accounts» cuts the test first, «delete the email test» cuts the part first."""
-    trial_first, joined_first = _cut_parts(_TRIAL.sub(" ", text))
-    part_first, joined_after = _cut_parts(text)
-    return all(joined or _DATA_RE.search(rest)
-               for rest, joined in ((trial_first, joined_first), (_TRIAL.sub(" ", part_first), joined_after)))
+    """Real data, or an uncertain/mixed object beside an interface/code object, remains the owner's.
+
+    Only a question with exclusively recognized parts is exempt. If there is no part, keep the existing
+    explicit trial-data exception and the original data vocabulary.
+    """
+    _, pure = part_question(text)
+    if pure is not None:
+        return not pure
+    return bool(_DATA_RE.search(_TRIAL.sub(" ", text)))
 
 
 def _owners(step: str, said: str, named: bool) -> bool:

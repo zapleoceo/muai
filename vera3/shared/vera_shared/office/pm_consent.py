@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import re
 
-from vera_shared.office.bare_step import asks_bare_step, names_data, without_parts
+from vera_shared.office.bare_step import asks_bare_step, names_data, part_question
 from vera_shared.office.request_terms import without_terms
 
 #: Any agent but Duet and DOT, and PM: every word that may mean money. Never make it shorter.
@@ -172,11 +172,22 @@ def question_needs_owner(question: str, title: str | None, next_action: str | No
 def owner_decides(question: str, title: str | None, next_action: str | None) -> bool:
     """What Duet and DOT may not answer. A list of words is never complete: they still hand over what it misses."""
     next_action = without_terms(next_action)
-    written = _sentences(_plain(question))
-    parts = [without_parts(part) if re.search(_DELETES, part) else part for part in written]
-    # What stays beside a part is judged by the data of `bare_step` too: files, photos, chats, contracts, an access,
-    # and any other thing joined to the part: «Удалить кнопку «История» и отзывы гостей?» goes to the owner.
-    step = any((_pair(part, _STEP_PAIRS) or re.search(_DELETES, said) and names_data(said))
+    plain = _plain(question)
+    written = _sentences(plain)
+    # An interface/code exemption must cover every meaningful object. Never feed a partially masked
+    # mixed question to the original sensitive-pair checks.
+    entire_mask, whole = part_question(plain)
+    parts = []
+    for part in written:
+        masked, pure = (entire_mask, whole) if part == plain else part_question(part)
+        parts.append(masked if pure and whole is True and re.search(_DELETES, part) else part)
+    # A second object in another sentence must not disappear either. The original data check also
+    # refuses uncertain objects beside a recognized interface/code part.
+    mixed = whole is False and any(re.search(_DELETES, part)
+                                   and (re.search(_ASKS, part) or part.endswith("?") and not _HOW.match(part))
+                                   for part in written)
+    step = mixed or any((_pair(part, _STEP_PAIRS)
+                         or whole is not True and re.search(_DELETES, said) and names_data(said))
                and (re.search(_ASKS, part) or part.endswith("?") and not _HOW.match(part))
                for said, part in zip(written, parts, strict=True))
     if step or names_money(question) or _asks_step(parts) or asks_bare_step(_SENTENCE.split(_clean(question))):
