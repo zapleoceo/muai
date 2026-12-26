@@ -12,7 +12,6 @@
 .kcol-range { display:inline-block; color:var(--muted); font-size:var(--fs-s); font-weight:var(--fw-regular); }
 .kcol-head .count { color:var(--muted); background:var(--control); border-radius:var(--radius-pill); flex:none;
   min-width:22px; padding:1px 5px; font-size:var(--fs-s); text-align:center; font-variant-numeric:tabular-nums; }
-.kcol[data-column=me] .count { color:var(--warning); background:var(--tint); }
 .kcol[data-column=stuck] .count { color:var(--red); background:var(--red-soft); }
 .kcol[data-column=done] .count { color:var(--green); background:var(--green-soft); }
 .kcol .kempty { display:none; }

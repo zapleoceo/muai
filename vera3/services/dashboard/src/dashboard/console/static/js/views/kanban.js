@@ -8,7 +8,7 @@ import { revisions } from "./revision.js";
 import { duration, hoursLabel, parseUtc, when } from "../format.js";
 import { busy, reconcile } from "../keyed.js";
 import { taskKey } from "../store.js";
-import { agentName, checkpointText, firstSentence, GROUPS, statusPill, statusText, statusTitle } from "../ui.js";
+import { agentName, boardColumn, checkpointText, firstSentence, GROUPS, statusPill, statusText, statusTitle } from "../ui.js";
 import { RANGES } from "./column-time.js";
 import { waitFacts } from "./wait-facts.js";
 
@@ -123,8 +123,9 @@ export function kanbanBoard({ firstColumn = null, open, loadCompleted }) {
   const root = h("div", { class: "kanban" }, h("div", { class: "toolbar kbar" }), board);
 
   function reveal() {
-    if (!firstColumn || !COLUMNS.some(([id]) => id === firstColumn)) return;
-    const target = board.querySelector(`[data-column="${firstColumn}"]`);
+    const column = boardColumn(firstColumn);
+    if (!COLUMNS.some(([id]) => id === column)) return;
+    const target = board.querySelector(`[data-column="${column}"]`);
     firstColumn = null;
     if (target) queueMicrotask(() => target.scrollIntoView({ block: "nearest", inline: "nearest" }));
   }

@@ -28,12 +28,14 @@ export const GROUPS = [
   ["work", "В работе"],
   ["check", "На проверке"],
   ["release", "На выпуске"],
-  ["waiting", "Ждут события"],
-  ["me", "Ждут ответа"],
+  ["waiting", "Ждут"],
   ["stuck", "Проблемные"],
   ["paused", "На паузе"],
   ["done", "Готово"],
 ];
+
+/** Вопросы владельцу и внешние события видны в одной колонке доски. */
+export const boardColumn = (stage) => stage === "me" ? "waiting" : stage;
 
 // у постоянных исполнителей цвет закреплён, чтобы двое никогда не совпали
 const AGENT_SLOTS = { claude: "--s7", dot: "--s2", codex: "--s4", vera: "--s3", owner: "--s1" };

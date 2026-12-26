@@ -1,7 +1,7 @@
 /** Клиентское хранилище пульта (docs/console-live-store.md): ресурсы по ключам, темы потока,
  * только изменения. Экраны и виджеты подписаны на ресурс и сами в сеть не ходят. */
 import { api } from "./api.js";
-import { GROUPS, statusOf } from "./ui.js";
+import { boardColumn, GROUPS, statusOf } from "./ui.js";
 
 const resources = new Map();
 let generation = 0;
@@ -294,7 +294,8 @@ export function ownerAnswered(room, id, qid) {
 export function groupTasks(items, { archive = false } = {}) {
   const groups = Object.fromEntries(GROUPS.map(([id]) => [id, []]));
   for (const item of items) {
-    const group = Object.hasOwn(groups, item.board_stage) ? item.board_stage : statusOf(item).group;
+    const column = boardColumn(item.board_stage);
+    const group = Object.hasOwn(groups, column) ? column : boardColumn(statusOf(item).group);
     if (group !== "done" || item.closed_24h || (archive && item.state === "done")) groups[group].push(item);
   }
   return groups;

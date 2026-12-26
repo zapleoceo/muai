@@ -132,7 +132,7 @@ async def test_gestures(served, chromium, width):
         await p.screenshot(path=folder/f"{width}-tasks.png")
         assert not await win.locator(".kjump").count()
         assert await board.evaluate("e=>e.scrollWidth<=e.clientWidth")
-        card=board.locator("[data-column=me] .kcard").first
+        card=board.locator("[data-column=waiting] [data-task='T-held']")
         await card.press("Space")
         await win.locator("dialog[open]").wait_for()
         await p.keyboard.press("Escape")

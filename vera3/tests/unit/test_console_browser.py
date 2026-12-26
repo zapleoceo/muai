@@ -717,11 +717,11 @@ async def test_every_office_section_and_owner_actions(served, chromium, width):
     await board.wait_for()
     assert await board.locator("[data-column]").evaluate_all(
         "cols => cols.map(c => c.dataset.column)") == [
-            "new", "work", "check", "release", "waiting", "me", "stuck", "paused", "done",
+            "new", "work", "check", "release", "waiting", "stuck", "paused", "done",
         ]
-    assert await board.locator("[data-column='me'] [data-task='T-held']").count() == 1
+    assert await board.locator("[data-column='waiting'] [data-task='T-held']").count() == 1
     assert await board.locator("[data-column='new'] [data-task='T-free']").count() == 1
-    assert await board.locator("[data-column='me'] .count").inner_text() == "1"
+    assert await board.locator("[data-column='waiting'] .count").inner_text() == "1"
     assert await board.locator("[data-column='done'] .count").inner_text() == "0"
     assert not await board.locator("[data-column='done'] .kcard").count()
     assert await summary.is_visible()  # дашборд — нижний слой, он под окном и не прячется
@@ -1383,7 +1383,7 @@ async def test_phone_lands_on_real_cards_and_labels_blockers(served, chromium):
     counts = await board.locator("[data-column] .count").evaluate_all(
         "nodes => Object.fromEntries(nodes.map(n => [n.closest('[data-column]').dataset.column, n.textContent]))")
     assert counts == {"new": "8", "work": "1", "check": "0", "release": "0", "waiting": "0",
-                      "me": "0", "stuck": "9", "paused": "0", "done": "0"}
+                      "stuck": "9", "paused": "0", "done": "0"}
     assert await board.locator("[data-task='T-0']").evaluate("e=>e.getBoundingClientRect().width > 300")
     await shot(page, "390-queue")
     work = board.locator("[data-column='work']")

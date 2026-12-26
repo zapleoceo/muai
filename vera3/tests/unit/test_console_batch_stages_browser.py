@@ -70,8 +70,8 @@ async def test_every_stage_is_named(served, chromium, sqlite_db, on, width) -> N
         await expect(card("st-4", "new")).not_to_contain_text("Исполнитель")
         await expect(board.locator("[data-task=T-held] [data-batch]")).to_have_count(0)
         column = board.locator("[data-column=waiting]")
-        await expect(column.locator(".kcol-title")).to_have_text("Ждут события")
-        await expect(column.locator(".count")).to_have_text("2")
+        await expect(column.locator(".kcol-title")).to_have_text("Ждут")
+        await expect(column.locator(".count")).to_have_text("3")
         await expect(board.locator("[data-column=work] [data-batch]")).to_have_count(1)
         await card("st-2", "waiting").scroll_into_view_if_needed()
         for line in await board.locator("[data-batch]").all():

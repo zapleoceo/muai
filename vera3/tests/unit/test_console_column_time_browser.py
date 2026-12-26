@@ -54,8 +54,12 @@ async def test_titles_follow_the_board(served, chromium, width) -> None:
     page, errors = await browser.open_console(chromium, served, width)
     short = _item("w-1", remaining_hours=.25, forecast_at=(NOW + timedelta(minutes=15, seconds=30)).isoformat())
     long = _item("w-2", "Other", remaining_hours=2, forecast_at=(NOW + timedelta(hours=2)).isoformat())
-    soon, late = _wait("t-1", timedelta(minutes=10, seconds=30)), _wait("t-2", timedelta(days=3, hours=1), project="Other")
-    data = {"items": [short, long, _item("w-3", remaining_hours=88), soon, late]}
+    soon = _wait("t-1", timedelta(minutes=10, seconds=30), board_stage="waiting",
+                 attention_reason="Проверки GitHub", waits_for={"kind": "time"})
+    late = _wait("t-2", timedelta(days=3, hours=1), project="Other")
+    owner = _item("t-owner", state="needs_owner", board_stage="me", owner_signal="question",
+                  attention_reason="Какой домен использовать?")
+    data = {"items": [short, long, _item("w-3", remaining_hours=88), soon, late, owner]}
     calls: list[str] = []
 
     async def board(route):
@@ -80,8 +84,14 @@ async def test_titles_follow_the_board(served, chromium, width) -> None:
                 f"async () => (await import('/console/static/{STATIC_VERSION}/js/store.js')).store.refresh('tasks')")
 
         await shows("work", "В работе (15 мин — 2 ч)", 3)
-        await shows("waiting", "Ждут события (10 мин — 3 дн)", 2)
-        for column in ("new", "stuck", "me", "done"):
+        await shows("waiting", "Ждут (10 мин — 3 дн)", 3)
+        await expect(root.locator("[data-column=me]")).to_have_count(0)
+        wait = root.locator("[data-column=waiting]")
+        await expect(wait.locator("[data-task=t-1] [data-wait-what]")).to_contain_text("Проверки GitHub")
+        await expect(wait.locator("[data-task=t-1] [data-wait-next]")).to_contain_text("Срок")
+        await expect(wait.locator("[data-task=t-owner] [data-wait-what]")).to_contain_text("ответа Дмитрия")
+        await expect(wait.locator("[data-task=t-owner] [data-wait-by]")).to_contain_text("Ответ Дмитрия")
+        for column in ("new", "stuck", "done"):
             await expect(root.locator(f"[data-column={column}] .kcol-range")).to_have_count(0)
         for head in await root.locator(".kcol-head").all():
             assert await head.evaluate("""node => node.scrollWidth <= node.clientWidth
@@ -92,17 +102,17 @@ async def test_titles_follow_the_board(served, chromium, width) -> None:
 
         page.on("request", lambda request: calls.append(request.url) if "/api/queue/" in request.url else None)
         await page.clock.run_for(5 * 60_000)  # the time goes by, the board is the same
-        await shows("waiting", "Ждут события (5 мин — 3 дн)", 2)
+        await shows("waiting", "Ждут (5 мин — 3 дн)", 3)
         await page.clock.run_for(7 * 60_000)
-        await shows("waiting", "Ждут события (сейчас — 3 дн)", 2)
+        await shows("waiting", "Ждут (сейчас — 3 дн)", 3)
         assert calls == []
 
         await reread(short, long, _item("w-4", remaining_hours=5, forecast_at=(NOW + timedelta(hours=5)).isoformat()), soon)
         await shows("work", "В работе (3 мин — 4,8 ч)", 3)
-        await shows("waiting", "Ждут события (сейчас)", 1)
+        await shows("waiting", "Ждут (сейчас)", 1)
         await reread(_item("w-3"), _wait("t-3", None))
         await shows("work", "В работе", 2)
-        await shows("waiting", "Ждут события", 0)
+        await shows("waiting", "Ждут", 0)
         await reread()
         await shows("work", "В работе", 0)
         assert errors == []
