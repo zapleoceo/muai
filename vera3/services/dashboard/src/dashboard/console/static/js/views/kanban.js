@@ -3,7 +3,8 @@
  * (docs/console-live-store.md). */
 import { batchText, waitingTitle } from "../batch-stage.js";
 import { h } from "../dom.js";
-import { executorLine, executorOf } from "../executor.js";
+import { executorLine, executorOf, otherResponsible } from "../executor.js";
+import { revisions } from "./revision.js";
 import { duration, hoursLabel, parseUtc, when } from "../format.js";
 import { reconcile } from "../keyed.js";
 import { taskKey } from "../store.js";
@@ -33,7 +34,7 @@ function janitorLine(item) {
 // Блок ожидания входит целиком: событие, сменившее вид или срок ожидания, перерисует карточку.
 const cardSig = item => JSON.stringify([item.title, statusText(item), item.state_label, item.project, item.area,
   executorOf(item), item.attention_reason, checkpointText(item), item.age_s == null ? null : duration(item.age_s), item.janitor,
-  item.remaining_hours, batchText(item), waitFacts(item)]);
+  item.remaining_hours, batchText(item), waitFacts(item), item.revisions, otherResponsible(item)]);
 
 /** «Ждёт», «Сейчас мешает», «Разблокирует», «Срок» коротко; полная причина в раскрытии. Раскрытие не открывает карточку. */
 function waitBlock(facts) {
@@ -66,7 +67,8 @@ function card(item, open) {
     h("span", { class: "badge" }, item.project || "без проекта"),
     statusPill(item),
     executorOf(item) && executorLine(executorOf(item)),
-    checkpointText(item) && !item.holder && !item.responsible ? h("span", {}, "Исполнитель не назначен") : null,
+    otherResponsible(item) && h("span", {}, "Отвечает " + otherResponsible(item).name),
+    !executorOf(item) && !["done","cancelled"].includes(item.state) ? h("span", {}, "Исполнитель не назначен") : null,
     // У ждущей карточки следующая проверка стоит в блоке ожидания.
     checkpointText(item) && !wait ? h("span", {}, checkpointText(item)) : null,
     remainingText(item) && h("span", {}, remainingText(item)),
@@ -77,6 +79,7 @@ function card(item, open) {
     "data-task": item.task_id, "data-area": item.area, onclick: (e) => { if (!inside(e)) go(); },
     onkeydown: (e) => { if (!inside(e) && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); go(); } },
   }, h("p", { class: "title" }, item.title), h("p", { class: "kmeta" }, ...facts),
+    revisions(item),
     batchText(item) ? h("p", { class: "kmeta", "data-batch": item.batch.stage }, batchText(item)) : null,
     wait ? waitBlock(wait) : item.attention_reason ? h("p", { class: "kmeta", title: item.attention_reason },
       firstSentence(item.attention_reason, 160)) : null, janitorLine(item)));

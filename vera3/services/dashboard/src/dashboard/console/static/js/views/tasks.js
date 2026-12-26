@@ -9,6 +9,7 @@ import { clearStale, showStale } from "../stale.js";
 import { actorName, agentName } from "../ui.js";
 import { kanbanBoard } from "./kanban.js";
 import { projectFilter } from "./project-filter.js";
+import { watchRevisions } from "./revision.js";
 
 /** Кто ведёт карточку, по-человечески: исполнитель, иначе ответственный. Аренда Веры без сессии — это доставка. */
 function executorOf({ holder, responsible }) {
@@ -173,6 +174,7 @@ export function tasksView(root, ctx) {
   }
 
   root.replaceChildren(h("p", { class: "muted" }, "Загрузка…"));
+  const stop = watchRevisions(root, () => store.refresh("tasks"));
   const unsubscribe=store.subscribe("tasks", (state) => {
     if(root.isConnected) draw(state);
     else cleanup();
@@ -183,6 +185,7 @@ export function tasksView(root, ctx) {
     reset();
   }
   function cleanup() {
+    stop();
     unsubscribe();
     generation++; slaEpoch++;
   }

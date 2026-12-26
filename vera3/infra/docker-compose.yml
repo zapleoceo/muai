@@ -672,6 +672,8 @@ services:
         condition: service_healthy
     environment: &dashboard-env
       <<: [*office-env, *inbox-env, *db-limits, *storage-keys]
+      # Optional dedicated read-only GitHub client for CI, reviews and board snapshots.
+      GITHUB_TOKEN: ${OFFICE_GITHUB_READ_TOKEN:-}
       CONSOLE_LIBRARY_DIR: /run/library
       PULT_MCP_CLIENTS: "${PULT_MCP_CLIENTS:-}"
       PULT_MCP_KEY: "${PULT_MCP_KEY:-}"

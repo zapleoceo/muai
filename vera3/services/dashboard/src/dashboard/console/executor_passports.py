@@ -15,6 +15,7 @@ from vera_shared.room.lease_keys import SESSION_KEY
 from dashboard.console.contracts import ExecutorView, QueueItem
 from dashboard.console.passport_view import passport_view
 from dashboard.console.registrations import display_text
+from dashboard.console.revision_view import enrich
 from dashboard.tasks_service import TaskItem
 
 
@@ -46,6 +47,7 @@ async def _launched(s: AsyncSession, rows: list[RoomTaskRow]) -> dict[tuple[str,
 async def with_passports(items: list[QueueItem], raws: list[TaskItem]) -> list[QueueItem]:
     """Держатель находится по экземпляру, иначе по агенту и сессии. Ответственный записан только именем:
     если его носят разные агенты, паспорт не выбираем."""
+    await enrich(items, raws)
     held = [raw.row for item, raw in zip(items, raws, strict=True) if item.holder]
     idents = {row.holder_instance for row in held if row.holder_instance}
     names = {_low(row.holder_session or row.lease_holder) for row in held} | {_low(raw.row.responsible) for raw in raws}
