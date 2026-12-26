@@ -110,10 +110,11 @@ async def test_card_uses_the_same_modules_and_shows_every_part(served, chromium,
           const event = (id, agent, text, data) => ({id, at: "2026-12-27T10:00:00", kind: "metadata_updated", agent, text, data});
           return story([event(1, "office_dashboard", "Назначено: модель по требованиям ТЗ", {executor_model: "GPT-6"}),
             event(2, "office_dashboard", "Служебная правка", {action: "x"}), event(3, "dot", "Чужая правка", {executor_model: "GPT-6"}),
-            event(4, "office_dashboard", null, {executor_model: "GPT-6"})]).textContent;
+            event(4, "office_dashboard", null, {executor_model: "GPT-6"}),
+            event(5, "office_dashboard", "Назначено: модель не указана", {executor_model: null}), event(6, "office_dashboard", "Ещё правка", null)]).textContent;
         }""", pages.STATIC_VERSION)
         assert "подбор исполнителя" in shown and "Назначено: модель по требованиям ТЗ" in shown
-        assert "правка" not in shown and shown.count("подбор исполнителя") == 1
+        assert "Назначено: модель не указана" in shown and "правка" not in shown and shown.count("подбор исполнителя") == 2
         # тот же экземпляр модуля, что у открытой карточки: отметка последнего события записана туда
         assert found == {"exports": {k: sorted(v) for k, v in EXPORTS.items()}, "seen": True, "arity": 2}
         assert not problems
