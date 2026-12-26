@@ -215,7 +215,7 @@ async def test_older_page_joins_the_history(served, chromium, household):
         asked.append(route.request.url.split("?")[1])
         known = next(row for row in report["items"] if row["title"] == "Рынок")
         older = {**known, "id": "older", "title": "Ранняя покупка", "day": "2026-08-02", "movement_day": "2026-08-02"}
-        await route.fulfill(json={**report, "items": [known, older], "next": None})
+        return await route.fulfill(json={**report, "items": [known, older], "next": None})
 
     try:
         await page.route("**/api/finance/overview**", overview)
