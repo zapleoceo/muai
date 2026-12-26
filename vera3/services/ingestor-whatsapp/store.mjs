@@ -1,6 +1,7 @@
 import {DatabaseSync} from 'node:sqlite'
 import {randomBytes, createCipheriv, createDecipheriv, createHmac} from 'node:crypto'
 import {BufferJSON, initAuthCreds, proto} from '@whiskeysockets/baileys'
+import {upgrade} from './outbox.mjs'
 
 export function store(file, key) {
   const db = new DatabaseSync(file)
@@ -11,6 +12,8 @@ export function store(file, key) {
     CREATE TABLE IF NOT EXISTS info (id TEXT PRIMARY KEY, value TEXT);
     CREATE INDEX IF NOT EXISTS pending_queue ON queue(due) WHERE payload IS NOT NULL;
   `)
+  // An event the gateway refused keeps its payload and records the HTTP code and time instead.
+  upgrade(db)
   const code = id => createHmac('sha256',key).update(id).digest('hex')
   const seal = (context, value) => {
     const iv=randomBytes(12)
@@ -102,13 +105,18 @@ export function store(file, key) {
       })
     },
     next(now=Date.now()) {
-      const row=db.prepare('SELECT id,payload,retry FROM queue WHERE payload IS NOT NULL AND due<=? ORDER BY due,rowid LIMIT 1').get(now)
+      const row=db.prepare('SELECT id,payload,retry FROM queue WHERE payload IS NOT NULL AND rejected IS NULL AND due<=? ORDER BY due,rowid LIMIT 1').get(now)
       return row && {id:row.id,retry:row.retry,event:open(row.id,row.payload)}
     },
     sent(id){db.prepare('UPDATE queue SET payload=NULL WHERE id=?').run(id)},
     retry(id,at){db.prepare('UPDATE queue SET retry=retry+1,due=? WHERE id=?').run(at,id)},
+    reject(id,status,at){db.prepare('UPDATE queue SET rejected=?,rejected_at=? WHERE id=?').run(status,at,id)},
+    refusal(id){
+      const row=db.prepare('SELECT rejected,rejected_at FROM queue WHERE id=? AND rejected IS NOT NULL').get(id)
+      return row && {status:row.rejected,at:row.rejected_at}
+    },
     stats(){
-      return db.prepare('SELECT count(payload) pending, count(*)-count(payload) delivered, min(at) earliest, max(at) latest FROM queue').get()
+      return db.prepare('SELECT count(payload)-count(rejected) pending, count(rejected) rejected, count(*)-count(payload) delivered, min(at) earliest, max(at) latest FROM queue').get()
     }
   }
 }
