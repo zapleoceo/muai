@@ -21,7 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_office_offers import OfficeOfferRow
 from vera_shared.db.models_room import RoomTaskRow
-from vera_shared.office import pm_models
+from vera_shared.office import pm_executor_selection
 from vera_shared.office.batch_quota import first_with_quota
 from vera_shared.office.batches import batch_mode
 from vera_shared.office.dispatch import offer_batches, offers_repo, quota_waits, retry_repo
@@ -158,7 +158,7 @@ async def _send(room: str, task_id: str, epoch: int, round_no: int, start: datet
         pending = await unresolved(s, room, task_id)
         returned = set() if pending else await offers_repo.earlier_acceptors(
             s, room, task_id, epoch, after=past.reopened_epoch)
-        ranked = await pm_models.eligible(s, row, now, ranked)
+        ranked = await pm_executor_selection.eligible(s, row, now, ranked)
         ranked, busy = await retry_repo.split_busy(s, row.project, ranked)
         tried = {o.executor_id for o in offers}
         if pending or epoch in past.retry_epochs:
@@ -208,7 +208,7 @@ async def reopen_offer(s: AsyncSession, task: RoomTaskRow, now: datetime, *,
     # A running executor's heartbeat alone does not make it a new recipient.
     tried = set(await s.scalars(select(OfficeOfferRow.executor_id).where(
         OfficeOfferRow.room == room, OfficeOfferRow.task_id == task_id).distinct()))
-    ranked = await pm_models.eligible(s, task, now, ranked)
+    ranked = await pm_executor_selection.eligible(s, task, now, ranked)
     ranked, _ = await retry_repo.split_busy(s, task.project, ranked)
     if await unresolved(s, room, task_id):
         brokers = await retry_repo.free_projects(s, ranked)

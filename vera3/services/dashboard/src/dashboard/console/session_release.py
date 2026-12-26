@@ -1,7 +1,7 @@
 """The owner frees the name of a session whose handle is lost.
 
 Lives in the dashboard on purpose: the MCP service has no code for it, and the pult MCP is refused. A session
-name can carry rights (DOT opens personal cards, see pm_models.private_recipient), so no agent may free one."""
+name can carry rights (DOT opens personal cards, see personal.private_recipient), so no agent may free one."""
 from __future__ import annotations
 
 import hashlib

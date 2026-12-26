@@ -12,7 +12,7 @@ from vera_shared.db.models_office_registry import OfficeExecutorRow as Reg
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
 from vera_shared.inbox.project_rules import inbox_project_key
-from vera_shared.office import device_route, fitness, pm_access, pm_models
+from vera_shared.office import device_route, fitness, pm_access, pm_owner_choice
 from vera_shared.office.device_places import places
 from vera_shared.office.dispatcher_names import DISPATCHERS
 from vera_shared.office.intake_common import office_room
@@ -64,7 +64,7 @@ async def device_refuses(db: AsyncSession, task: Task, principal: str, session: 
     inst = await db.get(Instance, instance_id) if instance_id else None
     label = _session(inst) if inst else session
     if (in_directory(principal, label) or _holds(task, principal, label, instance_id, now)
-            or label and label == task.responsible and await pm_models.owner_assigned(db, task)):
+            or label and label == task.responsible and await pm_owner_choice.owner_assigned(db, task)):
         return False
     if not await card_closed(db, task):
         return False
@@ -74,7 +74,7 @@ async def device_refuses(db: AsyncSession, task: Task, principal: str, session: 
         return True
     # PM cards use the source brief rather than the Room device binding. A trusted request naming
     # an exact place of work must not fall through to the exception for a merely ambiguous mention.
-    policy = await pm_models.policy_for(db, task)
+    policy = await pm_owner_choice.policy_for(db, task)
     return bool(policy and policy.get("trusted") and device_route.devices(*await device_route.owner_text(db, task)))
 
 

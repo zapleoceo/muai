@@ -10,7 +10,7 @@ from vera_shared.db.models_office_offers import OfficeOfferRow as Offer
 from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
-from vera_shared.office import common_pool, device_route, fitness, pm_models
+from vera_shared.office import common_pool, device_route, fitness, pm_owner_choice
 
 from dashboard.console.inbox import delivery_issue, delivery_safety
 from dashboard.console.inbox.policy import Row
@@ -67,7 +67,7 @@ async def _accepted(db: AsyncSession, task: Task, now: datetime,
             return None
         return await delivery_safety._lease_proof(db, task)
     if target and (task.holder_session or task.lease_holder) == target:
-        policy = await pm_models.policy_for(db, task)
+        policy = await pm_owner_choice.policy_for(db, task)
         principal = (policy["executor_principal"] if policy and policy.get("executor_principal")
                      and policy.get("responsible") == target
                      else recipient or delivery_issue.PRINCIPALS.get(target, target))

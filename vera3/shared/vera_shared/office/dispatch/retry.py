@@ -22,7 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskRow
-from vera_shared.office import pm_models
+from vera_shared.office import pm_owner_choice
 from vera_shared.office.batch_quota import first_with_quota
 from vera_shared.office.batches import batch_mode
 from vera_shared.office.dispatch import offers_repo, quota_waits, retry_repo, waits_repo
@@ -136,7 +136,7 @@ async def _plan(s: AsyncSession, row: RoomTaskRow | None, now: datetime) -> Retr
     if past.ended or now < offer_deadline(start, LAST_ROUND) + pause:
         return None
     if (not await offers_repo.can_receive_offer(s, row, now, DISPATCHER_AGENT)
-            or await pm_models.owner_assigned(s, row)
+            or await pm_owner_choice.owner_assigned(s, row)
             or await _delivery_reserved(s, row, now, None)
             or await files_busy(s, row, now)):
         return None  # пауза, зависимость, занятые файлы или адресное назначение повтор не тратят

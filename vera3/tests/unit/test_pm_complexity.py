@@ -14,7 +14,7 @@ from vera_shared.db.models_office_registry import OfficeExecutorReportRow as Rep
 from vera_shared.db.models_office_registry import OfficeExecutorRow as Reg
 from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
-from vera_shared.office import pm_models
+from vera_shared.office import pm_executor_selection, pm_lease_refusal, pm_model_fit
 from vera_shared.room.task_take import claim
 from vera_shared.timeutil import utc_naive_now
 
@@ -61,9 +61,9 @@ def test_ordinary_and_ambiguous():
     assert pm_brief.decision(row, SIMPLE)["qa_required"]
     stranger = pm_brief.decision(dict(row, trusted=False), dict(SIMPLE, complexity="standard", model="sol"))
     assert stranger["qa_required"] and stranger["complexity"] == "standard"
-    assert pm_models.family("sonnet") == "sonnet" and pm_models.family("Claude Opus 4.1") == "opus"
-    assert pm_models.family("claude-sonnet-5-5-opus") is None  # two families: nobody guesses
-    assert pm_models.family("gpt-6") is None
+    assert pm_model_fit.family("sonnet") == "sonnet" and pm_model_fit.family("Claude Opus 4.1") == "opus"
+    assert pm_model_fit.family("claude-sonnet-5-5-opus") is None  # two families: nobody guesses
+    assert pm_model_fit.family("gpt-6") is None
 
 
 @pytest.mark.asyncio
@@ -77,7 +77,7 @@ async def test_a_complex_card_waits_only_for_a_live_session_and_prefers_astra(sq
                            goal="Поменять цвет иконки", trusted=True, priority=0)
     assert await pm.tick()
     wait = await st.require(pm.KIND, key)
-    assert wait["state"] == "ready" and wait["stage"] == pm.CHOOSING and pm_models.waiting() in wait["reason"]
+    assert wait["state"] == "ready" and wait["stage"] == pm.CHOOSING and pm_lease_refusal.waiting() in wait["reason"]
     assert "Ожидает исполнителя" in wait["reason"] and "Astra / Opus" in wait["reason"]
     await add(sqlite_db, here("Acer_Panel"), listening(_profile("Acer_Panel", SOL), utc_naive_now()))
     await add(sqlite_db, quota("Acer_Panel"))
@@ -98,12 +98,12 @@ async def test_a_complex_card_waits_only_for_a_live_session_and_prefers_astra(sq
         assert "qa_required" in await db.scalars(select(Event.kind))
         assert ready["executor_reason"] in await db.scalars(select(Event.text))
         now = utc_naive_now()
-        assert await pm_models.eligible(db, task, now, ("Acer_Panel",)) == ("Acer_Panel",)
+        assert await pm_executor_selection.eligible(db, task, now, ("Acer_Panel",)) == ("Acer_Panel",)
     await add(sqlite_db, here("Acer_Vera"), listening(_profile("Acer_Vera", ASTRA), utc_naive_now()), quota("Acer_Vera"))
     async with sqlite_db() as db:
         task = await db.get(pm.Task, ("main", key))
         # The recommended family is offered before the weaker one, nobody is left out.
-        assert await pm_models.eligible(db, task, utc_naive_now(), ("Acer_Panel", "Acer_Vera")) == (
+        assert await pm_executor_selection.eligible(db, task, utc_naive_now(), ("Acer_Panel", "Acer_Vera")) == (
             "Acer_Vera", "Acer_Panel")
     # The session the card was handed to keeps it.
     lease = await claim(room="main", task_id=key, agent="dot", session="Acer_Panel", lease_seconds=300)

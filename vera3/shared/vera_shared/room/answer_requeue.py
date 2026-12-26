@@ -17,7 +17,7 @@ from vera_shared.db.models_room import (
     RoomTaskQuestionRow,
     RoomTaskRow,
 )
-from vera_shared.office import pm_engine, pm_models
+from vera_shared.office import pm_engine, pm_owner_choice
 from vera_shared.office.self_pickup import is_self_pickup
 from vera_shared.room.owner_block import (
     ANSWER_REQUEUE,
@@ -107,7 +107,7 @@ async def requeue_after_answer(s: AsyncSession, row: RoomTaskRow, qid: int) -> b
     row.owner = None
     # при самоподборе карточки никто не раздаёт: без автоподбора после ответа PM её не возьмут
     if not instead or is_self_pickup(row.project):
-        row.auto_pickup = row.auto_pickup or not await pm_models.owner_assigned(s, row)
+        row.auto_pickup = row.auto_pickup or not await pm_owner_choice.owner_assigned(s, row)
     await record_event(s, room=row.room, task_id=row.task_id, kind="unblocked", agent=ACTOR,
                        fencing_token=row.fencing_token,
                        text=f"{instead or 'Владелец'} ответил, карточка снова в очереди",

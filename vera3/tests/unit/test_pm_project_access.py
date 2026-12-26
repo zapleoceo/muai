@@ -8,7 +8,7 @@ from vera_shared.db.models_console import ConsoleStudioItemRow as Item
 from vera_shared.db.models_office_access import OfficeAccessWorkspaceRow as Workspace
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
-from vera_shared.office import batch_quota, pm_access, pm_models
+from vera_shared.office import batch_quota, pm_access, pm_executor_selection
 from vera_shared.office.registry.access_probes import PgAccessProbes
 from vera_shared.office.routing.grants_service import set_project_grants
 from vera_shared.room import handoff, task_queue, tasks
@@ -116,7 +116,7 @@ async def test_workspace_proof_marks_the_projects_own_executor(sqlite_db):
         assert not await pm_access.can_execute(db, "Vera", ident, now, workspace_id="other")
         assert not await pm_access.can_execute(db, "Vera", ident, now + timedelta(minutes=30))
         task = await db.get(Task, ("main", "work"))
-        assert await pm_models.eligible(db, task, utc_naive_now(), [sibling, ident]) == (sibling, ident)
+        assert await pm_executor_selection.eligible(db, task, utc_naive_now(), [sibling, ident]) == (sibling, ident)
     # The sibling session has no proof of its own and still may take the card.
     held = await tasks.claim(**KEY, agent="claude", lease_seconds=300, session="shared", instance=other_handle)
     assert held["lease_holder"] == "claude"
