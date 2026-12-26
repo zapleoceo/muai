@@ -54,9 +54,12 @@ async def test_entity_sync_failure_logs_only_exception_type(modules, caplog):
 
     message_save = modules[0]
     secret = "Аня +79990001122"
-    me = SimpleNamespace(id=1, first_name="Дима", last_name=None, username="me")
-    peer = SimpleNamespace(id=2, first_name="Аня", last_name=None, username="anya")
-    chat = SimpleNamespace(id=2, first_name="Аня", username="anya")
+    class User(SimpleNamespace):
+        """Имя класса даёт тип чата «user», как у объекта Telethon."""
+
+    me = User(id=1, first_name="Дима", last_name=None, username="me")
+    peer = User(id=2, first_name="Аня", last_name=None, username="anya")
+    chat = User(id=2, first_name="Аня", username="anya")
     msg = SimpleNamespace(
         id=11, message="привет", text="привет",
         date=datetime(2026, 11, 1, 10, 0, tzinfo=UTC),
