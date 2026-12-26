@@ -45,7 +45,9 @@ _DATA = (r"\bбаз[аеуы]\b|архив|б[эе]кап|резервн|акк?
          r"\bclients\b|\bhistory\b|\bprod(?:uction)?\b|"
          r"\bфото|\bвидео(?!звон)|\bфайл(?:ы|ов|ам|ами|ах)?\b|\bphotos\b|\bvideos\b|\bfiles?\b|договор|контракт|contract|"
          r"звонк|\bсообщени(?:я|й|ям|ями|ях)\b|голосов|\bmessages\b|\bvoice|\brecordings?\b|"
-         r"доступ|\bправа\b|парол|\bключ(?:и|а|ей)?\b|токен|секрет|\baccess|permission|password|\bkeys?\b|token|secret")
+         r"доступ|\bправа\b|парол|\bключ(?:и|а|ей)?\b|токен|секрет|\baccess|permission|password|\bkeys?\b|token|secret|"
+         # only as the thing itself: «функция чтения документов» and «тест отзывов» are code
+         r"\bдокументы\b|\bотзывы\b|\bзаметки\b|\bмедкарты\b|\bdocuments\b|\breviews\b|\bnotes\b")
 _DATA_RE = re.compile(_DATA)
 #: What makes the subject from another sentence the owner's: a person, an access, real data, a payment.
 _SUBJECT = ((_SENDS, re.compile(r"письм|клиент|заказчик|партн[её]р|подрядчик|\bmail|letter|\bclient|customer")),
@@ -79,7 +81,7 @@ _QUOTED = r' «[^«»]*»| "[^"]*"'
 _PART = re.compile(
     rf"(?<!не )(?<!not )\b(?:{_CODE_FILE}|(?:{_PART_WORD})\b(?:{_QUOTED}|(?: {_OF_ACTION})? {_OF_DATA})?|"
     r"таблиц(?:а|у|ы|е|ей)? (?:интерфейса|экрана|макета|разметки|в[её]рстки)\b|"
-    rf"(?:(?:history|table|data|email|mail|photo|file|code) )?(?:(?:button|header|label|icon|tab|function|method|class|module)s?\b|tests?\b(?! (?:database|accounts?|data|rows?|tables?)\b))"
+    rf"(?:(?:history|table|data|email|mail|photo|file|code|documents|reviews|notes) )?(?:(?:button|header|label|icon|tab|function|method|class|module)s?\b|tests?\b(?! (?:database|accounts?|data|rows?|tables?)\b))"
     rf"(?:{_QUOTED})?)")
 #: Only explicit function words, action words and harmless UI modifiers may remain. Never use a generic noun or
 #: adjective rule: it could hide another object, including one absent from the sensitive-data vocabulary.
@@ -141,14 +143,12 @@ def part_question(text: str) -> tuple[str, bool | None]:
 
 
 def names_data(text: str) -> bool:
-    """Real data, or an uncertain/mixed object beside an interface/code object, remains the owner's.
-
-    Only a question with exclusively recognized parts is exempt. If there is no part, keep the existing
-    explicit trial-data exception and the original data vocabulary.
+    """Real data is named. A question with nothing but recognized parts is exempt. Any other one is judged as it was
+    written, by the data vocabulary: an unknown word beside a part («Удалить функцию parse_rows?») is not data.
     """
     _, pure = part_question(text)
-    if pure is not None:
-        return not pure
+    if pure:
+        return False
     return bool(_DATA_RE.search(_TRIAL.sub(" ", text)))
 
 

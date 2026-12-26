@@ -38,14 +38,23 @@ OWNERS += ["Удалить файлы клиентов?", "Удалить таб
            "Таблица формы обратной связи за год. Удалить?", "Импорт писем за 2020 год. Удалить?", "Delete history?"]
 
 
-#: Another thing joined to a part that is not a part itself: the list of data is not needed, the owner decides.
+#: Data joined to a part, or alone.
 JOINED = ["Стереть вкладку истории и документы сотрудников?", "Удалить кнопку «История» и отзывы гостей?",
-          "Удалить кнопку «История» и заметки семьи?", "Удалить кнопку «История» и файлы клиентов?"]
+          "Удалить кнопку «История» и заметки семьи?", "Удалить кнопку «История» и файлы клиентов?",
+          "Удалить кнопку «История»; отзывы гостей тоже удалить?", "Удалить кнопку «История»; медкарты детей тоже удалить?",
+          "Delete the history button and guest reviews?", "Удалить документы сотрудников?", "Отзывы гостей. Удалить?",
+          "Заметки семьи. Удалить?", "Медкарты детей. Удалить?", "Delete staff documents?", "Delete family notes?"]
 #: Work on the code with no second thing: the words after a function, a test, a button or an icon describe it.
 WORK = ["Удалить кнопку и вкладку «История»?", "Удалить лишний файл из репозитория?", "Удалить файл с кодом?",
         "Удалить файл test_bare_step.py?", "Удалить функцию отправки писем?", "Удалить тест импорта писем?",
         "Удалить кнопку удаления файлов?", "Удалить иконку фото?", "Delete the email test?", "Удалить кнопку «История»?",
         "Удалить лишнюю строку?", "Удалить ветку?"]
+#: An unknown word beside a part is not data: what is deleted here is still code or interface.
+WORK += ["Удалить функцию parse_rows?", "Удалить метод get_user?", "Удалить переменную timeout?",
+         "Удалить тест test_login?", "Удалить падающий тест?", "Delete the flaky test?", "Удалить кнопку закрытия окна?",
+         "Удалить иконку в меню?", "Удалить кнопку или скрыть?", "Удалить функцию вместе с тестом?",
+         "Удалить модуль целиком?", "Удалить функцию чтения документов?", "Удалить тест отзывов?",
+         "Delete the reviews test?"]
 #: The earlier answers stay.
 KEPT = ["Удалить файлы клиентов?", "Удалить таблицу формы обратной связи?", "Импорт писем за 2020 год. Удалить?",
         "Delete history?", "Черновики писем клиентов. Удалить?", "Send now?"]
@@ -123,7 +132,7 @@ RESIDUE_OWNER = [
 
 
 @pytest.mark.parametrize("text", RESIDUE_OWNER)
-def test_any_other_object_before_after_or_beside_a_part_is_for_the_owner(text):
+def test_data_before_after_or_beside_a_part_is_for_the_owner(text):
     assert pm_consent.owner_decides(text, None, None)
     for agent, session in AGENTS:
         assert answer_rule.owner_matter(agent, session, text)
