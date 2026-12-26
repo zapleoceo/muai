@@ -181,6 +181,7 @@ jobs:
   # Сборка тестов без запуска, на тех же пакетах, что у групп ниже. Ошибка импорта видна за пару минут
   # и не занимает шесть машин.
   collect:
+    name: collect (${{ matrix.packages }})
     needs: docs
     if: needs.docs.outputs.tested != 'true'
     runs-on: ubuntu-latest
