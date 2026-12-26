@@ -21,13 +21,14 @@ function row(item) {
     : ref?.task ? cardLink(ref.room, ref.task, item.title) : item.subject;
   const [result, tone] = RESULTS[item.result] ?? [null, "neutral"];
   const sent = SEND.test(item.reason ?? "");
+  const report = item.type === "task" && item.action === "Отчёт о работе" && item.reason;
   const following = item.following ?? [];
   return {
     key: keyOf(item),
-    at: item.at, what: item.action, card, who: item.who, result, tone,
+    at: item.at, what: item.action, card, who: item.who, result: result ?? (report ? "Есть отчёт" : null), tone,
     details: () => [
       facts(["Точное время", exactTime(item.at)], ["Карточка", item.title], ["Номер карточки", ref?.task],
-        [sent ? "Кому" : "Пояснение", item.reason?.replace(SEND, "")], ["Ответ", item.answer], ["Роль", item.role],
+        [sent ? "Кому" : report ? "Что сделано" : "Пояснение", item.reason?.replace(SEND, "")], ["Ответ", item.answer], ["Роль", item.role],
         ["Модель", item.model], ["Агент", known(item.agent)],
         ["Код итога", item.type === "inbox" && item.result], ["Ошибка", item.error],
         ["Что было дальше", following.length
