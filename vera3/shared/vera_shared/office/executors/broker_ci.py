@@ -45,6 +45,9 @@ EVERY_S = 60.0
 #: GitHub вливает master за секунды; дольше — не влил
 MERGE_WAIT = timedelta(minutes=10)
 NO_CI = "Полного CI не было"
+DENIED = ("GitHub не дал влить master в ветку красного PR. Токену Офиса нужно право Pull requests: Read and write "
+          "на репозиторий {repo}. Пока его нет, красные PR возвращаются исполнителю без вливания. "
+          "Больше об этом не напишу.")
 CONFLICT = "Master в ветку не вливается: конфликт. Следующий прогон начнёт с master."
 
 
@@ -141,12 +144,22 @@ async def _red(client: httpx.AsyncClient, card: _Card, state: CiState) -> None:
     if done.merging and utc_naive_now() - card.since < MERGE_WAIT:
         return
     remarks = await failures(client, card.check, state.run or {})
-    merged = "current" if done.merging or done.merged else await merge_master(client, card.check)
+    try:
+        merged = "current" if done.merging or done.merged else await merge_master(client, card.check)
+    except httpx.HTTPError as exc:
+        log.warning("master is not merged into %s: %s", card.url, type(exc).__name__)
+        if utc_naive_now() < card.until:  # пройдёт само: следующий проход повторит, возврат не тратится
+            return
+        merged = "current"
     if merged == "started":
         await _watch(card, card.check, replace(done, merging=True, was_red=remarks))
     elif merged == "conflict":
         await _give_back(card, f"{CONFLICT}\n{remarks}", from_base=True)
     else:
+        if merged == "denied":
+            repo = card.check.repo
+            await post_alert(f"broker-merge-denied:{repo}", card.agent, DENIED.format(repo=f"{OWNER}/{repo}"),
+                             room=card.room)
         await _give_back(card, remarks)
 
 

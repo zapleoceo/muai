@@ -52,6 +52,7 @@ class GitHub:
 
     def __init__(self) -> None:
         self.head, self.state, self.runs, self.merge, self.merges = SHA, "open", [], 422, 0
+        self.headers: dict[str, str] = {}
         self.said = "There are no new commits on the base branch."
 
     def ci(self, conclusion: str | None, sha: str = SHA) -> None:
@@ -66,7 +67,9 @@ class GitHub:
         assert request.headers["authorization"] == "Bearer t0ken"
         if path == "pulls/833/update-branch":
             self.merges += 1
-            return httpx.Response(self.merge, json={"message": self.said})
+            if self.merge == 0:
+                raise httpx.ReadTimeout("cut", request=request)
+            return httpx.Response(self.merge, json={"message": self.said}, headers=self.headers)
         if path == "pulls/833":
             return httpx.Response(200, json={"state": self.state, "head": {"sha": self.head}})
         if path == "actions/runs":
@@ -367,3 +370,43 @@ async def test_a_wait_for_the_owner_is_not_replaced(sqlite_db, pickup, github) -
     assert (card.status, card.waiting_reason) == ("blocked", "решение")
     (request,) = await _messages(sqlite_db)
     assert request.message_id == "office-release:101"
+
+
+@pytest.mark.parametrize(("code", "said", "headers"), [
+    (403, "You have exceeded a secondary rate limit", {}), (403, "Forbidden", {"x-ratelimit-remaining": "0"}),
+    (403, "Forbidden", {"retry-after": "60"}), (429, "", {}), (502, "", {}), (0, "", {}),
+], ids=["secondary", "remaining", "retry_after", "429", "5xx", "cut"])
+async def test_a_passing_refusal_to_merge_is_repeated_and_spends_nothing(
+        sqlite_db, pickup, github, code, said, headers) -> None:  # noqa: F811
+    await _handed_in(sqlite_db)
+    github.ci("failure")
+    github.merge, github.said, github.headers = code, said, headers
+    await _look(github)
+    assert (await _card(sqlite_db)).status == "blocked" and (await _past(sqlite_db)).reworks == 0
+    github.merge = 202
+    await _look(github)
+    assert github.merges == 2 and (await _past(sqlite_db)).reworks == 0
+    assert await _messages(sqlite_db) == []
+
+
+async def test_a_refusal_that_never_passes_ends_in_a_return(sqlite_db, pickup, github) -> None:  # noqa: F811
+    await _handed_in(sqlite_db)
+    github.ci("failure")
+    github.merge = 502
+    await _time_is_up(sqlite_db)
+    await _look(github)
+    assert (await _past(sqlite_db)).reworks == 1 and await _messages(sqlite_db) == []
+
+
+@pytest.mark.parametrize("code", [403, 404])
+async def test_a_missing_right_is_told_once_and_work_goes_on(sqlite_db, pickup, github, code) -> None:  # noqa: F811
+    ex, broker = await _handed_in(sqlite_db)
+    github.ci("failure")
+    github.merge, github.said = code, "Resource not accessible by personal access token"
+    for number in (1, 2):
+        await _look(github)
+        assert (await _past(sqlite_db)).reworks == number
+        await ex.tick()
+        await _finish(ex, broker, 101 + number)
+    (told,) = await _messages(sqlite_db)
+    assert told.message_id == "broker-merge-denied:muai" and "Pull requests: Read and write" in told.body

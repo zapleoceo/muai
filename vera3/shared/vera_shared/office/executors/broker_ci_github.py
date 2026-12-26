@@ -105,14 +105,25 @@ async def failures(client: httpx.AsyncClient, on: CiCheck, run: Row) -> str:
     return _report([str(job["name"]) for job in red] or ["не названы"], logs)
 
 
-async def merge_master(client: httpx.AsyncClient, on: CiCheck) -> Literal["started", "current", "conflict"]:
-    """Просит GitHub влить основную ветку в ветку PR: новый коммит появляется чуть позже."""
+def _passing(r: httpx.Response) -> bool:
+    """Отказ, который пройдёт сам: сбой GitHub или предел запросов. 403 бывает и пределом, и нехваткой права."""
+    return r.status_code == 429 or r.status_code >= 500 or (r.status_code == 403 and (
+        "retry-after" in r.headers or r.headers.get("x-ratelimit-remaining") == "0"
+        or "rate limit" in r.text.lower()))
+
+
+async def merge_master(client: httpx.AsyncClient, on: CiCheck) -> Literal["started", "current", "conflict", "denied"]:
+    """Просит GitHub влить основную ветку в ветку PR: новый коммит появляется чуть позже.
+    Отказ, который пройдёт сам, — httpx.HTTPError."""
     r = await client.put(f"{API}/repos/{OWNER}/{on.repo}/pulls/{on.pr}/update-branch",
                          json={"expected_head_sha": on.head_sha})
     if r.status_code == 202:
         return "started"
     if r.status_code == 422 and "conflict" in r.text.lower():
         return "conflict"
-    if r.status_code != 422:  # 422 без конфликта — в основной ветке нет ничего нового
-        log.warning("master is not merged into %s#%s: %s", on.repo, on.pr, r.status_code)
-    return "current"
+    if r.status_code == 422:  # без конфликта — в основной ветке нет ничего нового
+        return "current"
+    if _passing(r):
+        r.raise_for_status()
+    log.warning("master is not merged into %s#%s: %s", on.repo, on.pr, r.status_code)
+    return "denied"
