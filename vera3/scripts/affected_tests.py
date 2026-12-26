@@ -225,14 +225,16 @@ def _sqlite_without_disk_journal() -> None:
             cursor.close()
 
 
-def run(paths: list[str], limit: float, *, to_the_end: bool = False) -> tuple[list[str], dict[str, str]]:
-    """Гоняет файлы по очереди, обычно до первого с падением. Возвращает падения и причины «не проверено»."""
+def run(paths: list[str], limit: float, *, to_the_end: bool = False) -> tuple[list[str], dict[str, str], list[str]]:
+    """Гоняет файлы по очереди, обычно до первого с падением. Возвращает падения, причины «не проверено» и
+    файлы, которые дошли до конца."""
     import pytest
 
     _sqlite_without_disk_journal()
     deadline = time.monotonic() + limit
     failed: list[str] = []
     unchecked: dict[str, str] = {}
+    done: list[str] = []
     for path in paths:
         if failed and not to_the_end:
             unchecked[path] = "сначала исправьте упавшее"
@@ -248,7 +250,9 @@ def run(paths: list[str], limit: float, *, to_the_end: bool = False) -> tuple[li
             unchecked[path] = f"нет библиотеки {watch.missing}"
         elif watch.cut:
             unchecked[path] = "не хватило времени" if time.monotonic() > deadline else "файл идёт дольше минуты"
-    return failed, unchecked
+        else:
+            done.append(path)
+    return failed, unchecked, done
 
 
 def run_apart(project: Path, files: list[str], limit: float) -> tuple[set[str], set[str]]:
@@ -293,7 +297,7 @@ def main() -> int:
     parser.add_argument("--report", type=Path)
     args = parser.parse_args()
     if args.files:
-        failed, skipped = run(args.files, args.limit, to_the_end=True)
+        failed, skipped, _ = run(args.files, args.limit, to_the_end=True)
         args.report.write_text(json.dumps([failed, list(skipped)]), encoding="utf-8")
         return 0
 
@@ -318,18 +322,20 @@ def main() -> int:
     unchecked = {p: "нужна база или браузер" for p in order if needs_ci(p, tests[p])}
     local = [p.removeprefix(f"{PROJECT}/") for p in order if p not in unchecked]
     os.chdir(PROJECT)
-    failed, skipped = run(local, args.limit, to_the_end=args.deep)
-    unchecked |= skipped
+    failed, skipped, finished = run(local, args.limit, to_the_end=args.deep)
+    # Тесты идут из vera3, а списки выше — от корня репозитория
+    unchecked |= {f"{PROJECT}/{p}": why for p, why in skipped.items()}
+    done = {f"{PROJECT}/{p}" for p in finished}
     spare = max(BASE_LIMIT_S, args.limit / 4)
     known, uncompared = failing_on_base(base, failed, spare) if failed else (set(), set())
     new = [name for name in failed if name not in known]
     # Файл, который проходит отдельно, упал из-за соседей по процессу или нагрузки: пакет в этом не виноват.
     again, unrepeated = run_apart(Path(), _files(new), spare) if args.deep and new else (set(new), set())
-    print(f"\nтесты: связанных файлов {len(order)}, проверено {len(order) - len(unchecked)}")
+    print(f"\nтесты: связанных файлов {len(order)}, проверено {len(done)}")
     if args.deep:
         for title, group in (("общие сторожа", {*GUARDS} & {*order}), ("изменённые тесты", {*changed} - {*GUARDS})):
             files = [p for p in order if p in group]
-            print(f"тесты: {title} — проверено {sum(p not in unchecked for p in files)} из {len(files)}")
+            print(f"тесты: {title} — проверено {len(done.intersection(files))} из {len(files)}")
         late = sum(why == "не хватило времени" for why in unchecked.values())
         print(f"тесты: не успело файлов {late}. Это не полный CI, он идёт после отправки")
     for reason in dict.fromkeys(unchecked.values()):

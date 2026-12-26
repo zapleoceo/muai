@@ -147,13 +147,22 @@ def test_batch_check_goes_on_after_a_failure_and_names_the_pull_request(tmp_path
     for number, module, text in ((7, "low", "value = 2\n"), (8, "other", "name = 2\n")):
         _git(tmp_path, "switch", "-q", "-c", f"pr{number}", base)
         (shared / f"{module}.py").write_text(text)
+        if number == 7:
+            (unit / "test_quiet.py").write_text("import pkg.low\ndef test_q():\n    assert True\n")
         _git(tmp_path, "commit", "-qam", "change")
         _git(tmp_path, "switch", "-q", "master")
         _git(tmp_path, "merge", "-q", "--no-ff", "-m", f"Merge PR #{number}", f"pr{number}")
     done = subprocess.run([sys.executable, str(SCRIPT), base, "HEAD", "--deep", "--limit", "60"], cwd=tmp_path,
                           env={**os.environ, **BARE, "PYTHONIOENCODING": "utf-8"},
                           capture_output=True, text=True, encoding="utf-8", timeout=150)
+    late = subprocess.run([sys.executable, str(SCRIPT), base, "HEAD", "--deep", "--limit", "-1"], cwd=tmp_path,
+                          env={**os.environ, **BARE, "PYTHONIOENCODING": "utf-8"},
+                          capture_output=True, text=True, encoding="utf-8", timeout=60)
+    assert late.returncode == 3, late.stdout + late.stderr
+    assert "связанных файлов 5, проверено 0" in late.stdout and "общие сторожа — проверено 0 из 1" in late.stdout
+    assert "изменённые тесты — проверено 0 из 1" in late.stdout and "не успело файлов 5." in late.stdout
     assert done.returncode == 1, done.stdout + done.stderr
+    assert "изменённые тесты — проверено 1 из 1" in done.stdout
     assert "проверено 5" in done.stdout and "общие сторожа — проверено 1 из 1" in done.stdout
     assert "не успело файлов 0. Это не полный CI" in done.stdout
     assert "падало и до изменения: tests/unit/test_a_known.py::test_k" in done.stdout
