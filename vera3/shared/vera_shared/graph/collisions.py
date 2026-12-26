@@ -38,6 +38,7 @@ from vera_shared.graph.collision_groups import (
     chunked,
     collect_groups,
     colliding_ids,
+    complete_on_any_database,
     sql_normalized,
 )
 from vera_shared.graph.merge_actions import apply_merge, settled_pairs
@@ -137,7 +138,8 @@ async def merge_email_collision_pairs(dry_run: bool = True) -> list[dict]:
     """Слить однозначные пары: ровно ДВЕ person-сущности на один email.
 
     Группы из трёх и более не трогаем — там уже не «пара», и разбирать их
-    должен владелец глазами. По умолчанию только считает; за проход сливает не больше
+    должен владелец глазами. Адрес не из ASCII тоже остаётся владельцу: группа могла прийти
+    неполной (`complete_on_any_database`). По умолчанию только считает; за проход сливает не больше
     `MAX_PER_PASS` пар через `apply_merge` (журнал, откат `undo`). `blocked` в решении:
     слияние отклонено защитой.
     """
@@ -146,6 +148,9 @@ async def merge_email_collision_pairs(dry_run: bool = True) -> list[dict]:
     for group in await find_email_collisions(min_group=2):
         if group["size"] != 2:
             log.warning("email: %d сущностей на один адрес, не пара", group["size"])
+            continue
+        if not complete_on_any_database(group["email"]):
+            log.warning("email: адрес пары не из ASCII, слияние только вручную")
             continue
         keeper, merged = pick_keeper(group["candidates"])
         if tuple(sorted((keeper["id"], merged["id"]))) in settled:

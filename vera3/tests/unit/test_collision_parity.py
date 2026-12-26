@@ -1,10 +1,14 @@
 """Сверка: поиск дублей по email и @username через группировку в базе даёт то же, что прежний.
 
 До 2026-12-26 оба поиска читали в память весь граф: всех людей, все алиасы, связи и членства.
-Ниже прежние реализации дословно (`_old_*`), новые сравниваются с ними на одних данных:
+Ниже прежние реализации (`_old_*`), дословно, кроме порядка: у прежних запросов не было `ORDER BY`,
+и порядок равных групп выбирала база, поэтому здесь он добавлен. Новые сравниваются с ними на одних данных:
 группы, порядок групп и кандидатов, вес и каналы. Имена и адреса вымышленные.
 """
 from __future__ import annotations
+
+import sys
+from pathlib import Path
 
 import pytest
 from sqlalchemy import select, text
@@ -15,17 +19,26 @@ from vera_shared.db.models_graph import (
     RelationshipRow,
 )
 from vera_shared.graph import collisions, dedup
-from vera_shared.graph.collision_groups import chunked, colliding_ids
+from vera_shared.graph.collision_groups import KELVIN, STRIPPED, chunked, colliding_ids
 from vera_shared.graph.dedup_store import _as_dict
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from collision_trios import (  # noqa: E402
+    NON_ASCII_TRIOS,
+    check_non_ascii_is_never_merged,
+    check_trios_stay_whole,
+)
 
 
 async def _old_find_email_collisions(min_group: int = 2) -> list[dict]:
     from vera_shared.db.engine import get_session
     async with get_session() as s:
         people = (await s.execute(
-            select(EntityRow).where(EntityRow.type == "person")
+            select(EntityRow).where(EntityRow.type == "person").order_by(EntityRow.id)
         )).scalars().all()
-        aliases = (await s.execute(select(EntityAliasRow))).scalars().all()
+        aliases = (await s.execute(
+            select(EntityAliasRow).order_by(EntityAliasRow.id))).scalars().all()
         rel_rows = (await s.execute(select(
             RelationshipRow.subject_entity_id, RelationshipRow.object_entity_id
         ))).all()
@@ -69,7 +82,7 @@ async def _old_find_alias_collisions(min_group: int = 2) -> list[dict]:
     async with get_session() as s:
         rows = [dict(r) for r in (await s.execute(text(
             "SELECT id, name, type, attributes FROM entities e WHERE EXISTS (SELECT 1 "
-            "FROM entity_aliases a WHERE a.entity_id = e.id AND a.source = 'telegram')"
+            "FROM entity_aliases a WHERE a.entity_id = e.id AND a.source = 'telegram') ORDER BY id"
         ))).mappings().all()]
     groups: dict[str, list[dict]] = {}
     for r in rows:
@@ -248,3 +261,22 @@ async def test_database_returns_only_members_of_groups():
 def test_chunked_splits_without_losing_ids():
     assert list(chunked([1, 2, 3, 4, 5], size=2)) == [[1, 2], [3, 4], [5]]
     assert list(chunked([])) == []
+
+
+def test_stripped_and_kelvin_match_python():
+    every = [chr(n) for n in range(sys.maxunicode + 1)]
+    assert sorted(STRIPPED) == [ch for ch in every if not ch.strip()]
+    assert [ch for ch in every if not ch.isascii() and ch.lower().isascii()] == [KELVIN]
+
+
+@pytest.mark.usefixtures("sqlite_db")
+@pytest.mark.asyncio
+async def test_a_trio_never_looks_like_a_pair():
+    await check_trios_stay_whole()
+
+
+@pytest.mark.usefixtures("sqlite_db")
+@pytest.mark.asyncio
+@pytest.mark.parametrize("spellings", NON_ASCII_TRIOS)
+async def test_non_ascii_keys_are_never_merged_without_a_person(spellings):
+    await check_non_ascii_is_never_merged(spellings)

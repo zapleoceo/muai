@@ -3,8 +3,9 @@
 Поиск идёт в два шага, чтобы память и число строк зависели от числа дублей, а не от размера графа:
 
 1. База группирует ключи (`GROUP BY` + `HAVING`) и отдаёт только номера сущностей из групп
-   (`colliding_ids`). Ключ в SQL — `sql_normalized`: та же нормализация, что в Python, но грубее
-   или равна ей, поэтому ни одна настоящая группа здесь не теряется.
+   (`colliding_ids`). Ключ в SQL — `sql_normalized`. Для ключей из ASCII он на любой базе равен
+   ключу Python. Регистр остальных сводит не каждая база, поэтому такую группу автомат не сливает
+   (`complete_on_any_database`).
 2. Python читает подробности только этих сущностей, считает точный ключ и группирует заново
    (`collect_groups`). Лишнее, что пропустил грубый ключ, здесь отсеивается.
 
@@ -18,18 +19,31 @@ from collections.abc import Iterable, Iterator
 from sqlalchemy import ColumnElement, Select, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-# Пробелы, которые Python `str.strip()` снимает, а SQL `trim()` нет. Внутри строки они тоже
-# становятся пробелом: ключ от этого только грубее, точный ключ сверяется на шаге 2.
-_SPACES = ("\t", "\n", "\r", "\v", "\f", "\xa0")
+# Всё, что снимает `str.strip()`: SQL `trim()` без списка убирает только обычный пробел.
+# Полноту списка сверяет с Python `test_collision_parity.py`.
+STRIPPED = (
+    "\t\n\v\f\r\x1c\x1d\x1e\x1f \x85\xa0\u1680"
+    "\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a"
+    "\u2028\u2029\u202f\u205f\u3000"
+)
+# Знак кельвина: единственный символ вне ASCII, чья строчная форма в Python лежит в ASCII.
+KELVIN = "\u212a"
 # Номеров в одном `IN (...)`: asyncpg и SQLite ограничивают число параметров запроса.
 CHUNK = 500
 
 
 def sql_normalized(value: ColumnElement) -> ColumnElement[str]:
     """SQL-ключ: регистр и пробелы по краям не разводят пару (`str.strip().lower()` в Python)."""
-    for space in _SPACES:
-        value = func.replace(value, space, " ")
-    return func.lower(func.trim(value))
+    return func.lower(func.replace(func.trim(value, STRIPPED), KELVIN, "k"))
+
+
+def complete_on_any_database(key: str) -> bool:
+    """Группа с этим точным ключом заведомо полная, и пару можно сливать без человека.
+
+    `lower()` в SQLite и в Postgres с локалью `C` меняет регистр только латиницы: из тройки с
+    нелатинским ключом база может вернуть двоих, и неполная группа выглядела бы парой.
+    """
+    return key.isascii()
 
 
 async def colliding_ids(session: AsyncSession, keyed: Select, min_group: int) -> list[int]:
