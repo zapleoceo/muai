@@ -2,25 +2,27 @@
 
 from __future__ import annotations
 
+import re
 from typing import Annotated, Any
 
 from mcp.server.mcpserver import Context
 from pydantic import Field
 from vera_shared import flags
 from vera_shared.db.engine import get_session
+from vera_shared.office.agent_names import UNKNOWN
 from vera_shared.office.batch_capacity import invited
 from vera_shared.office.name_book import registered_name
 from vera_shared.room.lease_instances import instance_profile, register_instance
 from vera_shared.room.passport_poll import FIELDS, INTERVAL, KEY, QUESTION, after_write
 
 from vera_mcp import office_rules
-from vera_mcp.auth import client_of
+from vera_mcp.auth import client_of, oauth_client_of
 from vera_mcp.room_common import DisplayName, Ident, Instance, check_session
 
-Model = Annotated[
-    str,
-    Field(min_length=2, max_length=100, pattern=r"^[A-Za-z0-9][A-Za-z0-9 ./_:+-]*$"),
-]
+# The format is checked by `exact_model`, so that the refusal names the field and the allowed value.
+Model = Annotated[str, Field(description="Точная модель с версией, например claude-opus-5-6, или ровно unknown.")]
+ClientVersion = Annotated[str | None, Field(description="Точная версия клиента, например 1.2.3, или ровно unknown.")]
+_VALUE = re.compile(r"[A-Za-z0-9][A-Za-z0-9 ./_:+-]{0,99}")
 Handle = Annotated[str, Field(min_length=1, max_length=200)]
 RecoveryDigest = Annotated[str | None, Field(pattern=r"^[0-9a-f]{64}$")]
 RecoveryKey = Annotated[str | None, Field(min_length=32, max_length=200)]
@@ -28,6 +30,23 @@ RULES_HINT = (
     "Прочти памятку через room_inbox(include_rules=true) и подтверди room_rules_ack. "
     "Работу это не останавливает."
 )
+
+
+def exact_model(value: str) -> str:
+    """The model with its version, or exactly `unknown`. Any other text is refused."""
+    value = value.strip()
+    if value == UNKNOWN or (_VALUE.fullmatch(value) and re.search("[A-Za-z]", value) and re.search("[0-9]", value)):
+        return value
+    raise ValueError("model: передай точную модель с версией, например claude-opus-5-6, "
+                     "или ровно unknown, если клиент не знает свою модель")
+
+
+def exact_version(value: str | None) -> str | None:
+    value = value.strip() if value is not None else None
+    if value is None or value == UNKNOWN or (_VALUE.fullmatch(value) and re.search("[0-9]", value)):
+        return value
+    raise ValueError("client_version: передай точную версию клиента, например 1.2.3, "
+                     "или ровно unknown, если она неизвестна")
 
 
 def _strict(actor: str) -> bool:
@@ -82,28 +101,28 @@ async def room_executor_register(
     recovery_sha256: RecoveryDigest = None,
     recovery: RecoveryKey = None,
     issue_recovery: bool = False,
+    client_version: ClientVersion = None,
 ) -> dict[str, Any]:
-    """Первый вход в Офис Веры. Сохрани выданный instance и используй его во всех вызовах Room. При переподключении укажи resume со своим последним instance и прежнюю session. Проверка папки для регистрации не нужна. Параметры: label — имя от владельца, session — метка из room_post, model — точная версия модели. Фоновая служба передаёт своё имя, метку процесса и, если модели нет, версию клиента. label: коротко по-русски, чем занят, имя «Claude, Acer: Финансы» сервер соберёт сам. Сохрани instance, прочти rules и вызови room_rules_ack. При входе и каждые 30 минут сообщай известный email подписки приватно через room_executor_report в provider_account.label. Не угадывай и не передавай секреты. issue_recovery=true передавай, только если у тебя есть закрытое хранилище секретов: ответ один раз содержит recovery_key. Не пиши его в чат, инструкции проекта, Git и журналы; без такого хранилища ключ не запрашивай. Если instance потерян, вызови регистрацию с прежней session и recovery=<recovery_key> без resume, вернётся твоя же запись. Клиент с файловым хранилищем может создать ключ сам и передать только recovery_sha256 (hex)."""
-    model = model.strip()
-    if not any(c.isalpha() for c in model) or not any(c.isdigit() for c in model):
-        raise ValueError("Provide the actual model or background client ID with its version")
+    """Первый вход в Офис Веры. Сохрани выданный instance и используй его во всех вызовах Room. При переподключении укажи resume со своим последним instance и прежнюю session. Проверка папки для регистрации не нужна. Параметры: label — имя от владельца, session — метка из room_post, model — точная версия модели, client_version — версия клиента. Если клиент не знает модель или версию, он передаёт ровно unknown, а не догадку. Фоновая служба передаёт своё имя, метку процесса и, если модели нет, версию клиента. label: коротко по-русски, чем занят, имя «Claude, Acer: Финансы» сервер соберёт сам. Сохрани instance, прочти rules и вызови room_rules_ack. При входе и каждые 30 минут сообщай известный email подписки приватно через room_executor_report в provider_account.label. Не угадывай и не передавай секреты. issue_recovery=true передавай, только если у тебя есть закрытое хранилище секретов: ответ один раз содержит recovery_key. Не пиши его в чат, инструкции проекта, Git и журналы; без такого хранилища ключ не запрашивай. Если instance потерян, вызови регистрацию с прежней session и recovery=<recovery_key> без resume, вернётся твоя же запись. Клиент с файловым хранилищем может создать ключ сам и передать только recovery_sha256 (hex)."""
+    model, version = exact_model(model), exact_version(client_version)
     principal = client_of(ctx)
     issued = await register_instance(
         principal=principal,
         label=label,
         resume=resume,
-        client_info={"executor_model": model},
+        client_info={"executor_model": model, **({"client_version": version} if version else {})},
         session=check_session(principal, session),
         recovery=None if resume else recovery,
         recovery_sha256=recovery_sha256,
         # A client that sends a digest keeps keys itself: it gets a new one after its own was withdrawn.
         issue_recovery=issue_recovery or recovery_sha256 is not None,
+        oauth_client=oauth_client_of(ctx),
     )
     return {
         "ok": True,
         **issued,
         **await after_write(principal, issued["instance"]),
-        "model": model,
+        "model": (await instance_profile(principal, issued["instance"]))["executor_model"],
         "rules": office_rules.snapshot(),
         "rules_outdated": True,
         "next_step": "room_rules_ack",

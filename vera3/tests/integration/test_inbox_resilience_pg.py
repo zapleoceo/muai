@@ -1,4 +1,4 @@
-"""PostgreSQL: failures and doubts on the live path (INBOX_TRIAGE=one, inbox_items) end without the owner."""
+"""PostgreSQL: failures and doubts on the live path (inbox_items) end without the owner."""
 from __future__ import annotations
 
 import json

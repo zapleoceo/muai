@@ -18,6 +18,7 @@ from dashboard.console.inbox import (
     delivery,
     dispatch,
     jobs,
+    pult_agent,
     rapid,
     repo,
     selection,
@@ -34,11 +35,15 @@ from vera_shared.room.task_lifecycle import claim
 from vera_shared.room.task_open import open_task
 from vera_shared.timeutil import utc_naive_now
 
-# Путь отката: сервер Пульта с моделью dispatch.decide и пакетным разбором (INBOX_TRIAGE=legacy).
-# Боевой путь целиком проверяет test_inbox_live_path_pg.py.
-pytestmark = pytest.mark.inbox_legacy
-_DECIDE = dispatch.decide
+# Модель запасного пути Пульта подменена, остальное настоящее. Путь службы целиком: test_inbox_live_path_pg.py.
 ROOM = "dispatch-test"
+
+
+def _answers(patch, model):
+    """The free agent of the Pult gives this verdict."""
+    async def agent(row, budget):
+        return await model(row)
+    patch.setattr(pult_agent, "pult_agent", lambda ticket: agent)
 
 
 async def _event(key, source="telegram", **kw):
@@ -64,13 +69,13 @@ async def _exercise(conn, monkeypatch):
     assert await jobs.activate()
     calls = []
 
-    async def model(rows, **kw):
-        calls.append(rows[0]["id"])
-        if rows[0]["source"] == "whatsapp":
-            return {rows[0]["id"]: {"route": "memory", "save": True}}
-        return {rows[0]["id"]: {"route": "ops", "importance": 80, "brief": "private fixture"}}
+    async def model(row):
+        calls.append(row["id"])
+        if row["source"] == "whatsapp":
+            return {"route": "memory", "save": True}
+        return {"route": "ops", "importance": 80, "brief": "private fixture"}
 
-    monkeypatch.setattr(dispatch, "decide", model)
+    _answers(monkeypatch, model)
     # Linked history may look exactly like a new request before triage.
     for key, content in (("history-text", "please help"), ("history-media", "")):
         event = {"source": "whatsapp", "metadata_": {"history": True}, "content_text": content}
@@ -115,10 +120,10 @@ async def _exercise(conn, monkeypatch):
     assert (await st.rows(jobs.DELIVERY))[0]["state"] == "accepted"
     print("PASS confirmed recipient lease", flush=True)
 
-    async def failed(*a, **kw):
+    async def failed(row):
         raise TimeoutError
 
-    monkeypatch.setattr(dispatch, "decide", failed)
+    _answers(monkeypatch, failed)
     await _event("two", source="gmail", triage_metadata={"needs_action": True})
     assert await server.run_one(jobs.INPUT)
     two = await conn.fetchval("SELECT id FROM events WHERE source_event_id='two'")
@@ -128,10 +133,10 @@ async def _exercise(conn, monkeypatch):
     # Without a judgement there is no card, only a repeat.
     assert not await conn.fetchval("SELECT count(*) FROM room_tasks WHERE task_id=$1", private_key)
 
-    async def recovered(rows, **kw):
-        return {rows[0]["id"]: {"route": "ops"}}
+    async def recovered(row):
+        return {"route": "ops"}
 
-    monkeypatch.setattr(dispatch, "decide", recovered)
+    _answers(monkeypatch, recovered)
     job = await st.find(jobs.INPUT, str(two))
     await st.put(jobs.INPUT, str(two), {**job, "due": "2000-01-01"})
     assert await server.run_one(jobs.INPUT)
@@ -200,10 +205,10 @@ async def _checks(conn, monkeypatch):
     assert await lookup() == "accepted"
     print("PASS preassigned task, deadline, recovery notice without confirmation request, late claim")
 
-    async def classify(rows, **kw):
-        return {rows[0]["id"]: {"route": "ops"}}
+    async def classify(row):
+        return {"route": "ops"}
 
-    monkeypatch.setattr(dispatch, "decide", classify)
+    _answers(monkeypatch, classify)
     retry_id = (await _event("retry", source="gmail", project="vera"))[0]["event_id"]
     before = await conn.fetchval("SELECT count(*) FROM room_tasks")
     original = delivery.issue
@@ -265,20 +270,12 @@ async def _checks(conn, monkeypatch):
 
     calls = []
 
-    async def fake_chat(**kw):
-        import json
-
-        data = json.loads(kw["messages"][1]["content"])
-        assert "routing" in data
-        assert kw["poll_deadline_s"] <= 6
-        assert kw["interactive"] is True
-        assert kw["free_only"] is True
-        calls.append(data["inputs"][0]["id"])
-        return json.dumps({"items": [{"confidence": 0.97, "id": calls[-1], "action": "memory", "save": True}]}), {}
+    async def remember(row):
+        calls.append(row["id"])
+        return {"route": "memory", "save": True}
 
     with monkeypatch.context() as mp:
-        mp.setattr(dispatch, "decide", _DECIDE)
-        mp.setattr(dispatch, "chat_async", fake_chat)
+        _answers(mp, remember)
         await _event("notice", metadata_={"kind": "digest"})
         await _event("outgoing", metadata_={"direction": "sent"})
         ok = (await _event("normal", source="gmail"))[0]["event_id"]
@@ -296,17 +293,13 @@ async def _checks(conn, monkeypatch):
     await _event("archived", source="gmail", metadata_={"direction": "sent"})
     async with get_session() as db:
         await db.execute(text("UPDATE events SET triage_status='done'"))
-    legacy = await repo.events(dispatch=True, unified_since=utc_naive_now() - timedelta(days=1))
-    assert [r["id"] for r in legacy] == [
-        await conn.fetchval("SELECT id FROM events WHERE source_event_id='no-replay'"),
-    ]
     await worker.configure(False)
     assert (await st.find("inbox", "config"))["fast_dispatch"]
     assert not await jobs.activate()
     await worker.configure(True)
     assert await jobs.activate()
     assert await server.run_one(jobs.INPUT)
-    print("PASS no double-processing by legacy worker, disable and resume")
+    print("PASS disable and resume")
     from contextlib import suppress
 
     lost = (await _event("no-listener", source="gmail"))[0]["event_id"]
@@ -359,7 +352,7 @@ asyncio.run(main())
             "TMP",
             "TEST_DATABASE_URL",
             "OFFICE_ROOM",
-            "INBOX_TRIAGE",
+            "INBOX_STORE",
         }
     }
     env["DATABASE_URL"] = env["TEST_DATABASE_URL"]
@@ -373,6 +366,7 @@ asyncio.run(main())
             script,
             str(root / "shared"),
             str(root / "services/dashboard/src"),
+            str(root / "services/dispatcher/src"),
             env=env,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             stdout=asyncio.subprocess.PIPE,
@@ -389,7 +383,6 @@ asyncio.run(main())
 async def _server_checks(conn):
     from contextlib import suppress
 
-    from dashboard.console.inbox import rapid
 
     real = asyncio.create_task(server.serve())
     try:
@@ -407,10 +400,6 @@ async def _server_checks(conn):
             await real
     print("PASS running service and server intake")
 
-    # These branches must not call the generic model.
-    assert (await rapid._reaction({"id": -1, "meta": {}, "content": "", "source": "telegram"}, 6))[
-        "reaction"
-    ] == "media"
     await open_task(
         room=ROOM,
         task_id="waiting",
@@ -603,10 +592,6 @@ async def test_missing_jobs_filter_and_recheck(pg_schema_reset, monkeypatch):
         assert [row["id"] for row in primary] == [keep]
         await st.put("inbox", "config", {**cfg, "fast_dispatch": False})
         assert await catchup._enqueue([keep], since) == 0
-        await st.put("inbox", "config", {**cfg, "until": "2999-01-01"})
-        assert await catchup.recover_missing_jobs() == 0
-        await st.put("inbox", "config", {**cfg, "ids": [keep]})
-        assert await catchup.recover_missing_jobs() == 0
         await st.put("inbox", "config", cfg)
         # Receipt committed between selection and insert must also win.
         assert await catchup._enqueue([prior], since) == 0
@@ -682,7 +667,7 @@ async def test_veranda_sepay_receipt_is_preserved_without_a_card_or_alert(pg_sch
     async def unexpected(*args, **kwargs):
         pytest.fail("Routine SePay receipts need neither a model call nor a security annotation")
 
-    monkeypatch.setattr(dispatch, "decide", unexpected)
+    _answers(monkeypatch, unexpected)
     monkeypatch.setattr(rapid.security, "annotate", unexpected)
     try:
         async with engine.begin() as db:
@@ -714,7 +699,7 @@ async def test_veranda_sepay_receipt_is_preserved_without_a_card_or_alert(pg_sch
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("inbox_store", ["kv", "tables"])
-async def test_live_decision_uses_same_fence_and_receipt_as_legacy(pg_schema_reset, monkeypatch, inbox_store, tmp_path):
+async def test_live_decision_fence_and_receipt(pg_schema_reset, monkeypatch, inbox_store, tmp_path):
     from server_dispatcher.context_client import ContextResult
     from server_dispatcher.decide import Decision, Ports
     from server_dispatcher.live import _route, run_live
@@ -792,10 +777,7 @@ async def test_live_decision_uses_same_fence_and_receipt_as_legacy(pg_schema_res
         assert not await server.run_one(jobs.INPUT)
 
         delegated = (await _event("d1-specialist"))[0]["event_id"]
-        legacy = (await _event("legacy-only"))[0]["event_id"]
-        await conn.execute("DELETE FROM console_studio_items WHERE kind='inbox_job' AND id=$1", str(legacy))
-        await conn.execute("UPDATE events SET triage_status='done' WHERE id=ANY($1::bigint[])",
-                           [delegated, legacy])
+        await conn.execute("UPDATE events SET triage_status='done' WHERE id=$1", delegated)
         monkeypatch.setattr(rapid.ci, "ci_notice", lambda row: row["id"] == delegated)
 
         async def specialist(_):
@@ -805,15 +787,8 @@ async def test_live_decision_uses_same_fence_and_receipt_as_legacy(pg_schema_res
         job = await jobs.reserve(jobs.INPUT)
         assert job and int(job["id"]) == delegated
         await rapid.process_event(job, agent=agent)
-        assert (await st.find(jobs.INPUT, str(delegated)))["state"] == "specialist"
-        assert (await st.find(repo.RECEIPT, str(delegated)))["decision"] == "pending"
-        await worker.tick(specialists_only=True)
+        assert (await st.find(jobs.INPUT, str(delegated)))["state"] == "decided"
         assert (await st.find(repo.RECEIPT, str(delegated)))["decision"] == "memory"
-        assert not await st.find(repo.RECEIPT, str(legacy))
-        cfg = await st.find("inbox", "config")
-        assert [row["id"] for row in await worker._candidates(cfg, set())] == [legacy]
-
-        await dispatch.save_decision(legacy, "memory", "fixture")
         # An import that skipped 087 while live must rejoin the same queue and mirror.
         await conn.execute("ALTER TABLE events DISABLE TRIGGER inbox_dispatch_event")
         try:
@@ -919,8 +894,8 @@ async def test_owner_pause_keeps_intake_and_delivery_running_and_resumes_d1(pg_s
     async def rules():
         return OwnerRules(text="", version="test", origin="test")
 
-    async def fallback(rows, **kw):
-        return {rows[0]["id"]: {"route": "ops", "importance": 80, "brief": "synthetic fallback"}}
+    async def fallback(row):
+        return {"route": "ops", "importance": 80, "brief": "synthetic fallback"}
 
     try:
         async with engine.begin() as db:
@@ -932,7 +907,7 @@ async def test_owner_pause_keeps_intake_and_delivery_running_and_resumes_d1(pg_s
         await conn.execute("ALTER TABLE inbox_items ADD personal boolean")
         await worker.configure(True)
         assert await jobs.activate()
-        monkeypatch.setattr(dispatch, "decide", fallback)
+        _answers(monkeypatch, fallback)
         heartbeat = tmp_path / "dispatcher-heartbeat"
         runner = asyncio.create_task(run_live(Ports(Context(), Queue(), rules), stop, heartbeat))
         async with asyncio.timeout(4):
@@ -967,7 +942,10 @@ async def test_owner_pause_keeps_intake_and_delivery_running_and_resumes_d1(pg_s
 
 @pytest.mark.asyncio
 async def test_security_notice_live_route_to_owner_feed(pg_schema_reset, monkeypatch):
-    """Письмо биржи → живой маршрут → решение → inbox_items → лента пульта; обычная почта прежним путём."""
+    """Письмо биржи → живой маршрут → решение → inbox_items → лента пульта; обычная почта без тревоги."""
+    # The console reads these on import, the integration run does not set them.
+    for name in ("TOKEN_SECRET", "TELEGRAM_BOT_TOKEN", "OWNER_TELEGRAM_ID"):
+        monkeypatch.setenv(name, os.environ.get(name) or "1" * 44)
     from dashboard.console.inbox import api, feed
     from vera_shared.inbox import owner_actions
     from vera_shared.inbox import repo as inbox_repo
@@ -993,10 +971,10 @@ async def test_security_notice_live_route_to_owner_feed(pg_schema_reset, monkeyp
         await conn.execute("ALTER TABLE inbox_items ADD personal boolean")
         assert await jobs.activate()
 
-        async def model(rows, **kw):  # одна и та же модель решает оба письма
-            return {rows[0]["id"]: {"route": "memory", "save": True}}
+        async def model(row):  # одна и та же модель решает оба письма
+            return {"route": "memory", "save": True}
 
-        monkeypatch.setattr(dispatch, "decide", model)
+        _answers(monkeypatch, model)
         ok = {"from": "Bybit <noreply@bybit.com>", "subject": "API settings changed"}
         plain = {"from": "GitHub <noreply@github.com>", "subject": "API token update"}
         sec_id = (await _event("sec", source="gmail", metadata_=ok))[0]["event_id"]
@@ -1006,7 +984,9 @@ async def test_security_notice_live_route_to_owner_feed(pg_schema_reset, monkeyp
         sec = await st.find(repo.RECEIPT, str(sec_id))
         ordinary = await st.find(repo.RECEIPT, str(plain_id))
         assert sec["security"]["action"] == "api_settings_changed" and "security" not in ordinary
-        assert {k: sec[k] for k in ("decision", "reaction")} == {k: ordinary[k] for k in ("decision", "reaction")}
+        # Уведомление биржи без записанного действия владельца становится тревогой с карточкой.
+        assert (sec["decision"], sec["task_id"]) == ("action", f"vera-inbox-{sec_id}")
+        assert (ordinary["decision"], ordinary["task_id"]) == ("memory", None)
 
         mirror = {i.source_ref: i for i in await inbox_repo.recent(limit=50)}
         assert (mirror[str(sec_id)].kind, mirror[str(sec_id)].reaction) == ("security", "security_alert")
@@ -1040,68 +1020,5 @@ async def test_security_notice_live_route_to_owner_feed(pg_schema_reset, monkeyp
             DROP TRIGGER IF EXISTS inbox_dispatch_task ON room_task_events;
             DROP FUNCTION IF EXISTS inbox_dispatch_enqueue();
         """)
-        await conn.close()
-        await close_engine()
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("inbox_store", ["kv", "tables"])
-async def test_legacy_answer_after_d1_cutover(pg_schema_reset, monkeypatch, inbox_store):
-    """A legacy batch is already at the model when D1 takes ownership."""
-    from dashboard.console.inbox import rapid
-    from vera_shared.inbox import live_dispatcher
-
-    url = _test_url()
-    monkeypatch.setenv("OFFICE_ROOM", ROOM)
-    monkeypatch.setenv("INBOX_STORE", inbox_store)
-    engine = await init_engine(url)
-    conn = await asyncpg.connect(url.replace("postgresql+asyncpg:", "postgresql:"))
-    migrations = Path(__file__).resolve().parents[2] / "infra/migrations"
-    try:
-        async with engine.begin() as db:
-            await pg_schema_reset(db)
-        await conn.execute("DROP TABLE IF EXISTS inbox_attempts; DROP TABLE IF EXISTS inbox_items")
-        for name in ("087_inbox_dispatch.sql", "090_inbox_items.sql", "091_inbox_items_mirror.sql"):
-            sql = (migrations / name).read_text(encoding="utf8")
-            await conn.execute("\n".join(line for line in sql.splitlines() if not line.startswith("\\")))
-        await conn.execute("ALTER TABLE inbox_items ADD personal boolean")
-        await worker.configure(True)
-        assert await jobs.activate()
-        first = (await _event("legacy-late", triage_metadata={"needs_action": True}))[0]["event_id"]
-        await conn.execute("UPDATE events SET triage_status='done' WHERE id=$1", first)
-        cfg = await st.find("inbox", "config")
-        await st.put("inbox", "config", {**cfg, "fast_dispatch": False})
-        entered, resume = asyncio.Event(), asyncio.Event()
-
-        async def delayed(rows, job):
-            assert [r["id"] for r in rows] == [first]
-            entered.set()
-            await resume.wait()
-            return {first: {"route": "ops", "brief": "stale result"}}
-
-        async def live(row, budget):
-            return {"route": "memory" if row["id"] == first else "ops"}
-
-        monkeypatch.setattr(dispatch, "decide", delayed)
-        old = asyncio.create_task(worker.tick())
-        try:
-            await asyncio.wait_for(entered.wait(), 4)
-            monkeypatch.setenv("DISPATCHER_MODE", "live")
-            assert await jobs.activate()
-            pulse = {"mode": "live", "status": "ok", "checked_at": utc_naive_now().isoformat()}
-            await st.put(live_dispatcher.KIND, live_dispatcher.KEY, pulse)
-            await rapid.process_event(await jobs.reserve(jobs.INPUT), agent=live, target_s=60)
-            receipt = await st.find(repo.RECEIPT, str(first))
-            assert receipt["decision"] == "memory"
-        finally:
-            resume.set()
-            assert await old == 2
-        assert await st.find(repo.RECEIPT, str(first)) == receipt
-        assert await conn.fetchval("SELECT count(*) FROM room_tasks") == 0
-        assert await conn.fetchval("SELECT count(*) FROM room_messages") == 0
-        second = (await _event("after-cutover"))[0]["event_id"]
-        await rapid.process_event(await jobs.reserve(jobs.INPUT), agent=live, target_s=60)
-        assert (await st.find(repo.RECEIPT, str(second)))["task_id"] == f"vera-inbox-{second}"
-        assert await conn.fetchval("SELECT count(*) FROM room_tasks") == 1
-    finally:
         await conn.close()
         await close_engine()

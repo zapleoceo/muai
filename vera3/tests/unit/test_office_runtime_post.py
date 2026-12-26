@@ -50,7 +50,7 @@ async def test_invalid_entry_does_not_reach_room_writer(monkeypatch: pytest.Monk
 
 @pytest.mark.asyncio
 async def test_valid_entry_reaches_room_writer(monkeypatch: pytest.MonkeyPatch) -> None:
-    writer = AsyncMock(return_value=({"message_id": "office-valid"}, False))
+    writer = AsyncMock(return_value=({"message_id": "office-valid", "to": "office-dashboard", "room": "main"}, False))
     monkeypatch.setattr(room_tools.messages, "post_message", writer)
     monkeypatch.setattr(room_tools.messages, "already_posted", AsyncMock(return_value=False))
     monkeypatch.setattr(room_tools, "message_view", lambda row: row)
