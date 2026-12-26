@@ -10,7 +10,7 @@ import pytest
 from dashboard.console import activity_repo, studio_tasks
 from dashboard.console import office_pm as pm
 from dashboard.console.department import adapters
-from office_pm_helpers import subscription
+from office_pm_helpers import pm_turn, subscription
 from sqlalchemy import select, update
 from test_inbox_dispatch import add
 from test_inbox_routing import here
@@ -128,7 +128,7 @@ async def test_a_console_card_prepared_by_the_pm(sqlite_db, monkeypatch):
     key = (await studio_tasks.create_owner_task(studio_tasks.NewTask(
         title="Исправить пульт", goal="Проверить на телефоне", project="Vera",
         client_id="a" * 32)))["task_id"]
-    assert await pm.tick()
+    await pm_turn()
     assert "Исправить пульт" in await outbound.words_of(ROOM, key)
     item = await pm.st.require(pm.KIND, key)
     await pm.st.put(pm.KIND, key, {**item, "by_owner": False})
@@ -140,7 +140,8 @@ async def test_a_department_agent_does_not_speak_for_the_owner(sqlite_db, monkey
     await add(sqlite_db, here("Acer_Panel"))
     key = (await adapters.create_task(request_id="r1", title="Исправить пульт", project="Vera",
                                       goal="Проверить на телефоне"))["task_id"]
-    assert await pm.tick()
+    await pm_turn()
+    assert (await pm.st.require(pm.KIND, key))["state"] == "ready"
     assert await outbound.words_of(ROOM, key) is None
     assert "from_id" not in console_origin()
 

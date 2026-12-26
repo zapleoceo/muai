@@ -6,11 +6,10 @@ import pytest
 from dashboard.console import office_pm as pm
 from dashboard.console import pm_brief
 from dashboard.console.studio_team import state as st
-from office_pm_helpers import quota, subscription
+from office_pm_helpers import pm_turn, quota, subscription
 from sqlalchemy import select
 from test_inbox_dispatch import add
 from test_inbox_routing import here
-from test_office_pm import retry
 from vera_shared.db.models_office_registry import OfficeExecutorReportRow as Report
 from vera_shared.db.models_office_registry import OfficeExecutorRow as Reg
 from vera_shared.db.models_room import RoomTaskEventRow as Event
@@ -68,6 +67,24 @@ def test_ordinary_and_ambiguous():
 
 
 @pytest.mark.asyncio
+async def test_a_new_brief_waits_while_the_quota_is_surely_low(sqlite_db, monkeypatch):
+    """The role judges by the brief it has just got. Otherwise only the issue would refuse, as a failure."""
+    broker = subscription(monkeypatch, registered=False)
+    broker.return_value = json.dumps(dict(SIMPLE, complexity="complex", model="astra", qa_required=True)), {}
+    await add(sqlite_db, here("Acer_Panel"), _profile("Acer_Panel", ASTRA), quota("Acer_Panel", used=95))
+    key = await pm.enqueue(task_id="low", project="Vera", title="Пульт", goal="Добавить поле", trusted=True)
+    await pm_turn()
+    wait = await st.require(pm.KIND, key)
+    assert wait["state"] == "queued" and pm_models.lacking([pm_models.QUOTA_LOW], ("astra",)) in wait["reason"]
+    async with sqlite_db() as db:
+        limits = quota("Acer_Panel", used=10).limits
+        (await db.get(Reg, "Acer_Panel")).limits = limits
+        await db.commit()
+    await pm_turn()
+    assert (await st.require(pm.KIND, key))["state"] == "ready" and broker.await_count == 1
+
+
+@pytest.mark.asyncio
 async def test_a_complex_card_waits_only_for_a_live_session_and_prefers_astra(sqlite_db, monkeypatch):
     """Without any session the card waits in «Новые». A weaker free session takes it with a note and QA, a
     session of the recommended family that has come is offered first."""
@@ -76,13 +93,13 @@ async def test_a_complex_card_waits_only_for_a_live_session_and_prefers_astra(sq
     broker.return_value = json.dumps(recommendation), {}
     key = await pm.enqueue(task_id="test-urgent", project="Vera", title="Пульт",
                            goal="Поменять цвет иконки", trusted=True, priority=0)
-    assert await pm.tick()
+    await pm_turn()
     wait = await st.require(pm.KIND, key)
-    assert wait["state"] == "retry" and pm_models.waiting() in wait["reason"]
+    assert wait["state"] == "queued" and pm_models.waiting() in wait["reason"]
     assert wait["reason"].startswith("Ожидает исполнителя") and "Astra / Opus" in wait["reason"]
     await add(sqlite_db, here("Acer_Panel"), _profile("Acer_Panel", SOL))
     await add(sqlite_db, quota("Acer_Panel"))
-    await retry(key)
+    await pm_turn()
     ready = await st.require(pm.KIND, key)
     assert ready["state"] == "ready" and ready["executor_model"] == SOL
     assert SOL in ready["executor_reason"] and "ниже рекомендованной" in ready["executor_reason"]

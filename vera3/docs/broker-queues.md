@@ -42,7 +42,7 @@
 |---|---|---|
 | `agent.office` | Диспетчер | сервис `dispatcher`; разборы Финансиста из `financier/resume.py` |
 | `agent.office.finance` | Финансист | агент `finance` |
-| `agent.office.pm` | PM | `console/office_pm.py` |
+| `agent.office.pm` | PM | роль движка `console/pm_server_role.py` |
 | `agent.office.qa` | ОТК | `room/qa_broker.py`; второй взгляд диспетчера (`DISPATCHER_SECOND_QUEUE`) |
 | `agent.office.nightly` | Ночной аналитик | агент `nightly-analyst` |
 | `agent.memory` | Память Веры | `memory/model.py`, агент `memory-judge` |

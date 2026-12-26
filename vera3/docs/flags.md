@@ -19,6 +19,7 @@
 - `OFFICE_DISPATCH=new` останавливает запуск бота: живой выдачи пока нет.
 - Числа автомасштаба (`OFFICE_BROKER_SCALE_MAX` и соседние) проверяет `broker_scale`: с неверным числом серверные
   исполнители не стартуют.
+- `PM_ENGINE=off` останавливает PM: ТЗ ждут в очереди, запасного исполнителя у них нет. Для работы PM нужен `on`.
 - Служба `pult-worker` получает всё окружение `dashboard`: это та же программа. Отдельно в таблице она не названа.
 - `PM_ENGINE` диспетчеру не передаётся намеренно (решено 25.12.2026): на его работу он не влияет.
 
@@ -47,7 +48,7 @@
 | `STALL_EXCLUDE_PROJECTS` | text | `Lamas,Sintegrum,SinHRM,ИИ-звонилка` | текст | постоянный | dashboard, dispatcher, mcp, bot-telegram, finance | Проекты, которые не считаются зависшими; пусто — считаются все. |
 | `CONSOLE_WORK_PROJECTS` | text | пусто | текст | постоянный | dashboard, dispatcher, mcp, bot-telegram, finance | Рабочие проекты через запятую; пусто — список в коде. |
 | `CONSOLE_WORK_HOSTS` | text | пусто | текст | постоянный | dashboard, dispatcher, mcp, bot-telegram, finance | Рабочие хосты через запятую; пусто — список в коде. |
-| `PM_ENGINE` | mode | `off` | off, on, drain | 2027-03-31 | dashboard, mcp, bot-telegram | Кто PM: прежняя очередь, роль движка или доделать начатое. **Не передан dispatcher:** сейчас ни на что не влияет: карточку с открытым вопросом диспетчер отсеивает раньше; решает владелец. |
+| `PM_ENGINE` | mode | `off` | off, on, drain | 2027-03-31 | dashboard, mcp, bot-telegram | PM как роль движка: работает, доделывает начатое или выключен. **Не передан dispatcher:** сейчас ни на что не влияет: карточку с открытым вопросом диспетчер отсеивает раньше; решает владелец. |
 | `OFFICE_QA_ENGINE` | mode | `off` | off, on, `\S+@[0-9a-f]{40}` | 2027-03-31 | dashboard, mcp | ОТК: цикл в mcp, роль движка в dashboard или одна проба. |
 | `OFFICE_DISPATCH` | mode | `old` | old, shadow, new | 2027-03-31 | bot-telegram | Диспетчер раундов; new пока останавливает запуск. |
 | `OFFICE_OFFER_MISSED` | toggle | `off` | on, off | постоянный | bot-telegram | Предлагать старые карточки, которых исполнителям не предлагали. |

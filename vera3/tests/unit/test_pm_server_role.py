@@ -282,17 +282,6 @@ async def _brief():
     return await st.require(office_pm.KIND, "c")
 
 
-async def test_the_old_pm_keeps_only_what_it_started(sqlite_db, engine):
-    await _card(broker_key="k")
-    await pm_brief_role.intake()
-    assert not engine
-    await _card()
-    await pm_brief_role.intake()
-    await pm_brief_role.intake()
-    event, = engine.values()
-    assert event["rank"] == 0 and (await _brief())["engine"]
-
-
 async def test_a_brief_is_issued_only_by_the_effect(sqlite_db, engine, monkeypatch):
     subscription(monkeypatch)
     issued = []

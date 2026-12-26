@@ -4,7 +4,7 @@ from datetime import timedelta
 import pytest
 from dashboard.console import office_pm
 from dashboard.console.inbox import delivery, jobs, pickup_backoff
-from office_pm_helpers import listening, quota, subscription
+from office_pm_helpers import listening, pm_turn, quota, subscription
 from sqlalchemy import select
 from test_inbox_dispatch import add
 from test_inbox_routing import here
@@ -28,7 +28,7 @@ async def _issued(sqlite_db, monkeypatch):
     await add(sqlite_db, quota("Acer_Panel"))
     key = await office_pm.enqueue(task_id="late-pm", title="Пульт", goal="Добавить поле",
                                   project="Vera", trusted=True)
-    assert await office_pm.tick()
+    await pm_turn()
     now = utc_naive_now()
     ticket = Item(kind=jobs.DELIVERY, id=key, body={
         "room": "main", "task": key, "state": "sent", "target": "Acer_Panel", "recipient": "dot",
