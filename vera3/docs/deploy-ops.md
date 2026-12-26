@@ -77,10 +77,10 @@ edits under `vera3/docs/` skip this workflow on pushes and pull requests.
    requests or the `ready_for_review` event on an individual PR. The five
    Chromium shards run only when that pre-merge diff includes interface changes.
    The browser scope includes Dashboard files, shared modules that Dashboard
-   imports, Chromium tests and their CI configuration. If GitHub cannot select
-   affected tests, the ordinary PR check fails. When the browser scope includes
-   Chromium or is unknown, the console smoke test still runs. A scheduled full
-   check includes Chromium when browser scope is unknown.
+   imports, Chromium tests and their CI configuration. If browser scope cannot
+   be determined, the full Chromium suite runs. The full backend suite still
+   requires a scheduled pre-merge check. If the ordinary PR cannot select
+   affected tests, it reports a failure even if Chromium passed.
 4. **`image-plan` and `build` jobs** — on pre-merge pull request runs, the exact
    diff selects Docker images for an early build check (`push: false`).
    A `release/*` branch checks every affected image. Any other branch checks

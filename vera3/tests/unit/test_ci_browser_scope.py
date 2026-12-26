@@ -83,5 +83,6 @@ def test_workflow_requires_premerge_and_browser_scope():
     assert "--recovery-base" in plan and '"$BASE" "$CI_HEAD"' in plan
     assert 'if ! quick="$(python3 vera3/scripts/ci_browser_scope.py --quick' in plan
     assert '"incomplete":true' in plan
-    smoke = next(step for step in jobs["console-e2e"]["steps"] if step.get("name") == "Run affected Chromium tests")
-    assert 'if [ "$INCOMPLETE_PLAN" = true ]' in smoke["run"] and "exit 1" in smoke["run"]
+    assert 'if [ "$full" = true ] || [ "$browser_unknown" = true ]; then full_browser=true; fi' in plan
+    verify = next(step for step in jobs["console-e2e"]["steps"] if step.get("name") == "Verify affected tests were selected")
+    assert ".incomplete == true" in verify["if"] and "exit 1" in verify["run"]

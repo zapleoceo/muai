@@ -275,7 +275,7 @@ def test_deploy_needs_the_proof_or_every_green_test():
     jobs = workflow["jobs"]
     assert jobs["test-shard"]["if"] == "needs.docs.outputs.full == 'true'"
     browser_matrix = jobs["console-e2e"]["strategy"]["matrix"]["shard"]
-    assert browser_matrix == "${{ fromJSON(needs.docs.outputs.full == 'true' && '[1,2,3,4,5]' || '[1]') }}"
+    assert browser_matrix == "${{ fromJSON(needs.docs.outputs.full_browser == 'true' && '[1,2,3,4,5]' || '[1]') }}"
     expected = [f"test-shard ({n})" for n in jobs["test-shard"]["strategy"]["matrix"]["shard"]]
     expected.extend(f"console-e2e ({n})" for n in range(1, 6))
     assert [name for name in module["REQUIRED"] if "(" in name] == expected

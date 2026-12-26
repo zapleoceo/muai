@@ -67,6 +67,7 @@ jobs:
       tested: ${{ steps.reuse.outputs.tested }}
       full: ${{ steps.scope.outputs.full }}
       browser: ${{ steps.scope.outputs.browser }}
+      full_browser: ${{ steps.scope.outputs.full_browser }}
       base: ${{ steps.scope.outputs.base }}
       quick: ${{ steps.scope.outputs.quick }}
     steps:
@@ -95,12 +96,16 @@ jobs:
           else
             BASE="$(bash vera3/scripts/ci_diff_base.sh)"
           fi
+          browser_unknown=false
           if ! browser="$(python3 vera3/scripts/ci_browser_scope.py "$BASE" "$CI_HEAD")"; then
             echo '::warning::Browser scope could not be determined; include Chromium.'
             browser=true
+            browser_unknown=true
           fi
           full=false
           if [ "$CI_PREMERGE" = true ] || [ "$CI_MANUAL" = true ]; then full=true; fi
+          full_browser=false
+          if [ "$full" = true ] || [ "$browser_unknown" = true ]; then full_browser=true; fi
           quick='{"unit":[],"browser":[]}'
           if [ "$CI_EVENT" = pull_request ] && [ "$full" = false ]; then
             if ! quick="$(python3 vera3/scripts/ci_browser_scope.py --quick "$BASE" "$CI_HEAD")"; then
@@ -114,6 +119,7 @@ jobs:
           echo "base=$BASE" >> "$GITHUB_OUTPUT"
           echo "full=$full" >> "$GITHUB_OUTPUT"
           echo "browser=$browser" >> "$GITHUB_OUTPUT"
+          echo "full_browser=$full_browser" >> "$GITHUB_OUTPUT"
           echo "quick=$quick" >> "$GITHUB_OUTPUT"
           echo "::notice::full pre-merge or recovery checks: $full, interface changes: $browser"
       - name: Verify vera3/docs updated alongside code
@@ -493,7 +499,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: ${{ fromJSON(needs.docs.outputs.full == 'true' && '[1,2,3,4,5]' || '[1]') }}
+        shard: ${{ fromJSON(needs.docs.outputs.full_browser == 'true' && '[1,2,3,4,5]' || '[1]') }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
@@ -513,7 +519,7 @@ jobs:
           sudo timeout -k 10 60 dpkg --configure -a || true
           timeout -k 10 480 bash vera3/scripts/ci_install.sh e2e
       - name: Console in Chromium (375/768/1280)
-        if: needs.docs.outputs.full == 'true'
+        if: needs.docs.outputs.full_browser == 'true'
         working-directory: vera3
         env:
           CONSOLE_E2E: "1"
@@ -521,18 +527,18 @@ jobs:
         # Отбор по фикстуре chromium, а не по имени: по маске *_browser.py 13 файлов не запускались нигде.
         run: pytest $(grep -lw chromium tests/unit/test_*.py) -q
       - name: Run affected Chromium tests
-        if: needs.docs.outputs.full != 'true'
+        if: needs.docs.outputs.full_browser != 'true'
         working-directory: vera3
         env:
           CONSOLE_E2E: "1"
           TEST_FILES: ${{ toJSON(fromJSON(needs.docs.outputs.quick).browser) }}
-          INCOMPLETE_PLAN: ${{ fromJSON(needs.docs.outputs.quick).incomplete == true }}
         run: |
           python -c 'import json, os, subprocess, sys; sys.exit(subprocess.call([sys.executable, "-m", "pytest", "-q", "--", *json.loads(os.environ["TEST_FILES"])]))'
-          if [ "$INCOMPLETE_PLAN" = true ]; then
-            echo '::error::The console smoke test ran, but affected tests could not be selected.'
-            exit 1
-          fi
+      - name: Verify affected tests were selected
+        if: needs.docs.outputs.full != 'true' && fromJSON(needs.docs.outputs.quick).incomplete == true
+        run: |
+          echo '::error::Chromium ran, but affected unit tests could not be selected.'
+          exit 1
 
   # ─── 4. Early Docker validation on PRs ──────────────────────────────────
   image-plan:
