@@ -39,3 +39,9 @@
 число имён прежнее, ни один модуль не отдаёт чужих имён, файлы не длиннее 200 строк, обращений к перенесённым именам через
 прежний модуль нет нигде в `services`, `shared`, `scripts` и `tests`, подмена в новом месте доходит до `review_tx`.
 Прежние тесты Финансиста, в том числе на PostgreSQL, не ослаблены: в них заменены только импорт и обращение.
+Проверка ловит и подмену `setattr(x.suggestions, "rejections", …)` по имени, которого в прежнем модуле больше нет.
+
+Подмены часов и сессии перечисляют модули явно. Часы очереди (`clock` в `test_financier_backlog.py`) ставятся и в
+`review_memory`, `review_propose`, `suggestion_groups`, `get_session` в тестах на PostgreSQL — и в `review_memory`,
+`suggestion_groups`: там теперь живут `remember`, `close_single`-шаг разбора, `share_answer`, `seen_at`,
+`settled_before` и `rejections`.

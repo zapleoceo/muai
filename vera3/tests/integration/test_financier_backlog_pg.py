@@ -64,7 +64,8 @@ async def test_queue_selection_on_postgres(db, monkeypatch):  # noqa: F811
     engine = create_async_engine(_url().replace("postgresql:", "postgresql+asyncpg:", 1),
                                  connect_args={"server_settings": {"search_path": schema}})
     factory = async_sessionmaker(engine)
-    for module in (backlog_queue, backlog_reads, deps, deps_ledger, *SESSIONS, st, suggestions):
+    for module in (backlog_queue, backlog_reads, deps, deps_ledger, *SESSIONS, st, review_memory, suggestion_groups,
+                   suggestions):
         monkeypatch.setattr(module, "get_session", factory.begin)
     fresh = (NOW - timedelta(days=2)).replace(tzinfo=UTC)
 

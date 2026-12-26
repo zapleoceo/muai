@@ -18,6 +18,7 @@ from dashboard.console.financier import (
     journal,
     open_questions,
     pair_questions,
+    review_memory,
     suggestion_groups,
     suggestions,
 )
@@ -207,7 +208,7 @@ async def asked(db, monkeypatch):  # noqa: F811
     engine = create_async_engine(_url().replace("postgresql:", "postgresql+asyncpg:", 1),
                                  connect_args={"server_settings": {"search_path": schema}})
     factory = async_sessionmaker(engine)
-    for module in (deps, st, suggestions):
+    for module in (deps, st, review_memory, suggestion_groups, suggestions):
         monkeypatch.setattr(module, "get_session", factory.begin)
     try:
         yield conn

@@ -113,7 +113,8 @@ def test_each_module_is_short():
 
 
 def _stale(tree, old, left):
-    """Обращения к перенесённым именам через прежний модуль: `old.name`, `x.old.name` и `from …old import name`."""
+    """Обращения к перенесённым именам через прежний модуль: `old.name`, `x.old.name`, `from …old import name` и
+    подмена `setattr(old, "name", …)` или `setattr(x.old, "name", …)`: без этого имени она падает или проходит вхолостую."""
     bound, modules = set(), set()
     for node in ast.walk(tree):
         if isinstance(node, ast.ImportFrom) and node.module == f"{PACKAGE}.{old}":
@@ -121,19 +122,23 @@ def _stale(tree, old, left):
         elif isinstance(node, ast.ImportFrom) and node.module == PACKAGE:
             modules |= {alias.asname or alias.name for alias in node.names}
             bound |= {alias.asname or alias.name for alias in node.names if alias.name == old}
-    for node in ast.walk(tree):
-        if not isinstance(node, ast.Attribute) or node.attr in left:
-            continue
-        value = node.value
+
+    def is_old(value):
         through = (isinstance(value, ast.Attribute) and value.attr == old
                    and isinstance(value.value, ast.Name) and value.value.id in modules)
-        if (isinstance(value, ast.Name) and value.id in bound) or through:
+        return (isinstance(value, ast.Name) and value.id in bound) or through
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Attribute) and node.attr not in left and is_old(node.value):
             yield node.attr
+        elif (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "setattr"
+              and len(node.args) > 1 and is_old(node.args[0]) and isinstance(node.args[1], ast.Constant)
+              and node.args[1].value not in left):
+            yield node.args[1].value
 
 
 def test_nobody_reaches_moved_names_through_the_old_module():
-    left = {"suggestions": set(FUNCTIONS["suggestions"]) | CLASSES["suggestions"] | {"KINDS", "RULE_PREFIX", "_insert"},
-            "review": set(FUNCTIONS["review"]) | {"Gate"}}  # `Gate` review берёт у `gate` для `review_tx`
+    left = {old: set(vars(_module(old))) for old in FORMER}  # что осталось в прежнем модуле, то и доступно
     found = []
     for root in ("services", "shared", "scripts", "tests"):
         for path in (VERA3 / root).rglob("*.py"):
