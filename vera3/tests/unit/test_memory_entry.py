@@ -11,7 +11,12 @@ os.environ.setdefault("DATABASE_URL", "sqlite+aiosqlite:///:memory:")
 import pytest  # noqa: E402
 import yaml  # noqa: E402
 from fastapi import HTTPException  # noqa: E402
-from vera_shared.llm import broker_client, queue_route  # noqa: E402
+from vera_shared.llm import (  # noqa: E402
+    broker_client,
+    broker_errors,
+    broker_job_calls,
+    queue_route,
+)
 from vera_shared.llm.client import LLMCallFailed  # noqa: E402
 from vera_shared.memory import find as mf  # noqa: E402
 from vera_shared.memory import judge  # noqa: E402
@@ -221,7 +226,7 @@ def broker(monkeypatch):
     monkeypatch.delenv("MEMORY_AGENT_QUEUE", raising=False)
     queue_route.reset_absent()
     post = AsyncMock(return_value={"job_id": 1})
-    monkeypatch.setattr(broker_client, "_post", post)
+    monkeypatch.setattr(broker_job_calls, "_post", post)
     monkeypatch.setattr(broker_client, "_client", AsyncMock())
     monkeypatch.setattr(broker_client, "prepare_payload",
                         AsyncMock(return_value={"labels": {"prompt_version": "1"}}))
@@ -246,7 +251,7 @@ async def test_judge_reaches_the_broker_only_by_the_memory_queue(broker):
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("status", "reason"), [(404, "queue_absent"), (503, "queues_off")])
 async def test_refused_memory_queue_never_falls_back_to_a_capability(broker, status, reason):
-    broker.side_effect = broker_client.BrokerCallFailed(
+    broker.side_effect = broker_errors.BrokerCallFailed(
         "refused", status, {"type": reason, "stage": "before_job"})
     assert await judge.same_fact("a", "b") is None
     assert await judge.same_fact("a", "b") is None  # отказ запомнен, второго запроса нет

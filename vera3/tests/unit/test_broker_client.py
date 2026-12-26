@@ -1,13 +1,29 @@
-"""vera_shared.llm.broker_client — toggling, response unpacking, fallback."""
+"""Клиент Брокера (broker_client и соседние broker_*) — toggling, response unpacking, fallback.
+
+Подмены ставятся в модуль, где имя ищется при вызове: `bc` — ответ чата, `conn` — соединение
+и сроки, `bpost` — POST и отказ, `jc` — задание и опрос, `jobs` — цикл опроса,
+`emb` — векторы, `usage` — учёт расхода.
+"""
 from __future__ import annotations
 
+import inspect
+import logging
 from unittest.mock import AsyncMock, patch
 
 import httpx
 import pytest
 import vera_shared.llm.broker_client as bc
-from vera_shared.llm import agent_registry, outage
+import vera_shared.llm.broker_conn as conn
+import vera_shared.llm.broker_embed as emb
+import vera_shared.llm.broker_errors as be
+import vera_shared.llm.broker_job_calls as jc
+import vera_shared.llm.broker_jobs as jobs
+import vera_shared.llm.broker_post as bpost
+import vera_shared.llm.broker_usage as usage
+from vera_shared.llm import agent_registry, client, outage
 from vera_shared.llm.broker_jobs import LONG_POLL_S
+
+_PARTS = (bc, conn, bpost, jc, emb, usage)
 
 
 @pytest.fixture(autouse=True)
@@ -16,8 +32,56 @@ def _registry(monkeypatch):
     monkeypatch.setattr(agent_registry, "get_agent", AsyncMock(return_value=entry))
 
 
+# ─── разделение файла (пульт, этап 8): тот же набор, одно место у каждого имени ───
+
+
+def test_public_functions_of_the_split_client_are_the_same_as_before():
+    found = {name: part.__name__ for part in _PARTS
+             for name, fn in inspect.getmembers(part, inspect.isfunction)
+             if fn.__module__ == part.__name__ and not name.startswith("_")}
+    assert found == {
+        "broker_enabled": conn.__name__,
+        "chat_via_broker": bc.__name__,
+        "chat_async_via_broker": bc.__name__,
+        "embed_via_broker": emb.__name__,
+        "last_embed_model": emb.__name__,
+    }
+    assert list(inspect.signature(bc.chat_async_via_broker).parameters) == [
+        "messages", "capability", "response_format", "max_tokens", "temperature", "workflow",
+        "agent", "template_vars", "redact_input", "event_id", "model", "poll_deadline_s",
+        "resume_job_id", "resume_only", "on_submitted", "free_only", "interactive", "long_poll",
+        "queue", "require_queue", "idempotency_key", "expected_prompt_version", "no_shell"]
+    assert list(inspect.signature(bc.chat_via_broker).parameters) == [
+        "messages", "capability", "response_format", "max_tokens", "temperature", "workflow",
+        "agent", "template_vars", "redact_input", "event_id", "model"]
+    assert list(inspect.signature(emb.embed_via_broker).parameters) == ["texts"]
+    assert not inspect.signature(conn.broker_enabled).parameters
+    assert not inspect.signature(emb.last_embed_model).parameters
+
+
+def test_the_split_leaves_no_re_exports_and_one_shared_state():
+    for name in ("BrokerCallFailed", "BrokerJobPending", "_short", "time", "broker_enabled",
+                 "embed_via_broker", "last_embed_model", "_post", "_log_usage", "BROKER_URL"):
+        assert not hasattr(bc, name), name
+    assert [part.__name__ for part in _PARTS if hasattr(part, "_http")] == [conn.__name__]
+    assert [part.__name__ for part in _PARTS if hasattr(part, "_embed_model")] == [emb.__name__]
+    assert bc._client is emb._client is conn._client
+    assert {part.log.name for part in (bc, jc, usage, jobs)} == {"vera_shared.llm.broker_client"}
+    assert all(len(inspect.getsource(part).splitlines()) <= 200 for part in _PARTS)
+
+
+@pytest.mark.asyncio
+async def test_close_http_client_closes_the_one_shared_client(monkeypatch):
+    monkeypatch.setattr(conn, "_http", None)
+    shared = await conn._client()
+    assert await conn._client() is shared
+    await client.close_http_client()
+    assert shared.is_closed
+    assert conn._http is None
+
+
 def test_chat_meta_null_cost_from_subscription_route_is_zero():
-    assert bc._chat_meta({"provider": "sub", "cost_usd": None})["cost_usd"] == 0.0
+    assert usage._chat_meta({"provider": "sub", "cost_usd": None})["cost_usd"] == 0.0
 
 
 # ─── _log_usage — null-coalescing (found under concurrent-load testing) ────
@@ -42,8 +106,8 @@ async def test_log_usage_coalesces_present_but_null_provider_and_model():
         async def __aexit__(self, *exc):
             return False
 
-    with patch.object(bc, "get_session", lambda: _FakeCtx()):
-        await bc._log_usage(
+    with patch.object(usage, "get_session", lambda: _FakeCtx()):
+        await usage._log_usage(
             {"provider": None, "model": None, "tokens_in": 5, "tokens_out": 1,
              "cost_usd": 0.0, "latency_ms": 10, "request_id": None, "key_label": None},
             workflow="test", event_id=None, capability="chat:fast",
@@ -54,29 +118,43 @@ async def test_log_usage_coalesces_present_but_null_provider_and_model():
     assert row.model == ""
 
 
+@pytest.mark.asyncio
+async def test_usage_log_failure_is_logged_under_the_old_logger_name(caplog):
+    with patch.object(usage, "get_session", side_effect=RuntimeError("db down")), \
+         caplog.at_level(logging.WARNING, logger="vera_shared.llm.broker_client"):
+        await usage._log_usage({}, "w", None, "chat:fast")
+    assert [(r.name, r.getMessage()) for r in caplog.records if r.name.startswith("vera_shared")] == [
+        ("vera_shared.llm.broker_client", "usage_log write failed: RuntimeError")]
+
+
 def test_broker_enabled_requires_both_vars(monkeypatch):
-    monkeypatch.setattr(bc, "BROKER_URL", "")
-    monkeypatch.setattr(bc, "BROKER_PROJECT_KEY", "")
-    assert not bc.broker_enabled()
+    monkeypatch.setattr(conn, "BROKER_URL", "")
+    monkeypatch.setattr(conn, "BROKER_PROJECT_KEY", "")
+    assert not conn.broker_enabled()
 
-    monkeypatch.setattr(bc, "BROKER_URL", "https://aib.zapleo.com")
-    monkeypatch.setattr(bc, "BROKER_PROJECT_KEY", "")
-    assert not bc.broker_enabled()
+    monkeypatch.setattr(conn, "BROKER_URL", "https://aib.zapleo.com")
+    monkeypatch.setattr(conn, "BROKER_PROJECT_KEY", "")
+    assert not conn.broker_enabled()
 
-    monkeypatch.setattr(bc, "BROKER_URL", "")
-    monkeypatch.setattr(bc, "BROKER_PROJECT_KEY", "aib_prj_xxx")
-    assert not bc.broker_enabled()
+    monkeypatch.setattr(conn, "BROKER_URL", "")
+    monkeypatch.setattr(conn, "BROKER_PROJECT_KEY", "aib_prj_xxx")
+    assert not conn.broker_enabled()
 
-    monkeypatch.setattr(bc, "BROKER_URL", "https://aib.zapleo.com")
-    monkeypatch.setattr(bc, "BROKER_PROJECT_KEY", "aib_prj_xxx")
-    assert bc.broker_enabled()
+    monkeypatch.setattr(conn, "BROKER_URL", "https://aib.zapleo.com")
+    monkeypatch.setattr(conn, "BROKER_PROJECT_KEY", "aib_prj_xxx")
+    assert conn.broker_enabled()
+
+
+def _live(monkeypatch):
+    """Настоящий общий клиент: адрес и ключ — подставные, сам клиент создаётся заново."""
+    monkeypatch.setattr(conn, "BROKER_URL", "https://aib.zapleo.com")
+    monkeypatch.setattr(conn, "BROKER_PROJECT_KEY", "aib_prj_xxx")
+    monkeypatch.setattr(conn, "_http", None)
 
 
 @pytest.mark.asyncio
 async def test_chat_via_broker_unpacks_response(monkeypatch):
-    monkeypatch.setattr(bc, "BROKER_URL", "https://aib.zapleo.com")
-    monkeypatch.setattr(bc, "BROKER_PROJECT_KEY", "aib_prj_xxx")
-    monkeypatch.setattr(bc, "_http", None)
+    _live(monkeypatch)
 
     fake = AsyncMock()
     fake.status_code = 200
@@ -90,9 +168,9 @@ async def test_chat_via_broker_unpacks_response(monkeypatch):
         "latency_ms": 451,
     }
 
-    with patch.object(httpx.AsyncClient, "post", AsyncMock(return_value=_fake_submit())), \
-         patch.object(bc, "poll_job", AsyncMock(return_value=fake.json())), \
-         patch.object(bc, "_log_usage", AsyncMock()):
+    with patch.object(httpx.AsyncClient, "post", AsyncMock(return_value=_fake_submit())) as post, \
+         patch.object(jc, "poll_job", AsyncMock(return_value=fake.json())) as poll, \
+         patch.object(jc, "_log_usage", AsyncMock()):
         text, meta = await bc.chat_via_broker(
             agent="studio", messages=[{"role": "user", "content": "x"}],
             capability="chat:fast",
@@ -101,19 +179,19 @@ async def test_chat_via_broker_unpacks_response(monkeypatch):
     assert meta["provider"] == "cerebras"
     assert meta["tokens_in"] == 12
     assert meta["latency_ms"] == 451
+    assert post.await_args.args[0] == "https://aib.zapleo.com/v1/jobs"
+    assert poll.await_args.args[1:3] == ("https://aib.zapleo.com", 1)
 
 
 @pytest.mark.asyncio
 async def test_chat_via_broker_raises_on_5xx(monkeypatch):
-    monkeypatch.setattr(bc, "BROKER_URL", "https://aib.zapleo.com")
-    monkeypatch.setattr(bc, "BROKER_PROJECT_KEY", "aib_prj_xxx")
-    monkeypatch.setattr(bc, "_http", None)
+    _live(monkeypatch)
 
     fake = AsyncMock()
     fake.status_code = 503
     fake.text = "all providers exhausted"
     with patch.object(httpx.AsyncClient, "post", AsyncMock(return_value=fake)), \
-         pytest.raises(bc.BrokerCallFailed, match="503"):
+         pytest.raises(be.BrokerCallFailed, match="503"):
         await bc.chat_via_broker(
             agent="studio", messages=[{"role": "user", "content": "x"}],
             capability="chat:fast",
@@ -123,9 +201,7 @@ async def test_chat_via_broker_raises_on_5xx(monkeypatch):
 @pytest.mark.asyncio
 async def test_embed_via_broker_with_str_input(monkeypatch, sqlite_db):
     """str input wraps to [input] — verify it doesn't iterate over chars."""
-    monkeypatch.setattr(bc, "BROKER_URL", "https://aib.zapleo.com")
-    monkeypatch.setattr(bc, "BROKER_PROJECT_KEY", "aib_prj_xxx")
-    monkeypatch.setattr(bc, "_http", None)
+    _live(monkeypatch)
 
     captured = {}
 
@@ -146,16 +222,18 @@ async def test_embed_via_broker_with_str_input(monkeypatch, sqlite_db):
         return r
 
     with patch.object(httpx.AsyncClient, "post", fake_post), \
-         patch.object(bc, "_log_usage", AsyncMock()):
+         patch.object(emb, "_log_usage", AsyncMock()):
         await agent_registry.save_prompt("embedding", "Index this material", 0)
-        vectors = await bc.embed_via_broker("hello")
+        vectors = await emb.embed_via_broker("hello")
 
     assert vectors == [[0.1, 0.2, 0.3]]
+    assert captured["url"] == "https://aib.zapleo.com/v1/embed"
     assert captured["json"]["metadata"] == {
         "agent": "embedding", "prompt_version": "1", "context": "Поисковый индекс Веры",
         "task": agent_registry.ROLES["investigator"][1] + "\n\nIndex this material",
     }
     assert captured["json"]["input"] == ["hello"]  # NOT ['h', 'e', 'l', ...]
+    assert emb.last_embed_model() == "voyage/voyage-3"
 
 
 # ─── chat_async_via_broker (submit+poll /v1/jobs) ──────────────────────────
@@ -179,9 +257,7 @@ def _fake_poll(status, **extra):
 
 @pytest.mark.asyncio
 async def test_chat_async_via_broker_polls_until_done(monkeypatch):
-    monkeypatch.setattr(bc, "BROKER_URL", "https://aib.zapleo.com")
-    monkeypatch.setattr(bc, "BROKER_PROJECT_KEY", "aib_prj_xxx")
-    monkeypatch.setattr(bc, "_http", None)
+    _live(monkeypatch)
 
     poll_responses = [
         _fake_poll("pending", poll_after_s=2),
@@ -192,8 +268,8 @@ async def test_chat_async_via_broker_polls_until_done(monkeypatch):
 
     with patch.object(httpx.AsyncClient, "post", AsyncMock(return_value=_fake_submit())), \
          patch.object(httpx.AsyncClient, "get", AsyncMock(side_effect=poll_responses)), \
-         patch.object(bc.asyncio, "sleep", AsyncMock()), \
-         patch.object(bc, "_log_usage", AsyncMock()) as log_mock:
+         patch.object(jobs.asyncio, "sleep", AsyncMock()), \
+         patch.object(jc, "_log_usage", AsyncMock()) as log_mock:
         text, meta = await bc.chat_async_via_broker(
             agent="studio", messages=[{"role": "user", "content": "x"}], capability="chat:fast",
         )
@@ -206,15 +282,13 @@ async def test_chat_async_via_broker_polls_until_done(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_chat_async_via_broker_raises_on_job_error(monkeypatch):
-    monkeypatch.setattr(bc, "BROKER_URL", "https://aib.zapleo.com")
-    monkeypatch.setattr(bc, "BROKER_PROJECT_KEY", "aib_prj_xxx")
-    monkeypatch.setattr(bc, "_http", None)
+    _live(monkeypatch)
 
     with patch.object(httpx.AsyncClient, "post", AsyncMock(return_value=_fake_submit())), \
          patch.object(httpx.AsyncClient, "get",
                        AsyncMock(return_value=_fake_poll("error", error="all providers failed"))), \
-         patch.object(bc.asyncio, "sleep", AsyncMock()), \
-         pytest.raises(bc.BrokerCallFailed, match="all providers failed"):
+         patch.object(jobs.asyncio, "sleep", AsyncMock()), \
+         pytest.raises(be.BrokerCallFailed, match="all providers failed"):
         await bc.chat_async_via_broker(
             agent="studio", messages=[{"role": "user", "content": "x"}], capability="chat:fast",
         )
@@ -222,15 +296,13 @@ async def test_chat_async_via_broker_raises_on_job_error(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_chat_async_via_broker_raises_on_submit_5xx(monkeypatch):
-    monkeypatch.setattr(bc, "BROKER_URL", "https://aib.zapleo.com")
-    monkeypatch.setattr(bc, "BROKER_PROJECT_KEY", "aib_prj_xxx")
-    monkeypatch.setattr(bc, "_http", None)
+    _live(monkeypatch)
 
     fake = AsyncMock()
     fake.status_code = 503
     fake.text = "capability not available as async job"
     with patch.object(httpx.AsyncClient, "post", AsyncMock(return_value=fake)), \
-         pytest.raises(bc.BrokerCallFailed, match="503"):
+         pytest.raises(be.BrokerCallFailed, match="503"):
         await bc.chat_async_via_broker(
             agent="studio", messages=[{"role": "user", "content": "x"}], capability="chat:fast",
         )
@@ -240,20 +312,18 @@ async def test_chat_async_via_broker_raises_on_submit_5xx(monkeypatch):
 async def test_chat_async_via_broker_raises_after_deadline(monkeypatch):
     """Job stays 'pending' forever — must give up after JOB_POLL_DEADLINE_S,
     not poll the broker indefinitely."""
-    monkeypatch.setattr(bc, "BROKER_URL", "https://aib.zapleo.com")
-    monkeypatch.setattr(bc, "BROKER_PROJECT_KEY", "aib_prj_xxx")
-    monkeypatch.setattr(bc, "_http", None)
+    _live(monkeypatch)
     monkeypatch.setattr(bc, "JOB_POLL_DEADLINE_S", 10.0)
 
     # monotonic(): once to set the deadline (t=0), then always past it (t=100).
     times = iter([0.0, 100.0, 100.0, 100.0])
-    monkeypatch.setattr(bc.time, "monotonic", lambda: next(times, 100.0))
+    monkeypatch.setattr(jobs.time, "monotonic", lambda: next(times, 100.0))
 
     with patch.object(httpx.AsyncClient, "post", AsyncMock(return_value=_fake_submit())), \
          patch.object(httpx.AsyncClient, "get",
                        AsyncMock(return_value=_fake_poll("pending", poll_after_s=2))), \
-         patch.object(bc.asyncio, "sleep", AsyncMock()), \
-         pytest.raises(bc.BrokerCallFailed, match="still pending"):
+         patch.object(jobs.asyncio, "sleep", AsyncMock()), \
+         pytest.raises(be.BrokerCallFailed, match="still pending after 10s"):
         await bc.chat_async_via_broker(
             agent="studio", messages=[{"role": "user", "content": "x"}], capability="chat:fast",
         )
@@ -268,53 +338,47 @@ async def test_chat_async_via_broker_raises_after_deadline(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_deadline_raises_pending_with_job_id(monkeypatch):
-    monkeypatch.setattr(bc, "BROKER_URL", "https://aib.zapleo.com")
-    monkeypatch.setattr(bc, "BROKER_PROJECT_KEY", "aib_prj_xxx")
-    monkeypatch.setattr(bc, "_http", None)
+    _live(monkeypatch)
     times = iter([0.0, 100.0, 100.0])
-    monkeypatch.setattr(bc.time, "monotonic", lambda: next(times, 100.0))
+    monkeypatch.setattr(jobs.time, "monotonic", lambda: next(times, 100.0))
 
     with patch.object(httpx.AsyncClient, "post", AsyncMock(return_value=_fake_submit())), \
          patch.object(httpx.AsyncClient, "get",
                        AsyncMock(return_value=_fake_poll("pending", poll_after_s=2))), \
-         patch.object(bc.asyncio, "sleep", AsyncMock()), \
-         pytest.raises(bc.BrokerJobPending) as exc:
+         patch.object(jobs.asyncio, "sleep", AsyncMock()), \
+         pytest.raises(be.BrokerJobPending) as exc:
         await bc.chat_async_via_broker(
             agent="studio", messages=[{"role": "user", "content": "x"}], capability="vision",
             poll_deadline_s=10.0,
         )
     assert exc.value.job_id == 1
-    assert isinstance(exc.value, bc.BrokerCallFailed)      # старые except-ветки ловят
+    assert isinstance(exc.value, be.BrokerCallFailed)      # старые except-ветки ловят
     assert "still pending after 10s" in str(exc.value)
 
 
 @pytest.mark.asyncio
 async def test_resume_polls_existing_job_without_resubmitting(monkeypatch):
-    monkeypatch.setattr(bc, "BROKER_URL", "https://aib.zapleo.com")
-    monkeypatch.setattr(bc, "BROKER_PROJECT_KEY", "aib_prj_xxx")
-    monkeypatch.setattr(bc, "_http", None)
+    _live(monkeypatch)
 
     done = _fake_poll("done", text="кот", provider="local", model="qwen3vl",
                       tokens_in=1, tokens_out=1, cost_usd=0.0, latency_ms=5)
     with patch.object(httpx.AsyncClient, "post", AsyncMock()) as post, \
          patch.object(httpx.AsyncClient, "get", AsyncMock(return_value=done)) as get, \
-         patch.object(bc.asyncio, "sleep", AsyncMock()), \
-         patch.object(bc, "_log_usage", AsyncMock()):
+         patch.object(jobs.asyncio, "sleep", AsyncMock()), \
+         patch.object(jc, "_log_usage", AsyncMock()):
         text, _meta = await bc.chat_async_via_broker(
             agent="studio", messages=[{"role": "user", "content": "x"}], capability="vision",
             resume_job_id=482778,
         )
     assert text == "кот"
     post.assert_not_awaited()                              # payload не ушёл второй раз
-    assert get.await_args.args[0].endswith("/v1/jobs/482778")
+    assert get.await_args.args[0] == "https://aib.zapleo.com/v1/jobs/482778"
 
 
 @pytest.mark.asyncio
 async def test_resume_of_purged_job_falls_back_to_a_fresh_submit(monkeypatch):
     """Ретенция брокера — 7 дней; 404 на старую джобу = честная переотправка."""
-    monkeypatch.setattr(bc, "BROKER_URL", "https://aib.zapleo.com")
-    monkeypatch.setattr(bc, "BROKER_PROJECT_KEY", "aib_prj_xxx")
-    monkeypatch.setattr(bc, "_http", None)
+    _live(monkeypatch)
 
     gone = AsyncMock()
     gone.status_code = 404
@@ -323,8 +387,8 @@ async def test_resume_of_purged_job_falls_back_to_a_fresh_submit(monkeypatch):
                       tokens_in=1, tokens_out=1, cost_usd=0.0, latency_ms=5)
     with patch.object(httpx.AsyncClient, "post", AsyncMock(return_value=_fake_submit())) as post, \
          patch.object(httpx.AsyncClient, "get", AsyncMock(side_effect=[gone, done])), \
-         patch.object(bc.asyncio, "sleep", AsyncMock()), \
-         patch.object(bc, "_log_usage", AsyncMock()):
+         patch.object(jobs.asyncio, "sleep", AsyncMock()), \
+         patch.object(jc, "_log_usage", AsyncMock()):
         text, _meta = await bc.chat_async_via_broker(
             agent="studio", messages=[{"role": "user", "content": "x"}], capability="vision",
             resume_job_id=999,
@@ -339,17 +403,15 @@ async def test_resume_of_errored_job_resubmits_instead_of_replaying_the_failure(
     фото, и каждая повторная попытка «возобновляла» мёртвую джобу — мгновенный
     error, circuit vision открыт на 30 минут для всех. Упавшую джобу не
     возобновляем: отправляем заново, вердикт выносит свежая."""
-    monkeypatch.setattr(bc, "BROKER_URL", "https://aib.zapleo.com")
-    monkeypatch.setattr(bc, "BROKER_PROJECT_KEY", "aib_prj_xxx")
-    monkeypatch.setattr(bc, "_http", None)
+    _live(monkeypatch)
 
     dead = _fake_poll("error", error="no provider available for vision (gave up after 8 retries)")
     done = _fake_poll("done", text="кот", provider="local", model="m",
                       tokens_in=1, tokens_out=1, cost_usd=0.0, latency_ms=5)
     with patch.object(httpx.AsyncClient, "post", AsyncMock(return_value=_fake_submit())) as post, \
          patch.object(httpx.AsyncClient, "get", AsyncMock(side_effect=[dead, done])), \
-         patch.object(bc.asyncio, "sleep", AsyncMock()), \
-         patch.object(bc, "_log_usage", AsyncMock()):
+         patch.object(jobs.asyncio, "sleep", AsyncMock()), \
+         patch.object(jc, "_log_usage", AsyncMock()):
         text, _meta = await bc.chat_async_via_broker(
             agent="studio", messages=[{"role": "user", "content": "x"}], capability="vision",
             resume_job_id=484699,
@@ -362,17 +424,15 @@ async def test_resume_of_errored_job_resubmits_instead_of_replaying_the_failure(
 async def test_fresh_job_error_is_still_a_broker_call_failure(monkeypatch):
     """Без возобновления error — обычный провал: старые except-ветки и
     circuit breaker видят его как раньше."""
-    monkeypatch.setattr(bc, "BROKER_URL", "https://aib.zapleo.com")
-    monkeypatch.setattr(bc, "BROKER_PROJECT_KEY", "aib_prj_xxx")
-    monkeypatch.setattr(bc, "_http", None)
+    _live(monkeypatch)
     with patch.object(httpx.AsyncClient, "post", AsyncMock(return_value=_fake_submit())), \
          patch.object(httpx.AsyncClient, "get",
                        AsyncMock(return_value=_fake_poll("error", error="no provider"))), \
-         patch.object(bc.asyncio, "sleep", AsyncMock()), \
-         pytest.raises(bc.BrokerCallFailed, match="job 1 failed: no provider") as exc:
+         patch.object(jobs.asyncio, "sleep", AsyncMock()), \
+         pytest.raises(be.BrokerCallFailed, match="job 1 failed: no provider") as exc:
         await bc.chat_async_via_broker(
             agent="studio", messages=[{"role": "user", "content": "x"}], capability="vision")
-    assert isinstance(exc.value, bc.BrokerJobErrored)
+    assert isinstance(exc.value, be.BrokerJobErrored)
 
 
 # ─── сбой ОПРОСА — не сбой джобы ───────────────────────────────────────────
@@ -389,16 +449,14 @@ def _fake_status(code, text="<html>\n<!--[if lt IE 7]> cloudflare\n</html>"):
 async def test_poll_502_keeps_polling_until_the_job_is_done(monkeypatch):
     """13.09.2026: один 502 от Cloudflare на GET бросал ожидание, id джобы
     терялся, и фото уходило к модели второй раз."""
-    monkeypatch.setattr(bc, "BROKER_URL", "https://aib.zapleo.com")
-    monkeypatch.setattr(bc, "BROKER_PROJECT_KEY", "aib_prj_xxx")
-    monkeypatch.setattr(bc, "_http", None)
+    _live(monkeypatch)
     done = _fake_poll("done", text="кот", provider="local", model="m",
                       tokens_in=1, tokens_out=1, cost_usd=0.0, latency_ms=5)
     polls = [_fake_status(502), httpx.ConnectError("reset"), _fake_status(429), done]
     with patch.object(httpx.AsyncClient, "post", AsyncMock(return_value=_fake_submit())), \
          patch.object(httpx.AsyncClient, "get", AsyncMock(side_effect=polls)), \
-         patch.object(bc.asyncio, "sleep", AsyncMock()), \
-         patch.object(bc, "_log_usage", AsyncMock()):
+         patch.object(jobs.asyncio, "sleep", AsyncMock()), \
+         patch.object(jc, "_log_usage", AsyncMock()):
         text, _meta = await bc.chat_async_via_broker(
             agent="studio", messages=[{"role": "user", "content": "x"}], capability="vision")
     assert text == "кот"
@@ -408,15 +466,13 @@ async def test_poll_502_keeps_polling_until_the_job_is_done(monkeypatch):
 async def test_poll_errors_past_the_deadline_surface_as_pending_with_job_id(monkeypatch):
     """Если прокси лежит до самого дедлайна — это «ещё не знаю», а не провал:
     id уезжает дальше, и следующая попытка вернётся за результатом."""
-    monkeypatch.setattr(bc, "BROKER_URL", "https://aib.zapleo.com")
-    monkeypatch.setattr(bc, "BROKER_PROJECT_KEY", "aib_prj_xxx")
-    monkeypatch.setattr(bc, "_http", None)
+    _live(monkeypatch)
     times = iter([0.0, 100.0, 100.0])
-    monkeypatch.setattr(bc.time, "monotonic", lambda: next(times, 100.0))
+    monkeypatch.setattr(jobs.time, "monotonic", lambda: next(times, 100.0))
     with patch.object(httpx.AsyncClient, "post", AsyncMock(return_value=_fake_submit(job_id=7))), \
          patch.object(httpx.AsyncClient, "get", AsyncMock(return_value=_fake_status(502))), \
-         patch.object(bc.asyncio, "sleep", AsyncMock()), \
-         pytest.raises(bc.BrokerJobPending) as exc:
+         patch.object(jobs.asyncio, "sleep", AsyncMock()), \
+         pytest.raises(be.BrokerJobPending) as exc:
         await bc.chat_async_via_broker(
             agent="studio", messages=[{"role": "user", "content": "x"}], capability="vision",
             poll_deadline_s=10.0)
@@ -427,28 +483,24 @@ async def test_poll_errors_past_the_deadline_surface_as_pending_with_job_id(monk
 async def test_poll_client_error_still_fails_on_one_line(monkeypatch):
     """4xx на опросе — не транзиент (кроме 404 и 429). Тело — одной строкой:
     HTML Cloudflare растекался многострочником по логам и triage_error."""
-    monkeypatch.setattr(bc, "BROKER_URL", "https://aib.zapleo.com")
-    monkeypatch.setattr(bc, "BROKER_PROJECT_KEY", "aib_prj_xxx")
-    monkeypatch.setattr(bc, "_http", None)
+    _live(monkeypatch)
     with patch.object(httpx.AsyncClient, "post", AsyncMock(return_value=_fake_submit())), \
          patch.object(httpx.AsyncClient, "get", AsyncMock(return_value=_fake_status(403))), \
-         patch.object(bc.asyncio, "sleep", AsyncMock()), \
-         pytest.raises(bc.BrokerCallFailed) as exc:
+         patch.object(jobs.asyncio, "sleep", AsyncMock()), \
+         pytest.raises(be.BrokerCallFailed) as exc:
         await bc.chat_async_via_broker(
             agent="studio", messages=[{"role": "user", "content": "x"}], capability="vision")
     assert "broker poll 403" in str(exc.value)
     assert "\n" not in str(exc.value)
-    assert not isinstance(exc.value, bc.BrokerJobPending)
+    assert not isinstance(exc.value, be.BrokerJobPending)
 
 
 @pytest.mark.asyncio
 async def test_submit_error_body_is_one_line_too(monkeypatch):
     """Страница Cloudflare на POST растекалась так же, как на опросе."""
-    monkeypatch.setattr(bc, "BROKER_URL", "https://aib.zapleo.com")
-    monkeypatch.setattr(bc, "BROKER_PROJECT_KEY", "aib_prj_xxx")
-    monkeypatch.setattr(bc, "_http", None)
+    _live(monkeypatch)
     with patch.object(httpx.AsyncClient, "post", AsyncMock(return_value=_fake_status(502))), \
-         pytest.raises(bc.BrokerCallFailed) as exc:
+         pytest.raises(be.BrokerCallFailed) as exc:
         await bc.chat_async_via_broker(
             agent="studio", messages=[{"role": "user", "content": "x"}], capability="vision")
     assert "broker 502" in str(exc.value)
@@ -458,24 +510,24 @@ async def test_submit_error_body_is_one_line_too(monkeypatch):
 @pytest.mark.asyncio
 async def test_required_queue_rejection_never_falls_back_to_capability(monkeypatch):
     monkeypatch.setenv("AGENT_QUEUES", "off")
-    client = object()
-    monkeypatch.setattr(bc, "_client", AsyncMock(return_value=client))
-    rejected = bc.BrokerCallFailed("queue absent", 404, {"type": "queue_absent", "stage": "before_job"})
+    http = object()
+    monkeypatch.setattr(bc, "_client", AsyncMock(return_value=http))
+    rejected = be.BrokerCallFailed("queue absent", 404, {"type": "queue_absent", "stage": "before_job"})
     post = AsyncMock(side_effect=rejected)
-    monkeypatch.setattr(bc, "_post", post)
-    with pytest.raises(bc.BrokerCallFailed, match="queue absent"):
+    monkeypatch.setattr(jc, "_post", post)
+    with pytest.raises(be.BrokerCallFailed, match="queue absent"):
         await bc.chat_async_via_broker(agent="studio", messages=[{"role": "user", "content": "x"}], queue="agent.office", require_queue=True)
     post.assert_awaited_once()
-    assert post.await_args.args[:3] == (client, "/v1/jobs", {"queue": "agent.office"})
+    assert post.await_args.args[:3] == (http, "/v1/jobs", {"queue": "agent.office"})
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("free_only", [True, False])
 async def test_first_decision_uses_free_chain_without_model_pin(monkeypatch, free_only):
-    monkeypatch.setattr(bc, "BROKER_URL", "https://broker.test")
-    monkeypatch.setattr(bc, "_http", None)
+    monkeypatch.setattr(conn, "BROKER_URL", "https://broker.test")
+    monkeypatch.setattr(conn, "_http", None)
     post = AsyncMock(return_value={"job_id": 77})
-    monkeypatch.setattr(bc, "_post", post)
+    monkeypatch.setattr(jc, "_post", post)
     monkeypatch.setattr(bc, "_poll_job", AsyncMock(return_value=("ok", {})))
     await bc.chat_async_via_broker(agent="studio", messages=[{"role": "user", "content": "x"}], free_only=free_only)
     payload = post.await_args.args[-1]
@@ -490,50 +542,50 @@ async def test_first_decision_uses_free_chain_without_model_pin(monkeypatch, fre
 @pytest.mark.asyncio
 @pytest.mark.parametrize("terminal", ["done", "pending"])
 async def test_interactive_wait_no_resubmit(monkeypatch, terminal):
-    client = AsyncMock()
-    client.get.return_value = _fake_poll(terminal, text="ok", poll_after_s=30)
-    monkeypatch.setattr(bc, "_client", AsyncMock(return_value=client))
+    http = AsyncMock()
+    http.get.return_value = _fake_poll(terminal, text="ok", poll_after_s=30)
+    monkeypatch.setattr(bc, "_client", AsyncMock(return_value=http))
     post = AsyncMock(return_value={"job_id": 24, "poll_after_s": 20})
-    monkeypatch.setattr(bc, "_post", post)
-    monkeypatch.setattr(bc, "_log_usage", AsyncMock())
+    monkeypatch.setattr(jc, "_post", post)
+    monkeypatch.setattr(jc, "_log_usage", AsyncMock())
     call = bc.chat_async_via_broker(agent="studio", messages=[{"role": "user", "content": "x"}], interactive=True, poll_deadline_s=1)
     if terminal == "done":
         assert (await call)[0] == "ok"
     else:
-        with pytest.raises(bc.BrokerJobPending):
+        with pytest.raises(be.BrokerJobPending):
             await call
     post.assert_awaited_once()
     assert post.await_args.args[-1]["priority"] == "interactive"
-    client.get.assert_awaited_once()
-    assert 0 < client.get.await_args.kwargs["params"]["wait"] <= 1
+    http.get.assert_awaited_once()
+    assert 0 < http.get.await_args.kwargs["params"]["wait"] <= 1
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("extra,priority", [({}, None), ({"interactive": True}, "interactive")])
 async def test_long_poll_takes_the_answer_at_once_with_a_calm_retry(monkeypatch, extra, priority):
-    client = AsyncMock()
+    http = AsyncMock()
     busy = _fake_poll("pending", poll_after_s=30)
     limited = AsyncMock(status_code=429)
-    client.get.side_effect = [busy, limited, _fake_poll("done", text="ok")]
-    monkeypatch.setattr(bc, "_client", AsyncMock(return_value=client))
+    http.get.side_effect = [busy, limited, _fake_poll("done", text="ok")]
+    monkeypatch.setattr(bc, "_client", AsyncMock(return_value=http))
     post = AsyncMock(return_value={"job_id": 24, "poll_after_s": 20})
-    monkeypatch.setattr(bc, "_post", post)
-    monkeypatch.setattr(bc, "_log_usage", AsyncMock())
+    monkeypatch.setattr(jc, "_post", post)
+    monkeypatch.setattr(jc, "_log_usage", AsyncMock())
     pause = AsyncMock()
-    monkeypatch.setattr(bc.asyncio, "sleep", pause)
+    monkeypatch.setattr(jobs.asyncio, "sleep", pause)
     text, _ = await bc.chat_async_via_broker(
         agent="studio", messages=[{"role": "user", "content": "x"}], long_poll=True, **extra)
     assert text == "ok"
     post.assert_awaited_once()
     assert post.await_args.args[-1].get("priority") == priority
     assert [call.args[0] for call in pause.await_args_list] == [0, 2.0, 2.0]
-    assert all(call.kwargs["params"] == {"wait": 10.0} for call in client.get.await_args_list)
+    assert all(call.kwargs["params"] == {"wait": 10.0} for call in http.get.await_args_list)
 
 
 async def _keyed(monkeypatch, post, *, resume=None, poll=None, queue=None):
     monkeypatch.setattr(bc, "prepare_payload", AsyncMock(return_value={"labels": {"prompt_version": "1"}}))
     monkeypatch.setattr(bc, "_client", AsyncMock())
-    monkeypatch.setattr(bc, "_post", post)
+    monkeypatch.setattr(jc, "_post", post)
     monkeypatch.setattr(bc, "_poll_job", poll or AsyncMock(return_value=("ok", {})))
     return await bc.chat_async_via_broker(
         agent="media-vision", messages=[{"role": "user", "content": "x"}], capability="vision",
@@ -543,8 +595,8 @@ async def _keyed(monkeypatch, post, *, resume=None, poll=None, queue=None):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("outcome,key", [("gone", "k"), ("errored", "k.7"), ("cancelled", "k.7")])
 async def test_resubmit_uses_a_key_that_cannot_return_the_failed_job(monkeypatch, outcome, key):
-    error = {"gone": bc.BrokerJobGone(7), "errored": bc.BrokerJobErrored(7, "no provider"),
-             "cancelled": bc.BrokerJobCancelled(7)}[outcome]
+    error = {"gone": be.BrokerJobGone(7), "errored": be.BrokerJobErrored(7, "no provider"),
+             "cancelled": be.BrokerJobCancelled(7)}[outcome]
     post = AsyncMock(return_value={"job_id": 8})
     await _keyed(monkeypatch, post, resume=7, poll=AsyncMock(side_effect=[error, ("ok", {})]))
     assert [call.kwargs["idempotency_key"] for call in post.await_args_list] == [key]
@@ -552,17 +604,17 @@ async def test_resubmit_uses_a_key_that_cannot_return_the_failed_job(monkeypatch
 
 @pytest.mark.asyncio
 async def test_key_used_with_another_payload_gets_a_derived_one(monkeypatch):
-    post = AsyncMock(side_effect=[bc.BrokerCallFailed("broker 409: conflict", 409, None), {"job_id": 8}])
+    post = AsyncMock(side_effect=[be.BrokerCallFailed("broker 409: conflict", 409, None), {"job_id": 8}])
     await _keyed(monkeypatch, post)
     assert [call.kwargs["idempotency_key"] for call in post.await_args_list] == ["k", "k.changed"]
 
 
 @pytest.mark.asyncio
 async def test_absent_queue_falls_back_with_the_same_key(monkeypatch):
-    absent = bc.BrokerCallFailed("broker 404", 404, {"type": "queue_absent", "stage": "before_job"})
+    absent = be.BrokerCallFailed("broker 404", 404, {"type": "queue_absent", "stage": "before_job"})
     post = AsyncMock(side_effect=[absent, {"job_id": 8}])
-    monkeypatch.setattr(bc, "queue_usable", lambda _q: True)
-    monkeypatch.setattr(bc, "mark_absent", lambda _q: None)
+    monkeypatch.setattr(jc, "queue_usable", lambda _q: True)
+    monkeypatch.setattr(jc, "mark_absent", lambda _q: None)
     await _keyed(monkeypatch, post, queue="agent.media-vision")
     assert [(call.args[2], call.kwargs["idempotency_key"]) for call in post.await_args_list] == [
         ({"queue": "agent.media-vision"}, "k"), ({"capability": "vision"}, "k")]
@@ -570,21 +622,23 @@ async def test_absent_queue_falls_back_with_the_same_key(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_lost_answer_of_a_submit_is_repeated_once_with_the_same_key(monkeypatch):
-    monkeypatch.setattr(bc.asyncio, "sleep", AsyncMock())
-    lost = bc.BrokerCallFailed("broker network: ReadTimeout", code=bc.NETWORK)
+    pause = AsyncMock()
+    monkeypatch.setattr(jc.asyncio, "sleep", pause)
+    lost = be.BrokerCallFailed("broker network: ReadTimeout", code=be.NETWORK)
     post = AsyncMock(side_effect=[lost, {"job_id": 8}])
     await _keyed(monkeypatch, post)
     assert [call.kwargs["idempotency_key"] for call in post.await_args_list] == ["k", "k"]
+    assert [call.args[0] for call in pause.await_args_list] == [jc.SUBMIT_RETRY_PAUSE_S] == [0.5]
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("failure", [
-    bc.BrokerCallFailed("broker network: ", code=None),  # не сбой связи — не повторяем
-    bc.BrokerCallFailed("broker 502: bad gateway", 502),  # Брокер ответил — повтор решает вызывающий
+    be.BrokerCallFailed("broker network: ", code=None),  # не сбой связи — не повторяем
+    be.BrokerCallFailed("broker 502: bad gateway", 502),  # Брокер ответил — повтор решает вызывающий
 ])
 async def test_other_submit_failures_are_not_repeated_here(monkeypatch, failure):
     post = AsyncMock(side_effect=failure)
-    with pytest.raises(bc.BrokerCallFailed):
+    with pytest.raises(be.BrokerCallFailed):
         await _keyed(monkeypatch, post)
     assert post.await_count == 1
 
@@ -595,12 +649,12 @@ async def test_cancelled_job_is_not_replaced_for_other_callers(monkeypatch, opti
     """The dispatcher, finance and the PM get the same failure as before, not a new job."""
     monkeypatch.setattr(bc, "_client", AsyncMock(return_value=AsyncMock(
         get=AsyncMock(return_value=_fake_poll("cancelled")))))
-    monkeypatch.setattr(bc, "_post", post := AsyncMock())
+    monkeypatch.setattr(jc, "_post", post := AsyncMock())
     monkeypatch.setattr("vera_shared.llm.broker_jobs.asyncio.sleep", AsyncMock())
-    with pytest.raises(bc.BrokerCallFailed, match="job 7 unexpected status: 'cancelled'") as exc:
+    with pytest.raises(be.BrokerCallFailed, match="job 7 unexpected status: 'cancelled'") as exc:
         await bc.chat_async_via_broker(agent="office", messages=[{"role": "user", "content": "x"}],
                                        capability="chat:fast", resume_job_id=7, **options)
-    assert not isinstance(exc.value, bc.BrokerJobErrored)
+    assert not isinstance(exc.value, be.BrokerJobErrored)
     post.assert_not_awaited()
 
 
@@ -613,7 +667,7 @@ async def test_an_agent_chain_is_awaited_as_long_as_the_broker_says(monkeypatch,
     monkeypatch.setattr(bc, "prepare_payload", AsyncMock(return_value={"labels": {"prompt_version": "1"}}))
     monkeypatch.setattr(bc, "_client", AsyncMock())
     post = AsyncMock(return_value={"job_id": 1, "wait_s": wait_s})
-    monkeypatch.setattr(bc, "_post", post)
+    monkeypatch.setattr(jc, "_post", post)
     poll = AsyncMock(return_value=("ok", {}))
     monkeypatch.setattr(bc, "_poll_job", poll)
     await bc.chat_async_via_broker(agent="memory-judge", messages=[{"role": "user", "content": "x"}],
@@ -629,13 +683,14 @@ SECRET = "секрет владельца"
 
 def _transport(monkeypatch, handler):
     """Настоящий httpx до транспорта: заголовки и исключения — как в бою, сеть — подставная."""
-    monkeypatch.setattr(bc, "BROKER_URL", "https://broker.invalid")
+    monkeypatch.setattr(conn, "BROKER_URL", "https://broker.invalid")
     monkeypatch.setattr(bc, "prepare_payload", AsyncMock(side_effect=lambda _agent, payload, **_kw: {
         **payload, "labels": {"agent": "studio", "prompt_version": "1"}}))
     monkeypatch.setattr(bc, "_poll_job", AsyncMock(return_value=("ok", {})))
-    monkeypatch.setattr(bc.asyncio, "sleep", AsyncMock())
+    monkeypatch.setattr(jc.asyncio, "sleep", AsyncMock())
     http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
     monkeypatch.setattr(bc, "_client", AsyncMock(return_value=http))
+    monkeypatch.setattr(emb, "_client", AsyncMock(return_value=http))
     return http
 
 
@@ -646,16 +701,16 @@ def _ask(**options):
 @pytest.mark.asyncio
 async def test_connect_has_its_own_short_timeout(monkeypatch):
     """Один срок 120 с на всё держал вызов к недоступному хосту две минуты."""
-    monkeypatch.setattr(bc, "_http", None)
-    client = await bc._client()
+    monkeypatch.setattr(conn, "_http", None)
+    http = await conn._client()
     try:
-        timeout = client.timeout
-        assert timeout.connect == bc.BROKER_CONNECT_TIMEOUT_S == 5.0
-        assert (timeout.read, timeout.write) == (bc.BROKER_TIMEOUT_S, bc.BROKER_WRITE_TIMEOUT_S)
+        timeout = http.timeout
+        assert timeout.connect == conn.BROKER_CONNECT_TIMEOUT_S == 5.0
+        assert (timeout.read, timeout.write) == (conn.BROKER_TIMEOUT_S, conn.BROKER_WRITE_TIMEOUT_S)
         assert timeout.read > LONG_POLL_S  # длинный опрос не обрывается сроком чтения
         assert timeout.pool is not None
     finally:
-        await client.aclose()
+        await http.aclose()
 
 
 @pytest.mark.asyncio
@@ -667,10 +722,12 @@ async def test_unreachable_host_fails_at_once_and_is_not_repeated(monkeypatch):
         raise httpx.ConnectTimeout("connect timed out", request=request)
 
     async with _transport(monkeypatch, handler):
-        with pytest.raises(bc.BrokerCallFailed) as exc:
+        with pytest.raises(be.BrokerCallFailed) as exc:
             await _ask()
     assert len(seen) == 1                      # запрос не ушёл — ещё 5 с ждать незачем
-    assert exc.value.code == bc.UNREACHABLE
+    assert (seen[0].url.host, seen[0].url.path) == ("broker.invalid", "/v1/jobs")
+    assert seen[0].url.params["capability"] == "chat:fast"
+    assert exc.value.code == be.UNREACHABLE
     assert outage.is_outage_error(str(exc.value), code=exc.value.code)
     assert SECRET not in str(exc.value)
 
@@ -708,9 +765,9 @@ async def test_repeat_of_the_caller_after_pending_returns_the_same_job(monkeypat
     broker = _FakeBroker()
     options = {"idempotency_key": key} if key else {}
     async with _transport(monkeypatch, broker):
-        monkeypatch.setattr(bc, "_poll_job", AsyncMock(side_effect=bc.BrokerJobPending(1, 120)))
+        monkeypatch.setattr(bc, "_poll_job", AsyncMock(side_effect=be.BrokerJobPending(1, 120)))
         for _ in range(2):
-            with pytest.raises(bc.BrokerJobPending):
+            with pytest.raises(be.BrokerJobPending):
                 await _ask(**options)
     assert broker.keys == [key, key]
     assert len(broker.jobs) == 1
@@ -732,6 +789,9 @@ async def test_answer_lost_after_send_does_not_make_a_second_job(monkeypatch, ca
     assert len(broker.jobs) == 1
     assert bc._poll_job.await_args.args[1] == 1
     assert SECRET not in caplog.text                   # содержимое запроса в журнал не попадает
+    assert [(r.name, r.getMessage()) for r in caplog.records if r.name.startswith("vera_shared")] == [(
+        "vera_shared.llm.broker_client",
+        f"job submit connection lost ({lost.__name__}) — repeating the same request")]
 
 
 @pytest.mark.asyncio
@@ -747,9 +807,9 @@ async def test_read_timeout_without_a_key_is_not_repeated(monkeypatch):
     """За срок чтения задание обычно уже посчитано: Брокер не нашёл бы его и создал второе."""
     broker = _FakeBroker(httpx.ReadTimeout, finish_before_answer=True)
     async with _transport(monkeypatch, broker):
-        with pytest.raises(bc.BrokerCallFailed) as exc:
+        with pytest.raises(be.BrokerCallFailed) as exc:
             await _ask()
-    assert exc.value.code == bc.NETWORK
+    assert exc.value.code == be.NETWORK
     assert broker.keys == [None] and len(broker.jobs) == 1
 
 
@@ -762,7 +822,7 @@ async def test_conflict_without_a_key_never_invents_one(monkeypatch):
         return httpx.Response(409, json={"detail": "conflict"})
 
     async with _transport(monkeypatch, handler):
-        with pytest.raises(bc.BrokerCallFailed):
+        with pytest.raises(be.BrokerCallFailed):
             await _ask()
     assert keys == [None]
 
@@ -776,10 +836,10 @@ async def test_full_local_pool_is_not_repeated_and_not_blamed_on_the_broker(monk
         raise httpx.PoolTimeout("no free connection", request=request)
 
     async with _transport(monkeypatch, handler):
-        with pytest.raises(bc.BrokerCallFailed) as exc:
+        with pytest.raises(be.BrokerCallFailed) as exc:
             await _ask(idempotency_key="k")
     assert len(seen) == 1
-    assert exc.value.code == bc.LOCAL_POOL
+    assert exc.value.code == be.LOCAL_POOL
     assert not outage.is_outage_error(str(exc.value), code=exc.value.code)
 
 
@@ -791,13 +851,13 @@ async def test_embed_keeps_the_long_read_timeout(monkeypatch):
         seen.append(request.extensions["timeout"])
         return httpx.Response(200, json={"embeddings": [[0.1]]})
 
-    monkeypatch.setattr(bc, "get_agent", AsyncMock(
+    monkeypatch.setattr(bpost, "get_agent", AsyncMock(
         return_value={"id": "embedding", "version": 1, "name": "n", "prompt": "p"}))
-    monkeypatch.setattr(bc, "_log_usage", AsyncMock())
+    monkeypatch.setattr(emb, "_log_usage", AsyncMock())
     async with _transport(monkeypatch, handler):
-        assert await bc.embed_via_broker("x") == [[0.1]]
-    assert seen[0]["read"] == bc.BROKER_EMBED_TIMEOUT_S >= 120
-    assert seen[0]["connect"] == bc.BROKER_CONNECT_TIMEOUT_S
+        assert await emb.embed_via_broker("x") == [[0.1]]
+    assert seen[0]["read"] == conn.BROKER_EMBED_TIMEOUT_S >= 120
+    assert seen[0]["connect"] == conn.BROKER_CONNECT_TIMEOUT_S
 
 
 @pytest.mark.asyncio
@@ -810,10 +870,10 @@ async def test_submit_is_repeated_only_once_and_the_caller_sees_one_failure(monk
         raise httpx.ReadTimeout("read timed out", request=request)
 
     async with _transport(monkeypatch, handler):
-        with pytest.raises(bc.BrokerCallFailed) as exc:
+        with pytest.raises(be.BrokerCallFailed) as exc:
             await _ask(idempotency_key="k")
     assert keys == ["k", "k"]
-    assert exc.value.code == bc.NETWORK
+    assert exc.value.code == be.NETWORK
 
 
 @pytest.mark.asyncio
@@ -829,7 +889,7 @@ async def test_conflict_after_a_repeat_never_makes_a_second_job(monkeypatch):
         return httpx.Response(409, json={"detail": "conflict"})
 
     async with _transport(monkeypatch, handler):
-        with pytest.raises(bc.BrokerCallFailed) as exc:
+        with pytest.raises(be.BrokerCallFailed) as exc:
             await _ask(idempotency_key="k")
     assert keys == ["k", "k"] and exc.value.status == 409
 
@@ -850,13 +910,13 @@ async def test_required_queue_submit_is_repeated_under_the_same_key(monkeypatch)
 
 
 def _urgent(monkeypatch, polls):
-    client = AsyncMock()
-    client.get.side_effect = polls
-    monkeypatch.setattr(bc, "_client", AsyncMock(return_value=client))
-    monkeypatch.setattr(bc, "_post", AsyncMock(return_value={"job_id": 24}))
-    monkeypatch.setattr(bc, "_log_usage", AsyncMock())
+    http = AsyncMock()
+    http.get.side_effect = polls
+    monkeypatch.setattr(bc, "_client", AsyncMock(return_value=http))
+    monkeypatch.setattr(jc, "_post", AsyncMock(return_value={"job_id": 24}))
+    monkeypatch.setattr(jc, "_log_usage", AsyncMock())
     pause = AsyncMock()
-    monkeypatch.setattr(bc.asyncio, "sleep", pause)
+    monkeypatch.setattr(jobs.asyncio, "sleep", pause)
     return pause
 
 

@@ -10,7 +10,7 @@ from dashboard.console.studio_team import repo
 from financier_support import NOW, sql
 from test_financier_events import _body, _seed
 from test_financier_passes import CTX, _sim
-from vera_shared.llm import agent_registry, broker_client
+from vera_shared.llm import agent_registry, broker_client, broker_job_calls
 from vera_shared.llm.broker_errors import BrokerJobGone, BrokerJobPending
 
 pytestmark = pytest.mark.asyncio
@@ -33,7 +33,7 @@ def broker(monkeypatch):
     monkeypatch.setattr(broker_client, "_client", AsyncMock(return_value=None))
     submit = AsyncMock(side_effect=[{"job_id": i} for i in range(51, 61)])
     poll = AsyncMock()
-    monkeypatch.setattr(broker_client, "_post", submit)
+    monkeypatch.setattr(broker_job_calls, "_post", submit)
     monkeypatch.setattr(broker_client, "_poll_job", poll)
     return submit, poll
 

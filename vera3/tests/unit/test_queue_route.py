@@ -7,6 +7,8 @@ from unittest.mock import AsyncMock
 import httpx
 import pytest
 import vera_shared.llm.broker_client as bc
+import vera_shared.llm.broker_job_calls as jc
+import vera_shared.llm.broker_post as bpost
 from vera_shared.llm import queue_route as qr
 from vera_shared.llm.broker_errors import BrokerCallFailed, BrokerJobPending
 
@@ -40,9 +42,9 @@ def test_unset_or_other_value_means_off(monkeypatch):
 async def test_a_named_queue_does_not_switch_the_others(monkeypatch):
     monkeypatch.setenv("AGENT_QUEUES", "agent.memory, agent.other")
     post = AsyncMock(return_value={"job_id": 1})
-    monkeypatch.setattr(bc, "_post", post)
+    monkeypatch.setattr(jc, "_post", post)
     for queue in ("agent.memory", qr.SESSION_PARSER_QUEUE, "chat-smart"):
-        await bc._submit_job(object(), "chat:smart", queue, {})
+        await jc._submit_job(object(), "chat:smart", queue, {})
     assert _paths(post) == [{"queue": "agent.memory"}, {"capability": "chat:smart"}, {"capability": "chat:smart"}]
 
 
@@ -50,16 +52,16 @@ async def test_a_named_queue_does_not_switch_the_others(monkeypatch):
 async def test_unset_uses_capability_only(monkeypatch):
     monkeypatch.delenv("AGENT_QUEUES", raising=False)
     post = AsyncMock(return_value={"job_id": 1})
-    monkeypatch.setattr(bc, "_post", post)
-    await bc._submit_job(object(), "vision", "agent.media-vision", {})
+    monkeypatch.setattr(jc, "_post", post)
+    await jc._submit_job(object(), "vision", "agent.media-vision", {})
     assert _paths(post) == [{"capability": "vision"}]
 
 
 @pytest.mark.asyncio
 async def test_queue_used_when_broker_has_it(monkeypatch):
     post = AsyncMock(return_value={"job_id": 1})
-    monkeypatch.setattr(bc, "_post", post)
-    await bc._submit_job(object(), "chat:fast", "agent.triage", {"messages": []})
+    monkeypatch.setattr(jc, "_post", post)
+    await jc._submit_job(object(), "chat:fast", "agent.triage", {"messages": []})
     assert _paths(post) == [{"queue": "agent.triage"}]
 
 
@@ -67,9 +69,9 @@ async def test_queue_used_when_broker_has_it(monkeypatch):
 @pytest.mark.parametrize("err", [UNKNOWN, OFF])
 async def test_direct_absence_falls_back_once_and_is_remembered(monkeypatch, err):
     post = AsyncMock(side_effect=[err, {"job_id": 2}, {"job_id": 3}])
-    monkeypatch.setattr(bc, "_post", post)
-    assert (await bc._submit_job(object(), "vision", "agent.media-vision", {}))["job_id"] == 2
-    await bc._submit_job(object(), "vision", "agent.media-vision", {})
+    monkeypatch.setattr(jc, "_post", post)
+    assert (await jc._submit_job(object(), "vision", "agent.media-vision", {}))["job_id"] == 2
+    await jc._submit_job(object(), "vision", "agent.media-vision", {})
     assert _paths(post) == [{"queue": "agent.media-vision"}, {"capability": "vision"},
                             {"capability": "vision"}]
 
@@ -77,10 +79,10 @@ async def test_direct_absence_falls_back_once_and_is_remembered(monkeypatch, err
 @pytest.mark.asyncio
 async def test_absent_timer_expiry_probes_queue_again(monkeypatch):
     post = AsyncMock(side_effect=[UNKNOWN, {"job_id": 2}, {"job_id": 3}])
-    monkeypatch.setattr(bc, "_post", post)
-    await bc._submit_job(object(), "vision", "agent.media-vision", {})
+    monkeypatch.setattr(jc, "_post", post)
+    await jc._submit_job(object(), "vision", "agent.media-vision", {})
     qr._absent_until["agent.media-vision"] = 0.0  # минута прошла
-    await bc._submit_job(object(), "vision", "agent.media-vision", {})
+    await jc._submit_job(object(), "vision", "agent.media-vision", {})
     assert _paths(post)[-1] == {"queue": "agent.media-vision"}
 
 
@@ -97,9 +99,9 @@ async def test_absent_timer_expiry_probes_queue_again(monkeypatch):
 ])
 async def test_other_failures_never_resubmit_on_capability(monkeypatch, err):
     post = AsyncMock(side_effect=err)
-    monkeypatch.setattr(bc, "_post", post)
+    monkeypatch.setattr(jc, "_post", post)
     with pytest.raises(BrokerCallFailed):
-        await bc._submit_job(object(), "vision", "agent.media-vision", {})
+        await jc._submit_job(object(), "vision", "agent.media-vision", {})
     assert post.await_count == 1
     assert "agent.media-vision" not in qr._absent_until
 
@@ -111,7 +113,7 @@ async def test_post_network_error_keeps_no_status(monkeypatch):
             raise httpx.ReadTimeout("t")
 
     with pytest.raises(BrokerCallFailed) as e:
-        await bc._post(Boom(), "/v1/jobs", {"queue": "q"},
+        await bpost._post(Boom(), "/v1/jobs", {"queue": "q"},
                        {"labels": {"agent": "studio", "prompt_version": "0"}})
     assert e.value.status is None
 
@@ -119,9 +121,9 @@ async def test_post_network_error_keeps_no_status(monkeypatch):
 @pytest.mark.asyncio
 async def test_accepted_queue_then_poll_ceiling_is_one_post(monkeypatch, sqlite_db):
     post = AsyncMock(return_value={"job_id": 7, "poll_after_s": 1})
-    monkeypatch.setattr(bc, "_post", post)
+    monkeypatch.setattr(jc, "_post", post)
     monkeypatch.setattr(bc, "_client", AsyncMock(return_value=object()))
-    monkeypatch.setattr(bc, "poll_job", AsyncMock(side_effect=BrokerJobPending(7, 5)))
+    monkeypatch.setattr(jc, "poll_job", AsyncMock(side_effect=BrokerJobPending(7, 5)))
     with pytest.raises(BrokerJobPending):
         await bc.chat_async_via_broker(agent="studio", messages=[{"role": "user", "content": "test"}], capability="vision",
                                        queue="agent.media-vision")
@@ -131,10 +133,10 @@ async def test_accepted_queue_then_poll_ceiling_is_one_post(monkeypatch, sqlite_
 @pytest.mark.asyncio
 async def test_pinned_model_skips_the_queue(monkeypatch, sqlite_db):
     post = AsyncMock(return_value={"job_id": 7, "poll_after_s": 1})
-    monkeypatch.setattr(bc, "_post", post)
+    monkeypatch.setattr(jc, "_post", post)
     monkeypatch.setattr(bc, "_client", AsyncMock(return_value=object()))
-    monkeypatch.setattr(bc, "poll_job", AsyncMock(return_value={"text": "ok"}))
-    monkeypatch.setattr(bc, "_log_usage", AsyncMock())
+    monkeypatch.setattr(jc, "poll_job", AsyncMock(return_value={"text": "ok"}))
+    monkeypatch.setattr(jc, "_log_usage", AsyncMock())
     await bc.chat_async_via_broker(agent="studio", messages=[{"role": "user", "content": "test"}], capability="vision", model="m",
                                    queue="agent.media-vision")
     assert _paths(post) == [{"capability": "vision"}]
@@ -143,9 +145,9 @@ async def test_pinned_model_skips_the_queue(monkeypatch, sqlite_db):
 @pytest.mark.asyncio
 async def test_fallback_log_has_no_response_body(monkeypatch, caplog):
     secret = BrokerCallFailed("broker 404: unknown route queue SECRET-BODY-TEXT", 404)
-    monkeypatch.setattr(bc, "_post", AsyncMock(side_effect=[secret, {"job_id": 1}]))
-    with caplog.at_level(logging.INFO, logger=bc.log.name):
-        await bc._submit_job(object(), "vision", "agent.media-vision", {})
+    monkeypatch.setattr(jc, "_post", AsyncMock(side_effect=[secret, {"job_id": 1}]))
+    with caplog.at_level(logging.INFO, logger=jc.log.name):
+        await jc._submit_job(object(), "vision", "agent.media-vision", {})
     logged = " ".join(r.getMessage() for r in caplog.records)
     assert "agent.media-vision" in logged and "SECRET-BODY-TEXT" not in logged
 
@@ -197,12 +199,12 @@ async def test_post_reads_error_type_from_the_body():
     body = {"detail": "unknown route queue 'q'", "error": {"type": "queue_absent",
                                                            "stage": "before_job"}}
     with pytest.raises(BrokerCallFailed) as e:
-        await bc._post(C(_resp(404, body)), "/v1/jobs", {"queue": "q"},
+        await bpost._post(C(_resp(404, body)), "/v1/jobs", {"queue": "q"},
                        {"labels": {"agent": "studio", "prompt_version": "0"}})
     assert (e.value.status, e.value.refusal) == (404, body["error"])
     for other in ({"error": "request_cap_exhausted"}, {"detail": "x"}, ["not", "a", "dict"]):
         with pytest.raises(BrokerCallFailed) as e:
-            await bc._post(C(_resp(429, other)), "/v1/jobs", {},
+            await bpost._post(C(_resp(429, other)), "/v1/jobs", {},
                            {"labels": {"agent": "studio", "prompt_version": "0"}})
         assert e.value.refusal is None
 
@@ -211,8 +213,8 @@ async def test_post_reads_error_type_from_the_body():
 async def test_structured_queue_absent_falls_back_without_the_old_text(monkeypatch):
     err = BrokerCallFailed("broker 404: gone", 404, _err("queue_absent"))
     post = AsyncMock(side_effect=[err, {"job_id": 2}])
-    monkeypatch.setattr(bc, "_post", post)
-    await bc._submit_job(object(), "vision", "agent.media-vision", {})
+    monkeypatch.setattr(jc, "_post", post)
+    await jc._submit_job(object(), "vision", "agent.media-vision", {})
     assert _paths(post)[-1] == {"capability": "vision"}
 
 
@@ -225,7 +227,7 @@ async def test_structured_queue_absent_falls_back_without_the_old_text(monkeypat
 ])
 async def test_other_structured_answers_make_no_second_post(monkeypatch, err):
     post = AsyncMock(side_effect=err)
-    monkeypatch.setattr(bc, "_post", post)
+    monkeypatch.setattr(jc, "_post", post)
     with pytest.raises(BrokerCallFailed):
-        await bc._submit_job(object(), "vision", "agent.media-vision", {})
+        await jc._submit_job(object(), "vision", "agent.media-vision", {})
     assert post.await_count == 1

@@ -4,13 +4,10 @@
 routing-chain'ов, ни cost-guard'ов, ни provider-registry — это всё на
 стороне брокера.
 """
-from vera_shared.llm.broker_client import (
-    BrokerCallFailed,
-    broker_enabled,
-    chat_async_via_broker,
-    chat_via_broker,
-    embed_via_broker,
-)
+from vera_shared.llm.broker_client import chat_async_via_broker, chat_via_broker
+from vera_shared.llm.broker_conn import broker_enabled
+from vera_shared.llm.broker_embed import embed_via_broker
+from vera_shared.llm.broker_errors import BrokerCallFailed
 from vera_shared.llm.client import (
     LLMCallFailed,
     chat,
