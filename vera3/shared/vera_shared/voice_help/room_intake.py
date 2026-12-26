@@ -165,9 +165,13 @@ async def open_help_task(*, command_id: str, event_id: int | None, instruction: 
     return task_id
 
 
-async def escalate(*, task_id: str) -> None:
+async def escalate(*, task_id: str, wait_round: int = 0) -> None:
+    """Одно сообщение координатору на ожидание исполнителя.
+
+    После пропажи взявшего ожидание новое, и `message_id` тоже свой."""
+    suffix = f"-{wait_round}" if wait_round else ""
     await post_message(
-        room=help_room(), message_id=f"{task_id}-escalate", from_agent=AGENT,
+        room=help_room(), message_id=f"{task_id}-escalate{suffix}", from_agent=AGENT,
         to_agent=ESCALATE_TO, task_id=task_id, status="request",
         body=("Срочную просьбу владельца никто не взял за 5 минут — "
               f"посмотри задачу {task_id} и назначь исполнителя. {SAFETY_NOTE}"))
