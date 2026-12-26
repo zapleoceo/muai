@@ -841,6 +841,24 @@ lease_until=)` → список `Segment` (agent, session, kind, start, end); в
 Составные части: `unresolved_questions` (число вопросов в `open`/`answered` без `ack`),
 `owner_wait` (ожидание с меткой из `OWNER_LABELS`), `pause_state` (свёртка событий пауз
 задачи через `fold_pauses` → `{holder, owner}`), `pause_actor` (`data.by`, легаси → `holder`).
+Само правило — `owner_block_of(row, questioned=…, pauses=…)`: его зовут и `owner_block` для одной
+карточки, и групповое чтение пульта (`stall.facts_map`).
+
+Групповые чтения (ROOM-12, этап 6) — в том же `owner_block.py`, число запросов не зависит от
+числа карточек. `key_parts` делит карточки на части по `KEYS_PER_QUERY` (400: условие `of_keys`
+— `room IN … AND task_id IN …` — берёт до 800 параметров, ниже предела старых сборок SQLite и
+asyncpg); на часть по одному запросу. `unresolved_keys` — карточки с вопросом в
+`UNRESOLVED_STATUSES`. `last_events(session, keys, slots)` — для каждой карточки и каждого
+условия из `slots` последнее подходящее событие `(id, kind, at, data)`: база группирует по
+карточке, берёт `max(id)` на условие и отдаёт события соединением по id. `pause_slots` — условия
+последней паузы владельца (`data.by = "owner"`) и держателя (всё остальное, в том числе легаси),
+то же деление, что у `pause_actor`. `folded_pauses` сворачивает эти два события через
+`fold_pauses`: состояние актора решает только его последнее paused/resumed, поэтому вся история
+пауз не нужна. `snooze_of` — срок отсрочки по последнему событию `snooze_event` («Продолжить»
+владельца её снимает). Код один для SQLite и Postgres. Индекса под условие по виду события нет:
+сейчас чтение идёт по `ix_room_task_events_task (room, task_id, id)` и просматривает все события
+этих карточек; для больших журналов нужен индекс `(room, task_id, kind, id)` — миграцией
+отдельно, в этом изменении её нет.
 `tasks.clear_holder_wait` снимает только ожидание держателя и не трогает ожидание владельца.
 
 - **S1.** Продление (`claim` своей живой аренды, `update` с одним `extend_seconds`) меняет только
@@ -882,7 +900,9 @@ pause / resume / wait-resolve / question close с причиной. Без ми�
 - Снимает паузу владельца только `resume_by_owner`: `set_state(resumed)` держателя при ней даёт
   `OwnerBlock` (ST5), пауза держателя и владельца независимы (ST6, ST7). `next` и `accept`
   отказывают при любой из пауз; `attention_map` и ворота `check_new_lease` считают паузу через
-  `fold_pauses`/`pause_state`, а не «последнее событие».
+  `fold_pauses`/`pause_state`, а не «последнее событие» вообще: `attention_map` берёт последнее
+  событие паузы отдельно у владельца и у держателя (`folded_pauses`, `attention_slots` — ещё
+  последний захват и последняя отсрочка) и считает по четыре запроса на часть карточек.
 - `wait/resolve` и `questions/{qid}/close` реализованы в PR-B1 (раздел «ворота новой аренды»).
 - `tasks.claim` под тем же замком строки, до `apply_claim`, отказывает (`TaskBusy`) в НОВОЙ
   аренде при активной паузе владельца: захват открытой задачи и повторный захват после истечения
@@ -1204,7 +1224,8 @@ MCP-обёртка переводит исключение в
 
 ### Completion and trust boundary
 
-Internal helpers: `attestation_for` reads the append-only event inside a transaction;
+Internal helpers: `attestation_for` reads the append-only event inside a transaction
+(its condition is `attestation_event`, also used by the stall board's group read);
 `complete_attested` binds the existing receipt and closes the task.
 
 For an attested task, only dot can explicitly claim the lease. Generic task updates cannot change the action, references, pickup policy, or progress note; generic `room_task_release` cannot mark it done. Generic `room_post` with that task ID is rejected. After checking that the owner already received the literal one-word reply, dot calls `room_task_attested_complete(task_id, fencing_token, reply_text, receipt_id)`. The service compares `reply_text` with the append-only attestation event and atomically records a `done` event with the receipt. Repeating the same receipt returns `replayed=true`; a different receipt is rejected. This tool records a receipt and never sends a reply.
