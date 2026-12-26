@@ -13,7 +13,13 @@ from datetime import timedelta
 from unittest.mock import AsyncMock, patch
 
 import pytest
-from bot_telegram import help_worker, office_questions, voice_worker
+from bot_telegram import (
+    help_worker,
+    office_questions,
+    voice_failures,
+    voice_step,
+    voice_texts,
+)
 from gateway.voice_command import accept_voice_command
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskRow
@@ -58,10 +64,10 @@ def _test_room(monkeypatch):
 async def _open(command_id: str = "vc-h", **kw) -> Recorder:
     await accept_voice_command(help_cmd(command_id, **kw), x_internal_secret=SECRET)
     rec = Recorder()
-    with patch.object(voice_worker, "ask_brain", AsyncMock(return_value=answer())), \
-         patch.object(voice_worker, "save_event", AsyncMock()):
-        assert await voice_worker.process_one(rec, OWNER)
-        assert not await voice_worker.process_one(rec, OWNER)
+    with patch.object(voice_step, "ask_brain", AsyncMock(return_value=answer())), \
+         patch.object(voice_step, "save_event", AsyncMock()):
+        assert await voice_step.process_one(rec, OWNER)
+        assert not await voice_step.process_one(rec, OWNER)
     return rec
 
 
@@ -280,7 +286,7 @@ async def test_a_request_that_became_work_ends_with_one_neutral_notice(monkeypat
     assert q["status"] == "open"  # the Pult keeps the blocker
     await questions.answer(room=ROOM, task_id="help-vc-h", qid=q["qid"], text="да, я")
     assert await help_worker.track_help(rec, now + timedelta(minutes=9)) == 0
-    assert not await voice_worker.process_one(rec, OWNER) and not await voice_worker.notify_failed(rec)
+    assert not await voice_step.process_one(rec, OWNER) and not await voice_failures.notify_failed(rec)
     assert rec.sent[before:] == [JIRA_NOTICE]
     [task] = await tasks_in(ROOM)
     assert SOURCE_CONFIRMED not in str(task.refs) and not task.auto_pickup and await _pick() is None
@@ -325,7 +331,7 @@ async def test_a_failed_request_is_quoted_only_outside_a_work_window(window, quo
         failed = await s.get(type(await queue_row("vc-j")), "vc-j")
         failed.status, failed.error = "error", "RuntimeError"
     rec = Recorder()
-    assert await voice_worker.notify_failed(rec) == 1 and not await voice_worker.notify_failed(rec)
+    assert await voice_failures.notify_failed(rec) == 1 and not await voice_failures.notify_failed(rec)
     assert len(rec.sent) == 1 and rec.sent[0].startswith("Не смогла") and ("упал деплой" in rec.sent[0]) is quoted
 
 
@@ -336,7 +342,7 @@ async def test_a_late_request_is_quoted_only_outside_a_work_window(window, quote
     late.spoken_at -= timedelta(hours=2)
     await accept_voice_command(late, x_internal_secret=SECRET)
     rec = Recorder()
-    assert await voice_worker.process_one(rec, OWNER)
+    assert await voice_step.process_one(rec, OWNER)
     [text] = rec.sent
     assert text.startswith("Поручение дошло с опозданием (120 мин), не выполняю") and text.endswith("если ещё нужно.")
     assert ("упал деплой" in text) is quoted
@@ -351,17 +357,17 @@ async def test_a_command_of_an_old_listener_is_not_answered_in_a_work_window(win
         async with get_session() as s:
             (await s.get(VoiceCommandRow, "vc-old")).acked_at = utc_naive_now()
     rec, ask = Recorder(), AsyncMock(return_value=answer())
-    with patch.object(voice_worker, "ask_brain", ask), patch.object(voice_worker, "save_event", AsyncMock()):
-        assert await voice_worker.process_one(rec, OWNER)
-        assert not await voice_worker.process_one(rec, OWNER)
+    with patch.object(voice_step, "ask_brain", ask), patch.object(voice_step, "save_event", AsyncMock()):
+        assert await voice_step.process_one(rec, OWNER)
+        assert not await voice_step.process_one(rec, OWNER)
     row = await queue_row("vc-old")
-    assert (row.status, row.instruction) == ("done", "") and not await voice_worker.notify_failed(rec)
+    assert (row.status, row.instruction) == ("done", "") and not await voice_failures.notify_failed(rec)
     assert ask.await_count == quoted
     if quoted:
         assert len(rec.sent) == 2 - acked and "Смотрю логи." in rec.sent[-1]
         assert acked or "упал деплой" in rec.sent[0]
     else:
-        assert rec.sent == [voice_worker.NOT_DONE_TEXT]
+        assert rec.sent == [voice_texts.NOT_DONE_TEXT]
 
 
 @uses_db
@@ -369,7 +375,7 @@ async def test_a_proven_personal_command_is_answered_by_vera():
     await accept_voice_command(help_cmd("vc-own", instruction="сколько будет дважды два?"), x_internal_secret=SECRET)
     rec, ask = Recorder(), AsyncMock(return_value=answer())
     with patch("bot_telegram.preliminary.ask_brain", ask):
-        assert await voice_worker.process_one(rec, OWNER)
+        assert await voice_step.process_one(rec, OWNER)
     ask.assert_awaited_once()
     assert rec.sent == ["Смотрю логи."]
 
@@ -387,8 +393,8 @@ async def test_a_failure_without_its_queue_row_is_not_quoted():
     await accept_voice_command(help_cmd("vc-gone"), x_internal_secret=SECRET)
     await _fail("vc-gone")
     rec = Recorder()
-    with patch.object(voice_worker, "get_command", AsyncMock(return_value=None)):
-        assert await voice_worker.notify_failed(rec) == 1
+    with patch.object(voice_failures, "get_command", AsyncMock(return_value=None)):
+        assert await voice_failures.notify_failed(rec) == 1
     assert rec.sent == ["Не смогла выполнить голосовое поручение."]
 
 
@@ -398,7 +404,7 @@ async def test_a_request_that_office_refused_as_work_gets_the_neutral_line():
     await accept_voice_command(help_cmd("vc-refused"), x_internal_secret=SECRET)
     await _fail("vc-refused", "JiraOnly")
     rec = Recorder()
-    assert await voice_worker.notify_failed(rec) == 1 and rec.sent == [JIRA_NOTICE]
+    assert await voice_failures.notify_failed(rec) == 1 and rec.sent == [JIRA_NOTICE]
 
 
 @uses_db
@@ -407,7 +413,7 @@ async def test_a_failure_links_only_a_personal_card(window, quoted):
     await accept_voice_command(help_cmd("vc-card", window_title=window), x_internal_secret=SECRET)
     await _fail("vc-card", task_id="help-missing")  # the card is closed or gone, so the failure is reported
     rec = Recorder()
-    assert await voice_worker.notify_failed(rec) == 1
+    assert await voice_failures.notify_failed(rec) == 1
     assert ("упал деплой" in rec.sent[0]) is quoted and ("help-missing" in rec.sent[0]) is quoted
 
 

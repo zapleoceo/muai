@@ -8,7 +8,7 @@
 ## Путь
 
 ```
-подтверждённый владелец ─▶ voice_worker.open_and_notify
+подтверждённый владелец ─▶ voice_open.open_and_notify
    1. bot_telegram.preliminary.reserve_preliminary  (одно сообщение, цель ≤10 с)
         compose_preliminary: quick_question → ask_brain(quick=True) → ответ по сути (ANSWER),
                              send_preliminary шлёт его сразу
