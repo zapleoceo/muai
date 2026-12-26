@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock
 import pytest
 from brain_triage import relations_loop as rl
 from brain_triage import relations_queue as rq
-from brain_triage import worker
+from brain_triage import result_write, worker
 from sqlalchemy import func, select
 from test_triage_process_pending import _seed, _wire
 from vera_shared.db.models import EventRow
@@ -83,12 +83,25 @@ async def test_restart_between_triage_and_extraction_keeps_the_links(sqlite_db, 
     assert await rl.run_once() == 0 and model.await_count == 1
 
 
-async def test_candidate_and_result_are_one_transaction(sqlite_db, monkeypatch):
-    monkeypatch.setattr(worker, "enqueue_relations", AsyncMock(side_effect=RuntimeError("db")))
-    with pytest.raises(RuntimeError):
-        await _triaged(sqlite_db, monkeypatch)
+@pytest.mark.parametrize("broken", [False, True], ids=["both_saved", "neither_saved"])
+async def test_candidate_and_result_are_one_transaction(sqlite_db, monkeypatch, broken):
+    """Кандидат уже записан, и тут сбой: вместе с ним уходит и итог, событию остаётся только error."""
+    async def written_then_broken(s, event_id):
+        await rq.enqueue(s, event_id)
+        assert await s.scalar(select(func.count()).select_from(Item).where(Item.kind == rq.KIND)) == 1
+        if broken:
+            raise RuntimeError("db")
+
+    monkeypatch.setattr(result_write, "enqueue_relations", written_then_broken)
+    answer = {"importance": 80, "nature": "world_event"}
+    row = await _seed(sqlite_db, content_text=SECRET)
+    _wire(monkeypatch, row, result=(row.id, "done", answer, None))
+    assert await worker.process_pending() == (0 if broken else 1)
     async with sqlite_db() as s:
-        assert await s.scalar(select(EventRow.triage_status)) == "processing"
+        event = await s.get(EventRow, row.id)
+    result = (event.triage_status, event.importance, event.triage_metadata)
+    assert result == (("error", None, None) if broken else ("done", 80, answer))
+    assert (await _item(sqlite_db) is None) is broken
 
 
 async def test_restart_during_extraction_takes_the_answer_of_the_same_job(sqlite_db, monkeypatch, model):
