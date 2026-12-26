@@ -390,7 +390,13 @@ for state transitions, scoped diagnostics and regression coverage. Existing
 если она создана. Квитанции результата исполнителя сохраняются отдельно.
 
 **Диспетчер** (`bot_telegram/dispatcher.py`, `dispatch_one()`; отдельный цикл
-`run_forever` в том же процессе бота, без LLM). Он не ждёт `ask_brain` в
+`run_forever` в том же процессе бота, без LLM). С 26.12.2026 он разделён на части
+без изменения поведения: `dispatcher.py` — проход и выбор шага по ожидающей карточке
+(`_settle`); `dispatch_state.py` — имена refs, сроки, получатель (`recipient_of`),
+пауза (`backoff_s`); `dispatch_delivery.py` — текст (`dispatch_body`, `fallback_body`),
+пост, квитанции и одна попытка (`_attempt`, `_retry_or_block`); `dispatch_handoff.py` —
+передача (`_offer`, `_offer_lapsed`) и резерв голосовой просьбы. Журнал всех частей —
+под прежним именем `bot_telegram.dispatcher`. Он не ждёт `ask_brain` в
 голосовом цикле: ожидание ответа не задерживает доставку новых задач. Один
 проход: сначала ожидающие квитанции, затем новая задача. Новая:
 `task_queue.next_task(project="Vera",
@@ -413,10 +419,10 @@ skip_ref_prefix=DISPATCHED_PREFIX, created_by=AGENT)` берёт от имени
 `dispatched: dispatch-<id>`, `dispatch_attempts: N`, `dispatch_next_at: <iso>`.
 Квитанция доставки — ответ именно получателя на именно это сообщение:
 `room_post(status="ack", in_reply_to="dispatch-<task_id>")`. Только она ведёт к
-штатной передаче `handoff.offer(vera → получатель)` (`dispatcher._offer`, ref
+штатной передаче `handoff.offer(vera → получатель)` (`dispatch_handoff._offer`, ref
 `handoff_offered: <агент>`): аренда `vera` живёт, пока получатель не сделает
 `handoff_accept` (токен+1, только тогда фиксируется приём). Предложение не принято за
-`RECEIPT_WAIT_S` или отклонено — `dispatcher._offer_lapsed`: `handoff.cancel`,
+`RECEIPT_WAIT_S` или отклонено — `dispatch_handoff._offer_lapsed`: `handoff.cancel`,
 ref `offer_retry`, пауза `backoff_s`, новое предложение; общий счётчик с доставкой,
 после `MAX_ATTEMPTS` — `blocked` с `OFFER_BLOCKED_NOTE`. Рестарт при висящем
 предложении второго не шлёт (`pending_handoff_to`); accept после cancel отвергается
@@ -433,7 +439,7 @@ ack от другого агента или ack на другое сообщен
 не подтвердил получение»): задача видна, не потеряна. Аренда продлевается на
 паузу; истекла (процесс лежал) — следующий проход берёт её заново и продолжает без
 дублей. Потерянная аренда (`StaleLease`) — пропуск. `task_holder` не считает
-`AGENT` держателем: внутренняя аренда Vera не считается принятием исполнителем. Тесты: `tests/unit/test_office_dispatch.py`.
+`AGENT` держателем: внутренняя аренда Vera не считается принятием исполнителем. Тесты: `tests/unit/test_office_dispatch.py`; состав функций, порядок шагов, статусы отпуска и порядок очередей сверяет с цельным файлом до разделения `tests/unit/test_dispatcher_split.py`.
 
 **Тесты** — комната `voice-test` (фикстура ставит `VOICE_HELP_ROOM`), боевая
 `main` не появляется: `tests/unit/test_voice_help_intake.py`,
