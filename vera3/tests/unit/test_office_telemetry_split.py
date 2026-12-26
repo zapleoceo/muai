@@ -88,8 +88,14 @@ def test_callers_and_patches_reach_the_real_module():
     assert office_telemetry.record_queue_sample is samples.record_queue_sample
     assert office_telemetry.SAMPLE_SECONDS is samples.SAMPLE_SECONDS
     assert office_telemetry.office_telemetry_data is _module("office_telemetry_repo").office_telemetry_data
-    # no adapter: the assembler does not re-export what moved out of it
-    assert not MOVED & set(vars(_module("office_telemetry_repo")))
+    # no adapter: a moved name sits in the assembler only if its own code reads it
+    # (SAMPLE_SECONDS goes into the answer as `sample_seconds`), and it is the real object
+    repo = _module("office_telemetry_repo")
+    tree = ast.parse(Path(inspect.getfile(repo)).read_text(encoding="utf8"))
+    used = {node.id for node in ast.walk(tree) if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load)}
+    kept = MOVED & set(vars(repo))
+    assert kept <= used, kept - used
+    assert all(getattr(repo, name) is getattr(samples, name) for name in kept), kept
     # `office_telemetry_repo.NAME` or `from …office_telemetry_repo import …NAME`, one line or in brackets
     old = re.compile(r"office_telemetry_repo(\.|\s+import\s+(\([^)]*|[^\n]*)\b)("
                      + "|".join(sorted(MOVED)) + r")\b")
