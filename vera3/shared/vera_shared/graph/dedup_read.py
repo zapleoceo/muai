@@ -16,6 +16,7 @@ from vera_shared.graph.dedup_store import (
 from vera_shared.ingest.envelope import message_body
 from vera_shared.links.activity import authored_messages_count
 from vera_shared.redact_cut import masked_line
+from vera_shared.redact_view import redact_view
 from vera_shared.timeutil import utc_naive_now
 
 RECENT_WINDOW = timedelta(days=30)
@@ -25,7 +26,7 @@ def _msg_snippet(content_text: str | None) -> str:
     """Strip the 'Author:/From:/Chat:/Date:/Direction:\n---\n' header the
     ingestor prepends, leaving just the message body for a preview.
     The sample goes to the identity judge (LLM): mask first, cut after."""
-    return masked_line(message_body(content_text))[:160]
+    return masked_line(redact_view(message_body(content_text)))[:160]
 
 
 def _empty_dossier(entity_id: int, name: str | None = None, type_: str | None = None,

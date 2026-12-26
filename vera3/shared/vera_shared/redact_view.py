@@ -39,25 +39,27 @@ _VALUE_END = r"(?![^\s\"',;&])"
 _LABEL = re.compile(
     rf"(?i)((?<![^\W_])(?<!(?-i:[A-Z0-9]_))(?:{_LABELS})[\"']?\s*[:=]\s*[\"']?)"
     r"(?!(?:null|none|true|false)(?![\w]))[^\s\"',;&]{4,}")
-# Счётчики расхода («input=1200») — числа, а не ключи.
-_USAGE = (r"(?:(?:input|output|prompt|completion|reasoning|total|cached?|read|write|вход|выход|всего|кэш)[_-]?){1,4}"
-          rf"(?:tokens?)?=[0-9][0-9.,:/-]*[a-zа-яё%]{{0,4}}{_VALUE_END}")
+# Счётчик расхода («input=1200») внутри закрытого списка остаётся виден, остальное скрыто.
+_COUNTER = re.compile(
+    r"(?i)(?<!\S)((?:(?:input|output|prompt|completion|reasoning|total|cached?|read|write"
+    r"|вход|выход|всего|кэш)[_-]?){1,4}(?:tokens?)?=[0-9]{1,12}(?:\.[0-9]{1,3})?[kmкм%]?\.?)(?=[,;]?(?:\s|$))")
+_COUNTED = re.compile(r"(?i)token|токен")
+_REST = re.compile(r"[^\s,;](?:.*[^\s,;])?")
 # С лишними словами между меткой и «:» («token limit: 4096») фраза часто обычная
 # речь: числа, URL и короткие строчные слова не маскируются.
 _LABEL_GAP = re.compile(
     rf"(?i)((?<![^\W_])(?:{_LABELS})(?:[ \t]+[\w.@-]{{1,40}}){{1,3}}[\"']?\s*[:=]\s*[\"']?)"
-    rf"(?!(?:null|none|true|false){_VALUE_END}|[0-9]+{_VALUE_END}|{_USAGE}|https?://"
+    rf"(?!(?:null|none|true|false){_VALUE_END}|[0-9]+{_VALUE_END}|https?://"
     rf"|(?-i:[a-zа-яё]{{1,6}}){_VALUE_END})[^\s\"',;&]{{4,}}")
 # Метки во множественном числе чаще проза, поэтому значением считается только слово с цифрой
 # или знаком; числа, даты, URL и адреса почты остаются. Список значений закрывается целиком.
 _PLURALS = (r"passwords|passwds|tokens|secrets|api[ _-]?keys"
             r"|парол(?:и|ей|ям|ями|ях)|(?:токен|секрет)(?:ы|ов|ам|ами|ах)")
 _PLURAL_VALUE = (
-    rf"(?!https?://|{_USAGE}|[0-9][0-9.,:/-]*[a-zа-яё%]{{0,4}}{_VALUE_END}|[\w.+-]+@[\w-]+\.)"
+    rf"(?!https?://|[0-9][0-9.,:/-]*[a-zа-яё%]{{0,4}}{_VALUE_END}|[\w.+-]+@[\w-]+\.)"
     r"""(?=[^\s"',;&]{0,499}[0-9!@#$%^*+=_])[^\s"',;&]{4,}""")
 _LABEL_PLURAL = re.compile(
-    rf"(?i)((?<![^\W_])(?:{_PLURALS})(?:[ \t]+[\w.@()/-]{{1,40}}){{0,5}}[\"']?[ \t]*[:=]\s*[\"']?"
-    rf"(?:{_USAGE}[,;]?[ \t]+){{0,9}})"
+    rf"(?i)((?<![^\W_])(?:{_PLURALS})(?:[ \t]+[\w.@()/-]{{1,40}}){{0,5}}[\"']?[ \t]*[:=]\s*[\"']?)"
     rf"{_PLURAL_VALUE}(?:[,;]?[ \t]+(?:(?:и|and)[ \t]+)?{_PLURAL_VALUE}){{0,9}}")
 _AUTH = re.compile(
     r"(?i)((?<![^\W_])authorization[\"']?\s*[:=]\s*[\"']?(?:(?:bearer|basic|token)[ \t]+)?)"
@@ -116,13 +118,25 @@ def _mask_code(m: re.Match[str]) -> str:
     return chunk
 
 
+def _mask_value(m: re.Match[str]) -> str:
+    label, value = m.group(1), m.group(0)[len(m.group(1)):]
+    if not _COUNTED.search(label):
+        return label + MASK
+    parts = _COUNTER.split(value)
+    return label + "".join(part if i % 2 else _REST.sub(MASK, part) for i, part in enumerate(parts))
+
+
 def redact_view(text: str) -> str:
     if not text:
         return text
     out = _PEM.sub(MASK, redact_passwords(text, MASK))
     out = _KEYS.sub(MASK, out)
     out = _TG.sub(MASK, out)
-    for rx in (_AUTH, _BEARER, _ENV, _ENV_TOKEN, _LABEL, _LABEL_GAP, _LABEL_PLURAL, _PARAM, _KEY_PARAM):
+    for rx in (_AUTH, _BEARER, _ENV, _ENV_TOKEN, _LABEL):
+        out = rx.sub(rf"\g<1>{MASK}", out)
+    for rx in (_LABEL_GAP, _LABEL_PLURAL):
+        out = rx.sub(_mask_value, out)
+    for rx in (_PARAM, _KEY_PARAM):
         out = rx.sub(rf"\g<1>{MASK}", out)
     out = _CHUNK.sub(_mask_code, out)
     return _USERINFO.sub(rf"\g<1>{MASK}", out)

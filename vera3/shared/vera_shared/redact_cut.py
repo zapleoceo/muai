@@ -24,9 +24,12 @@ def mask_then_cut(text: str | None, cut: int | Callable[[str], str], *,
 
 
 def masked_line(text: str | None) -> str:
-    """Одна строка под маской. Второй проход видит метку и значение с разных строк,
-    первый — ключ PEM, который узнаётся только по переносам."""
-    return redact_view(" ".join(redact_view(text or "").split()))
+    """Одна строка под маской: пробелы схлопнуты до неё, а ключ PEM, который узнаётся
+    по переносам, закрывается ещё раньше."""
+    text = text or ""
+    if "-----BEGIN" in text:
+        text = redact_view(text)
+    return redact_view(" ".join(text.split()))
 
 
 def masked_position(raw: str, masked: str, at: int) -> int:
@@ -49,7 +52,7 @@ class MaskedWindows:
     def __init__(self, text: str | None) -> None:
         self._text = text or ""
         self._flat = " ".join(self._text.split())
-        self._masked = redact_view(self._flat)
+        self._masked = masked_line(self._text)
 
     def _position(self, at: int) -> int:
         head = self._text[:at]

@@ -342,6 +342,14 @@ def test_message_samples_collapse_lines_before_the_mask(snippet):
     assert clean(snippet("ключ\n" + PEM + "\nконец")) and "конец" in snippet("ключ\n" + PEM + "\nконец")
 
 
+def test_multiline_key_is_masked_in_one_line_texts():
+    text = "ключ\n" + PEM + "\nсписано 100 USD"
+    assert clean(_short(text)) and "100 USD" in _short(text)
+    start = text.index("100 USD")
+    around = MaskedWindows(text).around(start, start + 7, 60)
+    assert clean(around) and around.endswith("списано 100 USD")
+
+
 def test_the_event_is_masked_once_for_all_its_amounts(monkeypatch):
     calls = []
     monkeypatch.setattr(redact_cut, "redact_view", lambda text: calls.append(text) or redact_view(text))
